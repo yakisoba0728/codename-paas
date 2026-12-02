@@ -61,7 +61,7 @@ func TestSwarmApplyIgnoresAllWork(t *testing.T) {
 	checkRejected(t, receipt, err, errcode.RUN001)
 	for kind := work.ActionEnsureRevision; kind <= work.ActionRetireTunnelConnector; kind++ {
 		action := &effectAction{probeAction: probeAction{kind: kind, resource: f.Placement.Resource}}
-		envelope := f.envelope(t, f.Placement.Target, action, int(kind))
+		envelope := f.envelope(t, f.Placement.Target, action, work.StepNumber(kind))
 		receipt, err := f.Executor.Apply(t.Context(), envelope)
 		checkRejected(t, receipt, err, errcode.RUN001)
 		if action.calls != 0 || receipt.Resource != (work.ResourceRef{}) {

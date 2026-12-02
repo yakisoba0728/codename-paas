@@ -109,12 +109,14 @@ func (f Fixture) checkSupported(t *testing.T, declared runtime.CapabilitySet) {
 	}
 	f.observeAbsent(t, ctx)
 
-	for i, action := range actions {
-		receipt, err := f.Executor.Apply(ctx, f.envelope(t, f.Placement.Target, action, i+1))
+	step := work.StepNumber(2)
+	for _, action := range actions {
+		receipt, err := f.Executor.Apply(ctx, f.envelope(t, f.Placement.Target, action, step))
 		if err != nil || receipt.Outcome != runtime.OutcomeObserved ||
 			receipt.Resource != action.Resource() || receipt.ObservedAt.IsZero() {
-			t.Fatalf("Apply action %d = %+v, %v; want observed receipt for %v", i, receipt, err, action.Resource())
+			t.Fatalf("Apply step %d = %+v, %v; want observed receipt for %v", step, receipt, err, action.Resource())
 		}
+		step++
 	}
 	f.waitObserved(t, ctx)
 }
@@ -161,7 +163,7 @@ func (f Fixture) checkWrongTarget(t *testing.T, action work.TypedAction) {
 	checkCode(t, err, errcode.RUN002)
 	_, err = f.Executor.Observe(ctx, target, f.Placement.Resource)
 	checkCode(t, err, errcode.RUN002)
-	receipt, err := f.Executor.Apply(ctx, f.envelope(t, target, action, len(f.WantActions)+1))
+	receipt, err := f.Executor.Apply(ctx, f.envelope(t, target, action, 1))
 	checkRejected(t, receipt, err, errcode.RUN002)
 }
 
@@ -187,10 +189,10 @@ func (f Fixture) waitObserved(t *testing.T, ctx context.Context) {
 	}
 }
 
-func (f Fixture) envelope(t *testing.T, target runtime.TargetRef, action work.TypedAction, step int) runtime.VerifiedEnvelope {
+func (f Fixture) envelope(t *testing.T, target runtime.TargetRef, action work.TypedAction, step work.StepNumber) runtime.VerifiedEnvelope {
 	t.Helper()
 	key := f.WorkKey
-	key.Step = work.StepNumber(step)
+	key.Step = step
 	var digest work.Digest
 	binary.BigEndian.PutUint32(digest[:], uint32(key.Step))
 	envelope, err := runtime.BindVerifiedEnvelope(key, target, action, digest)
