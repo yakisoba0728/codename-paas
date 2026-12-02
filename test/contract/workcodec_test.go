@@ -42,6 +42,7 @@ func TestAgentVectors(t *testing.T) {
 		"trust-transition":               &agentv1.TrustTransition{},
 		"work-receipt":                   &agentv1.WorkReceipt{},
 		"observation":                    &agentv1.Observation{},
+		"observation-route-address":      &agentv1.Observation{},
 		"observation-two-unsorted-slots": &agentv1.Observation{},
 		"journal-proof":                  &agentv1.JournalProof{},
 		"journal-proof-regression":       &agentv1.JournalProof{},
@@ -105,7 +106,11 @@ func encodeVector(t *testing.T, name string, vector agentVector, message proto.M
 			t.Fatal(err)
 		}
 	case *agentv1.Observation:
-		if name == "observation-two-unsorted-slots" {
+		if name == "observation-route-address" {
+			ips := msg.Resources[1].RouteAddressEvidence.PublicIps
+			ips[0], ips[1] = ips[1], ips[0]
+		}
+		if name == "observation-two-unsorted-slots" || name == "observation-route-address" {
 			msg.Capabilities[0], msg.Capabilities[1] = msg.Capabilities[1], msg.Capabilities[0]
 			msg.Resources[0].Conditions[0], msg.Resources[0].Conditions[1] = msg.Resources[0].Conditions[1], msg.Resources[0].Conditions[0]
 			msg.Resources[0], msg.Resources[1] = msg.Resources[1], msg.Resources[0]

@@ -3,6 +3,7 @@ package workcodec
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
 
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
@@ -77,5 +78,33 @@ func TestPackedOrderingAndPresence(t *testing.T) {
 	out := new(agentv1.ResourceObservation)
 	if err := Decode(actual, out); err != nil || out.LastExitCode == nil {
 		t.Fatalf("lost explicit default presence: %v", err)
+	}
+}
+
+func TestRouteAddressOrderAndCanonicalSpelling(t *testing.T) {
+	msg := &agentv1.RouteAddressEvidence{
+		PublicIps: []string{"2001:db8::20", "192.0.2.10", "2001:db8::9", "192.0.2.2"},
+	}
+	encoded, err := Canonical(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := new(agentv1.RouteAddressEvidence)
+	if err := Decode(encoded, out); err != nil {
+		t.Fatal(err)
+	}
+	expected := []string{"192.0.2.2", "192.0.2.10", "2001:db8::9", "2001:db8::20"}
+	if !slices.Equal(out.PublicIps, expected) || msg.PublicIps[0] != "2001:db8::20" {
+		t.Fatalf("unexpected address order %v", out.PublicIps)
+	}
+	for _, ips := range [][]string{
+		{"192.0.2.2", "192.0.2.2"},
+		{"2001:DB8::20"},
+		{"fe80::1%eth0"},
+		{"::ffff:192.0.2.2"},
+	} {
+		if _, err := Canonical(&agentv1.RouteAddressEvidence{PublicIps: ips}); !errors.Is(err, ErrNonCanonical) {
+			t.Fatalf("accepted noncanonical address set %v: %v", ips, err)
+		}
 	}
 }

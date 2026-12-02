@@ -1,0 +1,4 @@
+# NDJSON 매체 확장 x-codename-record-schema에서 참조한다.
+openapi.yaml:
+  no-unused-components:
+    - '#/components/schemas/StreamRecord'

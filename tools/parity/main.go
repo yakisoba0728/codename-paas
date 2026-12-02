@@ -12,14 +12,15 @@ import (
 func main() {
 	specPath := flag.String("openapi", "api/openapi/openapi.yaml", "OpenAPI 3.1 document")
 	catalogPath := flag.String("catalog", "test/contract/testdata/catalog.json", "independent surface catalog")
+	blueprintPath := flag.String("blueprint", "", "implementation blueprint with the REST operation table")
 	snapshot := flag.Bool("snapshot", false, "emit the OpenAPI surface catalog as JSON")
 	flag.Parse()
-	if err := run(*specPath, *catalogPath, *snapshot); err != nil {
+	if err := run(*specPath, *catalogPath, *blueprintPath, *snapshot); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(specPath, catalogPath string, snapshot bool) error {
+func run(specPath, catalogPath, blueprintPath string, snapshot bool) error {
 	specFile, err := openInput(specPath)
 	if err != nil {
 		return err
@@ -28,6 +29,11 @@ func run(specPath, catalogPath string, snapshot bool) error {
 	spec, err := ReadOpenAPI(specFile)
 	if err != nil {
 		return err
+	}
+	if blueprintPath != "" {
+		if err := validateBlueprint(spec, blueprintPath); err != nil {
+			return err
+		}
 	}
 	if snapshot {
 		encoder := json.NewEncoder(os.Stdout)
@@ -57,4 +63,13 @@ func openInput(path string) (*os.File, error) {
 	}
 	defer func() { _ = root.Close() }()
 	return root.Open(filepath.Base(path))
+}
+
+func validateBlueprint(catalog Catalog, path string) error {
+	file, err := openInput(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	return checkBlueprint(catalog, file)
 }

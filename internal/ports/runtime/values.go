@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -47,11 +48,28 @@ type RuntimePlan struct {
 }
 
 type Observation struct {
-	Resource   ResourceRef
-	Target     TargetRef
-	RevisionID ID
-	Ready      bool
-	ObservedAt time.Time
+	Resource     ResourceRef
+	Target       TargetRef
+	RevisionID   ID
+	Ready        bool
+	ObservedAt   time.Time
+	RouteAddress *RouteAddressEvidence
+}
+
+type RouteProfile uint8
+
+const (
+	RouteProfileGateway RouteProfile = iota + 1
+	RouteProfileIngress
+)
+
+type RouteAddressEvidence struct {
+	Profile            RouteProfile
+	Namespace          string
+	Name               string
+	ResourceUID        string
+	ObservedGeneration work.Generation
+	PublicIPs          []netip.Addr
 }
 
 type VerifiedEnvelope struct {

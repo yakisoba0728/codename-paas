@@ -3425,9 +3425,11 @@ type Cursor = string
 
 // DNSRecordObservation defines model for DNSRecordObservation.
 type DNSRecordObservation struct {
-	ManagedValue  *string                   `json:"managedValue,omitempty"`
-	ObservedValue *string                   `json:"observedValue,omitempty"`
-	Phase         DNSRecordObservationPhase `json:"phase"`
+	// ApprovedOriginAddress apply에서 기록한 공인 IPv4 또는 IPv6 주소.
+	ApprovedOriginAddress *string                   `json:"approvedOriginAddress,omitempty"`
+	ManagedValue          *string                   `json:"managedValue,omitempty"`
+	ObservedValue         *string                   `json:"observedValue,omitempty"`
+	Phase                 DNSRecordObservationPhase `json:"phase"`
 }
 
 // DNSRecordObservationPhase defines model for DNSRecordObservation.Phase.

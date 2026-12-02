@@ -7,23 +7,24 @@ case "$mode" in
     generate|--check) ;;
     *) echo '사용법: api/generate.sh [--check]' >&2; exit 2 ;;
 esac
-. ./api/tools.sh
-prepare_buf
-ensure_tool oapi-codegen github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen github.com/oapi-codegen/oapi-codegen/v2 v2.9.0
-ensure_tool protoc-gen-go google.golang.org/protobuf/cmd/protoc-gen-go google.golang.org/protobuf v1.36.12
-ensure_tool protoc-gen-connect-go connectrpc.com/connect/cmd/protoc-gen-connect-go connectrpc.com/connect v1.21.1
+install=./scripts/ci/install-tool
+buf=$("$install" buf)
+oapi=$("$install" oapi-codegen)
+protoc_go=$("$install" protoc-gen-go)
+protoc_connect=$("$install" protoc-gen-connect-go)
+
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/internal/gen/openapi/client" "$stage/internal/gen/openapi/server"
 (
     cd "$stage"
     for surface in client server; do
-        "$contract_tools/oapi-codegen" -config "$root/api/openapi/codegen-$surface.yaml" "$root/api/openapi/openapi.yaml"
+        "$oapi" -config "$root/api/openapi/codegen-$surface.yaml" "$root/api/openapi/openapi.yaml"
     done
 )
 (
     cd api/proto
-    PATH="$contract_tools:$PATH" "$contract_tools/buf" generate --output "$stage"
+    PATH="$(dirname "$protoc_go"):$(dirname "$protoc_connect"):$PATH" "$buf" generate --output "$stage"
 )
 go run ./tools/parity/genfallback "$stage/internal/gen/openapi/server"
 for subtree in openapi agent; do

@@ -2,6 +2,7 @@ package workcodec
 
 import (
 	"cmp"
+	"net/netip"
 	"slices"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -62,6 +63,8 @@ func orderList(field protoreflect.FieldDescriptor, list protoreflect.List) ([]pr
 	switch {
 	case isSet:
 		return values, sortSet(field, values, keys)
+	case field.FullName() == "codename.agent.v1.RouteAddressEvidence.public_ips":
+		return values, sortPublicIPs(field, values)
 	case field.FullName() == "codename.agent.v1.LogBatch.entries":
 		if !strictlyIncreasing(values, func(a, b protoreflect.Value) int { return compareFields(a, b, []protoreflect.Name{"offset"}) }) {
 			return nil, invalidField(field)
@@ -110,12 +113,31 @@ func compareFields(a, b protoreflect.Value, keys []protoreflect.Name) int {
 }
 
 func compareScalar(kind protoreflect.Kind, a, b protoreflect.Value) int {
-	switch {
-	case kind == protoreflect.EnumKind:
+	if kind == protoreflect.EnumKind {
 		return cmp.Compare(a.Enum(), b.Enum())
-	case kind == protoreflect.Uint32Kind || kind == protoreflect.Uint64Kind:
-		return cmp.Compare(a.Uint(), b.Uint())
-	default:
-		return cmp.Compare(a.String(), b.String())
 	}
+	if kind == protoreflect.Uint32Kind || kind == protoreflect.Uint64Kind {
+		return cmp.Compare(a.Uint(), b.Uint())
+	}
+	return cmp.Compare(a.String(), b.String())
+}
+
+func sortPublicIPs(field protoreflect.FieldDescriptor, values []protoreflect.Value) error {
+	addresses := make([]netip.Addr, len(values))
+	for i, value := range values {
+		text := value.String()
+		address, err := netip.ParseAddr(text)
+		if err != nil || address.Zone() != "" || address.Is4In6() || address.String() != text {
+			return invalidField(field)
+		}
+		addresses[i] = address
+	}
+	slices.SortFunc(addresses, netip.Addr.Compare)
+	for i, address := range addresses {
+		if i > 0 && address == addresses[i-1] {
+			return invalidField(field)
+		}
+		values[i] = protoreflect.ValueOfString(address.String())
+	}
+	return nil
 }

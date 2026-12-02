@@ -169,6 +169,16 @@ message ResourceObservation {
   repeated ResourceCondition conditions = 20;
   string applied_operation_id = 21;
   optional uint32 applied_step = 22;
+  RouteAddressEvidence route_address_evidence = 23;
+}
+
+message RouteAddressEvidence {
+  RouteProfile source_profile = 1;
+  string namespace = 2;
+  string name = 3;
+  string resource_uid = 4;
+  uint64 observed_generation = 5;
+  repeated string public_ips = 6;
 }
 
 enum ResourceCondition {

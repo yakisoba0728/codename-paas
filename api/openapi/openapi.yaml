@@ -9753,23 +9753,27 @@ components:
           properties:
             phase:
               const: Held
+          additionalProperties: true
         then:
           properties:
             reason: {}
           required:
           - reason
+          additionalProperties: true
         else:
           if:
             properties:
               reason: {}
             required:
             - reason
+            additionalProperties: true
           then:
             properties:
               phase:
                 const: Cancelled
               reason:
                 const: ai-disabled
+            additionalProperties: true
     Operation:
       type: object
       additionalProperties: false
@@ -10089,6 +10093,10 @@ components:
         observedValue:
           type: string
           maxLength: 253
+        approvedOriginAddress:
+          type: string
+          maxLength: 45
+          description: apply에서 기록한 공인 IPv4 또는 IPv6 주소.
     RouteSpec:
       type: object
       additionalProperties: false
