@@ -58,7 +58,16 @@ for ((attempt=0; attempt<120; attempt++)); do
 done
 (( attempt < 120 ))
 kubectl wait node --all --for=condition=Ready --timeout=90s
-docker exec "$id" k3s secrets-encrypt status | rg 'Encryption Status: Enabled'
+for ((attempt=0; attempt<30; attempt++)); do
+  if encryption=$(docker exec "$id" k3s secrets-encrypt status 2>&1) &&
+    rg -x 'Encryption Status: Enabled' <<< "$encryption"; then break; fi
+  sleep 1
+done
+if (( attempt == 30 )); then
+  printf '%s\n' "$encryption" >&2
+  docker logs "$id" 2>&1 | rg 'secret-encrypt error ID' | tail -5 >&2 || true
+  exit 1
+fi
 export R3B_ENCRYPTION_VERIFIED=1
 ./profile.sh ingress
 
