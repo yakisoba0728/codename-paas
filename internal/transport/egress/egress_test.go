@@ -261,3 +261,33 @@ func TestSecurity_TLSIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestDisablesEveryRedirect(t *testing.T) {
+	client := serverClient(t, map[string]http.HandlerFunc{
+		"/api/same":  redirectTo("/api/final", http.StatusFound),
+		"/api/cross": redirectTo("https://other.example/api/final", http.StatusTemporaryRedirect),
+		"/api/final": func(w http.ResponseWriter, _ *http.Request) {
+			t.Error("redirect target received a request")
+			w.WriteHeader(http.StatusNoContent)
+		},
+	})
+	destination := approved(t, "https://example.com/api")
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{http.MethodGet, "/same", http.StatusFound},
+		{http.MethodHead, "/same", http.StatusFound},
+		{http.MethodPost, "/same", http.StatusFound},
+		{http.MethodGet, "/cross", http.StatusTemporaryRedirect},
+	} {
+		request := BoundedRequest{
+			Method: tc.method, URL: "https://example.com/api" + tc.path, DisableRedirects: true,
+			Header: http.Header{"Authorization": {"Bearer fixture"}},
+		}
+		response, err := client.Do(t.Context(), destination, request)
+		if err != nil || response.Status != tc.status {
+			t.Errorf("blocked %s %s: status %d, error %v", tc.method, tc.path, response.Status, err)
+		}
+	}
+}

@@ -30,10 +30,11 @@ var (
 
 // BoundedRequest is a single request inside an approved destination.
 type BoundedRequest struct {
-	Method string
-	URL    string
-	Header http.Header
-	Body   []byte
+	Method           string
+	URL              string
+	Header           http.Header
+	Body             []byte
+	DisableRedirects bool
 }
 
 // BoundedResponse holds a fully read response within the configured limits.
@@ -80,6 +81,11 @@ func (client *Client) Do(ctx context.Context, destination ApprovedDestination, i
 		ResponseHeaderTimeout: callTimeout,
 	}
 	httpClient := &http.Client{Transport: transport, CheckRedirect: destination.redirect}
+	if input.DisableRedirects {
+		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
 	response, err := httpClient.Do(request)
 	if err != nil {
 		return BoundedResponse{}, transportError(err)

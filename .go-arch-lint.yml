@@ -626,11 +626,13 @@ deps:
     - crypto
   cloudflare:
     mayDependOn:
+    - egress
     - ports
     - model
     - cloudflare
   tailscale:
     mayDependOn:
+    - egress
     - ports
     - model
     - tailscale
