@@ -1,7 +1,6 @@
 package rest
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,9 +10,8 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
-
-type requestIDKey struct{}
 
 func requestMetadata(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -22,14 +20,9 @@ func requestMetadata(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-		ctx := context.WithValue(r.Context(), requestIDKey{}, requestID)
+		ctx := ports.WithRequestID(r.Context(), ports.RequestID(requestID))
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
-}
-
-func RequestID(ctx context.Context) work.ID {
-	requestID, _ := ctx.Value(requestIDKey{}).(work.ID)
-	return requestID
 }
 
 func badRequest(w http.ResponseWriter, r *http.Request, _ error) {
@@ -37,7 +30,8 @@ func badRequest(w http.ResponseWriter, r *http.Request, _ error) {
 }
 
 func writeProblem(w http.ResponseWriter, r *http.Request, err error) {
-	problem, _ := errcode.ToProblem(err, RequestID(r.Context()).String())
+	requestID := work.ID(ports.RequestIDFromContext(r.Context()))
+	problem, _ := errcode.ToProblem(err, requestID.String())
 	if problem.Status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}

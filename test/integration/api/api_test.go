@@ -90,7 +90,10 @@ func (f *fixture) dependencies() bootstrap.APIDependencies {
 	}
 }
 
-func (f *fixture) authorize(_ context.Context, auth bootstrap.Authorization) (ports.Principal, error) {
+func (f *fixture) authorize(ctx context.Context, auth bootstrap.Authorization) (ports.Principal, error) {
+	if ports.RequestIDFromContext(ctx) == (ports.RequestID{}) {
+		return ports.Principal{}, errors.New("HTTP request trace missing at the authorization port")
+	}
 	switch credential(auth.Bearer) {
 	case "session":
 		switch {

@@ -16,6 +16,8 @@ type RLSSession interface {
 }
 type TenantTx interface {
 	Session() RLSSession
+	Organizations() OrganizationRows
+	Projects() ProjectRows
 	Plans() PlanRows
 	Operations() OperationRows
 	Trust() TrustRows
