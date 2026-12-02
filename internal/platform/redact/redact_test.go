@@ -1,0 +1,47 @@
+package redact
+
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+func TestText_RedactsBeforeTruncating(t *testing.T) {
+	for _, tc := range []struct {
+		input  string
+		budget int
+		want   string
+	}{
+		{"secret-long secret", 64, Mask},
+		{"secret=another-value", 64, Mask},
+		{"se\x1b[31mcret", 64, Mask},
+		{"\x1b]0;hidden\x07\x1bPdiscard\x1b\\visible\x1b[31m", 64, "visible"},
+		{"user\x1b]unterminated", 64, "user"},
+		{"\x1b[2Jééé", 5, "éé"},
+		{"secret-long", 4, "[RED"},
+		{"secret", 0, ""},
+		{"Authorization: Other value\ntext", 64, Mask + "text"},
+		{"Authorization: Other value\r\n continuation\ntext", 64, Mask + "text"},
+		{"bearer token-value", 64, Mask},
+		{"proxy-authorization: basic credentials", 64, Mask},
+		{"https://user:password@example.com/a", 64, Mask + "example.com/a"},
+		{`"password": "with space"`, 64, `"` + Mask},
+		{"token=abcd&foo=bar", 64, Mask + "&foo=bar"},
+		{"k=tskey-thing", 64, "k=" + Mask},
+		{"-----BEGIN PRIVATE KEY-----\nkeymaterial\n-----END PRIVATE KEY-----", 64, Mask},
+		{"-----BEGIN PRIVATE KEY-----\nkeymaterial", 64, Mask},
+		{"pass\x00word=secret", 64, Mask},
+		{"safe\u202Etext", 64, "safetext"},
+		{"\xffé", 32, "\uFFFDé"},
+	} {
+		match := New("secret", "secret-long", "")
+		result := match.Text(tc.input, tc.budget)
+		// Test pattern-only fields without changing the key itself via exact replacement.
+		if strings.Contains(tc.input, "password") || strings.Contains(tc.input, "pass\x00word") {
+			result = (Redactor{}).Text(tc.input, tc.budget)
+		}
+		if result != tc.want || !utf8.ValidString(result) {
+			t.Errorf("sanitized %q: got %q, want %q", tc.input, result, tc.want)
+		}
+	}
+}

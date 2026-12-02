@@ -1,0 +1,81 @@
+//go:build integration
+
+package testkit
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"net"
+	"net/netip"
+	"net/url"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/network"
+	"github.com/testcontainers/testcontainers-go"
+)
+
+const postgresImage = "docker.io/library/postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
+
+// Postgres starts the pinned bundle and returns a short-lived loopback DSN.
+func Postgres(t testing.TB) (context.Context, string) {
+	t.Helper()
+	run := newLiveRun(t, "CODENAME_TEST_POSTGRES")
+	lab, err := newDockerRun(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dsn, err := lab.postgres()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run.ctx, dsn
+}
+
+func (lab dockerRun) postgres() (string, error) {
+	port, err := network.ParsePort("5432/tcp")
+	if err != nil {
+		return "", err
+	}
+	volume, err := lab.volume(lab.name + "-postgres-data")
+	if err != nil {
+		return "", err
+	}
+	password := rand.Text()
+	node, err := lab.start(testcontainers.ContainerRequest{
+		Name: lab.name + "-postgres", Image: postgresImage,
+		Env:          map[string]string{"POSTGRES_PASSWORD": password, "POSTGRES_DB": "codename_test"},
+		ExposedPorts: []string{"5432/tcp"},
+		HostConfigModifier: func(config *container.HostConfig) {
+			config.Mounts = []mount.Mount{{Type: mount.TypeVolume, Source: volume, Target: "/var/lib/postgresql"}}
+			config.PortBindings = network.PortMap{port: {{HostIP: netip.AddrFrom4([4]byte{127, 0, 0, 1}), HostPort: ""}}}
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	ports, err := node.Ports(lab.ctx)
+	if err != nil {
+		return "", err
+	}
+	bindings := ports[port]
+	if len(bindings) != 1 || bindings[0].HostIP.String() != "127.0.0.1" || bindings[0].HostPort == "" {
+		return "", errors.New("PostgreSQL must have a loopback port binding")
+	}
+	dsn := (&url.URL{
+		Scheme: "postgres", Host: net.JoinHostPort("127.0.0.1", bindings[0].HostPort),
+		User: url.UserPassword("postgres", password), Path: "/codename_test",
+		RawQuery: "sslmode=disable",
+	}).String()
+	err = waitReady(lab.ctx, func(ctx context.Context) error {
+		connection, err := pgx.Connect(ctx, dsn)
+		if err != nil {
+			return err
+		}
+		return connection.Close(ctx)
+	})
+	return dsn, err
+}

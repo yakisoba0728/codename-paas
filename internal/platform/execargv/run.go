@@ -1,0 +1,210 @@
+package execargv
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/codename-dev/codename/internal/platform/validate"
+)
+
+var (
+	ErrPolicy = errors.New("invalid executable policy")
+	ErrArgs   = errors.New("arguments rejected by executable policy")
+	ErrInput  = errors.New("process input exceeded limit")
+	ErrOutput = errors.New("process exceeded output limit")
+	ErrRun    = errors.New("process execution failed")
+)
+
+// Policy is fixed by the adapter at startup. AllowArgs validates the program's
+// option syntax and positional operands, and receives its own copy.
+type Policy struct {
+	Path      string
+	Directory string
+	Env       []string
+	Timeout   time.Duration
+	MaxOutput int
+	AllowArgs func([]string) bool
+}
+
+// ApprovedExecutable binds a trusted program to a fixed execution policy.
+type ApprovedExecutable struct {
+	path   string
+	policy Policy
+}
+
+// Approve accepts paths from trusted product wiring. It rejects shell entry
+// points, including script files, before creating an execution handle.
+func Approve(policy Policy) (ApprovedExecutable, error) {
+	if policy.Timeout <= 0 || policy.MaxOutput <= 0 || policy.MaxOutput > 16<<20 ||
+		policy.AllowArgs == nil || !absolute(policy.Path) || !absolute(policy.Directory) {
+		return ApprovedExecutable{}, ErrPolicy
+	}
+	path, err := filepath.EvalSymlinks(policy.Path)
+	if err != nil || !nativeExecutable(path) {
+		return ApprovedExecutable{}, ErrPolicy
+	}
+	directory, err := filepath.EvalSymlinks(policy.Directory)
+	if err != nil || !isDirectory(directory) || !validEnv(policy.Env) {
+		return ApprovedExecutable{}, ErrPolicy
+	}
+	policy.Directory = directory
+	policy.Env = slices.Clone(policy.Env)
+	return ApprovedExecutable{path: path, policy: policy}, nil
+}
+
+func absolute(path string) bool {
+	return filepath.IsAbs(path) && filepath.Clean(path) == path && validate.Text(path, 4096) == nil
+}
+
+func isDirectory(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func nativeExecutable(path string) bool {
+	switch strings.ToLower(strings.TrimSuffix(filepath.Base(path), ".exe")) {
+	case "sh", "bash", "ash", "dash", "zsh", "fish", "ksh", "csh", "tcsh", "busybox", "cmd", "powershell", "pwsh", "env":
+		return false
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	base := filepath.Base(path)
+	info, err := root.Lstat(base)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 || info.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
+		return false
+	}
+	file, err := root.Open(base)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+	var magic [4]byte
+	_, err = io.ReadFull(file, magic[:])
+	if err != nil {
+		return false
+	}
+	switch string(magic[:]) {
+	case "\x7fELF", "\xfe\xed\xfa\xcf", "\xcf\xfa\xed\xfe", "\xca\xfe\xba\xbe":
+		return true
+	default:
+		return magic[0] == 'M' && magic[1] == 'Z'
+	}
+}
+
+func validEnv(env []string) bool {
+	seen := make(map[string]bool, len(env))
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		switch name {
+		case "LANG", "LC_ALL", "TZ":
+		default:
+			return false
+		}
+		if seen[name] || !strings.Contains(entry, "=") || validate.Text(entry, 256) != nil {
+			return false
+		}
+		seen[name] = true
+	}
+	return true
+}
+
+func validArgs(args []string) bool {
+	if len(args) > 128 {
+		return false
+	}
+	for _, arg := range args {
+		if validate.Text(arg, 8192) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// Result contains raw bounded output. Callers must sanitize before displaying it.
+type Result struct {
+	Stdout []byte
+	Stderr []byte
+}
+
+// Run executes one argv within the approved process and output budgets.
+func (executable ApprovedExecutable) Run(ctx context.Context, stdin []byte, args ...string) (Result, error) {
+	if executable.path == "" {
+		return Result{}, ErrPolicy
+	}
+	if len(stdin) > 1<<20 {
+		return Result{}, ErrInput
+	}
+	args = slices.Clone(args)
+	if !validArgs(args) || !executable.policy.AllowArgs(slices.Clone(args)) {
+		return Result{}, ErrArgs
+	}
+	ctx, stop := context.WithTimeout(ctx, executable.policy.Timeout)
+	defer stop()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	command := exec.CommandContext(ctx, executable.path, args...) // #nosec G204 -- Fixed native executable and adapter-validated argv.
+	command.Dir = executable.policy.Directory
+	command.Env = append([]string{}, executable.policy.Env...)
+	command.Stdin = bytes.NewReader(stdin)
+	command.WaitDelay = 250 * time.Millisecond
+	configureCancel(command)
+	output := capture{remaining: executable.policy.MaxOutput, cancel: cancel}
+	command.Stdout = output.writer(&output.stdout)
+	command.Stderr = output.writer(&output.stderr)
+	err := command.Run()
+	if cause := context.Cause(ctx); cause != nil {
+		return Result{}, cause
+	}
+	if err != nil {
+		return Result{}, failure{err}
+	}
+	return Result{Stdout: output.stdout.Bytes(), Stderr: output.stderr.Bytes()}, nil
+}
+
+type failure struct{ error }
+
+func (failure) Error() string                         { return ErrRun.Error() }
+func (err failure) Unwrap() error                     { return err.error }
+func (failure) Is(target error) bool                  { return target == ErrRun }
+func (err failure) Format(state fmt.State, verb rune) { _, _ = io.WriteString(state, err.Error()) }
+
+type capture struct {
+	mu             sync.Mutex
+	remaining      int
+	cancel         context.CancelCauseFunc
+	stdout, stderr bytes.Buffer
+}
+
+type outputWriter struct {
+	capture *capture
+	buffer  *bytes.Buffer
+}
+
+func (capture *capture) writer(buffer *bytes.Buffer) outputWriter {
+	return outputWriter{capture: capture, buffer: buffer}
+}
+
+func (writer outputWriter) Write(data []byte) (int, error) {
+	capture := writer.capture
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	if len(data) > capture.remaining {
+		capture.cancel(ErrOutput)
+		return 0, ErrOutput
+	}
+	capture.remaining -= len(data)
+	return writer.buffer.Write(data)
+}
