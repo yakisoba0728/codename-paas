@@ -6,8 +6,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	"github.com/codename-dev/codename/test/fixtures"
 )
 
 func TestLiveImagePins(t *testing.T) {
@@ -21,7 +19,7 @@ func TestLiveImagePins(t *testing.T) {
 		t.Fatal(err)
 	}
 	pins := map[string]string{
-		"postgres": postgresImage, "docker": dindImage, "busybox": fixtures.OCIImage,
+		"postgres": postgresImage, "docker": dindImage, "busybox": OCIImage,
 	}
 	for line := range strings.SplitSeq(string(data), "\n") {
 		fields := strings.Split(line, "|")

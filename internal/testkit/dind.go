@@ -21,7 +21,6 @@ import (
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 
 	"github.com/codename-dev/codename/internal/platform/redact"
-	"github.com/codename-dev/codename/test/fixtures"
 )
 
 const (
@@ -160,12 +159,12 @@ func (lab dockerRun) dindNode(index int, imageID, archive, socketDir string) (Di
 }
 
 func (lab dockerRun) saveBusybox(path string) (string, error) {
-	image, err := lab.client.ImageInspect(lab.ctx, fixtures.OCIImage)
+	image, err := lab.client.ImageInspect(lab.ctx, OCIImage)
 	if err != nil {
-		if err := lab.provider.PullImage(lab.ctx, fixtures.OCIImage); err != nil {
+		if err := lab.provider.PullImage(lab.ctx, OCIImage); err != nil {
 			return "", err
 		}
-		image, err = lab.client.ImageInspect(lab.ctx, fixtures.OCIImage)
+		image, err = lab.client.ImageInspect(lab.ctx, OCIImage)
 		if err != nil {
 			return "", err
 		}
