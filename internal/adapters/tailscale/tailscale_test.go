@@ -1,14 +1,12 @@
-package providers_test
+package tailscale_test
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/tailscale"
-	"github.com/codename-dev/codename/internal/domain/providers"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -128,12 +126,8 @@ func TestTailscaleKeyLifecycle(t *testing.T) {
 	if err := material.Consume(enrollment, verify); !errors.Is(err, ports.ErrJoinMaterialUnavailable) {
 		t.Fatal("material was available twice")
 	}
-	rejected := errors.New("fixture handoff failure")
-	err = providers.Handoff(ctx, func(context.Context) error { return rejected }, func(ctx context.Context) error {
-		return client.Revoke(ctx, enrollment, binding)
-	})
-	if !errors.Is(err, rejected) || errors.Is(err, errcode.PROVIDER002) {
-		t.Fatalf("expected handoff failure and successful cleanup: %v", err)
+	if err := client.Revoke(ctx, enrollment, binding); err != nil {
+		t.Fatalf("created key cleanup failed: %v", err)
 	}
 }
 
@@ -219,4 +213,10 @@ func TestTailscaleRejectsUnexpectedScopeOrMalformedToken(t *testing.T) {
 		}
 		checkCanary(t, err)
 	}
+}
+
+type jsonObject = map[string]any
+
+func providerFailure(method, path string, status int) exchange {
+	return ts(method, path, status, jsonObject{"message": canary})
 }

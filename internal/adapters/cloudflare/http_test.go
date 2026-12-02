@@ -1,4 +1,4 @@
-package providers_test
+package cloudflare_test
 
 import (
 	"bytes"
@@ -33,8 +33,11 @@ type exchange struct {
 type localEgress struct{ server *httptest.Server }
 
 func (l localEgress) Do(ctx context.Context, _ egress.ApprovedDestination, input egress.BoundedRequest) (egress.BoundedResponse, error) {
+	if !input.DisableRedirects {
+		return egress.BoundedResponse{}, errors.New("provider request must disable redirects")
+	}
 	target, err := url.Parse(input.URL)
-	if err != nil || (target.Host != "api.cloudflare.com" && target.Host != "api.tailscale.com") {
+	if err != nil || target.Host != "api.cloudflare.com" {
 		return egress.BoundedResponse{}, errors.New("unexpected fixture destination")
 	}
 	req, err := http.NewRequestWithContext(ctx, input.Method, l.server.URL+target.RequestURI(), bytes.NewReader(input.Body))
@@ -139,5 +142,4 @@ var (
 	installation = ports.ID{2}
 	zone         = ports.ZoneRef{3}
 	group        = ports.PlacementGroupRef{4}
-	route        = ports.ID{5}
 )

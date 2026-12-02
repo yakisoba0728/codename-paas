@@ -1,4 +1,4 @@
-package providers_test
+package cloudflare_test
 
 import (
 	"context"
@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/cloudflare"
-	"github.com/codename-dev/codename/internal/domain/providers"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
@@ -73,13 +72,12 @@ func newCloudflare(t *testing.T, steps []exchange) *cloudflare.Client {
 	return client
 }
 
-func dnsIntent(t *testing.T, value string) ports.OwnedRecordIntent {
-	t.Helper()
-	marker, err := providers.DNSOwnerMarker(installation, route)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ports.OwnedRecordIntent{Record: ports.ExpectedRecord{Zone: zone, Host: appHost, Type: "A", Value: value, OwnerMarker: marker}}
+const ownerMarker = "codename:02000000:05000000-0000-0000-0000-000000000000"
+
+func dnsIntent(value string) ports.OwnedRecordIntent {
+	return ports.OwnedRecordIntent{Record: ports.ExpectedRecord{
+		Zone: zone, Host: appHost, Type: "A", Value: value, OwnerMarker: ownerMarker,
+	}}
 }
 
 func wireRecord(intent ports.OwnedRecordIntent) jsonObject {
@@ -93,8 +91,8 @@ func dnsCalls(steps ...exchange) []exchange {
 
 func TestCloudflareDNSLifecycle(t *testing.T) {
 	ctx := t.Context()
-	initial := dnsIntent(t, "1.1.1.1")
-	updated := dnsIntent(t, "8.8.8.8")
+	initial := dnsIntent("1.1.1.1")
+	updated := dnsIntent("8.8.8.8")
 	create := cf("POST", dnsPath, wireRecord(initial))
 	create.check = func(req *http.Request) {
 		if req.Header.Get("Authorization") != "Bearer "+canary {
@@ -133,7 +131,7 @@ func TestCloudflareDNSLifecycle(t *testing.T) {
 func TestCloudflareDNSOwnership(t *testing.T) {
 	for _, marker := range []string{"", "outside-owner"} {
 		t.Run(marker, func(t *testing.T) {
-			intent := dnsIntent(t, "1.1.1.1")
+			intent := dnsIntent("1.1.1.1")
 			foreign := wireRecord(intent)
 			foreign["comment"] = marker
 			list := cf("GET", dnsList, []jsonObject{foreign})
@@ -149,7 +147,7 @@ func TestCloudflareDNSOwnership(t *testing.T) {
 }
 
 func TestCloudflareLostDNSResponse(t *testing.T) {
-	intent := dnsIntent(t, "1.1.1.1")
+	intent := dnsIntent("1.1.1.1")
 	list := cf("GET", dnsList, []jsonObject{wireRecord(intent)})
 	steps := dnsCalls(cf("GET", dnsList, []jsonObject{}), providerFailure("POST", dnsPath, 502), list)
 	steps = append(steps, dnsCalls(list, providerFailure("DELETE", dnsPath+"/"+recordID, 502), list)...)
@@ -284,13 +282,9 @@ func TestCloudflareScopeRejectsForeignZone(t *testing.T) {
 		"id": zoneID, "name": "example.test", "account": jsonObject{"id": tokenID},
 	})}
 	dns := newCloudflare(t, steps).DNS()
-	intent := dnsIntent(t, "1.1.1.1")
-	otherMarker, err := providers.DNSOwnerMarker(ports.ID{10}, route)
-	if err != nil {
-		t.Fatal(err)
-	}
+	intent := dnsIntent("1.1.1.1")
 	foreign := intent
-	foreign.Record.OwnerMarker = otherMarker
+	foreign.Record.OwnerMarker = "codename:0a000000:05000000-0000-0000-0000-000000000000"
 	if _, err := dns.Ensure(t.Context(), zone, foreign); !errors.Is(err, errcode.REQ006) {
 		t.Fatalf("another installation marker accepted: %v", err)
 	}
@@ -333,11 +327,11 @@ func TestCloudflareTunnelCollisionAndStoredRef(t *testing.T) {
 	}
 }
 
-func TestCloudflarePartialPublishCompensatesCreatedTunnel(t *testing.T) {
+func TestCloudflareDNSFailureAllowsCreatedTunnelCleanup(t *testing.T) {
 	owner := ports.OwnerProof{InstallationID: installation, Marker: "fixture-owner"}
 	name := "codename-" + installation.String() + "-" + ports.ID(group).String()
 	remote := jsonObject{"id": tunnelID, "name": name, "account_tag": accountID, "config_src": "cloudflare"}
-	intent := dnsIntent(t, tunnelID+".cfargotunnel.com")
+	intent := dnsIntent(tunnelID + ".cfargotunnel.com")
 	intent.Record.Type, intent.Proxy = "CNAME", true
 	steps := append(tunnelPolicy(), cf("GET", tunnelsPath+"?is_deleted=false&name="+name, []jsonObject{}), cf("POST", tunnelsPath, remote))
 	steps = append(steps, dnsCalls(cf("GET", dnsList, []jsonObject{}), providerFailure("POST", dnsPath, 403))...)
@@ -350,23 +344,16 @@ func TestCloudflarePartialPublishCompensatesCreatedTunnel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	configure := func(ctx context.Context) (providers.Undo, error) {
-		receipt, err := tunnel.EnsureBound(ctx, group, ports.OwnedTunnelIntent{Owner: owner, Account: account})
-		if err != nil || !receipt.Created {
-			return nil, err
-		}
-		return func(ctx context.Context) error { return tunnel.DeleteOwned(ctx, receipt.Ref, owner) }, nil
+	receipt, err := tunnel.EnsureBound(t.Context(), group, ports.OwnedTunnelIntent{Owner: owner, Account: account})
+	if err != nil || !receipt.Created {
+		t.Fatalf("expected a newly created tunnel: %+v %v", receipt, err)
 	}
-	bind := func(ctx context.Context) (providers.Undo, error) {
-		_, err := adapter.DNS().Ensure(ctx, zone, intent)
-		return nil, err
-	}
-	err = providers.Publish(t.Context(), configure, bind, func(context.Context) error {
-		t.Error("failed publication reached durable acceptance")
-		return nil
-	})
+	_, err = adapter.DNS().Ensure(t.Context(), zone, intent)
 	if !errors.Is(err, errcode.PROVIDER001) {
-		t.Fatalf("expected DNS error after tunnel compensation: %v", err)
+		t.Fatalf("expected DNS permission error: %v", err)
+	}
+	if err := tunnel.DeleteOwned(t.Context(), receipt.Ref, owner); err != nil {
+		t.Fatalf("created tunnel cleanup failed: %v", err)
 	}
 	checkCanary(t, err)
 }
@@ -461,9 +448,9 @@ func TestCloudflareRejectsMalformedDNSResponse(t *testing.T) {
 }
 
 func TestCloudflareUpdateRequiresPreviousValue(t *testing.T) {
-	current := dnsIntent(t, "1.1.1.1")
-	previous := dnsIntent(t, "9.9.9.9")
-	desired := dnsIntent(t, "8.8.8.8")
+	current := dnsIntent("1.1.1.1")
+	previous := dnsIntent("9.9.9.9")
+	desired := dnsIntent("8.8.8.8")
 	dns := newCloudflare(t, dnsCalls(cf("GET", dnsList, []jsonObject{wireRecord(current)}))).DNS()
 	err := dns.UpdateOwned(t.Context(), ports.ProviderRecordState{Ref: recordID, Record: previous.Record}, desired)
 	if !errors.Is(err, errcode.DNS001) {
