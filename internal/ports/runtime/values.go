@@ -18,6 +18,7 @@ type (
 )
 
 type ResolvedPlacement struct {
+	Docker        *DockerPlacement
 	Resource      ResourceRef
 	Target        TargetRef
 	ApplicationID ID
@@ -28,6 +29,7 @@ type ResolvedPlacement struct {
 type CapabilitySet struct {
 	Runtime        work.RuntimeKind
 	Version        string
+	APIVersion     string
 	RoutingProfile string
 	Controller     string
 	Class          string
@@ -48,6 +50,7 @@ type RuntimePlan struct {
 }
 
 type Observation struct {
+	Docker       []DockerReplica
 	Resource     ResourceRef
 	Target       TargetRef
 	RevisionID   ID
