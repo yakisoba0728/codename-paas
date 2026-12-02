@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/codename-dev/codename/internal/platform/work"
 )
 
 func TestClock_AdvanceAndStop(t *testing.T) {
@@ -34,10 +36,10 @@ func TestClock_AdvanceAndStop(t *testing.T) {
 }
 
 func TestIDs_SequenceAndExhaustion(t *testing.T) {
-	values := []string{"first", "second"}
+	values := []work.ID{{1}, {2}}
 	source := NewIDs(values...)
-	values[0] = "mutated"
-	for _, want := range []string{"first", "second"} {
+	values[0] = work.ID{3}
+	for _, want := range []work.ID{{1}, {2}} {
 		if got, err := source.New(); err != nil || got != want {
 			t.Fatalf("got %q, %v; want %q", got, err, want)
 		}

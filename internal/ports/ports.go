@@ -3,6 +3,9 @@ package ports
 import (
 	"context"
 	"time"
+
+	"github.com/codename-dev/codename/internal/platform/clock"
+	"github.com/codename-dev/codename/internal/platform/id"
 )
 
 type Repository interface {
@@ -106,17 +109,9 @@ type StepUpAuthenticator interface {
 	Verify(context.Context, HumanSession, ChallengeID, MFAEvidence) (StepUpToken, error)
 	ConsumeInTx(context.Context, TenantTx, HumanSession, ActionIntent, StepUpToken) (StepUpReceipt, error)
 }
-type Clock interface {
-	Now() time.Time
-	NewTimer(time.Duration) Timer
-}
-type Timer interface {
-	C() <-chan time.Time
-	Stop() bool
-}
-type IDSource interface {
-	New() (ID, error)
-}
+type Clock = clock.Clock
+type Timer = clock.Timer
+type IDSource = id.IDSource
 
 type SecretStore interface {
 	StageInTx(context.Context, TenantTx, PlanRef, SecretPurpose, WriteOnlyValue) (StagedValueRef, error)
@@ -149,9 +144,6 @@ type ProviderMaterialIntake interface {
 	AcceptIssued(context.Context, ApprovedStepRef, SealedProviderMaterial) (SecretVersionRef, error)
 }
 
-type Egress interface {
-	Do(context.Context, ApprovedDestination, BoundedRequest) (BoundedResponse, error)
-}
 type TriggerSource interface {
 	ObserveApprovedRef(context.Context, SourceConnectionRef, ApprovedGitRef) (SourceRevision, error)
 	AcceptDelivery(context.Context, VerifiedDelivery) (SourceRevision, error)

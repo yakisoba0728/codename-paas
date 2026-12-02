@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 const (
@@ -28,25 +29,9 @@ var (
 	ErrResponseSize = errors.New("egress response body exceeded limit")
 )
 
-// BoundedRequest is a single request inside an approved destination.
-type BoundedRequest struct {
-	Method string
-	URL    string
-	Header http.Header
-	Body   []byte
-}
-
-// BoundedResponse holds a fully read response within the configured limits.
-type BoundedResponse struct {
-	Status int
-	Header http.Header
-	Body   []byte
-}
-
-// Egress is the shared bounded outbound HTTP port.
-type Egress interface {
-	Do(context.Context, ApprovedDestination, BoundedRequest) (BoundedResponse, error)
-}
+type BoundedRequest = ports.BoundedRequest
+type BoundedResponse = ports.BoundedResponse
+type Egress = ports.Egress
 
 type Client struct {
 	lookup lookupIP
@@ -79,7 +64,7 @@ func (client *Client) Do(ctx context.Context, destination ApprovedDestination, i
 		MaxResponseHeaderBytes: maxHeaders, TLSHandshakeTimeout: 4 * time.Second,
 		ResponseHeaderTimeout: callTimeout,
 	}
-	httpClient := &http.Client{Transport: transport, CheckRedirect: destination.redirect}
+	httpClient := &http.Client{Transport: transport, CheckRedirect: redirectPolicy(destination)}
 	response, err := httpClient.Do(request)
 	if err != nil {
 		return BoundedResponse{}, transportError(err)
@@ -89,17 +74,13 @@ func (client *Client) Do(ctx context.Context, destination ApprovedDestination, i
 }
 
 func newRequest(ctx context.Context, destination ApprovedDestination, input BoundedRequest) (*http.Request, error) {
-	candidate, err := parseURL(input.URL)
+	candidate, err := destination.ResolveURL(input.URL)
 	if err != nil {
-		return nil, err
-	}
-	if err := destination.check(candidate); err != nil {
 		return nil, err
 	}
 	if !validMethod(input.Method) || len(input.Body) > maxBody || !validHeaders(input.Header) {
 		return nil, ErrRequest
 	}
-	candidate.Host = destination.address()
 	request, err := http.NewRequestWithContext(ctx, input.Method, candidate.String(), bytes.NewReader(input.Body))
 	if err != nil {
 		return nil, ErrRequest
@@ -135,21 +116,19 @@ func validHeaders(headers http.Header) bool {
 	return true
 }
 
-func (destination ApprovedDestination) redirect(request *http.Request, previous []*http.Request) error {
-	if len(previous) > maxRedirects || (previous[0].Method != http.MethodGet && previous[0].Method != http.MethodHead) {
-		return ErrDestination
+func redirectPolicy(destination ApprovedDestination) func(*http.Request, []*http.Request) error {
+	return func(request *http.Request, previous []*http.Request) error {
+		if len(previous) > maxRedirects || (previous[0].Method != http.MethodGet && previous[0].Method != http.MethodHead) {
+			return ErrDestination
+		}
+		candidate, err := destination.ResolveURL(request.URL.String())
+		if err != nil {
+			return err
+		}
+		request.URL = candidate
+		request.Header.Del("Referer")
+		return nil
 	}
-	candidate, err := parseURL(request.URL.String())
-	if err != nil {
-		return err
-	}
-	if err := destination.check(candidate); err != nil {
-		return err
-	}
-	candidate.Host = destination.address()
-	request.URL = candidate
-	request.Header.Del("Referer")
-	return nil
 }
 
 func transportError(err error) error {
@@ -176,3 +155,5 @@ func readResponse(response *http.Response) (BoundedResponse, error) {
 	}
 	return BoundedResponse{Status: response.StatusCode, Header: response.Header, Body: data}, nil
 }
+
+var _ ports.Egress = (*Client)(nil)

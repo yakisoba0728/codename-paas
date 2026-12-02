@@ -79,7 +79,7 @@ func TestSecurity_DNSAddresses(t *testing.T) {
 				return nil, ErrDestination
 			}
 			destination := approved(t, "https://example.com")
-			_, err := client.dialApproved(t.Context(), destination, "tcp", destination.address())
+			_, err := client.dialApproved(t.Context(), destination, "tcp", destination.Address())
 			if !errors.Is(err, ErrDestination) {
 				t.Fatalf("blocked DNS address: %v", err)
 			}
@@ -105,14 +105,14 @@ func TestSecurity_DialPinsLiteral(t *testing.T) {
 	if _, err := client.dialApproved(t.Context(), destination, "tcp", "other.example:8443"); !errors.Is(err, ErrDestination) {
 		t.Errorf("wrong dial address: %v", err)
 	}
-	if _, err := client.dialApproved(t.Context(), destination, "tcp", destination.address()); !errors.Is(err, unreachable) {
+	if _, err := client.dialApproved(t.Context(), destination, "tcp", destination.Address()); !errors.Is(err, unreachable) {
 		t.Errorf("pinned dial: %v", err)
 	}
 	if got := strings.Join(addresses, " "); got != "[2606:4700:4700::1111]:8443 8.8.8.8:8443" {
 		t.Fatalf("dial arguments %q", got)
 	}
 	literal := approved(t, "https://[2606:4700:4700::1111]/")
-	if got, err := client.resolve(t.Context(), literal.host); err != nil || len(got) != 1 || got[0].String() != literal.host {
+	if got, err := client.resolve(t.Context(), literal.Host()); err != nil || len(got) != 1 || got[0].String() != literal.Host() {
 		t.Fatalf("literal result %v, %v", got, err)
 	}
 }
