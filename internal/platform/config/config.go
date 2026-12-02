@@ -19,7 +19,7 @@ const maxFileBytes = 64 << 10
 
 var (
 	ErrPath   = errors.New("configuration path is invalid")
-	ErrFile   = errors.New("configuration file must be owner-only, regular and within the size limit")
+	ErrFile   = errors.New("configuration file must be owner-only, owned by root or the effective user, regular and within the size limit")
 	ErrDecode = errors.New("configuration must be a JSON object with known, unique, non-null fields")
 	ErrValues = errors.New("configuration values are out of range")
 )
@@ -67,7 +67,7 @@ func (config Config) Validate() error {
 	return nil
 }
 
-// Load reads a bounded JSON file from an already trusted configuration directory.
+// Load reads a bounded JSON file from an already trusted configuration directory. The file must belong to root or the effective user.
 func Load(ctx context.Context, root *os.Root, name string) (Config, error) {
 	if err := ctx.Err(); err != nil {
 		return Config{}, err
@@ -107,7 +107,7 @@ func readFile(root *os.Root, name string) ([]byte, error) {
 }
 
 func privateFile(info os.FileInfo) bool {
-	return info.Mode().IsRegular() && info.Mode().Perm() == 0o600 && info.Size() <= maxFileBytes
+	return info.Mode().IsRegular() && validate.OwnedByRootOrUser(info) && info.Mode().Perm() == 0o600 && info.Size() <= maxFileBytes
 }
 
 func decode(data []byte) (Config, error) {
