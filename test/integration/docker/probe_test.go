@@ -1,3 +1,5 @@
+//go:build integration
+
 package docker_test
 
 import (
@@ -49,7 +51,7 @@ func run(ctx context.Context, n node, id string, stdin []byte, args ...string) (
 
 func assertHTTP(t *testing.T, n node, id string, item runtime.DockerReplica, body string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(n.ctx, 15*time.Second)
 	defer cancel()
 	for ctx.Err() == nil {
 		got, code, err := wget(ctx, n, id, item)
@@ -67,7 +69,7 @@ func assertHTTP(t *testing.T, n node, id string, item runtime.DockerReplica, bod
 
 func assertUnreachable(t *testing.T, n node, id string, item runtime.DockerReplica) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(n.ctx, 5*time.Second)
 	defer cancel()
 	got, code, err := wget(ctx, n, id, item)
 	if err != nil || code == 0 {
@@ -82,7 +84,7 @@ func wget(ctx context.Context, n node, id string, item runtime.DockerReplica) (s
 
 func updateVolume(t *testing.T, n node, id string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(n.ctx, 5*time.Second)
 	defer cancel()
 	output, code, err := run(ctx, n, id, []byte("redeploy-keeps-this\n"), "/bin/busybox", "tee", "/data/index.html")
 	if err != nil || code != 0 {

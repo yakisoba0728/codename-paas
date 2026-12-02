@@ -1,19 +1,17 @@
+//go:build integration
+
 package docker_test
 
 import (
 	"context"
-	"encoding/hex"
-	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	adapter "github.com/codename-dev/codename/internal/adapters/docker"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	planner "github.com/codename-dev/codename/internal/runtimeplan/docker"
+	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
@@ -21,52 +19,44 @@ import (
 const fixtureBody = "cn-r3a-ready\n"
 
 type node struct {
+	ctx      context.Context
 	engine   *client.Client
 	executor *adapter.Executor
 	target   work.TargetRef
 }
 
 func TestDinD(t *testing.T) {
-	root := os.Getenv("CN_R3A_DOCKER_ROOT")
-	if root == "" {
-		t.Skip("deploy/lab/docker/run.sh로 독립 Docker 데몬을 시작하세요")
-	}
-	image := os.Getenv("CN_R3A_DOCKER_IMAGE")
-	repo, encoded, ok := strings.Cut(image, "@sha256:")
-	if !ok {
-		t.Fatal("랩 이미지 digest 누락")
-	}
-	bytes := must(hex.DecodeString(encoded))
-	if len(bytes) != len(work.Digest{}) {
-		t.Fatal("랩 이미지 digest 길이 오류")
-	}
+	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r3a-", UnixSocket: true})
 	var nodes [3]node
-	for i := range nodes {
-		nodes[i] = newNode(t, filepath.Join(root, fmt.Sprint(i), "docker.sock"), byte(i))
+	for i, lab := range labs {
+		nodes[i] = newNode(t, ctx, lab, byte(i))
 	}
+	digest := loadFixture(t, ctx, nodes, labs[0].ImageID)
+	image := fixtureRepo + "@sha256:" + digest.String()
+	repo := fixtureRepo
 	t.Run("same OCI digest and isolated networks", func(t *testing.T) {
-		testPlacement(t, nodes, image, repo, work.Digest(bytes))
+		testPlacement(t, nodes, image, repo, digest)
 	})
 	t.Run("single writer and retained data", func(t *testing.T) {
-		testPinnedVolume(t, nodes, repo, work.Digest(bytes))
+		testPinnedVolume(t, nodes, repo, digest)
 	})
 	t.Run("foreign collisions", func(t *testing.T) {
-		testForeign(t, nodes[2], image, repo, work.Digest(bytes))
+		testForeign(t, nodes[2], image, repo, digest)
 	})
 }
 
-func newNode(t *testing.T, socket string, index byte) node {
+func newNode(t *testing.T, ctx context.Context, lab testkit.DinDNode, index byte) node {
 	t.Helper()
-	engine := must(client.New(client.WithHost("unix://" + socket)))
+	engine := must(lab.NewClient())
 	t.Cleanup(func() { check(t, engine.Close()) })
 	target := work.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{10, index}, AgentID: work.ID{11, index}}
 	executor := must(adapter.New(engine, work.ID{1}, target))
-	caps := must(executor.Capabilities(t.Context(), target))
+	caps := must(executor.Capabilities(ctx, target))
 	if caps.Version != "29.10.1" || caps.APIVersion != "1.57" || len(caps.Diagnostics) != 0 {
 		t.Fatalf("Docker 능력 협상 실패: %+v", caps)
 	}
-	t.Logf("node=%d engine=%s api=%s", index, caps.Version, caps.APIVersion)
-	return node{engine: engine, executor: executor, target: target}
+	t.Logf("node=%s engine=%s api=%s", lab.Name, caps.Version, caps.APIVersion)
+	return node{ctx: ctx, engine: engine, executor: executor, target: target}
 }
 
 func placement(n node, resource byte, repo string, digest work.Digest) runtime.ResolvedPlacement {
@@ -95,7 +85,7 @@ func bind(target work.TargetRef, action work.TypedAction) runtime.VerifiedEnvelo
 func apply(t *testing.T, n node, in runtime.ResolvedPlacement) {
 	t.Helper()
 	p := plan(t, n, in)
-	report := must(n.executor.Apply(t.Context(), bind(n.target, p.Actions[0])))
+	report := must(n.executor.Apply(n.ctx, bind(n.target, p.Actions[0])))
 	if report.Outcome != runtime.OutcomeObserved || report.Resource != in.Resource {
 		t.Fatalf("적용 영수증 불일치: %+v", report)
 	}
@@ -103,7 +93,7 @@ func apply(t *testing.T, n node, in runtime.ResolvedPlacement) {
 
 func observe(t *testing.T, n node, in runtime.ResolvedPlacement) runtime.Observation {
 	t.Helper()
-	return must(n.executor.Observe(t.Context(), n.target, in.Resource))
+	return must(n.executor.Observe(n.ctx, n.target, in.Resource))
 }
 
 func onlyReplica(t *testing.T, n node, in runtime.ResolvedPlacement, running bool) runtime.DockerReplica {
@@ -132,7 +122,7 @@ func testPlacement(t *testing.T, nodes [3]node, image, repo string, digest work.
 		in.Docker.Replicas = 3
 		apply(t, n, in)
 		item := onlyReplica(t, n, in, true)
-		assertHTTP(t, n, containerID(t.Context(), n, in), item, fixtureBody)
+		assertHTTP(t, n, containerID(n.ctx, n, in), item, fixtureBody)
 		t.Logf("node=%d digest=sha256:%s HTTP 응답 확인", i, digest)
 	}
 	testStatelessReplacement(t, nodes[1], placement(nodes[1], 20, repo, digest))
@@ -140,12 +130,12 @@ func testPlacement(t *testing.T, nodes [3]node, image, repo string, digest work.
 	in := placement(n, 21, repo, digest)
 	in.Docker.EnvironmentID = work.ID{33}
 	apply(t, n, in)
-	foreign := must(n.engine.ContainerCreate(t.Context(), client.ContainerCreateOptions{
+	foreign := must(n.engine.ContainerCreate(n.ctx, client.ContainerCreateOptions{
 		Name: "cn-r3a-foreign", Image: image, HostConfig: &container.HostConfig{NetworkMode: "none"},
 	}))
-	must(n.engine.ContainerStart(t.Context(), foreign.ID, client.ContainerStartOptions{}))
+	must(n.engine.ContainerStart(n.ctx, foreign.ID, client.ContainerStartOptions{}))
 	other := onlyReplica(t, n, placement(n, 20, repo, digest), true)
-	assertUnreachable(t, n, containerID(t.Context(), n, in), other)
+	assertUnreachable(t, n, containerID(n.ctx, n, in), other)
 	testStopRestart(t, n, in, foreign.ID)
 }
 
@@ -160,7 +150,7 @@ func testStatelessReplacement(t *testing.T, n node, prior runtime.ResolvedPlacem
 	if len(candidates) != 2 || candidates[0].RevisionID != next.RevisionID || candidates[1].RevisionID != prior.RevisionID {
 		t.Fatalf("신규·기존 리비전 관측 불일치: %+v", candidates)
 	}
-	priorID := containerID(t.Context(), n, prior)
+	priorID := containerID(n.ctx, n, prior)
 	for _, item := range candidates {
 		if !item.Running {
 			t.Fatalf("트래픽 전환 전에 중단된 후보: %+v", item)
@@ -171,12 +161,12 @@ func testStatelessReplacement(t *testing.T, n node, prior runtime.ResolvedPlacem
 	prior.Docker.Operation = runtime.DockerRetire
 	apply(t, n, prior)
 	item := onlyReplica(t, n, next, true)
-	assertHTTP(t, n, containerID(t.Context(), n, next), item, fixtureBody)
+	assertHTTP(t, n, containerID(n.ctx, n, next), item, fixtureBody)
 }
 
 func testStopRestart(t *testing.T, n node, in runtime.ResolvedPlacement, foreignID string) {
 	t.Helper()
-	ctx := t.Context()
+	ctx := n.ctx
 	before := must(n.engine.ContainerInspect(ctx, foreignID, client.ContainerInspectOptions{}))
 	original := containerID(ctx, n, in)
 	in.Docker.Operation = runtime.DockerStop
@@ -211,9 +201,9 @@ func testPinnedVolume(t *testing.T, nodes [3]node, repo string, digest work.Dige
 	in := placement(primary, 30, repo, digest)
 	in.Docker.Volumes = []runtime.DockerVolume{{ClaimID: work.ID{31}, PinnedTargetID: primary.target.TargetID, MountPath: "/data"}}
 	apply(t, primary, in)
-	updateVolume(t, primary, containerID(t.Context(), primary, in))
+	updateVolume(t, primary, containerID(primary.ctx, primary, in))
 	const body = "redeploy-keeps-this\n"
-	assertHTTP(t, primary, containerID(t.Context(), primary, in), onlyReplica(t, primary, in, true), body)
+	assertHTTP(t, primary, containerID(primary.ctx, primary, in), onlyReplica(t, primary, in, true), body)
 	action := must(runtime.NewDockerAction(in))
 
 	for _, secondary := range nodes[1:] {
@@ -223,7 +213,7 @@ func testPinnedVolume(t *testing.T, nodes [3]node, repo string, digest work.Dige
 			t.Fatal("고정 대상 밖에 두 번째 writer를 계획함")
 		}
 		rejected(t, secondary, action, "E-RUN-002")
-		volumes := must(secondary.engine.VolumeList(t.Context(), client.VolumeListOptions{}))
+		volumes := must(secondary.engine.VolumeList(primary.ctx, client.VolumeListOptions{}))
 		if len(observe(t, secondary, wrong).Docker) != 0 || len(volumes.Items) != 0 {
 			t.Fatal("고정 대상 밖에 컨테이너 또는 볼륨이 생성됨")
 		}
@@ -249,7 +239,7 @@ func testPinnedVolume(t *testing.T, nodes [3]node, repo string, digest work.Dige
 	apply(t, primary, in)
 	in.Docker.Operation = runtime.DockerRemoveVolume
 	apply(t, primary, in)
-	volumes := must(primary.engine.VolumeList(t.Context(), client.VolumeListOptions{}))
+	volumes := must(primary.engine.VolumeList(primary.ctx, client.VolumeListOptions{}))
 	if len(volumes.Items) != 0 {
 		t.Fatal("명시적으로 제거한 볼륨이 남음")
 	}
@@ -262,10 +252,10 @@ func assertOnlyWriter(t *testing.T, n node, in runtime.ResolvedPlacement, body s
 	if len(writers) != 1 || writers[0].RevisionID != in.RevisionID {
 		t.Fatalf("writer 상태 불일치: %+v", items)
 	}
-	list := must(n.engine.ContainerList(t.Context(), client.ContainerListOptions{
+	list := must(n.engine.ContainerList(n.ctx, client.ContainerListOptions{
 		Filters: client.Filters{}.Add("volume", "cn-vol-"+in.Docker.Volumes[0].ClaimID.String()),
 	}))
-	if len(list.Items) != 1 || list.Items[0].ID != containerID(t.Context(), n, in) {
+	if len(list.Items) != 1 || list.Items[0].ID != containerID(n.ctx, n, in) {
 		t.Fatalf("볼륨에 연결된 실행 중 컨테이너 수: %d", len(list.Items))
 	}
 	assertHTTP(t, n, list.Items[0].ID, writers[0], body)
@@ -273,7 +263,7 @@ func assertOnlyWriter(t *testing.T, n node, in runtime.ResolvedPlacement, body s
 
 func testForeign(t *testing.T, n node, image, repo string, digest work.Digest) {
 	t.Helper()
-	ctx := t.Context()
+	ctx := n.ctx
 	in := placement(n, 40, repo, digest)
 	foreign := must(n.engine.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: name(in), Image: image, HostConfig: &container.HostConfig{NetworkMode: "none"},
@@ -291,7 +281,7 @@ func testForeign(t *testing.T, n node, image, repo string, digest work.Digest) {
 
 func rejected(t *testing.T, n node, action work.TypedAction, code string) {
 	t.Helper()
-	receipt, err := n.executor.Apply(t.Context(), bind(n.target, action))
+	receipt, err := n.executor.Apply(n.ctx, bind(n.target, action))
 	if err == nil || receipt.Outcome != runtime.OutcomeRejected || receipt.Code != code {
 		t.Fatalf("거부 결과 불일치: %+v (%v), 기대 %s", receipt, err, code)
 	}
