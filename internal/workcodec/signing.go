@@ -80,7 +80,8 @@ func WorkKeyInput(envelope *agentv1.SignedEnvelope) ([]byte, error) {
 		return nil, ErrNonCanonical
 	}
 	action, err := InputAction(envelope.Input)
-	if err != nil || int32(action) != int32(envelope.Action) {
+	declared, declaredErr := actionKind(envelope.Action)
+	if err != nil || declaredErr != nil || action != declared {
 		return nil, errors.New("envelope action does not match work input")
 	}
 	input := envelope.Input

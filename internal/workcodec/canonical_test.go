@@ -108,3 +108,16 @@ func TestRouteAddressOrderAndCanonicalSpelling(t *testing.T) {
 		}
 	}
 }
+
+func TestSignedProtobufVarint(t *testing.T) {
+	message := &timestamppb.Timestamp{Seconds: -1}
+	encoded, err := Canonical(message)
+	expected := []byte{0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}
+	if err != nil || !bytes.Equal(encoded, expected) {
+		t.Fatalf("negative seconds: got %x, want %x: %v", encoded, expected, err)
+	}
+	decoded := new(timestamppb.Timestamp)
+	if err := Decode(encoded, decoded); err != nil || decoded.Seconds != -1 {
+		t.Fatalf("failed to preserve signed seconds: %v", err)
+	}
+}

@@ -52,6 +52,7 @@ type Observation struct {
 	Target       TargetRef
 	RevisionID   ID
 	Ready        bool
+	Conditions   []work.ResourceCondition
 	ObservedAt   time.Time
 	RouteAddress *RouteAddressEvidence
 }

@@ -16,6 +16,7 @@ type AgentRole uint8
 type RuntimeKind uint8
 type ActionKind uint16
 type StepNumber uint32
+type ResourceCondition uint8
 
 const (
 	ScopeInstallation ScopeKind = iota + 1
@@ -48,6 +49,13 @@ const (
 	ActionApplyAgentUpgrade
 	ActionEnsureTunnelConnector
 	ActionRetireTunnelConnector
+)
+
+const (
+	ResourceReady ResourceCondition = iota + 1
+	ResourceServing
+	ResourceMissing
+	ResourceIsolationDegraded
 )
 
 type WorkKey struct {

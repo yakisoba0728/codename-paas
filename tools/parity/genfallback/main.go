@@ -9,7 +9,6 @@ import (
 	"go/token"
 	"log"
 	"os"
-	"path/filepath"
 )
 
 func main() {
@@ -22,7 +21,17 @@ func main() {
 }
 
 func generate(dir string) error {
-	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, "server.gen.go"), nil, 0)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	server, err := root.Open("server.gen.go")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = server.Close() }()
+	file, err := parser.ParseFile(token.NewFileSet(), server.Name(), server, 0)
 	if err != nil {
 		return err
 	}
@@ -93,5 +102,5 @@ func (unexposedResponse) Visit%[1]sResponse(w http.ResponseWriter) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "unexposed.gen.go"), code, 0o644)
+	return root.WriteFile("unexposed.gen.go", code, 0o644)
 }

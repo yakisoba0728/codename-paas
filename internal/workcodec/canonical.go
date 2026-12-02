@@ -9,7 +9,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -149,12 +148,15 @@ func varintValue(field protoreflect.FieldDescriptor, value protoreflect.Value) (
 	case protoreflect.Uint32Kind, protoreflect.Uint64Kind:
 		return value.Uint(), true
 	case protoreflect.Int32Kind, protoreflect.Int64Kind:
-		return uint64(value.Int()), true
+		return signedVarint(value.Int()), true
 	case protoreflect.Sint32Kind, protoreflect.Sint64Kind:
 		return protowire.EncodeZigZag(value.Int()), true
 	case protoreflect.EnumKind:
 		n := value.Enum()
-		return uint64(n), n != 0 && field.Enum().Values().ByNumber(n) != nil
+		if n <= 0 || field.Enum().Values().ByNumber(n) == nil {
+			return 0, false
+		}
+		return uint64(n), true
 	case protoreflect.Sfixed32Kind, protoreflect.Fixed32Kind, protoreflect.FloatKind,
 		protoreflect.Sfixed64Kind, protoreflect.Fixed64Kind, protoreflect.DoubleKind,
 		protoreflect.StringKind, protoreflect.BytesKind, protoreflect.MessageKind, protoreflect.GroupKind:
@@ -162,6 +164,16 @@ func varintValue(field protoreflect.FieldDescriptor, value protoreflect.Value) (
 	default:
 		return 0, false
 	}
+}
+
+// Signed int32/int64 use two's complement protobuf varints.
+func signedVarint(value int64) uint64 {
+	const signBit = 1 << 63
+	lowBits := uint64(value & (signBit - 1))
+	if value < 0 {
+		return lowBits | signBit
+	}
+	return lowBits
 }
 
 func canonicalID(field protoreflect.FieldDescriptor, value string) bool {
@@ -174,39 +186,4 @@ func canonicalID(field protoreflect.FieldDescriptor, value string) bool {
 	}
 	_, err := work.ParseID(value)
 	return err == nil
-}
-
-func InputAction(input *agentv1.WorkInput) (work.ActionKind, error) {
-	if input == nil {
-		return 0, ErrNonCanonical
-	}
-	message := input.ProtoReflect()
-	field := message.WhichOneof(message.Descriptor().Oneofs().ByName("action"))
-	if field == nil || !message.Get(field).Message().IsValid() {
-		return 0, ErrNonCanonical
-	}
-	switch agentv1.Action_value["ACTION_"+strings.ToUpper(string(field.Name()))] {
-	case int32(agentv1.Action_ACTION_ENSURE_REVISION):
-		return work.ActionEnsureRevision, nil
-	case int32(agentv1.Action_ACTION_SET_REPLICAS):
-		return work.ActionSetReplicas, nil
-	case int32(agentv1.Action_ACTION_RETIRE_REVISION):
-		return work.ActionRetireRevision, nil
-	case int32(agentv1.Action_ACTION_ENSURE_VOLUME):
-		return work.ActionEnsureVolume, nil
-	case int32(agentv1.Action_ACTION_APPLY_ROUTE):
-		return work.ActionApplyRoute, nil
-	case int32(agentv1.Action_ACTION_RUN_BUILD):
-		return work.ActionRunBuild, nil
-	case int32(agentv1.Action_ACTION_DELIVER_SECRET):
-		return work.ActionDeliverSecret, nil
-	case int32(agentv1.Action_ACTION_APPLY_AGENT_UPGRADE):
-		return work.ActionApplyAgentUpgrade, nil
-	case int32(agentv1.Action_ACTION_ENSURE_TUNNEL_CONNECTOR):
-		return work.ActionEnsureTunnelConnector, nil
-	case int32(agentv1.Action_ACTION_RETIRE_TUNNEL_CONNECTOR):
-		return work.ActionRetireTunnelConnector, nil
-	default:
-		return 0, ErrNonCanonical
-	}
 }
