@@ -4,13 +4,15 @@
 IR ?=
 PROVIDER_MODE ?= mock
 CI_CHECK := ./scripts/ci/check
-CI_TARGETS := ci-preflight lint vet arch-lint test boot-smoke cover vuln sec build gen generate check-boundaries check-contracts check-generated test-race \
-	scan-security test-migrations test-docker test-k3s test-providers test-regression test-e2e \
-	test-upgrade-restore ci-pr ci-round ci-nightly ci-rc ci-clean
+BLUEPRINT_DIR ?= $(abspath ../final/blueprint)
+PG_TARGETS := sync-postgres check-postgres-source gen-sql check-sql-generated test-migrations ci-pr ci-round cover test-race
+CI_TARGETS := ci-preflight lint vet arch-lint test boot-smoke vuln sec build gen generate check-boundaries check-contracts check-generated \
+	scan-security test-docker test-k3s test-providers test-regression test-e2e \
+	test-upgrade-restore ci-nightly ci-rc ci-clean
 
 export IR PROVIDER_MODE
 
-.PHONY: $(CI_TARGETS)
+.PHONY: $(CI_TARGETS) $(PG_TARGETS)
 
 ci-preflight: ## 도구·이미지 버전, 포트, 격리 자원, 자격 모드 사전 검사
 lint: ## gofmt·Staticcheck·golangci-lint, 보안 억제 주석·TODO 검사
@@ -29,7 +31,6 @@ check-contracts: ## OpenAPI·protobuf 호환성, 예제·표면 패리티, 등�
 check-generated: ## OpenAPI·protobuf·sqlc·카탈로그 재생성 및 전체 diff
 test-race: ## 전체 경합 시험 및 핵심 패키지별 statement 커버리지
 scan-security: ## govulncheck·gosec와 배포 SBOM 허용 라이선스
-test-migrations: ## 실제 PostgreSQL 빈 설치, 직전 데이터 승격, 왕복, 중단과 재개
 test-docker: ## Docker 단일 셀과 독립 DinD 3개, 라우트 원자 교체
 test-k3s: ## 호스트 Gateway와 일회용 k3s의 Ingress·Gateway 참조 조합
 test-providers: ## PROVIDER_MODE=mock이 기본. live는 보호된 야간/RC 시험 전용
@@ -44,3 +45,29 @@ ci-clean: ## RUN_ID에 결속한 시험 자원 정리와 잔여 자원 보고
 
 $(CI_TARGETS):
 	@$(CI_CHECK) "$@"
+
+sync-postgres:
+	@./db/migrations/sync-blueprint sync "$(BLUEPRINT_DIR)"
+
+check-postgres-source:
+	@./db/migrations/sync-blueprint check "$(BLUEPRINT_DIR)"
+
+gen-sql:
+	@./test/integration/postgres/sqlc generate
+
+check-sql-generated:
+	@./test/integration/postgres/sqlc check
+
+test-migrations: check-sql-generated
+	@python3 -I ./test/integration/postgres/run.py
+
+ci-pr cover test-race: check-sql-generated
+	@python3 -I ./test/integration/postgres/run.py "$@"
+
+ifeq ($(IR),0)
+ci-round: check-sql-generated
+	@python3 -I ./test/integration/postgres/run.py "$@"
+else
+ci-round:
+	@$(CI_CHECK) "$@"
+endif
