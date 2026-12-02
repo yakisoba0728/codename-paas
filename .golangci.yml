@@ -101,6 +101,10 @@ linters:
       - linters: [forbidigo]
         path: '^internal/transport/(egress|agentwire|cpipc)/'
         text: '원시 연결은 지정 전송 경계'
+      - linters: [forbidigo]
+        path: '^test/integration/api/unix_transport_test\.go$'
+        text: '원시 연결은 지정 전송 경계'
+        source: '^\s*return \(&net\.Dialer\{\}\)\.DialContext\(ctx, "unix", socket\)\s*$'
 formatters:
   enable:
     - gofmt
