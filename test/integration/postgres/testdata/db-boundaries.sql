@@ -1,0 +1,342 @@
+-- 격리 DB의 0001 Up과 QA4 seed.sql 적용 뒤 실행한다.
+DO $checks$
+DECLARE
+    item record;
+BEGIN
+    FOR item IN SELECT * FROM (VALUES
+        ('H1','enrollments','phase'), ('H1','enrollments','request_approved_by'),
+        ('H2','agents','approved_roles'), ('H2','agents','public_key_fingerprint'),
+        ('H2','agents','delivery_public_key'), ('H15','agents','trust_generation'),
+        ('H15','enrollments','trust_generation'), ('H16','applications','spec'),
+        ('H16','applications','spec_digest'), ('BP-003','agent_progress_checkpoints','counter'),
+        ('BP-003','api_tokens','revoked_at'), ('BP-003','human_sessions','revoked_at')
+    ) AS x(id, relation, field)
+    LOOP
+        IF has_column_privilege('codename_worker','codename.' || item.relation,item.field,'UPDATE') THEN
+            RAISE EXCEPTION '% worker writable: %.%', item.id, item.relation, item.field;
+        END IF;
+        RAISE NOTICE '% 거부: %.%', item.id, item.relation, item.field;
+    END LOOP;
+    FOR item IN SELECT * FROM (VALUES
+        ('H7','change_plans'), ('H7','operations'), ('H9','revisions'),
+        ('BP-002','operation_authorizations'), ('BP-002','trigger_observations'),
+        ('BP-002','scheduled_actions'), ('BP-001','enrollment_decisions'),
+        ('BP-003','agent_progress_checkpoints')
+    ) AS x(id, relation)
+    LOOP
+        IF has_any_column_privilege('codename_worker','codename.' || item.relation,'INSERT') THEN
+            RAISE EXCEPTION '% worker insertable: %', item.id, item.relation;
+        END IF;
+        RAISE NOTICE '% 거부: % INSERT', item.id, item.relation;
+    END LOOP;
+    FOR item IN SELECT * FROM (VALUES
+        ('agent_progress_checkpoints','counter'),
+        ('api_tokens','revoked_at'), ('memberships','revoked_at'),
+        ('users','disabled_at'), ('human_sessions','revoked_at'),
+        ('enrollment_decisions','csr_fingerprint'), ('trigger_observations','observed_sha'),
+        ('change_plans','typed_input')
+    ) AS x(relation, field)
+    LOOP
+        IF NOT has_column_privilege('codename_signer','codename.' || item.relation,item.field,'SELECT') THEN
+            RAISE EXCEPTION 'signer missing independent input: %.%', item.relation, item.field;
+        END IF;
+    END LOOP;
+    IF has_any_column_privilege('codename_signer','codename.secret_payloads','SELECT')
+        OR has_any_column_privilege('codename_signer','codename.approvals','UPDATE')
+        OR has_table_privilege('codename_worker','codename.receipt_inbox','DELETE')
+        OR NOT has_column_privilege('codename_worker','codename.receipt_inbox','processed_at','UPDATE')
+        OR has_column_privilege('codename_worker','codename.receipt_inbox','frame','UPDATE')
+        OR has_column_privilege('codename_worker','codename.api_tokens','ip_allowlist','SELECT')
+        OR has_column_privilege('codename_signer','codename.api_tokens','ip_allowlist','SELECT')
+        OR (has_any_column_privilege('codename_api','codename.confirmation_consumptions','UPDATE') OR has_table_privilege('codename_api','codename.confirmation_consumptions','DELETE'))
+        OR (has_any_column_privilege('codename_gateway','codename.receipt_inbox','SELECT, UPDATE') OR has_table_privilege('codename_gateway','codename.receipt_inbox','DELETE'))
+        OR NOT has_column_privilege('codename_gateway','codename.receipt_inbox','frame','INSERT')
+        OR has_any_column_privilege('codename_api','codename.webhook_deliveries','SELECT, UPDATE')
+        OR NOT has_column_privilege('codename_api','codename.webhook_deliveries','raw_body','INSERT')
+    THEN RAISE EXCEPTION 'restricted role boundary'; END IF;
+    IF EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        JOIN pg_roles r ON r.oid=c.relowner WHERE n.nspname='codename' AND r.rolname <> 'codename_migrator')
+       OR EXISTS (SELECT FROM pg_roles WHERE rolname IN ('codename_api','codename_worker','codename_signer','codename_gateway','codename_recovery')
+        AND (rolbypassrls OR rolsuper OR rolcanlogin OR rolinherit))
+       OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='codename' AND c.relkind='v' AND NOT coalesce(c.reloptions @> ARRAY['security_invoker=true'],false))
+       OR EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='codename' AND p.prosecdef)
+       OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='codename' AND c.relkind='r' AND NOT (c.relrowsecurity AND c.relforcerowsecurity))
+    THEN RAISE EXCEPTION 'migration role, RLS or SQL object boundary'; END IF;
+END
+$checks$;
+
+CREATE SCHEMA qa4;
+GRANT USAGE ON SCHEMA qa4 TO codename_api, codename_worker, codename_signer, codename_gateway, codename_recovery;
+CREATE FUNCTION qa4.expect_denied(label text, statement text, sqlstate_expected text DEFAULT '42501')
+RETURNS void LANGUAGE plpgsql AS $denial$
+BEGIN
+    EXECUTE statement;
+    RAISE EXCEPTION '% 권한 경계가 요청을 허용함', label;
+EXCEPTION WHEN OTHERS THEN
+    IF SQLSTATE <> sqlstate_expected THEN RAISE; END IF;
+    RAISE NOTICE '%: % 거부', label, SQLSTATE;
+END
+$denial$;
+
+INSERT INTO codename.human_sessions
+    (id, user_id, session_mac, credential_generation, trust_generation, authenticated_at, recent_mfa_at, last_seen_at, expires_at, revoked_at)
+VALUES ('00000000-0000-4000-8000-0000000000f1', '00000000-0000-4000-8000-0000000000a1',
+    decode(repeat('2a',32),'hex'), 1, 1, now(), now(), now(), now() + interval '3 minutes', now());
+INSERT INTO codename.api_tokens
+    (org_id, id, issued_by, kind, scope_names, credential_generation, trust_generation, expires_at, revoked_at)
+VALUES ('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-0000000000f2',
+    '00000000-0000-4000-8000-0000000000a1', 'pat', ARRAY['inventory:read'], 1, 1, now() + interval '3 minutes', now());
+INSERT INTO codename.secret_versions (org_id, secret_id, id, version_no, purpose)
+VALUES ('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-0000000000d1',
+    '00000000-0000-4000-8000-0000000000f3', 2, 'webhook');
+INSERT INTO codename.secret_payloads (org_id, version_id, key_id, ciphertext, purpose)
+VALUES ('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-0000000000f3',
+    'hook-fixture', decode(repeat('aa',32),'hex'), 'webhook');
+
+INSERT INTO codename.secret_versions (org_id, secret_id, id, version_no, purpose)
+VALUES ('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-0000000000d1',
+    '00000000-0000-4000-8000-0000000000f4', 3, 'source-key');
+INSERT INTO codename.source_connections (org_id,id,name,github_app_id,github_installation_id,repository_id,
+    approved_branch,private_key_version_id,webhook_secret_version_id)
+VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000e2','qa4-source','10','11','12','main',
+    '00000000-0000-4000-8000-0000000000f4','00000000-0000-4000-8000-0000000000f3');
+INSERT INTO codename.source_hook_index VALUES
+    ('00000000-0000-4000-8000-0000000000e1','00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000e2');
+INSERT INTO codename.api_tokens
+    (org_id,id,issued_by,kind,scope_names,credential_generation,trust_generation,expires_at)
+VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000f5',
+    '00000000-0000-4000-8000-0000000000a1','pat',ARRAY['operations:read'],1,1,now()+interval '3 minutes');
+INSERT INTO codename.api_token_index VALUES
+    (decode(repeat('77',32),'hex'),'00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000f5');
+INSERT INTO codename.operations
+    (org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,
+     action,scope_kind,authority,authority_ref,trust_generation,policy_generation)
+SELECT org_id,'00000000-0000-4000-8000-0000000000fe',project_id,environment_id,id,plan_digest,
+    actor_id,subject_kind,subject_id,action,'environment','managed',actor_id,1,1 FROM codename.change_plans;
+INSERT INTO codename.operation_authorizations
+    (org_id,operation_id,policy_generation,subject_id,authorized_by,plan_digest,authority,principal_user_id,principal_session_id)
+SELECT org_id,id,policy_generation,subject_id,actor_id,plan_digest,authority,actor_id,
+    '00000000-0000-4000-8000-0000000000f1' FROM codename.operations;
+INSERT INTO codename.change_plans
+    (org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,input_digest,diff_digest,
+     plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,risk_level,impact,change_count,phase,expires_at)
+SELECT '00000000-0000-4000-8000-00000000000b','00000000-0000-4000-8000-0000000000b9',
+    '00000000-0000-4000-8000-0000000000b2','00000000-0000-4000-8000-0000000000b3','00000000-0000-4000-8000-0000000000b1',
+    actor_kind,action,subject_kind,'00000000-0000-4000-8000-0000000000b8',input_digest,diff_digest,
+    plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,risk_level,impact,change_count,phase,expires_at
+FROM codename.change_plans WHERE org_id='00000000-0000-4000-8000-00000000000a';
+INSERT INTO codename.operations
+    (org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,
+     action,scope_kind,authority,authority_ref,trust_generation,policy_generation)
+SELECT org_id,'00000000-0000-4000-8000-0000000000fd',project_id,environment_id,id,plan_digest,
+    actor_id,subject_kind,subject_id,action,'environment','managed',actor_id,1,1
+FROM codename.change_plans WHERE org_id='00000000-0000-4000-8000-00000000000b';
+
+\connect - recovery_login
+BEGIN;
+SET LOCAL ROLE codename_recovery;
+SELECT set_config('app.installation_id','00000000-0000-4000-8000-000000000001',true);
+INSERT INTO codename.host_reservations(host,installation_id,reservation_kind,reservation_generation)
+    VALUES ('admin-fixture.example.test','00000000-0000-4000-8000-000000000001','management',1);
+COMMIT;
+
+\connect - worker_login
+BEGIN;
+SET LOCAL ROLE codename_worker;
+SELECT set_config('app.org_id','00000000-0000-4000-8000-00000000000a',true);
+SELECT qa4.expect_denied('H1 등록 승인', 'UPDATE codename.enrollments SET phase = DEFAULT WHERE false');
+SELECT qa4.expect_denied('H2 노드 키', 'UPDATE codename.agents SET public_key_fingerprint = DEFAULT WHERE false');
+SELECT qa4.expect_denied('H7 계획 추가', 'INSERT INTO codename.change_plans (id) SELECT NULL WHERE false');
+SELECT qa4.expect_denied('H7 작업 추가', 'INSERT INTO codename.operations (id) SELECT NULL WHERE false');
+SELECT qa4.expect_denied('H9 리비전 추가', 'INSERT INTO codename.revisions (id) SELECT NULL WHERE false');
+SELECT qa4.expect_denied('H15 노드 신뢰 세대', 'UPDATE codename.agents SET trust_generation = DEFAULT WHERE false');
+SELECT qa4.expect_denied('H16 앱 선언', 'UPDATE codename.applications SET spec = DEFAULT WHERE false');
+SELECT qa4.expect_denied('H16 터널 자격', 'UPDATE codename.tunnels SET connector_version_id = DEFAULT WHERE false');
+SELECT qa4.expect_denied('H16 백업 목적지', 'UPDATE codename.backup_destinations SET endpoint = DEFAULT WHERE false');
+SELECT qa4.expect_denied('H16 아티팩트 입력', 'UPDATE codename.artifact_submissions SET digest = DEFAULT WHERE false');
+SELECT qa4.expect_denied('H16 승인한 DNS 주소', 'UPDATE codename.routes SET approved_origin_addresses = DEFAULT WHERE false');
+SELECT qa4.expect_denied('worker 공급자 발급 암호문 INSERT', 'INSERT INTO codename.secret_payloads (org_id) SELECT NULL WHERE false');
+SELECT qa4.expect_denied('worker 가입 기록 INSERT', 'INSERT INTO codename.tailnet_join_material (org_id) SELECT NULL WHERE false');
+SELECT qa4.expect_denied('배정된 단계 대상 변경', 'UPDATE codename.operation_steps SET agent_id = DEFAULT WHERE false');
+SELECT qa4.expect_denied('독립 체크포인트', 'UPDATE codename.agent_progress_checkpoints SET counter = DEFAULT WHERE false');
+DO $worker$
+BEGIN
+    IF (SELECT count(*) FROM codename.applications) <> 1
+        OR (SELECT count(*) FROM codename.secret_payloads WHERE purpose = 'webhook') <> 1
+    THEN RAISE EXCEPTION 'worker 조직 또는 webhook 키 격리'; END IF;
+END
+$worker$;
+COMMIT;
+
+\connect - signer_login
+BEGIN;
+SET LOCAL ROLE codename_signer;
+SELECT set_config('app.org_id','00000000-0000-4000-8000-00000000000a',true);
+SELECT set_config('app.subject_id','00000000-0000-4000-8000-0000000000a1',true);
+DO $signer$
+BEGIN
+    IF NOT EXISTS (SELECT FROM codename.agent_progress_checkpoints WHERE counter=7)
+        OR NOT EXISTS (SELECT FROM codename.api_tokens WHERE revoked_at IS NOT NULL)
+        OR NOT EXISTS (SELECT FROM codename.human_sessions WHERE revoked_at IS NOT NULL)
+        OR NOT EXISTS (SELECT FROM codename.memberships WHERE role='admin')
+        OR NOT EXISTS (SELECT FROM codename.users WHERE credential_generation=1)
+        OR NOT EXISTS (SELECT FROM codename.change_plans WHERE typed_input='{}'::jsonb)
+        OR NOT EXISTS (SELECT FROM codename.operation_authorizations WHERE principal_session_id IS NOT NULL)
+        OR EXISTS (SELECT FROM codename.memberships WHERE user_id='00000000-0000-4000-8000-0000000000b1')
+        OR EXISTS (SELECT FROM codename.users WHERE id='00000000-0000-4000-8000-0000000000b1')
+    THEN RAISE EXCEPTION 'signer 독립 재검증 입력 또는 조직 경계'; END IF;
+END
+$signer$;
+SELECT qa4.expect_denied('signer 시크릿 암호문', 'SELECT ciphertext FROM codename.secret_payloads');
+SELECT qa4.expect_denied('signer 사람 승인 변경', 'UPDATE codename.approvals SET phase = DEFAULT WHERE false');
+SELECT qa4.expect_denied('H14 signer 표시 전용 diff', 'SELECT sanitized_diff FROM codename.change_plans WHERE false');
+INSERT INTO codename.agent_sealing_keys (org_id,agent_id,enrollment_generation,key_id,public_key)
+SELECT org_id,id,enrollment_generation,sha256(delivery_public_key),delivery_public_key FROM codename.agents;
+SELECT qa4.expect_denied('D-069 현재 봉인 키 두 개 금지',
+    $statement$INSERT INTO codename.agent_sealing_keys (org_id,agent_id,enrollment_generation,key_id,public_key)
+    SELECT org_id,id,enrollment_generation,sha256(decode(repeat('ff',32),'hex')),decode(repeat('ff',32),'hex')
+    FROM codename.agents$statement$, '23505');
+COMMIT;
+
+\connect - gateway_login
+BEGIN;
+SET LOCAL ROLE codename_gateway;
+SELECT set_config('app.org_id','00000000-0000-4000-8000-00000000000a',true);
+INSERT INTO codename.receipt_inbox (org_id, frame)
+VALUES ('00000000-0000-4000-8000-00000000000a', '\x01');
+SELECT qa4.expect_denied('gateway 수신함 읽기', 'SELECT frame FROM codename.receipt_inbox');
+SELECT qa4.expect_denied('gateway 수신함 수정', 'UPDATE codename.receipt_inbox SET frame=DEFAULT WHERE false');
+SELECT qa4.expect_denied('gateway 수신함 삭제', 'DELETE FROM codename.receipt_inbox WHERE false');
+SELECT qa4.expect_denied('gateway 업무 표', 'SELECT id FROM codename.operations');
+SELECT qa4.expect_denied('gateway 조직 경계',
+    $statement$INSERT INTO codename.receipt_inbox (org_id, frame)
+    VALUES ('00000000-0000-4000-8000-00000000000b', '\x01')$statement$);
+COMMIT;
+
+\connect - worker_login
+BEGIN;
+SET LOCAL ROLE codename_worker;
+SELECT set_config('app.org_id','00000000-0000-4000-8000-00000000000a',true);
+DO $receipt$
+DECLARE frames integer;
+BEGIN
+    UPDATE codename.receipt_inbox SET processed_at=now() WHERE processed_at IS NULL AND frame='\x01';
+    GET DIAGNOSTICS frames = ROW_COUNT;
+    IF frames <> 1 THEN RAISE EXCEPTION '수신함 처리 표시 실패'; END IF;
+    UPDATE codename.receipt_inbox SET processed_at=now() WHERE frame='\x01';
+    GET DIAGNOSTICS frames = ROW_COUNT;
+    IF frames <> 0 THEN RAISE EXCEPTION '수신함 처리 표시 재기록'; END IF;
+    RAISE NOTICE 'worker 수신함 읽기·처리 표시 성공';
+END
+$receipt$;
+SELECT qa4.expect_denied('worker 수신함 원문 수정', 'UPDATE codename.receipt_inbox SET frame=DEFAULT WHERE false');
+SELECT qa4.expect_denied('worker 수신함 삭제', 'DELETE FROM codename.receipt_inbox WHERE false');
+COMMIT;
+
+\connect - api_login
+BEGIN;
+SET LOCAL ROLE codename_api;
+SELECT set_config('app.org_id','',true);
+DO $no_scope$
+BEGIN
+    IF EXISTS (SELECT FROM codename.applications) OR EXISTS (SELECT FROM codename.plan_index)
+        OR EXISTS (SELECT FROM codename.installation_owners)
+    THEN RAISE EXCEPTION '키 및 조직 미설정 실패 닫힘'; END IF;
+END
+$no_scope$;
+SELECT set_config('app.installation_id','00000000-0000-4000-8000-000000000001',true);
+SELECT set_config('app.lookup_id','00000000-0000-4000-8000-0000000000a9',true);
+SELECT set_config('app.org_id','00000000-0000-4000-8000-00000000000a',true);
+DO $api$
+BEGIN
+    IF (SELECT count(*) FROM codename.installation_owners) <> 1
+        OR (SELECT count(*) FROM codename.plan_index) <> 1
+        OR NOT EXISTS (SELECT FROM codename.environments WHERE protected)
+        OR EXISTS (SELECT FROM codename.users)
+    THEN RAISE EXCEPTION '설치 소유·계획 키 조회 또는 시크릿 경계'; END IF;
+END
+$api$;
+SELECT set_config('app.subject_id','00000000-0000-4000-8000-0000000000a1',true);
+DO $own_subject$
+BEGIN
+    IF (SELECT count(*) FROM codename.users) <> 1
+    THEN RAISE EXCEPTION 'H10 API 주체 범위 사용자 조회'; END IF;
+END
+$own_subject$;
+SELECT qa4.expect_denied('관리 호스트 충돌',
+    $statement$INSERT INTO codename.host_reservations(host,installation_id,org_id,route_id,reservation_kind,reservation_generation)
+    VALUES ('admin-fixture.example.test','00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-00000000000a',
+        '00000000-0000-4000-8000-0000000000a8','route',1)$statement$, '23505');
+SELECT qa4.expect_denied('웹훅 수신함 API 읽기', 'SELECT raw_body FROM codename.webhook_deliveries');
+SELECT qa4.expect_denied('시크릿 암호문 API 읽기', 'SELECT ciphertext FROM codename.secret_payloads');
+SELECT qa4.expect_denied('H12 확인 소비 수정', 'UPDATE codename.confirmation_consumptions SET consumed_at = DEFAULT WHERE false');
+SELECT qa4.expect_denied('H12 확인 소비 삭제', 'DELETE FROM codename.confirmation_consumptions WHERE false');
+SELECT qa4.expect_denied('H12 MFA 소비 수정', 'UPDATE codename.mfa_consumptions SET consumed_at = DEFAULT WHERE false');
+SELECT qa4.expect_denied('H12 MFA 소비 삭제', 'DELETE FROM codename.mfa_consumptions WHERE false');
+SELECT set_config('app.lookup_id','00000000-0000-4000-8000-0000000000e1',true);
+INSERT INTO codename.webhook_deliveries (org_id, source_id, delivery_id, event_type, raw_body, signature_header)
+SELECT org_id, source_id, '00000000-0000-4000-8000-0000000000e9', 'push', '\x01', 'sha256=' || repeat('2',64)
+FROM codename.source_hook_index;
+COMMIT;
+
+BEGIN;
+SET LOCAL ROLE codename_api;
+DO $auth$
+DECLARE validated_org uuid;
+BEGIN
+    IF EXISTS (SELECT FROM codename.plan_index) OR EXISTS (SELECT FROM codename.operation_index) THEN
+        RAISE EXCEPTION 'H8 전역 객체 색인 열거';
+    END IF;
+    IF EXISTS (SELECT FROM codename.operations) THEN RAISE EXCEPTION '자격 검증 전 업무 조회'; END IF;
+    PERFORM set_config('app.lookup_mac',decode(repeat('88',32),'hex')::text,true);
+    IF EXISTS (SELECT FROM codename.api_token_index) OR EXISTS (SELECT FROM codename.api_tokens) THEN
+        RAISE EXCEPTION '위조 자격이 조회됨';
+    END IF;
+    PERFORM set_config('app.lookup_mac',decode(repeat('77',32),'hex')::text,true);
+    SELECT t.org_id INTO STRICT validated_org FROM codename.api_token_index x
+      JOIN codename.api_tokens t ON (t.org_id,t.id)=(x.org_id,x.token_id)
+      WHERE x.token_mac=decode(repeat('77',32),'hex') AND t.revoked_at IS NULL AND t.expires_at > now();
+    IF EXISTS (SELECT FROM codename.operations) THEN RAISE EXCEPTION '검증 뒤 조직 거래 전 업무 조회'; END IF;
+    PERFORM set_config('app.org_id',validated_org::text,true);
+    IF NOT EXISTS (SELECT FROM codename.operations WHERE id='00000000-0000-4000-8000-0000000000fe')
+        OR EXISTS (SELECT FROM codename.operations WHERE id='00000000-0000-4000-8000-0000000000fd')
+    THEN RAISE EXCEPTION '조직 힌트 없는 토큰 또는 교차 조직 객체 검증'; END IF;
+    RAISE NOTICE 'QA7-002 유효 토큰으로 조직 힌트 없이 Operation 조회 성공';
+END
+$auth$;
+RESET ROLE;
+ROLLBACK;
+
+BEGIN;
+SET LOCAL ROLE codename_api;
+SELECT set_config('app.org_id','00000000-0000-4000-8000-00000000000a',true);
+DO $membership$
+DECLARE affected integer;
+BEGIN
+    UPDATE codename.memberships SET revoked_at=now()
+        WHERE user_id='00000000-0000-4000-8000-0000000000a1' AND revoked_at IS NULL;
+    GET DIAGNOSTICS affected = ROW_COUNT;
+    IF affected <> 1 THEN RAISE EXCEPTION '멤버십 폐기 표시 실패'; END IF;
+    INSERT INTO codename.revocations (org_id,sequence,subject_type,subject_id,trust_generation,proof_digest)
+    VALUES ('00000000-0000-4000-8000-00000000000a',99,'membership','00000000-0000-4000-8000-0000000000a1',
+        1,sha256(convert_to('membership-fixture','UTF8')));
+    IF NOT EXISTS (SELECT FROM codename.revocations WHERE sequence=99 AND subject_type='membership')
+        THEN RAISE EXCEPTION '멤버십 폐기 기록 누락'; END IF;
+    RAISE NOTICE '한 거래에서 멤버십 폐기 표시·단조 기록 성공';
+END
+$membership$;
+SELECT qa4.expect_denied('멤버십 역할 수정', 'UPDATE codename.memberships SET role=DEFAULT WHERE false');
+SELECT qa4.expect_denied('멤버십 삭제', 'DELETE FROM codename.memberships WHERE false');
+ROLLBACK;
+
+SET ROLE codename_api;
+DO $cleared$
+BEGIN
+    IF EXISTS (SELECT FROM codename.applications) OR EXISTS (SELECT FROM codename.plan_index)
+        OR EXISTS (SELECT FROM codename.installation_owners)
+    THEN RAISE EXCEPTION '롤백 뒤 RLS 범위 누출'; END IF;
+END
+$cleared$;
+RESET ROLE;

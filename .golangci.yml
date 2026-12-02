@@ -1,5 +1,6 @@
 version: "2"
 run:
+  allow-serial-runners: true
   timeout: 8m
   tests: true
 linters:

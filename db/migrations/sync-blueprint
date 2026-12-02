@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname -- "$0")/../.."
+
+mode=${1:?sync 또는 check를 지정하세요.}
+blueprint=${2:?청사진 final/blueprint 경로를 지정하세요.}
+case "$mode" in
+    sync|check) ;;
+    *) printf '알 수 없는 이관 방식 %s\n' "$mode" >&2; exit 2 ;;
+esac
+
+verify=test/integration/postgres/testdata
+qa_seed="$blueprint/../../review/qa-scripts/qa4/pg/seed.sql"
+sources=("$blueprint/schema/roles.sql" "$blueprint/schema/0001_init.sql" "$qa_seed")
+targets=(db/roles.sql db/migrations/0001_init.sql "$verify/seed.sql")
+for fixture in db-boundaries.sql db-registry.sql db-registry.tsv; do
+    sources+=("$blueprint/verification/$fixture")
+    targets+=("$verify/$fixture")
+done
+
+for source in "${sources[@]}"; do
+    if [[ ! -r "$source" ]]; then
+        printf '청사진 원천을 읽을 수 없습니다. %s\n' "$source" >&2
+        exit 1
+    fi
+done
+
+for i in "${!sources[@]}"; do
+    if [[ $mode == sync ]] && ! cmp -s -- "${sources[i]}" "${targets[i]}"; then
+        cp -- "${sources[i]}" "${targets[i]}"
+    fi
+    cmp -- "${sources[i]}" "${targets[i]}"
+done

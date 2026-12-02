@@ -556,6 +556,7 @@ deps:
   postgres:
     mayDependOn:
     - ports
+    - runtime-ports
     - model
     - gen-sql
     - postgres
@@ -678,6 +679,7 @@ deps:
     - testcontainers
   integration:
     mayDependOn:
+    - exec
     - fixtures
     - model
     - ports

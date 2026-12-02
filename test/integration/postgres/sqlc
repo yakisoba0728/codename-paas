@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname -- "$0")/../../.."
+
+mode=${1:?generate 또는 check를 지정하세요.}
+sqlc=$(./scripts/ci/install-tool sqlc)
+case "$mode" in
+    generate) exec "$sqlc" generate -f db/sqlc.yaml ;;
+    check)
+        staging=$(mktemp -d)
+        trap 'rm -rf -- "$staging"' EXIT
+        mkdir -p "$staging/db"
+        cp -R db/sqlc.yaml db/migrations db/queries "$staging/db/"
+        "$sqlc" generate -f "$staging/db/sqlc.yaml"
+        diff -r -- internal/gen/sql "$staging/internal/gen/sql"
+        ;;
+    *) printf '알 수 없는 sqlc 실행 방식 %s\n' "$mode" >&2; exit 2 ;;
+esac

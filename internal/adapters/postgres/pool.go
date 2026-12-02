@@ -1,0 +1,109 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Role identifies the fixed base role used by a dedicated login.
+type Role string
+
+const (
+	API      Role = "codename_api"
+	Worker   Role = "codename_worker"
+	Gateway  Role = "codename_gateway"
+	Signer   Role = "codename_signer"
+	Recovery Role = "codename_recovery"
+)
+
+var (
+	ErrPoolConfiguration = errors.New("invalid postgres pool configuration")
+	ErrRoleConnection    = errors.New("postgres role connection could not be established")
+)
+
+// Store is bound to one runtime database login and base role for its lifetime.
+type Store struct {
+	pool *pgxpool.Pool
+}
+
+// Open verifies a dedicated PostgreSQL 18 login before returning a role-bound pool.
+func Open(ctx context.Context, dsn string, role Role, maxConns int32) (*Store, error) {
+	if !role.valid() || maxConns < 1 || strings.TrimSpace(dsn) == "" {
+		return nil, ErrPoolConfiguration
+	}
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, ErrPoolConfiguration
+	}
+	config.MinConns = 0
+	config.MinIdleConns = 0
+	config.MaxConns = maxConns
+	// Drop caller-controlled startup options, including inherited role and app.* settings.
+	config.ConnConfig.RuntimeParams = map[string]string{"search_path": "pg_catalog,codename,pg_temp"}
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		return connectRole(ctx, conn, role)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return nil, ErrPoolConfiguration
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, ErrRoleConnection
+	}
+	return &Store{pool: pool}, nil
+}
+
+// Close waits for outstanding transactions and closes their pool.
+func (store *Store) Close() {
+	store.pool.Close()
+}
+
+func (role Role) valid() bool {
+	switch role {
+	case API, Worker, Gateway, Signer, Recovery:
+		return true
+	default:
+		return false
+	}
+}
+
+const roleConnectionCheck = `
+SELECT current_setting('server_version_num')::int / 10000 = 18
+    AND NOT pg_is_in_recovery()
+    AND session_user = current_user
+    AND NOT (login.rolinherit OR login.rolsuper OR login.rolbypassrls
+             OR login.rolcreatedb OR login.rolcreaterole OR login.rolreplication)
+    AND NOT (base.rolcanlogin OR base.rolinherit OR base.rolsuper OR base.rolbypassrls
+             OR base.rolcreatedb OR base.rolcreaterole OR base.rolreplication)
+    AND NOT EXISTS (
+        SELECT FROM pg_auth_members AS other
+        WHERE (other.member = login.oid AND other.roleid <> base.oid) OR other.member = base.oid
+    )
+FROM pg_roles AS login
+JOIN pg_auth_members AS membership ON membership.member = login.oid
+JOIN pg_roles AS base ON base.oid = membership.roleid
+WHERE login.rolname = session_user AND login.rolcanlogin AND base.rolname = $1
+    AND membership.set_option AND NOT (membership.inherit_option OR membership.admin_option)
+`
+
+func connectRole(ctx context.Context, conn *pgx.Conn, role Role) error {
+	var valid bool
+	if err := conn.QueryRow(ctx, roleConnectionCheck, string(role)).Scan(&valid); err != nil {
+		return databaseError(ErrRoleConnection.Error(), err)
+	}
+	if !valid {
+		return ErrRoleConnection
+	}
+	if _, err := conn.Exec(ctx, "SET ROLE "+pgx.Identifier{string(role)}.Sanitize()); err != nil {
+		return databaseError(ErrRoleConnection.Error(), err)
+	}
+	return nil
+}

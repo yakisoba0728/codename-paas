@@ -56,7 +56,7 @@ build() {
 arch_lint() {
     local arch
     arch=$("$install_tool" go-arch-lint)
-    "$arch" check --arch-file .go-arch-lint.yml
+    GOFLAGS="$GOFLAGS -tags=integration" "$arch" check --arch-file .go-arch-lint.yml
     CGO_ENABLED=0 python3 -I "$quality/binary-deps.py"
 }
 
@@ -67,9 +67,35 @@ regression() {
     python3 -I "$quality/go-boundaries.py" "$arch" "$lint_tool"
 }
 
+test_migrations() (
+    local goose adapter profile
+    goose=$("$install_tool" goose)
+    adapter="$PWD/$evidence/postgres.test"
+    profile="$PWD/$evidence/postgres-coverage.out"
+    trap 'rm -f -- "$adapter" "$evidence/goose"' EXIT
+    go test -race -covermode=atomic -c -o "$adapter" ./internal/adapters/postgres
+    chmod 0700 "$adapter"
+    install -m 0700 "$goose" "$evidence/goose"
+    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CN_TEST_GOOSE="$PWD/$evidence/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" \
+        CN_TEST_PG_COVERPROFILE="$profile" \
+        go test -tags integration -race -count=1 -v -run '^TestPostgresMigrations$' ./test/integration/postgres
+    python3 -I "$quality/check-coverage.py" "$profile"
+)
+
 coverage() {
-    go test -p 8 -parallel 4 "$@" -covermode=atomic -coverprofile="$evidence/coverage.out" ./...
-    python3 -I "$quality/check-coverage.py" "$evidence/coverage.out"
+    local profile="$evidence/coverage.out"
+    if [[ ! -s "$evidence/postgres-coverage.out" ]]; then
+        run test-migrations
+    fi
+    go test -p 8 -parallel 4 "$@" -covermode=atomic -coverprofile="$profile" ./...
+    # The live profile includes the adapter's unit tests, so replace its unit-only entries.
+    awk 'FNR == NR {
+             if ($0 !~ /^github\.com\/codename-dev\/codename\/internal\/adapters\/postgres\//) print
+             next
+         }
+         FNR > 1 { print }' "$profile" "$evidence/postgres-coverage.out" >"$profile.complete"
+    mv -- "$profile.complete" "$profile"
+    python3 -I "$quality/check-coverage.py" "$profile"
 }
 
 vuln() {
@@ -135,7 +161,15 @@ run() {
         gen|generate) api/generate.sh ;;
         check-generated) api/generate.sh --check ;;
         check-contracts) test/contract/check.sh ;;
-        test-migrations|test-docker|test-k3s|test-providers|test-e2e|test-upgrade-restore|ci-nightly|ci-rc|ci-clean)
+        sync-postgres)
+            db/migrations/sync-blueprint sync "${BLUEPRINT_DIR:-$PWD/../final/blueprint}"
+            run gen-sql
+            ;;
+        check-postgres-source) db/migrations/sync-blueprint check "${BLUEPRINT_DIR:-$PWD/../final/blueprint}" ;;
+        gen-sql) test/integration/postgres/sqlc generate ;;
+        check-sql-generated) test/integration/postgres/sqlc check ;;
+        test-migrations) test_migrations ;;
+        test-docker|test-k3s|test-providers|test-e2e|test-upgrade-restore|ci-nightly|ci-rc|ci-clean)
             unavailable "$1" ;;
         *) printf '알 수 없는 게이트 %s\n' "$1" >&2; return 2 ;;
     esac
@@ -146,7 +180,7 @@ round_zero() {
     if [[ -n ${CI_BASE:-} ]]; then
         python3 -I "$quality/test-changes.py" "$CI_BASE"
     fi
-    for gate in ci-preflight vet lint build check-generated check-contracts arch-lint test-regression test-race boot-smoke vuln sec; do
+    for gate in ci-preflight vet lint build check-generated check-contracts check-sql-generated arch-lint test-regression test-migrations test-race boot-smoke vuln sec; do
         run "$gate"
     done
     run sbom
@@ -154,7 +188,7 @@ round_zero() {
 
 target=${1:?게이트 이름을 지정하세요.}
 case "$target" in
-    ci-pr|ci-round|cover|test-race|vuln|scan-security)
+    ci-pr|ci-round|cover|test-race|test-migrations|vuln|scan-security)
         mkdir -p dist/ci
         evidence=$(mktemp -d dist/ci/run.XXXXXXXX)
         printf '게이트 증거 %s\n' "$evidence"

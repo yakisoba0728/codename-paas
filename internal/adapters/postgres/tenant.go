@@ -1,0 +1,162 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const rollbackBudget = 5 * time.Second
+
+var (
+	ErrTenantScope = errors.New("invalid postgres tenant scope")
+	ErrTxMode      = errors.New("invalid postgres transaction mode")
+	ErrTxCallback  = errors.New("postgres transaction callback is required")
+	ErrNotFound    = errors.New("postgres row not found in scope")
+)
+
+type session struct {
+	scope ports.TenantScope
+}
+
+func (s session) Scope() ports.TenantScope     { return s.scope }
+func (s session) PrincipalID() ports.SubjectID { return s.scope.Subject().ID() }
+
+// The shared scope has no request ID carrier yet.
+func (s session) TraceID() ports.RequestID { return ports.RequestID{} }
+
+type tenantTx struct {
+	session session
+	queries *sqlgen.Queries
+}
+
+var _ ports.TenantTx = (*tenantTx)(nil)
+
+// InTenantTx binds organization and principal scope before invoking fn on the same connection.
+func (store *Store) InTenantTx(ctx context.Context, scope ports.TenantScope, mode ports.TxMode, fn func(context.Context, ports.TenantTx) error) error {
+	if !scope.Valid() {
+		return ErrTenantScope
+	}
+	options, err := transactionOptions(mode)
+	if err != nil {
+		return err
+	}
+	if fn == nil {
+		return ErrTxCallback
+	}
+
+	return store.inTx(ctx, options, func(tx pgx.Tx) error {
+		queries := sqlgen.New(tx.Conn()).WithTx(tx)
+		binding := sqlgen.SetTenantScopeParams{
+			OrgID:     postgresID(scope.Ref().OrganizationID),
+			SubjectID: postgresID(ports.ID(scope.Subject().ID())),
+		}
+		if err := queries.SetTenantScope(ctx, binding); err != nil {
+			return databaseError("could not bind tenant scope", err)
+		}
+		return fn(ctx, &tenantTx{session: session{scope: scope}, queries: queries})
+	})
+}
+
+func (store *Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) error) (result error) {
+	conn, err := store.pool.Acquire(ctx)
+	if err != nil {
+		return databaseError("could not acquire postgres connection", err)
+	}
+	defer conn.Release()
+
+	tx, err := conn.BeginTx(ctx, options)
+	if err != nil {
+		return databaseError("could not begin postgres transaction", err)
+	}
+	defer func() {
+		if err := rollback(ctx, conn, tx); err != nil {
+			result = errors.Join(result, err)
+		}
+	}()
+
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return databaseError("could not confirm postgres commit", err)
+	}
+	return nil
+}
+
+func rollback(ctx context.Context, conn *pgxpool.Conn, tx pgx.Tx) error {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackBudget)
+	defer cancel()
+	if err := tx.Rollback(cleanup); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+		// A connection with unknown transaction state must never return to the pool.
+		detached := conn.Hijack()
+		return errors.Join(databaseError("could not roll back postgres transaction", err),
+			databaseError("could not close discarded postgres connection", detached.Close(cleanup)))
+	}
+	return nil
+}
+
+func postgresID(id ports.ID) pgtype.UUID {
+	return pgtype.UUID{Bytes: id, Valid: id != (ports.ID{})}
+}
+
+func transactionOptions(mode ports.TxMode) (pgx.TxOptions, error) {
+	switch mode {
+	case ports.ReadOnly:
+		return pgx.TxOptions{AccessMode: pgx.ReadOnly}, nil
+	case ports.ReadWrite:
+		return pgx.TxOptions{AccessMode: pgx.ReadWrite}, nil
+	default:
+		return pgx.TxOptions{}, ErrTxMode
+	}
+}
+
+func (tx *tenantTx) Session() ports.RLSSession { return tx.session }
+
+func (tx *tenantTx) organizationName(ctx context.Context) (string, error) {
+	name, err := tx.queries.GetOrganizationName(ctx, postgresID(tx.session.scope.Ref().OrganizationID))
+	return name, rowError("could not read organization", err)
+}
+
+func (tx *tenantTx) projectName(ctx context.Context, id ports.ID) (string, error) {
+	ref := tx.session.scope.Ref()
+	if id == (ports.ID{}) {
+		return "", ErrTenantScope
+	}
+	if ref.ProjectID != (ports.ID{}) && ref.ProjectID != id {
+		return "", ErrNotFound
+	}
+	name, err := tx.queries.GetProjectName(ctx, sqlgen.GetProjectNameParams{OrgID: postgresID(ref.OrganizationID), ProjectID: postgresID(id)})
+	return name, rowError("could not read project", err)
+}
+
+func rowError(operation string, err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	return databaseError(operation, err)
+}
+
+type operationError struct {
+	operation string
+	cause     error
+}
+
+func (err *operationError) Error() string { return err.operation }
+func (err *operationError) Unwrap() error { return err.cause }
+
+func databaseError(operation string, cause error) error {
+	if cause == nil {
+		return nil
+	}
+	return &operationError{operation: operation, cause: cause}
+}
