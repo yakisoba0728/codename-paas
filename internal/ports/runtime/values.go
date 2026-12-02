@@ -31,6 +31,7 @@ type CapabilitySet struct {
 	RoutingProfile string
 	Controller     string
 	Class          string
+	Unsupported    bool
 	Diagnostics    Diagnostics
 }
 
