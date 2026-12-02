@@ -16,6 +16,7 @@ import (
 const (
 	runPrefix = "cn-r0b2-"
 	runLabel  = "codename.example/test-run"
+	gateLabel = "codename.example/ir0-gate"
 )
 
 type liveRun struct {
@@ -37,7 +38,11 @@ func newLiveRun(t testing.TB, toggle string) liveRun {
 }
 
 func (run liveRun) labels() map[string]string {
-	return map[string]string{runLabel: run.name}
+	labels := map[string]string{runLabel: run.name}
+	if gate := os.Getenv("CODENAME_IR0_GATE_ID"); gate != "" {
+		labels[gateLabel] = gate
+	}
+	return labels
 }
 
 func (run liveRun) cleanup(remove func(context.Context) error) {

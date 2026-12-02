@@ -12,6 +12,11 @@ const (
 	InstallationID = "10000000-0000-4000-8000-000000000000"
 	OrganizationA  = "10000000-0000-4000-8000-000000000001"
 	OrganizationB  = "10000000-0000-4000-8000-000000000002"
+	ProjectA       = "10000000-0000-4000-8000-000000000003"
+	ProjectB       = "10000000-0000-4000-8000-000000000004"
+	EnvironmentA   = "10000000-0000-4000-8000-000000000005"
+	EnvironmentB   = "10000000-0000-4000-8000-000000000006"
+	OCIImage       = "docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
 	Canary         = "codename-fixture-never-emit-7f9af5c8"
 )
 
