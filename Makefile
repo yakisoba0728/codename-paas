@@ -48,6 +48,7 @@ $(CI_TARGETS):
 
 sync-postgres:
 	@./db/migrations/sync-blueprint sync "$(BLUEPRINT_DIR)"
+	@./test/integration/postgres/sqlc generate
 
 check-postgres-source:
 	@./db/migrations/sync-blueprint check "$(BLUEPRINT_DIR)"

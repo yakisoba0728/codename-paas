@@ -6,10 +6,10 @@
 
 ```sh
 make sync-postgres check-postgres-source BLUEPRINT_DIR=/path/to/final/blueprint
-make gen-sql check-sql-generated
+make check-sql-generated
 make test-migrations
 ```
 
-`check-postgres-source`는 설계 원천과 커밋 대상 DDL·시험 벡터를 바이트 단위로 비교한다. `check-sql-generated`는 별도 임시 디렉터리에 재생성하고 생성 결과의 추가·삭제·내용 차이를 실패로 처리한다. sqlc의 정적 카탈로그가 마이그레이션의 `SET LOCAL search_path`를 반영하지 않아 생성 쿼리는 고정된 풀의 검색 경로로 테이블을 해석한다.
+`sync-postgres`는 이관 직후 sqlc를 실행한다. `check-postgres-source`는 설계 원천과 커밋 대상 DDL·시험 벡터를 바이트 단위로 비교한다. `check-sql-generated`는 별도 임시 디렉터리에 재생성하고 생성 결과의 추가·삭제·내용 차이를 실패로 처리한다. sqlc의 정적 카탈로그가 마이그레이션의 `SET LOCAL search_path`를 반영하지 않아 생성 쿼리는 고정된 풀의 검색 경로로 테이블을 해석한다.
 
 일반 `go test -race ./...`는 DB 없는 단위 시험을 실행한다. `make test-race`, `make cover`, `make ci-pr`, `make ci-round IR=0`은 격리된 시험 DB를 연결해 핵심 패키지별 커버리지를 계산한다. 운영 설치기의 마이그레이션 잠금과 복구는 설치 단위에서 배선한다.
