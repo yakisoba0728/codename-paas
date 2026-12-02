@@ -2,6 +2,7 @@ package egress
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -233,6 +234,30 @@ func TestSecurity_RequestBounds(t *testing.T) {
 		_, err := New().Do(t.Context(), destination, request)
 		if !errors.Is(err, ErrRequest) {
 			t.Errorf("invalid request sent: %v", err)
+		}
+	}
+}
+
+func TestSecurity_TLSIdentity(t *testing.T) {
+	client := serverClient(t, map[string]http.HandlerFunc{
+		"/": func(_ http.ResponseWriter, _ *http.Request) { t.Error("unverified TLS reached server handler") },
+	})
+	for _, tc := range []struct {
+		host  string
+		roots *x509.CertPool
+	}{
+		{"wrong.example", client.roots},
+		{"example.com", x509.NewCertPool()},
+	} {
+		client.roots = tc.roots
+		origin := "https://" + tc.host
+		_, err := client.Do(t.Context(), approved(t, origin), BoundedRequest{
+			Method: http.MethodGet, URL: origin + "/?token=fixture-private-url",
+		})
+		// TLS may reject the name before checking trust; both require a certificate error.
+		var certErr *tls.CertificateVerificationError
+		if !errors.Is(err, errcode.PROVIDER002) || !errors.As(err, &certErr) || strings.Contains(fmt.Sprint(err), "fixture-private-url") {
+			t.Errorf("TLS identity rejection: %v", err)
 		}
 	}
 }

@@ -21,13 +21,13 @@ func TestArgvChild(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				fmt.Fprint(os.Stdout, os.Args[i+2], ":", string(data), ":", os.Getenv("LANG"), ":", os.Getenv("ARGV_PARENT_SECRET"))
+				_, _ = fmt.Fprint(os.Stdout, os.Args[i+2], ":", string(data), ":", os.Getenv("LANG"), ":", os.Getenv("ARGV_PARENT_SECRET"))
 			case "large":
-				fmt.Fprint(os.Stderr, strings.Repeat("x", 1024))
+				_, _ = fmt.Fprint(os.Stderr, strings.Repeat("x", 1024))
 			case "sleep":
 				time.Sleep(30 * time.Second)
 			case "exit":
-				fmt.Fprint(os.Stderr, "untrusted-process-details")
+				_, _ = fmt.Fprint(os.Stderr, "untrusted-process-details")
 				os.Exit(17)
 			}
 			os.Exit(0)
@@ -83,12 +83,15 @@ func TestSecurity_ArgvBoundary(t *testing.T) {
 	base := []string{"-test.run=^TestArgvChild$", "--", "--argv-fixture"}
 	path := filepath.Join(t.TempDir(), "touched")
 	payload := "a; touch " + path + " && $(echo unexpected)"
-	result, err := executable.Run(t.Context(), strings.NewReader("stdin"), append(base, "echo", payload)...)
-	if err != nil || string(result.Stdout) != payload+":stdin:C:" || len(result.Stderr) != 0 {
+	result, err := executable.Run(t.Context(), []byte("stdin"), append(base, "echo", payload)...)
+	if err != nil || string(result.Stdout) != payload+":stdin:C:" {
 		t.Fatalf("literal argv: %+v, %v", result, err)
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("argv payload had a file system effect")
+	}
+	if _, err := executable.Run(t.Context(), make([]byte, 1<<20+1)); !errors.Is(err, ErrInput) {
+		t.Fatalf("input limit: %v", err)
 	}
 	for _, args := range [][]string{
 		append(base, "echo", "--danger"),

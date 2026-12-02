@@ -20,6 +20,7 @@ import (
 var (
 	ErrPolicy = errors.New("invalid executable policy")
 	ErrArgs   = errors.New("arguments rejected by executable policy")
+	ErrInput  = errors.New("process input exceeded limit")
 	ErrOutput = errors.New("process exceeded output limit")
 	ErrRun    = errors.New("process execution failed")
 )
@@ -139,9 +140,12 @@ type Result struct {
 }
 
 // Run executes one argv within the approved process and output budgets.
-func (executable ApprovedExecutable) Run(ctx context.Context, stdin io.Reader, args ...string) (Result, error) {
+func (executable ApprovedExecutable) Run(ctx context.Context, stdin []byte, args ...string) (Result, error) {
 	if executable.path == "" {
 		return Result{}, ErrPolicy
+	}
+	if len(stdin) > 1<<20 {
+		return Result{}, ErrInput
 	}
 	args = slices.Clone(args)
 	if !validArgs(args) || !executable.policy.AllowArgs(slices.Clone(args)) {
@@ -154,7 +158,7 @@ func (executable ApprovedExecutable) Run(ctx context.Context, stdin io.Reader, a
 	command := exec.CommandContext(ctx, executable.path, args...) // #nosec G204 -- Fixed native executable and adapter-validated argv.
 	command.Dir = executable.policy.Directory
 	command.Env = append([]string{}, executable.policy.Env...)
-	command.Stdin = stdin
+	command.Stdin = bytes.NewReader(stdin)
 	command.WaitDelay = 250 * time.Millisecond
 	configureCancel(command)
 	output := capture{remaining: executable.policy.MaxOutput, cancel: cancel}

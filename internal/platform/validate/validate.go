@@ -23,7 +23,8 @@ func UUID(value string) error {
 				return ErrInvalid
 			}
 		default:
-			if !(char >= '0' && char <= '9' || char >= 'a' && char <= 'f') {
+			isHex := char >= '0' && char <= '9' || char >= 'a' && char <= 'f'
+			if !isHex {
 				return ErrInvalid
 			}
 		}
@@ -51,7 +52,8 @@ func dnsLabel(label string) bool {
 	}
 	for i := range len(label) {
 		c := label[i]
-		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+		valid := c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-'
+		if !valid {
 			return false
 		}
 	}

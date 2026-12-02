@@ -13,7 +13,7 @@ const Mask = "[REDACTED]"
 var (
 	terminal   = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\|$)|[PX^_][^\x1b]*(?:\x1b\\|$)|[ -/]*[@-Z\\-_])`)
 	privateKey = regexp.MustCompile(`(?is)-----BEGIN [^-\r\n]*PRIVATE KEY-----.*?(?:-----END [^-\r\n]*PRIVATE KEY-----|$)`)
-	header     = regexp.MustCompile(`(?im)\b(?:proxy-authorization|authorization|set-cookie|cookie)\s*:[^\r\n]*`)
+	header     = regexp.MustCompile(`(?im)\b(?:proxy-authorization|authorization|set-cookie|cookie)[ \t]*:[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*`)
 	credential = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://[^\s/@]+@|\b(?:bearer|basic)\s+[^\s,;]+|\b(?:access[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|token|secret)\b["']?\s*[:=]\s*(?:"[^"\r\n]*(?:"|$)|'[^'\r\n]*(?:'|$)|[^\s&,;]+)|\b(?:cdn_(?:ci|pat)_|tskey-|ghp_|gho_|github_pat_)[a-z0-9_-]+)`)
 )
 
@@ -32,7 +32,7 @@ func New(values ...string) Redactor {
 	pairs := make([]string, 0, len(patterns)*2)
 	for _, pattern := range patterns {
 		if pattern != "" {
-			pairs = append(pairs, pattern, Mask)
+			pairs = append(pairs, pattern, "")
 		}
 	}
 	return Redactor{exact: strings.NewReplacer(pairs...)}
@@ -43,13 +43,14 @@ func (redactor Redactor) Text(value string, maxBytes int) string {
 	if maxBytes <= 0 {
 		return ""
 	}
-	value = redactor.replace(value)
+	if redactor.contains(value) || redactor.contains(clean(value)) {
+		return Mask[:min(maxBytes, len(Mask))]
+	}
 	value = terminal.ReplaceAllString(value, "")
 	value = privateKey.ReplaceAllString(value, Mask)
 	value = header.ReplaceAllString(value, Mask)
 	value = credential.ReplaceAllString(value, Mask)
 	value = clean(value)
-	value = redactor.replace(value)
 	value = credential.ReplaceAllString(value, Mask)
 	if len(value) <= maxBytes {
 		return value
@@ -60,11 +61,8 @@ func (redactor Redactor) Text(value string, maxBytes int) string {
 	return value[:maxBytes]
 }
 
-func (redactor Redactor) replace(value string) string {
-	if redactor.exact == nil {
-		return value
-	}
-	return redactor.exact.Replace(value)
+func (redactor Redactor) contains(value string) bool {
+	return redactor.exact != nil && redactor.exact.Replace(value) != value
 }
 
 func clean(value string) string {

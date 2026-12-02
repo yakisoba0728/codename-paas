@@ -35,7 +35,7 @@ func (policy Policy) Wait(ctx context.Context, source clock.Clock, started time.
 	}
 	delay := max(jitter(policy.ceiling(attempt)), retryAfter)
 	now := source.Now()
-	remaining := policy.Budget - now.Sub(started)
+	remaining := policy.Budget - max(now.Sub(started), 0)
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining = min(remaining, deadline.Sub(now))
 	}

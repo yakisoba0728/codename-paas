@@ -12,7 +12,8 @@ func TestText_RedactsBeforeTruncating(t *testing.T) {
 		budget int
 		want   string
 	}{
-		{"secret-long secret", 64, Mask + " " + Mask},
+		{"secret-long secret", 64, Mask},
+		{"secret=another-value", 64, Mask},
 		{"se\x1b[31mcret", 64, Mask},
 		{"\x1b]0;hidden\x07\x1bPdiscard\x1b\\visible\x1b[31m", 64, "visible"},
 		{"user\x1b]unterminated", 64, "user"},
@@ -20,6 +21,7 @@ func TestText_RedactsBeforeTruncating(t *testing.T) {
 		{"secret-long", 4, "[RED"},
 		{"secret", 0, ""},
 		{"Authorization: Other value\ntext", 64, Mask + "text"},
+		{"Authorization: Other value\r\n continuation\ntext", 64, Mask + "text"},
 		{"bearer token-value", 64, Mask},
 		{"proxy-authorization: basic credentials", 64, Mask},
 		{"https://user:password@example.com/a", 64, Mask + "example.com/a"},
