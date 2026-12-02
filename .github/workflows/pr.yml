@@ -9,7 +9,15 @@ permissions:
   contents: read
 
 jobs:
-  ir-zero:
-    uses: ./.github/workflows/ir0.yml
-    with:
-      base: ${{ github.event.pull_request.base.sha }}
+  gates:
+    runs-on: ${{ format('runquill-{0}-{1}-gates', github.run_id, github.run_attempt) }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/ci-round
+        with:
+          ir: '0'
+          base: ${{ github.event.pull_request.base.sha }}
