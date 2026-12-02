@@ -1,0 +1,175 @@
+package identity_test
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/domain/identity"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+)
+
+func TestReauthenticateAndInvalidate(t *testing.T) {
+	f := newFixture(t)
+	f.finish(t, f.begin(t))
+	session := f.login(t)
+	_, err := f.svc.Reauthenticate(f.ctx, session.Session, session.Token, secret(t, "some wrong password"), f.code(t))
+	check(t, err, errcode.AUTH001)
+	renewed := must(f.svc.Reauthenticate(f.ctx, session.Session, session.Token, f.password, f.code(t)))(t)
+	defer renewed.Token.Destroy()
+	_, err = f.svc.AuthenticateSession(f.ctx, session.Token)
+	check(t, err, errcode.AUTH001)
+	_, err = f.svc.AuthenticateSession(f.ctx, renewed.Token)
+	check(t, err, nil)
+	bump := func(id model.SubjectID) error {
+		return f.store.InIdentityTx(f.ctx, work.ID{1}, func(ctx context.Context, rows identity.Rows) error {
+			return f.svc.InvalidateCredentialsInTx(ctx, rows, id)
+		})
+	}
+	check(t, bump(model.SubjectID{}), errcode.RES001)
+	check(t, bump(f.subject), nil)
+	_, err = f.svc.AuthenticateSession(f.ctx, renewed.Token)
+	check(t, err, errcode.AUTH001)
+}
+
+func TestConfirmationCountExpiryAndConcurrentConsumption(t *testing.T) {
+	f := newFixture(t)
+	f.finish(t, f.begin(t))
+	human := f.login(t)
+	scope := f.tenantScope(t, model.SubjectHuman, f.subject)
+	spec := identity.TokenSpec{Scope: scope.Ref(), Kind: identity.TokenConfirmation, Risk: model.RiskSensitive, MaxChanges: 2}
+	issued := f.issue(t, human.Session, scope, spec)
+	consumer := f.tenantScope(t, model.SubjectAutomation, model.SubjectID{4})
+	plan := model.ChangePlan{ID: model.PlanID{8}, Scope: scope.Ref(), Risk: model.RiskSensitive, Digest: work.Digest{5}}
+	consume := func(generation work.Generation, changes int) error {
+		return f.store.commit(func(rows *rows) error {
+			return f.svc.ConsumeConfirmationInTx(f.ctx, tenant{scope: consumer, rows: rows}, plan, generation, changes, issued.Value)
+		})
+	}
+	check(t, consume(8, 1), errcode.APPROVAL002)
+	check(t, consume(7, 3), errcode.APPROVAL002)
+	plan.Irreversible = true
+	check(t, consume(7, 2), errcode.APPROVAL002)
+	plan.Irreversible = false
+
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { results <- consume(7, 2) }()
+	}
+	one, two := <-results, <-results
+	if one == nil {
+		one, two = two, one
+	}
+	check(t, one, errcode.APPROVAL003)
+	check(t, two, nil)
+	f.clock.Advance(15 * time.Minute)
+	check(t, consume(7, 2), errcode.AUTH001)
+}
+
+func (f *fixture) issue(t *testing.T, human ports.HumanSession, scope model.TenantScope, spec identity.TokenSpec) identity.IssuedToken {
+	t.Helper()
+	intent := must(identity.TokenIntent(spec))(t)
+	proof := f.proof(t, human, intent)
+	var issued identity.IssuedToken
+	check(t, f.store.commit(func(rows *rows) error {
+		var err error
+		issued, err = f.svc.IssueTokenInTx(f.ctx, tenant{scope: scope, rows: rows}, human, spec, proof)
+		return err
+	}), nil)
+	t.Cleanup(issued.Value.Destroy)
+	return issued
+}
+
+func TestTokenRevocationRequiresBoundMFAAndAudits(t *testing.T) {
+	f := newFixture(t)
+	f.finish(t, f.begin(t))
+	human := f.login(t).Session
+	scope := f.tenantScope(t, model.SubjectHuman, f.subject)
+	spec := identity.TokenSpec{Scope: scope.Ref(), Kind: identity.TokenPAT, Permissions: []string{"applications:read"}}
+	issued := f.issue(t, human, scope, spec)
+	intent := must(identity.RevokeTokenIntent(scope.Ref(), issued.ID))(t)
+	proof := f.proof(t, human, intent)
+	revoke := func(id work.ID) error {
+		return f.store.commit(func(rows *rows) error {
+			return f.svc.RevokeTokenInTx(f.ctx, tenant{scope: scope, rows: rows}, human, id, proof)
+		})
+	}
+	check(t, revoke(work.ID{9}), errcode.RES001)
+	f.store.rows.failAudit = true
+	check(t, revoke(issued.ID), errAudit)
+	f.store.rows.failAudit = false
+	_, err := f.svc.AuthenticateToken(f.ctx, identity.TokenPAT, issued.Value, netip.Addr{})
+	check(t, err, nil)
+	check(t, revoke(issued.ID), nil)
+	_, err = f.svc.AuthenticateToken(f.ctx, identity.TokenPAT, issued.Value, netip.Addr{})
+	check(t, err, errcode.AUTH001)
+	if len(f.store.rows.tokenAudit) != 2 {
+		t.Fatal("issuance and revocation did not both audit")
+	}
+}
+
+func TestBootstrapExpiryAndLoginBudget(t *testing.T) {
+	f := newFixture(t)
+	token := must(f.svc.IssueBootstrapToken(f.ctx, f.actor))(t)
+	defer token.Destroy()
+	f.clock.Advance(10 * time.Minute)
+	_, err := f.svc.BeginBootstrap(f.ctx, f.actor, token, f.password, "owner")
+	check(t, err, errcode.AUTH001)
+	account := "invalid account"
+	for range 8 {
+		_, err := f.svc.BeginLogin(f.ctx, account, f.password)
+		check(t, err, errcode.AUTH001)
+	}
+	_, err = f.svc.BeginLogin(f.ctx, account, f.password)
+	check(t, err, errcode.AUTH004)
+	f.clock.Advance(time.Minute)
+	_, err = f.svc.BeginLogin(f.ctx, account, f.password)
+	check(t, err, errcode.AUTH001)
+}
+
+func TestBatchStepUpBindsWholeSet(t *testing.T) {
+	f := newFixture(t)
+	f.finish(t, f.begin(t))
+	human := f.login(t).Session
+	scope := f.tenantScope(t, model.SubjectHuman, f.subject)
+	intent := ports.ActionIntent{
+		Action: "approveApprovalBatch", Resource: ports.ScopedResource{Scope: scope.Ref()}, Digest: work.Digest{1},
+	}
+	items := []work.Digest{{2}, {3}}
+	challenge := must(f.svc.Begin(f.ctx, human, intent, items))(t)
+	proof := must(f.svc.Verify(f.ctx, human, challenge.ID, f.code(t)))(t)
+	defer proof.Destroy()
+	use := func(intent ports.ActionIntent) error {
+		return f.store.commit(func(rows *rows) error {
+			_, err := f.svc.ConsumeInTx(f.ctx, tenant{scope: scope, rows: rows}, human, intent, proof)
+			return err
+		})
+	}
+	check(t, use(intent), errcode.AUTH003)
+	intent.Digest = must(identity.BatchDigest(intent.Digest, items))(t)
+	check(t, use(intent), nil)
+}
+
+func TestTokenConfigurationsRejectEscalation(t *testing.T) {
+	scope := model.ScopeRef{InstallationID: work.ID{1}, OrganizationID: work.ID{2}, ProjectID: work.ID{3}, EnvironmentID: work.ID{4}}
+	bad := []identity.TokenSpec{
+		{Scope: scope, Kind: identity.TokenPAT, Permissions: []string{"human-fresh-mfa"}},
+		{Scope: scope, Kind: identity.TokenCI, Application: work.ID{5}, Permissions: []string{"applications:write"}},
+		{Scope: scope, Kind: identity.TokenAI, Permissions: []string{"applications:read"}, Risk: "unknown"},
+		{Scope: scope, Kind: identity.TokenConfirmation, Risk: model.RiskSensitive, MaxChanges: 101},
+		{Scope: scope, Kind: identity.TokenConfirmation, Risk: model.RiskDestructive, PlanDigest: work.Digest{1}},
+		{Scope: scope, Kind: identity.TokenConfirmation, Risk: model.RiskChange},
+		{Scope: scope, Kind: identity.TokenConfirmation, Risk: model.RiskSensitive, MaxChanges: 1, TTL: time.Hour},
+	}
+	for _, spec := range bad {
+		_, err := identity.TokenIntent(spec)
+		if !errors.Is(err, errcode.REQ006) {
+			t.Fatalf("%s configuration accepted: %v", spec.Kind, err)
+		}
+	}
+}
