@@ -26,7 +26,7 @@ func TestOrigin(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 			r.Host = config.host
 			r.Header.Set("Origin", origin)
 			for _, k := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Port", "X-Real-Ip"} {
@@ -44,8 +44,11 @@ func TestOrigin(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUnixOrigin(t *testing.T) {
 	local := UnixOrigin()
-	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 	r.Host = "unix.invalid"
 	if err := local.Check(r); err != nil {
 		t.Fatal(err)
@@ -78,9 +81,9 @@ func TestReadJSON(t *testing.T) {
 			if tt.body != "" {
 				body = strings.NewReader(tt.body)
 			}
-			r := httptest.NewRequest(http.MethodPost, "/", nil)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
 			if body != nil {
-				r = httptest.NewRequest(http.MethodPost, "/", body)
+				r = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", body)
 			}
 			r.Header.Set("Content-Type", tt.media)
 			if tt.chunked {
@@ -100,7 +103,7 @@ func TestReadJSON(t *testing.T) {
 
 func TestCheckAccept(t *testing.T) {
 	for _, accept := range []string{"", "application/*", "*/*,text/plain", "application/json; q=0.25"} {
-		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 		if accept != "" {
 			r.Header.Set("Accept", accept)
 		}
@@ -109,7 +112,7 @@ func TestCheckAccept(t *testing.T) {
 		}
 	}
 	for _, accept := range []string{"application//", "text/plain", "*/*, application/json;q=0", "application/json;q=NaN", "application/json; charset=ascii"} {
-		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 		r.Header.Set("Accept", accept)
 		if err := CheckAccept(r); !errors.Is(err, errcode.REQ005) {
 			t.Errorf("accepted %q: %v", accept, err)

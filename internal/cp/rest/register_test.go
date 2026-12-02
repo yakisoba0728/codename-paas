@@ -76,7 +76,7 @@ func TestIR1C01WebhookDoesNotServeBootstrap(t *testing.T) {
 		{http.MethodPost, "/api/v1/hooks/github/preview"},
 	} {
 		w := httptest.NewRecorder()
-		router.ServeHTTP(w, httptest.NewRequest(tt.method, tt.path, nil))
+		router.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), tt.method, tt.path, nil))
 		if w.Code != http.StatusNotFound || w.Header().Get("Content-Type") != "application/problem+json" {
 			t.Errorf("%s %s: %d %s", tt.method, tt.path, w.Code, w.Body)
 		}
