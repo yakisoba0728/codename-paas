@@ -13,6 +13,7 @@ func TestConfiguration_TrustedTransportShape(t *testing.T) {
 	}{
 		{"default HTTPS port", "https://gateway.example", nil},
 		{"explicit port", "https://gateway.example:7443/", nil},
+		{"zero-padded port", "https://gateway.example:07443", nil},
 		{"IPv6", "https://[::1]:7443", nil},
 		{"missing", "", errUsage},
 		{"plaintext", "http://gateway.example:7443", errUsage},

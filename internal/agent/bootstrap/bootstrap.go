@@ -6,10 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/url"
-	"strconv"
 	"strings"
+
+	"github.com/codename-dev/codename/internal/platform/log"
+	"github.com/codename-dev/codename/internal/platform/validate"
 )
 
 const usage = "usage: codename-agent --gateway https://HOST[:PORT]"
@@ -26,10 +27,7 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 		return 2
 	}
 
-	logger := slog.New(slog.NewJSONHandler(output, nil)).With("component", "agent")
-	logger.InfoContext(ctx, "bootstrap started", "phase", "started")
-	<-ctx.Done()
-	logger.InfoContext(ctx, "bootstrap stopped", "phase", "stopped")
+	log.WaitForShutdown(ctx, output, "agent")
 	return 0
 }
 
@@ -56,6 +54,7 @@ func validPort(raw string) bool {
 	if raw == "" {
 		return true
 	}
-	port, err := strconv.ParseUint(raw, 10, 16)
-	return err == nil && port != 0
+	// The agent CLI has historically accepted zero-padded decimal ports.
+	_, err := validate.Port(strings.TrimLeft(raw, "0"))
+	return err == nil
 }
