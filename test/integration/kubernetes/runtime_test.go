@@ -37,8 +37,16 @@ func TestRuntimeOnK3s(t *testing.T) {
 	if namespace == "" {
 		t.Skip("run test/integration/kubernetes/run.sh for a disposable k3s fixture")
 	}
+	if !strings.HasPrefix(namespace, "cn-r3b-") {
+		t.Fatal("runtime fixture requires a cn-r3b- namespace")
+	}
 	adminREST, admin, err := testkit.OpenK3s(os.Getenv("KUBECONFIG"))
 	check(t, err)
+	fixture, err := admin.CoreV1().Namespaces().Get(t.Context(), namespace, meta.GetOptions{})
+	check(t, err)
+	if fixture.Labels["codename.example/test-run"] != namespace {
+		t.Fatal("runtime fixture namespace has no matching ownership label")
+	}
 	restricted, err := testkit.K3sServiceAccount(t.Context(), admin, adminREST, namespace, os.Getenv("R3B_CONNECTOR"))
 	check(t, err)
 	connector, err := client.NewForConfig(restricted)
