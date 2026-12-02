@@ -1,0 +1,165 @@
+syntax = "proto3";
+
+package codename.agent.v1;
+
+import "codename/agent/v1/work.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/codename-dev/codename/internal/gen/agent/v1;agentv1";
+
+service EnrollmentService {
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+  rpc Return(ReturnRequest) returns (ReturnResponse);
+}
+
+message EnrollRequest {
+  oneof input {
+    EnrollmentRequest enrollment = 1;
+    EnrollmentPoll poll = 2;
+    EnrollmentChallengeRequest sealing_key_begin = 3;
+  }
+}
+
+message EnrollResponse {
+  EnrollmentResult result = 1;
+  SealingKeyChallenge sealing_key_challenge = 2;
+}
+
+message ReturnRequest {
+  oneof input {
+    ReturnIdentity identity = 1;
+    ReturnProof proof = 2;
+    EnrollmentPoll poll = 3;
+  }
+}
+
+message ReturnResponse {
+  oneof output {
+    ReturnChallenge challenge = 1;
+    EnrollmentResult result = 2;
+  }
+}
+
+message EnrollmentRequest {
+  bytes enrollment_token = 1;
+  string installation_id = 2;
+  string org_id = 3;
+  TargetKind target_kind = 4;
+  string target_id = 5;
+  repeated AgentRole roles = 6;
+  bytes csr_der = 7;
+  uint64 trust_generation = 8;
+  bytes delivery_public_key = 9;
+  bytes delivery_key_proof = 10;
+  bytes delivery_key_id = 11;
+  bytes delivery_identity_signature = 12;
+  string sealing_challenge_id = 13;
+}
+
+message EnrollmentChallengeRequest {
+  bytes enrollment_token = 1;
+  string installation_id = 2;
+  string org_id = 3;
+  string target_id = 4;
+  bytes csr_der = 5;
+}
+
+message SealingKeyChallenge {
+  string challenge_id = 1;
+  bytes nonce = 2;
+  google.protobuf.Timestamp expires_at = 3;
+  bytes ephemeral_public_key = 4;
+}
+
+enum SealingBindingMode {
+  SEALING_BINDING_MODE_UNSPECIFIED = 0;
+  SEALING_BINDING_MODE_ENROLL = 1;
+  SEALING_BINDING_MODE_RETURN = 2;
+  SEALING_BINDING_MODE_ROTATE = 3;
+}
+
+// 세 전송 경로가 같은 결속 전자서명을 재현하는 입력이다.
+message SealingKeyBinding {
+  SealingBindingMode mode = 1;
+  string installation_id = 2;
+  string org_id = 3;
+  string target_id = 4;
+  string agent_id = 5;
+  uint64 enrollment_generation = 6;
+  uint64 trust_generation = 7;
+  bytes enrollment_token_digest = 8;
+  bytes identity_public_key_digest = 9;
+  bytes delivery_public_key = 10;
+  bytes delivery_key_id = 11;
+  SealingKeyChallenge challenge = 12;
+  string purpose = 13;
+}
+
+message EnrollmentPoll {
+  string enrollment_id = 1;
+  bytes challenge = 2;
+  bytes proof = 3;
+}
+
+message EnrollmentResult {
+  string enrollment_id = 1;
+  EnrollmentState state = 2;
+  string agent_id = 3;
+  uint64 enrollment_generation = 4;
+  uint64 trust_generation = 5;
+  repeated bytes certificate_chain_der = 6;
+  google.protobuf.Timestamp certificate_expires_at = 7;
+  google.protobuf.Timestamp request_expires_at = 8;
+  bytes poll_challenge = 9;
+  bytes delivery_key_id = 10;
+}
+
+enum EnrollmentState {
+  ENROLLMENT_STATE_UNSPECIFIED = 0;
+  ENROLLMENT_STATE_PENDING = 1;
+  ENROLLMENT_STATE_ISSUED = 2;
+  ENROLLMENT_STATE_DENIED = 3;
+  ENROLLMENT_STATE_EXPIRED = 4;
+}
+
+message ReturnIdentity {
+  string installation_id = 1;
+  string org_id = 2;
+  string agent_id = 3;
+  bytes previous_fingerprint = 4;
+  uint64 enrollment_generation = 5;
+  uint64 trust_generation = 6;
+}
+
+message ReturnChallenge {
+  string challenge_id = 1;
+  bytes nonce = 2;
+  google.protobuf.Timestamp expires_at = 3;
+  bytes sealing_ephemeral_public_key = 4;
+}
+
+message ReturnProof {
+  ReturnIdentity identity = 1;
+  string challenge_id = 2;
+  bytes csr_der = 3;
+  bytes proof = 4;
+  bytes delivery_public_key = 5;
+  bytes delivery_key_proof = 6;
+  bytes delivery_key_id = 7;
+  bytes delivery_identity_signature = 8;
+}
+
+message SealingKeyRotationRequest {}
+
+message SealingKeyRotation {
+  string sealing_challenge_id = 1;
+  bytes delivery_public_key = 2;
+  bytes delivery_key_id = 3;
+  bytes delivery_key_proof = 4;
+  bytes delivery_identity_signature = 5;
+}
+
+message SealingKeyRotationResult {
+  bytes delivery_key_id = 1;
+  uint64 enrollment_generation = 2;
+}

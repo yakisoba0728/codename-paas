@@ -1,0 +1,2821 @@
+[
+  {
+    "operationId": "applyChangePlan",
+    "method": "POST",
+    "path": "/api/v1/change-plans/{planId}/apply",
+    "stability": "alpha",
+    "policy": "plan-original:apply",
+    "risk": "change",
+    "features": [
+      "F-DEP-009",
+      "F-MCP-003",
+      "F-MCP-004"
+    ],
+    "cli": {
+      "command": "plan apply"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "plan_apply",
+      "toolset": [
+        "deploy",
+        "config",
+        "routes",
+        "servers",
+        "backups"
+      ]
+    }
+  },
+  {
+    "operationId": "approveApproval",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/approvals/{approvalId}/approve",
+    "stability": "alpha",
+    "policy": "human-fresh-mfa",
+    "risk": "sensitive",
+    "features": [
+      "F-DEP-012",
+      "F-MCP-004"
+    ],
+    "cli": {
+      "command": "approval approve"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람 MFA 결정"
+    }
+  },
+  {
+    "operationId": "approveApprovalBatch",
+    "method": "POST",
+    "path": "/api/v1/approvals/batch/approve",
+    "stability": "alpha",
+    "policy": "human-fresh-mfa",
+    "risk": "change",
+    "features": [
+      "F-DEP-012"
+    ],
+    "cli": {
+      "command": "approval approve-batch"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람의 동작별 새 MFA"
+    }
+  },
+  {
+    "operationId": "approveEnrollment",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/enrollments/{enrollmentId}/approve",
+    "stability": "alpha",
+    "policy": "human-fresh-mfa",
+    "risk": "sensitive",
+    "features": [
+      "F-SRV-001",
+      "F-SEC-002"
+    ],
+    "cli": {
+      "command": "enrollment approve"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람의 키 지문 확인"
+    }
+  },
+  {
+    "operationId": "bootstrapBegin",
+    "method": "POST",
+    "path": "/api/v1/bootstrap/begin",
+    "stability": "alpha",
+    "policy": "local-setup",
+    "risk": "sensitive",
+    "features": [
+      "F-ONB-002",
+      "F-ONB-003",
+      "F-IAM-004"
+    ],
+    "cli": {
+      "command": "codename-server init",
+      "transport": "unix"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "설치 호스트의 로컬 첫 관리자 전용"
+    }
+  },
+  {
+    "operationId": "bootstrapComplete",
+    "method": "POST",
+    "path": "/api/v1/bootstrap/complete",
+    "stability": "alpha",
+    "policy": "local-setup",
+    "risk": "sensitive",
+    "features": [
+      "F-ONB-002",
+      "F-ONB-003",
+      "F-IAM-004"
+    ],
+    "cli": {
+      "command": "codename-server init",
+      "transport": "unix"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "설치 호스트의 로컬 첫 관리자 전용"
+    }
+  },
+  {
+    "operationId": "createToken",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/tokens",
+    "stability": "alpha",
+    "policy": "human-fresh-mfa",
+    "risk": "sensitive",
+    "features": [
+      "F-IAM-007",
+      "F-MCP-004",
+      "F-SRV-001"
+    ],
+    "cli": {
+      "command": "token create"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람 MFA가 필요한 목적별 토큰 발급"
+    }
+  },
+  {
+    "operationId": "denyApproval",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/approvals/{approvalId}/deny",
+    "stability": "alpha",
+    "policy": "human-fresh-mfa",
+    "risk": "sensitive",
+    "features": [
+      "F-DEP-012",
+      "F-MCP-004"
+    ],
+    "cli": {
+      "command": "approval deny"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람 MFA 결정"
+    }
+  },
+  {
+    "operationId": "diffSpec",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/spec/diff",
+    "stability": "alpha",
+    "policy": "applications:read",
+    "risk": "read",
+    "features": [
+      "F-API-003",
+      "F-ENV-005"
+    ],
+    "cli": {
+      "command": "spec diff"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "spec_diff",
+      "toolset": [
+        "config",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "disableAI",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/ai/disable",
+    "stability": "alpha",
+    "policy": "human-mfa",
+    "risk": "sensitive",
+    "features": [
+      "F-MCP-004"
+    ],
+    "cli": {
+      "command": "ai disable"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "조직 운영자의 쓰기 정책 제어"
+    }
+  },
+  {
+    "operationId": "enableAI",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/ai/enable",
+    "stability": "alpha",
+    "policy": "human-fresh-mfa",
+    "risk": "sensitive",
+    "features": [
+      "F-MCP-004"
+    ],
+    "cli": {
+      "command": "ai enable"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "조직 운영자의 쓰기 정책 제어"
+    }
+  },
+  {
+    "operationId": "explainPlacement",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/placement/explain",
+    "stability": "alpha",
+    "policy": "inventory:read",
+    "risk": "read",
+    "features": [
+      "F-PLC-006",
+      "F-PLC-003"
+    ],
+    "cli": {
+      "command": "placement explain"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "placement_explain",
+      "toolset": [
+        "servers",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "exportSpec",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/spec/export",
+    "stability": "alpha",
+    "policy": "applications:read",
+    "risk": "read",
+    "features": [
+      "F-MIG-008"
+    ],
+    "cli": {
+      "command": "spec export",
+      "aliases": [
+        "export"
+      ]
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "spec_export",
+      "toolset": [
+        "config",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "finishLogin",
+    "method": "POST",
+    "path": "/api/v1/auth/login/verify",
+    "stability": "alpha",
+    "policy": "login-proof",
+    "risk": "safe",
+    "features": [
+      "F-IAM-004",
+      "F-IAM-008",
+      "F-IAM-012"
+    ],
+    "cli": {
+      "command": "auth login"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람 세션 인증 전용"
+    }
+  },
+  {
+    "operationId": "finishStepUp",
+    "method": "POST",
+    "path": "/api/v1/auth/step-up/verify",
+    "stability": "alpha",
+    "policy": "human",
+    "risk": "safe",
+    "features": [
+      "F-IAM-004",
+      "F-IAM-012",
+      "F-MCP-004",
+      "F-SEC-015"
+    ],
+    "cli": {
+      "command": "auth reauth"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람 세션에서 동작별 TOTP 증명을 수령한다"
+    }
+  },
+  {
+    "operationId": "getAccess",
+    "method": "GET",
+    "path": "/api/v1/access",
+    "stability": "alpha",
+    "policy": "human",
+    "risk": "read",
+    "features": [
+      "F-TUN-003",
+      "F-SEC-001",
+      "F-SEC-014"
+    ],
+    "cli": {
+      "command": "status"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "관리 접속과 사람 세션 확인"
+    }
+  },
+  {
+    "operationId": "getAgent",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/agents/{agentId}",
+    "stability": "alpha",
+    "policy": "inventory:read",
+    "risk": "read",
+    "features": [
+      "F-SRV-003",
+      "F-SRV-004"
+    ],
+    "cli": {
+      "command": "agent show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "agent_show",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getApp",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}",
+    "stability": "alpha",
+    "policy": "applications:read",
+    "risk": "read",
+    "features": [
+      "F-APP-001",
+      "F-APP-002",
+      "F-APP-003",
+      "F-APP-012",
+      "F-OBS-002",
+      "F-OBS-014",
+      "F-K8S-005"
+    ],
+    "cli": {
+      "command": "app status"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "app_status",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getAppLogs",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/logs",
+    "stability": "alpha",
+    "policy": "logs:read",
+    "risk": "read",
+    "features": [
+      "F-OBS-001",
+      "F-UX-007",
+      "F-MCP-002"
+    ],
+    "cli": {
+      "command": "app logs",
+      "aliases": [
+        "logs"
+      ]
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "app_logs",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getApproval",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/approvals/{approvalId}",
+    "stability": "alpha",
+    "policy": "human-mfa",
+    "risk": "read",
+    "features": [
+      "F-DEP-012",
+      "F-MCP-004"
+    ],
+    "cli": {
+      "command": "approval show"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람 전용 승인함"
+    }
+  },
+  {
+    "operationId": "getArtifact",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/artifacts/{artifactId}",
+    "stability": "alpha",
+    "policy": "releases:read",
+    "risk": "read",
+    "features": [
+      "F-SRC-015",
+      "F-REG-004"
+    ],
+    "cli": {
+      "command": "artifact show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "artifact_show",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getAssignment",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/assignments/{assignmentId}",
+    "stability": "alpha",
+    "policy": "inventory:read",
+    "risk": "read",
+    "features": [
+      "F-PLC-002",
+      "F-PLC-009"
+    ],
+    "cli": {
+      "command": "assignment show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "assignment_show",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getBackup",
+    "method": "GET",
+    "path": "/api/v1/backups/{backupId}",
+    "stability": "alpha",
+    "policy": "backups:read",
+    "risk": "read",
+    "features": [
+      "F-BAK-003",
+      "F-BAK-011"
+    ],
+    "cli": {
+      "command": "backup show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "backup_show",
+      "toolset": [
+        "backups",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getBackupDestination",
+    "method": "GET",
+    "path": "/api/v1/backup-destinations/{targetId}",
+    "stability": "alpha",
+    "policy": "backups:read",
+    "risk": "read",
+    "features": [
+      "F-BAK-004"
+    ],
+    "cli": {
+      "command": "backup-destination show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "backup_destination_show",
+      "toolset": [
+        "backups",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getBackupPolicy",
+    "method": "GET",
+    "path": "/api/v1/backup-policies/{backupPolicyId}",
+    "stability": "alpha",
+    "policy": "backups:read",
+    "risk": "read",
+    "features": [
+      "F-BAK-005",
+      "F-BAK-011"
+    ],
+    "cli": {
+      "command": "backup-policy show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "backup_policy_show",
+      "toolset": [
+        "backups",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getBuildPool",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/build-pools/{buildPoolId}",
+    "stability": "alpha",
+    "policy": "inventory:read",
+    "risk": "read",
+    "features": [
+      "F-BLD-001",
+      "F-BLD-006"
+    ],
+    "cli": {
+      "command": "build-pool show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "build_pool_show",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getChangePlan",
+    "method": "GET",
+    "path": "/api/v1/change-plans/{planId}",
+    "stability": "alpha",
+    "policy": "plan-original:read",
+    "risk": "read",
+    "features": [
+      "F-DEP-009",
+      "F-MCP-003",
+      "F-UX-006"
+    ],
+    "cli": {
+      "command": "plan show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "plan_show",
+      "toolset": [
+        "read",
+        "deploy",
+        "config",
+        "routes",
+        "servers",
+        "backups"
+      ]
+    }
+  },
+  {
+    "operationId": "getCluster",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/clusters/{clusterId}",
+    "stability": "alpha",
+    "policy": "inventory:read",
+    "risk": "read",
+    "features": [
+      "F-K8S-001",
+      "F-K8S-003",
+      "F-K8S-004",
+      "F-K8S-016"
+    ],
+    "cli": {
+      "command": "cluster show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "cluster_show",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getEnrollment",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/enrollments/{enrollmentId}",
+    "stability": "alpha",
+    "policy": "human-mfa",
+    "risk": "read",
+    "features": [
+      "F-SRV-001",
+      "F-SEC-002"
+    ],
+    "cli": {
+      "command": "enrollment show"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "노드 신뢰 결정은 사람 전용"
+    }
+  },
+  {
+    "operationId": "getEnv",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}",
+    "stability": "alpha",
+    "policy": "environments:read",
+    "risk": "read",
+    "features": [
+      "F-APP-001",
+      "F-MCP-004"
+    ],
+    "cli": {
+      "command": "env show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "env_show",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getNotification",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/notifications/{notificationId}",
+    "stability": "alpha",
+    "policy": "notifications:read",
+    "risk": "read",
+    "features": [
+      "F-OBS-004",
+      "F-OBS-005"
+    ],
+    "cli": {
+      "command": "notification show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "notification_show",
+      "toolset": [
+        "config",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getOnboardingStatus",
+    "method": "GET",
+    "path": "/api/v1/bootstrap/status",
+    "stability": "alpha",
+    "policy": "local-operator",
+    "risk": "read",
+    "features": [
+      "F-ONB-002",
+      "F-ONB-003"
+    ],
+    "cli": {
+      "command": "codename-server status",
+      "transport": "unix"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "설치 호스트 로컬 운영자 전용"
+    }
+  },
+  {
+    "operationId": "getOperation",
+    "method": "GET",
+    "path": "/api/v1/operations/{operationId}",
+    "stability": "alpha",
+    "policy": "operations:read",
+    "risk": "read",
+    "features": [
+      "F-DEP-022"
+    ],
+    "cli": {
+      "command": "operation show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "operation_show",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getOrg",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}",
+    "stability": "alpha",
+    "policy": "organizations:read",
+    "risk": "read",
+    "features": [
+      "F-APP-001"
+    ],
+    "cli": {
+      "command": "org show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "org_show",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getPlacementGroup",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/placement-groups/{placementGroupId}",
+    "stability": "alpha",
+    "policy": "inventory:read",
+    "risk": "read",
+    "features": [
+      "F-PLC-001",
+      "F-PLC-002"
+    ],
+    "cli": {
+      "command": "placement-group show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "placement_group_show",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getProject",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}",
+    "stability": "alpha",
+    "policy": "projects:read",
+    "risk": "read",
+    "features": [
+      "F-APP-001"
+    ],
+    "cli": {
+      "command": "project show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "project_show",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getProviderAccount",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/provider-accounts/{providerAccountId}",
+    "stability": "alpha",
+    "policy": "providers:read",
+    "risk": "read",
+    "features": [
+      "F-TUN-001",
+      "F-TUN-002",
+      "F-RTE-004"
+    ],
+    "cli": {
+      "command": "provider-account show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "provider_account_show",
+      "toolset": [
+        "routes",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getRegistry",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/registries/{registryId}",
+    "stability": "alpha",
+    "policy": "registries:read",
+    "risk": "read",
+    "features": [
+      "F-REG-003"
+    ],
+    "cli": {
+      "command": "registry show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "registry_show",
+      "toolset": [
+        "config",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getRelease",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/releases/{releaseId}",
+    "stability": "alpha",
+    "policy": "releases:read",
+    "risk": "read",
+    "features": [
+      "F-DEP-005",
+      "F-DEP-018"
+    ],
+    "cli": {
+      "command": "release show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "release_show",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getRevision",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/revisions/{revisionId}",
+    "stability": "alpha",
+    "policy": "releases:read",
+    "risk": "read",
+    "features": [
+      "F-DEP-005",
+      "F-ENV-005"
+    ],
+    "cli": {
+      "command": "revision show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "revision_show",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getRoute",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/routes/{routeId}",
+    "stability": "alpha",
+    "policy": "routes:read",
+    "risk": "read",
+    "features": [
+      "F-RTE-002",
+      "F-RTE-022",
+      "F-RTE-025"
+    ],
+    "cli": {
+      "command": "route show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "route_show",
+      "toolset": [
+        "routes",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getSecret",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/secret-refs/{secretRefId}",
+    "stability": "alpha",
+    "policy": "secrets:read-metadata",
+    "risk": "read",
+    "features": [
+      "F-ENV-003"
+    ],
+    "cli": {
+      "command": "secret show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "secret_show",
+      "toolset": [
+        "config",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getServer",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/servers/{serverId}",
+    "stability": "alpha",
+    "policy": "inventory:read",
+    "risk": "read",
+    "features": [
+      "F-SRV-004",
+      "F-SRV-009",
+      "F-NET-010",
+      "F-OBS-002"
+    ],
+    "cli": {
+      "command": "server show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "server_show",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getSession",
+    "method": "GET",
+    "path": "/api/v1/auth/session",
+    "stability": "alpha",
+    "policy": "human",
+    "risk": "read",
+    "features": [
+      "F-IAM-008"
+    ],
+    "cli": {
+      "command": "auth status"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람 세션 조회"
+    }
+  },
+  {
+    "operationId": "getSource",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/sources/{sourceId}",
+    "stability": "alpha",
+    "policy": "sources:read",
+    "risk": "read",
+    "features": [
+      "F-SRC-001",
+      "F-SRC-010"
+    ],
+    "cli": {
+      "command": "source show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "source_show",
+      "toolset": [
+        "config",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getTarget",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/targets/{targetId}",
+    "stability": "alpha",
+    "policy": "inventory:read",
+    "risk": "read",
+    "features": [
+      "F-SRV-006",
+      "F-K8S-002"
+    ],
+    "cli": {
+      "command": "target show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "target_show",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getTunnel",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/tunnels/{tunnelId}",
+    "stability": "alpha",
+    "policy": "providers:read",
+    "risk": "read",
+    "features": [
+      "F-TUN-001"
+    ],
+    "cli": {
+      "command": "tunnel show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "tunnel_show",
+      "toolset": [
+        "routes",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "getVolumeClaim",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/volume-claims/{volumeClaimId}",
+    "stability": "alpha",
+    "policy": "applications:read",
+    "risk": "read",
+    "features": [
+      "F-APP-006"
+    ],
+    "cli": {
+      "command": "volume-claim show"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "volume_claim_show",
+      "toolset": [
+        "backups",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "issueTailnetJoin",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/servers/{serverId}/tailnet-join",
+    "stability": "alpha",
+    "policy": "human-fresh-mfa",
+    "risk": "sensitive",
+    "features": [
+      "F-TUN-002"
+    ],
+    "cli": {
+      "command": "server add --network tailscale"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "가입 자격의 제한 전달은 사람 전용"
+    }
+  },
+  {
+    "operationId": "listAgent",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/agents",
+    "stability": "alpha",
+    "policy": "inventory:read",
+    "risk": "read",
+    "features": [
+      "F-SRV-003",
+      "F-SRV-004"
+    ],
+    "cli": {
+      "command": "agent list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "agent_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listApp",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications",
+    "stability": "alpha",
+    "policy": "applications:read",
+    "risk": "read",
+    "features": [
+      "F-APP-001",
+      "F-APP-002",
+      "F-APP-003",
+      "F-APP-012",
+      "F-OBS-002",
+      "F-OBS-014",
+      "F-K8S-005"
+    ],
+    "cli": {
+      "command": "app list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "app_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listApproval",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/approvals",
+    "stability": "alpha",
+    "policy": "human-mfa",
+    "risk": "read",
+    "features": [
+      "F-DEP-012",
+      "F-MCP-004"
+    ],
+    "cli": {
+      "command": "approval list"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람 전용 승인함"
+    }
+  },
+  {
+    "operationId": "listArtifact",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/artifacts",
+    "stability": "alpha",
+    "policy": "releases:read",
+    "risk": "read",
+    "features": [
+      "F-SRC-015",
+      "F-REG-004"
+    ],
+    "cli": {
+      "command": "artifact list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "artifact_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listAssignment",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/assignments",
+    "stability": "alpha",
+    "policy": "inventory:read",
+    "risk": "read",
+    "features": [
+      "F-PLC-002",
+      "F-PLC-009"
+    ],
+    "cli": {
+      "command": "assignment list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "assignment_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listAudit",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/audit",
+    "stability": "alpha",
+    "policy": "audit:read",
+    "risk": "read",
+    "features": [
+      "F-IAM-009"
+    ],
+    "cli": {
+      "command": "audit list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "audit_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listBackup",
+    "method": "GET",
+    "path": "/api/v1/backups",
+    "stability": "alpha",
+    "policy": "backups:read",
+    "risk": "read",
+    "features": [
+      "F-BAK-003",
+      "F-BAK-011"
+    ],
+    "cli": {
+      "command": "backup list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "backup_list",
+      "toolset": [
+        "backups",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listBackupDestination",
+    "method": "GET",
+    "path": "/api/v1/backup-destinations",
+    "stability": "alpha",
+    "policy": "backups:read",
+    "risk": "read",
+    "features": [
+      "F-BAK-004"
+    ],
+    "cli": {
+      "command": "backup-destination list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "backup_destination_list",
+      "toolset": [
+        "backups",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listBackupPolicy",
+    "method": "GET",
+    "path": "/api/v1/backup-policies",
+    "stability": "alpha",
+    "policy": "backups:read",
+    "risk": "read",
+    "features": [
+      "F-BAK-005",
+      "F-BAK-011"
+    ],
+    "cli": {
+      "command": "backup-policy list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "backup_policy_list",
+      "toolset": [
+        "backups",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listBuildPool",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/build-pools",
+    "stability": "alpha",
+    "policy": "inventory:read",
+    "risk": "read",
+    "features": [
+      "F-BLD-001",
+      "F-BLD-006"
+    ],
+    "cli": {
+      "command": "build-pool list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "build_pool_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listCluster",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/clusters",
+    "stability": "alpha",
+    "policy": "inventory:read",
+    "risk": "read",
+    "features": [
+      "F-K8S-001",
+      "F-K8S-003",
+      "F-K8S-004",
+      "F-K8S-016"
+    ],
+    "cli": {
+      "command": "cluster list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "cluster_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listEnrollment",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/enrollments",
+    "stability": "alpha",
+    "policy": "human-mfa",
+    "risk": "read",
+    "features": [
+      "F-SRV-001",
+      "F-SEC-002"
+    ],
+    "cli": {
+      "command": "enrollment list"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "노드 신뢰 결정은 사람 전용"
+    }
+  },
+  {
+    "operationId": "listEnv",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments",
+    "stability": "alpha",
+    "policy": "environments:read",
+    "risk": "read",
+    "features": [
+      "F-APP-001",
+      "F-MCP-004"
+    ],
+    "cli": {
+      "command": "env list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "env_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listEvents",
+    "method": "GET",
+    "path": "/api/v1/events",
+    "stability": "alpha",
+    "policy": "events:read",
+    "risk": "read",
+    "features": [
+      "F-OBS-010"
+    ],
+    "cli": {
+      "command": "event list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "event_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listNotification",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/notifications",
+    "stability": "alpha",
+    "policy": "notifications:read",
+    "risk": "read",
+    "features": [
+      "F-OBS-004",
+      "F-OBS-005"
+    ],
+    "cli": {
+      "command": "notification list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "notification_list",
+      "toolset": [
+        "config",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listOperations",
+    "method": "GET",
+    "path": "/api/v1/operations",
+    "stability": "alpha",
+    "policy": "operations:read",
+    "risk": "read",
+    "features": [
+      "F-DEP-022",
+      "F-DEP-018"
+    ],
+    "cli": {
+      "command": "operation list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "operation_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listOrg",
+    "method": "GET",
+    "path": "/api/v1/organizations",
+    "stability": "alpha",
+    "policy": "organizations:read",
+    "risk": "read",
+    "features": [
+      "F-APP-001"
+    ],
+    "cli": {
+      "command": "org list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "org_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listPlacementGroup",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/placement-groups",
+    "stability": "alpha",
+    "policy": "inventory:read",
+    "risk": "read",
+    "features": [
+      "F-PLC-001",
+      "F-PLC-002"
+    ],
+    "cli": {
+      "command": "placement-group list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "placement_group_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listProject",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects",
+    "stability": "alpha",
+    "policy": "projects:read",
+    "risk": "read",
+    "features": [
+      "F-APP-001"
+    ],
+    "cli": {
+      "command": "project list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "project_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listProviderAccount",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/provider-accounts",
+    "stability": "alpha",
+    "policy": "providers:read",
+    "risk": "read",
+    "features": [
+      "F-TUN-001",
+      "F-TUN-002",
+      "F-RTE-004"
+    ],
+    "cli": {
+      "command": "provider-account list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "provider_account_list",
+      "toolset": [
+        "routes",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listRegistry",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/registries",
+    "stability": "alpha",
+    "policy": "registries:read",
+    "risk": "read",
+    "features": [
+      "F-REG-003"
+    ],
+    "cli": {
+      "command": "registry list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "registry_list",
+      "toolset": [
+        "config",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listRelease",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/releases",
+    "stability": "alpha",
+    "policy": "releases:read",
+    "risk": "read",
+    "features": [
+      "F-DEP-005",
+      "F-DEP-018"
+    ],
+    "cli": {
+      "command": "release list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "release_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listRevision",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/revisions",
+    "stability": "alpha",
+    "policy": "releases:read",
+    "risk": "read",
+    "features": [
+      "F-DEP-005",
+      "F-ENV-005"
+    ],
+    "cli": {
+      "command": "revision list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "revision_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listRoute",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/routes",
+    "stability": "alpha",
+    "policy": "routes:read",
+    "risk": "read",
+    "features": [
+      "F-RTE-002",
+      "F-RTE-022",
+      "F-RTE-025"
+    ],
+    "cli": {
+      "command": "route list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "route_list",
+      "toolset": [
+        "routes",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listSecrets",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/secret-refs",
+    "stability": "alpha",
+    "policy": "secrets:read-metadata",
+    "risk": "read",
+    "features": [
+      "F-ENV-003"
+    ],
+    "cli": {
+      "command": "secret list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "secret_list",
+      "toolset": [
+        "config",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listServer",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/servers",
+    "stability": "alpha",
+    "policy": "inventory:read",
+    "risk": "read",
+    "features": [
+      "F-SRV-004",
+      "F-SRV-009",
+      "F-NET-010",
+      "F-OBS-002"
+    ],
+    "cli": {
+      "command": "server list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "server_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listSource",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/sources",
+    "stability": "alpha",
+    "policy": "sources:read",
+    "risk": "read",
+    "features": [
+      "F-SRC-001",
+      "F-SRC-010"
+    ],
+    "cli": {
+      "command": "source list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "source_list",
+      "toolset": [
+        "config",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listTarget",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/targets",
+    "stability": "alpha",
+    "policy": "inventory:read",
+    "risk": "read",
+    "features": [
+      "F-SRV-006",
+      "F-K8S-002"
+    ],
+    "cli": {
+      "command": "target list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "target_list",
+      "toolset": [
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listTokens",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/tokens",
+    "stability": "alpha",
+    "policy": "human-mfa",
+    "risk": "read",
+    "features": [
+      "F-IAM-007"
+    ],
+    "cli": {
+      "command": "token list"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람 전용 토큰 관리"
+    }
+  },
+  {
+    "operationId": "listTunnel",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/tunnels",
+    "stability": "alpha",
+    "policy": "providers:read",
+    "risk": "read",
+    "features": [
+      "F-TUN-001"
+    ],
+    "cli": {
+      "command": "tunnel list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "tunnel_list",
+      "toolset": [
+        "routes",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "listVolumeClaim",
+    "method": "GET",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/volume-claims",
+    "stability": "alpha",
+    "policy": "applications:read",
+    "risk": "read",
+    "features": [
+      "F-APP-006"
+    ],
+    "cli": {
+      "command": "volume-claim list"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "volume_claim_list",
+      "toolset": [
+        "backups",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "logout",
+    "method": "POST",
+    "path": "/api/v1/auth/logout",
+    "stability": "alpha",
+    "policy": "human",
+    "risk": "safe",
+    "features": [
+      "F-IAM-004",
+      "F-IAM-008",
+      "F-IAM-012"
+    ],
+    "cli": {
+      "command": "auth logout"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람 세션 인증 전용"
+    }
+  },
+  {
+    "operationId": "planAppDelete",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/delete/plan",
+    "stability": "alpha",
+    "policy": "applications:write",
+    "risk": "destructive",
+    "features": [
+      "F-APP-013"
+    ],
+    "cli": {
+      "command": "app delete"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "app_delete",
+      "toolset": [
+        "deploy"
+      ]
+    }
+  },
+  {
+    "operationId": "planAppDeploy",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/releases/plan",
+    "stability": "alpha",
+    "policy": "releases:write",
+    "risk": "change",
+    "features": [
+      "F-SRC-001",
+      "F-SRC-007",
+      "F-SRC-010",
+      "F-SRC-015",
+      "F-BLD-001",
+      "F-BLD-007",
+      "F-BLD-009",
+      "F-BLD-010",
+      "F-BLD-012",
+      "F-DEP-001",
+      "F-DEP-002",
+      "F-DEP-003",
+      "F-DEP-005",
+      "F-DEP-022"
+    ],
+    "cli": {
+      "command": "app deploy",
+      "aliases": [
+        "deploy"
+      ]
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "app_deploy",
+      "toolset": [
+        "deploy"
+      ]
+    }
+  },
+  {
+    "operationId": "planAppRestart",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/restart/plan",
+    "stability": "alpha",
+    "policy": "releases:write",
+    "risk": "safe",
+    "features": [
+      "F-DEP-008"
+    ],
+    "cli": {
+      "command": "app restart"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "app_restart",
+      "toolset": [
+        "deploy"
+      ]
+    }
+  },
+  {
+    "operationId": "planAppScale",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/scale/plan",
+    "stability": "alpha",
+    "policy": "releases:write",
+    "risk": "safe",
+    "features": [
+      "F-SCL-001",
+      "F-SCL-006",
+      "F-SCL-007"
+    ],
+    "cli": {
+      "command": "app scale"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "app_scale",
+      "toolset": [
+        "deploy"
+      ]
+    }
+  },
+  {
+    "operationId": "planArtifactSubmit",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/artifacts/plan",
+    "stability": "alpha",
+    "policy": "artifacts:write",
+    "risk": "change",
+    "features": [
+      "F-SRC-015",
+      "F-REG-003"
+    ],
+    "cli": {
+      "command": "artifact submit"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "artifact_submit",
+      "toolset": [
+        "deploy"
+      ]
+    }
+  },
+  {
+    "operationId": "planBackupCreate",
+    "method": "POST",
+    "path": "/api/v1/backups/plan",
+    "stability": "alpha",
+    "policy": "backups:write",
+    "risk": "change",
+    "features": [
+      "F-BAK-003",
+      "F-BAK-011"
+    ],
+    "cli": {
+      "command": "backup create"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "backup_create",
+      "toolset": [
+        "backups"
+      ]
+    }
+  },
+  {
+    "operationId": "planBackupDestination",
+    "method": "POST",
+    "path": "/api/v1/backup-destinations/plan",
+    "stability": "alpha",
+    "policy": "backups:write",
+    "risk": "sensitive",
+    "features": [
+      "F-BAK-004"
+    ],
+    "cli": {
+      "command": "backup-destination set"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "backup_destination_set",
+      "toolset": [
+        "backups"
+      ]
+    }
+  },
+  {
+    "operationId": "planBackupPolicySet",
+    "method": "POST",
+    "path": "/api/v1/backup-policies/plan",
+    "stability": "alpha",
+    "policy": "backups:write",
+    "risk": "sensitive",
+    "features": [
+      "F-BAK-005",
+      "F-BAK-011"
+    ],
+    "cli": {
+      "command": "backup-policy set"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "backup_policy_set",
+      "toolset": [
+        "backups"
+      ]
+    }
+  },
+  {
+    "operationId": "planBackupVerify",
+    "method": "POST",
+    "path": "/api/v1/backups/{backupId}/verify/plan",
+    "stability": "alpha",
+    "policy": "backups:write",
+    "risk": "safe",
+    "features": [
+      "F-BAK-003",
+      "F-BAK-011"
+    ],
+    "cli": {
+      "command": "backup verify"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "backup_verify",
+      "toolset": [
+        "backups"
+      ]
+    }
+  },
+  {
+    "operationId": "planBuildPoolSet",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/build-pools/plan",
+    "stability": "alpha",
+    "policy": "placements:write",
+    "risk": "sensitive",
+    "features": [
+      "F-BLD-001",
+      "F-BLD-006"
+    ],
+    "cli": {
+      "command": "build-pool set"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "build_pool_set",
+      "toolset": [
+        "servers"
+      ]
+    }
+  },
+  {
+    "operationId": "planClusterConnect",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/clusters/connect/plan",
+    "stability": "alpha",
+    "policy": "servers:write",
+    "risk": "sensitive",
+    "features": [
+      "F-K8S-001",
+      "F-K8S-016"
+    ],
+    "cli": {
+      "command": "cluster connect"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "cluster_connect",
+      "toolset": [
+        "servers"
+      ]
+    }
+  },
+  {
+    "operationId": "planEnvironmentAIPolicy",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/ai-policy/plan",
+    "stability": "alpha",
+    "policy": "human-mfa",
+    "risk": "sensitive",
+    "features": [
+      "F-MCP-004"
+    ],
+    "cli": {
+      "command": "env ai-policy"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람 전용 정책 변경"
+    }
+  },
+  {
+    "operationId": "planEnvironmentCreate",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/plan",
+    "stability": "alpha",
+    "policy": "environments:write",
+    "risk": "change",
+    "features": [
+      "F-APP-001"
+    ],
+    "cli": {
+      "command": "env create"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "env_create",
+      "toolset": [
+        "config"
+      ]
+    }
+  },
+  {
+    "operationId": "planImportBundle",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/imports/bundle/plan",
+    "stability": "alpha",
+    "policy": "applications:write",
+    "risk": "sensitive",
+    "features": [
+      "F-MIG-008"
+    ],
+    "cli": {
+      "command": "import bundle",
+      "aliases": [
+        "import"
+      ]
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "import_bundle",
+      "toolset": [
+        "config"
+      ]
+    }
+  },
+  {
+    "operationId": "planNotificationSet",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/notifications/plan",
+    "stability": "alpha",
+    "policy": "notifications:write",
+    "risk": "sensitive",
+    "features": [
+      "F-OBS-004",
+      "F-OBS-005"
+    ],
+    "cli": {
+      "command": "notification set"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "notification_set",
+      "toolset": [
+        "config"
+      ]
+    }
+  },
+  {
+    "operationId": "planNotificationTest",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/notifications/{notificationId}/test/plan",
+    "stability": "alpha",
+    "policy": "notifications:write",
+    "risk": "sensitive",
+    "features": [
+      "F-OBS-004",
+      "F-OBS-005"
+    ],
+    "cli": {
+      "command": "notification test"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "notification_test",
+      "toolset": [
+        "config"
+      ]
+    }
+  },
+  {
+    "operationId": "planOperationCancel",
+    "method": "POST",
+    "path": "/api/v1/operations/{operationId}/cancel/plan",
+    "stability": "alpha",
+    "policy": "operations:cancel",
+    "risk": "safe",
+    "features": [
+      "F-DEP-022"
+    ],
+    "cli": {
+      "command": "operation cancel"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "operation_cancel",
+      "toolset": [
+        "deploy"
+      ]
+    }
+  },
+  {
+    "operationId": "planPlacementGroupSet",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/placement-groups/plan",
+    "stability": "alpha",
+    "policy": "placements:write",
+    "risk": "sensitive",
+    "features": [
+      "F-SRV-005",
+      "F-PLC-001",
+      "F-PLC-002"
+    ],
+    "cli": {
+      "command": "placement-group set"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "placement_group_set",
+      "toolset": [
+        "servers"
+      ]
+    }
+  },
+  {
+    "operationId": "planProjectCreate",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/plan",
+    "stability": "alpha",
+    "policy": "projects:write",
+    "risk": "change",
+    "features": [
+      "F-APP-001"
+    ],
+    "cli": {
+      "command": "project create"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "project_create",
+      "toolset": [
+        "config"
+      ]
+    }
+  },
+  {
+    "operationId": "planProviderAccountConnect",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/provider-accounts/connect/plan",
+    "stability": "alpha",
+    "policy": "providers:write",
+    "risk": "sensitive",
+    "features": [
+      "F-TUN-001",
+      "F-TUN-002",
+      "F-RTE-004"
+    ],
+    "cli": {
+      "command": "provider-account connect"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "provider_account_connect",
+      "toolset": [
+        "routes"
+      ]
+    }
+  },
+  {
+    "operationId": "planRegistrySet",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/registries/plan",
+    "stability": "alpha",
+    "policy": "registries:write",
+    "risk": "sensitive",
+    "features": [
+      "F-REG-003",
+      "F-SRC-007"
+    ],
+    "cli": {
+      "command": "registry set"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "registry_set",
+      "toolset": [
+        "config"
+      ]
+    }
+  },
+  {
+    "operationId": "planReleaseRollback",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/releases/rollback/plan",
+    "stability": "alpha",
+    "policy": "releases:write",
+    "risk": "safe",
+    "features": [
+      "F-DEP-004",
+      "F-ENV-005"
+    ],
+    "cli": {
+      "command": "release rollback",
+      "aliases": [
+        "rollback"
+      ]
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "release_rollback",
+      "toolset": [
+        "deploy"
+      ]
+    }
+  },
+  {
+    "operationId": "planResolveHeldOperation",
+    "method": "POST",
+    "path": "/api/v1/operations/{operationId}/resolve-held/plan",
+    "stability": "alpha",
+    "policy": "human-mfa",
+    "risk": "sensitive",
+    "features": [
+      "F-DEP-022"
+    ],
+    "cli": {
+      "command": "operation resolve-held"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람의 복구 판단과 적용 확인"
+    }
+  },
+  {
+    "operationId": "planRouteDelete",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/routes/{routeId}/delete/plan",
+    "stability": "alpha",
+    "policy": "routes:write",
+    "risk": "destructive",
+    "features": [
+      "F-RTE-026",
+      "F-RTE-004"
+    ],
+    "cli": {
+      "command": "route delete"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "route_delete",
+      "toolset": [
+        "routes"
+      ]
+    }
+  },
+  {
+    "operationId": "planRouteSet",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/routes/plan",
+    "stability": "alpha",
+    "policy": "routes:write",
+    "risk": "sensitive",
+    "features": [
+      "F-RTE-001",
+      "F-RTE-002",
+      "F-RTE-004",
+      "F-RTE-006",
+      "F-RTE-012",
+      "F-RTE-014",
+      "F-RTE-022",
+      "F-RTE-025",
+      "F-RTE-026"
+    ],
+    "cli": {
+      "command": "route set"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "route_set",
+      "toolset": [
+        "routes"
+      ]
+    }
+  },
+  {
+    "operationId": "planSecretBind",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/secret-refs/{secretRefId}/bind/plan",
+    "stability": "alpha",
+    "policy": "secrets:write-reference",
+    "risk": "sensitive",
+    "features": [
+      "F-ENV-003",
+      "F-ENV-011"
+    ],
+    "cli": {
+      "command": "secret bind"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "secret_bind",
+      "toolset": [
+        "config"
+      ]
+    }
+  },
+  {
+    "operationId": "planSecretRevoke",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/secret-refs/{secretRefId}/revoke/plan",
+    "stability": "alpha",
+    "policy": "secrets:write-reference",
+    "risk": "destructive",
+    "features": [
+      "F-ENV-003"
+    ],
+    "cli": {
+      "command": "secret revoke"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "secret_revoke",
+      "toolset": [
+        "config"
+      ]
+    }
+  },
+  {
+    "operationId": "planSecretSet",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/secret-refs/value/plan",
+    "stability": "alpha",
+    "policy": "secrets:write-value",
+    "risk": "sensitive",
+    "features": [
+      "F-ENV-003",
+      "F-MCP-004"
+    ],
+    "cli": {
+      "command": "secret set"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "secret_set",
+      "toolset": [
+        "config"
+      ]
+    }
+  },
+  {
+    "operationId": "planServerAdd",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/servers/plan",
+    "stability": "alpha",
+    "policy": "servers:write",
+    "risk": "sensitive",
+    "features": [
+      "F-SRV-001",
+      "F-SRV-005",
+      "F-TUN-002",
+      "F-NET-003"
+    ],
+    "cli": {
+      "command": "server add"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "server_add",
+      "toolset": [
+        "servers"
+      ]
+    }
+  },
+  {
+    "operationId": "planServerEdit",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/servers/{serverId}/edit/plan",
+    "stability": "alpha",
+    "policy": "servers:write",
+    "risk": "sensitive",
+    "features": [
+      "F-SRV-005",
+      "F-NET-003"
+    ],
+    "cli": {
+      "command": "server edit"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "server_edit",
+      "toolset": [
+        "servers"
+      ]
+    }
+  },
+  {
+    "operationId": "planServerRemove",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/servers/{serverId}/remove/plan",
+    "stability": "alpha",
+    "policy": "servers:write",
+    "risk": "destructive",
+    "features": [
+      "F-SRV-011"
+    ],
+    "cli": {
+      "command": "server remove"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "server_remove",
+      "toolset": [
+        "servers"
+      ]
+    }
+  },
+  {
+    "operationId": "planSourceConnect",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/sources/github/plan",
+    "stability": "alpha",
+    "policy": "sources:write",
+    "risk": "sensitive",
+    "features": [
+      "F-SRC-001",
+      "F-SRC-010"
+    ],
+    "cli": {
+      "command": "source connect"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "source_connect",
+      "toolset": [
+        "config"
+      ]
+    }
+  },
+  {
+    "operationId": "planSpecApply",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/spec/plan",
+    "stability": "alpha",
+    "policy": "applications:write",
+    "risk": "change",
+    "features": [
+      "F-API-003",
+      "F-DEP-009",
+      "F-APP-005",
+      "F-ENV-001",
+      "F-ENV-002",
+      "F-ENV-004",
+      "F-ENV-005",
+      "F-ENV-011"
+    ],
+    "cli": {
+      "command": "spec apply"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "spec_apply",
+      "toolset": [
+        "config"
+      ]
+    }
+  },
+  {
+    "operationId": "planTunnelConnect",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/tunnels/connect/plan",
+    "stability": "alpha",
+    "policy": "providers:write",
+    "risk": "sensitive",
+    "features": [
+      "F-TUN-001"
+    ],
+    "cli": {
+      "command": "tunnel connect"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "tunnel_connect",
+      "toolset": [
+        "routes"
+      ]
+    }
+  },
+  {
+    "operationId": "planTunnelDelete",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/tunnels/{tunnelId}/delete/plan",
+    "stability": "alpha",
+    "policy": "providers:write",
+    "risk": "destructive",
+    "features": [
+      "F-TUN-001",
+      "F-RTE-004"
+    ],
+    "cli": {
+      "command": "tunnel delete"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "tunnel_delete",
+      "toolset": [
+        "routes"
+      ]
+    }
+  },
+  {
+    "operationId": "planTunnelRotate",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/tunnels/{tunnelId}/rotate/plan",
+    "stability": "alpha",
+    "policy": "providers:write",
+    "risk": "sensitive",
+    "features": [
+      "F-TUN-001"
+    ],
+    "cli": {
+      "command": "tunnel rotate"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "tunnel_rotate",
+      "toolset": [
+        "routes"
+      ]
+    }
+  },
+  {
+    "operationId": "reauthenticate",
+    "method": "POST",
+    "path": "/api/v1/auth/reauth",
+    "stability": "alpha",
+    "policy": "human",
+    "risk": "safe",
+    "features": [
+      "F-IAM-004",
+      "F-IAM-008",
+      "F-IAM-012"
+    ],
+    "cli": {
+      "command": "auth reauth"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람 세션 인증 전용"
+    }
+  },
+  {
+    "operationId": "receiveGitHubWebhook",
+    "method": "POST",
+    "path": "/api/v1/hooks/github/{hookId}",
+    "stability": "alpha",
+    "policy": "github-signed-trigger",
+    "risk": "change",
+    "features": [
+      "F-SRC-001",
+      "F-SRC-010",
+      "F-SEC-018"
+    ],
+    "cli": {
+      "excludedReason": "외부 공급자가 전송하는 서명 웹훅"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "서명 검증이 있는 GitHub App 전용 수신 작업"
+    }
+  },
+  {
+    "operationId": "revokeToken",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/tokens/{tokenId}/revoke",
+    "stability": "alpha",
+    "policy": "human-fresh-mfa",
+    "risk": "sensitive",
+    "features": [
+      "F-IAM-007",
+      "F-MCP-004"
+    ],
+    "cli": {
+      "command": "token revoke"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람 전용 토큰 관리"
+    }
+  },
+  {
+    "operationId": "startLogin",
+    "method": "POST",
+    "path": "/api/v1/auth/login",
+    "stability": "alpha",
+    "policy": "credentials",
+    "risk": "safe",
+    "features": [
+      "F-IAM-004",
+      "F-IAM-008",
+      "F-IAM-012"
+    ],
+    "cli": {
+      "command": "auth login",
+      "aliases": [
+        "login"
+      ]
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람 세션 인증 전용"
+    }
+  },
+  {
+    "operationId": "startStepUp",
+    "method": "POST",
+    "path": "/api/v1/auth/step-up/challenge",
+    "stability": "alpha",
+    "policy": "human",
+    "risk": "safe",
+    "features": [
+      "F-IAM-004",
+      "F-IAM-012",
+      "F-MCP-004",
+      "F-SEC-015"
+    ],
+    "cli": {
+      "command": "auth reauth"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람 세션에서 동작별 TOTP 증명을 수령한다"
+    }
+  },
+  {
+    "operationId": "streamOperation",
+    "method": "GET",
+    "path": "/api/v1/operations/{operationId}/stream",
+    "stability": "alpha",
+    "policy": "operations:read",
+    "risk": "read",
+    "features": [
+      "F-DEP-022",
+      "F-UX-007"
+    ],
+    "cli": {
+      "command": "operation wait"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "MCP는 operation_show와 제한 app_logs를 사용"
+    }
+  },
+  {
+    "operationId": "validateSpec",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/spec/validate",
+    "stability": "alpha",
+    "policy": "applications:read",
+    "risk": "read",
+    "features": [
+      "F-API-003"
+    ],
+    "cli": {
+      "command": "spec validate"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "spec_validate",
+      "toolset": [
+        "config",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "verifyBackupDestination",
+    "method": "POST",
+    "path": "/api/v1/backup-destinations/{targetId}/verify",
+    "stability": "alpha",
+    "policy": "backups:read",
+    "risk": "read",
+    "features": [
+      "F-BAK-004"
+    ],
+    "cli": {
+      "command": "backup-destination verify"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "backup_destination_verify",
+      "toolset": [
+        "backups",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "verifyCluster",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/clusters/{clusterId}/verify",
+    "stability": "alpha",
+    "policy": "inventory:read",
+    "risk": "read",
+    "features": [
+      "F-K8S-016"
+    ],
+    "cli": {
+      "command": "cluster verify"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "cluster_verify",
+      "toolset": [
+        "servers",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "verifyProviderAccount",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/provider-accounts/{providerAccountId}/verify",
+    "stability": "alpha",
+    "policy": "providers:read",
+    "risk": "read",
+    "features": [
+      "F-TUN-001",
+      "F-TUN-002",
+      "F-RTE-004"
+    ],
+    "cli": {
+      "command": "provider-account verify"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "provider_account_verify",
+      "toolset": [
+        "routes",
+        "read"
+      ]
+    }
+  },
+  {
+    "operationId": "verifyRoute",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/routes/{routeId}/verify",
+    "stability": "alpha",
+    "policy": "routes:read",
+    "risk": "read",
+    "features": [
+      "F-RTE-004",
+      "F-RTE-022",
+      "F-RTE-026"
+    ],
+    "cli": {
+      "command": "route verify"
+    },
+    "mcp": {
+      "exposure": "tool",
+      "name": "route_verify",
+      "toolset": [
+        "routes",
+        "read"
+      ]
+    }
+  }
+]
