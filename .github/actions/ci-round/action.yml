@@ -16,6 +16,8 @@ runs:
       with:
         go-version-file: go.mod
     - shell: bash
+      run: scripts/ci/runner-prereqs
+    - shell: bash
       run: make ci-round IR="$CI_IR"
       env:
         CI_IR: ${{ inputs.ir }}

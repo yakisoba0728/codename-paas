@@ -7,3 +7,5 @@ Go 1.27.4, Bash, Python 3, Git, GCC(race 시험), flock이 필요하다. `make c
 `CI_BASE=<병합 기준 커밋> make ci-round IR=0`은 변경된 Go 파일의 주석·TODO와 시험 변경 후보를 해당 기준부터 평가한다. PR 본문에서 `Test change reason: 사유`로 단언 수정·삭제, 코퍼스 삭제, 골든 변경을 설명한다. 로컬 재현에는 `CI_TEST_CHANGE_REASON`을 쓸 수 있다.
 
 계약 생성·비교와 Docker·k3s 하네스는 담당 단위의 구현이 합류할 때 연결한다. 야간과 RC 워크플로는 공통 게이트를 수동 실행할 수 있다.
+
+CI는 Runquill 일회용 러너에서 돈다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. 각 워크플로는 실행마다 고유한 `runquill-{run_id}-{attempt}-gates` 라벨을 쓰고, 공통 단계는 `.github/actions/ci-round`에 둔다.
