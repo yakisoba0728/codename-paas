@@ -1,0 +1,48 @@
+-- QA4 시드: 설치 1, 조직 A(설치 소유)·B, 각 조직의 사용자·프로젝트·환경·서버·대상·에이전트·등록·앱·계획·시크릿
+SET search_path = codename, pg_catalog;
+\set d32 '''\\xabababababababababababababababababababababababababababababababab'''
+INSERT INTO installations (id, access_profile, isolation_profile, management_origin)
+  VALUES ('00000000-0000-4000-8000-000000000001','local','standard','https://admin.example.test');
+INSERT INTO organizations (id, installation_id, name) VALUES
+  ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-000000000001','org-a'),
+  ('00000000-0000-4000-8000-00000000000b','00000000-0000-4000-8000-000000000001','org-b');
+INSERT INTO installation_owners VALUES ('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-00000000000a');
+INSERT INTO users (id, installation_id, account_name, password_phc, mfa_ciphertext) VALUES
+  ('00000000-0000-4000-8000-0000000000a1','00000000-0000-4000-8000-000000000001','alice','$argon2id$v=19$m=1,t=1,p=1$x$y','\x00'),
+  ('00000000-0000-4000-8000-0000000000b1','00000000-0000-4000-8000-000000000001','bob','$argon2id$v=19$m=1,t=1,p=1$x$y','\x00');
+INSERT INTO memberships VALUES
+  ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a1','admin',NULL),
+  ('00000000-0000-4000-8000-00000000000b','00000000-0000-4000-8000-0000000000b1','admin',NULL);
+INSERT INTO projects (org_id,id,name) VALUES
+  ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2','proj-a'),
+  ('00000000-0000-4000-8000-00000000000b','00000000-0000-4000-8000-0000000000b2','proj-b');
+INSERT INTO environments (org_id,project_id,id,name) VALUES
+  ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2','00000000-0000-4000-8000-0000000000a3','prod'),
+  ('00000000-0000-4000-8000-00000000000b','00000000-0000-4000-8000-0000000000b2','00000000-0000-4000-8000-0000000000b3','prod');
+INSERT INTO servers (org_id,id,name,roles,network_provider) VALUES
+  ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a4','srv-a','{workload}','byo'),
+  ('00000000-0000-4000-8000-00000000000b','00000000-0000-4000-8000-0000000000b4','srv-b','{workload}','byo');
+INSERT INTO targets (org_id,id,runtime,server_id) VALUES
+  ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a5','docker','00000000-0000-4000-8000-0000000000a4'),
+  ('00000000-0000-4000-8000-00000000000b','00000000-0000-4000-8000-0000000000b5','docker','00000000-0000-4000-8000-0000000000b4');
+INSERT INTO agents (org_id,id,target_id,approved_roles,public_key_fingerprint,delivery_public_key,enrollment_generation,trust_generation,approved_at) VALUES
+  ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a6','00000000-0000-4000-8000-0000000000a5','{workload}',:d32,:d32,1,1,now()),
+  ('00000000-0000-4000-8000-00000000000b','00000000-0000-4000-8000-0000000000b6','00000000-0000-4000-8000-0000000000b5','{workload}',:d32,:d32,1,1,now());
+INSERT INTO enrollments (org_id,id,target_id,requested_roles,token_mac,trust_generation,expires_at,phase) VALUES
+  ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a7','00000000-0000-4000-8000-0000000000a5','{edge}',:d32,1,now()+interval '10 minutes','Pending');
+INSERT INTO agent_progress_checkpoints VALUES
+  ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a6',1,1,'00000000-0000-4000-8000-0000000000c1',7,:d32,'00000000-0000-4000-8000-0000000000c2',now());
+INSERT INTO applications (org_id,project_id,environment_id,id,name,spec_digest,spec) VALUES
+  ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2','00000000-0000-4000-8000-0000000000a3','00000000-0000-4000-8000-0000000000a8','web',:d32,'{}'),
+  ('00000000-0000-4000-8000-00000000000b','00000000-0000-4000-8000-0000000000b2','00000000-0000-4000-8000-0000000000b3','00000000-0000-4000-8000-0000000000b8','web',:d32,'{}');
+INSERT INTO secret_refs (org_id,id,project_id,environment_id,secret_key,delivery_mode) VALUES
+  ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000d1','00000000-0000-4000-8000-0000000000a2','00000000-0000-4000-8000-0000000000a3','DB_PASSWORD','file');
+INSERT INTO secret_versions (org_id,secret_id,id,version_no,purpose) VALUES
+  ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000d1','00000000-0000-4000-8000-0000000000d2',1,'runtime');
+INSERT INTO secret_payloads VALUES
+  ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000d2','k1',decode(repeat('ee',64),'hex'));
+INSERT INTO change_plans (org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,risk_level,impact,change_count,phase,expires_at) VALUES
+  ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a9','00000000-0000-4000-8000-0000000000a2','00000000-0000-4000-8000-0000000000a3','00000000-0000-4000-8000-0000000000a1','human','planAppDeploy','application','00000000-0000-4000-8000-0000000000a8',:d32,:d32,:d32,'{}','[]',1,1,1,'change','rolling',1,'Ready',now()+interval '15 minutes');
+INSERT INTO plan_index VALUES ('00000000-0000-4000-8000-0000000000a9','00000000-0000-4000-8000-00000000000a');
+INSERT INTO source_hook_index (hook_id, org_id, source_id)
+  SELECT '00000000-0000-4000-8000-0000000000e1','00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000e2' WHERE false;
