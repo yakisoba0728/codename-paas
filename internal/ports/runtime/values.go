@@ -33,6 +33,7 @@ type CapabilitySet struct {
 	Class          string
 	Unsupported    bool
 	Diagnostics    Diagnostics
+	APIs           []string
 }
 
 type Diagnostic struct {
