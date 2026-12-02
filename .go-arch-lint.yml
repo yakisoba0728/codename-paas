@@ -152,6 +152,8 @@ components:
     in:
     - test/fixtures
     - test/fixtures/**
+  runtime-conformance:
+    in: test/integration/runtime
   integration:
     in:
     - test/contract
@@ -677,8 +679,13 @@ deps:
     - runtime-ports
     canUse:
     - testcontainers
+  runtime-conformance:
+    mayDependOn:
+    - agent-wiring
+    - runtime-ports
   integration:
     mayDependOn:
+    - runtime-conformance
     - exec
     - fixtures
     - model
