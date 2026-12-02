@@ -74,7 +74,7 @@ func (c *Client) call(ctx context.Context, method, path string, input []byte, re
 	}
 	err = c.token.Reveal(func(token []byte) error {
 		request := egress.BoundedRequest{
-			Method: method, URL: target, Body: input,
+			Method: method, URL: target, Body: input, DisableRedirects: true,
 			Header: map[string][]string{"Authorization": {"Bearer " + string(token)}, "Content-Type": {"application/json"}},
 		}
 		response, err := c.outbound.Do(ctx, destination, request)

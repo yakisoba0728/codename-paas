@@ -107,7 +107,7 @@ func (c *Client) call(ctx context.Context, method, path, contentType, authorizat
 		headers["Authorization"] = []string{authorization}
 	}
 	response, err := c.outbound.Do(ctx, destination, egress.BoundedRequest{
-		Method: method, URL: baseURL + path, Header: headers, Body: body,
+		Method: method, URL: baseURL + path, Header: headers, Body: body, DisableRedirects: true,
 	})
 	defer clear(response.Body)
 	write := method != "GET" && path != "/oauth/token"
