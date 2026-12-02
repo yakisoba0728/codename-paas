@@ -12,12 +12,26 @@ import (
 )
 
 func TestIR3D01(t *testing.T) {
-	t.Run("ports-double", func(t *testing.T) {
+	t.Run("docker-ports-double", func(t *testing.T) {
 		f := newFixture(work.RuntimeDocker)
 		f.WantCapabilities.Version = "29.10.1"
 		f.WantActions = []work.ActionKind{work.ActionEnsureRevision}
 		f.RequireReady = true
-		f.Planner = plannerDouble{}
+		f.Planner = plannerDouble{actions: f.WantActions}
+		f.Executor = executorDouble(f.Placement, f.WantCapabilities)
+		Run(t, f)
+	})
+
+	t.Run("kubernetes-ports-double", func(t *testing.T) {
+		f := newFixture(work.RuntimeKubernetes)
+		f.WantCapabilities = runtime.CapabilitySet{
+			Runtime: work.RuntimeKubernetes, Version: "v1.37.2",
+			RoutingProfile: "gateway", Controller: "example.test/gateway", Class: "public",
+			APIs: []string{"gateway.networking.k8s.io/v1"},
+		}
+		f.WantActions = []work.ActionKind{work.ActionEnsureRevision, work.ActionApplyRoute}
+		f.RequireReady = true
+		f.Planner = plannerDouble{actions: f.WantActions}
 		f.Executor = executorDouble(f.Placement, f.WantCapabilities)
 		Run(t, f)
 	})
@@ -76,17 +90,20 @@ func newFixture(kind work.RuntimeKind) Fixture {
 	}
 }
 
-type plannerDouble struct{}
+type plannerDouble struct {
+	actions []work.ActionKind
+}
 
 func (plannerDouble) Validate(runtime.ResolvedPlacement, runtime.CapabilitySet) runtime.Diagnostics {
 	return nil
 }
 
-func (plannerDouble) Plan(in runtime.ResolvedPlacement, _ runtime.Observation) (runtime.RuntimePlan, error) {
-	return runtime.RuntimePlan{
-		Target: in.Target, Resource: in.Resource,
-		Actions: []work.TypedAction{probeAction{kind: work.ActionEnsureRevision, resource: in.Resource}},
-	}, nil
+func (d plannerDouble) Plan(in runtime.ResolvedPlacement, _ runtime.Observation) (runtime.RuntimePlan, error) {
+	plan := runtime.RuntimePlan{Target: in.Target, Resource: in.Resource}
+	for _, kind := range d.actions {
+		plan.Actions = append(plan.Actions, probeAction{kind: kind, resource: in.Resource})
+	}
+	return plan, nil
 }
 
 func executorDouble(in runtime.ResolvedPlacement, caps runtime.CapabilitySet) runtime.RuntimeExecutorStub {

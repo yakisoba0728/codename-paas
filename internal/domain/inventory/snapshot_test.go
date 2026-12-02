@@ -45,6 +45,7 @@ func TestSnapshotListsNodesAndRuntimeTargets(t *testing.T) {
 func TestSnapshotOwnsMutableData(t *testing.T) {
 	nodes, target := records()
 	target.Capabilities.Diagnostics = runtime.Diagnostics{{Code: string(errcode.RUN002), Field: "isolation"}}
+	target.Capabilities.APIs = []string{"v1"}
 	snapshot, err := NewSnapshot(nodes, []Target{target})
 	if err != nil {
 		t.Fatal(err)
@@ -52,16 +53,20 @@ func TestSnapshotOwnsMutableData(t *testing.T) {
 
 	nodes[0].Roles[0] = work.RoleEdge
 	target.Capabilities.Diagnostics[0].Field = "modified input"
+	target.Capabilities.APIs[0] = "modified input"
 	snapshot.Nodes()[0].Roles[0] = work.RoleBuilder
-	snapshot.Targets()[0].Capabilities.Diagnostics[0].Field = "modified list"
+	listed := snapshot.Targets()[0]
+	listed.Capabilities.Diagnostics[0].Field = "modified list"
+	listed.Capabilities.APIs[0] = "modified list"
 	entry, _ := snapshot.Target(target.Ref.TargetID)
 	entry.Capabilities.Diagnostics[0].Field = "modified lookup"
+	entry.Capabilities.APIs[0] = "modified lookup"
 
 	if roles := snapshot.Nodes()[0].Roles; roles[0] != work.RoleWorkload {
 		t.Fatalf("snapshot roles changed: %v", roles)
 	}
 	stored, _ := snapshot.Target(target.Ref.TargetID)
-	if stored.Capabilities.Diagnostics[0].Field != "isolation" || stored.SupportsDeployment() {
+	if stored.Capabilities.Diagnostics[0].Field != "isolation" || stored.Capabilities.APIs[0] != "v1" || stored.SupportsDeployment() {
 		t.Fatalf("snapshot capabilities changed: %+v", stored.Capabilities)
 	}
 }

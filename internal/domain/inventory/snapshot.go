@@ -116,5 +116,6 @@ func (t Target) valid() bool {
 
 func (t Target) clone() Target {
 	t.Capabilities.Diagnostics = slices.Clone(t.Capabilities.Diagnostics)
+	t.Capabilities.APIs = slices.Clone(t.Capabilities.APIs)
 	return t
 }
