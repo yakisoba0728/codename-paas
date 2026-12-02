@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"path"
@@ -105,14 +104,14 @@ func (destination ApprovedDestination) Port() string { return destination.port }
 type BoundedRequest struct {
 	Method string
 	URL    string
-	Header http.Header
+	Header map[string][]string
 	Body   []byte
 }
 
 // BoundedResponse holds a fully read response within the configured limits.
 type BoundedResponse struct {
 	Status int
-	Header http.Header
+	Header map[string][]string
 	Body   []byte
 }
 

@@ -85,7 +85,7 @@ func newRequest(ctx context.Context, destination ApprovedDestination, input Boun
 	if err != nil {
 		return nil, ErrRequest
 	}
-	request.Header = input.Header.Clone()
+	request.Header = http.Header(input.Header).Clone()
 	return request, nil
 }
 
