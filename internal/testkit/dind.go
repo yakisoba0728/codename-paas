@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -27,11 +29,24 @@ const (
 	maxArchive   = 32 << 20
 )
 
-// DinDNode exposes only the Docker CLI inside its private daemon container.
+type DinDOptions struct {
+	Prefix     string
+	UnixSocket bool
+}
+
+// DinDNode exposes the CLI and, when requested, the SDK for its private daemon.
 type DinDNode struct {
 	node    testcontainers.Container
+	socket  string
 	Name    string
 	ImageID string
+}
+
+func (node DinDNode) NewClient() (*client.Client, error) {
+	if node.socket == "" {
+		return nil, errors.New("DinD Unix socket not enabled")
+	}
+	return client.New(client.WithHost("unix://" + node.socket))
 }
 
 // Docker runs Docker argv inside this node, using its Unix socket.
@@ -53,8 +68,23 @@ func (node DinDNode) Docker(ctx context.Context, args ...string) (string, error)
 // DinD starts three independent daemons and loads the pinned OCI fixture.
 func DinD(t testing.TB) (context.Context, []DinDNode) {
 	t.Helper()
+	return DinDWithOptions(t, DinDOptions{})
+}
+
+var dindPrefix = regexp.MustCompile(`^cn-[a-z0-9][a-z0-9-]{0,15}-$`)
+
+// DinDWithOptions provisions the shared lab with an optional name prefix and per-node socket.
+func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinDNode) {
+	t.Helper()
 	run := newLiveRun(t, "CODENAME_TEST_DIND")
-	archive := filepath.Join(t.TempDir(), "busybox.tar")
+	if options.Prefix != "" {
+		if !dindPrefix.MatchString(options.Prefix) {
+			t.Fatal("invalid DinD resource prefix")
+		}
+		run.name = options.Prefix + strings.TrimPrefix(run.name, runPrefix)
+	}
+	root := t.TempDir()
+	archive := filepath.Join(root, "busybox.tar")
 	lab, err := newDockerRun(run)
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +95,14 @@ func DinD(t testing.TB) (context.Context, []DinDNode) {
 	}
 	nodes := make([]DinDNode, 0, 3)
 	for i := range 3 {
-		node, err := lab.dindNode(i, imageID, archive)
+		var socketDir string
+		if options.UnixSocket {
+			socketDir = filepath.Join(root, strconv.Itoa(i))
+			if err := os.Mkdir(socketDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		node, err := lab.dindNode(i, imageID, archive, socketDir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +111,7 @@ func DinD(t testing.TB) (context.Context, []DinDNode) {
 	return run.ctx, nodes
 }
 
-func (lab dockerRun) dindNode(index int, imageID string, archive string) (DinDNode, error) {
+func (lab dockerRun) dindNode(index int, imageID, archive, socketDir string) (DinDNode, error) {
 	name := fmt.Sprintf("%s-node-%d", lab.name, index)
 	networkName := name + "-net"
 	if _, err := lab.client.NetworkCreate(lab.ctx, networkName, client.NetworkCreateOptions{
@@ -87,22 +124,31 @@ func (lab dockerRun) dindNode(index int, imageID string, archive string) (DinDNo
 		return DinDNode{}, err
 	}
 	const archivePath = "/run/codename-busybox.tar"
+	command := []string{"dockerd", "--host=unix:///var/run/docker.sock"}
+	mounts := []mount.Mount{
+		{Type: mount.TypeVolume, Source: volumeName, Target: "/var/lib/docker"},
+		{Type: mount.TypeBind, Source: archive, Target: archivePath, ReadOnly: true},
+	}
+	var socket string
+	if socketDir != "" {
+		const target = "/run/codename-dind"
+		const socketName = "docker.sock"
+		command = append(command, "--host=unix://"+target+"/"+socketName, "--group="+strconv.Itoa(os.Getgid()))
+		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: socketDir, Target: target})
+		socket = filepath.Join(socketDir, socketName)
+	}
 	node, err := lab.start(testcontainers.ContainerRequest{
 		Name: name, Image: dindImage, Networks: []string{networkName},
-		Cmd: []string{"dockerd", "--host=unix:///var/run/docker.sock"},
-		Env: map[string]string{"DOCKER_TLS_CERTDIR": ""},
+		Cmd: command, Env: map[string]string{"DOCKER_TLS_CERTDIR": ""},
 		HostConfigModifier: func(config *container.HostConfig) {
 			config.Privileged = true
-			config.Mounts = []mount.Mount{
-				{Type: mount.TypeVolume, Source: volumeName, Target: "/var/lib/docker"},
-				{Type: mount.TypeBind, Source: archive, Target: archivePath, ReadOnly: true},
-			}
+			config.Mounts = mounts
 		},
 	})
 	if err != nil {
 		return DinDNode{}, err
 	}
-	dind := DinDNode{node: node, Name: name, ImageID: imageID}
+	dind := DinDNode{node: node, socket: socket, Name: name, ImageID: imageID}
 	if err := waitReady(lab.ctx, func(ctx context.Context) error {
 		_, err := dind.Docker(ctx, "info", "--format", "{{.ID}}")
 		return err
