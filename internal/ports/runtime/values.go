@@ -24,6 +24,7 @@ type ResolvedPlacement struct {
 	ApplicationID ID
 	RevisionID    ID
 	ImageDigest   Digest
+	Kubernetes    KubernetesPlacement
 }
 
 type CapabilitySet struct {
@@ -60,6 +61,7 @@ type Observation struct {
 	Conditions   []work.ResourceCondition
 	ObservedAt   time.Time
 	RouteAddress *RouteAddressEvidence
+	Capabilities CapabilitySet
 }
 
 type RouteProfile uint8
