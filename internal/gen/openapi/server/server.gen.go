@@ -9286,7 +9286,7 @@ func (siw *ServerInterfaceWrapper) ApproveApprovalBatch(w http.ResponseWriter, r
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -9309,7 +9309,7 @@ func (siw *ServerInterfaceWrapper) ApproveApprovalBatch(w http.ResponseWriter, r
 		params.CodenameStepUp = CodenameStepUp
 
 	} else {
-		err := fmt.Errorf("Header parameter Codename-Step-Up is required, but not found")
+		err := fmt.Errorf("header parameter Codename-Step-Up is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Codename-Step-Up", Err: err})
 		return
 	}
@@ -9727,7 +9727,7 @@ func (siw *ServerInterfaceWrapper) PlanBackupDestination(w http.ResponseWriter, 
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -9958,7 +9958,7 @@ func (siw *ServerInterfaceWrapper) PlanBackupPolicySet(w http.ResponseWriter, r 
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -10139,7 +10139,7 @@ func (siw *ServerInterfaceWrapper) PlanBackupCreate(w http.ResponseWriter, r *ht
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -10262,7 +10262,7 @@ func (siw *ServerInterfaceWrapper) PlanBackupVerify(w http.ResponseWriter, r *ht
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -10508,7 +10508,7 @@ func (siw *ServerInterfaceWrapper) ApplyChangePlan(w http.ResponseWriter, r *htt
 		params.IfMatch = IfMatch
 
 	} else {
-		err := fmt.Errorf("Header parameter If-Match is required, but not found")
+		err := fmt.Errorf("header parameter If-Match is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "If-Match", Err: err})
 		return
 	}
@@ -10531,7 +10531,7 @@ func (siw *ServerInterfaceWrapper) ApplyChangePlan(w http.ResponseWriter, r *htt
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -10826,7 +10826,7 @@ func (siw *ServerInterfaceWrapper) ReceiveGitHubWebhook(w http.ResponseWriter, r
 		params.XGitHubEvent = XGitHubEvent
 
 	} else {
-		err := fmt.Errorf("Header parameter X-GitHub-Event is required, but not found")
+		err := fmt.Errorf("header parameter X-GitHub-Event is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "X-GitHub-Event", Err: err})
 		return
 	}
@@ -10849,7 +10849,7 @@ func (siw *ServerInterfaceWrapper) ReceiveGitHubWebhook(w http.ResponseWriter, r
 		params.XGitHubDelivery = XGitHubDelivery
 
 	} else {
-		err := fmt.Errorf("Header parameter X-GitHub-Delivery is required, but not found")
+		err := fmt.Errorf("header parameter X-GitHub-Delivery is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "X-GitHub-Delivery", Err: err})
 		return
 	}
@@ -10872,7 +10872,7 @@ func (siw *ServerInterfaceWrapper) ReceiveGitHubWebhook(w http.ResponseWriter, r
 		params.XHubSignature256 = XHubSignature256
 
 	} else {
-		err := fmt.Errorf("Header parameter X-Hub-Signature-256 is required, but not found")
+		err := fmt.Errorf("header parameter X-Hub-Signature-256 is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "X-Hub-Signature-256", Err: err})
 		return
 	}
@@ -11179,7 +11179,7 @@ func (siw *ServerInterfaceWrapper) PlanOperationCancel(w http.ResponseWriter, r 
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -11252,7 +11252,7 @@ func (siw *ServerInterfaceWrapper) PlanResolveHeldOperation(w http.ResponseWrite
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -11705,7 +11705,7 @@ func (siw *ServerInterfaceWrapper) DisableAI(w http.ResponseWriter, r *http.Requ
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -11778,7 +11778,7 @@ func (siw *ServerInterfaceWrapper) EnableAI(w http.ResponseWriter, r *http.Reque
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -11801,7 +11801,7 @@ func (siw *ServerInterfaceWrapper) EnableAI(w http.ResponseWriter, r *http.Reque
 		params.CodenameStepUp = CodenameStepUp
 
 	} else {
-		err := fmt.Errorf("Header parameter Codename-Step-Up is required, but not found")
+		err := fmt.Errorf("header parameter Codename-Step-Up is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Codename-Step-Up", Err: err})
 		return
 	}
@@ -12018,7 +12018,7 @@ func (siw *ServerInterfaceWrapper) ApproveApproval(w http.ResponseWriter, r *htt
 		params.IfMatch = IfMatch
 
 	} else {
-		err := fmt.Errorf("Header parameter If-Match is required, but not found")
+		err := fmt.Errorf("header parameter If-Match is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "If-Match", Err: err})
 		return
 	}
@@ -12041,7 +12041,7 @@ func (siw *ServerInterfaceWrapper) ApproveApproval(w http.ResponseWriter, r *htt
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -12064,7 +12064,7 @@ func (siw *ServerInterfaceWrapper) ApproveApproval(w http.ResponseWriter, r *htt
 		params.CodenameStepUp = CodenameStepUp
 
 	} else {
-		err := fmt.Errorf("Header parameter Codename-Step-Up is required, but not found")
+		err := fmt.Errorf("header parameter Codename-Step-Up is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Codename-Step-Up", Err: err})
 		return
 	}
@@ -12146,7 +12146,7 @@ func (siw *ServerInterfaceWrapper) DenyApproval(w http.ResponseWriter, r *http.R
 		params.IfMatch = IfMatch
 
 	} else {
-		err := fmt.Errorf("Header parameter If-Match is required, but not found")
+		err := fmt.Errorf("header parameter If-Match is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "If-Match", Err: err})
 		return
 	}
@@ -12169,7 +12169,7 @@ func (siw *ServerInterfaceWrapper) DenyApproval(w http.ResponseWriter, r *http.R
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -12192,7 +12192,7 @@ func (siw *ServerInterfaceWrapper) DenyApproval(w http.ResponseWriter, r *http.R
 		params.CodenameStepUp = CodenameStepUp
 
 	} else {
-		err := fmt.Errorf("Header parameter Codename-Step-Up is required, but not found")
+		err := fmt.Errorf("header parameter Codename-Step-Up is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Codename-Step-Up", Err: err})
 		return
 	}
@@ -12456,7 +12456,7 @@ func (siw *ServerInterfaceWrapper) PlanBuildPoolSet(w http.ResponseWriter, r *ht
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -12664,7 +12664,7 @@ func (siw *ServerInterfaceWrapper) PlanClusterConnect(w http.ResponseWriter, r *
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -12999,7 +12999,7 @@ func (siw *ServerInterfaceWrapper) ApproveEnrollment(w http.ResponseWriter, r *h
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -13022,7 +13022,7 @@ func (siw *ServerInterfaceWrapper) ApproveEnrollment(w http.ResponseWriter, r *h
 		params.CodenameStepUp = CodenameStepUp
 
 	} else {
-		err := fmt.Errorf("Header parameter Codename-Step-Up is required, but not found")
+		err := fmt.Errorf("header parameter Codename-Step-Up is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Codename-Step-Up", Err: err})
 		return
 	}
@@ -13171,7 +13171,7 @@ func (siw *ServerInterfaceWrapper) PlanNotificationSet(w http.ResponseWriter, r 
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -13312,7 +13312,7 @@ func (siw *ServerInterfaceWrapper) PlanNotificationTest(w http.ResponseWriter, r
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -13474,7 +13474,7 @@ func (siw *ServerInterfaceWrapper) PlanPlacementGroupSet(w http.ResponseWriter, 
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -13682,7 +13682,7 @@ func (siw *ServerInterfaceWrapper) PlanProjectCreate(w http.ResponseWriter, r *h
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -13908,7 +13908,7 @@ func (siw *ServerInterfaceWrapper) PlanEnvironmentCreate(w http.ResponseWriter, 
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -14067,7 +14067,7 @@ func (siw *ServerInterfaceWrapper) PlanEnvironmentAIPolicy(w http.ResponseWriter
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -14338,7 +14338,7 @@ func (siw *ServerInterfaceWrapper) PlanArtifactSubmit(w http.ResponseWriter, r *
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -14438,7 +14438,7 @@ func (siw *ServerInterfaceWrapper) PlanAppDelete(w http.ResponseWriter, r *http.
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -14809,7 +14809,7 @@ func (siw *ServerInterfaceWrapper) PlanAppDeploy(w http.ResponseWriter, r *http.
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -14909,7 +14909,7 @@ func (siw *ServerInterfaceWrapper) PlanReleaseRollback(w http.ResponseWriter, r 
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -15095,7 +15095,7 @@ func (siw *ServerInterfaceWrapper) PlanAppRestart(w http.ResponseWriter, r *http
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -15384,7 +15384,7 @@ func (siw *ServerInterfaceWrapper) PlanAppScale(w http.ResponseWriter, r *http.R
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -15856,7 +15856,7 @@ func (siw *ServerInterfaceWrapper) PlanImportBundle(w http.ResponseWriter, r *ht
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -16148,7 +16148,7 @@ func (siw *ServerInterfaceWrapper) PlanRouteSet(w http.ResponseWriter, r *http.R
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -16325,7 +16325,7 @@ func (siw *ServerInterfaceWrapper) PlanRouteDelete(w http.ResponseWriter, r *htt
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -16629,7 +16629,7 @@ func (siw *ServerInterfaceWrapper) PlanSpecApply(w http.ResponseWriter, r *http.
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -17017,7 +17017,7 @@ func (siw *ServerInterfaceWrapper) PlanProviderAccountConnect(w http.ResponseWri
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -17284,7 +17284,7 @@ func (siw *ServerInterfaceWrapper) PlanRegistrySet(w http.ResponseWriter, r *htt
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -17518,7 +17518,7 @@ func (siw *ServerInterfaceWrapper) PlanSecretSet(w http.ResponseWriter, r *http.
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -17659,7 +17659,7 @@ func (siw *ServerInterfaceWrapper) PlanSecretBind(w http.ResponseWriter, r *http
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -17741,7 +17741,7 @@ func (siw *ServerInterfaceWrapper) PlanSecretRevoke(w http.ResponseWriter, r *ht
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -17929,7 +17929,7 @@ func (siw *ServerInterfaceWrapper) PlanServerAdd(w http.ResponseWriter, r *http.
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -18070,7 +18070,7 @@ func (siw *ServerInterfaceWrapper) PlanServerEdit(w http.ResponseWriter, r *http
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -18152,7 +18152,7 @@ func (siw *ServerInterfaceWrapper) PlanServerRemove(w http.ResponseWriter, r *ht
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -18234,7 +18234,7 @@ func (siw *ServerInterfaceWrapper) IssueTailnetJoin(w http.ResponseWriter, r *ht
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -18257,7 +18257,7 @@ func (siw *ServerInterfaceWrapper) IssueTailnetJoin(w http.ResponseWriter, r *ht
 		params.CodenameStepUp = CodenameStepUp
 
 	} else {
-		err := fmt.Errorf("Header parameter Codename-Step-Up is required, but not found")
+		err := fmt.Errorf("header parameter Codename-Step-Up is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Codename-Step-Up", Err: err})
 		return
 	}
@@ -18406,7 +18406,7 @@ func (siw *ServerInterfaceWrapper) PlanSourceConnect(w http.ResponseWriter, r *h
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -18775,7 +18775,7 @@ func (siw *ServerInterfaceWrapper) CreateToken(w http.ResponseWriter, r *http.Re
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -18798,7 +18798,7 @@ func (siw *ServerInterfaceWrapper) CreateToken(w http.ResponseWriter, r *http.Re
 		params.CodenameStepUp = CodenameStepUp
 
 	} else {
-		err := fmt.Errorf("Header parameter Codename-Step-Up is required, but not found")
+		err := fmt.Errorf("header parameter Codename-Step-Up is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Codename-Step-Up", Err: err})
 		return
 	}
@@ -18880,7 +18880,7 @@ func (siw *ServerInterfaceWrapper) RevokeToken(w http.ResponseWriter, r *http.Re
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -18903,7 +18903,7 @@ func (siw *ServerInterfaceWrapper) RevokeToken(w http.ResponseWriter, r *http.Re
 		params.CodenameStepUp = CodenameStepUp
 
 	} else {
-		err := fmt.Errorf("Header parameter Codename-Step-Up is required, but not found")
+		err := fmt.Errorf("header parameter Codename-Step-Up is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Codename-Step-Up", Err: err})
 		return
 	}
@@ -19065,7 +19065,7 @@ func (siw *ServerInterfaceWrapper) PlanTunnelConnect(w http.ResponseWriter, r *h
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -19206,7 +19206,7 @@ func (siw *ServerInterfaceWrapper) PlanTunnelDelete(w http.ResponseWriter, r *ht
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}
@@ -19288,7 +19288,7 @@ func (siw *ServerInterfaceWrapper) PlanTunnelRotate(w http.ResponseWriter, r *ht
 		params.IdempotencyKey = IdempotencyKey
 
 	} else {
-		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		err := fmt.Errorf("header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
 	}

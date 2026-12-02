@@ -15,12 +15,18 @@ protoc_connect=$("$install" protoc-gen-connect-go)
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/internal/gen/openapi/client" "$stage/internal/gen/openapi/server"
+mkdir -p "$stage/internal/gen/openapi/client" "$stage/internal/gen/openapi/server" "$stage/templates"
+
+# Keep the pinned Chi wrapper compatible with the repository's Staticcheck gate.
+oapi_module=$(go version -m "$oapi" | awk '$1 == "mod" { print $2 "@" $3 }')
+upstream=$(go mod download -json "$oapi_module" | python3 -c 'import json, sys; print(json.load(sys.stdin)["Dir"])')
+middleware="$upstream/pkg/codegen/templates/server-middleware.tmpl"
+grep -Fq 'fmt.Errorf("Header parameter' "$middleware"
+sed 's/fmt.Errorf("Header parameter/fmt.Errorf("header parameter/' "$middleware" > "$stage/templates/server-middleware.tmpl"
 (
     cd "$stage"
-    for surface in client server; do
-        "$oapi" -config "$root/api/openapi/codegen-$surface.yaml" "$root/api/openapi/openapi.yaml"
-    done
+    "$oapi" -config "$root/api/openapi/codegen-client.yaml" "$root/api/openapi/openapi.yaml"
+    "$oapi" -templates "$stage/templates" -config "$root/api/openapi/codegen-server.yaml" "$root/api/openapi/openapi.yaml"
 )
 (
     cd api/proto
