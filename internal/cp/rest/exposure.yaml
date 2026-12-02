@@ -1,0 +1,10 @@
+management:
+  - getAccess
+  - startLogin
+  - finishLogin
+  - createToken
+unix:
+  - getOnboardingStatus
+  - bootstrapBegin
+  - bootstrapComplete
+webhook: []
