@@ -1,0 +1,44 @@
+{
+  "schemas": {
+    "Generic": {"type": "object"},
+    "Problem": {
+      "type": "object",
+      "required": ["status", "code", "title", "detail"],
+      "properties": {
+        "status": {"type": "integer"}, "code": {"type": "string"},
+        "title": {"type": "string"}, "detail": {"type": "string"}
+      }
+    },
+    "EnvironmentPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"name": {"type": "string"}, "protected": {"type": "boolean"}}
+    },
+    "UntrustedBlock": {
+      "type": "object",
+      "required": ["untrusted", "source", "text", "truncated"],
+      "properties": {
+        "untrusted": {"const": true}, "source": {"type": "string"},
+        "text": {"type": "string"}, "truncated": {"type": "boolean"}
+      }
+    },
+    "LogRecord": {
+      "type": "object",
+      "required": ["entry", "cursor"],
+      "properties": {
+        "cursor": {"type": "string"},
+        "stream": {"enum": ["runtime", "build"]},
+        "entry": {"$ref": "#/components/schemas/UntrustedBlock"}
+      }
+    },
+    "LogPage": {
+      "type": "object",
+      "required": ["items", "truncated"],
+      "properties": {
+        "items": {"type": "array", "items": {"$ref": "#/components/schemas/LogRecord"}},
+        "cursor": {"type": "string"},
+        "truncated": {"type": "boolean"}
+      }
+    }
+  }
+}
