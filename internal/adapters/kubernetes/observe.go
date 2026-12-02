@@ -19,20 +19,32 @@ func (e *Executor) Observe(ctx context.Context, target runtime.TargetRef, ref ru
 	}
 	capabilities, err := e.Capabilities(ctx, target)
 	observation := runtime.Observation{Target: target, Resource: ref, Capabilities: capabilities, ObservedAt: time.Now().UTC()}
+	if len(capabilities.Diagnostics) > 0 {
+		observation.Conditions = []work.ResourceCondition{work.ResourceIsolationDegraded}
+	}
 	if err != nil {
 		return observation, err
 	}
 	stamp := e.metadata(ref)
 	deployment, exists, err := readOwned(ctx, e.kube.AppsV1().Deployments(e.config.Namespace), stamp)
-	if err != nil || !exists || !matchesStamp(deployment, stamp) {
+	if err != nil {
 		return observation, err
+	}
+	if !exists {
+		observation.Conditions = append(observation.Conditions, work.ResourceMissing)
+		return observation, nil
+	}
+	if !matchesStamp(deployment, stamp) {
+		return observation, nil
 	}
 	observation.RevisionID, err = work.ParseID(deployment.Annotations[revisionKey])
-	if err != nil || !deploymentReady(deployment) || len(capabilities.Diagnostics) > 0 {
+	if err != nil || !deploymentReady(deployment) {
 		return observation, err
 	}
-	observation.Ready, err = e.routeReady(ctx, stamp, ref)
-	observation.ObservedAt = time.Now().UTC()
+	observation.Conditions = append(observation.Conditions, work.ResourceReady)
+	if len(capabilities.Diagnostics) == 0 {
+		err = e.observeRoute(ctx, stamp, &observation)
+	}
 	return observation, err
 }
 
@@ -42,33 +54,47 @@ func deploymentReady(deployment *apps.Deployment) bool {
 		status.Replicas == *replicas && status.UpdatedReplicas == *replicas && status.AvailableReplicas == *replicas
 }
 
-func (e *Executor) routeReady(ctx context.Context, stamp meta.ObjectMeta, ref runtime.ResourceRef) (bool, error) {
+func (e *Executor) observeRoute(ctx context.Context, stamp meta.ObjectMeta, observation *runtime.Observation) error {
 	backend, exists, err := readOwned(ctx, e.kube.CoreV1().Services(e.config.Namespace), stamp)
-	if err != nil || !exists || !matchesStamp(backend, stamp) || e.config.Probe == nil {
-		return false, err
+	if err != nil || !exists || !matchesStamp(backend, stamp) {
+		return err
 	}
-	host, err := e.routeHost(ctx, stamp)
+	host, addresses, err := e.routeStatus(ctx, stamp)
 	if err != nil || !runtime.ValidKubernetesHostname(host) {
-		return false, err
+		return err
 	}
-	probe, err := e.config.Probe.ProbePublic(ctx, host, runtime.ExpectedService{Resource: ref, Path: "/"})
-	return err == nil && probe.Reachable && probe.TLSValid && probe.StatusCode >= 200 && probe.StatusCode < 300, err
+	observation.RouteAddress = addresses
+	if e.config.Probe == nil {
+		return nil
+	}
+	probe, err := e.config.Probe.ProbePublic(ctx, host, runtime.ExpectedService{Resource: observation.Resource, Path: "/"})
+	observation.ObservedAt = time.Now().UTC()
+	if err == nil && probe.Reachable && probe.TLSValid && probe.StatusCode >= 200 && probe.StatusCode < 300 {
+		observation.Ready = true
+		observation.Conditions = append(observation.Conditions, work.ResourceServing)
+	}
+	return err
 }
 
-func (e *Executor) routeHost(ctx context.Context, stamp meta.ObjectMeta) (runtime.ApprovedHostname, error) {
+func (e *Executor) routeStatus(ctx context.Context, stamp meta.ObjectMeta) (runtime.ApprovedHostname, *runtime.RouteAddressEvidence, error) {
 	if e.config.Profile == runtime.ProfileIngress {
 		ingress, exists, err := readOwned(ctx, e.kube.NetworkingV1().Ingresses(e.config.Namespace), stamp)
 		if err != nil || !exists || !matchesStamp(ingress, stamp) || len(ingress.Spec.Rules) != 1 ||
 			ingress.Spec.IngressClassName == nil || *ingress.Spec.IngressClassName != e.config.Class {
-			return "", err
+			return "", nil, err
 		}
-		return runtime.ApprovedHostname(ingress.Spec.Rules[0].Host), nil
+		return runtime.ApprovedHostname(ingress.Spec.Rules[0].Host), ingressAddresses(ingress), nil
 	}
 	route, exists, err := readOwned(ctx, e.gateway.HTTPRoutes(e.config.Namespace), stamp)
 	if err != nil || !exists || !matchesStamp(route, stamp) || len(route.Spec.Hostnames) != 1 || !e.routeAccepted(route) {
-		return "", err
+		return "", nil, err
 	}
-	return runtime.ApprovedHostname(route.Spec.Hostnames[0]), nil
+	gw, err := e.gateway.Gateways(e.config.Namespace).Get(ctx, e.config.Gateway, meta.GetOptions{})
+	if err != nil || string(gw.Spec.GatewayClassName) != e.config.Class ||
+		!trueCondition(gw.Status.Conditions, "Programmed", gw.Generation) {
+		return "", nil, err
+	}
+	return runtime.ApprovedHostname(route.Spec.Hostnames[0]), gatewayAddresses(gw), nil
 }
 
 func (e *Executor) routeAccepted(route *gateway.HTTPRoute) bool {

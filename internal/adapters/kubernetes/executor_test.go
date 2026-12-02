@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -308,7 +310,7 @@ func (a *apiFixture) writeResource(response http.ResponseWriter, request *http.R
 	var body map[string]json.RawMessage
 	var metadata fakeMetadata
 	if json.NewDecoder(request.Body).Decode(&body) != nil || json.Unmarshal(body["metadata"], &metadata) != nil ||
-		request.URL.Query().Get("fieldManager") != manager {
+		!expectedManager(request) {
 		response.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -347,4 +349,27 @@ func validPatch(request *http.Request, body map[string]json.RawMessage, metadata
 	return current != "" && metadata.Version == "42" && len(body["status"]) == 0 &&
 		request.Header.Get("Content-Type") == "application/apply-patch+yaml" &&
 		request.URL.Query().Get("force") == ""
+}
+
+func expectedManager(request *http.Request) bool {
+	want := manager
+	if request.Method == http.MethodPost {
+		want = bootstrapManager
+	}
+	return request.URL.Query().Get("fieldManager") == want
+}
+
+func TestRetriesResourceVersionConflict(t *testing.T) {
+	conflict := apierrors.NewConflict(schema.GroupResource{Group: "apps", Resource: "deployments"}, "fixture", errors.New("changed resourceVersion"))
+	attempts := 0
+	err := retryConflict(t.Context(), func(context.Context) error {
+		attempts++
+		if attempts == 1 {
+			return conflict
+		}
+		return ErrForeignResource
+	})
+	if !errors.Is(err, ErrForeignResource) || attempts != 2 {
+		t.Fatalf("retry did not stop after the ownership check: attempts=%d error=%v", attempts, err)
+	}
 }

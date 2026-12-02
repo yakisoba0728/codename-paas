@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 	gatewayclient "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned/typed/apis/v1"
 
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -127,11 +130,31 @@ func (e *Executor) applyVerified(ctx context.Context, ref runtime.ResourceRef, a
 	if len(capability.Diagnostics) > 0 {
 		return reject(ref, "observation_only", fmt.Errorf("%w: %s", runtime.ErrObservationOnly, capability.Diagnostics[0].Field))
 	}
-	if err := apply(ctx); err != nil {
-		if errors.Is(err, ErrForeignResource) || errors.Is(err, ErrStaleResource) {
+	if err := retryConflict(ctx, apply); err != nil {
+		switch {
+		case errors.Is(err, ErrForeignResource), errors.Is(err, ErrStaleResource):
 			return reject(ref, "ownership", err)
+		case errors.Is(err, runtime.ErrUnsupported):
+			return reject(ref, "unsupported", err)
+		case errors.Is(err, ErrBackend):
+			return reject(ref, "backend_unavailable", err)
 		}
 		return runtime.Receipt{Outcome: runtime.OutcomeUnknown, Resource: ref, Code: "apply_failed"}, err
 	}
 	return runtime.Receipt{Outcome: runtime.OutcomeObserved, Resource: ref, Code: "applied", ObservedAt: time.Now().UTC()}, nil
+}
+
+func retryConflict(ctx context.Context, apply func(context.Context) error) error {
+	var last error
+	err := wait.ExponentialBackoffWithContext(ctx, retry.DefaultBackoff, func(ctx context.Context) (bool, error) {
+		last = apply(ctx)
+		if apierrors.IsConflict(last) {
+			return false, nil
+		}
+		return last == nil, last
+	})
+	if ctx.Err() == nil && wait.Interrupted(err) && last != nil {
+		return last
+	}
+	return err
 }

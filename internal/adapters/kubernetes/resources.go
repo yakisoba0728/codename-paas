@@ -14,15 +14,18 @@ import (
 	kuberuntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/client-go/util/csaupgrade"
 	gateway "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
 const (
-	generationKey = domain + "generation"
-	fenceKey      = domain + "fence"
-	revisionKey   = domain + "revision"
+	generationKey    = domain + "generation"
+	fenceKey         = domain + "fence"
+	revisionKey      = domain + "revision"
+	bootstrapManager = manager + "-bootstrap"
 )
 
 type resourceClient[T object] interface {
@@ -88,19 +91,23 @@ func readOwned[T object](ctx context.Context, client resourceClient[T], wanted m
 	return current, true, ownership(current, wanted)
 }
 
-func applyObject[T object](ctx context.Context, client resourceClient[T], desired T, version string) error {
-	if version == "" {
+func applyObject[T object](ctx context.Context, client resourceClient[T], desired, current T, exists bool) error {
+	if !exists {
 		// Only POST can claim a new name without adopting an object created after GET.
-		created, err := client.Create(ctx, desired, meta.CreateOptions{FieldManager: manager})
+		created, err := client.Create(ctx, desired, meta.CreateOptions{FieldManager: bootstrapManager})
 		if err != nil {
 			return err
 		}
-		version = created.GetResourceVersion()
+		current = created
 	}
-	if version == "" {
-		return errors.New("Kubernetes server did not return a resourceVersion")
+	if current.GetResourceVersion() == "" {
+		return errors.New("missing resourceVersion in Kubernetes response")
 	}
-	desired.SetResourceVersion(version)
+	current, err := migrateBootstrapFields(ctx, client, current)
+	if err != nil {
+		return err
+	}
+	desired.SetResourceVersion(current.GetResourceVersion())
 	fields, err := kuberuntime.DefaultUnstructuredConverter.ToUnstructured(desired)
 	if err != nil {
 		return err
@@ -114,11 +121,13 @@ func applyObject[T object](ctx context.Context, client resourceClient[T], desire
 	return err
 }
 
-func resourceVersion[T object](value T, exists bool) string {
-	if exists {
-		return value.GetResourceVersion()
+func migrateBootstrapFields[T object](ctx context.Context, client resourceClient[T], current T) (T, error) {
+	// Convert only the fields we owned during creation, with the same optimistic version guard as SSA.
+	patch, err := csaupgrade.UpgradeManagedFieldsPatch(current, sets.New(bootstrapManager), manager)
+	if err != nil || len(patch) == 0 {
+		return current, err
 	}
-	return ""
+	return client.Patch(ctx, current.GetName(), types.JSONPatchType, patch, meta.PatchOptions{FieldManager: manager})
 }
 
 func (e *Executor) applyRevision(ctx context.Context, action runtime.KubernetesRevision) error {
@@ -133,10 +142,10 @@ func (e *Executor) applyRevision(ctx context.Context, action runtime.KubernetesR
 	if err != nil {
 		return err
 	}
-	if err := applyObject(ctx, deployments, deployment(stamp, action), resourceVersion(currentDeployment, hasDeployment)); err != nil {
+	if err := applyObject(ctx, deployments, deployment(stamp, action), currentDeployment, hasDeployment); err != nil {
 		return err
 	}
-	return applyObject(ctx, services, service(stamp, action.Port), resourceVersion(currentService, hasService))
+	return applyObject(ctx, services, service(stamp, action.Port), currentService, hasService)
 }
 
 func deployment(stamp meta.ObjectMeta, action runtime.KubernetesRevision) *apps.Deployment {
@@ -209,7 +218,7 @@ func applyRouteObject[T object](ctx context.Context, client resourceClient[T], d
 	if err != nil {
 		return err
 	}
-	return applyObject(ctx, client, desired, resourceVersion(current, exists))
+	return applyObject(ctx, client, desired, current, exists)
 }
 
 func (e *Executor) httpRoute(stamp meta.ObjectMeta, action runtime.KubernetesRoute) *gateway.HTTPRoute {
