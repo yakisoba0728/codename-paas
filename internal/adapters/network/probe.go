@@ -6,18 +6,18 @@ import (
 	"errors"
 	"net/netip"
 	"net/url"
-	"regexp"
+	"path"
 	"strings"
 	"time"
 
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
 var (
-	ErrProbe     = errors.New("data path probe failed")
-	tailnet      = netip.MustParsePrefix("100.64.0.0/10")
-	metadata     = netip.MustParseAddr("100.100.100.200")
-	hostnamePart = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	ErrProbe = errors.New("data path probe failed")
+	tailnet  = netip.MustParsePrefix("100.64.0.0/10")
+	metadata = netip.MustParseAddr("100.100.100.200")
 )
 
 const probeTimeout = 3 * time.Second
@@ -80,26 +80,21 @@ func (p *Prober) ProbePublic(ctx context.Context, host runtime.ApprovedHostname,
 
 func validService(service runtime.ExpectedService) bool {
 	ref := service.Resource
+	if ref.ID == (runtime.ID{}) || ref.Generation == 0 || ref.Fence == 0 || validate.Text(service.Path, 4096) != nil ||
+		!strings.HasPrefix(service.Path, "/") || strings.ContainsAny(service.Path, "\\%#") {
+		return false
+	}
 	target, err := url.ParseRequestURI(service.Path)
-	return ref.ID != (runtime.ID{}) && ref.Generation > 0 && ref.Fence > 0 &&
-		err == nil && !target.IsAbs() && strings.HasPrefix(service.Path, "/") &&
-		!strings.HasPrefix(service.Path, "//") && !strings.ContainsAny(service.Path, "\\#")
+	if err != nil || target.IsAbs() || target.RawQuery != "" || target.ForceQuery {
+		return false
+	}
+	return target.Path == path.Clean(target.Path) || target.Path == path.Clean(target.Path)+"/"
 }
 
 func validHostname(host runtime.ApprovedHostname) bool {
-	name := string(host)
-	if len(name) > 253 || !strings.Contains(name, ".") {
-		return false
-	}
-	if _, err := netip.ParseAddr(name); err == nil {
-		return false
-	}
-	for label := range strings.SplitSeq(name, ".") {
-		if !hostnamePart.MatchString(label) {
-			return false
-		}
-	}
-	return true
+	name, err := validate.DNSName(string(host))
+	_, ipErr := netip.ParseAddr(name)
+	return err == nil && name == string(host) && strings.Contains(name, ".") && ipErr != nil
 }
 
 // ManagementSession is supplied by the authenticated agent session.

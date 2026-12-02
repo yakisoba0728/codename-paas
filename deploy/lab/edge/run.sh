@@ -71,4 +71,4 @@ CN_R3C_EDGE_UNREADY=$(backend_ip unready)
 export CN_R3C_EDGE_ADDRESS CN_R3C_EDGE_OLD CN_R3C_EDGE_NEW CN_R3C_EDGE_UNREADY
 export CN_R3C_EDGE_OLD_ROOT="$tmp/old"
 
-go test -race -count=1 -v ./test/integration/edge
+go test -race -count=1 -timeout=90s -v ./test/integration/edge

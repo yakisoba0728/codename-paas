@@ -8,10 +8,10 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
@@ -23,7 +23,6 @@ const (
 )
 
 var (
-	dnsLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	tailnet  = netip.MustParsePrefix("100.64.0.0/10")
 	metadata = netip.MustParseAddr("100.100.100.200")
 )
@@ -33,19 +32,9 @@ func validRef(ref runtime.ResourceRef) bool {
 }
 
 func validHost(host runtime.ApprovedHostname) bool {
-	name := string(host)
-	if len(name) > 253 || !strings.Contains(name, ".") {
-		return false
-	}
-	if _, err := netip.ParseAddr(name); err == nil {
-		return false
-	}
-	for label := range strings.SplitSeq(name, ".") {
-		if !dnsLabel.MatchString(label) {
-			return false
-		}
-	}
-	return true
+	name, err := validate.DNSName(string(host))
+	_, ipErr := netip.ParseAddr(name)
+	return err == nil && name == string(host) && strings.Contains(name, ".") && ipErr != nil
 }
 
 func backendURL(endpoint runtime.ApprovedEndpoint) string {
@@ -99,6 +88,7 @@ type httpConfig struct {
 }
 
 type router struct {
+	EntryPoints []string `json:"entryPoints"`
 	Rule        string   `json:"rule"`
 	Service     string   `json:"service"`
 	Middlewares []string `json:"middlewares"`
@@ -154,7 +144,10 @@ func (r *Renderer) render(intent runtime.RouteIntent) (routeConfig, error) {
 	name := routeName(intent.Resource)
 	// Rule syntax is interpolated only after the hostname has passed the DNS label check.
 	config := document{HTTP: httpConfig{
-		Routers:     map[string]router{name: {Rule: "Host(`" + string(intent.Hostname) + "`)", Service: name, Middlewares: []string{name}}},
+		Routers: map[string]router{name: {
+			EntryPoints: []string{r.entryPoint}, Rule: "Host(`" + string(intent.Hostname) + "`)",
+			Service: name, Middlewares: []string{name},
+		}},
 		Services:    map[string]service{name: {LoadBalancer: balancer}},
 		Middlewares: map[string]middleware{name: {Headers: responseHeaders{CustomResponseHeaders: map[string]string{RevisionHeader: revision}}}},
 	}}

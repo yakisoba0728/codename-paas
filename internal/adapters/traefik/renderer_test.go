@@ -67,7 +67,7 @@ func newFixture(t *testing.T) *fixture {
 func (f *fixture) open(t *testing.T) {
 	t.Helper()
 	r, err := New(t.Context(), f.directory, f.probe, Options{
-		ReservedHosts: []runtime.ApprovedHostname{"admin.example.test"}, ProbeTimeout: 55 * time.Millisecond,
+		EntryPoint: "web", ReservedHosts: []runtime.ApprovedHostname{"admin.example.test"}, ProbeTimeout: 55 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -297,14 +297,14 @@ func TestUnsafeDirectoriesAndFiles(t *testing.T) {
 	}
 	f := newFixture(t)
 	for _, path := range []string{symlink, directory + "/../", "relative"} {
-		if _, err := New(t.Context(), path, f.probe, Options{}); !errors.Is(err, ErrRoute) {
+		if _, err := New(t.Context(), path, f.probe, Options{EntryPoint: "web"}); !errors.Is(err, ErrRoute) {
 			t.Errorf("unsafe directory %q: %v", path, err)
 		}
 	}
 	if err := os.Symlink(t.TempDir(), filepath.Join(directory, watchDir)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(t.Context(), directory, f.probe, Options{}); !errors.Is(err, ErrRoute) {
+	if _, err := New(t.Context(), directory, f.probe, Options{EntryPoint: "web"}); !errors.Is(err, ErrRoute) {
 		t.Fatalf("watch directory symlink: %v", err)
 	}
 	intent := fixtureIntent(1, "10.2.0.1")

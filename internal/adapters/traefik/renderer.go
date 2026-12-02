@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sync"
 	"time"
 
@@ -14,8 +15,9 @@ import (
 )
 
 var (
-	ErrRoute    = errors.New(routeError)
-	ErrRollback = errors.New("last known route restoration failed")
+	ErrRoute       = errors.New(routeError)
+	ErrRollback    = errors.New("last known route restoration failed")
+	entryPointName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,62}$`)
 )
 
 const defaultProbeTimeout = 10 * time.Second
@@ -29,12 +31,14 @@ type ProbeResponse struct {
 type Probe func(context.Context, runtime.ApprovedHostname) (ProbeResponse, error)
 
 type Options struct {
+	EntryPoint    string
 	ReservedHosts []runtime.ApprovedHostname
 	ProbeTimeout  time.Duration
 }
 
 type Renderer struct {
 	root             *os.Root
+	entryPoint       string
 	probe            Probe
 	probeTimeout     time.Duration
 	reserved         map[runtime.ApprovedHostname]struct{}
@@ -47,6 +51,9 @@ var _ runtime.RouteRenderer = (*Renderer)(nil)
 
 // New opens an agent-owned directory. Traefik watches its dynamic subdirectory.
 func New(ctx context.Context, directory string, probe Probe, options Options) (*Renderer, error) {
+	if !entryPointName.MatchString(options.EntryPoint) || options.EntryPoint == "traefik" {
+		return nil, fmt.Errorf("%w: invalid application entry point", ErrRoute)
+	}
 	if probe == nil || options.ProbeTimeout < 0 {
 		return nil, fmt.Errorf("%w: invalid probe configuration", ErrRoute)
 	}
@@ -65,7 +72,7 @@ func New(ctx context.Context, directory string, probe Probe, options Options) (*
 		return nil, err
 	}
 	renderer := &Renderer{
-		root: root, probe: probe, probeTimeout: options.ProbeTimeout, reserved: reserved,
+		root: root, entryPoint: options.EntryPoint, probe: probe, probeTimeout: options.ProbeTimeout, reserved: reserved,
 		owners: make(map[runtime.ApprovedHostname]runtime.ID),
 	}
 	if err := renderer.recoverRoutes(ctx); err != nil {
@@ -101,12 +108,16 @@ func (r *Renderer) Prepare(ctx context.Context, last runtime.LastKnownRoute, int
 	if err := r.checkHost(config); err != nil {
 		return runtime.PreparedRoute{}, err
 	}
+	if known.Handle == config.Handle {
+		return config.Handle, nil
+	}
 	if err := r.writeAtomic(stagedPath(intent.Resource), config.Document, 0o644); err != nil {
 		return runtime.PreparedRoute{}, err
 	}
 	return config.Handle, nil
 }
 
+// The verifier supplies route inputs bound to the signed work.
 type routeAction interface {
 	RouteIntent() runtime.RouteIntent
 }

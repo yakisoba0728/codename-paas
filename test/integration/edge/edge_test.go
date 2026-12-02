@@ -52,7 +52,7 @@ func openLab(t *testing.T) *lab {
 			l.badResponses++
 		}
 		return result.ProbeResponse, err
-	}, traefik.Options{ProbeTimeout: 4 * time.Second})
+	}, traefik.Options{EntryPoint: "web", ProbeTimeout: 4 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,14 +93,7 @@ func (l *lab) apply(intent runtime.RouteIntent, ready bool) {
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	envelope, err := runtime.BindVerifiedEnvelope(work.WorkKey{
-		InstallationID: work.ID{1}, OrganizationID: work.ID{2}, OperationID: work.ID{3}, TargetID: work.ID{4},
-	}, work.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{4}, AgentID: work.ID{5}},
-		routeAction{intent}, work.Digest{1})
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	receipt, err := l.renderer.Apply(ctx, envelope, prepared)
+	receipt, err := l.renderer.Apply(ctx, l.envelope(intent), prepared)
 	if receipt.Resource != intent.Resource || receipt.AppliedAt.IsZero() {
 		l.t.Fatalf("rename 영수증 누락: %+v, %v", receipt, err)
 	}
@@ -119,6 +112,18 @@ func (l *lab) apply(intent runtime.RouteIntent, ready bool) {
 	}
 	l.t.Logf("세대 %d 적용 후 응답 관측 %s", intent.Resource.Generation, observation.ReadyAt.Sub(receipt.AppliedAt))
 	l.last = runtime.LastKnownRoute(prepared)
+}
+
+func (l *lab) envelope(intent runtime.RouteIntent) runtime.VerifiedEnvelope {
+	l.t.Helper()
+	envelope, err := runtime.BindVerifiedEnvelope(work.WorkKey{
+		InstallationID: work.ID{1}, OrganizationID: work.ID{2}, OperationID: work.ID{3}, TargetID: work.ID{4},
+	}, work.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{4}, AgentID: work.ID{5}},
+		routeAction{intent}, work.Digest{1})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return envelope
 }
 
 func intent(generation work.Generation, backends ...string) runtime.RouteIntent {
@@ -215,9 +220,23 @@ func sample(ctx context.Context, l *lab, started chan struct{}, done chan<- samp
 
 func testRejectedCandidate(t *testing.T, l *lab, candidate runtime.RouteIntent) {
 	t.Helper()
-	candidate.Hostname = "edge.r3c.test` ) || Host(`other.test"
-	if _, err := l.renderer.Prepare(t.Context(), l.last, candidate); !errors.Is(err, traefik.ErrRoute) {
-		t.Fatalf("잘못된 후보 거부 기대: %v", err)
+	injected := candidate
+	injected.Hostname = "edge.r3c.test` ) || Host(`other.test"
+	if _, err := l.renderer.Prepare(t.Context(), l.last, injected); !errors.Is(err, traefik.ErrRoute) {
+		t.Fatalf("호스트 주입 후보 거부 기대: %v", err)
+	}
+
+	prepared, err := l.renderer.Prepare(t.Context(), l.last, candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(os.Getenv("CN_R3C_EDGE_ROOT"), "stage", "route-"+candidate.Resource.ID.String()+".yml")
+	if err := os.WriteFile(stage, []byte("http: ["), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := l.renderer.Apply(t.Context(), l.envelope(candidate), prepared)
+	if !errors.Is(err, traefik.ErrRoute) || !receipt.AppliedAt.IsZero() {
+		t.Fatalf("손상된 후보의 적용 기록=%+v, 오류=%v", receipt, err)
 	}
 	l.expectBody("new")
 }
