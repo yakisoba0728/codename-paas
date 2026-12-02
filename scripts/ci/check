@@ -132,7 +132,10 @@ run() {
             fi
             round_zero
             ;;
-        gen|generate|check-contracts|check-generated|test-migrations|test-docker|test-k3s|test-providers|test-e2e|test-upgrade-restore|ci-nightly|ci-rc|ci-clean)
+        gen|generate) api/generate.sh ;;
+        check-generated) api/generate.sh --check ;;
+        check-contracts) test/contract/check.sh ;;
+        test-migrations|test-docker|test-k3s|test-providers|test-e2e|test-upgrade-restore|ci-nightly|ci-rc|ci-clean)
             unavailable "$1" ;;
         *) printf '알 수 없는 게이트 %s\n' "$1" >&2; return 2 ;;
     esac
@@ -143,7 +146,7 @@ round_zero() {
     if [[ -n ${CI_BASE:-} ]]; then
         python3 -I "$quality/test-changes.py" "$CI_BASE"
     fi
-    for gate in ci-preflight vet lint build arch-lint test-regression test-race boot-smoke vuln sec; do
+    for gate in ci-preflight vet lint build check-generated check-contracts arch-lint test-regression test-race boot-smoke vuln sec; do
         run "$gate"
     done
     run sbom
