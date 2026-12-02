@@ -1,0 +1,70 @@
+//go:build integration
+
+package testkit
+
+import (
+	"context"
+	"crypto/rand"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+const (
+	runPrefix = "cn-r0b2-"
+	runLabel  = "codename.example/test-run"
+)
+
+type liveRun struct {
+	name string
+	ctx  context.Context
+	t    testing.TB
+}
+
+func newLiveRun(t testing.TB, toggle string) liveRun {
+	t.Helper()
+	if os.Getenv(toggle) != "1" {
+		t.Skipf("%s=1", toggle)
+	}
+	signalCtx, release := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
+	t.Cleanup(release)
+	ctx, cancel := context.WithTimeout(signalCtx, 3*time.Minute)
+	t.Cleanup(cancel)
+	return liveRun{name: runPrefix + strings.ToLower(rand.Text()), ctx: ctx, t: t}
+}
+
+func (run liveRun) labels() map[string]string {
+	return map[string]string{runLabel: run.name}
+}
+
+func (run liveRun) cleanup(remove func(context.Context) error) {
+	run.t.Helper()
+	run.t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(run.ctx), 90*time.Second)
+		defer cancel()
+		if err := remove(ctx); err != nil {
+			run.t.Errorf("%s cleanup: %v", run.name, err)
+		}
+	})
+}
+
+func waitReady(ctx context.Context, check func(context.Context) error) error {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := check(probe)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
