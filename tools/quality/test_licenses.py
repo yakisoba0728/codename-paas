@@ -1,0 +1,37 @@
+"""Exercise narrowly scoped Syft evidence and fail-closed cases."""
+
+from contextlib import redirect_stderr
+import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from licenses import MODULE, REVIEWED_FILES, check
+
+
+class LicenseTests(unittest.TestCase):
+    def result(self, name, version, path, digest, license_id, include_license=True):
+        base = f"file://$GOPATH/pkg/mod/{name}@{version}/"
+        entries = [{"urls": [base + path], "value": digest, "spdxExpression": ""}]
+        if include_license:
+            entries.append({"urls": [base + "LICENSE"], "value": license_id, "spdxExpression": license_id})
+        artifacts = [
+            {"name": MODULE, "type": "go-module"},
+            {"type": "go-module", "name": name, "version": version, "licenses": entries},
+        ]
+        with TemporaryDirectory() as directory:
+            file = Path(directory) / "sbom.json"
+            file.write_text(json.dumps({"artifacts": artifacts}))
+            with redirect_stderr(io.StringIO()):
+                return check(file)
+
+    def test_reviewed_files_require_exact_evidence(self):
+        for (name, version, path, digest), license_id in REVIEWED_FILES.items():
+            with self.subTest(module=name):
+                self.assertFalse(self.result(name, version, path, digest, license_id))
+                self.assertTrue(self.result(name, version, path, "sha256:" + "0" * 64, license_id))
+                self.assertTrue(self.result(name, "v999.0.0", path, digest, license_id))
+                self.assertTrue(self.result(name, version, "another-file", digest, license_id))
+                self.assertTrue(self.result(name, version, path, digest, license_id, include_license=False))
+                self.assertTrue(self.result(name, version, path, digest, "GPL-3.0-only"))
