@@ -26,12 +26,12 @@ func (a routeAction) RouteIntent() runtime.RouteIntent { return a.intent }
 const routeHost = "edge.r3c.test"
 
 type lab struct {
-	t            *testing.T
-	address      string
-	client       *http.Client
-	renderer     *traefik.Renderer
-	last         runtime.LastKnownRoute
-	badResponses int
+	t                    *testing.T
+	address              string
+	client               *http.Client
+	renderer             *traefik.Renderer
+	last                 runtime.LastKnownRoute
+	unavailableResponses int
 }
 
 func openLab(t *testing.T) *lab {
@@ -48,8 +48,8 @@ func openLab(t *testing.T) *lab {
 	}}
 	renderer, err := traefik.New(t.Context(), root, func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
 		result, err := l.request(ctx, host)
-		if err == nil && result.Revision != "" && result.StatusCode >= 400 {
-			l.badResponses++
+		if err == nil && result.Revision != "" && result.StatusCode == http.StatusServiceUnavailable {
+			l.unavailableResponses++
 		}
 		return result.ProbeResponse, err
 	}, traefik.Options{EntryPoint: "web", ProbeTimeout: 4 * time.Second})
@@ -153,8 +153,8 @@ func TestTraefikFileProvider(t *testing.T) {
 	testContinuousSwap(t, l, intent(2, next))
 	testRejectedCandidate(t, l, intent(3, old))
 	l.apply(intent(3, unready), false)
-	if l.badResponses == 0 {
-		t.Fatal("실패 후보가 실제로 응답한 증거가 없습니다.")
+	if l.unavailableResponses == 0 {
+		t.Fatal("실패 후보의 실제 HTTP 503 응답이 관측되지 않았습니다.")
 	}
 	l.expectBody("new")
 	testHealthExclusion(t, l, intent(4, old, next))

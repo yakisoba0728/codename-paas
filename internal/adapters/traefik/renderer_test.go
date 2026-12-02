@@ -404,3 +404,27 @@ func TestStartRestoresConfirmedRoutesAfterInterruptedApply(t *testing.T) {
 		t.Fatalf("restart lost hostname ownership: %v", err)
 	}
 }
+
+func TestRouteProbeAcceptsNon5xxOnlyForExpectedRevision(t *testing.T) {
+	for _, tc := range []struct {
+		status   int
+		observed string
+		expected string
+		ready    bool
+	}{
+		{199, "candidate", "candidate", false},
+		{200, "candidate", "candidate", true},
+		{302, "candidate", "candidate", true},
+		{404, "candidate", "candidate", true},
+		{499, "candidate", "candidate", true},
+		{500, "candidate", "candidate", false},
+		{404, "previous", "candidate", false},
+		{404, "", "candidate", false},
+		{404, "", "", true},
+		{404, "candidate", "", false},
+	} {
+		if got := matches(ProbeResponse{StatusCode: tc.status, Revision: tc.observed}, tc.expected); got != tc.ready {
+			t.Errorf("probe %+v: ready=%v", tc, got)
+		}
+	}
+}

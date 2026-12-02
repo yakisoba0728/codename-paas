@@ -90,6 +90,15 @@ func TestPublicProbeRequiresTLSAndExpectedService(t *testing.T) {
 	if err != nil || !result.Reachable || !result.TLSValid || result.CheckedAt.IsZero() {
 		t.Fatalf("public evidence=%+v, error=%v", result, err)
 	}
+	transportResult.StatusCode = 404
+	if _, err := p.ProbePublic(t.Context(), "app.example.test", wanted); err != nil {
+		t.Fatalf("expected service returned a non-5xx status: %v", err)
+	}
+	transportResult.StatusCode = 500
+	if _, err := p.ProbePublic(t.Context(), "app.example.test", wanted); !errors.Is(err, ErrProbe) {
+		t.Fatalf("5xx accepted: %v", err)
+	}
+	transportResult.StatusCode = 200
 	transportResult.TLSValid = false
 	if _, err := p.ProbePublic(t.Context(), "app.example.test", wanted); !errors.Is(err, ErrProbe) {
 		t.Fatalf("unverified TLS accepted: %v", err)

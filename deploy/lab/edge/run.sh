@@ -49,11 +49,23 @@ mkdir -p "$tmp/routes/dynamic" "$tmp/old" "$tmp/new" "$tmp/unready"
 chmod 0755 "$tmp/routes" "$tmp/routes/dynamic"
 printf '%s' old > "$tmp/old/index.html"
 printf '%s' new > "$tmp/new/index.html"
-for backend in old new unready; do
+for backend in old new; do
     docker run -d --name "$run_id-$backend" --label "$label" --network "$run_id" \
         --mount "type=bind,src=$tmp/$backend,dst=/www,readonly" \
         "$busybox" httpd -f -p 8080 -h /www >/dev/null
 done
+cat > "$tmp/unready/respond" <<'EOF'
+#!/bin/sh
+cr=$(printf '\r')
+while IFS= read -r line && [ "$line" != "$cr" ]; do
+    :
+done
+printf 'HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
+EOF
+chmod 0755 "$tmp/unready/respond"
+docker run -d --name "$run_id-unready" --label "$label" --network "$run_id" \
+    --mount "type=bind,src=$tmp/unready,dst=/www,readonly" \
+    "$busybox" nc -lk -p 8080 -e /www/respond >/dev/null
 docker run -d --name "$run_id-edge" --label "$label" --network "$run_id" \
     --publish 127.0.0.1::8000 \
     --mount "type=bind,src=$tmp/routes/dynamic,dst=/dynamic,readonly" \

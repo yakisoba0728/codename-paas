@@ -72,7 +72,7 @@ func (p *Prober) ProbePublic(ctx context.Context, host runtime.ApprovedHostname,
 	}
 	result.CheckedAt = time.Now().UTC()
 	result.Reachable = err == nil && result.Reachable
-	if err == nil && (!result.Reachable || !result.TLSValid || result.StatusCode < 200 || result.StatusCode >= 400) {
+	if err == nil && (!result.Reachable || !result.TLSValid || result.StatusCode < 200 || result.StatusCode >= 500) {
 		err = ErrProbe
 	}
 	return result, err

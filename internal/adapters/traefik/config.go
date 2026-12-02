@@ -127,6 +127,7 @@ func (r *Renderer) render(intent runtime.RouteIntent) (routeConfig, error) {
 		return routeConfig{}, fmt.Errorf("%w: invalid %s", ErrRoute, diagnostics[0].Field)
 	}
 
+	// Traefik uses its conservative 2xx–3xx health range; the route probe accepts non-5xx responses.
 	balancer := loadBalancer{
 		Servers:     make([]server, 0, len(intent.Backends)),
 		HealthCheck: healthCheck{Path: "/", Interval: "5s", Timeout: "2s"},

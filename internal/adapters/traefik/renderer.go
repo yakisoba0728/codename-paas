@@ -274,5 +274,5 @@ func matches(response ProbeResponse, revision string) bool {
 	if revision == "" {
 		return response.StatusCode == 404
 	}
-	return response.StatusCode >= 200 && response.StatusCode < 400
+	return response.StatusCode >= 200 && response.StatusCode < 500
 }
