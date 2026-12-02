@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,15 +38,7 @@ func K3s(t testing.TB) (context.Context, Namespace) {
 	if os.Getenv("KUBECONFIG") != hostKubeconfig {
 		t.Fatalf("KUBECONFIG=%s required", hostKubeconfig)
 	}
-	config, err := clientcmd.BuildConfigFromFlags("", hostKubeconfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if config.Insecure || (config.CAFile == "" && len(config.CAData) == 0) {
-		t.Fatal("host k3s requires verified TLS")
-	}
-	config.Timeout = 10 * time.Second
-	admin, err := kubernetes.NewForConfig(config)
+	config, admin, err := OpenK3s(hostKubeconfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,17 +68,45 @@ func (run liveRun) namespace(admin *kubernetes.Clientset, config *rest.Config) (
 	if err := run.namespacePolicy(admin); err != nil {
 		return Namespace{}, err
 	}
-	expiration := int64(600)
-	token, err := admin.CoreV1().ServiceAccounts(run.name).CreateToken(run.ctx, "probe", &auth.TokenRequest{
-		Spec: auth.TokenRequestSpec{ExpirationSeconds: &expiration},
-	}, meta.CreateOptions{})
+	limited, err := K3sServiceAccount(run.ctx, admin, config, run.name, "probe")
 	if err != nil {
 		return Namespace{}, err
 	}
-	limited := rest.AnonymousClientConfig(config)
-	limited.BearerToken = token.Status.Token
 	client, err := coreclient.NewForConfig(limited)
 	return Namespace{Name: run.name, Client: client}, err
+}
+
+// OpenK3s loads explicit fixture credentials with certificate verification.
+func OpenK3s(kubeconfig string) (*rest.Config, *kubernetes.Clientset, error) {
+	if kubeconfig == "" {
+		return nil, nil, errors.New("fixture requires an explicit k3s kubeconfig")
+	}
+	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+	if err != nil {
+		return nil, nil, err
+	}
+	if config.Insecure || (config.CAFile == "" && len(config.CAData) == 0) || !strings.HasPrefix(config.Host, "https://") {
+		return nil, nil, errors.New("fixture k3s requires verified TLS")
+	}
+	config.Timeout = 10 * time.Second
+	admin, err := kubernetes.NewForConfig(config)
+	return config, admin, err
+}
+
+// K3sServiceAccount exchanges fixture admin credentials for a short-lived token.
+func K3sServiceAccount(ctx context.Context, admin kubernetes.Interface, config *rest.Config, namespace, name string) (*rest.Config, error) {
+	token, err := admin.CoreV1().ServiceAccounts(namespace).CreateToken(ctx, name, &auth.TokenRequest{
+		Spec: auth.TokenRequestSpec{ExpirationSeconds: new(int64(600))},
+	}, meta.CreateOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if token.Status.Token == "" {
+		return nil, errors.New("empty fixture service account token")
+	}
+	limited := rest.AnonymousClientConfig(config)
+	limited.BearerToken = token.Status.Token
+	return limited, nil
 }
 
 func (run liveRun) namespacePolicy(admin *kubernetes.Clientset) error {
