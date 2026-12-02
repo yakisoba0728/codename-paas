@@ -69,7 +69,7 @@ regression() {
 
 coverage() {
     go test -p 8 -parallel 4 "$@" -covermode=atomic -coverprofile="$evidence/coverage.out" ./...
-    python3 -I "$quality/coverage.py" "$evidence/coverage.out"
+    python3 -I "$quality/check-coverage.py" "$evidence/coverage.out"
 }
 
 vuln() {

@@ -52,12 +52,13 @@ func inspect(path string, source []byte) bool {
 	commentLines := make(map[int]struct{})
 	failed := false
 	for _, group := range file.Comments {
+		license := isLicenseHeader(group, file.Package)
 		for _, comment := range group.List {
 			position := positions.PositionFor(comment.Pos(), false)
-			if scanComment(position, comment.Text, commentLines) {
+			if scanComment(position, comment.Text, license, commentLines) {
 				failed = true
 			}
-			clear(source[position.Offset:positions.PositionFor(comment.End(), false).Offset])
+			clear(source[position.Offset:commentEnd(source, position.Offset)])
 		}
 	}
 	lines := bytes.Split(source, []byte{'\n'})
@@ -73,7 +74,27 @@ func inspect(path string, source []byte) bool {
 	return !failed
 }
 
-func scanComment(position token.Position, comment string, lines map[int]struct{}) bool {
+func isLicenseHeader(group *ast.CommentGroup, packagePosition token.Pos) bool {
+	if group.End() > packagePosition {
+		return false
+	}
+	header := strings.ToLower(strings.TrimSpace(group.Text()))
+	return strings.HasPrefix(header, "copyright ") || strings.HasPrefix(header, "spdx-license-identifier:") ||
+		strings.HasPrefix(header, "licensed under ")
+}
+
+func commentEnd(source []byte, start int) int {
+	comment := source[start:]
+	if bytes.HasPrefix(comment, []byte("/*")) {
+		return start + 2 + bytes.Index(comment[2:], []byte("*/")) + 2
+	}
+	if newline := bytes.IndexByte(comment, '\n'); newline >= 0 {
+		return start + newline
+	}
+	return len(source)
+}
+
+func scanComment(position token.Position, comment string, license bool, lines map[int]struct{}) bool {
 	failed := false
 	for offset, line := range strings.Split(comment, "\n") {
 		number := position.Line + offset
@@ -81,7 +102,7 @@ func scanComment(position token.Position, comment string, lines map[int]struct{}
 			_, _ = fmt.Fprintf(os.Stderr, "%s:%d: TODO에 이슈 참조가 필요합니다.\n", position.Filename, number)
 			failed = true
 		}
-		if isExplanation(line) {
+		if !license && isExplanation(line) {
 			lines[number] = struct{}{}
 		}
 	}
