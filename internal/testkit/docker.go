@@ -24,8 +24,8 @@ type dockerRun struct {
 
 func newDockerRun(run liveRun) (dockerRun, error) {
 	config := testcontainers.ReadConfig().Config
-	if !config.RyukDisabled || (config.Host != "" && config.Host != localDocker) ||
-		(os.Getenv("DOCKER_HOST") != "" && os.Getenv("DOCKER_HOST") != localDocker) ||
+	if !config.RyukDisabled || !localDockerConfig(config.Host) || !localDockerConfig(config.TestcontainersHost) ||
+		!localDockerConfig(os.Getenv("DOCKER_HOST")) ||
 		os.Getenv("TESTCONTAINERS_HOST_OVERRIDE") != "" {
 		return dockerRun{}, errors.New("local Docker with TESTCONTAINERS_RYUK_DISABLED=true required")
 	}
@@ -49,6 +49,8 @@ func newDockerRun(run liveRun) (dockerRun, error) {
 	run.cleanup(lab.removeResources)
 	return lab, nil
 }
+
+func localDockerConfig(host string) bool { return host == "" || host == localDocker }
 
 func (lab dockerRun) removeResources(ctx context.Context) error {
 	filters := make(client.Filters)
@@ -118,4 +120,15 @@ func (lab dockerRun) start(request testcontainers.ContainerRequest) (testcontain
 		return nil, fmt.Errorf("start %s: %w", request.Name, err)
 	}
 	return node, nil
+}
+
+func (lab dockerRun) volume(name string) (string, error) {
+	volume, err := lab.client.VolumeCreate(lab.ctx, client.VolumeCreateOptions{Name: name, Labels: lab.labels()})
+	if err != nil {
+		return "", err
+	}
+	if !lab.owns(volume.Volume.Name, volume.Volume.Labels) {
+		return "", errors.New("Docker volume is not owned by this run")
+	}
+	return volume.Volume.Name, nil
 }

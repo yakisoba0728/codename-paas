@@ -3,12 +3,12 @@
 package testkit
 
 import (
-	"archive/tar"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -54,11 +54,12 @@ func (node DinDNode) Docker(ctx context.Context, args ...string) (string, error)
 func DinD(t testing.TB) (context.Context, []DinDNode) {
 	t.Helper()
 	run := newLiveRun(t, "CODENAME_TEST_DIND")
+	archive := filepath.Join(t.TempDir(), "busybox.tar")
 	lab, err := newDockerRun(run)
 	if err != nil {
 		t.Fatal(err)
 	}
-	imageID, archive, err := lab.busyboxArchive()
+	imageID, err := lab.saveBusybox(archive)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func DinD(t testing.TB) (context.Context, []DinDNode) {
 	return run.ctx, nodes
 }
 
-func (lab dockerRun) dindNode(index int, imageID string, archive []byte) (DinDNode, error) {
+func (lab dockerRun) dindNode(index int, imageID string, archive string) (DinDNode, error) {
 	name := fmt.Sprintf("%s-node-%d", lab.name, index)
 	networkName := name + "-net"
 	if _, err := lab.client.NetworkCreate(lab.ctx, networkName, client.NetworkCreateOptions{
@@ -81,21 +82,21 @@ func (lab dockerRun) dindNode(index int, imageID string, archive []byte) (DinDNo
 	}); err != nil {
 		return DinDNode{}, err
 	}
-	volumeName := name + "-data"
-	volume, err := lab.client.VolumeCreate(lab.ctx, client.VolumeCreateOptions{Name: volumeName, Labels: lab.labels()})
+	volumeName, err := lab.volume(name + "-data")
 	if err != nil {
 		return DinDNode{}, err
 	}
-	if !lab.owns(volume.Volume.Name, volume.Volume.Labels) {
-		return DinDNode{}, errors.New("DinD volume is not owned by this run")
-	}
+	const archivePath = "/run/codename-busybox.tar"
 	node, err := lab.start(testcontainers.ContainerRequest{
 		Name: name, Image: dindImage, Networks: []string{networkName},
 		Cmd: []string{"dockerd", "--host=unix:///var/run/docker.sock"},
 		Env: map[string]string{"DOCKER_TLS_CERTDIR": ""},
 		HostConfigModifier: func(config *container.HostConfig) {
 			config.Privileged = true
-			config.Mounts = []mount.Mount{{Type: mount.TypeVolume, Source: volumeName, Target: "/var/lib/docker"}}
+			config.Mounts = []mount.Mount{
+				{Type: mount.TypeVolume, Source: volumeName, Target: "/var/lib/docker"},
+				{Type: mount.TypeBind, Source: archive, Target: archivePath, ReadOnly: true},
+			}
 		},
 	})
 	if err != nil {
@@ -108,53 +109,32 @@ func (lab dockerRun) dindNode(index int, imageID string, archive []byte) (DinDNo
 	}); err != nil {
 		return DinDNode{}, err
 	}
-	return dind, lab.loadBusybox(dind, archive)
+	_, err = dind.Docker(lab.ctx, "load", "--input", archivePath)
+	return dind, err
 }
 
-func (lab dockerRun) loadBusybox(node DinDNode, image []byte) error {
-	const filename = "codename-busybox.tar"
-	var archive bytes.Buffer
-	tarball := tar.NewWriter(&archive)
-	if err := tarball.WriteHeader(&tar.Header{Name: filename, Size: int64(len(image)), Mode: 0o600}); err != nil {
-		return err
-	}
-	if _, err := tarball.Write(image); err != nil {
-		return err
-	}
-	if err := tarball.Close(); err != nil {
-		return err
-	}
-	if _, err := lab.client.CopyToContainer(lab.ctx, node.node.GetContainerID(), client.CopyToContainerOptions{
-		DestinationPath: "/tmp", Content: &archive,
-	}); err != nil {
-		return err
-	}
-	_, err := node.Docker(lab.ctx, "load", "--input", "/tmp/"+filename)
-	return err
-}
-
-func (lab dockerRun) busyboxArchive() (string, []byte, error) {
+func (lab dockerRun) saveBusybox(path string) (string, error) {
 	image, err := lab.client.ImageInspect(lab.ctx, busyboxImage)
 	if err != nil {
 		if err := lab.provider.PullImage(lab.ctx, busyboxImage); err != nil {
-			return "", nil, err
+			return "", err
 		}
 		image, err = lab.client.ImageInspect(lab.ctx, busyboxImage)
 		if err != nil {
-			return "", nil, err
+			return "", err
 		}
 	}
 	stream, err := lab.client.ImageSave(lab.ctx, []string{image.ID})
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	defer func() { _ = stream.Close() }()
 	archive, err := io.ReadAll(io.LimitReader(stream, maxArchive+1))
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	if len(archive) > maxArchive {
-		return "", nil, errors.New("OCI fixture exceeded archive budget")
+		return "", errors.New("OCI fixture exceeded archive budget")
 	}
-	return image.ID, archive, nil
+	return image.ID, os.WriteFile(path, archive, 0o600)
 }

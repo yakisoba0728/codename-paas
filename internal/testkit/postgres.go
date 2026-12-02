@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
 )
@@ -39,12 +40,17 @@ func (lab dockerRun) postgres() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	volume, err := lab.volume(lab.name + "-postgres-data")
+	if err != nil {
+		return "", err
+	}
 	password := rand.Text()
 	node, err := lab.start(testcontainers.ContainerRequest{
 		Name: lab.name + "-postgres", Image: postgresImage,
 		Env:          map[string]string{"POSTGRES_PASSWORD": password, "POSTGRES_DB": "codename_test"},
 		ExposedPorts: []string{"5432/tcp"},
 		HostConfigModifier: func(config *container.HostConfig) {
+			config.Mounts = []mount.Mount{{Type: mount.TypeVolume, Source: volume, Target: "/var/lib/postgresql"}}
 			config.PortBindings = network.PortMap{port: {{HostIP: netip.AddrFrom4([4]byte{127, 0, 0, 1}), HostPort: ""}}}
 		},
 	})
