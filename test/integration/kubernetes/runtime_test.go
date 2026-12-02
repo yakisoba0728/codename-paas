@@ -212,8 +212,7 @@ func deploy(t *testing.T, executor *adapter.Executor, limited client.Interface, 
 	if !t.Run("IR3-D-01", func(t *testing.T) { checkConformance(t, executor, config, placement) }) {
 		return
 	}
-	observation, err := executor.Observe(t.Context(), placement.Target, placement.Resource)
-	check(t, err)
+	observation := waitForRollout(t, executor, placement)
 	initial, err := (planner.Planner{}).Plan(placement, observation)
 	check(t, err)
 	first := envelope(t, placement.Target, initial.Actions[0])
@@ -255,8 +254,8 @@ func checkConformance(t *testing.T, executor *adapter.Executor, config adapter.C
 			Runtime: work.RuntimeKubernetes, Version: "v1.37.2+k3s1", APIVersion: "v1",
 			RoutingProfile: config.Profile, Controller: config.Controller, Class: config.Class, APIs: []string{api},
 		},
-		WantActions:  []work.ActionKind{work.ActionEnsureRevision, work.ActionApplyRoute},
-		RequireReady: true, Timeout: 90 * time.Second,
+		WantActions: []work.ActionKind{work.ActionEnsureRevision, work.ActionApplyRoute},
+		Timeout:     90 * time.Second,
 	})
 }
 
@@ -274,16 +273,22 @@ func applyAndWait(t *testing.T, executor *adapter.Executor, placement runtime.Re
 			t.Fatalf("missing apply acknowledgment: %+v", receipt)
 		}
 	}
+	waitForRollout(t, executor, placement)
+}
+
+func waitForRollout(t *testing.T, executor *adapter.Executor, placement runtime.ResolvedPlacement) runtime.Observation {
+	t.Helper()
 	var last runtime.Observation
 	var lastErr error
-	err = wait.PollUntilContextTimeout(t.Context(), 250*time.Millisecond, 90*time.Second, true,
+	err := wait.PollUntilContextTimeout(t.Context(), 250*time.Millisecond, 90*time.Second, true,
 		func(ctx context.Context) (bool, error) {
 			last, lastErr = executor.Observe(ctx, placement.Target, placement.Resource)
 			return lastErr == nil && last.Ready && last.RevisionID == placement.RevisionID, nil
 		})
 	if err != nil {
-		t.Fatalf("last observation: %+v, error: %v: %v", last, lastErr, err)
+		t.Fatalf("last observation: %+v, Kubernetes: %+v, error: %v: %v", last, last.Kubernetes, lastErr, err)
 	}
+	return last
 }
 
 func objectName(ref runtime.ResourceRef) string {
@@ -324,9 +329,11 @@ func newHTTPSProbe(t *testing.T) httpsProbe {
 	if !roots.AppendCertsFromPEM([]byte(os.Getenv("R3B_CA"))) {
 		t.Fatal("fixture CA is missing")
 	}
-	transport := &http.Transport{TLSClientConfig: &tls.Config{
-		MinVersion: tls.VersionTLS12, ServerName: hostname, RootCAs: roots,
-	}}
+	transport := &http.Transport{
+		// Each sample sees the router currently bound to a fresh TLS connection.
+		DisableKeepAlives: true,
+		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, ServerName: hostname, RootCAs: roots},
+	}
 	t.Cleanup(transport.CloseIdleConnections)
 	return httpsProbe{
 		client:   &http.Client{Transport: transport, Timeout: 2 * time.Second, CheckRedirect: noRedirect},
