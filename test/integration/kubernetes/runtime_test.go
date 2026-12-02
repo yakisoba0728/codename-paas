@@ -1,0 +1,341 @@
+package kubernetes_test
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	apps "k8s.io/api/apps/v1"
+	auth "k8s.io/api/authentication/v1"
+	core "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	client "k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+
+	adapter "github.com/codename-dev/codename/internal/adapters/kubernetes"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports/runtime"
+	planner "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
+)
+
+const hostname = "route.r3b.test"
+
+func TestRuntimeOnK3s(t *testing.T) {
+	namespace := os.Getenv("R3B_NAMESPACE")
+	if namespace == "" {
+		t.Skip("run test/integration/kubernetes/run.sh for a disposable k3s fixture")
+	}
+	adminREST, err := clientcmd.BuildConfigFromFlags("", os.Getenv("KUBECONFIG"))
+	check(t, err)
+	admin, err := client.NewForConfig(adminREST)
+	check(t, err)
+	restricted := connectorConfig(t, adminREST, admin, namespace)
+	connector, err := client.NewForConfig(restricted)
+	check(t, err)
+
+	enforceBoundaries(t, admin, connector, namespace)
+	config := runtimeConfig(t, namespace)
+	executor, err := adapter.New(restricted, config)
+	check(t, err)
+	placement := fixturePlacement(config.Target)
+	assertObservationOnly(t, restricted, config, placement)
+	assertUnsupported(t, executor, connector, namespace, placement)
+	assertForeignService(t, executor, admin, namespace, placement)
+	deploy(t, executor, connector, config, placement)
+}
+
+func connectorConfig(t *testing.T, adminREST *rest.Config, admin client.Interface, ns string) *rest.Config {
+	t.Helper()
+	sa := os.Getenv("R3B_CONNECTOR")
+	token, err := admin.CoreV1().ServiceAccounts(ns).CreateToken(t.Context(), sa, &auth.TokenRequest{
+		Spec: auth.TokenRequestSpec{ExpirationSeconds: new(int64(600))},
+	}, meta.CreateOptions{})
+	check(t, err)
+	restricted := rest.AnonymousClientConfig(adminREST)
+	restricted.BearerToken = token.Status.Token
+	return restricted
+}
+
+func enforceBoundaries(t *testing.T, admin, limited client.Interface, ns string) {
+	t.Helper()
+	_, err := limited.AppsV1().Deployments("default").Create(t.Context(), &apps.Deployment{
+		ObjectMeta: meta.ObjectMeta{Name: "cn-r3b-denied"},
+	}, meta.CreateOptions{DryRun: []string{meta.DryRunAll}})
+	requireForbidden(t, err, "cross-namespace deployment")
+	_, err = limited.CoreV1().Secrets(ns).Get(t.Context(), "r3b-tls", meta.GetOptions{})
+	requireForbidden(t, err, "operator TLS secret")
+	_, err = limited.RbacV1().ClusterRoles().Get(t.Context(), "cluster-admin", meta.GetOptions{})
+	requireForbidden(t, err, "cluster RBAC")
+	_, err = admin.CoreV1().Pods(ns).Create(t.Context(), &core.Pod{
+		ObjectMeta: meta.ObjectMeta{Name: "cn-r3b-privileged"},
+		Spec: core.PodSpec{Containers: []core.Container{{
+			Name: "denied", Image: "docker.io/library/busybox:1.37.0",
+			SecurityContext: &core.SecurityContext{Privileged: new(true)},
+		}}},
+	}, meta.CreateOptions{DryRun: []string{meta.DryRunAll}})
+	requireForbidden(t, err, "PSA privileged pod")
+	if !strings.Contains(err.Error(), "violates PodSecurity") {
+		t.Fatalf("expected PSA denial: %v", err)
+	}
+}
+
+func requireForbidden(t *testing.T, err error, action string) {
+	t.Helper()
+	if !apierrors.IsForbidden(err) {
+		t.Fatalf("%s: expected Forbidden, got %v", action, err)
+	}
+}
+
+func runtimeConfig(t *testing.T, ns string) adapter.Config {
+	t.Helper()
+	profile := os.Getenv("R3B_PROFILE")
+	controller := "traefik.io/ingress-controller"
+	if profile == runtime.ProfileGateway {
+		controller = "traefik.io/gateway-controller"
+	}
+	if os.Getenv("R3B_ENCRYPTION_VERIFIED") == "" {
+		t.Log("host encryption evidence is simulated for fixture writes")
+	}
+	return adapter.Config{
+		Target:       work.TargetRef{Kind: work.RuntimeKubernetes, TargetID: work.ID{1}, AgentID: work.ID{2}},
+		Installation: work.ID{3}, Namespace: ns, Profile: profile, EnableExperimentalIngress: profile == runtime.ProfileIngress,
+		Class: ns, Controller: controller, Gateway: "r3b-gateway", Listener: "websecure", TLSSecret: "r3b-tls",
+		Evidence: func(context.Context, runtime.TargetRef) adapter.Evidence {
+			return adapter.Evidence{
+				ExpiresAt: time.Now().Add(time.Minute), NetworkPolicyEnforced: true,
+				SecretsEncrypted: true, RestrictedRBAC: true, CertificateReady: true, IngressControllerReady: true,
+			}
+		},
+		Probe: newHTTPSProbe(t),
+	}
+}
+
+func fixturePlacement(target work.TargetRef) runtime.ResolvedPlacement {
+	image := work.Digest{
+		0x20, 0x06, 0x89, 0x79, 0x0a, 0x0a, 0x0e, 0xa4,
+		0x8c, 0xa4, 0x59, 0x92, 0xe0, 0x45, 0x0b, 0xc2,
+		0x6c, 0xca, 0xb5, 0x30, 0x73, 0x75, 0xb4, 0x1c,
+		0x84, 0xdf, 0xc4, 0xf2, 0x47, 0x59, 0x37, 0xab,
+	}
+	return runtime.ResolvedPlacement{
+		Resource: work.ResourceRef{ID: work.ID{4}, Generation: 1, Fence: 1},
+		Target:   target, ApplicationID: work.ID{4}, RevisionID: work.ID{5}, ImageDigest: image,
+		Kubernetes: runtime.KubernetesPlacement{
+			Repository: "docker.io/traefik/whoami", Replicas: 1, Port: 80, Hostname: hostname,
+		},
+	}
+}
+
+func assertObservationOnly(t *testing.T, limited *rest.Config, config adapter.Config, placement runtime.ResolvedPlacement) {
+	t.Helper()
+	config.Evidence = nil
+	view, err := adapter.New(limited, config)
+	check(t, err)
+	observation, err := view.Observe(t.Context(), config.Target, placement.Resource)
+	check(t, err)
+	if observation.Ready || len(observation.Capabilities.Diagnostics) == 0 {
+		t.Fatalf("expected observation-only capability: %+v", observation)
+	}
+	ready := observationWithCapability(config.Target, config.Profile)
+	plan, err := (planner.Planner{}).Plan(placement, ready)
+	check(t, err)
+	receipt, err := view.Apply(t.Context(), envelope(t, config.Target, plan.Actions[0]))
+	if !errors.Is(err, runtime.ErrObservationOnly) || receipt.Outcome != runtime.OutcomeRejected {
+		t.Fatalf("expected observation-only rejection, got %+v %v", receipt, err)
+	}
+	limitedAPI, err := client.NewForConfig(limited)
+	check(t, err)
+	assertMissingDeployment(t, limitedAPI, config.Namespace, placement.Resource)
+}
+
+func assertUnsupported(t *testing.T, executor *adapter.Executor, limited client.Interface, ns string, placement runtime.ResolvedPlacement) {
+	t.Helper()
+	placement.Kubernetes.ExclusiveVolume = true
+	placement.Kubernetes.FixedNode = "fixed"
+	placement.Kubernetes.SingleWriter = true
+	observation, err := executor.Observe(t.Context(), placement.Target, placement.Resource)
+	check(t, err)
+	result, err := (planner.Planner{}).Plan(placement, observation)
+	if !errors.Is(err, runtime.ErrUnsupported) || len(result.Actions) != 0 {
+		t.Fatalf("expected no effects: %+v %v", result, err)
+	}
+	assertMissingDeployment(t, limited, ns, placement.Resource)
+}
+
+func assertForeignService(t *testing.T, executor *adapter.Executor, admin client.Interface, ns string, placement runtime.ResolvedPlacement) {
+	t.Helper()
+	placement.Resource.ID = work.ID{8}
+	name := objectName(placement.Resource)
+	services := admin.CoreV1().Services(ns)
+	foreign, err := services.Create(t.Context(), &core.Service{
+		ObjectMeta: meta.ObjectMeta{Name: name},
+		Spec:       core.ServiceSpec{Ports: []core.ServicePort{{Port: 80}}},
+	}, meta.CreateOptions{})
+	check(t, err)
+	capabilities, err := executor.Capabilities(t.Context(), placement.Target)
+	check(t, err)
+	result, err := (planner.Planner{}).Plan(placement, runtime.Observation{Target: placement.Target, Capabilities: capabilities})
+	check(t, err)
+	receipt, err := executor.Apply(t.Context(), envelope(t, placement.Target, result.Actions[0]))
+	if !errors.Is(err, adapter.ErrForeignResource) || receipt.Outcome != runtime.OutcomeRejected {
+		t.Fatalf("expected foreign resource rejection: %+v %v", receipt, err)
+	}
+	current, err := services.Get(t.Context(), name, meta.GetOptions{})
+	check(t, err)
+	if current.ResourceVersion != foreign.ResourceVersion {
+		t.Fatal("foreign service changed")
+	}
+	assertMissingDeployment(t, admin, ns, placement.Resource)
+}
+
+func observationWithCapability(target runtime.TargetRef, profile string) runtime.Observation {
+	return runtime.Observation{
+		Target: target, Capabilities: runtime.CapabilitySet{Runtime: target.Kind, RoutingProfile: profile},
+	}
+}
+
+func deploy(t *testing.T, executor *adapter.Executor, limited client.Interface, config adapter.Config, placement runtime.ResolvedPlacement) {
+	t.Helper()
+	start := time.Now()
+	first := applyAndWait(t, executor, placement)
+	t.Logf("%s %s: restricted connector applied resources and observed CA/DNS-validated HTTPS after %s",
+		config.Namespace, config.Profile, time.Since(start).Round(time.Millisecond))
+	service, err := limited.CoreV1().Services(config.Namespace).Get(t.Context(), objectName(placement.Resource), meta.GetOptions{})
+	check(t, err)
+	_, err = limited.CoreV1().Services(config.Namespace).Patch(t.Context(), service.Name, types.MergePatchType,
+		[]byte(`{"metadata":{"annotations":{"fixture.example/keep":"yes"}}}`), meta.PatchOptions{FieldManager: "r3b-other"})
+	check(t, err)
+
+	placement.Resource.Generation++
+	placement.Resource.Fence++
+	placement.Kubernetes.Replicas++
+	applyAndWait(t, executor, placement)
+	service, err = limited.CoreV1().Services(config.Namespace).Get(t.Context(), service.Name, meta.GetOptions{})
+	check(t, err)
+	if service.Annotations["fixture.example/keep"] != "yes" {
+		t.Fatal("SSA lost another manager's annotation")
+	}
+	receipt, err := executor.Apply(t.Context(), first)
+	if !errors.Is(err, adapter.ErrStaleResource) || receipt.Outcome != runtime.OutcomeRejected {
+		t.Fatalf("stale delivery was not fenced: %+v %v", receipt, err)
+	}
+}
+
+func applyAndWait(t *testing.T, executor *adapter.Executor, placement runtime.ResolvedPlacement) runtime.VerifiedEnvelope {
+	t.Helper()
+	observation, err := executor.Observe(t.Context(), placement.Target, placement.Resource)
+	check(t, err)
+	plan, err := (planner.Planner{}).Plan(placement, observation)
+	check(t, err)
+	var first runtime.VerifiedEnvelope
+	for i, action := range plan.Actions {
+		input := envelope(t, placement.Target, action)
+		if i == 0 {
+			first = input
+		}
+		receipt, err := executor.Apply(t.Context(), input)
+		check(t, err)
+		if receipt.Outcome != runtime.OutcomeObserved || receipt.ObservedAt.IsZero() {
+			t.Fatalf("missing apply acknowledgment: %+v", receipt)
+		}
+	}
+	var last runtime.Observation
+	var lastErr error
+	err = wait.PollUntilContextTimeout(t.Context(), 250*time.Millisecond, 90*time.Second, true,
+		func(ctx context.Context) (bool, error) {
+			last, lastErr = executor.Observe(ctx, placement.Target, placement.Resource)
+			return lastErr == nil && last.Ready && last.RevisionID == placement.RevisionID, nil
+		})
+	if err != nil {
+		t.Fatalf("last observation: %+v, error: %v: %v", last, lastErr, err)
+	}
+	return first
+}
+
+func objectName(ref runtime.ResourceRef) string {
+	return "cn-" + ref.ID.String()
+}
+
+func assertMissingDeployment(t *testing.T, kube client.Interface, ns string, resource runtime.ResourceRef) {
+	t.Helper()
+	if _, err := kube.AppsV1().Deployments(ns).Get(t.Context(), objectName(resource), meta.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected no deployment effects: %v", err)
+	}
+}
+
+func envelope(t *testing.T, target runtime.TargetRef, action work.TypedAction) runtime.VerifiedEnvelope {
+	t.Helper()
+	result, err := runtime.BindVerifiedEnvelope(work.WorkKey{
+		InstallationID: work.ID{3}, OrganizationID: work.ID{6}, OperationID: work.ID{7}, TargetID: target.TargetID,
+	}, target, action, work.Digest{1})
+	check(t, err)
+	return result
+}
+
+func check(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+type httpsProbe struct {
+	client   *http.Client
+	endpoint string
+}
+
+func newHTTPSProbe(t *testing.T) httpsProbe {
+	t.Helper()
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM([]byte(os.Getenv("R3B_CA"))) {
+		t.Fatal("fixture CA is missing")
+	}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{
+		MinVersion: tls.VersionTLS12, ServerName: hostname, RootCAs: roots,
+	}}
+	t.Cleanup(transport.CloseIdleConnections)
+	return httpsProbe{
+		client:   &http.Client{Transport: transport, Timeout: 2 * time.Second, CheckRedirect: noRedirect},
+		endpoint: "https://127.0.0.1:" + os.Getenv("R3B_PORT") + "/",
+	}
+}
+
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+func (httpsProbe) ProbePrivate(context.Context, runtime.ApprovedEndpoint) (runtime.Connectivity, error) {
+	return runtime.Connectivity{}, errors.New("private probe is unused")
+}
+
+func (p httpsProbe) ProbePublic(ctx context.Context, host runtime.ApprovedHostname, expected runtime.ExpectedService) (runtime.PublicProbe, error) {
+	if host != hostname || expected.Path != "/" {
+		return runtime.PublicProbe{}, errors.New("unexpected fixture route")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.endpoint, nil)
+	if err != nil {
+		return runtime.PublicProbe{}, err
+	}
+	req.Host = hostname
+	response, err := p.client.Do(req)
+	if err != nil {
+		return runtime.PublicProbe{}, err
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 8192))
+	err = errors.Join(err, response.Body.Close())
+	name := "Hostname: " + objectName(expected.Resource) + "-"
+	return runtime.PublicProbe{
+		Connectivity: runtime.Connectivity{Reachable: strings.Contains(string(body), name), CheckedAt: time.Now()},
+		TLSValid:     len(response.TLS.VerifiedChains) > 0,
+		StatusCode:   response.StatusCode,
+	}, err
+}

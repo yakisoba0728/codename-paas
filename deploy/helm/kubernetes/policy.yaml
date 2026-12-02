@@ -1,0 +1,9 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: r3b-netcheck-deny
+spec:
+  podSelector:
+    matchLabels:
+      app: r3b-netcheck
+  policyTypes: [Ingress]

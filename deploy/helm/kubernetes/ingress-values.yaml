@@ -1,0 +1,14 @@
+fullnameOverride: r3b-edge
+service:
+  spec:
+    type: ClusterIP
+ingressClass:
+  isDefaultClass: false
+providers:
+  kubernetesCRD:
+    enabled: false
+  kubernetesIngress:
+    publishedService:
+      enabled: false
+  kubernetesGateway:
+    enabled: false

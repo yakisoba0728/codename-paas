@@ -1,0 +1,26 @@
+fullnameOverride: r3b-edge
+service:
+  spec:
+    type: ClusterIP
+ingressClass:
+  enabled: false
+providers:
+  kubernetesCRD:
+    enabled: false
+  kubernetesIngress:
+    enabled: false
+  kubernetesGateway:
+    enabled: true
+    statusAddress:
+      service:
+        enabled: false
+gateway:
+  name: r3b-gateway
+  listeners:
+    websecure:
+      port: 8443
+      protocol: HTTPS
+      hostname: route.r3b.test
+      certificateRefs:
+        - kind: Secret
+          name: r3b-tls

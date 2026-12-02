@@ -1,0 +1,17 @@
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: r3b-ca
+spec:
+  ca:
+    secretName: r3b-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: r3b-tls
+spec:
+  secretName: r3b-tls
+  dnsNames: [route.r3b.test]
+  issuerRef:
+    name: r3b-ca
