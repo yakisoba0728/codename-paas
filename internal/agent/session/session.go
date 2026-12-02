@@ -1,0 +1,322 @@
+// Package session runs the node side of the outbound authenticated stream.
+package session
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"io"
+	"slices"
+	"time"
+
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/workcodec"
+)
+
+var (
+	ErrAuthority = errors.New("agent session authority check failed")
+	ErrDiverged  = errors.New("agent journal or CP history diverged")
+)
+
+type Journal interface {
+	Snapshot(context.Context) (workcodec.JournalHead, error)
+	Match(context.Context, *workcodec.HelloResult) error
+	Regression(context.Context, *workcodec.HelloResult) (*workcodec.HistoryRegression, error)
+	ConfirmCheckpoint(context.Context, *workcodec.HelloResult) error
+	ConfirmAck(context.Context, *workcodec.ReceiptAck) error
+	Receipt(context.Context, uint64) (*workcodec.Receipt, error)
+}
+
+type WorkRunner interface {
+	Run(context.Context, *workcodec.SignedEnvelope, *workcodec.Hello, *workcodec.HelloResult, string,
+		func(context.Context) error, func(*workcodec.Receipt) error) error
+}
+
+// Verify receives a domain-separated input and uses the current CP work-signing key for that key ID.
+type Verify func(context.Context, string, []byte, []byte) error
+
+type Client interface {
+	Open(context.Context) agentwire.Stream
+}
+
+type Session struct {
+	Client        Client
+	Identity      *workcodec.Hello
+	Compatibility workcodec.Compatibility
+	Journal       Journal
+	Executor      WorkRunner
+	Actions       map[work.ActionKind]workcodec.ActionRequirement
+	KeyID         string
+	Sign          func(context.Context, []byte) ([]byte, error)
+	Verify        Verify
+	// Reports supplies observations whose proof is filled with the current stream binding.
+	Reports  <-chan *workcodec.Observation
+	Renewals <-chan Renewal
+}
+
+func (s Session) Run(parent context.Context) error {
+	if s.Client == nil || s.Identity == nil || s.Journal == nil || s.Executor == nil ||
+		s.KeyID == "" || s.Sign == nil || s.Verify == nil {
+		return ErrAuthority
+	}
+	ctx, cancel := context.WithCancel(parent)
+	stream := s.Client.Open(ctx)
+	defer func() { cancel(); _ = stream.CloseRequest(); _ = stream.CloseResponse() }()
+	l := &live{Session: s, stream: stream}
+	timeout := time.AfterFunc(15*time.Second, cancel)
+	err := l.handshake(ctx)
+	timeout.Stop()
+	if err != nil {
+		return err
+	}
+	frames, stopped := receive(ctx, cancel, stream)
+	l.frames = frames
+	defer func() { cancel(); _ = stream.CloseResponse(); <-stopped }()
+	if l.writable {
+		if err := l.replay(ctx); err != nil {
+			return err
+		}
+		if err := l.lease(ctx); err != nil {
+			return err
+		}
+	}
+	return l.run(ctx)
+}
+
+type live struct {
+	Session
+	stream   agentwire.Stream
+	hello    *workcodec.Hello
+	head     workcodec.JournalHead
+	cp       *workcodec.HelloResult
+	writable bool
+	time     timeAnchor
+	sequence uint64
+	frames   <-chan workcodec.Message
+	pending  []workcodec.Message
+}
+
+func receive(ctx context.Context, cancel context.CancelFunc, stream agentwire.Stream) (<-chan workcodec.Message, <-chan struct{}) {
+	frames := make(chan workcodec.Message, 32)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		defer close(frames)
+		defer cancel()
+		for {
+			frame, err := stream.Receive()
+			if err != nil {
+				return
+			}
+			select {
+			case frames <- frame:
+			case <-ctx.Done():
+				return
+			default:
+				return
+			}
+		}
+	}()
+	return frames, stopped
+}
+
+func (l *live) run(ctx context.Context) error {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	reports := l.Reports
+	renewals := l.Renewals
+	for ctx.Err() == nil {
+		if err := l.flushPending(ctx); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if err := l.renewIfWritable(ctx); err != nil {
+				return err
+			}
+		case frame, open := <-l.frames:
+			if !open {
+				return io.EOF
+			}
+			if err := l.handle(ctx, frame); err != nil {
+				return err
+			}
+		case observation, open := <-reports:
+			if err := l.handleObservation(ctx, observation, open, &reports); err != nil {
+				return err
+			}
+		case request, open := <-renewals:
+			renewals = nil
+			if err := l.handleRenewal(ctx, request, open); err != nil {
+				return err
+			}
+		}
+	}
+	return ctx.Err()
+}
+
+func (l *live) flushPending(ctx context.Context) error {
+	for len(l.pending) != 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		frame := l.pending[0]
+		l.pending = l.pending[1:]
+		if err := l.handle(ctx, frame); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (l *live) handleObservation(ctx context.Context, report *workcodec.Observation, open bool, reports *<-chan *workcodec.Observation) error {
+	if !open {
+		*reports = nil
+		return nil
+	}
+	return l.observe(ctx, report)
+}
+
+func (l *live) renewIfWritable(ctx context.Context) error {
+	if !l.writable {
+		return nil
+	}
+	return l.lease(ctx)
+}
+
+func (l *live) handle(ctx context.Context, frame workcodec.Message) error {
+	switch f := frame.(type) {
+	case *workcodec.ProtocolProblem:
+		return l.problem(f)
+	case *workcodec.ReceiptAck:
+		return l.ack(ctx, f)
+	case *workcodec.SignedEnvelope:
+		return l.execute(ctx, f)
+	default:
+		return agentwire.ErrFrame
+	}
+}
+
+func (l *live) execute(ctx context.Context, w *workcodec.SignedEnvelope) error {
+	received := time.Now()
+	action, err := workcodec.InputAction(w.Input)
+	if !l.writable || err != nil || !l.Actions[action].Allows(l.hello.AgentVersion, l.cp.Capabilities) {
+		return nil
+	}
+	if err := l.time.validWork(w, received, received); err != nil {
+		return nil
+	}
+	err = l.Executor.Run(ctx, w, l.hello, l.cp, l.KeyID, func(ctx context.Context) error {
+		if err := l.lease(ctx); err != nil {
+			return err
+		}
+		return l.time.validWork(w, received, time.Now())
+	}, func(r *workcodec.Receipt) error { return l.publish(ctx, r) })
+	if errors.Is(err, workcodec.ErrWorkFenced) || errors.Is(err, workcodec.ErrWorkDenied) {
+		return nil
+	}
+	return err
+}
+
+func (l *live) handshake(ctx context.Context) error {
+	head, err := l.Journal.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	l.head = head
+	h := workcodec.Clone(l.Identity)
+	l.Compatibility.Apply(h)
+	h.JournalInstance, h.JournalCounter, h.JournalDigest = head.Instance, head.Counter, head.Digest
+	h.ClientNonce = make([]byte, 32)
+	rand.Read(h.ClientNonce)
+	l.hello = h
+	sent := time.Now()
+	if err := l.stream.Send(h); err != nil {
+		return err
+	}
+	frame, err := l.stream.Receive()
+	received := time.Now()
+	if err != nil {
+		return err
+	}
+	cp, ok := frame.(*workcodec.HelloResult)
+	if !ok {
+		return agentwire.ErrFrame
+	}
+	if err := l.verifyCheckpoint(ctx, cp, sent, received); err != nil {
+		return err
+	}
+	l.cp = cp
+	return l.prove(ctx)
+}
+
+func (l *live) prove(ctx context.Context) error {
+	regression, err := l.Journal.Regression(ctx, l.cp)
+	if err != nil {
+		return err
+	}
+	if regression != nil {
+		regression.HelloSigningDigest, err = signingDigest(l.cp)
+		if err != nil {
+			return err
+		}
+	}
+	err = l.Journal.Match(ctx, l.cp)
+	if err != nil && !errors.Is(err, workcodec.ErrJournalDiverged) {
+		return err
+	}
+	matched := err == nil
+	proof := &workcodec.JournalProof{
+		JournalInstance: l.head.Instance, JournalDigest: l.head.Digest, PreviousJournalDigest: l.head.Previous,
+		SessionChallenge: l.cp.SessionChallenge, HistoryRegression: regression,
+		ReportProof: l.reportProof(l.head.Counter, 0),
+	}
+	if err := l.sendReport(ctx, proof, proof.ReportProof); err != nil {
+		return err
+	}
+	if regression != nil {
+		frame, err := l.stream.Receive()
+		if err != nil {
+			return err
+		}
+		p, ok := frame.(*workcodec.ProtocolProblem)
+		if !ok || p.Code != "journal-diverged" {
+			return ErrAuthority
+		}
+		return ErrDiverged
+	}
+	if err := l.Journal.ConfirmCheckpoint(ctx, l.cp); err != nil {
+		return err
+	}
+	l.writable = matched && l.time.safe && l.cp.ProtocolVersion != 0 && l.cp.ObservationMode == workcodec.Normal
+	return nil
+}
+
+func (l *live) confirmCapabilities(cp *workcodec.HelloResult) bool {
+	for _, capability := range cp.Capabilities {
+		if !slices.Contains(l.hello.Capabilities, capability) {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *live) problem(p *workcodec.ProtocolProblem) error {
+	switch p.Code {
+	case "journal-diverged", "observe-only":
+		l.writable = false
+		return nil
+	default:
+		return agentwire.ErrFrame
+	}
+}
+
+func (l *live) handleRenewal(ctx context.Context, ask Renewal, open bool) error {
+	if !open {
+		return nil
+	}
+	return l.renewCertificate(ctx, ask)
+}

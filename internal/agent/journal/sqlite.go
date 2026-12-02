@@ -1,0 +1,434 @@
+// Package journal persists the node's effect fences and signed-report inputs.
+package journal
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"net/url"
+	"path/filepath"
+	"slices"
+
+	"github.com/codename-dev/codename/internal/platform/id"
+	"github.com/codename-dev/codename/internal/workcodec"
+	_ "modernc.org/sqlite"
+)
+
+const SchemaVersion = 1
+
+const schema = `
+CREATE TABLE IF NOT EXISTS journal (
+ id INTEGER PRIMARY KEY CHECK (id = 1), instance TEXT NOT NULL, agent_id TEXT NOT NULL,
+ counter INTEGER NOT NULL, digest BLOB NOT NULL, previous BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS resource (
+ id TEXT PRIMARY KEY, generation INTEGER NOT NULL, fence INTEGER NOT NULL, digest BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS effect (
+ operation TEXT NOT NULL, step INTEGER NOT NULL, digest BLOB NOT NULL, attempt INTEGER NOT NULL,
+ lease_fence INTEGER NOT NULL, resource_fence INTEGER NOT NULL, receipt INTEGER NOT NULL, resource_id TEXT NOT NULL,
+ PRIMARY KEY (operation, step)
+);
+CREATE TABLE IF NOT EXISTS receipt (
+ counter INTEGER PRIMARY KEY, digest BLOB NOT NULL, body BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cp_evidence (
+ trust INTEGER NOT NULL, resource TEXT NOT NULL, value INTEGER NOT NULL,
+ checkpoint BLOB, ack BLOB, PRIMARY KEY (trust, resource)
+);
+`
+
+type Journal struct{ db *sql.DB }
+
+func Open(ctx context.Context, path, agentID string) (*Journal, error) {
+	if !filepath.IsAbs(path) || agentID == "" {
+		return nil, errors.New("journal requires an absolute path and node identity")
+	}
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_txlock=immediate"}
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	j := &Journal{db}
+	if err := j.initialize(ctx, agentID); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	return j, nil
+}
+
+func (j *Journal) initialize(ctx context.Context, agentID string) error {
+	instance, err := (id.Random{}).New()
+	if err != nil {
+		return err
+	}
+	return j.transaction(ctx, func(tx *sql.Tx) error {
+		var version uint32
+		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+			return err
+		}
+		if version > SchemaVersion {
+			return errors.New("unsupported journal schema")
+		}
+		if version == 0 {
+			if _, err := tx.ExecContext(ctx, schema); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 1"); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO journal VALUES (1, ?, ?, 0, zeroblob(32), zeroblob(32))", instance.String(), agentID); err != nil {
+				return err
+			}
+		}
+		var bound string
+		if err := tx.QueryRowContext(ctx, "SELECT agent_id FROM journal WHERE id = 1").Scan(&bound); err != nil {
+			return err
+		}
+		if bound != agentID {
+			return workcodec.ErrJournalDiverged
+		}
+		return nil
+	})
+}
+
+func (j *Journal) Close() error { return j.db.Close() }
+
+func (j *Journal) transaction(ctx context.Context, apply func(*sql.Tx) error) error {
+	tx, err := j.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := apply(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (j *Journal) Snapshot(ctx context.Context) (s workcodec.JournalHead, err error) {
+	err = j.db.QueryRowContext(ctx, "SELECT instance, counter, digest, previous FROM journal WHERE id = 1").
+		Scan(&s.Instance, &s.Counter, &s.Digest, &s.Previous)
+	return s, err
+}
+
+type effect struct {
+	digest                             []byte
+	attempt                            uint32
+	leaseFence, resourceFence, receipt uint64
+}
+
+func lookupEffect(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope) (e effect, err error) {
+	err = tx.QueryRowContext(ctx, "SELECT digest, attempt, lease_fence, resource_fence, receipt FROM effect WHERE operation = ? AND step = ?", work.OperationId, work.Step).
+		Scan(&e.digest, &e.attempt, &e.leaseFence, &e.resourceFence, &e.receipt)
+	return e, err
+}
+
+func checkResource(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope) error {
+	var generation, fence uint64
+	var digest []byte
+	err := tx.QueryRowContext(ctx, "SELECT generation, fence, digest FROM resource WHERE id = ?", work.ResourceId).
+		Scan(&generation, &fence, &digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if work.ResourceGeneration < generation || work.ResourceFence < fence ||
+		(work.ResourceGeneration == generation && work.ResourceFence == fence && !bytes.Equal(digest, work.WorkDigest)) {
+		return workcodec.ErrWorkFenced
+	}
+	return nil
+}
+
+func (j *Journal) Accept(ctx context.Context, work *workcodec.SignedEnvelope, keyID string) (receipt *workcodec.Receipt, fresh bool, err error) {
+	err = j.transaction(ctx, func(tx *sql.Tx) error {
+		var err error
+		receipt, fresh, err = accept(ctx, tx, work, keyID)
+		return err
+	})
+	return receipt, fresh && err == nil, err
+}
+
+func accept(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, keyID string) (*workcodec.Receipt, bool, error) {
+	if err := checkResource(ctx, tx, work); err != nil {
+		return nil, false, err
+	}
+	e, err := lookupEffect(ctx, tx, work)
+	if err == nil {
+		return existing(ctx, tx, work, keyID, e)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, false, err
+	}
+	if err := checkUnresolved(ctx, tx, work); err != nil {
+		return nil, false, err
+	}
+	if work.Attempt != 1 {
+		return nil, false, workcodec.ErrWorkFenced
+	}
+	result := newReceipt(work)
+	result.ReceiptPhase = workcodec.Accepted
+	if err := storeEffect(ctx, tx, work, keyID, result); err != nil {
+		return nil, false, err
+	}
+	return result, true, nil
+}
+
+func checkUnresolved(ctx context.Context, tx *sql.Tx, envelope *workcodec.SignedEnvelope) error {
+	var counter uint64
+	err := tx.QueryRowContext(ctx,
+		"SELECT COALESCE(MAX(receipt), 0) FROM effect WHERE resource_id = ? AND (operation != ? OR step != ?)",
+		envelope.ResourceId, envelope.OperationId, envelope.Step).Scan(&counter)
+	if err != nil || counter == 0 {
+		return err
+	}
+	last, err := receiptAt(ctx, tx, counter)
+	if err != nil {
+		return err
+	}
+	if last.ReceiptPhase == workcodec.Accepted || last.ReceiptPhase == workcodec.ResultUnknown {
+		return workcodec.ErrWorkFenced
+	}
+	return nil
+}
+
+func existing(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, keyID string, e effect) (*workcodec.Receipt, bool, error) {
+	if !bytes.Equal(e.digest, work.WorkDigest) || work.Attempt < e.attempt || work.Attempt-e.attempt > 1 ||
+		work.LeaseFence < e.leaseFence || work.ResourceFence < e.resourceFence {
+		return nil, false, workcodec.ErrWorkFenced
+	}
+	result, err := receiptAt(ctx, tx, e.receipt)
+	if err != nil {
+		return nil, false, err
+	}
+	switch result.ReceiptPhase {
+	case workcodec.Accepted:
+		result.ReceiptPhase, result.Code = workcodec.ResultUnknown, "result-unknown"
+		err = updateResult(ctx, tx, result, keyID)
+	case workcodec.Rejected:
+		if work.Attempt > e.attempt {
+			if err := checkUnresolved(ctx, tx, work); err != nil {
+				return nil, false, err
+			}
+			result = newReceipt(work)
+			result.ReceiptPhase = workcodec.Accepted
+			err = storeEffect(ctx, tx, work, keyID, result)
+			return result, err == nil, err
+		}
+	case workcodec.Completed:
+		if work.ResourceFence > e.resourceFence || work.LeaseFence > e.leaseFence || work.Attempt > e.attempt {
+			err = storeBinding(ctx, tx, work, e.receipt)
+		}
+	case workcodec.ResultUnknown:
+	case workcodec.UnspecifiedReceipt:
+		return nil, false, workcodec.ErrJournalDiverged
+	}
+	return result, false, err
+}
+
+func updateResult(ctx context.Context, tx *sql.Tx, r *workcodec.Receipt, keyID string) error {
+	if err := appendReceipt(ctx, tx, r, keyID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE effect SET receipt = ? WHERE operation = ? AND step = ?",
+		r.ReportProof.JournalCounter, r.OperationId, r.Step)
+	return err
+}
+
+func newReceipt(work *workcodec.SignedEnvelope) *workcodec.Receipt {
+	return &workcodec.Receipt{
+		OperationId: work.OperationId, Step: work.Step, Sequence: work.Sequence,
+		WorkDigest: work.WorkDigest, AgentId: work.AgentId, TargetId: work.TargetId,
+		TrustGeneration: work.TrustGeneration, EnrollmentGeneration: work.EnrollmentGeneration,
+		LeaseFence: work.LeaseFence, ResourceGeneration: work.ResourceGeneration,
+		ResourceFence: work.ResourceFence, Attempt: work.Attempt,
+	}
+}
+
+func storeEffect(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, keyID string, receipt *workcodec.Receipt) error {
+	if err := appendReceipt(ctx, tx, receipt, keyID); err != nil {
+		return err
+	}
+	return storeBinding(ctx, tx, work, receipt.ReportProof.JournalCounter)
+}
+
+func storeBinding(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, counter uint64) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO effect VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (operation, step) DO UPDATE SET attempt = excluded.attempt, lease_fence = excluded.lease_fence,
+		resource_fence = excluded.resource_fence, receipt = excluded.receipt`,
+		work.OperationId, work.Step, work.WorkDigest, work.Attempt, work.LeaseFence, work.ResourceFence, counter, work.ResourceId)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO resource VALUES (?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET generation = excluded.generation, fence = excluded.fence, digest = excluded.digest`,
+		work.ResourceId, work.ResourceGeneration, work.ResourceFence, work.WorkDigest)
+	return err
+}
+
+func appendReceipt(ctx context.Context, tx *sql.Tx, receipt *workcodec.Receipt, keyID string) error {
+	var counter uint64
+	var previous []byte
+	if err := tx.QueryRowContext(ctx, "SELECT counter, digest FROM journal WHERE id = 1").Scan(&counter, &previous); err != nil {
+		return err
+	}
+	counter++
+	receipt.ReportProof = &workcodec.ReportProof{AgentId: receipt.AgentId, KeyId: keyID, JournalCounter: counter, ReportSequence: counter}
+	digest, err := workcodec.ReceiptDigest(receipt)
+	if err != nil {
+		return err
+	}
+	head := sha256.Sum256(append(slices.Clone(previous), digest[:]...))
+	body, err := workcodec.Canonical(receipt)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO receipt VALUES (?, ?, ?)", counter, head[:], body); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE journal SET counter = ?, digest = ?, previous = ? WHERE id = 1", counter, head[:], previous)
+	return err
+}
+
+// Finish commits a terminal result only for the exact durable acceptance.
+func (j *Journal) Finish(ctx context.Context, work *workcodec.SignedEnvelope, receipt *workcodec.Receipt, keyID string) error {
+	return j.transaction(ctx, func(tx *sql.Tx) error {
+		e, err := lookupEffect(ctx, tx, work)
+		if err != nil {
+			return err
+		}
+		prior, err := receiptAt(ctx, tx, e.receipt)
+		if err != nil {
+			return err
+		}
+		if prior.ReceiptPhase != workcodec.Accepted || prior.Sequence != work.Sequence ||
+			prior.Attempt != work.Attempt || !bytes.Equal(prior.WorkDigest, work.WorkDigest) {
+			return workcodec.ErrWorkFenced
+		}
+		return storeEffect(ctx, tx, work, keyID, receipt)
+	})
+}
+
+type queryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func receiptAt(ctx context.Context, db queryer, counter uint64) (*workcodec.Receipt, error) {
+	var body []byte
+	if err := db.QueryRowContext(ctx, "SELECT body FROM receipt WHERE counter = ?", counter).Scan(&body); err != nil {
+		return nil, err
+	}
+	receipt := new(workcodec.Receipt)
+	return receipt, workcodec.Decode(body, receipt)
+}
+
+func (j *Journal) Receipt(ctx context.Context, counter uint64) (*workcodec.Receipt, error) {
+	return receiptAt(ctx, j.db, counter)
+}
+
+func (j *Journal) Match(ctx context.Context, hello *workcodec.HelloResult) error {
+	var digest = make([]byte, sha256.Size)
+	if hello.ExpectedJournalCounter != 0 {
+		err := j.db.QueryRowContext(ctx, "SELECT digest FROM receipt WHERE counter = ?", hello.ExpectedJournalCounter).Scan(&digest)
+		if errors.Is(err, sql.ErrNoRows) {
+			return workcodec.ErrJournalDiverged
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if !bytes.Equal(digest, hello.ExpectedJournalDigest) || hello.LastReceiptSequence > hello.ExpectedJournalCounter {
+		return workcodec.ErrJournalDiverged
+	}
+	for _, w := range hello.ResourceWatermarks {
+		var generation uint64
+		err := j.db.QueryRowContext(ctx, "SELECT generation FROM resource WHERE id = ?", w.ResourceId).Scan(&generation)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && generation < w.MaxGeneration) {
+			return workcodec.ErrJournalDiverged
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (j *Journal) Regression(ctx context.Context, hello *workcodec.HelloResult) (*workcodec.HistoryRegression, error) {
+	watermarks := make(map[string]uint64, len(hello.ResourceWatermarks))
+	for _, w := range hello.ResourceWatermarks {
+		watermarks[w.ResourceId] = w.MaxGeneration
+	}
+	rows, err := j.db.QueryContext(ctx, "SELECT resource, value, checkpoint, ack FROM cp_evidence WHERE trust = ? ORDER BY resource", hello.TrustGeneration)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	watermarks[""] = hello.LastReceiptSequence
+	for rows.Next() {
+		var resource string
+		var value uint64
+		var checkpoint, ack []byte
+		if err := rows.Scan(&resource, &value, &checkpoint, &ack); err != nil {
+			return nil, err
+		}
+		if value > watermarks[resource] {
+			return regressionEvidence(checkpoint, ack)
+		}
+	}
+	return nil, rows.Err()
+}
+
+func regressionEvidence(checkpoint, ack []byte) (*workcodec.HistoryRegression, error) {
+	if len(ack) != 0 {
+		p := new(workcodec.ReceiptAck)
+		if err := workcodec.Decode(ack, p); err != nil {
+			return nil, err
+		}
+		return workcodec.RegressionFromAck(p), nil
+	}
+	p := new(workcodec.HelloResult)
+	if err := workcodec.Decode(checkpoint, p); err != nil {
+		return nil, err
+	}
+	return workcodec.RegressionFromCheckpoint(p), nil
+}
+
+func (j *Journal) ConfirmCheckpoint(ctx context.Context, hello *workcodec.HelloResult) error {
+	body, err := workcodec.Canonical(hello)
+	if err != nil {
+		return err
+	}
+	return j.confirm(ctx, hello.TrustGeneration, hello.LastReceiptSequence, hello.ResourceWatermarks, body, nil)
+}
+
+func (j *Journal) ConfirmAck(ctx context.Context, ack *workcodec.ReceiptAck) error {
+	body, err := workcodec.Canonical(ack)
+	if err != nil {
+		return err
+	}
+	return j.confirm(ctx, ack.TrustGeneration, ack.CommittedReportSequence, ack.ResourceWatermarks, nil, body)
+}
+
+func (j *Journal) confirm(ctx context.Context, trust, sequence uint64, watermarks []*workcodec.Watermark, checkpoint, ack []byte) error {
+	return j.transaction(ctx, func(tx *sql.Tx) error {
+		put := func(resource string, value uint64) error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO cp_evidence VALUES (?, ?, ?, ?, ?)
+				ON CONFLICT (trust, resource) DO UPDATE SET value=excluded.value, checkpoint=excluded.checkpoint, ack=excluded.ack
+				WHERE excluded.value > cp_evidence.value`, trust, resource, value, checkpoint, ack)
+			return err
+		}
+		if err := put("", sequence); err != nil {
+			return err
+		}
+		for _, w := range watermarks {
+			if err := put(w.ResourceId, w.MaxGeneration); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
