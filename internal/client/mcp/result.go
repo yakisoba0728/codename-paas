@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"unicode/utf8"
@@ -18,7 +19,15 @@ import (
 
 const untrustedTextBudget = 16 << 10
 
-var redactor = redact.New()
+var (
+	redactor            = redact.New()
+	codenameCredentials = regexp.MustCompile(`\bcdn_(?:ai|cf|et|st)_[A-Za-z0-9_-]+`)
+)
+
+func redactText(text string, maxBytes int) string {
+	text = redactor.Text(text, maxAPIResponse)
+	return redactor.Text(codenameCredentials.ReplaceAllString(text, redact.Mask), maxBytes)
+}
 
 func decodeObject(raw []byte) object {
 	if !jsontext.Value(raw).IsValid() {
@@ -98,7 +107,7 @@ func problemResult(payload object, status int, schema *jsonschema.Resolved) (*mc
 		return nil, internalError()
 	}
 	for _, key := range []string{"title", "detail"} {
-		payload[key] = redactor.Text(payload[key].(string), 4096)
+		payload[key] = redactText(payload[key].(string), 4096)
 	}
 	result := &mcpsdk.CallToolResult{StructuredContent: payload, IsError: true}
 	if payload["code"] == string(errcode.AUTH003) {
@@ -142,7 +151,7 @@ func isUntrusted(node object) bool {
 }
 
 func (budget *textBudget) projectBlock(node object, source string) bool {
-	text := redactor.Text(node["text"].(string), maxAPIResponse)
+	text := redactText(node["text"].(string), maxAPIResponse)
 	end := min(len(text), budget.remaining)
 	for end < len(text) && !utf8.RuneStart(text[end]) {
 		end--
