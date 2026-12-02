@@ -1,0 +1,391 @@
+syntax = "proto3";
+
+package codename.agent.v1;
+
+import "codename/agent/v1/enrollment.proto";
+import "codename/agent/v1/work.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/codename-dev/codename/internal/gen/agent/v1;agentv1";
+
+service AgentService {
+  rpc Connect(stream AgentMessage) returns (stream ControlMessage);
+  rpc OpenDataStream(stream AgentDataMessage) returns (stream ControlDataMessage);
+}
+
+message AgentMessage {
+  oneof frame {
+    Hello hello = 1;
+    Heartbeat heartbeat = 2;
+    Observation observation = 3;
+    CertificateRenewal certificate_renewal = 4;
+    WorkReceipt receipt = 5;
+    LogBatch log_batch = 6;
+    LogGap log_gap = 7;
+    JournalProof journal_proof = 8;
+    SealingKeyRotationRequest sealing_key_begin = 9;
+    SealingKeyRotation sealing_key_rotation = 10;
+  }
+}
+
+message ControlMessage {
+  oneof frame {
+    HelloResult hello_result = 1;
+    SignedEnvelope envelope = 2;
+    CertificateResult certificate_result = 3;
+    LogAck log_ack = 4;
+    ReceiptAck receipt_ack = 5;
+    ProtocolProblem problem = 6;
+    DataStreamGrant data_stream_grant = 7;
+    SessionLease session_lease = 8;
+    SealingKeyChallenge sealing_key_challenge = 9;
+    SealingKeyRotationResult sealing_key_rotation_result = 10;
+  }
+}
+
+message AgentDataMessage {
+  oneof frame {
+    DataStreamHello hello = 1;
+    LogBatch log_batch = 2;
+    LogGap log_gap = 3;
+  }
+}
+
+message ControlDataMessage {
+  oneof frame {
+    LogAck log_ack = 1;
+    ProtocolProblem problem = 2;
+  }
+}
+
+message Hello {
+  uint32 protocol_version = 1;
+  uint32 min_protocol_version = 2;
+  repeated string capabilities = 3;
+  string installation_id = 4;
+  string org_id = 5;
+  string agent_id = 6;
+  TargetKind target_kind = 7;
+  string target_id = 8;
+  repeated AgentRole roles = 9;
+  uint64 enrollment_generation = 10;
+  uint64 trust_generation = 11;
+  string agent_version = 12;
+  string journal_instance = 13;
+  uint64 journal_counter = 14;
+  bytes journal_digest = 15;
+  bytes client_nonce = 16;
+  uint32 journal_schema_version = 17;
+}
+
+message HelloResult {
+  uint32 protocol_version = 1;
+  repeated string capabilities = 2;
+  string session_id = 3;
+  uint64 trust_generation = 4;
+  uint64 enrollment_generation = 5;
+  uint64 policy_generation = 6;
+  google.protobuf.Timestamp server_time = 7;
+  uint32 heartbeat_interval_seconds = 8;
+  ObservationMode observation_mode = 9;
+  bytes trust_transition_proof = 10 [deprecated = true];
+  uint64 expected_journal_counter = 11;
+  bytes expected_journal_digest = 12;
+  bytes session_challenge = 13;
+  CheckpointProof checkpoint_proof = 14;
+  uint64 last_receipt_sequence = 15;
+  repeated ResourceWatermark resource_watermarks = 16;
+  TrustTransition trust_transition = 17;
+  string agent_id = 18;
+}
+
+message ResourceWatermark {
+  string resource_id = 1;
+  uint64 max_generation = 2;
+}
+
+message TrustTransition {
+  string installation_id = 1;
+  uint64 previous_generation = 2;
+  uint64 trust_generation = 3;
+  bytes trust_manifest_digest = 4;
+  string key_id = 5;
+  bytes signature = 6;
+}
+
+message CheckpointProof {
+  bytes client_nonce = 1;
+  string key_id = 2;
+  google.protobuf.Timestamp expires_at = 3;
+  bytes signature = 4;
+}
+
+enum ObservationMode {
+  OBSERVATION_MODE_UNSPECIFIED = 0;
+  OBSERVATION_MODE_NORMAL = 1;
+  OBSERVATION_MODE_OBSERVE_ONLY = 2;
+  OBSERVATION_MODE_DIVERGED = 3;
+}
+
+message Heartbeat {
+  string session_id = 1;
+  uint64 sequence = 2;
+  google.protobuf.Timestamp sent_at = 3;
+  uint64 trust_generation = 4;
+  uint64 enrollment_generation = 5;
+  bool writable = 6;
+  ReportProof report_proof = 7;
+}
+
+message Observation {
+  uint64 sequence = 1;
+  google.protobuf.Timestamp observed_at = 2;
+  uint64 observed_generation = 3;
+  repeated ResourceObservation resources = 4;
+  repeated string capabilities = 5;
+  ReportProof report_proof = 6;
+}
+
+message ResourceObservation {
+  string resource_id = 1;
+  string environment_id = 2;
+  string application_id = 3;
+  bool ready = 4;
+  bool data_reachable = 5;
+  bool oom_killed = 6;
+  optional uint32 last_exit_code = 7;
+  uint32 restart_count = 8;
+  optional uint64 route_generation = 9;
+  uint64 cpu_millicores = 10;
+  uint64 memory_bytes = 11;
+  string revision_id = 12;
+  bytes spec_digest = 13;
+  bytes image_digest = 14;
+  string service_id = 15;
+  string placement_id = 16;
+  uint32 slot = 17;
+  uint64 resource_generation = 18;
+  bytes applied_work_digest = 19;
+  repeated ResourceCondition conditions = 20;
+  string applied_operation_id = 21;
+  optional uint32 applied_step = 22;
+  RouteAddressEvidence route_address_evidence = 23;
+}
+
+message RouteAddressEvidence {
+  RouteProfile source_profile = 1;
+  string namespace = 2;
+  string name = 3;
+  string resource_uid = 4;
+  uint64 observed_generation = 5;
+  repeated string public_ips = 6;
+}
+
+enum ResourceCondition {
+  RESOURCE_CONDITION_UNSPECIFIED = 0;
+  RESOURCE_CONDITION_READY = 1;
+  RESOURCE_CONDITION_SERVING = 2;
+  RESOURCE_CONDITION_MISSING = 3;
+  RESOURCE_CONDITION_ISOLATION_DEGRADED = 4;
+}
+
+message CertificateRenewal {
+  bytes csr_der = 1;
+  bytes proof = 2;
+  uint64 enrollment_generation = 3;
+  uint64 trust_generation = 4;
+}
+
+message CertificateResult {
+  repeated bytes certificate_chain_der = 1;
+  google.protobuf.Timestamp expires_at = 2;
+  uint64 enrollment_generation = 3;
+  uint64 trust_generation = 4;
+}
+
+message SessionLease {
+  string session_id = 1;
+  string agent_id = 2;
+  uint64 sequence = 3;
+  uint64 policy_generation = 4;
+  uint64 enrollment_generation = 5;
+  uint64 trust_generation = 6;
+  google.protobuf.Timestamp issued_at = 7;
+  google.protobuf.Timestamp expires_at = 8;
+  string key_id = 9;
+  bytes signature = 10;
+}
+
+message WorkReceipt {
+  string operation_id = 1;
+  uint32 step = 2;
+  uint64 sequence = 3;
+  bytes work_digest = 4;
+  ReceiptPhase receipt_phase = 5;
+  uint64 observed_generation = 6;
+  repeated string resource_ids = 7;
+  string code = 8;
+  string agent_id = 9;
+  string target_id = 10;
+  uint64 trust_generation = 11;
+  uint64 enrollment_generation = 12;
+  uint64 lease_fence = 13;
+  ReportProof report_proof = 14;
+  uint64 resource_generation = 15;
+  uint64 resource_fence = 16;
+  uint32 attempt = 17;
+  VerifiedGitBuild verified_git_build = 18;
+}
+
+message VerifiedGitBuild {
+  string source_id = 1;
+  string repository_id = 2;
+  string approved_ref = 3;
+  string verified_commit = 4;
+  bytes image_digest = 5;
+  google.protobuf.Timestamp verified_at = 6;
+}
+
+enum ReceiptPhase {
+  RECEIPT_PHASE_UNSPECIFIED = 0;
+  RECEIPT_PHASE_ACCEPTED = 1;
+  RECEIPT_PHASE_COMPLETED = 2;
+  RECEIPT_PHASE_REJECTED = 3;
+  RECEIPT_PHASE_RESULT_UNKNOWN = 4;
+}
+
+message JournalProof {
+  string journal_instance = 1;
+  bytes journal_digest = 2;
+  bytes previous_journal_digest = 3;
+  bytes session_challenge = 4;
+  ReportProof report_proof = 5;
+  HistoryRegression history_regression = 6;
+}
+
+message HistoryRegression {
+  bytes hello_signing_digest = 1;
+  uint64 last_receipt_sequence = 2;
+  repeated ResourceWatermark resource_watermarks = 3;
+  oneof committed_evidence {
+    HelloResult previous_checkpoint = 4;
+    ReceiptAck previous_ack = 5;
+  }
+}
+
+message ReportProof {
+  string session_id = 1;
+  string agent_id = 2;
+  string key_id = 3;
+  uint64 journal_counter = 4;
+  uint64 report_sequence = 5;
+  bytes signature = 6;
+  bytes session_challenge = 7;
+}
+
+message ReceiptAck {
+  string operation_id = 1;
+  uint32 step = 2;
+  uint64 sequence = 3;
+  ReceiptPhase receipt_phase = 4;
+  bytes work_digest = 5;
+  string session_id = 6;
+  string agent_id = 7;
+  uint64 trust_generation = 8;
+  uint64 enrollment_generation = 9;
+  string key_id = 10;
+  uint64 committed_report_sequence = 11;
+  repeated ResourceWatermark resource_watermarks = 12;
+  bytes session_challenge = 13;
+  bytes signature = 14;
+}
+
+message ProtocolProblem {
+  string code = 1;
+  bool retryable = 2;
+  string request_id = 3;
+  optional uint32 retry_after_seconds = 4;
+}
+
+message DataStreamGrant {
+  bytes grant = 1;
+  string session_id = 2;
+  string stream_id = 3;
+  string application_id = 4;
+  string operation_id = 5;
+  google.protobuf.Timestamp expires_at = 6;
+  SpoolCursor cursor = 7;
+  google.protobuf.Timestamp issued_at = 8;
+  string key_id = 9;
+  string agent_id = 10;
+  uint64 trust_generation = 11;
+}
+
+// v0.8 일정 임대의 서명 형식이다.
+message ScheduleLease {
+  string installation_id = 1;
+  string org_id = 2;
+  string agent_id = 3;
+  string schedule_id = 4;
+  bytes schedule_digest = 5;
+  uint64 trust_generation = 6;
+  uint64 enrollment_generation = 7;
+  uint64 policy_generation = 8;
+  google.protobuf.Timestamp issued_at = 9;
+  google.protobuf.Timestamp expires_at = 10;
+  string key_id = 11;
+  bytes signature = 12;
+}
+
+message DataStreamHello {
+  bytes grant = 1;
+  string session_id = 2;
+  SpoolCursor cursor = 3;
+}
+
+message SpoolCursor {
+  string spool_epoch = 1;
+  uint64 next_offset = 2;
+}
+
+message LogBatch {
+  SpoolCursor cursor = 1;
+  repeated LogEntry entries = 2;
+  ReportProof report_proof = 3;
+}
+
+message LogEntry {
+  uint64 offset = 1;
+  google.protobuf.Timestamp observed_at = 2;
+  string application_id = 3;
+  string service_id = 4;
+  string operation_id = 5;
+  LogStreamKind kind = 6;
+  string safe_text = 7;
+  bool truncated = 8;
+}
+
+enum LogStreamKind {
+  LOG_STREAM_KIND_UNSPECIFIED = 0;
+  LOG_STREAM_KIND_RUNTIME = 1;
+  LOG_STREAM_KIND_BUILD = 2;
+}
+
+message LogAck {
+  SpoolCursor cursor = 1;
+}
+
+message LogGap {
+  string spool_epoch = 1;
+  uint64 start_offset = 2;
+  uint64 end_offset = 3;
+  LogGapReason reason = 4;
+  ReportProof report_proof = 5;
+}
+
+enum LogGapReason {
+  LOG_GAP_REASON_UNSPECIFIED = 0;
+  LOG_GAP_REASON_SPOOL_LIMIT = 1;
+  LOG_GAP_REASON_RETENTION = 2;
+  LOG_GAP_REASON_STORAGE_FAILURE = 3;
+}

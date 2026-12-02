@@ -1,0 +1,157 @@
+package workcodec
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"errors"
+	"strings"
+
+	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+)
+
+const domain = "codename.agent.v1/"
+
+type signingProjection struct {
+	purpose string
+	clear   []string
+}
+
+// Each signature excludes only itself. Other proofs remain bound to the message.
+var signingProjections = map[protoreflect.FullName]signingProjection{
+	"codename.agent.v1.SignedEnvelope":    {"work-envelope", []string{"signature", "input"}},
+	"codename.agent.v1.HelloResult":       {"hello-checkpoint", []string{"checkpoint_proof.signature"}},
+	"codename.agent.v1.SessionLease":      {"session-lease", []string{"signature"}},
+	"codename.agent.v1.DataStreamGrant":   {"data-stream-grant", []string{"grant"}},
+	"codename.agent.v1.ReceiptAck":        {"receipt-ack", []string{"signature"}},
+	"codename.agent.v1.SealingKeyBinding": {"sealing-key-binding", nil},
+	"codename.agent.v1.TrustTransition":   {"trust-transition", []string{"signature"}},
+	"codename.agent.v1.WorkReceipt":       {"work-receipt", []string{"report_proof.signature"}},
+	"codename.agent.v1.Observation":       {"observation", []string{"report_proof.signature"}},
+	"codename.agent.v1.JournalProof":      {"journal-proof", []string{"report_proof.signature"}},
+	"codename.agent.v1.Heartbeat":         {"heartbeat", []string{"report_proof.signature"}},
+	"codename.agent.v1.LogBatch":          {"log-batch", []string{"report_proof.signature"}},
+	"codename.agent.v1.LogGap":            {"log-gap", []string{"report_proof.signature"}},
+	"codename.agent.v1.ScheduleLease":     {"schedule-lease", []string{"signature"}},
+}
+
+func SigningInput(message proto.Message) ([]byte, error) {
+	if message == nil || !message.ProtoReflect().IsValid() {
+		return nil, ErrNonCanonical
+	}
+	projection, ok := signingProjections[message.ProtoReflect().Descriptor().FullName()]
+	if !ok {
+		return nil, ErrNonCanonical
+	}
+	projected := proto.Clone(message).ProtoReflect()
+	for _, path := range projection.clear {
+		clearPath(projected, path)
+	}
+	return preimage(projection.purpose, projected.Interface())
+}
+
+func clearPath(message protoreflect.Message, path string) {
+	name, rest, nested := strings.Cut(path, ".")
+	field := message.Descriptor().Fields().ByName(protoreflect.Name(name))
+	if !nested {
+		message.Clear(field)
+	} else if message.Has(field) {
+		clearPath(message.Get(field).Message(), rest)
+	}
+}
+
+func preimage(purpose string, message proto.Message) ([]byte, error) {
+	return appendMessage([]byte(domain+purpose+"/1\x00"), message.ProtoReflect())
+}
+
+func InputDigest(input *agentv1.WorkInput) (work.Digest, error) {
+	body, err := Canonical(input)
+	if err != nil {
+		return work.Digest{}, err
+	}
+	return sha256.Sum256(body), nil
+}
+
+// WorkKeyInput binds a logical effect across retries, including a fresh seal for that same effect.
+func WorkKeyInput(envelope *agentv1.SignedEnvelope) ([]byte, error) {
+	if envelope == nil || envelope.Input == nil || len(envelope.ProtoReflect().GetUnknown()) != 0 {
+		return nil, ErrNonCanonical
+	}
+	action, err := InputAction(envelope.Input)
+	declared, declaredErr := actionKind(envelope.Action)
+	if err != nil || declaredErr != nil || action != declared {
+		return nil, errors.New("envelope action does not match work input")
+	}
+	input := envelope.Input
+	if input.GetDeliverSecret() != nil {
+		input = proto.CloneOf(input)
+		delivery := input.GetDeliverSecret()
+		delivery.SealedValue, delivery.DeliveryKeyId = nil, nil
+	}
+	digest, err := InputDigest(input)
+	if err != nil {
+		return nil, err
+	}
+	projected := proto.CloneOf(envelope)
+	message := projected.ProtoReflect()
+	fields := message.Descriptor().Fields()
+	for i := 0; i < fields.Len(); i++ {
+		field := fields.Get(i)
+		n := field.Number()
+		if (n < 1 || n > 10) && n != 14 && n != 15 && (n < 27 || n > 29) {
+			message.Clear(field)
+		}
+	}
+	projected.InputDigest = digest[:]
+	return preimage("work-key", projected)
+}
+
+func WorkDigest(envelope *agentv1.SignedEnvelope) (work.Digest, error) {
+	body, err := WorkKeyInput(envelope)
+	if err != nil {
+		return work.Digest{}, err
+	}
+	return sha256.Sum256(body), nil
+}
+
+// CheckEnvelopeDigests checks content binding before the caller verifies authority, generations and expiry.
+func CheckEnvelopeDigests(envelope *agentv1.SignedEnvelope) error {
+	if envelope == nil || envelope.SigningFormat != 1 || !validScope(envelope) {
+		return errors.New("invalid envelope scope or signing format")
+	}
+	actualInput, err := InputDigest(envelope.Input)
+	if err != nil {
+		return err
+	}
+	actualWork, err := WorkDigest(envelope)
+	if err != nil {
+		return err
+	}
+	if subtle.ConstantTimeCompare(actualInput[:], envelope.InputDigest) != 1 ||
+		subtle.ConstantTimeCompare(actualWork[:], envelope.WorkDigest) != 1 {
+		return errors.New("envelope digest mismatch")
+	}
+	return nil
+}
+
+func validScope(envelope *agentv1.SignedEnvelope) bool {
+	if envelope.InstallationId == "" || envelope.OrgId == "" || envelope.AgentId == "" ||
+		envelope.TargetId == "" || envelope.OperationId == "" || envelope.ResourceId == "" ||
+		envelope.TargetKind == 0 || envelope.Role == 0 {
+		return false
+	}
+	switch envelope.Scope {
+	case agentv1.WorkScope_WORK_SCOPE_UNSPECIFIED:
+		return false
+	case agentv1.WorkScope_WORK_SCOPE_INSTALLATION, agentv1.WorkScope_WORK_SCOPE_ORGANIZATION:
+		return envelope.ProjectId == "" && envelope.EnvironmentId == ""
+	case agentv1.WorkScope_WORK_SCOPE_PROJECT:
+		return envelope.ProjectId != "" && envelope.EnvironmentId == ""
+	case agentv1.WorkScope_WORK_SCOPE_ENVIRONMENT:
+		return envelope.ProjectId != "" && envelope.EnvironmentId != ""
+	default:
+		return false
+	}
+}
