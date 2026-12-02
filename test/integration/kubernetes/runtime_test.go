@@ -1,3 +1,5 @@
+//go:build integration
+
 package kubernetes_test
 
 import (
@@ -13,7 +15,6 @@ import (
 	"time"
 
 	apps "k8s.io/api/apps/v1"
-	auth "k8s.io/api/authentication/v1"
 	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,12 +22,12 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	client "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
 
 	adapter "github.com/codename-dev/codename/internal/adapters/kubernetes"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	planner "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 const hostname = "route.r3b.test"
@@ -36,11 +37,10 @@ func TestRuntimeOnK3s(t *testing.T) {
 	if namespace == "" {
 		t.Skip("run test/integration/kubernetes/run.sh for a disposable k3s fixture")
 	}
-	adminREST, err := clientcmd.BuildConfigFromFlags("", os.Getenv("KUBECONFIG"))
+	adminREST, admin, err := testkit.OpenK3s(os.Getenv("KUBECONFIG"))
 	check(t, err)
-	admin, err := client.NewForConfig(adminREST)
+	restricted, err := testkit.K3sServiceAccount(t.Context(), admin, adminREST, namespace, os.Getenv("R3B_CONNECTOR"))
 	check(t, err)
-	restricted := connectorConfig(t, adminREST, admin, namespace)
 	connector, err := client.NewForConfig(restricted)
 	check(t, err)
 
@@ -53,18 +53,6 @@ func TestRuntimeOnK3s(t *testing.T) {
 	assertUnsupported(t, executor, connector, namespace, placement)
 	assertForeignService(t, executor, admin, namespace, placement)
 	deploy(t, executor, connector, config, placement)
-}
-
-func connectorConfig(t *testing.T, adminREST *rest.Config, admin client.Interface, ns string) *rest.Config {
-	t.Helper()
-	sa := os.Getenv("R3B_CONNECTOR")
-	token, err := admin.CoreV1().ServiceAccounts(ns).CreateToken(t.Context(), sa, &auth.TokenRequest{
-		Spec: auth.TokenRequestSpec{ExpirationSeconds: new(int64(600))},
-	}, meta.CreateOptions{})
-	check(t, err)
-	restricted := rest.AnonymousClientConfig(adminREST)
-	restricted.BearerToken = token.Status.Token
-	return restricted
 }
 
 func enforceBoundaries(t *testing.T, admin, limited client.Interface, ns string) {

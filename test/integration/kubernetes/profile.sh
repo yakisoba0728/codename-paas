@@ -35,7 +35,9 @@ cleanup() {
         helm uninstall "$release" -n "$ns" --ignore-not-found --wait --timeout 120s || failed=1
       fi
     done
-    kubectl delete ns "$ns" --wait --timeout=120s || failed=1
+    jq -n --arg uid "$uid" '{apiVersion:"v1",kind:"DeleteOptions",preconditions:{uid:$uid}}' > "$tmp/delete.json"
+    kubectl delete --raw "/api/v1/namespaces/$ns" -f "$tmp/delete.json" >/dev/null || failed=1
+    kubectl wait --for=delete "namespace/$ns" --timeout=120s || failed=1
   elif [[ -n "$uid" ]]; then
     printf '시험 네임스페이스의 소유권 변경: %s\n' "$ns" >&2
     failed=1
@@ -86,6 +88,7 @@ metadata:
   labels:
     codename.example/test-run: $ns
     pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.37
 MANIFEST
 uid=$(cat "$tmp/uid")
 printf '프로필=%s 네임스페이스=%s Gateway_API=%s\n' "$profile" "$ns" "${bundle:-없음}"
@@ -155,4 +158,4 @@ for ((attempt=0; attempt<100; attempt++)); do
 done
 [[ -n "$port" ]]
 R3B_PROFILE="$profile" R3B_NAMESPACE="$ns" R3B_CONNECTOR="$connector" R3B_PORT="$port" \
-  R3B_CA="$(cat "$tmp/ca.pem")" go test -p 4 -race -count=1 -v ./test/integration/kubernetes
+  R3B_CA="$(cat "$tmp/ca.pem")" go test -tags=integration -p 4 -race -count=1 -v ./test/integration/kubernetes
