@@ -2,7 +2,7 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/format"
@@ -12,21 +12,24 @@ import (
 	"log"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"unicode"
+
+	"go.yaml.in/yaml/v3"
 )
 
 type operation struct {
-	ID     string `json:"operationId"`
-	Method string
-	Path   string
-	Risk   string
+	ID     string `yaml:"operationId"`
+	Method string `yaml:"-"`
+	Path   string `yaml:"-"`
+	Risk   string `yaml:"x-codename-risk"`
 	CLI    struct {
-		Command        string
-		Aliases        []string
-		Transport      string
-		ExcludedReason string
-	}
+		Command        string   `yaml:"command"`
+		Aliases        []string `yaml:"aliases"`
+		Transport      string   `yaml:"transport"`
+		ExcludedReason string   `yaml:"excludedReason"`
+	} `yaml:"x-codename-cli"`
 }
 
 func main() {
@@ -36,12 +39,8 @@ func main() {
 }
 
 func generate(repo fs.FS) error {
-	catalog, err := fs.ReadFile(repo, "test/contract/testdata/catalog.json")
+	operations, err := readOperations(repo)
 	if err != nil {
-		return err
-	}
-	var operations []operation
-	if err := json.Unmarshal(catalog, &operations); err != nil {
 		return err
 	}
 	source, err := fs.ReadFile(repo, "internal/gen/openapi/client/client.gen.go")
@@ -76,6 +75,42 @@ func generate(repo fs.FS) error {
 		return err
 	}
 	return os.WriteFile("catalog.gen.go", formatted, 0o644)
+}
+
+func readOperations(repo fs.FS) ([]operation, error) {
+	source, err := fs.ReadFile(repo, "api/openapi/openapi.yaml")
+	if err != nil {
+		return nil, err
+	}
+	var spec struct {
+		Paths map[string]map[string]yaml.Node `yaml:"paths"`
+	}
+	if err := yaml.Unmarshal(source, &spec); err != nil {
+		return nil, err
+	}
+	var operations []operation
+	seen := make(map[string]bool)
+	methods := []string{"get", "head", "options", "trace", "post", "put", "patch", "delete"}
+	for path, item := range spec.Paths {
+		for _, method := range methods {
+			node, ok := item[method]
+			if !ok {
+				continue
+			}
+			var op operation
+			if err := node.Decode(&op); err != nil {
+				return nil, err
+			}
+			if op.ID == "" || seen[op.ID] || (op.CLI.Command == "") == (op.CLI.ExcludedReason == "") {
+				return nil, fmt.Errorf("%s %s: invalid operation ID or CLI extension", method, path)
+			}
+			seen[op.ID] = true
+			op.Method, op.Path = strings.ToUpper(method), path
+			operations = append(operations, op)
+		}
+	}
+	slices.SortFunc(operations, func(a, b operation) int { return cmp.Compare(a.ID, b.ID) })
+	return operations, nil
 }
 
 func emit(out *bytes.Buffer, op operation, types map[string]ast.Expr) error {
