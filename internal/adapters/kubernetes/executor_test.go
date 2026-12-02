@@ -362,14 +362,14 @@ func expectedManager(request *http.Request) bool {
 func TestRetriesResourceVersionConflict(t *testing.T) {
 	conflict := apierrors.NewConflict(schema.GroupResource{Group: "apps", Resource: "deployments"}, "fixture", errors.New("changed resourceVersion"))
 	attempts := 0
-	err := retryConflict(t.Context(), func(context.Context) error {
+	retried, err := retryConflict(t.Context(), func(context.Context) error {
 		attempts++
 		if attempts == 1 {
 			return conflict
 		}
 		return ErrForeignResource
 	})
-	if !errors.Is(err, ErrForeignResource) || attempts != 2 {
+	if !retried || !errors.Is(err, ErrForeignResource) || attempts != 2 {
 		t.Fatalf("retry did not stop after the ownership check: attempts=%d error=%v", attempts, err)
 	}
 }

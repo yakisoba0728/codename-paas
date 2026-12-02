@@ -130,8 +130,11 @@ func (e *Executor) applyVerified(ctx context.Context, ref runtime.ResourceRef, a
 	if len(capability.Diagnostics) > 0 {
 		return reject(ref, "observation_only", fmt.Errorf("%w: %s", runtime.ErrObservationOnly, capability.Diagnostics[0].Field))
 	}
-	if err := retryConflict(ctx, apply); err != nil {
+	retried, err := retryConflict(ctx, apply)
+	if err != nil {
 		switch {
+		case retried:
+			return runtime.Receipt{Outcome: runtime.OutcomeUnknown, Resource: ref, Code: "apply_failed"}, err
 		case errors.Is(err, ErrForeignResource), errors.Is(err, ErrStaleResource):
 			return reject(ref, "ownership", err)
 		case errors.Is(err, runtime.ErrUnsupported):
@@ -144,17 +147,19 @@ func (e *Executor) applyVerified(ctx context.Context, ref runtime.ResourceRef, a
 	return runtime.Receipt{Outcome: runtime.OutcomeObserved, Resource: ref, Code: "applied", ObservedAt: time.Now().UTC()}, nil
 }
 
-func retryConflict(ctx context.Context, apply func(context.Context) error) error {
+func retryConflict(ctx context.Context, apply func(context.Context) error) (bool, error) {
 	var last error
+	var retried bool
 	err := wait.ExponentialBackoffWithContext(ctx, retry.DefaultBackoff, func(ctx context.Context) (bool, error) {
 		last = apply(ctx)
 		if apierrors.IsConflict(last) {
+			retried = true
 			return false, nil
 		}
 		return last == nil, last
 	})
 	if ctx.Err() == nil && wait.Interrupted(err) && last != nil {
-		return last
+		return retried, last
 	}
-	return err
+	return retried, err
 }

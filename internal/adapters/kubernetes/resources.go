@@ -53,8 +53,8 @@ func (e *Executor) metadata(ref runtime.ResourceRef) meta.ObjectMeta {
 	}
 }
 
-func ownership(current meta.Object, desired meta.ObjectMeta) error {
-	for key, value := range desired.Labels {
+func ownership(current, desired meta.Object) error {
+	for key, value := range desired.GetLabels() {
 		if current.GetLabels()[key] != value {
 			return ErrForeignResource
 		}
@@ -64,7 +64,7 @@ func ownership(current meta.Object, desired meta.ObjectMeta) error {
 		if err != nil || value == 0 {
 			return ErrForeignResource
 		}
-		requested, err := strconv.ParseUint(desired.Annotations[key], 10, 64)
+		requested, err := strconv.ParseUint(desired.GetAnnotations()[key], 10, 64)
 		if err != nil || value > requested {
 			return ErrStaleResource
 		}
@@ -76,7 +76,7 @@ func ownership(current meta.Object, desired meta.ObjectMeta) error {
 }
 
 func matchesStamp(current meta.Object, desired meta.ObjectMeta) bool {
-	return ownership(current, desired) == nil && current.GetAnnotations()[generationKey] == desired.Annotations[generationKey] &&
+	return ownership(current, &desired) == nil && current.GetAnnotations()[generationKey] == desired.Annotations[generationKey] &&
 		current.GetAnnotations()[fenceKey] == desired.Annotations[fenceKey]
 }
 
@@ -88,7 +88,7 @@ func readOwned[T object](ctx context.Context, client resourceClient[T], wanted m
 	if err != nil {
 		return current, false, err
 	}
-	return current, true, ownership(current, wanted)
+	return current, true, ownership(current, &wanted)
 }
 
 func applyObject[T object](ctx context.Context, client resourceClient[T], desired, current T, exists bool) error {
@@ -97,6 +97,9 @@ func applyObject[T object](ctx context.Context, client resourceClient[T], desire
 		created, err := client.Create(ctx, desired, meta.CreateOptions{FieldManager: bootstrapManager})
 		if err != nil {
 			return err
+		}
+		if err := ownership(created, desired); err != nil {
+			return errors.New("Kubernetes admission changed the created resource ownership")
 		}
 		current = created
 	}
