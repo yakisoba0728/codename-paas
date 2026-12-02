@@ -96,7 +96,11 @@ func (config APIConfig) validate() error {
 		if !addr.IsPrivate() {
 			return errors.New("LAN management must listen on a private address")
 		}
-	case "tailscale", "public":
+	case "tailscale":
+		if config.TLSTermination != "tailscale" {
+			return errors.New("tailscale management requires Tailscale TLS termination")
+		}
+	case "public":
 	default:
 		return errors.New("invalid access profile")
 	}

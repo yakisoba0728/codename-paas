@@ -4,10 +4,13 @@ package api_test
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -263,6 +266,43 @@ func checkWarnings(t *testing.T, c *client.ClientWithResponses, f *fixture) {
 	}
 }
 
+func TestIR1C01ManagementTLS(t *testing.T) {
+	certSource := httptest.NewTLSServer(http.NotFoundHandler())
+	cert := certSource.TLS.Certificates[0]
+	roots := x509.NewCertPool()
+	roots.AddCert(certSource.Certificate())
+	certSource.Close()
+
+	path := filepath.Join(t.TempDir(), "api.sock")
+	if err := os.Chmod(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	config := bootstrap.APIConfig{
+		ManagementAddress: "127.0.0.1:0", ManagementOrigin: "https://127.0.0.1", BootstrapSocket: path,
+		AccessProfile: "local", IsolationProfile: "standard", TLSTermination: "local",
+		TLS: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
+	}
+	api, err := bootstrap.StartAPI(ctx, config, (&fixture{}).dependencies())
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
+	defer func() {
+		transport.CloseIdleConnections()
+		cancel()
+		if err := api.Wait(); err != nil {
+			t.Error(err)
+		}
+	}()
+	c := newClient(t, "https://"+api.ManagementAddress, "127.0.0.1", transport)
+	response, err := c.GetAccessWithResponse(t.Context(), nil, edit("Authorization", "Bearer session", "Origin", config.ManagementOrigin))
+	if err != nil || response.JSON200 == nil || response.HTTPResponse.TLS == nil || response.JSON200.ManagementTlsTermination != "local" {
+		t.Fatalf("management TLS: status %d, error %v", responseStatus(response), err)
+	}
+}
+
 func TestIR1C01Bootstrap(t *testing.T) {
 	f := &fixture{}
 	c := start(t, f)
@@ -301,7 +341,7 @@ func TestIR1C01RejectsBeforeEffects(t *testing.T) {
 		{name: "hidden Unix status", method: "GET", path: "/api/v1/bootstrap/status", code: errcode.RES001},
 		{name: "hidden Unix begin", method: "POST", path: "/api/v1/bootstrap/begin", body: "{broken", code: errcode.RES001},
 		{name: "hidden Unix complete", method: "POST", path: "/api/v1/bootstrap/complete", body: "{broken", code: errcode.RES001},
-		{name: "hidden generated operation", method: "POST", path: "/api/v1/organizations", body: "{broken", code: errcode.RES001},
+		{name: "hidden generated operation", method: "POST", path: "/api/v1/auth/reauth", body: "{broken", code: errcode.RES001},
 		{name: "hidden webhook", method: "POST", path: "/api/v1/hooks/github/" + organizationID, body: "{broken", code: errcode.RES001},
 		{name: "wrong method", method: "POST", path: "/api/v1/access", code: errcode.RES001},
 		{name: "hidden management on Unix", method: "GET", path: "/api/v1/access", unix: true, code: errcode.RES001},
