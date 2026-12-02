@@ -1,0 +1,16 @@
+[Unit]
+Description=Codename control plane (%i) bootstrap
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/codename-server --role %i
+DynamicUser=yes
+User=codename-%i
+Group=codename-%i
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+InaccessiblePaths=-/run/docker.sock -/run/containerd

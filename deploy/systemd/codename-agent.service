@@ -1,0 +1,15 @@
+[Unit]
+Description=Codename agent bootstrap
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/codename/agent.env
+ExecStart=/usr/local/bin/codename-agent --gateway ${CODENAME_GATEWAY}
+DynamicUser=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

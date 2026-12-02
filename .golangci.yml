@@ -1,0 +1,107 @@
+version: "2"
+run:
+  timeout: 8m
+  tests: true
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - contextcheck
+    - depguard
+    - exhaustive
+    - forbidigo
+    - gosec
+    - noctx
+    - errorlint
+    - rowserrcheck
+    - sqlclosecheck
+    - dupl
+    - errcheck
+    - gocognit
+    - govet
+    - ineffassign
+    - nolintlint
+    - staticcheck
+    - unused
+  settings:
+    depguard:
+      rules:
+        process:
+          files: ["$all", "!**/internal/platform/execargv/**"]
+          deny:
+            - pkg: os/exec$
+              desc: 고정 실행 경계만 사용한다.
+        network:
+          files: ["$all", "!**/internal/transport/{egress,agentwire}/**", "!**/internal/cp/{rest,gateway}/**", "!**/internal/client/rest/**", "!$test"]
+          deny:
+            - pkg: net/http$
+              desc: 허가된 전송 경계를 사용한다.
+        network-bypass:
+          files: ["$all"]
+          deny:
+            - pkg: net/smtp$
+              desc: 전송을 허가한 어댑터의 포트를 사용한다.
+            - pkg: net/rpc
+              desc: 등록된 Connect 또는 로컬 IPC 경계를 사용한다.
+            - pkg: golang.org/x/net/proxy
+              desc: 송신 주소와 연결을 egress에서 검증한다.
+        sql:
+          files: ["$all", "!**/internal/agent/journal/sqlite.go"]
+          deny:
+            - pkg: database/sql$
+              desc: PostgreSQL은 pgx 포트를 쓰며 database/sql은 SQLite 저널 어댑터에서만 사용한다.
+        unsafe:
+          files: ["$all", "!$test"]
+          deny:
+            - pkg: unsafe$
+              desc: 안전한 Go 타입을 사용한다.
+            - pkg: math/rand
+              desc: 안전 난수 또는 공통 재시도를 사용한다.
+            - pkg: github.com/codename-dev/codename/internal/testkit
+              desc: 시험 대역은 배포 파일에서 가져올 수 없다.
+        test-kit:
+          files: ["$test"]
+          deny:
+            - pkg: unsafe$
+              desc: 시험도 안전한 타입을 사용한다.
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: '^http\.(DefaultClient|DefaultTransport|Get|Post|PostForm|Head|NewRequest)$'
+          msg: 제한된 context 전송 포트를 사용한다.
+        - pattern: '^exec\.Command$'
+          msg: 고정 argv 래퍼의 context 경계를 사용한다.
+        - pattern: '^exec\.CommandContext$'
+          msg: 승인된 argv 호출 위치만 사용한다.
+        - pattern: '^((net|tls)\.Dial[A-Za-z]*|(net|tls)\.\(?\*?(net\.|tls\.)?Dialer\)?\.(Dial|DialContext))$'
+          msg: 원시 연결은 지정 전송 경계에서만 연다.
+        - pattern: '^(os\.StartProcess|(syscall|unix)\.(Exec|ForkExec|StartProcess))$'
+          msg: 프로세스 실행은 검증된 execargv 경계를 사용한다.
+    gosec:
+      includes: [G107, G204, G304, G402]
+      severity: low
+      confidence: low
+    dupl:
+      threshold: 100
+    gocognit:
+      min-complexity: 20
+    nolintlint:
+      allow-unused: false
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    generated: strict
+    warn-unused: true
+    rules:
+      - linters: [forbidigo]
+        path: '^internal/platform/execargv/run\.go$'
+        text: '승인된 argv 호출 위치'
+        source: '^\s*command := exec\.CommandContext\(ctx, executable\.path, args\.\.\.\)\s+// #nosec G204 -- \S'
+      - linters: [forbidigo]
+        path: '^internal/transport/(egress|agentwire|cpipc)/'
+        text: '원시 연결은 지정 전송 경계'
+formatters:
+  enable:
+    - gofmt
+  exclusions:
+    generated: strict

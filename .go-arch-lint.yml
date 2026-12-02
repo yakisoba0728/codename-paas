@@ -1,0 +1,911 @@
+version: 3
+workdir: .
+allow:
+  depOnAnyVendor: false
+  ignoreNotFoundComponents: true
+components:
+  cmd-server:
+    in: cmd/codename-server
+  cmd-agent:
+    in: cmd/codename-agent
+  cmd-cli:
+    in: cmd/codename
+  cp-wiring:
+    in:
+    - internal/cp/bootstrap
+    - internal/cp/bootstrap/**
+  cp-rest:
+    in:
+    - internal/cp/rest
+    - internal/cp/rest/**
+  cp-gateway:
+    in: internal/cp/gateway
+  cp-worker:
+    in:
+    - internal/cp/worker
+    - internal/cp/worker/**
+  cp-signer:
+    in:
+    - internal/cp/signer
+    - internal/cp/signer/**
+  cp-local:
+    in:
+    - internal/cp/local
+    - internal/cp/local/**
+  agent-wiring:
+    in: internal/agent/bootstrap
+  agent-session:
+    in:
+    - internal/agent/session
+    - internal/agent/session/**
+  agent-executor:
+    in:
+    - internal/agent/executor
+    - internal/agent/executor/**
+  agent-journal:
+    in:
+    - internal/agent/journal
+    - internal/agent/journal/**
+  agent-spool:
+    in:
+    - internal/agent/spool
+    - internal/agent/spool/**
+  cli-wiring:
+    in: internal/client/bootstrap
+  cli:
+    in:
+    - internal/client/cli
+    - internal/client/cli/**
+  mcp:
+    in:
+    - internal/client/mcp
+    - internal/client/mcp/**
+  rest-client:
+    in: internal/client/rest
+  agent-wire:
+    in:
+    - internal/transport/agentwire
+    - internal/transport/agentwire/**
+  cp-ipc:
+    in: internal/transport/cpipc
+  model:
+    in: internal/model
+  ports:
+    in: internal/ports
+  runtime-ports:
+    in: internal/ports/runtime
+  platform:
+    in:
+    - internal/platform/clock
+    - internal/platform/config
+    - internal/platform/errcode
+    - internal/platform/id
+    - internal/platform/log
+    - internal/platform/redact
+    - internal/platform/retry
+    - internal/platform/secretvalue
+    - internal/platform/validate
+    - internal/platform/work
+  exec:
+    in: internal/platform/execargv
+  postgres:
+    in:
+    - internal/adapters/postgres
+    - internal/adapters/postgres/**
+  queue:
+    in: internal/adapters/queue
+  pki:
+    in: internal/adapters/pki
+  signing:
+    in: internal/adapters/signing
+  docker:
+    in:
+    - internal/adapters/docker
+    - internal/adapters/docker/**
+  kubernetes:
+    in:
+    - internal/adapters/kubernetes
+    - internal/adapters/kubernetes/**
+  swarm:
+    in: internal/adapters/swarm
+  traefik:
+    in: internal/adapters/traefik
+  network:
+    in: internal/adapters/network
+  builder:
+    in: internal/adapters/buildkit
+  github:
+    in: internal/adapters/github
+  registry:
+    in: internal/adapters/registry
+  secrets:
+    in: internal/adapters/secrets
+  cloudflare:
+    in:
+    - internal/adapters/cloudflare
+    - internal/adapters/cloudflare/**
+  tailscale:
+    in:
+    - internal/adapters/tailscale
+    - internal/adapters/tailscale/**
+  backup:
+    in:
+    - internal/adapters/backup
+    - internal/adapters/backup/**
+  egress:
+    in: internal/transport/egress
+  gen-server:
+    in: internal/gen/openapi/server
+  gen-client:
+    in: internal/gen/openapi/client
+  gen-agent-types:
+    in: internal/gen/agent/v1
+  gen-agent-connect:
+    in: internal/gen/agent/v1/agentv1connect
+  gen-sql:
+    in: internal/gen/sql
+  gate-tools:
+    in:
+    - tools/*
+    - tools/*/**
+  fixtures:
+    in:
+    - test/fixtures
+    - test/fixtures/**
+  integration:
+    in:
+    - test/contract
+    - test/contract/**
+    - test/integration
+    - test/integration/**
+    - test/security
+    - test/security/**
+    - test/e2e
+    - test/e2e/**
+  domain-audit:
+    in:
+    - internal/domain/audit
+    - internal/domain/audit/**
+  domain-policy:
+    in:
+    - internal/domain/policy
+    - internal/domain/policy/**
+  domain-identity:
+    in:
+    - internal/domain/identity
+    - internal/domain/identity/**
+  domain-plans:
+    in:
+    - internal/domain/plans
+    - internal/domain/plans/**
+  domain-operations:
+    in:
+    - internal/domain/operations
+    - internal/domain/operations/**
+  domain-trust:
+    in:
+    - internal/domain/trust
+    - internal/domain/trust/**
+  domain-inventory:
+    in:
+    - internal/domain/inventory
+    - internal/domain/inventory/**
+  domain-supply:
+    in:
+    - internal/domain/supply
+    - internal/domain/supply/**
+  domain-placement:
+    in:
+    - internal/domain/placement
+    - internal/domain/placement/**
+  domain-releases:
+    in:
+    - internal/domain/releases
+    - internal/domain/releases/**
+  domain-secrets:
+    in:
+    - internal/domain/secrets
+    - internal/domain/secrets/**
+  domain-routing:
+    in:
+    - internal/domain/routing
+    - internal/domain/routing/**
+  domain-providers:
+    in:
+    - internal/domain/providers
+    - internal/domain/providers/**
+  domain-observability:
+    in:
+    - internal/domain/observability
+    - internal/domain/observability/**
+  domain-recovery:
+    in:
+    - internal/domain/recovery
+    - internal/domain/recovery/**
+  workcodec:
+    in: internal/workcodec
+  runtime-planners:
+    in: internal/runtimeplan
+  docker-planner:
+    in:
+    - internal/runtimeplan/docker
+    - internal/runtimeplan/docker/**
+  kubernetes-planner:
+    in:
+    - internal/runtimeplan/kubernetes
+    - internal/runtimeplan/kubernetes/**
+  swarm-planner:
+    in:
+    - internal/runtimeplan/swarm
+    - internal/runtimeplan/swarm/**
+  node-secrets:
+    in: internal/agent/secretfiles
+  node-network:
+    in: internal/agent/isolation
+  testkit:
+    in:
+    - internal/testkit
+    - internal/testkit/**
+vendors:
+  chi:
+    in:
+    - github.com/go-chi/chi/v5
+    - github.com/go-chi/chi/v5/**
+  openapi:
+    in:
+    - github.com/oapi-codegen/runtime
+    - github.com/oapi-codegen/runtime/**
+    - github.com/getkin/kin-openapi/**
+  connect:
+    in:
+    - connectrpc.com/connect
+    - connectrpc.com/connect/**
+  protobuf:
+    in:
+    - google.golang.org/protobuf/**
+  pgx:
+    in:
+    - github.com/jackc/pgx/v5
+    - github.com/jackc/pgx/v5/**
+  river:
+    in:
+    - github.com/riverqueue/river
+    - github.com/riverqueue/river/**
+  sqlite:
+    in:
+    - modernc.org/sqlite
+    - modernc.org/sqlite/**
+  docker-sdk:
+    in:
+    - github.com/moby/moby/client
+    - github.com/moby/moby/client/**
+    - github.com/moby/moby/api/**
+  kube-sdk:
+    in:
+    - k8s.io/api/**
+    - k8s.io/apimachinery/**
+    - k8s.io/client-go/**
+    - sigs.k8s.io/gateway-api/**
+  crypto:
+    in:
+    - filippo.io/age
+    - filippo.io/age/**
+    - golang.org/x/crypto/**
+  yaml:
+    in:
+    - go.yaml.in/yaml/v3
+    - go.yaml.in/yaml/v3/**
+  keyring:
+    in:
+    - github.com/zalando/go-keyring
+    - github.com/zalando/go-keyring/**
+  cobra:
+    in:
+    - github.com/spf13/cobra
+    - github.com/spf13/cobra/**
+  mcp-sdk:
+    in:
+    - github.com/modelcontextprotocol/go-sdk
+    - github.com/modelcontextprotocol/go-sdk/**
+  jsonschema:
+    in:
+    - github.com/google/jsonschema-go
+    - github.com/google/jsonschema-go/**
+  metrics:
+    in:
+    - github.com/prometheus/client_golang/**
+  tuf:
+    in:
+    - github.com/theupdateframework/go-tuf/v2
+    - github.com/theupdateframework/go-tuf/v2/**
+  aws-s3:
+    in:
+    - github.com/aws/aws-sdk-go-v2
+    - github.com/aws/aws-sdk-go-v2/**
+    - github.com/aws/smithy-go
+    - github.com/aws/smithy-go/**
+  testcontainers:
+    in:
+    - github.com/testcontainers/testcontainers-go
+    - github.com/testcontainers/testcontainers-go/**
+commonComponents:
+- platform
+- testkit
+deps:
+  cmd-server:
+    mayDependOn:
+    - cp-wiring
+  cmd-agent:
+    mayDependOn:
+    - agent-wiring
+  cmd-cli:
+    mayDependOn:
+    - cli-wiring
+  cp-wiring:
+    mayDependOn:
+    - cp-rest
+    - cp-gateway
+    - cp-worker
+    - cp-signer
+    - cp-local
+    - model
+    - ports
+    - runtime-ports
+    - cp-ipc
+    - agent-wire
+    - postgres
+    - queue
+    - pki
+    - signing
+    - network
+    - secrets
+    - cloudflare
+    - tailscale
+    - github
+    - registry
+    - backup
+    - egress
+    - domain-audit
+    - domain-policy
+    - domain-identity
+    - domain-plans
+    - domain-operations
+    - domain-trust
+    - domain-inventory
+    - domain-supply
+    - domain-placement
+    - domain-releases
+    - domain-secrets
+    - domain-routing
+    - domain-providers
+    - domain-observability
+    - domain-recovery
+    - cp-wiring
+    - runtime-planners
+    - docker-planner
+    - kubernetes-planner
+    - swarm-planner
+  cp-rest:
+    mayDependOn:
+    - cp-rest
+    - model
+    - ports
+    - gen-server
+    - cp-ipc
+    - domain-audit
+    - domain-policy
+    - domain-identity
+    - domain-plans
+    - domain-operations
+    - domain-trust
+    - domain-inventory
+    - domain-supply
+    - domain-placement
+    - domain-releases
+    - domain-secrets
+    - domain-routing
+    - domain-providers
+    - domain-observability
+    - domain-recovery
+    canUse:
+    - chi
+    - openapi
+    - metrics
+    - yaml
+    - jsonschema
+  cp-gateway:
+    mayDependOn:
+    - agent-wire
+    - cp-ipc
+    - runtime-ports
+    - ports
+  cp-worker:
+    mayDependOn:
+    - cp-worker
+    - model
+    - ports
+    - runtime-ports
+    - cp-ipc
+    - domain-audit
+    - domain-policy
+    - domain-plans
+    - domain-operations
+    - domain-trust
+    - domain-inventory
+    - domain-supply
+    - domain-placement
+    - domain-releases
+    - domain-secrets
+    - domain-routing
+    - domain-providers
+    - domain-observability
+    - domain-recovery
+  cp-signer:
+    mayDependOn:
+    - model
+    - ports
+    - cp-ipc
+    - domain-policy
+    - domain-trust
+    - cp-signer
+    - workcodec
+  cp-local:
+    mayDependOn:
+    - model
+    - ports
+    - cp-ipc
+    - exec
+    - domain-identity
+    - domain-trust
+    - domain-recovery
+    - cp-local
+    canUse:
+    - tuf
+  agent-wiring:
+    mayDependOn:
+    - agent-session
+    - agent-executor
+    - agent-journal
+    - agent-spool
+    - runtime-ports
+    - agent-wire
+    - docker
+    - kubernetes
+    - swarm
+    - traefik
+    - builder
+    - runtime-planners
+    - docker-planner
+    - kubernetes-planner
+    - swarm-planner
+    - node-secrets
+    - node-network
+    - workcodec
+  agent-session:
+    mayDependOn:
+    - runtime-ports
+    - agent-wire
+    - agent-session
+    - workcodec
+  agent-executor:
+    mayDependOn:
+    - runtime-ports
+    - agent-executor
+    - workcodec
+    canUse:
+    - tuf
+  agent-journal:
+    mayDependOn:
+    - runtime-ports
+    - agent-journal
+    - workcodec
+    canUse:
+    - sqlite
+  agent-spool:
+    mayDependOn:
+    - runtime-ports
+    - agent-spool
+  cli-wiring:
+    mayDependOn:
+    - cli
+    - mcp
+    - rest-client
+  cli:
+    mayDependOn:
+    - rest-client
+    - gen-client
+    - exec
+    - cli
+    canUse:
+    - cobra
+    - keyring
+    - yaml
+  mcp:
+    mayDependOn:
+    - rest-client
+    - gen-client
+    - mcp
+    canUse:
+    - mcp-sdk
+    - jsonschema
+  rest-client:
+    mayDependOn:
+    - gen-client
+  agent-wire:
+    mayDependOn:
+    - gen-agent-types
+    - gen-agent-connect
+    - runtime-ports
+    - agent-wire
+    - workcodec
+    canUse:
+    - connect
+    - protobuf
+  cp-ipc:
+    mayDependOn:
+    - ports
+    - model
+    - runtime-ports
+  ports:
+    mayDependOn:
+    - model
+    - runtime-ports
+  platform:
+    canUse:
+    - yaml
+  postgres:
+    mayDependOn:
+    - ports
+    - model
+    - gen-sql
+    - postgres
+    canUse:
+    - pgx
+  queue:
+    mayDependOn:
+    - ports
+    - model
+    canUse:
+    - pgx
+    - river
+  pki:
+    mayDependOn:
+    - ports
+    - model
+  signing:
+    mayDependOn:
+    - ports
+    - model
+    - runtime-ports
+    - workcodec
+  docker:
+    mayDependOn:
+    - runtime-ports
+    - docker
+    canUse:
+    - docker-sdk
+  kubernetes:
+    mayDependOn:
+    - runtime-ports
+    - kubernetes
+    canUse:
+    - kube-sdk
+  swarm:
+    mayDependOn:
+    - runtime-ports
+  traefik:
+    mayDependOn:
+    - runtime-ports
+    canUse:
+    - yaml
+  network:
+    mayDependOn:
+    - ports
+    - model
+    - runtime-ports
+    - exec
+  builder:
+    mayDependOn:
+    - runtime-ports
+    - exec
+  github:
+    mayDependOn:
+    - ports
+    - model
+  registry:
+    mayDependOn:
+    - ports
+    - model
+  secrets:
+    mayDependOn:
+    - ports
+    - model
+    - runtime-ports
+    canUse:
+    - crypto
+  cloudflare:
+    mayDependOn:
+    - ports
+    - model
+    - cloudflare
+  tailscale:
+    mayDependOn:
+    - ports
+    - model
+    - tailscale
+  backup:
+    mayDependOn:
+    - ports
+    - model
+    - exec
+    - backup
+    canUse:
+    - aws-s3
+    - crypto
+  egress:
+    mayDependOn:
+    - ports
+    - model
+    - runtime-ports
+  gen-server:
+    canUse:
+    - chi
+    - openapi
+  gen-client:
+    canUse:
+    - openapi
+  gen-agent-types:
+    canUse:
+    - protobuf
+  gen-agent-connect:
+    mayDependOn:
+    - gen-agent-types
+    canUse:
+    - connect
+  gen-sql:
+    canUse:
+    - pgx
+  gate-tools:
+    canUse:
+    - openapi
+    - yaml
+  fixtures:
+    mayDependOn:
+    - model
+    - ports
+    - runtime-ports
+    canUse:
+    - testcontainers
+  integration:
+    mayDependOn:
+    - fixtures
+    - model
+    - ports
+    - runtime-ports
+    - rest-client
+    - agent-wire
+    - cp-wiring
+    - agent-wiring
+    - cli-wiring
+    - postgres
+    - queue
+    - pki
+    - signing
+    - docker
+    - kubernetes
+    - swarm
+    - traefik
+    - network
+    - builder
+    - secrets
+    - cloudflare
+    - tailscale
+    - backup
+    - github
+    - registry
+    - egress
+    - gen-server
+    - gen-client
+    - gen-agent-types
+    - gen-agent-connect
+    - domain-audit
+    - domain-policy
+    - domain-identity
+    - domain-plans
+    - domain-operations
+    - domain-trust
+    - domain-inventory
+    - domain-supply
+    - domain-placement
+    - domain-releases
+    - domain-secrets
+    - domain-routing
+    - domain-providers
+    - domain-observability
+    - domain-recovery
+    - workcodec
+    - runtime-planners
+    - docker-planner
+    - kubernetes-planner
+    - swarm-planner
+    - cli
+    - mcp
+    - agent-session
+    - agent-executor
+    - agent-journal
+    - cp-signer
+    - cp-gateway
+    - gen-sql
+    - node-network
+    - node-secrets
+    canUse:
+    - testcontainers
+    - docker-sdk
+    - kube-sdk
+    - pgx
+    - connect
+    - protobuf
+    - mcp-sdk
+    - openapi
+    - jsonschema
+  domain-audit:
+    mayDependOn:
+    - domain-audit
+    - ports
+    - model
+    - runtime-ports
+  domain-policy:
+    mayDependOn:
+    - domain-policy
+    - ports
+    - model
+    - runtime-ports
+  domain-identity:
+    mayDependOn:
+    - domain-identity
+    - domain-policy
+    - domain-audit
+    - ports
+    - model
+    - runtime-ports
+    canUse:
+    - crypto
+  domain-plans:
+    mayDependOn:
+    - domain-plans
+    - domain-policy
+    - domain-audit
+    - ports
+    - model
+    - runtime-ports
+    - runtime-planners
+  domain-operations:
+    mayDependOn:
+    - domain-operations
+    - domain-plans
+    - domain-policy
+    - domain-audit
+    - ports
+    - model
+    - runtime-ports
+  domain-trust:
+    mayDependOn:
+    - domain-trust
+    - domain-identity
+    - domain-policy
+    - domain-audit
+    - ports
+    - model
+    - runtime-ports
+  domain-inventory:
+    mayDependOn:
+    - domain-inventory
+    - domain-policy
+    - ports
+    - model
+    - runtime-ports
+    - runtime-planners
+  domain-supply:
+    mayDependOn:
+    - domain-supply
+    - domain-plans
+    - domain-operations
+    - ports
+    - model
+    - runtime-ports
+  domain-placement:
+    mayDependOn:
+    - domain-placement
+    - domain-policy
+    - domain-inventory
+    - ports
+    - model
+    - runtime-ports
+    - runtime-planners
+  domain-releases:
+    mayDependOn:
+    - domain-releases
+    - domain-operations
+    - domain-placement
+    - domain-plans
+    - ports
+    - model
+    - runtime-ports
+  domain-secrets:
+    mayDependOn:
+    - domain-secrets
+    - domain-plans
+    - ports
+    - model
+    - runtime-ports
+  domain-routing:
+    mayDependOn:
+    - domain-routing
+    - domain-plans
+    - domain-operations
+    - ports
+    - model
+    - runtime-ports
+  domain-providers:
+    mayDependOn:
+    - domain-providers
+    - domain-plans
+    - domain-operations
+    - ports
+    - model
+    - runtime-ports
+  domain-observability:
+    mayDependOn:
+    - domain-observability
+    - domain-audit
+    - domain-operations
+    - ports
+    - model
+    - runtime-ports
+  domain-recovery:
+    mayDependOn:
+    - domain-recovery
+    - domain-identity
+    - domain-trust
+    - domain-operations
+    - ports
+    - model
+    - runtime-ports
+  workcodec:
+    mayDependOn:
+    - gen-agent-types
+    canUse:
+    - protobuf
+  runtime-planners:
+    mayDependOn:
+    - runtime-ports
+  docker-planner:
+    mayDependOn:
+    - runtime-ports
+    - runtime-planners
+    - docker-planner
+  kubernetes-planner:
+    mayDependOn:
+    - runtime-ports
+    - runtime-planners
+    - kubernetes-planner
+  swarm-planner:
+    mayDependOn:
+    - runtime-ports
+    - runtime-planners
+    - swarm-planner
+  node-secrets:
+    mayDependOn:
+    - runtime-ports
+    canUse:
+    - crypto
+  node-network:
+    mayDependOn:
+    - runtime-ports
+    - exec
+  testkit:
+    mayDependOn:
+    - ports
+    - model
+    - runtime-ports
+    - testkit
