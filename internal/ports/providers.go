@@ -1,0 +1,212 @@
+package ports
+
+import (
+	"errors"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
+)
+
+type (
+	PlanRef             = PlanID
+	SecretPurpose       string
+	StagedValueRef      ID
+	ApprovedValueRef    ID
+	AgentRef            ID
+	ProviderAccountRef  ID
+	ZoneRef             ID
+	PlacementGroupRef   ID
+	SourceConnectionRef ID
+	InstallationRef     ID
+	ProviderRecordRef   string
+	ProviderTunnelRef   string
+	Hostname            string
+	TagSet              []string
+	ApprovedGitRef      string
+	TrustedMetadataRef  Digest
+	ReleaseRef          string
+)
+
+type SecretVersionRef struct {
+	SecretID  ID
+	VersionID ID
+	Purpose   SecretPurpose
+}
+
+type SecretFilter struct{ Purpose SecretPurpose }
+type SecretMetadataPage struct {
+	Versions   []SecretVersionRef
+	NextCursor string
+}
+
+type SealedValue struct {
+	KeyID      Digest
+	Ciphertext []byte
+}
+
+type VerifiedProviderAction struct {
+	Step    ApprovedStepRef
+	Account ProviderAccountRef
+	Secret  SecretVersionRef
+}
+
+type CredentialSink func(func([]byte) error) error
+type JoinSink func([]byte) error
+
+type ScopeReport struct {
+	Verified bool
+	Account  ProviderAccountRef
+	Zone     ZoneRef
+}
+
+type ExpectedRecord struct {
+	Zone        ZoneRef
+	Host        Hostname
+	Type        string
+	Value       string
+	OwnerMarker string
+}
+
+type OwnedRecordIntent struct {
+	Record ExpectedRecord
+	Proxy  bool
+}
+
+type ProviderRecordState struct {
+	Ref    ProviderRecordRef
+	Record ExpectedRecord
+}
+
+type OwnedTunnelIntent struct {
+	Account ProviderAccountRef
+	Owner   OwnerProof
+}
+
+type OwnerProof struct {
+	InstallationID ID
+	Marker         string
+}
+
+type IngressIntent struct {
+	Version uint64
+	Host    Hostname
+	Target  netip.AddrPort
+}
+
+type ConfigurationReceipt struct{ Version uint64 }
+
+type ConnectorObservation struct {
+	Connected  bool
+	ObservedAt time.Time
+}
+
+type RotationEvidence struct {
+	Previous SecretVersionRef
+	Current  SecretVersionRef
+}
+
+type SealedProviderMaterial struct {
+	Version SecretVersionRef
+	Sealed  SealedValue
+}
+
+type JoinMaterial struct {
+	state *joinMaterialState
+}
+
+type joinMaterialState struct {
+	mu    sync.Mutex
+	ref   EnrollmentRef
+	value secretvalue.Value
+}
+
+var ErrJoinMaterialUnavailable = errors.New("join material is unavailable for this enrollment")
+
+func NewJoinMaterial(ref EnrollmentRef, value secretvalue.Value) (*JoinMaterial, error) {
+	if ref.OperationID == (OperationID{}) || ref.NodeID == (ID{}) {
+		return nil, ErrJoinMaterialUnavailable
+	}
+	return &JoinMaterial{state: &joinMaterialState{ref: ref, value: value}}, nil
+}
+
+func (m *JoinMaterial) Consume(ref EnrollmentRef, sink JoinSink) error {
+	if m == nil || m.state == nil || sink == nil {
+		return ErrJoinMaterialUnavailable
+	}
+	value, err := m.state.take(ref)
+	if err != nil {
+		return err
+	}
+	defer value.Destroy()
+	return value.Reveal(sink)
+}
+
+func (m *joinMaterialState) take(ref EnrollmentRef) (secretvalue.Value, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ref == (EnrollmentRef{}) || m.ref != ref {
+		return secretvalue.Value{}, ErrJoinMaterialUnavailable
+	}
+	value := m.value
+	m.ref, m.value = EnrollmentRef{}, secretvalue.Value{}
+	return value, nil
+}
+
+type ApprovedDestination struct {
+	Host    Hostname
+	Address netip.AddrPort
+}
+
+type BoundedRequest struct {
+	Method           string
+	Path             string
+	Body             []byte
+	MaxResponseBytes int64
+}
+
+type BoundedResponse struct {
+	Status     int
+	Body       []byte
+	RetryAfter time.Duration
+}
+
+type VerifiedDelivery struct {
+	Source     SourceConnectionRef
+	DeliveryID string
+	BodyDigest Digest
+}
+
+type SourceRevision struct {
+	Source SourceConnectionRef
+	Ref    ApprovedGitRef
+	Commit string
+}
+
+type LocalUpgradeAuthorization struct {
+	InstallationID ID
+	SubjectID      SubjectID
+}
+
+type VerifiedRelease struct {
+	Release        ReleaseRef
+	BinaryDigest   Digest
+	MetadataDigest Digest
+}
+
+type UpgradeReceipt struct {
+	Previous ReleaseRef
+	Current  ReleaseRef
+}
+
+type NextRecoveryProof struct {
+	TrustGeneration work.Generation
+	Digest          Digest
+}
+
+type OperatorAttestation struct {
+	SubjectID SubjectID
+	At        time.Time
+}

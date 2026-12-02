@@ -1,0 +1,240 @@
+package contract_test
+
+import (
+	"bytes"
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"testing"
+
+	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
+	"github.com/codename-dev/codename/internal/workcodec"
+	"google.golang.org/protobuf/proto"
+)
+
+type agentVector struct {
+	SigningInput string `json:"signing_input_hex"`
+	Canonical    string `json:"canonical_hex"`
+	SHA256       string `json:"sha256"`
+	Ed25519      string `json:"ed25519"`
+	Proof        string `json:"x25519_hkdf_hmac"`
+	InitialInput string `json:"initial_input_digest"`
+	RenewedInput string `json:"renewed_input_digest"`
+	StableInput  string `json:"stable_input_projection"`
+}
+
+func TestAgentVectors(t *testing.T) {
+	vectors := loadVectors(t)
+	key := ed25519.NewKeyFromSeed(sequence(0))
+	constructors := map[string]proto.Message{
+		"work-input":                     &agentv1.WorkInput{},
+		"work-key":                       &agentv1.SignedEnvelope{},
+		"work-envelope":                  &agentv1.SignedEnvelope{},
+		"hello-checkpoint":               &agentv1.HelloResult{},
+		"hello-checkpoint-regressed":     &agentv1.HelloResult{},
+		"session-lease":                  &agentv1.SessionLease{},
+		"data-stream-grant":              &agentv1.DataStreamGrant{},
+		"trust-transition":               &agentv1.TrustTransition{},
+		"work-receipt":                   &agentv1.WorkReceipt{},
+		"observation":                    &agentv1.Observation{},
+		"observation-two-unsorted-slots": &agentv1.Observation{},
+		"journal-proof":                  &agentv1.JournalProof{},
+		"journal-proof-regression":       &agentv1.JournalProof{},
+		"heartbeat":                      &agentv1.Heartbeat{},
+		"log-batch":                      &agentv1.LogBatch{},
+		"log-gap":                        &agentv1.LogGap{},
+		"schedule-lease":                 &agentv1.ScheduleLease{},
+		"receipt-ack":                    &agentv1.ReceiptAck{},
+		"sealing-key-enroll":             &agentv1.SealingKeyBinding{},
+		"sealing-key-rotate":             &agentv1.SealingKeyBinding{},
+		"secret-delivery-binding":        &agentv1.SecretDeliveryBinding{},
+	}
+	if len(vectors) != len(constructors) {
+		t.Fatalf("fixtures: %d, covered: %d", len(vectors), len(constructors))
+	}
+	for name, message := range constructors {
+		t.Run(name, func(t *testing.T) {
+			vector, ok := vectors[name]
+			if !ok {
+				t.Fatal("fixture not found")
+			}
+			encoded, err := encodeVector(t, name, vector, message, vectors)
+			if err != nil {
+				t.Fatal(err)
+			}
+			digest := sha256.Sum256(encoded)
+			assertHex(t, digest[:], vector.SHA256)
+			if vector.Ed25519 != "" {
+				assertHex(t, ed25519.Sign(key, encoded), vector.Ed25519)
+			}
+			if vector.Proof != "" {
+				checkSealingProof(t, digest, message.(*agentv1.SealingKeyBinding), vector)
+			}
+		})
+	}
+}
+
+func encodeVector(t *testing.T, name string, vector agentVector, message proto.Message, vectors map[string]agentVector) ([]byte, error) {
+	t.Helper()
+	if vector.Canonical != "" {
+		canonical := unhex(t, vector.Canonical)
+		decodeVector(t, canonical, message)
+		return workcodec.Canonical(message)
+	}
+	input := unhex(t, vector.SigningInput)
+	_, canonical, found := bytes.Cut(input, []byte{0})
+	if !found {
+		t.Fatal("missing signing prefix")
+	}
+	decodeVector(t, canonical, message)
+	switch msg := message.(type) {
+	case *agentv1.SignedEnvelope:
+		workInput := new(agentv1.WorkInput)
+		decodeVector(t, unhex(t, vectors["work-input"].Canonical), workInput)
+		msg.Input = workInput
+		if name == "work-key" {
+			return workcodec.WorkKeyInput(msg)
+		}
+		msg.Signature = unhex(t, vector.Ed25519)
+		if err := workcodec.CheckEnvelopeDigests(msg); err != nil {
+			t.Fatal(err)
+		}
+	case *agentv1.Observation:
+		if name == "observation-two-unsorted-slots" {
+			msg.Capabilities[0], msg.Capabilities[1] = msg.Capabilities[1], msg.Capabilities[0]
+			msg.Resources[0].Conditions[0], msg.Resources[0].Conditions[1] = msg.Resources[0].Conditions[1], msg.Resources[0].Conditions[0]
+			msg.Resources[0], msg.Resources[1] = msg.Resources[1], msg.Resources[0]
+		}
+		msg.ReportProof.Signature = unhex(t, vector.Ed25519)
+	case *agentv1.ReceiptAck:
+		msg.ResourceWatermarks[0], msg.ResourceWatermarks[1] = msg.ResourceWatermarks[1], msg.ResourceWatermarks[0]
+		msg.Signature = unhex(t, vector.Ed25519)
+	case *agentv1.HelloResult:
+		msg.CheckpointProof.Signature = unhex(t, vector.Ed25519)
+	case *agentv1.DataStreamGrant:
+		msg.Grant = unhex(t, vector.Ed25519)
+	case *agentv1.JournalProof:
+		msg.ReportProof.Signature = unhex(t, vector.Ed25519)
+	}
+	result, err := workcodec.SigningInput(message)
+	if err == nil && !bytes.Equal(result, input) {
+		t.Fatal("signing input differs from blueprint")
+	}
+	return result, err
+}
+
+func TestResealPreservesWorkDigest(t *testing.T) {
+	vector := loadVectors(t)["secret-delivery-binding"]
+	secret := &agentv1.SecretVersionRef{
+		VersionId: uid(19), Purpose: "runtime", Key: "credential",
+		Delivery: agentv1.SecretDeliveryMode_SECRET_DELIVERY_MODE_FILE,
+	}
+	delivery := &agentv1.DeliverSecret{
+		Secret: secret, DestinationRef: uid(6), SealedValue: []byte("fixture-1"),
+		DeliveryKeyId: sequence(0), SecretId: uid(20),
+	}
+	input := &agentv1.WorkInput{Action: &agentv1.WorkInput_DeliverSecret{DeliverSecret: delivery}}
+	envelope := &agentv1.SignedEnvelope{SigningFormat: 1, Action: agentv1.Action_ACTION_DELIVER_SECRET, Input: input}
+	before := assertInputDigest(t, input, vector.InitialInput)
+	workBefore, err := workcodec.WorkDigest(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivery.SealedValue = []byte("fixture-2")
+	renewedKey := sha256.Sum256(sequence(0))
+	delivery.DeliveryKeyId = renewedKey[:]
+	after := assertInputDigest(t, input, vector.RenewedInput)
+	workAfter, err := workcodec.WorkDigest(envelope)
+	if err != nil || before == after || workBefore != workAfter {
+		t.Fatalf("resealing changed the wrong digest: %v", err)
+	}
+	delivery.SealedValue, delivery.DeliveryKeyId = nil, nil
+	assertInputDigest(t, input, vector.StableInput)
+	delivery.SecretId = uid(21)
+	changed, err := workcodec.WorkDigest(envelope)
+	if err != nil || changed == workBefore {
+		t.Fatalf("changing the secret did not change the work digest: %v", err)
+	}
+}
+
+func checkSealingProof(t *testing.T, digest [32]byte, binding *agentv1.SealingKeyBinding, vector agentVector) {
+	t.Helper()
+	node, err := ecdh.X25519().NewPrivateKey(sequence(32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := ecdh.X25519().NewPublicKey(binding.Challenge.EphemeralPublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, err := node.ECDH(verifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	derived, err := hkdf.Key(sha256.New, shared, binding.Challenge.Nonce, "codename.agent.v1/sealing-key-pop/1", 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := hmac.New(sha256.New, derived)
+	_, _ = proof.Write(digest[:])
+	assertHex(t, proof.Sum(nil), vector.Proof)
+}
+
+func assertInputDigest(t *testing.T, input *agentv1.WorkInput, expected string) [32]byte {
+	t.Helper()
+	digest, err := workcodec.InputDigest(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertHex(t, digest[:], expected)
+	return digest
+}
+
+func assertHex(t *testing.T, data []byte, expected string) {
+	t.Helper()
+	if actual := hex.EncodeToString(data); actual != expected {
+		t.Fatalf("got %s, want %s", actual, expected)
+	}
+}
+
+func decodeVector(t *testing.T, bytes []byte, message proto.Message) {
+	t.Helper()
+	if err := workcodec.Decode(bytes, message); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func loadVectors(t *testing.T) map[string]agentVector {
+	t.Helper()
+	var vectors map[string]agentVector
+	if err := json.NewDecoder(openFile(t, "testdata/agent-preimages.json")).Decode(&vectors); err != nil {
+		t.Fatal(err)
+	}
+	return vectors
+}
+
+func unhex(t *testing.T, value string) []byte {
+	t.Helper()
+	data, err := hex.DecodeString(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func sequence(start byte) []byte {
+	data := make([]byte, 32)
+	for i := range data {
+		data[i] = start + byte(i)
+	}
+	return data
+}
+
+func uid(number int) string {
+	return fmt.Sprintf("00000000-0000-4000-8000-%012d", number)
+}
