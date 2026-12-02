@@ -1,0 +1,493 @@
+package plans_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/domain/audit"
+	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/domain/policy"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/id"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
+)
+
+const action = "planAppDeploy"
+
+var (
+	requestID = model.RequestID{9}
+	ref       = model.ScopeRef{InstallationID: work.ID{1}, OrganizationID: work.ID{2}, ProjectID: work.ID{3}, EnvironmentID: work.ID{4}}
+	errAudit  = errors.New("audit write failed")
+)
+
+type planRepo struct {
+	state  *state
+	denied []ports.DeniedAudit
+}
+
+type state struct {
+	irreversible bool
+	plans        map[model.PlanID]model.ChangePlan
+	metadata     map[model.PlanID]plans.Metadata
+	keys         map[plans.IdempotencyRef]plans.IdempotencyRecord
+	approvals    map[model.PlanID]plans.Approval
+	slots        map[model.PlanID]int
+	operations   map[model.OperationID]model.Operation
+	outbox       []ports.DispatchNotice
+	audit        []ports.AuditRecord
+	generation   work.Generation
+	killed       bool
+	failAudit    bool
+	proofUsed    bool
+}
+
+func (p *planRepo) inTenant(ctx context.Context, scope model.TenantScope, _ ports.TxMode, run func(context.Context, ports.TenantTx) error) error {
+	copy := *p.state
+	copy.plans = maps.Clone(copy.plans)
+	copy.metadata = maps.Clone(copy.metadata)
+	copy.keys = maps.Clone(copy.keys)
+	copy.approvals = maps.Clone(copy.approvals)
+	copy.slots = maps.Clone(copy.slots)
+	copy.operations = maps.Clone(copy.operations)
+	copy.outbox = slices.Clone(copy.outbox)
+	copy.audit = slices.Clone(copy.audit)
+	if err := run(ctx, tx{scope: scope, state: &copy}); err != nil {
+		return err
+	}
+	p.state = &copy
+	return nil
+}
+
+type tx struct {
+	ports.TenantTx
+	scope model.TenantScope
+	*state
+}
+
+func (t tx) Scope() model.TenantScope        { return t.scope }
+func (t tx) Session() ports.RLSSession       { return t }
+func (t tx) PrincipalID() model.SubjectID    { return t.scope.Subject().ID() }
+func (tx) TraceID() model.RequestID          { return requestID }
+func (t tx) Plans() ports.PlanRows           { return t }
+func (t tx) Operations() ports.OperationRows { return t }
+func (t tx) Outbox() ports.OutboxRows        { return t }
+
+func (t tx) GetForApply(_ context.Context, id model.PlanID) (model.ChangePlan, error) {
+	return t.plans[id], nil
+}
+func (t tx) Insert(_ context.Context, plan model.ChangePlan) error {
+	t.plans[plan.ID] = plan
+	return nil
+}
+
+func (t tx) Consume(ctx context.Context, evidence model.ConsumeEvidence) error {
+	return (planRows{t.state}).SetPhase(ctx, evidence.PlanID, model.PlanApplied)
+}
+
+func (t tx) Get(_ context.Context, id model.OperationID) (model.Operation, error) {
+	return t.operations[id], nil
+}
+func (t tx) InsertAuthorized(_ context.Context, authorized model.AuthorizedOperation) error {
+	t.operations[authorized.Operation.ID] = authorized.Operation
+	return nil
+}
+
+func (tx) SetPhase(context.Context, model.OperationID, ports.LeaseFence, model.PhaseChange) error {
+	panic("unexpected execution transition")
+}
+
+func (t tx) InsertNotice(_ context.Context, notice ports.DispatchNotice) error {
+	t.outbox = append(t.outbox, notice)
+	return nil
+}
+
+type planStore struct{}
+
+func (planStore) InTenant(transaction ports.TenantTx) (plans.Rows, error) {
+	return planRows{transaction.(tx).state}, nil
+}
+
+type planRows struct{ *state }
+
+func (r planRows) Boundary(_ context.Context, principal ports.Principal, action model.Action, resource ports.ScopedResource, _ json.RawMessage) (plans.Boundary, error) {
+	rule, _ := policy.Lookup(action)
+	credential := policy.AI
+	if principal.Kind() == model.SubjectHuman {
+		credential = policy.Human
+	}
+	resource.Resource.Generation = r.generation
+	if r.irreversible && action == "planAppDeploy" {
+		rule.Risk = model.RiskDestructive
+	}
+	return plans.Boundary{
+		Irreversible: r.irreversible && action == "planAppDeploy",
+		Access: policy.Access{
+			Subject: principal, Scope: ref, Credential: credential,
+			Permissions: []string{"releases:write", "human-fresh-mfa"}, Tools: []string{"deploy"},
+			MaxRisk: model.RiskDestructive, Generation: 1, MFA: true, AIWriteDisabled: r.killed,
+		},
+		Resource: resource, Policy: ports.PolicySnapshot{Risk: rule.Risk, Generation: 1}, TrustGeneration: 1,
+		DiffDigest: work.Digest{2}, Changes: []plans.ChangeUnit{{Target: work.ID{3}, Transition: action}},
+	}, nil
+}
+
+func (r planRows) LockIdempotency(_ context.Context, ref plans.IdempotencyRef, _ time.Time) (plans.IdempotencyRecord, error) {
+	return r.keys[ref], nil
+}
+
+func (r planRows) PutIdempotency(_ context.Context, ref plans.IdempotencyRef, value plans.IdempotencyRecord) error {
+	r.keys[ref] = value
+	return nil
+}
+
+func (r planRows) Metadata(_ context.Context, id model.PlanID) (plans.Metadata, error) {
+	return r.metadata[id], nil
+}
+func (r planRows) InsertMetadata(_ context.Context, id model.PlanID, meta plans.Metadata) error {
+	r.metadata[id] = meta
+	return nil
+}
+
+func (r planRows) SetPhase(_ context.Context, id model.PlanID, phase model.PlanPhase) error {
+	plan := r.plans[id]
+	plan.Phase = phase
+	r.plans[id] = plan
+	return nil
+}
+
+func (r planRows) Pending(_ context.Context, principal model.SubjectID) ([]plans.Pending, error) {
+	var pending []plans.Pending
+	for id, slot := range r.slots {
+		plan := r.plans[id]
+		if plan.Subject == principal {
+			pending = append(pending, plans.Pending{Plan: plan, Resource: r.metadata[id].Resource, Slot: slot})
+		}
+	}
+	return pending, nil
+}
+
+func (r planRows) PutPending(_ context.Context, _ model.SubjectID, id model.PlanID, slot int) error {
+	r.slots[id] = slot
+	return nil
+}
+
+func (r planRows) DeletePending(_ context.Context, id model.PlanID) error {
+	delete(r.slots, id)
+	return nil
+}
+
+func (r planRows) ApprovalForPlan(_ context.Context, id model.PlanID) (plans.Approval, error) {
+	return r.approvals[id], nil
+}
+func (r planRows) InsertApproval(_ context.Context, approval plans.Approval) error {
+	r.approvals[approval.PlanID] = approval
+	return nil
+}
+
+func (r planRows) DecideApproval(_ context.Context, id model.PlanID, decider model.SubjectID, receipt ports.StepUpReceipt, deny bool) error {
+	approval := r.approvals[id]
+	approval.Decider = decider
+	approval.Receipt = receipt
+	approval.Denied = deny
+	r.approvals[id] = approval
+	return nil
+}
+
+func (r planRows) ConsumeApproval(_ context.Context, _ work.ID, id model.PlanID) error {
+	approval := r.approvals[id]
+	approval.Consumed = true
+	r.approvals[id] = approval
+	return nil
+}
+
+func (planRows) CheckApplyLimit(context.Context, model.SubjectID, time.Time) error { return nil }
+func (planRows) RecordAcceptance(context.Context, model.OperationID) error         { return nil }
+
+func (p *planRepo) AppendInTx(_ context.Context, transaction ports.TenantTx, event ports.AuditRecord) error {
+	state := transaction.(tx).state
+	if state.failAudit {
+		return errAudit
+	}
+	state.audit = append(state.audit, event)
+	return nil
+}
+
+func (p *planRepo) AppendDenied(_ context.Context, event ports.DeniedAudit) error {
+	p.denied = append(p.denied, event)
+	return nil
+}
+
+type mfa struct{ ports.StepUpAuthenticator }
+
+func (mfa) ConsumeInTx(_ context.Context, transaction ports.TenantTx, session ports.HumanSession, intent ports.ActionIntent, _ ports.StepUpToken) (ports.StepUpReceipt, error) {
+	tx := transaction.(tx)
+	if session.Subject != tx.PrincipalID() || tx.proofUsed || intent.Digest == (work.Digest{}) {
+		return ports.StepUpReceipt{}, errcode.AUTH003
+	}
+	tx.proofUsed = true
+	return ports.StepUpReceipt{ChallengeID: model.ChallengeID{8}}, nil
+}
+
+type fixture struct {
+	clock   *testkit.Clock
+	repo    *planRepo
+	service *plans.Service
+}
+
+func newFixture(t *testing.T) fixture {
+	t.Helper()
+	p := &planRepo{state: &state{
+		plans: make(map[model.PlanID]model.ChangePlan), metadata: make(map[model.PlanID]plans.Metadata),
+		keys: make(map[plans.IdempotencyRef]plans.IdempotencyRecord), approvals: make(map[model.PlanID]plans.Approval),
+		slots: make(map[model.PlanID]int), operations: make(map[model.OperationID]model.Operation), generation: 1,
+	}}
+	clock := testkit.NewClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	writer := audit.New(p, func(action model.Action) bool {
+		_, ok := policy.Lookup(action)
+		return ok
+	})
+	keyBytes := work.Digest{1}
+	key := secretvalue.New(keyBytes[:])
+	defer key.Destroy()
+	service, err := plans.New(ports.RepositoryStub{Tenant: p.inTenant}, planStore{}, ports.PlanRegistryStub{
+		action: func(context.Context, ports.TenantTx, model.ChangePlan) error { return nil },
+	}, writer, clock, id.Random{}, mfa{}, func(context.Context, ports.TenantTx, model.ChangePlan, work.Generation, int, secretvalue.Value) error {
+		return errcode.APPROVAL002
+	}, key)
+	requireError(t, err, nil)
+	return fixture{clock: clock, repo: p, service: service}
+}
+
+func requireError(t *testing.T, got, want error) {
+	t.Helper()
+	if !errors.Is(got, want) {
+		t.Fatalf("error = %v, want %v", got, want)
+	}
+}
+
+func scopeFor(t *testing.T, subject byte, kind model.SubjectKind) model.TenantScope {
+	t.Helper()
+	principal, err := model.NewSubject(model.SubjectID{subject}, kind)
+	requireError(t, err, nil)
+	scope, err := model.NewTenantScope(principal, work.ScopeEnvironment, ref)
+	requireError(t, err, nil)
+	return scope
+}
+
+func createRequest(scope model.TenantScope, target byte, key string) plans.CreateRequest {
+	return plans.CreateRequest{
+		Scope: scope, RequestID: requestID, Action: action, Target: work.ID{target},
+		Input: map[string]any{"replicas": 1, "secure": true}, IdempotencyKey: key,
+	}
+}
+
+func (f fixture) create(t *testing.T, request plans.CreateRequest) model.ChangePlan {
+	t.Helper()
+	plan, err := f.service.Create(t.Context(), request)
+	requireError(t, err, nil)
+	return plan
+}
+
+func TestIR1B01SlotsBoundToTokenActionAndTarget(t *testing.T) {
+	f := newFixture(t)
+	owner := scopeFor(t, 1, model.SubjectAutomation)
+	first := f.create(t, createRequest(owner, 1, "first-key-123456789"))
+	f.create(t, createRequest(owner, 2, "second-key-12345678"))
+	f.create(t, createRequest(owner, 3, "third-key-123456789"))
+	other := f.create(t, createRequest(scopeFor(t, 2, model.SubjectAutomation), 1, "other-key-12345678"))
+	_, err := f.service.Create(t.Context(), createRequest(owner, 4, "fourth-key-12345678"))
+	requireError(t, err, errcode.AI003)
+	replacement := f.create(t, createRequest(owner, 1, "replacement-12345678"))
+	state := f.repo.state
+	if state.plans[first.ID].Phase != model.PlanSuperseded || state.plans[other.ID].Phase != model.PlanAwaitingApproval ||
+		replacement.Phase != model.PlanAwaitingApproval || len(state.slots) != 4 {
+		t.Fatal("pending-slot replacement escaped the token/action/target boundary")
+	}
+	f.clock.Advance(15 * time.Minute)
+	f.create(t, createRequest(owner, 4, "fourth-key-12345678"))
+	if f.repo.state.plans[replacement.ID].Phase != model.PlanExpired {
+		t.Fatal("expired slot was not reclaimed")
+	}
+}
+
+func TestIR1B01ApplyValidationApprovalAndReplay(t *testing.T) {
+	f := newFixture(t)
+	owner := scopeFor(t, 1, model.SubjectAutomation)
+	request := createRequest(owner, 1, "plan-key-123456789")
+	plan := f.create(t, request)
+	if replay := f.create(t, request); replay.ID != plan.ID {
+		t.Fatal("plan retry changed identifier")
+	}
+	request.Input = map[string]int{"replicas": 2}
+	_, err := f.service.Create(t.Context(), request)
+	requireError(t, err, errcode.PLAN004)
+
+	apply := plans.ApplyRequest{Scope: owner, RequestID: requestID, PlanID: plan.ID, IdempotencyKey: "apply-key-12345678"}
+	_, err = f.service.Apply(t.Context(), apply)
+	requireError(t, err, errcode.PLAN006)
+	apply.IfMatch = plans.ETag(work.Digest{4})
+	_, err = f.service.Apply(t.Context(), apply)
+	requireError(t, err, errcode.PLAN001)
+	apply.IfMatch = plans.ETag(plan.Digest)
+	_, err = f.service.Apply(t.Context(), apply)
+	requireError(t, err, errcode.APPROVAL001)
+	f.approveAndApply(t, plan, apply)
+}
+
+func (f fixture) approveAndApply(t *testing.T, plan model.ChangePlan, apply plans.ApplyRequest) {
+	t.Helper()
+	approver := scopeFor(t, 3, model.SubjectHuman)
+	approval := f.repo.state.approvals[plan.ID]
+	request := plans.ApprovalRequest{
+		Scope: approver, RequestID: requestID,
+		Items: []plans.ApprovalItem{{ID: approval.ID, PlanID: plan.ID, Digest: plan.Digest}},
+	}
+	requireError(t, f.service.DecideApproval(t.Context(), request), errcode.AUTH003)
+	request.Session.Subject = approver.Subject().ID()
+	requireError(t, f.service.DecideApproval(t.Context(), request), nil)
+	apply.ApprovalID = approval.ID
+	f.repo.state.failAudit = true
+	_, err := f.service.Apply(t.Context(), apply)
+	requireError(t, err, errAudit)
+	f.repo.state.failAudit = false
+	if len(f.repo.state.operations) != 0 || f.repo.state.approvals[plan.ID].Consumed {
+		t.Fatal("approval or operation was committed despite audit failure")
+	}
+	result, err := f.service.Apply(t.Context(), apply)
+	requireError(t, err, nil)
+	replay, err := f.service.Apply(t.Context(), apply)
+	requireError(t, err, nil)
+	if result.Operation.ID != replay.Operation.ID || !replay.Replayed || len(f.repo.state.outbox) != 1 ||
+		!f.repo.state.approvals[plan.ID].Consumed {
+		t.Fatal("retry produced a second acceptance or skipped approval consumption")
+	}
+	f.repo.state.killed = true
+	_, err = f.service.Apply(t.Context(), apply)
+	requireError(t, err, errcode.AI001)
+}
+
+func TestIR1B01ApplyStaleExpiryAndWrongSubject(t *testing.T) {
+	f := newFixture(t)
+	owner := scopeFor(t, 1, model.SubjectAutomation)
+	plan := f.create(t, createRequest(owner, 1, "plan-key-123456789"))
+	app := plans.ApplyRequest{
+		Scope: scopeFor(t, 2, model.SubjectAutomation), RequestID: requestID, PlanID: plan.ID,
+		IdempotencyKey: "apply-key-12345678", IfMatch: plans.ETag(plan.Digest),
+	}
+	_, err := f.service.Apply(t.Context(), app)
+	requireError(t, err, errcode.RES001)
+	app.Scope = owner
+	f.repo.state.generation++
+	_, err = f.service.Apply(t.Context(), app)
+	requireError(t, err, errcode.PLAN003)
+	if f.repo.state.plans[plan.ID].Phase != model.PlanStale {
+		t.Fatal("plan was not marked stale")
+	}
+	expiring := f.create(t, createRequest(owner, 1, "new-plan-123456789"))
+	app.PlanID, app.IfMatch = expiring.ID, plans.ETag(expiring.Digest)
+	f.clock.Advance(15 * time.Minute)
+	_, err = f.service.Apply(t.Context(), app)
+	requireError(t, err, errcode.PLAN002)
+	if f.repo.state.plans[expiring.ID].Phase != model.PlanExpired {
+		t.Fatal("plan was not marked expired")
+	}
+	if len(f.repo.state.operations) != 0 || len(f.repo.denied) != 1 {
+		t.Fatal("denied requests changed operational state or escaped audit")
+	}
+}
+
+func TestPlanReadAndDirectHumanApply(t *testing.T) {
+	f := newFixture(t)
+	owner := scopeFor(t, 1, model.SubjectHuman)
+	plan := f.create(t, createRequest(owner, 4, "plan-key-123456789"))
+	loaded, err := f.service.Get(t.Context(), owner, requestID, plan.ID)
+	requireError(t, err, nil)
+	if plan.ID != loaded.ID || loaded.Phase != model.PlanReady {
+		t.Fatal("authorized human cannot read a ready plan")
+	}
+	_, err = f.service.Get(t.Context(), scopeFor(t, 2, model.SubjectHuman), requestID, plan.ID)
+	requireError(t, err, errcode.RES001)
+	app := plans.ApplyRequest{
+		Scope: owner, RequestID: requestID, PlanID: plan.ID,
+		IdempotencyKey: "apply-key-12345678", IfMatch: plans.ETag(plan.Digest),
+	}
+	app.ApprovalID = work.ID{1}
+	_, err = f.service.Apply(t.Context(), app)
+	requireError(t, err, errcode.REQ006)
+	app.ApprovalID = work.ID{}
+	_, err = f.service.Apply(t.Context(), app)
+	requireError(t, err, nil)
+	app.IdempotencyKey = "other-key-12345678"
+	_, err = f.service.Apply(t.Context(), app)
+	requireError(t, err, errcode.PLAN005)
+}
+
+func TestBatchApprovalRejectsPartialTransition(t *testing.T) {
+	f := newFixture(t)
+	owner := scopeFor(t, 1, model.SubjectAutomation)
+	first := f.create(t, createRequest(owner, 1, "first-key-123456789"))
+	second := f.create(t, createRequest(owner, 2, "second-key-12345678"))
+	approver := scopeFor(t, 2, model.SubjectHuman)
+	request := plans.ApprovalRequest{
+		Scope: approver, RequestID: requestID, Session: ports.HumanSession{Subject: approver.Subject().ID()},
+		Items: []plans.ApprovalItem{
+			{ID: f.repo.state.approvals[first.ID].ID, PlanID: first.ID, Digest: first.Digest},
+			{ID: f.repo.state.approvals[second.ID].ID, PlanID: second.ID, Digest: work.Digest{9}},
+		},
+	}
+	requireError(t, f.service.DecideApproval(t.Context(), request), errcode.APPROVAL001)
+	if len(f.repo.state.slots) != 2 || f.repo.state.proofUsed {
+		t.Fatal("partial batch consumed evidence or released a slot")
+	}
+	request.Items[1].Digest = second.Digest
+	requireError(t, f.service.DecideApproval(t.Context(), request), nil)
+	if f.repo.state.plans[first.ID].Phase != model.PlanReady ||
+		f.repo.state.plans[second.ID].Phase != model.PlanReady || len(f.repo.state.slots) != 0 {
+		t.Fatal("approved batch did not transition together")
+	}
+}
+
+func TestAuthorizedDenialIsTerminal(t *testing.T) {
+	f := newFixture(t)
+	owner := scopeFor(t, 1, model.SubjectAutomation)
+	plan := f.create(t, createRequest(owner, 1, "first-key-123456789"))
+	approver := scopeFor(t, 2, model.SubjectHuman)
+	approval := f.repo.state.approvals[plan.ID]
+	request := plans.ApprovalRequest{
+		Scope: approver, RequestID: requestID, Session: ports.HumanSession{Subject: approver.Subject().ID()}, Deny: true,
+		Items: []plans.ApprovalItem{{ID: approval.ID, PlanID: plan.ID, Digest: plan.Digest}},
+	}
+	requireError(t, f.service.DecideApproval(t.Context(), request), nil)
+	_, err := f.service.Apply(t.Context(), plans.ApplyRequest{
+		Scope: owner, RequestID: requestID, PlanID: plan.ID, IfMatch: plans.ETag(plan.Digest),
+		IdempotencyKey: "apply-key-12345678", ApprovalID: approval.ID,
+	})
+	requireError(t, err, errcode.PLAN007)
+}
+
+func TestIrreversibleHumanApplyConsumesFreshProof(t *testing.T) {
+	f := newFixture(t)
+	f.repo.state.irreversible = true
+	owner := scopeFor(t, 1, model.SubjectHuman)
+	plan := f.create(t, createRequest(owner, 1, "plan-key-123456789"))
+	app := plans.ApplyRequest{
+		Scope: owner, RequestID: requestID, PlanID: plan.ID, IfMatch: plans.ETag(plan.Digest), IdempotencyKey: "apply-key-12345678",
+	}
+	_, err := f.service.Apply(t.Context(), app)
+	requireError(t, err, errcode.AUTH003)
+	app.Session.Subject = owner.Subject().ID()
+	_, err = f.service.Apply(t.Context(), app)
+	requireError(t, err, nil)
+	if !f.repo.state.proofUsed {
+		t.Fatal("irreversible change was accepted without consuming an action-bound proof")
+	}
+}
