@@ -909,3 +909,8 @@ deps:
     - model
     - runtime-ports
     - testkit
+    canUse:
+    - testcontainers
+    - docker-sdk
+    - kube-sdk
+    - pgx
