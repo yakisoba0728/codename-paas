@@ -133,13 +133,11 @@ func (e *Executor) applyVerified(ctx context.Context, ref runtime.ResourceRef, a
 	retried, err := retryConflict(ctx, apply)
 	if err != nil {
 		switch {
-		case retried:
-			return runtime.Receipt{Outcome: runtime.OutcomeUnknown, Resource: ref, Code: "apply_failed"}, err
-		case errors.Is(err, ErrForeignResource), errors.Is(err, ErrStaleResource):
+		case !retried && (errors.Is(err, ErrForeignResource) || errors.Is(err, ErrStaleResource)):
 			return reject(ref, "ownership", err)
-		case errors.Is(err, runtime.ErrUnsupported):
+		case !retried && errors.Is(err, runtime.ErrUnsupported):
 			return reject(ref, "unsupported", err)
-		case errors.Is(err, ErrBackend):
+		case !retried && errors.Is(err, ErrBackend):
 			return reject(ref, "backend_unavailable", err)
 		}
 		return runtime.Receipt{Outcome: runtime.OutcomeUnknown, Resource: ref, Code: "apply_failed"}, err

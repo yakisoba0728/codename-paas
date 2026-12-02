@@ -99,7 +99,7 @@ func applyObject[T object](ctx context.Context, client resourceClient[T], desire
 			return err
 		}
 		if err := ownership(created, desired); err != nil {
-			return errors.New("Kubernetes admission changed the created resource ownership")
+			return errors.New("resource ownership changed during Kubernetes admission")
 		}
 		current = created
 	}
