@@ -1,0 +1,41 @@
+package fixtures
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
+	"time"
+)
+
+const (
+	InstallationID = "10000000-0000-4000-8000-000000000000"
+	OrganizationA  = "10000000-0000-4000-8000-000000000001"
+	OrganizationB  = "10000000-0000-4000-8000-000000000002"
+	Canary         = "codename-fixture-never-emit-7f9af5c8"
+)
+
+// CA creates an ephemeral synthetic CA for tests with an explicit validity epoch.
+func CA(now time.Time) (*x509.Certificate, ed25519.PrivateKey, error) {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil, nil, err
+	}
+	template := &x509.Certificate{
+		SerialNumber: serial.Add(serial, big.NewInt(1)),
+		Subject:      pkix.Name{CommonName: "Codename synthetic test CA"},
+		NotBefore:    now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, public, private)
+	if err != nil {
+		return nil, nil, err
+	}
+	certificate, err := x509.ParseCertificate(der)
+	return certificate, private, err
+}

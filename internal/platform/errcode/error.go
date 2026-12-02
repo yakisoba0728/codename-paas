@@ -1,0 +1,107 @@
+package errcode
+
+import (
+	"errors"
+
+	"github.com/codename-dev/codename/internal/platform/validate"
+)
+
+// Code identifies a failure across wire and local interfaces.
+type Code string
+
+func (code Code) Error() string { return string(code) }
+
+// Entry describes the registry mapping. HTTPStatus is zero for codes with no HTTP projection.
+type Entry struct {
+	Title      string
+	HTTPStatus int
+	CLIExit    int
+	Retryable  bool
+}
+
+// Lookup returns the registered mapping for code.
+func Lookup(code Code) (Entry, bool) {
+	entry, ok := registry[code]
+	return entry, ok
+}
+
+// Error hides the internal cause from formatting while preserving errors.Is and errors.As.
+type Error struct {
+	code  Code
+	cause error
+}
+
+// New attaches a code to an optional internal cause.
+func New(code Code, cause error) *Error {
+	if _, ok := Lookup(code); !ok {
+		code = PLATFORM001
+	}
+	return &Error{code: code, cause: cause}
+}
+
+func (err *Error) Error() string    { return string(err.Code()) }
+func (err *Error) GoString() string { return err.Error() }
+func (err *Error) Unwrap() error    { return err.cause }
+func (err *Error) Is(target error) bool {
+	code, ok := target.(Code)
+	return ok && code == err.Code()
+}
+
+// Code returns the stable classification.
+func (err *Error) Code() Code {
+	if err == nil || err.code == "" {
+		return PLATFORM001
+	}
+	return err.code
+}
+
+// Of returns the outermost registered code of an error.
+func Of(err error) Code {
+	var coded *Error
+	if errors.As(err, &coded) {
+		return coded.Code()
+	}
+	var code Code
+	if errors.As(err, &code) {
+		if _, ok := Lookup(code); ok {
+			return code
+		}
+	}
+	return PLATFORM001
+}
+
+// Retryable is a hint to reconsider a request within its own authorization and budget.
+func Retryable(err error) bool {
+	entry, _ := Lookup(Of(err))
+	return entry.Retryable
+}
+
+// Problem carries only fields safe for RFC 9457 projection.
+type Problem struct {
+	Type      string `json:"type"`
+	Title     string `json:"title"`
+	Status    int    `json:"status"`
+	Detail    string `json:"detail"`
+	Instance  string `json:"instance"`
+	Code      Code   `json:"code"`
+	RequestID string `json:"requestId"`
+	Retryable bool   `json:"retryable"`
+}
+
+// ToProblem requires a server-generated request ID.
+func ToProblem(err error, requestID string) (Problem, error) {
+	if validate.UUID(requestID) != nil {
+		return Problem{}, REQ006
+	}
+	code := Of(err)
+	entry, _ := Lookup(code)
+	if entry.HTTPStatus == 0 {
+		code = PLATFORM001
+		entry = registry[code]
+	}
+	return Problem{
+		Type:  "https://docs.codename.example/problems/" + string(code),
+		Title: entry.Title, Status: entry.HTTPStatus, Detail: entry.Title,
+		Instance: "urn:uuid:" + requestID, Code: code, RequestID: requestID, Retryable: entry.Retryable,
+	}, nil
+}
