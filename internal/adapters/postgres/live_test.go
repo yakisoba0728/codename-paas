@@ -2,7 +2,9 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"strings"
@@ -10,6 +12,9 @@ import (
 	"time"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -20,10 +25,28 @@ const (
 	projectB = "00000000-0000-4000-8000-0000000000b2"
 )
 
-var scopeA = TenantScope{
-	OrgID:     "00000000-0000-4000-8000-00000000000a",
-	SubjectID: "00000000-0000-4000-8000-0000000000a1",
-	RequestID: "00000000-0000-4000-8000-0000000000c1",
+const (
+	orgA     = "00000000-0000-4000-8000-00000000000a"
+	subjectA = "00000000-0000-4000-8000-0000000000a1"
+)
+
+var fixturePath = flag.String("postgres-fixture", "", "path to the disposable fixture's role DSNs")
+
+var scopeA = fixtureScope()
+
+func fixtureScope() ports.TenantScope {
+	subject, err := model.NewSubject(ports.SubjectID(workID(subjectA)), model.SubjectHuman)
+	if err != nil {
+		panic(err)
+	}
+	scope, err := model.NewTenantScope(subject, work.ScopeOrganization, model.ScopeRef{
+		InstallationID: workID("00000000-0000-4000-8000-000000000001"),
+		OrganizationID: workID(orgA),
+	})
+	if err != nil {
+		panic(err)
+	}
+	return scope
 }
 
 func TestOpen_ActualRoleLogins(t *testing.T) {
@@ -51,16 +74,16 @@ func TestTenantTx_CommitAndReuse(t *testing.T) {
 	ctx, store := openFixture(t, API)
 	before := idleBackend(t, ctx, store)
 	const inserted = "00000000-0000-4000-8000-0000000000c3"
-	err := store.InTenantTx(ctx, scopeA, ReadWrite, func(ctx context.Context, tx TenantTx) error {
+	err := store.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
 		session := tx.Session()
-		if session.Scope() != scopeA || session.PrincipalID() != scopeA.SubjectID || session.TraceID() != scopeA.RequestID {
+		if session.Scope() != scopeA || session.PrincipalID() != scopeA.Subject().ID() || session.TraceID() != (ports.RequestID{}) {
 			return errors.New("transaction scope metadata differs")
 		}
-		read, err := tx.OrganizationName(ctx)
+		read, err := tx.(*tenantTx).organizationName(ctx)
 		if err != nil || read != "org-a" {
 			return fmt.Errorf("scoped organization = %q: %w", read, err)
 		}
-		return insertProject(ctx, tx, scopeA.OrgID, inserted, "committed")
+		return insertProject(ctx, tx, orgA, inserted, "committed")
 	})
 	requireOK(t, err)
 	requireSameBackend(t, ctx, store, before)
@@ -73,8 +96,8 @@ func TestTenantTx_RollbackAndReuse(t *testing.T) {
 	before := idleBackend(t, ctx, store)
 	const inserted = "00000000-0000-4000-8000-0000000000c4"
 	callbackErr := errors.New("fixture requests rollback")
-	err := store.InTenantTx(ctx, scopeA, ReadWrite, func(ctx context.Context, tx TenantTx) error {
-		if err := insertProject(ctx, tx, scopeA.OrgID, inserted, "rolled-back"); err != nil {
+	err := store.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		if err := insertProject(ctx, tx, orgA, inserted, "rolled-back"); err != nil {
 			return err
 		}
 		return callbackErr
@@ -92,8 +115,8 @@ func TestTenantTx_CanceledAndReuse(t *testing.T) {
 	const inserted = "00000000-0000-4000-8000-0000000000c5"
 	canceled, cancel := context.WithCancel(ctx)
 	defer cancel()
-	err := store.InTenantTx(canceled, scopeA, ReadWrite, func(ctx context.Context, tx TenantTx) error {
-		if err := insertProject(ctx, tx, scopeA.OrgID, inserted, "canceled"); err != nil {
+	err := store.InTenantTx(canceled, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		if err := insertProject(ctx, tx, orgA, inserted, "canceled"); err != nil {
 			return err
 		}
 		cancel()
@@ -108,8 +131,8 @@ func TestTenantTx_CanceledAndReuse(t *testing.T) {
 
 func TestTenantTx_ReadOnly(t *testing.T) {
 	ctx, store := openFixture(t, API)
-	err := store.InTenantTx(ctx, scopeA, ReadOnly, func(ctx context.Context, tx TenantTx) error {
-		return insertProject(ctx, tx, scopeA.OrgID, "00000000-0000-4000-8000-0000000000c6", "read-only")
+	err := store.InTenantTx(ctx, scopeA, ports.ReadOnly, func(ctx context.Context, tx ports.TenantTx) error {
+		return insertProject(ctx, tx, orgA, "00000000-0000-4000-8000-0000000000c6", "read-only")
 	})
 	requireState(t, err, "25006")
 	checkProject(t, ctx, store, projectA, "proj-a")
@@ -117,13 +140,13 @@ func TestTenantTx_ReadOnly(t *testing.T) {
 
 func TestTenantTx_BoundSessionAndForeignKey(t *testing.T) {
 	ctx, store := openFixture(t, API)
-	err := store.InTenantTx(ctx, scopeA, ReadWrite, func(ctx context.Context, tx TenantTx) error {
+	err := store.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
 		db := tx.(*tenantTx).queries
-		_, err := db.GetProjectName(ctx, sqlgen.GetProjectNameParams{OrgID: mustID(scopeA.OrgID), ProjectID: mustID(projectB)})
+		_, err := db.GetProjectName(ctx, sqlgen.GetProjectNameParams{OrgID: mustID(orgA), ProjectID: mustID(projectB)})
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("other tenant project visible: %w", err)
 		}
-		_, err = tx.ProjectName(ctx, "invalid-uuid")
+		_, err = tx.(*tenantTx).projectName(ctx, ports.ID{})
 		if !errors.Is(err, ErrTenantScope) {
 			return fmt.Errorf("invalid project ID accepted: %w", err)
 		}
@@ -134,21 +157,21 @@ func TestTenantTx_BoundSessionAndForeignKey(t *testing.T) {
 
 	err = store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		var count int
-		scope := sqlgen.SetTenantScopeParams{OrgID: mustID(scopeA.OrgID), SubjectID: mustID(scopeA.SubjectID)}
+		scope := sqlgen.SetTenantScopeParams{OrgID: mustID(orgA), SubjectID: mustID(subjectA)}
 		if err := sqlgen.New(tx).SetTenantScope(ctx, scope); err != nil {
 			return err
 		}
 		err := tx.QueryRow(ctx, `
 			SELECT count(*) FROM projects
 			WHERE current_setting('app.org_id') = $1 AND current_setting('app.subject_id') = $2
-		`, scopeA.OrgID, scopeA.SubjectID).Scan(&count)
+		`, orgA, subjectA).Scan(&count)
 		if err != nil || count < 1 {
 			return fmt.Errorf("organization or subject GUC missing: count %d: %w", count, err)
 		}
 		_, err = tx.Exec(ctx, `
 			INSERT INTO environments (org_id, project_id, id, name)
 			VALUES ($1, $2, '00000000-0000-4000-8000-0000000000c8', 'foreign-project')
-		`, mustID(scopeA.OrgID), mustID(projectB))
+		`, mustID(orgA), mustID(projectB))
 		return err
 	})
 	requireState(t, err, "23503")
@@ -182,11 +205,17 @@ func openFixture(t *testing.T, role Role) (context.Context, *Store) {
 
 func fixtureDSN(t *testing.T, role Role) string {
 	t.Helper()
-	dsn := os.Getenv("CN_TEST_PG_" + strings.ToUpper(strings.TrimPrefix(string(role), "codename_")) + "_DSN")
-	if dsn == "" {
+	if *fixturePath == "" {
 		t.Skip("run make test-migrations for the disposable PostgreSQL fixture")
 	}
-	return dsn
+	raw, err := os.ReadFile(*fixturePath)
+	requireOK(t, err)
+	var dsns map[Role]string
+	requireOK(t, json.Unmarshal(raw, &dsns))
+	if dsns[role] == "" {
+		t.Fatalf("fixture has no DSN for %s", role)
+	}
+	return dsns[role]
 }
 
 func idleBackend(t *testing.T, ctx context.Context, store *Store) uint32 {
@@ -214,15 +243,15 @@ func requireSameBackend(t *testing.T, ctx context.Context, store *Store, before 
 	}
 }
 
-func insertProject(ctx context.Context, tx TenantTx, organization, project, name string) error {
+func insertProject(ctx context.Context, tx ports.TenantTx, organization, project, name string) error {
 	params := sqlgen.InsertProjectParams{OrgID: mustID(organization), ProjectID: mustID(project), Name: name}
 	return tx.(*tenantTx).queries.InsertProject(ctx, params)
 }
 
 func checkProject(t *testing.T, ctx context.Context, store *Store, project, expected string) {
 	t.Helper()
-	err := store.InTenantTx(ctx, scopeA, ReadOnly, func(ctx context.Context, tx TenantTx) error {
-		name, err := tx.ProjectName(ctx, project)
+	err := store.InTenantTx(ctx, scopeA, ports.ReadOnly, func(ctx context.Context, tx ports.TenantTx) error {
+		name, err := tx.(*tenantTx).projectName(ctx, workID(project))
 		if expected == "" && errors.Is(err, ErrNotFound) {
 			return nil
 		}
@@ -249,7 +278,12 @@ func requireState(t *testing.T, err error, want string) {
 	}
 }
 
-func mustID(value string) pgtype.UUID {
-	id, _ := parseID(value)
+func workID(value string) work.ID {
+	id, err := work.ParseID(value)
+	if err != nil {
+		panic(err)
+	}
 	return id
 }
+
+func mustID(value string) pgtype.UUID { return postgresID(workID(value)) }

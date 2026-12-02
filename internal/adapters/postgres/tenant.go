@@ -3,10 +3,10 @@ package postgres
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -21,62 +21,29 @@ var (
 	ErrNotFound    = errors.New("postgres row not found in scope")
 )
 
-// TenantScope carries organization and principal identifiers from verified authorization.
-type TenantScope struct {
-	OrgID     string
-	SubjectID string
-	RequestID string
-}
-
-// TxMode selects the PostgreSQL transaction access mode.
-type TxMode uint8
-
-const (
-	ReadOnly TxMode = iota + 1
-	ReadWrite
-)
-
-// RLSSession identifies the scope bound to a database transaction.
-type RLSSession interface {
-	Scope() TenantScope
-	PrincipalID() string
-	TraceID() string
-}
-
-// TenantTx exposes scoped reads for the lifetime of the transaction callback.
-type TenantTx interface {
-	Session() RLSSession
-	OrganizationName(context.Context) (string, error)
-	ProjectName(context.Context, string) (string, error)
-}
-
 type session struct {
-	scope TenantScope
-	orgID pgtype.UUID
+	scope ports.TenantScope
 }
 
-func (s session) Scope() TenantScope  { return s.scope }
-func (s session) PrincipalID() string { return s.scope.SubjectID }
-func (s session) TraceID() string     { return s.scope.RequestID }
+func (s session) Scope() ports.TenantScope     { return s.scope }
+func (s session) PrincipalID() ports.SubjectID { return s.scope.Subject().ID() }
+
+// The shared scope has no request ID carrier yet.
+func (s session) TraceID() ports.RequestID { return ports.RequestID{} }
 
 type tenantTx struct {
 	session session
 	queries *sqlgen.Queries
 }
 
-var _ TenantTx = (*tenantTx)(nil)
+var _ ports.TenantTx = (*tenantTx)(nil)
 
 // InTenantTx binds organization and principal scope before invoking fn on the same connection.
-func (store *Store) InTenantTx(ctx context.Context, scope TenantScope, mode TxMode, fn func(context.Context, TenantTx) error) error {
-	orgID, err := parseID(scope.OrgID)
-	if err != nil {
+func (store *Store) InTenantTx(ctx context.Context, scope ports.TenantScope, mode ports.TxMode, fn func(context.Context, ports.TenantTx) error) error {
+	if !scope.Valid() {
 		return ErrTenantScope
 	}
-	subjectID, err := parseID(scope.SubjectID)
-	if err != nil {
-		return ErrTenantScope
-	}
-	options, err := mode.options()
+	options, err := transactionOptions(mode)
 	if err != nil {
 		return err
 	}
@@ -84,13 +51,16 @@ func (store *Store) InTenantTx(ctx context.Context, scope TenantScope, mode TxMo
 		return ErrTxCallback
 	}
 
-	scope.OrgID, scope.SubjectID = orgID.String(), subjectID.String()
 	return store.inTx(ctx, options, func(tx pgx.Tx) error {
 		queries := sqlgen.New(tx.Conn()).WithTx(tx)
-		if err := queries.SetTenantScope(ctx, sqlgen.SetTenantScopeParams{OrgID: orgID, SubjectID: subjectID}); err != nil {
+		binding := sqlgen.SetTenantScopeParams{
+			OrgID:     postgresID(scope.Ref().OrganizationID),
+			SubjectID: postgresID(ports.ID(scope.Subject().ID())),
+		}
+		if err := queries.SetTenantScope(ctx, binding); err != nil {
 			return databaseError("could not bind tenant scope", err)
 		}
-		return fn(ctx, &tenantTx{session: session{scope: scope, orgID: orgID}, queries: queries})
+		return fn(ctx, &tenantTx{session: session{scope: scope}, queries: queries})
 	})
 }
 
@@ -135,38 +105,37 @@ func rollback(ctx context.Context, conn *pgxpool.Conn, tx pgx.Tx) error {
 	return nil
 }
 
-func parseID(value string) (pgtype.UUID, error) {
-	var id pgtype.UUID
-	if err := id.Scan(value); err != nil || id.Bytes == ([16]byte{}) || !strings.EqualFold(value, id.String()) {
-		return pgtype.UUID{}, ErrTenantScope
-	}
-	return id, nil
+func postgresID(id ports.ID) pgtype.UUID {
+	return pgtype.UUID{Bytes: id, Valid: id != (ports.ID{})}
 }
 
-func (mode TxMode) options() (pgx.TxOptions, error) {
+func transactionOptions(mode ports.TxMode) (pgx.TxOptions, error) {
 	switch mode {
-	case ReadOnly:
+	case ports.ReadOnly:
 		return pgx.TxOptions{AccessMode: pgx.ReadOnly}, nil
-	case ReadWrite:
+	case ports.ReadWrite:
 		return pgx.TxOptions{AccessMode: pgx.ReadWrite}, nil
 	default:
 		return pgx.TxOptions{}, ErrTxMode
 	}
 }
 
-func (tx *tenantTx) Session() RLSSession { return tx.session }
+func (tx *tenantTx) Session() ports.RLSSession { return tx.session }
 
-func (tx *tenantTx) OrganizationName(ctx context.Context) (string, error) {
-	name, err := tx.queries.GetOrganizationName(ctx, tx.session.orgID)
+func (tx *tenantTx) organizationName(ctx context.Context) (string, error) {
+	name, err := tx.queries.GetOrganizationName(ctx, postgresID(tx.session.scope.Ref().OrganizationID))
 	return name, rowError("could not read organization", err)
 }
 
-func (tx *tenantTx) ProjectName(ctx context.Context, projectID string) (string, error) {
-	id, err := parseID(projectID)
-	if err != nil {
-		return "", err
+func (tx *tenantTx) projectName(ctx context.Context, id ports.ID) (string, error) {
+	ref := tx.session.scope.Ref()
+	if id == (ports.ID{}) {
+		return "", ErrTenantScope
 	}
-	name, err := tx.queries.GetProjectName(ctx, sqlgen.GetProjectNameParams{OrgID: tx.session.orgID, ProjectID: id})
+	if ref.ProjectID != (ports.ID{}) && ref.ProjectID != id {
+		return "", ErrNotFound
+	}
+	name, err := tx.queries.GetProjectName(ctx, sqlgen.GetProjectNameParams{OrgID: postgresID(ref.OrganizationID), ProjectID: postgresID(id)})
 	return name, rowError("could not read project", err)
 }
 
