@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/version"
 	gateway "sigs.k8s.io/gateway-api/apis/v1"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
@@ -21,7 +22,7 @@ const gatewayAPI = "/apis/gateway.networking.k8s.io"
 
 func (e *Executor) Capabilities(ctx context.Context, target runtime.TargetRef) (runtime.CapabilitySet, error) {
 	if target != e.config.Target {
-		return runtime.CapabilitySet{}, ErrWrongTarget
+		return runtime.CapabilitySet{}, errcode.RUN002
 	}
 	c := runtime.CapabilitySet{
 		Runtime: work.RuntimeKubernetes, RoutingProfile: e.config.Profile,
@@ -99,6 +100,7 @@ func (e *Executor) checkIngress(ctx context.Context, c *runtime.CapabilitySet) {
 		unverified(c, "ingress_api")
 		return
 	}
+	c.APIVersion = "v1"
 	c.APIs = []string{"networking.k8s.io/v1"}
 	class, err := e.kube.NetworkingV1().IngressClasses().Get(ctx, e.config.Class, meta.GetOptions{})
 	if err != nil || class.Spec.Controller != e.config.Controller {
@@ -111,6 +113,7 @@ func (e *Executor) checkGateway(ctx context.Context, c *runtime.CapabilitySet, n
 		unverified(c, "gateway_api")
 		return
 	}
+	c.APIVersion = "v1"
 	c.APIs = []string{"gateway.networking.k8s.io/v1"}
 	class, err := e.gateway.GatewayClasses().Get(ctx, e.config.Class, meta.GetOptions{})
 	if err != nil || string(class.Spec.ControllerName) != e.config.Controller ||

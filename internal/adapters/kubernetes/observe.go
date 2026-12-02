@@ -9,16 +9,17 @@ import (
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gateway "sigs.k8s.io/gateway-api/apis/v1"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
 func (e *Executor) Observe(ctx context.Context, target runtime.TargetRef, ref runtime.ResourceRef) (runtime.Observation, error) {
 	if target != e.config.Target {
-		return runtime.Observation{}, ErrWrongTarget
+		return runtime.Observation{}, errcode.RUN002
 	}
 	capabilities, err := e.Capabilities(ctx, target)
-	observation := runtime.Observation{Target: target, Resource: ref, Capabilities: capabilities, ObservedAt: time.Now().UTC()}
+	observation := runtime.Observation{Target: target, Resource: ref, Kubernetes: &runtime.KubernetesObservation{Capabilities: capabilities}, ObservedAt: time.Now().UTC()}
 	if len(capabilities.Diagnostics) > 0 {
 		observation.Conditions = []work.ResourceCondition{work.ResourceIsolationDegraded}
 	}

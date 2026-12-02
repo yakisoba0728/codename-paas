@@ -4,6 +4,7 @@ package kubernetes
 import (
 	"fmt"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
@@ -18,10 +19,17 @@ func (Planner) Validate(placement runtime.ResolvedPlacement, capabilities runtim
 }
 
 func (Planner) Plan(placement runtime.ResolvedPlacement, observation runtime.Observation) (runtime.RuntimePlan, error) {
-	if observation.Target != placement.Target && !requiresExclusivePlacement(placement.Kubernetes) {
+	if (observation.Target != (runtime.TargetRef{}) && observation.Target != placement.Target) ||
+		(observation.Resource.ID != (runtime.ID{}) && observation.Resource.ID != placement.Resource.ID) {
+		return runtime.RuntimePlan{}, errcode.RUN002
+	}
+	var capabilities runtime.CapabilitySet
+	if observation.Kubernetes != nil {
+		capabilities = observation.Kubernetes.Capabilities
+	} else if !requiresExclusivePlacement(placement.Kubernetes) {
 		return runtime.RuntimePlan{}, fmt.Errorf("%w: target observation required", runtime.ErrObservationOnly)
 	}
-	result, diagnostics := plan(placement, observation.Capabilities)
+	result, diagnostics := plan(placement, capabilities)
 	if len(diagnostics) == 0 {
 		return result, nil
 	}
@@ -38,6 +46,12 @@ func (Planner) Plan(placement runtime.ResolvedPlacement, observation runtime.Obs
 
 func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet) (runtime.RuntimePlan, runtime.Diagnostics) {
 	settings := placement.Kubernetes
+	if requiresExclusivePlacement(settings) {
+		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: "unsupported", Field: "F-PLC-009"}}
+	}
+	if settings == nil {
+		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: "invalid", Field: "placement"}}
+	}
 	revision := runtime.KubernetesRevision{
 		Ref: placement.Resource, RevisionID: placement.RevisionID, Repository: settings.Repository,
 		Digest: placement.ImageDigest, Replicas: settings.Replicas, Port: settings.Port,
@@ -46,9 +60,7 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet)
 		Ref: placement.Resource, Hostname: settings.Hostname, Profile: capability.RoutingProfile, Port: settings.Port,
 	}
 	switch {
-	case requiresExclusivePlacement(settings):
-		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: "unsupported", Field: "F-PLC-009"}}
-	case capability.Runtime != work.RuntimeKubernetes || placement.Target.Kind != work.RuntimeKubernetes:
+	case capability.Unsupported || capability.Runtime != work.RuntimeKubernetes || placement.Target.Kind != work.RuntimeKubernetes:
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: "unsupported", Field: "runtime"}}
 	case capability.RoutingProfile != runtime.ProfileGateway && capability.RoutingProfile != runtime.ProfileIngress:
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: "unsupported", Field: "routing_profile"}}
@@ -64,6 +76,6 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet)
 	}, nil
 }
 
-func requiresExclusivePlacement(settings runtime.KubernetesPlacement) bool {
-	return settings.FixedNode != "" || settings.ExclusiveVolume || settings.SingleWriter
+func requiresExclusivePlacement(settings *runtime.KubernetesPlacement) bool {
+	return settings != nil && (settings.FixedNode != "" || settings.ExclusiveVolume || settings.SingleWriter)
 }

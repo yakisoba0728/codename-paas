@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
@@ -31,10 +32,16 @@ func TestPlacementProfiles(t *testing.T) {
 		}, wantErr: runtime.ErrUnsupported, code: "unsupported"},
 		{name: "unknown profile", profile: "unknown", wantErr: runtime.ErrUnsupported, code: "unsupported"},
 		{name: "unverified", configure: func(_ *runtime.ResolvedPlacement, o *runtime.Observation) {
-			o.Capabilities.Diagnostics = runtime.Diagnostics{{Code: "unverified", Field: "psa"}}
+			o.Kubernetes.Capabilities.Diagnostics = runtime.Diagnostics{{Code: "unverified", Field: "psa"}}
 		}, wantErr: runtime.ErrObservationOnly, code: "observation_only"},
 		{name: "wrong observation", configure: func(_ *runtime.ResolvedPlacement, o *runtime.Observation) {
 			o.Target.TargetID = work.ID{99}
+		}, wantErr: errcode.RUN002},
+		{name: "missing Kubernetes placement", configure: func(p *runtime.ResolvedPlacement, _ *runtime.Observation) {
+			p.Kubernetes = nil
+		}, wantErr: runtime.ErrInvalidPlacement, code: "invalid"},
+		{name: "missing Kubernetes observation", configure: func(_ *runtime.ResolvedPlacement, o *runtime.Observation) {
+			o.Kubernetes = nil
 		}, wantErr: runtime.ErrObservationOnly},
 		{name: "tagged repository", configure: func(p *runtime.ResolvedPlacement, _ *runtime.Observation) {
 			p.Kubernetes.Repository = "registry.example/app:tag"
@@ -48,12 +55,16 @@ func TestPlacementProfiles(t *testing.T) {
 			if tt.configure != nil {
 				tt.configure(&placement, &observation)
 			}
+			capabilities := runtime.CapabilitySet{}
+			if observation.Kubernetes != nil {
+				capabilities = observation.Kubernetes.Capabilities
+			}
 			p := Planner{}
 			result, err := p.Plan(placement, observation)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("plan error = %v, want %v", err, tt.wantErr)
 			}
-			diagnostics := p.Validate(placement, observation.Capabilities)
+			diagnostics := p.Validate(placement, capabilities)
 			if tt.wantErr != nil {
 				assertRejected(t, result, diagnostics, tt.code)
 				return
@@ -61,7 +72,7 @@ func TestPlacementProfiles(t *testing.T) {
 			if len(diagnostics) != 0 {
 				t.Fatalf("valid plan diagnostics: %+v", diagnostics)
 			}
-			assertEffects(t, result, placement, observation.Capabilities.RoutingProfile)
+			assertEffects(t, result, placement, capabilities.RoutingProfile)
 			retry, err := p.Plan(placement, observation)
 			if err != nil || !reflect.DeepEqual(result, retry) {
 				t.Fatalf("planning changed for identical input: %+v %v", retry, err)
@@ -105,12 +116,12 @@ func placementFixture(profile string) (runtime.ResolvedPlacement, runtime.Observ
 	placement := runtime.ResolvedPlacement{
 		Target: target, Resource: work.ResourceRef{ID: work.ID{3}, Generation: 1, Fence: 1},
 		RevisionID: work.ID{4}, ImageDigest: work.Digest{5},
-		Kubernetes: runtime.KubernetesPlacement{
+		Kubernetes: &runtime.KubernetesPlacement{
 			Repository: "registry.example/app", Replicas: 2, Port: 8080, Hostname: "app.test",
 		},
 	}
-	observation := runtime.Observation{Target: target, Capabilities: runtime.CapabilitySet{
-		Runtime: work.RuntimeKubernetes, RoutingProfile: profile,
+	observation := runtime.Observation{Target: target, Kubernetes: &runtime.KubernetesObservation{
+		Capabilities: runtime.CapabilitySet{Runtime: work.RuntimeKubernetes, RoutingProfile: profile},
 	}}
 	return placement, observation
 }

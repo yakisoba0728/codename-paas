@@ -28,6 +28,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	planner "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
 	"github.com/codename-dev/codename/internal/testkit"
+	runtimeconformance "github.com/codename-dev/codename/test/integration/runtime"
 )
 
 const hostname = "route.r3b.test"
@@ -127,7 +128,7 @@ func fixturePlacement(target work.TargetRef) runtime.ResolvedPlacement {
 	return runtime.ResolvedPlacement{
 		Resource: work.ResourceRef{ID: work.ID{4}, Generation: 1, Fence: 1},
 		Target:   target, ApplicationID: work.ID{4}, RevisionID: work.ID{5}, ImageDigest: image,
-		Kubernetes: runtime.KubernetesPlacement{
+		Kubernetes: &runtime.KubernetesPlacement{
 			Repository: "docker.io/traefik/whoami", Replicas: 1, Port: 80, Hostname: hostname,
 		},
 	}
@@ -140,7 +141,7 @@ func assertObservationOnly(t *testing.T, limited *rest.Config, config adapter.Co
 	check(t, err)
 	observation, err := view.Observe(t.Context(), config.Target, placement.Resource)
 	check(t, err)
-	if observation.Ready || len(observation.Capabilities.Diagnostics) == 0 {
+	if observation.Ready || observation.Kubernetes == nil || len(observation.Kubernetes.Capabilities.Diagnostics) == 0 {
 		t.Fatalf("expected observation-only capability: %+v", observation)
 	}
 	ready := observationWithCapability(config.Target, config.Profile)
@@ -157,6 +158,8 @@ func assertObservationOnly(t *testing.T, limited *rest.Config, config adapter.Co
 
 func assertUnsupported(t *testing.T, executor *adapter.Executor, limited client.Interface, ns string, placement runtime.ResolvedPlacement) {
 	t.Helper()
+	settings := *placement.Kubernetes
+	placement.Kubernetes = &settings
 	placement.Kubernetes.ExclusiveVolume = true
 	placement.Kubernetes.FixedNode = "fixed"
 	placement.Kubernetes.SingleWriter = true
@@ -181,7 +184,7 @@ func assertForeignService(t *testing.T, executor *adapter.Executor, admin client
 	check(t, err)
 	capabilities, err := executor.Capabilities(t.Context(), placement.Target)
 	check(t, err)
-	result, err := (planner.Planner{}).Plan(placement, runtime.Observation{Target: placement.Target, Capabilities: capabilities})
+	result, err := (planner.Planner{}).Plan(placement, runtime.Observation{Target: placement.Target, Kubernetes: &runtime.KubernetesObservation{Capabilities: capabilities}})
 	check(t, err)
 	receipt, err := executor.Apply(t.Context(), envelope(t, placement.Target, result.Actions[0]))
 	if !errors.Is(err, adapter.ErrForeignResource) || receipt.Outcome != runtime.OutcomeRejected {
@@ -197,14 +200,23 @@ func assertForeignService(t *testing.T, executor *adapter.Executor, admin client
 
 func observationWithCapability(target runtime.TargetRef, profile string) runtime.Observation {
 	return runtime.Observation{
-		Target: target, Capabilities: runtime.CapabilitySet{Runtime: target.Kind, RoutingProfile: profile},
+		Target: target, Kubernetes: &runtime.KubernetesObservation{
+			Capabilities: runtime.CapabilitySet{Runtime: target.Kind, RoutingProfile: profile},
+		},
 	}
 }
 
 func deploy(t *testing.T, executor *adapter.Executor, limited client.Interface, config adapter.Config, placement runtime.ResolvedPlacement) {
 	t.Helper()
 	start := time.Now()
-	first := applyAndWait(t, executor, placement)
+	if !t.Run("IR3-D-01", func(t *testing.T) { checkConformance(t, executor, config, placement) }) {
+		return
+	}
+	observation, err := executor.Observe(t.Context(), placement.Target, placement.Resource)
+	check(t, err)
+	initial, err := (planner.Planner{}).Plan(placement, observation)
+	check(t, err)
+	first := envelope(t, placement.Target, initial.Actions[0])
 	t.Logf("%s %s: restricted connector applied resources and observed CA/DNS-validated HTTPS after %s",
 		config.Namespace, config.Profile, time.Since(start).Round(time.Millisecond))
 	service, err := limited.CoreV1().Services(config.Namespace).Get(t.Context(), objectName(placement.Resource), meta.GetOptions{})
@@ -228,18 +240,34 @@ func deploy(t *testing.T, executor *adapter.Executor, limited client.Interface, 
 	}
 }
 
-func applyAndWait(t *testing.T, executor *adapter.Executor, placement runtime.ResolvedPlacement) runtime.VerifiedEnvelope {
+func checkConformance(t *testing.T, executor *adapter.Executor, config adapter.Config, placement runtime.ResolvedPlacement) {
+	t.Helper()
+	api := "networking.k8s.io/v1"
+	if config.Profile == runtime.ProfileGateway {
+		api = "gateway.networking.k8s.io/v1"
+	}
+	runtimeconformance.Run(t, runtimeconformance.Fixture{
+		Planner: planner.Planner{}, Executor: executor, Placement: placement,
+		WorkKey: work.WorkKey{
+			InstallationID: config.Installation, OrganizationID: work.ID{6}, OperationID: work.ID{7}, TargetID: placement.Target.TargetID,
+		},
+		WantCapabilities: runtime.CapabilitySet{
+			Runtime: work.RuntimeKubernetes, Version: "v1.37.2+k3s1", APIVersion: "v1",
+			RoutingProfile: config.Profile, Controller: config.Controller, Class: config.Class, APIs: []string{api},
+		},
+		WantActions:  []work.ActionKind{work.ActionEnsureRevision, work.ActionApplyRoute},
+		RequireReady: true, Timeout: 90 * time.Second,
+	})
+}
+
+func applyAndWait(t *testing.T, executor *adapter.Executor, placement runtime.ResolvedPlacement) {
 	t.Helper()
 	observation, err := executor.Observe(t.Context(), placement.Target, placement.Resource)
 	check(t, err)
 	plan, err := (planner.Planner{}).Plan(placement, observation)
 	check(t, err)
-	var first runtime.VerifiedEnvelope
-	for i, action := range plan.Actions {
+	for _, action := range plan.Actions {
 		input := envelope(t, placement.Target, action)
-		if i == 0 {
-			first = input
-		}
 		receipt, err := executor.Apply(t.Context(), input)
 		check(t, err)
 		if receipt.Outcome != runtime.OutcomeObserved || receipt.ObservedAt.IsZero() {
@@ -256,7 +284,6 @@ func applyAndWait(t *testing.T, executor *adapter.Executor, placement runtime.Re
 	if err != nil {
 		t.Fatalf("last observation: %+v, error: %v: %v", last, lastErr, err)
 	}
-	return first
 }
 
 func objectName(ref runtime.ResourceRef) string {

@@ -22,6 +22,10 @@ var (
 	repositoryName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+$`)
 )
 
+type KubernetesObservation struct {
+	Capabilities CapabilitySet
+}
+
 type KubernetesPlacement struct {
 	Repository      string
 	Port            uint16

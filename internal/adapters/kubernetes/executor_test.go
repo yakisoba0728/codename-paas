@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
@@ -134,13 +135,13 @@ func TestRouteChecksBackendAndProfile(t *testing.T) {
 
 func TestWrongTarget(t *testing.T) {
 	executor, _ := fixtureExecutor(t, runtime.ProfileGateway)
-	if _, err := executor.Observe(t.Context(), runtime.TargetRef{}, fixtureRef()); !errors.Is(err, ErrWrongTarget) {
+	if _, err := executor.Observe(t.Context(), runtime.TargetRef{}, fixtureRef()); !errors.Is(err, errcode.RUN002) {
 		t.Fatalf("observe: %v", err)
 	}
-	if _, err := executor.Capabilities(t.Context(), runtime.TargetRef{}); !errors.Is(err, ErrWrongTarget) {
+	if _, err := executor.Capabilities(t.Context(), runtime.TargetRef{}); !errors.Is(err, errcode.RUN002) {
 		t.Fatalf("capabilities: %v", err)
 	}
-	if _, err := executor.Apply(t.Context(), runtime.VerifiedEnvelope{}); !errors.Is(err, ErrWrongTarget) {
+	if _, err := executor.Apply(t.Context(), runtime.VerifiedEnvelope{}); !errors.Is(err, errcode.RUN002) {
 		t.Fatalf("apply: %v", err)
 	}
 }

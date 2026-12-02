@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	gatewayclient "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned/typed/apis/v1"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
@@ -26,7 +27,6 @@ const (
 )
 
 var (
-	ErrWrongTarget     = errors.New("wrong Kubernetes target")
 	ErrForeignResource = errors.New("resource is outside Kubernetes connector ownership")
 	ErrStaleResource   = errors.New("stale Kubernetes resource generation or fence")
 	ErrBackend         = errors.New("unavailable Kubernetes route backend")
@@ -99,7 +99,7 @@ func (c Config) valid() bool {
 
 func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope) (runtime.Receipt, error) {
 	if envelope.Target() != e.config.Target || envelope.Key().InstallationID != e.config.Installation {
-		return reject(runtime.ResourceRef{}, "wrong_target", ErrWrongTarget)
+		return reject(runtime.ResourceRef{}, string(errcode.RUN002), errcode.RUN002)
 	}
 	switch action := envelope.Action().(type) {
 	case runtime.KubernetesRevision:
