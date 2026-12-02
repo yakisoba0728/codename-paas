@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+export GOWORK=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly
+export PYTHONUTF8=1
+
+binaries=(codename-server codename-agent codename)
+quality=tools/quality
+install_tool=./scripts/ci/install-tool
+
+preflight() {
+    local required
+    required=$(awk -F '|' '$1 == "toolchain" && $2 == "go" { print $3 }' tools/versions.lock)
+    if [[ $(go env GOVERSION) != "$required" ]]; then
+        printf 'CI에는 %s가 필요합니다.\n' "$required" >&2
+        return 2
+    fi
+    if [[ ${PROVIDER_MODE:-mock} != mock ]]; then
+        printf '이 게이트는 PROVIDER_MODE=mock을 사용합니다.\n' >&2
+        return 2
+    fi
+    command -v python3 flock git gcc >/dev/null
+    printf '커밋 %s, Go %s\n' "$(git rev-parse HEAD)" "$required"
+}
+
+changed_go() {
+    git diff --name-only --diff-filter=ACMRT -z "${CI_BASE:-HEAD}" -- '*.go'
+    git ls-files --others --exclude-standard -z -- '*.go'
+}
+
+lint() {
+    local lint_tool staticcheck
+    lint_tool=$("$install_tool" golangci-lint)
+    staticcheck=$("$install_tool" staticcheck)
+
+    # golangci-lint run은 v2의 gofmt 포맷터 차이도 검사한다.
+    "$lint_tool" config verify --config .golangci.yml
+    "$lint_tool" run --config .golangci.yml ./...
+    "$staticcheck" ./...
+    python3 -I "$quality/check-suppressions.py" .
+
+    changed_go | sort -zu | while IFS= read -r -d '' path; do
+        [[ -f "$path" && ! -L "$path" ]] || continue
+        printf '%s\0' "$path"
+        cat -- "$path"
+        printf '\0'
+    done | go run "./$quality"
+}
+
+build() {
+    go mod verify
+    CGO_ENABLED=0 go build -trimpath -p 8 ./...
+    CGO_ENABLED=0 go build -trimpath -p 8 -o bin/ ./cmd/...
+}
+
+arch_lint() {
+    local arch
+    arch=$("$install_tool" go-arch-lint)
+    "$arch" check --arch-file .go-arch-lint.yml
+    CGO_ENABLED=0 python3 -I "$quality/binary-deps.py"
+}
+
+regression() {
+    local arch lint_tool
+    arch=$("$install_tool" go-arch-lint)
+    lint_tool=$("$install_tool" golangci-lint)
+    python3 -I "$quality/go-boundaries.py" "$arch" "$lint_tool"
+}
+
+coverage() {
+    go test -p 8 -parallel 4 "$@" -covermode=atomic -coverprofile="$evidence/coverage.out" ./...
+    python3 -I "$quality/coverage.py" "$evidence/coverage.out"
+}
+
+vuln() {
+    local scanner
+    scanner=$("$install_tool" govulncheck)
+    date -u '+권고 DB 조회 시작 %Y-%m-%dT%H:%M:%SZ'
+    "$scanner" -format text -show=version,verbose ./... | tee "$evidence/govulncheck.txt"
+}
+
+sec() {
+    local scanner
+    scanner=$("$install_tool" gosec)
+    python3 -I "$quality/check-suppressions.py" .
+    "$scanner" -severity high -color=false -exclude-generated ./...
+    "$scanner" -include=G107,G204,G304,G402 -severity low -color=false -exclude-generated ./...
+}
+
+sbom() {
+    local scanner binary
+    local -a reports=()
+    scanner=$("$install_tool" syft)
+    export SYFT_CHECK_FOR_APP_UPDATE=false
+    export SYFT_GOLANG_SEARCH_LOCAL_MOD_CACHE_LICENSES=true
+    export SYFT_GOLANG_LOCAL_MOD_CACHE_DIR
+    SYFT_GOLANG_LOCAL_MOD_CACHE_DIR=$(go env GOMODCACHE)
+    for binary in "${binaries[@]}"; do
+        reports+=("$evidence/$binary.sbom.json")
+        "$scanner" scan "file:bin/$binary" --quiet -o "syft-json=${reports[-1]}"
+    done
+    python3 -I "$quality/licenses.py" "${reports[@]}"
+}
+
+unavailable() {
+    printf '%s 게이트는 IR-0 빌드·부팅 단위에 아직 연결되지 않았습니다.\n' "$1" >&2
+    return 2
+}
+
+run() {
+    printf '\n[%s]\n' "$1"
+    case "$1" in
+        ci-preflight) preflight ;;
+        vet) go vet ./... ;;
+        lint) lint ;;
+        build) build ;;
+        arch-lint|check-boundaries) arch_lint ;;
+        test) go test -p 8 -parallel 4 ./... ;;
+        test-race) coverage -race ;;
+        cover) coverage ;;
+        vuln) vuln ;;
+        sec) sec ;;
+        scan-security) run build; run vuln; run sec; run sbom ;;
+        sbom) sbom ;;
+        test-regression) regression ;;
+        boot-smoke) python3 -I "$quality/boot-smoke.py" ;;
+        ci-pr) round_zero ;;
+        ci-round)
+            if [[ ${IR:-} != 0 ]]; then
+                printf '현재 연결된 회차는 IR=0입니다.\n' >&2
+                return 2
+            fi
+            round_zero
+            ;;
+        gen|generate|check-contracts|check-generated|test-migrations|test-docker|test-k3s|test-providers|test-e2e|test-upgrade-restore|ci-nightly|ci-rc|ci-clean)
+            unavailable "$1" ;;
+        *) printf '알 수 없는 게이트 %s\n' "$1" >&2; return 2 ;;
+    esac
+}
+
+round_zero() {
+    local gate
+    if [[ -n ${CI_BASE:-} ]]; then
+        python3 -I "$quality/test-changes.py" "$CI_BASE"
+    fi
+    for gate in ci-preflight vet lint build arch-lint test-regression test-race boot-smoke vuln sec; do
+        run "$gate"
+    done
+    run sbom
+}
+
+target=${1:?게이트 이름을 지정하세요.}
+case "$target" in
+    ci-pr|ci-round|cover|test-race|vuln|scan-security)
+        mkdir -p dist/ci
+        evidence=$(mktemp -d dist/ci/run.XXXXXXXX)
+        printf '게이트 증거 %s\n' "$evidence"
+        run "$target" 2>&1 | tee "$evidence/run.log"
+        ;;
+    *) run "$target" ;;
+esac

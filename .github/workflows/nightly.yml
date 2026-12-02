@@ -1,0 +1,11 @@
+name: Nightly IR-0 precheck
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  precheck:
+    uses: ./.github/workflows/ir0.yml

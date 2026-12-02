@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+name=${1:?도구 이름을 지정하세요.}
+lock=tools/versions.lock
+entry=$(awk -F '|' -v name="$name" '$1 == "tool" && $2 == name { print $3 "|" $4; found++ } END { if (found != 1) exit 1 }' "$lock") || {
+    printf '버전 잠금 파일에 도구가 하나만 등록되어야 합니다. %s\n' "$name" >&2
+    exit 2
+}
+IFS='|' read -r package version <<<"$entry"
+compiler=$(awk -F '|' '$1 == "toolchain" && $2 == "go" { print $3 }' "$lock")
+export GOWORK=off GOTOOLCHAIN=local
+if [[ $(go env GOVERSION) != "$compiler" ]]; then
+    printf '도구 설치에는 %s가 필요합니다.\n' "$compiler" >&2
+    exit 2
+fi
+
+target="$PWD/bin/tools/$compiler/$(go env GOHOSTOS)-$(go env GOHOSTARCH)/$name/$version"
+mkdir -p "$target"
+exec 9>"$target/install.lock"
+flock 9
+
+if [[ ! -x "$target/$name" ]]; then
+    staging=$(mktemp -d "$target/.install.XXXXXXXX")
+    trap 'rm -rf -- "$staging"' EXIT
+    GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH)         GOBIN="$staging" GOFLAGS=-trimpath GOSUMDB=sum.golang.org GONOSUMDB=         go install "$package@$version" >&2
+    mv -- "$staging/$name" "$target/$name"
+fi
+printf '%s\n' "$target/$name"
