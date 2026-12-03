@@ -9,6 +9,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// HoldUnacknowledged blocks further effects after the receipt window closes.
+func (store *Store) HoldUnacknowledged(ctx context.Context, org ports.ID) error {
+	return store.inWorkerTx(ctx, org, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		return store.holdUnacknowledged(ctx, q, org)
+	})
+}
+
 func (store *Store) holdUnacknowledged(ctx context.Context, q *sqlgen.Queries, org ports.ID) error {
 	params := sqlgen.ExpiredAcknowledgementsParams{OrgID: postgresID(org)}
 	candidates, err := q.ExpiredAcknowledgements(ctx, params)

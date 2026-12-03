@@ -12,6 +12,13 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 )
 
+type handlerCase struct {
+	name       string
+	acquireErr error
+	renewErr   error
+	executeErr error
+}
+
 type leasesFixture struct {
 	acquireErr error
 	renewErr   error
@@ -35,53 +42,51 @@ func (f *leasesFixture) Complete(_ context.Context, fence ports.LeaseFence, _ po
 }
 
 func TestStepHandlerUsesRefreshedFence(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		acquireErr error
-		renewErr   error
-		executeErr error
-	}{
+	for _, tc := range []handlerCase{
 		{name: "complete"},
 		{name: "acquire failure", acquireErr: errcode.WORK003},
 		{name: "lost lease", renewErr: errcode.AGENT003},
 		{name: "effect failure", executeErr: errcode.PLATFORM002},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				f := &leasesFixture{acquireErr: tc.acquireErr, renewErr: tc.renewErr}
-				holder, org := ports.ID{1}, ports.ID{2}
-				var issued ports.LeaseFence
-				h := StepHandler{
-					Leases: f, HolderID: holder, RenewEvery: time.Second,
-					Execute: func(ctx context.Context, fence ports.LeaseFence) (ports.StepReceipt, error) {
-						issued = fence
-						timer := time.NewTimer(1500 * time.Millisecond)
-						defer timer.Stop()
-						select {
-						case <-ctx.Done():
-							return ports.StepReceipt{}, ctx.Err()
-						case <-timer.C:
-							return ports.StepReceipt{}, tc.executeErr
-						}
-					},
-				}
-				expect := cmp.Or(tc.acquireErr, tc.renewErr, tc.executeErr)
-				err := h.Handle(t.Context(), ports.DispatchNotice{DispatchRef: ports.DispatchRef{OrganizationID: org}})
-				if !errors.Is(err, expect) {
-					t.Fatalf("handler error=%v want=%v", err, expect)
-				}
-				if expect == nil && (!f.renewed || !f.completed.ExpiresAt.After(issued.ExpiresAt) ||
-					f.completed.Key.HolderID != holder || f.completed.Key.OrganizationID != org) {
-					t.Fatalf("completion failed to use a renewed scoped lease: %+v", f.completed)
-				}
-				if expect != nil && f.completed != (ports.LeaseFence{}) {
-					t.Fatal("failed execution advanced work")
-				}
-			})
+			synctest.Test(t, func(t *testing.T) { ensureHandlerOutcome(t, tc) })
 		})
 	}
 	if err := (StepHandler{}).Handle(t.Context(), ports.DispatchNotice{}); !errors.Is(err, errcode.REQ006) {
 		t.Fatalf("invalid handler: %v", err)
+	}
+}
+
+func ensureHandlerOutcome(t *testing.T, tc handlerCase) {
+	t.Helper()
+	f := &leasesFixture{acquireErr: tc.acquireErr, renewErr: tc.renewErr}
+	holder, org := ports.ID{1}, ports.ID{2}
+	var issued ports.LeaseFence
+	h := StepHandler{
+		Leases: f, HolderID: holder, RenewEvery: time.Second,
+		Execute: func(ctx context.Context, fence ports.LeaseFence) (ports.StepReceipt, error) {
+			issued = fence
+			timer := time.NewTimer(1500 * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return ports.StepReceipt{}, ctx.Err()
+			case <-timer.C:
+				return ports.StepReceipt{}, tc.executeErr
+			}
+		},
+	}
+	expect := cmp.Or(tc.acquireErr, tc.renewErr, tc.executeErr)
+	err := h.Handle(t.Context(), ports.DispatchNotice{DispatchRef: ports.DispatchRef{OrganizationID: org}})
+	if !errors.Is(err, expect) {
+		t.Fatalf("handler error=%v want=%v", err, expect)
+	}
+	if expect == nil && (!f.renewed || !f.completed.ExpiresAt.After(issued.ExpiresAt) ||
+		f.completed.Key.HolderID != holder || f.completed.Key.OrganizationID != org) {
+		t.Fatalf("completion failed to use a renewed scoped lease: %+v", f.completed)
+	}
+	if expect != nil && f.completed != (ports.LeaseFence{}) {
+		t.Fatal("failed execution advanced work")
 	}
 }
 

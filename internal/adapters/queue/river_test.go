@@ -86,18 +86,20 @@ func TestRiverDeliveryDisposition(t *testing.T) {
 			return tc.input
 		}}
 		err := w.Work(t.Context(), &river.Job[stepDelivery]{Args: args})
-		switch want := tc.want.(type) {
-		case *river.JobSnoozeError:
-			if !errors.As(err, &want) || want.Duration != time.Second {
+		var snooze *river.JobSnoozeError
+		var cancel *river.JobCancelError
+		switch {
+		case errors.As(tc.want, &snooze):
+			if !errors.As(err, &snooze) || snooze.Duration != time.Second {
 				t.Fatalf("expected one-second snooze: %v", err)
 			}
-		case *river.JobCancelError:
-			if !errors.As(err, &want) {
+		case errors.As(tc.want, &cancel):
+			if !errors.As(err, &cancel) {
 				t.Fatalf("expected queued cancellation: %v", err)
 			}
 		default:
-			if !errors.Is(err, want) {
-				t.Fatalf("work error=%v want=%v", err, want)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("work error=%v want=%v", err, tc.want)
 			}
 		}
 	}

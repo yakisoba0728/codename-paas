@@ -172,8 +172,7 @@ func (f *fixture) receipts(t *testing.T) {
 	f.signedIntent(t, fence)
 	exec(t, f.ctx, f.admin, "UPDATE signed_envelopes SET signed_at=clock_timestamp()-interval '61 seconds' WHERE operation_id=$1",
 		ports.ID(n.OperationID).String())
-	_, _, err = f.worker.NextDispatchBatch(f.ctx, time.Second)
-	must(t, err)
+	must(t, f.worker.HoldUnacknowledged(f.ctx, n.OrganizationID))
 	if done, phase := f.state(t, n); done || phase != "Held" {
 		t.Fatalf("unacknowledged step after deadline: done=%v phase=%s", done, phase)
 	}

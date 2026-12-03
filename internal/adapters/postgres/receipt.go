@@ -50,25 +50,30 @@ func (store *Store) WithReceipt(ctx context.Context, scope ports.TenantScope, pr
 		if err != nil {
 			return databaseError("could not lock receipt frame", err)
 		}
-		if err := process(ctx, tx, row.Frame); err != nil {
-			if !errors.Is(err, errcode.AGENT003) {
-				return err
-			}
-			if err := q.AuditRejectedReceipt(ctx, sqlgen.AuditRejectedReceiptParams{OrgID: postgresID(org), InboxID: row.ID}); err != nil {
-				return databaseError("could not audit rejected receipt", err)
-			}
-		}
-		count, err := q.MarkReceiptProcessed(ctx, sqlgen.MarkReceiptProcessedParams{OrgID: postgresID(org), InboxID: row.ID})
-		if err != nil {
-			return databaseError("could not mark receipt processed", err)
-		}
-		processed = count == 1
-		if !processed {
-			return ErrNotFound
-		}
-		return nil
+		err = finishInboxFrame(ctx, q, org, row.ID, process(ctx, tx, row.Frame))
+		processed = err == nil
+		return err
 	})
 	return processed && err == nil, err
+}
+
+func finishInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbox pgtype.UUID, processErr error) error {
+	if processErr != nil {
+		if !errors.Is(processErr, errcode.AGENT003) {
+			return processErr
+		}
+		if err := q.AuditRejectedReceipt(ctx, sqlgen.AuditRejectedReceiptParams{OrgID: postgresID(org), InboxID: inbox}); err != nil {
+			return databaseError("could not audit rejected receipt", err)
+		}
+	}
+	count, err := q.MarkReceiptProcessed(ctx, sqlgen.MarkReceiptProcessedParams{OrgID: postgresID(org), InboxID: inbox})
+	if err != nil {
+		return databaseError("could not mark receipt processed", err)
+	}
+	if count != 1 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // RecordNodeReceipt consumes evidence returned by the worker verifier and checks it

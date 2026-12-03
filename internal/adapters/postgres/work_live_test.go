@@ -107,6 +107,7 @@ func wantError(t *testing.T, err, want error) {
 
 func TestWorkStorePublishesAndFences(t *testing.T) {
 	ctx, store := openWorkFixture(t)
+	requireOK(t, store.HoldUnacknowledged(ctx, scopeA.Ref().OrganizationID))
 	rolledBack := operationFixture(t, 1, true)
 	_, err := store.Acquire(ctx, fixtureStepKey(rolledBack))
 	wantError(t, err, errcode.AGENT003)
@@ -131,6 +132,35 @@ func TestWorkStorePublishesAndFences(t *testing.T) {
 		t.Fatal("apply transaction did not leave a due notice")
 	}
 
+	checkDispatchTransaction(t, ctx, store, n)
+
+	requireOK(t, store.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		fence, err := tx.StepLeases().Acquire(ctx, key)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.StepLeases().Acquire(ctx, key); !errors.Is(err, ErrLeaseBusy) {
+			return errors.New("concurrent acquisition was accepted")
+		}
+		renewed, err := tx.StepLeases().Renew(ctx, fence)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.StepLeases().Renew(ctx, fence); !errors.Is(err, ErrFenceLost) {
+			return errors.New("old expiration renewed")
+		}
+		receipt := ports.StepReceipt{WorkDigest: renewed.WorkDigest, Result: runtime.Receipt{Outcome: runtime.OutcomeObserved}}
+		return tx.StepLeases().Complete(ctx, renewed, receipt)
+	}))
+	_, err = store.Acquire(ctx, key)
+	wantError(t, err, ErrAlreadyDone)
+	key.TrustGeneration++
+	_, err = store.Acquire(ctx, key)
+	wantError(t, err, errcode.AGENT003)
+}
+
+func checkDispatchTransaction(t *testing.T, ctx context.Context, store *Store, n ports.DispatchNotice) {
+	t.Helper()
 	var enqueueErr error
 	binder := store.DispatchBinder(func(ctx context.Context, tx pgx.Tx, notice ports.DispatchNotice) error {
 		if enqueueErr != nil {
@@ -167,30 +197,6 @@ func TestWorkStorePublishesAndFences(t *testing.T) {
 	enqueueErr = nil
 	requireOK(t, binder.WithDispatchTx(ctx, n.DispatchRef, bind))
 	requireOK(t, binder.WithDispatchTx(ctx, n.DispatchRef, bind))
-
-	requireOK(t, store.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
-		fence, err := tx.StepLeases().Acquire(ctx, key)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.StepLeases().Acquire(ctx, key); !errors.Is(err, ErrLeaseBusy) {
-			return errors.New("concurrent acquisition was accepted")
-		}
-		renewed, err := tx.StepLeases().Renew(ctx, fence)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.StepLeases().Renew(ctx, fence); !errors.Is(err, ErrFenceLost) {
-			return errors.New("old expiration renewed")
-		}
-		receipt := ports.StepReceipt{WorkDigest: renewed.WorkDigest, Result: runtime.Receipt{Outcome: runtime.OutcomeObserved}}
-		return tx.StepLeases().Complete(ctx, renewed, receipt)
-	}))
-	_, err = store.Acquire(ctx, key)
-	wantError(t, err, ErrAlreadyDone)
-	key.TrustGeneration++
-	_, err = store.Acquire(ctx, key)
-	wantError(t, err, errcode.AGENT003)
 }
 
 func signFixtureStep(t *testing.T, ctx context.Context, worker *Store, fence ports.LeaseFence, signedAt time.Time) {
@@ -274,8 +280,7 @@ func TestWorkStoreInboxAndAcknowledgementDeadline(t *testing.T) {
 	fence, err = store.Acquire(ctx, fixtureStepKey(n))
 	requireOK(t, err)
 	signFixtureStep(t, ctx, store, fence, time.Now().Add(-time.Minute-time.Second))
-	_, _, err = store.NextDispatchBatch(ctx, time.Second)
-	requireOK(t, err)
+	requireOK(t, store.HoldUnacknowledged(ctx, n.OrganizationID))
 	_, err = store.Acquire(ctx, fixtureStepKey(n))
 	wantError(t, err, errcode.WORK002)
 }

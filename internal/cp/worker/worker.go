@@ -11,6 +11,7 @@ import (
 
 type DispatchSource interface {
 	NextDispatchBatch(context.Context, time.Duration) (ports.ID, []ports.DispatchRef, error)
+	HoldUnacknowledged(context.Context, ports.ID) error
 }
 
 type Worker struct {
@@ -44,21 +45,11 @@ func (w Worker) publish(ctx context.Context, consumer <-chan error) (error, bool
 	ticker := time.NewTicker(w.Interval)
 	defer ticker.Stop()
 	for {
-		org, batch, err := w.Outbox.NextDispatchBatch(ctx, w.Interval)
+		found, err := w.scan(ctx)
 		if err != nil {
 			return err, false
 		}
-		for _, ref := range batch {
-			if err := w.Dispatcher.Dispatch(ctx, ref); err != nil {
-				return err, false
-			}
-		}
-		if org != (ports.ID{}) {
-			if w.ProcessReceipts != nil {
-				if err := w.ProcessReceipts(ctx, org); err != nil {
-					return err, false
-				}
-			}
+		if found {
 			select {
 			case err := <-consumer:
 				return err, true
@@ -76,4 +67,29 @@ func (w Worker) publish(ctx context.Context, consumer <-chan error) (error, bool
 		case <-ticker.C:
 		}
 	}
+}
+
+func (w Worker) scan(ctx context.Context) (bool, error) {
+	org, batch, err := w.Outbox.NextDispatchBatch(ctx, w.Interval)
+	if err != nil {
+		return false, err
+	}
+	if org == (ports.ID{}) {
+		return false, nil
+	}
+	// Validate frames already in the inbox before checking the receipt deadline.
+	if w.ProcessReceipts != nil {
+		if err := w.ProcessReceipts(ctx, org); err != nil {
+			return false, err
+		}
+	}
+	if err := w.Outbox.HoldUnacknowledged(ctx, org); err != nil {
+		return false, err
+	}
+	for _, ref := range batch {
+		if err := w.Dispatcher.Dispatch(ctx, ref); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }

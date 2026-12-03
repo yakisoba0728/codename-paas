@@ -188,9 +188,6 @@ func (store *Store) NextDispatchBatch(ctx context.Context, interval time.Duratio
 			return databaseError("could not bind dispatch organization", err)
 		}
 		organization = org.Bytes
-		if err := store.holdUnacknowledged(ctx, q, organization); err != nil {
-			return err
-		}
 		rows, err := q.PendingStepNotices(ctx, org)
 		if err != nil {
 			return databaseError("could not list pending notices", err)
