@@ -11,6 +11,7 @@ import sys
 MODULE = "github.com/codename-dev/codename"
 ALLOWED = {"Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT"}
 STD_LIB = {"stdlib", "go.stdlib"}
+ROOT_LICENSE_FILES = {"github.com/aws/aws-sdk-go-v2": "LICENSE.txt"}
 
 
 # Syft treats the OpenAPI License type as a license document and hashes the YAML notice, whose MIT and Apache-2.0 terms are both allowed.
@@ -102,8 +103,9 @@ def reviewed_file(item, entry):
         return False
     relative = urls[0][len(base):]
     expected = REVIEWED_FILES.get((name, version, relative, entry["value"]))
+    licensed_file = base + ROOT_LICENSE_FILES.get(name, "LICENSE")
     return expected is not None and any(
-        other.get("spdxExpression") == expected and base + "LICENSE" in other.get("urls", [])
+        other.get("spdxExpression") == expected and licensed_file in other.get("urls", [])
         for other in item["licenses"]
     )
 

@@ -28,7 +28,8 @@ func TestBackupRehearsalRequiresAnEmptyExclusiveTarget(t *testing.T) {
 	_, err = admin.Exec(ctx, "CREATE DATABASE "+targetSQL+" TEMPLATE template0")
 	requireOK(t, err)
 	t.Cleanup(func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		// DROP DATABASE can wait for a forced PostgreSQL checkpoint.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer cancel()
 		_, err := admin.Exec(cleanup, "DROP DATABASE "+targetSQL)
 		requireOK(t, err)
