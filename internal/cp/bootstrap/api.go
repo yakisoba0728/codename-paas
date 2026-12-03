@@ -343,6 +343,12 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind, Application: detail.Application,
 			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
 	}
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	routeIPC, err := openAPIRouteCompletion(run, store, env.installation)
+	if err != nil {
+		return err
+	}
 	releaseDeps := ReleaseDependencies{
 		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret,
 		StepUp: identityService, Confirmation: identityService.ConsumeConfirmationInTx,
@@ -353,13 +359,17 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	if err := configureReleaseAPI(&deps, &releaseDeps); err != nil {
 		return err
 	}
-	server, err := StartReleaseAPI(ctx, config, deps, releaseDeps)
+	server, err := StartReleaseAPI(run, config, deps, releaseDeps)
 	if err != nil {
+		cancel()
+		if routeIPC != nil {
+			return errors.Join(err, routeIPC.Wait())
+		}
 		return err
 	}
 	logger := log.New(output, slog.LevelInfo, redact.Redactor{})
 	logger.Write(ctx, slog.LevelInfo, "bootstrap started", log.Fields{Component: "api", Phase: "started"})
-	if err := server.Wait(); err != nil {
+	if err := waitAPIWithRouteCompletion(cancel, server, routeIPC); err != nil {
 		return err
 	}
 	logger.Write(ctx, slog.LevelInfo, "bootstrap stopped", log.Fields{Component: "api", Phase: "stopped"})
@@ -374,6 +384,18 @@ func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) e
 	}
 	releases.InspectPrivateRegistry, err = configuredRegistryInspector()
 	return err
+}
+
+func waitAPIWithRouteCompletion(cancel context.CancelFunc, api *API, route *cpipc.Server) error {
+	if route == nil {
+		return api.Wait()
+	}
+	errs := make(chan error, 2)
+	go func() { errs <- api.Wait() }()
+	go func() { errs <- route.Wait() }()
+	first := <-errs
+	cancel()
+	return errors.Join(first, <-errs)
 }
 
 func readAPISecret(path string, limit int64) ([]byte, error) {

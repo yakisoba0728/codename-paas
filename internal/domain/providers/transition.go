@@ -169,6 +169,9 @@ func retireExposure(ctx context.Context, state ExposureTransition, effects Trans
 		return state, nil
 	}
 	if err := effects.Discard(ctx, state.From); err != nil {
+		if outcomeUnknown(err) {
+			state.Phase = ExposureHeld
+		}
 		return state, err
 	}
 	if err := effects.Finalize(ctx, state.To); err != nil {

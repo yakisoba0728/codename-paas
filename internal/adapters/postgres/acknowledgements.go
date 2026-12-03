@@ -5,14 +5,18 @@ import (
 	"errors"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 )
 
 // HoldUnacknowledged blocks further effects after the receipt window closes.
 func (store *Store) HoldUnacknowledged(ctx context.Context, org ports.ID) error {
-	if err := store.inWorkerTx(ctx, org, func(_ pgx.Tx, q *sqlgen.Queries) error {
-		return store.holdUnacknowledged(ctx, q, org)
+	if err := store.inWorkerTx(ctx, org, func(tx pgx.Tx, q *sqlgen.Queries) error {
+		if err := store.holdUnacknowledged(ctx, q, org); err != nil {
+			return err
+		}
+		return store.holdExpiredEdgeSteps(ctx, tx, q, org)
 	}); err != nil {
 		return err
 	}
@@ -58,6 +62,43 @@ func (store *Store) holdUnacknowledged(ctx context.Context, q *sqlgen.Queries, o
 			if err := settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "result-unknown"); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func (store *Store) holdExpiredEdgeSteps(ctx context.Context, tx pgx.Tx, q *sqlgen.Queries, org ports.ID) error {
+	rows, err := tx.Query(ctx, `SELECT o.id,o.trust_generation::bigint FROM operations o
+		JOIN operation_steps s ON (s.org_id,s.operation_id)=(o.org_id,o.id)
+		JOIN step_signing_intents p ON (p.org_id,p.operation_id,p.step_no,p.attempt,p.lease_fence)=(s.org_id,s.operation_id,s.step_no,s.attempt,s.lease_fence)
+		WHERE o.org_id=$1 AND o.action IN ('planRouteSet','planRouteDelete') AND o.phase IN ('Queued','Prepare')
+		  AND o.cancel_requested_at IS NULL AND s.completed_at IS NULL AND s.lease_expires_at<=clock_timestamp()
+		  AND p.authorized_action='ApplyRoute' ORDER BY o.id LIMIT 16`, postgresID(org))
+	if err != nil {
+		return databaseError("could not read expired route attempts", err)
+	}
+	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ports.StepKey, error) {
+		var key ports.StepKey
+		key.OrganizationID, key.Step = org, 1
+		err := row.Scan(&key.OperationID, &key.TrustGeneration)
+		return key, err
+	})
+	if err != nil {
+		return databaseError("could not read expired route attempts", err)
+	}
+	for _, key := range keys {
+		step, err := store.lockStep(ctx, q, key)
+		switch {
+		case errors.Is(err, ErrAlreadyDone), errors.Is(err, errcode.WORK002), errors.Is(err, errcode.WORK003),
+			errors.Is(err, errcode.AGENT003), errors.Is(err, ErrWritesLocked):
+			continue
+		case err != nil:
+			return err
+		case step.LeaseLive || !step.IntentExists:
+			continue
+		}
+		if err := settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "result-unknown"); err != nil {
+			return err
 		}
 	}
 	return nil

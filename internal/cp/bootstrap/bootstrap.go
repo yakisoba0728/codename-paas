@@ -46,6 +46,9 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 		}
 		return runCheckpointWorkerRole(ctx, output)
 	}
+	if role == "signer" {
+		return runRouteSignerRole(ctx, output)
+	}
 
 	log.WaitForShutdown(ctx, output, role)
 	return 0

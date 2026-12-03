@@ -157,7 +157,13 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 	if phase == "Accepted" || !leaseLive {
 		return nil
 	}
-	return finishStep(ctx, tx.queries, fence, receipt, cancelling)
+	if err := finishStep(ctx, tx.queries, fence, receipt, cancelling); err != nil {
+		return err
+	}
+	if cancelling {
+		return nil
+	}
+	return tx.finishEdgeReceipt(ctx, key, receipt.Result)
 }
 
 func receiptMatchesOutcome(phase string, outcome runtime.Outcome) bool {
