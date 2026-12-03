@@ -123,7 +123,7 @@ func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.
 		if err != nil || approved.Recorded {
 			return err
 		}
-		if approved.Step.Fence.Attempt > providerpolicy.MaxConnectorAttempts {
+		if approved.Step.Fence.Attempt > ports.MaxConnectorAttempts {
 			return unconfirmedTunnel{}
 		}
 		ctx = ports.WithProviderSend(ctx, approved.CheckSend)
@@ -159,7 +159,7 @@ func providerCallResult(approved ports.ApprovedProviderMaterial, err error) erro
 	at := approved.AttemptStartedAt
 	switch approved.Version.Purpose {
 	case "connector":
-		at = at.Add(providerpolicy.ConnectorRetryDelay(approved.Step.Fence.Attempt))
+		at = at.Add(ports.ConnectorRetryDelay(approved.Step.Fence.Attempt))
 	case "tailnet-join":
 		at = at.Add(11 * time.Minute)
 	default:

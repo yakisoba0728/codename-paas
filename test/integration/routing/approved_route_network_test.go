@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -44,6 +45,7 @@ func TestApprovedRouteNetworkWork(t *testing.T) {
 	db := openRouteDatabase(t, keys, "10.12.0.2")
 	paths := &networkPaths{}
 	cf := newRouteCloudflareMock(t)
+	cf.db = db
 	db.startRouteControl(keys, bootstrap.RouteNetworkRuntime{Paths: paths, OpenDNS: cf.open})
 	db.seedCloudflareRoute()
 	wanted := []ports.RouteDNSRecord{{Type: "CNAME", Value: cfRemote + ".cfargotunnel.com", Proxy: true, TTL: 1}}
@@ -189,6 +191,7 @@ func (p *networkPaths) assert(t *testing.T, prepared, retired []providers.Exposu
 }
 
 type routeCloudflareMock struct {
+	db      *routeDatabase
 	mu      sync.Mutex
 	records []map[string]any
 	batches int
@@ -236,6 +239,15 @@ func (p *routeCloudflareMock) Do(_ context.Context, _ egress.ApprovedDestination
 	case req.Method == http.MethodGet && strings.Contains(req.URL, "/dns_records?"):
 		result = p.records
 	case req.Method == http.MethodPost && strings.HasSuffix(req.URL, "/dns_records/batch"):
+		var approved bool
+		err := p.db.admin.QueryRow(p.db.ctx, `SELECT EXISTS (
+			SELECT FROM routes r JOIN operation_steps s ON (s.org_id,s.operation_id)=(r.org_id,r.pending_operation_id)
+			WHERE r.id=$1 AND s.step_no=1 AND s.provider_attempt=s.attempt AND s.provider_attempt_started_at IS NOT NULL)`,
+			edgeRoute).Scan(&approved)
+		if err != nil || !approved {
+			p.db.t.Error("Cloudflare DNS batch reached the provider without a committed attempt")
+			return egress.BoundedResponse{}, errors.New("missing route provider attempt")
+		}
 		return p.batch(req.Body)
 	default:
 		return egress.BoundedResponse{}, fmt.Errorf("unexpected Cloudflare operation: %s", req.Method)

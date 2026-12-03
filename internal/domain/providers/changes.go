@@ -69,9 +69,3 @@ func compensate(ctx context.Context, cause error, actions ...Undo) error {
 	}
 	return cause
 }
-
-const MaxConnectorAttempts = 5
-
-func ConnectorRetryDelay(attempt uint32) time.Duration {
-	return 30 * time.Second << min(max(attempt, 1)-1, MaxConnectorAttempts-1)
-}

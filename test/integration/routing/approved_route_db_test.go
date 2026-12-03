@@ -87,6 +87,8 @@ func openRouteDatabase(t *testing.T, keys routePKI, backend string) *routeDataba
 	db.exec(migrate, up)
 	executionUp := testkit.PostgresMigrationUp(t, "../../../db/migrations", "recovery_execution_read")
 	db.exec(migrate, "BEGIN; "+executionUp+"\nCOMMIT;")
+	attemptUp := testkit.PostgresMigrationUp(t, "../../../db/migrations", "provider_attempts")
+	db.exec(migrate, "BEGIN; "+attemptUp+"\nCOMMIT;")
 	check(t, queue.Migrate(ctx, migrate))
 	acl := strings.Replace(routeRead(t, "../../../db/river-access.sql"), `:'INSTALLATION_ID'`, "'"+edgeInstall+"'", 1)
 	db.exec(migrate, acl)

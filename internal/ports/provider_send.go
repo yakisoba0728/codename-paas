@@ -21,7 +21,7 @@ func WithProviderSend(ctx context.Context, check ProviderSendCheck) context.Cont
 func ProviderSendContext(ctx context.Context) (context.Context, context.CancelFunc, error) {
 	check, ok := ctx.Value(providerSendKey{}).(ProviderSendCheck)
 	if !ok {
-		return ctx, func() {}, ctx.Err()
+		return ctx, func() {}, ProviderSendBlocked{}
 	}
 	deadline, err := check(ctx)
 	if err != nil {
@@ -37,3 +37,9 @@ func (ProviderSendBlocked) Error() string             { return "provider send ap
 func (ProviderSendBlocked) RetryAfter() time.Duration { return time.Second }
 func (e ProviderSendBlocked) OutcomeUnknown() bool    { return e.PreviouslySent }
 func (e ProviderSendBlocked) Retryable() bool         { return !e.PreviouslySent }
+
+const MaxConnectorAttempts = 5
+
+func ConnectorRetryDelay(attempt uint32) time.Duration {
+	return 30 * time.Second << min(max(attempt, 1)-1, MaxConnectorAttempts-1)
+}

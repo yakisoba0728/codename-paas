@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"time"
 
-	providerpolicy "github.com/codename-dev/codename/internal/domain/providers"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -114,10 +113,10 @@ func (store *Store) closeUnsentMaterialAttempt(ctx context.Context, scope ports.
 func providerRetryAt(purpose ports.SecretPurpose, started time.Time, attempt uint32) time.Time {
 	switch purpose {
 	case "connector":
-		if attempt >= providerpolicy.MaxConnectorAttempts {
+		if attempt >= ports.MaxConnectorAttempts {
 			return time.Time{}
 		}
-		return started.Add(providerpolicy.ConnectorRetryDelay(attempt))
+		return started.Add(ports.ConnectorRetryDelay(attempt))
 	case "tailnet-join":
 		return started.Add(11 * time.Minute)
 	default:

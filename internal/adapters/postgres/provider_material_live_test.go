@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var providerMutationEvidence = flag.String("provider-mutation-evidence", "", "record the failed provider assertion")
@@ -132,6 +134,10 @@ func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 func checkIssuedAttemptReplay(t *testing.T, ctx context.Context, worker *Store, step ports.ApprovedStepRef, binding ProviderMaterialBinding) ports.ApprovedStepRef {
 	t.Helper()
 	installation := scopeA.Ref().InstallationID
+	if at := providerRetryAt("connector", time.Now(), ports.MaxConnectorAttempts); !at.IsZero() {
+		failProviderAssertion(t, "DM3-db-connector-cap", "PostgreSQL continued connector retry after the cap: %s", at)
+	}
+	checkProviderApprovalWait(t, ctx, worker, step)
 	checkLegacyProviderAttempt(t, ctx, worker, step)
 	pid := idleBackend(t, ctx, worker)
 	first, err := worker.BeginProviderMaterialAttempt(ctx, installation, step)
@@ -142,15 +148,15 @@ func checkIssuedAttemptReplay(t *testing.T, ctx context.Context, worker *Store, 
 	checkProviderApprovalDisconnect(t, ctx, worker, step, pid, first)
 	step.Fence, err = worker.AcquireProviderStep(ctx, step.Key)
 	requireOK(t, err)
-	first, err = worker.BeginProviderMaterialAttempt(ctx, installation, step)
+	first, returnedAt := checkDelayedProviderCommit(t, ctx, worker, step)
 	requireOK(t, err)
 	if first.Reissued {
 		t.Fatal("a proven unsent attempt prevented safe replay")
 	}
 	deadline, err := first.CheckSend(ctx)
 	requireOK(t, err)
-	if remaining := time.Until(deadline); remaining <= 0 || remaining > 10*time.Second {
-		t.Fatalf("fresh approval returned an invalid send budget: %s", remaining)
+	if remaining := deadline.Sub(returnedAt); remaining <= 0 || remaining > providerSendWindow-200*time.Millisecond {
+		failProviderAssertion(t, "DM2-deadline-300s", "delayed COMMIT returned an invalid send budget: %s", remaining)
 	}
 	_, err = worker.BeginProviderMaterialAttempt(ctx, installation, step)
 	var retry ports.ProviderMaterialRetry
@@ -201,6 +207,103 @@ func checkLegacyProviderAttempt(t *testing.T, ctx context.Context, worker *Store
 	setLegacy(false)
 }
 
+func checkProviderApprovalWait(t *testing.T, ctx context.Context, worker *Store, step ports.ApprovedStepRef) {
+	t.Helper()
+	_, signer := openFixture(t, Signer)
+	conn, err := signer.pool.Acquire(ctx)
+	requireOK(t, err)
+	defer conn.Release()
+	tx, err := conn.Begin(ctx)
+	requireOK(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	installation := scopeA.Ref().InstallationID
+	_, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('codename.trust:' || $1::uuid::text, 0))", postgresID(installation))
+	requireOK(t, err)
+	requireOK(t, sqlgen.New(tx).BindInstallation(ctx, postgresID(installation)))
+	_, err = tx.Exec(ctx, "UPDATE installations SET issuance_locked=true,issuance_lock_reason='cp-history-regressed' WHERE id=$1", postgresID(installation))
+	requireOK(t, err)
+	admin, err := pgx.Connect(ctx, fixtureDSN(t, "test_admin"))
+	requireOK(t, err)
+	defer func() { _ = admin.Close(ctx) }()
+	defer func() {
+		_ = tx.Rollback(ctx)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		_, _ = admin.Exec(cleanup, "UPDATE codename.installations SET issuance_locked=false,issuance_lock_reason=NULL WHERE id=$1 AND issuance_lock_reason='cp-history-regressed'", postgresID(installation))
+	}()
+
+	approval := make(chan error, 1)
+	go func() {
+		_, err := worker.BeginProviderMaterialAttempt(ctx, installation, step)
+		approval <- err
+	}()
+	wait, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var waiting bool
+		err := admin.QueryRow(wait, "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype='advisory' AND mode='ShareLock' AND NOT granted)").Scan(&waiting)
+		if err != nil {
+			failProviderAssertion(t, "DM4-no-shared-trust-lock", "could not observe approval waiting for the trust lock: %v", err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-approval:
+			failProviderAssertion(t, "DM4-no-shared-trust-lock", "approval finished before signer committed: %v", err)
+		case <-tick.C:
+		}
+	}
+	requireOK(t, tx.Commit(ctx))
+	wantError(t, <-approval, errcode.SECRET001)
+	var recorded bool
+	requireOK(t, admin.QueryRow(ctx, `SELECT provider_attempt IS NOT NULL FROM codename.operation_steps
+		WHERE org_id=$1 AND operation_id=$2 AND step_no=$3`, postgresID(step.Key.OrganizationID),
+		postgresID(ports.ID(step.Key.OperationID)), step.Key.Step).Scan(&recorded))
+	if recorded {
+		t.Fatal("approval waiting at the lock recorded a provider attempt")
+	}
+}
+
+type delayedProviderCommit struct {
+	delayed atomic.Bool
+}
+
+func (d *delayedProviderCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if query.SQL == "commit" {
+		return context.WithValue(ctx, d, true)
+	}
+	return ctx
+}
+
+func (d *delayedProviderCommit) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, result pgx.TraceQueryEndData) {
+	if result.Err == nil && ctx.Value(d) != nil && d.delayed.CompareAndSwap(false, true) {
+		time.Sleep(350 * time.Millisecond)
+	}
+}
+
+func checkDelayedProviderCommit(t *testing.T, ctx context.Context, worker *Store, step ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, time.Time) {
+	t.Helper()
+	config := worker.pool.Config()
+	tracer := &delayedProviderCommit{}
+	config.ConnConfig.Tracer = tracer
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	requireOK(t, err)
+	t.Cleanup(pool.Close)
+	delayed := *worker
+	delayed.pool = pool
+	approved, err := delayed.BeginProviderMaterialAttempt(ctx, scopeA.Ref().InstallationID, step)
+	returnedAt := time.Now()
+	requireOK(t, err)
+	if !tracer.delayed.Load() {
+		t.Fatal("COMMIT delay was not injected")
+	}
+	return approved, returnedAt
+}
+
 func checkProviderApprovalDisconnect(t *testing.T, ctx context.Context, worker *Store,
 	step ports.ApprovedStepRef, pid uint32, approval ports.ApprovedProviderMaterial,
 ) {
@@ -249,6 +352,9 @@ func checkProviderApprovalDisconnect(t *testing.T, ctx context.Context, worker *
 		_, _ = admin.Exec(context.WithoutCancel(ctx), "UPDATE codename.installations SET issuance_locked=false, issuance_lock_reason=NULL WHERE id=$1", postgresID(installation))
 	}()
 	requireOK(t, lock(true))
+	// Renew the pool so the probe can query PostgreSQL even though the approving session died.
+	worker.pool.Reset()
+	requireOK(t, worker.pool.Ping(ctx))
 	_, err = worker.BeginProviderMaterialAttempt(ctx, installation, step)
 	wantError(t, err, errcode.SECRET001)
 	if approval.CheckSend == nil {
@@ -256,7 +362,7 @@ func checkProviderApprovalDisconnect(t *testing.T, ctx context.Context, worker *
 	}
 	var blocked ports.ProviderSendBlocked
 	if _, err := approval.CheckSend(ctx); !errors.As(err, &blocked) || blocked.PreviouslySent {
-		t.Fatalf("disconnected approval permitted a send: %v", err)
+		failProviderAssertion(t, "DM1-liveness-ignored", "disconnected approval permitted a send: %v", err)
 	}
 	var unsent bool
 	requireOK(t, admin.QueryRow(ctx, `SELECT s.provider_attempt IS NULL AND EXISTS (

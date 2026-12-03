@@ -100,7 +100,7 @@ func TestTailscaleKeyLifecycle(t *testing.T) {
 	steps = append(steps, keyCalls(t, issue(t, []string{serverTag}))...)
 	steps = append(steps, keyCalls(t, revoke)...)
 	client := newTailscale(t, steps)
-	ctx := t.Context()
+	ctx := testkit.ProviderContext(t)
 	report, err := client.CheckAccess(ctx, account, []string{serverTag})
 	if err != nil || !report.Verified {
 		t.Fatalf("tailnet scope denied: %v", err)
@@ -135,7 +135,7 @@ func TestTailscaleKeyLifecycle(t *testing.T) {
 func TestTailscaleInvalidKeyIsRevoked(t *testing.T) {
 	steps := keyCalls(t, issue(t, []string{"tag:foreign"}), ts("DELETE", keysPath+"/"+keyID, 204, nil))
 	client := newTailscale(t, steps)
-	material, binding, err := client.Issue(t.Context(), enrollment, []string{serverTag}, time.Now().Add(10*time.Minute))
+	material, binding, err := client.Issue(testkit.ProviderContext(t), enrollment, []string{serverTag}, time.Now().Add(10*time.Minute))
 	if material != nil || binding.ID != "" || !errors.Is(err, errcode.PROVIDER001) {
 		t.Fatalf("invalid tagged key escaped: %v", err)
 	}
@@ -146,15 +146,15 @@ func TestTailscalePermissionRateLimitAndUnknownWrite(t *testing.T) {
 	steps := []exchange{providerFailure("POST", oauthPath, 403), providerFailure("POST", oauthPath, 429)}
 	steps = append(steps, keyCalls(t, providerFailure("POST", keysPath, 502))...)
 	client := newTailscale(t, steps)
-	_, err := client.CheckAccess(t.Context(), account, []string{"tag:outside"})
+	_, err := client.CheckAccess(testkit.ProviderContext(t), account, []string{"tag:outside"})
 	if !errors.Is(err, errcode.PROVIDER001) {
 		t.Fatalf("wrong tag accepted: %v", err)
 	}
-	_, err = client.CheckAccess(t.Context(), account, []string{serverTag})
+	_, err = client.CheckAccess(testkit.ProviderContext(t), account, []string{serverTag})
 	testkit.CheckProviderFailure(t, err, 403, false, false)
-	_, err = client.CheckAccess(t.Context(), account, []string{serverTag})
+	_, err = client.CheckAccess(testkit.ProviderContext(t), account, []string{serverTag})
 	testkit.CheckProviderFailure(t, err, 429, true, false)
-	key, err := client.IssueOneOffKey(t.Context(), enrollment, []string{serverTag}, time.Now().Add(10*time.Minute))
+	key, err := client.IssueOneOffKey(testkit.ProviderContext(t), enrollment, []string{serverTag}, time.Now().Add(10*time.Minute))
 	testkit.CheckProviderFailure(t, err, 502, false, true)
 	testkit.CheckSecretCanary(t, canary, key, err)
 	if key != nil {
@@ -176,14 +176,14 @@ func TestTailscaleDeviceOwnership(t *testing.T) {
 	}
 	client := newTailscale(t, steps)
 	binding := tailscale.DeviceBinding{Account: account, Enrollment: enrollment, NodeID: nodeID, Name: nodeName}
-	device, err := client.LookupDevice(t.Context(), enrollment, binding)
+	device, err := client.LookupDevice(testkit.ProviderContext(t), enrollment, binding)
 	if err != nil || device.NodeID != nodeID || len(device.Addresses) != 1 {
 		t.Fatalf("device lookup failed: %+v %v", device, err)
 	}
-	if err := client.DeleteDevice(t.Context(), enrollment, binding); !errors.Is(err, errcode.PROVIDER001) {
+	if err := client.DeleteDevice(testkit.ProviderContext(t), enrollment, binding); !errors.Is(err, errcode.PROVIDER001) {
 		t.Fatalf("device deletion should reject altered tag: %v", err)
 	}
-	if err := client.DeleteDevice(t.Context(), enrollment, binding); err != nil {
+	if err := client.DeleteDevice(testkit.ProviderContext(t), enrollment, binding); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -192,7 +192,7 @@ func TestTailscaleRejectsExistingKeyIDOnCreate(t *testing.T) {
 	initial := issue(t, []string{"tag:foreign"})
 	initial.response.(jsonObject)["id"] = "existing-key"
 	client := newTailscale(t, keyCalls(t, initial))
-	material, binding, err := client.Issue(t.Context(), enrollment, []string{serverTag}, time.Now().Add(10*time.Minute))
+	material, binding, err := client.Issue(testkit.ProviderContext(t), enrollment, []string{serverTag}, time.Now().Add(10*time.Minute))
 	testkit.CheckProviderFailure(t, err, 0, false, true)
 	if material != nil || binding.ID != "" {
 		t.Fatal("existing key ID was attributed to this operation")
@@ -208,7 +208,7 @@ func TestTailscaleRejectsUnexpectedScopeOrMalformedToken(t *testing.T) {
 	denied := providerFailure("GET", keysPath, 403)
 	client := newTailscale(t, []exchange{unexpected, malformed, oauth(t, "auth_keys"), denied})
 	for _, code := range []errcode.Code{errcode.PROVIDER001, errcode.SECRET001, errcode.PROVIDER001} {
-		report, err := client.CheckAccess(t.Context(), account, []string{serverTag})
+		report, err := client.CheckAccess(testkit.ProviderContext(t), account, []string{serverTag})
 		if report.Verified || !errors.Is(err, code) {
 			t.Fatalf("invalid OAuth access accepted: %+v %v", report, err)
 		}
