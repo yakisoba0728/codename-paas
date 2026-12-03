@@ -35,11 +35,14 @@ WHERE volume_claims.generation=sqlc.arg(base_generation)::bigint
     AND volume_claims.server_id=excluded.server_id AND volume_claims.size_bytes<=excluded.size_bytes;
 
 -- name: SetSpecApplication :execrows
-INSERT INTO applications (org_id,project_id,environment_id,id,name,spec,spec_digest)
+INSERT INTO applications (org_id,project_id,environment_id,id,name,spec,spec_digest,registry_id,source_id)
 VALUES (sqlc.arg(org_id),sqlc.arg(project_id),sqlc.arg(environment_id),sqlc.arg(id),sqlc.arg(name)::text::dns_label,
-        sqlc.arg(spec)::jsonb,sha256(convert_to((sqlc.arg(spec)::jsonb)::text,'UTF8')))
+        sqlc.arg(spec)::jsonb,sha256(convert_to((sqlc.arg(spec)::jsonb)::text,'UTF8')),
+        sqlc.narg(registry_id),sqlc.narg(source_id))
 ON CONFLICT (org_id,project_id,environment_id,name) DO UPDATE SET
     spec=excluded.spec,spec_digest=excluded.spec_digest,
+    registry_id=CASE WHEN sqlc.arg(binds_source)::boolean THEN excluded.registry_id ELSE applications.registry_id END,
+    source_id=CASE WHEN sqlc.arg(binds_source)::boolean THEN excluded.source_id ELSE applications.source_id END,
     generation=applications.generation+1,resource_version=applications.resource_version+1,updated_at=statement_timestamp()
 WHERE applications.generation=sqlc.arg(base_generation)::bigint AND applications.archived_at IS NULL;
 
@@ -137,3 +140,7 @@ FROM placement_groups g
 JOIN placement_group_grants grant_scope ON grant_scope.org_id = g.org_id AND grant_scope.group_id = g.id
 WHERE g.org_id = sqlc.arg(org_id) AND g.id = sqlc.arg(group_id)
     AND grant_scope.project_id = sqlc.arg(project_id) AND grant_scope.environment_id = sqlc.arg(environment_id);
+
+-- name: FindSpecRegistry :many
+SELECT id FROM registry_accounts
+WHERE org_id=sqlc.arg(org_id) AND origin=sqlc.arg(origin) AND repository=sqlc.arg(repository) LIMIT 2;
