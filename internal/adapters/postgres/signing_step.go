@@ -6,6 +6,7 @@ import (
 	"time"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
@@ -13,6 +14,7 @@ import (
 )
 
 type ManagedStepEvidence struct {
+	Phase                                                                                            model.OperationPhase
 	Project, Environment, Plan, Principal, Credential, Group, Resource, Placement, Service, Revision ports.ID
 	PlanDigest, ImageDigest                                                                          work.Digest
 	Port                                                                                             int32
@@ -66,7 +68,7 @@ SELECT o.project_id, o.environment_id, p.id, u.id, h.id, placement.group_id, app
        application.generation::bigint, h.expires_at, 1::integer,
        step.lease_holder, step.lease_fence::bigint, step.attempt, step.lease_expires_at, step.work_digest::bytea,
        intent.target_id, intent.agent_id, intent.canonical_input, intent.resource_fence::bigint,
-       intent.enrollment_generation::bigint, intent.nonce, intent.issued_at, intent.expires_at, signed.signature, signed.key_id
+       intent.enrollment_generation::bigint, intent.nonce, intent.issued_at, intent.expires_at, signed.signature, signed.key_id, o.phase::text
 FROM operations AS o
 JOIN operation_steps AS step ON (step.org_id, step.operation_id, step.step_no) = (o.org_id, o.id, $3)
 JOIN operation_authorizations AS a ON (a.org_id, a.operation_id) = (o.org_id, o.id)
@@ -165,7 +167,7 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 	err = rows.Scan(&project, &env, &plan, &principal, &credential, &group, &resource, &placement, &service, &revision,
 		&planDigest, &imageDigest, &e.Repository, &e.Port, &policy, &generation, &e.CredentialExpires, &slot,
 		&holder, &lease, &attempt, &expires, &digest, &target, &agent, &e.Input, &fence, &enrollment, &nonce,
-		&e.Issued, &e.Expires, &e.Signature, &signedKey)
+		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase)
 	if err != nil {
 		return e, err
 	}

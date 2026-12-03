@@ -106,7 +106,8 @@ func (e *workEvidence) Authority(context.Context) (signer.WorkAuthority, error) 
 			AssignmentGroup: row.Group, ResourceID: row.Resource, InputDigest: e.approvedInput.Digest,
 			RuntimeAction: work.ActionEnsureRevision, CredentialID: row.Credential,
 			Operation: ports.AuthorizedOperation{
-				Operation: ports.Operation{ID: row.Lease.Key.OperationID, Scope: e.scope, PlanID: plan.ID, Action: action},
+				Operation: ports.Operation{ID: row.Lease.Key.OperationID, Scope: e.scope, PlanID: plan.ID, Action: action,
+					Status: model.PhaseChange{Phase: row.Phase}},
 				Authorization: model.OperationAuthorization{Subject: subject, Action: action, Scope: e.scope,
 					PolicyGeneration: policy, PlanDigest: row.PlanDigest},
 			}},
