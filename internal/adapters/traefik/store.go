@@ -24,6 +24,7 @@ type routeConfig struct {
 	Hostname runtime.ApprovedHostname
 	Revision string
 	Document json.RawMessage
+	Backends []runtime.ApprovedEndpoint `json:",omitempty"`
 }
 
 type confirmedRoute struct {
@@ -111,10 +112,17 @@ func (r *Renderer) known(ref runtime.ResourceRef) (confirmedRoute, error) {
 	if err := json.Unmarshal(data, &route); err != nil {
 		return confirmedRoute{}, err
 	}
-	if !validRef(route.Handle.Resource) || route.Handle.Resource.ID != ref.ID ||
+	if !runtime.ValidResource(route.Handle.Resource) || route.Handle.Resource.ID != ref.ID ||
 		route.Receipt.Resource != route.Handle.Resource || route.Receipt.AppliedAt.IsZero() ||
 		route.Handle.Digest != sha256.Sum256(route.Document) || !validHost(route.Hostname) || route.Revision == "" {
 		return confirmedRoute{}, fmt.Errorf("%w: invalid last known route", ErrRoute)
+	}
+	if len(route.Backends) != 0 {
+		intent := runtime.RouteIntent{Resource: route.Handle.Resource, Hostname: route.Hostname, Backends: route.Backends}
+		revision, err := routeRevision(intent)
+		if err != nil || revision != route.Revision {
+			return confirmedRoute{}, fmt.Errorf("%w: invalid confirmed backend inputs", ErrRoute)
+		}
 	}
 	return route, nil
 }

@@ -121,3 +121,22 @@ func unusedHTTPS(context.Context, runtime.ApprovedHostname, runtime.ExpectedServ
 func unusedTCP(context.Context, netip.AddrPort) error {
 	return errors.New("unexpected TCP probe")
 }
+
+func TestPublicProbeRejectsOtherRevision(t *testing.T) {
+	wanted := runtime.ExpectedService{
+		Resource: runtime.ResourceRef{ID: runtime.ID{1}, Generation: 1, Fence: 1},
+		Path:     "/", Revision: runtime.ID{2},
+	}
+	p, err := New(unusedTCP, func(context.Context, runtime.ApprovedHostname, runtime.ExpectedService) (runtime.PublicProbe, error) {
+		return runtime.PublicProbe{
+			Connectivity: runtime.Connectivity{Reachable: true},
+			TLSValid:     true, StatusCode: 200, Revision: runtime.ID{3},
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ProbePublic(t.Context(), "app.example.test", wanted); !errors.Is(err, ErrProbe) {
+		t.Fatalf("기대와 다른 리비전의 응답을 수락: %v", err)
+	}
+}

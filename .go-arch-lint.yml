@@ -136,6 +136,8 @@ components:
     - internal/adapters/backup/**
   egress:
     in: internal/transport/egress
+  data-probe:
+    in: internal/transport/egress/probe
   gen-server:
     in: internal/gen/openapi/server
   gen-client:
@@ -467,6 +469,8 @@ deps:
     - tuf
   agent-wiring:
     mayDependOn:
+    - network
+    - data-probe
     - agent-session
     - agent-executor
     - agent-journal
@@ -610,6 +614,7 @@ deps:
   traefik:
     mayDependOn:
     - runtime-ports
+    - data-probe
     canUse:
     - yaml
   network:
@@ -660,6 +665,7 @@ deps:
     - crypto
   egress:
     mayDependOn:
+    - data-probe
     - ports
     - model
     - runtime-ports

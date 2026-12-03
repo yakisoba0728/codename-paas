@@ -45,14 +45,15 @@ func (r *Renderer) recoverRoute(ctx context.Context, route confirmedRoute) error
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if bytes.Equal(watched, route.Document) {
-		return nil
-	}
-	if err := r.writeAtomic(path, route.Document, 0o644); err != nil {
+	projected, err := r.project(ctx, route.routeConfig)
+	if err != nil {
 		return err
 	}
-	_, err = r.waitForRoute(ctx, route.Hostname, route.Revision)
-	return err
+	if bytes.Equal(watched, projected) {
+		return nil
+	}
+	// Observing the recovered route is independent of restoring its approved configuration.
+	return r.writeAtomic(path, projected, 0o644)
 }
 
 func (r *Renderer) confirmedRoutes() (map[runtime.ID]confirmedRoute, error) {

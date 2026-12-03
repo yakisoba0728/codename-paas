@@ -23,14 +23,27 @@ type Target struct {
 	Ref          runtime.TargetRef
 	NodeID       work.ID
 	Capabilities runtime.CapabilitySet
+	nodeRoles    []work.AgentRole
 }
 
 // SupportsDeployment reports runtime capability. Placement still needs current liveness and authorization.
 func (t Target) SupportsDeployment() bool {
-	if t.Ref.Kind != work.RuntimeDocker && t.Ref.Kind != work.RuntimeKubernetes {
+	caps := t.Capabilities
+	switch t.Ref.Kind {
+	case work.RuntimeDocker:
+		if len(t.nodeRoles) != 0 && !slices.Contains(t.nodeRoles, work.RoleWorkload) {
+			return false
+		}
+	case work.RuntimeKubernetes:
+		if caps.RoutingProfile != runtime.ProfileGateway ||
+			(len(t.nodeRoles) != 0 && !slices.Contains(t.nodeRoles, work.RoleClusterConnector)) {
+			return false
+		}
+	case work.RuntimeSwarm:
+		return false
+	default:
 		return false
 	}
-	caps := t.Capabilities
 	return caps.Runtime == t.Ref.Kind && caps.Version != "" && !caps.Unsupported && len(caps.Diagnostics) == 0
 }
 
@@ -42,7 +55,7 @@ type Snapshot struct {
 
 // NewSnapshot builds a read-only inventory from one organization's enrolled records.
 func NewSnapshot(nodes []Node, targets []Target) (Snapshot, error) {
-	nodeIDs := make(map[work.ID]struct{}, len(nodes))
+	nodeIDs := make(map[work.ID][]work.AgentRole, len(nodes))
 	snapshot := Snapshot{
 		nodes:   make([]Node, 0, len(nodes)),
 		targets: make([]Target, 0, len(targets)),
@@ -52,15 +65,16 @@ func NewSnapshot(nodes []Node, targets []Target) (Snapshot, error) {
 		if _, exists := nodeIDs[node.ID]; exists || !node.valid() {
 			return Snapshot{}, errcode.REQ006
 		}
-		nodeIDs[node.ID] = struct{}{}
+		nodeIDs[node.ID] = slices.Clone(node.Roles)
 		snapshot.nodes = append(snapshot.nodes, node.clone())
 	}
 	for _, target := range targets {
-		_, enrolled := nodeIDs[target.NodeID]
+		roles, enrolled := nodeIDs[target.NodeID]
 		if _, exists := snapshot.byID[target.Ref.TargetID]; exists || !enrolled || !target.valid() {
 			return Snapshot{}, errcode.REQ006
 		}
 		snapshot.byID[target.Ref.TargetID] = len(snapshot.targets)
+		target.nodeRoles = roles
 		snapshot.targets = append(snapshot.targets, target.clone())
 	}
 	return snapshot, nil

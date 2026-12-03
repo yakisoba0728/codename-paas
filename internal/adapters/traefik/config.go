@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
-	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -22,27 +21,13 @@ const (
 	maxBackends    = 128
 )
 
-var (
-	tailnet  = netip.MustParsePrefix("100.64.0.0/10")
-	metadata = netip.MustParseAddr("100.100.100.200")
-)
-
-func validRef(ref runtime.ResourceRef) bool {
-	return ref.ID != (runtime.ID{}) && ref.Generation > 0 && ref.Fence > 0
-}
-
 func validHost(host runtime.ApprovedHostname) bool {
-	name, err := validate.DNSName(string(host))
-	_, ipErr := netip.ParseAddr(name)
-	return err == nil && name == string(host) && strings.Contains(name, ".") && ipErr != nil
+	return validate.ApplicationHostname(string(host))
 }
 
 func backendURL(endpoint runtime.ApprovedEndpoint) string {
 	ip, err := netip.ParseAddr(endpoint.Host)
-	if err != nil || endpoint.Port == 0 || ip.Zone() != "" || ip.Is4In6() || ip == metadata {
-		return ""
-	}
-	if !ip.IsPrivate() && !tailnet.Contains(ip) {
+	if err != nil || endpoint.Port == 0 || !validate.PrivateBackendIP(ip) {
 		return ""
 	}
 	return "http://" + net.JoinHostPort(ip.String(), strconv.Itoa(int(endpoint.Port)))
@@ -52,7 +37,7 @@ func (r *Renderer) Validate(intent runtime.RouteIntent, caps runtime.CapabilityS
 	switch {
 	case caps.Runtime != work.RuntimeDocker:
 		return invalid("runtime")
-	case !validRef(intent.Resource):
+	case !runtime.ValidResource(intent.Resource):
 		return invalid("resource")
 	case !validHost(intent.Hostname):
 		return invalid("hostname")
@@ -65,7 +50,7 @@ func (r *Renderer) Validate(intent runtime.RouteIntent, caps runtime.CapabilityS
 	seen := make(map[string]bool, len(intent.Backends))
 	for _, endpoint := range intent.Backends {
 		url := backendURL(endpoint)
-		if url == "" || seen[url] {
+		if url == "" || seen[url] || !validHealth(endpoint.Health) {
 			return invalid("backends")
 		}
 		seen[url] = true
@@ -99,19 +84,11 @@ type service struct {
 }
 
 type loadBalancer struct {
-	Servers     []server    `json:"servers"`
-	HealthCheck healthCheck `json:"healthCheck"`
+	Servers []server `json:"servers"`
 }
 
 type server struct {
 	URL string `json:"url"`
-}
-
-type healthCheck struct {
-	Path            string `json:"path"`
-	Interval        string `json:"interval"`
-	Timeout         string `json:"timeout"`
-	FollowRedirects bool   `json:"followRedirects"`
 }
 
 type middleware struct {
@@ -127,21 +104,15 @@ func (r *Renderer) render(intent runtime.RouteIntent) (routeConfig, error) {
 		return routeConfig{}, fmt.Errorf("%w: invalid %s", ErrRoute, diagnostics[0].Field)
 	}
 
-	// Traefik uses its conservative 2xx–3xx health range; the route probe accepts non-5xx responses.
-	balancer := loadBalancer{
-		Servers:     make([]server, 0, len(intent.Backends)),
-		HealthCheck: healthCheck{Path: "/", Interval: "5s", Timeout: "2s"},
-	}
+	balancer := loadBalancer{Servers: make([]server, 0, len(intent.Backends))}
 	for _, endpoint := range intent.Backends {
 		balancer.Servers = append(balancer.Servers, server{URL: backendURL(endpoint)})
 	}
 
-	seed, err := json.Marshal(intent)
+	revision, err := routeRevision(intent)
 	if err != nil {
 		return routeConfig{}, err
 	}
-	digest := sha256.Sum256(seed)
-	revision := hex.EncodeToString(digest[:])
 	name := routeName(intent.Resource)
 	// Rule syntax is interpolated only after the hostname has passed the DNS label check.
 	config := document{HTTP: httpConfig{
@@ -158,6 +129,15 @@ func (r *Renderer) render(intent runtime.RouteIntent) (routeConfig, error) {
 	}
 	return routeConfig{
 		Handle:   runtime.PreparedRoute{Resource: intent.Resource, Digest: sha256.Sum256(body)},
-		Hostname: intent.Hostname, Revision: revision, Document: body,
+		Hostname: intent.Hostname, Revision: revision, Document: body, Backends: intent.Backends,
 	}, nil
+}
+
+func routeRevision(intent runtime.RouteIntent) (string, error) {
+	seed, err := json.Marshal(intent)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(seed)
+	return hex.EncodeToString(digest[:]), nil
 }

@@ -193,6 +193,24 @@ message BackendEndpoint {
   string private_address = 2;
   uint32 port = 3;
   string service_name = 4;
+  BackendHealth health = 5;
+}
+
+message BackendHealth {
+  ProbeKind kind = 1;
+  string path = 2;
+  uint32 port = 3;
+  uint32 http_success_min = 4;
+  uint32 http_success_max = 5;
+  uint32 interval_millis = 6;
+  uint32 timeout_millis = 7;
+  bool weak = 8;
+}
+
+enum ProbeKind {
+  PROBE_KIND_UNSPECIFIED = 0;
+  PROBE_KIND_HTTP = 1;
+  PROBE_KIND_TCP = 2;
 }
 
 enum RouteProfile {

@@ -43,16 +43,16 @@ func TestDockerPlan(t *testing.T) {
 			seen.RevisionID = in.RevisionID
 			in.RevisionID, in.ImageDigest = work.ID{11}, work.Digest{12}
 		}, revision: work.ID{11}, digest: work.Digest{12}, operation: runtime.DockerEnsure},
-		{name: "halt preserves revision", change: func(in *runtime.ResolvedPlacement, _ *runtime.Observation) {
-			in.Docker.Operation = runtime.DockerStop
-		}, revision: work.ID{5}, digest: work.Digest{6}, operation: runtime.DockerStop},
+		{name: "retire revision", change: func(in *runtime.ResolvedPlacement, _ *runtime.Observation) {
+			in.Docker.Operation = runtime.DockerRetire
+		}, revision: work.ID{5}, digest: work.Digest{6}, operation: runtime.DockerRetire},
 		{name: "single pinned writer", change: func(in *runtime.ResolvedPlacement, _ *runtime.Observation) {
 			pin(in)
 		}, revision: work.ID{5}, digest: work.Digest{6}, operation: runtime.DockerEnsure},
 		{name: "off pin rejected", change: func(in *runtime.ResolvedPlacement, _ *runtime.Observation) {
 			pin(in)
 			in.Docker.Volumes[0].PinnedTargetID = work.ID{11}
-		}, want: errcode.RUN002},
+		}, want: errcode.REQ006},
 		{name: "more than one writer rejected", change: func(in *runtime.ResolvedPlacement, _ *runtime.Observation) {
 			pin(in)
 			in.Docker.Replicas = 2
@@ -60,7 +60,7 @@ func TestDockerPlan(t *testing.T) {
 		{name: "volume escape rejected", change: func(in *runtime.ResolvedPlacement, _ *runtime.Observation) {
 			pin(in)
 			in.Docker.Volumes[0].MountPath = "/data/../var/run"
-		}, want: errcode.RUN002},
+		}, want: errcode.REQ006},
 		{name: "tag rejected", change: func(in *runtime.ResolvedPlacement, _ *runtime.Observation) {
 			in.Docker.Repository += ":latest"
 		}, want: errcode.RUN002},

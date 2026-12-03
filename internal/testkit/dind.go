@@ -97,7 +97,23 @@ func DinD(t testing.TB) (context.Context, []DinDNode) {
 	return DinDWithOptions(t, DinDOptions{})
 }
 
-var dindPrefix = regexp.MustCompile(`^cn-[a-z0-9][a-z0-9-]{0,15}-$`)
+var (
+	dindPrefix = regexp.MustCompile(`^(cn-[a-z0-9][a-z0-9-]{0,15}|cdn-it-[a-z0-9][a-z0-9-]{0,30})-$`)
+	dindRunID  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,15}$`)
+)
+
+// DinDRunPrefix incorporates the caller's run ID without sharing resources across runs.
+func DinDRunPrefix(t testing.TB, name string) string {
+	t.Helper()
+	id := os.Getenv("CODENAME_IT_RUN_ID")
+	if id == "" {
+		id = "docker"
+	}
+	if !dindRunID.MatchString(id) {
+		t.Fatal("invalid CODENAME_IT_RUN_ID")
+	}
+	return "cdn-it-" + id + "-" + name + "-"
+}
 
 // DinDWithOptions provisions the shared lab with an optional name prefix and per-node socket.
 func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinDNode) {

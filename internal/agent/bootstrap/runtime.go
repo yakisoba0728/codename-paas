@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"io"
 	"os"
 	"time"
@@ -10,6 +11,7 @@ import (
 	dockerexec "github.com/codename-dev/codename/internal/adapters/docker"
 	kubeexec "github.com/codename-dev/codename/internal/adapters/kubernetes"
 	swarmexec "github.com/codename-dev/codename/internal/adapters/swarm"
+	"github.com/codename-dev/codename/internal/agent/journal"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -21,21 +23,33 @@ import (
 type RuntimeComponents struct {
 	Planner  runtime.RuntimePlanner
 	Executor runtime.RuntimeExecutor
+	Journal  *journal.Journal
+	Routes   runtime.RouteRenderer
+	Probes   runtime.DataPlaneProbe
 }
 
 func (c RuntimeComponents) Close() error {
-	if closer, ok := c.Executor.(io.Closer); ok {
-		return closer.Close()
+	var result error
+	for _, component := range []any{c.Executor, c.Routes} {
+		if closer, ok := component.(io.Closer); ok {
+			result = errors.Join(result, closer.Close())
+		}
 	}
-	return nil
+	if c.Journal != nil {
+		result = errors.Join(result, c.Journal.Close())
+	}
+	return result
 }
 
 type RuntimeConfig struct {
-	Role         work.AgentRole
-	Target       work.TargetRef
-	Installation work.ID
-	DockerSocket string
-	Kubernetes   *KubernetesRuntimeConfig
+	Role            work.AgentRole
+	Target          work.TargetRef
+	Installation    work.ID
+	DockerSocket    string
+	JournalPath     string
+	DockerReadiness dockerexec.ReadinessProbe
+	Edge            *EdgeRuntimeConfig
+	Kubernetes      *KubernetesRuntimeConfig
 }
 
 type KubernetesRuntimeConfig struct {
@@ -45,6 +59,9 @@ type KubernetesRuntimeConfig struct {
 
 // OpenRuntime only probes the runtime bound to the enrollment, even on a node that has both.
 func OpenRuntime(ctx context.Context, config RuntimeConfig) (RuntimeComponents, error) {
+	if config.Role == work.RoleEdge {
+		return config.openEdge(ctx)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
@@ -59,19 +76,31 @@ func OpenRuntime(ctx context.Context, config RuntimeConfig) (RuntimeComponents, 
 }
 
 func (config RuntimeConfig) openDocker(ctx context.Context) (RuntimeComponents, error) {
-	executor, err := dockerexec.OpenUnixSocket(config.DockerSocket, config.Installation, config.Target)
+	var components RuntimeComponents
+	options := dockerexec.Options{Readiness: config.DockerReadiness}
+	if config.JournalPath != "" {
+		local, err := journal.Open(ctx, config.JournalPath, config.Target.AgentID.String())
+		if err != nil {
+			return RuntimeComponents{}, errcode.New(errcode.AGENT002, err)
+		}
+		components.Journal = local
+		options.Journal = local
+	}
+	executor, err := dockerexec.OpenUnixSocket(config.DockerSocket, config.Installation, config.Target, options)
 	if err != nil {
+		_ = components.Close()
 		return RuntimeComponents{}, errcode.New(errcode.AGENT002, err)
 	}
+	components.Planner, components.Executor = dockerplan.Planner{}, executor
 	caps, err := executor.Capabilities(ctx, config.Target)
 	if err != nil || len(caps.Diagnostics) != 0 {
-		_ = executor.Close()
+		_ = components.Close()
 		if err != nil {
 			return RuntimeComponents{}, errcode.New(errcode.AGENT002, err)
 		}
 		return RuntimeComponents{}, errcode.RUN001
 	}
-	return RuntimeComponents{Planner: dockerplan.Planner{}, Executor: executor}, nil
+	return components, nil
 }
 
 func (config RuntimeConfig) openKubernetes(ctx context.Context) (RuntimeComponents, error) {
@@ -100,6 +129,8 @@ type runtimeRegistration struct {
 	TargetID       work.ID                  `json:"targetId"`
 	AgentID        work.ID                  `json:"agentId"`
 	DockerSocket   string                   `json:"dockerSocket"`
+	JournalPath    string                   `json:"journalPath"`
+	Edge           *EdgeRuntimeConfig       `json:"edge"`
 	Kubernetes     *KubernetesRuntimeConfig `json:"kubernetes"`
 }
 
@@ -113,12 +144,13 @@ func openConfiguredRuntime(ctx context.Context) (RuntimeComponents, error) {
 		registration.InstallationID == (work.ID{}) || registration.TargetID == (work.ID{}) || registration.AgentID == (work.ID{}) {
 		return RuntimeComponents{}, errcode.AGENT001
 	}
-	role := map[string]work.AgentRole{"workload": work.RoleWorkload, "cluster-connector": work.RoleClusterConnector}
+	role := map[string]work.AgentRole{"workload": work.RoleWorkload, "cluster-connector": work.RoleClusterConnector, "edge": work.RoleEdge}
 	kind := map[string]work.RuntimeKind{"docker": work.RuntimeDocker, "kubernetes": work.RuntimeKubernetes, "swarm": work.RuntimeSwarm}
 	return OpenRuntime(ctx, RuntimeConfig{
 		Role: role[registration.Role], Installation: registration.InstallationID,
 		Target:       work.TargetRef{Kind: kind[registration.Runtime], TargetID: registration.TargetID, AgentID: registration.AgentID},
 		DockerSocket: registration.DockerSocket, Kubernetes: registration.Kubernetes,
+		JournalPath: registration.JournalPath, Edge: registration.Edge,
 	})
 }
 

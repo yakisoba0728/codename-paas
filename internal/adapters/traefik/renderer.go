@@ -3,6 +3,7 @@ package traefik
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -31,20 +32,30 @@ type ProbeResponse struct {
 type Probe func(context.Context, runtime.ApprovedHostname) (ProbeResponse, error)
 
 type Options struct {
+	Target        runtime.TargetRef
+	Installation  runtime.ID
+	BackendProbe  BackendProbe
 	EntryPoint    string
 	ReservedHosts []runtime.ApprovedHostname
 	ProbeTimeout  time.Duration
 }
 
 type Renderer struct {
-	root             *os.Root
-	entryPoint       string
-	probe            Probe
-	probeTimeout     time.Duration
-	reserved         map[runtime.ApprovedHostname]struct{}
-	owners           map[runtime.ApprovedHostname]runtime.ID
-	recoveryRequired bool
-	mu               sync.Mutex
+	target            runtime.TargetRef
+	installation      runtime.ID
+	root              *os.Root
+	entryPoint        string
+	probe             Probe
+	probeTimeout      time.Duration
+	reserved          map[runtime.ApprovedHostname]struct{}
+	owners            map[runtime.ApprovedHostname]runtime.ID
+	recoveryRequired  bool
+	recoveryCandidate routeConfig
+	recoveryPrior     confirmedRoute
+	backendProbe      BackendProbe
+	stopHealth        context.CancelFunc
+	healthDone        chan struct{}
+	mu                sync.Mutex
 }
 
 var _ runtime.RouteRenderer = (*Renderer)(nil)
@@ -72,16 +83,26 @@ func New(ctx context.Context, directory string, probe Probe, options Options) (*
 		return nil, err
 	}
 	renderer := &Renderer{
-		root: root, entryPoint: options.EntryPoint, probe: probe, probeTimeout: options.ProbeTimeout, reserved: reserved,
+		root: root, target: options.Target, installation: options.Installation, entryPoint: options.EntryPoint, probe: probe, probeTimeout: options.ProbeTimeout, reserved: reserved,
 		owners: make(map[runtime.ApprovedHostname]runtime.ID),
+	}
+	renderer.backendProbe = options.BackendProbe
+	if renderer.backendProbe == nil {
+		renderer.backendProbe = backendProbe
 	}
 	if err := renderer.recoverRoutes(ctx); err != nil {
 		return nil, errors.Join(err, root.Close())
 	}
+	healthCtx, cancel := context.WithCancel(ctx)
+	renderer.stopHealth = cancel
+	renderer.healthDone = make(chan struct{})
+	go renderer.watchHealth(healthCtx)
 	return renderer, nil
 }
 
 func (r *Renderer) Close() error {
+	r.stopHealth()
+	<-r.healthDone
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.root.Close()
@@ -123,6 +144,10 @@ type routeAction interface {
 }
 
 func (r *Renderer) boundConfig(envelope runtime.VerifiedEnvelope, prepared runtime.PreparedRoute) (routeConfig, error) {
+	if (r.target != (runtime.TargetRef{}) && envelope.Target() != r.target) ||
+		(r.installation != (runtime.ID{}) && envelope.Key().InstallationID != r.installation) {
+		return routeConfig{}, fmt.Errorf("%w: route target mismatch", ErrRoute)
+	}
 	action := envelope.Action()
 	intentAction, ok := action.(routeAction)
 	if !ok || action.Kind() != work.ActionApplyRoute || envelope.Target().Kind != work.RuntimeDocker ||
@@ -150,7 +175,11 @@ func (r *Renderer) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope,
 		return runtime.RouteReceipt{}, err
 	}
 	if r.recoveryRequired {
-		return runtime.RouteReceipt{}, ErrRollback
+		if err := r.restore(ctx, r.recoveryCandidate, r.recoveryPrior); err != nil {
+			return runtime.RouteReceipt{}, errors.Join(ErrRollback, err)
+		}
+		r.recoveryRequired = false
+		r.recoveryCandidate, r.recoveryPrior = routeConfig{}, confirmedRoute{}
 	}
 	known, err := r.known(prepared.Resource)
 	if err != nil {
@@ -159,7 +188,7 @@ func (r *Renderer) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope,
 	if known.Handle == prepared {
 		return known.Receipt, nil
 	}
-	if err := r.publish(config, known.Handle.Resource); err != nil {
+	if err := r.publish(ctx, config, known.Handle.Resource); err != nil {
 		return runtime.RouteReceipt{}, err
 	}
 
@@ -167,6 +196,7 @@ func (r *Renderer) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope,
 	if err := r.confirmAndRemember(ctx, config, receipt); err != nil {
 		if restoreErr := r.restore(ctx, config, known); restoreErr != nil {
 			r.recoveryRequired = true
+			r.recoveryCandidate, r.recoveryPrior = config, known
 			return receipt, errors.Join(err, ErrRollback, restoreErr)
 		}
 		return receipt, err
@@ -183,7 +213,7 @@ func (r *Renderer) checkHost(config routeConfig) error {
 	return nil
 }
 
-func (r *Renderer) publish(config routeConfig, prior runtime.ResourceRef) error {
+func (r *Renderer) publish(ctx context.Context, config routeConfig, prior runtime.ResourceRef) error {
 	if err := r.checkHost(config); err != nil {
 		return err
 	}
@@ -198,6 +228,13 @@ func (r *Renderer) publish(config routeConfig, prior runtime.ResourceRef) error 
 	}
 	if !bytes.Equal(data, config.Document) {
 		return fmt.Errorf("%w: staged contents changed", ErrRoute)
+	}
+	projected, err := r.project(ctx, config)
+	if err != nil {
+		return err
+	}
+	if err := r.writeAtomic(path, projected, 0o644); err != nil {
+		return err
 	}
 	return r.root.Rename(path, activePath(ref))
 }
@@ -219,8 +256,15 @@ func (r *Renderer) restore(ctx context.Context, candidate routeConfig, prior con
 	if prior.Document == nil {
 		err = r.root.Remove(path)
 		host = candidate.Hostname
+		if errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
 	} else {
-		err = r.writeAtomic(path, prior.Document, 0o644)
+		var projected []byte
+		projected, err = r.project(context.WithoutCancel(ctx), prior.routeConfig)
+		if err == nil {
+			err = r.writeAtomic(path, projected, 0o644)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("restore last known route: %w", err)
@@ -233,7 +277,7 @@ func (r *Renderer) restore(ctx context.Context, candidate routeConfig, prior con
 
 func (r *Renderer) Observe(ctx context.Context, ref runtime.ResourceRef) (runtime.RouteObservation, error) {
 	observation := runtime.RouteObservation{Resource: ref}
-	if !validRef(ref) {
+	if !runtime.ValidResource(ref) {
 		return observation, fmt.Errorf("%w: invalid route resource", ErrRoute)
 	}
 	r.mu.Lock()
@@ -244,6 +288,24 @@ func (r *Renderer) Observe(ctx context.Context, ref runtime.ResourceRef) (runtim
 	}
 	if known.Handle.Resource != ref {
 		return observation, nil
+	}
+	active, err := r.readRegular(activePath(ref))
+	if err != nil {
+		return observation, err
+	}
+	var config document
+	if err := json.Unmarshal(active, &config); err != nil {
+		return observation, err
+	}
+	servers := config.HTTP.Services[routeName(ref)].LoadBalancer.Servers
+	ready := make(map[string]bool, len(servers))
+	for _, server := range servers {
+		ready[server.URL] = true
+	}
+	for _, endpoint := range known.Backends {
+		observation.Backends = append(observation.Backends, runtime.BackendObservation{
+			Endpoint: endpoint, Ready: ready[backendURL(endpoint)], Weak: endpoint.Health.IsWeak(),
+		})
 	}
 	observation.ReadyAt, err = r.waitForRoute(ctx, known.Hostname, known.Revision)
 	return observation, err

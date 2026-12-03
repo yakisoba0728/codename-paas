@@ -160,11 +160,11 @@ func (f Fixture) checkWrongTarget(t *testing.T, action work.TypedAction) {
 	}
 
 	_, err := f.Executor.Capabilities(ctx, target)
-	checkCode(t, err, errcode.RUN002)
+	checkCode(t, err, errcode.RES001)
 	_, err = f.Executor.Observe(ctx, target, f.Placement.Resource)
-	checkCode(t, err, errcode.RUN002)
+	checkCode(t, err, errcode.RES001)
 	receipt, err := f.Executor.Apply(ctx, f.envelope(t, target, action, 1))
-	checkRejected(t, receipt, err, errcode.RUN002)
+	checkRejected(t, receipt, err, errcode.AGENT003)
 }
 
 func (f Fixture) waitObserved(t *testing.T, ctx context.Context) {
@@ -176,7 +176,11 @@ func (f Fixture) waitObserved(t *testing.T, ctx context.Context) {
 		if err != nil {
 			t.Fatalf("Observe after Apply: %v", err)
 		}
-		if observed.Target == f.Placement.Target && observed.Resource == f.Placement.Resource &&
+		expected := f.Placement.Resource
+		if f.Placement.Target.Kind == work.RuntimeDocker {
+			expected.Fence = 0
+		}
+		if observed.Target == f.Placement.Target && observed.Resource == expected &&
 			observed.RevisionID == f.Placement.RevisionID && !observed.ObservedAt.IsZero() &&
 			(!f.RequireReady || observed.Ready) {
 			return
