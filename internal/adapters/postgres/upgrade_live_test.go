@@ -88,7 +88,7 @@ func TestUPF11WriteHoldAllowlist(t *testing.T) {
 		"InsertStepUp":  {false, false, API, func(r *identityRows) error { return r.InsertStepUp(ctx, identity.StepUp{}) }},
 		"VerifyStepUp":  {false, false, API, func(r *identityRows) error { return r.VerifyStepUp(ctx, identity.StepUp{}) }},
 		"ConsumeStepUp": {false, true, API, func(r *identityRows) error {
-			_, err := r.ConsumeStepUp(ctx, model.ChallengeID{}, work.ID{}, now)
+			_, err := r.ConsumeStepUp(ctx, model.ChallengeID{}, work.ID{}, now, ports.ActionIntent{})
 			return err
 		}},
 		"RevokeToken":          {false, true, API, func(r *identityRows) error { return r.RevokeToken(ctx, work.ID{}, now) }},
