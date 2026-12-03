@@ -178,7 +178,9 @@ class LedgerTest(unittest.TestCase):
         advisory, rows = next(iter(cases.items()))
         for change, reason in ((dict(rows[0], test="TestLedger/" + advisory + "-copy"), "권고 ID를 하위 시험 이름에 둔 Go 시험이 아님"),
                                (dict(rows[0], suite="E2E-07"), "잘못된 시험 등록"),
-                               (dict(rows[0], required_scope="v0.1 CP"), "설계의 필수 범위 불일치")):
+                               (dict(rows[0], required_scope="v0.1 CP"), "설계의 필수 범위 불일치"),
+                               (dict(rows[0], partial=None), "부분 관측 사유 오류"),
+                               (dict(rows[0], partial=" "), "부분 관측 사유 오류")):
             with self.subTest(reason):
                 self.candidate(dict(cases, **{advisory: [change, *rows[1:]]}), names=[])
                 result, _ = self.check()
