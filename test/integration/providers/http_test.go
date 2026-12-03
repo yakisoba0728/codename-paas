@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -166,12 +167,44 @@ func assertNoCanaries(t *testing.T, canaries []string, fields ...any) {
 		}
 	}
 	for _, value := range canaries {
-		digest := sha256.Sum256([]byte(value))
-		for _, needle := range []string{value, base64.StdEncoding.EncodeToString([]byte(value)),
-			hex.EncodeToString([]byte(value)), hex.EncodeToString(digest[:])} {
-			if strings.Contains(logs.String(), needle) {
-				t.Fatal("provider canary or its derivative reached diagnostic output")
-			}
+		if containsCanary(logs.String(), value) {
+			t.Fatal("provider canary or its derivative reached diagnostic output")
 		}
+	}
+}
+
+func containsCanary(output, value string) bool {
+	if value == "" {
+		return false
+	}
+	raw := []byte(value)
+	digest := sha256.Sum256(raw)
+	for _, needle := range []string{value, url.QueryEscape(value), hex.EncodeToString(raw), hex.EncodeToString(digest[:]),
+		base64.StdEncoding.EncodeToString(raw), base64.RawStdEncoding.EncodeToString(raw),
+		base64.URLEncoding.EncodeToString(raw), base64.RawURLEncoding.EncodeToString(raw)} {
+		if strings.Contains(output, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestCanaryDetectorEncodedValues(t *testing.T) {
+	const value = "fixture /+ÿÿ"
+	raw := []byte(value)
+	for name, encoded := range map[string]string{
+		"form":           url.QueryEscape(value),
+		"base64-raw":     base64.RawStdEncoding.EncodeToString(raw),
+		"base64-url":     base64.URLEncoding.EncodeToString(raw),
+		"base64-url-raw": base64.RawURLEncoding.EncodeToString(raw),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !containsCanary("client_secret="+encoded, value) {
+				t.Fatal("encoded canary went undetected")
+			}
+		})
+	}
+	if containsCanary("request succeeded", value) {
+		t.Fatal("unrelated output matched the canary")
 	}
 }
