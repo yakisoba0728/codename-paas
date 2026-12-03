@@ -167,6 +167,9 @@ func checkRoundTrip(t *testing.T, ctx context.Context, admin *pgx.Conn, root str
 	for i, step := range []string{"up", "reset", "up"} {
 		require(t, migrate(envfile, "30s", step))
 		require(t, admin.QueryRow(ctx, catalog).Scan(&counts[i][0], &counts[i][1]))
+		if step == "up" {
+			checkBootstrapTokenRevocation(t, ctx, admin)
+		}
 		if i == 0 {
 			runSQLFixture(t, ctx, admin, dsns, "seed.sql")
 		}
