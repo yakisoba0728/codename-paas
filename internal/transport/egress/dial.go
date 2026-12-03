@@ -2,6 +2,7 @@ package egress
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 
@@ -27,7 +28,7 @@ func (client *Client) dialApproved(ctx context.Context, destination ApprovedDest
 		return nil, err
 	}
 	connection, err := probe.DialPublic(ctx, client.dial, network, destination.Port(), addresses)
-	if err == probe.ErrDestination {
+	if errors.Is(err, probe.ErrDestination) {
 		return nil, ErrDestination
 	}
 	return connection, err

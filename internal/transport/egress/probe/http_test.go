@@ -59,10 +59,10 @@ func TestPrivateProbesPinDestination(t *testing.T) {
 	if err := privateTCP(t.Context(), endpoint, dial); err != nil {
 		t.Fatal(err)
 	}
-	if err := PrivateTCP(t.Context(), netip.MustParseAddrPort("100.100.100.200:8080")); err != ErrDestination {
+	if err := PrivateTCP(t.Context(), netip.MustParseAddrPort("100.100.100.200:8080")); !errors.Is(err, ErrDestination) {
 		t.Fatalf("메타데이터 TCP 대상 수락: %v", err)
 	}
-	if _, err := publicHTTPS(t.Context(), "app.example.test", "//other", nil, dial); err != ErrDestination {
+	if _, err := publicHTTPS(t.Context(), "app.example.test", "//other", nil, dial); !errors.Is(err, ErrDestination) {
 		t.Fatalf("정규화되지 않은 경로: %v", err)
 	}
 }
@@ -83,7 +83,7 @@ func TestPublicHTTPSRejectsMixedAnswersWithoutDialing(t *testing.T) {
 	if _, err := publicHTTPS(t.Context(), "app.example.test", "/", lookup, dial); !errors.Is(err, ErrDestination) {
 		t.Fatalf("혼합 DNS 응답 수락: %v", err)
 	}
-	if _, err := PublicHTTPS(t.Context(), "127.0.0.1", "/"); err != ErrDestination {
+	if _, err := PublicHTTPS(t.Context(), "127.0.0.1", "/"); !errors.Is(err, ErrDestination) {
 		t.Fatalf("루프백을 공개 HTTPS 호스트로 수락: %v", err)
 	}
 }
@@ -91,8 +91,7 @@ func TestPublicHTTPSRejectsMixedAnswersWithoutDialing(t *testing.T) {
 func TestDialPublicTriesValidatedAddressesOnly(t *testing.T) {
 	first, second := netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("1.1.1.1")
 	local, remote := net.Pipe()
-	defer local.Close()
-	defer remote.Close()
+	defer func() { _ = local.Close(); _ = remote.Close() }()
 	unreachable := errors.New("unreachable")
 	dial := func(_ context.Context, network, address string) (net.Conn, error) {
 		switch address {
@@ -108,12 +107,12 @@ func TestDialPublicTriesValidatedAddressesOnly(t *testing.T) {
 	if received, err := DialPublic(t.Context(), dial, "tcp", "443", []netip.Addr{first, second}); err != nil || received != local {
 		t.Fatalf("두 번째 승인 주소 연결: %v, %v", received, err)
 	}
-	if _, err := DialPublic(t.Context(), dial, "tcp", "443", nil); err != ErrDestination {
+	if _, err := DialPublic(t.Context(), dial, "tcp", "443", nil); !errors.Is(err, ErrDestination) {
 		t.Fatalf("빈 DNS 응답: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := DialPublic(ctx, dial, "tcp", "443", []netip.Addr{first, second}); err != unreachable {
+	if _, err := DialPublic(ctx, dial, "tcp", "443", []netip.Addr{first, second}); !errors.Is(err, unreachable) {
 		t.Fatalf("취소 뒤 다음 사설 대상 연결: %v", err)
 	}
 }
