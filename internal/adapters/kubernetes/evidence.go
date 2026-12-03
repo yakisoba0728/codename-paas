@@ -9,7 +9,8 @@ import (
 )
 
 // The connector proves its evidence again before it expires, and sooner after
-// a round leaves a check unproved.
+// a round leaves a check unproved. A round, with its probe cleanup, ends
+// before the evidence of the round before it expires.
 const (
 	evidenceRefresh  = 10 * time.Minute
 	evidenceLifetime = 15 * time.Minute
@@ -34,11 +35,12 @@ func (e *Executor) ProveEvidence(ctx context.Context) {
 	if e.config.Evidence != nil || e.proof != nil {
 		return
 	}
+	started := time.Now()
 	proof := &evidenceProof{evidence: e.proveEvidence(ctx), done: make(chan struct{})}
 	background, stop := context.WithCancel(context.WithoutCancel(ctx))
 	proof.stop = stop
 	e.proof = proof
-	go proof.run(background, e)
+	go proof.run(background, e, started)
 }
 
 // Close stops proving the cluster evidence once the round in flight ends.
@@ -67,18 +69,19 @@ func (e *Executor) proveEvidence(ctx context.Context) Evidence {
 	ctx, cancel := context.WithTimeout(ctx, evidenceRound)
 	defer cancel()
 	return Evidence{
-		ExpiresAt:        expires,
-		RestrictedRBAC:   e.restrictedRBAC(ctx),
-		CertificateReady: e.hasAPIs(ctx, "/apis/cert-manager.io/v1", "certificates", "issuers", "clusterissuers"),
+		ExpiresAt:             expires,
+		RestrictedRBAC:        e.restrictedRBAC(ctx),
+		CertificateReady:      e.hasAPIs(ctx, "/apis/cert-manager.io/v1", "certificates", "issuers", "clusterissuers"),
+		NetworkPolicyEnforced: e.networkPolicyEnforced(ctx),
 	}
 }
 
-func (p *evidenceProof) run(ctx context.Context, e *Executor) {
+func (p *evidenceProof) run(ctx context.Context, e *Executor, started time.Time) {
 	defer close(p.done)
 	failures := 0
 	for {
 		var wait time.Duration
-		wait, failures = nextProof(p.current(), e.config.Profile, failures)
+		wait, failures = nextProof(p.current(), e.config.Profile, failures, time.Since(started))
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -86,6 +89,7 @@ func (p *evidenceProof) run(ctx context.Context, e *Executor) {
 			return
 		case <-timer.C:
 		}
+		started = time.Now()
 		evidence := e.proveEvidence(ctx)
 		p.mu.Lock()
 		p.evidence = evidence
@@ -99,11 +103,12 @@ func (p *evidenceProof) current() Evidence {
 	return p.evidence
 }
 
-// nextProof waits the refresh interval after a complete round. After an
-// incomplete one it retries after a minute, doubling up to the refresh interval.
-func nextProof(evidence Evidence, profile string, failures int) (time.Duration, int) {
+// nextProof starts the next round the refresh interval after a complete round
+// started. After an incomplete one it retries after a minute, doubling up to
+// the refresh interval.
+func nextProof(evidence Evidence, profile string, failures int, elapsed time.Duration) (time.Duration, int) {
 	if len(evidence.unproved(profile, time.Now())) == 0 {
-		return evidenceRefresh, 0
+		return max(evidenceRefresh-elapsed, 0), 0
 	}
 	return min(evidenceRetry<<min(failures, 4), evidenceRefresh), failures + 1
 }

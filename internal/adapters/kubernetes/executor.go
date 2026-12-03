@@ -20,6 +20,7 @@ import (
 	gatewayclient "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned/typed/apis/v1"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
@@ -52,9 +53,12 @@ type Config struct {
 	GatewayListener string `json:"gatewayListener"`
 	Listener        string `json:"listener,case:ignore"`
 	TLSSecret       string
-	Evidence        func(context.Context, runtime.TargetRef) Evidence
-	Probe           runtime.DataPlaneProbe
-	RolloutTimeout  time.Duration
+	// NetworkProbeImage runs the connector's NetworkPolicy probe. It is pinned
+	// by digest; without it NetworkPolicy enforcement stays unproved.
+	NetworkProbeImage string `json:"networkProbeImage"`
+	Evidence          func(context.Context, runtime.TargetRef) Evidence
+	Probe             runtime.DataPlaneProbe
+	RolloutTimeout    time.Duration
 }
 
 // Evidence is what the connector proved about its cluster (ProveEvidence), or
@@ -133,7 +137,7 @@ func (c Config) valid() bool {
 		c.Target.AgentID == (work.ID{}) || c.Installation == (work.ID{}) ||
 		len(validation.IsDNS1123Label(c.Namespace)) > 0 || len(validation.IsDNS1123Subdomain(c.WorkloadServiceAccount)) > 0 ||
 		c.Controller == "" ||
-		len(validation.IsDNS1123Subdomain(c.Class)) > 0 || len(validation.IsDNS1123Subdomain(c.TLSSecret)) > 0 {
+		len(validation.IsDNS1123Subdomain(c.Class)) > 0 || len(validation.IsDNS1123Subdomain(c.TLSSecret)) > 0 || !pinnedImage(c.NetworkProbeImage) {
 		return false
 	}
 	switch c.Profile {
@@ -147,6 +151,12 @@ func (c Config) valid() bool {
 	default:
 		return false
 	}
+}
+
+// pinnedImage accepts no image or one pinned by digest.
+func pinnedImage(image string) bool {
+	reference, err := validate.RegistryImage(image)
+	return image == "" || err == nil && reference.Digest != ""
 }
 
 func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope) (runtime.Receipt, error) {

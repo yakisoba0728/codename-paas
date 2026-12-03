@@ -10,7 +10,9 @@ import (
 	"time"
 
 	authorization "k8s.io/api/authorization/v1"
+	core "k8s.io/api/core/v1"
 	rbac "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 
@@ -18,17 +20,22 @@ import (
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
+const networkProbeImage = "docker.io/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+
 // TestConnectorProvesEvidenceOnK3s runs the connector's own evidence round
-// with the chart's ServiceAccount. The chart's RBAC and the shared cert-manager
-// prove; a Secret read, a cluster read beyond the chart or a Gateway read
-// beyond the approved name does not. The test is not parallel: its temporary
-// grants end before the parallel tests that check the connector's boundaries
-// resume.
+// with the chart's ServiceAccount. The chart's RBAC, its probe NetworkPolicy
+// and the shared cert-manager prove; a Secret read, a cluster read beyond the
+// chart or a Gateway read beyond the approved name does not, nor does the
+// probe without the chart's policy. The test is not parallel: its temporary
+// grants and policy change end before the parallel tests that check the
+// connector's boundaries resume.
 func TestConnectorProvesEvidenceOnK3s(t *testing.T) {
 	fixture := openConnector(t)
 	config := runtimeConfig(t, fixture.admin, fixture.namespace)
 	config.Evidence = nil
-	prove := func() []string {
+	probing := config
+	probing.NetworkProbeImage = networkProbeImage
+	prove := func(config adapter.Config) []string {
 		t.Helper()
 		executor, err := adapter.New(fixture.restricted, config)
 		check(t, err)
@@ -42,10 +49,21 @@ func TestConnectorProvesEvidenceOnK3s(t *testing.T) {
 		}
 		return fields
 	}
-	if unproved := prove(); slices.ContainsFunc([]string{"evidence_expiry", "restricted_rbac", "cert_manager"},
+	if unproved := prove(probing); slices.ContainsFunc([]string{"evidence_expiry", "restricted_rbac", "cert_manager", "network_policy"},
 		func(field string) bool { return slices.Contains(unproved, field) }) {
-		t.Fatalf("the chart's connector did not prove its RBAC and cert-manager: %v", unproved)
+		t.Fatalf("the chart's connector did not prove its RBAC, NetworkPolicy and cert-manager: %v", unproved)
 	}
+	assertProbesRemoved(t, fixture)
+	withoutProbePolicy(t, fixture, func() {
+		var seen probeObservation
+		stop := watchProbes(t, fixture, &seen)
+		unproved := prove(probing)
+		stop()
+		if !seen.serverReady || !seen.clientRunning || seen.clientReady || !slices.Contains(unproved, "network_policy") {
+			t.Errorf("without the chart's policy the probe observed %+v and left %v unproved", seen, unproved)
+		}
+	})
+	assertProbesRemoved(t, fixture)
 
 	namespace, admin := fixture.namespace, fixture.admin
 	name := namespace + "-evidence-grant"
@@ -110,12 +128,99 @@ func TestConnectorProvesEvidenceOnK3s(t *testing.T) {
 		}
 		t.Cleanup(revoke)
 		awaitAccess(t, fixture, grant.check, true)
-		if unproved := prove(); !slices.Contains(unproved, "restricted_rbac") {
+		if unproved := prove(config); !slices.Contains(unproved, "restricted_rbac") {
 			t.Errorf("%s was proved restricted: %v", grant.name, unproved)
 		}
 		revoke()
 		awaitAccess(t, fixture, grant.check, false)
 	}
+}
+
+// withoutProbePolicy runs check with the chart's probe NetworkPolicy removed
+// and restores it afterwards.
+func withoutProbePolicy(t *testing.T, fixture connectorFixture, check func()) {
+	t.Helper()
+	policies := fixture.admin.NetworkingV1().NetworkPolicies(fixture.namespace)
+	policy, err := policies.Get(t.Context(), os.Getenv("R3B_CONNECTOR")+"-network-probe", meta.GetOptions{})
+	if err != nil {
+		t.Fatalf("the connector chart has no probe NetworkPolicy: %v", err)
+	}
+	restored := policy.DeepCopy()
+	restored.ObjectMeta = meta.ObjectMeta{Name: policy.Name, Namespace: policy.Namespace, Labels: policy.Labels, Annotations: policy.Annotations}
+	restore := func() {
+		_, err := policies.Create(context.WithoutCancel(t.Context()), restored, meta.CreateOptions{})
+		if err != nil && !apierrors.IsAlreadyExists(err) {
+			t.Errorf("restoring the probe NetworkPolicy: %v", err)
+		}
+	}
+	t.Cleanup(restore)
+	if err := policies.Delete(t.Context(), policy.Name, meta.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	restore()
+}
+
+// probeObservation records how far the connector's probe got: its server
+// listened, its client ran, and whether the client ever proved the policy.
+type probeObservation struct{ serverReady, clientRunning, clientReady bool }
+
+func (seen *probeObservation) record(pods []core.Pod) {
+	for _, pod := range pods {
+		ready := slices.ContainsFunc(pod.Status.Conditions, func(c core.PodCondition) bool {
+			return c.Type == core.PodReady && c.Status == core.ConditionTrue
+		})
+		switch pod.Labels["codename.example/network-probe"] {
+		case "server":
+			seen.serverReady = seen.serverReady || ready
+		case "client":
+			seen.clientReady = seen.clientReady || ready
+			seen.clientRunning = seen.clientRunning || slices.ContainsFunc(pod.Status.ContainerStatuses,
+				func(c core.ContainerStatus) bool { return c.State.Running != nil })
+		}
+	}
+}
+
+// watchProbes records the probe Pods until the returned stop is called.
+func watchProbes(t *testing.T, fixture connectorFixture, seen *probeObservation) func() {
+	t.Helper()
+	done, watched := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(watched)
+		for {
+			pods, err := fixture.admin.CoreV1().Pods(fixture.namespace).List(context.WithoutCancel(t.Context()),
+				meta.ListOptions{LabelSelector: "codename.example/network-probe"})
+			if err == nil {
+				seen.record(pods.Items)
+			}
+			select {
+			case <-done:
+				return
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-watched
+	}
+}
+
+// assertProbesRemoved checks that the connector removed its probe Deployments
+// and waits until their Pods are gone.
+func assertProbesRemoved(t *testing.T, fixture connectorFixture) {
+	t.Helper()
+	probes := meta.ListOptions{LabelSelector: "codename.example/network-probe"}
+	deployments, err := fixture.admin.AppsV1().Deployments(fixture.namespace).List(t.Context(), probes)
+	check(t, err)
+	if len(deployments.Items) != 0 {
+		t.Fatalf("the connector left %d probe Deployments", len(deployments.Items))
+	}
+	err = wait.PollUntilContextTimeout(t.Context(), 500*time.Millisecond, time.Minute, true, func(ctx context.Context) (bool, error) {
+		pods, err := fixture.admin.CoreV1().Pods(fixture.namespace).List(ctx, probes)
+		return err == nil && len(pods.Items) == 0, nil
+	})
+	check(t, err)
 }
 
 // awaitAccess waits until the authorizer serves the grant the test changed.

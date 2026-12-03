@@ -34,3 +34,5 @@ agent:
 ```
 
 이미지는 검증한 출시 바이너리를 `/codename-agent`에 담고 `/bin/sh`와 필요한 신뢰 CA를 제공한다. 커넥터와 초기화 컨테이너는 UID 10001로 실행한다. PVC는 해당 Pod가 쓸 수 있어야 하고 재시작·업그레이드 간에 보존한다. 차트는 승인된 환경 네임스페이스로 런타임 쓰기를 한정한다. 클러스터 운영자는 PSA·VAP·NetworkPolicy, 저장 암호화와 Gateway 인증서 전제를 갖춘다. 준비 근거가 없으면 커넥터가 접속해도 배포는 보류된다.
+
+커넥터는 접속 전과 그 뒤 10분마다 클러스터 근거를 자기 ServiceAccount로 증명한다. NetworkPolicy 집행은 탐침으로 증명한다. 차트가 탐침 전용 NetworkPolicy(`<릴리스>-network-probe`)를 설치하고, 커넥터는 환경 네임스페이스에 탐침 Deployment 둘(`codename-network-probe-server`, `codename-network-probe-client`)을 잠시 만들었다 지운다. 탐침 이미지는 `networkProbeImage`(digest 고정, 기본값은 busybox)이며 클러스터가 받을 수 있어야 한다. 운영자 정책이 탐침 서버의 8081 포트를 열거나 환경 네임스페이스의 egress를 막으면 증명하지 못하므로 배포가 보류된다.
