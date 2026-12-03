@@ -40,6 +40,7 @@ runs:
       env:
         CI_IR: ${{ steps.round.outputs.ir }}
         CI_BASE: ${{ inputs.base }}
+        BLUEPRINT_SOURCE: pinned
     - shell: bash
       if: inputs.e2e == 'true' && steps.round.outputs.ir != '6'
       run: make test-e2e
