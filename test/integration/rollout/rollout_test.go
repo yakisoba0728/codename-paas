@@ -69,6 +69,7 @@ func (e *edge) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 }
 
 func TestDinDRollout(t *testing.T) {
+	t.Setenv("STATE_DIRECTORY", t.TempDir())
 	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r4b-", UnixSocket: true})
 	nodes := make([]node, 2)
 	for i := range nodes {

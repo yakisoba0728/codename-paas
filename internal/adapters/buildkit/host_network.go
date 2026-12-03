@@ -7,7 +7,7 @@ import (
 )
 
 func (session buildSession) bridge() string {
-	return "cb" + strings.TrimPrefix(session.name, resourcePrefix)[:13]
+	return "cb" + strings.TrimPrefix(session.name, session.builder.prefix)[:13]
 }
 
 func (session buildSession) installHostFilter(ctx context.Context) (string, error) {

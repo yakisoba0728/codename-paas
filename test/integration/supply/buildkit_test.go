@@ -49,7 +49,7 @@ func TestRootlessOCI(t *testing.T) {
 		t.Fatal(err)
 	}
 	builder, err := buildkit.New(buildkit.Config{
-		DockerPath: dockerPath, SocketPath: dockerSocket, ArtifactDir: artifactDir,
+		DockerPath: dockerPath, SocketPath: dockerSocket, ArtifactDir: artifactDir, ResourcePrefix: "cn-r4a-",
 		Egress: buildkit.EgressConfig{
 			DNS: netip.MustParseAddr("1.1.1.1"),
 			Protected: []netip.Prefix{

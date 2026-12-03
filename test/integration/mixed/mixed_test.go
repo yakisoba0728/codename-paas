@@ -58,6 +58,7 @@ type mixedFixture struct {
 }
 
 func TestRealMixedRelease(t *testing.T) {
+	t.Setenv("STATE_DIRECTORY", t.TempDir())
 	namespace := os.Getenv("R3B_NAMESPACE")
 	if namespace == "" || os.Getenv("CODENAME_TEST_DIND") != "1" {
 		t.Skip("use CODENAME_TEST_DIND=1 CODENAME_TEST_MIXED=1 test/integration/kubernetes/run.sh host")

@@ -40,7 +40,7 @@ func TestApprovedGitBuildPublishesPinnedOCI(t *testing.T) {
 	artifacts := t.TempDir()
 	requireNoError(t, os.Chmod(artifacts, 0o700))
 	buildExecutor, err := buildkit.New(buildkit.Config{
-		DockerPath: dockerPath, SocketPath: dockerSocket, ArtifactDir: artifacts,
+		DockerPath: dockerPath, SocketPath: dockerSocket, ArtifactDir: artifacts, ResourcePrefix: "cn-r4git-",
 		Egress: buildkit.EgressConfig{DNS: netip.MustParseAddr("1.1.1.1"), Protected: []netip.Prefix{netip.MustParsePrefix("1.0.0.1/32")}},
 	})
 	requireNoError(t, err)
