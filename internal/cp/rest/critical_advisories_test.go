@@ -79,7 +79,7 @@ func newAdvisoryAPI(t *testing.T) *advisoryAPI {
 	}
 	api := &advisoryAPI{t: t, operations: operations}
 	service := &strictServer{deps: Dependencies{Authorize: api.calls.authorize}}
-	api.handler, err = register(service, service.authorize(management), management, middleware.UnixOrigin(), operations)
+	api.handler, err = register(service, management, middleware.UnixOrigin(), operations)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -49,7 +50,7 @@ func TestCriticalAdvisoryStaleWork(t *testing.T) {
 					binds++
 					return runtime.VerifiedEnvelope{}, nil
 				}}
-				err := e.Run(t.Context(), w, h, cp, "key", func(context.Context) error { return nil },
+				err := e.Run(t.Context(), w, h, cp, "key", func(context.Context) (time.Time, error) { return time.Now().Add(time.Minute), nil },
 					func(*workcodec.Receipt) error { return nil })
 				return binds, r, j, err
 			}
