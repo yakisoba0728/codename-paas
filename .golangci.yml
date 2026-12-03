@@ -35,7 +35,7 @@ linters:
             - pkg: os/exec$
               desc: 고정 실행 경계만 사용한다.
         network:
-          files: ["$all", "!${config-path}/internal/transport/{egress,agentwire,release}/**", "!${config-path}/internal/cp/{rest,gateway}/**", "!${config-path}/internal/client/rest/**", "!${config-path}/test/e2e/revisionfixture/main.go", "!$test"]
+          files: ["$all", "!${config-path}/internal/transport/{egress,agentwire}/**", "!${config-path}/internal/cp/{rest,gateway}/**", "!${config-path}/internal/client/rest/**", "!${config-path}/test/e2e/revisionfixture/main.go", "!$test"]
           deny:
             - pkg: net/http$
               desc: 허가된 전송 경계를 사용한다.

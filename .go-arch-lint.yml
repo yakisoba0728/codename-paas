@@ -699,7 +699,6 @@ deps:
     - exec
   github:
     mayDependOn:
-    - domain-supply
     - ports
     - model
   builder-wiring:
@@ -711,7 +710,6 @@ deps:
     - runtime-ports
   registry:
     mayDependOn:
-    - domain-supply
     - ports
     - model
   secrets:
