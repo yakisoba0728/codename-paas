@@ -55,6 +55,16 @@ const (
 	// documentation places it. Every role container sees the stack's db/ there; each role reads its own
 	// initial/<role>.dsn.
 	databaseDirectory = "/etc/codename/db"
+	// keysDirectory is the installation host's /etc/codename, where the installation's key setup leaves the role key
+	// files and the checkpoint command the checkpoint credentials. The stack's etc/ stands for it.
+	keysDirectory = "/etc/codename"
+
+	// The role sockets the shipped units name. The worker serves registry inspection, over which the API compares
+	// its storage keys with the worker's, and backup destination probes; the local root executor serves one backup
+	// call at the executor base path.
+	inspectionSocket = "/run/codename/registry-inspection/worker.sock"
+	probeSocket      = "/run/codename/backup-probe/worker.sock"
+	executorSocket   = "/run/codename/backup/executor"
 
 	readyTimeout = 90 * time.Second
 )
@@ -86,6 +96,9 @@ type fullStack struct {
 	// tokenKey is the enrollment token key the signer and the API share.
 	tokenKey [32]byte
 
+	// lab is the stack's stand-in for the public internet: a network of public addresses that the roles reach by name.
+	lab *labNetwork
+
 	// dind holds the node daemons once a test asked for them.
 	dind []testkit.DinDNode
 	// mu guards what tests and agent runs add while subtests run.
@@ -107,11 +120,13 @@ func startFullStack(t *testing.T) *fullStack {
 		commands: map[string][]string{}}
 	s.dir = s.directory()
 	s.address = s.reserveAddress()
+	s.lab = s.startLab()
 	s.build()
 	s.database(adminDSN)
 	s.trust()
 	token := s.initialize()
 	s.canary([]byte(token))
+	s.secretKeys()
 	s.startSigner()
 	s.startWorker()
 	s.startGateway()
@@ -151,7 +166,8 @@ func (s *fullStack) directory() string {
 		}
 	})
 	require(s.t, os.Chmod(dir, 0o755))
-	for _, sub := range []string{"bin", "run", "signer", "worker", "gateway"} {
+	// The key setup takes etc/ and recovery/ over as root.
+	for _, sub := range []string{"bin", "run", "signer", "worker", "gateway", "etc", "recovery", "lab"} {
 		require(s.t, os.Mkdir(filepath.Join(dir, sub), 0o755))
 	}
 	// The database preparation takes this directory over as root; every role passes through it to its credential.
@@ -159,8 +175,10 @@ func (s *fullStack) directory() string {
 	for _, sub := range []string{"api", "api/bootstrap"} {
 		require(s.t, os.Mkdir(filepath.Join(dir, sub), 0o700))
 	}
-	// As the shipped tmpfiles do, each socket directory hands its group to the sockets created in it.
-	for _, sub := range []string{"run/sign", "run/session", "run/enrollment-lookup"} {
+	// As the shipped tmpfiles do, each socket directory hands its group to the sockets created in it. The roles share
+	// the test's group as the shipped units share theirs.
+	for _, sub := range []string{"run/sign", "run/session", "run/enrollment-lookup", "run/registry-inspection", "run/backup-probe",
+		"run/backup"} {
 		path := filepath.Join(dir, sub)
 		require(s.t, os.Mkdir(path, 0o750))
 		require(s.t, os.Chmod(path, os.ModeSetgid|0o750))
@@ -295,6 +313,32 @@ func (s *fullStack) initialize() string {
 	return string(token)
 }
 
+// secretKeys runs the shipped key setup as the installation host's root, as the install documentation describes before
+// the first administrator: codename-server init --api-uid --worker-uid writes, all 0400, the installation master key and
+// the purpose keys wrapped to it for the worker and their public recipients for the API into /etc/codename, and the
+// master key's recovery kit copy into a root-only directory. Each role later mounts the files its shipped unit names.
+// The same root prepares what the checkpoint and backup commands use: the checkpoint credential directory with the
+// owner and mode the checkpoint command gives it, created now because the worker mounts it when it starts, and the
+// executor socket directory, root's with the worker's group, as the backup documentation asks.
+func (s *fullStack) secretKeys() {
+	s.t.Helper()
+	const script = `umask 077; chown 0:0 /etc/codename /recovery; chmod 0755 /etc/codename; chmod 0700 /recovery; ` +
+		`mkdir -m 0755 /etc/codename/checkpoint-credential.d; chown 0 /executor; chmod 2750 /executor; ` +
+		`/codename-server init --api-uid "$1" --worker-uid "$2" --recovery-kit-file /recovery/master.age`
+	printed := s.docker("run", "--rm", "--network", "none", "--user", "0:0", "-v", filepath.Join(s.dir, "etc")+":"+keysDirectory,
+		"-v", filepath.Join(s.dir, "recovery")+":/recovery", "-v", filepath.Join(s.dir, "run/backup")+":/executor",
+		"-v", s.binary("codename-server")+":/codename-server:ro", "--entrypoint", "/bin/sh", testkit.OCIImage, "-ec", script, "keys",
+		strconv.Itoa(os.Geteuid()), strconv.Itoa(workerUID))
+	if string(printed) != "control-plane secret key files ready\n" {
+		s.t.Fatalf("the key setup printed %q", printed)
+	}
+}
+
+// keyFile is the mount of one key file from the stack's etc/ at the path the shipped unit names.
+func (s *fullStack) keyFile(name string) []string {
+	return []string{"-v", filepath.Join(s.dir, "etc", name) + ":" + keysDirectory + "/" + name + ":ro"}
+}
+
 func (s *fullStack) write(name string, data []byte, mode os.FileMode) {
 	s.t.Helper()
 	require(s.t, os.WriteFile(filepath.Join(s.dir, name), data, mode))
@@ -376,12 +420,33 @@ func (s *fullStack) startSigner() {
 	})
 }
 
+// startWorker starts the worker with the environment its shipped unit and the install documentation give it: the
+// storage key files, the registry inspection socket it serves to the API, the backup probe socket it serves to the API
+// and the local executor's base path, and the checkpoint credentials the checkpoint command leaves.
 func (s *fullStack) startWorker() {
 	s.t.Helper()
+	s.own(workerUID, "run/registry-inspection", "run/backup-probe")
+	api := strconv.Itoa(os.Geteuid())
+	options := []string{"-v", s.dir + "/run/sign:/run/codename/sign:ro",
+		"-v", s.dir + "/run/registry-inspection:/run/codename/registry-inspection",
+		"-v", s.dir + "/run/backup-probe:/run/codename/backup-probe", "-v", s.dir + "/run/backup:/run/codename/backup:ro",
+		"-v", s.dir + "/etc/checkpoint-credential.d:" + keysDirectory + "/checkpoint-credential.d:ro"}
+	options = append(append(append(options, s.keyFile("secret-master.age")...), s.keyFile("secret-keys.json")...), s.lab.options()...)
+	for name, value := range map[string]string{
+		"CODENAME_SECRET_MASTER_KEY_FILE": keysDirectory + "/secret-master.age", "CODENAME_SECRET_KEYS_FILE": keysDirectory + "/secret-keys.json",
+		"CODENAME_REGISTRY_INSPECTION_SOCKET": inspectionSocket, "CODENAME_REGISTRY_INSPECTION_API_UID": api,
+		"CODENAME_BACKUP_PROBE_SOCKET": probeSocket, "CODENAME_BACKUP_API_UID": api, "CODENAME_BACKUP_EXECUTOR_SOCKET": executorSocket,
+	} {
+		options = append(options, "-e", name+"="+value)
+	}
 	s.startConfigured("worker", workerUID, map[string]any{
 		"WorkerPrincipal": newWorkID(s.t).String(), "WorkerSocket": endpoint{workSocket, signerUID}, "ReleaseRollouts": true,
-	}, "-v", s.dir+"/run/sign:/run/codename/sign:ro")
-	s.wait("the worker's database sessions", "worker", func() bool { return s.sessions("worker") > 0 })
+	}, options...)
+	s.wait("the worker's database sessions and the sockets it serves", "worker", func() bool {
+		_, inspection := os.Stat(filepath.Join(s.dir, "run/registry-inspection/worker.sock"))
+		_, probe := os.Stat(filepath.Join(s.dir, "run/backup-probe/worker.sock"))
+		return inspection == nil && probe == nil && s.sessions("worker") > 0
+	})
 }
 
 func (s *fullStack) startGateway() {
@@ -431,10 +496,21 @@ func (s *fullStack) startAPI() {
 	env["CODENAME_ENROLLMENT_URL"] = "https://" + s.enrollment()
 	env["CODENAME_ENROLLMENT_TOKEN_KEY_FILE"] = filepath.Join(api, "enrollment-token.key")
 	env["CODENAME_ENROLLMENT_CA_FILE"] = filepath.Join(api, "node-ca.pem")
+	// As the shipped unit and the install documentation configure it, the API seals secret values to the public
+	// recipients, compares their key IDs with the worker over the registry inspection socket and has the worker probe
+	// backup destinations.
+	env["CODENAME_SECRET_RECIPIENTS_FILE"] = keysDirectory + "/secret-recipients.json"
+	env["CODENAME_REGISTRY_INSPECTION_SOCKET"] = inspectionSocket
+	env["CODENAME_REGISTRY_INSPECTION_WORKER_UID"] = strconv.Itoa(workerUID)
+	env["CODENAME_BACKUP_PROBE_SOCKET"] = probeSocket
+	env["CODENAME_BACKUP_WORKER_UID"] = strconv.Itoa(workerUID)
 	// The API's files keep their host paths, so the environment written for them holds inside the container too. Its
 	// DSN is the one the database preparation left for it.
 	options := []string{"-v", api + ":" + api, "-v", s.dir + "/run/enrollment-lookup:/run/codename/enrollment-lookup",
-		"-v", s.dir + "/db:" + databaseDirectory + ":ro"}
+		"-v", s.dir + "/db:" + databaseDirectory + ":ro",
+		"-v", s.dir + "/run/registry-inspection:/run/codename/registry-inspection:ro",
+		"-v", s.dir + "/run/backup-probe:/run/codename/backup-probe:ro"}
+	options = append(append(options, s.keyFile("secret-recipients.json")...), s.lab.options()...)
 	for name, value := range env {
 		options = append(options, "-e", name+"="+value)
 	}
