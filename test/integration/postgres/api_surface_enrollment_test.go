@@ -45,6 +45,30 @@ func enrollmentEnvironment(t *testing.T) []string {
 }
 
 func (s *surfaces) enrollmentToken(t *testing.T, signerDSN string) {
+	t.Helper()
+	hierarchy := *s.hierarchyFixture
+	hierarchy.token = s.newEnrollmentSession(t)
+	fixture := *s
+	fixture.hierarchyFixture = &hierarchy
+	fixture.checkEnrollmentToken(t, signerDSN)
+}
+
+func (s *surfaces) newEnrollmentSession(t *testing.T) string {
+	t.Helper()
+	var challenge server.MFAChallenge
+	s.call(t, false, http.MethodPost, "/api/v1/auth/login", "", map[string]string{
+		"account": apiAccount, "password": s.password,
+	}, 200, &challenge)
+	_, err := s.admin.Exec(s.ctx, "UPDATE codename.users SET last_totp_step=NULL WHERE id=$1", s.subject)
+	require(t, err)
+	var login server.SessionIssued
+	s.call(t, false, http.MethodPost, "/api/v1/auth/login/verify", "", map[string]string{
+		"challengeToken": challenge.ChallengeToken, "totp": s.code(time.Now().Unix() / 30),
+	}, 200, &login)
+	return login.SessionToken
+}
+
+func (s *surfaces) checkEnrollmentToken(t *testing.T, signerDSN string) {
 	serverID, target := newFixtureID(t), newFixtureID(t)
 	_, err := s.admin.Exec(s.ctx, `INSERT INTO codename.servers(org_id,id,name,roles,network_provider)
 VALUES($1,$2,'enrollment-token-fixture','{workload}','byo')`, s.orgID(), serverID)
