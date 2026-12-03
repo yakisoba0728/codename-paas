@@ -231,3 +231,9 @@ func validPlacements(placements []work.ID) bool {
 }
 
 func validOptionalID(id *work.ID) bool { return id == nil || *id != (work.ID{}) }
+
+func hexDigest(value string, length int) bool {
+	return len(value) == length && strings.IndexFunc(value, func(c rune) bool {
+		return (c < '0' || c > '9') && (c < 'a' || c > 'f')
+	}) == -1 && strings.Trim(value, "0") != ""
+}

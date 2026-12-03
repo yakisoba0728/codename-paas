@@ -49,6 +49,8 @@ func CheckStep(ctx context.Context, tx ports.TenantTx, rows StepRows, fence port
 		return false, nil
 	case model.OperationQueued, model.OperationResolve, model.OperationBuild, model.OperationPublish,
 		model.OperationPrepare, model.OperationVerify, model.OperationShift, model.OperationDrain, model.OperationRetryWait:
+	case model.OperationCancelling, model.OperationSucceeded, model.OperationFailed, model.OperationCancelled, model.OperationPartiallyApplied:
+		return false, errcode.PLAN003
 	default:
 		return false, errcode.PLAN003
 	}

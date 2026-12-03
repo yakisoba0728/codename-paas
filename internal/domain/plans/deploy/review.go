@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"slices"
-	"strings"
 
 	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/model"
@@ -70,9 +69,18 @@ const (
 	Route  Component = "route"
 )
 
+type ChangeKind string
+
+const (
+	Added    ChangeKind = "add"
+	Replaced ChangeKind = "replace"
+	Removed  ChangeKind = "remove"
+)
+
 type Change struct {
 	Component Component
 	Reference work.ID
+	Kind      ChangeKind
 }
 
 type Review struct {
@@ -91,6 +99,9 @@ func Analyze(base, desired Vector, steps []Step) (Review, error) {
 	base, desired = normalize(base), normalize(desired)
 	rule, _ := policy.Lookup(Action)
 	review := Review{Base: base, Desired: desired, Risk: rule.Risk, Changes: diff(base, desired)}
+	if len(review.Changes) > 500 {
+		return Review{}, errcode.REQ006
+	}
 	publicRoutes := publicRoutesChanged(base, desired)
 	var routeEffect bool
 	for _, step := range steps {
@@ -173,29 +184,42 @@ func cloneNonempty[V any](versions map[work.ID]V) map[work.ID]V {
 
 func diff(base, desired Vector) []Change {
 	var changes []Change
-	if base.Source != desired.Source {
-		changes = append(changes, Change{Component: Source})
-	}
-	if base.Image != desired.Image {
-		changes = append(changes, Change{Component: Image})
-	}
-	if base.Config != desired.Config {
-		changes = append(changes, Change{Component: Config})
-	}
+	changes = appendScalarChange(changes, Source, base.Source, desired.Source)
+	changes = appendScalarChange(changes, Image, base.Image, desired.Image)
+	changes = appendScalarChange(changes, Config, base.Config, desired.Config)
 	changes = append(changes, changedReferences(Secret, base.Secrets, desired.Secrets)...)
 	return append(changes, changedReferences(Route, base.Routes, desired.Routes)...)
+}
+
+func appendScalarChange[V comparable](changes []Change, component Component, before, after V) []Change {
+	if before == after {
+		return changes
+	}
+	var zero V
+	kind := Replaced
+	switch {
+	case before == zero:
+		kind = Added
+	case after == zero:
+		kind = Removed
+	}
+	return append(changes, Change{Component: component, Kind: kind})
 }
 
 func changedReferences[V comparable](component Component, base, desired map[work.ID]V) []Change {
 	var changes []Change
 	for id, version := range base {
-		if current, exists := desired[id]; !exists || version != current {
-			changes = append(changes, Change{Component: component, Reference: id})
+		current, exists := desired[id]
+		switch {
+		case !exists:
+			changes = append(changes, Change{Component: component, Reference: id, Kind: Removed})
+		case version != current:
+			changes = append(changes, Change{Component: component, Reference: id, Kind: Replaced})
 		}
 	}
 	for id := range desired {
 		if _, exists := base[id]; !exists {
-			changes = append(changes, Change{Component: component, Reference: id})
+			changes = append(changes, Change{Component: component, Reference: id, Kind: Added})
 		}
 	}
 	slices.SortFunc(changes, func(a, b Change) int {
@@ -228,10 +252,4 @@ func digest(purpose string, value any) (work.Digest, error) {
 		return work.Digest{}, errcode.New(errcode.PLATFORM001, err)
 	}
 	return sha256.Sum256(slices.Concat([]byte("codename/"+purpose+"/v1\x00"), data)), nil
-}
-
-func hexDigest(value string, length int) bool {
-	return len(value) == length && strings.IndexFunc(value, func(c rune) bool {
-		return !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f')
-	}) == -1 && strings.Trim(value, "0") != ""
 }

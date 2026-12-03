@@ -82,9 +82,9 @@ func TestReviewFingerprintCoversVectorsAndSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Change{
-		{Component: Source}, {Component: Image}, {Component: Config},
-		{Component: Secret, Reference: first}, {Component: Secret, Reference: second}, {Component: Secret, Reference: third},
-		{Component: Route, Reference: first}, {Component: Route, Reference: second},
+		{Component: Source, Kind: Replaced}, {Component: Image, Kind: Replaced}, {Component: Config, Kind: Replaced},
+		{Component: Secret, Reference: first, Kind: Replaced}, {Component: Secret, Reference: second, Kind: Removed}, {Component: Secret, Reference: third, Kind: Added},
+		{Component: Route, Reference: first, Kind: Removed}, {Component: Route, Reference: second, Kind: Added},
 	}
 	if !reflect.DeepEqual(review.Changes, want) {
 		t.Fatalf("changes = %+v, want %+v", review.Changes, want)
