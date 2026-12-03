@@ -359,7 +359,7 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 
 // IdentityAPIDependencies wires the installation and operation stores into the API.
 func IdentityAPIDependencies(identityService *identity.Service, backend *postgres.IdentityStore, operator model.InstallAction) APIDependencies {
-	deps := rest.IdentityDependencies(identityService, backend, operator, func(ctx context.Context) (AccessState, error) {
+	deps := rest.IdentityDependencies(identityService, rest.IdentityBackend(backend), operator, func(ctx context.Context) (AccessState, error) {
 		state, err := backend.Access(ctx)
 		return AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA,
 			LoginRateLimitEnabled: identityService.LoginRateLimitEnabled(), DREvidenceConfigured: state.DREvidenceConfigured}, err
