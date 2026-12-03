@@ -3,17 +3,22 @@
 package postgres_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/client/cli"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
+	"github.com/codename-dev/codename/internal/gen/openapi/client"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -85,17 +90,42 @@ func (f *apiFixture) checkPersistedHeldResolution(t *testing.T, admin *pgx.Conn,
 	f.callHeaders(t, false, "POST", planPath, token, map[string]string{}, headers, 403, nil)
 	proof := f.proveHeldResolution(t, ctx, backend, auth, scope, session, clock, planID)
 	defer proof.Destroy()
-	require(t, proof.Reveal(func(value []byte) error {
-		headers["Codename-Step-Up"] = strings.TrimPrefix(string(value), "cdn_step_")
-		return nil
-	}))
-	var retry server.Operation
-	f.callHeaders(t, false, "POST", planPath, token, map[string]string{}, headers, 202, &retry)
+	retry := f.applyHeldWithCLI(t, token, work.ID(originalID), resolution, proof)
 	require(t, dispatch(ctx, notice(model.OperationID(retry.Metadata.Uid))))
 	if executed != 1 {
 		t.Fatalf("approved retry reached the effect %d times", executed)
 	}
 	t.Log("worker and API: persisted risk escalation, destructive MFA proof and one approved retry effect verified")
+}
+
+func (f *apiFixture) applyHeldWithCLI(t *testing.T, token string, original work.ID, resolution server.ChangePlan, proof ports.StepUpToken) server.Operation {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	var input string
+	require(t, proof.Reveal(func(raw []byte) error { input = strings.TrimPrefix(string(raw), "cdn_step_"); return nil }))
+	const fixtureOrigin = "https://management.example.test"
+	options := cli.Options{
+		Stdin: strings.NewReader(input), Stdout: &stdout, Stderr: &stderr,
+		Getenv: func(name string) string {
+			return map[string]string{"CODENAME_SERVER": fixtureOrigin, "CODENAME_TOKEN": token}[name]
+		},
+		NewClient: func(_ context.Context, connection cli.Connection) (client.ClientInterface, error) {
+			return client.NewClient(f.origin, client.WithHTTPClient(f.management), client.WithRequestEditorFn(func(_ context.Context, request *http.Request) error {
+				return connection.Credential.Reveal(func(raw []byte) error {
+					request.Header.Set("Authorization", "Bearer "+string(raw))
+					return nil
+				})
+			}))
+		},
+	}
+	args := []string{"plan", "apply", work.ID(resolution.Metadata.Uid).String(),
+		"--if-match", applyTag(resolution)["If-Match"], "--confirm", original.String(), "--step-up-stdin", "--no-wait", "-o", "json"}
+	if code := cli.Run(f.ctx, args, options); code != 0 {
+		t.Fatalf("CLI applied held plan with exit %d: %s", code, stderr.String())
+	}
+	var retry server.Operation
+	require(t, json.Unmarshal(stdout.Bytes(), &retry))
+	return retry
 }
 
 func applyTag(plan server.ChangePlan) map[string]string {
