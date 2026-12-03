@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -13,6 +14,44 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/ports"
 )
+
+func TestAccessStatusTailnetJoinAvailability(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		listener surface
+		want     bool
+	}{{"disabled", 0, false}, {"management", management, true}, {"unix only", unix, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			operations := map[routeKey]operation{}
+			if tc.listener != 0 {
+				operations[routeKey{method: http.MethodPost}] = operation{
+					exposure: exposure{surface: tc.listener, id: "issueTailnetJoin"},
+				}
+			}
+			deps := Dependencies{ReadAccess: func(context.Context) (AccessState, error) {
+				return AccessState{}, nil
+			}}
+			s := newStrictServer(Config{}, deps, operations)
+			result, err := s.getAccess(t.Context(), server.GetAccessRequestObject{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorder := httptest.NewRecorder()
+			if err := result.VisitGetAccessResponse(recorder); err != nil {
+				t.Fatal(err)
+			}
+			var access struct {
+				TailnetJoinAvailable *bool
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &access); err != nil {
+				t.Fatal(err)
+			}
+			if access.TailnetJoinAvailable == nil || *access.TailnetJoinAvailable != tc.want {
+				t.Fatalf("tailnetJoinAvailable = %s, want %v", recorder.Body, tc.want)
+			}
+		})
+	}
+}
 
 func TestIR1C01ExposureMatchesSourceAndRegisteredRoutes(t *testing.T) {
 	source, err := openapi3.NewLoader().LoadFromFile("../../../api/openapi/openapi.yaml")

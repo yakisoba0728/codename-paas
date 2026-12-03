@@ -140,8 +140,7 @@ func (s *session) receiveJoinKey(ctx context.Context, api client.ClientInterface
 	return claim.output.write(issued.AuthKey)
 }
 
-// The management contract has no read-only capability signal for join-key delivery.
-func preflightTailnet(cmd *cobra.Command, input request, guard protector) error {
+func (s *session) preflightTailnet(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, input request, guard protector) error {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	if input.join == nil && (!input.tailnet || dryRun || aiCredential(guard)) {
 		return nil
@@ -149,5 +148,17 @@ func preflightTailnet(cmd *cobra.Command, input request, guard protector) error 
 	if input.join == nil && !waitsForApply(cmd) && (cmd.Flags().Changed("join-key-file") || cmd.Flags().Changed("join-totp-file")) {
 		return issue(errcode.CLI001, "join.no-wait", "--no-wait")
 	}
-	return issue(errcode.CLI001, "join.unavailable", "")
+	response, err := api.GetAccess(ctx, &client.GetAccessParams{AcceptLanguage: &s.language})
+	if err != nil {
+		return executionError(err)
+	}
+	status, err := credentialResponse[client.AccessStatus](
+		reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, guard)
+	if err != nil {
+		return err
+	}
+	if status.TailnetJoinAvailable == nil || !*status.TailnetJoinAvailable {
+		return issue(errcode.CLI001, "join.unavailable", "")
+	}
+	return nil
 }

@@ -67,8 +67,9 @@ func (d Dependencies) validate() error {
 
 type strictServer struct {
 	server.UnexposedStrictServer
-	config Config
-	deps   Dependencies
+	config               Config
+	deps                 Dependencies
+	tailnetJoinAvailable bool
 }
 
 var _ server.StrictServerInterface = (*strictServer)(nil)
@@ -85,6 +86,7 @@ func (s *strictServer) accessStatus(state AccessState) server.AccessStatus {
 		AdminMfaConfigured:       state.AdminMFAConfigured,
 		LoginRateLimitEnabled:    state.LoginRateLimitEnabled,
 		DrEvidenceConfigured:     new(state.DREvidenceConfigured),
+		TailnetJoinAvailable:     new(s.tailnetJoinAvailable),
 	}
 }
 

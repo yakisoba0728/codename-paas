@@ -2786,7 +2786,10 @@ type AccessStatus struct {
 	OpenTailnetAccepted      *bool                                `json:"openTailnetAccepted,omitempty"`
 	PublicExposure           bool                                 `json:"publicExposure"`
 	RestoreLocked            *bool                                `json:"restoreLocked,omitempty"`
-	UpgradeFailureLocked     *bool                                `json:"upgradeFailureLocked,omitempty"`
+
+	// TailnetJoinAvailable 이 설치가 issueTailnetJoin을 제공하면 참이다. 없으면 거짓으로 본다. 인가 근거가 아니다.
+	TailnetJoinAvailable *bool `json:"tailnetJoinAvailable,omitempty"`
+	UpgradeFailureLocked *bool `json:"upgradeFailureLocked,omitempty"`
 }
 
 // AccessStatusAccessProfile defines model for AccessStatus.AccessProfile.

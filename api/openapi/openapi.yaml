@@ -12333,6 +12333,10 @@ components:
           type: boolean
         upgradeFailureLocked:
           type: boolean
+        tailnetJoinAvailable:
+          type: boolean
+          readOnly: true
+          description: 이 설치가 issueTailnetJoin을 제공하면 참이다. 없으면 거짓으로 본다. 인가 근거가 아니다.
     OnboardingStatus:
       type: object
       additionalProperties: false

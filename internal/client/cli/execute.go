@@ -129,15 +129,15 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 	}
 	defer link.Credential.Destroy()
 	guard := guardFor(link)
-	if err := preflightTailnet(cmd, input, guard); err != nil {
-		return err
-	}
 	if s.NewClient == nil {
 		return issue(errcode.PLATFORM001, "connection", "")
 	}
 	api, err := s.NewClient(ctx, link)
 	if err != nil || api == nil {
 		return cliConnectionError(err)
+	}
+	if err := s.preflightTailnet(ctx, cmd, api, input, guard); err != nil {
+		return err
 	}
 	if op.ID == "reauthenticate" && cmd.Flags().Changed("proof-file") {
 		return s.actionProof(ctx, cmd, api, input.body, guard)

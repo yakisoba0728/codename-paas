@@ -64,7 +64,7 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 			delete(operations, key)
 		}
 	}
-	service := &strictServer{config: config, deps: deps}
+	service := newStrictServer(config, deps, operations)
 	listeners := &Routers{}
 	listeners.management, err = register(service, service.authorize(management), management, origin, operations)
 	if err != nil {
@@ -80,6 +80,17 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 	}
 	listeners.webhook = webhookRouter(receive)
 	return listeners, nil
+}
+
+func newStrictServer(config Config, deps Dependencies, operations map[routeKey]operation) *strictServer {
+	s := &strictServer{config: config, deps: deps}
+	for _, op := range operations {
+		if op.id == "issueTailnetJoin" && op.surface == management {
+			s.tailnetJoinAvailable = true
+			break
+		}
+	}
+	return s
 }
 
 func (d Dependencies) exposes(op operation) bool {

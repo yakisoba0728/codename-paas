@@ -13,7 +13,7 @@ var messages = map[string]translation{
 	"ssh.remote-port":      {"Remote management loopback port (defaults to HTTPS origin port)", "원격 관리 루프백 포트 (기본값은 HTTPS 출처 포트)"},
 	"ssh.host-key-changed": {"SSH host key changed. Independently verify the rotation before removing the named pin from the Codename configuration directory", "SSH 호스트 키가 바뀌었습니다. 별도 신뢰 경로로 교체를 확인한 뒤 Codename 설정 디렉터리에서 표시된 지문 파일을 삭제하세요"},
 	"join.no-wait":         {"Use --join-operation to receive the key after registration", "등록 완료 후 --join-operation으로 키를 수령하세요"},
-	"join.unavailable":     {"Tailnet key delivery needs a capability declared in the management API contract", "Tailnet 가입 키 수령에는 관리 API 계약에 선언된 기능 확인 수단이 필요합니다"},
+	"join.unavailable":     {"This installation does not provide Tailnet join keys", "이 설치에서는 Tailnet 가입 키를 수령할 수 없습니다"},
 	"problem.cause":        {"Cause", "원인"},
 	"problem.impact":       {"Impact", "영향"},
 	"problem.impact-value": {"The command could not complete", "명령이 완료되지 않았습니다"},
