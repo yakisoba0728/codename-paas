@@ -40,6 +40,9 @@ func RunWithOutput(ctx context.Context, args []string, stdout, output io.Writer)
 		return runInstall(ctx, args[1:], output)
 	}
 	if len(args) > 0 && args[0] == "status" {
+		if len(args) > 1 && args[1] == "--secret-keys" {
+			return runSecretKeyStatus(ctx, args[1:], output)
+		}
 		return runStatus(ctx, args[1:], stdout, output)
 	}
 	if len(args) > 0 && args[0] == "backup" {

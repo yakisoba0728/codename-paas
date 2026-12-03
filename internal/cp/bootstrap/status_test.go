@@ -44,3 +44,12 @@ func TestStatusUsesLocalSocket(t *testing.T) {
 		t.Fatalf("unexpected status output %q, stderr %q", stdout.String(), stderr.String())
 	}
 }
+
+func TestStatusRoutesSecretKeyChecks(t *testing.T) {
+	t.Setenv(recipientsFile, filepath.Join(t.TempDir(), "missing.json"))
+	var stdout, stderr bytes.Buffer
+	code := RunWithOutput(t.Context(), []string{"status", "--secret-keys"}, &stdout, &stderr)
+	if code != 1 || stdout.Len() != 0 || stderr.String() != "secret recipients file is missing or invalid\n" {
+		t.Fatalf("secret key status returned %d, stdout %q, stderr %q", code, &stdout, &stderr)
+	}
+}
