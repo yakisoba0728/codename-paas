@@ -25,8 +25,8 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
-// The test binary doubles as the approved hook, the systemctl stand-in and a
-// coordinator process that is killed with SIGKILL at a chosen point.
+// The test binary doubles as the approved hook, the systemctl and cosign
+// stand-ins and a coordinator process that is killed with SIGKILL at a chosen point.
 const driverEnv = "CODENAME_UPGRADE_DRIVER"
 
 var fixtureInstallation = work.ID{0x01}
@@ -40,6 +40,8 @@ func TestMain(m *testing.M) {
 	switch filepath.Base(exe) {
 	case "hook":
 		os.Exit(fakeHook(root, os.Args[1:]))
+	case "cosign":
+		os.Exit(fakeCosign(root, os.Args[1:]))
 	case "systemctl":
 		if !slices.Equal(os.Args[1:], serverUnits) {
 			os.Exit(2)

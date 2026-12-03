@@ -20,7 +20,7 @@ SCENARIOS = {
     "E2E-15": ("동시 배포·재연결·로그", ("queue", "agent-wire", "observability"), "IR-4 B·IR-5 D 실제 CP 배포·취소·재연결·로그 연결", ()),
     "E2E-16": ("제거 시 비소유 자원 보존", ("docker",), "IR-6 D 호스트 제거 및 재설치 명령", ()),
     "E2E-17": ("로컬 진단", ("boot", "management"), "IR-6 A·D 진단 명령과 정제된 운영 번들 조립", ()),
-    "E2E-18": ("공개판 업그레이드·복귀", ("upgrade-rehearsal", "upgrade-queue-dind"), "서명된 이전 공개판과 후보를 설치한 실제 VM의 호환 복귀·재개 증거 필요", ("CODENAME_E2E_VM",)),
+    "E2E-18": ("공개판 업그레이드·복귀", ("upgrade-rehearsal", "upgrade-frozen-journey", "upgrade-queue-dind"), "동결 픽스처 여정은 IR-6 회차에 결속, 실제 VM의 공개판 설치·호환 복귀·재개는 RC 게이트", ("CODENAME_E2E_VM",)),
     "E2E-19": ("오래된 백업으로 DR", ("backup-postgres", "backup-recovery"), "IR-5 E 런타임 재신뢰·폐기 보존 조립", ("CODENAME_E2E_VM",)),
     "E2E-20": ("사용 중인 Docker·k3s 공존", ("docker", "k3s-namespace"), "IR-6 D 적격 설치와 기존 호스트 인벤토리 관통 비교", ("CODENAME_E2E_VM",)),
     "E2E-21": ("eject 독립 실행", (), "IR-4 B 및 v0.8 eject 산출물 생성", ()),

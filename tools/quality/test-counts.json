@@ -22,7 +22,7 @@
   "github.com/codename-dev/codename/internal/client/rest": 4,
   "github.com/codename-dev/codename/internal/cp/bootstrap": 6,
   "github.com/codename-dev/codename/internal/cp/local/bootstrap": 2,
-  "github.com/codename-dev/codename/internal/cp/local/upgrade": 20,
+  "github.com/codename-dev/codename/internal/cp/local/upgrade": 21,
   "github.com/codename-dev/codename/internal/cp/rest": 2,
   "github.com/codename-dev/codename/internal/cp/rest/internal/genexposure": 1,
   "github.com/codename-dev/codename/internal/cp/rest/middleware": 4,
