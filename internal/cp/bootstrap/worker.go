@@ -53,7 +53,6 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	}
 	defer store.Close()
 	riverConfig := queue.RiverConfig{}
-	var verify postgres.VerifyGitHubDelivery
 	if deps.GitHub != nil {
 		hooks := *deps.GitHub
 		intake, err := cpipc.NewGitHubIntakeClient(config.GitHubIntake)
@@ -61,8 +60,10 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 			return err
 		}
 		hooks.Admit = intake.Admit
-		verify = hooks.Verify
 		riverConfig.RetainWebhooks = store.RetainGitHubDeliveries
+		riverConfig.ProcessWebhooks = func(ctx context.Context) error {
+			return store.ProcessGitHubBatches(ctx, postgres.VerifyGitHubDelivery(hooks.Verify))
+		}
 	}
 	dispatcher, err := queue.NewRiver(store.QueuePool(), store.DispatchBinder, riverConfig)
 	if err != nil {
@@ -84,11 +85,8 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 			}
 			for ctx.Err() == nil {
 				processed, err := processor.Process(ctx, scope)
-				if err != nil {
+				if err != nil || !processed {
 					return err
-				}
-				if !processed {
-					return processWebhookBatch(ctx, store, org, verify)
 				}
 			}
 			return ctx.Err()
@@ -114,17 +112,4 @@ func providerDispatch(config WorkerConfig, deps WorkerDependencies, leases ports
 		},
 	}
 	return dispatch.Handle, nil
-}
-
-func processWebhookBatch(ctx context.Context, store *postgres.Store, org ports.ID, verify postgres.VerifyGitHubDelivery) error {
-	if verify == nil {
-		return nil
-	}
-	for range 8 {
-		found, err := store.ProcessGitHubDelivery(ctx, org, verify)
-		if err != nil || !found {
-			return err
-		}
-	}
-	return nil
 }

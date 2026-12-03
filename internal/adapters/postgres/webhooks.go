@@ -115,6 +115,31 @@ func processGitHubRow(ctx context.Context, queries *sqlgen.Queries, org ports.ID
 	return affected("could not process GitHub delivery", count, err)
 }
 
+func (s *Store) ProcessGitHubBatches(ctx context.Context, verify VerifyGitHubDelivery) error {
+	if s.role != Worker || s.installation == (ports.ID{}) || verify == nil {
+		return ErrTenantScope
+	}
+	var after ports.ID
+	var retry error
+	for ctx.Err() == nil {
+		orgs, err := s.webhookOrganizations(ctx, after)
+		if err != nil || len(orgs) == 0 {
+			return errors.Join(err, retry)
+		}
+		for _, org := range orgs {
+			for range 8 {
+				found, err := s.ProcessGitHubDelivery(ctx, org.Bytes, verify)
+				if err != nil || !found {
+					retry = errors.Join(retry, err)
+					break
+				}
+			}
+			after = org.Bytes
+		}
+	}
+	return ctx.Err()
+}
+
 func (s *Store) RetainGitHubDeliveries(ctx context.Context) error {
 	if s.role != Worker || s.installation == (ports.ID{}) {
 		return ErrTenantScope

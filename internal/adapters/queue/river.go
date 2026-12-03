@@ -31,6 +31,7 @@ type RiverConfig struct {
 	Concurrency          int
 	Logger               *slog.Logger
 	RetainWebhooks       func(context.Context) error
+	ProcessWebhooks      func(context.Context) error
 }
 
 type River struct {
@@ -115,10 +116,11 @@ func (r *River) Consume(ctx context.Context, handler ports.DispatchHandler) erro
 	var periodic []*river.PeriodicJob
 	if r.config.RetainWebhooks != nil {
 		river.AddWorker(workers, webhookRetentionWorker{run: r.config.RetainWebhooks})
-		periodic = []*river.PeriodicJob{river.NewPeriodicJob(river.PeriodicInterval(time.Hour),
-			func() (river.JobArgs, *river.InsertOpts) {
-				return webhookRetention{}, &river.InsertOpts{UniqueOpts: river.UniqueOpts{ByPeriod: time.Hour}}
-			}, &river.PeriodicJobOpts{RunOnStart: true})}
+		periodic = append(periodic, webhookInterval(time.Hour, webhookRetention{}))
+	}
+	if r.config.ProcessWebhooks != nil {
+		river.AddWorker(workers, webhookProcessWorker{run: r.config.ProcessWebhooks})
+		periodic = append(periodic, webhookInterval(5*time.Second, webhookProcess{}))
 	}
 	client, err := river.NewClient(r.driver, &river.Config{
 		Schema: schema, Logger: r.config.Logger, Workers: workers, PeriodicJobs: periodic,
@@ -181,6 +183,28 @@ func (w webhookRetentionWorker) Work(ctx context.Context, _ *river.Job[webhookRe
 		return errcode.Of(err)
 	}
 	return nil
+}
+
+type webhookProcess struct{}
+
+func (webhookProcess) Kind() string { return "webhook.process" }
+
+type webhookProcessWorker struct {
+	river.WorkerDefaults[webhookProcess]
+	run func(context.Context) error
+}
+
+func (w webhookProcessWorker) Work(ctx context.Context, _ *river.Job[webhookProcess]) error {
+	if err := w.run(ctx); err != nil {
+		return errcode.Of(err)
+	}
+	return nil
+}
+
+func webhookInterval(period time.Duration, args river.JobArgs) *river.PeriodicJob {
+	return river.NewPeriodicJob(river.PeriodicInterval(period), func() (river.JobArgs, *river.InsertOpts) {
+		return args, &river.InsertOpts{UniqueOpts: river.UniqueOpts{ByPeriod: period}}
+	}, &river.PeriodicJobOpts{RunOnStart: true})
 }
 
 // Migrate installs River through the dedicated migrator pool. The installer

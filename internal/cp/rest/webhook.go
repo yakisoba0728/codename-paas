@@ -96,7 +96,7 @@ func readGitHubBody(w http.ResponseWriter, r *http.Request, delivery ports.GitHu
 		return delivery, errcode.REQ003
 	}
 	limited := http.MaxBytesReader(w, r.Body, supply.MaxWebhookBytes)
-	defer limited.Close()
+	defer func() { _ = limited.Close() }()
 	body, err := io.ReadAll(limited)
 	if errors.As(err, new(*http.MaxBytesError)) {
 		clear(body)
