@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from performance import nearest_rank
-from process import check, output
+from process import assert_measurement, check, output
 from revision_image import image_pins
 from runtime_observation import observe
 
@@ -185,7 +185,7 @@ def cp_outage(driver, result):
         check(observe(deployment) == instances, "CP 장애 시험 중 앱 인스턴스 변경")
         failures = sum(not approved(sample, deployment, instances) for sample in samples)
         result.update(duration_s=samples[-1]["elapsed_s"], availability=1 - failures / len(samples), errors=failures, limit=0.999)
-        check(result["duration_s"] >= 1800 and result["availability"] >= 0.999, "CP 장애 중 가용성 기준 미달")
+        assert_measurement(result["duration_s"] >= 1800 and result["availability"] >= 0.999, "QR-06", "CP 장애 중 가용성 기준 미달")
         call(argv, "restore-cp")
         check(admin.request(token=management["token"]).get("status") == 200 and
               approved(observer.request(), deployment, instances), "CP 복구 또는 기존 앱 HTTPS 확인 실패")

@@ -10,6 +10,17 @@ import subprocess
 import time
 
 
+class MeasurementFailure(RuntimeError):
+    def __init__(self, qr, message):
+        super().__init__(message)
+        self.qr = qr
+
+
+def assert_measurement(condition, qr, message):
+    if not condition:
+        raise MeasurementFailure(qr, message)
+
+
 def check(condition, message):
     if not condition:
         raise RuntimeError(message)
