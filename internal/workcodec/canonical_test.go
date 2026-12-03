@@ -182,21 +182,6 @@ func TestDecodeReplacesDestination(t *testing.T) {
 	}
 }
 
-func TestDecodeFailureLeavesEmptyDestinationEmpty(t *testing.T) {
-	for _, wire := range [][]byte{
-		{0x98, 0x06, 0x01},
-		{0x08, 0},
-		{0x10, 1, 0x08, 1},
-		{0x48, 1, 0x48, 2},
-		{0x08, 0x81},
-	} {
-		dst := new(agentv1.Hello)
-		if err := Decode(wire, dst); !errors.Is(err, ErrNonCanonical) || proto.Size(dst) != 0 {
-			t.Fatalf("wire %x: left %v in an empty destination: %v", wire, dst, err)
-		}
-	}
-}
-
 func TestEarlyRejectionReservesNoMessageSizedBuffer(t *testing.T) {
 	message := &agentv1.SignedEnvelope{InstallationId: "invalid", Signature: make([]byte, 1<<20)}
 	wire, err := proto.MarshalOptions{Deterministic: true}.Marshal(message)
@@ -226,18 +211,33 @@ func TestEarlyRejectionReservesNoMessageSizedBuffer(t *testing.T) {
 
 // proto.Size cannot see a zero-length buffer, so a rejected decode must not touch the destination at all.
 func TestDecodeFailureLeavesDestinationUntouched(t *testing.T) {
-	for _, wire := range [][]byte{
-		{0xa2, 1, 1, 0x42, 0x0a}, // signature, then a truncated field
-		{0x98, 0x06, 0x01},       // unknown field 99
-		{0x40, 1, 0x30, 1},       // role before target_kind
+	envelope := func() (proto.Message, *[]byte) {
+		message := &agentv1.SignedEnvelope{Signature: make([]byte, 0, 64)}
+		return message, &message.Signature
+	}
+	hello := func() (proto.Message, *[]byte) {
+		message := &agentv1.Hello{ClientNonce: make([]byte, 0, 64)}
+		return message, &message.ClientNonce
+	}
+	for _, test := range []struct {
+		destination func() (proto.Message, *[]byte)
+		wire        []byte
+	}{
+		{envelope, []byte{0xa2, 1, 1, 0x42, 0x0a}}, // signature, then a truncated field
+		{envelope, []byte{0x40, 1, 0x30, 1}},       // role before target_kind
+		{hello, []byte{0x98, 0x06, 0x01}},          // unknown field 99
+		{hello, []byte{0x08, 0}},                   // protocol_version written as zero
+		{hello, []byte{0x10, 1, 0x08, 1}},          // min_protocol_version before protocol_version
+		{hello, []byte{0x48, 1, 0x48, 2}},          // roles not packed
+		{hello, []byte{0x08, 0x81}},                // truncated varint
 	} {
-		signature := make([]byte, 0, 64)
-		dst := &agentv1.SignedEnvelope{Signature: signature}
-		if err := Decode(wire, dst); !errors.Is(err, ErrNonCanonical) {
-			t.Fatalf("wire %x: %v", wire, err)
+		dst, field := test.destination()
+		buffer := *field
+		if err := Decode(test.wire, dst); !errors.Is(err, ErrNonCanonical) {
+			t.Fatalf("wire %x: %v", test.wire, err)
 		}
-		if proto.Size(dst) != 0 || cap(dst.Signature) != cap(signature) || &dst.Signature[:1][0] != &signature[:1][0] {
-			t.Fatalf("wire %x: rejected decode replaced the destination signature buffer", wire)
+		if proto.Size(dst) != 0 || cap(*field) != cap(buffer) || &(*field)[:1][0] != &buffer[:1][0] {
+			t.Fatalf("wire %x: rejected decode replaced the destination's empty buffer", test.wire)
 		}
 	}
 }
