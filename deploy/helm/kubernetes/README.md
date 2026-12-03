@@ -2,7 +2,9 @@
 
 `connector/`는 환경 네임스페이스에 제한 ServiceAccount와 프로필별 RBAC을 설치한다. 운영자가 만든 Gateway는 `ClusterPlan`의 `gatewayName`·`gatewayNamespace`로 지정한다. Gateway 네임스페이스의 Role은 지정한 Gateway 하나의 `get`과 이름 필터를 건 `watch`를 허용한다. Gateway와 TLS Secret은 운영자 네임스페이스에 둔다. Gateway가 환경 네임스페이스에 있으면 커넥터는 조회만 허용한다. Ingress 프로필의 TLS Secret은 환경 네임스페이스에 둔다.
 
-커넥터의 Deployment는 환경별 워크로드 ServiceAccount를 쓰며 토큰 자동 마운트를 끈다. 환경에 바인딩한 ValidatingAdmissionPolicy는 커넥터가 제출한 Deployment에 이 설정을 요구하고, 볼륨과 외부 환경 변수 참조를 거부한다.
+Kubernetes 지원 하한은 1.30이다. 운영자는 커넥터 차트와 함께 환경에 바인딩한 Deployment 및 Service ValidatingAdmissionPolicy를 설치한다. Deployment는 전용 워크로드 ServiceAccount와 토큰 자동 마운트 비활성화를 요구한다. 볼륨, 외부 환경 변수 참조, 노드 직접 배치, toleration, 이미지 풀 Secret을 거부한다. Service는 `ClusterIP`만 허용하며 `externalIPs`를 거부한다.
+
+커넥터는 능력 확인에서 실제 인증 신원과 정책·바인딩의 적용 범위, 변경 권한 부재, 해당 정책의 서버 dry-run 거부를 확인한다. 하나라도 실패하면 배포를 `E-RUN-002`로 거부하고 조회를 제공한다. D-027 K 시크릿 전달을 구현할 때 계획기와 Deployment 정책에 동일한 리비전의 버전 Secret 한 개만 참조하도록 허용 범위를 추가한다.
 
 리비전별 Deployment를 준비한 뒤 안정 Service의 selector와 포트 목록을 한 번 갱신한다. 검증에 실패하면 이전 selector와 포트 목록을 복원한다. 승인된 별도 발급자가 리비전 전용 Secret에 Deployment UID를 소유자로 지정하면, 롤백이나 은퇴로 Deployment를 지울 때 Kubernetes가 그 Secret도 회수한다.
 

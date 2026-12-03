@@ -225,6 +225,7 @@ func (e *Executor) allowedPod(spec *core.PodSpec) bool {
 	return spec.ServiceAccountName == e.config.WorkloadServiceAccount && spec.AutomountServiceAccountToken != nil &&
 		!*spec.AutomountServiceAccountToken && len(spec.Volumes) == 0 && len(spec.InitContainers) == 0 &&
 		len(spec.EphemeralContainers) == 0 && len(spec.Containers) == 1 &&
+		spec.NodeName == "" && len(spec.Tolerations) == 0 && len(spec.ImagePullSecrets) == 0 &&
 		len(spec.Containers[0].EnvFrom) == 0 && !slices.ContainsFunc(spec.Containers[0].Env, func(env core.EnvVar) bool {
 		return env.ValueFrom != nil
 	})
@@ -267,7 +268,7 @@ func (e *Executor) deployment(stamp meta.ObjectMeta, action runtime.KubernetesRe
 					AutomountServiceAccountToken: new(false),
 					EnableServiceLinks:           new(false),
 					SecurityContext: &core.PodSecurityContext{
-						RunAsNonRoot: new(true), RunAsUser: new(int64(10000)), RunAsGroup: new(int64(10000)),
+						RunAsNonRoot: new(true), RunAsUser: new(int64(runtime.WorkloadUID)), RunAsGroup: new(int64(runtime.WorkloadGID)),
 						SeccompProfile: &core.SeccompProfile{Type: core.SeccompProfileTypeRuntimeDefault},
 					},
 					Containers: []core.Container{{

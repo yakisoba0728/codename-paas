@@ -20,13 +20,13 @@ import (
 const gatewayAPI = "/apis/gateway.networking.k8s.io"
 
 func (e *Executor) Capabilities(ctx context.Context, target runtime.TargetRef) (runtime.CapabilitySet, error) {
-	capability, _, err := e.capabilities(ctx, target)
+	capability, _, err := e.capabilities(ctx, target, true)
 	return capability, err
 }
 
-func (e *Executor) capabilities(ctx context.Context, target runtime.TargetRef) (runtime.CapabilitySet, *gateway.Gateway, error) {
+func (e *Executor) capabilities(ctx context.Context, target runtime.TargetRef, verifyAdmission bool) (runtime.CapabilitySet, *gateway.Gateway, error) {
 	if target != e.config.Target {
-		return runtime.CapabilitySet{}, nil, errcode.RUN002
+		return runtime.CapabilitySet{}, nil, errcode.RES001
 	}
 	c := runtime.CapabilitySet{
 		Runtime: work.RuntimeKubernetes, RoutingProfile: e.config.Profile,
@@ -41,6 +41,10 @@ func (e *Executor) capabilities(ctx context.Context, target runtime.TargetRef) (
 		return c, nil, err
 	}
 	c.Version = info.GitVersion
+	supported := supportedVersion(info.GitVersion)
+	if !supported {
+		unverified(&c, "kubernetes_version")
+	}
 	ns, err := e.kube.CoreV1().Namespaces().Get(ctx, e.config.Namespace, meta.GetOptions{})
 	if err != nil || ns.Labels["pod-security.kubernetes.io/enforce"] != "restricted" {
 		unverified(&c, "psa")
@@ -53,6 +57,9 @@ func (e *Executor) capabilities(ctx context.Context, target runtime.TargetRef) (
 		}
 	} else {
 		e.checkIngress(ctx, &c)
+	}
+	if verifyAdmission && supported && len(c.Diagnostics) == 0 {
+		e.checkAdmission(ctx, &c)
 	}
 	return c, gw, ctx.Err()
 }

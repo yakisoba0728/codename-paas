@@ -269,7 +269,7 @@ func (e *Executor) waitServing(ctx context.Context, service *core.Service, actio
 		if !ready || err != nil {
 			return false, err
 		}
-		capability, gw, err := e.capabilities(ctx, e.config.Target)
+		capability, gw, err := e.capabilities(ctx, e.config.Target, false)
 		if err != nil || len(capability.Diagnostics) != 0 || !capability.AllowsKubernetesHostname(action.Hostname) {
 			return false, err
 		}

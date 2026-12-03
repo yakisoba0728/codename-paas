@@ -12,6 +12,11 @@ import (
 	"testing"
 	"time"
 
+	admission "k8s.io/api/admissionregistration/v1"
+	apps "k8s.io/api/apps/v1"
+	core "k8s.io/api/core/v1"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
@@ -146,10 +151,10 @@ func TestRouteChecksBackendAndProfile(t *testing.T) {
 
 func TestWrongTarget(t *testing.T) {
 	executor, _ := fixtureExecutor(t, runtime.ProfileGateway)
-	if _, err := executor.Observe(t.Context(), runtime.TargetRef{}, fixtureRef()); !errors.Is(err, errcode.RUN002) {
+	if _, err := executor.Observe(t.Context(), runtime.TargetRef{}, fixtureRef()); !errors.Is(err, errcode.RES001) {
 		t.Fatalf("observe: %v", err)
 	}
-	if _, err := executor.Capabilities(t.Context(), runtime.TargetRef{}); !errors.Is(err, errcode.RUN002) {
+	if _, err := executor.Capabilities(t.Context(), runtime.TargetRef{}); !errors.Is(err, errcode.RES001) {
 		t.Fatalf("capabilities: %v", err)
 	}
 	if _, err := executor.Apply(t.Context(), runtime.VerifiedEnvelope{}); !errors.Is(err, errcode.AGENT003) {
@@ -235,9 +240,10 @@ func fixtureExecutor(t *testing.T, profile string) (*Executor, *apiFixture) {
 		api.objects[ingressClassPath] = `{"apiVersion":"networking.k8s.io/v1","kind":"IngressClass",
 			"metadata":{"name":"fixture"},"spec":{"controller":"example.test/controller"}}`
 	}
+	api.seedAdmission()
 	server := httptest.NewServer(api)
 	t.Cleanup(server.Close)
-	executor, err := New(&rest.Config{Host: server.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}, fixtureConfig(profile))
+	executor, err := New(&rest.Config{Host: server.URL, QPS: 1000, Burst: 1000, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}, fixtureConfig(profile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,6 +271,8 @@ type apiFixture struct {
 	mu             sync.Mutex
 	objects        map[string]string
 	posts, patches int
+	permissions    bool
+	allowDryRun    bool
 }
 
 func (a *apiFixture) counts() (int, int) {
@@ -317,10 +325,95 @@ func (a *apiFixture) ServeHTTP(response http.ResponseWriter, request *http.Reque
 			http.NotFound(response, request)
 		}
 	case http.MethodPost, http.MethodPatch:
+		if a.admissionRequest(response, request) {
+			return
+		}
 		a.writeResource(response, request)
 	default:
 		response.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+const (
+	admissionAPIPath = "/apis/admissionregistration.k8s.io/v1"
+	authAPIPath      = "/apis/authorization.k8s.io/v1"
+	selfReviewPath   = "/apis/authentication.k8s.io/v1/selfsubjectreviews"
+	workloadPolicy   = "fixture-connector-workload"
+	servicePolicy    = "fixture-connector-service"
+)
+
+func (a *apiFixture) seedAdmission() {
+	for _, item := range []struct{ name, group, resource string }{
+		{workloadPolicy, "apps", "deployments"}, {servicePolicy, "", "services"},
+	} {
+		policy := admission.ValidatingAdmissionPolicy{
+			TypeMeta: meta.TypeMeta{APIVersion: admissionGroup + "/v1", Kind: "ValidatingAdmissionPolicy"},
+			Spec: admission.ValidatingAdmissionPolicySpec{
+				FailurePolicy: new(admission.Fail),
+				MatchConstraints: &admission.MatchResources{ResourceRules: []admission.NamedRuleWithOperations{{
+					RuleWithOperations: admission.RuleWithOperations{
+						Operations: []admission.OperationType{admission.Create, admission.Update},
+						Rule:       admission.Rule{APIGroups: []string{item.group}, APIVersions: []string{"v1"}, Resources: []string{item.resource}},
+					},
+				}}},
+				MatchConditions: []admission.MatchCondition{{Name: "connector", Expression: `request.userInfo.username == "system:serviceaccount:fixture:connector"`}},
+				Validations:     []admission.Validation{{Expression: "true"}},
+			},
+		}
+		binding := admission.ValidatingAdmissionPolicyBinding{
+			TypeMeta: meta.TypeMeta{APIVersion: admissionGroup + "/v1", Kind: "ValidatingAdmissionPolicyBinding"},
+			Spec: admission.ValidatingAdmissionPolicyBindingSpec{
+				PolicyName: item.name, ValidationActions: []admission.ValidationAction{admission.Deny},
+				MatchResources: &admission.MatchResources{NamespaceSelector: &meta.LabelSelector{MatchLabels: map[string]string{namespaceLabel: "fixture"}}},
+			},
+		}
+		body, _ := json.Marshal(policy)
+		a.objects[admissionAPIPath+"/validatingadmissionpolicies/"+item.name] = string(body)
+		body, _ = json.Marshal(binding)
+		a.objects[admissionAPIPath+"/validatingadmissionpolicybindings/"+item.name] = string(body)
+	}
+}
+
+func (a *apiFixture) admissionRequest(response http.ResponseWriter, request *http.Request) bool {
+	switch request.URL.Path {
+	case selfReviewPath:
+		_, _ = io.WriteString(response, `{"status":{"userInfo":{"username":"system:serviceaccount:fixture:connector"}}}`)
+		return true
+	case authAPIPath + "/selfsubjectrulesreviews":
+		_, _ = io.WriteString(response, `{"status":{"incomplete":false}}`)
+		return true
+	case authAPIPath + "/selfsubjectaccessreviews":
+		_ = json.NewEncoder(response).Encode(map[string]any{"status": map[string]bool{"allowed": a.permissions}})
+		return true
+	}
+	if request.URL.Query().Get("dryRun") != meta.DryRunAll {
+		return false
+	}
+	body, _ := io.ReadAll(request.Body)
+	var name string
+	switch request.URL.Path {
+	case appPath:
+		var object apps.Deployment
+		if json.Unmarshal(body, &object) == nil && object.Spec.Template.Spec.ServiceAccountName == "codename-admission-fixture" {
+			name = workloadPolicy
+		}
+	case svcPath:
+		var object core.Service
+		if json.Unmarshal(body, &object) == nil && len(object.Spec.ExternalIPs) > 0 {
+			name = servicePolicy
+		}
+	}
+	if name != "" && !a.allowDryRun {
+		response.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(response).Encode(meta.Status{
+			TypeMeta: meta.TypeMeta{Kind: "Status", APIVersion: "v1"},
+			Status:   meta.StatusFailure, Code: http.StatusForbidden, Reason: meta.StatusReasonForbidden,
+			Message: "ValidatingAdmissionPolicy '" + name + "' with binding '" + name + "' denied request: fixture",
+		})
+	} else {
+		_, _ = response.Write(body)
+	}
+	return true
 }
 
 type fakeMetadata struct {

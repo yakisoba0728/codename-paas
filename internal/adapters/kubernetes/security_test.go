@@ -103,6 +103,9 @@ func TestKubernetesWorkloadHardening(t *testing.T) {
 		}},
 		{"different account", func(p *core.PodSpec) { p.ServiceAccountName = "unapproved" }},
 		{"unspecified automount", func(p *core.PodSpec) { p.AutomountServiceAccountToken = nil }},
+		{"nodeName", func(p *core.PodSpec) { p.NodeName = "fixture-node" }},
+		{"tolerations", func(p *core.PodSpec) { p.Tolerations = []core.Toleration{{Key: "fixture"}} }},
+		{"imagePullSecrets", func(p *core.PodSpec) { p.ImagePullSecrets = []core.LocalObjectReference{{Name: "fixture"}} }},
 	} {
 		t.Run(invalid.name, func(t *testing.T) {
 			candidate := spec.DeepCopy()

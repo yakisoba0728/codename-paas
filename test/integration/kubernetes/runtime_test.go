@@ -66,7 +66,7 @@ func TestRuntimeOnK3s(t *testing.T) {
 		testCandidateRollout(t, restricted, admin, connector, config, executor, placement)
 	}
 	if !t.Failed() {
-		testAdmissionBoundary(t, connector, config.Namespace, placement.Resource)
+		testAdmissionBoundary(t, admin, connector, config.Namespace, placement.Resource)
 	}
 	if !t.Failed() && config.Profile == runtime.ProfileGateway {
 		t.Run("IR3-B-01/CrossNamespaceGateway", func(t *testing.T) {
