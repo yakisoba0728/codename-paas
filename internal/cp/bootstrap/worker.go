@@ -100,16 +100,20 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 			if err != nil {
 				return err
 			}
-			for ctx.Err() == nil {
-				processed, err := processor.Process(ctx, scope)
-				if err != nil || !processed {
-					return err
-				}
-			}
-			return ctx.Err()
+			return drainReceiptInbox(ctx, processor, scope)
 		},
 	}
 	return runWithLogIntake(ctx, config, deps.LogGrants, store, loop.Run)
+}
+
+func drainReceiptInbox(ctx context.Context, processor operations.ReceiptProcessor, scope ports.TenantScope) error {
+	for ctx.Err() == nil {
+		processed, err := processor.Process(ctx, scope)
+		if err != nil || !processed {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 func runWithLogIntake(ctx context.Context, config WorkerConfig, grants LogGrantResolver, store *postgres.Store, run func(context.Context) error) error {
