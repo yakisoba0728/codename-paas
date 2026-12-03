@@ -11,6 +11,7 @@ type PlanDifferenceRecord struct {
 
 type PlanPresentation struct {
 	Subject       ID
+	SubjectName   string
 	SubjectKind   string
 	OwnershipHost string
 	OwnershipTXT  PendingTXT

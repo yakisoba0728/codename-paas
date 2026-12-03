@@ -20,15 +20,15 @@ import (
 )
 
 type operation struct {
-	ID     string `yaml:"operationId"`
-	Method string `yaml:"-"`
-	Path   string `yaml:"-"`
-	Risk   string `yaml:"x-codename-risk"`
-	CLI    struct {
-		Command        string   `yaml:"command"`
-		Aliases        []string `yaml:"aliases"`
-		Transport      string   `yaml:"transport"`
-		ExcludedReason string   `yaml:"excludedReason"`
+	ID  string `yaml:"operationId"`
+	CLI struct {
+		Command        string            `yaml:"command"`
+		Aliases        []string          `yaml:"aliases"`
+		Transport      string            `yaml:"transport"`
+		ExcludedReason string            `yaml:"excludedReason"`
+		Flow           string            `yaml:"flow"`
+		Then           []string          `yaml:"then"`
+		Flags          map[string]string `yaml:"flags"`
 	} `yaml:"x-codename-cli"`
 }
 
@@ -105,7 +105,6 @@ func readOperations(repo fs.FS) ([]operation, error) {
 				return nil, fmt.Errorf("%s %s: invalid operation ID or CLI extension", method, path)
 			}
 			seen[op.ID] = true
-			op.Method, op.Path = strings.ToUpper(method), path
 			operations = append(operations, op)
 		}
 	}
@@ -114,8 +113,8 @@ func readOperations(repo fs.FS) ([]operation, error) {
 }
 
 func emit(out *bytes.Buffer, op operation, types map[string]ast.Expr) error {
-	fmt.Fprintf(out, "{Operation: Operation{ID: %q, Command: %q, Aliases: %#v, Transport: %q, ExcludedReason: %q},",
-		op.ID, op.CLI.Command, op.CLI.Aliases, op.CLI.Transport, op.CLI.ExcludedReason)
+	fmt.Fprintf(out, "{Operation: Operation{ID: %q, Command: %q, Aliases: %#v, Transport: %q, ExcludedReason: %q, Flow: %q, Then: %#v, Flags: %#v},",
+		op.ID, op.CLI.Command, op.CLI.Aliases, op.CLI.Transport, op.CLI.ExcludedReason, op.CLI.Flow, op.CLI.Then, op.CLI.Flags)
 	defer out.WriteString("},\n")
 	if op.CLI.Command == "" || op.CLI.Transport == "unix" {
 		return nil
@@ -134,7 +133,7 @@ func emit(out *bytes.Buffer, op operation, types map[string]ast.Expr) error {
 }
 
 func emitBinding(out *bytes.Buffer, op operation, call *ast.FuncType, types map[string]ast.Expr, method string) error {
-	if op.Method != "GET" && op.Risk != "read" && !strings.HasSuffix(op.Path, "/plan") {
+	if !bindsGenericRequest(op) {
 		return nil
 	}
 	if op.ID == "planSecretSet" {
@@ -165,14 +164,39 @@ func emitBinding(out *bytes.Buffer, op operation, call *ast.FuncType, types map[
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "paths: %#v, query: []queryFlag{%s}, body: %t, plan: %t,\n",
-		paths, flags, body != "", strings.HasSuffix(op.Path, "/plan"))
+	fmt.Fprintf(out, "paths: %#v, query: []queryFlag{%s}, body: %t, headers: %#v,\n", paths, flags, body != "", requestHeaders(params, types))
 	out.WriteString("call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {\n")
 	emitDecode(out, "params", params, "input.params")
 	emitDecode(out, "body", body, "input.body")
 	fmt.Fprintf(out, "response, err := api.%s(%s)\n", method, strings.Join(args, ", "))
 	out.WriteString("if err != nil { return reply{}, err }; return reply{response.StatusCode, response.Header.Get(\"Content-Type\"), response.Body}, nil\n},")
 	return nil
+}
+
+// Credential-issuing and challenge flows need purpose-specific handling.
+func bindsGenericRequest(op operation) bool {
+	switch op.ID {
+	case "startLogin", "finishLogin", "reauthenticate", "startStepUp", "finishStepUp",
+		"applyChangePlan", "planSecretSet", "issueTailnetJoin":
+		return false
+	default:
+		return true
+	}
+}
+
+func requestHeaders(name string, types map[string]ast.Expr) []string {
+	if name == "" {
+		return nil
+	}
+	var headers []string
+	for _, field := range types[name].(*ast.StructType).Fields.List {
+		tag := reflect.StructTag(strings.Trim(field.Tag.Value, "`"))
+		header, _, _ := strings.Cut(tag.Get("json"), ",")
+		if tag.Get("form") == "" && header != "Accept-Language" {
+			headers = append(headers, header)
+		}
+	}
+	return headers
 }
 
 func emitDecode(out *bytes.Buffer, variable, typeName, source string) {
@@ -191,7 +215,7 @@ func queryFlags(name string, types map[string]ast.Expr) (string, error) {
 		wire, _, _ := strings.Cut(tag.Get("form"), ",")
 		if wire == "" {
 			header, _, _ := strings.Cut(tag.Get("json"), ",")
-			if header != "Accept-Language" && header != "Idempotency-Key" {
+			if !slices.Contains([]string{"Accept-Language", "Idempotency-Key", "If-Match", "Codename-Step-Up"}, header) {
 				return "", fmt.Errorf("unsupported header %s", header)
 			}
 			continue

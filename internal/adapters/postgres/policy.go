@@ -76,7 +76,7 @@ func (r *planRows) Boundary(ctx context.Context, principal ports.Principal, acti
 	if err != nil {
 		return plans.Boundary{}, err
 	}
-	r.planSubjectName = value.SubjectName
+	boundary.SubjectName = value.SubjectName
 	boundary.RequireFreshMFA = value.RequireFreshMFA
 	if action == "planOperationCancel" && value.Application != (work.ID{}) && value.Application == access.Target {
 		boundary.Access.Target = resource.Resource.ID

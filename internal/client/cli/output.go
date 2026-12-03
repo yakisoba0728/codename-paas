@@ -17,12 +17,14 @@ import (
 	"github.com/codename-dev/codename/internal/platform/redact"
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"go.yaml.in/yaml/v3"
 )
 
 type failure struct {
 	code                             errcode.Code
 	text, flag, requestID, operation string
+	firstAvailableCursor             string
 	status                           int
 }
 
@@ -34,43 +36,6 @@ func (exitStatus) Error() string { return "nonzero result" }
 
 func issue(code errcode.Code, text, flag string) *failure {
 	return &failure{code: code, text: text, flag: flag}
-}
-
-var messages = map[string][2]string{
-	"arguments":    {"Invalid command or arguments. Use --help.", "명령 또는 인수가 잘못되었습니다. --help를 확인하세요."},
-	"required":     {"Required input is missing", "필수 입력이 누락되었습니다"},
-	"invalid":      {"Invalid input", "입력값이 잘못되었습니다"},
-	"body":         {"Expected a complete and valid request on stdin", "표준 입력에 완전하고 유효한 요청이 필요합니다"},
-	"context":      {"The saved context could not be selected", "저장 컨텍스트를 선택할 수 없습니다"},
-	"server":       {"A management HTTPS origin is required (--server or CODENAME_SERVER)", "관리 HTTPS 출처가 필요합니다 (--server 또는 CODENAME_SERVER)"},
-	"conflict":     {"The server or organization conflicts with the selected credential context", "서버 또는 조직이 선택한 자격 컨텍스트와 충돌합니다"},
-	"credential":   {"The context credential is unavailable", "컨텍스트 자격을 사용할 수 없습니다"},
-	"connection":   {"The management server could not be reached", "관리 서버에 연결할 수 없습니다"},
-	"response":     {"The management server returned an invalid or unsafe response", "관리 서버가 유효하지 않거나 안전하지 않은 응답을 반환했습니다"},
-	"stream":       {"The stream was interrupted", "스트림이 중단되었습니다"},
-	"wait":         {"Waiting timed out or was interrupted", "대기 시간이 초과되었거나 대기가 중단되었습니다"},
-	"unavailable":  {"This workflow is unavailable in this build", "이 빌드에서는 이 작업 흐름을 사용할 수 없습니다"},
-	"confirmation": {"The reviewed target must match --confirm", "--confirm 값은 검토한 대상과 일치해야 합니다"},
-	"mfa":          {"Continue in a human session with fresh MFA verification", "사람 세션에서 새 MFA 검증을 거쳐 계속하세요"},
-}
-
-var exitLabels = map[int]string{
-	1: "Request failed",
-	2: "Invalid command or request",
-	3: "Authentication or authorization failed",
-	4: "Resource not found",
-	5: "Conflict or failed precondition",
-	6: "Wait timed out or was interrupted",
-	7: "Human approval is required",
-	8: "Remote operation failed",
-	9: "Server or connection failed",
-}
-
-func (s *session) message(en, ko string) string {
-	if s.language == "ko" {
-		return ko
-	}
-	return en
 }
 
 func (s *session) setOutput(saved string) error {
@@ -89,19 +54,51 @@ func (s *session) setOutput(saved string) error {
 func (s *session) setHelp(root *cobra.Command) {
 	root.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
 		out := cmd.OutOrStdout()
-		flags := cmd.Flags()
-		flags.SetOutput(out)
-		_, _ = fmt.Fprintln(out, s.message("Usage", "사용법"), cmd.CommandPath()+" [flags]")
+		if cmd == root {
+			_, _ = fmt.Fprintln(out, s.t("help.root-usage"))
+		} else {
+			_, _ = fmt.Fprintln(out, s.t("ui.usage"), cmd.CommandPath()+" [flags]")
+		}
+		if cmd.Long != "" {
+			_, _ = fmt.Fprintln(out, cmd.Long)
+		} else if cmd.Short != "" {
+			_, _ = fmt.Fprintln(out, cmd.Short)
+		}
 		if cmd.HasAvailableSubCommands() {
-			_, _ = fmt.Fprintln(out, s.message("Commands", "명령"))
+			_, _ = fmt.Fprintln(out, s.t("ui.commands"))
 			for _, child := range cmd.Commands() {
 				if child.IsAvailableCommand() {
 					_, _ = fmt.Fprintln(out, "  "+child.Name())
 				}
 			}
 		}
-		flags.PrintDefaults()
+		if cmd.Example != "" {
+			_, _ = fmt.Fprintln(out, s.t("help.example"))
+			_, _ = fmt.Fprintln(out, cmd.Example)
+		}
+		flags := cmd.Flags()
+		_, _ = fmt.Fprintln(out, s.t("help.options"))
+		flags.VisitAll(func(flag *pflag.Flag) {
+			if !flag.Hidden {
+				s.helpFlag(out, flag)
+			}
+		})
 	})
+}
+
+func (s *session) helpFlag(out io.Writer, flag *pflag.Flag) {
+	name := "--" + flag.Name
+	if flag.Shorthand != "" {
+		name = "-" + flag.Shorthand + ", " + name
+	}
+	if flag.NoOptDefVal == "" {
+		name += " <" + flag.Value.Type() + ">"
+	}
+	details := flag.Usage
+	if flag.DefValue != "" && flag.DefValue != "false" && flag.DefValue != "0" {
+		details += fmt.Sprintf(" (%s %s)", s.t("help.default"), flag.DefValue)
+	}
+	_, _ = fmt.Fprintf(out, "  %-30s %s\n", name, details)
 }
 
 func (s *session) report(err error) int {
@@ -115,10 +112,13 @@ func (s *session) report(err error) int {
 		}
 	}
 	entry, _ := errcode.Lookup(problem.code)
-	label := s.message(exitLabels[entry.CLIExit], entry.Title)
+	label := entry.Title
+	if s.language != "ko" {
+		label = englishProblems[problem.code]
+	}
 	detail := label
-	if translation, ok := messages[problem.text]; ok {
-		detail = s.message(translation[0], translation[1])
+	if problem.text != "" {
+		detail = s.t(problem.text)
 	}
 	if problem.flag != "" {
 		detail += " (" + problem.flag + ")"
@@ -151,20 +151,34 @@ func problemFields(problem *failure, entry errcode.Entry, link, label, detail st
 	if problem.operation != "" {
 		fields["operationRef"] = problem.operation
 	}
+	if problem.firstAvailableCursor != "" {
+		fields["firstAvailableCursor"] = problem.firstAvailableCursor
+	}
 	return fields
 }
 
 func (s *session) printProblem(problem *failure, detail, link string) {
 	_, _ = fmt.Fprintf(s.Stderr, "%s  %s  %s\n", problem.code, detail, link)
 	if problem.requestID != "" {
-		_, _ = fmt.Fprintln(s.Stderr, s.message("Request", "요청"), problem.requestID)
+		_, _ = fmt.Fprintln(s.Stderr, s.t("ui.request"), problem.requestID)
 	}
 	if problem.operation != "" {
-		_, _ = fmt.Fprintln(s.Stderr, s.message("Operation", "작업"), problem.operation)
+		_, _ = fmt.Fprintln(s.Stderr, s.t("ui.operation"), problem.operation)
+	}
+	if problem.firstAvailableCursor != "" {
+		_, _ = fmt.Fprintln(s.Stderr, s.t("ui.first-available-cursor"), problem.firstAvailableCursor)
 	}
 }
 
 func readJSON(response reply, guard protector) ([]byte, error) {
+	data, err := readJSONBody(response, guard)
+	if err == nil && !guard.safe(data) {
+		return nil, issue(errcode.PLATFORM001, "response", "")
+	}
+	return data, err
+}
+
+func readJSONBody(response reply, guard protector) ([]byte, error) {
 	defer func() { _ = response.body.Close() }()
 	if response.status < 200 || response.status >= 300 {
 		return nil, readProblem(response, guard)
@@ -174,17 +188,18 @@ func readJSON(response reply, guard protector) ([]byte, error) {
 	}
 	const maxResponse = 16 << 20
 	data, err := io.ReadAll(io.LimitReader(response.body, maxResponse+1))
-	if media(response.mime) != jsonType || err != nil || len(data) > maxResponse || !guard.safe(data) {
+	if media(response.mime) != jsonType || err != nil || len(data) > maxResponse || !json.Valid(data) {
 		return nil, issue(errcode.PLATFORM001, "response", "")
 	}
 	return data, nil
 }
 
 type wireProblem struct {
-	Code         errcode.Code
-	Status       int
-	RequestID    string
-	OperationRef string
+	Code                 errcode.Code
+	Status               int
+	RequestID            string
+	OperationRef         string
+	FirstAvailableCursor string
 }
 
 func readProblem(response reply, guard protector) error {
@@ -214,6 +229,9 @@ func problemFailure(problem wireProblem, guard protector) *failure {
 	if problem.Code == errcode.AUTH003 {
 		result.text = "mfa"
 	}
+	if problem.Code == errcode.STREAM001 && validCursor(problem.FirstAvailableCursor) && guard.safeText(problem.FirstAvailableCursor) {
+		result.firstAvailableCursor = problem.FirstAvailableCursor
+	}
 	if validate.UUID(problem.RequestID) == nil && guard.safeText(problem.RequestID) {
 		result.requestID = problem.RequestID
 	}
@@ -230,11 +248,11 @@ func media(value string) string {
 
 type protector []string
 
-var credentialText = regexp.MustCompile(`(?i)\b(?:cdn_(?:ai|cf|ci|en|et|pat|st|ses)_|tskey-|ghp_|github_pat_)[a-z0-9_-]+`)
+var credentialText = regexp.MustCompile(`(?i)\b(?:cdn_(?:ai|cf|ci|en|et|pat|st|ses|session|login|step|recovery)_|tskey-|ghp_|github_pat_)[a-z0-9_-]+`)
 var credentialFields = map[string]bool{
 	"token": true, "accesstoken": true, "refreshtoken": true, "sessiontoken": true,
 	"challengetoken": true, "password": true, "recoverycodes": true, "proof": true,
-	"authorization": true, "cookie": true, "apikey": true, "clientsecret": true,
+	"authorization": true, "cookie": true, "apikey": true, "clientsecret": true, "authkey": true,
 	"joinmaterial": true, "privatekey": true,
 }
 
@@ -275,7 +293,7 @@ func (s *session) show(data []byte, guard protector) error {
 		return issue(errcode.PLATFORM001, "response", "")
 	}
 	if obj, ok := value.(map[string]any); ok && obj["publicExposure"] == true {
-		_, _ = fmt.Fprintln(s.Stderr, s.message("Warning: the management endpoint is publicly exposed.", "경고: 관리 엔드포인트가 공개되어 있습니다."))
+		_, _ = fmt.Fprintln(s.Stderr, s.t("ui.warning-the-management-endpoint-is-publicly-exposed"))
 	}
 	return s.writeValue(value, guard)
 }
@@ -333,7 +351,7 @@ func (s *session) fields(w io.Writer, fields map[string]any) error {
 	if len(fields) == 0 {
 		return nil
 	}
-	if _, err := fmt.Fprintln(w, s.message("FIELD\tVALUE", "필드\t값")); err != nil {
+	if _, err := fmt.Fprintln(w, s.t("ui.field-tvalue")); err != nil {
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(fields)) {
@@ -345,7 +363,7 @@ func (s *session) fields(w io.Writer, fields map[string]any) error {
 }
 
 func (s *session) rows(w io.Writer, items []any) error {
-	if _, err := fmt.Fprintln(w, s.message("NAME\tID\tSTATUS", "이름\tID\t상태")); err != nil {
+	if _, err := fmt.Fprintln(w, s.t("ui.name-tid-tstatus")); err != nil {
 		return err
 	}
 	for _, item := range items {

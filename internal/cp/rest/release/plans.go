@@ -112,6 +112,13 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	if err != nil {
 		return server.ChangePlan{}, err
 	}
+	var subjectName *string
+	if plan.Risk == model.RiskDestructive {
+		if display.SubjectName == "" {
+			return server.ChangePlan{}, errcode.PLATFORM001
+		}
+		subjectName = &display.SubjectName
+	}
 	if plan.BaseGeneration > math.MaxInt {
 		return server.ChangePlan{}, errcode.PLATFORM001
 	}
@@ -156,7 +163,7 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 			Phase: server.ChangePlanStatusPhase(plan.Phase), Digest: "sha256:" + plan.Digest.String(),
 			BaseGeneration: int(plan.BaseGeneration), ExpiresAt: plan.ExpiresAt, Conditions: []server.Condition{},
 			Diff: diff, Impact: server.Impact(display.Impact), Irreversible: plan.Irreversible,
-			OwnershipChallenge: ownership, Risk: server.Risk(plan.Risk), RequiredApprovals: approvals, OperationRef: optionalID(work.ID(display.Operation)),
+			OwnershipChallenge: ownership, SubjectName: subjectName, Risk: server.Risk(plan.Risk), RequiredApprovals: approvals, OperationRef: optionalID(work.ID(display.Operation)),
 		},
 	}, nil
 }

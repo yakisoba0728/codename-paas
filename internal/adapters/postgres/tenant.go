@@ -42,7 +42,6 @@ type tenantTx struct {
 	raw                 pgx.Tx
 	store               *Store
 	pendingPlan         model.ChangePlan
-	planSubjectName     string
 	stagedReview        storedDeployment
 	stagedHeld          *deploymentHold
 	deploymentIntent    deploymentIntent

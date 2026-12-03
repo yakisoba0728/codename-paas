@@ -317,6 +317,9 @@ vendors:
     in:
     - github.com/spf13/cobra
     - github.com/spf13/cobra/**
+    - github.com/spf13/pflag
+  terminal:
+    in: golang.org/x/term
   mcp-sdk:
     in:
     - github.com/modelcontextprotocol/go-sdk
@@ -533,6 +536,7 @@ deps:
     - openapi-spec
     canUse:
     - keyring
+    - terminal
   openapi-spec:
     canUse:
     - yaml
@@ -556,6 +560,8 @@ deps:
   rest-client:
     mayDependOn:
     - gen-client
+    canUse:
+    - crypto
   agent-wire:
     mayDependOn:
     - gen-agent-types
@@ -825,6 +831,8 @@ deps:
     - mcp-sdk
     - openapi
     - jsonschema
+    - crypto
+    - yaml
   domain-audit:
     mayDependOn:
     - domain-audit

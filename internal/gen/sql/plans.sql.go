@@ -393,7 +393,7 @@ const lockChangePlan = `-- name: LockChangePlan :one
 SELECT p.id, p.project_id, p.environment_id, p.actor_id, p.actor_kind, p.action, p.subject_id,
        p.plan_digest::bytea, p.base_generation::bigint, p.base_policy_generation::bigint, p.trust_generation::bigint,
        p.risk_level, p.irreversible, p.phase, p.expires_at, p.change_count, p.typed_input, p.diff_digest::bytea,
-       p.resource_fence::bigint
+       p.resource_fence::bigint, COALESCE(p.subject_name::text, '')::text AS subject_name
 FROM change_plans p WHERE p.org_id = $1 AND p.id = $2 FOR UPDATE
 `
 
@@ -422,6 +422,7 @@ type LockChangePlanRow struct {
 	TypedInput            []byte
 	PDiffDigest           []byte
 	PResourceFence        int64
+	SubjectName           string
 }
 
 func (q *Queries) LockChangePlan(ctx context.Context, arg LockChangePlanParams) (LockChangePlanRow, error) {
@@ -447,6 +448,7 @@ func (q *Queries) LockChangePlan(ctx context.Context, arg LockChangePlanParams) 
 		&i.TypedInput,
 		&i.PDiffDigest,
 		&i.PResourceFence,
+		&i.SubjectName,
 	)
 	return i, err
 }
@@ -564,7 +566,7 @@ func (q *Queries) PlanParentScope(ctx context.Context, arg PlanParentScopeParams
 }
 
 const planPresentation = `-- name: PlanPresentation :one
-SELECT p.subject_id, p.subject_kind, p.created_at, p.impact, p.sanitized_diff, o.id AS operation_id,
+SELECT p.subject_id, p.subject_kind, COALESCE(p.subject_name::text, '')::text AS subject_name, p.created_at, p.impact, p.sanitized_diff, o.id AS operation_id,
     o.release_id, a.id AS approval_id
 FROM change_plans p
 LEFT JOIN operations o ON o.org_id = p.org_id AND o.plan_id = p.id
@@ -582,6 +584,7 @@ type PlanPresentationParams struct {
 type PlanPresentationRow struct {
 	SubjectID     pgtype.UUID
 	SubjectKind   string
+	SubjectName   string
 	CreatedAt     pgtype.Timestamptz
 	Impact        string
 	SanitizedDiff []byte
@@ -601,6 +604,7 @@ func (q *Queries) PlanPresentation(ctx context.Context, arg PlanPresentationPara
 	err := row.Scan(
 		&i.SubjectID,
 		&i.SubjectKind,
+		&i.SubjectName,
 		&i.CreatedAt,
 		&i.Impact,
 		&i.SanitizedDiff,

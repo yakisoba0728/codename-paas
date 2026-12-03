@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,39 +32,62 @@ func validCursor(value string) bool {
 func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 	flags := cmd.Flags()
 	for _, name := range op.paths {
-		flags.String(name, "", s.message("Required resource ID", "필수 리소스 ID"))
+		flags.String(name, "", s.t("ui.required-resource-id"))
 	}
 	for _, query := range op.query {
-		label := s.message("Filter", "필터") + " (" + query.wire + ")"
+		label := s.t("ui.filter") + " (" + query.wire + ")"
 		if query.kind == "bool" {
 			flags.Bool(query.flag, false, label)
 		} else {
 			flags.String(query.flag, "", label)
 		}
 	}
-	if op.body || op.ID == "planSecretSet" {
-		flags.Bool("from-stdin", false, s.message("Read request input from stdin", "표준 입력에서 요청 읽기"))
+	if op.body || op.ID == "planSecretSet" || sessionCommand(op.ID) {
+		flags.Bool("from-stdin", false, s.t("ui.read-request-input-from-stdin"))
 	}
-	if op.plan || op.ID == "planSecretSet" || op.ID == "applyChangePlan" {
-		flags.String("idempotency-key", "", s.message("Reuse a request key", "기존 요청 키 재사용"))
+	if slices.Contains(op.headers, "Idempotency-Key") || op.ID == "planSecretSet" || op.ID == "applyChangePlan" {
+		flags.String("idempotency-key", "", s.t("ui.reuse-a-request-key"))
 	}
-	if op.plan || op.ID == "planSecretSet" {
-		flags.Bool("dry-run", false, s.message("Generate a plan", "계획 생성"))
+	if slices.Contains(op.headers, "If-Match") {
+		flags.String("if-match", "", s.t("ui.strong-digest-of-the-reviewed-plan"))
+	}
+	if slices.Contains(op.headers, "Codename-Step-Up") {
+		flags.String("step-up-file", "", s.t("ui.read-a-one-time-step-up-proof-from-a-private-file"))
+	}
+	if network := networkFlag(op); network != "" {
+		flags.String(network, "", s.t("ui.network-provider"))
+	}
+	if op.Flow == "plan-apply" {
+		flags.Bool("dry-run", false, s.t("ui.generate-a-plan"))
+		s.addConfirmationFlags(cmd)
 	}
 	switch op.ID {
 	case "diffSpec":
-		flags.Bool("exit-code", false, s.message("Exit 10 when there are changes", "변경이 있으면 종료 코드 10 반환"))
+		flags.Bool("exit-code", false, s.t("ui.exit-10-when-there-are-changes"))
 	case "streamOperation":
-		flags.Duration("timeout", waitLimit, s.message("Maximum wait duration", "최대 대기 시간"))
+		flags.Duration("timeout", waitLimit, s.t("ui.maximum-wait-duration"))
 	case "applyChangePlan":
 		s.addApplyFlags(cmd)
 	case "planSecretSet":
 		s.addSecretFlags(cmd)
+	case "createToken":
+		flags.String("kind", "", s.t("ui.token-kind"))
+		flags.String("credential-file", "", s.t("ui.write-credential-file"))
+	case "startLogin":
+		s.addSSHFlags(cmd)
+	case "planServerAdd":
+		s.addTailnetFlags(cmd)
+	case "reauthenticate":
+		flags.String("proof-file", "", s.t("ui.write-proof-file"))
 	}
 }
 
+func networkFlag(op operation) string {
+	return strings.TrimPrefix(op.Flags["body.spec.network.provider"], "--")
+}
+
 func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string, op operation) error {
-	if op.ID == "streamOperation" {
+	if op.ID == "streamOperation" || op.ID == "applyChangePlan" || op.Flow == "plan-apply" {
 		if err := validateWait(cmd); err != nil {
 			return err
 		}
@@ -85,11 +109,12 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 		return err
 	}
 	defer clear(input.body)
+	defer clear(input.params)
 	accept, err := s.accept(op, params)
 	if err != nil {
 		return err
 	}
-	link, err := s.connect(ctx, saved, scopes, accept)
+	link, err := s.operationConnection(ctx, cmd, op, saved, scopes, accept)
 	if err != nil {
 		return err
 	}
@@ -100,9 +125,25 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 	}
 	api, err := s.NewClient(ctx, link)
 	if err != nil || api == nil {
-		return issue(errcode.PLATFORM001, "connection", "")
+		return cliConnectionError(err)
+	}
+	if op.ID == "reauthenticate" && cmd.Flags().Changed("proof-file") {
+		return s.actionProof(ctx, cmd, api, input.body, guard)
+	}
+	if sessionCommand(op.ID) {
+		return s.authenticate(ctx, api, op, saved, input.body, guard)
 	}
 	return s.invoke(ctx, cmd, op, api, link, input, guard)
+}
+
+func (s *session) operationConnection(ctx context.Context, cmd *cobra.Command, op operation, saved SavedContext, scopes map[string]string, accept string) (Connection, error) {
+	if sessionCommand(op.ID) && !cmd.Flags().Changed("proof-file") && (saved.CredentialRef == "" || s.SaveSession == nil) {
+		return Connection{}, issue(errcode.CLI001, "session-context", "--context")
+	}
+	if op.ID == "startLogin" {
+		return s.loginConnection(cmd, saved, scopes, accept)
+	}
+	return s.connect(ctx, saved, scopes, accept)
 }
 
 func (s *session) parameters(cmd *cobra.Command, op operation, scopes map[string]string) (map[string]any, error) {
@@ -181,34 +222,91 @@ func (s *session) input(cmd *cobra.Command, args []string, op operation, scopes 
 	if op.ID == "planSecretSet" {
 		return s.secretRequest(cmd, args, scopes)
 	}
+	if op.ID == "planServerAdd" && cmd.Flags().Changed("join-operation") {
+		return tailnetResumeInput(cmd, args, scopes)
+	}
 	input, err := pathInputs(cmd, args, op.paths, scopes)
 	if err != nil {
 		return request{}, err
 	}
-	if op.plan {
-		key, err := idempotencyKey(cmd)
-		if err != nil {
-			return request{}, err
-		}
-		params["Idempotency-Key"] = key
-	}
-	input.params, err = json.Marshal(params)
-	if err != nil {
+	if err := setRequestHeaders(cmd, op, &input, params); err != nil {
 		return request{}, err
 	}
-	if op.body {
-		input.body, err = readStdin(cmd, 1<<20)
-		if err == nil {
-			trimmed := bytes.TrimSpace(input.body)
-			if !json.Valid(trimmed) || trimmed[0] != '{' {
-				err = issue(errcode.CLI001, "body", "--from-stdin")
-			}
-		}
-		if err != nil {
+	if op.body || sessionCommand(op.ID) {
+		if err := readOperationBody(cmd, op, &input); err != nil {
 			clear(input.body)
+			return request{}, err
 		}
 	}
+	input.params, err = json.Marshal(params)
 	return input, err
+}
+
+func setRequestHeaders(cmd *cobra.Command, op operation, input *request, params map[string]any) error {
+	if slices.Contains(op.headers, "Idempotency-Key") {
+		key, err := idempotencyKey(cmd)
+		if err != nil {
+			return err
+		}
+		input.planKey = key
+		params["Idempotency-Key"] = key
+	}
+	if slices.Contains(op.headers, "If-Match") {
+		match, _ := cmd.Flags().GetString("if-match")
+		if !digestPattern.MatchString(match) {
+			return issue(errcode.CLI001, "invalid", "--if-match")
+		}
+		params["If-Match"] = match
+	}
+	if slices.Contains(op.headers, "Codename-Step-Up") {
+		proof, err := stepUpFromFile(cmd)
+		if err != nil {
+			return err
+		}
+		input.stepUp = proof
+		params["Codename-Step-Up"] = proof
+	}
+	return nil
+}
+
+func readOperationBody(cmd *cobra.Command, op operation, input *request) error {
+	body, err := readStdin(cmd, 1<<20)
+	if err != nil {
+		return err
+	}
+	input.body = body
+	trimmed := bytes.TrimSpace(body)
+	if !json.Valid(trimmed) || trimmed[0] != '{' {
+		return issue(errcode.CLI001, "body", "--from-stdin")
+	}
+	if networkFlag(op) != "" {
+		return serverNetworkInput(cmd, op, input)
+	}
+	return nil
+}
+
+func serverNetworkInput(cmd *cobra.Command, op operation, input *request) error {
+	flag := networkFlag(op)
+	body, err := decode[client.ServerPlan](input.body)
+	if err != nil {
+		return err
+	}
+	if cmd.Flags().Changed(flag) {
+		value, _ := cmd.Flags().GetString(flag)
+		provider := client.PrivateNetworkProvider(value)
+		if !provider.Valid() || body.Spec.Network.Provider != "" && body.Spec.Network.Provider != provider {
+			return issue(errcode.CLI001, "invalid", "--"+flag)
+		}
+		body.Spec.Network.Provider = provider
+		updated, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		clear(input.body)
+		input.body = updated
+	}
+	input.tailnet = body.Spec.Network.Provider == client.PrivateNetworkProviderTailscale && slices.Contains(op.Then, "issueTailnetJoin")
+	return nil
 }
 
 func pathInputs(cmd *cobra.Command, args, paths []string, scopes map[string]string) (request, error) {
@@ -275,10 +373,19 @@ func (s *session) invoke(ctx context.Context, cmd *cobra.Command, op operation, 
 		return s.apply(ctx, cmd, api, link, input, guard)
 	}
 	if op.ID == "planSecretSet" {
-		return s.setSecret(ctx, cmd, api, input, guard)
+		return s.setSecret(ctx, cmd, api, link, input, guard)
 	}
 	if op.ID == "streamOperation" {
 		return s.wait(ctx, cmd, api, link, input, guard)
+	}
+	if op.ID == "createToken" {
+		return s.createToken(ctx, cmd, op, api, input, guard)
+	}
+	if input.join != nil {
+		return s.resumeTailnet(ctx, cmd, api, *input.join, guard)
+	}
+	if input.stepUp != "" {
+		guard = append(guard, input.stepUp)
 	}
 	response, err := op.call(ctx, api, input)
 	if err != nil {
@@ -291,6 +398,9 @@ func (s *session) invoke(ctx context.Context, cmd *cobra.Command, op operation, 
 	data, err := readJSON(response, guard)
 	if err != nil {
 		return err
+	}
+	if op.Flow == "plan-apply" {
+		return s.completePlan(ctx, cmd, api, link, data, input, guard)
 	}
 	if err := s.show(data, guard); err != nil {
 		return err
