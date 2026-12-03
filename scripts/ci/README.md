@@ -36,13 +36,15 @@ CI는 `BLUEPRINT_SOURCE=pinned`로 실행한다. 설계 편집 중인 로컬에�
 
 ### 러너와 캐시
 
-Go 모듈과 빌드 객체는 별개 캐시다. 객체 키는 OS·아키텍처·Go·러너 이미지·컴파일러·도구 핀·잡 구성을 포함한다. Go가 자체 객체 키로 race·빌드 태그를 구분한다. golangci-lint와 Staticcheck 분석 캐시는 도구 핀과 린터 설정을 키에 포함한다. PR은 캐시를 복원한다. 기본 브랜치만 공유 캐시와 시간 이력을 갱신하며, 모듈·컴파일 객체 시드는 기본 브랜치 예약 실행에서 올린다. Nightly round gates의 `cache_only=true` 수동 실행으로 기본 브랜치와 검증용 `ci/parallel`의 캐시를 준비할 수 있다. Linux 린터는 고정 릴리스와 SHA-256을 대조해 설치한다.
+Go 모듈과 빌드 객체는 별개 캐시다. 객체 키는 OS·아키텍처·Go·러너 이미지·컴파일러·도구 핀·잡 구성을 포함한다. Go가 자체 객체 키로 race·빌드 태그를 구분한다. golangci-lint와 Staticcheck 분석 캐시는 도구 핀과 린터 설정을 키에 포함한다. PR은 캐시를 복원한다. 기본 브랜치만 공유 캐시와 시간 이력을 갱신하며, 모듈·컴파일 객체 시드는 기본 브랜치 예약 실행에서 올린다. Nightly round gates의 `cache_only=true` 수동 실행으로 기본 브랜치와 검증용 `ci/main-ready`의 캐시를 준비할 수 있다. Linux 린터는 고정 릴리스와 SHA-256을 대조해 설치한다.
 
 Runquill 매니저의 Docker fleet에 `plain` 3슬롯과 별도 실험용 Docker 엔드포인트의 `lab` 1슬롯을 등록한 후 GitHub 저장소 변수 `CODENAME_CI_RUNQUILL_POOLS=true`를 설정한다. 초기 예산은 일반 잡당 3 vCPU·3 GiB, 실환경 잡당 5 vCPU·5 GiB다. 매니저와 저장소 한도, 실제 워커의 남은 CPU·메모리·디스크를 확인한 뒤 설정한다. 일반 풀은 `privileged: false`, 실환경 풀은 `privileged: true`를 사용한다.
 
 `scripts/ci/runner.Dockerfile`은 digest로 고정한 `RUNQUILL_BASE`와 `GO_BASE`를 받아 시스템 패키지와 Go 도구를 포함한 러너 이미지를 만든다. Go 이미지의 버전은 `go.mod`와 일치해야 한다. 보호된 커밋의 `git archive HEAD`를 빌드 컨텍스트로 사용하고 `--target cached-runner`를 지정하면 모듈·컴파일·린터 캐시를 runner 이미지에도 넣을 수 있다. 후보의 입력 핀이 이미지의 핀과 일치하면 잡마다 캐시를 전송하는 대신 이미지에 포함된 캐시를 쓴다. 이 이미지는 저장소의 비공개 CI 레지스트리에 둔다. 풀의 이미지에서 도구를 검증해 사용하며 기본 러너에는 기존 설치 경로가 적용된다. 별도 실환경 워커의 격리된 Docker 저장소나 미러에서 `scripts/ci/prepare-runner images postgres docker busybox k3s`로 핀 이미지를 준비할 수 있다. 내부 데몬과 k3s containerd의 캐시는 각각 검증한다.
 
 Gateway와 Ingress 워크플로 잡은 `make ci-k3s-profile`을 거쳐 `make test-k3s-gateway`와 `make test-k3s-ingress`를 실행한다. 두 잡은 독립 클러스터를 만들며 Gateway에 제한 자격 스모크가 포함된다. CI는 `overlayfs`를 사용한다. 외부 러너 파일시스템도 overlay인 경우에는 일회용 k3s 컨테이너의 `/var/lib/rancher/k3s`에 한도가 있는 tmpfs를 직접 붙인다. `scripts/ci/prepare-runner k3s-images <경로>`는 핀 이미지와 CoreDNS·Pause를 플랫폼별 OCI 아카이브로 만든다. GHA 캐시에서 복원한 아카이브의 SHA-256과 이미지 레퍼런스를 확인하고, 별도로 준비한 자료는 `CODENAME_K3S_IMAGE_ARCHIVE_DIR`로 전달한다.
+
+일회용 프로필의 Go 통합 시험은 클러스터를 띄우기 전에 컴파일한다. `k3s.prepare-go`는 이 준비 시간을 별도로 기록한다. 클러스터 기동과 실제 시험·정리에는 기존 프로필 시간 한도를 적용한다.
 
 IR-3 이상 보호 후보의 참조 호스트는 `CI_PROFILE=protected make test-k3s-host`가 `CODENAME_HOST_KUBECONFIG`의 클러스터를 확인한다. 호스트 잠금은 이 호출과 해당 참조 환경을 쓰는 야간 잡 안에서만 사용한다.
 
