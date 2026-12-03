@@ -153,9 +153,9 @@ func TestTokenRevocationReplaysRecordedResult(t *testing.T) {
 		t.Fatal("replay consumed MFA or wrote another audit record")
 	}
 	// A replay record must name the requested token, and that token must be revoked.
-	_, err := revoke(live.ID)
-	check(t, err, errcode.PLATFORM001)
 	recorded = live.ID
+	_, err := revoke(issued.ID)
+	check(t, err, errcode.PLATFORM001)
 	_, err = revoke(live.ID)
 	check(t, err, errcode.PLATFORM001)
 	_, err = f.svc.AuthenticateToken(f.ctx, identity.TokenPAT, live.Value, netip.Addr{})

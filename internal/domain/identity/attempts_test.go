@@ -99,17 +99,24 @@ func TestPasswordWorkWaitsForCapacity(t *testing.T) {
 	})
 }
 
-type passwordTestStore struct{ Store }
-
-func (passwordTestStore) InIdentityTx(ctx context.Context, _ work.ID, fn func(context.Context, Rows) error) error {
-	return fn(ctx, passwordTestRows{})
+// passwordTestStore knows one account, "owner", whose password hash is phc.
+type passwordTestStore struct {
+	Store
+	phc string
 }
 
-type passwordTestRows struct{ Rows }
+func (s passwordTestStore) InIdentityTx(ctx context.Context, _ work.ID, fn func(context.Context, Rows) error) error {
+	return fn(ctx, passwordTestRows{phc: s.phc})
+}
 
-func (passwordTestRows) UserByName(_ context.Context, name string) (User, error) {
+type passwordTestRows struct {
+	Rows
+	phc string
+}
+
+func (r passwordTestRows) UserByName(_ context.Context, name string) (User, error) {
 	if name == "owner" {
-		return User{ID: model.SubjectID{1}}, nil
+		return User{ID: model.SubjectID{1}, PasswordPHC: r.phc}, nil
 	}
 	return User{}, nil
 }
@@ -137,8 +144,14 @@ func TestThrottledLoginDenialHasUniformDeadline(t *testing.T) {
 }
 
 func TestRegisteredPasswordWorkHasReservedCapacity(t *testing.T) {
+	password := secretvalue.New([]byte("owner password for reserved capacity"))
+	t.Cleanup(password.Destroy)
+	phc, err := passwordHash(password)
+	if err != nil {
+		t.Fatal(err)
+	}
 	synctest.Test(t, func(t *testing.T) {
-		s := Service{store: passwordTestStore{}, installation: work.ID{1}, clock: attemptClock{now: time.Now()},
+		s := Service{store: passwordTestStore{phc: phc}, installation: work.ID{1}, clock: attemptClock{now: time.Now()},
 			loginWork: make(chan struct{}, 1), accountWork: make(chan struct{}, 1)}
 		s.loginWork <- struct{}{}
 		ctx, cancel := context.WithTimeout(ports.WithRequestID(t.Context(), model.RequestID{1}), time.Second)
@@ -146,6 +159,14 @@ func TestRegisteredPasswordWorkHasReservedCapacity(t *testing.T) {
 		_, err := s.authenticatePassword(ctx, "owner", secretvalue.Value{}, netip.Addr{})
 		if !errors.Is(err, errcode.AUTH001) {
 			t.Fatalf("known account could not check its password: %v", err)
+		}
+		// Behind a throttled source the owner's password is still checked on the reserved capacity.
+		source := netip.MustParseAddr("192.0.2.1")
+		for i := range sourceAttempts {
+			s.loginAllowed(fmt.Sprint(i), source)
+		}
+		if user, err := s.authenticatePassword(ctx, "owner", password, source); err != nil || user.ID != (model.SubjectID{1}) {
+			t.Fatalf("known account behind a throttled source could not log in: %v", err)
 		}
 	})
 }
