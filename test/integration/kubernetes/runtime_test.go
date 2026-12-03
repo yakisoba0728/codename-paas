@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,7 +35,33 @@ import (
 
 const hostname = "route.r3b.test"
 
-func TestRuntimeOnK3s(t *testing.T) {
+// clusterReaders counts the top-level tests that run beside TestRuntimeOnK3s
+// and verify the cluster-wide admission policies and Gateway on every write.
+// Each registers before t.Parallel, so the count is complete before any
+// parallel test resumes.
+var clusterReaders sync.WaitGroup
+
+// shareCluster runs the calling test beside TestRuntimeOnK3s, which waits for
+// it before changing cluster-wide state.
+func shareCluster(t *testing.T) {
+	t.Helper()
+	clusterReaders.Add(1)
+	t.Cleanup(clusterReaders.Done)
+	t.Parallel()
+}
+
+type connectorFixture struct {
+	namespace  string
+	adminREST  *rest.Config
+	admin      client.Interface
+	restricted *rest.Config
+	connector  client.Interface
+}
+
+// openConnector opens the disposable namespace as admin and as the connector
+// service account. The connector rate limit leaves rollout deadlines to k3s.
+func openConnector(t *testing.T) connectorFixture {
+	t.Helper()
 	namespace := os.Getenv("R3B_NAMESPACE")
 	if namespace == "" {
 		t.Skip("run test/integration/kubernetes/run.sh for a disposable k3s fixture")
@@ -51,11 +78,16 @@ func TestRuntimeOnK3s(t *testing.T) {
 	}
 	restricted, err := testkit.K3sServiceAccount(t.Context(), admin, adminREST, namespace, os.Getenv("R3B_CONNECTOR"))
 	check(t, err)
-	// The rollout deadline measures k3s reconciliation, including the real
-	// capability checks, without queuing those reads behind the default 5 QPS.
 	restricted.QPS, restricted.Burst = 50, 100
 	connector, err := client.NewForConfig(restricted)
 	check(t, err)
+	return connectorFixture{namespace: namespace, adminREST: adminREST, admin: admin, restricted: restricted, connector: connector}
+}
+
+func TestRuntimeOnK3s(t *testing.T) {
+	fixture := openConnector(t)
+	t.Parallel()
+	namespace, adminREST, admin, restricted, connector := fixture.namespace, fixture.adminREST, fixture.admin, fixture.restricted, fixture.connector
 
 	enforceBoundaries(t, admin, connector, namespace)
 	enforceEvidenceRBAC(t, connector, namespace)
@@ -90,6 +122,9 @@ func TestRuntimeOnK3s(t *testing.T) {
 		testCandidateRollout(t, restricted, admin, connector, config, executor, placement)
 	}
 	if !t.Failed() {
+		// The admission and Gateway checks below change state that every
+		// parallel connector write verifies first.
+		clusterReaders.Wait()
 		testAdmissionBoundary(t, admin, connector, config.Namespace, placement.Resource)
 	}
 	if !t.Failed() && config.Profile == runtime.ProfileGateway {

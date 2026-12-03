@@ -24,27 +24,15 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
-	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/clusterverify"
-	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 )
 
 func TestVerifyClusterRESTOnK3s(t *testing.T) {
-	namespace := os.Getenv("R3B_NAMESPACE")
-	if !strings.HasPrefix(namespace, "cdn-it-") {
-		t.Fatal("run with a disposable k3s fixture")
-	}
-	credentials, admin, err := testkit.OpenK3s(os.Getenv("KUBECONFIG"))
-	check(t, err)
-	owned, err := admin.CoreV1().Namespaces().Get(t.Context(), namespace, meta.GetOptions{})
-	check(t, err)
-	if owned.Labels["codename.example/test-run"] != namespace {
-		t.Fatal("unexpected fixture namespace owner")
-	}
-	limited, err := testkit.K3sServiceAccount(t.Context(), admin, credentials, namespace, os.Getenv("R3B_CONNECTOR"))
-	check(t, err)
-	config := runtimeConfig(t, admin, namespace)
+	fixture := openConnector(t)
+	shareCluster(t)
+	limited := fixture.restricted
+	config := runtimeConfig(t, fixture.admin, fixture.namespace)
 	ready, err := adapter.New(limited, config)
 	check(t, err)
 	unverified := config
