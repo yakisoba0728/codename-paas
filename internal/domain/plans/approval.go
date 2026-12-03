@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -157,7 +158,10 @@ func (s *Service) checkApprovalItem(ctx context.Context, tx ports.TenantTx, rows
 	if !deny && plan.Subject == decider.Subject().ID() {
 		return errcode.AUTH002
 	}
-	if deny && metadata.SubjectKind != model.SubjectHuman {
+	if metadata.SubjectKind == model.SubjectHuman && plan.Action != deploy.ResolveHeldAction {
+		return errcode.APPROVAL001
+	}
+	if deny {
 		return nil
 	}
 	subject, err := model.NewSubject(plan.Subject, metadata.SubjectKind)
@@ -170,9 +174,6 @@ func (s *Service) checkApprovalItem(ctx context.Context, tx ports.TenantTx, rows
 	}
 	if metadata.SubjectKind == model.SubjectHuman && requirement != policy.ApprovalWithFreshMFA {
 		return errcode.APPROVAL001
-	}
-	if deny {
-		return nil
 	}
 	if !handlerOK || boundary.Access.Credential != metadata.Credential {
 		return errcode.AUTH002
