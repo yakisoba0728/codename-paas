@@ -37,6 +37,9 @@ func (s *strictServer) getChangePlan(ctx context.Context, req server.GetChangePl
 
 func (s *strictServer) applyChangePlan(ctx context.Context, req server.ApplyChangePlanRequestObject) (server.ApplyChangePlanResponseObject, error) {
 	session := authSession(ctx).session
+	if proof := req.Params.CodenameStepUp; proof != nil {
+		req.Params.CodenameStepUp = new(stepUpPrefix + *proof)
+	}
 	return s.deps.PlanOperations.Apply(ctx, Principal(ctx), session, req)
 }
 
@@ -51,7 +54,7 @@ func (s *strictServer) getApproval(ctx context.Context, req server.GetApprovalRe
 func (s *strictServer) approveApproval(ctx context.Context, req server.ApproveApprovalRequestObject) (server.ApproveApprovalResponseObject, error) {
 	session := authSession(ctx).session
 	decision, err := s.deps.Releases.DecideApproval(ctx, s.deps.PlanOperations, Principal(ctx), session, release.ApprovalDecision{
-		Organization: req.OrgId, ID: req.ApprovalId, IfMatch: req.Params.IfMatch, StepUp: req.Params.CodenameStepUp, Key: req.Params.IdempotencyKey,
+		Organization: req.OrgId, ID: req.ApprovalId, IfMatch: req.Params.IfMatch, StepUp: stepUpPrefix + req.Params.CodenameStepUp, Key: req.Params.IdempotencyKey,
 	})
 	return server.ApproveApproval200JSONResponse(decision), err
 }
@@ -59,7 +62,7 @@ func (s *strictServer) approveApproval(ctx context.Context, req server.ApproveAp
 func (s *strictServer) denyApproval(ctx context.Context, req server.DenyApprovalRequestObject) (server.DenyApprovalResponseObject, error) {
 	session := authSession(ctx).session
 	decision, err := s.deps.Releases.DecideApproval(ctx, s.deps.PlanOperations, Principal(ctx), session, release.ApprovalDecision{
-		Organization: req.OrgId, ID: req.ApprovalId, IfMatch: req.Params.IfMatch, StepUp: req.Params.CodenameStepUp, Key: req.Params.IdempotencyKey, Deny: true,
+		Organization: req.OrgId, ID: req.ApprovalId, IfMatch: req.Params.IfMatch, StepUp: stepUpPrefix + req.Params.CodenameStepUp, Key: req.Params.IdempotencyKey, Deny: true,
 	})
 	return server.DenyApproval200JSONResponse(decision), err
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,7 +76,10 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 	proof := f.proveIntent(t, ctx, auth, session, intent, f.step+11)
 	defer proof.Destroy()
 	approvalHeaders := map[string]string{"If-Match": plans.ETag(digest), "Idempotency-Key": rand.Text()}
-	require(t, proof.Reveal(func(raw []byte) error { approvalHeaders["Codename-Step-Up"] = string(raw); return nil }))
+	require(t, proof.Reveal(func(raw []byte) error {
+		approvalHeaders["Codename-Step-Up"] = strings.TrimPrefix(string(raw), "cdn_step_")
+		return nil
+	}))
 	f.callHeaders(t, false, "POST", org+"/approvals/"+approval.String()+"/approve", humanToken,
 		map[string]string{}, approvalHeaders, 200, &server.Approval{})
 	apply := map[string]string{"approvalRef": approval.String()}
