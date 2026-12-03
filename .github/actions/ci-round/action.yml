@@ -3,7 +3,7 @@ description: Run the repository quality gates for one implementation round and k
 
 inputs:
   ir:
-    description: Implementation round number passed to make ci-round.
+    description: Implementation round number or auto to select the highest complete round.
     required: true
   base:
     description: Base commit for change-scoped checks.
@@ -17,13 +17,22 @@ runs:
         go-version-file: go.mod
     - shell: bash
       run: scripts/ci/runner-prereqs
+    - id: round
+      shell: bash
+      run: |
+        if [[ "$CI_IR" == auto ]]; then
+          CI_IR=$(python3 -I scripts/ci/round-suites.py --highest)
+        fi
+        printf 'ir=%s\n' "$CI_IR" >> "$GITHUB_OUTPUT"
+      env:
+        CI_IR: ${{ inputs.ir }}
     - shell: bash
       run: make ci-round IR="$CI_IR"
       env:
-        CI_IR: ${{ inputs.ir }}
+        CI_IR: ${{ steps.round.outputs.ir }}
         CI_BASE: ${{ inputs.base }}
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       if: always()
       with:
-        name: ir${{ inputs.ir }}-evidence-${{ github.workflow }}
+        name: ir${{ steps.round.outputs.ir || inputs.ir }}-evidence-${{ github.workflow }}
         path: dist/ci/

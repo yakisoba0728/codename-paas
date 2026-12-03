@@ -31,14 +31,14 @@ check-generated: ## OpenAPI·protobuf·sqlc·카탈로그 재생성 및 전체 d
 test-race: ## 전체 경합 시험 및 핵심 패키지별 statement 커버리지
 scan-security: ## govulncheck·gosec와 배포 SBOM 허용 라이선스
 test-migrations: ## 실제 PostgreSQL 빈 설치, 직전 데이터 승격, 왕복, 중단과 재개
-test-docker: ## PostgreSQL 왕복·프로비저닝 취소·독립 DinD 3개, 라우트 원자 교체
-test-k3s: ## 호스트 k3s 제한 자격 왕복, 호스트 Gateway와 일회용 k3s의 Ingress·Gateway 조합
+test-docker: ## PostgreSQL·DinD 스모크, Docker 적합성과 에지 랩
+test-k3s: ## 제한 자격 스모크와 호스트 Gateway·일회용 Ingress·일회용 Gateway 적합성
 test-providers: ## PROVIDER_MODE=mock이 기본. live는 보호된 야간/RC 시험 전용
 test-regression: ## SEC-REQ·주입 코퍼스·합성 카나리·경쟁 회귀
 test-e2e: ## 현재 회차의 API·CLI·MCP 종단 간 흐름
 test-upgrade-restore: ## 이전 아티팩트 업그레이드와 새 CP 복원·재신뢰
 ci-pr: ## PR 공통 게이트, 참조 환경 스모크와 후보 증거
-ci-round: ## IR=0 빌드·부팅과 실제 PostgreSQL·DinD·호스트 k3s 시험
+ci-round: ## IR=0 공통 게이트와 IR=1..6 회차별 누적 통합 시험
 ci-nightly: ## 보호된 VM·실계정 공급자·장애 순환과 증거
 ci-rc: ## 서명된 후보와 실제 VM 합격 증거의 일치 검사
 ci-clean: ## RUN_ID에 결속한 시험 자원 정리와 잔여 자원 보고

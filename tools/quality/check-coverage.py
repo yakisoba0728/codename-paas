@@ -23,7 +23,7 @@ PREFIX = "github.com/codename-dev/codename/"
 GENERATED = re.compile(r"^// Code generated .* DO NOT EDIT\.\r?$", re.MULTILINE)
 
 
-def main(profile):
+def main(profile, required):
     totals = defaultdict(int)
     covered = defaultdict(int)
     generated = {}
@@ -44,9 +44,12 @@ def main(profile):
             if int(hits):
                 covered[folder] += int(statements)
 
-    failed = False
+    missing = set(required) - {folder for folder, total in totals.items() if total}
+    if missing:
+        print(f"필수 커버리지 패키지 누락: {', '.join(sorted(missing))}", file=sys.stderr)
+    failed = bool(missing)
     for folder, total in sorted(totals.items()):
-        if total:
+        if total and (not required or folder in required):
             print(f"{folder} {covered[folder] / total:.1%}")
             failed |= covered[folder] * 5 < total * 4
     if not totals:
@@ -55,4 +58,4 @@ def main(profile):
 
 
 if __name__ == "__main__":
-    sys.exit(main(Path(sys.argv[1])))
+    sys.exit(main(Path(sys.argv[1]), sys.argv[2:]))

@@ -13,3 +13,13 @@ Go 1.27.4, Bash, Python 3, Git, GCC(race 시험), flock이 필요하다. `make c
 `*.lab.json`은 실행 시간, 핀 이미지, 필수 시험 결과 및 실행 라벨로 조회한 잔여 개수를 기록한다. Docker에서는 cgroup 익명 RSS, CPU 사용 시간·표본 간 최대 사용률, 쓰기 계층·볼륨 크기 표본의 최댓값을 보존한다. 공용 k3s에서는 시험 프로세스 자원과 임시 디스크 피크를 잰다. 세 랩의 Go 시험 이벤트와 프로세스 계측 원본도 같은 디렉터리에 남긴다. 시험 skip, 환경·계측 실패, 잔여 자원은 모두 회차 실패다.
 
 CI는 Runquill 일회용 러너에서 돈다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. 각 워크플로는 실행마다 고유한 `runquill-{run_id}-{attempt}-gates` 라벨을 쓰고, 공통 단계는 `.github/actions/ci-round`에 둔다.
+
+## 회차별 통합 시험
+
+`make ci-round IR=N`은 IR-0 공통 게이트에 IR-1부터 지정 회차까지의 통합 시험을 추가한다. `round-suites.json`은 청사진 시험 ID, 소유 경로, 필요한 실환경을 연결한다. 등록된 경로에 시험 파일이 없으면 `미구현`으로 보고하고 해당 회차를 실패시킨다. 새 `test/integration` 패키지가 배정 없이 추가되어도 실패한다. PR은 IR-0을 유지하고 야간·RC는 빠진 시험 경로가 없는 가장 높은 연속 회차를 선택한다.
+
+`dist/ci/run.*/round-suites.json`에서 배정별 상태와 소요 시간을 확인한다. 각 시험의 출력, Go 이벤트, 프로세스·임시 디스크 계측은 같은 디렉터리에 둔다. PostgreSQL과 DinD는 testkit의 실행 라벨로 컨테이너 계측과 잔여 자원도 확인한다. 호스트와 일회용 k3s, Traefik은 각 픽스처의 정리 검사를 사용한다. k3s 프로필 실행에는 Helm, jq, ripgrep, curl, OpenSSL도 필요하다.
+
+큐의 `TestCrashedConsumerChild`는 `TestDispatcherConformance`가 직접 띄우고 종료를 관측하는 자식 프로세스 진입점이다. 독립 실행 목록에서 이 진입점 하나를 제외하며, 상위 시험과 하위 단언의 skip은 모두 실패로 처리한다.
+
+IR-3은 DinD의 실제 IR3-D-01·CT-VOL-01과 단절·패킷 손실·응답 지연·프로세스 종료, 에지의 CT-HC-01, 호스트 Gateway·일회용 Ingress·일회용 Gateway, Swarm 미지원 계약을 검사한다. `make test-docker`와 `make test-k3s`는 같은 배정 파일에서 해당 실험을 선택한다. `ci-round IR=3`부터는 race 증거에 Docker·Kubernetes·Traefik 어댑터와 inventory의 개별 80% 커버리지가 있는지 별도로 판정한다.

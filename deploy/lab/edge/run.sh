@@ -83,4 +83,22 @@ CN_R3C_EDGE_UNREADY=$(backend_ip unready)
 export CN_R3C_EDGE_ADDRESS CN_R3C_EDGE_OLD CN_R3C_EDGE_NEW CN_R3C_EDGE_UNREADY
 export CN_R3C_EDGE_OLD_ROOT="$tmp/old"
 
-go test -race -count=1 -timeout=90s -v ./test/integration/edge
+mkdir "$tmp/health"
+printf '200\n' > "$tmp/health/status"
+cat > "$tmp/health/respond" <<'EOF'
+#!/bin/sh
+cr=$(printf '\r')
+while IFS= read -r line && [ "$line" != "$cr" ]; do
+    :
+done
+read -r status < /www/status
+printf 'HTTP/1.1 %s Fixture\r\nLocation: /redirected\r\nContent-Length: 6\r\nConnection: close\r\n\r\nhealth' "$status"
+EOF
+chmod 0755 "$tmp/health/respond"
+docker run -d --name "$run_id-health" --label "$label" --network "$run_id" \
+    --mount "type=bind,src=$tmp/health,dst=/www,readonly" \
+    "$busybox" nc -lk -p 8080 -e /www/respond >/dev/null
+CN_R3C_EDGE_HEALTH=$(backend_ip health)
+export CN_R3C_EDGE_HEALTH CN_R3C_EDGE_HEALTH_STATUS="$tmp/health/status"
+
+go test -tags=integration -race -count=1 -timeout=3m -v ./test/integration/edge

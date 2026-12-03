@@ -1,4 +1,4 @@
-name: Nightly IR-0 precheck
+name: Nightly round gates
 
 on:
   workflow_dispatch:
@@ -17,5 +17,5 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/ci-round
         with:
-          ir: '0'
+          ir: auto
           base: ''
