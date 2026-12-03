@@ -67,7 +67,7 @@ func runRestoreTrustCommand(ctx context.Context, args []string, output io.Writer
 func (input restoreTrustOptions) apply(ctx context.Context, service *postgres.RecoveryStore, install work.ID, key *signing.Ed25519) error {
 	public := key.PublicKey()
 	if input.verb == "unlock" {
-		return service.Unlock(ctx, install, public[:])
+		return service.Unlock(ctx, install, public[:], key.Sign)
 	}
 	caFile, err := readKeyFile(input.nodeCA, 0)
 	if err != nil {
@@ -85,7 +85,7 @@ func (input restoreTrustOptions) apply(ctx context.Context, service *postgres.Re
 	if err != nil || len(workKey) != ed25519.PublicKeySize {
 		return recovery.ErrRestore
 	}
-	return service.Fence(ctx, install, postgres.RecoveryFence{NodeCA: ca, WorkKey: workKey, Key: public[:], Sign: key.Sign,
+	return service.Fence(ctx, install, postgres.RecoveryFence{PreviousCPStopped: input.previousStopped, NodeCA: ca, WorkKey: workKey, Key: public[:], Sign: key.Sign,
 		Proof: func(keyID string, old, next work.Generation, manifest work.Digest) ([]byte, error) {
 			return encodeRecoveryTransition(install, key, keyID, old, next, manifest)
 		}})

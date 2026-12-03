@@ -38,24 +38,29 @@ func (r RecoveryProviderRuntime) resolve(store *postgres.Store, config WorkerCon
 			return nil, nil
 		}
 		return func(ctx context.Context, step ports.ApprovedStepRef) error {
-			if r.Keys == nil || r.Egress == nil {
-				return errcode.PROVIDER001
-			}
-			loaded, _, err := store.RecoveryProviderWork(ctx, key)
-			if err != nil || loaded.Account != job.Account || loaded.Target != job.Target {
-				return errcode.PROVIDER001
-			}
-			keys, err := r.Keys()
-			if err != nil {
-				return err
-			}
-			scope := model.ScopeRef{InstallationID: config.Installation, OrganizationID: notice.OrganizationID}
-			material := IssuedMaterial{Keys: keys, Intake: intake, Approval: approve}
-			return keys.WithRecoveryProviderCredential(scope, loaded.Credential, loaded.Payload, func(credential secretvalue.Value) error {
-				return r.reissue(ctx, config.Installation, loaded, material, step, credential)
-			})
+			return r.execute(ctx, store, config.Installation, job, step, intake, approve)
 		}, nil
 	}
+}
+
+func (r RecoveryProviderRuntime) execute(ctx context.Context, store *postgres.Store, installation ports.ID, previous postgres.RecoveryProviderWork,
+	step ports.ApprovedStepRef, intake ports.ProviderMaterialIntake, approve ports.ProviderMaterialApproval) error {
+	if r.Keys == nil || r.Egress == nil {
+		return errcode.PROVIDER001
+	}
+	loaded, _, err := store.RecoveryProviderWork(ctx, step.Key)
+	if err != nil || loaded.Account != previous.Account || loaded.Target != previous.Target {
+		return errcode.PROVIDER001
+	}
+	keys, err := r.Keys()
+	if err != nil {
+		return err
+	}
+	scope := model.ScopeRef{InstallationID: installation, OrganizationID: step.Key.OrganizationID}
+	material := IssuedMaterial{Keys: keys, Intake: intake, Approval: approve}
+	return keys.WithRecoveryProviderCredential(scope, loaded.Credential, loaded.Payload, func(credential secretvalue.Value) error {
+		return r.reissue(ctx, installation, loaded, material, step, credential)
+	})
 }
 
 func (r RecoveryProviderRuntime) reissue(ctx context.Context, install ports.ID, task postgres.RecoveryProviderWork,

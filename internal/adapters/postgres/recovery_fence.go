@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"math"
@@ -18,11 +19,12 @@ import (
 
 // RecoveryFence contains the fresh public keys installed by the offline recovery operator.
 type RecoveryFence struct {
-	NodeCA  *x509.Certificate
-	WorkKey ed25519.PublicKey
-	Key     ed25519.PublicKey
-	Sign    func([]byte) ([]byte, error)
-	Proof   func(keyID string, previous, next work.Generation, manifest work.Digest) ([]byte, error)
+	PreviousCPStopped bool
+	NodeCA            *x509.Certificate
+	WorkKey           ed25519.PublicKey
+	Key               ed25519.PublicKey
+	Sign              func([]byte) ([]byte, error)
+	Proof             func(keyID string, previous, next work.Generation, manifest work.Digest) ([]byte, error)
 }
 
 func (s *RecoveryStore) Fence(ctx context.Context, installation work.ID, keys RecoveryFence) error {
@@ -31,7 +33,7 @@ func (s *RecoveryStore) Fence(ctx context.Context, installation work.ID, keys Re
 		if err != nil {
 			return err
 		}
-		if state.Stage != recovery.AwaitingFence || state.Floor >= math.MaxInt64 || state.Emergency {
+		if !keys.PreviousCPStopped || state.Stage != recovery.AwaitingFence || state.Floor >= math.MaxInt64 || state.Emergency {
 			return recovery.ErrRestore
 		}
 		return installRecoveryFence(ctx, tx, state, keys)
@@ -80,7 +82,7 @@ func validateRecoveryKeys(keys RecoveryFence, now time.Time) (ed25519.PublicKey,
 		return nil, recovery.ErrRestore
 	}
 	caKey, ok := ca.PublicKey.(ed25519.PublicKey)
-	if !ok || bytes.Equal(keys.Key, keys.WorkKey) || bytes.Equal(keys.Key, caKey) || bytes.Equal(keys.WorkKey, caKey) {
+	if !ok || bytes.Equal(keys.WorkKey, make([]byte, ed25519.PublicKeySize)) || bytes.Equal(keys.Key, keys.WorkKey) || bytes.Equal(keys.Key, caKey) || bytes.Equal(keys.WorkKey, caKey) {
 		return nil, recovery.ErrRestore
 	}
 	return caKey, nil
@@ -128,7 +130,8 @@ func commitRecoveryFence(ctx context.Context, tx pgx.Tx, state recovery.State, k
 		return err
 	}
 	return writeCheckpointAudit(ctx, tx, state.Installation, "restore.fence",
-		map[string]any{"previousCPStopped": true, "previousGeneration": state.Generation, "trustGeneration": advanced.Generation, "checkpoint": entry.Sequence})
+		map[string]any{"previousCPStopped": true, "previousGeneration": state.Floor, "restoredGeneration": state.Generation,
+			"trustGeneration": advanced.Generation, "checkpoint": entry.Sequence})
 }
 
 func insertFreshRecoveryKey(ctx context.Context, tx pgx.Tx, entry recovery.Checkpoint, purpose string, key ed25519.PublicKey, expiry time.Time) error {
@@ -146,7 +149,10 @@ func insertFreshRecoveryKey(ctx context.Context, tx pgx.Tx, entry recovery.Check
 	return nil
 }
 
-func (s *RecoveryStore) Unlock(ctx context.Context, installation work.ID, key ed25519.PublicKey) error {
+func (s *RecoveryStore) Unlock(ctx context.Context, installation work.ID, key ed25519.PublicKey, sign func([]byte) ([]byte, error)) error {
+	if len(key) != ed25519.PublicKeySize || sign == nil {
+		return recovery.ErrRestore
+	}
 	return s.lock(ctx, installation, func(tx pgx.Tx) error {
 		state, err := loadRecoveryState(ctx, tx, installation)
 		if err != nil {
@@ -157,6 +163,13 @@ func (s *RecoveryStore) Unlock(ctx context.Context, installation work.ID, key ed
 		}
 		if _, err := trustedRecoveryKey(ctx, tx, installation, key, time.Now().UTC()); err != nil {
 			return err
+		}
+		proof := append([]byte("codename/recovery-unlock/1\x00"), installation[:]...)
+		proof = binary.BigEndian.AppendUint64(proof, uint64(state.Generation))
+		proof = append(proof, state.Checkpoint.Digest[:]...)
+		signature, err := sign(proof)
+		if err != nil || !ed25519.Verify(key, proof, signature) {
+			return recovery.ErrRestore
 		}
 		confirmed, err := administratorRecovered(ctx, tx, state)
 		if err != nil || !confirmed {

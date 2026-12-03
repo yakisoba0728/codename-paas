@@ -8,13 +8,12 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/recovery"
-	"github.com/jackc/pgx/v5/pgtype"
-
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const enrollmentApproval = "approveEnrollment"

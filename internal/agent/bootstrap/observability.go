@@ -57,7 +57,7 @@ func (r LogReplay) Send(ctx context.Context, hello *agentwire.DataStreamHello, e
 	if err := stream.Send(hello); err != nil {
 		return err
 	}
-	for range 64 {
+	for range agentwire.MaxLogGrantFrames {
 		page, err := r.Source.Read(cursor, spool.MaxBatch/2)
 		if err != nil || page.Next == cursor {
 			return err
@@ -128,7 +128,7 @@ func (r LogReplay) ReplayGrant(ctx context.Context, grant *agentwire.DataStreamG
 	if scope.Operation != (work.ID{}) {
 		operation = scope.Operation.String()
 	}
-	if grant == nil || grant.ApplicationId != scope.Application.String() || grant.OperationId != operation {
+	if grant == nil || grant.Cursor == nil || grant.ApplicationId != scope.Application.String() || grant.OperationId != operation {
 		return agentwire.ErrFrame
 	}
 	epoch, err := work.ParseID(grant.Cursor.GetSpoolEpoch())

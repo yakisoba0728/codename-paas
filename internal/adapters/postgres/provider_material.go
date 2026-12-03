@@ -392,9 +392,12 @@ func (tx *tenantTx) activateRecoveredProvider(ctx context.Context, key ports.Ste
 				AND v.created_at>=target.marked_at AND v.revoked_at IS NULL))
 		AND NOT EXISTS (SELECT FROM servers s WHERE s.org_id=a.org_id AND s.provider_account_id=a.id
 			AND s.network_provider='tailscale' AND s.decommissioned_at IS NULL AND NOT EXISTS (
-				SELECT FROM tailnet_join_material m JOIN operations o ON (o.org_id,o.id)=(m.org_id,m.operation_id)
-				WHERE m.org_id=s.org_id AND m.server_id=s.id AND m.account_id=a.id AND o.trust_generation=$4
-				AND o.action='recovery-provider-reissue'))`, postgresID(key.OrganizationID), postgresID(binding.Account),
+				SELECT FROM operations o JOIN change_plans p ON (o.org_id,o.plan_id,o.plan_digest)=(p.org_id,p.id,p.plan_digest)
+				JOIN secret_versions v ON v.org_id=o.org_id AND v.id::text=p.typed_input#>>'{providerMaterial,version,VersionID}'
+				WHERE o.org_id=s.org_id AND o.trust_generation=$4 AND o.action='recovery-provider-reissue'
+				AND p.typed_input#>>'{providerMaterial,target}'=s.id::text
+				AND p.typed_input#>>'{providerMaterial,account}'=a.id::text
+				AND v.purpose='tailnet-join' AND v.revoked_at IS NULL))`, postgresID(key.OrganizationID), postgresID(binding.Account),
 		postgresID(tx.session.scope.Ref().InstallationID), key.TrustGeneration)
 	return databaseError("could not activate the fully revalidated provider", err)
 }

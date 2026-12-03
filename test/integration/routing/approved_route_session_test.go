@@ -24,7 +24,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codename-dev/codename/internal/agent/spool"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/cp/gateway"
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
@@ -324,7 +323,7 @@ func writeRouteAgentSession(t *testing.T, dir string, keys routePKI, issuer []by
 		"workPublicKey": hex.EncodeToString(keys.work.Public().(ed25519.PublicKey)), "gatewayCAFingerprint": hex.EncodeToString(fingerprint[:]),
 		"certificateFile": filepath.Join(dir, "node.pem"), "privateKeyFile": filepath.Join(dir, "key.pem"), "gatewayCAFile": filepath.Join(dir, "root.pem"),
 		"logSources": []map[string]any{{"epoch": edgeLogEpoch, "application": edgeApp, "service": edgeService, "kind": "runtime",
-			"directory": filepath.Join(dir, "logs"), "maxBytes": spool.MinBytes,
+			"directory": filepath.Join(dir, "logs"), "maxBytes": 64 * 1024,
 			"localSocket": filepath.Join(dir, "logs", "input.sock")}},
 	})
 	check(t, err)

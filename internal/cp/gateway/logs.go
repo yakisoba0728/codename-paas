@@ -57,7 +57,7 @@ func receiveLogFrame(s stream) (agentwire.Message, error) {
 }
 
 func relayLogs(ctx context.Context, s stream, commit LogCommit) error {
-	for {
+	for range agentwire.MaxLogGrantFrames {
 		message, err := receiveLogFrame(s)
 		if errors.Is(err, io.EOF) {
 			return nil
@@ -80,6 +80,7 @@ func relayLogs(ctx context.Context, s stream, commit LogCommit) error {
 			return err
 		}
 	}
+	return nil
 }
 
 func (g *Gateway) bindLogSession(conn *connection, session string) {
