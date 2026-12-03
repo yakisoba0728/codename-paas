@@ -60,13 +60,17 @@ func TestRecoveryStagedExecution(t *testing.T) {
 	administrator.approveNode(t, ctx, session, request)
 	signer := openTargetRole(t, ctx, admin, dsn, postgres.Signer)
 	issueRecoveredNode(t, ctx, service, keys, signer, request)
-	cli.run(t, ctx, 0, "exclude", string(other.Reference()), "--reason", "node not available for recovery")
+	otherRequest := seedRecoveredNodeRequest(t, ctx, admin, other)
+	administrator.approveNode(t, ctx, session, otherRequest)
+	raceNodeApprovalAndExclusion(t, ctx, service, keys, signer, otherRequest, other)
 	cli.stage(t, ctx, recovery.AwaitingProviders, "continue")
 
 	account := targetRef(t, "provider/00000000-0000-4000-8000-000000000043")
 	unreachable := targetRef(t, "provider/00000000-0000-4000-8000-000000000044")
 	workerDSN := targetRoleDSN(t, ctx, admin, dsn, postgres.Worker)
 	provider := seedRecoveryProviderStep(t, ctx, admin, session, account)
+	cli.run(t, ctx, 1, "exclude", string(account.Reference()), "--reason", "queued reissue has not completed")
+	cli.run(t, ctx, 1, "continue")
 	runRecoveredProvider(t, ctx, admin, dsn, workerDSN, api, provider, func(ctx context.Context) error {
 		return service.Exclude(ctx, installation, account, "attempt is waiting for ciphertext intake")
 	})
@@ -156,10 +160,11 @@ func seedRecoveredNodeRequest(t *testing.T, ctx context.Context, admin *pgx.Conn
 		node.Organization, node.ID, fingerprint[:])
 	must(t, err)
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	enrollment := work.ID{20}
+	enrollmentHash := sha256.Sum256(append([]byte("recovery-enrollment"), node.ID[:]...))
+	enrollment := work.ID(enrollmentHash[:16])
 	_, err = admin.Exec(ctx, `INSERT INTO codename.enrollments(org_id,id,target_id,agent_id,requested_roles,token_mac,consumed_at,
 		csr_fingerprint,csr_der,delivery_public_key,trust_generation,expires_at,phase)
-		VALUES ($1,$2,$3,$3,'{workload}',sha256('r5-recovery-token'),$4,sha256($5),$5,$6,3,$4::timestamptz+interval '5 minutes','Pending')`,
+		VALUES ($1,$2,$3,$3,'{workload}',sha256(uuid_send($3::uuid)),$4,sha256($5),$5,$6,3,$4::timestamptz+interval '5 minutes','Pending')`,
 		node.Organization, enrollment, node.ID, at, csr, seal.PublicKey().Bytes())
 	must(t, err)
 	return ports.RecoveryNodeRequest{Installation: installation, Organization: node.Organization, Agent: node.ID,
@@ -185,6 +190,34 @@ func issueRecoveredNode(t *testing.T, ctx context.Context, service *postgres.Rec
 	must(t, err)
 	if len(chain) != 2 || !bytes.Equal(cert.ChainDER, replayed.ChainDER) || chain[0].CheckSignatureFrom(keys.ca) != nil {
 		t.Fatal("the signer did not issue the new-generation certificate idempotently")
+	}
+}
+
+func raceNodeApprovalAndExclusion(t *testing.T, ctx context.Context, service *postgres.RecoveryStore,
+	keys stagedRecoveryKeys, store *postgres.Store, request ports.RecoveryNodeRequest, target recovery.TargetRef,
+) {
+	t.Helper()
+	issue := bootstrap.RecoveryNodeSigner{Store: store, Installation: installation, Authority: keys.authority,
+		PublicKey: keys.ca.PublicKey.(ed25519.PublicKey)}
+	start, reapproved, excluded := make(chan struct{}), make(chan error, 1), make(chan error, 1)
+	go func() {
+		<-start
+		_, err := issue.Issue(ctx, request)
+		reapproved <- err
+	}()
+	go func() {
+		<-start
+		excluded <- service.Exclude(ctx, installation, target, "node retired during recovery")
+	}()
+	close(start)
+	approvalErr, exclusionErr := <-reapproved, <-excluded
+	if (approvalErr == nil) == (exclusionErr == nil) {
+		t.Fatalf("exactly one node operation must succeed: approval=%v exclusion=%v", approvalErr, exclusionErr)
+	}
+	if approvalErr != nil {
+		requireError(t, approvalErr, cpipc.ErrDenied)
+	} else {
+		requireError(t, exclusionErr, recovery.ErrRestore)
 	}
 }
 
@@ -241,6 +274,7 @@ func TestRecoveryEmergencyCLI(t *testing.T) {
 	installBackupSchema(t, ctx, admin)
 	applyRecoveryMigration(t, ctx, admin, "identity_generations")
 	installRecoveryTargetsSchema(t, ctx, admin)
+	applyRecoveryMigration(t, ctx, admin, "checkpoint_credential_generation")
 	applyRecoveryMigration(t, ctx, admin, "recovery_emergency_revocation")
 	seedRecoveryTargets(t, ctx, admin)
 	recoveryDSN := targetRoleDSN(t, ctx, admin, dsn, postgres.Recovery)
