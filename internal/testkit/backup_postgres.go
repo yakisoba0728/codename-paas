@@ -6,6 +6,9 @@ import (
 	"context"
 	"crypto/rand"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -28,4 +31,23 @@ func BackupLogin(t testing.TB, ctx context.Context, admin *pgx.Conn, adminDSN st
 	}
 	config.User = url.UserPassword("backup_login", password)
 	return config.String()
+}
+
+// PostgresRoleSQL returns the blueprint phases for the target database.
+func PostgresRoleSQL(t testing.TB, dbDir, database string, newInstall bool) string {
+	t.Helper()
+	paths := []string{"roles.sql", "database-access.sql"}
+	if newInstall {
+		paths = append(paths, "new-install-schemas.sql")
+	}
+	var sql strings.Builder
+	for _, path := range paths {
+		raw, err := os.ReadFile(filepath.Join(dbDir, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql.Write(raw)
+		sql.WriteByte('\n')
+	}
+	return strings.ReplaceAll(sql.String(), `:"DBNAME"`, pgx.Identifier{database}.Sanitize())
 }

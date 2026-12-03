@@ -2,6 +2,8 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/cloudflare"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
@@ -11,7 +13,6 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
-	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
 type IssuedMaterial struct {
@@ -43,11 +44,19 @@ func (m IssuedMaterial) Connector(tunnel *cloudflare.Tunnel, target ports.ID, re
 		if err != nil || approved.Recorded {
 			return err
 		}
-		return tunnel.WithConnectorToken(ctx, ref, func(value secretvalue.Value) error {
-			_, err := m.Keys.SealIssued(ctx, approved, value, m.Intake)
-			return err
-		})
+		return providerCallResult(approved, m.connectorToken(ctx, tunnel, ref, approved))
 	}
+}
+
+func (m IssuedMaterial) connectorToken(ctx context.Context, tunnel *cloudflare.Tunnel, ref ports.ProviderTunnelRef, approved ports.ApprovedProviderMaterial) error {
+	accept := func(value secretvalue.Value) error {
+		_, err := m.Keys.SealIssued(ctx, approved, value, m.Intake)
+		return err
+	}
+	if approved.Reissued {
+		return tunnel.ReissueConnector(ctx, ref, accept)
+	}
+	return tunnel.WithConnectorToken(ctx, ref, accept)
 }
 
 func (m IssuedMaterial) Tailnet(client *tailscale.Client, node ports.ID, tags ports.TagSet) providers.Effect {
@@ -59,16 +68,16 @@ func (m IssuedMaterial) Tailnet(client *tailscale.Client, node ports.ID, tags po
 		if err != nil || approved.Recorded {
 			return err
 		}
-		// A previous attempt may have minted a key that the provider cannot return again.
-		if step.Fence.Attempt != 1 {
-			return cpipc.UnconfirmedAcceptance{}
-		}
 		ref := ports.EnrollmentRef{OperationID: step.Key.OperationID, NodeID: node}
-		join, key, err := client.Issue(ctx, ref, tags, approved.ExpiresAt)
-		if err != nil {
-			return err
+		expires := approved.ExpiresAt
+		if limit := time.Now().Add(10 * time.Minute); expires.After(limit) {
+			expires = limit
 		}
-		return providerpolicy.Handoff(ctx, func(ctx context.Context) error {
+		join, key, err := client.Issue(ctx, ref, tags, expires)
+		if err != nil {
+			return providerCallResult(approved, err)
+		}
+		err = providerpolicy.Handoff(ctx, func(ctx context.Context) error {
 			var value secretvalue.Value
 			err := join.Consume(ref, func(raw []byte) error {
 				value = secretvalue.New(raw)
@@ -82,6 +91,7 @@ func (m IssuedMaterial) Tailnet(client *tailscale.Client, node ports.ID, tags po
 		}, func(ctx context.Context) error {
 			return client.Revoke(ctx, ref, key)
 		})
+		return providerCallResult(approved, err)
 	}
 }
 
@@ -93,6 +103,13 @@ func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.
 		approved, err := m.readApproval(ctx, step, target, "connector")
 		if err != nil || approved.Recorded {
 			return err
+		}
+		if approved.Reissued {
+			tunnel, err := client.Tunnel(binding, cloudflare.Rotation{})
+			if err != nil {
+				return err
+			}
+			return providerCallResult(approved, m.connectorToken(ctx, tunnel, binding.Ref, approved))
 		}
 		previous := approved.Version
 		previous.VersionID = approved.Previous
@@ -106,6 +123,25 @@ func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.
 			return err
 		}
 		_, err = tunnel.Rotate(ctx, binding.Ref, step)
+		return providerCallResult(approved, err)
+	}
+}
+
+func providerCallResult(approved ports.ApprovedProviderMaterial, err error) error {
+	var unknown interface{ OutcomeUnknown() bool }
+	if approved.AttemptStartedAt.IsZero() || !errors.As(err, &unknown) || !unknown.OutcomeUnknown() {
 		return err
 	}
+	at := approved.AttemptStartedAt
+	switch approved.Version.Purpose {
+	case "connector":
+	case "tailnet-join":
+		at = at.Add(11 * time.Minute)
+	default:
+		return err
+	}
+	if !at.Before(approved.ExpiresAt) {
+		return err
+	}
+	return ports.ProviderMaterialRetry{At: at}
 }

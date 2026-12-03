@@ -117,17 +117,25 @@ type SealedProviderMaterial struct {
 }
 
 type ApprovedProviderMaterial struct {
-	Scope     model.ScopeRef
-	Step      ApprovedStepRef
-	Version   SecretVersionRef
-	Account   ProviderAccountRef
-	Target    ID
-	Previous  ID
-	ExpiresAt time.Time
-	Recorded  bool
+	Scope            model.ScopeRef
+	Step             ApprovedStepRef
+	Version          SecretVersionRef
+	Account          ProviderAccountRef
+	Target           ID
+	Previous         ID
+	ExpiresAt        time.Time
+	Recorded         bool
+	AttemptStartedAt time.Time
+	Reissued         bool
 }
 
 type ProviderMaterialApproval func(context.Context, ApprovedStepRef) (ApprovedProviderMaterial, error)
+
+// ProviderMaterialRetry is reserved for an approved version with an adapter-defined recovery policy.
+type ProviderMaterialRetry struct{ At time.Time }
+
+func (ProviderMaterialRetry) Error() string               { return "approved provider material reissue is pending" }
+func (e ProviderMaterialRetry) RetryAfter() time.Duration { return max(time.Second, time.Until(e.At)) }
 
 type ProviderMaterialConflict struct{}
 

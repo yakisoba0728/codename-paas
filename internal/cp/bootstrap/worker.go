@@ -232,9 +232,9 @@ func providerDispatch(config WorkerConfig, deps WorkerDependencies, store *postg
 		return nil, err
 	}
 	approval := func(ctx context.Context, step ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
-		return store.ReadProviderMaterialApproval(ctx, config.Installation, step)
+		return store.BeginProviderMaterialAttempt(ctx, config.Installation, step)
 	}
-	dispatch := providers.Dispatch{Holder: ports.ID(config.Principal), Leases: store, Next: next,
+	dispatch := providers.Dispatch{Holder: ports.ID(config.Principal), Leases: store, Acquire: store.AcquireProviderStep, HoldRetry: store.HoldProviderRetry, Next: next,
 		Resolve: func(ctx context.Context, notice ports.DispatchNotice) (providers.Effect, error) {
 			return deps.ResolveProvider(ctx, notice, intake, approval)
 		},

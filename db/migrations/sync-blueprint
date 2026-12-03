@@ -11,8 +11,9 @@ esac
 
 verify=test/integration/postgres/testdata
 qa_seed="$blueprint/../../review/qa-scripts/qa4/pg/seed.sql"
-sources=("$blueprint/schema/roles.sql" "$blueprint/schema/0001_init.sql" "$qa_seed")
-targets=(db/roles.sql db/migrations/0001_init.sql "$verify/seed.sql")
+sources=("$blueprint/schema/roles.sql" "$blueprint/schema/database-access.sql" "$blueprint/schema/new-install-schemas.sql"
+    "$blueprint/schema/0001_init.sql" "$qa_seed")
+targets=(db/roles.sql db/database-access.sql db/new-install-schemas.sql db/migrations/0001_init.sql "$verify/seed.sql")
 for fixture in seed2.sql seed3.sql seed4.sql; do
     sources+=("$blueprint/../../review/qa-scripts/qa4-r3/pg/$fixture")
     targets+=("$verify/$fixture")

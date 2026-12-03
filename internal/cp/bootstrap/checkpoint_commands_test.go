@@ -35,9 +35,12 @@ func (*checkpointCommandStore) ReadCheckpointHead(context.Context, work.ID) (rec
 	return recovery.Head{}, nil
 }
 
-func (s *checkpointCommandStore) SaveCheckpointLocation(_ context.Context, _ work.ID, location recovery.CheckpointLocation, fingerprint string) error {
+func (s *checkpointCommandStore) SaveCheckpointLocation(_ context.Context, _ work.ID, location recovery.CheckpointLocation, previous uint64, fingerprint string) error {
 	if s.saveErr != nil {
 		return s.saveErr
+	}
+	if s.location.CredentialGeneration != previous {
+		return recovery.ErrCheckpoint
 	}
 	s.location = location
 	s.audits = append(s.audits, fingerprint)
@@ -129,7 +132,7 @@ func TestCheckpointCredentialCommandVerifiesBeforeRotation(t *testing.T) {
 		t.Fatal("credential rotation did not audit only a fingerprint")
 	}
 	checkpointExportWithoutCredential(t, r, store)
-	if err := os.Remove(r.Path); err != nil {
+	if err := os.Remove(local.CheckpointCredentialPath(r.Path, store.location.CredentialGeneration)); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.verify(t.Context(), cmd, &bytes.Buffer{}); !errors.Is(err, local.ErrCheckpointCredential) {
@@ -139,17 +142,18 @@ func TestCheckpointCredentialCommandVerifiesBeforeRotation(t *testing.T) {
 
 func checkpointCheckInvalidPrior(t *testing.T, r checkpointLocal, apply func(string, string) error) {
 	t.Helper()
-	if err := os.Chmod(r.Path, 0o440); err != nil {
+	path := local.CheckpointCredentialPath(r.Path, 1)
+	if err := os.Chmod(path, 0o440); err != nil {
 		t.Fatal(err)
 	}
 	if err := apply("valid-key", "replacement-secret"); !errors.Is(err, local.ErrCheckpointCredential) {
 		t.Fatalf("rotation accepted an invalid previous file: %v", err)
 	}
-	info, err := os.Stat(r.Path)
+	info, err := os.Stat(path)
 	if err != nil || info.Mode() != 0o440 {
 		t.Fatalf("rotation replaced the invalid previous file: %v", err)
 	}
-	if err := os.Chmod(r.Path, 0o400); err != nil {
+	if err := os.Chmod(path, 0o400); err != nil {
 		t.Fatal(err)
 	}
 }
