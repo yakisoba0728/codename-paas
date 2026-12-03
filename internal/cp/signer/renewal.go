@@ -1,0 +1,100 @@
+package signer
+
+import (
+	"context"
+	"time"
+
+	"github.com/codename-dev/codename/internal/domain/trust"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/workcodec"
+)
+
+type RenewalEvent uint8
+
+const (
+	RenewalIssued RenewalEvent = iota + 1
+	RenewalReclaimed
+	RenewalActivated
+)
+
+func (r *Registry) Renew(ctx context.Context, peer ports.AuthenticatedAgent, input ports.SignedReport) (ports.Certificate, error) {
+	raw := ports.WirePayload(input).Bytes()
+	if len(raw) > 16<<10 {
+		return ports.Certificate{}, trust.ErrDenied
+	}
+	proof, err := workcodec.DecodeRenewalProof(raw)
+	if err != nil {
+		return ports.Certificate{}, trust.ErrDenied
+	}
+	var result ports.Certificate
+	err = r.withIdentity(ctx, peer, func(ctx context.Context, tx RegistrationTx, node trust.Identity, now time.Time) error {
+		if !node.Authorizes(peer, node.TrustGeneration, now, false) ||
+			now.Before(node.Current.IssuedAt.Add(node.Current.ExpiresAt.Sub(node.Current.IssuedAt)/2)) ||
+			proof.EnrollmentGeneration != node.EnrollmentGeneration || proof.TrustGeneration != node.TrustGeneration {
+			return trust.ErrDenied
+		}
+		session, err := tx.CurrentReportSession(ctx)
+		if err != nil {
+			return err
+		}
+		if !verifyReportProof(node, session, proof.Report) {
+			return trust.ErrDenied
+		}
+		if err := checkCSR(proof.CSR, node.PublicKey, work.Digest{}); err != nil {
+			return err
+		}
+		result, err = r.renew(ctx, tx, node, now)
+		return err
+	})
+	if err != nil {
+		return ports.Certificate{}, err
+	}
+	return result, nil
+}
+
+func (r *Registry) renew(ctx context.Context, tx RegistrationTx, node trust.Identity, now time.Time) (ports.Certificate, error) {
+	var err error
+	event := RenewalReclaimed
+	pending := node.Pending
+	if pending.Revoked || (pending.Fingerprint != (work.Digest{}) &&
+		(pending.EnrollmentGeneration != node.EnrollmentGeneration || pending.TrustGeneration != node.TrustGeneration)) {
+		return ports.Certificate{}, trust.ErrDenied
+	}
+	if pending.Fingerprint == (work.Digest{}) || !now.Before(pending.ExpiresAt) {
+		pending, err = issueCertificate(r.ca, node, now)
+		if err != nil {
+			return ports.Certificate{}, err
+		}
+		node.Pending, event = pending, RenewalIssued
+	}
+	result := pending.Certificate
+	return result, tx.RecordRenewal(ctx, node, event)
+}
+
+// ConfirmRenewalHello runs after the signer has verified the candidate's session hello and journal proof.
+func (r *Registry) ConfirmRenewalHello(ctx context.Context, peer ports.AuthenticatedAgent) error {
+	return r.withIdentity(ctx, peer, func(ctx context.Context, tx RegistrationTx, node trust.Identity, now time.Time) error {
+		if node.Authorizes(peer, node.TrustGeneration, now, true) {
+			return nil
+		}
+		if !node.PendingAuthorizes(peer, now) {
+			return trust.ErrDenied
+		}
+		node.Previous, node.Current, node.Pending = node.Current, node.Pending, trust.Certificate{}
+		node.Previous.OverlapUntil = now.Add(trust.RenewalOverlap)
+		return tx.RecordRenewal(ctx, node, RenewalActivated)
+	})
+}
+
+func issueCertificate(ca Authority, node trust.Identity, now time.Time) (trust.Certificate, error) {
+	p := ports.PeerIdentity{InstallationID: node.InstallationID, OrganizationID: node.OrganizationID, AgentID: node.AgentID, TargetID: node.TargetID}
+	certificate, digest, err := ca.Issue(p, node.EnrollmentGeneration, node.TrustGeneration, node.PublicKey, now, now.Add(trust.CertificateLifetime))
+	if err != nil {
+		return trust.Certificate{}, err
+	}
+	return trust.Certificate{
+		Certificate: certificate, Fingerprint: digest, IssuedAt: now.Truncate(time.Second),
+		EnrollmentGeneration: node.EnrollmentGeneration, TrustGeneration: node.TrustGeneration,
+	}, nil
+}

@@ -78,6 +78,11 @@ func (client *Client) Do(ctx context.Context, destination ApprovedDestination, i
 	return readResponse(response)
 }
 
+// RequestForSigning validates the request authority before building a signature.
+func RequestForSigning(ctx context.Context, destination ApprovedDestination, input BoundedRequest) (*http.Request, error) {
+	return newRequest(ctx, destination, input)
+}
+
 func newRequest(ctx context.Context, destination ApprovedDestination, input BoundedRequest) (*http.Request, error) {
 	candidate, err := destination.ResolveURL(input.URL)
 	if err != nil {

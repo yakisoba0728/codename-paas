@@ -44,7 +44,7 @@ func (r LogReplay) Send(ctx context.Context, hello *agentwire.DataStreamHello, e
 		return err
 	}
 	for range 64 {
-		page, err := r.Source.Read(cursor, spool.MaxBatch)
+		page, err := r.Source.Read(cursor, spool.MaxBatch/2)
 		if err != nil || page.Next == cursor {
 			return err
 		}
@@ -100,4 +100,23 @@ func spoolMessage(scope spool.Scope, from spool.Cursor, page spool.Page) agentwi
 		entries = append(entries, item)
 	}
 	return &agentwire.LogBatch{Cursor: &agentwire.SpoolCursor{SpoolEpoch: from.Epoch.String(), NextOffset: from.NextOffset}, Entries: entries}
+}
+
+// ReplayGrant can be passed to an operations session as its log replay handler.
+func (r LogReplay) ReplayGrant(ctx context.Context, grant *agentwire.DataStreamGrant, expires time.Time,
+	sign func(context.Context, agentwire.Message) error,
+) error {
+	if r.Source == nil {
+		return agentwire.ErrFrame
+	}
+	scope := r.Source.Scope()
+	var operation string
+	if scope.Operation != (work.ID{}) {
+		operation = scope.Operation.String()
+	}
+	if grant == nil || grant.ApplicationId != scope.Application.String() || grant.OperationId != operation {
+		return agentwire.ErrFrame
+	}
+	r.Sign = sign
+	return r.Send(ctx, &agentwire.DataStreamHello{Grant: grant.Grant, SessionId: grant.SessionId, Cursor: grant.Cursor}, expires)
 }

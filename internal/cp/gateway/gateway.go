@@ -68,6 +68,7 @@ type Gateway struct {
 	Inbox         ReceiptInbox
 	Relay         Relay
 	Logs          LogAuthority
+	LogGrants     func(context.Context, Scope) <-chan *agentwire.DataStreamGrant
 	Renewal       Renewal
 	Compatibility agentwire.Compatibility
 	Actions       map[work.ActionKind]agentwire.ActionRequirement
@@ -166,8 +167,9 @@ func (g *Gateway) release(conn *connection) {
 	if g.active[key] != conn {
 		return
 	}
-	if conn.previous != nil {
-		conn.previous.cancel()
+	if conn.previous != nil && conn.previous.ctx.Err() == nil {
+		g.active[key] = conn.previous
+		return
 	}
 	delete(g.active, key)
 }

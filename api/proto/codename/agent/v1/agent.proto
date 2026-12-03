@@ -273,6 +273,7 @@ message HistoryRegression {
   oneof committed_evidence {
     HelloResult previous_checkpoint = 4;
     ReceiptAck previous_ack = 5;
+    SignedEnvelope previous_envelope = 6;
   }
 }
 

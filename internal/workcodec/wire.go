@@ -44,7 +44,8 @@ const (
 	ResultUnknown      = agentv1.ReceiptPhase_RECEIPT_PHASE_RESULT_UNKNOWN
 )
 
-func Clone[M Message](m M) M { return proto.CloneOf(m) }
+func Clone[M Message](m M) M  { return proto.CloneOf(m) }
+func Equal(a, b Message) bool { return proto.Equal(a, b) }
 
 func SetReceiptProof(receipt *Receipt, proof *ReportProof) {
 	proof.JournalCounter = receipt.ReportProof.JournalCounter
@@ -75,6 +76,15 @@ func RegressionFromCheckpoint(checkpoint *HelloResult) *HistoryRegression {
 	return &HistoryRegression{
 		LastReceiptSequence: checkpoint.LastReceiptSequence, ResourceWatermarks: checkpoint.ResourceWatermarks,
 		CommittedEvidence: &agentv1.HistoryRegression_PreviousCheckpoint{PreviousCheckpoint: checkpoint},
+	}
+}
+
+func RegressionFromEnvelope(envelope *SignedEnvelope) *HistoryRegression {
+	header := Clone(envelope)
+	header.Input = nil
+	return &HistoryRegression{
+		ResourceWatermarks: []*Watermark{{ResourceId: envelope.ResourceId, MaxGeneration: envelope.ResourceGeneration}},
+		CommittedEvidence:  &agentv1.HistoryRegression_PreviousEnvelope{PreviousEnvelope: header},
 	}
 }
 
