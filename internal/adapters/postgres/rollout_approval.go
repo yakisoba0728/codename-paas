@@ -66,7 +66,7 @@ func (db *tenantTx) approvedRollout(ctx context.Context, ref model.ScopeRef, app
 	if err != nil {
 		return releases.Plan{}, err
 	}
-	return releases.Plan{OperationID: work.ID(op), Generation: work.Generation(release.Generation), Fence: work.ResourceFence(release.Generation),
+	return releases.Plan{OperationID: work.ID(op), Generation: work.Generation(unsignedCounter(release.Generation)), Fence: work.ResourceFence(unsignedCounter(release.Generation)),
 		Rollback: row.Action == string(RollbackAction), Deployments: deployments}, nil
 }
 

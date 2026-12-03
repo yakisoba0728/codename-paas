@@ -81,7 +81,7 @@ func tunnelPlanBoundary(ctx context.Context, db *tenantTx, action model.Action, 
 		stale:       state.tunnel.ActiveWork || state.tunnel.DeleteOperationID.Valid,
 		differences: []ports.PlanDifferenceRecord{{Component: component, Reference: target, Change: change}},
 	}
-	resource.Resource.Generation = work.Generation(state.tunnel.TGeneration)
+	resource.Resource.Generation = work.Generation(unsignedCounter(state.tunnel.TGeneration))
 	boundaryJSON, err := json.Marshal(struct {
 		AccountGeneration int64
 		ConnectorVersion  [16]byte
@@ -179,7 +179,7 @@ func (s EdgeConfiguration) applyTunnelPlan(ctx context.Context, tx ports.TenantT
 		}))
 	} else {
 		err = configurationWrite(db.queries.AdvanceTunnelDesired(ctx, sqlgen.AdvanceTunnelDesiredParams{
-			OrgID: db.org(), PlanID: postgresID(work.ID(plan.ID)), BaseGeneration: int64(plan.BaseGeneration),
+			OrgID: db.org(), PlanID: postgresID(work.ID(plan.ID)), BaseGeneration: signedStepGeneration(uint64(plan.BaseGeneration)),
 		}))
 	}
 	if err != nil {
@@ -214,7 +214,7 @@ func materialForTunnel(ctx context.Context, db *tenantTx, plan model.ChangePlan,
 	// The reference and lifetime belong to the approved operation, not the client.
 	return json.Marshal(ProviderMaterialBinding{
 		Step: 1, Account: row.AccountID.Bytes, Target: target, Previous: row.ConnectorVersionID.Bytes,
-		Generation: work.Generation(generation), ExpiresAt: time.Now().UTC().Add(24 * time.Hour).Truncate(time.Microsecond),
+		Generation: work.Generation(unsignedCounter(generation)), ExpiresAt: time.Now().UTC().Add(24 * time.Hour).Truncate(time.Microsecond),
 		Version: ports.SecretVersionRef{SecretID: secret, VersionID: providerWorkID(work.ID(plan.ID), "connector-version"), Purpose: "connector"},
 	})
 }

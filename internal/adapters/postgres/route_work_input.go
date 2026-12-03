@@ -85,7 +85,7 @@ func (s EdgeConfiguration) manualRouteExecution(ctx context.Context, db *tenantT
 	if err != nil {
 		return nil, err
 	}
-	return &routeExecutionInput{Generation: work.Generation(row.Generation + 1), CanonicalInput: payload}, nil
+	return &routeExecutionInput{Generation: work.Generation(unsignedCounter(row.Generation + 1)), CanonicalInput: payload}, nil
 }
 
 func routeExecutionBackends(ctx context.Context, db *tenantTx, input routeChangeInput, state routePlanState) ([]runtime.RouteWorkBackend, error) {

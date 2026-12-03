@@ -102,7 +102,7 @@ func (s EdgeConfiguration) routePlanBoundary(ctx context.Context, db *tenantTx, 
 	case input.BaseGeneration == 0:
 		change = "add"
 	}
-	resource.Resource.Generation = work.Generation(state.subject.Generation)
+	resource.Resource.Generation = work.Generation(unsignedCounter(state.subject.Generation))
 	digest := work.Digest{}
 	if state.token.Value != "" {
 		digest = sha256.Sum256([]byte(state.token.Value + "/" + state.token.ExpiresAt.UTC().Format(time.RFC3339Nano)))
@@ -317,12 +317,12 @@ func (s EdgeConfiguration) applyRouteSet(ctx context.Context, tx ports.TenantTx,
 	}
 	if s.RouteWork != nil && simpleManualRoute(input, state.subject) {
 		return configurationWrite(db.queries.ApplyManualEdgeRoute(ctx, sqlgen.ApplyManualEdgeRouteParams{
-			OrgID: db.org(), PlanID: postgresID(work.ID(plan.ID)), BaseGeneration: int64(plan.BaseGeneration),
+			OrgID: db.org(), PlanID: postgresID(work.ID(plan.ID)), BaseGeneration: signedStepGeneration(uint64(plan.BaseGeneration)),
 			ApplicationID: postgresID(input.Spec.ApplicationRef), ServiceID: state.service, PortName: input.Spec.Port,
 			GroupID: postgresID(input.Spec.Routing.GroupRefs[0]),
 		}))
 	}
-	return stageRouteSet(ctx, db, plan.ID, target, int64(plan.BaseGeneration), input, state)
+	return stageRouteSet(ctx, db, plan.ID, target, signedStepGeneration(uint64(plan.BaseGeneration)), input, state)
 }
 
 func stageRouteSet(ctx context.Context, db *tenantTx, plan model.PlanID, target work.ID, generation int64,
@@ -384,7 +384,7 @@ func (s EdgeConfiguration) applyRouteDelete(ctx context.Context, tx ports.Tenant
 		return err
 	}
 	return configurationWrite(db.queries.StageApprovedRouteChange(ctx, sqlgen.StageApprovedRouteChangeParams{
-		OrgID: db.org(), PlanID: postgresID(work.ID(plan.ID)), BaseGeneration: int64(plan.BaseGeneration),
+		OrgID: db.org(), PlanID: postgresID(work.ID(plan.ID)), BaseGeneration: signedStepGeneration(uint64(plan.BaseGeneration)),
 		RouteID: postgresID(meta.Resource.Resource.ID), ChangeKind: pgtype.Text{String: "delete", Valid: true},
 	}))
 }

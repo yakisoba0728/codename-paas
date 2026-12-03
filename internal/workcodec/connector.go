@@ -56,7 +56,7 @@ func BindTunnelConnector(envelope *SignedEnvelope) (runtime.VerifiedEnvelope, er
 	}
 	action.enrollment = work.Generation(envelope.EnrollmentGeneration)
 	target := work.TargetRef{Kind: work.RuntimeDocker, TargetID: key.TargetID, AgentID: agent}
-	return runtime.BindVerifiedEnvelope(key, target, action, work.Digest(envelope.WorkDigest))
+	return runtime.BindVerifiedEnvelope(key, target, work.TypedAction(action), work.Digest(envelope.WorkDigest))
 }
 
 func decodeTunnelConnector(input *agentv1.WorkInput, resource work.ResourceRef) (TunnelConnectorAction, error) {
