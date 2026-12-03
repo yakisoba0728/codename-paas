@@ -9,7 +9,8 @@ CREATE TABLE storage_key_history (
     )),
     key_id text NOT NULL CHECK (key_id ~ '^[0-9a-f]{64}$'),
     retired boolean NOT NULL,
-    PRIMARY KEY (installation_id, purpose, key_id, retired)
+    compromised boolean NOT NULL CHECK (NOT compromised OR retired),
+    PRIMARY KEY (installation_id, purpose, key_id, retired, compromised)
 );
 
 ALTER TABLE storage_key_history ENABLE ROW LEVEL SECURITY;

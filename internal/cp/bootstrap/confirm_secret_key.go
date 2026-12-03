@@ -18,7 +18,7 @@ import (
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
-const rotateKeyConfirmUsage = "usage: codename-server install confirm-secret-key --purpose NAME --active-key-id SHA256 --retired-key-id SHA256 [--api-uid UID --worker-uid UID]"
+const rotateKeyConfirmUsage = "usage: codename-server install confirm-secret-key --purpose NAME --active-key-id SHA256 --retired-key-id SHA256 [--api-uid UID --worker-uid UID] [--compromised]"
 
 func runConfirmSecretKey(ctx context.Context, args []string, output io.Writer) int {
 	flags := flag.NewFlagSet("install confirm-secret-key", flag.ContinueOnError)
@@ -27,17 +27,18 @@ func runConfirmSecretKey(ctx context.Context, args []string, output io.Writer) i
 	active := flags.String("active-key-id", "", "new active key ID")
 	previous := flags.String("retired-key-id", "", "previous key ID")
 	api := flags.Int("api-uid", 0, "API UID for local root confirmation")
+	compromised := flags.Bool("compromised", false, "require API recipient transition after a compromised rotation")
 	worker := flags.Int("worker-uid", 0, "worker UID for local root confirmation")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 ||
 		!secretpolicy.ValidPurpose(ports.SecretPurpose(*purpose)) || !validFingerprint(*active) || !validFingerprint(*previous) || *active == *previous {
 		_, _ = fmt.Fprintln(output, rotateKeyConfirmUsage)
 		return 2
 	}
-	if confirmConfiguredSecretKey(ctx, *api, *worker, ports.SecretPurpose(*purpose), *active, *previous) != nil {
-		_, _ = fmt.Fprintln(output, "worker did not confirm the active and retired key IDs")
+	if confirmConfiguredSecretKey(ctx, *api, *worker, ports.SecretPurpose(*purpose), *active, *previous, *compromised) != nil {
+		_, _ = fmt.Fprintln(output, "key transition was not confirmed")
 		return 1
 	}
-	_, _ = fmt.Fprintln(output, "worker confirmed the active and retired key IDs")
+	_, _ = fmt.Fprintln(output, "key transition confirmed")
 	return 0
 }
 
@@ -46,21 +47,41 @@ func validFingerprint(id string) bool {
 	return len(id) == 64 && err == nil
 }
 
-func confirmConfiguredSecretKey(ctx context.Context, api, worker int, purpose ports.SecretPurpose, active, previous string) error {
+func confirmConfiguredSecretKey(ctx context.Context, api, worker int, purpose ports.SecretPurpose, active, previous string, compromised bool) error {
 	if os.Geteuid() == 0 {
 		if !validRoleOwners(api, worker) {
 			return cpipc.ErrConfig
 		}
 		files := configuredSecretKeyFiles(api, worker)
 		return files.WithLock(func() error {
-			return files.confirm(ctx, files.workerKeyReader(), purpose, active, previous)
+			return files.confirm(ctx, checkCompromisedTransition(files.workerKeyReader(), purpose, previous, compromised, true), purpose, active, previous)
 		})
 	}
-	_, read, err := configuredRegistryInspector()
+	read, err := configuredSecretKeyReader()
 	if err != nil {
 		return err
 	}
-	return confirmSecretKey(ctx, read, purpose, active, previous)
+	return confirmSecretKey(ctx, checkCompromisedTransition(read, purpose, previous, compromised, true), purpose, active, previous)
+}
+
+// checkCompromisedTransition denies a worker read that lacks the requested
+// compromised mark, or that shows the mark before the API adopted the new key.
+func checkCompromisedTransition(read cpipc.SecretKeyReader, purpose ports.SecretPurpose, previous string, requireCompromised, awaitAPI bool) cpipc.SecretKeyReader {
+	if read == nil {
+		return nil
+	}
+	return func(ctx context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+		keys, err := read(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ids := keys[purpose]
+		marked := slices.Contains(ids.Compromised, previous)
+		if (requireCompromised && !marked) || (awaitAPI && marked && !ids.APIConfirmed) {
+			return nil, cpipc.ErrDenied
+		}
+		return keys, nil
+	}
 }
 
 func runReadSecretKeyIDs(ctx context.Context, args []string, output io.Writer) int {
@@ -106,8 +127,13 @@ func runSecretKeyStatus(ctx context.Context, args []string, output io.Writer) in
 		_, _ = fmt.Fprintln(output, "secret recipients file is missing or invalid")
 		return 1
 	}
-	_, read, _ := configuredRegistryInspector()
-	agreement := recipientAgreement{read: func() (*secrets.StorageKeyring, error) { return keys, nil }, worker: read}
+	read, _ := configuredSecretKeyReader()
+	agreement := recipientAgreement{read: func() (*secrets.StorageKeyring, error) { return keys, nil }, worker: func(ctx context.Context, _ map[ports.SecretPurpose]string) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+		if read == nil {
+			return nil, cpipc.ErrUnavailable
+		}
+		return read(ctx)
+	}}
 	states := agreement.compare(ctx).states
 	code := 0
 	for _, purpose := range slices.Sorted(maps.Keys(states)) {

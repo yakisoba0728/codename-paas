@@ -4,11 +4,14 @@ package cpipc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/codename-dev/codename/internal/ports"
@@ -102,5 +105,93 @@ func assertBindRejected(t *testing.T, path string) {
 	if listener, err := bindSocket(t.Context(), path); err == nil {
 		_ = listener.Close()
 		t.Fatal("existing entry was replaced")
+	}
+}
+
+func TestSecretKeyReadsWaitForSlotAndReportAPIAdoption(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var hold atomic.Bool
+		read := registryInspectionHandlers(nil, func(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+			if hold.Load() {
+				<-release
+			}
+			return map[ports.SecretPurpose]ports.SecretKeyIDs{"runtime": {Active: "new", Retired: []string{"old"}}}, nil
+		})[readSecretKeys]
+		confirmed := func(ctx context.Context, body string) (bool, error) {
+			out, err := read(ctx, json.RawMessage(body))
+			if err != nil {
+				return false, err
+			}
+			var ids map[ports.SecretPurpose]ports.SecretKeyIDs
+			err = json.Unmarshal(out, &ids)
+			return ids["runtime"].APIConfirmed, err
+		}
+		for _, step := range []struct {
+			body string
+			want bool
+		}{{`{}`, false}, {`{"api_key_ids":{"runtime":"old"}}`, false}, {`{"api_key_ids":{"runtime":"new"}}`, true}, {`{}`, true}} {
+			if got, err := confirmed(t.Context(), step.body); err != nil || got != step.want {
+				t.Fatalf("%s: API adoption %v, %v", step.body, got, err)
+			}
+		}
+		hold.Store(true)
+		go func() { _, _ = confirmed(t.Context(), `{}`) }()
+		synctest.Wait()
+		hold.Store(false)
+		ctx, cancel := context.WithTimeout(t.Context(), callDeadline)
+		defer cancel()
+		if _, err := confirmed(ctx, `{}`); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("key read outlived its deadline: %v", err)
+		}
+		waiting := make(chan error, 1)
+		go func() {
+			_, err := confirmed(t.Context(), `{}`)
+			waiting <- err
+		}()
+		synctest.Wait()
+		close(release)
+		if err := <-waiting; err != nil {
+			t.Fatalf("concurrent key read failed instead of waiting: %v", err)
+		}
+	})
+}
+
+func TestListenRequiresPrivateSocketDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("role endpoints reject root")
+	}
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "ipc")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(parent, 0o700) }()
+	endpoint := Endpoint{Path: filepath.Join(dir, "worker.sock"), PeerUID: uint32(os.Geteuid() + 1)}
+	listen := func(parentMode, mode os.FileMode) error {
+		if err := errors.Join(os.Chmod(parent, parentMode), os.Chmod(dir, mode)); err != nil {
+			t.Fatal(err)
+		}
+		listener, err := endpoint.listen(t.Context())
+		if err == nil {
+			_ = listener.Close()
+		}
+		return err
+	}
+	for _, mode := range []os.FileMode{0o700, 0o750, 0o750 | os.ModeSetgid} {
+		if err := listen(0o700, mode); err != nil {
+			t.Fatalf("private socket directory %v rejected: %v", mode, err)
+		}
+	}
+	for _, mode := range []os.FileMode{0o770, 0o751, 0o705} {
+		if err := listen(0o700, mode); !errors.Is(err, ErrConfig) {
+			t.Fatalf("socket directory %v accepted: %v", mode, err)
+		}
+	}
+	if err := listen(0o777, 0o750); !errors.Is(err, ErrConfig) {
+		t.Fatalf("socket under a writable parent accepted: %v", err)
+	}
+	if err := listen(0o777|os.ModeSticky, 0o750); err != nil {
+		t.Fatalf("socket under a sticky parent rejected: %v", err)
 	}
 }

@@ -28,7 +28,7 @@ func TestRootRotationResumesAfterWorkerFailure(t *testing.T) {
 	offline := func(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
 		return nil, cpipc.ErrUnavailable
 	}
-	if err := f.WithLock(func() error { return f.rotate(t.Context(), purpose, offline) }); !errors.Is(err, cpipc.ErrUnavailable) {
+	if err := rotateFixture(t.Context(), f, purpose, false, offline); !errors.Is(err, cpipc.ErrUnavailable) {
 		t.Fatalf("offline rotation returned %v", err)
 	}
 	if got := readFixtureFingerprint(t, f.Recipients); got != old {
@@ -47,17 +47,33 @@ func TestRootRotationResumesAfterWorkerFailure(t *testing.T) {
 		}
 		return keys.KeyIDs(), nil
 	}
-	requireKeyTest(t, f.WithLock(func() error { return f.rotate(t.Context(), purpose, read) }))
+	if err := rotateFixture(t.Context(), f, purpose, true, read); !errors.Is(err, errSecretKeyConfiguration) {
+		t.Fatalf("ordinary pending rotation resumed as compromised: %v", err)
+	}
+	requireKeyTest(t, rotateFixture(t.Context(), f, purpose, false, read))
 	requireKeyTest(t, f.Check())
 	if got := readFixtureFingerprint(t, f.Recipients); got != newID {
 		t.Fatal("retry generated a replacement instead of completing the staged rotation")
 	}
 	requireKeyTest(t, f.confirm(t.Context(), read, purpose, newID, old))
-	requireKeyTest(t, f.WithLock(func() error { return f.rotate(t.Context(), purpose, read) }))
+	unmarked := func(ctx context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+		ids, err := read(ctx)
+		for purpose, id := range ids {
+			id.Compromised = nil
+			ids[purpose] = id
+		}
+		return ids, err
+	}
+	if err := rotateFixture(t.Context(), f, purpose, true, unmarked); !errors.Is(err, cpipc.ErrDenied) ||
+		readFixtureFingerprint(t, f.Recipients) != newID {
+		t.Fatalf("compromised rotation published without the worker's compromised mark: %v", err)
+	}
+	requireKeyTest(t, rotateFixture(t.Context(), f, purpose, true, read))
 	keys, _, _, err := f.readWorker()
 	requireKeyTest(t, err)
 	retired := keys.KeyIDs()[purpose].Retired
-	if len(retired) != 2 || !slices.Contains(retired, newID) || !slices.Contains(retired, old) {
+	if len(retired) != 2 || !slices.Contains(retired, newID) || !slices.Contains(retired, old) ||
+		!slices.Equal(keys.KeyIDs()[purpose].Compromised, []string{newID}) {
 		t.Fatal("second rotation lost an earlier retired identity")
 	}
 	requireKeyTest(t, keys.WithRegistryPull(intent.Plan.Scope, intent.Version, ciphertext, func(value secretvalue.Value) error {
@@ -68,6 +84,13 @@ func TestRootRotationResumesAfterWorkerFailure(t *testing.T) {
 			return nil
 		})
 	}))
+}
+
+func rotateFixture(ctx context.Context, files SecretKeyFiles, purpose ports.SecretPurpose, compromised bool, read cpipc.SecretKeyReader) error {
+	return files.WithLock(func() error {
+		_, _, err := files.rotate(ctx, purpose, compromised, read)
+		return err
+	})
 }
 
 func sealRotationFixture(t *testing.T, f SecretKeyFiles) (ports.SecretStageIntent, ports.StorageCiphertext) {

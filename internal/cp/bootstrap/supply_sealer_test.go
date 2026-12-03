@@ -47,7 +47,7 @@ func TestSupplySealerRecoversAndAuditsRetiredKeyInStageTransaction(t *testing.T)
 	id := ring.ActiveKeyIDs()["runtime"]
 	isOffline := true
 	agreement := &recipientAgreement{clock: clock.Real{}, read: func() (*secrets.StorageKeyring, error) { return ring, nil },
-		worker: func(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+		worker: func(context.Context, map[ports.SecretPurpose]string) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
 			if isOffline {
 				return nil, cpipc.ErrUnavailable
 			}

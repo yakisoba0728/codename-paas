@@ -148,12 +148,7 @@ func readWorkerSecretKeys() (*secrets.StorageKeyring, error) {
 
 // ParseSecretKeyManifest decodes the worker's purpose-to-wrapped-key-list JSON.
 func ParseSecretKeyManifest(data []byte) ([]secrets.WrappedStorageKey, error) {
-	type entry struct {
-		KeyID   string             `json:"key_id"`
-		Wrapped secrets.Ciphertext `json:"wrapped"`
-		Active  *bool              `json:"active"`
-	}
-	var manifest map[ports.SecretPurpose][]entry
+	var manifest map[ports.SecretPurpose][]secrets.WrappedStorageKey
 	if json.Unmarshal(data, &manifest, json.RejectUnknownMembers(true)) != nil || len(manifest) == 0 {
 		return nil, errSecretKeyConfiguration
 	}
@@ -163,10 +158,8 @@ func ParseSecretKeyManifest(data []byte) ([]secrets.WrappedStorageKey, error) {
 			return nil, errSecretKeyConfiguration
 		}
 		for _, key := range keys {
-			if key.Active == nil {
-				return nil, errSecretKeyConfiguration
-			}
-			entries = append(entries, secrets.WrappedStorageKey{Purpose: purpose, KeyID: key.KeyID, Wrapped: key.Wrapped, Active: *key.Active})
+			key.Purpose = purpose
+			entries = append(entries, key)
 		}
 	}
 	return entries, nil
@@ -201,7 +194,7 @@ func (state *workerSecretKeys) reload(ctx context.Context) (map[ports.SecretPurp
 		return nil, errSecretKeyConfiguration
 	}
 	if state.record != nil && !maps.EqualFunc(state.loaded, ids, func(a, b ports.SecretKeyIDs) bool {
-		return a.Active == b.Active && slices.Equal(a.Retired, b.Retired)
+		return a.Active == b.Active && slices.Equal(a.Retired, b.Retired) && slices.Equal(a.Compromised, b.Compromised)
 	}) {
 		if err := state.record(ctx, ids); err != nil {
 			return nil, err
@@ -218,9 +211,13 @@ func preservesWorkerKeys(previous, next map[ports.SecretPurpose]ports.SecretKeyI
 		if incoming.Active != ids.Active && !slices.Contains(incoming.Retired, ids.Active) {
 			return false
 		}
-		if slices.ContainsFunc(ids.Retired, func(id string) bool { return !slices.Contains(incoming.Retired, id) }) {
+		if !preservesKeyIDs(ids.Retired, incoming.Retired) || !preservesKeyIDs(ids.Compromised, incoming.Compromised) {
 			return false
 		}
 	}
 	return true
+}
+
+func preservesKeyIDs(old, next []string) bool {
+	return !slices.ContainsFunc(old, func(id string) bool { return !slices.Contains(next, id) })
 }

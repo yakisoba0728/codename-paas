@@ -26,6 +26,7 @@ type recipientState string
 const (
 	recipientActive      recipientState = "active"
 	recipientRetired     recipientState = "retired"
+	recipientCompromised recipientState = "compromised"
 	recipientMismatch    recipientState = "mismatch"
 	recipientUnavailable recipientState = "worker-unavailable"
 	recipientInvalid     recipientState = "recipients-invalid"
@@ -41,7 +42,7 @@ type recipientAgreement struct {
 	mu       sync.Mutex
 	clock    clock.Clock
 	read     func() (*secrets.StorageKeyring, error)
-	worker   cpipc.SecretKeyReader
+	worker   cpipc.SecretKeyComparer
 	changed  chan struct{}
 	expires  time.Time
 	snapshot recipientSnapshot
@@ -90,7 +91,7 @@ func (a *recipientAgreement) compare(ctx context.Context) recipientSnapshot {
 	}
 	var remote map[ports.SecretPurpose]ports.SecretKeyIDs
 	if a.worker != nil {
-		remote, err = a.worker(ctx)
+		remote, err = a.worker(ctx, keys.ActiveKeyIDs())
 	}
 	states := make(map[ports.SecretPurpose]recipientState)
 	for purpose, id := range keys.ActiveKeyIDs() {
@@ -108,6 +109,8 @@ func classifyRecipient(id string, remote ports.SecretKeyIDs, unavailable bool) r
 	switch {
 	case unavailable:
 		return recipientUnavailable
+	case slices.Contains(remote.Compromised, id):
+		return recipientCompromised
 	case id == remote.Active:
 		return recipientActive
 	case slices.Contains(remote.Retired, id):

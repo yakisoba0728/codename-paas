@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"slices"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -18,15 +19,17 @@ func (s *Store) RecordStorageKeyHistory(ctx context.Context, installation work.I
 		return ErrRoleConnection
 	}
 	var purposes, ids []string
-	var retired []bool
+	var retired, compromised []bool
 	for purpose, set := range keys {
 		purposes = append(purposes, string(purpose))
 		ids = append(ids, set.Active)
 		retired = append(retired, false)
+		compromised = append(compromised, false)
 		for _, id := range set.Retired {
 			purposes = append(purposes, string(purpose))
 			ids = append(ids, id)
 			retired = append(retired, true)
+			compromised = append(compromised, slices.Contains(set.Compromised, id))
 		}
 	}
 	return s.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
@@ -40,19 +43,19 @@ func (s *Store) RecordStorageKeyHistory(ctx context.Context, installation work.I
 		var preserves bool
 		err := tx.QueryRow(ctx, `SELECT NOT EXISTS (
 			SELECT FROM storage_key_history h WHERE h.installation_id = $1 AND NOT EXISTS (
-				SELECT FROM unnest($2::text[], $3::text[], $4::boolean[]) AS incoming(purpose, key_id, retired)
+				SELECT FROM unnest($2::text[], $3::text[], $4::boolean[], $5::boolean[]) AS incoming(purpose, key_id, retired, compromised)
 				WHERE incoming.purpose = h.purpose AND incoming.key_id = h.key_id
-				  AND (NOT h.retired OR incoming.retired)
-			))`, local, purposes, ids, retired).Scan(&preserves)
+				  AND (NOT h.retired OR incoming.retired) AND (NOT h.compromised OR incoming.compromised)
+			))`, local, purposes, ids, retired, compromised).Scan(&preserves)
 		if err != nil {
 			return databaseError("could not read storage key history", err)
 		}
 		if !preserves {
 			return errStorageKeyHistory
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO storage_key_history (installation_id, purpose, key_id, retired)
-			SELECT $1, purpose, key_id, retired FROM unnest($2::text[], $3::text[], $4::boolean[]) AS incoming(purpose, key_id, retired)
-			ON CONFLICT DO NOTHING`, local, purposes, ids, retired)
+		_, err = tx.Exec(ctx, `INSERT INTO storage_key_history (installation_id, purpose, key_id, retired, compromised)
+			SELECT $1, purpose, key_id, retired, compromised FROM unnest($2::text[], $3::text[], $4::boolean[], $5::boolean[]) AS incoming(purpose, key_id, retired, compromised)
+			ON CONFLICT DO NOTHING`, local, purposes, ids, retired, compromised)
 		return databaseError("could not append storage key history", err)
 	})
 }

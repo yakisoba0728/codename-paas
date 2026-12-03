@@ -12,8 +12,9 @@ import (
 // StorageKeyring separates active public recipients from identities opened by a worker.
 // Its configuration is immutable after construction.
 type StorageKeyring struct {
-	active map[ports.SecretPurpose]*age.HybridRecipient
-	read   map[ports.SecretPurpose]map[string]*age.HybridIdentity
+	active      map[ports.SecretPurpose]*age.HybridRecipient
+	read        map[ports.SecretPurpose]map[string]*age.HybridIdentity
+	compromised map[ports.SecretPurpose][]string
 }
 
 func (*StorageKeyring) Format(state fmt.State, _ rune) { _, _ = state.Write([]byte("[REDACTED]")) }
@@ -67,31 +68,48 @@ func NewPublicKeyring(active map[ports.SecretPurpose]string) (*StorageKeyring, e
 // Unlock returns a separate worker keyring. Wrapped identities may include retired
 // storage keys for reading existing versions. Each is bound to its configured purpose.
 func (r *StorageKeyring) Unlock(masterKey secretvalue.Value, wrapped map[ports.SecretPurpose][]Ciphertext) (*StorageKeyring, error) {
-	var master *age.HybridIdentity
-	if err := masterKey.Reveal(func(raw []byte) error {
+	master, err := unlockedMaster(masterKey)
+	if err != nil {
+		return nil, err
+	}
+	unlocked := &StorageKeyring{active: r.active, read: make(map[ports.SecretPurpose]map[string]*age.HybridIdentity, len(wrapped))}
+	for purpose, purposeKeys := range wrapped {
+		for _, ciphertext := range purposeKeys {
+			if _, _, err := unlocked.open(master, purpose, ciphertext); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return unlocked, nil
+}
+
+// open adds one wrapped purpose key to the read set and returns its derived ID.
+func (r *StorageKeyring) open(master *age.HybridIdentity, purpose ports.SecretPurpose, wrapped Ciphertext) (string, *age.HybridIdentity, error) {
+	identity, err := unlockStorageKey(master, purpose, wrapped)
+	if err != nil {
+		return "", nil, err
+	}
+	id := keyID(identity.Recipient())
+	if r.read[purpose][id] != nil {
+		return "", nil, ErrBinding
+	}
+	if r.read[purpose] == nil {
+		r.read[purpose] = make(map[string]*age.HybridIdentity)
+	}
+	r.read[purpose][id] = identity
+	return id, identity, nil
+}
+
+func unlockedMaster(value secretvalue.Value) (*age.HybridIdentity, error) {
+	var key *age.HybridIdentity
+	if err := value.Reveal(func(raw []byte) error {
 		var err error
-		master, err = parseStorageIdentity(string(raw))
+		key, err = parseStorageIdentity(string(raw))
 		return err
 	}); err != nil {
 		return nil, ErrBinding
 	}
-	unlocked := &StorageKeyring{active: r.active, read: make(map[ports.SecretPurpose]map[string]*age.HybridIdentity, len(wrapped))}
-	for purpose, purposeKeys := range wrapped {
-		identities := make(map[string]*age.HybridIdentity, len(purposeKeys))
-		for _, ciphertext := range purposeKeys {
-			identity, err := unlockStorageKey(master, purpose, ciphertext)
-			if err != nil {
-				return nil, err
-			}
-			id := keyID(identity.Recipient())
-			if identities[id] != nil {
-				return nil, ErrBinding
-			}
-			identities[id] = identity
-		}
-		unlocked.read[purpose] = identities
-	}
-	return unlocked, nil
+	return key, nil
 }
 
 func (r *StorageKeyring) recipient(purpose ports.SecretPurpose) (string, *age.HybridRecipient, error) {
@@ -126,13 +144,23 @@ func parseStorageIdentity(encoded string) (*age.HybridIdentity, error) {
 	return identity, nil
 }
 
+// StorageKeyState is a purpose key's manifest state. Workers open every state,
+// but the API seals only to active and ordinary retired keys.
+type StorageKeyState string
+
+const (
+	StorageKeyActive      StorageKeyState = "active"
+	StorageKeyRetired     StorageKeyState = "retired"
+	StorageKeyCompromised StorageKeyState = "compromised"
+)
+
 // WrappedStorageKey is a worker manifest entry. KeyID identifies the purpose
 // key, while Wrapped.KeyID identifies the installation master used to wrap it.
 type WrappedStorageKey struct {
 	Purpose ports.SecretPurpose `json:"-"`
 	KeyID   string              `json:"key_id"`
 	Wrapped Ciphertext          `json:"wrapped"`
-	Active  bool                `json:"active"`
+	State   StorageKeyState     `json:"state"`
 }
 
 func StorageKeyID(encoded string) (string, error) {
@@ -159,7 +187,7 @@ func (r *StorageKeyring) KeyIDs() map[ports.SecretPurpose]ports.SecretKeyIDs {
 		if active == nil {
 			continue
 		}
-		keys := ports.SecretKeyIDs{Active: keyID(active)}
+		keys := ports.SecretKeyIDs{Active: keyID(active), Compromised: slices.Clone(r.compromised[purpose])}
 		for id := range identities {
 			if id != keys.Active {
 				keys.Retired = append(keys.Retired, id)
@@ -171,40 +199,46 @@ func (r *StorageKeyring) KeyIDs() map[ports.SecretPurpose]ports.SecretKeyIDs {
 	return ids
 }
 
-// UnlockStorageManifest validates the recorded IDs against the decrypted
-// identities and keeps retired keys in the read set.
+// UnlockStorageManifest binds each opened identity to its recorded ID and state
+// and keeps every inactive key in the read set.
 func UnlockStorageManifest(master secretvalue.Value, entries []WrappedStorageKey) (*StorageKeyring, error) {
-	if len(entries) == 0 {
+	key, err := unlockedMaster(master)
+	if err != nil || len(entries) == 0 {
 		return nil, ErrBinding
 	}
-	wrapped := make(map[ports.SecretPurpose][]Ciphertext)
-	seen := make(map[string]bool)
+	worker := &StorageKeyring{
+		active:      make(map[ports.SecretPurpose]*age.HybridRecipient),
+		read:        make(map[ports.SecretPurpose]map[string]*age.HybridIdentity),
+		compromised: make(map[ports.SecretPurpose][]string),
+	}
+	seen := make(map[string]bool, len(entries))
 	for _, entry := range entries {
-		if entry.Purpose == "" || entry.KeyID == "" || seen[entry.KeyID] {
+		if seen[entry.KeyID] {
 			return nil, ErrBinding
 		}
 		seen[entry.KeyID] = true
-		wrapped[entry.Purpose] = append(wrapped[entry.Purpose], entry.Wrapped)
-	}
-	public := &StorageKeyring{active: make(map[ports.SecretPurpose]*age.HybridRecipient)}
-	worker, err := public.Unlock(master, wrapped)
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range entries {
-		identity, err := worker.identity(entry.Purpose, entry.KeyID)
-		if err != nil {
+		id, identity, err := worker.open(key, entry.Purpose, entry.Wrapped)
+		if err != nil || id != entry.KeyID {
 			return nil, ErrBinding
 		}
-		if entry.Active {
+		switch entry.State {
+		case StorageKeyActive:
 			if worker.active[entry.Purpose] != nil {
 				return nil, ErrBinding
 			}
 			worker.active[entry.Purpose] = identity.Recipient()
+		case StorageKeyCompromised:
+			worker.compromised[entry.Purpose] = append(worker.compromised[entry.Purpose], id)
+		case StorageKeyRetired:
+		default:
+			return nil, ErrBinding
 		}
 	}
-	if len(worker.active) != len(wrapped) {
+	if len(worker.active) != len(worker.read) {
 		return nil, ErrBinding
+	}
+	for _, ids := range worker.compromised {
+		slices.Sort(ids)
 	}
 	return worker, nil
 }

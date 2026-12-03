@@ -67,8 +67,12 @@ func registryInspectionEndpoint(peerVariable, fallbackVariable string) (cpipc.En
 	return endpoint, nil
 }
 
-func configuredRegistryInspector() (cpipc.RegistryInspector, cpipc.SecretKeyReader, error) {
-	endpoint, err := registryInspectionEndpoint("CODENAME_REGISTRY_INSPECTION_WORKER_UID", "CODENAME_WORKER_UID")
+func registryWorkerEndpoint() (cpipc.Endpoint, error) {
+	return registryInspectionEndpoint("CODENAME_REGISTRY_INSPECTION_WORKER_UID", "CODENAME_WORKER_UID")
+}
+
+func configuredRegistryInspector() (cpipc.RegistryInspector, cpipc.SecretKeyComparer, error) {
+	endpoint, err := registryWorkerEndpoint()
 	if err != nil || endpoint.Path == "" {
 		return nil, nil, err
 	}
@@ -76,8 +80,16 @@ func configuredRegistryInspector() (cpipc.RegistryInspector, cpipc.SecretKeyRead
 	if err != nil {
 		return nil, nil, err
 	}
-	keys, err := cpipc.NewSecretKeyReader(endpoint)
+	keys, err := cpipc.NewSecretKeyComparer(endpoint)
 	return inspect, keys, err
+}
+
+func configuredSecretKeyReader() (cpipc.SecretKeyReader, error) {
+	endpoint, err := registryWorkerEndpoint()
+	if err != nil || endpoint.Path == "" {
+		return nil, err
+	}
+	return cpipc.NewSecretKeyReader(endpoint)
 }
 
 func configuredRegistryWorker(ctx context.Context, store *postgres.Store, installation work.ID, keys *workerSecretKeys) (*cpipc.Server, error) {

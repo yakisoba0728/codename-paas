@@ -28,8 +28,8 @@ func TestBackupCredentialOpensRetiredKey(t *testing.T) {
 	}
 	old := checked(NewPublicKeyring(map[ports.SecretPurpose]string{version.Purpose: oldPublic}))
 	worker := checked(UnlockStorageManifest(master, []WrappedStorageKey{
-		{Purpose: version.Purpose, KeyID: checked(StorageKeyID(oldPublic)), Wrapped: oldWrapped},
-		{Purpose: version.Purpose, KeyID: checked(StorageKeyID(nextPublic)), Wrapped: nextWrapped, Active: true},
+		{Purpose: version.Purpose, KeyID: checked(StorageKeyID(oldPublic)), Wrapped: oldWrapped, State: StorageKeyRetired},
+		{Purpose: version.Purpose, KeyID: checked(StorageKeyID(nextPublic)), Wrapped: nextWrapped, State: StorageKeyActive},
 	}))
 	value := []byte("fixture backup credential")
 	payload := checked(encryptStorage(old, version.Purpose, versionContext(scope, version), value))

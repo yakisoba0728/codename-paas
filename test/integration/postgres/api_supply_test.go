@@ -203,8 +203,8 @@ func fixtureSupplySealer(t *testing.T, store *postgres.Store, key secretvalue.Va
 	pullID, err := secrets.StorageKeyID(pull)
 	require(t, err)
 	worker, err := secrets.UnlockStorageManifest(private, []secrets.WrappedStorageKey{
-		{Purpose: "runtime", KeyID: runtimeID, Wrapped: runtime, Active: true},
-		{Purpose: "registry-pull", KeyID: pullID, Wrapped: wrapped, Active: true},
+		{Purpose: "runtime", KeyID: runtimeID, Wrapped: runtime, State: secrets.StorageKeyActive},
+		{Purpose: "registry-pull", KeyID: pullID, Wrapped: wrapped, State: secrets.StorageKeyActive},
 	})
 	require(t, err)
 	return func(ctx context.Context, tx ports.TenantTx, plan ports.PlanRef, value ports.WriteOnlyValue) error {

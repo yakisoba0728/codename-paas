@@ -115,8 +115,8 @@ func TestWorkerKeyManifestMutations(t *testing.T) {
 	if _, err := readWorkerSecretKeys(); err == nil {
 		t.Fatal("missing manifest was accepted")
 	}
-	old := entryKeyTest(t, public, false)
-	active := entryKeyTest(t, public, true)
+	old := entryKeyTest(t, public, secrets.StorageKeyRetired)
+	active := entryKeyTest(t, public, secrets.StorageKeyActive)
 	entries := []secrets.WrappedStorageKey{old, active}
 	valid := marshalManifestTest(t, entries...)
 	writeKeyTest(t, listPath, valid, 0o400)
@@ -131,19 +131,23 @@ func TestWorkerKeyManifestMutations(t *testing.T) {
 	}
 	requireKeyTest(t, os.Chmod(masterPath, 0o400))
 	for _, mutated := range [][]byte{
-		bytes.Replace(valid, []byte(`"active":true`), []byte(`"active":true,"active":true`), 1),
-		bytes.Replace(valid, []byte(`"active":true`), []byte(`"active":true,"unknown":false`), 1),
-		bytes.Replace(valid, []byte(`"active":false`), []byte(`"active":null`), 1),
+		bytes.Replace(valid, []byte(`"state":"active"`), []byte(`"state":"active","state":"active"`), 1),
+		bytes.Replace(valid, []byte(`"state":"active"`), []byte(`"state":"active","unknown":false`), 1),
+		bytes.Replace(valid, []byte(`"state":"retired"`), []byte(`"state":null`), 1),
+		bytes.Replace(valid, []byte(`"state":"retired"`), []byte(`"state":"revoked"`), 1),
+		bytes.Replace(valid, []byte(`"state":"active"`), []byte(`"active":true`), 1),
 	} {
 		writeKeyTest(t, listPath, mutated, 0o400)
 		if _, err := readWorkerSecretKeys(); err == nil {
-			t.Fatal("worker accepted a duplicate or unknown manifest field")
+			t.Fatalf("worker accepted manifest %s", mutated)
 		}
 	}
+	swapped := []secrets.WrappedStorageKey{old, active}
+	swapped[0].KeyID, swapped[1].KeyID = active.KeyID, old.KeyID
 	for _, invalid := range [][]secrets.WrappedStorageKey{
-		{old}, {active, active}, {active, entryKeyTest(t, public, true)},
-		{{Purpose: "build", KeyID: active.KeyID, Wrapped: active.Wrapped, Active: true}},
-		{{Purpose: "registry-pull", KeyID: old.KeyID, Wrapped: active.Wrapped, Active: true}},
+		{old}, {active, active}, {active, entryKeyTest(t, public, secrets.StorageKeyActive)}, swapped,
+		{{Purpose: "build", KeyID: active.KeyID, Wrapped: active.Wrapped, State: secrets.StorageKeyActive}},
+		{{Purpose: "registry-pull", KeyID: old.KeyID, Wrapped: active.Wrapped, State: secrets.StorageKeyActive}},
 	} {
 		writeKeyTest(t, listPath, marshalManifestTest(t, invalid...), 0o400)
 		if _, err := readWorkerSecretKeys(); err == nil {
@@ -165,14 +169,14 @@ func marshalManifestTest(t *testing.T, entries ...secrets.WrappedStorageKey) []b
 	return marshalKeyTest(t, byPurpose)
 }
 
-func entryKeyTest(t *testing.T, master string, active bool) secrets.WrappedStorageKey {
+func entryKeyTest(t *testing.T, master string, state secrets.StorageKeyState) secrets.WrappedStorageKey {
 	t.Helper()
 	purpose := ports.SecretPurpose("registry-pull")
 	pub, wrapped, err := secrets.GenerateStorageKey(master, purpose)
 	requireKeyTest(t, err)
 	id, err := secrets.StorageKeyID(pub)
 	requireKeyTest(t, err)
-	return secrets.WrappedStorageKey{Purpose: purpose, KeyID: id, Wrapped: wrapped, Active: active}
+	return secrets.WrappedStorageKey{Purpose: purpose, KeyID: id, Wrapped: wrapped, State: state}
 }
 
 func marshalKeyTest(t *testing.T, value any) []byte {

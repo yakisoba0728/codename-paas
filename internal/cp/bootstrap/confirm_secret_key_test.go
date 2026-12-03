@@ -44,3 +44,23 @@ func TestRotationCommandIsRouted(t *testing.T) {
 		t.Fatalf("rotation entry point missing: %s", output.String())
 	}
 }
+
+func TestCompromisedConfirmationRequiresAPITransition(t *testing.T) {
+	const purpose ports.SecretPurpose = "runtime"
+	ids := ports.SecretKeyIDs{Active: "new", Retired: []string{"old"}, Compromised: []string{"old"}}
+	read := func(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+		return map[ports.SecretPurpose]ports.SecretKeyIDs{purpose: ids}, nil
+	}
+	check := checkCompromisedTransition(read, purpose, "old", true, true)
+	if err := confirmSecretKey(t.Context(), check, purpose, "new", "old"); !errors.Is(err, cpipc.ErrDenied) {
+		t.Fatalf("compromised rotation confirmed before API transition: %v", err)
+	}
+	ids.APIConfirmed = true
+	if err := confirmSecretKey(t.Context(), check, purpose, "new", "old"); err != nil {
+		t.Fatal(err)
+	}
+	ids.Compromised = nil
+	if err := confirmSecretKey(t.Context(), check, purpose, "new", "old"); !errors.Is(err, cpipc.ErrDenied) {
+		t.Fatalf("normal retirement accepted as compromised: %v", err)
+	}
+}
