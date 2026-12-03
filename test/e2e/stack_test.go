@@ -498,6 +498,13 @@ func (s *fullStack) startSigner() {
 // and the local executor's base path, and the checkpoint credentials the checkpoint command leaves.
 func (s *fullStack) startWorker() {
 	s.t.Helper()
+	s.startWorkerWith(nil, nil)
+}
+
+// startWorkerWith starts the worker as startWorker does, with config's entries added to its server.json and mounts to
+// its container options: a scenario that enabled a worker feature after the stack started restarts the worker with it.
+func (s *fullStack) startWorkerWith(config map[string]any, mounts []string) {
+	s.t.Helper()
 	s.own(workerUID, "run/registry-inspection", "run/backup-probe")
 	api := strconv.Itoa(os.Geteuid())
 	options := []string{"-v", s.dir + "/run/sign:/run/codename/sign:ro",
@@ -512,9 +519,13 @@ func (s *fullStack) startWorker() {
 	} {
 		options = append(options, "-e", name+"="+value)
 	}
-	s.startConfigured("worker", workerUID, map[string]any{
+	settings := map[string]any{
 		"WorkerPrincipal": newWorkID(s.t).String(), "WorkerSocket": endpoint{workSocket, signerUID}, "ReleaseRollouts": true,
-	}, options...)
+	}
+	for key, value := range config {
+		settings[key] = value
+	}
+	s.startConfigured("worker", workerUID, settings, append(options, mounts...)...)
 	s.wait("the worker's database sessions and the sockets it serves", "worker", func() bool {
 		_, inspection := os.Stat(filepath.Join(s.dir, "run/registry-inspection/worker.sock"))
 		_, probe := os.Stat(filepath.Join(s.dir, "run/backup-probe/worker.sock"))
