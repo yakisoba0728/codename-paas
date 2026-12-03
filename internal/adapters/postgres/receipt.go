@@ -177,18 +177,12 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 	case err != nil:
 		return errcode.AGENT003
 	}
-	// A report binds the lease token and attempt. The holder and renewable
-	// expiration are database state and are not part of the node's report.
-	fence.Key.HolderID, fence.ExpiresAt = step.LeaseHolder.Bytes, step.LeaseExpiresAt.Time
-	leaseLive := step.LeaseLive
-	// During cancellation or history lock the old attempt cannot be replaced. Keep its signed
-	// evidence even if the lease timed out, without letting it update a step.
-	if cancelling || reportOnly {
-		step.LeaseLive = step.LeaseHolder.Valid && step.LeaseExpiresAt.Valid
-	}
-	if !step.AgentID.Valid || step.AgentID.Bytes != report.Session.AgentID ||
-		step.TargetID != postgresID(targetID) || !sameLease(step, fence) {
+	if !step.AgentID.Valid || step.AgentID.Bytes != report.Session.AgentID || step.TargetID != postgresID(targetID) {
 		return errcode.AGENT003
+	}
+	fence, err = tx.receiptLease(ctx, step, fence, phase, cancelling || reportOnly)
+	if err != nil {
+		return err
 	}
 	count, err := tx.queries.RecordVerifiedReceipt(ctx, sqlgen.RecordVerifiedReceiptParams{
 		OrgID: postgresID(org), OperationID: postgresID(ports.ID(key.OperationID)), StepNo: signedStepNumber(uint32(key.Step)),
@@ -210,13 +204,37 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 	if count == 0 {
 		return errcode.AGENT003
 	}
-	if phase == "Accepted" || !leaseLive || reportOnly {
+	if phase == "Accepted" || !step.LeaseLive || reportOnly {
 		return nil
 	}
 	if !cancelling && release != nil {
 		return release.finish(ctx, tx, fence, receipt, targetID, report.Session.AgentID)
 	}
 	return tx.finishNodeReceipt(ctx, key, fence, receipt, cancelling)
+}
+
+// A report binds the lease token and attempt. The holder and renewable
+// expiration are database state and are not part of the node's report.
+func (tx *tenantTx) receiptLease(ctx context.Context, step sqlgen.LockStepRow, fence ports.LeaseFence, phase string,
+	reportOnly bool) (ports.LeaseFence, error) {
+	fence.Key.HolderID, fence.ExpiresAt = step.LeaseHolder.Bytes, step.LeaseExpiresAt.Time
+	switch {
+	case reportOnly:
+		// Preserve the signed report without allowing updates during a trust hold.
+		step.LeaseLive = step.LeaseHolder.Valid && step.LeaseExpiresAt.Valid
+	case !step.LeaseLive && (phase == "Completed" || phase == "Rejected"):
+		// A builder can report a terminal result after losing the lease. The
+		// verified receipt still has to match the current attempt and fences.
+		action, err := tx.builderReceiptAction(ctx, fence.Key, fence.Attempt)
+		if err != nil {
+			return fence, err
+		}
+		step.LeaseLive = action != ""
+	}
+	if !sameLease(step, fence) {
+		return fence, errcode.AGENT003
+	}
+	return fence, nil
 }
 
 func observedReceiptGeneration(receipt runtime.Receipt) int64 {
