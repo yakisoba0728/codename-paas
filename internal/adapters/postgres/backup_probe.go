@@ -94,6 +94,7 @@ func readBackupProbeGrant(ctx context.Context, q *sqlgen.Queries, binding sqlgen
 		Endpoint: row.Endpoint, Bucket: row.Bucket, Prefix: row.Prefix,
 		Destination: binding.ID.Bytes, Evaluation: profile == "evaluation",
 		Checkpoint: recovery.CheckpointLocation{Organization: checkpoint.OrgID.Bytes, Endpoint: checkpoint.Endpoint,
-			Bucket: checkpoint.Bucket, VerifiedAt: checkpoint.VerifiedAt.Time},
+			Bucket: checkpoint.Bucket, VerifiedAt: checkpoint.VerifiedAt.Time,
+			CredentialGeneration: unsignedCounter(checkpoint.CredentialGeneration)},
 	}, nil
 }
