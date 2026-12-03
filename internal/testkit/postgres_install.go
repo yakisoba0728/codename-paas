@@ -37,6 +37,8 @@ func PostgresMigrationStatements(up string) []string {
 			flush()
 			block = false
 		case strings.HasPrefix(trimmed, "-- +goose"):
+		case statement.Len() == 0 && (trimmed == "" || strings.HasPrefix(trimmed, "--")):
+			// goose skips comments and blank lines before a statement.
 		default:
 			statement.WriteString(line)
 			if !block && strings.HasSuffix(trimmed, ";") {
