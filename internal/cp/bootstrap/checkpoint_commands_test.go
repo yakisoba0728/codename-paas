@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -66,7 +67,7 @@ func (f *checkpointCommandEgress) Do(_ context.Context, scope ports.ApprovedDest
 	}
 	access, _, _ := strings.Cut(url.Query().Get("X-Amz-Credential"), "/")
 	f.access = append(f.access, access)
-	if access == "rejected" {
+	if access == "rejected" || (access == "read-only" && request.Method == http.MethodPut) {
 		return ports.BoundedResponse{Status: http.StatusForbidden}, nil
 	}
 	switch {
@@ -241,4 +242,45 @@ func TestForcedCheckpointMoveRequiresUnavailableSourceAndExplicitConfirmation(t 
 			t.Fatalf("unexpected forced move authorization: %v", err)
 		}
 	}
+}
+
+func TestForcedCheckpointMoveRecognizesReadOnlySource(t *testing.T) {
+	uid := os.Geteuid()
+	if uid == 0 {
+		t.Skip("requires a non-root worker UID")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	location := recovery.CheckpointLocation{Organization: work.ID{2}, Endpoint: "https://s3.example.test",
+		Bucket: "read-only-checkpoints", CredentialGeneration: 1}
+	r := checkpointLocal{Installation: work.ID{1}, Path: filepath.Join(dir, "checkpoint"), WorkerUID: uid,
+		Egress: &checkpointCommandEgress{objects: map[string][]byte{}}}
+	credential, err := json.Marshal(checkpointCredentialFile{
+		Installation: r.Installation, Organization: location.Organization, Endpoint: location.Endpoint, Bucket: location.Bucket,
+		checkpointCredentials: checkpointCredentials{Region: "us-east-1", AccessKeyID: "read-only", SecretKey: "fixture"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := local.PrepareCheckpointDirectory(r.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.createCheckpointCredential(location, credential); err != nil {
+		t.Fatal(err)
+	}
+	source, closeSource, err := r.transferSource(t.Context(), location, false)
+	if err != nil || source == nil {
+		t.Fatalf("regular move could not read the old bucket: %v", err)
+	}
+	defer closeSource()
+	if err := source.PutCheckpoint(t.Context(), 1, []byte("signed fixture")); !errors.Is(err, backup.ErrStorage) {
+		t.Fatalf("read-only policy allowed a checkpoint write: %v", err)
+	}
+	forcedSource, closeForced, err := r.transferSource(t.Context(), location, true)
+	if err != nil || forcedSource != nil {
+		t.Fatalf("forced move did not recognize the source write failure: %v", err)
+	}
+	closeForced()
 }

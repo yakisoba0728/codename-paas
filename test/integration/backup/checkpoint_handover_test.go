@@ -59,16 +59,13 @@ func TestCheckpointHandoverLiveMinIO(t *testing.T) {
 	}
 	testDestination := func(want work.Digest, head recovery.Head) {
 		t.Helper()
-		trail, err := recovery.FollowHandovers(ctx, lookup, oldID, work.Digest{}, installation, first.Head, key)
+		trail, err := recovery.FollowHandovers(ctx, lookup, oldID, work.Digest{}, installation, first.Head, key, nil)
 		must(t, err)
-		if trail.Final != want || trail.Head != head {
+		if trail.Final != want || trail.Head != head || len(trail.Entries) != int(head.Sequence-first.Sequence) {
 			t.Fatalf("wrong destination or head: %+v", trail)
 		}
 	}
-	for _, destination := range []*backup.S3{left, right} {
-		_, err := recovery.Replicate(ctx, destination, installation, recovery.Head{}, first.Head, []recovery.Checkpoint{first}, key)
-		must(t, err)
-	}
+	replicateHandoverFixture(t, ctx, recovery.Head{}, first, key, left, right)
 	must(t, store.WithCheckpointDestination(ctx, installation, func(locked context.Context) error {
 		requireError(t, store.WithCheckpointDestination(ctx, installation, func(context.Context) error {
 			t.Error("a second set entered while the installation was locked")
@@ -83,6 +80,11 @@ func TestCheckpointHandoverLiveMinIO(t *testing.T) {
 			if canReplicate {
 				t.Fatal("worker did not skip the transfer")
 			}
+			revocation, err := recovery.SignCheckpoint(first.Head, installation, 2, recovery.SessionRevoked,
+				recovery.SubjectRef("user/"+work.ID{4}.String()+"/session/"+work.ID{5}.String()), at, sign)
+			must(t, err)
+			appendFixtureCheckpoint(t, locked, admin, revocation)
+			replicateHandoverFixture(t, locked, first.Head, revocation, key, left, right)
 			base, generation, err := store.CheckpointMoveBase(locked, installation, key)
 			must(t, err)
 			intent, err := recovery.SignHandover(recovery.Handover{Installation: installation, Attempt: work.ID{19},
@@ -101,9 +103,7 @@ func TestCheckpointHandoverLiveMinIO(t *testing.T) {
 				postgres.ErrCheckpointMovedHead)
 			assertStaleCheckpointCredentialMove(t, locked, store, old, entry, key, sign)
 			testDestination(oldID, base)
-			body, err := json.Marshal(entry)
-			must(t, err)
-			must(t, right.PutCheckpoint(locked, entry.Sequence, body))
+			repairCheckpointTransferFromBackup(t, locked, store, lookup, newID, entry.Head, key)
 			testDestination(newID, entry.Head)
 			return nil
 		})
@@ -120,6 +120,33 @@ func TestCheckpointHandoverLiveMinIO(t *testing.T) {
 	requireError(t, store.SaveCheckpointLocation(ctx, installation, newLocation, 1, "0000000000000003"), recovery.ErrCheckpoint)
 	assertCheckpointTransferBackupFailure(t, ctx, admin, store, worker)
 	checkBackupAfterCheckpointTransfer(t, ctx, admin, dsn, store, location)
+}
+
+func replicateHandoverFixture(t *testing.T, ctx context.Context, base recovery.Head, entry recovery.Checkpoint, key ed25519.PublicKey,
+	destinations ...*backup.S3,
+) {
+	t.Helper()
+	for _, destination := range destinations {
+		head, err := recovery.Replicate(ctx, destination, installation, base, entry.Head, []recovery.Checkpoint{entry}, key)
+		must(t, err)
+		if head != entry.Head {
+			t.Fatalf("transfer did not copy checkpoint %d: %+v", entry.Sequence, head)
+		}
+	}
+}
+
+func repairCheckpointTransferFromBackup(t *testing.T, ctx context.Context, store *postgres.Store,
+	lookup recovery.HandoverLookup, destination work.Digest, head recovery.Head, key ed25519.PublicKey,
+) {
+	t.Helper()
+	readBackup := func(ctx context.Context, after uint64) (recovery.CheckpointBatch, error) {
+		return store.ReadCheckpointBatch(ctx, installation, after)
+	}
+	trail, err := recovery.FollowHandovers(ctx, lookup, destination, work.Digest{}, installation, head, key, readBackup)
+	must(t, err)
+	if trail.Final != destination || trail.Head != head || len(trail.Entries) != 0 {
+		t.Fatalf("recovery from the backup taken before publication: %+v", trail)
+	}
 }
 
 func assertStaleCheckpointCredentialMove(t *testing.T, ctx context.Context, store *postgres.Store, old recovery.CheckpointLocation,

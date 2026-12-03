@@ -87,37 +87,40 @@ type Trail struct {
 	Entries []Checkpoint
 }
 
-// FollowHandovers accepts only edges proved by matching events in the destination's signed chain.
+// FollowHandovers accepts only moves proved by matching events in the destination's
+// signed chain. Only the destination named in the backup may be repaired.
 func FollowHandovers(ctx context.Context, lookup HandoverLookup, location, fallback work.Digest, installation work.ID,
-	base Head, key ed25519.PublicKey,
+	base Head, key ed25519.PublicKey, readBackup CheckpointPage,
 ) (Trail, error) {
 	if lookup == nil || !base.valid() || len(key) != ed25519.PublicKeySize || location == (work.Digest{}) {
 		return Trail{}, ErrCheckpoint
 	}
-	trail, current, err := readDestinationTrail(ctx, lookup, location, installation, base, key)
-	var prior uint64
+	trail, current, err := readDestinationTrail(ctx, lookup, location, installation, base, key, readBackup)
+	floor := base.Sequence
 	if err != nil {
 		if fallback == (work.Digest{}) || fallback == location || !errors.Is(err, errDestinationUnavailable) {
 			return Trail{}, err
 		}
-		trail, current, err = readDestinationTrail(ctx, lookup, fallback, installation, base, key)
+		trail, current, err = readDestinationTrail(ctx, lookup, fallback, installation, base, key, nil)
 		if err != nil {
 			return Trail{}, err
 		}
-		prior = lastArrival(trail, installation)
-		if prior == 0 {
+		floor = lastArrival(trail, installation)
+		if floor == 0 {
 			return Trail{}, ErrCheckpoint
 		}
 	}
 	for {
-		next, endpoint, order, err := nextHandover(ctx, lookup, current, trail, installation, base, key, prior)
+		// Returning to a location proves that earlier departures are historical.
+		floor = max(floor, lastArrival(trail, installation))
+		next, endpoint, order, err := nextHandover(ctx, lookup, current, trail, installation, base, key, floor)
 		if err != nil {
 			return Trail{}, err
 		}
 		if order == 0 {
 			return trail, nil
 		}
-		trail, current, prior = next, endpoint, order
+		trail, current, floor = next, endpoint, order
 	}
 }
 
@@ -126,7 +129,7 @@ func CheckRestoredDestination(ctx context.Context, endpoint HandoverReplica, des
 	base Head, key ed25519.PublicKey, requireArrival bool,
 ) error {
 	trail, _, err := readDestinationTrail(ctx, func(work.Digest) (HandoverReplica, error) { return endpoint, nil },
-		destination, installation, base, key)
+		destination, installation, base, key, nil)
 	if err != nil {
 		return err
 	}
@@ -137,7 +140,7 @@ func CheckRestoredDestination(ctx context.Context, endpoint HandoverReplica, des
 }
 
 func readDestinationTrail(ctx context.Context, lookup HandoverLookup, location work.Digest, installation work.ID,
-	base Head, key ed25519.PublicKey,
+	base Head, key ed25519.PublicKey, readBackup CheckpointPage,
 ) (Trail, HandoverReplica, error) {
 	endpoint, err := lookup(location)
 	if err != nil {
@@ -148,7 +151,13 @@ func readDestinationTrail(ctx context.Context, lookup HandoverLookup, location w
 		return Trail{}, nil, errors.Join(ErrCheckpoint, errDestinationUnavailable, err)
 	}
 	if end < base.Sequence {
-		return Trail{}, nil, ErrCheckpoint
+		if err := supplementCheckpointPrefix(ctx, endpoint, installation, end, base, readBackup); err != nil {
+			return Trail{}, nil, err
+		}
+		end, err = endpoint.CheckpointEnd(ctx)
+		if err != nil || end < base.Sequence {
+			return Trail{}, nil, errors.Join(ErrCheckpoint, err)
+		}
 	}
 	trail := Trail{Final: location, Head: base}
 	if base.Sequence > 0 {
@@ -192,17 +201,20 @@ func lastArrival(trail Trail, installation work.ID) uint64 {
 }
 
 func nextHandover(ctx context.Context, lookup HandoverLookup, current HandoverReplica, trail Trail, installation work.ID,
-	base Head, key ed25519.PublicKey, prior uint64,
+	base Head, key ed25519.PublicKey, floor uint64,
 ) (Trail, HandoverReplica, uint64, error) {
 	intents, err := readHandovers(ctx, current, installation, trail.Final, key)
 	if err != nil {
 		return Trail{}, nil, 0, err
 	}
 	for _, intent := range intents {
-		if intent.Sequence < base.Sequence || intent.Sequence+1 <= prior {
+		if intent.Sequence < floor {
 			continue
 		}
-		next, endpoint, err := readDestinationTrail(ctx, lookup, intent.Destination, installation, base, key)
+		if !trail.hasHandoverHead(base, intent) {
+			return Trail{}, nil, 0, ErrCheckpoint
+		}
+		next, endpoint, err := readDestinationTrail(ctx, lookup, intent.Destination, installation, base, key, nil)
 		if err != nil {
 			return Trail{}, nil, 0, errors.Join(ErrCheckpoint, err)
 		}
@@ -221,6 +233,14 @@ func nextHandover(ctx context.Context, lookup HandoverLookup, current HandoverRe
 		}
 	}
 	return Trail{}, nil, 0, nil
+}
+
+func (t Trail) hasHandoverHead(base Head, intent Handover) bool {
+	if intent.Sequence == base.Sequence {
+		return intent.HeadDigest == base.Digest
+	}
+	index := intent.Sequence - base.Sequence - 1
+	return index < uint64(len(t.Entries)) && t.Entries[index].Digest == intent.HeadDigest
 }
 
 func readHandovers(ctx context.Context, remote HandoverReplica, installation work.ID, source work.Digest, key ed25519.PublicKey) ([]Handover, error) {

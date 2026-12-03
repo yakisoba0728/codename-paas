@@ -65,7 +65,10 @@ func loadRestoredCheckpointTrail(ctx context.Context, store *postgres.Store, ins
 	}
 	lookup, close := command.lookupCheckpointReplica(location, start, catalog)
 	defer close()
-	trail, err := recovery.FollowHandovers(ctx, lookup, start, options.fallback, installation, base, key)
+	readBackup := func(ctx context.Context, after uint64) (recovery.CheckpointBatch, error) {
+		return store.ReadCheckpointBatch(ctx, installation, after)
+	}
+	trail, err := recovery.FollowHandovers(ctx, lookup, start, options.fallback, installation, base, key, readBackup)
 	if err != nil || trail.Head == (recovery.Head{}) || (options.expectedSet && trail.Head != options.head) {
 		return recovery.Trail{}, errors.Join(recovery.ErrCheckpoint, err)
 	}

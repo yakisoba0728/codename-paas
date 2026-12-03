@@ -34,7 +34,11 @@ func TestRecoveryTargetsExclusion(t *testing.T) {
 	installBackupSchema(t, ctx, admin)
 	installRecoveryTargetsSchema(t, ctx, admin)
 	seedRecoveryTargets(t, ctx, admin)
-	local := openTargetRole(t, ctx, admin, dsn, postgres.Recovery)
+	recoveryDSN := targetRoleDSN(t, ctx, admin, dsn, postgres.Recovery)
+	t.Run("ProviderRecoveryCanOnlyDeactivate", func(t *testing.T) {
+		assertRecoveryProviderDeactivation(t, ctx, recoveryDSN)
+	})
+	local := openTargetStore(t, ctx, recoveryDSN, postgres.Recovery)
 	service, err := postgres.NewLocalRecoveryStore(local)
 	must(t, err)
 	must(t, service.LockImportedArchive(ctx, installation, 2))
@@ -71,7 +75,7 @@ func TestRecoveryTargetsExclusion(t *testing.T) {
 
 func installRecoveryTargetsSchema(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 	t.Helper()
-	for _, migration := range []string{"recovery_revocation_permissions", "recovery_execution_read", "recovery_targets", "recovery_provider_exclusion_fence"} {
+	for _, migration := range []string{"recovery_revocation_permissions", "recovery_execution_read", "recovery_targets", "recovery_provider_exclusion_fence", "recovery_provider_shutdown"} {
 		applyRecoveryMigration(t, ctx, conn, migration)
 	}
 }
@@ -337,5 +341,43 @@ func checkExcludedTargetPolicies(t *testing.T, ctx context.Context, signerDSN, a
 				t.Fatalf("expected SQLSTATE %s, got %v", test.code, err)
 			}
 		})
+	}
+}
+
+func assertRecoveryProviderDeactivation(t *testing.T, ctx context.Context, login string) {
+	t.Helper()
+	conn, err := pgx.Connect(ctx, login)
+	must(t, err)
+	t.Cleanup(func() { _ = conn.Close(context.WithoutCancel(ctx)) })
+	tx, err := conn.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	_, err = tx.Exec(ctx, "SET LOCAL ROLE codename_recovery")
+	must(t, err)
+	_, err = tx.Exec(ctx, "SELECT set_config('app.installation_id',$1,true),set_config('app.org_id',$2,true)",
+		installation.String(), restoreOrg)
+	must(t, err)
+	const account = "00000000-0000-4000-8000-000000000043"
+	const where = " WHERE org_id=$1 AND id=$2"
+	const update = "UPDATE codename.provider_accounts SET "
+	rows, err := tx.Exec(ctx, update+"active=false"+where, restoreOrg, account)
+	must(t, err)
+	if rows.RowsAffected() != 1 {
+		t.Fatalf("deactivation affected %d rows", rows.RowsAffected())
+	}
+	for _, denied := range []string{update + "active=true", update + "name='denied'", "DELETE FROM codename.provider_accounts"} {
+		savepoint, err := tx.Begin(ctx)
+		must(t, err)
+		_, err = savepoint.Exec(ctx, denied+where, restoreOrg, account)
+		var databaseError *pgconn.PgError
+		if !errors.As(err, &databaseError) || databaseError.Code != "42501" {
+			t.Errorf("%s returned %v, want insufficient privilege", denied, err)
+		}
+		must(t, savepoint.Rollback(ctx))
+	}
+	var active bool
+	must(t, tx.QueryRow(ctx, "SELECT active FROM codename.provider_accounts"+where, restoreOrg, account).Scan(&active))
+	if active {
+		t.Fatal("recovery role reactivated the provider")
 	}
 }
