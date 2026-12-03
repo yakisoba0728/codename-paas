@@ -95,7 +95,11 @@ RUN wget -O /tmp/APKINDEX.tar.gz https://dl-cdn.alpinelinux.org/alpine/latest-st
 		assertEmpty(t, artifactDir)
 	})
 	t.Run("kills a running build and removes its volume", func(t *testing.T) {
-		testCancelBuild(t, ctx, docker, builder, request)
+		testCancelBuild(t, ctx, docker, builder, request, false)
+		assertEmpty(t, artifactDir)
+	})
+	t.Run("cancels the export when the network namespace anchor stops", func(t *testing.T) {
+		testCancelBuild(t, ctx, docker, builder, request, true)
 		assertEmpty(t, artifactDir)
 	})
 }
@@ -203,7 +207,7 @@ func assertBlockedPackets(t *testing.T, counters string) {
 	t.Log("firewall rejected all protected and special-use IPv4 probes, including a DNS answer in 192.168.0.0/16")
 }
 
-func testCancelBuild(t *testing.T, ctx context.Context, docker dockerLab, builder *buildkit.Builder, request buildkit.Request) {
+func testCancelBuild(t *testing.T, ctx context.Context, docker dockerLab, builder *buildkit.Builder, request buildkit.Request, stopNetwork bool) {
 	t.Helper()
 	writeDockerfile(t, request.ContextDir, dockerBase+`RUN ["/busybox", "sleep", "120"]`+"\n")
 	buildCtx, stop := context.WithCancel(ctx)
@@ -240,11 +244,22 @@ func testCancelBuild(t *testing.T, ctx context.Context, docker dockerLab, builde
 	if volume == "" {
 		t.Fatal("expected BuildKit state volume")
 	}
-	stop()
-	err := <-finished
-	completed = true
-	if !errors.Is(err, context.Canceled) || errors.Is(err, buildkit.ErrCleanup) {
-		t.Fatalf("canceled build: %v", err)
+	want := context.Canceled
+	if stopNetwork {
+		name := strings.TrimPrefix(docker.must(t, ctx, "container", "inspect", "--format={{.Name}}", id), "/")
+		docker.must(t, ctx, "container", "stop", "--time=0", name+"-net")
+		want = buildkit.ErrBuild
+	} else {
+		stop()
+	}
+	select {
+	case err := <-finished:
+		completed = true
+		if !errors.Is(err, want) || errors.Is(err, buildkit.ErrCleanup) {
+			t.Fatalf("canceled build: %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("build continued after cancellation")
 	}
 	if got := docker.must(t, ctx, "container", "ls", "-aq", "--filter=id="+id); got != "" {
 		t.Fatalf("container survived cancellation: %s", got)
