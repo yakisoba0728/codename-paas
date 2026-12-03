@@ -47,27 +47,9 @@ func postgresConnection(dsn, passfile string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	query, err := url.ParseQuery(connection.RawQuery)
+	query, err := postgresOptions(connection)
 	if err != nil {
-		return "", ErrPostgres
-	}
-	for key, values := range query {
-		switch key {
-		case "host":
-			if len(values) != 1 || connection.Host != "" ||
-				!filepath.IsAbs(values[0]) || filepath.Clean(values[0]) != values[0] || strings.Contains(values[0], ",") {
-				return "", ErrPostgres
-			}
-		case "sslmode", "sslrootcert", "sslcert", "sslkey", "connect_timeout":
-			if len(values) != 1 || values[0] == "" {
-				return "", ErrPostgres
-			}
-		default:
-			return "", ErrPostgres
-		}
-	}
-	if connection.Hostname() == "" && query.Get("host") == "" {
-		return "", ErrPostgres
+		return "", err
 	}
 	if query.Get("sslmode") == "" {
 		query.Set("sslmode", "verify-full")
@@ -81,6 +63,32 @@ func postgresConnection(dsn, passfile string) (string, error) {
 		return "", ErrPostgres
 	}
 	return connection.String(), nil
+}
+
+func postgresOptions(connection *url.URL) (url.Values, error) {
+	query, err := url.ParseQuery(connection.RawQuery)
+	if err != nil {
+		return nil, ErrPostgres
+	}
+	for key, values := range query {
+		if len(values) != 1 || values[0] == "" {
+			return nil, ErrPostgres
+		}
+		switch key {
+		case "host", "sslmode", "sslrootcert", "sslcert", "sslkey", "connect_timeout":
+		default:
+			return nil, ErrPostgres
+		}
+	}
+	socket := query.Get("host")
+	if socket == "" {
+		if connection.Hostname() == "" {
+			return nil, ErrPostgres
+		}
+	} else if connection.Host != "" || !filepath.IsAbs(socket) || filepath.Clean(socket) != socket || strings.Contains(socket, ",") {
+		return nil, ErrPostgres
+	}
+	return query, nil
 }
 
 func validatePassfile(passfile string) error {

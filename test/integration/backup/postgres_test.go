@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -185,6 +186,12 @@ func checkBackupACL(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 	must(t, err)
 	_, err = conn.Exec(ctx, string(sql))
 	must(t, err)
+	var bypass []string
+	must(t, conn.QueryRow(ctx, "SELECT array_agg(rolname::text ORDER BY rolname) FROM pg_roles WHERE rolbypassrls AND NOT rolsuper").Scan(&bypass))
+	if !slices.Equal(bypass, []string{"codename_backup"}) {
+		t.Fatalf("non-superuser BYPASSRLS roles = %v", bypass)
+	}
+	t.Log("codename_backup is the sole non-superuser BYPASSRLS role")
 	var unprotected int
 	must(t, conn.QueryRow(ctx, `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
 		WHERE n.nspname IN ('codename','codename_queue') AND c.relkind IN ('r','p')
