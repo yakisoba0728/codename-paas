@@ -140,21 +140,78 @@ func rotateDatabaseLogins(ctx context.Context, dsn string, installation work.ID,
 		if err := requireLoginAuthority(ctx, conn); err != nil {
 			return err
 		}
-		if err := disablePreviousDatabaseLogins(ctx, conn, installation, logins, authorize); err != nil {
-			return err
-		}
-		if err := endRetiredDatabaseSessions(ctx, conn, logins); err != nil {
-			return err
-		}
-		if err := waitDatabaseLock(ctx, conn, "database login rotation", databaseLoginLock); err != nil {
-			return err
-		}
-		return replaceDatabaseLogins(ctx, conn, installation, logins, authorize, apply)
+		return withoutPreviousLoginBlockers(ctx, dsn, conn, logins, func() error {
+			if err := disablePreviousDatabaseLogins(ctx, conn, installation, logins, authorize); err != nil {
+				return err
+			}
+			if err := endRetiredDatabaseSessions(ctx, conn, logins); err != nil {
+				return err
+			}
+			if err := waitDatabaseLock(ctx, conn, "database login rotation", databaseLoginLock); err != nil {
+				return err
+			}
+			return replaceDatabaseLogins(ctx, conn, installation, logins, authorize, apply)
+		})
 	})
+}
+
+// withoutPreviousLoginBlockers runs the rotation on conn while a second connection ends every
+// previous-login session that blocks it. The previous logins can connect until NOLOGIN commits,
+// so the rotation keeps its place in the lock queue instead of retrying behind them.
+func withoutPreviousLoginBlockers(ctx context.Context, dsn string, conn *pgx.Conn, logins []LoginReplacement, rotate func() error) error {
+	previous := make([]string, 0, len(logins))
+	for _, login := range logins {
+		previous = append(previous, login.Previous)
+	}
+	return checkExternalDatabase(ctx, dsn, func(ctx context.Context, guard *pgx.Conn) error {
+		rotation, done := conn.PgConn().PID(), make(chan error, 1)
+		go func() { done <- rotate() }()
+		ticker := time.NewTicker(25 * time.Millisecond)
+		defer ticker.Stop()
+		var other string
+		for {
+			select {
+			case err := <-done:
+				if err != nil && ctx.Err() != nil && other != "" {
+					return fmt.Errorf("%w: blocked by %s", err, other)
+				}
+				return err
+			case <-ticker.C:
+				if blocker, err := endPreviousLoginBlockers(ctx, guard, rotation, previous); err == nil {
+					other = blocker
+				}
+			}
+		}
+	})
+}
+
+// endPreviousLoginBlockers returns a blocking session that is not a previous login's to end.
+func endPreviousLoginBlockers(ctx context.Context, guard *pgx.Conn, rotation uint32, previous []string) (string, error) {
+	rows, err := guard.Query(ctx, `SELECT a.pid, coalesce(a.usename::text, a.backend_type),
+			CASE WHEN a.usename=ANY($2::name[]) THEN pg_terminate_backend(a.pid) ELSE false END
+		FROM pg_stat_activity a WHERE a.pid=ANY(pg_blocking_pids($1))`, int64(rotation), previous)
+	if err != nil {
+		return "", err
+	}
+	var other, login string
+	var pid int64
+	var ended bool
+	_, err = pgx.ForEachRow(rows, []any{&pid, &login, &ended}, func() error {
+		if !ended {
+			other = fmt.Sprintf("session %d of login %q", pid, login)
+		}
+		return nil
+	})
+	return other, err
 }
 
 func disablePreviousDatabaseLogins(ctx context.Context, conn *pgx.Conn, installation work.ID, logins []LoginReplacement, authorize loginRotationStep) error {
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		// A previous login may change its own role row. Holding the catalog makes such a change
+		// wait behind NOLOGIN instead of failing it when the other transaction commits first.
+		if _, err := tx.Exec(ctx, "LOCK TABLE pg_catalog.pg_authid IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+			return databaseError("could not lock the database role catalog", err)
+		}
 		previous := loginInventory(logins, false)
 		if err := checkDatabaseMemberships(ctx, tx, previous, true); err != nil {
 			return err
