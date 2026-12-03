@@ -301,3 +301,15 @@ func (s *State) completeTarget(command Command) {
 		r.Status = Successful
 	}
 }
+
+// StopBeforeEffect ends a reviewed hold at a boundary where the current
+// command never left the control plane. Earlier observed effects are kept.
+func (s *State) StopBeforeEffect(operation work.ID) error {
+	r := s.Run
+	if r == nil || r.Plan.OperationID != operation || r.Status != Pending || !r.UncertainAt.IsZero() {
+		return errcode.WORK002
+	}
+	r.Current = nil
+	r.fail()
+	return nil
+}

@@ -171,6 +171,12 @@ func applyTag(plan server.ChangePlan) map[string]string {
 func (f *apiFixture) proveHeldResolution(t *testing.T, ctx context.Context, backend *postgres.IdentityStore, auth *identity.Service,
 	scope model.TenantScope, session ports.HumanSession, clock *testClock, id model.PlanID) ports.StepUpToken {
 	t.Helper()
+	return f.proveHeldResolutionApply(t, ctx, backend, auth, scope, session, clock, id, work.ID{}, f.step+14)
+}
+
+func (f *apiFixture) proveHeldResolutionApply(t *testing.T, ctx context.Context, backend *postgres.IdentityStore, auth *identity.Service,
+	scope model.TenantScope, session ports.HumanSession, clock *testClock, id model.PlanID, approval work.ID, step int64) ports.StepUpToken {
+	t.Helper()
 	var intent ports.ActionIntent
 	store := postgres.NewPlanStore(backend, nil)
 	require(t, backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
@@ -186,9 +192,9 @@ func (f *apiFixture) proveHeldResolution(t *testing.T, ctx context.Context, back
 		if err != nil {
 			return err
 		}
-		intent, err = plans.ApplyIntent(plan, metadata, work.ID{})
+		intent, err = plans.ApplyIntent(plan, metadata, approval)
 		return err
 	}))
-	clock.now = time.Unix((f.step+14)*30, 0)
-	return f.proveIntent(t, ctx, auth, session, intent, f.step+14)
+	clock.now = time.Unix(step*30, 0)
+	return f.proveIntent(t, ctx, auth, session, intent, step)
 }

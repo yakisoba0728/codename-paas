@@ -13,6 +13,14 @@ type DeploymentSource struct {
 	PushCredential     ID
 	Image              Digest
 	Git                *DeploymentGitSource
+	Secrets            []SupplySecret
+}
+
+type SupplySecret struct {
+	Service    ID
+	Binding    SecretVersionRef
+	Name       string
+	Generation work.Generation
 }
 
 type DeploymentGitSource struct {

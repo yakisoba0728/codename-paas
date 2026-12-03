@@ -137,6 +137,9 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[s
 	})
 
 	f.checkReleaseProcess(t, admin, ctx, backend, auth, human, session, sessionToken, clock)
+	t.Run("SourceIntake", func(t *testing.T) {
+		f.checkSupplyIntake(t, ctx, admin, store, backend, auth, human, key)
+	})
 }
 
 func (f *apiFixture) checkStoreScope(t *testing.T, store *postgres.Store, backend *postgres.IdentityStore,

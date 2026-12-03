@@ -126,6 +126,9 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 	f.checkReleaseRollback(t, admin, ref, app, revision, application, humanToken)
 	f.checkPersistedHeldResolution(t, admin, ctx, backend, auth, scope, session, clock, app, revision, application, humanToken)
 	f.checkRestartPlanAPI(t, admin, ref, app, application, aiToken)
+	t.Run("HeldSkipAndRollback", func(t *testing.T) {
+		f.checkHeldExecution(t, admin, ctx, backend, auth, scope, session, clock, app, revision, application, humanToken)
+	})
 	t.Log("HTTP process: deployment plan, If-Match, human approval, apply replay, mixed release history and placement rollback verified")
 }
 

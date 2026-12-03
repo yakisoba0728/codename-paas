@@ -72,9 +72,7 @@ func (c RegistryCollection) WithDigest(ctx context.Context, digest work.Digest, 
 		if deleted {
 			return nil
 		}
-		return databaseError("could not reserve registry collection", q.ClaimRegistryCollection(ctx, sqlgen.ClaimRegistryCollectionParams{
-			OrgID: args.OrgID, RegistryID: args.RegistryID, Digest: args.Digest,
-		}))
+		return databaseError("could not reserve registry collection", q.ClaimRegistryCollection(ctx, sqlgen.ClaimRegistryCollectionParams(args)))
 	})
 	if err != nil || deleted {
 		return err
@@ -88,9 +86,7 @@ func (c RegistryCollection) WithDigest(ctx context.Context, digest work.Digest, 
 		if err := remove(ctx); err != nil {
 			return err
 		}
-		count, err := q.CompleteRegistryCollection(ctx, sqlgen.CompleteRegistryCollectionParams{
-			OrgID: args.OrgID, RegistryID: args.RegistryID, Digest: args.Digest,
-		})
+		count, err := q.CompleteRegistryCollection(ctx, sqlgen.CompleteRegistryCollectionParams(args))
 		return affected("could not record registry collection", count, err)
 	})
 }

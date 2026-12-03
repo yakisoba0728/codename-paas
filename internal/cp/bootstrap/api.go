@@ -334,11 +334,15 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind,
 			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
 	}
+	supplyIntake, err := configuredSupplyIntake(os.Getenv("CODENAME_SUPPLY_INTAKE"), os.Getenv("CODENAME_OCI_TRUST_KEYS_FILE"))
+	if err != nil {
+		return err
+	}
 	server, err := StartReleaseAPI(ctx, config, deps, ReleaseDependencies{
 		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret,
 		StepUp: identityService, Confirmation: identityService.ConsumeConfirmationInTx,
 		GitHubIntake:    cpipc.Endpoint{Path: env.webhookSocket, PeerUID: env.webhookUID},
-		GitHubPrincipal: model.SubjectID(env.installation),
+		GitHubPrincipal: model.SubjectID(env.installation), SupplyIntake: supplyIntake,
 	})
 	if err != nil {
 		return err

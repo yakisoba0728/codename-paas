@@ -39,6 +39,7 @@ type WorkerDependencies struct {
 	ResolveProvider   func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
 	GitHub            *supply.Webhooks
 	GitHubPolling     *GitHubPolling
+	Supply            *supply.Effects
 	RegistryGC        *rollout.ImageGC
 	RegistryGCAccount *RegistryGCAccount
 	RegistryDeleter   *registry.Deleter
@@ -66,11 +67,7 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		return err
 	}
 	defer store.Close()
-	riverConfig := queue.RiverConfig{}
-	if err := configureGitHubSupply(&riverConfig, store, config.GitHubIntake, deps.GitHub, deps.GitHubPolling); err != nil {
-		return err
-	}
-	riverConfig.CollectRegistryImages, err = configureRegistryCollection(store, deps.RegistryGCAccount, deps.RegistryGC, deps.RegistryDeleter)
+	riverConfig, err := workerSupplyConfig(config, deps, store)
 	if err != nil {
 		return err
 	}
@@ -78,12 +75,9 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	if err != nil {
 		return err
 	}
-	handle, err := providerDispatch(config, deps, store, deps.Dispatch(store, signer))
+	handle, err := workerDispatch(config, deps, store, principal, signer)
 	if err != nil {
 		return err
-	}
-	if deps.Deployments != nil {
-		handle = DeploymentDispatch(store, principal, deps.Deployments, deps.DeploymentIssuer, handle)
 	}
 	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier}
 	loop := worker.Worker{

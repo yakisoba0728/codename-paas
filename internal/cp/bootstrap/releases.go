@@ -22,6 +22,10 @@ import (
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
+type SupplyIntakeConfig struct {
+	OCIVerifier ports.OCIProofVerifier
+}
+
 type ReleaseDependencies struct {
 	Store           *postgres.Store
 	Identity        *postgres.IdentityStore
@@ -32,6 +36,7 @@ type ReleaseDependencies struct {
 	Confirmation    plans.Confirmation
 	Held            deploy.HeldRows
 	GitHubIntake    cpipc.Endpoint
+	SupplyIntake    *SupplyIntakeConfig
 	GitHubPrincipal ports.SubjectID
 }
 
@@ -39,7 +44,10 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	if releases.Store == nil || releases.Identity == nil || deps.Identity == nil {
 		return nil, errcode.REQ006
 	}
-	deployments := postgres.DeploymentStore{}
+	if releases.SupplyIntake != nil && releases.GitHubIntake == (cpipc.Endpoint{}) {
+		return nil, cpipc.ErrConfig
+	}
+	deployments := postgres.DeploymentStore{SourceIntake: releases.SupplyIntake != nil}
 	backing := postgres.NewPlanStore(releases.Identity, postgres.PlanEvaluator(deployments.Evaluate))
 	held := releases.Held
 	if held == nil {
@@ -82,15 +90,7 @@ func startReleaseWithGitHubIntake(ctx context.Context, config APIConfig, deps AP
 	}
 	run, cancel := context.WithCancel(ctx)
 	ids := id.Random{}
-	admit := releases.Store.GitHubBuildIntake(ids)
-	ipc, err := cpipc.StartGitHubIntake(run, releases.GitHubIntake, cpipc.GitHubLookupHandlers{
-		Begin: func(ctx context.Context, key ports.GitHubLookupKey) (ports.GitHubLookupFence, error) {
-			return releases.Store.BeginGitHubLookup(ctx, releases.Installation, actor, key)
-		},
-		Complete: func(ctx context.Context, head ports.GitHubHeadObservation) (ports.GitHubLookupResult, error) {
-			return releases.Store.AdmitGitHubHead(ctx, releases.Installation, actor, head, ids, admit)
-		},
-	})
+	ipc, err := releaseSourceIntake(run, releases, actor, ids)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -133,4 +133,29 @@ func NewReleaseWorker(store *postgres.Store, approved rollout.Approval, dispatch
 		return rollout.Worker{}, errcode.REQ006
 	}
 	return rollout.Worker{Approval: approved, Dispatch: dispatch, Store: rolloutStore{store}}, nil
+}
+
+func releaseSourceIntake(ctx context.Context, releases ReleaseDependencies, actor ports.Principal, ids ports.IDSource) (*cpipc.Server, error) {
+	admit := releases.Store.GitHubBuildIntake(ids)
+	if releases.SupplyIntake != nil {
+		admit = releases.Store.GitHubSourceIntake(ids)
+	}
+	headIntake := cpipc.GitHubLookupHandlers{
+		Begin: func(ctx context.Context, key ports.GitHubLookupKey) (ports.GitHubLookupFence, error) {
+			return releases.Store.BeginGitHubLookup(ctx, releases.Installation, actor, key)
+		},
+		Complete: func(ctx context.Context, head ports.GitHubHeadObservation) (ports.GitHubLookupResult, error) {
+			return releases.Store.AdmitGitHubHead(ctx, releases.Installation, actor, head, ids, admit)
+		},
+	}
+	if releases.SupplyIntake == nil {
+		return cpipc.StartGitHubIntake(ctx, releases.GitHubIntake, headIntake)
+	}
+	source, err := releases.Store.NewSupplyIntake(releases.Installation, actor, ids, releases.SupplyIntake.OCIVerifier)
+	if err != nil {
+		return nil, err
+	}
+	return cpipc.StartSupplyIntake(ctx, releases.GitHubIntake, headIntake, cpipc.SupplyHandlers{
+		Load: source.Load, Finalize: source.Finalize,
+	})
 }

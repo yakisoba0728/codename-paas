@@ -43,6 +43,7 @@ type ChangeUnit struct {
 }
 
 type Boundary struct {
+	RequireApproval bool
 	Access          policy.Access
 	Resource        ports.ScopedResource
 	Policy          ports.PolicySnapshot

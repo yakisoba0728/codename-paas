@@ -369,6 +369,7 @@ deps:
     - tailscale
     - github
     - registry
+    - builder
     - backup
     - egress
     - domain-audit

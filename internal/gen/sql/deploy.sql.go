@@ -324,7 +324,7 @@ func (q *Queries) ReadDeployTargetVersions(ctx context.Context, arg ReadDeployTa
 
 const readReleaseForOperation = `-- name: ReadReleaseForOperation :one
 SELECT id, project_id, environment_id, subject_id
-FROM operations WHERE org_id = $1 AND plan_id = $2 AND phase = 'Queued' AND release_id IS NULL
+FROM operations WHERE org_id = $1 AND plan_id = $2 AND phase IN ('Queued','Resolve','Build','Publish') AND release_id IS NULL
 `
 
 type ReadReleaseForOperationParams struct {
@@ -476,7 +476,7 @@ WHERE app.org_id = $1 AND app.project_id = $2 AND app.environment_id = $3 AND ap
     AND head.source_ref = CASE WHEN left(src.approved_branch, 11) = 'refs/heads/' THEN src.approved_branch
         ELSE 'refs/heads/' || src.approved_branch END
     AND head.head_sha = $5::text AND r.source_sha = head.head_sha
-    AND artifact.source_sha = head.head_sha AND artifact.registry_id = app.registry_id
+    AND (artifact.source_sha = head.head_sha OR r.verified_build_ref IS NOT NULL) AND artifact.registry_id = app.registry_id
 ORDER BY r.created_at DESC, r.id DESC LIMIT 1
 `
 

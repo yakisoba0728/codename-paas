@@ -1,0 +1,248 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/adapters/registry"
+	"github.com/codename-dev/codename/internal/domain/audit"
+	"github.com/codename-dev/codename/internal/domain/identity"
+	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/domain/plans/deploy"
+	"github.com/codename-dev/codename/internal/domain/policy"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/clock"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/id"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/jackc/pgx/v5"
+)
+
+type supplyFixture struct {
+	ctx       context.Context
+	admin     *pgx.Conn
+	scope     ports.TenantScope
+	actor     ports.Principal
+	app       work.ID
+	registry  work.ID
+	source    work.ID
+	intake    postgres.SupplyIntake
+	service   *plans.Service
+	signature ed25519.PrivateKey
+}
+
+func (f *apiFixture) checkSupplyIntake(t *testing.T, ctx context.Context, admin *pgx.Conn, store *postgres.Store,
+	backend *postgres.IdentityStore, auth *identity.Service, human ports.TenantScope, key secretvalue.Value) {
+	t.Helper()
+	ref := human.Ref()
+	fixture := supplyFixture{ctx: ctx, admin: admin}
+	require(t, admin.QueryRow(ctx, `SELECT project_id::text, environment_id::text, id::text, registry_id::text, source_id::text
+FROM codename.applications WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
+		(*stringID)(&ref.ProjectID), (*stringID)(&ref.EnvironmentID), (*stringID)(&fixture.app),
+		(*stringID)(&fixture.registry), (*stringID)(&fixture.source)))
+	var err error
+	fixture.scope, err = model.NewTenantScope(human.Subject(), work.ScopeEnvironment, ref)
+	require(t, err)
+	fixture.actor, err = model.NewSubject(model.SubjectID(newFixtureID(t)), model.SubjectSystem)
+	require(t, err)
+	pub, priv, err := ed25519.GenerateKey(nil)
+	require(t, err)
+	fixture.signature = priv
+	fixture.exec(t, "UPDATE codename.installations SET issuance_locked=false WHERE id=$1", ref.InstallationID.String())
+	defer clear(priv)
+	keys := registry.OCIKeys(func(org, registry work.ID, generation work.Generation) (ed25519.PublicKey, bool) {
+		return pub, org == ref.OrganizationID && registry == fixture.registry && generation == 1
+	})
+	fixture.intake, err = store.NewSupplyIntake(ref.InstallationID, fixture.actor, id.Random{}, keys)
+	require(t, err)
+	deployments := postgres.DeploymentStore{SourceIntake: true}
+	planRows := postgres.NewPlanStore(backend, deployments.Evaluate)
+	planStore := deploy.Store{Plans: planRows, Deployments: deployments}
+	auditor := audit.New(backend, func(action model.Action) bool { _, found := policy.Lookup(action); return found })
+	fixture.service, err = plans.New(planRows, planStore, planStore.Registry(nil), auditor, clock.Real{}, id.Random{},
+		auth, auth.ConsumeConfirmationInTx, key)
+	require(t, err)
+	t.Run("SignedOCI", fixture.checkOCI)
+	t.Run("GitPoolAndReceipt", func(t *testing.T) { fixture.checkGit(t, store, f.workerDSN) })
+}
+
+func (f supplyFixture) exec(t *testing.T, statement string, args ...any) {
+	t.Helper()
+	_, err := f.admin.Exec(f.ctx, statement, args...)
+	require(t, err)
+}
+
+func (f supplyFixture) generation(t *testing.T) work.Generation {
+	t.Helper()
+	var generation int64
+	require(t, f.admin.QueryRow(f.ctx, "SELECT generation FROM codename.applications WHERE org_id=$1 AND id=$2",
+		f.scope.Ref().OrganizationID.String(), f.app.String()).Scan(&generation))
+	return work.Generation(uint64(generation))
+}
+
+func (f supplyFixture) apply(t *testing.T, input deploy.Request) ports.SupplyWorkRef {
+	t.Helper()
+	request := model.RequestID(newFixtureID(t))
+	input.BaseGeneration = f.generation(t)
+	plan, err := f.service.Create(f.ctx, plans.CreateRequest{
+		Scope: f.scope, RequestID: request, Action: deploy.Action, Target: f.app,
+		IdempotencyKey: rand.Text(), Input: input,
+	})
+	require(t, err)
+	applied, err := f.service.Apply(f.ctx, plans.ApplyRequest{Scope: f.scope, RequestID: request,
+		PlanID: plan.ID, IfMatch: plans.ETag(plan.Digest), IdempotencyKey: rand.Text()})
+	require(t, err)
+	return ports.SupplyWorkRef{Organization: f.scope.Ref().OrganizationID, Operation: applied.Operation.ID, TrustGeneration: 1}
+}
+
+func (f supplyFixture) checkOCI(t *testing.T) {
+	image := work.Digest{77}
+	input := deploy.Request{OCI: &deploy.OCIInput{Digest: "sha256:" + image.String(), RegistryRef: &f.registry}}
+	ref := f.apply(t, input)
+	job, err := f.intake.Load(f.ctx, ref)
+	require(t, err)
+	if job == nil || job.Ready || job.Source.Image != image || job.Source.Registry != f.registry || job.Source.Git != nil {
+		t.Fatalf("unexpected approved OCI job: %v", job)
+	}
+	proof := ports.OCIApproval{Platforms: []string{"linux/amd64", "linux/arm64"}}
+	other := *job
+	other.Source.Image[0]++
+	message, err := registry.OCIApprovalMessage(other, proof.Platforms)
+	require(t, err)
+	proof.Signature = ed25519.Sign(f.signature, message)
+	_, err = f.intake.Finalize(f.ctx, ports.SupplyResult{Ref: ref, OCI: &proof})
+	expectCode(t, err, errcode.WORK001)
+	message, err = registry.OCIApprovalMessage(*job, proof.Platforms)
+	require(t, err)
+	proof.Signature = ed25519.Sign(f.signature, message)
+	result := ports.SupplyResult{Ref: ref, OCI: &proof}
+
+	registryBump := "UPDATE codename.registry_accounts SET generation=$1 WHERE org_id=$2 AND id=$3"
+	f.exec(t, registryBump, 2, ref.Organization.String(), f.registry.String())
+	_, err = f.intake.Finalize(f.ctx, result)
+	expectCode(t, err, errcode.PLAN003)
+	f.exec(t, registryBump, 1, ref.Organization.String(), f.registry.String())
+	first, err := f.intake.Finalize(f.ctx, result)
+	require(t, err)
+	replay, err := f.intake.Finalize(f.ctx, result)
+	require(t, err)
+	if first == (work.ID{}) || first != replay {
+		t.Fatalf("revision replay = %s / %s", first, replay)
+	}
+	var notices, stored int
+	require(t, f.admin.QueryRow(f.ctx, "SELECT count(*) FROM codename.outbox WHERE org_id=$1 AND operation_id=$2 AND payload->>'step_no'='2'",
+		ref.Organization.String(), work.ID(ref.Operation).String()).Scan(&notices))
+	require(t, f.admin.QueryRow(f.ctx, "SELECT count(*) FROM codename.artifact_submissions WHERE org_id=$1 AND application_id=$2 AND digest=$3",
+		ref.Organization.String(), f.app.String(), image[:]).Scan(&stored))
+	if notices != 1 || stored != 1 {
+		t.Fatalf("release dispatches=%d and artifacts=%d after replay", notices, stored)
+	}
+	f.apply(t, input)
+}
+
+func (f supplyFixture) checkGit(t *testing.T, store *postgres.Store, workerDSN string) {
+	org := f.scope.Ref().OrganizationID.String()
+	host, pool, other := newFixtureID(t), newFixtureID(t), newFixtureID(t)
+	f.exec(t, "INSERT INTO codename.servers(org_id,id,name,roles,network_provider) VALUES ($1,$2,'supply-builder','{builder}','byo')", org, host.String())
+	for index, poolID := range []work.ID{pool, other} {
+		f.exec(t, "INSERT INTO codename.build_pools(org_id,id,name,architecture,max_concurrent) VALUES ($1,$2,$3,'amd64',1)", org, poolID.String(), []string{"supply-first", "supply-second"}[index])
+		f.exec(t, "INSERT INTO codename.build_pool_members(org_id,pool_id,server_id) VALUES ($1,$2,$3)", org, poolID.String(), host.String())
+	}
+	ref := f.apply(t, deploy.Request{Git: &deploy.GitInput{BuildPoolRef: &pool, SourceSHA: strings.Repeat("4", 40)}})
+	job, err := f.intake.Load(f.ctx, ref)
+	require(t, err)
+	if job == nil || job.Source.Git == nil || job.Source.Git.Pool != pool || job.Source.Git.Builders[0].Server != host {
+		t.Fatalf("did not read the explicitly selected build pool: %v", job)
+	}
+	f.checkPoolLock(t, workerDSN, *job)
+	_, err = f.intake.Finalize(f.ctx, ports.SupplyResult{Ref: ref, VerifiedBuild: newFixtureID(t)})
+	expectCode(t, err, errcode.WORK001)
+
+	// Remove the second eligible pool before using the automatic pool selection.
+	f.exec(t, "DELETE FROM codename.build_pool_members WHERE org_id=$1 AND pool_id=$2", org, other.String())
+	head := ports.GitHubHeadObservation{Organization: f.scope.Ref().OrganizationID,
+		Revision: ports.SourceRevision{Source: ports.SourceConnectionRef(f.source), Ref: "refs/heads/main", Commit: strings.Repeat("6", 40)}}
+	ids := id.Random{}
+	fence, err := store.BeginGitHubLookup(f.ctx, f.scope.Ref().InstallationID, f.actor, ports.GitHubLookupKey{
+		Organization: head.Organization, Source: head.Revision.Source, Ref: head.Revision.Ref,
+	})
+	require(t, err)
+	head.Fence = fence.Number
+	admitted, err := store.AdmitGitHubHead(f.ctx, f.scope.Ref().InstallationID, f.actor, head, ids, store.GitHubSourceIntake(ids))
+	require(t, err)
+	if !admitted.Admitted {
+		t.Fatal("new trusted head did not enqueue a Git build")
+	}
+	var operation work.ID
+	require(t, f.admin.QueryRow(f.ctx, "SELECT id::text FROM codename.operations WHERE org_id=$1 AND subject_id=$2 AND authority='github-trigger'",
+		org, f.app.String()).Scan((*stringID)(&operation)))
+	ref.Operation = ports.OperationID(operation)
+	job, err = f.intake.Load(f.ctx, ref)
+	require(t, err)
+	if job == nil || job.Source.Git == nil || job.Source.Git.Revision != head.Revision || job.Source.Git.Pool != pool {
+		t.Fatalf("wrong draft for a triggered Git build: %v", job)
+	}
+	evidence := f.seedSupplyReceipt(t, *job, host)
+	rev, err := f.intake.Finalize(f.ctx, ports.SupplyResult{Ref: ref, VerifiedBuild: evidence})
+	require(t, err)
+	var sha, proof string
+	require(t, f.admin.QueryRow(f.ctx, "SELECT source_sha, verified_build_ref::text FROM codename.revisions WHERE org_id=$1 AND id=$2",
+		org, rev.String()).Scan(&sha, &proof))
+	if sha != head.Revision.Commit || proof != evidence.String() {
+		t.Fatalf("revision recorded commit and proof %q, %q", sha, proof)
+	}
+}
+
+func (f supplyFixture) checkPoolLock(t *testing.T, workerDSN string, job ports.SupplyJob) {
+	t.Helper()
+	store, err := postgres.OpenWorker(f.ctx, workerDSN, job.Scope.InstallationID, 3, time.Minute)
+	require(t, err)
+	defer store.Close()
+	require(t, store.WithBuildPoolSlot(f.ctx, job, func() error {
+		err := store.WithBuildPoolSlot(f.ctx, job, func() error {
+			t.Error("second worker entered a one-slot pool")
+			return nil
+		})
+		if err != postgres.ErrBuildPoolBusy {
+			t.Errorf("busy build pool = %v", err)
+		}
+		return nil
+	}))
+	require(t, store.WithBuildPoolSlot(f.ctx, job, func() error { return nil }))
+}
+
+func (f supplyFixture) seedSupplyReceipt(t *testing.T, job ports.SupplyJob, host work.ID) work.ID {
+	t.Helper()
+	org, op := job.Ref.Organization.String(), work.ID(job.Ref.Operation).String()
+	target, agent, evidence := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t)
+	// The signer/agent wire round is covered separately. This fixture inserts its
+	// verified receipt projection under the live PostgreSQL foreign keys.
+	f.exec(t, "INSERT INTO codename.targets(org_id,id,runtime,server_id) VALUES ($1,$2,'docker',$3)", org, target, host.String())
+	f.exec(t, `INSERT INTO codename.agents(org_id,id,target_id,approved_roles,public_key_fingerprint,delivery_public_key,enrollment_generation,trust_generation,approved_at)
+VALUES ($1,$2,$3,'{builder}',sha256('supply-agent'),sha256('supply-key'),1,1,now())`, org, agent, target)
+	f.exec(t, `INSERT INTO codename.operation_steps(org_id,operation_id,step_no,target_id,agent_id,work_digest)
+VALUES ($1,$2,1,$3,$4,sha256('build'))`, org, op, target, agent)
+	f.exec(t, `INSERT INTO codename.step_signing_intents(org_id,operation_id,step_no,sequence_no,attempt,target_id,agent_id,role,resource_id,
+resource_generation,resource_fence,work_digest,nonce,authorized_action,canonical_input,issued_at,expires_at,
+policy_generation,enrollment_generation,trust_generation,lease_fence)
+VALUES ($1,$2,1,1,1,$3,$4,'builder',$2,1,1,sha256('build'),sha256($2::uuid::text::bytea),
+'RunBuild','build',now(),now()+interval '10 seconds',1,1,1,1)`, org, op, target, agent)
+	f.exec(t, `INSERT INTO codename.signed_envelopes(org_id,operation_id,step_no,sequence_no,key_id,signature)
+VALUES ($1,$2,1,1,'fixture',decode(repeat('00',64),'hex'))`, org, op)
+	f.exec(t, `INSERT INTO codename.work_receipts(org_id,operation_id,step_no,work_digest,sequence_no,attempt,
+agent_id,target_id,phase,observed_generation,report_counter,report_content_digest,report_digest,report_signing_bytes,report_key_id,report_signature)
+VALUES ($1,$2,1,sha256('build'),1,1,$3,$4,'Completed',1,1,sha256('report'),sha256('report'),'report','fixture',decode(repeat('00',64),'hex'))`, org, op, agent, target)
+	f.exec(t, `INSERT INTO codename.verified_builder_evidence(org_id,id,source_id,operation_id,step_no,sequence_no,approved_ref,verified_commit,image_digest)
+VALUES ($1,$2,$3,$4,1,1,$5,$6,sha256('fresh build'))`, org, evidence.String(), f.source.String(), op,
+		string(job.Source.Git.Revision.Ref), job.Source.Git.Revision.Commit)
+	return evidence
+}

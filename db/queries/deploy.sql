@@ -51,7 +51,7 @@ FROM routes WHERE org_id = $1 AND application_id = $2 ORDER BY id;
 
 -- name: ReadReleaseForOperation :one
 SELECT id, project_id, environment_id, subject_id
-FROM operations WHERE org_id = $1 AND plan_id = $2 AND phase = 'Queued' AND release_id IS NULL;
+FROM operations WHERE org_id = $1 AND plan_id = $2 AND phase IN ('Queued','Resolve','Build','Publish') AND release_id IS NULL;
 
 -- name: InsertAcceptedRelease :exec
 INSERT INTO releases (org_id, project_id, environment_id, application_id, id, revision_id, generation, phase)
@@ -115,5 +115,5 @@ WHERE app.org_id = $1 AND app.project_id = $2 AND app.environment_id = $3 AND ap
     AND head.source_ref = CASE WHEN left(src.approved_branch, 11) = 'refs/heads/' THEN src.approved_branch
         ELSE 'refs/heads/' || src.approved_branch END
     AND head.head_sha = sqlc.arg(commit_sha)::text AND r.source_sha = head.head_sha
-    AND artifact.source_sha = head.head_sha AND artifact.registry_id = app.registry_id
+    AND (artifact.source_sha = head.head_sha OR r.verified_build_ref IS NOT NULL) AND artifact.registry_id = app.registry_id
 ORDER BY r.created_at DESC, r.id DESC LIMIT 1;
