@@ -16,7 +16,10 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
-var errDestinationUnavailable = errors.New("checkpoint destination unavailable")
+var (
+	errDestinationUnavailable = errors.New("checkpoint destination unavailable")
+	errDestinationEmpty       = errors.New("checkpoint destination empty")
+)
 
 const handoverPurpose = "codename/recovery-checkpoint-handover/1\x00"
 
@@ -153,6 +156,10 @@ func readDestinationTrail(ctx context.Context, lookup HandoverLookup, location w
 		return Trail{}, nil, errors.Join(ErrCheckpoint, errDestinationUnavailable, err)
 	}
 	if end < base.Sequence {
+		if end == 0 && readBackup == nil {
+			// Nothing to authenticate: an empty location shows neither the chain nor a branch of it.
+			return Trail{}, nil, errors.Join(ErrCheckpoint, errDestinationEmpty)
+		}
 		if err := supplementCheckpointPrefix(ctx, endpoint, installation, end, base, readBackup); err != nil {
 			return Trail{}, nil, err
 		}
@@ -225,8 +232,12 @@ func nextHandover(ctx context.Context, lookup HandoverLookup, current HandoverRe
 
 // judgeHandovers decides the attempts that left one source at the same head. The chain holds one entry
 // after that head, so a destination that proves the move decides the sequence even when another
-// attempt's destination is gone, and two destinations that prove moves are a fork. Every attempt is
-// read before deciding, so the result does not depend on the order the source lists them in.
+// attempt's destination is unreachable, gone or empty, since those show no history at all. Every
+// destination that can be read must authenticate against the backup head and agree with the source and
+// with every other readable copy wherever they overlap. Anything else is another branch of the signed
+// chain, a second destination proving its own move included, and refuses the restore whatever the
+// other attempts show (12 §8.3). Every attempt is read before deciding, so the result does not depend
+// on the order the source lists them in.
 func judgeHandovers(ctx context.Context, lookup HandoverLookup, trail Trail, installation work.ID,
 	base Head, key ed25519.PublicKey, attempts []Handover,
 ) (Trail, HandoverReplica, uint64, error) {
@@ -236,12 +247,12 @@ func judgeHandovers(ctx context.Context, lookup HandoverLookup, trail Trail, ins
 		}
 	}
 	var (
-		moved    work.Digest
 		next     Trail
 		endpoint HandoverReplica
 		order    uint64
-		unknown  error
+		absent   error
 	)
+	copies := []Trail{trail}
 	judged := make(map[work.Digest]bool, len(attempts))
 	for _, intent := range attempts {
 		if judged[intent.Destination] {
@@ -249,28 +260,37 @@ func judgeHandovers(ctx context.Context, lookup HandoverLookup, trail Trail, ins
 		}
 		judged[intent.Destination] = true
 		candidate, replica, err := readDestinationTrail(ctx, lookup, intent.Destination, installation, base, key, nil)
+		if errors.Is(err, errDestinationUnavailable) || errors.Is(err, errDestinationEmpty) {
+			absent = errors.Join(absent, err)
+			continue
+		}
 		if err != nil {
-			unknown = errors.Join(unknown, err)
-			continue
+			return Trail{}, nil, 0, errors.Join(ErrCheckpoint, err)
 		}
-		event, ok := candidate.provesHandover(base, installation, intent)
-		if !ok {
-			continue
-		}
-		shared := min(len(trail.Entries), len(candidate.Entries))
-		if moved != (work.Digest{}) || shared > 0 && trail.Entries[shared-1].Digest != candidate.Entries[shared-1].Digest {
+		if slices.ContainsFunc(copies, candidate.diverges) {
 			return Trail{}, nil, 0, ErrCheckpoint
 		}
-		moved, next, endpoint, order = intent.Destination, candidate, replica, event.Sequence
+		copies = append(copies, candidate)
+		// Two destinations proving their own moves diverge at T+1, so only one gets this far.
+		if event, ok := candidate.provesHandover(base, installation, intent); ok {
+			next, endpoint, order = candidate, replica, event.Sequence
+		}
 	}
 	switch {
-	case moved != (work.Digest{}):
+	case order != 0:
 		return next, endpoint, order, nil
-	case unknown != nil:
-		return Trail{}, nil, 0, errors.Join(ErrCheckpoint, unknown)
+	case absent != nil:
+		return Trail{}, nil, 0, errors.Join(ErrCheckpoint, absent)
 	default:
 		return Trail{}, nil, 0, nil
 	}
+}
+
+// diverges reports whether two copies authenticated from one head disagree where both hold entries.
+// Each entry's digest covers the one before it, so the last shared entry decides.
+func (t Trail) diverges(other Trail) bool {
+	shared := min(len(t.Entries), len(other.Entries))
+	return shared > 0 && t.Entries[shared-1].Digest != other.Entries[shared-1].Digest
 }
 
 // provesHandover returns the move event that commits intent: the entry right after its head, naming
