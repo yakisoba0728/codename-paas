@@ -8,6 +8,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
+	"github.com/codename-dev/codename/internal/domain/policy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -243,6 +244,7 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 			Subject: row.SubjectID.Bytes, SubjectKind: row.SubjectKind, SubjectName: row.SubjectName,
 			StaleReason: row.StaleReason.String, StaleAt: row.StaleAt.Time, CreatedAt: row.CreatedAt.Time, Impact: row.Impact,
 			Operation: row.OperationID.Bytes, Release: row.ReleaseID.Bytes, Approval: row.ApprovalID.Bytes,
+			FreshMFA: applyFreshMFA(plan, row.TypedInput),
 		}
 		output.Subject = presentedSupplySubject(plan.Action, output.Subject, plan.Scope.OrganizationID)
 		output.Differences, err = presentPlanDiff(plan.Action, row.SanitizedDiff)
@@ -252,6 +254,20 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 		return err
 	})
 	return output, err
+}
+
+// applyFreshMFA reports whether applying the plan asks its author, when a person, to prove fresh MFA. It follows the
+// grounds the plan's authorization uses: the action's rule and the plan's irreversibility, the deployment evidence
+// rule, and the hierarchy input.
+func applyFreshMFA(plan model.ChangePlan, input []byte) bool {
+	if policy.HumanFreshMFA(plan.Action, plan.Irreversible) || deploy.RequiresApplyMFA(plan.Action) {
+		return true
+	}
+	if hierarchySubject(plan.Action) == "" {
+		return false
+	}
+	decoded, err := decodeHierarchyInput(plan.Action, input)
+	return err == nil && hierarchyFreshMFA(plan.Action, decoded)
 }
 
 func presentPlanDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRecord, error) {

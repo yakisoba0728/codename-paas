@@ -130,7 +130,7 @@ func Evaluate(a Access, subject ports.Principal, action model.Action, resource p
 	}
 	switch rule.Permission {
 	case "human", "human-mfa", "human-fresh-mfa":
-		return humanRequirement(a, rule.Permission, action == "planEnvironmentAIPolicy")
+		return humanRequirement(a, rule.Permission, HumanFreshMFA(action, irreversible))
 	case "local-operator", "local-setup", "credentials", "login-proof", "github-signed-trigger", "plan-original:read", "plan-original:apply":
 		return None, errcode.AUTH002
 	}
@@ -147,7 +147,7 @@ func Evaluate(a Access, subject ports.Principal, action model.Action, resource p
 func evaluateCredential(a Access, action model.Action, rule Rule, risk model.Risk, irreversible bool) (Requirement, error) {
 	switch a.Credential {
 	case Human:
-		if irreversible || rule.RequiresApproval {
+		if HumanFreshMFA(action, irreversible) {
 			return FreshMFA, nil
 		}
 	case AI:
@@ -185,17 +185,32 @@ func ciAction(action model.Action) bool {
 	return action == "planArtifactSubmit" || action == "getOperation"
 }
 
-func humanRequirement(a Access, permission string, applyFresh bool) (Requirement, error) {
+func humanRequirement(a Access, permission string, fresh bool) (Requirement, error) {
 	if a.Credential != Human || !slices.Contains(a.Permissions, permission) {
 		return None, errcode.AUTH002
 	}
 	if permission != "human" && !a.MFA {
 		return None, errcode.AUTH003
 	}
-	if permission == "human-fresh-mfa" || applyFresh {
+	if fresh {
 		return FreshMFA, nil
 	}
 	return None, nil
+}
+
+// HumanFreshMFA reports whether a person must prove fresh MFA to apply a plan of action, by the action's rule and
+// the plan's irreversibility. Evaluate requires it on these grounds. A plan boundary can require it for some inputs
+// as well (plans.Boundary.RequireFreshMFA).
+func HumanFreshMFA(action model.Action, irreversible bool) bool {
+	rule, known := Lookup(action)
+	switch {
+	case !known:
+		return false
+	case rule.Permission == "human" || rule.Permission == "human-mfa" || rule.Permission == "human-fresh-mfa":
+		return rule.Permission == "human-fresh-mfa" || action == "planEnvironmentAIPolicy"
+	default:
+		return irreversible || rule.RequiresApproval
+	}
 }
 
 func aiRequirement(a Access, rule Rule, risk model.Risk, irreversible bool) (Requirement, error) {

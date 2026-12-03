@@ -80,7 +80,11 @@ type rows struct {
 func (*rows) AllowApprovedIrreversible(action model.Action) bool {
 	return action == Action || action == "planAppDelete"
 }
-func (*rows) RequireApplyMFA(action model.Action) bool { return action == ResolveHeldAction }
+func (*rows) RequireApplyMFA(action model.Action) bool { return RequiresApplyMFA(action) }
+
+// RequiresApplyMFA reports whether a person applying a deployment plan of action must prove fresh MFA beyond what
+// the action's policy rule asks: resolving a held operation does.
+func RequiresApplyMFA(action model.Action) bool { return action == ResolveHeldAction }
 
 func (r *rows) Boundary(ctx context.Context, subject ports.Principal, action model.Action, resource ports.ScopedResource, input json.RawMessage) (plans.Boundary, error) {
 	base, err := r.Rows.Boundary(ctx, subject, action, resource, input)

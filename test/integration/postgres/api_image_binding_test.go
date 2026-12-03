@@ -73,12 +73,23 @@ func (b *imageBinding) planned(t *testing.T, path string, body any) server.Chang
 	return plan
 }
 
+// accepted applies the plan as its author. Like the CLI, it proves fresh MFA when the plan says its apply asks for it.
 func (b *imageBinding) accepted(t *testing.T, plan server.ChangePlan) server.Operation {
 	t.Helper()
-	return b.applied(t, plan, "")
+	proof := ""
+	if stepUpRequired(plan) {
+		proof = b.applyStepUp(t, plan)
+	}
+	return b.applied(t, plan, proof)
 }
 
-// applied applies the plan as its author, with an action proof when the server demands fresh MFA for it.
+func stepUpRequired(plan server.ChangePlan) bool {
+	return plan.Status != nil && slices.ContainsFunc(plan.Status.Conditions, func(condition server.Condition) bool {
+		return condition.Type == "ApplyStepUpRequired" && condition.Status == "True"
+	})
+}
+
+// applied applies the plan as its author, with the action proof if one is given.
 func (b *imageBinding) applied(t *testing.T, plan server.ChangePlan, proof string) server.Operation {
 	t.Helper()
 	headers := map[string]string{"If-Match": `"` + plan.Status.Digest + `"`, "Idempotency-Key": rand.Text()}
@@ -186,11 +197,19 @@ func (b *imageBinding) registerRegistry(t *testing.T, name, repository string) w
 
 func (b *imageBinding) declareEnvironment(t *testing.T) {
 	t.Helper()
-	b.accepted(t, b.planned(t, b.orgPath+"/projects/plan", map[string]any{"name": "binding", "baseGeneration": 0}))
+	project := b.planned(t, b.orgPath+"/projects/plan", map[string]any{"name": "binding", "baseGeneration": 0})
+	if stepUpRequired(project) {
+		t.Fatal("a project plan says its apply asks for fresh MFA")
+	}
+	b.accepted(t, project)
 	b.project, _ = b.listed(t, b.orgPath+"/projects", "binding")
 	projects := b.orgPath + "/projects/" + b.project.String()
+	// Creating an environment without protection asks for fresh MFA, so the plan has to say so for the CLI to prove it.
 	unprotected := b.planned(t, projects+"/environments/plan", map[string]any{"name": "live", "baseGeneration": 0, "protected": false})
-	b.applied(t, unprotected, b.applyStepUp(t, unprotected))
+	if !stepUpRequired(unprotected) {
+		t.Fatal("the plan of an unprotected environment does not say that its apply asks for fresh MFA")
+	}
+	b.accepted(t, unprotected)
 	b.environment, _ = b.listed(t, projects+"/environments", "live")
 	b.env = projects + "/environments/" + b.environment.String()
 	b.accepted(t, b.planned(t, b.orgPath+"/servers/plan", map[string]any{"name": "binding-node", "baseGeneration": 0,
