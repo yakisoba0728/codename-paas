@@ -54,7 +54,7 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 		Resource: work.ResourceRef{ID: work.ID{0x40}, Generation: 1, Fence: 1},
 		Hostname: "e2e-docker.edge.test",
 	}
-	for _, lab := range labs[:2] {
+	for _, lab := range labs {
 		must(host.NetworkConnect(ctx, uplink.ID, client.NetworkConnectOptions{Container: lab.Name}))
 		t.Cleanup(func() {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -88,11 +88,13 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 	if receipt := must(renderer.ApplySigned(ctx, signed)); !receipt.PublicReadyAt.IsZero() {
 		t.Fatal("different public revision marked ready")
 	}
+	wrongPublicRevision = false
 	path := filepath.Join(root, "dynamic", "route-"+intent.Resource.ID.String()+".yml")
 	second := net.JoinHostPort(intent.Backends[1].Host, strconv.Itoa(int(intent.Backends[1].Port)))
 	waitEdgeMembership(t, ctx, path, second, true, 15*time.Second)
 
 	exerciseUplinkOutages(t, ctx, host, nodes, labs, replicas, request, intent.Hostname, path, second)
+	testControlPlaneRelocation(t, ctx, nodes, replicas, renderer, intent, path)
 }
 
 func startFixtureEdge(t *testing.T, ctx context.Context, host *client.Client, edgeName, networkID string) (string, netip.Addr) {
@@ -136,11 +138,14 @@ func configureFixtureUplinks(t *testing.T, ctx context.Context, host *client.Cli
 	if !filepath.IsAbs(executable) {
 		t.Fatal("CN_TEST_UPLINK_AGENT must name the compiled workload agent")
 	}
-	for i := range nodes[:2] {
+	for i := range nodes {
 		private := must(host.ContainerInspect(ctx, labs[i].Name, client.ContainerInspectOptions{})).Container.NetworkSettings.Networks[edgeName].IPAddress
 		nodes[i].executor = must(dockerexec.New(nodes[i].engine, installationID, nodes[i].target, dockerexec.Options{
 			Uplink: &dockerexec.UplinkOptions{Address: private, Peers: peers, Image: fixtureRepo + "@sha256:" + digest.String(), Executable: executable},
 		}))
+		if i >= len(replicas) {
+			continue
+		}
 		input := placement(nodes[i], 0x41, fixtureRepo, digest)
 		replicas[i] = input
 		planned := plan(t, nodes[i], input)
@@ -208,36 +213,12 @@ func exerciseUplinkOutages(t *testing.T, ctx context.Context, host *client.Clien
 	waitEdgeMembership(t, ctx, path, second, false, 15*time.Second)
 	alive := replicas[0]
 	seen := observe(t, nodes[0], alive)
-	if len(seen.Docker) != 1 || !seen.Docker[0].Running {
+	unused := observe(t, nodes[2], alive)
+	if len(seen.Docker) != 1 || !seen.Docker[0].Running || len(unused.Docker) != 0 {
 		t.Fatalf("미승인 자동 재배치 또는 생존 노드 손실: %+v", seen)
 	}
 	apply(t, nodes[1], failed)
 	waitEdgeMembership(t, ctx, path, second, true, 30*time.Second)
-	retireUplinkFixture(t, nodes[1], failed)
-}
-
-func retireUplinkFixture(t *testing.T, n node, placement runtime.ResolvedPlacement) {
-	t.Helper()
-	relayName := name(placement) + "-uplink"
-	relay := must(n.engine.ContainerInspect(n.ctx, relayName, client.ContainerInspectOptions{})).Container
-	if len(relay.Mounts) != 1 || relay.Mounts[0].Name == "" {
-		t.Fatal("workload uplink fixture has no private executable volume")
-	}
-	placement.Docker.Operation = runtime.DockerRetire
-	placement.Resource.Generation++
-	placement.Resource.Fence++
-	action := must(runtime.NewDockerAction(placement))
-	receipt, err := n.executor.Apply(n.ctx, bind(n.target, action))
-	check(t, err)
-	if receipt.Outcome != runtime.OutcomeObserved || len(observe(t, n, placement).Docker) != 0 {
-		t.Fatalf("retired workload and uplink were still observed: %+v", receipt)
-	}
-	volumes := must(n.engine.VolumeList(n.ctx, client.VolumeListOptions{}))
-	for _, volume := range volumes.Items {
-		if volume.Name == relay.Mounts[0].Name {
-			t.Fatal("retirement left the workload uplink executable volume")
-		}
-	}
 }
 
 func waitEdgeMembership(t *testing.T, ctx context.Context, path, endpoint string, included bool, limit time.Duration) {

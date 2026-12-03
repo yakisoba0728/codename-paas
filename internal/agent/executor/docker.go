@@ -23,7 +23,12 @@ func (b DockerRevisionBinder) Bind(ctx context.Context, wire *workcodec.SignedEn
 	if err != nil {
 		return runtime.VerifiedEnvelope{}, err
 	}
-	action, err := b.revision(wire, key)
+	var action runtime.DockerAction
+	if wire.GetInput().GetRetireRevision() != nil {
+		action, err = b.retirement(wire, key)
+	} else {
+		action, err = b.revision(wire, key)
+	}
 	if err != nil {
 		return runtime.VerifiedEnvelope{}, workcodec.ErrWorkDenied
 	}
@@ -42,24 +47,50 @@ func (b DockerRevisionBinder) revision(wire *workcodec.SignedEnvelope, key work.
 	}
 	port, valid := boundedUint16(ports[0].GetPort())
 	protocol := ports[0].GetProtocol()
-	if !valid || (protocol != "" && protocol != "TCP") || settings.GetNamespace() != "" {
+	if !valid || (protocol != "" && protocol != "TCP" && protocol != "tcp") || settings.GetNamespace() != "" {
 		return runtime.DockerAction{}, workcodec.ErrWorkDenied
 	}
+	placement, err := b.placement(wire, key, input.GetApplicationId(), input.GetRevisionId())
+	if err != nil {
+		return runtime.DockerAction{}, err
+	}
+	placement.ImageDigest = work.Digest(image.GetDigest())
+	placement.Docker.Operation = runtime.DockerEnsure
+	placement.Docker.Repository = image.GetRepository()
+	placement.Docker.Port = port
+	placement.Docker.Replicas = 1
+	return runtime.NewDockerAction(placement)
+}
+
+func (b DockerRevisionBinder) retirement(wire *workcodec.SignedEnvelope, key work.WorkKey) (runtime.DockerAction, error) {
+	input := wire.GetInput().GetRetireRevision()
+	if input.GetServiceId() != wire.GetResourceId() || input.GetNamespace() != "" {
+		return runtime.DockerAction{}, workcodec.ErrWorkDenied
+	}
+	placement, err := b.placement(wire, key, input.GetApplicationId(), input.GetRevisionId())
+	if err != nil {
+		return runtime.DockerAction{}, err
+	}
+	placement.Docker.Operation = runtime.DockerRetire
+	placement.Docker.DrainSeconds = input.GetDrainTimeoutSeconds()
+	return runtime.NewDockerAction(placement)
+}
+
+func (b DockerRevisionBinder) placement(wire *workcodec.SignedEnvelope, key work.WorkKey, app, revisionID string) (runtime.ResolvedPlacement, error) {
 	resource, resourceErr := work.ParseID(wire.GetResourceId())
 	environment, environmentErr := work.ParseID(wire.GetEnvironmentId())
-	application, applicationErr := work.ParseID(input.GetApplicationId())
-	revision, revisionErr := work.ParseID(input.GetRevisionId())
+	application, applicationErr := work.ParseID(app)
+	revision, revisionErr := work.ParseID(revisionID)
 	if resourceErr != nil || environmentErr != nil || applicationErr != nil || revisionErr != nil {
-		return runtime.DockerAction{}, workcodec.ErrWorkDenied
+		return runtime.ResolvedPlacement{}, workcodec.ErrWorkDenied
 	}
-	return runtime.NewDockerAction(runtime.ResolvedPlacement{
+	return runtime.ResolvedPlacement{
 		Resource: runtime.ResourceRef{ID: resource, Generation: work.Generation(wire.GetResourceGeneration()), Fence: work.ResourceFence(wire.GetResourceFence())},
-		Target:   b.Target, ApplicationID: application, RevisionID: revision, ImageDigest: work.Digest(image.GetDigest()),
+		Target:   b.Target, ApplicationID: application, RevisionID: revision,
 		Docker: &runtime.DockerPlacement{
 			InstallationID: key.InstallationID, OrganizationID: key.OrganizationID, EnvironmentID: environment,
-			Operation: runtime.DockerEnsure, Repository: image.GetRepository(), Port: port, Replicas: 1,
 		},
-	})
+	}, nil
 }
 
 func unsupportedDockerSettings(wire *workcodec.SignedEnvelope) bool {

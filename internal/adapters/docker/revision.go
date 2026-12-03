@@ -243,7 +243,14 @@ func (e *Executor) retire(ctx context.Context, input runtime.ResolvedPlacement) 
 		}
 	}
 	if item.ID != "" {
-		if err := e.stop(ctx, item.ID); err != nil {
+		drain := input.Docker.DrainSeconds
+		if drain == 0 {
+			drain = 3
+		}
+		if drain > 3600 {
+			return policy()
+		}
+		if err := e.stopWithin(ctx, item.ID, int(drain)); err != nil {
 			return err
 		}
 		_, err = e.engine.ContainerRemove(ctx, item.ID, client.ContainerRemoveOptions{})
@@ -255,7 +262,11 @@ func (e *Executor) retire(ctx context.Context, input runtime.ResolvedPlacement) 
 }
 
 func (e *Executor) stop(ctx context.Context, id string) error {
-	_, err := e.engine.ContainerStop(ctx, id, client.ContainerStopOptions{Timeout: new(3)})
+	return e.stopWithin(ctx, id, 3)
+}
+
+func (e *Executor) stopWithin(ctx context.Context, id string, seconds int) error {
+	_, err := e.engine.ContainerStop(ctx, id, client.ContainerStopOptions{Timeout: &seconds})
 	if err := removal(ctx, err); err != nil {
 		return err
 	}

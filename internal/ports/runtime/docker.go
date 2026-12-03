@@ -33,6 +33,7 @@ type DockerPlacement struct {
 	Repository     string
 	Port           uint16
 	Replicas       uint32
+	DrainSeconds   uint32
 	Volumes        []DockerVolume
 }
 
@@ -66,10 +67,13 @@ func NewDockerAction(input ResolvedPlacement) (DockerAction, error) {
 	switch input.Docker.Operation {
 	case DockerEnsure:
 		kind = work.ActionEnsureRevision
-		if !validDockerWorkload(input) {
+		if input.Docker.DrainSeconds != 0 || !validDockerWorkload(input) {
 			return DockerAction{}, errcode.RUN002
 		}
 	case DockerRetire:
+		if input.Docker.DrainSeconds > 3600 {
+			return DockerAction{}, errcode.RUN002
+		}
 		kind = work.ActionRetireRevision
 	default:
 		return DockerAction{}, errcode.RUN001

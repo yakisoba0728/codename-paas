@@ -69,6 +69,9 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	runner.Journal = local
 	runner.Executor = executor.Executor{Journal: local, Bind: bind, Runtime: components.Executor}
 	runner.Actions = map[work.ActionKind]workcodec.ActionRequirement{action: {Version: "0.1.0"}}
+	if config.Role == work.RoleWorkload {
+		runner.Actions[work.ActionRetireRevision] = workcodec.ActionRequirement{Version: "0.1.0"}
+	}
 	components.session = &configuredSession{runner: runner, pins: pins}
 	return components, nil
 }
