@@ -11,7 +11,11 @@ import (
 )
 
 func TestCheckpointCredentialRotationAndPermission(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "checkpoint-credential")
+	directory := t.TempDir()
+	if err := os.Chmod(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, "checkpoint-credential")
 	uid := os.Geteuid()
 	if uid == 0 {
 		t.Skip("requires a non-root worker fixture UID")

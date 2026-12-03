@@ -104,6 +104,10 @@ type archiveCommand struct {
 }
 
 func parseArchiveCommand(args []string) (archiveCommand, error) {
+	return parseArchiveArguments(args, true)
+}
+
+func parseArchiveArguments(args []string, useSocket bool) (archiveCommand, error) {
 	var c archiveCommand
 	if len(args) < 1 || (args[0] != "run" && args[0] != "verify") {
 		return c, errUsage
@@ -131,7 +135,7 @@ func parseArchiveCommand(args []string) (archiveCommand, error) {
 		flags.StringVar(&c.recipient, "recipient", "", "backup age recipient for backup run")
 	}
 	flags.Int64Var(&c.maxBytes, "max-bytes", 32<<30, "maximum encrypted archive size")
-	if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || c.socket == "" || uid == 0 ||
+	if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || (useSocket && c.socket == "") || uid == 0 ||
 		uid > math.MaxUint32 || c.credential == "" || c.dir == "" || c.dsn == "" ||
 		c.program == "" || c.key == "" || c.recipient == "" || c.maxBytes < 1 || c.mode == "verify" && c.reader == "" {
 		return archiveCommand{}, errUsage

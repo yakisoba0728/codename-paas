@@ -1,0 +1,73 @@
+//go:build integration && linux
+
+package backup_test
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"testing"
+
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/jackc/pgx/v5"
+)
+
+func TestRestorePreflightStopsBeforeArchiveTool(t *testing.T) {
+	ctx, dsn := testkit.Postgres(t)
+	admin, err := pgx.Connect(ctx, dsn)
+	must(t, err)
+	defer func() { _ = admin.Close(ctx) }()
+	_, err = admin.Exec(ctx, testkit.PostgresRoleSQL(t, "../../../db", admin.Config().Database, false))
+	must(t, err)
+	db := pgx.Identifier{admin.Config().Database}.Sanitize()
+	_, err = admin.Exec(ctx, "CREATE ROLE delegated LOGIN NOINHERIT PASSWORD 'fixture-only'; "+
+		"GRANT CONNECT, CREATE ON DATABASE "+db+" TO delegated; "+
+		"GRANT codename_migrator TO delegated WITH INHERIT FALSE, SET TRUE")
+	must(t, err)
+	login, err := url.Parse(dsn)
+	must(t, err)
+	login.User = url.UserPassword("delegated", "fixture-only")
+	if err := postgres.CheckExternalRestore(ctx, login.String()); err == nil {
+		t.Fatal("CREATE-only login passed permission preparation preflight")
+	}
+
+	doNotRun := func(context.Context) error {
+		t.Fatal("invoked pg_restore with invalid effective ACLs")
+		return nil
+	}
+	stop := errors.New("archive tool reached")
+	reached := func(context.Context) error { return stop }
+	delegateDSN, delegatePass := restoreToolConnection(t, login.String())
+	requireError(t, postgres.OnImportedBackupTarget(ctx, delegateDSN, delegatePass, doNotRun, doNotRun, false),
+		postgres.ErrRestorePreparation)
+
+	_, err = admin.Exec(ctx, "GRANT codename_migrator TO delegated WITH SET FALSE")
+	must(t, err)
+	requireError(t, postgres.CheckPreparedExternalRestore(ctx, login.String()), postgres.ErrRestoreRole)
+	requireError(t, postgres.OnImportedBackupTarget(ctx, delegateDSN, delegatePass, doNotRun, doNotRun, true), postgres.ErrRestoreRole)
+	_, err = admin.Exec(ctx, "GRANT codename_migrator TO delegated WITH SET TRUE")
+	must(t, err)
+	must(t, postgres.CheckPreparedExternalRestore(ctx, login.String()))
+
+	// The DBA-prepared path uses the restore connection's effective grants.
+	target, passfile := restoreToolConnection(t, dsn)
+	_, err = admin.Exec(ctx, "ALTER DATABASE "+db+" SET default_transaction_read_only=on")
+	must(t, err)
+	requireError(t, postgres.OnEmptyBackupTarget(ctx, target, passfile, doNotRun), postgres.ErrExternalPrimary)
+	_, err = admin.Exec(ctx, "ALTER DATABASE "+db+" RESET default_transaction_read_only")
+	must(t, err)
+	for _, acl := range []struct{ apply, undo string }{
+		{"GRANT TEMP ON DATABASE " + db + " TO PUBLIC", "REVOKE TEMP ON DATABASE " + db + " FROM PUBLIC"},
+		{"GRANT CONNECT ON DATABASE " + db + " TO PUBLIC", "REVOKE CONNECT ON DATABASE " + db + " FROM PUBLIC"},
+		{"GRANT CREATE ON SCHEMA public TO PUBLIC", "REVOKE CREATE ON SCHEMA public FROM PUBLIC"},
+		{"REVOKE CREATE ON DATABASE " + db + " FROM codename_migrator", "GRANT CREATE ON DATABASE " + db + " TO codename_migrator"},
+	} {
+		_, err = admin.Exec(ctx, acl.apply)
+		must(t, err)
+		requireError(t, postgres.OnEmptyBackupTarget(ctx, target, passfile, doNotRun), postgres.ErrRestoreACL)
+		_, err = admin.Exec(ctx, acl.undo)
+		must(t, err)
+	}
+	requireError(t, postgres.OnImportedBackupTarget(ctx, delegateDSN, delegatePass, reached, doNotRun, true), stop)
+}

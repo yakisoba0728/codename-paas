@@ -35,6 +35,11 @@ func TestBackupRehearsalRequiresAnEmptyExclusiveTarget(t *testing.T) {
 	})
 	dsn.Path = "/" + targetName
 	targetWithPassword := dsn.String()
+	prepared, err := pgx.Connect(ctx, targetWithPassword)
+	requireOK(t, err)
+	_, err = prepared.Exec(ctx, "REVOKE CONNECT, TEMP ON DATABASE "+targetSQL+" FROM PUBLIC; "+
+		"REVOKE ALL ON SCHEMA public FROM PUBLIC; GRANT CREATE ON DATABASE "+targetSQL+" TO codename_migrator")
+	requireOK(t, errors.Join(err, prepared.Close(ctx)))
 	password, _ := dsn.User.Password()
 	login := dsn.User.Username()
 	dsn.User = url.User(login)
