@@ -59,11 +59,12 @@ type SupplyWorkRef struct {
 }
 
 type SupplyJob struct {
-	Ref         SupplyWorkRef
-	Scope       model.ScopeRef
-	Application ID
-	Artifact    ID
-	Source      DeploymentSource
+	Ref                   SupplyWorkRef
+	Scope                 model.ScopeRef
+	Application           ID
+	ApplicationGeneration work.Generation
+	Artifact              ID
+	Source                DeploymentSource
 	// Present when the signer already verified the build. Delivery replay
 	// goes directly to revision intake in that case.
 	VerifiedBuild ID

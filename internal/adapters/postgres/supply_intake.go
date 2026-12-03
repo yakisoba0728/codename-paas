@@ -131,7 +131,8 @@ func (db *tenantTx) loadApprovedSupply(ctx context.Context, ref ports.SupplyWork
 	}
 	db.session.scope = env
 	approved := approvedSupply{job: ports.SupplyJob{
-		Ref: ref, Scope: scope, Application: row.SubjectID.Bytes, Source: *plans[0].Intent.Source, Ready: row.ReleaseID.Valid,
+		Ref: ref, Scope: scope, Application: row.SubjectID.Bytes, ApplicationGeneration: work.Generation(unsignedCounter(row.PlanBaseGeneration)),
+		Source: *plans[0].Intent.Source, Ready: row.ReleaseID.Valid,
 	}, row: row, review: plans[0]}
 	if approved.job.Source.Git != nil {
 		approved.job.Artifact = work.BuildArtifactID(ref.Organization, work.ID(ref.Operation), row.PlanID.Bytes)

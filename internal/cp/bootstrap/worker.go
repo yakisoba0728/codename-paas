@@ -122,6 +122,9 @@ func runWorkerSession(ctx context.Context, config WorkerConfig, deps WorkerDepen
 			return err
 		}
 	}
+	if deps.productWorker != nil && deps.productWorker.oci != nil {
+		deps.productWorker.oci.configure(&deps, store, keys, egress.New())
+	}
 	if deps.productRollouts {
 		deps.ReleaseWork, deps.ReleaseDispatch = productReleaseHandlers(store, signer, principal, config)
 	}

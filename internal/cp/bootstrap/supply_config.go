@@ -31,9 +31,17 @@ func configuredSupplyIntake(enabled, keyFile string) (*SupplyIntakeConfig, error
 		return nil, errAPIConfiguration
 	}
 	result := &SupplyIntakeConfig{}
-	if keyFile == "" {
-		return result, nil
+	if keyFile != "" {
+		keys, err := readOCITrustKeys(keyFile)
+		if err != nil {
+			return nil, err
+		}
+		result.OCIVerifier = keys
 	}
+	return result, nil
+}
+
+func readOCITrustKeys(keyFile string) (attestation.OCIKeys, error) {
 	raw, err := readAPISecret(keyFile, 64<<10)
 	if err != nil {
 		return nil, err
@@ -51,9 +59,8 @@ func configuredSupplyIntake(enabled, keyFile string) (*SupplyIntakeConfig, error
 		}
 		keys[binding] = ed25519.PublicKey(entry.PublicKey)
 	}
-	result.OCIVerifier = attestation.OCIKeys(func(org, registryID work.ID, generation work.Generation) (ed25519.PublicKey, bool) {
+	return func(org, registryID work.ID, generation work.Generation) (ed25519.PublicKey, bool) {
 		key, ok := keys[ociKeyBinding{Organization: org, Registry: registryID, Generation: generation}]
 		return key, ok
-	})
-	return result, nil
+	}, nil
 }
