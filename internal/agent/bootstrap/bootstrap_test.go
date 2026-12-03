@@ -28,7 +28,7 @@ func TestConfiguration_TrustedTransportShape(t *testing.T) {
 		{"fragment", "https://gateway.example/#fragment", errUsage},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := gatewayAddress([]string{"--gateway", test.gateway}); !errors.Is(err, test.want) {
+			if _, err := gatewayConfiguration([]string{"--gateway", test.gateway}); !errors.Is(err, test.want) {
 				t.Fatalf("configuration error = %v; want %v", err, test.want)
 			}
 		})
