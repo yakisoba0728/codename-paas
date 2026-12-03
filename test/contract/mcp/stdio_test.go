@@ -152,7 +152,7 @@ func (w *wire) rpc(method string, params map[string]any) reply {
 func (r reply) decode(t *testing.T, target any) {
 	t.Helper()
 	if r.Error != nil {
-		t.Fatalf("JSON-RPC 오류: %+v", r.Error)
+		t.Fatalf("[mutation assertion] JSON-RPC 오류: %+v", r.Error)
 	}
 	if err := json.Unmarshal(r.Result, target); err != nil {
 		t.Fatal(err)
@@ -167,7 +167,7 @@ func (w *wire) call(name string, args any) reply {
 func (r reply) requireError(t *testing.T, code int, message string) {
 	t.Helper()
 	if r.Error == nil || r.Error.Code != code || r.Error.Message != message {
-		t.Fatalf("예상 JSON-RPC 오류 %d %q, 실제 %+v", code, message, r.Error)
+		t.Fatalf("[mutation assertion] 예상 JSON-RPC 오류 %d %q, 실제 %+v", code, message, r.Error)
 	}
 }
 
@@ -290,7 +290,7 @@ func checkCatalog(t *testing.T, w *wire, names []string) {
 	w.startSession()
 	tools := w.listTools()
 	if len(tools) != len(names) {
-		t.Fatalf("도구 수 = %d, 예상 = %d", len(tools), len(names))
+		t.Fatalf("[mutation assertion] 도구 수 = %d, 예상 = %d", len(tools), len(names))
 	}
 	for _, name := range names {
 		if _, exists := tools[name]; !exists {
@@ -303,7 +303,7 @@ func checkCatalog(t *testing.T, w *wire, names []string) {
 		}
 		for _, field := range []string{"scope", "Codename-Step-Up", "Codename-Confirmation", "follow"} {
 			if tool.InputSchema.Properties[field] != nil {
-				t.Errorf("%s 입력에 서버 파생·사람 전용 필드 %s", name, field)
+				t.Errorf("[mutation assertion] %s 입력에 서버 파생·사람 전용 필드 %s", name, field)
 			}
 		}
 	}

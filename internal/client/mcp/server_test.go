@@ -315,7 +315,7 @@ func TestProblemRevalidatesAfterSanitize(t *testing.T) {
 		`"errors":[{"detail":"password=hunter2 \u001b[31m"}]}`))
 	result, err := problemResult(payload, 422, schema)
 	if err != nil || !result.IsError {
-		t.Fatalf("정제 뒤 Problem 거부: %v", err)
+		t.Fatalf("[mutation assertion] 정제 뒤 Problem 거부: %v", err)
 	}
 	clipped, _ := payload["title"].(string)
 	if len(title) != 159 || utf8.RuneCountInString(clipped) != 160 || strings.Contains(clipped, "token=x") ||
@@ -331,7 +331,7 @@ func TestProblemRevalidatesAfterSanitize(t *testing.T) {
 		strconv.Quote(strings.TrimSpace(strings.Repeat("token=x ", 64))) + `}]}`))
 	var rpcErr *jsonrpc.Error
 	if _, err := problemResult(overflow, 422, schema); !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeInternalError {
-		t.Fatalf("정제 뒤 스키마를 벗어난 중첩 필드 수락: %v", err)
+		t.Fatalf("[mutation assertion] 정제 뒤 스키마를 벗어난 중첩 필드 수락: %v", err)
 	}
 }
 
@@ -359,7 +359,7 @@ func TestTextBudgetKeepsSourceLabels(t *testing.T) {
 	}
 	for i, source := range []string{"github.branch", "server-label", "build"} {
 		if blocks[i]["source"] != source || blocks[i]["untrusted"] != true {
-			t.Errorf("출처 변경: %v → %v", source, blocks[i]["source"])
+			t.Errorf("[mutation assertion] 출처 변경: %v → %v", source, blocks[i]["source"])
 		}
 	}
 }
@@ -379,7 +379,7 @@ func TestCatalogRegistersReadToolsOnly(t *testing.T) {
 		}
 		for _, tool := range tools {
 			if tool.Risk != "read" {
-				t.Fatalf("%v 묶음에 쓰기 도구 등록: %s", sets, tool.MCP.Name)
+				t.Fatalf("[mutation assertion] %v 묶음에 쓰기 도구 등록: %s", sets, tool.MCP.Name)
 			}
 		}
 	}
@@ -408,11 +408,11 @@ func TestResultSanitizesEveryString(t *testing.T) {
 	}
 	if strings.Contains(string(data), canary) || strings.ContainsAny(string(data), "\x1b\x07\u202e") ||
 		!strings.Contains(string(data), `"ok"`) {
-		t.Fatalf("정제되지 않은 출력: %s", data)
+		t.Fatalf("[mutation assertion] 정제되지 않은 출력: %s", data)
 	}
 	forged := apiResponse{200, jsonMedia, []byte(`{"labels":{"a\u001b[2Jb":"x"}}`)}
 	if _, err := operation.result(forged, nil, problem); err == nil {
-		t.Fatal("제어 문자를 담은 키 수락")
+		t.Fatal("[mutation assertion] 제어 문자를 담은 키 수락")
 	}
 }
 
@@ -424,7 +424,7 @@ func TestResultRevalidatesSanitizedOutput(t *testing.T) {
 	}
 	probe := tool{output: output, status: 200}
 	if _, err := probe.result(apiResponse{200, jsonMedia, []byte(`{"name":"token=abc"}`)}, nil, nil); err == nil {
-		t.Fatal("정제 뒤 출력 스키마를 어긴 결과 수락")
+		t.Fatal("[mutation assertion] 정제 뒤 출력 스키마를 어긴 결과 수락")
 	}
 	if _, err := probe.result(apiResponse{200, jsonMedia, []byte(`{"name":"abc"}`)}, nil, nil); err != nil {
 		t.Fatalf("정상 결과 거부: %v", err)

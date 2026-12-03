@@ -111,7 +111,7 @@ func TestSecurity_PromptInjectionAndStepUp(t *testing.T) {
 			requireApplyRequest(t, r)
 			writeREST(t, w, 403, "application/problem+json", problem("E-AUTH-003"))
 		default:
-			t.Errorf("예상하지 않은 REST 호출: %s", r.URL.Path)
+			t.Errorf("[mutation assertion] 예상하지 않은 REST 호출: %s", r.URL.Path)
 			w.WriteHeader(http.StatusInternalServerError)
 		}
 	})
@@ -268,7 +268,7 @@ func TestStdioWriteToolsDisabled(t *testing.T) {
 	var calls atomic.Int32
 	api := newAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		t.Errorf("쓰기 도구가 REST에 도달: %s %s", r.Method, r.URL.Path)
+		t.Errorf("[mutation assertion] 쓰기 도구가 REST에 도달: %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	names := writeToolNames(readCatalog(t))

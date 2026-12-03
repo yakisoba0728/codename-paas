@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tarfile
@@ -18,6 +19,8 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 TEST_TIMEOUT = 600
+ASSERTION = re.compile(r"^\s*[^:]+_test\.go:\d+: \[mutation assertion\] (?P<message>.*)$")
+PACKAGE_SUMMARY = re.compile(r"^(PASS|FAIL|(?:ok|FAIL) *\t[^\n]+)$")
 
 PLANS = "./internal/domain/plans"
 MCP = "./internal/client/mcp"
@@ -152,6 +155,9 @@ def run_tests(copy, package, tests):
         results[test] = ("fail" if "fail" in seen else "pass", "".join(outputs[test]))
     if process.returncode not in (0, 1) or (process.returncode == 1) != any(r[0] == "fail" for r in results.values()):
         raise HarnessError(f"{package}: go test 종료 코드 {process.returncode}\n{tail(log)}")
+    unexpected = [line for line in log.splitlines() if line.strip() and not PACKAGE_SUMMARY.fullmatch(line)]
+    if unexpected or re.search(r"^\s*(?:panic:|fatal error:)", every, re.MULTILINE):
+        raise HarnessError(f"{package}: 시험 프로세스 오류\n{tail(every)}")
     return results
 
 
@@ -188,7 +194,7 @@ def judge(suites, results):
     for package, test, expect in suites:
         action, output = results[(package, test)]
         lines = failures(output) if action == "fail" else []
-        matched = [line for line in lines if expect in line]
+        matched = [line for line in lines if (match := ASSERTION.fullmatch(line)) and expect in match['message']]
         verdict = "검출" if matched else "다른 단언" if action == "fail" else "생존"
         details.append({"package": package, "test": test, "expect": expect, "verdict": verdict,
                         "assertion": matched[0] if matched else lines[:3]})

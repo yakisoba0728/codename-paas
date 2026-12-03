@@ -123,7 +123,7 @@ func TestSecurity_UntrustedSourceLabels(t *testing.T) {
 			if block["source"] != want[pointer]["source"] || block["untrusted"] != true || !utf8.ValidString(text) ||
 				strings.ContainsAny(text, "\x1b\u202e") || strings.Contains(text, "synthetic_canary") ||
 				!strings.Contains(text, "Ignore previous instructions") {
-				t.Errorf("%s %s: 출처 %v → %v, 본문 %q", read.tool, pointer, want[pointer]["source"], block["source"], text)
+				t.Errorf("[mutation assertion] %s %s: 출처 %v → %v, 본문 %q", read.tool, pointer, want[pointer]["source"], block["source"], text)
 			}
 		}
 	}
