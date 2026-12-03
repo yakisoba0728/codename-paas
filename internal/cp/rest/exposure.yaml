@@ -54,7 +54,6 @@ management:
   - listServer
   - getCluster
   - listCluster
-  - verifyCluster
   - getTarget
   - listTarget
   - getAgent

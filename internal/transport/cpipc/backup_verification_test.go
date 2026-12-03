@@ -24,7 +24,7 @@ func TestBackupUnverifiedReplyPreservesUnknownResult(t *testing.T) {
 		}
 		done <- writeFrame(peer, reply{Status: "backup-unverified"})
 	}()
-	_, err := exchange[ports.BackupArchiveResult](link, request{Method: backupArchiveCall})
+	_, err := exchangeWithRequestLimit[ports.BackupArchiveResult](link, request{Method: backupArchiveCall}, maxBody)
 	if !errors.Is(err, errcode.WORK002) {
 		t.Fatalf("backup-unverified became %v", err)
 	}
