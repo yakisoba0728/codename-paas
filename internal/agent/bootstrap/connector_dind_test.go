@@ -180,7 +180,7 @@ func (f connectorFixture) agent(config docker.CloudflaredConfig) edgeConnector {
 		apply: func(ctx context.Context, verified runtime.VerifiedEnvelope, action workcodec.TunnelConnectorAction, token secretvalue.Value) ([]runtime.TunnelConnectorObservation, error) {
 			return applyEdgeConnector(ctx, config, b.Target, verified, action, token, func(context.Context, netip.AddrPort) (string, error) {
 				return work.ID{12}.String(), nil
-			})
+			}, testConnectorTokenStage)
 		}}
 }
 
@@ -225,4 +225,10 @@ func checkConnectorFixture(t *testing.T, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func testConnectorTokenStage(_ context.Context, directory string, tunnel, version work.ID, token secretvalue.Value) error {
+	return token.Reveal(func(raw []byte) error {
+		return connectorTokenInput([]string{directory, tunnel.String(), version.String()}, bytes.NewReader(raw))
+	})
 }

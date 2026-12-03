@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
-	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/moby/moby/api/types/container"
 )
@@ -24,7 +23,7 @@ func TestCloudflaredStartsAndStopsScopedConnector(t *testing.T) {
 	version := work.ID{6}
 	id := work.ID{7}.String()
 	address := netip.MustParseAddrPort("127.0.0.1:24567")
-	c := &Cloudflared{network: "local-edge", directory: t.TempDir(), readiness: func(_ context.Context, where netip.AddrPort) (string, error) {
+	c := &Cloudflared{network: "local-edge", directory: connectorTmpfsDirectory(t), readiness: func(_ context.Context, where netip.AddrPort) (string, error) {
 		if where != address {
 			t.Errorf("준비 확인 주소가 승인된 loopback 연결과 다름: %s", where)
 		}
@@ -52,9 +51,12 @@ func TestCloudflaredStartsAndStopsScopedConnector(t *testing.T) {
 	if err := c.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	token := secretvalue.New([]byte("synthetic-connector-token"))
-	defer token.Destroy()
-	connectors, err := c.Ensure(t.Context(), scope, version, token)
+	if err := c.Start(t.Context(), scope, version, func(context.Context) error {
+		return StageConnectorToken(c.directory, scope.Tunnel, version, []byte("synthetic-connector-token"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	connectors, err := c.ObserveConnectors(t.Context(), scope, version)
 	if err != nil || len(connectors) != 1 || connectors[0] != (RunningConnector{ID: id, Current: true}) {
 		t.Fatalf("준비된 커넥터가 확인되지 않음: %v, %v", connectors, err)
 	}
@@ -118,11 +120,7 @@ func TestCloudflaredRejectsRootfulDocker(t *testing.T) {
 }
 
 func TestCloudflaredRecreatesPrivateTokenDirectory(t *testing.T) {
-	parent, err := os.MkdirTemp("/dev/shm", "cn-connector-test-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(parent) })
+	parent := connectorTmpfsDirectory(t)
 	path := filepath.Join(parent, "connector-tokens")
 	for range 2 {
 		if err := ensureConnectorDirectory(path); err != nil {
@@ -141,4 +139,14 @@ func TestCloudflaredRecreatesPrivateTokenDirectory(t *testing.T) {
 	if err := ensureConnectorDirectory(path); !errors.Is(err, errcode.REQ006) {
 		t.Fatalf("토큰 디렉터리 심볼릭 링크가 거부되지 않음: %v", err)
 	}
+}
+
+func connectorTmpfsDirectory(t *testing.T) string {
+	t.Helper()
+	directory, err := os.MkdirTemp("/dev/shm", "cn-connector-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(directory) })
+	return directory
 }
