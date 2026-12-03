@@ -1,7 +1,7 @@
 """Run one performance profile with isolated resources and SHA-bound evidence."""
 
+import argparse
 from datetime import datetime, timezone
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -13,20 +13,24 @@ import tempfile
 import threading
 
 from candidate import checkout, load_sample
+from cp_evidence import audit_samples, exceeded_sample
 from performance import run as edge_load
+from performance_ledger import preserve_first_failure, previous_receipt, write_receipt
 from process import MeasurementFailure, check, output
 from revision_image import REPO, build
 from run import Suite, command, interrupt, write
 from vm import cp_outage, first_deploy_samples, install_samples
 
 
-def go_report(suite, name, tests, package, result, **options):
+def go_report(suite, name, tests, package, result, *, assertion_qr=None, **options):
     log = suite.evidence / f"{name}.test.jsonl"
     result["log"] = log.name
+    complete = False
     try:
         result.update(suite.go(name, tests, package, **options))
+        complete = True
     except RuntimeError:
-        result["failed_qr"] = failed_assertions(log)
+        result["failed_qr"] = failed_assertions(log, tests, assertion_qr)
         raise
     finally:
         result["measurements"] = [
@@ -35,26 +39,52 @@ def go_report(suite, name, tests, package, result, **options):
         ]
         invalid = [json.loads(item.removeprefix("PERF_CP_INVALID "))
                    for item in result["measurements"] if item.startswith("PERF_CP_INVALID ")]
+        if name == "rss":
+            invalid.extend(audit_samples(result["measurements"], complete))
+            if exceeded := exceeded_sample(result["measurements"]):
+                result.setdefault("failed_qr", {})["QR-11"] = exceeded
         if invalid:
             result["invalid_activities"] = invalid
 
 
-def test_output(log):
+def test_events(log):
     if log.is_file():
         with log.open() as stream:
             for line in stream:
                 if line.startswith("{"):
-                    yield json.loads(line).get("Output", "")
+                    yield json.loads(line)
 
 
-def failed_assertions(log):
-    started, failed = {}, {}
-    for item in test_output(log):
-        if match := re.search(r"PERF_QR_STARTED (QR-\d+)\b", item):
-            started[match[1]] = "measurement_failed_after_start"
+def test_output(log):
+    return (event.get("Output", "") for event in test_events(log))
+
+
+def failed_assertions(log, tests=(), assertion_qr=None):
+    started, failed, phases, failed_tests = {}, {}, {}, []
+    for event in test_events(log):
+        item, test = event.get("Output", ""), event.get("Test", "")
+        if match := re.search(r"PERF_QR_(SETUP|STARTED) (QR-\d+)\b", item):
+            phases[test] = match[1]
+            if match[1] == "STARTED":
+                started[match[2]] = "measurement_failed_after_start"
         if match := re.search(r"PERF_QR_FAILURE (QR-\d+) (\S+)", item):
-            failed[match[1]] = match[2]
-    return failed or started
+            failed.setdefault(match[1], match[2])
+        if test.split("/", 1)[0] in tests and event.get("Action") == "fail":
+            failed_tests.append(test)
+    if failed or not assertion_qr or not failed_tests:
+        return failed or started
+    for test in failed_tests:
+        if any(child.startswith(test + "/") for child in failed_tests):
+            continue  # Go also reports failure on containing tests.
+        phase = phases.get(test)
+        parent = test
+        while phase is None and "/" in parent:
+            parent = parent.rsplit("/", 1)[0]
+            phase = phases.get(parent)
+        if phase != "SETUP":
+            return {assertion_qr: f"{test}_failed"}
+    return {}
+
 
 
 PROFILES = {
@@ -98,11 +128,11 @@ def measure(profile, suite, result):
                 result["scope"] = "api-worker-diagnostic"
     elif profile == "queue":
         result["scope"] = "dispatcher-conformance"
-        go_report(suite, "queue", ("TestDispatcherConformance",), "./test/integration/queue", result)
+        go_report(suite, "queue", ("TestDispatcherConformance",), "./test/integration/queue", result, assertion_qr="QR-02")
     elif profile == "revocation":
         result["scope"] = "agent-stream-revocation"
         go_report(suite, "revocation", ("TestRevocationAfterAcceptance", "TestIdleRevocationClosesStream"),
-                  "./test/integration/agent", result)
+                  "./test/integration/agent", result, assertion_qr="QR-14")
     elif profile in ("k3s-gateway", "k3s-ingress"):
         assets = suite.box("images")
         _, digest, _ = build(assets)
@@ -115,8 +145,10 @@ def measure(profile, suite, result):
         probe = next((json.loads(line) for line in log.read_text().splitlines() if line.startswith('{"profile":')), None)
         if probe is not None:
             result["probe"] = probe
-        if code and probe and (probe["errors"] or probe["observed_rps"] < 19.8):
-            raise MeasurementFailure("QR-04", "일회용 k3s 전환 표본의 응답 또는 달성 부하 기준 미달")
+        assertion = next((line.removeprefix("PERF_K3S_ASSERTION ") for line in log.read_text().splitlines()
+                          if line.startswith("PERF_K3S_ASSERTION ")), None)
+        if code and assertion:
+            raise MeasurementFailure("QR-04", assertion)
         check(code == 0 and probe is not None, "일회용 k3s 픽스처 관측 실패")
     elif profile == "mixed":
         log = suite.evidence / "mixed.log"
@@ -149,9 +181,10 @@ def qualify(report, verdicts, error, skipped):
         failed[error.qr] = str(error)
     if report["observations"].get("invalid_activities"):
         report.update(status="invalid", classification="invalid", error="QR-11 측정 창의 금지 활동 또는 표본 칸 위반")
-    elif error:
-        report["error"] = str(error)
-        report["classification"] = "assertion" if failed else "infrastructure"
+        report["qr"]["QR-11"] = "invalid"
+    elif error or failed:
+        report["error"] = str(error) if error else ", ".join(failed.values())
+        report.update(status="failed", classification="assertion" if failed else "infrastructure")
         report["qr"].update({qr: "failed" for qr in failed if qr in verdicts})
         if failed:
             report["failed_assertions"] = failed
@@ -163,35 +196,7 @@ def qualify(report, verdicts, error, skipped):
         report.update(status="passed", qr=verdicts.copy(), classification="completed")
 
 
-def preserve_first_failure(root, profile, evidence, report):
-    ledger = root / "first-failure"
-    ledger.mkdir(exist_ok=True)
-    key = f"{report['candidate_sha']}-{profile}"
-    path = ledger / f"{key}.json"
-    with (ledger / f"{key}.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if report["classification"] == "assertion" and not path.exists():
-            with tempfile.NamedTemporaryFile(dir=ledger, prefix=key + "-", delete=False) as pending:
-                temporary = Path(pending.name)
-            try:
-                write(temporary, {
-                    "evidence": str((evidence / "performance.json").relative_to(root)),
-                    "started_at": report["started_at"], "qr": report["qr"],
-                    "failed_assertions": report["failed_assertions"],
-                })
-                temporary.replace(path)
-            finally:
-                temporary.unlink(missing_ok=True)
-        if path.exists():
-            first = json.loads(path.read_text())
-            report["first_failure"] = first
-            if report["status"] in ("passed", "skipped"):
-                report["investigation_attempt"] = {"status": report["status"], "qr": report["qr"].copy()}
-                report.update(status="failed", classification="prior_assertion")
-                report["qr"].update({qr: "failed" for qr, result in first["qr"].items() if result == "failed"})
-
-
-def main(profile):
+def main(profile, *, ci=False):
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, interrupt)
     root = Path(os.getenv("CI_EVIDENCE_ROOT", "dist/ci")).resolve()
@@ -204,16 +209,19 @@ def main(profile):
     stopped = threading.Event()
     observer = threading.Thread(target=record_load, args=(stopped, host), daemon=True)
     report = {
-        "candidate_sha": sha, "dirty": dirty, "host_samples": host,
+        "candidate_sha": sha, "dirty": dirty, "host_samples": host, "ci": ci,
         "started_at": datetime.now(timezone.utc).isoformat(),
-        "status": "failed", "observations": {},
+        "status": "failed", "classification": "invalid", "observations": {},
         "qr": dict.fromkeys(verdicts, "unmeasured"),
     }
     if profile == "dind":
         quarantine = json.loads(Path(__file__).with_name("dind-quarantine.json").read_text())
         report["quarantine"] = {**quarantine, "active": datetime.now(timezone.utc).isoformat() < quarantine["expires_at"]}
-    error, skipped = None, None
+    error, skipped, attempt, previous = None, None, None, None
     try:
+        if ci:
+            attempt, previous = previous_receipt(profile, sha, verdicts)
+            report["attempt"] = attempt
         check(not dirty, "변경되거나 숨겨진 추적 파일이 있는 작업 트리")
         check(host[0]["load"][0] <= 48, "실행 시작 시 1분 부하 48 초과")
         observer.start()
@@ -239,13 +247,8 @@ def main(profile):
         check(final_sha == sha and not final_dirty, "실행 중 후보 SHA 또는 작업 트리 변경")
         check(all(sample["load"][0] <= 48 for sample in host), "측정 중 1분 부하 48 초과")
         qualify(report, verdicts, error, skipped)
-        if "cleanup_error" in report and not error:
+        if "cleanup_error" in report and report["status"] not in ("failed", "invalid"):
             report.update(status="failed", classification="cleanup", qr=dict.fromkeys(verdicts, "unmeasured"))
-        preserve_first_failure(root, profile, evidence, report)
-        if report.get("quarantine", {}).get("active") and report["status"] == "passed":
-            report["investigation_attempt"] = {"status": "passed", "qr": report["qr"].copy()}
-            report.update(status="quarantined", classification="investigation",
-                          qr=dict.fromkeys(verdicts, "unmeasured"))
     except Exception as failure:
         report.update(status="failed", classification="invalid", error=str(failure), qr=dict.fromkeys(verdicts, "unmeasured"))
         if error:
@@ -254,12 +257,23 @@ def main(profile):
         stopped.set()
         if observer.is_alive():
             observer.join()
+        preserve_first_failure(report, previous)
+        if report.get("quarantine", {}).get("active") and report["status"] == "passed":
+            report["investigation_attempt"] = {"status": "passed", "qr": report["qr"].copy()}
+            report.update(status="quarantined", classification="investigation",
+                          qr=dict.fromkeys(verdicts, "unmeasured"))
         write(evidence / "performance.json", report)
+        if attempt is not None:
+            write_receipt(evidence, profile, attempt, report)
     if report.get("error"):
         print(report["error"], file=sys.stderr)
     print(f'{profile}: {report["status"]} · {report["qr"]}', flush=True)
-    return int(report["status"] in ("failed", "invalid"))
+    return int(report["status"] != "passed" if ci else report["status"] in ("failed", "invalid"))
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("profile", choices=PROFILES)
+    parser.add_argument("--ci", action="store_true")
+    args = parser.parse_args()
+    sys.exit(main(args.profile, ci=args.ci))

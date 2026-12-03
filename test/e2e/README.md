@@ -49,6 +49,10 @@ VM 관리 상태 관측에는 신뢰 가능한 `url`, 선택적 `ca_file`, 실�
 
 성능 결과는 `component`(랩 구성요소 통과), `lab`(진단 기준 충족), `vm-candidate`(후보 VM 관측), `failed`(적격 실행에서 단언 실패), `unmeasured`(미측정)를 구분한다. 준비 실패는 실행 상태와 원인에 별도로 기록한다. 출시 판정은 동일 SHA 서명 아티팩트 digest와 VM 증거를 대조하는 RC 단계에서 수행한다. QR-04의 k3s 전환 1회는 달성 19.8 RPS를 검사하고 전환 지표를 남긴다. QR-04 판정은 미측정이다. 이전 후보의 QR-08 결과는 가짜 설치 호스트 구성요소 시험이었다. E2E-18은 업그레이드 조립과 참조 VM이 제공될 때까지 `skipped`다.
 
-DinD 최초 단언 실패와 조사 실행은 분리한다. 동일 후보 SHA와 증거 루트의 최초 실패를 `first-failure/`에 고정하고, 통과한 재실행은 조사 결과에 기록한다. 과거 최초 실패와 7일 격리의 소유자·만료일·대체 관측은 `dind-quarantine.json`에 기록한다. 격리 기간의 `make nightly-perf-dind`는 상주 릴레이 측정을 계속 수행한다. `CODENAME_DIND_COMPARE_EXEC=1`은 기존 요청별 Docker exec 경로를 조사할 때만 사용한다.
+`make ci-performance PERF_PROFILE=<profile>`은 Runquill에서 성능 프로필 한 건을 실행한다. `make ci-performance-nightly`는 DinD 전용이며 격리 기간에도 실행한다. 두 대상은 Python 종료 코드 0을 통과로, 1을 실패·무효·격리·건너뜀으로 전달한다. Make는 실패를 2로 반환한다. `test-perf-*`와 `nightly-perf-*`의 직접 실행은 로컬 진단이다.
 
-QR-11의 냉기동 창은 역할 준비부터 A 종료까지이고, 사용 뒤 창은 마지막 응답부터 C 종료까지다. RSS·Pss는 호스트 procfs에서 읽으므로 PostgreSQL 표본을 위해 SQL을 보내지 않는다. 하네스 HTTP 요청과 관리자 DB 접속·질의를 기록하며, 창 안의 하네스 활동(요청·접속, 프로파일러, 강제 GC·반환, 시험 훅, 간격·GC 정책 변경)이나 칸 이탈은 결과를 무효로 처리한다. 관측하지 못한 외부 활동까지 검출하는 방식은 아니다. 제품 기본 주기 작업과 gctrace는 계속 두며, 노드 세션·Git 폴링·레지스트리 GC·백업·알림·업그레이드 일정은 측정을 위해 활성화하지 않는다. 운영 빌드의 최종 판정은 IR-2 D가 맡는다.
+Runquill은 후보 SHA와 프로필을 키로 실행을 직렬화하고 이전 증거를 보존한다. 최초 실행만 `CN_PERF_ATTEMPT=1`과 `CN_PERF_PREVIOUS_SHA256=first`로 시작한다. 이후에는 키별 연속 실행 번호 `CN_PERF_ATTEMPT`, 이전 `performance-receipt.json`의 경로 `CN_PERF_PREVIOUS_RECEIPT`, 같은 파일의 SHA-256 `CN_PERF_PREVIOUS_SHA256`을 전달한다. digest와 실행 번호는 CI가 보존한 메타데이터에서 가져온다. 원장이 없거나 바뀌면 측정을 시작하지 않고 실패한다. 성공·실패와 관계없이 `CI_EVIDENCE_ROOT/perf-*/`를 산출물로 올리고, 승인된 원장 digest와 함께 보존한다. 원장은 후보 SHA·프로필·실행 번호·`performance.json`의 digest·최초 단언 실패를 담는다.
+
+DinD 과거 최초 실패와 7일 격리의 소유자·만료일·대체 관측은 `dind-quarantine.json`에 기록한다. 최초 실패와 같은 SHA의 판정은 격리 종료 뒤에도 유지된다. 야간 예약이 누락되면 미실행으로 기록한다. `CODENAME_DIND_COMPARE_EXEC=1`은 기존 요청별 Docker exec 경로를 조사할 때만 사용한다.
+
+QR-11의 냉기동 창은 역할 준비부터 A 종료까지이고, 사용 뒤 창은 마지막 응답부터 C 종료까지다. 관리자 PostgreSQL 연결은 첫 창 전에 닫고, RSS·Pss는 두 창에서 호스트 procfs로 읽는다. 하네스의 HTTP·DB 요청과 접속, 프로파일 요청, 기록 경계를 통과하는 강제 GC·OS 메모리 반환·시험 훅, 표본 일정과 역할 GC 환경의 위반은 무효로 판정한다. 역할은 운영 Go 런타임 기본값으로 기동한다. 제품 기본 주기 작업과 gctrace는 계속 두며, 제품 로그에 나타난 주기 작업 횟수만 센다. 노드 세션·Git 폴링·레지스트리 GC·백업·알림·업그레이드 일정은 측정을 위해 활성화하지 않는다. 운영 빌드의 최종 판정은 IR-2 D가 맡는다.

@@ -27,7 +27,9 @@ func TestDispatcherConformance(t *testing.T) {
 	for _, kind := range []string{"reference", "river"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
+			t.Log("PERF_QR_SETUP QR-02")
 			f := setup(t, kind)
+			t.Log("PERF_QR_STARTED QR-02")
 			t.Run("outbox rollback, due scan and duplicate publication", f.atomicPublish)
 			t.Run("two consumers and lease compare-and-swap", f.concurrent)
 			t.Run("transient error and lost acknowledgement", f.retry)

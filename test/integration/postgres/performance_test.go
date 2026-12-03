@@ -75,12 +75,10 @@ func TestPerformanceOnboarding(t *testing.T) {
 	t.Setenv("CN_TEST_API_COVERDIR", "")
 	t.Setenv("CGO_ENABLED", "0")
 	t.Setenv("GOFLAGS", strings.TrimSpace(os.Getenv("GOFLAGS")+" -trimpath -buildvcs=false"))
-	gcPolicy, memoryLimit := os.Getenv("GOGC"), os.Getenv("GOMEMLIMIT")
 	t.Setenv("GODEBUG", strings.Trim(os.Getenv("GODEBUG")+",gctrace=1", ","))
 	traceDir := t.TempDir()
 	t.Setenv("CN_TEST_CP_TRACE_DIR", traceDir)
-	t.Logf("PERF_CP_BUILD CGO_ENABLED=0 GOFLAGS=%q coverage=false GOGC=%q GOMEMLIMIT=%q gctrace=1",
-		os.Getenv("GOFLAGS"), gcPolicy, memoryLimit)
+	t.Logf("PERF_CP_BUILD CGO_ENABLED=0 GOFLAGS=%q coverage=false gctrace=1", os.Getenv("GOFLAGS"))
 	audit := &cpAudit{}
 	var cold, used cpWindow
 	defer func() {
@@ -101,7 +99,7 @@ func TestPerformanceOnboarding(t *testing.T) {
 	proc, err := os.OpenRoot("/proc")
 	require(t, err)
 	defer func() { require(t, proc.Close()) }()
-	observer := cpObserver{proc: proc, dbPID: dbPID, audit: audit, gcPolicy: gcPolicy, memoryLimit: memoryLimit}
+	observer := cpObserver{proc: proc, dbPID: dbPID, audit: audit}
 	root, err := filepath.Abs("../../..")
 	require(t, err)
 	dsns := provision(t, ctx, admin, dsn)
@@ -118,26 +116,46 @@ func TestPerformanceOnboarding(t *testing.T) {
 	var pids map[string]int
 	var operational bool
 	var windows [3]cpRSSPeak
-	testAPIProcessWithHooks(t, ctx, admin, root, dsns, false, func(f *apiFixture, installation work.ID) {
-		for _, client := range []*http.Client{f.local, f.management} {
-			client.Transport = cpAuditedTransport{client.Transport, audit}
-		}
-		pids, operational = startCPMeasurementRoles(t, admin, f, installation, dsns, audit, func(stop func()) {
-			roleStops = append(roleStops, stop)
+	sample := func(window cpSchedule) {
+		i := int(window.name - 'A')
+		observer.sampleWindow(t, ctx, pids, window, func(value cpRSSPeak) {
+			windows[i].add(value)
+			if reason, _ := cpRSSVerdict(operational, windows); reason != "" {
+				t.Logf("PERF_QR_FAILURE QR-11 %s", reason)
+			}
 		})
+	}
+	testAPIProcessWithHooks(t, ctx, admin, root, dsns, false, func(f *apiFixture, installation work.ID) bool {
+		audit.runControl(cpTestHook, func() {
+			for _, client := range []*http.Client{f.local, f.management} {
+				client.Transport = cpAuditedTransport{client.Transport, audit}
+			}
+			pids, operational = startCPMeasurementRoles(t, admin, f, installation, dsns, audit, func(stop func()) {
+				roleStops = append(roleStops, stop)
+			})
+		})
+		require(t, admin.Close(ctx))
 		cold.begin = time.Now()
-		windows[0] = observer.sampleWindow(t, ctx, pids, "A", cold.begin, 2*time.Second)
+		observer.checkRuntimeEnv(t, pids)
+		t.Logf("PERF_CP_READY ready_at=%s", cold.begin.UTC().Format(time.RFC3339Nano))
+		t.Logf("PERF_CP_ROLES operational=%t count=%d", operational, len(pids))
+		t.Log("PERF_QR_STARTED QR-11")
+		sample(cpColdSchedule(cold.begin))
 		cold.end = time.Now()
+		return true
 	}, func(f *apiFixture, _, _ work.ID, _ []byte) {
-		lastResponse := loginForCPMeasurement(t, f)
-		t.Logf("PERF_CP_LAST_RESPONSE received_at=%s", lastResponse.UTC().Format(time.RFC3339Nano))
-		used.begin = lastResponse
-		windows[1] = observer.sampleWindow(t, ctx, pids, "B", used.begin, 10*time.Second)
-		windows[2] = observer.sampleWindow(t, ctx, pids, "C", used.begin, 200*time.Second)
-		used.end = time.Now()
-		for role := range pids {
-			recordCPGC(t, traceDir, role, used.begin, used.end)
-		}
+		measureCPAfterResponse(&used, func() time.Time {
+			var received time.Time
+			audit.runControl(cpTestHook, func() {
+				received = loginForCPMeasurement(t, f)
+			})
+			return received
+		}, sample, func(window cpWindow) {
+			for role := range pids {
+				recordCPTrace(t, traceDir, role, cold, window)
+			}
+		})
+
 		t.Logf("PERF_CP_RESULT operational=%t roles=%d a_peak_kib=%d b_peak_kib=%d c_peak_kib=%d "+
 			"postgres_a_peak_kib=%d postgres_b_peak_kib=%d postgres_c_peak_kib=%d api_b_minus_a_kib=%d",
 			operational, len(pids), windows[0].totalKiB, windows[1].totalKiB, windows[2].totalKiB,
@@ -157,7 +175,9 @@ func loginForCPMeasurement(t *testing.T, f *apiFixture) time.Time {
 	f.call(t, false, "POST", "/api/v1/auth/login/verify", "", map[string]string{
 		"challengeToken": challenge.ChallengeToken, "totp": f.code(f.step),
 	}, 200, &session)
-	return f.call(t, false, "GET", "/api/v1/access", session.SessionToken, nil, 200, &server.AccessStatus{})
+	receivedAt := f.call(t, false, "GET", "/api/v1/access", session.SessionToken, nil, 200, &server.AccessStatus{})
+	t.Logf("PERF_CP_LAST_RESPONSE received_at=%s", receivedAt.UTC().Format(time.RFC3339Nano))
+	return receivedAt
 }
 
 type cpRoleConfig struct {
@@ -355,57 +375,136 @@ func cpTrace(t *testing.T, traceDir, role string) []byte {
 
 var gcTraceLine = regexp.MustCompile(`^gc [0-9]+ @`)
 
-func recordCPGC(t *testing.T, traceDir, role string, begin, end time.Time) {
+func recordCPTrace(t *testing.T, traceDir, role string, cold, used cpWindow) {
 	t.Helper()
-	trace := cpTrace(t, traceDir, role)
-	count := 0
+	gc, periodic := cpTraceCounts(t, cpTrace(t, traceDir, role), cold, used)
+	t.Logf("PERF_CP_GC role=%s anchor=%s post_response_count=%d", role, used.begin.UTC().Format(time.RFC3339Nano), gc)
+	for i, counts := range periodic {
+		raw, err := json.Marshal(counts)
+		require(t, err)
+		t.Logf("PERF_CP_PERIODIC role=%s window=%s source=product_logs counts=%s", role, []string{"cold", "post_use"}[i], raw)
+	}
+}
+
+func cpTraceCounts(t *testing.T, trace []byte, cold, used cpWindow) (int, [2]map[string]int) {
+	t.Helper()
+	gc := 0
+	periodic := [2]map[string]int{{}, {}}
 	for line := range strings.SplitSeq(string(trace), "\n") {
 		stamp, message, ok := strings.Cut(line, "\t")
-		if !ok || !gcTraceLine.MatchString(message) {
+		if !ok {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339Nano, stamp)
 		require(t, err)
-		if !at.Before(begin) && !at.After(end) {
-			count++
+		if used.contains(at) && gcTraceLine.MatchString(message) {
+			gc++
+		}
+		// Default-level logs report occurrences, not every invocation of silent jobs.
+		// Count the emitted events without enabling verbose logs or polling during idle.
+		if task := cpPeriodicEvent(message); task != "" {
+			for i, window := range []cpWindow{cold, used} {
+				if window.contains(at) {
+					periodic[i][task]++
+				}
+			}
 		}
 	}
-	t.Logf("PERF_CP_GC role=%s post_response_count=%d", role, count)
+	return gc, periodic
+}
+
+func cpPeriodicEvent(message string) string {
+	for _, event := range []struct{ text, task string }{
+		{"JobCleaner: Ran successfully", "river_job_cleanup"},
+		{"JobRescuer: Ran successfully", "river_job_rescue"},
+		{"JobScheduler: Ran successfully", "river_job_schedule"},
+		{"QueueCleaner: Ran successfully", "river_queue_cleanup"},
+		{"checkpoint replication incomplete", "checkpoint_replication_incomplete"},
+	} {
+		if strings.Contains(message, event.text) {
+			return event.task
+		}
+	}
+	return ""
+}
+
+type cpSchedule struct {
+	name            byte
+	anchor          time.Time
+	delay, interval time.Duration
+	count           int
+}
+
+func cpColdSchedule(ready time.Time) cpSchedule {
+	return cpSchedule{'A', ready, 2 * time.Second, cpSampleInterval, cpSampleCount}
+}
+
+func cpUsedSchedules(response time.Time) [2]cpSchedule {
+	return [2]cpSchedule{
+		{'B', response, 10 * time.Second, cpSampleInterval, cpSampleCount},
+		{'C', response, 200 * time.Second, cpSampleInterval, cpSampleCount},
+	}
+}
+
+func measureCPAfterResponse(used *cpWindow, login func() time.Time, sample func(cpSchedule), trace func(cpWindow)) {
+	used.begin = login()
+	for _, schedule := range cpUsedSchedules(used.begin) {
+		sample(schedule)
+	}
+	used.end = time.Now()
+	trace(*used)
+}
+
+func (schedule cpSchedule) slot(index int) time.Time {
+	return schedule.anchor.Add(schedule.delay + time.Duration(index)*schedule.interval)
 }
 
 type cpObserver struct {
-	proc                  *os.Root
-	dbPID                 int
-	audit                 *cpAudit
-	gcPolicy, memoryLimit string
+	proc  *os.Root
+	dbPID int
+	audit *cpAudit
+}
+
+func (observer cpObserver) checkRuntimeEnv(t *testing.T, pids map[string]int) {
+	t.Helper()
+	for role, pid := range pids {
+		body, err := observer.proc.ReadFile(fmt.Sprintf("%d/environ", pid))
+		require(t, err)
+		for entry := range bytes.SplitSeq(body, []byte{0}) {
+			switch name, _, _ := bytes.Cut(entry, []byte("=")); string(name) {
+			case "GOGC":
+				observer.audit.record(cpGOGCChange, time.Now())
+			case "GOMEMLIMIT":
+				observer.audit.record(cpMemoryLimitChange, time.Now())
+			case "GOMAXPROCS":
+				t.Fatalf("%s did not use the default Go CPU policy", role)
+			}
+		}
+		t.Logf("PERF_CP_RUNTIME role=%s checked_environment=true", role)
+	}
 }
 
 func (observer cpObserver) sampleWindow(t *testing.T, ctx context.Context, pids map[string]int,
-	window string, anchor time.Time, delay time.Duration,
-) cpRSSPeak {
+	schedule cpSchedule, report func(cpRSSPeak),
+) {
 	t.Helper()
-	var peak cpRSSPeak
-	for sample := range cpSampleCount {
-		slot := anchor.Add(delay + time.Duration(sample)*cpSampleInterval)
-		waitUntil(t, ctx, slot)
-		start := time.Now()
-		if os.Getenv("GOGC") != observer.gcPolicy {
-			observer.audit.record(cpGOGCChange, start)
-		}
-		if os.Getenv("GOMEMLIMIT") != observer.memoryLimit {
-			observer.audit.record(cpMemoryLimitChange, start)
-		}
-		value, completed := observer.memorySample(t, pids, window, sample+1, start.Sub(anchor))
-		peak.add(value)
-		if !completed.Before(slot.Add(cpSampleInterval)) {
-			observer.audit.record(cpSlotOverrun, completed)
-		}
+	if schedule.interval != 300*time.Millisecond || schedule.count != 5 {
+		observer.audit.record(cpCadenceChange, time.Now())
 	}
-	return peak
+	for sample := range schedule.count {
+		slot := schedule.slot(sample)
+		waitUntil(t, ctx, slot)
+		value, completed := observer.memorySample(t, pids, schedule, sample+1, time.Now(), slot.Add(schedule.interval))
+		if !completed.Before(slot.Add(schedule.interval)) {
+			observer.audit.record(cpSlotOverrun, completed)
+			continue
+		}
+		report(value)
+	}
 }
 
 func (observer cpObserver) memorySample(t *testing.T, pids map[string]int,
-	window string, sample int, idle time.Duration,
+	schedule cpSchedule, sample int, started, slotEnd time.Time,
 ) (cpRSSPeak, time.Time) {
 	t.Helper()
 	type memory struct {
@@ -443,7 +542,7 @@ func (observer cpObserver) memorySample(t *testing.T, pids map[string]int,
 	require(t, err)
 	body, err := json.Marshal(roles)
 	require(t, err)
-	t.Logf("PERF_CP_SAMPLE window=%s sample=%d idle_s=%.3f roles=%s rss_kib=%d pss_kib=%d pss_missing=%d postgres_rss_kib=%d load=%q",
-		window, sample, idle.Seconds(), body, sum.RSSKiB, sum.PSSKiB, missingPSS, dbRSS, strings.TrimSpace(string(load)))
+	t.Logf("PERF_CP_SAMPLE window=%c sample=%d idle_s=%.3f sampled_at=%s roles=%s rss_kib=%d pss_kib=%d pss_missing=%d postgres_rss_kib=%d slot_ok=%t load=%q",
+		schedule.name, sample, started.Sub(schedule.anchor).Seconds(), started.UTC().Format(time.RFC3339Nano), body, sum.RSSKiB, sum.PSSKiB, missingPSS, dbRSS, completed.Before(slotEnd), strings.TrimSpace(string(load)))
 	return cpRSSPeak{totalKiB: sum.RSSKiB, apiKiB: roles["api"].RSSKiB, postgresKiB: dbRSS}, completed
 }

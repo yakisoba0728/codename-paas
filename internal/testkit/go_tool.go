@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/execargv"
@@ -51,8 +52,12 @@ func StartCPRole(ctx context.Context, binary, role string, env []string, trace i
 	*os.Process, func() (execargv.Result, error), error,
 ) {
 	args := []string{"--role", role}
+	roleEnv := execargv.IntegrationFixtureEnv(os.Environ(), env)
+	if trace != nil {
+		roleEnv = withoutCPRuntimeOverrides(roleEnv)
+	}
 	tool, err := execargv.ApproveIntegrationFixture(execargv.Policy{
-		Path: binary, Directory: filepath.Dir(binary), Env: execargv.IntegrationFixtureEnv(os.Environ(), env),
+		Path: binary, Directory: filepath.Dir(binary), Env: roleEnv,
 		Timeout: 5 * time.Minute, MaxOutput: 4 << 20,
 		AllowArgs: func(actual []string) bool { return slices.Equal(actual, args) },
 	})
@@ -63,4 +68,13 @@ func StartCPRole(ctx context.Context, binary, role string, env []string, trace i
 		return tool.Start(ctx, nil, trace, args...)
 	}
 	return tool.Start(ctx, nil, nil, args...)
+}
+
+// Match the installed roles' Go runtime defaults. The harness's CPU and GC
+// settings may constrain the compiler and test runner, but not these roles.
+func withoutCPRuntimeOverrides(env []string) []string {
+	return slices.DeleteFunc(env, func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return name == "GOGC" || name == "GOMEMLIMIT" || name == "GOMAXPROCS"
+	})
 }

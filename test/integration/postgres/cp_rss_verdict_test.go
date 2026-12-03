@@ -92,3 +92,74 @@ func TestQR11PostgresRSSExcludesOtherProcessTrees(t *testing.T) {
 		t.Fatalf("PostgreSQL fixture VmRSS = %d KiB, want 175", got)
 	}
 }
+
+func TestQR11Schedule(t *testing.T) {
+	ready := time.Unix(100, 0)
+	response := time.Unix(140, 0)
+	used := cpUsedSchedules(response)
+	for _, tc := range []struct {
+		schedule cpSchedule
+		name     byte
+		first    time.Time
+	}{
+		{cpColdSchedule(ready), 'A', ready.Add(2 * time.Second)},
+		{used[0], 'B', response.Add(10 * time.Second)},
+		{used[1], 'C', response.Add(200 * time.Second)},
+	} {
+		if tc.schedule.name != tc.name || tc.schedule.count != 5 {
+			t.Fatalf("window %c schedule: %+v", tc.name, tc.schedule)
+		}
+		for i := range 5 {
+			if got, want := tc.schedule.slot(i), tc.first.Add(time.Duration(i)*300*time.Millisecond); !got.Equal(want) {
+				t.Fatalf("window %c slot %d = %v, want %v", tc.name, i, got, want)
+			}
+		}
+	}
+}
+
+func TestQR11CountsTraceEventsAtWindowBoundaries(t *testing.T) {
+	cold := cpWindow{time.Unix(100, 0), time.Unix(103, 0)}
+	used := cpWindow{time.Unix(140, 0), time.Unix(342, 0)}
+	trace := []byte("1970-01-01T00:01:40Z\tcheckpoint replication incomplete\n" +
+		"1970-01-01T00:01:43Z\tJobScheduler: Ran successfully\n" +
+		"1970-01-01T00:01:44Z\tJobScheduler: Ran successfully\n" +
+		"1970-01-01T00:02:19Z\tgc 1 @0.040s\n" +
+		"1970-01-01T00:02:20Z\tgc 2 @0.050s\n" +
+		"1970-01-01T00:02:22Z\tJobCleaner: Ran successfully\n" +
+		"1970-01-01T00:05:43Z\tgc 3 @0.080s\n")
+	gc, periodic := cpTraceCounts(t, trace, cold, used)
+	if gc != 1 || len(periodic[0]) != 2 || periodic[0]["checkpoint_replication_incomplete"] != 1 ||
+		periodic[0]["river_job_schedule"] != 1 || len(periodic[1]) != 1 || periodic[1]["river_job_cleanup"] != 1 {
+		t.Fatalf("GC = %d, periodic = %v", gc, periodic)
+	}
+}
+
+func TestQR11AuditsHarnessControls(t *testing.T) {
+	audit := &cpAudit{}
+	begin := time.Now()
+	for _, activity := range []cpActivity{cpProfiler, cpForcedGC, cpMemoryReturn, cpTestHook, cpCadenceChange} {
+		before := len(audit.events)
+		audit.runControl(activity, func() {
+			if len(audit.events) != before+1 || audit.events[before].Activity != activity {
+				t.Fatalf("no audit record before %q ran", activity)
+			}
+		})
+	}
+	if got := len(audit.violations(cpWindow{begin, time.Now()})); got != 5 {
+		t.Fatalf("got %d forbidden controls, want 5", got)
+	}
+}
+
+func TestQR11UsesLastResponseForBothSamplingAndGC(t *testing.T) {
+	response := time.Now().Add(-time.Second)
+	var window cpWindow
+	var samples []cpSchedule
+	var gcWindow cpWindow
+	measureCPAfterResponse(&window, func() time.Time { return response }, func(schedule cpSchedule) {
+		samples = append(samples, schedule)
+	}, func(observed cpWindow) { gcWindow = observed })
+	if len(samples) != 2 || !samples[0].anchor.Equal(response) || !samples[1].anchor.Equal(response) ||
+		!gcWindow.begin.Equal(response) || !gcWindow.end.After(response) || gcWindow != window {
+		t.Fatalf("last response %v: schedules %+v, GC window %+v, audit window %+v", response, samples, gcWindow, window)
+	}
+}

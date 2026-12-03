@@ -190,8 +190,10 @@ func TestBothDirectionsAndOrderReversal(t *testing.T) {
 }
 
 func TestRevocationAfterAcceptance(t *testing.T) {
+	t.Log("PERF_QR_SETUP QR-14")
 	v := compatibility("0.1.0", 1)
 	f := newFixture(t, v)
+	t.Log("PERF_QR_STARTED QR-14")
 	f.control.revokeOnAccept.Store(true)
 	_, done := f.start(t, v)
 	wait(t, f.control.opened)
@@ -383,8 +385,10 @@ func TestForgedAndTamperedReportsDoNotCommit(t *testing.T) {
 }
 
 func TestIdleRevocationClosesStream(t *testing.T) {
+	t.Log("PERF_QR_SETUP QR-14")
 	v := compatibility("0.1.0", 1)
 	f := newFixture(t, v)
+	t.Log("PERF_QR_STARTED QR-14")
 	_, done := f.start(t, v)
 	wait(t, f.control.opened)
 	revokedAt := time.Now()
