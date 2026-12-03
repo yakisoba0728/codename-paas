@@ -4,9 +4,9 @@ Go 1.27.4, Bash, Python 3, Git, GCC(race 시험), flock이 필요하다. `make c
 
 `make build boot-smoke`는 플랫폼 역할 네 개와 에이전트의 부팅 및 종료를 검사한다. CP 역할을 실제 기동하는 경로는 비root 사용자가 필요하다. 구성 단위 시험에서 별도로 실제 UID 또는 유효 UID가 0인 경우의 기동 거부를 검사한다.
 
-`CI_BASE=<병합 기준 커밋> make ci-round IR=0`은 변경된 Go 파일의 주석·TODO와 시험 변경 후보를 해당 기준부터 평가한다. PR 본문에서 `Test change reason: 사유`로 단언 수정·삭제, 코퍼스 삭제, 골든 변경을 설명한다. 로컬 재현에는 `CI_TEST_CHANGE_REASON`을 쓸 수 있다.
+`CI_BASE=<병합 기준 커밋> make ci-round IR=0`은 변경된 Go 파일의 주석·TODO와 시험 변경 후보를 해당 기준부터 평가한다. PR 본문에서 `Test change reason: 사유`로 단언 수정·삭제, 시험 건너뛰기·조기 종료, 코퍼스 삭제, 골든과 게이트 정의 변경을 설명한다. 로컬 재현에는 `CI_TEST_CHANGE_REASON`을 쓸 수 있다.
 
-계약 게이트는 Node.js와 npm의 `npx`를 사용해 핀된 Redocly를 실행한다. 동결 커밋과 `CI_BASE`의 REST·protobuf를 비교하려면 전체 Git 이력이 필요하다. A.9.1과 PRD 발췌본은 `test/contract/testdata/`에 보관하며 체크섬은 원본과 대조 후 갱신한다.
+계약 게이트는 `npm ci --ignore-scripts`로 무결성이 고정된 Redocly를 임시 디렉터리에 설치한다. 동결 커밋과 `CI_BASE`의 REST·protobuf를 비교하려면 전체 Git 이력이 필요하다. A.9.1·A.9.3, PRD, §5.3 나머지 계약의 발췌본은 `test/contract/testdata/`에 보관하며 체크섬은 원본과 대조 후 갱신한다.
 
 실환경 게이트는 Linux cgroup v2, 로컬 Docker 소켓, `kubectl`, `/usr/bin/time`, 핀 버전의 호스트 k3s와 `/etc/rancher/k3s/k3s.yaml`을 읽을 수 있는 러너에서 실행한다. DinD는 권한 있는 컨테이너를 사용하므로 승인된 코드를 격리된 인프라 러너에서 실행한다. `deploy/install/preflight.sh`로 참조 환경을 미리 점검할 수 있다.
 

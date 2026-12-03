@@ -180,8 +180,9 @@ func signingValue(t *testing.T, field protoreflect.FieldDescriptor, empty protor
 			}
 		}
 		return protoreflect.ValueOfEnum(0)
-	default:
+	case protoreflect.Sfixed32Kind, protoreflect.Fixed32Kind, protoreflect.FloatKind,
+		protoreflect.Sfixed64Kind, protoreflect.Fixed64Kind, protoreflect.DoubleKind, protoreflect.GroupKind:
 		t.Fatalf("%s: unsupported signing field kind %s", field.FullName(), field.Kind())
-		return empty
 	}
+	return empty
 }
