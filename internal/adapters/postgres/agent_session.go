@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/recovery"
@@ -312,6 +313,16 @@ SET max_generation = greatest(agent_receipt_watermarks.max_generation, excluded.
 }
 
 func (tx *AgentTx) PendingWork(ctx context.Context, identity AgentIdentityRow) (*SigningStepTx, error) {
+	if slices.Equal(identity.RoleNames, []string{"builder"}) {
+		receipt, intent, err := tx.PendingBuilderWork(ctx, identity)
+		if err != nil {
+			return nil, err
+		}
+		return &SigningStepTx{tx: tx.tx, installation: tx.scope.Installation,
+			key: ports.StepKey{OrganizationID: tx.scope.Org, OperationID: ports.OperationID(receipt.Operation),
+				Step: work.StepNumber(receipt.Step), TrustGeneration: work.Generation(identity.Trust)},
+			builder: &PendingBuildEvidence{Receipt: receipt, Intent: intent}}, nil
+	}
 	var operation pgtype.UUID
 	var step int32
 	err := tx.tx.QueryRow(ctx, `

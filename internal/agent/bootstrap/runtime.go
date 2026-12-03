@@ -52,6 +52,8 @@ func (c RuntimeComponents) Close() error {
 type RuntimeConfig struct {
 	Role            work.AgentRole
 	Builder         *BuilderRuntimeConfig
+	builderOutbound buildOutbound
+	builderStatus   func(bool, error)
 	Target          work.TargetRef
 	Installation    work.ID
 	DockerSocket    string

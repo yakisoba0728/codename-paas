@@ -29,7 +29,7 @@ FROM signed_envelopes AS s
 JOIN step_signing_intents AS i USING (org_id, operation_id, step_no, sequence_no)
 JOIN operations AS o ON (o.org_id, o.id) = (i.org_id, i.operation_id)
 WHERE i.org_id=$1 AND i.operation_id=$2 AND i.step_no=$3 AND i.sequence_no=$4
-  AND i.agent_id=$5 AND i.authorized_action='RunBuild' AND i.role='builder'
+  AND i.agent_id=$5 AND i.authorized_action IN ('RunBuild','DeliverSecret') AND i.role='builder'
   AND o.scope_kind='environment' AND o.action='planAppDeploy'`,
 		postgresID(tx.scope.Org), postgresID(receipt.Operation), signedStepNumber(receipt.Step), signedStepGeneration(receipt.Sequence),
 		postgresID(tx.scope.Agent)).Scan(&project, &environment, &nonce, &result.Input,
@@ -115,3 +115,10 @@ ORDER BY s.signed_at, i.operation_id, i.step_no LIMIT 1`,
 	copy(intent.Nonce[:], nonce)
 	return receipt, intent, nil
 }
+
+type PendingBuildEvidence struct {
+	Receipt CommittedNodeReceipt
+	Intent  SignedBuildIntent
+}
+
+func (tx *SigningStepTx) PendingBuildEvidence() *PendingBuildEvidence { return tx.builder }

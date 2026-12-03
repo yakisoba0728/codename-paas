@@ -84,13 +84,13 @@ type WorkApproval struct {
 }
 
 type SystemEvidence struct {
-	Writer                                trust.Writer
-	ID                                    work.ID
-	Scope                                 model.ScopeRef
-	PolicyGeneration                      work.Generation
-	InputDigest                           work.Digest
-	Disabled                              bool
-	SourceConnectionID, RepositoryID, Ref string
+	Writer                                        trust.Writer
+	ID                                            work.ID
+	Scope                                         model.ScopeRef
+	PolicyGeneration                              work.Generation
+	InputDigest                                   work.Digest
+	Disabled                                      bool
+	SourceConnectionID, RepositoryID, Ref, Commit string
 }
 
 type CurrentPrincipal struct {
@@ -273,10 +273,10 @@ func (a WorkApproval) allows(ref ports.ApprovedStepRef, effect DesiredEffect) bo
 		auth.PlanDigest != (work.Digest{}) && auth.PolicyGeneration != 0 &&
 		a.AssignmentGroup != (work.ID{}) && a.AssignmentGroup == effect.GroupID &&
 		a.ResourceID != (work.ID{}) && a.ResourceID == effect.Resource.ID && a.InputDigest != (work.Digest{}) &&
-		a.allowsOrigin()
+		a.allowsOrigin(effect.Role)
 }
 
-func (a WorkApproval) allowsOrigin() bool {
+func (a WorkApproval) allowsOrigin(role work.AgentRole) bool {
 	auth := a.Operation.Authorization
 	evidence := a.SystemEvidence
 	system := auth.Subject.Kind() == model.SubjectSystem && evidence.Writer == trust.API && !evidence.Disabled &&
@@ -291,7 +291,8 @@ func (a WorkApproval) allowsOrigin() bool {
 	case Schedule:
 		return system
 	case Trigger:
-		return system && a.RuntimeAction == work.ActionRunBuild
+		return system && role == work.RoleBuilder &&
+			(a.RuntimeAction == work.ActionRunBuild || a.RuntimeAction == work.ActionDeliverSecret)
 	default:
 		return false
 	}
@@ -350,12 +351,16 @@ func approvedInput(a WorkApproval, effect DesiredEffect, p Proposal, node trust.
 	if err != nil {
 		return workcodec.SignerInput{}, err
 	}
-	if input.Action != a.RuntimeAction || input.Digest != a.InputDigest || !a.allowsBuild(input) ||
+	if input.Action != a.RuntimeAction || input.Digest != a.InputDigest || !a.allowsBuild(input, effect.Role) ||
 		!a.allowsRestart(input) {
 		return workcodec.SignerInput{}, trust.ErrDenied
 	}
 	if d, ok := input.DeliveryTarget(); ok {
-		if d.KeyID != node.SealingKeyID || !d.HasCiphertext || d.DestinationRef != node.TargetID.String() ||
+		destination := node.TargetID.String()
+		if effect.Role == work.RoleBuilder {
+			destination = "build:" + effect.Resource.ID.String()
+		}
+		if d.KeyID != node.SealingKeyID || !d.HasCiphertext || d.DestinationRef != destination ||
 			d.SecretID == "" || d.VersionID == "" || d.Purpose == "" {
 			return workcodec.SignerInput{}, trust.ErrDenied
 		}
@@ -387,10 +392,10 @@ func (a WorkApproval) allowsRestart(input workcodec.SignerInput) bool {
 	return false
 }
 
-func (a WorkApproval) allowsBuild(input workcodec.SignerInput) bool {
+func (a WorkApproval) allowsBuild(input workcodec.SignerInput, role work.AgentRole) bool {
 	build, ok := input.BuildSource()
 	if !ok {
-		return a.Origin != Trigger
+		return a.Origin != Trigger || role == work.RoleBuilder && input.Action == work.ActionDeliverSecret
 	}
 	if a.Origin != Trigger && a.Operation.Authorization.Subject.Kind() != model.SubjectAutomation {
 		return true
@@ -400,7 +405,8 @@ func (a WorkApproval) allowsBuild(input workcodec.SignerInput) bool {
 		evidence.Scope == a.Operation.Authorization.Scope && evidence.PolicyGeneration == a.Operation.Authorization.PolicyGeneration &&
 		evidence.SourceConnectionID != "" && build.ConnectionID == evidence.SourceConnectionID &&
 		evidence.RepositoryID != "" && build.RepositoryID == evidence.RepositoryID &&
-		evidence.Ref != "" && build.Ref == evidence.Ref && build.Commit != ""
+		evidence.Ref != "" && build.Ref == evidence.Ref && build.Commit != "" &&
+		(a.Origin != Trigger || build.Commit == evidence.Commit)
 }
 
 func makeEnvelope(ref ports.ApprovedStepRef, a WorkAuthority, node trust.Identity, input workcodec.SignerInput, now time.Time) workcodec.SignerEnvelope {

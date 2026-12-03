@@ -3,7 +3,7 @@ package bootstrap
 import (
 	"context"
 	"crypto/ed25519"
-	"slices"
+
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -12,11 +12,8 @@ import (
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
-func (a agentAuthorityTx) pendingBuilderWork(ctx context.Context) ([]byte, error) {
-	row, intent, err := a.tx.PendingBuilderWork(ctx, a.row)
-	if err != nil {
-		return nil, err
-	}
+func (a agentAuthorityTx) pendingBuilderWork(evidence postgres.PendingBuildEvidence) ([]byte, error) {
+	row, intent := evidence.Receipt, evidence.Intent
 	if !a.now.Before(intent.Expires) {
 		return nil, cpipc.ErrDenied
 	}
@@ -27,10 +24,7 @@ func (a agentAuthorityTx) pendingBuilderWork(ctx context.Context) ([]byte, error
 	return envelope.EncodeSigned(intent.Nonce, intent.Signature)
 }
 
-func (a agentAuthorityTx) recordVerifiedBuild(ctx context.Context, row postgres.CommittedNodeReceipt, receipt *agentwire.Receipt) error {
-	if !slices.Equal(a.row.RoleNames, []string{"builder"}) || receipt.ReceiptPhase != agentwire.Completed || receipt.Code != "" {
-		return cpipc.ErrDenied
-	}
+func (a agentAuthorityTx) recordBuilderTerminal(ctx context.Context, row postgres.CommittedNodeReceipt, receipt *agentwire.Receipt) error {
 	intent, err := a.tx.SignedBuildIntent(ctx, row)
 	if err != nil {
 		return err
@@ -39,11 +33,18 @@ func (a agentAuthorityTx) recordVerifiedBuild(ctx context.Context, row postgres.
 	if err != nil {
 		return err
 	}
-	build, err := matchVerifiedBuild(input, receipt, intent.Issued, a.now)
-	if err != nil {
-		return err
+	if input.Action == work.ActionRunBuild && receipt.ReceiptPhase == agentwire.Completed && receipt.Code == "" {
+		build, err := matchVerifiedBuild(input, receipt, intent.Issued, a.now)
+		if err != nil {
+			return err
+		}
+		if err := a.tx.SaveVerifiedBuild(ctx, row, build); err != nil {
+			return err
+		}
+	} else if receipt.GetVerifiedGitBuild() != nil {
+		return cpipc.ErrDenied
 	}
-	return a.tx.SaveVerifiedBuild(ctx, row, build)
+	return a.tx.SaveBuildTerminal(ctx, row)
 }
 
 func (a agentAuthorityTx) verifySignedBuilderEnvelope(row postgres.CommittedNodeReceipt,

@@ -23,7 +23,20 @@ func supplyDispatch(store *postgres.Store, effects supply.Effects, intake supply
 			return evidence, err
 		}
 	}
-	return effects.Dispatch(intake, next)
+	dispatch := effects.Dispatch(intake, next)
+	return func(ctx context.Context, notice ports.DispatchNotice) error {
+		if notice.Step != 1 || next == nil {
+			return dispatch(ctx, notice)
+		}
+		approved, err := store.HasSupplyApproval(ctx, notice)
+		if err != nil {
+			return err
+		}
+		if !approved {
+			return next(ctx, notice)
+		}
+		return dispatch(ctx, notice)
+	}
 }
 
 func workerSupplyConfig(config WorkerConfig, deps WorkerDependencies, store *postgres.Store) (queue.RiverConfig, error) {

@@ -85,10 +85,7 @@ func (c *Client) WithBuildReadToken(ctx context.Context, source Source, claim, c
 		return ErrInput
 	}
 	return c.withReadToken(ctx, source, appJWT, func(repo Repository, token secretvalue.Value, _ time.Time) error {
-		if "https://github.com/"+repo.FullName != claim || !githubread.ValidBuildToken(token) {
-			return errcode.New(errcode.RUN002, ErrRepositoryClaim)
-		}
-		if err := c.reader.VerifyCommit(ctx, source.Branch, repo.Endpoint(), token, commit); err != nil {
+		if err := c.checkBuildRepository(ctx, source, claim, commit, repo, token); err != nil {
 			return err
 		}
 		return use(token)
@@ -96,3 +93,19 @@ func (c *Client) WithBuildReadToken(ctx context.Context, source Source, claim, c
 }
 
 var ErrRepositoryClaim = errors.New("GitHub repository differs from the approved source claim")
+
+func (c *Client) CheckBuildReadToken(ctx context.Context, source Source, claim, commit string, token secretvalue.Value) error {
+	repo, err := c.reader.Repository(ctx, source.RepositoryID, token)
+	if err != nil {
+		return err
+	}
+	return c.checkBuildRepository(ctx, source, claim, commit, repo, token)
+}
+
+func (c *Client) checkBuildRepository(ctx context.Context, source Source, claim, commit string,
+	repo Repository, token secretvalue.Value) error {
+	if "https://github.com/"+repo.FullName != claim || !githubread.ValidBuildToken(token) {
+		return errcode.New(errcode.RUN002, ErrRepositoryClaim)
+	}
+	return c.reader.VerifyCommit(ctx, source.Branch, repo.Endpoint(), token, commit)
+}

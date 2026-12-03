@@ -32,7 +32,8 @@ type productWebhookSecret struct {
 	File    string
 }
 
-func (c productGitHubConfig) configure(runtime *WorkerConfig, deps *WorkerDependencies, store *postgres.Store) error {
+func (c productGitHubConfig) configure(runtime *WorkerConfig, deps *WorkerDependencies, store *postgres.Store,
+	keys *workerSecretKeys, signer cpipc.StepSigner) error {
 	if c.Organization == (work.ID{}) || c.PrivateKeyVersion == (work.ID{}) || c.Intake.Validate() != nil ||
 		(c.Verifier != nil && c.Verifier.Validate() != nil) {
 		return errProductConfig
@@ -82,8 +83,31 @@ func (c productGitHubConfig) configure(runtime *WorkerConfig, deps *WorkerDepend
 		}
 		return workerSecretFile(secretFiles[version])
 	}}
+	c.configureBuildIssuer(runtime, deps, store, keys, signer)
 	runtime.GitHubIntake, runtime.WebhookVerifier = c.Intake, c.Verifier
 	return nil
+}
+
+func (c productGitHubConfig) configureBuildIssuer(runtime *WorkerConfig, deps *WorkerDependencies, store *postgres.Store,
+	keys *workerSecretKeys, signer cpipc.StepSigner) {
+	effects := supply.Effects{}
+	if deps.Supply != nil {
+		effects = *deps.Supply
+	}
+	if effects.Build == nil {
+		issuer := buildIssuer{store: store, signer: signer, holder: work.ID(runtime.Principal), keys: keys.current.Load, github: deps.GitHubPolling.Client,
+			appJWT: func(ctx context.Context, job ports.SupplyJob) (secretvalue.Value, error) {
+				git := job.Source.Git
+				if git == nil || git.AppKey != c.PrivateKeyVersion || job.Ref.Organization != c.Organization {
+					return secretvalue.Value{}, errcode.RUN002
+				}
+				return deps.GitHubPolling.AppJWT(ctx, supply.GitHubBranch{Organization: job.Ref.Organization, Hook: domain.GitHubHook{
+					Source: git.Revision.Source, Ref: git.Revision.Ref, RepositoryID: git.Repository, InstallationID: git.Installation,
+				}})
+			}}
+		effects.Build = issuer.build
+	}
+	deps.Supply = &effects
 }
 
 type productRegistryConfig struct {

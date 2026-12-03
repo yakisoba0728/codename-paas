@@ -5,6 +5,7 @@ package supply_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"io"
@@ -134,7 +135,7 @@ func registryTestRequest(t *testing.T, ctx context.Context, client *http.Client,
 func distributionFixture(t *testing.T, ctx context.Context, docker dockerLab) *httptest.Server {
 	t.Helper()
 	docker.ensureImage(t, ctx, distributionImage)
-	id := docker.must(t, ctx, "container", "run", "--detach", "--pull=never", "--publish=127.0.0.1::5000",
+	id := docker.must(t, ctx, "container", "run", "--detach", "--pull=never", "--name=cn-build-registry-"+strings.ToLower(rand.Text()), "--publish=127.0.0.1::5000",
 		"--env=REGISTRY_STORAGE_DELETE_ENABLED=true", "--env=REGISTRY_HTTP_RELATIVEURLS=true", distributionImage)
 	t.Cleanup(func() { docker.must(t, context.WithoutCancel(ctx), "container", "rm", "--force", "--volumes", id) })
 	endpoint := "http://" + docker.must(t, ctx, "container", "port", id, "5000/tcp")

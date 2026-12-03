@@ -51,7 +51,7 @@ func (b Build) Run(ctx context.Context, githubClient *githubread.Reader, host *b
 		return work.Digest{}, err
 	}
 	if err := githubClient.CheckoutWithReadToken(ctx, b.RepositoryID, b.Branch, b.SourceToken, b.Commit, b.Context, b.Request.ContextDir); err != nil {
-		return work.Digest{}, err
+		return work.Digest{}, errors.Join(buildkit.ErrBeforeSession, err)
 	}
 	artifact, err := host.Build(ctx, b.Request)
 	if err != nil {
@@ -64,7 +64,13 @@ func (b Build) Run(ctx context.Context, githubClient *githubread.Reader, host *b
 	}()
 	digest, err = publishBuild(ctx, registryClient, artifact, b.Push)
 	if err != nil {
-		return work.Digest{}, fmt.Errorf("publish OCI export: %w", err)
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return work.Digest{}, err
+		}
+		if errors.Is(err, buildkit.ErrArchive) {
+			return work.Digest{}, err
+		}
+		return work.Digest{}, fmt.Errorf("%w: publish OCI export", buildkit.ErrBuildInterrupted)
 	}
 	return digest, nil
 }

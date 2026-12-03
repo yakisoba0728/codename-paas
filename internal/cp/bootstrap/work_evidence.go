@@ -29,6 +29,8 @@ func (s workEvidenceStore) InStep(ctx context.Context, key ports.StepKey, run fu
 			return err
 		} else if role == connectorRole {
 			return s.kubernetesStep(ctx, tx, key, run)
+		} else if role == "builder" {
+			return s.buildStep(ctx, tx, key, run)
 		}
 		evidence, err := tx.Evidence(ctx)
 		if err != nil {

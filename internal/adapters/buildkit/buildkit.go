@@ -31,12 +31,13 @@ const (
 )
 
 var (
-	ErrBuild    = errors.New("isolated BuildKit build failed")
-	ErrInput    = errors.New("invalid approved build input")
-	ErrCleanup  = errors.New("isolated builder cleanup failed")
-	containerID = regexp.MustCompile(`^[a-f0-9]{64}$`)
-	safeMount   = regexp.MustCompile(`^[^,"\x00-\x1f\x7f]+$`)
-	validPrefix = regexp.MustCompile(`^[a-z][a-z0-9-]{1,19}-$`)
+	ErrBuild         = errors.New("isolated BuildKit build failed")
+	ErrBeforeSession = errors.New("build stopped before it created a session")
+	ErrInput         = errors.New("invalid approved build input")
+	ErrCleanup       = errors.New("isolated builder cleanup failed")
+	containerID      = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	safeMount        = regexp.MustCompile(`^[^,"\x00-\x1f\x7f]+$`)
+	validPrefix      = regexp.MustCompile(`^[a-z][a-z0-9-]{1,19}-$`)
 )
 
 type Config struct {
@@ -147,7 +148,7 @@ func (builder *Builder) Build(ctx context.Context, request Request) (Artifact, e
 		return Artifact{}, err
 	}
 	if err := builder.takeSlot(ctx); err != nil {
-		return Artifact{}, err
+		return Artifact{}, errors.Join(ErrBeforeSession, err)
 	}
 	defer func() { <-builder.slot }()
 	if err := builder.checkAdmission(); err != nil {
@@ -173,6 +174,12 @@ func (builder *Builder) Build(ctx context.Context, request Request) (Artifact, e
 }
 
 func (builder *Builder) build(ctx context.Context, request Request, contextDir, volume string, options []string) (artifact Artifact, resultErr error) {
+	var session buildSession
+	defer func() {
+		if resultErr != nil && !session.networkCreated {
+			resultErr = errors.Join(ErrBeforeSession, resultErr)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(ctx, buildTimeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
@@ -192,7 +199,7 @@ func (builder *Builder) build(ctx context.Context, request Request, contextDir, 
 		}
 	}()
 	name := builder.prefix + strings.ToLower(rand.Text())
-	session := buildSession{builder: builder, stage: stage, name: name, cacheVolume: volume}
+	session = buildSession{builder: builder, stage: stage, name: name, cacheVolume: volume}
 
 	secrets, ids, err := packSecrets(request.Secrets)
 	if err != nil {
@@ -232,6 +239,7 @@ type buildSession struct {
 	stage, name         string
 	cacheVolume         string
 	hostFilterAttempted bool
+	networkCreated      bool
 }
 
 func (session *buildSession) run(ctx context.Context, contextDir string, secrets []byte, ids, options []string) (resultErr error) {

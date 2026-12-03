@@ -26,8 +26,17 @@ func (s *Store) WithBuildPoolSlot(ctx context.Context, job ports.SupplyJob, run 
 		return errcode.REQ006
 	}
 	poolCapacity := int32(capacity)
-	return s.inWorkerTx(ctx, org, func(_ pgx.Tx, q *sqlgen.Queries) error {
-		_, err := q.TakeBuildPoolSlot(ctx, sqlgen.TakeBuildPoolSlotParams{
+	return s.inWorkerTx(ctx, org, func(tx pgx.Tx, q *sqlgen.Queries) error {
+		var ownsBuild bool
+		err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('codename/runbuild/' || $1::uuid::text, 0))`,
+			rowID(job)).Scan(&ownsBuild)
+		if err != nil {
+			return databaseError("could not serialize build delivery", err)
+		}
+		if !ownsBuild {
+			return ErrBuildPoolBusy
+		}
+		_, err = q.TakeBuildPoolSlot(ctx, sqlgen.TakeBuildPoolSlotParams{
 			Pool: org.String() + "/" + source.Pool.String(), Capacity: poolCapacity,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {

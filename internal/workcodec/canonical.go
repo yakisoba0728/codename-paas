@@ -221,6 +221,12 @@ func canonicalID(field protoreflect.FieldDescriptor, value string) bool {
 	if name == "key_id" || name == "repository_id" {
 		return true
 	}
+	if field.FullName() == "codename.agent.v1.DeliverSecret.destination_ref" {
+		if artifact, ok := strings.CutPrefix(value, "build:"); ok {
+			id, err := work.ParseID(artifact)
+			return err == nil && id != (work.ID{})
+		}
+	}
 	if !strings.HasSuffix(name, "_id") && name != "journal_instance" && name != "spool_epoch" && name != "destination_ref" && field.FullName() != "codename.agent.v1.WorkReceipt.resource_ids" {
 		return true
 	}

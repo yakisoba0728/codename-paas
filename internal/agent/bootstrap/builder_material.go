@@ -14,7 +14,7 @@ import (
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
-const buildMaterialTTL = 120 * time.Second
+const buildMaterialTTL = work.BuildCredentialTTL
 
 var errBuildMaterial = errors.New("build credentials do not match the signed input")
 

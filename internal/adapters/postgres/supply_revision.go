@@ -87,9 +87,12 @@ func (s SupplyIntake) supplyArtifact(ctx context.Context, db *tenantTx, approved
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return work.ID{}, databaseError("could not lookup supplied artifact", err)
 	}
-	id, err := s.ids.New()
-	if err != nil {
-		return work.ID{}, err
+	id := approved.job.Artifact
+	if id == (work.ID{}) {
+		id, err = s.ids.New()
+		if err != nil {
+			return work.ID{}, err
+		}
 	}
 	count, err := db.queries.WriteSupplyArtifact(ctx, sqlgen.WriteSupplyArtifactParams{
 		OrgID: db.org(), ProjectID: row.ProjectID, EnvironmentID: row.EnvironmentID, ApplicationID: row.SubjectID,

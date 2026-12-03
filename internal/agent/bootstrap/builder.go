@@ -30,10 +30,14 @@ func (config RuntimeConfig) openBuilder() (RuntimeComponents, error) {
 		return RuntimeComponents{}, errcode.AGENT001
 	}
 	settings := config.Builder
+	status := config.builderStatus
+	if status == nil {
+		status = logBuilderIsolation
+	}
 	host, err := buildkit.New(buildkit.Config{
 		DockerPath: settings.DockerPath, SocketPath: config.DockerSocket, ArtifactDir: settings.ArtifactDir,
 		Managed: true, ResourcePrefix: settings.ResourcePrefix, CacheMaxMB: settings.CacheMaxMB, Egress: settings.Egress,
-		IsolationStatus: logBuilderIsolation,
+		IsolationStatus: status,
 	})
 	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.AGENT002, err)
@@ -122,6 +126,8 @@ func (b builderWork) Apply(ctx context.Context, envelope runtime.VerifiedEnvelop
 func buildFailure(resource work.ResourceRef, err error) runtime.Receipt {
 	result := runtime.Receipt{Resource: resource, Code: string(errcode.RUN002)}
 	switch {
+	case errors.Is(err, buildkit.ErrBeforeSession) && !errors.Is(err, buildkit.ErrInput):
+		result.Outcome = runtime.OutcomeRejected
 	case errors.Is(err, buildkit.ErrBuildInterrupted), errors.Is(err, buildkit.ErrCleanup):
 		result.Outcome = runtime.OutcomeObserved
 	case errors.Is(err, buildkit.ErrIsolationHeld), errors.Is(err, buildkit.ErrDiskUnavailable), errors.Is(err, buildkit.ErrBuilderBusy), errors.Is(err, errBuildMaterial):
