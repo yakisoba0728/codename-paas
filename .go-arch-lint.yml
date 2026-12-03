@@ -132,8 +132,6 @@ components:
     in: internal/adapters/registry
   secrets:
     in: internal/adapters/secrets
-  cloudflared:
-    in: internal/adapters/cloudflared
   cloudflare:
     in:
     - internal/adapters/cloudflare
@@ -394,7 +392,6 @@ deps:
     - network
     - secrets
     - cloudflare
-    - cloudflared
     - tailscale
     - github
     - registry
@@ -709,10 +706,6 @@ deps:
     - runtime-ports
     canUse:
     - crypto
-  cloudflared:
-    mayDependOn:
-    - exec
-    - agent-wire
   cloudflare:
     mayDependOn:
     - egress

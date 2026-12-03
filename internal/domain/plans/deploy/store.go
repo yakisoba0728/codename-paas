@@ -175,6 +175,15 @@ func (r registry) CompletesInTransaction(tx ports.TenantTx, action model.Action)
 	return ok && base.CompletesInTransaction(tx, action)
 }
 
+func (r registry) PrepareRouteApply(ctx context.Context, tx ports.TenantTx, plan model.ChangePlan,
+	meta plans.Metadata) (func(context.Context) context.Context, error) {
+	base, ok := r.base.(plans.RouteApplyPreparation)
+	if !ok {
+		return nil, nil
+	}
+	return base.PrepareRouteApply(ctx, tx, plan, meta)
+}
+
 func (r registry) Lookup(action model.Action) (ports.PlanHandler, bool) {
 	switch {
 	case action == Action && r.Deployments != nil:

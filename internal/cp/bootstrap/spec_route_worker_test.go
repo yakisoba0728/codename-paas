@@ -30,8 +30,10 @@ func TestSpecRouteDispatchDelegatesApprovedWork(t *testing.T) {
 		return nil
 	}
 	deliver := specRouteDispatch(source, nil, next)
-	if err := deliver(t.Context(), notice); !errors.As(err, new(edgeWorkerPending)) {
-		t.Fatalf("실행기 연결을 기다리는 작업의 결과: %v", err)
+	err := deliver(t.Context(), notice)
+	var deferred interface{ ExecutorUnavailable() bool }
+	if !errors.As(err, &deferred) || !deferred.ExecutorUnavailable() {
+		t.Fatalf("실행기를 기다리는 작업에 기록 가능한 사유가 없음: %v", err)
 	}
 	called := false
 	deliver = specRouteDispatch(source, func(_ context.Context, received ports.SpecRouteWork) error {

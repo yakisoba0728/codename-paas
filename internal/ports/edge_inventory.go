@@ -33,14 +33,16 @@ type EdgeDNSRecord struct {
 type EdgeRoute struct {
 	DNSRecords []EdgeDNSRecord
 	EdgeMetadata
-	Application, Tunnel, Account ID
-	Service, Host, Port          string
-	Exposure, DNS, Routing       string
-	Groups                       []ID
-	ObservedGeneration           int64
-	TLS                          *string
-	LastProbe, CertificateExpiry *time.Time
-	Changing                     bool
+	Application, Tunnel, Account    ID
+	Service, Host, Port             string
+	Exposure, DNS, Routing          string
+	Groups                          []ID
+	ObservedGeneration              int64
+	TLS                             *string
+	LastProbe, CertificateExpiry    *time.Time
+	PendingChange, PendingExposure  string
+	PendingOperation, PendingTunnel ID
+	Ownership                       PendingTXT
 }
 
 type EdgeTunnel struct {

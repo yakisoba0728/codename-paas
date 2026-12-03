@@ -290,6 +290,32 @@ func (q *Queries) LockStepOperation(ctx context.Context, arg LockStepOperationPa
 	return i, err
 }
 
+const recordEdgeExecutionStatus = `-- name: RecordEdgeExecutionStatus :exec
+UPDATE operations
+SET phase=$1, failure_class=$2, retry_at=$3,
+    finished_at=CASE WHEN $1::operation_phase='Failed' THEN clock_timestamp() END
+WHERE org_id=$4 AND id=$5
+`
+
+type RecordEdgeExecutionStatusParams struct {
+	Phase        OperationPhase
+	FailureClass pgtype.Text
+	RetryAt      pgtype.Timestamptz
+	OrgID        pgtype.UUID
+	OperationID  pgtype.UUID
+}
+
+func (q *Queries) RecordEdgeExecutionStatus(ctx context.Context, arg RecordEdgeExecutionStatusParams) error {
+	_, err := q.db.Exec(ctx, recordEdgeExecutionStatus,
+		arg.Phase,
+		arg.FailureClass,
+		arg.RetryAt,
+		arg.OrgID,
+		arg.OperationID,
+	)
+	return err
+}
+
 const recordVerifiedReceipt = `-- name: RecordVerifiedReceipt :execrows
 INSERT INTO work_receipts (
     org_id, operation_id, step_no, work_digest, sequence_no, attempt, agent_id, target_id, phase,
@@ -416,6 +442,7 @@ func (q *Queries) RenewStep(ctx context.Context, arg RenewStepParams) (pgtype.Ti
 const settleStepOperation = `-- name: SettleStepOperation :exec
 UPDATE operations
 SET phase = $1, reason = $2, retry_at = NULL,
+    failure_class = CASE WHEN failure_class = 'executor-unavailable' THEN NULL ELSE failure_class END,
     finished_at = CASE WHEN $1::operation_phase IN ('Succeeded','Failed','Cancelled','PartiallyApplied')
                        THEN clock_timestamp() END
 WHERE org_id = $3 AND id = $4

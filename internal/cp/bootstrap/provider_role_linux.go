@@ -13,23 +13,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/codename-dev/codename/internal/adapters/cloudflared"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/queue"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/cp/worker"
-	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
-	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 func runWorkerWithProviders(ctx context.Context, output io.Writer, primary func(context.Context) int) int {
-	keysPath, edgePath := os.Getenv(providerWorkerKeysEnv), os.Getenv(cloudflaredEdgeEnv)
-	if keysPath == "" && edgePath == "" {
+	keysPath := os.Getenv(providerWorkerKeysEnv)
+	if keysPath == "" {
 		return primary(ctx)
 	}
 	run, cancel := context.WithCancel(ctx)
@@ -39,7 +36,7 @@ func runWorkerWithProviders(ctx context.Context, output io.Writer, primary func(
 		done <- primary(run)
 		cancel()
 	}()
-	err := serveProviderWorker(run, keysPath, edgePath)
+	err := serveProviderWorker(run, keysPath)
 	cancel()
 	status := <-done
 	if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
@@ -49,7 +46,7 @@ func runWorkerWithProviders(ctx context.Context, output io.Writer, primary func(
 	return status
 }
 
-func serveProviderWorker(ctx context.Context, keysPath, edgePath string) error {
+func serveProviderWorker(ctx context.Context, keysPath string) error {
 	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
 	if err != nil {
 		return cpipc.ErrConfig
@@ -69,10 +66,10 @@ func serveProviderWorker(ctx context.Context, keysPath, edgePath string) error {
 		return err
 	}
 	defer store.Close()
-	return runProviderQueue(ctx, store, installation, holder, keysPath, edgePath)
+	return runProviderQueue(ctx, store, installation, holder, keysPath)
 }
 
-func runProviderQueue(ctx context.Context, store *postgres.Store, installation, holder ports.ID, keysPath, edgePath string) error {
+func runProviderQueue(ctx context.Context, store *postgres.Store, installation, holder ports.ID, keysPath string) error {
 	keys, err := readProviderWorkerKeys(keysPath)
 	if err != nil {
 		return err
@@ -85,11 +82,7 @@ func runProviderQueue(ctx context.Context, store *postgres.Store, installation, 
 	if err != nil {
 		return err
 	}
-	tunnels, closeTunnels, err := localTunnelWorker(ctx, store, installation, holder, keys, edgePath, intake)
-	if err != nil {
-		return err
-	}
-	defer closeTunnels()
+	tunnels := TunnelWorker{Store: store, Installation: installation, Holder: holder}
 	outbound := egress.New()
 	accounts := ProviderAccountWorker{Store: store, Installation: installation, Holder: holder,
 		Keys: keys, Egress: outbound, Activate: intake.ActivateProviderAccount, Next: tunnels.Handle}
@@ -99,58 +92,12 @@ func runProviderQueue(ctx context.Context, store *postgres.Store, installation, 
 	if err != nil {
 		return err
 	}
-	river, err := queue.NewRiver(store.QueuePool(), store.DispatchBinder, queue.RiverConfig{ProvidersOnly: true})
+	river, err := queue.NewRiver(store.QueuePool(), store.DispatchBinder, queue.RiverConfig{ProvidersOnly: true, RecordExecutorWait: store.RecordExecutorWait})
 	if err != nil {
 		return err
 	}
 	loop := worker.Worker{Dispatcher: river, Outbox: store, Handle: tailnet.Handle, Interval: 250 * time.Millisecond}
 	return runWithTailnetClaims(ctx, claims, &tailnet, loop.Run)
-}
-
-func localTunnelWorker(ctx context.Context, store *postgres.Store, installation, holder ports.ID, keys *secrets.StorageKeyring,
-	edgePath string, intake *cpipc.MaterialClient) (TunnelWorker, func(), error) {
-	tunnels := TunnelWorker{Store: store, Installation: installation, Holder: holder}
-	if edgePath == "" {
-		return tunnels, func() {}, nil
-	}
-	edge, err := readCloudflaredEdge(edgePath)
-	if err != nil {
-		return TunnelWorker{}, nil, err
-	}
-	agent, err := openCloudflaredAgent()
-	if err != nil {
-		return TunnelWorker{}, nil, err
-	}
-	runtime := cloudflaredRuntime{store: store, keys: keys, agent: agent, installation: installation, edge: edge}
-	check, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if _, err := agent.Run(check, runtime.request(agentwire.CloudflaredCheck, postgres.TunnelWork{})); err != nil {
-		return TunnelWorker{}, nil, err
-	}
-	tunnels.TunnelWorkerDependencies = TunnelWorkerDependencies{Keys: keys, Egress: egress.New(),
-		Connectors: runtime, Materials: intake, Finalizer: intake}
-	return tunnels, func() {}, nil
-}
-
-func openCloudflaredAgent() (cloudflared.Agent, error) {
-	path := os.Getenv("CODENAME_CLOUDFLARED_AGENT_BINARY")
-	if path == "" {
-		path = "/usr/local/bin/codename-agent"
-	}
-	return cloudflared.OpenAgent(path)
-}
-
-func readCloudflaredEdge(path string) (cloudflaredEdge, error) {
-	var edge cloudflaredEdge
-	raw, err := readAPISecret(path, 8192)
-	if err != nil {
-		return edge, err
-	}
-	if json.Unmarshal(raw, &edge) != nil || edge.Organization == (ports.ID{}) || edge.Group == (ports.ID{}) ||
-		edge.Server == (ports.ID{}) || !edge.Origin.IsGlobalUnicast() || edge.Origin.Is4In6() || edge.Origin.Zone() != "" {
-		return edge, errcode.REQ006
-	}
-	return edge, nil
 }
 
 func workerProviderEndpoint(pathEnv, peerEnv string) (*cpipc.Endpoint, error) {

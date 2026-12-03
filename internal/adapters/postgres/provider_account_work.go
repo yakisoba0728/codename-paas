@@ -116,13 +116,17 @@ func (store *Store) fencedProviderAccount(ctx context.Context, q *sqlgen.Queries
 // FailProviderAccountCheck settles unavailable read-only verification without marking the account as verified or rejected.
 func (store *Store) FailProviderAccountCheck(ctx context.Context, lease ports.LeaseFence) error {
 	return store.inWorkerTx(ctx, lease.Key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
-		if _, err := store.fencedProviderAccount(ctx, q, lease); err != nil {
+		row, err := store.fencedProviderAccount(ctx, q, lease)
+		if err != nil {
 			return err
+		}
+		if row.Outcome.Valid {
+			return store.completeProviderAccount(ctx, q, lease, ports.ProviderAccountOutcome(row.Outcome.String))
 		}
 		if err := clearStepLease(ctx, q, lease, false); err != nil {
 			return err
 		}
-		return settleStep(ctx, q, lease.Key, sqlgen.OperationPhaseFailed, "provider-unavailable")
+		return recordEdgeExecutionStatus(ctx, q, lease.Key, "provider-unavailable", 0)
 	})
 }
 
@@ -133,24 +137,28 @@ func (store *Store) CompleteProviderAccount(ctx context.Context, lease ports.Lea
 		if err != nil {
 			return err
 		}
-		var outcome runtime.Outcome
-		switch ports.ProviderAccountOutcome(row.Outcome.String) {
-		case ports.ProviderAccountVerified:
-			outcome = runtime.OutcomeObserved
-		case ports.ProviderAccountRejected:
-			outcome = runtime.OutcomeRejected
-		case ports.ProviderAccountUnknown:
-			outcome = runtime.OutcomeUnknown
-		default:
-			return errcode.WORK003
-		}
-		if err := store.completeLocalStep(ctx, q, lease, ports.StepReceipt{
-			WorkDigest: lease.WorkDigest, Result: runtime.Receipt{Outcome: outcome},
-		}); err != nil || outcome != runtime.OutcomeObserved {
-			return err
-		}
-		return settleStep(ctx, q, lease.Key, sqlgen.OperationPhaseSucceeded, "")
+		return store.completeProviderAccount(ctx, q, lease, ports.ProviderAccountOutcome(row.Outcome.String))
 	})
+}
+
+func (store *Store) completeProviderAccount(ctx context.Context, q *sqlgen.Queries, lease ports.LeaseFence, evidence ports.ProviderAccountOutcome) error {
+	var outcome runtime.Outcome
+	switch evidence {
+	case ports.ProviderAccountVerified:
+		outcome = runtime.OutcomeObserved
+	case ports.ProviderAccountRejected:
+		outcome = runtime.OutcomeRejected
+	case ports.ProviderAccountUnknown:
+		outcome = runtime.OutcomeUnknown
+	default:
+		return errcode.WORK003
+	}
+	if err := store.completeLocalStep(ctx, q, lease, ports.StepReceipt{
+		WorkDigest: lease.WorkDigest, Result: runtime.Receipt{Outcome: outcome},
+	}); err != nil || outcome != runtime.OutcomeObserved {
+		return err
+	}
+	return settleStep(ctx, q, lease.Key, sqlgen.OperationPhaseSucceeded, "")
 }
 
 // ActivateProviderAccount is the API-side commit for the verification evidence and desired scope.

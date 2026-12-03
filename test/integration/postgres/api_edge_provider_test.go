@@ -38,6 +38,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
@@ -361,13 +362,38 @@ func (f *edgeProviderFixture) checkRoutePlans(t *testing.T) {
 	f.call(t, false, "GET", resource, f.token, nil, 200, &route)
 	remove := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 1}, 201)
 	deleted := f.apply(t, remove, 202)
-	f.publishNotice(t, f.notice(t, model.OperationID(deleted.Metadata.Uid)))
+	deletionNotice := f.notice(t, model.OperationID(deleted.Metadata.Uid))
+	f.publishNotice(t, deletionNotice)
 	f.checkRouteExecution(t, remove, 2, true)
 	var pending string
 	require(t, f.admin.QueryRow(f.ctx, "SELECT pending_change FROM codename.routes WHERE org_id=$1 AND id=$2",
 		org, first.Spec.SubjectRef.Uid.String()).Scan(&pending))
 	if pending != "delete" {
 		t.Fatal("route deletion should be staged for River")
+	}
+	f.call(t, false, "GET", resource, f.token, nil, 200, &route)
+	if route.Status.PendingChange == nil || *route.Status.PendingChange != "delete" ||
+		route.Status.PendingOperationRef == nil || *route.Status.PendingOperationRef != deleted.Metadata.Uid ||
+		route.Status.PendingExposure != nil || route.Status.OwnershipChallenge != nil {
+		t.Fatal("staged route deletion missing from route status")
+	}
+	f.checkExecutorWait(t, deletionNotice)
+}
+
+func (f *edgeProviderFixture) checkExecutorWait(t *testing.T, notice ports.DispatchNotice) {
+	t.Helper()
+	for _, step := range []struct {
+		delay time.Duration
+		phase string
+	}{{time.Minute, "RetryWait"}, {0, "Failed"}} {
+		require(t, f.worker.RecordExecutorWait(f.ctx, notice, step.delay))
+		var phase, class string
+		var retry bool
+		require(t, f.admin.QueryRow(f.ctx, `SELECT phase, failure_class, retry_at IS NOT NULL FROM codename.operations
+			WHERE org_id=$1 AND id=$2`, notice.OrganizationID.String(), work.ID(notice.OperationID).String()).Scan(&phase, &class, &retry))
+		if phase != step.phase || class != "executor-unavailable" || retry != (step.delay > 0) {
+			t.Fatalf("executor wait has incorrect durable phase or reason: %s/%s, retry %t", phase, class, retry)
+		}
 	}
 }
 
@@ -407,7 +433,7 @@ func (f *edgeProviderFixture) checkProviderAccountWork(t *testing.T) {
 		{name: "rejected", response: 403, phase: "Failed", condition: "False", reason: "ScopeUnverified", spec: cloud},
 		{name: "unavailable", response: 503, phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: cloud},
 		{name: "rate-limited", response: 429, phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: cloud},
-		{name: "retry-exhausted", response: 503, phase: "Failed", condition: "False", reason: "ScopeUnverified", spec: cloud, exhaustRetries: true},
+		{name: "retry-exhausted", response: 503, phase: "Failed", condition: "Unknown", reason: "ScopePending", spec: cloud, exhaustRetries: true},
 		{name: "tailscale", phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: server.ProviderAccountSpec{
 			Type: "tailscale", AccountId: "recorded.example.test", CredentialRef: f.providerCredential(t, f.tailAccount),
 			AllowedTags: new([]server.ProviderAccountSpecAllowedTags{"tag:codename-server"}),
@@ -493,8 +519,13 @@ func (f *edgeProviderFixture) verifyNewAccount(t *testing.T, check accountVerifi
 	if len(verification.Conditions) != 1 || string(verification.Conditions[0].Status) != check.condition || verification.Conditions[0].Reason != check.reason {
 		t.Fatalf("expected %s provider scope condition, got %+v", check.name, verification.Conditions)
 	}
-	if check.exhaustRetries && state != "Failed/provider-unavailable" {
-		t.Fatalf("retry budget exhausted with incorrect operation state: %s", state)
+	if check.exhaustRetries {
+		var class string
+		require(t, f.admin.QueryRow(f.ctx, "SELECT failure_class FROM codename.operations WHERE org_id=$1 AND id=$2",
+			f.org.String(), op.Metadata.Uid.String()).Scan(&class))
+		if class != "provider-unavailable" {
+			t.Fatalf("retry budget exhausted with incorrect failure class: %s", class)
+		}
 	}
 }
 
@@ -519,16 +550,20 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T) {
 	rotate := f.plan(t, resource+"/rotate/plan", map[string]any{"baseGeneration": 1, "compromised": true}, 201)
 	rotated := f.apply(t, rotate, 202)
 	n = f.notice(t, model.OperationID(rotated.Metadata.Uid))
-	f.recording.loseRotationToken = true
+	intakeProbe := &rotationIntake{ProviderMaterialIntake: intake, loseBeforeCommit: true, loseAfterCommit: true}
+	worker.Materials = intakeProbe
 	var delayed interface{ RetryAfter() time.Duration }
 	if err := worker.Handle(f.ctx, n); !errors.As(err, &delayed) || f.recording.cfRotate != 1 {
 		t.Fatalf("lost rotation issuance must be retried: %v", err)
 	}
 	lost := f.recording.secret
 	defer clear(lost)
+	if err := worker.Handle(f.ctx, n); !errors.As(err, &delayed) {
+		t.Fatalf("lost commit acknowledgement must be reconciled: %v", err)
+	}
 	require(t, worker.Handle(f.ctx, n))
 	require(t, worker.Handle(f.ctx, n))
-	if bytes.Equal(lost, f.recording.secret) {
+	if intakeProbe.accepted != 1 || bytes.Equal(lost, f.recording.secret) {
 		t.Fatal("replacement rotation left the lost token valid")
 	}
 	f.call(t, false, "GET", resource, f.token, nil, 200, &tunnel)
@@ -544,6 +579,28 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T) {
 	if f.recording.cfDelete != 1 {
 		t.Fatal("tunnel deletion did not happen exactly once")
 	}
+}
+
+type rotationIntake struct {
+	ports.ProviderMaterialIntake
+	loseBeforeCommit, loseAfterCommit bool
+	accepted                          int
+}
+
+func (i *rotationIntake) AcceptIssued(ctx context.Context, step ports.ApprovedStepRef, payload ports.SealedProviderMaterial) (ports.SecretVersionRef, error) {
+	if i.loseBeforeCommit {
+		i.loseBeforeCommit = false
+		return ports.SecretVersionRef{}, cpipc.UnconfirmedAcceptance{}
+	}
+	ref, err := i.ProviderMaterialIntake.AcceptIssued(ctx, step, payload)
+	if err == nil {
+		i.accepted++
+		if i.loseAfterCommit {
+			i.loseAfterCommit = false
+			return ports.SecretVersionRef{}, cpipc.UnconfirmedAcceptance{}
+		}
+	}
+	return ref, err
 }
 
 func (f *edgeProviderFixture) checkTailnetWork(t *testing.T) {
@@ -749,7 +806,7 @@ type edgeProviderRecording struct {
 	cfCreate, cfRotate, cfDelete, tailscaleCreate int
 	deleted, connected, loseTailnetCreate         bool
 	accountReply                                  int
-	verifyZone, loseRotationToken                 bool
+	verifyZone                                    bool
 }
 
 func (r *edgeProviderRecording) Do(_ context.Context, dest ports.ApprovedDestination, request ports.BoundedRequest) (ports.BoundedResponse, error) {
@@ -814,10 +871,6 @@ func (r *edgeProviderRecording) cloudflare(method, path string, body []byte) (po
 		r.cfDelete++
 		return cfReply(remote)
 	case path == tunnels+"/"+r.remote+"/token":
-		if r.loseRotationToken {
-			r.loseRotationToken = false
-			return ports.BoundedResponse{Status: 503}, nil
-		}
 		claims, _ := json.Marshal(map[string]any{"a": fakeCFAccount, "t": r.remote, "s": r.secret})
 		return cfReply(base64.StdEncoding.EncodeToString(claims))
 	case path == tunnels+"/"+r.remote+"/connections" && method == "DELETE":

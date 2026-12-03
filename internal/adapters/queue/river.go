@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"time"
@@ -33,6 +34,7 @@ type RiverConfig struct {
 	PollInterval          time.Duration
 	Concurrency           int
 	Logger                *slog.Logger
+	RecordExecutorWait    func(context.Context, ports.DispatchNotice, time.Duration) error
 	RetainWebhooks        func(context.Context) error
 	ProcessWebhooks       func(context.Context) error
 	PollGitHub            func(context.Context) error
@@ -147,7 +149,7 @@ func (r *River) Consume(ctx context.Context, handler ports.DispatchHandler) erro
 
 func (r *River) consumerConfig(handler ports.DispatchHandler) *river.Config {
 	workers := river.NewWorkers()
-	river.AddWorker(workers, stepWorker{handle: handler})
+	river.AddWorker(workers, stepWorker{handle: handler, recordExecutorWait: r.config.RecordExecutorWait, logger: r.config.Logger})
 	var periodic []*river.PeriodicJob
 	if r.config.RetainWebhooks != nil {
 		river.AddWorker(workers, periodicWorker[webhookRetention]{run: r.config.RetainWebhooks})
@@ -185,16 +187,21 @@ func (r *River) consumerConfig(handler ports.DispatchHandler) *river.Config {
 
 type stepWorker struct {
 	river.WorkerDefaults[stepDelivery]
-	handle ports.DispatchHandler
+	handle             ports.DispatchHandler
+	recordExecutorWait func(context.Context, ports.DispatchNotice, time.Duration) error
+	logger             *slog.Logger
 }
 
 func (w stepWorker) Work(ctx context.Context, job *river.Job[stepDelivery]) error {
 	err := w.handle(ctx, job.Args.notice())
 	var done interface{ DeliveryComplete() bool }
 	var delay interface{ RetryAfter() time.Duration }
+	var unavailable interface{ ExecutorUnavailable() bool }
 	switch {
 	case err == nil, errors.Is(err, errcode.WORK002), errors.As(err, &done) && done.DeliveryComplete():
 		return nil
+	case errors.As(err, &unavailable) && unavailable.ExecutorUnavailable():
+		return w.deferExecutor(ctx, job)
 	case errors.As(err, &delay):
 		return river.JobSnooze(delay.RetryAfter())
 	case errors.Is(err, errcode.WORK003), errors.Is(err, errcode.AGENT003), errors.Is(err, errcode.RES001):
@@ -203,6 +210,36 @@ func (w stepWorker) Work(ctx context.Context, job *river.Job[stepDelivery]) erro
 		// River stores handler errors in job records. Keep private causes in the caller.
 		return errcode.Of(err)
 	}
+}
+
+const executorSnoozeLimit = 8
+
+func (w stepWorker) deferExecutor(ctx context.Context, job *river.Job[stepDelivery]) error {
+	var metadata struct {
+		Snoozes int `json:"snoozes"`
+	}
+	if len(job.Metadata) != 0 && json.Unmarshal(job.Metadata, &metadata) != nil {
+		return errcode.PLATFORM001
+	}
+	delay := min(time.Minute<<max(0, min(metadata.Snoozes, 4)), 15*time.Minute)
+	if metadata.Snoozes >= executorSnoozeLimit {
+		delay = 0
+	}
+	if w.recordExecutorWait == nil {
+		return errcode.WORK001
+	}
+	if err := w.recordExecutorWait(ctx, job.Args.notice(), delay); err != nil {
+		return errcode.Of(err)
+	}
+	if delay != 0 {
+		return river.JobSnooze(delay)
+	}
+	logger := w.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.WarnContext(ctx, "edge executor wait exhausted", "operation", job.Args.OperationID.String())
+	return nil
 }
 
 type webhookRetention struct{}

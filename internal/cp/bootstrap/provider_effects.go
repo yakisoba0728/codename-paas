@@ -109,17 +109,23 @@ func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.
 		defer secret.Destroy()
 		previous := approved.Version
 		previous.VersionID = approved.Previous
+		var unconfirmedAcceptance bool
 		tunnel, err := client.Tunnel(binding, cloudflare.Rotation{
 			Step: step, Previous: previous, Secret: secret,
 			Accept: func(ctx context.Context, _ ports.ApprovedStepRef, value secretvalue.Value) (ports.SecretVersionRef, error) {
-				return m.Keys.SealIssued(ctx, approved, value, m.Intake)
+				version, err := m.Keys.SealIssued(ctx, approved, value, m.Intake)
+				unconfirmedAcceptance = errors.Is(err, cpipc.UnconfirmedAcceptance{})
+				return version, err
 			},
 		})
 		if err != nil {
 			return err
 		}
 		_, err = tunnel.Rotate(ctx, binding.Ref, step)
-		return providerCallResult(approved, err)
+		if unconfirmedAcceptance || (errors.Is(err, errcode.TUN001) && unknownProviderOutcome(err)) {
+			return connectorRotationRetry{}
+		}
+		return err
 	}
 }
 
@@ -147,3 +153,9 @@ func rotationSecret() secretvalue.Value {
 	rand.Read(raw[:])
 	return secretvalue.New(raw[:])
 }
+
+type connectorRotationRetry struct{}
+
+func (connectorRotationRetry) Error() string             { return "connector rotation awaiting reissue" }
+func (connectorRotationRetry) RetryAfter() time.Duration { return time.Second }
+func (connectorRotationRetry) Retryable() bool           { return true }

@@ -14,7 +14,7 @@ RUNTIME_SDKS = (
 FORBIDDEN = {
     "codename-server": (
         "internal/agent", "internal/client", "internal/gen/openapi/client",
-        "internal/adapters/docker", "internal/adapters/kubernetes",
+        "internal/adapters/docker", "internal/adapters/cloudflared", "internal/adapters/kubernetes",
         "internal/adapters/swarm", "internal/adapters/traefik",
         "internal/adapters/buildkit", "modernc.org/sqlite", *RUNTIME_SDKS,
     ),

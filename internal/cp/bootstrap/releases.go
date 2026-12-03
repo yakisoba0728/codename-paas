@@ -185,6 +185,11 @@ func (r *releasePlanRegistry) evaluate(ctx context.Context, tx ports.TenantTx, a
 	return r.deployment.Evaluate(ctx, tx, action, resource, input)
 }
 
+func (r *releasePlanRegistry) PrepareRouteApply(ctx context.Context, tx ports.TenantTx, plan model.ChangePlan,
+	meta plans.Metadata) (func(context.Context) context.Context, error) {
+	return r.edge.PrepareRouteApply(ctx, tx, plan, meta)
+}
+
 func (r *releasePlanRegistry) CompletesInTransaction(tx ports.TenantTx, action model.Action) bool {
 	return plans.LocalConfiguration(action) || model.FleetPlan(action) || ports.IsSupplyPlan(action) || r.HierarchyActions.CompletesInTransaction(tx, action)
 }

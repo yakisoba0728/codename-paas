@@ -49,9 +49,16 @@ WHERE org_id = sqlc.arg(org_id) AND operation_id = sqlc.arg(operation_id) AND st
 -- name: SettleStepOperation :exec
 UPDATE operations
 SET phase = sqlc.arg(phase), reason = sqlc.narg(reason), retry_at = NULL,
+    failure_class = CASE WHEN failure_class = 'executor-unavailable' THEN NULL ELSE failure_class END,
     finished_at = CASE WHEN sqlc.arg(phase)::operation_phase IN ('Succeeded','Failed','Cancelled','PartiallyApplied')
                        THEN clock_timestamp() END
 WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(operation_id);
+
+-- name: RecordEdgeExecutionStatus :exec
+UPDATE operations
+SET phase=sqlc.arg(phase), failure_class=sqlc.arg(failure_class), retry_at=sqlc.narg(retry_at),
+    finished_at=CASE WHEN sqlc.arg(phase)::operation_phase='Failed' THEN clock_timestamp() END
+WHERE org_id=sqlc.arg(org_id) AND id=sqlc.arg(operation_id);
 
 -- name: RecordVerifiedReceipt :execrows
 INSERT INTO work_receipts (

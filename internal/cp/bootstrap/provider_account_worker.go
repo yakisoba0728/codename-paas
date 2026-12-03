@@ -46,9 +46,6 @@ func (w ProviderAccountWorker) Handle(ctx context.Context, notice ports.Dispatch
 		return err
 	}
 	lease, err := w.Store.Acquire(ctx, key)
-	if errors.Is(err, postgres.ErrLeaseBusy) {
-		return edgeWorkerPending{}
-	}
 	if err != nil {
 		return err
 	}
@@ -74,7 +71,7 @@ func (w ProviderAccountWorker) verify(ctx context.Context, lease ports.LeaseFenc
 			if w.Store.CompleteProviderAccount(ctx, lease) == nil {
 				return nil
 			}
-			return edgeWorkerPending{}
+			return w.retryCheck(ctx, lease, accountActivationPending{})
 		}
 	}
 	return w.Store.CompleteProviderAccount(ctx, lease)
@@ -104,6 +101,11 @@ type accountCheckDelay time.Duration
 
 func (accountCheckDelay) Error() string               { return errcode.PROVIDER002.Error() }
 func (d accountCheckDelay) RetryAfter() time.Duration { return time.Duration(d) }
+
+type accountActivationPending struct{}
+
+func (accountActivationPending) Error() string   { return errcode.PROVIDER002.Error() }
+func (accountActivationPending) Retryable() bool { return true }
 
 func (w ProviderAccountWorker) retryCheck(ctx context.Context, lease ports.LeaseFence, checkErr error) error {
 	delay := time.Second << min(lease.Attempt-1, maxAccountCheckAttempts-1)

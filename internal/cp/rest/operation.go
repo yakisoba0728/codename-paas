@@ -24,7 +24,7 @@ type OperationReader func(context.Context, ports.Principal, model.ScopeRef, work
 type OperationView struct {
 	Operation                     ports.Operation
 	Subject, Release, Application work.ID
-	SubjectKind                   string
+	SubjectKind, FailureClass     string
 	CreatedAt, UpdatedAt          time.Time
 }
 
@@ -124,6 +124,17 @@ func operationResponse(view OperationView, requestID model.RequestID) (server.Op
 	if op.Status.Reason != "" {
 		reason := server.OperationStatusReason(op.Status.Reason)
 		status.Reason = &reason
+	}
+	if view.FailureClass != "" {
+		status.FailureClass = &view.FailureClass
+	}
+	switch view.FailureClass {
+	case "executor-unavailable":
+		status.Conditions = append(status.Conditions, server.Condition{Type: "ExecutorAvailable", Status: server.ConditionStatusFalse,
+			Reason: "ExecutorUnavailable", LastTransitionTime: view.UpdatedAt})
+	case "provider-unavailable":
+		status.Conditions = append(status.Conditions, server.Condition{Type: "ProviderAvailable", Status: server.ConditionStatusFalse,
+			Reason: "ProviderUnavailable", LastTransitionTime: view.UpdatedAt})
 	}
 	if op.Status.Reason == model.ReasonRiskEscalated {
 		problem, err := errcode.ToProblem(errcode.PLAN003, work.ID(requestID).String())

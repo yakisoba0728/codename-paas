@@ -37,7 +37,7 @@ func reviewSpecRoute(ctx context.Context, db *tenantTx, doc plans.SpecificationD
 	return target, input, state, err
 }
 
-func (s EdgeConfiguration) writeSpecRoute(ctx context.Context, db *tenantTx, plan model.PlanID, step int32, change specChange) error {
+func writeSpecRoute(ctx context.Context, db *tenantTx, plan model.PlanID, step int32, change specChange) error {
 	target, input, state, err := reviewSpecRoute(ctx, db, change.document, change.current)
 	if err != nil {
 		return err
@@ -45,7 +45,7 @@ func (s EdgeConfiguration) writeSpecRoute(ctx context.Context, db *tenantTx, pla
 	base := state.subject.Generation
 	expected := base
 	if base == 0 {
-		if err := s.createApprovedRoute(ctx, db, target, input, state); err != nil {
+		if err := createApprovedRoute(ctx, db, target, input, state); err != nil {
 			return err
 		}
 		expected = 1
