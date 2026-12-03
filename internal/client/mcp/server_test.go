@@ -332,3 +332,18 @@ func TestResultSanitizesEveryString(t *testing.T) {
 		t.Fatal("제어 문자를 담은 키 수락")
 	}
 }
+
+func TestResultRevalidatesSanitizedOutput(t *testing.T) {
+	output, err := document{}.compile(object{"type": "object",
+		"properties": object{"name": object{"type": "string", "pattern": "^[a-z=]+$"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := tool{output: output, status: 200}
+	if _, err := probe.result(apiResponse{200, jsonMedia, []byte(`{"name":"token=abc"}`)}, nil, nil); err == nil {
+		t.Fatal("정제 뒤 출력 스키마를 어긴 결과 수락")
+	}
+	if _, err := probe.result(apiResponse{200, jsonMedia, []byte(`{"name":"abc"}`)}, nil, nil); err != nil {
+		t.Fatalf("정상 결과 거부: %v", err)
+	}
+}

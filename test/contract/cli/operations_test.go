@@ -145,3 +145,19 @@ func TestStreamRevocationAndTruncation(t *testing.T) {
 		})
 	}
 }
+
+func TestRequestBodyIsForwardedVerbatim(t *testing.T) {
+	const input = `{"unknownField":true}`
+	var received atomic.Value
+	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		received.Store(string(body))
+		respond(w, 422, `{"type":"about:blank","title":"invalid","status":422,"code":"E-REQ-006","requestId":"`+requestID+`","retryable":false}`)
+	}, map[string]string{})
+	options.Stdin = strings.NewReader(input)
+	got := invoke(t, options, "app", "delete", "--org-id", orgID, "--project-id", projectID, "--environment-id", envID,
+		"--app-id", appID, "--from-stdin", "-o", "json")
+	if got.status == 0 || received.Load() != input {
+		t.Fatalf("stdin 본문이 그대로 전달되지 않음: %q, %+v", received.Load(), got)
+	}
+}
