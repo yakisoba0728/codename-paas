@@ -24,6 +24,7 @@ import (
 	client "github.com/codename-dev/codename/internal/gen/openapi/client"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
@@ -213,6 +214,7 @@ func (f fleetFixture) checkExplanation(t *testing.T, ids fleetIDs, env string) {
 		(*explanation.Slots)[0].TargetRef != server.UID(ids.target) || (*explanation.Slots)[0].Order != 1 {
 		t.Fatalf("unexpected slot decision: %+v", explanation)
 	}
+	t.Run("E2E-25-j395-DockerServerRef", func(t *testing.T) { f.checkExplanationServerRef(t, ids.server, path, input) })
 	f.checkExplanationCLI(t, ids, input, explanation)
 	f.call(t, false, "POST", path, f.pat, input, 404, nil)
 	input.Service = "unknown"
@@ -245,6 +247,7 @@ func (f fleetFixture) checkKubernetesExplanation(t *testing.T, ids fleetIDs, clu
 		t.Fatalf("unexpected delegated placement result: %+v", result)
 	}
 	assertInventoryUnverified(t, result)
+	t.Run("E2E-25-j395-KubernetesServerRef", func(t *testing.T) { f.checkExplanationServerRef(t, ids.server, path, input) })
 	f.checkFleetNodeInventory(t, cluster, path, input)
 	input.Scheduling.ServerRef = new(server.UID(ids.server))
 	result = server.PlacementExplanation{}
@@ -252,6 +255,36 @@ func (f fleetFixture) checkKubernetesExplanation(t *testing.T, ids fleetIDs, clu
 	if result.Decision != "unsupported" || result.Delegation != nil || result.UnsupportedReason == nil ||
 		*result.UnsupportedReason != "unsupported-cluster-constraints" {
 		t.Fatalf("unexpected unsupported placement result: %+v", result)
+	}
+}
+
+func (f fleetFixture) checkExplanationServerRef(t *testing.T, own work.ID, path string, input server.PlacementExplain) {
+	t.Helper()
+	foreign := newFixtureID(t)
+	_, err := f.admin.Exec(f.ctx, `INSERT INTO codename.servers(org_id,id,name,roles,network_provider,labels)
+		VALUES($1,$2,$3,'{workload}','byo','{}')`, f.otherOrg.String(), foreign.String(), "foreign-"+foreign.String())
+	require(t, err)
+	var scheduling server.Scheduling
+	if input.Scheduling != nil {
+		scheduling = *input.Scheduling
+	}
+	input.Scheduling = &scheduling
+	scheduling.ServerRef = new(server.UID(own))
+	f.call(t, false, "POST", path, f.human, input, 200, nil)
+	missingBody := func(id work.ID) []byte {
+		t.Helper()
+		scheduling.ServerRef = new(server.UID(id))
+		result := f.send(f.ctx, false, "POST", path, f.human, input, nil)
+		require(t, result.err)
+		var problem errcode.Problem
+		require(t, json.Unmarshal(result.body, &problem))
+		if result.status != 404 || problem.Code != errcode.RES001 || problem.RequestID == "" {
+			t.Fatalf("serverRef returned HTTP %d, body %s", result.status, result.body)
+		}
+		return bytes.ReplaceAll(result.body, []byte(problem.RequestID), []byte("request-id"))
+	}
+	if !bytes.Equal(missingBody(foreign), missingBody(newFixtureID(t))) {
+		t.Fatal("invisible and missing server references return different bodies")
 	}
 }
 
