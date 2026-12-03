@@ -239,9 +239,9 @@ func TestMCPAssemblyUsesSharedRESTClient(t *testing.T) {
 func TestHumanSessionUsesKeyringAndStdin(t *testing.T) {
 	const password = "example-password"
 	const session = "cdn_session_test-credential"
-	var requests []string
+	var requests atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests = append(requests, r.URL.Path)
+		requests.Add(1)
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Error(err)
@@ -285,7 +285,7 @@ func TestHumanSessionUsesKeyringAndStdin(t *testing.T) {
 		t.Fatalf("logout exit %d: %s", exit, stderr.String())
 	}
 	if output := stdout.String() + stderr.String(); strings.Contains(output, session) || strings.Contains(output, password) ||
-		strings.Contains(output, "123456") || len(requests) != 3 {
+		strings.Contains(output, "123456") || requests.Load() != 3 {
 		t.Fatal("credentials in output or unexpected request count")
 	}
 }
