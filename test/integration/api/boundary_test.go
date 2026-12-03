@@ -170,7 +170,7 @@ func TestR1VListenerBinding(t *testing.T) {
 	}
 }
 
-func TestR1VBootstrapSocketDirectoryAndRestart(t *testing.T) {
+func TestBootstrapSocket(t *testing.T) {
 	f := &fixture{}
 	listen := func(t *testing.T, socket string) error {
 		t.Helper()
@@ -233,7 +233,7 @@ func checkWritableBootstrapAncestor(t *testing.T, listen func(*testing.T, string
 
 func checkStaleBootstrapSocket(t *testing.T, listen func(*testing.T, string) error) {
 	t.Helper()
-	t.Run("stale socket after crash", func(t *testing.T) {
+	t.Run("stale", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := os.Chmod(dir, 0o700); err != nil {
 			t.Fatal(err)
