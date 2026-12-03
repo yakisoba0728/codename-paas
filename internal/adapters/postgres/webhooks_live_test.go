@@ -138,6 +138,14 @@ func checkBlockedHead(t *testing.T, ctx context.Context, api, recovery *Store, r
 	head ports.GitHubHeadObservation, ids ports.IDSource, intake AdmitGitHubWork) {
 	t.Helper()
 	head.Revision.Commit = strings.Repeat("2", 40)
+	invalid := head
+	invalid.Revision.Commit = strings.Repeat("0", 40)
+	_, err := api.AdmitGitHubHead(ctx, ref.InstallationID, actor, invalid, ids, intake)
+	wantError(t, err, errcode.REQ006)
+	invalid = head
+	invalid.Organization = work.ID{}
+	_, err = api.AdmitGitHubHead(ctx, ref.InstallationID, actor, invalid, ids, intake)
+	wantError(t, err, errcode.RES001)
 	wrongRef := head
 	wrongRef.Revision.Ref = "refs/heads/unapproved"
 	admitted, err := api.AdmitGitHubHead(ctx, ref.InstallationID, actor, wrongRef, ids, intake)

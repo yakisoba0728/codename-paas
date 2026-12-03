@@ -278,6 +278,7 @@ func verifyFixtureRollout(t *testing.T, ctx context.Context, api, worker *Store,
 			Revision: releases.Revision{ID: revision, Digest: work.Digest{1}},
 		}},
 	}
+	verifyRejectedRollout(t, ctx, worker, system, app, plan)
 	requirePlanSQL(t, worker.UpdateRollout(ctx, system, app, func(state *releases.State) error { return state.Start(plan) }))
 	var picked releases.Command
 	for _, phase := range []releases.Phase{releases.Prepare, releases.Verify, releases.Shift, releases.Drain} {
@@ -315,6 +316,23 @@ func verifyFixtureRollout(t *testing.T, ctx context.Context, api, worker *Store,
 	t.Log("실제 PostgreSQL: R4-C 배포 검토·승인된 릴리스 기록·worker 체크포인트·대상 관측 조회 통과")
 }
 
+func verifyRejectedRollout(t *testing.T, ctx context.Context, store *Store, scope model.TenantScope, app work.ID, plan releases.Plan) {
+	t.Helper()
+	interrupted := errors.New("fixture interrupted before committing rollout")
+	wantError(t, store.UpdateRollout(ctx, scope, app, func(state *releases.State) error {
+		if err := state.Start(plan); err != nil {
+			return err
+		}
+		return interrupted
+	}), interrupted)
+	wrongGeneration := plan
+	wrongGeneration.Generation++
+	wrongGeneration.Fence++
+	wantError(t, store.UpdateRollout(ctx, scope, app, func(state *releases.State) error {
+		return state.Start(wrongGeneration)
+	}), errcode.AGENT003)
+}
+
 func verifyRolloutReadScope(t *testing.T, ctx context.Context, api, worker *Store, query ports.ReleaseQuery, operation model.OperationID) {
 	t.Helper()
 	ref, actor := query.Scope.Ref(), query.Scope.Subject()
@@ -324,6 +342,8 @@ func verifyRolloutReadScope(t *testing.T, ctx context.Context, api, worker *Stor
 		t.Fatal("종료된 롤아웃의 실제 작업 상태가 기록되지 않음")
 	}
 	_, err = api.ReleaseOperation(ctx, ref.InstallationID, actor, model.OperationID{91})
+	wantError(t, err, errcode.RES001)
+	_, err = api.ReleaseOperation(ctx, work.ID{91}, actor, operation)
 	wantError(t, err, errcode.RES001)
 	_, err = api.PlanScope(ctx, ref.InstallationID, actor, model.PlanID{91})
 	wantError(t, err, errcode.RES001)
