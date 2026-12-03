@@ -90,7 +90,11 @@ func (t tool) result(response apiResponse, args object, problem *jsonschema.Reso
 		if t.ID == "getAppLogs" {
 			limitLogPage(payload, args)
 		}
-		budget := textBudget{remaining: untrustedTextBudget}
+		limit := t.textLimit
+		if limit == 0 {
+			limit = untrustedTextBudget
+		}
+		budget := textBudget{remaining: limit}
 		if budget.project(payload, t.MCP.Name) && t.ID == "getAppLogs" {
 			payload["truncated"] = true
 		}

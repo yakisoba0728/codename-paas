@@ -19,6 +19,7 @@ const (
 	protocolVersion = "2026-07-28"
 	maxInputFrame   = 128 << 10
 	restTimeout     = 15 * time.Second
+	MaxTextBudget   = 64 << 10
 )
 
 var (
@@ -29,10 +30,14 @@ var (
 // ServeStdio runs one MCP session from an OpenAPI 3.1 JSON document.
 // CLI wiring supplies the scoped AI client with JSON response negotiation.
 func ServeStdio(ctx context.Context, spec io.Reader, api *openapi.ClientWithResponses, toolsets []string) error {
-	if api == nil || api.ClientInterface == nil {
+	return ServeStdioWithBudget(ctx, spec, api, toolsets, untrustedTextBudget)
+}
+
+func ServeStdioWithBudget(ctx context.Context, spec io.Reader, api *openapi.ClientWithResponses, toolsets []string, budget int) error {
+	if api == nil || api.ClientInterface == nil || budget < 1 || budget > MaxTextBudget {
 		return errTransport
 	}
-	server, err := newServer(spec, api, toolsets)
+	server, err := newServer(spec, api, toolsets, budget)
 	if err != nil {
 		return err
 	}
@@ -45,7 +50,7 @@ func ServeStdio(ctx context.Context, spec io.Reader, api *openapi.ClientWithResp
 	return nil
 }
 
-func newServer(spec io.Reader, api *openapi.ClientWithResponses, toolsets []string) (*mcpsdk.Server, error) {
+func newServer(spec io.Reader, api *openapi.ClientWithResponses, toolsets []string, budget int) (*mcpsdk.Server, error) {
 	tools, problemSchema, err := loadCatalog(spec, toolsets)
 	if err != nil {
 		return nil, err
@@ -54,6 +59,7 @@ func newServer(spec io.Reader, api *openapi.ClientWithResponses, toolsets []stri
 		&mcpsdk.ServerOptions{SupportedProtocolVersions: []string{protocolVersion}})
 	server.AddReceivingMiddleware(sanitizeToolErrors)
 	for _, t := range tools {
+		t.textLimit = budget
 		server.AddTool(&mcpsdk.Tool{
 			Name:         t.MCP.Name,
 			Description:  t.Summary,
