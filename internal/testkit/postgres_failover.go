@@ -80,7 +80,7 @@ gosu postgres pg_ctl -D "$PGDATA" reload`})
 
 const physicalStandbyEntrypoint = `
 mkdir -p "$PGDATA"
-chown postgres:postgres "$PGDATA"
+chown postgres: "$PGDATA"
 chmod 0700 "$PGDATA"
 gosu postgres pg_basebackup --host="$PRIMARY_HOST" --username=postgres --pgdata="$PGDATA" --wal-method=stream --checkpoint=fast
 gosu postgres touch "$PGDATA/standby.signal"

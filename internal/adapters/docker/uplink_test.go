@@ -9,7 +9,7 @@ import (
 )
 
 func TestUplinkOptionsRequirePrivatePeersAndPinnedImage(t *testing.T) {
-	const image = "registry.example/relay@sha256:15c4cc24e18d9ae5736eb3716bf9a90eb5b4eb20b28ac0ce885d9d9617f33c54"
+	const image = "docker.io/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
 	base := UplinkOptions{
 		Address: netip.MustParseAddr("10.0.0.10"), Peers: []netip.Addr{netip.MustParseAddr("10.0.0.11")},
 		Image: image, Executable: "/usr/local/bin/codename-agent",
