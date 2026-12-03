@@ -85,7 +85,11 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 	if first.Metadata.Uid != replay.Metadata.Uid {
 		t.Fatal("conditional apply replay changed the operation")
 	}
-	f.call(t, false, "GET", application+"/releases/"+work.ID(first.Metadata.Uid).String(), humanToken, nil, 200, &server.Release{})
+	var release server.Release
+	f.call(t, false, "GET", application+"/releases/"+work.ID(first.Metadata.Uid).String(), humanToken, nil, 200, &release)
+	if work.ID(release.Spec.RevisionRef) != revision || len(release.Spec.PlacementRefs) != 2 {
+		t.Fatal("queued release did not preserve the common revision and both placements")
+	}
 	f.call(t, false, "GET", application+"/releases", humanToken, nil, 200, &server.ReleasePage{})
 	t.Log("HTTP process: protected deployment plan, If-Match, human approval, apply replay and release history verified")
 }
@@ -96,6 +100,7 @@ func seedReleaseProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, ref 
 	plan, operation, revision := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t)
 	registry, artifact, service := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String()
 	host, target, group, placement := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String()
+	cluster, kTarget, kGroup, kPlacement := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String()
 	actor := work.ID(session.Subject).String()
 	for _, item := range []struct {
 		query string
@@ -120,6 +125,14 @@ VALUES ($1,$2,$3,'{workload}',sha256('agent-fingerprint'),sha256('agent-public-k
 		{"INSERT INTO codename.placement_group_grants (org_id,project_id,environment_id,group_id) VALUES ($1,$2,$3,$4)", []any{org, project, env, group}},
 		{"INSERT INTO codename.placement_group_targets (org_id,group_id,target_id,runtime) VALUES ($1,$2,$3,'docker')", []any{org, group, target}},
 		{"INSERT INTO codename.placements (org_id,project_id,environment_id,application_id,id,service_id,group_id,name,desired_replicas) VALUES ($1,$2,$3,$4,$5,$6,$7,'default',1)", []any{org, project, env, application, placement, service, group}},
+		{"INSERT INTO codename.clusters (org_id,id,name,distribution) VALUES ($1,$2,'rest-deploy-k','k3s')", []any{org, cluster}},
+		{"INSERT INTO codename.targets (org_id,id,runtime,cluster_id) VALUES ($1,$2,'kubernetes',$3)", []any{org, kTarget, cluster}},
+		{`INSERT INTO codename.agents (org_id,id,target_id,approved_roles,public_key_fingerprint,delivery_public_key,enrollment_generation,trust_generation,approved_at)
+VALUES ($1,$2,$3,'{workload}',sha256('k-agent-fingerprint'),sha256('k-agent-public-key'),1,1,now())`, []any{org, newFixtureID(t).String(), kTarget}},
+		{"INSERT INTO codename.placement_groups (org_id,id,name,runtime) VALUES ($1,$2,'rest-deploy-k','kubernetes')", []any{org, kGroup}},
+		{"INSERT INTO codename.placement_group_grants (org_id,project_id,environment_id,group_id) VALUES ($1,$2,$3,$4)", []any{org, project, env, kGroup}},
+		{"INSERT INTO codename.placement_group_targets (org_id,group_id,target_id,runtime) VALUES ($1,$2,$3,'kubernetes')", []any{org, kGroup, kTarget}},
+		{"INSERT INTO codename.placements (org_id,project_id,environment_id,application_id,id,service_id,group_id,name,desired_replicas) VALUES ($1,$2,$3,$4,$5,$6,$7,'k3s',1)", []any{org, project, env, application, kPlacement, service, kGroup}},
 	} {
 		_, err := admin.Exec(ctx, item.query, item.args...)
 		require(t, err)
