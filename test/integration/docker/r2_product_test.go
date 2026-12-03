@@ -162,7 +162,7 @@ func r2Setup(t *testing.T, ctx context.Context, root string, image work.Digest) 
 	f := &r2Fixture{t: t, ctx: ctx, admin: admin, adminDSN: dsn, database: database, root: root, prefix: "cn-r2i-" + strings.ToLower(rand.Text()), dsns: make(map[string]string),
 		roles: make(map[string]string), gateway: r2Address(t), api: r2Address(t), enrollment: r2Address(t)}
 	t.Cleanup(func() { check(t, f.admin.Close(context.WithoutCancel(ctx))) })
-	f.sql(strings.ReplaceAll(f.source("../../../db/roles.sql"), `:"DBNAME"`, "codename_test"))
+	f.sql(testkit.PostgresInstallSQL(t, "../../../db", "codename_test"))
 	f.sql("REVOKE CONNECT,TEMP ON DATABASE codename_test FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC")
 	for _, role := range []string{"migrator", "api", "gateway", "worker", "signer"} {
 		password := rand.Text()
@@ -183,8 +183,11 @@ func r2Setup(t *testing.T, ctx context.Context, root string, image work.Digest) 
 		if !ok {
 			t.Fatalf("migration has no Down boundary: %s", path)
 		}
-		_, err := pool.Exec(ctx, up)
-		check(t, err)
+		for _, batch := range testkit.PostgresMigrationBatches(up) {
+			if _, err := pool.Exec(ctx, batch); err != nil {
+				t.Fatalf("%s: %v", filepath.Base(path), err)
+			}
+		}
 	}
 	check(t, queue.Migrate(ctx, pool))
 	acl := strings.ReplaceAll(f.source("../../../db/river-access.sql"), `:'INSTALLATION_ID'`, "'"+r2Installation+"'")
