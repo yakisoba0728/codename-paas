@@ -183,9 +183,15 @@ func TestR2IdentityQuarantineSurvivesGatewayRestart(t *testing.T) {
 
 func (f *r2Fixture) assertQuarantined() {
 	f.t.Helper()
+	f.assertPeerQuarantined(f.seededPeer())
+}
+
+// assertPeerQuarantined opens another session of the node and finds it refused before any frame.
+func (f *r2Fixture) assertPeerQuarantined(peer r2Peer) {
+	f.t.Helper()
 	ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
 	defer cancel()
-	wire := f.openHello(ctx)
+	wire, _ := f.openPeerHello(ctx, peer)
 	defer func() { _ = wire.CloseRequest(); _ = wire.CloseResponse() }()
 	if frame, err := wire.Receive(); err == nil {
 		f.t.Fatalf("quarantined node received %T", frame)

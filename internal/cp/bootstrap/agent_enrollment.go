@@ -49,8 +49,9 @@ func (a agentAuthority) Return(ctx context.Context, req *agentwire.ReturnRequest
 		return nil, err
 	}
 	var response *agentwire.ReturnResponse
+	var recorded bool
 	err = a.store.InAgentTx(ctx, scope, false, func(db *postgres.AgentTx) error {
-		row, err := db.Identity(ctx)
+		row, err := db.ReturningIdentity(ctx)
 		if err != nil {
 			return err
 		}
@@ -65,13 +66,21 @@ func (a agentAuthority) Return(ctx context.Context, req *agentwire.ReturnRequest
 		peer := active.authenticatedPeer(work.Digest(identity.PreviousFingerprint), node)
 		peer.EnrollmentGeneration = work.Generation(identity.EnrollmentGeneration)
 		response, err = active.returnResult(ctx, agentReplacementTx{active, node}, peer, input)
+		// Commit the recorded request; the node keeps its staged CSR and retries until a person approves.
+		recorded = errors.Is(err, errReturnRecorded)
+		if recorded {
+			return nil
+		}
 		return err
 	})
-	if errors.Is(err, postgres.ErrNotFound) || errors.Is(err, trust.ErrDenied) {
+	if recorded || errors.Is(err, postgres.ErrNotFound) || errors.Is(err, trust.ErrDenied) {
 		return nil, cpipc.ErrDenied
 	}
 	return response, err
 }
+
+// errReturnRecorded reports a verified return without an approval whose request now waits for a person.
+var errReturnRecorded = errors.New("agent return request recorded for approval")
 
 func (a agentAuthority) returnScope(identity *agentwire.ReturnIdentity) (postgres.AgentScope, error) {
 	if identity == nil || identity.InstallationId != a.installation.String() || len(identity.PreviousFingerprint) != sha256.Size ||
@@ -114,19 +123,25 @@ func (a agentAuthorityTx) finishReturn(ctx context.Context, tx agentReplacementT
 	if err != nil {
 		return nil, err
 	}
-	ref := challenge.Replacement.ReturnApproval
+	request := signer.ReturnRequest{
+		Peer: peer, TrustGeneration: tx.node.TrustGeneration, Approval: challenge.Replacement.ReturnApproval,
+		CSR: ports.KeyProof(secretvalue.New(message.CsrDer)), ChallengeID: id, Seal: proof,
+	}
 	if !challenge.Consumed {
 		digest := sha256.Sum256(message.CsrDer)
 		approval, err := a.tx.FindReplacementApproval(ctx, a.row, replaceReturn, proof.KeyID[:], digest[:])
+		if errors.Is(err, postgres.ErrNotFound) {
+			if _, err := a.authority.replacement.RequestReturnInTx(ctx, tx, tx.node, request, a.now); err != nil {
+				return nil, err
+			}
+			return nil, errReturnRecorded
+		}
 		if err != nil {
 			return nil, err
 		}
-		ref = ports.EnrollmentRef{OperationID: model.OperationID(approval), NodeID: a.scope.Agent}
+		request.Approval = ports.EnrollmentRef{OperationID: model.OperationID(approval), NodeID: a.scope.Agent}
 	}
-	cert, err := a.authority.replacement.ReturnInTx(ctx, tx, tx.node, signer.ReturnRequest{
-		Peer: peer, TrustGeneration: tx.node.TrustGeneration, Approval: ref,
-		CSR: ports.KeyProof(secretvalue.New(message.CsrDer)), ChallengeID: id, Seal: proof,
-	}, a.now)
+	cert, err := a.authority.replacement.ReturnInTx(ctx, tx, tx.node, request, a.now)
 	if err != nil {
 		return nil, err
 	}

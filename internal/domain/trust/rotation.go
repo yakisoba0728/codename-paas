@@ -55,10 +55,3 @@ func (a RotationApproval) Allows(slot work.ID, node Identity, now time.Time) boo
 		a.KeyID != (work.Digest{}) && a.KeyID != node.SealingKeyID &&
 		a.Intent == RotationIntent(slot, node, a.KeyID)
 }
-
-// ReturnApprovalDigest binds the MFA-approved request to the expired identity and CSR.
-func ReturnApprovalDigest(slot work.ID, node Identity, key, csr work.Digest) work.Digest {
-	intent := RotationIntent(slot, node, key)
-	body := append([]byte("codename/return-approval/v1\x00"), intent.Digest[:]...)
-	return sha256.Sum256(append(body, csr[:]...))
-}

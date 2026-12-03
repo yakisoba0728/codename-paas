@@ -119,24 +119,13 @@ func (s *IdentityStore) approveEnrollmentOnce(ctx context.Context, tx ports.Tena
 func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.TenantTx, rows *planRows, stepUp ports.StepUpAuthenticator,
 	intent ports.ActionIntent, input ports.EnrollmentDecision, trust, policyGeneration work.Generation) error {
 	target := postgresID(input.ID)
-	if err := checkRecoveryEnrollmentApproval(ctx, rows.tenantTx, input.ID, trust); err != nil {
+	recovering, err := checkRecoveryEnrollmentApproval(ctx, rows.tenantTx, input.ID, trust)
+	if err != nil {
 		return err
 	}
-	row, err := rows.queries.LockFleetEnrollment(ctx, sqlgen.LockFleetEnrollmentParams{OrgID: rows.org(), ID: target})
+	row, err := lockApprovableEnrollment(ctx, rows, target, input, trust)
 	if err != nil {
-		return requiredLookupError(err)
-	}
-	if len(row.Fingerprint) != len(work.Digest{}) || !row.Submitted {
-		return errcode.RES001
-	}
-	if row.Phase == "Expired" || !row.ExpiresAt.Time.After(time.Now()) {
-		return errcode.PLAN002
-	}
-	if row.Generation != input.BaseGeneration || work.Generation(unsignedCounter(row.TrustGeneration)) != trust {
-		return errcode.PLAN003
-	}
-	if row.Phase != "Pending" || row.RevokedAt.Valid || subtle.ConstantTimeCompare(row.Fingerprint, input.Fingerprint[:]) != 1 {
-		return errcode.AGENT001
+		return err
 	}
 	incident, expired, err := activeQuarantine(ctx, rows, row.AgentID, trust)
 	if err != nil {
@@ -144,6 +133,14 @@ func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.T
 	}
 	if incident != input.Incident || (incident != (work.ID{}) && !expired) {
 		return errcode.PLAN003
+	}
+	// An agent's own enrollment outside recovery is the return request of its expired certificate.
+	returning := row.AgentID.Valid && !recovering
+	var replaced work.Digest
+	if returning {
+		if replaced, err = readReturnedCertificate(ctx, rows, row.AgentID, target, trust); err != nil {
+			return err
+		}
 	}
 	receipt, err := stepUp.ConsumeInTx(ctx, tx, input.Session, intent, input.Proof)
 	if err != nil {
@@ -161,8 +158,34 @@ func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.T
 	if err := persistFleetEnrollmentApproval(ctx, rows, target, input.Session.Subject, row.Fingerprint, receipt); err != nil {
 		return err
 	}
+	if returning {
+		if err := recordReturnApproval(ctx, rows, target, input, replaced, receipt); err != nil {
+			return err
+		}
+	}
 	return s.AppendInTx(ctx, tx, ports.AuditRecord{Action: enrollmentApproval,
 		SubjectID: input.Session.Subject, RequestID: tx.Session().TraceID()})
+}
+
+func lockApprovableEnrollment(ctx context.Context, rows *planRows, target pgtype.UUID, input ports.EnrollmentDecision,
+	trust work.Generation) (sqlgen.LockFleetEnrollmentRow, error) {
+	row, err := rows.queries.LockFleetEnrollment(ctx, sqlgen.LockFleetEnrollmentParams{OrgID: rows.org(), ID: target})
+	if err != nil {
+		return row, requiredLookupError(err)
+	}
+	if len(row.Fingerprint) != len(work.Digest{}) || !row.Submitted {
+		return row, errcode.RES001
+	}
+	if row.Phase == "Expired" || !row.ExpiresAt.Time.After(time.Now()) {
+		return row, errcode.PLAN002
+	}
+	if row.Generation != input.BaseGeneration || work.Generation(unsignedCounter(row.TrustGeneration)) != trust {
+		return row, errcode.PLAN003
+	}
+	if row.Phase != "Pending" || row.RevokedAt.Valid || subtle.ConstantTimeCompare(row.Fingerprint, input.Fingerprint[:]) != 1 {
+		return row, errcode.AGENT001
+	}
+	return row, nil
 }
 
 func persistFleetEnrollmentApproval(ctx context.Context, rows *planRows, target pgtype.UUID, subject ports.SubjectID,
@@ -184,7 +207,8 @@ func persistFleetEnrollmentApproval(ctx context.Context, rows *planRows, target 
 	return nil
 }
 
-func checkRecoveryEnrollmentApproval(ctx context.Context, tx *tenantTx, enrollment work.ID, generation work.Generation) error {
+// checkRecoveryEnrollmentApproval reports whether the approval is a recovery node reapproval.
+func checkRecoveryEnrollmentApproval(ctx context.Context, tx *tenantTx, enrollment work.ID, generation work.Generation) (bool, error) {
 	install := tx.session.scope.Ref().InstallationID
 	var locked bool
 	var agent pgtype.UUID
@@ -193,18 +217,18 @@ func checkRecoveryEnrollmentApproval(ctx context.Context, tx *tenantTx, enrollme
 		e.agent_id FROM installations i CROSS JOIN enrollments e WHERE i.id=$1 AND e.org_id=$2 AND e.id=$3`,
 		postgresID(install), tx.org(), postgresID(enrollment)).Scan(&locked, &agent)
 	if err != nil {
-		return requiredLookupError(err)
+		return false, requiredLookupError(err)
 	}
 	if !locked {
-		return nil
+		return false, nil
 	}
 	if !agent.Valid {
-		return errcode.AGENT003
+		return true, errcode.AGENT003
 	}
 	job := recovery.Job{Kind: recovery.ReapproveNode, Installation: install, Generation: generation,
 		Target: recovery.TargetRef{Kind: recovery.NodeTarget, Organization: tx.session.scope.Ref().OrganizationID, ID: agent.Bytes}}
 	if err := checkRecoveryJob(ctx, tx.raw, job); err != nil {
-		return errors.Join(errcode.AGENT003, err)
+		return true, errors.Join(errcode.AGENT003, err)
 	}
-	return nil
+	return true, nil
 }

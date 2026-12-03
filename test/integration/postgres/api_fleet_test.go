@@ -5,9 +5,12 @@ package postgres_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
+	"math/big"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -43,6 +46,7 @@ type fleetFixture struct {
 	human, pat string
 	otherOrg   work.ID
 	gatewayDSN string
+	signerDSN  string
 }
 
 type fleetIDs struct {
@@ -609,9 +613,15 @@ SELECT org_id,$3,target_id,$4,requested_roles,sha256($3::uuid::text::bytea),now(
 FROM codename.enrollments WHERE org_id=$1 AND id=$2`,
 		f.org.String(), ids.enrollment.String(), enrollment.String(), ids.agent.String(), csr)
 	require(t, err)
+	// The return approval names the expired certificate that the signer compares with the returning peer.
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	require(t, err)
+	template := &x509.Certificate{SerialNumber: big.NewInt(29), NotBefore: time.Now().Add(-2 * time.Hour), NotAfter: time.Now().Add(-time.Hour)}
+	certificate, err := x509.CreateCertificate(rand.Reader, template, template, public, private)
+	require(t, err)
 	_, err = f.admin.Exec(f.ctx, `
-UPDATE codename.agent_certificates SET issued_at=now()-interval '2 hours',expires_at=now()-interval '1 hour'
-WHERE org_id=$1 AND agent_id=$2`, f.org.String(), ids.agent.String())
+UPDATE codename.agent_certificates SET issued_at=now()-interval '2 hours',expires_at=now()-interval '1 hour',certificate_chain_der=$3
+WHERE org_id=$1 AND agent_id=$2`, f.org.String(), ids.agent.String(), certificate)
 	require(t, err)
 	f.checkExpiredQuarantineReleaseDenied(t, ids.agent, incident, org)
 	path := org + "/enrollments/" + enrollment.String()
@@ -635,6 +645,55 @@ WHERE org_id=$1 AND agent_id=$2`, f.org.String(), ids.agent.String())
 		t.Fatalf("approval did not release quarantine: %+v", status)
 	}
 	f.assertQuarantineRelease(t, incident, "approveEnrollment")
+	f.assertReturnApproval(t, ids.agent, enrollment, incident, sha256.Sum256(certificate), intent.Digest)
+	f.assertSignerReturnApproval(t, ids.agent, enrollment, incident)
+}
+
+// assertSignerReturnApproval reads the approval as the signer does before it issues the return. The
+// incident it names was released by its own proof, so the quarantine no longer blocks it, and its
+// consumed intent equals the approveEnrollment intent recomputed from the row.
+func (f fleetFixture) assertSignerReturnApproval(t *testing.T, agent, enrollment, incident work.ID) {
+	t.Helper()
+	var slot stringID
+	require(t, f.admin.QueryRow(f.ctx, `SELECT id::text FROM codename.agent_replacement_approvals WHERE org_id=$1 AND enrollment_id=$2`,
+		f.org.String(), enrollment.String()).Scan(&slot))
+	store, err := postgres.Open(f.ctx, f.signerDSN, postgres.Signer, 1)
+	require(t, err)
+	defer store.Close()
+	scope := postgres.AgentScope{Installation: f.scope.Ref().InstallationID, Org: f.org, Agent: agent}
+	require(t, store.InAgentTx(f.ctx, scope, false, func(tx *postgres.AgentTx) error {
+		row, err := tx.ReplacementApproval(f.ctx, work.ID(slot), "return")
+		if err != nil {
+			return err
+		}
+		if row.Request != enrollment || row.Incident != incident ||
+			row.Intent != trust.EnrollmentApprovalDigest(row.Request, f.org, row.CSR, row.Incident) {
+			t.Fatalf("signer read return approval %+v", row)
+		}
+		return nil
+	}))
+}
+
+// assertReturnApproval checks the approval that the signer consumes for the approved return: it names
+// the request, the incident its proof released, the expired certificate, the request's CSR and new
+// key, and the approveEnrollment intent of the consumed proof.
+func (f fleetFixture) assertReturnApproval(t *testing.T, agent, enrollment, incident work.ID, certificate, intent work.Digest) {
+	t.Helper()
+	var count int
+	require(t, f.admin.QueryRow(f.ctx, `
+SELECT count(*) FROM codename.agent_replacement_approvals ap
+JOIN codename.enrollments e ON (e.org_id,e.id)=(ap.org_id,ap.enrollment_id)
+JOIN codename.enrollment_decisions d ON (d.org_id,d.enrollment_id,d.mfa_challenge_id)=(e.org_id,e.id,ap.mfa_challenge_id)
+JOIN codename.agents a ON (a.org_id,a.id)=(ap.org_id,ap.agent_id)
+JOIN codename.mfa_consumptions m ON m.challenge_id=ap.mfa_challenge_id AND m.action_intent_digest=ap.intent_digest
+WHERE ap.org_id=$1 AND ap.agent_id=$2 AND ap.enrollment_id=$3 AND ap.quarantine_incident_id=$4 AND ap.purpose='return'
+  AND ap.previous_certificate=$5 AND ap.intent_digest=$6 AND ap.csr_digest=e.csr_fingerprint
+  AND ap.new_key_id=sha256(e.delivery_public_key) AND ap.previous_key_id=sha256(a.delivery_public_key)
+  AND ap.enrollment_generation=a.enrollment_generation AND ap.expires_at=e.expires_at AND ap.consumed_at IS NULL`,
+		f.org.String(), agent.String(), enrollment.String(), incident.String(), certificate[:], intent[:]).Scan(&count))
+	if count != 1 {
+		t.Fatalf("return approval rows = %d, want 1", count)
+	}
 }
 
 func (f fleetFixture) assertQuarantineRelease(t *testing.T, incident work.ID, action string) {
