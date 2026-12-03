@@ -637,7 +637,7 @@ func TestEnrollmentGivesUpWhenTheDecisionNeverArrives(t *testing.T) {
 		f := newEnrollFixture(t)
 		f.limited = 1 << 20
 		command := f.command()
-		command.window = 30 * time.Millisecond
+		command.window = 250 * time.Millisecond
 		if err := command.run(t.Context(), f.token()); !errors.Is(err, errEnrollmentUnknown) {
 			t.Fatalf("unreachable enrollment: %v", err)
 		}
@@ -648,14 +648,14 @@ func TestEnrollmentGivesUpWhenTheDecisionNeverArrives(t *testing.T) {
 	})
 	t.Run("approval", func(t *testing.T) {
 		f := newEnrollFixture(t)
-		f.authority.expires = time.Now().Add(400 * time.Millisecond)
+		f.authority.expires = time.Now().Add(1500 * time.Millisecond)
 		command := f.command()
 		command.slack = 100 * time.Millisecond
 		started := time.Now()
 		if err := command.run(t.Context(), f.token()); !errors.Is(err, errEnrollmentUnknown) {
 			t.Fatalf("pending enrollment: %v", err)
 		}
-		if _, _, polls := f.authority.counts(); polls < 2 || time.Since(started) < 400*time.Millisecond || time.Since(started) > 5*time.Second {
+		if _, _, polls := f.authority.counts(); polls < 2 || time.Now().Before(f.authority.expires) || time.Since(started) > 5*time.Second {
 			t.Fatalf("polls=%d elapsed=%v", polls, time.Since(started))
 		}
 		f.assertNotIssued()
