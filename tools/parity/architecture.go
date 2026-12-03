@@ -11,13 +11,14 @@ import (
 )
 
 var (
-	architectureRow     = regexp.MustCompile("^\\| (.*?) \\| A\\.9 \\| (.*?) → `(\\w+)` · `([A-Z]+ /[^`]+)` · (.*?) \\| (.*?) \\|.*$")
-	surfaceCell         = regexp.MustCompile("^`([^`]+)`(?:(?: ↔ `([^`]+)`)|(?: · 제외 · (.+))|(?: · MCP 제외\\((.+)\\)))$")
-	firstRelease        = regexp.MustCompile(`^(?:Alpha|GA)\(v0\.([0-9]+)\)`)
-	architectureRisk    = regexp.MustCompile("^`?(read|safe|change|sensitive|destructive)`?(?:\\.| )")
-	featureRow          = regexp.MustCompile(`^\| (F-[A-Z0-9]+-[0-9]+) \|`)
+	architectureRow = regexp.MustCompile("^\\| (.*?) \\| A\\.9 \\| (.*?) → `(\\w+)` · `([A-Z]+ /[^`]+)` · (.*?) \\| (.*?) \\|.*$")
+	surfaceCell     = regexp.MustCompile("^`([^`]+)`(?:(?: ↔ `([^`]+)`)|(?: · 제외 · (.+))|(?: · MCP 제외\\((.+)\\)))$")
+
+	architectureRisk    = regexp.MustCompile("^`?(read|safe|change|sensitive|destructive)`?(?:\\.| |$)")
 	featureID           = regexp.MustCompile(`^F-[A-Z0-9]+-[0-9]+$`)
 	architectureToolset = regexp.MustCompile("toolset `([^`]+)`")
+	releaseToken        = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	webToken            = regexp.MustCompile(`^웹 (v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(~v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))?|제외\([^()]+\))$`)
 )
 
 type architectureOperation struct {
@@ -58,19 +59,20 @@ func readArchitectureRows(reader io.Reader) (map[string]architectureOperation, e
 
 func parseArchitectureRow(row []string) (architectureOperation, error) {
 	surface := surfaceCell.FindStringSubmatch(row[1])
-	if surface == nil || !strings.Contains(row[6], "Alpha") && !strings.Contains(row[6], "GA") {
-		return architectureOperation{}, errors.New("missing surface or first release")
+	if surface == nil {
+		return architectureOperation{}, errors.New("invalid CLI/MCP surface")
+	}
+	release, web, found := strings.Cut(row[6], " · ")
+	if !found || !releaseToken.MatchString(release) || !webToken.MatchString(web) {
+		return architectureOperation{}, fmt.Errorf("invalid A.9.1 first release or web token %q", row[6])
 	}
 	operation := architectureOperation{
 		cli:  strings.TrimSuffix(strings.TrimPrefix(surface[1], "codename "), " <KEY> --from-stdin"),
 		tool: surface[2], exclusion: surface[3] + surface[4],
-		route: row[4], features: strings.Split(row[2], "·"), release: row[6],
+		route: row[4], features: strings.Split(row[2], "·"), release: release,
 	}
 	if risk := architectureRisk.FindStringSubmatch(row[5]); risk != nil {
 		operation.risk = risk[1]
-	}
-	if row[3] == "getOnboardingStatus" {
-		operation.risk = "read"
 	}
 	if toolset := architectureToolset.FindStringSubmatch(row[5]); toolset != nil {
 		operation.toolset = strings.Split(toolset[1], " + ")
@@ -78,7 +80,7 @@ func parseArchitectureRow(row []string) (architectureOperation, error) {
 	return operation, nil
 }
 
-func checkArchitecture(catalog Catalog, architecture, prd io.Reader) error {
+func checkArchitecture(catalog Catalog, architecture, prd, remaining io.Reader) error {
 	rows, err := readArchitectureRows(architecture)
 	if err != nil {
 		return err
@@ -87,8 +89,17 @@ func checkArchitecture(catalog Catalog, architecture, prd io.Reader) error {
 	if err != nil {
 		return err
 	}
+	covered, err := readRemainingContracts(remaining)
+	if err != nil {
+		return err
+	}
 	var problems []error
 	for _, op := range catalog {
+		for _, id := range op.Features {
+			covered[id] = true
+		}
+		problems = append(problems, checkFeatures(op.ID, op.Features, features)...)
+
 		row, found := rows[op.ID]
 		if !found {
 			problems = append(problems, fmt.Errorf("%s: absent from A.9.1", op.ID))
@@ -100,24 +111,24 @@ func checkArchitecture(catalog Catalog, architecture, prd io.Reader) error {
 		delete(rows, op.ID)
 	}
 	for id, row := range rows {
-		if !row.laterRelease() {
+		if row.release == "v0.1" {
 			problems = append(problems, fmt.Errorf("%s: A.9.1 operation absent from OpenAPI", id))
 		}
 		problems = append(problems, checkFeatures(id, row.features, features)...)
 	}
-	for _, op := range catalog {
-		problems = append(problems, checkFeatures(op.ID, op.Features, features)...)
+	for id, release := range features {
+		if release == "v0.1" && !covered[id] {
+			problems = append(problems, fmt.Errorf("%s: v0.1 PRD feature absent from OpenAPI and §5.3", id))
+		}
+	}
+	for id := range covered {
+		problems = append(problems, checkFeatures("v0.1 contract", []string{id}, features)...)
 	}
 	return errors.Join(problems...)
 }
 
-func (row architectureOperation) laterRelease() bool {
-	match := firstRelease.FindStringSubmatch(row.release)
-	return match != nil && match[1] != "1" && match[1] != "0"
-}
-
 func (row architectureOperation) matches(op Operation) bool {
-	if row.laterRelease() || op.Stability != "alpha" || row.route != op.Method+" "+strings.TrimPrefix(op.Path, "/api/v1") ||
+	if row.release != "v0.1" || op.Stability != "alpha" || row.route != op.Method+" "+strings.TrimPrefix(op.Path, "/api/v1") ||
 		!sameMembers(row.features, op.Features) || row.risk != op.Risk || row.cli != orDash(op.CLI.Command) {
 		return false
 	}
@@ -143,24 +154,38 @@ func equivalentReason(documented, published string) bool {
 	return approved[documented] == published && published != ""
 }
 
-func readFeatures(reader io.Reader) (map[string]bool, error) {
-	features := make(map[string]bool)
+func readFeatures(reader io.Reader) (map[string]string, error) {
+	features := make(map[string]string)
 	scanner := bufio.NewScanner(reader)
 	for scanner.Scan() {
 		line := scanner.Text()
-		if match := featureRow.FindStringSubmatch(line); match != nil {
-			features[match[1]] = true
-		} else if featureID.MatchString(line) {
-			features[line] = true
+		columns := strings.Split(line, "|")
+		if len(columns) > 6 && featureID.MatchString(strings.TrimSpace(columns[1])) {
+			line = strings.TrimSpace(columns[1]) + " " + strings.TrimSpace(columns[5])
 		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 || !featureID.MatchString(fields[0]) {
+			continue
+		}
+		release := "-"
+		if len(fields) == 2 {
+			release = fields[1]
+		}
+		if len(fields) > 2 || release != "-" && !releaseToken.MatchString(release) {
+			return nil, fmt.Errorf("%s: invalid PRD first release", line)
+		}
+		if _, duplicate := features[fields[0]]; duplicate {
+			return nil, fmt.Errorf("%s: duplicate PRD feature ID", fields[0])
+		}
+		features[fields[0]] = release
 	}
 	return features, scanner.Err()
 }
 
-func checkFeatures(id string, features []string, known map[string]bool) []error {
+func checkFeatures(id string, features []string, known map[string]string) []error {
 	var problems []error
 	for _, feature := range features {
-		if !known[feature] {
+		if _, ok := known[feature]; !ok {
 			problems = append(problems, fmt.Errorf("%s: %s absent from PRD", id, feature))
 		}
 	}

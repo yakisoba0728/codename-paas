@@ -17,7 +17,7 @@ func TestRegistry(t *testing.T) {
 			t.Errorf("invalid registry entry %s = %+v", code, entry)
 		}
 	}
-	if len(registry) != 52 {
+	if len(registry) != 54 {
 		t.Errorf("registry contains %d entries", len(registry))
 	}
 }

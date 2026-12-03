@@ -79,3 +79,39 @@ func orDash(value string) string {
 	}
 	return value
 }
+
+func readRemainingContracts(reader io.Reader) (map[string]bool, error) {
+	features := make(map[string]bool)
+	scanner := bufio.NewScanner(reader)
+	inTable := false
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "| 기능 ID | 계약 또는 독립 관측 위치 |" {
+			inTable = true
+			continue
+		}
+		if !inTable || line == "|---|---|" {
+			continue
+		}
+		if line == "" {
+			break
+		}
+		columns := strings.Split(line, "|")
+		if len(columns) != 4 || strings.TrimSpace(columns[2]) == "" {
+			return nil, fmt.Errorf("invalid §5.3 remaining contract row: %s", line)
+		}
+		for _, id := range strings.Split(strings.TrimSpace(columns[1]), "·") {
+			if !featureID.MatchString(id) || features[id] {
+				return nil, fmt.Errorf("invalid or duplicate §5.3 feature ID: %s", id)
+			}
+			features[id] = true
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	if len(features) == 0 {
+		return nil, errors.New("empty §5.3 remaining contracts table")
+	}
+	return features, nil
+}
