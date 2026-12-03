@@ -186,6 +186,7 @@ sbom() {
     local scanner binary
     local -a reports=()
     scanner=$("$install_tool" syft)
+    phase_time sbom.modules go mod download
     export SYFT_CHECK_FOR_APP_UPDATE=false
     export SYFT_GOLANG_SEARCH_LOCAL_MOD_CACHE_LICENSES=true
     export SYFT_GOLANG_LOCAL_MOD_CACHE_DIR
