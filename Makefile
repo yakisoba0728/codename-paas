@@ -11,7 +11,7 @@ CI_TARGETS := ci-preflight lint vet arch-lint test boot-smoke cover vuln sec bui
 
 export IR PROVIDER_MODE BLUEPRINT_DIR
 
-.PHONY: $(CI_TARGETS)
+.PHONY: $(CI_TARGETS) test-parity
 
 ci-preflight: ## 도구·이미지 버전, 포트, 격리 자원, 자격 모드 사전 검사
 lint: ## gofmt·Staticcheck·golangci-lint, 보안 억제 주석·TODO 검사
@@ -27,6 +27,7 @@ build: ## go mod verify 이후 모든 패키지와 세 진입점 빌드
 generate: ## 고정 생성기로 OpenAPI·protobuf·sqlc·카탈로그를 갱신
 check-boundaries: ## go-arch-lint와 배포 바이너리 전이 경계
 check-contracts: ## OpenAPI·protobuf 호환성, 예제·표면 패리티, 등록한 DB 표·RLS·권한·뷰 검사
+test-parity: check-contracts ## OpenAPI·CLI·MCP 계약 대조
 check-generated: ## OpenAPI·protobuf·sqlc·카탈로그 재생성 및 전체 diff
 test-race: ## 전체 경합 시험 및 핵심 패키지별 statement 커버리지
 scan-security: ## govulncheck·gosec와 배포 SBOM 허용 라이선스

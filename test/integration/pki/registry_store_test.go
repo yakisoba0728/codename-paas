@@ -22,17 +22,18 @@ type tokenLocator struct {
 	tokens *signer.EnrollmentTokens
 }
 
-func (l tokenLocator) LocateEnrollment(_ context.Context, credential secretvalue.Value) (work.ID, error) {
+func (l tokenLocator) LocateEnrollment(_ context.Context, credential secretvalue.Value) (ports.EnrollmentKey, error) {
 	mac, err := l.tokens.LookupMAC(credential)
 	if err != nil {
-		return work.ID{}, err
+		return ports.EnrollmentKey{}, err
 	}
 	l.store.mu.Lock()
 	defer l.store.mu.Unlock()
 	if mac != l.store.state.mac {
-		return work.ID{}, trust.ErrDenied
+		return ports.EnrollmentKey{}, trust.ErrDenied
 	}
-	return l.store.state.token.EnrollmentID, nil
+	token := l.store.state.token
+	return ports.EnrollmentKey{OrganizationID: token.Scope.OrganizationID, EnrollmentID: token.EnrollmentID}, nil
 }
 
 type registrationStore struct {

@@ -45,7 +45,7 @@ Unix 소켓 설정에는 절대 `Path`와 상대 프로세스의 `PeerUID`를 �
 
 API 서비스는 `/etc/codename/api/environment`에 `CODENAME_INSTALLATION_ID`, `CODENAME_DATABASE_DSN_FILE`,
 `CODENAME_IDENTITY_KEY_FILE`, `CODENAME_MANAGEMENT_ADDRESS`, `CODENAME_BOOTSTRAP_SOCKET`을 설정한다.
-초기 등록을 사용할 때 API는 `CODENAME_ENROLLMENT_LOOKUP_SOCKET=/run/codename/enrollment-lookup/lookup.sock`과 `CODENAME_ENROLLMENT_LOOKUP_SIGNER_UID`를 설정한다. signer는 토큰 MAC으로 API에서 등록 ID를 얻은 뒤 해당 ID에 한해 DB 색인을 읽는다.
+초기 등록을 사용할 때 API는 `CODENAME_ENROLLMENT_LOOKUP_SOCKET=/run/codename/enrollment-lookup/lookup.sock`과 `CODENAME_ENROLLMENT_LOOKUP_SIGNER_UID`를 설정한다. signer는 토큰 MAC으로 API에서 조직 ID와 등록 ID를 받고, 두 값이 일치하는 DB 색인 행만 읽는다. API와 signer의 조회 소켓은 같은 버전으로 배치한다.
 관리 출처와 접근 프로필은 설치 행에서 읽는다. 로컬 TLS를 쓰면 `CODENAME_MANAGEMENT_CERT_FILE`과
 `CODENAME_MANAGEMENT_KEY_FILE`을 지정한다.
 

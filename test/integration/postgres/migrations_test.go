@@ -96,7 +96,14 @@ func TestPostgresR2ReceiptBoundary(t *testing.T) {
 	dsns := provision(t, ctx, admin, dsn)
 	checkRoundTrip(t, ctx, admin, root, dsns)
 	runBoundaries(t, ctx, admin, dsns)
+	profile := filepath.Join(t.TempDir(), "full.out")
+	const fullCoverage = "mode: atomic\n"
+	require(t, os.WriteFile(profile, []byte(fullCoverage), 0600))
+	t.Setenv("CN_TEST_PG_COVERPROFILE", profile)
 	checkAdapter(t, ctx, dsns, dsn, "^TestWorkStoreInboxAndAcknowledgementDeadline$")
+	if got := read(t, profile); got != fullCoverage {
+		t.Fatal("receipt boundary replaced the full adapter coverage profile")
+	}
 }
 
 func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN string) map[string]string {

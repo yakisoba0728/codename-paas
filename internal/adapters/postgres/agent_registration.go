@@ -7,6 +7,7 @@ import (
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -28,9 +29,9 @@ type EnrollmentTx struct {
 }
 
 // LocateEnrollment resolves a MAC in the API role before the signer reads the scoped ID.
-func (s *Store) LocateEnrollment(ctx context.Context, installation work.ID, mac work.Digest) (work.ID, error) {
+func (s *Store) LocateEnrollment(ctx context.Context, installation work.ID, mac work.Digest) (ports.EnrollmentKey, error) {
 	if s.role != API || installation == (work.ID{}) || mac == (work.Digest{}) {
-		return work.ID{}, ErrTenantScope
+		return ports.EnrollmentKey{}, ErrTenantScope
 	}
 	var org, enrollment pgtype.UUID
 	err := s.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
@@ -55,43 +56,28 @@ func (s *Store) LocateEnrollment(ctx context.Context, installation work.ID, mac 
 		return databaseError("could not verify enrollment installation", err)
 	})
 	if err != nil {
-		return work.ID{}, err
+		return ports.EnrollmentKey{}, err
 	}
-	return enrollment.Bytes, nil
+	return ports.EnrollmentKey{OrganizationID: org.Bytes, EnrollmentID: enrollment.Bytes}, nil
 }
 
-func (s *Store) enrollmentIndex(ctx context.Context, id work.ID) (work.ID, error) {
-	if s.role != Signer || id == (work.ID{}) {
-		return work.ID{}, ErrTenantScope
-	}
-	var org pgtype.UUID
-	err := s.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		key := postgresID(id)
-		if _, err := tx.Exec(ctx, `SELECT set_config('app.lookup_enrollment',$1::uuid::text,true)`, key); err != nil {
+func (s *Store) InEnrollment(ctx context.Context, installation work.ID, key ports.EnrollmentKey, run func(*EnrollmentTx) error) error {
+	scope := AgentScope{Installation: installation, Org: key.OrganizationID, Agent: key.EnrollmentID}
+	return s.InAgentTx(ctx, scope, false, func(tx *AgentTx) error {
+		id := postgresID(key.EnrollmentID)
+		if _, err := tx.tx.Exec(ctx, `SELECT set_config('app.lookup_enrollment',$1::uuid::text,true)`, id); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT org_id FROM enrollment_token_index WHERE enrollment_id=$1 LIMIT 2`, key)
-		if err != nil {
-			return databaseError("could not locate enrollment", err)
+		var org pgtype.UUID
+		if err := tx.tx.QueryRow(ctx, `SELECT org_id FROM enrollment_token_index WHERE org_id=$1 AND enrollment_id=$2`,
+			postgresID(key.OrganizationID), id).Scan(&org); err != nil {
+			return rowError("could not locate enrollment", err)
 		}
-		org, err = pgx.CollectExactlyOneRow(rows, pgx.RowTo[pgtype.UUID])
-		if errors.Is(err, pgx.ErrTooManyRows) {
-			return ErrNotFound
+		if org.Bytes != key.OrganizationID {
+			return ErrTenantScope
 		}
-		return rowError("could not locate enrollment", err)
+		return run(&EnrollmentTx{agent: tx, id: key.EnrollmentID})
 	})
-	return org.Bytes, err
-}
-
-func (s *Store) InEnrollment(ctx context.Context, installation, id work.ID, run func(*EnrollmentTx) error) error {
-	org, err := s.enrollmentIndex(ctx, id)
-	if err != nil {
-		return err
-	}
-	return s.InAgentTx(ctx, AgentScope{Installation: installation, Org: org, Agent: id}, false,
-		func(tx *AgentTx) error {
-			return run(&EnrollmentTx{agent: tx, id: id})
-		})
 }
 
 func (t *EnrollmentTx) Read(ctx context.Context) (AgentEnrollmentRow, error) {

@@ -161,11 +161,14 @@ func TestR2IdentityQuarantineSurvivesGatewayRestart(t *testing.T) {
 	f := r2RecoveryFixture(t)
 	wire, _, _ := f.authenticatedStream(f.ctx)
 	defer func() { _ = wire.CloseRequest(); _ = wire.CloseResponse() }()
+	f.assertSignerQuarantine(false)
 	f.assertQuarantined()
+	f.assertSignerQuarantine(true)
 	must(f.roleEngine().ContainerRestart(f.ctx, f.roles["gateway"], client.ContainerRestartOptions{}))
 	f.waitGateway()
 	f.assertQuarantined()
 	f.releaseQuarantine()
+	f.assertSignerQuarantine(false)
 	resumed, _, _ := f.authenticatedStream(f.ctx)
 	defer func() { _ = resumed.CloseRequest(); _ = resumed.CloseResponse() }()
 	f.assertQuarantined()
@@ -175,6 +178,7 @@ func TestR2IdentityQuarantineSurvivesGatewayRestart(t *testing.T) {
 	if incidents != 2 || active != 1 {
 		t.Fatalf("quarantine history=%d active=%d", incidents, active)
 	}
+	f.assertQuarantinePolicies()
 }
 
 func (f *r2Fixture) assertQuarantined() {
@@ -293,4 +297,18 @@ func (f *r2Fixture) waitGateway() {
 		_ = res.Body.Close()
 		return res.StatusCode == http.StatusBadRequest
 	})
+}
+
+func (f *r2Fixture) assertSignerQuarantine(quarantined bool) {
+	f.t.Helper()
+	store := must(postgres.Open(f.ctx, f.dsns["signer"], postgres.Signer, 1))
+	defer store.Close()
+	scope := postgres.AgentScope{Installation: r2ID(r2Installation), Org: r2ID(r2Org), Agent: r2ID(r2Agent)}
+	err := store.InAgentTx(f.ctx, scope, false, func(tx *postgres.AgentTx) error {
+		_, err := tx.Identity(f.ctx)
+		return err
+	})
+	if quarantined && !errors.Is(err, postgres.ErrNotFound) || !quarantined && err != nil {
+		f.t.Fatalf("signer identity lookup with quarantine=%t: %v", quarantined, err)
+	}
 }

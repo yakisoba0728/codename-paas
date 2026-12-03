@@ -28,9 +28,9 @@ type Authority interface {
 }
 
 type RegistrationLookup struct {
-	EnrollmentID work.ID
-	Approval     ports.EnrollmentRef
-	Agent        ports.PeerIdentity
+	EnrollmentID, OrganizationID work.ID
+	Approval                     ports.EnrollmentRef
+	Agent                        ports.PeerIdentity
 }
 
 // RegistrationStore locks the token, challenge and identity rows selected by the
@@ -72,7 +72,7 @@ type RegistrationTx interface {
 }
 
 type EnrollmentLocator interface {
-	LocateEnrollment(context.Context, secretvalue.Value) (work.ID, error)
+	LocateEnrollment(context.Context, secretvalue.Value) (ports.EnrollmentKey, error)
 }
 
 type Registry struct {
@@ -201,11 +201,11 @@ func (r *Registry) withEnrollment(ctx context.Context, input Enrollment, run fun
 	if err != nil {
 		return err
 	}
-	id, err := r.locator.LocateEnrollment(ctx, input.Token)
+	entry, err := r.locator.LocateEnrollment(ctx, input.Token)
 	if err != nil {
 		return err
 	}
-	if id == (work.ID{}) {
+	if entry.EnrollmentID == (work.ID{}) || entry.OrganizationID == (work.ID{}) || entry.OrganizationID != input.Scope.OrganizationID {
 		return trust.ErrDenied
 	}
 	var tokenDigest work.Digest
@@ -215,13 +215,13 @@ func (r *Registry) withEnrollment(ctx context.Context, input Enrollment, run fun
 	}); err != nil {
 		return err
 	}
-	return r.store.InRegistration(ctx, RegistrationLookup{EnrollmentID: id}, func(ctx context.Context, tx RegistrationTx) error {
+	return r.store.InRegistration(ctx, RegistrationLookup{OrganizationID: entry.OrganizationID, EnrollmentID: entry.EnrollmentID}, func(ctx context.Context, tx RegistrationTx) error {
 		token, err := tx.Token(ctx)
 		if err != nil {
 			return err
 		}
 		now := r.clock.Now()
-		if token.EnrollmentID != id || !token.Allows(input.Scope, now) {
+		if token.EnrollmentID != entry.EnrollmentID || !token.Allows(input.Scope, now) {
 			return trust.ErrDenied
 		}
 		if err := checkInstallation(ctx, tx, input.Scope.TrustGeneration); err != nil {

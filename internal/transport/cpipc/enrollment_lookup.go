@@ -17,12 +17,12 @@ func NewEnrollmentLookup(endpoint Endpoint) (*EnrollmentLookup, error) {
 	return &EnrollmentLookup{endpoint}, nil
 }
 
-func (c *EnrollmentLookup) Locate(ctx context.Context, mac ports.Digest) (ports.ID, error) {
-	return call[ports.Digest, ports.ID](ctx, c.endpoint, enrollmentLookup, mac)
+func (c *EnrollmentLookup) Locate(ctx context.Context, mac ports.Digest) (ports.EnrollmentKey, error) {
+	return call[ports.Digest, ports.EnrollmentKey](ctx, c.endpoint, enrollmentLookup, mac)
 }
 
 func StartEnrollmentLookup(ctx context.Context, endpoint Endpoint,
-	locate func(context.Context, ports.Digest) (ports.ID, error)) (*Server, error) {
+	locate func(context.Context, ports.Digest) (ports.EnrollmentKey, error)) (*Server, error) {
 	if locate == nil {
 		return nil, ErrConfig
 	}

@@ -1,4 +1,4 @@
-"""Exercise the three real binaries and both shutdown signals."""
+"""Check startup validation and signal handling without worker, gateway, signer or agent product configuration."""
 
 import json
 import os
@@ -21,7 +21,7 @@ def check(command, code, text):
         raise SystemExit(f"{Path(command[0]).name}: 종료 코드 또는 출력이 예상과 다릅니다 ({result.returncode})")
 
 
-def wait_for_shutdown(command, component, shutdown):
+def check_signal_handling_without_product_config(command, component, shutdown):
     with subprocess.Popen(command, env={"CODENAME_BOOT_SMOKE": "1"}, stderr=subprocess.PIPE,
                           text=True) as process, selectors.DefaultSelector() as ready:
         try:
@@ -131,8 +131,8 @@ def main():
             # Missing key files do not stop the worker, so without configuration it stops at its role configuration.
             check(command, 2, "control plane role configuration is incomplete")
         else:
-            wait_for_shutdown(command, role, signal.SIGTERM)
-    wait_for_shutdown([agent, "--gateway", "https://gateway.example:7443"], "agent", signal.SIGINT)
+            check_signal_handling_without_product_config(command, role, signal.SIGTERM)
+    check_signal_handling_without_product_config([agent, "--gateway", "https://gateway.example:7443"], "agent", signal.SIGINT)
 
 
 if __name__ == "__main__":
