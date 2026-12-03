@@ -344,10 +344,15 @@ def product_e2e(evidence, name, suite, scratch):
     source = scratch / "goose"
     shutil.copyfile(goose, source)
     source.chmod(0o700)
+    env = {"CN_TEST_GOOSE": str(source)}
     runtime = product_advisories(evidence, name, suite["path"], "integration", suite["required"], suite["labs"],
-                                 env={"CN_TEST_GOOSE": str(source)})
+                                 env=env)
+    deploy = True
+    if required := suite.get("deploy_required"):
+        deploy = product_advisories(evidence, f"{name}-deploy", suite["path"], "deploy,integration",
+                                    required, suite["labs"], env=env)
     cp = product_cp(evidence, name, suite)
-    return runtime and cp
+    return runtime and deploy and cp
 
 
 def run_product(evidence, name, cp_only=False):
