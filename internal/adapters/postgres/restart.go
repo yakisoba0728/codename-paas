@@ -131,12 +131,12 @@ func (DeploymentStore) ResolveRestart(ctx context.Context, transaction ports.Ten
 func (DeploymentStore) AcceptRestart(ctx context.Context, transaction ports.TenantTx, plan model.ChangePlan,
 	resource ports.ScopedResource, review deploy.RestartReview) error {
 	tx, err := deployTx(transaction, resource.Scope)
-	if err != nil || len(review.Changes) == 0 {
+	if err != nil || len(review.Changes) == 0 || len(review.Changes) > 500 {
 		return errcode.PLAN003
 	}
 	issued := make(map[work.ID]uint64)
 	for _, change := range review.Changes {
-		if change.After == 0 {
+		if change.After <= change.Before || change.After > math.MaxInt64 {
 			return errcode.RUN002
 		}
 		if previous, found := issued[change.Placement]; found {
@@ -151,6 +151,19 @@ func (DeploymentStore) AcceptRestart(ctx context.Context, transaction ports.Tena
 			return err
 		}
 		issued[change.Placement] = ordinal
+	}
+	var step int32
+	for _, change := range review.Changes {
+		_, err := tx.raw.Exec(ctx, `
+INSERT INTO approved_restart_steps (org_id, plan_id, plan_digest, step_no, placement_id, target_id, revision_id,
+    previous_ordinal, issued_ordinal, interrupts) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+			tx.org(), postgresID(work.ID(plan.ID)), plan.Digest[:], step,
+			postgresID(change.Placement), postgresID(change.Target), postgresID(change.Revision),
+			signedStepGeneration(change.Before), signedStepGeneration(change.After), change.Interruption != "")
+		if err != nil {
+			return databaseError("could not record approved restart stage", err)
+		}
+		step++
 	}
 	return nil
 }
