@@ -68,6 +68,13 @@ func TestBuilderMapsAdmissionAndExecutionReceipts(t *testing.T) {
 		{"verification interrupted", nil, errors.Join(buildkit.ErrBuildInterrupted, buildkit.ErrIsolationHeld),
 			runtime.OutcomeObserved, errcode.RUN002},
 		{"buildkitd exited", nil, buildkit.ErrBuild, runtime.OutcomeObserved, errcode.RUN001},
+		{"busy", buildkit.ErrBuilderBusy, nil, runtime.OutcomeRejected, errcode.RUN002},
+		{"input unsupported", nil, buildkit.ErrInput, runtime.OutcomeRejected, errcode.RUN001},
+		{"cleanup failure", nil, errors.Join(buildkit.ErrCleanup, buildkit.ErrBuild), runtime.OutcomeObserved, errcode.RUN002},
+		{"solve timeout", nil, errors.Join(buildkit.ErrBuild, context.DeadlineExceeded), runtime.OutcomeObserved, errcode.RUN001},
+		{"checkout timeout", nil, context.DeadlineExceeded, runtime.OutcomeObserved, errcode.RUN002},
+		{"bad export", nil, buildkit.ErrArchive, runtime.OutcomeObserved, errcode.RUN001},
+		{"unexpected", nil, errors.New("unexpected"), runtime.OutcomeObserved, errcode.PLATFORM001},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			runner := builderWork{

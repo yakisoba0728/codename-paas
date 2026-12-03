@@ -20,10 +20,14 @@ var errEngineSilent = errors.New("docker did not answer the events request")
 
 type watchReloads func(context.Context, func()) error
 
+func builderDockerClient(socket string) (*client.Client, error) {
+	return client.New(client.WithHost("unix://" + socket))
+}
+
 func (b *Builder) serveSubscription(ctx context.Context) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	docker, err := client.New(client.WithHost("unix://" + b.socketPath))
+	docker, err := builderDockerClient(b.socketPath)
 	if err != nil {
 		return err
 	}

@@ -4,9 +4,12 @@ package work
 import (
 	"encoding/hex"
 	"errors"
+	"time"
 
 	"github.com/codename-dev/codename/internal/platform/validate"
 )
+
+const RunBuildTimeout = 20 * time.Minute
 
 const CapabilityRestart = "rollout.restart"
 

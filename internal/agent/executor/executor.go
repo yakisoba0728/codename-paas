@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -72,10 +73,17 @@ func (e Executor) execute(ctx context.Context, v runtime.VerifiedEnvelope, w *wo
 	}
 	result := workcodec.Clone(receipt)
 	if check == nil {
-		check = e.applyWithinLease(ctx, deadline, v, result)
+		if workcodec.IsRunBuild(w) {
+			e.applyBuild(ctx, deadline, b.Current, v, result)
+		} else {
+			check = e.applyWithinLease(ctx, deadline, v, result)
+		}
 	}
 	if check != nil {
 		result.ReceiptPhase, result.Code = workcodec.Rejected, "execution-not-authorized"
+		if workcodec.IsRunBuild(w) {
+			result.Code = string(errcode.RUN002)
+		}
 	}
 	// Preserve the outcome even if the stream died during the effect.
 	durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

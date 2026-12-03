@@ -105,15 +105,19 @@ func (b builderWork) Apply(ctx context.Context, envelope runtime.VerifiedEnvelop
 func buildFailure(resource work.ResourceRef, err error) (runtime.Receipt, error) {
 	result := runtime.Receipt{Resource: resource, Code: string(errcode.RUN002)}
 	switch {
-	case errors.Is(err, buildkit.ErrBuildInterrupted):
+	case errors.Is(err, buildkit.ErrBuildInterrupted), errors.Is(err, buildkit.ErrCleanup):
 		result.Outcome = runtime.OutcomeObserved
 	case errors.Is(err, buildkit.ErrIsolationHeld), errors.Is(err, buildkit.ErrDiskUnavailable), errors.Is(err, buildkit.ErrBuilderBusy):
 		result.Outcome = runtime.OutcomeRejected
-	case errors.Is(err, buildkit.ErrBuild):
+	case errors.Is(err, buildkit.ErrInput):
+		result.Outcome, result.Code = runtime.OutcomeRejected, string(errcode.RUN001)
+	case errors.Is(err, buildkit.ErrBuild), errors.Is(err, buildkit.ErrArchive):
 		slog.Warn("build failed", "requirement", "F-BLD-007", "cause", err)
 		result.Outcome, result.Code = runtime.OutcomeObserved, string(errcode.RUN001)
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		result.Outcome = runtime.OutcomeObserved
 	default:
-		return runtime.Receipt{}, err
+		result.Outcome, result.Code = runtime.OutcomeObserved, string(errcode.PLATFORM001)
 	}
 	return result, nil
 }

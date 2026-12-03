@@ -242,13 +242,22 @@ func (l *live) execute(ctx context.Context, w *workcodec.SignedEnvelope) error {
 	if err := l.verify(ctx, w, w.KeyId, w.Signature); err != nil {
 		return nil
 	}
+	build := workcodec.IsRunBuild(w)
+	admitted := false
 	current := func(ctx context.Context) (time.Time, error) {
 		if err := l.lease(ctx); err != nil {
 			return time.Time{}, err
 		}
+		if build && admitted {
+			return l.leaseUntil, nil
+		}
 		now := time.Now()
 		if err := l.time.validWork(w, received, now); err != nil {
 			return time.Time{}, err
+		}
+		if build {
+			admitted = true
+			return l.leaseUntil, nil
 		}
 		latest, _ := l.time.estimate(now)
 		workLeft := w.ExpiresAt.AsTime().Sub(latest)

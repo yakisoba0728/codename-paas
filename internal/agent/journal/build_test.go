@@ -9,7 +9,7 @@ import (
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
-func TestBuilderJournalRecoversInterruptedAttemptAndAcceptsRetry(t *testing.T) {
+func TestBuilderJournalRecoversInterruptedBuildAndRequiresNewStep(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "journal.sqlite")
 	j, err := Open(ctx, path, agentID)
@@ -39,8 +39,14 @@ func TestBuilderJournalRecoversInterruptedAttemptAndAcceptsRetry(t *testing.T) {
 	build.Attempt, build.Sequence, build.LeaseFence = 2, 2, 2
 	receipt, fresh, err = j.Accept(ctx, build, "key")
 	check(t, err)
-	if !fresh || receipt.ReceiptPhase != workcodec.Accepted || receipt.Attempt != 2 {
-		t.Fatalf("다음 시도 거부: %v", receipt)
+	if fresh || receipt.ReceiptPhase != workcodec.Completed || receipt.Attempt != 1 {
+		t.Fatal("이미 완료한 단계에서 빌드를 재실행함")
+	}
+	build.Step, build.Attempt, build.Sequence, build.ResourceFence = 2, 1, 3, 2
+	receipt, fresh, err = j.Accept(ctx, build, "key")
+	check(t, err)
+	if !fresh || receipt.ReceiptPhase != workcodec.Accepted {
+		t.Fatal("새 빌드 단계를 수락하지 않음")
 	}
 }
 
