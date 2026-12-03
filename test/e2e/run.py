@@ -5,6 +5,7 @@ from hashlib import file_digest
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -12,9 +13,11 @@ import tempfile
 import time
 import uuid
 
+from chaos import backup_storage as chaos_backup, github_intake as chaos_github, postgres_faults as chaos_postgres
+from parity import journey as parity_journey
 from performance import docker, nearest_rank, run as edge_load
 from process import Wire, check, lifecycle, output, process
-from scenarios import SCENARIOS
+from scenarios import CHAOS, CURRENT, RELEASES, SCENARIOS
 from surfaces import compare
 from vm import install_samples
 
@@ -43,9 +46,13 @@ def command(argv, env, log, timeout=390):
                     child.wait(timeout=5)
 
 
+K3S_CHECKS = {"k3s-namespace", "k3s-routes"}
+
+
 class Suite:
-    def __init__(self, evidence, scratch):
+    def __init__(self, evidence, scratch, only=frozenset()):
         self.evidence = evidence
+        self.only = only
         self.scratch = scratch
         self.binaries = scratch / "bin"
         self.binaries.mkdir()
@@ -57,14 +64,15 @@ class Suite:
 
     def build(self):
         log = self.evidence / "e2e-build.log"
-        check(command(["go", "build", "-trimpath", "-p", "8", "-o", str(self.binaries) + "/", "./cmd/..."],
+        check(command(["go", "build", "-trimpath", "-o", str(self.binaries) + "/", "./cmd/..."],
                       dict(self.env, CGO_ENABLED="0"), log) == 0, f"바이너리 빌드 실패 ({log.name})")
         for binary in ("codename-server", "codename-agent", "codename"):
             with (self.binaries / binary).open("rb") as stream:
                 self.artifacts[binary] = "sha256:" + file_digest(stream, "sha256").hexdigest()
         log = self.evidence / "e2e-fixture-build.log"
+        # Static, so the GitHub intake peer can run it inside a minimal container as the worker UID.
         check(command(["go", "test", "-tags=integration,e2e", "-c", "-o", self.binaries / "e2e.test", "./test/e2e"],
-                      self.env, log) == 0, f"시험 픽스처 빌드 실패 ({log.name})")
+                      dict(self.env, CGO_ENABLED="0"), log) == 0, f"시험 픽스처 빌드 실패 ({log.name})")
 
     def go(self, name, tests, *packages):
         log = self.evidence / f"{name}.test.jsonl"
@@ -87,6 +95,8 @@ class Suite:
         return {"log": log.name, "tests": sorted(passed)}
 
     def observe(self, name, run):
+        if self.only and name not in self.only and name != "cleanup":
+            return
         record = {"status": "failed"}
         self.results[name] = record
         try:
@@ -173,6 +183,8 @@ class Suite:
         return {"log": log.name}
 
     def optional(self, name, condition, reason, run):
+        if self.only and name not in self.only:
+            return
         if condition:
             self.observe(name, run)
         else:
@@ -203,9 +215,10 @@ class Suite:
         left = {kind: len(docker(*args, "--filter", f"label={label}").splitlines())
                 for kind, args in {"containers": ("ps", "-aq"), "networks": ("network", "ls", "-q"),
                                    "volumes": ("volume", "ls", "-q")}.items()}
-        namespaces = output(["kubectl", "--kubeconfig", self.env["KUBECONFIG"], "--request-timeout=10s",
-                             "get", "ns", "-l", label, "-o", "name"], timeout=15).stdout
-        left["namespaces"] = len(namespaces.splitlines())
+        if not self.only or self.only & K3S_CHECKS:
+            namespaces = output(["kubectl", "--kubeconfig", self.env["KUBECONFIG"], "--request-timeout=10s",
+                                 "get", "ns", "-l", label, "-o", "name"], timeout=15).stdout
+            left["namespaces"] = len(namespaces.splitlines())
         check(not any(left.values()), f"{self.run_id} 자원 잔류 {left}")
         return left
 
@@ -215,6 +228,14 @@ class Suite:
         self.observe("install-preflight", self.preflight)
         self.observe("runtime-probe", self.runtime_probe)
         self.observe("management", lambda: compare(self.binaries, self.box("api"), self.env))
+        self.observe("e2e-25", lambda: parity_journey(self.binaries, self.box("parity"), self.env, self.evidence))
+        self.observe("chaos-postgres", lambda: chaos_postgres(self.binaries, self.box("chaos-postgres"), self.env, self.evidence,
+                                                              self.run_id))
+        self.observe("chaos-github", lambda: chaos_github(self.binaries, self.box("chaos-github"), self.env, self.evidence,
+                                                          self.run_id))
+        # Only this check starts MinIO, so the S3 toggle stays out of the component test runs.
+        self.observe("chaos-backup", lambda: chaos_backup(self.binaries, self.box("chaos-backup"),
+                                                          dict(self.env, CODENAME_TEST_S3="1"), self.evidence, self.run_id))
         self.observe("api-process", self.api_process)
         self.observe("edge-load", self.edge)
         self.observe("routing", self.routing)
@@ -275,46 +296,100 @@ COMPONENTS = (
 )
 
 
-def journey_status(results, parts, dependency):
-    statuses = {results.get(part, {}).get("status") for part in parts}
+def exposed_operations():
+    return set(re.findall(r"^\s+-\s+(\S+)$", Path("internal/cp/rest/exposure.yaml").read_text(), re.M))
+
+
+def out_of_scope(item):
+    return RELEASES.index(item.first) > RELEASES.index(CURRENT)
+
+
+def journey_status(results, item, blocked):
+    statuses = {results.get(part, {}).get("status") for part in item.checks}
     if "failed" in statuses:
         return "failed"
-    if not dependency and statuses == {"passed"}:
-        return "passed"
+    if out_of_scope(item):
+        return "deferred"
+    if item.journey and results.get(item.journey, {}).get("status") == "passed":
+        return "partial" if blocked else "passed"
     return "skipped"
 
 
 def journeys(results):
-    return {
-        key: {
-            "journey": name,
-            "status": journey_status(results, parts, reason),
-            "checks": list(parts),
-            "dependency": reason,
-            "missing_opt_ins": [toggle for toggle in toggles if os.getenv(toggle) != "1"],
+    exposed = exposed_operations()
+    records = {}
+    for key, item in SCENARIOS.items():
+        rest = [operation for operation in item.rest if operation not in exposed]
+        records[key] = {
+            "journey": item.name,
+            "status": journey_status(results, item, rest or item.units),
+            "first_rc": item.first,
+            "checks": list(item.checks),
+            "journey_check": item.journey,
+            "blocked_by": {"rest": rest, "units": list(item.units)},
+            # Operations exposed since the ledger was written are candidates for activating the journey.
+            "exposed_rest": [operation for operation in item.rest if operation in exposed],
+            "remaining": item.remaining,
+            "dependency": " · ".join(rest + list(item.units)),
+            "missing_opt_ins": [toggle for toggle in item.toggles if os.getenv(toggle) != "1"],
         }
-        for key, (name, parts, reason, toggles) in SCENARIOS.items()
-    }
+    return records
+
+
+def chaos(results):
+    exposed = exposed_operations()
+    records = {}
+    for key, item in CHAOS.items():
+        statuses = {results.get(part, {}).get("status") for part in item.checks + item.injection}
+        injected = {part: results.get(part, {}).get("status", "unrun") for part in item.injection}
+        blocked = {"rest": [operation for operation in item.rest if operation not in exposed], "units": list(item.units)}
+        if "failed" in statuses:
+            status = "failed"
+        elif out_of_scope(item):
+            status = "deferred"
+        elif injected and all(value == "passed" for value in injected.values()):
+            # Only a passed process-level injection lifts a CH above component evidence.
+            status = "partial" if blocked["rest"] or blocked["units"] else "passed"
+        else:
+            status = "partial" if item.evidence else "missing"
+        records[key] = {"injection": item.name, "layer": item.layer, "status": status, "first_rc": item.first,
+                        "checks": list(item.checks), "evidence": list(item.evidence), "injection_checks": injected,
+                        "harness": list(item.harness), "exposed_rest": [operation for operation in item.rest if operation in exposed],
+                        "blocked_by": blocked}
+    return records
+
+
+def ledger_line(key, record, results):
+    parts = ", ".join(f'{part}={results.get(part, {}).get("status", "unrun")}'
+                      for part in [*record["checks"], *record.get("injection_checks", {})])
+    blocked = record["blocked_by"]
+    name = record.get("journey") or record["injection"]
+    return (f'{key} {record["status"]} {name}' + (f" | {parts}" if parts else "")
+            + (f' | 첫 RC {record["first_rc"]}' if record["status"] == "deferred" else "")
+            + (f' | 근거 {len(record["evidence"])}건' if "evidence" in record else "")
+            + (f' | 미노출 REST {"·".join(blocked["rest"])}' if blocked["rest"] else "")
+            + (f' | 차단 {" / ".join(blocked["units"])}' if blocked["units"] else "")
+            + (f' | 미설정 {", ".join(record["missing_opt_ins"])}' if record.get("missing_opt_ins") else ""))
 
 
 def interrupt(signum, _frame):
     raise SystemExit(128 + signum)
 
 
-def main(evidence):
+def main(evidence, only=frozenset()):
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGINT, interrupt)
     sha = output(["git", "rev-parse", "HEAD"]).stdout.decode().strip()
     dirty = bool(output(["git", "status", "--porcelain"]).stdout)
     with tempfile.TemporaryDirectory(prefix="cn-r6c-", dir="/tmp") as directory:
-        suite = Suite(evidence, Path(directory))
+        suite = Suite(evidence, Path(directory), only)
         try:
             suite.run()
         finally:
-            records = journeys(suite.results)
+            records, faults = journeys(suite.results), chaos(suite.results)
             write(evidence / "e2e-results.json", {
-                "candidate_sha": sha, "dirty": dirty, "run_id": suite.run_id,
-                "binary_digests": suite.artifacts, "checks": suite.results, "scenarios": records,
+                "candidate_sha": sha, "dirty": dirty, "run_id": suite.run_id, "only": sorted(only),
+                "binary_digests": suite.artifacts, "checks": suite.results, "scenarios": records, "chaos": faults,
                 "vm_install_p90": suite.results.get("vm-install", {"status": "unrun"}),
             })
             status_rows = ["scenario\tstatus\tchecks\tskip_reason"]
@@ -322,16 +397,17 @@ def main(evidence):
                 reason = record["dependency"] if record["status"] == "skipped" else ""
                 status_rows.append("\t".join((key, record["status"], ",".join(record["checks"]), reason)))
             (evidence / "scenario-status.tsv").write_text("\n".join(status_rows) + "\n", encoding="utf-8")
-            for key, record in records.items():
-                parts = ", ".join(f'{part}={suite.results.get(part, {}).get("status", "unrun")}' for part in record["checks"])
-                gates = ", ".join(record["missing_opt_ins"])
-                print(f'{key} {record["status"]} {record["dependency"] or record["journey"]}' + (f" | {parts}" if parts else "")
-                      + (f" | 미설정 {gates}" if gates else ""), flush=True)
+            for key, record in [*records.items(), *faults.items()]:
+                print(ledger_line(key, record, suite.results), flush=True)
+    unknown = only - suite.results.keys()
+    check(not unknown, f"알 수 없는 점검 {sorted(unknown)}")
     return int(any(item["status"] == "failed" for item in suite.results.values()))
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(main(Path(sys.argv[1]).resolve()))
+        # An optional second argument such as "e2e-25,plans" runs only those checks and the cleanup check.
+        selected = frozenset(filter(None, sys.argv[2].split(","))) if len(sys.argv) > 2 else frozenset()
+        sys.exit(main(Path(sys.argv[1]).resolve(), selected))
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         sys.exit(str(error))
