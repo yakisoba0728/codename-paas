@@ -131,7 +131,7 @@ func (q *Queries) InsertAcceptedReleasePlacements(ctx context.Context, arg Inser
 }
 
 const lockDeployApplication = `-- name: LockDeployApplication :one
-SELECT generation::bigint, spec_digest::bytea, spec, registry_id
+SELECT generation::bigint, spec_digest::bytea, spec, registry_id, source_id
 FROM applications
 WHERE org_id = $1 AND project_id = $2 AND environment_id = $3 AND id = $4 AND archived_at IS NULL
 FOR UPDATE
@@ -149,6 +149,7 @@ type LockDeployApplicationRow struct {
 	SpecDigest []byte
 	Spec       []byte
 	RegistryID pgtype.UUID
+	SourceID   pgtype.UUID
 }
 
 func (q *Queries) LockDeployApplication(ctx context.Context, arg LockDeployApplicationParams) (LockDeployApplicationRow, error) {
@@ -164,6 +165,7 @@ func (q *Queries) LockDeployApplication(ctx context.Context, arg LockDeployAppli
 		&i.SpecDigest,
 		&i.Spec,
 		&i.RegistryID,
+		&i.SourceID,
 	)
 	return i, err
 }

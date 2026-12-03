@@ -39,8 +39,17 @@ type specPlacement struct {
 }
 
 type specApplication struct {
-	Source     struct{ Image string }
-	Build      struct{ Secrets []work.ID }
+	Source struct {
+		Image string
+		Git   *struct {
+			URL, Ref  string
+			SourceRef work.ID
+		}
+	}
+	Build struct {
+		Secrets     []work.ID
+		RegistryRef work.ID
+	}
 	Services   map[string]specService
 	Placements []specPlacement
 }
@@ -113,7 +122,7 @@ func evaluateSpecification(ctx context.Context, tx *tenantTx, action model.Actio
 			risk = model.RiskSensitive
 		}
 		if change.change != "" {
-			review.differences = append(review.differences, ports.PlanDifferenceRecord{Component: key, Change: change.change})
+			review.differences = append(review.differences, specificationDifference(key, change))
 			units = append(units, plans.ChangeUnit{Target: resource.Resource.ID, Transition: model.Action(key)})
 		}
 	}
@@ -130,6 +139,14 @@ func evaluateSpecification(ctx context.Context, tx *tenantTx, action model.Actio
 	}
 	resource.Resource.Generation = work.Generation(unsignedCounter(env.Generation))
 	return PlanEvaluation{Resource: resource, Risk: risk, Changes: units, DiffDigest: sha256.Sum256(state)}, nil
+}
+
+func specificationDifference(key string, change specChange) ports.PlanDifferenceRecord {
+	difference := ports.PlanDifferenceRecord{Component: key, Change: change.change}
+	if git := change.document.Git; git != nil {
+		difference.After = git.SourceName + " (" + git.RepositoryID + ")"
+	}
+	return difference
 }
 
 func sensitiveSpecChange(change specChange) bool {
@@ -202,10 +219,15 @@ func reviewSpecification(ctx context.Context, tx *tenantTx, request plans.Specif
 }
 
 func reviewSpecDocument(ctx context.Context, tx *tenantTx, doc plans.SpecificationDocument, row ports.DeclarationRecord) (string, error) {
+	if doc.Kind == "Application" {
+		if err := tx.verifySpecSource(ctx, doc); err != nil {
+			return "", err
+		}
+	}
 	if row.Generation != 0 {
 		equal, err := plans.EqualSpecification(doc.Spec, row.Spec)
-		// An application that is not yet bound to the account its image matched is bound by re-applying its spec.
-		if err != nil || equal && (doc.Registry == (work.ID{}) || doc.Registry == row.Registry) {
+		registry, source := declaredSpecIDs(doc)
+		if err != nil || equal && registry == row.Registry && source == row.Source {
 			return "", err
 		}
 	}
@@ -282,9 +304,6 @@ func validateSpecApplication(ctx context.Context, tx *tenantTx, doc plans.Specif
 	if json.Unmarshal(doc.Spec, &app) != nil || len(app.Services) == 0 || len(app.Placements) == 0 {
 		return errcode.REQ006
 	}
-	if err := tx.verifySpecRegistry(ctx, app, doc.Registry); err != nil {
-		return err
-	}
 	if err := validateExistingApplication(ctx, tx, app, row); err != nil {
 		return err
 	}
@@ -296,32 +315,41 @@ func validateSpecApplication(ctx context.Context, tx *tenantTx, doc plans.Specif
 	return verifyApplicationStorage(ctx, tx, app)
 }
 
-// specSource is what an application's declared source fixes on its row.
-type specSource struct {
-	binds            bool
-	registry, source work.ID
-}
-
-// declaredSource branches on the source kind. An image source is bound to the account the plan matched and has
-// no source connection. Git sources keep the columns they have until their binding rule is implemented.
-func declaredSource(app specApplication, registry work.ID) specSource {
-	if app.Source.Image == "" {
-		return specSource{}
+func declaredSpecIDs(doc plans.SpecificationDocument) (registry, source work.ID) {
+	if doc.Git != nil {
+		return doc.Git.RegistryID, doc.Git.SourceID
 	}
-	return specSource{binds: true, registry: registry}
+	return doc.Registry, work.ID{}
 }
 
-// verifySpecRegistry reads the planned account again, so an account that is gone or now holds another
-// repository makes the plan stale instead of binding the application to it.
-func (tx *tenantTx) verifySpecRegistry(ctx context.Context, app specApplication, registry work.ID) error {
-	if !declaredSource(app, registry).binds {
+// verifySpecSource holds the referenced rows while checking the planned binding again.
+func (tx *tenantTx) verifySpecSource(ctx context.Context, doc plans.SpecificationDocument) error {
+	var app specApplication
+	if json.Unmarshal(doc.Spec, &app) != nil {
+		return errcode.REQ006
+	}
+	if git := app.Source.Git; git != nil {
+		if doc.Git == nil || git.SourceRef == (work.ID{}) || app.Build.RegistryRef == (work.ID{}) ||
+			doc.Git.SourceID != git.SourceRef || doc.Git.RegistryID != app.Build.RegistryRef || !validate.GitSourceURL(git.URL) {
+			return errcode.PLAN003
+		}
+		current, err := tx.readSpecGitBinding(ctx, git.SourceRef, app.Build.RegistryRef)
+		if err != nil {
+			return err
+		}
+		if current != *doc.Git || current.PushVersion == (work.ID{}) || !validate.SameGitBranch(current.Branch, git.Ref) {
+			return errcode.PLAN003
+		}
+		return nil
+	}
+	if app.Source.Image == "" {
 		return nil
 	}
 	image, err := validate.RegistryImage(app.Source.Image)
 	if err != nil {
 		return errcode.REQ006
 	}
-	account, err := tx.queries.LockSupplyRegistryOrigin(ctx, sqlgen.LockSupplyRegistryOriginParams{OrgID: tx.org(), ID: postgresID(registry)})
+	account, err := tx.queries.LockSupplyRegistryOrigin(ctx, sqlgen.LockSupplyRegistryOriginParams{OrgID: tx.org(), ID: postgresID(doc.Registry)})
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && (account.Origin != image.Origin || account.Repository != image.Repository) {
 		return errcode.PLAN003
 	}
@@ -624,11 +652,10 @@ func writeSpecApplication(ctx context.Context, db *tenantTx, change specChange, 
 	if json.Unmarshal(doc.Spec, &app) != nil || json.Unmarshal(doc.Spec, &raw) != nil {
 		return errcode.PLATFORM001
 	}
-	source := declaredSource(app, doc.Registry)
+	registry, source := declaredSpecIDs(doc)
 	if err := configurationWrite(db.queries.SetSpecApplication(ctx, sqlgen.SetSpecApplicationParams{
 		OrgID: db.org(), ProjectID: project, EnvironmentID: environment, ID: application, Name: doc.Name,
-		Spec: doc.Spec, RegistryID: postgresID(source.registry), SourceID: postgresID(source.source),
-		BindsSource: source.binds, BaseGeneration: change.current.Generation,
+		Spec: doc.Spec, RegistryID: postgresID(registry), SourceID: postgresID(source), BaseGeneration: change.current.Generation,
 	})); err != nil {
 		return err
 	}

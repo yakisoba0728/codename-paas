@@ -40,6 +40,28 @@ func ApprovedGitBranch(branch string) bool {
 	return len(name)+len(prefix) <= 255 && GitBranch(name)
 }
 
+// GitSourceURL accepts the canonical HTTPS repository claim stored in an application spec.
+func GitSourceURL(value string) bool {
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.RawPath != "" || u.ForceQuery ||
+		u.RawQuery != "" || strings.Contains(value, "#") || u.String() != value {
+		return false
+	}
+	host, err := DNSName(u.Host)
+	owner, repo, ok := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
+	return err == nil && host == u.Host && ok && gitRepositorySegment(owner) && gitRepositorySegment(repo) &&
+		!strings.HasSuffix(strings.ToLower(repo), ".git")
+}
+
+func gitRepositorySegment(value string) bool {
+	return len(value) <= 100 && branchSegment.MatchString(value) && value != "." && value != ".."
+}
+
+// SameGitBranch compares a branch name with its refs/heads spelling.
+func SameGitBranch(left, right string) bool {
+	return strings.TrimPrefix(left, "refs/heads/") == strings.TrimPrefix(right, "refs/heads/")
+}
+
 // RegistryRepository validates the HTTPS origin and repository of a registry reference.
 func RegistryRepository(origin, name string) (*url.URL, error) {
 	base, err := url.Parse(origin)

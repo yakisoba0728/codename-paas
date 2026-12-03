@@ -3701,11 +3701,14 @@ type Digest = string
 
 // DockerfileBuild defines model for DockerfileBuild.
 type DockerfileBuild struct {
-	Args       *map[string]string      `json:"args,omitempty"`
-	Dockerfile *string                 `json:"dockerfile,omitempty"`
-	Secrets    *[]UID                  `json:"secrets,omitempty"`
-	Strategy   DockerfileBuildStrategy `json:"strategy"`
-	Target     *string                 `json:"target,omitempty"`
+	Args       *map[string]string `json:"args,omitempty"`
+	Dockerfile *string            `json:"dockerfile,omitempty"`
+
+	// RegistryRef 같은 조직의 레지스트리 계정 UID. 빌드 결과를 올리고 배포 때 받는 계정이며 push 자격이 있어야 한다. 앱 수준 build의 Git 소스 앱에서만 쓴다.
+	RegistryRef *UID                    `json:"registryRef,omitempty"`
+	Secrets     *[]UID                  `json:"secrets,omitempty"`
+	Strategy    DockerfileBuildStrategy `json:"strategy"`
+	Target      *string                 `json:"target,omitempty"`
 }
 
 // DockerfileBuildStrategy defines model for DockerfileBuild.Strategy.
@@ -3890,9 +3893,12 @@ type GitSHA = string
 
 // GitSource defines model for GitSource.
 type GitSource struct {
-	Context *string  `json:"context,omitempty"`
-	Ref     string   `json:"ref"`
-	Url     HTTPSURL `json:"url"`
+	Context *string `json:"context,omitempty"`
+	Ref     string  `json:"ref"`
+
+	// SourceRef 같은 조직의 소스 연결 UID. 스키마에서는 선택이고 Git 소스 앱의 계획은 필수로 요구한다. url은 찾는 열쇠가 아니라 사람이 읽는 주장값이다.
+	SourceRef *UID     `json:"sourceRef,omitempty"`
+	Url       HTTPSURL `json:"url"`
 }
 
 // HTTPSURL defines model for HTTPSURL.

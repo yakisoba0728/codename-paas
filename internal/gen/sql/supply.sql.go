@@ -223,6 +223,37 @@ func (q *Queries) FindSupplySecretScope(ctx context.Context, arg FindSupplySecre
 	return i, err
 }
 
+const lockSpecGitSource = `-- name: LockSpecGitSource :one
+SELECT id, name::text, github_installation_id, repository_id, approved_branch
+FROM source_connections WHERE org_id = $1 AND id = $2 FOR SHARE
+`
+
+type LockSpecGitSourceParams struct {
+	OrgID pgtype.UUID
+	ID    pgtype.UUID
+}
+
+type LockSpecGitSourceRow struct {
+	ID                   pgtype.UUID
+	Name                 string
+	GithubInstallationID string
+	RepositoryID         string
+	ApprovedBranch       string
+}
+
+func (q *Queries) LockSpecGitSource(ctx context.Context, arg LockSpecGitSourceParams) (LockSpecGitSourceRow, error) {
+	row := q.db.QueryRow(ctx, lockSpecGitSource, arg.OrgID, arg.ID)
+	var i LockSpecGitSourceRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.GithubInstallationID,
+		&i.RepositoryID,
+		&i.ApprovedBranch,
+	)
+	return i, err
+}
+
 const lockSupplyApp = `-- name: LockSupplyApp :one
 SELECT name::text, generation::bigint, registry_id
 FROM applications WHERE org_id = $1 AND project_id = $2 AND environment_id = $3 AND id = $4 AND archived_at IS NULL
@@ -363,7 +394,7 @@ func (q *Queries) LockSupplyRegistry(ctx context.Context, arg LockSupplyRegistry
 }
 
 const lockSupplyRegistryOrigin = `-- name: LockSupplyRegistryOrigin :one
-SELECT id, origin, repository, generation::bigint, pull_version_id
+SELECT id, origin, repository, generation::bigint, pull_version_id, push_version_id
 FROM registry_accounts WHERE org_id = $1 AND id = $2 FOR SHARE
 `
 
@@ -378,6 +409,7 @@ type LockSupplyRegistryOriginRow struct {
 	Repository    string
 	Generation    int64
 	PullVersionID pgtype.UUID
+	PushVersionID pgtype.UUID
 }
 
 func (q *Queries) LockSupplyRegistryOrigin(ctx context.Context, arg LockSupplyRegistryOriginParams) (LockSupplyRegistryOriginRow, error) {
@@ -389,6 +421,7 @@ func (q *Queries) LockSupplyRegistryOrigin(ctx context.Context, arg LockSupplyRe
 		&i.Repository,
 		&i.Generation,
 		&i.PullVersionID,
+		&i.PushVersionID,
 	)
 	return i, err
 }
@@ -490,7 +523,7 @@ func (q *Queries) LockSupplyService(ctx context.Context, arg LockSupplyServicePa
 }
 
 const lockSupplySource = `-- name: LockSupplySource :one
-SELECT id, generation::bigint FROM source_connections
+SELECT id, generation::bigint, github_installation_id, repository_id FROM source_connections
 WHERE org_id = $1 AND name = $2 FOR UPDATE
 `
 
@@ -500,14 +533,21 @@ type LockSupplySourceParams struct {
 }
 
 type LockSupplySourceRow struct {
-	ID         pgtype.UUID
-	Generation int64
+	ID                   pgtype.UUID
+	Generation           int64
+	GithubInstallationID string
+	RepositoryID         string
 }
 
 func (q *Queries) LockSupplySource(ctx context.Context, arg LockSupplySourceParams) (LockSupplySourceRow, error) {
 	row := q.db.QueryRow(ctx, lockSupplySource, arg.OrgID, arg.Name)
 	var i LockSupplySourceRow
-	err := row.Scan(&i.ID, &i.Generation)
+	err := row.Scan(
+		&i.ID,
+		&i.Generation,
+		&i.GithubInstallationID,
+		&i.RepositoryID,
+	)
 	return i, err
 }
 
@@ -941,6 +981,25 @@ type SupplyRegistryInUseParams struct {
 
 func (q *Queries) SupplyRegistryInUse(ctx context.Context, arg SupplyRegistryInUseParams) (bool, error) {
 	row := q.db.QueryRow(ctx, supplyRegistryInUse, arg.OrgID, arg.ID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const supplySourceBound = `-- name: SupplySourceBound :one
+SELECT EXISTS (
+    SELECT FROM applications app
+    WHERE (app.org_id, app.source_id) = ($1, $2) AND app.archived_at IS NULL
+)
+`
+
+type SupplySourceBoundParams struct {
+	OrgID pgtype.UUID
+	ID    pgtype.UUID
+}
+
+func (q *Queries) SupplySourceBound(ctx context.Context, arg SupplySourceBoundParams) (bool, error) {
+	row := q.db.QueryRow(ctx, supplySourceBound, arg.OrgID, arg.ID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

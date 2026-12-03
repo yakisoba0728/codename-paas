@@ -52,7 +52,7 @@ func (s DeploymentStore) ResolveDeployment(ctx context.Context, tx ports.TenantT
 		return deploy.Snapshot{}, err
 	}
 	app := resource.Resource.ID
-	pinned, err := db.reviewDeploymentImage(ctx, app, input)
+	pinned, err := db.reviewDeploymentBinding(ctx, app, input)
 	if err != nil {
 		return deploy.Snapshot{}, err
 	}
@@ -77,9 +77,9 @@ func (s DeploymentStore) resolveDeployment(ctx context.Context, db *tenantTx, ap
 	return db.planSourceDeployment(ctx, app, input)
 }
 
-// reviewDeploymentImage checks the current account and digest of a new deployment.
-// Rollback resolves the historical revision without requiring the current account.
-func (db *tenantTx) reviewDeploymentImage(ctx context.Context, app work.ID, input deploy.Request) (work.Digest, error) {
+// reviewDeploymentBinding checks the current source, registry and digest before a new deployment.
+// Rollback resolves its historical revision directly.
+func (db *tenantTx) reviewDeploymentBinding(ctx context.Context, app work.ID, input deploy.Request) (work.Digest, error) {
 	ref := db.session.scope.Ref()
 	row, err := db.queries.LockDeployApplication(ctx, sqlgen.LockDeployApplicationParams{
 		OrgID: db.org(), ProjectID: postgresID(ref.ProjectID), EnvironmentID: postgresID(ref.EnvironmentID), ID: postgresID(app),
@@ -94,10 +94,11 @@ func (db *tenantTx) reviewDeploymentImage(ctx context.Context, app work.ID, inpu
 	if json.Unmarshal(row.Spec, &spec) != nil {
 		return work.Digest{}, errcode.PLATFORM001
 	}
-	if input.OCI != nil {
-		if !row.RegistryID.Valid || (input.OCI.RegistryRef != nil && *input.OCI.RegistryRef != row.RegistryID.Bytes) {
-			return work.Digest{}, errcode.REQ006
-		}
+	if err := db.reviewDeploymentGitBranch(ctx, spec, row.SourceID); err != nil {
+		return work.Digest{}, err
+	}
+	if input.OCI != nil && (!row.RegistryID.Valid || input.OCI.RegistryRef != nil && *input.OCI.RegistryRef != row.RegistryID.Bytes) {
+		return work.Digest{}, errcode.REQ006
 	}
 	if input.RevisionRef != nil && spec.Source.Image != "" {
 		if !row.RegistryID.Valid {

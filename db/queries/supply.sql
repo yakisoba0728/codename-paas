@@ -106,7 +106,7 @@ SELECT EXISTS (
 );
 
 -- name: LockSupplyRegistryOrigin :one
-SELECT id, origin, repository, generation::bigint, pull_version_id
+SELECT id, origin, repository, generation::bigint, pull_version_id, push_version_id
 FROM registry_accounts WHERE org_id = $1 AND id = $2 FOR SHARE;
 
 -- name: WriteSupplyRegistry :execrows
@@ -119,8 +119,18 @@ SET origin = excluded.origin, repository = excluded.repository,
 WHERE registry_accounts.id = excluded.id AND registry_accounts.generation = sqlc.arg(base_generation);
 
 -- name: LockSupplySource :one
-SELECT id, generation::bigint FROM source_connections
+SELECT id, generation::bigint, github_installation_id, repository_id FROM source_connections
 WHERE org_id = $1 AND name = $2 FOR UPDATE;
+
+-- name: LockSpecGitSource :one
+SELECT id, name::text, github_installation_id, repository_id, approved_branch
+FROM source_connections WHERE org_id = $1 AND id = $2 FOR SHARE;
+
+-- name: SupplySourceBound :one
+SELECT EXISTS (
+    SELECT FROM applications app
+    WHERE (app.org_id, app.source_id) = (sqlc.arg(org_id), sqlc.arg(id)) AND app.archived_at IS NULL
+);
 
 -- name: WriteSupplySource :execrows
 INSERT INTO source_connections (org_id, id, name, github_app_id, github_installation_id, repository_id,

@@ -63,7 +63,7 @@ func TestPostgresImageBindingREST(t *testing.T) {
 	t.Run("RefusesAccountChangeBeforeApply", b.checkAccountChangeBeforeApply)
 	t.Run("GuardsBoundAccount", b.checkBoundAccount)
 	t.Run("BindsUnboundApplication", b.checkUnboundApplication)
-	t.Run("LeavesGitApplications", b.checkGitApplication)
+	t.Run("BindsGitApplications", b.checkGitApplication)
 }
 
 func (b *imageBinding) planned(t *testing.T, path string, body any) server.ChangePlan {
@@ -563,17 +563,4 @@ func (b *imageBinding) sourceConnection(t *testing.T) work.ID {
 		InstallationId: "2", RepositoryId: "4", ApprovedBranch: "main", PrivateKeyRef: server.UID(key), WebhookSecretRef: server.UID(hook)}))
 	source, _ := b.listed(t, b.orgPath+"/sources", "binding-github")
 	return source
-}
-
-// checkGitApplication leaves the registry account and source connection of a Git source application as they are.
-// Binding one needs references the specification does not have yet.
-func (b *imageBinding) checkGitApplication(t *testing.T) {
-	b.applySpec(t, gitApplication("built", "main", b.group))
-	app, _ := b.application(t, "built")
-	b.requireColumns(t, app, "", "")
-	source, _ := b.listed(t, b.orgPath+"/sources", "binding-github")
-	b.exec(t, "UPDATE codename.applications SET registry_id=$3, source_id=$4 WHERE org_id=$1 AND id=$2",
-		b.org.String(), app.String(), b.registry.String(), source.String())
-	b.applySpec(t, gitApplication("built", "release", b.group))
-	b.requireColumns(t, app, b.registry.String(), source.String())
 }

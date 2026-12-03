@@ -1,5 +1,5 @@
 -- name: LockDeployApplication :one
-SELECT generation::bigint, spec_digest::bytea, spec, registry_id
+SELECT generation::bigint, spec_digest::bytea, spec, registry_id, source_id
 FROM applications
 WHERE org_id = $1 AND project_id = $2 AND environment_id = $3 AND id = $4 AND archived_at IS NULL
 FOR UPDATE;
