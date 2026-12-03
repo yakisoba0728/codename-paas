@@ -381,6 +381,40 @@ FROM generate_series(0,1) AS offset_bucket`, s.orgID(), principal)
 	s.apply(t, tenth, token, "", nil, 202)
 	eleventh := s.approvedProject(t, token, "apply-budget-eleventh")
 	s.requireApplyLimit(t, token, eleventh)
+	s.refusedAppliesSpendBudget(t)
+}
+
+// R6ABV-001: the budget is counted where an apply enters, so applies refused for a missing approval exhaust
+// it like accepted ones.
+func (s *surfaces) refusedAppliesSpendBudget(t *testing.T) {
+	const window = `SELECT date_bin(interval '10 minutes',clock_timestamp(),timestamp with time zone '2000-01-01 UTC')`
+	for {
+		var started, finished time.Time
+		require(t, s.admin.QueryRow(s.ctx, window).Scan(&started))
+		token, principal := s.projectWriter(t)
+		plan := s.plan(t, s.org+"/projects/plan", token, server.NamedPlan{Name: "refused-" + strings.ToLower(rand.Text())}, 201)
+		codes := make([]string, 11)
+		for i := range codes {
+			result := s.send(s.ctx, false, "POST", "/api/v1/change-plans/"+plan.Metadata.Uid.String()+"/apply", token, map[string]any{},
+				map[string]string{"Idempotency-Key": rand.Text(), "If-Match": `"` + plan.Status.Digest + `"`})
+			require(t, result.err)
+			var problem struct{ Code string }
+			require(t, json.Unmarshal(result.body, &problem))
+			codes[i] = fmt.Sprintf("%d %s", result.status, problem.Code)
+		}
+		require(t, s.admin.QueryRow(s.ctx, window).Scan(&finished))
+		if !finished.Equal(started) {
+			continue // the ten-minute window rolled over between the requests
+		}
+		var buckets, counted int
+		require(t, s.admin.QueryRow(s.ctx, `SELECT count(*),coalesce(sum(request_count),0) FROM codename.rate_buckets
+WHERE org_id=$1 AND principal_id=$2 AND purpose='ai-apply'`, s.orgID(), principal).Scan(&buckets, &counted))
+		want := append(slices.Repeat([]string{"403 E-APPROVAL-001"}, 10), "429 E-AI-003")
+		if !slices.Equal(codes, want) || buckets != 1 || counted != 10 || s.approvalPhase(t, plan.Metadata.Uid.String()) != "Pending" {
+			t.Fatalf("승인 없는 적용 11건: %v, 버킷 %d행 %d회", codes, buckets, counted)
+		}
+		return
+	}
 }
 
 func (s *surfaces) requireApplyLimit(t *testing.T, token string, plan server.ChangePlan) {

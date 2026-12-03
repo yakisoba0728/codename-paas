@@ -86,22 +86,30 @@ func (h *IdentityHandlers) authenticateCredential(ctx context.Context, auth Auth
 }
 
 func (h *IdentityHandlers) countAIRequest(ctx context.Context, operation string, credential identity.AuthenticatedToken) error {
-	rule, known := policy.Lookup(model.Action(operation))
-	var purpose string
-	var limit int32
-	switch {
-	case known && rule.Risk == model.RiskRead:
-		purpose, limit = "ai-read", 120
-	case strings.HasPrefix(operation, "plan"):
-		purpose, limit = "ai-plan", 20
-	default:
+	budget, counted := aiRequestBudget(operation)
+	if !counted {
 		return nil
 	}
 	scope, err := tenantScope(credential.Principal, credential.Scope)
 	if err != nil {
 		return err
 	}
-	return h.backend.CountAIRequest(ctx, scope, model.Action(operation), purpose, limit)
+	return h.backend.CountAIRequest(ctx, scope, model.Action(operation), budget)
+}
+
+// An apply is counted here, not in its own transaction, so one that is refused still spends the budget.
+func aiRequestBudget(operation string) (ports.RequestBudget, bool) {
+	rule, known := policy.Lookup(model.Action(operation))
+	switch {
+	case known && rule.Risk == model.RiskRead:
+		return ports.RequestBudget{Purpose: "ai-read", Limit: 120, Window: time.Minute}, true
+	case strings.HasPrefix(operation, "plan"):
+		return ports.RequestBudget{Purpose: "ai-plan", Limit: 20, Window: time.Minute}, true
+	case operation == "applyChangePlan":
+		return ports.RequestBudget{Purpose: "ai-apply", Limit: 10, Window: 10 * time.Minute}, true
+	default:
+		return ports.RequestBudget{}, false
+	}
 }
 
 func operationResponse(view OperationView, requestID model.RequestID) (server.Operation, error) {

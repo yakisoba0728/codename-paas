@@ -253,8 +253,8 @@ func (r planRows) ConsumeApproval(_ context.Context, _ work.ID, id model.PlanID)
 
 func (planRows) LockOrganizationForApply(context.Context) error { return nil }
 
-func (planRows) CheckApplyLimit(context.Context, model.SubjectID, time.Time) error { return nil }
-func (planRows) RecordAcceptance(context.Context, model.OperationID) error         { return nil }
+func (planRows) CheckActiveOperations(context.Context, model.SubjectID) error { return nil }
+func (planRows) RecordAcceptance(context.Context, model.OperationID) error    { return nil }
 
 type deploymentRows struct{}
 
