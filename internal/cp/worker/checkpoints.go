@@ -24,14 +24,9 @@ type CheckpointSource interface {
 	AuditCheckpointReplication(context.Context, work.ID, string, uint64) error
 }
 
-type CheckpointRemote interface {
-	recovery.CheckpointReplica
-	CheckpointEnd(context.Context) (uint64, error)
-}
-
 type CheckpointWorker struct {
 	Source       CheckpointSource
-	Open         func(recovery.CheckpointLocation) (CheckpointRemote, func(), error)
+	Open         func(recovery.CheckpointLocation) (recovery.CheckpointEndpoint, func(), error)
 	Installation work.ID
 	IsConflict   func(error) bool
 	Watch        func(string)
@@ -122,7 +117,7 @@ func (w *CheckpointWorker) replicate(ctx context.Context, location recovery.Chec
 	return batch.Entries[w.base.Sequence-previous:], err
 }
 
-func (w *CheckpointWorker) resume(ctx context.Context, remote CheckpointRemote) error {
+func (w *CheckpointWorker) resume(ctx context.Context, remote recovery.CheckpointEndpoint) error {
 	sequence, err := remote.CheckpointEnd(ctx)
 	if err != nil {
 		return err
@@ -136,7 +131,7 @@ func (w *CheckpointWorker) resume(ctx context.Context, remote CheckpointRemote) 
 	return nil
 }
 
-func (w *CheckpointWorker) matchRemoteHead(ctx context.Context, remote CheckpointRemote, sequence uint64) error {
+func (w *CheckpointWorker) matchRemoteHead(ctx context.Context, remote recovery.CheckpointEndpoint, sequence uint64) error {
 	batch, err := w.Source.ReadCheckpointBatch(ctx, w.Installation, sequence-1)
 	if err != nil {
 		return err

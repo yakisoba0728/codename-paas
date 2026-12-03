@@ -84,7 +84,7 @@ func newCheckpointFixture(t *testing.T) (*checkpointFixture, CheckpointWorker) {
 	fixture.CheckpointBatch = recovery.CheckpointBatch{Entries: []recovery.Checkpoint{entry}, Key: key}
 	poller := CheckpointWorker{Installation: installation, Source: fixture, IsConflict: func(err error) bool {
 		return errors.Is(err, errRemoteConflict)
-	}, Open: func(recovery.CheckpointLocation) (CheckpointRemote, func(), error) {
+	}, Open: func(recovery.CheckpointLocation) (recovery.CheckpointEndpoint, func(), error) {
 		fixture.calls++
 		return fixture, func() {}, nil
 	}}

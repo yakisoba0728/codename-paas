@@ -157,7 +157,7 @@ func TestCheckpointWorkerLiveMinIO(t *testing.T) {
 		recovery.SubjectRef("installation/"+installation.String()), now, sign)
 	must(t, err)
 	source := checkoutCheckpointBatch{batch: recovery.CheckpointBatch{Entries: []recovery.Checkpoint{entry}, Key: key}}
-	open := func(recovery.CheckpointLocation) (worker.CheckpointRemote, func(), error) {
+	open := func(recovery.CheckpointLocation) (recovery.CheckpointEndpoint, func(), error) {
 		return remote, func() {}, nil
 	}
 	run := worker.CheckpointWorker{Installation: installation, Source: source, Open: open,

@@ -14,6 +14,11 @@ type CheckpointReplica interface {
 	GetCheckpoint(context.Context, uint64) ([]byte, error)
 }
 
+type CheckpointEndpoint interface {
+	CheckpointReplica
+	CheckpointEnd(context.Context) (uint64, error)
+}
+
 type CheckpointLocation struct {
 	Organization     work.ID
 	Endpoint, Bucket string
