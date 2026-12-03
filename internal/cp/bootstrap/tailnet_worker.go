@@ -16,9 +16,10 @@ import (
 )
 
 type TailnetWorkerDependencies struct {
-	Keys      *secrets.StorageKeyring
-	Egress    ports.Egress
-	Materials ports.ProviderMaterialIntake
+	currentKeys func() *secrets.StorageKeyring
+	Keys        *secrets.StorageKeyring
+	Egress      ports.Egress
+	Materials   ports.ProviderMaterialIntake
 }
 
 type TailnetWorker struct {
@@ -30,6 +31,9 @@ type TailnetWorker struct {
 }
 
 func (w TailnetWorker) Handle(ctx context.Context, notice ports.DispatchNotice) error {
+	if w.currentKeys != nil {
+		w.Keys = w.currentKeys()
+	}
 	key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID,
 		Step: notice.Step, TrustGeneration: notice.TrustGeneration, HolderID: w.Holder}
 	state, err := w.Store.TailnetWorkStep(ctx, key)
@@ -129,6 +133,9 @@ func decodeTailnetCredential(raw []byte) (tailnetCredential, error) {
 
 // Redeem is only exposed on the authenticated API-to-worker claim socket.
 func (w TailnetWorker) Redeem(ctx context.Context, grant ports.TailnetJoinAdmission) (secretvalue.Value, time.Time, error) {
+	if w.currentKeys != nil {
+		w.Keys = w.currentKeys()
+	}
 	var result secretvalue.Value
 	if w.Keys == nil {
 		return result, time.Time{}, errcode.SECRET001

@@ -18,8 +18,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/codename-dev/codename/internal/adapters/queue"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/id"
@@ -27,6 +29,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const storageBucket = "ch20-backups"
@@ -117,6 +120,9 @@ func (p *controlPlane) backupStorage(command planeCommand) (any, error) {
 	}
 	files, err := writeStorageFiles(command.Directory, keys, p.workerDSN, relay.Addr())
 	if err != nil {
+		return nil, err
+	}
+	if err := p.migrateWorkerQueue(); err != nil {
 		return nil, err
 	}
 	return storageReady{S3: plain.Host, Endpoint: public, Destination: destination.String(), Files: files}, nil
@@ -254,4 +260,26 @@ func revealed(value secretvalue.Value) ([]byte, error) {
 		return nil
 	})
 	return data, err
+}
+
+func (p *controlPlane) migrateWorkerQueue() error {
+	cfg, err := pgxpool.ParseConfig(p.migratorDSN)
+	if err != nil {
+		return err
+	}
+	cfg.ConnConfig.RuntimeParams["role"] = "codename_migrator"
+	pool, err := pgxpool.NewWithConfig(p.ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if err := queue.Migrate(p.ctx, pool); err != nil {
+		return err
+	}
+	acl, err := repositoryRoot(p.t).ReadFile("db/river-access.sql")
+	if err != nil {
+		return err
+	}
+	_, err = pool.Exec(p.ctx, strings.ReplaceAll(string(acl), ":'INSTALLATION_ID'", "'"+p.installation.String()+"'"))
+	return err
 }

@@ -23,11 +23,11 @@ type connectorEdge struct {
 }
 
 type signedConnectors struct {
-	store   *postgres.Store
-	keys    *secrets.StorageKeyring
-	signer  *cpipc.SignerClient
-	publish EdgeWorkPublisher
-	edge    connectorEdge
+	store       *postgres.Store
+	currentKeys func() *secrets.StorageKeyring
+	signer      *cpipc.SignerClient
+	publish     EdgeWorkPublisher
+	edge        connectorEdge
 }
 
 func (r signedConnectors) Accepts(org, group work.ID) bool {
@@ -120,7 +120,7 @@ func (r signedConnectors) sealedInput(claim postgres.TunnelConnectorClaim, paylo
 	}
 	version := ports.SecretVersionRef{SecretID: claim.Secret, VersionID: claim.Version, Purpose: "connector"}
 	scope := model.ScopeRef{InstallationID: claim.Installation, OrganizationID: claim.Organization}
-	sealed, err := r.keys.SealConnectorForEdge(scope, version, payload, claim.PublicKey, header)
+	sealed, err := r.currentKeys().SealConnectorForEdge(scope, version, payload, claim.PublicKey, header)
 	if err != nil {
 		return nil, err
 	}

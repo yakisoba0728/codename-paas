@@ -272,9 +272,12 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string) {
 	}
 	workerUID, gatewayUID, apiUID := 21001, 21002, 21003
 	f.mkdir("ipc", os.ModeSetgid|0o750)
+	f.mkdir("backup-probe", os.ModeSetgid|0o750)
 	f.mkdir("enrollment-lookup", os.ModeSetgid|0o750)
 	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
 		strconv.Itoa(apiUID), "/lab/enrollment-lookup")
+	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
+		strconv.Itoa(workerUID), "/lab/backup-probe")
 	f.startRole("signer", signerUID, group, r2Config{
 		"SigningSeed": "/private/work.seed", "NodeCAKey": "/private/node-ca.seed", "SigningKeyID": "work-test", "NodeCA": "/ca.pem",
 		"EnrollmentTokenKey":     "/private/enrollment-token.key",
@@ -291,7 +294,13 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string) {
 	for key, value := range extra {
 		worker[key] = value
 	}
-	f.startRole("worker", workerUID, group, worker, append([]string{"-v", f.root + "/ipc:/sockets:ro"}, mounts...)...)
+	f.startRole("worker", workerUID, group, worker, append([]string{"-v", f.root + "/ipc:/sockets:ro",
+		"-v", f.root + "/backup-probe:/probe", "-e", "CODENAME_BACKUP_PROBE_SOCKET=/probe/backup.sock",
+		"-e", "CODENAME_BACKUP_API_UID=" + strconv.Itoa(apiUID)}, mounts...)...)
+	f.wait("backup probe on the deployment worker", func() bool {
+		info, err := os.Stat(filepath.Join(f.root, "backup-probe/backup.sock"))
+		return err == nil && info.Mode()&os.ModeSocket != 0
+	})
 	// The fixture bind mount exposes the TLS key only to the gateway process.
 	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
 		strconv.Itoa(gatewayUID), "/lab/gateway.key")

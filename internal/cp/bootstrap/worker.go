@@ -71,6 +71,7 @@ type WorkerDependencies struct {
 	RouteNetwork           RouteNetworkRuntime
 	productGitHub          *productGitHubConfig
 	productRollouts        bool
+	productWorker          *productWorkerServices
 }
 
 func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies) error {
@@ -99,6 +100,23 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		return err
 	}
 	defer store.Close()
+	keys := &workerSecretKeys{}
+	if err := loadWorkerSecretKeys(ctx, store, config.Installation, keys); err != nil {
+		return err
+	}
+	return runWorkerSession(ctx, config, deps, store, keys, principal, signer)
+}
+
+func runWorkerSession(ctx context.Context, config WorkerConfig, deps WorkerDependencies, store *postgres.Store,
+	keys *workerSecretKeys, principal ports.Principal, signer cpipc.StepSigner) error {
+	var connector *signedConnectors
+	var err error
+	if deps.productWorker != nil {
+		connector, err = deps.productWorker.configureProviders(config, &deps, store, keys)
+		if err != nil {
+			return err
+		}
+	}
 	if deps.productGitHub != nil {
 		if err := deps.productGitHub.configure(&config, &deps, store); err != nil {
 			return err
@@ -110,6 +128,12 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	riverConfig, err := workerSupplyConfig(config, deps, store)
 	if err != nil {
 		return err
+	}
+	if deps.productWorker != nil {
+		riverConfig.BackupHandler, err = deps.productWorker.backupHandler(config, store, keys)
+		if err != nil {
+			return err
+		}
 	}
 	dispatcher, err := queue.NewRiver(store.QueuePool(), store.DispatchBinder, riverConfig)
 	if err != nil {
@@ -140,29 +164,43 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 			return drainReceiptInbox(ctx, processor, scope)
 		},
 	}
+	run := loop.Run
+	if connector != nil {
+		run = func(ctx context.Context) error { return connector.reconcile(ctx, loop.Run) }
+	}
+	return runWorkerIntakes(ctx, config, deps, store, keys, tailnet, run)
+}
+
+func runWorkerIntakes(ctx context.Context, config WorkerConfig, deps WorkerDependencies, store *postgres.Store,
+	keys *workerSecretKeys, tailnet *TailnetWorker, run func(context.Context) error) error {
 	return runWithWebhookVerifier(ctx, config.WebhookVerifier, deps.GitHub, func(ctx context.Context) error {
 		return runWithTailnetClaims(ctx, config.TailnetClaim, tailnet, func(ctx context.Context) error {
-			return runWorkerServices(ctx, config, deps, store, loop.Run)
+			return runWorkerServices(ctx, config, deps, store, keys, run)
 		})
 	})
 }
 
-func runWorkerServices(ctx context.Context, config WorkerConfig, deps WorkerDependencies, store *postgres.Store, run func(context.Context) error) error {
+func runWorkerServices(ctx context.Context, config WorkerConfig, deps WorkerDependencies, store *postgres.Store,
+	keys *workerSecretKeys, run func(context.Context) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	keys := &workerSecretKeys{}
-	if err := loadWorkerSecretKeys(ctx, store, config.Installation, keys); err != nil {
-		return err
-	}
 	inspection, err := configuredRegistryWorker(ctx, store, config.Installation, keys)
 	if err != nil {
 		return err
 	}
-	withLogs := func() error { return runWithLogIntake(ctx, config, deps, store, run) }
-	if inspection == nil {
-		return withLogs()
+	intakes := []*cpipc.Server{inspection}
+	if deps.productWorker != nil {
+		var extra []*cpipc.Server
+		run, extra, err = deps.productWorker.start(ctx, config, store, keys, run)
+		intakes = append(intakes, extra...)
+		if err != nil {
+			cancel()
+			return errors.Join(err, serveAPI(ctx, cancel, func(context.Context) error { return nil }, intakes...))
+		}
 	}
-	return waitProductPair(cancel, withLogs, inspection.Wait)
+	return serveAPI(ctx, cancel, func(ctx context.Context) error {
+		return runWithLogIntake(ctx, config, deps, store, run)
+	}, intakes...)
 }
 
 func drainReceiptInbox(ctx context.Context, processor operations.ReceiptProcessor, scope ports.TenantScope) error {
@@ -220,7 +258,7 @@ func configureEdgeRelay(endpoint cpipc.Endpoint, deps *WorkerDependencies) error
 			return func(context.Context, ports.DispatchNotice) error { return errcode.RES001 }
 		}
 	}
-	if deps.Verifier != nil {
+	if deps.Verifier != nil || deps.productWorker != nil {
 		return nil
 	}
 	resolve, err := cpipc.NewRouteReportSessionClient(endpoint)
@@ -412,7 +450,7 @@ func configuredTunnelWorker(config WorkerConfig, store *postgres.Store, deps Tun
 	if deps.Egress == nil {
 		deps.Egress = egress.New()
 	}
-	if deps.Keys == nil || deps.Connectors == nil {
+	if deps.Keys == nil && deps.currentKeys == nil {
 		return TunnelWorker{}, cpipc.ErrConfig
 	}
 	return TunnelWorker{Store: store, Holder: ports.ID(config.Principal), Installation: config.Installation,
@@ -433,7 +471,7 @@ func configuredTailnetWorker(config WorkerConfig, store *postgres.Store, deps Ta
 	if deps.Egress == nil {
 		deps.Egress = egress.New()
 	}
-	if deps.Keys == nil {
+	if deps.Keys == nil && deps.currentKeys == nil {
 		return TailnetWorker{}, cpipc.ErrConfig
 	}
 	return TailnetWorker{Store: store, Installation: config.Installation, Holder: ports.ID(config.Principal),
