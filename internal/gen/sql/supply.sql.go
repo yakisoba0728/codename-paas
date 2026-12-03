@@ -11,47 +11,135 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const deploymentCommitObserved = `-- name: DeploymentCommitObserved :one
-SELECT EXISTS (
-    SELECT FROM trigger_observation_heads h
-    WHERE h.org_id = $1 AND h.source_id = $2 AND h.source_ref = $3 AND h.head_sha = $4::text
-)
+const addSupplyPoolMembers = `-- name: AddSupplyPoolMembers :exec
+INSERT INTO build_pool_members (org_id, pool_id, server_id)
+SELECT $1, $2, unnest($3::uuid[])
 `
 
-type DeploymentCommitObservedParams struct {
+type AddSupplyPoolMembersParams struct {
 	OrgID     pgtype.UUID
-	SourceID  pgtype.UUID
-	SourceRef string
-	HeadSha   string
+	PoolID    pgtype.UUID
+	ServerIds []pgtype.UUID
 }
 
-func (q *Queries) DeploymentCommitObserved(ctx context.Context, arg DeploymentCommitObservedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, deploymentCommitObserved,
+func (q *Queries) AddSupplyPoolMembers(ctx context.Context, arg AddSupplyPoolMembersParams) error {
+	_, err := q.db.Exec(ctx, addSupplyPoolMembers, arg.OrgID, arg.PoolID, arg.ServerIds)
+	return err
+}
+
+const bumpSupplyApplication = `-- name: BumpSupplyApplication :execrows
+UPDATE applications SET generation = generation + 1, resource_version = resource_version + 1, updated_at = now(),
+  spec = $4::jsonb,
+  spec_digest = $5
+WHERE org_id = $1 AND id = $2 AND generation = $3
+`
+
+type BumpSupplyApplicationParams struct {
+	OrgID      pgtype.UUID
+	ID         pgtype.UUID
+	Generation interface{}
+	AppSpec    []byte
+	SpecDigest interface{}
+}
+
+func (q *Queries) BumpSupplyApplication(ctx context.Context, arg BumpSupplyApplicationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, bumpSupplyApplication,
 		arg.OrgID,
-		arg.SourceID,
-		arg.SourceRef,
-		arg.HeadSha,
+		arg.ID,
+		arg.Generation,
+		arg.AppSpec,
+		arg.SpecDigest,
 	)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const bumpSupplySecret = `-- name: BumpSupplySecret :execrows
+UPDATE secret_refs SET generation = generation + 1
+WHERE org_id = $1 AND id = $2 AND generation = $3
+`
+
+type BumpSupplySecretParams struct {
+	OrgID      pgtype.UUID
+	ID         pgtype.UUID
+	Generation interface{}
+}
+
+func (q *Queries) BumpSupplySecret(ctx context.Context, arg BumpSupplySecretParams) (int64, error) {
+	result, err := q.db.Exec(ctx, bumpSupplySecret, arg.OrgID, arg.ID, arg.Generation)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const createSupplySecret = `-- name: CreateSupplySecret :execrows
+INSERT INTO secret_refs (org_id, id, project_id, environment_id, secret_key, delivery_mode)
+VALUES ($1, $2, $3, $4, $5, 'compat')
+ON CONFLICT (org_id, project_id, environment_id, secret_key) DO NOTHING
+`
+
+type CreateSupplySecretParams struct {
+	OrgID         pgtype.UUID
+	ID            pgtype.UUID
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+	SecretKey     string
+}
+
+func (q *Queries) CreateSupplySecret(ctx context.Context, arg CreateSupplySecretParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createSupplySecret,
+		arg.OrgID,
+		arg.ID,
+		arg.ProjectID,
+		arg.EnvironmentID,
+		arg.SecretKey,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const findSupplyAppScope = `-- name: FindSupplyAppScope :one
+SELECT project_id, environment_id FROM applications
+WHERE org_id = $1 AND id = $2 AND archived_at IS NULL
+`
+
+type FindSupplyAppScopeParams struct {
+	OrgID pgtype.UUID
+	ID    pgtype.UUID
+}
+
+type FindSupplyAppScopeRow struct {
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+}
+
+func (q *Queries) FindSupplyAppScope(ctx context.Context, arg FindSupplyAppScopeParams) (FindSupplyAppScopeRow, error) {
+	row := q.db.QueryRow(ctx, findSupplyAppScope, arg.OrgID, arg.ID)
+	var i FindSupplyAppScopeRow
+	err := row.Scan(&i.ProjectID, &i.EnvironmentID)
+	return i, err
 }
 
 const findSupplyArtifact = `-- name: FindSupplyArtifact :one
-SELECT id, platforms
-FROM artifact_submissions
-WHERE org_id = $1 AND application_id = $2 AND registry_id = $3 AND digest = $4::bytea
+SELECT id, source_sha, platforms FROM artifact_submissions
+WHERE org_id = $1 AND application_id = $2 AND registry_id = $3 AND digest = $4
 `
 
 type FindSupplyArtifactParams struct {
 	OrgID         pgtype.UUID
 	ApplicationID pgtype.UUID
 	RegistryID    pgtype.UUID
-	Digest        []byte
+	Digest        interface{}
 }
 
 type FindSupplyArtifactRow struct {
 	ID        pgtype.UUID
+	SourceSha pgtype.Text
 	Platforms []string
 }
 
@@ -63,250 +151,135 @@ func (q *Queries) FindSupplyArtifact(ctx context.Context, arg FindSupplyArtifact
 		arg.Digest,
 	)
 	var i FindSupplyArtifactRow
-	err := row.Scan(&i.ID, &i.Platforms)
+	err := row.Scan(&i.ID, &i.SourceSha, &i.Platforms)
 	return i, err
 }
 
-const findSupplyRevision = `-- name: FindSupplyRevision :one
-SELECT r.id
-FROM revisions r
-JOIN revision_artifacts link ON (link.org_id, link.revision_id) = (r.org_id, r.id)
-WHERE r.org_id = $1 AND r.application_id = $2 AND r.spec_digest = $3::bytea
-  AND link.artifact_id = $4
-  AND r.source_sha IS NOT DISTINCT FROM $5::text
-  AND ($6::uuid IS NULL OR r.verified_build_ref IS NOT NULL)
-  AND (SELECT coalesce(jsonb_agg(jsonb_build_array(s.service_id, s.version_id, s.purpose)
-        ORDER BY s.service_id, s.version_id, s.purpose), '[]'::jsonb)
-    FROM revision_secrets s WHERE (s.org_id, s.revision_id) = (r.org_id, r.id)) = $7::jsonb
-ORDER BY r.created_at, r.id LIMIT 1
+const findSupplyName = `-- name: FindSupplyName :one
+SELECT p.id FROM build_pools p WHERE p.org_id = $1::uuid AND p.name = $2::text AND $3::text = 'planBuildPoolSet'
+UNION ALL
+SELECT r.id FROM registry_accounts r WHERE r.org_id = $1::uuid AND r.name = $2::text AND $3::text = 'planRegistrySet'
+UNION ALL
+SELECT s.id FROM source_connections s WHERE s.org_id = $1::uuid AND s.name = $2::text AND $3::text = 'planSourceConnect'
 `
 
-type FindSupplyRevisionParams struct {
-	OrgID         pgtype.UUID
-	ApplicationID pgtype.UUID
-	SpecDigest    []byte
-	ArtifactID    pgtype.UUID
-	SourceSha     pgtype.Text
-	BuildRef      pgtype.UUID
-	Secrets       []byte
+type FindSupplyNameParams struct {
+	OrgID  pgtype.UUID
+	Name   string
+	Action string
 }
 
-func (q *Queries) FindSupplyRevision(ctx context.Context, arg FindSupplyRevisionParams) (pgtype.UUID, error) {
-	row := q.db.QueryRow(ctx, findSupplyRevision,
+func (q *Queries) FindSupplyName(ctx context.Context, arg FindSupplyNameParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, findSupplyName, arg.OrgID, arg.Name, arg.Action)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const findSupplySecretKey = `-- name: FindSupplySecretKey :one
+SELECT id FROM secret_refs
+WHERE org_id = $1 AND project_id IS NOT DISTINCT FROM $3::uuid
+  AND environment_id IS NOT DISTINCT FROM $4::uuid AND secret_key = $2
+`
+
+type FindSupplySecretKeyParams struct {
+	OrgID         pgtype.UUID
+	SecretKey     string
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+}
+
+func (q *Queries) FindSupplySecretKey(ctx context.Context, arg FindSupplySecretKeyParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, findSupplySecretKey,
 		arg.OrgID,
-		arg.ApplicationID,
-		arg.SpecDigest,
-		arg.ArtifactID,
-		arg.SourceSha,
-		arg.BuildRef,
-		arg.Secrets,
+		arg.SecretKey,
+		arg.ProjectID,
+		arg.EnvironmentID,
 	)
 	var id pgtype.UUID
 	err := row.Scan(&id)
 	return id, err
 }
 
-const insertSupplyArtifact = `-- name: InsertSupplyArtifact :exec
-INSERT INTO artifact_submissions (org_id, project_id, environment_id, application_id, id, registry_id, digest, source_sha, platforms)
-VALUES ($1,$2,$3,$4,$5,$6,$7::bytea,$8,$9::text[])
+const findSupplySecretScope = `-- name: FindSupplySecretScope :one
+SELECT project_id, environment_id FROM secret_refs
+WHERE org_id = $1 AND id = $2 AND archived_at IS NULL
 `
 
-type InsertSupplyArtifactParams struct {
+type FindSupplySecretScopeParams struct {
+	OrgID pgtype.UUID
+	ID    pgtype.UUID
+}
+
+type FindSupplySecretScopeRow struct {
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+}
+
+func (q *Queries) FindSupplySecretScope(ctx context.Context, arg FindSupplySecretScopeParams) (FindSupplySecretScopeRow, error) {
+	row := q.db.QueryRow(ctx, findSupplySecretScope, arg.OrgID, arg.ID)
+	var i FindSupplySecretScopeRow
+	err := row.Scan(&i.ProjectID, &i.EnvironmentID)
+	return i, err
+}
+
+const lockSupplyApp = `-- name: LockSupplyApp :one
+SELECT name::text, generation::bigint, registry_id
+FROM applications WHERE org_id = $1 AND project_id = $2 AND environment_id = $3 AND id = $4 AND archived_at IS NULL
+FOR UPDATE
+`
+
+type LockSupplyAppParams struct {
 	OrgID         pgtype.UUID
 	ProjectID     pgtype.UUID
 	EnvironmentID pgtype.UUID
-	ApplicationID pgtype.UUID
 	ID            pgtype.UUID
-	RegistryID    pgtype.UUID
-	Digest        []byte
-	SourceSha     pgtype.Text
-	Platforms     []string
 }
 
-func (q *Queries) InsertSupplyArtifact(ctx context.Context, arg InsertSupplyArtifactParams) error {
-	_, err := q.db.Exec(ctx, insertSupplyArtifact,
+type LockSupplyAppRow struct {
+	Name       string
+	Generation int64
+	RegistryID pgtype.UUID
+}
+
+func (q *Queries) LockSupplyApp(ctx context.Context, arg LockSupplyAppParams) (LockSupplyAppRow, error) {
+	row := q.db.QueryRow(ctx, lockSupplyApp,
 		arg.OrgID,
 		arg.ProjectID,
 		arg.EnvironmentID,
-		arg.ApplicationID,
 		arg.ID,
-		arg.RegistryID,
-		arg.Digest,
-		arg.SourceSha,
-		arg.Platforms,
 	)
-	return err
+	var i LockSupplyAppRow
+	err := row.Scan(&i.Name, &i.Generation, &i.RegistryID)
+	return i, err
 }
 
-const insertSupplyRevision = `-- name: InsertSupplyRevision :exec
-INSERT INTO revisions (org_id, project_id, environment_id, application_id, id, spec_digest,
-    source_sha, immutable_spec, origin_operation_id, origin_plan_id, verified_build_ref)
-VALUES ($1,$2,$3,$4,$5,$6::bytea,$7,$8::jsonb,$9::uuid,$10::uuid,$11::uuid)
+const lockSupplyBuilders = `-- name: LockSupplyBuilders :many
+SELECT id, generation::bigint FROM servers
+WHERE org_id = $1 AND id = ANY($2::uuid[]) AND decommissioned_at IS NULL
+  AND roles = ARRAY['builder']::agent_role[] AND NOT isolation_degraded
+ORDER BY id FOR SHARE
 `
 
-type InsertSupplyRevisionParams struct {
-	OrgID             pgtype.UUID
-	ProjectID         pgtype.UUID
-	EnvironmentID     pgtype.UUID
-	ApplicationID     pgtype.UUID
-	ID                pgtype.UUID
-	SpecDigest        []byte
-	SourceSha         pgtype.Text
-	ImmutableSpec     []byte
-	OriginOperationID pgtype.UUID
-	OriginPlanID      pgtype.UUID
-	VerifiedBuildRef  pgtype.UUID
+type LockSupplyBuildersParams struct {
+	OrgID     pgtype.UUID
+	ServerIds []pgtype.UUID
 }
 
-func (q *Queries) InsertSupplyRevision(ctx context.Context, arg InsertSupplyRevisionParams) error {
-	_, err := q.db.Exec(ctx, insertSupplyRevision,
-		arg.OrgID,
-		arg.ProjectID,
-		arg.EnvironmentID,
-		arg.ApplicationID,
-		arg.ID,
-		arg.SpecDigest,
-		arg.SourceSha,
-		arg.ImmutableSpec,
-		arg.OriginOperationID,
-		arg.OriginPlanID,
-		arg.VerifiedBuildRef,
-	)
-	return err
-}
-
-const insertSupplyRevisionSecret = `-- name: InsertSupplyRevisionSecret :exec
-INSERT INTO revision_secrets (org_id, project_id, environment_id, application_id, revision_id, service_id, version_id, purpose)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-`
-
-type InsertSupplyRevisionSecretParams struct {
-	OrgID         pgtype.UUID
-	ProjectID     pgtype.UUID
-	EnvironmentID pgtype.UUID
-	ApplicationID pgtype.UUID
-	RevisionID    pgtype.UUID
-	ServiceID     pgtype.UUID
-	VersionID     pgtype.UUID
-	Purpose       string
-}
-
-func (q *Queries) InsertSupplyRevisionSecret(ctx context.Context, arg InsertSupplyRevisionSecretParams) error {
-	_, err := q.db.Exec(ctx, insertSupplyRevisionSecret,
-		arg.OrgID,
-		arg.ProjectID,
-		arg.EnvironmentID,
-		arg.ApplicationID,
-		arg.RevisionID,
-		arg.ServiceID,
-		arg.VersionID,
-		arg.Purpose,
-	)
-	return err
-}
-
-const linkSupplyRevisionArtifact = `-- name: LinkSupplyRevisionArtifact :exec
-INSERT INTO revision_artifacts (org_id, project_id, environment_id, application_id, revision_id, artifact_id)
-VALUES ($1,$2,$3,$4,$5,$6)
-`
-
-type LinkSupplyRevisionArtifactParams struct {
-	OrgID         pgtype.UUID
-	ProjectID     pgtype.UUID
-	EnvironmentID pgtype.UUID
-	ApplicationID pgtype.UUID
-	RevisionID    pgtype.UUID
-	ArtifactID    pgtype.UUID
-}
-
-func (q *Queries) LinkSupplyRevisionArtifact(ctx context.Context, arg LinkSupplyRevisionArtifactParams) error {
-	_, err := q.db.Exec(ctx, linkSupplyRevisionArtifact,
-		arg.OrgID,
-		arg.ProjectID,
-		arg.EnvironmentID,
-		arg.ApplicationID,
-		arg.RevisionID,
-		arg.ArtifactID,
-	)
-	return err
-}
-
-const readDeploymentBuildPools = `-- name: ReadDeploymentBuildPools :many
-SELECT b.id, b.generation::bigint AS generation, b.architecture, b.max_concurrent
-FROM build_pools b
-WHERE b.org_id = $1 AND ($2::uuid IS NULL OR b.id = $2)
-  AND EXISTS (
-    SELECT FROM build_pool_members m JOIN servers s ON (s.org_id, s.id) = (m.org_id, m.server_id)
-    WHERE (m.org_id, m.pool_id) = (b.org_id, b.id) AND s.roles = ARRAY['builder']::agent_role[]
-      AND NOT s.isolation_degraded AND s.decommissioned_at IS NULL
-  )
-ORDER BY b.id LIMIT 2
-`
-
-type ReadDeploymentBuildPoolsParams struct {
-	OrgID  pgtype.UUID
-	PoolID pgtype.UUID
-}
-
-type ReadDeploymentBuildPoolsRow struct {
-	ID            pgtype.UUID
-	Generation    int64
-	Architecture  string
-	MaxConcurrent int32
-}
-
-func (q *Queries) ReadDeploymentBuildPools(ctx context.Context, arg ReadDeploymentBuildPoolsParams) ([]ReadDeploymentBuildPoolsRow, error) {
-	rows, err := q.db.Query(ctx, readDeploymentBuildPools, arg.OrgID, arg.PoolID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ReadDeploymentBuildPoolsRow
-	for rows.Next() {
-		var i ReadDeploymentBuildPoolsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Generation,
-			&i.Architecture,
-			&i.MaxConcurrent,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const readDeploymentBuilders = `-- name: ReadDeploymentBuilders :many
-SELECT s.id, s.generation::bigint AS generation
-FROM build_pool_members m JOIN servers s ON (s.org_id, s.id) = (m.org_id, m.server_id)
-WHERE m.org_id = $1 AND m.pool_id = $2 AND s.roles = ARRAY['builder']::agent_role[]
-  AND NOT s.isolation_degraded AND s.decommissioned_at IS NULL
-ORDER BY s.id LIMIT 101
-`
-
-type ReadDeploymentBuildersParams struct {
-	OrgID  pgtype.UUID
-	PoolID pgtype.UUID
-}
-
-type ReadDeploymentBuildersRow struct {
+type LockSupplyBuildersRow struct {
 	ID         pgtype.UUID
 	Generation int64
 }
 
-func (q *Queries) ReadDeploymentBuilders(ctx context.Context, arg ReadDeploymentBuildersParams) ([]ReadDeploymentBuildersRow, error) {
-	rows, err := q.db.Query(ctx, readDeploymentBuilders, arg.OrgID, arg.PoolID)
+func (q *Queries) LockSupplyBuilders(ctx context.Context, arg LockSupplyBuildersParams) ([]LockSupplyBuildersRow, error) {
+	rows, err := q.db.Query(ctx, lockSupplyBuilders, arg.OrgID, arg.ServerIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ReadDeploymentBuildersRow
+	var items []LockSupplyBuildersRow
 	for rows.Next() {
-		var i ReadDeploymentBuildersRow
+		var i LockSupplyBuildersRow
 		if err := rows.Scan(&i.ID, &i.Generation); err != nil {
 			return nil, err
 		}
@@ -318,118 +291,299 @@ func (q *Queries) ReadDeploymentBuilders(ctx context.Context, arg ReadDeployment
 	return items, nil
 }
 
-const readDeploymentSource = `-- name: ReadDeploymentSource :one
-SELECT app.spec, app.spec_digest::bytea, app.registry_id, registry.generation::bigint AS registry_generation,
-    registry.origin, registry.repository, registry.pull_version_id, registry.push_version_id,
-    app.source_id, src.generation::bigint AS source_generation, src.github_installation_id, src.repository_id,
-    src.private_key_version_id, src.approved_branch
-FROM applications app
-JOIN registry_accounts registry ON (registry.org_id, registry.id) = (app.org_id, app.registry_id)
-LEFT JOIN source_connections src ON (src.org_id, src.id) = (app.org_id, app.source_id)
-WHERE app.org_id = $1 AND app.project_id = $2 AND app.environment_id = $3 AND app.id = $4 AND app.archived_at IS NULL
-  AND ($5::uuid IS NULL OR registry.id = $5)
-  AND (registry.pull_version_id IS NULL OR EXISTS (
-      SELECT FROM secret_versions s WHERE (s.org_id, s.id) = (registry.org_id, registry.pull_version_id)
-          AND s.purpose = 'registry-pull' AND s.revoked_at IS NULL))
-  AND (registry.push_version_id IS NULL OR EXISTS (
-      SELECT FROM secret_versions s WHERE (s.org_id, s.id) = (registry.org_id, registry.push_version_id)
-          AND s.purpose = 'registry-push' AND s.revoked_at IS NULL))
+const lockSupplyCredential = `-- name: LockSupplyCredential :one
+SELECT v.id FROM secret_versions v JOIN secret_refs r ON (r.org_id, r.id) = (v.org_id, v.secret_id)
+WHERE v.org_id = $1 AND v.id = $2 AND v.purpose = $3 AND v.revoked_at IS NULL
+  AND r.project_id IS NULL AND r.archived_at IS NULL AND NOT r.needs_review
+FOR SHARE OF r, v
 `
 
-type ReadDeploymentSourceParams struct {
-	OrgID         pgtype.UUID
-	ProjectID     pgtype.UUID
-	EnvironmentID pgtype.UUID
-	ID            pgtype.UUID
-	RegistryID    pgtype.UUID
+type LockSupplyCredentialParams struct {
+	OrgID   pgtype.UUID
+	ID      pgtype.UUID
+	Purpose string
 }
 
-type ReadDeploymentSourceRow struct {
-	Spec                 []byte
-	AppSpecDigest        []byte
-	RegistryID           pgtype.UUID
-	RegistryGeneration   int64
-	Origin               string
-	Repository           string
-	PullVersionID        pgtype.UUID
-	PushVersionID        pgtype.UUID
-	SourceID             pgtype.UUID
-	SourceGeneration     int64
-	GithubInstallationID pgtype.Text
-	RepositoryID         pgtype.Text
-	PrivateKeyVersionID  pgtype.UUID
-	ApprovedBranch       pgtype.Text
+func (q *Queries) LockSupplyCredential(ctx context.Context, arg LockSupplyCredentialParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, lockSupplyCredential, arg.OrgID, arg.ID, arg.Purpose)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
-func (q *Queries) ReadDeploymentSource(ctx context.Context, arg ReadDeploymentSourceParams) (ReadDeploymentSourceRow, error) {
-	row := q.db.QueryRow(ctx, readDeploymentSource,
-		arg.OrgID,
-		arg.ProjectID,
-		arg.EnvironmentID,
-		arg.ID,
-		arg.RegistryID,
-	)
-	var i ReadDeploymentSourceRow
+const lockSupplyPool = `-- name: LockSupplyPool :one
+SELECT id, generation::bigint FROM build_pools
+WHERE org_id = $1 AND name = $2 FOR UPDATE
+`
+
+type LockSupplyPoolParams struct {
+	OrgID pgtype.UUID
+	Name  interface{}
+}
+
+type LockSupplyPoolRow struct {
+	ID         pgtype.UUID
+	Generation int64
+}
+
+func (q *Queries) LockSupplyPool(ctx context.Context, arg LockSupplyPoolParams) (LockSupplyPoolRow, error) {
+	row := q.db.QueryRow(ctx, lockSupplyPool, arg.OrgID, arg.Name)
+	var i LockSupplyPoolRow
+	err := row.Scan(&i.ID, &i.Generation)
+	return i, err
+}
+
+const lockSupplyRegistry = `-- name: LockSupplyRegistry :one
+SELECT r.id, r.generation::bigint AS generation, r.origin, r.repository,
+       EXISTS (SELECT FROM artifact_submissions a WHERE (a.org_id, a.registry_id) = (r.org_id, r.id)) AS has_artifacts
+FROM registry_accounts r WHERE r.org_id = $1 AND r.name = $2 FOR UPDATE
+`
+
+type LockSupplyRegistryParams struct {
+	OrgID pgtype.UUID
+	Name  interface{}
+}
+
+type LockSupplyRegistryRow struct {
+	ID           pgtype.UUID
+	Generation   int64
+	Origin       string
+	Repository   string
+	HasArtifacts bool
+}
+
+func (q *Queries) LockSupplyRegistry(ctx context.Context, arg LockSupplyRegistryParams) (LockSupplyRegistryRow, error) {
+	row := q.db.QueryRow(ctx, lockSupplyRegistry, arg.OrgID, arg.Name)
+	var i LockSupplyRegistryRow
 	err := row.Scan(
-		&i.Spec,
-		&i.AppSpecDigest,
-		&i.RegistryID,
-		&i.RegistryGeneration,
+		&i.ID,
+		&i.Generation,
 		&i.Origin,
 		&i.Repository,
-		&i.PullVersionID,
-		&i.PushVersionID,
-		&i.SourceID,
-		&i.SourceGeneration,
-		&i.GithubInstallationID,
-		&i.RepositoryID,
-		&i.PrivateKeyVersionID,
-		&i.ApprovedBranch,
+		&i.HasArtifacts,
 	)
 	return i, err
 }
 
-const readSupplyBuildEvidence = `-- name: ReadSupplyBuildEvidence :many
-SELECT evidence.id, evidence.source_id, evidence.approved_ref, evidence.verified_commit,
-    evidence.image_digest::bytea, t.server_id
-FROM verified_builder_evidence evidence
-JOIN work_receipts receipt ON (receipt.org_id, receipt.operation_id, receipt.step_no, receipt.sequence_no)
-    = (evidence.org_id, evidence.operation_id, evidence.step_no, evidence.sequence_no)
-JOIN targets t ON (t.org_id, t.id) = (receipt.org_id, receipt.target_id)
-WHERE evidence.org_id = $1 AND evidence.operation_id = $2
-ORDER BY evidence.id LIMIT 2
+const lockSupplyRegistryOrigin = `-- name: LockSupplyRegistryOrigin :one
+SELECT id, origin, repository, generation::bigint, pull_version_id
+FROM registry_accounts WHERE org_id = $1 AND id = $2 FOR SHARE
 `
 
-type ReadSupplyBuildEvidenceParams struct {
-	OrgID       pgtype.UUID
-	OperationID pgtype.UUID
+type LockSupplyRegistryOriginParams struct {
+	OrgID pgtype.UUID
+	ID    pgtype.UUID
 }
 
-type ReadSupplyBuildEvidenceRow struct {
-	ID                  pgtype.UUID
-	SourceID            pgtype.UUID
-	ApprovedRef         string
-	VerifiedCommit      string
-	EvidenceImageDigest []byte
-	ServerID            pgtype.UUID
+type LockSupplyRegistryOriginRow struct {
+	ID            pgtype.UUID
+	Origin        string
+	Repository    string
+	Generation    int64
+	PullVersionID pgtype.UUID
 }
 
-func (q *Queries) ReadSupplyBuildEvidence(ctx context.Context, arg ReadSupplyBuildEvidenceParams) ([]ReadSupplyBuildEvidenceRow, error) {
-	rows, err := q.db.Query(ctx, readSupplyBuildEvidence, arg.OrgID, arg.OperationID)
+func (q *Queries) LockSupplyRegistryOrigin(ctx context.Context, arg LockSupplyRegistryOriginParams) (LockSupplyRegistryOriginRow, error) {
+	row := q.db.QueryRow(ctx, lockSupplyRegistryOrigin, arg.OrgID, arg.ID)
+	var i LockSupplyRegistryOriginRow
+	err := row.Scan(
+		&i.ID,
+		&i.Origin,
+		&i.Repository,
+		&i.Generation,
+		&i.PullVersionID,
+	)
+	return i, err
+}
+
+const lockSupplySecret = `-- name: LockSupplySecret :one
+SELECT secret_key, project_id, environment_id, generation::bigint, platform_generated, needs_review
+FROM secret_refs WHERE org_id = $1 AND id = $2 AND archived_at IS NULL FOR UPDATE
+`
+
+type LockSupplySecretParams struct {
+	OrgID pgtype.UUID
+	ID    pgtype.UUID
+}
+
+type LockSupplySecretRow struct {
+	SecretKey         string
+	ProjectID         pgtype.UUID
+	EnvironmentID     pgtype.UUID
+	Generation        int64
+	PlatformGenerated bool
+	NeedsReview       bool
+}
+
+func (q *Queries) LockSupplySecret(ctx context.Context, arg LockSupplySecretParams) (LockSupplySecretRow, error) {
+	row := q.db.QueryRow(ctx, lockSupplySecret, arg.OrgID, arg.ID)
+	var i LockSupplySecretRow
+	err := row.Scan(
+		&i.SecretKey,
+		&i.ProjectID,
+		&i.EnvironmentID,
+		&i.Generation,
+		&i.PlatformGenerated,
+		&i.NeedsReview,
+	)
+	return i, err
+}
+
+const lockSupplySecretByKey = `-- name: LockSupplySecretByKey :one
+SELECT id, generation::bigint, platform_generated, archived_at, needs_review
+FROM secret_refs WHERE org_id = $1 AND project_id IS NOT DISTINCT FROM $3::uuid
+  AND environment_id IS NOT DISTINCT FROM $4::uuid AND secret_key = $2 FOR UPDATE
+`
+
+type LockSupplySecretByKeyParams struct {
+	OrgID         pgtype.UUID
+	SecretKey     string
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+}
+
+type LockSupplySecretByKeyRow struct {
+	ID                pgtype.UUID
+	Generation        int64
+	PlatformGenerated bool
+	ArchivedAt        pgtype.Timestamptz
+	NeedsReview       bool
+}
+
+func (q *Queries) LockSupplySecretByKey(ctx context.Context, arg LockSupplySecretByKeyParams) (LockSupplySecretByKeyRow, error) {
+	row := q.db.QueryRow(ctx, lockSupplySecretByKey,
+		arg.OrgID,
+		arg.SecretKey,
+		arg.ProjectID,
+		arg.EnvironmentID,
+	)
+	var i LockSupplySecretByKeyRow
+	err := row.Scan(
+		&i.ID,
+		&i.Generation,
+		&i.PlatformGenerated,
+		&i.ArchivedAt,
+		&i.NeedsReview,
+	)
+	return i, err
+}
+
+const lockSupplyService = `-- name: LockSupplyService :one
+SELECT id, spec, secret_bindings FROM services
+WHERE org_id = $1 AND application_id = $2 AND name = $3 FOR UPDATE
+`
+
+type LockSupplyServiceParams struct {
+	OrgID         pgtype.UUID
+	ApplicationID pgtype.UUID
+	Name          interface{}
+}
+
+type LockSupplyServiceRow struct {
+	ID             pgtype.UUID
+	Spec           []byte
+	SecretBindings []byte
+}
+
+func (q *Queries) LockSupplyService(ctx context.Context, arg LockSupplyServiceParams) (LockSupplyServiceRow, error) {
+	row := q.db.QueryRow(ctx, lockSupplyService, arg.OrgID, arg.ApplicationID, arg.Name)
+	var i LockSupplyServiceRow
+	err := row.Scan(&i.ID, &i.Spec, &i.SecretBindings)
+	return i, err
+}
+
+const lockSupplySource = `-- name: LockSupplySource :one
+SELECT id, generation::bigint FROM source_connections
+WHERE org_id = $1 AND name = $2 FOR UPDATE
+`
+
+type LockSupplySourceParams struct {
+	OrgID pgtype.UUID
+	Name  interface{}
+}
+
+type LockSupplySourceRow struct {
+	ID         pgtype.UUID
+	Generation int64
+}
+
+func (q *Queries) LockSupplySource(ctx context.Context, arg LockSupplySourceParams) (LockSupplySourceRow, error) {
+	row := q.db.QueryRow(ctx, lockSupplySource, arg.OrgID, arg.Name)
+	var i LockSupplySourceRow
+	err := row.Scan(&i.ID, &i.Generation)
+	return i, err
+}
+
+const readSupplyAppSpec = `-- name: ReadSupplyAppSpec :one
+SELECT spec FROM applications WHERE org_id = $1 AND id = $2
+`
+
+type ReadSupplyAppSpecParams struct {
+	OrgID pgtype.UUID
+	ID    pgtype.UUID
+}
+
+func (q *Queries) ReadSupplyAppSpec(ctx context.Context, arg ReadSupplyAppSpecParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, readSupplyAppSpec, arg.OrgID, arg.ID)
+	var spec []byte
+	err := row.Scan(&spec)
+	return spec, err
+}
+
+const readSupplyArtifacts = `-- name: ReadSupplyArtifacts :many
+SELECT a.id, a.digest::bytea, a.source_sha, a.platforms, a.created_at, app.name::text
+FROM artifact_submissions a JOIN applications app ON (app.org_id, app.id) = (a.org_id, a.application_id)
+WHERE a.org_id = $1 AND a.project_id = $2
+  AND a.environment_id = $3 AND app.archived_at IS NULL
+  AND ($4::uuid IS NULL OR a.application_id = $4)
+  AND ($5::uuid IS NULL OR a.id = $5)
+  AND ($6::uuid IS NULL OR a.id > $6)
+ORDER BY a.id LIMIT $7
+`
+
+type ReadSupplyArtifactsParams struct {
+	OrgID         pgtype.UUID
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+	ApplicationID pgtype.UUID
+	ResourceID    pgtype.UUID
+	AfterID       pgtype.UUID
+	PageLimit     int32
+}
+
+type ReadSupplyArtifactsRow struct {
+	ID        pgtype.UUID
+	ADigest   []byte
+	SourceSha pgtype.Text
+	Platforms []string
+	CreatedAt pgtype.Timestamptz
+	AppName   string
+}
+
+func (q *Queries) ReadSupplyArtifacts(ctx context.Context, arg ReadSupplyArtifactsParams) ([]ReadSupplyArtifactsRow, error) {
+	rows, err := q.db.Query(ctx, readSupplyArtifacts,
+		arg.OrgID,
+		arg.ProjectID,
+		arg.EnvironmentID,
+		arg.ApplicationID,
+		arg.ResourceID,
+		arg.AfterID,
+		arg.PageLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ReadSupplyBuildEvidenceRow
+	var items []ReadSupplyArtifactsRow
 	for rows.Next() {
-		var i ReadSupplyBuildEvidenceRow
+		var i ReadSupplyArtifactsRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.SourceID,
-			&i.ApprovedRef,
-			&i.VerifiedCommit,
-			&i.EvidenceImageDigest,
-			&i.ServerID,
+			&i.ADigest,
+			&i.SourceSha,
+			&i.Platforms,
+			&i.CreatedAt,
+			&i.AppName,
 		); err != nil {
 			return nil, err
 		}
@@ -441,156 +595,59 @@ func (q *Queries) ReadSupplyBuildEvidence(ctx context.Context, arg ReadSupplyBui
 	return items, nil
 }
 
-const readSupplyOperation = `-- name: ReadSupplyOperation :one
-SELECT op.project_id, op.environment_id, op.subject_id, op.plan_id, op.trust_generation::bigint, op.phase,
-    op.cancel_requested_at, op.release_id, op.trigger_ref, plan.sanitized_diff, plan.base_generation::bigint,
-    plan.actor_kind, installation.trust_generation::bigint AS current_trust,
-    (installation.restore_locked OR installation.issuance_locked OR installation.upgrade_failed_locked)::boolean AS writes_locked,
-    (plan.phase = 'Applied' AND plan.plan_digest = op.plan_digest)::boolean AS applied_review
-FROM operations op
-JOIN change_plans plan ON (plan.org_id, plan.id) = (op.org_id, op.plan_id)
-JOIN organizations org ON org.id = op.org_id
-JOIN installations installation ON installation.id = org.installation_id
-WHERE op.org_id = $1 AND op.id = $2 AND installation.id = $3::uuid AND op.action = 'planAppDeploy'
+const readSupplyBuildPools = `-- name: ReadSupplyBuildPools :many
+SELECT p.id, p.name::text, p.architecture, p.max_concurrent, p.generation::bigint, p.created_at, p.updated_at,
+       ARRAY(SELECT m.server_id FROM build_pool_members m
+             WHERE (m.org_id, m.pool_id) = (p.org_id, p.id) ORDER BY m.server_id)::uuid[] AS servers
+FROM build_pools p
+WHERE p.org_id = $1
+  AND ($2::uuid IS NULL OR p.id = $2)
+  AND ($3::uuid IS NULL OR p.id > $3)
+ORDER BY p.id LIMIT $4
 `
 
-type ReadSupplyOperationParams struct {
-	OrgID          pgtype.UUID
-	ID             pgtype.UUID
-	InstallationID pgtype.UUID
+type ReadSupplyBuildPoolsParams struct {
+	OrgID      pgtype.UUID
+	ResourceID pgtype.UUID
+	AfterID    pgtype.UUID
+	PageLimit  int32
 }
 
-type ReadSupplyOperationRow struct {
-	ProjectID          pgtype.UUID
-	EnvironmentID      pgtype.UUID
-	SubjectID          pgtype.UUID
-	PlanID             pgtype.UUID
-	OpTrustGeneration  int64
-	Phase              OperationPhase
-	CancelRequestedAt  pgtype.Timestamptz
-	ReleaseID          pgtype.UUID
-	TriggerRef         pgtype.UUID
-	SanitizedDiff      []byte
-	PlanBaseGeneration int64
-	ActorKind          string
-	CurrentTrust       int64
-	WritesLocked       bool
-	AppliedReview      bool
-}
-
-func (q *Queries) ReadSupplyOperation(ctx context.Context, arg ReadSupplyOperationParams) (ReadSupplyOperationRow, error) {
-	row := q.db.QueryRow(ctx, readSupplyOperation, arg.OrgID, arg.ID, arg.InstallationID)
-	var i ReadSupplyOperationRow
-	err := row.Scan(
-		&i.ProjectID,
-		&i.EnvironmentID,
-		&i.SubjectID,
-		&i.PlanID,
-		&i.OpTrustGeneration,
-		&i.Phase,
-		&i.CancelRequestedAt,
-		&i.ReleaseID,
-		&i.TriggerRef,
-		&i.SanitizedDiff,
-		&i.PlanBaseGeneration,
-		&i.ActorKind,
-		&i.CurrentTrust,
-		&i.WritesLocked,
-		&i.AppliedReview,
-	)
-	return i, err
-}
-
-const readSupplyReleaseRevision = `-- name: ReadSupplyReleaseRevision :one
-SELECT revision_id FROM releases WHERE org_id = $1 AND id = $2
-`
-
-type ReadSupplyReleaseRevisionParams struct {
-	OrgID pgtype.UUID
-	ID    pgtype.UUID
-}
-
-func (q *Queries) ReadSupplyReleaseRevision(ctx context.Context, arg ReadSupplyReleaseRevisionParams) (pgtype.UUID, error) {
-	row := q.db.QueryRow(ctx, readSupplyReleaseRevision, arg.OrgID, arg.ID)
-	var revision_id pgtype.UUID
-	err := row.Scan(&revision_id)
-	return revision_id, err
-}
-
-const readSupplySecret = `-- name: ReadSupplySecret :one
-SELECT ref.secret_key, version.id, version.version_no::bigint AS version_no
-FROM secret_refs ref
-JOIN LATERAL (
-    SELECT v.id, v.version_no, v.revoked_at
-    FROM secret_versions v WHERE (v.org_id, v.secret_id) = (ref.org_id, ref.id) AND v.purpose = $3::text
-    ORDER BY v.version_no DESC LIMIT 1
-) version ON true
-WHERE ref.org_id = $1 AND ref.id = $2 AND ref.archived_at IS NULL AND NOT ref.needs_review AND version.revoked_at IS NULL
-    AND (ref.project_id IS NULL OR ref.project_id = $4::uuid)
-    AND (ref.environment_id IS NULL OR ref.environment_id = $5::uuid)
-`
-
-type ReadSupplySecretParams struct {
-	OrgID         pgtype.UUID
+type ReadSupplyBuildPoolsRow struct {
 	ID            pgtype.UUID
-	Purpose       string
-	ProjectID     pgtype.UUID
-	EnvironmentID pgtype.UUID
+	PName         string
+	Architecture  string
+	MaxConcurrent int32
+	PGeneration   int64
+	CreatedAt     pgtype.Timestamptz
+	UpdatedAt     pgtype.Timestamptz
+	Servers       []pgtype.UUID
 }
 
-type ReadSupplySecretRow struct {
-	SecretKey string
-	ID        pgtype.UUID
-	VersionNo int64
-}
-
-func (q *Queries) ReadSupplySecret(ctx context.Context, arg ReadSupplySecretParams) (ReadSupplySecretRow, error) {
-	row := q.db.QueryRow(ctx, readSupplySecret,
+func (q *Queries) ReadSupplyBuildPools(ctx context.Context, arg ReadSupplyBuildPoolsParams) ([]ReadSupplyBuildPoolsRow, error) {
+	rows, err := q.db.Query(ctx, readSupplyBuildPools,
 		arg.OrgID,
-		arg.ID,
-		arg.Purpose,
-		arg.ProjectID,
-		arg.EnvironmentID,
-	)
-	var i ReadSupplySecretRow
-	err := row.Scan(&i.SecretKey, &i.ID, &i.VersionNo)
-	return i, err
-}
-
-const readSupplyServices = `-- name: ReadSupplyServices :many
-SELECT id, spec
-FROM services
-WHERE org_id = $1 AND project_id = $2 AND environment_id = $3 AND application_id = $4
-ORDER BY id LIMIT 51
-`
-
-type ReadSupplyServicesParams struct {
-	OrgID         pgtype.UUID
-	ProjectID     pgtype.UUID
-	EnvironmentID pgtype.UUID
-	ApplicationID pgtype.UUID
-}
-
-type ReadSupplyServicesRow struct {
-	ID   pgtype.UUID
-	Spec []byte
-}
-
-func (q *Queries) ReadSupplyServices(ctx context.Context, arg ReadSupplyServicesParams) ([]ReadSupplyServicesRow, error) {
-	rows, err := q.db.Query(ctx, readSupplyServices,
-		arg.OrgID,
-		arg.ProjectID,
-		arg.EnvironmentID,
-		arg.ApplicationID,
+		arg.ResourceID,
+		arg.AfterID,
+		arg.PageLimit,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ReadSupplyServicesRow
+	var items []ReadSupplyBuildPoolsRow
 	for rows.Next() {
-		var i ReadSupplyServicesRow
-		if err := rows.Scan(&i.ID, &i.Spec); err != nil {
+		var i ReadSupplyBuildPoolsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PName,
+			&i.Architecture,
+			&i.MaxConcurrent,
+			&i.PGeneration,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Servers,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -601,22 +658,458 @@ func (q *Queries) ReadSupplyServices(ctx context.Context, arg ReadSupplyServices
 	return items, nil
 }
 
-const takeBuildPoolSlot = `-- name: TakeBuildPoolSlot :one
-SELECT true::boolean AS acquired
-FROM generate_series(1, $1::integer) slot
-WHERE pg_try_advisory_xact_lock(hashtextextended(
-    'codename/build-pool/' || $2::text || '/' || slot::text, 0))
-LIMIT 1
+const readSupplyRegistries = `-- name: ReadSupplyRegistries :many
+SELECT r.id, r.name::text, r.origin, r.repository, r.generation::bigint
+FROM registry_accounts r
+WHERE r.org_id = $1
+  AND ($2::uuid IS NULL OR r.id = $2)
+  AND ($3::uuid IS NULL OR r.id > $3)
+ORDER BY r.id LIMIT $4
 `
 
-type TakeBuildPoolSlotParams struct {
-	Capacity int32
-	Pool     string
+type ReadSupplyRegistriesParams struct {
+	OrgID      pgtype.UUID
+	ResourceID pgtype.UUID
+	AfterID    pgtype.UUID
+	PageLimit  int32
 }
 
-func (q *Queries) TakeBuildPoolSlot(ctx context.Context, arg TakeBuildPoolSlotParams) (bool, error) {
-	row := q.db.QueryRow(ctx, takeBuildPoolSlot, arg.Capacity, arg.Pool)
-	var acquired bool
-	err := row.Scan(&acquired)
-	return acquired, err
+type ReadSupplyRegistriesRow struct {
+	ID          pgtype.UUID
+	RName       string
+	Origin      string
+	Repository  string
+	RGeneration int64
+}
+
+func (q *Queries) ReadSupplyRegistries(ctx context.Context, arg ReadSupplyRegistriesParams) ([]ReadSupplyRegistriesRow, error) {
+	rows, err := q.db.Query(ctx, readSupplyRegistries,
+		arg.OrgID,
+		arg.ResourceID,
+		arg.AfterID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadSupplyRegistriesRow
+	for rows.Next() {
+		var i ReadSupplyRegistriesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RName,
+			&i.Origin,
+			&i.Repository,
+			&i.RGeneration,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const readSupplyRuntimeVersion = `-- name: ReadSupplyRuntimeVersion :one
+SELECT id, revoked_at FROM secret_versions
+WHERE org_id = $1 AND secret_id = $2 AND version_no = $3 AND purpose = 'runtime' FOR SHARE
+`
+
+type ReadSupplyRuntimeVersionParams struct {
+	OrgID     pgtype.UUID
+	SecretID  pgtype.UUID
+	VersionNo interface{}
+}
+
+type ReadSupplyRuntimeVersionRow struct {
+	ID        pgtype.UUID
+	RevokedAt pgtype.Timestamptz
+}
+
+func (q *Queries) ReadSupplyRuntimeVersion(ctx context.Context, arg ReadSupplyRuntimeVersionParams) (ReadSupplyRuntimeVersionRow, error) {
+	row := q.db.QueryRow(ctx, readSupplyRuntimeVersion, arg.OrgID, arg.SecretID, arg.VersionNo)
+	var i ReadSupplyRuntimeVersionRow
+	err := row.Scan(&i.ID, &i.RevokedAt)
+	return i, err
+}
+
+const readSupplySecrets = `-- name: ReadSupplySecrets :many
+SELECT page.id, page.project_id, page.environment_id, page.secret_key, page.generation::bigint, page.needs_review,
+       summary.created_at, summary.updated_at, summary.current_version,
+       ARRAY(
+           SELECT DISTINCT svc.application_id
+           FROM services svc JOIN applications app ON (app.org_id, app.id) = (svc.org_id, svc.application_id)
+           CROSS JOIN LATERAL jsonb_each_text(svc.secret_bindings) binding
+           JOIN secret_versions bound ON bound.org_id = svc.org_id AND bound.id::text = binding.value
+           WHERE svc.org_id = page.org_id AND bound.secret_id = page.id AND app.archived_at IS NULL
+             AND ($1::uuid IS NULL OR svc.project_id = $1)
+             AND ($2::uuid IS NULL OR svc.environment_id = $2)
+           ORDER BY svc.application_id LIMIT 100
+       )::uuid[] AS applications
+FROM (
+    SELECT r.org_id, r.id, r.project_id, r.environment_id, r.secret_key, r.generation, r.platform_generated, r.delivery_mode, r.needs_review, r.archived_at FROM secret_refs r
+    WHERE r.org_id = $3 AND r.archived_at IS NULL
+      AND ($1::uuid IS NULL OR r.project_id = $1)
+      AND ($2::uuid IS NULL OR r.environment_id = $2)
+      AND ($4::uuid IS NULL OR r.id = $4)
+      AND ($5::uuid IS NULL OR r.id > $5)
+    ORDER BY r.id LIMIT $6
+) page
+CROSS JOIN LATERAL (
+    SELECT min(v.created_at)::timestamptz AS created_at,
+           max(greatest(v.created_at, v.revoked_at))::timestamptz AS updated_at,
+           coalesce(max(v.version_no) FILTER (WHERE v.revoked_at IS NULL), 0)::bigint AS current_version
+    FROM secret_versions v WHERE (v.org_id, v.secret_id) = (page.org_id, page.id)
+) summary
+ORDER BY page.id
+`
+
+type ReadSupplySecretsParams struct {
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+	OrgID         pgtype.UUID
+	ResourceID    pgtype.UUID
+	AfterID       pgtype.UUID
+	PageLimit     int32
+}
+
+type ReadSupplySecretsRow struct {
+	ID             pgtype.UUID
+	ProjectID      pgtype.UUID
+	EnvironmentID  pgtype.UUID
+	SecretKey      string
+	PageGeneration int64
+	NeedsReview    bool
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+	CurrentVersion int64
+	Applications   []pgtype.UUID
+}
+
+func (q *Queries) ReadSupplySecrets(ctx context.Context, arg ReadSupplySecretsParams) ([]ReadSupplySecretsRow, error) {
+	rows, err := q.db.Query(ctx, readSupplySecrets,
+		arg.ProjectID,
+		arg.EnvironmentID,
+		arg.OrgID,
+		arg.ResourceID,
+		arg.AfterID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadSupplySecretsRow
+	for rows.Next() {
+		var i ReadSupplySecretsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.EnvironmentID,
+			&i.SecretKey,
+			&i.PageGeneration,
+			&i.NeedsReview,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CurrentVersion,
+			&i.Applications,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const readSupplySources = `-- name: ReadSupplySources :many
+SELECT s.id, s.name::text, s.repository_id, s.approved_branch, s.generation::bigint
+FROM source_connections s
+WHERE s.org_id = $1
+  AND ($2::uuid IS NULL OR s.id = $2)
+  AND ($3::uuid IS NULL OR s.id > $3)
+ORDER BY s.id LIMIT $4
+`
+
+type ReadSupplySourcesParams struct {
+	OrgID      pgtype.UUID
+	ResourceID pgtype.UUID
+	AfterID    pgtype.UUID
+	PageLimit  int32
+}
+
+type ReadSupplySourcesRow struct {
+	ID             pgtype.UUID
+	SName          string
+	RepositoryID   string
+	ApprovedBranch string
+	SGeneration    int64
+}
+
+func (q *Queries) ReadSupplySources(ctx context.Context, arg ReadSupplySourcesParams) ([]ReadSupplySourcesRow, error) {
+	rows, err := q.db.Query(ctx, readSupplySources,
+		arg.OrgID,
+		arg.ResourceID,
+		arg.AfterID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadSupplySourcesRow
+	for rows.Next() {
+		var i ReadSupplySourcesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SName,
+			&i.RepositoryID,
+			&i.ApprovedBranch,
+			&i.SGeneration,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const readSupplyVersionPurpose = `-- name: ReadSupplyVersionPurpose :one
+SELECT purpose FROM secret_versions
+WHERE org_id = $1 AND secret_id = $2 ORDER BY version_no LIMIT 1
+`
+
+type ReadSupplyVersionPurposeParams struct {
+	OrgID    pgtype.UUID
+	SecretID pgtype.UUID
+}
+
+func (q *Queries) ReadSupplyVersionPurpose(ctx context.Context, arg ReadSupplyVersionPurposeParams) (string, error) {
+	row := q.db.QueryRow(ctx, readSupplyVersionPurpose, arg.OrgID, arg.SecretID)
+	var purpose string
+	err := row.Scan(&purpose)
+	return purpose, err
+}
+
+const removeSupplyPoolMembers = `-- name: RemoveSupplyPoolMembers :exec
+DELETE FROM build_pool_members WHERE org_id = $1 AND pool_id = $2
+`
+
+type RemoveSupplyPoolMembersParams struct {
+	OrgID  pgtype.UUID
+	PoolID pgtype.UUID
+}
+
+func (q *Queries) RemoveSupplyPoolMembers(ctx context.Context, arg RemoveSupplyPoolMembersParams) error {
+	_, err := q.db.Exec(ctx, removeSupplyPoolMembers, arg.OrgID, arg.PoolID)
+	return err
+}
+
+const revokeSupplyVersions = `-- name: RevokeSupplyVersions :exec
+UPDATE secret_versions SET revoked_at = now()
+WHERE org_id = $1 AND secret_id = $2 AND revoked_at IS NULL
+`
+
+type RevokeSupplyVersionsParams struct {
+	OrgID    pgtype.UUID
+	SecretID pgtype.UUID
+}
+
+func (q *Queries) RevokeSupplyVersions(ctx context.Context, arg RevokeSupplyVersionsParams) error {
+	_, err := q.db.Exec(ctx, revokeSupplyVersions, arg.OrgID, arg.SecretID)
+	return err
+}
+
+const writeSupplyArtifact = `-- name: WriteSupplyArtifact :execrows
+INSERT INTO artifact_submissions (org_id, project_id, environment_id, application_id, id, registry_id, digest, source_sha, platforms)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT (org_id, application_id, registry_id, digest) DO NOTHING
+`
+
+type WriteSupplyArtifactParams struct {
+	OrgID         pgtype.UUID
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+	ApplicationID pgtype.UUID
+	ID            pgtype.UUID
+	RegistryID    pgtype.UUID
+	Digest        interface{}
+	SourceSha     pgtype.Text
+	Platforms     []string
+}
+
+func (q *Queries) WriteSupplyArtifact(ctx context.Context, arg WriteSupplyArtifactParams) (int64, error) {
+	result, err := q.db.Exec(ctx, writeSupplyArtifact,
+		arg.OrgID,
+		arg.ProjectID,
+		arg.EnvironmentID,
+		arg.ApplicationID,
+		arg.ID,
+		arg.RegistryID,
+		arg.Digest,
+		arg.SourceSha,
+		arg.Platforms,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const writeSupplyBinding = `-- name: WriteSupplyBinding :execrows
+UPDATE services SET spec =
+  jsonb_set(
+    jsonb_set(spec, '{env}', coalesce(spec->'env','{}') || jsonb_build_object($3::text,
+      jsonb_build_object('secretRef', $4::uuid))),
+    '{secretDelivery}', coalesce(spec->'secretDelivery','{}') ||
+      jsonb_build_object($3::text, $5::text)),
+  secret_bindings = secret_bindings || jsonb_build_object($3::text, $6::uuid)
+WHERE org_id = $1 AND id = $2
+`
+
+type WriteSupplyBindingParams struct {
+	OrgID     pgtype.UUID
+	ID        pgtype.UUID
+	SecretKey string
+	SecretID  pgtype.UUID
+	Delivery  string
+	VersionID pgtype.UUID
+}
+
+func (q *Queries) WriteSupplyBinding(ctx context.Context, arg WriteSupplyBindingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, writeSupplyBinding,
+		arg.OrgID,
+		arg.ID,
+		arg.SecretKey,
+		arg.SecretID,
+		arg.Delivery,
+		arg.VersionID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const writeSupplyPool = `-- name: WriteSupplyPool :execrows
+INSERT INTO build_pools (org_id, id, name, architecture, max_concurrent)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (org_id, name) DO UPDATE
+SET architecture = excluded.architecture, max_concurrent = excluded.max_concurrent,
+    generation = build_pools.generation + 1, updated_at = now()
+WHERE build_pools.id = excluded.id AND build_pools.generation = $6
+`
+
+type WriteSupplyPoolParams struct {
+	OrgID          pgtype.UUID
+	ID             pgtype.UUID
+	Name           interface{}
+	Architecture   string
+	MaxConcurrent  int32
+	BaseGeneration interface{}
+}
+
+func (q *Queries) WriteSupplyPool(ctx context.Context, arg WriteSupplyPoolParams) (int64, error) {
+	result, err := q.db.Exec(ctx, writeSupplyPool,
+		arg.OrgID,
+		arg.ID,
+		arg.Name,
+		arg.Architecture,
+		arg.MaxConcurrent,
+		arg.BaseGeneration,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const writeSupplyRegistry = `-- name: WriteSupplyRegistry :execrows
+INSERT INTO registry_accounts (org_id, id, name, origin, repository, pull_version_id, push_version_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (org_id, name) DO UPDATE
+SET origin = excluded.origin, repository = excluded.repository,
+    pull_version_id = excluded.pull_version_id, push_version_id = excluded.push_version_id,
+    generation = registry_accounts.generation + 1
+WHERE registry_accounts.id = excluded.id AND registry_accounts.generation = $8
+`
+
+type WriteSupplyRegistryParams struct {
+	OrgID          pgtype.UUID
+	ID             pgtype.UUID
+	Name           interface{}
+	Origin         string
+	Repository     string
+	PullVersionID  pgtype.UUID
+	PushVersionID  pgtype.UUID
+	BaseGeneration interface{}
+}
+
+func (q *Queries) WriteSupplyRegistry(ctx context.Context, arg WriteSupplyRegistryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, writeSupplyRegistry,
+		arg.OrgID,
+		arg.ID,
+		arg.Name,
+		arg.Origin,
+		arg.Repository,
+		arg.PullVersionID,
+		arg.PushVersionID,
+		arg.BaseGeneration,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const writeSupplySource = `-- name: WriteSupplySource :execrows
+INSERT INTO source_connections (org_id, id, name, github_app_id, github_installation_id, repository_id,
+                                approved_branch, private_key_version_id, webhook_secret_version_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT (org_id, name) DO UPDATE
+SET github_app_id = excluded.github_app_id, github_installation_id = excluded.github_installation_id,
+    repository_id = excluded.repository_id, approved_branch = excluded.approved_branch,
+    private_key_version_id = excluded.private_key_version_id, webhook_secret_version_id = excluded.webhook_secret_version_id,
+    generation = source_connections.generation + 1
+WHERE source_connections.id = excluded.id AND source_connections.generation = $10
+`
+
+type WriteSupplySourceParams struct {
+	OrgID                  pgtype.UUID
+	ID                     pgtype.UUID
+	Name                   interface{}
+	GithubAppID            string
+	GithubInstallationID   string
+	RepositoryID           string
+	ApprovedBranch         string
+	PrivateKeyVersionID    pgtype.UUID
+	WebhookSecretVersionID pgtype.UUID
+	BaseGeneration         interface{}
+}
+
+func (q *Queries) WriteSupplySource(ctx context.Context, arg WriteSupplySourceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, writeSupplySource,
+		arg.OrgID,
+		arg.ID,
+		arg.Name,
+		arg.GithubAppID,
+		arg.GithubInstallationID,
+		arg.RepositoryID,
+		arg.ApprovedBranch,
+		arg.PrivateKeyVersionID,
+		arg.WebhookSecretVersionID,
+		arg.BaseGeneration,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

@@ -49,6 +49,7 @@ type Boundary struct {
 	Policy          ports.PolicySnapshot
 	TrustGeneration work.Generation
 	Irreversible    bool
+	RequireFreshMFA bool
 	Changes         []ChangeUnit
 	DiffDigest      work.Digest
 }
@@ -93,4 +94,9 @@ type Approval struct {
 	Receipt   ports.StepUpReceipt
 	Denied    bool
 	Consumed  bool
+}
+
+// TransactionRegistry identifies handlers whose only effects commit with apply.
+type TransactionRegistry interface {
+	CompletesInTransaction(ports.TenantTx, model.Action) bool
 }

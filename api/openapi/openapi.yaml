@@ -2742,7 +2742,7 @@ paths:
         '406':
           $ref: '#/components/responses/NotAcceptable'
         '410':
-          $ref: '#/components/responses/Gone'
+          $ref: '#/components/responses/StreamCursorGone'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -3189,7 +3189,7 @@ paths:
         '406':
           $ref: '#/components/responses/NotAcceptable'
         '410':
-          $ref: '#/components/responses/Gone'
+          $ref: '#/components/responses/StreamCursorGone'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -7563,6 +7563,22 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+    StreamCursorGone:
+      description: 로그·진행 스트림 커서가 보존 범위 밖
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - $ref: '#/components/schemas/Problem'
+            - properties:
+                code:
+                  const: E-STREAM-001
+                status:
+                  const: 410
+              required:
+              - code
+              - status
+              - firstAvailableCursor
     PreconditionFailed:
       description: 현재 검토용 digest와 If-Match가 다르다.
       content:
@@ -8171,6 +8187,27 @@ components:
           maxItems: 8
         operationRef:
           $ref: '#/components/schemas/UID'
+        firstAvailableCursor:
+          $ref: '#/components/schemas/Cursor'
+          description: E-STREAM-001의 최초 가용 위치. 보존 레코드가 없으면 스트림의 현재 끝이다.
+      allOf:
+      - if:
+          required:
+          - code
+          properties:
+            code:
+              const: E-STREAM-001
+          additionalProperties: true
+        then:
+          properties:
+            firstAvailableCursor: {}
+          required:
+          - firstAvailableCursor
+          additionalProperties: true
+        else:
+          properties:
+            firstAvailableCursor: false
+          additionalProperties: true
     Scope:
       type: string
       enum:
@@ -10834,6 +10871,7 @@ components:
         eligible:
           type: boolean
         reasons:
+          description: capacity-unverified는 정보성 사유이며 배치 적격 여부에 영향을 주지 않는다.
           type: array
           items:
             type: string
@@ -10849,6 +10887,9 @@ components:
       - candidates
       - desired
       - available
+      - runtime
+      - basisGeneration
+      - decision
       properties:
         candidates:
           type: array
@@ -10860,6 +10901,62 @@ components:
           type: integer
           minimum: 0
         available:
+          description: 적격 슬롯 수.
+          type: integer
+          minimum: 0
+        runtime:
+          type: string
+          enum: [docker, kubernetes, swarm]
+        basisGeneration:
+          $ref: '#/components/schemas/Generation'
+        decision:
+          type: string
+          enum: [decided, delegated, unsupported]
+        slots:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/PlacementSlot'
+        delegation:
+          $ref: '#/components/schemas/PlacementDelegation'
+        unsupportedReason:
+          type: string
+          minLength: 1
+          maxLength: 128
+    PlacementSlot:
+      type: object
+      additionalProperties: false
+      required: [slot, targetRef, action, order]
+      properties:
+        slot:
+          type: integer
+          minimum: 1
+        targetRef:
+          $ref: '#/components/schemas/UID'
+        action:
+          type: string
+          enum: [create, keep, replace, move]
+        order:
+          type: integer
+          minimum: 1
+        fromTargetRef:
+          $ref: '#/components/schemas/UID'
+    PlacementDelegation:
+      type: object
+      additionalProperties: false
+      required: [constraints, eligibleNodeCount]
+      properties:
+        constraints:
+          type: object
+          additionalProperties: false
+          properties:
+            nodeSelector:
+              type: object
+              maxProperties: 32
+              additionalProperties:
+                type: string
+                maxLength: 63
+        eligibleNodeCount:
           type: integer
           minimum: 0
     Verification:

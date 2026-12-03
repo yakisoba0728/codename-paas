@@ -18,6 +18,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 type WorkerConfig struct {
@@ -33,18 +34,19 @@ type WorkerConfig struct {
 }
 
 type WorkerDependencies struct {
-	Verifier          operations.ReceiptVerifier
-	LogGrants         LogGrantResolver
-	Dispatch          func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
-	ResolveProvider   func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
-	GitHub            *supply.Webhooks
-	GitHubPolling     *GitHubPolling
-	Supply            *supply.Effects
-	RegistryGC        *rollout.ImageGC
-	RegistryGCAccount *RegistryGCAccount
-	RegistryDeleter   *registry.Deleter
-	Deployments       DeploymentResolver
-	DeploymentIssuer  DeploymentIssuer
+	Verifier               operations.ReceiptVerifier
+	LogGrants              LogGrantResolver
+	Dispatch               func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
+	ResolveProvider        func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
+	GitHub                 *supply.Webhooks
+	GitHubPolling          *GitHubPolling
+	Supply                 *supply.Effects
+	RegistryGC             *rollout.ImageGC
+	RegistryGCAccount      *RegistryGCAccount
+	RegistryDeleter        *registry.Deleter
+	Deployments            DeploymentResolver
+	DeploymentIssuer       DeploymentIssuer
+	NotificationCredential NotificationCredential
 }
 
 func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies) error {
@@ -79,6 +81,8 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	if err != nil {
 		return err
 	}
+	handle = (NotificationTests{Store: store, Holder: ports.ID(config.Principal),
+		Egress: egress.New(), Credential: deps.NotificationCredential, Next: handle}).Handle
 	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier}
 	loop := worker.Worker{
 		Dispatcher: dispatcher, Outbox: store, Handle: handle, Interval: config.ScanInterval,

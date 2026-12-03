@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
@@ -35,6 +36,18 @@ func (s PlanOperations) PlanRelease(ctx context.Context, request plans.CreateReq
 		return server.ChangePlan{}, err
 	}
 	return s.view(ctx, request.Scope, plan)
+}
+
+func (s PlanOperations) PlanResponse(ctx context.Context, request plans.CreateRequest) (server.PlanCreatedJSONResponse, error) {
+	return planResponse(ctx, s, request)
+}
+
+func planResponse(ctx context.Context, planner Planner, request plans.CreateRequest) (server.PlanCreatedJSONResponse, error) {
+	plan, err := planner.PlanRelease(ctx, request)
+	if err != nil {
+		return server.PlanCreatedJSONResponse{}, err
+	}
+	return CreatedPlan(plan), nil
 }
 
 func (s PlanOperations) Get(ctx context.Context, actor ports.Principal, req server.GetChangePlanRequestObject) (server.GetChangePlanResponseObject, error) {
@@ -102,14 +115,29 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	if plan.BaseGeneration > math.MaxInt {
 		return server.ChangePlan{}, errcode.PLATFORM001
 	}
+	source := "change-plan"
+	if plan.Action == "planAppDeploy" || plan.Action == "planReleaseRollback" || plan.Action == "planResolveHeldOperation" {
+		source = "deployment-review"
+	}
+	if model.FleetPlan(plan.Action) {
+		source = "fleet-review"
+	}
+	if plan.Action == "planBackupDestination" || plan.Action == "planBackupPolicySet" ||
+		plan.Action == "planBackupCreate" || plan.Action == "planBackupVerify" {
+		source = "backup-review"
+	}
 	diff := make([]server.PlanDifference, 0, len(display.Differences))
 	for _, value := range display.Differences {
+		blockSource := source
+		if ports.IsSupplyPlan(plan.Action) {
+			blockSource = value.Component
+		}
 		path := "/" + value.Component
 		if value.Reference != (work.ID{}) {
 			path += "/" + value.Reference.String()
 		}
 		diff = append(diff, server.PlanDifference{Path: path, Change: server.PlanDifferenceChange(value.Change),
-			Before: reviewedStepRisk(value.Before), After: reviewedStepRisk(value.After)})
+			Before: reviewedValue(blockSource, value.Before), After: reviewedValue(blockSource, value.After)})
 	}
 	approvals := []server.ApprovalRequirement{}
 	if plan.Phase == model.PlanAwaitingApproval {
@@ -128,11 +156,20 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	}, nil
 }
 
-func reviewedStepRisk(risk string) *server.UntrustedBlock {
-	if risk == "" {
+func reviewedValue(source, value string) *server.UntrustedBlock {
+	if value == "" {
 		return nil
 	}
-	return &server.UntrustedBlock{Source: "deployment-review", Text: risk, Untrusted: true}
+	const textLimit = 65536
+	truncated := len(value) > textLimit
+	if truncated {
+		end := textLimit
+		for !utf8.RuneStart(value[end]) {
+			end--
+		}
+		value = value[:end]
+	}
+	return &server.UntrustedBlock{Source: source, Text: value, Untrusted: true, Truncated: truncated}
 }
 
 func scopedMetadata(scope model.ScopeRef, id work.ID, created time.Time, version string) server.ScopedMetadata {

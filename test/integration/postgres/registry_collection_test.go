@@ -24,6 +24,7 @@ func TestRegistryCollectionPostgres(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	require(t, err)
 	checkRoundTrip(t, ctx, admin, root, dsns)
+	checkRegistry(t, ctx, admin)
 	seed := func(query string, args ...any) {
 		t.Helper()
 		_, err := admin.Exec(ctx, query, args...)

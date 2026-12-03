@@ -58,12 +58,16 @@ func New(repo Repository, store Store, registry ports.PlanRegistry, audit ports.
 }
 
 type CreateRequest struct {
-	Scope          model.TenantScope
-	RequestID      model.RequestID
-	Action         model.Action
-	Target         work.ID
-	Input          any
-	IdempotencyKey string
+	Scope              model.TenantScope
+	RequestID          model.RequestID
+	Action             model.Action
+	Target             work.ID
+	Input              any
+	IdempotencyKey     string
+	ExpectedGeneration *work.Generation
+	PrepareInput       func(context.Context, ports.TenantTx) (any, error)
+	BindInput          func(work.ID) any
+	Stage              func(context.Context, ports.TenantTx, model.ChangePlan) error
 }
 
 func (s *Service) Create(ctx context.Context, request CreateRequest) (model.ChangePlan, error) {
@@ -84,6 +88,11 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (model.Chan
 		plan, err = s.create(ctx, tx, rows, request, input, key)
 		if err != nil {
 			return err
+		}
+		if request.Stage != nil {
+			if err := request.Stage(ctx, tx, plan); err != nil {
+				return err
+			}
 		}
 		return s.accepted(ctx, tx, request.Action, model.OperationID{})
 	})
@@ -109,6 +118,19 @@ func (s *Service) create(ctx context.Context, tx ports.TenantTx, rows Rows, requ
 		return model.ChangePlan{}, err
 	}
 	resource := ports.ScopedResource{Scope: request.Scope.Ref(), Resource: work.ResourceRef{ID: request.Target}}
+	if record.ExpiresAt.After(now) {
+		return s.replayCreate(ctx, tx, rows, request, input, record, ref, hash, resource)
+	}
+	if request.PrepareInput != nil {
+		prepared, err := request.PrepareInput(ctx, tx)
+		if err != nil {
+			return model.ChangePlan{}, err
+		}
+		input, err = CanonicalInput(prepared)
+		if err != nil {
+			return model.ChangePlan{}, err
+		}
+	}
 	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, principal, request.Action, resource, input)
 	if err != nil {
 		return model.ChangePlan{}, err
@@ -116,17 +138,20 @@ func (s *Service) create(ctx context.Context, tx ports.TenantTx, rows Rows, requ
 	if !handlerOK {
 		return model.ChangePlan{}, errcode.AUTH002
 	}
-	if record.ExpiresAt.After(now) {
-		if hash != record.Digest {
-			return model.ChangePlan{}, errcode.PLAN004
-		}
-		plan, err := tx.Plans().GetForApply(ctx, record.PlanID)
-		if err == nil && (plan.Scope != ref.Scope || plan.Subject != principal.ID() || plan.Action != request.Action) {
-			return model.ChangePlan{}, errcode.RES001
-		}
-		return plan, err
+	if request.ExpectedGeneration != nil && *request.ExpectedGeneration != boundary.Resource.Resource.Generation {
+		return model.ChangePlan{}, errcode.PLAN003
 	}
-	plan, metadata, err := s.prepare(boundary, principal, request.Action, input, now)
+	planID, err := s.newID()
+	if err != nil {
+		return model.ChangePlan{}, err
+	}
+	if request.BindInput != nil {
+		input, err = CanonicalInput(request.BindInput(planID))
+		if err != nil {
+			return model.ChangePlan{}, err
+		}
+	}
+	plan, metadata, err := s.prepare(boundary, principal, request.Action, input, now, planID)
 	if err != nil {
 		return model.ChangePlan{}, err
 	}
@@ -134,6 +159,29 @@ func (s *Service) create(ctx context.Context, tx ports.TenantTx, rows Rows, requ
 		return model.ChangePlan{}, err
 	}
 	return plan, rows.PutIdempotency(ctx, ref, IdempotencyRecord{Digest: hash, PlanID: plan.ID, ExpiresAt: now.Add(idempotencyTTL)})
+}
+
+func (s *Service) replayCreate(ctx context.Context, tx ports.TenantTx, rows Rows, request CreateRequest, input json.RawMessage,
+	record IdempotencyRecord, ref IdempotencyRef, hash work.Digest, resource ports.ScopedResource,
+) (model.ChangePlan, error) {
+	if ports.IsSupplyPlan(request.Action) {
+		input = nil
+	}
+	_, _, handlerOK, err := s.authorize(ctx, rows, request.Scope.Subject(), request.Action, resource, input)
+	if err != nil {
+		return model.ChangePlan{}, err
+	}
+	if !handlerOK {
+		return model.ChangePlan{}, errcode.AUTH002
+	}
+	if hash != record.Digest {
+		return model.ChangePlan{}, errcode.PLAN004
+	}
+	plan, err := tx.Plans().GetForApply(ctx, record.PlanID)
+	if err == nil && (plan.Scope != ref.Scope || plan.Subject != request.Scope.Subject().ID() || plan.Action != request.Action) {
+		return model.ChangePlan{}, errcode.RES001
+	}
+	return plan, err
 }
 
 func (s *Service) authorize(ctx context.Context, rows Rows, principal ports.Principal, action model.Action, resource ports.ScopedResource, input json.RawMessage) (Boundary, policy.Requirement, bool, error) {
@@ -147,7 +195,14 @@ func (s *Service) authorize(ctx context.Context, rows Rows, principal ports.Prin
 		return Boundary{}, policy.None, handlerOK, errcode.RES001
 	}
 	requirement, err := policy.Evaluate(boundary.Access, principal, action, boundary.Resource, boundary.Policy, boundary.Irreversible)
-	if evidence, ok := rows.(EvidencePolicy); ok && err == nil && evidence.RequireApplyMFA(action) {
+	if err == nil && action == ports.PlanSecretSet {
+		if boundary.Access.Credential != policy.Human && boundary.Access.Credential != policy.AI {
+			return Boundary{}, policy.None, handlerOK, errcode.AUTH002
+		}
+		requirement = policy.Approval
+	}
+	evidence, hasEvidencePolicy := rows.(EvidencePolicy)
+	if err == nil && (boundary.RequireFreshMFA || hasEvidencePolicy && evidence.RequireApplyMFA(action)) {
 		if boundary.Access.Credential != policy.Human {
 			return Boundary{}, policy.None, handlerOK, errcode.AUTH002
 		}
@@ -159,11 +214,7 @@ func (s *Service) authorize(ctx context.Context, rows Rows, principal ports.Prin
 	return boundary, requirement, handlerOK, err
 }
 
-func (s *Service) prepare(boundary Boundary, principal ports.Principal, action model.Action, input json.RawMessage, now time.Time) (model.ChangePlan, Metadata, error) {
-	id, err := s.newID()
-	if err != nil {
-		return model.ChangePlan{}, Metadata{}, err
-	}
+func (s *Service) prepare(boundary Boundary, principal ports.Principal, action model.Action, input json.RawMessage, now time.Time, id work.ID) (model.ChangePlan, Metadata, error) {
 	count, err := countChanges(boundary.Changes)
 	if err != nil {
 		return model.ChangePlan{}, Metadata{}, err

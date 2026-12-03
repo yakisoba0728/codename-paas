@@ -49,7 +49,7 @@ func (db *tenantTx) planSourceDeployment(ctx context.Context, app work.ID, input
 			return deploy.Snapshot{}, errcode.RUN002
 		}
 	}
-	return db.deploymentSnapshot(ctx, app, work.ID{}, input.PlacementRefs, &source)
+	return db.deploymentSnapshot(ctx, app, work.ID{}, input.PlacementRefs, nil, &source)
 }
 
 func (db *tenantTx) deploymentSource(ctx context.Context, app work.ID, row sqlgen.ReadDeploymentSourceRow,

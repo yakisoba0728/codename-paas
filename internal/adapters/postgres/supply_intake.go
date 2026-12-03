@@ -196,7 +196,7 @@ func (db *tenantTx) revalidateSupplyReview(ctx context.Context, approved approve
 	if !sameDeploymentSource(intent.Source, &source) {
 		return errcode.PLAN003
 	}
-	snapshot, err := db.deploymentSnapshot(ctx, job.Application, work.ID{}, supplyPlacementIDs(intent.Placements), &source)
+	snapshot, err := db.deploymentSnapshot(ctx, job.Application, work.ID{}, supplyPlacementIDs(intent.Placements), nil, &source)
 	if err != nil {
 		return err
 	}

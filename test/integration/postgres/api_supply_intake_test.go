@@ -27,7 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-type supplyFixture struct {
+type deploymentSupplyFixture struct {
 	ctx       context.Context
 	admin     *pgx.Conn
 	scope     ports.TenantScope
@@ -44,7 +44,7 @@ func (f *apiFixture) checkSupplyIntake(t *testing.T, ctx context.Context, admin 
 	backend *postgres.IdentityStore, auth *identity.Service, human ports.TenantScope, key secretvalue.Value) {
 	t.Helper()
 	ref := human.Ref()
-	fixture := supplyFixture{ctx: ctx, admin: admin}
+	fixture := deploymentSupplyFixture{ctx: ctx, admin: admin}
 	require(t, admin.QueryRow(ctx, `SELECT project_id::text, environment_id::text, id::text, registry_id::text, source_id::text
 FROM codename.applications WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 		(*stringID)(&ref.ProjectID), (*stringID)(&ref.EnvironmentID), (*stringID)(&fixture.app),
@@ -75,13 +75,13 @@ FROM codename.applications WHERE org_id=$1 AND name='scoped-ci'`, ref.Organizati
 	t.Run("GitPoolAndReceipt", func(t *testing.T) { fixture.checkGit(t, store, f.workerDSN) })
 }
 
-func (f supplyFixture) exec(t *testing.T, statement string, args ...any) {
+func (f deploymentSupplyFixture) exec(t *testing.T, statement string, args ...any) {
 	t.Helper()
 	_, err := f.admin.Exec(f.ctx, statement, args...)
 	require(t, err)
 }
 
-func (f supplyFixture) generation(t *testing.T) work.Generation {
+func (f deploymentSupplyFixture) generation(t *testing.T) work.Generation {
 	t.Helper()
 	var generation int64
 	require(t, f.admin.QueryRow(f.ctx, "SELECT generation FROM codename.applications WHERE org_id=$1 AND id=$2",
@@ -89,7 +89,7 @@ func (f supplyFixture) generation(t *testing.T) work.Generation {
 	return work.Generation(uint64(generation))
 }
 
-func (f supplyFixture) apply(t *testing.T, input deploy.Request) ports.SupplyWorkRef {
+func (f deploymentSupplyFixture) apply(t *testing.T, input deploy.Request) ports.SupplyWorkRef {
 	t.Helper()
 	request := model.RequestID(newFixtureID(t))
 	input.BaseGeneration = f.generation(t)
@@ -104,7 +104,7 @@ func (f supplyFixture) apply(t *testing.T, input deploy.Request) ports.SupplyWor
 	return ports.SupplyWorkRef{Organization: f.scope.Ref().OrganizationID, Operation: applied.Operation.ID, TrustGeneration: 1}
 }
 
-func (f supplyFixture) checkOCI(t *testing.T) {
+func (f deploymentSupplyFixture) checkOCI(t *testing.T) {
 	image := work.Digest{77}
 	input := deploy.Request{OCI: &deploy.OCIInput{Digest: "sha256:" + image.String(), RegistryRef: &f.registry}}
 	ref := f.apply(t, input)
@@ -149,7 +149,7 @@ func (f supplyFixture) checkOCI(t *testing.T) {
 	f.apply(t, input)
 }
 
-func (f supplyFixture) checkGit(t *testing.T, store *postgres.Store, workerDSN string) {
+func (f deploymentSupplyFixture) checkGit(t *testing.T, store *postgres.Store, workerDSN string) {
 	org := f.scope.Ref().OrganizationID.String()
 	host, pool, other := newFixtureID(t), newFixtureID(t), newFixtureID(t)
 	f.exec(t, "INSERT INTO codename.servers(org_id,id,name,roles,network_provider) VALUES ($1,$2,'supply-builder','{builder}','byo')", org, host.String())
@@ -202,7 +202,7 @@ func (f supplyFixture) checkGit(t *testing.T, store *postgres.Store, workerDSN s
 	}
 }
 
-func (f supplyFixture) checkPoolLock(t *testing.T, workerDSN string, job ports.SupplyJob) {
+func (f deploymentSupplyFixture) checkPoolLock(t *testing.T, workerDSN string, job ports.SupplyJob) {
 	t.Helper()
 	store, err := postgres.OpenWorker(f.ctx, workerDSN, job.Scope.InstallationID, 3, time.Minute)
 	require(t, err)
@@ -220,7 +220,7 @@ func (f supplyFixture) checkPoolLock(t *testing.T, workerDSN string, job ports.S
 	require(t, store.WithBuildPoolSlot(f.ctx, job, func() error { return nil }))
 }
 
-func (f supplyFixture) seedSupplyReceipt(t *testing.T, job ports.SupplyJob, host work.ID) work.ID {
+func (f deploymentSupplyFixture) seedSupplyReceipt(t *testing.T, job ports.SupplyJob, host work.ID) work.ID {
 	t.Helper()
 	org, op := job.Ref.Organization.String(), work.ID(job.Ref.Operation).String()
 	target, agent, evidence := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t)

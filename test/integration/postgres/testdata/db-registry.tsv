@@ -16,7 +16,7 @@ backup_policies|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:
 backup_verifications|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
 backups|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
 bootstrap_tokens|5|codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_recovery:UPDATE:*
-build_pool_members|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:org_id,pool_id,server_id;codename_worker:SELECT:*
+build_pool_members|조직|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:org_id,pool_id,server_id;codename_worker:SELECT:*
 build_pools|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:architecture,generation,id,max_concurrent,org_id;codename_worker:SELECT:*
 change_plans|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:phase;codename_backup:SELECT:*;codename_signer:SELECT:action,actor_id,actor_kind,base_policy_generation,environment_id,expires_at,id,input_digest,org_id,phase,plan_digest,project_id,subject_id,subject_name,trust_generation,typed_input;codename_worker:SELECT:*
 cluster_bindings|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:cluster_id,environment_id,gateway_name,gateway_namespace,namespace,org_id,project_id;codename_worker:SELECT:*
@@ -46,7 +46,8 @@ mfa_challenges|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE
 mfa_consumptions|5|codename_api:INSERT:*;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:*
 notification_channels|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_worker:SELECT:*
 notification_deliveries|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
-operation_authorizations|조직|codename_api:INSERT:*;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:*
+observation_stream_entries|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:DELETE:*;codename_worker:INSERT:*;codename_worker:SELECT:*
+operation_authorizations|조직|codename_api:INSERT:*;codename_api:SELECT:authority,operation_id,org_id,principal_session_id,principal_token_id,principal_user_id;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:*
 operation_index|5|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*
 operation_steps|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:attempt,completed_at,lease_expires_at,lease_fence,lease_holder
 operations|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:cancel_requested_at,release_id;codename_backup:SELECT:*;codename_signer:SELECT:action,actor_id,authority,authority_ref,cancel_requested_at,confirmed_revision_ref,environment_id,id,org_id,phase,plan_digest,plan_id,policy_generation,project_id,release_id,schedule_ref,scope_kind,subject_id,subject_kind,trigger_ref,trust_generation;codename_worker:SELECT:*;codename_worker:UPDATE:failure_class,finished_at,phase,reason,retry_at
@@ -54,7 +55,7 @@ organizations|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UP
 outbox|조직|codename_api:INSERT:*;codename_backup:SELECT:*;codename_worker:DELETE:*;codename_worker:SELECT:*;codename_worker:UPDATE:published_at
 pending_ai_approval_slots|조직|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*
 placement_group_grants|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:environment_id,group_id,org_id,project_id;codename_worker:SELECT:*
-placement_group_targets|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:group_id,org_id,runtime,target_id;codename_worker:SELECT:*
+placement_group_targets|조직|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:group_id,org_id,runtime,target_id;codename_worker:SELECT:*
 placement_groups|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:edge_server_id,generation,id,org_id,runtime;codename_worker:SELECT:*
 placements|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:application_id,desired_replicas,environment_id,generation,group_id,id,issued_restart_ordinal,max_per_server,org_id,project_id,server_pin,service_id;codename_worker:SELECT:*
 plan_index|5|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*
@@ -70,9 +71,10 @@ recovery_checkpoint_entries|3|codename_backup:SELECT:*;codename_recovery:INSERT:
 recovery_codes|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*
 recovery_states|3|codename_api:SELECT:cause,emergency,stage;codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_recovery:UPDATE:cause,checkpoint_digest,checkpoint_generation,checkpoint_sequence,emergency,floor_generation,stage,trust_generation,updated_at
 registry_accounts|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:generation,id,org_id,origin,pull_version_id,push_version_id,repository;codename_worker:SELECT:*
+registry_collection_claims|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:INSERT:digest,org_id,registry_id;codename_worker:SELECT:*;codename_worker:UPDATE:deleted_at
 release_command_runs|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:phase
 release_placement_states|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
-release_placements|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:SELECT:*
+release_placements|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:org_id,placement_id,release_id
 release_target_states|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
 releases|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:SELECT:application_id,environment_id,generation,id,org_id,project_id,revision_id;codename_worker:SELECT:*;codename_worker:UPDATE:active_revision_id,observed_generation,phase,previous_healthy_revision_id
 resource_fences|조직|codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
@@ -84,7 +86,7 @@ revocations|3|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT
 route_dns_challenges|조직|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:expires_at,issued_at,token;codename_backup:SELECT:*
 route_groups|조직|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:environment_id,group_id,org_id,project_id,route_id;codename_worker:SELECT:*
 routes|조직|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:account_id,application_id,approved_origin_addresses,dns_mode,environment_id,exposure_mode,host,id,org_id,pending_account_id,pending_change,pending_exposure_mode,pending_operation_id,pending_tunnel_id,port_name,project_id,route_generation,routing_mode,selected_group_id,service_id,tunnel_id;codename_worker:SELECT:*;codename_worker:UPDATE:certificate_expires_at,last_probe_at,observed_generation,tls_termination
-runtime_reservations|조직|codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
+runtime_reservations|조직|codename_api:SELECT:cpu_millicores,id,memory_bytes,org_id,target_id;codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
 scheduled_actions|조직|codename_api:INSERT:*;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:*
 secret_payloads|조직|codename_api:INSERT:*;codename_backup:SELECT:*;codename_worker:SELECT:*
 secret_refs|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_recovery:SELECT:id,needs_review,org_id;codename_recovery:UPDATE:needs_review;codename_signer:SELECT:archived_at,delivery_mode,environment_id,generation,id,needs_review,org_id,project_id,secret_key;codename_worker:SELECT:*
@@ -100,7 +102,7 @@ step_signing_intents|조직|codename_backup:SELECT:*;codename_signer:SELECT:*;co
 step_up_challenges|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*
 tailnet_join_material|조직|codename_api:INSERT:account_id,expires_at,id,operation_id,org_id,server_id,token_version_id;codename_backup:SELECT:*;codename_worker:SELECT:*;codename_worker:UPDATE:claimed_at
 targets|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:capabilities,cluster_id,generation,id,org_id,runtime,server_id;codename_worker:SELECT:*
-trigger_observation_heads|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:head_sha,lookup_started_at,transition_no;codename_backup:SELECT:*
+trigger_observation_heads|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:etag,head_sha,lookup_again,lookup_expires_at,lookup_fence,transition_no;codename_backup:SELECT:*
 trigger_observations|조직|codename_api:INSERT:*;codename_api:SELECT:id,observed_sha,org_id,source_id,source_ref,transition_no;codename_backup:SELECT:*;codename_signer:SELECT:*
 trust_checkpoints|3|codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:*
 trust_keys|3|codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:*
@@ -109,4 +111,4 @@ users|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codena
 verified_builder_evidence|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:INSERT:*;codename_signer:SELECT:*
 volume_claims|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:access_mode,environment_id,generation,id,name,org_id,project_id,server_id,size_bytes;codename_worker:SELECT:*
 webhook_deliveries|조직|codename_api:INSERT:delivery_id,event_type,org_id,raw_body,signature_header,source_id;codename_backup:SELECT:*;codename_worker:DELETE:*;codename_worker:SELECT:*;codename_worker:UPDATE:processed_at,verified
-work_receipts|조직|codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*
+work_receipts|조직|codename_api:SELECT:operation_id,org_id,sequence_no,step_no,target_id;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*

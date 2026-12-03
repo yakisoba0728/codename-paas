@@ -36,6 +36,8 @@ type Access struct {
 	Revoked                bool
 	AIWriteDisabled        bool
 	AllowUnprotectedChange bool
+	// Nil leaves the decision to callers that do not load persisted policy.
+	ConfirmationRisks []model.Risk
 }
 
 type Source interface {
@@ -59,9 +61,11 @@ const (
 )
 
 type Rule struct {
-	Permission string
-	Toolsets   []string
-	Risk       model.Risk
+	CompletesOnApply bool
+	RequiresApproval bool
+	Permission       string
+	Toolsets         []string
+	Risk             model.Risk
 }
 
 func Lookup(action model.Action) (Rule, bool) {
@@ -131,18 +135,29 @@ func Evaluate(a Access, subject ports.Principal, action model.Action, resource p
 	if !slices.Contains(a.Permissions, rule.Permission) {
 		return None, errcode.AUTH002
 	}
+	return evaluateCredential(a, action, rule, snapshot.Risk, irreversible)
+}
+
+func evaluateCredential(a Access, action model.Action, rule Rule, risk model.Risk, irreversible bool) (Requirement, error) {
 	switch a.Credential {
 	case Human:
 		if irreversible {
 			return FreshMFA, nil
 		}
 	case AI:
-		return aiRequirement(a, rule, snapshot.Risk, irreversible)
+		requirement, err := aiRequirement(a, rule, risk, irreversible)
+		if err == nil && rule.RequiresApproval {
+			return Approval, nil
+		}
+		return requirement, err
 	case PAT, CI, System:
-		if irreversible || rank >= RiskRank(model.RiskSensitive) ||
+		if irreversible || RiskRank(risk) >= RiskRank(model.RiskSensitive) ||
 			(a.Credential == CI && (a.Target == (work.ID{}) || !ciAction(action))) {
 			return None, errcode.AUTH002
 		}
+	}
+	if rule.RequiresApproval {
+		return Approval, nil
 	}
 	return None, nil
 }
@@ -193,7 +208,7 @@ func aiRequirement(a Access, rule Rule, risk model.Risk, irreversible bool) (Req
 		}
 		return Approval, nil
 	case model.RiskSensitive, model.RiskDestructive:
-		if irreversible {
+		if irreversible || a.ConfirmationRisks != nil && !slices.Contains(a.ConfirmationRisks, risk) {
 			return Approval, nil
 		}
 		return ApprovalOrConfirmation, nil

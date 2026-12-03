@@ -91,11 +91,11 @@ func (s SupplyIntake) supplyArtifact(ctx context.Context, db *tenantTx, approved
 	if err != nil {
 		return work.ID{}, err
 	}
-	err = db.queries.InsertSupplyArtifact(ctx, sqlgen.InsertSupplyArtifactParams{
+	count, err := db.queries.WriteSupplyArtifact(ctx, sqlgen.WriteSupplyArtifactParams{
 		OrgID: db.org(), ProjectID: row.ProjectID, EnvironmentID: row.EnvironmentID, ApplicationID: row.SubjectID,
 		ID: postgresID(id), RegistryID: registry, Digest: digest[:], SourceSha: sourceSHA, Platforms: platforms,
 	})
-	return id, databaseError("could not register supplied artifact", err)
+	return id, affected("could not register supplied artifact", count, err)
 }
 
 func (s SupplyIntake) activateSupplyRelease(ctx context.Context, db *tenantTx, approved approvedSupply, revision work.ID) error {

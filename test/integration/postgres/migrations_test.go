@@ -33,7 +33,7 @@ func TestPostgresMigrations(t *testing.T) {
 	dsns := provision(t, ctx, admin, adminDSN)
 	checkRoundTrip(t, ctx, admin, root, dsns)
 	checkInvalidLoginRole(t, ctx, admin, dsns["api"])
-	t.Run("APIProcess", func(t *testing.T) { testAPIProcess(t, ctx, admin, root, dsns) })
+	t.Run("APIProcess", func(t *testing.T) { testAPIProcess(t, ctx, admin, root, dsns, false) })
 	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE")
 	runBoundaries(t, ctx, admin, dsns)
 	checkRegistry(t, ctx, admin)
@@ -172,29 +172,15 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 	}
 	require(t, rows.Err())
 	expected := read(t, "testdata/db-registry.tsv")
-	// The transition migration extends the frozen blueprint's rights registry.
-	const head = "trigger_observation_heads|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:etag,head_sha,lookup_again,lookup_expires_at,lookup_fence,transition_no;codename_backup:SELECT:*\n"
-	const originalHead = "trigger_observation_heads|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:head_sha,lookup_started_at,transition_no;codename_backup:SELECT:*\n"
-	if strings.Contains(expected, originalHead) {
-		expected = strings.Replace(expected, originalHead, head, 1)
-	} else if !strings.Contains(expected, head) {
-		expected = strings.Replace(expected, "trigger_observations|", head+"trigger_observations|", 1)
-		expected = strings.Replace(expected, "id,observed_sha,org_id,source_id,source_ref;", "id,observed_sha,org_id,source_id,source_ref,transition_no;", 1)
-	}
-	const collection = "registry_collection_claims|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:INSERT:digest,org_id,registry_id;codename_worker:SELECT:*;codename_worker:UPDATE:deleted_at\n"
-	if !strings.Contains(expected, collection) {
-		expected = strings.Replace(expected, "release_command_runs|", collection+"release_command_runs|", 1)
-	}
-	const receiptReferences = "work_receipts|조직|codename_api:SELECT:operation_id,org_id,sequence_no,step_no,target_id;"
-	if !strings.Contains(expected, receiptReferences) {
-		expected = strings.Replace(expected, "work_receipts|조직|", receiptReferences, 1)
-	}
-	const authReferences = "operation_authorizations|조직|codename_api:INSERT:*;codename_api:SELECT:authority,operation_id,org_id,principal_session_id,principal_token_id,principal_user_id;"
-	if !strings.Contains(expected, authReferences) {
-		expected = strings.Replace(expected, "operation_authorizations|조직|codename_api:INSERT:*;", authReferences, 1)
-	}
+
 	if actual.String() != expected {
-		t.Fatal("rights registry differs from the live catalog")
+		got, want := strings.Split(actual.String(), "\n"), strings.Split(expected, "\n")
+		for i := 0; i < min(len(got), len(want)); i++ {
+			if got[i] != want[i] {
+				t.Fatalf("rights registry differs at row %d\nactual: %s\nexpected: %s", i+1, got[i], want[i])
+			}
+		}
+		t.Fatalf("rights registry rows: got %d, want %d", len(got), len(want))
 	}
 	t.Log("catalog rights registry matches")
 }

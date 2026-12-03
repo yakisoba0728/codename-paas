@@ -133,14 +133,14 @@ func (c *deploymentCheck) LockStep(ctx context.Context, transaction ports.Tenant
 	if err != nil {
 		return deploy.StepBoundary{}, err
 	}
-	var review deploy.Review
+	var stored storedDeployment
 	switch {
-	case row.Action == string(deploy.Action) && row.ReleaseID.Valid:
+	case row.ReleaseID.Valid && (row.Action == string(deploy.Action) || row.Action == string(deploy.ScaleAction)):
 		var reviews []storedDeployment
 		if json.Unmarshal(row.SanitizedDiff, &reviews) != nil || len(reviews) != 1 {
 			return deploy.StepBoundary{}, errcode.PLATFORM001
 		}
-		review = reviews[0].Review
+		stored = reviews[0]
 	case approvedHeldResolution(row, deploy.Rollback) && row.ReleaseID.Valid:
 		hold, err := db.loadReviewedHold(ctx, row)
 		if err != nil {
@@ -149,30 +149,40 @@ func (c *deploymentCheck) LockStep(ctx context.Context, transaction ports.Tenant
 		if hold.Rollback == nil {
 			return deploy.StepBoundary{}, errcode.PLAN003
 		}
-		review, c.rollback = hold.Rollback.Deployment.Review, &hold
+		stored, c.rollback = hold.Rollback.Deployment, &hold
 	default:
 		return deploy.StepBoundary{}, errcode.RES001
 	}
 	if row.AcceptedPolicy <= 0 || row.CurrentPolicy <= 0 {
 		return deploy.StepBoundary{}, errcode.PLATFORM001
 	}
-	index := slices.IndexFunc(review.Steps, func(step deploy.RatedStep) bool { return step.Stage == c.stage })
+	index := slices.IndexFunc(stored.Review.Steps, func(step deploy.RatedStep) bool { return step.Stage == c.stage })
 	if index < 0 {
 		return deploy.StepBoundary{}, errcode.RUN002
 	}
-	approved := review.Steps[index]
+	acceptedPolicy := work.Generation(unsignedCounter(row.AcceptedPolicy))
+	currentPolicy := work.Generation(unsignedCounter(row.CurrentPolicy))
+	currentScale, err := db.liveScaleEffectCurrent(ctx, fence, row.Action, stored.Intent)
+	if err != nil {
+		return deploy.StepBoundary{}, err
+	}
+	approved := stored.Review.Steps[index]
 	current, base, desired, err := c.evaluate(ctx, transaction, approved)
 	if err != nil {
 		return deploy.StepBoundary{}, err
 	}
+	action := model.Action(row.Action)
+	if c.rollback != nil {
+		action = deploy.Action
+	}
 	c.boundary = deploy.StepBoundary{
 		Operation: model.Operation{Scope: ref, ID: fence.Key.OperationID, PlanID: model.PlanID(row.PlanID.Bytes),
-			Action: deploy.Action, Generation: 1,
+			Action: action, Generation: 1,
 			Status: model.PhaseChange{Phase: model.OperationPhase(row.Phase), Reason: model.OperationReason(row.Reason.String)}},
 		Approved: approved, Current: current, Base: base, Desired: desired,
-		AcceptedPolicyGeneration: work.Generation(unsignedCounter(row.AcceptedPolicy)),
-		CurrentPolicyGeneration:  work.Generation(unsignedCounter(row.CurrentPolicy)),
-		AIDisabled:               row.ActorKind == "ai" && row.AiWriteDisabled, PrincipalRevoked: row.PrincipalRevoked,
+		AcceptedPolicyGeneration: acceptedPolicy, CurrentPolicyGeneration: currentPolicy,
+		AIDisabled: row.ActorKind == "ai" && row.AiWriteDisabled, PrincipalRevoked: row.PrincipalRevoked,
+		ResultUnknown: !currentScale,
 	}
 	return c.boundary, nil
 }
