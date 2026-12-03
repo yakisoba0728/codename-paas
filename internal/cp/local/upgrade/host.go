@@ -11,16 +11,24 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/update"
+	"github.com/codename-dev/codename/internal/platform/work"
 )
 
 const (
-	ConfigPath = "/etc/codename/upgrade.json"
-	StatePath  = "/var/lib/codename-upgrade"
-	NoticePath = "/run/codename-upgrade/available.json"
+	ConfigPath   = "/etc/codename/upgrade.json"
+	StatePath    = "/var/lib/codename-upgrade"
+	RuntimePath  = "/run/codename-upgrade"
+	NoticePath   = RuntimePath + "/available.json"
+	ProgressPath = RuntimePath + "/attempt.json"
+
+	// progressLifetime is how long the API shows the write hold as an upgrade
+	// in progress after the root tool last refreshed the progress file.
+	progressLifetime = 5 * time.Minute
 )
 
 type Config struct {
@@ -45,16 +53,25 @@ func ReadConfig(path string) (Config, error) {
 type SystemHost struct {
 	binary, journal, candidate, initial string
 	hook, restart                       execargv.Policy
+	progress                            *progressFile
 }
 
 var serverUnits = []string{"restart", "codename-server@api.service", "codename-server@gateway.service", "codename-server@worker.service", "codename-server@signer.service"}
 
-type hostPaths struct{ binary, state, systemctl string }
+type hostPaths struct{ binary, state, systemctl, progress string }
 
 // NewSystemHost approves the hook and systemctl on every use, so that a
 // missing or replaced hook becomes an audited preflight refusal.
 func NewSystemHost(cfg Config) SystemHost {
-	return newSystemHost(cfg, hostPaths{binary: "/usr/local/bin/codename-server", state: StatePath, systemctl: "/usr/bin/systemctl"})
+	return newSystemHost(cfg, systemPaths)
+}
+
+var systemPaths = hostPaths{binary: "/usr/local/bin/codename-server", state: StatePath, systemctl: "/usr/bin/systemctl", progress: ProgressPath}
+
+// InstalledVersion reads the installed release from the transition journal.
+func InstalledVersion(cfg Config) (string, error) {
+	j, err := newSystemHost(cfg, systemPaths).load()
+	return j.Current, err
 }
 
 func newSystemHost(cfg Config, paths hostPaths) SystemHost {
@@ -69,6 +86,7 @@ func newSystemHost(cfg Config, paths hostPaths) SystemHost {
 			Path: paths.systemctl, Directory: "/", Timeout: time.Minute, MaxOutput: 1 << 20,
 			AllowArgs: func(args []string) bool { return slices.Equal(args, serverUnits) },
 		},
+		progress: &progressFile{path: paths.progress, every: time.Minute},
 	}
 }
 
@@ -122,7 +140,17 @@ func (h SystemHost) Activate(binary []byte) error {
 	return update.WriteFile(h.binary, binary, 0755)
 }
 
+// Load reads the journal and shows its open attempt as live, since this run
+// now owns it. Without an open attempt it removes a leftover progress file.
 func (h SystemHost) Load() (Journal, error) {
+	j, err := h.load()
+	if err == nil {
+		h.progress.record(j)
+	}
+	return j, err
+}
+
+func (h SystemHost) load() (Journal, error) {
 	raw, err := update.ReadFile(h.journal, 64<<10)
 	if errors.Is(err, os.ErrNotExist) {
 		return Journal{Current: h.initial}, nil
@@ -142,7 +170,85 @@ func (h SystemHost) Save(j Journal) error {
 	if err != nil {
 		return err
 	}
-	return update.WriteFile(h.journal, raw, 0600)
+	if err := update.WriteFile(h.journal, raw, 0600); err != nil {
+		return err
+	}
+	h.progress.record(j)
+	return nil
+}
+
+// KeepAlive refreshes the progress file every minute until stop is called.
+func (h SystemHost) KeepAlive(ctx context.Context) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(h.progress.every)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				h.progress.refresh()
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
+}
+
+// Progress tells the API that a live root tool holds writes for an attempt
+// (D-058 R6DV-011). It only changes what the API shows: a missing, stale or
+// unwritable file shows the hold as upgrade-failed.
+type Progress struct {
+	Attempt   work.ID   `json:"attempt"`
+	Version   string    `json:"version"`
+	Stage     string    `json:"stage"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+type progressFile struct {
+	path  string
+	every time.Duration
+	mu    sync.Mutex
+	open  *Progress
+}
+
+// record mirrors the journal: an open attempt is shown and a settled journal
+// removes the file.
+func (p *progressFile) record(j Journal) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if j.Attempt.ID == (work.ID{}) {
+		p.open = nil
+		_ = RemoveRuntimeFile(p.path)
+		return
+	}
+	p.open = &Progress{Attempt: j.Attempt.ID, Version: j.Attempt.Target.Version, Stage: j.Attempt.Stage}
+	p.write()
+}
+
+func (p *progressFile) refresh() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.open != nil {
+		p.write()
+	}
+}
+
+func (p *progressFile) write() {
+	p.open.ExpiresAt = time.Now().Add(progressLifetime)
+	if raw, err := json.Marshal(p.open); err == nil {
+		_ = update.WriteFile(p.path, raw, 0o644)
+	}
+}
+
+// ReadProgress reports whether the progress file shows a live attempt.
+func ReadProgress(path string, now time.Time) bool {
+	raw, err := update.ReadFile(path, 4096)
+	var progress Progress
+	return err == nil && json.Unmarshal(raw, &progress) == nil && progress.Attempt != (work.ID{}) &&
+		update.ValidVersion(progress.Version) && now.Before(progress.ExpiresAt) && !progress.ExpiresAt.After(now.Add(progressLifetime))
 }
 
 type Notice struct {
@@ -155,7 +261,7 @@ type Notice struct {
 // installed one and not recalled, and removes the notice otherwise.
 func PublishNotice(path string, latest update.Release, expiresAt time.Time, installed string) error {
 	if latest.Recalled || update.CompareVersion(latest.Version, installed) <= 0 {
-		return RemoveNotice(path)
+		return RemoveRuntimeFile(path)
 	}
 	raw, err := json.Marshal(Notice{latest.Version, latest.MinSafeVersion, expiresAt})
 	if err != nil {
@@ -164,8 +270,21 @@ func PublishNotice(path string, latest update.Release, expiresAt time.Time, inst
 	return update.WriteFile(path, raw, 0644)
 }
 
-// RemoveNotice withdraws the release notice. A missing runtime directory has none.
-func RemoveNotice(path string) error {
+// PrepareRuntime creates the directory of the files that the API reads, so
+// that the umask of a manual run does not hide them.
+func PrepareRuntime(path string) error {
+	if err := os.Mkdir(path, 0o755); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil
+		}
+		return err
+	}
+	return os.Chmod(path, 0o755)
+}
+
+// RemoveRuntimeFile removes the release notice or the progress file. A
+// missing runtime directory has neither.
+func RemoveRuntimeFile(path string) error {
 	if err := update.RemoveFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

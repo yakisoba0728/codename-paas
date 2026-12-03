@@ -27,10 +27,13 @@ type AccessState struct {
 	LoginRateLimitEnabled bool
 	DREvidenceConfigured  bool
 	RestoreLocked         bool
-	UpgradeFailureLocked  bool
-	HistoryRegressed      bool
-	AvailableVersion      string
-	MinSafeVersion        string
+	// UpgradeLocked is the installation's upgrade write hold, and
+	// UpgradeInProgress tells that a live root tool still works on it (D-058).
+	UpgradeLocked     bool
+	UpgradeInProgress bool
+	HistoryRegressed  bool
+	AvailableVersion  string
+	MinSafeVersion    string
 }
 
 type Dependencies struct {
@@ -91,7 +94,7 @@ func (s *strictServer) accessStatus(state AccessState) server.AccessStatus {
 		LoginRateLimitEnabled:    state.LoginRateLimitEnabled,
 		DrEvidenceConfigured:     new(state.DREvidenceConfigured),
 		RestoreLocked:            new(state.RestoreLocked),
-		UpgradeFailureLocked:     new(state.UpgradeFailureLocked),
+		UpgradeFailureLocked:     new(state.upgradeFailed()),
 	}
 	if reason := state.writeLockReason(); reason != "" {
 		status.WriteLockReason = new(server.AccessStatusWriteLockReason(reason))
@@ -108,12 +111,16 @@ func (s AccessState) writeLockReason() string {
 		return "cp-history-regressed"
 	case s.RestoreLocked:
 		return "restore"
-	case s.UpgradeFailureLocked:
+	case s.upgradeFailed():
 		return "upgrade-failed"
+	case s.UpgradeLocked:
+		return "upgrade-in-progress"
 	default:
 		return ""
 	}
 }
+
+func (s AccessState) upgradeFailed() bool { return s.UpgradeLocked && !s.UpgradeInProgress }
 
 func (s *strictServer) getAccess(ctx context.Context, _ server.GetAccessRequestObject) (server.GetAccessResponseObject, error) {
 	state, err := s.deps.ReadAccess(ctx)

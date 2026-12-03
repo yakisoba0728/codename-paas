@@ -76,10 +76,13 @@ func applyHostUpgrade(ctx context.Context, options upgradeArgs, output io.Writer
 	if options.resetFloor {
 		return update.ResetFloor(local.StatePath)
 	}
+	if err := local.PrepareRuntime(local.RuntimePath); err != nil {
+		return err
+	}
 	if options.check && options.digest == "" {
 		defer func() {
 			if result != nil {
-				_ = local.RemoveNotice(local.NoticePath)
+				_ = local.RemoveRuntimeFile(local.NoticePath)
 			}
 		}()
 	}
@@ -97,11 +100,11 @@ func applyHostUpgrade(ctx context.Context, options upgradeArgs, output io.Writer
 		if err != nil {
 			return err
 		}
-		installed, err := local.NewSystemHost(cfg).Load()
+		installed, err := local.InstalledVersion(cfg)
 		if err != nil {
 			return err
 		}
-		return checkRelease(ctx, view, options.digest, installed.Current, output)
+		return checkRelease(ctx, view, options.digest, installed, output)
 	}
 	return runHostTransition(ctx, cfg, repo, options.auto, options.revert)
 }
@@ -143,8 +146,10 @@ func runHostTransition(ctx context.Context, cfg local.Config, repo update.Reposi
 		return err
 	}
 	defer store.Close()
+	host := local.NewSystemHost(cfg)
+	defer host.KeepAlive(ctx)()
 	run := local.Coordinator{
-		Host: local.NewSystemHost(cfg), Fence: local.DatabaseFence{Store: store, Installation: installation},
+		Host: host, Fence: local.DatabaseFence{Store: store, Installation: installation},
 		Now: time.Now, AutoEnabled: cfg.Auto,
 	}
 	view, err := repo.Open(ctx)

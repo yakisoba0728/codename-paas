@@ -70,10 +70,15 @@ func appendLine(dir, name, line string) int {
 	return 0
 }
 
-// fakeHook records its argv, checks the staged candidate and follows the
-// kill and fail instructions that the test leaves in the fixture root.
+// fakeHook records its argv and whether the API would see the run as live,
+// checks the staged candidate and follows the kill and fail instructions that
+// the test leaves in the fixture root.
 func fakeHook(root string, args []string) int {
-	if appendLine(root, "hook.log", strings.Join(args, " ")) != 0 {
+	live := "none"
+	if ReadProgress(filepath.Join(root, "run", "attempt.json"), time.Now()) {
+		live = "live"
+	}
+	if appendLine(root, "hook.log", strings.Join(args, " ")) != 0 || appendLine(root, "progress.log", args[0]+" "+live) != 0 {
 		return 3
 	}
 	if len(args) == 4 {
@@ -225,7 +230,8 @@ func (v binaryView) Download(_ context.Context, version string, _ *update.Pin) (
 
 func fixtureHost(dir string) SystemHost {
 	cfg := Config{InstalledVersion: priorVersion, Hook: filepath.Join(dir, "tools", "hook")}
-	return newSystemHost(cfg, hostPaths{binary: filepath.Join(dir, "bin", "codename-server"), state: filepath.Join(dir, "state"), systemctl: filepath.Join(dir, "tools", "systemctl")})
+	return newSystemHost(cfg, hostPaths{binary: filepath.Join(dir, "bin", "codename-server"), state: filepath.Join(dir, "state"),
+		systemctl: filepath.Join(dir, "tools", "systemctl"), progress: filepath.Join(dir, "run", "attempt.json")})
 }
 
 func drive(dir, mode, kill, deadline string) int {
@@ -298,11 +304,12 @@ func testExecutable(t *testing.T) string {
 	return copied
 }
 
-// fixture lays out tools/{hook,systemctl}, bin/codename-server and a private state directory.
+// fixture lays out tools/{hook,systemctl}, bin/codename-server and private
+// state and runtime directories.
 func fixture(t *testing.T, exe string) string {
 	t.Helper()
 	dir := privateDir(t)
-	for _, sub := range []string{"tools", "bin", "state"} {
+	for _, sub := range []string{"tools", "bin", "state", "run"} {
 		if err := os.Mkdir(filepath.Join(dir, sub), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -439,8 +446,136 @@ func TestUPF07ReleaseNotice(t *testing.T) {
 			t.Fatalf("%s: notice kept: %v", name, err)
 		}
 	}
-	if err := RemoveNotice(filepath.Join(path, "missing", "available.json")); err != nil {
+	if err := RemoveRuntimeFile(filepath.Join(path, "missing", "available.json")); err != nil {
 		t.Fatalf("missing runtime directory: %v", err)
+	}
+}
+
+func readProgress(t *testing.T, path string) Progress {
+	t.Helper()
+	raw, err := update.ReadFile(path, 4096)
+	var progress Progress
+	if err == nil {
+		err = json.Unmarshal(raw, &progress)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return progress
+}
+
+// R6DV-011: the progress file mirrors the open attempt, a live run refreshes
+// it, and the API accepts it only up to five minutes ahead.
+func TestUPF11ProgressFile(t *testing.T) {
+	dir := privateDir(t)
+	runtime := filepath.Join(dir, "run")
+	umask := syscall.Umask(0o077)
+	err := PrepareRuntime(runtime)
+	syscall.Umask(umask)
+	if info, statErr := os.Stat(runtime); err != nil || statErr != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("runtime directory: %v %v", err, statErr)
+	}
+	if err := PrepareRuntime(runtime); err != nil {
+		t.Fatalf("existing runtime directory: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	host := fixtureHost(dir)
+	path := host.progress.path
+	open := Journal{Current: priorVersion, Attempt: Attempt{ID: work.ID{2}, Target: Target{nextVersion, digest(nextVersion)}, Stage: stageBackup}}
+	if err := host.Save(open); err != nil {
+		t.Fatal(err)
+	}
+	first := readProgress(t, path)
+	if first.Attempt != open.Attempt.ID || first.Version != nextVersion || first.Stage != stageBackup || !ReadProgress(path, time.Now()) {
+		t.Fatalf("open attempt: %+v", first)
+	}
+	host.progress.every = 10 * time.Millisecond
+	stop := host.KeepAlive(t.Context())
+	for deadline := time.Now().Add(5 * time.Second); !readProgress(t, path).ExpiresAt.After(first.ExpiresAt); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the live run did not refresh its progress")
+		}
+	}
+	stop()
+	if err := host.Save(Journal{Current: priorVersion}); err != nil {
+		t.Fatal(err)
+	}
+	host.progress.refresh()
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a settled journal kept the progress file: %v", err)
+	}
+	for _, expires := range []time.Duration{0, progressLifetime + time.Minute, time.Minute} {
+		raw, err := json.Marshal(Progress{Attempt: open.Attempt.ID, Version: nextVersion, Stage: stageBackup, ExpiresAt: time.Now().Add(expires)})
+		if err == nil {
+			err = update.WriteFile(path, raw, 0o644)
+		}
+		if err != nil || ReadProgress(path, time.Now()) != (expires == time.Minute) {
+			t.Fatalf("progress expiring in %v: %v", expires, err)
+		}
+	}
+	if _, err := fixtureHost(dir).Load(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a run without an open attempt kept a leftover progress file: %v", err)
+	}
+}
+
+// R6DV-011: the hook sees the run as live from the fence start to the health
+// check. A partial expand failure removes the file with the hold kept, and a
+// killed run's file stops counting five minutes after its last refresh or at
+// a reboot, until the next run closes the attempt.
+func TestUPF11ProgressRuns(t *testing.T) {
+	exe := testExecutable(t)
+	until := time.Now().Add(72 * time.Hour)
+	normal := fixture(t, exe)
+	if got := runDriver(t, exe, normal, "apply", "", until); got != "ok" {
+		t.Fatalf("upgrade: %s", got)
+	}
+	want := []string{"preflight none", "backup live", "expand live", "health live"}
+	if got := lines(t, normal, "progress.log"); !reflect.DeepEqual(got, want) || inspect(t, normal).progress {
+		t.Fatalf("progress seen by the hook\n got %q\nwant %q", got, want)
+	}
+	failed := fixture(t, exe)
+	if err := os.WriteFile(filepath.Join(failed, "fail"), []byte("expand "+nextVersion), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := runDriver(t, exe, failed, "apply", "", until); !strings.HasPrefix(got, "error: ") {
+		t.Fatalf("partial expand failure: %s", got)
+	}
+	if state := inspect(t, failed); !state.locked || state.open || state.progress {
+		t.Fatalf("partial expand failure: %+v", state)
+	}
+	for _, reboot := range []bool{false, true} {
+		killed := fixture(t, exe)
+		if err := os.WriteFile(filepath.Join(killed, "kill"), []byte("expand "+nextVersion), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := runDriver(t, exe, killed, "apply", "", until); got != "killed" {
+			t.Fatalf("the crash point was not reached: %s", got)
+		}
+		path := filepath.Join(killed, "run", "attempt.json")
+		now := time.Now()
+		if progress := readProgress(t, path); progress.Stage != stageExpand || progress.Version != nextVersion ||
+			!ReadProgress(path, now) || ReadProgress(path, now.Add(progressLifetime)) {
+			t.Fatalf("killed run progress: %+v", progress)
+		}
+		if reboot {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Remove(filepath.Join(killed, "kill")); err != nil {
+			t.Fatal(err)
+		}
+		if got := runDriver(t, exe, killed, "apply", "", until); got != "interrupted+locked" {
+			t.Fatalf("recovery: %s", got)
+		}
+		if state := inspect(t, killed); !state.locked || state.open || state.progress {
+			t.Fatalf("recovered expand crash: %+v", state)
+		}
 	}
 }
 
@@ -490,11 +625,11 @@ func TestUPF11DatabaseFence(t *testing.T) {
 }
 
 type observed struct {
-	binary       string
-	locked, open bool
-	trail, hooks []string
-	restarts     int
-	temps        []string
+	binary                 string
+	locked, open, progress bool
+	trail, hooks           []string
+	restarts               int
+	temps                  []string
 }
 
 func inspect(t *testing.T, dir string) observed {
@@ -507,13 +642,14 @@ func inspect(t *testing.T, dir string) observed {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, err := fixtureHost(dir).Load()
+	j, err := fixtureHost(dir).load()
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, progress := os.Lstat(filepath.Join(dir, "run", "attempt.json"))
 	state := observed{
 		binary: strings.TrimPrefix(string(raw), "\x7fELF codename-server "), locked: record.Locked, open: j.Attempt != (Attempt{}),
-		trail: trailOf(record.Events), hooks: lines(t, dir, "hook.log"), restarts: len(lines(t, dir, "restart.log")),
+		progress: progress == nil, trail: trailOf(record.Events), hooks: lines(t, dir, "hook.log"), restarts: len(lines(t, dir, "restart.log")),
 	}
 	for _, sub := range []string{"bin", "state", "."} {
 		matches, _ := filepath.Glob(filepath.Join(dir, sub, ".update-*"))
@@ -604,7 +740,7 @@ func (scenario sigkill) check(t *testing.T, exe string, until time.Time) {
 	}
 	recovered := runDriver(t, exe, dir, "apply", "", until)
 	state := inspect(t, dir)
-	if recovered != scenario.recovered || state.binary != scenario.binary || state.locked != scenario.locked || state.open ||
+	if recovered != scenario.recovered || state.binary != scenario.binary || state.locked != scenario.locked || state.open || state.progress ||
 		!reflect.DeepEqual(state.trail, scenario.trail) || len(state.temps) != 0 ||
 		prefixed(state.hooks, "backup ") > 1 || prefixed(state.hooks, "expand ") > 1 {
 		t.Fatalf("recovery %s: %+v", recovered, state)
@@ -617,7 +753,7 @@ func (scenario sigkill) check(t *testing.T, exe string, until time.Time) {
 	if final := runDriver(t, exe, dir, "apply", "", until); final != "ok" {
 		t.Fatalf("upgrade after recovery: %s", final)
 	}
-	if state := inspect(t, dir); state.binary != nextVersion || state.locked || state.open || len(state.temps) != 0 {
+	if state := inspect(t, dir); state.binary != nextVersion || state.locked || state.open || state.progress || len(state.temps) != 0 {
 		t.Fatalf("installation did not converge: %+v", state)
 	}
 }
