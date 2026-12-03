@@ -8,6 +8,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
 func configuredProviderMaterial(store *postgres.Store, installation ports.ID) (*ProviderMaterialSocket, error) {
@@ -44,4 +45,16 @@ func parseProviderRecipients(data []byte) (*secrets.StorageKeyring, error) {
 		}
 	}
 	return secrets.NewPublicKeyring(recipients)
+}
+
+func configuredTailnetClaims() (ports.TailnetJoinRedeemer, error) {
+	path, uid := os.Getenv("CODENAME_TAILNET_CLAIM_SOCKET"), os.Getenv("CODENAME_TAILNET_CLAIM_WORKER_UID")
+	if path == "" && uid == "" {
+		return nil, nil
+	}
+	peer, err := strconv.ParseUint(uid, 10, 32)
+	if path == "" || err != nil || peer == 0 {
+		return nil, errAPIConfiguration
+	}
+	return cpipc.TailnetJoinClient(cpipc.Endpoint{Path: path, PeerUID: uint32(peer)})
 }

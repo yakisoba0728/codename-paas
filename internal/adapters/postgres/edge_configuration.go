@@ -19,7 +19,10 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 )
 
-type EdgeConfiguration struct{ Plans *PlanStore }
+type EdgeConfiguration struct {
+	Plans    *PlanStore
+	RouteTXT ports.VerifyRouteTXT
+}
 
 type configurationReview struct {
 	expected    work.Generation
@@ -72,6 +75,14 @@ func (s *PlanStore) ConfigurationTarget(ctx context.Context, scope ports.TenantS
 			ports.PolicySnapshot{Generation: access.Generation, Risk: rule.Risk}, false); err != nil {
 			return err
 		}
+		if action == "planTunnelConnect" {
+			target, err = namedTunnelTarget(ctx, r.tenantTx, name)
+			return err
+		}
+		if action == "planRouteSet" {
+			target, err = routeConfigurationTarget(ctx, r.tenantTx, name)
+			return err
+		}
 		subject, err := edgeConfigurationSubject(ctx, r.tenantTx, action, name)
 		target = subject.id
 		return err
@@ -113,6 +124,12 @@ func (s EdgeConfiguration) Evaluate(ctx context.Context, tx ports.TenantTx, acti
 	db, err := apiTenantTx(tx, resource.Scope)
 	if err != nil {
 		return PlanEvaluation{}, err
+	}
+	if action == "planTunnelConnect" || action == "planTunnelRotate" || action == "planTunnelDelete" {
+		return tunnelPlanBoundary(ctx, db, action, resource, input)
+	}
+	if action == "planRouteSet" || action == "planRouteDelete" {
+		return routePlanBoundary(ctx, db, action, resource, input)
 	}
 	if action == "planSpecApply" || action == "planImportBundle" {
 		return evaluateSpecification(ctx, db, action, resource, input)
@@ -228,6 +245,12 @@ func (s EdgeConfiguration) Lookup(action model.Action) (ports.PlanHandler, bool)
 	switch action {
 	case "planSpecApply", "planImportBundle":
 		return s.applySpecification, true
+	case "planRouteSet":
+		return s.applyRouteSet, true
+	case "planTunnelConnect", "planTunnelRotate", "planTunnelDelete":
+		return s.applyTunnelPlan, true
+	case "planRouteDelete":
+		return s.applyRouteDelete, true
 	case "planNotificationSet":
 		return s.setNotification, true
 	case "planNotificationTest":

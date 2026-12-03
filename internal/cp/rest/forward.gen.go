@@ -51,6 +51,12 @@ var exposedOperations = map[string]exposure{
 	"PlanSpecApply":              {management, "planSpecApply"},
 	"PlanImportBundle":           {management, "planImportBundle"},
 	"PlanNotificationTest":       {management, "planNotificationTest"},
+	"PlanRouteSet":               {management, "planRouteSet"},
+	"PlanRouteDelete":            {management, "planRouteDelete"},
+	"PlanTunnelConnect":          {management, "planTunnelConnect"},
+	"PlanTunnelRotate":           {management, "planTunnelRotate"},
+	"PlanTunnelDelete":           {management, "planTunnelDelete"},
+	"IssueTailnetJoin":           {management, "issueTailnetJoin"},
 	"GetOnboardingStatus":        {unix, "getOnboardingStatus"},
 	"BootstrapBegin":             {unix, "bootstrapBegin"},
 	"BootstrapComplete":          {unix, "bootstrapComplete"},
@@ -181,6 +187,24 @@ func (s *strictServer) PlanImportBundle(ctx context.Context, request server.Plan
 }
 func (s *strictServer) PlanNotificationTest(ctx context.Context, request server.PlanNotificationTestRequestObject) (server.PlanNotificationTestResponseObject, error) {
 	return s.planNotificationTest(ctx, request)
+}
+func (s *strictServer) PlanRouteSet(ctx context.Context, request server.PlanRouteSetRequestObject) (server.PlanRouteSetResponseObject, error) {
+	return s.planRouteSet(ctx, request)
+}
+func (s *strictServer) PlanRouteDelete(ctx context.Context, request server.PlanRouteDeleteRequestObject) (server.PlanRouteDeleteResponseObject, error) {
+	return s.planRouteDelete(ctx, request)
+}
+func (s *strictServer) PlanTunnelConnect(ctx context.Context, request server.PlanTunnelConnectRequestObject) (server.PlanTunnelConnectResponseObject, error) {
+	return s.planTunnelConnect(ctx, request)
+}
+func (s *strictServer) PlanTunnelRotate(ctx context.Context, request server.PlanTunnelRotateRequestObject) (server.PlanTunnelRotateResponseObject, error) {
+	return s.planTunnelRotate(ctx, request)
+}
+func (s *strictServer) PlanTunnelDelete(ctx context.Context, request server.PlanTunnelDeleteRequestObject) (server.PlanTunnelDeleteResponseObject, error) {
+	return s.planTunnelDelete(ctx, request)
+}
+func (s *strictServer) IssueTailnetJoin(ctx context.Context, request server.IssueTailnetJoinRequestObject) (server.IssueTailnetJoinResponseObject, error) {
+	return s.issueTailnetJoin(ctx, request)
 }
 func (s *strictServer) GetOnboardingStatus(ctx context.Context, request server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
 	return s.getOnboardingStatus(ctx, request)

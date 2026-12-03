@@ -47,7 +47,7 @@ WHERE applications.generation=sqlc.arg(base_generation)::bigint AND applications
 INSERT INTO services (org_id,project_id,environment_id,application_id,id,name,availability,spec)
 VALUES (sqlc.arg(org_id),sqlc.arg(project_id),sqlc.arg(environment_id),sqlc.arg(application_id),sqlc.arg(id),
     sqlc.arg(name)::text::dns_label,sqlc.arg(availability),sqlc.arg(spec)::jsonb)
-ON CONFLICT (org_id,application_id,name) DO UPDATE SET availability=excluded.availability,spec=excluded.spec
+ON CONFLICT (org_id,application_id,name) DO UPDATE SET availability=excluded.availability,spec=excluded.spec,archived_at=NULL
 RETURNING id;
 
 -- name: SetSpecPlacement :execrows
@@ -56,9 +56,9 @@ INSERT INTO placements (org_id,project_id,environment_id,application_id,id,servi
 VALUES (sqlc.arg(org_id),sqlc.arg(project_id),sqlc.arg(environment_id),sqlc.arg(application_id),
     sqlc.arg(id),sqlc.arg(service_id),sqlc.arg(group_id),sqlc.arg(name)::text::dns_label,
     sqlc.arg(desired_replicas),sqlc.narg(server_pin))
-ON CONFLICT (org_id,application_id,name) DO UPDATE SET service_id=excluded.service_id,
-    desired_replicas=excluded.desired_replicas,server_pin=excluded.server_pin, generation=placements.generation+1
-WHERE placements.group_id=excluded.group_id;
+ON CONFLICT (org_id,application_id,name) DO UPDATE SET service_id=excluded.service_id,group_id=excluded.group_id,
+    desired_replicas=excluded.desired_replicas,server_pin=excluded.server_pin,
+    archived_at=NULL,generation=placements.generation+1;
 
 -- name: SetSpecPlacementGroup :execrows
 INSERT INTO placement_groups (org_id,id,name,runtime,region,edge_server_id)
@@ -88,3 +88,46 @@ ON CONFLICT (org_id,group_id,target_id) DO UPDATE SET runtime=excluded.runtime;
 INSERT INTO service_volume_mounts (org_id,project_id,environment_id,application_id,service_id,claim_id,mount_path,read_only)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 ON CONFLICT (org_id,service_id,mount_path) DO UPDATE SET claim_id=excluded.claim_id, read_only=excluded.read_only;
+
+-- name: SpecActivePlacement :one
+SELECT EXISTS (SELECT FROM placements p JOIN assignments a ON (a.org_id,a.placement_id)=(p.org_id,p.id)
+    WHERE p.org_id=$1 AND p.application_id=$2 AND p.name::text=sqlc.arg(name)::text AND a.retired_at IS NULL) AS active;
+
+-- name: SpecServiceHasRoute :one
+SELECT EXISTS (SELECT FROM services s JOIN routes r ON (r.org_id,r.service_id)=(s.org_id,s.id)
+    WHERE s.org_id=$1 AND s.application_id=$2 AND s.name::text=sqlc.arg(name)::text) AS active;
+
+-- name: SpecServiceHasAssignment :one
+SELECT EXISTS (SELECT FROM services s JOIN placements p ON (p.org_id,p.service_id)=(s.org_id,s.id)
+    JOIN assignments a ON (a.org_id,a.placement_id)=(p.org_id,p.id)
+    WHERE s.org_id=$1 AND s.application_id=$2 AND s.name::text=sqlc.arg(name)::text AND a.retired_at IS NULL) AS active;
+
+-- name: RetireSpecServices :exec
+UPDATE services SET archived_at=statement_timestamp()
+WHERE org_id=$1 AND application_id=$2 AND archived_at IS NULL AND NOT (name::text=ANY(sqlc.arg(keep)::text[]));
+
+-- name: RetireSpecPlacements :exec
+UPDATE placements SET archived_at=statement_timestamp(),desired_replicas=0,generation=generation+1
+WHERE org_id=$1 AND application_id=$2 AND archived_at IS NULL AND NOT (name::text=ANY(sqlc.arg(keep)::text[]));
+
+-- name: BindAppliedSpecOperation :one
+SELECT set_config('app.spec_operation',o.id::text,true)::text
+FROM operations o
+WHERE o.org_id=$1 AND o.plan_id=$2 AND o.actor_id=codename.tenant_subject() AND o.action IN ('planSpecApply','planImportBundle');
+
+-- name: RetireSpecMounts :exec
+DELETE FROM service_volume_mounts
+WHERE org_id=$1 AND service_id=$2 AND NOT (mount_path=ANY(sqlc.arg(keep)::text[]));
+
+-- name: SpecPlacementHasRoute :one
+SELECT EXISTS (
+    SELECT FROM placements p
+    JOIN routes r ON (r.org_id,r.service_id)=(p.org_id,p.service_id)
+    LEFT JOIN route_groups g ON (g.org_id,g.route_id,g.group_id)=(r.org_id,r.id,p.group_id)
+    WHERE p.org_id=$1 AND p.application_id=$2 AND p.name::text=sqlc.arg(name)::text
+      AND (r.selected_group_id=p.group_id OR g.group_id IS NOT NULL)
+) AS referenced;
+
+-- name: SpecApplicationHasReleaseWork :one
+SELECT EXISTS (SELECT FROM operations o
+    WHERE o.org_id=$1 AND o.subject_id=$2 AND o.release_id IS NOT NULL AND o.finished_at IS NULL) AS active;

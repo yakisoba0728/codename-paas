@@ -9,6 +9,12 @@ import (
 )
 
 const acceptMaterial = "/v1/provider-material/accept"
+const finalizeTunnel = "/v1/provider-material/finalize-tunnel"
+
+type tunnelFinalization struct {
+	Organization ports.ID
+	Operation    ports.OperationID
+}
 
 type materialRequest struct {
 	Step     ports.ApprovedStepRef
@@ -42,7 +48,14 @@ func StartMaterial(ctx context.Context, endpoint Endpoint, intake ports.Provider
 		}
 		return version, err
 	}
-	return serve(ctx, endpoint, map[string]handler{acceptMaterial: procedure(accept)})
+	handlers := map[string]handler{acceptMaterial: procedure(accept)}
+	if finalizer, ok := intake.(ports.ProviderTunnelFinalizer); ok {
+		handlers[finalizeTunnel] = procedure(func(ctx context.Context, req tunnelFinalization) (bool, error) {
+			err := finalizer.FinalizeTunnel(ctx, req.Organization, req.Operation)
+			return err == nil, err
+		})
+	}
+	return serve(ctx, endpoint, handlers)
 }
 
 func (c *MaterialClient) AcceptIssued(ctx context.Context, step ports.ApprovedStepRef, material ports.SealedProviderMaterial) (ports.SecretVersionRef, error) {
@@ -54,4 +67,13 @@ func (c *MaterialClient) AcceptIssued(ctx context.Context, step ports.ApprovedSt
 		return ports.SecretVersionRef{}, UnconfirmedAcceptance{}
 	}
 	return version, nil
+}
+
+func (c *MaterialClient) FinalizeTunnel(ctx context.Context, organization ports.ID, operation ports.OperationID) error {
+	ok, err := call[tunnelFinalization, bool](ctx, c.endpoint, finalizeTunnel,
+		tunnelFinalization{Organization: organization, Operation: operation})
+	if err != nil || !ok {
+		return UnconfirmedAcceptance{}
+	}
+	return nil
 }

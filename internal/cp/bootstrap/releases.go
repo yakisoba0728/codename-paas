@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/netip"
+	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/rest"
@@ -14,6 +16,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	"github.com/codename-dev/codename/internal/domain/policy"
 	domainrelease "github.com/codename-dev/codename/internal/domain/releases"
+	"github.com/codename-dev/codename/internal/domain/routing"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/clock"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -22,9 +25,12 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 type ReleaseDependencies struct {
+	TailnetRedeemer ports.TailnetJoinRedeemer
+	RouteTXT        ports.VerifyRouteTXT
 	Store           *postgres.Store
 	Identity        *postgres.IdentityStore
 	Installation    work.ID
@@ -42,7 +48,17 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 		return nil, errcode.REQ006
 	}
 	deployments := postgres.DeploymentStore{}
-	configurations := postgres.EdgeConfiguration{}
+	if releases.RouteTXT == nil {
+		resolver, err := egress.DNSResolver(netip.MustParseAddr("1.1.1.1"))
+		if err != nil {
+			return nil, err
+		}
+		observe := routing.ObserveTXT(egress.AuthoritativeTXT{Recursive: resolver}, resolver)
+		releases.RouteTXT = func(ctx context.Context, claim ports.HostClaim, token ports.PendingTXT, now time.Time) error {
+			return routing.VerifyPendingHost(ctx, claim, token, observe, now)
+		}
+	}
+	configurations := postgres.EdgeConfiguration{RouteTXT: releases.RouteTXT}
 	backing := postgres.NewPlanStore(releases.Identity, func(ctx context.Context, tx ports.TenantTx, action model.Action,
 		resource ports.ScopedResource, input json.RawMessage) (postgres.PlanEvaluation, error) {
 		if plans.EdgeConfiguration(action) {
@@ -69,6 +85,16 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	ops := &release.PlanOperations{Service: planner, Reader: release.PlanReader(releases.Store), Installation: releases.Installation}
 	deps.PlanOperations = ops
 	deps.Edge = &rest.EdgeServices{Inventory: backing, Specs: backing, ConfigurationTarget: backing.ConfigurationTarget, Installation: releases.Installation, CursorKey: releases.CursorKey, Clock: now}
+	if releases.TailnetRedeemer != nil {
+		deps.Edge.TailnetClaim = func(ctx context.Context, scope ports.TenantScope, session ports.HumanSession,
+			server work.ID, operation model.OperationID, proof ports.StepUpToken) (secretvalue.Value, time.Time, error) {
+			admission, err := releases.Identity.AdmitTailnetJoin(ctx, scope, session, server, operation, proof, releases.StepUp)
+			if err != nil {
+				return secretvalue.Value{}, time.Time{}, err
+			}
+			return releases.TailnetRedeemer(ctx, admission)
+		}
+	}
 	if config.WebhookAddress != "" {
 		deps.ReceiveWebhook = func(ctx context.Context, delivery ports.GitHubDelivery) (bool, error) {
 			return releases.Store.ReceiveGitHub(ctx, releases.Installation, delivery)

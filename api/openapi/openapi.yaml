@@ -9828,6 +9828,23 @@ components:
           $ref: '#/components/schemas/UID'
         environment:
           $ref: '#/components/schemas/UID'
+    RouteOwnershipChallenge:
+      type: object
+      additionalProperties: false
+      required:
+      - txtName
+      - txtValue
+      - expiresAt
+      properties:
+        txtName:
+          type: string
+          pattern: ^_codename-verify\.[a-z0-9.-]+$
+          maxLength: 253
+        txtValue:
+          type: string
+          pattern: ^[A-Z2-7]{26,}$
+        expiresAt:
+          $ref: '#/components/schemas/Timestamp'
     PlanDifference:
       type: object
       additionalProperties: false
@@ -9937,6 +9954,9 @@ components:
           maxItems: 3
         operationRef:
           $ref: '#/components/schemas/UID'
+        ownershipChallenge:
+          $ref: '#/components/schemas/RouteOwnershipChallenge'
+          readOnly: true
     ChangePlan:
       type: object
       additionalProperties: false
@@ -10339,6 +10359,7 @@ components:
           - Disconnected
           - Rotating
           - Deleting
+          - Deleted
           - Failed
         observedGeneration:
           type: integer

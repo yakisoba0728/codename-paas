@@ -2338,6 +2338,7 @@ func (e TunnelKind) Valid() bool {
 // Defines values for TunnelStatusPhase.
 const (
 	TunnelStatusPhaseConnected    TunnelStatusPhase = "Connected"
+	TunnelStatusPhaseDeleted      TunnelStatusPhase = "Deleted"
 	TunnelStatusPhaseDeleting     TunnelStatusPhase = "Deleting"
 	TunnelStatusPhaseDisconnected TunnelStatusPhase = "Disconnected"
 	TunnelStatusPhaseFailed       TunnelStatusPhase = "Failed"
@@ -2350,6 +2351,8 @@ const (
 func (e TunnelStatusPhase) Valid() bool {
 	switch e {
 	case TunnelStatusPhaseConnected:
+		return true
+	case TunnelStatusPhaseDeleted:
 		return true
 	case TunnelStatusPhaseDeleting:
 		return true
@@ -3282,18 +3285,19 @@ type ChangePlanSpec struct {
 
 // ChangePlanStatus defines model for ChangePlanStatus.
 type ChangePlanStatus struct {
-	BaseGeneration     int                   `json:"baseGeneration"`
-	Conditions         []Condition           `json:"conditions"`
-	Diff               []PlanDifference      `json:"diff"`
-	Digest             Digest                `json:"digest"`
-	ExpiresAt          Timestamp             `json:"expiresAt"`
-	Impact             Impact                `json:"impact"`
-	Irreversible       bool                  `json:"irreversible"`
-	ObservedGeneration int                   `json:"observedGeneration"`
-	OperationRef       *UID                  `json:"operationRef,omitempty"`
-	Phase              ChangePlanStatusPhase `json:"phase"`
-	RequiredApprovals  []ApprovalRequirement `json:"requiredApprovals"`
-	Risk               Risk                  `json:"risk"`
+	BaseGeneration     int                      `json:"baseGeneration"`
+	Conditions         []Condition              `json:"conditions"`
+	Diff               []PlanDifference         `json:"diff"`
+	Digest             Digest                   `json:"digest"`
+	ExpiresAt          Timestamp                `json:"expiresAt"`
+	Impact             Impact                   `json:"impact"`
+	Irreversible       bool                     `json:"irreversible"`
+	ObservedGeneration int                      `json:"observedGeneration"`
+	OperationRef       *UID                     `json:"operationRef,omitempty"`
+	OwnershipChallenge *RouteOwnershipChallenge `json:"ownershipChallenge,omitempty"`
+	Phase              ChangePlanStatusPhase    `json:"phase"`
+	RequiredApprovals  []ApprovalRequirement    `json:"requiredApprovals"`
+	Risk               Risk                     `json:"risk"`
 }
 
 // ChangePlanStatusPhase defines model for ChangePlanStatus.Phase.
@@ -4398,6 +4402,13 @@ type RouteExposure struct {
 
 // RouteExposureMode defines model for RouteExposure.Mode.
 type RouteExposureMode string
+
+// RouteOwnershipChallenge defines model for RouteOwnershipChallenge.
+type RouteOwnershipChallenge struct {
+	ExpiresAt Timestamp `json:"expiresAt"`
+	TxtName   string    `json:"txtName"`
+	TxtValue  string    `json:"txtValue"`
+}
 
 // RoutePage defines model for RoutePage.
 type RoutePage struct {

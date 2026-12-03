@@ -10,14 +10,16 @@ type PlanDifferenceRecord struct {
 }
 
 type PlanPresentation struct {
-	Subject     ID
-	SubjectKind string
-	CreatedAt   time.Time
-	Impact      string
-	Differences []PlanDifferenceRecord
-	Approval    ID
-	Operation   OperationID
-	Release     ID
+	Subject       ID
+	SubjectKind   string
+	OwnershipHost string
+	OwnershipTXT  PendingTXT
+	CreatedAt     time.Time
+	Impact        string
+	Differences   []PlanDifferenceRecord
+	Approval      ID
+	Operation     OperationID
+	Release       ID
 }
 
 type ReleaseApprovalRecord struct {

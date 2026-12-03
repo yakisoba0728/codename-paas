@@ -243,13 +243,15 @@ func (t *Tunnel) Connections(ctx context.Context, ref ports.ProviderTunnelRef) (
 	return connectors, nil
 }
 
+var errTunnelDeleted = errors.Join(errcode.TUN001, errors.New("owned Cloudflare tunnel was deleted"))
+
 func (t *Tunnel) requireLive(ctx context.Context, ref ports.ProviderTunnelRef) error {
 	remote, err := t.readOwned(ctx, ref)
 	if err != nil {
 		return err
 	}
 	if remote.DeletedAt != nil {
-		return errcode.TUN001
+		return errTunnelDeleted
 	}
 	return nil
 }
@@ -262,3 +264,30 @@ func (t *Tunnel) Observe(ctx context.Context, ref ports.ProviderTunnelRef) (port
 	connected := slices.ContainsFunc(connections, func(c Connector) bool { return !c.Pending && validate.UUID(c.ID) == nil })
 	return ports.ConnectorObservation{Connected: connected, ObservedAt: time.Now().UTC()}, nil
 }
+
+// DisconnectOwned removes connections of the explicitly bound remote tunnel.
+func (t *Tunnel) DisconnectOwned(ctx context.Context, ref ports.ProviderTunnelRef, owner ports.OwnerProof, connector string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if owner != t.binding.Owner || (connector != "" && validate.UUID(connector) != nil) {
+		return errcode.PROVIDER001
+	}
+	remote, err := t.readOwned(ctx, ref)
+	if isDeleted(remote, err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	target := t.path() + "/" + string(ref) + "/connections"
+	if connector != "" {
+		target = query(target, url.Values{"client_id": {connector}})
+	}
+	err = t.client.call(ctx, "DELETE", target, nil, nil)
+	if notFound(err) {
+		return nil
+	}
+	return err
+}
+
+func TunnelMissing(err error) bool { return notFound(err) || errors.Is(err, errTunnelDeleted) }

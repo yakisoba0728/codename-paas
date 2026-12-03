@@ -108,6 +108,12 @@ func (s *Service) create(ctx context.Context, tx ports.TenantTx, rows Rows, requ
 	if err != nil {
 		return model.ChangePlan{}, err
 	}
+	if EdgeConfiguration(request.Action) && record.ExpiresAt.After(now) {
+		if hash != record.Digest {
+			return model.ChangePlan{}, errcode.PLAN004
+		}
+		return s.replayReviewedPlan(ctx, tx, rows, request, record.PlanID)
+	}
 	resource := ports.ScopedResource{Scope: request.Scope.Ref(), Resource: work.ResourceRef{ID: request.Target}}
 	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, principal, request.Action, resource, input)
 	if err != nil {
@@ -134,6 +140,19 @@ func (s *Service) create(ctx context.Context, tx ports.TenantTx, rows Rows, requ
 		return model.ChangePlan{}, err
 	}
 	return plan, rows.PutIdempotency(ctx, ref, IdempotencyRecord{Digest: hash, PlanID: plan.ID, ExpiresAt: now.Add(idempotencyTTL)})
+}
+
+func (s *Service) replayReviewedPlan(ctx context.Context, tx ports.TenantTx, rows Rows, request CreateRequest, id model.PlanID) (model.ChangePlan, error) {
+	principal := request.Scope.Subject()
+	plan, metadata, err := readPlan(ctx, tx, rows, id, request.Scope.Ref())
+	if err != nil {
+		return model.ChangePlan{}, err
+	}
+	if plan.Subject != principal.ID() || plan.Action != request.Action || metadata.SubjectKind != principal.Kind() {
+		return model.ChangePlan{}, errcode.RES001
+	}
+	_, err = s.authorizeReviewedEdge(ctx, rows, principal, plan, metadata)
+	return plan, err
 }
 
 func (s *Service) authorize(ctx context.Context, rows Rows, principal ports.Principal, action model.Action, resource ports.ScopedResource, input json.RawMessage) (Boundary, policy.Requirement, bool, error) {
@@ -328,4 +347,20 @@ func (s *Service) accepted(ctx context.Context, tx ports.TenantTx, action model.
 	return s.audit.AppendInTx(ctx, tx, ports.AuditRecord{
 		SubjectID: tx.Session().PrincipalID(), RequestID: tx.Session().TraceID(), Action: action, OperationID: operation,
 	})
+}
+
+func (s *Service) authorizeReviewedEdge(ctx context.Context, rows Rows, principal ports.Principal,
+	plan model.ChangePlan, meta Metadata) (Boundary, error) {
+	boundary, err := rows.Boundary(ctx, principal, plan.Action, meta.Resource, nil)
+	if err != nil {
+		return boundary, err
+	}
+	handler, ok := s.registry.Lookup(plan.Action)
+	if !ok || handler == nil || boundary.Access.Credential != meta.Credential ||
+		boundary.Resource != meta.Resource || boundary.TrustGeneration == 0 {
+		return boundary, errcode.AUTH002
+	}
+	boundary.Policy.Risk = plan.Risk
+	_, err = policy.Evaluate(boundary.Access, principal, plan.Action, meta.Resource, boundary.Policy, plan.Irreversible)
+	return boundary, err
 }

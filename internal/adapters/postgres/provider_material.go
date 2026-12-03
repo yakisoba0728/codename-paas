@@ -9,6 +9,7 @@ import (
 	"errors"
 	"time"
 
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -142,20 +143,28 @@ func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedSte
 }
 
 const providerPlanSQL = `
-SELECT o.action, p.typed_input -> 'providerMaterial'
+SELECT o.action, coalesce(w.material,tw.material,p.typed_input -> 'providerMaterial')
 FROM operations o
 JOIN change_plans p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
+LEFT JOIN provider_tunnel_work w ON (w.org_id,w.operation_id)=(o.org_id,o.id)
+LEFT JOIN provider_tailnet_work tw ON (tw.org_id,tw.operation_id)=(o.org_id,o.id)
 JOIN organizations org ON org.id = o.org_id
 JOIN installations i ON i.id = org.installation_id
 WHERE o.org_id = $1 AND o.id = $2 AND i.id = $3
   AND o.trust_generation = $4 AND i.trust_generation = $4
   AND o.scope_kind = 'organization' AND o.authority = 'managed'
   AND o.action = p.action AND p.phase = 'Applied' AND o.policy_generation = org.policy_generation
-  AND p.actor_kind = 'human' AND p.actor_id = o.actor_id
-  AND EXISTS (SELECT FROM memberships m WHERE m.org_id = o.org_id AND m.user_id = o.actor_id AND m.revoked_at IS NULL)
+  AND p.actor_id=o.actor_id
+  AND ((p.actor_kind='human' AND EXISTS (SELECT FROM memberships m
+        WHERE (m.org_id,m.user_id)=(o.org_id,o.actor_id) AND m.revoked_at IS NULL))
+      OR (w.operation_id IS NOT NULL AND p.actor_kind='ai' AND NOT org.ai_write_disabled AND EXISTS (
+        SELECT FROM api_tokens t JOIN memberships m ON (m.org_id,m.user_id)=(t.org_id,t.issued_by)
+        WHERE (t.org_id,t.id)=(o.org_id,o.actor_id) AND t.kind='ai' AND t.revoked_at IS NULL
+            AND t.expires_at>clock_timestamp() AND t.trust_generation=o.trust_generation AND m.revoked_at IS NULL
+            AND 'providers:write'=ANY(t.scope_names) AND 'routes'=ANY(t.toolsets))))
   AND o.finished_at IS NULL AND o.cancel_requested_at IS NULL AND o.phase NOT IN ('Held','Cancelling')
   AND NOT (i.restore_locked OR i.upgrade_failed_locked OR i.issuance_locked)
-  AND p.typed_input ? 'providerMaterial'`
+  AND (w.material IS NOT NULL OR tw.material IS NOT NULL OR p.typed_input ? 'providerMaterial')`
 
 const providerLeaseSQL = `
 SELECT EXISTS (
@@ -287,4 +296,31 @@ func materialRowError(err error) error {
 		return errcode.SECRET001
 	}
 	return databaseError("could not read provider approval", err)
+}
+
+func (i ProviderIntake) FinalizeTunnel(ctx context.Context, organization ports.ID, operation model.OperationID) error {
+	if i.Store == nil || i.Store.role != API || operation == (model.OperationID{}) {
+		return errcode.SECRET001
+	}
+	principal, err := model.NewSubject(model.SubjectID(i.Installation), model.SubjectSystem)
+	if err != nil {
+		return err
+	}
+	scope, err := model.NewTenantScope(principal, work.ScopeOrganization,
+		model.ScopeRef{InstallationID: i.Installation, OrganizationID: organization})
+	if err != nil {
+		return err
+	}
+	return i.Store.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		db := tx.(*tenantTx)
+		if err := db.queries.RevokePriorTunnelCredential(ctx, sqlgen.RevokePriorTunnelCredentialParams{
+			OrgID: db.org(), OperationID: postgresID(work.ID(operation)),
+		}); err != nil {
+			return databaseError("could not revoke prior tunnel credential", err)
+		}
+		_, err := db.queries.FinalizeDeletedTunnel(ctx, sqlgen.FinalizeDeletedTunnelParams{
+			OrgID: db.org(), OperationID: postgresID(work.ID(operation)),
+		})
+		return databaseError("could not finalize deleted tunnel", err)
+	})
 }

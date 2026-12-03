@@ -215,6 +215,8 @@ func notFound(w http.ResponseWriter, r *http.Request) {
 
 func exposedWithDependencies(deps Dependencies, op operation) bool {
 	switch {
+	case op.id == "issueTailnetJoin":
+		return deps.Edge != nil && deps.Edge.TailnetClaim != nil && deps.Identity != nil
 	case edgeOperation(op.id):
 		return deps.Edge != nil && deps.Edge.Inventory != nil
 	case specOperation(op.id):

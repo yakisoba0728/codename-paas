@@ -171,6 +171,11 @@ func (s *Service) loadApplication(ctx context.Context, tx ports.TenantTx, rows R
 	if plan.Digest != input.match {
 		return errcode.PLAN001
 	}
+	if plan.Phase == model.PlanApplied && EdgeConfiguration(plan.Action) {
+		boundary, err := s.authorizeReviewedEdge(ctx, rows, input.request.Scope.Subject(), plan, metadata)
+		input.plan, input.meta, input.boundary = plan, metadata, boundary
+		return err
+	}
 	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, input.request.Scope.Subject(), plan.Action, metadata.Resource, metadata.Input)
 	if err != nil {
 		return err
@@ -318,8 +323,10 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 	if err != nil {
 		return ApplyResult{}, err
 	}
+	tailnet := TailnetBinding(input.plan.Action, input.meta.Input)
+	steps := changePlanSteps(input.plan.Action, input.boundary.Changes, tailnet != (work.ID{}))
 	phase := model.OperationQueued
-	if LocalConfiguration(input.plan.Action) {
+	if steps == 0 {
 		phase = model.OperationSucceeded
 	}
 	op := model.Operation{
@@ -332,22 +339,38 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 	if err := handler(ctx, tx, input.plan); err != nil {
 		return ApplyResult{}, err
 	}
-	if phase == model.OperationQueued {
-		outboxID, err := s.newID()
-		if err != nil {
+	if tailnet != (work.ID{}) {
+		prepare, ok := tx.(TailnetWorkPreparer)
+		if !ok || input.meta.SubjectKind != model.SubjectHuman {
+			return ApplyResult{}, errcode.AUTH002
+		}
+		if err := prepare.PrepareTailnetWork(ctx, op, input.meta.Resource.Resource.ID, tailnet); err != nil {
 			return ApplyResult{}, err
 		}
-		notice := ports.DispatchNotice{
-			DispatchRef: ports.DispatchRef{OrganizationID: op.Scope.OrganizationID, OutboxID: outboxID},
-			OperationID: op.ID, Step: 1, TrustGeneration: input.meta.TrustGeneration,
-		}
-		if err := tx.Outbox().InsertNotice(ctx, notice); err != nil {
-			return ApplyResult{}, err
-		}
+	}
+	if err := s.enqueuePlanSteps(ctx, tx, op, input.meta.TrustGeneration, steps); err != nil {
+		return ApplyResult{}, err
 	}
 	return ApplyResult{Plan: input.plan, Operation: op}, rows.PutIdempotency(ctx, input.ref, IdempotencyRecord{
 		Digest: input.hash, PlanID: op.PlanID, OperationID: op.ID, ExpiresAt: input.now.Add(idempotencyTTL),
 	})
+}
+
+func (s *Service) enqueuePlanSteps(ctx context.Context, tx ports.TenantTx, op model.Operation, trust work.Generation, count work.StepNumber) error {
+	for step := work.StepNumber(1); step <= count; step++ {
+		outboxID, err := s.newID()
+		if err != nil {
+			return err
+		}
+		notice := ports.DispatchNotice{
+			DispatchRef: ports.DispatchRef{OrganizationID: op.Scope.OrganizationID, OutboxID: outboxID},
+			OperationID: op.ID, Step: step, TrustGeneration: trust,
+		}
+		if err := tx.Outbox().InsertNotice(ctx, notice); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) writeOperation(ctx context.Context, tx ports.TenantTx, rows Rows, input application, op model.Operation) error {

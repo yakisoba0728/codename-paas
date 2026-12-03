@@ -41,6 +41,12 @@ management:
   - planSpecApply
   - planImportBundle
   - planNotificationTest
+  - planRouteSet
+  - planRouteDelete
+  - planTunnelConnect
+  - planTunnelRotate
+  - planTunnelDelete
+  - issueTailnetJoin
 unix:
   - getOnboardingStatus
   - bootstrapBegin

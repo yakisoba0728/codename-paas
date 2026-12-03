@@ -29,10 +29,13 @@ type WorkerConfig struct {
 	ProviderMaterial *cpipc.Endpoint
 	GitHubIntake     cpipc.Endpoint
 	LogIntake        *cpipc.Endpoint
+	TailnetClaim     *cpipc.Endpoint
 }
 
 type WorkerDependencies struct {
 	NotificationCredential NotificationCredential
+	Tunnels                *TunnelWorkerDependencies
+	Tailnet                *TailnetWorkerDependencies
 	Verifier               operations.ReceiptVerifier
 	LogGrants              LogGrantResolver
 	Dispatch               func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
@@ -79,15 +82,10 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	if err != nil {
 		return err
 	}
-	handle, err := providerDispatch(config, deps, store, deps.Dispatch(store, signer))
+	handle, tailnet, err := workerDispatch(config, deps, store, signer, principal)
 	if err != nil {
 		return err
 	}
-	if deps.Deployments != nil {
-		handle = DeploymentDispatch(store, principal, signer, deps.Deployments, handle)
-	}
-	handle = (NotificationTests{Store: store, Holder: ports.ID(config.Principal),
-		Egress: egress.New(), Credential: deps.NotificationCredential, Next: handle}).Handle
 	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier}
 	loop := worker.Worker{
 		Dispatcher: dispatcher, Outbox: store, Handle: handle, Interval: config.ScanInterval,
@@ -107,7 +105,38 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 			return ctx.Err()
 		},
 	}
-	return runWithLogIntake(ctx, config, deps.LogGrants, store, loop.Run)
+	return runWithTailnetClaims(ctx, config.TailnetClaim, tailnet, func(ctx context.Context) error {
+		return runWithLogIntake(ctx, config, deps.LogGrants, store, loop.Run)
+	})
+}
+
+func workerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgres.Store, signer cpipc.StepSigner,
+	principal ports.Principal) (ports.DispatchHandler, *TailnetWorker, error) {
+	handle, err := providerDispatch(config, deps, store, deps.Dispatch(store, signer))
+	if err != nil {
+		return nil, nil, err
+	}
+	if deps.Deployments != nil {
+		handle = DeploymentDispatch(store, principal, signer, deps.Deployments, handle)
+	}
+	if deps.Tunnels != nil {
+		tunnels, err := configuredTunnelWorker(config, store, *deps.Tunnels, handle)
+		if err != nil {
+			return nil, nil, err
+		}
+		handle = tunnels.Handle
+	}
+	handle = (NotificationTests{Store: store, Holder: ports.ID(config.Principal),
+		Egress: egress.New(), Credential: deps.NotificationCredential, Next: handle}).Handle
+	var tailnet *TailnetWorker
+	if deps.Tailnet != nil {
+		value, err := configuredTailnetWorker(config, store, *deps.Tailnet, handle)
+		if err != nil {
+			return nil, nil, err
+		}
+		tailnet, handle = &value, value.Handle
+	}
+	return handle, tailnet, nil
 }
 
 func runWithLogIntake(ctx context.Context, config WorkerConfig, grants LogGrantResolver, store *postgres.Store, run func(context.Context) error) error {
@@ -137,7 +166,7 @@ func runWithLogIntake(ctx context.Context, config WorkerConfig, grants LogGrantR
 }
 
 func providerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgres.Store, next ports.DispatchHandler) (ports.DispatchHandler, error) {
-	if deps.ResolveProvider == nil && config.ProviderMaterial == nil {
+	if deps.ResolveProvider == nil && (config.ProviderMaterial == nil || deps.Tunnels != nil || deps.Tailnet != nil) {
 		return next, nil
 	}
 	if deps.ResolveProvider == nil || config.ProviderMaterial == nil {
@@ -156,4 +185,69 @@ func providerDispatch(config WorkerConfig, deps WorkerDependencies, store *postg
 		},
 	}
 	return dispatch.Handle, nil
+}
+
+func configuredTunnelWorker(config WorkerConfig, store *postgres.Store, deps TunnelWorkerDependencies, next ports.DispatchHandler) (TunnelWorker, error) {
+	if deps.Materials == nil || deps.Finalizer == nil {
+		if config.ProviderMaterial == nil {
+			return TunnelWorker{}, cpipc.ErrConfig
+		}
+		material, err := cpipc.NewMaterialClient(*config.ProviderMaterial)
+		if err != nil {
+			return TunnelWorker{}, err
+		}
+		deps.Materials, deps.Finalizer = material, material
+	}
+	if deps.Egress == nil {
+		deps.Egress = egress.New()
+	}
+	if deps.Keys == nil || deps.Connectors == nil || deps.RotationKey == (ports.WriteOnlyValue{}) {
+		return TunnelWorker{}, cpipc.ErrConfig
+	}
+	return TunnelWorker{Store: store, Holder: ports.ID(config.Principal), Installation: config.Installation,
+		Next: next, TunnelWorkerDependencies: deps}, nil
+}
+
+func configuredTailnetWorker(config WorkerConfig, store *postgres.Store, deps TailnetWorkerDependencies, next ports.DispatchHandler) (TailnetWorker, error) {
+	if deps.Materials == nil {
+		if config.ProviderMaterial == nil {
+			return TailnetWorker{}, cpipc.ErrConfig
+		}
+		material, err := cpipc.NewMaterialClient(*config.ProviderMaterial)
+		if err != nil {
+			return TailnetWorker{}, err
+		}
+		deps.Materials = material
+	}
+	if deps.Egress == nil {
+		deps.Egress = egress.New()
+	}
+	if deps.Keys == nil {
+		return TailnetWorker{}, cpipc.ErrConfig
+	}
+	return TailnetWorker{Store: store, Installation: config.Installation, Holder: ports.ID(config.Principal),
+		Next: next, TailnetWorkerDependencies: deps}, nil
+}
+
+func runWithTailnetClaims(ctx context.Context, endpoint *cpipc.Endpoint, worker *TailnetWorker, run func(context.Context) error) error {
+	if endpoint == nil {
+		return run(ctx)
+	}
+	if worker == nil {
+		return cpipc.ErrConfig
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	socket, err := cpipc.StartTailnetJoin(ctx, *endpoint, worker.Redeem)
+	if err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- socket.Wait()
+		cancel()
+	}()
+	err = run(ctx)
+	cancel()
+	return errors.Join(err, <-done)
 }

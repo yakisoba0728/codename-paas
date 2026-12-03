@@ -32,13 +32,9 @@ func (tx *tenantTx) InsertAuthorized(ctx context.Context, input ports.Authorized
 		return ErrRowsUnavailable
 	}
 	op, authorization := input.Operation, input.Authorization
-	phase := model.OperationQueued
-	local := plans.LocalConfiguration(op.Action)
-	if local {
-		phase = model.OperationSucceeded
-	}
+	local := op.Status.Phase == model.OperationSucceeded && plans.LocalConfiguration(op.Action)
 	if op.Scope != tx.session.scope.Ref() || op.Scope != authorization.Scope || op.Action != authorization.Action ||
-		authorization.Subject != tx.session.scope.Subject() || op.Status.Phase != phase {
+		authorization.Subject != tx.session.scope.Subject() || (!local && op.Status.Phase != model.OperationQueued) {
 		return ErrTenantScope
 	}
 	row, err := tx.plan(ctx, op.PlanID)

@@ -304,7 +304,7 @@ JOIN operations o ON o.org_id = p.org_id AND o.subject_id = p.application_id
 JOIN change_plans review ON review.org_id = o.org_id AND review.id = o.plan_id
 WHERE p.org_id = $1 AND p.project_id = $2 AND p.environment_id = $3 AND p.id = $4
     AND o.id = $5 AND (review.sanitized_diff -> 0 -> 'Intent' -> 'Placements') ? p.id::text
-    AND o.release_id IS NOT NULL AND pg.runtime = 'docker'
+    AND p.archived_at IS NULL AND o.release_id IS NOT NULL AND pg.runtime = 'docker'
     AND o.cancel_requested_at IS NULL AND o.finished_at IS NULL AND o.phase <> 'Held'
 `
 

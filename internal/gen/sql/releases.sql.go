@@ -50,7 +50,7 @@ SELECT o.project_id, o.environment_id, o.plan_id, o.subject_id, o.subject_kind, 
 FROM operations o JOIN organizations tenant ON tenant.id = o.org_id
 WHERE o.org_id = $1 AND o.id = $2 AND tenant.installation_id = $3
     AND (o.release_id IS NOT NULL OR o.action = 'planResolveHeldOperation'
-        OR (o.actor_id = $4 AND o.action IN ('planNotificationSet','planProviderAccountConnect','planSpecApply','planImportBundle','planNotificationTest')))
+        OR (o.actor_id = $4 AND o.action IN ('planNotificationSet','planProviderAccountConnect','planSpecApply','planImportBundle','planNotificationTest','planRouteSet','planRouteDelete','planTunnelConnect','planTunnelRotate','planTunnelDelete')))
 `
 
 type ReadReleaseOperationParams struct {
