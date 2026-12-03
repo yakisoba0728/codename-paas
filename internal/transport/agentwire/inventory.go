@@ -18,6 +18,7 @@ const (
 	KubernetesInventoryCapability = "kubernetes-node-inventory"
 	inventoryInboxBytes           = 1 << 18
 	inventorySerialBytes          = 20
+	inventoryMaxLabels            = 256
 )
 
 // InventoryFitsInbox checks whether a signed observation fits with its certificate serial.
@@ -38,6 +39,11 @@ func InventoryInboxFrame(serial, report []byte) ([]byte, error) {
 	frame = append(frame, 0, byte(len(serial)))
 	frame = append(frame, serial...)
 	return append(frame, report...), nil
+}
+
+// InventoryRejectionFrame leaves the rejected report out of the inbox while allowing the worker to audit it.
+func InventoryRejectionFrame() []byte {
+	return []byte{0, 0}
 }
 
 func ReadInventoryInboxFrame(frame []byte) (serial, report []byte, inventory bool) {
@@ -62,7 +68,7 @@ func InventoryObservation(h *Hello, at time.Time, nodes []runtime.KubernetesNode
 	}}
 	for _, node := range nodes {
 		row := &agent.KubernetesNode{Name: node.Name, Ready: node.Ready, Unschedulable: node.Unschedulable,
-			Labels: inventoryValues(node.Labels), Allocatable: inventoryValues(node.Allocatable)}
+			Labels: inventoryValues(node.Labels)}
 		for _, taint := range node.Taints {
 			row.Taints = append(row.Taints, &agent.KubernetesNodeTaint{Key: taint.Key, Effect: taint.Effect})
 		}
@@ -100,11 +106,18 @@ func ParseInventory(report *Observation, now time.Time) (runtime.KubernetesInven
 		Trust: int64(snapshot.TrustGeneration), Generation: int64(report.Sequence), Nodes: make([]runtime.KubernetesNode, 0, len(snapshot.Nodes))}
 	names := make(map[string]bool, len(snapshot.Nodes))
 	for _, row := range snapshot.Nodes {
-		node, err := parseInventoryNode(row)
-		if err != nil || names[node.Name] {
+		name := row.GetName()
+		if names[name] {
 			return runtime.KubernetesInventory{}, ErrFrame
 		}
-		names[node.Name] = true
+		names[name] = true
+		if len(row.GetLabels()) > inventoryMaxLabels {
+			continue
+		}
+		node, err := parseInventoryNode(row)
+		if err != nil {
+			return runtime.KubernetesInventory{}, ErrFrame
+		}
 		result.Nodes = append(result.Nodes, node)
 	}
 	return result, nil
@@ -117,13 +130,12 @@ func parseInventoryNode(row *agent.KubernetesNode) (runtime.KubernetesNode, erro
 	if name, err := validate.DNSName(row.Name); err != nil || name != row.Name {
 		return runtime.KubernetesNode{}, ErrFrame
 	}
-	labels, ok := parseInventoryValues(row.Labels, 256)
-	resources, valid := parseInventoryValues(row.Allocatable, 128)
-	if !ok || !valid {
+	labels, ok := parseInventoryLabels(row.Labels)
+	if !ok {
 		return runtime.KubernetesNode{}, ErrFrame
 	}
 	node := runtime.KubernetesNode{Name: row.Name, Ready: row.Ready, Unschedulable: row.Unschedulable,
-		Labels: labels, Allocatable: resources, Taints: make([]runtime.KubernetesNodeTaint, 0, len(row.Taints))}
+		Labels: labels, Taints: make([]runtime.KubernetesNodeTaint, 0, len(row.Taints))}
 	for _, t := range row.Taints {
 		if t == nil || t.Key == "" || validate.Text(t.Key, 317) != nil ||
 			(t.Effect != "NoSchedule" && t.Effect != "NoExecute" && t.Effect != "PreferNoSchedule") {
@@ -134,10 +146,7 @@ func parseInventoryNode(row *agent.KubernetesNode) (runtime.KubernetesNode, erro
 	return node, nil
 }
 
-func parseInventoryValues(items []*agent.InventoryValue, limit int) (map[string]string, bool) {
-	if len(items) > limit {
-		return nil, false
-	}
+func parseInventoryLabels(items []*agent.InventoryValue) (map[string]string, bool) {
 	result := make(map[string]string, len(items))
 	for _, item := range items {
 		if item == nil || item.Key == "" || validate.Text(item.Key, 317) != nil || validate.Text(item.Value, 128) != nil {

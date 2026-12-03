@@ -28,6 +28,21 @@ type agentVector struct {
 	StableInput  string `json:"stable_input_projection"`
 }
 
+func TestKubernetesInventoryReservesAllocatable(t *testing.T) {
+	node := (&agentv1.KubernetesNode{}).ProtoReflect().Descriptor()
+	if node.Fields().ByNumber(5) != nil || !node.ReservedRanges().Has(5) || !node.ReservedNames().Has("allocatable") {
+		t.Fatal("KubernetesNode must reserve the allocatable name and field number")
+	}
+	// Field 5 is length-delimited in draft inventory reports.
+	draft := []byte{0x2a, 0x00}
+	if err := proto.Unmarshal(draft, &agentv1.KubernetesNode{}); err != nil {
+		t.Fatalf("draft field is no longer readable as protobuf: %v", err)
+	}
+	if err := workcodec.Decode(draft, &agentv1.KubernetesNode{}); err == nil {
+		t.Fatal("signed wire codec accepted a retired field")
+	}
+}
+
 func TestAgentVectors(t *testing.T) {
 	vectors := loadVectors(t)
 	key := ed25519.NewKeyFromSeed(sequence(0))
@@ -123,7 +138,6 @@ func encodeVector(t *testing.T, name string, vector agentVector, message proto.M
 			nodes[0], nodes[1] = nodes[1], nodes[0]
 			node.Labels[0], node.Labels[1] = node.Labels[1], node.Labels[0]
 			node.Taints[0], node.Taints[1] = node.Taints[1], node.Taints[0]
-			node.Allocatable[0], node.Allocatable[1] = node.Allocatable[1], node.Allocatable[0]
 		}
 		if name == "observation-route-address" {
 			ips := msg.Resources[1].RouteAddressEvidence.PublicIps

@@ -21,7 +21,6 @@ var setKeys = map[protoreflect.FullName][]protoreflect.Name{
 	"codename.agent.v1.KubernetesInventory.nodes":             {"name"},
 	"codename.agent.v1.KubernetesNode.labels":                 {"key"},
 	"codename.agent.v1.KubernetesNode.taints":                 {"key", "effect"},
-	"codename.agent.v1.KubernetesNode.allocatable":            {"key"},
 	"codename.agent.v1.Observation.resources":                 {"resource_id", "placement_id", "service_id", "slot"},
 	"codename.agent.v1.ResourceObservation.conditions":        {},
 	"codename.agent.v1.WorkReceipt.resource_ids":              {},

@@ -27,11 +27,13 @@ GRANT SELECT, INSERT, UPDATE ON kubernetes_node_inventory TO codename_worker;
 CREATE POLICY inventory_migration_org ON organizations FOR SELECT TO codename_migrator USING (true);
 CREATE POLICY inventory_migration_cluster ON clusters FOR SELECT TO codename_migrator USING (true);
 CREATE POLICY inventory_migration_dispatch ON dispatch_organizations FOR INSERT TO codename_migrator WITH CHECK (true);
+CREATE POLICY inventory_migration_dispatch_read ON dispatch_organizations FOR SELECT TO codename_migrator USING (true);
 INSERT INTO dispatch_organizations (org_id, installation_id, next_check_at)
 SELECT o.id, o.installation_id, clock_timestamp()
 FROM organizations o
 WHERE EXISTS (SELECT FROM clusters c WHERE c.org_id = o.id)
 ON CONFLICT (org_id) DO NOTHING;
+DROP POLICY inventory_migration_dispatch_read ON dispatch_organizations;
 DROP POLICY inventory_migration_dispatch ON dispatch_organizations;
 DROP POLICY inventory_migration_cluster ON clusters;
 DROP POLICY inventory_migration_org ON organizations;

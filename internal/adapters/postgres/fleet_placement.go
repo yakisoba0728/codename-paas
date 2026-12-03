@@ -77,6 +77,7 @@ func (tx *tenantTx) explainFleetPlacement(ctx context.Context, query ports.Place
 			break
 		}
 		explainKubernetesNodes(&result, query.Labels, nodes)
+		result.Available = result.EligibleNodeCount
 	default:
 		result.Decision, result.UnsupportedReason = "unsupported", "unsupported-runtime"
 	}

@@ -35,6 +35,9 @@ func TestPostgresMigrations(t *testing.T) {
 	if !t.Run("OnlineIndexMigrations", func(t *testing.T) { checkOnlineIndexMigrations(t, ctx, admin, adminDSN, root, dsns) }) {
 		t.FailNow()
 	}
+	if !t.Run("InventoryBackfill", func(t *testing.T) { checkInventoryBackfill(t, ctx, admin, root, dsns["migrator"]) }) {
+		t.FailNow()
+	}
 	checkInvalidLoginRole(t, ctx, admin, dsns["api"])
 	t.Run("APIProcess", func(t *testing.T) { testAPIProcess(t, ctx, admin, root, dsns, false) })
 	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE")

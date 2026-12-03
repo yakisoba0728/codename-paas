@@ -35,13 +35,9 @@ func inventoryNode(row core.Node) runtime.KubernetesNode {
 		Ready: slices.ContainsFunc(row.Status.Conditions, func(c core.NodeCondition) bool {
 			return c.Type == core.NodeReady && c.Status == core.ConditionTrue
 		}),
-		Allocatable: make(map[string]string),
 	}
 	for _, taint := range row.Spec.Taints {
 		node.Taints = append(node.Taints, runtime.KubernetesNodeTaint{Key: taint.Key, Effect: string(taint.Effect)})
-	}
-	for key, quantity := range row.Status.Allocatable {
-		node.Allocatable[string(key)] = quantity.String()
 	}
 	return node
 }

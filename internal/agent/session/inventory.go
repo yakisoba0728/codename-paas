@@ -22,5 +22,9 @@ func (l *live) reportInventory(ctx context.Context) error {
 		// A failed collection leaves the last complete snapshot to expire.
 		return nil
 	}
-	return l.observe(ctx, agentwire.InventoryObservation(l.hello, time.Now().UTC(), nodes))
+	observed := time.Now()
+	if adjusted, safe := l.time.estimate(observed); safe {
+		observed = adjusted
+	}
+	return l.observe(ctx, agentwire.InventoryObservation(l.hello, observed, nodes))
 }

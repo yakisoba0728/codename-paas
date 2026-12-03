@@ -45,13 +45,13 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 	observed := time.Now().UTC().Add(-time.Second).Truncate(time.Microsecond)
 	report := agentwire.InventoryObservation(hello, observed, []runtime.KubernetesNode{
 		{Name: "unlabeled", Ready: true},
-		{Name: "labelled", Ready: true, Labels: map[string]string{"zone": "east"}, Allocatable: map[string]string{"cpu": "4"}},
+		{Name: "labelled", Ready: true, Labels: map[string]string{"zone": "east"}},
 	})
 	report.Sequence, report.ObservedGeneration = 7, 7
 	report.ReportProof = &agentv1.ReportProof{SessionId: newFixtureID(t).String(), AgentId: hello.AgentId,
 		KeyId: "test-key", ReportSequence: 7, SessionChallenge: make([]byte, 32)}
 
-	process := func(frame []byte, want error) {
+	process := func(t *testing.T, frame []byte, want error) {
 		t.Helper()
 		require(t, gateway.InsertReceipt(f.ctx, f.org, frame))
 		done, err := worker.WithReceipt(f.ctx, scope, func(ctx context.Context, tx ports.TenantTx, raw []byte) error {
@@ -66,26 +66,45 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 			t.Fatal("inventory inbox frame was not processed")
 		}
 	}
-	preimage, err := workcodec.SigningInput(report)
-	require(t, err)
-	report.ReportProof.Signature = ed25519.Sign(private, preimage)
+	t.Run("InventoryRejectionAudit", func(t *testing.T) {
+		count := func() int {
+			t.Helper()
+			var n int
+			require(t, f.admin.QueryRow(f.ctx, `SELECT count(*) FROM codename.audit_events
+				WHERE org_id=$1 AND action='agent.receipt' AND result='denied'`, org).Scan(&n))
+			return n
+		}
+		before := count()
+		process(t, agentwire.InventoryRejectionFrame(), errcode.AGENT003)
+		if after := count(); after != before+1 {
+			t.Fatalf("gateway rejection audit count = %d, want %d", after, before+1)
+		}
+	})
+	resign := func(t *testing.T, report *agentwire.Observation) {
+		t.Helper()
+		preimage, err := workcodec.SigningInput(report)
+		require(t, err)
+		report.ReportProof.Signature = ed25519.Sign(private, preimage)
+	}
+	resign(t, report)
 	report.ReportProof.Signature[0] ^= 1
-	process(fleetInventoryFrame(t, serial, report), errcode.AGENT003)
+	process(t, fleetInventoryFrame(t, serial, report), errcode.AGENT003)
 	report.ReportProof.Signature[0] ^= 1
-	process(fleetInventoryFrame(t, serial, report), nil)
+	process(t, fleetInventoryFrame(t, serial, report), nil)
 
 	var savedGeneration int64
 	var savedTime time.Time
-	var capacity string
-	require(t, f.admin.QueryRow(f.ctx, `SELECT generation,observed_at,nodes->0->'Allocatable'->>'cpu'
-		FROM codename.kubernetes_node_inventory WHERE org_id=$1`, org).Scan(&savedGeneration, &savedTime, &capacity))
-	if savedGeneration != 7 || !savedTime.Equal(observed) || capacity != "4" {
-		t.Fatalf("stored inventory generation=%d observed_at=%v cpu=%s", savedGeneration, savedTime, capacity)
+	var zone string
+	var hasCapacity bool
+	require(t, f.admin.QueryRow(f.ctx, `SELECT generation,observed_at,nodes->0->'Labels'->>'zone', nodes->0 ? 'Allocatable'
+		FROM codename.kubernetes_node_inventory WHERE org_id=$1`, org).Scan(&savedGeneration, &savedTime, &zone, &hasCapacity))
+	if savedGeneration != 7 || !savedTime.Equal(observed) || zone != "east" || hasCapacity {
+		t.Fatalf("stored inventory generation=%d observed_at=%v zone=%s allocatable=%v", savedGeneration, savedTime, zone, hasCapacity)
 	}
 	var result server.PlacementExplanation
 	f.call(t, false, "POST", path, f.human, input, 200, &result)
-	if result.Delegation == nil || result.Delegation.EligibleNodeCount != 1 || result.Delegation.Nodes == nil {
-		t.Fatalf("expected one eligible node: %+v", result.Delegation)
+	if result.Available != 1 || result.Delegation == nil || result.Delegation.EligibleNodeCount != 1 || result.Delegation.Nodes == nil {
+		t.Fatalf("expected one eligible node: available=%d delegation=%+v", result.Available, result.Delegation)
 	}
 	nodes := *result.Delegation.Nodes
 	if len(nodes) != 2 || nodes[0].Name != "labelled" || !nodes[0].Eligible ||
@@ -95,14 +114,54 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 
 	// A late retry cannot replace a newer snapshot for the same target.
 	report.ObservedAt = workcodec.Timestamp(observed.Add(-time.Second))
-	preimage, err = workcodec.SigningInput(report)
-	require(t, err)
-	report.ReportProof.Signature = ed25519.Sign(private, preimage)
-	process(fleetInventoryFrame(t, serial, report), nil)
+	resign(t, report)
+	process(t, fleetInventoryFrame(t, serial, report), nil)
 	require(t, f.admin.QueryRow(f.ctx, `SELECT observed_at FROM codename.kubernetes_node_inventory WHERE org_id=$1`, org).Scan(&savedTime))
 	if !savedTime.Equal(observed) {
 		t.Fatal("late observation replaced the latest snapshot")
 	}
+	t.Run("InventoryAuthority", func(t *testing.T) {
+		fresh := workcodec.Clone(report)
+		fresh.ObservedAt = workcodec.Timestamp(observed.Add(time.Second))
+		var otherTarget string
+		require(t, f.admin.QueryRow(f.ctx, `SELECT id::text FROM codename.targets
+			WHERE org_id=$1 AND id::text <> $2 ORDER BY id LIMIT 1`, org, hello.TargetId).Scan(&otherTarget))
+		misbound := workcodec.Clone(fresh)
+		misbound.KubernetesInventory.TargetId = otherTarget
+		resign(t, misbound)
+		process(t, fleetInventoryFrame(t, serial, misbound), errcode.AGENT003)
+		var injected int
+		require(t, f.admin.QueryRow(f.ctx, `SELECT count(*) FROM codename.kubernetes_node_inventory
+			WHERE org_id=$1 AND target_id=$2`, org, otherTarget).Scan(&injected))
+		if injected != 0 {
+			t.Fatalf("misbound report stored %d rows for another target", injected)
+		}
+
+		wrongTrust := workcodec.Clone(fresh)
+		wrongTrust.KubernetesInventory.TrustGeneration++
+		resign(t, wrongTrust)
+		process(t, fleetInventoryFrame(t, serial, wrongTrust), errcode.AGENT003)
+
+		_, err := f.admin.Exec(f.ctx, `UPDATE codename.agent_certificates SET revoked_at=now()
+			WHERE org_id=$1 AND agent_id=$2`, org, hello.AgentId)
+		require(t, err)
+		resign(t, fresh)
+		process(t, fleetInventoryFrame(t, serial, fresh), errcode.AGENT003)
+		var revoked server.PlacementExplanation
+		f.call(t, false, "POST", path, f.human, input, 200, &revoked)
+		assertInventoryUnverified(t, revoked)
+		_, err = f.admin.Exec(f.ctx, `UPDATE codename.agent_certificates SET revoked_at=NULL
+			WHERE org_id=$1 AND agent_id=$2`, org, hello.AgentId)
+		require(t, err)
+
+		_, err = f.admin.Exec(f.ctx, `UPDATE codename.agents SET revoked_at=now() WHERE org_id=$1 AND id=$2`, org, hello.AgentId)
+		require(t, err)
+		revoked = server.PlacementExplanation{}
+		f.call(t, false, "POST", path, f.human, input, 200, &revoked)
+		assertInventoryUnverified(t, revoked)
+		_, err = f.admin.Exec(f.ctx, `UPDATE codename.agents SET revoked_at=NULL WHERE org_id=$1 AND id=$2`, org, hello.AgentId)
+		require(t, err)
+	})
 	_, err = f.admin.Exec(f.ctx, `UPDATE codename.agents SET last_seen_at=now() WHERE org_id=$1 AND id=$2`, org, hello.AgentId)
 	require(t, err)
 	_, err = f.admin.Exec(f.ctx, `UPDATE codename.kubernetes_node_inventory SET observed_at=now()-interval '3 minutes' WHERE org_id=$1`, org)
@@ -152,7 +211,7 @@ func fleetInventoryFrame(t *testing.T, serial []byte, report *agentwire.Observat
 
 func assertInventoryUnverified(t *testing.T, result server.PlacementExplanation) {
 	t.Helper()
-	if result.Delegation == nil || result.Delegation.EligibleNodeCount != 0 || result.Delegation.Nodes != nil ||
+	if result.Available != 0 || result.Delegation == nil || result.Delegation.EligibleNodeCount != 0 || result.Delegation.Nodes != nil ||
 		len(result.Candidates) != 1 || !slices.Contains(result.Candidates[0].Reasons, "node-inventory-unverified") {
 		t.Fatalf("missing node inventory status: %+v", result)
 	}
