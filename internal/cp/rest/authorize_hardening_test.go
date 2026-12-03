@@ -49,6 +49,10 @@ func TestFallbackAuthorizerHidesDeniedResourcesAndRequiresHuman(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	automation, err := model.NewSubject(ports.SubjectID{2}, model.SubjectAutomation)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name  string
 		given ports.Principal
@@ -57,6 +61,7 @@ func TestFallbackAuthorizerHidesDeniedResourcesAndRequiresHuman(t *testing.T) {
 	}{
 		{"permitted human", human, nil, nil},
 		{"missing principal", ports.Principal{}, nil, errcode.AUTH001},
+		{"automation principal", automation, nil, errcode.AUTH001},
 		{"denied", human, errcode.AUTH002, errcode.RES001},
 		{"service error", human, errcode.PLATFORM001, errcode.PLATFORM001},
 	} {

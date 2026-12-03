@@ -6,7 +6,13 @@ import (
 )
 
 func TestCompatibilityNegotiatesOnlyOverlappingProtocolsAndCapabilities(t *testing.T) {
-	local := Compatibility{"v1.5.0", 2, 4, 7, []string{"observe", "deploy"}}
+	local := Compatibility{
+		Version:       "v1.5.0",
+		MinProtocol:   2,
+		Protocol:      4,
+		JournalSchema: 7,
+		Capabilities:  []string{"observe", "deploy"},
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(*Hello)
