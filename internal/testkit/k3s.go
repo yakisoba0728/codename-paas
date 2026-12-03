@@ -4,6 +4,7 @@ package testkit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -115,6 +116,49 @@ func K3sServiceAccount(ctx context.Context, admin kubernetes.Interface, config *
 	limited := rest.AnonymousClientConfig(config)
 	limited.BearerToken = token.Status.Token
 	return limited, nil
+}
+
+// SecretsEncryptionAttestation is what the operator records on the
+// environment namespace after verifying Secret encryption on the k3s servers.
+type SecretsEncryptionAttestation struct {
+	Target           string    `json:"target"`
+	ObservedAt       time.Time `json:"observedAt"`
+	EncryptionConfig string    `json:"encryptionConfig"`
+	Result           string    `json:"result"`
+}
+
+// AttestSecretsEncryption records the attestation on the namespace as the
+// operator does, or removes it when attestation is nil.
+func AttestSecretsEncryption(ctx context.Context, admin kubernetes.Interface, namespace string, attestation *SecretsEncryptionAttestation) error {
+	var value any
+	if attestation != nil {
+		raw, err := json.Marshal(attestation)
+		if err != nil {
+			return err
+		}
+		value = string(raw)
+	}
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]any{
+		"codename.example/secrets-encryption": value}}})
+	if err != nil {
+		return err
+	}
+	_, err = admin.CoreV1().Namespaces().Patch(ctx, namespace, types.MergePatchType, patch, meta.PatchOptions{})
+	return err
+}
+
+// K3sEncryptionHash is the encryption configuration hash the k3s servers
+// publish, or "" when none does.
+func K3sEncryptionHash(ctx context.Context, admin kubernetes.Interface) (string, error) {
+	servers, err := admin.CoreV1().Nodes().List(ctx, meta.ListOptions{LabelSelector: "node-role.kubernetes.io/control-plane"})
+	if err != nil {
+		return "", err
+	}
+	published := ""
+	for _, server := range servers.Items {
+		published = server.Annotations["k3s.io/encryption-config-hash"]
+	}
+	return published, nil
 }
 
 func (run liveRun) namespacePolicy(admin *kubernetes.Clientset) error {

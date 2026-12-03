@@ -2,14 +2,20 @@ package kubernetes
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"maps"
 	"math"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	gateway "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -202,4 +208,65 @@ func (e *Executor) expectedParent(parent gateway.ParentReference) bool {
 		(parent.Group == nil || *parent.Group == gateway.GroupName) &&
 		(parent.Kind == nil || *parent.Kind == "Gateway") && parent.Port == nil &&
 		parent.SectionName != nil && string(*parent.SectionName) == e.config.Listener
+}
+
+// ObserveCandidate reads the owned Deployment stamped by the prepared work.
+func (e *Executor) ObserveCandidate(ctx context.Context, ref runtime.ResourceRef) (runtime.CandidateObservation, error) {
+	stamp := e.metadata(ref)
+	list, err := e.kube.AppsV1().Deployments(e.config.Namespace).List(ctx, meta.ListOptions{
+		LabelSelector: labels.SelectorFromSet(stamp.Labels).String(),
+	})
+	if err != nil {
+		return runtime.CandidateObservation{}, err
+	}
+	var seen runtime.CandidateObservation
+	for i := range list.Items {
+		item := &list.Items[i]
+		owned, err := ownedStamp(item, &stamp)
+		if err != nil || owned != ref {
+			continue
+		}
+		revision, err := work.ParseID(item.Labels[revisionKey])
+		if err != nil || !e.allowedCandidate(item, stamp, ref.ID, revision) || item.UID == "" ||
+			item.Name != revisionDeploymentName(ref.ID, revision) || seen.Revision != (work.ID{}) {
+			return runtime.CandidateObservation{}, ErrForeignResource
+		}
+		_, image, found := strings.Cut(item.Spec.Template.Spec.Containers[0].Image, "@sha256:")
+		raw, err := hex.DecodeString(image)
+		if !found || err != nil || len(raw) != len(work.Digest{}) {
+			return runtime.CandidateObservation{}, ErrForeignResource
+		}
+		instance, ready, err := e.candidateReady(ctx, item)
+		if err != nil {
+			return runtime.CandidateObservation{}, err
+		}
+		seen = runtime.CandidateObservation{Revision: revision, Image: work.Digest(raw), Instance: instance,
+			Ready: ready, ObservedAt: time.Now()}
+	}
+	return seen, nil
+}
+
+// candidateReady changes the instance digest if a Pod is replaced or regains
+// Ready, including transitions that happened between connector polls.
+func (e *Executor) candidateReady(ctx context.Context, item *apps.Deployment) (work.Digest, bool, error) {
+	instance := sha256.New()
+	_, _ = instance.Write([]byte(string(item.UID) + "/" + strconv.FormatInt(item.Generation, 10)))
+	if item.DeletionTimestamp != nil || !deploymentReady(item) {
+		return work.Digest(instance.Sum(nil)), false, nil
+	}
+	target := deploymentTarget(item, *item.Spec.Replicas)
+	pods, err := e.readyDeploymentPods(ctx, item.Namespace, target)
+	if err != nil || len(pods) != int(target.Replicas) {
+		return work.Digest(instance.Sum(nil)), false, err
+	}
+	for _, id := range slices.Sorted(maps.Keys(pods)) {
+		pod := pods[id]
+		i := slices.IndexFunc(pod.Status.Conditions, func(c core.PodCondition) bool { return c.Type == core.PodReady })
+		if i < 0 || pod.Status.Conditions[i].LastTransitionTime.IsZero() {
+			return work.Digest(instance.Sum(nil)), false, nil
+		}
+		transition := pod.Status.Conditions[i].LastTransitionTime.UTC().Format(time.RFC3339Nano)
+		_, _ = instance.Write([]byte("/" + string(id) + "/" + transition))
+	}
+	return work.Digest(instance.Sum(nil)), true, nil
 }

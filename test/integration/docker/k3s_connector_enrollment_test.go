@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
@@ -47,9 +50,14 @@ func TestK3sConnectorEnrollmentProduct(t *testing.T) {
 	if status, body := human.verifyCluster(cluster); status != http.StatusUnprocessableEntity || !strings.Contains(string(body), "E-RUN-002") {
 		t.Fatalf("verifyCluster for a refused Gateway binding returned %d: %s", status, body)
 	}
+	firstRelease := os.Getenv("CODENAME_TEST_CONNECTOR_FIRST_RELEASE") == "1" && os.Getenv("R3B_DISPOSABLE_PROFILE") == "1"
+	if firstRelease {
+		// The connector proves its evidence before it serves, so the operator attests first.
+		f.attestEncryption(target, namespace)
+	}
 	stop := f.serveEnrolledConnector(node, target, namespace, gateway)
 	defer stop()
-	f.wait("the registered connector holds a signed session lease", func() bool {
+	f.waitWithin(2*time.Minute, "the registered connector holds a signed session lease", func() bool {
 		var valid bool
 		f.query(`SELECT EXISTS (SELECT FROM agent_progress_checkpoints c JOIN agents a ON (a.org_id,a.id)=(c.org_id,c.agent_id)
 WHERE a.id=$1 AND a.target_id=$2 AND a.approved_roles=ARRAY['cluster-connector']::agent_role[]
@@ -70,7 +78,7 @@ WHERE a.id=$1 AND a.target_id=$2 AND a.approved_roles=ARRAY['cluster-connector']
 	}
 
 	t.Run("first rollout", func(t *testing.T) {
-		if os.Getenv("CODENAME_TEST_CONNECTOR_FIRST_RELEASE") != "1" || os.Getenv("R3B_DISPOSABLE_PROFILE") != "1" {
+		if !firstRelease {
 			t.Skip("requires the disposable k3s profile and product cluster evidence")
 		}
 		f.deployUsingEnrolledConnector(t, namespace, gateway, target, enrolled)
@@ -248,7 +256,7 @@ func (f *r2Fixture) serveEnrolledConnector(node *r2EnrollingNode, target work.ID
 			"serviceAccount": r2Config{"server": adminREST.Host, "caFile": path, "tokenFile": token},
 			"routing": r2Config{"Namespace": namespace, "Profile": "gateway", "Class": namespace,
 				"Controller": "traefik.io/gateway-controller", "gatewayName": "r3b-gateway", "gatewayNamespace": gateway,
-				"gatewayListener": "websecure", "listener": "websecure", "TLSSecret": "r3b-tls"},
+				"gatewayListener": "websecure", "listener": "websecure", "TLSSecret": "r3b-tls", "networkProbeImage": roleImage},
 		},
 	}
 	return f.runAgent("", rt, filepath.Join(node.dir, "runtime.log"))
@@ -263,8 +271,11 @@ func (f *r2Fixture) deployUsingEnrolledConnector(t *testing.T, namespace, gatewa
 	if !found {
 		t.Fatal("the rollout fixture does not define an application")
 	}
-	f.sql(strings.NewReplacer(k3sTarget, target.String(), "REPO", k3sRepository, "IMG_HEX", k3sImage).Replace(start + application))
+	required := map[string]string{"kubernetes.io/os": "linux"}
+	f.sql(strings.NewReplacer(k3sTarget, target.String(), "REPO", k3sRepository, "IMG_HEX", k3sImage, `"rollout":{"drainTimeout":4}`,
+		`"rollout":{"drainTimeout":4},"scheduling":{"require":{"kubernetes.io/os":"linux"}}`).Replace(start + application))
 	lab := &k3sLab{r2Fixture: f, namespace: namespace, gateway: gateway, admin: admin}
+	t.Cleanup(func() { lab.removeTarget(target) })
 	release := k3sRelease{
 		plan: "00000000-0000-4000-8000-0000000001e0", operation: "00000000-0000-4000-8000-0000000001e1",
 		revision: "00000000-0000-4000-8000-0000000001e2", outbox: "00000000-0000-4000-8000-0000000001e3", generation: 1,
@@ -284,4 +295,73 @@ AND result_code IS NULL AND agent_id=$2 AND target_id=$3`, &completed, release.o
 	if completed != 3 {
 		t.Fatalf("registered connector completed %d signed works for the first rollout", completed)
 	}
+	lab.assertNodeLabels(release, required)
+}
+
+// attestEncryption records the operator's Secret encryption attestation for
+// the target against the hash the encrypted disposable k3s publishes.
+func (f *r2Fixture) attestEncryption(target work.ID, namespace string) {
+	f.t.Helper()
+	_, admin, err := testkit.OpenK3s(os.Getenv("KUBECONFIG"))
+	check(f.t, err)
+	hash := must(testkit.K3sEncryptionHash(f.ctx, admin))
+	if hash == "" {
+		f.t.Fatal("the disposable k3s publishes no encryption configuration hash")
+	}
+	check(f.t, testkit.AttestSecretsEncryption(f.ctx, admin, namespace, &testkit.SecretsEncryptionAttestation{
+		Target: target.String(), ObservedAt: time.Now(), EncryptionConfig: hash, Result: "encrypted"}))
+	f.t.Cleanup(func() {
+		check(f.t, testkit.AttestSecretsEncryption(context.WithoutCancel(f.ctx), admin, namespace, nil))
+	})
+}
+
+// assertNodeLabels checks that the revision's approved spec, which the deploy
+// plan checks, every signed revision work and the Deployment in the cluster
+// require the same node labels.
+func (lab *k3sLab) assertNodeLabels(release k3sRelease, want map[string]string) {
+	lab.t.Helper()
+	var approved map[string]string
+	lab.query("SELECT immutable_spec->'placements'->0->'scheduling'->'require' FROM revisions WHERE id=$1", &approved, release.revision)
+	if !maps.Equal(approved, want) {
+		lab.t.Fatalf("the approved revision requires the node labels %v", approved)
+	}
+	rows, err := lab.r2Fixture.admin.Query(lab.ctx, `SELECT i.canonical_input FROM step_signing_intents i
+JOIN signed_envelopes e USING (org_id,operation_id,step_no,sequence_no)
+WHERE i.operation_id=$1 AND i.authorized_action='EnsureRevision'`, release.operation)
+	check(lab.t, err)
+	defer rows.Close()
+	signed := 0
+	for rows.Next() {
+		var input []byte
+		check(lab.t, rows.Scan(&input))
+		labels := map[string]string{}
+		for _, label := range must(agentwire.DecodeEnvelopeInput(input)).GetEnsureRevision().GetSettings().GetRequiredNodeLabels() {
+			labels[label.GetKey()] = label.GetValue()
+		}
+		if !maps.Equal(labels, want) {
+			lab.t.Fatalf("a signed revision work requires the node labels %v", labels)
+		}
+		signed++
+	}
+	check(lab.t, rows.Err())
+	deployments := must(lab.admin.AppsV1().Deployments(lab.namespace).List(lab.ctx, meta.ListOptions{LabelSelector: k3sRevision + "=" + release.revision}))
+	if signed < 3 || len(deployments.Items) != 1 || !maps.Equal(deployments.Items[0].Spec.Template.Spec.NodeSelector, want) {
+		lab.t.Fatalf("%d signed revision works; the revision's Deployments select nodes by %v", signed, deployments.Items)
+	}
+}
+
+// removeTarget deletes the workloads the connector made for the target, so a
+// later rollout in the shared namespace starts without them.
+func (lab *k3sLab) removeTarget(target work.ID) {
+	lab.t.Helper()
+	ctx := context.WithoutCancel(lab.ctx)
+	owned := meta.ListOptions{LabelSelector: "codename.example/target=" + target.String()}
+	deployments, services := lab.admin.AppsV1().Deployments(lab.namespace), lab.admin.CoreV1().Services(lab.namespace)
+	check(lab.t, deployments.DeleteCollection(ctx, meta.DeleteOptions{PropagationPolicy: new(meta.DeletePropagationForeground)}, owned))
+	for _, service := range must(services.List(ctx, owned)).Items {
+		check(lab.t, services.Delete(ctx, service.Name, meta.DeleteOptions{}))
+	}
+	lab.wait("the target's workloads are removed", time.Minute, func() bool {
+		return len(must(deployments.List(ctx, owned)).Items) == 0 && len(must(lab.admin.CoreV1().Pods(lab.namespace).List(ctx, owned)).Items) == 0
+	})
 }

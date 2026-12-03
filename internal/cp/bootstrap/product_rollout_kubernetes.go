@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/worker/rollout"
@@ -24,7 +25,10 @@ func (d productReleaseDispatch) submitKubernetes(ctx context.Context, app rollou
 	}
 	key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID, Step: notice.Step,
 		TrustGeneration: notice.TrustGeneration, HolderID: d.holder}
-	if !cmd.Restart && (token.Phase == releases.Verify || token.Phase == releases.Drain ||
+	if !cmd.Restart && token.Phase == releases.Verify {
+		return d.verifyKubernetesCandidate(ctx, app, cmd, key)
+	}
+	if !cmd.Restart && (token.Phase == releases.Drain ||
 		token.Phase == releases.Retire && cmd.Retiring == (releases.Revision{})) {
 		return d.store.SettleKubernetesCommand(ctx, app.Scope, app.ID, key, token)
 	}
@@ -62,6 +66,44 @@ func (d productReleaseDispatch) submitKubernetes(ctx context.Context, app rollou
 	}
 	_, err = d.signer.SignApprovedStep(ctx, ports.ApprovedStepRef{Key: key, Fence: fence})
 	return err
+}
+
+func (d productReleaseDispatch) verifyKubernetesCandidate(ctx context.Context, app rollout.Application,
+	cmd releases.Command, key ports.StepKey) error {
+	step, err := d.store.KubernetesRolloutStep(ctx, key, cmd.PlacementID)
+	if err != nil {
+		return err
+	}
+	if step.Application != app.ID || step.Target != cmd.Token.Target.TargetID || step.Agent != cmd.Token.Target.AgentID ||
+		step.Revision != cmd.Desired.ID || step.ImageDigest != cmd.Desired.Digest || key.Step == 0 {
+		return errcode.WORK001
+	}
+	if step.Limits.MinReady == 0 {
+		return d.store.SettleKubernetesCommand(ctx, app.Scope, app.ID, key, cmd.Token)
+	}
+	prepared := key
+	prepared.Step--
+	_, digest, err := prepareKubernetesInput(app.Scope.Ref().InstallationID, prepared, step,
+		work.ActionEnsureRevision, runtime.KubernetesPrepare, work.ID{}, 0)
+	if err != nil {
+		return err
+	}
+	evidence, err := d.store.CandidateReadiness(ctx, prepared, step.Target, step.Agent)
+	if err != nil {
+		return err
+	}
+	want := readyCandidate{
+		Operation: work.ID(key.OperationID), Agent: step.Agent, Resource: step.Service, Revision: step.Revision,
+		Prepared: prepared.Step, WorkDigest: digest, ImageDigest: step.ImageDigest,
+		Generation: work.Generation(step.Generation), Connector: true,
+	}
+	if _, ready := sustainedReadiness(evidence.Reports, evidence.NodeKey, want, step.Limits.MinReady, time.Now()); ready {
+		return d.store.SettleKubernetesCommand(ctx, app.Scope, app.ID, key, cmd.Token)
+	}
+	if time.Since(evidence.PreparedAt) > step.Limits.MinReady+readinessDeadline {
+		return d.settle(ctx, app, cmd, key, releases.Failed)
+	}
+	return stagePending(2 * time.Second)
 }
 
 func connectorCommand(cmd releases.Command) (work.ActionKind, runtime.KubernetesRevisionStage, work.ID) {

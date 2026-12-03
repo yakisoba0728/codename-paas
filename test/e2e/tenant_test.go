@@ -22,6 +22,7 @@ type tenantSeed struct {
 	Org, User, Session                 string
 	Project, Environment               string
 	OutsideProject, OutsideEnvironment string
+	ApplicationImage                   string
 	// Served runs its active revision on a Ready target with restart support, which restart plans need.
 	App, Outside, Served                      seededApp
 	Secret, BackupSecret, SourceKey, HookKey  string
@@ -86,7 +87,7 @@ func (s *tenantSeed) secrets() [][]byte {
 // organization in the installation with its own admin, membership and session, which the foreign keys of plans,
 // operations and approvals need; otherwise actor and session are the owner's.
 func (p *controlPlane) seedTenant(org, actor, session, label string, number int) (tenantSeed, error) {
-	seed := tenantSeed{Org: org, User: actor, Session: session}
+	seed := tenantSeed{Org: org, User: actor, Session: session, ApplicationImage: "registry.example.test/" + label + "-app:v1"}
 	ids, err := freshIDs("org", "user", "session", "project", "environment", "outsideProject", "outsideEnvironment",
 		"secret", "secretVersion", "backupSecret", "backupVersion", "spareSecret", "spareVersion", "sourceKey", "sourceKeyVersion",
 		"hookKey", "hookVersion", "registrySecret", "registryVersion", "notifySecret", "notifyVersion", "providerKey", "providerVersion",

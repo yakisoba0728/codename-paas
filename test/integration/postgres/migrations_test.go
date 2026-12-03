@@ -26,10 +26,19 @@ import (
 var roles = []string{"migrator", "api", "worker", "gateway", "signer", "recovery", "backup"}
 
 func TestPostgresMigrations(t *testing.T) {
-	ctx, adminDSN := testkit.Postgres(t)
-	admin := connect(t, ctx, adminDSN)
 	root, err := filepath.Abs("../../..")
 	require(t, err)
+	t.Run("APIProcessWithoutSecretFiles", func(t *testing.T) {
+		ctx, admin, dsns := migratedPostgres(t)
+		testAPIProcess(t, ctx, admin, root, dsns, false)
+	})
+	t.Run("WorkerProcessWithoutSecretFiles", func(t *testing.T) {
+		ctx, admin, dsns := migratedPostgres(t)
+		testWorkerWithoutSecretFiles(t, ctx, admin, root, dsns)
+	})
+
+	ctx, adminDSN := testkit.Postgres(t)
+	admin := connect(t, ctx, adminDSN)
 	dsns := provision(t, ctx, admin, adminDSN)
 	checkRoundTrip(t, ctx, admin, root, dsns)
 	if !t.Run("OnlineIndexMigrations", func(t *testing.T) { checkOnlineIndexMigrations(t, ctx, admin, adminDSN, root, dsns) }) {
@@ -39,9 +48,6 @@ func TestPostgresMigrations(t *testing.T) {
 		t.FailNow()
 	}
 	checkInvalidLoginRole(t, ctx, admin, dsns["api"])
-	t.Run("APIProcessWithoutSecretFiles", func(t *testing.T) { testAPIProcess(t, ctx, admin, root, dsns, false) })
-	t.Run("WorkerProcessWithoutSecretFiles", func(t *testing.T) { testWorkerWithoutSecretFiles(t, ctx, admin, root, dsns) })
-	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE")
 	runBoundaries(t, ctx, admin, dsns)
 	checkRegistry(t, ctx, admin)
 	checkAdapter(t, ctx, dsns, adminDSN, "")
@@ -54,6 +60,20 @@ func TestPostgresMigrations(t *testing.T) {
 	runSQLFixture(t, ctx, admin, dsns, "db-backup-acl.sql")
 	t.Log("db-backup-acl.sql passed")
 	t.Run("RestartOrdinals", func(t *testing.T) { testRestartOrdinals(t, ctx, admin, dsns) })
+}
+
+func migratedPostgres(t *testing.T) (context.Context, *pgx.Conn, map[string]string) {
+	t.Helper()
+	ctx, dsn := testkit.Postgres(t)
+	admin := connect(t, ctx, dsn)
+	dsns := provision(t, ctx, admin, dsn)
+	envfile := migrationEnv(t, dsns["migrator"], "codename_migrator")
+	migrationDir, err := filepath.Abs("../../../db/migrations")
+	require(t, err)
+	require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", envfile, "-dir", migrationDir,
+		"-table", "codename_migrations.goose_db_version", "-timeout", "30s", "up"))
+	checkRegistry(t, ctx, admin)
+	return ctx, admin, dsns
 }
 
 func TestPostgresRoleRegistry(t *testing.T) {
