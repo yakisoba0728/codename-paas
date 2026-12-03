@@ -32,7 +32,9 @@ func testAdmissionBoundary(t *testing.T, connector client.Interface, namespace s
 			{"UnsignedVolume", "볼륨", func(p *core.PodSpec) {
 				p.Volumes = []core.Volume{{Name: "extra", VolumeSource: core.VolumeSource{EmptyDir: &core.EmptyDirVolumeSource{}}}}
 			}},
-			{"UnspecifiedAccount", "ServiceAccount", func(p *core.PodSpec) { p.ServiceAccountName = "" }},
+			{"UnspecifiedAccount", "ServiceAccount", func(p *core.PodSpec) {
+				p.ServiceAccountName, p.DeprecatedServiceAccount = "", ""
+			}},
 			{"UnspecifiedAutomount", "자동 마운트", func(p *core.PodSpec) { p.AutomountServiceAccountToken = nil }},
 			{"UnsignedConfigSource", "환경 변수 참조", func(p *core.PodSpec) {
 				p.Containers[0].EnvFrom = []core.EnvFromSource{{ConfigMapRef: &core.ConfigMapEnvSource{
