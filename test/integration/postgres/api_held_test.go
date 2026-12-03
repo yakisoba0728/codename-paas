@@ -116,7 +116,7 @@ func (f *apiFixture) checkHeldRetry(t *testing.T, admin *pgx.Conn, ctx context.C
 	var view server.Operation
 	f.call(t, false, "GET", "/api/v1/operations/"+work.ID(op.ID).String(), sessionToken, nil, 200, &view)
 	if view.Status == nil || view.Status.Phase != server.OperationPhaseHeld ||
-		view.Status.Reason == nil || *view.Status.Reason != server.RiskEscalated || view.Status.Problem == nil ||
+		view.Status.Reason == nil || *view.Status.Reason != server.OperationStatusReasonRiskEscalated || view.Status.Problem == nil ||
 		view.Status.Problem.Title != "승인 뒤 위험 상향" ||
 		view.Status.Problem.Detail != "승인 등급 change → 현재 등급 sensitive, 공개 노출" {
 		t.Fatalf("unexpected held operation response: %+v", view.Status)
