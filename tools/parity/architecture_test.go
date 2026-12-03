@@ -28,10 +28,11 @@ func TestArchitectureDetectsUnmatchedOperationsAndToolsets(t *testing.T) {
 	}{
 		{nil, architectureSample, known, "operation absent from OpenAPI"},
 		{Catalog{op}, "#### A.9.1 작업표\n", known, "absent from A.9.1"},
-		{Catalog{op}, architectureSample, "F-APP-002\n", "absent from PRD"},
+		{Catalog{op}, architectureSample, "F-APP-002 v0.1\n", "absent from PRD"},
 		{Catalog{op}, strings.Replace(architectureSample, "config + read", "routes + read", 1), known, "surface differs"},
 		{Catalog{op}, strings.Replace(architectureSample, "v0.1", "v0.2", 1), known, "surface differs"},
 		{Catalog{op}, strings.Replace(architectureSample, "웹 v0.2", "anything", 1), known, "web token"},
+		{Catalog{op}, architectureSample, known + "F-API-999\n", "missing or invalid PRD first release"},
 		{Catalog{op}, architectureSample, known + "F-API-999 v0.1\n", "F-API-999: v0.1 PRD feature absent"},
 		{Catalog{op}, architectureSample, "F-APP-001 v0.1\n", "F-API-001 absent from PRD"},
 	} {

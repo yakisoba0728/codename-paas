@@ -2,6 +2,7 @@ package contract_test
 
 import (
 	"bufio"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -80,8 +81,9 @@ func checkProblemResponse(t *testing.T, operation, status string, media *openapi
 		value, _ := example.Value.Value.(map[string]any)
 		code, _ := value["code"].(string)
 		entry, ok := errcode.Lookup(errcode.Code(code))
-		if !ok || entry.HTTPStatus == 0 || status != "default" && strconv.Itoa(entry.HTTPStatus) != status ||
-			value["retryable"] != entry.Retryable {
+		httpStatus := strconv.Itoa(entry.HTTPStatus)
+		if !ok || entry.HTTPStatus == 0 || status != "default" && httpStatus != status ||
+			fmt.Sprint(value["status"]) != httpStatus || value["retryable"] != entry.Retryable {
 			t.Errorf("%s: %s Problem example %s disagrees with error registry (%s)", operation, status, name, code)
 		}
 	}

@@ -172,23 +172,23 @@ func readFeatures(reader io.Reader) (map[string]string, error) {
 		line := scanner.Text()
 		columns := strings.Split(line, "|")
 		if len(columns) > 6 && featureID.MatchString(strings.TrimSpace(columns[1])) {
-			line = strings.TrimSpace(columns[1]) + " " + strings.TrimSpace(columns[5])
+			release := strings.TrimSpace(columns[5])
+			if release == "" {
+				release = "-"
+			}
+			line = strings.TrimSpace(columns[1]) + " " + release
 		}
 		fields := strings.Fields(line)
 		if len(fields) == 0 || !featureID.MatchString(fields[0]) {
 			continue
 		}
-		release := "-"
-		if len(fields) == 2 {
-			release = fields[1]
-		}
-		if len(fields) > 2 || release != "-" && !releaseToken.MatchString(release) {
-			return nil, fmt.Errorf("%s: invalid PRD first release", line)
+		if len(fields) != 2 || fields[1] != "-" && !releaseToken.MatchString(fields[1]) {
+			return nil, fmt.Errorf("%s: missing or invalid PRD first release", line)
 		}
 		if _, duplicate := features[fields[0]]; duplicate {
 			return nil, fmt.Errorf("%s: duplicate PRD feature ID", fields[0])
 		}
-		features[fields[0]] = release
+		features[fields[0]] = fields[1]
 	}
 	return features, scanner.Err()
 }
