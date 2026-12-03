@@ -176,6 +176,14 @@ func (tx *SigningStepTx) kubernetesEvidence(ctx context.Context) (KubernetesStep
 	return e, rows.Err()
 }
 
+// PlacedRevision reads what a revision of the step's service declares for the
+// step's placement. The signer asks only for the revision a verified node
+// report names.
+func (tx *SigningStepTx) PlacedRevision(ctx context.Context, step KubernetesStepEvidence, revision ports.ID) (PlacedRevision, error) {
+	placed, err := loadPlacedRevision(ctx, tx.tx, tx.key.OrganizationID, step.Placement, step.Service, revision)
+	return placed, rowError("could not read the restored connector revision", err)
+}
+
 func (tx *SigningStepTx) bindApprover(ctx context.Context) error {
 	_, err := tx.tx.Exec(ctx, `
 SELECT set_config('app.subject_id', principal_user_id::text, true)
