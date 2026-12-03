@@ -40,7 +40,9 @@ func ApplyIntent(plan model.ChangePlan, metadata Metadata, approval work.ID) (po
 		IfMatch    string
 		ApprovalID work.ID
 	}{plan.ID, ETag(plan.Digest), approval})
-	return ports.ActionIntent{Action: applyAction, Resource: metadata.Resource, Digest: digest}, err
+	// If-Match in the digest already binds the reviewed generations and fence.
+	target := ports.ScopedResource{Scope: metadata.Resource.Scope, Resource: work.ResourceRef{ID: metadata.Resource.Resource.ID}}
+	return ports.ActionIntent{Action: applyAction, Resource: target, Digest: digest}, err
 }
 
 func (s *Service) Apply(ctx context.Context, request ApplyRequest) (ApplyResult, error) {
@@ -171,7 +173,11 @@ func (s *Service) loadApplication(ctx context.Context, tx ports.TenantTx, rows R
 	if plan.Digest != input.match {
 		return errcode.PLAN001
 	}
-	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, input.request.Scope.Subject(), plan.Action, metadata.Resource, metadata.Input)
+	typedInput := metadata.Input
+	if plan.Phase == model.PlanApplied && ports.IsSupplyPlan(plan.Action) {
+		typedInput = nil
+	}
+	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, input.request.Scope.Subject(), plan.Action, metadata.Resource, typedInput)
 	if err != nil {
 		return err
 	}
@@ -318,13 +324,13 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 	if err != nil {
 		return ApplyResult{}, err
 	}
-	outboxID, err := s.newID()
-	if err != nil {
-		return ApplyResult{}, err
-	}
+	rule, _ := policy.Lookup(input.plan.Action)
 	op := model.Operation{
 		ID: model.OperationID(id), Scope: input.plan.Scope, PlanID: input.plan.ID, Action: input.plan.Action,
 		Status: model.PhaseChange{Phase: model.OperationQueued}, Generation: 1,
+	}
+	if registry, ok := s.registry.(TransactionRegistry); rule.CompletesOnApply || (ok && registry.CompletesInTransaction(tx, op.Action)) {
+		op.Status.Phase = model.OperationSucceeded
 	}
 	if err := s.writeOperation(ctx, tx, rows, input, op); err != nil {
 		return ApplyResult{}, err
@@ -332,13 +338,20 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 	if err := handler(ctx, tx, input.plan); err != nil {
 		return ApplyResult{}, err
 	}
-	notice := ports.DispatchNotice{
-		DispatchRef: ports.DispatchRef{OrganizationID: op.Scope.OrganizationID, OutboxID: outboxID},
-		OperationID: op.ID, Step: 1, TrustGeneration: input.meta.TrustGeneration,
+	if op.Status.Phase == model.OperationQueued {
+		outboxID, err := s.newID()
+		if err != nil {
+			return ApplyResult{}, err
+		}
+		notice := ports.DispatchNotice{
+			DispatchRef: ports.DispatchRef{OrganizationID: op.Scope.OrganizationID, OutboxID: outboxID},
+			OperationID: op.ID, Step: 1, TrustGeneration: input.meta.TrustGeneration,
+		}
+		if err := tx.Outbox().InsertNotice(ctx, notice); err != nil {
+			return ApplyResult{}, err
+		}
 	}
-	if err := tx.Outbox().InsertNotice(ctx, notice); err != nil {
-		return ApplyResult{}, err
-	}
+
 	return ApplyResult{Plan: input.plan, Operation: op}, rows.PutIdempotency(ctx, input.ref, IdempotencyRecord{
 		Digest: input.hash, PlanID: op.PlanID, OperationID: op.ID, ExpiresAt: input.now.Add(idempotencyTTL),
 	})

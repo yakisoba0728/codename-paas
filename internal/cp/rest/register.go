@@ -12,7 +12,10 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/codename-dev/codename/internal/cp/rest/middleware"
+	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 )
 
@@ -57,8 +60,7 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 		return nil, err
 	}
 	for key, op := range operations {
-		if (isReleasePolicy(op.policy) && deps.Releases == nil) || (isPlanPolicy(op.policy) && deps.PlanOperations == nil) ||
-			(isApprovalOperation(op.id) && (deps.Releases == nil || deps.PlanOperations == nil || deps.Identity == nil)) {
+		if !deps.exposes(op) {
 			delete(operations, key)
 		}
 	}
@@ -73,11 +75,58 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 		return nil, err
 	}
 	var receive ReceiveWebhook
-	if config.publicExposure() {
+	if config.publicExposure() && operations[routeKey{http.MethodPost, webhookPath}].surface == webhook {
 		receive = deps.ReceiveWebhook
 	}
 	listeners.webhook = webhookRouter(receive)
 	return listeners, nil
+}
+
+func (d Dependencies) exposes(op operation) bool {
+	switch {
+	case isHierarchyOperation(op.id, op.policy):
+		return d.Identity != nil && d.Hierarchy != nil
+	case op.id == "planAppRestart":
+		return d.PlanAppRestart != nil
+	case isBackupRead(op.id):
+		return d.BackupResources != nil
+	case isBackupConfiguration(op.id):
+		return d.PlanOperations != nil && d.BackupResources != nil
+	case edgeOperation(op.id):
+		return d.Edge != nil && d.Edge.Inventory != nil
+	case specOperation(op.id):
+		return d.Edge != nil && d.Edge.Specs != nil
+	case plans.EdgeConfiguration(model.Action(op.id)):
+		return d.Edge != nil && d.Edge.ConfigurationTarget != nil && d.PlanOperations != nil
+	case isSupplyOperation(op.id):
+		return !missingSupply(op.id, d)
+	case fleetPolicy(op.id, op.policy):
+		return d.exposesFleet(op.id)
+	case isApprovalOperation(op.id):
+		return d.Releases != nil && d.PlanOperations != nil && d.Identity != nil
+	case isReleasePolicy(op.policy):
+		return d.Releases != nil
+	case isPlanPolicy(op.policy):
+		return d.PlanOperations != nil
+	default:
+		return true
+	}
+}
+
+func (d Dependencies) exposesFleet(action string) bool {
+	if d.Fleet == nil {
+		return false
+	}
+	switch {
+	case model.FleetPlan(model.Action(action)):
+		return d.Fleet.Subjects != nil && d.PlanOperations != nil
+	case action == "approveEnrollment":
+		return d.Fleet.Enrollment != nil && d.Identity != nil
+	case action == "explainPlacement":
+		return d.Fleet.Placement != nil
+	default:
+		return d.Fleet.Reader != nil
+	}
 }
 
 type operation struct {
@@ -100,6 +149,9 @@ func catalog(doc *openapi3.T) (map[routeKey]operation, error) {
 			policy, _ := contract.Extensions["x-codename-policy"].(string)
 			if err := checkExposure(entry, strict, contract, policy); err != nil {
 				return nil, fmt.Errorf("%s: %w", contract.OperationID, err)
+			}
+			if entry.surface == webhook && (method != http.MethodPost || path != webhookPath) {
+				return nil, errors.New("GitHub webhook contract does not match the raw-body route")
 			}
 			route := routers.Route{Spec: doc, Path: path, PathItem: item, Method: method, Operation: contract}
 			operations[routeKey{method, path}] = operation{entry, route, policy}
@@ -126,14 +178,30 @@ func checkExposure(entry exposure, strict reflect.Type, contract *openapi3.Opera
 	case management:
 		if contract.Servers == nil && (policy == "human" || policy == "human-fresh-mfa" ||
 			policy == "credentials" || policy == "login-proof" ||
-			policy == "human-mfa" || isReleasePolicy(policy) || isPlanPolicy(policy) ||
-			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy)) {
+			policy == "human-mfa" || backupExposurePolicy(entry.id, policy) || isReleasePolicy(policy) || isPlanPolicy(policy) || fleetPolicy(entry.id, policy) ||
+			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy) || isHierarchyOperation(entry.id, policy) || supplyPolicy(entry.id, policy) || edgeExposurePolicy(entry.id, policy)) {
 			return nil
 		}
 	case webhook:
-		return errors.New("webhook exposure requires a raw-body handler")
+		if entry.id == "receiveGitHubWebhook" && policy == "github-signed-trigger" &&
+			contract.Servers != nil && len(*contract.Servers) == 1 {
+			return nil
+		}
 	}
 	return errors.New("operation policy or server does not match the listener")
+}
+
+func backupExposurePolicy(action, permission string) bool {
+	return (isBackupConfiguration(action) && permission == "backups:write") ||
+		(isBackupRead(action) && (permission == "backups:read" || permission == "applications:read"))
+}
+
+func edgeExposurePolicy(action, permission string) bool {
+	if !edgeOperation(action) && !specOperation(action) && !plans.EdgeConfiguration(model.Action(action)) {
+		return false
+	}
+	rule, ok := policy.Lookup(model.Action(action))
+	return ok && rule.Permission == permission
 }
 
 func verificationPolicy(operation, policy string) bool {
@@ -187,6 +255,9 @@ func boundary(origin middleware.Origin, op operation, next http.Handler) http.Ha
 		if err := origin.Check(r); err != nil {
 			writeProblem(w, r, err)
 			return
+		}
+		if isStreamOperation(op.id) {
+			w.Header().Add("Vary", "Accept")
 		}
 		data, err := validateRequest(w, r, op)
 		if err != nil {

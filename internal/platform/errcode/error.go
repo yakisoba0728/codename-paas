@@ -78,14 +78,15 @@ func Retryable(err error) bool {
 
 // Problem carries only fields safe for RFC 9457 projection.
 type Problem struct {
-	Type      string `json:"type"`
-	Title     string `json:"title"`
-	Status    int    `json:"status"`
-	Detail    string `json:"detail"`
-	Instance  string `json:"instance"`
-	Code      Code   `json:"code"`
-	RequestID string `json:"requestId"`
-	Retryable bool   `json:"retryable"`
+	Type                 string `json:"type"`
+	Title                string `json:"title"`
+	Status               int    `json:"status"`
+	Detail               string `json:"detail"`
+	Instance             string `json:"instance"`
+	Code                 Code   `json:"code"`
+	RequestID            string `json:"requestId"`
+	Retryable            bool   `json:"retryable"`
+	FirstAvailableCursor string `json:"firstAvailableCursor,omitempty"`
 }
 
 // ToProblem requires a server-generated request ID.

@@ -18,13 +18,14 @@ type (
 )
 
 type ResolvedPlacement struct {
-	Docker        *DockerPlacement
-	Resource      ResourceRef
-	Target        TargetRef
-	ApplicationID ID
-	RevisionID    ID
-	ImageDigest   Digest
-	Kubernetes    *KubernetesPlacement
+	Docker         *DockerPlacement
+	Resource       ResourceRef
+	Target         TargetRef
+	ApplicationID  ID
+	RevisionID     ID
+	ImageDigest    Digest
+	RestartOrdinal uint64
+	Kubernetes     *KubernetesPlacement
 }
 
 func ValidResource(ref ResourceRef) bool {
@@ -46,7 +47,10 @@ func (p ResolvedPlacement) ValidRuntimePlacement() bool {
 	return false
 }
 
+const CapabilityRestart = work.CapabilityRestart
+
 type CapabilitySet struct {
+	Restart         bool
 	Runtime         work.RuntimeKind
 	Version         string
 	APIVersion      string
@@ -88,11 +92,12 @@ type Observation struct {
 
 // AppliedResource identifies the latest successful resource step and the current slot revision.
 type AppliedResource struct {
-	Generation  work.Generation
-	RevisionID  ID
-	OperationID ID
-	Step        work.StepNumber
-	WorkDigest  Digest
+	Generation     work.Generation
+	RevisionID     ID
+	RestartOrdinal uint64
+	OperationID    ID
+	Step           work.StepNumber
+	WorkDigest     Digest
 }
 
 type RouteProfile = string

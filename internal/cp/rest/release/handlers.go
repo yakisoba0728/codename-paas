@@ -2,6 +2,7 @@ package release
 
 import (
 	"context"
+	"github.com/codename-dev/codename/internal/cp/rest/internal/representation"
 	"strconv"
 	"time"
 
@@ -17,6 +18,11 @@ func (s *Service) PlanAppDeploy(ctx context.Context, actor ports.Principal, req 
 	body, err := s.plan(ctx, actor, Application{req.OrgId, req.ProjectId, req.EnvironmentId, req.AppId},
 		"planAppDeploy", req.Params.IdempotencyKey, req.Body)
 	return server.PlanAppDeploy201JSONResponse{PlanCreatedJSONResponse: body}, err
+}
+
+func (s *Service) PlanAppRestart(ctx context.Context, actor ports.Principal, req server.PlanAppRestartRequestObject) (server.PlanCreatedJSONResponse, error) {
+	return s.plan(ctx, actor, Application{req.OrgId, req.ProjectId, req.EnvironmentId, req.AppId},
+		"planAppRestart", req.Params.IdempotencyKey, req.Body)
 }
 
 func (s *Service) PlanReleaseRollback(ctx context.Context, actor ports.Principal, req server.PlanReleaseRollbackRequestObject) (server.PlanReleaseRollbackResponseObject, error) {
@@ -128,7 +134,7 @@ func revisionView(query ports.ReleaseQuery, row ports.RevisionRecord) (server.Re
 		Status: &server.RevisionStatus{Conditions: []server.Condition{}, Phase: server.CommonPhaseReady, ObservedGeneration: 1},
 	}
 	var err error
-	body.Metadata.ResourceVersion, err = version(body)
+	body.Metadata.ResourceVersion, err = representation.Version(body)
 	return body, err
 }
 
@@ -158,7 +164,7 @@ func releaseView(query ports.ReleaseQuery, row ports.ReleaseRecord) (server.Rele
 			ObservedGeneration: int(row.ObservedGeneration), Placements: &placements, Targets: &targets},
 	}
 	var err error
-	body.Metadata.ResourceVersion, err = version(body)
+	body.Metadata.ResourceVersion, err = representation.Version(body)
 	return body, err
 }
 

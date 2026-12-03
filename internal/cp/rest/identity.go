@@ -201,7 +201,7 @@ func (h *IdentityHandlers) stepUpIntent(ctx context.Context, body server.StepUpI
 		if err != nil {
 			return ports.ActionIntent{}, err
 		}
-		return plans.ApprovalIntent(ref, items, false)
+		return plans.ApprovalBatchIntent(ref, items)
 	}
 	if body.RequestDigest == nil {
 		return ports.ActionIntent{}, errcode.REQ006

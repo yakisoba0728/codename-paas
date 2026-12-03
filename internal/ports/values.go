@@ -50,6 +50,7 @@ type DispatchRef struct {
 
 type DispatchNotice struct {
 	DispatchRef
+	BackupJob       bool
 	OperationID     OperationID
 	Step            work.StepNumber
 	TrustGeneration work.Generation

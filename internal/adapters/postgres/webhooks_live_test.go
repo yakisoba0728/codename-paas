@@ -238,6 +238,7 @@ func checkGitHubTransitions(t *testing.T, ctx context.Context, api *Store, ref m
 		if added[0] == added[1] {
 			t.Fatalf("전이 %d의 웹훅·폴링 경합에서 하나만 접수해야 함: %v", i+2, added)
 		}
+		checkGitHubObservationClock(t, ctx, api, ref, actor, poll, int64(i+2))
 	}
 	current := initial
 	current.LookupStartedAt = initial.LookupStartedAt.Add(8 * time.Second)
@@ -246,6 +247,7 @@ func checkGitHubTransitions(t *testing.T, ctx context.Context, api *Store, ref m
 	if added {
 		t.Fatal("원문 보존 기간 이후 현재 head 재전달로 작업이 추가됨")
 	}
+	checkGitHubObservationClock(t, ctx, api, ref, actor, current, 3)
 	stale := current
 	stale.Revision.Commit = alternate
 	stale.LookupStartedAt = current.LookupStartedAt.Add(-time.Second)
@@ -254,6 +256,32 @@ func checkGitHubTransitions(t *testing.T, ctx context.Context, api *Store, ref m
 	if added {
 		t.Fatal("이전에 시작한 조회가 더 최근에 확인한 head를 덮어씀")
 	}
+}
+
+func checkGitHubObservationClock(t *testing.T, ctx context.Context, api *Store, ref model.ScopeRef, actor ports.Principal,
+	observation ports.GitHubHeadObservation, transition int64) {
+	t.Helper()
+	scope, err := model.NewTenantScope(actor, work.ScopeOrganization, model.ScopeRef{
+		InstallationID: ref.InstallationID, OrganizationID: ref.OrganizationID,
+	})
+	requireOK(t, err)
+	err = api.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		key := sqlgen.LockGitHubHeadParams{
+			OrgID: postgresID(ref.OrganizationID), SourceID: postgresID(ports.ID(observation.Revision.Source)),
+			SourceRef: string(observation.Revision.Ref),
+		}
+		head, err := tx.(*tenantTx).queries.LockGitHubHead(ctx, key)
+		if err != nil {
+			return err
+		}
+		if head.TransitionNo != transition || head.HeadSha != observation.Revision.Commit ||
+			!head.LookupStartedAt.Time.Equal(observation.LookupStartedAt.Truncate(time.Microsecond)) {
+			t.Errorf("같은 SHA에서는 조회 시작 시각만 전진해야 함: 저장한 head %+v, 기대 전이 %d와 시각 %v",
+				head, transition, observation.LookupStartedAt)
+		}
+		return nil
+	})
+	requirePlanSQL(t, err)
 }
 
 func checkWebhookAccepted(t *testing.T, ctx context.Context, worker *Store, org, actor work.ID, want int) {
