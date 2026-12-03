@@ -42,14 +42,12 @@ func (f *apiFixture) applyHumanPlan(t *testing.T, admin *pgx.Conn, scope model.S
 	headers["Codename-Step-Up"] = prove(t, wrong)
 	wantDenial(headers, "E-AUTH-003")
 	headers = applyTag(plan)
-	headers["Codename-Confirmation"] = strings.Repeat("A", 43)
+	headers["Codename-Confirmation"] = "cdn_cf_" + strings.Repeat("A", 43)
 	wantDenial(headers, "E-APPROVAL-002")
 
 	var before int
 	require(t, admin.QueryRow(f.ctx, `SELECT count(*) FROM codename.mfa_consumptions m
-JOIN codename.step_up_challenges c ON c.id=m.challenge_id
-JOIN codename.human_sessions s ON s.id=c.session_id
-WHERE s.user_id=$1 AND c.operation_id='applyChangePlan'`, f.subject).Scan(&before))
+JOIN codename.human_sessions s ON s.id=m.session_id WHERE s.user_id=$1`, f.subject).Scan(&before))
 	headers = applyTag(plan)
 	headers["Codename-Step-Up"] = prove(t, intent)
 	badMatch := applyTag(plan)
@@ -66,9 +64,7 @@ WHERE s.user_id=$1 AND c.operation_id='applyChangePlan'`, f.subject).Scan(&befor
 	f.callHeaders(t, false, "POST", path, token, input, headers, 409, nil)
 	var consumed, approvals int
 	require(t, admin.QueryRow(f.ctx, `SELECT (SELECT count(*) FROM codename.mfa_consumptions m
-JOIN codename.step_up_challenges c ON c.id=m.challenge_id
-JOIN codename.human_sessions s ON s.id=c.session_id
-WHERE s.user_id=$1 AND c.operation_id='applyChangePlan'),
+JOIN codename.human_sessions s ON s.id=m.session_id WHERE s.user_id=$1),
 (SELECT count(*) FROM codename.approvals WHERE org_id=$2 AND plan_id=$3)`, f.subject, f.org, plan.Metadata.Uid).Scan(&consumed, &approvals))
 	if consumed != before+1 || approvals != 0 {
 		t.Fatalf("human apply consumed %d proofs and left %d approval rows", consumed-before, approvals)

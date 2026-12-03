@@ -100,11 +100,6 @@ func networkFlag(op operation) string {
 }
 
 func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string, op operation) error {
-	fromStdin, _ := cmd.Flags().GetBool("from-stdin")
-	totpStdin, _ := cmd.Flags().GetBool("totp-stdin")
-	if fromStdin && totpStdin {
-		return issue(errcode.CLI001, "arguments", "")
-	}
 	if op.ID == "streamOperation" || op.ID == "applyChangePlan" || op.Flow == "plan-apply" {
 		if err := validateWait(cmd); err != nil {
 			return err
@@ -412,6 +407,9 @@ func readStdin(cmd *cobra.Command, maximum int64) ([]byte, error) {
 	fromStdin, _ := cmd.Flags().GetBool("from-stdin")
 	if !fromStdin {
 		return nil, issue(errcode.CLI001, "required", "--from-stdin")
+	}
+	if totpStdin, _ := cmd.Flags().GetBool("totp-stdin"); totpStdin {
+		return nil, issue(errcode.CLI001, "arguments", "")
 	}
 	value, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maximum+1))
 	if err != nil || len(value) == 0 || int64(len(value)) > maximum {

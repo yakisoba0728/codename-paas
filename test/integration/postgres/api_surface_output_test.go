@@ -96,10 +96,10 @@ FROM codename.services WHERE org_id=$4 AND application_id=$5 ORDER BY id LIMIT 1
 }
 
 func (s *surfaces) destructiveConfirmation(t *testing.T) {
-	plan := s.plan(t, s.application+"/scale/plan", s.token, server.ScalePlan{
-		BaseGeneration: 2, PlacementRef: server.UID(s.placement), Replicas: 0,
-	}, 201)
-	if plan.Status.SubjectName == nil || *plan.Status.SubjectName != "rest-app" {
+	const name = "parity-confirm-app"
+	app := s.seedUnusedApplication(t, name)
+	plan := s.plan(t, s.environment+"/applications/"+app.String()+"/delete/plan", s.token, server.BaseGeneration{BaseGeneration: 1}, 201)
+	if plan.Status.SubjectName == nil || *plan.Status.SubjectName != name {
 		t.Fatalf("계획 대상 이름 누락 또는 불일치: %v", plan.Status.SubjectName)
 	}
 	var stdout, stderr bytes.Buffer
@@ -111,11 +111,14 @@ func (s *surfaces) destructiveConfirmation(t *testing.T) {
 	options.CanPrompt = true
 	prompted := false
 	options.ReadConfirmation = func(prompt string) (string, error) {
-		prompted = strings.Contains(prompt, "rest-app")
-		return "rest-app", nil
+		prompted = strings.Contains(prompt, name)
+		return name, nil
 	}
 	stdout.Reset()
-	if exit := cli.Run(s.ctx, args, options); exit != 0 || !prompted {
+	stderr.Reset()
+	proof := s.applyProof(t, plan, s.ref, app)
+	options.Stdin = strings.NewReader(proof + "\n")
+	if exit := cli.Run(s.ctx, append(slices.Clone(args), "--step-up-stdin"), options); exit != 0 || !prompted {
 		t.Fatalf("파괴적 계획 확인 뒤 적용 종료 %d, 프롬프트 %v", exit, prompted)
 	}
 	stdout.Reset()

@@ -24,7 +24,7 @@ const postgresImage = "docker.io/library/postgres:18.7@sha256:64c8b0d31e4ab6ea66
 // Postgres starts the pinned bundle and returns a short-lived loopback DSN.
 func Postgres(t testing.TB) (context.Context, string) {
 	t.Helper()
-	return PostgresWithTimeout(t, 3*time.Minute)
+	return PostgresWithTimeout(t, liveTimeout)
 }
 
 // PostgresWithTimeout starts the same fixture with a configurable observation window.
@@ -37,7 +37,7 @@ func PostgresWithTimeout(t testing.TB, timeout time.Duration) (context.Context, 
 // PostgresContainer also provides the isolated container for tests that run local root commands.
 func PostgresContainer(t testing.TB) (context.Context, string, testcontainers.Container) {
 	t.Helper()
-	return postgresWithContainer(t, 3*time.Minute)
+	return postgresWithContainer(t, liveTimeout)
 }
 
 func postgresWithContainer(t testing.TB, timeout time.Duration) (context.Context, string, testcontainers.Container) {

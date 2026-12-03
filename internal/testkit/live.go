@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	runPrefix = "cn-r0b2-"
-	runLabel  = "codename.example/test-run"
-	gateLabel = "codename.example/ir0-gate"
+	runPrefix   = "cn-r0b2-"
+	runLabel    = "codename.example/test-run"
+	gateLabel   = "codename.example/ir0-gate"
+	liveTimeout = 3 * time.Minute
 )
 
 // TerminationSignal requests graceful shutdown of a fixture process.
@@ -33,7 +34,7 @@ type liveRun struct {
 
 func newLiveRun(t testing.TB, toggle string) liveRun {
 	t.Helper()
-	return newLiveRunWithTimeout(t, toggle, 3*time.Minute)
+	return newLiveRunWithTimeout(t, toggle, liveTimeout)
 }
 
 func newLiveRunWithTimeout(t testing.TB, toggle string, timeout time.Duration) liveRun {
