@@ -9,19 +9,21 @@ import (
 )
 
 var exposedOperations = map[string]exposure{
-	"GetAccess":           {management, "getAccess"},
-	"StartLogin":          {management, "startLogin"},
-	"FinishLogin":         {management, "finishLogin"},
-	"Reauthenticate":      {management, "reauthenticate"},
-	"Logout":              {management, "logout"},
-	"GetSession":          {management, "getSession"},
-	"GetOperation":        {management, "getOperation"},
-	"StartStepUp":         {management, "startStepUp"},
-	"FinishStepUp":        {management, "finishStepUp"},
-	"CreateToken":         {management, "createToken"},
-	"GetOnboardingStatus": {unix, "getOnboardingStatus"},
-	"BootstrapBegin":      {unix, "bootstrapBegin"},
-	"BootstrapComplete":   {unix, "bootstrapComplete"},
+	"GetAccess":             {management, "getAccess"},
+	"StartLogin":            {management, "startLogin"},
+	"FinishLogin":           {management, "finishLogin"},
+	"Reauthenticate":        {management, "reauthenticate"},
+	"Logout":                {management, "logout"},
+	"GetSession":            {management, "getSession"},
+	"GetOperation":          {management, "getOperation"},
+	"StartStepUp":           {management, "startStepUp"},
+	"FinishStepUp":          {management, "finishStepUp"},
+	"CreateToken":           {management, "createToken"},
+	"VerifyRoute":           {management, "verifyRoute"},
+	"VerifyProviderAccount": {management, "verifyProviderAccount"},
+	"GetOnboardingStatus":   {unix, "getOnboardingStatus"},
+	"BootstrapBegin":        {unix, "bootstrapBegin"},
+	"BootstrapComplete":     {unix, "bootstrapComplete"},
 }
 
 func (s *strictServer) GetAccess(ctx context.Context, request server.GetAccessRequestObject) (server.GetAccessResponseObject, error) {
@@ -53,6 +55,12 @@ func (s *strictServer) FinishStepUp(ctx context.Context, request server.FinishSt
 }
 func (s *strictServer) CreateToken(ctx context.Context, request server.CreateTokenRequestObject) (server.CreateTokenResponseObject, error) {
 	return s.createToken(ctx, request)
+}
+func (s *strictServer) VerifyRoute(ctx context.Context, request server.VerifyRouteRequestObject) (server.VerifyRouteResponseObject, error) {
+	return s.verifyRoute(ctx, request)
+}
+func (s *strictServer) VerifyProviderAccount(ctx context.Context, request server.VerifyProviderAccountRequestObject) (server.VerifyProviderAccountResponseObject, error) {
+	return s.verifyProviderAccount(ctx, request)
 }
 func (s *strictServer) GetOnboardingStatus(ctx context.Context, request server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
 	return s.getOnboardingStatus(ctx, request)

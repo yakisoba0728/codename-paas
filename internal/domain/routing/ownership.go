@@ -30,6 +30,10 @@ func IssueDNSChallenge(spec RouteSpec, expiresAt time.Time) (DNSChallenge, error
 	}, nil
 }
 
+func (c DNSChallenge) MatchesRoute(org, route runtime.ID) bool {
+	return c.claim.Organization == org && c.claim.Route == route && c.value != ""
+}
+
 func (c DNSChallenge) Record() (name, value string) {
 	return verificationLabel + string(c.claim.Host), c.value
 }

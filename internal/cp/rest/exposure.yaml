@@ -9,6 +9,8 @@ management:
   - startStepUp
   - finishStepUp
   - createToken
+  - verifyRoute
+  - verifyProviderAccount
 unix:
   - getOnboardingStatus
   - bootstrapBegin
