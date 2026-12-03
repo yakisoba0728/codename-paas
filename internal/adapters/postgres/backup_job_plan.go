@@ -61,7 +61,7 @@ func (BackupJobPlans) Evaluate(ctx context.Context, tx ports.TenantTx, action mo
 	}
 	generation := work.Generation(1) // The artifact is immutable. Verification adds observations.
 	if action == BackupCreateAction {
-		generation = work.Generation(review.PolicyGeneration)
+		generation = work.Generation(unsignedCounter(review.PolicyGeneration))
 	}
 	credential, err := db.SecretVersion(ctx, review.Credential)
 	if err != nil || credential.Purpose != "backup" {

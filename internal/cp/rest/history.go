@@ -51,7 +51,7 @@ func (s *strictServer) history(ctx context.Context, action model.Action, query p
 		return nil, nil, err
 	}
 	query.Before, query.BeforeID, query.BeforeOrg, query.BeforeKind = page.after.At, page.after.ID, page.after.Organization, page.after.Kind
-	query.Limit = int32(page.limit + 1)
+	query.Limit = page.limit + 1
 	orgs := []work.ID{query.Scope.OrganizationID}
 	if orgs[0] == (work.ID{}) {
 		orgs, err = s.memberOrganizations(ctx)
@@ -75,7 +75,7 @@ func (s *strictServer) history(ctx context.Context, action model.Action, query p
 		slices.SortFunc(items, historyOrder)
 		items = items[:min(len(items), int(query.Limit))]
 	}
-	if len(items) <= page.limit {
+	if len(items) <= int(page.limit) {
 		return items, nil, nil
 	}
 	last := items[page.limit-1]
