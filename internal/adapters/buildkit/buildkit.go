@@ -15,6 +15,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
@@ -22,7 +23,7 @@ const (
 	Image = "docker.io/moby/buildkit:v0.35.1-rootless@sha256:7d02292556e66feea6d2d89b7ec143503b57e4f59a4efc6b7ece8547e4d3e5be"
 
 	resourcePrefix = "cdn-build-"
-	buildTimeout   = 20 * time.Minute
+	buildTimeout   = work.RunBuildTimeout
 	commandTimeout = 30 * time.Second
 	mountDir       = "/run/codename-secrets"
 	outputName     = "image.tar"
@@ -158,6 +159,10 @@ func (builder *Builder) Build(ctx context.Context, request Request) (Artifact, e
 		defer release()
 	}
 	artifact, err := builder.build(ctx, request, contextDir, volume, options)
+	if errors.Is(err, ErrCleanup) && builder.managed {
+		builder.isolation.recovered = false
+		return Artifact{}, builder.holdIsolation(err)
+	}
 	if errors.Is(context.Cause(ctx), ErrIsolationHeld) {
 		if artifact.Path != "" {
 			err = errors.Join(err, os.Remove(artifact.Path))
@@ -250,11 +255,11 @@ func (session *buildSession) run(ctx context.Context, contextDir string, secrets
 		}
 	}()
 
-	create, stop := context.WithTimeout(context.WithoutCancel(ctx), commandTimeout)
+	create, stop := context.WithTimeout(ctx, commandTimeout)
 	filter, err := session.startNetwork(create)
 	if err != nil {
 		stop()
-		return errors.Join(ErrIsolationHeld, sessionError("network setup", err))
+		return errors.Join(ErrBuildInterrupted, ErrIsolationHeld, sessionError("network setup", err))
 	}
 	_, err = session.docker(create, nil, "create",
 		"--name", session.name, "--label", "codename.build="+session.name,
@@ -269,13 +274,13 @@ func (session *buildSession) run(ctx context.Context, contextDir string, secrets
 		"--oci-worker-gc", fmt.Sprintf("--oci-worker-gc-keepstorage=0,0,%d", session.builder.cacheMaxMB))
 	stop()
 	if err != nil {
-		return sessionError("create", err)
+		return errors.Join(ErrBuildInterrupted, sessionError("create", err))
 	}
 	if _, err := session.docker(ctx, nil, "start", session.name); err != nil {
-		return sessionError("start", err)
+		return errors.Join(ErrBuildInterrupted, sessionError("start", err))
 	}
 	if err := session.ready(ctx); err != nil {
-		return sessionError("readiness", err)
+		return errors.Join(ErrBuildInterrupted, sessionError("readiness", err))
 	}
 	if err := session.checkRunningIsolation(ctx, filter); err != nil {
 		return err
@@ -289,7 +294,7 @@ func (session *buildSession) run(ctx context.Context, contextDir string, secrets
 func (session buildSession) solve(ctx context.Context, filter networkFilters, secrets []byte, ids, options []string) error {
 	if len(secrets) > 0 {
 		if _, err := session.docker(ctx, secrets, "exec", "-i", session.name, "/bin/tar", "-xf", "-", "-C", mountDir); err != nil {
-			return sessionError("secret mount", err)
+			return errors.Join(ErrBuildInterrupted, sessionError("secret mount", err))
 		}
 		clear(secrets)
 	}
@@ -310,7 +315,7 @@ func (session buildSession) solve(ctx context.Context, filter networkFilters, se
 	stop, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	if _, err := session.docker(stop, nil, "stop", "--time=10", session.name); err != nil {
-		return sessionError("stop", err)
+		return errors.Join(ErrBuildInterrupted, sessionError("stop", err))
 	}
 	return nil
 }

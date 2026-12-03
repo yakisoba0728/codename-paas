@@ -8,11 +8,11 @@ import (
 	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
-	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/platform/work"
 )
 
 // Platforms verifies the pinned manifest and reports the supported Linux architectures it advertises.
-func (client *Client) Platforms(ctx context.Context, digest ports.Digest, credential secretvalue.Value) ([]string, error) {
+func (client *Client) Platforms(ctx context.Context, digest work.Digest, credential secretvalue.Value) ([]string, error) {
 	ref := digestText(digest)
 	_, manifest, err := client.readManifest(ctx, ref, ref, credential)
 	if err != nil {

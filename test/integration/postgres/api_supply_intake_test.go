@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
-	"github.com/codename-dev/codename/internal/adapters/registry"
+	"github.com/codename-dev/codename/internal/adapters/registry/attestation"
 	"github.com/codename-dev/codename/internal/domain/audit"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/plans"
@@ -59,7 +59,7 @@ FROM codename.applications WHERE org_id=$1 AND name='scoped-ci'`, ref.Organizati
 	fixture.signature = priv
 	fixture.exec(t, "UPDATE codename.installations SET issuance_locked=false WHERE id=$1", ref.InstallationID.String())
 	defer clear(priv)
-	keys := registry.OCIKeys(func(org, registry work.ID, generation work.Generation) (ed25519.PublicKey, bool) {
+	keys := attestation.OCIKeys(func(org, registry work.ID, generation work.Generation) (ed25519.PublicKey, bool) {
 		return pub, org == ref.OrganizationID && registry == fixture.registry && generation == 1
 	})
 	fixture.intake, err = store.NewSupplyIntake(ref.InstallationID, fixture.actor, id.Random{}, keys)
@@ -116,12 +116,12 @@ func (f deploymentSupplyFixture) checkOCI(t *testing.T) {
 	proof := ports.OCIApproval{Platforms: []string{"linux/amd64", "linux/arm64"}}
 	other := *job
 	other.Source.Image[0]++
-	message, err := registry.OCIApprovalMessage(other, proof.Platforms)
+	message, err := attestation.OCIApprovalMessage(other, proof.Platforms)
 	require(t, err)
 	proof.Signature = ed25519.Sign(f.signature, message)
 	_, err = f.intake.Finalize(f.ctx, ports.SupplyResult{Ref: ref, OCI: &proof})
 	expectCode(t, err, errcode.WORK001)
-	message, err = registry.OCIApprovalMessage(*job, proof.Platforms)
+	message, err = attestation.OCIApprovalMessage(*job, proof.Platforms)
 	require(t, err)
 	proof.Signature = ed25519.Sign(f.signature, message)
 	result := ports.SupplyResult{Ref: ref, OCI: &proof}

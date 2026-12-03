@@ -1,4 +1,4 @@
-package registry
+package attestation
 
 import (
 	"crypto/ed25519"

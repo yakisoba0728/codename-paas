@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
-	"github.com/codename-dev/codename/internal/adapters/registry"
+	"github.com/codename-dev/codename/internal/adapters/registry/attestation"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
@@ -204,7 +204,7 @@ func (f *r2Fixture) startR4REST(images ...work.Digest) (r4REST, postgres.SupplyI
 	bearer := f.seedR4RESTSession(raw[:], installation)
 	public, private, err := ed25519.GenerateKey(nil)
 	check(f.t, err)
-	verifier := registry.OCIKeys(func(work.ID, work.ID, work.Generation) (ed25519.PublicKey, bool) { return public, true })
+	verifier := attestation.OCIKeys(func(work.ID, work.ID, work.Generation) (ed25519.PublicKey, bool) { return public, true })
 	system := must(model.NewSubject(model.SubjectID(installation), model.SubjectSystem))
 	intake := must(store.NewSupplyIntake(installation, system, id.Random{}, verifier))
 	run, cancel := context.WithCancel(f.ctx)
@@ -296,7 +296,7 @@ func (a r4REST) deploy(app server.Application, intake postgres.SupplyIntake, key
 		a.f.t.Fatalf("incorrect approved image source: %+v", job)
 	}
 	proof := ports.OCIApproval{Platforms: []string{"linux/amd64"}}
-	proof.Signature = ed25519.Sign(key, must(registry.OCIApprovalMessage(*job, proof.Platforms)))
+	proof.Signature = ed25519.Sign(key, must(attestation.OCIApprovalMessage(*job, proof.Platforms)))
 	revision := must(intake.Finalize(a.f.ctx, ports.SupplyResult{Ref: ref, OCI: &proof}))
 	return op, revision
 }

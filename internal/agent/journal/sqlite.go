@@ -247,8 +247,7 @@ func existing(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, k
 	if err != nil {
 		return nil, false, err
 	}
-	buildRetry := workcodec.IsRunBuild(work) && result.ReceiptPhase == workcodec.Completed && result.Code == string(errcode.RUN002)
-	if work.Attempt > e.attempt && (result.ReceiptPhase == workcodec.Rejected || buildRetry) {
+	if work.Attempt > e.attempt && result.ReceiptPhase == workcodec.Rejected {
 		return acceptRetry(ctx, tx, work, keyID)
 	}
 	switch result.ReceiptPhase {

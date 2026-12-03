@@ -6,7 +6,7 @@
 
 ## 전용 빌더 에이전트
 
-전용 빌더 호스트에서는 `codename-builder.service`가 `/etc/codename/builder.env`의 `CODENAME_GATEWAY`와 `CODENAME_AGENT_RUNTIME_CONFIG_JSON`을 읽는다. 런타임 구성은 `role: "builder"`, `runtime: "docker"`, 전용 Docker의 `dockerSocket`, 등록 ID 및 `session`을 지정한다. `journalPath`는 빌더 상태 디렉터리 아래에 둔다. `builder`에는 `dockerPath`, `artifactDir`과 `egress`가 필요하다. `egress.dns`는 공개 DNS IPv4 주소이며 `egress.protected`에는 관리·CP·노드 수신기의 모든 IPv4 대역을 넣는다. 필요한 경우에만 `egress.privateRegistries`에 승인된 IPv4:포트 목록을 지정한다.
+전용 빌더 호스트에서는 `codename-builder.service`가 `/etc/codename/builder.env`의 `CODENAME_GATEWAY`와 `CODENAME_AGENT_RUNTIME_CONFIG_JSON`을 읽는다. 런타임 구성은 `role: "builder"`, `runtime: "docker"`, 전용 Docker의 `dockerSocket`, 등록 ID 및 `session`을 지정한다. `journalPath`는 빌더 상태 디렉터리 아래에 둔다. `builder`에는 `dockerPath`, `artifactDir`과 `egress`가 필요하다. `egress.dns`는 공개 DNS IPv4 주소이며 `egress.protected`에는 관리·CP·노드 수신기의 모든 IPv4 대역을 넣는다. 필요한 경우에만 `egress.privateRegistries`에 승인된 IPv4:포트 목록을 지정한다. 등록 세션에서 빌드 자격을 받으려면 `builder.sealingKeyFile`에 해당 등록의 age X25519 개인 키 파일을, `builder.sealingPublicKey`에 32바이트 공개 키의 hex 값을 지정한다.
 
 `artifactDir`은 서비스 소유의 0700 디렉터리이며, 여유 공간 판정에 출력과 캐시를 모두 반영할 수 있도록 Docker 데이터와 같은 파일시스템에 둔다. 전용 엔진에 고정 BuildKit과 네트워크 보조 이미지를 준비한다. systemd는 빌더 에이전트가 실패하면 재기동한다. 에이전트는 이전 세션을 정리하고 중단된 시도의 저널을 닫은 뒤 두 격리 층을 확인할 때까지 빌드를 보류한다.
 

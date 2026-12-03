@@ -3,9 +3,11 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 )
 
@@ -73,4 +75,48 @@ func readPermissions(permissions map[string]string) bool {
 		}
 	}
 	return permissions["contents"] == "read"
+}
+
+// WithBuildReadToken checks the application's repository claim before exposing material for delivery.
+func (c *Client) WithBuildReadToken(ctx context.Context, source Source, claim, commit string, appJWT secretvalue.Value,
+	use func(secretvalue.Value) error) error {
+	if c == nil || c.send == nil || !validCommit(commit) || use == nil {
+		return ErrInput
+	}
+	return c.withReadToken(ctx, source, appJWT, func(repo Repository, token secretvalue.Value, _ time.Time) error {
+		if "https://github.com/"+repo.FullName != claim || !validBuildToken(token) {
+			return errcode.New(errcode.RUN002, ErrRepositoryClaim)
+		}
+		if err := c.verifyCommit(ctx, source, repo.endpoint(), token, commit); err != nil {
+			return err
+		}
+		return use(token)
+	})
+}
+
+var ErrRepositoryClaim = errors.New("GitHub repository differs from the approved source claim")
+
+// RevokeBuildReadToken revokes the same short-lived credential used for checkout.
+func (c *Client) RevokeBuildReadToken(ctx context.Context, token secretvalue.Value) error {
+	if c == nil || c.send == nil || !validBuildToken(token) {
+		return ErrInput
+	}
+	const endpoint = apiOrigin + "/installation/token"
+	response, err := c.request(ctx, endpoint, endpoint, "DELETE", token, "", nil)
+	if err != nil {
+		return err
+	}
+	if response.status != 204 {
+		return ErrResponse
+	}
+	return nil
+}
+
+func validBuildToken(value secretvalue.Value) bool {
+	return value.Reveal(func(raw []byte) error {
+		if len(raw) > 255 || !tokenText.Match(raw) {
+			return ErrInput
+		}
+		return nil
+	}) == nil
 }

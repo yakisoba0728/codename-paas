@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/validate"
 )
 
 const (
@@ -34,15 +35,33 @@ func (c *Client) Checkout(ctx context.Context, source Source, appJWT secretvalue
 		return ErrInput
 	}
 	return c.withSource(ctx, source, appJWT, func(endpoint string, token secretvalue.Value) error {
-		if err := c.verifyCommit(ctx, source, endpoint, token, commit); err != nil {
-			return err
-		}
-		entries, err := c.readTree(ctx, endpoint, token, commit)
-		if err != nil {
-			return err
-		}
-		return c.stageTree(ctx, endpoint, token, entries, subdir, destination)
+		return c.checkout(ctx, source, endpoint, token, commit, subdir, destination)
 	})
+}
+
+// CheckoutWithReadToken accepts only an already issued repository token.
+func (c *Client) CheckoutWithReadToken(ctx context.Context, source Source, token secretvalue.Value, commit, subdir, destination string) error {
+	if c == nil || c.send == nil || source.RepositoryID <= 0 || !validate.GitBranch(source.Branch) ||
+		!validCommit(commit) || !filepath.IsAbs(destination) ||
+		(subdir != "" && subdir != "." && !validTreePath(subdir)) || !validBuildToken(token) {
+		return ErrInput
+	}
+	repo, err := c.repository(ctx, source.RepositoryID, token)
+	if err != nil {
+		return err
+	}
+	return c.checkout(ctx, source, repo.endpoint(), token, commit, subdir, destination)
+}
+
+func (c *Client) checkout(ctx context.Context, source Source, endpoint string, token secretvalue.Value, commit, subdir, destination string) error {
+	if err := c.verifyCommit(ctx, source, endpoint, token, commit); err != nil {
+		return err
+	}
+	entries, err := c.readTree(ctx, endpoint, token, commit)
+	if err != nil {
+		return err
+	}
+	return c.stageTree(ctx, endpoint, token, entries, subdir, destination)
 }
 
 func (c *Client) readTree(ctx context.Context, endpoint string, token secretvalue.Value, commit string) ([]treeEntry, error) {

@@ -132,10 +132,14 @@ components:
     in: internal/adapters/buildkit
   builder-wiring:
     in: internal/builder
+  agent-build:
+    in: internal/builder/agent
   github:
     in: internal/adapters/github
   registry:
     in: internal/adapters/registry
+  registry-attestation:
+    in: internal/adapters/registry/attestation
   secrets:
     in: internal/adapters/secrets
   cloudflare:
@@ -405,6 +409,7 @@ deps:
     - tailscale
     - github
     - registry
+    - registry-attestation
     - backup
     - egress
     - data-probe
@@ -533,6 +538,8 @@ deps:
     - swarm
     - traefik
     - builder
+    - agent-build
+    - github
     - runtime-planners
     - docker-planner
     - kubernetes-planner
@@ -710,10 +717,16 @@ deps:
     - registry
     - ports
     - runtime-ports
-  registry:
+  registry-attestation:
     mayDependOn:
+    - registry
     - ports
-    - model
+  agent-build:
+    mayDependOn:
+    - builder
+    - github
+    - registry
+    - runtime-ports
   secrets:
     mayDependOn:
     - ports
@@ -789,6 +802,8 @@ deps:
     mayDependOn:
     - request-proof
     - builder-wiring
+    - agent-build
+    - registry-attestation
     - data-probe
     - cp-rest
     - cp-local
