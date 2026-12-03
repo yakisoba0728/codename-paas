@@ -299,6 +299,9 @@ func TestRecoveryEmergencyCLI(t *testing.T) {
 	keys := prepareEmergencyCLIKeys(t, ctx, admin, cli)
 	cli.run(t, ctx, 1, "continue", "--recovery-kit", "/tmp/restore-kit")
 	cli.stage(t, ctx, recovery.CheckpointUnavailable, "status")
+	t.Run("ProviderCredentialRevocationIsWriteOnce", func(t *testing.T) {
+		assertEmergencyProviderRevocationIsWriteOnce(t, ctx, recoveryDSN)
+	})
 	args := []string{"unlock", "--break-glass", "--recovery-key", "/tmp/recovery-key",
 		"--reason", "checkpoint storage lost", "--operator-session-file", "/tmp/operator-session"}
 	must(t, stale.Token.Reveal(func(raw []byte) error { cli.file(t, ctx, "/tmp/operator-session", raw); return nil }))
@@ -326,6 +329,39 @@ func TestRecoveryEmergencyCLI(t *testing.T) {
 	}
 	cli.stage(t, ctx, recovery.AwaitingUnlock, "continue")
 	cli.stage(t, ctx, recovery.Unlocked, "unlock", "--recovery-key", "/tmp/recovery-key")
+}
+
+func assertEmergencyProviderRevocationIsWriteOnce(t *testing.T, ctx context.Context, login string) {
+	t.Helper()
+	conn, err := pgx.Connect(ctx, login)
+	must(t, err)
+	t.Cleanup(func() { _ = conn.Close(context.WithoutCancel(ctx)) })
+	tx, err := conn.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	_, err = tx.Exec(ctx, "SET LOCAL ROLE codename_recovery")
+	must(t, err)
+	_, err = tx.Exec(ctx, "SELECT set_config('app.installation_id',$1,true),set_config('app.org_id',$2,true)", installation.String(), restoreOrg)
+	must(t, err)
+	const version = "00000000-0000-4000-8000-000000000043"
+	const revoke = "UPDATE codename.secret_versions SET revoked_at=$3 WHERE org_id=$1 AND id=$2"
+	first := time.Now().UTC().Truncate(time.Microsecond)
+	rows, err := tx.Exec(ctx, revoke, restoreOrg, version, first)
+	must(t, err)
+	if rows.RowsAffected() != 1 {
+		t.Fatalf("recovery role could not first revoke the provider credential: %d rows", rows.RowsAffected())
+	}
+	rows, err = tx.Exec(ctx, revoke, restoreOrg, version, first.Add(time.Second))
+	must(t, err)
+	if rows.RowsAffected() != 0 {
+		t.Fatalf("recovery role rewrote the original revocation: %d rows", rows.RowsAffected())
+	}
+	var stored time.Time
+	must(t, tx.QueryRow(ctx, "SELECT revoked_at FROM codename.secret_versions WHERE org_id=$1 AND id=$2", restoreOrg, version).
+		Scan(&stored))
+	if !stored.Equal(first) {
+		t.Fatalf("revocation timestamp changed: got %s, want %s", stored, first)
+	}
 }
 
 func prepareEmergencyCLIKeys(t *testing.T, ctx context.Context, admin *pgx.Conn, cli restoreCLI) ed25519.PublicKey {

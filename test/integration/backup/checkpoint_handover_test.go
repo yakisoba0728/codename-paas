@@ -45,6 +45,7 @@ func TestCheckpointHandoverLiveMinIO(t *testing.T) {
 	newLocation := old
 	newLocation.Bucket, newLocation.CredentialGeneration = "new-checkpoint", 2
 	newID := recovery.DestinationID(newLocation.Endpoint, newLocation.Bucket)
+	assertCheckpointDestinationSubject(t, ctx, admin, newID)
 	lookup := func(target work.Digest) (recovery.HandoverReplica, error) {
 		switch target {
 		case oldID:
@@ -114,6 +115,18 @@ func TestCheckpointHandoverLiveMinIO(t *testing.T) {
 	}
 	requireError(t, store.SaveCheckpointLocation(ctx, installation, newLocation, 1, "0000000000000003"), recovery.ErrCheckpoint)
 	checkBackupAfterCheckpointTransfer(t, ctx, admin, dsn, store, location)
+}
+
+func assertCheckpointDestinationSubject(t *testing.T, ctx context.Context, admin *pgx.Conn, destination work.Digest) {
+	t.Helper()
+	const check = `SELECT codename.recovery_checkpoint_subject_valid('destination-moved', $1, $2)`
+	prefix := "installation/" + installation.String() + "/destination/"
+	var allowed, rejected bool
+	must(t, admin.QueryRow(ctx, check, prefix+destination.String(), installation).Scan(&allowed))
+	must(t, admin.QueryRow(ctx, check, prefix+(work.Digest{}).String(), installation).Scan(&rejected))
+	if !allowed || rejected {
+		t.Fatalf("destination subject validation: real=%t zero=%t", allowed, rejected)
+	}
 }
 
 func checkBackupAfterCheckpointTransfer(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn string,

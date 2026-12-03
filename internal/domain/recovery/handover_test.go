@@ -102,3 +102,33 @@ func TestFollowCheckpointHandovers(t *testing.T) {
 	_, err = recovery.FollowHandovers(t.Context(), lookup, c, work.Digest{}, installation, base, key)
 	requireError(t, err, recovery.ErrCheckpoint)
 }
+
+func TestRejectInvalidCheckpointHandoverIntents(t *testing.T) {
+	key, sign := newSigningKey(t)
+	valid, err := recovery.SignHandover(recovery.Handover{Installation: installation, Attempt: work.ID{1},
+		Source:      recovery.DestinationID("https://old.example.test", "checkpoints"),
+		Destination: recovery.DestinationID("https://new.example.test", "checkpoints"), CredentialGeneration: 2}, sign)
+	must(t, err)
+	for _, tc := range []struct {
+		name   string
+		change func(*recovery.Handover)
+	}{
+		{"zero source", func(h *recovery.Handover) { h.Source = work.Digest{} }},
+		{"zero destination", func(h *recovery.Handover) { h.Destination = work.Digest{} }},
+		{"same destination", func(h *recovery.Handover) { h.Destination = h.Source }},
+		{"zero generation", func(h *recovery.Handover) { h.CredentialGeneration = 0 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			intent := valid
+			tc.change(&intent)
+			_, err := recovery.SignHandover(intent, func([]byte) ([]byte, error) {
+				t.Error("invalid intent reached the signing key")
+				return nil, recovery.ErrCheckpoint
+			})
+			requireError(t, err, recovery.ErrCheckpoint)
+			if intent.Verify(installation, intent.Source, key) {
+				t.Fatal("restore accepted the invalid intent")
+			}
+		})
+	}
+}
