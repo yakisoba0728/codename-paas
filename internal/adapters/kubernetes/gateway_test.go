@@ -128,3 +128,40 @@ func TestGatewayRouteParentNamespace(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayListenerMatchesApprovedPlan(t *testing.T) {
+	for _, planListener := range []string{"", "different-listener"} {
+		executor, server := gatewayPolicyFixture(t, "operator", `{"from":"All"}`, "")
+		executor.config.GatewayListener = planListener
+		caps, err := executor.Capabilities(t.Context(), executor.config.Target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertGatewayPolicyDenied(t, executor, server, caps, "gateway_listener_plan")
+	}
+}
+
+func TestGatewayListenerTLSMode(t *testing.T) {
+	for _, mode := range []*gateway.TLSModeType{nil, new(gateway.TLSModeTerminate), new(gateway.TLSModePassthrough)} {
+		executor, server := gatewayPolicyFixture(t, "operator", `{"from":"All"}`, "")
+		gw, err := executor.gateway.Gateways("operator").Get(t.Context(), "fixture", meta.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gw.Spec.Listeners[0].TLS.Mode = mode
+		raw, err := json.Marshal(gw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server.put(gwPath, string(raw))
+		caps, err := executor.Capabilities(t.Context(), executor.config.Target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode != nil && *mode == gateway.TLSModePassthrough {
+			assertGatewayPolicyDenied(t, executor, server, caps, "gateway_listener_tls")
+		} else if len(caps.Diagnostics) != 0 {
+			t.Fatalf("terminating listener reported unverified: %+v", caps.Diagnostics)
+		}
+	}
+}

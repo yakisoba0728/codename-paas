@@ -10757,6 +10757,7 @@ components:
       - namespace
       - gatewayName
       - gatewayNamespace
+      - gatewayListener
       - baseGeneration
       properties:
         name:
@@ -10773,6 +10774,11 @@ components:
           $ref: '#/components/schemas/Name'
         gatewayNamespace:
           $ref: '#/components/schemas/Name'
+        gatewayListener:
+          type: string
+          pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+          minLength: 1
+          maxLength: 253
         baseGeneration:
           type: integer
           minimum: 0

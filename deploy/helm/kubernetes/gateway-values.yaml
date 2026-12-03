@@ -14,9 +14,27 @@ providers:
     statusAddress:
       service:
         enabled: false
+ports:
+  webalternate:
+    port: 8444
+    exposedPort: 444
+    expose:
+      default: true
+    protocol: TCP
 gateway:
   name: r3b-gateway
   listeners:
+    web:
+      port: 8000
+      protocol: HTTP
+      hostname: route.r3b.test
+    webalternate:
+      port: 8444
+      protocol: HTTPS
+      hostname: route.r3b.test
+      certificateRefs:
+        - kind: Secret
+          name: r3b-tls
     websecure:
       port: 8443
       protocol: HTTPS

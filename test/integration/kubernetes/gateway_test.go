@@ -53,6 +53,11 @@ func testOperatorGateway(t *testing.T, adminREST, restricted *rest.Config, admin
 		t.Fatal("backend Service was not namespace-local")
 	}
 
+	if !t.Run("QA13-002/MultiListener", func(t *testing.T) {
+		testSingleListener(t, adminGateway, restricted, config, placement)
+	}) {
+		return
+	}
 	gateways := adminGateway.GatewayV1().Gateways(operator.Name)
 	bound, err := gateways.Get(t.Context(), config.GatewayName, meta.GetOptions{})
 	check(t, err)

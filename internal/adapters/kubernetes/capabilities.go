@@ -131,6 +131,10 @@ func (e *Executor) checkIngress(ctx context.Context, c *runtime.CapabilitySet) {
 }
 
 func (e *Executor) checkGateway(ctx context.Context, c *runtime.CapabilitySet, namespaceLabels labels.Set) *gateway.Gateway {
+	if e.config.GatewayListener == "" || e.config.Listener != e.config.GatewayListener {
+		unverified(c, "gateway_listener_plan")
+		return nil
+	}
 	if !e.hasAPIs(ctx, gatewayAPI+"/v1", "gatewayclasses", "gateways", "httproutes") {
 		unverified(c, "gateway_api")
 		return nil
@@ -168,8 +172,9 @@ func (e *Executor) checkGateway(ctx context.Context, c *runtime.CapabilitySet, n
 	if listener.Hostname != nil {
 		c.GatewayHostname = string(*listener.Hostname)
 	}
-	if listener.Protocol != gateway.HTTPSProtocolType || listener.TLS == nil ||
-		len(listener.TLS.CertificateRefs) != 1 || !localCertificate(listener.TLS.CertificateRefs[0], e.config) {
+	if !terminatesHTTPS(listener) {
+		unverified(c, "gateway_listener_tls")
+	} else if len(listener.TLS.CertificateRefs) != 1 || !localCertificate(listener.TLS.CertificateRefs[0], e.config) {
 		unverified(c, "gateway_certificate")
 	}
 	sameNamespace := e.config.Namespace == e.config.GatewayNamespace
@@ -191,6 +196,11 @@ func (e *Executor) listener(gw *gateway.Gateway) *gateway.Listener {
 		}
 	}
 	return nil
+}
+
+func terminatesHTTPS(listener *gateway.Listener) bool {
+	return listener.Protocol == gateway.HTTPSProtocolType && listener.TLS != nil &&
+		(listener.TLS.Mode == nil || *listener.TLS.Mode == gateway.TLSModeTerminate)
 }
 
 func localCertificate(ref gateway.SecretObjectReference, config Config) bool {

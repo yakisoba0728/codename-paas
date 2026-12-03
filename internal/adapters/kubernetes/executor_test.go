@@ -254,7 +254,7 @@ func fixtureConfig(profile string) Config {
 		Target:       work.TargetRef{TargetID: work.ID{1}, AgentID: work.ID{2}, Kind: work.RuntimeKubernetes},
 		Installation: work.ID{3}, Namespace: "fixture", Profile: profile,
 		EnableExperimentalIngress: profile == runtime.ProfileIngress,
-		Class:                     "fixture", Controller: "example.test/controller", Gateway: "fixture", Listener: "https", TLSSecret: "fixture-tls",
+		Class:                     "fixture", Controller: "example.test/controller", Gateway: "fixture", GatewayListener: "https", Listener: "https", TLSSecret: "fixture-tls",
 		GatewayNamespace: "operator",
 		Evidence: func(context.Context, runtime.TargetRef) Evidence {
 			return Evidence{

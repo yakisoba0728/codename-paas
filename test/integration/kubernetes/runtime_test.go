@@ -118,7 +118,7 @@ func runtimeConfig(t *testing.T, admin client.Interface, ns string) adapter.Conf
 	return adapter.Config{
 		Target:       work.TargetRef{Kind: work.RuntimeKubernetes, TargetID: work.ID{1}, AgentID: work.ID{2}},
 		Installation: work.ID{3}, Namespace: ns, Profile: profile, EnableExperimentalIngress: profile == runtime.ProfileIngress,
-		Class: ns, Controller: controller, GatewayName: "r3b-gateway", Listener: "websecure", TLSSecret: "r3b-tls",
+		Class: ns, Controller: controller, GatewayName: "r3b-gateway", GatewayListener: "websecure", Listener: "websecure", TLSSecret: "r3b-tls",
 		GatewayNamespace: os.Getenv("R3B_GATEWAY_NAMESPACE"),
 		Evidence: func(context.Context, runtime.TargetRef) adapter.Evidence {
 			return adapter.Evidence{

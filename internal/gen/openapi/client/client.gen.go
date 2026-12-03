@@ -3345,6 +3345,7 @@ type ClusterPage struct {
 type ClusterPlan struct {
 	BaseGeneration   int         `json:"baseGeneration"`
 	EnvironmentRef   UID         `json:"environmentRef"`
+	GatewayListener  string      `json:"gatewayListener"`
 	GatewayName      Name        `json:"gatewayName"`
 	GatewayNamespace Name        `json:"gatewayNamespace"`
 	Name             Name        `json:"name"`

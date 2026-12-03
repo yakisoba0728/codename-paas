@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -105,5 +106,27 @@ func checkClusterContract(t *testing.T, operations map[routeKey]operation, subje
 	}
 	if (calls == 0) != tc.wrongTarget {
 		t.Fatalf("VerifyCluster calls = %d", calls)
+	}
+}
+
+func TestClusterPlanRequiresGatewaySectionName(t *testing.T) {
+	spec, err := server.GetSpec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := spec.Components.Schemas["ClusterPlan"].Value
+	listener := plan.Properties["gatewayListener"]
+	if !slices.Contains(plan.Required, "gatewayListener") || listener == nil {
+		t.Fatal("ClusterPlan must require gatewayListener")
+	}
+	for _, name := range []string{"https", "https.public"} {
+		if err := listener.Value.VisitJSON(name); err != nil {
+			t.Fatalf("valid Gateway SectionName %q rejected: %v", name, err)
+		}
+	}
+	for _, name := range []string{"", "HTTPS", "https/internal"} {
+		if err := listener.Value.VisitJSON(name); err == nil {
+			t.Fatalf("invalid Gateway SectionName %q accepted", name)
+		}
 	}
 }

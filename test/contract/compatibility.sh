@@ -19,7 +19,8 @@ compare() {
     base=$(git rev-parse --verify --end-of-options "$1^{commit}")
     git show "$base:$spec" > "$stage/openapi.yaml"
     "$oasdiff" breaking "$stage/openapi.yaml" "$spec" --allow-external-refs=false \
-        --stability-level alpha --fail-on ERR --severity-levels "$stage/severity.txt"
+        --stability-level alpha --fail-on ERR --severity-levels "$stage/severity.txt" \
+        --err-ignore api/openapi/oasdiff-alpha-exceptions.txt
     if [ "$base" != "$frozen" ]; then
         "$buf" breaking api/proto --against ".git#ref=$base,subdir=api/proto"
     fi

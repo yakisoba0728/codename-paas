@@ -48,11 +48,13 @@ type Config struct {
 	Gateway                   string
 	GatewayName               string `json:"gatewayName"`
 	GatewayNamespace          string `json:"gatewayNamespace"`
-	Listener                  string
-	TLSSecret                 string
-	Evidence                  func(context.Context, runtime.TargetRef) Evidence
-	Probe                     runtime.DataPlaneProbe
-	RolloutTimeout            time.Duration
+	// GatewayListener comes from the approved ClusterPlan. Listener is the local connector setting.
+	GatewayListener string `json:"gatewayListener"`
+	Listener        string `json:"listener,case:ignore"`
+	TLSSecret       string
+	Evidence        func(context.Context, runtime.TargetRef) Evidence
+	Probe           runtime.DataPlaneProbe
+	RolloutTimeout  time.Duration
 }
 
 // Evidence comes from the verifier for the configured target and certificate.
@@ -137,7 +139,7 @@ func (c Config) valid() bool {
 		return (c.Gateway == "" || c.Gateway == c.GatewayName) &&
 			len(validation.IsDNS1123Subdomain(c.GatewayName)) == 0 &&
 			len(validation.IsDNS1123Label(c.GatewayNamespace)) == 0 &&
-			len(validation.IsDNS1123Label(c.Listener)) == 0
+			len(validation.IsDNS1123Subdomain(c.Listener)) == 0
 	case runtime.ProfileIngress:
 		return c.EnableExperimentalIngress
 	default:
