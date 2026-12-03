@@ -9,4 +9,4 @@ af2238585eb1c2503e42b9e8594682e55a87260b396ea52929f5bd5cbf9db02f  test/contract/
 121ff55f43e0fda93afba77b29747adf93961b9b70e0c9d67bdeee29114f2b84  api/proto/buf.yaml
 aa5b766e3feda9a4358f8208a969402f2ed66c565ebd93582548e71cbcc5ab52  api/proto/codename/agent/v1/agent.proto
 1016dfa338c21e9a0ae42da41fc22023dd6c638091d4f768aff58bf957766b72  api/proto/codename/agent/v1/enrollment.proto
-f1a936f640b98f3f9328c203c331981069bf2cde94d5417e6f069962ae49996e  api/proto/codename/agent/v1/work.proto
+9c6a8da52bedd10f2a65c4bc8943c8976062b9e93ba10cb4bde266fb0e0b18af  api/proto/codename/agent/v1/work.proto
