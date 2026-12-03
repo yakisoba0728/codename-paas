@@ -29,16 +29,23 @@ type architectureOperation struct {
 func readArchitectureRows(reader io.Reader) (map[string]architectureOperation, error) {
 	rows := make(map[string]architectureOperation)
 	scanner := bufio.NewScanner(reader)
-	inTable := false
+	inSection, tableEnded := false, false
 	for scanner.Scan() {
 		line := scanner.Text()
 		if strings.HasPrefix(line, "#### A.9.1 ") {
-			inTable = true
-		} else if inTable && strings.HasPrefix(line, "#### ") {
+			inSection = true
+		} else if inSection && strings.HasPrefix(line, "#### ") {
 			break
 		}
-		if !inTable || !strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "| CLI ↔") {
+		if !inSection {
 			continue
+		}
+		if !strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "| CLI ↔") {
+			tableEnded = tableEnded || len(rows) != 0
+			continue
+		}
+		if tableEnded {
+			return nil, fmt.Errorf("A.9.1 row outside the operation table: %s", line)
 		}
 		row := architectureRow.FindStringSubmatch(line)
 		if row == nil {
@@ -122,7 +129,11 @@ func checkArchitecture(catalog Catalog, architecture, prd, remaining io.Reader) 
 		}
 	}
 	for id := range covered {
-		problems = append(problems, checkFeatures("v0.1 contract", []string{id}, features)...)
+		if release, found := features[id]; !found {
+			problems = append(problems, fmt.Errorf("v0.1 contract: %s absent from PRD", id))
+		} else if release != "v0.1" {
+			problems = append(problems, fmt.Errorf("%s: v0.1 contract has PRD release %s", id, release))
+		}
 	}
 	return errors.Join(problems...)
 }

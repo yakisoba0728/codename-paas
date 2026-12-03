@@ -60,7 +60,7 @@ func checkOperationSchemas(t *testing.T, op *openapi3.Operation) {
 func checkContentSchemas(t *testing.T, where string, content openapi3.Content) {
 	t.Helper()
 	for name, media := range content {
-		if (media.Schema == nil || media.Schema.Value == nil) && name != "application/x-ndjson" {
+		if media == nil || (media.Schema == nil || media.Schema.Value == nil) && name != "application/x-ndjson" {
 			t.Errorf("%s: %s has no OpenAPI schema", where, name)
 		}
 	}
@@ -73,6 +73,10 @@ func checkProblemResponse(t *testing.T, operation, status string, media *openapi
 		return
 	}
 	for name, example := range media.Examples {
+		if example == nil || example.Value == nil {
+			t.Errorf("%s: %s Problem example %s is empty", operation, status, name)
+			continue
+		}
 		value, _ := example.Value.Value.(map[string]any)
 		code, _ := value["code"].(string)
 		entry, ok := errcode.Lookup(errcode.Code(code))
