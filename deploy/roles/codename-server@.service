@@ -1,0 +1,26 @@
+[Unit]
+Description=Codename control plane (%i)
+After=network.target systemd-tmpfiles-setup.service
+
+[Service]
+Type=exec
+User=codename-%i
+Group=codename-%i
+ExecStart=/usr/local/bin/codename-server --role %i
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+InaccessiblePaths=-/run/docker.sock -/run/containerd -/run/k3s -/var/lib/kubelet -/etc/rancher -/root/.ssh
+
+[Install]
+WantedBy=multi-user.target
