@@ -73,7 +73,8 @@ func (e *edge) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	_, _ = io.WriteString(writer, body)
 }
 
-func TestDinDRollout(t *testing.T) {
+func newRolloutNodes(t *testing.T) (context.Context, []node) {
+	t.Helper()
 	t.Setenv("STATE_DIRECTORY", t.TempDir())
 	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r4b-", UnixSocket: true})
 	nodes := make([]node, 2)
@@ -82,8 +83,24 @@ func TestDinDRollout(t *testing.T) {
 		t.Cleanup(func() { check(t, engine.Close()) })
 		ref := work.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{10, byte(i)}, AgentID: work.ID{11, byte(i)}}
 		target := releases.Target{Ref: ref, HostID: work.ID{12, byte(i)}, ResourceID: work.ID{13, byte(i)}}
-		nodes[i] = node{lab: labs[i], engine: engine, executor: must(adapter.New(engine, installationID, ref)), target: target}
+		n := node{lab: labs[i], engine: engine, target: target}
+		n.executor = must(adapter.New(engine, installationID, ref, adapter.Options{
+			Readiness: func(ctx context.Context, replica runtime.DockerReplica) (runtime.PublicProbe, error) {
+				got, err := (endpoint{node: n, replica: replica}).get(ctx, "/")
+				result := runtime.PublicProbe{Revision: replica.RevisionID, TLSValid: true}
+				if err == nil && got == revisionBody(replica.RevisionID) {
+					result.Reachable, result.StatusCode = true, http.StatusOK
+				}
+				return result, err
+			},
+		}))
+		nodes[i] = n
 	}
+	return ctx, nodes
+}
+
+func TestDinDRollout(t *testing.T) {
+	ctx, nodes := newRolloutNodes(t)
 	stable, update, failing := image(t, ctx, nodes, 1), image(t, ctx, nodes, 2), image(t, ctx, nodes, 3)
 	if stable.Digest == update.Digest || update.Digest == failing.Digest || stable.Digest == failing.Digest {
 		t.Fatal("세 OCI 아티팩트의 digest가 서로 달라야 함")
@@ -139,13 +156,14 @@ func TestDinDRollout(t *testing.T) {
 		t.Fatalf("요청 부하 부족: %.2f RPS", observed)
 	}
 	t.Logf("PERF_DIND 정상 교체 10회, %.2f RPS 프로브 %d건 오류 0, 런타임 롤백 구성요소 %s", observed, stats.requests.Load(), elapsed)
-	t.Run("CT-LC-06 restart uses issued ordinal and preserves the revision", func(t *testing.T) {
-		checkRestartRollout(t, ctx, &state, &proxy, nodes, stable)
-	})
+
 }
 
-func checkRestartRollout(t *testing.T, ctx context.Context, state *releases.State, proxy *edge, nodes []node, revision releases.Revision) {
-	t.Helper()
+func TestCTLC06RestartRollout(t *testing.T) {
+	ctx, nodes := newRolloutNodes(t)
+	revision := image(t, ctx, nodes, 1)
+	state, proxy := &releases.State{}, &edge{}
+	drive(t, ctx, state, proxy, nodes, releasePlan(nodes, 1, revision))
 	failed := releasePlan(nodes, 15, revision)
 	failed.Restart = true
 	failed.Deployments[0].RestartOrdinal = 41

@@ -14,6 +14,7 @@ func (session buildSession) installHostFilter(ctx context.Context) (string, erro
 	bridge := session.bridge()
 	rules := "*filter\n:" + bridge + " - [0:0]\n" +
 		"-I INPUT 1 -i " + bridge + " -j REJECT\n" +
+		"-I FORWARD 1 -i " + bridge + " -j " + bridge + "\n" +
 		"-I DOCKER-USER 1 -i " + bridge + " -j " + bridge + "\n" +
 		session.builder.egress.destinationRules(bridge, "RETURN") + "COMMIT\n"
 	_, err := session.hostFirewall(ctx, []byte(rules), "/usr/sbin/iptables-restore", "--wait", "--noflush")
@@ -41,7 +42,7 @@ iptables -w -S "$1"
 func scopedHostRules(rules, bridge string) (string, error) {
 	wanted := map[string]string{
 		"INPUT":       "-A INPUT -i " + bridge + " -j REJECT",
-		"FORWARD":     "-A FORWARD -j DOCKER-USER",
+		"FORWARD":     "-A FORWARD -i " + bridge + " -j " + bridge,
 		"DOCKER-USER": "-A DOCKER-USER -i " + bridge + " -j " + bridge,
 	}
 	found := make(map[string]bool, len(wanted))
@@ -77,13 +78,17 @@ func otherBuilderRule(fields []string, bridge string) bool {
 		len(fields[3]) != 15 || !strings.HasPrefix(fields[3], "cb") {
 		return false
 	}
-	return (fields[1] == "INPUT" && fields[5] == "REJECT") || (fields[1] == "DOCKER-USER" && fields[5] == fields[3])
+	return (fields[1] == "INPUT" && fields[5] == "REJECT") ||
+		((fields[1] == "FORWARD" || fields[1] == "DOCKER-USER") && fields[5] == fields[3])
 }
 
 func (session buildSession) removeHostFilter(ctx context.Context) error {
 	const script = `
 if iptables -w -C INPUT -i "$1" -j REJECT 2>/dev/null; then
 	iptables -w -D INPUT -i "$1" -j REJECT
+fi
+if iptables -w -C FORWARD -i "$1" -j "$1" 2>/dev/null; then
+	iptables -w -D FORWARD -i "$1" -j "$1"
 fi
 if iptables -w -C DOCKER-USER -i "$1" -j "$1" 2>/dev/null; then
 	iptables -w -D DOCKER-USER -i "$1" -j "$1"

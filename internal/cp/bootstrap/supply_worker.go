@@ -49,6 +49,20 @@ func workerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgre
 		}
 		dispatch = DeploymentDispatch(store, principal, deps.Deployments, issuer, dispatch)
 	}
+	if deps.ReleaseWork != nil {
+		releaseWorker, err := RegisterReleaseWorker(store, deps.ReleaseDispatch)
+		if err != nil {
+			return nil, nil, err
+		}
+		next := dispatch
+		dispatch = func(ctx context.Context, notice ports.DispatchNotice) error {
+			handled, err := deps.ReleaseWork(ctx, releaseWorker, notice)
+			if handled || err != nil {
+				return err
+			}
+			return next(ctx, notice)
+		}
+	}
 	if deps.Supply != nil {
 		intake, err := cpipc.NewSupplyClient(config.GitHubIntake)
 		if err != nil {

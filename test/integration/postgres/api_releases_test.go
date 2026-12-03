@@ -184,9 +184,14 @@ WHERE org_id=$1 AND placement_id=$2 AND target_id=$3 AND serving_revision_id IS 
 	if rolling.Status == nil || rolling.Status.Risk != "safe" || rolling.Status.Phase != "Ready" {
 		t.Fatalf("rolling restart plan = %+v", rolling.Status)
 	}
+	applyPath := "/api/v1/change-plans/" + work.ID(rolling.Metadata.Uid).String() + "/apply"
+	f.callHeaders(t, false, "POST", applyPath, token, map[string]string{}, applyTag(rolling), 409, nil)
+	_, err = admin.Exec(f.ctx, `UPDATE codename.operations SET phase='Succeeded', reason=NULL, finished_at=clock_timestamp()
+WHERE org_id=$1 AND subject_id=$2 AND finished_at IS NULL AND action IN ('planAppDeploy','planReleaseRollback','planAppScale')`,
+		ref.OrganizationID.String(), app.String())
+	require(t, err)
 	var accepted server.Operation
-	f.callHeaders(t, false, "POST", "/api/v1/change-plans/"+work.ID(rolling.Metadata.Uid).String()+"/apply", token, map[string]string{},
-		map[string]string{"If-Match": `"` + rolling.Status.Digest + `"`, "Idempotency-Key": rand.Text()}, 202, &accepted)
+	f.callHeaders(t, false, "POST", applyPath, token, map[string]string{}, applyTag(rolling), 202, &accepted)
 	var ordinal int64
 	var releaseCreated bool
 	require(t, admin.QueryRow(f.ctx, `SELECT issued_restart_ordinal,

@@ -36,28 +36,8 @@ func (s *Store) ReceiveGitHub(ctx context.Context, install ports.ID, delivery po
 		if err := q.SetTenantScope(ctx, sqlgen.SetTenantScopeParams{OrgID: row.OrgID, SubjectID: hook}); err != nil {
 			return databaseError("could not bind GitHub hook organization", err)
 		}
-		bound, err := q.ConfirmWebhookOrganization(ctx, sqlgen.ConfirmWebhookOrganizationParams{
-			ID: row.OrgID, InstallationID: postgresID(install),
-		})
-		if err != nil {
-			return databaseError("could not validate webhook installation", err)
-		}
-		if !bound {
-			return errcode.RES001
-		}
-		secret, err := q.ReadGitHubWebhookSecret(ctx, sqlgen.ReadGitHubWebhookSecretParams{OrgID: row.OrgID, ID: row.SourceID})
-		if err != nil {
-			return lookupError(err)
-		}
-		if !secret.Valid {
-			return errcode.RES001
-		}
-		valid, err := verify(ctx, ports.GitHubVerification{Organization: row.OrgID.Bytes, Secret: secret.Bytes, Delivery: delivery})
-		if err != nil {
+		if err := verifyGitHubIngress(ctx, q, install, row, delivery, verify); err != nil {
 			return err
-		}
-		if !valid {
-			return errcode.AUTH002
 		}
 		count, err := q.InsertGitHubDelivery(ctx, sqlgen.InsertGitHubDeliveryParams{
 			OrgID: row.OrgID, InstallationID: postgresID(install), SourceID: row.SourceID,
@@ -73,6 +53,32 @@ func (s *Store) ReceiveGitHub(ctx context.Context, install ports.ID, delivery po
 		return databaseError("could not schedule GitHub processing", q.ScheduleDispatchOrg(ctx, row.OrgID))
 	})
 	return added, err
+}
+
+func verifyGitHubIngress(ctx context.Context, q *sqlgen.Queries, install ports.ID, row sqlgen.ReadGitHubHookRow,
+	delivery ports.GitHubDelivery, verify GitHubIngressVerifier) error {
+	bound, err := q.ConfirmWebhookOrganization(ctx, sqlgen.ConfirmWebhookOrganizationParams{ID: row.OrgID, InstallationID: postgresID(install)})
+	if err != nil {
+		return databaseError("could not validate webhook installation", err)
+	}
+	if !bound {
+		return errcode.RES001
+	}
+	secret, err := q.ReadGitHubWebhookSecret(ctx, sqlgen.ReadGitHubWebhookSecretParams{OrgID: row.OrgID, ID: row.SourceID})
+	if err != nil {
+		return lookupError(err)
+	}
+	if !secret.Valid {
+		return errcode.RES001
+	}
+	valid, err := verify(ctx, ports.GitHubVerification{Organization: row.OrgID.Bytes, Secret: secret.Bytes, Delivery: delivery})
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return errcode.AUTH002
+	}
+	return nil
 }
 
 type VerifyGitHubDelivery func(context.Context, ports.QueuedGitHubDelivery, func(context.Context) (bool, error)) (bool, error)

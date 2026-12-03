@@ -40,6 +40,8 @@ type WorkerConfig struct {
 }
 
 type WorkerDependencies struct {
+	ReleaseDispatch        rollout.Dispatch
+	ReleaseWork            func(context.Context, rollout.Worker, ports.DispatchNotice) (bool, error)
 	SpecRoutes             ports.SpecRouteExecutor
 	ProviderAccounts       *ProviderAccountWorker
 	Tunnels                *TunnelWorkerDependencies
@@ -69,6 +71,9 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	}
 	if deps.Dispatch == nil || config.ScanInterval <= 0 {
 		return errors.New("worker requires dispatch and a positive scan interval")
+	}
+	if (deps.ReleaseDispatch == nil) != (deps.ReleaseWork == nil) {
+		return errcode.REQ006
 	}
 	if deps.Deployments == nil && deps.DeploymentIssuer != nil {
 		return errcode.REQ006
