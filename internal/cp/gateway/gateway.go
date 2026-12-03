@@ -64,17 +64,18 @@ type Renewal interface {
 }
 
 type Gateway struct {
-	Authority     Authority
-	Inbox         ReceiptInbox
-	Relay         Relay
-	Logs          LogAuthority
-	LogGrants     func(context.Context, Scope) <-chan *agentwire.DataStreamGrant
-	Renewal       Renewal
-	Compatibility agentwire.Compatibility
-	Actions       map[work.ActionKind]agentwire.ActionRequirement
-	mu            sync.Mutex
-	active        map[string]*connection
-	quarantined   map[string]bool
+	Authority       Authority
+	Inbox           ReceiptInbox
+	Relay           Relay
+	Logs            LogAuthority
+	LogGrants       func(context.Context, Scope) <-chan *agentwire.DataStreamGrant
+	Renewal         Renewal
+	Compatibility   agentwire.Compatibility
+	Actions         map[work.ActionKind]agentwire.ActionRequirement
+	inventoryLimits inventoryLimits
+	mu              sync.Mutex
+	active          map[string]*connection
+	quarantined     map[string]bool
 }
 
 type connection struct {

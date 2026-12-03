@@ -73,11 +73,8 @@ func (store *Store) PruneReceiptInbox(ctx context.Context, org ports.ID) (int64,
 
 func finishInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbox pgtype.UUID, processErr error) error {
 	if processErr != nil {
-		if !errors.Is(processErr, errcode.AGENT003) {
-			return processErr
-		}
-		if err := q.AuditRejectedReceipt(ctx, sqlgen.AuditRejectedReceiptParams{OrgID: postgresID(org), InboxID: inbox}); err != nil {
-			return databaseError("could not audit rejected receipt", err)
+		if err := auditRejectedInboxFrame(ctx, q, org, inbox, processErr); err != nil {
+			return err
 		}
 	}
 	count, err := q.MarkReceiptProcessed(ctx, sqlgen.MarkReceiptProcessedParams{OrgID: postgresID(org), InboxID: inbox})
@@ -88,6 +85,21 @@ func finishInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbo
 		return ErrNotFound
 	}
 	return nil
+}
+
+func auditRejectedInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbox pgtype.UUID, processErr error) error {
+	var inventory runtime.InventoryRejection
+	if errors.As(processErr, &inventory) {
+		return databaseError("could not audit rejected inventory", q.AuditRejectedInventory(ctx, sqlgen.AuditRejectedInventoryParams{
+			OrgID: postgresID(org), InboxID: inbox, AgentID: postgresID(inventory.Agent), Reason: inventory.Reason.String(),
+		}))
+	}
+	if !errors.Is(processErr, errcode.AGENT003) {
+		return processErr
+	}
+	return databaseError("could not audit rejected receipt", q.AuditRejectedReceipt(ctx, sqlgen.AuditRejectedReceiptParams{
+		OrgID: postgresID(org), InboxID: inbox,
+	}))
 }
 
 // RecordNodeReceipt consumes evidence returned by the worker verifier and checks it

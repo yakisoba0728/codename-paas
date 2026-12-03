@@ -1,14 +1,17 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,7 +99,7 @@ func TestGatewayAcceptsOnlyBoundInventory(t *testing.T) {
 				received++
 				return nil
 			})}
-			err := g.inventory(t.Context(), f.stream, f.session, report)
+			err := g.inventory(t.Context(), f.stream, f.session, report, time.Now())
 			if tc.name == "valid" {
 				if err != nil || received != 1 {
 					t.Fatalf("valid inventory: err = %v, inbox entries = %d", err, received)
@@ -163,6 +166,75 @@ func TestGatewayKeepsSessionAfterInventoryRejection(t *testing.T) {
 	}
 }
 
+func TestGatewayInventoryRejectionFlood(t *testing.T) {
+	f := newInventoryFixture(t)
+	report := f.report(time.Now().Add(time.Hour), nil)
+	if err := signInventoryFixture(report, f.key); err != nil {
+		t.Fatal(err)
+	}
+	receiver := &inventoryReceiver{reports: slices.Repeat([]*agentwire.Observation{report}, 5000)}
+	f.stream.AgentReceiver = receiver
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	inbox := new(inventoryTestInbox)
+	g := Gateway{Authority: inventoryAuthority{}, Inbox: inbox}
+	err := g.relay(t.Context(), f.stream, f.session)
+	if err == nil || err.Error() != agentwire.Denied().Error() || len(receiver.reports) == 0 ||
+		inbox.rejections != 1 || strings.Count(logs.String(), "\n") > 2 {
+		t.Fatalf("flood: err=%v remaining=%d rejection records=%d log lines=%d",
+			err, len(receiver.reports), inbox.rejections, strings.Count(logs.String(), "\n"))
+	}
+}
+
+func TestGatewayAuditsSkewedInventoryAtMostHourly(t *testing.T) {
+	f := newInventoryFixture(t)
+	start := time.Now()
+	inbox := new(inventoryTestInbox)
+	g := Gateway{Authority: inventoryAuthority{}, Inbox: inbox}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	scope := f.session.scope()
+	state := new(inventorySession)
+	for elapsed := time.Duration(0); elapsed < 24*time.Hour; elapsed += 15 * time.Second {
+		now := start.Add(elapsed)
+		if elapsed%time.Hour == 0 {
+			state = new(inventorySession)
+		}
+		if allowed, _ := g.inventoryLimits.admit(scope, state, now); !allowed {
+			t.Fatalf("normal reporting interval rate limited at %v", elapsed)
+		}
+		report := f.report(now.Add(61*time.Second), nil)
+		if err := signInventoryFixture(report, f.key); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.inventory(t.Context(), f.stream, f.session, report, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if inbox.rejections != 24 || strings.Count(logs.String(), "\n") != 24 {
+		t.Fatalf("day of skewed inventory: rejection records=%d, log lines=%d", inbox.rejections, strings.Count(logs.String(), "\n"))
+	}
+}
+
+func TestInventoryRateBudgetSurvivesReconnect(t *testing.T) {
+	var limits inventoryLimits
+	scope := Scope{Organization: "org", Agent: "agent"}
+	now := time.Now()
+	for i := range 3 {
+		allowed, _ := limits.admit(scope, new(inventorySession), now)
+		if allowed != (i < 2) {
+			t.Fatalf("session %d admitted=%v", i, allowed)
+		}
+	}
+	if allowed, _ := limits.admit(scope, new(inventorySession), now.Add(5*time.Second)); !allowed {
+		t.Fatal("agent token did not refill")
+	}
+}
+
 type inventoryTestInbox struct {
 	nodes      []string
 	rejections int
@@ -174,6 +246,10 @@ func (i *inventoryTestInbox) Insert(_ context.Context, _ Scope, frame []byte) er
 		return agentwire.ErrFrame
 	}
 	if len(serial) == 0 {
+		rejection, ok := agentwire.ReadInventoryRejectionFrame(frame)
+		if !ok || rejection.Agent == (runtime.ID{}) || rejection.Reason != runtime.InventoryObservationTime {
+			return agentwire.ErrFrame
+		}
 		i.rejections++
 		return nil
 	}

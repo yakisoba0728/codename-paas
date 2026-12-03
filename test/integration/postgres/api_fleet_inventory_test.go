@@ -67,17 +67,18 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 		}
 	}
 	t.Run("InventoryRejectionAudit", func(t *testing.T) {
-		count := func() int {
-			t.Helper()
-			var n int
-			require(t, f.admin.QueryRow(f.ctx, `SELECT count(*) FROM codename.audit_events
-				WHERE org_id=$1 AND action='agent.receipt' AND result='denied'`, org).Scan(&n))
-			return n
+		agent, err := work.ParseID(hello.AgentId)
+		require(t, err)
+		frame := agentwire.InventoryRejectionFrame(runtime.InventoryRejection{Agent: agent, Reason: runtime.InventoryObservationTime})
+		for range 5 {
+			process(t, frame, errcode.AGENT003)
 		}
-		before := count()
-		process(t, agentwire.InventoryRejectionFrame(), errcode.AGENT003)
-		if after := count(); after != before+1 {
-			t.Fatalf("gateway rejection audit count = %d, want %d", after, before+1)
+		var n int
+		require(t, f.admin.QueryRow(f.ctx, `SELECT count(*) FROM codename.audit_events
+			WHERE org_id=$1 AND action='agent.inventory' AND result='denied'
+			  AND subject_actor=$2 AND safe_fields->>'reason'='observation-time'`, org, hello.AgentId).Scan(&n))
+		if n != 1 {
+			t.Fatalf("aggregated inventory rejection audit count = %d, want 1", n)
 		}
 	})
 	resign := func(t *testing.T, report *agentwire.Observation) {
