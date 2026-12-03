@@ -278,6 +278,10 @@ func (lab dockerRun) dindNode(index int, archive, socketDir, relay string) (DinD
 	}
 	const archivePath = "/run/codename-busybox.tar"
 	command := []string{"dockerd", "--host=unix:///var/run/docker.sock"}
+	if os.Getenv("CODENAME_CI_DIND_NATIVE") == "1" {
+		// The CI volume can be backed by overlayfs. Keep the OCI store and avoid nested overlay mounts.
+		command = append(command, "--storage-driver=native")
+	}
 	mounts := []mount.Mount{
 		{Type: mount.TypeVolume, Source: volumeName, Target: "/var/lib/docker"},
 		{Type: mount.TypeBind, Source: archive, Target: archivePath, ReadOnly: true},

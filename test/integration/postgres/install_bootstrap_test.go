@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/testkit"
-	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 )
@@ -34,6 +33,7 @@ func TestInstallBootstrapCommand(t *testing.T) {
 
 	cli := setupCommandFixture{ctx: ctx, node: node, dir: "/tmp/cn-setup-" + strings.ToLower(rand.Text())}
 	cli.run(t, true, "mkdir", "-m", "0700", cli.dir)
+	cli.enableCoverage(t)
 	dir, err := os.MkdirTemp("", "cn-setup-")
 	require(t, err)
 	t.Cleanup(func() { require(t, os.RemoveAll(dir)) })
@@ -108,18 +108,44 @@ func (f setupCommandFixture) path(name string) string { return filepath.Join(f.d
 
 func (f setupCommandFixture) run(t *testing.T, success bool, args ...string) string {
 	t.Helper()
-	status, stream, err := f.node.Exec(f.ctx, args, tcexec.WithUser("0:0"))
+	options := []tcexec.ProcessOption{tcexec.WithUser("0:0"), tcexec.Multiplexed()}
+	if os.Getenv("CN_TEST_API_COVERDIR") != "" {
+		options = append(options, tcexec.WithEnv([]string{"GOCOVERDIR=" + f.path("covdata")}))
+	}
+	status, stream, err := f.node.Exec(f.ctx, args, options...)
 	require(t, err)
-	var stdout, stderr bytes.Buffer
-	_, err = stdcopy.StdCopy(&stdout, &stderr, stream)
+	body, err := io.ReadAll(stream)
 	require(t, err)
 	if (status == 0) != success {
 		t.Fatalf("unexpected %s %s exit status %d", filepath.Base(args[0]), args[1], status)
 	}
-	if success {
-		return strings.TrimSpace(stdout.String())
+	return strings.TrimSpace(string(body))
+}
+
+func (f setupCommandFixture) enableCoverage(t *testing.T) {
+	t.Helper()
+	host := os.Getenv("CN_TEST_API_COVERDIR")
+	if host == "" {
+		return
 	}
-	return strings.TrimSpace(stdout.String() + stderr.String())
+	covdata := f.path("covdata")
+	f.run(t, true, "mkdir", "-m", "0700", covdata)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(f.ctx), 30*time.Second)
+		defer cancel()
+		f.ctx = ctx
+		for name := range strings.FieldsSeq(f.run(t, true, "ls", "-1", covdata)) {
+			if filepath.Base(name) != name || !strings.HasPrefix(name, "covmeta.") && !strings.HasPrefix(name, "covcounters.") {
+				t.Fatal("unexpected file in installation coverage directory")
+			}
+			file, err := f.node.CopyFileFromContainer(f.ctx, filepath.Join(covdata, name))
+			require(t, err)
+			body, err := io.ReadAll(file)
+			require(t, file.Close())
+			require(t, err)
+			require(t, os.WriteFile(filepath.Join(host, name), body, 0o600))
+		}
+	})
 }
 
 func (f setupCommandFixture) issue(t *testing.T, args []string) string {

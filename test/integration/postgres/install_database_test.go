@@ -40,6 +40,7 @@ func TestInstallDatabaseCommand(t *testing.T) {
 	binary := buildServer(t, ctx, root, directory)
 	cli := setupCommandFixture{ctx: ctx, node: node, dir: "/tmp/cn-db-install-" + strings.ToLower(rand.Text())}
 	cli.run(t, true, "mkdir", "-m", "0711", cli.dir, cli.path("credentials"))
+	cli.enableCoverage(t)
 	require(t, node.CopyFileToContainer(ctx, binary, cli.path("server"), 0o700))
 	require(t, node.CopyFileToContainer(ctx, goose, cli.path("goose"), 0o700))
 	address, err := url.Parse(adminDSN)
