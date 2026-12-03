@@ -67,6 +67,7 @@ func (d Dependencies) validate() error {
 }
 
 type strictServer struct {
+	authenticationSummaries *authenticationSummaries
 	server.UnexposedStrictServer
 	config Config
 	deps   Dependencies

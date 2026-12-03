@@ -32,12 +32,12 @@ func (s *IdentityStore) ReadOperation(ctx context.Context, principal ports.Princ
 		if err != nil {
 			return unknownOperation(err)
 		}
+		ports.ObserveAuditOrganization(ctx, org.Bytes)
 		scope := rows.credentialScope(org, row.ProjectID, row.EnvironmentID)
 		if principal.Kind() != model.SubjectHuman && (!policy.Contains(grant, scope) ||
 			(application != (work.ID{}) && row.ApplicationID.Bytes != application)) {
 			return errcode.RES001
 		}
-		ports.ObserveAuditOrganization(ctx, org.Bytes)
 		result = ports.Operation{ID: model.OperationID(row.ID.Bytes), Scope: scope, PlanID: model.PlanID(row.PlanID.Bytes),
 			Action: model.Action(row.Action), Generation: 1, Status: model.PhaseChange{
 				Phase: model.OperationPhase(row.Phase), Reason: model.OperationReason(row.Reason), Detail: row.ReasonDetail,
