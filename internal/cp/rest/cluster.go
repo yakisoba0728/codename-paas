@@ -14,7 +14,14 @@ import (
 
 // ClusterResolver resolves an authorized organization and cluster to its enrolled
 // connector. Credentials and the connector identity come from that registration.
-type ClusterResolver func(context.Context, ports.Principal, work.ID, work.ID) (runtime.ClusterVerifier, runtime.TargetRef, error)
+type ClusterResolver func(context.Context, ports.Principal, work.ID, work.ID) (ClusterBinding, error)
+
+type ClusterBinding struct {
+	OrganizationID work.ID
+	ClusterID      work.ID
+	Target         runtime.TargetRef
+	Verifier       runtime.ClusterVerifier
+}
 
 func (s *strictServer) verifyCluster(ctx context.Context, request server.VerifyClusterRequestObject) (server.VerifyClusterResponseObject, error) {
 	if s.deps.ResolveCluster == nil {
@@ -25,17 +32,18 @@ func (s *strictServer) verifyCluster(ctx context.Context, request server.VerifyC
 	if orgErr != nil || clusterErr != nil {
 		return nil, errcode.RES001
 	}
-	verifier, target, err := s.deps.ResolveCluster(ctx, Principal(ctx), organization, cluster)
+	binding, err := s.deps.ResolveCluster(ctx, Principal(ctx), organization, cluster)
 	if err != nil {
 		return nil, err
 	}
-	if verifier == nil || target.TargetID != cluster {
+	if binding.Verifier == nil || binding.OrganizationID != organization || binding.ClusterID != cluster ||
+		binding.Target.TargetID == (work.ID{}) || binding.Target.AgentID == (work.ID{}) {
 		return nil, errcode.RES001
 	}
-	if target.Kind != work.RuntimeKubernetes {
+	if binding.Target.Kind != work.RuntimeKubernetes {
 		return nil, errcode.RUN001
 	}
-	capabilities, err := verifier.VerifyCluster(ctx, target)
+	capabilities, err := binding.Verifier.VerifyCluster(ctx, binding.Target)
 	if errors.Is(err, errcode.RES001) {
 		return nil, err
 	}

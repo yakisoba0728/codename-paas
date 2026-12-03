@@ -56,9 +56,10 @@ type clusterCase struct {
 }
 
 func checkClusterContract(t *testing.T, operations map[routeKey]operation, subject ports.Principal, org, cluster work.ID, tc clusterCase) {
-	target := runtime.TargetRef{Kind: work.RuntimeKubernetes, TargetID: cluster, AgentID: work.ID{4}}
+	target := runtime.TargetRef{Kind: work.RuntimeKubernetes, TargetID: work.ID{5}, AgentID: work.ID{4}}
+	boundCluster := cluster
 	if tc.wrongTarget {
-		target.TargetID = work.ID{9}
+		boundCluster = work.ID{9}
 	}
 	calls := 0
 	service := &strictServer{deps: Dependencies{
@@ -68,21 +69,24 @@ func checkClusterContract(t *testing.T, operations map[routeKey]operation, subje
 			}
 			return subject, nil
 		},
-		ResolveCluster: func(_ context.Context, principal ports.Principal, gotOrg, gotCluster work.ID) (runtime.ClusterVerifier, runtime.TargetRef, error) {
+		ResolveCluster: func(_ context.Context, principal ports.Principal, gotOrg, gotCluster work.ID) (ClusterBinding, error) {
 			if !principal.Valid() || gotOrg != org || gotCluster != cluster {
 				t.Fatal("resolver invoked without the authorized tenant and cluster")
 			}
-			return clusterVerifierFunc(func(_ context.Context, got runtime.TargetRef) (runtime.CapabilitySet, error) {
-				calls++
-				if got != target {
-					t.Fatalf("verifier target = %+v", got)
-				}
-				var caps runtime.CapabilitySet
-				if tc.diagnostic {
-					caps.Diagnostics = runtime.Diagnostics{{Code: "unverified", Field: "admission"}}
-				}
-				return caps, tc.verifyErr
-			}), target, nil
+			return ClusterBinding{
+				OrganizationID: org, ClusterID: boundCluster, Target: target,
+				Verifier: clusterVerifierFunc(func(_ context.Context, got runtime.TargetRef) (runtime.CapabilitySet, error) {
+					calls++
+					if got != target {
+						t.Fatalf("verifier target = %+v", got)
+					}
+					var caps runtime.CapabilitySet
+					if tc.diagnostic {
+						caps.Diagnostics = runtime.Diagnostics{{Code: "unverified", Field: "admission"}}
+					}
+					return caps, tc.verifyErr
+				}),
+			}, nil
 		},
 	}}
 	router, err := register(service, service.authorize(management), management, middleware.UnixOrigin(), operations)
