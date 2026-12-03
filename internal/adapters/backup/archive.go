@@ -1,0 +1,312 @@
+package backup
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"strconv"
+	"time"
+
+	"filippo.io/age"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
+)
+
+var (
+	ErrManifest    = errors.New("invalid backup manifest")
+	ErrIntegrity   = errors.New("backup integrity check failed")
+	ErrArchiveSize = errors.New("backup archive exceeded configured size")
+)
+
+const manifestPurpose = "codename/cp-backup-manifest/1\x00"
+
+type Manifest struct {
+	Installation work.ID
+	CreatedAt    time.Time
+	Size         int64
+	Digest       work.Digest
+	Signature    []byte
+}
+
+func (m Manifest) signingInput() []byte {
+	m.Signature = nil
+	m.CreatedAt = m.CreatedAt.UTC()
+	encoded, _ := json.Marshal(m)
+	return append([]byte(manifestPurpose), encoded...)
+}
+
+type Objects interface {
+	Put(context.Context, string, []byte) error
+	Get(context.Context, string) ([]byte, error)
+}
+
+type DumpSource interface {
+	Dump(context.Context, io.Writer) error
+}
+type RestoreTarget interface {
+	Restore(context.Context, io.Reader) error
+}
+
+type Archive struct {
+	objects Objects
+	dir     string
+	maxSize int64
+}
+
+func NewArchive(objects Objects, dir string, maxSize int64) (*Archive, error) {
+	if objects == nil || maxSize <= 0 || !privateDirectory(dir) {
+		return nil, ErrManifest
+	}
+	return &Archive{objects: objects, dir: dir, maxSize: maxSize}, nil
+}
+
+func (a *Archive) Create(ctx context.Context, source DumpSource, installation work.ID, at time.Time,
+	recipientKey string, sign func([]byte) ([]byte, error)) (Manifest, error) {
+	m := Manifest{Installation: installation, CreatedAt: at.UTC()}
+	recipient, err := age.ParseHybridRecipient(recipientKey)
+	if source == nil || err != nil || sign == nil || installation == (work.ID{}) || !validTime(at) {
+		return Manifest{}, ErrManifest
+	}
+	file, err := os.CreateTemp(a.dir, "archive-")
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer discard(file)
+	digest := sha256.New()
+	bounded := &sizeWriter{dst: io.MultiWriter(file, digest), remaining: a.maxSize}
+	if err := encryptDump(ctx, source, recipient, bounded); err != nil {
+		return Manifest{}, err
+	}
+	m.Size = a.maxSize - bounded.remaining
+	digest.Sum(m.Digest[:0])
+	if m.Signature, err = sign(m.signingInput()); err != nil || len(m.Signature) != ed25519.SignatureSize {
+		return Manifest{}, ErrManifest
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return Manifest{}, err
+	}
+	if err := a.transfer(ctx, m, func(key string, size int) error {
+		part := make([]byte, size)
+		if _, err := io.ReadFull(file, part); err != nil {
+			return err
+		}
+		return a.objects.Put(ctx, key, part)
+	}); err != nil {
+		return Manifest{}, err
+	}
+	encoded, err := sealManifest(m, recipient)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if err := a.objects.Put(ctx, manifestKey(m.Digest), encoded); err != nil {
+		return Manifest{}, err
+	}
+	return m, nil
+}
+
+func sealManifest(m Manifest, recipient age.Recipient) ([]byte, error) {
+	var buf bytes.Buffer
+	writer, err := age.Encrypt(&buf, recipient)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.NewEncoder(writer).Encode(m); err != nil {
+		return nil, err
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func manifestKey(digest work.Digest) string { return "archives/" + digest.String() + "/manifest" }
+
+func GenerateRecoveryKey() (string, secretvalue.Value, error) {
+	key, err := age.GenerateHybridIdentity()
+	if err != nil {
+		return "", secretvalue.Value{}, err
+	}
+	raw := []byte(key.String())
+	defer clear(raw)
+	return key.Recipient().String(), secretvalue.New(raw), nil
+}
+
+func recoveryIdentity(key secretvalue.Value) (identity age.Identity, err error) {
+	err = key.Reveal(func(raw []byte) error {
+		key, err := age.ParseHybridIdentity(string(raw))
+		if err == nil {
+			identity = key
+		}
+		return err
+	})
+	if err != nil {
+		return nil, ErrIntegrity
+	}
+	return identity, nil
+}
+
+// LoadManifest locates the encrypted manifest using the artifact digest from the backup catalog.
+func (a *Archive) LoadManifest(ctx context.Context, digest work.Digest, installation work.ID,
+	key ed25519.PublicKey, recoveryKey secretvalue.Value) (Manifest, error) {
+	identity, err := recoveryIdentity(recoveryKey)
+	if err != nil {
+		return Manifest{}, err
+	}
+	encoded, err := a.objects.Get(ctx, manifestKey(digest))
+	if err != nil {
+		return Manifest{}, err
+	}
+	plain, err := age.Decrypt(bytes.NewReader(encoded), identity)
+	if err != nil {
+		return Manifest{}, ErrIntegrity
+	}
+	raw, err := io.ReadAll(io.LimitReader(plain, 4097))
+	defer clear(raw)
+	var m Manifest
+	if err != nil || len(raw) > 4096 || json.Unmarshal(raw, &m) != nil || m.Digest != digest || !a.validManifest(m, installation, key) {
+		return Manifest{}, ErrManifest
+	}
+	return m, nil
+}
+
+func encryptDump(ctx context.Context, source DumpSource, recipient age.Recipient, out io.Writer) error {
+	writer, err := age.Encrypt(out, recipient)
+	if err != nil {
+		return err
+	}
+	if err := source.Dump(ctx, writer); err != nil {
+		return err
+	}
+	return writer.Close()
+}
+
+func (a *Archive) Verify(ctx context.Context, m Manifest, installation work.ID, key ed25519.PublicKey, recoveryKey secretvalue.Value) error {
+	return a.open(ctx, m, installation, key, recoveryKey, nil)
+}
+
+func (a *Archive) Restore(ctx context.Context, m Manifest, installation work.ID, key ed25519.PublicKey,
+	recoveryKey secretvalue.Value, target RestoreTarget) error {
+	if target == nil {
+		return ErrManifest
+	}
+	return a.open(ctx, m, installation, key, recoveryKey, target)
+}
+
+func (a *Archive) open(ctx context.Context, m Manifest, installation work.ID, key ed25519.PublicKey,
+	recoveryKey secretvalue.Value, target RestoreTarget) error {
+	if !a.validManifest(m, installation, key) {
+		return ErrManifest
+	}
+	identity, err := recoveryIdentity(recoveryKey)
+	if err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(a.dir, "archive-")
+	if err != nil {
+		return err
+	}
+	defer discard(file)
+	if err := a.download(ctx, m, file); err != nil {
+		return err
+	}
+	plain, err := decryptFile(file, identity)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(io.Discard, plain); err != nil {
+		return ErrIntegrity
+	}
+	if target == nil {
+		return nil
+	}
+	// Authenticate the final age chunk before allowing any restore SQL to run.
+	plain, err = decryptFile(file, identity)
+	if err != nil {
+		return err
+	}
+	return target.Restore(ctx, plain)
+}
+
+func (a *Archive) validManifest(m Manifest, installation work.ID, key ed25519.PublicKey) bool {
+	return installation != (work.ID{}) && m.Installation == installation && m.Size > 0 && m.Size <= a.maxSize &&
+		m.Digest != (work.Digest{}) && validTime(m.CreatedAt) && len(key) == ed25519.PublicKeySize &&
+		ed25519.Verify(key, m.signingInput(), m.Signature)
+}
+
+func (a *Archive) download(ctx context.Context, m Manifest, file io.Writer) error {
+	digest := sha256.New()
+	out := io.MultiWriter(file, digest)
+	err := a.transfer(ctx, m, func(key string, size int) error {
+		part, err := a.objects.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		if len(part) != size {
+			return ErrIntegrity
+		}
+		_, err = out.Write(part)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	var actual work.Digest
+	digest.Sum(actual[:0])
+	if actual != m.Digest {
+		return ErrIntegrity
+	}
+	return nil
+}
+
+func (a *Archive) transfer(ctx context.Context, m Manifest, part func(string, int) error) error {
+	prefix := "archives/" + hex.EncodeToString(m.Digest[:]) + "/"
+	for index, remaining := int64(0), m.Size; remaining > 0; index++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		size := min(remaining, ObjectSize)
+		if err := part(prefix+strconv.FormatInt(index, 10), int(size)); err != nil {
+			return err
+		}
+		remaining -= size
+	}
+	return nil
+}
+
+func decryptFile(file *os.File, identity age.Identity) (io.Reader, error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	reader, err := age.Decrypt(file, identity)
+	if err != nil {
+		return nil, ErrIntegrity
+	}
+	return reader, nil
+}
+
+func validTime(at time.Time) bool { return !at.IsZero() && at.Year() > 0 && at.Year() <= 9999 }
+
+func discard(file *os.File) {
+	_ = file.Close()
+	_ = os.Remove(file.Name())
+}
+
+type sizeWriter struct {
+	dst       io.Writer
+	remaining int64
+}
+
+func (w *sizeWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.remaining {
+		return 0, ErrArchiveSize
+	}
+	n, err := w.dst.Write(p)
+	w.remaining -= int64(n)
+	return n, err
+}
