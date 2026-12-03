@@ -1,6 +1,10 @@
 package ports
 
-import "time"
+import (
+	"time"
+
+	"github.com/codename-dev/codename/internal/platform/work"
+)
 
 type GitHubDelivery struct {
 	HookID, DeliveryID ID
@@ -16,9 +20,30 @@ type QueuedGitHubDelivery struct {
 	ReceivedAt                       time.Time
 }
 
+type GitHubLookupKey struct {
+	Organization ID
+	Source       SourceConnectionRef
+	Ref          ApprovedGitRef
+}
+
+type GitHubLookupFence struct {
+	Number    work.Generation
+	ExpiresAt time.Time
+	ETag      string
+}
+
 type GitHubHeadObservation struct {
-	Organization    ID
-	Delivery        ID
-	Revision        SourceRevision
-	LookupStartedAt time.Time
+	Organization ID
+	Delivery     ID
+	Revision     SourceRevision
+	Fence        work.Generation
+	ETag         string
+	NotModified  bool
+	Failed       bool
+}
+
+type GitHubLookupResult struct {
+	Admitted bool
+	Accepted bool
+	Next     GitHubLookupFence
 }

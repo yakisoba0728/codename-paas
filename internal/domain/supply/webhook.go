@@ -59,11 +59,7 @@ type pushPayload struct {
 
 func AcceptGitHubPush(ctx context.Context, inbox PushInbox, hook GitHubHook, receipt WebhookReceipt, secret secretvalue.Value,
 	resolve ResolveHead, admit AdmitRevision) error {
-	delivery, err := verifyGitHubPush(hook, receipt, secret)
-	if err != nil {
-		return err
-	}
-	accepted, err := inbox.AcceptPush(ctx, delivery, func(ctx context.Context) error {
+	return AcceptGitHubSignal(ctx, inbox, hook, receipt, secret, func(ctx context.Context) error {
 		head, err := resolve(ctx, hook)
 		if err != nil {
 			return err
@@ -73,6 +69,15 @@ func AcceptGitHubPush(ctx context.Context, inbox PushInbox, hook GitHubHook, rec
 		}
 		return admit(ctx, ports.SourceRevision{Source: hook.Source, Ref: hook.Ref, Commit: head})
 	})
+}
+
+func AcceptGitHubSignal(ctx context.Context, inbox PushInbox, hook GitHubHook, receipt WebhookReceipt, secret secretvalue.Value,
+	signal func(context.Context) error) error {
+	delivery, err := verifyGitHubPush(hook, receipt, secret)
+	if err != nil {
+		return err
+	}
+	accepted, err := inbox.AcceptPush(ctx, delivery, signal)
 	if err != nil {
 		return err
 	}

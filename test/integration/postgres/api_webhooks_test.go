@@ -65,6 +65,7 @@ func (f *apiFixture) checkWebhookProcess(t *testing.T, admin *pgx.Conn, installa
 	key := rand.Text()
 	var headReads int
 	fakeHead := strings.Repeat("2", 40)
+	intake := webhookProcessPeer{shared: shared, uid: workerUID}
 	worker := supply.Webhooks{
 		Secret: func(_ context.Context, org, secret ports.ID) (secretvalue.Value, error) {
 			if org != f.org || secret != version {
@@ -72,18 +73,15 @@ func (f *apiFixture) checkWebhookProcess(t *testing.T, admin *pgx.Conn, installa
 			}
 			return secretvalue.New([]byte(key)), nil
 		},
-		Head: func(_ context.Context, branch supply.GitHubBranch) (supply.PolledHead, error) {
+		Lookup: supply.GitHubLookup{Intake: intake, Poll: func(_ context.Context, branch supply.GitHubBranch, _ string) (supply.PolledHead, error) {
 			hook := branch.Hook
 			if branch.Organization != f.org || hook.Source != ports.SourceConnectionRef(source) ||
 				hook.Ref != "refs/heads/main" || hook.RepositoryID != 13 || hook.InstallationID != 12 {
 				t.Fatal("verified head requested outside the approved source")
 			}
 			headReads++
-			return supply.PolledHead{Commit: fakeHead, LookupStartedAt: time.Now().UTC()}, nil
-		},
-		Admit: func(ctx context.Context, observation ports.GitHubHeadObservation) error {
-			return sendWebhookPeer(ctx, shared, workerUID, observation)
-		},
+			return supply.PolledHead{Commit: fakeHead}, nil
+		}},
 	}
 	body := `{"ref":"refs/heads/main","after":"` + strings.Repeat("1", 40) + `","repository":{"id":13},"installation":{"id":12}}`
 	path := "http://" + address + "/api/v1/hooks/github/" + hook.String()
@@ -101,7 +99,7 @@ WHERE o.org_id=$1 AND g.source_id=$2`, f.org.String(), source.String()).Scan(&bu
 	if headReads != 1 || builds != 1 || observed != fakeHead || releases != 0 {
 		t.Fatal("webhook replay changed the approved head or accepted build count")
 	}
-	f.checkConditionalPollIntake(t, admin, source, fakeHead, worker.Admit)
+	f.checkConditionalPollIntake(t, admin, source, fakeHead, intake)
 	t.Log("public webhook API process: signed delivery, head lookup, worker IPC, one build admission and zero replay admissions verified")
 
 	pending, err := (&net.Dialer{Timeout: time.Second}).DialContext(f.ctx, "tcp", address)
@@ -119,7 +117,7 @@ WHERE o.org_id=$1 AND g.source_id=$2`, f.org.String(), source.String()).Scan(&bu
 }
 
 func (f *apiFixture) checkConditionalPollIntake(t *testing.T, admin *pgx.Conn, source work.ID, sha string,
-	admit func(context.Context, ports.GitHubHeadObservation) error) {
+	intake supply.GitHubLookupIntake) {
 	t.Helper()
 	const tag = `"fixture-head"`
 	branch := supply.GitHubBranch{Organization: f.org, Hook: domain.GitHubHook{
@@ -127,64 +125,81 @@ func (f *apiFixture) checkConditionalPollIntake(t *testing.T, admin *pgx.Conn, s
 	}}
 	poll, err := supply.NewGitHubPolls(func(context.Context) ([]supply.GitHubBranch, error) {
 		return []supply.GitHubBranch{branch}, nil
-	}, func(_ context.Context, _ supply.GitHubBranch, condition string) (supply.PolledHead, error) {
-		started := time.Now().UTC()
+	}, supply.GitHubLookup{Intake: intake, Poll: func(_ context.Context, _ supply.GitHubBranch, condition string) (supply.PolledHead, error) {
 		if condition == "" {
-			return supply.PolledHead{Commit: sha, ETag: tag, LookupStartedAt: started}, nil
+			return supply.PolledHead{Commit: sha, ETag: tag}, nil
 		}
 		if condition != tag {
 			t.Fatalf("폴링 ETag = %q, 기대 %q", condition, tag)
 		}
-		return supply.PolledHead{ETag: tag, NotModified: true, LookupStartedAt: started}, nil
-	}, admit)
+		return supply.PolledHead{ETag: tag, NotModified: true}, nil
+	}})
 	require(t, err)
-	readHead := func() time.Time {
-		var started time.Time
-		var head string
-		var transition int64
-		require(t, admin.QueryRow(f.ctx, `SELECT lookup_started_at, head_sha, transition_no
-FROM codename.trigger_observation_heads WHERE org_id=$1 AND source_id=$2 AND source_ref='refs/heads/main'`,
-			f.org.String(), source.String()).Scan(&started, &head, &transition))
-		if head != sha || transition != 1 {
-			t.Fatalf("같은 SHA의 조건부 조회에서 head나 전이 번호가 바뀜: %s, %d", head, transition)
-		}
-		return started
-	}
-	previous := readHead()
-	for range 2 {
+	for i := range 2 {
 		require(t, poll(f.ctx))
-		started := readHead()
-		if !started.After(previous) {
-			t.Fatalf("같은 SHA 폴링에서 조회 시작 시각이 전진하지 않음: %v → %v", previous, started)
+		var fence, transition int64
+		var head, etag string
+		require(t, admin.QueryRow(f.ctx, `SELECT lookup_fence, etag, head_sha, transition_no
+FROM codename.trigger_observation_heads WHERE org_id=$1 AND source_id=$2 AND source_ref='refs/heads/main'`,
+			f.org.String(), source.String()).Scan(&fence, &etag, &head, &transition))
+		if head != sha || transition != 1 || fence != int64(i+2) || etag != tag {
+			t.Fatalf("동일 SHA의 200/304에서 head=%s 전이=%d 펜스=%d ETag=%q", head, transition, fence, etag)
 		}
-		previous = started
 	}
-	t.Log("CH-12: 같은 SHA의 폴링 200 및 304를 웹훅과 같은 IPC로 전달해 조회 시작 시각만 전진")
+	t.Log("CH-12: 웹훅 및 폴링이 조회 펜스를 공유하고 200 및 304에서 같은 SHA 전이를 유지함")
 }
 
 const webhookPeerImage = "docker.io/library/postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
 
-func sendWebhookPeer(ctx context.Context, shared string, uid int, observation ports.GitHubHeadObservation) error {
+type webhookProcessPeer struct {
+	shared string
+	uid    int
+}
+
+type webhookPeerRequest struct {
+	Begin    *ports.GitHubLookupKey
+	Complete *ports.GitHubHeadObservation
+}
+
+func (p webhookProcessPeer) Begin(ctx context.Context, key ports.GitHubLookupKey) (ports.GitHubLookupFence, error) {
+	var fence ports.GitHubLookupFence
+	err := p.call(ctx, webhookPeerRequest{Begin: &key}, &fence)
+	return fence, err
+}
+
+func (p webhookProcessPeer) Complete(ctx context.Context, head ports.GitHubHeadObservation) (ports.GitHubLookupResult, error) {
+	var result ports.GitHubLookupResult
+	err := p.call(ctx, webhookPeerRequest{Complete: &head}, &result)
+	return result, err
+}
+
+func (p webhookProcessPeer) call(ctx context.Context, request webhookPeerRequest, response any) error {
 	binary, err := os.Executable()
 	if err != nil {
 		return err
 	}
 	args := []string{"run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-i",
 		"--name", "cn-r4d-intake-" + strings.ToLower(rand.Text()),
-		"--user", strconv.Itoa(uid) + ":" + strconv.Itoa(uid), "--group-add", strconv.Itoa(os.Getegid()),
-		"--volume", shared + ":/fixture:ro", "--volume", binary + ":/probe:ro",
+		"--user", strconv.Itoa(p.uid) + ":" + strconv.Itoa(p.uid), "--group-add", strconv.Itoa(os.Getegid()),
+		"--volume", p.shared + ":/fixture:ro", "--volume", binary + ":/probe:ro",
 		"--env", "CN_R4D_API_PEER_UID=" + strconv.Itoa(os.Geteuid()), "--entrypoint", "/probe",
 		webhookPeerImage, "-test.run=^TestGitHubWebhookPeer$", "-test.timeout=10s"}
 	command := exec.CommandContext(ctx, "docker", args...)
-	payload, err := json.Marshal(observation)
+	payload, err := json.Marshal(request)
 	if err != nil {
 		return err
 	}
 	command.Stdin = strings.NewReader(string(payload))
-	if output, err := command.CombinedOutput(); err != nil {
+	output, err := command.CombinedOutput()
+	if err != nil {
 		return fmt.Errorf("webhook IPC fixture: %w: %s", err, output)
 	}
-	return nil
+	_, reply, ok := strings.Cut(string(output), "lookup-reply:")
+	if !ok {
+		return fmt.Errorf("webhook IPC fixture emitted no response: %s", output)
+	}
+	line, _, _ := strings.Cut(reply, "\n")
+	return json.Unmarshal([]byte(line), response)
 }
 
 func TestGitHubWebhookPeer(t *testing.T) {
@@ -196,9 +211,18 @@ func TestGitHubWebhookPeer(t *testing.T) {
 	require(t, err)
 	client, err := cpipc.NewGitHubIntakeClient(cpipc.Endpoint{Path: "/fixture/socket/github-intake.sock", PeerUID: uint32(uid)})
 	require(t, err)
-	var observation ports.GitHubHeadObservation
-	require(t, json.NewDecoder(os.Stdin).Decode(&observation))
-	require(t, client.Admit(t.Context(), observation))
+	var request webhookPeerRequest
+	require(t, json.NewDecoder(os.Stdin).Decode(&request))
+	var reply any
+	if request.Begin != nil {
+		reply, err = client.Begin(t.Context(), *request.Begin)
+	} else {
+		reply, err = client.Complete(t.Context(), *request.Complete)
+	}
+	require(t, err)
+	data, err := json.Marshal(reply)
+	require(t, err)
+	fmt.Printf("lookup-reply:%s\n", data)
 }
 
 func (f *apiFixture) sendWebhookProcess(t *testing.T, path, key, body string, delivery work.ID) {

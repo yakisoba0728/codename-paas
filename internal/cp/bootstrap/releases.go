@@ -83,8 +83,13 @@ func startReleaseWithGitHubIntake(ctx context.Context, config APIConfig, deps AP
 	run, cancel := context.WithCancel(ctx)
 	ids := id.Random{}
 	admit := releases.Store.GitHubBuildIntake(ids)
-	ipc, err := cpipc.StartGitHubIntake(run, releases.GitHubIntake, func(ctx context.Context, head ports.GitHubHeadObservation) (bool, error) {
-		return releases.Store.AdmitGitHubHead(ctx, releases.Installation, actor, head, ids, admit)
+	ipc, err := cpipc.StartGitHubIntake(run, releases.GitHubIntake, cpipc.GitHubLookupHandlers{
+		Begin: func(ctx context.Context, key ports.GitHubLookupKey) (ports.GitHubLookupFence, error) {
+			return releases.Store.BeginGitHubLookup(ctx, releases.Installation, actor, key)
+		},
+		Complete: func(ctx context.Context, head ports.GitHubHeadObservation) (ports.GitHubLookupResult, error) {
+			return releases.Store.AdmitGitHubHead(ctx, releases.Installation, actor, head, ids, admit)
+		},
 	})
 	if err != nil {
 		cancel()

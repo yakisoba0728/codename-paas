@@ -48,22 +48,43 @@ ORDER BY org_id LIMIT 100;
 -- name: ConfirmWebhookOrganization :one
 SELECT EXISTS (SELECT FROM organizations WHERE id = $1 AND installation_id = $2);
 
--- name: LockGitHubHead :one
-SELECT head_sha, transition_no::bigint, lookup_started_at
-FROM trigger_observation_heads WHERE org_id = $1 AND source_id = $2 AND source_ref = $3 FOR UPDATE;
-
--- name: SaveGitHubHead :execrows
-INSERT INTO trigger_observation_heads (org_id, source_id, source_ref, head_sha, transition_no, lookup_started_at)
-SELECT s.org_id, s.id, sqlc.arg(source_ref)::text, sqlc.arg(head_sha)::text,
-    sqlc.arg(transition_no)::bigint, sqlc.arg(lookup_started_at)::timestamptz
+-- name: BeginGitHubLookup :one
+INSERT INTO trigger_observation_heads (org_id, source_id, source_ref, lookup_fence, lookup_expires_at)
+SELECT s.org_id, s.id, sqlc.arg(source_ref)::text, 1, clock_timestamp() + interval '30 seconds'
 FROM source_connections s JOIN organizations o ON o.id = s.org_id
 WHERE s.org_id = sqlc.arg(org_id) AND s.id = sqlc.arg(source_id)
     AND o.installation_id = sqlc.arg(installation_id)
     AND (CASE WHEN left(s.approved_branch, 11) = 'refs/heads/' THEN s.approved_branch
         ELSE 'refs/heads/' || s.approved_branch END) = sqlc.arg(source_ref)
 ON CONFLICT (org_id, source_id, source_ref) DO UPDATE
-SET head_sha = excluded.head_sha, transition_no = excluded.transition_no,
-    lookup_started_at = excluded.lookup_started_at;
+SET lookup_fence = CASE WHEN trigger_observation_heads.lookup_expires_at > statement_timestamp()
+        THEN trigger_observation_heads.lookup_fence ELSE trigger_observation_heads.lookup_fence + 1 END,
+    lookup_expires_at = CASE WHEN trigger_observation_heads.lookup_expires_at > statement_timestamp()
+        THEN trigger_observation_heads.lookup_expires_at ELSE clock_timestamp() + interval '30 seconds' END,
+    lookup_again = COALESCE(trigger_observation_heads.lookup_expires_at > statement_timestamp(), false)
+RETURNING lookup_fence::bigint AS fence, lookup_expires_at, lookup_again, etag;
+
+-- name: LockGitHubHead :one
+SELECT head_sha, coalesce(transition_no::bigint, 0)::bigint AS transition_no, etag,
+    lookup_fence::bigint AS fence, lookup_again,
+    coalesce(lookup_expires_at > clock_timestamp(), false)::boolean AS live
+FROM trigger_observation_heads h JOIN source_connections s ON (s.org_id, s.id) = (h.org_id, h.source_id)
+JOIN organizations o ON o.id = h.org_id
+WHERE h.org_id = $1 AND h.source_id = $2 AND h.source_ref = $3 AND o.installation_id = sqlc.arg(installation_id)::uuid
+  AND (CASE WHEN left(s.approved_branch, 11) = 'refs/heads/' THEN s.approved_branch
+       ELSE 'refs/heads/' || s.approved_branch END) = h.source_ref
+FOR UPDATE OF h;
+
+-- name: FinishGitHubLookup :one
+UPDATE trigger_observation_heads
+SET head_sha = coalesce(sqlc.narg(head_sha)::text, head_sha),
+    transition_no = coalesce(sqlc.narg(transition_no)::bigint, transition_no),
+    etag = coalesce(sqlc.narg(etag)::text, etag),
+    lookup_fence = lookup_fence + CASE WHEN lookup_again THEN 1 ELSE 0 END,
+    lookup_expires_at = CASE WHEN lookup_again THEN clock_timestamp() + interval '30 seconds' END,
+    lookup_again = false
+WHERE org_id = $1 AND source_id = $2 AND source_ref = $3
+RETURNING lookup_fence::bigint AS fence, lookup_expires_at, etag;
 
 -- name: AdmitGitHubHead :execrows
 INSERT INTO trigger_observations (org_id, id, source_id, delivery_id, source_ref, observed_sha, observed_at, transition_no)
