@@ -141,14 +141,21 @@ func (client *Client) Exists(ctx context.Context, image PinnedImage, credential 
 }
 
 func (client *Client) request(ctx context.Context, method, reference string, credential secretvalue.Value) (response, error) {
-	mediaTypes := strings.Join([]string{ociManifest, ociIndex, dockerManifest, dockerIndex}, ", ")
-	return client.sendRequest(ctx, method, client.scope+"/"+reference, mediaTypes, credential)
+	header := map[string][]string{
+		"Accept": {strings.Join([]string{ociManifest, ociIndex, dockerManifest, dockerIndex}, ", ")},
+	}
+	address := client.scope + "/" + reference
+	return client.requestAt(ctx, method, address, header, nil, credential)
 }
 
 func (client *Client) sendRequest(ctx context.Context, method, address, accept string, credential secretvalue.Value) (response, error) {
-	header := map[string][]string{"Accept": {accept}}
+	return client.requestAt(ctx, method, address, map[string][]string{"Accept": {accept}}, nil, credential)
+}
+
+func (client *Client) requestAt(ctx context.Context, method, address string, header map[string][]string,
+	body []byte, credential secretvalue.Value) (response, error) {
 	if credential == (secretvalue.Value{}) {
-		status, headers, body, err := client.send(ctx, address, method, address, header, nil)
+		status, headers, body, err := client.send(ctx, address, method, address, header, body)
 		return response{status: status, header: headers, body: body}, err
 	}
 	var result response
@@ -160,7 +167,7 @@ func (client *Client) sendRequest(ctx context.Context, method, address, accept s
 		defer clear(authorization)
 		header["Authorization"] = []string{string(authorization)}
 		defer delete(header, "Authorization")
-		result.status, result.header, result.body, err = client.send(ctx, address, method, address, header, nil)
+		result.status, result.header, result.body, err = client.send(ctx, address, method, address, header, body)
 		return err
 	})
 	return result, err
@@ -249,3 +256,13 @@ func (d Deleter) Delete(ctx context.Context, digest ports.Digest) error {
 		return statusError(response.status)
 	}
 }
+
+// Repository identifies the exact HTTPS repository bound to this client.
+func (client *Client) Repository() string {
+	if client == nil || client.send == nil {
+		return ""
+	}
+	return "https://" + client.image
+}
+
+func (d Deleter) CollectionRepository() string { return d.Client.Repository() }
