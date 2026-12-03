@@ -257,7 +257,7 @@ func checkConformance(t *testing.T, executor *adapter.Executor, config adapter.C
 			RoutingProfile: config.Profile, Controller: config.Controller, Class: config.Class, APIs: []string{api},
 			GatewayHostname: gatewayHostname,
 		},
-		WantActions: []work.ActionKind{work.ActionEnsureRevision, work.ActionApplyRoute},
+		WantActions: []work.ActionKind{work.ActionEnsureRevision, work.ActionEnsureRevision, work.ActionApplyRoute},
 		Timeout:     90 * time.Second,
 	})
 }

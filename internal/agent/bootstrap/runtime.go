@@ -10,6 +10,7 @@ import (
 
 	dockerexec "github.com/codename-dev/codename/internal/adapters/docker"
 	kubeexec "github.com/codename-dev/codename/internal/adapters/kubernetes"
+	"github.com/codename-dev/codename/internal/adapters/network"
 	swarmexec "github.com/codename-dev/codename/internal/adapters/swarm"
 	"github.com/codename-dev/codename/internal/agent/journal"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -18,6 +19,7 @@ import (
 	dockerplan "github.com/codename-dev/codename/internal/runtimeplan/docker"
 	kubeplan "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
 	swarmplan "github.com/codename-dev/codename/internal/runtimeplan/swarm"
+	"github.com/codename-dev/codename/internal/transport/egress/probe"
 )
 
 type RuntimeComponents struct {
@@ -106,6 +108,13 @@ func (config RuntimeConfig) openDocker(ctx context.Context) (RuntimeComponents, 
 func (config RuntimeConfig) openKubernetes(ctx context.Context) (RuntimeComponents, error) {
 	routing := config.Kubernetes.Routing
 	routing.Target, routing.Installation = config.Target, config.Installation
+	if routing.Probe == nil {
+		probes, err := network.New(probe.PrivateTCP, publicHTTPS)
+		if err != nil {
+			return RuntimeComponents{}, err
+		}
+		routing.Probe = probes
+	}
 	executor, err := kubeexec.OpenServiceAccount(ctx, config.Kubernetes.ServiceAccount, routing)
 	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.AGENT002, err)

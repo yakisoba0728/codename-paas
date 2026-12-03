@@ -84,6 +84,15 @@ func privateTCP(ctx context.Context, endpoint netip.AddrPort, dial Dial) error {
 }
 
 // PublicHTTPS checks an application hostname with system TLS trust and no redirects.
+const ServiceRevisionHeader = "X-Codename-Service-Revision"
+
+// PublicHTTPSRevision reads the service's revision from the same validated
+// TLS response as its HTTP status. A missing or duplicate header has no proof.
+func PublicHTTPSRevision(ctx context.Context, host, path string) (int, string, error) {
+	resolver := &net.Resolver{PreferGo: true, StrictErrors: true}
+	return publicHTTPSRevision(ctx, host, path, resolver.LookupNetIP, (&net.Dialer{Timeout: 2 * time.Second}).DialContext)
+}
+
 func PublicHTTPS(ctx context.Context, host, path string) (int, error) {
 	resolver := &net.Resolver{PreferGo: true, StrictErrors: true}
 	networkDial := (&net.Dialer{Timeout: 2 * time.Second}).DialContext
@@ -91,8 +100,13 @@ func PublicHTTPS(ctx context.Context, host, path string) (int, error) {
 }
 
 func publicHTTPS(ctx context.Context, host, path string, lookup func(context.Context, string, string) ([]netip.Addr, error), networkDial Dial) (int, error) {
+	status, _, err := publicHTTPSRevision(ctx, host, path, lookup, networkDial)
+	return status, err
+}
+
+func publicHTTPSRevision(ctx context.Context, host, path string, lookup func(context.Context, string, string) ([]netip.Addr, error), networkDial Dial) (int, string, error) {
 	if !validate.ApplicationHostname(host) || !validate.HTTPProbePath(path) {
-		return 0, ErrDestination
+		return 0, "", ErrDestination
 	}
 	target := url.URL{Scheme: "https", Host: host, Path: path}
 	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -107,9 +121,13 @@ func publicHTTPS(ctx context.Context, host, path string, lookup func(context.Con
 	}
 	response, err := get(ctx, target, "", dial)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	return response.StatusCode, response.Body.Close()
+	var revision string
+	if values := response.Header.Values(ServiceRevisionHeader); len(values) == 1 {
+		revision = values[0]
+	}
+	return response.StatusCode, revision, response.Body.Close()
 }
 
 // DialPublic validates the entire DNS answer before using any literal address.

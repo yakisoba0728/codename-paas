@@ -27,7 +27,7 @@ func (e *Executor) activeWorker(ctx context.Context, stamp meta.ObjectMeta) (*ap
 		if err != nil {
 			return nil, err
 		}
-		if candidate.DeletionTimestamp != nil {
+		if candidate.DeletionTimestamp != nil || len(portsForDeployment(candidate)) != 0 {
 			continue
 		}
 		if active == nil || preferredWorker(candidate, ref, active, current) {

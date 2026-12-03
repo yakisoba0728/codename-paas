@@ -129,7 +129,8 @@ func checkExposure(entry exposure, strict reflect.Type, contract *openapi3.Opera
 }
 
 func verificationPolicy(operation, policy string) bool {
-	return (operation == "VerifyRoute" && policy == "routes:read") ||
+	return (operation == "VerifyCluster" && policy == "inventory:read") ||
+		(operation == "VerifyRoute" && policy == "routes:read") ||
 		(operation == "VerifyProviderAccount" && policy == "providers:read")
 }
 

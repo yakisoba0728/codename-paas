@@ -35,6 +35,103 @@ type previousService struct {
 	Revision string             `json:"revision"`
 }
 
+// shiftRevision changes only the Service. An existing published route must
+// retain its backend reference, so its current port and host are read in place.
+func (e *Executor) shiftRevision(ctx context.Context, stamp meta.ObjectMeta, action runtime.KubernetesRevisionSpec) error {
+	services := e.kube.CoreV1().Services(e.config.Namespace)
+	active, exists, err := readOwned(ctx, services, stamp)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if action.ExpectedActiveRevisionID != (runtime.ID{}) {
+			return ErrStaleResource
+		}
+		candidate, err := e.waitCandidate(ctx, stamp, action.Ref, action.RevisionID)
+		if err != nil {
+			return err
+		}
+		ports := portsForDeployment(candidate)
+		if len(ports) == 0 {
+			return errcode.RUN002
+		}
+		_, err = services.Create(ctx, service(stamp, candidate, ports), meta.CreateOptions{FieldManager: manager})
+		return err
+	}
+	if !allowedService(&active.Spec) {
+		return ErrBackend
+	}
+	revision := action.RevisionID.String()
+	pending := active.Annotations[switchKey] != ""
+	if !pending && matchesStamp(active, stamp) && active.Spec.Selector[revisionKey] == revision {
+		return nil
+	}
+	previous, err := e.previousService(ctx, active, action.Ref)
+	if pending {
+		err = decodeAnnotation(active, switchKey, &previous)
+	}
+	if err != nil {
+		return err
+	}
+	if action.ExpectedActiveRevisionID == (runtime.ID{}) || previous.Revision != action.ExpectedActiveRevisionID.String() {
+		return ErrStaleResource
+	}
+	if !pending && previous.Revision == revision {
+		if _, err := e.waitCandidate(ctx, stamp, action.Ref, action.RevisionID); err != nil {
+			return err
+		}
+		return e.stampActiveRevision(ctx, active, stamp, action.RevisionID)
+	}
+	route, err := e.stableRoute(ctx, stamp, previous.Ports)
+	if err != nil {
+		return err
+	}
+	route.Ref, route.RevisionID = action.Ref, action.RevisionID
+	return e.switchRevision(ctx, active, stamp, route)
+}
+
+func (e *Executor) stableRoute(ctx context.Context, stamp meta.ObjectMeta, ports []core.ServicePort) (runtime.KubernetesRouteSpec, error) {
+	var route runtime.KubernetesRouteSpec
+	route.Profile = e.config.Profile
+	var port int32
+	if e.config.Profile == runtime.ProfileIngress {
+		ingress, found, err := readOwned(ctx, e.kube.NetworkingV1().Ingresses(e.config.Namespace), stamp)
+		if err != nil {
+			return route, err
+		}
+		if !found || len(ingress.Spec.Rules) != 1 {
+			return route, ErrBackend
+		}
+		rule := ingress.Spec.Rules[0]
+		if rule.HTTP == nil || len(rule.HTTP.Paths) != 1 || rule.HTTP.Paths[0].Backend.Service == nil {
+			return route, ErrBackend
+		}
+		route.Hostname = runtime.ApprovedHostname(rule.Host)
+		port = rule.HTTP.Paths[0].Backend.Service.Port.Number
+	} else {
+		gatewayRoute, found, err := readOwned(ctx, e.gateway.HTTPRoutes(e.config.Namespace), stamp)
+		if err != nil {
+			return route, err
+		}
+		if !found || len(gatewayRoute.Spec.Hostnames) != 1 || len(gatewayRoute.Spec.Rules) != 1 || len(gatewayRoute.Spec.Rules[0].BackendRefs) != 1 {
+			return route, ErrBackend
+		}
+		backend := gatewayRoute.Spec.Rules[0].BackendRefs[0]
+		if backend.Port == nil {
+			return route, ErrBackend
+		}
+		route.Hostname = runtime.ApprovedHostname(gatewayRoute.Spec.Hostnames[0])
+		port = int32(*backend.Port)
+	}
+	for _, candidate := range ports {
+		if candidate.Port == port && port > 0 && port <= 65535 {
+			route.PortName, route.Port = candidate.Name, uint16(port)
+			return route, nil
+		}
+	}
+	return route, errcode.REQ006
+}
+
 func (e *Executor) switchRevision(ctx context.Context, active *core.Service, stamp meta.ObjectMeta, action runtime.KubernetesRouteSpec) error {
 	revision := action.RevisionID.String()
 	if active.Annotations[failedSwitchKey] == revision && active.Annotations[switchKey] != "" {
@@ -49,7 +146,7 @@ func (e *Executor) switchRevision(ctx context.Context, active *core.Service, sta
 	if e.config.Probe == nil {
 		return errcode.RUN002
 	}
-	candidate, err := e.waitCandidate(ctx, stamp, action)
+	candidate, err := e.waitCandidate(ctx, stamp, action.Ref, action.RevisionID)
 	if err != nil {
 		return err
 	}
@@ -94,16 +191,16 @@ func (e *Executor) sameRoute(ctx context.Context, stamp meta.ObjectMeta, active 
 	return ref.Namespace == nil && string(ref.Name) == active.Name && ref.Port != nil && int32(*ref.Port) == int32(port)
 }
 
-func (e *Executor) waitCandidate(ctx context.Context, stamp meta.ObjectMeta, action runtime.KubernetesRouteSpec) (*apps.Deployment, error) {
+func (e *Executor) waitCandidate(ctx context.Context, stamp meta.ObjectMeta, ref runtime.ResourceRef, revision runtime.ID) (*apps.Deployment, error) {
 	deployments := e.kube.AppsV1().Deployments(e.config.Namespace)
-	stamp.Name = revisionDeploymentName(action.Ref.ID, action.RevisionID)
+	stamp.Name = revisionDeploymentName(ref.ID, revision)
 	var candidate *apps.Deployment
 	err := e.waitRollout(ctx, func(ctx context.Context) (bool, error) {
 		current, exists, err := readOwned(ctx, deployments, stamp)
 		if err != nil || !exists {
 			return false, err
 		}
-		if !matchesStamp(current, stamp) || current.Labels[revisionKey] != action.RevisionID.String() {
+		if !matchesStamp(current, stamp) || current.Labels[revisionKey] != revision.String() {
 			return false, ErrStaleResource
 		}
 		candidate = current

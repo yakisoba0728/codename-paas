@@ -11,6 +11,10 @@ type RuntimeExecutor interface {
 	Observe(context.Context, TargetRef, ResourceRef) (Observation, error)
 	Apply(context.Context, VerifiedEnvelope) (Receipt, error)
 }
+type ClusterVerifier interface {
+	VerifyCluster(context.Context, TargetRef) (CapabilitySet, error)
+}
+
 type RouteRenderer interface {
 	Validate(RouteIntent, CapabilitySet) Diagnostics
 	Prepare(context.Context, LastKnownRoute, RouteIntent) (PreparedRoute, error)

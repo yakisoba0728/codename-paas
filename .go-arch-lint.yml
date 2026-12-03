@@ -396,6 +396,7 @@ deps:
     - cp-rest
     - model
     - ports
+    - runtime-ports
     - gen-server
     - cp-ipc
     - domain-audit

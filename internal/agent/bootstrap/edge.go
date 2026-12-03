@@ -47,11 +47,13 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 }
 
 func publicHTTPS(ctx context.Context, host runtime.ApprovedHostname, expect runtime.ExpectedService) (runtime.PublicProbe, error) {
-	status, err := probe.PublicHTTPS(ctx, string(host), expect.Path)
+	status, rawRevision, err := probe.PublicHTTPSRevision(ctx, string(host), expect.Path)
 	if err != nil {
 		return runtime.PublicProbe{}, err
 	}
+	revision, _ := work.ParseID(rawRevision)
 	return runtime.PublicProbe{
+		Revision:     revision,
 		Connectivity: runtime.Connectivity{Reachable: true}, TLSValid: true, StatusCode: status,
 	}, nil
 }

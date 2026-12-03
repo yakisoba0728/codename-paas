@@ -48,6 +48,9 @@ func (e *Executor) Observe(ctx context.Context, target runtime.TargetRef, ref ru
 	if containers := deployment.Spec.Template.Spec.Containers; len(containers) == 1 && containers[0].ReadinessProbe != nil {
 		observation.Kubernetes.WeakHealthCheck = containers[0].ReadinessProbe.TCPSocket != nil
 	}
+	if backend != nil {
+		observation.Kubernetes.ServicePorts = observedServicePorts(backend.Spec.Ports)
+	}
 	if !deploymentReady(deployment) {
 		return observation, nil
 	}
@@ -56,7 +59,6 @@ func (e *Executor) Observe(ctx context.Context, target runtime.TargetRef, ref ru
 		observation.Ready = len(portsForDeployment(deployment)) == 0 && len(capabilities.Diagnostics) == 0
 		return observation, nil
 	}
-	observation.Kubernetes.ServicePorts = observedServicePorts(backend.Spec.Ports)
 	if len(capabilities.Diagnostics) == 0 && backend.Annotations[switchKey] == "" {
 		backendStamp, err := ownedStamp(backend, &stamp)
 		if err != nil {

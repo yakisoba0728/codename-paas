@@ -152,6 +152,9 @@ func (e *Executor) applyRevision(ctx context.Context, action runtime.KubernetesR
 	deployments := e.kube.AppsV1().Deployments(e.config.Namespace)
 	services := e.kube.CoreV1().Services(e.config.Namespace)
 	stamp := e.metadata(action.Ref)
+	if action.Stage == runtime.KubernetesShift {
+		return e.shiftRevision(ctx, stamp, action)
+	}
 	active, hasService, err := readOwned(ctx, services, stamp)
 	if err != nil {
 		return err
@@ -178,6 +181,9 @@ func (e *Executor) applyRevision(ctx context.Context, action runtime.KubernetesR
 	}
 	if err := applyObject(ctx, deployments, desired, current, exists); err != nil {
 		return err
+	}
+	if action.Stage == runtime.KubernetesPrepare {
+		return nil
 	}
 	ports := portsForDeployment(desired)
 	if hasService {
@@ -343,7 +349,7 @@ func (e *Executor) applyRoute(ctx context.Context, action runtime.KubernetesRout
 	}
 	if action.RevisionID != (runtime.ID{}) && (backend.Spec.Selector[revisionKey] != action.RevisionID.String() ||
 		backend.Annotations[switchKey] != "" || backend.Annotations[failedSwitchKey] == action.RevisionID.String()) {
-		return e.switchRevision(ctx, backend, stamp, action)
+		return ErrStaleResource
 	}
 	if action.RevisionID != (runtime.ID{}) && e.sameRoute(ctx, stamp, backend, action) {
 		return nil

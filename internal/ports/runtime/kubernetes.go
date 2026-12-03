@@ -71,15 +71,24 @@ func (r KubernetesReadiness) valid() bool {
 	return err == nil
 }
 
+type KubernetesRevisionStage uint8
+
+const (
+	KubernetesPrepare KubernetesRevisionStage = iota + 1
+	KubernetesShift
+)
+
 type KubernetesRevisionSpec struct {
-	Ref        ResourceRef
-	RevisionID ID
-	Repository string
-	Digest     Digest
-	Port       uint16
-	Replicas   int32
-	Readiness  KubernetesReadiness
-	Ports      []KubernetesPort
+	Stage                    KubernetesRevisionStage
+	ExpectedActiveRevisionID ID
+	Ref                      ResourceRef
+	RevisionID               ID
+	Repository               string
+	Digest                   Digest
+	Port                     uint16
+	Replicas                 int32
+	Readiness                KubernetesReadiness
+	Ports                    []KubernetesPort
 }
 
 type KubernetesRevision struct {
@@ -110,9 +119,23 @@ func (a KubernetesRevision) Spec() KubernetesRevisionSpec {
 }
 
 func (a KubernetesRevisionSpec) valid() bool {
+	if !a.validStage() {
+		return false
+	}
 	return ValidResource(a.Ref) && a.RevisionID != (ID{}) && a.Digest != (Digest{}) &&
 		validate.OCIRepository(a.Repository) && a.Replicas > 0 && validKubernetesPorts(a.Ports, a.Port) && a.Readiness.valid() &&
 		(a.Readiness == (KubernetesReadiness{}) || len(a.Ports) != 0 || a.Port != 0)
+}
+
+func (a KubernetesRevisionSpec) validStage() bool {
+	switch a.Stage {
+	case 0, KubernetesPrepare:
+		return a.ExpectedActiveRevisionID == (ID{})
+	case KubernetesShift:
+		return true
+	default:
+		return false
+	}
 }
 
 type KubernetesRouteSpec struct {

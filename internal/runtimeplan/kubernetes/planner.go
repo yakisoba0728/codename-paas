@@ -14,7 +14,7 @@ type Planner struct{}
 var _ runtime.RuntimePlanner = Planner{}
 
 func (Planner) Validate(placement runtime.ResolvedPlacement, capabilities runtime.CapabilitySet) runtime.Diagnostics {
-	_, diagnostics := plan(placement, capabilities, nil)
+	_, diagnostics := plan(placement, capabilities, nil, runtime.ID{})
 	return diagnostics
 }
 
@@ -36,7 +36,7 @@ func (Planner) Plan(placement runtime.ResolvedPlacement, observation runtime.Obs
 	if observation.Kubernetes != nil {
 		servicePorts = observation.Kubernetes.ServicePorts
 	}
-	result, diagnostics := plan(placement, capabilities, servicePorts)
+	result, diagnostics := plan(placement, capabilities, servicePorts, observation.RevisionID)
 	if len(diagnostics) == 0 {
 		return result, nil
 	}
@@ -51,7 +51,7 @@ func (Planner) Plan(placement runtime.ResolvedPlacement, observation runtime.Obs
 	}
 }
 
-func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet, servicePorts []runtime.KubernetesPort) (runtime.RuntimePlan, runtime.Diagnostics) {
+func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet, servicePorts []runtime.KubernetesPort, activeRevision runtime.ID) (runtime.RuntimePlan, runtime.Diagnostics) {
 	settings := placement.Kubernetes
 	if requiresExclusivePlacement(settings) {
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN001), Field: "F-PLC-009"}}
@@ -59,10 +59,12 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet,
 	if !placement.ValidRuntimePlacement() {
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.REQ006), Field: "placement"}}
 	}
-	revision, revisionErr := runtime.NewKubernetesRevision(runtime.KubernetesRevisionSpec{
-		Ref: placement.Resource, RevisionID: placement.RevisionID, Repository: settings.Repository,
+	revisionSpec := runtime.KubernetesRevisionSpec{
+		Stage: runtime.KubernetesPrepare,
+		Ref:   placement.Resource, RevisionID: placement.RevisionID, Repository: settings.Repository,
 		Digest: placement.ImageDigest, Replicas: settings.Replicas, Port: settings.Port, Readiness: settings.Readiness, Ports: settings.Ports,
-	})
+	}
+	revision, revisionErr := runtime.NewKubernetesRevision(revisionSpec)
 	portName, port := settings.RoutePort, settings.Port
 	if portName == "" {
 		portName = "http"
@@ -101,6 +103,15 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet,
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN002), Field: "gateway_hostname"}}
 	}
 	actions := []work.TypedAction{revision}
+	if settings.Port != 0 || len(settings.Ports) != 0 {
+		revisionSpec.Stage = runtime.KubernetesShift
+		revisionSpec.ExpectedActiveRevisionID = activeRevision
+		shift, err := runtime.NewKubernetesRevision(revisionSpec)
+		if err != nil {
+			return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.REQ006), Field: "placement"}}
+		}
+		actions = append(actions, shift)
+	}
 	if settings.Hostname != "" {
 		actions = append(actions, route)
 	}

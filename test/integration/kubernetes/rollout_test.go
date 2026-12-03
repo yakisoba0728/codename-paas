@@ -4,6 +4,7 @@ package kubernetes_test
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"io"
 	"net/http"
@@ -19,10 +20,13 @@ import (
 	gatewayclient "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned"
 
 	adapter "github.com/codename-dev/codename/internal/adapters/kubernetes"
+	nodeexec "github.com/codename-dev/codename/internal/agent/executor"
+	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	planner "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
+	"github.com/codename-dev/codename/internal/workcodec"
 	core "k8s.io/api/core/v1"
 )
 
@@ -46,7 +50,20 @@ func testCandidateRollout(t *testing.T, limited *rest.Config, admin, kube client
 		check(t, wait.PollUntilContextTimeout(t.Context(), 50*time.Millisecond, 3*time.Second, true, func(context.Context) (bool, error) {
 			return len(traffic) >= 20, nil
 		}))
-		applyAction(t, executor, config, plan.Actions[1])
+		shift := plan.Actions[1].(runtime.KubernetesRevision).Spec()
+		wrong := shift
+		wrong.ExpectedActiveRevisionID = work.ID{99}
+		rejected, err := executor.Apply(t.Context(), signedRevision(t, config, wrong))
+		if !errors.Is(err, errcode.AGENT003) || rejected.Outcome != runtime.OutcomeRejected {
+			t.Fatalf("stale signed SHIFT: %+v %v", rejected, err)
+		}
+		if found := readService(t, kube, config.Namespace, initial.Resource); found.ResourceVersion != staged.ResourceVersion {
+			t.Fatal("stale signed SHIFT changed the Service")
+		}
+		receipt, err := executor.Apply(t.Context(), signedRevision(t, config, shift))
+		if err != nil || receipt.Outcome != runtime.OutcomeObserved {
+			t.Fatalf("signed SHIFT: %+v %v", receipt, err)
+		}
 		waitForRollout(t, executor, next)
 		check(t, wait.PollUntilContextTimeout(t.Context(), 50*time.Millisecond, 3*time.Second, true, func(context.Context) (bool, error) {
 			return len(traffic) >= 40, nil
@@ -81,7 +98,11 @@ func stage(t *testing.T, executor *adapter.Executor, config adapter.Config, plac
 	check(t, err)
 	plan, err := (planner.Planner{}).Plan(placement, observation)
 	check(t, err)
-	applyAction(t, executor, config, plan.Actions[0])
+	prepare := plan.Actions[0].(runtime.KubernetesRevision).Spec()
+	receipt, err := executor.Apply(t.Context(), signedRevision(t, config, prepare))
+	if err != nil || receipt.Outcome != runtime.OutcomeObserved {
+		t.Fatalf("signed PREPARE: %+v %v", receipt, err)
+	}
 	return plan
 }
 
@@ -264,4 +285,65 @@ func assertTraffic(t *testing.T, traffic <-chan error) {
 		count++
 	}
 	t.Logf("20 RPS 전환 시험: 응답 %d건, 오류 0건", count)
+}
+
+func signedRevision(t *testing.T, config adapter.Config, spec runtime.KubernetesRevisionSpec) runtime.VerifiedEnvelope {
+	t.Helper()
+	public, private, err := ed25519.GenerateKey(nil)
+	check(t, err)
+	binder := nodeexec.KubernetesRevisionBinder{
+		Target: config.Target, Installation: config.Installation, Namespace: config.Namespace,
+		Verify: func(_ context.Context, keyID string, message, signature []byte) error {
+			if keyID != "fixture" || !ed25519.Verify(public, message, signature) {
+				return workcodec.ErrWorkDenied
+			}
+			return nil
+		},
+	}
+	input := &agentv1.EnsureRevision{
+		ServiceId: spec.Ref.ID.String(), RevisionId: spec.RevisionID.String(),
+		Image:    &agentv1.ImageReference{Repository: spec.Repository, Digest: spec.Digest[:]},
+		Settings: &agentv1.WorkloadSettings{Namespace: config.Namespace},
+	}
+	if spec.Stage == runtime.KubernetesPrepare {
+		input.KubernetesStage = workcodec.KubernetesPrepare
+	} else {
+		input.KubernetesStage = workcodec.KubernetesShift
+	}
+	if spec.ExpectedActiveRevisionID != (work.ID{}) {
+		input.ExpectedActiveRevisionId = spec.ExpectedActiveRevisionID.String()
+	}
+	if spec.Port != 0 {
+		input.Ports = append(input.Ports, &agentv1.ServicePort{Name: "http", Port: uint32(spec.Port)})
+	}
+	for _, port := range spec.Ports {
+		input.Ports = append(input.Ports, &agentv1.ServicePort{Name: port.Name, Port: uint32(port.Port)})
+	}
+	envelope := &workcodec.SignedEnvelope{
+		InstallationId: config.Installation.String(), OrgId: work.ID{6}.String(),
+		AgentId: config.Target.AgentID.String(), TargetId: config.Target.TargetID.String(),
+		TargetKind: workcodec.ClusterTarget, Role: workcodec.ClusterConnector,
+		OperationId: work.ID{7}.String(), ResourceId: spec.Ref.ID.String(), ResourceGeneration: uint64(spec.Ref.Generation),
+		ResourceFence: uint64(spec.Ref.Fence), SigningFormat: 1, KeyId: "fixture",
+		Scope: agentv1.WorkScope_WORK_SCOPE_ORGANIZATION, Action: agentv1.Action_ACTION_ENSURE_REVISION,
+		Input: &agentv1.WorkInput{Action: &agentv1.WorkInput_EnsureRevision{EnsureRevision: input}},
+	}
+	inputDigest, err := workcodec.InputDigest(envelope.Input)
+	check(t, err)
+	envelope.InputDigest = inputDigest[:]
+	digest, err := workcodec.WorkDigest(envelope)
+	check(t, err)
+	envelope.WorkDigest = digest[:]
+	message, err := workcodec.SigningInput(envelope)
+	check(t, err)
+	envelope.Signature = ed25519.Sign(private, message)
+
+	invalid := workcodec.Clone(envelope)
+	invalid.Signature[0] ^= 1
+	if _, err := binder.Bind(t.Context(), invalid); !errors.Is(err, workcodec.ErrWorkDenied) {
+		t.Fatal("mutated signature passed revision binding")
+	}
+	bound, err := binder.Bind(t.Context(), envelope)
+	check(t, err)
+	return bound
 }
