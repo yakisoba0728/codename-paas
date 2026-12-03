@@ -19,7 +19,7 @@ INSERT INTO codename.assignments (org_id,project_id,environment_id,application_i
 VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2','00000000-0000-4000-8000-0000000000a3','00000000-0000-4000-8000-0000000000a8','00000000-0000-4000-8000-0000000000e6','00000000-0000-4000-8000-0000000000e4','00000000-0000-4000-8000-0000000000e3',1,'00000000-0000-4000-8000-0000000000a4','00000000-0000-4000-8000-0000000000a5','00000000-0000-4000-8000-0000000000e5');
 INSERT INTO codename.artifact_submissions (org_id,project_id,environment_id,application_id,id,registry_id,digest,platforms)
 VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2','00000000-0000-4000-8000-0000000000a3','00000000-0000-4000-8000-0000000000a8','00000000-0000-4000-8000-0000000000e7','00000000-0000-4000-8000-0000000000e1',decode('IMG_HEX','hex'),'{linux/amd64}');
-UPDATE codename.change_plans SET phase='Applied',typed_input='{"baseGeneration":1,"placementRefs":["00000000-0000-4000-8000-0000000000e4"],"oci":{"digest":"sha256:IMG_HEX","registryRef":"00000000-0000-4000-8000-0000000000e1"}}';
+UPDATE codename.change_plans SET phase='Applied',typed_input='{"baseGeneration":1,"placementRefs":["00000000-0000-4000-8000-0000000000e4"],"oci":{"digest":"sha256:IMG_HEX"}}';
 INSERT INTO codename.operations (org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,action,scope_kind,authority,authority_ref,trust_generation,policy_generation)
 SELECT org_id,'00000000-0000-4000-8000-0000000000f1',project_id,environment_id,id,plan_digest,actor_id,subject_kind,subject_id,action,'environment','managed','00000000-0000-4000-8000-0000000000df',1,1 FROM codename.change_plans;
 INSERT INTO codename.operation_index (id,org_id)

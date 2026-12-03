@@ -160,7 +160,7 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
       AND serving.active_revision_id = revision.id)
     OR (o.action = 'planAppDeploy' AND (p.typed_input ? 'revisionRef' OR (
       p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
-      AND p.typed_input->'oci'->>'registryRef' = registry.id::text
+      AND coalesce(p.typed_input->'oci'->>'registryRef', application.registry_id::text) = registry.id::text
     )))
   )
   AND intent.resource_id = CASE WHEN stage.lifecycle THEN service.id ELSE application.id END

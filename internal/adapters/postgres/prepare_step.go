@@ -175,7 +175,7 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND o.authority = 
   AND (
     (o.action = 'planAppDeploy' AND (p.typed_input ? 'revisionRef' OR (
       p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
-      AND p.typed_input->'oci'->>'registryRef' = registry.id::text
+      AND coalesce(p.typed_input->'oci'->>'registryRef', app.registry_id::text) = registry.id::text
     )))
     OR (o.action = 'planAppRestart' AND o.release_id IS NULL
       AND placement.issued_restart_ordinal > 0 AND restart.change->>'After' = placement.issued_restart_ordinal::text
