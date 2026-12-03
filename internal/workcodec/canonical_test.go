@@ -2,6 +2,7 @@ package workcodec
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"slices"
 	"testing"
@@ -141,5 +142,34 @@ func TestBackendHealthIsBoundByWorkInputDigest(t *testing.T) {
 	changed, err := InputDigest(input)
 	if err != nil || changed == digest {
 		t.Fatalf("헬스 경로 변경이 서명 입력 digest에 반영되지 않음: %v", err)
+	}
+}
+
+// The byte vector includes the key-sorted required labels in EnsureRevision settings.
+func TestKubernetesRequiredNodeLabelSigningVector(t *testing.T) {
+	ensure := &agentv1.EnsureRevision{
+		Settings: &agentv1.WorkloadSettings{RequiredNodeLabels: []*agentv1.NodeLabel{
+			{Key: "zone", Value: "one"}, {Key: "dedicated"},
+		}},
+	}
+	message := &agentv1.WorkInput{Action: &agentv1.WorkInput_EnsureRevision{EnsureRevision: ensure}}
+	want := []byte{0x0a, 0x1c, 0x3a, 0x1a, 0x5a, 0x0b, 0x0a, 0x09, 'd', 'e', 'd', 'i', 'c', 'a', 't', 'e', 'd',
+		0x5a, 0x0b, 0x0a, 0x04, 'z', 'o', 'n', 'e', 0x12, 0x03, 'o', 'n', 'e'}
+	encoded, err := Canonical(message)
+	if err != nil || !bytes.Equal(encoded, want) {
+		t.Fatalf("canonical required labels = %x, want %x: %v", encoded, want, err)
+	}
+	digest, err := InputDigest(message)
+	if err != nil || digest != sha256.Sum256(want) {
+		t.Fatalf("required label input digest = %x: %v", digest, err)
+	}
+	ensure.Settings.RequiredNodeLabels[0].Value = "two"
+	mutated, err := InputDigest(message)
+	if err != nil || mutated == digest {
+		t.Fatalf("changed label kept the original input digest: %v", err)
+	}
+	ensure.Settings.RequiredNodeLabels[1].Key = "zone"
+	if _, err := InputDigest(message); !errors.Is(err, ErrNonCanonical) {
+		t.Fatalf("duplicate required label accepted: %v", err)
 	}
 }

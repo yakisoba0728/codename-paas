@@ -55,6 +55,8 @@ func (f Fixture) checkCapabilities(t *testing.T) runtime.CapabilitySet {
 	ctx, cancel := context.WithTimeout(t.Context(), f.Timeout)
 	defer cancel()
 	caps, err := f.Executor.Capabilities(ctx, f.Placement.Target)
+	// Node inventory is live scheduling data. The shared contract checks runtime capabilities.
+	caps.KubernetesNodeLabels = nil
 	if err != nil || !reflect.DeepEqual(caps, f.WantCapabilities) {
 		t.Fatalf("capabilities = %+v, %v; want %+v", caps, err, f.WantCapabilities)
 	}

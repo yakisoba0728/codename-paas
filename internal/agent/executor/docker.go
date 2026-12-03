@@ -97,6 +97,6 @@ func unsupportedDockerSettings(wire *workcodec.SignedEnvelope) bool {
 	settings := wire.GetInput().GetEnsureRevision().GetSettings()
 	return settings.GetCpuRequestMillis() != 0 || settings.GetCpuLimitMillis() != 0 ||
 		settings.GetMemoryRequestBytes() != 0 || settings.GetMemoryLimitBytes() != 0 ||
-		len(settings.GetEnvironment()) != 0 || settings.GetReadiness() != nil || settings.GetLiveness() != nil ||
+		len(settings.GetRequiredNodeLabels()) != 0 || len(settings.GetEnvironment()) != 0 || settings.GetReadiness() != nil || settings.GetLiveness() != nil ||
 		settings.GetStartup() != nil || settings.GetAvailability() != "" && settings.GetAvailability() != "stateless"
 }

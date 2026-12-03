@@ -15,7 +15,9 @@ import (
 	admission "k8s.io/api/admissionregistration/v1"
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
+	discovery "k8s.io/api/discovery/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -54,6 +56,7 @@ func TestConnectorRollout(t *testing.T) {
 			}
 			name := "/" + executor.metadata(ref).Name
 			server.setStatus(t, appPath+"/"+revisionDeploymentName(ref.ID, revision.RevisionID), `{"observedGeneration":1,"replicas":1,"readyReplicas":1,"updatedReplicas":1,"availableReplicas":1}`)
+			server.seedReadyEndpoint(t, executor, revision)
 			if profile == runtime.ProfileGateway {
 				exerciseRouteStatus(t, executor, server, routePath+name, ref)
 			}
@@ -274,6 +277,52 @@ type apiFixture struct {
 	allowDryRun    bool
 }
 
+func (a *apiFixture) seedReadyEndpoint(t *testing.T, executor *Executor, revision runtime.KubernetesRevisionSpec) {
+	t.Helper()
+	stamp := executor.metadata(revision.Ref)
+	deployment := executor.deployment(stamp, revision)
+	const replicaSet = "fixture-owned-set"
+	pod := core.Pod{
+		ObjectMeta: meta.ObjectMeta{Name: deployment.Name + "-pod", Namespace: stamp.Namespace,
+			UID: "fixture-pod", Labels: deployment.Spec.Template.Labels,
+			OwnerReferences: []meta.OwnerReference{fixtureOwner("apps/v1", "ReplicaSet", replicaSet, replicaSet)}},
+		Spec: deployment.Spec.Template.Spec,
+		Status: core.PodStatus{PodIPs: []core.PodIP{{IP: "10.1.0.1"}},
+			Conditions: []core.PodCondition{{Type: core.PodReady, Status: core.ConditionTrue}}},
+	}
+	a.putObject(t, nsPath+"/pods", &core.PodList{
+		TypeMeta: meta.TypeMeta{APIVersion: "v1", Kind: "PodList"}, Items: []core.Pod{pod},
+	})
+	a.putObject(t, "/apis/apps/v1/namespaces/"+stamp.Namespace+"/replicasets", &apps.ReplicaSetList{
+		TypeMeta: meta.TypeMeta{APIVersion: "apps/v1", Kind: "ReplicaSetList"},
+		Items: []apps.ReplicaSet{{ObjectMeta: meta.ObjectMeta{Name: replicaSet, UID: replicaSet, Namespace: stamp.Namespace,
+			OwnerReferences: []meta.OwnerReference{fixtureOwner("apps/v1", "Deployment", deployment.Name, deployment.Name)}}}},
+	})
+	a.putObject(t, "/apis/discovery.k8s.io/v1/namespaces/"+stamp.Namespace+"/endpointslices", &discovery.EndpointSliceList{
+		TypeMeta: meta.TypeMeta{APIVersion: discovery.SchemeGroupVersion.String(), Kind: "EndpointSliceList"},
+		Items: []discovery.EndpointSlice{{
+			ObjectMeta: meta.ObjectMeta{Labels: map[string]string{discovery.LabelManagedBy: endpointsController},
+				OwnerReferences: []meta.OwnerReference{fixtureOwner("v1", "Service", stamp.Name, stamp.Name)}},
+			Endpoints: []discovery.Endpoint{{Conditions: discovery.EndpointConditions{Ready: new(true)},
+				Addresses: []string{pod.Status.PodIPs[0].IP},
+				TargetRef: &core.ObjectReference{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID}}},
+		}},
+	})
+}
+
+func fixtureOwner(version, kind, name, uid string) meta.OwnerReference {
+	return meta.OwnerReference{APIVersion: version, Kind: kind, Name: name, UID: types.UID(uid), Controller: new(true)}
+}
+
+func (a *apiFixture) putObject(t *testing.T, path string, object any) {
+	t.Helper()
+	body, err := json.Marshal(object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.put(path, string(body))
+}
+
 func (a *apiFixture) counts() (int, int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -454,7 +503,7 @@ func (a *apiFixture) writeResource(response http.ResponseWriter, request *http.R
 		response.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	fields["generation"], fields["resourceVersion"] = metadata.Generation, metadata.Version
+	fields["generation"], fields["resourceVersion"], fields["uid"] = metadata.Generation, metadata.Version, metadata.Name
 	body["metadata"], _ = json.Marshal(fields)
 	serialized, _ := json.Marshal(body)
 	a.objects[path] = string(serialized)

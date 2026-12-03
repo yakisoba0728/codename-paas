@@ -127,11 +127,14 @@ func (config RuntimeConfig) openKubernetes(ctx context.Context) (RuntimeComponen
 	routing := config.Kubernetes.Routing
 	routing.Target, routing.Installation = config.Target, config.Installation
 	if routing.Probe == nil {
-		probes, err := network.New(probe.PrivateTCP, publicHTTPS)
+		probes, err := network.New(probe.PrivateTCP, func(ctx context.Context, host runtime.ApprovedHostname, expect runtime.ExpectedService) (runtime.PublicProbe, error) {
+			status, err := probe.PublicHTTPS(ctx, string(host), expect.Path)
+			return runtime.PublicProbe{Connectivity: runtime.Connectivity{Reachable: err == nil}, TLSValid: err == nil, StatusCode: status}, err
+		})
 		if err != nil {
 			return RuntimeComponents{}, err
 		}
-		routing.Probe = probes
+		routing.Probe = kubernetesConnectivity{probes}
 	}
 	executor, err := kubeexec.OpenServiceAccount(ctx, config.Kubernetes.ServiceAccount, routing)
 	if err != nil {
@@ -145,6 +148,14 @@ func (config RuntimeConfig) openKubernetes(ctx context.Context) (RuntimeComponen
 		return RuntimeComponents{}, errcode.RUN001
 	}
 	return RuntimeComponents{Planner: kubeplan.Planner{}, Executor: executor}, nil
+}
+
+// Kubernetes identifies the serving revision through the connector's Kubernetes API observations.
+type kubernetesConnectivity struct{ *network.Prober }
+
+func (p kubernetesConnectivity) ProbePublic(ctx context.Context, host runtime.ApprovedHostname, expect runtime.ExpectedService) (runtime.PublicProbe, error) {
+	expect.Revision = runtime.ID{}
+	return p.Prober.ProbePublic(ctx, host, expect)
 }
 
 const runtimeConfigEnv = "CODENAME_AGENT_RUNTIME_CONFIG_JSON"

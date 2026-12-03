@@ -3,6 +3,8 @@ package kubernetes
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -59,10 +61,15 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet,
 	if !placement.ValidRuntimePlacement() {
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.REQ006), Field: "placement"}}
 	}
+	nodeLabels, diagnostics := planNodeLabels(settings.NodeRequirements, capability.KubernetesNodeLabels)
+	if len(diagnostics) != 0 {
+		return runtime.RuntimePlan{}, diagnostics
+	}
 	revisionSpec := runtime.KubernetesRevisionSpec{
 		Stage: runtime.KubernetesPrepare,
 		Ref:   placement.Resource, RevisionID: placement.RevisionID, Repository: settings.Repository,
 		Digest: placement.ImageDigest, Replicas: settings.Replicas, Port: settings.Port, Readiness: settings.Readiness, Ports: settings.Ports,
+		RequiredNodeLabels: nodeLabels,
 	}
 	revision, revisionErr := runtime.NewKubernetesRevision(revisionSpec)
 	portName, port := routePort(settings)
@@ -125,4 +132,31 @@ func routePort(settings *runtime.KubernetesPlacement) (string, uint16) {
 		}
 	}
 	return portName, port
+}
+
+func planNodeLabels(requirements []runtime.KubernetesNodeRequirement, nodes []map[string]string) ([]runtime.KubernetesNodeLabel, runtime.Diagnostics) {
+	if len(requirements) == 0 {
+		return nil, nil
+	}
+	labels := make([]runtime.KubernetesNodeLabel, 0, len(requirements))
+	for _, require := range requirements {
+		if require.Operator != runtime.KubernetesNodeEquals {
+			return nil, runtime.Diagnostics{{Code: string(errcode.RUN001), Field: "node_label_operator"}}
+		}
+		labels = append(labels, runtime.KubernetesNodeLabel{Key: require.Key, Value: require.Value})
+	}
+	if !slices.ContainsFunc(nodes, func(node map[string]string) bool { return matchesNodeLabels(node, labels) }) {
+		return nil, runtime.Diagnostics{{Code: string(errcode.REQ006), Field: "required_node_labels"}}
+	}
+	slices.SortFunc(labels, func(a, b runtime.KubernetesNodeLabel) int { return strings.Compare(a.Key, b.Key) })
+	return labels, nil
+}
+
+func matchesNodeLabels(node map[string]string, labels []runtime.KubernetesNodeLabel) bool {
+	for _, label := range labels {
+		if value, found := node[label.Key]; !found || value != label.Value {
+			return false
+		}
+	}
+	return true
 }

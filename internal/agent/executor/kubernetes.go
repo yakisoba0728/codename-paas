@@ -73,6 +73,9 @@ func (b KubernetesRevisionBinder) revision(wire *workcodec.SignedEnvelope) (runt
 		}
 		spec.Ports = append(spec.Ports, runtime.KubernetesPort{Name: port.GetName(), Port: number})
 	}
+	for _, label := range settings.GetRequiredNodeLabels() {
+		spec.RequiredNodeLabels = append(spec.RequiredNodeLabels, runtime.KubernetesNodeLabel{Key: label.GetKey(), Value: label.GetValue()})
+	}
 	if probe := settings.GetReadiness(); probe != nil {
 		interval, timeout := probe.GetIntervalSeconds(), probe.GetTimeoutSeconds()
 		if probe.GetPort() != 0 || interval > 300 || timeout > 60 {

@@ -20,17 +20,17 @@ label="codename.example/test-run=$name"
 tmp=$(mktemp -d)
 net=
 id=
+agent=
 volumes=
 cleanup() {
   local rc=$? failed=0
   trap - EXIT
   set +e
-  if [[ -n "$id" ]]; then
-    docker rm -fv "$id" || failed=1
-    for volume in $volumes; do
-      [[ -z "$(docker volume ls --filter "name=$volume" -q)" ]] || failed=1
-    done
-  fi
+  if [[ -n "$agent" ]]; then docker rm -fv "$agent" || failed=1; fi
+  if [[ -n "$id" ]]; then docker rm -fv "$id" || failed=1; fi
+  for volume in $volumes; do
+    [[ -z "$(docker volume ls --filter "name=$volume" -q)" ]] || failed=1
+  done
   if [[ -n "$net" ]]; then docker network rm "$net" || failed=1; fi
   [[ -z "$(docker ps -aq --filter "label=$label")" ]] || failed=1
   [[ -z "$(docker network ls -q --filter "label=$label")" ]] || failed=1
@@ -43,9 +43,15 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+k3s_image=docker.io/rancher/k3s@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332
+node_flags=()
+if [[ ${R3B_NODE_LABEL_LAB:-} == 1 ]]; then
+  export R3B_MATCH_NODE="$name-worker" R3B_OTHER_NODE="$name"
+  node_flags=(--node-name "$R3B_OTHER_NODE" --node-label codename.example/test-placement=other)
+fi
 net=$(docker network create --label "$label" "$name")
 id=$(docker create --privileged --name "$name" --label "$label" --network "$net" -p 127.0.0.1::6443 \
-  docker.io/rancher/k3s@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332 server \
+  "$k3s_image" server "${node_flags[@]}" \
   --disable=traefik,servicelb,gateway-api-crd,metrics-server,local-storage --disable-helm-controller \
   --cluster-cidr=10.68.0.0/16 --service-cidr=10.69.0.0/16 --cluster-dns=10.69.0.10 --secrets-encryption)
 volumes=$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' "$id")
@@ -72,7 +78,24 @@ if (( attempt == 30 )); then
   exit 1
 fi
 export R3B_ENCRYPTION_VERIFIED=1
-./profile.sh ingress
+if [[ ${R3B_NODE_LABEL_LAB:-} == 1 ]]; then
+  K3S_TOKEN=$(docker exec "$id" cat /var/lib/rancher/k3s/server/node-token)
+  export K3S_TOKEN
+  agent=$(docker create --privileged --name "$R3B_MATCH_NODE" --label "$label" --network "$net" --env K3S_TOKEN \
+    "$k3s_image" agent --server "https://$name:6443" --node-name "$R3B_MATCH_NODE" \
+    --node-label codename.example/test-placement=workload)
+  unset K3S_TOKEN
+  volumes+=" $(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' "$agent")"
+  docker start "$agent" >/dev/null
+  for ((attempt=0; attempt<90; attempt++)); do
+    if kubectl get node "$R3B_MATCH_NODE" -o name 2>/dev/null; then break; fi
+    sleep 1
+  done
+  (( attempt < 90 ))
+  kubectl wait "node/$R3B_MATCH_NODE" --for=condition=Ready --timeout=90s
+fi
+if [[ ${R3B_ONLY_PROFILE:-} != gateway ]]; then ./profile.sh ingress; fi
+if [[ ${R3B_ONLY_PROFILE:-} == ingress ]]; then exit 0; fi
 
 export R3B_GATEWAY_VERSION=v1.7.0
 curl -fsSL "https://github.com/kubernetes-sigs/gateway-api/releases/download/$R3B_GATEWAY_VERSION/standard-install.yaml" -o "$tmp/gateway.yaml"

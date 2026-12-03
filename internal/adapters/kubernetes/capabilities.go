@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -73,8 +74,31 @@ func (e *Executor) capabilities(ctx context.Context, target runtime.TargetRef, v
 	}
 	if verifyAdmission && supported && len(c.Diagnostics) == 0 {
 		e.checkAdmission(ctx, &c)
+		if len(c.Diagnostics) == 0 {
+			c.KubernetesNodeLabels = e.schedulableNodeLabels(ctx)
+		}
 	}
 	return c, gw, ctx.Err()
+}
+
+func (e *Executor) schedulableNodeLabels(ctx context.Context) []map[string]string {
+	nodes, err := e.kube.CoreV1().Nodes().List(ctx, meta.ListOptions{})
+	if err != nil {
+		return nil
+	}
+	var result []map[string]string
+	for _, node := range nodes.Items {
+		ready := slices.ContainsFunc(node.Status.Conditions, func(condition core.NodeCondition) bool {
+			return condition.Type == core.NodeReady && condition.Status == core.ConditionTrue
+		})
+		blocked := slices.ContainsFunc(node.Spec.Taints, func(taint core.Taint) bool {
+			return taint.Effect == core.TaintEffectNoSchedule || taint.Effect == core.TaintEffectNoExecute
+		})
+		if ready && !blocked && !node.Spec.Unschedulable {
+			result = append(result, node.Labels)
+		}
+	}
+	return result
 }
 
 func unverified(c *runtime.CapabilitySet, field string) {

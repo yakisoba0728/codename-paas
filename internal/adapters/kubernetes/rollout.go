@@ -5,16 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
-	"slices"
-	"strings"
 	"time"
 
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
-	discovery "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/wait"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -184,7 +180,7 @@ func (e *Executor) switchRevision(ctx context.Context, active *core.Service, sta
 	if active.Spec.Selector[revisionKey] != revision {
 		return errcode.WORK002
 	}
-	if err := e.waitServing(ctx, active, action, candidate.Name, *candidate.Spec.Replicas); err != nil {
+	if err := e.waitServing(ctx, active, action, candidate); err != nil {
 		return e.rollbackSwitch(active, stamp, action, ctx)
 	}
 	return e.commitSwitch(ctx, active)
@@ -360,7 +356,7 @@ func (e *Executor) finishRollback(ctx context.Context, restored *core.Service, s
 	}
 	restore := action
 	restore.RevisionID = prior
-	if err := e.waitServing(ctx, restored, restore, deployment.Name, *deployment.Spec.Replicas); err != nil {
+	if err := e.waitServing(ctx, restored, restore, deployment); err != nil {
 		return errcode.New(errcode.WORK002, err)
 	}
 	if err := e.deleteRevision(ctx, stamp, action.RevisionID); err != nil {
@@ -392,52 +388,23 @@ func (e *Executor) updateService(ctx context.Context, service *core.Service) (*c
 	return e.kube.CoreV1().Services(e.config.Namespace).Update(ctx, service, meta.UpdateOptions{FieldManager: manager})
 }
 
-func (e *Executor) waitServing(ctx context.Context, service *core.Service, action runtime.KubernetesRouteSpec, deployment string, replicas int32) error {
-	if e.config.Probe == nil {
-		return errcode.RUN002
-	}
+func (e *Executor) waitServing(ctx context.Context, service *core.Service, action runtime.KubernetesRouteSpec, deployment *apps.Deployment) error {
 	return e.waitRollout(ctx, func(ctx context.Context) (bool, error) {
-		ready, err := e.endpointsReady(ctx, service, deployment, replicas)
-		if !ready || err != nil || action.Hostname == "" {
-			return ready, err
+		if action.Hostname == "" {
+			return e.endpointsReady(ctx, service, deployment)
 		}
 		capability, gw, err := e.capabilities(ctx, e.config.Target, false)
 		if err != nil || len(capability.Diagnostics) != 0 || !capability.AllowsKubernetesHostname(action.Hostname) {
 			return false, err
 		}
-		host, _, err := e.routeStatus(ctx, e.metadata(action.Ref), gw)
+		host, _, err := e.routeStatus(ctx, e.metadata(action.Ref), gw, service)
 		if err != nil || host != action.Hostname {
 			return false, err
 		}
-		probe, err := e.config.Probe.ProbePublic(ctx, host, runtime.ExpectedService{
+		return e.publicServing(ctx, service, deployment, host, runtime.ExpectedService{
 			Resource: action.Ref, Revision: action.RevisionID, Path: "/",
 		})
-		return err == nil && probe.Reachable && probe.Revision == action.RevisionID && probe.TLSValid && probe.StatusCode >= 200 && probe.StatusCode < 500, nil
 	})
-}
-
-func (e *Executor) endpointsReady(ctx context.Context, service *core.Service, deployment string, replicas int32) (bool, error) {
-	slicesForService, err := e.kube.DiscoveryV1().EndpointSlices(e.config.Namespace).List(ctx, meta.ListOptions{
-		LabelSelector: labels.SelectorFromSet(labels.Set{discovery.LabelServiceName: service.Name}).String(),
-	})
-	if err != nil {
-		return false, err
-	}
-	pods := map[string]struct{}{}
-	for _, slice := range slicesForService.Items {
-		if !slices.ContainsFunc(slice.OwnerReferences, func(ref meta.OwnerReference) bool { return ref.UID == service.UID && ref.Kind == "Service" }) {
-			return false, ErrForeignResource
-		}
-		for _, endpoint := range slice.Endpoints {
-			ref := endpoint.TargetRef
-			if endpoint.Conditions.Ready == nil || !*endpoint.Conditions.Ready || ref == nil ||
-				ref.Kind != "Pod" || ref.Namespace != service.Namespace || !strings.HasPrefix(ref.Name, deployment+"-") {
-				return false, nil
-			}
-			pods[ref.Name] = struct{}{}
-		}
-	}
-	return len(pods) == int(replicas), nil
 }
 
 func (e *Executor) rolloutTimeout() time.Duration {

@@ -49,6 +49,9 @@ spec:
     - expression: '!has(variables.pod.nodeName) || variables.pod.nodeName == ""'
       message: 워크로드는 nodeName을 지정할 수 없습니다.
       reason: Forbidden
+    - expression: '!has(variables.pod.affinity)'
+      message: 워크로드는 affinity를 지정할 수 없습니다.
+      reason: Forbidden
     - expression: '!has(variables.pod.tolerations) || size(variables.pod.tolerations) == 0'
       message: 워크로드는 tolerations를 지정할 수 없습니다.
       reason: Forbidden

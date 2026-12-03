@@ -20,7 +20,13 @@ rules:
     verbs: ["get", "list", "create", "patch", "delete"]
   - apiGroups: ["discovery.k8s.io"]
     resources: ["endpointslices"]
-    verbs: ["list"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["services"]
     verbs: ["get", "create", "update", "patch"]
@@ -79,6 +85,9 @@ kind: ClusterRole
 metadata:
   name: {{ $name }}
 rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list"]
   - apiGroups: [""]
     resources: ["namespaces"]
     resourceNames: [{{ .Release.Namespace | quote }}]

@@ -26,6 +26,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	planner "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/workcodec"
 	core "k8s.io/api/core/v1"
 )
@@ -79,6 +80,7 @@ func testCandidateRollout(t *testing.T, limited *rest.Config, admin, kube client
 		assertRetirement(t, kube, config, executor, initial, next)
 		waitRevisionSecretDeleted(t, admin, config.Namespace, oldSecret)
 		assertSelectorRollback(t, limited, admin, kube, config, next)
+		testEndpointOwnershipFailures(t, limited, admin, kube, config, next)
 		if after := captureRoute(t, limited, kube, config, initial.Resource); !reflect.DeepEqual(beforeRoute, after) {
 			t.Fatalf("rollout changed route spec: before=%v after=%v", beforeRoute, after)
 		}
@@ -301,25 +303,10 @@ func signedRevision(t *testing.T, config adapter.Config, spec runtime.Kubernetes
 			return nil
 		},
 	}
-	input := &agentv1.EnsureRevision{
-		ServiceId: spec.Ref.ID.String(), RevisionId: spec.RevisionID.String(),
-		Image:    &agentv1.ImageReference{Repository: spec.Repository, Digest: spec.Digest[:]},
-		Settings: &agentv1.WorkloadSettings{Namespace: config.Namespace},
-	}
-	if spec.Stage == runtime.KubernetesPrepare {
-		input.KubernetesStage = workcodec.KubernetesPrepare
-	} else {
-		input.KubernetesStage = workcodec.KubernetesShift
-	}
-	if spec.ExpectedActiveRevisionID != (work.ID{}) {
-		input.ExpectedActiveRevisionId = spec.ExpectedActiveRevisionID.String()
-	}
-	if spec.Port != 0 {
-		input.Ports = append(input.Ports, &agentv1.ServicePort{Name: "http", Port: uint32(spec.Port)})
-	}
-	for _, port := range spec.Ports {
-		input.Ports = append(input.Ports, &agentv1.ServicePort{Name: port.Name, Port: uint32(port.Port)})
-	}
+	action, err := runtime.NewKubernetesRevision(spec)
+	check(t, err)
+	input, err := agentwire.KubernetesRevisionInput(action, config.Namespace)
+	check(t, err)
 	envelope := &workcodec.SignedEnvelope{
 		InstallationId: config.Installation.String(), OrgId: work.ID{6}.String(),
 		AgentId: config.Target.AgentID.String(), TargetId: config.Target.TargetID.String(),
@@ -327,7 +314,7 @@ func signedRevision(t *testing.T, config adapter.Config, spec runtime.Kubernetes
 		OperationId: work.ID{7}.String(), ResourceId: spec.Ref.ID.String(), ResourceGeneration: uint64(spec.Ref.Generation),
 		ResourceFence: uint64(spec.Ref.Fence), SigningFormat: 1, KeyId: "fixture",
 		Scope: agentv1.WorkScope_WORK_SCOPE_ORGANIZATION, Action: agentv1.Action_ACTION_ENSURE_REVISION,
-		Input: &agentv1.WorkInput{Action: &agentv1.WorkInput_EnsureRevision{EnsureRevision: input}},
+		Input: input,
 	}
 	inputDigest, err := workcodec.InputDigest(envelope.Input)
 	check(t, err)

@@ -35,17 +35,31 @@ type KubernetesPort struct {
 	Port uint16
 }
 
+const KubernetesNodeEquals = "Equals"
+
+type KubernetesNodeLabel struct {
+	Key   string
+	Value string
+}
+
+type KubernetesNodeRequirement struct {
+	Key      string
+	Value    string
+	Operator string
+}
+
 type KubernetesPlacement struct {
-	Repository      string
-	Port            uint16
-	Replicas        int32
-	Hostname        ApprovedHostname
-	Ports           []KubernetesPort
-	RoutePort       string
-	FixedNode       string
-	ExclusiveVolume bool
-	SingleWriter    bool
-	Readiness       KubernetesReadiness
+	Repository       string
+	Port             uint16
+	Replicas         int32
+	Hostname         ApprovedHostname
+	Ports            []KubernetesPort
+	RoutePort        string
+	FixedNode        string
+	ExclusiveVolume  bool
+	SingleWriter     bool
+	Readiness        KubernetesReadiness
+	NodeRequirements []KubernetesNodeRequirement
 }
 
 type KubernetesReadiness struct {
@@ -89,6 +103,7 @@ type KubernetesRevisionSpec struct {
 	Replicas                 int32
 	Readiness                KubernetesReadiness
 	Ports                    []KubernetesPort
+	RequiredNodeLabels       []KubernetesNodeLabel
 }
 
 type KubernetesRevision struct {
@@ -100,6 +115,7 @@ func NewKubernetesRevision(spec KubernetesRevisionSpec) (KubernetesRevision, err
 		return KubernetesRevision{}, errcode.RUN002
 	}
 	spec.Ports = slices.Clone(spec.Ports)
+	spec.RequiredNodeLabels = slices.Clone(spec.RequiredNodeLabels)
 	return KubernetesRevision{spec: spec}, nil
 }
 
@@ -115,6 +131,7 @@ func (a KubernetesRevision) Resource() ResourceRef { return a.spec.Ref }
 func (a KubernetesRevision) Spec() KubernetesRevisionSpec {
 	spec := a.spec
 	spec.Ports = slices.Clone(spec.Ports)
+	spec.RequiredNodeLabels = slices.Clone(spec.RequiredNodeLabels)
 	return spec
 }
 
@@ -124,7 +141,34 @@ func (a KubernetesRevisionSpec) valid() bool {
 	}
 	return ValidResource(a.Ref) && a.RevisionID != (ID{}) && a.Digest != (Digest{}) &&
 		validate.OCIRepository(a.Repository) && a.Replicas > 0 && validKubernetesPorts(a.Ports, a.Port) && a.Readiness.valid() &&
+		validKubernetesNodeLabels(a.RequiredNodeLabels) &&
 		(a.Readiness == (KubernetesReadiness{}) || len(a.Ports) != 0 || a.Port != 0)
+}
+
+var kubeLabelPart = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9_.-]{0,61}[a-zA-Z0-9])?$`)
+
+func validKubernetesNodeLabels(labels []KubernetesNodeLabel) bool {
+	if len(labels) > 32 {
+		return false
+	}
+	seen := make(map[string]bool, len(labels))
+	for _, label := range labels {
+		name := label.Key
+		if prefix, suffix, hasPrefix := strings.Cut(name, "/"); hasPrefix {
+			if len(prefix) > 253 || prefix != strings.ToLower(prefix) {
+				return false
+			}
+			if _, err := validate.DNSName(prefix); err != nil || strings.HasSuffix(prefix, ".") {
+				return false
+			}
+			name = suffix
+		}
+		if seen[label.Key] || !kubeLabelPart.MatchString(name) || label.Value != "" && !kubeLabelPart.MatchString(label.Value) {
+			return false
+		}
+		seen[label.Key] = true
+	}
+	return true
 }
 
 func (a KubernetesRevisionSpec) validStage() bool {

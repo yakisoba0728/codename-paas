@@ -64,7 +64,7 @@ func (e *Executor) Observe(ctx context.Context, target runtime.TargetRef, ref ru
 		if err != nil {
 			return observation, err
 		}
-		err = e.observeRoute(ctx, e.metadata(backendStamp), gw, &observation)
+		err = e.observeRoute(ctx, e.metadata(backendStamp), gw, backend, deployment, &observation)
 		return observation, err
 	}
 	return observation, nil
@@ -115,8 +115,8 @@ func deploymentReady(deployment *apps.Deployment) bool {
 		status.Replicas == *replicas && status.ReadyReplicas == *replicas && status.UpdatedReplicas == *replicas && status.AvailableReplicas == *replicas
 }
 
-func (e *Executor) observeRoute(ctx context.Context, stamp meta.ObjectMeta, gw *gateway.Gateway, observation *runtime.Observation) error {
-	host, addresses, err := e.routeStatus(ctx, stamp, gw)
+func (e *Executor) observeRoute(ctx context.Context, stamp meta.ObjectMeta, gw *gateway.Gateway, backend *core.Service, deployment *apps.Deployment, observation *runtime.Observation) error {
+	host, addresses, err := e.routeStatus(ctx, stamp, gw, backend)
 	if err != nil || !runtime.ValidKubernetesHostname(host) {
 		return err
 	}
@@ -129,29 +129,51 @@ func (e *Executor) observeRoute(ctx context.Context, stamp meta.ObjectMeta, gw *
 	if e.config.Probe == nil {
 		return nil
 	}
-	probe, err := e.config.Probe.ProbePublic(ctx, host, runtime.ExpectedService{Resource: observation.Resource, Revision: observation.RevisionID, Path: "/"})
+	ready, err := e.publicServing(ctx, backend, deployment, host, runtime.ExpectedService{Resource: observation.Resource, Revision: observation.RevisionID, Path: "/"})
 	observation.ObservedAt = time.Now().UTC()
-	if err == nil && probe.Reachable && probe.Revision == observation.RevisionID && probe.TLSValid && probe.StatusCode >= 200 && probe.StatusCode < 500 {
+	if ready {
 		observation.Ready = true
 		observation.Conditions = append(observation.Conditions, work.ResourceServing)
 	}
 	return err
 }
 
-func (e *Executor) routeStatus(ctx context.Context, stamp meta.ObjectMeta, gw *gateway.Gateway) (runtime.ApprovedHostname, *runtime.RouteAddressEvidence, error) {
+func (e *Executor) routeStatus(ctx context.Context, stamp meta.ObjectMeta, gw *gateway.Gateway, service *core.Service) (runtime.ApprovedHostname, *runtime.RouteAddressEvidence, error) {
 	if e.config.Profile == runtime.ProfileIngress {
 		ingress, exists, err := readOwned(ctx, e.kube.NetworkingV1().Ingresses(e.config.Namespace), stamp)
 		if err != nil || !exists || len(ingress.Spec.Rules) != 1 ||
 			ingress.Spec.IngressClassName == nil || *ingress.Spec.IngressClassName != e.config.Class {
 			return "", nil, err
 		}
-		return runtime.ApprovedHostname(ingress.Spec.Rules[0].Host), ingressAddresses(ingress), nil
+		rule := ingress.Spec.Rules[0]
+		if rule.HTTP == nil || len(rule.HTTP.Paths) != 1 || rule.HTTP.Paths[0].Backend.Service == nil {
+			return "", nil, nil
+		}
+		backend := rule.HTTP.Paths[0].Backend.Service
+		if backend.Name != service.Name || !servesPort(service, backend.Port.Number) {
+			return "", nil, nil
+		}
+		return runtime.ApprovedHostname(rule.Host), ingressAddresses(ingress), nil
 	}
 	route, exists, err := readOwned(ctx, e.gateway.HTTPRoutes(e.config.Namespace), stamp)
-	if err != nil || !exists || len(route.Spec.Hostnames) != 1 || !e.routeAccepted(route) {
+	if err != nil || !exists || len(route.Spec.Hostnames) != 1 || !e.routeAccepted(route) || !routeTargetsService(route, service) {
 		return "", nil, err
 	}
 	return runtime.ApprovedHostname(route.Spec.Hostnames[0]), gatewayAddresses(gw), nil
+}
+
+func routeTargetsService(route *gateway.HTTPRoute, service *core.Service) bool {
+	if len(route.Spec.Rules) != 1 || len(route.Spec.Rules[0].BackendRefs) != 1 {
+		return false
+	}
+	ref := route.Spec.Rules[0].BackendRefs[0]
+	return (ref.Group == nil || *ref.Group == "") && (ref.Kind == nil || *ref.Kind == "Service") &&
+		(ref.Namespace == nil || string(*ref.Namespace) == service.Namespace) && string(ref.Name) == service.Name &&
+		ref.Port != nil && servesPort(service, int32(*ref.Port))
+}
+
+func servesPort(service *core.Service, port int32) bool {
+	return slices.ContainsFunc(service.Spec.Ports, func(candidate core.ServicePort) bool { return port > 0 && candidate.Port == port })
 }
 
 func (e *Executor) routeAccepted(route *gateway.HTTPRoute) bool {

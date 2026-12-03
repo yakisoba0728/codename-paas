@@ -55,6 +55,17 @@ func TestPlacementProfiles(t *testing.T) {
 		{name: "invalid host", configure: func(p *runtime.ResolvedPlacement, _ *runtime.Observation) {
 			p.Kubernetes.Hostname = "*.foo.example"
 		}, wantErr: runtime.ErrInvalidPlacement, code: string(errcode.REQ006)},
+		{name: "unsupported node label operator", configure: func(p *runtime.ResolvedPlacement, o *runtime.Observation) {
+			p.Kubernetes.NodeRequirements = []runtime.KubernetesNodeRequirement{{Key: "zone", Value: "test", Operator: "In"}}
+			o.Kubernetes.Capabilities.KubernetesNodeLabels = []map[string]string{{"zone": "test"}}
+		}, wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001)},
+		{name: "no node matches all labels", configure: func(p *runtime.ResolvedPlacement, o *runtime.Observation) {
+			p.Kubernetes.NodeRequirements = []runtime.KubernetesNodeRequirement{
+				{Key: "zone", Value: "test", Operator: runtime.KubernetesNodeEquals},
+				{Key: "dedicated", Value: "", Operator: runtime.KubernetesNodeEquals},
+			}
+			o.Kubernetes.Capabilities.KubernetesNodeLabels = []map[string]string{{"zone": "test"}, {"dedicated": ""}}
+		}, wantErr: runtime.ErrInvalidPlacement, code: string(errcode.REQ006)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			placement, observation := placementFixture(tt.profile)

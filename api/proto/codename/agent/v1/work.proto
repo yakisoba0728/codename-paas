@@ -131,6 +131,13 @@ message WorkloadSettings {
   ProbeSpec startup = 8;
   string namespace = 9;
   string availability = 10;
+  // 키는 유일하며 서명 정규형에서 키순으로 정렬한다.
+  repeated NodeLabel required_node_labels = 11;
+}
+
+message NodeLabel {
+  string key = 1;
+  string value = 2;
 }
 
 message EnvironmentEntry {

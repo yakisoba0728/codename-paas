@@ -55,14 +55,28 @@ func TestRuntimeOnK3s(t *testing.T) {
 	check(t, err)
 
 	enforceBoundaries(t, admin, connector, namespace)
+	enforceEvidenceRBAC(t, connector, namespace)
 	config := runtimeConfig(t, admin, namespace)
 	executor, err := adapter.New(restricted, config)
 	check(t, err)
 	placement := fixturePlacement(config.Target)
+	configureNodeRequirements(&placement)
 	assertObservationOnly(t, restricted, config, placement)
 	assertUnsupported(t, executor, connector, namespace, placement)
 	assertForeignService(t, executor, admin, namespace, placement)
+	if wanted := os.Getenv("R3B_MATCH_NODE"); wanted != "" {
+		t.Run("CT-SCALE-01/RejectUnsupported", func(t *testing.T) {
+			testNodeRequirementRejections(t, executor, admin, config, placement)
+		})
+	}
 	deploy(t, executor, connector, config, placement)
+	if !t.Failed() {
+		if wanted := os.Getenv("R3B_MATCH_NODE"); wanted != "" {
+			t.Run("CT-SCALE-01/MatchingNode", func(t *testing.T) {
+				testSelectedNode(t, admin, config.Namespace, placement, wanted, os.Getenv("R3B_OTHER_NODE"))
+			})
+		}
+	}
 	if !t.Failed() {
 		testCandidateRollout(t, restricted, admin, connector, config, executor, placement)
 	}
@@ -374,33 +388,18 @@ func (p httpsProbe) ProbePublic(ctx context.Context, host runtime.ApprovedHostna
 	if err != nil {
 		return runtime.PublicProbe{}, err
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 8192))
-	err = errors.Join(err, response.Body.Close())
-	reachable, probeErr := p.matchesRevision(ctx, string(body), expected)
-	var revision work.ID
-	if reachable {
-		revision = expected.Revision
-	}
+	_, err = io.Copy(io.Discard, io.LimitReader(response.Body, 8192))
 	return runtime.PublicProbe{
-		Revision:     revision,
-		Connectivity: runtime.Connectivity{Reachable: reachable, CheckedAt: time.Now()},
-		TLSValid:     len(response.TLS.VerifiedChains) > 0,
+		Connectivity: runtime.Connectivity{Reachable: err == nil, CheckedAt: time.Now()},
+		TLSValid:     response.TLS != nil && len(response.TLS.VerifiedChains) > 0,
 		StatusCode:   response.StatusCode,
-	}, errors.Join(err, probeErr)
+	}, errors.Join(err, response.Body.Close())
 }
 
-func (p httpsProbe) matchesRevision(ctx context.Context, body string, expected runtime.ExpectedService) (bool, error) {
-	for line := range strings.SplitSeq(body, "\n") {
-		name, found := strings.CutPrefix(strings.TrimSpace(line), "Hostname: ")
-		if !found || !strings.HasPrefix(name, "cn-") {
-			continue
+func configureNodeRequirements(placement *runtime.ResolvedPlacement) {
+	if os.Getenv("R3B_MATCH_NODE") != "" {
+		placement.Kubernetes.NodeRequirements = []runtime.KubernetesNodeRequirement{
+			{Key: testPlacementLabel, Value: "workload", Operator: runtime.KubernetesNodeEquals},
 		}
-		pod, err := p.pods.CoreV1().Pods(p.namespace).Get(ctx, name, meta.GetOptions{})
-		if err != nil {
-			return false, err
-		}
-		return pod.Labels["codename.example/app-service"] == expected.Resource.ID.String() &&
-			pod.Annotations["codename.example/revision"] == expected.Revision.String(), nil
 	}
-	return false, nil
 }

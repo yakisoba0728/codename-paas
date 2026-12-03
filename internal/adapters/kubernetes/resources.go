@@ -238,7 +238,7 @@ func (e *Executor) allowedPod(spec *core.PodSpec) bool {
 	return spec.ServiceAccountName == e.config.WorkloadServiceAccount && spec.AutomountServiceAccountToken != nil &&
 		!*spec.AutomountServiceAccountToken && len(spec.Volumes) == 0 && len(spec.InitContainers) == 0 &&
 		len(spec.EphemeralContainers) == 0 && len(spec.Containers) == 1 &&
-		spec.NodeName == "" && len(spec.Tolerations) == 0 && len(spec.ImagePullSecrets) == 0 &&
+		spec.NodeName == "" && spec.Affinity == nil && len(spec.Tolerations) == 0 && len(spec.ImagePullSecrets) == 0 &&
 		len(spec.Containers[0].EnvFrom) == 0 && !slices.ContainsFunc(spec.Containers[0].Env, func(env core.EnvVar) bool {
 		return env.ValueFrom != nil
 	})
@@ -259,6 +259,13 @@ func (e *Executor) deployment(stamp meta.ObjectMeta, action runtime.KubernetesRe
 	stamp.Labels = maps.Clone(stamp.Labels)
 	stamp.Labels[revisionKey] = action.RevisionID.String()
 	podLabels := revisionPodLabels(action.Ref.ID, action.RevisionID, stamp.Labels)
+	var selector map[string]string
+	if len(action.RequiredNodeLabels) != 0 {
+		selector = make(map[string]string, len(action.RequiredNodeLabels))
+		for _, label := range action.RequiredNodeLabels {
+			selector[label.Key] = label.Value
+		}
+	}
 	ports := containerPorts(action)
 	var probe *core.Probe
 	if len(ports) > 0 {
@@ -278,6 +285,7 @@ func (e *Executor) deployment(stamp meta.ObjectMeta, action runtime.KubernetesRe
 				ObjectMeta: meta.ObjectMeta{Labels: podLabels, Annotations: map[string]string{revisionKey: action.RevisionID.String()}},
 				Spec: core.PodSpec{
 					ServiceAccountName:           e.config.WorkloadServiceAccount,
+					NodeSelector:                 selector,
 					AutomountServiceAccountToken: new(false),
 					EnableServiceLinks:           new(false),
 					SecurityContext: &core.PodSecurityContext{
