@@ -53,6 +53,7 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsn string
 	defer key.Destroy()
 	backend, err := postgres.NewIdentityStore(store, installation, key)
 	require(t, err)
+	f.checkStoreScope(t, store, backend, installation, key)
 	clock := &testClock{now: time.Now()}
 	auth, err := identity.New(backend, clock, id.Random{}, installation, key)
 	require(t, err)
@@ -105,6 +106,48 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsn string
 	f.checkCredentialRevocation(t, ctx, backend, auth, human, session, clock, ai)
 	f.checkConfirmation(t, admin, ctx, backend, auth, human, session, clock, operation)
 
+}
+
+func (f *apiFixture) checkStoreScope(t *testing.T, store *postgres.Store, backend *postgres.IdentityStore,
+	installation work.ID, key secretvalue.Value) {
+	t.Helper()
+	org, err := backend.OwnerOrganization(f.ctx)
+	require(t, err)
+	if org != f.org {
+		t.Fatal("fixed installation did not resolve its owner organization")
+	}
+	_, err = postgres.NewIdentityStore(store, work.ID{}, key)
+	if !errors.Is(err, postgres.ErrPoolConfiguration) {
+		t.Fatal("identity store accepted an unspecified installation")
+	}
+	invalid := secretvalue.New([]byte{1})
+	defer invalid.Destroy()
+	_, err = postgres.NewIdentityStore(store, installation, invalid)
+	if !errors.Is(err, postgres.ErrPoolConfiguration) {
+		t.Fatal("identity store accepted a malformed key")
+	}
+	err = backend.InIdentityTx(f.ctx, newFixtureID(t), func(context.Context, identity.Rows) error {
+		t.Error("identity transaction crossed installations")
+		return nil
+	})
+	if !errors.Is(err, postgres.ErrTenantScope) {
+		t.Fatal("identity transaction did not reject another installation")
+	}
+	_, err = backend.InTenant(nil)
+	if !errors.Is(err, postgres.ErrTenantScope) {
+		t.Fatal("identity rows accepted an unbound transaction")
+	}
+	subject, err := model.NewSubject(model.SubjectID(f.subject), model.SubjectHuman)
+	require(t, err)
+	foreignScope, err := model.NewTenantScope(subject, work.ScopeOrganization,
+		model.ScopeRef{InstallationID: newFixtureID(t), OrganizationID: f.org})
+	require(t, err)
+	if err := backend.InTenantTx(f.ctx, foreignScope, ports.ReadOnly, func(context.Context, ports.TenantTx) error {
+		t.Error("tenant transaction crossed installations")
+		return nil
+	}); !errors.Is(err, postgres.ErrTenantScope) {
+		t.Fatal("tenant transaction did not reject another installation")
+	}
 }
 
 func evaluateProjectPlan(_ context.Context, _ ports.TenantTx, action model.Action, resource ports.ScopedResource, input json.RawMessage) (postgres.PlanEvaluation, error) {

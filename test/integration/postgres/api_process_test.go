@@ -236,6 +236,8 @@ func (f *apiFixture) bootstrap(t *testing.T) {
 	}
 	f.call(t, false, "POST", "/api/v1/bootstrap/begin", f.setupToken,
 		map[string]any{"account": apiAccount, "password": f.password}, 404, nil)
+	f.call(t, true, "POST", "/api/v1/bootstrap/begin", f.setupToken,
+		map[string]any{"account": apiAccount, "password": f.password}, 403, nil)
 }
 
 func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work.ID, dsn string, installation work.ID, key []byte) {
