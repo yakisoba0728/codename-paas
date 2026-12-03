@@ -116,7 +116,8 @@ type recoveryTx struct {
 }
 
 func (tx *recoveryTx) ReapplyDenial(ctx context.Context, entry recovery.Checkpoint, subject recovery.SubjectKey) error {
-	if tx.current.Stage != recovery.AwaitingCheckpoint || entry.Installation != tx.current.Installation {
+	replaying := tx.current.Stage == recovery.AwaitingCheckpoint || tx.current.Stage == recovery.CheckpointUnavailable
+	if !replaying || entry.Installation != tx.current.Installation {
 		return recovery.ErrRestore
 	}
 	statement, args := recoveryRevocation(entry, subject)
