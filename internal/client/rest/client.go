@@ -17,6 +17,7 @@ import (
 
 	openapi "github.com/codename-dev/codename/internal/gen/openapi/client"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/transport/egress/management"
 )
 
 var (
@@ -117,8 +118,8 @@ func newTransport(dest *url.URL, ca []byte) (*http.Transport, error) {
 		MaxIdleConnsPerHost:    8,
 		MaxResponseHeaderBytes: 32 << 10,
 	}
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	if dest.Scheme == "unix" {
+		dialer := &net.Dialer{Timeout: 5 * time.Second}
 		if ca != nil {
 			return nil, ErrCA
 		}
@@ -133,7 +134,7 @@ func newTransport(dest *url.URL, ca []byte) (*http.Transport, error) {
 	if err != nil {
 		return nil, err
 	}
-	transport.DialContext = dialer.DialContext
+	transport.DialContext = management.DialContext
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: dest.Hostname()}
 	return transport, nil
 }

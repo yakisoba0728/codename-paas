@@ -1,0 +1,17 @@
+--- a/go-boundaries.py
++++ b/go-boundaries.py
+@@ -19,10 +19,14 @@
+     "internal/adapters/backup/postgres_linux.go",
+     "internal/adapters/backup/watermark_linux.go",
+     "internal/adapters/docker/state.go",
++    "internal/agent/secretfiles/volume.go",
++    "internal/agent/spool/snapshot.go",
+     "internal/client/bootstrap/ownership_unix.go",
+     "internal/cp/bootstrap/signer.go",
+     "internal/cp/local/recovery/checkpoint_credential.go",
+     "internal/cp/local/bootstrap/socket_linux.go",
++    "internal/platform/config/flags_unix.go",
++    "internal/platform/validate/owner_unix.go",
+     "internal/transport/cpipc/socket_linux.go",
+ })
+ SOCKET_SCOPE = (

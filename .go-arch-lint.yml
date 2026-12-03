@@ -136,6 +136,8 @@ components:
     - internal/adapters/backup/**
   egress:
     in: internal/transport/egress
+  management-dial:
+    in: internal/transport/egress/management
   data-probe:
     in: internal/transport/egress/probe
   gen-server:
@@ -543,6 +545,7 @@ deps:
     - jsonschema
   rest-client:
     mayDependOn:
+    - management-dial
     - gen-client
   agent-wire:
     mayDependOn:
@@ -943,6 +946,7 @@ deps:
     - exec
   testkit:
     mayDependOn:
+    - exec
     - ports
     - model
     - runtime-ports
