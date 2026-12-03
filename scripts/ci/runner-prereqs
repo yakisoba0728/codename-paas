@@ -35,8 +35,3 @@ if ((${#missing[@]} != 0)); then
     "${run[@]}" apt-get update -qq
     "${run[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libc6-dev "${missing[@]}"
 fi
-
-docker version --format '러너 Docker 서버 {{.Server.Version}}'
-if [[ ! -r /etc/rancher/k3s/k3s.yaml ]]; then
-    printf '러너에 호스트 k3s kubeconfig가 없습니다.\n'
-fi
