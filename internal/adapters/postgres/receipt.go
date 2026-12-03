@@ -221,7 +221,7 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 
 func observedReceiptGeneration(receipt runtime.Receipt) int64 {
 	if receipt.Outcome == runtime.OutcomeObserved {
-		return int64(receipt.Resource.Generation)
+		return signedStepGeneration(uint64(receipt.Resource.Generation))
 	}
 	return 0
 }
