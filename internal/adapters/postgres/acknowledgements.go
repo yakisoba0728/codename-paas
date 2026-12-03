@@ -68,7 +68,7 @@ func (store *Store) holdUnacknowledged(ctx context.Context, q *sqlgen.Queries, o
 }
 
 func (store *Store) holdExpiredEdgeSteps(ctx context.Context, tx pgx.Tx, q *sqlgen.Queries, org ports.ID) error {
-	rows, err := tx.Query(ctx, `SELECT o.id,o.trust_generation::bigint FROM operations o
+	rows, err := tx.Query(ctx, `SELECT o.id,o.trust_generation::bigint,s.step_no FROM operations o
 		JOIN operation_steps s ON (s.org_id,s.operation_id)=(o.org_id,o.id)
 		JOIN step_signing_intents p ON (p.org_id,p.operation_id,p.step_no,p.attempt,p.lease_fence)=(s.org_id,s.operation_id,s.step_no,s.attempt,s.lease_fence)
 		WHERE o.org_id=$1 AND o.action IN ('planRouteSet','planRouteDelete') AND o.phase IN ('Queued','Prepare')
@@ -79,8 +79,8 @@ func (store *Store) holdExpiredEdgeSteps(ctx context.Context, tx pgx.Tx, q *sqlg
 	}
 	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ports.StepKey, error) {
 		var key ports.StepKey
-		key.OrganizationID, key.Step = org, 1
-		err := row.Scan(&key.OperationID, &key.TrustGeneration)
+		key.OrganizationID = org
+		err := row.Scan(&key.OperationID, &key.TrustGeneration, &key.Step)
 		return key, err
 	})
 	if err != nil {

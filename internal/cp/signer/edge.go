@@ -21,10 +21,10 @@ func PrepareEdgeWork(binding ports.EdgeWorkBinding, raw []byte) (EdgeWork, error
 	if err != nil {
 		return EdgeWork{}, errcode.ROUTE002
 	}
-	resource := work.ResourceRef{ID: binding.Route, Generation: binding.Generation, Fence: work.ResourceFence(binding.Generation)}
+	resource := work.ResourceRef{ID: binding.Route, Generation: binding.Generation, Fence: binding.Fence}
 	route, err := workcodec.DecodeEdgeRoute(message, resource)
 	if err != nil || string(route.Intent.Hostname) != binding.Host || message.GetApplyRoute().GroupId != binding.Group.String() ||
-		route.Remove != binding.Remove {
+		route.Remove != binding.Remove || route.Profile != binding.Profile {
 		return EdgeWork{}, errcode.ROUTE002
 	}
 	input, err := workcodec.DecodeSignerInput(raw)

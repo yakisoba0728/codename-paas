@@ -23,8 +23,9 @@ func EdgeHello(installation, org, agent, target work.ID, enrollment, trust uint6
 }
 
 type EdgeRouteAction struct {
-	Intent runtime.RouteIntent
-	Remove bool
+	Intent  runtime.RouteIntent
+	Remove  bool
+	Profile string
 }
 
 func (r EdgeRouteAction) Kind() work.ActionKind            { return work.ActionApplyRoute }
@@ -75,9 +76,20 @@ func edgeRouteIDs(envelope *SignedEnvelope) (work.WorkKey, work.ID, work.Resourc
 func DecodeEdgeRoute(input *agentv1.WorkInput, resource work.ResourceRef) (EdgeRouteAction, error) {
 	route := input.GetApplyRoute()
 	if route == nil || !runtime.ValidResource(resource) || route.RouteId != resource.ID.String() ||
-		route.Profile != agentv1.RouteProfile_ROUTE_PROFILE_EDGE || route.Namespace != "" ||
+		route.Namespace != "" ||
 		route.GatewayName != "" || route.GatewayNamespace != "" || route.TlsSecretName != "" ||
 		route.Remove != (len(route.Backends) == 0) || len(route.Backends) > 32 {
+		return EdgeRouteAction{}, ErrWorkDenied
+	}
+	var profile string
+	switch route.Profile {
+	case agentv1.RouteProfile_ROUTE_PROFILE_EDGE:
+		profile = "edge"
+	case agentv1.RouteProfile_ROUTE_PROFILE_TUNNEL:
+		profile = "tunnel"
+	case agentv1.RouteProfile_ROUTE_PROFILE_UNSPECIFIED, agentv1.RouteProfile_ROUTE_PROFILE_GATEWAY, agentv1.RouteProfile_ROUTE_PROFILE_INGRESS:
+		return EdgeRouteAction{}, ErrWorkDenied
+	default:
 		return EdgeRouteAction{}, ErrWorkDenied
 	}
 	group, err := work.ParseID(route.GroupId)
@@ -93,7 +105,7 @@ func DecodeEdgeRoute(input *agentv1.WorkInput, resource work.ResourceRef) (EdgeR
 		}
 		intent.Backends = append(intent.Backends, endpoint)
 	}
-	return EdgeRouteAction{Intent: intent, Remove: route.Remove}, nil
+	return EdgeRouteAction{Intent: intent, Remove: route.Remove, Profile: profile}, nil
 }
 
 func edgeRouteBackend(backend *agentv1.BackendEndpoint) (runtime.ApprovedEndpoint, error) {

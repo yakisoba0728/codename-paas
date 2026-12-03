@@ -24,9 +24,23 @@ type RoutePathRuntime interface {
 }
 
 type RouteNetworkRuntime struct {
-	Paths RoutePathRuntime
+	Paths      RoutePathRuntime
+	Connector  RouteConnector
+	Cloudflare *CloudflareRouteAccess
 	// OpenDNS opens the exact approved active account and zone for the duration of this step.
 	OpenDNS func(context.Context, ports.ApprovedStepRef, ports.RouteNetworkWork) (cloudflare.DNS, func(), error)
+}
+
+func (r RouteNetworkRuntime) withDefaults() RouteNetworkRuntime {
+	if r.Cloudflare != nil {
+		if r.OpenDNS == nil {
+			r.OpenDNS = r.Cloudflare.OpenDNS
+		}
+		if r.Connector == nil {
+			r.Connector = CloudflareRouteConnector{Open: r.Cloudflare.OpenTunnel}
+		}
+	}
+	return r
 }
 
 type routeNetworkDispatch struct {
@@ -48,7 +62,7 @@ func (d routeNetworkDispatch) handle(ctx context.Context, key ports.StepKey) (bo
 	if err != nil || approved == nil {
 		return approved != nil, err
 	}
-	if d.runtime.Paths == nil || d.finalize == nil {
+	if (d.runtime.Paths == nil && !approved.DNSOnly) || d.finalize == nil {
 		return true, cpipc.ErrConfig
 	}
 	return true, d.execute(ctx, key, *approved)
@@ -105,7 +119,7 @@ func (d routeNetworkDispatch) advance(ctx context.Context, step ports.ApprovedSt
 		return ports.RouteNetworkProgress{}, err
 	}
 	defer closeDNS()
-	if approved.Delete {
+	if approved.Delete || approved.DNSOnly {
 		return d.remove(ctx, step, approved, dns)
 	}
 	phase := providers.TransitionPhase(progress.Phase)
@@ -188,8 +202,10 @@ func (d routeNetworkDispatch) remove(ctx context.Context, step ports.ApprovedSte
 			return ports.RouteNetworkProgress{Phase: string(providers.PrepareExposure)}, err
 		}
 	}
-	if err := d.runtime.Paths.Retire(ctx, step, w, providers.Exposure(w.From)); err != nil {
-		return ports.RouteNetworkProgress{Phase: string(providers.ExposureHeld)}, err
+	if !w.DNSOnly {
+		if err := d.runtime.Paths.Retire(ctx, step, w, providers.Exposure(w.From)); err != nil {
+			return ports.RouteNetworkProgress{Phase: string(providers.ExposureHeld)}, err
+		}
 	}
 	return ports.RouteNetworkProgress{Phase: string(providers.ExposureDone)}, nil
 }
@@ -221,7 +237,7 @@ func (d routeNetworkDispatch) openDNS(ctx context.Context, step ports.ApprovedSt
 		return routeDNS{}, nil, err
 	}
 	after, err := approvedCloudflareRecords(w.Input.After, zone, w.Host, marker, w.To, w.NextRemote, false)
-	if err != nil || !w.Delete && len(after) == 0 {
+	if err != nil || !w.Delete && !w.DNSOnly && len(after) == 0 {
 		return routeDNS{}, nil, errcode.DNS001
 	}
 	dns, closeDNS, err := d.runtime.OpenDNS(ctx, step, w)

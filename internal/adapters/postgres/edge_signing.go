@@ -57,9 +57,10 @@ func insertEdgeIntent(ctx context.Context, tx pgx.Tx, fresh EdgeWork, fence port
 		ON CONFLICT (org_id,target_id,resource_id) DO UPDATE SET resource_generation=excluded.resource_generation,
 			fence_token=excluded.fence_token,work_digest=excluded.work_digest
 		WHERE resource_fences.resource_generation < excluded.resource_generation
-		   OR (resource_fences.resource_generation=excluded.resource_generation AND resource_fences.work_digest=excluded.work_digest
-		       AND resource_fences.fence_token=excluded.fence_token)`,
-		org, target, route, signedStepGeneration(uint64(e.Generation)), signedStepGeneration(uint64(e.Generation)), fence.WorkDigest[:])
+		   OR (resource_fences.resource_generation=excluded.resource_generation
+		       AND (resource_fences.fence_token<excluded.fence_token OR
+		            (resource_fences.fence_token=excluded.fence_token AND resource_fences.work_digest=excluded.work_digest)))`,
+		org, target, route, signedStepGeneration(uint64(e.Generation)), signedStepGeneration(uint64(e.Fence)), fence.WorkDigest[:])
 	if err != nil {
 		return databaseError("could not fence edge route", err)
 	}
@@ -72,7 +73,7 @@ func insertEdgeIntent(ctx context.Context, tx pgx.Tx, fresh EdgeWork, fence port
 		VALUES ($1,$2,$3,$4,$5,$6,$7,'edge',$8,$9,$10,$11,$12,'ApplyRoute',$13,$14,$15,$16,$17,$18,$19)
 		ON CONFLICT (org_id,operation_id,step_no,sequence_no) DO NOTHING`,
 		org, postgresID(e.Operation), signedStepNumber(uint32(e.Step)), signedStepNumber(fence.Attempt), signedStepNumber(fence.Attempt),
-		target, postgresID(e.Agent), route, signedStepGeneration(uint64(e.Generation)), signedStepGeneration(uint64(e.Generation)), fence.WorkDigest[:], nonce[:],
+		target, postgresID(e.Agent), route, signedStepGeneration(uint64(e.Generation)), signedStepGeneration(uint64(e.Fence)), fence.WorkDigest[:], nonce[:],
 		fresh.CanonicalInput, now, expires, signedStepGeneration(uint64(e.Policy)), signedStepGeneration(uint64(e.Enrollment)),
 		signedStepGeneration(uint64(e.Trust)), signedStepGeneration(uint64(fence.Token)))
 	return databaseError("could not prepare signed edge intent", err)
@@ -159,7 +160,7 @@ func loadEdgeSigningIntent(ctx context.Context, tx pgx.Tx, approved EdgeWork, f 
 		  AND p.expires_at<=$17 AND p.expires_at<=p.issued_at+interval '45 seconds'`,
 		postgresID(e.Organization), postgresID(e.Operation), signedStepNumber(uint32(e.Step)), signedStepNumber(f.Attempt),
 		signedStepGeneration(uint64(f.Token)), postgresID(f.Key.HolderID), f.ExpiresAt, postgresID(e.Target), postgresID(e.Agent),
-		postgresID(e.Route), signedStepGeneration(uint64(e.Generation)), signedStepGeneration(uint64(e.Generation)),
+		postgresID(e.Route), signedStepGeneration(uint64(e.Generation)), signedStepGeneration(uint64(e.Fence)),
 		f.WorkDigest[:], signedStepGeneration(uint64(e.Policy)), signedStepGeneration(uint64(e.Enrollment)),
 		signedStepGeneration(uint64(e.Trust)), credentialExpiry).Scan(&issued, &expires, &raw, &nonce, &previousKey, &signature)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && (!bytes.Equal(raw, approved.CanonicalInput) || len(nonce) != 32) {

@@ -35,6 +35,10 @@ const (
 	cfNewRecord  = "44444444444444444444444444444444"
 )
 
+func fixtureRouteCredential() ports.SecretVersionRef {
+	return ports.SecretVersionRef{SecretID: routeID(cfSecret), VersionID: routeID(cfCredential), Purpose: "provider-cloudflare"}
+}
+
 func TestApprovedRouteNetworkWork(t *testing.T) {
 	keys := routeCertificates(t)
 	db := openRouteDatabase(t, keys, "10.12.0.2")
@@ -43,7 +47,7 @@ func TestApprovedRouteNetworkWork(t *testing.T) {
 	db.startRouteControl(keys, bootstrap.RouteNetworkRuntime{Paths: paths, OpenDNS: cf.open})
 	db.seedCloudflareRoute()
 	wanted := []ports.RouteDNSRecord{{Type: "CNAME", Value: cfRemote + ".cfargotunnel.com", Proxy: true, TTL: 1}}
-	switchPlan := ports.RouteNetworkInput{Generation: 2, Zone: cfZone, Before: []ports.RouteDNSRecord{
+	switchPlan := ports.RouteNetworkInput{Generation: 2, Zone: cfZone, Credential: fixtureRouteCredential(), Before: []ports.RouteDNSRecord{
 		{RemoteRef: cfOldRecord, Type: "A", Value: "1.1.1.1", TTL: 2},
 	}, After: wanted}
 	op := db.applyNetworkRoute("planRouteSet", switchPlan)
@@ -52,7 +56,7 @@ func TestApprovedRouteNetworkWork(t *testing.T) {
 	paths.assert(t, []providers.Exposure{providers.Tunnel}, []providers.Exposure{providers.Edge})
 	t.Log("관리 DNS의 기존 원격 ID를 대조하고 단일 배치로 전환했습니다. 전파 확인과 TTL 이후에만 에지를 회수했습니다.")
 
-	deletePlan := ports.RouteNetworkInput{Generation: 3, Zone: cfZone, Before: []ports.RouteDNSRecord{
+	deletePlan := ports.RouteNetworkInput{Generation: 3, Zone: cfZone, Credential: fixtureRouteCredential(), Before: []ports.RouteDNSRecord{
 		{RemoteRef: cfNewRecord, Type: "CNAME", Value: wanted[0].Value, Proxy: true, TTL: 1},
 	}}
 	removed := db.applyNetworkRoute("planRouteDelete", deletePlan)
@@ -63,7 +67,7 @@ func TestApprovedRouteNetworkWork(t *testing.T) {
 	t.Log("관리 DNS와 터널 경로를 회수한 뒤 승인 작업에 결속된 API 거래에서 라우트를 삭제했습니다.")
 }
 
-func (db *routeDatabase) seedCloudflareRoute() {
+func (db *routeDatabase) seedCloudflareAccount() {
 	t := db.t
 	t.Helper()
 	db.exec(db.admin, `INSERT INTO secret_refs (org_id,id,secret_key,delivery_mode) VALUES ($1,$2,'CF_PROVIDER','file')`, edgeOrg, cfSecret)
@@ -74,6 +78,12 @@ func (db *routeDatabase) seedCloudflareRoute() {
 	db.exec(db.admin, `INSERT INTO provider_zones (org_id,account_id,zone_id,zone_name) VALUES ($1,$2,$3,'r5b.test')`, edgeOrg, cfAccount, cfZone)
 	db.exec(db.admin, `INSERT INTO tunnels (org_id,id,group_id,account_id,remote_id,phase,connector_count)
 		VALUES ($1,$2,$3,$4,$5,'Connected',1)`, edgeOrg, cfTunnel, edgeGroup, cfAccount, cfRemote)
+}
+
+func (db *routeDatabase) seedCloudflareRoute() {
+	t := db.t
+	t.Helper()
+	db.seedCloudflareAccount()
 	tx, err := db.admin.Begin(db.ctx)
 	check(t, err)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(db.ctx)) }()
@@ -107,7 +117,10 @@ func (db *routeDatabase) applyNetworkRoute(action string, input ports.RouteNetwo
 	db.applyRouteOperation(tx, op, action, raw)
 	if action == "planRouteSet" {
 		db.txExec(tx, `UPDATE routes SET pending_operation_id=$3, route_generation=$4, pending_change='exposure-change',
-			pending_exposure_mode='tunnel',pending_tunnel_id=$5,pending_account_id=$6 WHERE org_id=$1 AND id=$2`,
+			pending_exposure_mode=CASE exposure_mode WHEN 'edge' THEN 'tunnel' ELSE 'edge' END,
+			pending_tunnel_id=CASE exposure_mode WHEN 'edge' THEN $5::uuid END,
+			pending_account_id=CASE WHEN exposure_mode='edge' OR dns_mode='managed' THEN $6::uuid END
+			WHERE org_id=$1 AND id=$2`,
 			edgeOrg, edgeRoute, op.op, op.generation, cfTunnel, cfAccount)
 	} else {
 		db.txExec(tx, `UPDATE routes SET pending_operation_id=$3,route_generation=$4,pending_change='delete'

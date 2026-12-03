@@ -125,7 +125,11 @@ func makeDispatch(config WorkerConfig, deps WorkerDependencies, store *postgres.
 		handle = DeploymentDispatch(store, principal, deps.Deployments, deps.DeploymentIssuer, handle)
 	}
 	if deps.EdgeRoutes != nil {
-		network := routeNetworkDispatch{store: store, installation: config.Installation, runtime: deps.RouteNetwork, finalize: deps.FinalizeRoute}
+		linked := deps.RouteNetwork.withDefaults()
+		if linked.Paths == nil && linked.Connector != nil {
+			linked.Paths = signedRoutePaths{store: store, signer: signer, publish: deps.EdgeRoutes, connector: linked.Connector}
+		}
+		network := routeNetworkDispatch{store: store, installation: config.Installation, runtime: linked, finalize: deps.FinalizeRoute}
 		handle = edgeDispatch(store, work.ID(config.Principal), signer, deps.EdgeRoutes, deps.FinalizeRoute, network, handle)
 	}
 	handle = (NotificationTests{Store: store, Holder: ports.ID(config.Principal),
