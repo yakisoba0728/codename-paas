@@ -55,8 +55,13 @@ func TestK3sConnectorEnrollmentProduct(t *testing.T) {
 		// The connector proves its evidence before it serves, so the operator attests first.
 		f.attestEncryption(target, namespace)
 	}
+	peer := r2Peer{agent: enrolled.String(), target: target, enrollment: 1,
+		certificate: filepath.Join(node.dir, "node.pem"), key: filepath.Join(node.dir, "node.key")}
+	f.replacePeerCertificate(peer, -2*time.Hour, time.Hour)
+	previous := f.peerFingerprint(peer)
 	stop := f.serveEnrolledConnector(node, target, namespace, gateway)
 	defer stop()
+	f.waitForCertificateActivation(peer, previous)
 	f.waitWithin(2*time.Minute, "the registered connector holds a signed session lease", func() bool {
 		var valid bool
 		f.query(`SELECT EXISTS (SELECT FROM agent_progress_checkpoints c JOIN agents a ON (a.org_id,a.id)=(c.org_id,c.agent_id)

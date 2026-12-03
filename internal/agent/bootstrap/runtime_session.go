@@ -114,7 +114,7 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 		runner.ReconnectConnector = components.connector.reconnect(local, runner.Verify)
 	}
 	runner.Executor = engine
-	components.session = &configuredSession{runner: runner, pins: pins, returning: returning}
+	components.session = &configuredSession{config: s, runner: runner, pins: pins, returning: returning}
 	if returning != nil {
 		components.session.rebind = func(ctx context.Context) (RuntimeComponents, error) {
 			return configured.bind(ctx, config, base)
@@ -201,6 +201,7 @@ func configureClusterVerification(runner *session.Session, config RuntimeConfig,
 }
 
 type configuredSession struct {
+	config  runtimeSessionConfig
 	runner  session.Session
 	pins    sessionPins
 	reports runtimeReportSource
@@ -216,19 +217,41 @@ func (s *configuredSession) run(ctx context.Context, gateway string) error {
 		return err
 	}
 	defer release()
-	client, err := agentwire.NewClient(gateway, current.pins.root, current.pins.fingerprint, current.pins.identity)
+	pins := current.pins
+	for {
+		renewed, err := current.connect(ctx, gateway, pins)
+		if !renewed || ctx.Err() != nil {
+			return err
+		}
+		pins, err = current.config.loadPins()
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (s *configuredSession) connect(ctx context.Context, gateway string, pins sessionPins) (bool, error) {
+	client, err := agentwire.NewClient(gateway, pins.root, pins.fingerprint, pins.identity)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer client.CloseIdleConnections()
-	runner := current.runner
-	runner.Client = client
-	reportContext, cancel := context.WithCancel(ctx)
+	run, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if current.reports.executor != nil {
-		runner.Reports = current.reports.start(reportContext)
+	runner := s.runner
+	runner.Client = client
+	renewal := sessionConfig{Certificate: s.config.CertificateFile,
+		EnrollmentGeneration: s.config.EnrollmentGeneration, TrustGeneration: s.config.TrustGeneration}
+	renewed := false
+	runner.Renewals = renewal.renewals(run, func() {
+		renewed = true
+		cancel()
+	}, pins.identity, pins.identity.PrivateKey.(ed25519.PrivateKey))
+	if s.reports.executor != nil {
+		runner.Reports = s.reports.start(run)
 	}
-	return runner.Run(ctx)
+	err = runner.Run(run)
+	return renewed, err
 }
 
 // returned is the session that the node's newest credentials bind. Once the certificate
