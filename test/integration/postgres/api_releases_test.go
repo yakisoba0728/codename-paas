@@ -54,6 +54,7 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 			map[string]string{"Idempotency-Key": rand.Text()}, 422, nil)
 	}
 	f.checkRegisteredImagePlan(t, admin, ref, app, application, humanToken)
+	f.checkObservedGitPlan(t, admin, ref, app, revision, application, humanToken)
 	var plan server.ChangePlan
 	f.callHeaders(t, false, "POST", application+"/releases/plan", aiToken,
 		map[string]any{"baseGeneration": 1, "revisionRef": revision.String()}, map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)
