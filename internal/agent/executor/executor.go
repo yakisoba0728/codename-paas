@@ -6,7 +6,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -77,15 +76,6 @@ func (e Executor) execute(ctx context.Context, v runtime.VerifiedEnvelope, w *wo
 	}
 	if check != nil {
 		result.ReceiptPhase, result.Code = workcodec.Rejected, "execution-not-authorized"
-	}
-	if w.GetInput().GetEnsureTunnelConnector() != nil || w.GetInput().GetRetireTunnelConnector() != nil {
-		switch result.ReceiptPhase {
-		case workcodec.Rejected:
-			result.Code = string(errcode.AGENT003)
-		case workcodec.ResultUnknown:
-			result.Code = string(errcode.WORK002)
-		case workcodec.Completed, workcodec.Accepted, workcodec.UnspecifiedReceipt:
-		}
 	}
 	// Preserve the outcome even if the stream died during the effect.
 	durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

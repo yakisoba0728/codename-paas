@@ -177,7 +177,7 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 		TargetID: postgresID(targetID), EnvelopeSequence: int64(envelopeSequence),
 		ResourceID: postgresID(receipt.Result.Resource.ID), ResourceFence: int64(receipt.Result.Resource.Fence),
 		Phase: phase, ObservedGeneration: int64(receipt.Result.Resource.Generation),
-		ResultCode:    pgtype.Text{String: receipt.Result.Code, Valid: receipt.Result.Code != ""},
+		ResultCode:    nodeReceiptCode(receipt.Result.Code),
 		ReportCounter: int64(counter), ContentDigest: report.Digest[:], SigningBytes: signingBytes, KeyID: keyID, Signature: signature,
 	})
 	if invalidReceiptData(err) {
@@ -193,6 +193,16 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 		return nil
 	}
 	return tx.finishNodeReceipt(ctx, key, fence, receipt, cancelling)
+}
+
+func nodeReceiptCode(code string) pgtype.Text {
+	switch code {
+	case "execution-not-authorized":
+		code = string(errcode.AGENT003)
+	case "result-unknown":
+		code = string(errcode.WORK002)
+	}
+	return pgtype.Text{String: code, Valid: code != ""}
 }
 
 func (tx *tenantTx) finishNodeReceipt(ctx context.Context, key ports.StepKey, fence ports.LeaseFence, receipt ports.StepReceipt, cancelling bool) error {
