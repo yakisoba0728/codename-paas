@@ -166,7 +166,7 @@ func (l *lab) startACMETraefik(bridge string) (testcontainers.Container, string)
 	writeConfig(l.t, root, "acme.json", "{}")
 	edge := l.container("acme-edge", bridge, l.image, []string{
 		"--entrypoints.challenge.address=:5002", "--entrypoints.public.address=:8443",
-		"--providers.file.directory=/dynamic", "--api=false", "--log.level=INFO",
+		"--providers.file.directory=/dynamic", "--api.insecure=true", "--entrypoints.traefik.address=127.0.0.1:9000", "--log.level=INFO",
 		"--certificatesresolvers.pebble.acme.email=acme@r5b.test",
 		"--certificatesresolvers.pebble.acme.caserver=https://pebble:14000/dir",
 		"--certificatesresolvers.pebble.acme.storage=/storage/acme.json",
@@ -193,7 +193,7 @@ func (l *lab) startACMEEdge(bridge string, issuer *x509.CertPool) (testcontainer
 		MinVersion: tls.VersionTLS12, RootCAs: issuer, ServerName: acmeHost,
 	}}
 	l.t.Cleanup(transport.CloseIdleConnections)
-	probe := acmeProbe{&http.Client{Transport: transport, Timeout: 2 * time.Second}, net.JoinHostPort(l.ip(edge), "8443")}
+	probe := acmeProbe{client: &http.Client{Transport: transport, Timeout: 2 * time.Second}, address: net.JoinHostPort(l.ip(edge), "8443"), instance: edge}
 	renderer, err := traefik.New(l.t.Context(), root, func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
 		sample, err := probe.read(ctx, string(host))
 		return sample.route, err
@@ -232,8 +232,9 @@ func (l *lab) startACMETunnel(network, edgeIP string) testcontainers.Container {
 }
 
 type acmeProbe struct {
-	client  *http.Client
-	address string
+	instance testcontainers.Container
+	client   *http.Client
+	address  string
 }
 
 type acmeSample struct {
@@ -256,9 +257,12 @@ func (p acmeProbe) read(ctx context.Context, host string) (acmeSample, error) {
 	if err = errors.Join(err, response.Body.Close()); err != nil {
 		return acmeSample{}, err
 	}
-	return acmeSample{route: traefik.ProbeResponse{StatusCode: response.StatusCode,
-		Revision: response.Header.Get(traefik.RevisionHeader)},
-		cert: response.TLS.PeerCertificates[0], body: string(body)}, nil
+	if response.Header.Get("X-Codename-Route-Revision") != "" {
+		return acmeSample{}, errors.New("public route injected a revision header")
+	}
+	revision, err := loadedRevision(ctx, p.instance, host)
+	return acmeSample{route: traefik.ProbeResponse{StatusCode: response.StatusCode, Revision: revision},
+		cert: response.TLS.PeerCertificates[0], body: string(body)}, err
 }
 
 func (p acmeProbe) sample(ctx context.Context, t *testing.T) acmeSample {

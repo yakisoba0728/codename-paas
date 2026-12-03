@@ -61,13 +61,8 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet,
 	if !placement.ValidRuntimePlacement() {
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.REQ006), Field: "placement"}}
 	}
-	switch {
-	case capability.Unsupported || capability.Runtime != work.RuntimeKubernetes || placement.Target.Kind != work.RuntimeKubernetes:
-		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN001), Field: "runtime"}}
-	case capability.RoutingProfile != runtime.ProfileGateway && capability.RoutingProfile != runtime.ProfileIngress:
-		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN001), Field: "routing_profile"}}
-	case len(capability.Diagnostics) > 0:
-		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN002), Field: capability.Diagnostics[0].Field}}
+	if diagnostics := capabilityDiagnostics(placement.Target.Kind, capability); len(diagnostics) != 0 {
+		return runtime.RuntimePlan{}, diagnostics
 	}
 	nodeLabels, diagnostics := planNodeLabels(settings.NodeRequirements, capability.KubernetesNodeLabels)
 	if len(diagnostics) != 0 {
@@ -89,12 +84,7 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet,
 	revision, revisionErr := runtime.NewKubernetesRevision(revisionSpec)
 	portName, port := routePort(settings)
 	hasRoutePort := port != 0
-	for _, prior := range servicePorts {
-		if prior.Name == portName {
-			port = prior.Port
-			break
-		}
-	}
+	port = stableServicePort(portName, port, servicePorts)
 	route, routeErr := runtime.NewKubernetesRoute(runtime.KubernetesRouteSpec{
 		Ref: placement.Resource, RevisionID: placement.RevisionID, Hostname: settings.Hostname,
 		Profile: capability.RoutingProfile, Port: port, PortName: portName,
@@ -128,6 +118,18 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet,
 	return runtime.RuntimePlan{Resource: placement.Resource, Target: placement.Target, Actions: actions}, nil
 }
 
+func capabilityDiagnostics(kind work.RuntimeKind, capability runtime.CapabilitySet) runtime.Diagnostics {
+	switch {
+	case capability.Unsupported || capability.Runtime != work.RuntimeKubernetes || kind != work.RuntimeKubernetes:
+		return runtime.Diagnostics{{Code: string(errcode.RUN001), Field: "runtime"}}
+	case capability.RoutingProfile != runtime.ProfileGateway && capability.RoutingProfile != runtime.ProfileIngress:
+		return runtime.Diagnostics{{Code: string(errcode.RUN001), Field: "routing_profile"}}
+	case len(capability.Diagnostics) > 0:
+		return runtime.Diagnostics{{Code: string(errcode.RUN002), Field: capability.Diagnostics[0].Field}}
+	}
+	return nil
+}
+
 func requiresExclusivePlacement(settings *runtime.KubernetesPlacement) bool {
 	return settings != nil && (settings.FixedNode != "" || settings.ExclusiveVolume || settings.SingleWriter)
 }
@@ -144,6 +146,15 @@ func routePort(settings *runtime.KubernetesPlacement) (string, uint16) {
 		}
 	}
 	return portName, port
+}
+
+func stableServicePort(name string, fallback uint16, ports []runtime.KubernetesPort) uint16 {
+	for _, port := range ports {
+		if port.Name == name {
+			return port.Port
+		}
+	}
+	return fallback
 }
 
 func planNodeLabels(requirements []runtime.KubernetesNodeRequirement, nodes []map[string]string) ([]runtime.KubernetesNodeLabel, runtime.Diagnostics) {

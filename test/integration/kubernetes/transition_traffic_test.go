@@ -134,7 +134,7 @@ func observeSelectorSwitch(t *testing.T, kube client.Interface, namespace string
 	return when
 }
 
-func checkTransitionTraffic(t *testing.T, samples []trafficSample, switched <-chan time.Time, prior, next map[string]fixtureDeployment) {
+func waitSelectorSwitch(t *testing.T, switched <-chan time.Time) time.Time {
 	t.Helper()
 	var selected time.Time
 	select {
@@ -145,6 +145,12 @@ func checkTransitionTraffic(t *testing.T, samples []trafficSample, switched <-ch
 	if selected.IsZero() {
 		t.Fatal("the Service watch ended before the candidate was selected")
 	}
+	return selected
+}
+
+func checkTransitionTraffic(t *testing.T, samples []trafficSample, switched <-chan time.Time, prior, next map[string]fixtureDeployment) {
+	t.Helper()
+	selected := waitSelectorSwitch(t, switched)
 	var lastPrior, firstNext time.Time
 	for _, sample := range samples {
 		check(t, sample.err)
