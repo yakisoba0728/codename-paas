@@ -25,7 +25,7 @@ func ParseTargetRef(raw string) (TargetRef, error) {
 		return TargetRef{Kind: NodeTarget, Organization: subject.Organization, ID: subject.Agent}, nil
 	case SubjectProvider:
 		return TargetRef{Kind: ProviderTarget, Organization: subject.Organization, ID: subject.ID}, nil
-	case SubjectInstallation, SubjectAccount, SubjectSession, SubjectMembership, SubjectProjectGrant, SubjectToken, SubjectCertificate:
+	case SubjectInstallation, SubjectDestination, SubjectAccount, SubjectSession, SubjectMembership, SubjectProjectGrant, SubjectToken, SubjectCertificate:
 		return TargetRef{}, ErrRestore
 	default:
 		return TargetRef{}, ErrRestore

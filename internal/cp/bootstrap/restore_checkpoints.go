@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -147,7 +148,7 @@ func (r checkpointLocal) registerCheckpointTrail(ctx context.Context, trail reco
 		}
 		return local.ErrCheckpointCredential
 	}
-	if current.CredentialGeneration == ^uint64(0) {
+	if current.CredentialGeneration >= math.MaxInt64 {
 		return local.ErrCheckpointCredential
 	}
 	return r.installTrailCredential(ctx, current, credential, backupFile)

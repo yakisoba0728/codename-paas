@@ -204,7 +204,7 @@ func recoveryRevocation(entry recovery.Checkpoint, subject recovery.SubjectKey) 
 			[]any{postgresID(subject.Organization), postgresID(subject.Agent), serial, entry.At}
 	case recovery.SubjectProvider:
 		return markRevokedProviderSQL, []any{postgresID(entry.Installation), postgresID(subject.Organization), postgresID(subject.ID)}
-	case recovery.SubjectInstallation:
+	case recovery.SubjectInstallation, recovery.SubjectDestination:
 		return "", nil
 	default:
 		return "", nil
