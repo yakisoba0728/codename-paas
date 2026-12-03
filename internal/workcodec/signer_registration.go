@@ -16,7 +16,7 @@ type EnrollmentPollProof struct {
 
 func DecodeEnrollmentPoll(raw []byte) (EnrollmentPollProof, error) {
 	message := new(agentv1.EnrollmentPoll)
-	if err := Decode(raw, message); err != nil {
+	if err := decodeInto(raw, message); err != nil {
 		return EnrollmentPollProof{}, err
 	}
 	id := signerID(message.EnrollmentId)

@@ -19,7 +19,7 @@ func TestLogProofBindsGrantAndPage(t *testing.T) {
 	grant := &DataStreamGrant{
 		SessionId: testID, AgentId: testID, StreamId: testID, ApplicationId: testID,
 		TrustGeneration: 1, KeyId: "fixture-key",
-		IssuedAt: LogTime(now), ExpiresAt: LogTime(now.Add(time.Minute)),
+		IssuedAt: workcodec.Timestamp(now), ExpiresAt: workcodec.Timestamp(now.Add(time.Minute)),
 		Cursor: &SpoolCursor{SpoolEpoch: testID},
 	}
 	input, err := workcodec.SigningInput(grant)

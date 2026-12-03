@@ -96,17 +96,14 @@ func WorkKeyInput(envelope *agentv1.SignedEnvelope) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	projected := proto.CloneOf(envelope)
-	message := projected.ProtoReflect()
-	fields := message.Descriptor().Fields()
-	for i := 0; i < fields.Len(); i++ {
-		field := fields.Get(i)
-		n := field.Number()
-		if (n < 1 || n > 10) && n != 14 && n != 15 && (n < 27 || n > 29) {
-			message.Clear(field)
-		}
+	// Envelope fields 1-10, 14, 15 and 27-29, with the digest of the unsealed input.
+	projected := &agentv1.SignedEnvelope{
+		InstallationId: envelope.InstallationId, OrgId: envelope.OrgId, ProjectId: envelope.ProjectId,
+		EnvironmentId: envelope.EnvironmentId, AgentId: envelope.AgentId, TargetKind: envelope.TargetKind,
+		TargetId: envelope.TargetId, Role: envelope.Role, Action: envelope.Action, InputDigest: digest[:],
+		OperationId: envelope.OperationId, Step: envelope.Step,
+		ResourceGeneration: envelope.ResourceGeneration, Scope: envelope.Scope, ResourceId: envelope.ResourceId,
 	}
-	projected.InputDigest = digest[:]
 	return preimage("work-key", projected)
 }
 

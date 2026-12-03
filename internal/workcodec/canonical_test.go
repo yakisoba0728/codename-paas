@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
@@ -171,5 +173,90 @@ func TestKubernetesRequiredNodeLabelSigningVector(t *testing.T) {
 	ensure.Settings.RequiredNodeLabels[1].Key = "zone"
 	if _, err := InputDigest(message); !errors.Is(err, ErrNonCanonical) {
 		t.Fatalf("duplicate required label accepted: %v", err)
+	}
+}
+
+func TestCanonicalNestedLengthPrefixes(t *testing.T) {
+	for _, size := range []int{0, 123, 124, 16378, 16379, 2_097_145, 2_097_146} {
+		message := &agentv1.LogBatch{Entries: []*agentv1.LogEntry{{Offset: 1, SafeText: strings.Repeat("x", size)}}}
+		expected, err := proto.MarshalOptions{Deterministic: true}.Marshal(message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual, err := Canonical(message)
+		if err != nil || !bytes.Equal(actual, expected) {
+			t.Fatalf("text %d: canonical bytes differ from the field-ordered encoding: %v", size, err)
+		}
+		decoded := new(agentv1.LogBatch)
+		if err := Decode(actual, decoded); err != nil || !proto.Equal(decoded, message) {
+			t.Fatalf("text %d: round trip failed: %v", size, err)
+		}
+	}
+}
+
+func TestDecodeReplacesDestination(t *testing.T) {
+	message := &agentv1.WorkInput{Action: &agentv1.WorkInput_ApplyRoute{ApplyRoute: &agentv1.ApplyRoute{
+		Backends: []*agentv1.BackendEndpoint{{Uid: "00000000-0000-4000-8000-000000000008", PrivateAddress: "10.2.0.4", Port: 8080}},
+	}}}
+	wire, err := Canonical(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := &agentv1.WorkInput{Action: &agentv1.WorkInput_EnsureRevision{EnsureRevision: &agentv1.EnsureRevision{Slot: 3}}}
+	if err := Decode(wire, dst); err != nil || !proto.Equal(dst, message) {
+		t.Fatalf("decoded %v: %v", dst, err)
+	}
+	again, err := Canonical(dst)
+	if err != nil || !bytes.Equal(again, wire) {
+		t.Fatalf("decoded message does not re-encode to its wire bytes: %v", err)
+	}
+}
+
+func TestDecodeFailureLeavesEmptyDestinationEmpty(t *testing.T) {
+	for _, wire := range [][]byte{
+		{0x98, 0x06, 0x01},
+		{0x08, 0},
+		{0x10, 1, 0x08, 1},
+		{0x48, 1, 0x48, 2},
+		{0x08, 0x81},
+	} {
+		dst := new(agentv1.Hello)
+		if err := Decode(wire, dst); !errors.Is(err, ErrNonCanonical) || proto.Size(dst) != 0 {
+			t.Fatalf("wire %x: left %v in an empty destination: %v", wire, dst, err)
+		}
+	}
+}
+
+func TestCanonicalRejectionAllocatesIndependentlyOfSize(t *testing.T) {
+	message := &agentv1.SignedEnvelope{InstallationId: "invalid", Signature: make([]byte, 1<<20)}
+	const calls = 8
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range calls {
+		if _, err := Canonical(message); err == nil {
+			t.Fatal("accepted a noncanonical installation ID")
+		}
+	}
+	runtime.ReadMemStats(&after)
+	if perCall := (after.TotalAlloc - before.TotalAlloc) / calls; perCall > 64<<10 {
+		t.Fatalf("rejecting a 1 MiB message at its first field allocated %d bytes per call", perCall)
+	}
+}
+
+// proto.Size cannot see a zero-length buffer, so a rejected decode must not touch the destination at all.
+func TestDecodeFailureLeavesDestinationUntouched(t *testing.T) {
+	for _, wire := range [][]byte{
+		{0xa2, 1, 1, 0x42, 0x0a}, // signature, then a truncated field
+		{0x98, 0x06, 0x01},       // unknown field 99
+		{0x40, 1, 0x30, 1},       // role before target_kind
+	} {
+		signature := make([]byte, 0, 64)
+		dst := &agentv1.SignedEnvelope{Signature: signature}
+		if err := Decode(wire, dst); !errors.Is(err, ErrNonCanonical) {
+			t.Fatalf("wire %x: %v", wire, err)
+		}
+		if proto.Size(dst) != 0 || cap(dst.Signature) != cap(signature) || &dst.Signature[:1][0] != &signature[:1][0] {
+			t.Fatalf("wire %x: rejected decode replaced the destination signature buffer", wire)
+		}
 	}
 }

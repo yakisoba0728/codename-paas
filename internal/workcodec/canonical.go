@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -23,41 +24,48 @@ func Decode(data []byte, dst proto.Message) error {
 		return ErrNonCanonical
 	}
 	candidate := dst.ProtoReflect().New().Interface()
-	if err := proto.Unmarshal(data, candidate); err != nil {
-		return ErrNonCanonical
-	}
-	canonical, err := Canonical(candidate)
-	if err != nil {
+	if err := decodeInto(data, candidate); err != nil {
 		return err
-	}
-	if !bytes.Equal(canonical, data) {
-		return ErrNonCanonical
 	}
 	proto.Reset(dst)
 	proto.Merge(dst, candidate)
 	return nil
 }
 
+// decodeInto leaves message partly decoded on failure, so callers pass a new message they drop on error.
+func decodeInto(data []byte, message proto.Message) error {
+	if err := proto.Unmarshal(data, message); err != nil {
+		return ErrNonCanonical
+	}
+	canonical, err := appendMessage(make([]byte, 0, len(data)), message.ProtoReflect())
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(canonical, data) {
+		return ErrNonCanonical
+	}
+	return nil
+}
+
+// maxPresize bounds what Canonical reserves before validation, which can reject a message at its first field.
+const maxPresize = 16 << 10
+
 func Canonical(message proto.Message) ([]byte, error) {
 	if message == nil {
 		return nil, ErrNonCanonical
 	}
-	return appendMessage(nil, message.ProtoReflect())
+	var dst []byte
+	if size := proto.Size(message); size > 0 && size <= maxPresize {
+		dst = make([]byte, 0, size)
+	}
+	return appendMessage(dst, message.ProtoReflect())
 }
 
 func appendMessage(dst []byte, message protoreflect.Message) ([]byte, error) {
 	if err := validateMessage(message); err != nil {
 		return nil, err
 	}
-	fields := message.Descriptor().Fields()
-	ordered := make([]protoreflect.FieldDescriptor, fields.Len())
-	for i := range ordered {
-		ordered[i] = fields.Get(i)
-	}
-	slices.SortFunc(ordered, func(a, b protoreflect.FieldDescriptor) int {
-		return int(a.Number() - b.Number())
-	})
-	for _, field := range ordered {
+	for _, field := range fieldsByNumber(message.Descriptor()) {
 		if field.IsMap() {
 			return nil, invalidField(field)
 		}
@@ -78,6 +86,35 @@ func appendMessage(dst []byte, message protoreflect.Message) ([]byte, error) {
 		}
 	}
 	return dst, nil
+}
+
+var fieldOrder sync.Map
+
+func fieldsByNumber(descriptor protoreflect.MessageDescriptor) []protoreflect.FieldDescriptor {
+	if cached, ok := fieldOrder.Load(descriptor); ok {
+		return cached.([]protoreflect.FieldDescriptor)
+	}
+	fields := descriptor.Fields()
+	ordered := make([]protoreflect.FieldDescriptor, fields.Len())
+	for i := range ordered {
+		ordered[i] = fields.Get(i)
+	}
+	slices.SortFunc(ordered, func(a, b protoreflect.FieldDescriptor) int {
+		return int(a.Number() - b.Number())
+	})
+	cached, _ := fieldOrder.LoadOrStore(descriptor, ordered)
+	return cached.([]protoreflect.FieldDescriptor)
+}
+
+// appendLength fills the byte reserved at start-1 with the varint length of dst[start:].
+func appendLength(dst []byte, start int) []byte {
+	size := uint64(len(dst) - start)
+	if extra := protowire.SizeVarint(size) - 1; extra > 0 {
+		dst = append(dst, make([]byte, extra)...)
+		copy(dst[start+extra:], dst[start:len(dst)-extra])
+	}
+	protowire.AppendVarint(dst[:start-1], size)
+	return dst
 }
 
 func validateMessage(message protoreflect.Message) error {
@@ -124,11 +161,13 @@ func appendField(dst []byte, field protoreflect.FieldDescriptor, value protorefl
 	case field.Kind() == protoreflect.BytesKind:
 		return protowire.AppendBytes(protowire.AppendTag(dst, number, protowire.BytesType), value.Bytes()), nil
 	case field.Kind() == protoreflect.MessageKind:
-		data, err := appendMessage(nil, value.Message())
-		if err != nil {
+		dst = append(protowire.AppendTag(dst, number, protowire.BytesType), 0)
+		start := len(dst)
+		var err error
+		if dst, err = appendMessage(dst, value.Message()); err != nil {
 			return nil, err
 		}
-		return protowire.AppendBytes(protowire.AppendTag(dst, number, protowire.BytesType), data), nil
+		return appendLength(dst, start), nil
 	default:
 		wire, ok := varintValue(field, value)
 		if !ok {

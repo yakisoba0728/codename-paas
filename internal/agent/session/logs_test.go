@@ -34,7 +34,7 @@ func TestSessionLogGrantUsesIndependentSignedReplay(t *testing.T) {
 	grant := &agentwire.DataStreamGrant{
 		SessionId: sessionID, AgentId: sessionID, TrustGeneration: 1, StreamId: reportID, KeyId: "work",
 		Grant: make([]byte, 64), Cursor: &agentwire.SpoolCursor{SpoolEpoch: reportID},
-		IssuedAt: agentwire.LogTime(now), ExpiresAt: agentwire.LogTime(now.Add(20 * time.Second)),
+		IssuedAt: workcodec.Timestamp(now), ExpiresAt: workcodec.Timestamp(now.Add(20 * time.Second)),
 	}
 	if err := active.handle(t.Context(), grant); err != nil {
 		t.Fatal(err)

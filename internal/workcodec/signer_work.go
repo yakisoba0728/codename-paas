@@ -28,7 +28,7 @@ type DeliveryTarget struct {
 
 func DecodeSignerInput(raw []byte) (SignerInput, error) {
 	message := new(agentv1.WorkInput)
-	if err := Decode(raw, message); err != nil {
+	if err := decodeInto(raw, message); err != nil {
 		return SignerInput{}, err
 	}
 	action, err := InputAction(message)
@@ -151,7 +151,7 @@ type SignedWork struct {
 
 func DecodeSignedWork(raw []byte) (SignedWork, error) {
 	message := new(agentv1.SignedEnvelope)
-	if err := Decode(raw, message); err != nil {
+	if err := decodeInto(raw, message); err != nil {
 		return SignedWork{}, err
 	}
 	if err := CheckEnvelopeDigests(message); err != nil {

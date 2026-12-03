@@ -46,8 +46,8 @@ func (redactor Redactor) Text(value string, maxBytes int) string {
 	if redactor.contains(value) || redactor.contains(clean(value)) {
 		return Mask[:min(maxBytes, len(Mask))]
 	}
-	value = terminal.ReplaceAllString(value, "")
-	value = privateKey.ReplaceAllString(value, Mask)
+	value = replace(terminal, value, "")
+	value = replace(privateKey, value, Mask)
 	value = header.ReplaceAllString(value, Mask)
 	value = credential.ReplaceAllString(value, Mask)
 	value = clean(value)
@@ -61,6 +61,16 @@ func (redactor Redactor) Text(value string, maxBytes int) string {
 	return value[:maxBytes]
 }
 
+// replace skips the copy ReplaceAllString makes even when nothing matches. MatchString allocates nothing, and for
+// a pattern with a literal prefix it rejects most lines with a substring search. Without such a prefix the check
+// costs a full scan, so header and credential call ReplaceAllString directly.
+func replace(pattern *regexp.Regexp, value, with string) string {
+	if !pattern.MatchString(value) {
+		return value
+	}
+	return pattern.ReplaceAllString(value, with)
+}
+
 func (redactor Redactor) contains(value string) bool {
 	return redactor.exact != nil && redactor.exact.Replace(value) != value
 }
@@ -71,5 +81,5 @@ func clean(value string) string {
 			return -1
 		}
 		return char
-	}, terminal.ReplaceAllString(value, ""))
+	}, replace(terminal, value, ""))
 }

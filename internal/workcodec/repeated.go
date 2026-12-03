@@ -41,14 +41,14 @@ func appendList(dst []byte, field protoreflect.FieldDescriptor, list protoreflec
 		return nil, err
 	}
 	if field.IsPacked() {
-		var packed []byte
+		dst = append(protowire.AppendTag(dst, field.Number(), protowire.BytesType), 0)
+		start := len(dst)
 		for _, item := range ordered {
-			packed, err = appendField(packed, field, item, false)
-			if err != nil {
+			if dst, err = appendField(dst, field, item, false); err != nil {
 				return nil, err
 			}
 		}
-		return protowire.AppendBytes(protowire.AppendTag(dst, field.Number(), protowire.BytesType), packed), nil
+		return appendLength(dst, start), nil
 	}
 	for _, item := range ordered {
 		dst, err = appendField(dst, field, item, true)
