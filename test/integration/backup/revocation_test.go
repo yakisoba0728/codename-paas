@@ -30,7 +30,7 @@ func TestCheckpointRecoveryRevocationPermissions(t *testing.T) {
 	t.Cleanup(func() { _ = admin.Close(ctx) })
 	installBackupSchema(t, ctx, admin)
 	checkAdditiveCheckpointPrivileges(t, ctx, admin)
-	applyRecoveryMigration(t, ctx, admin, "0090_recovery_revocation_permissions.sql")
+	installRecoveryTargetsSchema(t, ctx, admin)
 
 	const user = "00000000-0000-4000-8000-000000000031"
 	const org = "00000000-0000-4000-8000-00000000000a"

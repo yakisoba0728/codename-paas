@@ -104,6 +104,14 @@ type Recovery struct {
 	authority LocalAuthority
 }
 
+// ReplayVerified applies the verified chain with no credential for later recovery phases.
+func ReplayVerified(ctx context.Context, store Store, installation work.ID, expected Head, entries []Checkpoint, key ed25519.PublicKey) error {
+	if store == nil {
+		return ErrRestore
+	}
+	return (&Recovery{store: store}).Replay(ctx, installation, expected, entries, key)
+}
+
 func New(store Store, authority LocalAuthority) (*Recovery, error) {
 	if store == nil || authority == nil {
 		return nil, ErrRestore

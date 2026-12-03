@@ -94,3 +94,19 @@ River의 `backup` 큐에서 대기합니다. 로컬 root는 다음 명령을 한
 worker는 체크포인트 위치 행의 세대에 해당하는 `/etc/codename/checkpoint-credential.d/<세대>`를
 주기마다 읽습니다. `checkpoint destination verify`로 끝 순번과 머리 digest를 확인하면 이전 세대
 파일을 지웁니다. 이전 저장소 자격의 폐기는 저장소 운영자가 처리합니다.
+
+### CP 복원 대상 확인
+
+로컬 root에서 `codename-server restore --from <아카이브 SHA-256> --recovery-kit <파일>
+--storage-file <백업 읽기 구성> --dsn-file <격리 DB DSN> --postgres-tool <pg_restore> --scratch <디렉터리>`를
+실행합니다. `CODENAME_INSTALLATION_ID`와 `CODENAME_RECOVERY_DATABASE_DSN_FILE`도 설정합니다.
+복원 DSN과 복구 역할 DSN은 같은 격리 DB를 지정합니다. 복구 키트 JSON에는 `backup_identity`,
+`backup_verify_key`(Ed25519 공개 키의 소문자 16진수), `master_key_file`, `trust_floor`를 둡니다.
+설치 키가 포함된 아카이브는 `--keys-dir`, `--key-api-uid`, `--worker-uid`를 요구합니다.
+복원 키트와 백업 읽기 구성 파일은 root 소유 `0400`입니다.
+
+`codename-server restore status`로 대상과 전진 가능 여부를 확인합니다. 체크포인트 재적용 때는
+`CODENAME_RESTORE_CHECKPOINT_EVIDENCE_FILE`에 독립적으로 보존한 `installation`, `head`,
+`verify_key` JSON 파일 경로를 넣고 `codename-server restore continue`를 실행합니다.
+노드·공급자 단계에서 `codename-server restore exclude <대상 참조> --reason <사유>`를 실행할 수
+있습니다. 각 단계에서 대기 대상이 사라지면 `codename-server restore continue`로 한 단계 전진합니다.
