@@ -46,8 +46,7 @@ type PushInbox interface {
 
 type ResolveHead func(context.Context, GitHubHook) (string, error)
 
-// AdmitRevision uses the same durable source/ref/commit key as polling.
-// A previously admitted revision is a successful no-op.
+// AdmitRevision submits a provider-verified head to the shared observation intake.
 type AdmitRevision func(context.Context, ports.SourceRevision) error
 
 type pushPayload struct {

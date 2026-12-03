@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"net/netip"
+	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/network"
 	"github.com/codename-dev/codename/internal/adapters/traefik"
@@ -16,6 +17,7 @@ type EdgeRuntimeConfig struct {
 	Directory     string                     `json:"directory"`
 	Listener      string                     `json:"listener"`
 	EntryPoint    string                     `json:"entryPoint"`
+	ACMEResolver  string                     `json:"acmeResolver"`
 	ReservedHosts []runtime.ApprovedHostname `json:"reservedHosts"`
 }
 
@@ -33,12 +35,19 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.RUN002, err)
 	}
+	routeProbe := probe.LocalRoute
+	var probeTimeout time.Duration
+	if edge.ACMEResolver != "" {
+		routeProbe = probe.LocalTLSRoute
+		probeTimeout = 2 * time.Minute
+	}
 	renderer, err := traefik.New(ctx, edge.Directory, func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
-		status, revision, err := probe.LocalRoute(ctx, listener, string(host), traefik.RevisionHeader)
+		status, revision, err := routeProbe(ctx, listener, string(host), traefik.RevisionHeader)
 		return traefik.ProbeResponse{StatusCode: status, Revision: revision}, err
 	}, traefik.Options{
 		Target: config.Target, Installation: config.Installation,
 		EntryPoint: edge.EntryPoint, ReservedHosts: edge.ReservedHosts,
+		ACMEResolver: edge.ACMEResolver, ProbeTimeout: probeTimeout,
 	})
 	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.RUN002, err)

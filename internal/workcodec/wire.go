@@ -79,6 +79,15 @@ func RegressionFromCheckpoint(checkpoint *HelloResult) *HistoryRegression {
 	}
 }
 
+func RegressionFromEnvelope(envelope *SignedEnvelope) *HistoryRegression {
+	header := Clone(envelope)
+	header.Input = nil
+	return &HistoryRegression{
+		ResourceWatermarks: []*Watermark{{ResourceId: envelope.ResourceId, MaxGeneration: envelope.ResourceGeneration}},
+		CommittedEvidence:  &agentv1.HistoryRegression_PreviousEnvelope{PreviousEnvelope: header},
+	}
+}
+
 type JournalHead struct {
 	Instance         string
 	Counter          uint64

@@ -1773,12 +1773,26 @@ CREATE TABLE trigger_observations (
     source_id uuid NOT NULL,
     delivery_id uuid,
     source_ref text NOT NULL CHECK (length(source_ref) BETWEEN 1 AND 255),
+    transition_no generation_no NOT NULL,
     observed_sha text NOT NULL CHECK (observed_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
     observed_at timestamptz NOT NULL,
     PRIMARY KEY (org_id, id),
-    UNIQUE (org_id, source_id, source_ref, observed_sha),
+    UNIQUE (org_id, source_id, source_ref, transition_no),
     FOREIGN KEY (org_id, source_id) REFERENCES source_connections (org_id, id)
 );
+
+CREATE TABLE trigger_observation_heads (
+    org_id uuid NOT NULL,
+    source_id uuid NOT NULL,
+    source_ref text NOT NULL,
+    head_sha text NOT NULL CHECK (head_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
+    transition_no generation_no NOT NULL,
+    lookup_started_at timestamptz NOT NULL,
+    PRIMARY KEY (org_id, source_id, source_ref),
+    FOREIGN KEY (org_id, source_id, source_ref, transition_no)
+        REFERENCES trigger_observations (org_id, source_id, source_ref, transition_no)
+);
+
 CREATE TABLE verified_builder_evidence (
     org_id uuid NOT NULL,
     id uuid NOT NULL,
@@ -2186,7 +2200,8 @@ GRANT UPDATE (active_revision_id, previous_healthy_revision_id, observed_generat
 GRANT UPDATE (observed_generation, last_probe_at, certificate_expires_at, tls_termination) ON routes TO codename_worker;
 GRANT INSERT ON revisions, revision_artifacts, revision_secrets, enrollment_decisions, trigger_observations,
     scheduled_actions, revocations TO codename_api;
-GRANT SELECT (org_id, id, source_id, source_ref, observed_sha) ON trigger_observations TO codename_api;
+GRANT SELECT (org_id, id, source_id, source_ref, transition_no, observed_sha) ON trigger_observations TO codename_api;
+GRANT SELECT, INSERT, UPDATE (head_sha, transition_no, lookup_started_at) ON trigger_observation_heads TO codename_api;
 GRANT INSERT (org_id, source_id, delivery_id, event_type, raw_body, signature_header) ON webhook_deliveries TO codename_api;
 GRANT UPDATE (processed_at, verified), DELETE ON webhook_deliveries TO codename_worker;
 GRANT SELECT ON enrollment_decisions, trigger_observations, scheduled_actions, source_connections, backup_policies,
@@ -2211,8 +2226,10 @@ GRANT SELECT (org_id, agent_id, enrollment_generation, key_id, revoked_at), UPDA
     ON agent_sealing_keys TO codename_recovery;
 GRANT UPDATE (restore_locked, upgrade_failed_locked) ON installations TO codename_recovery;
 GRANT SELECT, INSERT ON recovery_checkpoint_entries TO codename_signer, codename_recovery;
+GRANT SELECT ON recovery_checkpoint_entries TO codename_worker;
 GRANT SELECT, INSERT, UPDATE ON recovery_checkpoint_destinations TO codename_recovery;
-GRANT SELECT ON recovery_checkpoint_destinations TO codename_worker, codename_signer;
+GRANT SELECT ON recovery_checkpoint_destinations TO codename_worker;
+GRANT SELECT (installation_id, verified_at) ON recovery_checkpoint_destinations TO codename_api;
 GRANT SELECT (cause, stage, emergency) ON recovery_states TO codename_api;
 GRANT SELECT, INSERT, UPDATE (cause, stage, trust_generation, floor_generation, checkpoint_sequence, checkpoint_generation,
     checkpoint_digest, emergency, updated_at) ON recovery_states TO codename_recovery;

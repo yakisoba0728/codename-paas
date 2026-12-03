@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	domain "github.com/codename-dev/codename/internal/domain/supply"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -44,8 +45,13 @@ func (w Webhooks) Verify(ctx context.Context, item ports.QueuedGitHubDelivery, d
 		Source: ports.SourceConnectionRef(item.Source), RepositoryID: item.Repository, InstallationID: item.Installation,
 		Ref: ports.ApprovedGitRef(branch),
 	}
-	err = domain.AcceptGitHubPush(ctx, domain.PushInbox(webhookDuplicate{duplicate}), hook, receipt, key, w.Head, func(ctx context.Context, revision ports.SourceRevision) error {
-		return w.Admit(ctx, ports.GitHubHeadObservation{Organization: item.Organization, Delivery: item.Delivery.DeliveryID, Revision: revision})
+	var lookupStarted time.Time
+	resolve := func(ctx context.Context, hook domain.GitHubHook) (string, error) {
+		lookupStarted = time.Now().UTC()
+		return w.Head(ctx, hook)
+	}
+	err = domain.AcceptGitHubPush(ctx, domain.PushInbox(webhookDuplicate{duplicate}), hook, receipt, key, resolve, func(ctx context.Context, revision ports.SourceRevision) error {
+		return w.Admit(ctx, ports.GitHubHeadObservation{Organization: item.Organization, Delivery: item.Delivery.DeliveryID, Revision: revision, LookupStartedAt: lookupStarted})
 	})
 	if errors.Is(err, domain.ErrDelivery) || errors.Is(err, domain.ErrReplay) {
 		return false, nil

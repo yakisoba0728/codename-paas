@@ -125,6 +125,11 @@ func (c *deploymentCheck) LockStep(ctx context.Context, transaction ports.Tenant
 	if index < 0 {
 		return deploy.StepBoundary{}, errcode.RUN002
 	}
+	acceptedPolicy := work.Generation(unsignedCounter(row.AcceptedPolicy))
+	currentPolicy := work.Generation(unsignedCounter(row.CurrentPolicy))
+	if acceptedPolicy == 0 || currentPolicy == 0 {
+		return deploy.StepBoundary{}, errcode.REQ006
+	}
 	approved := reviews[0].Review.Steps[index]
 	current, base, desired, err := c.evaluate(ctx, transaction, approved)
 	if err != nil {
@@ -135,7 +140,7 @@ func (c *deploymentCheck) LockStep(ctx context.Context, transaction ports.Tenant
 			Action: model.Action(row.Action), Generation: 1,
 			Status: model.PhaseChange{Phase: model.OperationPhase(row.Phase), Reason: model.OperationReason(row.Reason.String)}},
 		Approved: approved, Current: current, Base: base, Desired: desired,
-		AcceptedPolicyGeneration: work.Generation(row.AcceptedPolicy), CurrentPolicyGeneration: work.Generation(row.CurrentPolicy),
+		AcceptedPolicyGeneration: acceptedPolicy, CurrentPolicyGeneration: currentPolicy,
 		AIDisabled: row.ActorKind == "ai" && row.AiWriteDisabled, PrincipalRevoked: row.PrincipalRevoked,
 	}
 	return c.boundary, nil

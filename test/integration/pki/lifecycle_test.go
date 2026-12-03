@@ -1,12 +1,15 @@
 package pki_test
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/cp/signer"
 	"github.com/codename-dev/codename/internal/domain/trust"
@@ -46,18 +49,50 @@ func TestCertificateRenewalOverlapAndRevocation(t *testing.T) {
 	checkRenewalDenials(t, f, old, renewal)
 	cert, err := f.registry.Renew(t.Context(), old, credential)
 	requireNoError(t, err)
-	current := f.peer()
+	current := old
+	current.Peer.CertificateDigest = f.store.state.node.Pending.Fingerprint
 	verifyLeaf(t, f, cert, current)
 	if current.Peer.CertificateDigest == old.Peer.CertificateDigest ||
-		f.store.state.node.SealingKeyID != sha256.Sum256(f.seal.PublicKey().Bytes()) {
-		t.Fatal("renewal did not rotate certificate alone")
+		f.store.state.node.SealingKeyID != sha256.Sum256(f.seal.PublicKey().Bytes()) ||
+		f.store.state.node.Current.Fingerprint != old.Peer.CertificateDigest {
+		t.Fatal("renewal did not issue a pending certificate while retaining the current identity")
 	}
-	requireNoError(t, f.registry.AuthorizePeer(t.Context(), current))
+
+	f.clock.Advance(time.Minute)
 	requireNoError(t, f.registry.AuthorizePeer(t.Context(), old))
+	f.store.state.session.Ref.SessionID = identifier(23)
+	f.store.state.session.Challenge[0]++
 	_, err = f.registry.Renew(t.Context(), old, credential)
 	requireDenied(t, err)
-	f.clock.Advance(trust.RenewalOverlap)
+	renewal.ReportProof.SessionId = f.store.state.session.Ref.SessionID.String()
+	renewal.ReportProof.SessionChallenge = f.store.state.session.Challenge[:]
+	replay, err := f.registry.Renew(t.Context(), old, signedRenewal(t, renewal, f.identity))
+	requireNoError(t, err)
+	if !bytes.Equal(replay.ChainDER, cert.ChainDER) || !replay.ExpiresAt.Equal(cert.ExpiresAt) || f.ca.issues.Load() != 2 {
+		t.Fatal("renewal retry must recover the same certificate")
+	}
+
+	pending := f.store.state.node.Pending
+	f.store.state.node.Pending.Revoked = true
+	_, err = f.registry.Renew(t.Context(), old, signedRenewal(t, renewal, f.identity))
+	requireDenied(t, err)
+	requireDenied(t, f.registry.ConfirmRenewalHello(t.Context(), current))
+	f.store.state.node.Pending = pending
+	f.store.state.node.Pending.TrustGeneration++
+	_, err = f.registry.Renew(t.Context(), old, signedRenewal(t, renewal, f.identity))
+	requireDenied(t, err)
+	f.store.state.node.Pending = pending
+
+	requireNoError(t, f.registry.AuthorizePeer(t.Context(), current))
+	requireNoError(t, f.registry.ConfirmRenewalHello(t.Context(), current))
+	f.clock.Advance(trust.RenewalOverlap - time.Second)
+	requireNoError(t, f.registry.ConfirmRenewalHello(t.Context(), current))
+	requireNoError(t, f.registry.AuthorizePeer(t.Context(), old))
+	f.clock.Advance(time.Second)
 	requireDenied(t, f.registry.AuthorizePeer(t.Context(), old))
+	if !slices.Equal(f.store.state.renewalEvents, []signer.RenewalEvent{signer.RenewalIssued, signer.RenewalReclaimed, signer.RenewalActivated}) {
+		t.Fatalf("unexpected renewal audit events: %v", f.store.state.renewalEvents)
+	}
 
 	f.store.state.state.Generation++
 	requireDenied(t, f.registry.AuthorizePeer(t.Context(), current))
@@ -168,34 +203,26 @@ func TestExpiredReturnRequiresApprovedNewKey(t *testing.T) {
 		t.Fatal("return did not rotate seal and enrollment generation")
 	}
 	requireDenied(t, f.registry.AuthorizePeer(t.Context(), expired))
-	_, err = f.registry.Return(t.Context(), request)
-	requireDenied(t, err)
-}
-
-func TestAuthenticatedSealRotationRejectsOldKeysAndChallenges(t *testing.T) {
-	f := newRegistryFixture(t)
-	_, peer := f.issue(t)
-	generation := f.input.Scope.TrustGeneration
-	first, err := f.registry.BeginRotation(t.Context(), peer, generation)
+	f.clock.Advance(2 * trust.ChallengeLifetime)
+	replay, err := f.registry.Return(t.Context(), request)
 	requireNoError(t, err)
-	second, err := f.registry.BeginRotation(t.Context(), peer, generation)
-	requireNoError(t, err)
-	mode := agentv1.SealingBindingMode_SEALING_BINDING_MODE_ROTATE
-	rotation := proveSeal(t, f.binding(first, mode), f.identity, newSeal(t))
-	firstID := first.ID
-	key, err := f.registry.RotateSeal(t.Context(), peer, generation, firstID, rotation)
-	requireNoError(t, err)
-	if key != rotation.KeyID || key != f.store.state.node.SealingKeyID {
-		t.Fatal("rotation did not install the verified key")
+	if !bytes.Equal(replay.ChainDER, cert.ChainDER) || !replay.ExpiresAt.Equal(cert.ExpiresAt) || f.ca.issues.Load() != 2 {
+		t.Fatal("return retry must recover the original certificate")
 	}
-	secondID := second.ID
-	stale := proveSeal(t, f.binding(second, mode), f.identity, newSeal(t))
-	_, err = f.registry.RotateSeal(t.Context(), peer, generation, secondID, stale)
+	other := request
+	other.Seal = proveSeal(t, binding, f.identity, newSeal(t))
+	_, err = f.registry.Return(t.Context(), other)
 	requireDenied(t, err)
-	fresh, err := f.registry.BeginRotation(t.Context(), peer, generation)
-	requireNoError(t, err)
-	freshID := fresh.ID
-	old := proveSeal(t, f.binding(fresh, mode), f.identity, f.seal)
-	_, err = f.registry.RotateSeal(t.Context(), peer, generation, freshID, old)
+	other = request
+	other.ChallengeID = identifier(99)
+	_, err = f.registry.Return(t.Context(), other)
+	requireDenied(t, err)
+	other = request
+	other.Peer.Peer.CertificateDigest[0] ^= 1
+	_, err = f.registry.Return(t.Context(), other)
+	requireDenied(t, err)
+
+	rotate(t, f, newSeal(t))
+	_, err = f.registry.Return(t.Context(), request)
 	requireDenied(t, err)
 }

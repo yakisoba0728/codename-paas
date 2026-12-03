@@ -2,6 +2,7 @@ package probe
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -114,5 +115,33 @@ func TestDialPublicTriesValidatedAddressesOnly(t *testing.T) {
 	cancel()
 	if _, err := DialPublic(ctx, dial, "tcp", "443", []netip.Addr{first, second}); !errors.Is(err, unreachable) {
 		t.Fatalf("취소 뒤 다음 사설 대상 연결: %v", err)
+	}
+}
+
+func TestLocalTLSRoutePinsListenerAndVerifiesSNI(t *testing.T) {
+	var name atomic.Value
+	name.Store("")
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("an untrusted TLS server received an HTTP request")
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	server.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			name.Store(hello.ServerName)
+			return nil, nil
+		},
+	}
+	server.StartTLS()
+	defer server.Close()
+	endpoint := netip.MustParseAddrPort(server.Listener.Addr().String())
+	if _, _, err := LocalTLSRoute(t.Context(), endpoint, "app.example.test", "X-Revision"); err == nil {
+		t.Fatal("TLS probe trusted a test certificate outside its trust store")
+	}
+	if got := name.Load().(string); got != "app.example.test" {
+		t.Fatalf("TLS probe sent the wrong SNI: %q", got)
+	}
+	if _, _, err := LocalTLSRoute(t.Context(), netip.MustParseAddrPort("192.0.2.10:443"), "app.example.test", "X-Revision"); !errors.Is(err, ErrDestination) {
+		t.Fatalf("non-loopback TLS endpoint was allowed: %v", err)
 	}
 }
