@@ -2,6 +2,11 @@ name: Presubmit CI
 
 on:
   workflow_dispatch:
+    inputs:
+      serial:
+        description: Run the full IR-0 serial comparison.
+        type: boolean
+        default: false
   pull_request:
   push:
 
@@ -9,17 +14,23 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}-${{ inputs.serial && 'serial' || 'parallel' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gates:
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+    if: ${{ !inputs.serial && (github.event_name != 'push' || github.ref == 'refs/heads/main') }}
     uses: ./.github/workflows/ci-parallel.yml
     with:
       profile: pr
       ir: '0'
       base: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+
+  serial:
+    if: github.event_name == 'workflow_dispatch' && inputs.serial
+    uses: ./.github/workflows/ci-serial.yml
+    with:
+      ir: '0'
 
   test-changes:
     if: github.event_name == 'push' && github.ref != 'refs/heads/main'
