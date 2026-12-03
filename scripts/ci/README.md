@@ -4,7 +4,11 @@ Go 1.27.4, Bash, Python 3, Git, GCC(race 시험), flock이 필요하다. `make c
 
 `make build boot-smoke`는 플랫폼 역할 네 개와 에이전트의 부팅 및 종료를 검사한다. CP 역할을 실제 기동하는 경로는 비root 사용자가 필요하다. 구성 단위 시험에서 별도로 실제 UID 또는 유효 UID가 0인 경우의 기동 거부를 검사한다.
 
-`CI_BASE=<병합 기준 커밋> make ci-round IR=0`은 변경된 Go 파일의 주석·TODO와 시험 변경 후보를 해당 기준부터 평가한다. PR 본문에서 `Test change reason: 사유`로 단언 수정·삭제, 시험 건너뛰기·조기 종료, 코퍼스 삭제, 골든과 게이트 정의 변경을 설명한다. 로컬 재현에는 `CI_TEST_CHANGE_REASON`을 쓸 수 있다.
+`CI_BASE=<병합 기준 커밋> make ci-round IR=0`은 변경된 Go 파일의 주석·TODO와 시험 변경 후보를 해당 기준부터 평가한다. PR 본문에서 `Test change reason: 사유`로 단언 수정·삭제, 시험 건너뛰기·조기 종료, 코퍼스 삭제, 골든과 게이트 정의 변경을 설명한다. 로컬 회차에서 `CI_BASE`를 생략하면 `origin/main`과의 병합 기준을 쓴다. 원격 추적 브랜치가 없으면 로컬 `main`을 기준으로 삼는다. 로컬 재현에는 `CI_TEST_CHANGE_REASON`을 쓸 수 있다.
+
+Push는 이벤트의 이전 커밋부터 push된 커밋까지 검사한다. 새 브랜치의 첫 push는 `main`과의 병합 기준을 쓴다. 보호 대상 변경에는 범위 안의 일반 커밋이나 병합 커밋 메시지 끝에 빈 줄을 두고 `Test-Change-Reason: 사유` 트레일러를 넣는다.
+
+린트는 전체 Go 시험 파일에서 `TestMain`이 마지막 문장에서 `os.Exit(m.Run())`으로 시험 상태를 전달하는지 검사한다. 단위 시험 커버리지 게이트는 `unit.test.jsonl`에 기록된 최상위 시험 통과 수를 `tools/quality/test-counts.json`과 대조한다. 시험 이동이나 삭제로 최소값을 낮출 때는 변경 사유와 함께 기준 파일을 검토한다.
 
 계약 게이트는 `npm ci --ignore-scripts`로 무결성이 고정된 Redocly를 임시 디렉터리에 설치한다. 동결 커밋과 `CI_BASE`의 REST·protobuf를 비교하려면 전체 Git 이력이 필요하다. A.9.1·A.9.3, PRD, §5.3 나머지 계약의 발췌본은 `test/contract/testdata/`에 보관하며 체크섬은 원본과 대조 후 갱신한다.
 
