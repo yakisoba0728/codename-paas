@@ -56,7 +56,7 @@ func (client *Client) Do(ctx context.Context, destination ApprovedDestination, i
 	}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			// The request URL is canonical, but IPv6 address punctuation is handled by net/http.
+			// net/http supplies the port even when the HTTP authority omits it.
 			return client.dialApproved(ctx, destination, network, address)
 		},
 		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: client.roots},

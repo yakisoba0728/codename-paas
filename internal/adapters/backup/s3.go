@@ -52,6 +52,7 @@ func NewS3(outbound ports.Egress, config S3Config) (*S3, error) {
 	if err != nil {
 		return nil, ErrStorage
 	}
+	// Presign with the same authority egress will put on the wire.
 	config.Endpoint = strings.TrimSuffix(endpoint.String(), "/")
 	scope, err := ports.ApproveDestination(config.Endpoint + "/" + config.Bucket + "/" + config.Prefix)
 	if err != nil {

@@ -19,7 +19,7 @@ func TestLiveImagePins(t *testing.T) {
 		t.Fatal(err)
 	}
 	pins := map[string]string{
-		"postgres": postgresImage, "docker": dindImage, "busybox": OCIImage,
+		"postgres": postgresImage, "docker": dindImage, "busybox": OCIImage, "minio": minioImage,
 	}
 	for line := range strings.SplitSeq(string(data), "\n") {
 		fields := strings.Split(line, "|")

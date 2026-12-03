@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
@@ -75,4 +76,30 @@ func TestS3ResponseErrorsAndVerification(t *testing.T) {
 	requireError(t, err, ErrStorage)
 	_, err = NewS3(nil, config)
 	requireError(t, err, ErrStorage)
+}
+
+func TestS3PresignDefaultPortEquivalence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		secret := secretvalue.New([]byte("test-key"))
+		t.Cleanup(secret.Destroy)
+		var urls []string
+		out := outboundFunc(func(req ports.BoundedRequest) (ports.BoundedResponse, error) {
+			urls = append(urls, req.URL)
+			return ports.BoundedResponse{Status: 200}, nil
+		})
+		config := S3Config{
+			Region: "us-east-1", Bucket: "backup-bucket", Prefix: "scope", AccessKeyID: "test-key", SecretKey: secret,
+		}
+		for _, endpoint := range []string{"https://s3.example.test", "https://S3.EXAMPLE.TEST.:443"} {
+			config.Endpoint = endpoint
+			store, err := NewS3(out, config)
+			must(t, err)
+			must(t, store.Put(t.Context(), "object", []byte("backup")))
+			_, err = store.Get(t.Context(), "object")
+			must(t, err)
+		}
+		if len(urls) != 4 || urls[0] != urls[2] || urls[1] != urls[3] {
+			t.Fatal("explicit default port changed the signed S3 requests")
+		}
+	})
 }

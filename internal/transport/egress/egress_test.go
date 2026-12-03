@@ -291,3 +291,32 @@ func TestRequestRejectsRedirectsByDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestCanonicalAuthorityOnWire(t *testing.T) {
+	for _, tc := range []struct{ input, host, dial string }{
+		{"https://EXAMPLE.COM.:443/api", "example.com", "8.8.8.8:443"},
+		{"https://example.com:9000/api", "example.com:9000", "8.8.8.8:9000"},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			client := serverClient(t, map[string]http.HandlerFunc{
+				"/api": func(w http.ResponseWriter, r *http.Request) {
+					if r.Host != tc.host {
+						t.Errorf("wire Host = %q, want %q", r.Host, tc.host)
+					}
+					w.WriteHeader(http.StatusNoContent)
+				},
+			})
+			dial := client.dial
+			client.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if addr != tc.dial {
+					t.Errorf("pinned dial address = %q, want %q", addr, tc.dial)
+				}
+				return dial(ctx, network, addr)
+			}
+			response, err := client.Do(t.Context(), approved(t, tc.input), BoundedRequest{Method: http.MethodGet, URL: tc.input})
+			if err != nil || response.Status != http.StatusNoContent {
+				t.Fatalf("egress status %d: %v", response.Status, err)
+			}
+		})
+	}
+}
