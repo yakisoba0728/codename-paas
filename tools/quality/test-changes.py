@@ -22,6 +22,7 @@ PROTECTED_FILES = {
 }
 PROTECTED_TREES = ("scripts/ci/", "tools/quality/", "tools/redocly/", ".github/", "test/security/rc/")
 LEDGER_CASES, LEDGER_CELLS = "test/security/rc/cases.json", "test/security/rc/cells.tsv"
+SYMLINK = "120000"
 
 REASON = re.compile(r"^Test change reason:[ \t]*(\S.*)$", re.IGNORECASE | re.MULTILINE)
 
@@ -91,6 +92,37 @@ def ledger_weakening(revisions, path):
         yield f"{path}: {label}"
 
 
+def protected(path):
+    return (path in PROTECTED_FILES or path.startswith(PROTECTED_TREES)
+            or Path(path).parent == Path("test/contract") and path.endswith(".sh"))
+
+
+def guarded(path):
+    """Whether path is a protected gate definition or a directory that holds one."""
+    holders = (*PROTECTED_FILES, *PROTECTED_TREES, "test/contract/")
+    return protected(path) or any(item.startswith(path + "/") for item in holders)
+
+
+def symlinks(base, head=None):
+    """Yield the guarded paths that are symlinks at base or in the candidate, or that a change turns into or out of one.
+
+    The gate judges protected definitions by their path, so a symlink would move them where no rule applies. No reason
+    allows it."""
+    revisions = (base, head) if head else (base,)
+    changes = git("diff", "--no-renames", "--raw", "-z", *revisions, "--")
+    fields = iter(changes.rstrip("\0").split("\0") if changes else [])
+    paths = {path for meta, path in zip(fields, fields, strict=True) if SYMLINK in meta.lstrip(":").split()[:2]}
+    for revision in (base, head or "HEAD"):
+        listing = git("ls-tree", "-r", "-z", "--full-tree", revision)
+        paths.update(entry.split("\t", 1)[1] for entry in listing.split("\0") if entry.startswith(SYMLINK + " "))
+    if not head:
+        untracked = git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
+        paths.update(path for path in untracked if path and os.path.islink(path))
+    for path in sorted(paths):
+        if guarded(path):
+            yield f"{path}: 보호 경로의 심링크"
+
+
 def candidates(base, head=None):
     revisions = (base, head) if head else (base,)
     changes = git("diff", "--no-renames", "--name-status", "-z", *revisions, "--")
@@ -102,8 +134,7 @@ def candidates(base, head=None):
     for status, path in tracked + [("A", path) for path in sorted(untracked)]:
         if path.endswith("_test.go"):
             yield from test_changes(revisions, path, added=status == "A", untracked=path in untracked)
-        if (path in PROTECTED_FILES or path.startswith(PROTECTED_TREES)
-                or Path(path).parent == Path("test/contract") and path.endswith(".sh")):
+        if protected(path):
             yield f"{path}: 보호된 게이트 정의 변경"
         yield from ledger_weakening(revisions, path)
         parts = Path(path).parts
@@ -142,11 +173,15 @@ def main(base=None):
         event = Path(os.environ["GITHUB_EVENT_PATH"])
         base = json.loads(event.read_text())["before"]
     base = main_base(base, head)
+    rejected = list(symlinks(base, head if push else None))
     changes = list(dict.fromkeys(candidates(base, head if push else None)))
+    for change in rejected + changes:
+        print(change)
+    if rejected:
+        print("보호 경로와 그 상위 디렉터리는 심링크로 둘 수 없습니다. 사유로도 허용하지 않습니다.", file=sys.stderr)
+        return 1
     if not changes:
         return 0
-    for change in changes:
-        print(change)
     if has_reason(base, head):
         return 0
     print("PR 본문에 Test change reason: 줄을 적거나 커밋 끝에 Test-Change-Reason: 트레일러를 추가하세요. "
