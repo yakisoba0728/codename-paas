@@ -11,20 +11,17 @@ import (
 )
 
 type (
-	ProtocolProblem    = agentv1.ProtocolProblem
-	Message            = proto.Message
-	Hello              = agentv1.Hello
-	HelloResult        = agentv1.HelloResult
-	CheckpointProof    = agentv1.CheckpointProof
-	JournalProof       = agentv1.JournalProof
-	HistoryRegression  = agentv1.HistoryRegression
-	ReportProof        = agentv1.ReportProof
-	SessionLease       = agentv1.SessionLease
-	SignedEnvelope     = agentv1.SignedEnvelope
-	WorkInput          = agentv1.WorkInput
-	EdgeRouteInput     = agentv1.WorkInput_ApplyRoute
-	ApplyRoute         = agentv1.ApplyRoute
-	BackendEndpoint    = agentv1.BackendEndpoint
+	ProtocolProblem   = agentv1.ProtocolProblem
+	Message           = proto.Message
+	Hello             = agentv1.Hello
+	HelloResult       = agentv1.HelloResult
+	CheckpointProof   = agentv1.CheckpointProof
+	JournalProof      = agentv1.JournalProof
+	HistoryRegression = agentv1.HistoryRegression
+	ReportProof       = agentv1.ReportProof
+	SessionLease      = agentv1.SessionLease
+	SignedEnvelope    = agentv1.SignedEnvelope
+
 	Receipt            = agentv1.WorkReceipt
 	ReceiptAck         = agentv1.ReceiptAck
 	Watermark          = agentv1.ResourceWatermark

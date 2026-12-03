@@ -75,6 +75,8 @@ components:
     - internal/transport/agentwire/**
   cp-ipc:
     in: internal/transport/cpipc
+  clusterverify:
+    in: internal/transport/clusterverify
   model:
     in: internal/model
   ports:
@@ -372,13 +374,14 @@ deps:
   cmd-agent:
     mayDependOn:
     - agent-wiring
+    - clusterverify
   cmd-cli:
     mayDependOn:
     - cli-wiring
   cp-wiring:
     mayDependOn:
     - release-update
-    - kubernetes
+    - clusterverify
     - cp-rest
     - cp-gateway
     - cp-worker
@@ -510,6 +513,7 @@ deps:
     - tuf
   agent-wiring:
     mayDependOn:
+    - clusterverify
     - workload-uplink
     - release-transport
     - release-update
@@ -606,6 +610,10 @@ deps:
     canUse:
     - connect
     - protobuf
+  clusterverify:
+    mayDependOn:
+    - exec
+    - runtime-ports
   cp-ipc:
     mayDependOn:
     - platform
@@ -782,6 +790,7 @@ deps:
     mayDependOn:
     - request-proof
     - builder-wiring
+    - clusterverify
     - data-probe
     - cp-rest
     - cp-local

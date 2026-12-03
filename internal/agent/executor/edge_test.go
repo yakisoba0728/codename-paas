@@ -1,24 +1,22 @@
 package executor
 
 import (
+	"bytes"
 	"net/netip"
 	"testing"
 
-	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 func TestEdgeAllowsApprovedHostAfterUplinkPortChange(t *testing.T) {
 	binder := EdgeRouteBinder{PeerRanges: []runtime.EdgePeerRange{{Address: netip.MustParseAddr("10.2.0.1"), First: 34861, Last: 34870}}}
-	resource := (work.ID{4}).String()
-	wire := &workcodec.SignedEnvelope{
-		ResourceId: resource, ResourceGeneration: 1, ResourceFence: 1,
-		Input: &workcodec.WorkInput{Action: &workcodec.EdgeRouteInput{ApplyRoute: &workcodec.ApplyRoute{
-			RouteId: resource, Host: "app.example.test", Profile: workcodec.EdgeProfile,
-			Backends: []*workcodec.BackendEndpoint{{PrivateAddress: "10.2.0.1", Port: 34862}},
-		}}},
-	}
+	backend := bytes.Join([][]byte{wireBytes(2, []byte("10.2.0.1")), wireNumber(3, 34862)}, nil)
+	route := bytes.Join([][]byte{
+		wireBytes(1, []byte(runtimeFixtureResource.String())), wireBytes(3, []byte("app.example.test")),
+		wireNumber(4, uint64(workcodec.EdgeProfile)), wireBytes(6, backend),
+	}, nil)
+	wire, _, _ := runtimeEnvelope(t, 5, route)
 	if _, err := binder.route(wire); err != nil {
 		t.Fatalf("renewed uplink denied: %v", err)
 	}
