@@ -17,9 +17,14 @@ for fixture in seed2.sql seed3.sql seed4.sql; do
     sources+=("$blueprint/../../review/qa-scripts/qa4-r3/pg/$fixture")
     targets+=("$verify/$fixture")
 done
-for fixture in db-boundaries.sql db-lifecycle.sql db-registry.sql db-registry.tsv; do
+for fixture in db-boundaries.sql db-lifecycle.sql db-registry.sql db-registry.tsv db-round4.sql db-backup-acl.sql; do
     sources+=("$blueprint/verification/$fixture")
     targets+=("$verify/$fixture")
+done
+
+for fixture in checkpoint-preimages.json recheck-db-dump.sh; do
+    sources+=("$blueprint/verification/$fixture")
+    targets+=("test/integration/backup/testdata/$fixture")
 done
 
 for source in "${sources[@]}"; do
@@ -31,6 +36,7 @@ done
 
 for i in "${!sources[@]}"; do
     if [[ $mode == sync ]] && ! cmp -s -- "${sources[i]}" "${targets[i]}"; then
+        mkdir -p -- "$(dirname -- "${targets[i]}")"
         cp -- "${sources[i]}" "${targets[i]}"
     fi
     cmp -- "${sources[i]}" "${targets[i]}"

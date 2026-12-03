@@ -13,25 +13,48 @@ import (
 
 var ErrRestore = errors.New("recovery step or authorization denied")
 
-type Stage uint8
+type Stage string
 
 const (
-	AwaitingCheckpoint Stage = iota + 1
-	CheckpointUnavailable
-	AwaitingFence
-	AwaitingAdministrator
-	AwaitingNodes
-	AwaitingProviders
-	AwaitingUnlock
-	Unlocked
+	AwaitingCheckpoint    Stage = "awaiting-checkpoint"
+	CheckpointUnavailable Stage = "checkpoint-unavailable"
+	AwaitingFence         Stage = "awaiting-fence"
+	AwaitingAdministrator Stage = "awaiting-administrator"
+	AwaitingNodes         Stage = "awaiting-nodes"
+	AwaitingProviders     Stage = "awaiting-providers"
+	AwaitingUnlock        Stage = "awaiting-unlock"
+	Unlocked              Stage = "unlocked"
+)
+
+type Cause string
+
+const (
+	Restored         Cause = "restore"
+	HistoryRegressed Cause = "cp-history-regressed"
 )
 
 type State struct {
 	Installation      work.ID
+	Cause             Cause
 	Stage             Stage
 	Generation, Floor work.Generation
 	Checkpoint        Head
 	Emergency         bool
+}
+
+func (s State) Validate() error {
+	if s.Installation == (work.ID{}) || (s.Cause != Restored && s.Cause != HistoryRegressed) ||
+		s.Generation == 0 || s.Floor < s.Generation || s.Floor > math.MaxInt64 ||
+		!s.Checkpoint.valid() || s.Checkpoint.Generation > s.Floor {
+		return ErrRestore
+	}
+	switch s.Stage {
+	case AwaitingCheckpoint, CheckpointUnavailable, AwaitingFence, AwaitingAdministrator,
+		AwaitingNodes, AwaitingProviders, AwaitingUnlock, Unlocked:
+		return nil
+	default:
+		return ErrRestore
+	}
 }
 
 func (s State) WriterState() trust.InstallState {
@@ -60,6 +83,11 @@ type Store interface {
 }
 
 type Tx interface {
+	Effects
+	SaveRecoveryState(context.Context, State) error
+}
+
+type Effects interface {
 	// ReapplyDenial uses the full subject key, revokes the entire grant for a
 	// role removal, and audits a missing row without creating it.
 	ReapplyDenial(context.Context, Checkpoint, SubjectKey) error
@@ -68,7 +96,6 @@ type Tx interface {
 	ConfirmAdministrator(context.Context, work.ID) error
 	VerifyNodeReissuance(context.Context, work.Generation) error
 	VerifyProviderReissuance(context.Context, work.Generation, bool) error
-	SaveRecoveryState(context.Context, State) error
 }
 
 type Recovery struct {
@@ -89,7 +116,7 @@ func LockedState(restored History, highestObserved work.Generation) (State, erro
 		return State{}, ErrRestore
 	}
 	return State{
-		Installation: restored.Installation, Stage: AwaitingCheckpoint, Generation: restored.Generation,
+		Installation: restored.Installation, Cause: Restored, Stage: AwaitingCheckpoint, Generation: restored.Generation,
 		Floor: max(highestObserved, restored.Generation), Checkpoint: restored.Checkpoint,
 	}, nil
 }
@@ -205,8 +232,8 @@ func (r *Recovery) authorize(ctx context.Context, installation work.ID, stage St
 func (r *Recovery) step(ctx context.Context, installation work.ID, from, to Stage,
 	action func(context.Context, Tx, *State) error) error {
 	return r.store.InRecovery(ctx, installation, func(ctx context.Context, tx Tx, current State) error {
-		if installation == (work.ID{}) || current.Installation != installation || (current.Stage != from && (from != AwaitingCheckpoint || current.Stage != CheckpointUnavailable)) ||
-			current.Generation == 0 || current.Floor < current.Generation || current.Floor > math.MaxInt64 {
+		if current.Validate() != nil || current.Installation != installation ||
+			(current.Stage != from && (from != AwaitingCheckpoint || current.Stage != CheckpointUnavailable)) {
 			return ErrRestore
 		}
 		current.Stage = to

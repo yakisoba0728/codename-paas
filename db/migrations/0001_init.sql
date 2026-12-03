@@ -668,6 +668,7 @@ CREATE TABLE placements (
     max_per_server integer NOT NULL DEFAULT 1 CHECK (max_per_server = 1),
     server_pin uuid,
     generation generation_no NOT NULL DEFAULT 1,
+    issued_restart_ordinal seq_no NOT NULL DEFAULT 0,
     PRIMARY KEY (org_id, id),
     UNIQUE (org_id, project_id, environment_id, application_id, id),
     UNIQUE (org_id, id, group_id),
@@ -816,7 +817,9 @@ CREATE TABLE release_target_states (
     phase text NOT NULL CHECK (phase IN ('Pending','Prepare','Verify','Shift','Drain','Ready','Failed','Cancelled')),
     observed_generation seq_no NOT NULL,
     observed_at timestamptz NOT NULL,
+    applied_restart_ordinal seq_no NOT NULL DEFAULT 0,
     PRIMARY KEY (org_id, release_id, placement_id, target_id),
+    CHECK (applied_restart_ordinal = 0 OR serving_revision_id IS NOT NULL),
     FOREIGN KEY (org_id, project_id, environment_id, application_id, release_id)
         REFERENCES releases (org_id, project_id, environment_id, application_id, id),
     FOREIGN KEY (org_id, project_id, environment_id, application_id, placement_id)
@@ -2085,7 +2088,7 @@ GRANT SELECT, INSERT, UPDATE ON bootstrap_tokens TO codename_recovery;
 GRANT SELECT, INSERT, UPDATE ON users, mfa_challenges, recovery_codes, human_sessions, step_up_challenges TO codename_api;
 GRANT SELECT (id, credential_generation, disabled_at) ON users TO codename_worker;
 GRANT SELECT (id, user_id, expires_at, revoked_at, trust_generation, credential_generation) ON human_sessions TO codename_worker;
-GRANT SELECT (id) ON human_sessions TO codename_recovery;
+GRANT SELECT (id, user_id, revoked_at) ON human_sessions TO codename_recovery;
 GRANT UPDATE (revoked_at) ON human_sessions TO codename_recovery;
 GRANT USAGE ON SEQUENCE installation_audit_id_seq TO codename_api, codename_worker, codename_signer, codename_recovery;
 
@@ -2173,6 +2176,7 @@ GRANT INSERT (org_id, id, group_id, account_id, runtime, provider_type, connecto
 GRANT INSERT (org_id, id, installation_id, name, endpoint, bucket, prefix, credential_version_id, credential_purpose, generation),
     UPDATE (name, endpoint, bucket, prefix, credential_version_id, credential_purpose, generation)
     ON backup_destinations TO codename_api;
+GRANT SELECT (org_id, cluster_id, cluster_identity, namespace, environment_id) ON cluster_namespace_reservations TO codename_api;
 GRANT SELECT (org_id, route_id, host), INSERT, DELETE ON host_reservations TO codename_api;
 GRANT SELECT, INSERT, UPDATE (token, issued_at, expires_at), DELETE ON route_dns_challenges TO codename_api;
 GRANT DELETE ON tunnels, routes, route_groups TO codename_api;
@@ -2203,14 +2207,14 @@ GRANT SELECT (id,credential_generation,disabled_at) ON users TO codename_signer;
 GRANT SELECT (id,user_id,expires_at,revoked_at,credential_generation,trust_generation) ON human_sessions TO codename_signer;
 GRANT SELECT ON agent_sealing_keys TO codename_worker, codename_signer;
 GRANT INSERT, UPDATE (retired_at, revoked_at) ON agent_sealing_keys TO codename_signer;
-GRANT SELECT (org_id, agent_id, enrollment_generation, key_id), UPDATE (revoked_at)
+GRANT SELECT (org_id, agent_id, enrollment_generation, key_id, revoked_at), UPDATE (revoked_at)
     ON agent_sealing_keys TO codename_recovery;
 GRANT UPDATE (restore_locked, upgrade_failed_locked) ON installations TO codename_recovery;
 GRANT SELECT, INSERT ON recovery_checkpoint_entries TO codename_signer, codename_recovery;
 GRANT SELECT, INSERT, UPDATE ON recovery_checkpoint_destinations TO codename_recovery;
 GRANT SELECT ON recovery_checkpoint_destinations TO codename_worker, codename_signer;
 GRANT SELECT (cause, stage, emergency) ON recovery_states TO codename_api;
-GRANT INSERT, UPDATE (cause, stage, trust_generation, floor_generation, checkpoint_sequence, checkpoint_generation,
+GRANT SELECT, INSERT, UPDATE (cause, stage, trust_generation, floor_generation, checkpoint_sequence, checkpoint_generation,
     checkpoint_digest, emergency, updated_at) ON recovery_states TO codename_recovery;
 GRANT SELECT ON release_placement_states TO codename_api;
 GRANT SELECT, INSERT, UPDATE ON release_placement_states TO codename_worker;
@@ -2243,7 +2247,7 @@ GRANT SELECT (org_id, id, project_id, environment_id, application_id, service_id
     pending_exposure_mode, pending_tunnel_id, pending_account_id) ON routes TO codename_signer;
 GRANT SELECT (org_id, project_id, environment_id, route_id, group_id) ON route_groups TO codename_signer;
 GRANT SELECT (org_id, id, project_id, environment_id, application_id, service_id, group_id, desired_replicas,
-    max_per_server, server_pin, generation) ON placements TO codename_signer;
+    max_per_server, server_pin, generation, issued_restart_ordinal) ON placements TO codename_signer;
 GRANT SELECT (org_id, id, project_id, environment_id, application_id, placement_id, group_id, slot,
     server_id, target_id, reservation_id) ON assignments TO codename_signer;
 GRANT SELECT (org_id, id, runtime, server_id, cluster_id, generation, capabilities) ON targets TO codename_signer;
@@ -2274,9 +2278,11 @@ GRANT SELECT (org_id, id, installation_id, endpoint, bucket, prefix, credential_
 GRANT INSERT ON agent_certificates, signed_envelopes TO codename_signer;
 
 GRANT INSERT ON host_reservations, revocations, audit_events TO codename_recovery;
-GRANT SELECT (org_id, id) ON api_tokens, agents, secret_refs, provider_accounts, tunnels TO codename_recovery;
-GRANT SELECT (org_id, id) ON confirmation_tokens, enrollments TO codename_recovery;
-GRANT SELECT (org_id, serial) ON agent_certificates TO codename_recovery;
+GRANT SELECT (org_id, id, revoked_at) ON api_tokens, agents, confirmation_tokens, enrollments TO codename_recovery;
+GRANT SELECT (org_id, agent_id, serial, revoked_at) ON agent_certificates TO codename_recovery;
+GRANT SELECT (org_id, id, needs_review) ON secret_refs TO codename_recovery;
+GRANT SELECT (org_id, id, active) ON provider_accounts TO codename_recovery;
+GRANT SELECT (org_id, id, phase) ON tunnels TO codename_recovery;
 GRANT UPDATE (revoked_at) ON api_tokens, agents, agent_certificates, confirmation_tokens, enrollments TO codename_recovery;
 GRANT UPDATE (needs_review) ON secret_refs TO codename_recovery;
 GRANT UPDATE (active) ON provider_accounts TO codename_recovery;
@@ -2300,7 +2306,7 @@ $install$;
 
 ALTER TABLE recovery_states ENABLE ROW LEVEL SECURITY;
 ALTER TABLE recovery_states FORCE ROW LEVEL SECURITY;
-CREATE POLICY recovery_state_read ON recovery_states FOR SELECT TO codename_api
+CREATE POLICY recovery_state_read ON recovery_states FOR SELECT TO codename_api, codename_recovery
     USING (installation_id = codename.local_installation());
 CREATE POLICY recovery_state_insert ON recovery_states FOR INSERT TO codename_recovery
     WITH CHECK (installation_id = codename.local_installation());

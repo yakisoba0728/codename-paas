@@ -1,0 +1,130 @@
+package postgres
+
+import (
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/domain/recovery"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/jackc/pgx/v5"
+)
+
+type recoveryFixtureEffects struct{ recovery.Effects }
+
+type recoveryFixtureAuthority struct{ recovery.LocalAuthority }
+
+func (recoveryFixtureAuthority) Authorize(context.Context, work.ID, recovery.Stage) (work.ID, error) {
+	return work.ID{1}, nil
+}
+
+func recoveryFixture(t *testing.T) (context.Context, *RecoveryStore, *pgx.Conn) {
+	t.Helper()
+	ctx, conn := openFixture(t, Recovery)
+	store, err := NewRecoveryStore(conn, func(pgx.Tx) recovery.Effects { return recoveryFixtureEffects{} })
+	requireOK(t, err)
+	admin, err := pgx.Connect(ctx, fixtureDSN(t, "test_admin"))
+	requireOK(t, err)
+	installation := postgresID(scopeA.Ref().InstallationID)
+	var restore, issuance, upgrade bool
+	var reason *string
+	requireOK(t, admin.QueryRow(ctx, `SELECT restore_locked,issuance_locked,issuance_lock_reason,upgrade_failed_locked
+		FROM codename.installations WHERE id=$1`, installation).Scan(&restore, &issuance, &reason, &upgrade))
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, err := admin.Exec(cleanup, "DELETE FROM codename.recovery_states WHERE installation_id=$1", installation)
+		requireOK(t, err)
+		_, err = admin.Exec(cleanup, `UPDATE codename.installations
+			SET restore_locked=$1,issuance_locked=$2,issuance_lock_reason=$3,upgrade_failed_locked=$4 WHERE id=$5`,
+			restore, issuance, reason, upgrade, installation)
+		requireOK(t, err)
+		_, err = admin.Exec(cleanup, "DELETE FROM codename.installation_audit WHERE action='hold-history-regression'")
+		requireOK(t, err)
+		requireOK(t, admin.Close(cleanup))
+	})
+	return ctx, store, admin
+}
+
+func TestRecoveryStateSurvivesReconnect(t *testing.T) {
+	ctx, store, admin := recoveryFixture(t)
+	installation := scopeA.Ref().InstallationID
+	history := recovery.History{Installation: installation, Generation: 1}
+	read := func(context.Context, recovery.Tx, recovery.State) error { return nil }
+	wantError(t, store.InRecovery(ctx, installation, read), recovery.ErrRestore)
+	wantError(t, store.LockRestored(ctx, recovery.History{}, 1), recovery.ErrRestore)
+	wantError(t, store.LockRestored(ctx, recovery.History{Installation: installation, Generation: 2}, 2), recovery.ErrRestore)
+	requireOK(t, store.LockRestored(ctx, history, 4))
+	wantError(t, store.LockRestored(ctx, history, 4), recovery.ErrRestore)
+	wantError(t, store.InRecovery(ctx, work.ID{}, read), recovery.ErrRestore)
+	wantError(t, store.InRecovery(ctx, work.ID{7}, read), recovery.ErrRestore)
+
+	key, private, err := ed25519.GenerateKey(nil)
+	requireOK(t, err)
+	defer clear(private)
+	entry, err := recovery.SignCheckpoint(recovery.Head{}, installation, 3, recovery.TrustAdvanced,
+		recovery.SubjectRef("installation/"+installation.String()), time.Now(), func(data []byte) ([]byte, error) {
+			return ed25519.Sign(private, data), nil
+		})
+	requireOK(t, err)
+	service, err := recovery.New(store, recoveryFixtureAuthority{})
+	requireOK(t, err)
+	requireOK(t, service.Replay(ctx, installation, entry.Head, []recovery.Checkpoint{entry}, key))
+	store.store.Close()
+	_, conn := openFixture(t, Recovery)
+	store, err = NewRecoveryStore(conn, func(pgx.Tx) recovery.Effects { return recoveryFixtureEffects{} })
+	requireOK(t, err)
+	abort := errors.New("abort recovery step after persisting")
+	changeStage := func(ctx context.Context, tx recovery.Tx, state recovery.State) error {
+		if state.Stage != recovery.AwaitingFence || state.Cause != recovery.Restored ||
+			state.Generation != 1 || state.Floor != 4 || state.Checkpoint != entry.Head {
+			t.Fatalf("persisted recovery state after reconnect = %+v", state)
+		}
+		regressed := state
+		regressed.Floor--
+		wantError(t, tx.SaveRecoveryState(ctx, regressed), recovery.ErrRestore)
+		state.Stage = recovery.AwaitingUnlock
+		return tx.SaveRecoveryState(ctx, state)
+	}
+	wantError(t, store.InRecovery(ctx, installation, func(ctx context.Context, tx recovery.Tx, state recovery.State) error {
+		requireOK(t, changeStage(ctx, tx, state))
+		return abort
+	}), abort)
+	requireOK(t, store.InRecovery(ctx, installation, changeStage))
+	service, err = recovery.New(store, recoveryFixtureAuthority{})
+	requireOK(t, err)
+	requireOK(t, service.Unlock(ctx, installation))
+	var restore, issuance bool
+	requireOK(t, admin.QueryRow(ctx, "SELECT restore_locked, issuance_locked FROM codename.installations").Scan(&restore, &issuance))
+	if restore || issuance {
+		t.Fatal("recovery lock survived the committed unlock")
+	}
+	t.Log("restore lock, checkpoint state and unlock persisted across a new recovery login")
+}
+
+func TestRecoveryHistoryHoldPersistsAndAudits(t *testing.T) {
+	ctx, store, admin := recoveryFixture(t)
+	installation := scopeA.Ref().InstallationID
+	history := recovery.History{Installation: installation, Generation: 1}
+	wantError(t, store.LockRegressed(ctx, history, 4), recovery.ErrRestore)
+	_, signer := openFixture(t, Signer)
+	evidence := recovery.Regression{Installation: installation, Source: recovery.IndependentCheckpoint, EvidenceDigest: work.Digest{1}}
+	requireOK(t, recovery.HoldDetected(ctx, signer, evidence))
+	requireOK(t, store.LockRegressed(ctx, history, 4))
+	requireOK(t, store.InRecovery(ctx, installation, func(_ context.Context, _ recovery.Tx, state recovery.State) error {
+		if state.Cause != recovery.HistoryRegressed || state.Stage != recovery.AwaitingCheckpoint || state.Floor != 4 {
+			t.Fatalf("history regression state = %+v", state)
+		}
+		return nil
+	}))
+	var reason, source, digest string
+	requireOK(t, admin.QueryRow(ctx, `SELECT i.issuance_lock_reason, a.safe_fields->>'source', a.safe_fields->>'evidenceDigest'
+		FROM codename.installations i JOIN codename.installation_audit a ON a.installation_id=i.id
+		WHERE i.issuance_locked AND a.action='hold-history-regression'`).Scan(&reason, &source, &digest))
+	if reason != string(recovery.HistoryRegressed) || source != string(evidence.Source) || digest != evidence.EvidenceDigest.String() {
+		t.Fatal("history lock or audit did not retain evidence")
+	}
+	t.Log("signer held writes and audited the regression in the installation transaction")
+}
