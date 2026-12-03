@@ -1377,7 +1377,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "verifyCluster", Command: "cluster verify", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "cluster-id"}, query: []queryFlag{}, body: true, headers: []string(nil),
+	{Operation: Operation{ID: "verifyCluster", Command: "cluster verify", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "cluster-id"}, query: []queryFlag{}, body: true, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.VerifyClusterParams](input.params)
 			if err != nil {

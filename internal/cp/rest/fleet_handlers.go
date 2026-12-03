@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
@@ -37,6 +38,26 @@ func (s *strictServer) listCluster(ctx context.Context, req server.ListClusterRe
 	items, next, err := fleetList(ctx, f, "listCluster", fleetRead{org: req.OrgId, size: p.PageSize, token: p.PageToken},
 		f.Reader.FleetClusters, fleetClusterView, fleetClusterVersion)
 	return server.ListCluster200JSONResponse{Items: items, NextPageToken: next}, err
+}
+
+func (s *strictServer) verifyCluster(ctx context.Context, req server.VerifyClusterRequestObject) (server.VerifyClusterResponseObject, error) {
+	f := s.deps.Fleet
+	query, err := fleetQuery(ctx, f, "verifyCluster", fleetRead{org: req.OrgId, id: work.ID(req.ClusterId)})
+	if err != nil {
+		return nil, err
+	}
+	rows, err := f.Reader.FleetClusters(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) != 1 {
+		return nil, errcode.RES001
+	}
+	if s.deps.VerifyCluster == nil {
+		return nil, errcode.PLATFORM002
+	}
+	result, err := s.deps.VerifyCluster(ctx, Principal(ctx), req)
+	return server.VerifyCluster200JSONResponse(result), err
 }
 
 func fleetTargetVersion(value *server.Target) *string { return &value.Metadata.ResourceVersion }

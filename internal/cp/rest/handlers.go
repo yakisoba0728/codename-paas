@@ -49,6 +49,7 @@ type Dependencies struct {
 	CreateToken               func(context.Context, server.CreateTokenRequestObject) (server.TokenIssued, error)
 	BootstrapBegin            func(context.Context, secretvalue.Value, server.BootstrapBegin) (server.BootstrapChallenge, error)
 	BootstrapComplete         func(context.Context, secretvalue.Value, server.BootstrapComplete) (server.BootstrapResult, error)
+	VerifyCluster             func(context.Context, ports.Principal, server.VerifyClusterRequestObject) (server.Verification, error)
 	VerifyRoute               func(context.Context, ports.Principal, server.VerifyRouteRequestObject) (server.Verification, error)
 	VerifyProviderAccount     func(context.Context, ports.Principal, server.VerifyProviderAccountRequestObject) (server.Verification, error)
 	BackupResources           *BackupResources
@@ -135,16 +136,30 @@ func (s *strictServer) bootstrapComplete(ctx context.Context, request server.Boo
 }
 
 func (s *strictServer) verifyRoute(ctx context.Context, request server.VerifyRouteRequestObject) (server.VerifyRouteResponseObject, error) {
+	scope, err := s.edgeScope(ctx, request.OrgId, request.ProjectId, request.EnvironmentId)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := edgeGet(ctx, s.deps.Edge, scope, request.RouteId, s.deps.Edge.Inventory.Routes); err != nil {
+		return nil, err
+	}
 	if s.deps.VerifyRoute == nil {
-		return nil, errcode.RES001
+		return nil, errcode.PLATFORM002
 	}
 	body, err := s.deps.VerifyRoute(ctx, Principal(ctx), request)
 	return server.VerifyRoute200JSONResponse(body), err
 }
 
 func (s *strictServer) verifyProviderAccount(ctx context.Context, request server.VerifyProviderAccountRequestObject) (server.VerifyProviderAccountResponseObject, error) {
+	scope, err := s.edgeScope(ctx, request.OrgId, server.UID{}, server.UID{})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := edgeGet(ctx, s.deps.Edge, scope, request.ProviderAccountId, s.deps.Edge.Inventory.ProviderAccounts); err != nil {
+		return nil, err
+	}
 	if s.deps.VerifyProviderAccount == nil {
-		return nil, errcode.RES001
+		return nil, errcode.PLATFORM002
 	}
 	body, err := s.deps.VerifyProviderAccount(ctx, Principal(ctx), request)
 	return server.VerifyProviderAccount200JSONResponse(body), err

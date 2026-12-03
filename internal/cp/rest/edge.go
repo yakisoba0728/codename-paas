@@ -159,8 +159,8 @@ func orgEdgeMetadata(org server.UID, row ports.EdgeMetadata) server.Organization
 
 func edgeOperation(action string) bool {
 	switch action {
-	case "getRoute", "listRoute", "getTunnel", "listTunnel",
-		"getProviderAccount", "listProviderAccount", "getNotification", "listNotification":
+	case "getRoute", "listRoute", "verifyRoute", "getTunnel", "listTunnel",
+		"getProviderAccount", "listProviderAccount", "verifyProviderAccount", "getNotification", "listNotification":
 		return true
 	default:
 		return false

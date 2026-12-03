@@ -199,7 +199,7 @@ func fleetPolicy(action, policy string) bool {
 		return policy == "servers:write"
 	case model.PlanPlacementGroupSet:
 		return policy == "placements:write"
-	case "listServer", "getServer", "listCluster", "getCluster", "listAgent", "getAgent",
+	case "listServer", "getServer", "listCluster", "getCluster", "verifyCluster", "listAgent", "getAgent",
 		"listTarget", "getTarget", "explainPlacement", "listPlacementGroup", "getPlacementGroup", "listAssignment", "getAssignment":
 		return policy == "inventory:read"
 	case "approveEnrollment":
