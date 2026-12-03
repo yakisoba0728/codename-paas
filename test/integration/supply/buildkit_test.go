@@ -75,7 +75,9 @@ func TestRootlessOCI(t *testing.T) {
 		assertEmpty(t, artifactDir)
 	})
 	t.Run("uses the public registry and package repository", func(t *testing.T) {
-		writeDockerfile(t, input, "FROM "+buildkit.NetworkImage+"\nRUN apk update\n")
+		writeDockerfile(t, input, "FROM "+fixtureImage+`
+RUN wget -O /tmp/APKINDEX.tar.gz https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/x86_64/APKINDEX.tar.gz && test -s /tmp/APKINDEX.tar.gz
+`)
 		artifact, err := builder.Build(ctx, request)
 		if err != nil {
 			t.Fatal(err)
@@ -131,9 +133,19 @@ RUN set -eu; nslookup 192-168-10-1.sslip.io. | grep -F 192.168.10.1; \
         if timeout 2 nc -w 1 "$ip" 80 </dev/null; then exit 1; fi; \
     done; exec sleep 10
 `)
+	buildCtx, cancel := context.WithCancel(ctx)
 	result := make(chan error, 1)
+	var done bool
+	defer func() {
+		cancel()
+		if !done {
+			if err := <-result; errors.Is(err, buildkit.ErrCleanup) {
+				t.Error(err)
+			}
+		}
+	}()
 	go func() {
-		artifact, err := builder.Build(ctx, request)
+		artifact, err := builder.Build(buildCtx, request)
 		if err == nil {
 			err = os.Remove(artifact.Path)
 		}
@@ -145,6 +157,7 @@ RUN set -eu; nslookup 192-168-10-1.sslip.io. | grep -F 192.168.10.1; \
 	for {
 		select {
 		case err := <-result:
+			done = true
 			t.Fatalf("build ended before deny counters could be checked: %v", err)
 		case <-deadline:
 			t.Fatal("build never completed the denied connection probes")
@@ -156,6 +169,7 @@ RUN set -eu; nslookup 192-168-10-1.sslip.io. | grep -F 192.168.10.1; \
 			name := strings.TrimPrefix(docker.must(t, ctx, "container", "inspect", "--format={{.Name}}", id), "/")
 			counters := docker.must(t, ctx, "container", "exec", name+"-net", "/usr/sbin/iptables-save", "-c", "-t", "filter")
 			assertBlockedPackets(t, counters)
+			done = true
 			if err := <-result; err != nil {
 				t.Fatal(err)
 			}
