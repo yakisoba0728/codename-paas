@@ -10,6 +10,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/recovery"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -155,12 +156,20 @@ func (store *Store) AcquireProviderStep(ctx context.Context, key ports.StepKey) 
 			}
 			state.Phase = sqlgen.OperationPhaseQueued
 		}
+		waitingForExecutor := state.Phase == sqlgen.OperationPhaseRetryWait &&
+			state.FailureClass.String == model.FailureExecutorUnavailable
+		if waitingForExecutor && state.RetryAt.Valid && state.RetryAt.Time.After(time.Now()) {
+			return ports.ProviderMaterialRetry{At: state.RetryAt.Time}
+		}
 		step, _, _, err := lockStepWithOperation(ctx, q, key, state, false, false)
 		if err != nil {
 			return err
 		}
 		fence, err = store.acquireLockedStep(ctx, q, key, step)
-		return err
+		if err != nil || !waitingForExecutor {
+			return err
+		}
+		return settleStep(ctx, q, key, sqlgen.OperationPhaseQueued, "")
 	})
 	return fence, err
 }
