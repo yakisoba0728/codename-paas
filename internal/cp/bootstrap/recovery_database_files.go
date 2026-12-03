@@ -101,11 +101,17 @@ func stageRecoveryDatabaseFiles(config recoveryDatabaseConfig, admin string, add
 	if err != nil {
 		return recoveryDatabaseFiles{}, errRecoveryDatabaseFiles
 	}
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		_ = os.RemoveAll(directory)
+		return recoveryDatabaseFiles{}, errRecoveryDatabaseFiles
+	}
+	defer func() { _ = root.Close() }()
 	files := recoveryDatabaseFiles{admin: admin, directory: directory}
 	for role, file := range config.Roles {
 		login := postgres.LoginReplacement{Base: "codename_" + role, Previous: file.Login,
 			Login: "cn_" + role + "_" + strings.ToLower(rand.Text()), Password: rand.Text()}
-		connection, err := stageDatabaseLogin(directory, role, file.UID, address, login)
+		connection, err := stageDatabaseLogin(root, role, file.UID, address, login)
 		if err != nil {
 			_ = os.RemoveAll(directory)
 			return recoveryDatabaseFiles{}, errRecoveryDatabaseFiles
@@ -127,18 +133,27 @@ func publishCredentialDirectory(parent, directory string) error {
 		return err
 	}
 	for _, path := range []string{directory, parent} {
-		dir, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		if err := errors.Join(dir.Sync(), dir.Close()); err != nil {
+		if err := syncCredentialDirectory(path); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func stageDatabaseLogin(directory, role string, uid int, server *url.URL, login postgres.LoginReplacement) (string, error) {
+func syncCredentialDirectory(path string) error {
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	dir, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
+}
+
+func stageDatabaseLogin(root *os.Root, role string, uid int, server *url.URL, login postgres.LoginReplacement) (string, error) {
 	address := *server
 	query, err := url.ParseQuery(address.RawQuery)
 	if err != nil {
@@ -160,23 +175,23 @@ func stageDatabaseLogin(directory, role string, uid int, server *url.URL, login 
 		address.User = url.User(login.Login)
 		host, port := address.Hostname(), address.Port()
 		if host == "" {
-			host = "localhost"
+			host = "*"
 		}
 		if port == "" {
 			port = "5432"
 		}
 		escape := strings.NewReplacer(`\`, `\\`, ":", `\:`)
 		pass := strings.Join([]string{escape.Replace(host), port, escape.Replace(address.Path[1:]), login.Login, login.Password}, ":")
-		if err := writeDatabaseCredential(filepath.Join(directory, "backup.passfile"), uid, pass); err != nil {
+		if err := writeDatabaseCredential(root, "backup.passfile", uid, pass); err != nil {
 			return "", err
 		}
 	}
 	connection := address.String()
-	return connection, writeDatabaseCredential(filepath.Join(directory, role+".dsn"), uid, connection)
+	return connection, writeDatabaseCredential(root, role+".dsn", uid, connection)
 }
 
-func writeDatabaseCredential(path string, uid int, value string) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+func writeDatabaseCredential(root *os.Root, path string, uid int, value string) error {
+	file, err := root.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}

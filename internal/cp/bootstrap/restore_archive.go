@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/codename-dev/codename/internal/domain/recovery"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -81,9 +81,9 @@ func restoreDatabaseStatus(ctx context.Context, output io.Writer, installation w
 		return reportCheckpointError(output, err)
 	}
 	err = json.NewEncoder(output).Encode(struct {
-		Status              recovery.Status `json:"status"`
-		DatabaseCredentials string          `json:"databaseCredentials"`
-		Drill               bool            `json:"drill"`
+		recovery.Status
+		DatabaseCredentials string `json:"databaseCredentials"`
+		Drill               bool   `json:"drill"`
 	}{status, files.directory, drill})
 	if err != nil {
 		return reportCheckpointError(output, err)

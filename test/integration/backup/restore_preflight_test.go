@@ -38,14 +38,23 @@ func TestRestorePreflightStopsBeforeArchiveTool(t *testing.T) {
 	}
 	stop := errors.New("archive tool reached")
 	reached := func(context.Context) error { return stop }
-	// The actual command uses passwordless arguments and a protected libpq passfile.
+	delegateDSN, delegatePass := restoreToolConnection(t, login.String())
+	requireError(t, postgres.OnImportedBackupTarget(ctx, delegateDSN, delegatePass, doNotRun, doNotRun, false),
+		postgres.ErrRestorePreparation)
+
+	// The DBA-prepared path uses the restore connection's effective grants.
 	target, passfile := restoreToolConnection(t, dsn)
-	_, err = admin.Exec(ctx, "GRANT TEMP ON DATABASE "+db+" TO PUBLIC")
-	must(t, err)
-	if err := postgres.OnEmptyBackupTarget(ctx, target, passfile, doNotRun); err == nil {
-		t.Fatal("PUBLIC TEMP was accepted")
+	for _, acl := range []struct{ apply, undo string }{
+		{"GRANT TEMP ON DATABASE " + db + " TO PUBLIC", "REVOKE TEMP ON DATABASE " + db + " FROM PUBLIC"},
+		{"GRANT CONNECT ON DATABASE " + db + " TO PUBLIC", "REVOKE CONNECT ON DATABASE " + db + " FROM PUBLIC"},
+		{"GRANT CREATE ON SCHEMA public TO PUBLIC", "REVOKE CREATE ON SCHEMA public FROM PUBLIC"},
+		{"REVOKE CREATE ON DATABASE " + db + " FROM codename_migrator", "GRANT CREATE ON DATABASE " + db + " TO codename_migrator"},
+	} {
+		_, err = admin.Exec(ctx, acl.apply)
+		must(t, err)
+		requireError(t, postgres.OnEmptyBackupTarget(ctx, target, passfile, doNotRun), postgres.ErrRestoreACL)
+		_, err = admin.Exec(ctx, acl.undo)
+		must(t, err)
 	}
-	_, err = admin.Exec(ctx, "REVOKE TEMP ON DATABASE "+db+" FROM PUBLIC")
-	must(t, err)
-	requireError(t, postgres.OnEmptyBackupTarget(ctx, target, passfile, reached), stop)
+	requireError(t, postgres.OnImportedBackupTarget(ctx, delegateDSN, delegatePass, reached, doNotRun, true), stop)
 }

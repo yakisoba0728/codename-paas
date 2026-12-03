@@ -40,7 +40,19 @@ func TestRecoveryDatabaseLogins(t *testing.T) {
 			Base: "codename_" + role, Previous: old, Login: role + "_after_restore", Password: rand.Text(),
 		})
 	}
+	old := logins[0]
+	address, err := url.Parse(dsn)
+	must(t, err)
+	address.User = url.UserPassword(old.Previous, "fixture-only")
+	heldSession, err := pgx.Connect(ctx, address.String())
+	must(t, err)
+	defer func() { _ = heldSession.Close(ctx) }()
+	_, err = heldSession.Exec(ctx, "SET ROLE "+pgx.Identifier{old.Base}.Sanitize())
+	must(t, err)
 	must(t, postgres.RotateRestoredLogins(ctx, dsn, installation, 2, logins))
+	if err := heldSession.Ping(ctx); err == nil {
+		t.Fatal("previous login retained an established SET ROLE session")
+	}
 	var locked bool
 	must(t, admin.QueryRow(ctx, `SELECT restore_locked AND issuance_locked AND EXISTS (
 		SELECT FROM codename.recovery_states WHERE stage='awaiting-checkpoint') FROM codename.installations`).Scan(&locked))
