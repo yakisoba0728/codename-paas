@@ -150,7 +150,7 @@ func (w TunnelWorker) act(ctx context.Context, step ports.ApprovedStepRef, work 
 	issued := IssuedMaterial{Keys: w.Keys, Intake: w.Materials, Approval: func(ctx context.Context, step ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
 		return w.Store.ReadProviderMaterialApproval(ctx, w.Installation, step)
 	}}
-	switch work.Action {
+	switch string(work.Action) {
 	case "planTunnelConnect":
 		remote, err := w.connect(ctx, step, work, tunnel, owner, issued)
 		if err != nil {

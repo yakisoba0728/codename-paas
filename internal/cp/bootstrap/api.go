@@ -349,12 +349,8 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind, Application: detail.Application,
 			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
 	}
-	tailnet, err := configuredTailnetClaims()
-	if err != nil {
-		return err
-	}
 	releaseDeps := ReleaseDependencies{
-		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret, TailnetRedeemer: tailnet,
+		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret,
 		StepUp: identityService, Confirmation: identityService.ConsumeConfirmationInTx,
 		SecretStage:     stageSecret,
 		GitHubIntake:    cpipc.Endpoint{Path: env.webhookSocket, PeerUID: env.webhookUID},
@@ -383,6 +379,10 @@ func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) e
 		return err
 	}
 	releases.InspectPrivateRegistry, err = configuredRegistryInspector()
+	if err != nil {
+		return err
+	}
+	releases.TailnetRedeemer, err = configuredTailnetClaims()
 	return err
 }
 

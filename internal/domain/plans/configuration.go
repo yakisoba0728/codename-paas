@@ -20,7 +20,7 @@ func LocalConfiguration(action model.Action) bool {
 
 // EdgeConfiguration includes both transactional configuration and work scheduled from that configuration.
 func EdgeConfiguration(action model.Action) bool {
-	switch action {
+	switch string(action) {
 	case "planNotificationTest", "planRouteSet", "planRouteDelete", "planTunnelConnect", "planTunnelRotate", "planTunnelDelete":
 		return true
 	default:

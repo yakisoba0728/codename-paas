@@ -219,16 +219,9 @@ func (store *Store) BeginTailnetWork(ctx context.Context, lease ports.LeaseFence
 	var retry time.Duration
 	key := lease.Key
 	err := store.inWorkerTx(ctx, key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
-		step, err := store.lockStep(ctx, q, key)
+		row, err := store.fencedTailnetWork(ctx, q, lease)
 		if err != nil {
 			return err
-		}
-		if !sameLease(step, lease) {
-			return ErrFenceLost
-		}
-		row, err := q.LoadTailnetWork(ctx, loadTailnetWorkParams(key))
-		if err != nil {
-			return errorsOrNotFoundCode(err, "could not load fenced tailnet work")
 		}
 		if !row.Authorized {
 			return settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "policy-changed")
@@ -261,6 +254,21 @@ func (store *Store) BeginTailnetWork(ctx context.Context, lease ports.LeaseFence
 		err = TailnetRetry(retry)
 	}
 	return result, ready, err
+}
+
+func (store *Store) fencedTailnetWork(ctx context.Context, q *sqlgen.Queries, lease ports.LeaseFence) (sqlgen.LoadTailnetWorkRow, error) {
+	step, err := store.lockStep(ctx, q, lease.Key)
+	if err != nil {
+		return sqlgen.LoadTailnetWorkRow{}, err
+	}
+	if !sameLease(step, lease) {
+		return sqlgen.LoadTailnetWorkRow{}, ErrFenceLost
+	}
+	row, err := q.LoadTailnetWork(ctx, loadTailnetWorkParams(lease.Key))
+	if err != nil {
+		return row, errorsOrNotFoundCode(err, "could not load fenced tailnet work")
+	}
+	return row, nil
 }
 
 func tailnetWorkPrincipal(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, row sqlgen.LoadTailnetWorkRow) (bool, error) {
