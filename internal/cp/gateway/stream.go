@@ -36,6 +36,7 @@ func (g *Gateway) connect(parent context.Context, wire agentwire.AgentReceiver) 
 	if err != nil {
 		return err
 	}
+	peer.remote = transport.remote
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	s := stream{wire, transport}
@@ -147,6 +148,9 @@ func (g *Gateway) check(ctx context.Context, peer Peer) error {
 	defer cancel()
 	if err := g.Authority.Check(bounded, peer); err != nil {
 		return agentwire.Denied()
+	}
+	if err := g.checkQuarantine(bounded, peer); err != nil {
+		return err
 	}
 	return bounded.Err()
 }
