@@ -358,7 +358,7 @@ func TestIR1C01RejectsBeforeEffects(t *testing.T) {
 		{name: "one-of violated", method: "POST", path: "/api/v1/auth/login/verify", body: `{"challengeToken":"` + strings.Repeat("a", 43) + `","totp":"123456","recoveryCode":"0123456789abcdef"}`, code: errcode.REQ006},
 		{name: "unexpected media type", method: "POST", path: "/api/v1/auth/login", body: login, headers: []string{"Content-Type", "text/plain"}, code: errcode.REQ004},
 		{name: "unacceptable result", method: "POST", path: "/api/v1/auth/login", body: login, headers: []string{"Accept", "*/*;q=0.5, application/json;q=0"}, code: errcode.REQ005},
-		{name: "oversized request", method: "POST", path: "/api/v1/auth/login", body: strings.Repeat("x", 65537), code: errcode.REQ003},
+		{name: "oversized request", method: "POST", path: "/api/v1/auth/login", body: strings.Repeat("x", (1<<20)+1), code: errcode.REQ003},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

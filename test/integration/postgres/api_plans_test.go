@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,7 +59,15 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[s
 	clock := &testClock{now: time.Now()}
 	auth, err := identity.New(backend, clock, id.Random{}, installation, key)
 	require(t, err)
-	planStore := postgres.NewPlanStore(backend, evaluateProjectPlan)
+	var reviewedRisk model.Risk
+	planStore := postgres.NewPlanStore(backend, func(ctx context.Context, tx ports.TenantTx, action model.Action,
+		resource ports.ScopedResource, input json.RawMessage) (postgres.PlanEvaluation, error) {
+		result, err := evaluateProjectPlan(ctx, tx, action, resource, input)
+		if action == "planProjectCreate" && reviewedRisk != "" {
+			result.Risk = reviewedRisk
+		}
+		return result, err
+	})
 	auditService := audit.New(backend, func(action model.Action) bool {
 		_, ok := policy.Lookup(action)
 		return ok
@@ -79,8 +88,25 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[s
 	require(t, err)
 	human, err := model.NewTenantScope(principal, work.ScopeOrganization, scope.Ref())
 	require(t, err)
-	ctx := backend.WithSession(audit.WithRequestID(f.ctx, model.RequestID(newFixtureID(t))), session)
+	ctx := backend.WithSession(ports.WithRequestID(f.ctx, model.RequestID(newFixtureID(t))), session)
 
+	t.Run("PATCannotApplyElevatedRisk", func(t *testing.T) {
+		request := plans.CreateRequest{Scope: scope, Action: "planProjectCreate", Target: newFixtureID(t),
+			RequestID: model.RequestID(newFixtureID(t)), IdempotencyKey: rand.Text(), Input: map[string]string{"name": "risk-fixture"}}
+		plan, err := service.Create(ctx, request)
+		require(t, err)
+		defer func() { reviewedRisk = "" }()
+		for _, risk := range []model.Risk{model.RiskSensitive, model.RiskDestructive} {
+			reviewedRisk = risk
+			_, err = service.Apply(ctx, plans.ApplyRequest{Scope: scope, RequestID: request.RequestID,
+				PlanID: plan.ID, IfMatch: plans.ETag(plan.Digest), IdempotencyKey: rand.Text()})
+			expectCode(t, err, errcode.AUTH002)
+			request.IdempotencyKey = rand.Text()
+			_, err = service.Create(ctx, request)
+			expectCode(t, err, errcode.AUTH002)
+		}
+	})
+	checkPGApproverMFA(t, ctx, admin, planStore, backend, service, human, session)
 	t.Log("plan create and apply with a PAT")
 	operation := f.checkPlanReplay(t, admin, service, ctx, scope)
 	f.checkOperationLookup(t, admin, operation, apiToken.Token, sessionToken, otherOrg)
@@ -104,7 +130,7 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[s
 	f.checkApprovedApply(t, ctx, service, aiScope, items[0])
 	f.checkHumanApply(t, ctx, service, planStore, human)
 	t.Log("revoke issued credential")
-	f.checkCredentialRevocation(t, ctx, backend, auth, human, session, clock, ai)
+	f.checkCredentialRevocation(t, ctx, auth, human, session, clock, ai, sessionToken)
 	f.checkConfirmation(t, admin, ctx, backend, auth, human, session, clock, operation)
 	t.Run("HeldRetry", func(t *testing.T) {
 		f.checkHeldRetry(t, admin, ctx, backend, auth, human, session, clock, key, dsns["worker"], sessionToken)
@@ -365,18 +391,35 @@ func (f *apiFixture) checkApprovalStepUp(t *testing.T, ctx context.Context, back
 	expectCode(t, service.DecideApproval(ctx, request), errcode.APPROVAL001)
 }
 
-func (f *apiFixture) checkCredentialRevocation(t *testing.T, ctx context.Context, backend *postgres.IdentityStore, auth *identity.Service,
-	human model.TenantScope, session ports.HumanSession, clock *testClock, token identity.IssuedToken) {
+func (f *apiFixture) checkCredentialRevocation(t *testing.T, ctx context.Context, auth *identity.Service,
+	human model.TenantScope, session ports.HumanSession, clock *testClock, token identity.IssuedToken, sessionToken string) {
 	t.Helper()
 	clock.now = time.Unix((f.step+5)*30, 0)
 	intent, err := identity.RevokeTokenIntent(human.Ref(), token.ID)
 	require(t, err)
-	proof := f.proveIntent(t, ctx, auth, session, intent, f.step+5)
+	var challenge server.StepUpChallenge
+	f.call(t, false, "POST", "/api/v1/auth/step-up/challenge", sessionToken, map[string]any{
+		"operation": "revokeToken", "orgRef": human.Ref().OrganizationID, "targetRef": token.ID,
+		"requestDigest": "sha256:" + intent.Digest.String(),
+	}, 200, &challenge)
+	evidence := secretvalue.New([]byte(f.code(f.step + 5)))
+	defer evidence.Destroy()
+	proof, err := auth.Verify(ctx, session, model.ChallengeID(challenge.ChallengeId), evidence)
+	require(t, err)
 	defer proof.Destroy()
-	ctx = ports.WithRequestID(ctx, model.RequestID(newFixtureID(t)))
-	require(t, backend.InTenantTx(ctx, human, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
-		return auth.RevokeTokenInTx(ctx, tx, session, token.ID, proof)
+	var header string
+	require(t, proof.Reveal(func(raw []byte) error {
+		header = strings.TrimPrefix(string(raw), "cdn_step_")
+		return nil
 	}))
+	var revoked server.TokenMetadata
+	path := "/api/v1/organizations/" + human.Ref().OrganizationID.String() + "/tokens/" + token.ID.String() + "/revoke"
+	f.callHeaders(t, false, "POST", path, sessionToken, map[string]string{}, map[string]string{
+		"Idempotency-Key": rand.Text(), "Codename-Step-Up": header,
+	}, 200, &revoked)
+	if work.ID(revoked.Uid) != token.ID || revoked.RevokedAt == nil {
+		t.Fatal("revocation did not return updated token metadata")
+	}
 	_, err = auth.AuthenticateToken(ctx, identity.TokenAI, token.Value, netip.MustParseAddr("127.0.0.1"))
 	expectCode(t, err, errcode.AUTH001)
 }

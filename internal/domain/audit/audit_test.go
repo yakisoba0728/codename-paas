@@ -87,7 +87,7 @@ func TestIdentityEventRequiresTrustedActionAndRequest(t *testing.T) {
 	if !errors.Is(err, errcode.REQ006) {
 		t.Fatalf("missing request: %v", err)
 	}
-	ctx := WithRequestID(t.Context(), request)
+	ctx := ports.WithRequestID(t.Context(), request)
 	event, err := NewIdentityEvent(ctx, installation, subject, "startLogin", errcode.AUTH001)
 	if err != nil || event.RequestID != request || event.Code != string(errcode.AUTH001) || event.SubjectID != subject {
 		t.Fatalf("invalid event: %v, %v", event, err)

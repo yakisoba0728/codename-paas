@@ -9,6 +9,7 @@ management:
   - startStepUp
   - finishStepUp
   - createToken
+  - revokeToken
   - verifyRoute
   - verifyProviderAccount
 unix:

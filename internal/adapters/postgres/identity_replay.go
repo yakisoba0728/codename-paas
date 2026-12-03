@@ -11,7 +11,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 )
 
-func (s *IdentityStore) tokenReplay(transaction ports.TenantTx, key string) (*tenantTx, sqlgen.FindDecisionReplayParams, error) {
+func (s *IdentityStore) tokenReplay(transaction ports.TenantTx, action string, key string) (*tenantTx, sqlgen.FindDecisionReplayParams, error) {
 	rows, err := s.InTenant(transaction)
 	if err != nil {
 		return nil, sqlgen.FindDecisionReplayParams{}, err
@@ -23,11 +23,11 @@ func (s *IdentityStore) tokenReplay(transaction ports.TenantTx, key string) (*te
 	mac.Write(ref.EnvironmentID[:])
 	mac.Write([]byte(key))
 	return tx, sqlgen.FindDecisionReplayParams{OrgID: tx.org(), ActorID: postgresID(work.ID(tx.session.PrincipalID())),
-		Action: "createToken", KeyMac: mac.Sum(nil)}, nil
+		Action: action, KeyMac: mac.Sum(nil)}, nil
 }
 
-func (s *IdentityStore) CheckTokenReplay(ctx context.Context, tx ports.TenantTx, key string, fingerprint work.Digest) error {
-	bound, params, err := s.tokenReplay(tx, key)
+func (s *IdentityStore) CheckTokenReplay(ctx context.Context, tx ports.TenantTx, action string, key string, fingerprint work.Digest) error {
+	bound, params, err := s.tokenReplay(tx, action, key)
 	if err != nil {
 		return err
 	}
@@ -41,8 +41,8 @@ func (s *IdentityStore) CheckTokenReplay(ctx context.Context, tx ports.TenantTx,
 	return errcode.APPROVAL003
 }
 
-func (s *IdentityStore) RecordTokenReplay(ctx context.Context, tx ports.TenantTx, key string, fingerprint work.Digest, result work.ID) error {
-	bound, params, err := s.tokenReplay(tx, key)
+func (s *IdentityStore) RecordTokenReplay(ctx context.Context, tx ports.TenantTx, action string, key string, fingerprint work.Digest, result work.ID) error {
+	bound, params, err := s.tokenReplay(tx, action, key)
 	if err != nil {
 		return err
 	}

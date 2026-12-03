@@ -98,6 +98,11 @@ func (s *Service) checkApprover(ctx context.Context, rows Rows, principal ports.
 	if err != nil {
 		return err
 	}
+	return requireApprovalMFA(requirement)
+}
+
+// The approval path must fail closed if an evaluated rule stops requiring fresh MFA.
+func requireApprovalMFA(requirement policy.Requirement) error {
 	if requirement != policy.FreshMFA {
 		return errcode.AUTH002
 	}

@@ -5,11 +5,12 @@ import (
 	"errors"
 	"time"
 
-	"github.com/codename-dev/codename/internal/domain/audit"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -76,9 +77,6 @@ func (store *Store) InTenantTx(ctx context.Context, scope ports.TenantScope, mod
 			}
 		}
 		trace := ports.RequestIDFromContext(ctx)
-		if trace == (ports.RequestID{}) {
-			trace = audit.RequestID(ctx)
-		}
 		bound := &tenantTx{session: session{scope: scope, trace: trace}, queries: queries, raw: tx, store: store}
 		if err := fn(ctx, bound); err != nil {
 			return err
@@ -187,5 +185,11 @@ func databaseError(operation string, cause error) error {
 	if cause == nil {
 		return nil
 	}
-	return &operationError{operation: operation, cause: cause}
+	err := &operationError{operation: operation, cause: cause}
+	var pgErr *pgconn.PgError
+	if errors.Is(cause, context.DeadlineExceeded) ||
+		(errors.As(cause, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014")) {
+		return errors.Join(errcode.PLATFORM002, err)
+	}
+	return err
 }

@@ -65,3 +65,35 @@ func TestListenRejectsWritableOrSymlinkParent(t *testing.T) {
 		}
 	}
 }
+
+func TestListenPreservesLiveSocketAndSymlink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "live.sock")
+	listener, err := Listen(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	link := filepath.Join(dir, "link.sock")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{target, link} {
+		before, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := Listen(path)
+		if err == nil {
+			_ = second.Close()
+			t.Fatalf("replaced %s", path)
+		}
+		after, err := os.Lstat(path)
+		if err != nil || !os.SameFile(before, after) {
+			t.Fatalf("existing socket path changed: %v", err)
+		}
+	}
+}

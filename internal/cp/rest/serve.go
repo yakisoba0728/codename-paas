@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+const requestTimeout = 15 * time.Second
+
 func (r *Routers) Serve(ctx context.Context, management, local net.Listener, tlsConfig *tls.Config) error {
 	admin := httpServer(ctx, r.management)
 	if tlsConfig != nil {
@@ -59,7 +61,7 @@ func httpServer(ctx context.Context, handler http.Handler) *http.Server {
 		Handler:           handler,
 		BaseContext:       func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
+		ReadTimeout:       requestTimeout,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16 << 10,

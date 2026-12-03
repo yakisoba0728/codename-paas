@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codename-dev/codename/internal/domain/audit"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -41,7 +40,7 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	ctx := audit.WithRequestID(t.Context(), model.RequestID{9})
+	ctx := ports.WithRequestID(t.Context(), model.RequestID{9})
 	clock := testkit.NewClock(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
 	store := newStore()
 	key := secret(t, strings.Repeat("K", 32))
