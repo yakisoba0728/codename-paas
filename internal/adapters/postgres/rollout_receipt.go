@@ -86,7 +86,9 @@ func (release *rolloutReceipt) finish(ctx context.Context, tx *tenantTx, fence p
 	if err := clearStepLease(ctx, tx.queries, fence, result.Effect != releases.Unknown); err != nil {
 		return err
 	}
-	if cmd.Token.Phase == releases.Shift && result.Effect == releases.Succeeded {
+	// A connector shift moves the Service selector on the node; only a Docker
+	// shift acknowledges an edge route.
+	if cmd.Token.Target.Kind == work.RuntimeDocker && cmd.Token.Phase == releases.Shift && result.Effect == releases.Succeeded {
 		if err := tx.recordDockerRouteShift(ctx, fence.Key, cmd); err != nil {
 			return err
 		}
