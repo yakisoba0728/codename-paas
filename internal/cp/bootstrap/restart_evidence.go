@@ -89,15 +89,15 @@ type priorWork struct {
 // verifyPriorWork restores a successful step from a receipt the node signed for the step's
 // resource below its fence, with the work digest recomputed from the input kept with it.
 func verifyPriorWork(installation work.ID, step postgres.ManagedStepEvidence, publicKey [32]byte, prior postgres.RestartReceipt) (priorWork, bool) {
-	return verifyCompletedWork(installation, step, publicKey, prior, work.RoleWorkload)
+	return verifyCompletedWork(installation, step, [][ed25519.PublicKeySize]byte{publicKey}, prior, work.RoleWorkload)
 }
 
-func verifyCompletedWork(installation work.ID, step postgres.ManagedStepEvidence, publicKey [32]byte,
+func verifyCompletedWork(installation work.ID, step postgres.ManagedStepEvidence, keys [][ed25519.PublicKeySize]byte,
 	prior postgres.RestartReceipt, role work.AgentRole) (priorWork, bool) {
 	r, ok := settledReceipt(receiptScope{
 		Installation: installation, Organization: step.Lease.Key.OrganizationID, Project: step.Project, Environment: step.Environment,
 		Resource: step.Resource, Target: step.Target, Agent: step.Agent, Role: role,
-	}, [][ed25519.PublicKeySize]byte{publicKey}, prior.Input, prior.SigningBytes, prior.Signature)
+	}, keys, prior.Input, prior.SigningBytes, prior.Signature)
 	if !ok || !succeeded(r) || r.ResourceFence >= step.Fence ||
 		r.EnrollmentGeneration != step.Enrollment || r.TrustGeneration != uint64(step.Lease.Key.TrustGeneration) {
 		return priorWork{}, false
