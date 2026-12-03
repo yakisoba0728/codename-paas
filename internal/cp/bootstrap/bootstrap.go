@@ -13,10 +13,7 @@ import (
 
 const usage = "usage: codename-server --role api|gateway|worker|signer"
 
-const (
-	providerWorkerKeysEnv = "CODENAME_PROVIDER_WORKER_KEYS_FILE"
-	cloudflaredEdgeEnv    = "CODENAME_CLOUDFLARED_EDGE_FILE"
-)
+const providerWorkerKeysEnv = "CODENAME_PROVIDER_WORKER_KEYS_FILE"
 
 var errUsage = errors.New(usage)
 var errRoot = errors.New("control plane requires a non-root user")

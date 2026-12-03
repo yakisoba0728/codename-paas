@@ -369,7 +369,6 @@ deps:
     - network
     - secrets
     - cloudflare
-    - cloudflared
     - tailscale
     - github
     - registry
