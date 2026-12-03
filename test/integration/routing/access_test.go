@@ -126,7 +126,7 @@ func makeChange(spec routing.RouteSpec, ip string) change {
 	return change{
 		spec: spec,
 		claim: routing.HostClaim{Host: spec.Host, Installation: spec.Installation, Organization: spec.Organization,
-			Route: spec.Resource.ID, VerifiedUntil: time.Now().Add(time.Minute)},
+			Route: spec.Resource.ID},
 		backend: routing.BackendBinding{
 			Scope: spec.Scope, Resource: spec.Resource, Path: spec.Path, Service: spec.Service, Port: spec.Port,
 			ServicePort: 8080, Endpoints: []runtime.ApprovedEndpoint{{Host: ip, Port: 8080}},

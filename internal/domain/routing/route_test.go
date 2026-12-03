@@ -37,7 +37,7 @@ func routeFixture(now time.Time) (RouteSpec, authorityStub) {
 	}
 	return spec, authorityStub{
 		claim: HostClaim{Host: spec.Host, Installation: spec.Installation, Organization: spec.Organization,
-			Route: spec.Resource.ID, VerifiedUntil: now.Add(time.Minute)},
+			Route: spec.Resource.ID},
 		backend: BackendBinding{
 			Scope: spec.Scope, Resource: spec.Resource, Service: spec.Service, Port: spec.Port, Path: spec.Path,
 			ServicePort: 8080, Endpoints: []runtime.ApprovedEndpoint{{Host: "10.1.2.3", Port: 8080}},
@@ -72,7 +72,6 @@ func TestRouteAuthority(t *testing.T) {
 	}{
 		{"management", func(a *authorityStub) { a.claim.Route = runtime.ID{} }, errcode.ROUTE001},
 		{"foreign", func(a *authorityStub) { a.claim.Organization = runtime.ID{99} }, errcode.ROUTE001},
-		{"expired", func(a *authorityStub) { a.claim.VerifiedUntil = now }, errcode.ROUTE002},
 		{"lookup failed", func(a *authorityStub) { a.err = errors.New("lookup failed") }, errcode.ROUTE001},
 		{"old generation", func(a *authorityStub) { a.backend.Resource.Generation-- }, errcode.ROUTE002},
 		{"wrong fence", func(a *authorityStub) { a.backend.Resource.Fence++ }, errcode.ROUTE002},

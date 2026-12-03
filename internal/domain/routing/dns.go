@@ -7,7 +7,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 )
 
-const DefaultChallengeTTL = 30 * time.Minute
+const DefaultChallengeTTL = 7 * 24 * time.Hour
 
 type TXTLookup interface {
 	LookupTXT(context.Context, string) ([]string, error)
