@@ -251,8 +251,11 @@ func sampleTraffic(ctx context.Context, probe httpsProbe) <-chan trafficSample {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if ctx.Err() != nil {
+					return
+				}
 				started := time.Now()
-				results <- trafficSample{started: started, err: sampleRequest(ctx, probe)}
+				results <- trafficSample{started: started, err: sampleRequest(context.WithoutCancel(ctx), probe)}
 			}
 		}
 	}()
