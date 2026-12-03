@@ -50,7 +50,7 @@ func TestApprovedRouteRiverDinDPebble(t *testing.T) {
 		MinVersion: tls.VersionTLS12, RootCAs: issuer, ServerName: acmeHost,
 	}}
 	t.Cleanup(transport.CloseIdleConnections)
-	probe := acmeProbe{&http.Client{Transport: transport, Timeout: 2 * time.Second}, listener}
+	probe := acmeProbe{client: &http.Client{Transport: transport, Timeout: 2 * time.Second}, address: listener, instance: edge}
 	connector := fixtureRouteConnector{edge: probe, tunnel: tunnel}
 	gatewayAddress := db.startRouteControl(keys, bootstrap.RouteNetworkRuntime{Connector: connector})
 	logDirectory := l.startEdgeAgent(gatewayAddress, listener, storage, tunnelListener, tunnelStorage, keys, l.issuerPEM)
