@@ -106,3 +106,51 @@ func TestConfirmationMatchesAllAuthorizationBindings(t *testing.T) {
 		})
 	}
 }
+
+func TestDestructiveConfirmationRequiresExactPlanAndDigest(t *testing.T) {
+	scope := model.ScopeRef{InstallationID: work.ID{1}, OrganizationID: work.ID{2}, ProjectID: work.ID{3}, EnvironmentID: work.ID{4}}
+	spec := TokenSpec{Kind: TokenConfirmation, Scope: scope, Risk: model.RiskDestructive, PlanID: model.PlanID{5}, PlanDigest: work.Digest{6}}
+	intent, err := TokenIntent(spec)
+	if err != nil || intent.Resource.Scope != scope || intent.Resource.Resource.ID != work.ID(spec.PlanID) {
+		t.Fatalf("destructive confirmation intent = %+v, error = %v", intent, err)
+	}
+	token := TokenRecord{TokenSpec: spec, PolicyGeneration: 1}
+	for _, tc := range []struct {
+		name   string
+		id     model.PlanID
+		digest work.Digest
+		want   bool
+	}{
+		{"exact plan reference", spec.PlanID, spec.PlanDigest, true},
+		{"different plan", model.PlanID{7}, spec.PlanDigest, false},
+		{"different digest", spec.PlanID, work.Digest{7}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := model.ChangePlan{ID: tc.id, Digest: tc.digest, Scope: scope, Risk: model.RiskDestructive}
+			if got := matchesConfirmation(token, plan, 1, 1); got != tc.want {
+				t.Fatalf("confirmation matches = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTokenPermissionLimitBoundsRawListsBeforeDeduplication(t *testing.T) {
+	spec := TokenSpec{Kind: TokenPAT, Scope: model.ScopeRef{InstallationID: work.ID{1}, OrganizationID: work.ID{2}}}
+	for _, tc := range []struct {
+		count int
+		want  error
+	}{
+		{0, errcode.REQ006},
+		{32, nil},
+		{33, errcode.REQ006},
+	} {
+		spec.Permissions = slices.Repeat([]string{"operations:read"}, tc.count)
+		normalized, err := normalizeToken(spec)
+		if !errors.Is(err, tc.want) {
+			t.Errorf("permissions count %d: error = %v, want %v", tc.count, err, tc.want)
+		}
+		if err == nil && !slices.Equal(normalized.Permissions, []string{"operations:read"}) {
+			t.Errorf("permissions count %d: got %v after normalization", tc.count, normalized.Permissions)
+		}
+	}
+}
