@@ -117,10 +117,12 @@ test_providers() (
         printf '%s\n' '공급자 게이트는 PROVIDER_MODE=mock만 지원합니다.' >&2
         exit 2
     fi
-    local goose work adapter
+    local goose work adapter pebble
     goose=$("$install_tool" goose)
     work=$(mktemp -d /tmp/cn-providers.XXXXXXXX)
-    trap 'rm -rf -- "$work"' EXIT
+    ./deploy/lab/access/run.sh -run '^TestPebbleHTTP01Renewal$' >"$evidence/pebble.log" 2>&1 &
+    pebble=$!
+    trap 'status=$?; wait "$pebble" || status=$?; cat "$evidence/pebble.log"; rm -rf -- "$work"; exit "$status"' EXIT
     python3 -I "$quality/executable-paths.py" "$work"
     adapter="$work/postgres.test"
     go test -race -c -o "$adapter" ./internal/adapters/postgres
@@ -129,7 +131,6 @@ test_providers() (
     go test -tags integration -race -count=1 -timeout=2m -v ./test/integration/providers
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" \
         go test -tags integration -race -count=1 -timeout=2m -v -run '^TestProviderMaterialRecovery$' ./test/integration/postgres
-    ./deploy/lab/access/run.sh -run '^TestPebbleHTTP01Renewal$'
 )
 
 coverage() {
