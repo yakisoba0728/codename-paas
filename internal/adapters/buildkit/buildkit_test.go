@@ -78,10 +78,7 @@ func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...strin
 		fixture.createArgs = slices.Clone(args)
 		fixture.checkCreate(args)
 	case "filter install":
-		fixture.anchorFilter = restorePolicies(string(stdin))
-		if fixture.openedLayer == "anchor" {
-			fixture.anchorFilter = openProtectedRule(fixture.t, fixture.anchorFilter)
-		}
+		fixture.anchorFilter = fixture.readBack("anchor", restorePolicies(string(stdin)))
 	case "filter read":
 		return execargv.Result{Stdout: []byte(fixture.anchorFilter)}, nil
 	case "run":
@@ -118,20 +115,21 @@ func (fixture *argvFixture) checkPrune(args []string) {
 
 func (fixture *argvFixture) runFilterHelper(stdin []byte, args []string) execargv.Result {
 	if slices.Contains(args, "--noflush") {
-		fixture.hostFilter = string(stdin)
-		if fixture.openedLayer == "host" {
-			fixture.hostFilter = openProtectedRule(fixture.t, fixture.hostFilter)
-		}
+		fixture.hostFilter = fixture.readBack("host", string(stdin))
 	}
 	return fixtureHostFilter(stdin, args, fixture.hostFilter)
 }
 
-// openProtectedRule accepts the protected destination of testBuild that rules reject, leaving every rule in its place.
-func openProtectedRule(t *testing.T, rules string) string {
-	t.Helper()
+// readBack returns the rules that the fixture reads back for a network layer: the installed rules, or, when openedLayer
+// names the layer, the same rules with the protected destination of testBuild accepted instead of rejected.
+func (fixture *argvFixture) readBack(layer, rules string) string {
+	fixture.t.Helper()
 	const rejected = "-d 203.0.113.1/32 -j REJECT"
+	if fixture.openedLayer != layer {
+		return rules
+	}
 	if strings.Count(rules, rejected) != 1 {
-		t.Fatalf("no single rule rejects the protected destination: %q", rules)
+		fixture.t.Fatalf("no single rule rejects the protected destination: %q", rules)
 	}
 	return strings.Replace(rules, rejected, "-d 203.0.113.1/32 -j ACCEPT", 1)
 }
