@@ -176,3 +176,24 @@ func TestPendingSwitchFencesCandidatesAndAllowsReplay(t *testing.T) {
 		t.Fatal("refreshing the active revision changed its selector")
 	}
 }
+
+func TestShiftRequiresExpectedActiveRevision(t *testing.T) {
+	executor, server := fixtureExecutor(t, runtime.ProfileGateway)
+	existing := guardedRevision()
+	checkApply(t, executor, revisionAction(t, existing))
+	posts, patches := server.counts()
+	next := existing
+	next.Ref.Generation++
+	next.Ref.Fence++
+	next.RevisionID, next.Stage = work.ID{10}, runtime.KubernetesShift
+	for _, prior := range []work.ID{{}, {99}} {
+		next.ExpectedActiveRevisionID = prior
+		receipt, err := executor.Apply(t.Context(), bound(t, executor, revisionAction(t, next)))
+		if !errors.Is(err, errcode.AGENT003) || receipt.Outcome != runtime.OutcomeRejected {
+			t.Fatalf("unexpected current revision allowed SHIFT: %+v %v", receipt, err)
+		}
+	}
+	if gotPosts, gotPatches := server.counts(); gotPosts != posts || gotPatches != patches {
+		t.Fatal("a rejected SHIFT changed the live Service")
+	}
+}

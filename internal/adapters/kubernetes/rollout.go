@@ -45,19 +45,7 @@ func (e *Executor) shiftRevision(ctx context.Context, stamp meta.ObjectMeta, act
 		return err
 	}
 	if !exists {
-		if action.ExpectedActiveRevisionID != (runtime.ID{}) {
-			return ErrStaleResource
-		}
-		candidate, err := e.waitCandidate(ctx, stamp, action.Ref, action.RevisionID)
-		if err != nil {
-			return err
-		}
-		ports := portsForDeployment(candidate)
-		if len(ports) == 0 || !e.allowedCandidate(candidate, stamp, action.Ref.ID, action.RevisionID) {
-			return errcode.RUN002
-		}
-		_, err = services.Create(ctx, service(stamp, candidate, ports), meta.CreateOptions{FieldManager: manager})
-		return err
+		return e.bindFirstRevision(ctx, stamp, action)
 	}
 	if !allowedService(&active.Spec) {
 		return ErrBackend
@@ -97,6 +85,22 @@ func (e *Executor) shiftRevision(ctx context.Context, stamp meta.ObjectMeta, act
 	}
 	route.Ref, route.RevisionID = action.Ref, action.RevisionID
 	return e.switchRevision(ctx, active, stamp, route)
+}
+
+func (e *Executor) bindFirstRevision(ctx context.Context, stamp meta.ObjectMeta, action runtime.KubernetesRevisionSpec) error {
+	if action.ExpectedActiveRevisionID != (runtime.ID{}) {
+		return ErrStaleResource
+	}
+	candidate, err := e.waitCandidate(ctx, stamp, action.Ref, action.RevisionID)
+	if err != nil {
+		return err
+	}
+	ports := portsForDeployment(candidate)
+	if len(ports) == 0 || !e.allowedCandidate(candidate, stamp, action.Ref.ID, action.RevisionID) {
+		return errcode.RUN002
+	}
+	_, err = e.kube.CoreV1().Services(e.config.Namespace).Create(ctx, service(stamp, candidate, ports), meta.CreateOptions{FieldManager: manager})
+	return err
 }
 
 func (e *Executor) stableRoute(ctx context.Context, stamp meta.ObjectMeta, ports []core.ServicePort) (runtime.KubernetesRouteSpec, error) {
