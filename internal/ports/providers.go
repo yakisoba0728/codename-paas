@@ -91,9 +91,10 @@ type OwnerProof struct {
 }
 
 type IngressIntent struct {
-	Version uint64
-	Host    Hostname
-	Target  netip.AddrPort
+	Version      uint64
+	Host         Hostname
+	Target       netip.AddrPort
+	HTTP01Target netip.AddrPort
 }
 
 type ConfigurationReceipt struct{ Version uint64 }
