@@ -114,7 +114,7 @@ func startFixtureEdge(t *testing.T, ctx context.Context, host *client.Client, ed
 			"--api.insecure=true", "--entrypoints.traefik.address=:8080", "--entrypoints.web.address=:8000", "--providers.file.directory=/dynamic", "--providers.file.watch=true",
 		}},
 		HostConfig: &container.HostConfig{
-			NetworkMode:  container.NetworkMode(networkID),
+			NetworkMode:  "bridge",
 			PortBindings: network.PortMap{port: {{HostIP: netip.MustParseAddr("127.0.0.1")}}},
 			Mounts:       []mount.Mount{{Type: mount.TypeBind, Source: filepath.Join(root, "dynamic"), Target: "/dynamic", ReadOnly: true}},
 		},
@@ -125,9 +125,14 @@ func startFixtureEdge(t *testing.T, ctx context.Context, host *client.Client, ed
 		_, err := host.ContainerRemove(cleanup, edge.ID, client.ContainerRemoveOptions{Force: true})
 		check(t, err)
 	})
+	must(host.NetworkConnect(ctx, networkID, client.NetworkConnectOptions{Container: edge.ID}))
 	must(host.ContainerStart(ctx, edge.ID, client.ContainerStartOptions{}))
 	item := must(host.ContainerInspect(ctx, edge.ID, client.ContainerInspectOptions{}))
-	management := item.Container.NetworkSettings.Ports[port][0]
+	bindings := item.Container.NetworkSettings.Ports[port]
+	if len(bindings) != 1 || !bindings[0].HostIP.IsLoopback() {
+		t.Fatalf("fixture Traefik status port is not loopback: %v", bindings)
+	}
+	management := bindings[0]
 	return root, item.Container.NetworkSettings.Networks[edgeName].IPAddress, must(netip.ParseAddrPort(net.JoinHostPort(management.HostIP.String(), management.HostPort)))
 }
 
