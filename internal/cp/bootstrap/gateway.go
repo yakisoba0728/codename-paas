@@ -84,7 +84,7 @@ func startEnrollmentGateway(ctx context.Context, address string, certificate tls
 	if err != nil {
 		return nil, err
 	}
-	server, err := gateway.Enrollment(certificate, intake, intake.audit)
+	server, err := gateway.Enrollment(certificate, agentwire.EnrollmentIntake(intake), intake.audit)
 	if err != nil {
 		return nil, err
 	}

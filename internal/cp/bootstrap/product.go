@@ -212,6 +212,6 @@ func (c productConfig) nodeIssuer(root []byte) (signer.Authority, *signer.Replac
 	_, _ = mac.Write(c.Installation[:])
 	material := mac.Sum(nil)
 	defer clear(material)
-	replacement, err := signer.NewReplacementAuthority(ca, clock.Real{}, id.Random{}, [32]byte(material))
+	replacement, err := signer.NewReplacementAuthority(signer.Authority(ca), clock.Real{}, id.Random{}, [32]byte(material))
 	return ca, replacement, err
 }
