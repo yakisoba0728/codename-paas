@@ -29,6 +29,11 @@ var (
 
 const stableServiceUID = types.UID("stable-service")
 
+type serviceUpdate struct {
+	at      time.Time
+	service *core.Service
+}
+
 // shiftCluster stands in for the controllers a SHIFT observes. Every revision
 // gets a ready ReplicaSet and Pods, and EndpointSlice lists follow the live
 // Service selector as the EndpointSlice controller would publish them.
@@ -40,8 +45,12 @@ type shiftCluster struct {
 	mu       sync.Mutex
 	pods     int
 	lists    map[string]int
+	updates  []serviceUpdate
 	deletes  int
 	withheld map[string]bool
+	// foreign reports whether the given list for the selected revision still
+	// returns a slice owned by an earlier Service.
+	foreign func(revision string, list int) bool
 }
 
 func newShiftCluster(t *testing.T, timeout time.Duration) *shiftCluster {
@@ -53,6 +62,13 @@ func newShiftCluster(t *testing.T, timeout time.Duration) *shiftCluster {
 	c.client.PrependReactor("list", "endpointslices", c.endpointSlices)
 	c.client.PrependReactor("create", "services", func(action k8stesting.Action) (bool, kuberuntime.Object, error) {
 		action.(k8stesting.CreateAction).GetObject().(*core.Service).UID = stableServiceUID
+		return false, nil, nil
+	})
+	c.client.PrependReactor("update", "services", func(action k8stesting.Action) (bool, kuberuntime.Object, error) {
+		updated := action.(k8stesting.UpdateAction).GetObject().(*core.Service)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.updates = append(c.updates, serviceUpdate{at: time.Now(), service: updated.DeepCopy()})
 		return false, nil, nil
 	})
 	// The connector Role grants no services delete.
@@ -120,11 +136,16 @@ func (c *shiftCluster) endpointSlices(action k8stesting.Action) (bool, kuberunti
 	revision := service.Spec.Selector[revisionKey]
 	c.mu.Lock()
 	c.lists[revision]++
+	foreign := c.foreign != nil && c.foreign(revision, c.lists[revision])
 	withheld := c.withheld[revision]
 	c.mu.Unlock()
+	owner := string(service.UID)
+	if foreign {
+		owner = "replaced-service"
+	}
 	slice := discovery.EndpointSlice{ObjectMeta: meta.ObjectMeta{Name: name + "-slice", Namespace: service.Namespace,
 		Labels:          map[string]string{discovery.LabelServiceName: name, discovery.LabelManagedBy: endpointsController},
-		OwnerReferences: []meta.OwnerReference{fixtureOwner("v1", "Service", name, string(service.UID))}}}
+		OwnerReferences: []meta.OwnerReference{fixtureOwner("v1", "Service", name, owner)}}}
 	pods, err := c.client.Tracker().List(podResource, podKind, service.Namespace)
 	if err != nil || withheld {
 		return true, &discovery.EndpointSliceList{Items: []discovery.EndpointSlice{slice}}, err

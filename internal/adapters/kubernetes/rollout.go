@@ -68,9 +68,13 @@ func (e *Executor) shiftRevision(ctx context.Context, stamp meta.ObjectMeta, act
 		}
 		return e.verifySelectedRevision(ctx, active, stamp, action)
 	}
-	previous, err := e.previousService(ctx, active, action.Ref)
+	// Decode a pending switch into a fresh value: previousService shares the
+	// live selector map and port slice, which json.Unmarshal would overwrite.
+	var previous previousService
 	if pending {
 		err = decodeAnnotation(active, switchKey, &previous)
+	} else {
+		previous, err = e.previousService(ctx, active, action.Ref)
 	}
 	if err != nil {
 		return err

@@ -66,9 +66,15 @@ func testWrongSliceServiceOwner(t *testing.T, limited *rest.Config, admin client
 		stale.OwnerReferences[0].UID = "old-service"
 		read.stale = stale
 		shift := signedRevision(t, config, plan.Actions[1].(runtime.KubernetesRevision).Spec())
+		started := time.Now()
 		receipt, err := executor.Apply(t.Context(), shift)
 		if !read.used || !errors.Is(err, errcode.WORK002) || receipt.Outcome != runtime.OutcomeUnknown {
 			t.Fatalf("wrong owner allowed confirmation: %+v %v", receipt, err)
+		}
+		// A stale owner may outlive the selector update, so SHIFT must keep
+		// re-reading until VerifyBy instead of failing on the first list.
+		if elapsed := time.Since(started); elapsed < config.RolloutTimeout {
+			t.Fatalf("wrong owner ended SHIFT after %v, before the %v verification window", elapsed, config.RolloutTimeout)
 		}
 		assertRestoredSelection(t, admin, config.Namespace, current)
 		read.stale = nil
