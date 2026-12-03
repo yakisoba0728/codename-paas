@@ -40,8 +40,20 @@ type RequestAuditObserver interface {
 
 type requestAuditObserverKey struct{}
 
-func WithRequestAuditObserver(ctx context.Context, observer RequestAuditObserver) context.Context {
-	return context.WithValue(ctx, requestAuditObserverKey{}, observer)
+type requestAuditCallbacks struct {
+	organization func(work.ID)
+	subject      func(SubjectID)
+	installation func()
+}
+
+func (observer requestAuditCallbacks) ObserveOrganization(org work.ID)  { observer.organization(org) }
+func (observer requestAuditCallbacks) ObserveSubject(subject SubjectID) { observer.subject(subject) }
+func (observer requestAuditCallbacks) ObserveInstallationAudit()        { observer.installation() }
+
+func WithRequestAuditObserver(ctx context.Context, organization func(work.ID), subject func(SubjectID), installation func()) context.Context {
+	return context.WithValue(ctx, requestAuditObserverKey{}, requestAuditCallbacks{
+		organization: organization, subject: subject, installation: installation,
+	})
 }
 
 func RequestAuditObserverFromContext(ctx context.Context) RequestAuditObserver {

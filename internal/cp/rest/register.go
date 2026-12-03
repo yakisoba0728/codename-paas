@@ -281,7 +281,7 @@ func (s *strictServer) boundary(origin middleware.Origin, op operation, next htt
 		if s.deps.RequestAudit != nil {
 			audit := s.newRequestAudit(op, r)
 			peer, _ := requestPeer(r)
-			ctx = ports.WithRequestAuditObserver(ctx, audit)
+			ctx = ports.WithRequestAuditObserver(ctx, audit.ObserveOrganization, audit.ObserveSubject, audit.ObserveInstallationAudit)
 			ctx = context.WithValue(ctx, peerAddressKey{}, peer)
 			ctx = context.WithValue(ctx, requestAuditKey{}, audit)
 			w = &auditResponseWriter{ResponseWriter: w, ctx: ctx, audit: audit}

@@ -11,8 +11,8 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"net"
+	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -22,8 +22,10 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/transport/egress"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -116,9 +118,7 @@ type cpRoleSocket struct {
 
 func startCPMeasurementRoles(t *testing.T, admin *pgx.Conn, f *apiFixture, installation work.ID, dsns map[string]string, rememberStop func(func())) (map[string]int, bool) {
 	t.Helper()
-	goBinary, err := exec.LookPath("go")
-	require(t, err)
-	symbols, err := exec.CommandContext(f.ctx, goBinary, "tool", "nm", f.binary).Output()
+	symbols, err := execargv.RunProductFixtureGo(f.ctx, "tool", "nm", f.binary)
 	require(t, err)
 	operational := bytes.Contains(symbols, []byte("/internal/cp/bootstrap.runProductRole"))
 	pids := map[string]int{"api": f.apiPID}
@@ -230,13 +230,29 @@ func freeCPAddress(t *testing.T) string {
 }
 
 func cpDial(ctx context.Context, network, address string) bool {
-	dial := net.Dialer{Timeout: 250 * time.Millisecond}
-	conn, err := dial.DialContext(ctx, network, address)
+	bounded, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	conn, err := dialCPFixture(bounded, network, address)
 	if err != nil {
 		return false
 	}
 	_ = conn.Close()
 	return true
+}
+
+func dialCPFixture(ctx context.Context, network, address string) (net.Conn, error) {
+	switch network {
+	case "unix":
+		return egress.DialFixtureUnix(ctx, address)
+	case "tcp":
+		endpoint, err := netip.ParseAddrPort(address)
+		if err != nil {
+			return nil, err
+		}
+		return egress.DialFixtureLoopback(ctx, endpoint)
+	default:
+		return nil, net.UnknownNetworkError(network)
+	}
 }
 
 func waitCPReady(t *testing.T, ctx context.Context, name string, ready func(context.Context) bool) {
