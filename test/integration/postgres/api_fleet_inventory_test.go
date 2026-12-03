@@ -84,8 +84,8 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 	}
 	var result server.PlacementExplanation
 	f.call(t, false, "POST", path, f.human, input, 200, &result)
-	if result.Delegation == nil || result.Delegation.EligibleNodeCount != 1 || result.Delegation.Nodes == nil {
-		t.Fatalf("expected one eligible node: %+v", result.Delegation)
+	if result.Available != 1 || result.Delegation == nil || result.Delegation.EligibleNodeCount != 1 || result.Delegation.Nodes == nil {
+		t.Fatalf("expected one eligible node: available=%d delegation=%+v", result.Available, result.Delegation)
 	}
 	nodes := *result.Delegation.Nodes
 	if len(nodes) != 2 || nodes[0].Name != "labelled" || !nodes[0].Eligible ||
@@ -152,7 +152,7 @@ func fleetInventoryFrame(t *testing.T, serial []byte, report *agentwire.Observat
 
 func assertInventoryUnverified(t *testing.T, result server.PlacementExplanation) {
 	t.Helper()
-	if result.Delegation == nil || result.Delegation.EligibleNodeCount != 0 || result.Delegation.Nodes != nil ||
+	if result.Available != 0 || result.Delegation == nil || result.Delegation.EligibleNodeCount != 0 || result.Delegation.Nodes != nil ||
 		len(result.Candidates) != 1 || !slices.Contains(result.Candidates[0].Reasons, "node-inventory-unverified") {
 		t.Fatalf("missing node inventory status: %+v", result)
 	}
