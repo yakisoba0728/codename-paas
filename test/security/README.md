@@ -11,12 +11,16 @@
 ### 출시 후보 권고 원장
 
 `make test-rc-ledger`는 `test/security/rc/advisories.tsv`의 Critical 권고 96건을 고정 SHA-256으로 확인한다.
-`RC_EVIDENCE_DIR`에서 실행 결과를 읽어 `rc-security.json`을 작성하고 개별 시험이 없는 권고 ID를 출력한다.
-`RC_STRICT=1`이면 미등록·미실행·실패 또는 작업 트리 변경이 하나라도 있을 때 종료 코드 1을 반환한다.
+검사기는 `git rev-parse HEAD`와 `git status --porcelain`으로 후보 커밋과 작업 트리를 직접 확인한다.
+후보 커밋을 `git archive`로 내보내 등록된 Go 시험을 패키지별 바이너리로 빌드해 실행하고, `test2json` 이벤트를 `rc-go-test/`에 남긴다.
+증거 디렉터리에 미리 있던 실행 기록과 로그는 판정에 쓰지 않는다.
+`RC_EVIDENCE_DIR`에 `rc-security.json`과 공개용 최소 증거 `rc-security-public.json`(권고 ID·원인 클래스·시험 ID·결과·출시 버전)을 작성한다.
+`RC_STRICT=1`이면 미등록·미실행·실패 또는 작업 트리 변경이 하나라도 있을 때 사유를 출력하고 종료 코드 1을 반환한다.
+`RC_RELEASE`(기본 `v0.1`)까지의 셀만 필수로 판정한다. 그 뒤 버전의 셀은 `후속 버전(미출시) 셀`로 따로 세며 통과로 집계하지 않는다.
 
 `cases.json`은 권고 ID를 키로 쓴다. 각 항목에는 `suite`, `cell`, `required_scope`, 정확한 Go `package`와 `test`가 필요하다.
-`cell`은 원장의 필수 셀 문자열에서 쉼표와 중점을 기준으로 나눈 항목이다. 등록한 시험은 해당 권고의 정상 대조군, 거부 판정, 효과 0을 함께 검증한다.
-후보 CI는 `go test -json -count=1` 이벤트 파일과 `case-executions.json` 배열을 같은 증거 디렉터리에 둔다.
-실행 배열의 각 행에는 `advisory_id`, `suite`, `cell`, `package`, `test`, `candidate_sha`, `dirty`, `status`, `environment`, `observations`, `log`, `log_sha256`이 필요하다.
-검사기는 등록된 시험의 실제 실행 및 최종 이벤트, 패키지 결과, 로그 SHA-256, 작업 트리 상태와 후보 커밋을 대조한다.
+`cell`은 원장의 필수 셀 문자열을 쉼표와 중점으로 나눈 항목이며, 버전이 없는 항목은 앞 항목의 버전을 잇는다(`v0.1 CP·런타임` → `v0.1 CP`, `v0.1 런타임`).
+`test`는 권고 ID를 하위 시험 이름의 한 요소로 둔다. 등록한 시험은 정상 대조군, 거부 판정, 효과 0을 함께 검증하고 직접 관측을 시험 로그로 남긴다.
+시험의 후보 digest는 후보 커밋에서 빌드한 시험 바이너리의 SHA-256이다.
 공통 시험군 이름만 명시된 권고는 개별 사례로 집계하지 않는다.
+`python3 -I test/security/rc/test_evidence.py`는 위조 기록, 커밋되지 않은 시험, 실패·건너뜀·관측 누락이 통과로 집계되지 않는지 확인한다.

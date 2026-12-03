@@ -55,4 +55,4 @@ $(PERF_TARGETS):
 	@umask 022 && python3 -E -B test/e2e/run_performance.py $(patsubst test-perf-%,%,$(patsubst nightly-perf-%,%,$@))
 
 test-rc-ledger:
-	@umask 022 && python3 -I test/security/rc/evidence.py "$(if $(RC_EVIDENCE_DIR),$(RC_EVIDENCE_DIR),dist/ci/rc-ledger)" $(if $(RC_STRICT),--strict)
+	@umask 022 && python3 -I test/security/rc/evidence.py "$(if $(RC_EVIDENCE_DIR),$(RC_EVIDENCE_DIR),dist/ci/rc-ledger)" $(if $(RC_STRICT),--strict) $(if $(RC_RELEASE),--release $(RC_RELEASE))
