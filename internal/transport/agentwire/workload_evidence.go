@@ -1,7 +1,6 @@
 package agentwire
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"math"
@@ -15,24 +14,12 @@ import (
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
-const workloadEvidenceMax = 4096
-
-var workloadEvidencePrefix = []byte{0, 255}
-
 func WorkloadEvidenceFrame(observation *Observation) ([]byte, error) {
-	data, err := Encode(observation)
-	if err != nil || len(data) > workloadEvidenceMax {
-		return nil, ErrFrame
-	}
-	return append(slices.Clone(workloadEvidencePrefix), data...), nil
+	return runtimeReportFrame(workloadEvidencePrefix, observation)
 }
 
 func ReadWorkloadEvidenceFrame(frame []byte) ([]byte, bool) {
-	body, found := bytes.CutPrefix(frame, workloadEvidencePrefix)
-	if len(body) > workloadEvidenceMax {
-		return nil, found
-	}
-	return body, found
+	return readRuntimeReportFrame(workloadEvidencePrefix, frame)
 }
 
 func ParseWorkloadEvidence(report *Observation, now time.Time) (runtime.WorkloadEvidence, error) {
@@ -101,13 +88,4 @@ func workloadEvidenceReady(item *agentv1.ResourceObservation, generation uint64)
 		slices.Contains(item.Conditions, agentv1.ResourceCondition_RESOURCE_CONDITION_READY) &&
 		!slices.Contains(item.Conditions, agentv1.ResourceCondition_RESOURCE_CONDITION_MISSING) &&
 		!slices.Contains(item.Conditions, agentv1.ResourceCondition_RESOURCE_CONDITION_ISOLATION_DEGRADED)
-}
-
-// VerifyWorkloadEvidence returns the signing preimage the node key covers.
-func VerifyWorkloadEvidence(report *Observation, key ed25519.PublicKey) ([]byte, error) {
-	input, err := SigningInput(report)
-	if err != nil || len(key) != ed25519.PublicKeySize || !ed25519.Verify(key, input, report.GetReportProof().GetSignature()) {
-		return nil, ErrFrame
-	}
-	return input, nil
 }

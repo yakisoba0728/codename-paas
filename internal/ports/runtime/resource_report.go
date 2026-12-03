@@ -1,0 +1,22 @@
+package runtime
+
+import (
+	"time"
+
+	"github.com/codename-dev/codename/internal/platform/work"
+)
+
+// ResourceReport identifies one resource a cluster connector observed and signed.
+type ResourceReport struct {
+	Agent, Session, Resource, Revision ID
+	Generation                         work.Generation
+	Sequence, Counter                  uint64
+	ObservedAt                         time.Time
+}
+
+// SignedResourceReport preserves the signing input so the signer can verify the node signature again.
+type SignedResourceReport struct {
+	Observation, SigningBytes, Signature []byte
+	ContentDigest                        Digest
+	KeyID                                string
+}

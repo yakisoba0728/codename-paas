@@ -124,7 +124,7 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	}
 	handle = (NotificationTests{Store: store, Holder: ports.ID(config.Principal),
 		Egress: egress.New(), Credential: deps.NotificationCredential, Next: handle}).Handle
-	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier, Inventory: processRuntimeReportFrame}
+	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier, Inventory: ProcessRuntimeReportFrame}
 	if deps.Verifier == nil {
 		processor.VerifyInTx = verifyNodeReceipt
 	}
