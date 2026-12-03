@@ -194,7 +194,7 @@ func (c productConfig) runSigner(ctx context.Context, dsn string) error {
 	}
 	handlers := enrollmentIPC{intake: authority}
 	agentIPC, err := cpipc.StartAgentGateway(ctx, c.GatewaySocket, authority.handle,
-		cpipc.EnrollmentHandlers{Enroll: handlers.Enroll, Return: handlers.Return}, authority.auditEnrollment, authority)
+		cpipc.EnrollmentHandlers{Enroll: handlers.Enroll, Return: handlers.Return}, authority.auditEnrollment, ports.IdentityQuarantineIngress(authority))
 	if err != nil {
 		cancel()
 		return errors.Join(err, workIPC.Wait())

@@ -224,7 +224,7 @@ func register(service *strictServer, listener surface, origin middleware.Origin,
 	mux.NotFound(notFound)
 	mux.MethodNotAllowed(notFound)
 
-	strict := server.NewStrictHandlerWithOptions(service, []server.StrictMiddlewareFunc{service.authorize(listener)}, server.StrictHTTPServerOptions{
+	strict := server.NewStrictHandlerWithOptions(server.StrictServerInterface(service), []server.StrictMiddlewareFunc{service.authorize(listener)}, server.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc:  badRequest,
 		ResponseErrorHandlerFunc: writeProblem,
 	})
