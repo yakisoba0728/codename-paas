@@ -3,6 +3,7 @@ package rest
 import (
 	"context"
 	"encoding/hex"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -18,8 +19,8 @@ import (
 
 type IdentityBackend interface {
 	WithSession(context.Context, ports.HumanSession) context.Context
-	CheckTokenReplay(context.Context, ports.TenantTx, string, work.Digest) error
-	RecordTokenReplay(context.Context, ports.TenantTx, string, work.Digest, work.ID) error
+	CheckTokenReplay(context.Context, ports.TenantTx, string, string, work.Digest) error
+	RecordTokenReplay(context.Context, ports.TenantTx, string, string, work.Digest, work.ID) error
 	AuthorizeOrganization(context.Context, work.ID, model.SubjectID) error
 	ResolveEnvironment(context.Context, work.ID, work.ID, ports.Principal) (work.ID, error)
 	ResolvePlanDigest(context.Context, model.TenantScope, work.Digest) (model.PlanID, error)
@@ -112,7 +113,8 @@ func (h *IdentityHandlers) bootstrapComplete(ctx context.Context, token secretva
 func (h *IdentityHandlers) startLogin(ctx context.Context, body server.LoginInput) (server.MFAChallenge, error) {
 	password := secretString(body.Password)
 	defer password.Destroy()
-	login, err := h.service.BeginLogin(ctx, body.Account, password)
+	source, _ := netip.ParseAddr(PeerAddress(ctx))
+	login, err := h.service.BeginLoginFrom(ctx, body.Account, password, source)
 	if err != nil {
 		return server.MFAChallenge{}, err
 	}

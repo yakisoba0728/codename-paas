@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
@@ -29,7 +31,8 @@ func TestPostgresMigrations(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	require(t, err)
 	dsns := provision(t, ctx, admin, adminDSN)
-	checkRoundTrip(t, ctx, admin, root, dsns["migrator"])
+	checkRoundTrip(t, ctx, admin, root, dsns)
+	checkInvalidLoginRole(t, ctx, admin, dsns["api"])
 	t.Run("APIProcess", func(t *testing.T) { testAPIProcess(t, ctx, admin, root, dsns) })
 	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE")
 	runBoundaries(t, ctx, admin, dsns)
@@ -69,16 +72,27 @@ func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN stri
 	return dsns
 }
 
-func checkRoundTrip(t *testing.T, ctx context.Context, admin *pgx.Conn, root, migratorDSN string) {
+func checkRoundTrip(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string) {
 	t.Helper()
-	dsn, err := url.Parse(migratorDSN)
+	envfile := migrationEnv(t, dsns["migrator"], "codename_migrator")
+	migrate := func(envfile, timeout, action string) error {
+		return runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", envfile, "-dir", filepath.Join(root, "db/migrations"),
+			"-table", "codename_migrations.goose_db_version", "-timeout", timeout, action)
+	}
+	tx, err := admin.Begin(ctx)
 	require(t, err)
-	params := dsn.Query()
-	params.Set("options", "-crole=codename_migrator")
-	dsn.RawQuery = params.Encode()
-	work := t.TempDir()
-	envfile := filepath.Join(work, "goose.env")
-	require(t, os.WriteFile(envfile, []byte("GOOSE_DRIVER=postgres\nGOOSE_DBSTRING="+dsn.String()+"\n"), 0600))
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "CREATE SCHEMA codename")
+	require(t, err)
+	if err := migrate(envfile, "750ms", "up"); err == nil {
+		t.Fatal("migration unexpectedly completed under a conflicting schema transaction")
+	}
+	require(t, tx.Rollback(ctx))
+	var schemaAbsent bool
+	require(t, admin.QueryRow(ctx, "SELECT to_regnamespace('codename') IS NULL").Scan(&schemaAbsent))
+	if !schemaAbsent {
+		t.Fatal("interrupted migration left a schema")
+	}
 	const catalog = `
 		SELECT count(*),
 		       count(*) FILTER (WHERE NOT (relrowsecurity AND relforcerowsecurity)
@@ -87,14 +101,56 @@ func checkRoundTrip(t *testing.T, ctx context.Context, admin *pgx.Conn, root, mi
 		WHERE nspname = 'codename' AND relkind = 'r'`
 	var counts [3][2]int
 	for i, step := range []string{"up", "reset", "up"} {
-		run(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", envfile, "-dir", filepath.Join(root, "db/migrations"),
-			"-table", "codename_migrations.goose_db_version", "-timeout", "30s", step)
+		require(t, migrate(envfile, "30s", step))
 		require(t, admin.QueryRow(ctx, catalog).Scan(&counts[i][0], &counts[i][1]))
+		if i == 0 {
+			runSQLFixture(t, ctx, admin, dsns, "seed.sql")
+		}
 	}
 	if counts[0][0] == 0 || counts[0][1] != 0 || counts[1] != [2]int{} || counts[2] != counts[0] {
 		t.Fatalf("unexpected migration catalog counts: %v", counts)
 	}
+	require(t, migrate(envfile, "30s", "up"))
+	var organizations int
+	require(t, admin.QueryRow(ctx, "SELECT count(*) FROM codename.organizations").Scan(&organizations))
+	if organizations != 0 {
+		t.Fatalf("migration reset retained %d fixture organizations", organizations)
+	}
+	apiEnvfile := migrationEnv(t, dsns["api"], "codename_api")
+	if err := migrate(apiEnvfile, "30s", "reset"); err == nil {
+		t.Fatal("API role ran a migration")
+	}
+	var after [2]int
+	require(t, admin.QueryRow(ctx, catalog).Scan(&after[0], &after[1]))
+	if after != counts[2] {
+		t.Fatalf("API migration attempt changed the catalog: %v", after)
+	}
 	t.Logf("PostgreSQL 18.7 Up/Down/Up: %d → %d → %d", counts[0][0], counts[1][0], counts[2][0])
+}
+
+func migrationEnv(t *testing.T, rawDSN, role string) string {
+	t.Helper()
+	dsn, err := url.Parse(rawDSN)
+	require(t, err)
+	params := dsn.Query()
+	params.Set("options", "-crole="+role)
+	dsn.RawQuery = params.Encode()
+	envfile := filepath.Join(t.TempDir(), "goose.env")
+	require(t, os.WriteFile(envfile, []byte("GOOSE_DRIVER=postgres\nGOOSE_DBSTRING="+dsn.String()+"\n"), 0600))
+	return envfile
+}
+
+func checkInvalidLoginRole(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn string) {
+	t.Helper()
+	execute(t, ctx, admin, "ALTER ROLE api_login INHERIT")
+	defer execute(t, ctx, admin, "ALTER ROLE api_login NOINHERIT")
+	store, err := postgres.Open(ctx, dsn, postgres.API, 1)
+	if store != nil {
+		store.Close()
+	}
+	if !errors.Is(err, postgres.ErrRoleConnection) {
+		t.Fatalf("unexpected result for inherited login role: %v", err)
+	}
 }
 
 func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
@@ -166,6 +222,11 @@ func read(t *testing.T, path string) string {
 
 func run(t *testing.T, ctx context.Context, program string, args ...string) {
 	t.Helper()
+	require(t, runCommand(t, ctx, program, args...))
+}
+
+func runCommand(t *testing.T, ctx context.Context, program string, args ...string) error {
+	t.Helper()
 	binary, err := execargv.Approve(execargv.Policy{
 		Path: program, Directory: filepath.Dir(program), Timeout: time.Minute, MaxOutput: 1 << 20,
 		AllowArgs: func(candidate []string) bool { return slices.Equal(candidate, args) },
@@ -173,7 +234,7 @@ func run(t *testing.T, ctx context.Context, program string, args ...string) {
 	require(t, err)
 	output, err := binary.Run(ctx, nil, args...)
 	t.Log(strings.TrimSpace(string(output.Stdout) + string(output.Stderr)))
-	require(t, err)
+	return err
 }
 
 func require(t *testing.T, err error) {

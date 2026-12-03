@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
-	"github.com/codename-dev/codename/internal/domain/audit"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
@@ -34,6 +33,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -134,7 +134,7 @@ func provisionSetup(t *testing.T, ctx context.Context, dsn string, installation 
 	require(t, err)
 	operator, err := model.NewInstallAction(installation, subject, model.InstallBootstrap)
 	require(t, err)
-	value, err := service.IssueBootstrapToken(audit.WithRequestID(ctx, model.RequestID(newFixtureID(t))), operator)
+	value, err := service.IssueBootstrapToken(ports.WithRequestID(ctx, model.RequestID(newFixtureID(t))), operator)
 	require(t, err)
 	defer value.Destroy()
 	var token string
@@ -287,7 +287,9 @@ func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work
 	f.callHeaders(t, false, "POST", tokenURL(f.org), rotated.SessionToken, input, headers, 403, nil)
 	f.callHeaders(t, false, "POST", tokenURL(otherOrg), rotated.SessionToken, input, headers, 404, nil)
 
+	t.Run("LoginAuditLockTimeout", func(t *testing.T) { f.checkAuditLockTimeout(t, admin, rotated.SessionToken) })
 	apiToken := f.issuePAT(t, admin, installation, rotated.SessionToken, tokenURL(f.org))
+	t.Run("OwnerLoginAfterRateLimit", func(t *testing.T) { f.checkLoginIsolation(t, admin, installation) })
 	f.verifyPlanStorage(t, admin, dsn, installation, key, rotated.SessionToken, apiToken, otherOrg)
 
 	logout := "/api/v1/auth/logout"

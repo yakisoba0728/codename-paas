@@ -19,6 +19,7 @@ var exposedOperations = map[string]exposure{
 	"StartStepUp":           {management, "startStepUp"},
 	"FinishStepUp":          {management, "finishStepUp"},
 	"CreateToken":           {management, "createToken"},
+	"RevokeToken":           {management, "revokeToken"},
 	"VerifyRoute":           {management, "verifyRoute"},
 	"VerifyProviderAccount": {management, "verifyProviderAccount"},
 	"GetOnboardingStatus":   {unix, "getOnboardingStatus"},
@@ -55,6 +56,9 @@ func (s *strictServer) FinishStepUp(ctx context.Context, request server.FinishSt
 }
 func (s *strictServer) CreateToken(ctx context.Context, request server.CreateTokenRequestObject) (server.CreateTokenResponseObject, error) {
 	return s.createToken(ctx, request)
+}
+func (s *strictServer) RevokeToken(ctx context.Context, request server.RevokeTokenRequestObject) (server.RevokeTokenResponseObject, error) {
+	return s.revokeToken(ctx, request)
 }
 func (s *strictServer) VerifyRoute(ctx context.Context, request server.VerifyRouteRequestObject) (server.VerifyRouteResponseObject, error) {
 	return s.verifyRoute(ctx, request)

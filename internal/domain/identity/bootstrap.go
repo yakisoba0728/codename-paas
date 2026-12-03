@@ -49,8 +49,8 @@ func (s *Service) BeginBootstrap(ctx context.Context, actor model.InstallAction,
 		return Setup{}, s.reject(ctx, action, model.SubjectID{}, errcode.AUTH002)
 	}
 	subject := actor.Subject().ID()
-	if err := s.limit(subject[:]); err != nil {
-		return Setup{}, s.reject(ctx, action, subject, err)
+	if !s.allowSubject(&s.bootstrapAttempts, subject[:]) {
+		return Setup{}, s.sampleThrottle(ctx, action, subject, errcode.AUTH004)
 	}
 	if !validAccount(account) {
 		return Setup{}, s.reject(ctx, action, subject, errcode.REQ006)
@@ -60,7 +60,7 @@ func (s *Service) BeginBootstrap(ctx context.Context, actor model.InstallAction,
 		return Setup{}, s.reject(ctx, action, subject, err)
 	}
 	var phc string
-	err = s.withPassword(func() error {
+	err = withPassword(ctx, s.passwordWork, func() error {
 		var hashErr error
 		phc, hashErr = passwordHash(password)
 		return hashErr
@@ -143,8 +143,8 @@ func (s *Service) CompleteBootstrap(ctx context.Context, actor model.InstallActi
 		return BootstrapResult{}, s.reject(ctx, action, model.SubjectID{}, errcode.AUTH002)
 	}
 	subject := actor.Subject().ID()
-	if err := s.limit(subject[:]); err != nil {
-		return BootstrapResult{}, s.reject(ctx, action, subject, err)
+	if !s.allowSubject(&s.bootstrapAttempts, subject[:]) {
+		return BootstrapResult{}, s.sampleThrottle(ctx, action, subject, errcode.AUTH004)
 	}
 	mac, err := s.credentialMAC(bootstrapPrefix, token)
 	if err != nil {

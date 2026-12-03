@@ -13,7 +13,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 )
 
-const maxJSONBody = 64 << 10
+const maxJSONBody = 1 << 20
 
 func CheckAccept(r *http.Request) error {
 	values := r.Header.Values("Accept")
@@ -42,6 +42,9 @@ func jsonPreference(field string) (int, float64) {
 	if q, ok := params["q"]; ok {
 		quality, err = strconv.ParseFloat(q, 64)
 		delete(params, "q")
+	}
+	if media == "application/json" && strings.EqualFold(params["charset"], "utf-8") {
+		delete(params, "charset")
 	}
 	if err != nil || !(quality >= 0 && quality <= 1) || len(params) != 0 {
 		return -1, 0

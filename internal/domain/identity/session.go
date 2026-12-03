@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"net/netip"
 	"time"
 
 	"github.com/codename-dev/codename/internal/model"
@@ -17,25 +18,15 @@ type Login struct {
 }
 
 func (s *Service) BeginLogin(ctx context.Context, account string, password secretvalue.Value) (Login, error) {
-	const action = "startLogin"
-	var user User
-	if err := s.limit([]byte(account)); err != nil {
-		return Login{}, s.reject(ctx, action, user.ID, err)
-	}
-	if !validAccount(account) {
-		return Login{}, s.reject(ctx, action, user.ID, errcode.AUTH001)
-	}
-	err := s.store.InIdentityTx(ctx, s.installation, func(ctx context.Context, rows Rows) error {
-		var loadErr error
-		user, loadErr = rows.UserByName(ctx, account)
-		return loadErr
-	})
+	return s.BeginLoginFrom(ctx, account, password, netip.Addr{})
+}
+
+func (s *Service) BeginLoginFrom(ctx context.Context, account string, password secretvalue.Value, source netip.Addr) (Login, error) {
+	user, err := s.authenticatePassword(ctx, account, password, source)
 	if err != nil {
 		return Login{}, err
 	}
-	if err := s.checkPassword(user, password); err != nil {
-		return Login{}, s.reject(ctx, action, user.ID, err)
-	}
+	const action = "startLogin"
 	id, err := s.newID()
 	if err != nil {
 		return Login{}, err
@@ -52,12 +43,46 @@ func (s *Service) BeginLogin(ctx context.Context, account string, password secre
 	return Login{Token: token, ExpiresAt: challenge.ExpiresAt}, nil
 }
 
-func (s *Service) checkPassword(user User, password secretvalue.Value) error {
+func (s *Service) authenticatePassword(ctx context.Context, account string, password secretvalue.Value, source netip.Addr) (User, error) {
+	const action = "startLogin"
+	var user User
+	allowed := s.loginAllowed(account, source)
+	if validAccount(account) {
+		err := s.store.InIdentityTx(ctx, s.installation, func(ctx context.Context, rows Rows) error {
+			var loadErr error
+			user, loadErr = rows.UserByName(ctx, account)
+			return loadErr
+		})
+		if err != nil {
+			return User{}, err
+		}
+	} else if allowed {
+		return User{}, s.reject(ctx, action, user.ID, errcode.AUTH001)
+	}
+	registered := user.ID != (model.SubjectID{}) && !user.Disabled
+	if (registered && !s.accountLoginAllowed(account, source)) || (!registered && !allowed) {
+		return User{}, s.sampleThrottle(ctx, action, model.SubjectID{}, errcode.AUTH004)
+	}
+	slots := s.loginWork
+	if registered {
+		// Known accounts have reserved password capacity when unrelated login traffic is limited.
+		slots = s.accountWork
+	}
+	if err := s.checkPassword(ctx, slots, user, password); err != nil {
+		if !allowed && errcode.Of(err) == errcode.AUTH001 {
+			return User{}, s.sampleThrottle(ctx, action, model.SubjectID{}, errcode.AUTH004)
+		}
+		return User{}, s.reject(ctx, action, user.ID, err)
+	}
+	return user, nil
+}
+
+func (s *Service) checkPassword(ctx context.Context, slots chan struct{}, user User, password secretvalue.Value) error {
 	phc := user.PasswordPHC
 	if user.ID == (model.SubjectID{}) || user.Disabled {
 		phc = s.dummyPHC
 	}
-	return s.withPassword(func() error {
+	return withPassword(ctx, slots, func() error {
 		if !verifyPassword(password, phc) || user.ID == (model.SubjectID{}) || user.Disabled {
 			return errcode.AUTH001
 		}
@@ -119,8 +144,8 @@ func (s *Service) completeLogin(ctx context.Context, rows Rows, session *Session
 	if challenge.UserID == (model.SubjectID{}) || !challenge.ExpiresAt.After(now) {
 		return errcode.AUTH001
 	}
-	if err := s.limit(challenge.UserID[:]); err != nil {
-		return err
+	if !s.allowSubject(&s.challengeAttempts, challenge.UserID[:]) {
+		return errcode.AUTH004
 	}
 	if err := checkTrust(ctx, rows, challenge.TrustGeneration); err != nil {
 		return err
@@ -267,9 +292,6 @@ func (s *Service) RotateSession(ctx context.Context, token secretvalue.Value) (I
 
 func (s *Service) Reauthenticate(ctx context.Context, session ports.HumanSession, token, password, evidence secretvalue.Value) (IssuedSession, error) {
 	const action = "reauthenticate"
-	if err := s.limit(session.Subject[:]); err != nil {
-		return IssuedSession{}, s.reject(ctx, action, session.Subject, err)
-	}
 	var user User
 	err := s.store.InIdentityTx(ctx, s.installation, func(ctx context.Context, rows Rows) error {
 		var loadErr error
@@ -279,7 +301,10 @@ func (s *Service) Reauthenticate(ctx context.Context, session ports.HumanSession
 	if err != nil {
 		return IssuedSession{}, s.reject(ctx, action, session.Subject, err)
 	}
-	if err := s.checkPassword(user, password); err != nil {
+	if !s.allowSubject(&s.sessionAttempts, session.ID[:]) {
+		return IssuedSession{}, s.sampleThrottle(ctx, action, session.Subject, errcode.AUTH004)
+	}
+	if err := s.checkPassword(ctx, s.passwordWork, user, password); err != nil {
 		return IssuedSession{}, s.reject(ctx, action, session.Subject, err)
 	}
 	return s.rotateSession(ctx, action, token, func(ctx context.Context, rows Rows, old Session, current User, now time.Time) error {

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/codename-dev/codename/internal/domain/audit"
 	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -292,7 +291,7 @@ func (s *Service) transact(ctx context.Context, scope model.TenantScope, request
 	if !scope.Valid() || request == (model.RequestID{}) {
 		return errcode.REQ006
 	}
-	ctx = audit.WithRequestID(ctx, request)
+	ctx = ports.WithRequestID(ctx, request)
 	err := s.repo.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
 		if tx.Session().Scope() != scope || tx.Session().PrincipalID() != scope.Subject().ID() || tx.Session().TraceID() != request {
 			return errcode.AUTH002
