@@ -98,7 +98,7 @@ type connectorLedger interface {
 	ConnectorIntents(ctx context.Context, step postgres.KubernetesStepEvidence, operation ports.ID, before uint64, limit int32) ([]postgres.ConnectorIntent, error)
 	CertifiedKeys(ctx context.Context, agent ports.ID, trust, enrollment uint64) ([][ed25519.PublicKeySize]byte, error)
 	ConnectorObservations(ctx context.Context, step postgres.KubernetesStepEvidence, limit int32) ([]postgres.SignedObservation, error)
-	ActiveSession(ctx context.Context, agent ports.ID, trust, enrollment uint64) (ports.ID, error)
+	ActiveSession(ctx context.Context, agent ports.ID, trust, enrollment uint64) (ports.ID, uint64, error)
 }
 
 // connectorHistory reads what a connector resource serves from the node's own
@@ -118,7 +118,7 @@ const (
 	reportSucceeded
 	reportFailed
 	reportRejected
-	reportUnkeyed
+	reportReplaced
 	reportForged
 )
 
@@ -212,7 +212,7 @@ func (h connectorHistory) restartOrdinal() (uint64, error) {
 			return false, nil
 		case reportOpen:
 			return false, errSelectionPending
-		case reportUnkeyed, reportForged, reportSucceeded:
+		case reportReplaced, reportForged, reportSucceeded:
 			return false, trust.ErrDenied
 		}
 		return false, trust.ErrDenied
@@ -283,7 +283,7 @@ func (h connectorHistory) activeRevision() (work.ID, error) {
 		case reportOpen:
 			open = &at
 			return false, nil
-		case reportUnkeyed:
+		case reportReplaced:
 			return false, errSelectionUnknown
 		case reportForged:
 			return false, trust.ErrDenied
@@ -312,7 +312,10 @@ func (h connectorHistory) servingRevision() (work.ID, error) {
 // connector's latest report. The signer checks each stored report as the
 // gateway checked it when it took it, against its own record: signed by a key
 // certified for the step's identity, complete, fresh, bound to the session the
-// signer admitted for that identity, and of no later generation than the step.
+// signer admitted for that identity, made no earlier than the journal entry
+// the signer last acknowledged for it, and of no later generation than the
+// step. A shift ends in such an entry, so a report from before the last
+// acknowledged shift cannot decide.
 // The highest signed report sequence decides; the rows the worker writes only
 // locate the reports. A ledger that cannot be read holds the work; it is not a
 // missing observation.
@@ -330,7 +333,7 @@ func (h connectorHistory) observedRevision() (work.ID, error) {
 	if err != nil {
 		return work.ID{}, err
 	}
-	session, err := h.ledger.ActiveSession(h.ctx, step.Agent, trustGeneration, step.Enrollment)
+	session, floor, err := h.ledger.ActiveSession(h.ctx, step.Agent, trustGeneration, step.Enrollment)
 	if errors.Is(err, postgres.ErrNotFound) {
 		return work.ID{}, errSelectionUnknown
 	}
@@ -340,7 +343,7 @@ func (h connectorHistory) observedRevision() (work.ID, error) {
 	var latest runtime.ResourceReport
 	now := time.Now()
 	for _, row := range stored {
-		if seen, ok := h.sessionObservation(row, keys, session, now); ok && seen.Sequence > latest.Sequence {
+		if seen, ok := h.sessionObservation(row, keys, session, floor, now); ok && seen.Sequence > latest.Sequence {
 			latest = seen
 		}
 	}
@@ -352,7 +355,7 @@ func (h connectorHistory) observedRevision() (work.ID, error) {
 
 // sessionObservation verifies one stored report of the step's Service.
 func (h connectorHistory) sessionObservation(stored postgres.SignedObservation, keys [][ed25519.PublicKeySize]byte,
-	session ports.ID, now time.Time) (runtime.ResourceReport, bool) {
+	session ports.ID, floor uint64, now time.Time) (runtime.ResourceReport, bool) {
 	signed := func(key [ed25519.PublicKeySize]byte) bool {
 		return ed25519.Verify(key[:], stored.SigningBytes, stored.Signature)
 	}
@@ -365,8 +368,9 @@ func (h connectorHistory) sessionObservation(stored postgres.SignedObservation, 
 	}
 	seen, err := agentwire.ParseResourceObservation(report, now)
 	challenge := work.SessionChallenge(seen.Session)
-	return seen, err == nil && seen.Agent == h.step.Agent && seen.Session == session && seen.Resource == h.step.Service &&
-		bytes.Equal(report.GetReportProof().GetSessionChallenge(), challenge[:]) && uint64(seen.Generation) <= h.step.Generation
+	return seen, err == nil && seen.Agent == h.step.Agent && seen.Session == session && seen.Counter >= floor &&
+		seen.Resource == h.step.Service && bytes.Equal(report.GetReportProof().GetSessionChallenge(), challenge[:]) &&
+		uint64(seen.Generation) <= h.step.Generation
 }
 
 func (h connectorHistory) each(operation work.ID, visit func(postgres.ConnectorIntent, agentwire.ConnectorRevision) (bool, error)) error {
@@ -394,6 +398,11 @@ func (h connectorHistory) each(operation work.ID, visit func(postgres.ConnectorI
 	return errSelectionUnknown
 }
 
+// report classifies the terminal node report stored for a signed work. The
+// worker stores the row, so it settles the work only once a key the signer
+// certified for the work's identity verifies it; a row no such key verifies
+// leaves the work open. A verified report of an identity that no longer holds
+// the step settles its work but names no revision for the step.
 func (h connectorHistory) report(row postgres.ConnectorIntent) connectorReport {
 	if row.Phase == "" {
 		return reportOpen
@@ -401,7 +410,7 @@ func (h connectorHistory) report(row postgres.ConnectorIntent) connectorReport {
 	step := h.step
 	signer := connectorSigner{agent: row.Agent, trust: row.Trust, enrollment: row.Enrollment}
 	keys, read := h.keys[signer]
-	if !read && row.Agent == step.Agent {
+	if !read {
 		var err error
 		if keys, err = h.ledger.CertifiedKeys(h.ctx, row.Agent, row.Trust, row.Enrollment); err != nil {
 			return reportForged
@@ -409,17 +418,19 @@ func (h connectorHistory) report(row postgres.ConnectorIntent) connectorReport {
 		h.keys[signer] = keys
 	}
 	if len(keys) == 0 {
-		return reportUnkeyed
+		return reportOpen
 	}
 	r, ok := settledReceipt(receiptScope{
 		Installation: h.installation, Organization: step.Lease.Key.OrganizationID, Project: step.Project, Environment: step.Environment,
-		Resource: step.Resource, Target: step.Target, Agent: step.Agent, Role: work.RoleClusterConnector, Cluster: true,
+		Resource: step.Resource, Target: step.Target, Agent: row.Agent, Role: work.RoleClusterConnector, Cluster: true,
 	}, keys, row.Input, row.SigningBytes, row.Signature)
 	if !ok || r.OperationId != row.Operation.String() || r.Step != row.Step || r.ResourceFence != row.Fence ||
 		r.TrustGeneration != row.Trust || r.EnrollmentGeneration != row.Enrollment {
 		return reportForged
 	}
 	switch {
+	case row.Agent != step.Agent:
+		return reportReplaced
 	case r.ReceiptPhase == agentwire.Rejected && row.Phase == "Rejected":
 		return reportRejected
 	case r.ReceiptPhase != agentwire.Completed || row.Phase != "Completed":
