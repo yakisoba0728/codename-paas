@@ -216,6 +216,8 @@ func (a agentAuthorityTx) confirm(ctx context.Context, req cpipc.AgentRequest) (
 		return []byte{byte(agentwire.Normal)}, nil
 	case agentwire.ObserveOnly:
 		return []byte{byte(agentwire.ObserveOnly)}, nil
+	case agentwire.UnspecifiedMode, agentwire.Diverged:
+		return nil, cpipc.ErrDenied
 	default:
 		return nil, cpipc.ErrDenied
 	}

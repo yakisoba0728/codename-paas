@@ -25,9 +25,10 @@ type (
 )
 
 const (
-	Normal      = workcodec.Normal
-	Diverged    = workcodec.Diverged
-	ObserveOnly = workcodec.ObserveOnly
+	UnspecifiedMode = workcodec.UnspecifiedMode
+	Normal          = workcodec.Normal
+	Diverged        = workcodec.Diverged
+	ObserveOnly     = workcodec.ObserveOnly
 )
 
 func Encode(m Message) ([]byte, error)    { return workcodec.Canonical(m) }
