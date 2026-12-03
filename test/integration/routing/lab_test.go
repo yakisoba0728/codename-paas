@@ -22,10 +22,12 @@ import (
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
 
 	"github.com/codename-dev/codename/internal/adapters/traefik"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/transport/egress/probe"
 )
 
 const (
@@ -153,13 +155,16 @@ const tlsConfig = `tls:
         keyFile: /test-tls/server.key
 `
 
+const probeAPI = "http://127.0.0.1:9000/api/http/routers"
+
 type proxy struct {
-	lab     *lab
-	address string
-	ip      string
-	port    string
-	client  *http.Client
-	https   bool
+	instance testcontainers.Container
+	lab      *lab
+	address  string
+	ip       string
+	port     string
+	client   *http.Client
+	https    bool
 }
 
 func (l *lab) startProxy(name, bridge, root, sni string, publish bool) proxy {
@@ -173,7 +178,7 @@ func (l *lab) startProxy(name, bridge, root, sni string, publish bool) proxy {
 		writeConfig(l.t, dynamic, "tls.yml", tlsConfig)
 	}
 	args[0] += port
-	args = append(args, "--providers.file.directory=/dynamic", "--api=false")
+	args = append(args, "--providers.file.directory=/dynamic", "--api.insecure=true", "--entrypoints.traefik.address=127.0.0.1:9000")
 	if sni != "" {
 		args = append(args, "--entrypoints."+name+".http.tls=true")
 	}
@@ -206,7 +211,7 @@ func (l *lab) startProxy(name, bridge, root, sni string, publish bool) proxy {
 		transport.TLSClientConfig = &tls.Config{RootCAs: l.ca, ServerName: sni, MinVersion: tls.VersionTLS12}
 	}
 	l.t.Cleanup(transport.CloseIdleConnections)
-	return proxy{lab: l, address: address, ip: ip, port: port, https: sni != "", client: &http.Client{
+	return proxy{lab: l, instance: instance, address: address, ip: ip, port: port, https: sni != "", client: &http.Client{
 		Transport: transport, Timeout: time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -234,9 +239,24 @@ func (p proxy) request(ctx context.Context, host runtime.ApprovedHostname, path 
 		return reply{}, err
 	}
 	body, readErr := io.ReadAll(io.LimitReader(res.Body, 4096))
-	return reply{ProbeResponse: traefik.ProbeResponse{
-		StatusCode: res.StatusCode, Revision: res.Header.Get(traefik.RevisionHeader),
-	}, body: string(body), tls: res.TLS != nil && len(res.TLS.VerifiedChains) != 0}, errors.Join(readErr, res.Body.Close())
+	closeErr := res.Body.Close()
+	revision, stateErr := loadedRevision(ctx, p.instance, string(host))
+	if res.Header.Get("X-Codename-Route-Revision") != "" {
+		stateErr = errors.Join(stateErr, errors.New("public route injected a revision header"))
+	}
+	return reply{ProbeResponse: traefik.ProbeResponse{StatusCode: res.StatusCode, Revision: revision},
+		body: string(body), tls: res.TLS != nil && len(res.TLS.VerifiedChains) != 0}, errors.Join(readErr, closeErr, stateErr)
+}
+
+func loadedRevision(ctx context.Context, instance testcontainers.Container, host string) (string, error) {
+	code, output, err := instance.Exec(ctx, []string{"wget", "-qO-", probeAPI}, tcexec.Multiplexed())
+	if err != nil {
+		return "", err
+	}
+	if code != 0 {
+		return "", errors.New("could not read the local Traefik provider state")
+	}
+	return probe.TraefikRevision(output, host)
 }
 
 func (p proxy) renderer(root, entry string) *traefik.Renderer {

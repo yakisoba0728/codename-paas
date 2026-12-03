@@ -81,7 +81,7 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 	}
 	renderer := must(traefik.New(ctx, root, request, traefik.Options{EntryPoint: "web", Target: target, Installation: installationID, PublicProbe: public}))
 	t.Cleanup(func() { check(t, renderer.Close()) })
-	signed := signedEdgeRoute(t, target, intent)
+	signed := signedEdgeRoute(t, ctx, target, intent)
 	if receipt := must(renderer.ApplySigned(ctx, signed)); receipt.PublicReadyAt.IsZero() {
 		t.Fatal("signed route has no matching revision evidence")
 	}
@@ -240,36 +240,7 @@ func exerciseUplinkOutages(t *testing.T, ctx context.Context, host *client.Clien
 func testRestartThroughUplink(t *testing.T, n node, old runtime.ResolvedPlacement, renderer *traefik.Renderer, request traefik.Probe, intent runtime.RouteIntent, path string) {
 	t.Helper()
 	t.Run("CT-LC-06 probe through restart", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(n.ctx)
-		done := make(chan error, 1)
-		started := make(chan struct{})
-		go func() {
-			defer close(done)
-			for sent := false; ; sent = true {
-				response, err := request(ctx, intent.Hostname)
-				if ctx.Err() != nil {
-					return
-				}
-				if err != nil || response.StatusCode != 200 {
-					done <- fmt.Errorf("재시작 탐침 실패: %+v, %v", response, err)
-					return
-				}
-				if !sent {
-					close(started)
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(20 * time.Millisecond):
-				}
-			}
-		}()
-		t.Cleanup(func() { cancel(); check(t, <-done) })
-		select {
-		case <-started:
-		case err := <-done:
-			t.Fatal(err)
-		}
+		ctx := requireContinuousProbes(t, n.ctx, request, intent.Hostname)
 		oldID := containerID(ctx, n, old)
 		next := old
 		next.Resource.Generation++
@@ -286,7 +257,7 @@ func testRestartThroughUplink(t *testing.T, n node, old runtime.ResolvedPlacemen
 		updated.Resource.Fence++
 		updated.Backends = append([]runtime.ApprovedEndpoint(nil), intent.Backends...)
 		updated.Backends[0] = runtime.ApprovedEndpoint{Host: candidate.Addr().String(), Port: candidate.Port()}
-		must(renderer.ApplySigned(ctx, signedEdgeRoute(t, n.target, updated)))
+		must(renderer.ApplySigned(ctx, signedEdgeRoute(t, ctx, n.target, updated)))
 		waitEdgeMembership(t, ctx, path, candidate.String(), true, 15*time.Second)
 		old.Resource = next.Resource
 		retire := *old.Docker
@@ -303,6 +274,41 @@ func testRestartThroughUplink(t *testing.T, n node, old runtime.ResolvedPlacemen
 			t.Fatal("같은 순번의 수렴이 컨테이너를 교체함")
 		}
 	})
+}
+
+func requireContinuousProbes(t *testing.T, ctx context.Context, request traefik.Probe, host runtime.ApprovedHostname) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	started := make(chan struct{})
+	go func() {
+		defer close(done)
+		for sent := false; ; sent = true {
+			response, err := request(ctx, host)
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil || response.StatusCode != 200 {
+				done <- fmt.Errorf("재시작 탐침 실패: %+v, %v", response, err)
+				return
+			}
+			if !sent {
+				close(started)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}()
+	t.Cleanup(func() { cancel(); check(t, <-done) })
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatal(err)
+	}
+	return ctx
 }
 
 func restartUplink(t *testing.T, n node, next runtime.ResolvedPlacement) netip.AddrPort {
@@ -365,7 +371,7 @@ func assertUnapprovedUplinkPeer(t *testing.T, ctx context.Context, host *client.
 	t.Log("allowlisted Traefik reached the workload; another peer on the same private network was denied")
 }
 
-func signedEdgeRoute(t *testing.T, target runtime.TargetRef, intent runtime.RouteIntent) runtime.VerifiedEnvelope {
+func signedEdgeRoute(t *testing.T, ctx context.Context, target runtime.TargetRef, intent runtime.RouteIntent) runtime.VerifiedEnvelope {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(nil)
 	check(t, err)
@@ -402,13 +408,13 @@ func signedEdgeRoute(t *testing.T, target runtime.TargetRef, intent runtime.Rout
 
 	denied := binder
 	denied.Peers = denied.Peers[:1]
-	if _, err := denied.Bind(t.Context(), wire); !errors.Is(err, workcodec.ErrWorkDenied) {
+	if _, err := denied.Bind(ctx, wire); !errors.Is(err, workcodec.ErrWorkDenied) {
 		t.Fatal("approved signature bypassed the peer allowlist")
 	}
 	invalid := workcodec.Clone(wire)
 	invalid.Signature[0] ^= 1
-	if _, err := binder.Bind(t.Context(), invalid); !errors.Is(err, workcodec.ErrWorkDenied) {
+	if _, err := binder.Bind(ctx, invalid); !errors.Is(err, workcodec.ErrWorkDenied) {
 		t.Fatal("invalid signature passed the edge binder")
 	}
-	return must(binder.Bind(t.Context(), wire))
+	return must(binder.Bind(ctx, wire))
 }

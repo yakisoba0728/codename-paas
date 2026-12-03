@@ -27,11 +27,19 @@ func LocalTraefikRevision(ctx context.Context, endpoint netip.AddrPort, host str
 	if response.StatusCode != 200 {
 		return "", errors.Join(ErrDestination, response.Body.Close())
 	}
+	revision, err := TraefikRevision(response.Body, host)
+	return revision, errors.Join(err, response.Body.Close())
+}
+
+// TraefikRevision checks the private API response for the active File provider router.
+func TraefikRevision(data io.Reader, host string) (string, error) {
+	if !validate.ApplicationHostname(host) {
+		return "", ErrDestination
+	}
 	var routers []struct {
 		Name, Rule, Service, Status string
 	}
-	err = json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&routers)
-	if err := errors.Join(err, response.Body.Close()); err != nil {
+	if err := json.NewDecoder(io.LimitReader(data, 1<<20)).Decode(&routers); err != nil {
 		return "", err
 	}
 	match := ""

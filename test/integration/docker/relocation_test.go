@@ -69,7 +69,7 @@ func testControlPlaneRelocation(t *testing.T, ctx context.Context, nodes [3]node
 	intent.Resource.Generation++
 	intent.Resource.Fence++
 	intent.Backends[1] = runtime.ApprovedEndpoint{Host: replacement.Uplink.Addr().String(), Port: replacement.Uplink.Port()}
-	signed := signedEdgeRoute(t, nodes[0].target, intent)
+	signed := signedEdgeRoute(t, ctx, nodes[0].target, intent)
 	receipt := must(renderer.ApplySigned(ctx, signed))
 	if receipt.PublicReadyAt.IsZero() {
 		t.Fatal("approved relocation was not ready through the signed edge route")

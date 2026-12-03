@@ -53,8 +53,7 @@ func (e *Executor) Observe(ctx context.Context, target work.TargetRef, resource 
 		if replica.RevisionID == applied.RevisionID && replica.RestartOrdinal == applied.RestartOrdinal {
 			replica.Resource.Generation = applied.Generation
 			result.RevisionID = replica.RevisionID
-			if replica.Running && (e.ready(ctx, replica) ||
-				(replica.RestartOrdinal != 0 && e.readiness == nil && e.probeRevision(ctx, replica, runtime.BackendHealth{}))) {
+			if e.replicaReady(ctx, replica) {
 				result.Ready = true
 				result.Conditions = []work.ResourceCondition{work.ResourceReady, work.ResourceServing}
 			}
@@ -85,6 +84,11 @@ func sortReplicas(replicas []runtime.DockerReplica, current runtime.AppliedResou
 			return slices.Compare(a.RevisionID[:], b.RevisionID[:])
 		}
 	})
+}
+
+func (e *Executor) replicaReady(ctx context.Context, replica runtime.DockerReplica) bool {
+	return replica.Running && (e.ready(ctx, replica) ||
+		(replica.RestartOrdinal != 0 && e.readiness == nil && e.probeRevision(ctx, replica, runtime.BackendHealth{})))
 }
 
 func (e *Executor) ready(ctx context.Context, replica runtime.DockerReplica) bool {
