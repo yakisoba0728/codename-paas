@@ -19,6 +19,7 @@ var operator = work.ID{9, 8, 7}
 type recoveryStore struct {
 	state                      recovery.State
 	events                     []recovery.EventKind
+	subjects                   []recovery.SubjectKey
 	proof                      []byte
 	nodesReady, providersReady bool
 	hold                       model.PhaseChange
@@ -28,6 +29,7 @@ type recoveryStore struct {
 func (r *recoveryStore) InRecovery(ctx context.Context, _ work.ID, run func(context.Context, recovery.Tx, recovery.State) error) error {
 	tx := *r
 	tx.events = slices.Clone(tx.events)
+	tx.subjects = slices.Clone(tx.subjects)
 	if err := run(ctx, &tx, r.state); err != nil {
 		return err
 	}
@@ -35,8 +37,9 @@ func (r *recoveryStore) InRecovery(ctx context.Context, _ work.ID, run func(cont
 	return nil
 }
 
-func (r *recoveryStore) ApplyCheckpoint(_ context.Context, entry recovery.Checkpoint) error {
+func (r *recoveryStore) ReapplyDenial(_ context.Context, entry recovery.Checkpoint, subject recovery.SubjectKey) error {
 	r.events = append(r.events, entry.Kind)
+	r.subjects = append(r.subjects, subject)
 	return nil
 }
 func (r *recoveryStore) PrepareEmergency(_ context.Context, _ work.ID, reason string) error {
@@ -99,9 +102,9 @@ func (l localAuthority) SignTransition(_ context.Context, req recovery.FenceRequ
 func TestRecoveryFencesOldGenerationAfterCheckpointReplay(t *testing.T) {
 	ctx := t.Context()
 	key, sign := newSigningKey(t)
-	genesis, err := recovery.SignCheckpoint(recovery.Head{}, installation, 2, recovery.TrustAdvanced, installation, now, sign)
+	genesis, err := recovery.SignCheckpoint(recovery.Head{}, installation, 2, recovery.TrustAdvanced, recovery.SubjectRef("installation/"+installation.String()), now, sign)
 	must(t, err)
-	event, err := recovery.SignCheckpoint(genesis.Head, installation, 2, recovery.ProviderRevoked, operator, now, sign)
+	event, err := recovery.SignCheckpoint(genesis.Head, installation, 2, recovery.ProviderRevoked, recovery.SubjectRef("org/"+installation.String()+"/provider/"+operator.String()), now, sign)
 	must(t, err)
 	state, err := recovery.LockedState(recovery.History{Installation: installation, Generation: 2, Checkpoint: genesis.Head}, 4)
 	must(t, err)
@@ -180,5 +183,34 @@ func requireError(t *testing.T, got, want error) {
 	t.Helper()
 	if !errors.Is(got, want) {
 		t.Fatalf("error = %v, want %v", got, want)
+	}
+}
+
+func TestReplayDenialsKeepFullGrantKeys(t *testing.T) {
+	key, sign := newSigningKey(t)
+	history := recovery.History{Installation: installation, Generation: 1}
+	state, err := recovery.LockedState(history, 1)
+	must(t, err)
+	store := &recoveryStore{state: state}
+	service, err := recovery.New(store, localAuthority{sign: sign})
+	must(t, err)
+	var head recovery.Head
+	var entries []recovery.Checkpoint
+	var expected []recovery.SubjectKey
+	for _, vector := range subjectVectors() {
+		if vector.event != recovery.RoleRemoved {
+			continue
+		}
+		ref, err := vector.key.Ref()
+		must(t, err)
+		entry, err := recovery.SignCheckpoint(head, installation, 1, vector.event, ref, now, sign)
+		must(t, err)
+		entries = append(entries, entry)
+		expected = append(expected, vector.key)
+		head = entry.Head
+	}
+	must(t, service.Replay(t.Context(), installation, head, entries, key))
+	if !slices.Equal(store.subjects, expected) || !slices.Equal(store.events, []recovery.EventKind{recovery.RoleRemoved, recovery.RoleRemoved}) {
+		t.Fatalf("replayed grants = %+v, kinds = %v", store.subjects, store.events)
 	}
 }

@@ -243,7 +243,8 @@ func (q *Queries) LockStep(ctx context.Context, arg LockStepParams) (LockStepRow
 }
 
 const lockStepOperation = `-- name: LockStepOperation :one
-SELECT i.trust_generation::bigint AS trust_generation, (i.restore_locked OR i.upgrade_failed_locked)::boolean AS writes_locked,
+SELECT i.trust_generation::bigint AS trust_generation,
+    (i.restore_locked OR i.upgrade_failed_locked OR i.issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed')::boolean AS writes_locked,
        o.phase, o.reason, o.cancel_requested_at, o.finished_at
 FROM operations AS o
 JOIN organizations AS org ON org.id = o.org_id

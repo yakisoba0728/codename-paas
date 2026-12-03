@@ -45,7 +45,7 @@ type Checkpoint struct {
 	Installation work.ID
 	Head
 	Kind      EventKind
-	Subject   work.ID
+	Subject   SubjectRef `json:"subject_ref"`
 	At        time.Time
 	Previous  work.Digest
 	Signature []byte
@@ -57,31 +57,35 @@ func (c Checkpoint) digest() work.Digest {
 	buf = binary.BigEndian.AppendUint64(buf, uint64(c.Generation))
 	buf = binary.AppendUvarint(buf, uint64(len(c.Kind)))
 	buf = append(buf, c.Kind...)
-	buf = append(buf, c.Subject[:]...)
+	buf = binary.AppendUvarint(buf, uint64(len(c.Subject)))
+	buf = append(buf, c.Subject...)
 	buf = binary.BigEndian.AppendUint64(buf, uint64(c.At.UnixMicro()))
 	buf = append(buf, c.Previous[:]...)
 	return sha256.Sum256(buf)
 }
 
 func (c Checkpoint) follows(installation work.ID, previous Head) bool {
-	if c.Installation != installation || installation == (work.ID{}) || c.Subject == (work.ID{}) ||
+	if c.Installation != installation || installation == (work.ID{}) ||
 		c.At.IsZero() || c.At.Year() < 1 || c.At.Year() > 9999 || c.At.Nanosecond()%1000 != 0 ||
 		c.Sequence == 0 || !c.valid() || !previous.valid() ||
 		c.Sequence != previous.Sequence+1 || c.Previous != previous.Digest || c.Generation < previous.Generation {
 		return false
 	}
-	switch c.Kind {
-	case TrustAdvanced:
-		return c.Subject == installation && c.Generation > previous.Generation
-	case TokenRevoked, SessionRevoked, CertificateRevoked, ProviderRevoked, AccountDisabled, AccountDeleted, RoleRemoved:
-		return previous.Sequence == 0 || c.Generation == previous.Generation
-	default:
+	key, err := ParseSubjectRef(string(c.Subject))
+	if err != nil || !key.matches(c.Kind, installation) {
 		return false
 	}
+	if c.Kind == TrustAdvanced {
+		return c.Generation > previous.Generation
+	}
+	return previous.Sequence == 0 || c.Generation == previous.Generation
 }
 
-func SignCheckpoint(previous Head, installation work.ID, generation work.Generation, kind EventKind, subject work.ID,
+func SignCheckpoint(previous Head, installation work.ID, generation work.Generation, kind EventKind, subject SubjectRef,
 	at time.Time, sign func([]byte) ([]byte, error)) (Checkpoint, error) {
+	if len(subject) > maxSubjectRefBytes {
+		return Checkpoint{}, ErrCheckpoint
+	}
 	entry := Checkpoint{
 		Installation: installation, Head: Head{Sequence: previous.Sequence + 1, Generation: generation},
 		Kind: kind, Subject: subject, At: at.UTC().Truncate(time.Microsecond), Previous: previous.Digest,

@@ -60,7 +60,9 @@ type Store interface {
 }
 
 type Tx interface {
-	ApplyCheckpoint(context.Context, Checkpoint) error
+	// ReapplyDenial uses the full subject key, revokes the entire grant for a
+	// role removal, and audits a missing row without creating it.
+	ReapplyDenial(context.Context, Checkpoint, SubjectKey) error
 	PrepareEmergency(context.Context, work.ID, string) error
 	InstallFence(context.Context, FenceRequest, []byte) error
 	ConfirmAdministrator(context.Context, work.ID) error
@@ -101,7 +103,14 @@ func (r *Recovery) Replay(ctx context.Context, installation work.ID, expected He
 			return nil
 		}
 		for _, entry := range entries {
-			if err := tx.ApplyCheckpoint(ctx, entry); err != nil {
+			if entry.Kind == TrustAdvanced {
+				continue
+			}
+			subject, err := ParseSubjectRef(string(entry.Subject))
+			if err != nil {
+				return err
+			}
+			if err := tx.ReapplyDenial(ctx, entry, subject); err != nil {
 				return err
 			}
 		}
