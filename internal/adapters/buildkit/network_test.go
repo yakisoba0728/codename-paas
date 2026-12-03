@@ -3,6 +3,7 @@ package buildkit
 import (
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -69,5 +70,22 @@ func TestHostFilterRejectsRulesPrecedingTheIsolatedBuilder(t *testing.T) {
 		if _, err := scopedHostRules(changed, bridge); !errors.Is(err, ErrBuild) {
 			t.Fatalf("preemptive %s rule was accepted: %v", chain, err)
 		}
+	}
+}
+
+// TestBuildHoldsWhenAFilterLayerReadsBackChanged reads each network layer back with every rule in its place but the
+// protected destination accepted instead of rejected. The build compares each layer's rules, not only their order,
+// and holds the builder before it creates the build container.
+func TestBuildHoldsWhenAFilterLayerReadsBackChanged(t *testing.T) {
+	for _, layer := range []string{"anchor", "host"} {
+		t.Run(layer, func(t *testing.T) {
+			fixture := argvFixture{openedLayer: layer}
+			builder, request := testBuild(t, &fixture)
+			artifact, err := builder.Build(t.Context(), request)
+			if !errors.Is(err, ErrIsolationHeld) || !strings.Contains(err.Error(), layer+" network policy") ||
+				artifact != (Artifact{}) || slices.Contains(fixture.commands, "create") {
+				t.Fatalf("build=%+v err=%v commands=%v", artifact, err, fixture.commands)
+			}
+		})
 	}
 }
