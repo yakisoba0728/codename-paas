@@ -62,6 +62,11 @@ func TestRuntimeOnK3s(t *testing.T) {
 	assertUnsupported(t, executor, connector, namespace, placement)
 	assertForeignService(t, executor, admin, namespace, placement)
 	deploy(t, executor, connector, config, placement)
+	if !t.Failed() && config.Profile == runtime.ProfileGateway {
+		t.Run("CT-LC-06 rolling restart", func(t *testing.T) {
+			placement.Resource = testRestart(t, executor, admin, restricted, config, placement)
+		})
+	}
 	if !t.Failed() {
 		testCandidateRollout(t, restricted, admin, connector, config, executor, placement)
 	}
@@ -253,7 +258,7 @@ func checkConformance(t *testing.T, executor *adapter.Executor, config adapter.C
 			InstallationID: config.Installation, OrganizationID: work.ID{6}, OperationID: work.ID{7}, TargetID: placement.Target.TargetID,
 		},
 		WantCapabilities: runtime.CapabilitySet{
-			Runtime: work.RuntimeKubernetes, Version: "v1.37.2+k3s1", APIVersion: "v1",
+			Runtime: work.RuntimeKubernetes, Version: "v1.37.2+k3s1", APIVersion: "v1", Restart: true,
 			RoutingProfile: config.Profile, Controller: config.Controller, Class: config.Class, APIs: []string{api},
 			GatewayHostname: gatewayHostname,
 		},

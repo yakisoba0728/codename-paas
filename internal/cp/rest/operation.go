@@ -44,8 +44,13 @@ func (s *strictServer) getOperation(ctx context.Context, request server.GetOpera
 }
 
 func (h *IdentityHandlers) readCredential(ctx context.Context, token secretvalue.Value) (identity.AuthenticatedToken, error) {
+	_, credential, err := h.authenticateScopedCredential(ctx, Authorization{Bearer: token, Policy: "operations:read"}, "read")
+	return credential, err
+}
+
+func (h *IdentityHandlers) authenticateScopedCredential(ctx context.Context, auth Authorization, toolset string) (context.Context, identity.AuthenticatedToken, error) {
 	var kind identity.TokenKind
-	err := token.Reveal(func(raw []byte) error {
+	err := auth.Bearer.Reveal(func(raw []byte) error {
 		switch {
 		case bytes.HasPrefix(raw, []byte("cdn_pat_")):
 			kind = identity.TokenPAT
@@ -57,22 +62,22 @@ func (h *IdentityHandlers) readCredential(ctx context.Context, token secretvalue
 		return nil
 	})
 	if err != nil {
-		return identity.AuthenticatedToken{}, errcode.AUTH001
+		return ctx, identity.AuthenticatedToken{}, errcode.AUTH001
 	}
 	if kind == "" {
-		_, principal, err := h.authorize(ctx, Authorization{Bearer: token})
-		return identity.AuthenticatedToken{Principal: principal}, err
+		ctx, principal, err := h.authorize(ctx, auth)
+		return ctx, identity.AuthenticatedToken{Principal: principal}, err
 	}
 	peer, _ := netip.ParseAddr(PeerAddress(ctx))
-	credential, err := h.service.AuthenticateToken(ctx, kind, token, peer)
+	credential, err := h.service.AuthenticateToken(ctx, kind, auth.Bearer, peer)
 	if err != nil {
-		return identity.AuthenticatedToken{}, err
+		return ctx, identity.AuthenticatedToken{}, err
 	}
-	if !slices.Contains(credential.Permissions, "operations:read") ||
-		(kind == identity.TokenAI && !slices.Contains(credential.Toolsets, "read")) {
-		return identity.AuthenticatedToken{}, errcode.RES001
+	if !slices.Contains(credential.Permissions, auth.Policy) ||
+		(kind == identity.TokenAI && !slices.Contains(credential.Toolsets, toolset)) {
+		return ctx, identity.AuthenticatedToken{}, errcode.RES001
 	}
-	return credential, nil
+	return ctx, credential, nil
 }
 
 func operationResponse(view OperationView, requestID model.RequestID) (server.Operation, error) {

@@ -21,6 +21,7 @@ explicit_acl AS (
     UNION ALL
     SELECT relation.oid, a.grantee, a.privilege_type, col.attname AS field
     FROM relations relation JOIN pg_attribute col ON col.attrelid = relation.oid
+        AND col.attnum > 0 AND NOT col.attisdropped
     CROSS JOIN LATERAL aclexplode(col.attacl) a
 ),
 privilege_fields AS (

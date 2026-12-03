@@ -21,6 +21,7 @@ var exposedOperations = map[string]exposure{
 	"CreateToken":           {management, "createToken"},
 	"VerifyRoute":           {management, "verifyRoute"},
 	"VerifyProviderAccount": {management, "verifyProviderAccount"},
+	"PlanAppRestart":        {management, "planAppRestart"},
 	"GetOnboardingStatus":   {unix, "getOnboardingStatus"},
 	"BootstrapBegin":        {unix, "bootstrapBegin"},
 	"BootstrapComplete":     {unix, "bootstrapComplete"},
@@ -61,6 +62,9 @@ func (s *strictServer) VerifyRoute(ctx context.Context, request server.VerifyRou
 }
 func (s *strictServer) VerifyProviderAccount(ctx context.Context, request server.VerifyProviderAccountRequestObject) (server.VerifyProviderAccountResponseObject, error) {
 	return s.verifyProviderAccount(ctx, request)
+}
+func (s *strictServer) PlanAppRestart(ctx context.Context, request server.PlanAppRestartRequestObject) (server.PlanAppRestartResponseObject, error) {
+	return s.planAppRestart(ctx, request)
 }
 func (s *strictServer) GetOnboardingStatus(ctx context.Context, request server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
 	return s.getOnboardingStatus(ctx, request)

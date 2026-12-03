@@ -11,6 +11,7 @@ management:
   - createToken
   - verifyRoute
   - verifyProviderAccount
+  - planAppRestart
 unix:
   - getOnboardingStatus
   - bootstrapBegin

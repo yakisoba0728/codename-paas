@@ -4,6 +4,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
+	"github.com/codename-dev/codename/internal/platform/work"
 )
 
 type Compatibility struct {
@@ -51,6 +54,14 @@ func productVersion(s string) (uint64, uint64, bool) {
 	minor, errMinor := strconv.ParseUint(parts[1], 10, 32)
 	_, errPatch := strconv.ParseUint(parts[2], 10, 32)
 	return major, minor, errMajor == nil && errMinor == nil && errPatch == nil
+}
+
+func AllowsRestartInput(envelope *SignedEnvelope, capabilities []string) bool {
+	input := envelope.GetInput()
+	ensure := input.GetEnsureRevision()
+	return (ensure.GetRestartOrdinal() == 0 && input.GetRetireRevision().GetRestartOrdinal() == 0 &&
+		ensure.GetKubernetesStage() != agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_RESTART) ||
+		slices.Contains(capabilities, work.CapabilityRestart)
 }
 
 type ActionRequirement struct {

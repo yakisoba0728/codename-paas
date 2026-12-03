@@ -36,6 +36,7 @@ func TestPostgresMigrations(t *testing.T) {
 	checkRegistry(t, ctx, admin)
 	checkAdapter(t, ctx, dsns)
 	runLifecycle(t, ctx, admin, dsns)
+	t.Run("RestartOrdinals", func(t *testing.T) { testRestartOrdinals(t, ctx, admin, dsns) })
 }
 
 func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN string) map[string]string {

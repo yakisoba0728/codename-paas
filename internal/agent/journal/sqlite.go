@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -18,7 +19,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 const schema = `
 CREATE TABLE IF NOT EXISTS journal (
@@ -103,11 +104,16 @@ func migrate(ctx context.Context, tx *sql.Tx, version uint32, instance, agentID 
 			return err
 		}
 	}
-	if version < SchemaVersion {
+	if version < 2 {
 		if _, err := tx.ExecContext(ctx, appliedSchema); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "PRAGMA user_version = 2")
+	}
+	if version < 3 {
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE applied_resource ADD COLUMN ordinal TEXT NOT NULL DEFAULT '0'"); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "PRAGMA user_version = 3")
 		return err
 	}
 	return nil
@@ -466,18 +472,22 @@ func storeApplied(ctx context.Context, tx *sql.Tx, envelope *workcodec.SignedEnv
 			return workcodec.ErrJournalDiverged
 		}
 		_, err := tx.ExecContext(ctx, `
-INSERT INTO applied_resource (id, revision, generation, operation, step, digest) VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO applied_resource (id, revision, generation, operation, step, digest, ordinal) VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, generation=excluded.generation,
- operation=excluded.operation, step=excluded.step, digest=excluded.digest`,
-			envelope.ResourceId, revision, envelope.ResourceGeneration, envelope.OperationId, envelope.Step, envelope.WorkDigest)
+ operation=excluded.operation, step=excluded.step, digest=excluded.digest, ordinal=excluded.ordinal`,
+			envelope.ResourceId, revision, envelope.ResourceGeneration, envelope.OperationId, envelope.Step, envelope.WorkDigest,
+			strconv.FormatUint(input.GetEnsureRevision().GetRestartOrdinal(), 10))
 		return err
 	case input.GetRetireRevision() != nil:
 		revision := input.GetRetireRevision().GetRevisionId()
+		ordinal := strconv.FormatUint(input.GetRetireRevision().GetRestartOrdinal(), 10)
 		_, err := tx.ExecContext(ctx, `
 INSERT INTO applied_resource (id, revision, generation, operation, step, digest) VALUES (?, '', ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET revision=CASE WHEN revision = ? THEN '' ELSE revision END,
+ON CONFLICT(id) DO UPDATE SET revision=CASE WHEN revision = ? AND ordinal = ? THEN '' ELSE revision END,
+ ordinal=CASE WHEN revision = ? AND ordinal = ? THEN '0' ELSE ordinal END,
  generation=excluded.generation, operation=excluded.operation, step=excluded.step, digest=excluded.digest`,
-			envelope.ResourceId, envelope.ResourceGeneration, envelope.OperationId, envelope.Step, envelope.WorkDigest, revision)
+			envelope.ResourceId, envelope.ResourceGeneration, envelope.OperationId, envelope.Step, envelope.WorkDigest,
+			revision, ordinal, revision, ordinal)
 		return err
 	default:
 		return nil
@@ -487,11 +497,11 @@ ON CONFLICT(id) DO UPDATE SET revision=CASE WHEN revision = ? THEN '' ELSE revis
 // LastApplied reports only effects committed as successful with their journal receipt.
 func (j *Journal) LastApplied(ctx context.Context, resource work.ID) (runtime.AppliedResource, error) {
 	var applied runtime.AppliedResource
-	var revision, operation string
+	var revision, operation, ordinal string
 	var digest []byte
 	err := j.db.QueryRowContext(ctx,
-		"SELECT revision, generation, operation, step, digest FROM applied_resource WHERE id = ?", resource.String(),
-	).Scan(&revision, &applied.Generation, &operation, &applied.Step, &digest)
+		"SELECT revision, generation, operation, step, digest, ordinal FROM applied_resource WHERE id = ?", resource.String(),
+	).Scan(&revision, &applied.Generation, &operation, &applied.Step, &digest, &ordinal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return applied, nil
 	}
@@ -500,6 +510,10 @@ func (j *Journal) LastApplied(ctx context.Context, resource work.ID) (runtime.Ap
 	}
 	applied.OperationID, err = work.ParseID(operation)
 	if err != nil || len(digest) != len(work.Digest{}) {
+		return runtime.AppliedResource{}, workcodec.ErrJournalDiverged
+	}
+	applied.RestartOrdinal, err = strconv.ParseUint(ordinal, 10, 64)
+	if err != nil {
 		return runtime.AppliedResource{}, workcodec.ErrJournalDiverged
 	}
 	if revision != "" {

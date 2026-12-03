@@ -69,7 +69,8 @@ func (s *strictServer) authorize(listener surface) server.StrictMiddlewareFunc {
 			switch op.policy {
 			case "local-setup":
 				return next(context.WithValue(ctx, setupKey{}, token), w, r, request)
-			case "operations:read":
+			}
+			if s.usesScopedCredential(op) {
 				return next(context.WithValue(ctx, operationBearerKey{}, token), w, r, request)
 			}
 			auth := Authorization{op.id, op.policy, chi.URLParam(r, "orgId"), token}
@@ -78,12 +79,13 @@ func (s *strictServer) authorize(listener surface) server.StrictMiddlewareFunc {
 				return nil, err
 			}
 			response, err := next(context.WithValue(ctx, principalKey{}, principal), w, r, request)
-			if auth.OrganizationID != "" {
-				err = hideDenied(err)
-			}
-			return response, err
+			return response, scopedError(auth.OrganizationID, err)
 		}
 	}
+}
+
+func (s *strictServer) usesScopedCredential(op operation) bool {
+	return op.policy == "operations:read" || (op.id == "planAppRestart" && s.deps.Identity != nil)
 }
 
 func (s *strictServer) authorizeHuman(ctx context.Context, auth Authorization) (context.Context, ports.Principal, error) {
@@ -99,6 +101,13 @@ func (s *strictServer) authorizeHuman(ctx context.Context, auth Authorization) (
 		return ctx, ports.Principal{}, errcode.AUTH001
 	}
 	return ctx, principal, nil
+}
+
+func scopedError(organization string, err error) error {
+	if organization != "" {
+		return hideDenied(err)
+	}
+	return err
 }
 
 func hideDenied(err error) error {

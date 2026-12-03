@@ -61,6 +61,7 @@ message ControlDataMessage {
 message Hello {
   uint32 protocol_version = 1;
   uint32 min_protocol_version = 2;
+  // 같은 리비전 인스턴스의 교체를 지원하는 대상은 rollout.restart를 알린다.
   repeated string capabilities = 3;
   string installation_id = 4;
   string org_id = 5;
@@ -154,6 +155,7 @@ message ResourceObservation {
   bool data_reachable = 5;
   bool oom_killed = 6;
   optional uint32 last_exit_code = 7;
+  // 해당 인스턴스에서 런타임이 프로세스를 다시 띄운 횟수다.
   uint32 restart_count = 8;
   optional uint64 route_generation = 9;
   uint64 cpu_millicores = 10;
@@ -164,6 +166,7 @@ message ResourceObservation {
   string service_id = 15;
   string placement_id = 16;
   uint32 slot = 17;
+  // 세대와 applied_*는 저널의 마지막 성공 단계에서 가져온다.
   uint64 resource_generation = 18;
   bytes applied_work_digest = 19;
   repeated ResourceCondition conditions = 20;
@@ -235,6 +238,7 @@ message WorkReceipt {
   uint64 lease_fence = 13;
   ReportProof report_proof = 14;
   uint64 resource_generation = 15;
+  // 실행 중인 컨테이너 라벨과 별도로 이 시도의 펜스를 증명한다.
   uint64 resource_fence = 16;
   uint32 attempt = 17;
   VerifiedGitBuild verified_git_build = 18;
@@ -273,6 +277,7 @@ message HistoryRegression {
   oneof committed_evidence {
     HelloResult previous_checkpoint = 4;
     ReceiptAck previous_ack = 5;
+    SignedEnvelope previous_envelope = 6;
   }
 }
 

@@ -2,6 +2,7 @@
 package releases
 
 import (
+	"math"
 	"slices"
 	"time"
 
@@ -36,17 +37,20 @@ type Plan struct {
 	Generation  work.Generation
 	Fence       work.ResourceFence
 	Rollback    bool
+	Restart     bool
 	Deployments []Deployment
 }
 
 type TargetState struct {
-	Target   Target
-	Serving  Revision
-	Retained []Revision
+	Target         Target
+	Serving        Revision
+	AppliedOrdinal uint64
+	Retained       []Revision
 }
 
 type PlacementState struct {
 	LastHealthy     Revision
+	IssuedOrdinal   uint64
 	PreviousHealthy Revision
 	Targets         map[work.ID]TargetState
 }
@@ -63,6 +67,7 @@ const (
 	Verify
 	Shift
 	Drain
+	Restore
 )
 
 type Effect uint8
@@ -92,11 +97,14 @@ type Token struct {
 }
 
 type Command struct {
-	Token       Token
-	PlacementID work.ID
-	Desired     Revision
-	Previous    Revision
-	Exclusive   bool
+	Token           Token
+	PlacementID     work.ID
+	Desired         Revision
+	Previous        Revision
+	Exclusive       bool
+	Restart         bool
+	Ordinal         uint64
+	PreviousOrdinal uint64
 }
 
 type Result struct {
@@ -115,30 +123,42 @@ type TargetProgress struct {
 }
 
 type Run struct {
-	Plan           Plan
-	Progress       []TargetProgress
-	Results        []Result
-	Current        *Command
-	Status         Status
-	PlacementIndex int
-	TargetIndex    int
-	Shifted        int
-	Previous       Revision
-	UncertainAt    time.Time
+	Plan            Plan
+	Progress        []TargetProgress
+	Results         []Result
+	Current         *Command
+	Status          Status
+	PlacementIndex  int
+	TargetIndex     int
+	Shifted         int
+	Previous        Revision
+	PreviousOrdinal uint64
+	RestartOrdinals map[work.ID]uint64
+	UncertainAt     time.Time
 }
 
 func (s *State) Start(plan Plan) error {
 	if replay, err := s.checkStart(plan); replay || err != nil {
 		return err
 	}
-	if len(plan.Deployments) == 0 || plan.OperationID == (work.ID{}) || plan.Generation == 0 || plan.Fence == 0 {
+	if len(plan.Deployments) == 0 || plan.OperationID == (work.ID{}) || plan.Generation == 0 || plan.Fence == 0 || (plan.Restart && plan.Rollback) {
 		return errcode.RUN002
 	}
 	progress, err := s.validateDeployments(plan)
 	if err != nil {
 		return err
 	}
-	s.Run = &Run{Plan: clonePlan(plan), Progress: progress, Status: Pending}
+	run := &Run{Plan: clonePlan(plan), Progress: progress, Status: Pending}
+	if plan.Restart {
+		run.RestartOrdinals = make(map[work.ID]uint64, len(plan.Deployments))
+		for _, deployment := range plan.Deployments {
+			state := s.Placements[deployment.PlacementID]
+			state.IssuedOrdinal++
+			s.Placements[deployment.PlacementID] = state
+			run.RestartOrdinals[deployment.PlacementID] = state.IssuedOrdinal
+		}
+	}
+	s.Run = run
 	return nil
 }
 
@@ -173,6 +193,9 @@ func (s *State) validateDeployments(plan Plan) ([]TargetProgress, error) {
 		}
 		seen[id] = true
 		state := s.Placements[id]
+		if plan.Restart && !state.canRestart(deployment) {
+			return nil, errcode.RES002
+		}
 		if plan.Rollback && !state.protects(deployment.Revision) {
 			return nil, errcode.RUN002
 		}
@@ -187,6 +210,13 @@ func (s *State) validateDeployments(plan Plan) ([]TargetProgress, error) {
 		}
 	}
 	return progress, nil
+}
+
+func (s PlacementState) canRestart(deployment Deployment) bool {
+	return s.IssuedOrdinal < math.MaxUint64 && deployment.Revision == s.LastHealthy &&
+		len(s.Targets) == len(deployment.Targets) && !slices.ContainsFunc(deployment.Targets, func(target Target) bool {
+		return s.Targets[target.Ref.TargetID].Serving != deployment.Revision
+	})
 }
 
 func validateTargets(deployment Deployment, state PlacementState, resources map[work.ID]bool) error {
@@ -246,7 +276,7 @@ func clonePlan(plan Plan) Plan {
 
 func samePlan(a, b Plan) bool {
 	return a.OperationID == b.OperationID && a.Generation == b.Generation && a.Fence == b.Fence &&
-		a.Rollback == b.Rollback && slices.EqualFunc(a.Deployments, b.Deployments, func(a, b Deployment) bool {
+		a.Rollback == b.Rollback && a.Restart == b.Restart && slices.EqualFunc(a.Deployments, b.Deployments, func(a, b Deployment) bool {
 		return a.PlacementID == b.PlacementID && a.Revision == b.Revision && slices.Equal(a.Targets, b.Targets)
 	})
 }
