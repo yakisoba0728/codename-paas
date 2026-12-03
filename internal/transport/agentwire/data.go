@@ -10,6 +10,7 @@ import (
 )
 
 type (
+	DataStreamGrant = agentv1.DataStreamGrant
 	DataStreamHello = agentv1.DataStreamHello
 	SpoolCursor     = agentv1.SpoolCursor
 	LogAck          = agentv1.LogAck

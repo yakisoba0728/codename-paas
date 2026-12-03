@@ -191,6 +191,7 @@ func receive(ctx context.Context, s stream) (<-chan incoming, <-chan struct{}) {
 
 type relayState struct {
 	work          <-chan *agentwire.SignedEnvelope
+	logs          <-chan *agentwire.DataStreamGrant
 	started       bool
 	leaseSequence uint64
 }
@@ -209,6 +210,21 @@ func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
 				return nil
 			}
 			if err := g.relayInput(ctx, s, l, &state, input); err != nil {
+				return err
+			}
+		case grant, open := <-state.logs:
+			if !open {
+				state.logs = nil
+				continue
+			}
+			if grant == nil || grant.SessionId != l.checkpoint.SessionId ||
+				grant.AgentId != l.peer.Identity.AgentId || grant.TrustGeneration != l.checkpoint.TrustGeneration {
+				continue
+			}
+			if err := g.check(ctx, l.peer); err != nil {
+				return err
+			}
+			if err := s.Send(grant); err != nil {
 				return err
 			}
 		case envelope, open := <-state.work:
@@ -233,6 +249,9 @@ func (g *Gateway) relayInput(ctx context.Context, s stream, l live, state *relay
 	if !state.started && state.leaseSequence > 0 {
 		state.started = true
 		state.work = g.Relay.Work(ctx, l.scope())
+		if g.Logs != nil && g.LogGrants != nil {
+			state.logs = g.LogGrants(ctx, l.scope())
+		}
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/subtle"
 	"math"
 	"time"
 
@@ -17,9 +18,9 @@ import (
 type LogScope struct {
 	Application, Service, Operation ports.ID
 	KeyID                           string
-	NodeKey                         ed25519.PublicKey
+	NodeKey, GrantKey               ed25519.PublicKey
+	Grant                           *agentwire.DataStreamGrant
 	Challenge                       ports.SessionChallenge
-	ExpiresAt                       time.Time
 	Kind                            agentwire.LogStreamKind
 }
 
@@ -88,7 +89,7 @@ func workerLogHandler(installation ports.ID, grants LogGrantResolver, store logS
 			return 0, cpipc.ErrDenied
 		}
 		scope, err := grants(ctx, request)
-		if err != nil || !scope.ExpiresAt.After(time.Now()) || scope.Application == (ports.ID{}) {
+		if err != nil || !validLogGrant(scope, request, time.Now()) {
 			return 0, cpipc.ErrDenied
 		}
 		var message agentwire.Message = new(agentwire.LogBatch)
@@ -111,6 +112,22 @@ func workerLogHandler(installation ports.ID, grants LogGrantResolver, store logS
 		}
 		return uint64(page.End), nil
 	}
+}
+
+func validLogGrant(scope LogScope, request cpipc.LogRequest, now time.Time) bool {
+	grant := scope.Grant
+	if grant == nil || grant.Cursor == nil || grant.Cursor.NextOffset > math.MaxInt64 ||
+		grant.Cursor.SpoolEpoch != request.Epoch.String() || grant.SessionId != request.Session.SessionID.String() ||
+		grant.AgentId != request.Session.AgentID.String() || grant.TrustGeneration != uint64(request.Session.TrustGeneration) ||
+		grant.ApplicationId != scope.Application.String() || scope.Application == (ports.ID{}) ||
+		grant.OperationId != optionalLogID(scope.Operation) || grant.StreamId == "" || grant.KeyId == "" ||
+		grant.IssuedAt.CheckValid() != nil || grant.ExpiresAt.CheckValid() != nil ||
+		subtle.ConstantTimeCompare(grant.Grant, request.Grant) != 1 {
+		return false
+	}
+	start, end := grant.IssuedAt.AsTime(), grant.ExpiresAt.AsTime()
+	return !start.After(now) && end.After(now) && end.Sub(start) <= time.Minute &&
+		agentwire.VerifyLogGrantSignature(grant, scope.GrantKey) == nil
 }
 
 func verifiedLogPage(request cpipc.LogRequest, source LogScope, frame agentwire.Message) (ports.LogPage, error) {
@@ -141,6 +158,9 @@ func verifiedLogPage(request cpipc.LogRequest, source LogScope, frame agentwire.
 			return ports.LogPage{}, cpipc.ErrDenied
 		}
 	default:
+		return ports.LogPage{}, cpipc.ErrDenied
+	}
+	if page.Start < int64(source.Grant.Cursor.NextOffset) {
 		return ports.LogPage{}, cpipc.ErrDenied
 	}
 	return page, nil
