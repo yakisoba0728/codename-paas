@@ -2,7 +2,7 @@
 SELECT r.id, coalesce(r.name::text, r.id::text)::text AS name, r.created_at, r.updated_at,
     r.route_generation::bigint AS route_generation, r.observed_generation::bigint AS observed_generation, r.last_probe_at, r.certificate_expires_at,
     r.pending_change, r.pending_operation_id, r.pending_exposure_mode, r.pending_tunnel_id,
-    c.token AS ownership_token, c.expires_at AS ownership_expires_at, r.tls_termination, r.application_id, s.name::text AS service,
+    r.tls_termination, r.application_id, s.name::text AS service,
     r.host::text, r.port_name::text, r.exposure_mode, r.tunnel_id, r.dns_mode, r.account_id,
     r.routing_mode, ARRAY(SELECT g.group_id FROM route_groups g WHERE g.org_id=r.org_id AND g.route_id=r.id
         AND g.group_id<>r.selected_group_id ORDER BY g.group_id)::uuid[] AS other_groups, r.selected_group_id,
@@ -14,9 +14,6 @@ SELECT r.id, coalesce(r.name::text, r.id::text)::text AS name, r.created_at, r.u
 FROM routes r
 JOIN services s ON (s.org_id,s.project_id,s.environment_id,s.application_id,s.id) =
     (r.org_id,r.project_id,r.environment_id,r.application_id,r.service_id)
-LEFT JOIN route_dns_challenges c ON (c.org_id,c.host)=(r.org_id,r.host)
-    AND r.dns_mode='manual' AND c.expires_at > clock_timestamp()
-    AND NOT EXISTS (SELECT FROM host_reservations h WHERE (h.org_id,h.host)=(r.org_id,r.host))
 WHERE r.org_id = $1 AND r.project_id = $2 AND r.environment_id = $3
     AND (sqlc.narg(id)::uuid IS NULL OR r.id = sqlc.narg(id))
     AND (sqlc.narg(application_id)::uuid IS NULL OR r.application_id = sqlc.narg(application_id))
@@ -26,6 +23,17 @@ WHERE r.org_id = $1 AND r.project_id = $2 AND r.environment_id = $3
     AND r.created_at <= sqlc.arg(as_of)
     AND (sqlc.narg(before_id)::uuid IS NULL OR (r.created_at,r.id) > (sqlc.narg(before_time)::timestamptz,sqlc.narg(before_id)))
 ORDER BY r.created_at, r.id LIMIT sqlc.arg(page_limit);
+
+-- name: ReadPendingRoute :one
+SELECT p.subject_id, p.created_at, p.typed_input, c.token, c.issued_at, c.expires_at
+FROM change_plans p
+JOIN route_dns_challenges c ON c.org_id=p.org_id AND c.host::text=p.typed_input->'spec'->>'host'
+WHERE (p.org_id,p.project_id,p.environment_id)=(sqlc.arg(org_id),sqlc.arg(project_id),sqlc.arg(environment_id))
+    AND p.subject_id=sqlc.arg(route_id) AND p.action='planRouteSet' AND p.base_generation=0
+    AND p.phase IN ('Ready','AwaitingApproval') AND p.typed_input->'spec'->'dns'->>'mode'='manual'
+    AND p.created_at<=sqlc.arg(as_of) AND p.expires_at>now() AND c.expires_at>now()
+    AND NOT EXISTS (SELECT FROM host_reservations h WHERE (h.org_id,h.host)=(c.org_id,c.host))
+ORDER BY p.created_at DESC,p.id DESC LIMIT 1;
 
 -- name: ReadTunnels :many
 SELECT id, coalesce(name::text, id::text)::text AS name, created_at, updated_at,

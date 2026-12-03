@@ -353,6 +353,15 @@ func (f *edgeProviderFixture) checkRoutePlans(t *testing.T) {
 		ownership.TxtName != "_codename-verify.verified-route.example.test" {
 		t.Fatal("route challenges must be scoped and reused")
 	}
+	resource := path + "/" + first.Spec.SubjectRef.Uid.String()
+	t.Run("OwnershipChallenge", func(t *testing.T) {
+		var draft server.Route
+		f.call(t, false, "GET", resource, f.token, nil, 200, &draft)
+		if draft.Status == nil || draft.Status.Phase != server.CommonPhasePending ||
+			draft.Status.OwnershipChallenge == nil || *draft.Status.OwnershipChallenge != *ownership {
+			t.Fatal("첫 수동 DNS 결속 대기 라우트에 현재 소유 증명이 없습니다")
+		}
+	})
 	f.recording.txt = ownership.TxtValue
 	f.apply(t, first, 422)
 	f.recording.routeProof = true
@@ -360,8 +369,10 @@ func (f *edgeProviderFixture) checkRoutePlans(t *testing.T) {
 	f.publishNotice(t, f.notice(t, model.OperationID(op.Metadata.Uid)))
 	f.checkRouteExecution(t, first, 1, false)
 	var route server.Route
-	resource := path + "/" + first.Spec.SubjectRef.Uid.String()
 	f.call(t, false, "GET", resource, f.token, nil, 200, &route)
+	if route.Status.OwnershipChallenge != nil {
+		t.Fatal("결속을 마친 라우트에 소비한 소유 증명이 남았습니다")
+	}
 	remove := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 1}, 201)
 	deleted := f.apply(t, remove, 202)
 	deletionNotice := f.notice(t, model.OperationID(deleted.Metadata.Uid))

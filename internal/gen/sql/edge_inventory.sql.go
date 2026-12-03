@@ -79,6 +79,55 @@ func (q *Queries) ReadNotificationChannels(ctx context.Context, arg ReadNotifica
 	return items, nil
 }
 
+const readPendingRoute = `-- name: ReadPendingRoute :one
+SELECT p.subject_id, p.created_at, p.typed_input, c.token, c.issued_at, c.expires_at
+FROM change_plans p
+JOIN route_dns_challenges c ON c.org_id=p.org_id AND c.host::text=p.typed_input->'spec'->>'host'
+WHERE (p.org_id,p.project_id,p.environment_id)=($1,$2,$3)
+    AND p.subject_id=$4 AND p.action='planRouteSet' AND p.base_generation=0
+    AND p.phase IN ('Ready','AwaitingApproval') AND p.typed_input->'spec'->'dns'->>'mode'='manual'
+    AND p.created_at<=$5 AND p.expires_at>now() AND c.expires_at>now()
+    AND NOT EXISTS (SELECT FROM host_reservations h WHERE (h.org_id,h.host)=(c.org_id,c.host))
+ORDER BY p.created_at DESC,p.id DESC LIMIT 1
+`
+
+type ReadPendingRouteParams struct {
+	OrgID         pgtype.UUID
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+	RouteID       pgtype.UUID
+	AsOf          pgtype.Timestamptz
+}
+
+type ReadPendingRouteRow struct {
+	SubjectID  pgtype.UUID
+	CreatedAt  pgtype.Timestamptz
+	TypedInput []byte
+	Token      string
+	IssuedAt   pgtype.Timestamptz
+	ExpiresAt  pgtype.Timestamptz
+}
+
+func (q *Queries) ReadPendingRoute(ctx context.Context, arg ReadPendingRouteParams) (ReadPendingRouteRow, error) {
+	row := q.db.QueryRow(ctx, readPendingRoute,
+		arg.OrgID,
+		arg.ProjectID,
+		arg.EnvironmentID,
+		arg.RouteID,
+		arg.AsOf,
+	)
+	var i ReadPendingRouteRow
+	err := row.Scan(
+		&i.SubjectID,
+		&i.CreatedAt,
+		&i.TypedInput,
+		&i.Token,
+		&i.IssuedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const readProviderAccounts = `-- name: ReadProviderAccounts :many
 SELECT a.id, a.name::text, a.created_at, a.updated_at, a.generation::bigint, a.provider_type, a.provider_account_id,
     a.credential_version_id, a.scope_verified_at, a.active, a.scope_check_outcome, a.scope_checked_at,
@@ -163,7 +212,7 @@ const readRoutes = `-- name: ReadRoutes :many
 SELECT r.id, coalesce(r.name::text, r.id::text)::text AS name, r.created_at, r.updated_at,
     r.route_generation::bigint AS route_generation, r.observed_generation::bigint AS observed_generation, r.last_probe_at, r.certificate_expires_at,
     r.pending_change, r.pending_operation_id, r.pending_exposure_mode, r.pending_tunnel_id,
-    c.token AS ownership_token, c.expires_at AS ownership_expires_at, r.tls_termination, r.application_id, s.name::text AS service,
+    r.tls_termination, r.application_id, s.name::text AS service,
     r.host::text, r.port_name::text, r.exposure_mode, r.tunnel_id, r.dns_mode, r.account_id,
     r.routing_mode, ARRAY(SELECT g.group_id FROM route_groups g WHERE g.org_id=r.org_id AND g.route_id=r.id
         AND g.group_id<>r.selected_group_id ORDER BY g.group_id)::uuid[] AS other_groups, r.selected_group_id,
@@ -175,9 +224,6 @@ SELECT r.id, coalesce(r.name::text, r.id::text)::text AS name, r.created_at, r.u
 FROM routes r
 JOIN services s ON (s.org_id,s.project_id,s.environment_id,s.application_id,s.id) =
     (r.org_id,r.project_id,r.environment_id,r.application_id,r.service_id)
-LEFT JOIN route_dns_challenges c ON (c.org_id,c.host)=(r.org_id,r.host)
-    AND r.dns_mode='manual' AND c.expires_at > clock_timestamp()
-    AND NOT EXISTS (SELECT FROM host_reservations h WHERE (h.org_id,h.host)=(r.org_id,r.host))
 WHERE r.org_id = $1 AND r.project_id = $2 AND r.environment_id = $3
     AND ($4::uuid IS NULL OR r.id = $4)
     AND ($5::uuid IS NULL OR r.application_id = $5)
@@ -216,8 +262,6 @@ type ReadRoutesRow struct {
 	PendingOperationID   pgtype.UUID
 	PendingExposureMode  pgtype.Text
 	PendingTunnelID      pgtype.UUID
-	OwnershipToken       pgtype.Text
-	OwnershipExpiresAt   pgtype.Timestamptz
 	TlsTermination       pgtype.Text
 	ApplicationID        pgtype.UUID
 	Service              string
@@ -267,8 +311,6 @@ func (q *Queries) ReadRoutes(ctx context.Context, arg ReadRoutesParams) ([]ReadR
 			&i.PendingOperationID,
 			&i.PendingExposureMode,
 			&i.PendingTunnelID,
-			&i.OwnershipToken,
-			&i.OwnershipExpiresAt,
 			&i.TlsTermination,
 			&i.ApplicationID,
 			&i.Service,
