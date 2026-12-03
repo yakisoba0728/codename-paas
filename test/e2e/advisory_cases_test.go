@@ -77,11 +77,11 @@ func page(t *testing.T, reply apiReply, own string, foreign ...string) {
 	t.Helper()
 	allowed(t, reply, http.StatusOK)
 	if own != "" && !bytes.Contains(reply.body, []byte(own)) {
-		t.Errorf("%s %s: the list misses the caller's own %s", reply.method, reply.path, own)
+		t.Errorf("%s %s: the list misses the caller's own %s", reply.method, redacted(reply.path), redacted(own))
 	}
 	for _, value := range foreign {
 		if bytes.Contains(reply.body, []byte(value)) {
-			t.Errorf("%s %s: the list names a victim resource %s", reply.method, reply.path, value)
+			t.Errorf("%s %s: the list names a victim resource %s", reply.method, redacted(reply.path), redacted(value))
 		}
 	}
 }

@@ -125,15 +125,17 @@ func (s *fullStack) addServer(t *testing.T, name string) (registered, target wor
 func (s *fullStack) stepUp(t *testing.T, operation string, target work.ID, digest work.Digest) string {
 	t.Helper()
 	proof := s.api.stepUpFor(t, s.owner.session, s.owner.totp, operation, s.org, work.ID{}, target, digest)
-	s.canary([]byte(proof))
+	s.canary("step-up proof", []byte(proof))
 	return proof
 }
 
-// canary keeps a credential the fixture handled, which no role log, agent output or stored row may carry.
-func (s *fullStack) canary(secret []byte) {
+// canary keeps a credential the fixture handled, which no role log, agent output, stored row or reply may carry, and
+// lists it with its kind for the harness's output.
+func (s *fullStack) canary(kind string, secret []byte) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.canaries = append(s.canaries, bytes.Clone(secret))
+	s.mu.Unlock()
+	runSecrets.keep(kind, secret)
 }
 
 // enrollmentGrant is what the owner hands the installer of one node: the one-time token, the address to enroll at and
@@ -162,9 +164,11 @@ func (s *fullStack) grantEnrollment(t *testing.T, registered work.ID) enrollment
 			Kind string `json:"kind"`
 		} `json:"metadata"`
 	}
-	decode(t, s.api.call(t, http.MethodPost, "/api/v1/organizations/"+s.org+"/tokens", s.owner.session, body, idempotentWith(proof)),
-		http.StatusCreated, "issue an enrollment token", &issued)
-	s.canary([]byte(issued.Token))
+	reply := s.api.call(t, http.MethodPost, "/api/v1/organizations/"+s.org+"/tokens", s.owner.session, body, idempotentWith(proof))
+	decode(t, reply, http.StatusCreated, "issue an enrollment token", &issued)
+	s.canary("enrollment token", []byte(issued.Token))
+	// The reply issues the token: it may carry that credential and no other.
+	s.scanReply(t, reply, []byte(issued.Token))
 	if !strings.HasPrefix(issued.Token, "cdn_et_") || issued.Metadata.Kind != "enrollment" ||
 		issued.EnrollmentURL != "https://"+s.enrollment() || issued.CAFingerprint != "sha256:"+s.nodeCAFingerprint().String() {
 		t.Fatalf("enrollment token metadata: kind %q, address %q, CA %q", issued.Metadata.Kind, issued.EnrollmentURL, issued.CAFingerprint)
@@ -252,7 +256,7 @@ func (s *fullStack) enrollNode(t *testing.T, name string, daemon testkit.DinDNod
 	run.tokenOutsideProcessTable(t, grant.token)
 	node.approve(t, run.fingerprint(t))
 	if code := run.exit(t); code != 0 || !bytes.Contains(run.text(), []byte("enrolled as agent "+node.agent.String())) {
-		t.Fatalf("approved enrollment: exit %d: %s", code, run.text())
+		t.Fatalf("approved enrollment: exit %d: %s", code, redacted(run.text()))
 	}
 	node.connect(t)
 	return node
@@ -366,7 +370,7 @@ func (s *fullStack) startAgent(t *testing.T, name string, start func(io.Writer) 
 	s.t.Cleanup(func() {
 		run.stop()
 		if s.t.Failed() {
-			s.t.Logf("%s output:\n%s", name, run.text())
+			showOutput(s.t, name+" output", run.text())
 		}
 	})
 	return run
@@ -396,11 +400,11 @@ func (r *agentProcess) until(t *testing.T, what string, done func() bool) {
 		case <-tick.C:
 		case <-r.done:
 			if !done() {
-				t.Fatalf("waiting for %s: %s ended: %v: %s", what, r.name, r.err, r.text())
+				t.Fatalf("waiting for %s: %s ended: %v: %s", what, r.name, r.err, redacted(r.text()))
 			}
 			return
 		case <-deadline.C:
-			t.Fatalf("waiting for %s: not reached in %s: %s", what, enrollmentPatience, r.text())
+			t.Fatalf("waiting for %s: not reached in %s: %s", what, enrollmentPatience, redacted(r.text()))
 		case <-t.Context().Done():
 			t.Fatalf("waiting for %s: %v", what, t.Context().Err())
 		}
@@ -421,7 +425,7 @@ func (r *agentProcess) exit(t *testing.T) int {
 	select {
 	case <-r.done:
 	case <-timer.C:
-		t.Fatalf("%s did not finish: %s", r.name, r.text())
+		t.Fatalf("%s did not finish: %s", r.name, redacted(r.text()))
 	}
 	if r.err == nil {
 		return 0
@@ -454,7 +458,7 @@ func (r *agentProcess) fingerprint(t *testing.T) work.Digest {
 	t.Helper()
 	match := enrollmentFingerprint.FindSubmatch(r.text())
 	if match == nil {
-		t.Fatalf("%s printed no fingerprint: %s", r.name, r.text())
+		t.Fatalf("%s printed no fingerprint: %s", r.name, redacted(r.text()))
 	}
 	var digest work.Digest
 	if _, err := hex.Decode(digest[:], match[1]); err != nil {
@@ -471,9 +475,26 @@ func (r *agentProcess) tokenOutsideProcessTable(t *testing.T, token []byte) {
 	require(t, err)
 	environment, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", r.process.Pid))
 	require(t, err)
-	if !bytes.HasSuffix(arguments, []byte("/codename-agent\x00enroll\x00")) || bytes.Contains(arguments, token) ||
-		bytes.Contains(environment, token) {
-		t.Fatalf("%s carries the token in its arguments or environment: %q", r.name, arguments)
+	r.checkProcessTable(t, arguments, environment, token)
+}
+
+// checkProcessTable requires the arguments of the enrollment command and that neither they nor the environment carry
+// the token. A failure names where the token showed, never the arguments or the environment themselves.
+func (r *agentProcess) checkProcessTable(t *testing.T, arguments, environment, token []byte) {
+	t.Helper()
+	var where []string
+	if bytes.Contains(arguments, token) {
+		where = append(where, "arguments")
+	}
+	if bytes.Contains(environment, token) {
+		where = append(where, "environment")
+	}
+	if len(where) > 0 {
+		t.Fatalf("%s carries the enrollment token in its %s", r.name, strings.Join(where, " and "))
+	}
+	if !bytes.HasSuffix(arguments, []byte("/codename-agent\x00enroll\x00")) {
+		t.Fatalf("%s runs with %d arguments, not as the shipped agent's enroll command: %s", r.name,
+			bytes.Count(arguments, []byte{0}), redacted(bytes.ReplaceAll(arguments, []byte{0}, []byte{' '})))
 	}
 }
 
@@ -490,35 +511,47 @@ func (s *fullStack) issuance(t *testing.T) map[string]int {
 	return counts
 }
 
+// credentials are the credentials no role log, agent output, stored row or reply may carry: the canaries and the
+// owner's.
+func (s *fullStack) credentials() [][]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append(slices.Clone(s.canaries), s.owner.secrets()...)
+}
+
+// leaksIn names each credential that body, read from where, carries: by its label, never by its value.
+func (s *fullStack) leaksIn(where string, body []byte) []string {
+	var leaks []string
+	for _, secret := range s.credentials() {
+		if len(secret) > 0 && bytes.Contains(body, secret) {
+			leaks = append(leaks, runSecrets.label(secret)+" in "+where)
+		}
+	}
+	return leaks
+}
+
 // leakedCanaries names where a credential the fixture handled shows up: in a role log, an agent's output, or a stored
 // enrollment or audit row.
 func (s *fullStack) leakedCanaries(t *testing.T) []string {
 	t.Helper()
+	secrets := s.credentials()
 	s.mu.Lock()
-	secrets := append(slices.Clone(s.canaries), s.owner.secrets()...)
 	agents := slices.Clone(s.agents)
 	s.mu.Unlock()
 	var leaks []string
-	scan := func(where string, body []byte) {
-		for index, secret := range secrets {
-			if len(secret) > 0 && bytes.Contains(body, secret) {
-				leaks = append(leaks, fmt.Sprintf("credential %d in %s", index, where))
-			}
-		}
-	}
 	for _, role := range []string{"signer", "worker", "gateway", "api"} {
-		scan(role+" log", s.logs(role))
+		leaks = append(leaks, s.leaksIn(role+" log", s.logs(role))...)
 	}
 	for _, run := range agents {
-		scan(run.name+" output", run.text())
+		leaks = append(leaks, s.leaksIn(run.name+" output", run.text())...)
 	}
-	for index, secret := range secrets {
+	for _, secret := range secrets {
 		var stored int
 		require(t, s.admin.QueryRow(s.ctx, `SELECT count(*) FROM (SELECT to_jsonb(e)::text AS body FROM codename.enrollments e
 UNION ALL SELECT to_jsonb(a)::text FROM codename.installation_audit a UNION ALL SELECT to_jsonb(a)::text FROM codename.audit_events a) row
 WHERE position($1 in body) > 0`, string(secret)).Scan(&stored))
 		if len(secret) > 0 && stored > 0 {
-			leaks = append(leaks, fmt.Sprintf("credential %d in %d stored rows", index, stored))
+			leaks = append(leaks, fmt.Sprintf("%s in %d stored rows", runSecrets.label(secret), stored))
 		}
 	}
 	return leaks
@@ -555,7 +588,7 @@ func TestStackEnrollsANode(t *testing.T) {
 		t.Errorf("issued to nodes: %v, want one agent with one certificate", issued)
 	}
 	if !node.session.running() {
-		t.Fatalf("the session ended: %s", node.session.text())
+		t.Fatalf("the session ended: %s", redacted(node.session.text()))
 	}
 	if leaks := s.leakedCanaries(t); len(leaks) > 0 {
 		t.Errorf("credentials leaked: %v", leaks)

@@ -46,7 +46,7 @@ func managementCases() []advisoryCase {
 			allowed(t, reply, http.StatusOK)
 			inert(t, reply)
 			if !bytes.Contains(reply.body, []byte(`"kind":"end"`)) {
-				t.Errorf("%s %s: the stream did not end with its own record: %s", reply.method, reply.path, truncated(reply.body))
+				t.Errorf("%s %s: the stream did not end with its own record: %s", reply.method, redacted(reply.path), truncated(reply.body))
 			}
 		}, func(t *testing.T, h *advisoryHarness) { h.streamOrigin(t) }},
 		{"GHSA-mw6q-2hmg-mhxv", func(t *testing.T, h *advisoryHarness) {
@@ -231,6 +231,6 @@ func inert(t *testing.T, reply apiReply) {
 		reply.header.Get("X-Content-Type-Options") != "nosniff" ||
 		!strings.Contains(policy, "default-src 'none'") || !strings.Contains(policy, "frame-ancestors 'none'") {
 		t.Errorf("%s %s: answer is not inert JSON: Content-Type %q, X-Content-Type-Options %q, Content-Security-Policy %q",
-			reply.method, reply.path, reply.header.Get("Content-Type"), reply.header.Get("X-Content-Type-Options"), policy)
+			reply.method, redacted(reply.path), reply.header.Get("Content-Type"), reply.header.Get("X-Content-Type-Options"), policy)
 	}
 }

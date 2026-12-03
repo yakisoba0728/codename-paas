@@ -136,7 +136,7 @@ func startVerifyPeer(t *testing.T, directory string, uid int, bindings []verifyB
 	t.Cleanup(func() {
 		report, err := peer.stop(ctx, true)
 		if err != nil {
-			t.Errorf("webhook verification peer: %v: %s%s", err, report, peer.stderr.String())
+			t.Errorf("webhook verification peer: %v: %s%s", err, redacted(report), redacted(peer.stderr.String()))
 		} else if len(report) > 0 {
 			t.Logf("webhook verification peer: %s", bytes.TrimSpace(report))
 		}
@@ -152,7 +152,7 @@ func startVerifyPeer(t *testing.T, directory string, uid int, bindings []verifyB
 	go func() {
 		line, err := peer.lines.ReadBytes('\n')
 		if err == nil && string(bytes.TrimSpace(line)) != `{"ready":true}` {
-			err = errors.New("unexpected first line " + strconv.Quote(string(line)))
+			err = errors.New("unexpected first line " + strconv.Quote(redacted(line)))
 		}
 		ready <- err
 	}()
@@ -165,7 +165,7 @@ func startVerifyPeer(t *testing.T, directory string, uid int, bindings []verifyB
 	}
 	if err != nil {
 		_, _ = peer.stop(ctx, false)
-		t.Fatalf("webhook verification peer did not start: %v: %s", err, peer.stderr.String())
+		t.Fatalf("webhook verification peer did not start: %v: %s", err, redacted(peer.stderr.String()))
 	}
 	return directory + "/github-verify.sock"
 }

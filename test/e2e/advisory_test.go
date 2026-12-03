@@ -107,7 +107,7 @@ func newAdvisoryHarness(t *testing.T) *advisoryHarness {
 	require(t, os.Chmod(dir, 0o700))
 	plane, ready := startControlPlane(t, t.Context(), dir)
 	h := &advisoryHarness{plane: plane, ready: ready}
-	h.secrets = append(h.secrets, []byte(ready.SetupToken))
+	h.secret("setup token", []byte(ready.SetupToken))
 	h.api = newManagementClient(t, ready)
 	h.logs = &apiLogs{}
 	stop := runAPIRole(t, ready.Env, h.logs)
@@ -145,7 +145,7 @@ func (h *advisoryHarness) webhookEnvironment(t *testing.T, dir string) map[strin
 	h.webhook = "http://" + address
 	// The worker verifies each delivery at receipt with the hook's secret; the peer holds the own organization's.
 	h.hookKey = rand.Text()
-	h.secrets = append(h.secrets, []byte(h.hookKey))
+	h.secret("webhook key", []byte(h.hookKey))
 	verify := startVerifyPeer(t, filepath.Join(dir, "verify"), intakeWorker,
 		[]verifyBinding{{Organization: h.own.Org, Version: h.own.Versions["webhook"], Key: h.hookKey}})
 	env := map[string]string{"CODENAME_WEBHOOK_ADDRESS": address, "CODENAME_GITHUB_WORKER_UID": strconv.Itoa(intakeWorker),
@@ -169,8 +169,8 @@ WHERE u.account_name=$1 AND s.revoked_at IS NULL ORDER BY s.authenticated_at DES
 	require(t, err)
 	h.victim, err = p.seedTenant("", "", "", "victim", 2)
 	require(t, err)
-	h.secrets = append(h.secrets, h.own.secrets()...)
-	h.secrets = append(h.secrets, h.victim.secrets()...)
+	h.secret("planted own value", h.own.secrets()...)
+	h.secret("planted victim value", h.victim.secrets()...)
 }
 
 // advisoryRecord is what one binding observed: each request and its answer, and the effect check.
@@ -190,21 +190,31 @@ type observation struct {
 	Code      string `json:"code,omitempty"`
 }
 
+// secret keeps credentials and planted values of one kind, which no reply and no API log line may carry, and lists
+// them for the harness's output.
+func (h *advisoryHarness) secret(kind string, values ...[]byte) {
+	h.secrets = append(h.secrets, values...)
+	runSecrets.keep(kind, values...)
+}
+
+// flush writes the binding's observation record to the evidence sink and ends the record.
+func (h *advisoryHarness) flush(t *testing.T) {
+	h.record.Failed = t.Failed()
+	if h.sink != nil {
+		line, err := json.Marshal(h.record)
+		if err == nil {
+			_, err = h.sink.Write(append(line, '\n'))
+		}
+		if err != nil {
+			t.Errorf("observation record: %v", err)
+		}
+	}
+	h.record = nil
+}
+
 func (h *advisoryHarness) run(t *testing.T, advisory advisoryCase) {
 	h.record, h.memo = &advisoryRecord{Test: t.Name()}, map[string]string{}
-	defer func() {
-		h.record.Failed = t.Failed()
-		if h.sink != nil {
-			line, err := json.Marshal(h.record)
-			if err == nil {
-				_, err = h.sink.Write(append(line, '\n'))
-			}
-			if err != nil {
-				t.Errorf("observation record: %v", err)
-			}
-		}
-		h.record = nil
-	}()
+	defer h.flush(t)
 	require(t, h.plane.resetMeters(h.own.Org))
 	if advisory.control != nil {
 		advisory.control(t, h)
@@ -284,13 +294,13 @@ func (a actor) send(t *testing.T, label, method, path string, body any, headers 
 func (h *advisoryHarness) observe(t *testing.T, principal, label string, reply apiReply) {
 	t.Helper()
 	if h.record != nil {
-		h.record.Observations = append(h.record.Observations, observation{Phase: "control", Principal: principal, Request: label,
-			Method: reply.method, Status: reply.status, Code: reply.code})
-		t.Logf("%s: %s %s %s -> HTTP %d %s", principal, label, reply.method, reply.path, reply.status, reply.code)
+		h.record.Observations = append(h.record.Observations, observation{Phase: "control", Principal: principal,
+			Request: redacted(label), Method: reply.method, Status: reply.status, Code: reply.code})
+		t.Logf("%s: %s %s %s -> HTTP %d %s", principal, redacted(label), reply.method, redacted(reply.path), reply.status, reply.code)
 	}
 	for _, value := range h.secrets {
 		if bytes.Contains(reply.body, value) {
-			t.Fatalf("%s: response carries a credential or planted secret", label)
+			t.Fatalf("%s: response carries %s", redacted(label), runSecrets.label(value))
 		}
 	}
 }
@@ -304,7 +314,7 @@ func idempotent() map[string]string {
 func refused(t *testing.T, reply apiReply, status int, code string) {
 	t.Helper()
 	if reply.status != status || reply.code != code {
-		t.Errorf("%s %s: HTTP %d %s, want %d %s: %s", reply.method, reply.path, reply.status, reply.code, status, code, truncated(reply.body))
+		t.Errorf("%s %s: HTTP %d %s, want %d %s: %s", reply.method, redacted(reply.path), reply.status, reply.code, status, code, truncated(reply.body))
 	}
 }
 
@@ -317,15 +327,17 @@ func hidden(t *testing.T, reply apiReply) {
 func allowed(t *testing.T, reply apiReply, status int) {
 	t.Helper()
 	if reply.status != status {
-		t.Errorf("%s %s: HTTP %d %s, want %d: %s", reply.method, reply.path, reply.status, reply.code, status, truncated(reply.body))
+		t.Errorf("%s %s: HTTP %d %s, want %d: %s", reply.method, redacted(reply.path), reply.status, reply.code, status, truncated(reply.body))
 	}
 }
 
+// truncated shows a reply body redacted, cut after 600 bytes.
 func truncated(body []byte) string {
-	if len(body) > 600 {
-		return string(body[:600]) + "…"
+	shown := redacted(body)
+	if len(shown) > 600 {
+		return shown[:600] + "…"
 	}
-	return string(body)
+	return shown
 }
 
 // apiLogs keeps the API role's structured log for the secret scan.
@@ -396,18 +408,20 @@ func runAPIRole(t *testing.T, env map[string]string, logs *apiLogs) (stop func()
 	case <-started:
 	case code := <-done:
 		done <- code
-		t.Fatalf("API role exited %d before it started: %s", code, logs.text())
+		t.Fatalf("API role exited %d before it started: %s", code, redacted(logs.text()))
 	case <-timer.C:
-		t.Fatalf("API role did not log its started phase: %s", logs.text())
+		t.Fatalf("API role did not log its started phase: %s", redacted(logs.text()))
 	}
 	return stop
 }
 
-// managementClient calls the management API over HTTPS and the bootstrap API over its Unix socket.
+// managementClient calls the management API over HTTPS and the bootstrap API over its Unix socket. inspect, when set,
+// sees every reply before the caller does.
 type managementClient struct {
-	origin string
-	remote *http.Client
-	local  *http.Client
+	origin  string
+	remote  *http.Client
+	local   *http.Client
+	inspect func(*testing.T, apiReply)
 }
 
 type apiReply struct {
@@ -495,9 +509,12 @@ func (c *managementClient) send(t *testing.T, client *http.Client, base, method,
 		if json.Unmarshal(data, &problem) == nil {
 			reply.code = problem.Code
 			if problem.RequestID != reply.requestID {
-				t.Fatalf("%s %s: problem requestId %q, header %q", method, path, problem.RequestID, reply.requestID)
+				t.Fatalf("%s %s: problem requestId %q, header %q", method, redacted(path), problem.RequestID, reply.requestID)
 			}
 		}
+	}
+	if c.inspect != nil {
+		c.inspect(t, reply)
 	}
 	return reply
 }
@@ -542,7 +559,7 @@ func (a *authenticator) code(t *testing.T) string {
 func decode(t *testing.T, reply apiReply, status int, what string, into any) {
 	t.Helper()
 	if reply.status != status {
-		t.Fatalf("%s: %s %s HTTP %d (%s), want %d: %s", what, reply.method, reply.path, reply.status, reply.code, status, truncated(reply.body))
+		t.Fatalf("%s: %s %s HTTP %d (%s), want %d: %s", what, reply.method, redacted(reply.path), reply.status, reply.code, status, truncated(reply.body))
 	}
 	if into != nil {
 		require(t, json.Unmarshal(reply.body, into))
@@ -569,6 +586,7 @@ func (o ownerAccount) secrets() [][]byte {
 func (c *managementClient) approveOwner(t *testing.T, setupToken, account string) ownerAccount {
 	t.Helper()
 	owner := ownerAccount{password: rand.Text()}
+	runSecrets.keep("owner credential", []byte(owner.password))
 	decode(t, c.bootstrap(t, http.MethodGet, "/api/v1/bootstrap/status", "", nil), 200, "bootstrap status", nil)
 	var challenge struct {
 		ChallengeID string `json:"challengeId"`
@@ -579,6 +597,7 @@ func (c *managementClient) approveOwner(t *testing.T, setupToken, account string
 	uri, err := url.Parse(challenge.TotpURI)
 	require(t, err)
 	owner.totpSecret = uri.Query().Get("secret")
+	runSecrets.keep("owner credential", []byte(owner.totpSecret))
 	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(owner.totpSecret)
 	require(t, err)
 	owner.totp = &authenticator{key: key}
@@ -588,18 +607,23 @@ func (c *managementClient) approveOwner(t *testing.T, setupToken, account string
 	decode(t, c.bootstrap(t, http.MethodPost, "/api/v1/bootstrap/complete", setupToken,
 		map[string]string{"challengeId": challenge.ChallengeID, "totp": owner.totp.code(t)}), 200, "bootstrap complete", &result)
 	owner.recoveryCodes = result.RecoveryCodes
+	for _, code := range owner.recoveryCodes {
+		runSecrets.keep("owner credential", []byte(code))
+	}
 	var login struct {
 		ChallengeToken string `json:"challengeToken"`
 	}
 	decode(t, c.call(t, http.MethodPost, "/api/v1/auth/login", "", map[string]string{"account": account, "password": owner.password}, nil),
 		200, "login", &login)
 	owner.challengeToken = login.ChallengeToken
+	runSecrets.keep("owner credential", []byte(owner.challengeToken))
 	var session struct {
 		SessionToken string `json:"sessionToken"`
 	}
 	decode(t, c.call(t, http.MethodPost, "/api/v1/auth/login/verify", "",
 		map[string]string{"challengeToken": login.ChallengeToken, "totp": owner.totp.code(t)}, nil), 200, "login MFA", &session)
 	owner.session = session.SessionToken
+	runSecrets.keep("owner credential", []byte(owner.session))
 	return owner
 }
 
@@ -607,7 +631,7 @@ func (h *advisoryHarness) bootstrapOwner(t *testing.T) {
 	t.Helper()
 	account := h.api.approveOwner(t, h.ready.SetupToken, advisoryAccount)
 	h.totp, h.owner = account.totp, account.session
-	h.secrets = append(h.secrets, account.secrets()...)
+	h.secret("owner credential", account.secrets()...)
 }
 
 // issueToken issues a token with the owner's step-up proof bound to the exact request body.
@@ -627,7 +651,7 @@ func (h *advisoryHarness) issueToken(t *testing.T, body map[string]any) string {
 	headers["Codename-Step-Up"] = proof
 	decode(t, h.api.call(t, http.MethodPost, "/api/v1/organizations/"+h.own.Org+"/tokens", h.owner, body, headers), 201,
 		fmt.Sprintf("token %v", body["kind"]), &issued)
-	h.secrets = append(h.secrets, []byte(issued.Token))
+	h.secret(fmt.Sprintf("%v token", body["kind"]), []byte(issued.Token))
 	return issued.Token
 }
 
@@ -652,7 +676,7 @@ func (h *advisoryHarness) stepUp(t *testing.T, operation string, project work.ID
 func (h *advisoryHarness) stepUpFor(t *testing.T, operation string, project, target work.ID, digest work.Digest) string {
 	t.Helper()
 	proof := h.api.stepUpFor(t, h.owner, h.totp, operation, h.own.Org, project, target, digest)
-	h.secrets = append(h.secrets, []byte(proof))
+	h.secret("step-up proof", []byte(proof))
 	return proof
 }
 

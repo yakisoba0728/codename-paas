@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/cp/signer"
@@ -113,7 +114,7 @@ func (h *runtimeHarness) run(t *testing.T, advisory runtimeCase) {
 func (h *runtimeHarness) sessionAlive(t *testing.T) {
 	t.Helper()
 	if !h.own.session.running() || h.own.checkpoints(t) == 0 {
-		t.Fatalf("the own node's session ended: %s", h.own.session.text())
+		t.Fatalf("the own node's session ended: %s", redacted(h.own.session.text()))
 	}
 }
 
@@ -187,7 +188,7 @@ func (s *fullStack) seedVictim(t *testing.T, daemon testkit.DinDNode) *victimTen
 	var token []byte
 	require(t, credential.Reveal(func(raw []byte) error { token = bytes.Clone(raw); return nil }))
 	credential.Destroy()
-	s.canary(token)
+	s.canary("enrollment token", token)
 	plane := &controlPlane{t: t, ctx: s.ctx, admin: s.admin, installation: s.installation}
 	require(t, plane.execute([]seedStatement{
 		{"INSERT INTO codename.organizations (id,installation_id,name) VALUES ($1,$2,'rc-victim')", []any{v.org, s.installation.String()}},
@@ -228,7 +229,7 @@ func (v *victimTenant) unenrolled(t *testing.T) {
 	t.Helper()
 	unenrolledNode(t, v.node)
 	if bytes.Contains(v.enrollment.text(), []byte("enrolled as agent")) {
-		t.Fatalf("the victim's node enrolled: %s", v.enrollment.text())
+		t.Fatalf("the victim's node enrolled: %s", redacted(v.enrollment.text()))
 	}
 }
 
@@ -253,7 +254,7 @@ func (h *runtimeHarness) refusedEnrollment(t *testing.T, what, org string, targe
 		enrollmentGrant{address: "https://" + h.s.enrollment(), ca: h.s.nodeCAFingerprint().String()})
 	run := node.enroll(t, token)
 	if code := run.exit(t); code != 2 || !bytes.Contains(run.text(), []byte("enrollment was refused")) {
-		t.Fatalf("%s: exit %d: %s", what, code, run.text())
+		t.Fatalf("%s: exit %d: %s", what, code, redacted(run.text()))
 	}
 	unenrolledNode(t, node)
 	t.Logf("%s: 게이트웨이 거부(종료 2, enrollment was refused), 노드 인증서·에이전트 ID 없음", what)
@@ -386,7 +387,7 @@ func enrollmentRuntimeCases() []runtimeCase {
 				}
 				allowed(t, h.get(t, h.ownPath("/agents/"+h.own.agent.String())), http.StatusOK)
 				for _, secret := range h.nodeSecrets(t) {
-					h.s.canary(secret)
+					h.s.canary("node key", secret)
 				}
 			},
 			func(t *testing.T, h *runtimeHarness) {
@@ -399,10 +400,9 @@ func enrollmentRuntimeCases() []runtimeCase {
 				hidden(t, h.get(t, h.victimPath("/agents")))
 				hidden(t, h.get(t, h.victimPath("/enrollments/"+h.victim.node.agent.String())))
 				hidden(t, h.get(t, h.ownPath("/enrollments/"+h.victim.node.agent.String())))
+				// Every reply, these answers as much as the refusals above, passes the stack's credential scan.
 				for _, path := range []string{"/enrollments", "/enrollments/" + h.own.agent.String(), "/tokens", "/agents/" + h.own.agent.String()} {
-					reply := h.get(t, h.ownPath(path))
-					allowed(t, reply, http.StatusOK)
-					h.s.scanReply(t, reply)
+					allowed(t, h.get(t, h.ownPath(path)), http.StatusOK)
 				}
 			}},
 		{"GHSA-3w2c-jfr2-9pg9", commonBoundary + "등록 승인의 조직·대상 결속은 API·서명기의 경계이며 승인 거부 뒤 노드 인증서 발급 0은 런타임 어댑터와 무관하다.",
@@ -458,15 +458,25 @@ func enrollmentRuntimeCases() []runtimeCase {
 	}
 }
 
-// scanReply requires that a response carries no credential the fixture handled.
-func (s *fullStack) scanReply(t *testing.T, reply apiReply) {
+// scanReply requires that a reply carries none of the credentials the role logs and stored rows may not carry, the
+// canaries and the owner's, in its body or headers, but those it may: permitted are the credentials the reply issues
+// to its caller. The stack's management client passes every reply here, refusals as much as answers, before the
+// caller reads it; a credential a reply issues is listed only once the caller read it. A failure names the credential
+// by its label and the part of the reply that carried it.
+func (s *fullStack) scanReply(t *testing.T, reply apiReply, permitted ...[]byte) {
 	t.Helper()
-	s.mu.Lock()
-	secrets := slices.Clone(s.canaries)
-	s.mu.Unlock()
-	for index, secret := range secrets {
-		if len(secret) > 0 && bytes.Contains(reply.body, secret) {
-			t.Fatalf("%s %s carries credential %d", reply.method, reply.path, index)
+	parts := map[string][]byte{"body": reply.body}
+	for name, values := range reply.header {
+		parts["header "+name] = []byte(strings.Join(values, "\n"))
+	}
+	for _, secret := range s.credentials() {
+		if len(secret) == 0 || slices.ContainsFunc(permitted, func(issued []byte) bool { return bytes.Equal(issued, secret) }) {
+			continue
+		}
+		for _, part := range slices.Sorted(maps.Keys(parts)) {
+			if bytes.Contains(parts[part], secret) {
+				t.Fatalf("%s %s carries %s in its %s", reply.method, redacted(reply.path), runSecrets.label(secret), part)
+			}
 		}
 	}
 }

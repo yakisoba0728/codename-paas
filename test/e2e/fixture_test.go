@@ -43,10 +43,11 @@ func fixtureContext(t *testing.T) context.Context {
 	return ctx
 }
 
+// require fails the test on err. The error is shown redacted: an error can quote what it failed to read.
 func require(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(redacted(err.Error()))
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 )
@@ -37,32 +38,36 @@ const (
 	// labCAPath is where the role containers find the lab CA, which they trust as the installation host trusts its
 	// system roots.
 	labCAPath = "/etc/ssl/certs/codename-lab-ca.pem"
+	// labIsolation gives the lab network's bridge no address: the network has no gateway, the host has no route into
+	// it, and its containers, the role network's among them, reach one another and nothing else.
+	labIsolation = "com.docker.network.bridge.gateway_mode_ipv4"
 )
 
-// labNetwork is an internal Docker network of public addresses: its containers reach nothing outside it, and the
-// stack's roles, which run on the host network, reach them through the route the network's bridge gives the host. The
-// roles resolve the lab names from their hosts file and trust the lab CA.
+// labNetwork is an internal Docker network of public addresses without a gateway. Its containers reach one another and
+// nothing else, and the host does not reach them: the stack's roles reach its services from the role network's
+// namespace, which is on it, and resolve the lab names from the hosts file the role network holds.
 type labNetwork struct {
 	t      *testing.T
 	docker *client.Client
 	name   string
+	labels map[string]string
 	subnet netip.Prefix
 	dir    string
 	ca     *x509.Certificate
 	caKey  *ecdsa.PrivateKey
-	// hosts are the lab's names with their addresses: s3 is the object storage.
-	hosts map[string]netip.Addr
+	// addresses are the lab's services with their addresses: s3 is the object storage and echo the TLS service the
+	// stack's egress check reaches.
+	addresses map[string]netip.Addr
 }
 
 func (s *fullStack) startLab() *labNetwork {
 	s.t.Helper()
-	docker, err := client.New(client.FromEnv)
-	require(s.t, err)
-	s.t.Cleanup(func() { _ = docker.Close() })
-	l := &labNetwork{t: s.t, docker: docker, name: s.prefix + "-lab", dir: filepath.Join(s.dir, "lab"), hosts: map[string]netip.Addr{}}
+	l := &labNetwork{t: s.t, docker: s.engine, name: s.prefix + "-lab", labels: s.labels, dir: filepath.Join(s.dir, "lab"),
+		addresses: map[string]netip.Addr{}}
 	l.authority()
 	l.subnet = l.create(s.ctx)
-	l.hosts["s3"] = l.subnet.Addr().Next().Next()
+	l.addresses["s3"] = l.subnet.Addr().Next().Next()
+	l.addresses[echoHost] = l.addresses["s3"].Next()
 	return l
 }
 
@@ -109,14 +114,33 @@ func (l *labNetwork) issue(host string) (certificate, key []byte) {
 // host is a lab service's name.
 func (l *labNetwork) host(service string) string { return service + "." + labDomain }
 
-// options are what every container of the stack that reaches the lab runs with: the lab names in its hosts file and the
-// lab CA as its trust roots.
-func (l *labNetwork) options() []string {
-	var options []string
-	for _, service := range slices.Sorted(maps.Keys(l.hosts)) {
-		options = append(options, "--add-host", l.host(service)+":"+l.hosts[service].String())
+// hostAddress is a lab service's address.
+func (l *labNetwork) hostAddress(service string) netip.Addr { return l.addresses[service] }
+
+// outsideAddress is an address of the lab block outside the lab's /29.
+func (l *labNetwork) outsideAddress() netip.Addr {
+	block := netip.MustParsePrefix(labBlock)
+	next := l.subnet.Addr().As4()
+	next[3] += 8
+	if address := netip.AddrFrom4(next); block.Contains(address) {
+		return address.Next().Next()
 	}
-	return append(options, "-v", filepath.Join(l.dir, "ca.pem")+":"+labCAPath+":ro", "-e", "SSL_CERT_FILE="+labCAPath)
+	return block.Addr().Next().Next()
+}
+
+// hosts are the options that give a container the lab names in its hosts file. The role network's container holds
+// them for every role that joins its namespace.
+func (l *labNetwork) hosts() []string {
+	var options []string
+	for _, service := range slices.Sorted(maps.Keys(l.addresses)) {
+		options = append(options, "--add-host", l.host(service)+":"+l.addresses[service].String())
+	}
+	return options
+}
+
+// trust are the options that give a container the lab CA as its trust roots.
+func (l *labNetwork) trust() []string {
+	return []string{"-v", filepath.Join(l.dir, "ca.pem") + ":" + labCAPath + ":ro", "-e", "SSL_CERT_FILE=" + labCAPath}
 }
 
 // create makes the lab network on the first free /29 of the lab block, starting at a random one, and removes it when
@@ -135,9 +159,11 @@ func (l *labNetwork) create(ctx context.Context) netip.Prefix {
 		if slices.ContainsFunc(busy, subnet.Overlaps) {
 			continue
 		}
+		labels := maps.Clone(l.labels)
+		labels["codename.example/e2e-lab"] = l.name
 		_, err := l.docker.NetworkCreate(ctx, l.name, client.NetworkCreateOptions{
-			Driver: "bridge", Internal: true, Labels: map[string]string{"codename.example/e2e-lab": l.name},
-			IPAM: &network.IPAM{Config: []network.IPAMConfig{{Subnet: subnet, Gateway: subnet.Addr().Next()}}},
+			Driver: "bridge", Internal: true, Labels: labels, Options: map[string]string{labIsolation: "isolated"},
+			IPAM: &network.IPAM{Config: []network.IPAMConfig{{Subnet: subnet}}},
 		})
 		if err != nil && strings.Contains(err.Error(), "overlap") {
 			continue
@@ -146,7 +172,7 @@ func (l *labNetwork) create(ctx context.Context) netip.Prefix {
 		l.t.Cleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			if _, err := l.docker.NetworkRemove(ctx, l.name, client.NetworkRemoveOptions{}); err != nil {
+			if _, err := l.docker.NetworkRemove(ctx, l.name, client.NetworkRemoveOptions{}); err != nil && !errdefs.IsNotFound(err) {
 				l.t.Errorf("remove the lab network %s: %v", l.name, err)
 			}
 		})
