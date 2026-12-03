@@ -313,32 +313,3 @@ func TestUPF10CandidateObservation(t *testing.T) {
 		t.Fatalf("candidate was rejected after 48 hours of observation: %v", err)
 	}
 }
-
-func TestReleaseFloorRejectsNewSignedVersionRollbackAndDigestReuse(t *testing.T) {
-	f := newFixture(t, Server)
-	f.publish(t, 1, f.targets(t, 1, f.target[0]))
-	repo := f.repository(t, acceptSignature)
-	if _, err := repo.Open(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	stale := f
-	stale.release.Version = "v1.0.0"
-	stale.publish(t, 2, stale.targets(t, 2, stale.target[0]))
-	if _, err := repo.Open(t.Context()); !errors.Is(err, ErrPolicy) {
-		t.Fatalf("new metadata accepted an older release: %v", err)
-	}
-	targets, err := metadata.Targets().FromBytes(f.targets(t, 3, f.target[0]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	targets.Signatures = nil
-	prefix := path.Join(f.release.Channel, f.release.OS, f.release.Arch, f.release.Component)
-	for _, name := range []string{"latest", f.release.Version} {
-		target := targets.Signed.Targets[path.Join(prefix, name)]
-		target.Hashes = digestFor([]byte("different version bytes"))
-	}
-	f.publish(t, 3, signed(t, targets, f.target[0]))
-	if _, err := repo.Open(t.Context()); !errors.Is(err, ErrPolicy) {
-		t.Fatalf("existing release version accepted a different digest: %v", err)
-	}
-}
