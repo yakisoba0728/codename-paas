@@ -15,6 +15,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestGitHubLookupFencePostgres(t *testing.T) {
@@ -61,6 +62,44 @@ approved_branch,private_key_version_id,webhook_secret_version_id) VALUES ($1,$2,
 FROM codename.trigger_observations WHERE org_id=$1 AND source_id=$2`, org.String(), source.String()).Scan(&trace))
 	if strings.Join(trace, "") != "aba" {
 		t.Fatalf("accepted transitions = %v", trace)
+	}
+	t.Run("LegacyCatalogAndDownAfterRepeatedSHA", func(t *testing.T) {
+		checkLegacyFenceCatalog(t, ctx, admin, env, migrations, org, source)
+	})
+}
+
+func checkLegacyFenceCatalog(t *testing.T, ctx context.Context, db *pgx.Conn, env, migrations string, org, source work.ID) {
+	t.Helper()
+	migrate := func(command, version string) {
+		run(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", env, "-dir", migrations,
+			"-table", "codename_migrations.goose_db_version", command, version)
+	}
+	catalog := func() string {
+		var result string
+		require(t, db.QueryRow(ctx, `SELECT string_agg(entry, ',' ORDER BY entry) FROM (
+SELECT conname || ':' || pg_get_constraintdef(oid) AS entry FROM pg_constraint
+WHERE conrelid IN ('codename.trigger_observation_heads'::regclass,'codename.trigger_observations'::regclass)
+UNION ALL SELECT polname || ':' || polroles::text FROM pg_policy WHERE polrelid='codename.trigger_observation_heads'::regclass
+) object`).Scan(&result))
+		return result
+	}
+	fresh := catalog()
+	migrate("down-to", "8")
+	_, err := db.Exec(ctx, `ALTER TABLE codename.trigger_observations RENAME CONSTRAINT
+trigger_observations_org_id_source_id_source_ref_transition_key TO trigger_observation_transition;
+ALTER TABLE codename.trigger_observation_heads ADD CHECK (length(source_ref) BETWEEN 1 AND 255);
+ALTER POLICY tenant_scope ON codename.trigger_observation_heads TO codename_api`)
+	require(t, err)
+	migrate("up-to", "9")
+	if got := catalog(); got != fresh {
+		t.Fatalf("legacy transition catalog differs after reconciliation: %s / %s", got, fresh)
+	}
+	migrate("down-to", "5")
+	var trace []string
+	require(t, db.QueryRow(ctx, `SELECT array_agg(left(observed_sha,1) ORDER BY transition_no)
+FROM codename.trigger_observations WHERE org_id=$1 AND source_id=$2`, org.String(), source.String()).Scan(&trace))
+	if strings.Join(trace, "") != "aba" {
+		t.Fatalf("downgrade discarded repeated observations: %v", trace)
 	}
 }
 

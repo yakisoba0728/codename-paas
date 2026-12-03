@@ -1,5 +1,23 @@
 -- +goose Up
 SET LOCAL search_path = codename, pg_catalog;
+
+-- 0006 used a different key and an extra check when upgrading the original schema.
+-- Keep the canonical transition key on downgrade as well, so 0006 preserves
+-- observed A→B→A transitions instead of restoring SHA uniqueness.
+-- +goose StatementBegin
+DO $transition_key$
+BEGIN
+    IF EXISTS (SELECT FROM pg_constraint
+            WHERE conrelid = 'trigger_observations'::regclass AND conname = 'trigger_observation_transition') THEN
+        ALTER TABLE trigger_observations RENAME CONSTRAINT trigger_observation_transition
+            TO trigger_observations_org_id_source_id_source_ref_transition_key;
+    END IF;
+END
+$transition_key$;
+-- +goose StatementEnd
+ALTER TABLE trigger_observation_heads DROP CONSTRAINT IF EXISTS trigger_observation_heads_source_ref_check;
+ALTER POLICY tenant_scope ON trigger_observation_heads TO codename_api, codename_worker, codename_signer, codename_recovery;
+
 ALTER TABLE trigger_observation_heads
     DROP COLUMN lookup_started_at,
     ALTER COLUMN head_sha DROP NOT NULL,
