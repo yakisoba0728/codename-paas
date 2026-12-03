@@ -157,19 +157,22 @@ func (s *Service) checkApprovalItem(ctx context.Context, tx ports.TenantTx, rows
 	if !deny && plan.Subject == decider.Subject().ID() {
 		return errcode.AUTH002
 	}
-	if metadata.SubjectKind == model.SubjectHuman {
-		return errcode.APPROVAL001
-	}
-	if deny {
+	if deny && metadata.SubjectKind != model.SubjectHuman {
 		return nil
 	}
 	subject, err := model.NewSubject(plan.Subject, metadata.SubjectKind)
 	if err != nil {
 		return errcode.PLATFORM001
 	}
-	boundary, _, handlerOK, err := s.authorize(ctx, rows, subject, plan.Action, metadata.Resource, metadata.Input)
+	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, subject, plan.Action, metadata.Resource, metadata.Input)
 	if err != nil {
 		return err
+	}
+	if metadata.SubjectKind == model.SubjectHuman && requirement != policy.ApprovalWithFreshMFA {
+		return errcode.APPROVAL001
+	}
+	if deny {
+		return nil
 	}
 	if !handlerOK || boundary.Access.Credential != metadata.Credential {
 		return errcode.AUTH002

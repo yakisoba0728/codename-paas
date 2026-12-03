@@ -589,7 +589,7 @@ WHERE NOT EXISTS (SELECT FROM codename.agent_certificates WHERE org_id=$1 AND ag
 	var denied int
 	require(t, f.admin.QueryRow(f.ctx, `
 SELECT count(*) FROM codename.audit_events WHERE org_id=$1 AND action='releaseAgentQuarantine'
-    AND result='denied' AND safe_fields->>'agentId'=$2`, f.org.String(), ids.agent.String()).Scan(&denied))
+    AND result='denied' AND safe_fields #>> '{pathIds,agentId}'=$2`, f.org.String(), ids.agent.String()).Scan(&denied))
 	if denied != 2 {
 		t.Fatalf("expected two organization audit denials, got %d", denied)
 	}

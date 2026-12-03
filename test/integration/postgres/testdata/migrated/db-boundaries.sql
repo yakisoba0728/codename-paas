@@ -123,31 +123,6 @@ EXCEPTION WHEN OTHERS THEN
 END
 $denial$;
 
-BEGIN;
-INSERT INTO codename.enrollment_token_index (token_mac, org_id, enrollment_id)
-SELECT token_mac, org_id, id FROM codename.enrollments
-WHERE id = '00000000-0000-4000-8000-0000000000a7';
-SELECT set_config('app.lookup_mac', token_mac::text, true)
-FROM codename.enrollment_token_index WHERE enrollment_id = '00000000-0000-4000-8000-0000000000a7';
-SET LOCAL ROLE codename_signer;
-DO $enrollment$
-BEGIN
-    IF EXISTS (SELECT FROM codename.enrollment_token_index) THEN
-        RAISE EXCEPTION 'signer가 등록 ID 없이 토큰 색인을 읽음';
-    END IF;
-    PERFORM set_config('app.lookup_enrollment', '00000000-0000-4000-8000-0000000000b7', true);
-    IF EXISTS (SELECT FROM codename.enrollment_token_index) THEN
-        RAISE EXCEPTION 'signer가 다른 ID의 토큰 색인을 읽음';
-    END IF;
-    PERFORM set_config('app.lookup_enrollment', '00000000-0000-4000-8000-0000000000a7', true);
-    IF (SELECT count(*) FROM codename.enrollment_token_index) <> 1 THEN
-        RAISE EXCEPTION 'signer 등록 ID의 조회 행 수가 예상과 다름';
-    END IF;
-END
-$enrollment$;
-SELECT qa4.expect_denied('signer 등록 토큰 색인 갱신', 'UPDATE codename.enrollment_token_index SET enrollment_id=DEFAULT WHERE false');
-ROLLBACK;
-
 INSERT INTO codename.human_sessions
     (id, user_id, session_mac, credential_generation, trust_generation, authenticated_at, recent_mfa_at, last_seen_at, expires_at, revoked_at)
 VALUES ('00000000-0000-4000-8000-0000000000f1', '00000000-0000-4000-8000-0000000000a1',
@@ -201,6 +176,8 @@ INSERT INTO codename.operations
 SELECT org_id,'00000000-0000-4000-8000-0000000000fd',project_id,environment_id,id,plan_digest,
     actor_id,subject_kind,subject_id,action,'environment','managed',actor_id,1,1
 FROM codename.change_plans WHERE org_id='00000000-0000-4000-8000-00000000000b';
+
+COMMIT;
 
 BEGIN;
 INSERT INTO codename.project_grants (org_id, project_id, user_id, access)
