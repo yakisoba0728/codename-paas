@@ -38,7 +38,7 @@ CI는 `BLUEPRINT_SOURCE=pinned`로 실행한다. 설계 편집 중인 로컬에�
 
 `ci-aggregate-<시도>` 아티팩트의 `results.json`에 개별 게이트 실행 시간이 들어 있다. 체크아웃·러너 준비·캐시·증거 업로드를 포함한 벽시계는 Actions 잡 타임라인에 있다. 각 잡의 `phase-timings.jsonl`과 랩 프로세스 증거에서 내부 병목을 구분할 수 있다.
 
-PostgreSQL 실환경 프로필은 `postgres`(스키마·출시 API), `postgres-labs`(백업·복구·라우팅·큐), `postgres-r2`(역할·출시 프로세스)에서 따로 보존한다. `ci-required`가 여덟 atomic 프로필을 합쳐 기존 80% 기준으로 검사한다. R2의 gateway·signer 기준은 `postgres-r2`에서도 검사한다. `make test-migrations`는 직렬 비교용으로 같은 시험을 차례대로 실행한다.
+PostgreSQL 실환경 프로필은 `postgres`(스키마·출시 API), `postgres-labs`(백업·복구·라우팅·큐), `postgres-r2`(역할·출시 프로세스)에서 따로 보존한다. 라우팅 시험은 에지 전용 gateway·signer 경로도 계측한다. `ci-required`는 여덟 atomic 프로필을 합쳐 기존 80% 기준을 적용하고 PostgreSQL 어댑터·gateway·signer의 증거가 모두 있는지 확인한다. `make test-migrations`는 직렬로 같은 시험과 기준을 적용한다.
 
 ### 제품 종단 시험
 

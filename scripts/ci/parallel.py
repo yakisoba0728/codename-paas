@@ -240,6 +240,8 @@ def verify_postgres_coverage(reference, results, destination):
     coverage = destination / "postgres-coverage.out"
     combine_coverage(coverage, [], profiles)
     command(sys.executable, "-I", QUALITY / "check-coverage.py", coverage)
+    command(sys.executable, "-I", QUALITY / "check-coverage.py", coverage,
+            "internal/adapters/postgres", "internal/cp/gateway", "internal/cp/signer")
     return coverage
 
 

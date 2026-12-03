@@ -123,7 +123,7 @@ test_migrations() (
         exit 0
     fi
 
-    phase_time test-migrations.r2 test/integration/docker/r2-coverage "$evidence"
+    phase_time test-migrations.r2 test/integration/docker/r2-coverage "$evidence" --collect
     local profile="$evidence/postgres-coverage.out" component
     awk 'FNR > 1 { statements[$1] = $2; hits[$1] += $3 }
          END { print "mode: atomic"; for (block in statements) print block, statements[block], hits[block] }' \
@@ -133,6 +133,8 @@ test_migrations() (
             >"$evidence/postgres-$component-coverage.txt" || true
     done
     python3 -I "$quality/check-coverage.py" "$profile" | tee "$evidence/postgres-coverage.txt"
+    python3 -I "$quality/check-coverage.py" "$profile" \
+        internal/adapters/postgres internal/cp/gateway internal/cp/signer
     exit "$integration_status"
 )
 
@@ -174,7 +176,7 @@ test_migrations_labs() {
     go tool covdata textfmt -i="${backup_dirs%,}" -o="$backup_process"
     test -s "$backup_process"
     CODENAME_TEST_POSTGRES=1 CODENAME_TEST_DIND=1 phase_time test-migrations.routing deploy/lab/access/run.sh \
-        -covermode=atomic -coverpkg=./internal/adapters/postgres \
+        -covermode=atomic -coverpkg=./internal/adapters/postgres,./internal/cp/gateway,./internal/cp/signer \
         -coverprofile="$evidence/postgres-routing-coverage.out"
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 \
         phase_time test-migrations.queue go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
@@ -381,7 +383,7 @@ dispatch() {
         test-migrations) test_migrations ;;
         test-migrations-database) test_migrations database ;;
         test-migrations-labs) test_migrations labs ;;
-        test-migrations-r2) test/integration/docker/r2-coverage "$evidence" ;;
+        test-migrations-r2) test/integration/docker/r2-coverage "$evidence" --collect ;;
         test-parity) test_parity ;;
         test-security) CN_MUTATION_REPORT="$evidence/mutation.json" ./test/security/run ;;
         test-postgres-smoke) python3 -I scripts/ci/live-labs.py "$evidence" postgres ;;

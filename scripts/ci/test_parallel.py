@@ -101,17 +101,27 @@ class ParallelTest(unittest.TestCase):
                     (results[name] / file).write_text("mode: atomic\n")
 
             src = CI["MODULE"] + "/internal/adapters/postgres/receipt.go"
+            gateway = CI["MODULE"] + "/internal/cp/gateway/gateway.go"
+            signer = CI["MODULE"] + "/internal/cp/signer/edge.go"
             adapter = results["postgres"] / "postgres-adapter-coverage.out"
             backup = results["postgres-labs"] / "postgres-backup-coverage.out"
+            routing = results["postgres-labs"] / "postgres-routing-coverage.out"
             r2 = results["postgres-r2"] / "postgres-r2-coverage.out"
             adapter.write_text(f"mode: atomic\n{src}:1.1,2.1 3 1\n{src}:3.1,4.1 1 0\n")
             backup.write_text(f"mode: atomic\n{src}:5.1,6.1 1 0\n")
+            route_profile = f"mode: atomic\n{gateway}:1.1,2.1 1 1\n{signer}:1.1,2.1 1 1\n"
+            routing.write_text(route_profile)
             r2.write_text(f"mode: atomic\n{src}:3.1,4.1 1 1\n")
             reference = {"jobs": jobs}
             coverage = CI["verify_postgres_coverage"](reference, results, destination)
             self.assertEqual(coverage.read_text().splitlines(), [
                 "mode: atomic", f"{src}:1.1,2.1 3 1", f"{src}:3.1,4.1 1 1", f"{src}:5.1,6.1 1 0",
+                f"{gateway}:1.1,2.1 1 1", f"{signer}:1.1,2.1 1 1",
             ])
+            routing.write_text(f"mode: atomic\n{gateway}:1.1,2.1 1 1\n")
+            with self.assertRaises(subprocess.CalledProcessError):
+                CI["verify_postgres_coverage"](reference, results, destination)
+            routing.write_text(route_profile)
             r2.write_text(f"mode: atomic\n{src}:3.1,4.1 1 0\n")
             with self.assertRaises(subprocess.CalledProcessError):
                 CI["verify_postgres_coverage"](reference, results, destination)
