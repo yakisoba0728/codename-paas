@@ -86,6 +86,7 @@ regression() {
     python3 -I "$quality/test_test_changes.py"
     python3 -I "$quality/test_gate_checks.py"
     python3 -I scripts/ci/test_host_k3s_lock.py
+    python3 -I scripts/ci/test_parallel.py
     python3 -I "$quality/go-boundaries.py" "$arch" "$lint_tool"
 }
 
@@ -96,16 +97,17 @@ test_migrations() (
     trap 'rm -rf -- "$work"' EXIT
     python3 -I "$quality/executable-paths.py" "$work"
     adapter="$work/postgres.test"
-    profile="$PWD/$evidence/postgres-coverage.out"
-    integration="$PWD/$evidence/postgres-integration-coverage.out"
-    process="$PWD/$evidence/postgres-api-coverage.out"
-    coverdir="$PWD/$evidence/postgres-api-covdata"
+    evidence=$(realpath -- "$evidence")
+    profile="$evidence/postgres-coverage.out"
+    integration="$evidence/postgres-integration-coverage.out"
+    process="$evidence/postgres-api-coverage.out"
+    coverdir="$evidence/postgres-api-covdata"
     mkdir -p "$coverdir"
     go test -race -covermode=atomic -c -o "$adapter" ./internal/adapters/postgres
     chmod 0700 "$adapter"
     install -m 0700 "$goose" "$work/goose"
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" \
-        CN_TEST_PG_COVERPROFILE="$PWD/$evidence/postgres-adapter-coverage.out" CN_TEST_API_COVERDIR="$coverdir" \
+        CN_TEST_PG_COVERPROFILE="$evidence/postgres-adapter-coverage.out" CN_TEST_API_COVERDIR="$coverdir" \
         go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
             -coverprofile="$integration" -v -run '^TestPostgresMigrations$' ./test/integration/postgres
     go tool covdata textfmt -i="$coverdir" -o="$process"
@@ -171,7 +173,7 @@ sbom() {
     SYFT_GOLANG_LOCAL_MOD_CACHE_DIR=$(go env GOMODCACHE)
     for binary in "${binaries[@]}"; do
         reports+=("$evidence/$binary.sbom.json")
-        "$scanner" scan "file:bin/$binary" --quiet -o "syft-json=${reports[-1]}"
+        "$scanner" scan "file:${CI_BIN_DIR:-bin}/$binary" --quiet -o "syft-json=${reports[-1]}"
     done
     python3 -I "$quality/licenses.py" "${reports[@]}"
 }
@@ -242,6 +244,8 @@ dispatch() {
         gen-sql) test/integration/postgres/sqlc generate ;;
         check-sql-generated) test/integration/postgres/sqlc check ;;
         test-migrations) test_migrations ;;
+        test-postgres-smoke) python3 -I scripts/ci/live-labs.py "$evidence" postgres ;;
+        test-dind-smoke) python3 -I scripts/ci/live-labs.py "$evidence" dind ;;
         test-docker-smoke) python3 -I scripts/ci/live-labs.py "$evidence" postgres dind ;;
         test-k3s-smoke)
             [[ ${CI_PROFILE:-pr} == protected ]] || { printf '호스트 k3s는 CI_PROFILE=protected에서 실행하세요.\n' >&2; return 2; }
@@ -288,6 +292,15 @@ round_integration() {
     fi
     return "$result"
 }
+
+if [[ -n ${CI_JOB_EVIDENCE_DIR:-} ]]; then
+    evidence=$(realpath -e -- "$CI_JOB_EVIDENCE_DIR")
+    export CI_TIMINGS_FILE="$evidence/phase-timings.jsonl"
+    for gate in "$@"; do
+        run "$gate"
+    done 2>&1 | tee "$evidence/run.log"
+    exit
+fi
 
 target=${1:?게이트 이름을 지정하세요.}
 case "$target" in

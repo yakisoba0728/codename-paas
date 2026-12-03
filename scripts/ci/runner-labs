@@ -5,6 +5,8 @@ umask 022
 
 ir=${1:?회차를 지정하세요.}
 shift
+lab_scope=${CI_LAB_SCOPE:-reference}
+case "$lab_scope" in docker|isolated|reference) ;; *) exit 2 ;; esac
 [[ ${RUNNER_ENVIRONMENT:-} == self-hosted && ${GITHUB_ACTIONS:-} == true ]]
 tmp=$(mktemp -d /tmp/cn-runquill.XXXXXXXX)
 mkdir "$tmp/bin"
@@ -15,6 +17,7 @@ dockerd_launcher=
 bridge=
 socket_bound=
 k3s_id=
+kubectl_source_id=
 kubeconfig=/etc/rancher/k3s/k3s.yaml
 installed_config=
 cleanup() {
@@ -25,6 +28,7 @@ cleanup() {
         printf 'Runquill cgroup 메모리 이벤트\n'
         cat /sys/fs/cgroup/memory.events
     fi
+    if [[ -n $kubectl_source_id ]]; then docker rm -fv "$kubectl_source_id" >/dev/null || rc=1; fi
     if [[ -n $k3s_id ]]; then docker rm -fv "$k3s_id" >/dev/null || rc=1; fi
     if [[ -n $installed_config ]]; then "${sudo_cmd[@]}" rm -f -- "$kubeconfig" || rc=1; fi
     if [[ -n $socket_bound ]]; then
@@ -115,8 +119,19 @@ if [[ $actual != "$docker_version" ]]; then
     socket_bound=1
 fi
 
-if [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
-    k3s_image=$(awk -F '|' '$1=="image" && $2=="k3s" {print $3 "@" $4}' tools/versions.lock)
+export CODENAME_CI_DIND_NATIVE=1
+if [[ $lab_scope == docker ]]; then
+    python3 -I scripts/ci/live-labs.py --preflight docker
+    "$@"
+    exit
+fi
+
+k3s_image=$(awk -F '|' '$1=="image" && $2=="k3s" {print $3 "@" $4}' tools/versions.lock)
+if [[ $lab_scope == isolated ]]; then
+    kubectl_source_id=$(docker create "$k3s_image")
+    docker cp -L "$kubectl_source_id:/bin/k3s" "$tmp/bin/kubectl"
+    export K3S_SNAPSHOTTER=native
+elif [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
     k3s_id=$(docker create --privileged --name "cn-runquill-k3s-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
         -p 127.0.0.1::6443 "$k3s_image" server --snapshotter=native \
         --disable=traefik,servicelb,gateway-api-crd,metrics-server,local-storage --disable-helm-controller)
@@ -145,9 +160,13 @@ if [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
     "${sudo_cmd[@]}" install -m 0600 -o "$(id -u)" -- "$config" "$kubeconfig"
     installed_config=1
 fi
-export KUBECONFIG=$kubeconfig K3S_SNAPSHOTTER=native CODENAME_CI_DIND_NATIVE=1
-kubectl wait node --all --for=condition=Ready --timeout=90s
-python3 -I scripts/ci/live-labs.py --preflight docker k3s
+if [[ $lab_scope == reference ]]; then
+    export KUBECONFIG=$kubeconfig K3S_SNAPSHOTTER=native
+    kubectl wait node --all --for=condition=Ready --timeout=90s
+    python3 -I scripts/ci/live-labs.py --preflight docker k3s
+else
+    python3 -I scripts/ci/live-labs.py --preflight docker
+fi
 
 if (( ir >= 3 )); then
     case $(uname -m) in

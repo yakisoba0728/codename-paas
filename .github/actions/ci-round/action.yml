@@ -33,7 +33,7 @@ runs:
       run: scripts/ci/runner-prereqs
     - shell: bash
       run: |
-        targets=(ci-round)
+        targets=(ci-serial)
         if [[ "$CI_E2E" == true && "$CI_IR" != 6 ]]; then
           targets+=(test-e2e)
         fi

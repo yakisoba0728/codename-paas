@@ -1,4 +1,4 @@
-name: IR-0 build and bootstrap
+name: Presubmit CI
 
 on:
   workflow_dispatch:
@@ -9,24 +9,29 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gates:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci-parallel.yml
+    with:
+      profile: pr
+      ir: '0'
+      base: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+
+  test-changes:
+    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
     runs-on: ${{ format('runquill-{0}-{1}-gates', github.run_id, github.run_attempt) }}
-    timeout-minutes: 75
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
           persist-credentials: false
-      - if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+      - env:
+          CI_BASE: ${{ github.event.before }}
         run: |
           scripts/ci/runner-prereqs
-          python3 -I tools/quality/test-changes.py
-      - uses: ./.github/actions/ci-round
-        if: github.event_name != 'push' || github.ref == 'refs/heads/main'
-        with:
-          ir: '0'
-          base: ${{ github.event.pull_request.base.sha || github.event.before }}
+          python3 -I tools/quality/test-changes.py "$CI_BASE"

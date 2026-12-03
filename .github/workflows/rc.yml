@@ -2,21 +2,19 @@ name: Release candidate round gates
 
 on:
   workflow_dispatch:
+    inputs:
+      ir:
+        description: Required candidate implementation round.
+        default: '6'
+        type: choice
+        options: ['1', '2', '3', '4', '5', '6']
 
 permissions:
   contents: read
 
 jobs:
   gates:
-    runs-on: ${{ format('runquill-{0}-{1}-gates', github.run_id, github.run_attempt) }}
-    timeout-minutes: 110
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: ./.github/actions/ci-round
-        with:
-          ir: auto
-          base: ''
-          e2e: 'true'
+    uses: ./.github/workflows/ci-parallel.yml
+    with:
+      profile: rc
+      ir: ${{ inputs.ir }}

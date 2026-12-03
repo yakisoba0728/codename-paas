@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 022
+cd -- "$(dirname -- "$0")/../.."
+export GOWORK=off GOTOOLCHAIN=local
+
+case "${1:-}" in
+    tools)
+        while IFS='|' read -r kind name _; do
+            if [[ $kind == tool ]]; then scripts/ci/install-tool "$name"; fi
+        done < tools/versions.lock
+        ;;
+    go)
+        [[ $(go env GOVERSION) == "$(scripts/ci/go-toolchain)" ]]
+        go mod download
+        go mod verify
+        go build -p 3 ./...
+        go test -race -p 2 -exec /bin/true ./...
+        ;;
+    images)
+        shift
+        for name in "$@"; do
+            reference=$(awk -F '|' -v name="$name" '$1=="image" && $2==name {print $3 "@" $4; found++} END {exit found!=1}' tools/versions.lock)
+            docker image pull "$reference"
+            docker image inspect "$reference" --format '{{json .RepoDigests}}' | grep -Fq "\"$reference\""
+        done
+        ;;
+    *)
+        printf '사용법: %s tools|go|images [image 이름...]\n' "$0" >&2
+        exit 2
+        ;;
+esac

@@ -26,6 +26,11 @@ IFS='|' read -r url digest archive_member <<< "$release"
 
 target="$PWD/bin/tools/$compiler/$platform/$name/$version"
 if [[ -n $release ]]; then target="$target/$digest"; fi
+prepared="/opt/codename-ci/tools/${target#"$PWD/bin/tools/"}"
+if [[ -x "$prepared/$name" ]]; then
+    printf '%s\n' "$prepared/$name"
+    exit 0
+fi
 mkdir -p "$target"
 exec 9>"$target/install.lock"
 flock 9
