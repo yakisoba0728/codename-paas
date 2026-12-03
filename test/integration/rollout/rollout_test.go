@@ -101,7 +101,7 @@ func newRolloutNodes(t *testing.T) (context.Context, []node) {
 		root, err := filepath.Abs("../../..")
 		check(t, err)
 		diagnostics, err := testkit.RunGoTool(t.Context(), root, []string{"CGO_ENABLED=0"}, "test",
-			"-tags=integration", "-c", "-o", options.RelayBinary, "./test/integration/rollout/relay")
+			"-tags=integration", "-c", "-o", options.RelayBinary, "./test/fixtures/dindrelay")
 		if err != nil {
 			t.Fatalf("DinD relay build: %v: %s", err, diagnostics)
 		}
