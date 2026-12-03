@@ -162,3 +162,36 @@ func TestCanonicalNestedLengthPrefixes(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeReplacesDestination(t *testing.T) {
+	message := &agentv1.WorkInput{Action: &agentv1.WorkInput_ApplyRoute{ApplyRoute: &agentv1.ApplyRoute{
+		Backends: []*agentv1.BackendEndpoint{{Uid: "00000000-0000-4000-8000-000000000008", PrivateAddress: "10.2.0.4", Port: 8080}},
+	}}}
+	wire, err := Canonical(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := &agentv1.WorkInput{Action: &agentv1.WorkInput_EnsureRevision{EnsureRevision: &agentv1.EnsureRevision{Slot: 3}}}
+	if err := Decode(wire, dst); err != nil || !proto.Equal(dst, message) {
+		t.Fatalf("decoded %v: %v", dst, err)
+	}
+	again, err := Canonical(dst)
+	if err != nil || !bytes.Equal(again, wire) {
+		t.Fatalf("decoded message does not re-encode to its wire bytes: %v", err)
+	}
+}
+
+func TestDecodeFailureLeavesEmptyDestinationEmpty(t *testing.T) {
+	for _, wire := range [][]byte{
+		{0x98, 0x06, 0x01},
+		{0x08, 0},
+		{0x10, 1, 0x08, 1},
+		{0x48, 1, 0x48, 2},
+		{0x08, 0x81},
+	} {
+		dst := new(agentv1.Hello)
+		if err := Decode(wire, dst); !errors.Is(err, ErrNonCanonical) || proto.Size(dst) != 0 {
+			t.Fatalf("wire %x: left %v in an empty destination: %v", wire, dst, err)
+		}
+	}
+}

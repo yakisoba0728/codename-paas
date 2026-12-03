@@ -23,19 +23,34 @@ func Decode(data []byte, dst proto.Message) error {
 	if dst == nil || !dst.ProtoReflect().IsValid() {
 		return ErrNonCanonical
 	}
-	candidate := dst.ProtoReflect().New()
-	if err := proto.Unmarshal(data, candidate.Interface()); err != nil {
+	if proto.Size(dst) == 0 {
+		// Resetting restores an empty destination, so it can be decoded in place without a copy.
+		err := decodeInto(data, dst)
+		if err != nil {
+			proto.Reset(dst)
+		}
+		return err
+	}
+	candidate := dst.ProtoReflect().New().Interface()
+	if err := decodeInto(data, candidate); err != nil {
+		return err
+	}
+	proto.Reset(dst)
+	proto.Merge(dst, candidate)
+	return nil
+}
+
+func decodeInto(data []byte, message proto.Message) error {
+	if err := proto.Unmarshal(data, message); err != nil {
 		return ErrNonCanonical
 	}
-	canonical, err := appendMessage(make([]byte, 0, len(data)), candidate)
+	canonical, err := appendMessage(make([]byte, 0, len(data)), message.ProtoReflect())
 	if err != nil {
 		return err
 	}
 	if !bytes.Equal(canonical, data) {
 		return ErrNonCanonical
 	}
-	proto.Reset(dst)
-	proto.Merge(dst, candidate.Interface())
 	return nil
 }
 
