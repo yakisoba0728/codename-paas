@@ -164,7 +164,7 @@ func TestConnectorLedger(t *testing.T) {
 			"UPDATE codename.installations SET issuance_locked = true", "UPDATE codename.installations SET issuance_locked = false",
 			nil, postgres.ErrNotFound},
 		{"an expired approving session",
-			"UPDATE codename.human_sessions SET expires_at = now() - interval '1 second' WHERE id = '00000000-0000-4000-8000-0000000000df'",
+			"UPDATE codename.human_sessions SET authenticated_at = least(authenticated_at, now() - interval '2 seconds'), expires_at = now() - interval '1 second' WHERE id = '00000000-0000-4000-8000-0000000000df'",
 			"UPDATE codename.human_sessions SET expires_at = now() + interval '1 hour' WHERE id = '00000000-0000-4000-8000-0000000000df'",
 			nil, postgres.ErrNotFound},
 		{"a resource fence another work took",
@@ -589,9 +589,14 @@ VALUES ($1,$2,$3,$4::bigint,$5,1,jsonb_build_object('resource_id', $6::text),$4:
 // certify stores a certificate the installation issued for a connector key.
 func (lab *connectorLedger) certify(key ed25519.PublicKey, enrollment work.Generation, activated, revoked bool) {
 	lab.t.Helper()
+	lab.certifyAgent(connectorAgent, key, enrollment, activated, revoked)
+}
+
+func (lab *connectorLedger) certifyAgent(agent string, key ed25519.PublicKey, enrollment work.Generation, activated, revoked bool) {
+	lab.t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
 	issued, _, err := lab.authority.Issue(ports.PeerIdentity{InstallationID: lab.installation, OrganizationID: lab.org,
-		AgentID: mustID(lab.t, connectorAgent), TargetID: mustID(lab.t, connectorTarget)}, enrollment, 1,
+		AgentID: mustID(lab.t, agent), TargetID: mustID(lab.t, connectorTarget)}, enrollment, 1,
 		[ed25519.PublicKeySize]byte(key), now.Add(-time.Minute), now.Add(time.Hour))
 	require(lab.t, err)
 	chain, err := x509.ParseCertificates(issued.ChainDER)
@@ -599,7 +604,7 @@ func (lab *connectorLedger) certify(key ed25519.PublicKey, enrollment work.Gener
 	lab.exec(`INSERT INTO codename.agent_certificates (org_id, agent_id, serial, trust_generation, enrollment_generation,
 certificate_chain_der, issued_at, expires_at, activated_at, revoked_at)
 VALUES ($1,$2,$3,1,$4,$5,$6,$7,CASE WHEN $8::boolean THEN now() END,CASE WHEN $9::boolean THEN now() END)`,
-		observationOrg, connectorAgent, chain[0].SerialNumber.Bytes(), int64(enrollment), issued.ChainDER,
+		observationOrg, agent, chain[0].SerialNumber.Bytes(), int64(enrollment), issued.ChainDER,
 		chain[0].NotBefore, chain[0].NotAfter, activated, revoked)
 }
 

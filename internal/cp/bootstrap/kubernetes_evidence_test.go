@@ -6,7 +6,6 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -338,204 +337,42 @@ func TestConnectorExpectedRevisionComesFromNodeReports(t *testing.T) {
 	}
 }
 
-// Without verifiable reports the connector identity's latest signed
-// observation names the serving revision: a complete, fresh report of the
-// session the signer admitted, of no later generation than the step. Reports
-// and holds still win.
-func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
-	first, second := restartEvidenceID(0x70), restartEvidenceID(0x71)
-	_, stranger, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	replaced := func(lab *connectorLab) { lab.former(first, completed) }
-	observed := func(edit ...func(*agentwire.Observation)) func(*connectorLab) {
-		return func(lab *connectorLab) {
-			replaced(lab)
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second, edit...)
-		}
-	}
-	earlier := restartEvidenceID(0x13)
-	earlierChallenge := work.SessionChallenge(earlier)
-	proof := func(sequence, counter uint64) func(*agentwire.Observation) {
-		return func(report *agentwire.Observation) {
-			report.Sequence, report.ReportProof.ReportSequence, report.ReportProof.JournalCounter = sequence, sequence, counter
-		}
-	}
-	for _, test := range []struct {
-		name  string
-		build func(*connectorLab)
-		want  work.ID
-		err   error
+func TestConnectorShiftRequiresAdoptionAfterIdentityReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*connectorLab, work.ID)
+		want   error
 	}{
-		{name: "the observation decides when reports cannot", want: second, build: observed()},
-		{name: "no observation", err: errcode.RUN002, build: replaced},
-		{name: "no floor in the most recent heartbeat", err: errcode.RUN002, build: func(lab *connectorLab) {
-			lab.watermark = 0
-			observed()(lab)
-		}},
-		{name: "a newer observation is missing from storage", err: errcode.RUN002, build: func(lab *connectorLab) {
-			lab.watermark = 3
-			observed(proof(2, 2))(lab)
-		}},
-		{name: "an observation signed by another key", err: errcode.RUN002, build: func(lab *connectorLab) {
-			replaced(lab)
-			lab.observe(stranger, lab.step.Agent, lab.step.Service, second)
-		}},
-		{name: "the former key cannot vouch for a current connector's observation", err: errcode.RUN002, build: func(lab *connectorLab) {
-			replaced(lab)
-			lab.observe(lab.formerPrivate, lab.step.Agent, lab.step.Service, second)
-		}},
-		{name: "an observation altered after signing", err: errcode.RUN002, build: func(lab *connectorLab) {
-			replaced(lab)
-			stored := lab.observe(lab.private, lab.step.Agent, lab.step.Service, first)
-			stored.SigningBytes = []byte(strings.Replace(string(stored.SigningBytes), first.String(), second.String(), 1))
-		}},
-		{name: "an observation claimed by another agent", err: errcode.RUN002, build: func(lab *connectorLab) {
-			replaced(lab)
-			lab.observe(lab.private, restartEvidenceID(0x99), lab.step.Service, second)
-		}},
-		{name: "an observation of another Service", err: errcode.RUN002, build: func(lab *connectorLab) {
-			replaced(lab)
-			lab.observe(lab.private, lab.step.Agent, restartEvidenceID(0x55), second)
-		}},
-		{name: "an observation without a serving revision", err: errcode.RUN002, build: func(lab *connectorLab) {
-			replaced(lab)
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, work.ID{})
-		}},
-		{name: "a stale observation", err: errcode.RUN002, build: func(lab *connectorLab) {
-			lab.observedAt = time.Now().Add(-runtime.KubernetesInventoryMaxAge - time.Second)
-			observed()(lab)
-		}},
-		{name: "an observation from the future", err: errcode.RUN002, build: func(lab *connectorLab) {
-			lab.observedAt = time.Now().Add(time.Minute)
-			observed()(lab)
-		}},
-		{name: "an observation of an earlier session", err: errcode.RUN002, build: observed(func(report *agentwire.Observation) {
-			report.ReportProof.SessionId, report.ReportProof.SessionChallenge = earlier.String(), earlierChallenge[:]
-		})},
-		{name: "an observation bound to another session's challenge", err: errcode.RUN002, build: observed(func(report *agentwire.Observation) {
-			report.ReportProof.SessionChallenge = earlierChallenge[:]
-		})},
-		{name: "an observation without its journal counter", err: errcode.RUN002, build: observed(func(report *agentwire.Observation) {
-			report.ReportProof.JournalCounter = 0
-		})},
-		{name: "an observation without a resource generation", err: errcode.RUN002, build: observed(func(report *agentwire.Observation) {
-			report.ObservedGeneration, report.Resources[0].ResourceGeneration = 0, 0
-		})},
-		{name: "an observation of a later generation than the step", err: errcode.RUN002, build: observed(func(report *agentwire.Observation) {
-			report.ObservedGeneration, report.Resources[0].ResourceGeneration = 2, 2
-		})},
-		{name: "an identity without an admitted session", err: errcode.RUN002, build: func(lab *connectorLab) {
-			observed()(lab)
-			lab.unsessioned = postgres.ErrNotFound
-		}},
-		{name: "more stored reports than the signer reads", err: errcode.RUN002, build: func(lab *connectorLab) {
-			replaced(lab)
-			for range connectorObservationMax + 1 {
-				lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
-			}
-		}},
-		{name: "the latest signed report decides", want: first, build: func(lab *connectorLab) {
-			replaced(lab)
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, first)
-		}},
-		{name: "the latest signed report decides whatever the stored order", want: first, build: func(lab *connectorLab) {
-			replaced(lab)
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, first)
-			slices.Reverse(lab.observations)
-		}},
-		{name: "a verified report outranks the observation", want: first, build: func(lab *connectorLab) {
-			lab.shift(0x11, first, work.ID{}, completed, "")
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
-		}},
-		{name: "verified failures leave no serving revision", build: func(lab *connectorLab) {
-			lab.shift(0x11, first, work.ID{}, rejected, string(errcode.RUN002))
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
-		}},
-		{name: "an unanswered shift holds despite the observation", err: errcode.WORK002, build: func(lab *connectorLab) {
-			lab.shift(0x11, first, work.ID{}, unanswered, "")
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
-		}},
-		{name: "an unanswered shift of the former connector holds despite the observation", err: errcode.WORK002, build: func(lab *connectorLab) {
-			lab.former(first, unanswered)
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
-		}},
-		{name: "a retry in flight after the former connector rejected it holds despite the observation", err: errcode.WORK002, build: func(lab *connectorLab) {
-			lab.former(first, rejected)
-			lab.former(first, unanswered)
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
-		}},
-		{name: "reports of the latest sequence naming different revisions hold", err: errcode.RUN002, build: func(lab *connectorLab) {
-			observed(proof(2, 2))(lab)
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, first, proof(2, 2))
-		}},
-		{name: "a report of a later journal entry at an earlier sequence holds", err: errcode.RUN002, build: func(lab *connectorLab) {
-			observed(proof(1, 3))(lab)
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, first, proof(2, 2))
-		}},
-		{name: "reports of the latest sequence at different journal entries hold", err: errcode.RUN002, build: func(lab *connectorLab) {
-			observed(proof(2, 3))(lab)
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second, proof(2, 2))
-		}},
-		{name: "the latest report stored twice decides", want: second, build: func(lab *connectorLab) {
-			observed(proof(2, 2))(lab)
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, first, proof(1, 1))
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second, proof(2, 2))
-		}},
-		{name: "a stored report no certified key verifies holds despite the observation", err: errcode.WORK002, build: func(lab *connectorLab) {
-			lab.shift(0x11, first, work.ID{}, completed, "").Enrollment = 1
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
-		}},
-		{name: "an observation from before the last acknowledged journal entry", err: errcode.RUN002, build: func(lab *connectorLab) {
-			lab.floor = 2
-			observed()(lab)
-		}},
-		{name: "an observation at the last acknowledged journal entry decides", want: second, build: func(lab *connectorLab) {
-			lab.floor = 1
-			observed()(lab)
-		}},
+		{"replaced identity", func(lab *connectorLab, revision work.ID) {
+			lab.former(revision, completed)
+		}, errcode.RUN002},
+		{"unavailable certified key", func(lab *connectorLab, revision work.ID) {
+			lab.shift(0x11, revision, work.ID{}, completed, "").Enrollment = 1
+		}, errcode.WORK002},
+		{"same identity with a certified historical key", func(lab *connectorLab, revision work.ID) {
+			row := lab.shift(0x11, revision, work.ID{}, completed, "")
+			lab.step.Enrollment = row.Enrollment + 1
+		}, nil},
 	} {
-		t.Run(test.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			lab := newConnectorLab(t)
-			test.build(lab)
-			serving, err := lab.history().servingRevision()
-			if test.err == nil && (err != nil || serving != test.want) {
-				t.Fatalf("serving revision = %s, %v; want %s", serving, err, test.want)
+			previous := restartEvidenceID(0x70)
+			tc.change(lab, previous)
+			lab.add(connectorWork{operation: restartEvidenceID(0x20), stage: runtime.KubernetesPrepare, revision: lab.step.Revision, phase: completed})
+			lab.observedAt = time.Now()
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, restartEvidenceID(0x71))
+
+			input, err := lab.input()
+			if tc.want != nil {
+				if !sameHold(err, tc.want) || input.Stage != 0 {
+					t.Fatalf("unsigned adoption must hold the transition: %+v, %v", input, err)
+				}
+				return
 			}
-			if test.err != nil && (!sameHold(err, test.err) || serving != (work.ID{})) {
-				t.Fatalf("serving revision = %s, %v; want a hold with %s", serving, err, test.err)
+			if err != nil || input.Stage != runtime.KubernetesShift || input.Expected != previous {
+				t.Fatalf("the certified receipt must still supply the previous revision: %+v, %v", input, err)
 			}
 		})
-	}
-
-	// A ledger that cannot be read holds the work instead of reading as no observation.
-	down := errors.New("ledger unavailable")
-	for name, fail := range map[string]func(*connectorLab){
-		"observation": func(lab *connectorLab) { lab.unread = down },
-		"session":     func(lab *connectorLab) { lab.unsessioned = down },
-		"keys": func(lab *connectorLab) {
-			lab.unreadable = map[connectorSigner]error{{agent: lab.step.Agent, trust: 1, enrollment: lab.step.Enrollment}: down}
-		},
-	} {
-		lab := newConnectorLab(t)
-		replaced(lab)
-		lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
-		fail(lab)
-		if serving, err := lab.history().servingRevision(); !errors.Is(err, down) || errors.Is(err, errcode.RUN002) || serving != (work.ID{}) {
-			t.Fatalf("serving revision with unreadable %s: %s, %v", name, serving, err)
-		}
-	}
-
-	// The signed shift input carries the observed revision as the expected one.
-	lab := newConnectorLab(t)
-	replaced(lab)
-	lab.add(connectorWork{operation: restartEvidenceID(0x20), step: 0, stage: runtime.KubernetesPrepare, revision: lab.step.Revision, phase: completed})
-	lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
-	if got, err := lab.input(); err != nil || got.Stage != runtime.KubernetesShift || got.Expected != second {
-		t.Fatalf("shift input after the fallback: %+v, %v", got, err)
 	}
 }
 
