@@ -90,9 +90,8 @@ func (db *tenantTx) resolveRevisionDeployment(ctx context.Context, app, revision
 		}
 		groups = append(groups, placement.GroupID)
 		selected = append(selected, placement.ID)
-		if placement.Availability == "stateful" && placement.ActiveRevisionID.Valid && placement.ActiveRevisionID.Bytes != revision {
-			mayLoseData = true
-		}
+		statefulReplacement := placement.Availability == "stateful" && placement.ActiveRevisionID.Valid && placement.ActiveRevisionID.Bytes != revision
+		mayLoseData = mayLoseData || statefulReplacement
 	}
 	targets, err := db.queries.ReadDeployTargetVersions(ctx, sqlgen.ReadDeployTargetVersionsParams{OrgID: org, Groups: groups})
 	if err != nil {
