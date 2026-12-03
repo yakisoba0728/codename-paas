@@ -11,7 +11,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"io/fs"
 	"math/big"
@@ -47,14 +46,20 @@ type controlPlaneReady struct {
 	SetupToken   string            `json:"setupToken"`
 	CA           string            `json:"ca"`
 	Socket       string            `json:"socket"`
+	Postgres     string            `json:"postgres"`
 	Env          map[string]string `json:"env"`
 }
 
 type controlPlane struct {
+	t            *testing.T
 	ctx          context.Context
 	admin        *pgx.Conn
 	installation work.ID
 	org          string
+	// adminDSN and apiDSN follow PostgreSQL across restarts; dsnFile is what the API process reads at start.
+	adminDSN, apiDSN, dsnFile string
+	workerDSN                 string
+	lock                      pgx.Tx
 }
 
 type planeCommand struct {
@@ -74,7 +79,14 @@ type planeCommand struct {
 	Token       string   `json:"token"`
 	After       int64    `json:"after"`
 	AfterSetup  int64    `json:"afterInstallation"`
-	Disabled    bool     `json:"disabled"`
+	Chaos       int      `json:"chaos"`
+	Address     string   `json:"address"`
+	Limit       int      `json:"limit"`
+	Hold        bool     `json:"hold"`
+	Table       string   `json:"table"`
+	ID          string   `json:"id"`
+	Seconds     int64    `json:"seconds"`
+	Directory   string   `json:"directory"`
 }
 
 type seededApp struct {
@@ -110,7 +122,13 @@ func TestServeControlPlane(t *testing.T) {
 	require(t, err)
 	address := reserved.Addr().String()
 	require(t, reserved.Close())
-	plane := &controlPlane{ctx: ctx, admin: admin, installation: newWorkID(t)}
+	plane := &controlPlane{t: t, ctx: ctx, admin: admin, installation: newWorkID(t), adminDSN: adminDSN, apiDSN: dsns["api"],
+		workerDSN: dsns["worker"]}
+	t.Cleanup(func() {
+		if plane.lock != nil {
+			_ = plane.lock.Conn().Close(context.WithoutCancel(ctx))
+		}
+	})
 	ready := controlPlaneReady{Installation: plane.installation.String(), Origin: "https://" + address,
 		CA: filepath.Join(dir, "ca.pem"), Socket: filepath.Join(dir, "bootstrap.sock")}
 	_, err = admin.Exec(ctx, `INSERT INTO codename.installations(id, access_profile, isolation_profile, management_origin)
@@ -125,6 +143,10 @@ VALUES ($1,'local','standard',$2)`, ready.Installation, ready.Origin)
 	ready.Env["CODENAME_INSTALLATION_ID"] = ready.Installation
 	ready.Env["CODENAME_MANAGEMENT_ADDRESS"] = address
 	ready.Env["CODENAME_BOOTSTRAP_SOCKET"] = ready.Socket
+	plane.dsnFile = ready.Env["CODENAME_DATABASE_DSN_FILE"]
+	parsed, err := url.Parse(adminDSN)
+	require(t, err)
+	ready.Postgres = parsed.Host
 	require(t, json.NewEncoder(os.Stdout).Encode(ready))
 	readCommands(t, plane.handle)
 }
@@ -298,7 +320,7 @@ func (p *controlPlane) handle(raw []byte) any {
 func (p *controlPlane) dispatch(command planeCommand) (any, error) {
 	switch command.Op {
 	case "seed":
-		return p.seed(command.Subject)
+		return p.seed(command.Subject, command.Chaos)
 	case "tokenIntent":
 		return p.tokenIntent(command)
 	case "approvalIntent":
@@ -313,14 +335,8 @@ func (p *controlPlane) dispatch(command planeCommand) (any, error) {
 		return p.operations()
 	case "audit":
 		return p.audit(command.After, command.AfterSetup)
-	case "aiWrites":
-		tag, err := p.admin.Exec(p.ctx, "UPDATE codename.organizations SET ai_write_disabled=$2 WHERE id=$1", p.org, command.Disabled)
-		if err == nil && tag.RowsAffected() != 1 {
-			err = errors.New("organization not updated")
-		}
-		return map[string]bool{"disabled": command.Disabled}, err
 	default:
-		return nil, errors.New("unknown command")
+		return p.fault(command)
 	}
 }
 

@@ -26,7 +26,7 @@ ACCOUNT = "e2e-owner@example.test"
 REVIEW_SOURCE = "deployment-review"
 AI_SCOPES = ["operations:read", "releases:read", "releases:write"]
 STALE_MATCH = '"sha256:' + "0" * 64 + '"'
-Reply = namedtuple("Reply", "status body request_id")
+Reply = namedtuple("Reply", "status body request_id retry_after", defaults=(None,))
 SURFACES = ("rest", "cli", "mcp")
 
 
@@ -138,11 +138,11 @@ class Rest:
         self.context = ssl.create_default_context(cafile=ca)
         self.scanner = scanner
 
-    def call(self, method, path, token="", body=None, headers=None, socket_path=None):
+    def call(self, method, path, token="", body=None, headers=None, socket_path=None, timeout=15):
         if socket_path:
             connection = UnixConnection(socket_path)
         else:
-            connection = http.client.HTTPSConnection(self.host, self.port, timeout=15, context=self.context)
+            connection = http.client.HTTPSConnection(self.host, self.port, timeout=timeout, context=self.context)
         sent = dict(headers or {})
         payload = None
         if body is not None:
@@ -160,7 +160,7 @@ class Rest:
         check(len(data) <= 1 << 20 and response.getheader("Cache-Control") == "no-store" and request_id,
               f"{method} {path}: 응답 상한·헤더 계약 위반")
         self.scanner.clean(data, f"REST {method} {path}")
-        return Reply(response.status, json.loads(data) if data else None, request_id)
+        return Reply(response.status, json.loads(data) if data else None, request_id, response.getheader("Retry-After"))
 
 
 class CLI:
@@ -344,7 +344,7 @@ class Journey:
 
     # 초기 승인·로그인·시드
 
-    def bootstrap(self):
+    def bootstrap(self, chaos=0):
         password = secrets.token_urlsafe(24)
         self.scanner.add(password)
         setup, socket_path = self.ready["setupToken"], self.ready["socket"]
@@ -371,7 +371,7 @@ class Journey:
                               200, "로그인 MFA").body
         self.human = session["sessionToken"]
         self.scanner.add(self.human)
-        seeded = self.fixture.ask("seed", subject=self.subject)
+        seeded = self.fixture.ask("seed", subject=self.subject, chaos=chaos)
         self.ids, self.apps, self.org = seeded["ids"], seeded["apps"], seeded["ids"]["org"]
         self.cli_env["CODENAME_ORG"] = self.org
 
@@ -583,53 +583,120 @@ class Journey:
         check(self.operations(actor) == before + 3, "상한 초과 적용이 작업을 만듦")
         return spare, {"operations": [item["metadata"]["uid"] for item in operations], "activeLimit": limited}
 
-    # 단계 G: 조직 AI 쓰기 중지(킬 스위치)의 API 경계
+    # 단계 G: 조직 AI 쓰기 중지(킬 스위치)의 REST 경계
 
-    def kill_switch(self, deploy_token, deploy_mcp, rollback_token, rollback_actor, rollback_mcp, spare):
-        """While AI writes are disabled, change plans re-authorize their original write action, so review is refused too."""
+    def organization_generation(self):
+        """disableAI and enableAI compare against the organization policy generation getOrg exposes as rv-N."""
+        version = self.human_call("GET", f"/api/v1/organizations/{self.org}")["metadata"]["resourceVersion"]
+        check(version.startswith("rv-"), f"조직 resourceVersion 형식 불일치 {version}")
+        return int(version.removeprefix("rv-"))
+
+    def switch_ai(self, action, base, idempotency, token=None, proof=None):
+        headers = {"Idempotency-Key": idempotency}
+        if proof:
+            headers["Codename-Step-Up"] = proof
+        return self.rest.call("POST", f"/api/v1/organizations/{self.org}/ai/{action}", token or self.human,
+                              {"baseGeneration": base}, headers)
+
+    def operation_list(self, token, mcp):
+        """The AI token lists the operations of its own organization and project on all three surfaces."""
+        rest = self.expect(self.rest.call("GET", "/api/v1/operations", token), 200, "작업 목록").body
+        same(rest, self.cli.run(token, ["operation", "list"]), mcp.tool("operation_list", {}), "operation_list")
+        return {item["metadata"]["uid"]: (item["status"]["phase"], item["status"].get("reason")) for item in rest["items"]}
+
+    def kill_switch(self, deploy_token, deploy_mcp, rollback_token, rollback_actor, rollback_mcp, spare, ai_operations):
+        """Disable and re-enable organization AI writes through REST and observe every surface in between."""
         plan_id, match = spare["metadata"]["uid"], '"' + spare["status"]["digest"] + '"'
         before = self.operations(rollback_actor)
-        self.fixture.ask("aiWrites", disabled=True)
-        try:
-            body = {"baseGeneration": 1, "revisionRef": self.apps["deploy-mcp"]["revision"]}
-            planned = self.audited("kill-switch-plan", {
-                "rest": lambda: self.rest.call("POST", self.app_path("deploy-mcp") + "/releases/plan", deploy_token, body,
-                                               {"Idempotency-Key": key()}),
-                "cli": lambda: self.cli.run(deploy_token, ["app", "deploy", *self.cli_scope("deploy-mcp"), "--from-stdin"],
-                                            stdin=json.dumps(body), expected=3),
-                "mcp": lambda: deploy_mcp.tool("app_deploy", self.mcp_scope("deploy-mcp", **{"Idempotency-Key": key(), "body": body}),
-                                               error=True),
-            }, [refused("planAppDeploy", "E-AI-001")])
-            reviewed = self.audited("kill-switch-review", {
-                "rest": lambda: self.rest.call("GET", "/api/v1/change-plans/" + plan_id, rollback_token),
-                "cli": lambda: self.cli.run(rollback_token, ["plan", "show", plan_id], expected=3),
-                "mcp": lambda: rollback_mcp.tool("plan_show", {"planId": plan_id}, error=True),
-            }, [refused("getChangePlan", "E-AI-001")])
-            # The kill switch is checked before the active-operation limit the rollback actor already reached; the CLI's own
-            # review read is what the switch refuses there.
-            applied = self.audited("kill-switch-apply", {
-                "rest": lambda: self.rest.call("POST", f"/api/v1/change-plans/{plan_id}/apply", rollback_token, {},
-                                               {"If-Match": match, "Idempotency-Key": key()}),
-                "cli": lambda: self.cli.run(rollback_token, ["plan", "apply", plan_id, "--if-match", match, "--yes", "--no-wait"],
-                                            expected=3),
-                "mcp": lambda: rollback_mcp.tool("plan_apply", {"planId": plan_id, "If-Match": match, "Idempotency-Key": key()},
-                                                 error=True),
-            }, {"rest": [refused("applyChangePlan", "E-AI-001")], "cli": [refused("getChangePlan", "E-AI-001")],
-                "mcp": [refused("applyChangePlan", "E-AI-001")]})
-            read = self.expect(self.rest.call("GET", self.app_path("deploy-mcp") + "/revisions", deploy_token), 200, "중지 중 조회")
-            same(read.body, self.cli.run(deploy_token, ["revision", "list", *self.cli_scope("deploy-mcp")]),
-                 deploy_mcp.tool("revision_list", self.mcp_scope("deploy-mcp")), "revision_list")
-        finally:
-            self.fixture.ask("aiWrites", disabled=False)
+        queued = self.operation_list(deploy_token, deploy_mcp)
+        check(all(queued.get(uid) == ("Queued", None) for uid in ai_operations), f"중지 전 AI 작업 상태 불일치 {queued}")
+        base = self.organization_generation()
+        # The switch is a human-session action: AI tokens get the hidden-resource answer before any side effect.
+        ai_attempts = self.audited("kill-switch-ai-caller", {
+            "disable": lambda: self.switch_ai("disable", base, key(), deploy_token),
+            "enable": lambda: self.switch_ai("enable", base, key(), deploy_token, "A" * 43),
+        }, [])
+        for action, reply in ai_attempts.items():
+            check(reply.status == 404 and reply.body.get("code") == "E-RES-001", f"AI 토큰 {action}AI 응답 {reply.status}")
+        disable_key = key()
+        disabled = self.audited("kill-switch-disable", {"rest": lambda: self.switch_ai("disable", base, disable_key)},
+                                [allowed("disableAI")])["rest"]
+        check(self.expect(disabled, 200, "AI 쓰기 중지").body == {"disabled": True, "policyGeneration": base + 1},
+              f"AI 쓰기 중지 응답 불일치 {disabled.body}")
+        replayed = self.audited("kill-switch-disable-replay", {"rest": lambda: self.switch_ai("disable", base, disable_key)},
+                                [])["rest"]
+        check(self.expect(replayed, 200, "AI 쓰기 중지 재생").body == disabled.body, "중지 재생이 다른 세대를 반환")
+        stale = self.audited("kill-switch-stale-base", {"rest": lambda: self.switch_ai("disable", base, key())}, [])["rest"]
+        check(stale.status == 409 and stale.body.get("code") == "E-PLAN-003", f"낡은 세대 중지 응답 {stale.status}")
+        cancelled = self.operation_list(deploy_token, deploy_mcp)
+        check(all(cancelled.get(uid) == ("Cancelled", "ai-disabled") for uid in ai_operations),
+              f"중지가 대기 중 AI 작업을 취소하지 않음 {cancelled}")
+        body = {"baseGeneration": 1, "revisionRef": self.apps["deploy-mcp"]["revision"]}
+        planned = self.audited("kill-switch-plan", {
+            "rest": lambda: self.rest.call("POST", self.app_path("deploy-mcp") + "/releases/plan", deploy_token, body,
+                                           {"Idempotency-Key": key()}),
+            "cli": lambda: self.cli.run(deploy_token, ["app", "deploy", *self.cli_scope("deploy-mcp"), "--from-stdin"],
+                                        stdin=json.dumps(body), expected=3),
+            "mcp": lambda: deploy_mcp.tool("app_deploy", self.mcp_scope("deploy-mcp", **{"Idempotency-Key": key(), "body": body}),
+                                           error=True),
+        }, [refused("planAppDeploy", "E-AI-001")])
+        reviewed = self.audited("kill-switch-review", {
+            "rest": lambda: self.rest.call("GET", "/api/v1/change-plans/" + plan_id, rollback_token),
+            "cli": lambda: self.cli.run(rollback_token, ["plan", "show", plan_id], expected=3),
+            "mcp": lambda: rollback_mcp.tool("plan_show", {"planId": plan_id}, error=True),
+        }, [refused("getChangePlan", "E-AI-001")])
+        # Change plans re-authorize their original write action, so the CLI's own review read is what the switch refuses.
+        applied = self.audited("kill-switch-apply", {
+            "rest": lambda: self.rest.call("POST", f"/api/v1/change-plans/{plan_id}/apply", rollback_token, {},
+                                           {"If-Match": match, "Idempotency-Key": key()}),
+            "cli": lambda: self.cli.run(rollback_token, ["plan", "apply", plan_id, "--if-match", match, "--yes", "--no-wait"],
+                                        expected=3),
+            "mcp": lambda: rollback_mcp.tool("plan_apply", {"planId": plan_id, "If-Match": match, "Idempotency-Key": key()},
+                                             error=True),
+        }, {"rest": [refused("applyChangePlan", "E-AI-001")], "cli": [refused("getChangePlan", "E-AI-001")],
+            "mcp": [refused("applyChangePlan", "E-AI-001")]})
+        read = self.expect(self.rest.call("GET", self.app_path("deploy-mcp") + "/revisions", deploy_token), 200, "중지 중 조회")
+        same(read.body, self.cli.run(deploy_token, ["revision", "list", *self.cli_scope("deploy-mcp")]),
+             deploy_mcp.tool("revision_list", self.mcp_scope("deploy-mcp")), "revision_list")
         check(self.operations(rollback_actor) == before, "AI 쓰기 중지 중 작업이 생김")
-        self.expect(self.rest.call("GET", "/api/v1/change-plans/" + plan_id, rollback_token), 200, "중지 해제 뒤 계획 조회")
-        return {"plan": problem("E-AI-001", 403, planned["rest"], planned["cli"], planned["mcp"]),
+        # Re-enabling needs a step-up proof bound to the organization and the exact request body.
+        unproven = self.audited("kill-switch-enable-unproven", {
+            "rest": lambda: self.switch_ai("enable", base + 1, key(), proof="A" * 43)})["rest"]
+        check(unproven.status == 403 and unproven.body.get("code") == "E-AUTH-003", f"증거 없는 재개 응답 {unproven.status}")
+        body_digest = "sha256:" + hashlib.sha256(json.dumps({"baseGeneration": base + 1}, separators=(",", ":")).encode()).hexdigest()
+        proof = self.step_up("enableAI", body_digest, target=self.org)
+        enabled = self.audited("kill-switch-enable", {"rest": lambda: self.switch_ai("enable", base + 1, key(), proof=proof)},
+                               [allowed("enableAI")])["rest"]
+        check(self.expect(enabled, 200, "AI 쓰기 재개").body == {"disabled": False, "policyGeneration": base + 2},
+              f"AI 쓰기 재개 응답 불일치 {enabled.body}")
+        self.expect(self.rest.call("GET", "/api/v1/change-plans/" + plan_id, rollback_token), 200, "재개 뒤 계획 조회")
+        check(self.operation_list(deploy_token, deploy_mcp) == cancelled, "재개가 취소된 작업을 되살림")
+        return {"aiCaller": {action: reply.status for action, reply in ai_attempts.items()},
+                "switch": {"disable": disabled.request_id, "enable": enabled.request_id, "stale": stale.body["code"],
+                           "unproven": unproven.body["code"]},
+                "cancelled": sorted(ai_operations),
+                "audit": self.audit_parity(deploy_token, deploy_mcp, {"disableAI": disabled, "enableAI": enabled}),
+                "plan": problem("E-AI-001", 403, planned["rest"], planned["cli"], planned["mcp"]),
                 "review": problem("E-AI-001", 403, reviewed["rest"], reviewed["cli"], reviewed["mcp"]),
                 "apply": problem("E-AI-001", 403, applied["rest"], applied["cli"], applied["mcp"])}
 
+    def audit_parity(self, ai_token, ai_mcp, switched):
+        """The human audit view lists each switch once on REST and CLI; AI callers get the hidden-resource answer."""
+        path = f"/api/v1/organizations/{self.org}/audit?action="
+        for action, reply in switched.items():
+            rest = self.human_call("GET", path + action)
+            equivalent(rest, self.cli.run(self.human, ["audit", "list", "--org-id", self.org, "--action", action]), None, "cli")
+            check([(item["action"], item["result"], item["requestId"], item.get("actorRef")) for item in rest["items"]]
+                  == [(action, "allowed", reply.request_id, self.subject)], f"{action} 감사 목록 불일치 {rest['items']}")
+        hidden = self.rest.call("GET", path + "disableAI", ai_token)
+        listed = ai_mcp.tool("audit_list", {"orgId": self.org, "action": "disableAI"}, error=True)
+        check(hidden.status == 404 and hidden.body.get("code") == "E-RES-001" and listed["code"] == "E-RES-001",
+              f"AI 토큰의 감사 목록 응답 {hidden.status}/{listed.get('code')}")
+        return {"actions": sorted(switched), "aiStatus": hidden.status}
+
     # 단계 H: 토큰 폐기의 세 표면 동시 반영
 
-    def revocation(self, token, token_id, mcp, survivor):
+    def revocation(self, token, token_id, mcp, survivor, survivor_id):
         digest = self.fixture.ask("revokeIntent", token=token_id)["digest"]
         proof = self.step_up("revokeToken", digest, target=token_id)
         revoked = self.human_call("POST", f"/api/v1/organizations/{self.org}/tokens/{token_id}/revoke", {},
@@ -641,7 +708,15 @@ class Journey:
             "mcp": lambda: mcp.tool("revision_list", self.mcp_scope("rollback-mcp"), error=True),
         })
         self.expect(self.rest.call("GET", self.app_path("rollback-mcp") + "/revisions", survivor), 200, "남은 토큰 조회")
-        return problem("E-AUTH-001", 401, denied["rest"], denied["cli"], denied["mcp"])
+        path = f"/api/v1/organizations/{self.org}/tokens?kind=ai"
+        tokens = self.human_call("GET", path)
+        equivalent(tokens, self.cli.run(self.human, ["token", "list", "--org-id", self.org, "--kind", "ai"]), None, "cli")
+        state = {item["uid"]: bool(item.get("revokedAt")) for item in tokens["items"]}
+        check(state == {token_id: True, survivor_id: False}, f"토큰 목록의 폐기 상태 불일치 {state}")
+        hidden = self.rest.call("GET", path, survivor)
+        check(hidden.status == 404 and hidden.body.get("code") == "E-RES-001", f"AI 토큰의 토큰 목록 응답 {hidden.status}")
+        return dict(problem("E-AUTH-001", 401, denied["rest"], denied["cli"], denied["mcp"]),
+                    listed={"revoked": token_id, "active": survivor_id, "aiStatus": hidden.status})
 
     def run(self):
         started = time.monotonic()
@@ -657,8 +732,9 @@ class Journey:
         rollback_token, rollback_id = self.issue_ai_token()
         rollback_mcp = self.mcp(rollback_token)
         spare, report["rollback"] = self.rollbacks(rollback_token, rollback_id, rollback_mcp)
-        report["killSwitch"] = self.kill_switch(deploy_token, deploy_mcp, rollback_token, rollback_id, rollback_mcp, spare)
-        report["revoked"] = self.revocation(rollback_token, rollback_id, rollback_mcp, deploy_token)
+        report["killSwitch"] = self.kill_switch(deploy_token, deploy_mcp, rollback_token, rollback_id, rollback_mcp, spare,
+                                                report["approved"]["operations"] + report["rollback"]["operations"])
+        report["revoked"] = self.revocation(rollback_token, rollback_id, rollback_mcp, deploy_token, deploy_id)
         rollback_mcp.close()
         deploy_mcp.close()
         audit = self.fixture.ask("audit", after=0)

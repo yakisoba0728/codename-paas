@@ -20,7 +20,8 @@ type appLayout struct {
 }
 
 // seed creates the read model that unexposed REST operations and the worker would otherwise produce.
-func (p *controlPlane) seed(subject string) (any, error) {
+// chaos adds that many open-environment applications the fault harness can plan and apply against independently.
+func (p *controlPlane) seed(subject string, chaos int) (any, error) {
 	err := p.admin.QueryRow(p.ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1",
 		p.installation.String()).Scan(&p.org)
 	if err != nil {
@@ -45,12 +46,16 @@ VALUES ($1,$2,$3,'protected',true),($1,$2,$4,'open',false),($1,$5,$6,'outside',t
 			[]any{p.org, ids["project"], ids["protected"], ids["open"], ids["outsideProject"], ids["outsideEnvironment"]}},
 	}
 	apps := map[string]seededApp{}
-	for _, entry := range []appLayout{
+	layouts := []appLayout{
 		{"deploy-rest", ids["project"], ids["protected"], false}, {"deploy-cli", ids["project"], ids["protected"], false},
 		{"deploy-mcp", ids["project"], ids["protected"], false}, {"rollback-rest", ids["project"], ids["open"], true},
 		{"rollback-cli", ids["project"], ids["open"], true}, {"rollback-mcp", ids["project"], ids["open"], true},
 		{"rollback-spare", ids["project"], ids["open"], true}, {"outside", ids["outsideProject"], ids["outsideEnvironment"], false},
-	} {
+	}
+	for index := range chaos {
+		layouts = append(layouts, appLayout{fmt.Sprintf("chaos-%d", index), ids["project"], ids["open"], true})
+	}
+	for _, entry := range layouts {
 		app, rows, err := p.appStatements(entry, subject, session)
 		if err != nil {
 			return nil, err

@@ -14,7 +14,18 @@ CURRENT = "v0.1"
 RELEASES = ("v0.1", "v0.2", "v0.3", "v0.4", "v0.5", "v0.6", "v0.7", "v0.8", "1.0")
 
 # Units that are not REST operations. REST operation IDs are listed separately and compared with exposure.yaml.
-ROLES = "worker·gateway·signer 실행 루프 미배선(internal/cp/bootstrap/bootstrap.go:34-38)"
+ROLES = ("worker 작업 실행 루프와 gateway·signer 실행 루프 미배선(internal/cp/bootstrap/bootstrap.go:40-51: worker 역할은 "
+         "백업 프로브·실행기, 체크포인트 복제, 레지스트리 검사만 연결하고 RunWorker internal/cp/bootstrap/worker.go:50은 호출되지 않음)")
+WORKER_GITHUB = ("worker GitHub 공급 루프 미배선(configureGitHubSupply internal/cp/bootstrap/github_poll.go:22는 RunWorker에서만 호출): "
+                 "서명 검증·실시간 head 조회·처리 표시·7일 보존 정리")
+FENCE = ("IR-4 A 조회 펜스 미구현: AdmitGitHubHead가 거둔 조회 시작 시각 비교를 쓰고 펜스 번호·30초 만료·재조회 표시·ETag 저장이 없음"
+         "(internal/adapters/postgres/webhooks.go:218-249, final/00-decisions.md:2475 QA16-005 정정)")
+PROCESS_CLOCK = ("프로세스 시계 주입 훅 없음(internal/platform/clock는 Real만): 계획 만료 시각은 검토 다이제스트에 결속되어"
+                 "(internal/domain/plans/service.go:247) DB에서 옮기면 변조(E-PLATFORM-001)로 거부되므로, FakeClock은 토큰처럼"
+                 " 결속되지 않은 저장 시각만 옮김")
+BACKUP_JOB = ("백업 작업 경로 하네스 미구성: 부분 업로드·복원 후보 제외 단언에는 worker 백업 큐(CODENAME_BACKUP_EXECUTOR_SOCKET,"
+              " internal/cp/bootstrap/backup_job_worker.go:238)와 루트 실행기(codename-server backup run, euid 0,"
+              " internal/cp/bootstrap/backup_archive.go:113)를 함께 띄워야 함")
 AGENT = "에이전트 세션 루프 미배선(internal/agent/bootstrap/bootstrap.go:37)"
 VM = "참조 VM 하네스"
 CLI_HUMAN = "CLI approval approve·deny, token create·revoke, ai disable·enable 미연결(CLI001, internal/client/cli/command.go:220-223)"
@@ -95,9 +106,10 @@ SCENARIOS = {
                        units=(ROLES, AGENT, VM), remaining="DNS·인증서·외부 HTTPS, 공인 관리 포트 0, §8.4~8.5",
                        toggles=("CODENAME_E2E_VM", "CODENAME_E2E_CLOUDFLARE", "CODENAME_E2E_TAILSCALE")),
     "E2E-25": scenario("REST·CLI·MCP 패리티", checks=("management", "identity", "api-process", "plans", "mcp-contract", "e2e-25"),
-                       journey="e2e-25", rest=("disableAI", "enableAI", "listAudit", "listTokens"), units=(CLI_HUMAN, MCP_APPROVED, ROLES),
-                       remaining="CLI의 사람 승인·토큰 명령, MCP 승인 적용, 킬 스위치 60초 뒤 worker·signer 새 효과 0, "
-                                 "보류 해소 계획의 비신뢰 출력 재표기, disableAI·enableAI·listAudit의 REST 경로"),
+                       journey="e2e-25", rest=("disableAI", "enableAI", "listAudit", "listTokens", "listOperations"),
+                       units=(CLI_HUMAN, MCP_APPROVED, ROLES),
+                       remaining="CLI의 사람 승인·토큰·킬 스위치 명령, MCP 승인 적용, 킬 스위치 60초 뒤 worker·signer 새 효과 0, "
+                                 "시작된 AI 작업의 Cancelling 정리(worker), 보류 해소 계획의 비신뢰 출력 재표기"),
     "E2E-26": scenario("named volume 정지 백업·복원", first="v0.2"),
     "E2E-27": scenario("릴리스 명령 실행 ID", first="v0.3"),
     "E2E-28": scenario("로컬 이미지 digest 배포", first="v0.2"),
@@ -105,57 +117,77 @@ SCENARIOS = {
                        remaining="사전 준비 이미지 배포·외부 HTTPS, 처리 전 빌드 거부와 2 GiB 표기", toggles=("CODENAME_E2E_VM",)),
 }
 
-Chaos = namedtuple("Chaos", "name layer first checks evidence rest units")
+Chaos = namedtuple("Chaos", "name layer first checks evidence rest units injection harness")
 
 
-def chaos(name, layer, checks=(), evidence=(), rest=(), units=(), first="v0.1"):
-    return Chaos(name, layer, first, tuple(checks), tuple(evidence), tuple(rest), tuple(units))
+def chaos(name, layer, checks=(), evidence=(), rest=(), units=(), first="v0.1", injection=(), harness=()):
+    return Chaos(name, layer, first, tuple(checks), tuple(evidence), tuple(rest), tuple(units), tuple(injection), tuple(harness))
 
 
-# Evidence lists the tests that cover parts of each acceptance rule; no CH has a process-level injection harness yet.
+# Harness tools in test/e2e/faults.py; a CH lists the ones its remaining parts need so the role wiring can switch them on.
+PROXY = "FaultProxy(refuse·blackhole·cut, PostgreSQL 커밋·응답 보류, TLS 레코드 절단·정지)"
+TLS = "TlsTerminator(TLS 1.3)"
+WORKER = "BackupWorker(worker UID 컨테이너, inotify 소켓 대기)"
+KILL = "ApiProcess(SIGKILL·재시작)"
+PG = "PostgresContainer(stop·kill·재기동 준비 로그)"
+NETEM = "Netem(delay·loss)"
+NETWORK = "DisposableNetwork"
+CLOCK = "FakeClock(DB 저장 시각)"
+
+# evidence lists component tests for parts of each rule. injection names the process-level fault checks that run the
+# shipped processes; a CH passes only through them, and stays partial while units or unexposed REST remain.
 CHAOS = {
     "CH-01": chaos("작업 커밋·ACK 전후 CP 중단", "PR 핵심 지점, 야간·RC 확장", ("queue", "agent-wire"),
                    ("test/integration/queue/conformance_test.go:26 TestDispatcherConformance",
                     "test/integration/agent/session_test.go:206 TestAckLostBeforeAndAfterCommit",
                     "internal/agent/journal/sqlite_test.go:32 TestJournalRecoversUnknownEffect"),
-                   units=(ROLES, AGENT, "실제 CP 프로세스 중단 지점 주입")),
+                   units=(ROLES, AGENT), injection=("chaos-postgres",), harness=(KILL, PROXY),
+                   # The API slice runs: SIGKILL while the operation COMMIT is held, and after PostgreSQL answered it.
+                   # ACK-before and after-runtime-call points need the worker dispatch and the agent loop.
+                   ),
     # Only the expired-certificate return policy is tested; no check stops the control plane.
-    "CH-02": chaos("CP 30분 정지·인증서 만료 단절", "RC, 야간 순환", units=(ROLES, AGENT, "에지 Traefik·외부 프로브·장시간 VM")),
+    "CH-02": chaos("CP 30분 정지·인증서 만료 단절", "RC, 야간 순환", units=(ROLES, AGENT, "에지 Traefik·외부 프로브·장시간 VM"),
+                   harness=(KILL, CLOCK)),
     "CH-03": chaos("CP↔에이전트 분할·중복·역순", "개발·야간·RC", ("agent-wire",),
                    ("test/integration/agent/session_test.go:158 TestBothDirectionsAndOrderReversal",
                     "test/integration/pki/work_test.go:115 TestSignerRecomputesApprovalAndTarget"),
-                   units=(ROLES, AGENT, "netns·iptables 분할 주입")),
+                   units=(ROLES, AGENT), harness=(PROXY, NETEM, NETWORK)),
     "CH-04": chaos("사설 데이터 경로 지연·손실·MTU", "개발·야간", (),
                    ("test/integration/docker/disruptions_test.go:14 TestDinDDisruptions",
                     "internal/adapters/network/probe_test.go:13 TestManagementAndDataEvidenceAreIndependent"),
-                   units=(ROLES, AGENT, "netem·MTU 다중 노드 사설망")),
+                   units=(ROLES, AGENT, "MTU 불일치 주입·다중 노드 사설망"), harness=(NETEM, NETWORK)),
     "CH-05": chaos("워커·에이전트·에지 적용 중단", "PR·야간", (),
                    ("internal/adapters/traefik/renderer_test.go:370 TestStartRestoresConfirmedRoutesAfterInterruptedApply",
                     "test/integration/agent/session_test.go:297 TestRestoredJournalHasNoNewEffects"),
-                   units=(ROLES, AGENT)),
+                   units=(ROLES, AGENT), harness=(KILL, PROXY)),
     "CH-06": chaos("사설망 내부 분할", "야간·RC", ("docker",),
                    ("test/integration/docker/zz_r3v_disconnect_test.go:18 TestR3VDisconnect",
                     "internal/domain/placement/placement_test.go:50 TestResolvePinsSingleWriterAndNeverRehomesIt"),
-                   units=(ROLES, AGENT, VM)),
+                   units=(ROLES, AGENT, VM), harness=(NETWORK, NETEM)),
     "CH-07": chaos("실행 노드 정지·복귀", "RC 필수, 야간 일부", ("docker", "edge-load"),
                    ("test/integration/docker/edge_test.go:40 testEdgeBackends", "test/e2e/performance.py:170 health_failure"),
                    units=(ROLES, AGENT, "VM 노드 정지·다중 노드 k3s")),
     "CH-08": chaos("PostgreSQL 중단·고갈·경합", "PR·야간", ("api-process",),
                    ("test/integration/postgres/api_limits_test.go:20 checkAuditLockTimeout",
                     "internal/adapters/postgres/live_test.go:181 TestTenantTx_UnknownRollbackDiscardsConnection"),
-                   units=(ROLES, "PostgreSQL 정지·재기동·연결 고갈 주입")),
+                   units=(ROLES,), injection=("chaos-postgres",), harness=(PG, PROXY, KILL, NETEM),
+                   # Acceptance resumes after every fault once each pooled connection the fault closed has failed one
+                   # request (pgxpool pings only connections idle over a second); the worker that carries accepted
+                   # operations forward is not running.
+                   ),
     "CH-09": chaos("디스크·inode 부족", "야간·RC", units=("IR-6 D 설치·업그레이드 도구", ROLES, "용량 제한 디스크 VM")),
     "CH-10": chaos("시계 흔들림", "PR 가짜 시계, 야간 VM", ("enrollment", "plans"),
                    ("internal/agent/session/session_test.go:239 TestClockSkewAndEarlierDeadline",
                     "test/integration/pki/registry_test.go:265 TestTokenScopeExpiryAndAtomicConsumption"),
-                   units=("VM 시계 제어", ROLES, AGENT)),
+                   units=("VM 시계 제어", PROCESS_CLOCK, ROLES, AGENT), injection=("chaos-postgres",), harness=(CLOCK,)),
     "CH-11": chaos("OCI 지연·삭제·digest 불일치", "PR·야간", ("supply",),
                    ("test/integration/supply/http_test.go:248 TestOCIRegistryPinsManifest",),
-                   units=(ROLES, AGENT, "지연 레지스트리 프록시")),
+                   units=(ROLES, AGENT), harness=(PROXY,)),
     "CH-12": chaos("Git 웹훅 유실·중복·역순·폴링 경합", "PR·야간", ("supply", "api-process"),
                    ("internal/domain/supply/webhook_test.go:97 TestGitHubPushReplay",
                     "test/integration/postgres/api_webhooks_test.go:32 checkWebhookProcess"),
-                   rest=("receiveGitHubWebhook", "planSourceConnect"), units=(ROLES,)),
+                   rest=("receiveGitHubWebhook", "planSourceConnect"), units=(WORKER_GITHUB, FENCE), injection=("chaos-github",),
+                   harness=(KILL, "IntakePeer(worker UID IPC)")),
     "CH-13": chaos("ACME 발급·갱신·DNS 검증 오류", "PR·야간", rest=("planRouteSet",), units=(AGENT, "ACME 스텁 또는 DNS 계정")),
     "CH-14": chaos("업그레이드 중단·헬스 실패", "야간·RC", units=("업그레이드 도구(test-upgrade-restore unavailable)", ROLES, VM)),
     "CH-15": chaos("빌더 메모리·저장소 부족", "야간·RC", (),
@@ -165,7 +197,7 @@ CHAOS = {
     "CH-17": chaos("공급자 API 오류·레이트 제한·터널 단절", "PR 목·야간 실계정·RC", ("providers-contract",),
                    ("internal/adapters/cloudflare/cloudflare_test.go:164 TestCloudflareScopeAndRateLimit",
                     "internal/adapters/tailscale/tailscale_test.go:144 TestTailscalePermissionRateLimitAndUnknownWrite"),
-                   rest=("planTunnelConnect", "planTunnelDelete"), units=(ROLES, AGENT, "실계정 opt-in")),
+                   rest=("planTunnelConnect", "planTunnelDelete"), units=(ROLES, AGENT, "실계정 opt-in"), harness=(PROXY,)),
     "CH-18": chaos("Swarm 매니저 과반수 손실", "S 도입 뒤 야간·해당 ga RC", first="v0.6"),
     "CH-19": chaos("k3s API·정족수 손실", "야간·K ga RC", (),
                    ("internal/adapters/kubernetes/executor_test.go:96 TestGuardedApply",),
@@ -173,19 +205,22 @@ CHAOS = {
     "CH-20": chaos("S3 단절·부분 업로드", "PR·야간", ("backup-recovery", "backup-postgres"),
                    ("internal/adapters/backup/archive_test.go:124 TestArchiveAbortsBeforePublishingManifest",
                     "internal/adapters/backup/storage_test.go:23 TestS3ResponseErrorsAndVerification"),
-                   rest=("planBackupCreate",), units=(ROLES, "S3 차단 프록시")),
+                   rest=("verifyBackupDestination", "planBackupCreate"), units=(BACKUP_JOB,), injection=("chaos-backup",),
+                   harness=(PROXY, TLS, WORKER, NETWORK)),
     "CH-21": chaos("VM 전원 종료·내구 PostgreSQL 재접속", "RC", ("queue",),
-                   ("test/integration/queue/conformance_test.go:26 TestDispatcherConformance",),
-                   units=("VM 전원 제어", ROLES)),
+                   ("test/integration/queue/conformance_test.go:26 TestDispatcherConformance",
+                    "test/e2e/chaos.py PostgresFaults.restart_database(kill=True)"),
+                   units=("VM 전원 제어", ROLES), harness=(PG, KILL)),
     "CH-22": chaos("단계별 ACK 유실·CP 재시작·분할 겹침", "IR-2·4·5 지원 단계·알파 RC", ("queue", "agent-wire"),
                    ("internal/domain/releases/releases_test.go:111 TestUnknownWaitsForFreshBoundEvidence",
                     "test/integration/pki/work_test.go:198 TestSignerRetriesOnlyWithVerifiedNodeReceipt"),
-                   units=(ROLES, AGENT, "가짜 시계 통합 하네스")),
+                   units=(ROLES, AGENT, PROCESS_CLOCK), harness=(CLOCK, KILL, PROXY)),
     "CH-23": chaos("접수 전후 만료·철회·킬 스위치·위험 상향", "IR-2·4·5 지원 단계·알파 RC", ("plans", "e2e-25"),
                    ("test/integration/plans/held_test.go:15 TestIR4C01EscalationHoldsUntilFreshHumanMFA",
                     "test/integration/plans/deploy_test.go:167 TestIR4C01ConfirmationRejectsExpiryAndRollsBackConsumption",
                     "test/e2e/parity.py kill_switch"),
-                   rest=("disableAI", "enableAI"), units=(ROLES, AGENT, "공급자 목")),
+                   rest=("disableAI", "enableAI"), units=(ROLES, AGENT, "공급자 목"), injection=("e2e-25", "chaos-postgres"),
+                   harness=(CLOCK,)),
     "CH-24": chaos("D 전환 뒤 K 실패 혼합 릴리스", "IR-4·지원 혼합 RC", ("rollout", "api-process"),
                    ("test/integration/mixed/mixed_test.go:60 TestRealMixedRelease",
                     "test/integration/postgres/api_releases_test.go:116 checkMixedProjection"),
@@ -194,5 +229,6 @@ CHAOS = {
     "CH-26": chaos("CP 기록 역행 감지·발급 잠금", "06 명시 없음(CI는 IR5)", ("backup-postgres", "backup-recovery", "queue"),
                    ("internal/domain/recovery/replication_test.go:25 TestCheckpointReplicaRejectsTamperAndMissingSuffix",
                     "internal/adapters/postgres/recovery_live_test.go:107 TestRecoveryHistoryHoldPersistsAndAudits"),
-                   units=(ROLES, AGENT, "HistoryRegression.previous_envelope 부재(internal/gen/agent/v1/agent.pb.go)")),
+                   units=(ROLES, AGENT, "HistoryRegression.previous_envelope 부재(internal/gen/agent/v1/agent.pb.go)"),
+                   harness=(PG, PROXY)),
 }
