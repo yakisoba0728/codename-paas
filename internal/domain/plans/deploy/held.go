@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -20,11 +21,19 @@ type StepBoundary struct {
 	Current   Step
 	Base      Vector
 	Desired   Vector
+
+	AcceptedPolicyGeneration work.Generation
+	CurrentPolicyGeneration  work.Generation
+	CPHistoryRegressed       bool
+	ResultUnknown            bool
+	AIDisabled               bool
+	PrincipalRevoked         bool
 }
 
 type StepRows interface {
 	// LockStep verifies the fence and locks the operation and the live effect.
 	// Approved is the corresponding step from the review granted to this operation.
+	// Return the accepted and live policy generations and all applicable hold conditions.
 	LockStep(context.Context, ports.TenantTx, ports.LeaseFence) (StepBoundary, error)
 }
 
@@ -58,12 +67,56 @@ func CheckStep(ctx context.Context, tx ports.TenantTx, rows StepRows, fence port
 	if current.Risk == "" || current.EffectDigest == (work.Digest{}) {
 		return false, errcode.REQ006
 	}
-	if stepCovered(boundary.Approved, current) {
+	if boundary.AcceptedPolicyGeneration == 0 || boundary.CurrentPolicyGeneration == 0 {
+		return false, errcode.REQ006
+	}
+	reason := stepHoldReason(boundary, current)
+	if reason == "" {
 		return true, nil
 	}
-	return false, tx.Operations().SetPhase(ctx, op.ID, fence, model.PhaseChange{
-		Phase: model.OperationHeld, Reason: model.ReasonPolicyChanged,
-	})
+	change := model.PhaseChange{Phase: model.OperationHeld, Reason: reason}
+	if reason == model.ReasonRiskEscalated {
+		change.Detail = escalationDetail(boundary.Approved, current)
+	}
+	return false, tx.Operations().SetPhase(ctx, op.ID, fence, change)
+}
+
+func stepHoldReason(boundary StepBoundary, current RatedStep) model.OperationReason {
+	// D-055 records the applicable reason with the most restrictive resolution.
+	candidates := [...]struct {
+		reason  model.OperationReason
+		applies bool
+	}{
+		{model.ReasonCPHistoryRegressed, boundary.CPHistoryRegressed},
+		{model.ReasonResultUnknown, boundary.ResultUnknown},
+		{model.ReasonAIDisabled, boundary.AIDisabled},
+		{model.ReasonPrincipalRevoked, boundary.PrincipalRevoked},
+		{model.ReasonPolicyChanged, boundary.AcceptedPolicyGeneration != boundary.CurrentPolicyGeneration},
+		{model.ReasonRiskEscalated, !stepCovered(boundary.Approved, current)},
+	}
+	for _, candidate := range candidates {
+		if candidate.applies {
+			return candidate.reason
+		}
+	}
+	return ""
+}
+
+func escalationDetail(approved, current RatedStep) string {
+	changes := []string{fmt.Sprintf("승인 등급 %s → 현재 등급 %s", approved.Risk, current.Risk)}
+	if current.ChangesPublicExposure && !approved.ChangesPublicExposure {
+		changes = append(changes, "공개 노출")
+	}
+	if current.Irreversible && !approved.Irreversible {
+		changes = append(changes, "비가역")
+	}
+	if current.MayLoseData && !approved.MayLoseData {
+		changes = append(changes, "데이터 손실 가능")
+	}
+	if current.Stage != approved.Stage || current.EffectDigest != approved.EffectDigest {
+		changes = append(changes, "효과 변경")
+	}
+	return strings.Join(changes, ", ")
 }
 
 func stepCovered(approved, current RatedStep) bool {
@@ -92,11 +145,14 @@ type HeldSnapshot struct {
 	Operation      model.Operation
 	EffectEvidence work.Digest
 	CurrentReview  work.Digest
+	Approved       RatedStep `json:",omitzero"`
+	Current        RatedStep `json:",omitzero"`
 }
 
 // HeldRows binds a resolution to observed effects and the current reviewed
 // replacement. AcceptResolution rechecks the resolution's safety and stages it
 // atomically with the human plan, without performing any external effect.
+// Retry replaces the approved step and digest with the snapshot's current evaluation.
 type HeldRows interface {
 	ResolveHeld(context.Context, ports.TenantTx, ports.ScopedResource, ResolveRequest) (HeldSnapshot, error)
 	AcceptResolution(context.Context, ports.TenantTx, model.ChangePlan, HeldSnapshot, ResolveRequest) error
@@ -106,6 +162,16 @@ func (r *rows) heldBoundary(ctx context.Context, base plans.Boundary, input json
 	request, snapshot, err := r.store.resolveHeld(ctx, r.tx, base.Resource, input)
 	if err != nil {
 		return plans.Boundary{}, err
+	}
+	if request.Resolution == Retry {
+		if snapshot.Current.Risk == "" || snapshot.Current.Risk != classify(snapshot.Current.Step) ||
+			snapshot.Current.EffectDigest == (work.Digest{}) {
+			return plans.Boundary{}, errcode.REQ006
+		}
+		if policy.RiskRank(snapshot.Current.Risk) > policy.RiskRank(base.Policy.Risk) {
+			base.Policy.Risk = snapshot.Current.Risk
+		}
+		base.Irreversible = snapshot.Current.Irreversible
 	}
 	base.DiffDigest, err = digest("deploy-held-resolution", snapshot)
 	base.Changes = []plans.ChangeUnit{{Target: base.Resource.Resource.ID, Transition: ResolveHeldAction}}

@@ -1217,6 +1217,7 @@ const (
 	PolicyChanged      OperationStatusReason = "policy-changed"
 	PrincipalRevoked   OperationStatusReason = "principal-revoked"
 	ResultUnknown      OperationStatusReason = "result-unknown"
+	RiskEscalated      OperationStatusReason = "risk-escalated"
 )
 
 // Valid indicates whether the value is a known member of the OperationStatusReason enum.
@@ -1231,6 +1232,8 @@ func (e OperationStatusReason) Valid() bool {
 	case PrincipalRevoked:
 		return true
 	case ResultUnknown:
+		return true
+	case RiskEscalated:
 		return true
 	default:
 		return false

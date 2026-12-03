@@ -104,7 +104,7 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	fixture.bootstrap(t)
 	require(t, admin.QueryRow(ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1", installation.String()).
 		Scan((*stringID)(&fixture.org)))
-	fixture.verifySessions(t, admin, otherOrg, dsns["api"], installation, key)
+	fixture.verifySessions(t, admin, otherOrg, dsns, installation, key)
 }
 
 type stringID work.ID
@@ -240,7 +240,7 @@ func (f *apiFixture) bootstrap(t *testing.T) {
 		map[string]any{"account": apiAccount, "password": f.password}, 403, nil)
 }
 
-func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work.ID, dsn string, installation work.ID, key []byte) {
+func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work.ID, dsns map[string]string, installation work.ID, key []byte) {
 	t.Helper()
 	login := "/api/v1/auth/login"
 	verify := login + "/verify"
@@ -288,7 +288,7 @@ func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work
 	f.callHeaders(t, false, "POST", tokenURL(otherOrg), rotated.SessionToken, input, headers, 404, nil)
 
 	apiToken := f.issuePAT(t, admin, installation, rotated.SessionToken, tokenURL(f.org))
-	f.verifyPlanStorage(t, admin, dsn, installation, key, rotated.SessionToken, apiToken, otherOrg)
+	f.verifyPlanStorage(t, admin, dsns, installation, key, rotated.SessionToken, apiToken, otherOrg)
 
 	logout := "/api/v1/auth/logout"
 	execute(t, f.ctx, admin, "ALTER TABLE codename.installation_audit ADD CONSTRAINT test_audit_failure CHECK (action <> 'logout')")

@@ -605,7 +605,12 @@ func (q *Queries) ReadApprovalSlots(ctx context.Context, arg ReadApprovalSlotsPa
 
 const readOperationDetail = `-- name: ReadOperationDetail :one
 SELECT o.id,o.plan_id,o.project_id,o.environment_id,o.action,o.phase,coalesce(o.reason,'')::text AS reason,
-       o.subject_id,o.subject_kind,o.created_at,o.finished_at,o.release_id
+       o.subject_id,o.subject_kind,o.created_at,o.finished_at,o.release_id,
+       coalesce(CASE WHEN o.reason = 'risk-escalated' THEN (
+           SELECT a.safe_fields->>'detail' FROM audit_events a
+           WHERE a.org_id = o.org_id AND a.operation_id = o.id AND a.action = 'operation.risk-escalated'
+           ORDER BY a.id DESC LIMIT 1
+       ) END, '')::text AS reason_detail
 FROM operations o WHERE o.org_id = $1 AND o.id = $2
 `
 
@@ -627,6 +632,7 @@ type ReadOperationDetailRow struct {
 	CreatedAt     pgtype.Timestamptz
 	FinishedAt    pgtype.Timestamptz
 	ReleaseID     pgtype.UUID
+	ReasonDetail  string
 }
 
 func (q *Queries) ReadOperationDetail(ctx context.Context, arg ReadOperationDetailParams) (ReadOperationDetailRow, error) {
@@ -645,6 +651,7 @@ func (q *Queries) ReadOperationDetail(ctx context.Context, arg ReadOperationDeta
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.ReleaseID,
+		&i.ReasonDetail,
 	)
 	return i, err
 }

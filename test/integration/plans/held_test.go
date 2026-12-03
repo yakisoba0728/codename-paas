@@ -19,7 +19,8 @@ func TestIR4C01EscalationHoldsUntilFreshHumanMFA(t *testing.T) {
 	f.repo.state.liveStep.MayLoseData = true
 	f.assertStep(t, op, false)
 	held := f.repo.state.operations[op.ID]
-	if held.Status != (model.PhaseChange{Phase: model.OperationHeld, Reason: model.ReasonPolicyChanged}) {
+	if held.Status.Phase != model.OperationHeld || held.Status.Reason != model.ReasonRiskEscalated ||
+		held.Status.Detail != "승인 등급 change → 현재 등급 destructive, 데이터 손실 가능" {
 		t.Fatalf("escalated deployment state = %+v", held)
 	}
 	f.assertStep(t, op, false)
@@ -66,7 +67,10 @@ func TestIR4C01HoldWhenEffectChangesAtSameRisk(t *testing.T) {
 	op := f.acceptDeployment(t)
 	f.repo.state.liveStep.EffectDigest[0]++
 	f.assertStep(t, op, false)
-	if f.repo.state.operations[op.ID].Status.Phase != model.OperationHeld {
+	if f.repo.state.operations[op.ID].Status != (model.PhaseChange{
+		Phase: model.OperationHeld, Reason: model.ReasonRiskEscalated,
+		Detail: "승인 등급 change → 현재 등급 change, 효과 변경",
+	}) {
 		t.Fatal("step with unreviewed arguments did not hold")
 	}
 }
@@ -111,4 +115,45 @@ func resolutionRequest(scope model.TenantScope, op model.Operation) plans.Create
 		Input:          deploy.ResolveRequest{BaseGeneration: op.Generation, Resolution: deploy.Retry, Reason: "reviewed migration"},
 		IdempotencyKey: "resolve-held-deploy",
 	}
+}
+
+func TestIR4C01RetryRejectsSensitiveProofAfterEscalation(t *testing.T) {
+	f := newFixture(t)
+	op := f.acceptDeployment(t)
+	f.repo.state.liveStep.EffectDigest[0]++
+	f.assertStep(t, op, false)
+	request := resolutionRequest(f.human, f.repo.state.operations[op.ID])
+
+	before := f.create(t, request)
+	if before.Risk != model.RiskSensitive {
+		t.Fatalf("initial retry risk = %s", before.Risk)
+	}
+	oldProof, err := plans.ApplyIntent(before, f.repo.state.meta[before.ID], work.ID{})
+	requireError(t, err, nil)
+	f.repo.state.proofs[oldProof] = true
+	f.repo.state.liveStep.MayLoseData = true
+	apply := applyRequest(f.human, before, 2)
+	apply.Session = ports.HumanSession{Subject: f.human.Subject().ID()}
+	_, err = f.service.Apply(t.Context(), apply)
+	requireError(t, err, errcode.PLAN003)
+
+	request.IdempotencyKey = "resolve-held-escalated"
+	after := f.create(t, request)
+	if after.Risk != model.RiskDestructive {
+		t.Fatalf("escalated retry risk = %s", after.Risk)
+	}
+	apply = applyRequest(f.human, after, 3)
+	apply.Session = ports.HumanSession{Subject: f.human.Subject().ID()}
+	_, err = f.service.Apply(t.Context(), apply)
+	requireError(t, err, errcode.AUTH003)
+	f.assertStep(t, op, false)
+	if len(f.repo.state.outbox) != 1 || !f.repo.state.proofs[oldProof] {
+		t.Fatal("rejected retry produced work or consumed the sensitive proof")
+	}
+	newProof, err := plans.ApplyIntent(after, f.repo.state.meta[after.ID], work.ID{})
+	requireError(t, err, nil)
+	f.repo.state.proofs[newProof] = true
+	_, err = f.service.Apply(t.Context(), apply)
+	requireError(t, err, nil)
+	f.assertStep(t, op, true)
 }

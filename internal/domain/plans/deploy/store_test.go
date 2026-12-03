@@ -184,6 +184,7 @@ func TestStoreBindsHeldResolutionToEffectEvidence(t *testing.T) {
 			Status: model.PhaseChange{Phase: model.OperationHeld, Reason: model.ReasonPolicyChanged},
 		},
 		EffectEvidence: work.Digest{15}, CurrentReview: work.Digest{16},
+		Current: rate(Step{Stage: Shift, EffectDigest: work.Digest{17}}, false),
 	}
 	store := Store{Plans: p, Held: p}
 	rows, err := store.InTenant(nil)
@@ -205,6 +206,9 @@ func TestStoreBindsHeldResolutionToEffectEvidence(t *testing.T) {
 		t.Fatal("changed effect was accepted")
 	}
 	p.held.EffectEvidence[0]--
+	p.held.Current.EffectDigest[0]++
+	assertError(t, handler(t.Context(), nil, plan), errcode.PLAN003)
+	p.held.Current.EffectDigest[0]--
 	assertError(t, handler(t.Context(), nil, plan), nil)
 	if !p.resolved {
 		t.Fatal("reviewed resolution was not staged")
@@ -238,23 +242,25 @@ func TestCheckStepFailsClosed(t *testing.T) {
 	p.step = StepBoundary{
 		Operation: model.Operation{ID: id, Scope: scope.Ref(), Action: Action, Status: model.PhaseChange{Phase: model.OperationQueued}},
 		Current:   step, Approved: rate(step, false),
+		AcceptedPolicyGeneration: 4, CurrentPolicyGeneration: 4,
 	}
 	for _, tc := range []struct {
 		name     string
 		change   func(*boundaryProbe)
 		want     bool
 		wantErr  error
-		wantHold bool
+		wantHold model.OperationReason
 	}{
-		{"reviewed", func(*boundaryProbe) {}, true, nil, false},
+		{"reviewed", func(*boundaryProbe) {}, true, nil, ""},
 		{"public exposure", func(p *boundaryProbe) {
 			p.step.Desired.Routes = map[work.ID]RouteVersion{{12}: {Generation: 2, Public: true}}
-		}, false, nil, true},
-		{"existing hold", func(p *boundaryProbe) { p.step.Operation.Status.Phase = model.OperationHeld }, false, nil, false},
-		{"cancelled", func(p *boundaryProbe) { p.step.Operation.Status.Phase = model.OperationCancelled }, false, errcode.PLAN003, false},
-		{"different operation", func(p *boundaryProbe) { p.step.Operation.ID = model.OperationID{15} }, false, errcode.RES001, false},
-		{"unknown effect", func(p *boundaryProbe) { p.step.Current.Stage = "Unknown" }, false, errcode.REQ006, false},
-		{"invalid lease", func(p *boundaryProbe) { p.err = errcode.WORK002 }, false, errcode.WORK002, false},
+		}, false, nil, model.ReasonRiskEscalated},
+		{"policy generation", func(p *boundaryProbe) { p.step.CurrentPolicyGeneration++ }, false, nil, model.ReasonPolicyChanged},
+		{"existing hold", func(p *boundaryProbe) { p.step.Operation.Status.Phase = model.OperationHeld }, false, nil, ""},
+		{"cancelled", func(p *boundaryProbe) { p.step.Operation.Status.Phase = model.OperationCancelled }, false, errcode.PLAN003, ""},
+		{"different operation", func(p *boundaryProbe) { p.step.Operation.ID = model.OperationID{15} }, false, errcode.RES001, ""},
+		{"unknown effect", func(p *boundaryProbe) { p.step.Current.Stage = "Unknown" }, false, errcode.REQ006, ""},
+		{"invalid lease", func(p *boundaryProbe) { p.err = errcode.WORK002 }, false, errcode.WORK002, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			probe := *p
@@ -262,8 +268,78 @@ func TestCheckStepFailsClosed(t *testing.T) {
 			tx.change = model.PhaseChange{}
 			allowed, err := CheckStep(t.Context(), tx, &probe, fence)
 			assertError(t, err, tc.wantErr)
-			if allowed != tc.want || (tx.change.Phase == model.OperationHeld) != tc.wantHold {
+			if allowed != tc.want || tx.change.Reason != tc.wantHold {
 				t.Fatalf("allowed = %t, transition = %+v", allowed, tx.change)
+			}
+		})
+	}
+}
+
+func TestHeldReasonPrecedence(t *testing.T) {
+	step := Step{Stage: Shift, EffectDigest: work.Digest{1}}
+	cases := []struct {
+		reason model.OperationReason
+		enable func(*StepBoundary)
+	}{
+		{model.ReasonCPHistoryRegressed, func(b *StepBoundary) { b.CPHistoryRegressed = true }},
+		{model.ReasonResultUnknown, func(b *StepBoundary) { b.ResultUnknown = true }},
+		{model.ReasonAIDisabled, func(b *StepBoundary) { b.AIDisabled = true }},
+		{model.ReasonPrincipalRevoked, func(b *StepBoundary) { b.PrincipalRevoked = true }},
+		{model.ReasonPolicyChanged, func(b *StepBoundary) { b.CurrentPolicyGeneration++ }},
+		{model.ReasonRiskEscalated, func(b *StepBoundary) { b.Current.MayLoseData = true }},
+	}
+	for i, higher := range cases {
+		// Start with the winning condition alone, then combine it with each lower one.
+		for _, lower := range cases[i:] {
+			t.Run(string(higher.reason)+"/"+string(lower.reason), func(t *testing.T) {
+				boundary := StepBoundary{
+					Approved: rate(step, false), Current: step,
+					AcceptedPolicyGeneration: 4, CurrentPolicyGeneration: 4,
+				}
+				lower.enable(&boundary)
+				if lower.reason != higher.reason {
+					higher.enable(&boundary)
+				}
+				if got := stepHoldReason(boundary, rate(boundary.Current, false)); got != higher.reason {
+					t.Fatalf("held reason = %q, want %q", got, higher.reason)
+				}
+			})
+		}
+	}
+}
+
+func TestHeldResolutionRisk(t *testing.T) {
+	target := work.ID{15}
+	p := newProbe(t, target)
+	step := Step{Stage: Shift, EffectDigest: work.Digest{17}}
+	p.held = HeldSnapshot{
+		Operation: model.Operation{
+			ID: model.OperationID(target), Scope: p.boundary.Resource.Scope, Action: Action, Generation: 2,
+			Status: model.PhaseChange{Phase: model.OperationHeld, Reason: model.ReasonRiskEscalated},
+		},
+		EffectEvidence: work.Digest{15}, CurrentReview: work.Digest{16}, Approved: rate(step, false),
+	}
+	store := Store{Plans: p, Held: p}
+	for _, tc := range []struct {
+		resolution   Resolution
+		irreversible bool
+		want         model.Risk
+	}{
+		{Retry, false, model.RiskSensitive},
+		{Retry, true, model.RiskDestructive},
+		{Skip, true, model.RiskSensitive},
+		{Rollback, true, model.RiskSensitive},
+	} {
+		t.Run(string(tc.resolution)+"/"+string(tc.want), func(t *testing.T) {
+			step.Irreversible = tc.irreversible
+			p.held.Current = rate(step, false)
+			rows, err := store.InTenant(nil)
+			assertError(t, err, nil)
+			raw := toInput(t, ResolveRequest{BaseGeneration: 2, Resolution: tc.resolution, Reason: "reviewed effects"})
+			boundary, err := rows.Boundary(t.Context(), p.boundary.Access.Subject, ResolveHeldAction, p.boundary.Resource, raw)
+			assertError(t, err, nil)
+			if boundary.Policy.Risk != tc.want || boundary.Irreversible != (tc.resolution == Retry && tc.irreversible) {
+				t.Fatalf("resolution risk = %s, irreversible = %t", boundary.Policy.Risk, boundary.Irreversible)
 			}
 		})
 	}
