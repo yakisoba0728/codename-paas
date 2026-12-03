@@ -7,9 +7,9 @@
 | 역할 | 자격 파일 경로 | Unix 소켓 |
 | --- | --- | --- |
 | api | `/etc/codename/api/`의 전용 DB 자격, 관리 TLS 키 | `/run/codename/bootstrap/` 및 `/run/codename/intake/enrollment.sock` 및 `/run/codename/provider-material/accept.sock` 소유, 레지스트리 검증 소켓 연결 |
-| gateway | `/etc/codename/gateway/`의 전용 DB 자격, 서버 TLS 키, 노드 CA 공개 인증서 | 등록 접수 소켓 연결 |
+| gateway | `/etc/codename/gateway/`의 전용 DB 자격, 서버 TLS 키, 노드 CA 공개 인증서 | 등록 접수·세션 권한 소켓 연결 |
 | worker | `/etc/codename/worker/`의 전용 DB 자격 | 서명·공급자 암호문 접수 소켓 연결, `/run/codename/registry-inspection/` 소켓 소유 |
-| signer | `/etc/codename/signer/`의 전용 DB 자격, 작업 서명 seed, 노드 CA 개인키 | `/run/codename/sign/work.sock` 소유 |
+| signer | `/etc/codename/signer/`의 전용 DB 자격, 작업 서명 seed, 노드 CA 개인키 | 작업 서명·세션 권한 소켓 소유 |
 
 개인키는 해당 역할 소유의 `0400` 파일, DB 자격은 해당 역할 소유의 `0600` 파일로 배치한다. 작업 서명 seed는 raw Ed25519 32바이트 형식이다.
 소켓은 `0660`이고 상위 setgid 디렉터리가 전용 그룹을 상속시킨다.
@@ -31,8 +31,14 @@ CONNECT와 TEMP를 회수한다. 설치 관리자는 각 전용 로그인과 이
 `--dba-prepared`를 지정한다. 복원 연결에서 SET ROLE, migrator의 CREATE, PUBLIC의 CONNECT·TEMP,
 `public` 스키마의 CREATE 및 기반 역할 멤버십을 점검한 뒤 `pg_restore --role=codename_migrator`를 실행한다.
 
-현재 바이너리의 역할 분기는 IR-0 부팅 스모크를 실행한다. 이 배치 파일의 활성화에는
-제품 CLI의 역할 조립과 signer·worker·gateway의 영속 저장소 및 세션 포트 연결이 필요하다.
+독립 운영 리스너에는 gateway의 `CODENAME_INSTALLATION_ID`, `CODENAME_DATABASE_DSN_FILE`,
+`CODENAME_GATEWAY_CERT_FILE`, `CODENAME_GATEWAY_KEY_FILE`, `CODENAME_GATEWAY_NODE_CA_FILE`을 설정한다.
+`CODENAME_GATEWAY_LISTEN_ADDRESS`를 생략하면 7443에서 수신한다. gateway와 signer에는 같은
+`CODENAME_GATEWAY_SIGNER_SOCKET` 경로(기본 배치 디렉터리 `/run/codename/gateway-session/`)와
+호환 버전 `CODENAME_GATEWAY_AGENT_VERSION`을 설정한다. gateway에는 `CODENAME_GATEWAY_SIGNER_UID`,
+signer에는 `CODENAME_GATEWAY_SIGNER_GATEWAY_UID`를 설정한다. signer는
+`CODENAME_WORK_SIGNING_SEED_FILE`과 signer DB 역할로 노드 신원, 저널, 임대와 영수증 ACK를 확인한다.
+gateway의 PostgreSQL 역할은 영수증 수신함에 INSERT만 한다.
 
 API의 공급자 접수 소켓을 켜려면 `CODENAME_PROVIDER_MATERIAL_SOCKET`에 소켓 경로,
 `CODENAME_PROVIDER_MATERIAL_WORKER_UID`에 worker UID, `CODENAME_PROVIDER_MATERIAL_RECIPIENTS_FILE`에

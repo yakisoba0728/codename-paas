@@ -24,6 +24,10 @@ func TestBlueprintCheckpointVectors(t *testing.T) {
 			Sequence             uint64
 			HeadDigest           string `json:"head_digest"`
 			Signature            string `json:"ed25519"`
+			OldEndpoint          string `json:"old_endpoint"`
+			OldBucket            string `json:"old_bucket"`
+			NewEndpoint          string `json:"new_endpoint"`
+			NewBucket            string `json:"new_bucket"`
 		}
 		Entries []struct {
 			Sequence   uint64
@@ -62,8 +66,13 @@ func TestBlueprintCheckpointVectors(t *testing.T) {
 	public := key.Public().(ed25519.PublicKey)
 	must(t, recovery.VerifyChain(vectors.Installation, recovery.Head{}, head, entries, public))
 	vector := vectors.Handover
+	source := recovery.DestinationID(vector.OldEndpoint, vector.OldBucket)
+	destination := recovery.DestinationID(vector.NewEndpoint, vector.NewBucket)
+	if source != checkpointVectorDigest(t, vector.Source) || destination != checkpointVectorDigest(t, vector.Destination) {
+		t.Fatal("handover destination IDs differ from the blueprint inputs")
+	}
 	intent, err := recovery.SignHandover(recovery.Handover{Installation: vectors.Installation, Attempt: vector.Attempt,
-		Source: checkpointVectorDigest(t, vector.Source), Destination: checkpointVectorDigest(t, vector.Destination),
+		Source: source, Destination: destination,
 		CredentialGeneration: vector.CredentialGeneration, Sequence: vector.Sequence, HeadDigest: checkpointVectorDigest(t, vector.HeadDigest)}, sign)
 	must(t, err)
 	if hex.EncodeToString(intent.Signature) != vector.Signature || !intent.Verify(vectors.Installation, intent.Source, public) {

@@ -206,8 +206,6 @@ func (db *routeDatabase) startRouteControl(keys routePKI, network bootstrap.Rout
 	t.Helper()
 	run, cancel := context.WithCancel(db.ctx)
 	t.Cleanup(cancel)
-	control := &routeControl{db: db, keys: keys}
-	relay := &gateway.EdgeRelay{Relay: control}
 	signStore, err := postgres.Open(run, db.roles["signer"], postgres.Signer, 3)
 	check(t, err)
 	t.Cleanup(signStore.Close)
@@ -216,13 +214,25 @@ func (db *routeDatabase) startRouteControl(keys routePKI, network bootstrap.Rout
 	apiStore, err := postgres.Open(run, db.roles["api"], postgres.API, 3)
 	check(t, err)
 	t.Cleanup(apiStore.Close)
+	compatibility := agentwire.Compatibility{Version: "0.3.0", MinProtocol: 1, Protocol: 1, JournalSchema: 1,
+		Capabilities: []string{workcodec.EdgeRouteCapability}}
+	control := &bootstrap.GatewaySessionSigner{Store: signStore, Installation: routeID(edgeInstall), Key: key, Compatibility: compatibility}
+	deps := bootstrap.GatewaySessionDependenciesFor(func(ctx context.Context, request cpipc.GatewaySessionRequest) (cpipc.GatewaySessionResult, error) {
+		result, err := control.Call(ctx, request)
+		if err != nil {
+			t.Logf("signer 세션 요청 %s: %v (%v)", request.Action, err, errors.Unwrap(err))
+		}
+		return result, err
+	}, control.Report)
+	relay := &gateway.EdgeRelay{Relay: deps.Relay}
+	deps.Relay = relay
 	edgeSigner := bootstrap.EdgeSigner{Store: signStore, Installation: routeID(edgeInstall), Key: key}
 	workerLogStore, err := postgres.OpenWorker(run, db.roles["worker"], routeID(edgeInstall), 3, 3*time.Minute)
 	check(t, err)
 	t.Cleanup(workerLogStore.Close)
 	commitLogs, pullGrants, err := bootstrap.WorkerLogHandlers(workerLogStore, routeID(edgeInstall),
 		[]ports.LogSource{{Organization: routeID(edgeOrg), Agent: routeID(edgeAgent), Application: routeID(edgeApp),
-			Service: routeID(edgeService), Epoch: routeID(edgeLogEpoch), Kind: "runtime"}}, control.verifySession, edgeSigner.SignLogGrant)
+			Service: routeID(edgeService), Epoch: routeID(edgeLogEpoch), Kind: "runtime"}}, deps.EdgeSessions, edgeSigner.SignLogGrant)
 	check(t, err)
 	logAuthority, logGrants := bootstrap.GatewayLogHandlers(func(ctx context.Context, request cpipc.LogRequest) (uint64, error) {
 		next, err := commitLogs(ctx, request)
@@ -237,13 +247,12 @@ func (db *routeDatabase) startRouteControl(keys routePKI, network bootstrap.Rout
 		}
 		return grants, err
 	})
+	deps.Logs, deps.LogGrants = logAuthority, logGrants
 	service, err := bootstrap.StartGateway(run, bootstrap.GatewayConfig{
 		DatabaseDSN: db.roles["gateway"], Installation: routeID(edgeInstall), ListenAddress: "127.0.0.1:0",
-		TLS: keys.server, ClientCA: keys.pool,
-		Compatibility: agentwire.Compatibility{Version: "0.3.0", MinProtocol: 1, Protocol: 1, JournalSchema: 1,
-			Capabilities: []string{workcodec.EdgeRouteCapability}},
+		TLS: keys.server, ClientCA: keys.pool, Compatibility: compatibility,
 		Actions: map[work.ActionKind]agentwire.ActionRequirement{work.ActionApplyRoute: workcodec.EdgeRouteRequirement()},
-	}, bootstrap.GatewayDependencies{Authority: control, Relay: relay, Logs: logAuthority, LogGrants: logGrants})
+	}, deps)
 	check(t, err)
 	results := make(chan error, 1)
 	go func() {
@@ -251,7 +260,7 @@ func (db *routeDatabase) startRouteControl(keys routePKI, network bootstrap.Rout
 			DatabaseDSN: db.roles["worker"], Installation: routeID(edgeInstall), Principal: ports.SubjectID(routeID(edgeWorker)),
 			LeaseTTL: 3 * time.Minute, ScanInterval: 100 * time.Millisecond,
 		}, bootstrap.WorkerDependencies{
-			Signer: edgeSigner, EdgeRoutes: relay.Publish, RouteNetwork: network, Verifier: bootstrap.EdgeReceiptVerifier{Sessions: control.verifySession},
+			Signer: edgeSigner, EdgeRoutes: relay.Publish, RouteNetwork: network, Verifier: bootstrap.EdgeReceiptVerifier{Sessions: deps.EdgeSessions},
 			FinalizeRoute: func(ctx context.Context, ref ports.RouteCompletion) error {
 				return apiStore.FinalizeRoute(ctx, routeID(edgeInstall), ref)
 			},

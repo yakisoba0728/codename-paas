@@ -84,6 +84,12 @@ BEGIN
     WHERE c.relnamespace = 'codename'::regnamespace AND c.relkind = 'r'
         AND r.rolname IN ('codename_api','codename_worker','codename_gateway','codename_signer','codename_recovery')
         AND (has_any_column_privilege(r.oid, c.oid, 'UPDATE') OR has_table_privilege(r.oid, c.oid, 'DELETE'));
+    IF NOT EXISTS (SELECT FROM pg_policy
+        WHERE polrelid='codename.enrollment_token_index'::regclass
+            AND polname='enrollment_id_lookup'
+            AND pg_get_expr(polqual,polrelid) LIKE '%org_id%app.org_id%lookup_enrollment%') THEN
+        RAISE EXCEPTION '등록 토큰 색인의 조직과 등록 ID 결속 누락';
+    END IF;
     IF missing_writer_reads IS NOT NULL THEN
         RAISE EXCEPTION '조건부 쓰기 SELECT 권한 또는 RLS 정책 누락: %', missing_writer_reads;
     END IF;
@@ -92,7 +98,7 @@ BEGIN
         ('users','disabled_at'), ('memberships','revoked_at'), ('project_grants','revoked_at'),
         ('api_tokens','revoked_at'), ('agents','revoked_at'), ('agent_certificates','revoked_at'),
         ('confirmation_tokens','revoked_at'), ('enrollments','revoked_at'),
-        ('human_sessions','revoked_at'), ('agent_sealing_keys','revoked_at')
+        ('human_sessions','revoked_at'), ('agent_sealing_keys','revoked_at'), ('secret_versions','revoked_at')
     ) AS x(relation, field)
     LOOP
         IF NOT EXISTS (
@@ -126,10 +132,16 @@ BEGIN;
 INSERT INTO codename.enrollment_token_index (token_mac, org_id, enrollment_id)
 SELECT token_mac, org_id, id FROM codename.enrollments
 WHERE id = '00000000-0000-4000-8000-0000000000a7';
+INSERT INTO codename.enrollments (org_id,id,target_id,requested_roles,token_mac,trust_generation,expires_at,phase)
+VALUES ('00000000-0000-4000-8000-00000000000b','00000000-0000-4000-8000-0000000000a7',
+    '00000000-0000-4000-8000-0000000000b5','{edge}',sha256('enrollment-b'::bytea),1,now()+interval '10 minutes','Pending');
+INSERT INTO codename.enrollment_token_index (token_mac,org_id,enrollment_id)
+SELECT token_mac,org_id,id FROM codename.enrollments WHERE org_id='00000000-0000-4000-8000-00000000000b';
 SELECT set_config('app.lookup_mac', token_mac::text, true)
 FROM codename.enrollment_token_index WHERE enrollment_id = '00000000-0000-4000-8000-0000000000a7';
 SET LOCAL ROLE codename_signer;
 DO $enrollment$
+DECLARE org text;
 BEGIN
     IF EXISTS (SELECT FROM codename.enrollment_token_index) THEN
         RAISE EXCEPTION 'signer가 등록 ID 없이 토큰 색인을 읽음';
@@ -139,9 +151,17 @@ BEGIN
         RAISE EXCEPTION 'signer가 다른 ID의 토큰 색인을 읽음';
     END IF;
     PERFORM set_config('app.lookup_enrollment', '00000000-0000-4000-8000-0000000000a7', true);
-    IF (SELECT count(*) FROM codename.enrollment_token_index) <> 1 THEN
-        RAISE EXCEPTION 'signer 등록 ID의 조회 행 수가 예상과 다름';
+    IF EXISTS (SELECT FROM codename.enrollment_token_index) THEN
+        RAISE EXCEPTION '조직이 없는 등록 ID 조회';
     END IF;
+    FOR org IN SELECT unnest(ARRAY['00000000-0000-4000-8000-00000000000a',
+                                   '00000000-0000-4000-8000-00000000000b'])
+    LOOP
+        PERFORM set_config('app.org_id', org, true);
+        IF (SELECT array_agg(org_id::text) FROM codename.enrollment_token_index) IS DISTINCT FROM ARRAY[org] THEN
+            RAISE EXCEPTION '조직과 등록 ID의 조회 행이 예상과 다름';
+        END IF;
+    END LOOP;
 END
 $enrollment$;
 SELECT qa4.expect_denied('signer 등록 토큰 색인 갱신', 'UPDATE codename.enrollment_token_index SET enrollment_id=DEFAULT WHERE false');
@@ -205,12 +225,21 @@ BEGIN;
 INSERT INTO codename.project_grants (org_id, project_id, user_id, access)
 SELECT p.org_id, p.id, m.user_id, 'manage'
 FROM codename.projects AS p JOIN codename.memberships AS m USING (org_id);
+INSERT INTO codename.secret_versions (org_id, secret_id, id, version_no, purpose)
+VALUES ('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-0000000000d1',
+    '00000000-0000-4000-8000-0000000000fa', 64, 'provider-cloudflare');
+INSERT INTO codename.provider_accounts
+    (org_id, id, name, provider_type, provider_account_id, credential_version_id, scope_verified_at, active)
+VALUES ('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-0000000000fb',
+    'qa-recovery-provider', 'cloudflare', 'fixture', '00000000-0000-4000-8000-0000000000fa', now(), true);
 SET LOCAL SESSION AUTHORIZATION recovery_login;
 SET LOCAL ROLE codename_recovery;
 SET LOCAL app.subject_id = '00000000-0000-4000-8000-0000000000a1';
 SET LOCAL app.installation_id = '00000000-0000-4000-8000-000000000099';
 SET LOCAL app.org_id = '00000000-0000-4000-8000-00000000000a';
 DO $revoke$
+DECLARE
+    changed bigint;
 BEGIN
     IF EXISTS (SELECT id FROM codename.users) THEN
         RAISE EXCEPTION '다른 설치에서 주체 조회 문맥으로 계정 범위를 우회함';
@@ -244,8 +273,16 @@ BEGIN
     THEN RAISE EXCEPTION '다른 조직의 폐기 상태가 바뀜'; END IF;
     PERFORM set_config('app.org_id','00000000-0000-4000-8000-00000000000a',true);
     RAISE NOTICE 'QA16-001 설치·조직 범위의 세 폐기 열과 폐기 시각 보존';
+    UPDATE codename.provider_accounts SET active = false
+        WHERE id = '00000000-0000-4000-8000-0000000000fb' AND active;
+    GET DIAGNOSTICS changed = ROW_COUNT;
+    IF changed <> 1 THEN RAISE EXCEPTION '복구 역할의 공급자 비활성화 기대 1행, 실측 %', changed; END IF;
+    RAISE NOTICE '복구 역할의 공급자 비활성화: 1행';
 END
 $revoke$;
+SELECT qa4.expect_denied('복구 역할의 공급자 활성화 거부',
+    $$UPDATE codename.provider_accounts SET active = true
+      WHERE id = '00000000-0000-4000-8000-0000000000fb'$$);
 SELECT qa4.expect_denied('복구 비밀번호 해시 읽기', 'SELECT password_phc FROM codename.users');
 SELECT qa4.expect_denied('복구 MFA 암호문 읽기', 'SELECT mfa_ciphertext FROM codename.users');
 SELECT qa4.expect_denied('복구 폐기 열 외 읽기', 'SELECT role FROM codename.memberships');

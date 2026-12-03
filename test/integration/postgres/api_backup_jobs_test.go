@@ -104,6 +104,22 @@ func (f *apiFixture) checkBackupJobs(t *testing.T, admin *pgx.Conn, ctx context.
 	if audit != 2 || evidence != 1 {
 		t.Fatalf("missing worker audit or verification evidence: %d, %d", audit, evidence)
 	}
+	t.Run("WorkerRejectsStaleAuthorityAndInvalidEvidence", func(t *testing.T) {
+		next := step + 2
+		apply := func(t *testing.T, path string, input any) work.ID {
+			t.Helper()
+			plan := f.reviewBackupConfig(t, path, token, input)
+			approval := f.approveBackupConfig(t, ctx, auth, scope, session, clock, token, plan, next)
+			next++
+			return f.acceptBackupJob(t, token, plan, approval)
+		}
+		verifyFailed := apply(t, verifyURL, server.BaseGeneration{BaseGeneration: 1})
+		checkBackupWorkerInvalidEvidence(t, ctx, admin, store, scope, backupID, verifyFailed)
+		unknown := apply(t, createURL, create)
+		checkBackupWorkerUnknownArchive(t, ctx, admin, store, scope, unknown)
+		stale := apply(t, createURL, create)
+		checkBackupWorkerStalePolicy(t, ctx, admin, store, scope, policy, stale)
+	})
 }
 
 func consumeBackupFixture(store *postgres.Store, scope model.ScopeRef, destination work.ID, completed chan<- work.ID) ports.DispatchHandler {
@@ -183,16 +199,7 @@ func seedBackupJobPolicy(t *testing.T, ctx context.Context, admin *pgx.Conn, sco
 func (f *apiFixture) applyBackupJob(t *testing.T, ctx context.Context, admin *pgx.Conn, dispatcher *queue.River, completed <-chan work.ID,
 	token string, plan server.ChangePlan, approval server.UID) work.ID {
 	t.Helper()
-	path := "/api/v1/change-plans/" + plan.Metadata.Uid.String() + "/apply"
-	body := map[string]string{"approvalRef": approval.String()}
-	headers := applyTag(plan)
-	var operation, replay server.Operation
-	f.callHeaders(t, false, "POST", path, token, body, headers, 202, &operation)
-	f.callHeaders(t, false, "POST", path, token, body, headers, 202, &replay)
-	if operation.Metadata.Uid != replay.Metadata.Uid || operation.Status == nil || operation.Status.Phase != server.OperationPhaseQueued {
-		t.Fatal("apply did not produce one queued operation")
-	}
-	op := work.ID(operation.Metadata.Uid)
+	op := f.acceptBackupJob(t, token, plan, approval)
 	var outbox stringID
 	require(t, admin.QueryRow(ctx, `SELECT id::text FROM codename.outbox WHERE org_id=$1 AND operation_id=$2`, f.org, op).Scan(&outbox))
 	require(t, dispatcher.Dispatch(ctx, ports.DispatchRef{OrganizationID: f.org, OutboxID: work.ID(outbox)}))
@@ -212,4 +219,18 @@ func (f *apiFixture) applyBackupJob(t *testing.T, ctx context.Context, admin *pg
 		t.Fatalf("backup operation did not settle: %+v", settled.Status)
 	}
 	return op
+}
+
+func (f *apiFixture) acceptBackupJob(t *testing.T, token string, plan server.ChangePlan, approval server.UID) work.ID {
+	t.Helper()
+	path := "/api/v1/change-plans/" + plan.Metadata.Uid.String() + "/apply"
+	body := map[string]string{"approvalRef": approval.String()}
+	headers := applyTag(plan)
+	var operation, replay server.Operation
+	f.callHeaders(t, false, "POST", path, token, body, headers, 202, &operation)
+	f.callHeaders(t, false, "POST", path, token, body, headers, 202, &replay)
+	if operation.Metadata.Uid != replay.Metadata.Uid || operation.Status == nil || operation.Status.Phase != server.OperationPhaseQueued {
+		t.Fatal("apply did not produce one queued operation")
+	}
+	return work.ID(operation.Metadata.Uid)
 }

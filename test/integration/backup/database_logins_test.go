@@ -228,7 +228,7 @@ func prepareEmergencyDatabaseLogins(t *testing.T, ctx context.Context, cli resto
 	}
 }
 
-func reopenEmergencyDatabaseLogins(t *testing.T, ctx context.Context, cli restoreCLI, output []byte, dsn string, owner *recoveryAdministrator) {
+func reopenEmergencyDatabaseLogins(t *testing.T, ctx context.Context, cli restoreCLI, output []byte, dsn string, owner *recoveryAdministrator) *postgres.Store {
 	t.Helper()
 	var result struct {
 		Directory string `json:"databaseCredentials"`
@@ -237,6 +237,8 @@ func reopenEmergencyDatabaseLogins(t *testing.T, ctx context.Context, cli restor
 	recoveryDSN := emergencyDatabaseFile(t, ctx, cli, result.Directory+"/recovery.dsn")
 	cli.file(t, ctx, "/tmp/recovery-dsn", recoveryDSN)
 	clear(recoveryDSN)
+	recoveryAddress, err := url.Parse(strings.TrimSpace(string(emergencyDatabaseFile(t, ctx, cli, result.Directory+"/recovery.dsn"))))
+	must(t, err)
 	apiDSN := emergencyDatabaseFile(t, ctx, cli, result.Directory+"/api.dsn")
 	defer clear(apiDSN)
 	address, err := url.Parse(strings.TrimSpace(string(apiDSN)))
@@ -244,6 +246,7 @@ func reopenEmergencyDatabaseLogins(t *testing.T, ctx context.Context, cli restor
 	remote, err := url.Parse(dsn)
 	must(t, err)
 	address.Host = remote.Host
+	recoveryAddress.Host = remote.Host
 	api := openTargetStore(t, ctx, address.String(), postgres.API)
 	key := secretvalue.New(owner.key[:])
 	defer key.Destroy()
@@ -251,6 +254,7 @@ func reopenEmergencyDatabaseLogins(t *testing.T, ctx context.Context, cli restor
 	must(t, err)
 	owner.auth, err = identity.New(owner.backend, owner.clock, id.Random{}, installation, key)
 	must(t, err)
+	return openTargetStore(t, ctx, recoveryAddress.String(), postgres.Recovery)
 }
 
 func emergencyDatabaseFile(t *testing.T, ctx context.Context, cli restoreCLI, path string) []byte {

@@ -42,7 +42,7 @@ func (g *Gateway) openLogs(ctx context.Context, wire agentwire.AgentReceiver) er
 		if !g.logSessionActive(peer, hello.SessionId) {
 			return nil, agentwire.Denied()
 		}
-		if err := g.check(ctx, peer); err != nil {
+		if err := g.check(ctx, peer, hello.SessionId); err != nil {
 			return nil, err
 		}
 		return commit(ctx, message)
@@ -86,7 +86,7 @@ func relayLogs(ctx context.Context, s stream, commit LogCommit) error {
 func (g *Gateway) bindLogSession(conn *connection, session string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if conn != nil && conn.ctx.Err() == nil && g.active[conn.peer.Identity.AgentId] == conn {
+	if conn != nil && conn.ctx.Err() == nil && g.active[conn.peer.scope()] == conn {
 		conn.logSession = session
 	}
 }
@@ -94,7 +94,7 @@ func (g *Gateway) bindLogSession(conn *connection, session string) {
 func (g *Gateway) logSessionActive(peer Peer, session string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	conn := g.active[peer.Identity.AgentId]
+	conn := g.active[peer.scope()]
 	return conn != nil && conn.ctx.Err() == nil && conn.logSession == session &&
-		conn.peer.Fingerprint == peer.Fingerprint && sameIdentity(conn.peer.Identity, peer.Identity)
+		conn.peer.Fingerprint == peer.Fingerprint && SameIdentity(conn.peer.Identity, peer.Identity)
 }
