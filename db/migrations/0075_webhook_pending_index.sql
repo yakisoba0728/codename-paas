@@ -10,6 +10,9 @@ BEGIN
         LOCK TABLE codename.webhook_deliveries IN SHARE UPDATE EXCLUSIVE MODE NOWAIT;
         ALTER INDEX codename.webhook_pending RENAME TO webhook_pending_invalid;
     END IF;
+EXCEPTION WHEN lock_not_available THEN
+    RAISE EXCEPTION 'could not replace invalid index webhook_pending: another goose run building it, VACUUM, ANALYZE or autovacuum holds codename.webhook_deliveries; the version was not recorded, run goose again after that ends'
+        USING ERRCODE = 'lock_not_available';
 END
 $$;
 -- +goose StatementEnd
@@ -21,7 +24,7 @@ DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_index
                    WHERE indexrelid = pg_catalog.to_regclass('codename.webhook_pending') AND indisvalid) THEN
-        RAISE EXCEPTION 'index codename.webhook_pending is not valid; run goose again to rebuild it'
+        RAISE EXCEPTION 'index codename.webhook_pending is not valid; the version was not recorded, run goose again after other goose runs end'
             USING ERRCODE = 'object_not_in_prerequisite_state';
     END IF;
 END

@@ -10,6 +10,9 @@ BEGIN
         LOCK TABLE codename.releases IN SHARE UPDATE EXCLUSIVE MODE NOWAIT;
         ALTER INDEX codename.releases_history_keyset RENAME TO releases_history_keyset_invalid;
     END IF;
+EXCEPTION WHEN lock_not_available THEN
+    RAISE EXCEPTION 'could not replace invalid index releases_history_keyset: another goose run building it, VACUUM, ANALYZE or autovacuum holds codename.releases; the version was not recorded, run goose again after that ends'
+        USING ERRCODE = 'lock_not_available';
 END
 $$;
 -- +goose StatementEnd
@@ -20,7 +23,7 @@ DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_index
                    WHERE indexrelid = pg_catalog.to_regclass('codename.releases_history_keyset') AND indisvalid) THEN
-        RAISE EXCEPTION 'index codename.releases_history_keyset is not valid; run goose again to rebuild it'
+        RAISE EXCEPTION 'index codename.releases_history_keyset is not valid; the version was not recorded, run goose again after other goose runs end'
             USING ERRCODE = 'object_not_in_prerequisite_state';
     END IF;
 END

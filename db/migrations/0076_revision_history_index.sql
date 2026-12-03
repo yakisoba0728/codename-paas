@@ -10,6 +10,9 @@ BEGIN
         LOCK TABLE codename.revisions IN SHARE UPDATE EXCLUSIVE MODE NOWAIT;
         ALTER INDEX codename.revisions_history RENAME TO revisions_history_invalid;
     END IF;
+EXCEPTION WHEN lock_not_available THEN
+    RAISE EXCEPTION 'could not replace invalid index revisions_history: another goose run building it, VACUUM, ANALYZE or autovacuum holds codename.revisions; the version was not recorded, run goose again after that ends'
+        USING ERRCODE = 'lock_not_available';
 END
 $$;
 -- +goose StatementEnd
@@ -20,7 +23,7 @@ DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_index
                    WHERE indexrelid = pg_catalog.to_regclass('codename.revisions_history') AND indisvalid) THEN
-        RAISE EXCEPTION 'index codename.revisions_history is not valid; run goose again to rebuild it'
+        RAISE EXCEPTION 'index codename.revisions_history is not valid; the version was not recorded, run goose again after other goose runs end'
             USING ERRCODE = 'object_not_in_prerequisite_state';
     END IF;
 END

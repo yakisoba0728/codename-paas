@@ -14,7 +14,7 @@ BEGIN
         RETURN;
     END IF;
     IF NOT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended('codename/queue/migrate', 0)) THEN
-        RAISE EXCEPTION 'queue.Migrate is building the River state indexes; run goose again after it finishes'
+        RAISE EXCEPTION 'queue.Migrate or another goose run is building the River state indexes; the version was not recorded, run goose again after it ends'
             USING ERRCODE = 'lock_not_available';
     END IF;
     IF EXISTS (SELECT FROM pg_catalog.pg_index
@@ -35,7 +35,7 @@ BEGIN
         RETURN;
     END IF;
     IF NOT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended('codename/queue/migrate', 0)) THEN
-        RAISE EXCEPTION 'queue.Migrate is building the River state indexes; run goose again after it finishes'
+        RAISE EXCEPTION 'queue.Migrate or another goose run is building the River state indexes; the version was not recorded, run goose again after it ends'
             USING ERRCODE = 'lock_not_available';
     END IF;
     IF EXISTS (SELECT FROM pg_catalog.pg_index
@@ -56,7 +56,7 @@ BEGIN
         RETURN;
     END IF;
     IF NOT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended('codename/queue/migrate', 0)) THEN
-        RAISE EXCEPTION 'queue.Migrate is building the River state indexes; run goose again after it finishes'
+        RAISE EXCEPTION 'queue.Migrate or another goose run is building the River state indexes; the version was not recorded, run goose again after it ends'
             USING ERRCODE = 'lock_not_available';
     END IF;
     IF EXISTS (SELECT FROM pg_catalog.pg_index

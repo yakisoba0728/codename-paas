@@ -149,7 +149,8 @@ func TestRiverMigrateOverlap(t *testing.T) {
 
 	for i, block := range up {
 		if refused := pgError(f, runs[0], block); refused == nil || refused.Code != "55P03" ||
-			!strings.Contains(refused.Message, "queue.Migrate") {
+			!strings.Contains(refused.Message, "queue.Migrate or another goose run") ||
+			!strings.Contains(refused.Message, "the version was not recorded, run goose again") {
 			t.Errorf("goose block %d did not refuse while queue.Migrate was building: %v", i+1, refused)
 		}
 	}
