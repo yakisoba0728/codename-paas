@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/recovery"
@@ -70,8 +71,8 @@ func (store *Store) ReadCheckpointLocation(ctx context.Context, installation wor
 	var location recovery.CheckpointLocation
 	err := store.checkpointTx(ctx, installation, pgx.ReadOnly, func(tx pgx.Tx) error {
 		var verified *time.Time
-		err := tx.QueryRow(ctx, `SELECT org_id, endpoint, bucket, verified_at FROM recovery_checkpoint_destinations
-			WHERE installation_id=$1`, postgresID(installation)).Scan(&location.Organization, &location.Endpoint, &location.Bucket, &verified)
+		err := tx.QueryRow(ctx, `SELECT org_id, endpoint, bucket, verified_at, credential_generation FROM recovery_checkpoint_destinations
+			WHERE installation_id=$1`, postgresID(installation)).Scan(&location.Organization, &location.Endpoint, &location.Bucket, &verified, &location.CredentialGeneration)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -86,18 +87,27 @@ func (store *Store) ReadCheckpointLocation(ctx context.Context, installation wor
 	return location, err
 }
 
-func (store *Store) SaveCheckpointLocation(ctx context.Context, installation work.ID, location recovery.CheckpointLocation, fingerprint string) error {
+func (store *Store) SaveCheckpointLocation(ctx context.Context, installation work.ID, location recovery.CheckpointLocation, previous uint64, fingerprint string) error {
 	if store.role != Recovery || location.VerifiedAt.IsZero() || location.Organization == (work.ID{}) ||
-		location.Endpoint == "" || location.Bucket == "" || len(fingerprint) != 16 {
+		location.Endpoint == "" || location.Bucket == "" || len(fingerprint) != 16 ||
+		previous >= math.MaxInt64 || location.CredentialGeneration != previous+1 {
 		return recovery.ErrCheckpoint
 	}
 	return store.checkpointTx(ctx, installation, pgx.ReadWrite, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO recovery_checkpoint_destinations (installation_id, org_id, endpoint, bucket, verified_at)
-			VALUES ($1,$2,$3,$4,$5) ON CONFLICT (installation_id) DO UPDATE SET org_id=excluded.org_id,
-				endpoint=excluded.endpoint, bucket=excluded.bucket, verified_at=excluded.verified_at`,
-			postgresID(installation), postgresID(location.Organization), location.Endpoint, location.Bucket, location.VerifiedAt)
+		result, err := tx.Exec(ctx, `INSERT INTO recovery_checkpoint_destinations
+			(installation_id, org_id, endpoint, bucket, verified_at, credential_generation)
+			SELECT $1,$2,$3,$4,$5,$6 WHERE $7::bigint=0 OR EXISTS (
+				SELECT FROM recovery_checkpoint_destinations WHERE installation_id=$1 AND credential_generation=$7)
+			ON CONFLICT (installation_id) DO UPDATE SET org_id=excluded.org_id, endpoint=excluded.endpoint,
+				bucket=excluded.bucket, verified_at=excluded.verified_at, credential_generation=excluded.credential_generation
+			WHERE recovery_checkpoint_destinations.credential_generation=$7`,
+			postgresID(installation), postgresID(location.Organization), location.Endpoint, location.Bucket, location.VerifiedAt,
+			location.CredentialGeneration, previous)
 		if err != nil {
 			return databaseError("could not save checkpoint destination", err)
+		}
+		if result.RowsAffected() != 1 {
+			return recovery.ErrCheckpoint
 		}
 		return writeCheckpointAudit(ctx, tx, installation, "checkpoint-destination-set", map[string]any{"fingerprint": fingerprint})
 	})

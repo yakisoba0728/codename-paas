@@ -13,8 +13,10 @@ import (
 type Effect func(context.Context, ports.ApprovedStepRef) error
 
 type Dispatch struct {
-	Holder ports.ID
-	Leases ports.StepLeases
+	Holder    ports.ID
+	Leases    ports.StepLeases
+	Acquire   func(context.Context, ports.StepKey) (ports.LeaseFence, error)
+	HoldRetry func(context.Context, ports.LeaseFence, ports.ProviderMaterialRetry) error
 	// Resolve loads the immutable approved input and binds it to the current account scope.
 	// A nil effect delegates unrelated operations to Next.
 	Resolve func(context.Context, ports.DispatchNotice) (Effect, error)
@@ -39,7 +41,11 @@ func (d Dispatch) Handle(ctx context.Context, notice ports.DispatchNotice) error
 		OrganizationID: notice.OrganizationID, OperationID: notice.OperationID,
 		Step: notice.Step, HolderID: d.Holder, TrustGeneration: notice.TrustGeneration,
 	}
-	lease, err := d.Leases.Acquire(ctx, key)
+	acquire := d.Acquire
+	if acquire == nil {
+		acquire = d.Leases.Acquire
+	}
+	lease, err := acquire(ctx, key)
 	if err != nil {
 		return err
 	}
@@ -51,6 +57,13 @@ func (d Dispatch) apply(ctx context.Context, effect Effect, lease ports.LeaseFen
 	defer cancel()
 	outcome := runtime.OutcomeObserved
 	if err := effect(bounded, ports.ApprovedStepRef{Key: lease.Key, Fence: lease}); err != nil {
+		var retry ports.ProviderMaterialRetry
+		if d.HoldRetry != nil && errors.As(err, &retry) {
+			if err := d.HoldRetry(ctx, lease, retry); err != nil {
+				return err
+			}
+			return retry
+		}
 		var uncertain interface{ OutcomeUnknown() bool }
 		var rejected interface{ EffectRejected() bool }
 		switch {

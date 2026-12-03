@@ -67,6 +67,7 @@ WHERE r.org_id=$1 AND o.id=$2 AND o.trust_generation=$3 AND i.trust_generation=$
   AND p.action=o.action AND p.subject_id=r.id AND p.phase='Applied' AND p.trust_generation=o.trust_generation
   AND p.base_policy_generation=o.policy_generation AND o.cancel_requested_at IS NULL AND o.phase IN ('Queued','Prepare')
   AND NOT i.restore_locked AND NOT i.upgrade_failed_locked AND i.issuance_lock_reason IS DISTINCT FROM 'cp-history-regressed'
+  AND NOT EXISTS (SELECT FROM recovery_states recovery WHERE recovery.stage<>'unlocked')
   AND m.revoked_at IS NULL AND u.disabled_at IS NULL AND pg.runtime='docker'
   AND (s.id=o.authority_ref AND p.actor_id=u.id AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
        AND s.credential_generation=u.credential_generation AND s.trust_generation=i.trust_generation

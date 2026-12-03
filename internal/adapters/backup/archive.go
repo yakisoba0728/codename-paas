@@ -34,6 +34,7 @@ type Manifest struct {
 	Size            int64
 	Digest          work.Digest
 	Signature       []byte
+	KeyFiles        *work.Digest `json:",omitempty"`
 }
 
 func (m Manifest) signingInput() []byte {
@@ -70,7 +71,7 @@ func NewArchive(objects Objects, dir string, maxSize int64) (*Archive, error) {
 
 func (a *Archive) Create(ctx context.Context, source DumpSource, installation work.ID, at time.Time,
 	recipientKey string, sign func([]byte) ([]byte, error)) (Manifest, error) {
-	return a.create(ctx, source, installation, nil, at, recipientKey, sign)
+	return a.create(ctx, source, installation, nil, at, recipientKey, sign, nil)
 }
 
 func (a *Archive) CreateForOrganization(ctx context.Context, source DumpSource, installation, organization work.ID, at time.Time,
@@ -78,11 +79,20 @@ func (a *Archive) CreateForOrganization(ctx context.Context, source DumpSource, 
 	if organization == (work.ID{}) {
 		return Manifest{}, ErrManifest
 	}
-	return a.create(ctx, source, installation, &organization, at, recipientKey, sign)
+	return a.create(ctx, source, installation, &organization, at, recipientKey, sign, nil)
+}
+
+// CreateWithKeyFiles captures the two metadata files only after the database dump finishes.
+func (a *Archive) CreateWithKeyFiles(ctx context.Context, source DumpSource, installation work.ID, at time.Time,
+	recipientKey string, sign func([]byte) ([]byte, error), keys KeyFileSource) (Manifest, error) {
+	if keys == nil {
+		return Manifest{}, ErrManifest
+	}
+	return a.create(ctx, source, installation, nil, at, recipientKey, sign, keys)
 }
 
 func (a *Archive) create(ctx context.Context, source DumpSource, installation work.ID, organization *work.ID, at time.Time,
-	recipientKey string, sign func([]byte) ([]byte, error)) (Manifest, error) {
+	recipientKey string, sign func([]byte) ([]byte, error), keys KeyFileSource) (Manifest, error) {
 	m := Manifest{Installation: installation, Organization: organization, CreatedAt: at.UTC()}
 	recipient, err := age.ParseHybridRecipient(recipientKey)
 	if source == nil || err != nil || sign == nil || installation == (work.ID{}) || !validTime(at) {
@@ -100,6 +110,15 @@ func (a *Archive) create(ctx context.Context, source DumpSource, installation wo
 	}
 	m.Size = a.maxSize - bounded.remaining
 	digest.Sum(m.Digest[:0])
+	var keyMember []byte
+	if keys != nil {
+		keyMember, err = sealKeyFiles(ctx, keys, recipient)
+		if err != nil {
+			return Manifest{}, err
+		}
+		digest := work.Digest(sha256.Sum256(keyMember))
+		m.KeyFiles = &digest
+	}
 	if m.Signature, err = sign(m.signingInput()); err != nil || len(m.Signature) != ed25519.SignatureSize {
 		return Manifest{}, ErrManifest
 	}
@@ -114,6 +133,11 @@ func (a *Archive) create(ctx context.Context, source DumpSource, installation wo
 		return a.objects.Put(ctx, key, part)
 	}); err != nil {
 		return Manifest{}, err
+	}
+	if m.KeyFiles != nil {
+		if err := a.objects.Put(ctx, keyFilesPath(m.Digest), keyMember); err != nil {
+			return Manifest{}, err
+		}
 	}
 	encoded, err := sealManifest(m, recipient)
 	if err != nil {
@@ -204,7 +228,7 @@ func encryptDump(ctx context.Context, source DumpSource, recipient age.Recipient
 }
 
 func (a *Archive) Verify(ctx context.Context, m Manifest, installation work.ID, key ed25519.PublicKey, recoveryKey secretvalue.Value) error {
-	return a.open(ctx, m, installation, key, recoveryKey, nil)
+	return a.open(ctx, m, installation, key, recoveryKey, nil, nil)
 }
 
 func (a *Archive) Restore(ctx context.Context, m Manifest, installation work.ID, key ed25519.PublicKey,
@@ -212,11 +236,20 @@ func (a *Archive) Restore(ctx context.Context, m Manifest, installation work.ID,
 	if target == nil {
 		return ErrManifest
 	}
-	return a.open(ctx, m, installation, key, recoveryKey, target)
+	return a.open(ctx, m, installation, key, recoveryKey, target, nil)
+}
+
+// RestoreWithKeyFiles restores the two encrypted metadata files with the dump.
+func (a *Archive) RestoreWithKeyFiles(ctx context.Context, m Manifest, installation work.ID, key ed25519.PublicKey,
+	recoveryKey secretvalue.Value, target RestoreTarget, keys KeyFileTarget) error {
+	if target == nil || keys == nil || m.KeyFiles == nil {
+		return ErrManifest
+	}
+	return a.open(ctx, m, installation, key, recoveryKey, target, keys)
 }
 
 func (a *Archive) open(ctx context.Context, m Manifest, installation work.ID, key ed25519.PublicKey,
-	recoveryKey secretvalue.Value, target RestoreTarget) error {
+	recoveryKey secretvalue.Value, target RestoreTarget, keys KeyFileTarget) error {
 	if !a.validManifest(m, installation, key) {
 		return ErrManifest
 	}
@@ -239,6 +272,13 @@ func (a *Archive) open(ctx context.Context, m Manifest, installation work.ID, ke
 	if _, err := io.Copy(io.Discard, plain); err != nil {
 		return ErrIntegrity
 	}
+	keyFiles, err := a.openKeyFiles(ctx, m, identity)
+	if err != nil {
+		return err
+	}
+	if m.KeyFiles != nil && target != nil && keys == nil {
+		return ErrManifest
+	}
 	if target == nil {
 		return nil
 	}
@@ -247,7 +287,13 @@ func (a *Archive) open(ctx context.Context, m Manifest, installation work.ID, ke
 	if err != nil {
 		return err
 	}
-	return target.Restore(ctx, plain)
+	if err := target.Restore(ctx, plain); err != nil {
+		return err
+	}
+	if keys != nil {
+		return keys(ctx, keyFiles)
+	}
+	return nil
 }
 
 func (a *Archive) validManifest(m Manifest, installation work.ID, key ed25519.PublicKey) bool {

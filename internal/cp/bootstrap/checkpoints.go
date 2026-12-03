@@ -70,7 +70,7 @@ func openCheckpointRemote(outbound ports.Egress, c checkpointCredentialFile) (*b
 }
 
 func checkpointRemoteFromFile(path string, uid int, installation work.ID, outbound ports.Egress, location recovery.CheckpointLocation) (*backup.S3, func(), error) {
-	raw, err := local.ReadCheckpointCredential(path, uid)
+	raw, err := local.ReadCheckpointCredential(local.CheckpointCredentialPath(path, location.CredentialGeneration), uid)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -103,6 +103,12 @@ func runCheckpointWorkerRole(ctx context.Context, output io.Writer) int {
 		os.Getenv("CODENAME_REGISTRY_INSPECTION_API_UID") == "" {
 		log.WaitForShutdown(ctx, output, "worker")
 		return 0
+	}
+	if os.Getenv(masterKeyEnv) != "" || os.Getenv(wrappedKeysEnv) != "" {
+		files := keyFiles("/etc/codename", os.Geteuid(), 0)
+		if _, _, err := files.workerKeys(); err != nil {
+			return checkpointWorkerError(output)
+		}
 	}
 	installation, err := work.ParseID(id)
 	if err != nil {

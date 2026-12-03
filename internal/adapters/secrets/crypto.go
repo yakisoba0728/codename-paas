@@ -33,15 +33,18 @@ type Ciphertext struct {
 }
 
 func keyID(recipient *age.HybridRecipient) string {
-	digest := sha256.Sum256([]byte(recipient.String()))
+	return recipientID(recipient.String())
+}
+
+func recipientID(recipient string) string {
+	digest := sha256.Sum256([]byte(recipient))
 	return hex.EncodeToString(digest[:])
 }
 
-func wrapStorageKey(master *age.HybridRecipient, purpose ports.SecretPurpose, identity secretvalue.Value) (Ciphertext, error) {
+func wrapStorageKey(master age.Recipient, id string, purpose ports.SecretPurpose, identity secretvalue.Value) (Ciphertext, error) {
 	if master == nil || purpose == "" {
 		return Ciphertext{}, ErrBinding
 	}
-	id := keyID(master)
 	var data []byte
 	err := identity.Reveal(func(raw []byte) error {
 		if _, err := age.ParseHybridIdentity(string(raw)); err != nil {
@@ -57,8 +60,8 @@ func wrapStorageKey(master *age.HybridRecipient, purpose ports.SecretPurpose, id
 	return Ciphertext{KeyID: id, Data: data}, nil
 }
 
-func unlockStorageKey(master *age.HybridIdentity, purpose ports.SecretPurpose, wrapped Ciphertext) (*age.HybridIdentity, error) {
-	if master == nil || purpose == "" || keyID(master.Recipient()) != wrapped.KeyID {
+func unlockStorageKey(master age.Identity, id string, purpose ports.SecretPurpose, wrapped Ciphertext) (*age.HybridIdentity, error) {
+	if master == nil || purpose == "" || id != wrapped.KeyID {
 		return nil, ErrBinding
 	}
 	value, err := open(master, keyHeader(purpose, wrapped.KeyID), wrapped.Data)
