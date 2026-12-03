@@ -300,6 +300,7 @@ func verifyFixtureRollout(t *testing.T, ctx context.Context, api, worker *Store,
 		requirePlanSQL(t, reservations.CompleteDrain(ctx, system, app, request.PlacementID, picked.Token))
 	}
 	query := ports.ReleaseQuery{Scope: scope, Application: app, ID: plan.OperationID, Limit: 1, AsOf: time.Now()}
+	verifyRolloutReadScope(t, ctx, api, worker, query, operation)
 	rows, err := api.Releases(ctx, query)
 	requirePlanSQL(t, err)
 	if len(rows) != 1 || rows[0].Phase != "Ready" || len(rows[0].Targets) != 1 || rows[0].Targets[0].Phase != "Ready" {
@@ -312,6 +313,25 @@ func verifyFixtureRollout(t *testing.T, ctx context.Context, api, worker *Store,
 		t.Fatal("승인한 리비전을 재조회할 수 없음")
 	}
 	t.Log("실제 PostgreSQL: R4-C 배포 검토·승인된 릴리스 기록·worker 체크포인트·대상 관측 조회 통과")
+}
+
+func verifyRolloutReadScope(t *testing.T, ctx context.Context, api, worker *Store, query ports.ReleaseQuery, operation model.OperationID) {
+	t.Helper()
+	ref, actor := query.Scope.Ref(), query.Scope.Subject()
+	observed, err := api.ReleaseOperation(ctx, ref.InstallationID, actor, operation)
+	requirePlanSQL(t, err)
+	if observed.FinishedAt == nil || observed.Operation.Status.Phase != model.OperationSucceeded {
+		t.Fatal("종료된 롤아웃의 실제 작업 상태가 기록되지 않음")
+	}
+	_, err = api.ReleaseOperation(ctx, ref.InstallationID, actor, model.OperationID{91})
+	wantError(t, err, errcode.RES001)
+	_, err = api.PlanScope(ctx, ref.InstallationID, actor, model.PlanID{91})
+	wantError(t, err, errcode.RES001)
+	_, err = worker.Releases(ctx, query)
+	wantError(t, err, errcode.REQ006)
+	query.Application = work.ID{91}
+	_, err = api.Releases(ctx, query)
+	wantError(t, err, errcode.RES001)
 }
 
 func seedPlanSession(t *testing.T, ctx context.Context, store *Store, scope ports.TenantScope) ports.HumanSession {

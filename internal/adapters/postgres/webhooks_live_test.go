@@ -9,6 +9,7 @@ import (
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -32,6 +33,7 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 	}
 	delivery := ports.GitHubDelivery{HookID: hook, DeliveryID: head.Delivery, Event: "push",
 		Body: []byte(`{"fixture":true}`), Signature: "sha256=" + strings.Repeat("1", 64)}
+	checkWebhookRejectedRoles(t, ctx, api, worker, ref, delivery)
 	for _, want := range []bool{true, false} {
 		added, err := api.ReceiveGitHub(ctx, ref.InstallationID, delivery)
 		requirePlanSQL(t, err)
@@ -65,6 +67,7 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 		return false, nil
 	}), headUnavailable)
 	requirePlanSQL(t, worker.ProcessGitHubBatches(ctx, verify))
+	checkBlockedHead(t, ctx, api, recovery, ref, system, head, ids, accept)
 	head.Delivery = work.ID{53}
 	replayed, err := api.AdmitGitHubHead(ctx, ref.InstallationID, system, head, ids, func(context.Context,
 		ports.TenantTx, ports.GitHubHeadObservation, ports.ID) error {
@@ -88,6 +91,39 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 	requirePlanSQL(t, err)
 	requirePlanSQL(t, worker.RetainGitHubDeliveries(ctx))
 	checkWebhookAcceptedOnce(t, ctx, worker, ref.OrganizationID, work.ID(system.ID()))
+}
+
+func checkWebhookRejectedRoles(t *testing.T, ctx context.Context, api, worker *Store, ref model.ScopeRef, delivery ports.GitHubDelivery) {
+	t.Helper()
+	_, err := worker.ReceiveGitHub(ctx, ref.InstallationID, delivery)
+	wantError(t, err, errcode.REQ001)
+	_, err = api.ReceiveGitHub(ctx, work.ID{101}, delivery)
+	wantError(t, err, errcode.RES001)
+	missing := delivery
+	missing.HookID = work.ID{102}
+	_, err = api.ReceiveGitHub(ctx, ref.InstallationID, missing)
+	wantError(t, err, errcode.RES001)
+	wantError(t, worker.ProcessGitHubBatches(ctx, nil), ErrTenantScope)
+}
+
+func checkBlockedHead(t *testing.T, ctx context.Context, api, recovery *Store, ref model.ScopeRef, actor ports.Principal,
+	head ports.GitHubHeadObservation, ids ports.IDSource, intake AdmitGitHubWork) {
+	t.Helper()
+	head.Revision.Commit = strings.Repeat("2", 40)
+	wrongRef := head
+	wrongRef.Revision.Ref = "refs/heads/unapproved"
+	admitted, err := api.AdmitGitHubHead(ctx, ref.InstallationID, actor, wrongRef, ids, intake)
+	requirePlanSQL(t, err)
+	if admitted {
+		t.Fatal("승인되지 않은 Git 참조 접수")
+	}
+	setFixtureIssuance(t, ctx, recovery, true)
+	admitted, err = api.AdmitGitHubHead(ctx, ref.InstallationID, actor, head, ids, intake)
+	wantError(t, err, errcode.RUN002)
+	if admitted {
+		t.Fatal("발급 잠금 상태에서 빌드 작업 접수")
+	}
+	setFixtureIssuance(t, ctx, recovery, false)
 }
 
 func seedWebhookSource(t *testing.T, ctx context.Context, api *Store, scope model.TenantScope, app work.ID) (work.ID, work.ID) {
