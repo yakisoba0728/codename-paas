@@ -40,14 +40,17 @@ import (
 const apiAccount = "administrator@example.test"
 
 type apiFixture struct {
-	ctx                          context.Context
-	local, management            *http.Client
-	origin, setupToken, password string
-	workerDSN                    string
-	subject, org                 work.ID
-	totpKey                      []byte
-	step                         int64
-	recoveryCode                 string
+	directory, socket, keyFile, dsnFile string
+	key                                 []byte
+	apiPID                              int
+	ctx                                 context.Context
+	local, management                   *http.Client
+	origin, setupToken, password        string
+	workerDSN                           string
+	subject, org                        work.ID
+	totpKey                             []byte
+	step                                int64
+	recoveryCode                        string
 }
 
 func newFixtureID(t *testing.T) work.ID {
@@ -58,6 +61,17 @@ func newFixtureID(t *testing.T) work.ID {
 }
 
 func testAPIProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string) {
+	t.Helper()
+	fixture, installation, otherOrg, stop := bootstrappedAPI(t, ctx, admin, root, dsns)
+	defer stop()
+	fixture.verifySessions(t, admin, otherOrg, dsns, installation, fixture.key)
+	stop()
+	fixture.checkWebhookProcess(t, admin, installation, root, fixture.directory,
+		strings.TrimPrefix(fixture.origin, "http://"), fixture.socket, fixture.keyFile, fixture.dsnFile)
+}
+
+func bootstrappedAPI(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string) (*apiFixture, work.ID, work.ID, func()) {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require(t, err)
 	address := listener.Addr().String()
@@ -76,7 +90,7 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 
 	key := make([]byte, 32)
 	rand.Read(key)
-	defer clear(key)
+	t.Cleanup(func() { clear(key) })
 	fixture.setupToken = provisionSetup(t, ctx, dsns["recovery"], installation, key)
 	workDir := t.TempDir()
 	socket := filepath.Join(workDir, "bootstrap.sock")
@@ -89,26 +103,26 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	local := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return dialer.DialContext(ctx, "unix", socket)
 	}}
-	defer local.CloseIdleConnections()
+	t.Cleanup(local.CloseIdleConnections)
 	fixture.local = &http.Client{Transport: local, Timeout: 3 * time.Second}
 	t.Cleanup(fixture.management.CloseIdleConnections)
 
-	stop := startAPIBinary(t, ctx, root, workDir, []string{
+	fixture.directory, fixture.socket, fixture.keyFile, fixture.dsnFile = workDir, socket, keyFile, dsnFile
+	fixture.key = key
+	proc, stop := startRoleBinary(t, ctx, buildServer(t, ctx, root, workDir), "api", []string{
 		"CODENAME_INSTALLATION_ID=" + installation.String(),
 		"CODENAME_MANAGEMENT_ADDRESS=" + address,
 		"CODENAME_BOOTSTRAP_SOCKET=" + socket,
 		"CODENAME_IDENTITY_KEY_FILE=" + keyFile,
 		"CODENAME_DATABASE_DSN_FILE=" + dsnFile,
 	})
-	defer stop()
+	fixture.apiPID = proc.Pid
 
 	fixture.waitReady(t)
 	fixture.bootstrap(t)
 	require(t, admin.QueryRow(ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1", installation.String()).
 		Scan((*stringID)(&fixture.org)))
-	fixture.verifySessions(t, admin, otherOrg, dsns, installation, key)
-	stop()
-	fixture.checkWebhookProcess(t, admin, installation, root, workDir, address, socket, keyFile, dsnFile)
+	return &fixture, installation, otherOrg, stop
 }
 
 type stringID work.ID
@@ -148,13 +162,18 @@ func provisionSetup(t *testing.T, ctx context.Context, dsn string, installation 
 
 func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, env []string) func() {
 	t.Helper()
+	_, stop := startRoleBinary(t, ctx, buildServer(t, ctx, root, directory), "api", env)
+	return stop
+}
+
+func buildServer(t *testing.T, ctx context.Context, root, directory string) string {
+	t.Helper()
 	binary := filepath.Join(directory, "codename-server")
 	goBinary, err := exec.LookPath("go")
 	require(t, err)
 	arguments := []string{"build", "-o", binary}
 	if coverdir := os.Getenv("CN_TEST_API_COVERDIR"); coverdir != "" {
 		arguments = append(arguments, "-cover", "-covermode=atomic", "-coverpkg=./cmd/codename-server,./internal/adapters/postgres")
-		env = append(env, "GOCOVERDIR="+coverdir)
 	}
 	arguments = append(arguments, "./cmd/codename-server")
 	build := exec.CommandContext(ctx, goBinary, arguments...)
@@ -162,7 +181,15 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("API binary build failed: %s", output)
 	}
-	proc := exec.CommandContext(ctx, binary, "--role", "api")
+	return binary
+}
+
+func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env []string) (*os.Process, func()) {
+	t.Helper()
+	proc := exec.CommandContext(ctx, binary, "--role", role)
+	if coverdir := os.Getenv("CN_TEST_API_COVERDIR"); coverdir != "" {
+		env = append(env, "GOCOVERDIR="+coverdir)
+	}
 	for _, value := range os.Environ() {
 		if !strings.HasPrefix(value, "CODENAME_") {
 			proc.Env = append(proc.Env, value)
@@ -182,13 +209,13 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 			if err != nil {
 				t.Errorf("API process failed: %v\nstderr tail:\n%s", err, tail)
 			}
-			if !strings.Contains(stderr, `"phase":"started"`) || !strings.Contains(stderr, `"phase":"stopped"`) {
+			if role != "worker" && (!strings.Contains(stderr, `"phase":"started"`) || !strings.Contains(stderr, `"phase":"stopped"`)) {
 				t.Errorf("API process did not record its lifecycle\nstderr tail:\n%s", tail)
 			}
 		})
 	}
 	t.Cleanup(stop)
-	return stop
+	return proc.Process, stop
 }
 
 func (f *apiFixture) waitReady(t *testing.T) {

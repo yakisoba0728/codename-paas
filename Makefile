@@ -45,3 +45,11 @@ ci-clean: ## RUN_ID에 결속한 시험 자원 정리와 잔여 자원 보고
 
 $(CI_TARGETS):
 	@$(CI_CHECK) "$@"
+
+PERF_TARGETS := test-perf-edge test-perf-dind test-perf-cp nightly-perf-onboarding nightly-perf-outage
+.PHONY: $(PERF_TARGETS) test-rc-ledger
+$(PERF_TARGETS):
+	@umask 022 && python3 -E -B test/e2e/run_performance.py $(patsubst test-perf-%,%,$(patsubst nightly-perf-%,%,$@))
+
+test-rc-ledger:
+	@umask 022 && python3 -I test/security/rc/evidence.py "$(if $(RC_EVIDENCE_DIR),$(RC_EVIDENCE_DIR),dist/ci/rc-ledger)" $(if $(RC_STRICT),--strict)

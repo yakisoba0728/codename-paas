@@ -41,3 +41,6 @@ artifact|traefik-helm|43.0.0|sha256:304dd81e4a9b6a942ad64ea0171579f4caff61d93cf9
 artifact|cert-manager-helm|v1.21.3|sha256:e482675aec32862d323a9218293ff7de81192337998615e4378c56498473f240|sha256:9ec67938b2981d8b333af61b3fcf53e26b4f6f5deb7ccda3de4ea116bb373a17
 artifact|gateway-api|v1.7.0||sha256:4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1
 artifact|cert-manager|v1.21.3||sha256:c04a51295adda2b1a775146751f973e787190778c7f35180861d9678876e5c74
+
+# Reproducible local OCI image, keyed by the build ID returned by the fixture.
+fixture-image|codename-revision-fixture-v1|example.invalid/codename-revision-fixture:fixture|sha256:40fde32ec84992f3fc236181f84383fc2ca9710a74e2b9bcb56e8acc28825bdb|linux/amd64

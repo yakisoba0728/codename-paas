@@ -4,12 +4,15 @@ package e2e
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -36,6 +39,7 @@ type routeResult struct {
 	Applied    time.Time       `json:"applied"`
 	Observed   time.Time       `json:"observed"`
 	Revision   string          `json:"revision"`
+	PublishAge float64         `json:"publish_age_s"`
 	Rejected   bool            `json:"rejected,omitempty"`
 	Error      string          `json:"error,omitempty"`
 }
@@ -43,6 +47,13 @@ type routeResult struct {
 func TestServeEdge(t *testing.T) {
 	ctx := fixtureContext(t)
 	client := probeClient(t)
+	pem, err := os.ReadFile(filepath.Join(fixtureDir(t), "cert.pem"))
+	require(t, err)
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pem) {
+		t.Fatal("invalid fixture certificate")
+	}
+	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12, ServerName: routeHost}
 	address := os.Getenv("CN_E2E_EDGE")
 	probe := func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
 		return probeRoute(ctx, client, address, host)
@@ -65,12 +76,13 @@ func TestServeEdge(t *testing.T) {
 		response, err := probe(ctx, routeHost)
 		require(t, err)
 		result.Revision = response.Revision
+		result.PublishAge = time.Since(result.Applied).Seconds()
 		return result
 	})
 }
 
 func probeRoute(ctx context.Context, client *http.Client, address string, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/", nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+address+"/", nil)
 	if err != nil {
 		return traefik.ProbeResponse{}, err
 	}
@@ -90,7 +102,7 @@ func changeRoute(ctx context.Context, renderer *traefik.Renderer, last *runtime.
 	ref := work.ResourceRef{ID: work.ID{6}, Generation: command.Generation, Fence: work.ResourceFence(command.Generation)}
 	intent := runtime.RouteIntent{Resource: ref, Hostname: routeHost}
 	for _, address := range command.Backends {
-		intent.Backends = append(intent.Backends, runtime.ApprovedEndpoint{Host: address, Port: 8080})
+		intent.Backends = append(intent.Backends, runtime.ApprovedEndpoint{Host: address, Port: 8080, Health: runtime.BackendHealth{Kind: runtime.ProbeHTTP, Path: "/ready"}})
 	}
 	key := work.WorkKey{InstallationID: work.ID{1}, OrganizationID: work.ID{2}, OperationID: work.ID{3}, TargetID: work.ID{4}}
 	target := work.TargetRef{Kind: work.RuntimeDocker, TargetID: key.TargetID, AgentID: work.ID{5}}

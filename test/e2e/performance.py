@@ -3,11 +3,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPConnection, HTTPSConnection, HTTPException
 import json
 import os
 from pathlib import Path
 import re
+import ssl
+import socket
 import threading
 import time
 import uuid
@@ -18,11 +20,8 @@ HOST = "edge.e2e.example.test"
 PERIOD = 0.05
 STABLE_SAMPLES = 20
 DOCKER = ["docker", "--host=unix:///var/run/docker.sock"]
-RESPONDER = """#!/bin/sh
-cr=$(printf '\\r')
-while IFS= read -r line && [ "$line" != "$cr" ]; do :; done
-exec cat /fixture/response
-"""
+
+from revision_image import BUILD_ID, REPO, build
 
 
 def docker(*args):
@@ -30,13 +29,6 @@ def docker(*args):
         "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH",
     )}
     return output([*DOCKER, *args], env=env, timeout=90).stdout.decode().strip()
-
-
-def publish_response(directory, status, body):
-    reply = f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}"
-    staged = directory / "next"
-    staged.write_bytes(reply.encode())
-    staged.replace(directory / "response")
 
 
 def image_pins():
@@ -56,31 +48,58 @@ def edge_lab(root):
     images = image_pins()
     dynamic = root / "dynamic"
     dynamic.mkdir(mode=0o755)
+    cert, key = root / "cert.pem", root / "key.pem"
+    output(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+            "-noenc", "-days", "1", "-subj", f"/CN={HOST}", "-addext", f"subjectAltName=DNS:{HOST}",
+            "-keyout", key, "-out", cert])
+    (dynamic / "tls.yml").write_text("tls:\n  certificates:\n    - certFile: /cert.pem\n      keyFile: /key.pem\n")
+    archive, digest, _ = build(root)
+    image = REPO + "@" + digest
+    docker("load", "-i", str(archive))
     try:
         docker("network", "create", "--label", label, prefix)
         backends = {}
-        for name in ("blue", "green"):
-            directory = root / name
+        for marker in ("blue", "green"):
+            directory = root / marker
             directory.mkdir(mode=0o755)
-            responder = directory / "respond"
-            responder.write_text(RESPONDER)
-            responder.chmod(0o755)
-            publish_response(directory, "200 OK", name)
-            container = prefix + "-" + name
-            docker("run", "-d", "--name", container, "--label", label, "--network", prefix,
-                   "--publish", "127.0.0.1::8080",
-                   "--mount", f"type=bind,src={directory},dst=/fixture,readonly",
-                   images["busybox"], "nc", "-lk", "-p", "8080", "-e", "/fixture/respond")
-            ip = docker("inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", container)
-            backends[name] = (ip, local_port(container, 8080))
+            name = prefix + "-" + marker
+            docker("run", "-d", "--name", name, "--hostname", name, "--label", label, "--network", prefix,
+                   "--publish", "127.0.0.1::8080", "-e", "FIXTURE_MARKER=" + marker,
+                   "--mount", f"type=bind,src={directory},dst=/fault,readonly", image)
+            backends[marker] = {"container": name, "port": local_port(name, 8080),
+                                "build": BUILD_ID, "marker": marker, "revision_id": "lab-" + marker,
+                                "digest": digest}
+        observe_docker(backends, prefix)
         proxy = prefix + "-edge"
         docker("run", "-d", "--name", proxy, "--label", label, "--network", prefix,
-               "--publish", "127.0.0.1::8000", "--mount", f"type=bind,src={dynamic},dst=/dynamic,readonly",
-               images["traefik"], "--entrypoints.web.address=:8000", "--providers.file.directory=/dynamic",
-               "--providers.file.watch=true")
-        yield local_port(proxy, 8000), backends, {"run": prefix, "traefik": images["traefik"], "busybox": images["busybox"]}
+               "--publish", "127.0.0.1::8000", "--publish", "127.0.0.1::8080",
+               "--mount", f"type=bind,src={dynamic},dst=/dynamic,readonly",
+               "--mount", f"type=bind,src={cert},dst=/cert.pem,readonly",
+               "--mount", f"type=bind,src={key},dst=/key.pem,readonly",
+               images["traefik"], "--entrypoints.web.address=:8000", "--entrypoints.web.http.tls=true",
+               "--api.insecure=true", "--providers.file.directory=/dynamic", "--providers.file.watch=true")
+        yield local_port(proxy, 8000), local_port(proxy, 8080), ssl.create_default_context(cafile=cert), backends, {
+            "run": prefix, "traefik": images["traefik"], "fixture": image, "builds": {BUILD_ID: digest},
+        }
     finally:
         cleanup_docker(label)
+
+
+def observe_docker(backends, network):
+    observed = json.loads(docker("inspect", *(item["container"] for item in backends.values())))
+    for item, live in zip(backends.values(), observed, strict=True):
+        check(live["State"]["Running"] and live["Name"] == "/" + item["container"]
+              and live["Config"]["Image"] == REPO + "@" + item["digest"],
+              "실제 Docker 컨테이너와 승인 배포 불일치")
+        item["instance"] = live["Config"]["Hostname"]
+        item["address"] = live["NetworkSettings"]["Networks"][network]["IPAddress"]
+        item["container_id"] = live["Id"]
+
+
+def matches(sample, backend):
+    return sample.get("status") == 200 and all(
+        sample.get(key) == backend[key] for key in ("build", "marker", "instance")
+    )
 
 
 def cleanup_docker(label):
@@ -106,16 +125,29 @@ def local_port(container, port):
     return int(mapped.rsplit(":", 1)[1])
 
 
-def request(port, start, due=None):
+class EdgeHTTPS(HTTPSConnection):
+    def connect(self):
+        with_socket = socket.create_connection((self.host, self.port), self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(with_socket, server_hostname=HOST)
+        except OSError:
+            with_socket.close()
+            raise
+
+
+def request(port, start, due=None, *, tls=None, path="/"):
     now = time.monotonic()
     sample = {"due_s": None if due is None else due - start, "started_s": now - start}
-    connection = HTTPConnection("127.0.0.1", port, timeout=1)
+    connection = (EdgeHTTPS("127.0.0.1", port, timeout=1, context=tls) if tls
+                  else HTTPConnection("127.0.0.1", port, timeout=1))
     try:
-        connection.request("GET", "/", headers={"Host": HOST})
+        connection.request("GET", path, headers={"Host": HOST})
         response = connection.getresponse()
-        body = response.read(16)
-        sample.update(status=response.status, revision=response.getheader("X-Codename-Route-Revision"),
-                      backend=body.decode() if body in (b"blue", b"green") else None)
+        response.read()
+        sample.update(status=response.status, route_revision=response.getheader("X-Codename-Route-Revision"),
+                      build=response.getheader("X-Codename-Fixture-Build"),
+                      marker=response.getheader("X-Codename-Fixture-Marker"),
+                      instance=response.getheader("X-Codename-Fixture-Instance"))
     except (OSError, HTTPException) as error:
         sample.update(error=type(error).__name__)
     finally:
@@ -132,7 +164,7 @@ def nearest_rank(samples, p):
 
 
 @contextmanager
-def traffic(port, epoch, samples):
+def traffic(port, tls, epoch, samples):
     done = threading.Event()
     with ThreadPoolExecutor(max_workers=24) as workers:
         pending = []
@@ -140,7 +172,7 @@ def traffic(port, epoch, samples):
         def schedule():
             due = time.monotonic()
             while not done.wait(max(0, due - time.monotonic())):
-                pending.append(workers.submit(request, port, epoch, due))
+                pending.append(workers.submit(request, port, epoch, due, tls=tls))
                 due += PERIOD
 
         thread = threading.Thread(target=schedule)
@@ -159,6 +191,8 @@ def apply(child, wire, generation, backends, epoch):
     child.stdin.flush()
     result = json.loads(wire.line())
     result.update(command_generation=generation, requested_s=started, confirmed_s=time.monotonic() - epoch)
+    if result.get("publish_age_s") is not None:
+        result["published_s"] = result["confirmed_s"] - result["publish_age_s"]
     return result
 
 
@@ -167,93 +201,153 @@ def require_route(result, generation):
           f"라우트 세대 {generation} 적용·관측 불일치")
 
 
-def health_failure(root, port, backends, epoch, data):
-    bad = root / "blue"
-    beginning = time.monotonic()
-    publish_response(bad, "500 Internal Server Error", "blue")
-    data["injected_s"] = beginning - epoch
-    data["first_origin_probe"] = request(backends["blue"][1], epoch)
-    check(data["first_origin_probe"].get("status") == 500, "원본에서 500 상태가 관측되지 않음")
+def route_servers(port):
+    with_connection = HTTPConnection("127.0.0.1", port, timeout=1)
+    try:
+        with_connection.request("GET", "/api/http/services")
+        response = with_connection.getresponse()
+        check(response.status == 200, "Traefik 라우트 조회 실패")
+        return {server["url"] for service in json.loads(response.read())
+                if service["name"].endswith("@file") for server in service.get("loadBalancer", {}).get("servers", [])}
+    finally:
+        with_connection.close()
+
+
+def stable_response(port, tls, epoch, start, backend, samples, limit=30):
     due = time.monotonic()
     streak = []
-    while time.monotonic() - beginning < 30:
+    while due - epoch - start <= limit:
         time.sleep(max(0, due - time.monotonic()))
-        sample = request(port, epoch, due)
-        due += PERIOD
+        sample = request(port, epoch, due, tls=tls)
+        samples.append(sample)
+        if matches(sample, backend):
+            streak.append(sample)
+            if len(streak) == STABLE_SAMPLES:
+                return streak[0]["finished_s"] - start, streak[-1]["finished_s"] - start
+        else:
+            streak.clear()
+        due = max(time.monotonic(), due + PERIOD)
+    raise RuntimeError(f"{limit}초 안에 정상 연속 응답을 관측하지 못함")
+
+
+def health_failure(root, port, admin, tls, backends, epoch, data):
+    blue, green = backends["blue"], backends["green"]
+    before = [request(port, epoch, tls=tls) for _ in range(8)]
+    check(all(any(matches(sample, backend) for sample in before) for backend in backends.values()),
+          "장애 주입 전 두 백엔드 분산을 관측하지 못함")
+    data["before"] = before
+    data["injected_s"] = time.monotonic() - epoch
+    (root / "blue" / "unhealthy").touch()
+    data["first_origin_probe"] = request(blue["port"], epoch, path="/ready")
+    check(data["first_origin_probe"].get("status") == 500, "원본에서 500 상태가 관측되지 않음")
+    start = data["injected_s"]
+    due = time.monotonic()
+    streak = []
+    while time.monotonic() - epoch - start < 30:
+        time.sleep(max(0, due - time.monotonic()))
+        sample = request(port, epoch, due, tls=tls)
         data["probes"].append(sample)
-        if (sample.get("status") == 200 and sample.get("backend") == "green"
-                and sample.get("revision") == data["expected_revision"]):
+        if "exclusion_observed_s" not in data and route_servers(admin) == {f'http://{green["address"]}:8080'}:
+            data["exclusion_observed_s"] = time.monotonic() - epoch - start
+        if matches(sample, green):
             streak.append(sample)
         else:
-            data["last_unstable_s"] = sample["started_s"] - data["injected_s"]
             streak.clear()
-        if len(streak) == STABLE_SAMPLES:
-            elapsed = streak[0]["started_s"] - data["injected_s"]
-            data.update(exclusion_upper_bound_s=elapsed, stable_s=elapsed,
-                        stable_confirmed_s=streak[-1]["finished_s"] - data["injected_s"])
-            check(elapsed <= 15 and data["stable_confirmed_s"] <= 30, "헬스 실패 제외 또는 안정 응답 제한 초과")
+        if len(streak) >= STABLE_SAMPLES and "exclusion_observed_s" in data:
+            data["stable_s"] = streak[0]["finished_s"] - start
+            data["stable_confirmed_s"] = streak[-1]["finished_s"] - start
+            check(data["exclusion_observed_s"] <= 15 and data["stable_confirmed_s"] <= 30,
+                  "헬스 실패 제외 또는 안정 응답 제한 초과")
             return
-    raise RuntimeError("정상 백엔드 연속 응답을 30초 안에 관측하지 못함")
+        due = max(time.monotonic(), due + PERIOD)
+    raise RuntimeError("정상 연속 응답과 백엔드 제외를 30초 안에 관측하지 못함")
 
 
-def exercise(child, wire, root, port, backends, report):
-    report["started_at"] = datetime.now(timezone.utc).isoformat()
-    epoch = time.monotonic()
+def exercise(child, wire, root, port, admin, tls, backends, epoch, report):
     routes, samples, health = report["routes"], report["requests"], report["health"]
-    blue, green = (backends[name][0] for name in ("blue", "green"))
+    blue, green = (backends[name]["address"] for name in ("blue", "green"))
     routes.append(apply(child, wire, 1, [blue], epoch))
     require_route(routes[-1], 1)
-    expected = {routes[-1]["revision"]: "blue"}
-    with traffic(port, epoch, samples):
+    first = request(port, epoch, tls=tls)
+    report["first_lab_https"] = first
+    check(matches(first, backends["blue"]), "첫 HTTPS에서 승인 배포를 확인하지 못함")
+
+    with traffic(port, tls, epoch, samples):
         time.sleep(0.35)
         for generation in range(2, 12):
-            backend = "green" if generation % 2 == 0 else "blue"
-            routes.append(apply(child, wire, generation, [backends[backend][0]], epoch))
-            require_route(routes[-1], generation)
-            expected[routes[-1]["revision"]] = backend
-            time.sleep(0.30)
-    wrong = [sample for sample in samples if sample.get("status") != 200
-             or expected.get(sample.get("revision")) != sample.get("backend")
-             or sample.get("backend") not in ("blue", "green")]
+            marker = "green" if generation % 2 == 0 else "blue"
+            result = apply(child, wire, generation, [backends[marker]["address"]], epoch)
+            require_route(result, generation)
+            result["marker"] = marker
+            routes.append(result)
+            # Fixed observation/drain window for the fixture.
+            time.sleep(0.4)
+            result["drain_ended_s"] = time.monotonic() - epoch
+
+    previous = "blue"
+    for result, following in zip(routes[1:], routes[2:] + [None], strict=True):
+        eligible = [sample for sample in samples
+                    if result["requested_s"] <= sample["started_s"]
+                    < (following["requested_s"] if following else float("inf"))]
+        target, old = backends[result["marker"]], backends[previous]
+        current = [sample for sample in eligible if matches(sample, target)]
+        draining = [sample for sample in eligible if matches(sample, old)]
+        wrong = [sample for sample in eligible if sample not in current and sample not in draining]
+        check(current and not wrong, "전환 구간에서 목표 응답 누락 또는 비승인 응답")
+        last_old = max((sample["finished_s"] for sample in draining), default=result["published_s"])
+        result["first_target_response_s"] = current[0]["finished_s"]
+        result["last_previous_response_s"] = last_old if draining else None
+        result["convergence_s"] = max(0, last_old - result["published_s"])
+        check(last_old < result["drain_ended_s"], "드레인 종료 이후 이전 리비전 응답")
+        previous = result["marker"]
+    wrong = [sample for sample in samples if not any(matches(sample, backend) for backend in backends.values())]
+    actual = (len(samples) - 1) / (samples[-1]["started_s"] - samples[0]["started_s"])
     report["summary"] = {
-        "rollouts": len(routes) - 1, "requests": len(samples), "errors": len(wrong),
-        "observed_rps": (len(samples) - 1) / (samples[-1]["started_s"] - samples[0]["started_s"]),
+        "rollouts": len(routes) - 1, "requests": len(samples), "errors": len(wrong), "observed_rps": actual,
         "request_p95_s": nearest_rank([item["finished_s"] - item["started_s"] for item in samples], 95),
     }
-    check(len(expected) == 11 and {sample.get("revision") for sample in samples} == set(expected),
-          "모든 세대에서 외부 응답을 관측해야 함")
-    check(not wrong and report["summary"]["observed_rps"] >= 19, "롤아웃 요청 오류 또는 부하 부족")
+    check(not wrong and actual >= 19.8 and len(routes) == 11, "롤아웃 요청 오류 또는 20 RPS 부하 부족")
 
-    # A rejected candidate must restore the last confirmed generation.
-    publish_response(root / "green", "500 Internal Server Error", "green")
+    (root / "green" / "unhealthy").touch()
     rejected = apply(child, wire, 12, [green], epoch)
     report["rejected_candidate"] = rejected
-    check(rejected.get("rejected") is True, "500 후보가 제한 시간 내 거부되지 않음")
-    restored = request(port, epoch)
-    report["restored_route"] = restored
-    report["candidate_rejection_and_restore_s"] = restored["finished_s"] - rejected["requested_s"]
-    check(restored.get("status") == 200 and restored.get("revision") == routes[-1]["revision"],
-          "후보 실패 뒤 이전 라우트 복원 불일치")
-    publish_response(root / "green", "200 OK", "green")
-    routes.append(apply(child, wire, 13, [blue, green], epoch))
-    require_route(routes[-1], 13)
-    before = [request(port, epoch) for _ in range(8)]
-    health["before"] = before
-    health["expected_revision"] = routes[-1]["revision"]
-    check({sample.get("backend") for sample in before if sample.get("status") == 200} == {"blue", "green"},
-          "장애 주입 전 두 백엔드 분산을 관측하지 못함")
-    health_failure(root, port, backends, epoch, health)
+    check(rejected.get("rejected") is True and matches(request(port, epoch, tls=tls), backends["blue"]),
+          "비정상 후보 거부 후 이전 라우트 복원 실패")
+    (root / "green" / "unhealthy").unlink()
+
+    rollbacks = report["rollback_samples"]
+    for generation in range(13, 33, 2):
+        current = apply(child, wire, generation, [green], epoch)
+        require_route(current, generation)
+        check(matches(request(port, epoch, tls=tls), backends["green"]), "롤백 직전 목표 응답 불일치")
+        result = apply(child, wire, generation + 1, [blue], epoch)
+        require_route(result, generation + 1)
+        result["probes"] = []
+        rollbacks.append(result)
+        result["stable_s"], result["stable_confirmed_s"] = stable_response(
+            port, tls, epoch, result["requested_s"], backends["blue"], result["probes"], limit=60,
+        )
+
+    report["rollback_p95_s"] = nearest_rank([item["stable_s"] for item in rollbacks], 95)
+    check(report["rollback_p95_s"] <= 60, "롤백 p95 60초 초과")
+    routes.append(apply(child, wire, 33, [blue, green], epoch))
+    require_route(routes[-1], 33)
+    health_failure(root, port, admin, tls, backends, epoch, health)
 
 
 def run(bin_dir, scratch, env, report):
-    report.update({"profile": "local-traefik-http", "target_rps": 20, "routes": [],
-                   "requests": [], "health": {"probes": [], "stable_samples": STABLE_SAMPLES},
+    epoch = time.monotonic()
+    report.update({"profile": "local-traefik-https", "started_at": datetime.now(timezone.utc).isoformat(),
+                   "target_rps": 20, "routes": [], "requests": [], "rollback_samples": [],
+                   "percentile": "nearest-rank",
+                   "health": {"probes": [], "stable_samples": STABLE_SAMPLES, "probe_interval_s": PERIOD},
                    "host": {"logical_cpus": os.cpu_count(), "memory_bytes": os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")}})
-    with edge_lab(scratch) as (port, backends, lab):
-        report["lab"] = lab
+    with edge_lab(scratch) as (port, admin, tls, backends, lab):
+        report.update(lab=lab, deployments=backends)
         fixture = dict(env, CN_E2E_FIXTURE=str(scratch), CN_E2E_EDGE=f"127.0.0.1:{port}")
         with process([bin_dir / "e2e.test", "-test.run=^TestServeEdge$"], env=fixture) as child:
             wire = Wire(child.stdout)
             check(wire.line() == b"ready", "Traefik 조립기 준비 실패")
-            exercise(child, wire, scratch, port, backends, report)
+            exercise(child, wire, scratch, port, admin, tls, backends, epoch, report)
+        observe_docker(backends, lab["run"])
     report["cleanup"] = "passed"
