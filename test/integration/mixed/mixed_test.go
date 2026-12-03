@@ -55,6 +55,7 @@ type mixedFixture struct {
 	proxyMu          sync.RWMutex
 	address          string
 	probeConnected   bool
+	phaseTimes       []time.Duration
 }
 
 func TestRealMixedRelease(t *testing.T) {
@@ -68,6 +69,7 @@ func TestRealMixedRelease(t *testing.T) {
 	stable := releases.Revision{ID: work.ID{81}, Digest: work.Digest(raw)}
 	candidate := releases.Revision{ID: work.ID{82}, Digest: stable.Digest}
 	var state releases.State
+	baseline := processRSS(t)
 	f.run(t, &state, stable, 1, false)
 	before, err := f.service(t)
 	require(t, err)
@@ -90,6 +92,7 @@ func TestRealMixedRelease(t *testing.T) {
 	if state.Mixed() || state.Run.Status != releases.Successful || count.Load() < 20 || faults.Load() != 0 {
 		t.Fatalf("mixed recovery and traffic: status=%v requests=%d errors=%d", state.Run.Status, count.Load(), faults.Load())
 	}
+	logScaleSample(t, "dind+k3s", 2, baseline, processRSS(t), f.phaseTimes)
 	t.Logf("DinD+k3s: common revision, partial failure, stable Service selector restoration and rollback. 20 RPS, %d requests, %d errors", count.Load(), faults.Load())
 }
 
@@ -135,6 +138,7 @@ func (f *mixedFixture) run(t *testing.T, state *releases.State, revision release
 			{PlacementID: work.ID{92}, Revision: revision, Targets: []releases.Target{f.kTarget}}}}
 	require(t, state.Start(plan))
 	for {
+		started := time.Now()
 		command, available, err := state.Next(plan.OperationID)
 		require(t, err)
 		if !available {
@@ -147,6 +151,7 @@ func (f *mixedFixture) run(t *testing.T, state *releases.State, revision release
 			effect = f.kubernetesPhase(t, command)
 		}
 		require(t, state.Record(releases.Result{Token: command.Token, Effect: effect, ObservedAt: time.Now()}))
+		f.phaseTimes = append(f.phaseTimes, time.Since(started))
 	}
 }
 

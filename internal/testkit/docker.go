@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
@@ -55,7 +56,23 @@ func localDockerConfig(host string) bool { return host == "" || host == localDoc
 func (lab dockerRun) removeResources(ctx context.Context) error {
 	filters := make(client.Filters)
 	filters = filters.Add("label", runLabel+"="+lab.name)
-	return errors.Join(lab.removeContainers(ctx, filters), lab.removeNetworks(ctx, filters), lab.removeVolumes(ctx, filters))
+	var err error
+	for range 3 {
+		attempt, cancel := context.WithTimeout(ctx, 25*time.Second)
+		err = lab.removeResourcesOnce(attempt, filters)
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			break
+		}
+	}
+	return err
+}
+
+func (lab dockerRun) removeResourcesOnce(ctx context.Context, filters client.Filters) error {
+	if err := lab.removeContainers(ctx, filters); err != nil {
+		return err
+	}
+	return errors.Join(lab.removeNetworks(ctx, filters), lab.removeVolumes(ctx, filters))
 }
 
 func (lab dockerRun) owns(name string, labels map[string]string) bool {
