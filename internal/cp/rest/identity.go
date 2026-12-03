@@ -18,6 +18,7 @@ import (
 )
 
 type IdentityBackend interface {
+	CountAIRequest(context.Context, model.TenantScope, model.Action, string, int32) error
 	WithSession(context.Context, ports.HumanSession) context.Context
 	CheckTokenReplay(context.Context, ports.TenantTx, string, string, work.Digest) error
 	RecordTokenReplay(context.Context, ports.TenantTx, string, string, work.Digest, work.ID) error

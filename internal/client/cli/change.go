@@ -67,7 +67,7 @@ func (s *session) applyRequest(cmd *cobra.Command, args []string) (request, erro
 	}
 	yes, _ := cmd.Flags().GetBool("yes")
 	confirm, _ := cmd.Flags().GetString("confirm")
-	if !yes && confirm == "" && !s.canConfirm() {
+	if !yes && confirm == "" && !s.promptEnabled() {
 		return request{}, issue(errcode.CLI001, "required", "--yes / --confirm")
 	}
 	body, err := approvalInput(cmd)
@@ -129,7 +129,7 @@ func (s *session) apply(ctx context.Context, cmd *cobra.Command, api client.Clie
 		return issue(errcode.PLAN001, "", "")
 	}
 	s.printReview(plan)
-	if err := s.confirmPlan(ctx, cmd, plan); err != nil {
+	if err := s.confirmPlan(ctx, cmd, plan, guard); err != nil {
 		return err
 	}
 	return s.submitApply(ctx, cmd, api, link, id, match, key, body, guard, nil)
@@ -145,7 +145,7 @@ func (s *session) completePlan(ctx context.Context, cmd *cobra.Command, api clie
 		return err
 	}
 	s.printReview(plan)
-	if err := s.confirmPlan(ctx, cmd, plan); err != nil {
+	if err := s.confirmPlan(ctx, cmd, plan, guard); err != nil {
 		return err
 	}
 	body, err := approvalInput(cmd)
@@ -257,13 +257,10 @@ func (s *session) canConfirm() bool {
 	return s.CanPrompt && s.ConfirmChange != nil && !s.nonInteractive && s.Getenv("CODENAME_NONINTERACTIVE") != "1"
 }
 
-func (s *session) confirmPlan(ctx context.Context, cmd *cobra.Command, plan client.ChangePlan) error {
+func (s *session) confirmPlan(ctx context.Context, cmd *cobra.Command, plan client.ChangePlan, guard protector) error {
 	confirm, _ := cmd.Flags().GetString("confirm")
-	if plan.Status.Risk == client.RiskDestructive || confirm != "" {
-		if confirm == "" || plan.Status.SubjectName == nil || *plan.Status.SubjectName != confirm {
-			return issue(errcode.CLI001, "confirmation", "--confirm")
-		}
-		return nil
+	if plan.Status.Irreversible || plan.Status.Risk == client.RiskDestructive || confirm != "" {
+		return s.confirmName(cmd, plan.Status.SubjectName, guard)
 	}
 	if yes, _ := cmd.Flags().GetBool("yes"); yes {
 		return nil
@@ -275,6 +272,26 @@ func (s *session) confirmPlan(ctx context.Context, cmd *cobra.Command, plan clie
 		}
 	}
 	return issue(errcode.CLI001, "required", "--yes")
+}
+
+func (s *session) confirmName(cmd *cobra.Command, name *string, guard protector) error {
+	rejected := issue(errcode.CLI001, "confirmation", "")
+	if name == nil || *name == "" || !guard.safeText(*name) {
+		return rejected
+	}
+	confirm, _ := cmd.Flags().GetString("confirm")
+	if !cmd.Flags().Changed("confirm") && s.promptEnabled() && s.ReadConfirmation != nil {
+		prompt := fmt.Sprintf(s.message("Type %q to confirm the change", "변경을 확인하려면 %q을(를) 입력하세요"), *name)
+		var err error
+		confirm, err = s.ReadConfirmation(prompt)
+		if err != nil {
+			return rejected
+		}
+	}
+	if confirm != *name {
+		return rejected
+	}
+	return nil
 }
 
 func (s *session) addSecretFlags(cmd *cobra.Command) {
@@ -347,4 +364,8 @@ func (s *session) setSecret(ctx context.Context, cmd *cobra.Command, api client.
 		return err
 	}
 	return s.completePlan(ctx, cmd, api, link, data, request{planKey: key}, guard)
+}
+
+func (s *session) promptEnabled() bool {
+	return s.CanPrompt && !s.nonInteractive && s.Getenv("CODENAME_NONINTERACTIVE") != "1"
 }

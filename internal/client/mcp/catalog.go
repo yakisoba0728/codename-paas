@@ -39,6 +39,7 @@ type tool struct {
 	operation
 	input, output *jsonschema.Resolved
 	status        int
+	textLimit     int
 	call          invoke
 }
 
@@ -171,7 +172,7 @@ func (doc document) project(op operation, inherited []object) (tool, error) {
 	if err != nil {
 		return tool{}, fmt.Errorf("%s output schema invalid", op.ID)
 	}
-	return tool{op, input, output, status, bindings[op.ID]}, nil
+	return tool{operation: op, input: input, output: output, status: status, call: bindings[op.ID]}, nil
 }
 
 func (doc document) compile(raw object) (*jsonschema.Resolved, error) {

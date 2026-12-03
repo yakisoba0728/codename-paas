@@ -20,7 +20,7 @@ backups|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:IN
 bootstrap_tokens|5|codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_recovery:UPDATE:*
 build_pool_members|조직|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:org_id,pool_id,server_id;codename_worker:SELECT:*
 build_pools|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:architecture,generation,id,max_concurrent,org_id;codename_worker:SELECT:*
-change_plans|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:phase;codename_backup:SELECT:*;codename_signer:SELECT:action,actor_id,actor_kind,base_policy_generation,environment_id,expires_at,id,input_digest,org_id,phase,plan_digest,project_id,subject_id,subject_name,trust_generation,typed_input;codename_worker:SELECT:*
+change_plans|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:phase,stale_at,stale_reason;codename_backup:SELECT:*;codename_signer:SELECT:action,actor_id,actor_kind,base_policy_generation,environment_id,expires_at,id,input_digest,org_id,phase,plan_digest,project_id,subject_id,subject_name,trust_generation,typed_input;codename_worker:SELECT:*
 cluster_bindings|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:cluster_id,environment_id,gateway_name,gateway_namespace,namespace,org_id,project_id;codename_worker:SELECT:*
 cluster_namespace_reservations|1|codename_api:INSERT:*;codename_api:SELECT:cluster_id,cluster_identity,environment_id,namespace,org_id;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_worker:SELECT:*
 clusters|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_worker:SELECT:*
@@ -70,7 +70,7 @@ provider_tailnet_tags|조직|codename_api:INSERT:*;codename_api:SELECT:*;codenam
 provider_tailnet_work|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:SELECT:*
 provider_tunnel_work|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:SELECT:*;codename_worker:UPDATE:connections_retired
 provider_zones|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_worker:SELECT:*
-rate_buckets|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*
+rate_buckets|조직|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*
 receipt_inbox|조직|codename_backup:SELECT:*;codename_gateway:INSERT:frame,org_id;codename_signer:SELECT:*;codename_worker:DELETE:*;codename_worker:SELECT:*;codename_worker:UPDATE:processed_at
 recovery_checkpoint_destinations|3|codename_api:SELECT:installation_id,verified_at;codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_recovery:UPDATE:*;codename_worker:SELECT:bucket,credential_generation,endpoint,installation_id,org_id,verified_at
 recovery_checkpoint_entries|3|codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_signer:INSERT:*;codename_signer:SELECT:*;codename_worker:SELECT:*

@@ -313,6 +313,8 @@ vendors:
     in:
     - github.com/zalando/go-keyring
     - github.com/zalando/go-keyring/**
+  term:
+    in: golang.org/x/term
   cobra:
     in:
     - github.com/spf13/cobra

@@ -6,9 +6,11 @@ import (
 	"math"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/identity"
+	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -44,7 +46,7 @@ func (s *strictServer) getOperation(ctx context.Context, request server.GetOpera
 }
 
 func (h *IdentityHandlers) readCredential(ctx context.Context, token secretvalue.Value) (identity.AuthenticatedToken, error) {
-	_, credential, err := h.authenticateCredential(ctx, Authorization{Bearer: token})
+	_, credential, err := h.authenticateCredential(ctx, Authorization{Bearer: token, Operation: "getOperation"})
 	if err != nil || credential.Principal.Kind() == model.SubjectHuman {
 		return credential, err
 	}
@@ -77,12 +79,35 @@ func (h *IdentityHandlers) authenticateCredential(ctx context.Context, auth Auth
 	}
 	peer, _ := netip.ParseAddr(PeerAddress(ctx))
 	credential, err := h.service.AuthenticateToken(ctx, kind, auth.Bearer, peer)
+	if err == nil {
+		observeCredential(ctx, credential.Principal, credential.Scope.OrganizationID)
+		if kind == identity.TokenAI && auth.Operation != "" {
+			return ctx, credential, h.countAIRequest(ctx, auth.Operation, credential)
+		}
+	}
 	if err != nil {
 		observeAuthFailure(ctx, err, "invalid")
-	} else {
-		observeCredential(ctx, credential.Principal, credential.Scope.OrganizationID)
 	}
 	return ctx, credential, err
+}
+
+func (h *IdentityHandlers) countAIRequest(ctx context.Context, operation string, credential identity.AuthenticatedToken) error {
+	rule, known := policy.Lookup(model.Action(operation))
+	var purpose string
+	var limit int32
+	switch {
+	case known && rule.Risk == model.RiskRead:
+		purpose, limit = "ai-read", 120
+	case strings.HasPrefix(operation, "plan"):
+		purpose, limit = "ai-plan", 20
+	default:
+		return nil
+	}
+	scope, err := tenantScope(credential.Principal, credential.Scope)
+	if err != nil {
+		return err
+	}
+	return h.backend.CountAIRequest(ctx, scope, model.Action(operation), purpose, limit)
 }
 
 func operationResponse(view OperationView, requestID model.RequestID) (server.Operation, error) {

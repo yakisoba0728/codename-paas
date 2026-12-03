@@ -141,3 +141,10 @@ func Text(language, key string) string {
 }
 
 func (s *session) t(key string) string { return Text(s.language, key) }
+
+func (s *session) message(en, ko string) string {
+	if s.language == "en" {
+		return en
+	}
+	return ko
+}

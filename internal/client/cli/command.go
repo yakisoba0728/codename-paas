@@ -42,16 +42,20 @@ func Catalog() []Operation {
 }
 
 type Options struct {
-	Stdin          io.Reader
-	Stdout, Stderr io.Writer
-	Getenv         func(string) string
-	Contexts       ContextStore
-	LoadCredential func(context.Context, string) (secretvalue.Value, error)
-	SaveSession    func(context.Context, SavedContext, secretvalue.Value) error
-	NewClient      func(context.Context, Connection) (client.ClientInterface, error)
-	CanPrompt      bool
-	ConfirmChange  func(context.Context) (bool, error)
-	ReadJoinTOTP   func(context.Context) (string, error)
+	Stdin            io.Reader
+	Stdout, Stderr   io.Writer
+	Getenv           func(string) string
+	Contexts         ContextStore
+	LoadCredential   func(context.Context, string) (secretvalue.Value, error)
+	NewClient        func(context.Context, Connection) (client.ClientInterface, error)
+	CanPrompt        bool
+	ReadSecret       func(string) ([]byte, error)
+	ReadConfirmation func(string) (string, error)
+	SaveSession      func(context.Context, SavedContext, Connection, secretvalue.Value) error
+	ClearSession     func(context.Context, SavedContext) error
+	SaveToken        func(context.Context, Connection, string, secretvalue.Value) error
+	ConfirmChange    func(context.Context) (bool, error)
+	ReadJoinTOTP     func(context.Context) (string, error)
 }
 
 type Connection struct {
@@ -91,6 +95,7 @@ type request struct {
 	tailnet      bool
 	join         *tailnetClaim
 	params, body []byte
+	proof        string
 }
 
 type reply struct {
@@ -164,6 +169,7 @@ func newCommand(ctx context.Context, args []string, options Options) (*cobra.Com
 		state.bind(ctx, ensureCommand(root, name), groups[name])
 	}
 	state.addContexts(ctx, root)
+	state.addHumanCommands(ctx, root)
 	return root, state
 }
 

@@ -85,6 +85,9 @@ func (s *Service) apply(ctx context.Context, tx ports.TenantTx, rows Rows, reque
 		return ApplyResult{}, err
 	}
 	input.now = s.clock.Now()
+	if err := rows.LockOrganizationForApply(ctx); err != nil {
+		return ApplyResult{}, err
+	}
 	// Reserve the idempotency key before locking the plan so different plans cannot race on one key.
 	record, err := rows.LockIdempotency(ctx, input.ref, input.now)
 	if err != nil {
@@ -206,17 +209,14 @@ func readPlan(ctx context.Context, tx ports.TenantTx, rows Rows, id model.PlanID
 		return model.ChangePlan{}, Metadata{}, err
 	}
 	digest, err := reviewDigest(plan, metadata)
-	if err != nil {
-		return model.ChangePlan{}, Metadata{}, err
-	}
-	if plan.Risk == model.RiskDestructive && metadata.SubjectName != "" && plan.Digest != digest {
-		// Older plans stored the subject name separately from the review digest.
+	if err == nil && digest != plan.Digest && metadata.SubjectName != "" {
+		// Plans written before subjectName was bound still carry the original digest.
 		legacy := metadata
 		legacy.SubjectName = ""
 		digest, err = reviewDigest(plan, legacy)
-		if err != nil {
-			return model.ChangePlan{}, Metadata{}, err
-		}
+	}
+	if err != nil {
+		return model.ChangePlan{}, Metadata{}, err
 	}
 	if metadata.Resource.Scope != plan.Scope || plan.Digest != digest {
 		return model.ChangePlan{}, Metadata{}, errcode.PLATFORM001

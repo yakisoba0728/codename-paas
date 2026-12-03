@@ -71,6 +71,19 @@ ON CONFLICT (org_id,principal_id,purpose,bucket_start) DO UPDATE
 SET request_count = rate_buckets.request_count + 1
 RETURNING request_count;
 
+-- name: CountAIRequest :one
+INSERT INTO rate_buckets (org_id,principal_id,purpose,bucket_start,request_count)
+VALUES ($1,$2,$3,date_trunc('minute', statement_timestamp()),1)
+ON CONFLICT (org_id,principal_id,purpose,bucket_start) DO UPDATE
+SET request_count = rate_buckets.request_count + 1
+WHERE rate_buckets.request_count < sqlc.arg(request_limit)::int
+RETURNING request_count;
+
+-- name: PruneAIRequestBuckets :exec
+DELETE FROM rate_buckets
+WHERE org_id = $1 AND principal_id = $2 AND purpose = $3
+AND bucket_start < date_trunc('minute', statement_timestamp()) - interval '1 minute';
+
 -- name: RecordOperationAcceptance :execrows
 UPDATE organizations o SET operation_acceptance_sequence = operation_acceptance_sequence + 1
 WHERE o.id = $1 AND EXISTS (SELECT FROM operations op WHERE op.org_id = o.id AND op.id = $2);
@@ -150,7 +163,7 @@ SELECT org_id FROM plan_index WHERE id = $1;
 SELECT project_id, environment_id FROM change_plans WHERE org_id = $1 AND id = $2 AND actor_id = $3;
 
 -- name: PlanPresentation :one
-SELECT p.subject_id, p.subject_kind, COALESCE(p.subject_name::text, '')::text AS subject_name, p.created_at, p.impact, p.sanitized_diff, o.id AS operation_id,
+SELECT p.subject_id, p.subject_kind, coalesce(p.subject_name::text, '')::text AS subject_name, p.stale_reason, p.stale_at, p.created_at, p.impact, p.sanitized_diff, o.id AS operation_id,
     o.release_id, a.id AS approval_id
 FROM change_plans p
 LEFT JOIN operations o ON o.org_id = p.org_id AND o.plan_id = p.id

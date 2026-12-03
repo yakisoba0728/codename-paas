@@ -217,7 +217,7 @@ func TestMCPAssemblyUsesSharedRESTClient(t *testing.T) {
 		ConfigDir: dir, Stdout: &stdout, Stderr: &stderr, MCPSpec: strings.NewReader("{}"), MCPToolsets: []string{"read"},
 		MCP: func(ctx context.Context, spec io.Reader, api *rest.Client, sets []string) error {
 			served = true
-			if spec == nil || !slices.Equal(sets, []string{"read"}) {
+			if spec == nil || !slices.Equal(sets, []string{"servers", "backups"}) {
 				t.Fatal("MCP dependencies missing")
 			}
 			response, err := api.GetAccess(ctx, nil)
@@ -228,10 +228,64 @@ func TestMCPAssemblyUsesSharedRESTClient(t *testing.T) {
 			return errors.New(canary)
 		},
 	}
-	if code := Run(t.Context(), []string{"mcp", "serve"}, options); code != 9 || !served {
+	if code := Run(t.Context(), []string{"mcp", "serve", "--toolsets", "servers,backups", "--response-budget", "65536"}, options); code != 9 || !served {
 		t.Fatal("MCP assembly did not relay failure")
 	}
 	if stdout.Len() != 0 || strings.Contains(stderr.String(), canary) {
 		t.Fatal("MCP polluted stdout or leaked diagnostics")
+	}
+}
+
+func TestHumanSessionUsesKeyringAndStdin(t *testing.T) {
+	const password = "example-password"
+	const session = "cdn_session_test-credential"
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/auth/login":
+			if r.Header.Get("Authorization") != "" || !bytes.Contains(body, []byte(password)) {
+				t.Error("login request credentials")
+			}
+			_, _ = io.WriteString(w, `{"challengeToken":"cdn_login_test-challenge"}`)
+		case "/api/v1/auth/login/verify":
+			if !bytes.Contains(body, []byte("123456")) {
+				t.Error("missing TOTP")
+			}
+			_, _ = io.WriteString(w, `{"sessionToken":"`+session+`","session":{"mfaVerified":true}}`)
+		case "/api/v1/auth/logout":
+			if r.Header.Get("Authorization") != "Bearer "+session {
+				t.Error("stored session did not reach logout")
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Error("unexpected request")
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	var stdout, stderr bytes.Buffer
+	var stored string
+	credentials := credentialStore{
+		get:    func(_, _ string) (string, error) { return stored, nil },
+		set:    func(_, _, value string) error { stored = value; return nil },
+		delete: func(_, _ string) error { stored = ""; return nil },
+	}
+	options := Options{ConfigDir: configuredContext(t, server), Stdout: &stdout, Stderr: &stderr,
+		Getenv: func(string) string { return "" }, Stdin: strings.NewReader(password + "\n123456\n")}
+	if exit := run(t.Context(), []string{"login", "--account", "admin", "--from-stdin"}, options, credentials); exit != 0 || stored != session {
+		t.Fatalf("login exit %d: %s", exit, stderr.String())
+	}
+	if exit := run(t.Context(), []string{"auth", "logout"}, options, credentials); exit != 0 || stored != "" {
+		t.Fatalf("logout exit %d: %s", exit, stderr.String())
+	}
+	if output := stdout.String() + stderr.String(); strings.Contains(output, session) || strings.Contains(output, password) ||
+		strings.Contains(output, "123456") || requests.Load() != 3 {
+		t.Fatal("credentials in output or unexpected request count")
 	}
 }

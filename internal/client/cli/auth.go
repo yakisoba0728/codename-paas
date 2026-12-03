@@ -12,12 +12,12 @@ import (
 
 func sessionCommand(id string) bool { return id == "startLogin" || id == "reauthenticate" }
 
-func (s *session) authenticate(ctx context.Context, api client.ClientInterface, op operation, saved SavedContext, body []byte, guard protector) error {
+func (s *session) authenticate(ctx context.Context, api client.ClientInterface, op operation, saved SavedContext, link Connection, body []byte, guard protector) error {
 	var session client.SessionStatus
 	var token string
 	var exposed bool
 	if op.ID == "startLogin" {
-		issued, err := s.login(ctx, api, body, guard)
+		issued, err := s.loginJSON(ctx, api, body, guard)
 		if err != nil {
 			return err
 		}
@@ -35,7 +35,7 @@ func (s *session) authenticate(ctx context.Context, api client.ClientInterface, 
 	}
 	credential := secretvalue.New([]byte(token))
 	defer credential.Destroy()
-	if err := s.SaveSession(ctx, saved, credential); err != nil {
+	if err := s.SaveSession(ctx, saved, link, credential); err != nil {
 		return issue(errcode.AUTH001, "credential", "")
 	}
 	value := struct {
@@ -49,7 +49,7 @@ func (s *session) authenticate(ctx context.Context, api client.ClientInterface, 
 	return s.show(encoded, append(guard, token))
 }
 
-func (s *session) login(ctx context.Context, api client.ClientInterface, data []byte, guard protector) (client.SessionIssued, error) {
+func (s *session) loginJSON(ctx context.Context, api client.ClientInterface, data []byte, guard protector) (client.SessionIssued, error) {
 	var input struct {
 		client.LoginInput
 		TOTP         *string `json:"totp"`

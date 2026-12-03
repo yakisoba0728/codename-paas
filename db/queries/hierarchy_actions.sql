@@ -72,9 +72,22 @@ AND phase NOT IN ('Held', 'Cancelling') AND cancel_requested_at IS NULL AND fini
 
 -- name: SetOrganizationAI :one
 UPDATE organizations SET ai_write_disabled = sqlc.arg(disabled),
-    policy_generation = policy_generation + 1, updated_at = clock_timestamp()
+    updated_at = clock_timestamp()
 WHERE id = sqlc.arg(org_id) AND policy_generation = sqlc.arg(base_generation)::bigint
 RETURNING policy_generation::bigint;
+
+-- name: LockOrganizationForApply :one
+SELECT id FROM organizations WHERE id = $1 FOR NO KEY UPDATE;
+
+-- name: StaleDisabledAIPlans :exec
+WITH closed AS (
+    UPDATE change_plans p
+    SET phase = 'Stale', stale_reason = 'ai-disabled', stale_at = clock_timestamp()
+    WHERE p.org_id = sqlc.arg(org_id) AND p.actor_kind = 'ai' AND phase IN ('Planned', 'AwaitingApproval', 'Ready')
+    RETURNING p.org_id, p.id
+)
+DELETE FROM pending_ai_approval_slots slot USING closed
+WHERE slot.org_id = closed.org_id AND slot.plan_id = closed.id;
 
 -- name: RequestDisabledAICancellation :exec
 UPDATE operations AS o SET cancel_requested_at = clock_timestamp()

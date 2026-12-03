@@ -18,12 +18,13 @@ const tokenEnv = "CODENAME_TOKEN"
 var errCredential = errors.New("management credential unavailable")
 
 type credentialStore struct {
-	get func(service, account string) (string, error)
-	set func(service, account, token string) error
+	get    func(service, account string) (string, error)
+	set    func(service, account, token string) error
+	delete func(service, account string) error
 }
 
 func osCredentials() credentialStore {
-	return credentialStore{get: keyring.Get, set: keyring.Set}
+	return credentialStore{get: keyring.Get, set: keyring.Set, delete: keyring.Delete}
 }
 
 func (entry contextEntry) account() string {
@@ -70,4 +71,13 @@ func (credentials credentialStore) store(ctx context.Context, entry contextEntry
 func credentialBound(entry contextEntry, getenv func(string) string) bool {
 	server, err := rest.Origin(getenv("CODENAME_SERVER"))
 	return err == nil && server == entry.Server && strings.EqualFold(getenv("CODENAME_ORG"), entry.Organization)
+}
+
+func (credentials credentialStore) put(entry contextEntry, value secretvalue.Value) error {
+	if credentials.set == nil {
+		return errCredential
+	}
+	return value.Reveal(func(raw []byte) error {
+		return credentials.set(credentialService, entry.account(), string(raw))
+	})
 }

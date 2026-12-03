@@ -74,6 +74,9 @@ func applyOrganizationAI(ctx context.Context, tx *tenantTx, replay sqlgen.FindDe
 		return 0, lookupError(err)
 	}
 	if change.Disabled {
+		if err := tx.queries.StaleDisabledAIPlans(ctx, replay.OrgID); err != nil {
+			return 0, lookupError(err)
+		}
 		if err := tx.queries.RequestDisabledAICancellation(ctx, replay.OrgID); err != nil {
 			return 0, lookupError(err)
 		}
@@ -89,6 +92,9 @@ func applyOrganizationAI(ctx context.Context, tx *tenantTx, replay sqlgen.FindDe
 }
 
 func (s *IdentityStore) authorizeAIPolicyChange(ctx context.Context, tx *tenantTx, change ports.OrganizationAIChange) error {
+	if _, err := tx.queries.LockOrganizationForApply(ctx, tx.org()); err != nil {
+		return lookupError(err)
+	}
 	rows := &planRows{tenantTx: tx, store: NewPlanStore(s, nil)}
 	access, _, err := rows.access(ctx, change.Scope.Subject(), change.Intent.Resource)
 	if err != nil {

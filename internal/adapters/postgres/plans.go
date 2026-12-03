@@ -61,6 +61,9 @@ func (tx *tenantTx) org() pgtype.UUID {
 }
 
 func (tx *tenantTx) plan(ctx context.Context, id model.PlanID) (sqlgen.LockChangePlanRow, error) {
+	if _, err := tx.queries.LockTokenScope(ctx, tokenScope(tx.session.scope.Ref())); err != nil {
+		return sqlgen.LockChangePlanRow{}, lookupError(err)
+	}
 	row, err := tx.queries.LockChangePlan(ctx, sqlgen.LockChangePlanParams{OrgID: tx.org(), ID: postgresID(work.ID(id))})
 	return row, lookupError(err)
 }
@@ -246,7 +249,7 @@ func (r *planRows) Metadata(ctx context.Context, id model.PlanID) (plans.Metadat
 		return plans.Metadata{}, err
 	}
 	_, credential, kind := planActor(credentialKind(row.ActorKind))
-	return plans.Metadata{SubjectKind: kind, Credential: credential, Resource: ports.ScopedResource{
+	return plans.Metadata{SubjectName: row.SubjectName, SubjectKind: kind, Credential: credential, Resource: ports.ScopedResource{
 		Scope: ref, Resource: work.ResourceRef{ID: row.SubjectID.Bytes, Generation: work.Generation(unsignedCounter(row.PBaseGeneration)),
 			Fence: work.ResourceFence(unsignedCounter(row.PResourceFence))},
 	}, PolicyGeneration: work.Generation(unsignedCounter(row.PBasePolicyGeneration)), TrustGeneration: work.Generation(unsignedCounter(row.PTrustGeneration)),
@@ -438,4 +441,9 @@ func (s *PlanStore) InTenantTx(ctx context.Context, scope ports.TenantScope, mod
 
 func (*PlanStore) InInstallTx(context.Context, ports.InstallAction, ports.TxMode, func(context.Context, ports.InstallTx) error) error {
 	return ErrRowsUnavailable
+}
+
+func (r *planRows) LockOrganizationForApply(ctx context.Context) error {
+	_, err := r.queries.LockOrganizationForApply(ctx, r.org())
+	return lookupError(err)
 }

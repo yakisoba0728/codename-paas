@@ -2,6 +2,10 @@ package plans
 
 import (
 	"context"
+	"slices"
+
+	"github.com/codename-dev/codename/internal/domain/policy"
+	"github.com/codename-dev/codename/internal/platform/work"
 
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -33,20 +37,23 @@ func (s *Service) get(ctx context.Context, tx ports.TenantTx, rows Rows, subject
 	if plan.Subject != subject.ID() || metadata.SubjectKind != subject.Kind() {
 		return model.ChangePlan{}, errcode.RES001
 	}
-	if plan.Phase == model.PlanApplied && EdgeConfiguration(plan.Action) {
-		_, err := s.authorizeReviewedEdge(ctx, rows, subject, plan, metadata)
-		return plan, err
-	}
-	input := metadata.Input
-	if plan.Phase == model.PlanApplied && ports.IsSupplyPlan(plan.Action) {
-		input = nil
-	}
-	boundary, _, handlerOK, err := s.authorize(ctx, rows, subject, plan.Action, metadata.Resource, input)
+	boundary, err := rows.Boundary(ctx, subject, "getChangePlan", metadata.Resource, nil)
 	if err != nil {
 		return model.ChangePlan{}, err
 	}
-	if !handlerOK || metadata.Credential != boundary.Access.Credential {
-		return model.ChangePlan{}, errcode.AUTH002
+	access := boundary.Access
+	if metadata.Credential != access.Credential || access.Revoked ||
+		!policy.Contains(access.Scope, metadata.Resource.Scope) ||
+		(access.Target != (work.ID{}) && access.Target != metadata.Resource.Resource.ID) {
+		return model.ChangePlan{}, errcode.RES001
+	}
+	if access.Credential == policy.AI {
+		rule, _ := policy.Lookup(plan.Action)
+		if !slices.Contains(access.Tools, "read") && !slices.ContainsFunc(rule.Toolsets, func(tool string) bool {
+			return slices.Contains(access.Tools, tool)
+		}) {
+			return model.ChangePlan{}, errcode.AI002
+		}
 	}
 	return plan, nil
 }

@@ -430,3 +430,14 @@ func TestResultRevalidatesSanitizedOutput(t *testing.T) {
 		t.Fatalf("정상 결과 거부: %v", err)
 	}
 }
+
+func TestConfiguredTextBudgetPreservesUTF8(t *testing.T) {
+	value := object{"source": "test", "untrusted": true, "text": strings.Repeat("가", MaxTextBudget/3+1), "truncated": false}
+	budget := textBudget{remaining: MaxTextBudget}
+	if !budget.project(value, "logs") {
+		t.Fatal("expected truncation at the configured budget")
+	}
+	if text := value["text"].(string); len(text) != MaxTextBudget-MaxTextBudget%3 || value["source"] != "logs" {
+		t.Fatalf("truncated text is %d bytes", len(text))
+	}
+}

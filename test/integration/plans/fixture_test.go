@@ -251,6 +251,8 @@ func (r planRows) ConsumeApproval(_ context.Context, _ work.ID, id model.PlanID)
 	return nil
 }
 
+func (planRows) LockOrganizationForApply(context.Context) error { return nil }
+
 func (planRows) CheckApplyLimit(context.Context, model.SubjectID, time.Time) error { return nil }
 func (planRows) RecordAcceptance(context.Context, model.OperationID) error         { return nil }
 

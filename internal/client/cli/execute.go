@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -51,7 +53,8 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 	if slices.Contains(op.headers, "If-Match") {
 		flags.String("if-match", "", s.t("ui.strong-digest-of-the-reviewed-plan"))
 	}
-	if slices.Contains(op.headers, "Codename-Step-Up") {
+	if slices.Contains(op.headers, "Codename-Step-Up") && op.Flow != "plan-apply" && op.ID != "applyChangePlan" {
+		flags.Bool("step-up-stdin", false, s.t("ui.read-a-one-time-step-up-proof-from-stdin"))
 		flags.String("step-up-file", "", s.t("ui.read-a-one-time-step-up-proof-from-a-private-file"))
 	}
 	if network := networkFlag(op); network != "" {
@@ -71,6 +74,7 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 	case "planSecretSet":
 		s.addSecretFlags(cmd)
 	case "createToken":
+		flags.String("credential-ref", "", s.message("Keyring credential name", "키링 자격 이름"))
 		flags.String("kind", "", s.t("ui.token-kind"))
 		flags.String("credential-file", "", s.t("ui.write-credential-file"))
 	case "startLogin":
@@ -119,7 +123,7 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 		return err
 	}
 	defer link.Credential.Destroy()
-	guard := guardFor(link)
+	guard := append(guardFor(link), input.proof)
 	if s.NewClient == nil {
 		return issue(errcode.PLATFORM001, "connection", "")
 	}
@@ -131,9 +135,15 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 		return s.actionProof(ctx, cmd, api, input.body, guard)
 	}
 	if sessionCommand(op.ID) {
-		return s.authenticate(ctx, api, op, saved, input.body, guard)
+		return s.authenticate(ctx, api, op, saved, link, input.body, guard)
 	}
-	return s.invoke(ctx, cmd, op, api, link, input, guard)
+	if err := s.invoke(ctx, cmd, op, api, link, input, guard); err != nil {
+		return err
+	}
+	if op.ID == "logout" {
+		return s.clearSavedSession(ctx, saved)
+	}
+	return nil
 }
 
 func (s *session) operationConnection(ctx context.Context, cmd *cobra.Command, op operation, saved SavedContext, scopes map[string]string, accept string) (Connection, error) {
@@ -149,10 +159,16 @@ func (s *session) operationConnection(ctx context.Context, cmd *cobra.Command, o
 func (s *session) parameters(cmd *cobra.Command, op operation, scopes map[string]string) (map[string]any, error) {
 	params := map[string]any{"Accept-Language": s.language}
 	for _, query := range op.query {
+		if query.wire == "Codename-Step-Up" {
+			continue
+		}
 		scope := queryScope(query.wire)
 		value := scopes[scope]
 		if cmd.Flags().Changed(query.flag) {
 			value = cmd.Flags().Lookup(query.flag).Value.String()
+		}
+		if query.wire == "If-Match" && !digestPattern.MatchString(value) {
+			return nil, issue(errcode.CLI001, "invalid", "--if-match")
 		}
 		if value == "" && !cmd.Flags().Changed(query.flag) {
 			continue
@@ -378,7 +394,7 @@ func (s *session) invoke(ctx context.Context, cmd *cobra.Command, op operation, 
 	if op.ID == "streamOperation" {
 		return s.wait(ctx, cmd, api, link, input, guard)
 	}
-	if op.ID == "createToken" {
+	if op.ID == "createToken" && !cmd.Flags().Changed("credential-ref") {
 		return s.createToken(ctx, cmd, op, api, input, guard)
 	}
 	if input.join != nil {
@@ -390,6 +406,9 @@ func (s *session) invoke(ctx context.Context, cmd *cobra.Command, op operation, 
 	response, err := op.call(ctx, api, input)
 	if err != nil {
 		return executionError(err)
+	}
+	if op.ID == "createToken" {
+		return s.tokenIssued(ctx, cmd, link, response, guard)
 	}
 	if link.Accept == ndjsonType {
 		_, err = s.consumeStream(response, guard, "")
@@ -449,4 +468,53 @@ func canceled(ctx context.Context, operationID string) error {
 		return &failure{code: errcode.CLI002, text: "wait", operation: operationID}
 	}
 	return nil
+}
+
+func requestBody(cmd *cobra.Command) ([]byte, error) {
+	path, _ := cmd.Flags().GetString("request-file")
+	fromStdin, _ := cmd.Flags().GetBool("from-stdin")
+	if path != "" {
+		if fromStdin {
+			return nil, issue(errcode.CLI001, "arguments", "")
+		}
+		return readRequestFile(path, "--request-file")
+	}
+	if proof, _ := cmd.Flags().GetBool("step-up-stdin"); proof {
+		return nil, issue(errcode.CLI001, "required", "--request-file")
+	}
+	data, err := readStdin(cmd, maxRequestInput)
+	if err != nil {
+		return nil, err
+	}
+	return requestObject(data, "--from-stdin")
+}
+
+const maxRequestInput = 1 << 20
+
+func readRequestFile(path, label string) ([]byte, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, issue(errcode.CLI001, "body", label)
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(filepath.Base(path))
+	if err != nil {
+		return nil, issue(errcode.CLI001, "body", label)
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, maxRequestInput+1))
+	if err != nil || len(data) > maxRequestInput {
+		clear(data)
+		return nil, issue(errcode.CLI001, "body", label)
+	}
+	return requestObject(data, label)
+}
+
+func requestObject(data []byte, label string) ([]byte, error) {
+	trimmed := bytes.TrimSpace(data)
+	if !json.Valid(trimmed) || trimmed[0] != '{' {
+		clear(data)
+		return nil, issue(errcode.CLI001, "body", label)
+	}
+	return data, nil
 }
