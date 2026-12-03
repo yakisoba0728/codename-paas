@@ -194,6 +194,8 @@ func (r *streamRun) next(ctx context.Context, limit int) (record, string) {
 	}
 	item, err := s.service.source.Next(ctx, s.filter, r.cursor.position, r.through)
 	switch {
+	case errors.Is(err, ErrComplete):
+		return record{}, "complete"
 	case errors.Is(err, io.EOF):
 		return r.idle(ctx)
 	case errors.Is(err, ErrRetention):
@@ -206,7 +208,7 @@ func (r *streamRun) next(ctx context.Context, limit int) (record, string) {
 
 func (r *streamRun) item(ctx context.Context, item Item) (record, string) {
 	s := r.stream
-	if item.position <= r.cursor.position || item.position > r.through || !s.filter.matches(item) {
+	if item.position <= r.cursor.position || item.position > r.through || !matchesFilter(s.filter, item) {
 		return record{}, "unavailable"
 	}
 	permission := ReadLogs

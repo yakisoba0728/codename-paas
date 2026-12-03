@@ -626,6 +626,7 @@ deps:
     mayDependOn:
     - runtime-ports
     - docker
+    - data-probe
     canUse:
     - docker-sdk
   kubernetes:

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -52,6 +53,7 @@ type Builder struct {
 	host        string
 	artifactDir string
 	dns, filter string
+	egress      EgressConfig
 	slot        chan struct{}
 }
 
@@ -92,7 +94,11 @@ func New(config Config) (*Builder, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Builder{docker: docker, host: host, artifactDir: dir, dns: config.Egress.DNS.String(), filter: filter, slot: make(chan struct{}, 1)}, nil
+	egress := config.Egress
+	egress.Protected = slices.Clone(egress.Protected)
+	egress.PrivateRegistries = slices.Clone(egress.PrivateRegistries)
+	return &Builder{docker: docker, host: host, artifactDir: dir, dns: egress.DNS.String(), filter: filter,
+		egress: egress, slot: make(chan struct{}, 1)}, nil
 }
 
 func (builder *Builder) Build(ctx context.Context, request Request) (artifact Artifact, resultErr error) {
@@ -160,11 +166,12 @@ func (builder *Builder) Build(ctx context.Context, request Request) (artifact Ar
 }
 
 type buildSession struct {
-	builder     *Builder
-	stage, name string
+	builder             *Builder
+	stage, name         string
+	hostFilterAttempted bool
 }
 
-func (session buildSession) run(ctx context.Context, contextDir string, secrets []byte, ids []string) (resultErr error) {
+func (session *buildSession) run(ctx context.Context, contextDir string, secrets []byte, ids []string) (resultErr error) {
 	export := filepath.Join(session.stage, "export")
 	if err := os.Mkdir(export, 0o700); err != nil {
 		return err
@@ -180,6 +187,9 @@ func (session buildSession) run(ctx context.Context, contextDir string, secrets 
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), commandTimeout)
 		defer cancel()
 		resultErr = errors.Join(resultErr, session.removeNamed(cleanup, session.name), session.removeNetwork(cleanup))
+		if session.hostFilterAttempted {
+			resultErr = errors.Join(resultErr, session.removeHostFilter(cleanup))
+		}
 	}()
 
 	create, stop := context.WithTimeout(context.WithoutCancel(ctx), commandTimeout)

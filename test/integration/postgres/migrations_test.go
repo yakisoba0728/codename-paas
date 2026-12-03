@@ -33,7 +33,7 @@ func TestPostgresMigrations(t *testing.T) {
 	dsns := provision(t, ctx, admin, adminDSN)
 	checkRoundTrip(t, ctx, admin, root, dsns)
 	checkInvalidLoginRole(t, ctx, admin, dsns["api"])
-	t.Run("APIProcess", func(t *testing.T) { testAPIProcess(t, ctx, admin, root, dsns) })
+	t.Run("APIProcess", func(t *testing.T) { testAPIProcess(t, ctx, admin, root, dsns, false) })
 	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE")
 	runBoundaries(t, ctx, admin, dsns)
 	checkRegistry(t, ctx, admin)
@@ -44,6 +44,7 @@ func TestPostgresMigrations(t *testing.T) {
 	runLifecycle(t, ctx, admin, dsns)
 	runSQLFixture(t, ctx, admin, dsns, "db-round4.sql")
 	runSQLFixture(t, ctx, admin, dsns, "db-backup-acl.sql")
+	t.Run("RestartOrdinals", func(t *testing.T) { testRestartOrdinals(t, ctx, admin, dsns) })
 }
 
 func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN string) map[string]string {
@@ -56,8 +57,7 @@ func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN stri
 	conn, err := url.Parse(adminDSN)
 	require(t, err)
 	database := pgx.Identifier{admin.Config().Database}.Sanitize()
-	sql := read(t, "../../../db/roles.sql")
-	execute(t, ctx, admin, strings.ReplaceAll(sql, `:"DBNAME"`, database))
+	execute(t, ctx, admin, testkit.PostgresInstallSQL(t, "../../../db", admin.Config().Database))
 	execute(t, ctx, admin, "REVOKE CONNECT, TEMP ON DATABASE "+database+" FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC;")
 
 	dsns := make(map[string]string, len(roles))
@@ -170,7 +170,17 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 		fmt.Fprintf(&actual, "%s|%s|%s\n", relation, path, acl)
 	}
 	require(t, rows.Err())
-	if actual.String() != read(t, "testdata/db-registry.tsv") {
+	expected := read(t, "testdata/db-registry.tsv")
+	// The transition migration extends the frozen blueprint's rights registry.
+	const head = "trigger_observation_heads|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:head_sha,lookup_started_at,transition_no;codename_backup:SELECT:*\n"
+	if !strings.Contains(expected, head) {
+		expected = strings.Replace(expected, "trigger_observations|", head+"trigger_observations|", 1)
+		expected = strings.Replace(expected, "id,observed_sha,org_id,source_id,source_ref;", "id,observed_sha,org_id,source_id,source_ref,transition_no;", 1)
+	}
+	const streams = "observation_stream_entries|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;" +
+		"codename_worker:DELETE:*;codename_worker:INSERT:*;codename_worker:SELECT:*\n"
+	expected = strings.Replace(expected, "operation_authorizations|", streams+"operation_authorizations|", 1)
+	if actual.String() != expected {
 		t.Fatal("rights registry differs from the live catalog")
 	}
 	t.Log("catalog rights registry matches")

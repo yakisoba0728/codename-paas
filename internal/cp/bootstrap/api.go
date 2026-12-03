@@ -237,8 +237,9 @@ func readAPIEnvironment() (apiEnvironment, error) {
 	if err != nil || env.databaseFile == "" || env.identityFile == "" || env.address == "" || env.socket == "" {
 		return env, errAPIConfiguration
 	}
-	if env.webhookAddress != "" {
-		uid, err := strconv.ParseUint(os.Getenv("CODENAME_GITHUB_WORKER_UID"), 10, 32)
+	workerUID := os.Getenv("CODENAME_GITHUB_WORKER_UID")
+	if env.webhookAddress != "" || env.webhookSocket != "" || workerUID != "" {
+		uid, err := strconv.ParseUint(workerUID, 10, 32)
 		if err != nil || uid == 0 || env.webhookSocket == "" {
 			return env, errAPIConfiguration
 		}
@@ -295,7 +296,16 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	if err != nil {
 		return err
 	}
+	stageMAC, err := deriveAPIKey(key, "secret-stage-mac")
+	if err != nil {
+		return err
+	}
 	key.Destroy()
+	stageSecret, err := configuredSupplySealer(store, stageMAC)
+	clear(stageMAC[:])
+	if err != nil {
+		return err
+	}
 	planSecret := secretvalue.New(planKey[:])
 	clear(planKey[:])
 	defer planSecret.Destroy()
@@ -325,25 +335,18 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		}
 		config.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 	}
-	deps := rest.IdentityDependencies(identityService, rest.IdentityBackend(backend), operator, func(ctx context.Context) (AccessState, error) {
-		state, err := backend.Access(ctx)
-		notice := upgrade.ReadNotice(upgrade.NoticePath, time.Now())
-		return AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA,
-			LoginRateLimitEnabled: identityService.LoginRateLimitEnabled(), DREvidenceConfigured: state.DREvidenceConfigured, RestoreLocked: state.RestoreLocked,
-			UpgradeFailureLocked: state.UpgradeFailureLocked, HistoryRegressed: state.HistoryRegressed,
-			AvailableVersion: notice.Version, MinSafeVersion: notice.MinSafeVersion}, err
-	})
-	deps.ReadOperation = func(ctx context.Context, principal ports.Principal, scope model.ScopeRef, application, operation work.ID) (rest.OperationView, error) {
-		value, detail, err := backend.ReadOperation(ctx, principal, scope, application, operation)
-		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind,
-			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
-	}
-	server, err := StartReleaseAPI(ctx, config, deps, ReleaseDependencies{
+	deps := IdentityAPIDependencies(identityService, backend, operator)
+	releaseDeps := ReleaseDependencies{
 		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret,
 		StepUp: identityService, Confirmation: identityService.ConsumeConfirmationInTx,
+		SecretStage:     stageSecret,
 		GitHubIntake:    cpipc.Endpoint{Path: env.webhookSocket, PeerUID: env.webhookUID},
 		GitHubPrincipal: model.SubjectID(env.installation),
-	})
+	}
+	if err := configureReleaseAPI(&deps, &releaseDeps); err != nil {
+		return err
+	}
+	server, err := StartReleaseAPI(ctx, config, deps, releaseDeps)
 	if err != nil {
 		return err
 	}
@@ -354,6 +357,34 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	}
 	logger.Write(ctx, slog.LevelInfo, "bootstrap stopped", log.Fields{Component: "api", Phase: "stopped"})
 	return nil
+}
+
+// IdentityAPIDependencies wires the installation and operation stores into the API.
+func IdentityAPIDependencies(identityService *identity.Service, backend *postgres.IdentityStore, operator model.InstallAction) APIDependencies {
+	deps := rest.IdentityDependencies(identityService, rest.IdentityBackend(backend), operator, func(ctx context.Context) (AccessState, error) {
+		state, err := backend.Access(ctx)
+		notice := upgrade.ReadNotice(upgrade.NoticePath, time.Now())
+		return AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA,
+			LoginRateLimitEnabled: identityService.LoginRateLimitEnabled(), DREvidenceConfigured: state.DREvidenceConfigured, RestoreLocked: state.RestoreLocked,
+			UpgradeFailureLocked: state.UpgradeFailureLocked, HistoryRegressed: state.HistoryRegressed,
+			AvailableVersion: notice.Version, MinSafeVersion: notice.MinSafeVersion}, err
+	})
+	deps.ReadOperation = func(ctx context.Context, principal ports.Principal, scope model.ScopeRef, application, operation work.ID) (rest.OperationView, error) {
+		value, detail, err := backend.ReadOperation(ctx, principal, scope, application, operation)
+		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind, Application: detail.Application,
+			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
+	}
+	return deps
+}
+
+func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) error {
+	var err error
+	deps.BackupDestinationVerifier, err = configuredBackupProbe()
+	if err != nil {
+		return err
+	}
+	releases.InspectPrivateRegistry, err = configuredRegistryInspector()
+	return err
 }
 
 func readAPISecret(path string, limit int64) ([]byte, error) {

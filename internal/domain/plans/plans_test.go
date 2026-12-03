@@ -338,6 +338,16 @@ func TestIR1B01ApplyValidationApprovalAndReplay(t *testing.T) {
 	_, err = f.service.Apply(t.Context(), apply)
 	requireError(t, err, errcode.PLAN001)
 	apply.IfMatch = plans.ETag(plan.Digest)
+	invalid := apply
+	invalid.IdempotencyKey = "short"
+	_, err = f.service.Apply(t.Context(), invalid)
+	requireError(t, err, errcode.REQ001)
+	invalid = apply
+	confirmation := secretvalue.New([]byte("fixture-confirmation"))
+	defer confirmation.Destroy()
+	invalid.ApprovalID, invalid.Confirmation = work.ID{1}, &confirmation
+	_, err = f.service.Apply(t.Context(), invalid)
+	requireError(t, err, errcode.REQ006)
 	_, err = f.service.Apply(t.Context(), apply)
 	requireError(t, err, errcode.APPROVAL001)
 	f.approveAndApply(t, plan, apply)
@@ -454,6 +464,37 @@ func TestBatchApprovalRejectsPartialTransition(t *testing.T) {
 		f.repo.state.plans[second.ID].Phase != model.PlanReady || len(f.repo.state.slots) != 0 {
 		t.Fatal("approved batch did not transition together")
 	}
+}
+
+func TestSingleItemBatchApprovalBindsActionAndReplay(t *testing.T) {
+	f := newFixture(t)
+	owner := scopeFor(t, 1, model.SubjectAutomation)
+	plan := f.create(t, createRequest(owner, 1, "first-key-123456789"))
+	approval := f.repo.state.approvals[plan.ID]
+	approver := scopeFor(t, 2, model.SubjectHuman)
+	items := []plans.ApprovalItem{{ID: approval.ID, PlanID: plan.ID, Digest: plan.Digest}}
+
+	single, err := plans.ApprovalIntent(approver.Ref(), items, false)
+	requireError(t, err, nil)
+	batch, err := plans.ApprovalBatchIntent(approver.Ref(), items)
+	requireError(t, err, nil)
+	if single.Action != "approveApproval" || single.Resource.Resource.ID != approval.ID ||
+		batch.Action != "approveApprovalBatch" || batch.Resource.Resource.ID != (work.ID{}) {
+		t.Fatal("single and batch intents lost their action or resource binding")
+	}
+
+	request := plans.ApprovalRequest{
+		Scope: approver, RequestID: requestID, Session: ports.HumanSession{Subject: approver.Subject().ID()},
+		Items: items, Batch: true, IdempotencyKey: "batch-approval-key-1234",
+	}
+	requireError(t, f.service.DecideApproval(t.Context(), request), nil)
+	audits := len(f.repo.state.audit)
+	requireError(t, f.service.DecideApproval(t.Context(), request), nil)
+	if len(f.repo.state.audit) != audits || f.repo.state.plans[plan.ID].Phase != model.PlanReady {
+		t.Fatal("batch replay changed the plan or appended a second audit")
+	}
+	request.Items[0].Digest = work.Digest{9}
+	requireError(t, f.service.DecideApproval(t.Context(), request), errcode.PLAN004)
 }
 
 func TestAuthorizedDenialIsTerminal(t *testing.T) {

@@ -1,6 +1,6 @@
 """Run cumulative integration suites and archive scoped Linux resource measurements."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -18,29 +18,32 @@ import uuid
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from host_k3s_lock import host_lock
 from lab_resources import KUBECONFIG, pins, preflight, residue, sample_docker, temporary_bytes
 
 TOGGLES = {
     "postgres": "CODENAME_TEST_POSTGRES",
+    "registry": "CODENAME_TEST_PRIVATE_REGISTRY",
     "dind": "CODENAME_TEST_DIND",
     "k3s": "CODENAME_TEST_K3S",
     "buildkit": "CODENAME_TEST_BUILDKIT",
 }
 IMAGES = {
     "postgres": ("postgres",),
+    "registry": ("registry",),
     "dind": ("docker", "busybox"),
     "k3s": (),
     "isolated-k3s": ("k3s", "traefik", "busybox", "cert-manager-controller",
                      "cert-manager-webhook", "cert-manager-cainjector", "cert-manager-startupapicheck"),
     "docker": ("traefik", "busybox"),
     "uid-probe": ("postgres",),
-    "buildkit": ("buildkit", "busybox"),
+    "buildkit": ("buildkit", "busybox", "docker", "registry"),
 }
 GO_TEST = ("go", "test", "-tags=integration", "-race", "-count=1", "-timeout=7m", "-json")
 ERRORS = (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError)
 
 
-def passed_tests(log, events, package, required, profiles=()):
+def passed_tests(log, events, package, required, profiles=(), isolated_gateway=False):
     passed = set()
     completed = set()
     started = set()
@@ -48,6 +51,7 @@ def passed_tests(log, events, package, required, profiles=()):
     failed = set()
     seen_profiles = []
     profile_passes = {}
+    smoke_passed = False
     with log.open() as source, events.open("w") as destination:
         for line in source:
             if profiles and line.startswith("프로필="):
@@ -73,6 +77,8 @@ def passed_tests(log, events, package, required, profiles=()):
                 failed.add(f"{name}:{test or '<package>'}")
             if action == "pass" and test is None:
                 completed.add(name)
+            if action == "pass" and test == "TestK3s_NamespaceBoundary" and name == go_package("internal/testkit"):
+                smoke_passed = True
             if action == "pass" and test and package == name:
                 passed.add(test)
                 if seen_profiles:
@@ -81,6 +87,8 @@ def passed_tests(log, events, package, required, profiles=()):
     if tuple(seen_profiles) != profiles or any(missing_by_profile.values()):
         raise RuntimeError(f"k3s 프로필 시험 증거 누락: 필요 {list(profiles)}, 관측 {seen_profiles}, "
                            f"필수 시험 누락 {missing_by_profile}")
+    if isolated_gateway and not smoke_passed:
+        raise RuntimeError("일회용 Gateway의 제한 자격 스모크 증거 누락")
     missing = set(required) - passed
     incomplete = started - completed
     if package is not None and package not in completed:
@@ -92,7 +100,7 @@ def passed_tests(log, events, package, required, profiles=()):
 
 
 def execute(evidence, name, command, package, labs=(), required=(), container_count=None, extra_env=None,
-            verify_evidence=None, profiles=()):
+            verify_evidence=None, profiles=(), profile_manages_lock=False):
     lock = pins()
     gate = "cn-ci-" + uuid.uuid4().hex
     report = {"run": gate, "labs": list(labs), "status": "failed"}
@@ -117,13 +125,16 @@ def execute(evidence, name, command, package, labs=(), required=(), container_co
     previous = {}
     report["test_temp_disk_sampled_peak_bytes"] = 0
     runtime_versions = {}
+    isolated_gateway = "isolated-k3s" in labs and profiles == ("gateway",)
     try:
         for lab in labs:
             runtime = "k3s" if lab == "k3s" else "docker"
             if runtime not in runtime_versions:
                 runtime_versions[runtime] = preflight(runtime, lock)
         # Go appends test names to TMPDIR, including for Unix sockets with a 108-byte path limit.
-        with log.open("w") as output_log, tempfile.TemporaryDirectory(prefix="cn-ci-", dir="/tmp") as scratch:
+        # The dedicated profile launcher takes its own lock and may provision prerequisites.
+        shared = host_lock(gate) if "k3s" in labs and not profile_manages_lock and verify_evidence is None else nullcontext()
+        with shared, log.open("w") as output_log, tempfile.TemporaryDirectory(prefix="cn-ci-", dir="/tmp") as scratch:
             env["TMPDIR"] = scratch
             timed = [
                 "/usr/bin/time", "-o", str(usage), "-f",
@@ -158,12 +169,12 @@ def execute(evidence, name, command, package, labs=(), required=(), container_co
             # Keep Go events even when a fixture or assertion fails.
             if package is not None:
                 try:
-                    passed_tests(log, events, package, required, profiles)
+                    passed_tests(log, events, package, required, profiles, isolated_gateway)
                 except RuntimeError as err:
                     report["test_error"] = str(err)
             raise RuntimeError(f"시험 종료 코드 {proc.returncode} ({log})")
         if package is not None:
-            report["passed_tests"] = passed_tests(log, events, package, required, profiles)
+            report["passed_tests"] = passed_tests(log, events, package, required, profiles, isolated_gateway)
         if profiles:
             report["profiles"] = list(profiles)
         if verify_evidence is not None:
@@ -227,15 +238,15 @@ def run_suite(evidence, name, suite):
     labs = suite["labs"]
     runner = suite.get("runner", "go")
     required = suite.get("required", [])
-    if runner == "postgres":
-        with postgres_fixture(evidence, name) as env:
-            return execute(evidence, name, [*GO_TEST, f"./{path}"], go_package(path), labs, required,
-                           extra_env=env)
-
     command = [*GO_TEST, f"./{path}"]
     if child := suite.get("child"):
         # The parent launches this helper with its own arguments and observes the process crash.
         command.insert(-1, "-skip=^" + re.escape(child) + "$")
+    if runner == "postgres":
+        with postgres_fixture(evidence, name) as env:
+            return execute(evidence, name, command, go_package(path), labs, required,
+                           extra_env=env)
+
     if runner in ("go", "roles"):
         result = execute(evidence, name, command, go_package(path), labs, required)
         if runner == "roles":
@@ -250,18 +261,23 @@ def run_suite(evidence, name, suite):
     env = {"GOFLAGS": flags.strip()}
     if runner == "mixed":
         return execute(evidence, name, ["./test/integration/kubernetes/run.sh", "host"], go_package(path), labs,
-                       required, extra_env=env | {"CODENAME_TEST_MIXED": "1"})
+                       required, extra_env=env | {"CODENAME_TEST_MIXED": "1"}, profile_manages_lock=True)
     if runner == "k3s":
-        results = [
-            execute(evidence, f"{name}-{profile}", [f"./{path}/run.sh", profile], go_package(path),
-                    profile_labs, required, extra_env=env | ({
-                        "R3B_COVERPROFILE": str((evidence / "k3s-runtime-coverage.out").resolve())
-                    } if profile == "host" else {}), profiles=expected_profiles)
-            for profile, profile_labs, expected_profiles in (
-                ("host", ("k3s",), ("gateway",)),
-                ("isolated", ("isolated-k3s",), ("ingress", "gateway")),
-            )
-        ]
+        selected = os.environ.get("CN_CI_K3S_PROFILE") or None
+        if selected not in (None, "gateway", "ingress", "host"):
+            raise ValueError(f"지원하지 않는 k3s 프로필 {selected}")
+        if selected == "host" and os.environ.get("CI_PROFILE") != "protected":
+            raise RuntimeError("호스트 k3s는 CI_PROFILE=protected에서 실행하세요.")
+        results = []
+        for profile in (selected,) if selected else ("gateway", "ingress"):
+            host = profile == "host"
+            args = ["host"] if host else ["isolated", profile]
+            results.append(execute(
+                evidence, f"{name}-{profile}", [f"./{path}/run.sh", *args], go_package(path),
+                ("k3s",) if host else ("isolated-k3s",), required,
+                extra_env=env | {"R3B_COVERPROFILE": str((evidence / f"k3s-runtime-{profile}-coverage.out").resolve())},
+                profiles=("gateway" if host else profile,), profile_manages_lock=True,
+            ))
         return all(results)
     scripts = {"edge": "./deploy/lab/edge/run.sh", "routing": "./deploy/lab/access/run.sh"}
     return execute(evidence, name, [scripts[runner]], go_package(path), labs, required, extra_env=env)

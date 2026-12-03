@@ -207,3 +207,8 @@ func (p RoutePlan) KubernetesAction() (runtime.KubernetesRoute, error) {
 	}
 	return kubernetesAction(p.spec, p.backend), nil
 }
+
+// ValidPublicHost checks an application hostname without resolving ownership.
+func ValidPublicHost(host string) bool {
+	return validHost(runtime.ApprovedHostname(host))
+}

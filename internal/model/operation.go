@@ -38,6 +38,20 @@ func (p OperationPhase) Valid() bool {
 	}
 }
 
+// AllowsNewEffect reports whether the operation is in an execution phase.
+// Callers still need to check the live lease and cancellation flag.
+func (p OperationPhase) AllowsNewEffect() bool {
+	switch p {
+	case OperationQueued, OperationResolve, OperationBuild, OperationPublish, OperationPrepare,
+		OperationVerify, OperationShift, OperationDrain, OperationRetryWait:
+		return true
+	case OperationCancelling, OperationHeld, OperationCancelled, OperationSucceeded, OperationFailed, OperationPartiallyApplied:
+		return false
+	default:
+		return false
+	}
+}
+
 type OperationReason string
 
 const (

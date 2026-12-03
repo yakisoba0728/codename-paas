@@ -10,6 +10,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 const (
@@ -26,7 +27,8 @@ var (
 	ErrInvalidRequest = errors.New("invalid stream request")
 	ErrInvalidCursor  = errors.New("invalid stream cursor")
 	ErrSource         = errors.New("stream source unavailable")
-	ErrRetention      = errors.New("stream position outside retention")
+	ErrRetention      = ports.ErrStreamRetention
+	ErrComplete       = ports.ErrStreamComplete
 )
 
 type ExpiredCursor struct {
@@ -36,13 +38,7 @@ type ExpiredCursor struct {
 func (*ExpiredCursor) Error() string { return errcode.STREAM001.Error() }
 func (*ExpiredCursor) Unwrap() error { return errcode.STREAM001 }
 
-type Target struct {
-	Scope       model.ScopeRef
-	Application work.ID
-	Operation   work.ID
-	Release     work.ID
-	Service     string
-}
+type Target = ports.StreamTarget
 
 type Request struct {
 	Tenant      model.TenantScope
@@ -68,18 +64,8 @@ type Authorizer interface {
 	Authorize(context.Context, model.TenantScope, work.ID, Permission, Target) error
 }
 
-type Filter struct {
-	Target      Target
-	IncludeLogs bool
-	From        time.Time
-	Until       time.Time
-}
-
-type Bounds struct {
-	// Floor is the position immediately before the first retained record.
-	Floor uint64
-	Head  uint64
-}
+type Filter = ports.StreamFilter
+type Bounds = ports.StreamBounds
 
 // Source supplies ordered committed records from one stable position space.
 // Next returns io.EOF when no matching record is currently available and

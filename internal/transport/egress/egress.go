@@ -62,6 +62,7 @@ func (client *Client) Do(ctx context.Context, destination ApprovedDestination, i
 	if err != nil {
 		return BoundedResponse{}, errcode.New(errcode.REQ006, err)
 	}
+	defer request.Header.Del("Authorization")
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			// net/http supplies the port even when the HTTP authority omits it.

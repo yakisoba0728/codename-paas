@@ -1,5 +1,5 @@
 [
-  {"ir": 1, "ids": ["IR1-A-01"], "path": "test/integration/postgres", "labs": ["postgres"], "runner": "postgres", "required": ["TestPostgresMigrations"]},
+  {"ir": 1, "ids": ["IR1-A-01"], "path": "test/integration/postgres", "labs": ["postgres", "registry"], "runner": "postgres", "child": "TestGitHubWebhookPeer", "required": ["TestPostgresMigrations", "TestPostgresSupplyREST/PrivateArtifact"]},
   {"ir": 1, "ids": ["E2E-25", "IR1-B-01"], "path": "test/integration/identity", "labs": []},
   {"ir": 1, "ids": ["IR1-C-01"], "path": "test/integration/api", "labs": []},
   {"ir": 2, "ids": ["E2E-02", "E2E-23", "IR2-A-01"], "path": "test/integration/pki", "labs": []},
@@ -10,7 +10,7 @@
   {"ir": 3, "ids": ["E2E-04", "IR3-B-01", "CT-VOL-01", "CT-LC-03"], "path": "test/integration/kubernetes", "labs": ["k3s", "isolated-k3s"], "runner": "k3s", "required": ["TestRuntimeOnK3s/IR3-D-01", "TestRuntimeOnK3s/CT-LC-03", "TestRuntimeOnK3s/WorkloadAdmission"]},
   {"ir": 3, "ids": ["CT-HC-01", "CH-07", "E2E-05"], "path": "test/integration/edge", "labs": ["docker"], "runner": "edge", "required": ["TestTraefikFileProvider", "TestCTHC01/no_traefik_healthcheck", "TestCTHC01/status_401", "TestCTHC01/status_404", "TestCTHC01/status_302", "TestCTHC01/exclusion_and_recovery"]},
   {"ir": 3, "ids": ["IR3-D-01"], "path": "test/integration/runtime", "labs": [], "required": ["TestIR3D01/swarm", "TestSwarmApplyIgnoresAllWork"]},
-  {"ir": 4, "ids": ["E2E-03", "E2E-24", "IR4-A-01"], "path": "test/integration/supply", "labs": ["buildkit"], "required": ["TestRootlessOCI"]},
+  {"ir": 4, "ids": ["E2E-03", "E2E-24", "IR4-A-01"], "path": "test/integration/supply", "labs": ["buildkit"], "required": ["TestRootlessOCI", "TestRegistryGCDeletesOnlyUnprotectedManifest"]},
   {"ir": 4, "ids": ["E2E-09", "CT-LC-03", "CT-LC-04"], "path": "test/integration/rollout", "labs": ["dind"], "required": ["TestDinDRollout"]},
   {"ir": 4, "ids": ["E2E-25", "IR4-C-01"], "path": "test/integration/plans", "labs": []},
   {"ir": 4, "ids": ["E2E-11", "QR-02", "QR-04"], "path": "test/integration/mixed", "labs": ["dind", "k3s"], "runner": "mixed", "required": ["TestRealMixedRelease"]},

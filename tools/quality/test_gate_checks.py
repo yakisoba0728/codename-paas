@@ -118,5 +118,38 @@ class TestTestCounts(unittest.TestCase):
                 self.assertIn("시험 0개", failed.stderr)
 
 
+class TestLicenseEvidence(unittest.TestCase):
+    def test_all_identified_licenses_must_be_allowed(self):
+        module = "example.test/library"
+        base = f"file://$GOPATH/pkg/mod/{module}@v1.0.0/"
+        allowed = [{"value": "Apache-2.0"}, {"value": "BSD-3-Clause"}]
+        notice = {
+            "value": "sha256:d4290ed64c2edd0fce1d84e3f9dfb2881240fe534def76b8cd29ed6af683e287",
+            "urls": [base + "NOTICE"],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory, "sbom.json")
+
+            def check(licenses):
+                report.write_text(json.dumps({"artifacts": [
+                    {"type": "go-module", "name": "github.com/codename-dev/codename"},
+                    {"type": "go-module", "name": module, "version": "v1.0.0", "licenses": licenses},
+                ]}))
+                return run_gate("licenses.py", directory, str(report))
+
+            for evidence in (allowed, [*allowed, notice]):
+                result = check(evidence)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            for evidence in (
+                [notice],
+                [*allowed, {"value": "GPL-2.0-only"}],
+                [*allowed, {**notice, "value": "sha256:" + "0" * 64}],
+                [*allowed, {**notice, "urls": [*notice["urls"], base + "COPYING"]}],
+            ):
+                result = check(evidence)
+                self.assertEqual(result.returncode, 1, result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
