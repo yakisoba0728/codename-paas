@@ -7,12 +7,14 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/queue"
+	"github.com/codename-dev/codename/internal/adapters/registry"
 	"github.com/codename-dev/codename/internal/cp/worker"
 	"github.com/codename-dev/codename/internal/cp/worker/providers"
 	"github.com/codename-dev/codename/internal/cp/worker/rollout"
 	"github.com/codename-dev/codename/internal/cp/worker/supply"
 	"github.com/codename-dev/codename/internal/domain/operations"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
@@ -33,7 +35,6 @@ type WorkerConfig struct {
 }
 
 type WorkerDependencies struct {
-	NotificationCredential NotificationCredential
 	Tunnels                *TunnelWorkerDependencies
 	Tailnet                *TailnetWorkerDependencies
 	Verifier               operations.ReceiptVerifier
@@ -41,13 +42,20 @@ type WorkerDependencies struct {
 	Dispatch               func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
 	ResolveProvider        func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
 	GitHub                 *supply.Webhooks
+	GitHubPolling          *GitHubPolling
 	RegistryGC             *rollout.ImageGC
+	RegistryDeleter        *registry.Deleter
 	Deployments            DeploymentResolver
+	DeploymentIssuer       DeploymentIssuer
+	NotificationCredential NotificationCredential
 }
 
 func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies) error {
 	if deps.Verifier == nil || deps.Dispatch == nil || config.ScanInterval <= 0 {
 		return errors.New("worker requires receipt verification, dispatch and a positive scan interval")
+	}
+	if (deps.Deployments == nil) != (deps.DeploymentIssuer == nil) {
+		return errcode.REQ006
 	}
 	principal, err := model.NewSubject(config.Principal, model.SubjectSystem)
 	if err != nil {
@@ -63,21 +71,10 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	}
 	defer store.Close()
 	riverConfig := queue.RiverConfig{}
-	if deps.GitHub != nil {
-		hooks := *deps.GitHub
-		intake, err := cpipc.NewGitHubIntakeClient(config.GitHubIntake)
-		if err != nil {
-			return err
-		}
-		hooks.Admit = intake.Admit
-		riverConfig.RetainWebhooks = store.RetainGitHubDeliveries
-		riverConfig.ProcessWebhooks = func(ctx context.Context) error {
-			return store.ProcessGitHubBatches(ctx, postgres.VerifyGitHubDelivery(hooks.Verify))
-		}
+	if err := configureGitHubSupply(&riverConfig, store, config.GitHubIntake, deps.GitHub, deps.GitHubPolling); err != nil {
+		return err
 	}
-	if deps.RegistryGC != nil {
-		riverConfig.CollectRegistryImages = deps.RegistryGC.Run
-	}
+	riverConfig.CollectRegistryImages = registryCollection(deps.RegistryGC, deps.RegistryDeleter)
 	dispatcher, err := queue.NewRiver(store.QueuePool(), store.DispatchBinder, riverConfig)
 	if err != nil {
 		return err
@@ -117,7 +114,7 @@ func workerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgre
 		return nil, nil, err
 	}
 	if deps.Deployments != nil {
-		handle = DeploymentDispatch(store, principal, signer, deps.Deployments, handle)
+		handle = DeploymentDispatch(store, principal, deps.Deployments, deps.DeploymentIssuer, handle)
 	}
 	if deps.Tunnels != nil {
 		tunnels, err := configuredTunnelWorker(config, store, *deps.Tunnels, handle)
@@ -250,4 +247,15 @@ func runWithTailnetClaims(ctx context.Context, endpoint *cpipc.Endpoint, worker 
 	err = run(ctx)
 	cancel()
 	return errors.Join(err, <-done)
+}
+
+func registryCollection(gc *rollout.ImageGC, deleter *registry.Deleter) func(context.Context) error {
+	if gc == nil {
+		return nil
+	}
+	collector := *gc
+	if deleter != nil {
+		collector.Registry = *deleter
+	}
+	return collector.Run
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/identity"
@@ -41,7 +42,7 @@ func (h *IdentityHandlers) tokenSpec(ctx context.Context, request server.CreateT
 	if err := json.Unmarshal(data, &body); err != nil {
 		return identity.TokenSpec{}, model.TenantScope{}, errcode.REQ006
 	}
-	if body.Kind == "enrollment" || body.AcceptSecretInput {
+	if body.Kind == "enrollment" || !allowsSecretInput(body) {
 		return identity.TokenSpec{}, model.TenantScope{}, errcode.AUTH002
 	}
 	ref := model.ScopeRef{InstallationID: h.operator.InstallationID(), OrganizationID: work.ID(request.OrgId),
@@ -74,6 +75,11 @@ func (h *IdentityHandlers) tokenSpec(ctx context.Context, request server.CreateT
 		spec.PlanID, err = h.backend.ResolvePlanDigest(ctx, scope, spec.PlanDigest)
 	}
 	return spec, scope, err
+}
+
+func allowsSecretInput(body tokenInput) bool {
+	writeValue := slices.Contains(body.Scopes, "secrets:write-value")
+	return body.AcceptSecretInput == writeValue && (!writeValue || body.Kind == identity.TokenAI)
 }
 
 func (h *IdentityHandlers) createToken(ctx context.Context, request server.CreateTokenRequestObject) (server.TokenIssued, error) {

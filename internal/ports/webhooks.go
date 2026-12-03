@@ -17,7 +17,8 @@ type QueuedGitHubDelivery struct {
 }
 
 type GitHubHeadObservation struct {
-	Organization ID
-	Delivery     ID
-	Revision     SourceRevision
+	Organization    ID
+	Delivery        ID
+	Revision        SourceRevision
+	LookupStartedAt time.Time
 }

@@ -16,24 +16,36 @@ import (
 const maxJSONBody = 1 << 20
 
 func CheckAccept(r *http.Request) error {
-	values := r.Header.Values("Accept")
-	if len(values) == 0 {
-		return nil
-	}
-	specificity, quality := -1, 0.0
-	for field := range strings.SplitSeq(strings.Join(values, ","), ",") {
-		rank, q := jsonPreference(field)
-		if rank > specificity || (rank == specificity && q > quality) {
-			specificity, quality = rank, q
-		}
-	}
-	if quality == 0 {
+	if Negotiate(r.Header.Values("Accept"), "application/json") == "" {
 		return errcode.REQ005
 	}
 	return nil
 }
 
-func jsonPreference(field string) (int, float64) {
+// Negotiate returns the most preferred supported response media type.
+// At equal quality, the server's order selects the default representation.
+func Negotiate(values []string, formats ...string) string {
+	if len(values) == 0 {
+		return formats[0]
+	}
+	preferred, best := "", 0.0
+	fields := strings.Join(values, ",")
+	for _, format := range formats {
+		specificity, quality := -1, 0.0
+		for field := range strings.SplitSeq(fields, ",") {
+			rank, q := mediaPreference(field, format)
+			if rank > specificity || rank == specificity && q > quality {
+				specificity, quality = rank, q
+			}
+		}
+		if quality > best {
+			preferred, best = format, quality
+		}
+	}
+	return preferred
+}
+
+func mediaPreference(field, format string) (int, float64) {
 	media, params, err := mime.ParseMediaType(field)
 	if err != nil {
 		return -1, 0
@@ -43,16 +55,17 @@ func jsonPreference(field string) (int, float64) {
 		quality, err = strconv.ParseFloat(q, 64)
 		delete(params, "q")
 	}
-	if media == "application/json" && strings.EqualFold(params["charset"], "utf-8") {
+	if media == format && strings.EqualFold(params["charset"], "utf-8") {
 		delete(params, "charset")
 	}
 	if err != nil || !(quality >= 0 && quality <= 1) || len(params) != 0 {
 		return -1, 0
 	}
+	major, _, _ := strings.Cut(format, "/")
 	switch media {
-	case "application/json":
+	case format:
 		return 2, quality
-	case "application/*":
+	case major + "/*":
 		return 1, quality
 	case "*/*":
 		return 0, quality

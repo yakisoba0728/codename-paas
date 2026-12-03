@@ -1,18 +1,20 @@
 package registry
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"mime"
-	"net/url"
 	"regexp"
 	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/ports"
 )
 
@@ -20,7 +22,6 @@ var (
 	ErrReference = errors.New("invalid registry reference")
 	ErrManifest  = errors.New("invalid registry manifest response")
 	ErrNotFound  = errors.New("registry manifest was not found")
-	repository   = regexp.MustCompile(`^[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*)*$`)
 	tag          = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 	bearer       = regexp.MustCompile(`^[A-Za-z0-9_.~+/-]+=*$`)
 )
@@ -57,10 +58,8 @@ func (image PinnedImage) String() string {
 
 // New binds a trusted registry origin and repository to the supplied egress factory.
 func New(origin, name string, send scopedCall) (*Client, error) {
-	base, err := url.Parse(origin)
-	if err != nil || base.Scheme != "https" || base.Host == "" || base.Path != "" ||
-		base.User != nil || base.ForceQuery || base.RawQuery != "" || strings.Contains(origin, "#") ||
-		len(base.Host)+1+len(name) > 255 || !repository.MatchString(name) {
+	base, valid := validate.RegistryRepository(origin, name)
+	if !valid {
 		return nil, ErrReference
 	}
 	scope := base.String() + "/v2/" + name + "/manifests"
@@ -78,28 +77,36 @@ func (client *Client) Resolve(ctx context.Context, reference string, credential 
 	} else if !tag.MatchString(reference) {
 		return PinnedImage{}, ErrReference
 	}
-	response, err := client.request(ctx, "GET", reference, credential)
+	digest, _, err := client.readManifest(ctx, reference, expected, credential)
 	if err != nil {
 		return PinnedImage{}, err
 	}
+	return PinnedImage{Repository: client.image, Digest: digest}, nil
+}
+
+func (client *Client) readManifest(ctx context.Context, reference, expected string, credential secretvalue.Value) (ports.Digest, []byte, error) {
+	response, err := client.request(ctx, "GET", reference, credential)
+	if err != nil {
+		return ports.Digest{}, nil, err
+	}
 	if response.status == 404 {
-		return PinnedImage{}, ErrNotFound
+		return ports.Digest{}, nil, ErrNotFound
 	}
 	if response.status != 200 {
-		return PinnedImage{}, statusError(response.status)
+		return ports.Digest{}, nil, statusError(response.status)
 	}
 	data := response.body
 	mediaTypes := response.header["Content-Type"]
 	if len(data) > 1<<20 || len(mediaTypes) != 1 || !validManifest(mediaTypes[0], data) {
-		return PinnedImage{}, ErrManifest
+		return ports.Digest{}, nil, ErrManifest
 	}
 	digest := sha256.Sum256(data)
 	actual := digestText(digest)
 	digests := response.header[digestHeader]
 	if (expected != "" && actual != expected) || (len(digests) != 0 && !matchesDigest(digests, actual)) {
-		return PinnedImage{}, ErrManifest
+		return ports.Digest{}, nil, ErrManifest
 	}
-	return PinnedImage{Repository: client.image, Digest: digest}, nil
+	return digest, data, nil
 }
 
 // Exists checks only the digest in the approved repository.
@@ -134,26 +141,45 @@ func (client *Client) Exists(ctx context.Context, image PinnedImage, credential 
 }
 
 func (client *Client) request(ctx context.Context, method, reference string, credential secretvalue.Value) (response, error) {
-	header := map[string][]string{
-		"Accept": {strings.Join([]string{ociManifest, ociIndex, dockerManifest, dockerIndex}, ", ")},
-	}
-	address := client.scope + "/" + reference
+	mediaTypes := strings.Join([]string{ociManifest, ociIndex, dockerManifest, dockerIndex}, ", ")
+	return client.sendRequest(ctx, method, client.scope+"/"+reference, mediaTypes, credential)
+}
+
+func (client *Client) sendRequest(ctx context.Context, method, address, accept string, credential secretvalue.Value) (response, error) {
+	header := map[string][]string{"Accept": {accept}}
 	if credential == (secretvalue.Value{}) {
 		status, headers, body, err := client.send(ctx, address, method, address, header, nil)
 		return response{status: status, header: headers, body: body}, err
 	}
 	var result response
 	err := credential.Reveal(func(value []byte) error {
-		if len(value) > 8192 || !bearer.Match(value) {
-			return ErrReference
+		authorization, err := registryAuthorization(value)
+		if err != nil {
+			return err
 		}
-		header["Authorization"] = []string{"Bearer " + string(value)}
+		defer clear(authorization)
+		header["Authorization"] = []string{string(authorization)}
 		defer delete(header, "Authorization")
-		var err error
 		result.status, result.header, result.body, err = client.send(ctx, address, method, address, header, nil)
 		return err
 	})
 	return result, err
+}
+
+func registryAuthorization(value []byte) ([]byte, error) {
+	if len(value) == 0 || len(value) > 8192 {
+		return nil, ErrReference
+	}
+	if user, password, basic := bytes.Cut(value, []byte(":")); basic {
+		if len(user) == 0 || len(password) == 0 || bytes.ContainsAny(value, "\r\n\x00") {
+			return nil, ErrReference
+		}
+		return base64.StdEncoding.AppendEncode([]byte("Basic "), value), nil
+	}
+	if !bearer.Match(value) {
+		return nil, ErrReference
+	}
+	return append([]byte("Bearer "), value...), nil
 }
 
 func validManifest(header string, data []byte) bool {
@@ -200,4 +226,26 @@ func validDigest(value string) bool {
 
 func statusError(status int) error {
 	return fmt.Errorf("%w: status %d", ErrManifest, status)
+}
+
+// Deleter binds GC to the configured registry repository and its write credential.
+type Deleter struct {
+	Client     *Client
+	Credential secretvalue.Value
+}
+
+func (d Deleter) Delete(ctx context.Context, digest ports.Digest) error {
+	if d.Client == nil || d.Client.send == nil || digest == (ports.Digest{}) {
+		return ErrReference
+	}
+	response, err := d.Client.request(ctx, "DELETE", digestText(digest), d.Credential)
+	if err != nil {
+		return err
+	}
+	switch response.status {
+	case 202, 404:
+		return nil
+	default:
+		return statusError(response.status)
+	}
 }

@@ -2420,6 +2420,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: app deploy
+        flow: plan-apply
         aliases:
         - deploy
       x-codename-mcp:
@@ -2498,10 +2499,11 @@ paths:
     - $ref: '#/components/parameters/AppId'
     post:
       operationId: planAppRestart
-      summary: 현재 Revision의 재시작을 계획한다.
+      summary: 현재 리비전의 인스턴스 교체를 계획한다.
       x-stability: alpha
       x-codename-cli:
         command: app restart
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: app_restart
@@ -2514,6 +2516,8 @@ paths:
       security:
       - HumanBearer: []
       - AutomationBearer: []
+      description: 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은
+        change다.
       parameters:
       - $ref: '#/components/parameters/IdempotencyKey'
       - $ref: '#/components/parameters/AcceptLanguage'
@@ -2738,7 +2742,7 @@ paths:
         '406':
           $ref: '#/components/responses/NotAcceptable'
         '410':
-          $ref: '#/components/responses/Gone'
+          $ref: '#/components/responses/StreamCursorGone'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -3185,7 +3189,7 @@ paths:
         '406':
           $ref: '#/components/responses/NotAcceptable'
         '410':
-          $ref: '#/components/responses/Gone'
+          $ref: '#/components/responses/StreamCursorGone'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -3258,6 +3262,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: operation resolve-held
+        flow: plan-apply
       x-codename-mcp:
         exposure: excluded
         reason: 사람의 복구 판단과 적용 확인
@@ -3267,8 +3272,8 @@ paths:
       x-codename-policy: human-mfa
       security:
       - HumanBearer: []
-      description: 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만
-        사용한다.
+      description: 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은
+        공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
       parameters:
       - $ref: '#/components/parameters/IdempotencyKey'
       - $ref: '#/components/parameters/AcceptLanguage'
@@ -3718,6 +3723,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: approval approve-batch
+        flow: direct
       x-codename-mcp:
         exposure: excluded
         reason: 사람의 동작별 새 MFA
@@ -6933,6 +6939,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         excludedReason: 외부 공급자가 전송하는 서명 웹훅
+        flow: direct
       x-codename-mcp:
         exposure: excluded
         reason: 서명 검증이 있는 GitHub App 전용 수신 작업
@@ -6944,8 +6951,8 @@ paths:
       x-codename-policy: github-signed-trigger
       security:
       - GitHubWebhookSignature: []
-      description: 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이
-        최종 근거다.
+      description: 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인
+        참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
       parameters:
       - $ref: '#/components/parameters/GitHubEvent'
       - $ref: '#/components/parameters/GitHubDelivery'
@@ -7556,6 +7563,22 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+    StreamCursorGone:
+      description: 로그·진행 스트림 커서가 보존 범위 밖
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - $ref: '#/components/schemas/Problem'
+            - properties:
+                code:
+                  const: E-STREAM-001
+                status:
+                  const: 410
+              required:
+              - code
+              - status
+              - firstAvailableCursor
     PreconditionFailed:
       description: 현재 검토용 digest와 If-Match가 다르다.
       content:
@@ -8164,6 +8187,27 @@ components:
           maxItems: 8
         operationRef:
           $ref: '#/components/schemas/UID'
+        firstAvailableCursor:
+          $ref: '#/components/schemas/Cursor'
+          description: E-STREAM-001의 최초 가용 위치. 보존 레코드가 없으면 스트림의 현재 끝이다.
+      allOf:
+      - if:
+          required:
+          - code
+          properties:
+            code:
+              const: E-STREAM-001
+          additionalProperties: true
+        then:
+          properties:
+            firstAvailableCursor: {}
+          required:
+          - firstAvailableCursor
+          additionalProperties: true
+        else:
+          properties:
+            firstAvailableCursor: false
+          additionalProperties: true
     Scope:
       type: string
       enum:
@@ -10848,6 +10892,7 @@ components:
         eligible:
           type: boolean
         reasons:
+          description: capacity-unverified는 정보성 사유이며 배치 적격 여부에 영향을 주지 않는다.
           type: array
           items:
             type: string
@@ -10863,6 +10908,9 @@ components:
       - candidates
       - desired
       - available
+      - runtime
+      - basisGeneration
+      - decision
       properties:
         candidates:
           type: array
@@ -10874,6 +10922,62 @@ components:
           type: integer
           minimum: 0
         available:
+          description: 적격 슬롯 수.
+          type: integer
+          minimum: 0
+        runtime:
+          type: string
+          enum: [docker, kubernetes, swarm]
+        basisGeneration:
+          $ref: '#/components/schemas/Generation'
+        decision:
+          type: string
+          enum: [decided, delegated, unsupported]
+        slots:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/PlacementSlot'
+        delegation:
+          $ref: '#/components/schemas/PlacementDelegation'
+        unsupportedReason:
+          type: string
+          minLength: 1
+          maxLength: 128
+    PlacementSlot:
+      type: object
+      additionalProperties: false
+      required: [slot, targetRef, action, order]
+      properties:
+        slot:
+          type: integer
+          minimum: 1
+        targetRef:
+          $ref: '#/components/schemas/UID'
+        action:
+          type: string
+          enum: [create, keep, replace, move]
+        order:
+          type: integer
+          minimum: 1
+        fromTargetRef:
+          $ref: '#/components/schemas/UID'
+    PlacementDelegation:
+      type: object
+      additionalProperties: false
+      required: [constraints, eligibleNodeCount]
+      properties:
+        constraints:
+          type: object
+          additionalProperties: false
+          properties:
+            nodeSelector:
+              type: object
+              maxProperties: 32
+              additionalProperties:
+                type: string
+                maxLength: 63
+        eligibleNodeCount:
           type: integer
           minimum: 0
     Verification:

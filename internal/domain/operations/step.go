@@ -39,6 +39,9 @@ func (h StepHandler) Handle(ctx context.Context, notice ports.DispatchNotice) er
 	cancel()
 	latest := <-heartbeats
 	if latest.err != nil {
+		if errors.Is(latest.err, errcode.WORK003) && err == nil && receipt.WorkDigest == latest.fence.WorkDigest {
+			return h.Leases.Complete(ctx, latest.fence, receipt)
+		}
 		return latest.err
 	}
 	if err != nil {
@@ -69,7 +72,7 @@ func (h StepHandler) renewUntilStopped(ctx, run context.Context, cancel context.
 				if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 					err = ctx.Err()
 				}
-				result <- leaseUpdate{err: err}
+				result <- leaseUpdate{fence: fence, err: err}
 				return
 			}
 			fence = next

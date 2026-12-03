@@ -37,7 +37,11 @@ func (s *Service) get(ctx context.Context, tx ports.TenantTx, rows Rows, subject
 		_, err := s.authorizeReviewedEdge(ctx, rows, subject, plan, metadata)
 		return plan, err
 	}
-	boundary, _, handlerOK, err := s.authorize(ctx, rows, subject, plan.Action, metadata.Resource, metadata.Input)
+	input := metadata.Input
+	if plan.Phase == model.PlanApplied && ports.IsSupplyPlan(plan.Action) {
+		input = nil
+	}
+	boundary, _, handlerOK, err := s.authorize(ctx, rows, subject, plan.Action, metadata.Resource, input)
 	if err != nil {
 		return model.ChangePlan{}, err
 	}

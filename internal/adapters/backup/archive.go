@@ -27,11 +27,13 @@ var (
 const manifestPurpose = "codename/cp-backup-manifest/1\x00"
 
 type Manifest struct {
-	Installation work.ID
-	CreatedAt    time.Time
-	Size         int64
-	Digest       work.Digest
-	Signature    []byte
+	Installation    work.ID
+	Organization    *work.ID    `json:",omitempty"`
+	EncryptedDigest work.Digest `json:"-"`
+	CreatedAt       time.Time
+	Size            int64
+	Digest          work.Digest
+	Signature       []byte
 }
 
 func (m Manifest) signingInput() []byte {
@@ -68,7 +70,20 @@ func NewArchive(objects Objects, dir string, maxSize int64) (*Archive, error) {
 
 func (a *Archive) Create(ctx context.Context, source DumpSource, installation work.ID, at time.Time,
 	recipientKey string, sign func([]byte) ([]byte, error)) (Manifest, error) {
-	m := Manifest{Installation: installation, CreatedAt: at.UTC()}
+	return a.create(ctx, source, installation, nil, at, recipientKey, sign)
+}
+
+func (a *Archive) CreateForOrganization(ctx context.Context, source DumpSource, installation, organization work.ID, at time.Time,
+	recipientKey string, sign func([]byte) ([]byte, error)) (Manifest, error) {
+	if organization == (work.ID{}) {
+		return Manifest{}, ErrManifest
+	}
+	return a.create(ctx, source, installation, &organization, at, recipientKey, sign)
+}
+
+func (a *Archive) create(ctx context.Context, source DumpSource, installation work.ID, organization *work.ID, at time.Time,
+	recipientKey string, sign func([]byte) ([]byte, error)) (Manifest, error) {
+	m := Manifest{Installation: installation, Organization: organization, CreatedAt: at.UTC()}
 	recipient, err := age.ParseHybridRecipient(recipientKey)
 	if source == nil || err != nil || sign == nil || installation == (work.ID{}) || !validTime(at) {
 		return Manifest{}, ErrManifest
@@ -104,6 +119,7 @@ func (a *Archive) Create(ctx context.Context, source DumpSource, installation wo
 	if err != nil {
 		return Manifest{}, err
 	}
+	m.EncryptedDigest = sha256.Sum256(encoded)
 	if err := a.objects.Put(ctx, manifestKey(m.Digest), encoded); err != nil {
 		return Manifest{}, err
 	}
@@ -172,6 +188,7 @@ func (a *Archive) LoadManifest(ctx context.Context, digest work.Digest, installa
 	if err != nil || len(raw) > 4096 || json.Unmarshal(raw, &m) != nil || m.Digest != digest || !a.validManifest(m, installation, key) {
 		return Manifest{}, ErrManifest
 	}
+	m.EncryptedDigest = sha256.Sum256(encoded)
 	return m, nil
 }
 

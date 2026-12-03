@@ -83,9 +83,8 @@ FROM operations o WHERE o.org_id = $1 AND o.id = $2;
 INSERT INTO operations (org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,action,
                         scope_kind,authority,authority_ref,trust_generation,policy_generation,phase,finished_at)
 SELECT p.org_id, sqlc.arg(id), p.project_id, p.environment_id, p.id, p.plan_digest, p.actor_id, p.subject_kind, p.subject_id,
-       p.action, sqlc.arg(scope_kind), 'managed', sqlc.arg(authority_ref), p.trust_generation, p.base_policy_generation,
-       CASE WHEN sqlc.arg(locally_completed)::boolean THEN 'Succeeded' ELSE 'Queued' END::operation_phase,
-       CASE WHEN sqlc.arg(locally_completed)::boolean THEN statement_timestamp() END
+       p.action, sqlc.arg(scope_kind), 'managed', sqlc.arg(authority_ref), p.trust_generation, p.base_policy_generation, sqlc.arg(phase)::operation_phase,
+       CASE WHEN sqlc.arg(phase)::operation_phase = 'Succeeded' THEN clock_timestamp() ELSE NULL END
 FROM change_plans p WHERE p.org_id = sqlc.arg(org_id) AND p.id = sqlc.arg(plan_id) AND p.plan_digest = sqlc.arg(plan_digest);
 
 -- name: InsertAcceptedAuthority :execrows
@@ -117,7 +116,10 @@ SELECT a.plan_id, a.plan_digest::bytea
 FROM approvals a JOIN change_plans p ON (p.org_id,p.id) = (a.org_id,a.plan_id)
 WHERE a.org_id = $1 AND a.id = $2 AND p.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::uuid
   AND p.environment_id IS NOT DISTINCT FROM sqlc.narg(environment_id)::uuid
-  AND p.risk_level = 'change' AND p.phase = 'AwaitingApproval' AND a.phase = 'Pending'
+  AND (p.risk_level = 'change' OR (p.risk_level = 'sensitive' AND p.action IN ('planBackupDestination', 'planBackupPolicySet'))
+      OR p.action IN ('planBuildPoolSet', 'planRegistrySet', 'planSourceConnect', 'planSecretSet', 'planSecretBind', 'planSecretRevoke')
+       OR (p.risk_level = 'safe' AND p.action = 'planBackupVerify'))
+  AND p.phase = 'AwaitingApproval' AND a.phase = 'Pending'
   AND NOT p.irreversible AND a.expires_at > now() AND p.expires_at > now();
 
 -- name: ResolveOperationOrganization :one
@@ -126,12 +128,18 @@ SELECT org_id FROM operation_index WHERE id = $1;
 -- name: ReadOperationDetail :one
 SELECT o.id,o.plan_id,o.project_id,o.environment_id,o.action,o.phase,coalesce(o.reason,'')::text AS reason,
        o.subject_id,o.subject_kind,o.created_at,o.finished_at,o.release_id,
+       CASE WHEN o.subject_kind = 'Application' THEN o.subject_id
+            WHEN parent.subject_kind = 'Application' THEN parent.subject_id
+            ELSE NULL::uuid END::uuid AS application_id,
        coalesce(CASE WHEN o.reason = 'risk-escalated' THEN (
            SELECT a.safe_fields->>'detail' FROM audit_events a
            WHERE a.org_id = o.org_id AND a.operation_id = o.id AND a.action = 'operation.risk-escalated'
            ORDER BY a.id DESC LIMIT 1
        ) END, '')::text AS reason_detail
-FROM operations o WHERE o.org_id = $1 AND o.id = $2;
+FROM operations o
+LEFT JOIN operations parent ON parent.org_id = o.org_id AND o.subject_kind = 'Operation'
+  AND parent.id = o.subject_id AND parent.scope_key = o.scope_key
+WHERE o.org_id = $1 AND o.id = $2;
 -- name: PlanOrganization :one
 SELECT org_id FROM plan_index WHERE id = $1;
 
@@ -164,3 +172,6 @@ WHERE a.org_id = sqlc.arg(org_id) AND o.installation_id = sqlc.arg(installation_
     AND (sqlc.narg(before_time)::timestamptz IS NULL OR
         (p.created_at, a.id) < (sqlc.narg(before_time), sqlc.narg(before_id)::uuid))
 ORDER BY p.created_at DESC, a.id DESC LIMIT sqlc.arg(page_limit);
+
+-- name: OwnApprovalOrganizations :many
+SELECT org_id FROM memberships WHERE user_id = $1 AND role = 'admin' AND revoked_at IS NULL ORDER BY org_id;

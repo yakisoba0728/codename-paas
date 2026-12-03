@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
@@ -167,7 +168,7 @@ func operationView(actor ports.Principal, operation ports.OperationID, install, 
 		return ports.ReleaseOperation{}, errcode.RES001
 	}
 	result := ports.ReleaseOperation{
-		Scope: scope, Subject: row.SubjectID.Bytes, SubjectKind: row.SubjectKind, Release: row.ReleaseID.Bytes, CreatedAt: row.CreatedAt.Time,
+		Scope: scope, Subject: presentedSupplySubject(model.Action(row.Action), row.SubjectID.Bytes, org), SubjectKind: row.SubjectKind, Release: row.ReleaseID.Bytes, CreatedAt: row.CreatedAt.Time,
 		Operation: model.Operation{
 			ID: operation, PlanID: row.PlanID.Bytes, Scope: ref, Action: model.Action(row.Action), Generation: 1,
 			Status: model.PhaseChange{Phase: model.OperationPhase(row.OPhase), Reason: model.OperationReason(row.Reason.String)},
@@ -248,44 +249,92 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 			Subject: row.SubjectID.Bytes, SubjectKind: row.SubjectKind, CreatedAt: row.CreatedAt.Time, Impact: row.Impact,
 			Operation: row.OperationID.Bytes, Release: row.ReleaseID.Bytes, Approval: row.ApprovalID.Bytes,
 		}
-		output.Differences, err = planDifferences(plan.Action, row.SanitizedDiff)
+		output.Subject = presentedSupplySubject(plan.Action, output.Subject, plan.Scope.OrganizationID)
+		output.Differences, err = presentPlanDiff(plan.Action, row.SanitizedDiff)
 		if err == nil && plan.Action == "planRouteSet" {
 			err = readRoutePlanChallenge(ctx, tx.(*tenantTx), plan.ID, &output)
 		}
 		return err
-
 	})
 	return output, err
 }
-func planDifferences(action model.Action, diff []byte) ([]ports.PlanDifferenceRecord, error) {
+
+func presentPlanDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRecord, error) {
+	if action == deploy.ScaleAction {
+		var live []storedDeployment
+		if json.Unmarshal(raw, &live) == nil && len(live) == 1 && len(live[0].Differences) != 0 {
+			return live[0].Differences, nil
+		}
+	}
 	switch {
-	case plans.EdgeConfiguration(action):
+	case ports.IsSupplyPlan(action):
 		var differences []ports.PlanDifferenceRecord
-		err := json.Unmarshal(diff, &differences)
-		return differences, err
+		if json.Unmarshal(raw, &differences) != nil || len(differences) != 1 {
+			return nil, errcode.PLATFORM001
+		}
+		return differences, nil
+	case hierarchySubject(action) != "" || model.FleetPlan(action) || IsBackupConfiguration(action) || plans.EdgeConfiguration(action):
+		var differences []ports.PlanDifferenceRecord
+		if err := json.Unmarshal(raw, &differences); err != nil {
+			return nil, errcode.PLATFORM001
+		}
+		return differences, nil
+	case action == deploy.RestartAction:
+		return presentRestartDiff(raw)
 	case action == deploy.ResolveHeldAction:
 		var reviewed []deploymentHold
-		if json.Unmarshal(diff, &reviewed) != nil || len(reviewed) != 1 {
+		if json.Unmarshal(raw, &reviewed) != nil || len(reviewed) != 1 {
 			return nil, errcode.PLATFORM001
 		}
 		return []ports.PlanDifferenceRecord{{Component: "step-risk", Change: "replace",
 			Before: string(reviewed[0].Approved.Risk), After: string(reviewed[0].Current.Risk)}}, nil
+	case IsBackupJob(action):
+		return presentBackupJobDiff(action, raw)
 	default:
-		var reviewed []storedDeployment
-		if err := json.Unmarshal(diff, &reviewed); err != nil {
+		var review []storedDeployment
+		if err := json.Unmarshal(raw, &review); err != nil {
 			return nil, errcode.PLATFORM001
 		}
-		if len(reviewed) != 1 {
+		if len(review) != 1 {
 			return nil, nil
 		}
-		var differences []ports.PlanDifferenceRecord
-		for _, change := range reviewed[0].Review.Changes {
-			differences = append(differences, ports.PlanDifferenceRecord{
+		result := make([]ports.PlanDifferenceRecord, 0, len(review[0].Review.Changes))
+		for _, change := range review[0].Review.Changes {
+			result = append(result, ports.PlanDifferenceRecord{
 				Component: string(change.Component), Reference: change.Reference, Change: string(change.Kind),
 			})
 		}
-		return differences, nil
+		return result, nil
 	}
+}
+
+func presentBackupJobDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRecord, error) {
+	var reviewed []backupJobReview
+	if json.Unmarshal(raw, &reviewed) != nil || len(reviewed) != 1 {
+		return nil, errcode.PLATFORM001
+	}
+	review := reviewed[0]
+	if action == BackupCreateAction {
+		return []ports.PlanDifferenceRecord{{Component: "backups", Reference: review.Policy, Change: "add",
+			After: review.Destination.String()}}, nil
+	}
+	return []ports.PlanDifferenceRecord{{Component: "backups", Reference: review.Backup, Change: "replace",
+		After: "sha256:" + review.Artifact.String()}}, nil
+}
+
+func presentRestartDiff(raw []byte) ([]ports.PlanDifferenceRecord, error) {
+	var restart []deploy.RestartReview
+	if json.Unmarshal(raw, &restart) != nil || len(restart) != 1 || len(restart[0].Changes) == 0 {
+		return nil, errcode.PLATFORM001
+	}
+	result := make([]ports.PlanDifferenceRecord, 0, len(restart[0].Changes))
+	for _, change := range restart[0].Changes {
+		result = append(result, ports.PlanDifferenceRecord{
+			Component: "restart-ordinal/" + change.Placement.String(), Reference: change.Target, Change: "replace",
+			Before: strconv.FormatUint(change.Before, 10), After: strconv.FormatUint(change.After, 10),
+		})
+	}
+	return result, nil
 }
 
 func (s *Store) ReleaseApprovals(ctx context.Context, query ports.ReleaseQuery) ([]ports.ReleaseApprovalRecord, error) {
@@ -344,4 +393,26 @@ func readRoutePlanChallenge(ctx context.Context, tx *tenantTx, id model.PlanID, 
 	}
 	out.OwnershipHost, out.OwnershipTXT = row.Host, ports.PendingTXT{Value: row.Token, ExpiresAt: row.ExpiresAt.Time}
 	return nil
+}
+
+// ApprovalOrganizations locates eligible organizations through the caller's
+// own membership view. Each approval is then resolved in its tenant scope.
+func (s *Store) ApprovalOrganizations(ctx context.Context, install work.ID, actor ports.Principal) ([]work.ID, error) {
+	if s.role != API || actor.Kind() != model.SubjectHuman || install == (work.ID{}) {
+		return nil, errcode.RES001
+	}
+	var result []work.ID
+	err := s.inTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		q := sqlgen.New(tx)
+		user := postgresID(work.ID(actor.ID()))
+		if err := q.SetTenantScope(ctx, sqlgen.SetTenantScopeParams{SubjectID: user}); err != nil {
+			return databaseError("could not bind approval membership lookup", err)
+		}
+		organizations, err := q.OwnApprovalOrganizations(ctx, user)
+		for _, organization := range organizations {
+			result = append(result, organization.Bytes)
+		}
+		return databaseError("could not locate approval memberships", err)
+	})
+	return result, err
 }

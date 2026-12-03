@@ -24,7 +24,6 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/queue"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
-	"github.com/codename-dev/codename/internal/cp/rest"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
@@ -36,6 +35,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 const (
@@ -60,6 +60,7 @@ type edgeProviderFixture struct {
 	tailAccount  work.ID
 	group        work.ID
 	node         work.ID
+	target       work.ID
 	recording    *edgeProviderRecording
 	river        *queue.River
 }
@@ -107,7 +108,7 @@ func newEdgeProviderFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, 
 	f := &edgeProviderFixture{admin: admin, install: newFixtureID(t), apiFixture: apiFixture{
 		ctx: ctx, management: &http.Client{Timeout: 5 * time.Second}, password: rand.Text(),
 	}}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	require(t, err)
 	address := listener.Addr().String()
 	require(t, listener.Close())
@@ -152,9 +153,9 @@ func newEdgeProviderFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, 
 	}}
 	t.Cleanup(transport.CloseIdleConnections)
 	f.local = &http.Client{Transport: transport, Timeout: 5 * time.Second}
-	deps := rest.IdentityDependencies(identityService, f.identity, operator, func(ctx context.Context) (rest.AccessState, error) {
+	deps := bootstrap.IdentityDependencies(identityService, f.identity, operator, func(ctx context.Context) (bootstrap.AccessState, error) {
 		state, err := f.identity.Access(ctx)
-		return rest.AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA, LoginRateLimitEnabled: true}, err
+		return bootstrap.AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA, LoginRateLimitEnabled: true}, err
 	})
 	apiCtx, cancel := context.WithCancel(ctx)
 	api, err := bootstrap.StartReleaseAPI(apiCtx, bootstrap.APIConfig{
@@ -191,12 +192,12 @@ func newEdgeProviderFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, 
 	f.cloudAccount = f.seedProvider(t, "cloudflare", fakeCFAccount, "recorded-cloudflare-token")
 	f.tailAccount = f.seedProvider(t, "tailscale", "recorded.example.test", `{"clientId":"recorded-client","clientSecret":"recorded-secret"}`)
 	f.exec(t, "INSERT INTO codename.provider_tailnet_tags(org_id,account_id,tag) VALUES($1,$2,'tag:codename-server')", f.org.String(), f.tailAccount.String())
-	f.node, f.group = newFixtureID(t), newFixtureID(t)
-	target := newFixtureID(t)
-	f.exec(t, "INSERT INTO codename.servers(org_id,id,name,roles,network_provider) VALUES($1,$2,'test-docker-edge','{edge,workload}','byo')", f.org.String(), f.node.String())
-	f.exec(t, "INSERT INTO codename.targets(org_id,id,runtime,server_id) VALUES($1,$2,'docker',$3)", f.org.String(), target.String(), f.node.String())
+	f.node, f.group, f.target = newFixtureID(t), newFixtureID(t), newFixtureID(t)
+	f.exec(t, "INSERT INTO codename.servers(org_id,id,name,roles,network_provider,private_address) VALUES($1,$2,'test-docker-edge','{edge,workload}','byo','10.0.0.42')",
+		f.org.String(), f.node.String())
+	f.exec(t, "INSERT INTO codename.targets(org_id,id,runtime,server_id) VALUES($1,$2,'docker',$3)", f.org.String(), f.target.String(), f.node.String())
 	f.exec(t, "INSERT INTO codename.placement_groups(org_id,id,name,runtime,edge_server_id) VALUES($1,$2,'test-docker-edge','docker',$3)", f.org.String(), f.group.String(), f.node.String())
-	f.exec(t, "INSERT INTO codename.placement_group_targets(org_id,group_id,target_id,runtime) VALUES($1,$2,$3,'docker')", f.org.String(), f.group.String(), target.String())
+	f.exec(t, "INSERT INTO codename.placement_group_targets(org_id,group_id,target_id,runtime) VALUES($1,$2,$3,'docker')", f.org.String(), f.group.String(), f.target.String())
 	return f
 }
 
@@ -304,8 +305,15 @@ func (f *edgeProviderFixture) routeFixture(t *testing.T, name string) (string, w
 	f.exec(t, `INSERT INTO codename.services(org_id,project_id,environment_id,application_id,id,name,availability,spec)
 		VALUES($1,$2,$3,$4,$5,'web','replicated','{"ports":[{"name":"http","port":8080,"protocol":"http"},{"name":"admin","port":8081,"protocol":"http"}]}')`,
 		org, project.String(), env.String(), app.String(), service.String())
+	placement, reserve := newFixtureID(t), newFixtureID(t)
 	f.exec(t, `INSERT INTO codename.placements(org_id,project_id,environment_id,application_id,id,service_id,group_id,name,desired_replicas)
-		VALUES($1,$2,$3,$4,$5,$6,$7,'web',1)`, org, project.String(), env.String(), app.String(), newFixtureID(t).String(), service.String(), f.group.String())
+		VALUES($1,$2,$3,$4,$5,$6,$7,'web',1)`, org, project.String(), env.String(), app.String(), placement.String(), service.String(), f.group.String())
+	f.exec(t, "INSERT INTO codename.runtime_reservations(org_id,target_id,id,cpu_millicores,memory_bytes) VALUES($1,$2,$3,100,4096)",
+		org, f.target.String(), reserve.String())
+	f.exec(t, `INSERT INTO codename.assignments(org_id,project_id,environment_id,application_id,id,placement_id,group_id,slot,server_id,target_id,reservation_id)
+		VALUES($1,$2,$3,$4,$5,$6,$7,1,$8,$9,$10)`,
+		org, project.String(), env.String(), app.String(), newFixtureID(t).String(), placement.String(), f.group.String(),
+		f.node.String(), f.target.String(), reserve.String())
 	return f.orgPath() + "/projects/" + project.String() + "/environments/" + env.String(), app
 }
 
@@ -336,17 +344,39 @@ func (f *edgeProviderFixture) checkRoutePlans(t *testing.T) {
 	f.recording.routeProof = true
 	op := f.apply(t, first, 202)
 	f.publishNotice(t, f.notice(t, model.OperationID(op.Metadata.Uid)))
+	f.checkRouteExecution(t, first, 1, false)
 	var route server.Route
 	resource := path + "/" + first.Spec.SubjectRef.Uid.String()
 	f.call(t, false, "GET", resource, f.token, nil, 200, &route)
 	remove := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 1}, 201)
 	deleted := f.apply(t, remove, 202)
 	f.publishNotice(t, f.notice(t, model.OperationID(deleted.Metadata.Uid)))
+	f.checkRouteExecution(t, remove, 2, true)
 	var pending string
 	require(t, f.admin.QueryRow(f.ctx, "SELECT pending_change FROM codename.routes WHERE org_id=$1 AND id=$2",
 		org, first.Spec.SubjectRef.Uid.String()).Scan(&pending))
 	if pending != "delete" {
 		t.Fatal("route deletion should be staged for River")
+	}
+}
+
+func (f *edgeProviderFixture) checkRouteExecution(t *testing.T, plan server.ChangePlan, generation int64, removal bool) {
+	t.Helper()
+	var encoded []byte
+	var got int64
+	require(t, f.admin.QueryRow(f.ctx, `SELECT (typed_input->'routeExecution'->>'generation')::bigint,
+		decode(typed_input->'routeExecution'->>'canonicalInput','base64') FROM codename.change_plans WHERE org_id=$1 AND id=$2`,
+		f.org.String(), plan.Metadata.Uid.String()).Scan(&got, &encoded))
+	wire, err := workcodec.DecodeEnvelopeInput(encoded)
+	require(t, err)
+	action := wire.GetApplyRoute()
+	if action == nil || action.GetRouteId() != plan.Spec.SubjectRef.Uid.String() || action.GetGroupId() != f.group.String() ||
+		action.GetRemove() != removal || got != generation {
+		t.Fatal("queued edge input did not match the approved route")
+	}
+	backends := action.GetBackends()
+	if removal && len(backends) != 0 || !removal && (len(backends) != 1 || backends[0].PrivateAddress != "10.0.0.42" || backends[0].Port != 8080) {
+		t.Fatal("queued edge input did not bind expected backends")
 	}
 }
 
@@ -386,33 +416,21 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T) {
 	}
 }
 
-type serverAddFixtureRegistry struct{}
-
-func (serverAddFixtureRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
-	return func(context.Context, ports.TenantTx, model.ChangePlan) error { return nil }, action == "planServerAdd"
-}
-
 func (f *edgeProviderFixture) checkTailnetWork(t *testing.T) {
-	node := newFixtureID(t)
-	f.exec(t, "INSERT INTO codename.servers(org_id,id,name,roles,network_provider) VALUES($1,$2,'joined-node','{workload}','tailscale')", f.org.String(), node.String())
-	evaluator := func(_ context.Context, _ ports.TenantTx, _ model.Action, resource ports.ScopedResource, _ json.RawMessage) (postgres.PlanEvaluation, error) {
-		return postgres.PlanEvaluation{Resource: resource, Risk: model.RiskSensitive, SubjectName: "joined-node"}, nil
+	plan := f.plan(t, f.orgPath()+"/servers/plan", server.ServerPlan{Name: "joined-node",
+		ProviderAccountRef: new(server.UID(f.tailAccount)), Spec: server.ServerSpec{
+			Roles: []server.AgentRole{"workload"}, Network: server.PrivateNetwork{Provider: "tailscale"},
+		}}, 201)
+	node := work.ID(plan.Spec.SubjectRef.Uid)
+	operation := f.apply(t, plan, 202)
+	if operation.Status.Phase != "Queued" {
+		t.Fatalf("Tailscale registration did not queue credential issuance: %s", operation.Status.Phase)
 	}
+	op := model.OperationID(operation.Metadata.Uid)
 	testTime := &testClock{now: time.Unix((f.step+1)*30, 0)}
 	auth, err := identity.New(f.identity, testTime, id.Random{}, f.install, f.key)
 	require(t, err)
-	service, err := plans.New(f.identity, postgres.NewPlanStore(f.identity, evaluator), serverAddFixtureRegistry{}, f.identity,
-		clock.Real{}, id.Random{}, auth, auth.ConsumeConfirmationInTx, f.key)
-	require(t, err)
 	ctx := f.identity.WithSession(f.ctx, f.session)
-	plan, err := service.Create(ctx, plans.CreateRequest{Scope: f.actor, RequestID: model.RequestID(newFixtureID(t)),
-		Target: node, Action: "planServerAdd", Input: map[string]any{"providerAccountRef": f.tailAccount.String(),
-			"spec": map[string]any{"network": map[string]string{"provider": "tailscale"}}}, IdempotencyKey: rand.Text()})
-	require(t, err)
-	result, err := service.Apply(ctx, plans.ApplyRequest{Scope: f.actor, RequestID: model.RequestID(newFixtureID(t)), PlanID: plan.ID,
-		IfMatch: plans.ETag(plan.Digest), IdempotencyKey: rand.Text(), Session: f.session})
-	require(t, err)
-	op := result.Operation.ID
 	worker := bootstrap.TailnetWorker{Store: f.worker, Installation: f.install, Holder: newFixtureID(t),
 		TailnetWorkerDependencies: bootstrap.TailnetWorkerDependencies{Keys: f.storage, Egress: f.recording,
 			Materials: postgres.ProviderIntake{Store: f.apiStore, Installation: f.install, ActiveKey: f.storage.CheckIssuedKey}}}

@@ -1,6 +1,6 @@
 -- name: RoutePlanSubject :one
 SELECT r.id, coalesce(r.name::text,r.id::text)::text AS name, r.host::text AS host,
-       r.route_generation::bigint AS generation,r.pending_operation_id,r.exposure_mode,r.dns_mode,r.account_id,(cardinality(r.approved_origin_addresses)>0)::boolean AS has_origin
+       r.route_generation::bigint AS generation,r.pending_operation_id,r.exposure_mode,r.dns_mode,r.account_id,r.selected_group_id,r.routing_mode,(cardinality(r.approved_origin_addresses)>0)::boolean AS has_origin
 FROM routes r
 WHERE (r.org_id,r.project_id,r.environment_id)=(sqlc.arg(org_id),sqlc.arg(project_id),sqlc.arg(environment_id))
 AND (sqlc.narg(id)::uuid=r.id OR sqlc.narg(name)::text=coalesce(r.name::text,r.id::text));
@@ -70,3 +70,28 @@ WHERE p.org_id=$1 AND p.id=$2 AND p.action='planRouteSet' AND p.phase IN ('Ready
 
 -- name: LockEnvironmentConfiguration :one
 SELECT generation::bigint FROM environments WHERE org_id=$1 AND project_id=$2 AND id=$3 FOR UPDATE;
+
+-- name: ReadRouteExecutionBackends :many
+SELECT DISTINCT ON (node.id) node.id,host(node.private_address)::text AS address,
+       (port.value->>'port')::int AS port
+FROM placements p
+JOIN assignments a ON (a.org_id,a.placement_id)=(p.org_id,p.id) AND a.retired_at IS NULL
+JOIN runtime_reservations reserve ON (reserve.org_id,reserve.id)=(a.org_id,a.reservation_id) AND reserve.released_at IS NULL
+JOIN servers node ON (node.org_id,node.id)=(a.org_id,a.server_id)
+JOIN services s ON (s.org_id,s.id)=(p.org_id,p.service_id)
+JOIN LATERAL jsonb_array_elements(s.spec->'ports') AS port(value)
+    ON port.value->>'name'=sqlc.arg(port_name)::text AND port.value->>'protocol'='http'
+WHERE p.org_id=sqlc.arg(org_id) AND p.service_id=sqlc.arg(service_id) AND p.group_id=sqlc.arg(group_id)
+    AND p.archived_at IS NULL AND s.archived_at IS NULL
+    AND node.decommissioned_at IS NULL AND NOT node.isolation_degraded AND node.private_address IS NOT NULL
+ORDER BY node.id
+LIMIT 33;
+
+-- name: ApplyManualEdgeRoute :execrows
+UPDATE routes r SET application_id=sqlc.arg(application_id),service_id=sqlc.arg(service_id),port_name=sqlc.arg(port_name)::text::dns_label,
+    route_generation=r.route_generation+1,updated_at=statement_timestamp()
+FROM operations o
+WHERE (r.org_id,r.project_id,r.environment_id,r.id)=(o.org_id,o.project_id,o.environment_id,o.subject_id)
+  AND o.org_id=sqlc.arg(org_id) AND o.plan_id=sqlc.arg(plan_id) AND o.action='planRouteSet'
+  AND r.pending_operation_id IS NULL AND r.exposure_mode='edge' AND r.dns_mode='manual'
+  AND r.selected_group_id=sqlc.arg(group_id) AND r.route_generation=sqlc.arg(base_generation)::bigint;

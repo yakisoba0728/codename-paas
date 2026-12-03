@@ -56,7 +56,7 @@ INSERT INTO confirmation_consumptions (org_id,token_id,plan_id,consumed_at) VALU
 ON CONFLICT DO NOTHING;
 
 -- name: ReadPlanEnvironment :one
-SELECT generation::bigint, policy_generation::bigint, protected
+SELECT generation::bigint, policy_generation::bigint, protected, confirmation_risks::text[] AS confirmation_risks
 FROM environments WHERE org_id = $1 AND project_id = $2 AND id = $3;
 
 -- name: FindDecisionReplay :one

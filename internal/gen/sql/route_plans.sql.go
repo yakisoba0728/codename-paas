@@ -35,6 +35,42 @@ func (q *Queries) AddApprovedRouteGroup(ctx context.Context, arg AddApprovedRout
 	return err
 }
 
+const applyManualEdgeRoute = `-- name: ApplyManualEdgeRoute :execrows
+UPDATE routes r SET application_id=$1,service_id=$2,port_name=$3::text::dns_label,
+    route_generation=r.route_generation+1,updated_at=statement_timestamp()
+FROM operations o
+WHERE (r.org_id,r.project_id,r.environment_id,r.id)=(o.org_id,o.project_id,o.environment_id,o.subject_id)
+  AND o.org_id=$4 AND o.plan_id=$5 AND o.action='planRouteSet'
+  AND r.pending_operation_id IS NULL AND r.exposure_mode='edge' AND r.dns_mode='manual'
+  AND r.selected_group_id=$6 AND r.route_generation=$7::bigint
+`
+
+type ApplyManualEdgeRouteParams struct {
+	ApplicationID  pgtype.UUID
+	ServiceID      pgtype.UUID
+	PortName       string
+	OrgID          pgtype.UUID
+	PlanID         pgtype.UUID
+	GroupID        pgtype.UUID
+	BaseGeneration int64
+}
+
+func (q *Queries) ApplyManualEdgeRoute(ctx context.Context, arg ApplyManualEdgeRouteParams) (int64, error) {
+	result, err := q.db.Exec(ctx, applyManualEdgeRoute,
+		arg.ApplicationID,
+		arg.ServiceID,
+		arg.PortName,
+		arg.OrgID,
+		arg.PlanID,
+		arg.GroupID,
+		arg.BaseGeneration,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertApprovedRoute = `-- name: InsertApprovedRoute :execrows
 INSERT INTO routes (org_id,project_id,environment_id,application_id,service_id,id,name,host,port_name,
     exposure_mode,dns_mode,routing_mode,selected_group_id,tunnel_id,account_id)
@@ -126,6 +162,61 @@ func (q *Queries) ReadPlanRouteChallenge(ctx context.Context, arg ReadPlanRouteC
 	var i ReadPlanRouteChallengeRow
 	err := row.Scan(&i.Host, &i.Token, &i.ExpiresAt)
 	return i, err
+}
+
+const readRouteExecutionBackends = `-- name: ReadRouteExecutionBackends :many
+SELECT DISTINCT ON (node.id) node.id,host(node.private_address)::text AS address,
+       (port.value->>'port')::int AS port
+FROM placements p
+JOIN assignments a ON (a.org_id,a.placement_id)=(p.org_id,p.id) AND a.retired_at IS NULL
+JOIN runtime_reservations reserve ON (reserve.org_id,reserve.id)=(a.org_id,a.reservation_id) AND reserve.released_at IS NULL
+JOIN servers node ON (node.org_id,node.id)=(a.org_id,a.server_id)
+JOIN services s ON (s.org_id,s.id)=(p.org_id,p.service_id)
+JOIN LATERAL jsonb_array_elements(s.spec->'ports') AS port(value)
+    ON port.value->>'name'=$1::text AND port.value->>'protocol'='http'
+WHERE p.org_id=$2 AND p.service_id=$3 AND p.group_id=$4
+    AND p.archived_at IS NULL AND s.archived_at IS NULL
+    AND node.decommissioned_at IS NULL AND NOT node.isolation_degraded AND node.private_address IS NOT NULL
+ORDER BY node.id
+LIMIT 33
+`
+
+type ReadRouteExecutionBackendsParams struct {
+	PortName  string
+	OrgID     pgtype.UUID
+	ServiceID pgtype.UUID
+	GroupID   pgtype.UUID
+}
+
+type ReadRouteExecutionBackendsRow struct {
+	ID      pgtype.UUID
+	Address string
+	Port    int32
+}
+
+func (q *Queries) ReadRouteExecutionBackends(ctx context.Context, arg ReadRouteExecutionBackendsParams) ([]ReadRouteExecutionBackendsRow, error) {
+	rows, err := q.db.Query(ctx, readRouteExecutionBackends,
+		arg.PortName,
+		arg.OrgID,
+		arg.ServiceID,
+		arg.GroupID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadRouteExecutionBackendsRow
+	for rows.Next() {
+		var i ReadRouteExecutionBackendsRow
+		if err := rows.Scan(&i.ID, &i.Address, &i.Port); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const rotateRoutePlanChallenge = `-- name: RotateRoutePlanChallenge :one
@@ -234,7 +325,7 @@ func (q *Queries) RoutePlanServicePort(ctx context.Context, arg RoutePlanService
 
 const routePlanSubject = `-- name: RoutePlanSubject :one
 SELECT r.id, coalesce(r.name::text,r.id::text)::text AS name, r.host::text AS host,
-       r.route_generation::bigint AS generation,r.pending_operation_id,r.exposure_mode,r.dns_mode,r.account_id,(cardinality(r.approved_origin_addresses)>0)::boolean AS has_origin
+       r.route_generation::bigint AS generation,r.pending_operation_id,r.exposure_mode,r.dns_mode,r.account_id,r.selected_group_id,r.routing_mode,(cardinality(r.approved_origin_addresses)>0)::boolean AS has_origin
 FROM routes r
 WHERE (r.org_id,r.project_id,r.environment_id)=($1,$2,$3)
 AND ($4::uuid=r.id OR $5::text=coalesce(r.name::text,r.id::text))
@@ -257,6 +348,8 @@ type RoutePlanSubjectRow struct {
 	ExposureMode       string
 	DnsMode            string
 	AccountID          pgtype.UUID
+	SelectedGroupID    pgtype.UUID
+	RoutingMode        string
 	HasOrigin          bool
 }
 
@@ -278,6 +371,8 @@ func (q *Queries) RoutePlanSubject(ctx context.Context, arg RoutePlanSubjectPara
 		&i.ExposureMode,
 		&i.DnsMode,
 		&i.AccountID,
+		&i.SelectedGroupID,
+		&i.RoutingMode,
 		&i.HasOrigin,
 	)
 	return i, err

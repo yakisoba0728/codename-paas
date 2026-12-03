@@ -9,6 +9,50 @@ import (
 	"fmt"
 )
 
+type AgentRole string
+
+const (
+	AgentRoleWorkload         AgentRole = "workload"
+	AgentRoleEdge             AgentRole = "edge"
+	AgentRoleBuilder          AgentRole = "builder"
+	AgentRoleClusterConnector AgentRole = "cluster-connector"
+)
+
+func (e *AgentRole) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = AgentRole(s)
+	case string:
+		*e = AgentRole(s)
+	default:
+		return fmt.Errorf("unsupported scan type for AgentRole: %T", src)
+	}
+	return nil
+}
+
+type NullAgentRole struct {
+	AgentRole AgentRole
+	Valid     bool // Valid is true if AgentRole is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullAgentRole) Scan(value interface{}) error {
+	if value == nil {
+		ns.AgentRole, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.AgentRole.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullAgentRole) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.AgentRole), nil
+}
+
 type ApprovalPhase string
 
 const (

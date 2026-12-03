@@ -66,7 +66,7 @@ func (r ReservationStore) reserve(ctx context.Context, db *tenantTx, op model.Op
 	placementRow, err := db.queries.ReadReservationPlacement(ctx, sqlgen.ReadReservationPlacementParams{
 		OrgID: org, ProjectID: params.ProjectID, EnvironmentID: params.EnvironmentID, ID: postgresID(id), ID_2: postgresID(work.ID(op)),
 	})
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && placementRow.GroupGeneration <= 0) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return placement.Plan{}, errcode.RES001
 	}
 	if err != nil {
@@ -91,7 +91,11 @@ func (r ReservationStore) reserve(ctx context.Context, db *tenantTx, op model.Op
 
 func (r ReservationStore) reservationSnapshot(ctx context.Context, db *tenantTx, org pgtype.UUID, id work.ID,
 	row sqlgen.ReadReservationPlacementRow) (placement.Snapshot, []sqlgen.ReadAssignmentReservationsRow, error) {
-	result := placement.Snapshot{Generation: work.Generation(row.GroupGeneration)}
+	generation := work.Generation(unsignedCounter(row.GroupGeneration))
+	if generation == 0 {
+		return placement.Snapshot{}, nil, errcode.RES001
+	}
+	result := placement.Snapshot{Generation: generation}
 	available, err := r.Capacity(ctx, db, row.GroupID.Bytes)
 	if err != nil {
 		return result, nil, err

@@ -75,7 +75,7 @@ func routeConfigurationTarget(ctx context.Context, db *tenantTx, name string) (w
 	return row.ID.Bytes, databaseError("could not resolve route plan target", err)
 }
 
-func routePlanBoundary(ctx context.Context, db *tenantTx, action model.Action, resource ports.ScopedResource, raw json.RawMessage) (PlanEvaluation, error) {
+func (s EdgeConfiguration) routePlanBoundary(ctx context.Context, db *tenantTx, action model.Action, resource ports.ScopedResource, raw json.RawMessage) (PlanEvaluation, error) {
 	if db.session.scope.Kind() != work.ScopeEnvironment {
 		return PlanEvaluation{}, errcode.RES001
 	}
@@ -84,23 +84,23 @@ func routePlanBoundary(ctx context.Context, db *tenantTx, action model.Action, r
 		return PlanEvaluation{}, errcode.REQ006
 	}
 	target := resource.Resource.ID
-	var state routePlanState
-	var err error
-	risk, change := model.RiskSensitive, "replace"
-	if action == "planRouteDelete" {
-		risk, change = model.RiskDestructive, "remove"
-		state.subject, err = routeSubject(ctx, db, target, "")
-		if err != nil {
-			err = errorsOrNotFoundCode(err, "could not read route deletion target")
-		}
-	} else {
-		state, err = reviewRouteSet(ctx, db, target, input, true)
-		if input.BaseGeneration == 0 {
-			change = "add"
-		}
-	}
+	state, err := loadRoutePlanState(ctx, db, action, target, input)
 	if err != nil {
 		return PlanEvaluation{}, err
+	}
+	execution, err := s.manualRouteExecution(ctx, db, action, target, input, state)
+	if err != nil {
+		return PlanEvaluation{}, err
+	}
+	if !validRouteExecution(raw, execution) {
+		return PlanEvaluation{}, errcode.PLAN003
+	}
+	risk, change := model.RiskSensitive, "replace"
+	switch {
+	case action == "planRouteDelete":
+		risk, change = model.RiskDestructive, "remove"
+	case input.BaseGeneration == 0:
+		change = "add"
 	}
 	resource.Resource.Generation = work.Generation(state.subject.Generation)
 	digest := work.Digest{}
@@ -114,6 +114,17 @@ func routePlanBoundary(ctx context.Context, db *tenantTx, action model.Action, r
 	}
 	return PlanEvaluation{Resource: resource, SubjectName: state.subject.Name, Risk: risk, DiffDigest: digest,
 		Changes: []plans.ChangeUnit{{Target: target, Transition: action}}}, nil
+}
+
+func loadRoutePlanState(ctx context.Context, db *tenantTx, action model.Action, target work.ID, input routeChangeInput) (routePlanState, error) {
+	if action == "planRouteSet" {
+		return reviewRouteSet(ctx, db, target, input, true)
+	}
+	row, err := routeSubject(ctx, db, target, "")
+	if err != nil {
+		err = errorsOrNotFoundCode(err, "could not read route deletion target")
+	}
+	return routePlanState{subject: row}, err
 }
 
 func reviewRouteSet(ctx context.Context, db *tenantTx, id work.ID, input routeChangeInput, issue bool) (routePlanState, error) {
@@ -249,6 +260,13 @@ func (s EdgeConfiguration) applyRouteSet(ctx context.Context, tx ports.TenantTx,
 	}
 	if state.subject.Generation == 0 {
 		return s.createApprovedRoute(ctx, db, target, input, state)
+	}
+	if s.RouteWork != nil && simpleManualRoute(input, state.subject) {
+		return configurationWrite(db.queries.ApplyManualEdgeRoute(ctx, sqlgen.ApplyManualEdgeRouteParams{
+			OrgID: db.org(), PlanID: postgresID(work.ID(plan.ID)), BaseGeneration: int64(plan.BaseGeneration),
+			ApplicationID: postgresID(input.Spec.ApplicationRef), ServiceID: state.service, PortName: input.Spec.Port,
+			GroupID: postgresID(input.Spec.Routing.GroupRefs[0]),
+		}))
 	}
 	return stageRouteSet(ctx, db, plan.ID, target, int64(plan.BaseGeneration), input, state)
 }

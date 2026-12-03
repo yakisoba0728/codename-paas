@@ -66,9 +66,15 @@ func (s *strictServer) specPlan(ctx context.Context, org, project, environment s
 
 func (s *strictServer) createConfigurationPlan(ctx context.Context, scope ports.TenantScope, action model.Action, target work.ID, key string,
 	input any) (server.PlanCreatedJSONResponse, error) {
-	body, err := s.deps.PlanOperations.PlanRelease(ctx, plans.CreateRequest{
+	request := plans.CreateRequest{
 		Scope: scope, RequestID: ports.RequestIDFromContext(ctx), Action: action, Target: target, Input: input, IdempotencyKey: key,
-	})
+	}
+	if s.deps.Edge.PrepareRouteInput != nil && (action == "planRouteSet" || action == "planRouteDelete") {
+		request.PrepareInput = func(ctx context.Context, tx ports.TenantTx) (any, error) {
+			return s.deps.Edge.PrepareRouteInput(ctx, tx, action, target, input)
+		}
+	}
+	body, err := s.deps.PlanOperations.PlanRelease(ctx, request)
 	if err != nil {
 		return server.PlanCreatedJSONResponse{}, err
 	}

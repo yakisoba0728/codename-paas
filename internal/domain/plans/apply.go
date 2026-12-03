@@ -40,7 +40,9 @@ func ApplyIntent(plan model.ChangePlan, metadata Metadata, approval work.ID) (po
 		IfMatch    string
 		ApprovalID work.ID
 	}{plan.ID, ETag(plan.Digest), approval})
-	return ports.ActionIntent{Action: applyAction, Resource: metadata.Resource, Digest: digest}, err
+	// If-Match in the digest already binds the reviewed generations and fence.
+	target := ports.ScopedResource{Scope: metadata.Resource.Scope, Resource: work.ResourceRef{ID: metadata.Resource.Resource.ID}}
+	return ports.ActionIntent{Action: applyAction, Resource: target, Digest: digest}, err
 }
 
 func (s *Service) Apply(ctx context.Context, request ApplyRequest) (ApplyResult, error) {
@@ -176,7 +178,11 @@ func (s *Service) loadApplication(ctx context.Context, tx ports.TenantTx, rows R
 		input.plan, input.meta, input.boundary = plan, metadata, boundary
 		return err
 	}
-	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, input.request.Scope.Subject(), plan.Action, metadata.Resource, metadata.Input)
+	typedInput := metadata.Input
+	if plan.Phase == model.PlanApplied && ports.IsSupplyPlan(plan.Action) {
+		typedInput = nil
+	}
+	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, input.request.Scope.Subject(), plan.Action, metadata.Resource, typedInput)
 	if err != nil {
 		return err
 	}
@@ -324,14 +330,13 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 		return ApplyResult{}, err
 	}
 	tailnet := TailnetBinding(input.plan.Action, input.meta.Input)
-	steps := changePlanSteps(input.plan.Action, input.boundary.Changes, tailnet != (work.ID{}))
-	phase := model.OperationQueued
-	if steps == 0 {
-		phase = model.OperationSucceeded
-	}
+	steps := s.dispatchSteps(tx, input, tailnet != (work.ID{}))
 	op := model.Operation{
 		ID: model.OperationID(id), Scope: input.plan.Scope, PlanID: input.plan.ID, Action: input.plan.Action,
-		Status: model.PhaseChange{Phase: phase}, Generation: 1,
+		Status: model.PhaseChange{Phase: model.OperationQueued}, Generation: 1,
+	}
+	if steps == 0 {
+		op.Status.Phase = model.OperationSucceeded
 	}
 	if err := s.writeOperation(ctx, tx, rows, input, op); err != nil {
 		return ApplyResult{}, err
@@ -354,6 +359,19 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 	return ApplyResult{Plan: input.plan, Operation: op}, rows.PutIdempotency(ctx, input.ref, IdempotencyRecord{
 		Digest: input.hash, PlanID: op.PlanID, OperationID: op.ID, ExpiresAt: input.now.Add(idempotencyTTL),
 	})
+}
+
+func (s *Service) dispatchSteps(tx ports.TenantTx, input application, tailnet bool) work.StepNumber {
+	action := input.plan.Action
+	if EdgeConfiguration(action) || tailnet {
+		return changePlanSteps(action, input.boundary.Changes, tailnet)
+	}
+	rule, _ := policy.Lookup(action)
+	registry, ok := s.registry.(TransactionRegistry)
+	if rule.CompletesOnApply || (ok && registry.CompletesInTransaction(tx, action)) {
+		return 0
+	}
+	return 1
 }
 
 func (s *Service) enqueuePlanSteps(ctx context.Context, tx ports.TenantTx, op model.Operation, trust work.Generation, count work.StepNumber) error {

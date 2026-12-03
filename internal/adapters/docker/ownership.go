@@ -24,6 +24,7 @@ const (
 	digestLabel   = "codename.example/digest"
 	portLabel     = "codename.example/port"
 	specLabel     = "codename.example/spec"
+	instanceLabel = "codename.example/instance"
 )
 
 func scope(input runtime.ResolvedPlacement) map[string]string {
@@ -51,6 +52,7 @@ func volumeLabels(input runtime.ResolvedPlacement, claim work.ID) map[string]str
 func containerLabels(input runtime.ResolvedPlacement) map[string]string {
 	labels := resourceLabels(input)
 	labels[revisionLabel] = input.RevisionID.String()
+	labels[instanceLabel] = strconv.FormatUint(input.RestartOrdinal, 10)
 	labels[genLabel] = strconv.FormatUint(uint64(input.Resource.Generation), 10)
 	labels[fenceLabel] = strconv.FormatUint(uint64(input.Resource.Fence), 10)
 	labels[digestLabel] = input.ImageDigest.String()
@@ -63,6 +65,12 @@ func specDigest(input runtime.ResolvedPlacement) string {
 	fields := []string{imageReference(input), strconv.Itoa(int(input.Docker.Port))}
 	for _, volume := range input.Docker.Volumes {
 		fields = append(fields, volume.ClaimID.String(), volume.MountPath)
+	}
+	if input.RestartOrdinal != 0 {
+		fields = append(fields, "restart_ordinal", strconv.FormatUint(input.RestartOrdinal, 10))
+	}
+	if input.Docker.FixedPort != 0 {
+		fields = append(fields, "fixed_port", strconv.Itoa(int(input.Docker.FixedPort)))
 	}
 	return work.Digest(sha256.Sum256([]byte(strings.Join(fields, "\x00")))).String()
 }
@@ -91,7 +99,20 @@ func networkName(input runtime.ResolvedPlacement) string {
 func volumeName(claim work.ID) string { return "cn-vol-" + claim.String() }
 
 func containerName(input runtime.ResolvedPlacement) string {
-	return "cn-app-" + input.Resource.ID.String() + "-" + input.RevisionID.String()
+	name := "cn-app-" + input.Resource.ID.String() + "-" + input.RevisionID.String()
+	if input.RestartOrdinal != 0 {
+		name += "-" + strconv.FormatUint(input.RestartOrdinal, 10)
+	}
+	return name
+}
+
+func instanceOrdinal(labels map[string]string) (uint64, bool) {
+	value := labels[instanceLabel]
+	if value == "" {
+		return 0, true
+	}
+	ordinal, err := strconv.ParseUint(value, 10, 64)
+	return ordinal, err == nil && strconv.FormatUint(ordinal, 10) == value
 }
 
 func imageReference(input runtime.ResolvedPlacement) string {

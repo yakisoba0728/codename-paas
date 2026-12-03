@@ -20,8 +20,9 @@ import (
 )
 
 type EdgeConfiguration struct {
-	Plans    *PlanStore
-	RouteTXT ports.VerifyRouteTXT
+	Plans     *PlanStore
+	RouteTXT  ports.VerifyRouteTXT
+	RouteWork ports.RouteWorkEncoder
 }
 
 type configurationReview struct {
@@ -93,7 +94,7 @@ func (s *PlanStore) ConfigurationTarget(ctx context.Context, scope ports.TenantS
 func edgeConfigurationSubject(ctx context.Context, tx *tenantTx, action model.Action, name string) (configurationSubject, error) {
 	subject := configurationSubject{name: name}
 	var err error
-	switch action {
+	switch string(action) {
 	case "planNotificationSet":
 		var row sqlgen.NotificationPlanSubjectRow
 		row, err = tx.queries.NotificationPlanSubject(ctx, sqlgen.NotificationPlanSubjectParams{OrgID: tx.org(), Name: name})
@@ -129,14 +130,14 @@ func (s EdgeConfiguration) Evaluate(ctx context.Context, tx ports.TenantTx, acti
 		return tunnelPlanBoundary(ctx, db, action, resource, input)
 	}
 	if action == "planRouteSet" || action == "planRouteDelete" {
-		return routePlanBoundary(ctx, db, action, resource, input)
+		return s.routePlanBoundary(ctx, db, action, resource, input)
 	}
 	if action == "planSpecApply" || action == "planImportBundle" {
 		return evaluateSpecification(ctx, db, action, resource, input)
 	}
 	var subject configurationSubject
 	var expected int64
-	switch action {
+	switch string(action) {
 	case "planNotificationTest":
 		return evaluateNotificationTest(ctx, db, resource, input)
 	case "planNotificationSet":
@@ -242,7 +243,7 @@ func errorsOrNotFoundCode(err error, message string) error {
 }
 
 func (s EdgeConfiguration) Lookup(action model.Action) (ports.PlanHandler, bool) {
-	switch action {
+	switch string(action) {
 	case "planSpecApply", "planImportBundle":
 		return s.applySpecification, true
 	case "planRouteSet":

@@ -10,7 +10,7 @@ import (
 // LocalConfiguration completes with its tenant transaction. Its handlers
 // change desired configuration and perform no external effects.
 func LocalConfiguration(action model.Action) bool {
-	switch action {
+	switch string(action) {
 	case "planNotificationSet", "planProviderAccountConnect", "planSpecApply", "planImportBundle":
 		return true
 	default:

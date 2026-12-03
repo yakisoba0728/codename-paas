@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -46,7 +47,16 @@ type tenantTx struct {
 	stagedHeld          *deploymentHold
 	deploymentIntent    deploymentIntent
 	rollbackBase        work.Generation
+	restartReview       deploy.RestartReview
+	restartGenerations  map[work.ID]work.Generation
+	hierarchyReview     *hierarchyReview
+	fleetReview         *fleetReview
+	backupConfigBase    *work.Generation
+	backupConfigDiff    *ports.PlanDifferenceRecord
+	supplyDiff          *ports.PlanDifferenceRecord
 	configurationReview *configurationReview
+	backupJobInput      []byte
+	backupJobBase       work.Generation
 }
 
 var _ ports.TenantTx = (*tenantTx)(nil)
