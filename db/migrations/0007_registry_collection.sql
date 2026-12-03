@@ -16,6 +16,14 @@ CREATE POLICY tenant_scope ON registry_collection_claims TO codename_api, codena
     USING (org_id = codename.tenant_org()) WITH CHECK (org_id = codename.tenant_org());
 GRANT SELECT ON registry_collection_claims TO codename_api, codename_worker, codename_backup;
 GRANT INSERT (org_id, registry_id, digest), UPDATE (deleted_at) ON registry_collection_claims TO codename_worker;
+CREATE POLICY release_collected_claim ON registry_collection_claims FOR ALL TO codename_migrator
+    USING (org_id = codename.tenant_org() AND deleted_at IS NOT NULL);
+GRANT DELETE ON artifact_submissions TO codename_worker;
+CREATE POLICY delete_collected_artifacts ON artifact_submissions AS RESTRICTIVE FOR DELETE TO codename_worker
+    USING (EXISTS (SELECT FROM codename.registry_collection_claims c
+        WHERE (c.org_id, c.registry_id, c.digest) =
+            (artifact_submissions.org_id, artifact_submissions.registry_id, artifact_submissions.digest)
+        AND c.deleted_at IS NOT NULL));
 
 CREATE INDEX artifact_registry_digest ON artifact_submissions (org_id, registry_id, digest);
 
@@ -50,7 +58,8 @@ BEGIN
     END IF;
     PERFORM lock_registry_digest(NEW.org_id, registry, image_digest);
     IF EXISTS (SELECT FROM registry_collection_claims c
-        WHERE (c.org_id, c.registry_id, c.digest) = (NEW.org_id, registry, image_digest)) THEN
+        WHERE (c.org_id, c.registry_id, c.digest) = (NEW.org_id, registry, image_digest)
+        AND (c.deleted_at IS NULL OR TG_TABLE_NAME <> 'artifact_submissions' OR TG_OP <> 'INSERT')) THEN
         RAISE EXCEPTION 'manifest is reserved for collection' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
@@ -64,8 +73,29 @@ CREATE TRIGGER artifact_collection_guard BEFORE INSERT OR UPDATE OF protected_un
 CREATE TRIGGER revision_collection_guard BEFORE INSERT ON revision_artifacts
     FOR EACH ROW EXECUTE FUNCTION protect_registry_reference();
 
+-- +goose StatementBegin
+CREATE FUNCTION release_collected_registry_claim() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, codename
+AS $release$
+BEGIN
+    -- The BEFORE guard holds the same digest lock through this INSERT.
+    DELETE FROM registry_collection_claims
+    WHERE (org_id, registry_id, digest) = (NEW.org_id, NEW.registry_id, NEW.digest)
+        AND deleted_at IS NOT NULL;
+    RETURN NEW;
+END;
+$release$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION release_collected_registry_claim() FROM PUBLIC;
+CREATE TRIGGER artifact_collection_republished AFTER INSERT ON artifact_submissions
+    FOR EACH ROW EXECUTE FUNCTION release_collected_registry_claim();
+
 -- +goose Down
 SET LOCAL search_path = codename, pg_catalog;
+DROP TRIGGER artifact_collection_republished ON artifact_submissions;
+DROP FUNCTION release_collected_registry_claim();
+DROP POLICY delete_collected_artifacts ON artifact_submissions;
+REVOKE DELETE ON artifact_submissions FROM codename_worker;
 DROP TRIGGER revision_collection_guard ON revision_artifacts;
 DROP TRIGGER artifact_collection_guard ON artifact_submissions;
 DROP FUNCTION protect_registry_reference();

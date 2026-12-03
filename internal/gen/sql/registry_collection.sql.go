@@ -159,3 +159,19 @@ func (q *Queries) ReadRegistryCollectionState(ctx context.Context, arg ReadRegis
 	err := row.Scan(&i.Known, &i.Protected, &i.Deleted)
 	return i, err
 }
+
+const removeCollectedArtifacts = `-- name: RemoveCollectedArtifacts :exec
+DELETE FROM artifact_submissions
+WHERE org_id = $1 AND registry_id = $2 AND digest = $3::bytea
+`
+
+type RemoveCollectedArtifactsParams struct {
+	OrgID      pgtype.UUID
+	RegistryID pgtype.UUID
+	Digest     []byte
+}
+
+func (q *Queries) RemoveCollectedArtifacts(ctx context.Context, arg RemoveCollectedArtifactsParams) error {
+	_, err := q.db.Exec(ctx, removeCollectedArtifacts, arg.OrgID, arg.RegistryID, arg.Digest)
+	return err
+}

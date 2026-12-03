@@ -87,7 +87,11 @@ func (c RegistryCollection) WithDigest(ctx context.Context, digest work.Digest, 
 			return err
 		}
 		count, err := q.CompleteRegistryCollection(ctx, sqlgen.CompleteRegistryCollectionParams(args))
-		return affected("could not record registry collection", count, err)
+		if err := affected("could not record registry collection", count, err); err != nil {
+			return err
+		}
+		return databaseError("could not remove collected artifacts",
+			q.RemoveCollectedArtifacts(ctx, sqlgen.RemoveCollectedArtifactsParams(args)))
 	})
 }
 
@@ -101,7 +105,7 @@ func (c RegistryCollection) withDigestLock(ctx context.Context, args sqlgen.Lock
 		if err != nil {
 			return databaseError("could not verify registry references", err)
 		}
-		if !state.Known || state.Protected {
+		if !state.Deleted && (!state.Known || state.Protected) {
 			return errcode.RES002
 		}
 		return run(q, state)
