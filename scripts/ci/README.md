@@ -59,7 +59,8 @@ PostgreSQL 실환경 프로필은 `postgres`(스키마·출시 API), `postgres-b
 |---|---|---:|
 | `product-enrollment` | REST 승인부터 에이전트 인증서 발급까지 | 20분 |
 | `product-docker` | 실제 DinD의 배포 수명 주기·재시작·첫 배포와 worker 영수증 | 25분 |
-| `product-k3s` | 일회용 Gateway에서 롤아웃, 커넥터 등록과 출시 에이전트의 첫 배포 | 25분 |
+| `product-k3s` | 일회용 Gateway에서 롤아웃 수명 주기 | 25분 |
+| `product-k3s-enrollment` | 별도 일회용 Gateway에서 커넥터 등록과 출시 에이전트의 첫 배포 | 25분 |
 | `product-runbuild` | 전용 DinD 안의 rootless BuildKit·Distribution과 서명 영수증 | 20분 |
 | `product-runtime-e2e` | 출시 스택·노드 등록 및 RC 원장의 런타임 셀 | 25분 |
 | `product-cp-e2e` | RC 원장의 control-plane 셀과 PostgreSQL 프로필 | 25분 |

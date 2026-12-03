@@ -58,11 +58,16 @@ class ParallelTest(unittest.TestCase):
         jobs = {job["id"]: job for job in CI["definitions"]("pr", 0) if "product" in job}
         expected = {
             "product-enrollment": "docker", "product-docker": "docker",
-            "product-k3s": "isolated", "product-runbuild": "docker", "product-runtime-e2e": "docker",
+            "product-k3s": "isolated", "product-k3s-enrollment": "isolated",
+            "product-runbuild": "docker", "product-runtime-e2e": "docker",
             "product-cp-e2e": "docker",
         }
         self.assertEqual({name: job["lab"] for name, job in jobs.items()}, expected)
-        self.assertEqual(jobs["product-k3s"]["product"]["env"]["CODENAME_TEST_CONNECTOR_FIRST_RELEASE"], "1")
+        self.assertEqual(jobs["product-k3s"]["product"]["required"], ["TestK3sProductRollout"])
+        enrollment = jobs["product-k3s-enrollment"]["product"]
+        self.assertEqual(enrollment["env"]["CODENAME_TEST_CONNECTOR_FIRST_RELEASE"], "1")
+        self.assertEqual(enrollment["required"], ["TestK3sConnectorEnrollmentProduct"])
+        self.assertEqual(enrollment["required_subtests"], ["TestK3sConnectorEnrollmentProduct/first_rollout"])
         cp = jobs["product-cp-e2e"]
         self.assertIn("TestCriticalAdvisories", cp["product"]["required"])
         self.assertIn("postgres-cp-coverage.out", cp["files"])
