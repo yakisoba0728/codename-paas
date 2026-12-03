@@ -44,6 +44,6 @@ Go 직접 모듈은 `go.mod`와 함께 갱신한다. 데이터베이스·Docker�
 
 `tools/versions.lock`에 청사진 §11의 도구, 런타임과 설치 아티팩트 핀을 기록한다. Go 도구는 `scripts/ci/install-tool`이 체크섬 DB를 사용하는 `go install 경로@버전`으로 설치한다. 설치 위치 `bin/tools/`와 증거 위치 `dist/ci/`는 Git 추적에서 제외된다. 레지스트리 이미지와 외부 설치 아티팩트의 다운로드는 환경 하네스가 맡는다.
 
-MinIO 커뮤니티 포크 이미지 `pgsty/minio`(`RELEASE.2026-08-04T00-00-00Z`, AGPL-3.0)는 S3 SigV4 PUT·GET 통합 시험에서만 실행한다. 모의 서버가 확인하지 못하는 서명 검증을 맡으며 배포 바이너리에는 포함되지 않는다. [릴리스](https://github.com/pgsty/silo/releases/tag/RELEASE.2026-08-04T00-00-00Z)
+MinIO 커뮤니티 포크 이미지 `pgsty/minio`(`RELEASE.2026-08-04T00-00-00Z`, AGPL-3.0)는 S3 SigV4 PUT·GET 통합 시험에서 서명을 검증하는 전용 컨테이너다. [릴리스](https://github.com/pgsty/silo/releases/tag/RELEASE.2026-08-04T00-00-00Z)
 
 `scan-security`와 `ci-round IR=0`은 바이너리별 Syft 증거를 저장하고 분류하지 못한 외부 라이선스를 실패로 표시한다. MPL-2.0 의존을 도입하는 회차에는 고지 및 소스 제공 조건의 모듈별 증거를 함께 연결한다.
