@@ -77,8 +77,10 @@ type rows struct {
 	expectedGeneration work.Generation
 }
 
-func (*rows) AllowApprovedIrreversible(action model.Action) bool { return action == Action }
-func (*rows) RequireApplyMFA(action model.Action) bool           { return action == ResolveHeldAction }
+func (*rows) AllowApprovedIrreversible(action model.Action) bool {
+	return action == Action || action == "planAppDelete"
+}
+func (*rows) RequireApplyMFA(action model.Action) bool { return action == ResolveHeldAction }
 
 func (r *rows) Boundary(ctx context.Context, subject ports.Principal, action model.Action, resource ports.ScopedResource, input json.RawMessage) (plans.Boundary, error) {
 	base, err := r.Rows.Boundary(ctx, subject, action, resource, input)
@@ -98,10 +100,10 @@ func (r *rows) Boundary(ctx context.Context, subject ports.Principal, action mod
 	if _, err := policy.Evaluate(base.Access, subject, action, base.Resource, base.Policy, false); err != nil {
 		return plans.Boundary{}, err
 	}
-	switch action {
-	case Action:
+	switch string(action) {
+	case string(Action):
 		return r.deploymentBoundary(ctx, base, input)
-	case RestartAction:
+	case string(RestartAction):
 		return r.restartBoundary(ctx, base, input)
 	default:
 		return r.heldBoundary(ctx, base, input)
@@ -166,6 +168,11 @@ func (s Store) Registry(base ports.PlanRegistry) ports.PlanRegistry {
 type registry struct {
 	Store
 	base ports.PlanRegistry
+}
+
+func (r registry) CompletesInTransaction(tx ports.TenantTx, action model.Action) bool {
+	base, ok := r.base.(plans.TransactionRegistry)
+	return ok && base.CompletesInTransaction(tx, action)
 }
 
 func (r registry) Lookup(action model.Action) (ports.PlanHandler, bool) {

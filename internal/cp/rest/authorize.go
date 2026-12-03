@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -66,29 +67,56 @@ func (s *strictServer) authorize(listener surface) server.StrictMiddlewareFunc {
 				return nil, err
 			}
 			defer token.Destroy()
-			switch op.policy {
-			case "local-setup":
-				return next(context.WithValue(ctx, setupKey{}, token), w, r, request)
-			case "operations:read":
-				return next(context.WithValue(ctx, operationBearerKey{}, token), w, r, request)
-			}
-			auth := Authorization{op.id, op.policy, chi.URLParam(r, "orgId"), token}
-			ctx, principal, err := s.authorizePrincipal(ctx, auth)
-			if err != nil {
-				return nil, err
-			}
-			response, err := next(context.WithValue(ctx, principalKey{}, principal), w, r, request)
-			if auth.OrganizationID != "" || isPlanPolicy(auth.Policy) {
-				err = hideDenied(err)
-			}
-			return response, err
+			return s.authorizeBearer(ctx, op, token, next, w, r, request)
 		}
 	}
 }
 
+func (s *strictServer) authorizeBearer(ctx context.Context, op operation, token secretvalue.Value,
+	next server.StrictHandlerFunc, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+	if isHierarchyOperation(op.id, op.policy) {
+		return s.authorizeHierarchy(ctx, op, token, next, w, r, request)
+	}
+	switch op.policy {
+	case "local-setup":
+		return next(context.WithValue(ctx, setupKey{}, token), w, r, request)
+	case "operations:read":
+		return next(context.WithValue(ctx, operationBearerKey{}, token), w, r, request)
+	}
+	auth := Authorization{op.id, op.policy, chi.URLParam(r, "orgId"), token}
+	ctx, principal, err := s.authorizePrincipal(ctx, auth)
+	if err != nil {
+		return nil, err
+	}
+	response, err := next(context.WithValue(ctx, principalKey{}, principal), w, r, request)
+	if auth.OrganizationID != "" || isPlanPolicy(auth.Policy) || isBackupConfiguration(auth.Operation) {
+		err = hideDenied(err)
+	}
+	return response, err
+}
+
+func (s *strictServer) authorizeHierarchy(ctx context.Context, op operation, token secretvalue.Value,
+	next server.StrictHandlerFunc, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+	ctx, credential, err := s.deps.Identity.authenticateCredential(ctx, Authorization{
+		Operation: op.id, Policy: op.policy, OrganizationID: chi.URLParam(r, "orgId"), Bearer: token,
+	})
+	if err != nil {
+		return nil, hideDenied(err)
+	}
+	if strings.HasPrefix(op.policy, "human-") && credential.Principal.Kind() != model.SubjectHuman {
+		return nil, errcode.RES001
+	}
+	ctx = context.WithValue(ctx, hierarchyCredentialKey{}, credential)
+	if isStreamOperation(op.id) {
+		ctx = context.WithValue(ctx, streamRequestKey{}, r)
+	}
+	response, err := next(context.WithValue(ctx, principalKey{}, credential.Principal), w, r, request)
+	return response, hideDenied(err)
+}
+
 func (s *strictServer) authorizePrincipal(ctx context.Context, auth Authorization) (context.Context, ports.Principal, error) {
 	if s.deps.Identity != nil {
-		if isReleasePolicy(auth.Policy) || isPlanPolicy(auth.Policy) {
+		if edgeOperation(auth.Operation) || specOperation(auth.Operation) || plans.EdgeConfiguration(model.Action(auth.Operation)) || isSupplyOperation(auth.Operation) || isBackupConfiguration(auth.Operation) || isBackupRead(auth.Operation) || isReleasePolicy(auth.Policy) || isPlanPolicy(auth.Policy) || auth.Policy == "inventory:read" || model.FleetPlan(model.Action(auth.Operation)) {
 			ctx, credential, err := s.deps.Identity.authenticateCredential(ctx, auth)
 			return ctx, credential.Principal, hideDenied(err)
 		}

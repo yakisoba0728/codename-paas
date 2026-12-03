@@ -17,7 +17,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
-	"github.com/codename-dev/codename/internal/workcodec"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
 type agentRegistryStore struct {
@@ -203,7 +203,7 @@ func (r registryTx) Challenge(ctx context.Context, id work.ID) (signer.Challenge
 		return signer.Challenge{}, trust.ErrDenied
 	}
 	return signer.Challenge{
-		ID: id, Scope: r.scope(), EnrollmentID: r.row.ID, Mode: workcodec.SealEnroll,
+		ID: id, Scope: r.scope(), EnrollmentID: r.row.ID, Mode: agentwire.SealEnroll,
 		IdentityKey: row.IdentityKey, TokenDigest: row.Token, CSRDigest: row.CSR,
 		Nonce: row.Nonce, ExpiresAt: row.ExpiresAt, Consumed: row.Consumed,
 	}, nil

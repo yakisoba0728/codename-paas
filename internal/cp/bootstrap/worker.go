@@ -20,6 +20,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 type WorkerConfig struct {
@@ -35,16 +36,17 @@ type WorkerConfig struct {
 }
 
 type WorkerDependencies struct {
-	Verifier         operations.ReceiptVerifier
-	LogGrants        LogGrantResolver
-	Dispatch         func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
-	ResolveProvider  func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
-	GitHub           *supply.Webhooks
-	GitHubPolling    *GitHubPolling
-	RegistryGC       *rollout.ImageGC
-	RegistryDeleter  *registry.Deleter
-	Deployments      DeploymentResolver
-	DeploymentIssuer DeploymentIssuer
+	Verifier               operations.ReceiptVerifier
+	LogGrants              LogGrantResolver
+	Dispatch               func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
+	ResolveProvider        func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
+	GitHub                 *supply.Webhooks
+	GitHubPolling          *GitHubPolling
+	RegistryGC             *rollout.ImageGC
+	RegistryDeleter        *registry.Deleter
+	Deployments            DeploymentResolver
+	DeploymentIssuer       DeploymentIssuer
+	NotificationCredential NotificationCredential
 }
 
 func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies) error {
@@ -87,6 +89,8 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		}
 		handle = DeploymentDispatch(store, principal, deps.Deployments, issuer, handle)
 	}
+	handle = (NotificationTests{Store: store, Holder: ports.ID(config.Principal),
+		Egress: egress.New(), Credential: deps.NotificationCredential, Next: handle}).Handle
 	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier}
 	if deps.Verifier == nil {
 		processor.VerifyInTx = verifyNodeReceipt
@@ -103,7 +107,21 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 			return drainReceiptInbox(ctx, processor, scope)
 		},
 	}
-	return runWithLogIntake(ctx, config, deps.LogGrants, store, loop.Run)
+	return runWorkerServices(ctx, config, deps.LogGrants, store, loop.Run)
+}
+
+func runWorkerServices(ctx context.Context, config WorkerConfig, grants LogGrantResolver, store *postgres.Store, run func(context.Context) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	inspection, err := configuredRegistryWorker(ctx, store, config.Installation)
+	if err != nil {
+		return err
+	}
+	withLogs := func() error { return runWithLogIntake(ctx, config, grants, store, run) }
+	if inspection == nil {
+		return withLogs()
+	}
+	return waitProductPair(cancel, withLogs, inspection.Wait)
 }
 
 func drainReceiptInbox(ctx context.Context, processor operations.ReceiptProcessor, scope ports.TenantScope) error {

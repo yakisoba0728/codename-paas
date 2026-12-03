@@ -21,17 +21,23 @@ k() { kubectl -n "$ns" "$@"; }
 operator() { kubectl -n "$edge_ns" "$@"; }
 inventory() {
   kubectl get ns -l "codename.example/test-run=$ns" -o name
-  kubectl get crd -o json | jq -r --arg release "$ns-cert" --arg namespace "$edge_ns" '
-    .items[]
-    | select(.spec.group == "gateway.networking.k8s.io" or
-        (.metadata.annotations["meta.helm.sh/release-name"] == $release and
-         .metadata.annotations["meta.helm.sh/release-namespace"] == $namespace))
-    | .metadata.name' | sort
-  kubectl get ingressclass "$ns" --ignore-not-found -o name
+  kubectl get clusterroles,clusterrolebindings,validatingadmissionpolicies,validatingadmissionpolicybindings,ingressclass -o name |
+    awk -F/ -v ns="$ns" '$2 == ns || index($2, ns "-") == 1 || $2 == "r3b-edge-" ns "-edge"' | sort
   if [[ -n "$(kubectl get crd gatewayclasses.gateway.networking.k8s.io --ignore-not-found -o name)" ]]; then
     kubectl get gatewayclass "$ns" --ignore-not-found -o name
   fi
-  helm list -A -o json | jq -Sc --arg namespace "$ns" 'map(select(.namespace == $namespace or .namespace == ($namespace + "-edge"))) | sort_by(.name)'
+  if [[ -z "${R3B_SHARED_CERT_MANAGER:-}" ]]; then
+    kubectl get crd,mutatingwebhookconfigurations,validatingwebhookconfigurations -o json |
+      jq -r --arg release "$ns-cert" --arg namespace "$edge_ns" '
+        .items[]
+        | select(.metadata.annotations["meta.helm.sh/release-name"] == $release and
+                 .metadata.annotations["meta.helm.sh/release-namespace"] == $namespace)
+        | .kind + "/" + .metadata.name' | sort
+  fi
+  # Namespace deletion also removes Helm's namespaced release records.
+  for namespace in "$ns" "$edge_ns"; do
+    helm list -n "$namespace" -o json | jq -Sc 'sort_by(.name)'
+  done
 }
 owned_namespace() {
   [[ -n "$2" && "$2" == "$(kubectl get ns "$1" -o jsonpath='{.metadata.uid}')" &&
@@ -45,8 +51,18 @@ delete_namespace() {
 cleanup() {
   local rc=$? failed=0
   trap - EXIT
+  trap '' INT TERM
   set +e
   if [[ -n "$forward" ]]; then kill "$forward" 2>/dev/null; wait "$forward" 2>/dev/null; fi
+  if [[ ${R3B_DISPOSABLE_PROFILE:-} == 1 ]]; then
+    # The job owns the entire cluster. Its launcher removes the container and volumes.
+    if (( rc != 0 )); then
+      k --request-timeout=5s get pods,events
+      if [[ "$edge_ns" != "$ns" ]]; then operator --request-timeout=5s get pods,events; fi
+    fi
+    rm -rf -- "$tmp"
+    exit "$rc"
+  fi
   if owned_namespace "$ns" "$uid"; then
     if (( rc != 0 )); then k get pods,events; fi
     if [[ -n "$connector" ]]; then
@@ -71,7 +87,7 @@ cleanup() {
   fi
   if owned_namespace "$ns" "$uid"; then delete_namespace "$ns" "$uid" || failed=1; fi
   if owned_namespace "$edge_ns" "$edge_uid"; then delete_namespace "$edge_ns" "$edge_uid" || failed=1; fi
-  if [[ -s "$tmp/before" ]]; then
+  if [[ -f "$tmp/before-complete" ]]; then
     inventory > "$tmp/after" || failed=1
     diff -u "$tmp/before" "$tmp/after" || failed=1
   fi
@@ -83,8 +99,12 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-inventory > "$tmp/before"
-kubectl version -o json | jq -er '.serverVersion.gitVersion | select(. == "v1.37.2+k3s1")'
+if [[ ${R3B_DISPOSABLE_PROFILE:-} != 1 ]]; then
+  inventory > "$tmp/before"
+  touch "$tmp/before-complete"
+fi
+k3s_version=$(awk -F '|' '$1 == "reference" && $2 == "k3s" { print $3 }' tools/versions.lock)
+kubectl version -o json | jq -er --arg expected "$k3s_version" '.serverVersion.gitVersion | select(. == $expected)'
 case "$profile" in
   gateway)
     bundle=$(kubectl get crd httproutes.gateway.networking.k8s.io -o jsonpath='{.metadata.annotations.gateway\.networking\.k8s\.io/bundle-version}')
@@ -95,23 +115,17 @@ case "$profile" in
     ;;
   *) exit 2 ;;
 esac
-if [[ ${CODENAME_TEST_MIXED:-} != 1 ]] && kubectl get crd -o name | rg '\.cert-manager\.io$'; then
-  printf '시험 cert-manager 설치와 충돌하는 CRD가 있습니다.\n' >&2
+if [[ "$KUBECONFIG" -ef "${CODENAME_HOST_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}" && -z "${R3B_HOST_PROFILE:-}" ]]; then
+  printf '호스트 프로필은 run.sh host로 실행해야 합니다.\n' >&2
   exit 1
 fi
 
 helm pull oci://ghcr.io/traefik/helm/traefik --version 43.0.0 -d "$tmp"
 (
   cd "$tmp"
-  sha256sum --check <<'PINS'
+  sha256sum --check <<'PIN'
 fe6468c289d9128b5d68c587d337630f04c28a8c0e4ad466add1134f91d21ba5  traefik-43.0.0.tgz
-PINS
-  if [[ ${CODENAME_TEST_MIXED:-} != 1 ]]; then
-    helm pull oci://quay.io/jetstack/charts/cert-manager --version v1.21.3 -d "$tmp"
-    sha256sum --check <<'PINS'
-9ec67938b2981d8b333af61b3fcf53e26b4f6f5deb7ccda3de4ea116bb373a17  cert-manager-v1.21.3.tgz
-PINS
-  fi
+PIN
 )
 create_namespace() {
   kubectl create -f - -o jsonpath='{.metadata.uid}' <<MANIFEST
@@ -129,8 +143,13 @@ uid=$(create_namespace "$ns")
 if [[ "$edge_ns" != "$ns" ]]; then edge_uid=$(create_namespace "$edge_ns"); fi
 printf '프로필=%s 네임스페이스=%s 운영자_네임스페이스=%s Gateway_API=%s\n' "$profile" "$ns" "$edge_ns" "${bundle:-없음}"
 
+# The ServiceAccount controller runs asynchronously after Namespace creation.
+k wait --for=create serviceaccount/default --timeout=30s
 k create -f "$fixtures/netcheck.yaml"
 k wait --for=condition=Ready pod/r3b-netclient pod/r3b-netcheck --timeout=90s
+if [[ ${R3B_DISPOSABLE_PROFILE:-} == 1 ]]; then
+  k exec r3b-netclient -- nslookup kubernetes.default.svc.cluster.local
+fi
 k exec r3b-netcheck -- touch /tmp/ready
 backend_ip=$(k get pod r3b-netcheck -o jsonpath='{.status.podIP}')
 k exec r3b-netclient -- wget -q -T 2 -O /dev/null "http://$backend_ip:8080/ready"
@@ -163,14 +182,10 @@ if [[ ${CODENAME_TEST_MIXED:-} == 1 ]]; then
     -CAcreateserial -extfile "$tmp/route.ext" -out "$tmp/route.pem" 2>/dev/null
   operator create secret tls r3b-tls --cert="$tmp/route.pem" --key="$tmp/route.key"
 else
-  cert="$ns-cert"
-  helm install "$cert" "$tmp/cert-manager-v1.21.3.tgz" -n "$edge_ns" \
-    --set crds.enabled=true --set crds.keep=false --set-string "global.leaderElection.namespace=$edge_ns" \
-    --set-string image.digest=sha256:9f4f96a33c7774cef24466fcd85031997531a03a8d117f151126baa8d1290dcc \
-    --set-string webhook.image.digest=sha256:055ac8e9de6a0ba6763794838fe38944acc650f68ebe1b01dd8be079e580f458 \
-    --set-string cainjector.image.digest=sha256:083d0e906f8eb44e255fe4ff817ae54e49f9ed82e22f1011bb4e9e4f4b8a641f \
-    --set-string startupapicheck.image.digest=sha256:1c519d4afca1413d1e4ccd78bdc756184418ab55a34569a3b3de39d32f9974e1 \
-    --wait --wait-for-jobs --timeout 180s
+  if [[ -z "${R3B_SHARED_CERT_MANAGER:-}" ]]; then
+    cert="$ns-cert"
+    python3 -I scripts/ci/k3s-prerequisites.py cert "$cert" "$edge_ns"
+  fi
   operator create secret tls r3b-ca --cert="$tmp/ca.pem" --key="$tmp/ca.key"
   operator create -f "$fixtures/tls.yaml"
   operator wait certificate/r3b-tls --for=condition=Ready --timeout=90s

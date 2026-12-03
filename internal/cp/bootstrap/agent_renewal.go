@@ -165,7 +165,7 @@ func (a agentAuthorityTx) activateRenewal(ctx context.Context, session work.ID) 
 	if len(a.cert.pending.Serial) == 0 {
 		return nil
 	}
-	if err := a.tx.ActivateCertificate(ctx, a.row, a.cert.pending, a.now); err != nil {
+	if err := a.tx.ActivateCertificate(ctx, a.row, a.cert.pending, a.now, a.now.Add(trust.RenewalOverlap)); err != nil {
 		return err
 	}
 	return a.tx.AuditRenewal(ctx, session, "activated")

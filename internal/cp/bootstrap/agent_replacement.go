@@ -12,7 +12,6 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
-	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 const (
@@ -98,7 +97,7 @@ func (r agentReplacementTx) Challenge(ctx context.Context, id work.ID) (signer.C
 
 func (r agentReplacementTx) PutChallenge(ctx context.Context, challenge signer.Challenge) error {
 	purpose := replaceReturn
-	if challenge.Mode == workcodec.SealRotate {
+	if challenge.Mode == agentwire.SealRotate {
 		purpose = replaceRotate
 	}
 	return r.tx.PutReplacementChallenge(ctx, postgres.ReplacementChallengeRow{
@@ -139,11 +138,11 @@ func (r agentReplacementTx) SaveIdentity(ctx context.Context, node trust.Identit
 	})
 }
 
-func replacementMode(purpose string) workcodec.SealMode {
+func replacementMode(purpose string) agentwire.SealMode {
 	if purpose == replaceRotate {
-		return workcodec.SealRotate
+		return agentwire.SealRotate
 	}
-	return workcodec.SealReturn
+	return agentwire.SealReturn
 }
 
 func (a agentAuthorityTx) rotation(ctx context.Context, verb cpipc.SessionVerb, req cpipc.AgentRequest) ([]byte, error) {

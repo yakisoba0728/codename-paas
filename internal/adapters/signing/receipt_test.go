@@ -55,6 +55,7 @@ func TestNodeReceiptVerification(t *testing.T) {
 			asAccepted(r, a)
 			r.ReceiptPhase, r.Code = workcodec.Rejected, "E-WORK-003"
 		}, phase: "Rejected", result: runtime.OutcomeRejected},
+		{name: "invalid result code", change: func(r *workcodec.Receipt, _ *ports.ReceiptAuthority) { r.Code = "invalid" }, failure: errcode.AGENT003},
 		{name: "forgery", forged: true, failure: errcode.AGENT003},
 		{name: "previous enrollment", change: func(r *workcodec.Receipt, _ *ports.ReceiptAuthority) { r.EnrollmentGeneration-- }, failure: errcode.AGENT003},
 		{name: "node mismatch", change: func(r *workcodec.Receipt, _ *ports.ReceiptAuthority) { r.AgentId = receiptID(7).String() }, failure: errcode.AGENT003},

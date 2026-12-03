@@ -119,8 +119,13 @@ func receiptResult(message *workcodec.Receipt, resource work.ResourceRef, outcom
 		return runtime.Receipt{}, errcode.AGENT003
 	}
 	result := runtime.Receipt{Resource: resource, Outcome: outcome}
-	if receiptCode.MatchString(message.Code) {
+	switch {
+	case message.Code == "", receiptCode.MatchString(message.Code):
 		result.Code = message.Code
+	case outcome == runtime.OutcomeUnknown && message.Code == "result-unknown":
+	case outcome == runtime.OutcomeRejected && message.Code == "execution-not-authorized":
+	default:
+		return runtime.Receipt{}, errcode.AGENT003
 	}
 	return result, nil
 }

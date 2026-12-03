@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
+
 	"github.com/codename-dev/codename/internal/agent/executor"
 	"github.com/codename-dev/codename/internal/agent/journal"
 	"github.com/codename-dev/codename/internal/agent/session"
@@ -394,6 +396,18 @@ func TestIdleRevocationClosesStream(t *testing.T) {
 		}
 	case <-time.After(time.Minute):
 		t.Fatal("idle stream survived beyond the revocation deadline")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stream := f.client.Open(ctx)
+	defer func() { _ = stream.CloseRequest(); _ = stream.CloseResponse() }()
+	hello := identity()
+	v.Apply(hello)
+	hello.JournalInstance, hello.JournalDigest, hello.ClientNonce = uuid(10), make([]byte, 32), make([]byte, 32)
+	must(t, stream.Send(hello))
+	if _, err := stream.Receive(); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("reconnect with the revoked certificate returned %v", err)
 	}
 }
 

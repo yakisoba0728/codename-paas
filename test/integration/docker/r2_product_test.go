@@ -110,7 +110,7 @@ func TestR2ProductProcesses(t *testing.T) {
 	var receipts, inbox int
 	f.query("SELECT count(*) FROM work_receipts", &receipts)
 	f.query("SELECT count(*) FROM receipt_inbox WHERE processed_at IS NOT NULL", &inbox)
-	if receipts != 2 || inbox != 5 {
+	if receipts != 2 || inbox != 6 {
 		t.Fatalf("receipts=%d inbox=%d", receipts, inbox)
 	}
 	effects := must(nodes[0].engine.ContainerList(ctx, client.ContainerListOptions{}))
@@ -499,7 +499,7 @@ func (f *r2Fixture) rejectInvalidReceipts() {
 			KeyId: hex.EncodeToString(keyDigest[:]), SessionChallenge: challenge[:], JournalCounter: 1, ReportSequence: 1}}
 	store := must(postgres.Open(f.ctx, f.dsns["gateway"], postgres.Gateway, 1))
 	defer store.Close()
-	for _, mode := range []string{"forged", "old-generation", "other-node"} {
+	for _, mode := range []string{"forged", "old-generation", "other-node", "invalid-code"} {
 		message := workcodec.Clone(base)
 		key := f.nodeKey
 		switch mode {
@@ -509,6 +509,8 @@ func (f *r2Fixture) rejectInvalidReceipts() {
 			message.AgentId = "00000000-0000-4000-8000-0000000000b6"
 			message.ReportProof.AgentId = message.AgentId
 			key = otherKey
+		case "invalid-code":
+			message.Code = "invalid"
 		}
 		message.ReportProof.Signature = ed25519.Sign(key, must(workcodec.SigningInput(message)))
 		if mode == "forged" {
@@ -516,10 +518,10 @@ func (f *r2Fixture) rejectInvalidReceipts() {
 		}
 		check(f.t, store.InsertReceipt(f.ctx, r2ID(r2Org), must(workcodec.Canonical(message))))
 	}
-	f.wait("three invalid receipt denials", func() bool {
+	f.wait("four invalid receipt denials", func() bool {
 		var denied int
 		f.query("SELECT count(*) FROM audit_events WHERE action='agent.receipt' AND result='denied'", &denied)
-		return denied == 3
+		return denied == 4
 	})
 	var proofs, progressed int
 	f.query("SELECT count(*) FROM work_receipts", &proofs)
@@ -528,7 +530,7 @@ func (f *r2Fixture) rejectInvalidReceipts() {
 		f.t.Fatalf("invalid receipts persisted=%d advanced=%d", proofs, progressed)
 	}
 	f.sql("DELETE FROM agent_progress_checkpoints")
-	f.t.Log("위조, 세대 불일치, 다른 노드 영수증 3건 거부, 단계 전진 0건")
+	f.t.Log("위조·이전 세대·다른 노드·잘못된 결과 코드 영수증 4건 거부, 단계 전진 0건")
 }
 
 func (f *r2Fixture) checkDatabaseGrants() {

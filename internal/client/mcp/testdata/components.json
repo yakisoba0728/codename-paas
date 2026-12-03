@@ -1,5 +1,32 @@
 {
   "schemas": {
+    "PlacementExplanation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtime", "basisGeneration", "decision", "desired", "available", "candidates", "slots"],
+      "properties": {
+        "runtime": {"type": "string", "const": "docker"},
+        "basisGeneration": {"type": "integer", "minimum": 1},
+        "decision": {"type": "string", "const": "decided"},
+        "desired": {"type": "integer", "minimum": 0},
+        "available": {"type": "integer", "minimum": 0},
+        "candidates": {"type": "array", "items": {"type": "object"}},
+        "slots": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["slot", "targetRef", "action", "order"],
+            "properties": {
+              "slot": {"type": "integer"},
+              "targetRef": {"type": "string"},
+              "action": {"enum": ["create", "keep", "replace", "move"]},
+              "order": {"type": "integer"},
+              "fromTargetRef": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
     "Generic": {"type": "object"},
     "Problem": {
       "type": "object",

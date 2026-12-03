@@ -145,20 +145,28 @@ func stepParams(key ports.StepKey) sqlgen.LockStepParams {
 }
 
 func (store *Store) lockStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey) (sqlgen.LockStepRow, error) {
+	step, _, err := store.lockStepMode(ctx, q, key, false)
+	return step, err
+}
+
+func (store *Store) lockStepMode(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, receipt bool) (sqlgen.LockStepRow, bool, error) {
 	state, err := store.lockOperation(ctx, q, key)
 	if err != nil {
-		return sqlgen.LockStepRow{}, err
+		return sqlgen.LockStepRow{}, false, err
 	}
 	step, err := q.LockStep(ctx, stepParams(key))
+	cancelling := state.Phase == sqlgen.OperationPhaseCancelling && state.CancelRequestedAt.Valid && !state.FinishedAt.Valid
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return step, errcode.RES001
+		return step, false, errcode.RES001
 	case err != nil:
-		return step, databaseError("could not lock work step", err)
+		return step, false, databaseError("could not lock work step", err)
 	case step.CompletedAt.Valid:
-		return step, ErrAlreadyDone
+		return step, false, ErrAlreadyDone
+	case cancelling && receipt:
+		return step, true, nil
 	default:
-		return step, runnableOperation(state)
+		return step, false, runnableOperation(state)
 	}
 }
 
@@ -263,17 +271,20 @@ func (store *Store) renewStep(ctx context.Context, q *sqlgen.Queries, fence port
 }
 
 func (store *Store) completeLocalStep(ctx context.Context, q *sqlgen.Queries, fence ports.LeaseFence, receipt ports.StepReceipt) error {
-	step, err := store.lockStep(ctx, q, fence.Key)
+	step, cancelling, err := store.lockStepMode(ctx, q, fence.Key, true)
 	if err != nil {
 		return err
 	}
 	if step.AgentID.Valid || !sameLease(step, fence) || receipt.WorkDigest != fence.WorkDigest {
+		if cancelling {
+			return errcode.WORK003
+		}
 		return ErrFenceLost
 	}
-	return finishStep(ctx, q, fence, receipt)
+	return finishStep(ctx, q, fence, receipt, cancelling)
 }
 
-func finishStep(ctx context.Context, q *sqlgen.Queries, fence ports.LeaseFence, receipt ports.StepReceipt) error {
+func finishStep(ctx context.Context, q *sqlgen.Queries, fence ports.LeaseFence, receipt ports.StepReceipt, cancelling bool) error {
 	key := fence.Key
 	outcome := receipt.Result.Outcome
 	switch outcome {
@@ -292,6 +303,8 @@ func finishStep(ctx context.Context, q *sqlgen.Queries, fence ports.LeaseFence, 
 		return databaseError("could not record work result", err)
 	case count != 1:
 		return ErrFenceLost
+	case cancelling:
+		return nil
 	case outcome == runtime.OutcomeUnknown:
 		return settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "result-unknown")
 	case outcome == runtime.OutcomeRejected:

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 
+	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
@@ -146,7 +147,7 @@ func (s *Store) ReleaseOperation(ctx context.Context, installation ports.ID, act
 			return databaseError("could not bind release operation scope", err)
 		}
 		row, err := q.ReadReleaseOperation(ctx, sqlgen.ReadReleaseOperationParams{
-			OrgID: org, ID: target, InstallationID: postgresID(installation),
+			OrgID: org, ID: target, InstallationID: postgresID(installation), ActorID: postgresID(work.ID(actor.ID())),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errcode.RES001
@@ -162,12 +163,12 @@ func (s *Store) ReleaseOperation(ctx context.Context, installation ports.ID, act
 
 func operationView(actor ports.Principal, operation ports.OperationID, install, org ports.ID, row sqlgen.ReadReleaseOperationRow) (ports.ReleaseOperation, error) {
 	ref := model.ScopeRef{InstallationID: install, OrganizationID: org, ProjectID: row.ProjectID.Bytes, EnvironmentID: row.EnvironmentID.Bytes}
-	scope, err := model.NewTenantScope(actor, work.ScopeEnvironment, ref)
+	scope, err := model.NewTenantScope(actor, scopeKind(ref), ref)
 	if err != nil {
 		return ports.ReleaseOperation{}, errcode.RES001
 	}
 	result := ports.ReleaseOperation{
-		Scope: scope, Subject: row.SubjectID.Bytes, SubjectKind: row.SubjectKind, Release: row.ReleaseID.Bytes, CreatedAt: row.CreatedAt.Time,
+		Scope: scope, Subject: presentedSupplySubject(model.Action(row.Action), row.SubjectID.Bytes, org), SubjectKind: row.SubjectKind, Release: row.ReleaseID.Bytes, CreatedAt: row.CreatedAt.Time,
 		Operation: model.Operation{
 			ID: operation, PlanID: row.PlanID.Bytes, Scope: ref, Action: model.Action(row.Action), Generation: 1,
 			Status: model.PhaseChange{Phase: model.OperationPhase(row.OPhase), Reason: model.OperationReason(row.Reason.String)},
@@ -248,6 +249,7 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 			Subject: row.SubjectID.Bytes, SubjectKind: row.SubjectKind, CreatedAt: row.CreatedAt.Time, Impact: row.Impact,
 			Operation: row.OperationID.Bytes, Release: row.ReleaseID.Bytes, Approval: row.ApprovalID.Bytes,
 		}
+		output.Subject = presentedSupplySubject(plan.Action, output.Subject, plan.Scope.OrganizationID)
 		output.Differences, err = presentPlanDiff(plan.Action, row.SanitizedDiff)
 		return err
 	})
@@ -255,16 +257,36 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 }
 
 func presentPlanDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRecord, error) {
-	switch action {
-	case deploy.RestartAction:
+	if action == deploy.ScaleAction {
+		var live []storedDeployment
+		if json.Unmarshal(raw, &live) == nil && len(live) == 1 && len(live[0].Differences) != 0 {
+			return live[0].Differences, nil
+		}
+	}
+	switch {
+	case ports.IsSupplyPlan(action):
+		var differences []ports.PlanDifferenceRecord
+		if json.Unmarshal(raw, &differences) != nil || len(differences) != 1 {
+			return nil, errcode.PLATFORM001
+		}
+		return differences, nil
+	case hierarchySubject(action) != "" || model.FleetPlan(action) || IsBackupConfiguration(action) || plans.EdgeConfiguration(action):
+		var differences []ports.PlanDifferenceRecord
+		if err := json.Unmarshal(raw, &differences); err != nil {
+			return nil, errcode.PLATFORM001
+		}
+		return differences, nil
+	case action == deploy.RestartAction:
 		return presentRestartDiff(raw)
-	case deploy.ResolveHeldAction:
+	case action == deploy.ResolveHeldAction:
 		var reviewed []deploymentHold
 		if json.Unmarshal(raw, &reviewed) != nil || len(reviewed) != 1 {
 			return nil, errcode.PLATFORM001
 		}
 		return []ports.PlanDifferenceRecord{{Component: "step-risk", Change: "replace",
 			Before: string(reviewed[0].Approved.Risk), After: string(reviewed[0].Current.Risk)}}, nil
+	case IsBackupJob(action):
+		return presentBackupJobDiff(action, raw)
 	default:
 		var review []storedDeployment
 		if err := json.Unmarshal(raw, &review); err != nil {
@@ -281,6 +303,20 @@ func presentPlanDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRec
 		}
 		return result, nil
 	}
+}
+
+func presentBackupJobDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRecord, error) {
+	var reviewed []backupJobReview
+	if json.Unmarshal(raw, &reviewed) != nil || len(reviewed) != 1 {
+		return nil, errcode.PLATFORM001
+	}
+	review := reviewed[0]
+	if action == BackupCreateAction {
+		return []ports.PlanDifferenceRecord{{Component: "backups", Reference: review.Policy, Change: "add",
+			After: review.Destination.String()}}, nil
+	}
+	return []ports.PlanDifferenceRecord{{Component: "backups", Reference: review.Backup, Change: "replace",
+		After: "sha256:" + review.Artifact.String()}}, nil
 }
 
 func presentRestartDiff(raw []byte) ([]ports.PlanDifferenceRecord, error) {

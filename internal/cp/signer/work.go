@@ -256,6 +256,9 @@ func prepareWork(ref ports.ApprovedStepRef, a WorkAuthority, p Proposal, now tim
 
 func (a WorkApproval) allows(ref ports.ApprovedStepRef, effect DesiredEffect) bool {
 	op, auth, plan := a.Operation.Operation, a.Operation.Authorization, a.Plan
+	if !op.Status.Phase.AllowsNewEffect() {
+		return false
+	}
 	return a.Writer == trust.API && effect.Writer == trust.API && op.ID == ref.Key.OperationID &&
 		op.Scope.OrganizationID == ref.Key.OrganizationID && a.Step == ref.Key.Step &&
 		op.Action != "" && op.Action == auth.Action && op.Action == plan.Action &&

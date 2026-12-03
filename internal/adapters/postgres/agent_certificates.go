@@ -5,7 +5,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
@@ -55,7 +54,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULL)`, postgresID(tx.scope.Org), postgresID(tx.
 	return databaseError("could not persist pending agent certificate", err)
 }
 
-func (tx *AgentTx) ActivateCertificate(ctx context.Context, identity AgentIdentityRow, candidate AgentCertificateRow, now time.Time) error {
+func (tx *AgentTx) ActivateCertificate(ctx context.Context, identity AgentIdentityRow, candidate AgentCertificateRow, now, overlapUntil time.Time) error {
 	org, agent := postgresID(tx.scope.Org), postgresID(tx.scope.Agent)
 	tag, err := tx.tx.Exec(ctx, `
 UPDATE agent_certificates SET activated_at=$4
@@ -72,7 +71,7 @@ WHERE org_id=$1 AND agent_id=$2 AND serial=$3 AND activated_at IS NULL AND revok
 UPDATE agent_certificates
 SET overlap_until=CASE WHEN serial=$3 AND expires_at>$4 THEN least(expires_at,$5) ELSE NULL END
 WHERE org_id=$1 AND agent_id=$2 AND (serial=$3 OR overlap_until>$4)`, org, agent, identity.Serial,
-		now, now.Add(trust.RenewalOverlap))
+		now, overlapUntil)
 	return databaseError("could not bound previous certificate overlap", err)
 }
 

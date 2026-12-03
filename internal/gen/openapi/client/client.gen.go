@@ -1255,6 +1255,48 @@ func (e OrganizationKind) Valid() bool {
 	}
 }
 
+// Defines values for PlacementExplanationDecision.
+const (
+	Decided     PlacementExplanationDecision = "decided"
+	Delegated   PlacementExplanationDecision = "delegated"
+	Unsupported PlacementExplanationDecision = "unsupported"
+)
+
+// Valid indicates whether the value is a known member of the PlacementExplanationDecision enum.
+func (e PlacementExplanationDecision) Valid() bool {
+	switch e {
+	case Decided:
+		return true
+	case Delegated:
+		return true
+	case Unsupported:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PlacementExplanationRuntime.
+const (
+	PlacementExplanationRuntimeDocker     PlacementExplanationRuntime = "docker"
+	PlacementExplanationRuntimeKubernetes PlacementExplanationRuntime = "kubernetes"
+	PlacementExplanationRuntimeSwarm      PlacementExplanationRuntime = "swarm"
+)
+
+// Valid indicates whether the value is a known member of the PlacementExplanationRuntime enum.
+func (e PlacementExplanationRuntime) Valid() bool {
+	switch e {
+	case PlacementExplanationRuntimeDocker:
+		return true
+	case PlacementExplanationRuntimeKubernetes:
+		return true
+	case PlacementExplanationRuntimeSwarm:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PlacementGroupKind.
 const (
 	PlacementGroupKindPlacementGroup PlacementGroupKind = "PlacementGroup"
@@ -1285,21 +1327,45 @@ func (e PlacementGroupDeclarationKind) Valid() bool {
 	}
 }
 
+// Defines values for PlacementSlotAction.
+const (
+	PlacementSlotActionCreate  PlacementSlotAction = "create"
+	PlacementSlotActionKeep    PlacementSlotAction = "keep"
+	PlacementSlotActionMove    PlacementSlotAction = "move"
+	PlacementSlotActionReplace PlacementSlotAction = "replace"
+)
+
+// Valid indicates whether the value is a known member of the PlacementSlotAction enum.
+func (e PlacementSlotAction) Valid() bool {
+	switch e {
+	case PlacementSlotActionCreate:
+		return true
+	case PlacementSlotActionKeep:
+		return true
+	case PlacementSlotActionMove:
+		return true
+	case PlacementSlotActionReplace:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PlanDifferenceChange.
 const (
-	Add     PlanDifferenceChange = "add"
-	Remove  PlanDifferenceChange = "remove"
-	Replace PlanDifferenceChange = "replace"
+	PlanDifferenceChangeAdd     PlanDifferenceChange = "add"
+	PlanDifferenceChangeRemove  PlanDifferenceChange = "remove"
+	PlanDifferenceChangeReplace PlanDifferenceChange = "replace"
 )
 
 // Valid indicates whether the value is a known member of the PlanDifferenceChange enum.
 func (e PlanDifferenceChange) Valid() bool {
 	switch e {
-	case Add:
+	case PlanDifferenceChangeAdd:
 		return true
-	case Remove:
+	case PlanDifferenceChangeRemove:
 		return true
-	case Replace:
+	case PlanDifferenceChangeReplace:
 		return true
 	default:
 		return false
@@ -3900,10 +3966,20 @@ type Placement struct {
 
 // PlacementCandidate defines model for PlacementCandidate.
 type PlacementCandidate struct {
-	Eligible    bool              `json:"eligible"`
+	Eligible bool `json:"eligible"`
+
+	// Reasons capacity-unverified는 정보성 사유이며 배치 적격 여부에 영향을 주지 않는다.
 	Reasons     []string          `json:"reasons"`
 	Reservation *ResourceQuantity `json:"reservation,omitempty"`
 	TargetRef   UID               `json:"targetRef"`
+}
+
+// PlacementDelegation defines model for PlacementDelegation.
+type PlacementDelegation struct {
+	Constraints struct {
+		NodeSelector *map[string]string `json:"nodeSelector,omitempty"`
+	} `json:"constraints"`
+	EligibleNodeCount int `json:"eligibleNodeCount"`
 }
 
 // PlacementExplain defines model for PlacementExplain.
@@ -3918,10 +3994,23 @@ type PlacementExplain struct {
 
 // PlacementExplanation defines model for PlacementExplanation.
 type PlacementExplanation struct {
-	Available  int                  `json:"available"`
-	Candidates []PlacementCandidate `json:"candidates"`
-	Desired    int                  `json:"desired"`
+	// Available 적격 슬롯 수.
+	Available         int                          `json:"available"`
+	BasisGeneration   Generation                   `json:"basisGeneration"`
+	Candidates        []PlacementCandidate         `json:"candidates"`
+	Decision          PlacementExplanationDecision `json:"decision"`
+	Delegation        *PlacementDelegation         `json:"delegation,omitempty"`
+	Desired           int                          `json:"desired"`
+	Runtime           PlacementExplanationRuntime  `json:"runtime"`
+	Slots             *[]PlacementSlot             `json:"slots,omitempty"`
+	UnsupportedReason *string                      `json:"unsupportedReason,omitempty"`
 }
+
+// PlacementExplanationDecision defines model for PlacementExplanation.Decision.
+type PlacementExplanationDecision string
+
+// PlacementExplanationRuntime defines model for PlacementExplanation.Runtime.
+type PlacementExplanationRuntime string
 
 // PlacementGroup defines model for PlacementGroup.
 type PlacementGroup struct {
@@ -3974,6 +4063,18 @@ type PlacementGroupStatus struct {
 	ObservedGeneration int                    `json:"observedGeneration"`
 	Phase              CommonPhase            `json:"phase"`
 }
+
+// PlacementSlot defines model for PlacementSlot.
+type PlacementSlot struct {
+	Action        PlacementSlotAction `json:"action"`
+	FromTargetRef *UID                `json:"fromTargetRef,omitempty"`
+	Order         int                 `json:"order"`
+	Slot          int                 `json:"slot"`
+	TargetRef     UID                 `json:"targetRef"`
+}
+
+// PlacementSlotAction defines model for PlacementSlot.Action.
+type PlacementSlotAction string
 
 // PlanDifference defines model for PlanDifference.
 type PlanDifference struct {
@@ -4034,17 +4135,20 @@ type ProbeHTTP struct {
 
 // Problem defines model for Problem.
 type Problem struct {
-	Code         string        `json:"code"`
-	Detail       string        `json:"detail"`
-	Errors       *[]FieldIssue `json:"errors,omitempty"`
-	Instance     string        `json:"instance"`
-	OperationRef *UID          `json:"operationRef,omitempty"`
-	Remedies     *[]Remedy     `json:"remedies,omitempty"`
-	RequestId    UID           `json:"requestId"`
-	Retryable    bool          `json:"retryable"`
-	Status       int           `json:"status"`
-	Title        string        `json:"title"`
-	Type         string        `json:"type"`
+	Code   string        `json:"code"`
+	Detail string        `json:"detail"`
+	Errors *[]FieldIssue `json:"errors,omitempty"`
+
+	// FirstAvailableCursor E-STREAM-001의 최초 가용 위치. 보존 레코드가 없으면 스트림의 현재 끝이다.
+	FirstAvailableCursor *Cursor   `json:"firstAvailableCursor,omitempty"`
+	Instance             string    `json:"instance"`
+	OperationRef         *UID      `json:"operationRef,omitempty"`
+	Remedies             *[]Remedy `json:"remedies,omitempty"`
+	RequestId            UID       `json:"requestId"`
+	Retryable            bool      `json:"retryable"`
+	Status               int       `json:"status"`
+	Title                string    `json:"title"`
+	Type                 string    `json:"type"`
 }
 
 // ProgressRecord defines model for ProgressRecord.
@@ -5217,6 +5321,24 @@ type PreconditionRequired = Problem
 
 // RateLimited defines model for RateLimited.
 type RateLimited = Problem
+
+// StreamCursorGone defines model for StreamCursorGone.
+type StreamCursorGone struct {
+	Code   any           `json:"code"`
+	Detail string        `json:"detail"`
+	Errors *[]FieldIssue `json:"errors,omitempty"`
+
+	// FirstAvailableCursor E-STREAM-001의 최초 가용 위치. 보존 레코드가 없으면 스트림의 현재 끝이다.
+	FirstAvailableCursor Cursor    `json:"firstAvailableCursor"`
+	Instance             string    `json:"instance"`
+	OperationRef         *UID      `json:"operationRef,omitempty"`
+	Remedies             *[]Remedy `json:"remedies,omitempty"`
+	RequestId            UID       `json:"requestId"`
+	Retryable            bool      `json:"retryable"`
+	Status               any       `json:"status"`
+	Title                string    `json:"title"`
+	Type                 string    `json:"type"`
+}
 
 // TooLarge defines model for TooLarge.
 type TooLarge = Problem
@@ -28161,7 +28283,7 @@ type StreamOperationResponse struct {
 	// ApplicationproblemJSON406 the response for an HTTP 406 `application/problem+json` response
 	ApplicationproblemJSON406 *NotAcceptable
 	// ApplicationproblemJSON410 the response for an HTTP 410 `application/problem+json` response
-	ApplicationproblemJSON410 *Gone
+	ApplicationproblemJSON410 *StreamCursorGone
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
 	ApplicationproblemJSON429 *RateLimited
 	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
@@ -28200,7 +28322,7 @@ func (r StreamOperationResponse) GetApplicationproblemJSON406() *NotAcceptable {
 }
 
 // GetApplicationproblemJSON410 returns the response for an HTTP 410 `application/problem+json` response
-func (r StreamOperationResponse) GetApplicationproblemJSON410() *Gone {
+func (r StreamOperationResponse) GetApplicationproblemJSON410() *StreamCursorGone {
 	return r.ApplicationproblemJSON410
 }
 
@@ -33050,7 +33172,7 @@ type GetAppLogsResponse struct {
 	// ApplicationproblemJSON406 the response for an HTTP 406 `application/problem+json` response
 	ApplicationproblemJSON406 *NotAcceptable
 	// ApplicationproblemJSON410 the response for an HTTP 410 `application/problem+json` response
-	ApplicationproblemJSON410 *Gone
+	ApplicationproblemJSON410 *StreamCursorGone
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
 	ApplicationproblemJSON429 *RateLimited
 	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
@@ -33094,7 +33216,7 @@ func (r GetAppLogsResponse) GetApplicationproblemJSON406() *NotAcceptable {
 }
 
 // GetApplicationproblemJSON410 returns the response for an HTTP 410 `application/problem+json` response
-func (r GetAppLogsResponse) GetApplicationproblemJSON410() *Gone {
+func (r GetAppLogsResponse) GetApplicationproblemJSON410() *StreamCursorGone {
 	return r.ApplicationproblemJSON410
 }
 
@@ -46616,7 +46738,7 @@ func ParseStreamOperationResponse(rsp *http.Response) (*StreamOperationResponse,
 		response.ApplicationproblemJSON406 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 410:
-		var dest Gone
+		var dest StreamCursorGone
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -51453,7 +51575,7 @@ func ParseGetAppLogsResponse(rsp *http.Response) (*GetAppLogsResponse, error) {
 		response.ApplicationproblemJSON406 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 410:
-		var dest Gone
+		var dest StreamCursorGone
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

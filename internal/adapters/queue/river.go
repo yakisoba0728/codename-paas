@@ -25,6 +25,7 @@ const (
 )
 
 type RiverConfig struct {
+	BackupOnly            bool
 	JobTimeout            time.Duration
 	RescueStuckJobsAfter  time.Duration
 	PollInterval          time.Duration
@@ -94,11 +95,17 @@ func (job stepDelivery) notice() ports.DispatchNotice {
 	}
 }
 
+const backupQueue = "backup"
+
 func (r *River) Enqueue(ctx context.Context, tx pgx.Tx, n ports.DispatchNotice) error {
+	queue := river.QueueDefault
+	if n.BackupJob {
+		queue = backupQueue
+	}
 	_, err := r.publisher.InsertTx(ctx, tx, stepDelivery{
 		OrgID: n.OrganizationID, OutboxID: n.OutboxID, OperationID: ports.ID(n.OperationID),
 		Step: n.Step, Generation: n.TrustGeneration,
-	}, &river.InsertOpts{MaxAttempts: maxAttempts, UniqueOpts: river.UniqueOpts{
+	}, &river.InsertOpts{Queue: queue, MaxAttempts: maxAttempts, UniqueOpts: river.UniqueOpts{
 		ByArgs:  true,
 		ByState: append(rivertype.UniqueOptsByStateDefault(), rivertype.JobStateCancelled, rivertype.JobStateDiscarded),
 	}})
@@ -153,9 +160,13 @@ func (r *River) consumerConfig(handler ports.DispatchHandler) *river.Config {
 		river.AddWorker(workers, periodicWorker[registryCollection]{run: r.config.CollectRegistryImages})
 		periodic = append(periodic, periodicInterval(24*time.Hour, registryCollection{}))
 	}
+	queue := river.QueueDefault
+	if r.config.BackupOnly {
+		queue = backupQueue
+	}
 	return &river.Config{
 		Schema: schema, Logger: r.config.Logger, Workers: workers, PeriodicJobs: periodic,
-		Queues:     map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: r.config.Concurrency}},
+		Queues:     map[string]river.QueueConfig{queue: {MaxWorkers: r.config.Concurrency}},
 		JobTimeout: r.config.JobTimeout, RescueStuckJobsAfter: r.config.RescueStuckJobsAfter,
 		FetchPollInterval: r.config.PollInterval,
 	}

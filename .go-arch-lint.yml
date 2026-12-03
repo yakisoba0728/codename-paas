@@ -583,6 +583,8 @@ deps:
     - domain-policy
     - domain-audit
     - domain-recovery
+    - domain-observability
+    - domain-secrets
     canUse:
     - pgx
   queue:
@@ -716,6 +718,7 @@ deps:
     mayDependOn:
     - cp-ipc
     - cp-worker
+    - cp-rest
     - runtime-conformance
     - exec
     - fixtures
@@ -779,6 +782,7 @@ deps:
     - node-network
     - node-secrets
     canUse:
+    - crypto
     - testcontainers
     - docker-sdk
     - kube-sdk

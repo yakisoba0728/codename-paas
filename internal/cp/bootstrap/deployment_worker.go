@@ -2,6 +2,8 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
@@ -85,8 +87,12 @@ func issueDeployment(ctx context.Context, store *postgres.Store, principal ports
 	}
 	bounded, cancel := context.WithDeadline(ctx, fence.ExpiresAt)
 	defer cancel()
-	return issuer.IssueDeploymentStep(bounded, ApprovedDeploymentStep{
-		Reference: ports.ApprovedStepRef{Key: key, Fence: fence}, Scope: effect.Scope, Stage: effect.Stage,
+	return runCancellableDeployment(bounded, func(poll context.Context) error {
+		return store.CheckRunningOperation(poll, key)
+	}, func(run context.Context) error {
+		return issuer.IssueDeploymentStep(run, ApprovedDeploymentStep{
+			Reference: ports.ApprovedStepRef{Key: key, Fence: fence}, Scope: effect.Scope, Stage: effect.Stage,
+		})
 	})
 }
 
@@ -113,5 +119,46 @@ func (i productDeploymentIssuer) IssueDeploymentStep(ctx context.Context, step A
 		return err
 	}
 	_, err := i.signer.SignApprovedStep(ctx, ref)
+	return err
+}
+
+func runCancellableDeployment(ctx context.Context, check func(context.Context) error, run func(context.Context) error) error {
+	if err := check(ctx); err != nil {
+		return err
+	}
+	effect, stop := context.WithCancel(ctx)
+	defer stop()
+	polling := make(chan error, 1)
+	go func() {
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-effect.Done():
+				polling <- nil
+				return
+			case <-ticker.C:
+				bounded, cancel := context.WithTimeout(effect, 2*time.Second)
+				err := check(bounded)
+				cancel()
+				if err != nil {
+					if effect.Err() != nil {
+						err = nil
+					}
+					stop()
+					polling <- err
+					return
+				}
+			}
+		}
+	}()
+	err := run(effect)
+	stop()
+	if cause := <-polling; cause != nil {
+		if errors.Is(err, context.Canceled) || err == nil {
+			return cause
+		}
+		return errors.Join(err, cause)
+	}
 	return err
 }
