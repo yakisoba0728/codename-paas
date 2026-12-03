@@ -20,46 +20,6 @@ func (q *Queries) BindObjectIndex(ctx context.Context, id pgtype.UUID) error {
 	return err
 }
 
-const bindStepUpSession = `-- name: BindStepUpSession :exec
-SELECT set_config('app.session_id', $1::uuid::text, true)
-`
-
-func (q *Queries) BindStepUpSession(ctx context.Context, sessionID pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, bindStepUpSession, sessionID)
-	return err
-}
-
-const consumeBoundStepUp = `-- name: ConsumeBoundStepUp :execrows
-INSERT INTO mfa_consumptions (challenge_id, session_id)
-SELECT challenge.id, challenge.session_id FROM step_up_challenges challenge
-WHERE challenge.id = $1 AND challenge.session_id = $2 AND challenge.operation_id = $3 AND challenge.verified_at IS NOT NULL
-    AND challenge.proof_mac = $4::bytea AND challenge.request_digest = $5::bytea
-    AND challenge.proof_expires_at > clock_timestamp()
-ON CONFLICT (challenge_id) DO NOTHING
-`
-
-type ConsumeBoundStepUpParams struct {
-	ID            pgtype.UUID
-	SessionID     pgtype.UUID
-	OperationID   string
-	ProofMac      []byte
-	RequestDigest []byte
-}
-
-func (q *Queries) ConsumeBoundStepUp(ctx context.Context, arg ConsumeBoundStepUpParams) (int64, error) {
-	result, err := q.db.Exec(ctx, consumeBoundStepUp,
-		arg.ID,
-		arg.SessionID,
-		arg.OperationID,
-		arg.ProofMac,
-		arg.RequestDigest,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const consumeChangePlan = `-- name: ConsumeChangePlan :execrows
 UPDATE change_plans p SET phase = 'Applied'
 WHERE p.org_id = $1 AND p.id = $2 AND p.plan_digest = $3 AND p.actor_id = $4 AND p.phase IN ('Ready','AwaitingApproval')

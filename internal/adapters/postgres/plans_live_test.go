@@ -374,15 +374,23 @@ func (db *tenantTx) consumeApprovalFixture(ctx context.Context, id model.Challen
 	if db.session.scope.Subject().ID() != session.Subject || id == (model.ChallengeID{}) {
 		return ports.StepUpReceipt{}, errcode.AUTH003
 	}
-	if err := db.queries.BindStepUpSession(ctx, postgresID(session.ID)); err != nil {
+	if err := db.queries.BindIdentitySession(ctx, postgresID(session.ID)); err != nil {
 		return ports.StepUpReceipt{}, err
 	}
-	count, err := db.queries.ConsumeBoundStepUp(ctx, sqlgen.ConsumeBoundStepUpParams{
-		ID: postgresID(work.ID(id)), SessionID: postgresID(session.ID), OperationID: string(intent.Action),
-		ProofMac: mac[:], RequestDigest: intent.Digest[:],
+	challenge, err := db.queries.FindStepUpProof(ctx, mac[:])
+	if err != nil {
+		return ports.StepUpReceipt{}, err
+	}
+	now := time.Now()
+	if challenge.ID != postgresID(work.ID(id)) || challenge.SessionID != postgresID(session.ID) ||
+		digestValue(challenge.RequestDigest) != intent.Digest || !challenge.ProofExpiresAt.Time.After(now) {
+		return ports.StepUpReceipt{}, errcode.AUTH003
+	}
+	count, err := db.queries.ConsumeStepUpProof(ctx, sqlgen.ConsumeStepUpProofParams{
+		ChallengeID: challenge.ID, SessionID: challenge.SessionID, ConsumedAt: timestamp(now),
 	})
 	if err == nil && count != 1 {
 		return ports.StepUpReceipt{}, errcode.AUTH003
 	}
-	return ports.StepUpReceipt{ChallengeID: id, ConsumedAt: time.Now()}, err
+	return ports.StepUpReceipt{ChallengeID: id, ConsumedAt: now}, err
 }

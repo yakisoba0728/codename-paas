@@ -162,14 +162,3 @@ WHERE a.org_id = sqlc.arg(org_id) AND o.installation_id = sqlc.arg(installation_
     AND (sqlc.narg(before_time)::timestamptz IS NULL OR
         (p.created_at, a.id) < (sqlc.narg(before_time), sqlc.narg(before_id)::uuid))
 ORDER BY p.created_at DESC, a.id DESC LIMIT sqlc.arg(page_limit);
-
--- name: BindStepUpSession :exec
-SELECT set_config('app.session_id', sqlc.arg(session_id)::uuid::text, true);
-
--- name: ConsumeBoundStepUp :execrows
-INSERT INTO mfa_consumptions (challenge_id, session_id)
-SELECT challenge.id, challenge.session_id FROM step_up_challenges challenge
-WHERE challenge.id = $1 AND challenge.session_id = $2 AND challenge.operation_id = $3 AND challenge.verified_at IS NOT NULL
-    AND challenge.proof_mac = sqlc.arg(proof_mac)::bytea AND challenge.request_digest = sqlc.arg(request_digest)::bytea
-    AND challenge.proof_expires_at > clock_timestamp()
-ON CONFLICT (challenge_id) DO NOTHING;
