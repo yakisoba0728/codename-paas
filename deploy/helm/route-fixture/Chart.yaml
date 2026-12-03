@@ -1,0 +1,5 @@
+apiVersion: v2
+name: route-fixture
+description: IR-0 namespaced HTTP route fixture
+type: application
+version: 0.1.0

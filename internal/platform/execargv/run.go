@@ -38,8 +38,10 @@ type Policy struct {
 
 // ApprovedExecutable binds a trusted program to a fixed execution policy.
 type ApprovedExecutable struct {
-	path   string
-	policy Policy
+	path      string
+	program   os.FileInfo
+	directory os.FileInfo
+	policy    Policy
 }
 
 // Approve accepts paths from trusted product wiring. It rejects shell entry
@@ -50,28 +52,47 @@ func Approve(policy Policy) (ApprovedExecutable, error) {
 		return ApprovedExecutable{}, ErrPolicy
 	}
 	path, err := filepath.EvalSymlinks(policy.Path)
-	if err != nil || !nativeExecutable(path) {
+	if err != nil {
+		return ApprovedExecutable{}, ErrPolicy
+	}
+	program, err := os.Lstat(path)
+	if err != nil || !trustedDirectory(filepath.Dir(path)) || !nativeExecutable(path, program) {
 		return ApprovedExecutable{}, ErrPolicy
 	}
 	directory, err := filepath.EvalSymlinks(policy.Directory)
-	if err != nil || !isDirectory(directory) || !validEnv(policy.Env) {
+	if err != nil || !validEnv(policy.Env) || !trustedDirectory(directory) {
+		return ApprovedExecutable{}, ErrPolicy
+	}
+	workingDir, err := os.Lstat(directory)
+	if err != nil || !workingDir.IsDir() {
 		return ApprovedExecutable{}, ErrPolicy
 	}
 	policy.Directory = directory
 	policy.Env = slices.Clone(policy.Env)
-	return ApprovedExecutable{path: path, policy: policy}, nil
+	return ApprovedExecutable{path: path, program: program, directory: workingDir, policy: policy}, nil
 }
 
 func absolute(path string) bool {
 	return filepath.IsAbs(path) && filepath.Clean(path) == path && validate.Text(path, 4096) == nil
 }
 
-func isDirectory(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
+// A sticky ancestor such as /tmp protects the next trusted directory entry.
+func trustedDirectory(path string) bool {
+	for directory := path; ; directory = filepath.Dir(directory) {
+		info, err := os.Lstat(directory)
+		if err != nil || !info.IsDir() || !validate.OwnedByRootOrUser(info) {
+			return false
+		}
+		if info.Mode().Perm()&0o022 != 0 && (directory == path || info.Mode()&os.ModeSticky == 0) {
+			return false
+		}
+		if filepath.Dir(directory) == directory {
+			return true
+		}
+	}
 }
 
-func nativeExecutable(path string) bool {
+func nativeExecutable(path string, info os.FileInfo) bool {
 	switch strings.ToLower(strings.TrimSuffix(filepath.Base(path), ".exe")) {
 	case "sh", "bash", "ash", "dash", "zsh", "fish", "ksh", "csh", "tcsh", "busybox", "cmd", "powershell", "pwsh", "env":
 		return false
@@ -82,8 +103,8 @@ func nativeExecutable(path string) bool {
 	}
 	defer func() { _ = root.Close() }()
 	base := filepath.Base(path)
-	info, err := root.Lstat(base)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 || info.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
+	if !info.Mode().IsRegular() || !validate.OwnedByRootOrUser(info) || info.Mode().Perm()&0o022 != 0 ||
+		info.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
 		return false
 	}
 	file, err := root.Open(base)
@@ -91,6 +112,10 @@ func nativeExecutable(path string) bool {
 		return false
 	}
 	defer func() { _ = file.Close() }()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return false
+	}
 	var magic [4]byte
 	_, err = io.ReadFull(file, magic[:])
 	if err != nil {
@@ -141,7 +166,7 @@ type Result struct {
 
 // Run executes one argv within the approved process and output budgets.
 func (executable ApprovedExecutable) Run(ctx context.Context, stdin []byte, args ...string) (Result, error) {
-	if executable.path == "" {
+	if executable.program == nil {
 		return Result{}, ErrPolicy
 	}
 	if len(stdin) > 1<<20 {
@@ -150,6 +175,9 @@ func (executable ApprovedExecutable) Run(ctx context.Context, stdin []byte, args
 	args = slices.Clone(args)
 	if !validArgs(args) || !executable.policy.AllowArgs(slices.Clone(args)) {
 		return Result{}, ErrArgs
+	}
+	if !executable.unchanged() {
+		return Result{}, ErrPolicy
 	}
 	ctx, stop := context.WithTimeout(ctx, executable.policy.Timeout)
 	defer stop()
@@ -172,6 +200,18 @@ func (executable ApprovedExecutable) Run(ctx context.Context, stdin []byte, args
 		return Result{}, failure{err}
 	}
 	return Result{Stdout: output.stdout.Bytes(), Stderr: output.stderr.Bytes()}, nil
+}
+
+func (executable ApprovedExecutable) unchanged() bool {
+	program, err := os.Lstat(executable.path)
+	if err != nil || !os.SameFile(program, executable.program) ||
+		program.Mode() != executable.program.Mode() || program.Size() != executable.program.Size() ||
+		program.ModTime() != executable.program.ModTime() || !validate.OwnedByRootOrUser(program) {
+		return false
+	}
+	directory, err := os.Lstat(executable.policy.Directory)
+	return err == nil && os.SameFile(directory, executable.directory) &&
+		trustedDirectory(executable.policy.Directory) && trustedDirectory(filepath.Dir(executable.path))
 }
 
 type failure struct{ error }

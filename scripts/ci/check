@@ -20,6 +20,7 @@ preflight() {
         return 2
     fi
     command -v python3 flock git gcc >/dev/null
+    python3 -I "$quality/dependencies.py"
     printf '커밋 %s, Go %s\n' "$(git rev-parse HEAD)" "$required"
 }
 
@@ -169,7 +170,9 @@ run() {
         gen-sql) test/integration/postgres/sqlc generate ;;
         check-sql-generated) test/integration/postgres/sqlc check ;;
         test-migrations) test_migrations ;;
-        test-docker|test-k3s|test-providers|test-e2e|test-upgrade-restore|ci-nightly|ci-rc|ci-clean)
+        test-docker) python3 -I scripts/ci/live-labs.py "$evidence" postgres dind ;;
+        test-k3s) python3 -I scripts/ci/live-labs.py "$evidence" k3s ;;
+        test-providers|test-e2e|test-upgrade-restore|ci-nightly|ci-rc|ci-clean)
             unavailable "$1" ;;
         *) printf '알 수 없는 게이트 %s\n' "$1" >&2; return 2 ;;
     esac
@@ -180,7 +183,7 @@ round_zero() {
     if [[ -n ${CI_BASE:-} ]]; then
         python3 -I "$quality/test-changes.py" "$CI_BASE"
     fi
-    for gate in ci-preflight vet lint build check-generated check-contracts check-sql-generated arch-lint test-regression test-migrations test-race boot-smoke vuln sec; do
+    for gate in ci-preflight vet lint build check-generated check-contracts check-sql-generated arch-lint test-regression test-migrations test-race boot-smoke test-docker test-k3s vuln sec; do
         run "$gate"
     done
     run sbom
@@ -188,7 +191,7 @@ round_zero() {
 
 target=${1:?게이트 이름을 지정하세요.}
 case "$target" in
-    ci-pr|ci-round|cover|test-race|test-migrations|vuln|scan-security)
+    ci-pr|ci-round|cover|test-race|test-migrations|test-docker|test-k3s|vuln|scan-security)
         mkdir -p dist/ci
         evidence=$(mktemp -d dist/ci/run.XXXXXXXX)
         printf '게이트 증거 %s\n' "$evidence"

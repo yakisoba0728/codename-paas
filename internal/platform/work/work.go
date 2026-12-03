@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+
+	"github.com/codename-dev/codename/internal/platform/validate"
 )
 
 type ID [16]byte
@@ -85,23 +87,10 @@ type TypedAction interface {
 
 func ParseID(value string) (ID, error) {
 	var id ID
-	if len(value) != 36 || value[8] != '-' || value[13] != '-' || value[18] != '-' || value[23] != '-' {
+	if validate.UUID(value) != nil {
 		return ID{}, errors.New("invalid UUID")
 	}
-	var encoded [32]byte
-	i := 0
-	for offset := range len(value) {
-		if offset == 8 || offset == 13 || offset == 18 || offset == 23 {
-			continue
-		}
-		c := value[offset]
-		if !strings.ContainsRune("0123456789abcdef", rune(c)) {
-			return ID{}, errors.New("invalid UUID")
-		}
-		encoded[i] = c
-		i++
-	}
-	_, err := hex.Decode(id[:], encoded[:])
+	_, err := hex.Decode(id[:], []byte(strings.ReplaceAll(value, "-", "")))
 	return id, err
 }
 

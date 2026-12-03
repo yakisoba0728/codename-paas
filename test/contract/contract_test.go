@@ -167,6 +167,12 @@ func TestUnexposedStrictResponse(t *testing.T) {
 	if code := body.(map[string]any)["code"]; code != "E-RES-001" {
 		t.Fatalf("code = %s", code)
 	}
+	problem := body.(map[string]any)
+	if problem["type"] != "https://docs.codename.example/problems/E-RES-001" ||
+		problem["instance"] != "urn:uuid:"+problem["requestId"].(string) ||
+		rec.Header().Get("X-Request-ID") != problem["requestId"] {
+		t.Fatalf("inconsistent problem identity: %v", problem)
+	}
 }
 
 //go:embed testdata/*.json

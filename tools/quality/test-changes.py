@@ -8,7 +8,6 @@ import subprocess
 import sys
 
 
-ASSERTION = re.compile(r"\b(?:[\w]+\.)?(?:[Tt]?(?:Fatalf?|Errorf?)|assert\.[\w]+|require\.[\w]+|[aA]ssert[A-Z]\w*|[rR]equire[A-Z]\w*)\(")
 REASON = re.compile(r"^Test change reason:[ \t]*(\S.*)$", re.IGNORECASE | re.MULTILINE)
 
 
@@ -24,8 +23,10 @@ def candidates(base):
             path = line[6:]
         elif line.startswith("--- "):
             path = ""
-        elif path and line.startswith("-") and ASSERTION.search(line[1:]):
-            yield f"{path}: 제거되거나 수정된 단언 후보"
+        elif path and line.startswith("-"):
+            removed = line[1:].strip()
+            if removed and not removed.startswith("//") and removed not in {"{", "}", ")", "},", "),"}:
+                yield f"{path}: 기존 시험 로직 삭제 또는 변경"
 
     changes = git("diff", "--no-renames", "--name-status", "-z", base, "--")
     entries = iter(changes.rstrip("\0").split("\0") if changes else [])
@@ -33,7 +34,7 @@ def candidates(base):
         parts = Path(path).parts
         if status.startswith("D") and {"corpus", "fixtures"}.intersection(parts):
             yield f"{path}: 코퍼스/픽스처 삭제"
-        golden = path.endswith((".golden", ".snap")) or "golden" in parts
+        golden = path.endswith((".golden", ".snap")) or {"golden", "testdata", "corpus"}.intersection(parts)
         if golden and status[0] in "MDT":
             yield f"{path}: 기존 골든 파일 변경"
 

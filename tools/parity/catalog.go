@@ -136,7 +136,7 @@ func (m MCP) validate(read bool) error {
 	switch m.Exposure {
 	case "tool":
 		if !toolName.MatchString(m.Name) || m.Reason != "" || len(m.Toolset) == 0 ||
-			!unique(m.Toolset) || slices.Contains(m.Toolset, "read") != read {
+			!unique(m.Toolset) || !validToolsets(m.Toolset) || slices.Contains(m.Toolset, "read") != read {
 			return errors.New("invalid MCP tool name, toolset or risk mapping")
 		}
 	case "excluded", "deferred":
@@ -194,4 +194,13 @@ func Compare(spec, surface Catalog) error {
 		problems = append(problems, fmt.Errorf("%s: absent from OpenAPI", id))
 	}
 	return errors.Join(problems...)
+}
+
+func validToolsets(toolsets []string) bool {
+	for _, name := range toolsets {
+		if !slices.Contains([]string{"read", "deploy", "config", "routes", "servers", "backups"}, name) {
+			return false
+		}
+	}
+	return true
 }

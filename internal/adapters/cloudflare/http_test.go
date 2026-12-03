@@ -44,7 +44,7 @@ func (l localEgress) Do(ctx context.Context, _ egress.ApprovedDestination, input
 	if err != nil {
 		return egress.BoundedResponse{}, err
 	}
-	req.Header = input.Header.Clone()
+	req.Header = http.Header(input.Header).Clone()
 	resp, err := l.server.Client().Do(req)
 	if err != nil {
 		return egress.BoundedResponse{}, err

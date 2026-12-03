@@ -24,9 +24,9 @@ import (
 )
 
 const (
-	dindImage    = "docker.io/library/docker:29.10.1-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679"
-	busyboxImage = "docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
-	maxArchive   = 32 << 20
+	OCIImage   = "docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+	dindImage  = "docker.io/library/docker:29.10.1-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679"
+	maxArchive = 32 << 20
 )
 
 type DinDOptions struct {
@@ -160,12 +160,12 @@ func (lab dockerRun) dindNode(index int, imageID, archive, socketDir string) (Di
 }
 
 func (lab dockerRun) saveBusybox(path string) (string, error) {
-	image, err := lab.client.ImageInspect(lab.ctx, busyboxImage)
+	image, err := lab.client.ImageInspect(lab.ctx, OCIImage)
 	if err != nil {
-		if err := lab.provider.PullImage(lab.ctx, busyboxImage); err != nil {
+		if err := lab.provider.PullImage(lab.ctx, OCIImage); err != nil {
 			return "", err
 		}
-		image, err = lab.client.ImageInspect(lab.ctx, busyboxImage)
+		image, err = lab.client.ImageInspect(lab.ctx, OCIImage)
 		if err != nil {
 			return "", err
 		}

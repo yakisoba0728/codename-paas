@@ -51,6 +51,9 @@ func argvPolicy(t *testing.T) Policy {
 		t.Fatal(err)
 	}
 	directory := t.TempDir()
+	if err := os.Chmod(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	path = filepath.Join(directory, "argv-fixture")
 	if err := os.WriteFile(path, binary, 0o700); err != nil {
 		t.Fatal(err)
@@ -161,5 +164,34 @@ func TestSecurity_ExecutablePolicy(t *testing.T) {
 	}
 	if _, err := (ApprovedExecutable{}).Run(t.Context(), nil); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("zero executable: %v", err)
+	}
+}
+
+func TestSecurity_ApprovedPathIdentity(t *testing.T) {
+	policy := argvPolicy(t)
+	executable, err := Approve(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(policy.Path, policy.Path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(policy.Path+".old", policy.Path+".link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(policy.Path+".link", policy.Path); err != nil {
+		t.Fatal(err)
+	}
+	_, err = executable.Run(t.Context(), nil, "-test.run=^TestArgvChild$", "--", "--argv-fixture", "echo", "fixture")
+	if !errors.Is(err, ErrPolicy) {
+		t.Fatalf("approved executable path changed: %v", err)
+	}
+	if err := os.Chmod(policy.Directory, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(policy.Directory, 0o700) }()
+	policy.Path += ".old"
+	if _, err := Approve(policy); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("untrusted working directory accepted: %v", err)
 	}
 }

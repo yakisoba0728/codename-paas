@@ -13,14 +13,16 @@ func main() {
 	specPath := flag.String("openapi", "api/openapi/openapi.yaml", "OpenAPI 3.1 document")
 	catalogPath := flag.String("catalog", "test/contract/testdata/catalog.json", "independent surface catalog")
 	blueprintPath := flag.String("blueprint", "", "implementation blueprint with the REST operation table")
+	architecturePath := flag.String("architecture", "test/contract/testdata/architecture-a9.1.md", "A.9.1 operation table")
+	prdPath := flag.String("prd", "test/contract/testdata/prd-feature-ids.txt", "PRD feature IDs")
 	snapshot := flag.Bool("snapshot", false, "emit the OpenAPI surface catalog as JSON")
 	flag.Parse()
-	if err := run(*specPath, *catalogPath, *blueprintPath, *snapshot); err != nil {
+	if err := run(*specPath, *catalogPath, *blueprintPath, *architecturePath, *prdPath, *snapshot); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(specPath, catalogPath, blueprintPath string, snapshot bool) error {
+func run(specPath, catalogPath, blueprintPath, architecturePath, prdPath string, snapshot bool) error {
 	specFile, err := openInput(specPath)
 	if err != nil {
 		return err
@@ -39,6 +41,9 @@ func run(specPath, catalogPath, blueprintPath string, snapshot bool) error {
 		encoder := json.NewEncoder(os.Stdout)
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(spec)
+	}
+	if err := validateArchitecture(spec, architecturePath, prdPath); err != nil {
+		return err
 	}
 	catalogFile, err := openInput(catalogPath)
 	if err != nil {
@@ -72,4 +77,18 @@ func validateBlueprint(catalog Catalog, path string) error {
 	}
 	defer func() { _ = file.Close() }()
 	return checkBlueprint(catalog, file)
+}
+
+func validateArchitecture(catalog Catalog, architecturePath, prdPath string) error {
+	architecture, err := openInput(architecturePath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = architecture.Close() }()
+	prd, err := openInput(prdPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = prd.Close() }()
+	return checkArchitecture(catalog, architecture, prd)
 }

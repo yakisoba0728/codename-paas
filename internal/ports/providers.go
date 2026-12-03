@@ -155,24 +155,6 @@ func (m *joinMaterialState) take(ref EnrollmentRef) (secretvalue.Value, error) {
 	return value, nil
 }
 
-type ApprovedDestination struct {
-	Host    Hostname
-	Address netip.AddrPort
-}
-
-type BoundedRequest struct {
-	Method           string
-	Path             string
-	Body             []byte
-	MaxResponseBytes int64
-}
-
-type BoundedResponse struct {
-	Status     int
-	Body       []byte
-	RetryAfter time.Duration
-}
-
 type VerifiedDelivery struct {
 	Source     SourceConnectionRef
 	DeliveryID string

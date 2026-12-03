@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/textproto"
 	"net/url"
 	"strconv"
 	"strings"
@@ -104,7 +105,7 @@ func responseFailure(method string, response egress.BoundedResponse) error {
 	if response.Status == 401 || response.Status == 403 {
 		code = errcode.PROVIDER001
 	}
-	return &Failure{status: response.Status, retryAfter: retryAfter(response.Header.Get("Retry-After")),
+	return &Failure{status: response.Status, retryAfter: retryAfter(textproto.MIMEHeader(response.Header).Get("Retry-After")),
 		unknown: method != "GET" && (response.Status >= 500 || response.Status == 408), code: code}
 }
 

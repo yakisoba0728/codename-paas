@@ -56,9 +56,11 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"net/http"
+
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/id"
 )
 
 type UnexposedStrictServer struct{}
@@ -68,16 +70,18 @@ var _ StrictServerInterface = UnexposedStrictServer{}
 type unexposedResponse struct{}
 
 func writeUnexposed(w http.ResponseWriter) error {
-	var requestID UID
-	rand.Read(requestID[:])
-	requestID[6] = requestID[6]&0x0f | 0x40
-	requestID[8] = requestID[8]&0x3f | 0x80
+	requestID, err := (id.Random{}).New()
+	if err != nil {
+		return err
+	}
+	problem, err := errcode.ToProblem(errcode.RES001, requestID.String())
+	if err != nil {
+		return err
+	}
 	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(http.StatusNotFound)
-	return json.NewEncoder(w).Encode(Problem{
-        Type: "about:blank", Title: "Not Found", Status: http.StatusNotFound, Code: "E-RES-001",
-        Detail: "Resource not found", Instance: "urn:uuid:" + requestID.String(), RequestId: requestID,
-    })
+	w.Header().Set("X-Request-ID", problem.RequestID)
+	w.WriteHeader(problem.Status)
+	return json.NewEncoder(w).Encode(problem)
 }
 `)
 	for _, method := range methods {

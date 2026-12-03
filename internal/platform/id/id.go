@@ -6,7 +6,11 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
-// Random generates RFC 9562 version 4 identifiers and satisfies ports.IDSource.
+type IDSource interface {
+	New() (work.ID, error)
+}
+
+// Random generates RFC 9562 version 4 identifiers.
 type Random struct{}
 
 func (Random) New() (work.ID, error) {
@@ -16,3 +20,5 @@ func (Random) New() (work.ID, error) {
 	id[8] = id[8]&0x3f | 0x80
 	return id, nil
 }
+
+var _ IDSource = Random{}

@@ -6,8 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
+
+	"github.com/codename-dev/codename/internal/platform/log"
 )
 
 const usage = "usage: codename-server --role api|gateway|worker|signer"
@@ -27,10 +28,7 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 		return 2
 	}
 
-	logger := slog.New(slog.NewJSONHandler(output, nil)).With("component", role)
-	logger.InfoContext(ctx, "bootstrap started", "phase", "started")
-	<-ctx.Done()
-	logger.InfoContext(ctx, "bootstrap stopped", "phase", "stopped")
+	log.WaitForShutdown(ctx, output, role)
 	return 0
 }
 

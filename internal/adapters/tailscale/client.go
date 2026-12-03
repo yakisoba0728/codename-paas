@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/textproto"
 	"net/url"
 	"strconv"
 	"strings"
@@ -122,7 +123,7 @@ func (c *Client) call(ctx context.Context, method, path, contentType, authorizat
 		if response.Status == 401 || response.Status == 403 || (path == "/oauth/token" && response.Status == 400) {
 			code = errcode.PROVIDER001
 		}
-		return &Failure{status: response.Status, retryAfter: retryAfter(response.Header.Get("Retry-After")),
+		return &Failure{status: response.Status, retryAfter: retryAfter(textproto.MIMEHeader(response.Header).Get("Retry-After")),
 			unknown: write && (response.Status >= 500 || response.Status == 408), code: code}
 	}
 	if result != nil && (bytes.Equal(bytes.TrimSpace(response.Body), []byte("null")) ||

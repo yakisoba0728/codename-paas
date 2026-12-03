@@ -1,0 +1,6 @@
+image: ""
+routing:
+  mode: gateway
+  host: fixture.example.test
+  gateway: fixture-gateway
+  ingressClass: traefik
