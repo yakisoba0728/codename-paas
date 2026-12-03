@@ -148,6 +148,9 @@ func (c Config) valid() bool {
 }
 
 func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope) (runtime.Receipt, error) {
+	if kind := envelope.Target().Kind; kind != 0 && kind != work.RuntimeKubernetes {
+		return reject(runtime.ResourceRef{}, errcode.RUN001)
+	}
 	if envelope.Target() != e.config.Target || envelope.Key().InstallationID != e.config.Installation {
 		return reject(runtime.ResourceRef{}, errcode.AGENT003)
 	}

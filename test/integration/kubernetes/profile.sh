@@ -226,7 +226,11 @@ coverage_flags=()
 if [[ -n ${R3B_COVERPROFILE:-} ]]; then
   coverage_flags=(-coverpkg=./internal/adapters/kubernetes -coverprofile="$R3B_COVERPROFILE")
 fi
+test_flags=(-race)
+if [[ -n ${R3B_TEST_RUN:-} ]]; then
+  test_flags=(-run "$R3B_TEST_RUN")
+fi
 target=./test/integration/kubernetes
 if [[ ${CODENAME_TEST_MIXED:-} == 1 ]]; then target=./test/integration/mixed; fi
 R3B_CNI_VERIFIED=1 R3B_PROFILE="$profile" R3B_NAMESPACE="$ns" R3B_GATEWAY_NAMESPACE="$edge_ns" R3B_CONNECTOR="$connector" R3B_PORT="$port" \
-  R3B_HTTP_PORT="$http_port" R3B_ALTERNATE_PORT="$alternate_port" R3B_CA="$(cat "$tmp/ca.pem")" go test -tags=integration -p 4 -race -count=1 -v "${coverage_flags[@]}" "$target"
+  R3B_HTTP_PORT="$http_port" R3B_ALTERNATE_PORT="$alternate_port" R3B_CA="$(cat "$tmp/ca.pem")" go test -tags=integration -p 4 -count=1 -v "${test_flags[@]}" "${coverage_flags[@]}" "$target"

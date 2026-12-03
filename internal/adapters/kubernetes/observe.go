@@ -17,10 +17,10 @@ import (
 )
 
 func (e *Executor) Observe(ctx context.Context, target runtime.TargetRef, ref runtime.ResourceRef) (runtime.Observation, error) {
-	if target != e.config.Target {
-		return runtime.Observation{}, errcode.RES001
-	}
 	capabilities, gw, err := e.capabilities(ctx, target, true)
+	if target != e.config.Target {
+		return runtime.Observation{}, err
+	}
 	observation := runtime.Observation{Target: target, Resource: runtime.ResourceRef{ID: ref.ID}, Kubernetes: &runtime.KubernetesObservation{Capabilities: capabilities}, ObservedAt: time.Now().UTC()}
 	if len(capabilities.Diagnostics) > 0 {
 		observation.Conditions = []work.ResourceCondition{work.ResourceIsolationDegraded}

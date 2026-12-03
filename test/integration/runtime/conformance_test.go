@@ -110,12 +110,18 @@ func executorDouble(in runtime.ResolvedPlacement, caps runtime.CapabilitySet) ru
 	var present bool
 	return runtime.RuntimeExecutorStub{
 		GetCapabilities: func(_ context.Context, target work.TargetRef) (runtime.CapabilitySet, error) {
+			if target.Kind != in.Target.Kind {
+				return runtime.CapabilitySet{}, errcode.RUN001
+			}
 			if target != in.Target {
 				return runtime.CapabilitySet{}, errcode.RES001
 			}
 			return caps, nil
 		},
 		GetObservation: func(_ context.Context, target work.TargetRef, ref work.ResourceRef) (runtime.Observation, error) {
+			if target.Kind != in.Target.Kind {
+				return runtime.Observation{}, errcode.RUN001
+			}
 			if target != in.Target {
 				return runtime.Observation{}, errcode.RES001
 			}
@@ -131,6 +137,9 @@ func executorDouble(in runtime.ResolvedPlacement, caps runtime.CapabilitySet) ru
 			return observation, nil
 		},
 		ApplyWork: func(_ context.Context, envelope runtime.VerifiedEnvelope) (runtime.Receipt, error) {
+			if envelope.Target().Kind != in.Target.Kind || envelope.Action().Kind() == work.ActionRetireRevision {
+				return runtime.Receipt{Outcome: runtime.OutcomeRejected, Code: string(errcode.RUN001)}, errcode.RUN001
+			}
 			if envelope.Target() != in.Target {
 				return runtime.Receipt{Outcome: runtime.OutcomeRejected, Code: string(errcode.AGENT003)}, errcode.AGENT003
 			}

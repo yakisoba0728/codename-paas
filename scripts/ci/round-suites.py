@@ -40,7 +40,7 @@ GO_TEST = ("go", "test", "-tags=integration", "-race", "-count=1", "-timeout=7m"
 ERRORS = (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError)
 
 
-def passed_tests(log, events, package, required, profiles=()):
+def passed_tests(log, events, package, required, profiles=(), profile_required=None):
     passed = set()
     completed = set()
     started = set()
@@ -77,7 +77,9 @@ def passed_tests(log, events, package, required, profiles=()):
                 passed.add(test)
                 if seen_profiles:
                     profile_passes[seen_profiles[-1]].add(test)
-    missing_by_profile = {name: sorted(set(required) - tests) for name, tests in profile_passes.items()}
+    extra = profile_required or {}
+    missing_by_profile = {name: sorted(set(required).union(extra.get(name, ())) - tests)
+                          for name, tests in profile_passes.items()}
     if tuple(seen_profiles) != profiles or any(missing_by_profile.values()):
         raise RuntimeError(f"k3s 프로필 시험 증거 누락: 필요 {list(profiles)}, 관측 {seen_profiles}, "
                            f"필수 시험 누락 {missing_by_profile}")
@@ -92,7 +94,7 @@ def passed_tests(log, events, package, required, profiles=()):
 
 
 def execute(evidence, name, command, package, labs=(), required=(), container_count=None, extra_env=None,
-            verify_evidence=None, profiles=()):
+            verify_evidence=None, profiles=(), profile_required=None):
     lock = pins()
     gate = "cn-ci-" + uuid.uuid4().hex
     report = {"run": gate, "labs": list(labs), "status": "failed"}
@@ -158,12 +160,12 @@ def execute(evidence, name, command, package, labs=(), required=(), container_co
             # Keep Go events even when a fixture or assertion fails.
             if package is not None:
                 try:
-                    passed_tests(log, events, package, required, profiles)
+                    passed_tests(log, events, package, required, profiles, profile_required)
                 except RuntimeError as err:
                     report["test_error"] = str(err)
             raise RuntimeError(f"시험 종료 코드 {proc.returncode} ({log})")
         if package is not None:
-            report["passed_tests"] = passed_tests(log, events, package, required, profiles)
+            report["passed_tests"] = passed_tests(log, events, package, required, profiles, profile_required)
         if profiles:
             report["profiles"] = list(profiles)
         if verify_evidence is not None:
@@ -256,7 +258,7 @@ def run_suite(evidence, name, suite):
             execute(evidence, f"{name}-{profile}", [f"./{path}/run.sh", profile], go_package(path),
                     profile_labs, required, extra_env=env | ({
                         "R3B_COVERPROFILE": str((evidence / "k3s-runtime-coverage.out").resolve())
-                    } if profile == "host" else {}), profiles=expected_profiles)
+                    } if profile == "host" else {}), profiles=expected_profiles, profile_required=suite.get("profile_required"))
             for profile, profile_labs, expected_profiles in (
                 ("host", ("k3s",), ("gateway",)),
                 ("isolated", ("isolated-k3s",), ("ingress", "gateway")),

@@ -107,6 +107,11 @@ func (f Fixture) checkSupported(t *testing.T, declared runtime.CapabilitySet) {
 	}) {
 		return
 	}
+	if !t.Run("wrong-runtime", func(t *testing.T) {
+		f.checkWrongRuntime(t, actions[0])
+	}) {
+		return
+	}
 	f.observeAbsent(t, ctx)
 
 	step := work.StepNumber(2)
@@ -165,6 +170,51 @@ func (f Fixture) checkWrongTarget(t *testing.T, action work.TypedAction) {
 	checkCode(t, err, errcode.RES001)
 	receipt, err := f.Executor.Apply(ctx, f.envelope(t, target, action, 1))
 	checkRejected(t, receipt, err, errcode.AGENT003)
+}
+
+func (f Fixture) checkWrongRuntime(t *testing.T, action work.TypedAction) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), f.Timeout)
+	defer cancel()
+	target := f.Placement.Target
+	target.Kind = work.RuntimeDocker
+	if f.Placement.Target.Kind == work.RuntimeDocker {
+		target.Kind = work.RuntimeKubernetes
+	}
+	_, err := f.Executor.Capabilities(ctx, target)
+	checkCode(t, err, errcode.RUN001)
+	_, err = f.Executor.Observe(ctx, target, f.Placement.Resource)
+	checkCode(t, err, errcode.RUN001)
+	receipt, err := f.Executor.Apply(ctx, f.envelope(t, target, action, 1))
+	checkRejected(t, receipt, err, errcode.RUN001)
+	foreign := f.retirementFor(t, target)
+	receipt, err = f.Executor.Apply(ctx, f.envelope(t, f.Placement.Target, foreign, 1))
+	checkRejected(t, receipt, err, errcode.RUN001)
+}
+
+func (f Fixture) retirementFor(t *testing.T, target work.TargetRef) work.TypedAction {
+	t.Helper()
+	if target.Kind == work.RuntimeKubernetes {
+		action, err := runtime.NewKubernetesRetirement(runtime.KubernetesRetirementSpec{
+			Ref: f.Placement.Resource, RevisionID: f.Placement.RevisionID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return action
+	}
+	action, err := runtime.NewDockerAction(runtime.ResolvedPlacement{
+		Target: target, Resource: f.Placement.Resource, RevisionID: f.Placement.RevisionID,
+		ApplicationID: f.Placement.Resource.ID,
+		Docker: &runtime.DockerPlacement{
+			Operation: runtime.DockerRetire, InstallationID: f.WorkKey.InstallationID,
+			OrganizationID: f.WorkKey.OrganizationID, EnvironmentID: f.Placement.Resource.ID,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return action
 }
 
 func (f Fixture) waitObserved(t *testing.T, ctx context.Context) {

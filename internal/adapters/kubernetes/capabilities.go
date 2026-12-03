@@ -35,6 +35,9 @@ func (e *Executor) VerifyCluster(ctx context.Context, target runtime.TargetRef) 
 }
 
 func (e *Executor) capabilities(ctx context.Context, target runtime.TargetRef, verifyAdmission bool) (runtime.CapabilitySet, *gateway.Gateway, error) {
+	if target.Kind != 0 && target.Kind != work.RuntimeKubernetes {
+		return runtime.CapabilitySet{}, nil, errcode.RUN001
+	}
 	if target != e.config.Target {
 		return runtime.CapabilitySet{}, nil, errcode.RES001
 	}
