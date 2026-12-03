@@ -216,8 +216,9 @@ def run_database_mutation(name, directory):
          "-run", "^TestProviderMaterialRecovery$", "./test/integration/postgres"],
         cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
     )
-    if result.returncode != 1 or not evidence.is_file() or evidence.read_text() != name:
-        raise RuntimeError(f"{name}: 지정 시험 실패를 확인할 수 없습니다.\n{result.stdout}")
+    assertion = evidence.read_text() if evidence.is_file() else "없음"
+    if result.returncode != 1 or assertion != name:
+        raise RuntimeError(f"{name}: 지정 시험 실패를 확인할 수 없습니다 (기록된 단언: {assertion}).\n{result.stdout}")
     print(f"{name}: TestProviderMaterialAcceptanceUsesApprovedStep 실패 검출", flush=True)
 
 
