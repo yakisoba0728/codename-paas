@@ -127,3 +127,46 @@ func fixtureCommand(ctx context.Context, name string, args []string) (*exec.Cmd,
 	}
 	return executable.command(ctx, args), nil
 }
+
+// RunProductFixtureGo runs the build and inspection actions used by product fixtures.
+func RunProductFixtureGo(ctx context.Context, args ...string) ([]byte, error) {
+	if len(args) < 2 || !slices.Contains([]string{"build", "test", "tool"}, args[0]) ||
+		(args[0] == "tool" && args[1] != "nm") {
+		return nil, ErrArgs
+	}
+	command, err := fixtureCommand(ctx, "go", args)
+	if err != nil {
+		return nil, err
+	}
+	command.Env = append(os.Environ(), "CGO_ENABLED=0")
+	return command.CombinedOutput()
+}
+
+// RunProductFixtureDocker runs an operation on the product test's own role containers.
+func RunProductFixtureDocker(ctx context.Context, args ...string) ([]byte, error) {
+	if len(args) < 2 || !slices.Contains([]string{"exec", "logs", "rm", "run", "stop"}, args[0]) {
+		return nil, ErrArgs
+	}
+	command, err := fixtureCommand(ctx, "docker", args)
+	if err != nil {
+		return nil, err
+	}
+	return command.CombinedOutput()
+}
+
+// StartProductFixtureAgent starts the built agent for the product lifecycle tests.
+func StartProductFixtureAgent(ctx context.Context, binary, gateway string, env []string, output io.Writer) (*os.Process, func() error, error) {
+	if !filepath.IsAbs(binary) || filepath.Base(binary) != "codename-agent" || !strings.HasPrefix(gateway, "https://") {
+		return nil, nil, ErrPolicy
+	}
+	command, err := fixtureCommand(ctx, binary, []string{"--gateway", gateway})
+	if err != nil {
+		return nil, nil, err
+	}
+	command.Env = append(os.Environ(), env...)
+	command.Stdout, command.Stderr = output, output
+	if err := command.Start(); err != nil {
+		return nil, nil, err
+	}
+	return command.Process, command.Wait, nil
+}

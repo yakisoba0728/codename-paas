@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"net"
 	"net/netip"
+	"path/filepath"
 	"time"
 )
 
@@ -37,4 +38,12 @@ func DialFixtureLoopback(ctx context.Context, endpoint netip.AddrPort) (net.Conn
 		return nil, &net.AddrError{Err: "expected a loopback fixture endpoint", Addr: endpoint.String()}
 	}
 	return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", endpoint.String())
+}
+
+// DialFixtureUnix connects to a local socket prepared by an integration fixture.
+func DialFixtureUnix(ctx context.Context, path string) (net.Conn, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, &net.AddrError{Err: "expected an absolute fixture socket path", Addr: path}
+	}
+	return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", path)
 }
