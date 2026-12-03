@@ -92,6 +92,19 @@ func WriteFile(name string, data []byte, mode os.FileMode) error {
 	return errors.Join(dir.Sync(), dir.Close())
 }
 
+// RemoveFile removes a file from a trusted directory. A missing file is not an error.
+func RemoveFile(name string) error {
+	root, base, err := openParent(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.Remove(base); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func writeAndSync(file *os.File, data []byte, mode os.FileMode) (err error) {
 	defer func() { err = errors.Join(err, file.Close()) }()
 	if _, err := file.Write(data); err != nil {

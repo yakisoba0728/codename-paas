@@ -1,0 +1,573 @@
+//go:build linux
+
+package upgrade
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/platform/execargv"
+	"github.com/codename-dev/codename/internal/platform/update"
+	"github.com/codename-dev/codename/internal/platform/work"
+)
+
+// The test binary doubles as the approved hook, the systemctl stand-in and a
+// coordinator process that is killed with SIGKILL at a chosen point.
+const driverEnv = "CODENAME_UPGRADE_DRIVER"
+
+var fixtureInstallation = work.ID{0x01}
+
+func TestMain(m *testing.M) {
+	exe, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	root := filepath.Dir(filepath.Dir(exe))
+	switch filepath.Base(exe) {
+	case "hook":
+		os.Exit(fakeHook(root, os.Args[1:]))
+	case "systemctl":
+		if !slices.Equal(os.Args[1:], serverUnits) {
+			os.Exit(2)
+		}
+		os.Exit(appendLine(root, "restart.log", "restart"))
+	}
+	if dir := os.Getenv(driverEnv); dir != "" {
+		os.Exit(drive(dir))
+	}
+	os.Exit(m.Run())
+}
+
+func appendLine(root, name, line string) int {
+	file, err := os.OpenFile(filepath.Join(root, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return 3
+	}
+	defer func() { _ = file.Close() }()
+	if _, err := fmt.Fprintln(file, line); err != nil {
+		return 3
+	}
+	return 0
+}
+
+// fakeHook records its argv, checks the staged candidate and follows the
+// kill and fail instructions that the test leaves in the fixture root.
+func fakeHook(root string, args []string) int {
+	if appendLine(root, "hook.log", strings.Join(args, " ")) != 0 {
+		return 3
+	}
+	if len(args) == 4 {
+		info, err := os.Stat(args[2])
+		raw, readErr := os.ReadFile(args[2])
+		sum := sha256.Sum256(raw)
+		if err != nil || readErr != nil || info.Mode().Perm() != 0o500 || hex.EncodeToString(sum[:]) != args[3] {
+			return 4
+		}
+	}
+	step := strings.Join(args[:2], " ")
+	if kill, _ := os.ReadFile(filepath.Join(root, "kill")); string(kill) == step {
+		_ = syscall.Kill(os.Getppid(), syscall.SIGKILL)
+		time.Sleep(100 * time.Millisecond)
+	}
+	if fail, _ := os.ReadFile(filepath.Join(root, "fail")); string(fail) == step {
+		return 1
+	}
+	return 0
+}
+
+func die(kill, point string) {
+	if kill == point {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		select {}
+	}
+}
+
+type fenceRecord struct {
+	Locked, Restoring bool
+	Installations     []work.ID
+	Events            []Audit
+}
+
+var errFence = errors.New("fence compare-and-set failed")
+
+// fileFence keeps the SetUpgradeFence contract in a file: the hold changes
+// only from the expected value, and a beginning attempt also needs the
+// installation to be free of restore and history locks.
+type fileFence struct{ path, kill string }
+
+func (f fileFence) load() (fenceRecord, error) {
+	var record fenceRecord
+	raw, err := os.ReadFile(f.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return record, nil
+	}
+	if err != nil {
+		return record, err
+	}
+	return record, json.Unmarshal(raw, &record)
+}
+
+func (f fileFence) store(record fenceRecord) error {
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	return update.WriteFile(f.path, raw, 0o600)
+}
+
+func (f fileFence) UpgradeLocked(context.Context, work.ID) (bool, error) {
+	record, err := f.load()
+	return record.Locked, err
+}
+
+func (f fileFence) SetUpgradeFence(_ context.Context, installation, attempt work.ID, action, version, stage string, expected, next, beginning bool) error {
+	record, err := f.load()
+	if err != nil {
+		return err
+	}
+	if record.Locked != expected || (beginning && record.Restoring) {
+		return errFence
+	}
+	record.Locked = next
+	record.Installations = append(record.Installations, installation)
+	record.Events = append(record.Events, Audit{ID: attempt, Action: action, Version: version, Stage: stage})
+	if err := f.store(record); err != nil {
+		return err
+	}
+	if beginning {
+		die(f.kill, "begin")
+	} else {
+		die(f.kill, "finish")
+	}
+	return nil
+}
+
+func (f fileFence) RecordUpgradeRejection(_ context.Context, installation, attempt work.ID, action, version, stage string) error {
+	record, err := f.load()
+	if err != nil {
+		return err
+	}
+	record.Installations = append(record.Installations, installation)
+	record.Events = append(record.Events, Audit{ID: attempt, Action: action, Version: version, Stage: stage})
+	return f.store(record)
+}
+
+// killingHost kills the driver right after a journal write or an activation.
+type killingHost struct {
+	SystemHost
+	kill string
+}
+
+func (h killingHost) Save(j Journal) error {
+	if err := h.SystemHost.Save(j); err != nil {
+		return err
+	}
+	switch {
+	case j.Attempt.Outcome.Action != "":
+		die(h.kill, "save:outcome")
+	case j.Attempt.Stage == stageBegin:
+		die(h.kill, "save:begin")
+	}
+	return nil
+}
+
+func (h killingHost) Activate(binary []byte) error {
+	if err := h.SystemHost.Activate(binary); err != nil {
+		return err
+	}
+	die(h.kill, "activate")
+	return nil
+}
+
+type binaryView struct{ release update.Release }
+
+func fixtureBinary(version string) []byte { return []byte("\x7fELF codename-server " + version) }
+
+func (v binaryView) Latest() update.Release { return v.release }
+func (v binaryView) Digest(version string) ([sha256.Size]byte, error) {
+	if update.CompareVersion(version, v.release.MinSafeVersion) < 0 {
+		return [sha256.Size]byte{}, update.ErrPolicy
+	}
+	return sha256.Sum256(fixtureBinary(version)), nil
+}
+func (v binaryView) Download(_ context.Context, version string, _ *update.Pin) ([]byte, error) {
+	_, err := v.Digest(version)
+	return fixtureBinary(version), err
+}
+
+func fixtureHost(dir string) SystemHost {
+	cfg := Config{InstalledVersion: priorVersion, Hook: filepath.Join(dir, "tools", "hook")}
+	return newSystemHost(cfg, hostPaths{binary: filepath.Join(dir, "bin", "codename-server"), state: filepath.Join(dir, "state"), systemctl: filepath.Join(dir, "tools", "systemctl")})
+}
+
+func drive(dir string) int {
+	until, err := time.Parse(time.RFC3339Nano, os.Getenv("CODENAME_UPGRADE_UNTIL"))
+	if err != nil {
+		return 2
+	}
+	kill := os.Getenv("CODENAME_UPGRADE_KILL")
+	run := Coordinator{
+		Host:  killingHost{SystemHost: fixtureHost(dir), kill: kill},
+		Fence: DatabaseFence{Store: fileFence{path: filepath.Join(dir, "fence.json"), kill: kill}, Installation: fixtureInstallation},
+		Now:   time.Now,
+	}
+	view := binaryView{update.Release{Version: nextVersion, MinSafeVersion: priorVersion, PublishedAt: until.Add(-120 * time.Hour), CompatibleUntil: until}}
+	if os.Getenv("CODENAME_UPGRADE_MODE") == "revert" {
+		err = run.Revert(context.Background(), view)
+	} else {
+		err = run.Apply(context.Background(), view, false)
+	}
+	fmt.Print(outcome(err))
+	return 0
+}
+
+func outcome(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	var tags []string
+	for _, known := range []struct {
+		name string
+		err  error
+	}{{"interrupted", ErrInterrupted}, {"locked", ErrLocked}, {"compatibility", ErrCompatibility}} {
+		if errors.Is(err, known.err) {
+			tags = append(tags, known.name)
+		}
+	}
+	if tags == nil {
+		return "error: " + err.Error()
+	}
+	return strings.Join(tags, "+")
+}
+
+func privateDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// testExecutable copies the test binary once with a mode that execargv
+// accepts whatever the caller's umask is.
+func testExecutable(t *testing.T) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := os.Open(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = in.Close() }()
+	copied := filepath.Join(privateDir(t), "upgrade.test")
+	out, err := os.OpenFile(copied, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(out.Chmod(0o755), out.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return copied
+}
+
+// fixture lays out tools/{hook,systemctl}, bin/codename-server and a private state directory.
+func fixture(t *testing.T, exe string) string {
+	t.Helper()
+	dir := privateDir(t)
+	for _, sub := range []string{"tools", "bin", "state"} {
+		if err := os.Mkdir(filepath.Join(dir, sub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"hook", "systemctl"} {
+		if err := os.Link(exe, filepath.Join(dir, "tools", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := update.WriteFile(filepath.Join(dir, "bin", "codename-server"), fixtureBinary(priorVersion), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func lines(t *testing.T, path string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(raw)), "\n")
+}
+
+func TestUPF11SystemHost(t *testing.T) {
+	exe := testExecutable(t)
+	dir := fixture(t, exe)
+	host := fixtureHost(dir)
+	ctx := t.Context()
+	if err := host.Step(ctx, "preflight", nextVersion); err != nil {
+		t.Fatal(err)
+	}
+	if err := host.Step(ctx, "health", nextVersion); err != nil {
+		t.Fatal(err)
+	}
+	candidate := fixtureBinary(nextVersion)
+	if err := host.Expand(ctx, nextVersion, candidate); err != nil {
+		t.Fatalf("expand with the verified candidate: %v", err)
+	}
+	sum := sha256.Sum256(candidate)
+	want := []string{"preflight " + nextVersion, "health " + nextVersion,
+		"expand " + nextVersion + " " + filepath.Join(dir, "state", "candidate") + " " + hex.EncodeToString(sum[:])}
+	if got := lines(t, filepath.Join(dir, "hook.log")); !reflect.DeepEqual(got, want) {
+		t.Fatalf("hook argv\n got %q\nwant %q", got, want)
+	}
+	if got := lines(t, filepath.Join(dir, "restart.log")); !reflect.DeepEqual(got, []string{"restart"}) {
+		t.Fatalf("server restarts: %q", got)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "state", "candidate")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staged candidate outlived expand: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fail"), []byte("backup "+nextVersion), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := host.Step(ctx, "backup", nextVersion); !errors.Is(err, execargv.ErrRun) {
+		t.Fatalf("failed hook: %v", err)
+	}
+	for _, args := range [][]string{{"rollout", nextVersion}, {"backup", "1.1"}, {"expand", nextVersion},
+		{"expand", nextVersion, filepath.Join(dir, "other"), hex.EncodeToString(sum[:])}, {"expand", nextVersion, host.candidate, "abcd"}} {
+		if err := invoke(ctx, host.hook, args...); !errors.Is(err, execargv.ErrArgs) {
+			t.Errorf("hook argv %q: %v", args, err)
+		}
+	}
+	missing := host
+	missing.hook.Path = filepath.Join(dir, "tools", "absent")
+	if err := missing.Step(ctx, "preflight", nextVersion); !errors.Is(err, execargv.ErrPolicy) {
+		t.Fatalf("missing hook: %v", err)
+	}
+	if err := host.Activate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := host.ActiveDigest(); err != nil || active != sum {
+		t.Fatalf("active digest: %x %v", active, err)
+	}
+}
+
+func TestUPF11SystemHostJournal(t *testing.T) {
+	dir := privateDir(t)
+	if err := os.Mkdir(filepath.Join(dir, "state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	host := fixtureHost(dir)
+	if j, err := host.Load(); err != nil || !reflect.DeepEqual(j, Journal{Current: priorVersion}) {
+		t.Fatalf("missing journal: %+v %v", j, err)
+	}
+	saved := Journal{Current: nextVersion, Prior: Target{priorVersion, digest(priorVersion)}, CompatibleUntil: time.Unix(1700000000, 0).UTC(),
+		Attempt: Attempt{ID: work.ID{2}, Target: Target{laterVersion, digest(laterVersion)}, Stage: stageExpand, Outcome: Outcome{Action: Failed, Stage: "expand", Lock: true}}}
+	if err := host.Save(saved); err != nil {
+		t.Fatal(err)
+	}
+	if j, err := host.Load(); err != nil || !reflect.DeepEqual(j, saved) {
+		t.Fatalf("journal round trip: %+v %v", j, err)
+	}
+	for _, raw := range []string{"{", `{"current":"1.0"}`} {
+		if err := update.WriteFile(host.journal, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := host.Load(); !errors.Is(err, update.ErrPolicy) {
+			t.Fatalf("invalid journal %s: %v", raw, err)
+		}
+	}
+}
+
+func TestUPF11DatabaseFence(t *testing.T) {
+	store := fileFence{path: filepath.Join(privateDir(t), "fence.json")}
+	fence := DatabaseFence{Store: store, Installation: fixtureInstallation}
+	ctx := t.Context()
+	event := Audit{ID: work.ID{3}, Action: Started, Version: nextVersion, Stage: "backup"}
+	if err := fence.Begin(ctx, event, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := fence.Begin(ctx, event, false); !errors.Is(err, errFence) {
+		t.Fatalf("second begin on a held installation: %v", err)
+	}
+	if err := fence.Finish(ctx, event, true); err != nil {
+		t.Fatal(err)
+	}
+	if locked, err := fence.Locked(ctx); err != nil || !locked {
+		t.Fatalf("failed attempt released the hold: %v %v", locked, err)
+	}
+	if err := fence.Finish(ctx, event, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := fence.Finish(ctx, event, false); !errors.Is(err, errFence) {
+		t.Fatalf("finish without a hold: %v", err)
+	}
+	if err := fence.Reject(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	record, err := store.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Locked, record.Restoring = true, true
+	if err := store.store(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := fence.Begin(ctx, event, true); !errors.Is(err, errFence) {
+		t.Fatalf("begin under a restore lock: %v", err)
+	}
+	if err := fence.Finish(ctx, event, false); err != nil {
+		t.Fatalf("finish under a restore lock: %v", err)
+	}
+	if record, err = store.load(); err != nil || len(record.Events) != 5 || slices.ContainsFunc(record.Installations, func(id work.ID) bool { return id != fixtureInstallation }) {
+		t.Fatalf("fence record: %+v %v", record, err)
+	}
+}
+
+type observed struct {
+	binary, outcome string
+	locked, open    bool
+	trail, hooks    []string
+	restarts        int
+	temps           []string
+}
+
+func inspect(t *testing.T, dir string) observed {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "bin", "codename-server"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := fileFence{path: filepath.Join(dir, "fence.json")}.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := fixtureHost(dir).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := observed{
+		binary: strings.TrimPrefix(string(raw), "\x7fELF codename-server "), locked: record.Locked, open: j.Attempt != (Attempt{}),
+		trail: trailOf(record.Events), hooks: lines(t, filepath.Join(dir, "hook.log")), restarts: len(lines(t, filepath.Join(dir, "restart.log"))),
+	}
+	for _, sub := range []string{"bin", "state", "."} {
+		matches, _ := filepath.Glob(filepath.Join(dir, sub, ".update-*"))
+		state.temps = append(state.temps, matches...)
+	}
+	return state
+}
+
+func runDriver(t *testing.T, dir, mode, kill string, until time.Time) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(exe, "-test.run=^$")
+	command.Env = append(os.Environ(), driverEnv+"="+dir, "CODENAME_UPGRADE_MODE="+mode, "CODENAME_UPGRADE_KILL="+kill,
+		"CODENAME_UPGRADE_UNTIL="+until.Format(time.RFC3339Nano))
+	out, err := command.Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() && status.Signal() == syscall.SIGKILL {
+			return "killed"
+		}
+	}
+	if err != nil {
+		t.Fatalf("driver: %v %s", err, out)
+	}
+	return string(out)
+}
+
+func prefixed(items []string, prefix string) int {
+	n := 0
+	for _, item := range items {
+		if strings.HasPrefix(item, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// R6DV-004 and R6DV-006: a real process is killed at every window of the
+// transition, and the next run closes the attempt through the production
+// host and fence adapters.
+func TestUPF11SigkillRecovery(t *testing.T) {
+	exe := testExecutable(t)
+	until := time.Now().Add(72 * time.Hour)
+	started := "#1:started@backup"
+	for _, scenario := range []struct {
+		name, kill, hookKill, fail string
+		recovered, binary          string
+		locked                     bool
+		trail                      []string
+	}{
+		{"during-preflight", "", "preflight " + nextVersion, "", "ok", nextVersion, false, []string{started, "#1:succeeded@health"}},
+		{"after-attempt-saved", "save:begin", "", "", "interrupted", priorVersion, false, nil},
+		{"after-fence-begin", "begin", "", "", "interrupted", priorVersion, false, []string{started, "#1:failed@begin"}},
+		{"during-backup", "", "backup " + nextVersion, "", "interrupted", priorVersion, false, []string{started, "#1:failed@backup"}},
+		{"during-expand", "", "expand " + nextVersion, "", "interrupted+locked", priorVersion, true, []string{started, "#1:failed@expand"}},
+		{"after-activate", "activate", "", "", "interrupted", priorVersion, false, []string{started, "#1:rolled_back@activate"}},
+		{"during-health", "", "health " + nextVersion, "", "interrupted", priorVersion, false, []string{started, "#1:rolled_back@activate"}},
+		{"outcome-before-fence", "save:outcome", "", "", "interrupted", nextVersion, false, []string{started, "#1:succeeded@health"}},
+		{"after-fence-finish", "finish", "", "", "interrupted", nextVersion, false, []string{started, "#1:succeeded@health"}},
+		{"during-rollback-health", "", "health " + priorVersion, "health " + nextVersion, "interrupted", priorVersion, false, []string{started, "#1:rolled_back@rollback"}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			dir := fixture(t, exe)
+			for name, content := range map[string]string{"kill": scenario.hookKill, "fail": scenario.fail} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if crash := runDriver(t, dir, "apply", scenario.kill, until); crash != "killed" {
+				t.Fatalf("the crash point was not reached: %s", crash)
+			}
+			for _, name := range []string{"kill", "fail"} {
+				if err := os.Remove(filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			recovered := runDriver(t, dir, "apply", "", until)
+			state := inspect(t, dir)
+			if recovered != scenario.recovered || state.binary != scenario.binary || state.locked != scenario.locked || state.open ||
+				!reflect.DeepEqual(state.trail, scenario.trail) || len(state.temps) != 0 ||
+				prefixed(state.hooks, "backup ") > 1 || prefixed(state.hooks, "expand ") > 1 {
+				t.Fatalf("recovery %s: %+v", recovered, state)
+			}
+			if scenario.locked {
+				if revert := runDriver(t, dir, "revert", "", until); revert != "ok" {
+					t.Fatalf("revert of a partial expand: %s", revert)
+				}
+			}
+			if final := runDriver(t, dir, "apply", "", until); final != "ok" {
+				t.Fatalf("upgrade after recovery: %s", final)
+			}
+			if state := inspect(t, dir); state.binary != nextVersion || state.locked || state.open || len(state.temps) != 0 {
+				t.Fatalf("installation did not converge: %+v", state)
+			}
+		})
+	}
+}

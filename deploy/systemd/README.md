@@ -29,9 +29,16 @@
 ```
 
 - `codename-server upgrade`는 설치 호스트에서 실행한다. `/etc/codename/upgrade.env`의 `CODENAME_INSTALLATION_ID`와 `CODENAME_RECOVERY_DATABASE_DSN_FILE`은 로컬 복구 역할 자격을 지정한다. 수동 실행에서도 같은 환경을 사용한다.
-- 훅은 단계 이름과 대상 릴리스 버전을 인수로 받는 root 소유 네이티브 실행 파일이다. `preflight`는 시간·디스크·호환성을 점검한다. `backup`은 검증한 전체 설치 백업이 확보된 뒤 성공한다. `expand`는 해당 버전에 대해 설치에 준비된 재시도 가능한 호환 DDL만 실행한다. `health`는 서비스 재시작 이후 API·DB·큐·노드와 앱 경로를 검증한다. 훅이 없거나 실패하면 절차를 진행할 수 없다.
+- 훅은 root 소유 네이티브 실행 파일이다. `preflight`·`backup`·`health`는 단계 이름과 대상 릴리스 버전을, `expand`는 `expand <버전> <후보 경로> <SHA-256>`을 인수로 받는다. `preflight`는 시간·디스크·호환성을 점검한다. `backup`은 검증한 전체 설치 백업이 확보된 뒤 성공한다. 후보 경로는 상태 폴더 안의 `candidate`이고, TUF와 keyless 검증을 마친 후보 바이너리(0500)가 훅이 끝날 때까지 놓인다. `expand`는 그 파일의 digest가 인수와 같을 때만 해당 버전의 재시도 가능한 호환 DDL을 실행한다. 후보 바이너리가 DDL을 직접 제공하는 방식은 청사진 확정 뒤 따른다. `health`는 서비스 재시작 이후 API·DB·큐·노드와 앱 경로를 검증한다. 훅은 단계마다 다시 승인하므로, 훅이 없거나 실패하면 그 단계에서 절차를 멈춘다.
 - `codename-upgrade-check.timer`를 활성화하면 서명이 확인된 버전과 최소 안전 버전을 API의 `GET /api/v1/access`에 표시한다. `codename-upgrade.timer`는 설치 운영자가 별도로 활성화하고 `auto`를 `true`로 설정할 때 적용한다. 두 타이머를 함께 쓰면 설치 작업은 같은 호스트 잠금으로 직렬화된다.
-- 부분 expand 실패 시 쓰기 잠금이 남는다. 서명된 호환 창 안에서 `codename-server upgrade --revert`로 검증된 이전 바이너리를 복귀한다. 호환 창이 지나거나 이전 버전이 안전 하한 아래면 설치의 DR 절차를 사용한다.
+- `--auto`는 서명된 게시 시각과 이 설치가 같은 digest의 릴리스를 처음 검증한 시각 중 늦은 쪽부터 48시간이 지나야 적용한다. 시계가 상태 폴더에 기록된 마지막 관측보다 뒤로 가면 자동 적용을 멈춘다. 앞으로 간 시계는 TUF timestamp 만료가 막는다. 헬스 실패로 롤백되었거나 `--revert`로 되돌린 릴리스는 더 높은 버전이 나올 때까지 자동 적용하지 않는다. 운영자가 `codename-server upgrade`를 직접 실행하면 그 릴리스도 적용한다.
+- 저장소에 닿지 못한 실행은 감사하지 않는다. 같은 버전·단계의 거부가 이어지면 처음 한 번만 감사하고, 변경 없이 끝난 실행 뒤의 거부는 다시 감사한다.
+- 전환은 단계마다 상태 폴더의 `transition.json`에 먼저 기록하고, 종료 사건도 DB 펜스에 커밋하기 전에 기록한다. 중단된 시도가 남아 있으면 다음 실행(수동·`--revert`·타이머 모두)이 새 전환 없이 그 시도를 같은 시도 ID의 종료 감사로 마무리하고 끝난다. 다시 실행하면 정상 절차를 따른다.
+  - expand 전(펜스 시작·backup) 중단은 잠금을 푼다. 펜스 커밋 전 중단은 감사 없이 기록만 지운다.
+  - expand 중 중단과 부분 expand 실패는 쓰기 잠금을 남긴다.
+  - 바이너리 교체·헬스·롤백 중 중단은 서명된 호환 창 안에서 검증된 이전 바이너리로 되돌린다.
+  - 성공 커밋 뒤 중단은 기록만 완성한다.
+- 남은 쓰기 잠금은 서명된 호환 창 안에서 `codename-server upgrade --revert`로 검증된 이전 바이너리를 복귀해 푼다. 호환 창이 지나거나 이전 버전이 안전 하한 아래면 설치의 DR 절차를 사용한다.
 - 에이전트는 `/etc/codename/agent-upgrade.json`의 같은 `release` 설정과 `installedVersion`, 노드 고유의 `health` 실행 파일을 사용한다. root가 `codename-agent upgrade`를 호출하면 에이전트 호스트가 독립 검증 후 서비스를 재시작한다. 작업에 승인된 고정 값이 있으면 `--version`, `--binary-sha256`, `--targets-sha256` 세 플래그를 함께 전달한다.
 
 미러의 `metadata/`에는 TUF 메타데이터를, `targets/`에는 `<channel>/<os>/<arch>/<component>/<version>`의 바이너리를 게시한다. 같은 위치의 `latest` 엔트리는 최신 버전의 digest와 서명된 설명을 가리킨다. 버전과 `latest`의 설명에는 `version`, `minSafeVersion`, `channel`, `component`, `os`, `arch`, `observedSince`, `publishedAt`, `compatibleUntil`을 기록한다. TUF targets에 각 `<version>.sigstore.json` 번들의 digest도 서명한다.

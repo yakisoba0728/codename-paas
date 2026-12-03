@@ -129,37 +129,16 @@ func runHostTransition(ctx context.Context, cfg local.Config, repo update.Reposi
 		return err
 	}
 	defer store.Close()
-	run := local.Coordinator{Fence: upgradeFence{store, installation}, Now: time.Now, AutoEnabled: cfg.Auto}
+	run := local.Coordinator{
+		Host: local.NewSystemHost(cfg), Fence: local.DatabaseFence{Store: store, Installation: installation},
+		Now: time.Now, AutoEnabled: cfg.Auto,
+	}
 	view, err := repo.Open(ctx)
 	if err != nil {
 		return run.Reject(ctx, "", "verification", err)
 	}
-	host, err := local.NewSystemHost(cfg)
-	if err != nil {
-		return run.Reject(ctx, view.Latest().Version, "preflight", err)
-	}
-	run.Host = host
 	if revert {
 		return run.Revert(ctx, view)
 	}
 	return run.Apply(ctx, view, auto)
-}
-
-type upgradeFence struct {
-	store        *postgres.Store
-	installation work.ID
-}
-
-func (f upgradeFence) Locked(ctx context.Context) (bool, error) {
-	return f.store.UpgradeLocked(ctx, f.installation)
-}
-func (f upgradeFence) Begin(ctx context.Context, a local.Audit, resume bool) error {
-	return f.store.SetUpgradeFence(ctx, f.installation, a.ID, a.Action, a.Version, a.Stage, resume, true, true)
-}
-func (f upgradeFence) Finish(ctx context.Context, a local.Audit, locked bool) error {
-	return f.store.SetUpgradeFence(ctx, f.installation, a.ID, a.Action, a.Version, a.Stage, true, locked, false)
-}
-
-func (f upgradeFence) Reject(ctx context.Context, a local.Audit) error {
-	return f.store.RecordUpgradeRejection(ctx, f.installation, a.ID, a.Action, a.Version, a.Stage)
 }

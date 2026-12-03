@@ -298,15 +298,7 @@ func ResetFloor(stateDir string) error {
 }
 
 func (s metadataStore) remove(name string) error {
-	root, base, err := openParent(filepath.Join(string(s), name))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	if err := root.Remove(base); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
+	return RemoveFile(filepath.Join(string(s), name))
 }
 
 // bind ties the cache to one repository, root anchor, channel and component.
