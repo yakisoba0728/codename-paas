@@ -69,15 +69,13 @@ func (store *Store) inScopedTx(ctx context.Context, scope ports.TenantScope, opt
 
 	return store.inTx(ctx, options, func(tx pgx.Tx) error {
 		queries := sqlgen.New(tx.Conn()).WithTx(tx)
-		binding := sqlgen.SetTenantScopeParams{
-			OrgID:     postgresID(scope.Ref().OrganizationID),
-			SubjectID: postgresID(ports.ID(scope.Subject().ID())),
+		binding := sqlgen.BindTenantScopeParams{
+			OrgID:          postgresID(scope.Ref().OrganizationID),
+			SubjectID:      postgresID(ports.ID(scope.Subject().ID())),
+			InstallationID: postgresID(scope.Ref().InstallationID),
 		}
-		if err := queries.SetTenantScope(ctx, binding); err != nil {
+		if err := queries.BindTenantScope(ctx, binding); err != nil {
 			return databaseError("could not bind tenant scope", err)
-		}
-		if err := queries.BindIdentityInstallation(ctx, postgresID(scope.Ref().InstallationID)); err != nil {
-			return databaseError("could not bind installation scope", err)
 		}
 		if store.role == API && options.AccessMode == pgx.ReadWrite {
 			// Serialize organization mutations before taking identity or resource row locks.
