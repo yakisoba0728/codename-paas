@@ -53,23 +53,19 @@ func (q *Queries) AcquireStep(ctx context.Context, arg AcquireStepParams) (Acqui
 	return i, err
 }
 
-const executorWaitRouteInFlight = `-- name: ExecutorWaitRouteInFlight :one
-SELECT EXISTS (
-    SELECT FROM routes r WHERE r.org_id=$1 AND r.pending_operation_id=$2 AND (
-        EXISTS (SELECT FROM signed_envelopes e WHERE e.org_id=r.org_id AND e.operation_id=r.pending_operation_id)
-        OR EXISTS (SELECT FROM operation_steps s WHERE s.org_id=r.org_id AND s.operation_id=r.pending_operation_id
-            AND (s.completed_at IS NOT NULL OR s.lease_expires_at>clock_timestamp()))
-    )
-) AS in_flight
+const executorWaitInFlight = `-- name: ExecutorWaitInFlight :one
+SELECT (EXISTS (SELECT FROM signed_envelopes e WHERE e.org_id=$1 AND e.operation_id=$2)
+    OR EXISTS (SELECT FROM operation_steps s WHERE s.org_id=$1 AND s.operation_id=$2
+        AND (s.completed_at IS NOT NULL OR s.lease_expires_at>clock_timestamp() OR s.provider_attempt_started_at IS NOT NULL)))::boolean AS in_flight
 `
 
-type ExecutorWaitRouteInFlightParams struct {
+type ExecutorWaitInFlightParams struct {
 	OrgID       pgtype.UUID
 	OperationID pgtype.UUID
 }
 
-func (q *Queries) ExecutorWaitRouteInFlight(ctx context.Context, arg ExecutorWaitRouteInFlightParams) (bool, error) {
-	row := q.db.QueryRow(ctx, executorWaitRouteInFlight, arg.OrgID, arg.OperationID)
+func (q *Queries) ExecutorWaitInFlight(ctx context.Context, arg ExecutorWaitInFlightParams) (bool, error) {
+	row := q.db.QueryRow(ctx, executorWaitInFlight, arg.OrgID, arg.OperationID)
 	var in_flight bool
 	err := row.Scan(&in_flight)
 	return in_flight, err

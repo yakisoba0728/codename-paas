@@ -417,11 +417,14 @@ func (store *Store) RecordExecutorWait(ctx context.Context, notice ports.Dispatc
 	return delay, err
 }
 
+// An operation that may have caused an effect stays open for an operator;
+// only one that no executor ever took fails as unstarted.
 func finishExecutorWait(ctx context.Context, q *sqlgen.Queries, key ports.StepKey) error {
-	org, operation := postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID))
-	inFlight, err := q.ExecutorWaitRouteInFlight(ctx, sqlgen.ExecutorWaitRouteInFlightParams{OrgID: org, OperationID: operation})
+	inFlight, err := q.ExecutorWaitInFlight(ctx, sqlgen.ExecutorWaitInFlightParams{
+		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)),
+	})
 	if err != nil {
-		return databaseError("could not check effects of pending route work", err)
+		return databaseError("could not check effects of waiting work", err)
 	}
 	if inFlight {
 		return settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "result-unknown")

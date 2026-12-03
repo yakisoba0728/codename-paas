@@ -74,14 +74,10 @@ WHERE org_id=sqlc.arg(org_id) AND id=sqlc.arg(operation_id);
 -- name: IncrementExecutorWait :exec
 UPDATE operations SET executor_wait_count=executor_wait_count+1 WHERE org_id=sqlc.arg(org_id) AND id=sqlc.arg(operation_id);
 
--- name: ExecutorWaitRouteInFlight :one
-SELECT EXISTS (
-    SELECT FROM routes r WHERE r.org_id=sqlc.arg(org_id) AND r.pending_operation_id=sqlc.arg(operation_id) AND (
-        EXISTS (SELECT FROM signed_envelopes e WHERE e.org_id=r.org_id AND e.operation_id=r.pending_operation_id)
-        OR EXISTS (SELECT FROM operation_steps s WHERE s.org_id=r.org_id AND s.operation_id=r.pending_operation_id
-            AND (s.completed_at IS NOT NULL OR s.lease_expires_at>clock_timestamp()))
-    )
-) AS in_flight;
+-- name: ExecutorWaitInFlight :one
+SELECT (EXISTS (SELECT FROM signed_envelopes e WHERE e.org_id=sqlc.arg(org_id) AND e.operation_id=sqlc.arg(operation_id))
+    OR EXISTS (SELECT FROM operation_steps s WHERE s.org_id=sqlc.arg(org_id) AND s.operation_id=sqlc.arg(operation_id)
+        AND (s.completed_at IS NOT NULL OR s.lease_expires_at>clock_timestamp() OR s.provider_attempt_started_at IS NOT NULL)))::boolean AS in_flight;
 
 -- name: RecordVerifiedReceipt :execrows
 INSERT INTO work_receipts (

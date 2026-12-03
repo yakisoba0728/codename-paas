@@ -739,7 +739,8 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T, signerDSN string) {
 	if tunnel.Status.Phase != "Connected" || tunnel.Metadata.Generation != 2 || f.recording.cfRotate != 2 || f.recording.onConnector != nil {
 		t.Fatal("tunnel rotation was not reconciled")
 	}
-	remove := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 2}, 201)
+	f.checkLostRotationWait(t, signing, worker, intake, resource)
+	remove := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 3}, 201)
 	deleted := f.apply(t, remove, 202)
 	n = f.notice(t, model.OperationID(deleted.Metadata.Uid))
 	require(t, worker.Handle(f.ctx, n))
@@ -747,6 +748,78 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T, signerDSN string) {
 	f.call(t, false, "GET", resource, f.token, nil, 404, nil)
 	if f.recording.cfDelete != 1 {
 		t.Fatal("tunnel deletion did not happen exactly once")
+	}
+}
+
+// checkLostRotationWait covers RESTC-003: a rotation whose issued token was lost
+// invalidates it without an edge executor, and running out of executor waits
+// leaves the operation open instead of admitting the next rotation.
+func (f *edgeProviderFixture) checkLostRotationWait(t *testing.T, signing *connectorSigningFixture, worker bootstrap.TunnelWorker,
+	intake ports.ProviderMaterialIntake, resource string) {
+	t.Helper()
+	plan := map[string]any{"baseGeneration": 2, "compromised": true}
+	rotated := f.apply(t, f.plan(t, resource+"/rotate/plan", plan, 201), 202)
+	operation := model.OperationID(rotated.Metadata.Uid)
+	n := f.notice(t, operation)
+	probe := &rotationIntake{ProviderMaterialIntake: intake, loseBeforeCommit: true}
+	worker.Materials = probe
+	waiting := worker
+	waiting.Connectors = nil
+	org, id := f.org.String(), work.ID(operation).String()
+	wait := func() (attempt int) {
+		t.Helper()
+		var unavailable interface{ ExecutorUnavailable() bool }
+		if err := waiting.Handle(f.ctx, n); !errors.As(err, &unavailable) || !unavailable.ExecutorUnavailable() {
+			t.Fatalf("실행기 없는 회전을 실행기 대기로 분류하지 않았습니다: %v", err)
+		}
+		require(t, f.admin.QueryRow(f.ctx, "SELECT coalesce(max(attempt),0) FROM codename.operation_steps WHERE org_id=$1 AND operation_id=$2",
+			org, id).Scan(&attempt))
+		return attempt
+	}
+	calls := f.recording.cfRotate
+	// Neither a fresh rotation nor one whose step exists without a provider attempt has a token to invalidate.
+	for range 2 {
+		if wait() != 0 || f.recording.cfRotate != calls {
+			t.Fatal("실행기 없이 새 회전의 제공자 호출을 시작했습니다")
+		}
+		key := ports.StepKey{OrganizationID: n.OrganizationID, OperationID: n.OperationID, Step: n.Step, TrustGeneration: n.TrustGeneration, HolderID: worker.Holder}
+		state, err := f.worker.TunnelWorkStep(f.ctx, key)
+		require(t, err)
+		require(t, f.worker.EnsureStep(f.ctx, key, state.Digest, ports.ID{}, ports.ID{}))
+	}
+	var delayed interface{ RetryAfter() time.Duration }
+	if err := worker.Handle(f.ctx, n); !errors.As(err, &delayed) || f.recording.cfRotate != calls+1 {
+		t.Fatalf("유실된 회전 발급을 다시 시도하지 않았습니다: %v", err)
+	}
+	lost := bytes.Clone(f.recording.secret)
+	defer clear(lost)
+	reissued := wait()
+	if probe.accepted != 1 || f.recording.cfRotate != calls+2 || bytes.Equal(lost, f.recording.secret) {
+		t.Fatalf("실행기 없이 유실된 토큰을 한 번의 재회전으로 무효화하지 않았습니다(수락 %d, 회전 %d)", probe.accepted, f.recording.cfRotate-calls)
+	}
+	if wait() != reissued || f.recording.cfRotate != calls+2 {
+		t.Fatal("토큰이 수락된 뒤의 실행기 대기가 회전 단계를 다시 잡았습니다")
+	}
+	f.exec(t, "UPDATE codename.operations SET executor_wait_count=8,retry_at=now() WHERE org_id=$1 AND id=$2", org, id)
+	delay, err := f.worker.RecordExecutorWait(f.ctx, n)
+	require(t, err)
+	if state := f.operationState(t, operation); delay != 0 || state != "Held/result-unknown" {
+		t.Fatalf("제공자 호출이 시작된 회전의 실행기 대기 소진이 확인 대기가 아닙니다: %s", state)
+	}
+	f.callHeaders(t, false, "POST", resource+"/rotate/plan", f.token, map[string]any{"baseGeneration": 3, "compromised": true},
+		map[string]string{"Idempotency-Key": rand.Text()}, 409, nil)
+	// The operator returns the held rotation to the queue once an executor is back.
+	f.exec(t, "UPDATE codename.operations SET phase='Queued',reason=NULL,failure_class=NULL,executor_wait_count=0 WHERE org_id=$1 AND id=$2", org, id)
+	f.recording.onConnector = func(step ports.ApprovedStepRef) {
+		signing.signApproved(t, step)
+		f.recording.onConnector = nil
+	}
+	require(t, worker.Handle(f.ctx, n))
+	require(t, worker.Handle(f.ctx, n))
+	var tunnel server.Tunnel
+	f.call(t, false, "GET", resource, f.token, nil, 200, &tunnel)
+	if tunnel.Status.Phase != "Connected" || tunnel.Metadata.Generation != 3 || f.recording.cfRotate != calls+2 || f.recording.onConnector != nil {
+		t.Fatal("대기에서 돌아온 회전이 같은 토큰 버전으로 끝나지 않았습니다")
 	}
 }
 

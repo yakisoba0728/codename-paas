@@ -37,6 +37,9 @@ type TunnelWorkNotice struct {
 	Found             bool
 	Complete          bool
 	ReconcileComplete bool
+	// IssuancePending marks a rotation whose provider call began while its
+	// approved token version was never accepted: the issued value may be lost.
+	IssuancePending bool
 }
 
 func (store *Store) TunnelWorkStep(ctx context.Context, key ports.StepKey) (TunnelWorkNotice, error) {
@@ -61,9 +64,25 @@ func (store *Store) TunnelWorkStep(ctx context.Context, key ports.StepKey) (Tunn
 		_, _ = hash.Write(row.OPlanDigest)
 		_, _ = hash.Write(row.Material)
 		copy(notice.Digest[:], hash.Sum(nil))
-		return nil
+		if row.Action != "planTunnelRotate" || notice.Complete {
+			return nil
+		}
+		notice.IssuancePending, err = rotationIssuancePending(ctx, q, key, row)
+		return err
 	})
 	return notice, err
+}
+
+func rotationIssuancePending(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, row sqlgen.LoadTunnelWorkRow) (bool, error) {
+	started, err := q.ReadProviderAttempt(ctx, sqlgen.ReadProviderAttemptParams(stepParams(key)))
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !started.Valid {
+		return false, nil
+	}
+	if err != nil {
+		return false, databaseError("could not read rotation attempt", err)
+	}
+	approved, err := tunnelWorkValue(key, row)
+	return err == nil && approved.Material != row.ConnectorVersionID.Bytes, err
 }
 
 func tunnelWorkParams(key ports.StepKey) sqlgen.LoadTunnelWorkParams {
