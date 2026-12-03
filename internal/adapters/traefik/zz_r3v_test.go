@@ -112,3 +112,39 @@ func TestHealthRefreshExcludesAndRestoresApprovedBackend(t *testing.T) {
 		}
 	}
 }
+
+func TestRestartRecoversConfigurationWithUnavailableBackends(t *testing.T) {
+	f := newFixture(t)
+	intent := fixtureIntent(1, "10.2.0.1")
+	prepared := f.prepare(t, runtime.LastKnownRoute{}, intent)
+	if _, err := f.apply(t, prepared, intent); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.renderer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var status atomic.Int32
+	status.Store(500)
+	reopened, err := New(t.Context(), f.directory, func(context.Context, runtime.ApprovedHostname) (ProbeResponse, error) {
+		return ProbeResponse{StatusCode: 503}, nil
+	}, Options{
+		EntryPoint: "web", ProbeTimeout: 50 * time.Millisecond,
+		BackendProbe: func(context.Context, runtime.ApprovedEndpoint, string) (int, error) {
+			return int(status.Load()), nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.renderer = reopened
+	active, err := reopened.readRegular(activePath(intent.Resource))
+	if err != nil || bytes.Contains(active, []byte(intent.Backends[0].Host)) {
+		t.Fatalf("재시작 중 장애 백엔드가 활성화됨: %s, %v", active, err)
+	}
+	status.Store(200)
+	reopened.refreshHealth(t.Context(), nil)
+	active, err = reopened.readRegular(activePath(intent.Resource))
+	if err != nil || !bytes.Contains(active, []byte(intent.Backends[0].Host)) {
+		t.Fatalf("재시작 뒤 백엔드 복귀 실패: %s, %v", active, err)
+	}
+}
