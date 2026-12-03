@@ -5,6 +5,22 @@ import "strings"
 type translation struct{ en, ko string }
 
 var messages = map[string]translation{
+	"review.origin":        {"Management origin", "관리 출처"},
+	"review.org":           {"Organization", "조직"},
+	"review.project":       {"Project", "프로젝트"},
+	"review.environment":   {"Environment", "환경"},
+	"review.name":          {"Name", "이름"},
+	"ssh.remote-port":      {"Remote management loopback port (defaults to HTTPS origin port)", "원격 관리 루프백 포트 (기본값은 HTTPS 출처 포트)"},
+	"ssh.host-key-changed": {"SSH host key changed. Independently verify the rotation before removing the named pin from the Codename configuration directory", "SSH 호스트 키가 바뀌었습니다. 별도 신뢰 경로로 교체를 확인한 뒤 Codename 설정 디렉터리에서 표시된 지문 파일을 삭제하세요"},
+	"join.no-wait":         {"Use --join-operation to receive the key after registration", "등록 완료 후 --join-operation으로 키를 수령하세요"},
+	"join.unavailable":     {"This server does not advertise Tailnet join key delivery", "이 서버는 Tailnet 가입 키 수령 기능을 제공하지 않습니다"},
+	"problem.cause":        {"Cause", "원인"},
+	"problem.impact":       {"Impact", "영향"},
+	"problem.impact-value": {"The command could not complete", "명령이 완료되지 않았습니다"},
+	"problem.remedy":       {"Remedy", "해결"},
+	"problem.remedy-value": {"Check the recovery steps for this code before retrying", "다시 시도하기 전에 이 코드의 복구 절차를 확인하세요"},
+	"problem.details":      {"Details", "자세히"},
+
 	"join.key-file":   {"Write the one-time Tailnet key to a new private file", "일회 Tailnet 가입 키를 새 보호 파일에 기록"},
 	"join.totp-file":  {"Read a fresh TOTP from a private file after registration succeeds", "등록 완료 후 보호 파일에서 새 TOTP 읽기"},
 	"join.operation":  {"Resume Tailnet key delivery for a completed registration operation", "완료된 등록 작업의 Tailnet 가입 키 수령 재개"},
@@ -77,7 +93,7 @@ var messages = map[string]translation{
 	"ui.confirm-a-reviewed-change": {"Confirm a reviewed change", "검토한 변경 확인"},
 	"ui.disable-prompts":           {"Disable prompts", "프롬프트 사용 안 함"},
 	"ui.environment-id":            {"Environment ID", "환경 ID"},
-	"ui.exact-name-of-the-reviewed-destructive-target":       {"Exact name of the reviewed destructive target", "검토한 파괴 대상의 정확한 이름"},
+	"ui.exact-name-of-the-reviewed-destructive-target":       {"Exact name of the reviewed destructive target, required in all modes", "모든 실행 모드에서 필요한 파괴 대상의 정확한 이름"},
 	"ui.exit-10-when-there-are-changes":                      {"Exit 10 when there are changes", "변경이 있으면 종료 코드 10 반환"},
 	"ui.expected-resource-generation":                        {"Expected resource generation", "기대 리소스 세대"},
 	"ui.field-tvalue":                                        {"FIELD\tVALUE", "필드\t값"},
@@ -115,7 +131,13 @@ func Language(args []string, getenv func(string) string) string {
 		strings.HasPrefix(language, "ko.") || strings.HasPrefix(language, "ko@") {
 		lang = "ko"
 	}
-	lang = first(getenv("CODENAME_LANG"), lang)
+	if explicit := strings.TrimSpace(getenv("CODENAME_LANG")); explicit != "" {
+		normalized, _, _ := strings.Cut(strings.NewReplacer("_", "-", ".", "-", "@", "-").Replace(strings.ToLower(explicit)), "-")
+		lang = explicit
+		if normalized == "ko" || normalized == "en" {
+			lang = normalized
+		}
+	}
 	for i, arg := range args {
 		if arg == "--" {
 			break

@@ -133,6 +133,9 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 	if sessionCommand(op.ID) {
 		return s.authenticate(ctx, api, op, saved, input.body, guard)
 	}
+	if err := s.preflightTailnet(ctx, cmd, api, input, guard); err != nil {
+		return err
+	}
 	return s.invoke(ctx, cmd, op, api, link, input, guard)
 }
 

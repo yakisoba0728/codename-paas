@@ -109,6 +109,9 @@ func archiveCall(parent context.Context, conn *net.UnixConn, workerUID uint32, e
 		_ = writeFrame(conn, reply{Status: "denied"})
 		return false, err
 	}
+	if errors.Is(err, errcode.WORK002) {
+		return true, errors.Join(errcode.WORK002, writeFrame(conn, reply{Status: "backup-unverified"}))
+	}
 	if err != nil {
 		return true, errors.Join(errcode.BACKUP001, writeFrame(conn, reply{Status: "backup-failed"}))
 	}

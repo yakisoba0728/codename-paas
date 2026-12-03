@@ -5,8 +5,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -87,55 +90,6 @@ func TestSSHHostPinRejectsReplacement(t *testing.T) {
 	}
 	if err := verifySSHHost(t.Context(), settings, fixture.address, settings.Fingerprint); !errors.Is(err, ErrSSHHostKey) {
 		t.Fatalf("changed host key was accepted: %v", err)
-	}
-}
-
-func TestSSHForwardClosesLoopbackListener(t *testing.T) {
-	fixture := newSSHFixture(t, "")
-	settings := fixture.settings
-	settings.Fingerprint = fixture.fingerprint
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	forward, err := openSSHForward(ctx, settings, "127.0.0.1:1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(forward.close)
-	address := forward.listener.Addr().(*net.TCPAddr)
-	if address.IP.String() != "127.0.0.1" || address.Port == 0 {
-		t.Fatalf("incorrect local listener: %s", address)
-	}
-	cancel()
-	<-forward.done
-	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(t.Context(), "tcp4", address.String())
-	if err == nil {
-		_ = conn.Close()
-		t.Fatal("SSH forwarding listener survived cancellation")
-	}
-}
-
-func TestSSHForwardClosesSessionWhenListenerStops(t *testing.T) {
-	fixture := newSSHFixture(t, "")
-	settings := fixture.settings
-	settings.Fingerprint = fixture.fingerprint
-	forward, err := openSSHForward(t.Context(), settings, "127.0.0.1:1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(forward.close)
-	if err := forward.listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	<-forward.done
-	closed := make(chan struct{})
-	go func() {
-		_ = forward.client.Wait()
-		close(closed)
-	}()
-	select {
-	case <-closed:
-	case <-time.After(time.Second):
-		t.Fatal("SSH session survived listener exit")
 	}
 }
 
@@ -245,4 +199,64 @@ func fixtureDirectTCP(ctx context.Context, request ssh.NewChannel, target string
 	go func() { copySSH(conn, channel); close(done) }()
 	copySSH(channel, conn)
 	<-done
+}
+
+func copySSH(dst io.Writer, src io.Reader) {
+	_, _ = io.Copy(dst, src)
+	if half, ok := dst.(interface{ CloseWrite() error }); ok {
+		_ = half.CloseWrite()
+	}
+}
+
+func TestSSHFirstConnectionRejectsDifferentExplicitFingerprint(t *testing.T) {
+	fixture := newSSHFixture(t, "")
+	_, other := fixtureKey(t)
+	settings := fixture.settings
+	settings.Fingerprint = ssh.FingerprintSHA256(other.PublicKey())
+	client, err := connectSSH(t.Context(), settings)
+	if client != nil {
+		_ = client.Close()
+	}
+	if !errors.Is(err, ErrSSHHostKey) {
+		t.Fatalf("first connection with a different pin: %v", err)
+	}
+}
+
+func TestSSHPinsRejectUnsafeDirectoriesAndFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode os.FileMode
+		dir  bool
+	}{
+		{"writable directory", 0o770, true}, {"public pin", 0o644, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newSSHFixture(t, "")
+			settings := fixture.settings
+			settings.Fingerprint = fixture.fingerprint
+			if err := verifySSHHost(t.Context(), settings, fixture.address, fixture.fingerprint); err != nil {
+				t.Fatal(err)
+			}
+			path := settings.KnownHostDir
+			if !tc.dir {
+				path = filepath.Join(path, fmt.Sprintf("ssh-host-%x", sha256.Sum256([]byte(fixture.address))))
+			}
+			if err := os.Chmod(path, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := verifySSHHost(t.Context(), settings, fixture.address, fixture.fingerprint); !errors.Is(err, ErrSSHHostKey) {
+				t.Fatalf("unsafe pin accepted: %v", err)
+			}
+		})
+	}
+}
+
+func TestSSHIdentityRejectsPublicFile(t *testing.T) {
+	fixture := newSSHFixture(t, "")
+	if err := os.Chmod(fixture.settings.IdentityPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sshIdentity(fixture.settings.IdentityPath); !errors.Is(err, ErrSSHOptions) {
+		t.Fatalf("public identity accepted: %v", err)
+	}
 }

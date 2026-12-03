@@ -11,6 +11,7 @@ import (
 func (s *session) addSSHFlags(cmd *cobra.Command) {
 	cmd.Flags().String("ssh", "", s.t("ssh.endpoint"))
 	cmd.Flags().String("ssh-identity", "", s.t("ssh.identity"))
+	cmd.Flags().String("ssh-remote-port", "", s.t("ssh.remote-port"))
 	cmd.Flags().String("ssh-fingerprint", "", s.t("ssh.fingerprint"))
 }
 
@@ -23,16 +24,21 @@ func (s *session) loginConnection(cmd *cobra.Command, saved SavedContext, scopes
 	host, _ := flags.GetString("ssh")
 	identity, _ := flags.GetString("ssh-identity")
 	fingerprint, _ := flags.GetString("ssh-fingerprint")
-	if host == "" && (flags.Changed("ssh") || flags.Changed("ssh-identity") || flags.Changed("ssh-fingerprint")) {
+	port, _ := flags.GetString("ssh-remote-port")
+	if host == "" && (flags.Changed("ssh") || flags.Changed("ssh-identity") || flags.Changed("ssh-fingerprint") || flags.Changed("ssh-remote-port")) {
 		return Connection{}, issue(errcode.CLI001, "required", "--ssh")
 	}
-	link.SSH = SSHConnection{Endpoint: host, IdentityPath: identity, Fingerprint: fingerprint,
-		NonInteractive: s.nonInteractive || s.Getenv("CODENAME_NONINTERACTIVE") == "1"}
+	if host != "" {
+		link.SSH = SSHConnection{Endpoint: host, IdentityPath: identity, Fingerprint: fingerprint, RemotePort: port, NonInteractive: link.SSH.NonInteractive}
+	}
 	return link, nil
 }
 
 func cliConnectionError(err error) error {
+	var mismatch *rest.HostPinMismatch
 	switch {
+	case errors.As(err, &mismatch):
+		return issue(errcode.AUTH001, "ssh.host-key-changed", mismatch.Error())
 	case errors.Is(err, rest.ErrSSHHostKey):
 		return issue(errcode.AUTH001, "ssh.host-key", "")
 	case errors.Is(err, rest.ErrSSHOptions):

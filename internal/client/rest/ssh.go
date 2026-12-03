@@ -3,13 +3,11 @@ package rest
 import (
 	"context"
 	"errors"
-	"io"
 	"net"
 	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/validate"
@@ -25,9 +23,9 @@ var (
 )
 
 type SSHOptions struct {
-	Endpoint, IdentityPath, AgentSocket string
-	KnownHostDir, Fingerprint           string
-	ConfirmHost                         func(context.Context, string, string) bool
+	Endpoint, IdentityPath, AgentSocket   string
+	KnownHostDir, Fingerprint, RemotePort string
+	ConfirmHost                           func(context.Context, string, string) bool
 }
 
 // NewOverSSH forwards to the control plane's loopback listener. The HTTP
@@ -41,23 +39,31 @@ func NewOverSSH(ctx context.Context, options Options, settings SSHOptions) (*Cli
 	if err != nil {
 		return nil, nil, ErrOrigin
 	}
-	port := dest.Port()
+	port := settings.RemotePort
+	if port == "" {
+		port = dest.Port()
+	}
 	if port == "" {
 		port = "443"
 	}
-	tunnel, err := openSSHForward(ctx, settings, net.JoinHostPort("127.0.0.1", port))
+	if _, err := validate.Port(port); err != nil {
+		return nil, nil, ErrSSHOptions
+	}
+	client, err := connectSSH(ctx, settings)
 	if err != nil {
 		return nil, nil, err
 	}
-	api, closeIdle, err := newClient(options, tunnel.listener.Addr().String())
+	target := net.JoinHostPort("127.0.0.1", port)
+	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
+	api, closeIdle, err := newClient(options, func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return client.DialContext(ctx, "tcp", target)
+	})
 	if err != nil {
-		tunnel.close()
+		stop()
+		_ = client.Close()
 		return nil, nil, err
 	}
-	return api, func() {
-		closeIdle()
-		tunnel.close()
-	}, nil
+	return api, func() { stop(); closeIdle(); _ = client.Close() }, nil
 }
 
 func parseSSHHost(endpoint string) (user, address string, err error) {
@@ -127,6 +133,14 @@ func connectSSH(ctx context.Context, settings SSHOptions) (*ssh.Client, error) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	_ = conn.SetDeadline(time.Now().Add(time.Minute))
+	if prompt := settings.ConfirmHost; prompt != nil {
+		settings.ConfirmHost = func(ctx context.Context, address, fingerprint string) bool {
+			_ = conn.SetDeadline(time.Time{})
+			ok := prompt(ctx, address, fingerprint)
+			_ = conn.SetDeadline(time.Now().Add(time.Minute))
+			return ok
+		}
+	}
 	config := &ssh.ClientConfig{User: user, Auth: []ssh.AuthMethod{auth}, HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 		return verifySSHHost(ctx, settings, address, ssh.FingerprintSHA256(key))
 	}}
@@ -134,82 +148,10 @@ func connectSSH(ctx context.Context, settings SSHOptions) (*ssh.Client, error) {
 	if err != nil {
 		_ = conn.Close()
 		if errors.Is(err, ErrSSHHostKey) {
-			return nil, ErrSSHHostKey
+			return nil, err
 		}
 		return nil, ErrSSH
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return ssh.NewClient(connection, channels, requests), nil
-}
-
-type sshForward struct {
-	listener net.Listener
-	client   *ssh.Client
-	cancel   context.CancelFunc
-	done     chan struct{}
-}
-
-func openSSHForward(parent context.Context, settings SSHOptions, target string) (*sshForward, error) {
-	client, err := connectSSH(parent, settings)
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithCancel(parent)
-	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")
-	if err != nil {
-		cancel()
-		_ = client.Close()
-		return nil, ErrSSH
-	}
-	forward := &sshForward{listener: listener, client: client, cancel: cancel, done: make(chan struct{})}
-	go forward.serve(ctx, target)
-	return forward, nil
-}
-
-func (forward *sshForward) close() {
-	forward.cancel()
-	<-forward.done
-}
-
-func (forward *sshForward) serve(ctx context.Context, target string) {
-	defer close(forward.done)
-	stop := context.AfterFunc(ctx, func() { _ = forward.listener.Close() })
-	defer stop()
-	var active sync.WaitGroup
-	for {
-		conn, err := forward.listener.Accept()
-		if err != nil {
-			break
-		}
-		active.Go(func() { forward.relay(ctx, conn, target) })
-	}
-	forward.cancel()
-	_ = forward.listener.Close()
-	_ = forward.client.Close()
-	active.Wait()
-}
-
-func (forward *sshForward) relay(ctx context.Context, conn net.Conn, target string) {
-	defer func() { _ = conn.Close() }()
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-	remote, err := forward.client.DialContext(ctx, "tcp", target)
-	if err != nil {
-		return
-	}
-	defer func() { _ = remote.Close() }()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		copySSH(conn, remote)
-	}()
-	copySSH(remote, conn)
-	<-done
-}
-
-func copySSH(dst io.Writer, src io.Reader) {
-	_, _ = io.Copy(dst, src)
-	if half, ok := dst.(interface{ CloseWrite() error }); ok {
-		_ = half.CloseWrite()
-	}
 }

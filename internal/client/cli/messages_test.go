@@ -80,3 +80,10 @@ func messageReference(node ast.Node) ast.Expr {
 	}
 	return nil
 }
+
+func TestUnknownMessageKeyRemainsVisible(t *testing.T) {
+	const key = "missing-example-key"
+	if got := Text("en", key); got != key {
+		t.Errorf("unknown message key = %q", got)
+	}
+}

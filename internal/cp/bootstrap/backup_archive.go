@@ -59,16 +59,26 @@ func (r archiveVerification) execute(ctx context.Context, input ports.BackupArch
 		return ports.BackupArchiveResult{}, cpipc.ErrDenied
 	}
 	manifest, err := r.archive.LoadManifest(ctx, input.Artifact, input.Installation, r.public, r.recovery)
-	if err != nil || manifest.Organization == nil || *manifest.Organization != input.Organization || manifest.EncryptedDigest != input.Manifest {
+	if err != nil {
+		return ports.BackupArchiveResult{}, verificationFailure(err)
+	}
+	if manifest.Organization == nil || *manifest.Organization != input.Organization || manifest.EncryptedDigest != input.Manifest {
 		return ports.BackupArchiveResult{}, errcode.BACKUP001
 	}
 	err = r.beforeRestore(ctx, func(ctx context.Context) error {
 		return r.archive.Restore(ctx, manifest, input.Installation, r.public, r.recovery, r.restore)
 	})
 	if err != nil {
-		return ports.BackupArchiveResult{}, errcode.BACKUP001
+		return ports.BackupArchiveResult{}, verificationFailure(err)
 	}
 	return ports.BackupArchiveResult{Artifact: manifest.Digest, Manifest: manifest.EncryptedDigest}, nil
+}
+
+func verificationFailure(err error) error {
+	if errors.Is(err, backup.ErrManifest) || errors.Is(err, backup.ErrIntegrity) {
+		return errcode.BACKUP001
+	}
+	return errcode.WORK002
 }
 
 type archiveCommand struct {

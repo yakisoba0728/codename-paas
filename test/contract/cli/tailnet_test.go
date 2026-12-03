@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -27,8 +28,8 @@ func TestServerAddTailnetJoinsOnlyAfterSuccessfulApply(t *testing.T) {
 		name, provider, phase string
 		steps, exit           int
 	}{
-		{"tailscale", "tailscale", "Succeeded", 7, 0},
-		{"failed registration", "tailscale", "Failed", 4, 8},
+		{"tailscale", "tailscale", "Succeeded", 8, 0},
+		{"failed registration", "tailscale", "Failed", 5, 8},
 		{"byo", "byo", "Succeeded", 4, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,7 +59,7 @@ func exerciseTailnetApply(t *testing.T, provider, phase string, steps, exit int)
 		strings.Contains(got.out+got.errout, tailnetProof) {
 		t.Fatalf("unexpected call sequence or unsafe output, calls=%d %+v", fixture.calls.Load(), got)
 	}
-	if steps == 7 {
+	if steps == 8 {
 		checkJoinFile(t, dir)
 	} else if _, err := os.Stat(output); !os.IsNotExist(err) {
 		t.Fatalf("failed or BYO operation left a join file: %v", err)
@@ -95,6 +96,9 @@ func (fixture *tailnetFixture) handler(t *testing.T) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		expected := []string{tailnetPlanPath, planPath + "/apply", operationPath + "/stream", operationPath,
 			"/api/v1/auth/step-up/challenge", "/api/v1/auth/step-up/verify", tailnetClaimPath}
+		if fixture.provider == "tailscale" {
+			expected = append([]string{"/api/v1/access"}, expected...)
+		}
 		call := int(fixture.calls.Add(1)) - 1
 		if call >= len(expected) || expected[call] != r.URL.Path {
 			t.Errorf("request %d took unexpected path %q", call, r.URL.Path)
@@ -102,6 +106,8 @@ func (fixture *tailnetFixture) handler(t *testing.T) http.HandlerFunc {
 			return
 		}
 		switch r.URL.Path {
+		case "/api/v1/access":
+			advertiseTailnet(w)
 		case tailnetPlanPath:
 			fixture.plan(t, w, r, plan)
 		case planPath + "/apply":
@@ -169,7 +175,12 @@ func tailnetMFA(t *testing.T, w http.ResponseWriter, r *http.Request) {
 func TestServerAddTailnetCanResumeAnApprovedRegistration(t *testing.T) {
 	var calls atomic.Int32
 	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 1 {
+		call := calls.Add(1)
+		if call == 1 {
+			advertiseTailnet(w)
+			return
+		}
+		if call == 2 {
 			if r.Method != "GET" || r.URL.Path != operationPath {
 				t.Error("resume must read the existing registration first")
 			}
@@ -191,8 +202,109 @@ func TestServerAddTailnetCanResumeAnApprovedRegistration(t *testing.T) {
 	got := invoke(t, options, "server", "add", "--network", "tailscale", "--server-id", projectID, "--join-operation", appID,
 		"--non-interactive", "--join-totp-file", totpFile, "--join-key-file", filepath.Join(dir, "join"), "-o", "json")
 	requireStatus(t, got, 0)
-	if calls.Load() != 4 || strings.Contains(got.out+got.errout, tailnetJoinKey) {
+	if calls.Load() != 5 || strings.Contains(got.out+got.errout, tailnetJoinKey) {
 		t.Fatalf("unexpected resume result: %+v", got)
 	}
 	checkJoinFile(t, dir)
+}
+
+func advertiseTailnet(w http.ResponseWriter) {
+	w.Header().Set("Codename-Tailnet-Join", "1")
+	respond(w, 200, `{}`)
+}
+
+func TestTailnetPreflightStopsBeforeRegistrationWhenClaimUnavailable(t *testing.T) {
+	var calls atomic.Int32
+	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/api/v1/access" || r.Method != "GET" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		respond(w, 200, `{}`)
+	}, map[string]string{"CODENAME_ORG": orgID})
+	options.Stdin = strings.NewReader(`{"name":"test-server","spec":{"network":{"provider":"tailscale"}}}`)
+	got := invoke(t, options, "server", "add", "--from-stdin", "--yes", "--no-wait")
+	requireStatus(t, got, 2)
+	if calls.Load() != 1 {
+		t.Fatalf("expected only a capability check, got %d requests", calls.Load())
+	}
+}
+
+func TestTailnetResumeRejectsPendingAndWrongScopeBeforeMFA(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		exit       int
+	}{
+		{"pending", tailnetOperationJSON("Queued"), 6},
+		{"wrong server", strings.Replace(tailnetOperationJSON("Succeeded"), projectID, envID, 1), 2},
+		{"wrong organization", strings.Replace(tailnetOperationJSON("Succeeded"), orgID, envID, 1), 2},
+		{"wrong type", strings.Replace(tailnetOperationJSON("Succeeded"), "planServerAdd", "planServerEdit", 1), 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) { exerciseRejectedTailnetResume(t, tc.data, tc.exit) })
+	}
+}
+
+func exerciseRejectedTailnetResume(t *testing.T, data string, exit int) {
+	t.Helper()
+	var calls atomic.Int32
+	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch r.URL.Path {
+		case "/api/v1/access":
+			advertiseTailnet(w)
+		case operationPath:
+			respond(w, 200, data)
+		default:
+			t.Errorf("unexpected request before scope validation: %s", r.URL.Path)
+			w.WriteHeader(500)
+		}
+	}, map[string]string{"CODENAME_ORG": orgID})
+	dir := t.TempDir()
+	totp := filepath.Join(dir, "totp")
+	if err := os.WriteFile(totp, []byte("159273"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := invoke(t, options, "server", "add", "--network", "tailscale", "--join-operation", appID, "--server-id", projectID,
+		"--non-interactive", "--join-totp-file", totp, "--join-key-file", filepath.Join(dir, "join"))
+	requireStatus(t, got, exit)
+	if calls.Load() != 2 {
+		t.Fatalf("resume contacted more than two endpoints: %d", calls.Load())
+	}
+}
+
+func TestTailnetNoninteractiveRequiresTOTPFileBeforeApply(t *testing.T) {
+	fixture := &tailnetFixture{provider: "tailscale", phase: "Succeeded"}
+	options := optionsFor(t, fixture.handler(t), map[string]string{"CODENAME_ORG": orgID})
+	options.ReadJoinTOTP = func(context.Context) (string, error) { t.Error("noninteractive prompt invoked"); return "159273", nil }
+	options.Stdin = strings.NewReader(`{"name":"test-server","spec":{"network":{"provider":"tailscale"}}}`)
+	got := invoke(t, options, "server", "add", "--from-stdin", "--yes", "--non-interactive", "--join-key-file", filepath.Join(t.TempDir(), "join"))
+	requireStatus(t, got, 2)
+	if fixture.calls.Load() != 2 {
+		t.Fatalf("apply reached: %d calls", fixture.calls.Load())
+	}
+}
+
+func TestTailnetInvalidIssuedKeyIsNotWritten(t *testing.T) {
+	fixture := &tailnetFixture{provider: "tailscale", phase: "Succeeded"}
+	next := fixture.handler(t)
+	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == tailnetClaimPath {
+			fixture.calls.Add(1)
+			respond(w, 201, `{"authKey":"invalid","expiresAt":"2030-01-01T00:00:00Z"}`)
+			return
+		}
+		next(w, r)
+	}, map[string]string{"CODENAME_ORG": orgID})
+	options.Stdin = strings.NewReader(`{"name":"test-server","spec":{"network":{"provider":"tailscale"}}}`)
+	dir := t.TempDir()
+	totp := filepath.Join(dir, "totp")
+	if err := os.WriteFile(totp, []byte("159273"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "join")
+	got := invoke(t, options, "server", "add", "--from-stdin", "--yes", "--non-interactive", "--join-key-file", path, "--join-totp-file", totp)
+	requireStatus(t, got, 9)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("invalid key output persisted: %v", err)
+	}
 }

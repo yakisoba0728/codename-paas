@@ -43,6 +43,16 @@ func generate(repo fs.FS) error {
 	if err != nil {
 		return err
 	}
+	data, err := fs.ReadFile(repo, "internal/cp/rest/exposure.yaml")
+	if err != nil {
+		return err
+	}
+	var exposure struct {
+		Management []string `yaml:"management"`
+	}
+	if err := yaml.Unmarshal(data, &exposure); err != nil {
+		return err
+	}
 	source, err := fs.ReadFile(repo, "internal/gen/openapi/client/client.gen.go")
 	if err != nil {
 		return err
@@ -65,7 +75,7 @@ func generate(repo fs.FS) error {
 	out.WriteString("import (\n\"context\"\n\"github.com/codename-dev/codename/internal/gen/openapi/client\"\n)\n")
 	out.WriteString("var operations = []operation{\n")
 	for _, op := range operations {
-		if err := emit(&out, op, definitions); err != nil {
+		if err := emit(&out, op, definitions, slices.Contains(exposure.Management, op.ID)); err != nil {
 			return fmt.Errorf("%s: %w", op.ID, err)
 		}
 	}
@@ -112,10 +122,13 @@ func readOperations(repo fs.FS) ([]operation, error) {
 	return operations, nil
 }
 
-func emit(out *bytes.Buffer, op operation, types map[string]ast.Expr) error {
+func emit(out *bytes.Buffer, op operation, types map[string]ast.Expr, exposed bool) error {
 	fmt.Fprintf(out, "{Operation: Operation{ID: %q, Command: %q, Aliases: %#v, Transport: %q, ExcludedReason: %q, Flow: %q, Then: %#v, Flags: %#v},",
 		op.ID, op.CLI.Command, op.CLI.Aliases, op.CLI.Transport, op.CLI.ExcludedReason, op.CLI.Flow, op.CLI.Then, op.CLI.Flags)
 	defer out.WriteString("},\n")
+	if exposed {
+		out.WriteString("exposed: true,")
+	}
 	if op.CLI.Command == "" || op.CLI.Transport == "unix" {
 		return nil
 	}

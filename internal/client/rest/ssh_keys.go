@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/validate"
@@ -22,6 +23,13 @@ func validSSHFingerprint(value string) bool {
 	decoded, err := base64.RawStdEncoding.Strict().DecodeString(raw)
 	return err == nil && len(decoded) == sha256.Size
 }
+
+type HostPinMismatch struct{ File, Saved, Presented string }
+
+func (e *HostPinMismatch) Error() string {
+	return fmt.Sprintf("%s: %s → %s", e.File, e.Saved, e.Presented)
+}
+func (*HostPinMismatch) Unwrap() error { return ErrSSHHostKey }
 
 func verifySSHHost(ctx context.Context, settings SSHOptions, address, fingerprint string) error {
 	if settings.Fingerprint != "" && settings.Fingerprint != fingerprint {
@@ -38,8 +46,14 @@ func verifySSHHost(ctx context.Context, settings SSHOptions, address, fingerprin
 	}
 	name := fmt.Sprintf("ssh-host-%x", sha256.Sum256([]byte(address)))
 	saved, err := readHostPin(root, name)
-	if err == nil && saved == fingerprint {
-		return nil
+	if err == nil {
+		if saved == fingerprint {
+			return nil
+		}
+		if !validSSHFingerprint(saved) {
+			return ErrSSHHostKey
+		}
+		return &HostPinMismatch{File: name, Saved: saved, Presented: fingerprint}
 	}
 	if !errors.Is(err, os.ErrNotExist) || !approveSSHHost(ctx, settings, address, fingerprint) {
 		return ErrSSHHostKey
@@ -98,11 +112,17 @@ func storeHostPin(root *os.Root, name, fingerprint string) error {
 }
 
 func sshIdentity(path string) (ssh.Signer, error) {
-	info, err := os.Lstat(path)
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, ErrSSHOptions
+	}
+	defer func() { _ = root.Close() }()
+	name := filepath.Base(path)
+	info, err := root.Lstat(name)
 	if err != nil || !privateSSHFile(info) {
 		return nil, ErrSSHOptions
 	}
-	file, err := os.Open(path) // #nosec G304 -- The operator selects a private SSH key checked against its opened file.
+	file, err := root.Open(name)
 	if err != nil {
 		return nil, ErrSSHOptions
 	}

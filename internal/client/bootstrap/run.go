@@ -95,6 +95,7 @@ func withoutLanguageFlag(args []string) []string {
 
 func (options Options) cli(ctx context.Context, args []string, store *contextStore, credentials credentialStore) int {
 	var cleanups []func()
+	var connectedSSH cli.SSHConnection
 	defer func() {
 		for _, closeIdle := range cleanups {
 			closeIdle()
@@ -116,7 +117,10 @@ func (options Options) cli(ctx context.Context, args []string, store *contextSto
 			if saved.CredentialRef == "" || saved.CredentialRef != store.selected.CredentialRef {
 				return errCredential
 			}
-			return credentials.store(ctx, store.selected, token)
+			if err := credentials.store(ctx, store.selected, token); err != nil {
+				return err
+			}
+			return store.saveSSH(ctx, saved, connectedSSH)
 		},
 		NewClient: func(ctx context.Context, connection cli.Connection) (rest.API, error) {
 			origin, err := rest.Origin(connection.Origin)
@@ -134,6 +138,7 @@ func (options Options) cli(ctx context.Context, args []string, store *contextSto
 			if err != nil {
 				return nil, err
 			}
+			connectedSSH = connection.SSH
 			cleanups = append(cleanups, closeIdle)
 			return api, nil
 		},
