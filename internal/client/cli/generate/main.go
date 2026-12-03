@@ -24,6 +24,7 @@ type operation struct {
 	Method string `yaml:"-"`
 	Path   string `yaml:"-"`
 	Risk   string `yaml:"x-codename-risk"`
+	Policy string `yaml:"x-codename-policy"`
 	CLI    struct {
 		Command        string   `yaml:"command"`
 		Aliases        []string `yaml:"aliases"`
@@ -134,7 +135,9 @@ func emit(out *bytes.Buffer, op operation, types map[string]ast.Expr) error {
 }
 
 func emitBinding(out *bytes.Buffer, op operation, call *ast.FuncType, types map[string]ast.Expr, method string) error {
-	if op.Method != "GET" && op.Risk != "read" && !strings.HasSuffix(op.Path, "/plan") {
+	// Direct mutations bind only when a human session suffices; fresh-MFA flows need the human approval channel.
+	plan := strings.HasSuffix(op.Path, "/plan")
+	if op.Method != "GET" && op.Risk != "read" && !plan && op.Policy != "human-mfa" {
 		return nil
 	}
 	if op.ID == "planSecretSet" {
@@ -162,12 +165,15 @@ func emitBinding(out *bytes.Buffer, op operation, call *ast.FuncType, types map[
 			paths = append(paths, flagName(name))
 		}
 	}
-	flags, err := queryFlags(params, types)
+	flags, idempotent, err := queryFlags(params, types)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "paths: %#v, query: []queryFlag{%s}, body: %t, plan: %t,\n",
-		paths, flags, body != "", strings.HasSuffix(op.Path, "/plan"))
+	if plan && !idempotent {
+		return fmt.Errorf("plan without Idempotency-Key")
+	}
+	fmt.Fprintf(out, "paths: %#v, query: []queryFlag{%s}, body: %t, plan: %t, idempotent: %t,\n",
+		paths, flags, body != "", plan, idempotent)
 	out.WriteString("call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {\n")
 	emitDecode(out, "params", params, "input.params")
 	if body != "" {
@@ -184,28 +190,30 @@ func emitDecode(out *bytes.Buffer, variable, typeName, source string) {
 	}
 }
 
-func queryFlags(name string, types map[string]ast.Expr) (string, error) {
+func queryFlags(name string, types map[string]ast.Expr) (string, bool, error) {
 	if name == "" {
-		return "", nil
+		return "", false, nil
 	}
 	var flags strings.Builder
+	idempotent := false
 	for _, field := range types[name].(*ast.StructType).Fields.List {
 		tag := reflect.StructTag(strings.Trim(field.Tag.Value, "`"))
 		wire, _, _ := strings.Cut(tag.Get("form"), ",")
 		if wire == "" {
 			header, _, _ := strings.Cut(tag.Get("json"), ",")
 			if header != "Accept-Language" && header != "Idempotency-Key" {
-				return "", fmt.Errorf("unsupported header %s", header)
+				return "", false, fmt.Errorf("unsupported header %s", header)
 			}
+			idempotent = idempotent || header == "Idempotency-Key"
 			continue
 		}
 		kind := scalar(field.Type.(*ast.StarExpr).X.(*ast.Ident).Name, types)
 		if kind == "" {
-			return "", fmt.Errorf("unsupported query parameter %s", wire)
+			return "", false, fmt.Errorf("unsupported query parameter %s", wire)
 		}
 		fmt.Fprintf(&flags, "{%q, %q, %q},", flagName(wire), wire, kind)
 	}
-	return flags.String(), nil
+	return flags.String(), idempotent, nil
 }
 
 func scalar(name string, types map[string]ast.Expr) string {

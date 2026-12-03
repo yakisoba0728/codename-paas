@@ -63,11 +63,12 @@ type session struct {
 
 type operation struct {
 	Operation
-	paths []string
-	query []queryFlag
-	body  bool
-	plan  bool
-	call  func(context.Context, client.ClientInterface, request) (reply, error)
+	paths      []string
+	query      []queryFlag
+	body       bool
+	plan       bool
+	idempotent bool
+	call       func(context.Context, client.ClientInterface, request) (reply, error)
 }
 
 type queryFlag struct{ flag, wire, kind string }

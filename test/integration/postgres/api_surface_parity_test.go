@@ -34,8 +34,8 @@ import (
 
 // CLI flows that still have no human approval channel. Removing an entry requires the CLI binding.
 var pendingHumanCLI = []string{
-	"approveApproval", "approveApprovalBatch", "approveEnrollment", "createToken", "denyApproval", "disableAI",
-	"enableAI", "finishLogin", "finishStepUp", "logout", "reauthenticate", "revokeToken", "startLogin", "startStepUp",
+	"approveApproval", "approveApprovalBatch", "approveEnrollment", "createToken", "denyApproval", "enableAI",
+	"finishLogin", "finishStepUp", "logout", "reauthenticate", "revokeToken", "startLogin", "startStepUp",
 }
 
 var (
@@ -540,9 +540,10 @@ func (s *surfaces) aiWriteGate(t *testing.T) {
 	}
 	var generation int64
 	require(t, s.admin.QueryRow(s.ctx, "SELECT policy_generation FROM codename.organizations WHERE id=$1", s.orgID()).Scan(&generation))
-	var off client.AIDisabled
-	s.callHeaders(t, false, "POST", s.org+"/ai/disable", s.token, map[string]any{"baseGeneration": generation},
-		map[string]string{"Idempotency-Key": rand.Text()}, 200, &off)
+	off, _ := s.cli(t, s.ops["disableAI"], s.token, fmt.Sprintf(`{"baseGeneration":%d}`, generation), "parity-"+strings.ToLower(rand.Text()))
+	if off.Code != "ok" || off.Body.(map[string]any)["disabled"] != true {
+		t.Fatalf("CLI 킬 스위치: %s", off)
+	}
 	started := time.Now()
 	var denied struct{ Code string }
 	s.callHeaders(t, false, "POST", s.org+"/projects/plan", writer, client.NamedPlan{Name: "after-kill-switch"},

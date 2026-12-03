@@ -44,7 +44,7 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 	if op.body || op.ID == "planSecretSet" {
 		flags.Bool("from-stdin", false, s.message("Read request input from stdin", "표준 입력에서 요청 읽기"))
 	}
-	if op.plan || op.ID == "planSecretSet" || op.ID == "applyChangePlan" {
+	if op.idempotent || op.ID == "planSecretSet" || op.ID == "applyChangePlan" {
 		flags.String("idempotency-key", "", s.message("Reuse a request key", "기존 요청 키 재사용"))
 	}
 	if op.plan || op.ID == "planSecretSet" {
@@ -185,7 +185,7 @@ func (s *session) input(cmd *cobra.Command, args []string, op operation, scopes 
 	if err != nil {
 		return request{}, err
 	}
-	if op.plan {
+	if op.idempotent {
 		key, err := idempotencyKey(cmd)
 		if err != nil {
 			return request{}, err
