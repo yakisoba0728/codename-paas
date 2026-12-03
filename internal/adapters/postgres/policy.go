@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
@@ -53,6 +54,9 @@ func (r *planRows) Boundary(ctx context.Context, principal ports.Principal, acti
 	}
 	access, trust, err := r.access(ctx, principal, resource)
 	if err != nil {
+		if plans.EdgeConfiguration(action) && errors.Is(err, ErrNotFound) {
+			return plans.Boundary{}, errcode.RES001
+		}
 		return plans.Boundary{}, err
 	}
 	boundary := plans.Boundary{Access: access, Resource: resource, TrustGeneration: trust,
@@ -62,6 +66,11 @@ func (r *planRows) Boundary(ctx context.Context, principal ports.Principal, acti
 	}
 	if r.store.evaluate == nil {
 		return plans.Boundary{}, errcode.AUTH002
+	}
+	if plans.EdgeConfiguration(action) {
+		if _, err := policy.Evaluate(access, principal, action, resource, boundary.Policy, false); err != nil {
+			return plans.Boundary{}, err
+		}
 	}
 	value, err := r.store.evaluate(ctx, r.tenantTx, action, resource, input)
 	if err != nil {

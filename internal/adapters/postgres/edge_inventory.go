@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -101,7 +102,12 @@ func (s *PlanStore) Routes(ctx context.Context, query ports.EdgeQuery) ([]ports.
 			if row.TlsTermination.Valid {
 				tls = &row.TlsTermination.String
 			}
+			var dns []ports.EdgeDNSRecord
+			if len(row.DnsRecords) > 0 && json.Unmarshal(row.DnsRecords, &dns) != nil {
+				return nil, errcode.PLATFORM001
+			}
 			result = append(result, ports.EdgeRoute{
+				DNSRecords:   dns,
 				EdgeMetadata: edgeMetadata(row.ID, row.Name, row.RouteGeneration, row.CreatedAt, row.UpdatedAt),
 				Application:  row.ApplicationID.Bytes, Service: row.Service, Host: row.RHost, Port: row.RPortName,
 				Exposure: row.ExposureMode, Tunnel: row.TunnelID.Bytes, Account: row.AccountID.Bytes,

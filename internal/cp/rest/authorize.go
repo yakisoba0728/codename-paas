@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -88,7 +89,7 @@ func (s *strictServer) authorize(listener surface) server.StrictMiddlewareFunc {
 
 func (s *strictServer) authorizePrincipal(ctx context.Context, auth Authorization) (context.Context, ports.Principal, error) {
 	if s.deps.Identity != nil {
-		if isReleasePolicy(auth.Policy) || isPlanPolicy(auth.Policy) || edgeOperation(auth.Operation) || specOperation(auth.Operation) {
+		if isReleasePolicy(auth.Policy) || isPlanPolicy(auth.Policy) || edgeOperation(auth.Operation) || specOperation(auth.Operation) || plans.EdgeConfiguration(model.Action(auth.Operation)) {
 			ctx, credential, err := s.deps.Identity.authenticateCredential(ctx, auth)
 			return ctx, credential.Principal, hideDenied(err)
 		}

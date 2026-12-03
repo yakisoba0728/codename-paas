@@ -18,11 +18,12 @@ import (
 )
 
 type EdgeServices struct {
-	Inventory    ports.EdgeInventory
-	Specs        ports.EnvironmentSpecs
-	Installation work.ID
-	CursorKey    work.Digest
-	Clock        ports.Clock
+	Inventory           ports.EdgeInventory
+	ConfigurationTarget func(context.Context, ports.TenantScope, model.Action, string) (work.ID, error)
+	Specs               ports.EnvironmentSpecs
+	Installation        work.ID
+	CursorKey           work.Digest
+	Clock               ports.Clock
 }
 
 func (s *strictServer) edgeScope(ctx context.Context, org, project, environment server.UID) (ports.TenantScope, error) {
@@ -161,4 +162,18 @@ func edgeOperation(action string) bool {
 	default:
 		return false
 	}
+}
+
+func getOrganizationEdge[Row, View any](s *strictServer, ctx context.Context, org, id server.UID,
+	read func(context.Context, ports.EdgeQuery) ([]Row, error), view func(server.UID, Row) (View, error)) (View, error) {
+	var empty View
+	scope, err := s.edgeScope(ctx, org, server.UID{}, server.UID{})
+	if err != nil {
+		return empty, err
+	}
+	row, err := edgeGet(ctx, s.deps.Edge, scope, id, read)
+	if err != nil {
+		return empty, err
+	}
+	return view(org, row)
 }

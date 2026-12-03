@@ -112,7 +112,8 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 	}
 	inputDigest := sha256.Sum256(meta.Input)
 	diff, impact, kindName := []byte("[]"), "instant", "resource"
-	if len(r.stagedReview.Review.Steps) != 0 {
+	switch {
+	case len(r.stagedReview.Review.Steps) != 0:
 		var err error
 		diff, err = json.Marshal([]storedDeployment{r.stagedReview})
 		if err != nil {
@@ -122,14 +123,19 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 		if plan.Risk == model.RiskDestructive {
 			impact = "data"
 		}
-	}
-	if r.stagedHeld != nil {
+	case r.stagedHeld != nil:
 		var err error
 		diff, err = json.Marshal([]deploymentHold{*r.stagedHeld})
 		if err != nil {
 			return err
 		}
 		kindName = "Operation"
+	case r.configurationReview != nil:
+		var err error
+		diff, kindName, err = r.configurationReview.presentation(plan)
+		if err != nil {
+			return err
+		}
 	}
 	if r.rollbackBase != 0 && r.rollbackBase != plan.BaseGeneration {
 		return errcode.PLAN003

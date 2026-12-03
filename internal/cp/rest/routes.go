@@ -62,6 +62,14 @@ func routeView(scope ports.TenantScope, row ports.EdgeRoute) (server.Route, erro
 	case row.ObservedGeneration == row.Generation:
 		status.Phase = server.CommonPhaseReconciled
 	}
+	if len(row.DNSRecords) > 0 {
+		records := make([]server.DNSRecordObservation, 0, len(row.DNSRecords))
+		for _, record := range row.DNSRecords {
+			records = append(records, server.DNSRecordObservation{Phase: server.DNSRecordObservationPhase(record.Phase),
+				ManagedValue: record.Managed, ObservedValue: record.Observed, ApprovedOriginAddress: record.Origin})
+		}
+		status.DnsRecords = &records
+	}
 	if row.TLS != nil {
 		status.TlsTermination = new(server.RouteStatusTlsTermination(*row.TLS))
 	}

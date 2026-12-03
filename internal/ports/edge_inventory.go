@@ -23,7 +23,15 @@ type EdgeMetadata struct {
 
 func (m EdgeMetadata) CursorPosition() (ID, time.Time) { return m.ID, m.CreatedAt }
 
+type EdgeDNSRecord struct {
+	Phase    string
+	Managed  *string
+	Observed *string
+	Origin   *string
+}
+
 type EdgeRoute struct {
+	DNSRecords []EdgeDNSRecord
 	EdgeMetadata
 	Application, Tunnel, Account ID
 	Service, Host, Port          string

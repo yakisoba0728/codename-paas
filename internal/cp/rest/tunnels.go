@@ -8,15 +8,7 @@ import (
 )
 
 func (s *strictServer) getTunnel(ctx context.Context, req server.GetTunnelRequestObject) (server.GetTunnelResponseObject, error) {
-	scope, err := s.edgeScope(ctx, req.OrgId, server.UID{}, server.UID{})
-	if err != nil {
-		return nil, err
-	}
-	row, err := edgeGet(ctx, s.deps.Edge, scope, req.TunnelId, s.deps.Edge.Inventory.Tunnels)
-	if err != nil {
-		return nil, err
-	}
-	body, err := tunnelView(req.OrgId, row)
+	body, err := getOrganizationEdge(s, ctx, req.OrgId, req.TunnelId, s.deps.Edge.Inventory.Tunnels, tunnelView)
 	return server.GetTunnel200JSONResponse{Body: body, Headers: server.GetTunnel200ResponseHeaders{
 		ETag: edgeETag(body.Metadata.ResourceVersion),
 	}}, err

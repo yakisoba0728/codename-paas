@@ -294,10 +294,11 @@ func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work
 	t.Run("LoginAuditLockTimeout", func(t *testing.T) { f.checkAuditLockTimeout(t, admin, rotated.SessionToken) })
 	apiToken := f.issuePAT(t, admin, installation, rotated.SessionToken, tokenURL(f.org))
 	t.Run("OwnerLoginAfterRateLimit", func(t *testing.T) { f.checkLoginIsolation(t, admin, installation) })
+	f.verifyPlanStorage(t, admin, dsns, installation, key, rotated.SessionToken, apiToken, otherOrg)
+
 	t.Run("EdgeInventory", func(t *testing.T) {
 		f.checkEdgeInventory(t, admin, installation, otherOrg, rotated.SessionToken, apiToken.Token)
 	})
-	f.verifyPlanStorage(t, admin, dsns, installation, key, rotated.SessionToken, apiToken, otherOrg)
 
 	logout := "/api/v1/auth/logout"
 	execute(t, f.ctx, admin, "ALTER TABLE codename.installation_audit ADD CONSTRAINT test_audit_failure CHECK (action <> 'logout')")

@@ -36,6 +36,11 @@ management:
   - validateSpec
   - diffSpec
   - exportSpec
+  - planNotificationSet
+  - planProviderAccountConnect
+  - planSpecApply
+  - planImportBundle
+  - planNotificationTest
 unix:
   - getOnboardingStatus
   - bootstrapBegin

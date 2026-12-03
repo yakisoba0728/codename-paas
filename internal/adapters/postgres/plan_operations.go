@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/codename-dev/codename/internal/domain/plans"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -31,8 +32,13 @@ func (tx *tenantTx) InsertAuthorized(ctx context.Context, input ports.Authorized
 		return ErrRowsUnavailable
 	}
 	op, authorization := input.Operation, input.Authorization
+	phase := model.OperationQueued
+	local := plans.LocalConfiguration(op.Action)
+	if local {
+		phase = model.OperationSucceeded
+	}
 	if op.Scope != tx.session.scope.Ref() || op.Scope != authorization.Scope || op.Action != authorization.Action ||
-		authorization.Subject != tx.session.scope.Subject() || op.Status.Phase != model.OperationQueued {
+		authorization.Subject != tx.session.scope.Subject() || op.Status.Phase != phase {
 		return ErrTenantScope
 	}
 	row, err := tx.plan(ctx, op.PlanID)
@@ -55,7 +61,7 @@ func (tx *tenantTx) InsertAuthorized(ctx context.Context, input ports.Authorized
 	id := postgresID(work.ID(op.ID))
 	kinds := [...]string{"", "installation", "organization", "project", "environment"}
 	if err := requireWrite(tx.queries.InsertAcceptedOperation(ctx, sqlgen.InsertAcceptedOperationParams{
-		ID: id, ScopeKind: kinds[tx.session.scope.Kind()], AuthorityRef: authority,
+		ID: id, LocallyCompleted: local, ScopeKind: kinds[tx.session.scope.Kind()], AuthorityRef: authority,
 		OrgID: tx.org(), PlanID: row.ID, PlanDigest: authorization.PlanDigest[:],
 	})); err != nil {
 		return err

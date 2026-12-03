@@ -201,3 +201,45 @@ func (ns NullRisk) Value() (driver.Value, error) {
 	}
 	return string(ns.Risk), nil
 }
+
+type RuntimeKind string
+
+const (
+	RuntimeKindDocker     RuntimeKind = "docker"
+	RuntimeKindKubernetes RuntimeKind = "kubernetes"
+)
+
+func (e *RuntimeKind) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = RuntimeKind(s)
+	case string:
+		*e = RuntimeKind(s)
+	default:
+		return fmt.Errorf("unsupported scan type for RuntimeKind: %T", src)
+	}
+	return nil
+}
+
+type NullRuntimeKind struct {
+	RuntimeKind RuntimeKind
+	Valid       bool // Valid is true if RuntimeKind is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullRuntimeKind) Scan(value interface{}) error {
+	if value == nil {
+		ns.RuntimeKind, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.RuntimeKind.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullRuntimeKind) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.RuntimeKind), nil
+}

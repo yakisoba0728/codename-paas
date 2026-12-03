@@ -95,7 +95,8 @@ SELECT o.project_id, o.environment_id, o.plan_id, o.subject_id, o.subject_kind, 
     o.release_id, o.phase::text, o.reason, o.created_at, o.finished_at, o.failure_class
 FROM operations o JOIN organizations tenant ON tenant.id = o.org_id
 WHERE o.org_id = $1 AND o.id = $2 AND tenant.installation_id = $3
-    AND (o.release_id IS NOT NULL OR o.action = 'planResolveHeldOperation');
+    AND (o.release_id IS NOT NULL OR o.action = 'planResolveHeldOperation'
+        OR (o.actor_id = sqlc.arg(actor_id) AND o.action IN ('planNotificationSet','planProviderAccountConnect','planSpecApply','planImportBundle','planNotificationTest')));
 
 -- name: SyncRolloutOperation :execrows
 UPDATE operations SET phase = sqlc.arg(phase)::text::operation_phase, reason = sqlc.narg(reason),

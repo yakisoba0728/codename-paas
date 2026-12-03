@@ -4,7 +4,12 @@ SELECT r.id, coalesce(r.name::text, r.id::text)::text AS name, r.created_at, r.u
     r.pending_change, r.tls_termination, r.application_id, s.name::text AS service,
     r.host::text, r.port_name::text, r.exposure_mode, r.tunnel_id, r.dns_mode, r.account_id,
     r.routing_mode, ARRAY(SELECT g.group_id FROM route_groups g WHERE g.org_id=r.org_id AND g.route_id=r.id
-        AND g.group_id<>r.selected_group_id ORDER BY g.group_id)::uuid[] AS other_groups, r.selected_group_id
+        AND g.group_id<>r.selected_group_id ORDER BY g.group_id)::uuid[] AS other_groups, r.selected_group_id,
+    (SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('phase', d.phase,
+              'managed', left(d.desired_value,253), 'observed', left(d.observed_value,253),
+              'origin', (SELECT host(a) FROM unnest(r.approved_origin_addresses) a WHERE host(a)=d.desired_value LIMIT 1)))
+            ORDER BY d.record_type, d.remote_record_id)
+     FROM dns_records d WHERE (d.org_id,d.route_id)=(r.org_id,r.id))::jsonb AS dns_records
 FROM routes r
 JOIN services s ON (s.org_id,s.project_id,s.environment_id,s.application_id,s.id) =
     (r.org_id,r.project_id,r.environment_id,r.application_id,r.service_id)
@@ -31,8 +36,8 @@ ORDER BY created_at, id LIMIT sqlc.arg(page_limit);
 -- name: ReadProviderAccounts :many
 SELECT a.id, a.name::text, a.created_at, a.updated_at, a.generation::bigint, a.provider_type, a.provider_account_id,
     a.credential_version_id, a.scope_verified_at, a.active,
-    ARRAY(SELECT z.zone_id FROM provider_zones z WHERE (z.org_id,z.account_id)=(a.org_id,a.id) ORDER BY z.zone_id)::text[] AS zones,
-    ARRAY(SELECT t.tag FROM provider_tailnet_tags t WHERE (t.org_id,t.account_id)=(a.org_id,a.id) ORDER BY t.tag)::text[] AS tags
+    coalesce(a.requested_zone_refs, ARRAY(SELECT z.zone_id FROM provider_zones z WHERE (z.org_id,z.account_id)=(a.org_id,a.id) ORDER BY z.zone_id))::text[] AS zones,
+    coalesce(a.requested_tags, ARRAY(SELECT t.tag FROM provider_tailnet_tags t WHERE (t.org_id,t.account_id)=(a.org_id,a.id) ORDER BY t.tag))::text[] AS tags
 FROM provider_accounts a
 WHERE a.org_id = $1 AND (sqlc.narg(id)::uuid IS NULL OR a.id = sqlc.narg(id))
     AND a.created_at <= sqlc.arg(as_of)

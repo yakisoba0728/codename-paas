@@ -8,15 +8,7 @@ import (
 )
 
 func (s *strictServer) getProviderAccount(ctx context.Context, req server.GetProviderAccountRequestObject) (server.GetProviderAccountResponseObject, error) {
-	scope, err := s.edgeScope(ctx, req.OrgId, server.UID{}, server.UID{})
-	if err != nil {
-		return nil, err
-	}
-	row, err := edgeGet(ctx, s.deps.Edge, scope, req.ProviderAccountId, s.deps.Edge.Inventory.ProviderAccounts)
-	if err != nil {
-		return nil, err
-	}
-	body, err := providerAccountView(req.OrgId, row)
+	body, err := getOrganizationEdge(s, ctx, req.OrgId, req.ProviderAccountId, s.deps.Edge.Inventory.ProviderAccounts, providerAccountView)
 	return server.GetProviderAccount200JSONResponse{Body: body, Headers: server.GetProviderAccount200ResponseHeaders{
 		ETag: edgeETag(body.Metadata.ResourceVersion),
 	}}, err

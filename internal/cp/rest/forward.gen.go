@@ -9,46 +9,51 @@ import (
 )
 
 var exposedOperations = map[string]exposure{
-	"GetAccess":                {management, "getAccess"},
-	"StartLogin":               {management, "startLogin"},
-	"FinishLogin":              {management, "finishLogin"},
-	"Reauthenticate":           {management, "reauthenticate"},
-	"Logout":                   {management, "logout"},
-	"GetSession":               {management, "getSession"},
-	"GetOperation":             {management, "getOperation"},
-	"StartStepUp":              {management, "startStepUp"},
-	"FinishStepUp":             {management, "finishStepUp"},
-	"CreateToken":              {management, "createToken"},
-	"RevokeToken":              {management, "revokeToken"},
-	"VerifyRoute":              {management, "verifyRoute"},
-	"VerifyProviderAccount":    {management, "verifyProviderAccount"},
-	"ListRelease":              {management, "listRelease"},
-	"GetRelease":               {management, "getRelease"},
-	"ListRevision":             {management, "listRevision"},
-	"GetRevision":              {management, "getRevision"},
-	"PlanAppDeploy":            {management, "planAppDeploy"},
-	"PlanReleaseRollback":      {management, "planReleaseRollback"},
-	"PlanResolveHeldOperation": {management, "planResolveHeldOperation"},
-	"GetChangePlan":            {management, "getChangePlan"},
-	"ApplyChangePlan":          {management, "applyChangePlan"},
-	"ListApproval":             {management, "listApproval"},
-	"GetApproval":              {management, "getApproval"},
-	"ApproveApproval":          {management, "approveApproval"},
-	"DenyApproval":             {management, "denyApproval"},
-	"GetRoute":                 {management, "getRoute"},
-	"ListRoute":                {management, "listRoute"},
-	"GetTunnel":                {management, "getTunnel"},
-	"ListTunnel":               {management, "listTunnel"},
-	"GetProviderAccount":       {management, "getProviderAccount"},
-	"ListProviderAccount":      {management, "listProviderAccount"},
-	"GetNotification":          {management, "getNotification"},
-	"ListNotification":         {management, "listNotification"},
-	"ValidateSpec":             {management, "validateSpec"},
-	"DiffSpec":                 {management, "diffSpec"},
-	"ExportSpec":               {management, "exportSpec"},
-	"GetOnboardingStatus":      {unix, "getOnboardingStatus"},
-	"BootstrapBegin":           {unix, "bootstrapBegin"},
-	"BootstrapComplete":        {unix, "bootstrapComplete"},
+	"GetAccess":                  {management, "getAccess"},
+	"StartLogin":                 {management, "startLogin"},
+	"FinishLogin":                {management, "finishLogin"},
+	"Reauthenticate":             {management, "reauthenticate"},
+	"Logout":                     {management, "logout"},
+	"GetSession":                 {management, "getSession"},
+	"GetOperation":               {management, "getOperation"},
+	"StartStepUp":                {management, "startStepUp"},
+	"FinishStepUp":               {management, "finishStepUp"},
+	"CreateToken":                {management, "createToken"},
+	"RevokeToken":                {management, "revokeToken"},
+	"VerifyRoute":                {management, "verifyRoute"},
+	"VerifyProviderAccount":      {management, "verifyProviderAccount"},
+	"ListRelease":                {management, "listRelease"},
+	"GetRelease":                 {management, "getRelease"},
+	"ListRevision":               {management, "listRevision"},
+	"GetRevision":                {management, "getRevision"},
+	"PlanAppDeploy":              {management, "planAppDeploy"},
+	"PlanReleaseRollback":        {management, "planReleaseRollback"},
+	"PlanResolveHeldOperation":   {management, "planResolveHeldOperation"},
+	"GetChangePlan":              {management, "getChangePlan"},
+	"ApplyChangePlan":            {management, "applyChangePlan"},
+	"ListApproval":               {management, "listApproval"},
+	"GetApproval":                {management, "getApproval"},
+	"ApproveApproval":            {management, "approveApproval"},
+	"DenyApproval":               {management, "denyApproval"},
+	"GetRoute":                   {management, "getRoute"},
+	"ListRoute":                  {management, "listRoute"},
+	"GetTunnel":                  {management, "getTunnel"},
+	"ListTunnel":                 {management, "listTunnel"},
+	"GetProviderAccount":         {management, "getProviderAccount"},
+	"ListProviderAccount":        {management, "listProviderAccount"},
+	"GetNotification":            {management, "getNotification"},
+	"ListNotification":           {management, "listNotification"},
+	"ValidateSpec":               {management, "validateSpec"},
+	"DiffSpec":                   {management, "diffSpec"},
+	"ExportSpec":                 {management, "exportSpec"},
+	"PlanNotificationSet":        {management, "planNotificationSet"},
+	"PlanProviderAccountConnect": {management, "planProviderAccountConnect"},
+	"PlanSpecApply":              {management, "planSpecApply"},
+	"PlanImportBundle":           {management, "planImportBundle"},
+	"PlanNotificationTest":       {management, "planNotificationTest"},
+	"GetOnboardingStatus":        {unix, "getOnboardingStatus"},
+	"BootstrapBegin":             {unix, "bootstrapBegin"},
+	"BootstrapComplete":          {unix, "bootstrapComplete"},
 }
 
 func (s *strictServer) GetAccess(ctx context.Context, request server.GetAccessRequestObject) (server.GetAccessResponseObject, error) {
@@ -161,6 +166,21 @@ func (s *strictServer) DiffSpec(ctx context.Context, request server.DiffSpecRequ
 }
 func (s *strictServer) ExportSpec(ctx context.Context, request server.ExportSpecRequestObject) (server.ExportSpecResponseObject, error) {
 	return s.exportSpec(ctx, request)
+}
+func (s *strictServer) PlanNotificationSet(ctx context.Context, request server.PlanNotificationSetRequestObject) (server.PlanNotificationSetResponseObject, error) {
+	return s.planNotificationSet(ctx, request)
+}
+func (s *strictServer) PlanProviderAccountConnect(ctx context.Context, request server.PlanProviderAccountConnectRequestObject) (server.PlanProviderAccountConnectResponseObject, error) {
+	return s.planProviderAccountConnect(ctx, request)
+}
+func (s *strictServer) PlanSpecApply(ctx context.Context, request server.PlanSpecApplyRequestObject) (server.PlanSpecApplyResponseObject, error) {
+	return s.planSpecApply(ctx, request)
+}
+func (s *strictServer) PlanImportBundle(ctx context.Context, request server.PlanImportBundleRequestObject) (server.PlanImportBundleResponseObject, error) {
+	return s.planImportBundle(ctx, request)
+}
+func (s *strictServer) PlanNotificationTest(ctx context.Context, request server.PlanNotificationTestRequestObject) (server.PlanNotificationTestResponseObject, error) {
+	return s.planNotificationTest(ctx, request)
 }
 func (s *strictServer) GetOnboardingStatus(ctx context.Context, request server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
 	return s.getOnboardingStatus(ctx, request)

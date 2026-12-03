@@ -1,7 +1,6 @@
 package rest
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
@@ -36,13 +35,7 @@ func readDeclaration(input server.Declaration) (declaration, error) {
 }
 
 func (doc declaration) key() string {
-	if doc.Kind == "SecretRef" {
-		var spec server.SecretRefSpec
-		if json.Unmarshal(doc.Spec, &spec) == nil && spec.Key != "" {
-			return doc.Kind + "/" + spec.Key
-		}
-	}
-	return doc.Kind + "/" + doc.Metadata.Name
+	return (plans.SpecificationDocument{Kind: doc.Kind, Name: doc.Metadata.Name, Spec: doc.Spec}).Key()
 }
 
 func reviewDeclarations(input []server.Declaration) ([]declaration, []server.FieldIssue) {
@@ -87,16 +80,7 @@ func invalidDeclaration(doc declaration) string {
 		if json.Unmarshal(doc.Spec, &spec) != nil || (spec.Runtime != "docker" && spec.Runtime != "kubernetes") {
 			return "/spec/runtime"
 		}
-		seen := make(map[server.UID]bool, len(spec.TargetRefs))
-		for _, target := range spec.TargetRefs {
-			if seen[target.Uid] || (spec.Runtime == "docker") != (target.Kind == "Server") {
-				return "/spec/targetRefs"
-			}
-			seen[target.Uid] = true
-		}
-		if spec.EdgeServerRef != nil && (spec.Runtime != "docker" || !seen[*spec.EdgeServerRef]) {
-			return "/spec/edgeServerRef"
-		}
+		return invalidPlacementGroup(spec)
 	case "VolumeClaim":
 		var spec server.VolumeClaimSpec
 		if json.Unmarshal(doc.Spec, &spec) != nil || !validVolumeSize(spec.Size) {
@@ -105,6 +89,20 @@ func invalidDeclaration(doc declaration) string {
 	case "SecretRef":
 	default:
 		return "/kind"
+	}
+	return ""
+}
+
+func invalidPlacementGroup(spec server.PlacementGroupSpec) string {
+	seen := make(map[server.UID]bool, len(spec.TargetRefs))
+	for _, target := range spec.TargetRefs {
+		if seen[target.Uid] || (spec.Runtime == "docker") != (target.Kind == "Server") {
+			return "/spec/targetRefs"
+		}
+		seen[target.Uid] = true
+	}
+	if spec.EdgeServerRef != nil && (spec.Runtime != "docker" || !seen[*spec.EdgeServerRef]) {
+		return "/spec/edgeServerRef"
 	}
 	return ""
 }
@@ -222,15 +220,11 @@ func specDifference(docs []declaration, current []ports.DeclarationRecord) (serv
 			diff = append(diff, server.PlanDifference{Path: path, Change: "add"})
 			continue
 		}
-		before, err := plans.CanonicalInput(struct{ Spec json.RawMessage }{row.Spec})
-		if err != nil {
-			return server.SpecDifference{}, errcode.PLATFORM001
-		}
-		after, err := plans.CanonicalInput(struct{ Spec json.RawMessage }{doc.Spec})
+		equal, err := plans.EqualSpecification(row.Spec, doc.Spec)
 		if err != nil {
 			return server.SpecDifference{}, err
 		}
-		if !bytes.Equal(before, after) {
+		if !equal {
 			diff = append(diff, server.PlanDifference{Path: path, Change: "replace"})
 		}
 	}
