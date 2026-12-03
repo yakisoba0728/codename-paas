@@ -1,6 +1,8 @@
 """Check the license evidence reported for Go modules in deployment binaries."""
 
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -9,6 +11,28 @@ import sys
 MODULE = "github.com/codename-dev/codename"
 ALLOWED = {"Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT"}
 STD_LIB = {"stdlib", "go.stdlib"}
+
+
+def mcp_documentation_license(item, entry):
+    module, version = "github.com/modelcontextprotocol/go-sdk", "v1.9.0"
+    if item["type"] != "go-module" or (item["name"], item["version"]) != (module, version):
+        return False
+    license_url = f"file://$GOPATH/pkg/mod/{module}@{version}/LICENSE"
+    if entry.get("spdxExpression") != "CC-BY-4.0" or entry.get("urls") != [license_url]:
+        return False
+    source_licenses = {
+        other.get("spdxExpression") for other in item["licenses"] if other.get("urls") == [license_url]
+    }
+    cache = os.getenv("SYFT_GOLANG_LOCAL_MOD_CACHE_DIR")
+    if not cache or source_licenses != {"Apache-2.0", "MIT", "CC-BY-4.0"}:
+        return False
+    # The pinned LICENSE limits CC-BY-4.0 to documentation, excluding specifications.
+    license_path = Path(cache) / f"{module}@{version}" / "LICENSE"
+    try:
+        digest = hashlib.sha256(license_path.read_bytes()).hexdigest()
+    except OSError:
+        return False
+    return digest == "af679003d933f045393a6a029f43da113f9ae364eac651d9ae268392985580f5"
 
 
 def check(path):
@@ -21,7 +45,11 @@ def check(path):
         name = item["name"]
         if item["type"] == "go-module" and name in {MODULE, *STD_LIB}:
             continue
-        licenses = [entry.get("spdxExpression") or entry["value"] for entry in item["licenses"]]
+        licenses = [
+            entry.get("spdxExpression") or entry["value"]
+            for entry in item["licenses"]
+            if not mcp_documentation_license(item, entry)
+        ]
         # Even an optional disallowed operand needs a reviewed module-specific decision.
         identifiers = {
             token for expression in licenses for token in re.findall(r"[\w.+-]+", expression)
