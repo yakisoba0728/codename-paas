@@ -99,7 +99,7 @@ LEFT JOIN approved_restart_steps AS restart
    = (o.org_id, o.plan_id, o.plan_digest, stage.target_index)
   AND (stage.phase = 2 OR restart.target_id = step.target_id)
   AND o.action = 'planAppRestart'
-LEFT JOIN releases AS release ON (release.org_id, release.id) = (o.org_id, o.release_id)
+` + approvedRolloutReleaseJoin + `
 LEFT JOIN LATERAL (
     SELECT chosen.placement_id
     FROM release_placements AS chosen
@@ -151,7 +151,7 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND h.expires_at > statement_timestamp() AND (stage.phase = 2 OR placement.server_pin IS NULL OR placement.server_pin = target.server_id)
   AND placement.desired_replicas = 1 AND member.runtime = 'docker'
   AND application.archived_at IS NULL AND registry.pull_version_id IS NULL
-` + matchesRevisionImage + `
+` + matchesRevisionImage + approvedRolloutGeneration + `
   AND (o.release_id IS NULL OR revision.id = release.revision_id)
   AND (
     (o.action = 'planReleaseRollback' AND o.release_id IS NOT NULL
@@ -253,7 +253,7 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 	e.Shift = shift.shift()
 	e.LogicalStep = work.StepNumber(unsignedStepNumber(logicalStep))
 	e.Stage, e.Routes = RolloutStage(unsignedStepNumber(stage)), unsignedStepNumber(routes)
-	if e.Limits, err = rolloutLimits(minReady, drain); err != nil {
+	if e.Limits, err = rolloutLimits(minReady, drain, releases.MaxDrainTimeout); err != nil {
 		return e, pgx.ErrNoRows
 	}
 	return e, rows.Err()

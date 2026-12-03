@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/codename-dev/codename/internal/domain/releases"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -33,15 +34,7 @@ func (tx *tenantTx) reviewSpecificationPlacement(ctx context.Context, placement 
 	if err != nil {
 		return databaseError("could not verify specification placement group", err)
 	}
-	if kind == "kubernetes" {
-		if placement.Rollout.DrainTimeout != nil {
-			if _, err := connectorDrainTimeout(*placement.Rollout.DrainTimeout); err != nil {
-				return err
-			}
-		}
-		return tx.checkKubernetesPlan(ctx, placement.GroupRef, placement.Scheduling)
-	}
-	if kind == "docker" {
+	if kind == "docker" || kind == "kubernetes" {
 		minReady, drain := int32(-1), int32(-1)
 		if placement.Rollout.MinReadySeconds != nil {
 			minReady = *placement.Rollout.MinReadySeconds
@@ -49,9 +42,16 @@ func (tx *tenantTx) reviewSpecificationPlacement(ctx context.Context, placement 
 		if placement.Rollout.DrainTimeout != nil {
 			drain = *placement.Rollout.DrainTimeout
 		}
-		if _, err := rolloutLimits(minReady, drain); err != nil {
+		maxDrain := releases.MaxDrainTimeout
+		if kind == "kubernetes" {
+			maxDrain = releases.MaxConnectorDrainTimeout
+		}
+		if _, err := rolloutLimits(minReady, drain, maxDrain); err != nil {
 			return err
 		}
+	}
+	if kind == "kubernetes" {
+		return tx.checkKubernetesPlan(ctx, placement.GroupRef, placement.Scheduling)
 	}
 	if placement.Scheduling.ServerRef != (work.ID{}) {
 		return validateSpecReference(ctx, tx, "Server", placement.Scheduling.ServerRef)
