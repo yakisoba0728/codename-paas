@@ -163,6 +163,9 @@ WHERE org_id=$1 AND id=$2`, ref.OrganizationID.String(), target)
 	_, err = admin.Exec(f.ctx, `UPDATE codename.release_target_states SET phase='Ready'
 WHERE org_id=$1 AND placement_id=$2 AND target_id=$3 AND serving_revision_id IS NOT NULL`, ref.OrganizationID.String(), placement, target)
 	require(t, err)
+	_, err = admin.Exec(f.ctx, `UPDATE codename.services SET availability='replicated' WHERE org_id=$1 AND id=$2`,
+		ref.OrganizationID.String(), service)
+	require(t, err)
 	input := map[string]any{"baseGeneration": generation, "placementRef": work.ID(placement.Bytes).String()}
 	newPlan := func() server.ChangePlan {
 		var plan server.ChangePlan
