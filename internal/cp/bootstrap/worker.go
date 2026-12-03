@@ -7,14 +7,17 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/queue"
+	"github.com/codename-dev/codename/internal/adapters/signing"
 	"github.com/codename-dev/codename/internal/cp/worker"
 	"github.com/codename-dev/codename/internal/cp/worker/providers"
 	"github.com/codename-dev/codename/internal/cp/worker/rollout"
 	"github.com/codename-dev/codename/internal/cp/worker/supply"
 	"github.com/codename-dev/codename/internal/domain/operations"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
@@ -41,8 +44,8 @@ type WorkerDependencies struct {
 }
 
 func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies) error {
-	if deps.Verifier == nil || deps.Dispatch == nil || config.ScanInterval <= 0 {
-		return errors.New("worker requires receipt verification, dispatch and a positive scan interval")
+	if deps.Dispatch == nil || config.ScanInterval <= 0 {
+		return errors.New("worker requires dispatch and a positive scan interval")
 	}
 	principal, err := model.NewSubject(config.Principal, model.SubjectSystem)
 	if err != nil {
@@ -85,6 +88,9 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		handle = DeploymentDispatch(store, principal, signer, deps.Deployments, handle)
 	}
 	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier}
+	if deps.Verifier == nil {
+		processor.VerifyInTx = verifyNodeReceipt
+	}
 	loop := worker.Worker{
 		Dispatcher: dispatcher, Outbox: store, Handle: handle, Interval: config.ScanInterval,
 		ProcessReceipts: func(ctx context.Context, org ports.ID) error {
@@ -152,4 +158,56 @@ func providerDispatch(config WorkerConfig, deps WorkerDependencies, store *postg
 		},
 	}
 	return dispatch.Handle, nil
+}
+
+func verifyNodeReceipt(ctx context.Context, tx ports.TenantTx, org ports.ID, frame []byte) (ports.VerifiedReceipt, error) {
+	authorities, ok := tx.(ports.ReceiptAuthorities)
+	if !ok {
+		return ports.VerifiedReceipt{}, errcode.PLATFORM001
+	}
+	return (signing.NodeReceipts{Authorities: authorities}).VerifyReceipt(ctx, org, frame)
+}
+
+func dockerDispatch(installation, holder work.ID) func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler {
+	return func(leases ports.StepLeases, signer cpipc.StepSigner) ports.DispatchHandler {
+		store, ok := leases.(*postgres.Store)
+		return func(ctx context.Context, notice ports.DispatchNotice) error {
+			if !ok {
+				return errcode.PLATFORM001
+			}
+			key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID, Step: notice.Step,
+				TrustGeneration: notice.TrustGeneration, HolderID: holder}
+			fence, err := store.PrepareDockerStep(ctx, key, func(s postgres.DockerStep) ([]byte, work.Digest, error) {
+				return prepareDockerInput(installation, key, s)
+			})
+			if errors.Is(err, postgres.ErrLeaseBusy) {
+				fence, err = store.LiveDockerStep(ctx, key)
+			}
+			if err != nil {
+				return err
+			}
+			_, err = signer.SignApprovedStep(ctx, ports.ApprovedStepRef{Key: key, Fence: fence})
+			return err
+		}
+	}
+}
+
+func prepareDockerInput(installation work.ID, key ports.StepKey, s postgres.DockerStep) ([]byte, work.Digest, error) {
+	input, raw, err := agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
+		Application: s.Application, Service: s.Service, Revision: s.Revision, Placement: s.Placement,
+		Slot: s.Slot, Repository: s.Repository, ImageDigest: s.ImageDigest, Port: s.Port,
+	})
+	if err != nil {
+		return nil, work.Digest{}, err
+	}
+	env, err := agentwire.PrepareSignerEnvelope(agentwire.SignerEnvelope{
+		WorkAuthorization: agentwire.WorkAuthorization{
+			WorkAttempt: agentwire.WorkAttempt{OperationID: work.ID(key.OperationID), AgentID: s.Agent, TargetID: s.Target,
+				Step: key.Step, ResourceGeneration: work.Generation(s.Generation)},
+			InputDigest: input.Digest,
+		},
+		InstallationID: installation, OrganizationID: key.OrganizationID, ProjectID: s.Project, EnvironmentID: s.Environment,
+		ResourceID: s.Application, Role: work.RoleWorkload, Scope: work.ScopeEnvironment, Input: input,
+	})
+	return raw, env.WorkDigest, err
 }

@@ -37,10 +37,16 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 	if role == "api" {
 		return runAPI(ctx, output)
 	}
+	if path := os.Getenv(roleConfigEnv); path != "" {
+		if err := runProductRole(ctx, role, path); err != nil && ctx.Err() == nil {
+			_, _ = fmt.Fprintln(output, err)
+			return 2
+		}
+		return 0
+	}
 	if role == "worker" {
 		return runCheckpointWorkerRole(ctx, output)
 	}
-
 	log.WaitForShutdown(ctx, output, role)
 	return 0
 }

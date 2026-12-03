@@ -125,6 +125,8 @@ type Proposal struct {
 	TargetID, AgentID                      work.ID
 	Resource                               work.ResourceRef
 	CanonicalInput                         ports.WirePayload
+	IssuedAt, ExpiresAt                    time.Time
+	Nonce                                  [32]byte
 }
 
 type Attempts struct {
@@ -202,7 +204,7 @@ func (s *Service) signStep(ctx context.Context, tx WorkTx, ref ports.ApprovedSte
 	if existing {
 		return attempts.Latest, nil
 	}
-	result, err := s.signEnvelope(envelope)
+	result, err := s.signEnvelope(envelope, proposal.Nonce)
 	if err != nil {
 		return ports.SignedEnvelope{}, err
 	}
@@ -237,7 +239,15 @@ func prepareWork(ref ports.ApprovedStepRef, a WorkAuthority, p Proposal, now tim
 	if err != nil {
 		return nil, trust.Identity{}, err
 	}
-	env, err := workcodec.PrepareSignerEnvelope(makeEnvelope(ref, a, node, input, now))
+	prepared := makeEnvelope(ref, a, node, input, now)
+	if p.Nonce != ([32]byte{}) {
+		if p.IssuedAt.IsZero() || p.IssuedAt.After(now) || !p.ExpiresAt.After(now) ||
+			p.ExpiresAt.After(prepared.ExpiresAt) || p.ExpiresAt.Sub(p.IssuedAt) > envelopeTTL {
+			return nil, trust.Identity{}, trust.ErrDenied
+		}
+		prepared.IssuedAt, prepared.ExpiresAt = p.IssuedAt, p.ExpiresAt
+	}
+	env, err := workcodec.PrepareSignerEnvelope(prepared)
 	if err != nil || env.WorkDigest != ref.Fence.WorkDigest || !env.ExpiresAt.After(now) {
 		return nil, trust.Identity{}, trust.ErrDenied
 	}
@@ -391,10 +401,11 @@ func earliest(first time.Time, rest ...time.Time) time.Time {
 	return first
 }
 
-func (s *Service) signEnvelope(envelope *workcodec.SignerEnvelope) (ports.SignedEnvelope, error) {
-	var nonce [32]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return ports.SignedEnvelope{}, err
+func (s *Service) signEnvelope(envelope *workcodec.SignerEnvelope, nonce [32]byte) (ports.SignedEnvelope, error) {
+	if nonce == ([32]byte{}) {
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return ports.SignedEnvelope{}, err
+		}
 	}
 	body, err := envelope.SigningInput(nonce)
 	if err != nil {

@@ -1,0 +1,181 @@
+package postgres
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"time"
+
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+type DockerStep struct {
+	Project, Environment, Application, Service, Revision, Placement, Target, Agent ports.ID
+	Slot, Port                                                                     uint32
+	Repository                                                                     string
+	ImageDigest                                                                    work.Digest
+	Policy, Generation, Enrollment                                                 uint64
+}
+
+const dockerStepInput = `
+SELECT o.project_id, o.environment_id, app.id, service.id, revision.id, placement.id, target.id, agent.id,
+       assignment.slot, CASE WHEN revision.immutable_spec->>'port' ~ '^[0-9]{1,5}$' THEN (revision.immutable_spec->>'port')::integer ELSE 0 END, registry.repository, artifact.digest::bytea,
+       o.policy_generation::bigint, app.generation::bigint, agent.enrollment_generation::bigint
+FROM operations AS o
+JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
+JOIN applications AS app ON (app.org_id, app.id) = (o.org_id, o.subject_id)
+JOIN placements AS placement ON (placement.org_id, placement.application_id) = (app.org_id, app.id)
+    AND placement.id::text = p.typed_input->'placementRefs'->>0
+JOIN services AS service ON (service.org_id, service.id) = (placement.org_id, placement.service_id)
+JOIN assignments AS assignment ON (assignment.org_id, assignment.placement_id) = (placement.org_id, placement.id)
+JOIN targets AS target ON (target.org_id, target.id) = (assignment.org_id, assignment.target_id)
+JOIN agents AS agent ON (agent.org_id, agent.target_id) = (target.org_id, target.id)
+JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (app.org_id, app.id)
+    AND (revision.id::text = p.typed_input->>'revisionRef'
+       OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci'))
+JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
+JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
+JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)
+WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND o.authority = 'managed'
+  AND o.action = 'planAppDeploy' AND o.scope_kind = 'environment' AND p.phase = 'Applied'
+  AND revision.immutable_spec->>'port' = service.spec->>'port'
+  AND revision.immutable_spec->>'repository' = registry.repository
+  AND (p.typed_input ? 'revisionRef' OR (
+    p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
+    AND p.typed_input->'oci'->>'registryRef' = registry.id::text
+  ))
+  AND p.typed_input->'placementRefs' = jsonb_build_array(placement.id::text)
+  AND assignment.retired_at IS NULL AND assignment.slot = 1 AND placement.desired_replicas = 1
+  AND target.runtime = 'docker' AND agent.approved_at IS NOT NULL AND agent.revoked_at IS NULL
+  AND agent.trust_generation = o.trust_generation AND agent.approved_roles = ARRAY['workload']::agent_role[]
+LIMIT 2`
+
+func (store *Store) PrepareDockerStep(ctx context.Context, key ports.StepKey,
+	input func(DockerStep) ([]byte, work.Digest, error)) (ports.LeaseFence, error) {
+	if key.Step != 0 || key.HolderID == (work.ID{}) {
+		return ports.LeaseFence{}, errcode.WORK001
+	}
+	var fence ports.LeaseFence
+	err := store.inWorkerTx(ctx, key.OrganizationID, func(tx pgx.Tx, q *sqlgen.Queries) error {
+		state, err := store.lockOperation(ctx, q, key)
+		if err != nil {
+			return err
+		}
+		if err := runnableOperation(state); err != nil {
+			return err
+		}
+		source, err := loadDockerStep(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		raw, digest, err := input(source)
+		if err != nil {
+			return err
+		}
+		if err := insertDockerStep(ctx, q, key, source, digest); err != nil {
+			return err
+		}
+		fence, err = store.acquireStep(ctx, q, key)
+		if err != nil {
+			return err
+		}
+		if fence.WorkDigest != digest || fence.Attempt != 1 {
+			return errcode.WORK001
+		}
+		return store.insertDockerIntent(ctx, tx, fence, source, raw)
+	})
+	return fence, err
+}
+
+func insertDockerStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, source DockerStep, digest work.Digest) error {
+	return databaseError("could not materialize worker step", q.InsertWorkStep(ctx, sqlgen.InsertWorkStepParams{
+		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)), StepNo: int32(key.Step),
+		Digest: digest[:], TargetID: postgresID(source.Target), AgentID: postgresID(source.Agent),
+	}))
+}
+
+func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerStep, error) {
+	var input DockerStep
+	var project, env, app, service, revision, placement, target, agent pgtype.UUID
+	var digest []byte
+	var slot, port int32
+	var policy, generation, enrollment int64
+	rows, err := tx.Query(ctx, dockerStepInput, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), int64(key.TrustGeneration))
+	if err != nil {
+		return input, databaseError("could not load planned worker step", err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return input, databaseError("could not load planned worker step", err)
+		}
+		return input, errcode.WORK001
+	}
+	if err := rows.Scan(&project, &env, &app, &service, &revision, &placement, &target, &agent, &slot, &port, &input.Repository,
+		&digest, &policy, &generation, &enrollment); err != nil {
+		return input, databaseError("could not read planned worker step", err)
+	}
+	if rows.Next() || len(digest) != 32 || port <= 0 || port > 65535 {
+		return input, errcode.WORK001
+	}
+	input.Project, input.Environment, input.Application, input.Service = project.Bytes, env.Bytes, app.Bytes, service.Bytes
+	input.Revision, input.Placement, input.Target, input.Agent = revision.Bytes, placement.Bytes, target.Bytes, agent.Bytes
+	input.Slot, input.Port, input.ImageDigest = uint32(slot), uint32(port), work.Digest(digest)
+	input.Policy, input.Generation, input.Enrollment = uint64(policy), uint64(generation), uint64(enrollment)
+	return input, databaseError("could not finish planned worker step", rows.Err())
+}
+
+func (store *Store) insertDockerIntent(ctx context.Context, tx pgx.Tx, fence ports.LeaseFence, source DockerStep, raw []byte) error {
+	key := fence.Key
+	var resourceFence int64
+	err := tx.QueryRow(ctx, `
+INSERT INTO resource_fences (org_id, target_id, resource_id, resource_generation, fence_token, work_digest)
+VALUES ($1,$2,$3,$4,1,$5)
+ON CONFLICT (org_id, target_id, resource_id) DO UPDATE
+SET resource_generation = excluded.resource_generation, fence_token = resource_fences.fence_token + 1, work_digest = excluded.work_digest
+WHERE resource_fences.resource_generation < excluded.resource_generation
+RETURNING fence_token::bigint`, postgresID(key.OrganizationID), postgresID(source.Target), postgresID(source.Application),
+		int64(source.Generation), fence.WorkDigest[:]).Scan(&resourceFence)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errcode.WORK001
+	}
+	if err != nil {
+		return databaseError("could not claim resource fence", err)
+	}
+	var nonce [32]byte
+	rand.Read(nonce[:])
+	issued := time.Now().UTC().Truncate(time.Microsecond)
+	expires := min(25*time.Second, fence.ExpiresAt.Sub(issued))
+	_, err = tx.Exec(ctx, `
+INSERT INTO step_signing_intents (org_id, operation_id, step_no, sequence_no, attempt, target_id, agent_id, role,
+ resource_id, resource_generation, resource_fence, work_digest, nonce, authorized_action, canonical_input,
+ issued_at, expires_at, policy_generation, enrollment_generation, trust_generation, lease_fence)
+VALUES ($1,$2,$3,$4,$5,$6,$7,'workload',$8,$9,$10,$11,$12,'EnsureRevision',$13,$14,$15,$16,$17,$18,$19)`,
+		postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), int32(key.Step), int64(fence.Attempt), int32(fence.Attempt),
+		postgresID(source.Target), postgresID(source.Agent), postgresID(source.Application), int64(source.Generation),
+		resourceFence, fence.WorkDigest[:], nonce[:], raw, issued, issued.Add(expires), int64(source.Policy), int64(source.Enrollment),
+		int64(key.TrustGeneration), int64(fence.Token))
+	return databaseError("could not record proposed work intent", err)
+}
+
+func (store *Store) LiveDockerStep(ctx context.Context, key ports.StepKey) (ports.LeaseFence, error) {
+	var result ports.LeaseFence
+	err := store.inWorkerTx(ctx, key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		step, err := store.lockStep(ctx, q, key)
+		if err != nil {
+			return err
+		}
+		if !step.LeaseLive || !step.IntentExists || !step.LeaseHolder.Valid || step.LeaseHolder.Bytes != key.HolderID {
+			return ErrLeaseBusy
+		}
+		result = ports.LeaseFence{Key: key, Token: work.ResourceFence(step.LeaseFence), Attempt: uint32(step.Attempt),
+			ExpiresAt: step.LeaseExpiresAt.Time, WorkDigest: work.Digest(step.WorkDigest)}
+		return nil
+	})
+	return result, err
+}

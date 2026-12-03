@@ -1,0 +1,149 @@
+package bootstrap
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json/v2"
+	"encoding/pem"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/codename-dev/codename/internal/agent/executor"
+	"github.com/codename-dev/codename/internal/agent/journal"
+	"github.com/codename-dev/codename/internal/agent/session"
+	"github.com/codename-dev/codename/internal/platform/config"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/workcodec"
+)
+
+const sessionConfigEnv = "CODENAME_AGENT_SESSION_CONFIG"
+
+type sessionConfig struct {
+	Identity             string
+	Certificate          string
+	CA                   string
+	CAFingerprint        string
+	Journal              string
+	InstallationID       work.ID
+	OrganizationID       work.ID
+	AgentID              work.ID
+	TargetID             work.ID
+	EnrollmentGeneration uint64
+	TrustGeneration      uint64
+	SigningKeyID         string
+	SigningPublicKey     string
+}
+
+func runConfiguredSession(ctx context.Context, gateway, path string, runtime runtime.RuntimeExecutor) error {
+	raw, err := config.ReadPrivate(path)
+	if err != nil {
+		return errcode.AGENT001
+	}
+	var cfg sessionConfig
+	if json.Unmarshal(raw, &cfg, json.RejectUnknownMembers(true)) != nil || !cfg.valid() || runtime == nil {
+		return errcode.AGENT001
+	}
+	j, err := journal.Open(ctx, cfg.Journal, cfg.AgentID.String())
+	if err != nil {
+		return errcode.AGENT002
+	}
+	defer func() { _ = j.Close() }()
+	for ctx.Err() == nil {
+		err := cfg.connect(ctx, gateway, j, runtime)
+		if errors.Is(err, session.ErrDiverged) || errors.Is(err, errcode.AGENT001) {
+			return err
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+	return nil
+}
+
+func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.Journal, rt runtime.RuntimeExecutor) error {
+	cert, err := tls.LoadX509KeyPair(c.Certificate, c.Identity)
+	if err != nil {
+		return errcode.AGENT001
+	}
+	private, ok := cert.PrivateKey.(ed25519.PrivateKey)
+	if !ok || cert.Leaf == nil {
+		return errcode.AGENT001
+	}
+	client, err := c.client(gateway, cert)
+	if err != nil {
+		return errcode.New(errcode.AGENT001, err)
+	}
+	defer client.CloseIdleConnections()
+	s, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream := c.session(client, j, rt, private)
+	stream.Renewals = c.renewals(s, cancel, cert, private)
+	return stream.Run(s)
+}
+
+func (c sessionConfig) valid() bool {
+	key, err := hex.DecodeString(c.SigningPublicKey)
+	return err == nil && len(key) == ed25519.PublicKeySize && c.SigningKeyID != "" &&
+		c.InstallationID != (work.ID{}) && c.OrganizationID != (work.ID{}) &&
+		c.AgentID != (work.ID{}) && c.TargetID != (work.ID{}) && c.EnrollmentGeneration != 0 && c.TrustGeneration != 0
+}
+
+func (c sessionConfig) client(address string, identity tls.Certificate) (*agentwire.Client, error) {
+	body, err := config.ReadPublic(c.CA)
+	if err != nil {
+		return nil, errcode.AGENT001
+	}
+	block, tail := pem.Decode(body)
+	fingerprint, hexErr := hex.DecodeString(c.CAFingerprint)
+	if block == nil || block.Type != "CERTIFICATE" || strings.TrimSpace(string(tail)) != "" ||
+		hexErr != nil || len(fingerprint) != sha256.Size {
+		return nil, errcode.AGENT001
+	}
+	root, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, errcode.AGENT001
+	}
+	return agentwire.NewClient(strings.TrimSuffix(address, "/"), root, [sha256.Size]byte(fingerprint), identity)
+}
+
+func (c sessionConfig) session(client *agentwire.Client, j *journal.Journal, rt runtime.RuntimeExecutor, key ed25519.PrivateKey) session.Session {
+	public, _ := hex.DecodeString(c.SigningPublicKey)
+	keyID := sha256.Sum256(key.Public().(ed25519.PublicKey))
+	verify := func(_ context.Context, id string, body, signature []byte) error {
+		if id != c.SigningKeyID || !ed25519.Verify(public, body, signature) {
+			return session.ErrAuthority
+		}
+		return nil
+	}
+	return session.Session{
+		Client: client, Journal: j, KeyID: hex.EncodeToString(keyID[:]), Verify: verify,
+		Sign: func(_ context.Context, body []byte) ([]byte, error) { return ed25519.Sign(key, body), nil },
+		Identity: &workcodec.Hello{
+			InstallationId: c.InstallationID.String(), OrgId: c.OrganizationID.String(), AgentId: c.AgentID.String(),
+			TargetId: c.TargetID.String(), TargetKind: workcodec.ServerTarget, Roles: []workcodec.AgentRole{workcodec.WorkloadRole},
+			EnrollmentGeneration: c.EnrollmentGeneration, TrustGeneration: c.TrustGeneration,
+		},
+		Compatibility: workcodec.DockerCompatibility(), Actions: workcodec.DockerActions(),
+		Executor: executor.Executor{Journal: j, Runtime: rt, Bind: func(ctx context.Context, envelope *workcodec.SignedEnvelope) (runtime.VerifiedEnvelope, error) {
+			body, err := workcodec.SigningInput(envelope)
+			if err != nil {
+				return runtime.VerifiedEnvelope{}, err
+			}
+			if err := verify(ctx, envelope.KeyId, body, envelope.Signature); err != nil {
+				return runtime.VerifiedEnvelope{}, err
+			}
+			return bindDockerRevision(envelope)
+		}},
+	}
+}

@@ -18,18 +18,7 @@ type receiptRows interface {
 }
 
 // VerifiedReceipt contains the claims and canonical evidence extracted after verification.
-type VerifiedReceipt struct {
-	Fence            ports.LeaseFence
-	Receipt          ports.StepReceipt
-	Report           ports.VerifiedReport
-	Phase            string
-	TargetID         ports.ID
-	EnvelopeSequence uint64
-	Counter          uint64
-	KeyID            string
-	SigningBytes     []byte
-	Signature        []byte
-}
+type VerifiedReceipt = ports.VerifiedReceipt
 
 type ReceiptVerifier interface {
 	// VerifyReceipt checks the node key, session, challenge and report sequence.
@@ -38,16 +27,23 @@ type ReceiptVerifier interface {
 }
 
 type ReceiptProcessor struct {
-	Inbox    ReceiptInbox
-	Verifier ReceiptVerifier
+	Inbox      ReceiptInbox
+	Verifier   ReceiptVerifier
+	VerifyInTx func(context.Context, ports.TenantTx, ports.ID, []byte) (VerifiedReceipt, error)
 }
 
 func (p ReceiptProcessor) Process(ctx context.Context, scope ports.TenantScope) (bool, error) {
-	if p.Inbox == nil || p.Verifier == nil {
+	if p.Inbox == nil || (p.Verifier == nil && p.VerifyInTx == nil) {
 		return false, errcode.REQ006
 	}
 	return p.Inbox.WithReceipt(ctx, scope, func(ctx context.Context, tx ports.TenantTx, frame []byte) error {
-		verified, err := p.Verifier.VerifyReceipt(ctx, scope.Ref().OrganizationID, frame)
+		var verified VerifiedReceipt
+		var err error
+		if p.VerifyInTx != nil {
+			verified, err = p.VerifyInTx(ctx, tx, scope.Ref().OrganizationID, frame)
+		} else {
+			verified, err = p.Verifier.VerifyReceipt(ctx, scope.Ref().OrganizationID, frame)
+		}
 		if err != nil {
 			return err
 		}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"time"
 
 	"encoding/json/jsontext"
@@ -85,6 +86,45 @@ func Load(ctx context.Context, root *os.Root, name string) (Config, error) {
 	return decode(data)
 }
 
+// ReadPrivate loads one bounded owner-only file selected by an absolute configuration path.
+func ReadPrivate(path string) ([]byte, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, ErrPath
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, ErrFile
+	}
+	defer func() { _ = root.Close() }()
+	return readFile(root, filepath.Base(path))
+}
+
+// ReadPublic loads a bounded regular public configuration file.
+func ReadPublic(path string) ([]byte, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, ErrPath
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, ErrFile
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.OpenFile(filepath.Base(path), readFlags, 0)
+	if err != nil {
+		return nil, ErrFile
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, ErrFile
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxFileBytes+1))
+	if err != nil || len(data) > maxFileBytes {
+		return nil, ErrFile
+	}
+	return data, nil
+}
+
 func readFile(root *os.Root, name string) ([]byte, error) {
 	info, err := root.Lstat(name)
 	if err != nil || !privateFile(info) {
@@ -107,7 +147,7 @@ func readFile(root *os.Root, name string) ([]byte, error) {
 }
 
 func privateFile(info os.FileInfo) bool {
-	return info.Mode().IsRegular() && validate.OwnedByRootOrUser(info) && info.Mode().Perm() == 0o600 && info.Size() <= maxFileBytes
+	return info.Mode().IsRegular() && validate.OwnedByRootOrUser(info) && (info.Mode().Perm() == 0o600 || info.Mode().Perm() == 0o400) && info.Size() <= maxFileBytes
 }
 
 func decode(data []byte) (Config, error) {

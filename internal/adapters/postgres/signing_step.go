@@ -1,0 +1,196 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+type ManagedStepEvidence struct {
+	Project, Environment, Plan, Principal, Credential, Group, Resource, Placement, Service, Revision ports.ID
+	PlanDigest, ImageDigest                                                                          work.Digest
+	Port                                                                                             int32
+	Repository                                                                                       string
+	Policy, Generation                                                                               uint64
+	CredentialExpires                                                                                time.Time
+	Slot                                                                                             uint32
+	Lease                                                                                            ports.LeaseFence
+	Target, Agent                                                                                    ports.ID
+	Input                                                                                            []byte
+	Fence, Enrollment                                                                                uint64
+	Nonce                                                                                            [32]byte
+	Issued, Expires                                                                                  time.Time
+	Signature                                                                                        []byte
+	SigningKeyID                                                                                     string
+}
+
+type SigningStepTx struct {
+	tx           pgx.Tx
+	installation ports.ID
+	key          ports.StepKey
+}
+
+func (store *Store) InSigningStep(ctx context.Context, installation ports.ID, key ports.StepKey, run func(*SigningStepTx) error) error {
+	if store.role != Signer || installation == (ports.ID{}) || key.OrganizationID == (ports.ID{}) {
+		return ErrTenantScope
+	}
+	return store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		q := sqlgen.New(tx)
+		if err := q.BindWorkerScope(ctx, sqlgen.BindWorkerScopeParams{
+			OrgID: postgresID(key.OrganizationID), InstallationID: postgresID(installation),
+		}); err != nil {
+			return databaseError("could not bind work signer scope", err)
+		}
+		if err := q.ShareTrustLock(ctx, postgresID(installation)); err != nil {
+			return databaseError("could not lock signing installation", err)
+		}
+		_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('codename.sign-step:' || $1::uuid::text || '/' || $2::uuid::text || '/' || $3::int::text, 0))`,
+			postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), signedStepNumber(uint32(key.Step)))
+		if err != nil {
+			return databaseError("could not lock signing step", err)
+		}
+		return run(&SigningStepTx{tx: tx, installation: installation, key: key})
+	})
+}
+
+const managedStepEvidence = `
+SELECT o.project_id, o.environment_id, p.id, u.id, h.id, placement.group_id, application.id, placement.id,
+       service.id, revision.id, p.plan_digest::bytea, artifact.digest::bytea,
+       registry.repository, CASE WHEN revision.immutable_spec->>'port' ~ '^[0-9]{1,5}$' THEN (revision.immutable_spec->>'port')::integer ELSE 0 END, o.policy_generation::bigint,
+       application.generation::bigint, h.expires_at, assignment.slot,
+       step.lease_holder, step.lease_fence::bigint, step.attempt, step.lease_expires_at, step.work_digest::bytea,
+       intent.target_id, intent.agent_id, intent.canonical_input, intent.resource_fence::bigint,
+       intent.enrollment_generation::bigint, intent.nonce, intent.issued_at, intent.expires_at, signed.signature, signed.key_id
+FROM operations AS o
+JOIN operation_steps AS step ON (step.org_id, step.operation_id, step.step_no) = (o.org_id, o.id, $3)
+JOIN operation_authorizations AS a ON (a.org_id, a.operation_id) = (o.org_id, o.id)
+JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
+JOIN memberships AS m ON (m.org_id, m.user_id) = (o.org_id, a.principal_user_id)
+JOIN organizations AS org ON org.id = o.org_id
+JOIN installations AS i ON i.id = $4
+JOIN environments AS env ON (env.org_id, env.id) = (o.org_id, o.environment_id)
+JOIN human_sessions AS h ON (h.id, h.user_id) = (a.principal_session_id, a.principal_user_id)
+JOIN users AS u ON u.id = h.user_id
+JOIN applications AS application ON (application.org_id, application.project_id, application.environment_id, application.id)
+  = (o.org_id, o.project_id, o.environment_id, o.subject_id)
+JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (application.org_id, application.id)
+  AND (revision.id::text = p.typed_input->>'revisionRef'
+       OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci'))
+JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
+JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
+JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)
+JOIN placements AS placement ON (placement.org_id, placement.application_id) = (application.org_id, application.id)
+  AND placement.id::text = p.typed_input->'placementRefs'->>0
+JOIN services AS service ON (service.org_id, service.id) = (placement.org_id, placement.service_id)
+JOIN placement_group_grants AS grant_row ON (grant_row.org_id, grant_row.project_id, grant_row.environment_id, grant_row.group_id)
+  = (o.org_id, o.project_id, o.environment_id, placement.group_id)
+JOIN assignments AS assignment ON (assignment.org_id, assignment.placement_id, assignment.group_id, assignment.target_id)
+  = (placement.org_id, placement.id, placement.group_id, step.target_id)
+JOIN placement_group_targets AS member ON (member.org_id, member.group_id, member.target_id)
+  = (assignment.org_id, assignment.group_id, assignment.target_id)
+JOIN step_signing_intents AS intent ON (intent.org_id, intent.operation_id, intent.step_no, intent.attempt)
+  = (step.org_id, step.operation_id, step.step_no, step.attempt)
+JOIN resource_fences AS fence ON (fence.org_id, fence.target_id, fence.resource_id)
+  = (o.org_id, assignment.target_id, application.id)
+LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no) = (intent.org_id, intent.operation_id, intent.step_no, intent.sequence_no)
+WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_generation = o.trust_generation
+  AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked) AND o.phase IN ('Queued', 'Prepare')
+  AND o.cancel_requested_at IS NULL AND step.lease_expires_at > statement_timestamp() AND step.completed_at IS NULL
+  AND o.authority = 'managed' AND o.action = 'planAppDeploy' AND o.scope_kind = 'environment'
+  AND p.phase = 'Applied' AND p.action = o.action AND p.subject_id = o.subject_id AND p.actor_kind = 'human'
+  AND p.actor_id = a.principal_user_id AND o.actor_id = a.principal_user_id
+  AND p.trust_generation = o.trust_generation AND p.base_policy_generation = o.policy_generation
+  AND a.policy_generation = o.policy_generation AND o.policy_generation = greatest(org.policy_generation, env.policy_generation)
+  AND m.role = 'admin' AND m.revoked_at IS NULL AND u.disabled_at IS NULL AND h.revoked_at IS NULL
+  AND h.credential_generation = u.credential_generation AND h.trust_generation = o.trust_generation
+  AND h.expires_at > statement_timestamp() AND assignment.retired_at IS NULL AND assignment.slot = 1
+  AND placement.desired_replicas = 1 AND member.runtime = 'docker'
+  AND application.archived_at IS NULL AND registry.pull_version_id IS NULL
+  AND revision.immutable_spec->>'port' = service.spec->>'port'
+  AND revision.immutable_spec->>'repository' = registry.repository
+  AND (p.typed_input ? 'revisionRef' OR (
+    p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
+    AND p.typed_input->'oci'->>'registryRef' = registry.id::text
+  ))
+  AND p.typed_input->'placementRefs' = jsonb_build_array(placement.id::text)
+  AND intent.resource_id = application.id AND intent.resource_generation = application.generation
+  AND intent.resource_fence = fence.fence_token AND fence.resource_generation = application.generation
+  AND fence.work_digest = step.work_digest AND intent.lease_fence = step.lease_fence
+  AND intent.trust_generation = o.trust_generation AND intent.policy_generation = o.policy_generation
+  AND intent.role = 'workload' AND intent.authorized_action = 'EnsureRevision' AND intent.sequence_no = intent.attempt
+  AND NOT EXISTS (SELECT FROM service_volume_mounts v WHERE v.org_id = service.org_id AND v.service_id = service.id)
+  AND NOT EXISTS (SELECT FROM revision_secrets s WHERE s.org_id = revision.org_id AND s.revision_id = revision.id)
+LIMIT 2`
+
+func (tx *SigningStepTx) Evidence(ctx context.Context) (ManagedStepEvidence, error) {
+	e, err := tx.evidence(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ManagedStepEvidence{}, ErrNotFound
+	}
+	return e, databaseError("could not read managed signing evidence", err)
+}
+
+func (tx *SigningStepTx) evidence(ctx context.Context) (ManagedStepEvidence, error) {
+	var e ManagedStepEvidence
+	var project, env, plan, principal, credential, group, resource, placement, service, revision, holder, target, agent pgtype.UUID
+	var planDigest, imageDigest, nonce, digest []byte
+	var policy, generation, lease, fence, enrollment int64
+	var slot, attempt int32
+	var signedKey pgtype.Text
+	var expires time.Time
+	_, err := tx.tx.Exec(ctx, `
+SELECT set_config('app.subject_id', principal_user_id::text, true)
+FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND authority = 'managed'`,
+		postgresID(tx.key.OrganizationID), postgresID(ports.ID(tx.key.OperationID)))
+	if err != nil {
+		return e, err
+	}
+	rows, err := tx.tx.Query(ctx, managedStepEvidence, postgresID(tx.key.OrganizationID), postgresID(ports.ID(tx.key.OperationID)),
+		signedStepNumber(uint32(tx.key.Step)), postgresID(tx.installation), signedStepGeneration(uint64(tx.key.TrustGeneration)))
+	if err != nil {
+		return e, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return e, err
+		}
+		return e, pgx.ErrNoRows
+	}
+	err = rows.Scan(&project, &env, &plan, &principal, &credential, &group, &resource, &placement, &service, &revision,
+		&planDigest, &imageDigest, &e.Repository, &e.Port, &policy, &generation, &e.CredentialExpires, &slot,
+		&holder, &lease, &attempt, &expires, &digest, &target, &agent, &e.Input, &fence, &enrollment, &nonce,
+		&e.Issued, &e.Expires, &e.Signature, &signedKey)
+	if err != nil {
+		return e, err
+	}
+	if rows.Next() || len(planDigest) != 32 || len(imageDigest) != 32 || len(digest) != 32 || len(nonce) != 32 {
+		return e, pgx.ErrNoRows
+	}
+	e.Project, e.Environment, e.Plan, e.Principal, e.Credential = project.Bytes, env.Bytes, plan.Bytes, principal.Bytes, credential.Bytes
+	e.Group, e.Resource, e.Placement, e.Service, e.Revision = group.Bytes, resource.Bytes, placement.Bytes, service.Bytes, revision.Bytes
+	e.Target, e.Agent = target.Bytes, agent.Bytes
+	e.PlanDigest, e.ImageDigest, e.Nonce = work.Digest(planDigest), work.Digest(imageDigest), [32]byte(nonce)
+	e.Policy, e.Generation, e.Fence, e.Enrollment, e.Slot = uint64(policy), uint64(generation), uint64(fence), uint64(enrollment), uint32(slot)
+	e.Lease = ports.LeaseFence{Key: tx.key, Token: work.ResourceFence(lease), Attempt: uint32(attempt), ExpiresAt: expires, WorkDigest: work.Digest(digest)}
+	e.Lease.Key.HolderID = holder.Bytes
+	e.SigningKeyID = signedKey.String
+	return e, rows.Err()
+}
+
+func (tx *SigningStepTx) Agent(agent ports.ID) *AgentTx {
+	return &AgentTx{tx: tx.tx, scope: AgentScope{Installation: tx.installation, Org: tx.key.OrganizationID, Agent: agent}}
+}
+
+func (tx *SigningStepTx) StoreSignature(ctx context.Context, sequence uint64, key string, signature []byte) error {
+	_, err := tx.tx.Exec(ctx, `INSERT INTO signed_envelopes (org_id, operation_id, step_no, sequence_no, key_id, signature)
+VALUES ($1,$2,$3,$4,$5,$6)`, postgresID(tx.key.OrganizationID), postgresID(ports.ID(tx.key.OperationID)),
+		signedStepNumber(uint32(tx.key.Step)), signedStepGeneration(sequence), key, signature)
+	return databaseError("could not persist signed envelope", err)
+}

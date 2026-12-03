@@ -1,0 +1,481 @@
+//go:build integration
+
+package docker_test
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math/big"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/adapters/pki"
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/adapters/queue"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/workcodec"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/moby/moby/client"
+)
+
+const roleImage = "docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+
+const (
+	r2Installation = "00000000-0000-4000-8000-000000000001"
+	r2Org          = "00000000-0000-4000-8000-00000000000a"
+	r2Agent        = "00000000-0000-4000-8000-0000000000a6"
+	r2Target       = "00000000-0000-4000-8000-0000000000a5"
+	r2App          = "00000000-0000-4000-8000-0000000000a8"
+	r2Operation    = "00000000-0000-4000-8000-0000000000f1"
+	r2Session      = "00000000-0000-4000-8000-0000000000f2"
+)
+
+type r2Config map[string]any
+
+type r2Fixture struct {
+	t                          *testing.T
+	ctx                        context.Context
+	root, prefix, gateway, api string
+	dsns                       map[string]string
+	admin                      *pgx.Conn
+	nodeKey                    ed25519.PrivateKey
+	signSeed                   [32]byte
+	caDigest                   work.Digest
+	roles                      map[string]string
+}
+
+func TestR2ProductProcesses(t *testing.T) {
+	if os.Getenv("CODENAME_TEST_R2_PRODUCT") != "1" {
+		t.Skip("CODENAME_TEST_R2_PRODUCT=1")
+	}
+	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r2i-", UnixSocket: true})
+	var nodes [3]node
+	for i, lab := range labs {
+		nodes[i] = newNode(t, ctx, lab, byte(i))
+	}
+	digest := loadFixture(t, ctx, nodes, labs[0].ImageID)
+	f := r2Setup(t, ctx, digest)
+	f.startRoles()
+	f.measureRSS()
+	f.publish()
+	f.wait("signer signature and worker proposal", func() bool {
+		var signed int
+		f.query("SELECT count(*) FROM signed_envelopes", &signed)
+		return signed == 1
+	})
+	t.Log("River -> worker lease/fence -> 독립 근거 확인 -> signer 서명 1건")
+	f.rejectInvalidReceipts()
+	f.startAgent(strings.TrimPrefix(nodes[0].engine.DaemonHost(), "unix://"))
+	f.wait("mTLS, journal, and worker step advancement", func() bool {
+		var completed bool
+		f.query("SELECT completed_at IS NOT NULL FROM operation_steps", &completed)
+		return completed
+	})
+	f.wait("signer ACK for completed receipt", func() bool {
+		var counter int
+		f.query("SELECT coalesce(max(counter),-1) FROM agent_progress_checkpoints WHERE agent_id='"+r2Agent+"'", &counter)
+		return counter == 2
+	})
+	var receipts, inbox int
+	f.query("SELECT count(*) FROM work_receipts", &receipts)
+	f.query("SELECT count(*) FROM receipt_inbox WHERE processed_at IS NOT NULL", &inbox)
+	if receipts != 2 || inbox != 5 {
+		t.Fatalf("receipts=%d inbox=%d", receipts, inbox)
+	}
+	effects := must(nodes[0].engine.ContainerList(ctx, client.ContainerListOptions{}))
+	if len(effects.Items) != 1 || !strings.Contains(effects.Items[0].Image, digest.String()) {
+		t.Fatalf("unexpected DinD workload count %d", len(effects.Items))
+	}
+	f.wait("certificate renewal", func() bool {
+		var certificates int
+		f.query("SELECT count(*) FROM agent_certificates WHERE agent_id='"+r2Agent+"'", &certificates)
+		return certificates == 2
+	})
+	t.Log("기존 노드 키·세대를 유지한 실제 인증서 갱신, 새 인증서로 재연결")
+	t.Log("실제 codename-agent mTLS -> DinD 실행 -> SQLite Accepted/Completed -> gateway 수신함 -> worker 완료 -> signer ACK 2건")
+	f.checkDatabaseGrants()
+}
+
+func r2Setup(t *testing.T, ctx context.Context, image work.Digest) *r2Fixture {
+	t.Helper()
+	root := must(os.MkdirTemp("", "cn-r2i-product-"))
+	t.Cleanup(func() { check(t, os.RemoveAll(root)) })
+	check(t, os.Chmod(root, 0o755))
+	_, dsn := testkit.Postgres(t)
+	admin := must(pgx.Connect(ctx, dsn))
+	t.Cleanup(func() { check(t, admin.Close(context.WithoutCancel(ctx))) })
+	f := &r2Fixture{t: t, ctx: ctx, admin: admin, root: root, prefix: "cn-r2i-" + strings.ToLower(rand.Text()), dsns: make(map[string]string),
+		roles: make(map[string]string), gateway: r2Address(t), api: r2Address(t)}
+	build := exec.CommandContext(ctx, "go", "build", "-o", root, "../../../cmd/...")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	f.command(build)
+	f.sql(strings.ReplaceAll(f.source("../../../db/roles.sql"), `:"DBNAME"`, "codename_test"))
+	f.sql("REVOKE CONNECT,TEMP ON DATABASE codename_test FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC")
+	for _, role := range []string{"migrator", "api", "gateway", "worker", "signer"} {
+		password := rand.Text()
+		login := pgx.Identifier{"cn_r2i_" + role}.Sanitize()
+		base := pgx.Identifier{"codename_" + role}.Sanitize()
+		f.sql("CREATE ROLE " + login + " LOGIN NOINHERIT PASSWORD '" + password + "'; GRANT " + base + " TO " + login +
+			" WITH INHERIT FALSE, SET TRUE; GRANT CONNECT ON DATABASE codename_test TO " + login)
+		u := must(url.Parse(dsn))
+		u.User = url.UserPassword("cn_r2i_"+role, password)
+		f.dsns[role] = u.String()
+	}
+	migration := strings.SplitN(f.source("../../../db/migrations/0001_init.sql"), "-- +goose Down", 2)[0]
+	cfg := must(pgxpool.ParseConfig(f.dsns["migrator"]))
+	cfg.ConnConfig.RuntimeParams["role"] = "codename_migrator"
+	pool := must(pgxpool.NewWithConfig(ctx, cfg))
+	defer pool.Close()
+	_, err := pool.Exec(ctx, migration)
+	check(t, err)
+	check(t, queue.Migrate(ctx, pool))
+	acl := strings.ReplaceAll(f.source("../../../db/river-access.sql"), `:'INSTALLATION_ID'`, "'"+r2Installation+"'")
+	_, err = pool.Exec(ctx, acl)
+	check(t, err)
+	seed := f.source("../postgres/testdata/seed.sql")
+	after := strings.SplitN(strings.SplitN(seed, "\n\\set d32 ", 2)[1], "\n", 2)[1]
+	f.sql("SET search_path=codename,pg_catalog;\n" + strings.ReplaceAll(after, ":d32", "decode(repeat('ab',32),'hex')"))
+	f.seedCertificates()
+	f.seedWork(image)
+	return f
+}
+
+func r2Address(t *testing.T) string {
+	t.Helper()
+	listener := must((&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0"))
+	defer func() { check(t, listener.Close()) }()
+	return listener.Addr().String()
+}
+
+func (f *r2Fixture) seedCertificates() {
+	f.t.Helper()
+	now := time.Now().UTC().Truncate(time.Second)
+	rootDER, rootKey, err := pki.CreateRoot(now.Add(-24*time.Hour), 72*time.Hour)
+	check(f.t, err)
+	root := must(x509.ParseCertificate(rootDER))
+	f.caDigest = sha256.Sum256(rootDER)
+	f.write("ca.pem", r2PEM("CERTIFICATE", rootDER), 0o644)
+	agentPublic, key, err := ed25519.GenerateKey(rand.Reader)
+	check(f.t, err)
+	f.nodeKey = key
+	ca := must(pki.New(rootDER, rootKey))
+	cert, _, err := ca.Issue(ports.PeerIdentity{InstallationID: r2ID(r2Installation), OrganizationID: r2ID(r2Org),
+		AgentID: r2ID(r2Agent), TargetID: r2ID(r2Target)}, 1, 1, [32]byte(agentPublic), now.Add(-13*time.Hour), now.Add(11*time.Hour))
+	check(f.t, err)
+	leaf := must(x509.ParseCertificates(cert.ChainDER))[0]
+	f.write("node.pem", append(r2PEM("CERTIFICATE", leaf.Raw), r2PEM("CERTIFICATE", rootDER)...), 0o600)
+	f.write("node.key", r2PEM("PRIVATE KEY", must(x509.MarshalPKCS8PrivateKey(key))), 0o600)
+	serverPublic, serverKey, err := ed25519.GenerateKey(rand.Reader)
+	check(f.t, err)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		KeyUsage: x509.KeyUsageDigitalSignature}
+	f.write("gateway.pem", r2PEM("CERTIFICATE", must(x509.CreateCertificate(rand.Reader, template, root, serverPublic, rootKey))), 0o644)
+	f.write("gateway.key", r2PEM("PRIVATE KEY", must(x509.MarshalPKCS8PrivateKey(serverKey))), 0o400)
+	rand.Read(f.signSeed[:])
+	f.mkdir("private", 0o700)
+	f.write("private/work.seed", f.signSeed[:], 0o400)
+	f.write("private/node-ca.seed", rootKey.Seed(), 0o400)
+	fingerprint := sha256.Sum256(agentPublic)
+	f.sql("UPDATE agents SET public_key_fingerprint=$1 WHERE id=$2", fingerprint[:], r2Agent)
+	f.sql("INSERT INTO agent_certificates (org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at) VALUES ($1,$2,$3,1,1,$4,$5,$6)",
+		r2Org, r2Agent, leaf.SerialNumber.Bytes(), cert.ChainDER, leaf.NotBefore, leaf.NotAfter)
+	f.sql("INSERT INTO agent_sealing_keys (org_id,agent_id,enrollment_generation,key_id,public_key) VALUES ($1,$2,1,sha256($3),$3)",
+		r2Org, r2Agent, agentPublic)
+	public := ed25519.NewKeyFromSeed(f.signSeed[:]).Public().(ed25519.PublicKey)
+	f.sql("INSERT INTO trust_keys VALUES ($1,'work-test','work-signing',1,$2,now()-interval '1 minute',now()+interval '24 hours',NULL)", r2Installation, []byte(public))
+	f.sql("DELETE FROM agent_progress_checkpoints; UPDATE installations SET issuance_locked=false,bootstrapped_at=now()")
+}
+
+func (f *r2Fixture) seedWork(image work.Digest) {
+	f.t.Helper()
+	sql := f.source("r2_product_seed.sql")
+	sql = strings.NewReplacer("IMG_HEX", image.String(), "REPO", fixtureRepo).Replace(sql)
+	f.sql(sql)
+}
+
+func (f *r2Fixture) startRoles() {
+	f.t.Helper()
+	signerUID, group := os.Geteuid(), os.Getegid()
+	if signerUID == 0 {
+		f.t.Fatal("non-root host UID required")
+	}
+	workerUID, gatewayUID, apiUID := 21001, 21002, 21003
+	f.mkdir("ipc", os.ModeSetgid|0o750)
+	f.startRole("signer", signerUID, group, r2Config{
+		"SigningSeed": "/private/work.seed", "NodeCAKey": "/private/node-ca.seed", "SigningKeyID": "work-test", "NodeCA": "/ca.pem",
+		"WorkerSocket": r2Endpoint("/sockets/work.sock", workerUID), "GatewaySocket": r2Endpoint("/sockets/agent.sock", gatewayUID),
+	}, "-v", f.root+"/private:/private:ro", "-v", f.root+"/ca.pem:/ca.pem:ro", "-v", f.root+"/ipc:/sockets")
+	f.wait("role socket availability", func() bool {
+		_, err := os.Stat(filepath.Join(f.root, "ipc/agent.sock"))
+		return err == nil
+	})
+	f.startRole("worker", workerUID, group, r2Config{
+		"WorkerPrincipal": "00000000-0000-4000-8000-000000000031", "WorkerSocket": r2Endpoint("/sockets/work.sock", signerUID),
+	}, "-v", f.root+"/ipc:/sockets:ro")
+	// The fixture bind mount exposes the TLS key only to the gateway process.
+	check(f.t, os.Chmod(filepath.Join(f.root, "gateway.key"), 0o444))
+	f.startRole("gateway", gatewayUID, group, r2Config{
+		"Listen": f.gateway, "NodeCA": "/ca.pem", "TLSKey": "/gateway.key", "TLSCertificate": "/gateway.pem",
+		"GatewaySocket": r2Endpoint("/sockets/agent.sock", signerUID),
+	}, "-v", f.root+"/ipc:/sockets:ro", "-v", f.root+"/ca.pem:/ca.pem:ro",
+		"-v", f.root+"/gateway.key:/gateway.key:ro", "-v", f.root+"/gateway.pem:/gateway.pem:ro")
+	f.startRole("api", apiUID, group, r2Config{
+		"Listen": f.api, "Origin": "http://" + f.api, "BootstrapSocket": "/bootstrap/local.sock",
+		"AccessProfile": "local", "IsolationProfile": "standard",
+	}, "--tmpfs", fmt.Sprintf("/bootstrap:mode=0700,uid=%d,gid=%d", apiUID, apiUID))
+	f.wait("management API", func() bool {
+		ctx, cancel := context.WithTimeout(f.ctx, time.Second)
+		defer cancel()
+		req := must(http.NewRequestWithContext(ctx, http.MethodGet, "http://"+f.api+"/v1/onboarding/status", nil))
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return false
+		}
+		_ = res.Body.Close()
+		return res.StatusCode != http.StatusInternalServerError
+	})
+	f.t.Logf("제품 CP 역할 시작 api=%d worker=%d gateway=%d signer=%d", apiUID, workerUID, gatewayUID, signerUID)
+}
+
+func r2Endpoint(path string, peer int) r2Config { return r2Config{"Path": path, "PeerUID": peer} }
+
+func (f *r2Fixture) startRole(role string, uid, group int, cfg r2Config, options ...string) {
+	f.t.Helper()
+	cfg["Installation"], cfg["DatabaseDSNFile"] = r2Installation, "/database"
+	f.write(role+".config", must(json.Marshal(cfg)), 0o400)
+	f.write(role+".dsn", []byte(f.dsns[role]), 0o400)
+	if uid != os.Getuid() {
+		f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
+			strconv.Itoa(uid), "/lab/"+role+".config", "/lab/"+role+".dsn")
+	}
+	name := f.prefix + "-" + role
+	args := []string{"run", "-d", "--name", name, "--network", "host", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+		"--user", fmt.Sprintf("%d:%d", uid, uid), "--group-add", strconv.Itoa(group), "-e", "CODENAME_ROLE_CONFIG=/config",
+		"-v", f.root + "/codename-server:/codename-server:ro", "-v", f.root + "/" + role + ".config:/config:ro", "-v", f.root + "/" + role + ".dsn:/database:ro"}
+	args = append(args, options...)
+	args = append(args, "--entrypoint", "/codename-server", roleImage, "--role", role)
+	f.docker(args...)
+	f.t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if f.t.Failed() {
+			output, _ := exec.CommandContext(ctx, "docker", "logs", name).CombinedOutput()
+			f.t.Logf("%s: %s", role, output)
+		}
+		_ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run()
+	})
+	f.roles[role] = name
+}
+
+func (f *r2Fixture) publish() {
+	f.t.Helper()
+	store := must(postgres.Open(f.ctx, f.dsns["api"], postgres.API, 1))
+	defer store.Close()
+	org := r2ID(r2Org)
+	principal := must(model.NewSubject(model.SubjectID(r2ID("00000000-0000-4000-8000-0000000000a1")), model.SubjectHuman))
+	scope := must(model.NewTenantScope(principal, work.ScopeOrganization, model.ScopeRef{InstallationID: r2ID(r2Installation), OrganizationID: org}))
+	check(f.t, store.InTenantTx(f.ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		return tx.Outbox().InsertNotice(ctx, ports.DispatchNotice{
+			DispatchRef: ports.DispatchRef{OrganizationID: org, OutboxID: r2ID("00000000-0000-4000-8000-0000000000f3")},
+			OperationID: ports.OperationID(r2ID(r2Operation)), TrustGeneration: 1,
+		})
+	}))
+	f.t.Log("실제 API DB 로그인으로 outbox 발행 1건 (승인 및 관리 API 픽스처)")
+}
+
+func (f *r2Fixture) startAgent(socket string) {
+	f.t.Helper()
+	public := ed25519.NewKeyFromSeed(f.signSeed[:]).Public().(ed25519.PublicKey)
+	session := r2Config{"InstallationID": r2Installation, "OrganizationID": r2Org, "AgentID": r2Agent, "TargetID": r2Target,
+		"Certificate": filepath.Join(f.root, "node.pem"), "Identity": filepath.Join(f.root, "node.key"), "CA": filepath.Join(f.root, "ca.pem"),
+		"CAFingerprint": f.caDigest.String(), "Journal": filepath.Join(f.root, "journal.db"), "EnrollmentGeneration": 1,
+		"TrustGeneration": 1, "SigningKeyID": "work-test", "SigningPublicKey": hex.EncodeToString(public)}
+	f.write("session.json", must(json.Marshal(session)), 0o600)
+	runtime := r2Config{"role": "workload", "runtime": "docker", "installationId": r2Installation, "targetId": r2Target, "agentId": r2Agent, "dockerSocket": socket}
+	logFile := must(os.OpenFile(filepath.Join(f.root, "agent.log"), os.O_CREATE|os.O_RDWR, 0o600))
+	cmd := exec.CommandContext(f.ctx, filepath.Join(f.root, "codename-agent"), "--gateway", "https://"+f.gateway)
+	cmd.Env = append(os.Environ(), "CODENAME_AGENT_SESSION_CONFIG="+filepath.Join(f.root, "session.json"),
+		"CODENAME_AGENT_RUNTIME_CONFIG_JSON="+string(must(json.Marshal(runtime))))
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	check(f.t, cmd.Start())
+	f.t.Cleanup(func() {
+		_ = cmd.Process.Signal(os.Interrupt)
+		_ = cmd.Wait()
+		check(f.t, logFile.Close())
+		if f.t.Failed() {
+			f.t.Logf("codename-agent: %s", f.source(filepath.Join(f.root, "agent.log")))
+		}
+	})
+}
+
+func (f *r2Fixture) rejectInvalidReceipts() {
+	f.t.Helper()
+	f.sql("INSERT INTO agent_progress_checkpoints (org_id,agent_id,enrollment_generation,trust_generation,journal_instance,counter,journal_digest,active_session_id,observed_at) VALUES ($1,$2,1,1,$3,0,decode(repeat('00',32),'hex'),$3,now())", r2Org, r2Agent, r2Session)
+	var digest []byte
+	f.query("SELECT work_digest FROM operation_steps", &digest)
+	challenge := work.SessionChallenge(r2ID(r2Session))
+	keyDigest := sha256.Sum256(f.nodeKey.Public().(ed25519.PublicKey))
+	base := &workcodec.Receipt{OperationId: r2Operation, AgentId: r2Agent, TargetId: r2Target, Sequence: 1, Attempt: 1,
+		WorkDigest: digest, TrustGeneration: 1, EnrollmentGeneration: 1, LeaseFence: 1, ResourceGeneration: 1, ResourceFence: 1,
+		ReceiptPhase: workcodec.Accepted, ReportProof: &workcodec.ReportProof{SessionId: r2Session, AgentId: r2Agent,
+			KeyId: hex.EncodeToString(keyDigest[:]), SessionChallenge: challenge[:], JournalCounter: 1, ReportSequence: 1}}
+	store := must(postgres.Open(f.ctx, f.dsns["gateway"], postgres.Gateway, 1))
+	defer store.Close()
+	for _, mode := range []string{"forged", "old-generation", "other-node"} {
+		message := workcodec.Clone(base)
+		switch mode {
+		case "old-generation":
+			message.EnrollmentGeneration = 2
+		case "other-node":
+			message.AgentId = "00000000-0000-4000-8000-0000000000b6"
+			message.ReportProof.AgentId = message.AgentId
+		}
+		message.ReportProof.Signature = ed25519.Sign(f.nodeKey, must(workcodec.SigningInput(message)))
+		if mode == "forged" {
+			message.ReportProof.Signature[0] ^= 1
+		}
+		check(f.t, store.InsertReceipt(f.ctx, r2ID(r2Org), must(workcodec.Canonical(message))))
+	}
+	f.wait("three invalid receipt denials", func() bool {
+		var denied int
+		f.query("SELECT count(*) FROM audit_events WHERE action='agent.receipt' AND result='denied'", &denied)
+		return denied == 3
+	})
+	var proofs, progressed int
+	f.query("SELECT count(*) FROM work_receipts", &proofs)
+	f.query("SELECT count(*) FROM operation_steps WHERE completed_at IS NOT NULL", &progressed)
+	if proofs != 0 || progressed != 0 {
+		f.t.Fatalf("invalid receipts persisted=%d advanced=%d", proofs, progressed)
+	}
+	f.sql("DELETE FROM agent_progress_checkpoints")
+	f.t.Log("위조, 세대 불일치, 다른 노드 영수증 3건 거부, 단계 전진 0건")
+}
+
+func (f *r2Fixture) checkDatabaseGrants() {
+	f.t.Helper()
+	for role, sql := range map[string]string{"api": "SELECT * FROM codename_queue.river_job", "worker": "UPDATE agents SET revoked_at=now()",
+		"gateway": "SELECT * FROM receipt_inbox", "signer": "SELECT * FROM secret_payloads"} {
+		conn := must(pgx.Connect(f.ctx, f.dsns[role]))
+		_, err := conn.Exec(f.ctx, "SET ROLE "+pgx.Identifier{"codename_" + role}.Sanitize())
+		check(f.t, err)
+		_, err = conn.Exec(f.ctx, "SET search_path=codename,pg_catalog")
+		check(f.t, err)
+		_, err = conn.Exec(f.ctx, sql)
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "42501" {
+			f.t.Fatalf("role boundary %s: %v", role, err)
+		}
+		check(f.t, conn.Close(f.ctx))
+	}
+	f.t.Log("제품 DB 로그인 역할 경계 4건 거부")
+}
+
+func (f *r2Fixture) measureRSS() {
+	f.t.Helper()
+	var peak int
+	for range 5 {
+		var total int
+		for role, name := range f.roles {
+			status := f.docker("exec", name, "cat", "/proc/1/status")
+			_, value, found := strings.Cut(status, "VmRSS:")
+			if !found {
+				f.t.Fatalf("%s: missing VmRSS", role)
+			}
+			rss := must(strconv.Atoi(strings.Fields(value)[0]))
+			total += rss
+		}
+		peak = max(total, peak)
+		time.Sleep(300 * time.Millisecond)
+	}
+	f.t.Logf("QR-11 CP 실제 네 역할 유휴 VmRSS 합계 최고 %.2f MiB (%d KiB)", float64(peak)/1024, peak)
+	if peak > 200*1024 {
+		f.t.Fatal("QR-11 CP RSS exceeds budget")
+	}
+}
+
+func (f *r2Fixture) wait(label string, probe func() bool) {
+	f.t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) && f.ctx.Err() == nil {
+		if probe() {
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	if label == "signer signature and worker proposal" {
+		var attempt int
+		var errors []byte
+		f.query("SELECT coalesce(max(attempt),0) FROM operation_steps", &attempt)
+		f.query("SELECT coalesce(jsonb_agg(errors),'[]') FROM codename_queue.river_job", &errors)
+		f.t.Logf("worker attempt=%d River errors=%s", attempt, errors)
+	}
+	f.t.Fatalf("timeout: %s", label)
+}
+
+func (f *r2Fixture) docker(args ...string) string {
+	f.t.Helper()
+	return f.command(exec.CommandContext(f.ctx, "docker", args...))
+}
+
+func (f *r2Fixture) command(cmd *exec.Cmd) string {
+	f.t.Helper()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		f.t.Fatalf("process failed: %v: %s", err, out)
+	}
+	return string(out)
+}
+
+func (f *r2Fixture) sql(stmt string, args ...any) {
+	f.t.Helper()
+	_, err := f.admin.Exec(f.ctx, stmt, args...)
+	check(f.t, err)
+}
+
+func (f *r2Fixture) query(stmt string, out any) {
+	f.t.Helper()
+	check(f.t, f.admin.QueryRow(f.ctx, stmt).Scan(out))
+}
+
+func (f *r2Fixture) write(name string, body []byte, mode os.FileMode) {
+	f.t.Helper()
+	check(f.t, os.WriteFile(filepath.Join(f.root, name), body, mode))
+}
+
+func (f *r2Fixture) mkdir(path string, mode os.FileMode) {
+	f.t.Helper()
+	check(f.t, os.Mkdir(filepath.Join(f.root, path), mode.Perm()))
+	check(f.t, os.Chmod(filepath.Join(f.root, path), mode))
+}
+
+func (f *r2Fixture) source(path string) string {
+	f.t.Helper()
+	return string(must(os.ReadFile(path)))
+}
+
+func r2ID(s string) work.ID { return must(work.ParseID(s)) }
+func r2PEM(kind string, der []byte) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der})
+}
