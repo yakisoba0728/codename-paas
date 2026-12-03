@@ -87,7 +87,7 @@ def arch_case(root, extra=None, expected=()):
     run(root, ARCH, expected)
 
 
-def lint_case(root, sources, expected=(), only=None, dependency=None):
+def lint_case(root, sources, expected=(), only=None, dependency=None, tags=None):
     module(root)
     if dependency:
         run(root, ["go", "get", dependency])
@@ -96,7 +96,10 @@ def lint_case(root, sources, expected=(), only=None, dependency=None):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(source)
     run(root, ["gofmt", "-w", *sources])
-    run(root, LINT + (["--enable-only", only] if only else []), expected)
+    command = LINT + (["--enable-only", only] if only else [])
+    if tags:
+        command += ["--build-tags", tags]
+    run(root, command, expected)
 
 
 def main(root):
@@ -213,6 +216,18 @@ func Transport(socket string) *http.Transport {
               (r"net/http.*\(depguard\)", r"net\.Dialer.*\(forbidigo\)", r"DialContext.*\(forbidigo\)"))
     lint_case(root / "관리_전송_경계_다른_파일", {"internal/client/rest/request.go": management_dialer},
               (r"net\.Dialer.*\(forbidigo\)", r"DialContext.*\(forbidigo\)"))
+    tagged_call = """//go:build integration
+
+package cloudflare
+
+import "syscall"
+
+var RawSocket = syscall.Socket
+"""
+    lint_case(root / "통합_태그_시스템_경계", {
+        package_source: "package cloudflare\n",
+        "internal/adapters/cloudflare/integration.go": tagged_call,
+    }, (r"syscall.*\(depguard\)", r"syscall\.Socket.*\(forbidigo\)"), only="depguard,forbidigo", tags="integration")
     system_import = 'package testkit\nimport _ "syscall"\n'
     lint_case(root / "시스템_경계_정확한_경로", {"internal/testkit/live.go": system_import}, only="depguard")
     lint_case(root / "시스템_경계_중첩_경로", {"internal/nested/internal/testkit/live.go": system_import},
