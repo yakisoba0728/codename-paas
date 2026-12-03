@@ -101,8 +101,6 @@ func prepareMixed(t *testing.T, namespace string) *mixedFixture {
 	engine, err := lab.NewClient()
 	require(t, err)
 	t.Cleanup(func() { require(t, engine.Close()) })
-	_, err = lab.Docker(ctx, "container", "run", "-d", "--network", "none", "--name", "cn-r4d-probe", lab.ImageID, "sleep", "600")
-	require(t, err)
 	config, admin, err := testkit.OpenK3s(os.Getenv("KUBECONFIG"))
 	require(t, err)
 	ns, err := admin.CoreV1().Namespaces().Get(ctx, namespace, meta.GetOptions{})
@@ -159,7 +157,7 @@ func (f *mixedFixture) dockerPhase(t *testing.T, c releases.Command) {
 		f.applyDocker(t, c, c.Desired, runtime.DockerEnsure)
 		if !f.probeConnected {
 			network := "cn-net-" + dockerEnv.String() + "-" + dockerApp.String()
-			_, err := f.lab.Docker(f.ctx, "network", "connect", network, "cn-r4d-probe")
+			_, err := f.lab.Docker(f.ctx, "container", "run", "-d", "--network", network, "--name", "cn-r4d-probe", f.lab.ImageID, "sleep", "600")
 			require(t, err)
 			f.probeConnected = true
 		}
