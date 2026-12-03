@@ -785,11 +785,14 @@ SELECT a.id, a.plan_id, a.plan_digest::bytea, a.phase::text,
     a.decided_by, a.decided_at, a.expires_at, p.created_at, p.project_id, p.environment_id
 FROM approvals a
 JOIN change_plans p ON p.org_id = a.org_id AND p.id = a.plan_id
-JOIN organizations o ON o.id = a.org_id
-JOIN memberships m ON m.org_id = a.org_id AND m.user_id = $1::uuid
-JOIN users u ON u.id = m.user_id
-WHERE a.org_id = $2 AND o.installation_id = $3
-    AND m.role = 'admin' AND m.revoked_at IS NULL AND u.disabled_at IS NULL
+WHERE EXISTS (
+        SELECT FROM memberships m
+        JOIN organizations o ON o.id = m.org_id
+        JOIN users u ON u.id = m.user_id
+        WHERE m.user_id = $1::uuid AND m.org_id = $2
+            AND o.installation_id = $3
+            AND m.role = 'admin' AND m.revoked_at IS NULL AND u.disabled_at IS NULL)
+    AND a.org_id = $2
     AND ($4::uuid IS NULL OR a.id = $4)
     AND p.created_at <= $5
     AND ($6::timestamptz IS NULL OR
@@ -821,6 +824,7 @@ type ReadReleaseApprovalRow struct {
 	EnvironmentID pgtype.UUID
 }
 
+// The admin gate has no approval columns, so it runs once instead of once per approval row.
 func (q *Queries) ReadReleaseApproval(ctx context.Context, arg ReadReleaseApprovalParams) ([]ReadReleaseApprovalRow, error) {
 	rows, err := q.db.Query(ctx, readReleaseApproval,
 		arg.ActorID,
