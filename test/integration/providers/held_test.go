@@ -97,6 +97,10 @@ func TestProviderDenialCanaries(t *testing.T) {
 	requireOK(t, service.AppendDenied(t.Context(), ports.DeniedAudit{
 		AuditRecord: ports.AuditRecord{RequestID: request, Action: "verifyProvider", Code: string(errcode.Of(err))},
 	}))
+	raw := ports.DeniedAudit{AuditRecord: ports.AuditRecord{RequestID: request, Action: "verifyProvider", Code: cfCredential}}
+	if !errors.Is(service.AppendDenied(t.Context(), raw), errcode.REQ006) {
+		t.Fatal("provider text was accepted as an audit decision")
+	}
 	if len(sink.records) != 1 {
 		t.Fatal("expected one sanitized denial record")
 	}

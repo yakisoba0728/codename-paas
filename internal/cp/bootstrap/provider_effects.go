@@ -62,54 +62,55 @@ func (m IssuedMaterial) Tailnet(client *tailscale.Client, node ports.ID, tags po
 		if err != nil || approved.Recorded {
 			return err
 		}
-		attempt := approved.TailnetAttempt
-		if attempt == nil {
-			return errcode.SECRET001
-		}
-		expires := minTime(approved.ExpiresAt, time.Now().Add(10*time.Minute))
-		if time.Until(expires) < time.Second {
-			return errcode.REQ006
-		}
-		if err := attempt.Begin(ctx); err != nil {
-			return err
-		}
-		ref := ports.EnrollmentRef{OperationID: step.Key.OperationID, NodeID: node}
-		join, key, err := client.Issue(ctx, ref, tags, expires)
-		if err != nil {
-			if failure, ok := errors.AsType[*tailscale.Failure](err); ok {
-				// A joined error can include failure to revoke an already minted key.
-				return tailnetIssueFailure(ctx, attempt, err, failure.OutcomeUnknown() || err != failure)
-			}
-			return err
-		}
-		err = providerpolicy.Handoff(ctx, func(ctx context.Context) error {
-			var value secretvalue.Value
-			err := join.Consume(ref, func(raw []byte) error {
-				value = secretvalue.New(raw)
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-			_, err = m.Keys.SealIssued(ctx, approved, value, m.Intake)
-			return err
-		}, func(ctx context.Context) error {
-			return client.Revoke(ctx, ref, key)
-		})
-		if err != nil {
-			// The key was issued. A commit acknowledgement can be lost even
-			// when the approved version is already recorded.
-			return tailnetIssueFailure(ctx, attempt, err, true)
-		}
-		return nil
+		return m.issueTailnet(ctx, client, tags, approved)
 	}
 }
 
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
+func (m IssuedMaterial) issueTailnet(ctx context.Context, client *tailscale.Client, tags ports.TagSet, approved ports.ApprovedProviderMaterial) error {
+	attempt := approved.TailnetAttempt
+	if attempt == nil {
+		return errcode.SECRET001
 	}
-	return b
+	expires := time.Now().Add(10 * time.Minute)
+	if approved.ExpiresAt.Before(expires) {
+		expires = approved.ExpiresAt
+	}
+	if time.Until(expires) < time.Second {
+		return errcode.REQ006
+	}
+	if err := attempt.Begin(ctx); err != nil {
+		return err
+	}
+	ref := ports.EnrollmentRef{OperationID: approved.Step.Key.OperationID, NodeID: approved.Target}
+	join, key, err := client.Issue(ctx, ref, tags, expires)
+	if err != nil {
+		if failure, ok := errors.AsType[*tailscale.Failure](err); ok {
+			// A joined error can include failure to revoke an already minted key.
+			_, joined := errors.AsType[interface{ Unwrap() []error }](err)
+			return tailnetIssueFailure(ctx, attempt, err, failure.OutcomeUnknown() || joined)
+		}
+		return err
+	}
+	err = providerpolicy.Handoff(ctx, func(ctx context.Context) error {
+		var value secretvalue.Value
+		err := join.Consume(ref, func(raw []byte) error {
+			value = secretvalue.New(raw)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		_, err = m.Keys.SealIssued(ctx, approved, value, m.Intake)
+		return err
+	}, func(ctx context.Context) error {
+		return client.Revoke(ctx, ref, key)
+	})
+	if err != nil {
+		// The key was issued. A commit acknowledgement can be lost even
+		// when the approved version is already recorded.
+		return tailnetIssueFailure(ctx, attempt, err, true)
+	}
+	return nil
 }
 
 func tailnetIssueFailure(ctx context.Context, attempt ports.TailnetIssueAttempt, cause error, uncertain bool) error {

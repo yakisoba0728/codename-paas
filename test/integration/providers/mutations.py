@@ -96,6 +96,12 @@ MUTATIONS = {
         "internal/cp/worker/providers/dispatch.go", "outcome = runtime.OutcomeUnknown", "outcome = runtime.OutcomeObserved",
         "TestUnconfirmedTunnelCreationRequiresOperator",
     ),
+    "audit-fields": (
+        "internal/domain/audit/audit.go",
+        "_, registered := errcode.Lookup(errcode.Code(denied.Code))",
+        "registered := true",
+        "TestProviderDenialCanaries",
+    ),
     "redaction": (
         "internal/platform/secretvalue/value.go",
         "func (Value) LogValue() slog.Value         { return slog.StringValue(redacted) }",
