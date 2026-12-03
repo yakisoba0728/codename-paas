@@ -17,7 +17,6 @@ import (
 	"strings"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
-	"github.com/codename-dev/codename/internal/adapters/secrets"
 	local "github.com/codename-dev/codename/internal/cp/local/bootstrap"
 	"github.com/codename-dev/codename/internal/cp/rest"
 	"github.com/codename-dev/codename/internal/domain/identity"
@@ -265,16 +264,10 @@ func runAPI(ctx context.Context, output io.Writer) int {
 }
 
 func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
-	path := os.Getenv(recipientsFile)
-	readKeys := func() (*secrets.StorageKeyring, error) { return readPublicRecipients(path) }
-	if _, err := readKeys(); err != nil {
-		return err
-	}
-	privateRegistry, workerKeys, err := configuredRegistryInspector()
+	agreement, privateRegistry, err := configuredRecipientAgreement()
 	if err != nil {
 		return err
 	}
-	agreement := &recipientAgreement{clock: clock.Real{}, read: readKeys, worker: workerKeys, changed: make(chan struct{}, 1)}
 	database, err := readAPISecret(env.databaseFile, 4096)
 	if err != nil {
 		return err

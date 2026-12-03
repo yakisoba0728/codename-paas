@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"log/slog"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -42,6 +43,19 @@ type recipientAgreement struct {
 	changed  chan struct{}
 	expires  time.Time
 	snapshot recipientSnapshot
+}
+
+func configuredRecipientAgreement() (*recipientAgreement, cpipc.RegistryInspector, error) {
+	path := os.Getenv(recipientsFile)
+	read := func() (*secrets.StorageKeyring, error) { return readPublicRecipients(path) }
+	if _, err := read(); err != nil {
+		return nil, nil, err
+	}
+	inspect, worker, err := configuredRegistryInspector()
+	if err != nil {
+		return nil, nil, err
+	}
+	return &recipientAgreement{clock: clock.Real{}, read: read, worker: worker, changed: make(chan struct{}, 1)}, inspect, nil
 }
 
 func (a *recipientAgreement) current(ctx context.Context) recipientSnapshot {
