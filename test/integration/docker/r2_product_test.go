@@ -80,7 +80,7 @@ func TestR2ProductProcesses(t *testing.T) {
 	f := r2Setup(t, ctx, digest)
 	f.startRoles()
 	f.measureRSS()
-	f.publish()
+	f.rejectRevokedApprover()
 	f.wait("signer signature and worker proposal", func() bool {
 		var signed int
 		f.query("SELECT count(*) FROM signed_envelopes", &signed)
@@ -315,6 +315,25 @@ func (f *r2Fixture) startRole(role string, uid, group int, cfg r2Config, options
 	f.roles[role] = name
 }
 
+func (f *r2Fixture) rejectRevokedApprover() {
+	f.t.Helper()
+	const membership = " WHERE org_id='" + r2Org + "' AND user_id='00000000-0000-4000-8000-0000000000a1'"
+	f.sql("UPDATE memberships SET revoked_at=now()" + membership)
+	f.publish()
+	f.wait("signer independently denies revoked approval", func() bool {
+		var retried bool
+		f.query("SELECT EXISTS (SELECT FROM codename_queue.river_job WHERE cardinality(errors) > 0)", &retried)
+		return retried
+	})
+	var signatures int
+	f.query("SELECT count(*) FROM signed_envelopes", &signatures)
+	if signatures != 0 {
+		f.t.Fatal("revoked approver produced a signed envelope")
+	}
+	f.sql("UPDATE memberships SET revoked_at=NULL" + membership)
+	f.t.Log("폐기된 승인 주체의 signer 서명 0건, 같은 리스의 정상 대조군을 이어서 검증")
+}
+
 func (f *r2Fixture) publish() {
 	f.t.Helper()
 	store := must(postgres.Open(f.ctx, f.dsns["api"], postgres.API, 1))
@@ -384,6 +403,8 @@ func (f *r2Fixture) rejectInvalidReceipts() {
 	f.query("SELECT work_digest FROM operation_steps", &digest)
 	challenge := work.SessionChallenge(r2ID(r2Session))
 	keyDigest := sha256.Sum256(f.nodeKey.Public().(ed25519.PublicKey))
+	_, otherKey, err := ed25519.GenerateKey(rand.Reader)
+	check(f.t, err)
 	base := &workcodec.Receipt{OperationId: r2Operation, AgentId: r2Agent, TargetId: r2Target, Sequence: 1, Attempt: 1,
 		WorkDigest: digest, TrustGeneration: 1, EnrollmentGeneration: 2, LeaseFence: 1, ResourceGeneration: 1, ResourceFence: 1,
 		ReceiptPhase: workcodec.Accepted, ReportProof: &workcodec.ReportProof{SessionId: r2Session, AgentId: r2Agent,
@@ -392,14 +413,16 @@ func (f *r2Fixture) rejectInvalidReceipts() {
 	defer store.Close()
 	for _, mode := range []string{"forged", "old-generation", "other-node"} {
 		message := workcodec.Clone(base)
+		key := f.nodeKey
 		switch mode {
 		case "old-generation":
 			message.EnrollmentGeneration = 1
 		case "other-node":
 			message.AgentId = "00000000-0000-4000-8000-0000000000b6"
 			message.ReportProof.AgentId = message.AgentId
+			key = otherKey
 		}
-		message.ReportProof.Signature = ed25519.Sign(f.nodeKey, must(workcodec.SigningInput(message)))
+		message.ReportProof.Signature = ed25519.Sign(key, must(workcodec.SigningInput(message)))
 		if mode == "forged" {
 			message.ReportProof.Signature[0] ^= 1
 		}

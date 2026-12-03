@@ -61,6 +61,7 @@ func (store *Store) PrepareDockerStep(ctx context.Context, key ports.StepKey,
 		return ports.LeaseFence{}, errcode.WORK001
 	}
 	var fence ports.LeaseFence
+	var held bool
 	err := store.inWorkerTx(ctx, key.OrganizationID, func(tx pgx.Tx, q *sqlgen.Queries) error {
 		state, err := store.lockOperation(ctx, q, key)
 		if err != nil {
@@ -81,6 +82,10 @@ func (store *Store) PrepareDockerStep(ctx context.Context, key ports.StepKey,
 			return err
 		}
 		fence, err = store.acquireStep(ctx, q, key)
+		if errors.Is(err, errcode.WORK002) {
+			held = true
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -89,6 +94,9 @@ func (store *Store) PrepareDockerStep(ctx context.Context, key ports.StepKey,
 		}
 		return store.insertDockerIntent(ctx, tx, fence, source, raw)
 	})
+	if err == nil && held {
+		err = errcode.WORK002
+	}
 	return fence, err
 }
 
