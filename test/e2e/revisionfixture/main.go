@@ -2,16 +2,19 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"regexp"
+	"syscall"
 	"time"
 )
 
 func main() {
-	const buildID = "codename-revision-fixture-v1"
+	const buildID = "codename-revision-fixture-v2"
 	marker := os.Getenv("FIXTURE_MARKER")
 	instance, err := os.Hostname()
 	if err != nil || instance == "" || !regexp.MustCompile(`^[a-zA-Z0-9-]{1,64}$`).MatchString(marker) {
@@ -36,5 +39,18 @@ func main() {
 		Addr: ":8080", Handler: handler, ReadHeaderTimeout: time.Second,
 		ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second, IdleTimeout: 5 * time.Second,
 	}
-	log.Fatal(server.ListenAndServe())
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	exited := make(chan error, 1)
+	go func() { exited <- server.ListenAndServe() }()
+	select {
+	case err := <-exited:
+		log.Fatal(err)
+	case <-ctx.Done():
+		timeout, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := server.Shutdown(timeout); err != nil {
+			log.Fatal(err)
+		}
+	}
 }

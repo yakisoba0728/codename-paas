@@ -48,6 +48,12 @@ cleanup() {
   trap - EXIT
   trap '' INT TERM
   set +e
+  if [[ -z "$id" ]]; then
+    id=$(docker ps -aq --filter "label=$label" --filter "name=^/$name$") || failed=1
+  fi
+  if [[ -z "$net" ]]; then
+    net=$(docker network ls -q --filter "label=$label" --filter "name=^$name$") || failed=1
+  fi
   if [[ -n "$id" ]]; then
     docker rm -fv "$id" || failed=1
     for volume in $volumes; do
@@ -106,8 +112,11 @@ if [[ -n ${CODENAME_K3S_IMAGE_ARCHIVE_DIR:-} ]]; then
     repo=${CN_PERF_K3S_IMAGE:?}
     digest=${CN_PERF_K3S_DIGEST:?}
     [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-    docker exec "$id" /bin/ctr --address /run/k3s/containerd/containerd.sock --namespace k8s.io \
-      images tag "$repo:fixture" "$repo@$digest"
+    ctr=(docker exec "$id" /bin/ctr --address /run/k3s/containerd/containerd.sock --namespace k8s.io)
+    "${ctr[@]}" images ls "name==$repo:fixture" | awk -v ref="$repo:fixture" -v digest="$digest" '
+      $1 == ref && $3 == digest { found++ }
+      END { exit found != 1 }'
+    "${ctr[@]}" images tag "$repo:fixture" "$repo@$digest"
   fi
 fi
 kubectl wait -n kube-system deployment/coredns --for=create --timeout=90s

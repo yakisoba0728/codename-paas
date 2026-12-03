@@ -71,10 +71,14 @@ def install_samples(driver, result):
     def install(argv, sample):
         start = time.monotonic()
         verified = call(argv, "install-and-verify", timeout=600)
+        session = verified["session_probe"]
+        response = HTTPSProbe(session).request(token=session["token"])
         elapsed = time.monotonic() - start
-        ports = verified.get("public_management_ports")
-        check(verified.get("first_admin_session") is True and type(ports) is int and ports == 0,
-              "관리 세션 확인 또는 기본 비공개 검증 실패")
+        check(response.get("status") == 200, "독립 관리 세션 확인 실패")
+        public = [HTTPSProbe(probe).request() for probe in verified["public_management_probes"]]
+        check(public and all(item.get("error") in ("ConnectionRefusedError", "TimeoutError") for item in public),
+              "외부 관측기에서 공개 관리 경로 차단 확인 실패")
+        sample["public_management_probe_count"] = len(public)
         sample["admin_session_verified"] = True
         return elapsed
 
@@ -88,10 +92,13 @@ class HTTPSProbe:
               "HTTPS 관측 대상이 유효하지 않음")
         self.tls = ssl.create_default_context(cafile=info.get("ca_file"))
 
-    def request(self):
+    def request(self, *, method="GET", payload=None, token=None):
         connection = http.client.HTTPSConnection(self.url.hostname, self.url.port, timeout=1, context=self.tls)
         try:
-            connection.request("GET", self.url.path or "/")
+            headers = {"Authorization": "Bearer " + token} if token else {}
+            if payload is not None:
+                headers["Content-Type"] = "application/json"
+            connection.request(method, self.url.path or "/", json.dumps(payload) if payload is not None else None, headers)
             response = connection.getresponse()
             response.read(4096)
             return {
@@ -152,9 +159,21 @@ def cp_outage(driver, result):
         instances = observe(deployment)
         check(deployment.get("fixture") is True and approved(observer.request(), deployment, instances),
               "장애 전 참조 앱의 외부 HTTPS 실패")
-        down = call(argv, "stop-cp")
-        check(down.get("management_unavailable") is True and down.get("new_writes_unavailable") is True,
-              "관리 연결과 신규 쓰기의 중단을 확인하지 못함")
+        management = deployment["management_probe"]
+        write = deployment["write_probe"]
+        admin = HTTPSProbe(management)
+        writer = HTTPSProbe(write)
+        check(admin.request(token=management["token"]).get("status") == 200, "장애 전 관리 세션 확인 실패")
+        call(argv, "stop-cp")
+
+        def observe_down():
+            responses = [admin.request(token=management["token"]),
+                         writer.request(method="POST", payload=write["body"], token=write["token"])]
+            check(all(item.get("status") in (502, 503, 504) or
+                      item.get("error") in ("ConnectionRefusedError", "TimeoutError", "RemoteDisconnected")
+                      for item in responses), "관리 연결과 신규 쓰기의 중단 확인 실패")
+
+        observe_down()
         start = time.monotonic()
         samples = result["requests"] = []
         for second in range(1801):
@@ -162,12 +181,14 @@ def cp_outage(driver, result):
             sample = observer.request()
             sample["elapsed_s"] = time.monotonic() - start
             samples.append(sample)
-        verified = call(argv, "verify-cp-stopped")
-        check(verified.get("management_unavailable") is True and verified.get("new_writes_unavailable") is True,
-              "30분 장애가 유지되지 않음")
+        observe_down()
         check(observe(deployment) == instances, "CP 장애 시험 중 앱 인스턴스 변경")
         failures = sum(not approved(sample, deployment, instances) for sample in samples)
         result.update(duration_s=samples[-1]["elapsed_s"], availability=1 - failures / len(samples), errors=failures, limit=0.999)
         check(result["duration_s"] >= 1800 and result["availability"] >= 0.999, "CP 장애 중 가용성 기준 미달")
+        call(argv, "restore-cp")
+        check(admin.request(token=management["token"]).get("status") == 200 and
+              approved(observer.request(), deployment, instances), "CP 복구 또는 기존 앱 HTTPS 확인 실패")
+        result["restored"] = True
     finally:
         cleanup(argv, result)

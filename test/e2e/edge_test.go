@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/traefik"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	httpprobe "github.com/codename-dev/codename/internal/transport/egress/probe"
 )
 
 const routeHost = "edge.e2e.example.test"
@@ -58,7 +60,12 @@ func TestServeEdge(t *testing.T) {
 	probe := func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
 		return probeRoute(ctx, client, address, host)
 	}
-	renderer, err := traefik.New(ctx, fixtureDir(t), probe, traefik.Options{EntryPoint: "web", ProbeTimeout: 4 * time.Second})
+	healthLog, err := os.Create(filepath.Join(fixtureDir(t), "health.jsonl"))
+	require(t, err)
+	t.Cleanup(func() { require(t, healthLog.Close()) })
+	renderer, err := traefik.New(ctx, fixtureDir(t), probe, traefik.Options{
+		EntryPoint: "web", ProbeTimeout: 4 * time.Second, BackendProbe: recordFailedHealth(healthLog),
+	})
 	require(t, err)
 	t.Cleanup(func() { require(t, renderer.Close()) })
 
@@ -79,6 +86,22 @@ func TestServeEdge(t *testing.T) {
 		result.PublishAge = time.Since(result.Applied).Seconds()
 		return result
 	})
+}
+
+func recordFailedHealth(log *os.File) traefik.BackendProbe {
+	return func(ctx context.Context, endpoint runtime.ApprovedEndpoint, path string) (int, error) {
+		host, err := netip.ParseAddr(endpoint.Host)
+		if err != nil {
+			return 0, err
+		}
+		status, err := httpprobe.PrivateHTTP(ctx, netip.AddrPortFrom(host, endpoint.Port), path)
+		if err != nil || status < 200 || status >= 400 {
+			_, writeErr := fmt.Fprintf(log, "{\"host\":%q,\"wall_ns\":%d,\"status\":%d}\n",
+				endpoint.Host, time.Now().UnixNano(), status)
+			err = errors.Join(err, writeErr)
+		}
+		return status, err
+	}
 }
 
 func probeRoute(ctx context.Context, client *http.Client, address string, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
