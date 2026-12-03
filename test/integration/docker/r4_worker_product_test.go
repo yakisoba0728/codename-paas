@@ -87,7 +87,7 @@ func TestR4ProductRecordsVerifiedPrepareReceipt(t *testing.T) {
 FROM domain_events WHERE event_type='example.codename.release.checkpoint'
 ORDER BY occurred_at DESC, id DESC LIMIT 1`, &results, &phase)
 	var targetPhase string
-	f.query("SELECT phase FROM release_target_states WHERE release_id=$1", &targetPhase, r2Operation)
+	check(t, f.admin.QueryRow(f.ctx, "SELECT phase FROM release_target_states WHERE release_id=$1", r2Operation).Scan(&targetPhase))
 	if results != 1 || phase != 1 || targetPhase != "Prepare" {
 		t.Fatalf("검증된 준비 영수증의 결과 불일치: results=%d phase=%d target=%s", results, phase, targetPhase)
 	}
