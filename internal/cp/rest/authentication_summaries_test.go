@@ -28,6 +28,13 @@ func (s *summaryAuditSink) AppendAuthenticationSummaries(_ context.Context, entr
 	return s.err
 }
 
+func (s *summaryAuditSink) StartAuthenticationSummaryRun(ctx context.Context, _ work.ID, _ time.Time) error {
+	if s.err != nil {
+		return s.err
+	}
+	return ctx.Err()
+}
+
 func flushAuthenticationSummaries(t *testing.T, summaries *authenticationSummaries, at time.Time, drain bool) {
 	t.Helper()
 	if err := summaries.flush(t.Context(), at, drain); err != nil {
@@ -178,5 +185,19 @@ func TestAuthenticationSummaryLossCounter(t *testing.T) {
 	}
 	if got := summaries.reported; got != 101 {
 		t.Fatalf("lost events reported: %d", got)
+	}
+}
+
+func TestServeStoppedBeforeAuthenticationSummaryRun(t *testing.T) {
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	routers := &Routers{authenticationSummaries: newAuthenticationSummaries(&summaryAuditSink{})}
+	if err := routers.Serve(stopped, nil, nil, nil); err != nil {
+		t.Fatalf("a stop before the summary run is recorded failed the role: %v", err)
+	}
+	unavailable := errors.New("audit unavailable")
+	routers.authenticationSummaries = newAuthenticationSummaries(&summaryAuditSink{err: unavailable})
+	if err := routers.Serve(t.Context(), nil, nil, nil); !errors.Is(err, unavailable) {
+		t.Fatalf("a summary run that cannot be recorded did not fail the role: %v", err)
 	}
 }
