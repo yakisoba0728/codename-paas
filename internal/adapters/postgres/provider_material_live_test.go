@@ -65,9 +65,16 @@ func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 		}
 	}
 	requireOK(t, worker.InTenantTx(ctx, scopeA, ports.ReadOnly, func(ctx context.Context, transaction ports.TenantTx) error {
+		metadata, err := transaction.Secrets().SecretVersion(ctx, binding.Version.VersionID)
+		requireOK(t, err)
+		if metadata != binding.Version {
+			t.Fatalf("secret metadata = %v", metadata)
+		}
+		_, err = transaction.Secrets().SecretVersion(ctx, materialTestID(99))
+		wantError(t, err, ErrNotFound)
 		tx := transaction.(*tenantTx).raw
 		var rows int
-		err := tx.QueryRow(ctx, `SELECT count(*) FROM tailnet_join_material m JOIN secret_payloads p
+		err = tx.QueryRow(ctx, `SELECT count(*) FROM tailnet_join_material m JOIN secret_payloads p
 			ON p.org_id = m.org_id AND p.version_id = m.token_version_id WHERE m.operation_id = $1 AND m.claimed_at IS NULL`,
 			postgresID(ports.ID(key.OperationID))).Scan(&rows)
 		requireOK(t, err)
