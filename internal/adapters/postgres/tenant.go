@@ -8,6 +8,7 @@ import (
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -35,12 +36,15 @@ func (s session) PrincipalID() ports.SubjectID { return s.scope.Subject().ID() }
 func (s session) TraceID() ports.RequestID { return s.trace }
 
 type tenantTx struct {
-	session         session
-	queries         *sqlgen.Queries
-	raw             pgx.Tx
-	store           *Store
-	pendingPlan     model.ChangePlan
-	planSubjectName string
+	session          session
+	queries          *sqlgen.Queries
+	raw              pgx.Tx
+	store            *Store
+	pendingPlan      model.ChangePlan
+	planSubjectName  string
+	stagedReview     storedDeployment
+	deploymentIntent deploymentIntent
+	rollbackBase     work.Generation
 }
 
 var _ ports.TenantTx = (*tenantTx)(nil)
@@ -54,6 +58,10 @@ func (store *Store) InTenantTx(ctx context.Context, scope ports.TenantScope, mod
 	if err != nil {
 		return err
 	}
+	return store.inScopedTx(ctx, scope, options, fn)
+}
+
+func (store *Store) inScopedTx(ctx context.Context, scope ports.TenantScope, options pgx.TxOptions, fn func(context.Context, ports.TenantTx) error) error {
 	if fn == nil {
 		return ErrTxCallback
 	}
@@ -70,7 +78,7 @@ func (store *Store) InTenantTx(ctx context.Context, scope ports.TenantScope, mod
 		if err := queries.BindIdentityInstallation(ctx, postgresID(scope.Ref().InstallationID)); err != nil {
 			return databaseError("could not bind installation scope", err)
 		}
-		if store.role == API && mode == ports.ReadWrite {
+		if store.role == API && options.AccessMode == pgx.ReadWrite {
 			// Serialize organization mutations before taking identity or resource row locks.
 			if err := queries.LockPlanKey(ctx, "api-tenant/"+scope.Ref().OrganizationID.String()); err != nil {
 				return databaseError("could not lock tenant mutations", err)

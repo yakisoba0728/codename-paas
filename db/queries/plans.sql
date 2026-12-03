@@ -12,7 +12,7 @@ FROM change_plans p WHERE p.org_id = $1 AND p.id = $2 FOR UPDATE;
 INSERT INTO change_plans (org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,
    input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,
    trust_generation,risk_level,impact,irreversible,change_count,phase,expires_at,resource_fence,subject_name)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'[]',$14,$15,$16,$17,'instant',$18,$19,$20,$21,$22,$23);
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,sqlc.arg(sanitized_diff)::jsonb,$14,$15,$16,$17,sqlc.arg(impact)::text,$18,$19,$20,$21,$22,$23);
 
 -- name: BindObjectIndex :exec
 SELECT set_config('app.lookup_id', sqlc.arg(id)::uuid::text, true);
@@ -130,3 +130,46 @@ SELECT o.id,o.plan_id,o.project_id,o.environment_id,o.action,o.phase,coalesce(o.
            ORDER BY a.id DESC LIMIT 1
        ) END, '')::text AS reason_detail
 FROM operations o WHERE o.org_id = $1 AND o.id = $2;
+-- name: PlanOrganization :one
+SELECT org_id FROM plan_index WHERE id = $1;
+
+-- name: PlanParentScope :one
+SELECT project_id, environment_id FROM change_plans WHERE org_id = $1 AND id = $2 AND actor_id = $3;
+
+-- name: PlanPresentation :one
+SELECT p.subject_id, p.subject_kind, p.created_at, p.impact, p.sanitized_diff, o.id AS operation_id,
+    o.release_id, a.id AS approval_id
+FROM change_plans p
+LEFT JOIN operations o ON o.org_id = p.org_id AND o.plan_id = p.id
+LEFT JOIN approvals a ON a.org_id = p.org_id AND a.plan_id = p.id
+WHERE p.org_id = $1 AND p.id = $2 AND p.actor_id = $3 AND p.plan_digest = sqlc.arg(digest)::bytea;
+
+-- name: ReadStoredReleaseReview :one
+SELECT sanitized_diff FROM change_plans WHERE org_id = $1 AND id = $2;
+
+-- name: ReadReleaseApproval :many
+SELECT a.id, a.plan_id, a.plan_digest::bytea, a.phase::text,
+    a.decided_by, a.decided_at, a.expires_at, p.created_at, p.project_id, p.environment_id
+FROM approvals a
+JOIN change_plans p ON p.org_id = a.org_id AND p.id = a.plan_id
+JOIN organizations o ON o.id = a.org_id
+JOIN memberships m ON m.org_id = a.org_id AND m.user_id = sqlc.arg(actor_id)::uuid
+JOIN users u ON u.id = m.user_id
+WHERE a.org_id = sqlc.arg(org_id) AND o.installation_id = sqlc.arg(installation_id)
+    AND m.role = 'admin' AND m.revoked_at IS NULL AND u.disabled_at IS NULL
+    AND (sqlc.narg(id)::uuid IS NULL OR a.id = sqlc.narg(id))
+    AND p.created_at <= sqlc.arg(as_of)
+    AND (sqlc.narg(before_time)::timestamptz IS NULL OR
+        (p.created_at, a.id) < (sqlc.narg(before_time), sqlc.narg(before_id)::uuid))
+ORDER BY p.created_at DESC, a.id DESC LIMIT sqlc.arg(page_limit);
+
+-- name: BindStepUpSession :exec
+SELECT set_config('app.session_id', sqlc.arg(session_id)::uuid::text, true);
+
+-- name: ConsumeBoundStepUp :execrows
+INSERT INTO mfa_consumptions (challenge_id, session_id)
+SELECT challenge.id, challenge.session_id FROM step_up_challenges challenge
+WHERE challenge.id = $1 AND challenge.session_id = $2 AND challenge.operation_id = $3 AND challenge.verified_at IS NOT NULL
+    AND challenge.proof_mac = sqlc.arg(proof_mac)::bytea AND challenge.request_digest = sqlc.arg(request_digest)::bytea
+    AND challenge.proof_expires_at > clock_timestamp()
+ON CONFLICT (challenge_id) DO NOTHING;

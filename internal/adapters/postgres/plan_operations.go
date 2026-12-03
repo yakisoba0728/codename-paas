@@ -96,7 +96,8 @@ func (tx *tenantTx) SetPhase(ctx context.Context, id ports.OperationID, fence po
 		return ErrRowsUnavailable
 	}
 	key := fence.Key
-	if id != key.OperationID || tx.session.scope.Ref().InstallationID != tx.store.installation {
+	ref := tx.session.scope.Ref()
+	if id != key.OperationID || ref.InstallationID != tx.store.installation || ref.OrganizationID != key.OrganizationID {
 		return ErrTenantScope
 	}
 	if change.Phase != model.OperationHeld || change.Validate() != nil {
@@ -111,6 +112,13 @@ func (tx *tenantTx) SetPhase(ctx context.Context, id ports.OperationID, fence po
 	}
 	if !sameLease(step, fence) {
 		return ErrFenceLost
+	}
+	op, err := tx.queries.ReadAcceptedOperation(ctx, sqlgen.ReadAcceptedOperationParams{OrgID: tx.org(), ID: postgresID(work.ID(id))})
+	if err != nil {
+		return lookupError(err)
+	}
+	if tx.scopeFor(op.ProjectID, op.EnvironmentID) != ref {
+		return errcode.RES001
 	}
 	if err := settleStep(ctx, tx.queries, key, sqlgen.OperationPhaseHeld, string(change.Reason)); err != nil {
 		return err

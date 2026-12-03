@@ -30,6 +30,7 @@ type RiverConfig struct {
 	PollInterval         time.Duration
 	Concurrency          int
 	Logger               *slog.Logger
+	RetainWebhooks       func(context.Context) error
 }
 
 type River struct {
@@ -111,8 +112,16 @@ func (r *River) Consume(ctx context.Context, handler ports.DispatchHandler) erro
 	}
 	workers := river.NewWorkers()
 	river.AddWorker(workers, stepWorker{handle: handler})
+	var periodic []*river.PeriodicJob
+	if r.config.RetainWebhooks != nil {
+		river.AddWorker(workers, webhookRetentionWorker{run: r.config.RetainWebhooks})
+		periodic = []*river.PeriodicJob{river.NewPeriodicJob(river.PeriodicInterval(time.Hour),
+			func() (river.JobArgs, *river.InsertOpts) {
+				return webhookRetention{}, &river.InsertOpts{UniqueOpts: river.UniqueOpts{ByPeriod: time.Hour}}
+			}, &river.PeriodicJobOpts{RunOnStart: true})}
+	}
 	client, err := river.NewClient(r.driver, &river.Config{
-		Schema: schema, Logger: r.config.Logger, Workers: workers,
+		Schema: schema, Logger: r.config.Logger, Workers: workers, PeriodicJobs: periodic,
 		Queues:     map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: r.config.Concurrency}},
 		JobTimeout: r.config.JobTimeout, RescueStuckJobsAfter: r.config.RescueStuckJobsAfter,
 		FetchPollInterval: r.config.PollInterval,
@@ -156,6 +165,22 @@ func (w stepWorker) Work(ctx context.Context, job *river.Job[stepDelivery]) erro
 		// River stores handler errors in job records. Keep private causes in the caller.
 		return errcode.Of(err)
 	}
+}
+
+type webhookRetention struct{}
+
+func (webhookRetention) Kind() string { return "webhook.retention" }
+
+type webhookRetentionWorker struct {
+	river.WorkerDefaults[webhookRetention]
+	run func(context.Context) error
+}
+
+func (w webhookRetentionWorker) Work(ctx context.Context, _ *river.Job[webhookRetention]) error {
+	if err := w.run(ctx); err != nil {
+		return errcode.Of(err)
+	}
+	return nil
 }
 
 // Migrate installs River through the dedicated migrator pool. The installer

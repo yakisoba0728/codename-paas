@@ -18,12 +18,13 @@ type ApprovalItem struct {
 }
 
 type ApprovalRequest struct {
-	Scope     model.TenantScope
-	RequestID model.RequestID
-	Session   ports.HumanSession
-	Proof     ports.StepUpToken
-	Items     []ApprovalItem
-	Deny      bool
+	Scope          model.TenantScope
+	RequestID      model.RequestID
+	Session        ports.HumanSession
+	Proof          ports.StepUpToken
+	Items          []ApprovalItem
+	Deny           bool
+	IdempotencyKey string
 }
 
 func ApprovalIntent(scope model.ScopeRef, items []ApprovalItem, deny bool) (ports.ActionIntent, error) {
@@ -73,6 +74,10 @@ func (s *Service) DecideApproval(ctx context.Context, request ApprovalRequest) e
 		if err := s.checkApprover(ctx, rows, request.Scope.Subject(), intent); err != nil {
 			return err
 		}
+		replay, err := s.approvalReplay(ctx, rows, request, intent)
+		if err != nil || replay {
+			return err
+		}
 		for _, item := range request.Items {
 			if err := s.checkApprovalItem(ctx, tx, rows, request.Scope.Ref(), item, len(request.Items) > 1, request.Deny); err != nil {
 				return err
@@ -82,7 +87,19 @@ func (s *Service) DecideApproval(ctx context.Context, request ApprovalRequest) e
 		if err != nil {
 			return err
 		}
-		return s.writeApproval(ctx, tx, rows, request, action, receipt)
+		if err := s.writeApproval(ctx, tx, rows, request, action, receipt); err != nil {
+			return err
+		}
+		if request.IdempotencyKey == "" {
+			return nil
+		}
+		ref, err := s.approvalReplayRef(request, action)
+		if err != nil {
+			return err
+		}
+		return rows.PutIdempotency(ctx, ref, IdempotencyRecord{
+			Digest: intent.Digest, PlanID: request.Items[0].PlanID, ExpiresAt: s.clock.Now().Add(idempotencyTTL),
+		})
 	})
 }
 
@@ -168,4 +185,28 @@ func (s *Service) writeApproval(ctx context.Context, tx ports.TenantTx, rows Row
 		}
 	}
 	return s.accepted(ctx, tx, action, model.OperationID{})
+}
+
+func (s *Service) approvalReplayRef(request ApprovalRequest, action model.Action) (IdempotencyRef, error) {
+	key, err := keyDigest(s.key, request.IdempotencyKey)
+	return IdempotencyRef{Subject: request.Scope.Subject().ID(), Scope: request.Scope.Ref(), Action: action, Key: key}, err
+}
+
+func (s *Service) approvalReplay(ctx context.Context, rows Rows, request ApprovalRequest, intent ports.ActionIntent) (bool, error) {
+	if request.IdempotencyKey == "" {
+		return false, nil
+	}
+	ref, err := s.approvalReplayRef(request, intent.Action)
+	if err != nil {
+		return false, err
+	}
+	now := s.clock.Now()
+	record, err := rows.LockIdempotency(ctx, ref, now)
+	if err != nil || !record.ExpiresAt.After(now) {
+		return false, err
+	}
+	if record.Digest != intent.Digest {
+		return false, errcode.PLAN004
+	}
+	return true, nil
 }

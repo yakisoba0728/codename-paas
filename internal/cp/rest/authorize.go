@@ -73,12 +73,12 @@ func (s *strictServer) authorize(listener surface) server.StrictMiddlewareFunc {
 				return next(context.WithValue(ctx, operationBearerKey{}, token), w, r, request)
 			}
 			auth := Authorization{op.id, op.policy, chi.URLParam(r, "orgId"), token}
-			ctx, principal, err := s.authorizeHuman(ctx, auth)
+			ctx, principal, err := s.authorizePrincipal(ctx, auth)
 			if err != nil {
 				return nil, err
 			}
 			response, err := next(context.WithValue(ctx, principalKey{}, principal), w, r, request)
-			if auth.OrganizationID != "" {
+			if auth.OrganizationID != "" || isPlanPolicy(auth.Policy) {
 				err = hideDenied(err)
 			}
 			return response, err
@@ -86,8 +86,12 @@ func (s *strictServer) authorize(listener surface) server.StrictMiddlewareFunc {
 	}
 }
 
-func (s *strictServer) authorizeHuman(ctx context.Context, auth Authorization) (context.Context, ports.Principal, error) {
+func (s *strictServer) authorizePrincipal(ctx context.Context, auth Authorization) (context.Context, ports.Principal, error) {
 	if s.deps.Identity != nil {
+		if isReleasePolicy(auth.Policy) || isPlanPolicy(auth.Policy) {
+			ctx, credential, err := s.deps.Identity.authenticateCredential(ctx, auth)
+			return ctx, credential.Principal, hideDenied(err)
+		}
 		ctx, principal, err := s.deps.Identity.authorize(ctx, auth)
 		return ctx, principal, hideDenied(err)
 	}
@@ -119,4 +123,21 @@ func bearer(header http.Header) (secretvalue.Value, error) {
 		return secretvalue.Value{}, errcode.AUTH001
 	}
 	return secretvalue.New([]byte(token)), nil
+}
+
+func isReleasePolicy(policy string) bool {
+	return policy == "releases:read" || policy == "releases:write"
+}
+
+func isPlanPolicy(policy string) bool {
+	return policy == "plan-original:read" || policy == "plan-original:apply"
+}
+
+func isApprovalOperation(action string) bool {
+	switch action {
+	case "listApproval", "getApproval", "approveApproval", "denyApproval":
+		return true
+	default:
+		return false
+	}
 }

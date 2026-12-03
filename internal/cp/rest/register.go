@@ -56,6 +56,12 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 	if err != nil {
 		return nil, err
 	}
+	for key, op := range operations {
+		if (isReleasePolicy(op.policy) && deps.Releases == nil) || (isPlanPolicy(op.policy) && deps.PlanOperations == nil) ||
+			(isApprovalOperation(op.id) && (deps.Releases == nil || deps.PlanOperations == nil || deps.Identity == nil)) {
+			delete(operations, key)
+		}
+	}
 	service := &strictServer{config: config, deps: deps}
 	listeners := &Routers{}
 	listeners.management, err = register(service, service.authorize(management), management, origin, operations)
@@ -66,10 +72,11 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 	if err != nil {
 		return nil, err
 	}
-	listeners.webhook, err = register(service, service.authorize(webhook), webhook, middleware.Origin{}, operations)
-	if err != nil {
-		return nil, err
+	var receive ReceiveWebhook
+	if config.AccessProfile == "public" {
+		receive = deps.ReceiveWebhook
 	}
+	listeners.webhook = webhookRouter(receive)
 	return listeners, nil
 }
 
@@ -119,6 +126,7 @@ func checkExposure(entry exposure, strict reflect.Type, contract *openapi3.Opera
 	case management:
 		if contract.Servers == nil && (policy == "human" || policy == "human-fresh-mfa" ||
 			policy == "credentials" || policy == "login-proof" ||
+			policy == "human-mfa" || isReleasePolicy(policy) || isPlanPolicy(policy) ||
 			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy)) {
 			return nil
 		}

@@ -111,10 +111,25 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 		return errcode.REQ006
 	}
 	inputDigest := sha256.Sum256(meta.Input)
+	diff, impact, kindName := []byte("[]"), "instant", "resource"
+	if len(r.stagedReview.Review.Steps) != 0 {
+		var err error
+		diff, err = json.Marshal([]storedDeployment{r.stagedReview})
+		if err != nil {
+			return err
+		}
+		impact, kindName = "rolling", "Application"
+		if plan.Risk == model.RiskDestructive {
+			impact = "data"
+		}
+	}
+	if r.rollbackBase != 0 && r.rollbackBase != plan.BaseGeneration {
+		return errcode.PLAN003
+	}
 	planID := postgresID(work.ID(plan.ID))
 	err := r.queries.InsertChangePlan(ctx, sqlgen.InsertChangePlanParams{
 		OrgID: r.org(), ID: planID, ProjectID: postgresID(plan.Scope.ProjectID), EnvironmentID: postgresID(plan.Scope.EnvironmentID),
-		ActorID: postgresID(work.ID(plan.Subject)), ActorKind: actor, Action: string(plan.Action), SubjectKind: "resource",
+		ActorID: postgresID(work.ID(plan.Subject)), ActorKind: actor, Action: string(plan.Action), SubjectKind: kindName, SanitizedDiff: diff, Impact: impact,
 		SubjectID: postgresID(meta.Resource.Resource.ID), InputDigest: inputDigest[:], DiffDigest: meta.DiffDigest[:],
 		PlanDigest: plan.Digest[:], TypedInput: meta.Input, BaseGeneration: signedStepGeneration(uint64(plan.BaseGeneration)),
 		BasePolicyGeneration: signedStepGeneration(uint64(meta.PolicyGeneration)), TrustGeneration: signedStepGeneration(uint64(meta.TrustGeneration)),

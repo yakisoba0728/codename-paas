@@ -22,6 +22,18 @@ var exposedOperations = map[string]exposure{
 	"RevokeToken":           {management, "revokeToken"},
 	"VerifyRoute":           {management, "verifyRoute"},
 	"VerifyProviderAccount": {management, "verifyProviderAccount"},
+	"ListRelease":           {management, "listRelease"},
+	"GetRelease":            {management, "getRelease"},
+	"ListRevision":          {management, "listRevision"},
+	"GetRevision":           {management, "getRevision"},
+	"PlanAppDeploy":         {management, "planAppDeploy"},
+	"PlanReleaseRollback":   {management, "planReleaseRollback"},
+	"GetChangePlan":         {management, "getChangePlan"},
+	"ApplyChangePlan":       {management, "applyChangePlan"},
+	"ListApproval":          {management, "listApproval"},
+	"GetApproval":           {management, "getApproval"},
+	"ApproveApproval":       {management, "approveApproval"},
+	"DenyApproval":          {management, "denyApproval"},
 	"GetOnboardingStatus":   {unix, "getOnboardingStatus"},
 	"BootstrapBegin":        {unix, "bootstrapBegin"},
 	"BootstrapComplete":     {unix, "bootstrapComplete"},
@@ -65,6 +77,42 @@ func (s *strictServer) VerifyRoute(ctx context.Context, request server.VerifyRou
 }
 func (s *strictServer) VerifyProviderAccount(ctx context.Context, request server.VerifyProviderAccountRequestObject) (server.VerifyProviderAccountResponseObject, error) {
 	return s.verifyProviderAccount(ctx, request)
+}
+func (s *strictServer) ListRelease(ctx context.Context, request server.ListReleaseRequestObject) (server.ListReleaseResponseObject, error) {
+	return s.listRelease(ctx, request)
+}
+func (s *strictServer) GetRelease(ctx context.Context, request server.GetReleaseRequestObject) (server.GetReleaseResponseObject, error) {
+	return s.getRelease(ctx, request)
+}
+func (s *strictServer) ListRevision(ctx context.Context, request server.ListRevisionRequestObject) (server.ListRevisionResponseObject, error) {
+	return s.listRevision(ctx, request)
+}
+func (s *strictServer) GetRevision(ctx context.Context, request server.GetRevisionRequestObject) (server.GetRevisionResponseObject, error) {
+	return s.getRevision(ctx, request)
+}
+func (s *strictServer) PlanAppDeploy(ctx context.Context, request server.PlanAppDeployRequestObject) (server.PlanAppDeployResponseObject, error) {
+	return s.planAppDeploy(ctx, request)
+}
+func (s *strictServer) PlanReleaseRollback(ctx context.Context, request server.PlanReleaseRollbackRequestObject) (server.PlanReleaseRollbackResponseObject, error) {
+	return s.planReleaseRollback(ctx, request)
+}
+func (s *strictServer) GetChangePlan(ctx context.Context, request server.GetChangePlanRequestObject) (server.GetChangePlanResponseObject, error) {
+	return s.getChangePlan(ctx, request)
+}
+func (s *strictServer) ApplyChangePlan(ctx context.Context, request server.ApplyChangePlanRequestObject) (server.ApplyChangePlanResponseObject, error) {
+	return s.applyChangePlan(ctx, request)
+}
+func (s *strictServer) ListApproval(ctx context.Context, request server.ListApprovalRequestObject) (server.ListApprovalResponseObject, error) {
+	return s.listApproval(ctx, request)
+}
+func (s *strictServer) GetApproval(ctx context.Context, request server.GetApprovalRequestObject) (server.GetApprovalResponseObject, error) {
+	return s.getApproval(ctx, request)
+}
+func (s *strictServer) ApproveApproval(ctx context.Context, request server.ApproveApprovalRequestObject) (server.ApproveApprovalResponseObject, error) {
+	return s.approveApproval(ctx, request)
+}
+func (s *strictServer) DenyApproval(ctx context.Context, request server.DenyApprovalRequestObject) (server.DenyApprovalResponseObject, error) {
+	return s.denyApproval(ctx, request)
 }
 func (s *strictServer) GetOnboardingStatus(ctx context.Context, request server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
 	return s.getOnboardingStatus(ctx, request)

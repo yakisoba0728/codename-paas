@@ -70,3 +70,26 @@ func (c *EnrollmentClient) Enroll(ctx context.Context, frame []byte) ([]byte, er
 func (c *EnrollmentClient) Return(ctx context.Context, frame []byte) ([]byte, error) {
 	return call[[]byte, []byte](ctx, c.endpoint, rejoin, frame)
 }
+
+const gitHubHead = "/v1/sources/github/head"
+
+func StartGitHubIntake(ctx context.Context, endpoint Endpoint, admit func(context.Context, ports.GitHubHeadObservation) (bool, error)) (*Server, error) {
+	if admit == nil {
+		return nil, ErrConfig
+	}
+	return serve(ctx, endpoint, map[string]handler{gitHubHead: procedure(admit)})
+}
+
+type GitHubIntakeClient struct{ endpoint Endpoint }
+
+func NewGitHubIntakeClient(endpoint Endpoint) (*GitHubIntakeClient, error) {
+	if err := endpoint.Validate(); err != nil {
+		return nil, err
+	}
+	return &GitHubIntakeClient{endpoint}, nil
+}
+
+func (c *GitHubIntakeClient) Admit(ctx context.Context, observation ports.GitHubHeadObservation) error {
+	_, err := call[ports.GitHubHeadObservation, bool](ctx, c.endpoint, gitHubHead, observation)
+	return err
+}

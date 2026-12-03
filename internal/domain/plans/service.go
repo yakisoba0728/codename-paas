@@ -20,8 +20,12 @@ const idempotencyTTL = 24 * time.Hour
 
 type Confirmation func(context.Context, ports.TenantTx, model.ChangePlan, work.Generation, int, secretvalue.Value) error
 
+type Repository interface {
+	InTenantTx(context.Context, ports.TenantScope, ports.TxMode, func(context.Context, ports.TenantTx) error) error
+}
+
 type Service struct {
-	repo     ports.Repository
+	repo     Repository
 	store    Store
 	registry ports.PlanRegistry
 	audit    ports.Audit
@@ -32,7 +36,7 @@ type Service struct {
 	key      work.Digest
 }
 
-func New(repo ports.Repository, store Store, registry ports.PlanRegistry, audit ports.Audit, clock interface{ Now() time.Time }, ids ports.IDSource, stepUp ports.StepUpAuthenticator, confirm Confirmation, key secretvalue.Value) (*Service, error) {
+func New(repo Repository, store Store, registry ports.PlanRegistry, audit ports.Audit, clock interface{ Now() time.Time }, ids ports.IDSource, stepUp ports.StepUpAuthenticator, confirm Confirmation, key secretvalue.Value) (*Service, error) {
 	if repo == nil || store == nil || registry == nil || audit == nil || clock == nil || ids == nil || stepUp == nil || confirm == nil {
 		return nil, errcode.REQ006
 	}
@@ -91,14 +95,6 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (model.Chan
 
 func (s *Service) create(ctx context.Context, tx ports.TenantTx, rows Rows, request CreateRequest, input json.RawMessage, key work.Digest) (model.ChangePlan, error) {
 	principal := request.Scope.Subject()
-	resource := ports.ScopedResource{Scope: request.Scope.Ref(), Resource: work.ResourceRef{ID: request.Target}}
-	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, principal, request.Action, resource, input)
-	if err != nil {
-		return model.ChangePlan{}, err
-	}
-	if !handlerOK {
-		return model.ChangePlan{}, errcode.AUTH002
-	}
 	now := s.clock.Now()
 	ref := IdempotencyRef{Subject: principal.ID(), Scope: request.Scope.Ref(), Action: request.Action, Key: key}
 	hash, err := jsonDigest("plan-request", struct {
@@ -111,6 +107,14 @@ func (s *Service) create(ctx context.Context, tx ports.TenantTx, rows Rows, requ
 	record, err := rows.LockIdempotency(ctx, ref, now)
 	if err != nil {
 		return model.ChangePlan{}, err
+	}
+	resource := ports.ScopedResource{Scope: request.Scope.Ref(), Resource: work.ResourceRef{ID: request.Target}}
+	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, principal, request.Action, resource, input)
+	if err != nil {
+		return model.ChangePlan{}, err
+	}
+	if !handlerOK {
+		return model.ChangePlan{}, errcode.AUTH002
 	}
 	if record.ExpiresAt.After(now) {
 		if hash != record.Digest {

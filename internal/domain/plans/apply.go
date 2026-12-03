@@ -28,6 +28,7 @@ type ApplyRequest struct {
 }
 
 type ApplyResult struct {
+	Plan      model.ChangePlan
 	Operation model.Operation
 	Replayed  bool
 	denial    error
@@ -218,7 +219,7 @@ func replay(ctx context.Context, tx ports.TenantTx, input application, record Id
 		operation.PlanID != input.plan.ID || operation.Scope != input.ref.Scope {
 		return ApplyResult{}, errcode.PLATFORM001
 	}
-	return ApplyResult{Operation: operation, Replayed: true}, nil
+	return ApplyResult{Plan: input.plan, Operation: operation, Replayed: true}, nil
 }
 
 func (a application) checkCurrent() error {
@@ -338,7 +339,7 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 	if err := tx.Outbox().InsertNotice(ctx, notice); err != nil {
 		return ApplyResult{}, err
 	}
-	return ApplyResult{Operation: op}, rows.PutIdempotency(ctx, input.ref, IdempotencyRecord{
+	return ApplyResult{Plan: input.plan, Operation: op}, rows.PutIdempotency(ctx, input.ref, IdempotencyRecord{
 		Digest: input.hash, PlanID: op.PlanID, OperationID: op.ID, ExpiresAt: input.now.Add(idempotencyTTL),
 	})
 }
