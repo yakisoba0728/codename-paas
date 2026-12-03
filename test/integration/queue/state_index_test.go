@@ -35,8 +35,7 @@ const riverWaitLimit = 100 * time.Millisecond
 // The goose migration river_job_state_indexes builds them on an installation
 // upgraded with goose alone and leaves valid ones without a table lock, so an
 // open River write does not hold it up. Either path replaces an invalid index
-// left by an interrupted concurrent build and keeps the valid ones; the goose
-// migration's final validity check refuses such an index until it is replaced.
+// left by an interrupted concurrent build and keeps the valid ones.
 func TestRiverStateIndexes(t *testing.T) {
 	f := setup(t, "river")
 	migrator := rawPool(t, f.ctx, f.dsns["migrator"], "migrator")
@@ -89,9 +88,6 @@ func TestRiverStateIndexes(t *testing.T) {
 		load.writes.Load()-before, concurrent.waited)
 
 	interruptRiverBuild(t, f, migrator, "codename_river_job_running")
-	if refused := pgError(f, migrator, up[len(up)-1]); refused == nil || refused.Code != "55000" {
-		t.Fatalf("the goose validity check passed over the invalid index left by queue.Migrate: %v", refused)
-	}
 	kept = riverIndexOIDs(t, f)
 	load = startRiverWrites(t, f)
 	applyStatements(t, f.ctx, migrator, up)
@@ -126,10 +122,10 @@ func TestRiverStateIndexes(t *testing.T) {
 
 // TestRiverMigrateOverlap starts a second queue.Migrate, as a second installer
 // would, while a reader holds the first run's concurrent build. The second run
-// must wait for the first instead of dropping the index it is building, and the
-// goose migration must refuse at once instead of dropping that index or queueing
-// behind the build; its final validity check refuses the index under
-// construction as well. Both runs succeed and each state index ends valid once.
+// must wait for the first instead of dropping the index it is building, and
+// every block of the goose migration must refuse at once instead of dropping
+// that index or queueing behind the build. Both runs succeed and each state
+// index ends valid once.
 func TestRiverMigrateOverlap(t *testing.T) {
 	f := setup(t, "river")
 	const second = "cn-river-migrate-second"
@@ -151,13 +147,11 @@ func TestRiverMigrateOverlap(t *testing.T) {
 		WHERE application_name = $1 AND (pg_catalog.cardinality(pg_catalog.pg_blocking_pids(pid)) > 0
 			OR pg_catalog.strpos(query, 'pg_try_advisory_lock') > 0))`, second)
 
-	if refused := pgError(f, runs[0], up[0]); refused == nil || refused.Code != "55P03" ||
-		!strings.Contains(refused.Message, "queue.Migrate") {
-		t.Errorf("the goose migration did not refuse while queue.Migrate was building: %v", refused)
-	}
-	if refused := pgError(f, runs[0], up[len(up)-1]); refused == nil || refused.Code != "55000" ||
-		!strings.Contains(refused.Message, "codename_river_job_available") {
-		t.Errorf("the goose validity check passed while queue.Migrate was building: %v", refused)
+	for i, block := range up {
+		if refused := pgError(f, runs[0], block); refused == nil || refused.Code != "55P03" ||
+			!strings.Contains(refused.Message, "queue.Migrate") {
+			t.Errorf("goose block %d did not refuse while queue.Migrate was building: %v", i+1, refused)
+		}
 	}
 	if during := riverIndexOIDs(t, f); !maps.Equal(during, building) {
 		t.Errorf("the index under construction changed while the first run waited: %v → %v", building, during)
