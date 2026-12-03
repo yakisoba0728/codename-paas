@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -63,9 +64,9 @@ func TestRegisteredAccountQuotaUsesDirectSource(t *testing.T) {
 
 func TestSourceQuotasFollowIPv6Networks(t *testing.T) {
 	s := Service{clock: attemptClock{now: time.Now()}}
-	// A client moving between addresses of one /64 stays one source; the next /64 is another source.
+	// A client moving between addresses of one /64 stays one source, in either /65 half; the next /64 is another source.
 	host := func(i int) netip.Addr {
-		return netip.MustParseAddr(fmt.Sprintf("2001:db8:1:2:%x::%x", 0xffff-i, i+1))
+		return netip.MustParseAddr(fmt.Sprintf("2001:db8:1:2:%x::%x", (i%2)<<15|i, i+1))
 	}
 	neighbor := netip.MustParseAddr("2001:db8:1:3::1")
 	for i := range accountAttempts {
@@ -96,22 +97,82 @@ func TestSourceQuotasFollowIPv6Networks(t *testing.T) {
 	}
 }
 
+func TestSourceKeyNetworks(t *testing.T) {
+	for _, pair := range []struct {
+		a, b string
+		same bool
+	}{
+		{"2001:db8:1:2::1", "2001:db8:1:2:8000::1", true}, // the two /65 halves of one /64
+		{"2001:db8:1:2::1", "2001:db8:1:3::1", false},
+		{"fe80::1%eth0", "fe80::2%eth1", true}, // a zone does not split a link-local /64
+		{"::ffff:192.0.2.1", "192.0.2.1", true},
+		{"192.0.2.1", "192.0.2.2", false},
+	} {
+		a, b := sourceKey(netip.MustParseAddr(pair.a)), sourceKey(netip.MustParseAddr(pair.b))
+		if bytes.Equal(a, b) != pair.same {
+			t.Errorf("source keys %s for %s and %s for %s, want same = %t", a, pair.a, b, pair.b, pair.same)
+		}
+	}
+}
+
 func TestAttemptKeyLimitAndExpiry(t *testing.T) {
 	var budget attempts
-	now := time.Now()
+	now := attemptClock{now: time.Now()}
+	later := attemptClock{now: now.now.Add(attemptWindow)}
 	rule := func(i int) attemptRule {
 		return attemptRule{key: work.Digest{byte(i), byte(i >> 8)}, limit: 1}
 	}
 	for i := range maxAttemptKeys {
-		if !budget.allow(now, rule(i)) {
+		if !budget.allow(now.Now, rule(i)) {
 			t.Fatalf("key %d denied before capacity", i)
 		}
 	}
-	if budget.allow(now, rule(maxAttemptKeys)) || len(budget.hits) != maxAttemptKeys {
+	if budget.allow(now.Now, rule(maxAttemptKeys)) || len(budget.hits) != maxAttemptKeys {
 		t.Fatal("limiter admitted a new key beyond capacity")
 	}
-	if !budget.allow(now.Add(attemptWindow), rule(maxAttemptKeys)) || len(budget.hits) != 1 {
+	if !budget.allow(later.Now, rule(maxAttemptKeys)) || len(budget.hits) != 1 {
 		t.Fatal("expired keys still occupy the limiter")
+	}
+}
+
+// Attempts can reach a table out of time order, for example when the clock steps back. Expiry and the sweep still
+// count exactly the attempts inside the window, and the table reads the clock only while it holds its lock.
+func TestAttemptWindowIgnoresRecordingOrder(t *testing.T) {
+	start := time.Now()
+	clock := func(table *attempts, offset time.Duration) func() time.Time {
+		return func() time.Time {
+			if table.mu.TryLock() {
+				table.mu.Unlock()
+				t.Error("the table read the clock without holding its lock")
+			}
+			return start.Add(offset)
+		}
+	}
+	key := attemptRule{key: work.Digest{1}, limit: 2}
+
+	// An attempt that left the window stops counting, though a later attempt was recorded before it.
+	var expiry attempts
+	if !expiry.allow(clock(&expiry, 30*time.Second), key) || !expiry.allow(clock(&expiry, 0), key) {
+		t.Fatal("attempts below the limit were refused")
+	}
+	if !expiry.allow(clock(&expiry, attemptWindow), key) {
+		t.Fatal("an attempt that left the window still counted")
+	}
+	if expiry.allow(clock(&expiry, attemptWindow), key) {
+		t.Fatal("an attempt inside the window stopped counting")
+	}
+
+	// The sweep keeps a key whose latest attempt is inside the window, though an older attempt was recorded after it.
+	var sweep attempts
+	sweep.allow(clock(&sweep, 0), attemptRule{key: work.Digest{2}, limit: 1}) // the next sweep runs one window later
+	if !sweep.allow(clock(&sweep, 40*time.Second), key) || !sweep.allow(clock(&sweep, time.Second), key) {
+		t.Fatal("attempts below the limit were refused")
+	}
+	if !sweep.allow(clock(&sweep, attemptWindow+5*time.Second), key) {
+		t.Fatal("an attempt that left the window still counted")
+	}
+	if sweep.allow(clock(&sweep, attemptWindow+5*time.Second), key) {
+		t.Fatal("the sweep dropped an attempt inside the window")
 	}
 }
 
@@ -203,10 +264,11 @@ func TestThrottledLoginDenialHasUniformDeadline(t *testing.T) {
 				t.Fatal("anonymous source quota exhausted early")
 			}
 		}
+		// Every throttled denial is released after exactly one second, whether or not the account exists.
 		for _, account := range []string{"owner", "unknown"} {
 			start := time.Now()
 			_, err := s.authenticatePassword(t.Context(), account, secretvalue.Value{}, source)
-			if elapsed := time.Since(start); !errors.Is(err, errcode.AUTH004) || elapsed != throttledLoginDelay {
+			if elapsed := time.Since(start); !errors.Is(err, errcode.AUTH004) || elapsed != time.Second {
 				t.Fatalf("%s: denial = %v after %v", account, err, elapsed)
 			}
 		}
