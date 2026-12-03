@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -998,10 +997,7 @@ FROM codename.services WHERE org_id=$4 AND application_id=$5 ORDER BY id LIMIT 1
 // Alpha ships no `codename-server status` command, so the Unix endpoint is the local check, and token
 // issuance has no CLI channel yet (pendingHumanCLI), so its warning is checked on REST.
 func (s *surfaces) publicProfile(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require(t, err)
-	address := listener.Addr().String()
-	require(t, listener.Close())
+	address := loopbackAddress(t, s.ctx)
 	directory := t.TempDir()
 	require(t, os.Chmod(directory, 0o700))
 	socket, keyFile, dsnFile := filepath.Join(directory, "bootstrap.sock"), filepath.Join(directory, "key"), filepath.Join(directory, "dsn")
@@ -1010,7 +1006,7 @@ func (s *surfaces) publicProfile(t *testing.T) {
 	var profile, origin string
 	require(t, s.admin.QueryRow(s.ctx, "SELECT access_profile::text, management_origin FROM codename.installations WHERE id=$1",
 		s.installation.String()).Scan(&profile, &origin))
-	_, err = s.admin.Exec(s.ctx, "UPDATE codename.installations SET access_profile='public', management_origin=$2 WHERE id=$1",
+	_, err := s.admin.Exec(s.ctx, "UPDATE codename.installations SET access_profile='public', management_origin=$2 WHERE id=$1",
 		s.installation.String(), "https://"+address)
 	require(t, err)
 	defer func() {
@@ -1027,12 +1023,10 @@ func (s *surfaces) publicProfile(t *testing.T) {
 	api := *s.apiFixture
 	management := &http.Transport{DisableKeepAlives: true}
 	defer management.CloseIdleConnections()
-	dialer := net.Dialer{}
+	local := unixTransport(socket)
+	defer local.CloseIdleConnections()
 	api.origin, api.management = "http://"+address, &http.Client{Transport: management, Timeout: 5 * time.Second}
-	api.local = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, "unix", socket)
-		}}}
+	api.local = &http.Client{Timeout: 3 * time.Second, Transport: local}
 	api.waitReady(t)
 	h := *s.hierarchyFixture
 	h.apiFixture = &api
