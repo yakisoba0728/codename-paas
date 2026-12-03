@@ -13,7 +13,7 @@ import (
 
 const (
 	NetworkImage        = "docker.io/library/docker:29.10.1-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679"
-	filterCheckInterval = 5 * time.Minute
+	filterCheckInterval = 30 * time.Second
 )
 
 var blockedIPv4 = strings.Fields(`
@@ -46,20 +46,30 @@ func (config EgressConfig) rules() (string, error) {
 		if !prefix.Addr().Is4() || prefix != prefix.Masked() || prefix.Contains(config.DNS) {
 			return "", ErrInput
 		}
-		rules.WriteString("-A OUTPUT -d " + prefix.String() + " -j REJECT\n")
 	}
 	for _, registry := range config.PrivateRegistries {
 		if !registry.Addr().Is4() || !registry.Addr().IsPrivate() || registry.Port() == 0 {
 			return "", ErrInput
 		}
-		rules.WriteString("-A OUTPUT -d " + registry.Addr().String() + "/32 -p tcp --dport " +
-			strconv.Itoa(int(registry.Port())) + " -j ACCEPT\n")
 	}
-	for _, prefix := range blockedIPv4 {
-		rules.WriteString("-A OUTPUT -d " + prefix + " -j REJECT\n")
-	}
+	rules.WriteString(config.destinationRules("OUTPUT", "ACCEPT"))
 	rules.WriteString("-A OUTPUT -m addrtype --dst-type UNICAST -j ACCEPT\nCOMMIT\n")
 	return rules.String(), nil
+}
+
+func (config EgressConfig) destinationRules(chain, registryVerdict string) string {
+	var rules strings.Builder
+	for _, prefix := range config.Protected {
+		rules.WriteString("-A " + chain + " -d " + prefix.String() + " -j REJECT\n")
+	}
+	for _, registry := range config.PrivateRegistries {
+		rules.WriteString("-A " + chain + " -d " + registry.Addr().String() + "/32 -p tcp --dport " +
+			strconv.Itoa(int(registry.Port())) + " -j " + registryVerdict + "\n")
+	}
+	for _, prefix := range blockedIPv4 {
+		rules.WriteString("-A " + chain + " -d " + prefix + " -j REJECT\n")
+	}
+	return rules.String()
 }
 
 func publicResolver(address netip.Addr) bool {
@@ -68,23 +78,31 @@ func publicResolver(address netip.Addr) bool {
 	})
 }
 
-func (session buildSession) startNetwork(ctx context.Context) (string, error) {
+type networkFilters struct{ anchor, host string }
+
+func (session *buildSession) startNetwork(ctx context.Context) (networkFilters, error) {
 	name := session.name + "-net"
 	if _, err := session.command(ctx, nil, "network", "create", "--driver=bridge", "--ipv6=false",
-		"--opt=com.docker.network.bridge.enable_icc=false", "--label", "codename.build="+session.name, name); err != nil {
-		return "", err
+		"--opt=com.docker.network.bridge.enable_icc=false", "--opt=com.docker.network.bridge.name="+session.bridge(), "--label", "codename.build="+session.name, name); err != nil {
+		return networkFilters{}, err
 	}
 	if _, err := session.docker(ctx, nil, "run", "--detach", "--name", name, "--label", "codename.build="+session.name,
 		"--pull=never", "--network="+name, "--dns="+session.builder.dns, "--dns-search=.",
 		"--sysctl=net.ipv6.conf.all.disable_ipv6=1", "--cap-drop=ALL", "--cap-add=NET_ADMIN",
 		"--read-only", "--log-driver=none", "--memory=64m", "--pids-limit=32",
 		"--entrypoint=/bin/sleep", NetworkImage, "infinity"); err != nil {
-		return "", err
+		return networkFilters{}, err
 	}
 	if _, err := session.docker(ctx, []byte(session.builder.filter), "exec", "-i", name, "/usr/sbin/iptables-restore"); err != nil {
-		return "", err
+		return networkFilters{}, err
 	}
-	return session.readFilter(ctx)
+	anchor, err := session.readFilter(ctx)
+	if err != nil {
+		return networkFilters{}, err
+	}
+	session.hostFilterAttempted = true
+	host, err := session.installHostFilter(ctx)
+	return networkFilters{anchor: anchor, host: host}, err
 }
 
 func (session buildSession) readFilter(ctx context.Context) (string, error) {
@@ -95,10 +113,14 @@ func (session buildSession) readFilter(ctx context.Context) (string, error) {
 	return rules, err
 }
 
-func (session buildSession) checkFilter(ctx context.Context, expected string) error {
-	rules, err := session.readFilter(ctx)
-	if err != nil || rules != expected {
-		return sessionError("network policy", errors.Join(ErrBuild, err))
+func (session buildSession) checkFilter(ctx context.Context, expected networkFilters) error {
+	anchor, err := session.readFilter(ctx)
+	if err != nil || anchor != expected.anchor {
+		return sessionError("anchor network policy", errors.Join(ErrBuild, err))
+	}
+	host, err := session.readHostFilter(ctx)
+	if err != nil || host != expected.host {
+		return sessionError("host network policy", errors.Join(ErrBuild, err))
 	}
 	return nil
 }
@@ -125,7 +147,7 @@ func (session buildSession) removeNetwork(ctx context.Context) error {
 	return nil
 }
 
-func (session buildSession) export(ctx context.Context, expected string, args []string) error {
+func (session buildSession) export(ctx context.Context, expected networkFilters, args []string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var processes sync.WaitGroup
 	defer func() {
