@@ -148,9 +148,8 @@ func bindRecoveryTransaction(ctx context.Context, tx pgx.Tx, installation work.I
 }
 
 func lockInstallationTrust(ctx context.Context, tx pgx.Tx, installation work.ID) error {
-	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('codename.trust:' || $1::uuid::text, 0))`,
-		postgresID(installation))
-	return databaseError("could not lock installation trust", err)
+	return waitDatabaseLock(ctx, tx, "installation trust",
+		`SELECT pg_try_advisory_xact_lock(hashtextextended('codename.trust:' || $1::uuid::text, 0))`, postgresID(installation))
 }
 
 type recoveryTx struct {

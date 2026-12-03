@@ -223,7 +223,7 @@ func (c archiveCommand) executor(objects backup.Objects) (ports.BackupArchiveExe
 		return nil, nil, err
 	}
 	if c.mode == "run" {
-		return c.createExecutor(archive, tool)
+		return c.createExecutor(archive, tool.WithSnapshotEvidence(postgres.CaptureBackupEvidence))
 	}
 	return c.verifyExecutor(archive, tool, dsn)
 }

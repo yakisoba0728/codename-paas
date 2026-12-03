@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 	"github.com/codename-dev/codename/internal/workcodec"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestRecoveryStagedExecution(t *testing.T) {
@@ -342,6 +344,14 @@ func assertEmergencyProviderRevocationIsWriteOnce(t *testing.T, ctx context.Cont
 	must(t, err)
 	const version = "00000000-0000-4000-8000-000000000043"
 	const revoke = "UPDATE codename.secret_versions SET revoked_at=$3 WHERE org_id=$1 AND id=$2"
+	savepoint, err := tx.Begin(ctx)
+	must(t, err)
+	_, err = savepoint.Exec(ctx, revoke, restoreOrg, version, nil)
+	var denied *pgconn.PgError
+	if !errors.As(err, &denied) || denied.Code != "42501" {
+		t.Fatalf("keeping the revocation NULL: got %v, want 42501", err)
+	}
+	must(t, savepoint.Rollback(ctx))
 	first := time.Now().UTC().Truncate(time.Microsecond)
 	rows, err := tx.Exec(ctx, revoke, restoreOrg, version, first)
 	must(t, err)

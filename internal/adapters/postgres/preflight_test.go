@@ -11,7 +11,7 @@ func TestExternalInstallationRoleProbe(t *testing.T) {
 	adminDSN := fixtureDSN(t, "test_admin")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	requireOK(t, CheckExternalInstallation(ctx, adminDSN))
+	wantError(t, CheckExternalInstallation(ctx, adminDSN), ErrLoginInventory)
 	wantError(t, CheckExternalInstallation(ctx, fixtureDSN(t, API)), ErrBackupRole)
 	readOnly, err := url.Parse(adminDSN)
 	requireOK(t, err)

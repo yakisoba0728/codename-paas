@@ -68,7 +68,7 @@ func TestRecoveryEmergencyDatabase(t *testing.T) {
 }
 
 func fixtureReplacementLogins(previous map[string]string) []postgres.LoginReplacement {
-	roles := []string{"api", "worker", "signer", "gateway", "recovery", "backup"}
+	roles := []string{"api", "worker", "signer", "gateway", "recovery", "backup", "migrator"}
 	logins := make([]postgres.LoginReplacement, 0, len(roles))
 	for _, role := range roles {
 		logins = append(logins, postgres.LoginReplacement{

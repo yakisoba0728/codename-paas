@@ -137,34 +137,46 @@ func (s restoreStart) restore(ctx context.Context, installation work.ID, input r
 	if err != nil {
 		return err
 	}
+	var staged backup.KeyFiles
+	defer func() {
+		clear(staged.Wrapped)
+		clear(staged.Recipients)
+	}()
+	keyFiles, err := s.prepareArchivedKeys(manifest, input.kit)
+	if err != nil {
+		return err
+	}
 	return postgres.OnImportedBackupTarget(ctx, input.dsn, s.passfile, func(ctx context.Context) error {
-		if err := postgres.CheckRestoreLoginIsolation(ctx, files.admin, files.logins); err != nil {
-			return err
+		if manifest.KeyFiles == nil {
+			return archive.Restore(ctx, manifest, installation, input.public, recoveryKey, tool)
 		}
-		return s.restoreDatabase(ctx, installation, input, archive, manifest, recoveryKey, tool)
+		return archive.RestoreWithKeyFiles(ctx, manifest, installation, input.public, recoveryKey, tool,
+			func(_ context.Context, keys backup.KeyFiles) error {
+				staged = keys
+				return nil
+			})
 	}, func(ctx context.Context) error {
+		if manifest.KeyFiles != nil {
+			if err := keyFiles.restoreKeys(ctx, input.kit.MasterKeyFile, staged); err != nil {
+				return err
+			}
+		}
 		*startedRotation = true
 		return postgres.RotateRestoredLogins(ctx, files.admin, installation, input.kit.TrustFloor, files.logins)
-	}, s.dbaPrepared)
+	}, postgres.RestoreLoginPlan{AdminDSN: files.admin, Logins: files.logins, Evidence: manifest.Database}, s.dbaPrepared)
 }
 
-func (s restoreStart) restoreDatabase(ctx context.Context, installation work.ID, input restoreArchiveInputs,
-	archive *backup.Archive, manifest backup.Manifest, recoveryKey secretvalue.Value, tool *backup.Postgres,
-) error {
+func (s restoreStart) prepareArchivedKeys(manifest backup.Manifest, kit restoreKit) (secretKeyFiles, error) {
 	if manifest.KeyFiles == nil {
-		return archive.Restore(ctx, manifest, installation, input.public, recoveryKey, tool)
+		return secretKeyFiles{}, nil
 	}
-	if !filepath.IsAbs(s.keyDir) || s.apiUID <= 0 || s.workerUID <= 0 || s.apiUID == s.workerUID || input.kit.MasterKeyFile == "" {
-		return errSecretKeyFiles
+	if !filepath.IsAbs(s.keyDir) || s.apiUID <= 0 || s.workerUID <= 0 || s.apiUID == s.workerUID || kit.MasterKeyFile == "" {
+		return secretKeyFiles{}, errSecretKeyFiles
 	}
-	files := secretKeyFiles{
+	return secretKeyFiles{
 		master: filepath.Join(s.keyDir, "secret-master-key"), wrapped: filepath.Join(s.keyDir, "secret-wrapped-keys.json"),
 		recipients: filepath.Join(s.keyDir, "secret-recipients.json"), workerUID: s.workerUID, apiUID: s.apiUID,
-	}
-	return archive.RestoreWithKeyFiles(ctx, manifest, installation, input.public, recoveryKey, tool,
-		func(ctx context.Context, keys backup.KeyFiles) error {
-			return files.restoreKeys(ctx, input.kit.MasterKeyFile, keys)
-		})
+	}, nil
 }
 
 func (s restoreStart) openArchive(installation work.ID) (*backup.Archive, work.ID, func(), error) {

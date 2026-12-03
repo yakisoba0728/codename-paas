@@ -12,7 +12,7 @@ type databaseCatalog interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func checkDatabaseMemberships(ctx context.Context, db databaseCatalog, expected map[string]string) error {
+func checkDatabaseMemberships(ctx context.Context, db databaseCatalog, expected map[string]string, retiring bool) error {
 	rows, err := db.Query(ctx, `
 		SELECT base.rolname, coalesce(login.rolname::text, ''),
 			NOT (base.rolcanlogin OR base.rolinherit OR base.rolsuper OR base.rolcreatedb OR
@@ -20,23 +20,21 @@ func checkDatabaseMemberships(ctx context.Context, db databaseCatalog, expected 
 			AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=base.oid)
 			AND (login.oid IS NULL OR (
 				m.set_option AND NOT (m.inherit_option OR m.admin_option)
-				AND login.rolcanlogin AND NOT login.rolinherit
-				AND (base.rolname='codename_migrator' OR (
-					NOT (login.rolsuper OR login.rolcreatedb OR login.rolcreaterole OR login.rolreplication OR login.rolbypassrls)
-					AND NOT EXISTS (SELECT FROM pg_auth_members
-						WHERE (member=login.oid AND roleid<>base.oid) OR roleid=login.oid)
-				))
+				AND (login.rolcanlogin OR $1::boolean) AND NOT login.rolinherit
+				AND NOT (login.rolsuper OR login.rolcreatedb OR login.rolcreaterole OR login.rolreplication OR login.rolbypassrls)
+				AND NOT EXISTS (SELECT FROM pg_auth_members
+					WHERE (member=login.oid AND roleid<>base.oid) OR roleid=login.oid)
 			))
 		FROM pg_roles base
 		LEFT JOIN pg_auth_members m ON m.roleid=base.oid
 		LEFT JOIN pg_roles login ON login.oid=m.member
 		WHERE base.rolname IN ('codename_api','codename_worker','codename_signer','codename_gateway',
-			'codename_recovery','codename_backup','codename_migrator')`)
+			'codename_recovery','codename_backup','codename_migrator')`, retiring)
 	if err != nil {
 		return databaseError("could not verify database memberships", err)
 	}
 	defer rows.Close()
-	seen := make(map[string]bool, len(runtimeRoles)+1)
+	seen := make(map[string]bool, len(runtimeRoles))
 	for rows.Next() {
 		var base, login string
 		var valid bool
@@ -46,7 +44,8 @@ func checkDatabaseMemberships(ctx context.Context, db databaseCatalog, expected 
 		if !valid {
 			return errLoginMembership
 		}
-		if base != "codename_migrator" && (seen[base] || (expected != nil && expected[base] != login)) {
+		want, listed := expected[base]
+		if seen[base] || (expected != nil && (!listed || want != login)) {
 			return errLoginMembership
 		}
 		seen[base] = true
@@ -54,7 +53,7 @@ func checkDatabaseMemberships(ctx context.Context, db databaseCatalog, expected 
 	if err := rows.Err(); err != nil {
 		return databaseError("could not verify database membership inventory", err)
 	}
-	if len(seen) != len(runtimeRoles)+1 {
+	if len(seen) != len(runtimeRoles) {
 		return errLoginMembership
 	}
 	return nil
@@ -74,22 +73,21 @@ func checkPreparedDatabaseConnect(ctx context.Context, db databaseCatalog) error
 	return nil
 }
 
-func checkLoginConnectACL(ctx context.Context, db databaseCatalog, logins []LoginReplacement) error {
+func checkLoginConnectACL(ctx context.Context, db databaseCatalog, expected map[string]string) error {
 	if err := checkPreparedDatabaseConnect(ctx, db); err != nil {
 		return err
 	}
-	names := make([]string, 0, len(logins))
-	for _, login := range logins {
-		names = append(names, login.Login)
+	names := make([]string, 0, len(expected))
+	for _, login := range expected {
+		names = append(names, login)
 	}
 	var permitted bool
 	err := db.QueryRow(ctx, `SELECT NOT EXISTS (
 		SELECT FROM pg_database d
 		CROSS JOIN LATERAL aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba))) a
 		JOIN pg_roles r ON r.oid=a.grantee
-		WHERE d.datname=current_database() AND a.privilege_type='CONNECT' AND r.oid<>d.datdba
+		WHERE d.datname=current_database() AND a.privilege_type='CONNECT'
 			AND NOT r.rolsuper AND r.rolname<>ALL($1::text[])
-			AND NOT pg_has_role(r.oid, 'codename_migrator', 'SET')
 	)`, names).Scan(&permitted)
 	if err != nil {
 		return databaseError("could not verify database CONNECT inventory", err)
