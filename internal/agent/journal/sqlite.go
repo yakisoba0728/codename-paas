@@ -530,6 +530,9 @@ func storeApplied(ctx context.Context, tx *sql.Tx, envelope *workcodec.SignedEnv
 	input := envelope.GetInput()
 	switch {
 	case input.GetEnsureRevision() != nil:
+		if input.GetEnsureRevision().GetKubernetesStage() == workcodec.KubernetesPrepare {
+			return nil
+		}
 		revision := input.GetEnsureRevision().GetRevisionId()
 		if _, err := work.ParseID(revision); err != nil {
 			return workcodec.ErrJournalDiverged

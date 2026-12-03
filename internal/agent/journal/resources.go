@@ -17,7 +17,7 @@ ORDER BY a.id`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var resources []work.ResourceRef
 	for rows.Next() {
 		var id string

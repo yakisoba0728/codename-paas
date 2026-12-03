@@ -2,6 +2,7 @@ package uplink
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -13,7 +14,7 @@ func TestRelayAllowsDeniesCapsAndCancels(t *testing.T) {
 	t.Run("peer denied", func(t *testing.T) {
 		relay, _ := testRelay(t, nil)
 		conn := relayDial(t, relay)
-		if _, err := conn.Read(make([]byte, 1)); err != io.EOF {
+		if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 			t.Fatalf("denied peer read = %v", err)
 		}
 	})
@@ -29,12 +30,12 @@ func TestRelayAllowsDeniesCapsAndCancels(t *testing.T) {
 			held = append(held, conn)
 		}
 		excess := relayDial(t, relay)
-		if _, err := excess.Read(make([]byte, 1)); err != io.EOF {
+		if _, err := excess.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 			t.Fatalf("excess connection read = %v", err)
 		}
 		cancel()
 		for _, conn := range held {
-			if _, err := conn.Read(make([]byte, 1)); err != io.EOF {
+			if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 				t.Fatalf("cancelled connection read = %v", err)
 			}
 		}
@@ -53,7 +54,7 @@ func testRelay(t *testing.T, peers []netip.Addr) (string, context.CancelFunc) {
 				return
 			}
 			go func() {
-				defer conn.Close()
+				defer func() { _ = conn.Close() }()
 				_, _ = conn.Write([]byte{'R'})
 				_, _ = io.Copy(io.Discard, conn)
 			}()

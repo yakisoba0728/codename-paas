@@ -52,7 +52,7 @@ func (s runtimeReportSource) collect(ctx context.Context, reports chan<- *workco
 		probe, cancel := context.WithTimeout(ctx, 3*time.Second)
 		seen, err := s.executor.Observe(probe, s.target, ref)
 		cancel()
-		if err != nil || seen.Resource.ID != ref.ID || seen.Target != s.target {
+		if err != nil || seen.Resource.ID != ref.ID || seen.Resource.Generation != ref.Generation || seen.Target != s.target {
 			seen = runtime.Observation{}
 		}
 		report := agentwire.RuntimeObservation(ref, seen, applied)

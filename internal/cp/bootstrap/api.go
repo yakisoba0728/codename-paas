@@ -334,10 +334,6 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		config.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 	}
 	deps := IdentityAPIDependencies(identityService, backend, operator)
-	deps.ResolveCluster, err = configuredClusterResolver(os.Getenv("CODENAME_API_CLUSTER_REGISTRY_FILE"), env.installation, store)
-	if err != nil {
-		return err
-	}
 	releaseDeps := ReleaseDependencies{
 		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret,
 		StepUp: identityService, Confirmation: identityService.ConsumeConfirmationInTx,
@@ -378,6 +374,10 @@ func IdentityAPIDependencies(identityService *identity.Service, backend *postgre
 
 func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) error {
 	var err error
+	deps.ResolveCluster, err = configuredClusterResolver(os.Getenv("CODENAME_API_CLUSTER_REGISTRY_FILE"), releases.Installation, releases.Store)
+	if err != nil {
+		return err
+	}
 	deps.BackupDestinationVerifier, err = configuredBackupProbe()
 	if err != nil {
 		return err
