@@ -38,19 +38,24 @@ func TestPublicWebhookPreservesSignedBytesAndBoundsInput(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		name, body string
-		status     int
-		header     string
+		name, body    string
+		status        int
+		header, value string
 	}{
-		{"empty", "", http.StatusBadRequest, ""},
-		{"too-large", strings.Repeat("x", 1<<20+1), http.StatusRequestEntityTooLarge, ""},
-		{"duplicate-signature", raw, http.StatusBadRequest, "X-Hub-Signature-256"},
-		{"duplicate-type", raw, http.StatusUnsupportedMediaType, "Content-Type"},
+		{"empty", "", http.StatusBadRequest, "", ""},
+		{"too-large", strings.Repeat("x", 1<<20+1), http.StatusRequestEntityTooLarge, "", ""},
+		{"duplicate-signature", raw, http.StatusBadRequest, "X-Hub-Signature-256", ""},
+		{"duplicate-type", raw, http.StatusUnsupportedMediaType, "Content-Type", ""},
+		{"uppercase-signature", raw, http.StatusBadRequest, "X-Hub-Signature-256", "sha256=" + strings.Repeat("A", 64)},
+		{"missing-signature-prefix", raw, http.StatusBadRequest, "X-Hub-Signature-256", strings.Repeat("a", 64)},
+		{"event-not-supported", raw, http.StatusBadRequest, "X-GitHub-Event", "pull_request"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			writer := httptest.NewRecorder()
 			req := request(row.body)
-			if row.header != "" {
+			if row.value != "" {
+				req.Header.Set(row.header, row.value)
+			} else if row.header != "" {
 				req.Header.Add(row.header, "invalid")
 			}
 			router.ServeHTTP(writer, req)
