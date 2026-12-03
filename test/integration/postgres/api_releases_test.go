@@ -42,6 +42,8 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 	org := "/api/v1/organizations/" + ref.OrganizationID.String()
 	application := org + "/projects/" + ref.ProjectID.String() + "/environments/" + ref.EnvironmentID.String() + "/applications/" + app.String()
 	f.call(t, false, "GET", application+"/revisions", humanToken, nil, 200, &server.RevisionPage{})
+	f.call(t, false, "GET", application+"/revisions/"+revision.String(), humanToken, nil, 200, &server.Revision{})
+	f.call(t, false, "GET", application+"/revisions/"+newFixtureID(t).String(), humanToken, nil, 404, nil)
 	var plan server.ChangePlan
 	f.callHeaders(t, false, "POST", application+"/releases/plan", aiToken,
 		map[string]any{"baseGeneration": 1, "revisionRef": revision.String()}, map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)

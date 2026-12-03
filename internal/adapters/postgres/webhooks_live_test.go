@@ -56,13 +56,15 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 		}
 		return api.AdmitGitHubHead(ctx, ref.InstallationID, system, head, ids, accept)
 	}
-	for range 10 {
-		found, err := worker.ProcessGitHubDelivery(ctx, ref.OrganizationID, verify)
-		requirePlanSQL(t, err)
-		if !found {
-			break
+	headUnavailable := errors.New("fixture head temporarily unavailable")
+	wantError(t, worker.ProcessGitHubBatches(ctx, func(_ context.Context, row ports.QueuedGitHubDelivery,
+		_ func(context.Context) (bool, error)) (bool, error) {
+		if row.Source == source {
+			return false, headUnavailable
 		}
-	}
+		return false, nil
+	}), headUnavailable)
+	requirePlanSQL(t, worker.ProcessGitHubBatches(ctx, verify))
 	head.Delivery = work.ID{53}
 	replayed, err := api.AdmitGitHubHead(ctx, ref.InstallationID, system, head, ids, func(context.Context,
 		ports.TenantTx, ports.GitHubHeadObservation, ports.ID) error {
