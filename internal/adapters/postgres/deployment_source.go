@@ -12,6 +12,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
@@ -28,6 +29,20 @@ func encodeRunBuildSource(source *ports.DeploymentSource) ([]byte, error) {
 
 func sameDeploymentSource(a, b *ports.DeploymentSource) bool {
 	return reflect.DeepEqual(a, b)
+}
+
+func (db *tenantTx) reviewDeploymentGitBranch(ctx context.Context, app specApplication, sourceID pgtype.UUID) error {
+	if app.Source.Git == nil || !sourceID.Valid {
+		return nil
+	}
+	source, err := db.queries.LockSpecGitSource(ctx, sqlgen.LockSpecGitSourceParams{OrgID: db.org(), ID: sourceID})
+	if err != nil {
+		return sourceLookup(err)
+	}
+	if !validate.SameGitBranch(app.Source.Git.Ref, source.ApprovedBranch) {
+		return errcode.REQ006
+	}
+	return nil
 }
 
 func (db *tenantTx) planSourceDeployment(ctx context.Context, app work.ID, input deploy.Request) (deploy.Snapshot, error) {

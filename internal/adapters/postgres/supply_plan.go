@@ -255,6 +255,15 @@ func (tx *tenantTx) planSource(ctx context.Context, id pgtype.UUID, input ports.
 	if row.ID.Valid && row.ID != id {
 		return nil, errcode.PLAN003
 	}
+	if row.ID.Valid && (row.GithubInstallationID != input.InstallationID || row.RepositoryID != input.RepositoryID) {
+		bound, err := tx.queries.SupplySourceBound(ctx, sqlgen.SupplySourceBoundParams{OrgID: tx.org(), ID: row.ID})
+		if err != nil {
+			return nil, databaseError("could not check applications bound to the source connection", err)
+		}
+		if bound {
+			return nil, errcode.RES002
+		}
+	}
 	setSupplyTarget(review, input.Name, row.Generation)
 	return func(model.PlanID) error {
 		return supplyWrite(tx.queries.WriteSupplySource(ctx, sqlgen.WriteSupplySourceParams{
