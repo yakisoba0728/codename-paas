@@ -98,11 +98,17 @@ if [[ -n ${CODENAME_K3S_IMAGE_ARCHIVE_DIR:-} ]]; then
   platform=$(kubectl get "node/$name" -o jsonpath='{.status.nodeInfo.operatingSystem}/{.status.nodeInfo.architecture}')
   import_flags=(--local --platform "$platform" --snapshotter "$snapshotter")
   if [[ "$snapshotter" == overlayfs ]]; then import_flags+=(--no-unpack); fi
-  if [[ ${CN_PERF_K3S:-} == 1 ]]; then import_flags+=(--digests); fi
   for archive in "${files[@]}"; do
     docker exec -i "$id" /bin/ctr --address /run/k3s/containerd/containerd.sock --namespace k8s.io \
       images import "${import_flags[@]}" - < "$archive"
   done
+  if [[ ${CN_PERF_K3S:-} == 1 ]]; then
+    repo=${CN_PERF_K3S_IMAGE:?}
+    digest=${CN_PERF_K3S_DIGEST:?}
+    [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+    docker exec "$id" /bin/ctr --address /run/k3s/containerd/containerd.sock --namespace k8s.io \
+      images tag "$repo:fixture" "$repo@$digest"
+  fi
 fi
 kubectl wait -n kube-system deployment/coredns --for=create --timeout=90s
 if ! kubectl rollout status -n kube-system deployment/coredns --timeout=90s; then

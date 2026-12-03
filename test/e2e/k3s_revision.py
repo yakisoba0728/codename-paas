@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import ssl
 import sys
+import tempfile
 import time
 
 from performance import EdgeHTTPS
@@ -56,7 +57,6 @@ def main(profile, namespace, edge_namespace, port, cafile):
     route["metadata"] = {"name": NAME}
     objects.append(route)
     started = time.monotonic()
-    import tempfile
     with tempfile.TemporaryDirectory(prefix="cn-r6c-k3s-") as scratch:
         manifest = Path(scratch, "fixture.json")
         manifest.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": objects}))

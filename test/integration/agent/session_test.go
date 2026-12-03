@@ -391,7 +391,9 @@ func TestIdleRevocationClosesStream(t *testing.T) {
 	f.control.revoked.Store(true)
 	select {
 	case err := <-done:
-		if err == nil || time.Since(revokedAt) > time.Minute {
+		elapsed := time.Since(revokedAt)
+		t.Logf("PERF_STREAM_REVOCATION_SECONDS %.6f", elapsed.Seconds())
+		if err == nil || elapsed > time.Minute {
 			t.Fatalf("revoked stream closed incorrectly: %v", err)
 		}
 	case <-time.After(time.Minute):
