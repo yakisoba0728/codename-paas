@@ -209,6 +209,15 @@ func readPlan(ctx context.Context, tx ports.TenantTx, rows Rows, id model.PlanID
 	if err != nil {
 		return model.ChangePlan{}, Metadata{}, err
 	}
+	if plan.Risk == model.RiskDestructive && metadata.SubjectName != "" && plan.Digest != digest {
+		// Older plans stored the subject name separately from the review digest.
+		legacy := metadata
+		legacy.SubjectName = ""
+		digest, err = reviewDigest(plan, legacy)
+		if err != nil {
+			return model.ChangePlan{}, Metadata{}, err
+		}
+	}
 	if metadata.Resource.Scope != plan.Scope || plan.Digest != digest {
 		return model.ChangePlan{}, Metadata{}, errcode.PLATFORM001
 	}

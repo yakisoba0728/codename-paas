@@ -270,7 +270,7 @@ func TestIntegratedRESTCommandMappings(t *testing.T) {
 			t.Errorf("provider webhook is not excluded: %+v", catalog[id])
 		}
 	}
-	if total := len(exposed.Management) + len(exposed.Unix) + len(exposed.Webhook); total != 121 {
-		t.Errorf("compared %d exposed REST operations, want 121", total)
+	if total := len(exposed.Management) + len(exposed.Unix) + len(exposed.Webhook); total != 128 {
+		t.Errorf("compared %d exposed REST operations, want 128", total)
 	}
 }
