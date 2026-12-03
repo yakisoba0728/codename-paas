@@ -158,7 +158,7 @@ func (c productConfig) runSigner(ctx context.Context, dsn string) error {
 		cancel()
 		return errors.Join(err, workIPC.Wait())
 	}
-	handlers := apiEnrollment{intake: authority}
+	handlers := enrollmentIPC{intake: authority}
 	agentIPC, err := cpipc.StartAgentGateway(ctx, c.GatewaySocket, authority.handle,
 		cpipc.EnrollmentHandlers{Enroll: handlers.Enroll, Return: handlers.Return}, authority.auditEnrollment)
 	if err != nil {

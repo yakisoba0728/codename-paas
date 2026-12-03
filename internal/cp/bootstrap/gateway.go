@@ -80,7 +80,7 @@ func StartGateway(ctx context.Context, config GatewayConfig, deps GatewayDepende
 }
 
 func startEnrollmentGateway(ctx context.Context, address string, certificate tls.Certificate, endpoint cpipc.Endpoint) (*Gateway, error) {
-	intake, err := NewEnrollmentRelay(endpoint)
+	intake, err := newEnrollmentRelay(endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +124,7 @@ func (inbox gatewayInbox) Insert(ctx context.Context, scope gateway.Scope, frame
 
 type enrollmentRelay struct{ client *cpipc.EnrollmentClient }
 
-func NewEnrollmentRelay(endpoint cpipc.Endpoint) (*enrollmentRelay, error) {
+func newEnrollmentRelay(endpoint cpipc.Endpoint) (*enrollmentRelay, error) {
 	client, err := cpipc.NewEnrollmentClient(endpoint)
 	if err != nil {
 		return nil, err
@@ -160,21 +160,13 @@ func relayEnrollment[T agentwire.Message](ctx context.Context, req agentwire.Mes
 	return res, nil
 }
 
-type apiEnrollment struct{ intake agentwire.EnrollmentIntake }
+type enrollmentIPC struct{ intake agentwire.EnrollmentIntake }
 
-func StartAPIEnrollment(ctx context.Context, endpoint cpipc.Endpoint, intake agentwire.EnrollmentIntake) (*cpipc.Server, error) {
-	if intake == nil {
-		return nil, cpipc.ErrConfig
-	}
-	handlers := apiEnrollment{intake}
-	return cpipc.StartEnrollment(ctx, endpoint, cpipc.EnrollmentHandlers{Enroll: handlers.Enroll, Return: handlers.Return})
-}
-
-func (a apiEnrollment) Enroll(ctx context.Context, body []byte) ([]byte, error) {
+func (a enrollmentIPC) Enroll(ctx context.Context, body []byte) ([]byte, error) {
 	return receiveEnrollment(ctx, body, new(agentwire.EnrollRequest), a.intake.Enroll)
 }
 
-func (a apiEnrollment) Return(ctx context.Context, body []byte) ([]byte, error) {
+func (a enrollmentIPC) Return(ctx context.Context, body []byte) ([]byte, error) {
 	return receiveEnrollment(ctx, body, new(agentwire.ReturnRequest), a.intake.Return)
 }
 

@@ -34,13 +34,6 @@ type AgentRequest struct {
 	Frame, Checkpoint   []byte
 }
 
-func StartSessions(ctx context.Context, endpoint Endpoint, handle func(context.Context, SessionVerb, AgentRequest) ([]byte, error)) (*Server, error) {
-	if handle == nil {
-		return nil, ErrConfig
-	}
-	return serve(ctx, endpoint, agentSessionHandlers(handle))
-}
-
 func StartAgentGateway(ctx context.Context, endpoint Endpoint, handle func(context.Context, SessionVerb, AgentRequest) ([]byte, error),
 	intake EnrollmentHandlers, audit func(context.Context, EnrollmentAttempt) error) (*Server, error) {
 	if handle == nil || intake.Enroll == nil || intake.Return == nil || audit == nil {

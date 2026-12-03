@@ -34,6 +34,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/workcodec"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -75,13 +76,14 @@ func TestR2ProductProcesses(t *testing.T) {
 	if os.Getenv("CODENAME_TEST_R2_PRODUCT") != "1" {
 		t.Skip("CODENAME_TEST_R2_PRODUCT=1")
 	}
+	root := buildR2(t)
 	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r2i-", UnixSocket: true})
 	var nodes [3]node
 	for i, lab := range labs {
 		nodes[i] = newNode(t, ctx, lab, byte(i))
 	}
 	digest := loadFixture(t, ctx, nodes, labs[0].ImageID)
-	f := r2Setup(t, ctx, digest)
+	f := r2Setup(t, ctx, root, digest)
 	f.startRoles()
 	f.measureRSS()
 	socket := strings.TrimPrefix(nodes[0].engine.DaemonHost(), "unix://")
@@ -123,16 +125,11 @@ func TestR2ProductProcesses(t *testing.T) {
 
 }
 
-func r2Setup(t *testing.T, ctx context.Context, image work.Digest) *r2Fixture {
+func buildR2(t *testing.T) string {
 	t.Helper()
 	root := must(os.MkdirTemp("", "cn-r2i-product-"))
 	t.Cleanup(func() { check(t, os.RemoveAll(root)) })
 	check(t, os.Chmod(root, 0o755))
-	database, dsn := testkit.NewPostgresFailover(t)
-	admin := must(pgx.Connect(ctx, dsn))
-	f := &r2Fixture{t: t, ctx: ctx, admin: admin, adminDSN: dsn, database: database, root: root, prefix: "cn-r2i-" + strings.ToLower(rand.Text()), dsns: make(map[string]string),
-		roles: make(map[string]string), gateway: r2Address(t), api: r2Address(t), enrollment: r2Address(t)}
-	t.Cleanup(func() { check(t, f.admin.Close(context.WithoutCancel(ctx))) })
 	buildArgs := []string{"build", "-o", root}
 	if os.Getenv("CN_TEST_R2_COVERAGE_DIR") != "" {
 		const module = "github.com/codename-dev/codename/"
@@ -140,12 +137,30 @@ func r2Setup(t *testing.T, ctx context.Context, image work.Digest) *r2Fixture {
 			module + "internal/cp/gateway", module + "internal/cp/signer", module + "internal/cp/worker", module + "internal/transport/cpipc"}
 		buildArgs = append(buildArgs, "-cover", "-covermode=atomic", "-coverpkg="+strings.Join(covered, ","))
 	}
-	build := exec.CommandContext(ctx, "go", append(buildArgs, "../../../cmd/...")...)
+	build := exec.CommandContext(t.Context(), "go", append(buildArgs, "../../../cmd/codename-server", "../../../cmd/codename-agent")...)
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	f.command(build)
-	probe := exec.CommandContext(ctx, "go", "test", "-c", "-o", filepath.Join(root, "signer-probe.test"), "../../../internal/transport/cpipc")
+	runR2Build(t, build)
+	probe := exec.CommandContext(t.Context(), "go", "test", "-c", "-o", filepath.Join(root, "signer-probe.test"), "../../../internal/transport/cpipc")
 	probe.Env = append(os.Environ(), "CGO_ENABLED=0")
-	f.command(probe)
+	runR2Build(t, probe)
+	return root
+}
+
+func runR2Build(t *testing.T, command *exec.Cmd) {
+	t.Helper()
+	out, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fixture build: %v: %s", err, out)
+	}
+}
+
+func r2Setup(t *testing.T, ctx context.Context, root string, image work.Digest) *r2Fixture {
+	t.Helper()
+	database, dsn := testkit.NewPostgresFailover(t)
+	admin := must(pgx.Connect(ctx, dsn))
+	f := &r2Fixture{t: t, ctx: ctx, admin: admin, adminDSN: dsn, database: database, root: root, prefix: "cn-r2i-" + strings.ToLower(rand.Text()), dsns: make(map[string]string),
+		roles: make(map[string]string), gateway: r2Address(t), api: r2Address(t), enrollment: r2Address(t)}
+	t.Cleanup(func() { check(t, f.admin.Close(context.WithoutCancel(ctx))) })
 	f.sql(strings.ReplaceAll(f.source("../../../db/roles.sql"), `:"DBNAME"`, "codename_test"))
 	f.sql("REVOKE CONNECT,TEMP ON DATABASE codename_test FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC")
 	for _, role := range []string{"migrator", "api", "gateway", "worker", "signer"} {
@@ -405,16 +420,52 @@ func (f *r2Fixture) startAgentWithReturn(socket string, expiredReturn bool) func
 
 func (f *r2Fixture) assertCertificateRenewal(socket string) {
 	f.t.Helper()
+	issued := f.leavePendingRenewal()
 	stop := f.startAgent(socket)
-	f.wait("certificate renewal and first hello", func() bool {
+	defer stop()
+	f.wait("certificate renewal reclaimed and first hello", func() bool {
 		var activated bool
 		f.query(`SELECT count(*) FILTER (WHERE safe_fields->>'event'='issued')=1
+          AND count(*) FILTER (WHERE safe_fields->>'event'='reclaimed')=1
           AND count(*) FILTER (WHERE safe_fields->>'event'='activated')=1
           FROM audit_events WHERE action='agent.certificate.renewal'`, &activated)
 		return activated
 	})
-	stop()
-	f.t.Log("기존 노드 키·세대를 유지한 실제 인증서 발급 1건과 첫 Hello 인수 감사 1건")
+	if first := f.certificate().Leaf; first.SerialNumber.Cmp(issued.SerialNumber) != 0 {
+		f.t.Fatal("the real agent received a second renewal certificate")
+	}
+	f.t.Log("갱신 응답 유실 뒤 실제 에이전트가 같은 serial 재수령, 발급·재수령·첫 Hello 인수 감사 각각 1건")
+}
+
+func (f *r2Fixture) leavePendingRenewal() *x509.Certificate {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	defer cancel()
+	wire, checkpoint, head := f.authenticatedStream(ctx)
+	defer func() { _ = wire.CloseResponse() }()
+	csr := must(x509.CreateCertificateRequest(rand.Reader, new(x509.CertificateRequest), f.nodeKey))
+	fingerprint := sha256.Sum256(f.nodeKey.Public().(ed25519.PublicKey))
+	request := &agentwire.CertificateRenewal{
+		CsrDer: csr, EnrollmentGeneration: 2, TrustGeneration: 1,
+		ReportProof: &agentwire.ReportProof{
+			SessionId: checkpoint.SessionId, AgentId: r2Agent, SessionChallenge: checkpoint.SessionChallenge,
+			KeyId: hex.EncodeToString(fingerprint[:]), JournalCounter: head.Counter, ReportSequence: 1,
+		},
+	}
+	request.ReportProof.Signature = ed25519.Sign(f.nodeKey, must(agentwire.SigningInput(request)))
+	check(f.t, wire.Send(request))
+	result := must(receiveAgent[*agentwire.CertificateResult](wire))
+	cert := must(x509.ParseCertificate(result.CertificateChainDer[0]))
+	check(f.t, wire.CloseRequest())
+	if _, err := wire.Receive(); err == nil {
+		f.t.Fatal("renewal fixture stream did not close")
+	}
+	var unclaimed bool
+	f.query(`SELECT count(*)=1 FROM agent_certificates WHERE agent_id=$1 AND activated_at IS NULL`, &unclaimed, r2Agent)
+	if !unclaimed {
+		f.t.Fatal("signer activated the certificate before a successful hello")
+	}
+	return cert
 }
 
 func (f *r2Fixture) assertHistoryFailover(socket string, stopAgent func(), stale testkit.PostgresStandby) {

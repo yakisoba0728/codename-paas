@@ -45,8 +45,9 @@ func TestR2RegistrationProcesses(t *testing.T) {
 	if os.Getenv("CODENAME_TEST_R2_PRODUCT") != "1" {
 		t.Skip("CODENAME_TEST_R2_PRODUCT=1")
 	}
+	root := buildR2(t)
 	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r2i-", UnixSocket: true})
-	f := r2Setup(t, ctx, work.Digest{1})
+	f := r2Setup(t, ctx, root, work.Digest{1})
 	f.expireCertificate()
 	f.startRoles()
 	t.Run("EnrollmentPoll", func(t *testing.T) {
@@ -209,7 +210,7 @@ func (f *r2Fixture) assertSealRotation() {
 	f.approveReplacement(slot, "rotate", node, digest, work.Digest{}, trust.RotationIntent(slot, node, digest).Digest)
 	ctx, cancel := context.WithTimeout(f.ctx, 12*time.Second)
 	defer cancel()
-	wire := f.rotationStream(ctx)
+	wire, _, _ := f.authenticatedStream(ctx)
 	defer func() { _ = wire.CloseRequest(); _ = wire.CloseResponse() }()
 	check(f.t, wire.Send(new(agentwire.SealingKeyRotationRequest)))
 	challenge, ok := must(wire.Receive()).(*agentwire.SealingKeyChallenge)
@@ -233,7 +234,7 @@ func (f *r2Fixture) assertSealRotation() {
 	f.t.Log("실제 7443 교체 승인과 challenge 소비 1건, 같은 요청 재시도는 같은 봉인 키 ID 반환")
 }
 
-func (f *r2Fixture) rotationStream(ctx context.Context) agentwire.Stream {
+func (f *r2Fixture) authenticatedStream(ctx context.Context) (agentwire.Stream, *agentwire.HelloResult, workcodec.JournalHead) {
 	f.t.Helper()
 	cert := f.certificate()
 	root := must(x509.ParseCertificate(cert.Certificate[1]))
@@ -260,7 +261,7 @@ func (f *r2Fixture) rotationStream(ctx context.Context) agentwire.Stream {
 			JournalCounter: head.Counter, KeyId: hex.EncodeToString(digest[:])}}
 	proof.ReportProof.Signature = ed25519.Sign(f.nodeKey, must(agentwire.SigningInput(proof)))
 	check(f.t, wire.Send(proof))
-	return wire
+	return wire, cp, head
 }
 
 type r2Possession struct{ signature, possession []byte }

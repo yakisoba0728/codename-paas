@@ -11,7 +11,6 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
-	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
 type DeploymentEffect struct {
@@ -98,13 +97,13 @@ func issueDeployment(ctx context.Context, store *postgres.Store, principal ports
 
 type productDeploymentIssuer struct {
 	store        *postgres.Store
-	signer       cpipc.StepSigner
+	signer       ports.WorkSigner
 	installation work.ID
 }
 
 // NewDeploymentIssuer uses the product worker's lease and the independent signer.
 // Delivery and receipt verification are driven by the signed envelope and inbox.
-func NewDeploymentIssuer(store *postgres.Store, signer cpipc.StepSigner, installation work.ID) DeploymentIssuer {
+func NewDeploymentIssuer(store *postgres.Store, signer ports.WorkSigner, installation work.ID) DeploymentIssuer {
 	return productDeploymentIssuer{store, signer, installation}
 }
 

@@ -28,10 +28,10 @@ func TestReleaseCursorPreservesSignedMicrosecondEncoding(t *testing.T) {
 	}
 	action := model.Action("listRelease")
 	id := work.ID{7}
-	before := time.UnixMicro(1).UTC()
+	before := time.UnixMicro(-1).UTC()
 	query := ports.ReleaseQuery{Scope: scope, Application: work.ID{8}, AsOf: time.UnixMicro(5).UTC()}
 
-	legacy := append([]byte{0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 1}, id[:]...)
+	legacy := append([]byte{0, 0, 0, 0, 0, 0, 0, 5, 255, 255, 255, 255, 255, 255, 255, 255}, id[:]...)
 	token := legacyReleaseCursor(service, action, query, legacy)
 	if got := service.encodeCursor(action, query, id, before); *got != token {
 		t.Fatal("cursor bytes changed")

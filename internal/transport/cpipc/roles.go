@@ -47,13 +47,6 @@ type EnrollmentHandlers struct {
 	Enroll, Return func(context.Context, []byte) ([]byte, error)
 }
 
-func StartEnrollment(ctx context.Context, endpoint Endpoint, intake EnrollmentHandlers) (*Server, error) {
-	if intake.Enroll == nil || intake.Return == nil {
-		return nil, ErrConfig
-	}
-	return serve(ctx, endpoint, map[string]handler{enroll: procedure(intake.Enroll), rejoin: procedure(intake.Return)})
-}
-
 type EnrollmentClient struct{ endpoint Endpoint }
 
 func NewEnrollmentClient(endpoint Endpoint) (*EnrollmentClient, error) {

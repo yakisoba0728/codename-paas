@@ -27,13 +27,14 @@ func TestR2LeaseFencesDelayedAgent(t *testing.T) {
 	if os.Getenv("CODENAME_TEST_R2_PRODUCT") != "1" {
 		t.Skip("CODENAME_TEST_R2_PRODUCT=1")
 	}
+	root := buildR2(t)
 	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r2i-", UnixSocket: true})
 	var nodes [3]node
 	for i, lab := range labs {
 		nodes[i] = newNode(t, ctx, lab, byte(i))
 	}
 	image := loadFixture(t, ctx, nodes, labs[0].ImageID)
-	f := r2Setup(t, ctx, image)
+	f := r2Setup(t, ctx, root, image)
 	f.replaceCertificate(-time.Hour, 23*time.Hour)
 	run := &delayedAgent{key: ed25519.NewKeyFromSeed(f.signSeed[:]), image: image, acknowledged: make(chan error, 1)}
 	server := f.delayedGateway(run)
