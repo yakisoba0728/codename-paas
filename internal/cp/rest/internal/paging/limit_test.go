@@ -11,7 +11,7 @@ func TestLimit(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		size *int
-		want int
+		want int32
 		err  error
 	}{
 		{"default", nil, 50, nil},
