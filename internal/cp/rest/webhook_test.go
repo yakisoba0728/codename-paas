@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 func TestWebhookLimitsRequestsByHookAndPeer(t *testing.T) {
@@ -376,7 +376,7 @@ func TestWebhookBodyDeadlineEndsAStalledTransferOnly(t *testing.T) {
 // webhookStatusLine sends a delivery that declares a two-byte body over a real connection.
 func webhookStatusLine(t *testing.T, server *httptest.Server, body string) string {
 	t.Helper()
-	conn, err := net.Dial("tcp", server.Listener.Addr().String())
+	conn, err := testkit.LoopbackDialer(netip.MustParseAddr("127.0.0.1"))(t.Context(), "tcp", server.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
