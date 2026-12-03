@@ -51,6 +51,26 @@ download() {
     printf '%s  %s\n' "$hash" "$destination" | sha256sum --check
 }
 
+# Docker needs domain controllers for its nested containers and their resource evidence.
+# The privileged Runquill container starts with its processes at its private cgroup root.
+"${sudo_cmd[@]}" bash -euo pipefail <<'CGROUP'
+    cd /sys/fs/cgroup
+    [[ -f /.dockerenv && -f cgroup.type && $(cat /proc/1/cgroup) == "0::/" ]]
+    [[ $(cat cgroup.type) == domain ]]
+    mkdir cn-runquill-infra
+    for ((attempt=0; attempt<10; attempt++)); do
+        while read -r pid; do
+            if ! printf "%s\n" "$pid" > cn-runquill-infra/cgroup.procs; then
+                [[ ! -d /proc/$pid ]]
+            fi
+        done < cgroup.procs
+        if printf "+cpu +cpuset +io +memory +pids\n" > cgroup.subtree_control; then
+            exit 0
+        fi
+    done
+    exit 1
+CGROUP
+
 docker_version=$(awk -F '|' '$1=="reference" && $2=="docker" {print $3}' tools/versions.lock)
 actual=$(docker version --format '{{.Server.Version}}')
 printf 'Runquill Docker %s, 실습 참조 버전 %s\n' "$actual" "$docker_version"
@@ -93,13 +113,16 @@ if [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
     listen=$(docker port "$k3s_id" 6443/tcp)
     config="$tmp/kubeconfig"
     for ((attempt=0; attempt<120; attempt++)); do
+        if [[ $(docker inspect --format '{{.State.Running}}' "$k3s_id") != true ]]; then
+            break
+        fi
         if docker exec "$k3s_id" cat "$kubeconfig" > "$config" 2>/dev/null; then
             sed -i "s|https://127.0.0.1:6443|https://$listen|" "$config"
             if kubectl --kubeconfig="$config" --request-timeout=3s get --raw=/readyz >/dev/null 2>&1; then break; fi
         fi
         sleep 1
     done
-    if (( attempt == 120 )); then
+    if (( attempt == 120 )) || ! kubectl --kubeconfig="$config" --request-timeout=3s get --raw=/readyz >/dev/null; then
         docker logs --tail 80 "$k3s_id" >&2
         exit 1
     fi
