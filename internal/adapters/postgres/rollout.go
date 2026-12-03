@@ -18,8 +18,33 @@ import (
 )
 
 func (store *Store) UpdateRollout(ctx context.Context, scope model.TenantScope, app work.ID, update func(*releases.State) error) error {
+	if update == nil {
+		return ErrTenantScope
+	}
+	return store.updateRollout(ctx, scope, app, func(_ *tenantTx, state *releases.State) error { return update(state) })
+}
+
+// SettleRollout records the result of a stage that waits on no receipt and queues the stage after it.
+func (store *Store) SettleRollout(ctx context.Context, scope model.TenantScope, app work.ID, key ports.StepKey, result releases.Result) error {
+	return store.updateRollout(ctx, scope, app, func(db *tenantTx, state *releases.State) error {
+		run := state.Run
+		if run == nil || run.Current == nil || run.Current.Token != result.Token {
+			return state.Record(result)
+		}
+		if run.Current.Receipt != nil {
+			return errcode.WORK001
+		}
+		if err := state.Record(result); err != nil {
+			return err
+		}
+		return enqueueNextRollout(ctx, db, state, key)
+	})
+}
+
+func (store *Store) updateRollout(ctx context.Context, scope model.TenantScope, app work.ID,
+	update func(*tenantTx, *releases.State) error) error {
 	if store.role != Worker || scope.Kind() != work.ScopeEnvironment || scope.Subject().Kind() != model.SubjectSystem ||
-		app == (work.ID{}) || update == nil || scope.Ref().InstallationID != store.installation {
+		app == (work.ID{}) || scope.Ref().InstallationID != store.installation {
 		return ErrTenantScope
 	}
 	return store.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, txn ports.TenantTx) error {
@@ -33,7 +58,7 @@ func (store *Store) UpdateRollout(ctx context.Context, scope model.TenantScope, 
 		if err != nil {
 			return err
 		}
-		if err := update(&state); err != nil {
+		if err := update(db, &state); err != nil {
 			return err
 		}
 		after, err := json.Marshal(state)

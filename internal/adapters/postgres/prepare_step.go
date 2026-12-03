@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/codename-dev/codename/internal/domain/releases"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -23,25 +24,137 @@ type DockerStep struct {
 	Repository                                                                                 string
 	ImageDigest                                                                                work.Digest
 	Policy, Generation, Enrollment, RestartOrdinal                                             uint64
+	// Stage is the lifecycle stage of the step. Lifecycle is unset for a deployment without a release.
+	Stage     RolloutStage
+	Lifecycle bool
+	Limits    releases.Limits
+	Routes    uint32
 }
+
+// RolloutStage is the position of a step within the four stages one target runs.
+type RolloutStage uint32
+
+const (
+	StagePrepare RolloutStage = iota
+	StageVerify
+	StageShift
+	StageDrain
+	rolloutStages
+)
+
+// RolloutStep returns the step that runs a stage for the target that owns the given step.
+func RolloutStep(step work.StepNumber, stage RolloutStage) work.StepNumber {
+	return step - step%work.StepNumber(rolloutStages) + work.StepNumber(stage)
+}
+
+func (step DockerStep) action() (string, error) {
+	if step.Stage == StagePrepare {
+		return "EnsureRevision", nil
+	}
+	if step.Stage == StageDrain {
+		return "RetireRevision", nil
+	}
+	return "", errcode.WORK001
+}
+
+// rolloutLimitsJoin reads the limits the API stored with the placement in the application spec.
+// A missing limit is -1 and a limit outside the schema is -2.
+const rolloutLimitsJoin = `
+LEFT JOIN LATERAL (
+    SELECT CASE WHEN NOT coalesce(entry->'rollout' ? 'minReadySeconds', false) THEN -1
+                WHEN entry->'rollout'->>'minReadySeconds' ~ '^[0-9]{1,3}$' THEN (entry->'rollout'->>'minReadySeconds')::integer
+                ELSE -2 END AS min_ready,
+           CASE WHEN NOT coalesce(entry->'rollout' ? 'drainTimeout', false) THEN -1
+                WHEN entry->'rollout'->>'drainTimeout' ~ '^[0-9]{1,3}$' THEN (entry->'rollout'->>'drainTimeout')::integer
+                ELSE -2 END AS drain
+    FROM applications AS owner
+    CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(owner.spec->'placements') = 'array' THEN owner.spec->'placements' END) AS entry
+    WHERE (owner.org_id, owner.id) = (placement.org_id, placement.application_id) AND entry->>'name' = placement.name::text
+    LIMIT 1
+) AS rollout ON true`
+
+func rolloutLimits(minReady, drain int32) (releases.Limits, error) {
+	limits := releases.Limits{MinReady: releases.DefaultMinReady, DrainTimeout: releases.DefaultDrainTimeout}
+	if minReady != -1 {
+		limits.MinReady = time.Duration(minReady) * time.Second
+	}
+	if drain != -1 {
+		limits.DrainTimeout = time.Duration(drain) * time.Second
+	}
+	if minReady < -1 || drain < -1 || !limits.Valid() {
+		return releases.Limits{}, errcode.REQ006
+	}
+	return limits, nil
+}
+
+// The approved route binds the service and port by name. The revision retains
+// the corresponding port number even if the current application declares a new one.
+const dockerRevisionJoin = `
+CROSS JOIN LATERAL (
+    SELECT substr(registry.origin, length('https://') + 1) || '/' || registry.repository AS repository,
+           revision.immutable_spec->'services'->(service.name::text) AS service_spec
+) AS image
+CROSS JOIN LATERAL (
+    SELECT count(*)::integer AS count, min(route.port_name::text) AS port_name,
+           count(DISTINCT route.port_name) = 1 AS one_port
+    FROM routes AS route
+    WHERE (route.org_id, route.service_id, route.selected_group_id) =
+          (service.org_id, service.id, placement.group_id)
+) AS routed
+JOIN LATERAL (
+    SELECT CASE WHEN jsonb_typeof(port->'port') = 'number' AND port->>'port' ~ '^[0-9]{1,5}$'
+                THEN (port->>'port')::integer ELSE 0 END AS number
+    FROM jsonb_array_elements(
+        CASE WHEN jsonb_typeof(image.service_spec->'ports') = 'array' THEN image.service_spec->'ports' END) AS port
+    WHERE (routed.count = 0 AND port->>'protocol' IN ('tcp', 'http'))
+       OR (routed.one_port AND port->>'name' = routed.port_name AND port->>'protocol' = 'http')
+) AS backend ON true`
+
+// A tag is only used to identify the repository. The approved artifact always
+// pins the actual image digest, which must agree with any digest in the spec.
+const matchesDockerImage = `
+  AND (
+    SELECT suffix ~ '^(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(@sha256:[0-9a-f]{64})?$'
+       AND (strpos(suffix, '@') = 0 OR split_part(suffix, '@', 2) = 'sha256:' || encode(artifact.digest::bytea, 'hex'))
+    FROM (SELECT coalesce(image.service_spec->>'image', revision.immutable_spec->'source'->>'image') AS reference) AS declared
+    CROSS JOIN LATERAL (SELECT substr(declared.reference, length(image.repository) + 1) AS suffix) AS tag
+    WHERE starts_with(declared.reference, image.repository)
+  )`
 
 const dockerStepInput = `
 SELECT o.project_id, o.environment_id, app.id, service.id, revision.id, placement.id, assignment.id, target.id, agent.id,
-       assignment.slot, CASE WHEN revision.immutable_spec->>'port' ~ '^[0-9]{1,5}$' THEN (revision.immutable_spec->>'port')::integer ELSE 0 END, registry.repository, artifact.digest::bytea,
+       assignment.slot, backend.number, image.repository, artifact.digest::bytea,
        o.policy_generation::bigint, app.generation::bigint, agent.enrollment_generation::bigint,
-       CASE WHEN o.release_id IS NOT NULL OR o.action = 'planAppRestart' THEN service.id ELSE app.id END,
-       CASE WHEN o.action = 'planAppRestart' THEN placement.issued_restart_ordinal ELSE 0 END::bigint
+       CASE WHEN stage.lifecycle THEN service.id ELSE app.id END,
+       CASE WHEN o.action = 'planAppRestart' THEN placement.issued_restart_ordinal ELSE 0 END::bigint,
+       stage.lifecycle, stage.phase, coalesce(rollout.min_ready, -1), coalesce(rollout.drain, -1),
+       routed.count
 FROM operations AS o
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
+CROSS JOIN LATERAL (
+    SELECT lifecycle, CASE WHEN lifecycle THEN $4::integer / 4 ELSE $4::integer END AS target_index,
+           CASE WHEN lifecycle THEN $4::integer % 4 ELSE 0 END AS phase
+    FROM (SELECT o.release_id IS NOT NULL OR o.action = 'planAppRestart' AS lifecycle) AS kind
+) AS stage
 LEFT JOIN LATERAL (
     SELECT change
     FROM jsonb_array_elements(CASE WHEN o.action = 'planAppRestart' THEN p.sanitized_diff->0->'Changes' END)
          WITH ORDINALITY AS review(change, position)
-    WHERE position = 1 AND $4::integer = 0
+    WHERE position = 1 AND stage.target_index = 0
 ) AS restart ON true
+LEFT JOIN releases AS release ON (release.org_id, release.id) = (o.org_id, o.release_id)
+LEFT JOIN LATERAL (
+    SELECT chosen.placement_id
+    FROM release_placements AS chosen
+    WHERE (chosen.org_id, chosen.release_id) = (o.org_id, o.release_id)
+    ORDER BY chosen.placement_id OFFSET stage.target_index LIMIT 1
+) AS released ON true
 JOIN applications AS app ON (app.org_id, app.id) = (o.org_id, o.subject_id)
 JOIN placements AS placement ON (placement.org_id, placement.application_id) = (app.org_id, app.id)
-    AND placement.id::text = coalesce(restart.change->>'Placement', p.typed_input->'placementRefs'->>$4::integer)
+    AND placement.id::text = CASE WHEN o.action = 'planAppRestart' THEN restart.change->>'Placement'
+                                  WHEN o.release_id IS NOT NULL THEN released.placement_id::text
+                                  ELSE p.typed_input->'placementRefs'->>stage.target_index END
 JOIN services AS service ON (service.org_id, service.id) = (placement.org_id, placement.service_id)
 JOIN assignments AS assignment ON (assignment.org_id, assignment.placement_id) = (placement.org_id, placement.id)
 JOIN targets AS target ON (target.org_id, target.id) = (assignment.org_id, assignment.target_id)
@@ -49,15 +162,16 @@ JOIN agents AS agent ON (agent.org_id, agent.target_id) = (target.org_id, target
 JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (app.org_id, app.id)
     AND (revision.id::text = restart.change->>'Revision'
        OR (o.action = 'planAppDeploy' AND (revision.id::text = p.typed_input->>'revisionRef'
-           OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci'))))
+           OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci')))
+       OR (o.action = 'planReleaseRollback' AND revision.id = release.revision_id))
 LEFT JOIN release_placement_states AS serving ON (serving.org_id, serving.placement_id) = (placement.org_id, placement.id)
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
-JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)
+JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + rolloutLimitsJoin + dockerRevisionJoin + `
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND o.authority = 'managed'
-  AND o.action IN ('planAppDeploy', 'planAppRestart') AND o.scope_kind = 'environment' AND p.phase = 'Applied'
-  AND revision.immutable_spec->>'port' = service.spec->>'port'
-  AND revision.immutable_spec->>'repository' = registry.repository
+  AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback') AND o.scope_kind = 'environment' AND p.phase = 'Applied'
+` + matchesDockerImage + `
+  AND (o.release_id IS NULL OR revision.id = release.revision_id)
   AND (
     (o.action = 'planAppDeploy' AND (p.typed_input ? 'revisionRef' OR (
       p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
@@ -67,6 +181,9 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND o.authority = 
       AND placement.issued_restart_ordinal > 0 AND restart.change->>'After' = placement.issued_restart_ordinal::text
       AND (restart.change->>'Target', restart.change->>'Interruption') = (target.id::text, '')
       AND service.availability = 'replicated' AND serving.active_revision_id = revision.id)
+    OR (o.action = 'planReleaseRollback' AND o.release_id IS NOT NULL
+      AND p.typed_input->>'placementRef' = placement.id::text
+      AND coalesce(p.typed_input->>'revisionRef', revision.id::text) = revision.id::text)
   )
   AND assignment.retired_at IS NULL AND assignment.slot = 1 AND placement.desired_replicas = 1
   AND target.runtime = 'docker' AND agent.approved_at IS NOT NULL AND agent.revoked_at IS NULL
@@ -114,6 +231,17 @@ func (store *Store) PrepareDockerStep(ctx context.Context, key ports.StepKey,
 	return fence, err
 }
 
+// DockerStepSource reads the approved description of a step without leasing it.
+func (store *Store) DockerStepSource(ctx context.Context, key ports.StepKey) (DockerStep, error) {
+	var source DockerStep
+	err := store.inWorkerTx(ctx, key.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
+		var err error
+		source, err = loadDockerStep(ctx, tx, key)
+		return err
+	})
+	return source, err
+}
+
 func insertDockerStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, source DockerStep, digest work.Digest) error {
 	return databaseError("could not materialize worker step", q.InsertWorkStep(ctx, sqlgen.InsertWorkStepParams{
 		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)), StepNo: signedStepNumber(uint32(key.Step)),
@@ -127,6 +255,7 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 	var digest []byte
 	var slot, port int32
 	var policy, generation, enrollment, ordinal int64
+	var stage, minReady, drain, routes int32
 	rows, err := tx.Query(ctx, dockerStepInput, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), signedStepGeneration(uint64(key.TrustGeneration)), signedStepNumber(uint32(key.Step)))
 	if err != nil {
 		return input, databaseError("could not load planned worker step", err)
@@ -139,7 +268,7 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 		return input, errcode.WORK001
 	}
 	if err := rows.Scan(&project, &env, &app, &service, &revision, &placement, &assignment, &target, &agent, &slot, &port, &input.Repository,
-		&digest, &policy, &generation, &enrollment, &resource, &ordinal); err != nil {
+		&digest, &policy, &generation, &enrollment, &resource, &ordinal, &input.Lifecycle, &stage, &minReady, &drain, &routes); err != nil {
 		return input, databaseError("could not read planned worker step", err)
 	}
 	if rows.Next() || len(digest) != 32 || port <= 0 || port > 65535 {
@@ -150,13 +279,22 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 	input.Slot, input.Port, input.ImageDigest = unsignedStepNumber(slot), unsignedStepNumber(port), work.Digest(digest)
 	input.Resource, input.RestartOrdinal = resource.Bytes, unsignedCounter(ordinal)
 	input.Policy, input.Generation, input.Enrollment = unsignedCounter(policy), unsignedCounter(generation), unsignedCounter(enrollment)
+	input.Stage, input.Routes = RolloutStage(unsignedStepNumber(stage)), unsignedStepNumber(routes)
+	if input.Limits, err = rolloutLimits(minReady, drain); err != nil {
+		return input, err
+	}
 	return input, databaseError("could not finish planned worker step", rows.Err())
 }
 
 func (store *Store) insertDockerIntent(ctx context.Context, tx pgx.Tx, fence ports.LeaseFence, source DockerStep, raw []byte) error {
 	key := fence.Key
+	action, err := source.action()
+	if err != nil {
+		return err
+	}
 	var resourceFence int64
-	err := tx.QueryRow(ctx, `
+	// A lifecycle step takes over the fence once the work that held it has ended or was never sent.
+	err = tx.QueryRow(ctx, `
 INSERT INTO resource_fences (org_id, target_id, resource_id, resource_generation, fence_token, work_digest)
 VALUES ($1,$2,$3,$4,1,$5)
 ON CONFLICT (org_id, target_id, resource_id) DO UPDATE
@@ -169,18 +307,25 @@ WHERE resource_fences.resource_generation < excluded.resource_generation
            WHERE (prior.org_id, prior.operation_id, prior.step_no, prior.attempt) = ($1,$6,$7,$8-1)
              AND prior.resource_fence = resource_fences.fence_token AND prior.work_digest = excluded.work_digest
        ))
-   OR ($9::bigint > 0 AND $8::integer = 1 AND resource_fences.resource_generation = excluded.resource_generation
+   OR ($9::boolean AND $8::integer = 1 AND resource_fences.resource_generation = excluded.resource_generation
        AND EXISTS (
            SELECT FROM step_signing_intents AS prior
-           JOIN work_receipts AS receipt USING (org_id, operation_id, step_no, sequence_no)
            WHERE (prior.org_id, prior.target_id, prior.resource_id) = ($1, $2, $3)
              AND prior.resource_fence = resource_fences.fence_token AND prior.work_digest = resource_fences.work_digest
-             AND prior.agent_id = $10 AND prior.authorized_action = 'EnsureRevision'
-             AND receipt.phase = 'Completed' AND receipt.result_code IS NULL
+             AND prior.agent_id = $10
+             AND (EXISTS (
+                     SELECT FROM work_receipts AS receipt
+                     WHERE (receipt.org_id, receipt.operation_id, receipt.step_no, receipt.sequence_no)
+                         = (prior.org_id, prior.operation_id, prior.step_no, prior.sequence_no)
+                       AND receipt.phase IN ('Completed', 'Rejected'))
+                  OR (prior.expires_at < statement_timestamp() AND NOT EXISTS (
+                     SELECT FROM signed_envelopes AS sent
+                     WHERE (sent.org_id, sent.operation_id, sent.step_no, sent.sequence_no)
+                         = (prior.org_id, prior.operation_id, prior.step_no, prior.sequence_no))))
        ))
 RETURNING fence_token::bigint`, postgresID(key.OrganizationID), postgresID(source.Target), postgresID(source.Resource),
 		signedStepGeneration(source.Generation), fence.WorkDigest[:], postgresID(ports.ID(key.OperationID)),
-		signedStepNumber(uint32(key.Step)), signedStepNumber(fence.Attempt), signedStepGeneration(source.RestartOrdinal),
+		signedStepNumber(uint32(key.Step)), signedStepNumber(fence.Attempt), source.Lifecycle,
 		postgresID(source.Agent)).Scan(&resourceFence)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errcode.WORK001
@@ -196,11 +341,11 @@ RETURNING fence_token::bigint`, postgresID(key.OrganizationID), postgresID(sourc
 INSERT INTO step_signing_intents (org_id, operation_id, step_no, sequence_no, attempt, target_id, agent_id, role,
  resource_id, resource_generation, resource_fence, work_digest, nonce, authorized_action, canonical_input,
  issued_at, expires_at, policy_generation, enrollment_generation, trust_generation, lease_fence)
-VALUES ($1,$2,$3,$4,$5,$6,$7,'workload',$8,$9,$10,$11,$12,'EnsureRevision',$13,$14,$15,$16,$17,$18,$19)`,
+VALUES ($1,$2,$3,$4,$5,$6,$7,'workload',$8,$9,$10,$11,$12,$20,$13,$14,$15,$16,$17,$18,$19)`,
 		postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), signedStepNumber(uint32(key.Step)), signedStepGeneration(uint64(fence.Attempt)), signedStepNumber(fence.Attempt),
 		postgresID(source.Target), postgresID(source.Agent), postgresID(source.Resource), signedStepGeneration(source.Generation),
 		resourceFence, fence.WorkDigest[:], nonce[:], raw, issued, issued.Add(expires), signedStepGeneration(source.Policy), signedStepGeneration(source.Enrollment),
-		signedStepGeneration(uint64(key.TrustGeneration)), signedStepGeneration(uint64(fence.Token)))
+		signedStepGeneration(uint64(key.TrustGeneration)), signedStepGeneration(uint64(fence.Token)), action)
 	return databaseError("could not record proposed work intent", err)
 }
 

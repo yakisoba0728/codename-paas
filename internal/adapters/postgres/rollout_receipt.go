@@ -98,7 +98,7 @@ func (release *rolloutReceipt) finish(ctx context.Context, tx *tenantTx, fence p
 			}
 		}
 	}
-	if err := release.enqueueNext(ctx, tx, fence.Key); err != nil {
+	if err := enqueueNextRollout(ctx, tx, &release.state, fence.Key); err != nil {
 		return err
 	}
 	state, err := json.Marshal(release.state)
@@ -118,15 +118,15 @@ func (release *rolloutReceipt) restartReceiptScope(tx *tenantTx) (tenantTx, erro
 	return scoped, err
 }
 
-func (release *rolloutReceipt) enqueueNext(ctx context.Context, tx *tenantTx, completed ports.StepKey) error {
+func enqueueNextRollout(ctx context.Context, tx *tenantTx, state *releases.State, completed ports.StepKey) error {
 	publish := tx.store.rolloutEnqueue
-	if publish == nil || release.state.Run.Status != releases.Pending {
+	if publish == nil || state.Run.Status != releases.Pending {
 		return nil
 	}
 	if completed.Step >= math.MaxInt32 {
 		return errcode.WORK001
 	}
-	_, pending, err := release.state.Next(work.ID(completed.OperationID))
+	_, pending, err := state.Next(work.ID(completed.OperationID))
 	if err != nil || !pending {
 		return err
 	}

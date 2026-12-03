@@ -84,7 +84,7 @@ func previousRestartReceipt(t *testing.T, installation work.ID, step postgres.Ma
 		Slot: 1, Port: 8080, Repository: "registry.example.com/example/app", ImageDigest: work.Digest{1}, Generation: 1,
 		RestartOrdinal: step.PreviousOrdinal,
 	}
-	input, digest, err := prepareDockerInput(installation, key, previous)
+	input, digest, err := prepareDockerInput(installation, key, previous, retiredInstance{})
 	if err != nil {
 		t.Fatal(err)
 	}

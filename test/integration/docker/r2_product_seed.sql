@@ -2,9 +2,9 @@ INSERT INTO codename.human_sessions (id,user_id,session_mac,credential_generatio
 VALUES ('00000000-0000-4000-8000-0000000000df','00000000-0000-4000-8000-0000000000a1',sha256('session'::bytea),1,1,now(),now(),now(),now()+interval '1 hour');
 
 INSERT INTO codename.registry_accounts (org_id,id,name,origin,repository)
-VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000e1','registry','https://example.invalid','REPO');
+VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000e1','registry','https://example.invalid','cn-r3a-fixture');
 INSERT INTO codename.services (org_id,project_id,environment_id,application_id,id,name,availability,spec)
-VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2','00000000-0000-4000-8000-0000000000a3','00000000-0000-4000-8000-0000000000a8','00000000-0000-4000-8000-0000000000e2','service','singleton','{"port":8080}');
+VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2','00000000-0000-4000-8000-0000000000a3','00000000-0000-4000-8000-0000000000a8','00000000-0000-4000-8000-0000000000e2','service','replicated','{"type":"web","availability":"replicated","ports":[{"name":"http","port":8080,"protocol":"http"}]}');
 INSERT INTO codename.placement_groups (org_id,id,name,runtime)
 VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000e3','group-a','docker');
 INSERT INTO codename.placement_group_grants (org_id,project_id,environment_id,group_id)
@@ -26,7 +26,13 @@ INSERT INTO codename.operation_index (id,org_id)
 SELECT id,org_id FROM codename.operations;
 INSERT INTO codename.operation_authorizations (org_id,operation_id,policy_generation,subject_id,authorized_by,plan_digest,authority,principal_user_id,principal_session_id)
 SELECT org_id,id,1,subject_id,actor_id,plan_digest,'managed',actor_id,'00000000-0000-4000-8000-0000000000df' FROM codename.operations;
+UPDATE codename.applications AS a SET spec = seeded.spec, spec_digest = sha256(convert_to(seeded.spec::text, 'UTF8')),
+    registry_id = '00000000-0000-4000-8000-0000000000e1'
+FROM (SELECT '{"source":{"image":"REPO:fixture"},"services":{"service":{"type":"web","availability":"replicated","ports":[{"name":"http","port":8080,"protocol":"http"}]}},"placements":[{"name":"primary","service":"service","groupRef":"00000000-0000-4000-8000-0000000000e3","replicas":1}]}'::jsonb AS spec) AS seeded
+WHERE a.id = '00000000-0000-4000-8000-0000000000a8';
 INSERT INTO codename.revisions (org_id,project_id,environment_id,application_id,id,spec_digest,immutable_spec,origin_operation_id,origin_plan_id)
-VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2','00000000-0000-4000-8000-0000000000a3','00000000-0000-4000-8000-0000000000a8','00000000-0000-4000-8000-0000000000e8',sha256('fixture'::bytea),'{"port":8080,"repository":"REPO"}','00000000-0000-4000-8000-0000000000f1','00000000-0000-4000-8000-0000000000a9');
+SELECT org_id,project_id,environment_id,id,'00000000-0000-4000-8000-0000000000e8',spec_digest,spec,
+    '00000000-0000-4000-8000-0000000000f1','00000000-0000-4000-8000-0000000000a9'
+FROM codename.applications WHERE id = '00000000-0000-4000-8000-0000000000a8';
 INSERT INTO codename.revision_artifacts (org_id,project_id,environment_id,application_id,revision_id,artifact_id)
 VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2','00000000-0000-4000-8000-0000000000a3','00000000-0000-4000-8000-0000000000a8','00000000-0000-4000-8000-0000000000e8','00000000-0000-4000-8000-0000000000e7');

@@ -687,7 +687,12 @@ func (f *r2Fixture) measureRSS() {
 
 func (f *r2Fixture) wait(label string, probe func() bool) {
 	f.t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	f.waitWithin(20*time.Second, label, probe)
+}
+
+func (f *r2Fixture) waitWithin(limit time.Duration, label string, probe func() bool) {
+	f.t.Helper()
+	deadline := time.Now().Add(limit)
 	for time.Now().Before(deadline) && f.ctx.Err() == nil {
 		if probe() {
 			return

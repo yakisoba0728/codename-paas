@@ -29,6 +29,10 @@ type specPlacement struct {
 	GroupRef      work.ID
 	Replicas      int32
 	Scheduling    specScheduling
+	Rollout       struct {
+		MinReadySeconds *int32
+		DrainTimeout    *int32
+	}
 }
 
 type specApplication struct {

@@ -70,6 +70,8 @@ var DecodeHelloCheckpoint = workcodec.DecodeHelloCheckpoint
 var DecodeCommittedReceipt = workcodec.DecodeCommittedReceipt
 
 type DockerRevisionInput = workcodec.DockerRevisionInput
+type DockerRetirementInput = workcodec.DockerRetirementInput
+type WorkInput = workcodec.WorkInput
 type SignerEnvelope = workcodec.SignerEnvelope
 type SignerInput = workcodec.SignerInput
 type WorkAttempt = workcodec.WorkAttempt
@@ -78,6 +80,7 @@ type WorkAuthorization = workcodec.WorkAuthorization
 const EnvironmentScope = work.ScopeEnvironment
 
 var PrepareDockerRevision = workcodec.PrepareDockerRevision
+var PrepareDockerRetirement = workcodec.PrepareDockerRetirement
 var PrepareSignerEnvelope = workcodec.PrepareSignerEnvelope
 
 func AllowsRestartInput(w *SignedEnvelope, capabilities []string) bool {
