@@ -10,6 +10,11 @@ import (
 type OperationPhase string
 
 const (
+	FailureExecutorUnavailable = "platform_executor_unavailable"
+	FailureProviderUnavailable = "external_provider_unavailable"
+)
+
+const (
 	OperationQueued           OperationPhase = "Queued"
 	OperationResolve          OperationPhase = "Resolve"
 	OperationBuild            OperationPhase = "Build"

@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -157,10 +158,7 @@ func newEdgeProviderFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, 
 	require(t, err)
 	socket := filepath.Join(t.TempDir(), "bootstrap.sock")
 	require(t, os.Chmod(filepath.Dir(socket), 0o700))
-	deps := bootstrap.IdentityDependencies(identityService, f.identity, operator, func(ctx context.Context) (bootstrap.AccessState, error) {
-		state, err := f.identity.Access(ctx)
-		return bootstrap.AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA, LoginRateLimitEnabled: true}, err
-	})
+	deps := bootstrap.IdentityAPIDependencies(identityService, f.identity, operator)
 	apiCtx, cancel := context.WithCancel(ctx)
 	api, err := bootstrap.StartReleaseAPI(apiCtx, bootstrap.APIConfig{
 		ManagementAddress: address, ManagementOrigin: f.origin, BootstrapSocket: socket,
@@ -353,6 +351,15 @@ func (f *edgeProviderFixture) checkRoutePlans(t *testing.T) {
 		ownership.TxtName != "_codename-verify.verified-route.example.test" {
 		t.Fatal("route challenges must be scoped and reused")
 	}
+	resource := path + "/" + first.Spec.SubjectRef.Uid.String()
+	t.Run("OwnershipChallenge", func(t *testing.T) {
+		var draft server.Route
+		f.call(t, false, "GET", resource, f.token, nil, 200, &draft)
+		if draft.Status == nil || draft.Status.Phase != server.CommonPhasePending ||
+			draft.Status.OwnershipChallenge == nil || *draft.Status.OwnershipChallenge != *ownership {
+			t.Fatal("첫 수동 DNS 결속 대기 라우트에 현재 소유 증명이 없습니다")
+		}
+	})
 	f.recording.txt = ownership.TxtValue
 	f.apply(t, first, 422)
 	f.recording.routeProof = true
@@ -360,8 +367,10 @@ func (f *edgeProviderFixture) checkRoutePlans(t *testing.T) {
 	f.publishNotice(t, f.notice(t, model.OperationID(op.Metadata.Uid)))
 	f.checkRouteExecution(t, first, 1, false)
 	var route server.Route
-	resource := path + "/" + first.Spec.SubjectRef.Uid.String()
 	f.call(t, false, "GET", resource, f.token, nil, 200, &route)
+	if route.Status.OwnershipChallenge != nil {
+		t.Fatal("결속을 마친 라우트에 소비한 소유 증명이 남았습니다")
+	}
 	remove := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 1}, 201)
 	deleted := f.apply(t, remove, 202)
 	deletionNotice := f.notice(t, model.OperationID(deleted.Metadata.Uid))
@@ -380,22 +389,86 @@ func (f *edgeProviderFixture) checkRoutePlans(t *testing.T) {
 		t.Fatal("staged route deletion missing from route status")
 	}
 	f.checkExecutorWait(t, deletionNotice)
+	var released server.Route
+	f.call(t, false, "GET", resource, f.token, nil, 200, &released)
+	if released.Status.PendingChange != nil || released.Status.PendingOperationRef != nil || released.Status.PendingExposure != nil {
+		t.Error("실행기 대기 소진 뒤 라우트의 대기 변경이 남았습니다")
+	}
+	replacement := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 2}, 201)
+	replacementOp := f.apply(t, replacement, 202)
+	replacementNotice := f.notice(t, model.OperationID(replacementOp.Metadata.Uid))
+	f.publishNotice(t, replacementNotice)
+	f.checkInFlightRouteWait(t, resource, replacementNotice)
+}
+
+func (f *edgeProviderFixture) checkInFlightRouteWait(t *testing.T, resource string, notice ports.DispatchNotice) {
+	t.Helper()
+	operation := work.ID(notice.OperationID)
+	org := notice.OrganizationID.String()
+	f.exec(t, `INSERT INTO codename.operation_steps (org_id,operation_id,step_no,work_digest,completed_at)
+		VALUES ($1,$2,$3,sha256('route-effect'::bytea),now())
+		ON CONFLICT (org_id,operation_id,step_no) DO UPDATE SET completed_at=excluded.completed_at`, org, operation.String(), notice.Step)
+	f.exec(t, "UPDATE codename.operations SET executor_wait_count=8 WHERE org_id=$1 AND id=$2", org, operation.String())
+	delay, err := f.worker.RecordExecutorWait(f.ctx, notice)
+	require(t, err)
+	if delay != 0 || f.operationState(t, notice.OperationID) != "Held/result-unknown" {
+		t.Fatal("실행 이력이 있는 라우트 작업이 확인 대기로 전환되지 않았습니다")
+	}
+	var route server.Route
+	f.call(t, false, "GET", resource, f.token, nil, 200, &route)
+	if route.Status.PendingOperationRef == nil || *route.Status.PendingOperationRef != server.UID(operation) {
+		t.Fatal("실행 이력이 있는 라우트의 대기 변경이 해제됐습니다")
+	}
 }
 
 func (f *edgeProviderFixture) checkExecutorWait(t *testing.T, notice ports.DispatchNotice) {
 	t.Helper()
-	for _, step := range []struct {
-		delay time.Duration
-		phase string
-	}{{time.Minute, "RetryWait"}, {0, "Failed"}} {
-		require(t, f.worker.RecordExecutorWait(f.ctx, notice, step.delay))
+	op := work.ID(notice.OperationID).String()
+	for attempt, minutes := range []time.Duration{1, 2, 4, 8, 15, 15, 15, 15, 0} {
+		delay, err := f.worker.RecordExecutorWait(f.ctx, notice)
+		require(t, err)
+		if delay != minutes*time.Minute {
+			t.Fatalf("실행기 대기 %d회의 시간은 %v입니다", attempt+1, delay)
+		}
+		if attempt == 0 {
+			remaining, err := f.worker.RecordExecutorWait(f.ctx, notice)
+			require(t, err)
+			if remaining <= 0 || remaining > delay {
+				t.Fatalf("중복 전달이 실행기 대기를 다시 예약했습니다: %v", remaining)
+			}
+		}
+		wantPhase, wantCount := "RetryWait", attempt+1
+		if delay == 0 {
+			wantPhase, wantCount = "Failed", attempt
+		}
 		var phase, class string
 		var retry bool
-		require(t, f.admin.QueryRow(f.ctx, `SELECT phase, failure_class, retry_at IS NOT NULL FROM codename.operations
-			WHERE org_id=$1 AND id=$2`, notice.OrganizationID.String(), work.ID(notice.OperationID).String()).Scan(&phase, &class, &retry))
-		if phase != step.phase || class != "executor-unavailable" || retry != (step.delay > 0) {
-			t.Fatalf("executor wait has incorrect durable phase or reason: %s/%s, retry %t", phase, class, retry)
+		var count int
+		require(t, f.admin.QueryRow(f.ctx, `SELECT phase, failure_class, retry_at IS NOT NULL, executor_wait_count FROM codename.operations
+			WHERE org_id=$1 AND id=$2`, notice.OrganizationID.String(), op).Scan(&phase, &class, &retry, &count))
+		if phase != wantPhase || class != "platform_executor_unavailable" || retry != (delay > 0) || count != wantCount {
+			t.Errorf("executor wait has incorrect durable phase or reason: %s/%s, retry %t", phase, class, retry)
 		}
+		if attempt == 0 || delay == 0 {
+			f.checkOperationFailure(t, notice.OperationID, "platform_executor_unavailable", "ExecutorAvailable", "ExecutorUnavailable")
+		}
+		if delay > 0 {
+			f.exec(t, "UPDATE codename.operations SET retry_at=now() WHERE org_id=$1 AND id=$2", notice.OrganizationID.String(), op)
+		}
+	}
+}
+
+func (f *edgeProviderFixture) checkOperationFailure(t *testing.T, operation model.OperationID, class, condition, reason string) {
+	t.Helper()
+	var view server.Operation
+	f.call(t, false, "GET", "/api/v1/operations/"+work.ID(operation).String(), f.token, nil, 200, &view)
+	if view.Status == nil || view.Status.FailureClass == nil || *view.Status.FailureClass != class {
+		t.Errorf("공개 연산 응답의 실패 분류가 %s와 다릅니다", class)
+	}
+	if view.Status == nil || !slices.ContainsFunc(view.Status.Conditions, func(got server.Condition) bool {
+		return got.Type == condition && got.Status == server.ConditionStatusFalse && got.Reason == reason
+	}) {
+		t.Errorf("공개 연산 응답에 %s=False 조건이 없습니다", condition)
 	}
 }
 
@@ -522,12 +595,7 @@ func (f *edgeProviderFixture) verifyNewAccount(t *testing.T, check accountVerifi
 		t.Fatalf("expected %s provider scope condition, got %+v", check.name, verification.Conditions)
 	}
 	if check.exhaustRetries {
-		var class string
-		require(t, f.admin.QueryRow(f.ctx, "SELECT failure_class FROM codename.operations WHERE org_id=$1 AND id=$2",
-			f.org.String(), op.Metadata.Uid.String()).Scan(&class))
-		if class != "provider-unavailable" {
-			t.Fatalf("retry budget exhausted with incorrect failure class: %s", class)
-		}
+		f.checkOperationFailure(t, opID, "external_provider_unavailable", "ProviderAvailable", "ProviderUnavailable")
 	}
 }
 

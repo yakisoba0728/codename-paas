@@ -118,18 +118,17 @@ func TestExecutorWaitRecordsBackoffAndStops(t *testing.T) {
 		metadata string
 		want     time.Duration
 	}{
-		{`{}`, time.Minute},
-		{`{"snoozes":2}`, 4 * time.Minute},
-		{`{"snoozes":7}`, 15 * time.Minute},
-		{`{"snoozes":8}`, 0},
+		{`{"snoozes":18}`, time.Minute},
+		{`{"snoozes":2}`, 15 * time.Minute},
+		{`{}`, 0},
 	} {
 		job := &river.Job[stepDelivery]{Args: args, JobRow: &rivertype.JobRow{Metadata: []byte(test.metadata)}}
 		recorded := false
 		w := stepWorker{
 			handle: func(context.Context, ports.DispatchNotice) error { return fixtureExecutorUnavailable{} },
-			recordExecutorWait: func(_ context.Context, notice ports.DispatchNotice, delay time.Duration) error {
-				recorded = notice == args.notice() && delay == test.want
-				return nil
+			recordExecutorWait: func(_ context.Context, notice ports.DispatchNotice) (time.Duration, error) {
+				recorded = notice == args.notice()
+				return test.want, nil
 			},
 		}
 		err := w.Work(t.Context(), job)
