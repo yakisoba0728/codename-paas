@@ -221,6 +221,16 @@ func TestRegisteredPasswordWorkHasReservedCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 	synctest.Test(t, func(t *testing.T) {
+		// Timers created by the production work area belong to the real clock.
+		// Give this fake-clock test its own work area for the password check.
+		previous := passwordArea
+		passwordArea = &workArea{idle: passwordIdle, release: func() {}}
+		t.Cleanup(func() {
+			if passwordArea.timer != nil {
+				passwordArea.timer.Stop()
+			}
+			passwordArea = previous
+		})
 		s := Service{store: passwordTestStore{phc: phc}, installation: work.ID{1}, clock: attemptClock{now: time.Now()},
 			loginWork: make(chan struct{}, 1), accountWork: make(chan struct{}, 1)}
 		s.loginWork <- struct{}{}
