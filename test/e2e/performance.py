@@ -395,7 +395,8 @@ def run(bin_dir, scratch, env, report):
                    "host": {"logical_cpus": os.cpu_count(), "memory_bytes": os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")}})
     with edge_lab(scratch) as (port, admin, tls, backends, lab):
         report.update(lab=lab, deployments=backends)
-        fixture = dict(env, CN_E2E_FIXTURE=str(scratch), CN_E2E_EDGE=f"127.0.0.1:{port}")
+        fixture = dict(env, CN_E2E_FIXTURE=str(scratch), CN_E2E_EDGE=f"127.0.0.1:{port}",
+                       CN_E2E_EDGE_ADMIN=f"127.0.0.1:{admin}")
         with process([bin_dir / "e2e.test", "-test.run=^TestServeEdge$"], env=fixture) as child:
             wire = Wire(child.stdout)
             check(wire.line() == b"ready", "Traefik 조립기 준비 실패")
