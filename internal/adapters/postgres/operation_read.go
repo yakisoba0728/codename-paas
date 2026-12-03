@@ -8,6 +8,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/policy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/clock"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -42,7 +43,7 @@ func (s *IdentityStore) ReadOperation(ctx context.Context, principal ports.Princ
 				Phase: model.OperationPhase(row.Phase), Reason: model.OperationReason(row.Reason), Detail: row.ReasonDetail,
 			}}
 		detail = OperationDetail{Subject: row.SubjectID.Bytes, SubjectKind: row.SubjectKind, CreatedAt: row.CreatedAt.Time,
-			UpdatedAt: maxTime(row.CreatedAt.Time, row.FinishedAt.Time), Release: row.ReleaseID.Bytes}
+			UpdatedAt: clock.Latest(row.CreatedAt.Time, row.FinishedAt.Time), Release: row.ReleaseID.Bytes}
 		return nil
 	})
 	return result, detail, err
@@ -83,13 +84,6 @@ type OperationDetail struct {
 	Subject, Release     work.ID
 	SubjectKind          string
 	CreatedAt, UpdatedAt time.Time
-}
-
-func maxTime(first, second time.Time) time.Time {
-	if second.After(first) {
-		return second
-	}
-	return first
 }
 
 func unknownOperation(err error) error {

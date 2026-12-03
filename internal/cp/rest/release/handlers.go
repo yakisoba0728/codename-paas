@@ -7,6 +7,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/clock"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -144,7 +145,7 @@ func releaseView(query ports.ReleaseQuery, row ports.ReleaseRecord) (server.Rele
 	targets := make([]server.ReleaseEndpoint, 0, len(row.Targets))
 	meta := metadata(query, row.ID, row.CreatedAt, row.Generation)
 	for _, t := range row.Targets {
-		meta.UpdatedAt = latest(meta.UpdatedAt, t.ObservedAt)
+		meta.UpdatedAt = clock.Latest(meta.UpdatedAt, t.ObservedAt)
 		targets = append(targets, server.ReleaseEndpoint{
 			TargetRef: server.UID(t.ID), ObservedAt: new(t.ObservedAt), Phase: new(server.ReleaseEndpointPhase(t.Phase)),
 			RevisionRef: optionalID(t.Revision), Ready: t.Phase == "Ready", Serving: new(t.Revision != (work.ID{})),
@@ -159,13 +160,6 @@ func releaseView(query ports.ReleaseQuery, row ports.ReleaseRecord) (server.Rele
 	var err error
 	body.Metadata.ResourceVersion, err = version(body)
 	return body, err
-}
-
-func latest(a, b time.Time) time.Time {
-	if b.After(a) {
-		return b
-	}
-	return a
 }
 
 func optionalID(id work.ID) *server.UID {

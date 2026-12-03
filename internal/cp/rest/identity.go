@@ -157,7 +157,7 @@ func (s *strictServer) reauthenticate(ctx context.Context, request server.Reauth
 	token, err := revealOnce(session.Token)
 	return server.Reauthenticate200JSONResponse{Body: server.SessionRotated{
 		SubjectRef: server.UID(session.Session.Subject), ExpiresAt: session.Session.ExpiresAt, MfaVerified: true,
-		SessionToken: token, PublicExposure: s.config.AccessProfile == "public",
+		SessionToken: token, PublicExposure: s.config.publicExposure(),
 	}}, err
 }
 

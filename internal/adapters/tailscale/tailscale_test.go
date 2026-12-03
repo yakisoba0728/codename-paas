@@ -9,6 +9,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/tailscale"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 const (
@@ -86,7 +87,7 @@ func issue(t *testing.T, tags []string) exchange {
 
 func newTailscale(t *testing.T, steps []exchange) *tailscale.Client {
 	t.Helper()
-	client, err := tailscale.New(replay(t, steps), tailscale.Scope{Account: account, Tailnet: tailnet, ClientID: clientID}, syntheticSecret(t, canary))
+	client, err := tailscale.New(replay(t, steps), tailscale.Scope{Account: account, Tailnet: tailnet, ClientID: clientID}, testkit.SyntheticSecret(t, canary))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +109,7 @@ func TestTailscaleKeyLifecycle(t *testing.T) {
 	if err != nil || material == nil || binding.ID != keyID {
 		t.Fatalf("key issuance failed: %v", err)
 	}
-	checkCanary(t, material, binding)
+	testkit.CheckSecretCanary(t, canary, material, binding)
 	other := enrollment
 	other.NodeID = ports.ID{10}
 	verify := func(value []byte) error {
@@ -138,7 +139,7 @@ func TestTailscaleInvalidKeyIsRevoked(t *testing.T) {
 	if material != nil || binding.ID != "" || !errors.Is(err, errcode.PROVIDER001) {
 		t.Fatalf("invalid tagged key escaped: %v", err)
 	}
-	checkCanary(t, err)
+	testkit.CheckSecretCanary(t, canary, err)
 }
 
 func TestTailscalePermissionRateLimitAndUnknownWrite(t *testing.T) {
@@ -150,12 +151,12 @@ func TestTailscalePermissionRateLimitAndUnknownWrite(t *testing.T) {
 		t.Fatalf("wrong tag accepted: %v", err)
 	}
 	_, err = client.CheckAccess(t.Context(), account, []string{serverTag})
-	checkStatus(t, err, 403, false, false)
+	testkit.CheckProviderFailure(t, err, 403, false, false)
 	_, err = client.CheckAccess(t.Context(), account, []string{serverTag})
-	checkStatus(t, err, 429, true, false)
+	testkit.CheckProviderFailure(t, err, 429, true, false)
 	key, err := client.IssueOneOffKey(t.Context(), enrollment, []string{serverTag}, time.Now().Add(10*time.Minute))
-	checkStatus(t, err, 502, false, true)
-	checkCanary(t, key, err)
+	testkit.CheckProviderFailure(t, err, 502, false, true)
+	testkit.CheckSecretCanary(t, canary, key, err)
 	if key != nil {
 		t.Fatal("uncertain key creation returned material")
 	}
@@ -192,11 +193,11 @@ func TestTailscaleRejectsExistingKeyIDOnCreate(t *testing.T) {
 	initial.response.(jsonObject)["id"] = "existing-key"
 	client := newTailscale(t, keyCalls(t, initial))
 	material, binding, err := client.Issue(t.Context(), enrollment, []string{serverTag}, time.Now().Add(10*time.Minute))
-	checkStatus(t, err, 0, false, true)
+	testkit.CheckProviderFailure(t, err, 0, false, true)
 	if material != nil || binding.ID != "" {
 		t.Fatal("existing key ID was attributed to this operation")
 	}
-	checkCanary(t, err)
+	testkit.CheckSecretCanary(t, canary, err)
 }
 
 func TestTailscaleRejectsUnexpectedScopeOrMalformedToken(t *testing.T) {
@@ -211,7 +212,7 @@ func TestTailscaleRejectsUnexpectedScopeOrMalformedToken(t *testing.T) {
 		if report.Verified || !errors.Is(err, code) {
 			t.Fatalf("invalid OAuth access accepted: %+v %v", report, err)
 		}
-		checkCanary(t, err)
+		testkit.CheckSecretCanary(t, canary, err)
 	}
 }
 

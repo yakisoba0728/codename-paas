@@ -73,7 +73,7 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 		return nil, err
 	}
 	var receive ReceiveWebhook
-	if config.AccessProfile == "public" {
+	if config.publicExposure() {
 		receive = deps.ReceiveWebhook
 	}
 	listeners.webhook = webhookRouter(receive)

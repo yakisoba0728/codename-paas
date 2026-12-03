@@ -20,6 +20,8 @@ type Config struct {
 	ListenPort       int
 }
 
+func (c Config) publicExposure() bool { return c.AccessProfile == "public" }
+
 type AccessState struct {
 	Ready                 bool
 	AdminMFAConfigured    bool
@@ -64,7 +66,7 @@ func (s *strictServer) accessStatus(state AccessState) server.AccessStatus {
 	return server.AccessStatus{
 		ManagementOrigin:         s.config.ManagementOrigin,
 		AccessProfile:            server.AccessStatusAccessProfile(s.config.AccessProfile),
-		PublicExposure:           s.config.AccessProfile == "public",
+		PublicExposure:           s.config.publicExposure(),
 		ListenAddresses:          []string{s.config.ListenAddress},
 		ListenPorts:              []int{s.config.ListenPort},
 		ManagementTlsTermination: server.AccessStatusManagementTlsTermination(s.config.TLSTermination),
@@ -93,19 +95,19 @@ func (s *strictServer) getOnboardingStatus(ctx context.Context, _ server.GetOnbo
 
 func (s *strictServer) startLogin(ctx context.Context, request server.StartLoginRequestObject) (server.StartLoginResponseObject, error) {
 	body, err := s.deps.StartLogin(ctx, *request.Body)
-	body.PublicExposure = s.config.AccessProfile == "public"
+	body.PublicExposure = s.config.publicExposure()
 	return server.StartLogin200JSONResponse{Body: body}, err
 }
 
 func (s *strictServer) finishLogin(ctx context.Context, request server.FinishLoginRequestObject) (server.FinishLoginResponseObject, error) {
 	body, err := s.deps.FinishLogin(ctx, *request.Body)
-	body.PublicExposure = s.config.AccessProfile == "public"
+	body.PublicExposure = s.config.publicExposure()
 	return server.FinishLogin200JSONResponse{Body: body}, err
 }
 
 func (s *strictServer) createToken(ctx context.Context, request server.CreateTokenRequestObject) (server.CreateTokenResponseObject, error) {
 	body, err := s.deps.CreateToken(ctx, request)
-	body.PublicExposure = s.config.AccessProfile == "public"
+	body.PublicExposure = s.config.publicExposure()
 	return server.CreateToken201JSONResponse{Body: body}, err
 }
 
