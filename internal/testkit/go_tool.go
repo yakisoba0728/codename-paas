@@ -15,8 +15,16 @@ import (
 
 // RunGoTool invokes the current toolchain with the caller's fixed test-fixture argv.
 func RunGoTool(ctx context.Context, directory string, env []string, args ...string) ([]byte, error) {
+	scratch, err := os.MkdirTemp("", "cn-fixture-go-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	// Change module directory in the trusted Go tool, keeping the launcher
+	// working directory private even for group-writable development trees.
+	args = append([]string{"-C", directory}, args...)
 	tool, err := execargv.ApproveIntegrationFixture(execargv.Policy{
-		Path: filepath.Join(runtime.GOROOT(), "bin", "go"), Directory: directory,
+		Path: filepath.Join(runtime.GOROOT(), "bin", "go"), Directory: scratch,
 		Env: execargv.IntegrationFixtureEnv(os.Environ(), env), Timeout: 2 * time.Minute, MaxOutput: 16 << 20,
 		AllowArgs: func(actual []string) bool { return slices.Equal(actual, args) },
 	})
