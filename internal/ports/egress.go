@@ -61,7 +61,7 @@ func endpoint(candidate *url.URL) (host, port string, err error) {
 		host = addr.Unmap().String()
 	} else {
 		host, err = validate.DNSName(host)
-		if err != nil || !strings.Contains(host, ".") {
+		if err != nil || !strings.Contains(host, ".") || endsInNumber(host) {
 			return "", "", ErrDestination
 		}
 	}
@@ -73,6 +73,16 @@ func endpoint(candidate *url.URL) (host, port string, err error) {
 		return "", "", ErrDestination
 	}
 	return host, port, nil
+}
+
+// endsInNumber matches names such as 127.1, 0x7f.0.0.1 or 10.0.0.1. that URL
+// parsers and inet_aton-style resolvers read as IPv4 addresses.
+func endsInNumber(host string) bool {
+	label := host[strings.LastIndexByte(host, '.')+1:]
+	if hex, ok := strings.CutPrefix(label, "0x"); ok {
+		return strings.Trim(hex, "0123456789abcdef") == ""
+	}
+	return strings.Trim(label, "0123456789") == ""
 }
 
 // ResolveURL checks the URL against the approved origin and path and normalizes its authority.
