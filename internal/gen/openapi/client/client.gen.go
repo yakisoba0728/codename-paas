@@ -2813,20 +2813,31 @@ type Agent struct {
 // AgentKind defines model for Agent.Kind.
 type AgentKind string
 
-// AgentIdentityQuarantine defines model for AgentIdentityQuarantine.
+// AgentIdentityQuarantine 조직 운영자 사람 세션에만 보이는 현재 세대의 미해제 중복 신원 사건.
 type AgentIdentityQuarantine struct {
-	DetectedAt          Timestamp `json:"detectedAt"`
-	IncidentId          UID       `json:"incidentId"`
-	NewAddress          string    `json:"newAddress"`
-	NewFingerprint      Digest    `json:"newFingerprint"`
-	PreviousAddress     string    `json:"previousAddress"`
-	PreviousFingerprint Digest    `json:"previousFingerprint"`
+	DetectedAt         Timestamp                         `json:"detectedAt"`
+	IncidentId         UID                               `json:"incidentId"`
+	IncomingConnection AgentIdentityQuarantineConnection `json:"incomingConnection"`
+	PreviousConnection AgentIdentityQuarantineConnection `json:"previousConnection"`
+}
+
+// AgentIdentityQuarantineConnection defines model for AgentIdentityQuarantineConnection.
+type AgentIdentityQuarantineConnection struct {
+	CertificateFingerprint Digest `json:"certificateFingerprint"`
+
+	// RemoteAddress 포트와 망 길이를 뺀 정규 IPv4 또는 IPv6 주소.
+	RemoteAddress string `json:"remoteAddress"`
 }
 
 // AgentPage defines model for AgentPage.
 type AgentPage struct {
 	Items         []Agent `json:"items"`
 	NextPageToken *Cursor `json:"nextPageToken,omitempty"`
+}
+
+// AgentQuarantineReleaseInput defines model for AgentQuarantineReleaseInput.
+type AgentQuarantineReleaseInput struct {
+	IncidentId UID `json:"incidentId"`
 }
 
 // AgentRole defines model for AgentRole.
@@ -2839,13 +2850,15 @@ type AgentSpec struct {
 
 // AgentStatus defines model for AgentStatus.
 type AgentStatus struct {
-	CertificateExpiresAt *Timestamp               `json:"certificateExpiresAt,omitempty"`
-	Conditions           []Condition              `json:"conditions"`
-	Fingerprint          *Digest                  `json:"fingerprint,omitempty"`
-	LastSeenAt           *Timestamp               `json:"lastSeenAt,omitempty"`
-	ObservedGeneration   int                      `json:"observedGeneration"`
-	Phase                CommonPhase              `json:"phase"`
-	Quarantine           *AgentIdentityQuarantine `json:"quarantine,omitempty"`
+	CertificateExpiresAt *Timestamp  `json:"certificateExpiresAt,omitempty"`
+	Conditions           []Condition `json:"conditions"`
+	Fingerprint          *Digest     `json:"fingerprint,omitempty"`
+
+	// IdentityQuarantine 조직 운영자 사람 세션에만 보이는 현재 세대의 미해제 중복 신원 사건.
+	IdentityQuarantine *AgentIdentityQuarantine `json:"identityQuarantine,omitempty"`
+	LastSeenAt         *Timestamp               `json:"lastSeenAt,omitempty"`
+	ObservedGeneration int                      `json:"observedGeneration"`
+	Phase              CommonPhase              `json:"phase"`
 }
 
 // AppSource defines model for AppSource.
@@ -3565,20 +3578,22 @@ type Empty = map[string]any
 
 // EnrollmentApprovalInput defines model for EnrollmentApprovalInput.
 type EnrollmentApprovalInput struct {
-	BaseGeneration Generation `json:"baseGeneration"`
-	Fingerprint    Digest     `json:"fingerprint"`
-	IncidentId     *UID       `json:"incidentId,omitempty"`
+	BaseGeneration       Generation `json:"baseGeneration"`
+	Fingerprint          Digest     `json:"fingerprint"`
+	QuarantineIncidentId *UID       `json:"quarantineIncidentId,omitempty"`
 }
 
 // EnrollmentStatus defines model for EnrollmentStatus.
 type EnrollmentStatus struct {
-	ExpiresAt   Timestamp                `json:"expiresAt"`
-	Fingerprint Digest                   `json:"fingerprint"`
-	Generation  Generation               `json:"generation"`
-	Phase       EnrollmentStatusPhase    `json:"phase"`
-	Quarantine  *AgentIdentityQuarantine `json:"quarantine,omitempty"`
-	TargetRef   TargetRef                `json:"targetRef"`
-	Uid         UID                      `json:"uid"`
+	ExpiresAt   Timestamp  `json:"expiresAt"`
+	Fingerprint Digest     `json:"fingerprint"`
+	Generation  Generation `json:"generation"`
+
+	// IdentityQuarantine 조직 운영자 사람 세션에만 보이는 현재 세대의 미해제 중복 신원 사건.
+	IdentityQuarantine *AgentIdentityQuarantine `json:"identityQuarantine,omitempty"`
+	Phase              EnrollmentStatusPhase    `json:"phase"`
+	TargetRef          TargetRef                `json:"targetRef"`
+	Uid                UID                      `json:"uid"`
 }
 
 // EnrollmentStatusPhase defines model for EnrollmentStatus.Phase.
@@ -4278,11 +4293,6 @@ type ProviderScope struct {
 	ExcessPermissions *[]string `json:"excessPermissions,omitempty"`
 	ScopeKnown        bool      `json:"scopeKnown"`
 	VerifiedAt        Timestamp `json:"verifiedAt"`
-}
-
-// QuarantineReleaseInput defines model for QuarantineReleaseInput.
-type QuarantineReleaseInput struct {
-	IncidentId UID `json:"incidentId"`
 }
 
 // ReauthInput defines model for ReauthInput.
@@ -6748,7 +6758,7 @@ type PlanOperationCancelJSONRequestBody = BaseGeneration
 type PlanResolveHeldOperationJSONRequestBody = ResolveHeldOperationPlan
 
 // ReleaseAgentQuarantineJSONRequestBody defines body for ReleaseAgentQuarantine for application/json ContentType.
-type ReleaseAgentQuarantineJSONRequestBody = QuarantineReleaseInput
+type ReleaseAgentQuarantineJSONRequestBody = AgentQuarantineReleaseInput
 
 // DisableAIJSONRequestBody defines body for DisableAI for application/json ContentType.
 type DisableAIJSONRequestBody = BaseGeneration
@@ -8883,14 +8893,18 @@ type ClientInterface interface {
 	// Corresponds with GET /api/v1/organizations/{orgId}/agents/{agentId} (the `GetAgent` operationId).
 	GetAgent(ctx context.Context, orgId OrgId, agentId AgentId, params *GetAgentParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ReleaseAgentQuarantineWithBody 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+	// ReleaseAgentQuarantineWithBody 유효한 인증서로 연결한 노드의 중복 신원 격리를 해제한다.
+	//
+	// 조직 운영자의 동작별 MFA를 현재 사건 ID와 결속한다. 만료 복귀 요청은 등록 승인에서 해제한다.
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/quarantine/release (the `ReleaseAgentQuarantine` operationId).
 	ReleaseAgentQuarantineWithBody(ctx context.Context, orgId OrgId, agentId AgentId, params *ReleaseAgentQuarantineParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// ReleaseAgentQuarantine 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+	// ReleaseAgentQuarantine 유효한 인증서로 연결한 노드의 중복 신원 격리를 해제한다.
+	//
+	// 조직 운영자의 동작별 MFA를 현재 사건 ID와 결속한다. 만료 복귀 요청은 등록 승인에서 해제한다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -10664,7 +10678,9 @@ func (c *Client) GetAgent(ctx context.Context, orgId OrgId, agentId AgentId, par
 	return c.Client.Do(req)
 }
 
-// ReleaseAgentQuarantineWithBody 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+// ReleaseAgentQuarantineWithBody 유효한 인증서로 연결한 노드의 중복 신원 격리를 해제한다.
+//
+// 조직 운영자의 동작별 MFA를 현재 사건 ID와 결속한다. 만료 복귀 요청은 등록 승인에서 해제한다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -10681,7 +10697,9 @@ func (c *Client) ReleaseAgentQuarantineWithBody(ctx context.Context, orgId OrgId
 	return c.Client.Do(req)
 }
 
-// ReleaseAgentQuarantine 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+// ReleaseAgentQuarantine 유효한 인증서로 연결한 노드의 중복 신원 격리를 해제한다.
+//
+// 조직 운영자의 동작별 MFA를 현재 사건 ID와 결속한다. 만료 복귀 요청은 등록 승인에서 해제한다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -23576,14 +23594,18 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /api/v1/organizations/{orgId}/agents/{agentId} (the `GetAgent` operationId).
 	GetAgentWithResponse(ctx context.Context, orgId OrgId, agentId AgentId, params *GetAgentParams, reqEditors ...RequestEditorFn) (*GetAgentResponse, error)
 
-	// ReleaseAgentQuarantineWithBodyWithResponse 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+	// ReleaseAgentQuarantineWithBodyWithResponse 유효한 인증서로 연결한 노드의 중복 신원 격리를 해제한다.
+	//
+	// 조직 운영자의 동작별 MFA를 현재 사건 ID와 결속한다. 만료 복귀 요청은 등록 승인에서 해제한다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/quarantine/release (the `ReleaseAgentQuarantine` operationId).
 	ReleaseAgentQuarantineWithBodyWithResponse(ctx context.Context, orgId OrgId, agentId AgentId, params *ReleaseAgentQuarantineParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReleaseAgentQuarantineResponse, error)
 
-	// ReleaseAgentQuarantineWithResponse 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+	// ReleaseAgentQuarantineWithResponse 유효한 인증서로 연결한 노드의 중복 신원 격리를 해제한다.
+	//
+	// 조직 운영자의 동작별 MFA를 현재 사건 ID와 결속한다. 만료 복귀 요청은 등록 승인에서 해제한다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -28991,6 +29013,8 @@ type ReleaseAgentQuarantineResponse429Headers struct {
 type ReleaseAgentQuarantineResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Operation
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -29001,10 +29025,6 @@ type ReleaseAgentQuarantineResponse struct {
 	ApplicationproblemJSON404 *NotFound
 	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
 	ApplicationproblemJSON409 *Conflict
-	// ApplicationproblemJSON410 the response for an HTTP 410 `application/problem+json` response
-	ApplicationproblemJSON410 *Gone
-	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
-	ApplicationproblemJSON413 *TooLarge
 	// ApplicationproblemJSON415 the response for an HTTP 415 `application/problem+json` response
 	ApplicationproblemJSON415 *UnsupportedMediaType
 	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
@@ -29019,6 +29039,11 @@ type ReleaseAgentQuarantineResponse struct {
 	Headers401 *ReleaseAgentQuarantineResponse401Headers
 	// Headers429 the parsed response headers for an HTTP 429 response
 	Headers429 *ReleaseAgentQuarantineResponse429Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ReleaseAgentQuarantineResponse) GetJSON200() *Operation {
+	return r.JSON200
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
@@ -29044,16 +29069,6 @@ func (r ReleaseAgentQuarantineResponse) GetApplicationproblemJSON404() *NotFound
 // GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
 func (r ReleaseAgentQuarantineResponse) GetApplicationproblemJSON409() *Conflict {
 	return r.ApplicationproblemJSON409
-}
-
-// GetApplicationproblemJSON410 returns the response for an HTTP 410 `application/problem+json` response
-func (r ReleaseAgentQuarantineResponse) GetApplicationproblemJSON410() *Gone {
-	return r.ApplicationproblemJSON410
-}
-
-// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
-func (r ReleaseAgentQuarantineResponse) GetApplicationproblemJSON413() *TooLarge {
-	return r.ApplicationproblemJSON413
 }
 
 // GetApplicationproblemJSON415 returns the response for an HTTP 415 `application/problem+json` response
@@ -41360,7 +41375,9 @@ func (c *ClientWithResponses) GetAgentWithResponse(ctx context.Context, orgId Or
 	return ParseGetAgentResponse(rsp)
 }
 
-// ReleaseAgentQuarantineWithBodyWithResponse 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+// ReleaseAgentQuarantineWithBodyWithResponse 유효한 인증서로 연결한 노드의 중복 신원 격리를 해제한다.
+//
+// 조직 운영자의 동작별 MFA를 현재 사건 ID와 결속한다. 만료 복귀 요청은 등록 승인에서 해제한다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -41373,7 +41390,9 @@ func (c *ClientWithResponses) ReleaseAgentQuarantineWithBodyWithResponse(ctx con
 	return ParseReleaseAgentQuarantineResponse(rsp)
 }
 
-// ReleaseAgentQuarantineWithResponse 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+// ReleaseAgentQuarantineWithResponse 유효한 인증서로 연결한 노드의 중복 신원 격리를 해제한다.
+//
+// 조직 운영자의 동작별 MFA를 현재 사건 ID와 결속한다. 만료 복귀 요청은 등록 승인에서 해제한다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -47555,8 +47574,12 @@ func ParseReleaseAgentQuarantineResponse(rsp *http.Response) (*ReleaseAgentQuara
 	}
 
 	switch {
-	case rsp.StatusCode == 204:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Operation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
 		var dest BadRequest
@@ -47592,20 +47615,6 @@ func ParseReleaseAgentQuarantineResponse(rsp *http.Response) (*ReleaseAgentQuara
 			return nil, err
 		}
 		response.ApplicationproblemJSON409 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 410:
-		var dest Gone
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.ApplicationproblemJSON410 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
-		var dest TooLarge
-		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.ApplicationproblemJSON413 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
 		var dest UnsupportedMediaType

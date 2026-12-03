@@ -482,7 +482,7 @@ func (f fleetFixture) quarantineAgent(t *testing.T, agent work.ID) work.ID {
 	incident := newFixtureID(t)
 	_, err := f.admin.Exec(f.ctx, `
 INSERT INTO codename.agent_identity_quarantines (installation_id,org_id,agent_id,enrollment_generation,
-    trust_generation,id,previous_fingerprint,previous_address,new_fingerprint,new_address)
+    trust_generation,incident_id,previous_certificate_fingerprint,previous_remote_address,incoming_certificate_fingerprint,incoming_remote_address)
 SELECT o.installation_id,a.org_id,a.id,a.enrollment_generation,a.trust_generation,$3,
     sha256('before'::bytea),'192.0.2.1',sha256('after'::bytea),'2001:db8::1'
 FROM codename.agents a JOIN codename.organizations o ON o.id=a.org_id WHERE a.org_id=$1 AND a.id=$2`,
@@ -509,11 +509,11 @@ WHERE NOT EXISTS (SELECT FROM codename.agent_certificates WHERE org_id=$1 AND ag
 	path := org + "/agents/" + ids.agent.String()
 	var node server.Agent
 	f.call(t, false, "GET", path, f.human, nil, 200, &node)
-	if node.Status == nil || node.Status.Quarantine == nil || work.ID(node.Status.Quarantine.IncidentId) != incident ||
-		node.Status.Quarantine.NewAddress != "2001:db8::1" {
+	if node.Status == nil || node.Status.IdentityQuarantine == nil || work.ID(node.Status.IdentityQuarantine.IncidentId) != incident ||
+		node.Status.IdentityQuarantine.IncomingConnection.RemoteAddress != "2001:db8::1" {
 		t.Fatalf("incident missing from agent status: %+v", node.Status)
 	}
-	body := server.QuarantineReleaseInput{IncidentId: server.UID(incident)}
+	body := server.AgentQuarantineReleaseInput{IncidentId: server.UID(incident)}
 	headers := map[string]string{"Idempotency-Key": rand.Text(), "Codename-Step-Up": strings.Repeat("A", 43)}
 	f.callHeaders(t, false, "POST", path+"/quarantine/release", f.human, body, headers, 403, nil)
 	encoded, err := plans.CanonicalInput(body)
@@ -521,10 +521,25 @@ WHERE NOT EXISTS (SELECT FROM codename.agent_certificates WHERE org_id=$1 AND ag
 	intent := ports.ActionIntent{Action: "releaseAgentQuarantine", Digest: sha256.Sum256(encoded),
 		Resource: ports.ScopedResource{Scope: f.scope.Ref(), Resource: work.ResourceRef{ID: ids.agent}}}
 	headers["Codename-Step-Up"] = f.fleetProof(t, intent, f.step+34)
-	stale := server.QuarantineReleaseInput{IncidentId: server.UID(newFixtureID(t))}
+	stale := server.AgentQuarantineReleaseInput{IncidentId: server.UID(newFixtureID(t))}
 	f.callHeaders(t, false, "POST", path+"/quarantine/release", f.human, stale, headers, 409, nil)
-	f.callHeaders(t, false, "POST", path+"/quarantine/release", f.human, body, headers, 204, nil)
-	f.callHeaders(t, false, "POST", path+"/quarantine/release", f.human, body, headers, 204, nil)
+	var operation, replay server.Operation
+	f.callHeaders(t, false, "POST", path+"/quarantine/release", f.human, body, headers, 200, &operation)
+	f.callHeaders(t, false, "POST", path+"/quarantine/release", f.human, body, headers, 200, &replay)
+	if operation.Metadata.Uid == (server.UID{}) || operation.Metadata.Uid != replay.Metadata.Uid ||
+		operation.Spec.Type != "releaseAgentQuarantine" || operation.Status == nil || operation.Status.Phase != "Succeeded" {
+		t.Fatalf("quarantine release and replay must return the same completed operation: %+v / %+v", operation, replay)
+	}
+	var stdout, stderr bytes.Buffer
+	f.runFleetCLI(t, &stdout, &stderr, bytes.NewReader([]byte(headers["Codename-Step-Up"])), []string{
+		"agent", "release-quarantine", ids.agent.String(), "--org-id", f.org.String(), "--incident-id", incident.String(),
+		"--idempotency-key", headers["Idempotency-Key"], "--step-up-stdin", "-o", "json",
+	})
+	var fromCLI server.Operation
+	require(t, json.Unmarshal(stdout.Bytes(), &fromCLI))
+	if fromCLI.Metadata.Uid != operation.Metadata.Uid {
+		t.Fatal("CLI replay returned a different operation")
+	}
 	f.assertQuarantineRelease(t, incident, "releaseAgentQuarantine")
 	var denied int
 	require(t, f.admin.QueryRow(f.ctx, `
@@ -556,13 +571,13 @@ WHERE org_id=$1 AND agent_id=$2`, f.org.String(), ids.agent.String())
 	path := org + "/enrollments/" + enrollment.String()
 	var status server.EnrollmentStatus
 	f.call(t, false, "GET", path, f.human, nil, 200, &status)
-	if status.Quarantine == nil || work.ID(status.Quarantine.IncidentId) != incident {
+	if status.IdentityQuarantine == nil || work.ID(status.IdentityQuarantine.IncidentId) != incident {
 		t.Fatalf("incident missing from return status: %+v", status)
 	}
 	body := server.EnrollmentApprovalInput{BaseGeneration: 1, Fingerprint: "sha256:" + work.Digest(digest).String()}
 	headers := map[string]string{"Idempotency-Key": rand.Text(), "Codename-Step-Up": strings.Repeat("A", 43)}
 	f.callHeaders(t, false, "POST", path+"/approve", f.human, body, headers, 409, nil)
-	body.IncidentId = new(server.UID(incident))
+	body.QuarantineIncidentId = new(server.UID(incident))
 	f.callHeaders(t, false, "POST", path+"/approve", f.human, body, headers, 403, nil)
 	encoded, err := plans.CanonicalInput(body)
 	require(t, err)
@@ -571,7 +586,7 @@ WHERE org_id=$1 AND agent_id=$2`, f.org.String(), ids.agent.String())
 	headers["Codename-Step-Up"] = f.fleetProof(t, intent, f.step+35)
 	status = server.EnrollmentStatus{}
 	f.callHeaders(t, false, "POST", path+"/approve", f.human, body, headers, 200, &status)
-	if status.Phase != "Approved" || status.Quarantine != nil {
+	if status.Phase != "Approved" || status.IdentityQuarantine != nil {
 		t.Fatalf("approval did not release quarantine: %+v", status)
 	}
 	f.assertQuarantineRelease(t, incident, "approveEnrollment")
@@ -583,7 +598,10 @@ func (f fleetFixture) assertQuarantineRelease(t *testing.T, incident work.ID, ac
 	require(t, f.admin.QueryRow(f.ctx, `
 SELECT count(*) FROM codename.agent_identity_quarantines q JOIN codename.mfa_consumptions m
     ON q.release_mfa_challenge_id=m.challenge_id
-WHERE q.org_id=$1 AND q.id=$2 AND q.released_at IS NOT NULL AND m.action=$3`,
+JOIN codename.operations o ON (o.org_id,o.id)=(q.org_id,q.release_operation_id)
+JOIN codename.change_plans p ON (p.org_id,p.id)=(o.org_id,o.plan_id)
+WHERE q.org_id=$1 AND q.incident_id=$2 AND q.released_at IS NOT NULL AND m.action=$3
+    AND o.action=$3 AND o.phase='Succeeded' AND o.scope_kind='organization' AND p.phase='Applied' `,
 		f.org.String(), incident.String(), action).Scan(&count))
 	if count != 1 {
 		t.Fatalf("expected one release bound to consumed MFA, got %d", count)

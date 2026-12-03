@@ -51,6 +51,10 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 		flags.Bool("dry-run", false, s.message("Generate a plan", "계획 생성"))
 	}
 	switch op.ID {
+	case "releaseAgentQuarantine":
+		flags.String("incident-id", "", s.message("Required quarantine incident ID", "필수 격리 사건 ID"))
+		flags.String("idempotency-key", "", s.message("Reuse a request key", "기존 요청 키 재사용"))
+		flags.Bool("step-up-stdin", false, s.message("Read a one-time step-up proof from stdin", "표준 입력에서 일회 MFA 증거 읽기"))
 	case "diffSpec":
 		flags.Bool("exit-code", false, s.message("Exit 10 when there are changes", "변경이 있으면 종료 코드 10 반환"))
 	case "streamOperation":
@@ -279,6 +283,9 @@ func (s *session) invoke(ctx context.Context, cmd *cobra.Command, op operation, 
 	}
 	if op.ID == "streamOperation" {
 		return s.wait(ctx, cmd, api, link, input, guard)
+	}
+	if op.ID == "releaseAgentQuarantine" {
+		return s.releaseQuarantine(ctx, cmd, api, input, guard)
 	}
 	response, err := op.call(ctx, api, input)
 	if err != nil {

@@ -31,6 +31,9 @@ func (s *IdentityStore) ApproveEnrollment(ctx context.Context, scope ports.Tenan
 		Resource: ports.ScopedResource{Scope: scope.Ref(), Resource: work.ResourceRef{ID: input.ID}}}
 	replayDigest := scopedEnrollmentDigest(input.ID, input.RequestDigest)
 	err := s.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		if err := lockQuarantineOrganization(ctx, tx.(*tenantTx)); err != nil {
+			return err
+		}
 		rows, err := NewPlanStore(s, nil).InTenant(tx)
 		if err != nil {
 			return err
@@ -43,7 +46,7 @@ func (s *IdentityStore) ApproveEnrollment(ctx context.Context, scope ports.Tenan
 		if !access.MFA {
 			return errcode.AUTH003
 		}
-		if err := s.approveEnrollmentOnce(ctx, tx, bound, stepUp, intent, input, trust, replayDigest); err != nil {
+		if err := s.approveEnrollmentOnce(ctx, tx, bound, stepUp, intent, input, trust, access.Generation, replayDigest); err != nil {
 			return err
 		}
 		values, err := bound.queries.ReadFleetEnrollments(ctx, sqlgen.ReadFleetEnrollmentsParams{
@@ -80,7 +83,7 @@ func scopedEnrollmentDigest(id work.ID, digest work.Digest) work.Digest {
 }
 
 func (s *IdentityStore) approveEnrollmentOnce(ctx context.Context, tx ports.TenantTx, rows *planRows, stepUp ports.StepUpAuthenticator,
-	intent ports.ActionIntent, input ports.EnrollmentDecision, trust work.Generation, digest work.Digest) error {
+	intent ports.ActionIntent, input ports.EnrollmentDecision, trust, policyGeneration work.Generation, digest work.Digest) error {
 	err := s.CheckTokenReplay(ctx, tx, enrollmentApproval, input.IdempotencyKey, digest)
 	if errors.Is(err, errcode.APPROVAL003) {
 		return nil
@@ -88,14 +91,14 @@ func (s *IdentityStore) approveEnrollmentOnce(ctx context.Context, tx ports.Tena
 	if err != nil {
 		return err
 	}
-	if err := s.recordEnrollmentApproval(ctx, tx, rows, stepUp, intent, input, trust); err != nil {
+	if err := s.recordEnrollmentApproval(ctx, tx, rows, stepUp, intent, input, trust, policyGeneration); err != nil {
 		return err
 	}
 	return s.RecordTokenReplay(ctx, tx, enrollmentApproval, input.IdempotencyKey, digest, input.ID)
 }
 
 func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.TenantTx, rows *planRows, stepUp ports.StepUpAuthenticator,
-	intent ports.ActionIntent, input ports.EnrollmentDecision, trust work.Generation) error {
+	intent ports.ActionIntent, input ports.EnrollmentDecision, trust, policyGeneration work.Generation) error {
 	target := postgresID(input.ID)
 	row, err := rows.queries.LockFleetEnrollment(ctx, sqlgen.LockFleetEnrollmentParams{OrgID: rows.org(), ID: target})
 	if err != nil {
@@ -128,7 +131,7 @@ func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.T
 		return errcode.PLAN002
 	}
 	if incident != (work.ID{}) {
-		if err := s.releaseQuarantine(ctx, tx, rows, row.AgentID.Bytes, incident, input.ID, input.Session.Subject,
+		if _, err := releaseQuarantine(ctx, rows, intent, row.AgentID.Bytes, incident, trust, policyGeneration,
 			receipt, "agent.identity.quarantine.release"); err != nil {
 			return err
 		}

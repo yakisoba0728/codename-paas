@@ -213,6 +213,9 @@ func (s *session) bind(ctx context.Context, cmd *cobra.Command, group []operatio
 		if _, option, ok := strings.Cut(op.Command, " --"); ok {
 			selector, _, _ = strings.Cut(option, " ")
 			variant = op
+		} else if op.ID == "releaseAgentQuarantine" {
+			op.paths = []string{"org-id", "agent-id"}
+			primary = op
 		} else if op.call != nil || op.ID == "applyChangePlan" || op.ID == "planSecretSet" {
 			primary = op
 		}

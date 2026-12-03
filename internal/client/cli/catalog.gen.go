@@ -1386,7 +1386,7 @@ var operations = []operation{
 		}},
 	{Operation: Operation{ID: "reauthenticate", Command: "auth reauth", Aliases: []string(nil), Transport: "", ExcludedReason: ""}},
 	{Operation: Operation{ID: "receiveGitHubWebhook", Command: "", Aliases: []string(nil), Transport: "", ExcludedReason: "외부 공급자가 전송하는 서명 웹훅"}},
-	{Operation: Operation{ID: "releaseAgentQuarantine", Command: "", Aliases: []string(nil), Transport: "", ExcludedReason: "사람 MFA 증명은 REST 클라이언트에서 제시"}},
+	{Operation: Operation{ID: "releaseAgentQuarantine", Command: "agent release-quarantine", Aliases: []string(nil), Transport: "", ExcludedReason: ""}},
 	{Operation: Operation{ID: "revokeToken", Command: "token revoke", Aliases: []string(nil), Transport: "", ExcludedReason: ""}},
 	{Operation: Operation{ID: "startLogin", Command: "auth login", Aliases: []string{"login"}, Transport: "", ExcludedReason: ""}},
 	{Operation: Operation{ID: "startStepUp", Command: "auth reauth", Aliases: []string(nil), Transport: "", ExcludedReason: ""}},

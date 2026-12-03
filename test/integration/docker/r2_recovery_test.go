@@ -190,7 +190,7 @@ func (f *r2Fixture) assertQuarantined() {
 func (f *r2Fixture) releaseQuarantine() {
 	f.t.Helper()
 	var rawID string
-	f.query("SELECT id::text FROM agent_identity_quarantines WHERE agent_id=$1 AND released_at IS NULL", &rawID, r2Agent)
+	f.query("SELECT incident_id::text FROM agent_identity_quarantines WHERE agent_id=$1 AND released_at IS NULL", &rawID, r2Agent)
 	actor := must(model.NewSubject(ports.SubjectID(r2ID(r2Approver)), model.SubjectHuman))
 	installation := r2ID(r2Installation)
 	scope := must(model.NewTenantScope(actor, work.ScopeOrganization, model.ScopeRef{
@@ -217,18 +217,19 @@ VALUES ($1,$2,'releaseAgentQuarantine',sha256('intent'::bytea),$3,$4,sha256($1::
 		Agent: r2ID(r2Agent), Incident: r2ID(rawID), Session: session,
 		RequestDigest: work.Digest{1}, IdempotencyKey: "quarantine-test",
 	}
-	err := backend.ReleaseAgentQuarantine(ctx, scope, consumption, input)
+	_, err := backend.ReleaseAgentQuarantine(ctx, scope, consumption, input)
 	if !errors.Is(err, errcode.AUTH003) {
 		f.t.Fatalf("release without MFA: %v", err)
 	}
 	other := input
 	other.Incident, other.Proof = must((id.Random{}).New()), proof
-	err = backend.ReleaseAgentQuarantine(ctx, scope, consumption, other)
+	_, err = backend.ReleaseAgentQuarantine(ctx, scope, consumption, other)
 	if !errors.Is(err, errcode.PLAN003) {
 		f.t.Fatalf("release with stale incident: %v", err)
 	}
 	input.Proof = proof
-	check(f.t, backend.ReleaseAgentQuarantine(ctx, scope, consumption, input))
+	_, err = backend.ReleaseAgentQuarantine(ctx, scope, consumption, input)
+	check(f.t, err)
 }
 
 type quarantineProof struct {

@@ -347,13 +347,17 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	if err := configureReleaseAPI(&deps, &releaseDeps); err != nil {
 		return err
 	}
+	return serveReleaseRuntime(ctx, output, config, deps, releaseDeps)
+}
+
+func serveReleaseRuntime(ctx context.Context, output io.Writer, config APIConfig, deps APIDependencies, releases ReleaseDependencies) error {
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
-	server, err := StartReleaseAPI(run, config, deps, releaseDeps)
+	server, err := StartReleaseAPI(run, config, deps, releases)
 	if err != nil {
 		return err
 	}
-	lookup, err := configuredEnrollmentLookup(run, store, env.installation)
+	lookup, err := configuredEnrollmentLookup(run, releases.Store, releases.Installation)
 	if err != nil {
 		cancel()
 		return errors.Join(err, server.Wait())
