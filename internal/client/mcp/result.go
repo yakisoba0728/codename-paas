@@ -84,7 +84,7 @@ func (t tool) result(response apiResponse, args object, problem *jsonschema.Reso
 	}
 	switch {
 	case response.status == t.status && response.media == jsonMedia:
-		if !validSchema(t.output, payload) {
+		if !validSchema(t.output, payload) || !sanitize(payload) {
 			return nil, internalError()
 		}
 		if t.ID == "getAppLogs" {
@@ -94,6 +94,9 @@ func (t tool) result(response apiResponse, args object, problem *jsonschema.Reso
 		if budget.project(payload, t.MCP.Name) && t.ID == "getAppLogs" {
 			payload["truncated"] = true
 		}
+		if !validSchema(t.output, payload) {
+			return nil, internalError()
+		}
 		return &mcpsdk.CallToolResult{StructuredContent: payload}, nil
 	case response.status >= 400 && response.media == problemMedia:
 		return problemResult(payload, response.status, problem)
@@ -102,8 +105,35 @@ func (t tool) result(response apiResponse, args object, problem *jsonschema.Reso
 	}
 }
 
+// sanitize strips terminal and control text and masks credentials in every returned string.
+// A key that would change is rejected rather than renamed.
+func sanitize(node any) bool {
+	switch value := node.(type) {
+	case object:
+		for key, child := range value {
+			if redactText(key, maxAPIResponse) != key {
+				return false
+			}
+			if text, ok := child.(string); ok {
+				value[key] = redactText(text, maxAPIResponse)
+			} else if !sanitize(child) {
+				return false
+			}
+		}
+	case []any:
+		for i, child := range value {
+			if text, ok := child.(string); ok {
+				value[i] = redactText(text, maxAPIResponse)
+			} else if !sanitize(child) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func problemResult(payload object, status int, schema *jsonschema.Resolved) (*mcpsdk.CallToolResult, error) {
-	if payload["status"] != json.Number(strconv.Itoa(status)) || !validSchema(schema, payload) {
+	if payload["status"] != json.Number(strconv.Itoa(status)) || !validSchema(schema, payload) || !sanitize(payload) {
 		return nil, internalError()
 	}
 	for _, key := range []string{"title", "detail"} {

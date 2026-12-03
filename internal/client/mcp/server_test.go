@@ -301,3 +301,34 @@ func TestCatalogRegistersReadToolsOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestResultSanitizesEveryString(t *testing.T) {
+	tools, problem, err := loadCatalog(bytes.NewReader(testSpec(t)), []string{"read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var operation tool
+	for _, tool := range tools {
+		if tool.ID == "getOperation" {
+			operation = tool
+		}
+	}
+	canary := "cdn_ai_synthetic_canary_value"
+	body := `{"status":{"problem":{"detail":"\u001b[31mtoken=` + canary + `‮"},"conditions":["\u0007ok",{"message":"` + canary + `"}]}}`
+	result, err := operation.result(apiResponse{200, jsonMedia, []byte(body)}, nil, problem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), canary) || strings.ContainsAny(string(data), "\x1b\x07‮") ||
+		!strings.Contains(string(data), `"ok"`) {
+		t.Fatalf("정제되지 않은 출력: %s", data)
+	}
+	forged := apiResponse{200, jsonMedia, []byte(`{"labels":{"a\u001b[2Jb":"x"}}`)}
+	if _, err := operation.result(forged, nil, problem); err == nil {
+		t.Fatal("제어 문자를 담은 키 수락")
+	}
+}
