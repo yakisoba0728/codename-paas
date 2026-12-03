@@ -199,51 +199,74 @@ func (c sessionConfig) stageReturn(path string, fingerprint work.Digest, key ed2
 
 func (c sessionConfig) proveReturn(ctx context.Context, intake *agentwire.EnrollmentClient, identity *agentwire.ReturnIdentity,
 	challenge *agentwire.ReturnChallenge, csr []byte, key *ecdh.PrivateKey, signing ed25519.PrivateKey) (*agentwire.ReturnResponse, error) {
-	id, err := work.ParseID(challenge.ChallengeId)
-	if err != nil || len(challenge.Nonce) != 32 || len(challenge.SealingEphemeralPublicKey) != 32 || challenge.GetExpiresAt().CheckValid() != nil {
-		return nil, session.ErrAuthority
-	}
-	public := [32]byte(key.PublicKey().Bytes())
-	digest := sha256.Sum256(public[:])
-	body, err := workcodec.SealBindingSigningInput(workcodec.SealBinding{
+	proof, err := proveSeal(workcodec.SealBinding{
 		Mode: workcodec.SealReturn, InstallationID: c.InstallationID, OrganizationID: c.OrganizationID, TargetID: c.TargetID, AgentID: c.AgentID,
 		EnrollmentGeneration: work.Generation(c.EnrollmentGeneration), TrustGeneration: work.Generation(c.TrustGeneration),
-		IdentityKeyDigest: sha256.Sum256(signing.Public().(ed25519.PublicKey)), DeliveryPublicKey: public, DeliveryKeyID: digest,
-		Challenge: workcodec.SealChallenge{ID: id, Nonce: [32]byte(challenge.Nonce), ExpiresAt: challenge.ExpiresAt.AsTime(),
-			EphemeralPublicKey: [32]byte(challenge.SealingEphemeralPublicKey)},
-	})
-	if err != nil {
-		return nil, err
-	}
-	possession, err := returnPossession(key, challenge, body)
+	}, sealChallenge{challenge.ChallengeId, challenge.Nonce, challenge.SealingEphemeralPublicKey, challenge.GetExpiresAt()}, key, signing)
 	if err != nil {
 		return nil, err
 	}
 	return intake.Return(ctx, &agentwire.ReturnRequest{Input: &agentwire.ReturnRequestProof{Proof: &agentwire.ReturnProof{
-		Identity: identity, ChallengeId: challenge.ChallengeId, CsrDer: csr, DeliveryPublicKey: public[:],
-		DeliveryKeyId: digest[:], DeliveryKeyProof: possession, DeliveryIdentitySignature: ed25519.Sign(signing, body),
+		Identity: identity, ChallengeId: challenge.ChallengeId, CsrDer: csr, DeliveryPublicKey: proof.public[:],
+		DeliveryKeyId: proof.keyID[:], DeliveryKeyProof: proof.possession, DeliveryIdentitySignature: proof.signature,
 	}}})
 }
 
-func returnPossession(key *ecdh.PrivateKey, challenge *agentwire.ReturnChallenge, body []byte) ([]byte, error) {
-	ephemeral, err := ecdh.X25519().NewPublicKey(challenge.SealingEphemeralPublicKey)
+// sealChallenge is the signer challenge that the enrollment and return responses carry.
+type sealChallenge struct {
+	id               string
+	nonce, ephemeral []byte
+	expires          interface {
+		CheckValid() error
+		AsTime() time.Time
+	}
+}
+
+type sealProof struct {
+	public                [32]byte
+	keyID                 work.Digest
+	possession, signature []byte
+}
+
+// proveSeal binds the delivery key to the challenge with the identity signature and the possession MAC (D-069).
+func proveSeal(binding workcodec.SealBinding, challenge sealChallenge, key *ecdh.PrivateKey, signing ed25519.PrivateKey) (sealProof, error) {
+	id, err := work.ParseID(challenge.id)
+	if err != nil || len(challenge.nonce) != 32 || len(challenge.ephemeral) != 32 || challenge.expires.CheckValid() != nil {
+		return sealProof{}, session.ErrAuthority
+	}
+	proof := sealProof{public: [32]byte(key.PublicKey().Bytes())}
+	proof.keyID = sha256.Sum256(proof.public[:])
+	binding.IdentityKeyDigest = sha256.Sum256(signing.Public().(ed25519.PublicKey))
+	binding.DeliveryPublicKey, binding.DeliveryKeyID = proof.public, proof.keyID
+	binding.Challenge = workcodec.SealChallenge{ID: id, Nonce: [32]byte(challenge.nonce), ExpiresAt: challenge.expires.AsTime(),
+		EphemeralPublicKey: [32]byte(challenge.ephemeral)}
+	body, err := workcodec.SealBindingSigningInput(binding)
 	if err != nil {
-		return nil, err
+		return sealProof{}, err
+	}
+	ephemeral, err := ecdh.X25519().NewPublicKey(challenge.ephemeral)
+	if err != nil {
+		return sealProof{}, err
 	}
 	shared, err := key.ECDH(ephemeral)
 	if err != nil {
-		return nil, err
+		return sealProof{}, err
 	}
 	defer clear(shared)
-	material, err := hkdf.Key(sha256.New, shared, challenge.Nonce, "codename.agent.v1/sealing-key-pop/1", sha256.Size)
+	material, err := hkdf.Key(sha256.New, shared, challenge.nonce, "codename.agent.v1/sealing-key-pop/1", sha256.Size)
 	if err != nil {
-		return nil, err
+		return sealProof{}, err
 	}
 	defer clear(material)
 	hash := sha256.Sum256(body)
 	mac := hmac.New(sha256.New, material)
 	_, _ = mac.Write(hash[:])
-	return mac.Sum(nil), nil
+	proof.possession, proof.signature = mac.Sum(nil), ed25519.Sign(signing, body)
+	return proof, nil
+}
+
+func (c sessionConfig) nodeURI(agent work.ID, generation uint64) string {
+	return fmt.Sprintf("urn:codename:node:%s:%s:%s:%s:%d:%d", c.InstallationID, c.OrganizationID, agent, c.TargetID, generation, c.TrustGeneration)
 }
 
 func (c sessionConfig) commitReturn(current tls.Certificate, key ed25519.PrivateKey, seal *ecdh.PrivateKey, result *agentwire.EnrollmentResult) error {
@@ -254,8 +277,7 @@ func (c sessionConfig) commitReturn(current tls.Certificate, key ed25519.Private
 		!bytes.Equal(result.DeliveryKeyId, keyID[:]) || result.GetCertificateExpiresAt().CheckValid() != nil {
 		return session.ErrAuthority
 	}
-	uri := fmt.Sprintf("urn:codename:node:%s:%s:%s:%s:%d:%d", c.InstallationID, c.OrganizationID, c.AgentID, c.TargetID, next, c.TrustGeneration)
-	pem, err := validateCertificateReplacement(current, key.Public().(ed25519.PublicKey), uri, result.CertificateChainDer, result.CertificateExpiresAt.AsTime())
+	pem, err := validateCertificateReplacement(current, key.Public().(ed25519.PublicKey), c.nodeURI(c.AgentID, next), result.CertificateChainDer, result.CertificateExpiresAt.AsTime())
 	if err != nil {
 		return err
 	}
