@@ -246,7 +246,8 @@ VALUES ($1,$2,1,1,1,$3,$4,'builder',$2,1,1,sha256('build'),sha256($2::uuid::text
 VALUES ($1,$2,1,1,'fixture',decode(repeat('00',64),'hex'))`, org, op)
 	f.exec(t, `INSERT INTO codename.work_receipts(org_id,operation_id,step_no,work_digest,sequence_no,attempt,
 agent_id,target_id,phase,observed_generation,report_counter,report_content_digest,report_digest,report_signing_bytes,report_key_id,report_signature)
-VALUES ($1,$2,1,sha256('build'),1,1,$3,$4,'Completed',1,1,sha256('report'),sha256('report'),'report','fixture',decode(repeat('00',64),'hex'))`, org, op, agent, target)
+VALUES ($1,$2,1,sha256('build'),1,1,$3,$4,'Accepted',1,1,sha256('accepted'),sha256('accepted'),'accepted','fixture',decode(repeat('00',64),'hex')),
+       ($1,$2,1,sha256('build'),1,1,$3,$4,'Completed',1,2,sha256('completed'),sha256('completed'),'completed','fixture',decode(repeat('00',64),'hex'))`, org, op, agent, target)
 	f.exec(t, `INSERT INTO codename.verified_builder_evidence(org_id,id,source_id,operation_id,step_no,sequence_no,approved_ref,verified_commit,image_digest)
 VALUES ($1,$2,$3,$4,1,1,$5,$6,sha256('fresh build'))`, org, evidence.String(), f.source.String(), op,
 		string(job.Source.Git.Revision.Ref), job.Source.Git.Revision.Commit)

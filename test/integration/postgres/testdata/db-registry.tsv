@@ -111,4 +111,4 @@ users|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codena
 verified_builder_evidence|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:INSERT:*;codename_signer:SELECT:*
 volume_claims|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:access_mode,environment_id,generation,id,name,org_id,project_id,server_id,size_bytes;codename_worker:SELECT:*
 webhook_deliveries|조직|codename_api:INSERT:delivery_id,event_type,org_id,raw_body,signature_header,source_id;codename_backup:SELECT:*;codename_worker:DELETE:*;codename_worker:SELECT:*;codename_worker:UPDATE:processed_at,verified
-work_receipts|조직|codename_api:SELECT:operation_id,org_id,sequence_no,step_no,target_id;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*
+work_receipts|조직|codename_api:SELECT:operation_id,org_id,phase,sequence_no,step_no,target_id;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*

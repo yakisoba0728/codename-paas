@@ -115,5 +115,11 @@ WHERE app.org_id = $1 AND app.project_id = $2 AND app.environment_id = $3 AND ap
     AND head.source_ref = CASE WHEN left(src.approved_branch, 11) = 'refs/heads/' THEN src.approved_branch
         ELSE 'refs/heads/' || src.approved_branch END
     AND head.head_sha = sqlc.arg(commit_sha)::text AND r.source_sha = head.head_sha
-    AND (artifact.source_sha = head.head_sha OR r.verified_build_ref IS NOT NULL) AND artifact.registry_id = app.registry_id
+    AND artifact.registry_id = app.registry_id
+    AND ((r.verified_build_ref IS NULL AND artifact.source_sha = head.head_sha) OR EXISTS (
+        SELECT FROM verified_builder_evidence evidence
+        WHERE (evidence.org_id, evidence.id) = (r.org_id, r.verified_build_ref)
+          AND (evidence.source_id, evidence.approved_ref, evidence.verified_commit, evidence.image_digest)
+            = (src.id, head.source_ref, head.head_sha, artifact.digest)
+    ))
 ORDER BY r.created_at DESC, r.id DESC LIMIT 1;

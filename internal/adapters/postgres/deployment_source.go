@@ -68,7 +68,7 @@ func (db *tenantTx) deploymentSource(ctx context.Context, app work.ID, row sqlge
 			return ports.DeploymentSource{}, errcode.REQ006
 		}
 	} else {
-		if input.Git == nil || !row.SourceID.Valid || row.SourceGeneration <= 0 {
+		if input.Git == nil || !row.SourceID.Valid || row.SourceGeneration <= 0 || !row.SourceUsable {
 			return ports.DeploymentSource{}, errcode.RUN002
 		}
 		git, err := db.deploymentGitSource(ctx, row, *input.Git)

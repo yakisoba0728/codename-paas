@@ -2,7 +2,10 @@
 SELECT app.spec, app.spec_digest::bytea, app.registry_id, registry.generation::bigint AS registry_generation,
     registry.origin, registry.repository, registry.pull_version_id, registry.push_version_id,
     app.source_id, src.generation::bigint AS source_generation, src.github_installation_id, src.repository_id,
-    src.private_key_version_id, src.approved_branch
+    src.private_key_version_id, src.approved_branch,
+    EXISTS (SELECT FROM secret_versions v JOIN secret_refs ref ON (ref.org_id, ref.id) = (v.org_id, v.secret_id)
+        WHERE (v.org_id, v.id) = (src.org_id, src.private_key_version_id) AND v.purpose = 'source-key'
+            AND v.revoked_at IS NULL AND ref.archived_at IS NULL AND NOT ref.needs_review) AS source_usable
 FROM applications app
 JOIN registry_accounts registry ON (registry.org_id, registry.id) = (app.org_id, app.registry_id)
 LEFT JOIN source_connections src ON (src.org_id, src.id) = (app.org_id, app.source_id)
@@ -57,6 +60,7 @@ SELECT evidence.id, evidence.source_id, evidence.approved_ref, evidence.verified
 FROM verified_builder_evidence evidence
 JOIN work_receipts receipt ON (receipt.org_id, receipt.operation_id, receipt.step_no, receipt.sequence_no)
     = (evidence.org_id, evidence.operation_id, evidence.step_no, evidence.sequence_no)
+    AND receipt.phase = evidence.receipt_phase
 JOIN targets t ON (t.org_id, t.id) = (receipt.org_id, receipt.target_id)
 WHERE evidence.org_id = $1 AND evidence.operation_id = $2
 ORDER BY evidence.id LIMIT 2;
@@ -68,7 +72,13 @@ JOIN revision_artifacts link ON (link.org_id, link.revision_id) = (r.org_id, r.i
 WHERE r.org_id = $1 AND r.application_id = $2 AND r.spec_digest = sqlc.arg(spec_digest)::bytea
   AND link.artifact_id = sqlc.arg(artifact_id)
   AND r.source_sha IS NOT DISTINCT FROM sqlc.narg(source_sha)::text
-  AND (sqlc.narg(build_ref)::uuid IS NULL OR r.verified_build_ref IS NOT NULL)
+  AND (sqlc.narg(build_ref)::uuid IS NULL OR EXISTS (
+      SELECT FROM verified_builder_evidence prior
+      JOIN verified_builder_evidence approved ON approved.org_id = prior.org_id AND approved.id = sqlc.narg(build_ref)
+      WHERE prior.org_id = r.org_id AND prior.id = r.verified_build_ref
+        AND (prior.source_id, prior.approved_ref, prior.verified_commit, prior.image_digest)
+          = (approved.source_id, approved.approved_ref, approved.verified_commit, approved.image_digest)
+  ))
   AND (SELECT coalesce(jsonb_agg(jsonb_build_array(s.service_id, s.version_id, s.purpose)
         ORDER BY s.service_id, s.version_id, s.purpose), '[]'::jsonb)
     FROM revision_secrets s WHERE (s.org_id, s.revision_id) = (r.org_id, r.id)) = sqlc.arg(secrets)::jsonb
