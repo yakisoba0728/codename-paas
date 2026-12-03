@@ -76,9 +76,9 @@ func (BackupConfiguration) Evaluate(ctx context.Context, tx ports.TenantTx, acti
 	if err != nil {
 		return PlanEvaluation{}, err
 	}
-	db.backupConfigBase = new(work.Generation(review.base))
+	db.backupConfigBase = new(work.Generation(unsignedCounter(review.base)))
 	db.backupConfigDiff = &diff
-	resource.Resource.Generation = work.Generation(review.current)
+	resource.Resource.Generation = work.Generation(unsignedCounter(review.current))
 	payload, err := json.Marshal(diff)
 	rule, _ := policy.Lookup(action)
 	return PlanEvaluation{
@@ -118,7 +118,7 @@ func (s BackupConfiguration) Apply(ctx context.Context, tx ports.TenantTx, plan 
 	if err != nil {
 		return err
 	}
-	if review.current != review.base || work.Generation(review.current) != plan.BaseGeneration {
+	if review.current != review.base || work.Generation(unsignedCounter(review.current)) != plan.BaseGeneration {
 		return errcode.PLAN003
 	}
 	// Use the accepted plan ID as the immutable identity of a newly created row.

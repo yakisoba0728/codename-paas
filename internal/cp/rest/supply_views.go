@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"math"
 	"strconv"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
@@ -8,6 +9,13 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
+
+func supplyGeneration(generation work.Generation) int64 {
+	if generation > math.MaxInt64 {
+		return 0
+	}
+	return int64(generation)
+}
 
 func buildPoolView(org server.UID, r ports.BuildPoolRecord) server.BuildPool {
 	refs := make([]server.UID, 0, len(r.Servers))
@@ -17,7 +25,7 @@ func buildPoolView(org server.UID, r ports.BuildPoolRecord) server.BuildPool {
 	return server.BuildPool{
 		ApiVersion: server.CodenameExamplev1alpha1, Kind: "BuildPool",
 		Metadata: server.OrganizationMetadata{Org: org, Uid: server.UID(r.ID), Name: r.Name,
-			Generation: int64(r.Generation), ResourceVersion: strconv.FormatUint(uint64(r.Generation), 10),
+			Generation: supplyGeneration(r.Generation), ResourceVersion: strconv.FormatUint(uint64(r.Generation), 10),
 			CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt},
 		Spec: server.BuildPoolSpec{Architecture: server.BuildPoolSpecArchitecture(r.Architecture),
 			MaxConcurrent: r.MaxConcurrent, ServerRefs: refs},
@@ -50,7 +58,12 @@ func sourceView(r ports.SourceRecord) server.GitHubSourceSummary {
 }
 
 func secretView(org work.ID, r ports.SecretRecord) server.SecretRef {
-	status := &server.SecretRefStatus{ObservedGeneration: int(r.Generation), Phase: server.CommonPhasePending,
+	metadataGeneration := supplyGeneration(r.Generation)
+	var observed int
+	if metadataGeneration <= math.MaxInt {
+		observed = int(metadataGeneration)
+	}
+	status := &server.SecretRefStatus{ObservedGeneration: observed, Phase: server.CommonPhasePending,
 		NeedsReview: &r.NeedsReview, Conditions: []server.Condition{}}
 	if len(r.Applications) != 0 {
 		usedBy := make([]server.SubjectRef, 0, len(r.Applications))
@@ -68,7 +81,7 @@ func secretView(org work.ID, r ports.SecretRecord) server.SecretRef {
 	return server.SecretRef{
 		ApiVersion: server.CodenameExamplev1alpha1, Kind: "SecretRef",
 		Metadata: server.ScopedMetadata{Org: supplyID(org), Project: supplyID(r.Project), Environment: supplyID(r.Environment),
-			Uid: server.UID(r.ID), Name: r.ID.String(), Generation: int64(r.Generation),
+			Uid: server.UID(r.ID), Name: r.ID.String(), Generation: metadataGeneration,
 			ResourceVersion: strconv.FormatUint(uint64(r.Generation), 10), CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt},
 		Spec: server.SecretRefSpec{Key: r.Name, Version: status.Version}, Status: status,
 	}

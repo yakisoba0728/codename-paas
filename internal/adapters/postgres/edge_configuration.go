@@ -153,7 +153,7 @@ func (s EdgeConfiguration) Evaluate(ctx context.Context, tx ports.TenantTx, acti
 		expected: work.Generation(expected), subjectKind: subject.kind,
 		differences: []ports.PlanDifferenceRecord{{Component: subject.kind + "/" + subject.name, Change: change}},
 	}
-	resource.Resource.Generation = work.Generation(subject.generation)
+	resource.Resource.Generation = work.Generation(unsignedCounter(subject.generation))
 	return PlanEvaluation{Resource: resource, SubjectName: subject.name, Risk: model.RiskSensitive,
 		Changes: []plans.ChangeUnit{{Target: subject.id, Transition: action}}}, nil
 }
@@ -318,7 +318,7 @@ func evaluateNotificationTest(ctx context.Context, db *tenantTx, resource ports.
 		expected: work.Generation(request.BaseGeneration), subjectKind: "notification",
 		differences: []ports.PlanDifferenceRecord{{Component: "notificationTest", Reference: target, Change: "add"}},
 	}
-	resource.Resource.Generation = work.Generation(row.Generation)
+	resource.Resource.Generation = work.Generation(unsignedCounter(row.Generation))
 	return PlanEvaluation{Resource: resource, SubjectName: row.Name, Risk: model.RiskSensitive,
 		Changes: []plans.ChangeUnit{{Target: target, Transition: "planNotificationTest"}}}, nil
 }
