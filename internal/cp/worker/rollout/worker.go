@@ -3,6 +3,7 @@ package rollout
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"github.com/codename-dev/codename/internal/domain/placement"
@@ -169,4 +170,29 @@ func DeleteUnusedImage(ctx context.Context, store ImageStore, deleter ImageDelet
 		}
 		return deleter.Delete(ctx, digest)
 	})
+}
+
+// ImageGC enumerates registry-owned deletion candidates. ImageStore must recheck
+// all rollout and runtime references under its digest lock at deletion time.
+type ImageGC struct {
+	Candidates func(context.Context) ([]work.Digest, error)
+	Store      ImageStore
+	Registry   ImageDeleter
+}
+
+func (g ImageGC) Run(ctx context.Context) error {
+	if g.Candidates == nil || g.Store == nil || g.Registry == nil {
+		return errcode.REQ006
+	}
+	candidates, err := g.Candidates(ctx)
+	if err != nil {
+		return err
+	}
+	for _, digest := range candidates {
+		err := DeleteUnusedImage(ctx, g.Store, g.Registry, digest)
+		if err != nil && !errors.Is(err, errcode.RES002) {
+			return err
+		}
+	}
+	return nil
 }

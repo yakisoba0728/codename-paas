@@ -25,13 +25,14 @@ const (
 )
 
 type RiverConfig struct {
-	JobTimeout           time.Duration
-	RescueStuckJobsAfter time.Duration
-	PollInterval         time.Duration
-	Concurrency          int
-	Logger               *slog.Logger
-	RetainWebhooks       func(context.Context) error
-	ProcessWebhooks      func(context.Context) error
+	JobTimeout            time.Duration
+	RescueStuckJobsAfter  time.Duration
+	PollInterval          time.Duration
+	Concurrency           int
+	Logger                *slog.Logger
+	RetainWebhooks        func(context.Context) error
+	ProcessWebhooks       func(context.Context) error
+	CollectRegistryImages func(context.Context) error
 }
 
 type River struct {
@@ -115,12 +116,16 @@ func (r *River) Consume(ctx context.Context, handler ports.DispatchHandler) erro
 	river.AddWorker(workers, stepWorker{handle: handler})
 	var periodic []*river.PeriodicJob
 	if r.config.RetainWebhooks != nil {
-		river.AddWorker(workers, webhookRetentionWorker{run: r.config.RetainWebhooks})
-		periodic = append(periodic, webhookInterval(time.Hour, webhookRetention{}))
+		river.AddWorker(workers, periodicWorker[webhookRetention]{run: r.config.RetainWebhooks})
+		periodic = append(periodic, periodicInterval(time.Hour, webhookRetention{}))
 	}
 	if r.config.ProcessWebhooks != nil {
-		river.AddWorker(workers, webhookProcessWorker{run: r.config.ProcessWebhooks})
-		periodic = append(periodic, webhookInterval(5*time.Second, webhookProcess{}))
+		river.AddWorker(workers, periodicWorker[webhookProcess]{run: r.config.ProcessWebhooks})
+		periodic = append(periodic, periodicInterval(5*time.Second, webhookProcess{}))
+	}
+	if r.config.CollectRegistryImages != nil {
+		river.AddWorker(workers, periodicWorker[registryCollection]{run: r.config.CollectRegistryImages})
+		periodic = append(periodic, periodicInterval(24*time.Hour, registryCollection{}))
 	}
 	client, err := river.NewClient(r.driver, &river.Config{
 		Schema: schema, Logger: r.config.Logger, Workers: workers, PeriodicJobs: periodic,
@@ -173,35 +178,27 @@ type webhookRetention struct{}
 
 func (webhookRetention) Kind() string { return "webhook.retention" }
 
-type webhookRetentionWorker struct {
-	river.WorkerDefaults[webhookRetention]
-	run func(context.Context) error
-}
-
-func (w webhookRetentionWorker) Work(ctx context.Context, _ *river.Job[webhookRetention]) error {
-	if err := w.run(ctx); err != nil {
-		return errcode.Of(err)
-	}
-	return nil
-}
-
 type webhookProcess struct{}
 
 func (webhookProcess) Kind() string { return "webhook.process" }
 
-type webhookProcessWorker struct {
-	river.WorkerDefaults[webhookProcess]
+type registryCollection struct{}
+
+func (registryCollection) Kind() string { return "registry.collect" }
+
+type periodicWorker[T river.JobArgs] struct {
+	river.WorkerDefaults[T]
 	run func(context.Context) error
 }
 
-func (w webhookProcessWorker) Work(ctx context.Context, _ *river.Job[webhookProcess]) error {
+func (w periodicWorker[T]) Work(ctx context.Context, _ *river.Job[T]) error {
 	if err := w.run(ctx); err != nil {
 		return errcode.Of(err)
 	}
 	return nil
 }
 
-func webhookInterval(period time.Duration, args river.JobArgs) *river.PeriodicJob {
+func periodicInterval(period time.Duration, args river.JobArgs) *river.PeriodicJob {
 	return river.NewPeriodicJob(river.PeriodicInterval(period), func() (river.JobArgs, *river.InsertOpts) {
 		return args, &river.InsertOpts{UniqueOpts: river.UniqueOpts{ByPeriod: period}}
 	}, &river.PeriodicJobOpts{RunOnStart: true})

@@ -9,6 +9,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/queue"
 	"github.com/codename-dev/codename/internal/cp/worker"
 	"github.com/codename-dev/codename/internal/cp/worker/providers"
+	"github.com/codename-dev/codename/internal/cp/worker/rollout"
 	"github.com/codename-dev/codename/internal/cp/worker/supply"
 	"github.com/codename-dev/codename/internal/domain/operations"
 	"github.com/codename-dev/codename/internal/model"
@@ -33,6 +34,7 @@ type WorkerDependencies struct {
 	Dispatch        func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
 	ResolveProvider func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake) (providers.Effect, error)
 	GitHub          *supply.Webhooks
+	RegistryGC      *rollout.ImageGC
 }
 
 func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies) error {
@@ -64,6 +66,9 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		riverConfig.ProcessWebhooks = func(ctx context.Context) error {
 			return store.ProcessGitHubBatches(ctx, postgres.VerifyGitHubDelivery(hooks.Verify))
 		}
+	}
+	if deps.RegistryGC != nil {
+		riverConfig.CollectRegistryImages = deps.RegistryGC.Run
 	}
 	dispatcher, err := queue.NewRiver(store.QueuePool(), store.DispatchBinder, riverConfig)
 	if err != nil {
