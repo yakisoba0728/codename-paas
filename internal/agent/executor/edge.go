@@ -51,20 +51,23 @@ func (b EdgeRouteBinder) route(wire *workcodec.SignedEnvelope) (runtime.EdgeRout
 	intent := runtime.RouteIntent{Resource: ref, Hostname: runtime.ApprovedHostname(input.GetHost())}
 	for _, endpoint := range input.GetBackends() {
 		ip, err := netip.ParseAddr(endpoint.GetPrivateAddress())
-		if err != nil || !validate.PrivateBackendIP(ip) || endpoint.GetPort() == 0 || endpoint.GetPort() > math.MaxUint16 ||
-			!slices.Contains(b.Peers, netip.AddrPortFrom(ip, uint16(endpoint.GetPort()))) {
+		port, valid := boundedUint16(endpoint.GetPort())
+		if err != nil || !validate.PrivateBackendIP(ip) || !valid || port == 0 ||
+			!slices.Contains(b.Peers, netip.AddrPortFrom(ip, port)) {
 			return runtime.EdgeRoute{}, workcodec.ErrWorkDenied
 		}
-		backend := runtime.ApprovedEndpoint{Host: ip.String(), Port: uint16(endpoint.GetPort())}
+		backend := runtime.ApprovedEndpoint{Host: ip.String(), Port: port}
 		if health := endpoint.GetHealth(); health != nil {
-			if health.GetKind() != workcodec.HTTPProbe || health.GetPort() > math.MaxUint16 ||
-				health.GetHttpSuccessMin() > math.MaxUint16 || health.GetHttpSuccessMax() > math.MaxUint16 ||
-				!allowedProbePort(b.Peers, ip, uint16(health.GetPort())) {
+			probePort, validPort := boundedUint16(health.GetPort())
+			successMin, validMin := boundedUint16(health.GetHttpSuccessMin())
+			successMax, validMax := boundedUint16(health.GetHttpSuccessMax())
+			if health.GetKind() != workcodec.HTTPProbe || !validPort || !validMin || !validMax ||
+				!allowedProbePort(b.Peers, ip, probePort) {
 				return runtime.EdgeRoute{}, workcodec.ErrWorkDenied
 			}
 			backend.Health = runtime.BackendHealth{
-				Kind: runtime.ProbeHTTP, Port: uint16(health.GetPort()), Path: health.GetPath(),
-				SuccessMin: uint16(health.GetHttpSuccessMin()), SuccessMax: uint16(health.GetHttpSuccessMax()),
+				Kind: runtime.ProbeHTTP, Port: probePort, Path: health.GetPath(),
+				SuccessMin: successMin, SuccessMax: successMax,
 				Interval: time.Duration(health.GetIntervalMillis()) * time.Millisecond,
 				Timeout:  time.Duration(health.GetTimeoutMillis()) * time.Millisecond, Weak: health.GetWeak(),
 			}
@@ -76,4 +79,11 @@ func (b EdgeRouteBinder) route(wire *workcodec.SignedEnvelope) (runtime.EdgeRout
 
 func allowedProbePort(peers []netip.AddrPort, ip netip.Addr, port uint16) bool {
 	return port == 0 || slices.Contains(peers, netip.AddrPortFrom(ip, port))
+}
+
+func boundedUint16(value uint32) (uint16, bool) {
+	if value > math.MaxUint16 {
+		return 0, false
+	}
+	return uint16(value), true
 }

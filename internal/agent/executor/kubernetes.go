@@ -2,7 +2,6 @@ package executor
 
 import (
 	"context"
-	"math"
 
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -68,17 +67,19 @@ func (b KubernetesRevisionBinder) revision(wire *workcodec.SignedEnvelope) (runt
 		spec.ExpectedActiveRevisionID = id
 	}
 	for _, port := range input.GetPorts() {
-		if port.GetPort() > math.MaxUint16 || (port.GetProtocol() != "" && port.GetProtocol() != "TCP") {
+		number, valid := boundedUint16(port.GetPort())
+		if !valid || (port.GetProtocol() != "" && port.GetProtocol() != "TCP") {
 			return runtime.KubernetesRevision{}, workcodec.ErrWorkDenied
 		}
-		spec.Ports = append(spec.Ports, runtime.KubernetesPort{Name: port.GetName(), Port: uint16(port.GetPort())})
+		spec.Ports = append(spec.Ports, runtime.KubernetesPort{Name: port.GetName(), Port: number})
 	}
 	if probe := settings.GetReadiness(); probe != nil {
-		if probe.GetPort() != 0 || probe.GetIntervalSeconds() > 300 || probe.GetTimeoutSeconds() > 60 {
+		interval, timeout := probe.GetIntervalSeconds(), probe.GetTimeoutSeconds()
+		if probe.GetPort() != 0 || interval > 300 || timeout > 60 {
 			return runtime.KubernetesRevision{}, workcodec.ErrWorkDenied
 		}
 		spec.Readiness = runtime.KubernetesReadiness{
-			Path: probe.GetHttpPath(), IntervalSeconds: int32(probe.GetIntervalSeconds()), TimeoutSeconds: int32(probe.GetTimeoutSeconds()),
+			Path: probe.GetHttpPath(), IntervalSeconds: int32(interval), TimeoutSeconds: int32(timeout),
 		}
 	}
 	return runtime.NewKubernetesRevision(spec)
