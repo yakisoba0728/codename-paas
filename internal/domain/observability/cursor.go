@@ -3,6 +3,7 @@ package observability
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -14,8 +15,9 @@ import (
 )
 
 const (
-	cursorVersion      = "v1_"
-	cursorPayloadBytes = 28
+	cursorVersion       = "v1_"
+	cursorPositionBytes = 8
+	cursorPayloadMax    = cursorPositionBytes + 3*binary.MaxVarintLen64
 )
 
 type cursorState struct {
@@ -32,7 +34,7 @@ func newCursorCipher(key [32]byte) (cipher.AEAD, error) {
 	if err != nil {
 		return nil, err
 	}
-	return cipher.NewGCMWithRandomNonce(block)
+	return cipher.NewGCM(block)
 }
 
 func cursorBinding(r Request) ([]byte, error) {
@@ -51,29 +53,50 @@ func cursorBinding(r Request) ([]byte, error) {
 
 func encodeCursor(box cipher.AEAD, binding []byte, state cursorState) string {
 	data := binary.BigEndian.AppendUint64(nil, state.position)
-	data = binary.BigEndian.AppendUint64(data, uint64(state.anchor.Unix()))
-	data = binary.BigEndian.AppendUint32(data, uint32(state.anchor.Nanosecond()))
-	return cursorVersion + base64.RawURLEncoding.EncodeToString(box.Seal(nil, nil, binary.BigEndian.AppendUint64(data, uint64(state.expires.Unix())), binding))
+	data = binary.AppendVarint(data, state.anchor.Unix())
+	data = binary.AppendVarint(data, int64(state.anchor.Nanosecond()))
+	data = binary.AppendVarint(data, state.expires.Unix())
+	nonce := make([]byte, box.NonceSize())
+	rand.Read(nonce)
+	return cursorVersion + base64.RawURLEncoding.EncodeToString(box.Seal(nonce, nonce, data, binding))
 }
 
 func decodeCursor(box cipher.AEAD, binding []byte, token string) (cursorState, error) {
 	payload, ok := strings.CutPrefix(token, cursorVersion)
-	if !ok || len(payload) != base64.RawURLEncoding.EncodedLen(box.Overhead()+cursorPayloadBytes) ||
+	nonceSize := box.NonceSize()
+	overhead := box.Overhead() + nonceSize
+	if !ok || len(payload) > base64.RawURLEncoding.EncodedLen(overhead+cursorPayloadMax) ||
 		strings.ContainsAny(payload, "\r\n") {
 		return cursorState{}, ErrInvalidCursor
 	}
 	sealed, err := base64.RawURLEncoding.Strict().DecodeString(payload)
+	if err != nil || len(sealed) < overhead+cursorPositionBytes+3 {
+		return cursorState{}, ErrInvalidCursor
+	}
+	data, err := box.Open(nil, sealed[:nonceSize], sealed[nonceSize:], binding)
 	if err != nil {
 		return cursorState{}, ErrInvalidCursor
 	}
-	data, err := box.Open(nil, nil, sealed, binding)
-	if err != nil {
+	return parseCursor(data)
+}
+
+func parseCursor(data []byte) (cursorState, error) {
+	seconds, n := binary.Varint(data[cursorPositionBytes:])
+	if n <= 0 {
+		return cursorState{}, ErrInvalidCursor
+	}
+	nanos, m := binary.Varint(data[cursorPositionBytes+n:])
+	if m <= 0 || nanos < 0 || nanos >= int64(time.Second) {
+		return cursorState{}, ErrInvalidCursor
+	}
+	rest := data[cursorPositionBytes+n+m:]
+	expires, k := binary.Varint(rest)
+	if k <= 0 || k != len(rest) {
 		return cursorState{}, ErrInvalidCursor
 	}
 	return cursorState{
-		position: binary.BigEndian.Uint64(data[:8]),
-		anchor: time.Unix(int64(binary.BigEndian.Uint64(data[8:16])),
-			int64(binary.BigEndian.Uint32(data[16:20]))).UTC(),
-		expires: time.Unix(int64(binary.BigEndian.Uint64(data[20:])), 0).UTC(),
+		position: binary.BigEndian.Uint64(data[:cursorPositionBytes]),
+		anchor:   time.Unix(seconds, nanos).UTC(),
+		expires:  time.Unix(expires, 0).UTC(),
 	}, nil
 }
