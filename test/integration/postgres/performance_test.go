@@ -75,16 +75,21 @@ func TestPerformanceOnboarding(t *testing.T) {
 	t.Setenv("CN_TEST_API_COVERDIR", "")
 	t.Setenv("CGO_ENABLED", "0")
 	t.Setenv("GOFLAGS", strings.TrimSpace(os.Getenv("GOFLAGS")+" -trimpath -buildvcs=false"))
-	t.Setenv("GODEBUG", strings.Trim(os.Getenv("GODEBUG")+",gctrace=1", ","))
 	traceDir := t.TempDir()
 	t.Setenv("CN_TEST_CP_TRACE_DIR", traceDir)
 	t.Logf("PERF_CP_BUILD CGO_ENABLED=0 GOFLAGS=%q coverage=false gctrace=1", os.Getenv("GOFLAGS"))
 	audit := &cpAudit{}
 	var cold, used cpWindow
 	defer func() {
-		for _, window := range []*cpWindow{&cold, &used} {
-			if !window.begin.IsZero() && window.end.IsZero() {
-				window.end = time.Now()
+		for _, entry := range []struct {
+			name   string
+			window *cpWindow
+		}{{"COLD", &cold}, {"USED", &used}} {
+			if !entry.window.begin.IsZero() {
+				if entry.window.end.IsZero() {
+					entry.window.end = time.Now()
+				}
+				t.Logf("PERF_CP_%s_END ended_at=%s", entry.name, entry.window.end.UTC().Format(time.RFC3339Nano))
 			}
 		}
 		for _, event := range audit.violations(cold, used) {

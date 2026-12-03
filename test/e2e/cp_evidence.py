@@ -58,3 +58,27 @@ def exceeded_sample(lines):
     if len(api["A"]) == SAMPLES and api["B"] and max(api["B"]) - max(api["A"]) > 16 * 1024:
         return "api_rss_regression"
     return None
+
+
+def audit_harness_runtime(events, lines):
+    """The Go test process reports explicit runtime.GC and debug.FreeOSMemory calls."""
+    windows = [(fields(lines, name), field, fields(lines, end)) for name, field, end in (
+        ("PERF_CP_READY", "ready_at", "PERF_CP_COLD_END"),
+        ("PERF_CP_LAST_RESPONSE", "received_at", "PERF_CP_USED_END"),
+    )]
+    intervals = [
+        (datetime.fromisoformat(start[0][field]), datetime.fromisoformat(end[0]["ended_at"]) if end else None)
+        for start, field, end in windows if start
+    ]
+    invalid = []
+    for event in events:
+        if event.get("Test") != "TestPerformanceOnboarding":
+            continue
+        raw = event.get("Output", "").rstrip()
+        if not raw.endswith(" (forced)") or not raw.startswith(("gc ", "scav ")):
+            continue
+        at = datetime.fromisoformat(event["Time"])
+        if any(at >= begin and (end is None or at <= end) for begin, end in intervals):
+            kind = "harness_forced_gc" if raw.startswith("gc ") else "harness_os_memory_return"
+            invalid.append({"activity": kind, "at": event["Time"]})
+    return invalid

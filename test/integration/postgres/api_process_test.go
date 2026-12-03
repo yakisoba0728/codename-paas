@@ -207,6 +207,8 @@ func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env
 	})
 	var trace io.Writer
 	if traceDir := os.Getenv("CN_TEST_CP_TRACE_DIR"); traceDir != "" {
+		// The measurement runner traces its own scavenger. The roles only emit gctrace.
+		env = append(env, "GODEBUG=gctrace=1")
 		root, err := os.OpenRoot(traceDir)
 		require(t, err)
 		t.Cleanup(func() { require(t, root.Close()) })

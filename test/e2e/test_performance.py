@@ -12,10 +12,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from candidate import checkout
-from cp_evidence import audit_samples
+from cp_evidence import audit_harness_runtime, audit_samples
 from performance_ledger import digest, preserve_first_failure
-from k3s_revision import approved_response
-from performance import check_rollout, cleanup_docker, nearest_rank, unexpected_responses
+from k3s_revision import approved_response, wait_https
+from performance import check_rollout, cleanup_docker, nearest_rank, require_route, unexpected_responses
+from process import MeasurementFailure
 from revision_image import BUILD_ID
 from run import journeys
 from run_performance import PROFILES, failed_assertions, go_report, main, qualify
@@ -233,7 +234,8 @@ class PerformanceTest(unittest.TestCase):
                      'roles={"api":{"rss_kib":220000}} rss_kib=253180 postgres_rss_kib=210000 slot_ok=true']
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / "rss.test.jsonl").write_text("".join(json.dumps({"Output": line}) + "\n" for line in log_lines))
+            (root / "rss.test.jsonl").write_text(
+                "".join(json.dumps({"Output": line}) + "\n" for line in log_lines) + '{"Action":')
             suite = SimpleNamespace(evidence=root, go=lambda *_args, **_kw: self.fail("fixture must be mocked"))
             result = {}
             with patch.object(suite, "go", side_effect=TimeoutError("stopped before C")):
@@ -244,6 +246,30 @@ class PerformanceTest(unittest.TestCase):
             self.assertEqual(report["status"], "failed")
             self.assertEqual(report["qr"]["QR-11"], "failed")
             self.assertTrue(result["lower_bound_exceeded"])
+
+    def test_harness_gc_and_memory_return_are_invalid_only_inside_window(self):
+        lines = ["PERF_CP_LAST_RESPONSE received_at=2026-12-03T01:00:08Z",
+                 "PERF_CP_USED_END ended_at=2026-12-03T01:03:30Z"]
+        fixture = {"Test": "TestPerformanceOnboarding", "Time": "2026-12-03T01:02:08Z"}
+        events = [
+            {**fixture, "Output": "gc 1 @120s (forced)\n"},
+            {**fixture, "Output": "scav 0 KiB work (bg), 512 KiB work (eager) (forced)\n"},
+            {**fixture, "Output": "gc 2 @121s\n"},
+            {**fixture, "Output": "scav 0 KiB work (bg)\n"},
+            {**fixture, "Output": "gc 3 @360s (forced)\n", "Time": "2026-12-03T01:06:08Z"},
+            {**fixture, "Output": "    gc 4 @120s (forced)\n"},
+        ]
+        self.assertEqual([event["activity"] for event in audit_harness_runtime(events, lines)],
+                         ["harness_forced_gc", "harness_os_memory_return"])
+
+    def test_edge_route_and_k3s_response_mismatches_are_assertions(self):
+        with self.assertRaises(MeasurementFailure) as edge:
+            require_route({"generation": 5, "revision": "r5"}, 6, "QR-05")
+        self.assertEqual(edge.exception.qr, "QR-05")
+        with patch("k3s_revision.request", return_value={"status": 200, "marker": "foreign", "build": BUILD_ID}):
+            with self.assertRaises(MeasurementFailure) as k3s:
+                wait_https(0, None, 0, {"blue"}, "blue", [], 1)
+        self.assertEqual(k3s.exception.qr, "QR-04")
 
     def test_python_and_make_exit_codes(self):
         repo = Path(__file__).resolve().parents[2]

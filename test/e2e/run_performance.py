@@ -13,7 +13,7 @@ import tempfile
 import threading
 
 from candidate import checkout, load_sample
-from cp_evidence import audit_samples, exceeded_sample
+from cp_evidence import audit_harness_runtime, audit_samples, exceeded_sample
 from performance import run as edge_load
 from performance_ledger import preserve_first_failure, previous_receipt, write_receipt
 from process import MeasurementFailure, check, output
@@ -29,7 +29,7 @@ def go_report(suite, name, tests, package, result, *, assertion_qr=None, **optio
     try:
         result.update(suite.go(name, tests, package, **options))
         complete = True
-    except RuntimeError:
+    except Exception:
         result["failed_qr"] = failed_assertions(log, tests, assertion_qr)
         raise
     finally:
@@ -41,6 +41,7 @@ def go_report(suite, name, tests, package, result, *, assertion_qr=None, **optio
                    for item in result["measurements"] if item.startswith("PERF_CP_INVALID ")]
         if name == "rss":
             invalid.extend(audit_samples(result["measurements"], complete))
+            invalid.extend(audit_harness_runtime(test_events(log), result["measurements"]))
             if exceeded := exceeded_sample(result["measurements"]):
                 result.setdefault("failed_qr", {})["QR-11"] = exceeded
         if invalid:
@@ -52,7 +53,13 @@ def test_events(log):
         with log.open() as stream:
             for line in stream:
                 if line.startswith("{"):
-                    yield json.loads(line)
+                    try:
+                        yield json.loads(line)
+                    except json.JSONDecodeError:
+                        if line.endswith("\n"):
+                            raise
+                        # A killed subprocess can leave its last JSON record incomplete.
+                        break
 
 
 def test_output(log):
@@ -118,6 +125,7 @@ def measure(profile, suite, result):
         shutil.copyfile(goose, installed)
         installed.chmod(0o700)
         suite.env["CN_TEST_GOOSE"] = str(installed)
+        suite.env["GODEBUG"] = "gctrace=1,scavtrace=1"
         try:
             go_report(suite, "rss", ("TestPerformanceOnboarding",), "./test/integration/postgres", result,
                       tags="integration,cpperformance")
@@ -147,8 +155,9 @@ def measure(profile, suite, result):
             result["probe"] = probe
         assertion = next((line.removeprefix("PERF_K3S_ASSERTION ") for line in log.read_text().splitlines()
                           if line.startswith("PERF_K3S_ASSERTION ")), None)
-        if code and assertion:
-            raise MeasurementFailure("QR-04", assertion)
+        if code and (assertion or (probe and (probe["errors"] or probe["observed_rps"] < 19.8
+                                              or probe.get("endpoint_mismatches")))):
+            raise MeasurementFailure("QR-04", assertion or "k3s 전환 응답 또는 달성 부하 기준 미달")
         check(code == 0 and probe is not None, "일회용 k3s 픽스처 관측 실패")
     elif profile == "mixed":
         log = suite.evidence / "mixed.log"

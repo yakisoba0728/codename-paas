@@ -17,7 +17,7 @@ import uuid
 
 from candidate import checkout, load_sample
 from docker_cli import docker
-from process import Wire, assert_measurement, check, output, process
+from process import MeasurementFailure, Wire, assert_measurement, check, output, process
 from revision_image import BUILD_ID, REPO, build, locked_images
 
 HOST = "edge.e2e.example.test"
@@ -26,7 +26,7 @@ STABLE_SAMPLES = 20
 
 
 @contextmanager
-def edge_lab(root):
+def edge_lab(root, report):
     prefix = "cn-r6c-" + uuid.uuid4().hex[:16]
     label = "codename.example/test-run=" + prefix
     images = {name: f"{ref}@{digest}" for name, (ref, digest) in locked_images("image").items()}
@@ -54,6 +54,9 @@ def edge_lab(root):
         yield local_port(proxy, 8000), local_port(proxy, 8080), ssl.create_default_context(cafile=cert), backends, {
             "run": prefix, "traefik": images["traefik"], "fixture": image, "builds": {BUILD_ID: digest},
         }
+    except MeasurementFailure as failure:
+        report.setdefault("failed_qr", {})[failure.qr] = str(failure)
+        raise
     finally:
         cleanup_docker(label)
 
@@ -393,7 +396,7 @@ def run(bin_dir, scratch, env, report):
                    "percentile": "nearest-rank",
                    "health": {"probes": [], "stable_samples": STABLE_SAMPLES, "probe_interval_s": PERIOD},
                    "host": {"logical_cpus": os.cpu_count(), "memory_bytes": os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")}})
-    with edge_lab(scratch) as (port, admin, tls, backends, lab):
+    with edge_lab(scratch, report) as (port, admin, tls, backends, lab):
         report.update(lab=lab, deployments=backends)
         fixture = dict(env, CN_E2E_FIXTURE=str(scratch), CN_E2E_EDGE=f"127.0.0.1:{port}")
         with process([bin_dir / "e2e.test", "-test.run=^TestServeEdge$"], env=fixture) as child:

@@ -139,6 +139,9 @@ def main(profile, namespace, edge_namespace, port, cafile):
             assert_measurement(not mismatches, "QR-04", "HTTPS 응답이 EndpointSlice·드레인 관측과 불일치")
             assert_measurement(not failures and observed_rps >= 19.8 and any(sample["started_s"] >= drained for sample in requests), "QR-04",
                   "k3s 전환 요청 오류, 20 RPS 부하 부족 또는 드레인 뒤 표본 누락")
+        except MeasurementFailure as failure:
+            print(f"PERF_K3S_ASSERTION {failure}", flush=True)
+            raise
         finally:
             output([*kube, "delete", "-f", manifest, "--ignore-not-found", "--wait=false"], timeout=15)
 
@@ -146,6 +149,5 @@ def main(profile, namespace, edge_namespace, port, cafile):
 if __name__ == "__main__":
     try:
         main(*sys.argv[1:])
-    except MeasurementFailure as failure:
-        print(f"PERF_K3S_ASSERTION {failure}", flush=True)
+    except MeasurementFailure:
         sys.exit(1)
