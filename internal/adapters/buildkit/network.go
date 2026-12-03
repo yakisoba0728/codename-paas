@@ -4,11 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/codename-dev/codename/internal/ports"
 )
 
 const (
@@ -33,7 +32,7 @@ type EgressConfig struct {
 
 func (config EgressConfig) rules() (string, error) {
 	if len(config.Protected) == 0 || len(config.Protected) > 256 || len(config.PrivateRegistries) > 32 ||
-		!config.DNS.Is4() || !ports.PublicEgressIP(config.DNS) {
+		!publicResolver(config.DNS) {
 		return "", ErrInput
 	}
 	var rules strings.Builder
@@ -60,6 +59,12 @@ func (config EgressConfig) rules() (string, error) {
 	}
 	rules.WriteString("-A OUTPUT -m addrtype --dst-type UNICAST -j ACCEPT\nCOMMIT\n")
 	return rules.String(), nil
+}
+
+func publicResolver(address netip.Addr) bool {
+	return address.Is4() && !slices.ContainsFunc(blockedIPv4, func(block string) bool {
+		return netip.MustParsePrefix(block).Contains(address)
+	})
 }
 
 func (session buildSession) startNetwork(ctx context.Context) (string, error) {
