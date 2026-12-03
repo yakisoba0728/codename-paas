@@ -633,6 +633,8 @@ deps:
     - domain-policy
     - domain-audit
     - domain-recovery
+    - domain-observability
+    - domain-secrets
     canUse:
     - pgx
   queue:

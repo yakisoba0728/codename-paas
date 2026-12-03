@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
+	"os"
 	"testing"
 	"time"
 
@@ -11,6 +13,8 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 )
+
+var providerWaitEvidence = flag.String("provider-wait-evidence", "", "write evidence when a mutated provider wait is rejected")
 
 func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 	ctx, api := openFixture(t, API)
@@ -123,6 +127,9 @@ func checkIssuedAttemptReplay(t *testing.T, ctx context.Context, worker *Store, 
 	_, err = worker.BeginProviderMaterialAttempt(ctx, installation, step)
 	var retry ports.ProviderMaterialRetry
 	if !errors.As(err, &retry) || !retry.At.Equal(first.AttemptStartedAt.Add(11*time.Minute)) {
+		if *providerWaitEvidence != "" {
+			requireOK(t, os.WriteFile(*providerWaitEvidence, []byte("tailnet wait assertion failed\n"), 0600))
+		}
 		t.Fatalf("tailnet join retry ignored the provider lifetime: %v", err)
 	}
 	requireOK(t, worker.HoldProviderRetry(ctx, step.Fence, retry))

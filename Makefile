@@ -36,7 +36,7 @@ test-k3s: ## 일회용 Gateway·Ingress 적합성
 test-k3s-gateway: ## 독립 일회용 k3s의 제한 자격·Gateway 적합성
 test-k3s-ingress: ## 독립 일회용 k3s의 Ingress 적합성
 test-k3s-host: ## 보호 후보의 실제 호스트 제한 자격·Gateway 적합성
-test-providers: ## PROVIDER_MODE=mock이 기본. live는 보호된 야간/RC 시험 전용
+test-providers: ## 로컬 공급자 계약·발급 복구·Pebble HTTP-01 발급
 test-regression: ## SEC-REQ·주입 코퍼스·합성 카나리·경쟁 회귀
 test-e2e: ## API·CLI·MCP 실제 프로세스, 지원 경계 및 부하 증거
 test-upgrade-restore: ## 업그레이드 서명·실패 잠금·호환 복귀와 UP-INV-06 DinD 리허설

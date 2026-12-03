@@ -66,6 +66,22 @@ func TestPostgresRoleRegistry(t *testing.T) {
 	}
 }
 
+func TestProviderMaterialRecovery(t *testing.T) {
+	ctx, dsn := testkit.Postgres(t)
+	admin := connect(t, ctx, dsn)
+	dsns := provision(t, ctx, admin, dsn)
+	root, err := filepath.Abs("../../..")
+	require(t, err)
+	run(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", migrationEnv(t, dsns["migrator"], "codename_migrator"),
+		"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version", "up")
+	runSQLFixture(t, ctx, admin, dsns, "seed.sql")
+	options := []string{"-test.run=^TestProviderMaterialAcceptanceUsesApprovedStep$"}
+	if evidence := os.Getenv("CN_TEST_PROVIDER_WAIT_EVIDENCE"); evidence != "" {
+		options = append(options, "-provider-wait-evidence="+evidence)
+	}
+	runAdapter(t, ctx, dsns, dsn, options...)
+}
+
 func TestPostgresR2ReceiptBoundary(t *testing.T) {
 	ctx, dsn := testkit.Postgres(t)
 	admin := connect(t, ctx, dsn)
@@ -228,6 +244,13 @@ func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adm
 
 func runAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adminDSN string, options ...string) {
 	t.Helper()
+	config := adapterRoleFile(t, dsns, adminDSN)
+	args := append([]string{"-test.v", "-postgres-fixture=" + config}, options...)
+	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), args...)
+}
+
+func adapterRoleFile(t *testing.T, dsns map[string]string, adminDSN string) string {
+	t.Helper()
 	roleDSNs := map[string]string{"test_admin": adminDSN}
 	for _, role := range roles[1:] {
 		if role != "backup" {
@@ -239,8 +262,7 @@ func runAdapter(t *testing.T, ctx context.Context, dsns map[string]string, admin
 	work := t.TempDir()
 	config := filepath.Join(work, "roles.json")
 	require(t, os.WriteFile(config, data, 0600))
-	args := append([]string{"-test.v", "-postgres-fixture=" + config}, options...)
-	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), args...)
+	return config
 }
 
 func connect(t *testing.T, ctx context.Context, dsn string) *pgx.Conn {

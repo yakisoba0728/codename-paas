@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/traefik"
 	"github.com/codename-dev/codename/internal/domain/routing"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 const acmeHost = "acme.r5b.test"
@@ -38,7 +40,17 @@ const pebbleConfig = `{"pebble":{
 	"profiles":{"default":{"description":"Codename HTTP-01 renewal fixture","validityPeriod":900}}
 }}`
 
-func TestPebbleHTTP01Renewal(t *testing.T) {
+type acmeLab struct {
+	lab        *lab
+	dns        challengeDNS
+	edge       testcontainers.Container
+	probe      acmeProbe
+	storageDir string
+	active     routing.DockerRouteEvidence
+}
+
+func startACMELab(t *testing.T) acmeLab {
+	t.Helper()
 	l := openLab(t)
 	network := l.network("acme", true)
 	dns, issuer := l.startACMEAuthorities(network)
@@ -52,9 +64,22 @@ func TestPebbleHTTP01Renewal(t *testing.T) {
 	spec.backend.Endpoints[0] = application
 	spec.claim = proveTXT(t, spec.spec)
 	active := apply(t, routing.NewDockerRoutes(renderer, nil), spec, routing.DockerRouteEvidence{}, routing.TraefikACME)
+	return acmeLab{lab: l, dns: dns, edge: edge, probe: probe, storageDir: storageDir, active: active}
+}
+
+func TestPebbleHTTP01Provider(t *testing.T) {
+	f := startACMELab(t)
+	f.probe.sample(t.Context(), t)
+	checkWebSocket(t, f.probe.openWebSocket(t))
+	f.lab.assertACMELogsRedacted(f.edge, f.storageDir)
+}
+
+func TestPebbleHTTP01Renewal(t *testing.T) {
+	f := startACMELab(t)
+	l, dns, edge, probe, storageDir := f.lab, f.dns, f.edge, f.probe, f.storageDir
 	before := probe.sample(t.Context(), t)
 	t.Logf("터널 경유 HTTP-01 발급 확인, 일련번호=%x 만료=%s 세대=%d", before.cert.SerialNumber,
-		before.cert.NotAfter.Format(time.RFC3339), active.Route.Resource.Generation)
+		before.cert.NotAfter.Format(time.RFC3339), f.active.Route.Resource.Generation)
 
 	socket := probe.openWebSocket(t)
 	checkWebSocket(t, socket)
@@ -125,7 +150,31 @@ func (l *lab) startACMEAuthorities(network string) (challengeDNS, *x509.CertPool
 		})
 	l.expectNoPublication(dns)
 	l.expectNoPublication(pebble)
-	return challengeDNS{l, net.JoinHostPort(dnsIP, "8055"), &http.Client{Timeout: 2 * time.Second}}, l.loadIssuer(pebble)
+	issuer := l.loadIssuer(pebble)
+	l.checkACMEDirectory(pebble)
+	return challengeDNS{l, net.JoinHostPort(dnsIP, "8055"), &http.Client{Timeout: 2 * time.Second}}, issuer
+}
+
+func (l *lab) checkACMEDirectory(pebble testcontainers.Container) {
+	l.t.Helper()
+	const host = "pebble.r5b.test"
+	const address = "https://" + host + "/dir"
+	endpoint, err := netip.ParseAddrPort(net.JoinHostPort(l.ip(pebble), "14000"))
+	check(l.t, err)
+	destination, err := egress.ApproveDestination(address)
+	check(l.t, err)
+	request := egress.BoundedRequest{Method: http.MethodGet, URL: address}
+	response, err := egress.TestFixture(host, endpoint, l.ca).Do(l.t.Context(), destination, request)
+	check(l.t, err)
+	var directory map[string]json.RawMessage
+	check(l.t, json.Unmarshal(response.Body, &directory))
+	if response.Status != http.StatusOK || directory["newOrder"] == nil || directory["newNonce"] == nil {
+		l.t.Fatal("Pebble ACME 디렉터리 응답이 올바르지 않습니다.")
+	}
+	untrusted := egress.TestFixture(host, endpoint, x509.NewCertPool())
+	if _, err := untrusted.Do(l.t.Context(), destination, request); err == nil {
+		l.t.Fatal("시험 CA를 신뢰하지 않는 egress가 Pebble TLS 요청을 허용했습니다.")
+	}
 }
 
 func (l *lab) loadIssuer(pebble testcontainers.Container) *x509.CertPool {
