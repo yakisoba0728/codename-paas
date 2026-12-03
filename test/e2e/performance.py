@@ -15,6 +15,7 @@ import threading
 import time
 import uuid
 
+from candidate import checkout, load_sample
 from docker_cli import docker
 from process import Wire, check, output, process
 from revision_image import BUILD_ID, REPO, build, locked_images
@@ -239,10 +240,17 @@ def stable_response(port, tls, epoch, start, backend, samples, limit=30):
 
 def health_failure(root, port, admin, tls, backends, epoch, data):
     blue, green = backends["blue"], backends["green"]
-    before = [request(port, epoch, tls=tls) for _ in range(8)]
-    check(all(any(matches(sample, backend) for sample in before) for backend in backends.values()),
-          "장애 주입 전 두 백엔드 분산을 관측하지 못함")
-    data["before"] = before
+    before = data["before"] = []
+    seen = set()
+    deadline = time.monotonic() + 6
+    while len(seen) < 2 and time.monotonic() < deadline:
+        sample = request(port, epoch, tls=tls)
+        before.append(sample)
+        seen.update(marker for marker, backend in backends.items() if matches(sample, backend))
+        if len(seen) < 2:
+            time.sleep(PERIOD)
+    data["before_servers"] = sorted(route_servers(admin))
+    check(len(seen) == 2, "장애 주입 전 두 백엔드 분산을 관측하지 못함")
     data["injected_s"] = time.monotonic() - epoch
     injected_wall = time.time_ns()
     (root / "blue" / "unhealthy").touch()
@@ -364,6 +372,10 @@ def exercise(child, wire, root, port, admin, tls, backends, epoch, report):
 
 
 def run(bin_dir, scratch, env, report):
+    sha, dirty = checkout()
+    report.update(candidate_sha=sha, dirty=dirty, status="failed")
+    check(not dirty, "변경된 작업 트리는 에지 성능 증거에서 제외")
+    check(load_sample()["load"][0] <= 48, "에지 측정 시작 시 1분 부하 48 초과")
     epoch = time.monotonic()
     report.update({"profile": "local-traefik-https", "qr04_release_evidence": False, "qr05_release_evidence": False, "started_at": datetime.now(timezone.utc).isoformat(),
                    "target_rps": 20, "routes": [], "requests": [], "route_restore_samples": [],
@@ -379,3 +391,6 @@ def run(bin_dir, scratch, env, report):
             exercise(child, wire, scratch, port, admin, tls, backends, epoch, report)
         observe_docker({name: backends[name] for name in ("blue", "green")}, lab["run"])
     report["cleanup"] = "passed"
+    check(checkout() == (sha, False), "에지 측정 중 후보 SHA 또는 작업 트리 변경")
+    check(load_sample()["load"][0] <= 48, "에지 측정 종료 시 1분 부하 48 초과")
+    report["status"] = "passed"

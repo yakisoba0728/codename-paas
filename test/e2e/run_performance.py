@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 
+from candidate import checkout, load_sample
 from performance import run as edge_load
 from process import check, output
 from revision_image import REPO, build
@@ -76,20 +77,6 @@ def measure(profile, suite, result):
         cp_outage(driver, result)
     else:
         raise ValueError(f"지원하지 않는 프로필 {profile}")
-
-
-def checkout():
-    head = output(["git", "rev-parse", "HEAD"]).stdout.decode().strip()
-    dirty = bool(output(["git", "status", "--porcelain"]).stdout)
-    flags = output(["git", "ls-files", "-v", "-z"]).stdout.split(b"\0")
-    hidden = any(line.startswith(b"S ") or line[:1].islower() for line in flags)
-    return head, dirty or hidden
-
-
-def load_sample():
-    return {"utc": datetime.now(timezone.utc).isoformat(),
-            "uptime_s": float(Path("/proc/uptime").read_text().split()[0]),
-            "load": [float(value) for value in Path("/proc/loadavg").read_text().split()[:3]]}
 
 
 def record_load(stopped, samples):

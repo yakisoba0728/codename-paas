@@ -122,6 +122,11 @@ func TestDinDRollout(t *testing.T) {
 	elapsed := time.Since(started)
 	checkSameRevision(t, ctx, &state, &proxy, nodes, stable)
 	stopLoad()
+	for _, sample := range stats.samples {
+		raw, err := json.Marshal(sample)
+		check(t, err)
+		t.Logf("DIND_REQUEST %s", raw)
+	}
 	if elapsed > time.Minute {
 		t.Fatalf("이전 digest 안정 응답까지의 시간이 60초를 초과함: %s", elapsed)
 	}
@@ -134,11 +139,6 @@ func TestDinDRollout(t *testing.T) {
 	}
 	t.Logf("PERF_DIND 정상 교체 10회, %.2f RPS 프로브 %d건 오류 0, 런타임 롤백 구성요소 %s",
 		observed, stats.requests.Load(), elapsed)
-	for _, sample := range stats.samples {
-		raw, err := json.Marshal(sample)
-		check(t, err)
-		t.Logf("DIND_REQUEST %s", raw)
-	}
 }
 
 func checkSameRevision(t *testing.T, ctx context.Context, state *releases.State, proxy *edge, nodes []node, revision releases.Revision) {
