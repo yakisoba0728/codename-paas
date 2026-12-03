@@ -140,6 +140,7 @@ func TestSignerRecomputesApprovalAndTarget(t *testing.T) {
 		{"stale trust", func(f *workFixture) { f.store.auth.Installation.Generation++ }},
 		{"stale enrollment", func(f *workFixture) { f.store.proposal.EnrollmentGeneration++ }},
 		{"old certificate", func(f *workFixture) { f.store.proposal.CertificateFingerprint[0] ^= 1 }},
+		{"revoked signer key", func(f *workFixture) { f.store.auth.Key.Revoked = true }},
 		{"old signer key", func(f *workFixture) { f.store.auth.Key.Public[0] ^= 1 }},
 		{"revoked node", func(f *workFixture) { f.store.auth.Bindings[0].Node.Revoked = true }},
 	}
@@ -226,6 +227,20 @@ func TestSignerRetriesOnlyWithVerifiedNodeReceipt(t *testing.T) {
 	_, err = f.service.SignApprovedStep(t.Context(), f.ref)
 	requireDenied(t, err)
 	f.store.attempts.ReportSession = session
+	accepted := workcodec.Clone(receipt)
+	accepted.ReceiptPhase = agentv1.ReceiptPhase_RECEIPT_PHASE_ACCEPTED
+	f.store.attempts.Receipt = signedReceipt(t, accepted, f.identity)
+	_, err = f.service.SignApprovedStep(t.Context(), f.ref)
+	requireDenied(t, err)
+
+	f.store.attempts.Receipt = signedReceipt(t, receipt, f.identity)
+	f.store.proposal.Lease.Token--
+	f.ref.Fence = f.store.proposal.Lease
+	_, err = f.service.SignApprovedStep(t.Context(), f.ref)
+	requireDenied(t, err)
+	f.store.proposal.Lease.Token++
+	f.ref.Fence = f.store.proposal.Lease
+
 	second := f.sign(t)
 	if second.Attempt != 2 || !bytes.Equal(second.WorkDigest, first.WorkDigest) || f.key.calls != 2 {
 		t.Fatal("retry violated its signed intent")
