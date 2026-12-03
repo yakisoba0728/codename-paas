@@ -177,6 +177,15 @@ func (r *planRows) planPresentation(ctx context.Context, plan model.ChangePlan) 
 		data, err := json.Marshal(r.fleetReview.differences)
 		return data, r.fleetReview.kind, r.fleetReview.impact, err
 	case r.hierarchyReview != nil:
+		if r.hierarchyReview.liveScale {
+			if _, _, _, err := r.hierarchyReview.presentation(plan); err != nil {
+				return nil, "", "", err
+			}
+			live := r.stagedReview
+			live.Differences = []ports.PlanDifferenceRecord{r.hierarchyReview.difference}
+			data, err := json.Marshal([]storedDeployment{live})
+			return data, "Application", "rolling", err
+		}
 		return r.hierarchyReview.presentation(plan)
 	case r.stagedHeld != nil:
 		data, err := json.Marshal([]deploymentHold{*r.stagedHeld})

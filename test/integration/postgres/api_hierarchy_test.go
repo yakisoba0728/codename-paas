@@ -38,10 +38,10 @@ func TestHierarchyREST(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	require(t, err)
 	dsns := provision(t, ctx, admin, dsn)
-	migrate := func(action ...string) {
+	migrate := func(actions ...string) {
 		args := []string{"-env", migrationEnv(t, dsns["migrator"], "codename_migrator"),
 			"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version"}
-		require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), append(args, action...)...))
+		require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), append(args, actions...)...))
 	}
 	migrate("up")
 	checkRegistry(t, ctx, admin)
@@ -172,8 +172,10 @@ func (h *hierarchyFixture) test(t *testing.T) {
 	t.Run("Environments", h.environments)
 	t.Run("Applications", h.applications)
 	t.Run("OperationsAndEvents", h.operations)
+	t.Run("RunningCancellation", h.runningCancellation)
 	t.Run("TokensAndAudit", h.tokensAndAudit)
 	t.Run("OrganizationAI", h.organizationAI)
+	t.Run("LiveScaleAcceptance", h.liveScaleAcceptance)
 }
 
 func (h *hierarchyFixture) organization(t *testing.T) {

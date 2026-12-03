@@ -257,6 +257,12 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 }
 
 func presentPlanDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRecord, error) {
+	if action == deploy.ScaleAction {
+		var live []storedDeployment
+		if json.Unmarshal(raw, &live) == nil && len(live) == 1 && len(live[0].Differences) != 0 {
+			return live[0].Differences, nil
+		}
+	}
 	switch {
 	case ports.IsSupplyPlan(action):
 		var differences []ports.PlanDifferenceRecord

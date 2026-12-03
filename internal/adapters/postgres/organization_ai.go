@@ -77,6 +77,9 @@ func applyOrganizationAI(ctx context.Context, tx *tenantTx, replay sqlgen.FindDe
 		if err := tx.queries.RequestDisabledAICancellation(ctx, replay.OrgID); err != nil {
 			return 0, lookupError(err)
 		}
+		if err := tx.queries.ScheduleDispatchOrg(ctx, replay.OrgID); err != nil {
+			return 0, lookupError(err)
+		}
 	}
 	err = tx.queries.RecordOrganizationAIReplay(ctx, sqlgen.RecordOrganizationAIReplayParams{
 		OrgID: replay.OrgID, ActorID: replay.ActorID, Action: replay.Action, KeyMac: replay.KeyMac,

@@ -148,15 +148,15 @@ func (r *releasePlanRegistry) evaluate(ctx context.Context, tx ports.TenantTx, a
 		return r.backup.Evaluate(ctx, tx, action, resource, input)
 	case model.FleetPlan(action):
 		return r.fleet.Evaluate(ctx, tx, action, resource, input)
-	case r.HierarchyActions.CompletesInTransaction(action):
-		return r.Evaluate(ctx, tx, action, resource, input)
-	default:
-		return r.deployment.Evaluate(ctx, tx, action, resource, input)
 	}
+	if _, ok := r.HierarchyActions.Lookup(action); ok {
+		return r.Evaluate(ctx, tx, action, resource, input)
+	}
+	return r.deployment.Evaluate(ctx, tx, action, resource, input)
 }
 
-func (r *releasePlanRegistry) CompletesInTransaction(action model.Action) bool {
-	return plans.LocalConfiguration(action) || model.FleetPlan(action) || ports.IsSupplyPlan(action) || r.HierarchyActions.CompletesInTransaction(action)
+func (r *releasePlanRegistry) CompletesInTransaction(tx ports.TenantTx, action model.Action) bool {
+	return plans.LocalConfiguration(action) || model.FleetPlan(action) || ports.IsSupplyPlan(action) || r.HierarchyActions.CompletesInTransaction(tx, action)
 }
 
 func (r *releasePlanRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {

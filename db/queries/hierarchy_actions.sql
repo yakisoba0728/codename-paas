@@ -47,7 +47,18 @@ WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(app_id) AND generation = sqlc.
 
 -- name: LockHierarchyCancelTarget :one
 SELECT o.phase, o.subject_id, o.subject_kind, o.cancel_requested_at, o.finished_at,
-       EXISTS (SELECT FROM operation_steps s WHERE s.org_id = o.org_id AND s.operation_id = o.id AND s.attempt > 0) AS started
+       (EXISTS (SELECT FROM operation_steps s WHERE s.org_id = o.org_id AND s.operation_id = o.id AND s.attempt > 0)
+        OR EXISTS (SELECT FROM release_command_runs c WHERE c.org_id = o.org_id AND c.operation_id = o.id)
+        OR EXISTS (SELECT FROM release_target_states t WHERE t.org_id = o.org_id AND t.release_id = o.release_id)) AS started,
+       EXISTS (SELECT FROM release_command_runs c WHERE c.org_id = o.org_id AND c.operation_id = o.id) AS release_command,
+       EXISTS (
+           SELECT FROM release_placements rp
+           JOIN placements p ON p.org_id = rp.org_id AND p.id = rp.placement_id
+           JOIN services s ON s.org_id = p.org_id AND s.id = p.service_id
+           WHERE rp.org_id = o.org_id AND rp.release_id = o.release_id AND s.availability = 'stateful'
+             AND (o.phase IN ('Prepare', 'Verify', 'Shift', 'Drain') OR EXISTS (
+                 SELECT FROM operation_steps step WHERE step.org_id = o.org_id AND step.operation_id = o.id AND step.attempt > 0))
+       ) AS data_stage
 FROM operations o
 WHERE o.org_id = sqlc.arg(org_id) AND o.id = sqlc.arg(id)
 AND o.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::uuid
@@ -57,7 +68,7 @@ FOR UPDATE;
 -- name: RequestHierarchyCancellation :execrows
 UPDATE operations SET cancel_requested_at = clock_timestamp()
 WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(id)
-AND phase = 'Queued' AND cancel_requested_at IS NULL AND finished_at IS NULL;
+AND phase NOT IN ('Held', 'Cancelling') AND cancel_requested_at IS NULL AND finished_at IS NULL;
 
 -- name: SetOrganizationAI :one
 UPDATE organizations SET ai_write_disabled = sqlc.arg(disabled),

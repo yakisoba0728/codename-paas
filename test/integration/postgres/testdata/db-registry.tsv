@@ -72,7 +72,7 @@ recovery_states|3|codename_api:SELECT:cause,emergency,stage;codename_backup:SELE
 registry_accounts|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:generation,id,org_id,origin,pull_version_id,push_version_id,repository;codename_worker:SELECT:*
 release_command_runs|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:phase
 release_placement_states|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
-release_placements|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:SELECT:*
+release_placements|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:org_id,placement_id,release_id
 release_target_states|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
 releases|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:SELECT:application_id,environment_id,generation,id,org_id,project_id,revision_id;codename_worker:SELECT:*;codename_worker:UPDATE:active_revision_id,observed_generation,phase,previous_healthy_revision_id
 resource_fences|조직|codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
