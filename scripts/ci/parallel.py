@@ -57,9 +57,10 @@ def definitions(profile, round_number):
             labs = suite["labs"]
             jobs.append({
                 "id": name, "class": "lab" if labs else "plain",
-                "lab": "reference" if "k3s" in labs else "docker" if labs else "",
+                "lab": "host" if "k3s" in labs else "docker" if labs else "",
                 "suite": path,
-                "files": [f"{name}-host.lab.json", "k3s-runtime-coverage.out"] if path == K3S else ["round-suites.json"],
+                "files": ([f"{name}-host.lab.json", "k3s-runtime-host-coverage.out", "k3s.lab.json", "round-suites.json"]
+                          if path == K3S else ["round-suites.json"]),
             })
     ids = [job["id"] for job in jobs]
     if len(set(ids)) != len(ids):
@@ -134,22 +135,6 @@ def slot(root, role, use_local_slots):
         time.sleep(0.1)
 
 
-def k3s_profile(evidence, profile, *, host=False, name=None):
-    runner = runpy.run_path("scripts/ci/round-suites.py", run_name="_round_suites")
-    suite = next(suite for suite in runner["suites_for_rounds"]() if suite["path"] == K3S)
-    log_name = name or f"k3s-{profile}"
-    environment = {
-        "GOFLAGS": "-mod=readonly -json",
-        "CI_K3S_PROFILE": "host" if host else profile,
-        "CI_K3S_COVERPROFILE": str(evidence / "k3s-runtime-coverage.out"),
-    }
-    labs = ("k3s",) if host else ("isolated-k3s",)
-    arguments = ["make", "--no-print-directory", "ci-k3s-profile"]
-    if not runner["execute"](evidence, log_name, arguments, runner["go_package"](K3S),
-                             labs, suite["required"], extra_env=environment, profiles=(profile,)):
-        raise RuntimeError(f"k3s {profile} 프로필 실패")
-
-
 def binaries_manifest(directory):
     return {binary: digest(directory / binary) for binary in BINARIES}
 
@@ -166,14 +151,13 @@ def perform(root, evidence, description, reference):
                     "-covermode=atomic", f"-coverprofile={evidence / 'unit-coverage.out'}",
                     *reference["shards"][description["shard"]], env=env, stdout=events)
     elif profile := description.get("k3s"):
-        k3s_profile(evidence, profile)
-        if profile == "gateway":
-            command("scripts/ci/check", "test-k3s-smoke", env=env)
+        command("make", "--no-print-directory", "ci-k3s-profile", env=env | {"CI_K3S_PROFILE": profile})
     elif suite := description.get("suite"):
         if suite == K3S:
-            k3s_profile(evidence, "gateway", host=True, name=description["id"] + "-host")
+            command("make", "--no-print-directory", "ci-k3s-profile", env=env | {"CI_K3S_PROFILE": "host"})
         else:
-            command(sys.executable, "-I", "scripts/ci/round-suites.py", evidence, str(reference["ir"]), suite, env=env)
+            command(sys.executable, "-I", "scripts/ci/round-suites.py", evidence, str(reference["ir"]), suite,
+                    env=env | {"CI_PROFILE": "protected"})
     elif description["id"] == "sbom":
         source = root / "jobs" / "build-boot"
         manifests = read(source / "binaries.sha256")
@@ -271,9 +255,10 @@ def verify_units(reference, results, destination):
             destination / "unit.test.jsonl")
     units = [results[f"unit-race-{index}"] / "unit-coverage.out" for index in range(len(reference["shards"]))]
     live = [results["postgres"] / "postgres-coverage.out"]
-    live.extend(results[name] / "k3s-runtime-coverage.out" for name in ("k3s-gateway", "k3s-ingress"))
+    live.extend(results[f"k3s-{profile}"] / f"k3s-runtime-{profile}-coverage.out"
+                for profile in ("gateway", "ingress"))
     if "ir3-kubernetes" in results:
-        live.append(results["ir3-kubernetes"] / "k3s-runtime-coverage.out")
+        live.append(results["ir3-kubernetes"] / "k3s-runtime-host-coverage.out")
     coverage = destination / "coverage.out"
     combine_coverage(coverage, units, live)
     command(sys.executable, "-I", QUALITY / "check-coverage.py", coverage)

@@ -13,6 +13,12 @@ inputs:
 runs:
   using: composite
   steps:
+    - shell: bash
+      run: |
+        scripts/ci/runner-prereqs
+        cpu=$(cat /sys/fs/cgroup/cpu.max)
+        memory=$(cat /sys/fs/cgroup/memory.max)
+        printf 'cpu.max %s\nmemory.max %s\n' "$cpu" "$memory"
     - id: go
       uses: ./.github/actions/ci-go
       with:
@@ -21,12 +27,6 @@ runs:
       if: inputs.node == 'true'
       with:
         node-version: '26.13.1'
-    - shell: bash
-      run: |
-        scripts/ci/runner-prereqs
-        cpu=$(cat /sys/fs/cgroup/cpu.max)
-        memory=$(cat /sys/fs/cgroup/memory.max)
-        printf 'cpu.max %s\nmemory.max %s\n' "$cpu" "$memory"
     - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
         name: ci-plan-${{ github.run_attempt }}
@@ -41,8 +41,15 @@ runs:
       with:
         name: ci-binaries-${{ github.run_attempt }}
         path: dist/ci-parallel/jobs/build-boot/bin
+    - id: k3s-images
+      if: inputs.lab == 'isolated'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: dist/ci-k3s-images/
+        key: codename-k3s-oci-v1-${{ runner.arch }}-${{ hashFiles('tools/versions.lock', 'scripts/ci/prepare-runner') }}
     - shell: bash
       env:
+        CI_K3S_ARCHIVES_CACHE_DIR: dist/ci-k3s-images
         CI_JOB: ${{ inputs.job }}
         CI_LAB_SCOPE: ${{ inputs.lab }}
         BLUEPRINT_SOURCE: pinned
@@ -75,3 +82,10 @@ runs:
           ${{ steps.go.outputs.lint }}
           ${{ steps.go.outputs.static }}
         key: ${{ steps.go.outputs.lint-key }}
+    - if: |
+        always() && inputs.lab == 'isolated' && github.ref == 'refs/heads/main' &&
+        steps.k3s-images.outputs.cache-hit != 'true' && hashFiles('dist/ci-k3s-images/SHA256SUMS') != ''
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: dist/ci-k3s-images/
+        key: ${{ steps.k3s-images.outputs.cache-primary-key }}

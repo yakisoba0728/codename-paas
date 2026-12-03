@@ -6,7 +6,7 @@ umask 022
 ir=${1:?회차를 지정하세요.}
 shift
 lab_scope=${CI_LAB_SCOPE:-reference}
-case "$lab_scope" in docker|isolated|reference) ;; *) exit 2 ;; esac
+case "$lab_scope" in docker|isolated|host|reference) ;; *) exit 2 ;; esac
 [[ ${RUNNER_ENVIRONMENT:-} == self-hosted && ${GITHUB_ACTIONS:-} == true ]]
 tmp=$(mktemp -d /tmp/cn-runquill.XXXXXXXX)
 mkdir "$tmp/bin"
@@ -130,7 +130,22 @@ k3s_image=$(awk -F '|' '$1=="image" && $2=="k3s" {print $3 "@" $4}' tools/versio
 if [[ $lab_scope == isolated ]]; then
     kubectl_source_id=$(docker create "$k3s_image")
     docker cp -L "$kubectl_source_id:/bin/k3s" "$tmp/bin/kubectl"
-    export K3S_SNAPSHOTTER=native
+    export CODENAME_K3S_SNAPSHOTTER=overlayfs
+    if [[ -n ${CODENAME_K3S_IMAGE_ARCHIVE_DIR:-} ]]; then
+        scripts/ci/prepare-runner verify-k3s-images "$CODENAME_K3S_IMAGE_ARCHIVE_DIR"
+    else
+        archives=${CI_K3S_ARCHIVES_CACHE_DIR:-$HOME/.cache/codename-k3s-images}
+        scripts/ci/prepare-runner k3s-images "$archives"
+        CODENAME_K3S_IMAGE_ARCHIVE_DIR=$(realpath -e "$archives")
+    fi
+    export CODENAME_K3S_IMAGE_ARCHIVE_DIR
+elif [[ $lab_scope == host ]]; then
+    kubeconfig=${CODENAME_HOST_KUBECONFIG:-$kubeconfig}
+    if [[ ! -r $kubeconfig ]]; then
+        printf '보호 호스트의 kubeconfig를 읽을 수 없습니다. %s\n' "$kubeconfig" >&2
+        exit 1
+    fi
+    export CODENAME_HOST_KUBECONFIG=$kubeconfig
 elif [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
     k3s_id=$(docker create --privileged --name "cn-runquill-k3s-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
         -p 127.0.0.1::6443 "$k3s_image" server --snapshotter=native \
@@ -160,7 +175,7 @@ elif [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
     "${sudo_cmd[@]}" install -m 0600 -o "$(id -u)" -- "$config" "$kubeconfig"
     installed_config=1
 fi
-if [[ $lab_scope == reference ]]; then
+if [[ $lab_scope == reference || $lab_scope == host ]]; then
     export KUBECONFIG=$kubeconfig K3S_SNAPSHOTTER=native
     kubectl wait node --all --for=condition=Ready --timeout=90s
     python3 -I scripts/ci/live-labs.py --preflight docker k3s

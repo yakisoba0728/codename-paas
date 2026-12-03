@@ -68,6 +68,7 @@ runs:
           printf 'modules-key=%s%s\nmodules-prefix=%s\n' "$modules" "$LOCKS" "$modules"
           printf 'build-key=%s%s-%s\nbuild-prefix=%s\n' "$build" "$SLOT" "$GITHUB_SHA" "$build"
           printf 'lint-key=%s%s\nlint-prefix=%s\n' "$lint" "$GITHUB_SHA" "$lint"
+          printf 'setup-go-prefix=setup-go-%s-%s-%s-go-%s-\n' "$RUNNER_OS" "${RUNNER_ARCH,,}" "$image" "${version#go}"
           printf 'legacy-prefix=codename-go-v1-%s-%s-%s-%s-\n' "$RUNNER_OS" "$RUNNER_ARCH" "$image" "${version#go}"
         } >> "$GITHUB_OUTPUT"
         printf 'GOLANGCI_LINT_CACHE=%s\nSTATICCHECK_CACHE=%s\n' "$lint_cache" "$static_cache" >> "$GITHUB_ENV"
@@ -90,7 +91,10 @@ runs:
           ${{ steps.paths.outputs.modules }}
           ${{ steps.paths.outputs.build }}
         key: ${{ steps.paths.outputs.legacy-prefix }}${{ hashFiles('go.sum') }}-${{ github.sha }}-${{ inputs.cache-slot }}
-        restore-keys: ${{ steps.paths.outputs.legacy-prefix }}${{ hashFiles('go.sum') }}-
+        restore-keys: |
+          ${{ steps.paths.outputs.legacy-prefix }}${{ hashFiles('go.sum') }}-
+          ${{ steps.paths.outputs.setup-go-prefix }}${{ hashFiles('go.sum') }}
+          ${{ steps.paths.outputs.setup-go-prefix }}
     - id: lint
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       if: inputs.cache-slot == 'lint' || inputs.cache-slot == 'round'

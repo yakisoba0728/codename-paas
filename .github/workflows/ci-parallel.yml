@@ -34,6 +34,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - run: scripts/ci/runner-prereqs
       - uses: ./.github/actions/ci-go
         with:
           cache-slot: plan
@@ -42,7 +43,6 @@ jobs:
           path: dist/ci-parallel/history/package-times.json
           key: codename-ci-times-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: codename-ci-times-v1-
-      - run: scripts/ci/runner-prereqs
       - id: plan
         env:
           CI_PROFILE: ${{ inputs.profile }}

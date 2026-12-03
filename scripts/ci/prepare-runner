@@ -4,6 +4,90 @@ umask 022
 cd -- "$(dirname -- "$0")/../.."
 export GOWORK=off GOTOOLCHAIN=local
 
+k3s_images=(k3s-coredns k3s-pause busybox traefik whoami cert-manager-controller
+            cert-manager-webhook cert-manager-cainjector cert-manager-startupapicheck)
+
+image_pin() {
+    awk -F '|' -v name="$1" '$1=="image" && $2==name {print $3 "@" $4; found++} END {exit found!=1}' tools/versions.lock
+}
+
+k3s_image_name() {
+    local name=$1 reference=$2 repository=${2%@*}
+    case "$name" in
+        k3s-coredns|k3s-pause) printf '%s\n' "$repository" ;;
+        *)
+            if [[ ${repository##*/} == *:* ]]; then repository=${repository%:*}; fi
+            printf '%s@%s\n' "$repository" "${reference##*@}"
+            ;;
+    esac
+}
+
+verify_k3s_images() {
+    local directory=$1 name reference destination
+    for name in "${k3s_images[@]}"; do
+        reference=$(image_pin "$name")
+        destination=$(k3s_image_name "$name" "$reference")
+        if ! tar -xOf "$directory/$name.tar" index.json |
+            jq -e --arg name "$destination" --arg digest "${reference##*@}"                 'any(.manifests[]; .digest == $digest and .annotations["io.containerd.image.name"] == $name)' >/dev/null; then
+            printf 'k3s 이미지 아카이브의 핀 또는 이름이 일치하지 않습니다. %s\n' "$name" >&2
+            return 1
+        fi
+    done
+}
+
+prepare_k3s_images() (
+    local directory=$1 scratch container pin platform name reference destination attempt
+    mkdir -p -- "$directory"
+    exec 9>"$directory/.lock"
+    flock 9
+    if [[ -f $directory/SHA256SUMS ]] &&
+        (cd -- "$directory" && sha256sum --strict -c SHA256SUMS) &&
+        verify_k3s_images "$directory"; then
+        return
+    fi
+
+    scratch=$(mktemp -d "$directory/.prepare.XXXXXXXX")
+    container=
+    # shellcheck disable=SC2317
+    cleanup() {
+        local status=$?
+        if [[ -n $container ]]; then docker rm -fv "$container" >/dev/null || status=1; fi
+        rm -rf -- "$scratch"
+        exit "$status"
+    }
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    pin=$(image_pin k3s)
+    platform=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')
+    container=$(docker run --detach --entrypoint /bin/containerd "$pin"         --root /var/lib/codename-oci --state /run/codename-oci --address /run/codename-oci/containerd.sock)
+    ctr() {
+        docker exec "$container" /bin/ctr --address /run/codename-oci/containerd.sock "$@"
+    }
+    for ((attempt=0; attempt<30; attempt++)); do
+        if ctr version >/dev/null 2>&1; then break; fi
+        sleep 1
+    done
+    if (( attempt == 30 )); then
+        docker logs --tail 50 "$container" >&2
+        return 1
+    fi
+
+    for name in "${k3s_images[@]}"; do
+        reference=$(image_pin "$name")
+        destination=$(k3s_image_name "$name" "$reference")
+        ctr content fetch --platform "$platform" --skip-metadata "$reference"
+        if [[ $destination != "$reference" ]]; then ctr images tag "$reference" "$destination"; fi
+        ctr images export --platform "$platform" --skip-manifest-json "/tmp/$name.tar" "$destination"
+        docker cp "$container:/tmp/$name.tar" "$scratch/$name.tar"
+    done
+    verify_k3s_images "$scratch"
+    (cd -- "$scratch" && sha256sum -- *.tar > SHA256SUMS)
+    for name in "${k3s_images[@]}"; do mv -- "$scratch/$name.tar" "$directory/$name.tar"; done
+    mv -- "$scratch/SHA256SUMS" "$directory/SHA256SUMS"
+)
+
 case "${1:-}" in
     tools)
         while IFS='|' read -r kind name _; do
@@ -14,19 +98,22 @@ case "${1:-}" in
         [[ $(go env GOVERSION) == "$(scripts/ci/go-toolchain)" ]]
         go mod download
         go mod verify
-        go build -p 3 ./...
+        go vet -p 3 ./...
+        CGO_ENABLED=0 go build -trimpath -p 3 ./...
         go test -race -p 2 -exec /bin/true ./...
         ;;
+    k3s-images) prepare_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" ;;
+    verify-k3s-images) verify_k3s_images "${2:?OCI 아카이브 경로를 지정하세요.}" ;;
     images)
         shift
         for name in "$@"; do
-            reference=$(awk -F '|' -v name="$name" '$1=="image" && $2==name {print $3 "@" $4; found++} END {exit found!=1}' tools/versions.lock)
+            reference=$(image_pin "$name")
             docker image pull "$reference"
             docker image inspect "$reference" --format '{{json .RepoDigests}}' | grep -Fq "\"$reference\""
         done
         ;;
     *)
-        printf '사용법: %s tools|go|images [image 이름...]\n' "$0" >&2
+        printf '사용법: %s tools|go|images [이름...]|k3s-images|verify-k3s-images <경로>\n' "$0" >&2
         exit 2
         ;;
 esac

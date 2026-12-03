@@ -57,11 +57,10 @@ ci-serial:
 .PHONY: ci-serial ci-pr ci-round ci-parallel-plan ci-parallel-result ci-k3s-profile
 ci-k3s-profile:
 	@case "$${CI_K3S_PROFILE:?}" in \
-		gateway|ingress) set -- isolated "$$CI_K3S_PROFILE" ;; \
-		host) export CI_PROFILE=protected; set -- host ;; \
+		gateway|ingress) exec $(MAKE) --no-print-directory "test-k3s-$$CI_K3S_PROFILE" ;; \
+		host) CI_PROFILE=protected exec $(MAKE) --no-print-directory test-k3s-host ;; \
 		*) exit 2 ;; \
-	esac; R3B_COVERPROFILE="$${CI_K3S_COVERPROFILE:?}" ./test/integration/kubernetes/run.sh "$$@"
-
+	esac
 
 ifneq ($(filter ci-pr ci-round,$(or $(MAKECMDGOALS),ci-pr)),)
 CI_PARALLEL := python3 -I scripts/ci/parallel.py
