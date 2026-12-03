@@ -47,7 +47,7 @@ func (s *Service) Open(ctx context.Context, request Request) (*Stream, error) {
 		return nil, ErrInvalidRequest
 	}
 	opened := s.clock.Now()
-	ctx, cancel := context.WithTimeout(ctx, MaxDuration)
+	ctx, cancel := context.WithTimeout(ctx, Heartbeat)
 	defer cancel()
 	if err := request.authorize(ctx, s.policy); err != nil {
 		return nil, accessError(err)
@@ -155,6 +155,8 @@ func (s *Stream) write(ctx context.Context, sink LineSink, line record) error {
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, Heartbeat)
+	defer cancel()
 	if err := sink(ctx, data); err != nil {
 		return err
 	}
@@ -175,6 +177,8 @@ type streamRun struct {
 }
 
 func (r *streamRun) next(ctx context.Context, limit int) (record, string) {
+	ctx, cancel := context.WithTimeout(ctx, Heartbeat)
+	defer cancel()
 	s := r.stream
 	if s.service.clock.Now().Sub(s.opened) >= MaxDuration {
 		return record{}, "deadline"

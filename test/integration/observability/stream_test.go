@@ -301,18 +301,23 @@ func TestScopeDefenseAndPerRecordRevocation(t *testing.T) {
 	}
 }
 
+func otherOrganization(t *testing.T, req obs.Request) obs.Request {
+	t.Helper()
+	req.Target.Scope.OrganizationID = work.ID{21}
+	tenant, err := model.NewTenantScope(req.Tenant.Subject(), work.ScopeEnvironment, req.Target.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Tenant = tenant
+	return req
+}
+
 func TestBlockedSinkResumesFromLastCompleteRecord(t *testing.T) {
 	req := request(t)
 	items := []obs.Item{logItem(t, 1, req.Target, "one"), logItem(t, 2, req.Target, "two"), logItem(t, 3, req.Target, "three")}
 	src := &history{bounds: obs.Bounds{Head: 3}}
 	var pulls atomic.Int32
-	other := req
-	other.Target.Scope.OrganizationID = work.ID{21}
-	var err error
-	other.Tenant, err = model.NewTenantScope(req.Tenant.Subject(), work.ScopeEnvironment, other.Target.Scope)
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := otherOrganization(t, req)
 	otherLog := logItem(t, 1, other.Target, "other organization")
 	src.next = func(_ context.Context, filter obs.Filter, after, _ uint64) (obs.Item, error) {
 		if filter.Target.Scope == other.Target.Scope {
