@@ -124,6 +124,8 @@ var exposedOperations = map[string]exposure{
 	"PlanSpecApply":              {management, "planSpecApply"},
 	"PlanImportBundle":           {management, "planImportBundle"},
 	"PlanNotificationTest":       {management, "planNotificationTest"},
+	"PlanBackupCreate":           {management, "planBackupCreate"},
+	"PlanBackupVerify":           {management, "planBackupVerify"},
 	"GetOnboardingStatus":        {unix, "getOnboardingStatus"},
 	"BootstrapBegin":             {unix, "bootstrapBegin"},
 	"BootstrapComplete":          {unix, "bootstrapComplete"},
@@ -474,6 +476,12 @@ func (s *strictServer) PlanImportBundle(ctx context.Context, request server.Plan
 }
 func (s *strictServer) PlanNotificationTest(ctx context.Context, request server.PlanNotificationTestRequestObject) (server.PlanNotificationTestResponseObject, error) {
 	return s.planNotificationTest(ctx, request)
+}
+func (s *strictServer) PlanBackupCreate(ctx context.Context, request server.PlanBackupCreateRequestObject) (server.PlanBackupCreateResponseObject, error) {
+	return s.planBackupCreate(ctx, request)
+}
+func (s *strictServer) PlanBackupVerify(ctx context.Context, request server.PlanBackupVerifyRequestObject) (server.PlanBackupVerifyResponseObject, error) {
+	return s.planBackupVerify(ctx, request)
 }
 func (s *strictServer) GetOnboardingStatus(ctx context.Context, request server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
 	return s.getOnboardingStatus(ctx, request)

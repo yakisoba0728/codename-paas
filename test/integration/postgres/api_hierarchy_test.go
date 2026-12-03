@@ -45,7 +45,7 @@ func TestHierarchyREST(t *testing.T) {
 	}
 	migrate("up")
 	checkRegistry(t, ctx, admin)
-	testAPIProcessWith(t, ctx, admin, root, dsns, func(f *apiFixture, installation, otherOrg work.ID, key []byte) {
+	testAPIProcessWith(t, ctx, admin, root, dsns, false, func(f *apiFixture, installation, otherOrg work.ID, key []byte) {
 		fixture := newHierarchyFixture(t, f, admin, installation, otherOrg, dsns["api"], key)
 		fixture.test(t)
 	})

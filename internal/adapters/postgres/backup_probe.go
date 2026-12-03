@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/codename-dev/codename/internal/domain/recovery"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -19,6 +20,9 @@ type BackupProbeGrant struct {
 	Version                  ports.SecretVersionRef
 	Payload                  ports.StorageCiphertext
 	Endpoint, Bucket, Prefix string
+	Destination              work.ID
+	Evaluation               bool
+	Checkpoint               recovery.CheckpointLocation
 }
 
 // ProbeBackupDestination fences the network test against concurrent changes to the
@@ -42,19 +46,11 @@ func (s *Store) ProbeBackupDestination(ctx context.Context, probe ports.BackupPr
 		}
 		binding := sqlgen.ReadBackupProbeParams{OrgID: postgresID(probe.Organization),
 			InstallationID: postgresID(s.installation), ID: postgresID(probe.Destination), Generation: probe.Generation}
-		row, err := q.ReadBackupProbe(ctx, binding)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errcode.RES001
-		}
+		grant, err := readBackupProbeGrant(ctx, q, binding)
 		if err != nil {
-			return databaseError("could not load approved backup probe", err)
+			return err
 		}
-		scope := model.ScopeRef{InstallationID: s.installation, OrganizationID: probe.Organization}
-		err = verify(ctx, BackupProbeGrant{
-			Scope: scope, Version: ports.SecretVersionRef{SecretID: row.SecretID.Bytes, VersionID: row.VersionID.Bytes, Purpose: "backup"},
-			Payload:  ports.StorageCiphertext{KeyID: row.KeyID, Data: row.Ciphertext},
-			Endpoint: row.Endpoint, Bucket: row.Bucket, Prefix: row.Prefix,
-		})
+		err = verify(ctx, grant)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -76,4 +72,28 @@ func (s *Store) ProbeBackupDestination(ctx context.Context, probe ports.BackupPr
 		return ports.BackupProbeResult{}, err
 	}
 	return result, nil
+}
+
+func readBackupProbeGrant(ctx context.Context, q *sqlgen.Queries, binding sqlgen.ReadBackupProbeParams) (BackupProbeGrant, error) {
+	row, err := q.ReadBackupProbe(ctx, binding)
+	if err != nil {
+		return BackupProbeGrant{}, backupJobLookup(err)
+	}
+	profile, err := q.BackupIsolationProfile(ctx, binding.InstallationID)
+	if err != nil {
+		return BackupProbeGrant{}, databaseError("could not read backup isolation", err)
+	}
+	checkpoint, err := q.ReadBackupCheckpointLocation(ctx, binding.InstallationID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return BackupProbeGrant{}, databaseError("could not read backup checkpoint scope", err)
+	}
+	return BackupProbeGrant{
+		Scope:    model.ScopeRef{InstallationID: binding.InstallationID.Bytes, OrganizationID: binding.OrgID.Bytes},
+		Version:  ports.SecretVersionRef{SecretID: row.SecretID.Bytes, VersionID: row.VersionID.Bytes, Purpose: "backup"},
+		Payload:  ports.StorageCiphertext{KeyID: row.KeyID, Data: row.Ciphertext},
+		Endpoint: row.Endpoint, Bucket: row.Bucket, Prefix: row.Prefix,
+		Destination: binding.ID.Bytes, Evaluation: profile == "evaluation",
+		Checkpoint: recovery.CheckpointLocation{Organization: checkpoint.OrgID.Bytes, Endpoint: checkpoint.Endpoint,
+			Bucket: checkpoint.Bucket, VerifiedAt: checkpoint.VerifiedAt.Time},
+	}, nil
 }

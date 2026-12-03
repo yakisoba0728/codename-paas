@@ -135,6 +135,7 @@ type releasePlanRegistry struct {
 	deployment postgres.DeploymentStore
 	fleet      postgres.FleetPlans
 	backup     postgres.BackupConfiguration
+	backupJobs postgres.BackupJobPlans
 	edge       postgres.EdgeConfiguration
 	postgres.HierarchyActions
 }
@@ -144,6 +145,8 @@ func (r *releasePlanRegistry) evaluate(ctx context.Context, tx ports.TenantTx, a
 	switch {
 	case plans.EdgeConfiguration(action):
 		return r.edge.Evaluate(ctx, tx, action, resource, input)
+	case postgres.IsBackupJob(action):
+		return r.backupJobs.Evaluate(ctx, tx, action, resource, input)
 	case postgres.IsBackupConfiguration(action):
 		return r.backup.Evaluate(ctx, tx, action, resource, input)
 	case model.FleetPlan(action):
@@ -160,6 +163,9 @@ func (r *releasePlanRegistry) CompletesInTransaction(tx ports.TenantTx, action m
 }
 
 func (r *releasePlanRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
+	if postgres.IsBackupJob(action) {
+		return r.backupJobs.Apply, true
+	}
 	if postgres.IsBackupConfiguration(action) {
 		return r.backup.Apply, true
 	}

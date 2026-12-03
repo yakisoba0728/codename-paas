@@ -285,6 +285,8 @@ func presentPlanDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRec
 		}
 		return []ports.PlanDifferenceRecord{{Component: "step-risk", Change: "replace",
 			Before: string(reviewed[0].Approved.Risk), After: string(reviewed[0].Current.Risk)}}, nil
+	case IsBackupJob(action):
+		return presentBackupJobDiff(action, raw)
 	default:
 		var review []storedDeployment
 		if err := json.Unmarshal(raw, &review); err != nil {
@@ -301,6 +303,20 @@ func presentPlanDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRec
 		}
 		return result, nil
 	}
+}
+
+func presentBackupJobDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRecord, error) {
+	var reviewed []backupJobReview
+	if json.Unmarshal(raw, &reviewed) != nil || len(reviewed) != 1 {
+		return nil, errcode.PLATFORM001
+	}
+	review := reviewed[0]
+	if action == BackupCreateAction {
+		return []ports.PlanDifferenceRecord{{Component: "backups", Reference: review.Policy, Change: "add",
+			After: review.Destination.String()}}, nil
+	}
+	return []ports.PlanDifferenceRecord{{Component: "backups", Reference: review.Backup, Change: "replace",
+		After: "sha256:" + review.Artifact.String()}}, nil
 }
 
 func presentRestartDiff(raw []byte) ([]ports.PlanDifferenceRecord, error) {

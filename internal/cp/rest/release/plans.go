@@ -122,7 +122,8 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	if model.FleetPlan(plan.Action) {
 		source = "fleet-review"
 	}
-	if plan.Action == "planBackupDestination" || plan.Action == "planBackupPolicySet" {
+	if plan.Action == "planBackupDestination" || plan.Action == "planBackupPolicySet" ||
+		plan.Action == "planBackupCreate" || plan.Action == "planBackupVerify" {
 		source = "backup-review"
 	}
 	diff := make([]server.PlanDifference, 0, len(display.Differences))

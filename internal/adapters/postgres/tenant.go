@@ -55,6 +55,8 @@ type tenantTx struct {
 	backupConfigDiff    *ports.PlanDifferenceRecord
 	supplyDiff          *ports.PlanDifferenceRecord
 	configurationReview *configurationReview
+	backupJobInput      []byte
+	backupJobBase       work.Generation
 }
 
 var _ ports.TenantTx = (*tenantTx)(nil)

@@ -114,6 +114,8 @@ management:
   - planSpecApply
   - planImportBundle
   - planNotificationTest
+  - planBackupCreate
+  - planBackupVerify
 unix:
   - getOnboardingStatus
   - bootstrapBegin

@@ -936,7 +936,8 @@ FROM approvals a JOIN change_plans p ON (p.org_id,p.id) = (a.org_id,a.plan_id)
 WHERE a.org_id = $1 AND a.id = $2 AND p.project_id IS NOT DISTINCT FROM $3::uuid
   AND p.environment_id IS NOT DISTINCT FROM $4::uuid
   AND (p.risk_level = 'change' OR (p.risk_level = 'sensitive' AND p.action IN ('planBackupDestination', 'planBackupPolicySet'))
-      OR p.action IN ('planBuildPoolSet', 'planRegistrySet', 'planSourceConnect', 'planSecretSet', 'planSecretBind', 'planSecretRevoke'))
+      OR p.action IN ('planBuildPoolSet', 'planRegistrySet', 'planSourceConnect', 'planSecretSet', 'planSecretBind', 'planSecretRevoke')
+       OR (p.risk_level = 'safe' AND p.action = 'planBackupVerify'))
   AND p.phase = 'AwaitingApproval' AND a.phase = 'Pending'
   AND NOT p.irreversible AND a.expires_at > now() AND p.expires_at > now()
 `
