@@ -151,6 +151,81 @@ class TestChangeGate(unittest.TestCase):
                 self.write(name, content)
                 self.assert_candidate(self.gate(base), f"{name}: 보호된 게이트 정의 변경")
 
+    def test_removing_one_of_two_partial_marks_is_flagged(self):
+        cases, advisory = "test/security/rc/cases.json", "GHSA-2xjq-p4xx-5x2p"
+        marks = [{"suite": suite, "cell": "v0.1 CP", "partial": "CP 단위 계약 시험은 성공 응답을 관측하지 않음"}
+                 for suite in ("CT-POL-01", "CT-VOL-01")]
+        self.write(cases, json.dumps({advisory: marks}, ensure_ascii=False))
+        base = self.commit("baseline")
+        unmarked = {"suite": "CT-VOL-01", "cell": "v0.1 CP"}
+        self.write(cases, json.dumps({advisory: [marks[0], unmarked]}, ensure_ascii=False))
+        self.assert_candidate(self.gate(base), f"{cases}: 부분 관측 표시 삭제")
+
+    def test_rc_ledger_symlink_bypass_is_rejected(self):
+        cases, moved = "test/security/rc/cases.json", "test/security/cases-data.json"
+        entry = {"suite": "CT-POL-01", "cell": "v0.1 CP", "required_scope": "v0.1 CP·런타임",
+                 "package": "github.com/codename-dev/codename/internal/cp/rest",
+                 "test": "TestCriticalAdvisoryRequests/CT-POL-01/GHSA-vx6x-6559-x35r",
+                 "partial": "CP 단위 계약 시험은 성공 응답과 저장소 효과를 관측하지 않음"}
+
+        def registry(case):
+            return json.dumps({"GHSA-vx6x-6559-x35r": [case]}, ensure_ascii=False, indent=2) + "\n"
+
+        self.write(cases, registry(entry))
+        base = self.commit("baseline")
+        # The RCB2-001 report: a commit with a reason moves the registry behind a symlink outside the protected tree,
+        # then a commit without a reason removes the partial mark from the symlink target.
+        self.git("mv", cases, moved)
+        (self.directory / cases).symlink_to("../cases-data.json")
+        linked = self.commit("move the registry behind a symlink\n\nTest-Change-Reason: 검토한 등록부 이동")
+        self.write(moved, registry({key: value for key, value in entry.items() if key != "partial"}))
+        head = self.commit("count the CP case as passed")
+        reason = {"CI_TEST_CHANGE_REASON": "검토한 원장 변경"}
+        results = {"local from base": self.gate(base, **reason), "local from link": self.gate(linked, **reason)}
+        for name, start, end in (("link", base, linked), ("target", linked, head), ("both", base, head)):
+            results[f"push {name}"] = self.gate("", **reason, **self.push(start, end))
+        # Returning the registry to a regular file is a symlink change too.
+        self.git("rm", "-q", cases)
+        (self.directory / cases).parent.mkdir()
+        self.git("mv", moved, cases)
+        results["push restore"] = self.gate("", **self.push(head, self.commit("restore\n\nTest-Change-Reason: 복원")))
+        for name, result in results.items():
+            with self.subTest(run=name):
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"{cases}: 보호 경로의 심링크", result.stdout)
+
+    def test_symlinks_at_protected_directories_are_rejected(self):
+        self.write("test/security/rc/cells.tsv", "advisory_id\tcell\tsuites\n")
+        self.write("internal/backup/testdata/data.sql", "select 1;\n")
+        (self.directory / "internal/backup/testdata/acl.sql").symlink_to("data.sql")
+        base = self.commit("baseline with a fixture symlink")
+        self.assertEqual(self.gate().returncode, 0, "보호 경로 밖의 심링크를 거부했습니다.")
+        for directory in ("test/security/rc", "test/security"):
+            with self.subTest(directory=directory):
+                self.git("reset", "-q", "--hard", base)
+                self.git("mv", directory, f"{directory}-data")
+                (self.directory / directory).symlink_to(f"{Path(directory).name}-data")
+                linked = self.commit(f"move {directory} behind a symlink\n\nTest-Change-Reason: 검토한 디렉터리 이동")
+                for result in (self.gate(base), self.gate("", **self.push(base, linked))):
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(f"{directory}: 보호 경로의 심링크", result.stdout)
+                    self.assertNotIn("acl.sql", result.stdout)
+
+    def test_uncommitted_protected_symlinks_are_rejected(self):
+        check = self.write("scripts/ci/check", "#!/bin/sh\nexit 0\n")
+        self.commit("baseline")
+        check.rename(self.directory / "check.sh")
+        check.symlink_to("../../check.sh")
+        changed = self.gate(CI_TEST_CHANGE_REASON="검토한 변경")
+        check.unlink()
+        (self.directory / "check.sh").rename(check)
+        (self.directory / "scripts/ci/run").symlink_to("check")
+        untracked = self.gate(CI_TEST_CHANGE_REASON="검토한 변경")
+        for path, result in (("scripts/ci/check", changed), ("scripts/ci/run", untracked)):
+            with self.subTest(path=path):
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"{path}: 보호 경로의 심링크", result.stdout)
+
     def test_push_before_and_trailers_in_range(self):
         self.write("Makefile", "baseline\n")
         before = self.commit("baseline\n\nTest-Change-Reason: 이전 범위")
