@@ -38,11 +38,9 @@ func (store *Store) WithReceipt(ctx context.Context, scope ports.TenantScope, pr
 	org := scope.Ref().OrganizationID
 	var processed bool
 	err := store.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, scoped ports.TenantTx) error {
+		// InTenantTx already bound scope.Ref().InstallationID, which equals store.installation here.
 		tx := scoped.(*tenantTx)
 		q := tx.queries
-		if err := q.BindInstallation(ctx, postgresID(store.installation)); err != nil {
-			return databaseError("could not bind receipt installation", err)
-		}
 		row, err := q.LockReceiptFrame(ctx, postgresID(org))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
