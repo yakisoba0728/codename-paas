@@ -30,6 +30,14 @@ func (t timeAnchor) estimate(now time.Time) (time.Time, bool) {
 		(wallElapsed-elapsed).Abs() < time.Second
 }
 
+// observationTime maps the time of the sample to the signed session clock.
+func (t timeAnchor) observationTime(observed, now time.Time) (time.Time, bool) {
+	if _, safe := t.estimate(now); !safe || observed.After(now) {
+		return time.Time{}, false
+	}
+	return t.server.Add(now.Sub(t.local)).Add(observed.Sub(now)), true
+}
+
 func (t timeAnchor) validWork(w *workcodec.SignedEnvelope, received, now time.Time) error {
 	if w.IssuedAt.CheckValid() != nil || w.ExpiresAt.CheckValid() != nil {
 		return ErrAuthority
