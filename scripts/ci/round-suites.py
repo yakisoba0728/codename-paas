@@ -38,7 +38,7 @@ IMAGES = {
     "docker": ("traefik", "busybox"),
     "uid-probe": ("postgres",),
     "buildkit": ("buildkit", "busybox", "docker", "registry"),
-    "runbuild-dind": ("docker", "buildkit", "registry", "postgres"),
+    "runbuild-dind": ("docker", "buildkit", "registry", "postgres", "k3s"),
 }
 GO_TEST = ("go", "test", "-tags=integration", "-race", "-count=1", "-timeout=7m", "-json")
 ERRORS = (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError)
