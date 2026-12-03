@@ -97,12 +97,10 @@ func (r *rows) Boundary(ctx context.Context, subject ports.Principal, action mod
 	if _, err := policy.Evaluate(base.Access, subject, action, base.Resource, base.Policy, false); err != nil {
 		return plans.Boundary{}, err
 	}
-	switch action {
-	case Action:
+	if action == Action {
 		return r.deploymentBoundary(ctx, base, input)
-	default:
-		return r.heldBoundary(ctx, base, input)
 	}
+	return r.heldBoundary(ctx, base, input)
 }
 
 func (r *rows) deploymentBoundary(ctx context.Context, base plans.Boundary, input json.RawMessage) (plans.Boundary, error) {
@@ -163,6 +161,11 @@ func (s Store) Registry(base ports.PlanRegistry) ports.PlanRegistry {
 type registry struct {
 	Store
 	base ports.PlanRegistry
+}
+
+func (r registry) CompletesInline(action model.Action) bool {
+	base, ok := r.base.(interface{ CompletesInline(model.Action) bool })
+	return ok && base.CompletesInline(action)
 }
 
 func (r registry) Lookup(action model.Action) (ports.PlanHandler, bool) {

@@ -35,6 +35,27 @@ var exposedOperations = map[string]exposure{
 	"GetApproval":              {management, "getApproval"},
 	"ApproveApproval":          {management, "approveApproval"},
 	"DenyApproval":             {management, "denyApproval"},
+	"GetServer":                {management, "getServer"},
+	"ListServer":               {management, "listServer"},
+	"GetCluster":               {management, "getCluster"},
+	"ListCluster":              {management, "listCluster"},
+	"GetTarget":                {management, "getTarget"},
+	"ListTarget":               {management, "listTarget"},
+	"GetAgent":                 {management, "getAgent"},
+	"ListAgent":                {management, "listAgent"},
+	"GetAssignment":            {management, "getAssignment"},
+	"ListAssignment":           {management, "listAssignment"},
+	"GetEnrollment":            {management, "getEnrollment"},
+	"ListEnrollment":           {management, "listEnrollment"},
+	"GetPlacementGroup":        {management, "getPlacementGroup"},
+	"ListPlacementGroup":       {management, "listPlacementGroup"},
+	"ApproveEnrollment":        {management, "approveEnrollment"},
+	"PlanServerAdd":            {management, "planServerAdd"},
+	"PlanServerEdit":           {management, "planServerEdit"},
+	"PlanServerRemove":         {management, "planServerRemove"},
+	"PlanClusterConnect":       {management, "planClusterConnect"},
+	"PlanPlacementGroupSet":    {management, "planPlacementGroupSet"},
+	"ExplainPlacement":         {management, "explainPlacement"},
 	"GetOnboardingStatus":      {unix, "getOnboardingStatus"},
 	"BootstrapBegin":           {unix, "bootstrapBegin"},
 	"BootstrapComplete":        {unix, "bootstrapComplete"},
@@ -117,6 +138,69 @@ func (s *strictServer) ApproveApproval(ctx context.Context, request server.Appro
 }
 func (s *strictServer) DenyApproval(ctx context.Context, request server.DenyApprovalRequestObject) (server.DenyApprovalResponseObject, error) {
 	return s.denyApproval(ctx, request)
+}
+func (s *strictServer) GetServer(ctx context.Context, request server.GetServerRequestObject) (server.GetServerResponseObject, error) {
+	return s.getServer(ctx, request)
+}
+func (s *strictServer) ListServer(ctx context.Context, request server.ListServerRequestObject) (server.ListServerResponseObject, error) {
+	return s.listServer(ctx, request)
+}
+func (s *strictServer) GetCluster(ctx context.Context, request server.GetClusterRequestObject) (server.GetClusterResponseObject, error) {
+	return s.getCluster(ctx, request)
+}
+func (s *strictServer) ListCluster(ctx context.Context, request server.ListClusterRequestObject) (server.ListClusterResponseObject, error) {
+	return s.listCluster(ctx, request)
+}
+func (s *strictServer) GetTarget(ctx context.Context, request server.GetTargetRequestObject) (server.GetTargetResponseObject, error) {
+	return s.getTarget(ctx, request)
+}
+func (s *strictServer) ListTarget(ctx context.Context, request server.ListTargetRequestObject) (server.ListTargetResponseObject, error) {
+	return s.listTarget(ctx, request)
+}
+func (s *strictServer) GetAgent(ctx context.Context, request server.GetAgentRequestObject) (server.GetAgentResponseObject, error) {
+	return s.getAgent(ctx, request)
+}
+func (s *strictServer) ListAgent(ctx context.Context, request server.ListAgentRequestObject) (server.ListAgentResponseObject, error) {
+	return s.listAgent(ctx, request)
+}
+func (s *strictServer) GetAssignment(ctx context.Context, request server.GetAssignmentRequestObject) (server.GetAssignmentResponseObject, error) {
+	return s.getAssignment(ctx, request)
+}
+func (s *strictServer) ListAssignment(ctx context.Context, request server.ListAssignmentRequestObject) (server.ListAssignmentResponseObject, error) {
+	return s.listAssignment(ctx, request)
+}
+func (s *strictServer) GetEnrollment(ctx context.Context, request server.GetEnrollmentRequestObject) (server.GetEnrollmentResponseObject, error) {
+	return s.getEnrollment(ctx, request)
+}
+func (s *strictServer) ListEnrollment(ctx context.Context, request server.ListEnrollmentRequestObject) (server.ListEnrollmentResponseObject, error) {
+	return s.listEnrollment(ctx, request)
+}
+func (s *strictServer) GetPlacementGroup(ctx context.Context, request server.GetPlacementGroupRequestObject) (server.GetPlacementGroupResponseObject, error) {
+	return s.getPlacementGroup(ctx, request)
+}
+func (s *strictServer) ListPlacementGroup(ctx context.Context, request server.ListPlacementGroupRequestObject) (server.ListPlacementGroupResponseObject, error) {
+	return s.listPlacementGroup(ctx, request)
+}
+func (s *strictServer) ApproveEnrollment(ctx context.Context, request server.ApproveEnrollmentRequestObject) (server.ApproveEnrollmentResponseObject, error) {
+	return s.approveEnrollment(ctx, request)
+}
+func (s *strictServer) PlanServerAdd(ctx context.Context, request server.PlanServerAddRequestObject) (server.PlanServerAddResponseObject, error) {
+	return s.planServerAdd(ctx, request)
+}
+func (s *strictServer) PlanServerEdit(ctx context.Context, request server.PlanServerEditRequestObject) (server.PlanServerEditResponseObject, error) {
+	return s.planServerEdit(ctx, request)
+}
+func (s *strictServer) PlanServerRemove(ctx context.Context, request server.PlanServerRemoveRequestObject) (server.PlanServerRemoveResponseObject, error) {
+	return s.planServerRemove(ctx, request)
+}
+func (s *strictServer) PlanClusterConnect(ctx context.Context, request server.PlanClusterConnectRequestObject) (server.PlanClusterConnectResponseObject, error) {
+	return s.planClusterConnect(ctx, request)
+}
+func (s *strictServer) PlanPlacementGroupSet(ctx context.Context, request server.PlanPlacementGroupSetRequestObject) (server.PlanPlacementGroupSetResponseObject, error) {
+	return s.planPlacementGroupSet(ctx, request)
+}
+func (s *strictServer) ExplainPlacement(ctx context.Context, request server.ExplainPlacementRequestObject) (server.ExplainPlacementResponseObject, error) {
+	return s.explainPlacement(ctx, request)
 }
 func (s *strictServer) GetOnboardingStatus(ctx context.Context, request server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
 	return s.getOnboardingStatus(ctx, request)

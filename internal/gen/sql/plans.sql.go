@@ -246,16 +246,19 @@ func (q *Queries) InsertAcceptedAuthority(ctx context.Context, arg InsertAccepte
 
 const insertAcceptedOperation = `-- name: InsertAcceptedOperation :execrows
 INSERT INTO operations (org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,action,
-                        scope_kind,authority,authority_ref,trust_generation,policy_generation,phase)
+                        scope_kind,authority,authority_ref,trust_generation,policy_generation,phase,finished_at)
 SELECT p.org_id, $1, p.project_id, p.environment_id, p.id, p.plan_digest, p.actor_id, p.subject_kind, p.subject_id,
-       p.action, $2, 'managed', $3, p.trust_generation, p.base_policy_generation, 'Queued'
-FROM change_plans p WHERE p.org_id = $4 AND p.id = $5 AND p.plan_digest = $6
+       p.action, $2, 'managed', $3, p.trust_generation, p.base_policy_generation,
+       CASE WHEN $4::boolean THEN 'Succeeded' ELSE 'Queued' END::operation_phase,
+       CASE WHEN $4 THEN clock_timestamp() END
+FROM change_plans p WHERE p.org_id = $5 AND p.id = $6 AND p.plan_digest = $7
 `
 
 type InsertAcceptedOperationParams struct {
 	ID           pgtype.UUID
 	ScopeKind    string
 	AuthorityRef pgtype.UUID
+	InlineResult bool
 	OrgID        pgtype.UUID
 	PlanID       pgtype.UUID
 	PlanDigest   interface{}
@@ -266,6 +269,7 @@ func (q *Queries) InsertAcceptedOperation(ctx context.Context, arg InsertAccepte
 		arg.ID,
 		arg.ScopeKind,
 		arg.AuthorityRef,
+		arg.InlineResult,
 		arg.OrgID,
 		arg.PlanID,
 		arg.PlanDigest,

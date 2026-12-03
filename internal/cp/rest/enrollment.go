@@ -1,0 +1,36 @@
+package rest
+
+import (
+	"context"
+	"crypto/sha256"
+
+	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+)
+
+func (s *strictServer) approveEnrollment(ctx context.Context, req server.ApproveEnrollmentRequestObject) (server.ApproveEnrollmentResponseObject, error) {
+	f := s.deps.Fleet
+	scope, err := f.scope(ctx, req.OrgId, server.UID{}, server.UID{})
+	if err != nil {
+		return nil, err
+	}
+	fingerprint, err := requestDigest(req.Body.Fingerprint)
+	if err != nil || fingerprint == (work.Digest{}) {
+		return nil, errcode.REQ006
+	}
+	body, err := plans.CanonicalInput(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	proof := secretvalue.New([]byte(stepUpPrefix + req.Params.CodenameStepUp))
+	defer proof.Destroy()
+	value, err := f.Enrollment.ApproveEnrollment(ctx, scope, s.deps.Identity.service, ports.EnrollmentDecision{
+		ID: work.ID(req.EnrollmentId), BaseGeneration: req.Body.BaseGeneration, Fingerprint: fingerprint,
+		RequestDigest: sha256.Sum256(body), IdempotencyKey: req.Params.IdempotencyKey, Proof: proof, Session: authSession(ctx).session,
+	})
+	return server.ApproveEnrollment200JSONResponse(fleetEnrollmentView(scope, value)), err
+}

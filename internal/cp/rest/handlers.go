@@ -27,6 +27,7 @@ type AccessState struct {
 }
 
 type Dependencies struct {
+	Fleet                 *Fleet
 	ReceiveWebhook        ReceiveWebhook
 	Releases              *release.Service
 	PlanOperations        *release.PlanOperations

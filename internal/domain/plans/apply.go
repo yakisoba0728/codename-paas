@@ -40,7 +40,13 @@ func ApplyIntent(plan model.ChangePlan, metadata Metadata, approval work.ID) (po
 		IfMatch    string
 		ApprovalID work.ID
 	}{plan.ID, ETag(plan.Digest), approval})
-	return ports.ActionIntent{Action: applyAction, Resource: metadata.Resource, Digest: digest}, err
+	resource := metadata.Resource
+	if plan.Action == model.PlanServerRemove {
+		// The reviewed generation is already bound by If-Match, so the HTTP
+		// step-up request can bind the server by targetRef alone.
+		resource.Resource = work.ResourceRef{ID: resource.Resource.ID}
+	}
+	return ports.ActionIntent{Action: applyAction, Resource: resource, Digest: digest}, err
 }
 
 func (s *Service) Apply(ctx context.Context, request ApplyRequest) (ApplyResult, error) {
@@ -318,13 +324,13 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 	if err != nil {
 		return ApplyResult{}, err
 	}
-	outboxID, err := s.newID()
-	if err != nil {
-		return ApplyResult{}, err
+	phase := model.OperationQueued
+	if registry, ok := s.registry.(interface{ CompletesInline(model.Action) bool }); ok && registry.CompletesInline(input.plan.Action) {
+		phase = model.OperationSucceeded
 	}
 	op := model.Operation{
 		ID: model.OperationID(id), Scope: input.plan.Scope, PlanID: input.plan.ID, Action: input.plan.Action,
-		Status: model.PhaseChange{Phase: model.OperationQueued}, Generation: 1,
+		Status: model.PhaseChange{Phase: phase}, Generation: 1,
 	}
 	if err := s.writeOperation(ctx, tx, rows, input, op); err != nil {
 		return ApplyResult{}, err
@@ -332,12 +338,18 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 	if err := handler(ctx, tx, input.plan); err != nil {
 		return ApplyResult{}, err
 	}
-	notice := ports.DispatchNotice{
-		DispatchRef: ports.DispatchRef{OrganizationID: op.Scope.OrganizationID, OutboxID: outboxID},
-		OperationID: op.ID, Step: 1, TrustGeneration: input.meta.TrustGeneration,
-	}
-	if err := tx.Outbox().InsertNotice(ctx, notice); err != nil {
-		return ApplyResult{}, err
+	if phase == model.OperationQueued {
+		outboxID, err := s.newID()
+		if err != nil {
+			return ApplyResult{}, err
+		}
+		notice := ports.DispatchNotice{
+			DispatchRef: ports.DispatchRef{OrganizationID: op.Scope.OrganizationID, OutboxID: outboxID},
+			OperationID: op.ID, Step: 1, TrustGeneration: input.meta.TrustGeneration,
+		}
+		if err := tx.Outbox().InsertNotice(ctx, notice); err != nil {
+			return ApplyResult{}, err
+		}
 	}
 	return ApplyResult{Plan: input.plan, Operation: op}, rows.PutIdempotency(ctx, input.ref, IdempotencyRecord{
 		Digest: input.hash, PlanID: op.PlanID, OperationID: op.ID, ExpiresAt: input.now.Add(idempotencyTTL),

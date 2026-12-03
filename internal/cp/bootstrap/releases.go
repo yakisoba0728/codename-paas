@@ -2,9 +2,11 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/cp/rest"
 	"github.com/codename-dev/codename/internal/cp/rest/release"
 	"github.com/codename-dev/codename/internal/cp/worker/rollout"
 	"github.com/codename-dev/codename/internal/domain/audit"
@@ -40,7 +42,14 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 		return nil, errcode.REQ006
 	}
 	deployments := postgres.DeploymentStore{}
-	backing := postgres.NewPlanStore(releases.Identity, postgres.PlanEvaluator(deployments.Evaluate))
+	fleet := postgres.FleetPlans{}
+	backing := postgres.NewPlanStore(releases.Identity, func(ctx context.Context, tx ports.TenantTx,
+		action model.Action, resource ports.ScopedResource, input json.RawMessage) (postgres.PlanEvaluation, error) {
+		if model.FleetPlan(action) {
+			return fleet.Evaluate(ctx, tx, action, resource, input)
+		}
+		return deployments.Evaluate(ctx, tx, action, resource, input)
+	})
 	held := releases.Held
 	if held == nil {
 		held = postgres.DeploymentHolds{}
@@ -51,11 +60,13 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 		return known
 	})
 	now := clock.Real{}
-	planner, err := plans.New(plans.Repository(releases.Identity), stores, stores.Registry(rollbackRegistry{deployments}), log, now, id.Random{},
+	planner, err := plans.New(plans.Repository(releases.Identity), stores, stores.Registry(releasePlanRegistry{deployments, fleet}), log, now, id.Random{},
 		releases.StepUp, releases.Confirmation, releases.PlanKey)
 	if err != nil {
 		return nil, err
 	}
+	deps.Fleet = &rest.Fleet{Reader: releases.Store, Subjects: releases.Store, Placement: releases.Store, Enrollment: releases.Identity, Authorizer: policy.New(backing), Generation: releases.Store.FleetPolicyGeneration,
+		Installation: releases.Installation, CursorKey: releases.CursorKey, Now: now.Now}
 	ops := &release.PlanOperations{Service: planner, Reader: release.PlanReader(releases.Store), Installation: releases.Installation}
 	deps.PlanOperations = ops
 	if config.WebhookAddress != "" {
@@ -107,9 +118,17 @@ func startReleaseWebhookAPI(ctx context.Context, config APIConfig, deps APIDepen
 	return all, nil
 }
 
-type rollbackRegistry struct{ deployment postgres.DeploymentStore }
+type releasePlanRegistry struct {
+	deployment postgres.DeploymentStore
+	fleet      postgres.FleetPlans
+}
 
-func (r rollbackRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
+func (releasePlanRegistry) CompletesInline(action model.Action) bool { return model.FleetPlan(action) }
+
+func (r releasePlanRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
+	if model.FleetPlan(action) {
+		return r.fleet.Apply, true
+	}
 	if action == postgres.RollbackAction {
 		return r.deployment.ApplyRollback, true
 	}

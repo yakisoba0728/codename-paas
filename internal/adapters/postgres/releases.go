@@ -161,7 +161,7 @@ func (s *Store) ReleaseOperation(ctx context.Context, installation ports.ID, act
 
 func operationView(actor ports.Principal, operation ports.OperationID, install, org ports.ID, row sqlgen.ReadReleaseOperationRow) (ports.ReleaseOperation, error) {
 	ref := model.ScopeRef{InstallationID: install, OrganizationID: org, ProjectID: row.ProjectID.Bytes, EnvironmentID: row.EnvironmentID.Bytes}
-	scope, err := model.NewTenantScope(actor, work.ScopeEnvironment, ref)
+	scope, err := model.NewTenantScope(actor, scopeKind(ref), ref)
 	if err != nil {
 		return ports.ReleaseOperation{}, errcode.RES001
 	}
@@ -247,30 +247,40 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 			Subject: row.SubjectID.Bytes, SubjectKind: row.SubjectKind, CreatedAt: row.CreatedAt.Time, Impact: row.Impact,
 			Operation: row.OperationID.Bytes, Release: row.ReleaseID.Bytes, Approval: row.ApprovalID.Bytes,
 		}
-		if plan.Action == deploy.ResolveHeldAction {
-			var reviewed []deploymentHold
-			if json.Unmarshal(row.SanitizedDiff, &reviewed) != nil || len(reviewed) != 1 {
-				return errcode.PLATFORM001
-			}
-			output.Differences = []ports.PlanDifferenceRecord{{Component: "step-risk", Change: "replace",
-				Before: string(reviewed[0].Approved.Risk), After: string(reviewed[0].Current.Risk)}}
-			return nil
-		}
-		var review []storedDeployment
-		if err := json.Unmarshal(row.SanitizedDiff, &review); err != nil {
-			return errcode.PLATFORM001
-		}
-		if len(review) == 1 {
-			for _, change := range review[0].Review.Changes {
-				output.Differences = append(output.Differences, ports.PlanDifferenceRecord{
-					Component: string(change.Component), Reference: change.Reference, Change: string(change.Kind),
-				})
-			}
-		}
-		return nil
+		return planDifferences(plan.Action, row.SanitizedDiff, &output)
 	})
 	return output, err
 }
+func planDifferences(action model.Action, raw []byte, output *ports.PlanPresentation) error {
+	if model.FleetPlan(action) {
+		if err := json.Unmarshal(raw, &output.Differences); err != nil {
+			return errcode.PLATFORM001
+		}
+		return nil
+	}
+	if action == deploy.ResolveHeldAction {
+		var reviewed []deploymentHold
+		if json.Unmarshal(raw, &reviewed) != nil || len(reviewed) != 1 {
+			return errcode.PLATFORM001
+		}
+		output.Differences = []ports.PlanDifferenceRecord{{Component: "step-risk", Change: "replace",
+			Before: string(reviewed[0].Approved.Risk), After: string(reviewed[0].Current.Risk)}}
+		return nil
+	}
+	var review []storedDeployment
+	if err := json.Unmarshal(raw, &review); err != nil {
+		return errcode.PLATFORM001
+	}
+	if len(review) == 1 {
+		for _, change := range review[0].Review.Changes {
+			output.Differences = append(output.Differences, ports.PlanDifferenceRecord{
+				Component: string(change.Component), Reference: change.Reference, Change: string(change.Kind),
+			})
+		}
+	}
+	return nil
+}
+
 func (s *Store) ReleaseApprovals(ctx context.Context, query ports.ReleaseQuery) ([]ports.ReleaseApprovalRecord, error) {
 	scope := query.Scope
 	if s.role != API || scope.Kind() != work.ScopeOrganization || scope.Subject().Kind() != model.SubjectHuman ||

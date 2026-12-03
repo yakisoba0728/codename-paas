@@ -159,9 +159,13 @@ func (s *Service) plan(ctx context.Context, actor ports.Principal, app Applicati
 	if err != nil {
 		return server.PlanCreatedJSONResponse{}, err
 	}
+	return CreatedPlan(plan), nil
+}
+
+func CreatedPlan(plan server.ChangePlan) server.PlanCreatedJSONResponse {
 	return server.PlanCreatedJSONResponse{Body: plan, Headers: server.PlanCreatedResponseHeaders{
 		ETag: new(strconv.Quote(plan.Status.Digest)), Location: new("/api/v1/change-plans/" + plan.Metadata.Uid.String()),
-	}}, nil
+	}}
 }
 
 func version(body any) (string, error) {

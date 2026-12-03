@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
@@ -108,7 +109,7 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 			path += "/" + value.Reference.String()
 		}
 		diff = append(diff, server.PlanDifference{Path: path, Change: server.PlanDifferenceChange(value.Change),
-			Before: reviewedStepRisk(value.Before), After: reviewedStepRisk(value.After)})
+			Before: reviewedValue(plan.Action, value.Before), After: reviewedValue(plan.Action, value.After)})
 	}
 	approvals := []server.ApprovalRequirement{}
 	if plan.Phase == model.PlanAwaitingApproval {
@@ -127,11 +128,24 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	}, nil
 }
 
-func reviewedStepRisk(risk string) *server.UntrustedBlock {
-	if risk == "" {
+func reviewedValue(action model.Action, value string) *server.UntrustedBlock {
+	if value == "" {
 		return nil
 	}
-	return &server.UntrustedBlock{Source: "deployment-review", Text: risk, Untrusted: true}
+	source := "deployment-review"
+	if model.FleetPlan(action) {
+		source = "fleet-review"
+	}
+	const textLimit = 65536
+	truncated := len(value) > textLimit
+	if truncated {
+		end := textLimit
+		for !utf8.RuneStart(value[end]) {
+			end--
+		}
+		value = value[:end]
+	}
+	return &server.UntrustedBlock{Source: source, Text: value, Untrusted: true, Truncated: truncated}
 }
 
 func scopedMetadata(scope model.ScopeRef, id work.ID, created time.Time, version string) server.ScopedMetadata {
