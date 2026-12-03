@@ -28,11 +28,11 @@ func (f *r2Fixture) assertQuarantinePolicies() {
 
 func checkQuarantinePolicyStatements(t *testing.T, f *r2Fixture, conn *pgx.Conn, role string) {
 	t.Helper()
-	const insert = `INSERT INTO agent_identity_quarantines
+	const insert = `INSERT INTO codename.agent_identity_quarantines
 (installation_id, org_id, agent_id, trust_generation, enrollment_generation,
  previous_certificate_fingerprint, previous_remote_address, incoming_certificate_fingerprint, incoming_remote_address)
 VALUES ($1,$2,$3,1,2,sha256('policy-before'),'192.0.2.11',sha256('policy-after'),'192.0.2.12')`
-	const update = `UPDATE agent_identity_quarantines SET released_at=released_at WHERE org_id=$1 AND agent_id=$2`
+	const update = `UPDATE codename.agent_identity_quarantines SET released_at=released_at WHERE org_id=$1 AND agent_id=$2`
 	if role == "api" {
 		tag, err := conn.Exec(f.ctx, update+" AND released_at IS NOT NULL", r2Org, r2Agent)
 		check(t, err)
@@ -48,23 +48,23 @@ VALUES ($1,$2,$3,1,2,sha256('policy-before'),'192.0.2.11',sha256('policy-after')
 	_, err := conn.Exec(f.ctx, update, r2Org, r2Agent)
 	assertQuarantinePolicyError(t, err, "")
 	_, err = conn.Exec(f.ctx, `
-INSERT INTO agent_identity_quarantines
+INSERT INTO codename.agent_identity_quarantines
     (installation_id, org_id, agent_id, trust_generation, enrollment_generation,
      previous_certificate_fingerprint, previous_remote_address, incoming_certificate_fingerprint, incoming_remote_address,
      detected_at, released_at, released_by, release_operation_id, release_mfa_challenge_id)
 SELECT installation_id, org_id, agent_id, trust_generation, enrollment_generation+1,
        previous_certificate_fingerprint, previous_remote_address, incoming_certificate_fingerprint, incoming_remote_address,
        detected_at, released_at, released_by, release_operation_id, release_mfa_challenge_id
-FROM agent_identity_quarantines WHERE org_id=$1 AND agent_id=$2 AND released_at IS NOT NULL`, r2Org, r2Agent)
+FROM codename.agent_identity_quarantines WHERE org_id=$1 AND agent_id=$2 AND released_at IS NOT NULL`, r2Org, r2Agent)
 	assertQuarantinePolicyError(t, err, "quarantine_record")
 	tx := must(conn.Begin(f.ctx))
 	defer func() { _ = tx.Rollback(f.ctx) }()
-	const fresh = `INSERT INTO agent_identity_quarantines
+	const fresh = `INSERT INTO codename.agent_identity_quarantines
 (installation_id, org_id, agent_id, trust_generation, enrollment_generation,
  previous_certificate_fingerprint, previous_remote_address, incoming_certificate_fingerprint, incoming_remote_address)
 SELECT installation_id, org_id, agent_id, trust_generation, enrollment_generation+1,
        previous_certificate_fingerprint, previous_remote_address, incoming_certificate_fingerprint, incoming_remote_address
-FROM agent_identity_quarantines WHERE org_id=$1 AND agent_id=$2 AND released_at IS NULL
+FROM codename.agent_identity_quarantines WHERE org_id=$1 AND agent_id=$2 AND released_at IS NULL
 RETURNING incident_id::text`
 	var incident string
 	check(t, tx.QueryRow(f.ctx, fresh, r2Org, r2Agent).Scan(&incident))
