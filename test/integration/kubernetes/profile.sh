@@ -267,7 +267,6 @@ run_profile_tests() {
   local -a args=(-test.v=test2json -test.count=1)
   if [[ -n ${R3B_COVERPROFILE:-} ]]; then args+=("-test.coverprofile=$R3B_COVERPROFILE"); fi
   if [[ -n ${R3B_TEST_RUN:-} ]]; then args+=("-test.run=$R3B_TEST_RUN"); fi
-  if [[ -n ${R3B_TEST_SKIP:-} ]]; then args+=("-test.skip=$R3B_TEST_SKIP"); fi
   (
     cd "$target"
     go tool test2json -t -p "github.com/codename-dev/codename/${target#./}" \
