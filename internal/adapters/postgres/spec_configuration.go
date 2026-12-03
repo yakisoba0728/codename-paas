@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
@@ -15,6 +17,7 @@ import (
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -36,6 +39,7 @@ type specPlacement struct {
 }
 
 type specApplication struct {
+	Source     struct{ Image string }
 	Build      struct{ Secrets []work.ID }
 	Services   map[string]specService
 	Placements []specPlacement
@@ -200,7 +204,8 @@ func reviewSpecification(ctx context.Context, tx *tenantTx, request plans.Specif
 func reviewSpecDocument(ctx context.Context, tx *tenantTx, doc plans.SpecificationDocument, row ports.DeclarationRecord) (string, error) {
 	if row.Generation != 0 {
 		equal, err := plans.EqualSpecification(doc.Spec, row.Spec)
-		if err != nil || equal {
+		// An application that is not yet bound to the account its image matched is bound by re-applying its spec.
+		if err != nil || equal && (doc.Registry == (work.ID{}) || doc.Registry == row.Registry) {
 			return "", err
 		}
 	}
@@ -277,6 +282,9 @@ func validateSpecApplication(ctx context.Context, tx *tenantTx, doc plans.Specif
 	if json.Unmarshal(doc.Spec, &app) != nil || len(app.Services) == 0 || len(app.Placements) == 0 {
 		return errcode.REQ006
 	}
+	if err := tx.verifySpecRegistry(ctx, app, doc.Registry); err != nil {
+		return err
+	}
 	if err := validateExistingApplication(ctx, tx, app, row); err != nil {
 		return err
 	}
@@ -286,6 +294,38 @@ func validateSpecApplication(ctx context.Context, tx *tenantTx, doc plans.Specif
 		}
 	}
 	return verifyApplicationStorage(ctx, tx, app)
+}
+
+// specSource is what an application's declared source fixes on its row.
+type specSource struct {
+	binds            bool
+	registry, source work.ID
+}
+
+// declaredSource branches on the source kind. An image source is bound to the account the plan matched and has
+// no source connection. Git sources keep the columns they have until their binding rule is implemented.
+func declaredSource(app specApplication, registry work.ID) specSource {
+	if app.Source.Image == "" {
+		return specSource{}
+	}
+	return specSource{binds: true, registry: registry}
+}
+
+// verifySpecRegistry reads the planned account again, so an account that is gone or now holds another
+// repository makes the plan stale instead of binding the application to it.
+func (tx *tenantTx) verifySpecRegistry(ctx context.Context, app specApplication, registry work.ID) error {
+	if !declaredSource(app, registry).binds {
+		return nil
+	}
+	image, err := validate.RegistryImage(app.Source.Image)
+	if err != nil {
+		return errcode.REQ006
+	}
+	account, err := tx.queries.LockSupplyRegistryOrigin(ctx, sqlgen.LockSupplyRegistryOriginParams{OrgID: tx.org(), ID: postgresID(registry)})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (account.Origin != image.Origin || account.Repository != image.Repository) {
+		return errcode.PLAN003
+	}
+	return databaseError("could not read the application registry", err)
 }
 
 func verifyApplicationStorage(ctx context.Context, tx *tenantTx, app specApplication) error {
@@ -584,9 +624,11 @@ func writeSpecApplication(ctx context.Context, db *tenantTx, change specChange, 
 	if json.Unmarshal(doc.Spec, &app) != nil || json.Unmarshal(doc.Spec, &raw) != nil {
 		return errcode.PLATFORM001
 	}
+	source := declaredSource(app, doc.Registry)
 	if err := configurationWrite(db.queries.SetSpecApplication(ctx, sqlgen.SetSpecApplicationParams{
 		OrgID: db.org(), ProjectID: project, EnvironmentID: environment, ID: application, Name: doc.Name,
-		Spec: doc.Spec, BaseGeneration: change.current.Generation,
+		Spec: doc.Spec, RegistryID: postgresID(source.registry), SourceID: postgresID(source.source),
+		BindsSource: source.binds, BaseGeneration: change.current.Generation,
 	})); err != nil {
 		return err
 	}

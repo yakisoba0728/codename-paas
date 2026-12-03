@@ -11,7 +11,14 @@ var (
 	ErrRegistryReference = errors.New("invalid registry reference")
 	branchSegment        = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 	repository           = regexp.MustCompile(`^[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*)*$`)
+	imageTag             = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+	imageDigest          = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
+
+// ImageReference names the registry account an image belongs to and the digest it pins, in lowercase hex.
+type ImageReference struct {
+	Origin, Repository, Digest string
+}
 
 // GitBranch reports whether branch is a supported Git branch name.
 func GitBranch(branch string) bool {
@@ -42,4 +49,22 @@ func RegistryRepository(origin, name string) (*url.URL, error) {
 		return nil, ErrRegistryReference
 	}
 	return base, nil
+}
+
+// RegistryImage splits host[:port]/repository[:tag][@sha256:hex]. It accepts only the spelling a registry
+// account is compared with, so short names, aliases and anything that would need rewriting are refused.
+func RegistryImage(image string) (ImageReference, error) {
+	name, pin, pinned := strings.Cut(image, "@")
+	host, path, found := strings.Cut(name, "/")
+	path, tag, tagged := strings.Cut(path, ":")
+	address, port, hasPort := strings.Cut(host, ":")
+	digest, sha256 := strings.CutPrefix(pin, "sha256:")
+	canonical, err := DNSName(address)
+	number, portErr := Port(port)
+	if !found || err != nil || canonical != address || hasPort == (portErr != nil) || number == 443 ||
+		!hasPort && !strings.Contains(address, ".") || pinned && (!sha256 || !imageDigest.MatchString(digest)) ||
+		tagged && !imageTag.MatchString(tag) || len(host)+1+len(path) > 255 || !repository.MatchString(path) {
+		return ImageReference{}, ErrRegistryReference
+	}
+	return ImageReference{Origin: "https://" + host, Repository: path, Digest: digest}, nil
 }

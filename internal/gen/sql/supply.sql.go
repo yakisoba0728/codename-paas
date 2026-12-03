@@ -334,9 +334,8 @@ func (q *Queries) LockSupplyPool(ctx context.Context, arg LockSupplyPoolParams) 
 }
 
 const lockSupplyRegistry = `-- name: LockSupplyRegistry :one
-SELECT r.id, r.generation::bigint AS generation, r.origin, r.repository,
-       EXISTS (SELECT FROM artifact_submissions a WHERE (a.org_id, a.registry_id) = (r.org_id, r.id)) AS has_artifacts
-FROM registry_accounts r WHERE r.org_id = $1 AND r.name = $2 FOR UPDATE
+SELECT id, generation::bigint AS generation, origin, repository
+FROM registry_accounts WHERE org_id = $1 AND name = $2 FOR UPDATE
 `
 
 type LockSupplyRegistryParams struct {
@@ -345,11 +344,10 @@ type LockSupplyRegistryParams struct {
 }
 
 type LockSupplyRegistryRow struct {
-	ID           pgtype.UUID
-	Generation   int64
-	Origin       string
-	Repository   string
-	HasArtifacts bool
+	ID         pgtype.UUID
+	Generation int64
+	Origin     string
+	Repository string
 }
 
 func (q *Queries) LockSupplyRegistry(ctx context.Context, arg LockSupplyRegistryParams) (LockSupplyRegistryRow, error) {
@@ -360,7 +358,6 @@ func (q *Queries) LockSupplyRegistry(ctx context.Context, arg LockSupplyRegistry
 		&i.Generation,
 		&i.Origin,
 		&i.Repository,
-		&i.HasArtifacts,
 	)
 	return i, err
 }
@@ -926,6 +923,27 @@ type RevokeSupplyVersionsParams struct {
 func (q *Queries) RevokeSupplyVersions(ctx context.Context, arg RevokeSupplyVersionsParams) error {
 	_, err := q.db.Exec(ctx, revokeSupplyVersions, arg.OrgID, arg.SecretID)
 	return err
+}
+
+const supplyRegistryInUse = `-- name: SupplyRegistryInUse :one
+SELECT EXISTS (
+    SELECT FROM artifact_submissions a WHERE (a.org_id, a.registry_id) = ($1, $2)
+    UNION ALL
+    SELECT FROM applications app
+    WHERE (app.org_id, app.registry_id) = ($1, $2) AND app.archived_at IS NULL
+)
+`
+
+type SupplyRegistryInUseParams struct {
+	OrgID pgtype.UUID
+	ID    pgtype.UUID
+}
+
+func (q *Queries) SupplyRegistryInUse(ctx context.Context, arg SupplyRegistryInUseParams) (bool, error) {
+	row := q.db.QueryRow(ctx, supplyRegistryInUse, arg.OrgID, arg.ID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const writeSupplyArtifact = `-- name: WriteSupplyArtifact :execrows
