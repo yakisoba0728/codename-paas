@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -37,16 +39,25 @@ func TestRootlessOCI(t *testing.T) {
 	if os.Getenv("CODENAME_TEST_BUILDKIT") != "1" {
 		t.Skip("set CODENAME_TEST_BUILDKIT=1 on a dedicated builder test host")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	docker := newDockerLab(t)
 	docker.ensureImage(t, ctx, buildkit.Image)
+	docker.ensureImage(t, ctx, buildkit.NetworkImage)
 	artifactDir := t.TempDir()
 	if err := os.Chmod(artifactDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	builder, err := buildkit.New(buildkit.Config{
 		DockerPath: dockerPath, SocketPath: dockerSocket, ArtifactDir: artifactDir,
+		Egress: buildkit.EgressConfig{
+			DNS: netip.MustParseAddr("1.1.1.1"),
+			Protected: []netip.Prefix{
+				netip.MustParsePrefix("1.0.0.1/32"),
+				netip.MustParsePrefix("8.8.8.8/32"),
+				netip.MustParsePrefix("9.9.9.9/32"),
+			},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -56,8 +67,23 @@ func TestRootlessOCI(t *testing.T) {
 	t.Cleanup(token.Destroy)
 	request := buildkit.Request{Trusted: true, ContextDir: input, Secrets: map[string]secretvalue.Value{"fixture": token}}
 
-	t.Run("exports digest with secret mount and isolated network", func(t *testing.T) {
+	t.Run("exports digest with an ephemeral secret mount", func(t *testing.T) {
 		testOCIExport(t, ctx, builder, request, artifactDir)
+	})
+	t.Run("rejects protected, special-use, and DNS-resolved private destinations", func(t *testing.T) {
+		testBlockedEgress(t, ctx, docker, builder, request)
+		assertEmpty(t, artifactDir)
+	})
+	t.Run("uses the public registry and package repository", func(t *testing.T) {
+		writeDockerfile(t, input, "FROM "+buildkit.NetworkImage+"\nRUN apk update\n")
+		artifact, err := builder.Build(ctx, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(artifact.Path); err != nil {
+			t.Fatal(err)
+		}
+		t.Log("pulled a public base image in BuildKit and fetched Alpine package indexes in RUN")
 	})
 	t.Run("fails closed without a required secret", func(t *testing.T) {
 		writeDockerfile(t, input, dockerBase+`RUN --mount=type=secret,id=fixture,required=true ["/busybox", "true"]`+"\n")
@@ -81,7 +107,6 @@ func testOCIExport(t *testing.T, ctx context.Context, builder *buildkit.Builder,
 	writeDockerfile(t, request.ContextDir, "# syntax=invalid.example/no-remote-frontend\n"+dockerBase+`COPY proof /proof
 RUN --mount=type=secret,id=fixture,required=true ["/busybox", "sha256sum", "-c", "/proof"]
 RUN ["/busybox", "test", "!", "-e", "/run/secrets/fixture"]
-RUN ["/busybox", "awk", "NR > 2 && $1 != \"lo:\" {exit 1}", "/proc/net/dev"]
 `)
 	artifact, err := builder.Build(ctx, request)
 	if err != nil {
@@ -96,6 +121,72 @@ RUN ["/busybox", "awk", "NR > 2 && $1 != \"lo:\" {exit 1}", "/proc/net/dev"]
 		t.Fatal(err)
 	}
 	assertEmpty(t, artifactDir)
+}
+
+func testBlockedEgress(t *testing.T, ctx context.Context, docker dockerLab, builder *buildkit.Builder, request buildkit.Request) {
+	t.Helper()
+	writeDockerfile(t, request.ContextDir, "FROM "+fixtureImage+`
+RUN set -eu; nslookup 192-168-10-1.sslip.io. | grep -F 192.168.10.1; \
+    for ip in 1.0.0.1 8.8.8.8 9.9.9.9 169.254.169.254 168.63.129.16 10.0.0.1 172.16.0.1 100.100.100.200 192-168-10-1.sslip.io.; do \
+        if timeout 2 nc -w 1 "$ip" 80 </dev/null; then exit 1; fi; \
+    done; exec sleep 10
+`)
+	result := make(chan error, 1)
+	go func() {
+		artifact, err := builder.Build(ctx, request)
+		if err == nil {
+			err = os.Remove(artifact.Path)
+		}
+		result <- err
+	}()
+	tick := time.NewTicker(150 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.After(3 * time.Minute)
+	for {
+		select {
+		case err := <-result:
+			t.Fatalf("build ended before deny counters could be checked: %v", err)
+		case <-deadline:
+			t.Fatal("build never completed the denied connection probes")
+		case <-tick.C:
+			id := docker.runningProbe(t, ctx, request.ContextDir, "sleep 10")
+			if id == "" {
+				continue
+			}
+			name := strings.TrimPrefix(docker.must(t, ctx, "container", "inspect", "--format={{.Name}}", id), "/")
+			counters := docker.must(t, ctx, "container", "exec", name+"-net", "/usr/sbin/iptables-save", "-c", "-t", "filter")
+			assertBlockedPackets(t, counters)
+			if err := <-result; err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
+}
+
+func assertBlockedPackets(t *testing.T, counters string) {
+	t.Helper()
+	for _, prefix := range []string{
+		"1.0.0.1/32", "8.8.8.8/32", "9.9.9.9/32", "169.254.0.0/16", "168.63.129.16/32",
+		"10.0.0.0/8", "172.16.0.0/12", "100.64.0.0/10", "192.168.0.0/16",
+	} {
+		var packets int
+		for _, line := range strings.Split(counters, "\n") {
+			count, rule, _ := strings.Cut(line, "] ")
+			if rule == "-A OUTPUT -d "+prefix+" -j REJECT --reject-with icmp-port-unreachable" {
+				hits, _, _ := strings.Cut(strings.TrimPrefix(count, "["), ":")
+				packets, _ = strconv.Atoi(hits)
+			}
+		}
+		if packets == 0 {
+			t.Errorf("no packets rejected for %s", prefix)
+		}
+	}
+	if t.Failed() {
+		t.Log(counters)
+		return
+	}
+	t.Log("firewall rejected all protected and special-use IPv4 probes, including a DNS answer in 192.168.0.0/16")
 }
 
 func testCancelBuild(t *testing.T, ctx context.Context, docker dockerLab, builder *buildkit.Builder, request buildkit.Request) {
@@ -128,7 +219,7 @@ func testCancelBuild(t *testing.T, ctx context.Context, docker dockerLab, builde
 		case <-deadline:
 			t.Fatal("build step never started")
 		case <-tick.C:
-			id = docker.runningProbe(t, ctx, request.ContextDir)
+			id = docker.runningProbe(t, ctx, request.ContextDir, "/busybox sleep 120")
 		}
 	}
 	volume := docker.must(t, ctx, "container", "inspect", "--format={{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}}{{end}}{{end}}", id)
@@ -152,6 +243,9 @@ func testCancelBuild(t *testing.T, ctx context.Context, docker dockerLab, builde
 func newDockerLab(t *testing.T) dockerLab {
 	t.Helper()
 	config := t.TempDir()
+	if err := os.Chmod(config, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	executable, err := execargv.Approve(execargv.Policy{
 		Path: dockerPath, Directory: config, Timeout: 90 * time.Second, MaxOutput: 1 << 20,
 		AllowArgs: func(args []string) bool {
@@ -197,7 +291,7 @@ func (docker dockerLab) fixture(t *testing.T, ctx context.Context) string {
 	return input
 }
 
-func (docker dockerLab) runningProbe(t *testing.T, ctx context.Context, input string) string {
+func (docker dockerLab) runningProbe(t *testing.T, ctx context.Context, input, command string) string {
 	t.Helper()
 	running := docker.must(t, ctx, "container", "ls", "-q", "--no-trunc", "--filter=name=^/cn-r4a-")
 	for _, id := range strings.Fields(running) {
@@ -207,8 +301,13 @@ func (docker dockerLab) runningProbe(t *testing.T, ctx context.Context, input st
 			continue
 		}
 		processes, err := docker.run(ctx, "container", "top", id, "-eo", "pid,args")
-		if err == nil && strings.Contains(processes, "/busybox sleep 120") {
-			return id
+		if err == nil {
+			for _, line := range strings.Split(processes, "\n") {
+				fields := strings.Fields(line)
+				if len(fields) >= 2 && strings.Join(fields[1:], " ") == command {
+					return id
+				}
+			}
 		}
 	}
 	return ""

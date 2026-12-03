@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,14 +25,15 @@ const testDocker = "/usr/bin/true"
 var errFake = errors.New("fixture command failed")
 
 type argvFixture struct {
-	t        *testing.T
-	cancel   context.CancelFunc
-	failAt   string
-	corrupt  bool
-	badID    bool
-	noID     bool
-	removed  bool
-	commands []string
+	t              *testing.T
+	cancel         context.CancelFunc
+	failAt         string
+	corrupt        bool
+	badID          bool
+	noID           bool
+	removed        bool
+	networkRemoved bool
+	commands       []string
 }
 
 func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...string) (execargv.Result, error) {
@@ -48,14 +50,26 @@ func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...strin
 		return execargv.Result{}, errFake
 	}
 	switch operation {
+	case "network ls":
+		if fixture.failAt != "network create" {
+			return execargv.Result{Stdout: []byte(strings.Repeat("b", 64))}, nil
+		}
+	case "network rm":
+		fixture.networkRemoved = true
 	case "create":
 		fixture.checkCreate(args)
+	case "filter install":
+		if !bytes.Contains(stdin, []byte(":OUTPUT DROP [0:0]")) {
+			fixture.t.Fatal("missing fail-closed filter")
+		}
+	case "filter read":
+		return execargv.Result{Stdout: []byte("-P OUTPUT DROP\n-A OUTPUT -d 169.254.0.0/16 -j REJECT")}, nil
 	case "secret":
 		fixture.checkSecret(stdin, args)
 	case "export":
 		fixture.export(args)
 	case "ls":
-		if fixture.noID {
+		if strings.HasSuffix(args[8], "-net$") || fixture.noID {
 			return execargv.Result{}, nil
 		}
 		if fixture.badID {
@@ -72,10 +86,17 @@ func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...strin
 }
 
 func commandName(args []string) string {
+	if args[3] == "network" {
+		return "network " + args[4]
+	}
 	if args[4] != "exec" {
 		return args[4]
 	}
 	switch {
+	case slices.Contains(args, "/usr/sbin/iptables-restore"):
+		return "filter install"
+	case slices.Contains(args, "/usr/sbin/iptables"):
+		return "filter read"
 	case slices.Contains(args, "-xf"):
 		return "secret"
 	case slices.Contains(args, "debug"):
@@ -87,7 +108,7 @@ func commandName(args []string) string {
 
 func (fixture *argvFixture) checkCreate(args []string) {
 	fixture.t.Helper()
-	for _, arg := range []string{"--pull=never", "--network=none", "--user=1000:1000", Image, "--entrypoint=rootlesskit", "buildkitd"} {
+	for _, arg := range []string{"--pull=never", "--network=container:" + args[6] + "-net", "--user=1000:1000", Image, "--entrypoint=rootlesskit", "buildkitd"} {
 		if !slices.Contains(args, arg) {
 			fixture.t.Errorf("missing required argument %q", arg)
 		}
@@ -110,7 +131,7 @@ func (fixture *argvFixture) checkSecret(stdin []byte, args []string) {
 func (fixture *argvFixture) export(args []string) {
 	fixture.t.Helper()
 	if !slices.Contains(args, "--output=type=oci,dest=/output/image.tar") ||
-		!slices.Contains(args, "--opt=force-network-mode=none") {
+		slices.Contains(args, "--opt=force-network-mode=none") {
 		fixture.t.Errorf("invalid exporter argv: %v", args)
 	}
 	dir := filepath.Join(filepath.Dir(args[2]), "export")
@@ -167,7 +188,9 @@ func testBuild(t *testing.T, fixture *argvFixture) (*Builder, Request) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	builder, err := New(Config{DockerPath: testDocker, SocketPath: "/var/run/docker.sock", ArtifactDir: dir})
+	builder, err := New(Config{DockerPath: testDocker, SocketPath: "/var/run/docker.sock", ArtifactDir: dir, Egress: EgressConfig{
+		Protected: []netip.Prefix{netip.MustParsePrefix("203.0.113.1/32")}, DNS: netip.MustParseAddr("1.1.1.1"),
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +213,7 @@ func TestBuildCommitsValidatedArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if artifact.Digest != sha256.Sum256(manifest) || !fixture.removed {
+	if artifact.Digest != sha256.Sum256(manifest) || !fixture.removed || !fixture.networkRemoved {
 		t.Fatalf("bad artifact or missing cleanup: %+v, %v", artifact, fixture.commands)
 	}
 	entries, err := os.ReadDir(builder.artifactDir)
@@ -206,6 +229,10 @@ func TestBuildCleansUpAfterErrors(t *testing.T) {
 		want    error
 		removed bool
 	}{
+		{"network creation", argvFixture{failAt: "network create", noID: true}, ErrBuild, false},
+		{"network removal", argvFixture{failAt: "network rm"}, ErrCleanup, true},
+		{"filter read", argvFixture{failAt: "filter read", noID: true}, ErrBuild, false},
+		{"filter installation", argvFixture{failAt: "filter install", noID: true}, ErrBuild, false},
 		{"create", argvFixture{failAt: "create", noID: true}, ErrBuild, false},
 		{"start", argvFixture{failAt: "start"}, ErrBuild, true},
 		{"ready", argvFixture{failAt: "ready"}, context.Canceled, true},
