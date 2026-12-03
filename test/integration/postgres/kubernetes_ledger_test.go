@@ -24,6 +24,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // The k3s product seed (test/integration/docker) names one cluster connector,
@@ -42,11 +43,14 @@ const (
 	strangerAgent      = "00000000-0000-4000-8000-0000000002e4"
 )
 
-// strangerConnector approves a second cluster connector on the same target.
-const strangerConnector = `INSERT INTO codename.agents (org_id,id,target_id,approved_roles,public_key_fingerprint,
-delivery_public_key,enrollment_generation,trust_generation,approved_at)
+// stranger approves another cluster connector on the connector's target,
+// revoked at revokedAt or live when it is NULL.
+func stranger(revokedAt string) string {
+	return `INSERT INTO codename.agents (org_id,id,target_id,approved_roles,public_key_fingerprint,
+delivery_public_key,enrollment_generation,trust_generation,approved_at,revoked_at)
 VALUES ('` + observationOrg + `','` + strangerAgent + `','` + connectorTarget + `','{cluster-connector}',
-sha256('stranger'::bytea),sha256('stranger key'::bytea),2,1,now())`
+sha256('stranger'::bytea),sha256('stranger key'::bytea),2,1,now(),` + revokedAt + `)`
+}
 
 var errLedgerProbe = errors.New("read only")
 
@@ -76,7 +80,7 @@ func TestConnectorLedger(t *testing.T) {
 		Project: mustID(t, "00000000-0000-4000-8000-0000000000a2"), Environment: mustID(t, "00000000-0000-4000-8000-0000000000a3"),
 		Application: mustID(t, connectorApp), Service: service, Revision: revision, Placement: mustID(t, connectorPlacement),
 		Target: target, Agent: agent, Namespace: "ledger-workload", Repository: "docker.io/traefik/whoami", Port: 80,
-		ImageDigest: lab.image, Policy: 1, Generation: 1, Enrollment: 2,
+		ImageDigest: lab.image, Policy: 1, Generation: 1, Enrollment: 2, DrainTimeout: 4 * time.Second,
 	}
 	if step, err := lab.probe(); err != nil || step != want {
 		t.Fatalf("worker reading = %+v, %v; want %+v", step, err, want)
@@ -147,9 +151,6 @@ func TestConnectorLedger(t *testing.T) {
 			"UPDATE codename.agents SET revoked_at = now() WHERE id = '" + connectorAgent + "'",
 			"UPDATE codename.agents SET revoked_at = NULL WHERE id = '" + connectorAgent + "'",
 			errcode.WORK001, postgres.ErrNotFound},
-		// The signer binds the connector the proposal named; a new proposal is refused.
-		{"a second connector on the target", strangerConnector,
-			"DELETE FROM codename.agents WHERE id = '" + strangerAgent + "'", errcode.WORK001, nil},
 		{"issuance locked after the proposal",
 			"UPDATE codename.installations SET issuance_locked = true", "UPDATE codename.installations SET issuance_locked = false",
 			nil, postgres.ErrNotFound},
@@ -173,6 +174,23 @@ func TestConnectorLedger(t *testing.T) {
 		if !errors.Is(proposed, change.worker) || !errors.Is(signed, change.signer) {
 			t.Fatalf("%s: worker %v, signer %v; want %v, %v", change.name, proposed, signed, change.worker, change.signer)
 		}
+	}
+	// A target has one live connector. When it is replaced after the proposal,
+	// the signer stays bound to the revoked connector the proposal named while
+	// a new proposal addresses the replacement.
+	var unique *pgconn.PgError
+	if _, err := lab.admin.Exec(lab.ctx, stranger("NULL")); !errors.As(err, &unique) || unique.Code != "23505" ||
+		unique.ConstraintName != "agents_one_live_connector_per_target" {
+		t.Fatalf("a second live connector on the target was stored: %v", err)
+	}
+	lab.exec("UPDATE codename.agents SET revoked_at = now() WHERE id = '" + connectorAgent + "'")
+	lab.exec(stranger("NULL"))
+	replacement, proposed := lab.probe()
+	signed := lab.signable(0)
+	lab.exec("DELETE FROM codename.agents WHERE id = '" + strangerAgent + "'")
+	lab.exec("UPDATE codename.agents SET revoked_at = NULL WHERE id = '" + connectorAgent + "'")
+	if proposed != nil || replacement.Agent != mustID(t, strangerAgent) || !errors.Is(signed, postgres.ErrNotFound) {
+		t.Fatalf("a replaced connector: worker %+v, %v; signer %v", replacement, proposed, signed)
 	}
 	require(t, lab.signable(0))
 
@@ -242,12 +260,12 @@ func TestConnectorLedger(t *testing.T) {
 	if _, err := observed(); !errors.Is(err, postgres.ErrNotFound) {
 		t.Fatalf("observation before any report: %v", err)
 	}
-	lab.exec(strangerConnector)
+	lab.exec(stranger("now()"))
 	now := time.Now().UTC()
 	lab.observe(connectorAgent, connectorService, 1, now.Add(-2*time.Minute), []byte("older report"))
 	lab.observe(connectorAgent, connectorService, 2, now.Add(-time.Minute), []byte("latest report"))
 	lab.observe(connectorAgent, ledgerRevision, 3, now, []byte("report of another resource"))
-	lab.observe(strangerAgent, connectorService, 1, now, []byte("report of another connector"))
+	lab.observe(strangerAgent, connectorService, 1, now, []byte("report of the target's former connector"))
 	if stored, err := observed(); err != nil || string(stored.SigningBytes) != "latest report" || len(stored.Signature) != ed25519.SignatureSize {
 		t.Fatalf("connector observation = %q, %v", stored.SigningBytes, err)
 	}
