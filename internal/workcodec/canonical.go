@@ -47,12 +47,15 @@ func decodeInto(data []byte, message proto.Message) error {
 	return nil
 }
 
+// maxPresize bounds what Canonical reserves before validation, which can reject a message at its first field.
+const maxPresize = 16 << 10
+
 func Canonical(message proto.Message) ([]byte, error) {
 	if message == nil {
 		return nil, ErrNonCanonical
 	}
 	var dst []byte
-	if size := proto.Size(message); size > 0 {
+	if size := proto.Size(message); size > 0 && size <= maxPresize {
 		dst = make([]byte, 0, size)
 	}
 	return appendMessage(dst, message.ProtoReflect())

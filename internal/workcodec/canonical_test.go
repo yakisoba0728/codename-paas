@@ -3,6 +3,7 @@ package workcodec
 import (
 	"bytes"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -193,6 +194,22 @@ func TestDecodeFailureLeavesEmptyDestinationEmpty(t *testing.T) {
 		if err := Decode(wire, dst); !errors.Is(err, ErrNonCanonical) || proto.Size(dst) != 0 {
 			t.Fatalf("wire %x: left %v in an empty destination: %v", wire, dst, err)
 		}
+	}
+}
+
+func TestCanonicalRejectionAllocatesIndependentlyOfSize(t *testing.T) {
+	message := &agentv1.SignedEnvelope{InstallationId: "invalid", Signature: make([]byte, 1<<20)}
+	const calls = 8
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range calls {
+		if _, err := Canonical(message); err == nil {
+			t.Fatal("accepted a noncanonical installation ID")
+		}
+	}
+	runtime.ReadMemStats(&after)
+	if perCall := (after.TotalAlloc - before.TotalAlloc) / calls; perCall > 64<<10 {
+		t.Fatalf("rejecting a 1 MiB message at its first field allocated %d bytes per call", perCall)
 	}
 }
 

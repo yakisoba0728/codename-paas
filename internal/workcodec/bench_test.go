@@ -89,6 +89,17 @@ func BenchmarkCanonicalEnvelope(b *testing.B) {
 	}
 }
 
+// Canonical rejects the installation ID first, so the signature size must not decide what it allocates.
+func BenchmarkCanonicalRejectsLargeMessage(b *testing.B) {
+	message := &agentv1.SignedEnvelope{InstallationId: "invalid", Signature: make([]byte, 1<<20-32)}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := Canonical(message); err == nil {
+			b.Fatal("accepted a noncanonical installation ID")
+		}
+	}
+}
+
 func BenchmarkDecodeEnvelope(b *testing.B) {
 	wire, err := Canonical(benchEnvelope(b))
 	if err != nil {
