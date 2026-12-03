@@ -15,10 +15,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 )
 
-const (
-	MaxWebhookBytes = 1 << 20
-	DeliveryWindow  = 5 * time.Minute
-)
+const MaxWebhookBytes = 1 << 20
 
 var (
 	ErrDelivery = errors.New("webhook delivery rejected")
@@ -40,16 +37,18 @@ type WebhookReceipt struct {
 	ReceivedAt           time.Time
 }
 
-type VerifiedPush struct {
-	Delivery ports.VerifiedDelivery
-	Hint     ports.SourceRevision
+// PushInbox reserves both unique keys for the hook before running admit.
+// It commits the reservation only when admit succeeds. Duplicate deliveries
+// return false without invoking admit.
+type PushInbox interface {
+	AcceptPush(context.Context, ports.VerifiedDelivery, func(context.Context) error) (bool, error)
 }
 
-// PushInbox commits the trigger and both unique keys (source + delivery ID,
-// source + body digest) in one transaction. A duplicate returns false.
-type PushInbox interface {
-	AcceptPush(context.Context, VerifiedPush) (bool, error)
-}
+type ResolveHead func(context.Context, GitHubHook) (string, error)
+
+// AdmitRevision uses the same durable source/ref/commit key as polling.
+// A previously admitted revision is a successful no-op.
+type AdmitRevision func(context.Context, ports.SourceRevision) error
 
 type pushPayload struct {
 	Ref          string
@@ -59,12 +58,22 @@ type pushPayload struct {
 	Installation struct{ ID int64 }
 }
 
-func AcceptGitHubPush(ctx context.Context, inbox PushInbox, hook GitHubHook, receipt WebhookReceipt, secret secretvalue.Value, now time.Time) error {
-	push, err := verifyGitHubPush(hook, receipt, secret, now)
+func AcceptGitHubPush(ctx context.Context, inbox PushInbox, hook GitHubHook, receipt WebhookReceipt, secret secretvalue.Value,
+	resolve ResolveHead, admit AdmitRevision) error {
+	delivery, err := verifyGitHubPush(hook, receipt, secret)
 	if err != nil {
 		return err
 	}
-	accepted, err := inbox.AcceptPush(ctx, push)
+	accepted, err := inbox.AcceptPush(ctx, delivery, func(ctx context.Context) error {
+		head, err := resolve(ctx, hook)
+		if err != nil {
+			return err
+		}
+		if !validCommit(head) {
+			return ErrDelivery
+		}
+		return admit(ctx, ports.SourceRevision{Source: hook.Source, Ref: hook.Ref, Commit: head})
+	})
 	if err != nil {
 		return err
 	}
@@ -74,26 +83,25 @@ func AcceptGitHubPush(ctx context.Context, inbox PushInbox, hook GitHubHook, rec
 	return nil
 }
 
-func verifyGitHubPush(hook GitHubHook, receipt WebhookReceipt, secret secretvalue.Value, now time.Time) (VerifiedPush, error) {
-	// GitHub signs only the body. ReceivedAt must come from the local ingress
-	// record and the body key must survive changes to unsigned delivery headers.
-	if receipt.ReceivedAt.IsZero() || receipt.ReceivedAt.After(now) || now.Sub(receipt.ReceivedAt) > DeliveryWindow ||
-		len(receipt.Body) == 0 || len(receipt.Body) > MaxWebhookBytes || receipt.Event != "push" ||
+func verifyGitHubPush(hook GitHubHook, receipt WebhookReceipt, secret secretvalue.Value) (ports.VerifiedDelivery, error) {
+	// GitHub signs the body only. ReceivedAt is ingress metadata for audit and ordering.
+	if len(receipt.Body) == 0 || len(receipt.Body) > MaxWebhookBytes || receipt.Event != "push" ||
 		!deliveryID.MatchString(receipt.ID) || !validSignature(receipt, secret) {
-		return VerifiedPush{}, ErrDelivery
+		return ports.VerifiedDelivery{}, ErrDelivery
 	}
 	var payload pushPayload
 	if err := json.Unmarshal(receipt.Body, &payload); err != nil || payload.Deleted ||
 		hook.Source == (ports.SourceConnectionRef{}) || hook.RepositoryID <= 0 || hook.InstallationID <= 0 ||
 		payload.Repository.ID != hook.RepositoryID || payload.Installation.ID != hook.InstallationID ||
 		!strings.HasPrefix(string(hook.Ref), "refs/heads/") || len(hook.Ref) <= len("refs/heads/") || payload.Ref != string(hook.Ref) ||
-		!commitSHA.MatchString(payload.After) || strings.Trim(payload.After, "0") == "" {
-		return VerifiedPush{}, ErrDelivery
+		!validCommit(payload.After) {
+		return ports.VerifiedDelivery{}, ErrDelivery
 	}
-	return VerifiedPush{
-		Delivery: ports.VerifiedDelivery{Source: hook.Source, DeliveryID: strings.ToLower(receipt.ID), BodyDigest: sha256.Sum256(receipt.Body)},
-		Hint:     ports.SourceRevision{Source: hook.Source, Ref: hook.Ref, Commit: payload.After},
-	}, nil
+	return ports.VerifiedDelivery{Source: hook.Source, DeliveryID: strings.ToLower(receipt.ID), BodyDigest: sha256.Sum256(receipt.Body)}, nil
+}
+
+func validCommit(value string) bool {
+	return commitSHA.MatchString(value) && strings.Trim(value, "0") != ""
 }
 
 func validSignature(receipt WebhookReceipt, secret secretvalue.Value) bool {

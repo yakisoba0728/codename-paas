@@ -138,6 +138,12 @@ func (c *Client) Poll(ctx context.Context, source Source, appJWT secretvalue.Val
 	return result, err
 }
 
+// Head makes an unconditional lookup of the approved branch for webhook admission.
+func (c *Client) Head(ctx context.Context, source Source, appJWT secretvalue.Value) (string, error) {
+	result, err := c.Poll(ctx, source, appJWT, "")
+	return result.Commit, err
+}
+
 func (c *Client) poll(ctx context.Context, source Source, endpoint string, token secretvalue.Value, etag string) (PollResult, error) {
 	branch := "refs/heads/" + source.Branch
 	address := endpoint + "/git/ref/heads/" + source.Branch
