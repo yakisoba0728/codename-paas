@@ -24,20 +24,20 @@ import (
 type agentRegistryStore struct {
 	authority agentAuthority
 	tokens    *signer.EnrollmentTokens
-	locate    func(context.Context, work.Digest) (work.ID, error)
+	locate    func(context.Context, work.Digest) (ports.EnrollmentKey, error)
 }
 
-func (s agentRegistryStore) LocateEnrollment(ctx context.Context, token secretvalue.Value) (work.ID, error) {
+func (s agentRegistryStore) LocateEnrollment(ctx context.Context, token secretvalue.Value) (ports.EnrollmentKey, error) {
 	if s.tokens == nil || s.locate == nil {
-		return work.ID{}, trust.ErrDenied
+		return ports.EnrollmentKey{}, trust.ErrDenied
 	}
 	mac, err := s.tokens.LookupMAC(token)
 	if err != nil {
-		return work.ID{}, err
+		return ports.EnrollmentKey{}, err
 	}
 	ref, err := s.locate(ctx, mac)
 	if errors.Is(err, cpipc.ErrDenied) {
-		return work.ID{}, trust.ErrDenied
+		return ports.EnrollmentKey{}, trust.ErrDenied
 	}
 	return ref, err
 }
@@ -46,11 +46,11 @@ func (s agentRegistryStore) InRegistration(ctx context.Context, lookup signer.Re
 	if lookup.Agent.AgentID != (work.ID{}) {
 		return registrationAccessError(s.inAgent(ctx, lookup.Agent, run))
 	}
-	enrollment := lookup.EnrollmentID
-	if enrollment == (work.ID{}) {
-		enrollment = work.ID(lookup.Approval.OperationID)
+	key := ports.EnrollmentKey{OrganizationID: lookup.OrganizationID, EnrollmentID: lookup.EnrollmentID}
+	if key.EnrollmentID == (work.ID{}) {
+		key = ports.EnrollmentKey{OrganizationID: lookup.Approval.OrganizationID, EnrollmentID: work.ID(lookup.Approval.OperationID)}
 	}
-	err := s.authority.store.InEnrollment(ctx, s.authority.installation, enrollment, func(tx *postgres.EnrollmentTx) error {
+	err := s.authority.store.InEnrollment(ctx, s.authority.installation, key, func(tx *postgres.EnrollmentTx) error {
 		row, err := tx.Read(ctx)
 		if err != nil {
 			return err
@@ -191,7 +191,7 @@ func (r registryTx) EnrollmentStatus(ctx context.Context) (trust.Request, signer
 	case !r.now.Before(r.row.ExpiresAt) || r.row.Phase == "Expired":
 		result.Phase = signer.EnrollmentExpired
 	case r.row.Phase == "Approved":
-		result.Approval = ports.EnrollmentRef{OperationID: model.OperationID(r.row.ID), NodeID: r.row.ID}
+		result.Approval = ports.EnrollmentRef{OperationID: model.OperationID(r.row.ID), NodeID: r.row.ID, OrganizationID: r.row.Org}
 	}
 	return request, result, nil
 }

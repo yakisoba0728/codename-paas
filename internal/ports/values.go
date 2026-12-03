@@ -158,9 +158,15 @@ type VerifiedSessionLease struct {
 	ExpiresAt time.Time
 }
 
+type EnrollmentKey struct {
+	OrganizationID ID
+	EnrollmentID   ID
+}
+
 type EnrollmentRef struct {
-	OperationID OperationID
-	NodeID      ID
+	OperationID    OperationID
+	NodeID         ID
+	OrganizationID ID
 }
 
 type Certificate struct {

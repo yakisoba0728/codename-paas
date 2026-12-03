@@ -568,6 +568,7 @@ FROM codename.enrollments WHERE org_id=$1 AND id=$2`,
 UPDATE codename.agent_certificates SET issued_at=now()-interval '2 hours',expires_at=now()-interval '1 hour'
 WHERE org_id=$1 AND agent_id=$2`, f.org.String(), ids.agent.String())
 	require(t, err)
+	f.checkExpiredQuarantineReleaseDenied(t, ids.agent, incident, org)
 	path := org + "/enrollments/" + enrollment.String()
 	var status server.EnrollmentStatus
 	f.call(t, false, "GET", path, f.human, nil, 200, &status)
@@ -583,7 +584,7 @@ WHERE org_id=$1 AND agent_id=$2`, f.org.String(), ids.agent.String())
 	require(t, err)
 	intent := ports.ActionIntent{Action: "approveEnrollment", Digest: sha256.Sum256(encoded),
 		Resource: ports.ScopedResource{Scope: f.scope.Ref(), Resource: work.ResourceRef{ID: enrollment}}}
-	headers["Codename-Step-Up"] = f.fleetProof(t, intent, f.step+35)
+	headers["Codename-Step-Up"] = f.fleetProof(t, intent, f.step+36)
 	status = server.EnrollmentStatus{}
 	f.callHeaders(t, false, "POST", path+"/approve", f.human, body, headers, 200, &status)
 	if status.Phase != "Approved" || status.IdentityQuarantine != nil {
@@ -605,5 +606,30 @@ WHERE q.org_id=$1 AND q.incident_id=$2 AND q.released_at IS NOT NULL AND m.actio
 		f.org.String(), incident.String(), action).Scan(&count))
 	if count != 1 {
 		t.Fatalf("expected one release bound to consumed MFA, got %d", count)
+	}
+}
+
+func (f fleetFixture) checkExpiredQuarantineReleaseDenied(t *testing.T, agent, incident work.ID, org string) {
+	t.Helper()
+	body := server.AgentQuarantineReleaseInput{IncidentId: server.UID(incident)}
+	encoded, err := plans.CanonicalInput(body)
+	require(t, err)
+	intent := ports.ActionIntent{Action: "releaseAgentQuarantine", Digest: sha256.Sum256(encoded),
+		Resource: ports.ScopedResource{Scope: f.scope.Ref(), Resource: work.ResourceRef{ID: agent}}}
+	proof := f.fleetProof(t, intent, f.step+35)
+	headers := map[string]string{"Idempotency-Key": rand.Text(), "Codename-Step-Up": proof}
+	query := `
+SELECT (SELECT count(*) FROM codename.mfa_consumptions),
+       (SELECT count(*) FROM codename.agent_identity_quarantines WHERE org_id=$1 AND incident_id=$2 AND released_at IS NOT NULL)`
+	var before, after, released int
+	require(t, f.admin.QueryRow(f.ctx, query, f.org.String(), incident.String()).Scan(&before, &released))
+	var problem server.Problem
+	f.callHeaders(t, false, "POST", org+"/agents/"+agent.String()+"/quarantine/release", f.human, body, headers, 409, &problem)
+	if problem.Code != "E-PLAN-003" {
+		t.Fatalf("expired certificate quarantine release: %s", problem.Code)
+	}
+	require(t, f.admin.QueryRow(f.ctx, query, f.org.String(), incident.String()).Scan(&after, &released))
+	if after != before || released != 0 {
+		t.Fatalf("expired certificate release consumed MFA (%d to %d) or released an incident (%d)", before, after, released)
 	}
 }

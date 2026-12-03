@@ -65,7 +65,14 @@ func TestPostgresR2ReceiptBoundary(t *testing.T) {
 	dsns := provision(t, ctx, admin, dsn)
 	checkRoundTrip(t, ctx, admin, root, dsns)
 	runBoundaries(t, ctx, admin, dsns)
+	profile := filepath.Join(t.TempDir(), "full.out")
+	const fullCoverage = "mode: atomic\n"
+	require(t, os.WriteFile(profile, []byte(fullCoverage), 0600))
+	t.Setenv("CN_TEST_PG_COVERPROFILE", profile)
 	checkAdapter(t, ctx, dsns, dsn, "^TestWorkStoreInboxAndAcknowledgementDeadline$")
+	if got := read(t, profile); got != fullCoverage {
+		t.Fatal("receipt boundary replaced the full adapter coverage profile")
+	}
 }
 
 func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN string) map[string]string {
@@ -212,8 +219,10 @@ func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adm
 	work := t.TempDir()
 	config := filepath.Join(work, "roles.json")
 	require(t, os.WriteFile(config, data, 0600))
-	args := []string{"-test.v", "-test.coverprofile=" + os.Getenv("CN_TEST_PG_COVERPROFILE"), "-postgres-fixture=" + config}
-	if only != "" {
+	args := []string{"-test.v", "-postgres-fixture=" + config}
+	if only == "" {
+		args = append(args, "-test.coverprofile="+os.Getenv("CN_TEST_PG_COVERPROFILE"))
+	} else {
 		args = append(args, "-test.run="+only)
 	}
 	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), args...)

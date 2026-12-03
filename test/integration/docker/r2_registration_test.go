@@ -421,7 +421,10 @@ func (f *r2Fixture) assertSignerEnrollmentIndex(id, other work.ID, mac work.Dige
 	count("MAC setting without enrollment ID", 0)
 	_, err = conn.Exec(f.ctx, "SELECT set_config('app.lookup_enrollment',$1::uuid::text,false)", id.String())
 	check(f.t, err)
-	count("requested enrollment ID", 1)
+	count("enrollment ID without organization", 0)
+	_, err = conn.Exec(f.ctx, "SELECT set_config('app.org_id',$1::uuid::text,false)", r2Org)
+	check(f.t, err)
+	count("requested organization and enrollment ID", 1)
 	var actual string
 	check(f.t, conn.QueryRow(f.ctx, "SELECT enrollment_id::text FROM codename.enrollment_token_index").Scan(&actual))
 	if actual != id.String() {

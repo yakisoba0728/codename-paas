@@ -2,7 +2,7 @@
 
 Go 1.27.4, Bash, Python 3, Git, GCC(race 시험), flock이 필요하다. `make ci-round IR=0`은 빌드, vet, 린트, 직접 및 전이 import, 린터 부정 픽스처, race·핵심 패키지 커버리지, 실제 바이너리 부팅, 취약점 및 바이너리별 SBOM을 검사한다. 각 실행은 `dist/ci/run.*`에 증거를 남긴다.
 
-`make build boot-smoke`는 플랫폼 역할 네 개와 에이전트의 부팅 및 종료를 검사한다. CP 역할을 실제 기동하는 경로는 비root 사용자가 필요하다. 구성 단위 시험에서 별도로 실제 UID 또는 유효 UID가 0인 경우의 기동 거부를 검사한다.
+`make build boot-smoke`는 바이너리의 설정 거부와 신호 처리를 검사한다. worker·gateway·signer와 에이전트의 신호 시험은 `CODENAME_BOOT_SMOKE=1`을 써서 제품 조립을 우회한다. 실제 역할 조립과 의존성 기동은 제품 통합 시험에서 검증한다.
 
 `CI_BASE=<병합 기준 커밋> make ci-round IR=0`은 변경된 Go 파일의 주석·TODO와 시험 변경 후보를 해당 기준부터 평가한다. PR 본문에서 `Test change reason: 사유`로 단언 수정·삭제, 시험 건너뛰기·조기 종료, 코퍼스 삭제, 골든과 게이트 정의 변경을 설명한다. 로컬 회차에서 `CI_BASE`를 생략하면 `origin/main`과의 병합 기준을 쓴다. 원격 추적 브랜치가 없으면 로컬 `main`을 기준으로 삼는다. 로컬 재현에는 `CI_TEST_CHANGE_REASON`을 쓸 수 있다.
 

@@ -37,13 +37,20 @@ type EnrollmentStatus struct {
 	Approval                              ports.EnrollmentRef
 }
 
+// The challenge authenticates the organization before a poll can start a tenant transaction.
+func (r *Registry) pollChallenge(org, enrollment work.ID) work.Digest {
+	material := append([]byte("codename.agent.v1/poll-challenge/2\x00"), org[:]...)
+	material = append(material, enrollment[:]...)
+	mac := mac256(r.challengeKey[:], material)
+	var challenge work.Digest
+	copy(challenge[:len(org)], org[:])
+	copy(challenge[len(org):], mac[:len(challenge)-len(org)])
+	return challenge
+}
+
 func (r *Registry) enrollmentReceipt(request trust.Request) EnrollmentReceipt {
-	material := append([]byte("codename.agent.v1/poll-challenge/1\x00"), request.ID[:]...)
-	material = append(material, request.CSRDigest[:]...)
-	return EnrollmentReceipt{
-		EnrollmentID: request.ID, ExpiresAt: request.ExpiresAt,
-		PollChallenge: mac256(r.challengeKey[:], material),
-	}
+	return EnrollmentReceipt{EnrollmentID: request.ID, ExpiresAt: request.ExpiresAt,
+		PollChallenge: r.pollChallenge(request.Scope.OrganizationID, request.ID)}
 }
 
 func (r *Registry) PollEnrollment(ctx context.Context, input ports.SignedReport) (EnrollmentStatus, error) {
@@ -55,16 +62,20 @@ func (r *Registry) PollEnrollment(ctx context.Context, input ports.SignedReport)
 	if err != nil {
 		return EnrollmentStatus{}, trust.ErrDenied
 	}
+	org := work.ID(proof.Challenge[:len(work.ID{})])
+	expected := r.pollChallenge(org, proof.EnrollmentID)
+	if org == (work.ID{}) || subtle.ConstantTimeCompare(proof.Challenge[:], expected[:]) != 1 {
+		return EnrollmentStatus{}, trust.ErrDenied
+	}
 	var result EnrollmentStatus
-	err = r.store.InRegistration(ctx, RegistrationLookup{EnrollmentID: proof.EnrollmentID}, func(ctx context.Context, tx RegistrationTx) error {
+	err = r.store.InRegistration(ctx, RegistrationLookup{OrganizationID: org, EnrollmentID: proof.EnrollmentID}, func(ctx context.Context, tx RegistrationTx) error {
 		request, status, err := tx.EnrollmentStatus(ctx)
 		if err != nil {
 			return err
 		}
 		receipt := r.enrollmentReceipt(request)
-		if request.Writer != trust.Signer || request.ID != proof.EnrollmentID ||
+		if request.Writer != trust.Signer || request.ID != proof.EnrollmentID || request.Scope.OrganizationID != org ||
 			request.IdentityKey == ([32]byte{}) || request.CSRDigest == (work.Digest{}) ||
-			subtle.ConstantTimeCompare(proof.Challenge[:], receipt.PollChallenge[:]) != 1 ||
 			!verifySignature(request.IdentityKey, proof.Evidence) {
 			return trust.ErrDenied
 		}

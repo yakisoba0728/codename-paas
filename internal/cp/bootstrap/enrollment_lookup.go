@@ -8,6 +8,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
@@ -22,10 +23,10 @@ func configuredEnrollmentLookup(ctx context.Context, store *postgres.Store, inst
 		return nil, errAPIConfiguration
 	}
 	return cpipc.StartEnrollmentLookup(ctx, cpipc.Endpoint{Path: path, PeerUID: uint32(uid)},
-		func(ctx context.Context, mac work.Digest) (work.ID, error) {
+		func(ctx context.Context, mac work.Digest) (ports.EnrollmentKey, error) {
 			result, err := store.LocateEnrollment(ctx, installation, mac)
 			if errors.Is(err, postgres.ErrNotFound) || errors.Is(err, postgres.ErrTenantScope) {
-				return work.ID{}, cpipc.ErrDenied
+				return ports.EnrollmentKey{}, cpipc.ErrDenied
 			}
 			return result, err
 		})

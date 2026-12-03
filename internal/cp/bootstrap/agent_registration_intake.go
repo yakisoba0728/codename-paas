@@ -99,12 +99,12 @@ func (a agentAuthority) beginEnrollment(ctx context.Context, req *agentwire.Enro
 		return nil, cpipc.ErrDenied
 	}
 	token := secretvalue.New(req.EnrollmentToken)
-	id, err := a.registration.LocateEnrollment(ctx, token)
+	key, err := a.registration.LocateEnrollment(ctx, token)
 	if err != nil {
 		return nil, err
 	}
 	var scope trust.EnrollmentScope
-	err = a.registration.InRegistration(ctx, signer.RegistrationLookup{EnrollmentID: id}, func(ctx context.Context, tx signer.RegistrationTx) error {
+	err = a.registration.InRegistration(ctx, signer.RegistrationLookup{OrganizationID: key.OrganizationID, EnrollmentID: key.EnrollmentID}, func(ctx context.Context, tx signer.RegistrationTx) error {
 		row, err := tx.Token(ctx)
 		scope = row.Scope
 		return err

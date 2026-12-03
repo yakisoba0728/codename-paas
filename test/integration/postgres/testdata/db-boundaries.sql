@@ -153,25 +153,40 @@ FROM codename.change_plans WHERE org_id='00000000-0000-4000-8000-00000000000b';
 COMMIT;
 
 BEGIN;
+INSERT INTO codename.enrollments (org_id,id,target_id,requested_roles,token_mac,trust_generation,expires_at,phase)
+VALUES ('00000000-0000-4000-8000-00000000000b', '00000000-0000-4000-8000-0000000000a7',
+        '00000000-0000-4000-8000-0000000000b5', '{workload}', sha256('org-b enrollment'),
+        1, now()+interval '10 minutes','Pending');
 INSERT INTO codename.enrollment_token_index (token_mac, org_id, enrollment_id)
 SELECT token_mac, org_id, id FROM codename.enrollments
 WHERE id = '00000000-0000-4000-8000-0000000000a7';
 SELECT set_config('app.lookup_mac', token_mac::text, true)
-FROM codename.enrollment_token_index WHERE enrollment_id = '00000000-0000-4000-8000-0000000000a7';
+FROM codename.enrollment_token_index WHERE org_id='00000000-0000-4000-8000-00000000000a';
 SET LOCAL ROLE codename_signer;
 DO $enrollment$
+DECLARE
+    organization uuid;
 BEGIN
     IF EXISTS (SELECT FROM codename.enrollment_token_index) THEN
         RAISE EXCEPTION 'signer가 등록 ID 없이 토큰 색인을 읽음';
     END IF;
-    PERFORM set_config('app.lookup_enrollment', '00000000-0000-4000-8000-0000000000b7', true);
-    IF EXISTS (SELECT FROM codename.enrollment_token_index) THEN
-        RAISE EXCEPTION 'signer가 다른 ID의 토큰 색인을 읽음';
-    END IF;
     PERFORM set_config('app.lookup_enrollment', '00000000-0000-4000-8000-0000000000a7', true);
-    IF (SELECT count(*) FROM codename.enrollment_token_index) <> 1 THEN
-        RAISE EXCEPTION 'signer 등록 ID의 조회 행 수가 예상과 다름';
+    IF EXISTS (SELECT FROM codename.enrollment_token_index) THEN
+        RAISE EXCEPTION 'signer가 조직 설정 없이 토큰 색인을 읽음';
     END IF;
+    FOREACH organization IN ARRAY ARRAY['00000000-0000-4000-8000-00000000000a'::uuid,
+                                       '00000000-0000-4000-8000-00000000000b'::uuid] LOOP
+        PERFORM set_config('app.org_id', organization::text, true);
+        IF (SELECT array_agg(org_id) FROM codename.enrollment_token_index) IS DISTINCT FROM ARRAY[organization] THEN
+            RAISE EXCEPTION 'signer 등록 색인이 조직 % 한 행과 일치하지 않음', organization;
+        END IF;
+    END LOOP;
+    IF NOT EXISTS (SELECT FROM pg_policy
+        WHERE polrelid='codename.enrollment_token_index'::regclass AND polname='enrollment_id_lookup'
+          AND pg_get_expr(polqual,polrelid) LIKE '%org_id%app.org_id%lookup_enrollment%') THEN
+        RAISE EXCEPTION '등록 토큰 색인의 조직과 등록 ID 결속 누락';
+    END IF;
+    RAISE NOTICE '두 조직의 같은 등록 ID 조회: 0/1/1행';
 END
 $enrollment$;
 SELECT qa4.expect_denied('signer 등록 토큰 색인 갱신', 'UPDATE codename.enrollment_token_index SET enrollment_id=DEFAULT WHERE false');
