@@ -22,12 +22,13 @@ import (
 )
 
 const (
-	indexOrg         = "00000000-0000-4000-8000-00000000000a"
-	indexProject     = "00000000-0000-4000-8000-0000000000a2"
-	indexEnvironment = "00000000-0000-4000-8000-0000000000a3"
-	indexApplication = "00000000-0000-4000-8000-0000000000a8"
-	indexOperation   = "00000000-0000-4000-8000-0000000000f1"
-	indexActor       = "00000000-0000-4000-8000-0000000000a1"
+	indexInstallation = "00000000-0000-4000-8000-000000000001"
+	indexOrg          = "00000000-0000-4000-8000-00000000000a"
+	indexProject      = "00000000-0000-4000-8000-0000000000a2"
+	indexEnvironment  = "00000000-0000-4000-8000-0000000000a3"
+	indexApplication  = "00000000-0000-4000-8000-0000000000a8"
+	indexOperation    = "00000000-0000-4000-8000-0000000000f1"
+	indexActor        = "00000000-0000-4000-8000-0000000000a1"
 	// A write that waits this long for a table or index lock means the DDL blocked writers.
 	writerWaitLimit = 100 * time.Millisecond
 	// Every refusal of an online index migration tells the operator that a rerun is safe.
@@ -721,11 +722,11 @@ BEGIN;
 SET LOCAL session_replication_role = replica;
 INSERT INTO codename.releases (org_id,project_id,environment_id,application_id,id,revision_id,generation,observed_generation,phase,created_at)
 SELECT '` + indexOrg + `','` + indexProject + `','` + indexEnvironment + `','` + indexApplication + `',gen_random_uuid(),gen_random_uuid(),g,g,
-    'Reconciled',now() - make_interval(secs => g)
+    'Reconciled',now() - make_interval(secs => least(g, 1001))
 FROM generate_series(1, 20000) g;
 INSERT INTO codename.revisions (org_id,project_id,environment_id,application_id,id,spec_digest,immutable_spec,origin_operation_id,origin_plan_id,created_at)
 SELECT '` + indexOrg + `','` + indexProject + `','` + indexEnvironment + `','` + indexApplication + `',gen_random_uuid(),sha256(int8send(g)),'{}',
-    gen_random_uuid(),gen_random_uuid(),now() - make_interval(secs => g)
+    gen_random_uuid(),gen_random_uuid(),now() - make_interval(secs => least(g, 1001))
 FROM generate_series(1, 20000) g;
 INSERT INTO codename.domain_events (org_id,id,project_id,environment_id,event_type,source,occurred_at,payload)
 SELECT '` + indexOrg + `',gen_random_uuid(),'` + indexProject + `','` + indexEnvironment + `','example.codename.release.checkpoint',
@@ -763,12 +764,14 @@ ANALYZE codename.releases, codename.revisions, codename.domain_events, codename.
 COMMIT;`
 
 type explainNode struct {
-	Type    string        `json:"Node Type"`
-	Index   string        `json:"Index Name"`
-	Rows    float64       `json:"Actual Rows"`
-	Loops   float64       `json:"Actual Loops"`
-	Removed float64       `json:"Rows Removed by Filter"`
-	Plans   []explainNode `json:"Plans"`
+	Type      string        `json:"Node Type"`
+	Index     string        `json:"Index Name"`
+	IndexCond string        `json:"Index Cond"`
+	Filter    string        `json:"Filter"`
+	Rows      float64       `json:"Actual Rows"`
+	Loops     float64       `json:"Actual Loops"`
+	Removed   float64       `json:"Rows Removed by Filter"`
+	Plans     []explainNode `json:"Plans"`
 }
 
 // checkPlans runs the generated query text as the application role with RLS
@@ -779,20 +782,34 @@ func (h *indexHarness) checkPlans(t *testing.T, root string, dsns map[string]str
 	runSQLFixture(t, h.ctx, h.admin, dsns, "seed.sql")
 	execute(t, h.ctx, h.admin, indexPlanData)
 	scope := "'" + indexOrg + "','" + indexProject + "','" + indexEnvironment + "'"
-	for _, query := range []struct{ name, role, index, args string }{
-		{"ReadReleases", "codename_api", "releases_history_keyset", scope + ",'" + indexApplication + "',NULL,now(),NULL,NULL,30"},
-		{"ReadRevisions", "codename_api", "revisions_history", scope + ",'" + indexApplication + "',NULL,now(),NULL,NULL,30"},
-		{"ReadDeploymentHold", "codename_api", "domain_events_source", scope + ",'fixture/held'"},
-		{"ReadOperationDetail", "codename_api", "audit_events_operation", "'" + indexOrg + "','" + indexOperation + "'"},
-		{"LockGitHubDelivery", "codename_worker", "webhook_pending", "'" + indexOrg + "'"},
+	history := scope + ",'" + indexApplication + "',30,NULL"
+	for _, query := range []struct{ relation, name, index string }{
+		{"releases", "ReadReleases", "releases_history_keyset"},
+		{"revisions", "ReadRevisions", "revisions_history"},
 	} {
-		plan, elapsed := h.explain(t, generatedQuery(t, root, query.name), query.role, query.args)
-		read, used := rowsRead(plan, query.index)
-		if !used || read > 100 {
-			t.Fatalf("%s: index %s used %t, %.0f rows read; want the index and at most a page", query.name, query.index, used, read)
-		}
-		t.Logf("%s as %s: %s, %.0f rows read, %.3f ms", query.name, query.role, query.index, read, elapsed)
+		h.checkIndexPlan(t, root, query.name, "codename_api", query.index, history+",NULL,NULL,now()", 30)
+		var before time.Time
+		var id string
+		relation := pgx.Identifier{"codename", query.relation}.Sanitize()
+		require(t, h.admin.QueryRow(h.ctx, "SELECT created_at,id::text FROM "+relation+
+			" WHERE org_id=$1 AND application_id=$2 ORDER BY created_at DESC,id DESC OFFSET 19000 LIMIT 1",
+			indexOrg, indexApplication).Scan(&before, &id))
+		deep := fmt.Sprintf(",'%s','%s',now()", before.Format(time.RFC3339Nano), id)
+		h.checkIndexPlan(t, root, query.name, "codename_api", query.index, history+deep, 30)
 	}
+	h.checkIndexPlan(t, root, "ReadDeploymentHold", "codename_api", "domain_events_source", scope+",'fixture/held'", 1)
+	h.checkIndexPlan(t, root, "ReadOperationDetail", "codename_api", "audit_events_operation", "'"+indexOrg+"','"+indexOperation+"'", 1)
+	h.checkIndexPlan(t, root, "LockGitHubDelivery", "codename_worker", "webhook_pending", "'"+indexOrg+"'", 1)
+}
+
+func (h *indexHarness) checkIndexPlan(t *testing.T, root, name, role, index, args string, wantRows float64) {
+	t.Helper()
+	plan, elapsed := h.explain(t, generatedQuery(t, root, name), role, args)
+	read, used := rowsRead(plan, index)
+	if plan.Rows != wantRows || !used || read < 1 || read > 100 {
+		t.Fatalf("%s: index %s ran %t, %g output rows, %.0f index rows read; want %g output rows and up to 100 index rows (plan %+v)", name, index, used, plan.Rows, read, wantRows, plan)
+	}
+	t.Logf("%s as %s: %s, %.0f rows read, %.3f ms", name, role, index, read, elapsed)
 }
 
 func (h *indexHarness) explain(t *testing.T, query, role, args string) (explainNode, float64) {
@@ -805,6 +822,7 @@ func (h *indexHarness) explain(t *testing.T, query, role, args string) (explainN
 		"SET LOCAL search_path = pg_catalog, codename",
 		"SET LOCAL plan_cache_mode = force_generic_plan",
 		"SELECT pg_catalog.set_config('app.org_id', '" + indexOrg + "', true)",
+		"SELECT pg_catalog.set_config('app.installation_id', '" + indexInstallation + "', true)",
 		"PREPARE cn_index_plan AS " + query,
 	} {
 		_, err := tx.Exec(h.ctx, statement)
@@ -827,7 +845,7 @@ func (h *indexHarness) explain(t *testing.T, query, role, args string) (explainN
 }
 
 func rowsRead(node explainNode, index string) (float64, bool) {
-	read, used := 0.0, node.Index == index
+	read, used := 0.0, node.Index == index && node.Loops > 0
 	if used {
 		read = (node.Rows + node.Removed) * node.Loops
 	}

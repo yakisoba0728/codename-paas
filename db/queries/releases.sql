@@ -5,31 +5,54 @@ SELECT EXISTS (
 );
 
 -- name: ReadRevisions :many
-SELECT r.id, ('sha256:' || encode(r.spec_digest, 'hex'))::text AS spec_digest, r.source_sha, r.created_at,
-    ARRAY(SELECT ra.artifact_id FROM revision_artifacts ra
-          WHERE ra.org_id = r.org_id AND ra.revision_id = r.id ORDER BY ra.artifact_id)::uuid[] AS artifacts,
-    ARRAY(SELECT DISTINCT rs.version_id FROM revision_secrets rs
-          WHERE rs.org_id = r.org_id AND rs.revision_id = r.id ORDER BY rs.version_id)::uuid[] AS secrets
-FROM revisions r
-WHERE r.org_id = $1 AND r.project_id = $2 AND r.environment_id = $3 AND r.application_id = $4
-    AND (sqlc.narg(row_id)::uuid IS NULL OR r.id = sqlc.narg(row_id))
-    AND r.created_at <= sqlc.arg(as_of)
-    AND (sqlc.narg(before_time)::timestamptz IS NULL OR
-        (r.created_at, r.id) < (sqlc.narg(before_time), sqlc.narg(before_id)::uuid))
-ORDER BY r.created_at DESC, r.id DESC
-LIMIT sqlc.arg(page_limit);
+-- Keep the cursor's timestamp and its same-timestamp IDs independently indexable under RLS.
+WITH history AS NOT MATERIALIZED (
+    SELECT r.id, ('sha256:' || encode(r.spec_digest, 'hex'))::text AS spec_digest, r.source_sha, r.created_at,
+        ARRAY(SELECT ra.artifact_id FROM revision_artifacts ra
+              WHERE ra.org_id = r.org_id AND ra.revision_id = r.id ORDER BY ra.artifact_id)::uuid[] AS artifacts,
+        ARRAY(SELECT DISTINCT rs.version_id FROM revision_secrets rs
+              WHERE rs.org_id = r.org_id AND rs.revision_id = r.id ORDER BY rs.version_id)::uuid[] AS secrets
+    FROM revisions r
+    WHERE r.org_id = $1 AND r.project_id = $2 AND r.environment_id = $3 AND r.application_id = $4
+        AND (sqlc.narg(row_id)::uuid IS NULL OR r.id = sqlc.narg(row_id))
+)
+(
+    SELECT * FROM history
+    WHERE created_at = sqlc.narg(before_time)::timestamptz AND id < sqlc.narg(before_id)::uuid
+        AND sqlc.narg(before_time)::timestamptz <= sqlc.arg(as_of)::timestamptz
+    ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(page_limit)
+)
+UNION ALL
+(
+    SELECT * FROM history
+    WHERE created_at <= least(sqlc.arg(as_of)::timestamptz,
+        sqlc.narg(before_time)::timestamptz - interval '1 microsecond')
+    ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(page_limit)
+)
+ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(page_limit);
 
 -- name: ReadReleases :many
-SELECT r.id, r.revision_id, r.generation::bigint AS generation,
-    r.observed_generation::bigint AS observed_generation, r.phase, r.created_at
-FROM releases r
-WHERE r.org_id = $1 AND r.project_id = $2 AND r.environment_id = $3 AND r.application_id = $4
-    AND (sqlc.narg(row_id)::uuid IS NULL OR r.id = sqlc.narg(row_id))
-    AND r.created_at <= sqlc.arg(as_of)
-    AND (sqlc.narg(before_time)::timestamptz IS NULL OR
-        (r.created_at, r.id) < (sqlc.narg(before_time), sqlc.narg(before_id)::uuid))
-ORDER BY r.created_at DESC, r.id DESC
-LIMIT sqlc.arg(page_limit);
+WITH history AS NOT MATERIALIZED (
+    SELECT r.id, r.revision_id, r.generation::bigint AS generation,
+        r.observed_generation::bigint AS observed_generation, r.phase, r.created_at
+    FROM releases r
+    WHERE r.org_id = $1 AND r.project_id = $2 AND r.environment_id = $3 AND r.application_id = $4
+        AND (sqlc.narg(row_id)::uuid IS NULL OR r.id = sqlc.narg(row_id))
+)
+(
+    SELECT * FROM history
+    WHERE created_at = sqlc.narg(before_time)::timestamptz AND id < sqlc.narg(before_id)::uuid
+        AND sqlc.narg(before_time)::timestamptz <= sqlc.arg(as_of)::timestamptz
+    ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(page_limit)
+)
+UNION ALL
+(
+    SELECT * FROM history
+    WHERE created_at <= least(sqlc.arg(as_of)::timestamptz,
+        sqlc.narg(before_time)::timestamptz - interval '1 microsecond')
+    ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(page_limit)
+)
+ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(page_limit);
 
 -- name: ReadReleasePlacements :many
 SELECT p.placement_id, s.active_revision_id, s.last_healthy_revision_id

@@ -217,6 +217,13 @@ func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
 	var state relayState
 	l.inventory, l.resources = &state.inventory, &state.resources
 	defer g.flushInventoryDrops(ctx, l, &state.inventory)
+	var auditExpiry <-chan time.Time
+	if agentwire.KubernetesInventoryPeer(l.hello) {
+		ticker := time.NewTicker(inventoryDropWindow)
+		defer ticker.Stop()
+		defer func() { g.flushInventoryAudits(ctx, l, &state.inventory, time.Now(), true) }()
+		auditExpiry = ticker.C
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -228,6 +235,8 @@ func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
 			if err := g.relayInput(ctx, s, l, &state, input); err != nil {
 				return err
 			}
+		case now := <-auditExpiry:
+			g.flushInventoryAudits(ctx, l, &state.inventory, now, false)
 		case grant, open := <-state.logs:
 			if err := g.dispatchLogGrant(ctx, s, l, &state, grant, open); err != nil {
 				return err
