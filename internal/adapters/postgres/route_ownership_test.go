@@ -86,13 +86,31 @@ func bindFixtureRoute(ctx context.Context, api *Store, key ports.HostClaim, toke
 			return err
 		}
 		tx := transaction.(*tenantTx)
-		_, err = tx.raw.Exec(ctx, `INSERT INTO routes
-			(org_id, project_id, environment_id, application_id, service_id, id, host, port_name,
-			 exposure_mode, dns_mode, routing_mode, selected_group_id)
-			SELECT org_id, project_id, environment_id, application_id, service_id, $2, $3,
-			 port_name, 'edge', 'manual', 'single', selected_group_id
-			FROM routes WHERE org_id = $1 AND id = '00000000-0000-4000-8000-0000000000ce'`,
-			tx.org(), postgresID(key.Route), key.Host)
-		return err
+		group := mustID("00000000-0000-4000-8000-0000000007b1")
+		service := mustID("00000000-0000-4000-8000-0000000007b2")
+		project := mustID(projectA)
+		environment := mustID("00000000-0000-4000-8000-0000000000a3")
+		app := mustID("00000000-0000-4000-8000-0000000000a8")
+		for _, statement := range []struct {
+			sql  string
+			args []any
+		}{
+			{`INSERT INTO placement_groups (org_id, id, name, runtime) VALUES ($1, $2, 'ownership-fixture', 'docker')`,
+				[]any{tx.org(), group}},
+			{`INSERT INTO placement_group_grants (org_id, project_id, environment_id, group_id) VALUES ($1, $2, $3, $4)`,
+				[]any{tx.org(), project, environment, group}},
+			{`INSERT INTO services (org_id, project_id, environment_id, application_id, id, name, availability, spec)
+				VALUES ($1, $2, $3, $4, $5, 'ownership-fixture', 'replicated', '{}')`,
+				[]any{tx.org(), project, environment, app, service}},
+			{`INSERT INTO routes (org_id, project_id, environment_id, application_id, service_id, id, host, port_name,
+				exposure_mode, dns_mode, routing_mode, selected_group_id) VALUES ($1, $2, $3, $4, $5, $6, $7,
+				'http', 'edge', 'manual', 'single', $8)`,
+				[]any{tx.org(), project, environment, app, service, postgresID(key.Route), key.Host, group}},
+		} {
+			if _, err := tx.raw.Exec(ctx, statement.sql, statement.args...); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }

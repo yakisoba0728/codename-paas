@@ -21,7 +21,6 @@ func TestLogPageLive(t *testing.T) {
 		TrustGeneration: 1, Start: 0, End: 1,
 		Entries: []ports.LogLine{{
 			Application: workID("00000000-0000-4000-8000-0000000000a8"),
-			Service:     workID("00000000-0000-4000-8000-0000000000c3"),
 			ObservedAt:  time.Now(), SafeText: "fixture ready", Kind: "runtime",
 		}},
 	}
