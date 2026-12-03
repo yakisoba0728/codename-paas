@@ -571,8 +571,6 @@ deps:
     - domain-releases
     - domain-placement
     - domain-inventory
-    - domain-plans
-    - domain-policy
     - ports
     - runtime-ports
     - model
