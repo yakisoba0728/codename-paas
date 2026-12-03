@@ -73,8 +73,9 @@ def main():
         rotation.chmod(0o755)
         run(*base, "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--user", "0:0",
             "-v", f"{root}:/fixture:ro", "--entrypoint", "/fixture/rotation.test", IMAGE,
-            "-test.run=^TestRootRotationResumesAfterWorkerFailure$", "-test.v", "-test.timeout=45s")
-        print("서명·레지스트리 IPC 양방향 UID 검사와 키 파일 4역할 접근 판정 통과")
+            "-test.run=^(TestRootRotationResumesAfterWorkerFailure|TestInsecureRoleKeyFilesPreventStartup)$",
+            "-test.v", "-test.timeout=45s")
+        print("서명·레지스트리 IPC 양방향 UID 검사, 키 파일 4역할 접근 판정, 타 소유 키 파일 기동 거부 통과")
 
 
 if __name__ == "__main__":

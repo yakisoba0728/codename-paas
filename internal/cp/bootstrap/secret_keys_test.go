@@ -12,6 +12,9 @@ import (
 	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/secrets"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
 
@@ -88,6 +91,15 @@ func TestRolesContinueWithMissingOrMalformedSecretKeys(t *testing.T) {
 		}
 		if err := (apiEnvironment{}).serve(t.Context(), &bytes.Buffer{}); errors.Is(err, errSecretKeyConfiguration) || errors.Is(err, errSecretKeyPermissions) {
 			t.Error("API stopped before processing its database configuration")
+		}
+		agreement, _, err := configuredRecipientAgreement()
+		requireKeyTest(t, err)
+		store := &retiredSealStore{}
+		value := secretvalue.New([]byte("fixture"))
+		err = supplySealer(store, work.Digest{1}, agreement)(t.Context(), &sealerTestTx{}, ports.PlanRef{}, value)
+		value.Destroy()
+		if !errors.Is(err, errcode.PLATFORM002) || len(store.sealed.Payload.Data) != 0 {
+			t.Errorf("secret write without usable recipients returned %v", err)
 		}
 		for _, socket := range []string{"", filepath.Join(dir, "backup.sock")} {
 			t.Setenv(backupExecutorSocket, socket)
@@ -202,18 +214,47 @@ func requireKeyTest(t *testing.T, err error) {
 }
 
 func TestInsecureRoleKeyFilesPreventStartup(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "insecure")
-	writeKeyTest(t, path, []byte("malformed"), 0o600)
-	t.Setenv(recipientsFile, path)
-	t.Setenv(secretMasterFile, "")
-	t.Setenv(wrappedKeysFile, path)
-	if err := (apiEnvironment{}).serve(t.Context(), &bytes.Buffer{}); !errors.Is(err, errSecretKeyPermissions) {
-		t.Fatalf("API did not reject insecure file: %v", err)
-	}
-	var output bytes.Buffer
-	if code := runWorkerRole(t.Context(), &output); code != 1 ||
-		output.String() != "worker secret key file ownership or mode is invalid\n" {
-		t.Fatalf("worker did not reject insecure manifest with missing master: %s", output.String())
+	for name, create := range map[string]func(*testing.T, string){
+		"mode 0600": func(t *testing.T, path string) { writeKeyTest(t, path, []byte("key"), 0o600) },
+		"mode 0644": func(t *testing.T, path string) {
+			writeKeyTest(t, path, []byte("key"), 0o400)
+			requireKeyTest(t, os.Chmod(path, 0o644))
+		},
+		"symbolic link": func(t *testing.T, path string) {
+			writeKeyTest(t, path+".target", []byte("key"), 0o400)
+			requireKeyTest(t, os.Symlink(path+".target", path))
+		},
+		"hard link": func(t *testing.T, path string) {
+			writeKeyTest(t, path, []byte("key"), 0o400)
+			requireKeyTest(t, os.Link(path, path+".alias"))
+		},
+		"directory": func(t *testing.T, path string) { requireKeyTest(t, os.Mkdir(path, 0o400)) },
+		"other owner": func(t *testing.T, path string) {
+			if os.Geteuid() != 0 {
+				t.Skip("chown to another UID needs root; test/integration/roles/uid_boundaries.py runs this case")
+			}
+			writeKeyTest(t, path, []byte("key"), 0o400)
+			requireKeyTest(t, os.Chown(path, 65534, 65534))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "key")
+			create(t, path)
+			t.Setenv(recipientsFile, path)
+			if err := (apiEnvironment{}).serve(t.Context(), &bytes.Buffer{}); !errors.Is(err, errSecretKeyPermissions) {
+				t.Fatalf("API started with an insecure recipients file: %v", err)
+			}
+			for _, insecure := range []string{secretMasterFile, wrappedKeysFile} {
+				t.Setenv(secretMasterFile, "")
+				t.Setenv(wrappedKeysFile, "")
+				t.Setenv(insecure, path)
+				var output bytes.Buffer
+				if code := runWorkerRole(t.Context(), &output); code != 1 ||
+					output.String() != "worker secret key file ownership or mode is invalid\n" {
+					t.Fatalf("worker started with insecure %s: %s", insecure, output.String())
+				}
+			}
+		})
 	}
 }
 
