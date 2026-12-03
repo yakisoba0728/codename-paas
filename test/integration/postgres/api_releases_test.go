@@ -46,6 +46,13 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 	f.call(t, false, "GET", application+"/revisions", humanToken, nil, 200, &server.RevisionPage{})
 	f.call(t, false, "GET", application+"/revisions/"+revision.String(), humanToken, nil, 200, &server.Revision{})
 	f.call(t, false, "GET", application+"/revisions/"+newFixtureID(t).String(), humanToken, nil, 404, nil)
+	for _, input := range []map[string]any{
+		{"baseGeneration": 1, "revisionRef": newFixtureID(t).String()},
+		{"baseGeneration": 1, "revisionRef": revision.String(), "placementRefs": []string{newFixtureID(t).String()}},
+	} {
+		f.callHeaders(t, false, "POST", application+"/releases/plan", humanToken, input,
+			map[string]string{"Idempotency-Key": rand.Text()}, 422, nil)
+	}
 	var plan server.ChangePlan
 	f.callHeaders(t, false, "POST", application+"/releases/plan", aiToken,
 		map[string]any{"baseGeneration": 1, "revisionRef": revision.String()}, map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)
@@ -95,6 +102,7 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 	}
 	var release server.Release
 	f.call(t, false, "GET", application+"/releases/"+work.ID(first.Metadata.Uid).String(), humanToken, nil, 200, &release)
+	f.call(t, false, "GET", application+"/releases/"+newFixtureID(t).String(), humanToken, nil, 404, nil)
 	if work.ID(release.Spec.RevisionRef) != revision || len(release.Spec.PlacementRefs) != 2 {
 		t.Fatal("queued release did not preserve the common revision and both placements")
 	}

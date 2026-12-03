@@ -45,6 +45,7 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 	requireOK(t, err)
 	ids := id.Random{}
 	accept := api.GitHubBuildIntake(ids)
+	checkWebhookIntakeRollback(t, ctx, api, ref, system, head, ids)
 	verify := func(ctx context.Context, row ports.QueuedGitHubDelivery, duplicate func(context.Context) (bool, error)) (bool, error) {
 		if row.Source != source {
 			return false, nil
@@ -91,6 +92,33 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 	requirePlanSQL(t, err)
 	requirePlanSQL(t, worker.RetainGitHubDeliveries(ctx))
 	checkWebhookAcceptedOnce(t, ctx, worker, ref.OrganizationID, work.ID(system.ID()))
+}
+
+type interruptedIDs struct {
+	remaining int
+	failure   error
+}
+
+func (source *interruptedIDs) New() (work.ID, error) {
+	if source.remaining == 0 {
+		return work.ID{}, source.failure
+	}
+	source.remaining--
+	return (id.Random{}).New()
+}
+
+func checkWebhookIntakeRollback(t *testing.T, ctx context.Context, api *Store, ref model.ScopeRef,
+	actor ports.Principal, head ports.GitHubHeadObservation, ids ports.IDSource) {
+	t.Helper()
+	failure := errors.New("fixture interrupted before build admission")
+	for available := range 3 {
+		buildIDs := &interruptedIDs{remaining: available, failure: failure}
+		added, err := api.AdmitGitHubHead(ctx, ref.InstallationID, actor, head, ids, api.GitHubBuildIntake(buildIDs))
+		wantError(t, err, failure)
+		if added {
+			t.Fatal("failed build admission consumed the GitHub head")
+		}
+	}
 }
 
 func checkWebhookRejectedRoles(t *testing.T, ctx context.Context, api, worker *Store, ref model.ScopeRef, delivery ports.GitHubDelivery) {
