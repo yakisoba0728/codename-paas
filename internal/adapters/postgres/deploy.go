@@ -15,6 +15,7 @@ import (
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
@@ -51,6 +52,11 @@ func (s DeploymentStore) ResolveDeployment(ctx context.Context, tx ports.TenantT
 		return deploy.Snapshot{}, err
 	}
 	app := resource.Resource.ID
+	if input.OCI != nil {
+		if err := db.checkPinnedImage(ctx, app, input.OCI.Digest); err != nil {
+			return deploy.Snapshot{}, err
+		}
+	}
 	revision, err := db.deploymentRevision(ctx, app, input)
 	if err == nil {
 		return db.resolveRevisionDeployment(ctx, app, revision, input.PlacementRefs)
@@ -59,6 +65,30 @@ func (s DeploymentStore) ResolveDeployment(ctx context.Context, tx ports.TenantT
 		return deploy.Snapshot{}, err
 	}
 	return db.planSourceDeployment(ctx, app, input)
+}
+
+// checkPinnedImage refuses to deploy another digest than the one the application's image reference pins.
+// Rolling back to a recorded revision does not pass through here.
+func (db *tenantTx) checkPinnedImage(ctx context.Context, app work.ID, digest string) error {
+	ref := db.session.scope.Ref()
+	row, err := db.queries.LockDeployApplication(ctx, sqlgen.LockDeployApplicationParams{
+		OrgID: db.org(), ProjectID: postgresID(ref.ProjectID), EnvironmentID: postgresID(ref.EnvironmentID), ID: postgresID(app),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return databaseError("could not read the application image", err)
+	}
+	var spec specApplication
+	if json.Unmarshal(row.Spec, &spec) != nil {
+		return errcode.PLATFORM001
+	}
+	image, err := validate.RegistryImage(spec.Source.Image)
+	if err == nil && image.Digest != "" && "sha256:"+image.Digest != digest {
+		return errcode.REQ006
+	}
+	return nil
 }
 
 func (db *tenantTx) deploymentRevision(ctx context.Context, app work.ID, input deploy.Request) (work.ID, error) {

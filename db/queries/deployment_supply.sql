@@ -1,7 +1,7 @@
 -- name: ReadDeploymentSource :one
 SELECT app.spec, app.spec_digest::bytea, app.registry_id, registry.generation::bigint AS registry_generation,
     registry.origin, registry.repository, registry.pull_version_id, registry.push_version_id,
-    app.source_id, src.generation::bigint AS source_generation, src.github_installation_id, src.repository_id,
+    app.source_id, coalesce(src.generation, 0)::bigint AS source_generation, src.github_installation_id, src.repository_id,
     src.private_key_version_id, src.approved_branch,
     EXISTS (SELECT FROM secret_versions v JOIN secret_refs ref ON (ref.org_id, ref.id) = (v.org_id, v.secret_id)
         WHERE (v.org_id, v.id) = (src.org_id, src.private_key_version_id) AND v.purpose = 'source-key'

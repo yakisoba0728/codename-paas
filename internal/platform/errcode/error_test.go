@@ -79,3 +79,25 @@ func TestToProblem(t *testing.T) {
 		t.Fatalf("bad request ID: %v", err)
 	}
 }
+
+func TestInvalidProblemFields(t *testing.T) {
+	const requestID = "00000000-0000-4000-8000-000000000001"
+	paths := make([]string, 40)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("/documents/%d/spec/source/image", i)
+	}
+	problem, err := ToProblem(fmt.Errorf("plan: %w", Invalid(paths...)), requestID)
+	if err != nil || problem.Code != REQ006 || problem.Status != 422 || len(problem.Errors) != maxFieldIssues ||
+		problem.Errors[0] != (FieldIssue{Path: paths[0], Code: REQ006}) || problem.Errors[maxFieldIssues-1].Path != paths[maxFieldIssues-1] {
+		t.Fatalf("field projection: %+v, %v", problem, err)
+	}
+	data, err := json.Marshal(problem)
+	if err != nil || !strings.Contains(string(data), `"errors":[{"path":"/documents/0/spec/source/image","code":"E-REQ-006"}`) {
+		t.Fatalf("field issues are not projected: %s", data)
+	}
+	plain, err := ToProblem(New(REQ006, errors.New("private-source")), requestID)
+	data, _ = json.Marshal(plain)
+	if err != nil || plain.Errors != nil || strings.Contains(string(data), `"errors"`) {
+		t.Fatalf("a problem without fields carries %s", data)
+	}
+}

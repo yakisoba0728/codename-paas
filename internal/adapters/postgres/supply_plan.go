@@ -213,8 +213,16 @@ func (tx *tenantTx) planRegistry(ctx context.Context, id pgtype.UUID, input port
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, supplyLookup(err)
 	}
-	if row.HasArtifacts && (row.Origin != input.Origin || row.Repository != input.Repository) {
-		return nil, errcode.RES002
+	if row.ID.Valid && (row.Origin != input.Origin || row.Repository != input.Repository) {
+		// Bound applications and submitted artifacts name their repository through the account. This reads
+		// after the row lock, so it also sees a binding committed while the lock was awaited.
+		used, err := tx.queries.SupplyRegistryInUse(ctx, sqlgen.SupplyRegistryInUseParams{OrgID: tx.org(), ID: row.ID})
+		if err != nil {
+			return nil, databaseError("could not check the registry account for users", err)
+		}
+		if used {
+			return nil, errcode.RES002
+		}
 	}
 	if row.ID.Valid && row.ID != id {
 		return nil, errcode.PLAN003

@@ -30,6 +30,26 @@ type Error struct {
 	code   Code
 	cause  error
 	detail string
+	fields []FieldIssue
+}
+
+// FieldIssue locates one rejected request field by JSON pointer.
+type FieldIssue struct {
+	Path string `json:"path"`
+	Code Code   `json:"code"`
+}
+
+// maxFieldIssues is the contract limit of Problem.errors.
+const maxFieldIssues = 32
+
+// Invalid rejects the request and names the fields that caused it.
+func Invalid(paths ...string) *Error {
+	paths = paths[:min(len(paths), maxFieldIssues)]
+	fields := make([]FieldIssue, 0, len(paths))
+	for _, path := range paths {
+		fields = append(fields, FieldIssue{Path: path, Code: REQ006})
+	}
+	return &Error{code: REQ006, fields: fields}
 }
 
 // New attaches a code to an optional internal cause.
@@ -82,15 +102,16 @@ func Retryable(err error) bool {
 
 // Problem carries only fields safe for RFC 9457 projection.
 type Problem struct {
-	Type                 string `json:"type"`
-	Title                string `json:"title"`
-	Status               int    `json:"status"`
-	Detail               string `json:"detail"`
-	Instance             string `json:"instance"`
-	Code                 Code   `json:"code"`
-	RequestID            string `json:"requestId"`
-	Retryable            bool   `json:"retryable"`
-	FirstAvailableCursor string `json:"firstAvailableCursor,omitempty"`
+	Type                 string       `json:"type"`
+	Title                string       `json:"title"`
+	Status               int          `json:"status"`
+	Detail               string       `json:"detail"`
+	Instance             string       `json:"instance"`
+	Code                 Code         `json:"code"`
+	RequestID            string       `json:"requestId"`
+	Retryable            bool         `json:"retryable"`
+	FirstAvailableCursor string       `json:"firstAvailableCursor,omitempty"`
+	Errors               []FieldIssue `json:"errors,omitempty"`
 }
 
 // ToProblem requires a server-generated request ID.
@@ -105,13 +126,17 @@ func ToProblem(err error, requestID string) (Problem, error) {
 		entry = registry[code]
 	}
 	detail := entry.Title
+	var fields []FieldIssue
 	var coded *Error
-	if errors.As(err, &coded) && coded != nil && coded.Code() == code && coded.detail != "" {
-		detail = coded.detail
+	if errors.As(err, &coded) && coded != nil && coded.Code() == code {
+		fields = coded.fields
+		if coded.detail != "" {
+			detail = coded.detail
+		}
 	}
 	return Problem{
 		Type:  "https://docs.codename.example/problems/" + string(code),
 		Title: entry.Title, Status: entry.HTTPStatus, Detail: detail,
-		Instance: "urn:uuid:" + requestID, Code: code, RequestID: requestID, Retryable: entry.Retryable,
+		Instance: "urn:uuid:" + requestID, Code: code, RequestID: requestID, Retryable: entry.Retryable, Errors: fields,
 	}, nil
 }
