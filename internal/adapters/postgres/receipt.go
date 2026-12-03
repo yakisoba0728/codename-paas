@@ -149,6 +149,10 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 		!receiptMatchesOutcome(phase, receipt.Result.Outcome) {
 		return errcode.AGENT003
 	}
+	release, rolloutErr := tx.lockPrepareRolloutReceipt(ctx, key)
+	if rolloutErr != nil {
+		return rolloutErr
+	}
 	step, cancelling, reportOnly, err := tx.store.lockStepMode(ctx, tx.queries, key, true, true)
 	if err != nil && !errors.Is(err, ErrAlreadyDone) && !errors.Is(err, errcode.WORK002) && !errors.Is(err, errcode.WORK003) {
 		return err
@@ -203,6 +207,9 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 	}
 	if phase == "Accepted" || !leaseLive || reportOnly {
 		return nil
+	}
+	if !cancelling && release != nil {
+		return release.finish(ctx, tx, fence, receipt, targetID, report.Session.AgentID)
 	}
 	return tx.finishNodeReceipt(ctx, key, fence, receipt, cancelling)
 }
