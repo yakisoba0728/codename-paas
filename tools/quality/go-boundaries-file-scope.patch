@@ -69,7 +69,7 @@
 
  def system_category(name):
 -    if name in {"Stat_t", "Statfs_t"} or name.startswith(("O_", "LOCK_", "S_IF", "F_")) or name in FILE_CALLS:
-+    file_mode = re.fullmatch(r"S_I(?:R(?:WX)?|W|X)(?:USR|GRP|OTH)", name)
++    file_mode = re.fullmatch(r"S_I(?:[RWX](?:USR|GRP|OTH)|RWX[UGO]|SUID|SGID|SVTX)", name)
 +    if (name in {"Stat_t", "Statfs_t"} or name.startswith(("O_", "LOCK_", "S_IF", "F_"))
 +            or name in FILE_CALLS or file_mode):
          return "파일", FILE_SCOPE
@@ -97,16 +97,18 @@
      fixture_module = "example.invalid/fixture"
      denied_packages = {
          "os/exec", "net/http", "net/smtp", "net/rpc", "golang.org/x/net/proxy",
-@@ -485,6 +527,8 @@
+@@ -485,6 +527,10 @@
          examples = {
              ("internal/domain/plans/signal.go", "SIGTERM", "상수", False),
              ("cmd/codename/file.go", "Mkfifo", "파일", False),
 +            ("internal/client/bootstrap/ownership_unix.go", "S_IRUSR", "파일", True),
 +            ("internal/client/bootstrap/fixture.go", "S_IRUSR", "파일", False),
++            ("internal/client/bootstrap/ownership_unix.go", "S_IRWXU", "파일", True),
++            ("internal/client/bootstrap/fixture.go", "S_ISUID", "파일", False),
              ("internal/adapters/backup/socket_linux.go", "Socket", "소켓", False),
          }
          for category, symbol, paths in (
-@@ -510,7 +554,7 @@
+@@ -510,7 +556,7 @@
          for path, symbol, category, permitted in examples:
              assert path in uses[category], (path, uses)
              assert (f"시스템 호출 {category}: {path}: {symbol}" not in errors) == permitted, errors
