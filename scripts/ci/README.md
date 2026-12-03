@@ -38,7 +38,7 @@ Go 모듈과 빌드 객체는 별개 캐시다. 객체 키는 OS·아키텍처·
 
 Runquill 매니저의 Docker fleet에 `plain` 3슬롯과 별도 실험용 Docker 엔드포인트의 `lab` 1슬롯을 등록한 후 GitHub 저장소 변수 `CODENAME_CI_RUNQUILL_POOLS=true`를 설정한다. 초기 예산은 일반 잡당 3 vCPU·3 GiB, 실환경 잡당 5 vCPU·5 GiB다. 매니저와 저장소 한도, 실제 워커의 남은 CPU·메모리·디스크를 확인한 뒤 설정한다. 일반 풀은 `privileged: false`, 실환경 풀은 `privileged: true`를 사용한다.
 
-`scripts/ci/runner.Dockerfile`은 digest로 고정한 `RUNQUILL_BASE`와 `GO_BASE`를 받아 시스템 패키지와 Go 도구를 포함한 러너 이미지를 만든다. Go 이미지의 버전은 `go.mod`와 일치해야 한다. 풀의 이미지에서 도구를 검증해 사용하며 기본 러너에는 기존 설치 경로가 적용된다. 별도 실환경 워커의 격리된 Docker 저장소나 미러에서 `scripts/ci/prepare-runner images postgres docker busybox k3s`로 핀 이미지를 준비할 수 있다. 내부 데몬과 k3s containerd의 캐시는 각각 검증한다.
+`scripts/ci/runner.Dockerfile`은 digest로 고정한 `RUNQUILL_BASE`와 `GO_BASE`를 받아 시스템 패키지와 Go 도구를 포함한 러너 이미지를 만든다. Go 이미지의 버전은 `go.mod`와 일치해야 한다. 보호된 커밋의 `git archive HEAD`를 빌드 컨텍스트로 사용하고 `--target cached-runner`를 지정하면 모듈·컴파일·린터 캐시를 runner 이미지에도 넣을 수 있다. 후보의 입력 핀이 이미지의 핀과 일치하면 잡마다 캐시를 전송하는 대신 이미지에 포함된 캐시를 쓴다. 이 이미지는 저장소의 비공개 CI 레지스트리에 둔다. 풀의 이미지에서 도구를 검증해 사용하며 기본 러너에는 기존 설치 경로가 적용된다. 별도 실환경 워커의 격리된 Docker 저장소나 미러에서 `scripts/ci/prepare-runner images postgres docker busybox k3s`로 핀 이미지를 준비할 수 있다. 내부 데몬과 k3s containerd의 캐시는 각각 검증한다.
 
 Gateway와 Ingress 워크플로 잡은 `make ci-k3s-profile`을 거쳐 `make test-k3s-gateway`와 `make test-k3s-ingress`를 실행한다. 두 잡은 독립 클러스터를 만들며 Gateway에 제한 자격 스모크가 포함된다. CI는 `overlayfs`를 사용한다. 외부 러너 파일시스템도 overlay인 경우에는 작업 전용 Docker의 k3s 볼륨을 한도가 있는 tmpfs에 둔다. `scripts/ci/prepare-runner k3s-images <경로>`는 핀 이미지와 CoreDNS·Pause를 플랫폼별 OCI 아카이브로 만든다. GHA 캐시에서 복원한 아카이브의 SHA-256과 이미지 레퍼런스를 확인하고, 별도로 준비한 자료는 `CODENAME_K3S_IMAGE_ARCHIVE_DIR`로 전달한다.
 
