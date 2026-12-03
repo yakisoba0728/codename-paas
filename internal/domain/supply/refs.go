@@ -25,7 +25,9 @@ func ValidBranch(branch string) bool {
 
 // ValidApprovedBranch accepts a branch as stored by the source connection API.
 func ValidApprovedBranch(branch string) bool {
-	return len(branch) <= 255 && ValidBranch(strings.TrimPrefix(branch, "refs/heads/"))
+	const prefix = "refs/heads/"
+	name := strings.TrimPrefix(branch, prefix)
+	return len(name)+len(prefix) <= 255 && ValidBranch(name)
 }
 
 // RegistryRepository validates a registry binding and returns its pinned host/name prefix.
