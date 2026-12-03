@@ -3,11 +3,14 @@
 package backup_test
 
 import (
+	"archive/tar"
 	"context"
 	"encoding/json"
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
@@ -18,6 +21,7 @@ import (
 
 type restoreCLI struct {
 	container testcontainers.Container
+	coverdir  string
 }
 
 func newRestoreCLI(t *testing.T, ctx context.Context, node testcontainers.Container, dsn string) restoreCLI {
@@ -27,6 +31,15 @@ func newRestoreCLI(t *testing.T, ctx context.Context, node testcontainers.Contai
 	must(t, err)
 	must(t, node.CopyFileToContainer(ctx, executable, "/tmp/restore.test", 0o700))
 	fixture.database(t, ctx, "/tmp/recovery-dsn", dsn)
+	if dir := os.Getenv("CN_TEST_BACKUP_COVERDIR"); dir != "" {
+		fixture.coverdir = "/tmp/restore-coverage"
+		status, _, err := node.Exec(ctx, []string{"mkdir", "-m", "0700", fixture.coverdir}, tcexec.WithUser("0:0"))
+		must(t, err)
+		if status != 0 {
+			t.Fatalf("create restore coverage directory: exit %d", status)
+		}
+		t.Cleanup(func() { fixture.collectCoverage(t, context.WithoutCancel(ctx), dir) })
+	}
 	return fixture
 }
 
@@ -46,10 +59,13 @@ func (c restoreCLI) file(t *testing.T, ctx context.Context, path string, value [
 func (c restoreCLI) run(t *testing.T, ctx context.Context, want int, args ...string) []byte {
 	t.Helper()
 	command := append([]string{"/tmp/restore.test", "-test.run=^TestRestoreCLIProcess$", "--", "restore"}, args...)
-	status, stream, err := c.container.Exec(ctx, command, tcexec.WithUser("0:0"), tcexec.Multiplexed(),
-		tcexec.WithEnv([]string{"CODENAME_RESTORE_CLI_CHILD=1", "CODENAME_INSTALLATION_ID=" + installation.String(),
-			"CODENAME_RECOVERY_DATABASE_DSN_FILE=/tmp/recovery-dsn",
-			"CODENAME_DATABASE_DSN_FILE=/tmp/api-dsn", "CODENAME_IDENTITY_KEY_FILE=/tmp/identity-key"}))
+	env := []string{"CODENAME_RESTORE_CLI_CHILD=1", "CODENAME_INSTALLATION_ID=" + installation.String(),
+		"CODENAME_RECOVERY_DATABASE_DSN_FILE=/tmp/recovery-dsn",
+		"CODENAME_DATABASE_DSN_FILE=/tmp/api-dsn", "CODENAME_IDENTITY_KEY_FILE=/tmp/identity-key"}
+	if c.coverdir != "" {
+		env = append(env, "GOCOVERDIR="+c.coverdir)
+	}
+	status, stream, err := c.container.Exec(ctx, command, tcexec.WithUser("0:0"), tcexec.Multiplexed(), tcexec.WithEnv(env))
 	must(t, err)
 	data, err := io.ReadAll(stream)
 	must(t, err)
@@ -57,6 +73,40 @@ func (c restoreCLI) run(t *testing.T, ctx context.Context, want int, args ...str
 		t.Fatalf("restore %s exited %d, want %d: %s", args[0], status, want, data)
 	}
 	return data
+}
+
+func (c restoreCLI) collectCoverage(t *testing.T, ctx context.Context, directory string) {
+	t.Helper()
+	status, stream, err := c.container.Exec(ctx, []string{"tar", "-C", c.coverdir, "-cf", "-", "."},
+		tcexec.WithUser("0:0"), tcexec.Multiplexed())
+	must(t, err)
+	if status != 0 {
+		t.Fatalf("read restore coverage directory: exit %d", status)
+	}
+	// A fixture subdirectory keeps covcounter names from different container PIDs distinct.
+	output, err := os.MkdirTemp(directory, "restore-")
+	must(t, err)
+	root, err := os.OpenRoot(output)
+	must(t, err)
+	defer func() { must(t, root.Close()) }()
+	archive := tar.NewReader(stream)
+	for {
+		entry, err := archive.Next()
+		if err == io.EOF {
+			return
+		}
+		must(t, err)
+		name := filepath.Base(entry.Name)
+		if entry.Typeflag != tar.TypeReg || (!strings.HasPrefix(name, "covmeta.") && !strings.HasPrefix(name, "covcounters.")) {
+			continue
+		}
+		file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		must(t, err)
+		_, err = io.Copy(file, archive)
+		closeErr := file.Close()
+		must(t, err)
+		must(t, closeErr)
+	}
 }
 
 func (c restoreCLI) stage(t *testing.T, ctx context.Context, want recovery.Stage, args ...string) {
