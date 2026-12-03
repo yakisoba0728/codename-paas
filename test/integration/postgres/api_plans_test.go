@@ -137,6 +137,10 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[s
 	})
 
 	f.checkReleaseProcess(t, admin, ctx, backend, auth, human, session, sessionToken, clock)
+	t.Run("Fleet", func(t *testing.T) {
+		fleetFixture{apiFixture: f, admin: admin, ctx: ctx, backend: backend, auth: auth, scope: human,
+			session: session, clock: clock, human: sessionToken, pat: apiToken.Token, otherOrg: otherOrg}.run(t)
+	})
 }
 
 func (f *apiFixture) checkStoreScope(t *testing.T, store *postgres.Store, backend *postgres.IdentityStore,
