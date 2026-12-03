@@ -57,7 +57,8 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 		return nil, err
 	}
 	for key, op := range operations {
-		if (isReleasePolicy(op.policy) && deps.Releases == nil) || (isPlanPolicy(op.policy) && deps.PlanOperations == nil) ||
+		if (isReleasePolicy(op.policy) && op.id != "planAppRestart" && deps.Releases == nil) ||
+			(op.id == "planAppRestart" && deps.PlanAppRestart == nil) || (isPlanPolicy(op.policy) && deps.PlanOperations == nil) ||
 			(isApprovalOperation(op.id) && (deps.Releases == nil || deps.PlanOperations == nil || deps.Identity == nil)) {
 			delete(operations, key)
 		}

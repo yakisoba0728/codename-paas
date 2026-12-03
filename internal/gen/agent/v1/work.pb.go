@@ -254,6 +254,58 @@ func (WorkScope) EnumDescriptor() ([]byte, []int) {
 	return file_codename_agent_v1_work_proto_rawDescGZIP(), []int{3}
 }
 
+type KubernetesRevisionStage int32
+
+const (
+	KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_UNSPECIFIED KubernetesRevisionStage = 0
+	KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_PREPARE     KubernetesRevisionStage = 1
+	KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_SHIFT       KubernetesRevisionStage = 2
+	KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_RESTART     KubernetesRevisionStage = 3
+)
+
+// Enum value maps for KubernetesRevisionStage.
+var (
+	KubernetesRevisionStage_name = map[int32]string{
+		0: "KUBERNETES_REVISION_STAGE_UNSPECIFIED",
+		1: "KUBERNETES_REVISION_STAGE_PREPARE",
+		2: "KUBERNETES_REVISION_STAGE_SHIFT",
+		3: "KUBERNETES_REVISION_STAGE_RESTART",
+	}
+	KubernetesRevisionStage_value = map[string]int32{
+		"KUBERNETES_REVISION_STAGE_UNSPECIFIED": 0,
+		"KUBERNETES_REVISION_STAGE_PREPARE":     1,
+		"KUBERNETES_REVISION_STAGE_SHIFT":       2,
+		"KUBERNETES_REVISION_STAGE_RESTART":     3,
+	}
+)
+
+func (x KubernetesRevisionStage) Enum() *KubernetesRevisionStage {
+	p := new(KubernetesRevisionStage)
+	*p = x
+	return p
+}
+
+func (x KubernetesRevisionStage) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (KubernetesRevisionStage) Descriptor() protoreflect.EnumDescriptor {
+	return file_codename_agent_v1_work_proto_enumTypes[4].Descriptor()
+}
+
+func (KubernetesRevisionStage) Type() protoreflect.EnumType {
+	return &file_codename_agent_v1_work_proto_enumTypes[4]
+}
+
+func (x KubernetesRevisionStage) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use KubernetesRevisionStage.Descriptor instead.
+func (KubernetesRevisionStage) EnumDescriptor() ([]byte, []int) {
+	return file_codename_agent_v1_work_proto_rawDescGZIP(), []int{4}
+}
+
 type ProbeKind int32
 
 const (
@@ -287,11 +339,11 @@ func (x ProbeKind) String() string {
 }
 
 func (ProbeKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_codename_agent_v1_work_proto_enumTypes[4].Descriptor()
+	return file_codename_agent_v1_work_proto_enumTypes[5].Descriptor()
 }
 
 func (ProbeKind) Type() protoreflect.EnumType {
-	return &file_codename_agent_v1_work_proto_enumTypes[4]
+	return &file_codename_agent_v1_work_proto_enumTypes[5]
 }
 
 func (x ProbeKind) Number() protoreflect.EnumNumber {
@@ -300,7 +352,7 @@ func (x ProbeKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ProbeKind.Descriptor instead.
 func (ProbeKind) EnumDescriptor() ([]byte, []int) {
-	return file_codename_agent_v1_work_proto_rawDescGZIP(), []int{4}
+	return file_codename_agent_v1_work_proto_rawDescGZIP(), []int{5}
 }
 
 type RouteProfile int32
@@ -342,11 +394,11 @@ func (x RouteProfile) String() string {
 }
 
 func (RouteProfile) Descriptor() protoreflect.EnumDescriptor {
-	return file_codename_agent_v1_work_proto_enumTypes[5].Descriptor()
+	return file_codename_agent_v1_work_proto_enumTypes[6].Descriptor()
 }
 
 func (RouteProfile) Type() protoreflect.EnumType {
-	return &file_codename_agent_v1_work_proto_enumTypes[5]
+	return &file_codename_agent_v1_work_proto_enumTypes[6]
 }
 
 func (x RouteProfile) Number() protoreflect.EnumNumber {
@@ -355,7 +407,7 @@ func (x RouteProfile) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use RouteProfile.Descriptor instead.
 func (RouteProfile) EnumDescriptor() ([]byte, []int) {
-	return file_codename_agent_v1_work_proto_rawDescGZIP(), []int{5}
+	return file_codename_agent_v1_work_proto_rawDescGZIP(), []int{6}
 }
 
 type SecretDeliveryMode int32
@@ -391,11 +443,11 @@ func (x SecretDeliveryMode) String() string {
 }
 
 func (SecretDeliveryMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_codename_agent_v1_work_proto_enumTypes[6].Descriptor()
+	return file_codename_agent_v1_work_proto_enumTypes[7].Descriptor()
 }
 
 func (SecretDeliveryMode) Type() protoreflect.EnumType {
-	return &file_codename_agent_v1_work_proto_enumTypes[6]
+	return &file_codename_agent_v1_work_proto_enumTypes[7]
 }
 
 func (x SecretDeliveryMode) Number() protoreflect.EnumNumber {
@@ -404,7 +456,7 @@ func (x SecretDeliveryMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SecretDeliveryMode.Descriptor instead.
 func (SecretDeliveryMode) EnumDescriptor() ([]byte, []int) {
-	return file_codename_agent_v1_work_proto_rawDescGZIP(), []int{6}
+	return file_codename_agent_v1_work_proto_rawDescGZIP(), []int{7}
 }
 
 // 서명 대상 바이트의 필드 순서는 청사진 §6이 정한다.
@@ -903,19 +955,24 @@ func (*WorkInput_EnsureTunnelConnector) isWorkInput_Action() {}
 func (*WorkInput_RetireTunnelConnector) isWorkInput_Action() {}
 
 type EnsureRevision struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ApplicationId string                 `protobuf:"bytes,1,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
-	ServiceId     string                 `protobuf:"bytes,2,opt,name=service_id,json=serviceId,proto3" json:"service_id,omitempty"`
-	RevisionId    string                 `protobuf:"bytes,3,opt,name=revision_id,json=revisionId,proto3" json:"revision_id,omitempty"`
-	PlacementId   string                 `protobuf:"bytes,4,opt,name=placement_id,json=placementId,proto3" json:"placement_id,omitempty"`
-	Slot          uint32                 `protobuf:"varint,5,opt,name=slot,proto3" json:"slot,omitempty"`
-	Image         *ImageReference        `protobuf:"bytes,6,opt,name=image,proto3" json:"image,omitempty"`
-	Settings      *WorkloadSettings      `protobuf:"bytes,7,opt,name=settings,proto3" json:"settings,omitempty"`
-	Secrets       []*SecretVersionRef    `protobuf:"bytes,8,rep,name=secrets,proto3" json:"secrets,omitempty"`
-	Volumes       []*VolumeMount         `protobuf:"bytes,9,rep,name=volumes,proto3" json:"volumes,omitempty"`
-	Ports         []*ServicePort         `protobuf:"bytes,10,rep,name=ports,proto3" json:"ports,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState  `protogen:"open.v1"`
+	ApplicationId   string                  `protobuf:"bytes,1,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	ServiceId       string                  `protobuf:"bytes,2,opt,name=service_id,json=serviceId,proto3" json:"service_id,omitempty"`
+	RevisionId      string                  `protobuf:"bytes,3,opt,name=revision_id,json=revisionId,proto3" json:"revision_id,omitempty"`
+	PlacementId     string                  `protobuf:"bytes,4,opt,name=placement_id,json=placementId,proto3" json:"placement_id,omitempty"`
+	Slot            uint32                  `protobuf:"varint,5,opt,name=slot,proto3" json:"slot,omitempty"`
+	Image           *ImageReference         `protobuf:"bytes,6,opt,name=image,proto3" json:"image,omitempty"`
+	Settings        *WorkloadSettings       `protobuf:"bytes,7,opt,name=settings,proto3" json:"settings,omitempty"`
+	Secrets         []*SecretVersionRef     `protobuf:"bytes,8,rep,name=secrets,proto3" json:"secrets,omitempty"`
+	Volumes         []*VolumeMount          `protobuf:"bytes,9,rep,name=volumes,proto3" json:"volumes,omitempty"`
+	Ports           []*ServicePort          `protobuf:"bytes,10,rep,name=ports,proto3" json:"ports,omitempty"`
+	KubernetesStage KubernetesRevisionStage `protobuf:"varint,11,opt,name=kubernetes_stage,json=kubernetesStage,proto3,enum=codename.agent.v1.KubernetesRevisionStage" json:"kubernetes_stage,omitempty"`
+	// SHIFT와 RESTART는 현재 안정 Service 선택자와 이 리비전을 대조한다.
+	ExpectedActiveRevisionId string `protobuf:"bytes,12,opt,name=expected_active_revision_id,json=expectedActiveRevisionId,proto3" json:"expected_active_revision_id,omitempty"`
+	// 같은 리비전에서 다른 순번은 새 인스턴스 교체를 뜻한다. 기본 순번은 0이다.
+	RestartOrdinal uint64 `protobuf:"varint,13,opt,name=restart_ordinal,json=restartOrdinal,proto3" json:"restart_ordinal,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *EnsureRevision) Reset() {
@@ -1016,6 +1073,27 @@ func (x *EnsureRevision) GetPorts() []*ServicePort {
 		return x.Ports
 	}
 	return nil
+}
+
+func (x *EnsureRevision) GetKubernetesStage() KubernetesRevisionStage {
+	if x != nil {
+		return x.KubernetesStage
+	}
+	return KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_UNSPECIFIED
+}
+
+func (x *EnsureRevision) GetExpectedActiveRevisionId() string {
+	if x != nil {
+		return x.ExpectedActiveRevisionId
+	}
+	return ""
+}
+
+func (x *EnsureRevision) GetRestartOrdinal() uint64 {
+	if x != nil {
+		return x.RestartOrdinal
+	}
+	return 0
 }
 
 type ImageReference struct {
@@ -1527,8 +1605,10 @@ type RetireRevision struct {
 	Slot                uint32                 `protobuf:"varint,5,opt,name=slot,proto3" json:"slot,omitempty"`
 	Namespace           string                 `protobuf:"bytes,6,opt,name=namespace,proto3" json:"namespace,omitempty"`
 	DrainTimeoutSeconds uint32                 `protobuf:"varint,7,opt,name=drain_timeout_seconds,json=drainTimeoutSeconds,proto3" json:"drain_timeout_seconds,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// 은퇴시킬 인스턴스의 적용 순번이다.
+	RestartOrdinal uint64 `protobuf:"varint,8,opt,name=restart_ordinal,json=restartOrdinal,proto3" json:"restart_ordinal,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RetireRevision) Reset() {
@@ -1606,6 +1686,13 @@ func (x *RetireRevision) GetNamespace() string {
 func (x *RetireRevision) GetDrainTimeoutSeconds() uint32 {
 	if x != nil {
 		return x.DrainTimeoutSeconds
+	}
+	return 0
+}
+
+func (x *RetireRevision) GetRestartOrdinal() uint64 {
+	if x != nil {
+		return x.RestartOrdinal
 	}
 	return 0
 }
@@ -2632,7 +2719,7 @@ const file_codename_agent_v1_work_proto_rawDesc = "" +
 	"\x17ensure_tunnel_connector\x18\t \x01(\v2(.codename.agent.v1.EnsureTunnelConnectorH\x00R\x15ensureTunnelConnector\x12b\n" +
 	"\x17retire_tunnel_connector\x18\n" +
 	" \x01(\v2(.codename.agent.v1.RetireTunnelConnectorH\x00R\x15retireTunnelConnectorB\b\n" +
-	"\x06action\"\xd7\x03\n" +
+	"\x06action\"\x96\x05\n" +
 	"\x0eEnsureRevision\x12%\n" +
 	"\x0eapplication_id\x18\x01 \x01(\tR\rapplicationId\x12\x1d\n" +
 	"\n" +
@@ -2646,7 +2733,10 @@ const file_codename_agent_v1_work_proto_rawDesc = "" +
 	"\asecrets\x18\b \x03(\v2#.codename.agent.v1.SecretVersionRefR\asecrets\x128\n" +
 	"\avolumes\x18\t \x03(\v2\x1e.codename.agent.v1.VolumeMountR\avolumes\x124\n" +
 	"\x05ports\x18\n" +
-	" \x03(\v2\x1e.codename.agent.v1.ServicePortR\x05ports\"|\n" +
+	" \x03(\v2\x1e.codename.agent.v1.ServicePortR\x05ports\x12U\n" +
+	"\x10kubernetes_stage\x18\v \x01(\x0e2*.codename.agent.v1.KubernetesRevisionStageR\x0fkubernetesStage\x12=\n" +
+	"\x1bexpected_active_revision_id\x18\f \x01(\tR\x18expectedActiveRevisionId\x12'\n" +
+	"\x0frestart_ordinal\x18\r \x01(\x04R\x0erestartOrdinal\"|\n" +
 	"\x0eImageReference\x12\x1e\n" +
 	"\n" +
 	"repository\x18\x01 \x01(\tR\n" +
@@ -2690,7 +2780,7 @@ const file_codename_agent_v1_work_proto_rawDesc = "" +
 	"revisionId\x12!\n" +
 	"\fplacement_id\x18\x04 \x01(\tR\vplacementId\x12\x1a\n" +
 	"\breplicas\x18\x05 \x01(\rR\breplicas\x12\x1c\n" +
-	"\tnamespace\x18\x06 \x01(\tR\tnamespace\"\x80\x02\n" +
+	"\tnamespace\x18\x06 \x01(\tR\tnamespace\"\xa9\x02\n" +
 	"\x0eRetireRevision\x12%\n" +
 	"\x0eapplication_id\x18\x01 \x01(\tR\rapplicationId\x12\x1d\n" +
 	"\n" +
@@ -2700,7 +2790,8 @@ const file_codename_agent_v1_work_proto_rawDesc = "" +
 	"\fplacement_id\x18\x04 \x01(\tR\vplacementId\x12\x12\n" +
 	"\x04slot\x18\x05 \x01(\rR\x04slot\x12\x1c\n" +
 	"\tnamespace\x18\x06 \x01(\tR\tnamespace\x122\n" +
-	"\x15drain_timeout_seconds\x18\a \x01(\rR\x13drainTimeoutSeconds\"\x96\x01\n" +
+	"\x15drain_timeout_seconds\x18\a \x01(\rR\x13drainTimeoutSeconds\x12'\n" +
+	"\x0frestart_ordinal\x18\b \x01(\x04R\x0erestartOrdinal\"\x96\x01\n" +
 	"\fEnsureVolume\x12\x19\n" +
 	"\bclaim_id\x18\x01 \x01(\tR\aclaimId\x12\x1d\n" +
 	"\n" +
@@ -2821,7 +2912,12 @@ const file_codename_agent_v1_work_proto_rawDesc = "" +
 	"\x17WORK_SCOPE_INSTALLATION\x10\x01\x12\x1b\n" +
 	"\x17WORK_SCOPE_ORGANIZATION\x10\x02\x12\x16\n" +
 	"\x12WORK_SCOPE_PROJECT\x10\x03\x12\x1a\n" +
-	"\x16WORK_SCOPE_ENVIRONMENT\x10\x04*P\n" +
+	"\x16WORK_SCOPE_ENVIRONMENT\x10\x04*\xb7\x01\n" +
+	"\x17KubernetesRevisionStage\x12)\n" +
+	"%KUBERNETES_REVISION_STAGE_UNSPECIFIED\x10\x00\x12%\n" +
+	"!KUBERNETES_REVISION_STAGE_PREPARE\x10\x01\x12#\n" +
+	"\x1fKUBERNETES_REVISION_STAGE_SHIFT\x10\x02\x12%\n" +
+	"!KUBERNETES_REVISION_STAGE_RESTART\x10\x03*P\n" +
 	"\tProbeKind\x12\x1a\n" +
 	"\x16PROBE_KIND_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fPROBE_KIND_HTTP\x10\x01\x12\x12\n" +
@@ -2849,83 +2945,85 @@ func file_codename_agent_v1_work_proto_rawDescGZIP() []byte {
 	return file_codename_agent_v1_work_proto_rawDescData
 }
 
-var file_codename_agent_v1_work_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
+var file_codename_agent_v1_work_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
 var file_codename_agent_v1_work_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_codename_agent_v1_work_proto_goTypes = []any{
 	(TargetKind)(0),               // 0: codename.agent.v1.TargetKind
 	(AgentRole)(0),                // 1: codename.agent.v1.AgentRole
 	(Action)(0),                   // 2: codename.agent.v1.Action
 	(WorkScope)(0),                // 3: codename.agent.v1.WorkScope
-	(ProbeKind)(0),                // 4: codename.agent.v1.ProbeKind
-	(RouteProfile)(0),             // 5: codename.agent.v1.RouteProfile
-	(SecretDeliveryMode)(0),       // 6: codename.agent.v1.SecretDeliveryMode
-	(*SignedEnvelope)(nil),        // 7: codename.agent.v1.SignedEnvelope
-	(*WorkInput)(nil),             // 8: codename.agent.v1.WorkInput
-	(*EnsureRevision)(nil),        // 9: codename.agent.v1.EnsureRevision
-	(*ImageReference)(nil),        // 10: codename.agent.v1.ImageReference
-	(*WorkloadSettings)(nil),      // 11: codename.agent.v1.WorkloadSettings
-	(*EnvironmentEntry)(nil),      // 12: codename.agent.v1.EnvironmentEntry
-	(*ServicePort)(nil),           // 13: codename.agent.v1.ServicePort
-	(*ProbeSpec)(nil),             // 14: codename.agent.v1.ProbeSpec
-	(*VolumeMount)(nil),           // 15: codename.agent.v1.VolumeMount
-	(*SetReplicas)(nil),           // 16: codename.agent.v1.SetReplicas
-	(*RetireRevision)(nil),        // 17: codename.agent.v1.RetireRevision
-	(*EnsureVolume)(nil),          // 18: codename.agent.v1.EnsureVolume
-	(*ApplyRoute)(nil),            // 19: codename.agent.v1.ApplyRoute
-	(*BackendEndpoint)(nil),       // 20: codename.agent.v1.BackendEndpoint
-	(*BackendHealth)(nil),         // 21: codename.agent.v1.BackendHealth
-	(*RunBuild)(nil),              // 22: codename.agent.v1.RunBuild
-	(*SecretVersionRef)(nil),      // 23: codename.agent.v1.SecretVersionRef
-	(*DeliverSecret)(nil),         // 24: codename.agent.v1.DeliverSecret
-	(*SecretDeliveryBinding)(nil), // 25: codename.agent.v1.SecretDeliveryBinding
-	(*ApplyAgentUpgrade)(nil),     // 26: codename.agent.v1.ApplyAgentUpgrade
-	(*EnsureTunnelConnector)(nil), // 27: codename.agent.v1.EnsureTunnelConnector
-	(*RetireTunnelConnector)(nil), // 28: codename.agent.v1.RetireTunnelConnector
-	(*timestamppb.Timestamp)(nil), // 29: google.protobuf.Timestamp
+	(KubernetesRevisionStage)(0),  // 4: codename.agent.v1.KubernetesRevisionStage
+	(ProbeKind)(0),                // 5: codename.agent.v1.ProbeKind
+	(RouteProfile)(0),             // 6: codename.agent.v1.RouteProfile
+	(SecretDeliveryMode)(0),       // 7: codename.agent.v1.SecretDeliveryMode
+	(*SignedEnvelope)(nil),        // 8: codename.agent.v1.SignedEnvelope
+	(*WorkInput)(nil),             // 9: codename.agent.v1.WorkInput
+	(*EnsureRevision)(nil),        // 10: codename.agent.v1.EnsureRevision
+	(*ImageReference)(nil),        // 11: codename.agent.v1.ImageReference
+	(*WorkloadSettings)(nil),      // 12: codename.agent.v1.WorkloadSettings
+	(*EnvironmentEntry)(nil),      // 13: codename.agent.v1.EnvironmentEntry
+	(*ServicePort)(nil),           // 14: codename.agent.v1.ServicePort
+	(*ProbeSpec)(nil),             // 15: codename.agent.v1.ProbeSpec
+	(*VolumeMount)(nil),           // 16: codename.agent.v1.VolumeMount
+	(*SetReplicas)(nil),           // 17: codename.agent.v1.SetReplicas
+	(*RetireRevision)(nil),        // 18: codename.agent.v1.RetireRevision
+	(*EnsureVolume)(nil),          // 19: codename.agent.v1.EnsureVolume
+	(*ApplyRoute)(nil),            // 20: codename.agent.v1.ApplyRoute
+	(*BackendEndpoint)(nil),       // 21: codename.agent.v1.BackendEndpoint
+	(*BackendHealth)(nil),         // 22: codename.agent.v1.BackendHealth
+	(*RunBuild)(nil),              // 23: codename.agent.v1.RunBuild
+	(*SecretVersionRef)(nil),      // 24: codename.agent.v1.SecretVersionRef
+	(*DeliverSecret)(nil),         // 25: codename.agent.v1.DeliverSecret
+	(*SecretDeliveryBinding)(nil), // 26: codename.agent.v1.SecretDeliveryBinding
+	(*ApplyAgentUpgrade)(nil),     // 27: codename.agent.v1.ApplyAgentUpgrade
+	(*EnsureTunnelConnector)(nil), // 28: codename.agent.v1.EnsureTunnelConnector
+	(*RetireTunnelConnector)(nil), // 29: codename.agent.v1.RetireTunnelConnector
+	(*timestamppb.Timestamp)(nil), // 30: google.protobuf.Timestamp
 }
 var file_codename_agent_v1_work_proto_depIdxs = []int32{
 	0,  // 0: codename.agent.v1.SignedEnvelope.target_kind:type_name -> codename.agent.v1.TargetKind
 	1,  // 1: codename.agent.v1.SignedEnvelope.role:type_name -> codename.agent.v1.AgentRole
 	2,  // 2: codename.agent.v1.SignedEnvelope.action:type_name -> codename.agent.v1.Action
-	29, // 3: codename.agent.v1.SignedEnvelope.issued_at:type_name -> google.protobuf.Timestamp
-	29, // 4: codename.agent.v1.SignedEnvelope.expires_at:type_name -> google.protobuf.Timestamp
-	8,  // 5: codename.agent.v1.SignedEnvelope.input:type_name -> codename.agent.v1.WorkInput
+	30, // 3: codename.agent.v1.SignedEnvelope.issued_at:type_name -> google.protobuf.Timestamp
+	30, // 4: codename.agent.v1.SignedEnvelope.expires_at:type_name -> google.protobuf.Timestamp
+	9,  // 5: codename.agent.v1.SignedEnvelope.input:type_name -> codename.agent.v1.WorkInput
 	3,  // 6: codename.agent.v1.SignedEnvelope.scope:type_name -> codename.agent.v1.WorkScope
-	9,  // 7: codename.agent.v1.WorkInput.ensure_revision:type_name -> codename.agent.v1.EnsureRevision
-	16, // 8: codename.agent.v1.WorkInput.set_replicas:type_name -> codename.agent.v1.SetReplicas
-	17, // 9: codename.agent.v1.WorkInput.retire_revision:type_name -> codename.agent.v1.RetireRevision
-	18, // 10: codename.agent.v1.WorkInput.ensure_volume:type_name -> codename.agent.v1.EnsureVolume
-	19, // 11: codename.agent.v1.WorkInput.apply_route:type_name -> codename.agent.v1.ApplyRoute
-	22, // 12: codename.agent.v1.WorkInput.run_build:type_name -> codename.agent.v1.RunBuild
-	24, // 13: codename.agent.v1.WorkInput.deliver_secret:type_name -> codename.agent.v1.DeliverSecret
-	26, // 14: codename.agent.v1.WorkInput.apply_agent_upgrade:type_name -> codename.agent.v1.ApplyAgentUpgrade
-	27, // 15: codename.agent.v1.WorkInput.ensure_tunnel_connector:type_name -> codename.agent.v1.EnsureTunnelConnector
-	28, // 16: codename.agent.v1.WorkInput.retire_tunnel_connector:type_name -> codename.agent.v1.RetireTunnelConnector
-	10, // 17: codename.agent.v1.EnsureRevision.image:type_name -> codename.agent.v1.ImageReference
-	11, // 18: codename.agent.v1.EnsureRevision.settings:type_name -> codename.agent.v1.WorkloadSettings
-	23, // 19: codename.agent.v1.EnsureRevision.secrets:type_name -> codename.agent.v1.SecretVersionRef
-	15, // 20: codename.agent.v1.EnsureRevision.volumes:type_name -> codename.agent.v1.VolumeMount
-	13, // 21: codename.agent.v1.EnsureRevision.ports:type_name -> codename.agent.v1.ServicePort
-	12, // 22: codename.agent.v1.WorkloadSettings.environment:type_name -> codename.agent.v1.EnvironmentEntry
-	14, // 23: codename.agent.v1.WorkloadSettings.readiness:type_name -> codename.agent.v1.ProbeSpec
-	14, // 24: codename.agent.v1.WorkloadSettings.liveness:type_name -> codename.agent.v1.ProbeSpec
-	14, // 25: codename.agent.v1.WorkloadSettings.startup:type_name -> codename.agent.v1.ProbeSpec
-	5,  // 26: codename.agent.v1.ApplyRoute.profile:type_name -> codename.agent.v1.RouteProfile
-	20, // 27: codename.agent.v1.ApplyRoute.backends:type_name -> codename.agent.v1.BackendEndpoint
-	21, // 28: codename.agent.v1.BackendEndpoint.health:type_name -> codename.agent.v1.BackendHealth
-	4,  // 29: codename.agent.v1.BackendHealth.kind:type_name -> codename.agent.v1.ProbeKind
-	10, // 30: codename.agent.v1.RunBuild.destination:type_name -> codename.agent.v1.ImageReference
-	12, // 31: codename.agent.v1.RunBuild.build_args:type_name -> codename.agent.v1.EnvironmentEntry
-	23, // 32: codename.agent.v1.RunBuild.secrets:type_name -> codename.agent.v1.SecretVersionRef
-	6,  // 33: codename.agent.v1.SecretVersionRef.delivery:type_name -> codename.agent.v1.SecretDeliveryMode
-	23, // 34: codename.agent.v1.DeliverSecret.secret:type_name -> codename.agent.v1.SecretVersionRef
-	10, // 35: codename.agent.v1.EnsureTunnelConnector.image:type_name -> codename.agent.v1.ImageReference
-	23, // 36: codename.agent.v1.EnsureTunnelConnector.connector_token:type_name -> codename.agent.v1.SecretVersionRef
-	37, // [37:37] is the sub-list for method output_type
-	37, // [37:37] is the sub-list for method input_type
-	37, // [37:37] is the sub-list for extension type_name
-	37, // [37:37] is the sub-list for extension extendee
-	0,  // [0:37] is the sub-list for field type_name
+	10, // 7: codename.agent.v1.WorkInput.ensure_revision:type_name -> codename.agent.v1.EnsureRevision
+	17, // 8: codename.agent.v1.WorkInput.set_replicas:type_name -> codename.agent.v1.SetReplicas
+	18, // 9: codename.agent.v1.WorkInput.retire_revision:type_name -> codename.agent.v1.RetireRevision
+	19, // 10: codename.agent.v1.WorkInput.ensure_volume:type_name -> codename.agent.v1.EnsureVolume
+	20, // 11: codename.agent.v1.WorkInput.apply_route:type_name -> codename.agent.v1.ApplyRoute
+	23, // 12: codename.agent.v1.WorkInput.run_build:type_name -> codename.agent.v1.RunBuild
+	25, // 13: codename.agent.v1.WorkInput.deliver_secret:type_name -> codename.agent.v1.DeliverSecret
+	27, // 14: codename.agent.v1.WorkInput.apply_agent_upgrade:type_name -> codename.agent.v1.ApplyAgentUpgrade
+	28, // 15: codename.agent.v1.WorkInput.ensure_tunnel_connector:type_name -> codename.agent.v1.EnsureTunnelConnector
+	29, // 16: codename.agent.v1.WorkInput.retire_tunnel_connector:type_name -> codename.agent.v1.RetireTunnelConnector
+	11, // 17: codename.agent.v1.EnsureRevision.image:type_name -> codename.agent.v1.ImageReference
+	12, // 18: codename.agent.v1.EnsureRevision.settings:type_name -> codename.agent.v1.WorkloadSettings
+	24, // 19: codename.agent.v1.EnsureRevision.secrets:type_name -> codename.agent.v1.SecretVersionRef
+	16, // 20: codename.agent.v1.EnsureRevision.volumes:type_name -> codename.agent.v1.VolumeMount
+	14, // 21: codename.agent.v1.EnsureRevision.ports:type_name -> codename.agent.v1.ServicePort
+	4,  // 22: codename.agent.v1.EnsureRevision.kubernetes_stage:type_name -> codename.agent.v1.KubernetesRevisionStage
+	13, // 23: codename.agent.v1.WorkloadSettings.environment:type_name -> codename.agent.v1.EnvironmentEntry
+	15, // 24: codename.agent.v1.WorkloadSettings.readiness:type_name -> codename.agent.v1.ProbeSpec
+	15, // 25: codename.agent.v1.WorkloadSettings.liveness:type_name -> codename.agent.v1.ProbeSpec
+	15, // 26: codename.agent.v1.WorkloadSettings.startup:type_name -> codename.agent.v1.ProbeSpec
+	6,  // 27: codename.agent.v1.ApplyRoute.profile:type_name -> codename.agent.v1.RouteProfile
+	21, // 28: codename.agent.v1.ApplyRoute.backends:type_name -> codename.agent.v1.BackendEndpoint
+	22, // 29: codename.agent.v1.BackendEndpoint.health:type_name -> codename.agent.v1.BackendHealth
+	5,  // 30: codename.agent.v1.BackendHealth.kind:type_name -> codename.agent.v1.ProbeKind
+	11, // 31: codename.agent.v1.RunBuild.destination:type_name -> codename.agent.v1.ImageReference
+	13, // 32: codename.agent.v1.RunBuild.build_args:type_name -> codename.agent.v1.EnvironmentEntry
+	24, // 33: codename.agent.v1.RunBuild.secrets:type_name -> codename.agent.v1.SecretVersionRef
+	7,  // 34: codename.agent.v1.SecretVersionRef.delivery:type_name -> codename.agent.v1.SecretDeliveryMode
+	24, // 35: codename.agent.v1.DeliverSecret.secret:type_name -> codename.agent.v1.SecretVersionRef
+	11, // 36: codename.agent.v1.EnsureTunnelConnector.image:type_name -> codename.agent.v1.ImageReference
+	24, // 37: codename.agent.v1.EnsureTunnelConnector.connector_token:type_name -> codename.agent.v1.SecretVersionRef
+	38, // [38:38] is the sub-list for method output_type
+	38, // [38:38] is the sub-list for method input_type
+	38, // [38:38] is the sub-list for extension type_name
+	38, // [38:38] is the sub-list for extension extendee
+	0,  // [0:38] is the sub-list for field type_name
 }
 
 func init() { file_codename_agent_v1_work_proto_init() }
@@ -2950,7 +3048,7 @@ func file_codename_agent_v1_work_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_codename_agent_v1_work_proto_rawDesc), len(file_codename_agent_v1_work_proto_rawDesc)),
-			NumEnums:      7,
+			NumEnums:      8,
 			NumMessages:   22,
 			NumExtensions: 0,
 			NumServices:   0,

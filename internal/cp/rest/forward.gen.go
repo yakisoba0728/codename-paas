@@ -26,6 +26,7 @@ var exposedOperations = map[string]exposure{
 	"GetRelease":               {management, "getRelease"},
 	"ListRevision":             {management, "listRevision"},
 	"GetRevision":              {management, "getRevision"},
+	"PlanAppRestart":           {management, "planAppRestart"},
 	"PlanAppDeploy":            {management, "planAppDeploy"},
 	"PlanReleaseRollback":      {management, "planReleaseRollback"},
 	"PlanResolveHeldOperation": {management, "planResolveHeldOperation"},
@@ -90,6 +91,9 @@ func (s *strictServer) ListRevision(ctx context.Context, request server.ListRevi
 }
 func (s *strictServer) GetRevision(ctx context.Context, request server.GetRevisionRequestObject) (server.GetRevisionResponseObject, error) {
 	return s.getRevision(ctx, request)
+}
+func (s *strictServer) PlanAppRestart(ctx context.Context, request server.PlanAppRestartRequestObject) (server.PlanAppRestartResponseObject, error) {
+	return s.planAppRestart(ctx, request)
 }
 func (s *strictServer) PlanAppDeploy(ctx context.Context, request server.PlanAppDeployRequestObject) (server.PlanAppDeployResponseObject, error) {
 	return s.planAppDeploy(ctx, request)

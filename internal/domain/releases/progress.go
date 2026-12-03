@@ -27,25 +27,42 @@ func (s *State) Next(operation work.ID) (Command, bool, error) {
 	phase := Prepare
 	sequence := work.StepNumber(1)
 	if len(r.Results) != 0 {
-		last := r.Results[len(r.Results)-1].Token
+		result := r.Results[len(r.Results)-1]
+		last := result.Token
 		if last.Sequence == math.MaxUint32 {
 			return Command{}, false, errcode.WORK001
 		}
 		sequence = last.Sequence + 1
-		phase = r.nextPhase(last, target.Ref.Kind)
+		if r.Plan.Restart && last.Target.Kind == work.RuntimeKubernetes {
+			if result.Effect == Failed && last.Phase == Prepare {
+				phase = Restore
+			}
+		} else {
+			phase = r.nextPhase(last, target.Ref.Kind)
+		}
 	}
-	previous := prior.Serving
+	previous, previousOrdinal := prior.Serving, prior.AppliedOrdinal
 	if phase != Prepare {
-		previous = r.Previous
+		previous, previousOrdinal = r.Previous, r.PreviousOrdinal
+	}
+	var ordinal uint64
+	if r.Plan.Restart {
+		ordinal = r.RestartOrdinals[deployment.PlacementID]
+	} else if previous == deployment.Revision {
+		ordinal = previousOrdinal
 	}
 	ref := work.ResourceRef{ID: target.ResourceID, Generation: r.Plan.Generation, Fence: r.Plan.Fence}
 	command := Command{
 		Token: Token{OperationID: operation, Sequence: sequence,
 			Target: target.Ref, Resource: ref, Phase: phase},
 		PlacementID: deployment.PlacementID, Desired: deployment.Revision, Previous: previous, Exclusive: target.Exclusive,
+		Restart: r.Plan.Restart, Ordinal: ordinal, PreviousOrdinal: previousOrdinal,
+	}
+	if phase == Restore {
+		command.Ordinal, command.PreviousOrdinal = previousOrdinal, ordinal
 	}
 	if phase == Prepare {
-		r.Previous = previous
+		r.Previous, r.PreviousOrdinal = previous, previousOrdinal
 	}
 	if phase == Drain || phase == Retire {
 		command.Retiring = previous
@@ -125,6 +142,22 @@ func (s *State) recordCurrent(result Result) {
 
 	r.Results = append(r.Results, result)
 	r.Current, r.UncertainAt = nil, time.Time{}
+	if command.Restart && command.Token.Target.Kind == work.RuntimeKubernetes &&
+		command.Token.Phase == Prepare && result.Effect == Failed {
+		r.Status = Pending
+		return
+	}
+	if command.Token.Phase == Restore {
+		r.Status = Unsuccessful
+		if r.Shifted > 0 {
+			r.Status = PartiallyApplied
+		}
+		if result.Effect == Failed {
+			r.Status, r.UncertainAt, r.Current = EffectUnknown, result.ObservedAt, &command
+			r.Results = r.Results[:len(r.Results)-1]
+		}
+		return
+	}
 	if result.Effect == Failed {
 		if result.Token.Phase == VerifyServing {
 			r.Restoring, r.Status = true, Pending
@@ -149,18 +182,24 @@ func (r *Run) progressIndex() int {
 func (s *State) advance(command Command) {
 	switch command.Token.Phase {
 	case Prepare:
+		if command.Restart && command.Token.Target.Kind == work.RuntimeKubernetes {
+			s.updateTarget(command, func(target *TargetState) { target.AppliedOrdinal = command.Ordinal })
+			s.Run.Shifted++
+			s.completeTarget(command)
+			return
+		}
 		s.updateTarget(command, func(target *TargetState) {
 			retain(target, command.Desired)
-			if command.Exclusive && command.Previous != command.Desired {
+			if command.Exclusive && (command.Previous != command.Desired || command.PreviousOrdinal != command.Ordinal) {
 				retain(target, command.Previous)
 				target.Serving = Revision{}
 			}
 		})
-	case Verify, VerifyServing:
+	case Verify, VerifyServing, Restore:
 	case Shift:
 		s.updateTarget(command, func(target *TargetState) {
 			retain(target, target.Serving)
-			target.Serving = command.Desired
+			target.Serving, target.AppliedOrdinal = command.Desired, command.Ordinal
 		})
 		s.Run.Shifted++
 	case RestoreSelector:

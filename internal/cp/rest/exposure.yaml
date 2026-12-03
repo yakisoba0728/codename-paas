@@ -16,6 +16,7 @@ management:
   - getRelease
   - listRevision
   - getRevision
+  - planAppRestart
   - planAppDeploy
   - planReleaseRollback
   - planResolveHeldOperation

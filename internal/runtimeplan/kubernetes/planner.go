@@ -69,6 +69,7 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet)
 	revision := runtime.KubernetesRevision{
 		Ref: placement.Resource, RevisionID: placement.RevisionID, Repository: settings.Repository,
 		Digest: placement.ImageDigest, Replicas: settings.Replicas, Port: settings.Port, Readiness: settings.Readiness, Ports: slices.Clone(settings.Ports),
+		RestartOrdinal: placement.RestartOrdinal, ExpectedActiveRevision: settings.ExpectedActiveRevision,
 	}
 	portName, port := settings.RoutePort, settings.Port
 	if portName == "" {
@@ -93,6 +94,10 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet)
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN002), Field: capability.Diagnostics[0].Field}}
 	case !revision.Valid() || placement.Target.TargetID == (work.ID{}) || placement.Target.AgentID == (work.ID{}):
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.REQ006), Field: "placement"}}
+	case (revision.Restart() || placement.RestartOrdinal != 0) && !capability.Restart:
+		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN001), Field: runtime.CapabilityRestart}}
+	case revision.Restart():
+		return runtime.RuntimePlan{Resource: placement.Resource, Target: placement.Target, Actions: []work.TypedAction{revision}}, nil
 	case settings.Hostname != "" && port == 0:
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.REQ006), Field: "route_port"}}
 	case settings.Hostname != "" && !route.Valid():
