@@ -91,7 +91,7 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsn string
 
 	t.Run("PATCannotApplyElevatedRisk", func(t *testing.T) {
 		request := plans.CreateRequest{Scope: scope, Action: "planProjectCreate", Target: newFixtureID(t),
-			RequestID: model.RequestID(newFixtureID(t)), IdempotencyKey: rand.Text(), Input: map[string]string{"name": "risk fixture"}}
+			RequestID: model.RequestID(newFixtureID(t)), IdempotencyKey: rand.Text(), Input: map[string]string{"name": "risk-fixture"}}
 		plan, err := service.Create(ctx, request)
 		require(t, err)
 		defer func() { reviewedRisk = "" }()
