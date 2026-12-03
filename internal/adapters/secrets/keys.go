@@ -89,6 +89,16 @@ func (r *StorageKeyring) Unlock(masterKey secretvalue.Value, wrapped map[ports.S
 	return unlocked, nil
 }
 
+// CheckActive verifies that the worker can open versions sealed to every active recipient.
+func (r *StorageKeyring) CheckActive() error {
+	for purpose, recipient := range r.active {
+		if _, err := r.identity(purpose, keyID(recipient)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *StorageKeyring) recipient(purpose ports.SecretPurpose) (string, *age.HybridRecipient, error) {
 	recipient := r.active[purpose]
 	if recipient == nil {

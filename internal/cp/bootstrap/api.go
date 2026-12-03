@@ -271,21 +271,11 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	}
 	defer store.Close()
 
-	keyData, err := readAPISecret(env.identityFile, 32)
+	backend, identityService, key, err := openAPIIdentity(store, env.installation, env.identityFile)
 	if err != nil {
 		return err
 	}
-	key := secretvalue.New(keyData)
-	clear(keyData)
 	defer key.Destroy()
-	backend, err := postgres.NewIdentityStore(store, env.installation, key)
-	if err != nil {
-		return err
-	}
-	identityService, err := identity.New(identity.Store(backend), clock.Real{}, id.Random{}, env.installation, key)
-	if err != nil {
-		return err
-	}
 	planKey, err := deriveAPIKey(key, "change-plan")
 	if err != nil {
 		return err
@@ -326,14 +316,17 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if env.certificate != "" || env.privateKey != "" {
-		pair, err := tls.LoadX509KeyPair(env.certificate, env.privateKey)
-		if err != nil {
-			return err
-		}
-		config.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+	config.TLS, err = apiServerTLS(env.certificate, env.privateKey)
+	if err != nil {
+		return err
 	}
 	deps := IdentityAPIDependencies(identityService, backend, operator)
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	routeIPC, err := openAPIRouteCompletion(run, store, env.installation)
+	if err != nil {
+		return err
+	}
 	releaseDeps := ReleaseDependencies{
 		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret,
 		StepUp: identityService, Confirmation: identityService.ConsumeConfirmationInTx,
@@ -344,17 +337,52 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	if err := configureReleaseAPI(&deps, &releaseDeps); err != nil {
 		return err
 	}
-	server, err := StartReleaseAPI(ctx, config, deps, releaseDeps)
+	server, err := StartReleaseAPI(run, config, deps, releaseDeps)
 	if err != nil {
+		cancel()
+		if routeIPC != nil {
+			return errors.Join(err, routeIPC.Wait())
+		}
 		return err
 	}
 	logger := log.New(output, slog.LevelInfo, redact.Redactor{})
 	logger.Write(ctx, slog.LevelInfo, "bootstrap started", log.Fields{Component: "api", Phase: "started"})
-	if err := server.Wait(); err != nil {
+	if err := waitAPIWithRouteCompletion(cancel, server, routeIPC); err != nil {
 		return err
 	}
 	logger.Write(ctx, slog.LevelInfo, "bootstrap stopped", log.Fields{Component: "api", Phase: "stopped"})
 	return nil
+}
+
+func apiServerTLS(certificate, privateKey string) (*tls.Config, error) {
+	if certificate == "" && privateKey == "" {
+		return nil, nil
+	}
+	pair, err := tls.LoadX509KeyPair(certificate, privateKey)
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}, nil
+}
+
+func openAPIIdentity(store *postgres.Store, installation work.ID, keyFile string) (*postgres.IdentityStore, *identity.Service, secretvalue.Value, error) {
+	keyData, err := readAPISecret(keyFile, 32)
+	if err != nil {
+		return nil, nil, secretvalue.Value{}, err
+	}
+	key := secretvalue.New(keyData)
+	clear(keyData)
+	backend, err := postgres.NewIdentityStore(store, installation, key)
+	if err != nil {
+		key.Destroy()
+		return nil, nil, secretvalue.Value{}, err
+	}
+	service, err := identity.New(identity.Store(backend), clock.Real{}, id.Random{}, installation, key)
+	if err != nil {
+		key.Destroy()
+		return nil, nil, secretvalue.Value{}, err
+	}
+	return backend, service, key, nil
 }
 
 // IdentityAPIDependencies wires the installation and operation stores into the API.
@@ -380,6 +408,18 @@ func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) e
 	}
 	releases.InspectPrivateRegistry, err = configuredRegistryInspector()
 	return err
+}
+
+func waitAPIWithRouteCompletion(cancel context.CancelFunc, api *API, route *cpipc.Server) error {
+	if route == nil {
+		return api.Wait()
+	}
+	errs := make(chan error, 2)
+	go func() { errs <- api.Wait() }()
+	go func() { errs <- route.Wait() }()
+	first := <-errs
+	cancel()
+	return errors.Join(first, <-errs)
 }
 
 func readAPISecret(path string, limit int64) ([]byte, error) {

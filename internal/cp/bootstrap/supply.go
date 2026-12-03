@@ -81,22 +81,22 @@ func configuredSupplySealer(store *postgres.Store, mac work.Digest) (func(contex
 	if path == "" {
 		return nil, nil
 	}
-	data, err := readAPISecret(path, 32<<10)
-	if err != nil {
+	if _, err := readRecipients(path, os.Geteuid()); err != nil {
 		return nil, err
 	}
-	var recipients map[ports.SecretPurpose]string
-	if json.Unmarshal(data, &recipients) != nil || len(recipients) == 0 {
-		return nil, errAPIConfiguration
-	}
-	keys, err := secrets.NewPublicKeyring(recipients)
-	if err != nil {
-		return nil, errAPIConfiguration
-	}
+
 	return func(ctx context.Context, tx ports.TenantTx, plan ports.PlanRef, value ports.WriteOnlyValue) error {
+		recipients, err := readRecipients(path, os.Geteuid())
+		if err != nil {
+			return err
+		}
+		keys, err := secrets.NewPublicKeyring(recipients)
+		if err != nil {
+			return err
+		}
 		key := secretvalue.New(mac[:])
 		defer key.Destroy()
-		_, err := store.StageSecretValue(ctx, tx, plan, func(intent ports.SecretStageIntent) (ports.SealedSecretStage, error) {
+		_, err = store.StageSecretValue(ctx, tx, plan, func(intent ports.SecretStageIntent) (ports.SealedSecretStage, error) {
 			return secrets.SealApprovedVersionStage(keys, key, intent, value)
 		})
 		return err

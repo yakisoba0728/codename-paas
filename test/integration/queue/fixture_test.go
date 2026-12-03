@@ -116,6 +116,8 @@ func setup(t *testing.T, kind string) *fixture {
 			t.Fatalf("missing migration boundary: %s", migration)
 		}
 		exec(t, ctx, migrator, up)
+		recoveryUp := testkit.PostgresMigrationUp(t, "../../../db/migrations", "recovery_execution_read")
+		exec(t, ctx, migrator, "BEGIN; "+recoveryUp+"\nCOMMIT;")
 	}
 
 	if kind == "river" {

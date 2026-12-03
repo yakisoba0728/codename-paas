@@ -149,18 +149,22 @@ func (l *lab) loadIssuer(pebble testcontainers.Container) *x509.CertPool {
 			}
 			pem, err := io.ReadAll(io.LimitReader(response.Body, 32768))
 			err = errors.Join(err, response.Body.Close())
-			return err == nil && response.StatusCode == http.StatusOK && roots.AppendCertsFromPEM(pem), err
+			if err == nil && response.StatusCode == http.StatusOK && roots.AppendCertsFromPEM(pem) {
+				l.issuerPEM = pem
+				return true, nil
+			}
+			return false, err
 		}))
 	return roots
 }
 
-func (l *lab) startACMEEdge(network string, issuer *x509.CertPool) (testcontainers.Container, *traefik.Renderer, acmeProbe, string) {
+func (l *lab) startACMETraefik(bridge string) (testcontainers.Container, string) {
 	l.t.Helper()
 	root := l.t.TempDir()
 	dynamic := filepath.Join(root, "dynamic")
 	makeDir(l.t, dynamic)
 	writeConfig(l.t, root, "acme.json", "{}")
-	edge := l.container("acme-edge", network, l.image, []string{
+	edge := l.container("acme-edge", bridge, l.image, []string{
 		"--entrypoints.challenge.address=:5002", "--entrypoints.public.address=:8443",
 		"--providers.file.directory=/dynamic", "--api=false", "--log.level=INFO",
 		"--certificatesresolvers.pebble.acme.email=acme@r5b.test",
@@ -179,6 +183,12 @@ func (l *lab) startACMEEdge(network string, issuer *x509.CertPool) (testcontaine
 		}
 	})
 	l.expectNoPublication(edge)
+	return edge, root
+}
+
+func (l *lab) startACMEEdge(bridge string, issuer *x509.CertPool) (testcontainers.Container, *traefik.Renderer, acmeProbe, string) {
+	l.t.Helper()
+	edge, root := l.startACMETraefik(bridge)
 	transport := &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{
 		MinVersion: tls.VersionTLS12, RootCAs: issuer, ServerName: acmeHost,
 	}}

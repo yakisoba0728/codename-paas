@@ -86,8 +86,8 @@ type runner struct {
 }
 
 func (r runner) Run(ctx context.Context, _ *workcodec.SignedEnvelope, _ *workcodec.Hello, _ *workcodec.HelloResult, _ string,
-	current func(context.Context) error, publish func(*workcodec.Receipt) error) error {
-	if err := current(ctx); err != nil {
+	current func(context.Context) (time.Time, error), publish func(*workcodec.Receipt) error) error {
+	if _, err := current(ctx); err != nil {
 		return err
 	}
 	r.applied <- struct{}{}
@@ -162,7 +162,7 @@ func TestSessionProofReplayAndExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.recv <- &workcodec.SignedEnvelope{Input: input, IssuedAt: workcodec.Timestamp(now), ExpiresAt: workcodec.Timestamp(now.Add(30 * time.Second))}
+	p.recv <- &workcodec.SignedEnvelope{Input: input, KeyId: "work", Signature: make([]byte, 64), IssuedAt: workcodec.Timestamp(now), ExpiresAt: workcodec.Timestamp(now.Add(30 * time.Second))}
 	h = receiveTest(t, p.out).(*workcodec.Heartbeat)
 	p.recv <- testLease(cp, h)
 	receiveTest(t, r.applied)

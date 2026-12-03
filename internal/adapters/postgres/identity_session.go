@@ -7,6 +7,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/identity"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -69,6 +70,9 @@ func (r *identityRows) lockSession(ctx context.Context, session, user pgtype.UUI
 }
 
 func (r *identityRows) InsertSession(ctx context.Context, session identity.Session) error {
+	if err := r.checkRecoveryLogin(ctx, session.Subject, session.TrustGeneration); err != nil {
+		return err
+	}
 	return databaseError("could not insert session", r.q.InsertHumanSession(ctx, sqlgen.InsertHumanSessionParams{
 		ID: postgresID(session.ID), UserID: postgresID(work.ID(session.Subject)), SessionMac: session.MAC[:],
 		CredentialGeneration: signedStepGeneration(uint64(session.CredentialGeneration)), TrustGeneration: signedStepGeneration(uint64(session.TrustGeneration)),
@@ -117,4 +121,40 @@ func (r *identityRows) ConsumeStepUp(ctx context.Context, id model.ChallengeID, 
 		ChallengeID: postgresID(work.ID(id)), SessionID: postgresID(session), ConsumedAt: timestamp(now),
 	})
 	return result == 1, databaseError("could not consume step-up proof", err)
+}
+
+func (r *identityRows) checkRecoveryLogin(ctx context.Context, user model.SubjectID, generation work.Generation) error {
+	installation, subject := postgresID(r.owner.installation), postgresID(work.ID(user))
+	window, err := r.q.RecoveryLoginWindow(ctx, sqlgen.RecoveryLoginWindowParams{
+		InstallationID: installation, Generation: signedStepGeneration(uint64(generation)),
+	})
+	if err != nil {
+		return databaseError("could not check recovery login stage", err)
+	}
+	if !window.RecoveryLocked {
+		return nil
+	}
+	if !window.AdministratorWindow {
+		return errcode.AUTH001
+	}
+	org, err := r.q.OwnerOrganization(ctx, installation)
+	if err != nil {
+		return errcode.AUTH001
+	}
+	if err := r.q.BindIdentityOrganization(ctx, org); err != nil {
+		return databaseError("could not bind recovery login organization", err)
+	}
+	if err := r.q.BindIdentitySubject(ctx, subject); err != nil {
+		return databaseError("could not bind recovery administrator", err)
+	}
+	isAdmin, err := r.q.RecoveryLoginAdministrator(ctx, sqlgen.RecoveryLoginAdministratorParams{
+		InstallationID: installation, OrgID: org, UserID: subject,
+	})
+	if err != nil {
+		return databaseError("could not check recovery administrator", err)
+	}
+	if !isAdmin {
+		return errcode.AUTH001
+	}
+	return nil
 }

@@ -220,7 +220,7 @@ func (p *Postgres) executable(dir, fifo string, dump bool) (execargv.ApprovedExe
 		"--schema=codename", "--schema=codename_queue", "--schema=codename_migrations", "--file=" + fifo}
 	if !dump {
 		program = p.restore
-		args = []string{"--no-password", "--dbname=" + p.connection, "--single-transaction", "--exit-on-error", "--format=custom", fifo}
+		args = []string{"--no-password", "--dbname=" + p.connection, "--role=codename_migrator", "--single-transaction", "--exit-on-error", "--format=custom", fifo}
 	}
 	executable, err := execargv.Approve(execargv.Policy{
 		Path: program, Directory: dir, Timeout: p.timeout, MaxOutput: 64 << 10,

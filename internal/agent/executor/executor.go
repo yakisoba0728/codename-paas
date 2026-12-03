@@ -28,12 +28,12 @@ type boundary struct {
 	Identity   *workcodec.Hello
 	Checkpoint *workcodec.HelloResult
 	KeyID      string
-	Current    func(context.Context) error
+	Current    func(context.Context) (time.Time, error)
 	Publish    func(*workcodec.Receipt) error
 }
 
 func (e Executor) Run(ctx context.Context, envelope *workcodec.SignedEnvelope, identity *workcodec.Hello,
-	checkpoint *workcodec.HelloResult, keyID string, current func(context.Context) error, publish func(*workcodec.Receipt) error,
+	checkpoint *workcodec.HelloResult, keyID string, current func(context.Context) (time.Time, error), publish func(*workcodec.Receipt) error,
 ) error {
 	b := boundary{identity, checkpoint, keyID, current, publish}
 	if !matches(envelope, b) || workcodec.CheckEnvelopeDigests(envelope) != nil {
@@ -64,20 +64,17 @@ func matches(w *workcodec.SignedEnvelope, b boundary) bool {
 }
 
 func (e Executor) execute(ctx context.Context, v runtime.VerifiedEnvelope, w *workcodec.SignedEnvelope, receipt *workcodec.Receipt, b boundary) error {
-	publish := b.Publish(receipt)
-	check := publish
+	check := b.Publish(receipt)
+	var deadline time.Time
 	if check == nil {
-		check = b.Current(ctx)
-	}
-	if check == nil {
-		check = ctx.Err()
+		deadline, check = b.Current(ctx)
 	}
 	result := workcodec.Clone(receipt)
+	if check == nil {
+		check = e.applyWithinLease(ctx, deadline, v, result)
+	}
 	if check != nil {
 		result.ReceiptPhase, result.Code = workcodec.Rejected, "execution-not-authorized"
-	} else {
-		report, err := e.Runtime.Apply(ctx, v)
-		recordResult(result, report, err)
 	}
 	// Preserve the outcome even if the stream died during the effect.
 	durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -89,6 +86,24 @@ func (e Executor) execute(ctx context.Context, v runtime.VerifiedEnvelope, w *wo
 		return check
 	}
 	return b.Publish(result)
+}
+
+func (e Executor) applyWithinLease(ctx context.Context, deadline time.Time, v runtime.VerifiedEnvelope, result *workcodec.Receipt) error {
+	bounded, cancel := context.WithDeadline(ctx, minTime(deadline, time.Now().Add(30*time.Second)))
+	defer cancel()
+	if err := bounded.Err(); err != nil {
+		return err
+	}
+	report, err := e.Runtime.Apply(bounded, v)
+	recordResult(result, report, err)
+	return nil
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 func recordResult(result *workcodec.Receipt, report runtime.Receipt, err error) {

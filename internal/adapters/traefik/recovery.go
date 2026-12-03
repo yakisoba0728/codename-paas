@@ -41,6 +41,9 @@ func (r *Renderer) recoverRoutes(ctx context.Context) error {
 
 func (r *Renderer) recoverRoute(ctx context.Context, route confirmedRoute) error {
 	path := activePath(route.Handle.Resource)
+	if route.Removed {
+		return r.removeActive(route.Handle.Resource)
+	}
 	watched, err := r.readRegular(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -67,11 +70,13 @@ func (r *Renderer) confirmedRoutes() (map[runtime.ID]confirmedRoute, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := r.checkHost(route.routeConfig); err != nil {
-			return nil, err
-		}
 		confirmed[ref.ID] = route
-		r.owners[route.Hostname] = ref.ID
+		if !route.Removed {
+			if err := r.checkHost(route.routeConfig); err != nil {
+				return nil, err
+			}
+			r.owners[route.Hostname] = ref.ID
+		}
 	}
 	return confirmed, nil
 }

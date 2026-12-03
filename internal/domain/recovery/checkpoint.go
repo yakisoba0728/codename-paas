@@ -123,6 +123,13 @@ func VerifyChain(installation work.ID, base, expected Head, entries []Checkpoint
 	return nil
 }
 
+// MatchesHead authenticates a remote copy of an independently trusted head.
+func (c Checkpoint) MatchesHead(installation work.ID, expected Head, key ed25519.PublicKey) bool {
+	return installation != (work.ID{}) && c.Installation == installation &&
+		expected.Sequence != 0 && expected.valid() && c.Head == expected && c.digest() == expected.Digest &&
+		len(key) == ed25519.PublicKeySize && ed25519.Verify(key, c.signingInput(), c.Signature)
+}
+
 func (c Checkpoint) verify(installation work.ID, base Head, key ed25519.PublicKey) bool {
 	return c.follows(installation, base) && c.digest() == c.Digest &&
 		ed25519.Verify(key, c.signingInput(), c.Signature)

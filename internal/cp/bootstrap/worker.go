@@ -22,20 +22,27 @@ import (
 )
 
 type WorkerConfig struct {
-	DatabaseDSN      string
-	Installation     ports.ID
-	Principal        ports.SubjectID
-	LeaseTTL         time.Duration
-	ScanInterval     time.Duration
-	Signer           cpipc.Endpoint
-	ProviderMaterial *cpipc.Endpoint
-	GitHubIntake     cpipc.Endpoint
-	LogIntake        *cpipc.Endpoint
+	DatabaseDSN       string
+	Installation      ports.ID
+	Principal         ports.SubjectID
+	LeaseTTL          time.Duration
+	ScanInterval      time.Duration
+	Signer            cpipc.Endpoint
+	ProviderMaterial  *cpipc.Endpoint
+	RecoveryProviders *RecoveryProviderRuntime
+	GitHubIntake      cpipc.Endpoint
+	LogIntake         *cpipc.Endpoint
+	LogSources        []ports.LogSource
+	EdgeRelay         *cpipc.Endpoint
+	RouteCompletion   *cpipc.Endpoint
 }
 
 type WorkerDependencies struct {
 	Verifier               operations.ReceiptVerifier
 	LogGrants              LogGrantResolver
+	LogSessions            EdgeReportSessions
+	LogSigner              cpipc.LogGrantSigner
+	MaterialIntake         ports.ProviderMaterialIntake
 	Dispatch               func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
 	ResolveProvider        func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
 	GitHub                 *supply.Webhooks
@@ -45,9 +52,16 @@ type WorkerDependencies struct {
 	Deployments            DeploymentResolver
 	DeploymentIssuer       DeploymentIssuer
 	NotificationCredential NotificationCredential
+	Signer                 cpipc.StepSigner
+	EdgeRoutes             EdgeWorkPublisher
+	FinalizeRoute          RouteFinalizer
+	RouteNetwork           RouteNetworkRuntime
 }
 
 func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies) error {
+	if err := configureRouteWorker(config, &deps); err != nil {
+		return err
+	}
 	if deps.Verifier == nil || deps.Dispatch == nil || config.ScanInterval <= 0 {
 		return errors.New("worker requires receipt verification, dispatch and a positive scan interval")
 	}
@@ -58,7 +72,7 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	if err != nil {
 		return err
 	}
-	signer, err := cpipc.NewSignerClient(config.Signer)
+	signer, err := configuredWorkerSigner(config.Signer, deps.Signer)
 	if err != nil {
 		return err
 	}
@@ -67,24 +81,18 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		return err
 	}
 	defer store.Close()
-	riverConfig := queue.RiverConfig{}
-	if err := configureGitHubSupply(&riverConfig, store, config.GitHubIntake, deps.GitHub, deps.GitHubPolling); err != nil {
+	riverConfig, err := makeRiverConfig(config, deps, store)
+	if err != nil {
 		return err
 	}
-	riverConfig.CollectRegistryImages = registryCollection(deps.RegistryGC, deps.RegistryDeleter)
 	dispatcher, err := queue.NewRiver(store.QueuePool(), store.DispatchBinder, riverConfig)
 	if err != nil {
 		return err
 	}
-	handle, err := providerDispatch(config, deps, store, deps.Dispatch(store, signer))
+	handle, err := makeDispatch(config, deps, store, principal, signer)
 	if err != nil {
 		return err
 	}
-	if deps.Deployments != nil {
-		handle = DeploymentDispatch(store, principal, deps.Deployments, deps.DeploymentIssuer, handle)
-	}
-	handle = (NotificationTests{Store: store, Holder: ports.ID(config.Principal),
-		Egress: egress.New(), Credential: deps.NotificationCredential, Next: handle}).Handle
 	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier}
 	loop := worker.Worker{
 		Dispatcher: dispatcher, Outbox: store, Handle: handle, Interval: config.ScanInterval,
@@ -104,22 +112,122 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 			return ctx.Err()
 		},
 	}
-	return runWithLogIntake(ctx, config, deps.LogGrants, store, loop.Run)
+	return runWithLogIntake(ctx, config, deps, store, loop.Run)
 }
 
-func runWithLogIntake(ctx context.Context, config WorkerConfig, grants LogGrantResolver, store *postgres.Store, run func(context.Context) error) error {
+func configuredWorkerSigner(endpoint cpipc.Endpoint, signer cpipc.StepSigner) (cpipc.StepSigner, error) {
+	if signer == nil {
+		return cpipc.NewSignerClient(endpoint)
+	}
+	if endpoint.Path != "" {
+		return nil, cpipc.ErrConfig
+	}
+	return signer, nil
+}
+
+func makeDispatch(config WorkerConfig, deps WorkerDependencies, store *postgres.Store, principal ports.Principal,
+	signer cpipc.StepSigner) (ports.DispatchHandler, error) {
+	handle, err := providerDispatch(config, deps, store, deps.Dispatch(store, signer))
+	if err != nil {
+		return nil, err
+	}
+	if deps.Deployments != nil {
+		handle = DeploymentDispatch(store, principal, deps.Deployments, deps.DeploymentIssuer, handle)
+	}
+	if deps.EdgeRoutes != nil {
+		linked := deps.RouteNetwork.withDefaults()
+		if linked.Paths == nil && linked.Connector != nil {
+			linked.Paths = signedRoutePaths{store: store, signer: signer, publish: deps.EdgeRoutes, connector: linked.Connector}
+		}
+		network := routeNetworkDispatch{store: store, installation: config.Installation, runtime: linked, finalize: deps.FinalizeRoute}
+		handle = edgeDispatch(store, work.ID(config.Principal), signer, deps.EdgeRoutes, deps.FinalizeRoute, network, handle)
+	}
+	handle = (NotificationTests{Store: store, Holder: ports.ID(config.Principal),
+		Egress: egress.New(), Credential: deps.NotificationCredential, Next: handle}).Handle
+	return handle, nil
+}
+
+func makeRiverConfig(config WorkerConfig, deps WorkerDependencies, store *postgres.Store) (queue.RiverConfig, error) {
+	riverConfig := queue.RiverConfig{}
+	if err := configureGitHubSupply(&riverConfig, store, config.GitHubIntake, deps.GitHub, deps.GitHubPolling); err != nil {
+		return queue.RiverConfig{}, err
+	}
+	riverConfig.CollectRegistryImages = registryCollection(deps.RegistryGC, deps.RegistryDeleter)
+	return riverConfig, nil
+}
+
+func configureRouteWorker(config WorkerConfig, deps *WorkerDependencies) error {
+	if config.EdgeRelay != nil {
+		if err := configureEdgeRelay(*config.EdgeRelay, deps); err != nil {
+			return err
+		}
+	}
+	if config.RouteCompletion == nil {
+		return nil
+	}
+	if deps.FinalizeRoute != nil {
+		return cpipc.ErrConfig
+	}
+	finalize, err := cpipc.NewRouteCompletionClient(*config.RouteCompletion)
+	deps.FinalizeRoute = finalize
+	return err
+}
+
+func configureEdgeRelay(endpoint cpipc.Endpoint, deps *WorkerDependencies) error {
+	if deps.EdgeRoutes != nil {
+		return cpipc.ErrConfig
+	}
+	publish, err := cpipc.NewEdgeWorkClient(endpoint)
+	if err != nil {
+		return err
+	}
+	deps.EdgeRoutes = publish
+	if deps.Dispatch == nil {
+		deps.Dispatch = func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler {
+			return func(context.Context, ports.DispatchNotice) error { return errcode.RES001 }
+		}
+	}
+	if deps.Verifier != nil {
+		return nil
+	}
+	resolve, err := cpipc.NewRouteReportSessionClient(endpoint)
+	if err != nil {
+		return err
+	}
+	deps.Verifier = EdgeReceiptVerifier{Sessions: func(ctx context.Context, org work.ID, ref ports.AgentSessionRef) (EdgeReportSession, error) {
+		result, err := resolve(ctx, ports.RouteReportSessionRequest{Organization: org, Session: ref})
+		if errors.Is(err, cpipc.ErrDenied) {
+			return EdgeReportSession{}, errcode.AGENT003
+		}
+		return result, err
+	}}
+	return nil
+}
+
+func runWithLogIntake(ctx context.Context, config WorkerConfig, deps WorkerDependencies, store *postgres.Store, run func(context.Context) error) error {
 	if config.LogIntake == nil {
-		if grants != nil {
+		if deps.LogGrants != nil || len(config.LogSources) > 0 {
 			return cpipc.ErrConfig
 		}
 		return run(ctx)
 	}
-	if grants == nil {
-		return cpipc.ErrConfig
+	var commit cpipc.LogHandler
+	var pull cpipc.LogGrantPull
+	if len(config.LogSources) > 0 {
+		transfer, err := configureLogTransfer(config, deps, store)
+		if err != nil {
+			return err
+		}
+		commit, pull, err = WorkerLogHandlers(store, config.Installation, config.LogSources, transfer.sessions, transfer.sign)
+		if err != nil {
+			return err
+		}
+	} else if deps.LogGrants != nil {
+		commit = workerLogHandler(config.Installation, deps.LogGrants, store)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	server, err := cpipc.StartLogIntake(ctx, *config.LogIntake, workerLogHandler(config.Installation, grants, store))
+	server, err := cpipc.StartLogIntakeWithGrants(ctx, *config.LogIntake, commit, pull)
 	if err != nil {
 		return err
 	}
@@ -134,20 +242,30 @@ func runWithLogIntake(ctx context.Context, config WorkerConfig, grants LogGrantR
 }
 
 func providerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgres.Store, next ports.DispatchHandler) (ports.DispatchHandler, error) {
-	if deps.ResolveProvider == nil && config.ProviderMaterial == nil {
+	if config.RecoveryProviders != nil {
+		deps.ResolveProvider = config.RecoveryProviders.resolve(store, config, deps.ResolveProvider)
+	}
+	intake := deps.MaterialIntake
+	if config.ProviderMaterial != nil {
+		if intake != nil {
+			return nil, cpipc.ErrConfig
+		}
+		remote, err := cpipc.NewMaterialClient(*config.ProviderMaterial)
+		if err != nil {
+			return nil, err
+		}
+		intake = remote
+	}
+	if deps.ResolveProvider == nil && intake == nil {
 		return next, nil
 	}
-	if deps.ResolveProvider == nil || config.ProviderMaterial == nil {
+	if deps.ResolveProvider == nil || intake == nil {
 		return nil, cpipc.ErrConfig
 	}
-	intake, err := cpipc.NewMaterialClient(*config.ProviderMaterial)
-	if err != nil {
-		return nil, err
-	}
 	approval := func(ctx context.Context, step ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
-		return store.ReadProviderMaterialApproval(ctx, config.Installation, step)
+		return store.BeginProviderMaterialAttempt(ctx, config.Installation, step)
 	}
-	dispatch := providers.Dispatch{Holder: ports.ID(config.Principal), Leases: store, Next: next,
+	dispatch := providers.Dispatch{Holder: ports.ID(config.Principal), Leases: store, Acquire: store.AcquireProviderStep, Complete: store.CompleteProviderStep, HoldRetry: store.HoldProviderRetry, Next: next,
 		Resolve: func(ctx context.Context, notice ports.DispatchNotice) (providers.Effect, error) {
 			return deps.ResolveProvider(ctx, notice, intake, approval)
 		},

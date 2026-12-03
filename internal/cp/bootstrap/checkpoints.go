@@ -69,8 +69,16 @@ func openCheckpointRemote(outbound ports.Egress, c checkpointCredentialFile) (*b
 	return store, closeKeys, nil
 }
 
+func readCheckpointGeneration(path string, uid int, generation uint64) ([]byte, error) {
+	raw, err := local.ReadCheckpointCredential(local.CheckpointCredentialPath(path, generation), uid)
+	if generation == 1 && errors.Is(err, os.ErrNotExist) {
+		return local.ReadCheckpointCredential(path, uid)
+	}
+	return raw, err
+}
+
 func checkpointRemoteFromFile(path string, uid int, installation work.ID, outbound ports.Egress, location recovery.CheckpointLocation) (*backup.S3, func(), error) {
-	raw, err := local.ReadCheckpointCredential(path, uid)
+	raw, err := readCheckpointGeneration(path, uid, location.CredentialGeneration)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -104,6 +112,12 @@ func runCheckpointWorkerRole(ctx context.Context, output io.Writer) int {
 		log.WaitForShutdown(ctx, output, "worker")
 		return 0
 	}
+	if os.Getenv(wrappedKeysEnv) != "" {
+		files := keyFiles("/etc/codename", os.Geteuid(), 0)
+		if _, _, err := files.workerKeys(); err != nil {
+			return checkpointWorkerError(output)
+		}
+	}
 	installation, err := work.ParseID(id)
 	if err != nil {
 		return checkpointWorkerError(output)
@@ -121,7 +135,10 @@ func runCheckpointWorkerRole(ctx context.Context, output io.Writer) int {
 		return 1
 	}
 	replication := checkpointReplication(run, store, installation, output)
-	if err := serveAPI(run, cancel, replication.Run, inspection); err != nil {
+	serve := func(ctx context.Context) error {
+		return runConfiguredWorker(ctx, installation, file, replication.Run)
+	}
+	if err := serveAPI(run, cancel, serve, inspection); err != nil {
 		return checkpointWorkerError(output)
 	}
 	return 0

@@ -223,7 +223,9 @@ func runBackupWorkerServices(ctx context.Context, output io.Writer, store *postg
 	defer cancel()
 	outbound := egress.New()
 	replication := checkpointReplication(ctx, store, installation, output)
-	tasks := []func() error{func() error { return replication.Run(ctx) }}
+	tasks := []func() error{func() error {
+		return runConfiguredWorker(ctx, installation, os.Getenv("CODENAME_DATABASE_DSN_FILE"), replication.Run)
+	}}
 	if os.Getenv(backupProbeSocket) != "" {
 		endpoint, err := backupProbeEndpoint("CODENAME_BACKUP_API_UID")
 		if err != nil {

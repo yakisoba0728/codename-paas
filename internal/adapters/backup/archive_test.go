@@ -155,3 +155,57 @@ func TestArchiveAbortsBeforePublishingManifest(t *testing.T) {
 	_, err = a.LoadManifest(ctx, m.Digest, installation, pub, key)
 	requireError(t, err, ErrObjectMissing)
 }
+
+func TestKeyFilesAreReadAfterDumpAndAuthenticatedBeforeRestore(t *testing.T) {
+	ctx := t.Context()
+	objects := memoryObjects{}
+	archive, err := NewArchive(objects, privateDir(t), 16*ObjectSize)
+	must(t, err)
+	recipient, identity, err := GenerateRecoveryKey()
+	must(t, err)
+	t.Cleanup(identity.Destroy)
+	public, sign := newSigningKey(t)
+	wrapped := append([]byte(`{"wrapped":"`), bytes.Repeat([]byte("x"), ObjectSize)...)
+	wrapped = append(wrapped, []byte(`"}`)...)
+	keys := KeyFiles{Wrapped: wrapped, Recipients: []byte(`{"runtime":"public-recipient"}`)}
+	dumped, restored := false, false
+	dump := dumpFunc(func(_ context.Context, out io.Writer) error {
+		_, err := io.WriteString(out, "database bytes")
+		dumped = true
+		return err
+	})
+	manifest, err := archive.CreateWithKeyFiles(ctx, dump, installation, now, recipient, sign, func(context.Context) (KeyFiles, error) {
+		if !dumped {
+			t.Fatal("key files were read before the database dump finished")
+		}
+		return keys, nil
+	})
+	must(t, err)
+	for _, data := range objects {
+		if bytes.Contains(data, []byte("public-recipient")) || bytes.Contains(data, []byte("database bytes")) {
+			t.Fatal("key files or database contents are stored unencrypted")
+		}
+	}
+	target := restoreFunc(func(_ context.Context, in io.Reader) error {
+		raw, err := io.ReadAll(in)
+		restored = true
+		if string(raw) != "database bytes" {
+			t.Fatal("restore SQL stream contains unexpected data")
+		}
+		return err
+	})
+	copyKeys := func(_ context.Context, recovered KeyFiles) error {
+		if !restored || !bytes.Equal(recovered.Wrapped, keys.Wrapped) || !bytes.Equal(recovered.Recipients, keys.Recipients) {
+			t.Fatal("the restored key files differ from the post-dump snapshot")
+		}
+		return nil
+	}
+	requireError(t, archive.Restore(ctx, manifest, installation, public, identity, target), ErrManifest)
+	must(t, archive.RestoreWithKeyFiles(ctx, manifest, installation, public, identity, target, copyKeys))
+	restored = false
+	objects[keyFilesPath(manifest.Digest, 1)][0] ^= 1
+	requireError(t, archive.RestoreWithKeyFiles(ctx, manifest, installation, public, identity, target, copyKeys), ErrIntegrity)
+	if restored {
+		t.Fatal("a corrupted key member reached the restore transaction")
+	}
+}

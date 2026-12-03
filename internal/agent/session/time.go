@@ -118,5 +118,11 @@ func (l *live) verifyLease(ctx context.Context, lease *workcodec.SessionLease, s
 	if err := l.verify(ctx, lease, lease.KeyId, lease.Signature); err != nil {
 		return err
 	}
-	return l.time.validWindow(lease.IssuedAt.AsTime(), lease.ExpiresAt.AsTime(), sent, time.Now(), 30*time.Second)
+	issued, expires, now := lease.IssuedAt.AsTime(), lease.ExpiresAt.AsTime(), time.Now()
+	if err := l.time.validWindow(issued, expires, sent, now, 30*time.Second); err != nil {
+		return err
+	}
+	latest, _ := l.time.estimate(now)
+	l.leaseUntil = now.Add(min(expires.Sub(latest), sent.Add(expires.Sub(issued)).Sub(now)))
+	return nil
 }

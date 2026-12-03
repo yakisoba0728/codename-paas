@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 
@@ -25,6 +27,32 @@ func NewRecoveryStore(store *Store, effects func(pgx.Tx) recovery.Effects) (*Rec
 	return &RecoveryStore{store: store, effects: effects}, nil
 }
 
+// NewLocalRecoveryStore supplies the database-backed phases of the local recovery tool.
+func NewLocalRecoveryStore(store *Store) (*RecoveryStore, error) {
+	return NewRecoveryStore(store, func(pgx.Tx) recovery.Effects { return localRecoveryPhases{} })
+}
+
+type localRecoveryPhases struct{}
+
+func (localRecoveryPhases) ReapplyDenial(context.Context, recovery.Checkpoint, recovery.SubjectKey) error {
+	return recovery.ErrRestore
+}
+func (localRecoveryPhases) PrepareEmergency(context.Context, work.ID, string) error {
+	return recovery.ErrRestore
+}
+func (localRecoveryPhases) InstallFence(context.Context, recovery.FenceRequest, []byte) error {
+	return recovery.ErrRestore
+}
+func (localRecoveryPhases) ConfirmAdministrator(context.Context, work.ID) error {
+	return recovery.ErrRestore
+}
+func (localRecoveryPhases) VerifyNodeReissuance(context.Context, work.Generation) error {
+	return recovery.ErrRestore
+}
+func (localRecoveryPhases) VerifyProviderReissuance(context.Context, work.Generation, bool) error {
+	return recovery.ErrRestore
+}
+
 // LockRestored records the initial recovery stage and holds writes before publication.
 func (s *RecoveryStore) LockRestored(ctx context.Context, restored recovery.History, highestObserved work.Generation) error {
 	state, err := recovery.LockedState(restored, highestObserved)
@@ -45,32 +73,41 @@ func (s *RecoveryStore) LockRegressed(ctx context.Context, restored recovery.His
 
 func (s *RecoveryStore) initialize(ctx context.Context, state recovery.State) error {
 	return s.lock(ctx, state.Installation, func(tx pgx.Tx) error {
-		hold, err := tx.Exec(ctx, `UPDATE installations SET restore_locked = restore_locked OR $3 = 'restore', issuance_locked = true
-			WHERE id = $1 AND trust_generation = $2 AND ($3 = 'restore' OR issuance_lock_reason = $3)`,
-			postgresID(state.Installation), state.Generation, string(state.Cause))
-		if err != nil {
-			return databaseError("could not lock restored installation", err)
-		}
-		if hold.RowsAffected() != 1 {
-			return recovery.ErrRestore
-		}
-		args := recoveryArgs(state)
-		saved, err := tx.Exec(ctx, `INSERT INTO recovery_states
-			(installation_id,cause,stage,trust_generation,floor_generation,checkpoint_sequence,checkpoint_generation,checkpoint_digest,emergency)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-			ON CONFLICT (installation_id) DO UPDATE SET cause=EXCLUDED.cause, stage=EXCLUDED.stage,
-				trust_generation=EXCLUDED.trust_generation, floor_generation=EXCLUDED.floor_generation,
-				checkpoint_sequence=EXCLUDED.checkpoint_sequence, checkpoint_generation=EXCLUDED.checkpoint_generation,
-				checkpoint_digest=EXCLUDED.checkpoint_digest, emergency=EXCLUDED.emergency, updated_at=clock_timestamp()
-			WHERE recovery_states.stage = 'unlocked'`, args...)
-		if err != nil {
-			return databaseError("could not initialize recovery state", err)
-		}
-		if saved.RowsAffected() != 1 {
-			return recovery.ErrRestore
-		}
-		return nil
+		return initializeRecovery(ctx, tx, state, false)
 	})
+}
+
+func initializeRecovery(ctx context.Context, tx pgx.Tx, state recovery.State, imported bool) error {
+	hold, err := tx.Exec(ctx, `UPDATE installations SET restore_locked = restore_locked OR $3 = 'restore', issuance_locked = true
+		WHERE id = $1 AND trust_generation = $2 AND ($3 = 'restore' OR issuance_lock_reason = $3)`,
+		postgresID(state.Installation), state.Generation, string(state.Cause))
+	if err != nil {
+		return databaseError("could not lock restored installation", err)
+	}
+	if hold.RowsAffected() != 1 {
+		return recovery.ErrRestore
+	}
+	args := recoveryArgs(state)
+	saved, err := tx.Exec(ctx, `INSERT INTO recovery_states
+		(installation_id,cause,stage,trust_generation,floor_generation,checkpoint_sequence,checkpoint_generation,checkpoint_digest,emergency)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		ON CONFLICT (installation_id) DO UPDATE SET cause=EXCLUDED.cause, stage=EXCLUDED.stage,
+			trust_generation=EXCLUDED.trust_generation, floor_generation=EXCLUDED.floor_generation,
+			checkpoint_sequence=EXCLUDED.checkpoint_sequence, checkpoint_generation=EXCLUDED.checkpoint_generation,
+			checkpoint_digest=EXCLUDED.checkpoint_digest, emergency=EXCLUDED.emergency, updated_at=clock_timestamp()
+		WHERE recovery_states.stage = 'unlocked' OR $10::boolean`, append(args, imported)...)
+	if err != nil {
+		return databaseError("could not initialize recovery state", err)
+	}
+	if saved.RowsAffected() != 1 {
+		return recovery.ErrRestore
+	}
+	_, err = tx.Exec(ctx, `DELETE FROM recovery_targets WHERE installation_id=$1`, postgresID(state.Installation))
+	return databaseError("could not reset recovery targets", err)
+}
+
+func (s *RecoveryStore) Replay(ctx context.Context, installation work.ID, expected recovery.Head, entries []recovery.Checkpoint, key ed25519.PublicKey) error {
+	return recovery.ReplayVerified(ctx, recovery.Store(s), installation, expected, entries, key)
 }
 
 func (s *RecoveryStore) InRecovery(ctx context.Context, installation work.ID,
@@ -115,6 +152,73 @@ type recoveryTx struct {
 	current recovery.State
 }
 
+func (tx *recoveryTx) ReapplyDenial(ctx context.Context, entry recovery.Checkpoint, subject recovery.SubjectKey) error {
+	replaying := tx.current.Stage == recovery.AwaitingCheckpoint || tx.current.Stage == recovery.CheckpointUnavailable
+	if !replaying || entry.Installation != tx.current.Installation {
+		return recovery.ErrRestore
+	}
+	statement, args := recoveryRevocation(entry, subject)
+	if statement == "" {
+		return tx.Effects.ReapplyDenial(ctx, entry, subject)
+	}
+	if subject.Organization != (work.ID{}) {
+		if err := sqlgen.New(tx.tx).BindIdentityOrganization(ctx, postgresID(subject.Organization)); err != nil {
+			return databaseError("could not bind revocation organization", err)
+		}
+	}
+	change, err := tx.tx.Exec(ctx, statement, args...)
+	if err != nil {
+		return databaseError("could not reapply revocation", err)
+	}
+	if change.RowsAffected() == 0 {
+		return writeCheckpointAudit(ctx, tx.tx, entry.Installation, "checkpoint-revocation-subject-missing",
+			map[string]any{"sequence": entry.Sequence, "subject": entry.Subject})
+	}
+	return nil
+}
+
+func recoveryRevocation(entry recovery.Checkpoint, subject recovery.SubjectKey) (string, []any) {
+	switch subject.Kind {
+	case recovery.SubjectAccount:
+		return `UPDATE users SET disabled_at=COALESCE(disabled_at,$3) WHERE installation_id=$1 AND id=$2`,
+			[]any{postgresID(entry.Installation), postgresID(subject.User), entry.At}
+	case recovery.SubjectMembership:
+		return `UPDATE memberships SET revoked_at=COALESCE(revoked_at,$3) WHERE org_id=$1 AND user_id=$2`,
+			[]any{postgresID(subject.Organization), postgresID(subject.User), entry.At}
+	case recovery.SubjectProjectGrant:
+		return `UPDATE project_grants SET revoked_at=COALESCE(revoked_at,$4) WHERE org_id=$1 AND project_id=$2 AND user_id=$3`,
+			[]any{postgresID(subject.Organization), postgresID(subject.Project), postgresID(subject.User), entry.At}
+	case recovery.SubjectSession:
+		return `UPDATE human_sessions SET revoked_at=COALESCE(revoked_at,$4) WHERE id=$1 AND user_id=$2 AND EXISTS (
+			SELECT FROM users u WHERE u.id=$2 AND u.installation_id=$3)`,
+			[]any{postgresID(subject.ID), postgresID(subject.User), postgresID(entry.Installation), entry.At}
+	case recovery.SubjectToken:
+		return `UPDATE api_tokens SET revoked_at=COALESCE(revoked_at,$3) WHERE org_id=$1 AND id=$2`,
+			[]any{postgresID(subject.Organization), postgresID(subject.ID), entry.At}
+	case recovery.SubjectNode:
+		return `UPDATE agents SET revoked_at=COALESCE(revoked_at,$3) WHERE org_id=$1 AND id=$2`,
+			[]any{postgresID(subject.Organization), postgresID(subject.Agent), entry.At}
+	case recovery.SubjectCertificate:
+		serial, _ := hex.DecodeString(subject.Serial) // Verified in the canonical subject parser.
+		return `UPDATE agent_certificates SET revoked_at=COALESCE(revoked_at,$4) WHERE org_id=$1 AND agent_id=$2 AND serial=$3`,
+			[]any{postgresID(subject.Organization), postgresID(subject.Agent), serial, entry.At}
+	case recovery.SubjectProvider:
+		return markRevokedProviderSQL, []any{postgresID(entry.Installation), postgresID(subject.Organization), postgresID(subject.ID)}
+	case recovery.SubjectInstallation:
+		return "", nil
+	default:
+		return "", nil
+	}
+}
+
+const markRevokedProviderSQL = `
+WITH marked AS (
+	INSERT INTO recovery_targets (installation_id,target_kind,org_id,target_id)
+	SELECT $1,'provider',org_id,id FROM provider_accounts WHERE org_id=$2 AND id=$3 AND active
+	ON CONFLICT (installation_id,target_kind,org_id,target_id) DO NOTHING
+)
+UPDATE provider_accounts SET active=false WHERE org_id=$2 AND id=$3`
+
 func loadRecoveryState(ctx context.Context, tx pgx.Tx, installation work.ID) (recovery.State, error) {
 	state := recovery.State{Installation: installation}
 	var sequence *uint64
@@ -150,6 +254,16 @@ func (tx *recoveryTx) SaveRecoveryState(ctx context.Context, state recovery.Stat
 	if state.Validate() != nil || state.Installation != tx.current.Installation || state.Cause != tx.current.Cause ||
 		state.Generation < tx.current.Generation || state.Floor < tx.current.Floor {
 		return recovery.ErrRestore
+	}
+	replayed := state.Stage == recovery.AwaitingFence &&
+		(tx.current.Stage == recovery.AwaitingCheckpoint || tx.current.Stage == recovery.CheckpointUnavailable)
+	if replayed {
+		if err := tx.collectRecoveryTargets(ctx); err != nil {
+			return err
+		}
+		if err := auditRecoveryAdvance(ctx, tx.tx, tx.current, state); err != nil {
+			return err
+		}
 	}
 	args := append(recoveryArgs(state), string(tx.current.Stage))
 	saved, err := tx.tx.Exec(ctx, `UPDATE recovery_states r

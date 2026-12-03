@@ -6,6 +6,9 @@ import (
 	"context"
 	"crypto/rand"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -28,4 +31,46 @@ func BackupLogin(t testing.TB, ctx context.Context, admin *pgx.Conn, adminDSN st
 	}
 	config.User = url.UserPassword("backup_login", password)
 	return config.String()
+}
+
+// PostgresRoleSQL returns the blueprint phases for the target database.
+func PostgresRoleSQL(t testing.TB, dbDir, database string, newInstall bool) string {
+	t.Helper()
+	paths := []string{"roles.sql", "database-access.sql"}
+	if newInstall {
+		paths = append(paths, "new-install-schemas.sql")
+	}
+	root, err := os.OpenRoot(dbDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	var sql strings.Builder
+	for _, path := range paths {
+		raw, err := root.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql.Write(raw)
+		sql.WriteByte('\n')
+	}
+	return strings.ReplaceAll(sql.String(), `:"DBNAME"`, pgx.Identifier{database}.Sanitize())
+}
+
+// PostgresMigrationUp locates one migration by its stable name across branch renumbering.
+func PostgresMigrationUp(t testing.TB, migrations, name string) string {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(migrations, "*_"+name+".sql"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("expected one migration named %s: %v", name, err)
+	}
+	raw, err := os.ReadFile(matches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, _, found := strings.Cut(string(raw), "-- +goose Down")
+	if !found {
+		t.Fatal("missing migration delimiter")
+	}
+	return up
 }

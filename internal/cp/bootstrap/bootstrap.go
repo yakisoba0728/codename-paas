@@ -18,18 +18,27 @@ var errRoot = errors.New("control plane requires a non-root user")
 
 // Run validates the selected control-plane role before entering its lifecycle.
 func Run(ctx context.Context, args []string, output io.Writer) int {
+	if len(args) > 0 && args[0] == "init" {
+		return runSecretKeyCommand("init", args[1:], output)
+	}
+	if len(args) > 1 && args[0] == "keys" {
+		return runSecretKeyCommand(args[1], args[2:], output)
+	}
 	if len(args) > 0 && args[0] == "install" {
 		return runInstall(ctx, args[1:], output)
 	}
 	if len(args) > 0 && args[0] == "backup" {
 		return runArchiveCommand(ctx, args[1:], output)
 	}
+	if len(args) > 0 && args[0] == "restore" {
+		return runRestoreCommand(ctx, args[1:], output)
+	}
 	if len(args) > 0 && args[0] == "checkpoint" {
 		return runCheckpointCommand(ctx, args[1:], os.Stdin, output)
 	}
 	role, err := configuration(args, os.Getuid(), os.Geteuid())
 	if errors.Is(err, flag.ErrHelp) {
-		_, _ = fmt.Fprintln(output, usage+"\n"+installUsage)
+		_, _ = fmt.Fprintln(output, usage+"\n"+installUsage+"\n"+restoreUsage+"\n"+restoreTrustUsage)
 		return 0
 	}
 	if err != nil {
@@ -45,6 +54,9 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 			return runBackupWorkerRole(ctx, output)
 		}
 		return runCheckpointWorkerRole(ctx, output)
+	}
+	if role == "signer" {
+		return runRouteSignerRole(ctx, output)
 	}
 
 	log.WaitForShutdown(ctx, output, role)

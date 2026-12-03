@@ -43,8 +43,28 @@ func TestPostgresMigrations(t *testing.T) {
 	runBoundaries(t, ctx, admin, dsns)
 	runLifecycle(t, ctx, admin, dsns)
 	runSQLFixture(t, ctx, admin, dsns, "db-round4.sql")
+	t.Log("db-round4.sql passed")
 	runSQLFixture(t, ctx, admin, dsns, "db-backup-acl.sql")
+	t.Log("db-backup-acl.sql passed")
 	t.Run("RestartOrdinals", func(t *testing.T) { testRestartOrdinals(t, ctx, admin, dsns) })
+}
+
+func TestPostgresRoleRegistry(t *testing.T) {
+	ctx, dsn := testkit.Postgres(t)
+	admin := connect(t, ctx, dsn)
+	dsns := provision(t, ctx, admin, dsn)
+	envfile := migrationEnv(t, dsns["migrator"], "codename_migrator")
+	root, err := filepath.Abs("../../..")
+	require(t, err)
+	require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", envfile, "-dir", filepath.Join(root, "db/migrations"),
+		"-table", "codename_migrations.goose_db_version", "-timeout", "30s", "up"))
+	checkRegistry(t, ctx, admin)
+	if os.Getenv("CN_TEST_PG_ADAPTER_BINARY") != "" {
+		t.Run("ProviderAttempt", func(t *testing.T) {
+			runSQLFixture(t, ctx, admin, dsns, "seed.sql")
+			runAdapter(t, ctx, dsns, dsn, "-test.run=^TestProviderMaterialAcceptanceUsesApprovedStep$")
+		})
+	}
 }
 
 func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN string) map[string]string {
@@ -181,12 +201,29 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 		"codename_worker:DELETE:*;codename_worker:INSERT:*;codename_worker:SELECT:*\n"
 	expected = strings.Replace(expected, "operation_authorizations|", streams+"operation_authorizations|", 1)
 	if actual.String() != expected {
+		want := strings.Split(expected, "\n")
+		got := strings.Split(actual.String(), "\n")
+		for _, line := range got {
+			if !slices.Contains(want, line) {
+				t.Logf("live registry: %s", line)
+			}
+		}
+		for _, line := range want {
+			if !slices.Contains(got, line) {
+				t.Logf("expected registry: %s", line)
+			}
+		}
 		t.Fatal("rights registry differs from the live catalog")
 	}
 	t.Log("catalog rights registry matches")
 }
 
 func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adminDSN string) {
+	t.Helper()
+	runAdapter(t, ctx, dsns, adminDSN, "-test.coverprofile="+os.Getenv("CN_TEST_PG_COVERPROFILE"))
+}
+
+func runAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adminDSN string, options ...string) {
 	t.Helper()
 	roleDSNs := map[string]string{"test_admin": adminDSN}
 	for _, role := range roles[1:] {
@@ -199,8 +236,8 @@ func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adm
 	work := t.TempDir()
 	config := filepath.Join(work, "roles.json")
 	require(t, os.WriteFile(config, data, 0600))
-	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), "-test.v",
-		"-test.coverprofile="+os.Getenv("CN_TEST_PG_COVERPROFILE"), "-postgres-fixture="+config)
+	args := append([]string{"-test.v", "-postgres-fixture=" + config}, options...)
+	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), args...)
 }
 
 func connect(t *testing.T, ctx context.Context, dsn string) *pgx.Conn {

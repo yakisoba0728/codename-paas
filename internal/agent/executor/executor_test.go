@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -40,12 +41,19 @@ func (r *testRuntime) Apply(context.Context, runtime.VerifiedEnvelope) (runtime.
 
 var errDenied = errors.New("fixture authorization denied")
 
+func fixtureDeadline(expired bool) time.Time {
+	if expired {
+		return time.Now().Add(-time.Millisecond)
+	}
+	return time.Now().Add(time.Second)
+}
+
 func TestExecutionBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                              string
 		mutate                                                            func(*workcodec.SignedEnvelope)
 		bindErr, acceptErr, publishErr, recheckErr, finishErr, runtimeErr error
-		cached                                                            bool
+		cached, expired                                                   bool
 		calls                                                             int
 		mode                                                              func(*workcodec.Receipt) bool
 	}{
@@ -59,6 +67,7 @@ func TestExecutionBoundary(t *testing.T) {
 		{name: "cached", cached: true},
 		{name: "publication", publishErr: errDenied, mode: rejected},
 		{name: "revocation", recheckErr: errDenied, mode: rejected},
+		{name: "lease expired before runtime", expired: true, mode: rejected},
 		{name: "durability", finishErr: errDenied, calls: 1, mode: func(r *workcodec.Receipt) bool { return r.ReceiptPhase == workcodec.Completed }},
 		{name: "unknown", runtimeErr: errDenied, calls: 1, mode: func(r *workcodec.Receipt) bool { return r.ReceiptPhase == workcodec.ResultUnknown }},
 	} {
@@ -73,13 +82,15 @@ func TestExecutionBoundary(t *testing.T) {
 			e := Executor{Journal: j, Runtime: r, Bind: func(context.Context, *workcodec.SignedEnvelope) (runtime.VerifiedEnvelope, error) {
 				return runtime.VerifiedEnvelope{}, tc.bindErr
 			}}
-			err := e.Run(t.Context(), w, h, cp, "key", func(context.Context) error { return tc.recheckErr },
+			err := e.Run(t.Context(), w, h, cp, "key", func(context.Context) (time.Time, error) {
+				return fixtureDeadline(tc.expired), tc.recheckErr
+			},
 				func(*workcodec.Receipt) error { return tc.publishErr })
 			if r.calls != tc.calls {
 				t.Fatalf("runtime calls: %d, want %d", r.calls, tc.calls)
 			}
 			wantErr := tc.mutate != nil || tc.bindErr != nil || tc.acceptErr != nil ||
-				tc.publishErr != nil || tc.recheckErr != nil || tc.finishErr != nil
+				tc.publishErr != nil || tc.recheckErr != nil || tc.finishErr != nil || tc.expired
 			if (err != nil) != wantErr {
 				t.Fatalf("unexpected execution error: %v", err)
 			}

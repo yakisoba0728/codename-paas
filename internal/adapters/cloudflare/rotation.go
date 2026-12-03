@@ -3,6 +3,7 @@ package cloudflare
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -29,28 +30,63 @@ func (t *Tunnel) Rotate(ctx context.Context, ref ports.ProviderTunnelRef, step p
 		rotation.Previous.SecretID == (ports.ID{}) || rotation.Previous.VersionID == (ports.ID{}) || rotation.Previous.Purpose != "connector" {
 		return ports.RotationEvidence{}, errcode.PROVIDER001
 	}
-	if err := t.requireLive(ctx, ref); err != nil {
+	token, err := t.replaceConnectorToken(ctx, ref, rotation.Secret)
+	if err != nil {
 		return ports.RotationEvidence{}, err
 	}
-	path := t.path() + "/" + string(ref)
-	patchErr := t.rotateSecret(ctx, path)
-	if patchErr != nil && !unknown(patchErr) {
-		return ports.RotationEvidence{}, patchErr
-	}
-	token, err := t.readConnectorToken(ctx, path)
-	if err != nil {
-		return ports.RotationEvidence{}, errors.Join(&Failure{unknown: true, code: errcode.TUN001}, patchErr, err)
-	}
 	defer token.Destroy()
-	if err := t.verifyConnectorToken(ref, token, &rotation.Secret); err != nil {
-		return ports.RotationEvidence{}, errors.Join(&Failure{unknown: true, code: errcode.TUN001}, patchErr)
-	}
+
 	current, err := rotation.Accept(ctx, step, token)
 	if err != nil || current.SecretID != rotation.Previous.SecretID || current.Purpose != "connector" ||
 		current.VersionID == (ports.ID{}) || current.VersionID == rotation.Previous.VersionID {
 		return ports.RotationEvidence{}, &Failure{unknown: true, code: errcode.SECRET001}
 	}
 	return ports.RotationEvidence{Previous: rotation.Previous, Current: current}, nil
+}
+
+// ReissueConnector overwrites the previously issued secret and returns its replacement to the same approved sink.
+func (t *Tunnel) ReissueConnector(ctx context.Context, ref ports.ProviderTunnelRef, accept func(secretvalue.Value) error) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if accept == nil {
+		return errcode.SECRET001
+	}
+	var raw [32]byte
+	defer clear(raw[:])
+	if _, err := rand.Read(raw[:]); err != nil {
+		return errcode.SECRET001
+	}
+	next := secretvalue.New(raw[:])
+	defer next.Destroy()
+	token, err := t.replaceConnectorToken(ctx, ref, next)
+	if err != nil {
+		return err
+	}
+	defer token.Destroy()
+	if err := accept(token); err != nil {
+		return &Failure{unknown: true, code: errcode.SECRET001}
+	}
+	return nil
+}
+
+func (t *Tunnel) replaceConnectorToken(ctx context.Context, ref ports.ProviderTunnelRef, secret secretvalue.Value) (secretvalue.Value, error) {
+	if err := t.requireLive(ctx, ref); err != nil {
+		return secretvalue.Value{}, err
+	}
+	path := t.path() + "/" + string(ref)
+	patchErr := t.rotateSecret(ctx, path, secret)
+	if patchErr != nil && !unknown(patchErr) {
+		return secretvalue.Value{}, patchErr
+	}
+	token, err := t.readConnectorToken(ctx, path)
+	if err != nil {
+		return secretvalue.Value{}, errors.Join(&Failure{unknown: true, code: errcode.TUN001}, patchErr, err)
+	}
+	if err := t.verifyConnectorToken(ref, token, &secret); err != nil {
+		token.Destroy()
+		return secretvalue.Value{}, errors.Join(&Failure{unknown: true, code: errcode.TUN001}, patchErr)
+	}
+	return token, nil
 }
 
 // WithConnectorToken passes provisioned connector material to its sealing sink.
@@ -107,8 +143,8 @@ func (t *Tunnel) verifyConnectorToken(ref ports.ProviderTunnelRef, token secretv
 	})
 }
 
-func (t *Tunnel) rotateSecret(ctx context.Context, path string) error {
-	err := t.rotation.Secret.Reveal(func(raw []byte) error {
+func (t *Tunnel) rotateSecret(ctx context.Context, path string, secret secretvalue.Value) error {
+	err := secret.Reveal(func(raw []byte) error {
 		if len(raw) != 32 {
 			return errcode.SECRET001
 		}

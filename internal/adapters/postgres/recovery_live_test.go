@@ -57,7 +57,7 @@ func recoveryFixture(t *testing.T) (context.Context, *RecoveryStore, *pgx.Conn) 
 		requireOK(t, err)
 		_, err = admin.Exec(cleanup, "DELETE FROM codename.installation_audit WHERE action='hold-history-regression'")
 		requireOK(t, err)
-		_, err = admin.Exec(cleanup, "DELETE FROM codename.installation_audit WHERE action='fixture-reapply'")
+		_, err = admin.Exec(cleanup, "DELETE FROM codename.installation_audit WHERE action='checkpoint-revocation-subject-missing'")
 		requireOK(t, err)
 		requireOK(t, admin.Close(cleanup))
 	})
@@ -119,7 +119,7 @@ func TestRecoveryStateSurvivesReconnect(t *testing.T) {
 	}
 	var subject string
 	requireOK(t, admin.QueryRow(ctx, `SELECT safe_fields->>'subject' FROM codename.installation_audit
-		WHERE installation_id=$1 AND action='fixture-reapply'`, postgresID(installation)).Scan(&subject))
+		WHERE installation_id=$1 AND action='checkpoint-revocation-subject-missing'`, postgresID(installation)).Scan(&subject))
 	if subject != string(denial.Subject) {
 		t.Fatal("the restored journal lost the denial reapplied after backup")
 	}
@@ -170,10 +170,10 @@ func checkCheckpointRoleAccess(t *testing.T, ctx context.Context, admin *pgx.Con
 	if access.DREvidenceConfigured {
 		t.Fatal("API reported checkpoint evidence before the destination was verified")
 	}
-	location := recovery.CheckpointLocation{Organization: scopeA.Ref().OrganizationID, Endpoint: "https://checkpoint.example.test",
+	location := recovery.CheckpointLocation{CredentialGeneration: 1, Organization: scopeA.Ref().OrganizationID, Endpoint: "https://checkpoint.example.test",
 		Bucket: "checkpoint", VerifiedAt: time.Now().UTC().Truncate(time.Microsecond)}
-	wantError(t, worker.SaveCheckpointLocation(ctx, installation, location, "aabbccddeeff0011"), recovery.ErrCheckpoint)
-	requireOK(t, store.store.SaveCheckpointLocation(ctx, installation, location, "aabbccddeeff0011"))
+	wantError(t, worker.SaveCheckpointLocation(ctx, installation, location, 0, "aabbccddeeff0011"), recovery.ErrCheckpoint)
+	requireOK(t, store.store.SaveCheckpointLocation(ctx, installation, location, 0, "aabbccddeeff0011"))
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
