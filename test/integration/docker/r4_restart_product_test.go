@@ -34,5 +34,5 @@ principal_user_id,principal_session_id)
 SELECT a.org_id,o.id,a.policy_generation,a.subject_id,a.authorized_by,o.plan_digest,a.authority,a.principal_user_id,a.principal_session_id
 FROM operations o JOIN operation_authorizations a ON a.org_id=o.org_id WHERE o.id=$1 AND a.operation_id=$2`, r4RestartOperation, release)
 	f.approveR4Shift(r4RestartOperation)
-	f.publishOperationStep(r4RestartOperation, "00000000-0000-4000-8000-0000000000b2", 0)
+	f.publishOperationStep(r4RestartOperation, "00000000-0000-4000-8000-0000000000b2", 1)
 }

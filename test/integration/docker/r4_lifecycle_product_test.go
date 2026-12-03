@@ -73,7 +73,7 @@ FROM applications AS a WHERE (r.org_id,r.application_id)=(a.org_id,a.id) AND a.i
 	engine := nodes[0].engine
 
 	started := time.Now()
-	f.publish()
+	f.publishStep(2)
 	f.waitR4Rollout(r2Operation)
 	if held := time.Since(started); held < 6*time.Second {
 		t.Fatalf("verification settled before the approved readiness window: %s", held)
@@ -94,7 +94,7 @@ FROM applications AS a WHERE (r.org_id,r.application_id)=(a.org_id,a.id) AND a.i
 
 	f.seedR4Rollback(r4Rollback, r4FirstRevision)
 	f.approveR4Shift(r4Rollback)
-	f.publishOperationStep(r4Rollback, "00000000-0000-4000-8000-0000000000d3", 0)
+	f.publishOperationStep(r4Rollback, "00000000-0000-4000-8000-0000000000d3", 1)
 	f.waitR4Rollout(r4Rollback)
 	f.assertR4Serving(engine, r4Rollback, r4FirstRevision, first)
 	f.assertR4Shift(edge, r4Rollback, 4)
