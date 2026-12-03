@@ -36,6 +36,18 @@ func (tx *tenantTx) reviewSpecificationPlacement(ctx context.Context, placement 
 	if kind == "kubernetes" {
 		return tx.checkKubernetesPlan(ctx, placement.GroupRef, placement.Scheduling)
 	}
+	if kind == "docker" {
+		minReady, drain := int32(-1), int32(-1)
+		if placement.Rollout.MinReadySeconds != nil {
+			minReady = *placement.Rollout.MinReadySeconds
+		}
+		if placement.Rollout.DrainTimeout != nil {
+			drain = *placement.Rollout.DrainTimeout
+		}
+		if _, err := rolloutLimits(minReady, drain); err != nil {
+			return err
+		}
+	}
 	if placement.Scheduling.ServerRef != (work.ID{}) {
 		return validateSpecReference(ctx, tx, "Server", placement.Scheduling.ServerRef)
 	}

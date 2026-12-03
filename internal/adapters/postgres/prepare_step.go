@@ -89,14 +89,48 @@ func rolloutLimits(minReady, drain int32) (releases.Limits, error) {
 	return limits, nil
 }
 
+// The approved route binds the service and port by name. The revision retains
+// the corresponding port number even if the current application declares a new one.
+const dockerRevisionJoin = `
+CROSS JOIN LATERAL (
+    SELECT substr(registry.origin, length('https://') + 1) || '/' || registry.repository AS repository,
+           revision.immutable_spec->'services'->(service.name::text) AS service_spec
+) AS image
+CROSS JOIN LATERAL (
+    SELECT count(*)::integer AS count, min(route.port_name::text) AS port_name,
+           count(DISTINCT route.port_name) = 1 AS one_port
+    FROM routes AS route
+    WHERE (route.org_id, route.service_id, route.selected_group_id) =
+          (service.org_id, service.id, placement.group_id)
+) AS routed
+JOIN LATERAL (
+    SELECT CASE WHEN jsonb_typeof(port->'port') = 'number' AND port->>'port' ~ '^[0-9]{1,5}$'
+                THEN (port->>'port')::integer ELSE 0 END AS number
+    FROM jsonb_array_elements(
+        CASE WHEN jsonb_typeof(image.service_spec->'ports') = 'array' THEN image.service_spec->'ports' END) AS port
+    WHERE (routed.count = 0 AND port->>'protocol' IN ('tcp', 'http'))
+       OR (routed.one_port AND port->>'name' = routed.port_name AND port->>'protocol' = 'http')
+) AS backend ON true`
+
+// A tag is only used to identify the repository. The approved artifact always
+// pins the actual image digest, which must agree with any digest in the spec.
+const matchesDockerImage = `
+  AND (
+    SELECT suffix ~ '^(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(@sha256:[0-9a-f]{64})?$'
+       AND (strpos(suffix, '@') = 0 OR split_part(suffix, '@', 2) = 'sha256:' || encode(artifact.digest::bytea, 'hex'))
+    FROM (SELECT coalesce(image.service_spec->>'image', revision.immutable_spec->'source'->>'image') AS reference) AS declared
+    CROSS JOIN LATERAL (SELECT substr(declared.reference, length(image.repository) + 1) AS suffix) AS tag
+    WHERE starts_with(declared.reference, image.repository)
+  )`
+
 const dockerStepInput = `
 SELECT o.project_id, o.environment_id, app.id, service.id, revision.id, placement.id, assignment.id, target.id, agent.id,
-       assignment.slot, CASE WHEN revision.immutable_spec->>'port' ~ '^[0-9]{1,5}$' THEN (revision.immutable_spec->>'port')::integer ELSE 0 END, registry.repository, artifact.digest::bytea,
+       assignment.slot, backend.number, image.repository, artifact.digest::bytea,
        o.policy_generation::bigint, app.generation::bigint, agent.enrollment_generation::bigint,
        CASE WHEN stage.lifecycle THEN service.id ELSE app.id END,
        CASE WHEN o.action = 'planAppRestart' THEN placement.issued_restart_ordinal ELSE 0 END::bigint,
        stage.lifecycle, stage.phase, coalesce(rollout.min_ready, -1), coalesce(rollout.drain, -1),
-       (SELECT count(*) FROM routes AS route WHERE (route.org_id, route.service_id) = (service.org_id, service.id))::integer
+       routed.count
 FROM operations AS o
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
 CROSS JOIN LATERAL (
@@ -134,11 +168,10 @@ JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (app.
 LEFT JOIN release_placement_states AS serving ON (serving.org_id, serving.placement_id) = (placement.org_id, placement.id)
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
-JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + rolloutLimitsJoin + `
+JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + rolloutLimitsJoin + dockerRevisionJoin + `
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND o.authority = 'managed'
   AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback') AND o.scope_kind = 'environment' AND p.phase = 'Applied'
-  AND revision.immutable_spec->>'port' = service.spec->>'port'
-  AND revision.immutable_spec->>'repository' = registry.repository
+` + matchesDockerImage + `
   AND (o.release_id IS NULL OR revision.id = release.revision_id)
   AND (
     (o.action = 'planAppDeploy' AND (p.typed_input ? 'revisionRef' OR (
