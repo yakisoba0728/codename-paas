@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -67,7 +68,7 @@ FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &leased, r2Agent)
 	})
 
 	api, intake, key := f.startR4REST(image)
-	app := api.declareApplication("r4-rest-first")
+	app := api.declareApplication("r4-rest-first", 0)
 	var assigned int
 	f.query("SELECT count(*) FROM assignments WHERE application_id=$1", &assigned, app.Metadata.Uid)
 	if assigned != 0 {
@@ -94,7 +95,7 @@ WHERE r.id=$1`, &specMatch, revision.String())
 func (a r4REST) assertUnsupportedShifts(image work.Digest) {
 	f := a.f
 	f.t.Helper()
-	app := a.declareApplication("r4-rest-routes")
+	app := a.declareApplication("r4-rest-routes", 0)
 	appID := work.ID(app.Metadata.Uid).String()
 	path := r4RESTEnv + "/applications/" + appID
 	digest := "sha256:" + image.String()
@@ -160,7 +161,7 @@ func (a r4REST) assertNoReachableSlot(intake postgres.SupplyIntake, key ed25519.
 		f.query("SELECT docker_workload_lease_until<=statement_timestamp() FROM agent_progress_checkpoints WHERE agent_id=$1", &expired, r2Agent)
 		return expired
 	})
-	app := a.declareApplication("r4-rest-offline")
+	app := a.declareApplication("r4-rest-offline", 0)
 	op, _ := a.deploy(app, intake, key, image)
 	operation := work.ID(op.Metadata.Uid).String()
 	f.wait("deployment explicitly fails for lack of a live slot", func() bool {
@@ -186,7 +187,7 @@ type r4REST struct {
 	client          *http.Client
 }
 
-func (f *r2Fixture) startR4REST(image work.Digest) (r4REST, postgres.SupplyIntake, ed25519.PrivateKey) {
+func (f *r2Fixture) startR4REST(images ...work.Digest) (r4REST, postgres.SupplyIntake, ed25519.PrivateKey) {
 	f.t.Helper()
 	installation := r2ID(r2Installation)
 	store := must(postgres.Open(f.ctx, f.dsns["api"], postgres.API, 3))
@@ -219,7 +220,7 @@ func (f *r2Fixture) startR4REST(image work.Digest) (r4REST, postgres.SupplyIntak
 		GitHubIntake:    cpipc.Endpoint{Path: filepath.Join(directory, "supply.sock"), PeerUID: uint32(os.Geteuid()) + 1},
 		GitHubPrincipal: model.SubjectID(installation), SupplyIntake: &bootstrap.SupplyIntakeConfig{OCIVerifier: verifier},
 		InspectRegistry: func(_ context.Context, account postgres.ArtifactRegistry, digest work.Digest) ([]string, error) {
-			if account.Origin != "https://example.invalid" || digest != image {
+			if account.Origin != "https://example.invalid" || !slices.Contains(images, digest) {
 				f.t.Error("artifact inspection escaped the fixture registry or digest")
 			}
 			return []string{"linux/amd64"}, nil
@@ -253,7 +254,7 @@ func (f *r2Fixture) seedR4RESTSession(key []byte, installation work.ID) string {
 	return "cdn_session_" + base64.RawURLEncoding.EncodeToString(raw[:])
 }
 
-func (a r4REST) declareApplication(name string) server.Application {
+func (a r4REST) declareApplication(name string, minReady int) server.Application {
 	t := a.f.t
 	t.Helper()
 	spec := r2Config{
@@ -262,7 +263,7 @@ func (a r4REST) declareApplication(name string) server.Application {
 			"ports": []r2Config{{"name": "http", "port": 8080, "protocol": "http"}}}},
 		"placements": []r2Config{{"name": "primary", "service": "web", "replicas": 1,
 			"groupRef": "00000000-0000-4000-8000-0000000000e3",
-			"rollout":  r2Config{"minReadySeconds": 0, "drainTimeout": 5}}},
+			"rollout":  r2Config{"minReadySeconds": minReady, "drainTimeout": r4DrainSeconds}}},
 	}
 	body := r2Config{"documents": []r2Config{{"apiVersion": "codename.example/v1alpha1", "kind": "Application",
 		"metadata": r2Config{"name": name}, "spec": spec}}}
