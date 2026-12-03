@@ -13,13 +13,15 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
 type IssuedMaterial struct {
-	Scope   model.ScopeRef
-	Version ports.SecretVersionRef
-	Keys    *secrets.StorageKeyring
-	Intake  ports.ProviderMaterialIntake
+	Scope    model.ScopeRef
+	Version  ports.SecretVersionRef
+	Keys     *secrets.StorageKeyring
+	Intake   ports.ProviderMaterialIntake
+	Recorded func(context.Context, model.ScopeRef, ports.SecretVersionRef) (bool, error)
 }
 
 func (m IssuedMaterial) accept(ctx context.Context, step ports.ApprovedStepRef, value secretvalue.Value) (ports.SecretVersionRef, error) {
@@ -44,8 +46,16 @@ func (m IssuedMaterial) Connector(tunnel *cloudflare.Tunnel, ref ports.ProviderT
 
 func (m IssuedMaterial) Tailnet(client *tailscale.Client, node ports.ID, tags ports.TagSet, expires time.Time) providers.Effect {
 	return func(ctx context.Context, step ports.ApprovedStepRef) error {
-		if client == nil || !m.valid("tailnet-join") {
+		if client == nil || !m.valid("tailnet-join") || m.Recorded == nil {
 			return errcode.SECRET001
+		}
+		done, err := m.Recorded(ctx, m.Scope, m.Version)
+		if err != nil || done {
+			return err
+		}
+		// A previous attempt may have minted a key that the provider cannot return again.
+		if step.Fence.Attempt != 1 {
+			return cpipc.UnconfirmedAcceptance{}
 		}
 		ref := ports.EnrollmentRef{OperationID: step.Key.OperationID, NodeID: node}
 		join, key, err := client.Issue(ctx, ref, tags, expires)
@@ -69,5 +79,21 @@ func (m IssuedMaterial) Tailnet(client *tailscale.Client, node ports.ID, tags po
 		}, func(ctx context.Context) error {
 			return client.Revoke(ctx, ref, key)
 		})
+	}
+}
+
+func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, binding cloudflare.TunnelBinding, previous ports.SecretVersionRef, secret secretvalue.Value) providers.Effect {
+	return func(ctx context.Context, step ports.ApprovedStepRef) error {
+		if client == nil || !m.valid("connector") || binding.Ref == "" {
+			return errcode.SECRET001
+		}
+		tunnel, err := client.Tunnel(binding, cloudflare.Rotation{
+			Step: step, Previous: previous, Secret: secret, Accept: m.accept,
+		})
+		if err != nil {
+			return err
+		}
+		_, err = tunnel.Rotate(ctx, binding.Ref, step)
+		return err
 	}
 }

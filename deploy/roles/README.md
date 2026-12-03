@@ -6,14 +6,14 @@
 
 | 역할 | 자격 파일 경로 | Unix 소켓 |
 | --- | --- | --- |
-| api | `/etc/codename/api/`의 전용 DB 자격, 관리 TLS 키 | `/run/codename/bootstrap/` 및 `/run/codename/intake/enrollment.sock` 소유 |
+| api | `/etc/codename/api/`의 전용 DB 자격, 관리 TLS 키 | `/run/codename/bootstrap/` 및 `/run/codename/intake/enrollment.sock` 및 `/run/codename/provider-material/accept.sock` 소유 |
 | gateway | `/etc/codename/gateway/`의 전용 DB 자격, 서버 TLS 키, 노드 CA 공개 인증서 | 등록 접수 소켓 연결 |
-| worker | `/etc/codename/worker/`의 전용 DB 자격 | 서명 소켓 연결 |
+| worker | `/etc/codename/worker/`의 전용 DB 자격 | 서명·공급자 암호문 접수 소켓 연결 |
 | signer | `/etc/codename/signer/`의 전용 DB 자격, 작업 서명 seed, 노드 CA 개인키 | `/run/codename/sign/work.sock` 소유 |
 
 개인키와 DB 자격은 해당 역할 소유의 `0400` 파일로 배치한다. 작업 서명 seed는 raw Ed25519 32바이트 형식이다.
 소켓은 `0660`이고 상위 setgid 디렉터리가 전용 그룹을 상속시킨다.
-등록 접수는 gateway UID, 작업 서명은 worker UID만 받아들인다. 클라이언트도 서버 UID를 확인한다.
+등록 접수는 gateway UID, 작업 서명과 공급자 암호문 접수는 worker UID만 받아들인다. 클라이언트도 서버 UID를 확인한다.
 관리자 초기화 소켓은 API 전용 디렉터리에 별도로 둔다.
 
 `db/roles.sql`의 NOLOGIN 역할을 사용한다. 각 프로세스에는 별도의 NOINHERIT 로그인과 고유 자격을 발급한다.

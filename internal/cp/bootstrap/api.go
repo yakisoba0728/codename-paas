@@ -25,6 +25,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
 type ProviderMaterialSocket struct {
@@ -87,8 +88,10 @@ func StartAPI(ctx context.Context, config APIConfig, deps APIDependencies) (*API
 		_ = tcp.Close()
 		return nil, err
 	}
-	serveMaterial, err := config.providerMaterial()
+	run, cancel := context.WithCancel(ctx)
+	material, err := config.providerMaterial(run)
 	if err != nil {
+		cancel()
 		_ = tcp.Close()
 		_ = socket.Close()
 		return nil, err
@@ -101,7 +104,7 @@ func StartAPI(ctx context.Context, config APIConfig, deps APIDependencies) (*API
 			_ = socket.Close()
 		}()
 		serve := func(ctx context.Context) error { return routers.Serve(ctx, tcp, socket, config.TLS) }
-		api.err = serveAPI(ctx, serve, serveMaterial)
+		api.err = serveAPI(run, cancel, serve, material)
 	}()
 	return api, nil
 }
@@ -305,25 +308,22 @@ func readAPISecret(path string, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-func (config APIConfig) providerMaterial() (func(context.Context) error, error) {
-	if config.ProviderMaterial == nil {
+func (config APIConfig) providerMaterial(ctx context.Context) (*cpipc.Server, error) {
+	socket := config.ProviderMaterial
+	if socket == nil {
 		return nil, nil
 	}
-	if config.ProviderMaterial.Intake == nil {
-		return nil, errors.New("missing provider material intake")
-	}
-	return prepareMaterial(*config.ProviderMaterial, config.ProviderMaterial.Intake)
+	return cpipc.StartMaterial(ctx, cpipc.Endpoint{Path: socket.Path, PeerUID: socket.WorkerUID}, socket.Intake)
 }
 
-func serveAPI(ctx context.Context, rest, intake func(context.Context) error) error {
+func serveAPI(ctx context.Context, cancel context.CancelFunc, rest func(context.Context) error, intake *cpipc.Server) error {
+	defer cancel()
 	if intake == nil {
 		return rest(ctx)
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- intake(ctx)
+		done <- intake.Wait()
 		cancel()
 	}()
 	err := rest(ctx)
