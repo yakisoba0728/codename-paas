@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/codename-dev/codename/internal/cp/rest/release"
-	"github.com/codename-dev/codename/internal/domain/observability"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
@@ -38,7 +37,7 @@ type Dependencies struct {
 	PlanAppRestart            RestartPlanner
 	Hierarchy                 ports.HierarchyReader
 	OrganizationAI            ports.OrganizationAIWriter
-	StreamSource              observability.Source
+	StreamSource              StreamSource
 	History                   ports.HistoryReader
 	HierarchyInstallation     work.ID
 	HierarchyCursorKey        work.Digest
