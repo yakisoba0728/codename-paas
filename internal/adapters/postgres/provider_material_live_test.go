@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"os"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,7 +27,9 @@ func failProviderAssertion(t *testing.T, name, format string, args ...any) {
 }
 
 func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
-	ctx, api := openFixture(t, API)
+	_, api := openFixture(t, API)
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
 	_, worker := openWorkFixture(t)
 	_, recovery := openFixture(t, Recovery)
 	setFixtureIssuance(t, ctx, recovery, false)
@@ -148,16 +149,16 @@ func checkIssuedAttemptReplay(t *testing.T, ctx context.Context, worker *Store, 
 	checkProviderApprovalDisconnect(t, ctx, worker, step, pid, first)
 	step.Fence, err = worker.AcquireProviderStep(ctx, step.Key)
 	requireOK(t, err)
-	first, returnedAt := checkDelayedProviderCommit(t, ctx, worker, step)
+	checkDelayedProviderCommit(t, ctx, worker, step)
+	step.Fence, err = worker.AcquireProviderStep(ctx, step.Key)
+	requireOK(t, err)
+	first, err = worker.BeginProviderMaterialAttempt(ctx, installation, step)
 	requireOK(t, err)
 	if first.Reissued {
 		t.Fatal("a proven unsent attempt prevented safe replay")
 	}
-	deadline, err := first.CheckSend(ctx)
+	_, err = first.CheckSend(ctx)
 	requireOK(t, err)
-	if remaining := deadline.Sub(returnedAt); remaining <= 0 || remaining > providerSendWindow-200*time.Millisecond {
-		failProviderAssertion(t, "DM2-deadline-300s", "delayed COMMIT returned an invalid send budget: %s", remaining)
-	}
 	_, err = worker.BeginProviderMaterialAttempt(ctx, installation, step)
 	var retry ports.ProviderMaterialRetry
 	if !errors.As(err, &retry) || !retry.At.Equal(first.AttemptStartedAt.Add(11*time.Minute)) {
@@ -269,7 +270,8 @@ func checkProviderApprovalWait(t *testing.T, ctx context.Context, worker *Store,
 }
 
 type delayedProviderCommit struct {
-	delayed atomic.Bool
+	committed chan struct{}
+	resume    chan struct{}
 }
 
 func (d *delayedProviderCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
@@ -280,28 +282,95 @@ func (d *delayedProviderCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 }
 
 func (d *delayedProviderCommit) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, result pgx.TraceQueryEndData) {
-	if result.Err == nil && ctx.Value(d) != nil && d.delayed.CompareAndSwap(false, true) {
-		time.Sleep(350 * time.Millisecond)
+	if result.Err != nil || ctx.Value(d) == nil {
+		return
 	}
+	select {
+	case <-d.committed:
+	default:
+		close(d.committed)
+	}
+	<-d.resume
 }
 
-func checkDelayedProviderCommit(t *testing.T, ctx context.Context, worker *Store, step ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, time.Time) {
+func checkDelayedProviderCommit(t *testing.T, ctx context.Context, worker *Store, step ports.ApprovedStepRef) {
 	t.Helper()
 	config := worker.pool.Config()
-	tracer := &delayedProviderCommit{}
+	tracer := &delayedProviderCommit{committed: make(chan struct{}), resume: make(chan struct{})}
+	defer func() {
+		select {
+		case <-tracer.resume:
+		default:
+			close(tracer.resume)
+		}
+	}()
 	config.ConnConfig.Tracer = tracer
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	requireOK(t, err)
 	t.Cleanup(pool.Close)
 	delayed := *worker
 	delayed.pool = pool
-	approved, err := delayed.BeginProviderMaterialAttempt(ctx, scopeA.Ref().InstallationID, step)
-	returnedAt := time.Now()
-	requireOK(t, err)
-	if !tracer.delayed.Load() {
-		t.Fatal("COMMIT delay was not injected")
+	type approvalResult struct {
+		material ports.ApprovedProviderMaterial
+		err      error
 	}
-	return approved, returnedAt
+	result := make(chan approvalResult, 1)
+	go func() {
+		approved, err := delayed.BeginProviderMaterialAttempt(ctx, scopeA.Ref().InstallationID, step)
+		result <- approvalResult{approved, err}
+	}()
+	select {
+	case <-tracer.committed:
+	case got := <-result:
+		t.Fatalf("approval finished without pausing COMMIT: %v", got.err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	committed := time.Now()
+	installation := scopeA.Ref().InstallationID
+	_, signer := openFixture(t, Signer)
+	requireOK(t, fixtureSignerIssuance(ctx, signer, installation, true))
+	admin, err := pgx.Connect(ctx, fixtureDSN(t, "test_admin"))
+	requireOK(t, err)
+	defer func() { _ = admin.Close(ctx) }()
+	defer clearFixtureHistoryLock(ctx, admin, installation)
+	time.Sleep(time.Until(committed.Add(providerSendWindow + 50*time.Millisecond)))
+	close(tracer.resume)
+	got := <-result
+	requireOK(t, got.err)
+	var blocked ports.ProviderSendBlocked
+	if _, err := got.material.CheckSend(ctx); !errors.As(err, &blocked) || blocked.PreviouslySent {
+		failProviderAssertion(t, "DM2-deadline-300s", "late COMMIT allowed a send or lost the unsent result: %v", err)
+	}
+	requireUnsentProviderAttempt(t, ctx, admin, step)
+}
+
+func fixtureSignerIssuance(ctx context.Context, signer *Store, installation ports.ID, locked bool) error {
+	return signer.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		var available bool
+		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('codename.trust:' || $1::uuid::text, 0))`,
+			postgresID(installation)).Scan(&available); err != nil {
+			return err
+		}
+		if !available {
+			return errors.New("approval retained the trust lock after commit")
+		}
+		if !locked {
+			return nil
+		}
+		if err := sqlgen.New(tx).BindInstallation(ctx, postgresID(installation)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE installations SET issuance_locked=true, issuance_lock_reason='cp-history-regressed' WHERE id=$1`,
+			postgresID(installation))
+		return err
+	})
+}
+
+func clearFixtureHistoryLock(ctx context.Context, admin *pgx.Conn, installation ports.ID) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	_, _ = admin.Exec(cleanup, "UPDATE codename.installations SET issuance_locked=false,issuance_lock_reason=NULL WHERE id=$1", postgresID(installation))
 }
 
 func checkProviderApprovalDisconnect(t *testing.T, ctx context.Context, worker *Store,
@@ -321,37 +390,14 @@ func checkProviderApprovalDisconnect(t *testing.T, ctx context.Context, worker *
 		t.Fatal("the send approval returned before the attempt was durably recorded")
 	}
 	_, signer := openFixture(t, Signer)
-	lock := func(locked bool) error {
-		return signer.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
-			var available bool
-			if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('codename.trust:' || $1::uuid::text, 0))`,
-				postgresID(installation)).Scan(&available); err != nil {
-				return err
-			}
-			if !available {
-				t.Fatal("approval retained the trust lock after commit")
-			}
-			if err := sqlgen.New(tx).BindInstallation(ctx, postgresID(installation)); err != nil {
-				return err
-			}
-			if !locked {
-				return nil
-			}
-			_, err := tx.Exec(ctx, `UPDATE installations SET issuance_locked=true, issuance_lock_reason='cp-history-regressed' WHERE id=$1`,
-				postgresID(installation))
-			return err
-		})
-	}
-	requireOK(t, lock(false))
+	requireOK(t, fixtureSignerIssuance(ctx, signer, installation, false))
 	var terminated bool
 	requireOK(t, admin.QueryRow(ctx, "SELECT pg_terminate_backend($1, 1000)", pid).Scan(&terminated))
 	if !terminated {
 		t.Fatal("could not terminate the approving backend")
 	}
-	defer func() {
-		_, _ = admin.Exec(context.WithoutCancel(ctx), "UPDATE codename.installations SET issuance_locked=false, issuance_lock_reason=NULL WHERE id=$1", postgresID(installation))
-	}()
-	requireOK(t, lock(true))
+	defer clearFixtureHistoryLock(ctx, admin, installation)
+	requireOK(t, fixtureSignerIssuance(ctx, signer, installation, true))
 	// Renew the pool so the probe can query PostgreSQL even though the approving session died.
 	worker.pool.Reset()
 	requireOK(t, worker.pool.Ping(ctx))
@@ -364,16 +410,19 @@ func checkProviderApprovalDisconnect(t *testing.T, ctx context.Context, worker *
 	if _, err := approval.CheckSend(ctx); !errors.As(err, &blocked) || blocked.PreviouslySent {
 		failProviderAssertion(t, "DM1-liveness-ignored", "disconnected approval permitted a send: %v", err)
 	}
+	requireUnsentProviderAttempt(t, ctx, admin, step)
+}
+
+func requireUnsentProviderAttempt(t *testing.T, ctx context.Context, admin *pgx.Conn, step ports.ApprovedStepRef) {
+	t.Helper()
 	var unsent bool
 	requireOK(t, admin.QueryRow(ctx, `SELECT s.provider_attempt IS NULL AND EXISTS (
-		SELECT FROM codename.domain_events e WHERE e.org_id=s.org_id AND e.event_type=$4 AND e.payload->>'operation'=$2::uuid::text)
+		SELECT FROM codename.domain_events e WHERE e.org_id=s.org_id AND e.event_type=$4 AND e.payload->>'operation'=$2::uuid::text AND e.payload->>'attempt'=$5::integer::text)
 		FROM codename.operation_steps s WHERE s.org_id=$1 AND s.operation_id=$2 AND s.step_no=$3`,
-		postgresID(step.Key.OrganizationID), postgresID(ports.ID(step.Key.OperationID)), step.Key.Step, providerUnsentType).Scan(&unsent))
+		postgresID(step.Key.OrganizationID), postgresID(ports.ID(step.Key.OperationID)), step.Key.Step, providerUnsentType, step.Fence.Attempt).Scan(&unsent))
 	if !unsent {
 		t.Fatal("the disconnected send was not durably recorded as unsent")
 	}
-	_, err = admin.Exec(ctx, "UPDATE codename.installations SET issuance_locked=false, issuance_lock_reason=NULL WHERE id=$1", postgresID(installation))
-	requireOK(t, err)
 }
 
 func TestProviderSendDeadline(t *testing.T) {
