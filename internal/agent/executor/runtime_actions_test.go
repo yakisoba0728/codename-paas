@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -120,13 +119,13 @@ func TestSignedEdgeRouteBinding(t *testing.T) {
 	wire.ProjectId = "00000000-0000-4000-8000-000000000014"
 	wire.EnvironmentId = "00000000-0000-4000-8000-000000000015"
 	wire.Input.GetApplyRoute().GroupId = (work.ID{15}).String()
-	wire.Input.GetApplyRoute().Profile = agentv1.RouteProfile_ROUTE_PROFILE_TUNNEL
+	wire.Input.GetApplyRoute().Profile = workcodec.TunnelProfile
 	digestFixture(t, wire)
 	envelope, err = binder.BindExposure(t.Context(), wire)
 	if err != nil {
 		t.Fatal(err)
 	}
-	action, ok := envelope.Action().(workcodec.EdgeRouteAction)
+	action, ok := envelope.Action().(work.EdgeRouteAction)
 	if !ok || action.Profile != "tunnel" || action.Intent.Hostname != "app.example.test" {
 		t.Fatalf("signed tunnel profile was lost: %+v", envelope.Action())
 	}

@@ -7,7 +7,6 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
-	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 type EdgeRenderer interface {
@@ -52,7 +51,7 @@ func (e EdgeRoutes) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope
 	if err != nil {
 		return runtime.Receipt{}, err
 	}
-	route, ok := envelope.Action().(workcodec.EdgeRouteAction)
+	route, ok := envelope.Action().(work.EdgeRouteAction)
 	if !ok {
 		return runtime.Receipt{}, errcode.AGENT003
 	}
@@ -93,7 +92,7 @@ func publishEdgePath(ctx context.Context, envelope runtime.VerifiedEnvelope, int
 	return renderer.Apply(ctx, envelope, prepared)
 }
 
-func withdrawEdgePath(ctx context.Context, envelope runtime.VerifiedEnvelope, route workcodec.EdgeRouteAction,
+func withdrawEdgePath(ctx context.Context, envelope runtime.VerifiedEnvelope, route work.EdgeRouteAction,
 	renderer, other EdgeRenderer) (runtime.RouteReceipt, error) {
 	if envelope.Key().Step == 3 || envelope.Key().Step == 4 {
 		if err := requireHealthyAlternate(ctx, other, route.Resource(), envelope.Key().Step == 3); err != nil {

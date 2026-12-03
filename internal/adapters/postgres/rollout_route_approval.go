@@ -70,26 +70,32 @@ func (db *tenantTx) approveDockerRouteShift(ctx context.Context, app, operation 
 	if err != nil {
 		return err
 	}
+	// Leave room for the full Kubernetes sequence in a mixed rollout.
+	const maxStagesPerPlacement = 8
+	placementCount := len(placements)
+	if placementCount > math.MaxInt32/maxStagesPerPlacement {
+		return errcode.RUN002
+	}
 	placements = slices.Clone(placements)
 	slices.SortFunc(placements, func(a, b pgtype.UUID) int { return bytes.Compare(a.Bytes[:], b.Bytes[:]) })
-	indexes, ordinals := make(map[pgtype.UUID]int), make(map[pgtype.UUID]int32)
-	for i, placement := range placements {
-		indexes[placement] = i
+	logicalSteps, ordinals := make(map[pgtype.UUID]int32), make(map[pgtype.UUID]int32)
+	logicalStep := int32(StageShift)
+	for _, placement := range placements {
+		logicalSteps[placement] = logicalStep
+		logicalStep += int32(rolloutStages)
 	}
 	// Normal release commands keep their historical step numbers. Additional
 	// route work is allocated beyond the normal steps and points back to Shift.
 	firstExtra := int64(work.FirstRolloutRouteStep)
-	if len(placements) > 1 {
-		// Leave room for the full Kubernetes sequence in a mixed rollout.
-		const maxStagesPerPlacement = 8
-		firstExtra = int64(len(placements)) * maxStagesPerPlacement
+	if placementCount > 1 {
+		firstExtra = int64(placementCount) * maxStagesPerPlacement
 	}
-	if firstExtra+int64(len(shifts)) > math.MaxInt32 {
+	if int64(len(shifts)) > math.MaxInt32-firstExtra {
 		return errcode.RUN002
 	}
 	extra := int32(firstExtra)
 	for _, shift := range shifts {
-		logical := int32(indexes[shift.placement]*int(rolloutStages) + int(StageShift))
+		logical := logicalSteps[shift.placement]
 		ordinal := ordinals[shift.placement]
 		var step pgtype.Int4
 		if ordinal > 0 || shift.profile == "tunnel" {

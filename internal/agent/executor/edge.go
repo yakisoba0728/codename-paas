@@ -60,7 +60,7 @@ func (b EdgeRouteBinder) BindExposure(ctx context.Context, wire *workcodec.Signe
 			return runtime.VerifiedEnvelope{}, workcodec.ErrWorkDenied
 		}
 	}
-	return runtime.BindVerifiedEnvelope(key, b.Target, action, work.Digest(wire.WorkDigest))
+	return work.BindVerifiedEnvelope(key, b.Target, action, work.Digest(wire.WorkDigest))
 }
 
 func (b EdgeRouteBinder) route(wire *workcodec.SignedEnvelope) (runtime.EdgeRoute, error) {

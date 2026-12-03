@@ -42,6 +42,17 @@ type RouteIntent struct {
 	Backends []ApprovedEndpoint
 }
 
+type EdgeRouteAction struct {
+	Intent  RouteIntent
+	Remove  bool
+	Profile string
+}
+
+func (r EdgeRouteAction) Kind() ActionKind         { return ActionApplyRoute }
+func (r EdgeRouteAction) Resource() ResourceRef    { return r.Intent.Resource }
+func (r EdgeRouteAction) RouteRemoval() bool       { return r.Remove }
+func (r EdgeRouteAction) RouteIntent() RouteIntent { return r.Intent }
+
 type ApprovedEndpoint struct {
 	Host   string
 	Port   uint16

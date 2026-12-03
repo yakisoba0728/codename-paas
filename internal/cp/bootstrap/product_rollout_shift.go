@@ -23,7 +23,7 @@ func (d productReleaseDispatch) shift(ctx context.Context, app rollout.Applicati
 	if err != nil && !errors.Is(err, errcode.RUN002) {
 		return err
 	}
-	if err != nil || uint32(len(shifts)) != step.Routes || cmd.RouteShiftIndex >= uint32(len(shifts)) {
+	if err != nil || uint64(len(shifts)) != uint64(step.Routes) || cmd.RouteShiftIndex >= step.Routes {
 		return d.settle(ctx, app, cmd, key, shiftFailure(cmd))
 	}
 	shift := shifts[cmd.RouteShiftIndex]
