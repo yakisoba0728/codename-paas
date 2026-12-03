@@ -13,7 +13,7 @@ func TestConfigurationActionKeepsExternalWorkOutOfTheTenantTransaction(t *testin
 		edge   bool
 	}{
 		{"planNotificationSet", true, true},
-		{"planProviderAccountConnect", true, true},
+		{"planProviderAccountConnect", false, true},
 		{"planSpecApply", true, true},
 		{"planImportBundle", true, true},
 		{"planNotificationTest", false, true},

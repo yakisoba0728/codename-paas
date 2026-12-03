@@ -76,8 +76,6 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	}
 	hierarchy := postgres.HierarchyActions{}
 	fleet := postgres.FleetPlans{}
-	hierarchy := postgres.HierarchyActions{}
-	fleet := postgres.FleetPlans{}
 	registry := &releasePlanRegistry{deployment: deployments, fleet: fleet, HierarchyActions: hierarchy,
 		edge: postgres.EdgeConfiguration{RouteTXT: releases.RouteTXT, RouteWork: agentwire.EncodeRouteWork}}
 	backing := postgres.NewPlanStore(releases.Identity, supplyEvaluator(registry.evaluate))
