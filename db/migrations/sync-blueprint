@@ -3,7 +3,9 @@ set -euo pipefail
 cd "$(dirname -- "$0")/../.."
 
 mode=${1:?sync 또는 check를 지정하세요.}
-blueprint=${2:?청사진 final/blueprint 경로를 지정하세요.}
+default_blueprint="$PWD/../final/blueprint"
+blueprint=${2:-${BLUEPRINT_DIR:-$default_blueprint}}
+manifest=db/migrations/blueprint.sha256
 case "$mode" in
     sync|check) ;;
     *) printf '알 수 없는 이관 방식 %s\n' "$mode" >&2; exit 2 ;;
@@ -22,16 +24,26 @@ for fixture in db-boundaries.sql db-lifecycle.sql db-registry.sql db-registry.ts
     targets+=("$verify/$fixture")
 done
 
-for source in "${sources[@]}"; do
-    if [[ ! -r "$source" ]]; then
-        printf '청사진 원천을 읽을 수 없습니다. %s\nBLUEPRINT_DIR에 final/blueprint 경로를 지정하고 같은 프로젝트의 review/ 픽스처를 제공하세요.\n' "$source" >&2
-        exit 1
-    fi
-done
+# A source checkout, when present, must be complete.
+if [[ $mode == sync || $blueprint != "$default_blueprint" || -e $blueprint || -L $blueprint ]]; then
+    for source in "${sources[@]}"; do
+        if [[ ! -f $source || ! -r $source ]]; then
+            printf '청사진 원천을 읽을 수 없습니다. %s\n' "$source" >&2
+            exit 1
+        fi
+    done
 
-for i in "${!sources[@]}"; do
-    if [[ $mode == sync ]] && ! cmp -s -- "${sources[i]}" "${targets[i]}"; then
-        cp -- "${sources[i]}" "${targets[i]}"
-    fi
-    cmp -- "${sources[i]}" "${targets[i]}"
-done
+    for i in "${!sources[@]}"; do
+        if [[ $mode == sync ]] && ! cmp -s -- "${sources[i]}" "${targets[i]}"; then
+            cp -- "${sources[i]}" "${targets[i]}"
+        fi
+        cmp -- "${sources[i]}" "${targets[i]}"
+    done
+fi
+
+if [[ $mode == sync ]]; then
+    sha256sum -- "${targets[@]}" > "$manifest"
+else
+    # Compare the exact list so removing entries cannot disable pin checks.
+    sha256sum -- "${targets[@]}" | diff -u -- "$manifest" -
+fi
