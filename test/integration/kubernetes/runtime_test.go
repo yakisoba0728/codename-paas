@@ -76,7 +76,7 @@ func TestRuntimeOnK3s(t *testing.T) {
 	deploy(t, executor, connector, config, placement)
 	if !t.Failed() && config.Profile == runtime.ProfileGateway {
 		t.Run("CT-LC-06 rolling restart", func(t *testing.T) {
-			placement.Resource = testRestart(t, executor, admin, restricted, config, placement)
+			placement.Resource = testRestart(t, admin, restricted, config, placement)
 		})
 	}
 	if !t.Failed() {

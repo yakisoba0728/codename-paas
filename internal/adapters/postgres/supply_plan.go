@@ -111,7 +111,7 @@ func decodeSupply[T any](raw json.RawMessage, build func(T) (supplyEffect, error
 
 func setSupplyTarget(review *PlanEvaluation, name string, generation int64) {
 	review.SubjectName = name
-	review.Resource.Resource.Generation = work.Generation(generation)
+	review.Resource.Resource.Generation = work.Generation(unsignedCounter(generation))
 }
 
 func supplyFingerprint(review *PlanEvaluation, value any) error {
@@ -195,7 +195,7 @@ func (tx *tenantTx) supplyCredential(ctx context.Context, ref *work.ID, purpose 
 }
 
 func (tx *tenantTx) planRegistry(ctx context.Context, id pgtype.UUID, input ports.SupplyRegistryPlan, review *PlanEvaluation) (supplyEffect, error) {
-	if _, valid := validate.RegistryRepository(input.Origin, input.Repository); !valid {
+	if _, err := validate.RegistryRepository(input.Origin, input.Repository); err != nil {
 		return nil, errcode.REQ006
 	}
 	pull, err := tx.supplyCredential(ctx, input.PullCredentialRef, "registry-pull")

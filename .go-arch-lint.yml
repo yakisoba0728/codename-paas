@@ -572,8 +572,6 @@ deps:
     - yaml
   postgres:
     mayDependOn:
-    - domain-observability
-    - domain-secrets
     - domain-releases
     - domain-placement
     - domain-inventory
