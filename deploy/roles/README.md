@@ -24,8 +24,9 @@
 제품 CLI의 역할 조립과 signer·worker·gateway의 영속 저장소 및 세션 포트 연결이 필요하다.
 
 API의 공급자 접수 소켓을 켜려면 `CODENAME_PROVIDER_MATERIAL_SOCKET`에 소켓 경로,
-`CODENAME_PROVIDER_MATERIAL_WORKER_UID`에 worker UID, `CODENAME_PROVIDER_MATERIAL_RECIPIENTS_FILE`에
-`connector`·`tailnet-join` 용도의 age 공개 수신 키를 담은 JSON 객체 파일 경로를 설정한다.
+`CODENAME_PROVIDER_MATERIAL_WORKER_UID`에 worker UID를 설정한다.
+API는 `CODENAME_SECRET_RECIPIENTS_FILE`이 가리키는 `/etc/codename/secret-recipients.json`을 읽는다.
+이 파일은 API UID가 소유하며 모드는 `0400`이다. 공급자 접수에는 이 파일의 `connector`·`tailnet-join` 공개 수신 키를 사용한다.
 
 비공개 OCI 아티팩트 검증은 API와 worker에 같은 `CODENAME_REGISTRY_INSPECTION_SOCKET`을 설정해 켠다.
 기본 배치 디렉터리는 `/run/codename/registry-inspection/`이다. API에는

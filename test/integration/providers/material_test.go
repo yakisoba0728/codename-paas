@@ -5,6 +5,7 @@ package providers_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -12,6 +13,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -49,8 +52,29 @@ func keysFor(t *testing.T, purpose ports.SecretPurpose) (*secrets.StorageKeyring
 	t.Helper()
 	identity, err := age.GenerateHybridIdentity()
 	requireOK(t, err)
-	ring, err := secrets.NewPublicKeyring(map[ports.SecretPurpose]string{purpose: identity.Recipient().String()})
+	recipient := identity.Recipient().String()
+	path := filepath.Join(t.TempDir(), "secret-recipients.json")
+	data, err := json.Marshal(map[ports.SecretPurpose]string{purpose: recipient, "registry-pull": recipient})
 	requireOK(t, err)
+	requireOK(t, os.WriteFile(path, data, 0o400))
+	t.Setenv("CODENAME_SECRET_RECIPIENTS_FILE", path)
+	keys, err := bootstrap.LoadAPIRecipients()
+	requireOK(t, err)
+	ring := keys.ForProviderIssuance()
+	if ring == nil {
+		t.Fatal("shared recipient file cannot configure issuer intake")
+	}
+	unrelated := ports.SealedProviderMaterial{
+		Version: ports.SecretVersionRef{Purpose: "registry-pull"},
+		Sealed:  ports.SealedValue{KeyID: sha256.Sum256([]byte(recipient)), Ciphertext: make([]byte, 40)},
+	}
+	if ring.CheckIssuedKey(unrelated) {
+		t.Fatal("provider path accepted the registry recipient in the shared file")
+	}
+	requireOK(t, os.Chmod(path, 0o600))
+	if _, err := bootstrap.LoadAPIRecipients(); err == nil {
+		t.Fatal("provider recipient file accepted a writable mode")
+	}
 	return ring, identity
 }
 

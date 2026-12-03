@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/hex"
 
+	"filippo.io/age"
+
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -47,6 +49,18 @@ func (r *StorageKeyring) sealProviderMaterial(approved ports.ApprovedProviderMat
 		return ports.SealedProviderMaterial{}, ErrSeal
 	}
 	return ports.SealedProviderMaterial{Version: ref, Sealed: ports.SealedValue{KeyID: digest, Ciphertext: payload.Data}}, nil
+}
+
+// ForProviderIssuance exposes only the public recipients for provider-issued values.
+func (r *StorageKeyring) ForProviderIssuance() *StorageKeyring {
+	if r == nil {
+		return nil
+	}
+	connector, join := r.active["connector"], r.active["tailnet-join"]
+	if connector == nil && join == nil {
+		return nil
+	}
+	return &StorageKeyring{active: map[ports.SecretPurpose]*age.HybridRecipient{"connector": connector, "tailnet-join": join}}
 }
 
 func (r *StorageKeyring) CheckIssuedKey(material ports.SealedProviderMaterial) bool {

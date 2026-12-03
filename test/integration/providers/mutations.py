@@ -82,6 +82,18 @@ MUTATIONS = {
         "internal/cp/bootstrap/provider_effects.go", "approved.Account != account || ", "",
         "TestProviderApprovalAndConnectorClaims",
     ),
+    "recipient-mode": (
+        "internal/cp/bootstrap/provider_socket.go",
+        'info.Mode().Perm() == 0o400',
+        'info.Mode().Perm()&0o077 == 0',
+        "TestCloudflareRotationLostResponseAndIntakeReplay",
+    ),
+    "recipient-purpose": (
+        "internal/adapters/secrets/provider.go",
+        'map[ports.SecretPurpose]*age.HybridRecipient{"connector": connector, "tailnet-join": join}',
+        'r.active',
+        "TestCloudflareRotationLostResponseAndIntakeReplay",
+    ),
     "version-binding": (
         "internal/adapters/secrets/store.go", "return append(binding, ref.VersionID[:]...)", "return binding",
         "TestCloudflareRotationLostResponseAndIntakeReplay",

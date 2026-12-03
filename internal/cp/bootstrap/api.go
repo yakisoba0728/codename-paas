@@ -299,11 +299,13 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		return err
 	}
 	key.Destroy()
-	stageSecret, err := configuredSupplySealer(store, stageMAC)
-	clear(stageMAC[:])
+	apiRecipients, err := LoadAPIRecipients()
 	if err != nil {
+		clear(stageMAC[:])
 		return err
 	}
+	stageSecret := supplySealer(store, stageMAC, apiRecipients)
+	clear(stageMAC[:])
 	planSecret := secretvalue.New(planKey[:])
 	clear(planKey[:])
 	defer planSecret.Destroy()
@@ -322,7 +324,7 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	config := APIConfig{ManagementAddress: env.address, ManagementOrigin: state.Origin,
 		BootstrapSocket: env.socket, AccessProfile: state.Profile, IsolationProfile: state.Isolation,
 		TLSTermination: env.termination, WebhookAddress: env.webhookAddress}
-	config.ProviderMaterial, err = configuredProviderMaterial(store, env.installation)
+	config.ProviderMaterial, err = configuredProviderMaterial(store, env.installation, apiRecipients)
 	if err != nil {
 		return err
 	}
@@ -383,6 +385,10 @@ func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) e
 }
 
 func readAPISecret(path string, limit int64) ([]byte, error) {
+	return readAPIFile(path, limit, nil)
+}
+
+func readAPIFile(path string, limit int64, authorize func(os.FileInfo) bool) ([]byte, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, errAPIConfiguration
 	}
@@ -398,6 +404,9 @@ func readAPISecret(path string, limit int64) ([]byte, error) {
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() < 1 || info.Size() > limit {
+		return nil, errAPIConfiguration
+	}
+	if authorize != nil && !authorize(info) {
 		return nil, errAPIConfiguration
 	}
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))

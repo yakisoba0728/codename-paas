@@ -11,7 +11,7 @@
 | 공통 HTTPS | 같은 출처의 리다이렉트도 거부, 미신뢰 CA와 SNI 이름 불일치 거부, 오류·구조화 로그·감사 입력의 합성 카나리와 파생 표현 검사 |
 | Pebble | 실제 ACME 디렉터리의 TLS 신뢰, Traefik HTTP-01 발급, WSS와 키 로그 비노출 |
 
-실제 역할 시험은 단계 행의 시각을 조정해 11분 경계를 확인한다. Traefik이 ACME 발급을 수행하며, Pebble 디렉터리를 읽는 별도 요청에서 공통 egress를 확인한다. 장시간 DNS 장애와 갱신 복구는 IR-5 라우팅 게이트의 `TestPebbleHTTP01Renewal`이 계속 확인한다.
+공급자 봉인 시험은 `CODENAME_SECRET_RECIPIENTS_FILE`에 섞인 공개 수신 키 중 `connector`·`tailnet-join`만 접수에 쓰이는지 확인한다. 실제 역할 시험은 단계 행의 시각을 조정해 11분 경계를 확인한다. Traefik이 ACME 발급을 수행하며, Pebble 디렉터리를 읽는 별도 요청에서 공통 egress를 확인한다. 장시간 DNS 장애와 갱신 복구는 IR-5 라우팅 게이트의 `TestPebbleHTTP01Renewal`이 계속 확인한다.
 
 ```sh
 go test -tags=integration -race -count=1 ./test/integration/providers
