@@ -274,7 +274,7 @@ func (f *fixture) cancel(t *testing.T) {
 	f.publish(t, n)
 	started := make(chan ports.LeaseFence, 1)
 	handler := operations.StepHandler{
-		Leases: f.worker, HolderID: holderA, RenewEvery: 180 * time.Millisecond,
+		Leases: f.worker, HolderID: holderA, RenewEvery: 600 * time.Millisecond,
 		Execute: func(ctx context.Context, fence ports.LeaseFence) (ports.StepReceipt, error) {
 			started <- fence
 			<-ctx.Done()
@@ -336,7 +336,7 @@ func TestCrashedConsumerChild(t *testing.T) {
 	kind := filepath.Base(*childConfig)
 	store, dispatcher, _ := openConsumer(t, t.Context(), dsn, kind)
 	handler := operations.StepHandler{
-		Leases: store, HolderID: holderA, RenewEvery: 100 * time.Millisecond,
+		Leases: store, HolderID: holderA, RenewEvery: 600 * time.Millisecond,
 		Execute: func(ctx context.Context, _ ports.LeaseFence) (ports.StepReceipt, error) {
 			<-ctx.Done()
 			return ports.StepReceipt{}, ctx.Err()
@@ -374,6 +374,9 @@ func (f *fixture) kill(t *testing.T) {
 		ports.ID(n.OperationID).String()).Scan(&renewed))
 	if !renewed {
 		t.Fatal("child did not retain the lease past the original expiry")
+	}
+	if count, state, attempt := f.jobs(t, n); count != 1 || state != "running" || attempt != 1 {
+		t.Fatalf("delivery was not running at SIGKILL: count=%d state=%s attempt=%d", count, state, attempt)
 	}
 	start := time.Now()
 	crash()
