@@ -3,6 +3,7 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -113,6 +114,7 @@ func reportCheckpointError(output io.Writer, err error) int {
 type checkpointLocalStore interface {
 	ReadCheckpointLocation(context.Context, work.ID) (recovery.CheckpointLocation, error)
 	ReadCheckpointHead(context.Context, work.ID) (recovery.Head, error)
+	ReadCheckpointBatch(context.Context, work.ID, uint64) (recovery.CheckpointBatch, error)
 	SaveCheckpointLocation(context.Context, work.ID, recovery.CheckpointLocation, string) error
 }
 
@@ -157,11 +159,19 @@ func (r checkpointLocal) set(ctx context.Context, command checkpointCommand, inp
 	location := recovery.CheckpointLocation{
 		Organization: credential.Organization, Endpoint: credential.Endpoint, Bucket: credential.Bucket, VerifiedAt: time.Now().UTC(),
 	}
-	fingerprint := sha256.Sum256(raw)
-	if err := r.Store.SaveCheckpointLocation(ctx, r.Installation, location, hex.EncodeToString(fingerprint[:8])); err != nil {
+	if err := r.Store.SaveCheckpointLocation(ctx, r.Installation, location, checkpointFingerprint(credential.checkpointCredentials)); err != nil {
 		return errors.Join(err, r.restoreCredential(previous))
 	}
 	return nil
+}
+
+func checkpointFingerprint(c checkpointCredentials) string {
+	digest := sha256.New()
+	for _, value := range []string{c.AccessKeyID, c.SecretKey, c.SessionToken} {
+		_, _ = io.WriteString(digest, value)
+		_, _ = digest.Write([]byte{0})
+	}
+	return hex.EncodeToString(digest.Sum(nil)[:8])
 }
 
 func (r checkpointLocal) restoreCredential(previous []byte) error {
@@ -249,8 +259,15 @@ func (r checkpointLocal) verifyEnd(ctx context.Context, remote *backup.S3, outpu
 		return nil
 	}
 	raw, err := remote.GetCheckpoint(ctx, end)
-	var entry recovery.Checkpoint
-	if err != nil || json.Unmarshal(raw, &entry) != nil || entry.Installation != r.Installation || entry.Head != head {
+	if err != nil {
+		return err
+	}
+	batch, err := r.Store.ReadCheckpointBatch(ctx, r.Installation, end-1)
+	if err != nil || len(batch.Entries) != 1 || batch.Entries[0].Head != head {
+		return errors.Join(recovery.ErrCheckpoint, err)
+	}
+	expected, err := json.Marshal(batch.Entries[0])
+	if err != nil || !bytes.Equal(raw, expected) {
 		return recovery.ErrCheckpoint
 	}
 	return nil

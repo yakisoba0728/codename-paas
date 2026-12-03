@@ -82,7 +82,7 @@ func checkpointRemoteFromFile(path string, uid int, installation work.ID, outbou
 	return openCheckpointRemote(outbound, credential)
 }
 
-func checkpointReplication(store *postgres.Store, installation work.ID, output io.Writer) *worker.CheckpointWorker {
+func checkpointReplication(ctx context.Context, store *postgres.Store, installation work.ID, output io.Writer) *worker.CheckpointWorker {
 	logger := log.New(output, slog.LevelInfo, redact.Redactor{})
 	outbound := egress.New()
 	return &worker.CheckpointWorker{
@@ -92,7 +92,7 @@ func checkpointReplication(store *postgres.Store, installation work.ID, output i
 		},
 		IsConflict: func(err error) bool { return errors.Is(err, backup.ErrObjectConflict) },
 		Watch: func(message string) {
-			logger.Write(context.Background(), slog.LevelInfo, message, log.Fields{Component: "worker"})
+			logger.Write(ctx, slog.LevelInfo, message, log.Fields{Component: "worker"})
 		},
 	}
 }
@@ -112,7 +112,7 @@ func runCheckpointWorkerRole(ctx context.Context, output io.Writer) int {
 		return checkpointWorkerError(output)
 	}
 	defer store.Close()
-	if err := checkpointReplication(store, installation, output).Run(ctx); err != nil {
+	if err := checkpointReplication(ctx, store, installation, output).Run(ctx); err != nil {
 		return checkpointWorkerError(output)
 	}
 	return 0

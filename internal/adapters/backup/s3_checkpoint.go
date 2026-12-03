@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
-	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 func (s *S3) VerifyCheckpointAccess(ctx context.Context) (deleteAllowed bool, err error) {
@@ -58,6 +59,7 @@ func (s *S3) CheckpointEnd(ctx context.Context) (uint64, error) {
 }
 
 type checkpointListing struct {
+	XMLName               xml.Name `xml:"ListBucketResult"`
 	IsTruncated           bool
 	NextContinuationToken string
 	Contents              []struct{ Key string }
@@ -79,18 +81,27 @@ func (s *S3) listCheckpoints(ctx context.Context, scope ports.ApprovedDestinatio
 }
 
 func (s *S3) presignCheckpointList(ctx context.Context, credentials aws.Credentials, token string) (*v4.PresignedHTTPRequest, error) {
-	request, err := http.NewRequestWithContext(ctx, "GET", s.config.Endpoint+"/"+s.config.Bucket, nil)
+	endpoint := s.config.Endpoint + "/" + s.config.Bucket
+	scope, err := ports.ApproveDestination(endpoint)
 	if err != nil {
 		return nil, ErrStorage
 	}
-	query := request.URL.Query()
+	target, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, ErrStorage
+	}
+	query := target.Query()
 	query.Set("list-type", "2")
 	query.Set("prefix", s.config.Prefix+"/checkpoints/")
 	query.Set("X-Amz-Expires", "60")
 	if token != "" {
 		query.Set("continuation-token", token)
 	}
-	request.URL.RawQuery = query.Encode()
+	target.RawQuery = query.Encode()
+	request, err := egress.RequestForSigning(ctx, scope, ports.BoundedRequest{Method: "GET", URL: target.String()})
+	if err != nil {
+		return nil, ErrStorage
+	}
 	url, headers, err := v4.NewSigner().PresignHTTP(ctx, credentials, request, "UNSIGNED-PAYLOAD", "s3", s.config.Region, time.Now(),
 		func(options *v4.SignerOptions) { options.DisableURIPathEscaping = true })
 	if err != nil {
