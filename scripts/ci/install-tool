@@ -10,7 +10,7 @@ entry=$(awk -F '|' -v name="$name" '$1 == "tool" && $2 == name { print $3 "|" $4
     exit 2
 }
 IFS='|' read -r package version <<<"$entry"
-compiler=$(awk -F '|' '$1 == "toolchain" && $2 == "go" { print $3 }' "$lock")
+compiler=$(scripts/ci/go-toolchain)
 export GOWORK=off GOTOOLCHAIN=local
 if [[ $(go env GOVERSION) != "$compiler" ]]; then
     printf '도구 설치에는 %s가 필요합니다.\n' "$compiler" >&2
