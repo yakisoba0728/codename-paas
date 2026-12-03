@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 cd "$(dirname "$0")/../.."
 
 name=${1:?도구 이름을 지정하세요.}

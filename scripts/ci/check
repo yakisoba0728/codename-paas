@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 cd "$(dirname "$0")/../.."
 export GOWORK=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly
 export PYTHONUTF8=1
