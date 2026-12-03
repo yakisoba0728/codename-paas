@@ -504,6 +504,34 @@ func TestUPF11ApplyGuards(t *testing.T) {
 			t.Fatalf("revert after the window closed during download: %v %s", err, state.active)
 		}
 	})
+	// C06 (R6DRO-007): a closed window refuses before any download, and the
+	// refusal names the window even when the prior release is no longer safe.
+	t.Run("revert-window-closed-before-download", func(t *testing.T) {
+		run, release, state, now := testCoordinator()
+		if err := run.Apply(t.Context(), release, false); err != nil {
+			t.Fatal(err)
+		}
+		*now = release.release.CompatibleUntil
+		view := countingView{releaseStub: release, downloads: new(int)}
+		if err := run.Revert(t.Context(), view); !errors.Is(err, ErrCompatibility) || *view.downloads != 0 {
+			t.Fatalf("revert after the window closed: %v (downloads %d)", err, *view.downloads)
+		}
+		view.release.MinSafeVersion = nextVersion
+		if err := run.Revert(t.Context(), view); !errors.Is(err, ErrCompatibility) || *view.downloads != 0 || state.active != nextVersion {
+			t.Fatalf("revert below the new minimum after the window closed: %v (downloads %d) %s", err, *view.downloads, state.active)
+		}
+	})
+}
+
+// countingView counts the binaries a coordinator downloads.
+type countingView struct {
+	releaseStub
+	downloads *int
+}
+
+func (v countingView) Download(ctx context.Context, version string, pin *update.Pin) ([]byte, error) {
+	*v.downloads++
+	return v.releaseStub.Download(ctx, version, pin)
 }
 
 // windowView closes the compatibility window while the prior binary downloads.

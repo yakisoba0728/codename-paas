@@ -22,6 +22,10 @@ import (
 
 const upgradeUsage = "usage: codename-server upgrade [--auto | --revert | --check [--sha256 DIGEST] | --reset-floor]"
 
+// upgradeConfig and upgradeState are the root-owned host paths; tests point
+// them at a private folder.
+var upgradeConfig, upgradeState = local.ConfigPath, local.StatePath
+
 type upgradeArgs struct {
 	auto, revert, check, resetFloor bool
 	digest                          string
@@ -67,17 +71,17 @@ func parseUpgrade(args []string) (upgradeArgs, error) {
 }
 
 func applyHostUpgrade(ctx context.Context, options upgradeArgs, output io.Writer) (result error) {
-	cfg, err := local.ReadConfig(local.ConfigPath)
+	cfg, err := local.ReadConfig(upgradeConfig)
 	if err != nil || (options.auto && !cfg.Auto) {
 		return err
 	}
-	unlock, err := update.Lock(local.StatePath)
+	unlock, err := update.Lock(upgradeState)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	if options.resetFloor {
-		return update.ResetFloor(local.StatePath, output)
+		return update.ResetFloor(upgradeState, output)
 	}
 	if err := local.PrepareRuntime(local.RuntimePath); err != nil {
 		return err
@@ -89,7 +93,7 @@ func applyHostUpgrade(ctx context.Context, options upgradeArgs, output io.Writer
 			}
 		}()
 	}
-	cfg.Repository.StateDir, cfg.Repository.Component = local.StatePath, update.Server
+	cfg.Repository.StateDir, cfg.Repository.Component = upgradeState, update.Server
 	fetch, err := egress.Downloads(egress.New(), cfg.Repository.Repository)
 	if err != nil {
 		return err
