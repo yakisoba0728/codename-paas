@@ -66,7 +66,10 @@ func (s workEvidenceStore) approvedEffect(ctx context.Context, tx *postgres.Sign
 	case postgres.StageDrain:
 		if len(evidence.Signature) != 0 {
 			retired, err := proposedRetirement(evidence.Input)
-			return retired, nil, err
+			if err != nil {
+				return retiredInstance{}, nil, trust.ErrDenied
+			}
+			return retired, nil, nil
 		}
 		retired, err := s.retiring(ctx, tx, evidence, nodeKey)
 		return retired, nil, err
@@ -82,7 +85,7 @@ func (s workEvidenceStore) approvedEffect(ctx context.Context, tx *postgres.Sign
 
 func (s workEvidenceStore) approveRestart(ctx context.Context, tx *postgres.SigningStepTx, evidence postgres.ManagedStepEvidence,
 	nodeKey [32]byte) error {
-	receipt, err := tx.PriorRestartReceipt(ctx, evidence)
+	receipt, err := tx.PriorRestartReceipt(ctx, evidence, sameRevisionPlacement(evidence))
 	if err != nil {
 		return err
 	}

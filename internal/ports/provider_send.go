@@ -21,7 +21,7 @@ func WithProviderSend(ctx context.Context, check ProviderSendCheck) context.Cont
 func ProviderSendContext(ctx context.Context) (context.Context, context.CancelFunc, error) {
 	check, ok := ctx.Value(providerSendKey{}).(ProviderSendCheck)
 	if !ok {
-		return ctx, func() {}, ctx.Err()
+		return ctx, func() {}, ProviderSendBlocked{}
 	}
 	deadline, err := check(ctx)
 	if err != nil {

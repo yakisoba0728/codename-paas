@@ -170,15 +170,27 @@ func RunProductFixtureDocker(ctx context.Context, args ...string) ([]byte, error
 
 // StartProductFixtureAgent starts the built agent for the product lifecycle tests.
 func StartProductFixtureAgent(ctx context.Context, binary, gateway string, env []string, output io.Writer) (*os.Process, func() error, error) {
-	if !filepath.IsAbs(binary) || filepath.Base(binary) != "codename-agent" || !strings.HasPrefix(gateway, "https://") {
+	if !strings.HasPrefix(gateway, "https://") {
 		return nil, nil, ErrPolicy
 	}
-	command, err := fixtureCommand(ctx, binary, []string{"--gateway", gateway})
+	return startProductFixtureAgent(ctx, binary, []string{"--gateway", gateway}, env, nil, output)
+}
+
+// StartProductFixtureEnrollment starts the built agent's enrollment command; the token reaches it on standard input only.
+func StartProductFixtureEnrollment(ctx context.Context, binary string, env []string, token io.Reader, output io.Writer) (*os.Process, func() error, error) {
+	return startProductFixtureAgent(ctx, binary, []string{"enroll"}, env, token, output)
+}
+
+func startProductFixtureAgent(ctx context.Context, binary string, args, env []string, input io.Reader, output io.Writer) (*os.Process, func() error, error) {
+	if !filepath.IsAbs(binary) || filepath.Base(binary) != "codename-agent" {
+		return nil, nil, ErrPolicy
+	}
+	command, err := fixtureCommand(ctx, binary, args)
 	if err != nil {
 		return nil, nil, err
 	}
 	command.Env = append(os.Environ(), env...)
-	command.Stdout, command.Stderr = output, output
+	command.Stdin, command.Stdout, command.Stderr = input, output, output
 	if err := command.Start(); err != nil {
 		return nil, nil, err
 	}

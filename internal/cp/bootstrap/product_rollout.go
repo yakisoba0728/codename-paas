@@ -108,6 +108,8 @@ func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Applicat
 			return d.settle(ctx, app, cmd, key, releases.Succeeded)
 		}
 		return d.issue(ctx, app, cmd, key, retiredInstance{Revision: cmd.Retiring.ID, Ordinal: cmd.PreviousOrdinal})
+	default:
+		return errcode.WORK001
 	}
 	return errcode.WORK001
 }

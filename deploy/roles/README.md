@@ -37,11 +37,11 @@ Unix 소켓 설정에는 절대 `Path`와 상대 프로세스의 `PeerUID`를 �
 
 | 역할 | 추가 설정 |
 | --- | --- |
-| worker | `WorkerPrincipal`, `WorkerSocket`. 체크포인트 복제를 함께 실행하려면 `CheckpointReplication`을 켠다. |
+| worker | `WorkerPrincipal`, `WorkerSocket`. 체크포인트 복제는 기본으로 함께 실행한다. 명시적으로 끄려면 `CheckpointReplication: false`를 지정한다. |
 | gateway | `Listen`은 7443 운영 리스너, `EnrollmentListen`은 7444 등록과 복귀 리스너의 주소다. `TLSCertificate`, `TLSKey`, `NodeCA`, `GatewaySocket`을 지정한다. `TLSKey`는 gateway 또는 root 소유이며 허용 권한은 최대 `0640`이다. |
 | signer | `SigningSeed`, `SigningKeyID`, `NodeCA`, `WorkerSocket`, `GatewaySocket`. 인증서 발급과 갱신용 `NodeCAKey`는 signer 소유 32바이트 Ed25519 seed 파일이다. 초기 등록 토큰을 검증하려면 발급자가 쓰는 용도별 MAC 키를 signer 읽기 전용 `EnrollmentTokenKey`에 두고, `EnrollmentLookupSocket`에 API 소켓 경로와 UID를 둔다. 인증서와 작업 서명 seed는 분리한다. |
 
-체크포인트 복제 전용 실행은 `CODENAME_CHECKPOINT_WORKER_ONLY=1`로 선택한다. 일반 worker는 River에서 승인된 작업을 수신한다.
+worker는 설치 ID, DB 자격 파일, 실행 주체를 역할 JSON에서 읽는다. worker 환경에서 `CODENAME_INSTALLATION_ID`, `CODENAME_DATABASE_DSN_FILE`, `CODENAME_WORKER_PRINCIPAL_ID`, `CODENAME_CHECKPOINT_WORKER_ONLY`를 제거한다. 백업 기능을 사용하려면 `CODENAME_BACKUP_PROBE_SOCKET`과 `CODENAME_BACKUP_API_UID`를 지정한다. `CODENAME_BACKUP_EXECUTOR_SOCKET`도 지정하면 같은 worker가 백업 River 큐를 처리한다.
 
 API 서비스는 `/etc/codename/api/environment`에 `CODENAME_INSTALLATION_ID`, `CODENAME_DATABASE_DSN_FILE`,
 `CODENAME_IDENTITY_KEY_FILE`, `CODENAME_MANAGEMENT_ADDRESS`, `CODENAME_BOOTSTRAP_SOCKET`을 설정한다.

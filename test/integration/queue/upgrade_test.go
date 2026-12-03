@@ -7,18 +7,18 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"flag"
 	"os"
-	osexec "os/exec"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/local/upgrade"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/update"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -164,11 +164,10 @@ func workloadProbe(t *testing.T) func() {
 
 var errInjectedDDL = errors.New("expand interrupted")
 
-func TestMain(m *testing.M) {
-	if point := os.Getenv("CN_UPGRADE_DRIVER"); point != "" {
-		os.Exit(driveUpgrade(point))
-	}
-	os.Exit(m.Run())
+var upgradeCrashDriver = flag.Bool("queue-upgrade-crash-driver", false, "run the upgrade crash driver")
+
+type upgradeCrashInput struct {
+	Point, Journal, RecoveryDSN, MigratorDSN string
 }
 
 // R6DRO-001 on the production SQL fence: a driver process is killed while it
@@ -184,20 +183,26 @@ func TestUPINV06TerminalAuditOnce(t *testing.T) {
 	fence := upgrade.DatabaseFence{Store: store, Installation: installation}
 	release := fixtureRelease{update.Release{Version: "v1.1.0", MinSafeVersion: installed, CompatibleUntil: time.Now().Add(time.Hour)}}
 	migrator := rawPool(t, f.ctx, f.dsns["migrator"], "migrator")
+	path := privateTestExecutable(t)
+	args := []string{"-test.run=^TestUpgradeCrashDriver$", "-queue-upgrade-crash-driver"}
+	driver, err := execargv.Approve(execargv.Policy{
+		Path: path, Directory: filepath.Dir(path), Timeout: 30 * time.Second, MaxOutput: 8192,
+		AllowArgs: func(candidate []string) bool { return slices.Equal(candidate, args) },
+	})
+	must(t, err)
 	for _, point := range []string{"insert", "record", "commit"} {
 		dir := t.TempDir()
 		must(t, os.Chmod(dir, 0o700))
 		journal := filepath.Join(dir, "transition.json")
-		driver := osexec.CommandContext(f.ctx, os.Args[0], "-test.run=^$")
-		driver.Env = append(os.Environ(), "CN_UPGRADE_DRIVER="+point, "CN_UPGRADE_JOURNAL="+journal,
-			"CN_UPGRADE_RECOVERY_DSN="+f.dsns["recovery"], "CN_UPGRADE_MIGRATOR_DSN="+f.dsns["migrator"])
-		var exit *osexec.ExitError
-		if output, err := driver.CombinedOutput(); !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
-			t.Fatalf("%s: the driver was not killed: %v %s", point, err, output)
+		input, err := json.Marshal(upgradeCrashInput{Point: point, Journal: journal,
+			RecoveryDSN: f.dsns["recovery"], MigratorDSN: f.dsns["migrator"]})
+		must(t, err)
+		if _, err := driver.Run(f.ctx, input, args...); !execargv.ExitedByKill(err) {
+			t.Fatalf("%s: the driver was not killed: %v", point, err)
 		}
 		run := upgrade.Coordinator{Host: &fileHost{upgradeHost: &upgradeHost{active: installed, migrator: migrator}, path: journal},
 			Fence: fence, Now: time.Now}
-		err := run.Apply(f.ctx, release, false)
+		err = run.Apply(f.ctx, release, false)
 		for deadline := time.Now().Add(10 * time.Second); errors.Is(err, upgrade.ErrInProgress) && time.Now().Before(deadline); {
 			time.Sleep(50 * time.Millisecond)
 			err = run.Apply(f.ctx, release, false)
@@ -230,29 +235,33 @@ func TestUPINV06TerminalAuditOnce(t *testing.T) {
 	}
 }
 
-// driveUpgrade applies a partial expand and kills itself at point while the
-// terminal event commits.
-func driveUpgrade(point string) int {
-	ctx := context.Background()
-	store, err := postgres.Open(ctx, os.Getenv("CN_UPGRADE_RECOVERY_DSN"), postgres.Recovery, 2)
-	if err != nil {
-		return 2
+func TestUpgradeCrashDriver(t *testing.T) {
+	if !*upgradeCrashDriver {
+		t.Skip("subprocess fixture")
 	}
-	config, err := pgxpool.ParseConfig(os.Getenv("CN_UPGRADE_MIGRATOR_DSN"))
+	var input upgradeCrashInput
+	if json.NewDecoder(os.Stdin).Decode(&input) != nil {
+		t.Fatal("invalid upgrade driver input")
+	}
+	ctx := t.Context()
+	store, err := postgres.Open(ctx, input.RecoveryDSN, postgres.Recovery, 2)
 	if err != nil {
-		return 2
+		t.Fatal("could not open the recovery store")
+	}
+	defer store.Close()
+	config, err := pgxpool.ParseConfig(input.MigratorDSN)
+	if err != nil {
+		t.Fatal("invalid migrator configuration")
 	}
 	config.ConnConfig.RuntimeParams["role"] = "codename_migrator"
 	config.ConnConfig.RuntimeParams["search_path"] = "codename,pg_catalog"
 	migrator, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		return 2
-	}
-	host := &fileHost{upgradeHost: &upgradeHost{active: installed, migrator: migrator}, path: os.Getenv("CN_UPGRADE_JOURNAL"), kill: point}
+	must(t, err)
+	defer migrator.Close()
+	host := &fileHost{upgradeHost: &upgradeHost{active: installed, migrator: migrator}, path: input.Journal, kill: input.Point}
 	run := upgrade.Coordinator{Host: host, Fence: upgrade.DatabaseFence{Store: store, Installation: installation}, Now: time.Now}
 	release := fixtureRelease{update.Release{Version: "v1.1.0", MinSafeVersion: installed, CompatibleUntil: time.Now().Add(time.Hour)}}
-	fmt.Fprintln(os.Stderr, run.Apply(ctx, release, false))
-	return 3
+	t.Fatalf("upgrade returned before the crash: %v", run.Apply(ctx, release, false))
 }
 
 // fileHost keeps upgradeHost's journal in a file that outlives a killed
@@ -277,21 +286,22 @@ func (h *fileHost) Load() (upgrade.Journal, error) {
 func (h *fileHost) Save(j upgrade.Journal) error {
 	recorded := j.Attempt.FinishXact != 0
 	if (h.kill == "insert" && recorded) || (h.kill == "commit" && j.Attempt == (upgrade.Attempt{})) {
-		die()
+		killUpgradeDriver()
 	}
 	raw, err := json.Marshal(j)
 	if err == nil {
 		err = update.WriteFile(h.path, raw, 0o600)
 	}
 	if h.kill == "record" && recorded {
-		die()
+		killUpgradeDriver()
 	}
 	return err
 }
 
-func die() {
-	_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
-	select {}
+func killUpgradeDriver() {
+	if process, err := os.FindProcess(os.Getpid()); err == nil {
+		_ = process.Kill()
+	}
 }
 
 // upgradeHost applies part of an expand through the migrator role and then

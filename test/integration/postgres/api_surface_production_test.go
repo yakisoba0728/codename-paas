@@ -211,6 +211,10 @@ func (s *surfaces) seedTailnetOperation(t *testing.T, keys *secrets.StorageKeyri
 (org_id,id,name,provider_type,provider_account_id,credential_version_id,active,scope_verified_at)
 VALUES($1,$2,'tailnet-claim-fixture','tailscale','example.test',$3,true,now())`, s.orgID(), account, credential.VersionID)
 	require(t, err)
+	// A server plan only accepts a tailnet account that owns the server tag.
+	_, err = s.admin.Exec(s.ctx, "INSERT INTO codename.provider_tailnet_tags(org_id,account_id,tag) VALUES($1,$2,'tag:codename-server')",
+		s.orgID(), account)
+	require(t, err)
 	body := server.ServerPlan{Name: "tailnet-claim-target", ProviderAccountRef: new(server.UID(account)),
 		Spec: server.ServerSpec{Network: server.PrivateNetwork{Provider: "tailscale"}, Roles: []server.AgentRole{"workload"}}}
 	plan := s.plan(t, s.org+"/servers/plan", s.token, body, 201)
@@ -222,6 +226,10 @@ VALUES($1,$2,'tailnet-claim-fixture','tailscale','example.test',$3,true,now())`,
 (org_id,id,server_id,account_id,operation_id,token_version_id,expires_at)
 VALUES($1,$2,$3,$4,$5,$6,now() + interval '2 minutes')`,
 		s.orgID(), newFixtureID(t), node, account, work.ID(op.Metadata.Uid), version.VersionID)
+	require(t, err)
+	// The worker closes the server operation once it has issued the join key.
+	_, err = s.admin.Exec(s.ctx, "UPDATE codename.operations SET phase='Succeeded', finished_at=clock_timestamp() WHERE org_id=$1 AND id=$2",
+		s.orgID(), work.ID(op.Metadata.Uid))
 	require(t, err)
 	return node, model.OperationID(op.Metadata.Uid)
 }

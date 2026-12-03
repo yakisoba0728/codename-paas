@@ -35,7 +35,7 @@ linters:
             - pkg: os/exec$
               desc: 고정 실행 경계만 사용한다.
         network:
-          files: ["$all", "!${config-path}/internal/transport/{egress,agentwire}/**", "!${config-path}/internal/cp/{rest,gateway}/**", "!${config-path}/internal/client/rest/**", "!${config-path}/internal/adapters/buildkit/events_linux.go", "!${config-path}/test/e2e/revisionfixture/main.go", "!$test"]
+          files: ["$all", "!${config-path}/internal/transport/{egress,agentwire}/**", "!${config-path}/internal/cp/{rest,gateway}/**", "!${config-path}/internal/client/rest/**", "!${config-path}/test/e2e/revisionfixture/main.go", "!$test"]
           deny:
             - pkg: net/http$
               desc: 허가된 전송 경계를 사용한다.
@@ -54,15 +54,12 @@ linters:
             - "!${config-path}/cmd/{codename,codename-agent,codename-server}/main.go"
             - "!${config-path}/internal/adapters/backup/{postgres,watermark}_linux.go"
             - "!${config-path}/internal/adapters/docker/state.go"
-            - "!${config-path}/internal/adapters/buildkit/{admission,events_linux,events_linux_test}.go"
+            - "!${config-path}/internal/adapters/buildkit/{disk,netfilter}_linux.go"
             - "!${config-path}/internal/{agent/secretfiles/volume.go,agent/spool/snapshot.go}"
             - "!${config-path}/internal/client/{bootstrap/ownership_unix.go,rest/request.go}"
             - "!${config-path}/internal/cp/{bootstrap/signer.go,local/bootstrap/socket_linux.go,local/recovery/checkpoint_credential.go}"
-            - "!${config-path}/internal/cp/bootstrap/secret_key_files.go"
             - "!${config-path}/internal/cp/bootstrap/secret_keys_unix.go"
             - "!${config-path}/internal/cp/bootstrap/secret_keys_test.go"
-            - "!${config-path}/internal/cp/bootstrap/{recovery_database_files,rotate_secret_key_linux}.go"
-            - "!${config-path}/internal/cp/local/roleexec/roleexec_unix.go"
             - "!${config-path}/internal/platform/{config/flags_unix.go,execargv/process_unix.go,validate/owner_unix.go}"
             - "!${config-path}/internal/platform/update/store.go"
             - "!${config-path}/internal/testkit/live.go"
@@ -152,15 +149,15 @@ linters:
         path: '^internal/adapters/backup/(postgres|watermark)_linux\.go$'
         text: '원시 파일 호출은 지정 파일 경계'
       - linters: [forbidigo]
-        path: '^internal/adapters/buildkit/events_linux\.go$'
+        path: '^internal/adapters/buildkit/netfilter_linux\.go$'
         text: '원시 소켓 호출은 지정 소켓 경계'
         source: 'unix\.(Socket\(unix\.AF_NETLINK,.*unix\.NETLINK_NETFILTER\)|Bind\(fd, &unix\.SockaddrNetlink|Recvmsg\(fd, buffer, nil, 0\))'
       - linters: [forbidigo]
-        path: '^internal/adapters/buildkit/events_linux\.go$'
+        path: '^internal/adapters/buildkit/netfilter_linux\.go$'
         text: '원시 파일 호출은 지정 파일 경계'
-        source: 'unix\.Close\((fd|nft)\)'
+        source: 'unix\.Close\(fd\)'
       - linters: [forbidigo]
-        path: '^internal/adapters/buildkit/admission\.go$'
+        path: '^internal/adapters/buildkit/disk_linux\.go$'
         text: '원시 파일 호출은 지정 파일 경계'
         source: 'unix\.Statfs\(path, &stats\)'
       - linters: [forbidigo]
@@ -176,7 +173,7 @@ linters:
         path: '^internal/cp/local/(bootstrap/socket_linux|recovery/checkpoint_credential)\.go$'
         text: '원시 파일 호출은 지정 파일 경계'
       - linters: [forbidigo]
-        path: '^internal/(platform/update/store|cp/bootstrap/rotate_secret_key_linux)\.go$'
+        path: '^internal/(platform/update/store|cp/bootstrap/secret_keys_unix)\.go$'
         text: '원시 파일 호출은 지정 파일 경계'
         source: 'syscall\.Flock\(int\(lock\.Fd\(\)\), syscall\.LOCK_EX\|syscall\.LOCK_NB\)'
       - linters: [forbidigo]

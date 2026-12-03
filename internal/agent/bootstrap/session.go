@@ -120,10 +120,14 @@ func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.J
 }
 
 func (c sessionConfig) valid() bool {
+	return c.scoped() && c.AgentID != (work.ID{}) && c.EnrollmentGeneration != 0
+}
+
+// scoped holds for the installation scope and trust anchors that exist before the node is enrolled.
+func (c sessionConfig) scoped() bool {
 	key, err := hex.DecodeString(c.SigningPublicKey)
 	return (c.EnrollmentAddress == "") == (c.ReturnDirectory == "") && err == nil && len(key) == ed25519.PublicKeySize && c.SigningKeyID != "" &&
-		c.InstallationID != (work.ID{}) && c.OrganizationID != (work.ID{}) &&
-		c.AgentID != (work.ID{}) && c.TargetID != (work.ID{}) && c.EnrollmentGeneration != 0 && c.TrustGeneration != 0
+		c.InstallationID != (work.ID{}) && c.OrganizationID != (work.ID{}) && c.TargetID != (work.ID{}) && c.TrustGeneration != 0
 }
 
 func (c sessionConfig) pinnedCA() (*x509.Certificate, [sha256.Size]byte, error) {

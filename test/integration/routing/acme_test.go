@@ -207,7 +207,7 @@ func (l *lab) loadIssuer(pebble testcontainers.Container) *x509.CertPool {
 	return roots
 }
 
-func (l *lab) startACMETraefik(bridge string) (testcontainers.Container, string) {
+func (l *lab) startACMETraefik(bridge string, agentAPI bool) (testcontainers.Container, string) {
 	l.t.Helper()
 	root := l.t.TempDir()
 	dynamic := filepath.Join(root, "dynamic")
@@ -215,7 +215,7 @@ func (l *lab) startACMETraefik(bridge string) (testcontainers.Container, string)
 	writeConfig(l.t, root, "acme.json", "{}")
 	edge := l.container("acme-edge", bridge, l.image, []string{
 		"--entrypoints.challenge.address=:5002", "--entrypoints.public.address=:8443",
-		"--providers.file.directory=/dynamic", "--api.insecure=true", "--entrypoints.traefik.address=127.0.0.1:9000", "--log.level=INFO",
+		"--providers.file.directory=/dynamic", "--api.insecure=true", managementEntryPoint(agentAPI), "--log.level=INFO",
 		"--certificatesresolvers.pebble.acme.email=acme@r5b.test",
 		"--certificatesresolvers.pebble.acme.caserver=https://pebble:14000/dir",
 		"--certificatesresolvers.pebble.acme.storage=/storage/acme.json",
@@ -237,7 +237,7 @@ func (l *lab) startACMETraefik(bridge string) (testcontainers.Container, string)
 
 func (l *lab) startACMEEdge(bridge string, issuer *x509.CertPool) (testcontainers.Container, *traefik.Renderer, acmeProbe, string) {
 	l.t.Helper()
-	edge, root := l.startACMETraefik(bridge)
+	edge, root := l.startACMETraefik(bridge, false)
 	transport := &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{
 		MinVersion: tls.VersionTLS12, RootCAs: issuer, ServerName: acmeHost,
 	}}

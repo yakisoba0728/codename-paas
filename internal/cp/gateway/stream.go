@@ -169,6 +169,7 @@ type live struct {
 	checkpoint *agentwire.HelloResult
 	mode       agentwire.ObservationMode
 	inventory  *inventorySession
+	resources  *resourceReports
 }
 
 func (l live) scope() Scope {
@@ -203,6 +204,7 @@ type relayState struct {
 	started       bool
 	leaseSequence uint64
 	inventory     inventorySession
+	resources     resourceReports
 }
 
 func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
@@ -210,7 +212,7 @@ func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
 	frames, stopped := receive(ctx, s)
 	defer func() { cancel(); _ = s.transport.stopRead(); <-stopped }()
 	var state relayState
-	l.inventory = &state.inventory
+	l.inventory, l.resources = &state.inventory, &state.resources
 	defer g.flushInventoryDrops(ctx, l, &state.inventory)
 	for {
 		select {
@@ -321,6 +323,9 @@ func (g *Gateway) handleFrame(ctx context.Context, s stream, l live, frame agent
 		}
 		if workloadEvidencePeer(l) {
 			return g.recordWorkloadEvidence(ctx, s, l, message, time.Now())
+		}
+		if agentwire.KubernetesInventoryPeer(l.peer.Identity) {
+			return g.recordResourceObservation(ctx, s, l, message, time.Now())
 		}
 		return g.Relay.Observe(ctx, l.scope(), message)
 	case *agentwire.SealingKeyRotationRequest:

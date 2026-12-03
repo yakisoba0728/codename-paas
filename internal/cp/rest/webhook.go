@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -29,14 +30,15 @@ func webhookRouter(receive ReceiveWebhook) http.Handler {
 	router.NotFound(notFound)
 	router.MethodNotAllowed(notFound)
 	if receive != nil {
-		router.Post(webhookPath, newWebhookLimiter().serve(rawWebhook(receive)))
+		limiter := newWebhookLimiter()
+		router.Post(webhookPath, limiter.serve(rawWebhook(limiter.process(receive), webhookBodyTimeout)))
 	}
 	return router
 }
 
-func rawWebhook(receive ReceiveWebhook) http.HandlerFunc {
+func rawWebhook(receive ReceiveWebhook, bodyTimeout time.Duration) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		delivery, err := readGitHubDelivery(w, r)
+		delivery, err := readGitHubDelivery(w, r, bodyTimeout)
 		if err != nil {
 			writeProblem(w, r, err)
 			return
@@ -55,7 +57,7 @@ func rawWebhook(receive ReceiveWebhook) http.HandlerFunc {
 	}
 }
 
-func readGitHubDelivery(w http.ResponseWriter, r *http.Request) (ports.GitHubDelivery, error) {
+func readGitHubDelivery(w http.ResponseWriter, r *http.Request, bodyTimeout time.Duration) (ports.GitHubDelivery, error) {
 	var delivery ports.GitHubDelivery
 	headers := r.Header
 	if len(headers.Values("Content-Type")) != 1 || len(headers.Values("Content-Encoding")) != 0 {
@@ -88,12 +90,17 @@ func readGitHubDelivery(w http.ResponseWriter, r *http.Request) (ports.GitHubDel
 	if _, err := hex.DecodeString(text); err != nil {
 		return delivery, errcode.REQ001
 	}
-	return readGitHubBody(w, r, delivery)
+	return readGitHubBody(w, r, delivery, bodyTimeout)
 }
 
-func readGitHubBody(w http.ResponseWriter, r *http.Request, delivery ports.GitHubDelivery) (ports.GitHubDelivery, error) {
+func readGitHubBody(w http.ResponseWriter, r *http.Request, delivery ports.GitHubDelivery, timeout time.Duration) (ports.GitHubDelivery, error) {
 	if r.ContentLength > supply.MaxWebhookBytes {
 		return delivery, errcode.REQ003
+	}
+	// A sender that stalls its body loses the connection well before the request budget ends.
+	// The server lifts the deadline once the body is complete, so it does not cut processing short.
+	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		return delivery, errcode.PLATFORM001
 	}
 	limited := http.MaxBytesReader(w, r.Body, supply.MaxWebhookBytes)
 	defer func() { _ = limited.Close() }()

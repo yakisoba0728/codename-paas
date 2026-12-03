@@ -272,9 +272,12 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string) {
 	}
 	workerUID, gatewayUID, apiUID := 21001, 21002, 21003
 	f.mkdir("ipc", os.ModeSetgid|0o750)
+	f.mkdir("backup-probe", os.ModeSetgid|0o750)
 	f.mkdir("enrollment-lookup", os.ModeSetgid|0o750)
 	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
 		strconv.Itoa(apiUID), "/lab/enrollment-lookup")
+	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
+		strconv.Itoa(workerUID), "/lab/backup-probe")
 	f.startRole("signer", signerUID, group, r2Config{
 		"SigningSeed": "/private/work.seed", "NodeCAKey": "/private/node-ca.seed", "SigningKeyID": "work-test", "NodeCA": "/ca.pem",
 		"EnrollmentTokenKey":     "/private/enrollment-token.key",
@@ -291,7 +294,13 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string) {
 	for key, value := range extra {
 		worker[key] = value
 	}
-	f.startRole("worker", workerUID, group, worker, append([]string{"-v", f.root + "/ipc:/sockets:ro"}, mounts...)...)
+	f.startRole("worker", workerUID, group, worker, append([]string{"-v", f.root + "/ipc:/sockets:ro",
+		"-v", f.root + "/backup-probe:/probe", "-e", "CODENAME_BACKUP_PROBE_SOCKET=/probe/backup.sock",
+		"-e", "CODENAME_BACKUP_API_UID=" + strconv.Itoa(apiUID)}, mounts...)...)
+	f.wait("backup probe on the deployment worker", func() bool {
+		info, err := os.Stat(filepath.Join(f.root, "backup-probe/backup.sock"))
+		return err == nil && info.Mode()&os.ModeSocket != 0
+	})
 	// The fixture bind mount exposes the TLS key only to the gateway process.
 	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
 		strconv.Itoa(gatewayUID), "/lab/gateway.key")
@@ -435,9 +444,16 @@ func (f *r2Fixture) startR2Agent(rt r2Config, expiredReturn bool) func() {
 		session["ReturnDirectory"] = filepath.Join(f.root, "return")
 	}
 	f.write("session.json", must(json.Marshal(session)), 0o600)
-	logFile := must(os.OpenFile(filepath.Join(f.root, "agent.log"), os.O_CREATE|os.O_RDWR, 0o600))
-	env := []string{"CODENAME_AGENT_SESSION_CONFIG=" + filepath.Join(f.root, "session.json"),
-		"CODENAME_AGENT_RUNTIME_CONFIG_JSON=" + string(must(json.Marshal(rt)))}
+	return f.runAgent(filepath.Join(f.root, "session.json"), rt, filepath.Join(f.root, "agent.log"))
+}
+
+// runAgent starts the shipped agent with the supplied runtime and session configurations.
+func (f *r2Fixture) runAgent(session string, runtime r2Config, log string) func() {
+	f.t.Helper()
+	logFile := must(os.OpenFile(log, os.O_CREATE|os.O_RDWR, 0o600))
+	env := []string{"CODENAME_AGENT_SESSION_CONFIG=" + session,
+		"CODENAME_AGENT_RUNTIME_CONFIG_JSON=" + string(must(json.Marshal(runtime)))}
+
 	process, wait, err := execargv.StartProductFixtureAgent(f.ctx, filepath.Join(f.root, "codename-agent"), "https://"+f.gateway, env, logFile)
 	check(f.t, err)
 	stop := sync.OnceFunc(func() {
@@ -445,7 +461,7 @@ func (f *r2Fixture) startR2Agent(rt r2Config, expiredReturn bool) func() {
 		_ = wait()
 		check(f.t, logFile.Close())
 		if f.t.Failed() {
-			f.t.Logf("codename-agent: %s", f.source(filepath.Join(f.root, "agent.log")))
+			f.t.Logf("codename-agent: %s", f.source(log))
 		}
 	})
 	f.t.Cleanup(stop)

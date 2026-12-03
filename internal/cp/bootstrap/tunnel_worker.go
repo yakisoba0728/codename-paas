@@ -37,11 +37,12 @@ type TunnelConnectorRuntime interface {
 }
 
 type TunnelWorkerDependencies struct {
-	Keys       *secrets.StorageKeyring
-	Connectors TunnelConnectorRuntime
-	Egress     ports.Egress
-	Materials  ports.ProviderMaterialIntake
-	Finalizer  ports.ProviderTunnelFinalizer
+	currentKeys func() *secrets.StorageKeyring
+	Keys        *secrets.StorageKeyring
+	Connectors  TunnelConnectorRuntime
+	Egress      ports.Egress
+	Materials   ports.ProviderMaterialIntake
+	Finalizer   ports.ProviderTunnelFinalizer
 }
 
 type TunnelWorker struct {
@@ -53,6 +54,9 @@ type TunnelWorker struct {
 }
 
 func (w TunnelWorker) Handle(ctx context.Context, notice ports.DispatchNotice) error {
+	if w.currentKeys != nil {
+		w.Keys = w.currentKeys()
+	}
 	key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID,
 		Step: notice.Step, TrustGeneration: notice.TrustGeneration, HolderID: w.Holder}
 	state, err := w.Store.TunnelWorkStep(ctx, key)
@@ -65,7 +69,9 @@ func (w TunnelWorker) Handle(ctx context.Context, notice ports.DispatchNotice) e
 		}
 		return w.Next(ctx, notice)
 	}
-	if w.Finalizer == nil || w.Keys == nil || w.Egress == nil || w.Materials == nil || w.Connectors == nil {
+	// A possibly lost token is invalidated at the provider even while no edge
+	// executor is connected; only the connector hand-over waits for the edge.
+	if w.Finalizer == nil || w.Keys == nil || w.Egress == nil || w.Materials == nil || (w.Connectors == nil && !state.IssuancePending) {
 		return edgeWorkerPending{}
 	}
 	if state.Complete {
@@ -74,7 +80,11 @@ func (w TunnelWorker) Handle(ctx context.Context, notice ports.DispatchNotice) e
 		}
 		return nil
 	}
+	edge := w.Connectors != nil
 	if connector, ok := w.Connectors.(interface{ Accepts(ports.ID, ports.ID) bool }); ok && !connector.Accepts(key.OrganizationID, state.Group) {
+		edge = false
+	}
+	if !edge && !state.IssuancePending {
 		return edgeWorkerPending{}
 	}
 	if !state.RetryPending {
@@ -90,10 +100,10 @@ func (w TunnelWorker) Handle(ctx context.Context, notice ports.DispatchNotice) e
 	if err != nil {
 		return err
 	}
-	return w.execute(ctx, lease)
+	return w.execute(ctx, lease, edge)
 }
 
-func (w TunnelWorker) execute(ctx context.Context, lease ports.LeaseFence) error {
+func (w TunnelWorker) execute(ctx context.Context, lease ports.LeaseFence, edge bool) error {
 	bounded, cancel := context.WithDeadline(ctx, lease.ExpiresAt)
 	defer cancel()
 	work, ready, err := w.Store.BeginTunnelWork(bounded, lease)
@@ -106,10 +116,13 @@ func (w TunnelWorker) execute(ctx context.Context, lease ports.LeaseFence) error
 	var count int32
 	var effectErr error
 	err = w.Keys.WithProviderVersion(scope, work.Credential, work.Payload, func(value secretvalue.Value) error {
-		count, effectErr = w.act(bounded, step, work, value)
+		count, effectErr = w.act(bounded, step, work, value, edge)
 		return nil
 	})
 	err = errors.Join(err, effectErr)
+	if errors.Is(err, edgeWorkerPending{}) {
+		return edgeWorkerPending{}
+	}
 	var delayed ports.ProviderMaterialRetry
 	if errors.As(err, &delayed) {
 		if holdErr := w.Store.HoldProviderRetry(ctx, lease, delayed); holdErr != nil {
@@ -161,10 +174,10 @@ func retryableProviderFailure(err error) bool {
 	return errors.As(err, &retry) && retry.Retryable()
 }
 
-func (w TunnelWorker) act(ctx context.Context, step ports.ApprovedStepRef, work postgres.TunnelWork, token secretvalue.Value) (int32, error) {
+func (w TunnelWorker) act(ctx context.Context, step ports.ApprovedStepRef, work postgres.TunnelWork, token secretvalue.Value, edge bool) (int32, error) {
 	if runtime, ok := w.Connectors.(interface {
 		Check(context.Context, ports.ApprovedStepRef, postgres.TunnelWork) error
-	}); ok {
+	}); ok && edge {
 		if err := runtime.Check(ctx, step, work); err != nil {
 			return 0, err
 		}
@@ -199,7 +212,7 @@ func (w TunnelWorker) act(ctx context.Context, step ports.ApprovedStepRef, work 
 		binding.Ref = ports.ProviderTunnelRef(remote.String())
 		return w.observeConnectors(ctx, step, work, tunnel, binding)
 	case "planTunnelRotate":
-		return w.rotate(ctx, step, work, client, tunnel, binding, issued)
+		return w.rotate(ctx, step, work, client, tunnel, binding, issued, edge)
 	case "planTunnelDelete":
 		return 0, w.remove(ctx, step, work, tunnel, binding)
 	default:
@@ -235,9 +248,15 @@ func workIDFromRemote(remote ports.ProviderTunnelRef) (ports.ID, error) {
 }
 
 func (w TunnelWorker) rotate(ctx context.Context, step ports.ApprovedStepRef, work postgres.TunnelWork, client *cloudflare.Client,
-	tunnel *cloudflare.Tunnel, binding cloudflare.TunnelBinding, issued IssuedMaterial) (int32, error) {
+	tunnel *cloudflare.Tunnel, binding cloudflare.TunnelBinding, issued IssuedMaterial, edge bool) (int32, error) {
 	if err := issued.RotateConnector(client, work.Tunnel, binding)(ctx, step); err != nil {
 		return 0, err
+	}
+	if !edge {
+		if err := w.Store.ReleaseLocalStep(ctx, step.Fence); err != nil {
+			return 0, err
+		}
+		return 0, edgeWorkerPending{}
 	}
 	if work.Compromised && !work.ConnectionsRetired {
 		if err := tunnel.DisconnectOwned(ctx, binding.Ref, binding.Owner, ""); err != nil {

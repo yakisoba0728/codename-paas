@@ -681,7 +681,7 @@ def hand_over(gate, files, probe, uid):
     The harness sets the directory's mode (2750) while it still owns it: chown keeps a directory's setgid bit, but a
     chmod from a root outside the API's group would clear it.
     """
-    ownership(gate, files, probe, f"chown {uid}:{uid} /worker/secret-master-key /worker/secret-keys.json /worker/worker.dsn && "
+    ownership(gate, files, probe, f"chown {uid}:{uid} /worker/secret-master-key /worker/secret-keys.json /worker/worker.dsn /worker/server.json && "
                                   f"chown {uid}:{os.getegid()} /probe", "CHOWN")
     info = os.stat(probe)
     check(info.st_uid == uid and info.st_mode & 0o7777 == 0o2750, f"worker 소켓 디렉터리 인계 실패 ({oct(info.st_mode)})")
@@ -693,22 +693,21 @@ def hand_back(gate, files, probe):
 
 
 class BackupWorker:
-    """The shipped worker role serving only the backup probe, as its own UID in a minimal container on the host network.
+    """The shipped worker and backup probe run under their own UID in a minimal container on the host network.
 
     The API accepts the probe socket only from this UID and the worker answers only the API's UID, as in production.
     """
 
-    def __init__(self, binary, files, probe, uid, installation, gate, evidence):
+    def __init__(self, binary, files, probe, uid, gate, evidence):
         self.name = "cn-r6c-worker-" + secrets.token_hex(6)
         self.socket, self.evidence = probe / "backup.sock", evidence
         self.run = ["run", "--detach", "--name", self.name, "--label", f"{GATE_LABEL}={gate}",
                     "--label", f"{RUN_LABEL}={self.name}", "--network", "host", "--user", f"{uid}:{uid}",
                     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
                     "--volume", f"{binary}:/codename-server:ro", "--volume", f"{files}:/worker:ro",
-                    "--volume", f"{probe}:/probe", "--env", f"CODENAME_INSTALLATION_ID={installation}",
+                    "--volume", f"{probe}:/probe", "--env", "CODENAME_ROLE_CONFIG=/worker/server.json",
                     "--env", "CODENAME_SECRET_MASTER_KEY_FILE=/worker/secret-master-key",
                     "--env", "CODENAME_SECRET_KEYS_FILE=/worker/secret-keys.json",
-                    "--env", "CODENAME_DATABASE_DSN_FILE=/worker/worker.dsn",
                     "--env", "CODENAME_BACKUP_PROBE_SOCKET=/probe/backup.sock",
                     "--env", f"CODENAME_BACKUP_API_UID={os.geteuid()}", "--env", "SSL_CERT_FILE=/worker/s3-ca.pem",
                     "--entrypoint", "/codename-server", pinned_image("busybox"), "--role", "worker"]
@@ -863,8 +862,12 @@ def backup_storage(bin_dir, box, env, evidence, gate):
         relay.retarget(terminator.address)
         # Deferred first so it runs after the worker container is gone, and even if the hand-over stops halfway.
         cleanup.defer(hand_back, gate, files, probe)
+        role = {"Installation": ready["installation"], "DatabaseDSNFile": "/worker/worker.dsn",
+                "WorkerPrincipal": ready["installation"], "WorkerSocket": {"Path": "/probe/signer.sock", "PeerUID": os.geteuid()}}
+        with (files / "server.json").open("x", opener=lambda path, flags: os.open(path, flags, 0o600)) as config:
+            json.dump(role, config)
         hand_over(gate, files, probe, STORAGE_UID)
-        worker = BackupWorker(bin_dir / "codename-server", files, probe, STORAGE_UID, ready["installation"], gate, evidence)
+        worker = BackupWorker(bin_dir / "codename-server", files, probe, STORAGE_UID, gate, evidence)
         cleanup.defer(worker.remove, run.scanner)
         worker.start()
         api.env.update(CODENAME_BACKUP_PROBE_SOCKET=str(probe / "backup.sock"), CODENAME_BACKUP_WORKER_UID=str(STORAGE_UID))

@@ -450,3 +450,50 @@ func TestRenderHTTP01Resolver(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalObservationSurvivesPublicProbeFailure(t *testing.T) {
+	f := newFixture(t)
+	f.renderer.publicProbe = func(context.Context, runtime.ApprovedHostname) (ProbeResponse, error) {
+		return ProbeResponse{}, errors.New("public DNS is unavailable")
+	}
+	intent := fixtureIntent(1, "10.2.0.1")
+	prepared := f.prepare(t, runtime.LastKnownRoute{}, intent)
+	if _, err := f.apply(t, prepared, intent); err != nil {
+		t.Fatal(err)
+	}
+	local, err := f.renderer.ObserveLocal(t.Context(), intent.Resource)
+	if err != nil || local.ReadyAt.IsZero() {
+		t.Fatalf("local route was not confirmed: %+v, %v", local, err)
+	}
+	public, err := f.renderer.Observe(t.Context(), intent.Resource)
+	if err != nil || !public.ReadyAt.IsZero() {
+		t.Fatalf("failed public probe was recorded as ready: %+v, %v", public, err)
+	}
+}
+
+func TestHealthRefreshPreservesRouteRemoval(t *testing.T) {
+	f := newFixture(t)
+	intent := fixtureIntent(1, "10.2.0.1")
+	prepared := f.prepare(t, runtime.LastKnownRoute{}, intent)
+	if _, err := f.apply(t, prepared, intent); err != nil {
+		t.Fatal(err)
+	}
+	samples := f.renderer.refreshHealth(t.Context(), nil)
+	if _, ok := samples[prepared]; !ok {
+		t.Fatal("active route was not sampled")
+	}
+	removal := fixtureIntent(2, "10.2.0.1")
+	removal.Backends = nil
+	f.renderer.mu.Lock()
+	_, err := f.renderer.removeRoute(t.Context(), removal)
+	f.renderer.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if samples := f.renderer.refreshHealth(t.Context(), samples); len(samples) != 0 {
+		t.Fatalf("removed route still has health samples: %v", samples)
+	}
+	if _, err := f.renderer.root.Lstat(activePath(removal.Resource)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("removed route has an active file: %v", err)
+	}
+}

@@ -68,6 +68,7 @@ var ReceiptDigest = workcodec.ReceiptDigest
 var DecodeJournalReport = workcodec.DecodeJournalReport
 var DecodeHelloCheckpoint = workcodec.DecodeHelloCheckpoint
 var DecodeCommittedReceipt = workcodec.DecodeCommittedReceipt
+var DecodeCommittedObservation = workcodec.DecodeCommittedObservation
 
 type DockerRevisionInput = workcodec.DockerRevisionInput
 type DockerRetirementInput = workcodec.DockerRetirementInput

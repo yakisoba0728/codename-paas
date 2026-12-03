@@ -31,7 +31,7 @@ func TestR4ProductDockerLifecycle(t *testing.T) {
 	}
 	t.Setenv("STATE_DIRECTORY", t.TempDir())
 	root := buildR2Binaries(t, "../../../cmd/codename-server", "../../../cmd/codename-agent")
-	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r4-life-", UnixSocket: true})
+	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: testkit.DinDRunPrefix(t, "r4life"), UnixSocket: true})
 	var nodes [3]node
 	for i, lab := range labs {
 		nodes[i] = newNode(t, ctx, lab, byte(i))
@@ -100,7 +100,7 @@ FROM applications AS a WHERE (r.org_id,r.application_id)=(a.org_id,a.id) AND a.i
 	f.assertR4Shift(edge, r4Rollback, 4)
 	f.assertR4Retired(r4Rollback, r4SecondRevision)
 
-	f.publishR4Restart(r4Rollback)
+	f.publishR4Restart(r4Rollback, false)
 	f.waitR4Rollout(r4RestartOperation)
 	f.assertR4Shift(edge, r4RestartOperation, 5)
 	running := r4WorkloadContainers(t, engine)

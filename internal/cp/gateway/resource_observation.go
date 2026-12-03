@@ -1,0 +1,62 @@
+package gateway
+
+import (
+	"context"
+	"time"
+
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
+)
+
+const (
+	resourceReportInterval = 5 * time.Second
+	resourceReportRefresh  = time.Minute
+	resourceReportTracked  = 256
+)
+
+type resourceReport struct {
+	digest work.Digest
+	at     time.Time
+}
+
+// resourceReports bounds one session to changed state and a periodic refresh per resource.
+type resourceReports struct {
+	seen map[work.ID]resourceReport
+}
+
+func (r *resourceReports) admit(resource work.ID, digest work.Digest, now time.Time) bool {
+	last, known := r.seen[resource]
+	wait := resourceReportRefresh
+	if last.digest != digest {
+		wait = resourceReportInterval
+	}
+	if (known && now.Before(last.at.Add(wait))) || (!known && len(r.seen) >= resourceReportTracked) {
+		return false
+	}
+	if r.seen == nil {
+		r.seen = make(map[work.ID]resourceReport)
+	}
+	r.seen[resource] = resourceReport{digest: digest, at: now}
+	return true
+}
+
+// A connector report that cannot be recorded is dropped. Only a report bound to
+// another session or signed by another key ends the session.
+func (g *Gateway) recordResourceObservation(ctx context.Context, s stream, l live, report *agentwire.Observation, now time.Time) error {
+	if !boundReport(l, report) {
+		return agentwire.Denied()
+	}
+	seen, err := agentwire.ParseResourceObservation(report, now)
+	if err != nil || l.mode != agentwire.Normal || l.resources == nil {
+		return nil
+	}
+	if !signedByPeer(s, report) {
+		return agentwire.Denied()
+	}
+	digest, digestErr := agentwire.ResourceObservationDigest(report)
+	frame, frameErr := agentwire.ResourceObservationFrame(report)
+	if digestErr != nil || frameErr != nil || !l.resources.admit(seen.Resource, digest, now) {
+		return nil
+	}
+	return g.queueReport(ctx, l, frame)
+}

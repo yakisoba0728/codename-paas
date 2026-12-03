@@ -10,6 +10,15 @@ import (
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
+// sameRevisionPlacement selects the signed revision inputs that placed the step's revision on its placement.
+func sameRevisionPlacement(step postgres.ManagedStepEvidence) func([]byte) bool {
+	return func(input []byte) bool {
+		raw, err := agentwire.DecodeEnvelopeInput(input)
+		revision := raw.GetEnsureRevision()
+		return err == nil && revision.GetPlacementId() == step.Placement.String() && revision.GetRevisionId() == step.Revision.String()
+	}
+}
+
 // priorWork is a completed step restored from the receipt its node signed.
 type priorWork struct {
 	Operation                   work.ID

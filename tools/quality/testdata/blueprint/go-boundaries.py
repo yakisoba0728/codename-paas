@@ -16,17 +16,25 @@ import yaml
 HERE = Path(__file__).resolve().parent
 DEFAULT_BACKEND = HERE.parents[2] / "backend"
 SYSTEM_PACKAGES = ("syscall", "golang.org/x/sys/unix")
+# D-019 (00-decisions.md, builder product connection of 2026-12-03): nf_tables
+# announces ruleset changes over netlink, and the builder rechecks its second
+# isolation layer on each one. The raw netlink socket stays in this file.
+NETLINK_FILE = "internal/adapters/buildkit/netfilter_linux.go"
 FILE_SCOPE = frozenset({
     "internal/adapters/backup/postgres_linux.go",
     "internal/adapters/backup/watermark_linux.go",
+    # D-019 (same interpretation, disk): a new build is refused before it
+    # starts when the builder host lacks the space one build may use.
+    "internal/adapters/buildkit/disk_linux.go",
+    NETLINK_FILE,
     "internal/adapters/docker/state.go",
     "internal/agent/secretfiles/volume.go",
     "internal/agent/spool/snapshot.go",
     "internal/client/bootstrap/ownership_unix.go",
     "internal/cp/bootstrap/signer.go",
     # §8.1: CP signing and storage credential files share the owner, link and
-    # nonblocking-open checks. Keep the stat fixture scoped to these checks.
-    "internal/cp/bootstrap/secret_key_files.go",
+    # nonblocking-open checks, and rotation serializes on the key directory
+    # lock. Keep the stat fixture scoped to these checks.
     "internal/cp/bootstrap/secret_keys_unix.go",
     "internal/cp/bootstrap/secret_keys_test.go",
     "internal/cp/local/recovery/checkpoint_credential.go",
@@ -44,6 +52,7 @@ SOCKET_SCOPE = (
     "internal/transport/cpipc/",
     "internal/cp/local/bootstrap/socket_linux.go",
     "internal/client/rest/client.go",
+    NETLINK_FILE,
 )
 SOCKET_TEST = "test/integration/api/unix_transport_test.go"
 HTTP_SCOPE = (
@@ -73,6 +82,7 @@ FILE_CALLS = ("Open", "Openat", "Close", "Flock", "FcntlFlock", "Mkfifo", "Mkfif
 SOCKET_CALLS = ("Socket", "Socketpair", "Connect", "Bind", "Listen", "Accept", "Accept4", "Sendto", "Sendmsg",
                 "Recvfrom", "Recvmsg", "GetsockoptUcred")
 PROCESS_CALLS = ("Exec", "ForkExec", "StartProcess")
+NETLINK_CALLS = ("SockaddrNetlink", "ParseNetlinkMessage", "Poll", "PollFd")
 DIALER_SYMBOLS = (
     "net.Dialer", "tls.Dialer",
     *(f"net.(*net.Dialer).{name}" for name in ("Dial", "DialContext", "DialTCP", "DialUDP", "DialIP", "DialUnix")),
@@ -464,11 +474,16 @@ def system_category(name):
         return "파일", FILE_SCOPE
     if name in {"Ucred", "Sockaddr", "SockaddrUnix"} or name.startswith(("AF_", "SOCK_", "SOL_", "SO_", "MSG_")) or name in SOCKET_CALLS:
         return "소켓", SOCKET_SCOPE
+    if name in NETLINK_CALLS or name.startswith(("NETLINK_", "NFNL", "NLMSG_", "POLL")):
+        return "넷링크", (NETLINK_FILE,)
     if re.fullmatch(r"(SIG|E)[A-Z0-9]+", name):
         return "상수", (*CONSTANT_SCOPE, *FILE_SCOPE, *SOCKET_SCOPE, EXEC_PROCESS)
     if name in PROCESS_CALLS:
         return "프로세스 시작", ()
-    if name in {"SysProcAttr", "Kill"}:
+    # D-010 item 2 gives each control-plane role its own UID and 12 §10.1 admits
+    # only the approved UID on role IPC, so the root key rotation tool starts its
+    # helper as that role. The credential is a start attribute of execargv.
+    if name in {"SysProcAttr", "Kill", "Credential"}:
         return "프로세스 정리", (EXEC_PROCESS,)
     return "분류되지 않은 시스템 호출", ()
 
@@ -585,6 +600,10 @@ def fixtures():
             ("internal/client/bootstrap/ownership_unix.go", "S_IRWXU", "파일", True),
             ("internal/client/bootstrap/special_mode.go", "S_ISUID", "파일", False),
             ("internal/adapters/backup/socket_linux.go", "Socket", "소켓", False),
+            (NETLINK_FILE, "SockaddrNetlink", "넷링크", True),
+            (NETLINK_FILE, "NFNLGRP_NFTABLES", "넷링크", True),
+            ("internal/adapters/buildkit/events_linux.go", "SockaddrNetlink", "넷링크", False),
+            ("internal/transport/egress/netlink.go", "NETLINK_NETFILTER", "넷링크", False),
         }
         for category, symbol, paths in (
             ("상수", "SIGTERM", CONSTANT_SCOPE),

@@ -20,6 +20,10 @@ func (r *Routers) ServeWithWebhook(ctx context.Context, management, local, hooks
 	if r.authenticationSummaries != nil {
 		finish, err := r.authenticationSummaries.start(ctx)
 		if err != nil {
+			if ctx.Err() != nil {
+				// A stop that arrives before the run is recorded ends a role that has served nothing.
+				return nil
+			}
 			return err
 		}
 		defer func() { serveErr = errors.Join(serveErr, finish(serveErr == nil)) }()

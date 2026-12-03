@@ -90,8 +90,9 @@ func (c RegistryCollection) WithDigest(ctx context.Context, digest work.Digest, 
 		if err := affected("could not record registry collection", count, err); err != nil {
 			return err
 		}
+		// Each application that submitted the digest holds its own row.
 		count, err = q.RemoveCollectedArtifacts(ctx, sqlgen.RemoveCollectedArtifactsParams(args))
-		return affected("could not remove collected artifacts", count, err)
+		return affected("could not remove collected artifacts", min(count, 1), err)
 	})
 }
 

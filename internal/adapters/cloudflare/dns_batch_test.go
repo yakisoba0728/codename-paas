@@ -8,6 +8,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/cloudflare"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 const routeList = dnsPath + "?name.exact=" + appHost + "&per_page=100"
@@ -50,7 +51,7 @@ func TestRouteDNSBatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dns := newCloudflare(t, dnsCalls(tc.calls...)).DNS()
-			err := dns.ReplaceRouteRecords(t.Context(), zone, []cloudflare.RouteRecord{edge}, []cloudflare.RouteRecord{tunnel})
+			err := dns.ReplaceRouteRecords(testkit.ProviderContext(t), zone, []cloudflare.RouteRecord{edge}, []cloudflare.RouteRecord{tunnel})
 			var ambiguous interface{ OutcomeUnknown() bool }
 			if (err != nil) != tc.failed || (errors.As(err, &ambiguous) && ambiguous.OutcomeUnknown()) != tc.unknown {
 				t.Fatalf("unexpected result: %v", err)
@@ -59,11 +60,11 @@ func TestRouteDNSBatch(t *testing.T) {
 	}
 	dns := newCloudflare(t, nil).DNS()
 	for _, input := range [][]cloudflare.RouteRecord{nil, {edge, edge}, {{Intent: edge.Intent, TTL: 0}}} {
-		if err := dns.ReplaceRouteRecords(t.Context(), zone, input, []cloudflare.RouteRecord{tunnel}); !errors.Is(err, errcode.REQ006) {
+		if err := dns.ReplaceRouteRecords(testkit.ProviderContext(t), zone, input, []cloudflare.RouteRecord{tunnel}); !errors.Is(err, errcode.REQ006) {
 			t.Fatalf("invalid prior records: %v", err)
 		}
 	}
-	if err := dns.ReplaceRouteRecords(t.Context(), zone, []cloudflare.RouteRecord{edge}, []cloudflare.RouteRecord{edge}); !errors.Is(err, errcode.REQ006) {
+	if err := dns.ReplaceRouteRecords(testkit.ProviderContext(t), zone, []cloudflare.RouteRecord{edge}, []cloudflare.RouteRecord{edge}); !errors.Is(err, errcode.REQ006) {
 		t.Fatalf("invalid transition: %v", err)
 	}
 }
@@ -73,15 +74,15 @@ func TestOwnedRouteRecordsObserveTTL(t *testing.T) {
 	old := wireRecord(intent)
 	old["ttl"] = 60
 	dns := newCloudflare(t, dnsCalls(cf("GET", routeList, []jsonObject{old}))).DNS()
-	records, err := dns.OwnedRouteRecords(t.Context(), account, zone, appHost, ownerMarker)
+	records, err := dns.OwnedRouteRecords(testkit.ProviderContext(t), account, zone, appHost, ownerMarker)
 	if err != nil || len(records) != 1 || records[0].TTL != 60 || records[0].Intent != intent {
 		t.Fatalf("observed route records: %v, %v", records, err)
 	}
 	dns = newCloudflare(t, nil).DNS()
-	if _, err := dns.OwnedRouteRecords(t.Context(), account, zone, appHost, "foreign"); !errors.Is(err, errcode.DNS001) {
+	if _, err := dns.OwnedRouteRecords(testkit.ProviderContext(t), account, zone, appHost, "foreign"); !errors.Is(err, errcode.DNS001) {
 		t.Fatalf("foreign owner accepted: %v", err)
 	}
-	if err := dns.CheckHostScope(t.Context(), ports.ProviderAccountRef{}, zone, appHost); !errors.Is(err, errcode.PROVIDER001) {
+	if err := dns.CheckHostScope(testkit.ProviderContext(t), ports.ProviderAccountRef{}, zone, appHost); !errors.Is(err, errcode.PROVIDER001) {
 		t.Fatalf("foreign account accepted: %v", err)
 	}
 }

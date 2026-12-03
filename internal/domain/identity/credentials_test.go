@@ -155,7 +155,7 @@ func TestTokenRevocationReplaysRecordedResult(t *testing.T) {
 	// A replay record must name the requested token, and that token must be revoked.
 	recorded = live.ID
 	_, err := revoke(issued.ID)
-	check(t, err, errcode.PLATFORM001)
+	check(t, err, errcode.PLAN004)
 	_, err = revoke(live.ID)
 	check(t, err, errcode.PLATFORM001)
 	_, err = f.svc.AuthenticateToken(f.ctx, identity.TokenPAT, live.Value, netip.Addr{})

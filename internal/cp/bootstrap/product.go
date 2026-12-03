@@ -11,7 +11,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"log/slog"
-	"os"
 	"strings"
 	"time"
 
@@ -22,7 +21,6 @@ import (
 	"github.com/codename-dev/codename/internal/platform/config"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
-	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
@@ -39,7 +37,7 @@ type productConfig struct {
 	SigningSeed, SigningKeyID                 string
 	EnrollmentTokenKey                        string
 	WorkerPrincipal                           work.ID
-	CheckpointReplication                     bool
+	CheckpointReplication                     *bool
 	GitHub                                    *productGitHubConfig
 	RegistryGC                                *productRegistryConfig
 	ReleaseRollouts                           bool
@@ -77,6 +75,9 @@ func runProductRole(ctx context.Context, role, configPath string) error {
 }
 
 func (c productConfig) runWorker(ctx context.Context, dsn string) error {
+	if _, err := readWorkerSecretKeys(); errors.Is(err, errSecretKeyPermissions) {
+		return err
+	}
 	for delay := time.Second; ; delay = min(2*delay, 8*time.Second) {
 		err := c.workerSession(ctx, dsn)
 		if ctx.Err() != nil {
@@ -97,11 +98,13 @@ func (c productConfig) runWorker(ctx context.Context, dsn string) error {
 }
 
 func (c productConfig) workerSession(ctx context.Context, dsn string) error {
-	config := WorkerConfig{DatabaseDSN: dsn, Installation: c.Installation,
-		Principal: ports.SubjectID(c.WorkerPrincipal), LeaseTTL: postgres.DefaultLeaseTTL,
-		ScanInterval: 250 * time.Millisecond, Signer: c.WorkerSocket}
+	config, role, err := c.configuredProductWorker(dsn)
+	if err != nil {
+		return err
+	}
 	deps := WorkerDependencies{
-		Dispatch: dockerDispatch(c.Installation, c.WorkerPrincipal), productGitHub: c.GitHub, productRollouts: c.ReleaseRollouts,
+		Dispatch: dockerDispatch(c.Installation, c.WorkerPrincipal), productGitHub: c.GitHub,
+		productRollouts: c.ReleaseRollouts, productWorker: &role,
 	}
 	if c.RegistryGC != nil {
 		credential, err := c.RegistryGC.configure(&deps)
@@ -110,18 +113,7 @@ func (c productConfig) workerSession(ctx context.Context, dsn string) error {
 		}
 		defer credential.Destroy()
 	}
-	if !c.CheckpointReplication {
-		return RunWorker(ctx, config, deps)
-	}
-	store, err := postgres.Open(ctx, dsn, postgres.Worker, 2)
-	if err != nil {
-		return err
-	}
-	defer store.Close()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	replica := checkpointReplication(ctx, store, c.Installation, os.Stderr)
-	return waitProductPair(cancel, func() error { return RunWorker(ctx, config, deps) }, func() error { return replica.Run(ctx) })
+	return RunWorker(ctx, config, deps)
 }
 
 func (c productConfig) runGateway(ctx context.Context, dsn string) error {

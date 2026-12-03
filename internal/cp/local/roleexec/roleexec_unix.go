@@ -11,7 +11,6 @@ import (
 	"os/user"
 	"slices"
 	"strconv"
-	"syscall"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/execargv"
@@ -42,29 +41,29 @@ func Run(ctx context.Context, uid int, args []string) ([]byte, error) {
 	return result.Stdout, nil
 }
 
-func credential(uid int) (syscall.Credential, error) {
+func credential(uid int) (execargv.Role, error) {
 	if uid <= 0 || uint64(uid) >= 1<<32-1 {
-		return syscall.Credential{}, errRole
+		return execargv.Role{}, errRole
 	}
 	role, err := user.LookupId(strconv.Itoa(uid))
 	if err != nil {
-		return syscall.Credential{}, err
+		return execargv.Role{}, err
 	}
 	gid, err := strconv.ParseUint(role.Gid, 10, 32)
 	if err != nil || gid == 0 {
-		return syscall.Credential{}, errRole
+		return execargv.Role{}, errRole
 	}
 	names, err := role.GroupIds()
 	if err != nil {
-		return syscall.Credential{}, err
+		return execargv.Role{}, err
 	}
 	groups := make([]uint32, 0, len(names))
 	for _, name := range names {
 		group, err := strconv.ParseUint(name, 10, 32)
 		if err != nil || group == 0 {
-			return syscall.Credential{}, errRole
+			return execargv.Role{}, errRole
 		}
 		groups = append(groups, uint32(group))
 	}
-	return syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}, nil
+	return execargv.Role{UID: uint32(uid), GID: uint32(gid), Groups: groups}, nil
 }

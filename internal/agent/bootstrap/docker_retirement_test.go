@@ -37,7 +37,7 @@ func TestConfiguredDockerSessionBindsSignedRetirement(t *testing.T) {
 		{name: "untrusted signature", resource: retirement.Service, badSigner: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			message := signedDockerRetirement(t, config, retirement, test.resource, signingKey, test.badSigner)
+			message := signedRetirementEnvelope(t, config, signingKey, retirement, test.resource, test.badSigner)
 			bound, err := session.Executor.(executor.Executor).Bind(t.Context(), message)
 			if test.badSigner || test.resource != retirement.Service {
 				if !errors.Is(err, workcodec.ErrWorkDenied) {
@@ -58,8 +58,8 @@ func TestConfiguredDockerSessionBindsSignedRetirement(t *testing.T) {
 	}
 }
 
-func signedDockerRetirement(t *testing.T, config sessionConfig, retirement workcodec.DockerRetirementInput,
-	resource work.ID, signingKey ed25519.PrivateKey, badSigner bool) *workcodec.SignedEnvelope {
+func signedRetirementEnvelope(t *testing.T, config sessionConfig, signingKey ed25519.PrivateKey,
+	retirement workcodec.DockerRetirementInput, resource work.ID, invalidSignature bool) *workcodec.SignedEnvelope {
 	t.Helper()
 	input, _, err := workcodec.PrepareDockerRetirement(retirement)
 	if err != nil {
@@ -88,7 +88,7 @@ func signedDockerRetirement(t *testing.T, config sessionConfig, retirement workc
 		t.Fatal(err)
 	}
 	signature := ed25519.Sign(signingKey, body)
-	if badSigner {
+	if invalidSignature {
 		signature[0] ^= 1
 	}
 	raw, err := envelope.EncodeSigned(nonce, signature)

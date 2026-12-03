@@ -18,8 +18,8 @@ CREATE POLICY tenant_scope ON approved_docker_route_shifts TO codename_api, code
 GRANT INSERT ON approved_docker_route_shifts TO codename_api;
 GRANT SELECT ON approved_docker_route_shifts TO codename_signer, codename_worker, codename_backup;
 
-GRANT SELECT (private_address) ON servers TO codename_signer;
+GRANT SELECT (isolation_degraded, private_address) ON servers TO codename_signer;
 
 -- +goose Down
-REVOKE SELECT (private_address) ON codename.servers FROM codename_signer;
+REVOKE SELECT (isolation_degraded, private_address) ON codename.servers FROM codename_signer;
 DROP TABLE codename.approved_docker_route_shifts;

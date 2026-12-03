@@ -35,7 +35,8 @@ def test_changes(revisions, path, *, added=False, untracked=False):
     if untracked:
         lines = ("+" + line for line in Path(path).read_text().splitlines())
     else:
-        diff = git("diff", "--no-ext-diff", "--no-color", "--unified=0", *revisions, "--", path)
+        diff = git("diff", "--text", "--no-textconv", "--no-ext-diff", "--no-color", "--unified=0",
+                   *revisions, "--", path)
         lines = diff.splitlines()
     in_hunk = untracked
     for line in lines:
@@ -93,7 +94,7 @@ def ledger_weakening(revisions, path):
 
 
 def protected(path):
-    return (path in PROTECTED_FILES or path.startswith(PROTECTED_TREES)
+    return (path in PROTECTED_FILES or path.startswith(PROTECTED_TREES) or Path(path).name == ".gitattributes"
             or Path(path).parent == Path("test/contract") and path.endswith(".sh"))
 
 
