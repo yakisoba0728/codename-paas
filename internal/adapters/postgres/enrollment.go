@@ -2,9 +2,9 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"crypto/sha256"
 	"crypto/subtle"
+	"errors"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/recovery"
@@ -38,19 +38,9 @@ func (s *IdentityStore) ApproveEnrollment(ctx context.Context, scope ports.Tenan
 			return err
 		}
 		bound := rows.(*planRows)
-		install := postgresID(scope.Ref().InstallationID)
-		if err := bound.queries.BindInstallation(ctx, install); err != nil {
-			return err
-		}
-		if err := bound.queries.ShareTrustLock(ctx, install); err != nil {
-			return err
-		}
-		access, trust, err := bound.access(ctx, scope.Subject(), intent.Resource)
+		trust, err := bound.enrollmentApprovalAccess(ctx, scope, intent.Resource)
 		if err != nil {
 			return err
-		}
-		if !access.MFA {
-			return errcode.AUTH003
 		}
 		if err := s.approveEnrollmentOnce(ctx, tx, bound, stepUp, intent, input, trust, replayDigest); err != nil {
 			return err
@@ -78,6 +68,25 @@ func (s *IdentityStore) ApproveEnrollment(ctx context.Context, scope ports.Tenan
 		}
 	}
 	return result, err
+}
+
+func (bound *planRows) enrollmentApprovalAccess(ctx context.Context, scope ports.TenantScope,
+	resource ports.ScopedResource) (work.Generation, error) {
+	install := postgresID(scope.Ref().InstallationID)
+	if err := bound.queries.BindInstallation(ctx, install); err != nil {
+		return 0, err
+	}
+	if err := bound.queries.ShareTrustLock(ctx, install); err != nil {
+		return 0, err
+	}
+	access, trust, err := bound.access(ctx, scope.Subject(), resource)
+	if err != nil {
+		return 0, err
+	}
+	if !access.MFA {
+		return 0, errcode.AUTH003
+	}
+	return trust, nil
 }
 
 func (s *IdentityStore) approveEnrollmentOnce(ctx context.Context, tx ports.TenantTx, rows *planRows, stepUp ports.StepUpAuthenticator,

@@ -62,7 +62,15 @@ BEGIN
         AND (rolbypassrls OR rolsuper OR rolcanlogin OR rolinherit))
        OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='codename' AND c.relkind='v' AND NOT coalesce(c.reloptions @> ARRAY['security_invoker=true'],false))
-       OR EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='codename' AND p.prosecdef)
+       OR EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+        WHERE n.nspname='codename' AND p.prosecdef AND (
+            p.oid NOT IN (
+                'codename.record_installation_request_audit(uuid,text,text,jsonb,text,text,inet,uuid)'::regprocedure,
+                'codename.summarize_revoked_organization_credential(uuid,uuid)'::regprocedure)
+            OR pg_get_userbyid(p.proowner) <> 'codename_migrator'
+            OR NOT coalesce(p.proconfig @> ARRAY['search_path=pg_catalog'], false)
+            OR EXISTS (SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                       WHERE a.grantee NOT IN (p.proowner, 'codename_api'::regrole::oid))))
        OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='codename' AND c.relkind='r' AND NOT (c.relrowsecurity AND c.relforcerowsecurity))
     THEN RAISE EXCEPTION 'migration role, RLS or SQL object boundary'; END IF;

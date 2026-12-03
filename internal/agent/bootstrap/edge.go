@@ -88,6 +88,13 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.RUN002, err)
 	}
+	return config.openEdgeExecution(ctx, renderer, probes, probeTimeout)
+}
+
+func (config RuntimeConfig) openEdgeExecution(ctx context.Context, renderer *traefik.Renderer,
+	probes runtime.DataPlaneProbe, probeTimeout time.Duration) (RuntimeComponents, error) {
+	edge := config.Edge
+	var err error
 	components := RuntimeComponents{Executor: edgeRuntime{renderer: renderer}, Routes: renderer, Probes: probes}
 	var connector *traefik.Renderer
 	if edge.Tunnel != nil {

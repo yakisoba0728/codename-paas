@@ -57,15 +57,10 @@ func (credentials credentialStore) save(ctx context.Context, entry contextEntry,
 }
 
 func (credentials credentialStore) store(ctx context.Context, entry contextEntry, token secretvalue.Value) error {
-	if ctx.Err() != nil || credentials.set == nil {
+	if ctx.Err() != nil {
 		return errCredential
 	}
-	return token.Reveal(func(raw []byte) error {
-		if credentials.set(credentialService, entry.account(), string(raw)) != nil {
-			return errCredential
-		}
-		return nil
-	})
+	return credentials.put(entry, token)
 }
 
 func credentialBound(entry contextEntry, getenv func(string) string) bool {

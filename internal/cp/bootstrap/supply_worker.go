@@ -42,41 +42,9 @@ func workerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgre
 	if err != nil {
 		return nil, nil, err
 	}
-	if deps.Deployments != nil {
-		issuer := deps.DeploymentIssuer
-		if issuer == nil {
-			issuer = NewDeploymentIssuer(store, signer, config.Installation)
-		}
-		dispatch = DeploymentDispatch(store, principal, deps.Deployments, issuer, dispatch)
-	}
-	if deps.ReleaseWork != nil {
-		releaseWorker, err := RegisterReleaseWorker(store, deps.ReleaseDispatch)
-		if err != nil {
-			return nil, nil, err
-		}
-		next := dispatch
-		dispatch = func(ctx context.Context, notice ports.DispatchNotice) error {
-			handled, err := deps.ReleaseWork(ctx, releaseWorker, notice)
-			if handled || err != nil {
-				return err
-			}
-			return next(ctx, notice)
-		}
-	}
-	if deps.Supply != nil {
-		intake, err := cpipc.NewSupplyClient(config.GitHubIntake)
-		if err != nil {
-			return nil, nil, err
-		}
-		dispatch = supplyDispatch(store, *deps.Supply, intake, dispatch)
-	}
-	if deps.EdgeRoutes != nil {
-		linked := deps.RouteNetwork.withDefaults()
-		if linked.Paths == nil && linked.Connector != nil {
-			linked.Paths = signedRoutePaths{store: store, signer: signer, publish: deps.EdgeRoutes, connector: linked.Connector}
-		}
-		network := routeNetworkDispatch{store: store, installation: config.Installation, runtime: linked, finalize: deps.FinalizeRoute}
-		dispatch = edgeDispatch(store, work.ID(config.Principal), signer, deps.EdgeRoutes, deps.FinalizeRoute, network, dispatch)
+	dispatch, err = workerRuntimeDispatch(config, deps, store, principal, signer, dispatch)
+	if err != nil {
+		return nil, nil, err
 	}
 	if deps.ProviderAccounts != nil {
 		accounts := *deps.ProviderAccounts
@@ -100,4 +68,45 @@ func workerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgre
 	}
 	dispatch = specRouteDispatch(specRouteSource(store), deps.SpecRoutes, dispatch)
 	return dispatch, tailnet, nil
+}
+
+func workerRuntimeDispatch(config WorkerConfig, deps WorkerDependencies, store *postgres.Store,
+	principal ports.Principal, signer cpipc.StepSigner, dispatch ports.DispatchHandler) (ports.DispatchHandler, error) {
+	if deps.Deployments != nil {
+		issuer := deps.DeploymentIssuer
+		if issuer == nil {
+			issuer = NewDeploymentIssuer(store, signer, config.Installation)
+		}
+		dispatch = DeploymentDispatch(store, principal, deps.Deployments, issuer, dispatch)
+	}
+	if deps.ReleaseWork != nil {
+		releaseWorker, err := RegisterReleaseWorker(store, deps.ReleaseDispatch)
+		if err != nil {
+			return nil, err
+		}
+		next := dispatch
+		dispatch = func(ctx context.Context, notice ports.DispatchNotice) error {
+			handled, err := deps.ReleaseWork(ctx, releaseWorker, notice)
+			if handled || err != nil {
+				return err
+			}
+			return next(ctx, notice)
+		}
+	}
+	if deps.Supply != nil {
+		intake, err := cpipc.NewSupplyClient(config.GitHubIntake)
+		if err != nil {
+			return nil, err
+		}
+		dispatch = supplyDispatch(store, *deps.Supply, intake, dispatch)
+	}
+	if deps.EdgeRoutes != nil {
+		linked := deps.RouteNetwork.withDefaults()
+		if linked.Paths == nil && linked.Connector != nil {
+			linked.Paths = signedRoutePaths{store: store, signer: signer, publish: deps.EdgeRoutes, connector: linked.Connector}
+		}
+		network := routeNetworkDispatch{store: store, installation: config.Installation, runtime: linked, finalize: deps.FinalizeRoute}
+		dispatch = edgeDispatch(store, work.ID(config.Principal), signer, deps.EdgeRoutes, deps.FinalizeRoute, network, dispatch)
+	}
+	return dispatch, nil
 }

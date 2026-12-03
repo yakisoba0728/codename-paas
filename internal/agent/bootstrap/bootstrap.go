@@ -76,11 +76,6 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 	return 2
 }
 
-func validateConfiguration(args []string) error {
-	_, err := gatewayConfiguration(args)
-	return err
-}
-
 func gatewayConfiguration(args []string) (string, error) {
 	flags := flag.NewFlagSet("codename-agent", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)

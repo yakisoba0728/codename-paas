@@ -327,7 +327,7 @@ func (store *contextStore) saveSession(ctx context.Context, saved cli.SavedConte
 	if err != nil || len(data)+1 > maxContextBytes {
 		return errContext
 	}
-	if err := credentials.put(entry, value); err != nil {
+	if err := credentials.store(ctx, entry, value); err != nil {
 		return err
 	}
 	return writeContexts(ctx, root, append(data, '\n'))

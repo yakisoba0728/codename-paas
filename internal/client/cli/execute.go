@@ -142,6 +142,11 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 	if err != nil || api == nil {
 		return cliConnectionError(err)
 	}
+	return s.runOperation(ctx, cmd, op, api, link, saved, input, guard)
+}
+
+func (s *session) runOperation(ctx context.Context, cmd *cobra.Command, op operation, api client.ClientInterface,
+	link Connection, saved SavedContext, input request, guard protector) error {
 	if op.ID == "reauthenticate" && cmd.Flags().Changed("proof-file") {
 		return s.actionProof(ctx, cmd, api, input.body, guard)
 	}

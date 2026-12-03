@@ -633,8 +633,6 @@ deps:
     - domain-policy
     - domain-audit
     - domain-recovery
-    - domain-observability
-    - domain-secrets
     canUse:
     - pgx
   queue:
@@ -787,9 +785,7 @@ deps:
     - release-update
     - testkit
     - cp-ipc
-    - cp-rest
     - cp-worker
-    - cp-rest
     - runtime-conformance
     - exec
     - fixtures
@@ -818,7 +814,6 @@ deps:
     - github
     - registry
     - egress
-    - data-probe
     - gen-server
     - gen-client
     - gen-agent-types
@@ -856,7 +851,6 @@ deps:
     canUse:
     - crypto
     - testcontainers
-    - crypto
     - docker-sdk
     - kube-sdk
     - pgx
@@ -865,7 +859,6 @@ deps:
     - mcp-sdk
     - openapi
     - jsonschema
-    - crypto
     - yaml
   domain-audit:
     mayDependOn:
