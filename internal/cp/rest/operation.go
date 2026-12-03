@@ -84,13 +84,15 @@ func (h *IdentityHandlers) authenticateCredential(ctx context.Context, auth Auth
 		return ctx, credential, err
 	}
 	observeCredential(ctx, credential.Principal, credential.Scope.OrganizationID)
-	// The organization path parameter is canonical. Reject foreign scopes
-	// before any target lookup or AI request accounting.
+	// Account against the credential's tenant before checking the requested
+	// organization. Accounting never depends on the target's existence.
+	if kind == identity.TokenAI && auth.Operation != "" {
+		if err := h.countAIRequest(ctx, auth.Operation, credential); err != nil {
+			return ctx, credential, err
+		}
+	}
 	if auth.OrganizationID != "" && auth.OrganizationID != credential.Scope.OrganizationID.String() {
 		return ctx, credential, errcode.RES001
-	}
-	if kind == identity.TokenAI && auth.Operation != "" {
-		return ctx, credential, h.countAIRequest(ctx, auth.Operation, credential)
 	}
 	return ctx, credential, nil
 }

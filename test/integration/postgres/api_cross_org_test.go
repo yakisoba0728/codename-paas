@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
@@ -98,6 +99,45 @@ func (h *hierarchyFixture) crossOrganizationResponses(t *testing.T) {
 				})
 			}
 		})
+	}
+	t.Run("AI foreign organization rate limit", func(t *testing.T) {
+		h.crossOrganizationRateLimit(t, org, missing, appPath+"/restart/plan")
+	})
+}
+
+func (h *hierarchyFixture) crossOrganizationRateLimit(t *testing.T, org, missing work.ID, suffix string) {
+	t.Helper()
+	spec := identity.TokenSpec{Kind: identity.TokenAI, Scope: h.refAtOrg(),
+		Permissions: []string{"releases:write"}, Toolsets: []string{"deploy"},
+		Risk: model.RiskChange, IPs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}
+	existingToken, absentToken := h.issue(t, spec), h.issue(t, spec)
+
+	// Start far enough from the end of the database's fixed minute window.
+	if remaining := time.Until(time.Now().Truncate(time.Minute).Add(time.Minute)); remaining < 8*time.Second {
+		timer := time.NewTimer(remaining)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-t.Context().Done():
+			t.Fatal(t.Context().Err())
+		}
+	}
+	const planLimit = 20
+	prefix := "/api/v1/organizations/"
+	for count := 1; count <= planLimit+1; count++ {
+		status, code := http.StatusNotFound, errcode.RES001
+		if count > planLimit {
+			status, code = http.StatusTooManyRequests, errcode.AI003
+		}
+		body := server.RestartPlan{BaseGeneration: 1}
+		headers := map[string]string{"Idempotency-Key": rand.Text()}
+		existing := h.send(h.ctx, false, http.MethodPost, prefix+org.String()+suffix, existingToken, body, headers)
+		absent := h.send(h.ctx, false, http.MethodPost, prefix+missing.String()+suffix, absentToken, body, headers)
+		existingBody, existingHeaders := checkOrganizationProblem(t, existing, status, code)
+		absentBody, absentHeaders := checkOrganizationProblem(t, absent, status, code)
+		if !reflect.DeepEqual(existingBody, absentBody) || !reflect.DeepEqual(existingHeaders, absentHeaders) {
+			t.Fatalf("request %d: existing and missing organization responses differ", count)
+		}
 	}
 }
 
