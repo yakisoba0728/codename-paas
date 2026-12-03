@@ -116,6 +116,8 @@ components:
     in: internal/adapters/network
   builder:
     in: internal/adapters/buildkit
+  builder-wiring:
+    in: internal/builder
   github:
     in: internal/adapters/github
   registry:
@@ -369,7 +371,6 @@ deps:
     - tailscale
     - github
     - registry
-    - builder
     - backup
     - egress
     - domain-audit
@@ -641,6 +642,13 @@ deps:
     - domain-supply
     - ports
     - model
+  builder-wiring:
+    mayDependOn:
+    - builder
+    - github
+    - registry
+    - ports
+    - runtime-ports
   registry:
     mayDependOn:
     - domain-supply
@@ -718,6 +726,7 @@ deps:
     - runtime-ports
   integration:
     mayDependOn:
+    - builder-wiring
     - cp-rest
     - cp-ipc
     - cp-worker

@@ -1,4 +1,4 @@
-package bootstrap
+package builder
 
 import (
 	"context"

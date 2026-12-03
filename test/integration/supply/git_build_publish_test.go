@@ -20,7 +20,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/buildkit"
 	"github.com/codename-dev/codename/internal/adapters/github"
 	"github.com/codename-dev/codename/internal/adapters/registry"
-	"github.com/codename-dev/codename/internal/cp/bootstrap"
+	"github.com/codename-dev/codename/internal/builder"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -39,7 +39,7 @@ func TestApprovedGitBuildPublishesPinnedOCI(t *testing.T) {
 	registryClient := distributionClient(t, server)
 	artifacts := t.TempDir()
 	requireNoError(t, os.Chmod(artifacts, 0o700))
-	builder, err := buildkit.New(buildkit.Config{
+	buildExecutor, err := buildkit.New(buildkit.Config{
 		DockerPath: dockerPath, SocketPath: dockerSocket, ArtifactDir: artifacts,
 		Egress: buildkit.EgressConfig{DNS: netip.MustParseAddr("1.1.1.1"), Protected: []netip.Prefix{netip.MustParsePrefix("1.0.0.1/32")}},
 	})
@@ -54,12 +54,12 @@ func TestApprovedGitBuildPublishesPinnedOCI(t *testing.T) {
 				Builders: []ports.BuildMember{member}, Build: ports.DockerfileInput{Context: "service", Dockerfile: "Containerfile", Target: "fixture"}}},
 	}
 	var reported registry.PinnedImage
-	build := bootstrap.GitBuild{
-		Host: member, Platform: "linux/amd64", Client: newBuildGitHub(t, commit), Builder: builder,
+	build := builder.GitBuild{
+		Host: member, Platform: "linux/amd64", Client: newBuildGitHub(t, commit), Builder: buildExecutor,
 		AppJWT: func(context.Context, ports.SupplyJob) (secretvalue.Value, error) {
 			return secretvalue.New([]byte("jwt.fixture")), nil
 		},
-		Publish: bootstrap.PublishBuildArchive(registryClient, func(context.Context, ports.SupplyJob) (secretvalue.Value, error) {
+		Publish: builder.PublishBuildArchive(registryClient, func(context.Context, ports.SupplyJob) (secretvalue.Value, error) {
 			return secretvalue.Value{}, nil
 		}),
 		Report: func(_ context.Context, approved ports.SupplyJob, host ports.BuildMember, image registry.PinnedImage) (work.ID, error) {
