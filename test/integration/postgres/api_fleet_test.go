@@ -561,6 +561,7 @@ WHERE org_id=$1 AND agent_id=$2`, f.org.String(), ids.agent.String())
 	intent := ports.ActionIntent{Action: "approveEnrollment", Digest: sha256.Sum256(encoded),
 		Resource: ports.ScopedResource{Scope: f.scope.Ref(), Resource: work.ResourceRef{ID: enrollment}}}
 	headers["Codename-Step-Up"] = f.fleetProof(t, intent, f.step+35)
+	status = server.EnrollmentStatus{}
 	f.callHeaders(t, false, "POST", path+"/approve", f.human, body, headers, 200, &status)
 	if status.Phase != "Approved" || status.Quarantine != nil {
 		t.Fatalf("approval did not release quarantine: %+v", status)
