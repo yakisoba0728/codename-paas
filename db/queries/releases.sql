@@ -78,14 +78,16 @@ SET active_revision_id = excluded.active_revision_id, last_healthy_revision_id =
 -- name: SaveReleaseTarget :exec
 INSERT INTO release_target_states (
     org_id, project_id, environment_id, application_id, release_id, placement_id, target_id,
-    serving_revision_id, phase, observed_generation, observed_at
+    serving_revision_id, phase, observed_generation, observed_at, applied_restart_ordinal
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, sqlc.narg(serving_revision_id),
-    sqlc.arg(phase)::text, sqlc.arg(observed_generation)::bigint, $8)
+    sqlc.arg(phase)::text, sqlc.arg(observed_generation)::bigint, $8, sqlc.arg(applied_restart_ordinal)::bigint)
 ON CONFLICT (org_id, release_id, placement_id, target_id) DO UPDATE
 SET serving_revision_id = excluded.serving_revision_id, phase = excluded.phase,
-    observed_generation = excluded.observed_generation, observed_at = excluded.observed_at
+    observed_generation = excluded.observed_generation, observed_at = excluded.observed_at,
+    applied_restart_ordinal = excluded.applied_restart_ordinal
 WHERE release_target_states.observed_generation <= excluded.observed_generation
-    AND release_target_states.observed_at <= excluded.observed_at;
+    AND release_target_states.observed_at <= excluded.observed_at
+    AND release_target_states.applied_restart_ordinal <= excluded.applied_restart_ordinal;
 
 -- name: ReleaseOperationOrganization :one
 SELECT org_id FROM operation_index WHERE id = $1;

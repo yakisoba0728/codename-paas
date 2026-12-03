@@ -192,11 +192,14 @@ func (db *tenantTx) projectRolloutTargets(ctx context.Context, args sqlgen.Verif
 			continue
 		}
 		target := state.Placements[item.PlacementID].Targets[item.Target.TargetID]
+		if target.AppliedOrdinal > math.MaxInt64 {
+			return errcode.RUN002
+		}
 		if err := db.queries.SaveReleaseTarget(ctx, sqlgen.SaveReleaseTargetParams{
 			OrgID: args.OrgID, ProjectID: args.ProjectID, EnvironmentID: args.EnvironmentID, ApplicationID: args.ApplicationID,
 			ReleaseID: args.ID, PlacementID: postgresID(item.PlacementID), TargetID: postgresID(item.Target.TargetID),
-			ServingRevisionID: postgresID(target.Serving.ID), Phase: targetPhase(item), ObservedAt: timestamp(item.ObservedAt),
-			ObservedGeneration: generation,
+			ServingRevisionID: postgresID(target.Serving.ID), Phase: targetPhase(item, run.Plan.Restart), ObservedAt: timestamp(item.ObservedAt),
+			ObservedGeneration: generation, AppliedRestartOrdinal: int64(target.AppliedOrdinal),
 		}); err != nil {
 			return databaseError("could not project release target progress", err)
 		}
@@ -215,12 +218,15 @@ func servingRevision(p releases.PlacementState) work.ID {
 	return id
 }
 
-func targetPhase(item releases.TargetProgress) string {
+func targetPhase(item releases.TargetProgress, restart bool) string {
 	if item.Effect == releases.Failed {
 		return "Failed"
 	}
 	switch item.Phase {
 	case releases.Prepare:
+		if restart && item.Target.Kind == work.RuntimeKubernetes && item.Effect == releases.Succeeded {
+			return "Ready"
+		}
 		return "Prepare"
 	case releases.Verify, releases.VerifyServing:
 		return "Verify"
