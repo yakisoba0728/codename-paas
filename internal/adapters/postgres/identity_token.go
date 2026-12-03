@@ -51,7 +51,8 @@ func (r *identityRows) TokenGrant(ctx context.Context, subject model.SubjectID, 
 	}
 	permissions := make([]string, 0, len(adminPermissions))
 	for _, permission := range adminPermissions {
-		if policy.DelegablePermission(permission) {
+		if policy.DelegablePermission(permission) &&
+			(permission != "audit:read" || policy.OrganizationWide(scope, work.ID{})) {
 			permissions = append(permissions, permission)
 		}
 	}
@@ -77,7 +78,14 @@ func (r *identityRows) TokenByMAC(ctx context.Context, mac work.Digest) (identit
 	}
 	scope := r.credentialScope(row.OrgID, row.ProjectID, row.EnvironmentID)
 	if err := r.owner.authorizedTokenIssuer(ctx, r.q, scope, row.IssuedBy); err != nil {
-		return identity.TokenRecord{}, err
+		if !errors.Is(err, errcode.AUTH001) {
+			return identity.TokenRecord{}, err
+		}
+		installation, err := r.q.TokenOrganizationInstallation(ctx, row.OrgID)
+		if err != nil || installation.Bytes != r.owner.installation {
+			return identity.TokenRecord{}, lookupError(err)
+		}
+		row.RevokedAt.Valid = true
 	}
 	return identity.TokenRecord{ID: row.ID.Bytes, Issuer: model.SubjectID(row.IssuedBy.Bytes), MAC: mac,
 		TokenSpec: identity.TokenSpec{Kind: identity.TokenKind(row.Kind), Scope: scope, Application: row.ApplicationID.Bytes,

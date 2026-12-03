@@ -112,6 +112,7 @@ func getBackupResource[Row, View any](ctx context.Context, service *BackupResour
 	if len(rows) == 0 {
 		return empty, nil, errcode.RES001
 	}
+	ports.ObserveAuditOrganization(ctx, scope.Ref().OrganizationID)
 	body, tag, err := view(scope.Ref(), rows[0])
 	return body, new(strconv.Quote(tag)), err
 }
@@ -142,6 +143,7 @@ func listBackupResources[Row backupPageRow, View any](ctx context.Context, servi
 	if err != nil {
 		return nil, nil, hideDenied(err)
 	}
+	ports.ObserveAuditOrganization(ctx, scope.Ref().OrganizationID)
 	count := min(len(rows), limit)
 	items := make([]View, 0, count)
 	for _, row := range rows[:count] {

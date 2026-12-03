@@ -11624,6 +11624,19 @@ components:
           maxLength: 64
         inputDigest:
           $ref: '#/components/schemas/Digest'
+        code:
+          type: string
+          description: Public response error code.
+        pathIds:
+          type: object
+          description: Valid identifiers supplied in the request path.
+          additionalProperties:
+            type: string
+        count:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Number of authentication failures summarized by this entry.
     EventData:
       type: object
       additionalProperties: false

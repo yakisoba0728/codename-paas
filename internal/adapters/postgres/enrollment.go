@@ -62,7 +62,7 @@ func (s *IdentityStore) ApproveEnrollment(ctx context.Context, scope ports.Tenan
 	if err != nil && code != errcode.PLATFORM001 && code != errcode.PLATFORM002 {
 		auditErr := s.AppendDenied(ctx, ports.DeniedAudit{
 			AuditRecord: ports.AuditRecord{Action: enrollmentApproval, SubjectID: scope.Subject().ID(),
-				RequestID: ports.RequestIDFromContext(ctx), Code: string(code)}, AttemptedScope: scope.Ref(),
+				RequestID: ports.RequestIDFromContext(ctx), Code: string(code)}, Scope: scope,
 		})
 		if auditErr != nil {
 			return result, errcode.New(errcode.PLATFORM001, auditErr)

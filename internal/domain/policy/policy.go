@@ -105,6 +105,11 @@ func ValidScope(scope model.ScopeRef) bool {
 		(scope.EnvironmentID == zero || scope.ProjectID != zero)
 }
 
+func OrganizationWide(scope model.ScopeRef, target work.ID) bool {
+	return scope.OrganizationID != (work.ID{}) && scope.ProjectID == (work.ID{}) &&
+		scope.EnvironmentID == (work.ID{}) && target == (work.ID{})
+}
+
 func (a Access) matches(subject ports.Principal, resource ports.ScopedResource, generation work.Generation) bool {
 	return !a.Revoked && subject.Valid() && subject == a.Subject && generation != 0 &&
 		a.Generation == generation && Contains(a.Scope, resource.Scope) &&
@@ -131,7 +136,8 @@ func Evaluate(a Access, subject ports.Principal, action model.Action, resource p
 	if (a.Credential == PAT || a.Credential == CI || a.Credential == AI) && a.Scope.OrganizationID == (work.ID{}) {
 		return None, errcode.AUTH002
 	}
-	if !slices.Contains(a.Permissions, rule.Permission) {
+	if !slices.Contains(a.Permissions, rule.Permission) ||
+		(rule.Permission == "audit:read" && !OrganizationWide(a.Scope, a.Target)) {
 		return None, errcode.AUTH002
 	}
 	return evaluateCredential(a, action, rule, snapshot.Risk, irreversible)

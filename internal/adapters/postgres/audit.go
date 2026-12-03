@@ -8,7 +8,6 @@ import (
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
-	"github.com/jackc/pgx/v5"
 )
 
 var _ audit.Writer = (*IdentityStore)(nil)
@@ -40,10 +39,18 @@ func writeInstallationAudit(ctx context.Context, q *sqlgen.Queries, event audit.
 }
 
 func (s *IdentityStore) AppendDenied(ctx context.Context, denied ports.DeniedAudit) error {
-	return s.inTx(ctx, pgx.TxOptions{}, func(rows *identityRows) error {
-		return rows.AppendIdentityEvent(ctx, audit.IdentityEvent{InstallationID: s.installation,
-			SubjectID: denied.SubjectID, RequestID: denied.RequestID, Action: denied.Action, Code: denied.Code})
-	})
+	if !denied.Scope.Valid() || denied.Scope.Ref().InstallationID != s.installation ||
+		denied.Scope.Subject().ID() != denied.SubjectID || denied.Scope.Ref().OrganizationID == (work.ID{}) {
+		return ErrTenantScope
+	}
+	// REST writes the public error after response mapping, including path IDs.
+	if ports.HasRequestAudit(ctx) {
+		return nil
+	}
+	return s.InTenantTx(ports.WithRequestID(ctx, denied.RequestID), denied.Scope, ports.ReadWrite,
+		func(ctx context.Context, tx ports.TenantTx) error {
+			return s.AppendInTx(ctx, tx, denied.AuditRecord)
+		})
 }
 
 func (s *IdentityStore) AppendInTx(ctx context.Context, transaction ports.TenantTx, record ports.AuditRecord) error {
@@ -52,8 +59,12 @@ func (s *IdentityStore) AppendInTx(ctx context.Context, transaction ports.Tenant
 		record.SubjectID != tx.session.PrincipalID() || record.RequestID != tx.session.TraceID() {
 		return ErrTenantScope
 	}
+	subject := record.SubjectID
+	if record.Code != "" {
+		subject = ports.SubjectID{}
+	}
 	return databaseError("could not append tenant audit", tx.queries.WriteTenantAudit(ctx, sqlgen.WriteTenantAuditParams{
-		OrgID: postgresID(tx.session.scope.Ref().OrganizationID), SubjectActor: postgresID(work.ID(record.SubjectID)),
+		OrgID: postgresID(tx.session.scope.Ref().OrganizationID), SubjectActor: postgresID(work.ID(subject)),
 		OperationID: postgresID(work.ID(record.OperationID)), RequestID: postgresID(work.ID(record.RequestID)),
 		Action: string(record.Action), Result: auditResult(record.Code), SafeFields: auditFields(ports.SubjectID{}, record.Code),
 	}))

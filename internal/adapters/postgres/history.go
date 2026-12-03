@@ -41,7 +41,7 @@ func readAuditHistory(ctx context.Context, q *sqlgen.Queries, input ports.Histor
 	for _, row := range rows {
 		result = append(result, ports.HistoryRecord{ID: row.PublicID.Bytes, At: row.OccurredAt.Time,
 			Actor: row.SubjectActor.Bytes, Request: row.RequestID.Bytes, Plan: row.PlanID.Bytes,
-			Action: row.Action, Result: row.Result})
+			Action: row.Action, Result: row.Result, Payload: row.SafeFields})
 	}
 	return result, err
 }

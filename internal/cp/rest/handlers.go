@@ -29,6 +29,7 @@ type AccessState struct {
 }
 
 type Dependencies struct {
+	RequestAudit              ports.RequestAuditor
 	Fleet                     *Fleet
 	ReceiveWebhook            ReceiveWebhook
 	Releases                  *release.Service

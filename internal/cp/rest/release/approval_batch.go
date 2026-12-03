@@ -42,6 +42,7 @@ func (s *Service) ApprovalBatch(ctx context.Context, ops *PlanOperations, actor 
 	if err != nil {
 		return nil, err
 	}
+	ports.ObserveAuditOrganization(ctx, ref.OrganizationID)
 	if err := ops.Service.DecideApproval(ctx, plans.ApprovalRequest{
 		Scope: scope, Session: session, RequestID: ports.RequestIDFromContext(ctx), Batch: true,
 		Proof: proof, IdempotencyKey: key, Items: items,

@@ -77,6 +77,11 @@ func (h *IdentityHandlers) authenticateCredential(ctx context.Context, auth Auth
 	}
 	peer, _ := netip.ParseAddr(PeerAddress(ctx))
 	credential, err := h.service.AuthenticateToken(ctx, kind, auth.Bearer, peer)
+	if err != nil {
+		observeAuthFailure(ctx, err, "invalid")
+	} else {
+		observeCredential(ctx, credential.Principal, credential.Scope.OrganizationID)
+	}
 	return ctx, credential, err
 }
 

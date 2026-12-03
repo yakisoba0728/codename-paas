@@ -17,6 +17,7 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 //go:generate go run ./internal/genexposure
@@ -66,11 +67,11 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 	}
 	service := &strictServer{config: config, deps: deps}
 	listeners := &Routers{}
-	listeners.management, err = register(service, service.authorize(management), management, origin, operations)
+	listeners.management, err = register(service, management, origin, operations)
 	if err != nil {
 		return nil, err
 	}
-	listeners.unix, err = register(service, service.authorize(unix), unix, middleware.UnixOrigin(), operations)
+	listeners.unix, err = register(service, unix, middleware.UnixOrigin(), operations)
 	if err != nil {
 		return nil, err
 	}
@@ -211,13 +212,13 @@ func verificationPolicy(operation, policy string) bool {
 
 type operationKey struct{}
 
-func register(service server.StrictServerInterface, authorize server.StrictMiddlewareFunc, listener surface, origin middleware.Origin, operations map[routeKey]operation) (http.Handler, error) {
+func register(service *strictServer, listener surface, origin middleware.Origin, operations map[routeKey]operation) (http.Handler, error) {
 	mux := chi.NewRouter()
 	mux.Use(requestMetadata)
 	mux.NotFound(notFound)
 	mux.MethodNotAllowed(notFound)
 
-	strict := server.NewStrictHandlerWithOptions(service, []server.StrictMiddlewareFunc{authorize}, server.StrictHTTPServerOptions{
+	strict := server.NewStrictHandlerWithOptions(service, []server.StrictMiddlewareFunc{service.authorize(listener)}, server.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc:  badRequest,
 		ResponseErrorHandlerFunc: writeProblem,
 	})
@@ -232,7 +233,7 @@ func register(service server.StrictServerInterface, authorize server.StrictMiddl
 		if len(wrapped) != 0 {
 			return fmt.Errorf("generated route %s has unexpected middleware", op.route.Operation.OperationID)
 		}
-		mux.Method(method, path, boundary(origin, op, handler))
+		mux.Method(method, path, service.boundary(origin, op, handler))
 		registered++
 		return nil
 	})
@@ -250,8 +251,18 @@ func register(service server.StrictServerInterface, authorize server.StrictMiddl
 	return mux, nil
 }
 
-func boundary(origin middleware.Origin, op operation, next http.Handler) http.Handler {
+func (s *strictServer) boundary(origin middleware.Origin, op operation, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), operationKey{}, op)
+		if s.deps.RequestAudit != nil {
+			audit := s.newRequestAudit(op, r)
+			peer, _ := requestPeer(r)
+			ctx = ports.WithAuditOrganization(ctx, audit.observeOrganization)
+			ctx = context.WithValue(ctx, peerAddressKey{}, peer)
+			ctx = context.WithValue(ctx, requestAuditKey{}, audit)
+			w = &auditResponseWriter{ResponseWriter: w, ctx: ctx, audit: audit}
+		}
+		r = r.WithContext(ctx)
 		if err := origin.Check(r); err != nil {
 			writeProblem(w, r, err)
 			return
@@ -261,12 +272,12 @@ func boundary(origin middleware.Origin, op operation, next http.Handler) http.Ha
 		}
 		data, err := validateRequest(w, r, op)
 		if err != nil {
+			s.observeRejectedRequest(r, op)
 			writeProblem(w, r, err)
 			return
 		}
 		defer clear(data)
-		ctx := context.WithValue(r.Context(), operationKey{}, op)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r)
 	})
 }
 
