@@ -267,6 +267,19 @@ func (guard protector) safeValue(value any) bool {
 	return true
 }
 
+const (
+	publicExposureWarningEN = `Warning: the management endpoint is publicly exposed.
+- The account-wide guessing limit is the throughput of one reserved Argon2id slot. Administrator TOTP is required for public exposure and backs up this limit.
+- During a sustained attack, the owner may be unable to sign in through the public endpoint. In testing, 0 of 12 owner sign-ins succeeded during the attack.
+- Users sharing a /64 share the same limit. An attacker with a /53 or larger block can rotate source keys between attempts.
+- Response timing differences remain. Users behind a proxy may appear as one source and share the same limit.`
+	publicExposureWarningKO = `경고: 관리 엔드포인트가 공개되어 있습니다.
+- 계정 전체 추측 상한은 예약한 Argon2id 1칸의 처리량이다. 관리자 TOTP 필수(공개 노출의 전제)가 이 상한을 받친다.
+- 공격 중 소유자의 로그인 성공은 12번 중 0번으로 측정됐다. 몰아치기가 이어지는 동안 소유자가 공개 경로로 들어오지 못할 수 있다.
+- /64를 함께 쓰는 망의 사용자는 같은 한도를 나눈다. /53 이상을 가진 공격자는 출처 키를 바꿔 가며 시도할 수 있다.
+- 기존 응답 시간 차는 남는다. 프록시 뒤에서는 여러 사용자가 한 출처로 보여 한도를 나눈다.`
+)
+
 func (s *session) show(data []byte, guard protector) error {
 	var value any
 	d := json.NewDecoder(bytes.NewReader(data))
@@ -275,7 +288,7 @@ func (s *session) show(data []byte, guard protector) error {
 		return issue(errcode.PLATFORM001, "response", "")
 	}
 	if obj, ok := value.(map[string]any); ok && obj["publicExposure"] == true {
-		_, _ = fmt.Fprintln(s.Stderr, s.message("Warning: the management endpoint is publicly exposed.", "경고: 관리 엔드포인트가 공개되어 있습니다."))
+		_, _ = fmt.Fprintln(s.Stderr, s.message(publicExposureWarningEN, publicExposureWarningKO))
 	}
 	return s.writeValue(value, guard)
 }

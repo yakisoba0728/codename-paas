@@ -24,6 +24,7 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/client"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -410,20 +411,39 @@ VALUES ($1,$2,$3,2,3,'spool-limit',clock_timestamp())`, h.orgID(), agent, epoch)
 	}
 	_, err = h.admin.Exec(h.ctx, "DELETE FROM codename.logs WHERE org_id=$1 AND application_id=$2", h.orgID(), h.app)
 	require(t, err)
-	h.assertExpiredStreamCursor(t, logs+"?cursor="+page.Items[0].Cursor, "application/json")
+	api := h.streamClient(t, "application/json")
+	expired, err := api.GetAppLogsWithResponse(h.ctx, client.UID(h.orgID()), client.UID(h.ref.ProjectID),
+		client.UID(h.ref.EnvironmentID), client.UID(h.app), &client.GetAppLogsParams{Cursor: &page.Items[0].Cursor})
+	require(t, err)
+	assertExpiredStreamCursor(t, expired.HTTPResponse, expired.Body, expired.GetApplicationproblemJSON410())
 }
 
-func (h *hierarchyFixture) assertExpiredStreamCursor(t *testing.T, path, accept string) {
+func (h *hierarchyFixture) streamClient(t *testing.T, accept string) *client.ClientWithResponses {
 	t.Helper()
-	result := h.send(h.ctx, false, "GET", path, h.token, nil, map[string]string{"Accept": accept})
-	require(t, result.err)
-	if result.status != 410 || result.headers.Get("Content-Type") != "application/problem+json" {
-		t.Fatalf("expired cursor returned HTTP %d, content type %q", result.status, result.headers.Get("Content-Type"))
+	api, err := client.NewClientWithResponses(h.origin, client.WithHTTPClient(h.management),
+		client.WithRequestEditorFn(func(_ context.Context, req *http.Request) error {
+			req.Header.Set("Authorization", "Bearer "+h.token)
+			req.Header.Set("Accept", accept)
+			return nil
+		}))
+	require(t, err)
+	return api
+}
+
+func assertExpiredStreamCursor(t *testing.T, response *http.Response, body []byte, expired *client.StreamCursorGone) {
+	t.Helper()
+	if response.StatusCode != http.StatusGone || response.Header.Get("Content-Type") != "application/problem+json" {
+		t.Fatalf("expired cursor returned HTTP %d, content type %q", response.StatusCode, response.Header.Get("Content-Type"))
 	}
-	var expired server.StreamCursorGone
-	require(t, json.Unmarshal(result.body, &expired))
-	if expired.Code != "E-STREAM-001" || expired.Status != float64(410) || expired.FirstAvailableCursor == "" {
-		t.Fatal("expired cursor did not match the StreamCursorGone response")
+	if expired == nil {
+		t.Fatal("generated client did not decode StreamCursorGone")
+	}
+	var wire errcode.Problem
+	require(t, json.Unmarshal(body, &wire))
+	if expired.Code != string(errcode.STREAM001) || expired.Code != string(wire.Code) ||
+		expired.Status != response.StatusCode || expired.Status != wire.Status ||
+		expired.FirstAvailableCursor == "" || expired.FirstAvailableCursor != wire.FirstAvailableCursor {
+		t.Fatalf("decoded StreamCursorGone did not match HTTP response: %+v", expired)
 	}
 }
 
@@ -475,7 +495,7 @@ func (h *hierarchyFixture) operations(t *testing.T) {
 		!bytes.Contains(response.body, []byte(`"reason":"complete"`)) {
 		t.Fatalf("operation stream returned %d: %s", response.status, response.body)
 	}
-	h.checkExpiredOperationCursor(t, path, operation, response.body)
+	h.checkExpiredOperationCursor(t, operation, response.body)
 
 	deletePath := h.application + "/delete/plan"
 	base.BaseGeneration = 2
@@ -488,7 +508,7 @@ func (h *hierarchyFixture) operations(t *testing.T) {
 	h.call(t, false, "GET", h.application, h.token, nil, 404, nil)
 }
 
-func (h *hierarchyFixture) checkExpiredOperationCursor(t *testing.T, path string, operation work.ID, stream []byte) {
+func (h *hierarchyFixture) checkExpiredOperationCursor(t *testing.T, operation work.ID, stream []byte) {
 	t.Helper()
 	first, _, _ := bytes.Cut(stream, []byte("\n"))
 	var progress struct {
@@ -501,7 +521,11 @@ func (h *hierarchyFixture) checkExpiredOperationCursor(t *testing.T, path string
 	_, err := h.admin.Exec(h.ctx, "DELETE FROM codename.observation_stream_entries WHERE org_id=$1 AND operation_id=$2",
 		h.orgID(), operation)
 	require(t, err)
-	h.assertExpiredStreamCursor(t, path+"/stream?includeLogs=true&cursor="+progress.Cursor, "application/x-ndjson")
+	api := h.streamClient(t, "application/x-ndjson")
+	expired, err := api.StreamOperationWithResponse(h.ctx, client.UID(operation),
+		&client.StreamOperationParams{IncludeLogs: new(true), Cursor: &progress.Cursor})
+	require(t, err)
+	assertExpiredStreamCursor(t, expired.HTTPResponse, expired.Body, expired.GetApplicationproblemJSON410())
 }
 
 func (h *hierarchyFixture) checkStreamRevocation(t *testing.T, path string) {

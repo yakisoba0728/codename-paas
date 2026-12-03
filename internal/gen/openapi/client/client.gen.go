@@ -5324,7 +5324,7 @@ type RateLimited = Problem
 
 // StreamCursorGone defines model for StreamCursorGone.
 type StreamCursorGone struct {
-	Code   any           `json:"code"`
+	Code   string        `json:"code"`
 	Detail string        `json:"detail"`
 	Errors *[]FieldIssue `json:"errors,omitempty"`
 
@@ -5335,7 +5335,7 @@ type StreamCursorGone struct {
 	Remedies             *[]Remedy `json:"remedies,omitempty"`
 	RequestId            UID       `json:"requestId"`
 	Retryable            bool      `json:"retryable"`
-	Status               any       `json:"status"`
+	Status               int       `json:"status"`
 	Title                string    `json:"title"`
 	Type                 string    `json:"type"`
 }
