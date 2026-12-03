@@ -89,8 +89,8 @@ func checkPreviousRestoreLogin(ctx context.Context, conn *pgx.Conn, login LoginR
 	var exposed bool
 	writerLogin := login.Base == migratorRole && login.Previous == writer
 	err := conn.QueryRow(ctx, `SELECT (NOT $2::boolean AND has_database_privilege($1, current_database(), 'CONNECT'))
-		OR EXISTS (SELECT FROM pg_stat_activity WHERE usename=$1 AND datname=current_database() AND pid<>$3)`,
-		login.Previous, writerLogin, int32(writerPID)).Scan(&exposed)
+		OR EXISTS (SELECT FROM pg_stat_activity WHERE usename=$1 AND datname=current_database() AND pid<>$3::bigint)`,
+		login.Previous, writerLogin, int64(writerPID)).Scan(&exposed)
 	if err != nil {
 		return databaseError("could not verify restore login isolation", err)
 	}
@@ -174,20 +174,24 @@ func disablePreviousDatabaseLogins(ctx context.Context, conn *pgx.Conn, installa
 		if _, err := tx.Exec(ctx, "RESET ROLE"); err != nil {
 			return databaseError("could not reset the database recovery role", err)
 		}
-		priorNames := make([]string, 0, len(previous))
-		for _, name := range previous {
-			if name != "" {
-				priorNames = append(priorNames, name)
-			}
-		}
-		slices.Sort(priorNames)
-		for _, name := range priorNames {
-			if _, err := tx.Exec(ctx, "ALTER ROLE "+pgx.Identifier{name}.Sanitize()+" NOLOGIN"); err != nil {
-				return databaseError("could not disable the previous database login", err)
-			}
-		}
-		return nil
+		return disableLoginAccounts(ctx, tx, previous)
 	})
+}
+
+func disableLoginAccounts(ctx context.Context, tx pgx.Tx, previous map[string]string) error {
+	names := make([]string, 0, len(previous))
+	for _, name := range previous {
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if _, err := tx.Exec(ctx, "ALTER ROLE "+pgx.Identifier{name}.Sanitize()+" NOLOGIN"); err != nil {
+			return databaseError("could not disable the previous database login", err)
+		}
+	}
+	return nil
 }
 
 func checkAvailableReplacementLogins(ctx context.Context, db databaseCatalog, logins []LoginReplacement) error {
