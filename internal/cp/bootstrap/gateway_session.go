@@ -1,0 +1,199 @@
+package bootstrap
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"time"
+
+	"github.com/codename-dev/codename/internal/cp/gateway"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
+)
+
+type gatewaySessions struct {
+	client       *cpipc.SessionClient
+	installation work.ID
+}
+
+func (s gatewaySessions) Authenticate(ctx context.Context, cert *x509.Certificate) (gateway.Peer, error) {
+	installation, org, agent, err := agentwire.CertificateScope(cert)
+	if err != nil || installation != s.installation {
+		return gateway.Peer{}, cpipc.ErrDenied
+	}
+	fingerprint := sha256.Sum256(cert.Raw)
+	frame, err := s.client.Call(ctx, cpipc.AgentAuthenticate, cpipc.AgentRequest{
+		Org: org, Agent: agent, Fingerprint: fingerprint, Frame: cert.Raw,
+	})
+	if err != nil {
+		return gateway.Peer{}, err
+	}
+	identity := new(agentwire.Hello)
+	if len(frame) <= sha256.Size || agentwire.Decode(frame[sha256.Size:], identity) != nil {
+		return gateway.Peer{}, cpipc.ErrUnavailable
+	}
+	return gateway.Peer{Identity: identity, Fingerprint: fingerprint, ExpiresAt: cert.NotAfter, Replaces: [32]byte(frame[:sha256.Size])}, nil
+}
+
+func (s gatewaySessions) Checkpoint(ctx context.Context, peer gateway.Peer, hello *agentwire.Hello, version uint32, caps []string) (*agentwire.HelloResult, error) {
+	req := agentPeerRequest(peer, "")
+	req.Protocol, req.Capabilities = version, caps
+	return sessionCall(ctx, s.client, cpipc.AgentCheckpoint, req, hello, new(agentwire.HelloResult))
+}
+
+func (s gatewaySessions) Confirm(ctx context.Context, peer gateway.Peer, checkpoint *agentwire.HelloResult, proof *agentwire.JournalProof) (agentwire.ObservationMode, error) {
+	req := agentPeerRequest(peer, checkpoint.SessionId)
+	body, err := agentwire.Encode(proof)
+	if err != nil {
+		return 0, cpipc.ErrDenied
+	}
+	req.Frame = body
+	req.Checkpoint, err = agentwire.Encode(checkpoint)
+	if err != nil {
+		return 0, cpipc.ErrDenied
+	}
+	out, err := s.client.Call(ctx, cpipc.AgentConfirm, req)
+	if err != nil {
+		return 0, err
+	}
+	if len(out) != 1 {
+		return 0, cpipc.ErrUnavailable
+	}
+	return agentwire.ObservationMode(out[0]), nil
+}
+
+func (s gatewaySessions) Check(ctx context.Context, peer gateway.Peer) error {
+	_, err := s.client.Call(ctx, cpipc.AgentCheck, agentPeerRequest(peer, ""))
+	return err
+}
+
+func (s gatewaySessions) AuthorizeHeartbeat(ctx context.Context, peer gateway.Peer, checkpoint *agentwire.HelloResult, heartbeat *agentwire.Heartbeat) (*agentwire.SessionLease, error) {
+	return sessionCall(ctx, s.client, cpipc.AgentLease, agentPeerRequest(peer, checkpoint.SessionId), heartbeat, new(agentwire.SessionLease))
+}
+
+func (gatewaySessions) Lease(context.Context, gateway.Peer, *agentwire.HelloResult, uint64) (*agentwire.SessionLease, error) {
+	return nil, cpipc.ErrDenied
+}
+
+func (gatewaySessions) VerifyHeartbeat(context.Context, gateway.Scope, *agentwire.Heartbeat) error {
+	return cpipc.ErrDenied
+}
+
+func (gatewaySessions) Observe(context.Context, gateway.Scope, *agentwire.Observation) error {
+	return cpipc.ErrDenied
+}
+
+func (s gatewaySessions) AwaitAck(ctx context.Context, scope gateway.Scope, sequence uint64) (*agentwire.ReceiptAck, error) {
+	req := agentScopeRequest(scope)
+	req.Sequence = sequence
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		result, err := s.client.Call(ctx, cpipc.AgentAck, req)
+		if err != nil {
+			return nil, err
+		}
+		if len(result) != 0 {
+			ack := new(agentwire.ReceiptAck)
+			if err := agentwire.Decode(result, ack); err != nil {
+				return nil, cpipc.ErrUnavailable
+			}
+			return ack, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+func (s gatewaySessions) Work(ctx context.Context, scope gateway.Scope) <-chan *agentwire.SignedEnvelope {
+	out := make(chan *agentwire.SignedEnvelope)
+	go func() {
+		defer close(out)
+		tick := time.NewTicker(250 * time.Millisecond)
+		defer tick.Stop()
+		request := agentScopeRequest(scope)
+		var last [32]byte
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				envelope, digest := s.pollWork(ctx, request, last)
+				if envelope == nil {
+					continue
+				}
+				select {
+				case out <- envelope:
+					last = digest
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return out
+}
+
+func (s gatewaySessions) pollWork(ctx context.Context, request cpipc.AgentRequest, last work.Digest) (*agentwire.SignedEnvelope, work.Digest) {
+	body, err := s.client.Call(ctx, cpipc.AgentWork, request)
+	if err != nil || len(body) == 0 {
+		return nil, last
+	}
+	digest := sha256.Sum256(body)
+	if digest == last {
+		return nil, last
+	}
+	envelope := new(agentwire.SignedEnvelope)
+	if agentwire.Decode(body, envelope) != nil {
+		return nil, last
+	}
+	return envelope, digest
+}
+
+func agentPeerRequest(peer gateway.Peer, session string) cpipc.AgentRequest {
+	org, _ := work.ParseID(peer.Identity.OrgId)
+	agent, _ := work.ParseID(peer.Identity.AgentId)
+	sessionID, _ := work.ParseID(session)
+	return cpipc.AgentRequest{Org: org, Agent: agent, Session: sessionID, Fingerprint: peer.Fingerprint}
+}
+
+func agentScopeRequest(scope gateway.Scope) cpipc.AgentRequest {
+	org, _ := work.ParseID(scope.Organization)
+	agent, _ := work.ParseID(scope.Agent)
+	session, _ := work.ParseID(scope.Session)
+	return cpipc.AgentRequest{Org: org, Agent: agent, Session: session}
+}
+
+func sessionCall[T agentwire.Message](ctx context.Context, client *cpipc.SessionClient, verb cpipc.SessionVerb,
+	req cpipc.AgentRequest, input agentwire.Message, output T) (T, error) {
+	var zero T
+	body, err := agentwire.Encode(input)
+	if err != nil {
+		return zero, cpipc.ErrDenied
+	}
+	req.Frame = body
+	result, err := client.Call(ctx, verb, req)
+	if err != nil {
+		return zero, err
+	}
+	if agentwire.Decode(result, output) != nil {
+		return zero, cpipc.ErrUnavailable
+	}
+	return output, nil
+}
+
+func (s gatewaySessions) Renew(ctx context.Context, peer gateway.Peer, message *agentwire.CertificateRenewal) (*agentwire.CertificateResult, error) {
+	return sessionCall(ctx, s.client, cpipc.AgentRenew, agentPeerRequest(peer, message.GetReportProof().GetSessionId()), message, new(agentwire.CertificateResult))
+}
+
+func (s gatewaySessions) BeginRotation(ctx context.Context, peer gateway.Peer, session string, req *agentwire.SealingKeyRotationRequest) (*agentwire.SealingKeyChallenge, error) {
+	return sessionCall(ctx, s.client, cpipc.AgentRotationBegin, agentPeerRequest(peer, session), req, new(agentwire.SealingKeyChallenge))
+}
+
+func (s gatewaySessions) FinishRotation(ctx context.Context, peer gateway.Peer, session string, req *agentwire.SealingKeyRotation) (*agentwire.SealingKeyRotationResult, error) {
+	return sessionCall(ctx, s.client, cpipc.AgentRotationFinish, agentPeerRequest(peer, session), req, new(agentwire.SealingKeyRotationResult))
+}

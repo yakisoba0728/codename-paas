@@ -1,0 +1,301 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/codename-dev/codename/internal/domain/recovery"
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+type AgentScope struct {
+	Installation, Org, Agent ports.ID
+}
+
+type AgentTx struct {
+	tx    pgx.Tx
+	scope AgentScope
+}
+
+type AgentIdentityRow struct {
+	Target                    ports.ID
+	RoleNames                 []string
+	Certificate               []byte
+	PublicKey                 [32]byte
+	KeyFingerprint, SealID    work.Digest
+	Trust, Enrollment, Policy uint64
+	Serial                    []byte
+	IssuedAt, ExpiresAt       time.Time
+}
+
+type AgentCheckpointRow struct {
+	Instance, Session ports.ID
+	Counter           uint64
+	Digest            work.Digest
+}
+
+type WorkSigningKeyRow struct {
+	ID                 string
+	Public             [32]byte
+	NotBefore, Expires time.Time
+}
+
+type ReceiptWatermarkRow struct {
+	Resource   ports.ID
+	Generation uint64
+}
+
+func (store *Store) InAgentTx(ctx context.Context, scope AgentScope, exclusiveTrust bool, run func(*AgentTx) error) error {
+	if store.role != Signer || scope.Installation == (ports.ID{}) || scope.Org == (ports.ID{}) || scope.Agent == (ports.ID{}) {
+		return ErrTenantScope
+	}
+	return store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		q := sqlgen.New(tx)
+		if err := q.BindWorkerScope(ctx, sqlgen.BindWorkerScopeParams{OrgID: postgresID(scope.Org), InstallationID: postgresID(scope.Installation)}); err != nil {
+			return databaseError("could not bind signer scope", err)
+		}
+		if exclusiveTrust {
+			_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('codename.trust:' || $1::uuid::text, 0))`, postgresID(scope.Installation))
+			if err != nil {
+				return databaseError("could not lock installation trust", err)
+			}
+		} else if err := q.ShareTrustLock(ctx, postgresID(scope.Installation)); err != nil {
+			return databaseError("could not lock agent trust", err)
+		}
+		if err := lockAgentReceipts(ctx, tx, scope.Org, scope.Agent); err != nil {
+			return err
+		}
+		return run(&AgentTx{tx: tx, scope: scope})
+	})
+}
+
+const liveAgentIdentity = `
+SELECT a.target_id, a.approved_roles::text[], c.certificate_chain_der, a.public_key_fingerprint::bytea,
+       a.trust_generation::bigint, a.enrollment_generation::bigint, o.policy_generation::bigint,
+       c.serial, c.issued_at, c.expires_at, seal.key_id::bytea
+FROM agents AS a
+JOIN organizations AS o ON o.id = a.org_id AND o.installation_id = $3
+JOIN installations AS i ON i.id = $3
+JOIN LATERAL (
+    SELECT cert.serial, cert.certificate_chain_der, cert.issued_at, cert.expires_at, cert.revoked_at
+    FROM agent_certificates AS cert
+    WHERE (cert.org_id,cert.agent_id,cert.trust_generation,cert.enrollment_generation)
+        = (a.org_id,a.id,a.trust_generation,a.enrollment_generation)
+      AND cert.activated_at IS NOT NULL
+    ORDER BY cert.activated_at DESC, cert.issued_at DESC, cert.serial DESC
+    LIMIT 1
+) AS c ON true
+JOIN agent_sealing_keys AS seal ON (seal.org_id, seal.agent_id, seal.enrollment_generation) = (a.org_id, a.id, a.enrollment_generation)
+  AND seal.revoked_at IS NULL AND seal.retired_at IS NULL
+JOIN targets AS t ON (t.org_id, t.id) = (a.org_id, a.target_id)
+JOIN servers AS s ON (s.org_id, s.id) = (t.org_id, t.server_id)
+WHERE a.org_id = $1 AND a.id = $2 AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL
+  AND a.trust_generation = i.trust_generation
+  AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked)
+  AND t.runtime = 'docker' AND s.decommissioned_at IS NULL
+  AND c.revoked_at IS NULL AND c.issued_at <= statement_timestamp()`
+
+func (tx *AgentTx) Identity(ctx context.Context) (AgentIdentityRow, error) {
+	var result AgentIdentityRow
+	var target pgtype.UUID
+	var trust, enrollment, policy int64
+	var fingerprint, seal []byte
+	err := tx.tx.QueryRow(ctx, liveAgentIdentity, postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(tx.scope.Installation)).
+		Scan(&target, &result.RoleNames, &result.Certificate, &fingerprint, &trust, &enrollment, &policy, &result.Serial, &result.IssuedAt, &result.ExpiresAt, &seal)
+	if err != nil {
+		return result, rowError("could not read agent identity", err)
+	}
+	if len(seal) != len(result.SealID) {
+		return result, errcode.AGENT003
+	}
+	result.SealID = work.Digest(seal)
+	result.Target, result.Trust, result.Enrollment, result.Policy = target.Bytes, unsignedCounter(trust), unsignedCounter(enrollment), unsignedCounter(policy)
+	result.PublicKey, result.KeyFingerprint, err = certifiedIdentityKey(result.Certificate, fingerprint)
+	return result, err
+}
+
+func (tx *AgentTx) SigningKey(ctx context.Context, id string, generation uint64) (WorkSigningKeyRow, error) {
+	var result WorkSigningKeyRow
+	var public []byte
+	err := tx.tx.QueryRow(ctx, `
+SELECT public_key, not_before, expires_at FROM trust_keys
+WHERE installation_id = $1 AND key_id = $2 AND trust_generation = $3 AND purpose = 'work-signing'
+  AND revoked_at IS NULL AND not_before <= statement_timestamp() AND expires_at > statement_timestamp()`,
+		postgresID(tx.scope.Installation), id, signedStepGeneration(generation)).Scan(&public, &result.NotBefore, &result.Expires)
+	if err != nil {
+		return result, rowError("could not read active signing key", err)
+	}
+	if len(public) != len(result.Public) {
+		return result, ErrNotFound
+	}
+	result.ID, result.Public = id, [32]byte(public)
+	return result, nil
+}
+
+func (tx *AgentTx) Checkpoint(ctx context.Context, identity AgentIdentityRow) (AgentCheckpointRow, error) {
+	var result AgentCheckpointRow
+	var instance, session pgtype.UUID
+	var digest []byte
+	var counter int64
+	err := tx.tx.QueryRow(ctx, `
+SELECT journal_instance, active_session_id, counter::bigint, journal_digest::bytea
+FROM agent_progress_checkpoints WHERE org_id = $1 AND agent_id = $2 AND trust_generation = $3 AND enrollment_generation = $4`,
+		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), signedStepGeneration(identity.Trust), signedStepGeneration(identity.Enrollment)).
+		Scan(&instance, &session, &counter, &digest)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return result, nil
+	}
+	if err != nil {
+		return result, databaseError("could not read agent checkpoint", err)
+	}
+	if len(digest) != len(result.Digest) {
+		return result, errcode.AGENT003
+	}
+	result.Instance, result.Session, result.Counter, result.Digest = instance.Bytes, session.Bytes, unsignedCounter(counter), work.Digest(digest)
+	return result, nil
+}
+
+func (tx *AgentTx) SaveCheckpoint(ctx context.Context, identity AgentIdentityRow, checkpoint AgentCheckpointRow) error {
+	_, err := tx.tx.Exec(ctx, `
+INSERT INTO agent_progress_checkpoints (org_id, agent_id, enrollment_generation, trust_generation,
+  journal_instance, counter, journal_digest, active_session_id, observed_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,statement_timestamp())
+ON CONFLICT (org_id, agent_id) DO UPDATE SET
+  enrollment_generation = excluded.enrollment_generation, trust_generation = excluded.trust_generation,
+  journal_instance = excluded.journal_instance, counter = excluded.counter, journal_digest = excluded.journal_digest,
+  active_session_id = excluded.active_session_id, observed_at = excluded.observed_at`,
+		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), signedStepGeneration(identity.Enrollment), signedStepGeneration(identity.Trust),
+		postgresID(checkpoint.Instance), signedStepGeneration(checkpoint.Counter), checkpoint.Digest[:], postgresID(checkpoint.Session))
+	return databaseError("could not save agent checkpoint", err)
+}
+
+func (tx *AgentTx) HoldInstallation(ctx context.Context, digest work.Digest) error {
+	evidence := recovery.Regression{Installation: tx.scope.Installation, Source: recovery.AgentHello, EvidenceDigest: digest}
+	if !evidence.Valid() {
+		return recovery.ErrHistory
+	}
+	tag, err := tx.tx.Exec(ctx, `
+UPDATE installations SET issuance_locked = true, issuance_lock_reason = 'cp-history-regressed'
+WHERE id = $1 AND NOT issuance_locked`, postgresID(tx.scope.Installation))
+	if err == nil && tag.RowsAffected() != 1 {
+		return ErrNotFound
+	}
+	if err != nil {
+		return databaseError("could not hold regressed installation", err)
+	}
+	return auditHistoryRegression(ctx, sqlgen.New(tx.tx), evidence)
+}
+
+type CommittedNodeReceipt struct {
+	SigningBytes, Signature                         []byte
+	ContentDigest, WorkDigest                       work.Digest
+	Resource, Operation                             ports.ID
+	Generation, Sequence, LeaseFence, ResourceFence uint64
+	Step, Attempt                                   uint32
+	Phase                                           string
+}
+
+func (tx *AgentTx) CommittedReceipt(ctx context.Context, identity AgentIdentityRow, sequence uint64) (CommittedNodeReceipt, error) {
+	var result CommittedNodeReceipt
+	var resource, operation pgtype.UUID
+	var digest, workDigest []byte
+	var generation, sequenceNo, leaseFence, resourceFence int64
+	var step, attempt int32
+	rows, err := tx.tx.Query(ctx, `
+SELECT r.report_signing_bytes, r.report_signature, r.report_content_digest::bytea, i.resource_id, i.resource_generation::bigint,
+       i.operation_id, i.step_no, i.sequence_no::bigint, i.attempt, i.lease_fence::bigint,
+       i.resource_fence::bigint, i.work_digest::bytea, r.phase
+FROM work_receipts AS r JOIN step_signing_intents AS i USING (org_id, operation_id, step_no, sequence_no)
+WHERE r.org_id = $1 AND i.agent_id = $2 AND i.trust_generation = $3 AND i.enrollment_generation = $4 AND r.report_counter = $5
+LIMIT 2`,
+		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), signedStepGeneration(identity.Trust), signedStepGeneration(identity.Enrollment), signedStepGeneration(sequence))
+	if err != nil {
+		return result, databaseError("could not read committed report", err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return result, databaseError("could not read committed report", err)
+		}
+		return result, ErrNotFound
+	}
+	if err := rows.Scan(&result.SigningBytes, &result.Signature, &digest, &resource, &generation, &operation, &step,
+		&sequenceNo, &attempt, &leaseFence, &resourceFence, &workDigest, &result.Phase); err != nil {
+		return result, databaseError("could not read committed report", err)
+	}
+	if rows.Next() || len(digest) != len(result.ContentDigest) || len(workDigest) != len(result.WorkDigest) {
+		return result, errcode.AGENT003
+	}
+	if err := rows.Err(); err != nil {
+		return result, databaseError("could not read committed report", err)
+	}
+	result.ContentDigest, result.WorkDigest = work.Digest(digest), work.Digest(workDigest)
+	result.Resource, result.Operation = resource.Bytes, operation.Bytes
+	result.Generation, result.Sequence, result.LeaseFence, result.ResourceFence = unsignedCounter(generation), unsignedCounter(sequenceNo), unsignedCounter(leaseFence), unsignedCounter(resourceFence)
+	result.Step, result.Attempt = unsignedStepNumber(step), unsignedStepNumber(attempt)
+	return result, nil
+}
+
+func (tx *AgentTx) Watermarks(ctx context.Context) ([]ReceiptWatermarkRow, error) {
+	rows, err := tx.tx.Query(ctx, `
+SELECT resource_id, max_generation::bigint FROM agent_receipt_watermarks
+WHERE org_id = $1 AND agent_id = $2 ORDER BY resource_id`, postgresID(tx.scope.Org), postgresID(tx.scope.Agent))
+	if err != nil {
+		return nil, databaseError("could not read receipt watermarks", err)
+	}
+	defer rows.Close()
+	var result []ReceiptWatermarkRow
+	for rows.Next() {
+		var resource pgtype.UUID
+		var generation int64
+		if err := rows.Scan(&resource, &generation); err != nil {
+			return nil, databaseError("could not read receipt watermark", err)
+		}
+		result = append(result, ReceiptWatermarkRow{Resource: resource.Bytes, Generation: unsignedCounter(generation)})
+	}
+	return result, databaseError("could not read receipt watermarks", rows.Err())
+}
+
+func (tx *AgentTx) SaveWatermark(ctx context.Context, resource ports.ID, generation, sequence uint64) error {
+	_, err := tx.tx.Exec(ctx, `
+INSERT INTO agent_receipt_watermarks (org_id, agent_id, resource_id, max_generation, receipt_sequence)
+VALUES ($1,$2,$3,$4,$5)
+ON CONFLICT (org_id, agent_id, resource_id) DO UPDATE
+SET max_generation = greatest(agent_receipt_watermarks.max_generation, excluded.max_generation),
+    receipt_sequence = greatest(agent_receipt_watermarks.receipt_sequence, excluded.receipt_sequence)`,
+		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(resource), signedStepGeneration(generation), signedStepGeneration(sequence))
+	return databaseError("could not save receipt watermark", err)
+}
+
+func (tx *AgentTx) PendingWork(ctx context.Context, identity AgentIdentityRow) (*SigningStepTx, error) {
+	var operation pgtype.UUID
+	var step int32
+	err := tx.tx.QueryRow(ctx, `
+SELECT intent.operation_id, intent.step_no
+FROM step_signing_intents AS intent
+JOIN signed_envelopes AS signed USING (org_id, operation_id, step_no, sequence_no)
+JOIN operation_steps AS s ON (s.org_id, s.operation_id, s.step_no) = (intent.org_id, intent.operation_id, intent.step_no)
+WHERE intent.org_id = $1 AND intent.agent_id = $2 AND intent.target_id = $3
+  AND intent.trust_generation = $4 AND intent.enrollment_generation = $5
+  AND s.completed_at IS NULL AND s.attempt = intent.attempt AND s.lease_fence = intent.lease_fence
+  AND s.lease_expires_at > statement_timestamp() AND intent.expires_at > statement_timestamp()
+  AND NOT EXISTS (
+    SELECT FROM work_receipts AS r
+    WHERE (r.org_id, r.operation_id, r.step_no, r.sequence_no) =
+      (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no)
+  )
+ORDER BY signed.signed_at, intent.operation_id, intent.step_no LIMIT 1`, postgresID(tx.scope.Org), postgresID(tx.scope.Agent),
+		postgresID(identity.Target), signedStepGeneration(identity.Trust), signedStepGeneration(identity.Enrollment)).Scan(&operation, &step)
+	if err != nil {
+		return nil, rowError("could not read pending work", err)
+	}
+	return &SigningStepTx{tx: tx.tx, installation: tx.scope.Installation, key: ports.StepKey{
+		OrganizationID: tx.scope.Org, OperationID: operation.Bytes, Step: work.StepNumber(unsignedStepNumber(step)), TrustGeneration: work.Generation(identity.Trust),
+	}}, nil
+}

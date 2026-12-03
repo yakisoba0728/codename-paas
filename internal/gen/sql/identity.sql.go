@@ -183,18 +183,26 @@ func (q *Queries) ConsumeRecoveryCode(ctx context.Context, arg ConsumeRecoveryCo
 }
 
 const consumeStepUpProof = `-- name: ConsumeStepUpProof :execrows
-INSERT INTO mfa_consumptions (challenge_id,session_id,consumed_at) VALUES ($1,$2,$3)
+INSERT INTO mfa_consumptions (challenge_id,session_id,consumed_at,action,action_intent_digest) VALUES ($1,$2,$3,$4,$5)
 ON CONFLICT DO NOTHING
 `
 
 type ConsumeStepUpProofParams struct {
-	ChallengeID pgtype.UUID
-	SessionID   pgtype.UUID
-	ConsumedAt  pgtype.Timestamptz
+	ChallengeID        pgtype.UUID
+	SessionID          pgtype.UUID
+	ConsumedAt         pgtype.Timestamptz
+	Action             pgtype.Text
+	ActionIntentDigest interface{}
 }
 
 func (q *Queries) ConsumeStepUpProof(ctx context.Context, arg ConsumeStepUpProofParams) (int64, error) {
-	result, err := q.db.Exec(ctx, consumeStepUpProof, arg.ChallengeID, arg.SessionID, arg.ConsumedAt)
+	result, err := q.db.Exec(ctx, consumeStepUpProof,
+		arg.ChallengeID,
+		arg.SessionID,
+		arg.ConsumedAt,
+		arg.Action,
+		arg.ActionIntentDigest,
+	)
 	if err != nil {
 		return 0, err
 	}

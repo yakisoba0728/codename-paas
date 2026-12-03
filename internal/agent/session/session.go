@@ -95,16 +95,17 @@ func (s Session) Run(parent context.Context) error {
 
 type live struct {
 	Session
-	stream    agentwire.Stream
-	hello     *workcodec.Hello
-	head      workcodec.JournalHead
-	cp        *workcodec.HelloResult
-	writable  bool
-	time      timeAnchor
-	sequence  atomic.Uint64
-	logReplay <-chan struct{}
-	frames    <-chan workcodec.Message
-	pending   []workcodec.Message
+	stream     agentwire.Stream
+	hello      *workcodec.Hello
+	head       workcodec.JournalHead
+	cp         *workcodec.HelloResult
+	writable   bool
+	time       timeAnchor
+	leaseUntil time.Time
+	sequence   atomic.Uint64
+	logReplay  <-chan struct{}
+	frames     <-chan workcodec.Message
+	pending    []workcodec.Message
 }
 
 func receive(ctx context.Context, cancel context.CancelFunc, stream agentwire.Stream) (<-chan workcodec.Message, <-chan struct{}) {
@@ -222,11 +223,12 @@ func (l *live) execute(ctx context.Context, w *workcodec.SignedEnvelope) error {
 	if err := l.time.validWork(w, received, received); err != nil {
 		return nil
 	}
-	err = l.Executor.Run(ctx, w, l.hello, l.cp, l.KeyID, func(ctx context.Context) error {
-		if err := l.lease(ctx); err != nil {
-			return err
+	err = l.Executor.Run(ctx, w, l.hello, l.cp, l.KeyID, func(context.Context) error {
+		now := time.Now()
+		if !l.writable || !now.Before(l.leaseUntil) {
+			return ErrAuthority
 		}
-		return l.time.validWork(w, received, time.Now())
+		return l.time.validWork(w, received, now)
 	}, func(r *workcodec.Receipt) error { return l.publish(ctx, r) })
 	if errors.Is(err, workcodec.ErrWorkFenced) || errors.Is(err, workcodec.ErrWorkDenied) {
 		return nil
@@ -321,6 +323,7 @@ func (l *live) problem(p *workcodec.ProtocolProblem) error {
 	switch p.Code {
 	case "journal-diverged", "observe-only":
 		l.writable = false
+		l.leaseUntil = time.Time{}
 		return nil
 	default:
 		return agentwire.ErrFrame

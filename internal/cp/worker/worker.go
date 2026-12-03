@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -21,6 +22,7 @@ type Worker struct {
 	Handle          ports.DispatchHandler
 	ProcessReceipts func(context.Context, ports.ID) error
 	Interval        time.Duration
+	Retryable       func(error) bool
 }
 
 func (w Worker) Run(ctx context.Context) error {
@@ -78,20 +80,30 @@ func (w Worker) scan(ctx context.Context) (bool, error) {
 	if org == (ports.ID{}) {
 		return false, nil
 	}
+	err = w.processOrganization(ctx, org, batch)
+	if err != nil && ctx.Err() == nil && w.Retryable != nil && w.Retryable(err) {
+		// NextDispatchBatch has already advanced the organization's retry cursor.
+		slog.WarnContext(ctx, "worker will retry organization scan", "organization", org.String())
+		return true, nil
+	}
+	return err == nil, err
+}
+
+func (w Worker) processOrganization(ctx context.Context, org ports.ID, batch []ports.DispatchRef) error {
 	// Validate frames already in the inbox before checking the receipt deadline.
 	if w.ProcessReceipts != nil {
 		if err := w.ProcessReceipts(ctx, org); err != nil {
-			return false, err
+			return err
 		}
 	}
 	if err := w.Outbox.HoldUnacknowledged(ctx, org); err != nil {
-		return false, err
+		return err
 	}
 	for _, ref := range batch {
 		if err := w.Dispatcher.Dispatch(ctx, ref); err != nil {
-			return false, err
+			return err
 		}
 	}
-	_, err = w.Outbox.PruneReceiptInbox(ctx, org)
-	return true, err
+	_, err := w.Outbox.PruneReceiptInbox(ctx, org)
+	return err
 }

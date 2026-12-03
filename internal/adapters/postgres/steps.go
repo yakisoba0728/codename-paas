@@ -335,3 +335,10 @@ func signedStepGeneration(generation uint64) int64 {
 	}
 	return int64(generation)
 }
+
+func unsignedStepNumber(value int32) uint32 {
+	if value < 0 {
+		return 0
+	}
+	return uint32(value)
+}

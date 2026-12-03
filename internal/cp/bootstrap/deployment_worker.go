@@ -11,6 +11,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
 type DeploymentEffect struct {
@@ -93,6 +94,32 @@ func issueDeployment(ctx context.Context, store *postgres.Store, principal ports
 			Reference: ports.ApprovedStepRef{Key: key, Fence: fence}, Scope: effect.Scope, Stage: effect.Stage,
 		})
 	})
+}
+
+type productDeploymentIssuer struct {
+	store        *postgres.Store
+	signer       cpipc.StepSigner
+	installation work.ID
+}
+
+// NewDeploymentIssuer uses the product worker's lease and the independent signer.
+// Delivery and receipt verification are driven by the signed envelope and inbox.
+func NewDeploymentIssuer(store *postgres.Store, signer cpipc.StepSigner, installation work.ID) DeploymentIssuer {
+	return productDeploymentIssuer{store, signer, installation}
+}
+
+func (i productDeploymentIssuer) IssueDeploymentStep(ctx context.Context, step ApprovedDeploymentStep) error {
+	ref := step.Reference
+	if i.store == nil || i.signer == nil || step.Scope.InstallationID != i.installation {
+		return errcode.REQ006
+	}
+	if err := i.store.ProposeDockerStep(ctx, ref, step.Scope, func(source postgres.DockerStep) ([]byte, work.Digest, error) {
+		return prepareDockerInput(i.installation, ref.Key, source)
+	}); err != nil {
+		return err
+	}
+	_, err := i.signer.SignApprovedStep(ctx, ref)
+	return err
 }
 
 func runCancellableDeployment(ctx context.Context, check func(context.Context) error, run func(context.Context) error) error {

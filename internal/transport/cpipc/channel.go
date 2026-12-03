@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/lifecycle"
 )
 
 const (
@@ -62,15 +63,7 @@ func (e Endpoint) listen() (*net.UnixListener, error) {
 	return l, nil
 }
 
-type Server struct {
-	done chan struct{}
-	err  error
-}
-
-func (s *Server) Wait() error {
-	<-s.done
-	return s.err
-}
+type Server = lifecycle.Task
 
 type request struct {
 	Method string
@@ -89,13 +82,10 @@ func serve(ctx context.Context, e Endpoint, handlers map[string]handler) (*Serve
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{done: make(chan struct{})}
-	go s.run(ctx, listener, e.PeerUID, handlers)
-	return s, nil
+	return lifecycle.Start(func() error { return serveConnections(ctx, listener, e.PeerUID, handlers) }), nil
 }
 
-func (s *Server) run(ctx context.Context, l *net.UnixListener, uid uint32, handlers map[string]handler) {
-	defer close(s.done)
+func serveConnections(ctx context.Context, l *net.UnixListener, uid uint32, handlers map[string]handler) error {
 	defer func() { _ = l.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
 	defer stop()
@@ -106,9 +96,9 @@ func (s *Server) run(ctx context.Context, l *net.UnixListener, uid uint32, handl
 		conn, err := l.AcceptUnix()
 		if err != nil {
 			if ctx.Err() == nil {
-				s.err = ErrUnavailable
+				return ErrUnavailable
 			}
-			return
+			return nil
 		}
 		if !matchesPeer(conn, uid) {
 			_ = conn.Close()

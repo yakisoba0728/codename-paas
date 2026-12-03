@@ -25,9 +25,10 @@ type (
 )
 
 const (
-	Normal      = workcodec.Normal
-	Diverged    = workcodec.Diverged
-	ObserveOnly = workcodec.ObserveOnly
+	UnspecifiedMode = workcodec.UnspecifiedMode
+	Normal          = workcodec.Normal
+	Diverged        = workcodec.Diverged
+	ObserveOnly     = workcodec.ObserveOnly
 )
 
 func Encode(m Message) ([]byte, error)    { return workcodec.Canonical(m) }
@@ -36,6 +37,44 @@ func Decode(data []byte, m Message) error { return workcodec.Decode(data, m) }
 func EnvelopeAction(w *SignedEnvelope) (work.ActionKind, error) {
 	return workcodec.InputAction(w.Input)
 }
+
+type (
+	CheckpointProof = workcodec.CheckpointProof
+	ReportProof     = workcodec.ReportProof
+	Watermark       = workcodec.Watermark
+	AgentRole       = workcodec.AgentRole
+	CommittedFloor  = workcodec.CommittedFloor
+)
+
+const (
+	ServerTarget       = workcodec.ServerTarget
+	WorkloadRole       = workcodec.WorkloadRole
+	Accepted           = workcodec.Accepted
+	Completed          = workcodec.Completed
+	Rejected           = workcodec.Rejected
+	ResultUnknown      = workcodec.ResultUnknown
+	UnspecifiedReceipt = workcodec.UnspecifiedReceipt
+)
+
+var DockerCompatibility = workcodec.DockerCompatibility
+var DockerActions = workcodec.DockerActions
+var Timestamp = workcodec.Timestamp
+var SigningInput = workcodec.SigningInput
+var ReceiptDigest = workcodec.ReceiptDigest
+var DecodeJournalReport = workcodec.DecodeJournalReport
+var DecodeHelloCheckpoint = workcodec.DecodeHelloCheckpoint
+var DecodeCommittedReceipt = workcodec.DecodeCommittedReceipt
+
+type DockerRevisionInput = workcodec.DockerRevisionInput
+type SignerEnvelope = workcodec.SignerEnvelope
+type SignerInput = workcodec.SignerInput
+type WorkAttempt = workcodec.WorkAttempt
+type WorkAuthorization = workcodec.WorkAuthorization
+
+const EnvironmentScope = work.ScopeEnvironment
+
+var PrepareDockerRevision = workcodec.PrepareDockerRevision
+var PrepareSignerEnvelope = workcodec.PrepareSignerEnvelope
 
 func AllowsRestartInput(w *SignedEnvelope, capabilities []string) bool {
 	return workcodec.AllowsRestartInput(w, capabilities)

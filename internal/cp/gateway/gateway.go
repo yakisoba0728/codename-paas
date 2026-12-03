@@ -9,12 +9,14 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
@@ -29,7 +31,8 @@ type Peer struct {
 	Identity    *agentwire.Hello
 	Fingerprint [32]byte
 	ExpiresAt   time.Time
-	// Replaces identifies the old certificate only after a successful, approved renewal.
+	remote      netip.Addr
+	// Replaces identifies the old certificate when the signer authorizes a renewal handoff.
 	Replaces [32]byte
 }
 
@@ -63,6 +66,11 @@ type Renewal interface {
 	Renew(context.Context, Peer, *agentwire.CertificateRenewal) (*agentwire.CertificateResult, error)
 }
 
+type Rotation interface {
+	BeginRotation(context.Context, Peer, string, *agentwire.SealingKeyRotationRequest) (*agentwire.SealingKeyChallenge, error)
+	FinishRotation(context.Context, Peer, string, *agentwire.SealingKeyRotation) (*agentwire.SealingKeyRotationResult, error)
+}
+
 type Gateway struct {
 	Authority     Authority
 	Inbox         ReceiptInbox
@@ -70,11 +78,13 @@ type Gateway struct {
 	Logs          LogAuthority
 	LogGrants     func(context.Context, Scope) <-chan *agentwire.DataStreamGrant
 	Renewal       Renewal
+	Rotation      Rotation
+	Quarantine    ports.IdentityQuarantineIngress
 	Compatibility agentwire.Compatibility
 	Actions       map[work.ActionKind]agentwire.ActionRequirement
 	mu            sync.Mutex
-	active        map[string]*connection
-	quarantined   map[string]bool
+	active        map[sessionIdentity]*connection
+	quarantined   map[ports.IdentityQuarantineRef]ports.IdentityQuarantine
 }
 
 type connection struct {
@@ -102,7 +112,7 @@ func (g *Gateway) Operations(certificate tls.Certificate, clientCA *x509.CertPoo
 		}
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
-		handler.ServeHTTP(w, r.WithContext(context.WithValue(ctx, peerKey{}, peerTransport{cert, r.Body.Close, http.NewResponseController(w)})))
+		handler.ServeHTTP(w, r.WithContext(context.WithValue(ctx, peerKey{}, peerTransport{cert, r.Body.Close, http.NewResponseController(w), connectionAddress(r.RemoteAddr)})))
 	}))
 	return &http.Server{Addr: net.JoinHostPort("", strconv.Itoa(OperationsPort)), Handler: mux, TLSConfig: agentwire.ServerTLS(certificate, clientCA), ReadHeaderTimeout: 5 * time.Second}, nil
 }
@@ -112,6 +122,7 @@ type peerTransport struct {
 	cert     *x509.Certificate
 	stopRead func() error
 	response *http.ResponseController
+	remote   netip.Addr
 }
 
 func (g *Gateway) authenticate(ctx context.Context, cert *x509.Certificate) (Peer, error) {
@@ -122,7 +133,7 @@ func (g *Gateway) authenticate(ctx context.Context, cert *x509.Certificate) (Pee
 		return Peer{}, agentwire.Denied()
 	}
 	peer.ExpiresAt = cert.NotAfter
-	return peer, nil
+	return peer, g.checkQuarantine(deadline, peer)
 }
 
 func sameIdentity(a, b *agentwire.Hello) bool {
@@ -136,34 +147,41 @@ func (g *Gateway) reserve(ctx context.Context, peer Peer, cancel context.CancelF
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.active == nil {
-		g.active, g.quarantined = make(map[string]*connection), make(map[string]bool)
+		g.active, g.quarantined = make(map[sessionIdentity]*connection), make(map[ports.IdentityQuarantineRef]ports.IdentityQuarantine)
 	}
-	key := peer.Identity.AgentId
-	if g.quarantined[key] {
+	key := quarantineRef(peer)
+	if record, pending := g.quarantined[key]; pending {
+		g.recordQuarantine(ctx, key, record)
 		return nil, agentwire.Denied()
 	}
-	old := g.active[key]
+	bounded, stopCheck := context.WithTimeout(ctx, checkTimeout)
+	defer stopCheck()
+	if err := g.checkQuarantine(bounded, peer); err != nil {
+		return nil, err
+	}
+	identity := sessionIdentityOf(peer)
+	old := g.active[identity]
 	current := &connection{ctx: ctx, peer: peer, cancel: cancel}
 	if old != nil && old.ctx.Err() == nil {
 		if old.previous != nil || peer.Fingerprint == old.peer.Fingerprint ||
 			peer.Replaces != old.peer.Fingerprint || !sameIdentity(peer.Identity, old.peer.Identity) {
-			g.quarantined[key] = true
 			old.cancel()
 			if old.previous != nil {
 				old.previous.cancel()
 			}
+			g.recordQuarantine(ctx, key, duplicateIdentity(key, old.peer, peer))
 			return nil, agentwire.Denied()
 		}
 		current.previous = old
 	}
-	g.active[key] = current
+	g.active[identity] = current
 	return current, nil
 }
 
 func (g *Gateway) release(conn *connection) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	key := conn.peer.Identity.AgentId
+	key := sessionIdentityOf(conn.peer)
 	if g.active[key] != conn {
 		return
 	}

@@ -8,11 +8,12 @@ import (
 )
 
 func TestRestartOrdinalBindsWorkDigest(t *testing.T) {
-	ensure := &agentv1.EnsureRevision{}
-	envelope := &SignedEnvelope{
-		Action: agentv1.Action_ACTION_ENSURE_REVISION,
-		Input:  &agentv1.WorkInput{Action: &agentv1.WorkInput_EnsureRevision{EnsureRevision: ensure}},
-	}
+	input := new(agentv1.WorkInput)
+	reflected := input.ProtoReflect()
+	setSigningField(t, reflected, reflected.Descriptor().Fields().ByName("ensure_revision"), false)
+	ensure := input.GetEnsureRevision()
+	ensure.RestartOrdinal, ensure.KubernetesStage = 0, 0
+	envelope := &SignedEnvelope{Action: agentv1.Action_ACTION_ENSURE_REVISION, Input: input}
 	before, err := WorkDigest(envelope)
 	if err != nil || !AllowsRestartInput(envelope, nil) {
 		t.Fatalf("기본 순번 호환 실패: %v", err)

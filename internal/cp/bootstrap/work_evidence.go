@@ -1,0 +1,178 @@
+package bootstrap
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/x509"
+	"errors"
+	"time"
+
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/cp/signer"
+	"github.com/codename-dev/codename/internal/domain/trust"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
+)
+
+type workEvidenceStore struct {
+	store        *postgres.Store
+	installation work.ID
+	keyID        string
+}
+
+func (s workEvidenceStore) InStep(ctx context.Context, key ports.StepKey, run func(context.Context, signer.WorkTx) error) error {
+	err := s.store.InSigningStep(ctx, s.installation, key, func(tx *postgres.SigningStepTx) error {
+		evidence, err := tx.Evidence(ctx)
+		if err != nil {
+			return err
+		}
+		agent := tx.Agent(evidence.Agent)
+		node, err := agent.Identity(ctx)
+		if err != nil {
+			return err
+		}
+		active, err := agent.SigningKey(ctx, s.keyID, uint64(key.TrustGeneration))
+		if err != nil {
+			return err
+		}
+		view, err := newWorkEvidence(tx, evidence, node, active, s.installation)
+		if err != nil {
+			return err
+		}
+		return run(ctx, view)
+	})
+	if errors.Is(err, postgres.ErrNotFound) || errors.Is(err, postgres.ErrTenantScope) {
+		return trust.ErrDenied
+	}
+	return err
+}
+
+type workEvidence struct {
+	tx            *postgres.SigningStepTx
+	evidence      postgres.ManagedStepEvidence
+	node          trust.Identity
+	key           postgres.WorkSigningKeyRow
+	scope         model.ScopeRef
+	resource      work.ResourceRef
+	approvedInput agentwire.SignerInput
+	approvedBytes []byte
+}
+
+func newWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepEvidence, row postgres.AgentIdentityRow,
+	key postgres.WorkSigningKeyRow, installation work.ID) (*workEvidence, error) {
+	certs, err := x509.ParseCertificates(row.Certificate)
+	if err != nil || len(certs) == 0 || len(row.RoleNames) != 1 || row.RoleNames[0] != "workload" ||
+		row.Enrollment != evidence.Enrollment || row.Target != evidence.Target || row.Trust != uint64(evidence.Lease.Key.TrustGeneration) ||
+		evidence.Port <= 0 || evidence.Port > 65535 || evidence.Lease.Attempt != 1 || evidence.Nonce == ([32]byte{}) {
+		return nil, trust.ErrDenied
+	}
+	scope := model.ScopeRef{InstallationID: installation, OrganizationID: evidence.Lease.Key.OrganizationID,
+		ProjectID: evidence.Project, EnvironmentID: evidence.Environment}
+	resource := work.ResourceRef{ID: evidence.Resource, Generation: work.Generation(evidence.Generation), Fence: work.ResourceFence(evidence.Fence)}
+	certificate := trust.Certificate{
+		EnrollmentGeneration: work.Generation(row.Enrollment), TrustGeneration: work.Generation(row.Trust),
+		Certificate: ports.Certificate{ExpiresAt: row.ExpiresAt}, Fingerprint: sha256.Sum256(certs[0].Raw), IssuedAt: certs[0].NotBefore,
+	}
+	node := trust.Identity{
+		Target:  trust.Target{InstallationID: installation, OrganizationID: scope.OrganizationID, TargetID: row.Target, Kind: trust.Server},
+		AgentID: evidence.Agent, Roles: []work.AgentRole{work.RoleWorkload}, EnrollmentGeneration: certificate.EnrollmentGeneration,
+		TrustGeneration: certificate.TrustGeneration, PublicKey: row.PublicKey, SealingKeyID: row.SealID, Current: certificate,
+	}
+	input, raw, err := agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
+		Application: evidence.Resource, Service: evidence.Service, Revision: evidence.Revision, Placement: evidence.Placement,
+		Slot: evidence.Slot, Repository: evidence.Repository, ImageDigest: evidence.ImageDigest, Port: uint32(evidence.Port),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &workEvidence{tx: tx, evidence: evidence, node: node, key: key, scope: scope, resource: resource, approvedInput: input, approvedBytes: raw}, nil
+}
+
+func (e *workEvidence) Authority(context.Context) (signer.WorkAuthority, error) {
+	subject, err := model.NewSubject(model.SubjectID(e.evidence.Principal), model.SubjectHuman)
+	if err != nil {
+		return signer.WorkAuthority{}, trust.ErrDenied
+	}
+	const action model.Action = "planAppDeploy"
+	row, policy := e.evidence, work.Generation(e.evidence.Policy)
+	plan := ports.ChangePlan{ID: ports.PlanID(row.Plan), Scope: e.scope, Action: action, Subject: subject.ID(),
+		Digest: row.PlanDigest, Phase: model.PlanApplied}
+	return signer.WorkAuthority{
+		Installation: trust.InstallState{Writer: trust.Signer, Generation: e.node.TrustGeneration},
+		Approval: signer.WorkApproval{Writer: trust.API, Origin: signer.Managed, Plan: plan, Step: row.Lease.Key.Step,
+			AssignmentGroup: row.Group, ResourceID: row.Resource, InputDigest: e.approvedInput.Digest,
+			RuntimeAction: work.ActionEnsureRevision, CredentialID: row.Credential,
+			Operation: ports.AuthorizedOperation{
+				Operation: ports.Operation{ID: row.Lease.Key.OperationID, Scope: e.scope, PlanID: plan.ID, Action: action,
+					Status: model.PhaseChange{Phase: row.Phase}},
+				Authorization: model.OperationAuthorization{Subject: subject, Action: action, Scope: e.scope,
+					PolicyGeneration: policy, PlanDigest: row.PlanDigest},
+			}},
+		Principal: signer.CurrentPrincipal{Writer: trust.API, Subject: subject, Scope: e.scope, CredentialID: row.Credential,
+			PolicyGeneration: policy, Allowed: true, ExpiresAt: row.CredentialExpires},
+		Effect: signer.DesiredEffect{Writer: trust.API, GroupID: row.Group, Scope: e.scope, ScopeKind: work.ScopeEnvironment,
+			Resource: e.resource, Role: work.RoleWorkload, CanonicalInput: ports.NewWirePayload(e.approvedBytes)},
+		Bindings: []signer.TargetBinding{{Writer: trust.API, IdentityWriter: trust.Signer, GroupID: row.Group, Scope: e.scope, Node: e.node}},
+		Key: signer.KeyRecord{Writer: trust.Signer, ID: e.key.ID, InstallationID: e.scope.InstallationID,
+			Generation: e.node.TrustGeneration, Public: e.key.Public, NotBefore: e.key.NotBefore, ExpiresAt: e.key.Expires},
+	}, nil
+}
+
+func (e *workEvidence) Proposal(context.Context) (signer.Proposal, error) {
+	return signer.Proposal{
+		PolicyGeneration: work.Generation(e.evidence.Policy), EnrollmentGeneration: e.node.EnrollmentGeneration,
+		CertificateFingerprint: e.node.Current.Fingerprint, Lease: e.evidence.Lease, TargetID: e.evidence.Target, AgentID: e.evidence.Agent,
+		Resource: e.resource, CanonicalInput: ports.NewWirePayload(e.evidence.Input),
+		IssuedAt: e.evidence.Issued, ExpiresAt: e.evidence.Expires, Nonce: e.evidence.Nonce,
+	}, nil
+}
+
+func (e *workEvidence) Attempts(context.Context) (signer.Attempts, error) {
+	if len(e.evidence.Signature) == 0 {
+		return signer.Attempts{}, nil
+	}
+	raw, err := e.restore(time.Now())
+	return signer.Attempts{Latest: ports.SignedEnvelope(ports.NewWirePayload(raw))}, err
+}
+
+func (e *workEvidence) StoreEnvelope(ctx context.Context, raw ports.SignedEnvelope) error {
+	envelope := new(agentwire.SignedEnvelope)
+	if agentwire.Decode(ports.WirePayload(raw).Bytes(), envelope) != nil || envelope.KeyId != e.key.ID ||
+		envelope.Sequence != uint64(e.evidence.Lease.Attempt) || len(envelope.Signature) != ed25519.SignatureSize {
+		return trust.ErrDenied
+	}
+	return e.tx.StoreSignature(ctx, envelope.Sequence, envelope.KeyId, envelope.Signature)
+}
+
+func (e *workEvidence) restore(now time.Time) ([]byte, error) {
+	row := e.evidence
+	if row.SigningKeyID != e.key.ID || len(row.Signature) != ed25519.SignatureSize ||
+		!now.Before(row.Expires) || !now.Before(row.Lease.ExpiresAt) {
+		return nil, trust.ErrDenied
+	}
+	envelope, err := agentwire.PrepareSignerEnvelope(agentwire.SignerEnvelope{
+		WorkAuthorization: agentwire.WorkAuthorization{
+			WorkAttempt: agentwire.WorkAttempt{
+				OperationID: work.ID(row.Lease.Key.OperationID), AgentID: row.Agent, TargetID: row.Target, Step: row.Lease.Key.Step,
+				Sequence: uint64(row.Lease.Attempt), Attempt: row.Lease.Attempt, TrustGeneration: e.node.TrustGeneration,
+				EnrollmentGeneration: e.node.EnrollmentGeneration, ResourceGeneration: e.resource.Generation,
+				LeaseFence: row.Lease.Token, ResourceFence: e.resource.Fence,
+			},
+			InputDigest: e.approvedInput.Digest, PolicyGeneration: work.Generation(row.Policy), KeyID: e.key.ID, ExpiresAt: row.Expires,
+		},
+		InstallationID: e.scope.InstallationID, OrganizationID: e.scope.OrganizationID, ProjectID: e.scope.ProjectID,
+		EnvironmentID: e.scope.EnvironmentID, ResourceID: e.resource.ID, Role: work.RoleWorkload,
+		Scope: work.ScopeEnvironment, IssuedAt: row.Issued, Input: e.approvedInput,
+	})
+	if err != nil || envelope.WorkDigest != row.Lease.WorkDigest {
+		return nil, trust.ErrDenied
+	}
+	body, err := envelope.SigningInput(row.Nonce)
+	if err != nil || !ed25519.Verify(e.key.Public[:], body, row.Signature) {
+		return nil, trust.ErrDenied
+	}
+	return envelope.EncodeSigned(row.Nonce, row.Signature)
+}

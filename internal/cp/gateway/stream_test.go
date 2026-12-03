@@ -1,0 +1,199 @@
+package gateway
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
+)
+
+type fixtureWire struct {
+	in, out []agentwire.Message
+}
+
+func (w *fixtureWire) Receive() (agentwire.Message, error) {
+	if len(w.in) == 0 {
+		return nil, io.EOF
+	}
+	frame := w.in[0]
+	w.in = w.in[1:]
+	return frame, nil
+}
+
+func (w *fixtureWire) Send(message agentwire.Message) error {
+	w.out = append(w.out, message)
+	return nil
+}
+
+type deadlineRecorder struct{ *httptest.ResponseRecorder }
+
+func (deadlineRecorder) SetReadDeadline(time.Time) error  { return nil }
+func (deadlineRecorder) SetWriteDeadline(time.Time) error { return nil }
+
+func testStream(messages ...agentwire.Message) (stream, *fixtureWire) {
+	w := &fixtureWire{in: messages}
+	return stream{AgentReceiver: w, transport: peerTransport{
+		response: http.NewResponseController(deadlineRecorder{httptest.NewRecorder()}),
+	}}, w
+}
+
+type gatewayAuthority struct {
+	Authority
+	peer Peer
+	err  error
+}
+
+func (a *gatewayAuthority) Authenticate(context.Context, *x509.Certificate) (Peer, error) {
+	return a.peer, nil
+}
+
+func (a *gatewayAuthority) Check(context.Context, Peer) error {
+	return a.err
+}
+
+func testPeer() Peer {
+	return Peer{Identity: &agentwire.Hello{
+		InstallationId:  "00000000-0000-4000-8000-000000000001",
+		OrgId:           "00000000-0000-4000-8000-000000000002",
+		AgentId:         "00000000-0000-4000-8000-000000000003",
+		TargetId:        "00000000-0000-4000-8000-000000000004",
+		JournalInstance: "local", ClientNonce: make([]byte, 32), JournalDigest: make([]byte, 32),
+		AgentVersion: "0.1.0", EnrollmentGeneration: 1, TrustGeneration: 1,
+	}, Fingerprint: ports.Digest{1}, ExpiresAt: time.Now().Add(time.Hour)}
+}
+
+func TestHelloMustMatchAuthenticatedIdentity(t *testing.T) {
+	peer := testPeer()
+	other := testPeer()
+	other.Identity.AgentId = other.Identity.TargetId
+	s, _ := testStream(other.Identity)
+	if _, err := readHello(s, peer); err == nil {
+		t.Fatal("hello for a different node passed peer binding")
+	}
+	s, _ = testStream(peer.Identity)
+	if _, err := readHello(s, peer); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type receiptInbox struct{ calls int }
+
+func (i *receiptInbox) Insert(context.Context, Scope, []byte) error {
+	i.calls++
+	return nil
+}
+
+type receiptRelay struct {
+	Relay
+	ack *agentwire.ReceiptAck
+}
+
+func (r receiptRelay) AwaitAck(context.Context, Scope, uint64) (*agentwire.ReceiptAck, error) {
+	return r.ack, nil
+}
+
+func TestReceiptAgentMustMatchAuthenticatedIdentity(t *testing.T) {
+	peer := testPeer()
+	cp := &agentwire.HelloResult{SessionId: "00000000-0000-4000-8000-000000000005"}
+	l := live{peer: peer, hello: peer.Identity, checkpoint: cp}
+	inbox := &receiptInbox{}
+	ack := &agentwire.ReceiptAck{}
+	g := &Gateway{Authority: &gatewayAuthority{}, Inbox: inbox, Relay: receiptRelay{ack: ack}}
+	s, wire := testStream()
+	r := &agentwire.Receipt{
+		AgentId: peer.Identity.TargetId, TargetId: peer.Identity.TargetId, EnrollmentGeneration: 1, TrustGeneration: 1,
+		ReportProof: &agentwire.ReportProof{AgentId: peer.Identity.AgentId, SessionId: cp.SessionId},
+	}
+	if err := g.receipt(t.Context(), s, l, r); err == nil || inbox.calls != 0 {
+		t.Fatalf("receipt outside session identity reached inbox: count=%d error=%v", inbox.calls, err)
+	}
+	r.AgentId = peer.Identity.AgentId
+	if err := g.receipt(t.Context(), s, l, r); err != nil || inbox.calls != 1 || len(wire.out) != 1 || wire.out[0] != ack {
+		t.Fatalf("receipt was not relayed with its acknowledgment: count=%d error=%v", inbox.calls, err)
+	}
+}
+
+func TestDispatchRechecksAuthorityImmediatelyBeforeSending(t *testing.T) {
+	peer := testPeer()
+	a := &gatewayAuthority{err: errors.New("inactive certificate")}
+	g := &Gateway{Authority: a, Actions: map[work.ActionKind]agentwire.ActionRequirement{
+		work.ActionEnsureRevision: {Version: "0.1.0"},
+	}}
+	l := live{peer: peer, hello: peer.Identity, checkpoint: &agentwire.HelloResult{ProtocolVersion: 1}}
+	s, wire := testStream()
+	id := work.ID{6: 0x40, 8: 0x80, 15: 1}
+	input, _, err := agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
+		Application: id, Service: id, Revision: id, Placement: id,
+		Repository: "docker.io/library/test", ImageDigest: work.Digest{1}, Port: 8080,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := (agentwire.SignerEnvelope{Input: input}).EncodeSigned([32]byte{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := new(agentwire.SignedEnvelope)
+	if err := agentwire.Decode(body, env); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.dispatch(t.Context(), s, l, env); err == nil || len(wire.out) != 0 {
+		t.Fatalf("dispatch after authority change: sent=%d error=%v", len(wire.out), err)
+	}
+	a.err = nil
+	if err := g.dispatch(t.Context(), s, l, env); err != nil || len(wire.out) != 1 {
+		t.Fatalf("dispatch with active authority: sent=%d error=%v", len(wire.out), err)
+	}
+}
+
+type fakeLogs struct{ calls int }
+
+func (f *fakeLogs) OpenLogs(context.Context, Peer, *agentwire.DataStreamHello) (LogCommit, error) {
+	return func(_ context.Context, frame agentwire.Message) (*agentwire.LogAck, error) {
+		f.calls++
+		if _, ok := frame.(*agentwire.LogBatch); !ok {
+			return nil, errors.New("missing verified log proof")
+		}
+		return &agentwire.LogAck{Cursor: &agentwire.SpoolCursor{NextOffset: 1}}, nil
+	}, nil
+}
+
+func TestLogsAcknowledgeOnlyCommittedFrames(t *testing.T) {
+	peer := testPeer()
+	cert := &x509.Certificate{Raw: []byte("test cert"), NotAfter: peer.ExpiresAt}
+	peer.Fingerprint = sha256.Sum256(cert.Raw)
+	logs := &fakeLogs{}
+	g := &Gateway{Authority: &gatewayAuthority{peer: peer}, Logs: logs}
+	hello := &agentwire.DataStreamHello{SessionId: peer.Identity.AgentId, Cursor: &agentwire.SpoolCursor{}, Grant: []byte{1}}
+	for _, tc := range []struct {
+		name  string
+		frame agentwire.Message
+		allow bool
+	}{
+		{"committed batch", &agentwire.LogBatch{}, true},
+		{"uncommitted gap", &agentwire.LogGap{}, false},
+		{"unexpected frame", &agentwire.Heartbeat{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, wire := testStream(hello, tc.frame)
+			s.transport.cert = cert
+			ctx := context.WithValue(t.Context(), peerKey{}, s.transport)
+			err := g.openLogs(ctx, wire)
+			if tc.allow != (err == nil && len(wire.out) == 1) || !tc.allow && (err == nil || len(wire.out) != 0) {
+				t.Fatalf("log relay sent %d acknowledgments, err=%v", len(wire.out), err)
+			}
+		})
+	}
+	if logs.calls != 2 {
+		t.Fatalf("unexpected log commit count: %d", logs.calls)
+	}
+}

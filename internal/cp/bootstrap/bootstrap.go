@@ -36,18 +36,31 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 		_, _ = fmt.Fprintln(output, err)
 		return 2
 	}
+	return runRole(ctx, output, role)
+}
 
+func runRole(ctx context.Context, output io.Writer, role string) int {
 	if role == "api" {
 		return runAPI(ctx, output)
 	}
-	if role == "worker" {
-		if os.Getenv(backupProbeSocket) != "" || os.Getenv(backupExecutorSocket) != "" {
+	path := os.Getenv(roleConfigEnv)
+	if path == "" {
+		if role == "worker" && (os.Getenv(backupProbeSocket) != "" || os.Getenv(backupExecutorSocket) != "") {
 			return runBackupWorkerRole(ctx, output)
 		}
-		return runCheckpointWorkerRole(ctx, output)
+		if role == "worker" && os.Getenv("CODENAME_CHECKPOINT_WORKER_ONLY") == "1" {
+			return runCheckpointWorkerRole(ctx, output)
+		}
+		if os.Getenv("CODENAME_BOOT_SMOKE") == "1" {
+			log.WaitForShutdown(ctx, output, role)
+			return 0
+		}
+		path = "/etc/codename/" + role + "/server.json"
 	}
-
-	log.WaitForShutdown(ctx, output, role)
+	if err := runProductRole(ctx, role, path); err != nil && ctx.Err() == nil {
+		_, _ = fmt.Fprintln(output, err)
+		return 2
+	}
 	return 0
 }
 

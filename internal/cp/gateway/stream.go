@@ -36,6 +36,7 @@ func (g *Gateway) connect(parent context.Context, wire agentwire.AgentReceiver) 
 	if err != nil {
 		return err
 	}
+	peer.remote = transport.remote
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	s := stream{wire, transport}
@@ -53,8 +54,9 @@ func (g *Gateway) connect(parent context.Context, wire agentwire.AgentReceiver) 
 	if err != nil {
 		return err
 	}
-	g.activate(conn)
-	if mode != agentwire.Normal {
+	if mode == agentwire.Normal {
+		g.activate(conn)
+	} else {
 		code := "observe-only"
 		if mode == agentwire.Diverged {
 			code = "journal-diverged"
@@ -147,6 +149,9 @@ func (g *Gateway) check(ctx context.Context, peer Peer) error {
 	defer cancel()
 	if err := g.Authority.Check(bounded, peer); err != nil {
 		return agentwire.Denied()
+	}
+	if err := g.checkQuarantine(bounded, peer); err != nil {
+		return err
 	}
 	return bounded.Err()
 }
@@ -284,6 +289,10 @@ func (g *Gateway) handleFrame(ctx context.Context, s stream, l live, frame agent
 		return g.receipt(ctx, s, l, message)
 	case *agentwire.Observation:
 		return g.Relay.Observe(ctx, l.scope(), message)
+	case *agentwire.SealingKeyRotationRequest:
+		return g.beginRotation(ctx, s, l, message)
+	case *agentwire.SealingKeyRotation:
+		return g.finishRotation(ctx, s, l, message)
 	case *agentwire.CertificateRenewal:
 		if g.Renewal == nil {
 			return agentwire.Denied()
@@ -307,20 +316,31 @@ func (g *Gateway) lease(ctx context.Context, s stream, l live, h *agentwire.Hear
 		h.EnrollmentGeneration != l.checkpoint.EnrollmentGeneration {
 		return agentwire.Denied()
 	}
-	if err := g.Relay.VerifyHeartbeat(ctx, l.scope(), h); err != nil {
-		return agentwire.Denied()
-	}
 	if err := g.check(ctx, l.peer); err != nil {
 		return err
 	}
 	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	lease, err := g.Authority.Lease(bounded, l.peer, l.checkpoint, h.Sequence)
+	lease, err := g.authorizeHeartbeat(bounded, l, h)
 	if err != nil || lease == nil || lease.Sequence != h.Sequence || bounded.Err() != nil {
 		return agentwire.Denied()
 	}
 	*last = h.Sequence
 	return s.Send(lease)
+}
+
+type heartbeatAuthority interface {
+	AuthorizeHeartbeat(context.Context, Peer, *agentwire.HelloResult, *agentwire.Heartbeat) (*agentwire.SessionLease, error)
+}
+
+func (g *Gateway) authorizeHeartbeat(ctx context.Context, l live, h *agentwire.Heartbeat) (*agentwire.SessionLease, error) {
+	if authority, ok := g.Authority.(heartbeatAuthority); ok {
+		return authority.AuthorizeHeartbeat(ctx, l.peer, l.checkpoint, h)
+	}
+	if err := g.Relay.VerifyHeartbeat(ctx, l.scope(), h); err != nil {
+		return nil, err
+	}
+	return g.Authority.Lease(ctx, l.peer, l.checkpoint, h.Sequence)
 }
 
 func (g *Gateway) receipt(ctx context.Context, s stream, l live, receipt *agentwire.Receipt) error {
@@ -345,6 +365,9 @@ func (g *Gateway) receipt(ctx context.Context, s stream, l live, receipt *agentw
 	ack, err := g.Relay.AwaitAck(bounded, scope, proof.ReportSequence)
 	if err != nil || ack == nil {
 		return agentwire.Unavailable()
+	}
+	if err := g.check(bounded, l.peer); err != nil {
+		return err
 	}
 	return s.Send(ack)
 }

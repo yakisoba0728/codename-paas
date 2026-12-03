@@ -140,7 +140,7 @@ UPDATE step_up_challenges SET proof_mac = $2, proof_expires_at = $3, verified_at
 WHERE id = $1 AND verified_at IS NULL;
 
 -- name: ConsumeStepUpProof :execrows
-INSERT INTO mfa_consumptions (challenge_id,session_id,consumed_at) VALUES ($1,$2,$3)
+INSERT INTO mfa_consumptions (challenge_id,session_id,consumed_at,action,action_intent_digest) VALUES ($1,$2,$3,$4,$5)
 ON CONFLICT DO NOTHING;
 
 -- name: WriteInstallationAudit :exec

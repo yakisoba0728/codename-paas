@@ -104,10 +104,11 @@ test_migrations() (
             -coverprofile="$integration" -v -skip '^TestGitHubWebhookPeer$' ./test/integration/postgres
     go tool covdata textfmt -i="$coverdir" -o="$process"
     test -s "$process"
+    test/integration/docker/r2-coverage "$evidence"
     awk 'FNR > 1 { statements[$1] = $2; hits[$1] += $3 }
          END { print "mode: atomic"; for (block in statements) print block, statements[block], hits[block] }' \
-        "$evidence/postgres-adapter-coverage.out" "$integration" "$process" >"$profile"
-    for component in adapter integration api; do
+        "$evidence/postgres-adapter-coverage.out" "$integration" "$process" "$evidence/postgres-r2-coverage.out" >"$profile"
+    for component in adapter integration api r2; do
         python3 -I "$quality/check-coverage.py" "$evidence/postgres-$component-coverage.out" \
             >"$evidence/postgres-$component-coverage.txt" || true
     done

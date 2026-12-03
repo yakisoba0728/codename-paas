@@ -2,8 +2,13 @@
 Description=Codename control plane (%i)
 After=network.target systemd-tmpfiles-setup.service
 
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+
 [Service]
 Type=exec
+Restart=on-failure
+RestartSec=5s
 User=codename-%i
 Group=codename-%i
 ExecStart=/usr/local/bin/codename-server --role %i

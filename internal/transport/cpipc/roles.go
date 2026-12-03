@@ -47,13 +47,6 @@ type EnrollmentHandlers struct {
 	Enroll, Return func(context.Context, []byte) ([]byte, error)
 }
 
-func StartEnrollment(ctx context.Context, endpoint Endpoint, intake EnrollmentHandlers) (*Server, error) {
-	if intake.Enroll == nil || intake.Return == nil {
-		return nil, ErrConfig
-	}
-	return serve(ctx, endpoint, map[string]handler{enroll: procedure(intake.Enroll), rejoin: procedure(intake.Return)})
-}
-
 type EnrollmentClient struct{ endpoint Endpoint }
 
 func NewEnrollmentClient(endpoint Endpoint) (*EnrollmentClient, error) {
@@ -69,6 +62,18 @@ func (c *EnrollmentClient) Enroll(ctx context.Context, frame []byte) ([]byte, er
 
 func (c *EnrollmentClient) Return(ctx context.Context, frame []byte) ([]byte, error) {
 	return call[[]byte, []byte](ctx, c.endpoint, rejoin, frame)
+}
+
+const enrollmentAudit = "/v1/agents/enrollment-audit"
+
+type EnrollmentAttempt struct {
+	Procedure string
+	Admitted  bool
+}
+
+func (c *EnrollmentClient) Audit(ctx context.Context, attempt EnrollmentAttempt) error {
+	_, err := call[EnrollmentAttempt, bool](ctx, c.endpoint, enrollmentAudit, attempt)
+	return err
 }
 
 const gitHubHead = "/v1/sources/github/head"

@@ -13,17 +13,8 @@ import (
 func (r *Registry) BeginRotation(ctx context.Context, peer ports.AuthenticatedAgent, generation work.Generation, slot work.ID) (workcodec.SealChallenge, error) {
 	var result workcodec.SealChallenge
 	err := r.withIdentity(ctx, peer, func(ctx context.Context, tx RegistrationTx, node trust.Identity, now time.Time) error {
-		if !node.Authorizes(peer, generation, now, false) {
-			return trust.ErrDenied
-		}
-		approval, err := rotationApproval(ctx, tx, slot, node, now)
-		if err != nil {
-			return err
-		}
-		challenge := existingChallenge(node, workcodec.SealRotate)
-		challenge.RotationSlot = slot
-		challenge.RotationMFA = approval.MFA.ChallengeID
-		result, err = r.beginSeal(ctx, tx, challenge, approval.ExpiresAt)
+		var err error
+		result, err = r.BeginRotationInTx(ctx, tx, node, peer, generation, slot, now)
 		return err
 	})
 	if err != nil {
@@ -32,26 +23,26 @@ func (r *Registry) BeginRotation(ctx context.Context, peer ports.AuthenticatedAg
 	return result, nil
 }
 
+func (r *ReplacementAuthority) BeginRotationInTx(ctx context.Context, tx ReplacementTx, node trust.Identity, peer ports.AuthenticatedAgent,
+	generation work.Generation, slot work.ID, now time.Time) (workcodec.SealChallenge, error) {
+	if !node.Authorizes(peer, generation, now, false) {
+		return workcodec.SealChallenge{}, trust.ErrDenied
+	}
+	approval, err := rotationApproval(ctx, tx, slot, node, now)
+	if err != nil {
+		return workcodec.SealChallenge{}, err
+	}
+	challenge := existingChallenge(node, workcodec.SealRotate)
+	challenge.RotationSlot = slot
+	challenge.RotationMFA = approval.MFA.ChallengeID
+	return r.beginSeal(ctx, tx, challenge, approval.ExpiresAt)
+}
+
 func (r *Registry) RotateSeal(ctx context.Context, peer ports.AuthenticatedAgent, generation work.Generation, id work.ID, proof SealProof) (work.Digest, error) {
 	var result work.Digest
 	err := r.withIdentity(ctx, peer, func(ctx context.Context, tx RegistrationTx, node trust.Identity, now time.Time) error {
-		if !node.Authorizes(peer, generation, now, false) {
-			return trust.ErrDenied
-		}
-		challenge, err := readChallenge(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		if challenge.Consumed {
-			if !challenge.isCurrentReplacement(node, workcodec.SealRotate, proof.KeyID) ||
-				challenge.EnrollmentGeneration != node.EnrollmentGeneration {
-				return trust.ErrDenied
-			}
-			_, err = r.verifySealProof(challenge, proof)
-		} else {
-			err = r.completeRotation(ctx, tx, node, challenge, proof, now)
-		}
-		result = proof.KeyID
+		var err error
+		result, err = r.RotateSealInTx(ctx, tx, node, peer, generation, id, proof, now)
 		return err
 	})
 	if err != nil {
@@ -60,7 +51,28 @@ func (r *Registry) RotateSeal(ctx context.Context, peer ports.AuthenticatedAgent
 	return result, nil
 }
 
-func (r *Registry) completeRotation(ctx context.Context, tx RegistrationTx, node trust.Identity, challenge Challenge, proof SealProof, now time.Time) error {
+func (r *ReplacementAuthority) RotateSealInTx(ctx context.Context, tx ReplacementTx, node trust.Identity, peer ports.AuthenticatedAgent,
+	generation work.Generation, id work.ID, proof SealProof, now time.Time) (work.Digest, error) {
+	if !node.Authorizes(peer, generation, now, false) {
+		return work.Digest{}, trust.ErrDenied
+	}
+	challenge, err := readChallenge(ctx, tx, id)
+	if err != nil {
+		return work.Digest{}, err
+	}
+	if challenge.Consumed {
+		if !challenge.isCurrentReplacement(node, workcodec.SealRotate, proof.KeyID) ||
+			challenge.EnrollmentGeneration != node.EnrollmentGeneration {
+			return work.Digest{}, trust.ErrDenied
+		}
+		_, err = r.verifySealProof(challenge, proof)
+	} else {
+		err = r.completeRotation(ctx, tx, node, challenge, proof, now)
+	}
+	return proof.KeyID, err
+}
+
+func (r *ReplacementAuthority) completeRotation(ctx context.Context, tx ReplacementTx, node trust.Identity, challenge Challenge, proof SealProof, now time.Time) error {
 	approval, err := rotationApproval(ctx, tx, challenge.RotationSlot, node, now)
 	if err != nil {
 		return err
@@ -76,7 +88,7 @@ func (r *Registry) completeRotation(ctx context.Context, tx RegistrationTx, node
 	return tx.SaveIdentity(ctx, node, &seal, &ReplacementResult{ChallengeID: challenge.ID, KeyID: seal.ID})
 }
 
-func rotationApproval(ctx context.Context, tx RegistrationTx, slot work.ID, node trust.Identity, now time.Time) (trust.RotationApproval, error) {
+func rotationApproval(ctx context.Context, tx ReplacementTx, slot work.ID, node trust.Identity, now time.Time) (trust.RotationApproval, error) {
 	if slot == (work.ID{}) {
 		return trust.RotationApproval{}, trust.ErrDenied
 	}

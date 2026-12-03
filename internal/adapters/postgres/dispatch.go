@@ -10,6 +10,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -202,4 +203,22 @@ func (store *Store) NextDispatchBatch(ctx context.Context, interval time.Duratio
 		return ports.ID{}, nil, err
 	}
 	return organization, batch, nil
+}
+
+// RetryableScanError identifies failures that can be retried after the organization cursor advances.
+func RetryableScanError(err error) bool {
+	var delay interface{ RetryAfter() time.Duration }
+	if errors.As(err, &delay) || pgconn.SafeToRetry(err) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var postgresErr *pgconn.PgError
+	if !errors.As(err, &postgresErr) {
+		return false
+	}
+	switch postgresErr.Code {
+	case "40001", "40P01", "55P03":
+		return true
+	default:
+		return false
+	}
 }

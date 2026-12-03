@@ -200,7 +200,7 @@ func (r *rows) StepUpByMAC(_ context.Context, mac work.Digest) (identity.StepUp,
 	return identity.StepUp{}, nil
 }
 
-func (r *rows) ConsumeStepUp(_ context.Context, id model.ChallengeID, session work.ID, _ time.Time) (bool, error) {
+func (r *rows) ConsumeStepUp(_ context.Context, id model.ChallengeID, session work.ID, _ time.Time, _ ports.ActionIntent) (bool, error) {
 	if r.used[id] || r.steps[id].SessionID != session {
 		return false, nil
 	}

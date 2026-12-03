@@ -15,38 +15,42 @@ import (
 func (r *Registry) IssueApprovedIdentity(ctx context.Context, ref ports.EnrollmentRef, proof ports.KeyProof) (ports.Certificate, error) {
 	var result ports.Certificate
 	err := r.store.InRegistration(ctx, RegistrationLookup{Approval: ref}, func(ctx context.Context, tx RegistrationTx) error {
-		approval, request, err := tx.ApprovedRequest(ctx)
-		if err != nil {
-			return err
-		}
-		now := r.clock.Now()
-		if !approval.Allows(request, ref, now) {
-			return trust.ErrDenied
-		}
-		if err := checkInstallation(ctx, tx, request.Scope.TrustGeneration); err != nil {
-			return err
-		}
-		if err := checkCSRProof(proof, request.IdentityKey, request.CSRDigest); err != nil {
-			return err
-		}
-		if request.Seal.ID != sha256.Sum256(request.Seal.PublicKey[:]) || request.Seal.PublicKey == ([32]byte{}) {
-			return trust.ErrDenied
-		}
-		node := trust.Identity{
-			Target: request.Scope.Target, AgentID: ref.NodeID, Roles: request.Scope.Roles,
-			EnrollmentGeneration: 1, TrustGeneration: request.Scope.TrustGeneration,
-			PublicKey: request.IdentityKey, SealingKeyID: request.Seal.ID,
-		}
-		if err := requireUnusedSeal(ctx, tx, request.Seal.ID); err != nil {
-			return err
-		}
-		result, err = r.issue(ctx, tx, node, &request.Seal, nil, now)
+		var err error
+		result, err = r.issueApprovedIdentity(ctx, tx, ref, proof, r.clock.Now())
 		return err
 	})
 	if err != nil {
 		return ports.Certificate{}, err
 	}
 	return result, nil
+}
+
+func (r *Registry) issueApprovedIdentity(ctx context.Context, tx RegistrationTx, ref ports.EnrollmentRef, proof ports.KeyProof, now time.Time) (ports.Certificate, error) {
+	approval, request, err := tx.ApprovedRequest(ctx)
+	if err != nil {
+		return ports.Certificate{}, err
+	}
+	if !approval.Allows(request, ref, now) {
+		return ports.Certificate{}, trust.ErrDenied
+	}
+	if err := checkInstallation(ctx, tx, request.Scope.TrustGeneration); err != nil {
+		return ports.Certificate{}, err
+	}
+	if err := checkCSRProof(proof, request.IdentityKey, request.CSRDigest); err != nil {
+		return ports.Certificate{}, err
+	}
+	if request.Seal.ID != sha256.Sum256(request.Seal.PublicKey[:]) || request.Seal.PublicKey == ([32]byte{}) {
+		return ports.Certificate{}, trust.ErrDenied
+	}
+	node := trust.Identity{
+		Target: request.Scope.Target, AgentID: ref.NodeID, Roles: request.Scope.Roles,
+		EnrollmentGeneration: 1, TrustGeneration: request.Scope.TrustGeneration,
+		PublicKey: request.IdentityKey, SealingKeyID: request.Seal.ID,
+	}
+	if err := requireUnusedSeal(ctx, tx, request.Seal.ID); err != nil {
+		return ports.Certificate{}, err
+	}
+	return r.issue(ctx, tx, node, &request.Seal, nil, now)
 }
 
 func checkCSRProof(proof ports.KeyProof, identity [32]byte, expected work.Digest) error {
@@ -75,17 +79,21 @@ type ReturnRequest struct {
 func (r *Registry) BeginReturn(ctx context.Context, peer ports.AuthenticatedAgent, generation work.Generation) (workcodec.SealChallenge, error) {
 	var result workcodec.SealChallenge
 	err := r.withIdentity(ctx, peer, func(ctx context.Context, tx RegistrationTx, node trust.Identity, now time.Time) error {
-		if node.TrustGeneration != generation || !allowsReturn(node, peer, now) {
-			return trust.ErrDenied
-		}
 		var err error
-		result, err = r.beginSeal(ctx, tx, existingChallenge(node, workcodec.SealReturn), time.Time{})
+		result, err = r.BeginReturnInTx(ctx, tx, node, peer, generation, now)
 		return err
 	})
 	if err != nil {
 		return workcodec.SealChallenge{}, err
 	}
 	return result, nil
+}
+
+func (r *ReplacementAuthority) BeginReturnInTx(ctx context.Context, tx ReplacementTx, node trust.Identity, peer ports.AuthenticatedAgent, generation work.Generation, now time.Time) (workcodec.SealChallenge, error) {
+	if node.TrustGeneration != generation || !allowsReturn(node, peer, now) {
+		return workcodec.SealChallenge{}, trust.ErrDenied
+	}
+	return r.beginSeal(ctx, tx, existingChallenge(node, workcodec.SealReturn), time.Time{})
 }
 
 func allowsReturn(node trust.Identity, peer ports.AuthenticatedAgent, now time.Time) bool {
@@ -107,18 +115,8 @@ func existingChallenge(node trust.Identity, mode workcodec.SealMode) Challenge {
 func (r *Registry) Return(ctx context.Context, input ReturnRequest) (ports.Certificate, error) {
 	var result ports.Certificate
 	err := r.withIdentityScope(ctx, input.Peer, func(ctx context.Context, tx RegistrationTx, node trust.Identity, now time.Time) error {
-		if node.TrustGeneration != input.TrustGeneration || input.Approval.NodeID != node.AgentID {
-			return trust.ErrDenied
-		}
-		challenge, err := readChallenge(ctx, tx, input.ChallengeID)
-		if err != nil {
-			return err
-		}
-		if challenge.Consumed {
-			result, err = r.replayReturn(node, challenge, input)
-			return err
-		}
-		result, err = r.completeReturn(ctx, tx, node, challenge, input, now)
+		var err error
+		result, err = r.ReturnInTx(ctx, tx, node, input, now)
 		return err
 	})
 	if err != nil {
@@ -127,7 +125,21 @@ func (r *Registry) Return(ctx context.Context, input ReturnRequest) (ports.Certi
 	return result, nil
 }
 
-func (r *Registry) replayReturn(node trust.Identity, challenge Challenge, input ReturnRequest) (ports.Certificate, error) {
+func (r *ReplacementAuthority) ReturnInTx(ctx context.Context, tx ReplacementTx, node trust.Identity, input ReturnRequest, now time.Time) (ports.Certificate, error) {
+	if node.TrustGeneration != input.TrustGeneration || input.Approval.NodeID != node.AgentID {
+		return ports.Certificate{}, trust.ErrDenied
+	}
+	challenge, err := readChallenge(ctx, tx, input.ChallengeID)
+	if err != nil {
+		return ports.Certificate{}, err
+	}
+	if challenge.Consumed {
+		return r.replayReturn(node, challenge, input)
+	}
+	return r.completeReturn(ctx, tx, node, challenge, input, now)
+}
+
+func (r *ReplacementAuthority) replayReturn(node trust.Identity, challenge Challenge, input ReturnRequest) (ports.Certificate, error) {
 	result := challenge.Replacement
 	if !challenge.isCurrentReplacement(node, workcodec.SealReturn, input.Seal.KeyID) ||
 		node.EnrollmentGeneration-1 != challenge.EnrollmentGeneration ||
@@ -147,7 +159,7 @@ func (r *Registry) replayReturn(node trust.Identity, challenge Challenge, input 
 	return certificate, nil
 }
 
-func (r *Registry) completeReturn(ctx context.Context, tx RegistrationTx, node trust.Identity, challenge Challenge, input ReturnRequest, now time.Time) (ports.Certificate, error) {
+func (r *ReplacementAuthority) completeReturn(ctx context.Context, tx ReplacementTx, node trust.Identity, challenge Challenge, input ReturnRequest, now time.Time) (ports.Certificate, error) {
 	if !allowsReturn(node, input.Peer, now) || node.EnrollmentGeneration == ^work.Generation(0) {
 		return ports.Certificate{}, trust.ErrDenied
 	}
@@ -175,7 +187,7 @@ func (r *Registry) completeReturn(ctx context.Context, tx RegistrationTx, node t
 	return r.issue(ctx, tx, node, &seal, &result, now)
 }
 
-func (r *Registry) checkReplacement(ctx context.Context, tx RegistrationTx, challenge, expected Challenge, proof SealProof, now time.Time) (trust.Seal, error) {
+func (r *ReplacementAuthority) checkReplacement(ctx context.Context, tx challengeReader, challenge, expected Challenge, proof SealProof, now time.Time) (trust.Seal, error) {
 	seal, err := r.verifyLiveSeal(challenge, expected, proof, now)
 	if err != nil {
 		return trust.Seal{}, err
@@ -183,7 +195,7 @@ func (r *Registry) checkReplacement(ctx context.Context, tx RegistrationTx, chal
 	return seal, requireUnusedSeal(ctx, tx, seal.ID)
 }
 
-func requireUnusedSeal(ctx context.Context, tx RegistrationTx, id work.Digest) error {
+func requireUnusedSeal(ctx context.Context, tx challengeReader, id work.Digest) error {
 	used, err := tx.SealingKeyUsed(ctx, id)
 	if err != nil {
 		return err
@@ -222,7 +234,7 @@ func (r *Registry) withIdentityScope(ctx context.Context, peer ports.Authenticat
 	})
 }
 
-func (r *Registry) issue(ctx context.Context, tx RegistrationTx, node trust.Identity, seal *trust.Seal, result *ReplacementResult, now time.Time) (ports.Certificate, error) {
+func (r *ReplacementAuthority) issue(ctx context.Context, tx ReplacementTx, node trust.Identity, seal *trust.Seal, result *ReplacementResult, now time.Time) (ports.Certificate, error) {
 	certificate, err := issueCertificate(r.ca, node, now)
 	if err != nil {
 		return ports.Certificate{}, err

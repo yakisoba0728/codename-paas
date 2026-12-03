@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/log"
@@ -19,7 +20,8 @@ var errUsage = errors.New(usage)
 
 // Run validates the outbound gateway origin before entering the agent lifecycle.
 func Run(ctx context.Context, args []string, output io.Writer) int {
-	if err := validateConfiguration(args); errors.Is(err, flag.ErrHelp) {
+	gateway, err := gatewayConfiguration(args)
+	if errors.Is(err, flag.ErrHelp) {
 		_, _ = fmt.Fprintln(output, usage)
 		return 0
 	} else if err != nil {
@@ -34,27 +36,43 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 	}
 	defer func() { _ = runtime.Close() }()
 
-	log.WaitForShutdown(ctx, output, "agent")
-	return 0
+	if path := os.Getenv(sessionConfigEnv); path != "" {
+		if err := runConfiguredSession(ctx, gateway, path, runtime.Executor); err != nil {
+			_, _ = fmt.Fprintln(output, err)
+			return 2
+		}
+		return 0
+	}
+	if os.Getenv("CODENAME_BOOT_SMOKE") == "1" {
+		log.WaitForShutdown(ctx, output, "agent")
+		return 0
+	}
+	_, _ = fmt.Fprintln(output, "agent session configuration is required")
+	return 2
 }
 
 func validateConfiguration(args []string) error {
+	_, err := gatewayConfiguration(args)
+	return err
+}
+
+func gatewayConfiguration(args []string) (string, error) {
 	flags := flag.NewFlagSet("codename-agent", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	gateway := flags.String("gateway", "", "outbound gateway origin")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
-		return flag.ErrHelp
+		return "", flag.ErrHelp
 	} else if err != nil || flags.NArg() != 0 {
-		return errUsage
+		return "", errUsage
 	}
 
 	endpoint, err := url.ParseRequestURI(*gateway)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil ||
 		(endpoint.Path != "" && endpoint.Path != "/") || endpoint.ForceQuery || endpoint.RawQuery != "" ||
 		endpoint.Fragment != "" || strings.HasSuffix(endpoint.Host, ":") || !validPort(endpoint.Port()) {
-		return errUsage
+		return "", errUsage
 	}
-	return nil
+	return *gateway, nil
 }
 
 func validPort(raw string) bool {

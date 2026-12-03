@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/trust"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -33,6 +34,7 @@ type EnrollmentStatus struct {
 	EnrollmentGeneration, TrustGeneration work.Generation
 	Certificate                           ports.Certificate
 	DeliveryKeyID                         work.Digest
+	Approval                              ports.EnrollmentRef
 }
 
 func (r *Registry) enrollmentReceipt(request trust.Request) EnrollmentReceipt {
@@ -65,6 +67,15 @@ func (r *Registry) PollEnrollment(ctx context.Context, input ports.SignedReport)
 			subtle.ConstantTimeCompare(proof.Challenge[:], receipt.PollChallenge[:]) != 1 ||
 			!verifySignature(request.IdentityKey, proof.Evidence) {
 			return trust.ErrDenied
+		}
+		if status.Approval != (ports.EnrollmentRef{}) {
+			certificate, err := r.issueApprovedIdentity(ctx, tx, status.Approval, ports.KeyProof(secretvalue.New(request.CSR)), r.clock.Now())
+			if err != nil {
+				return err
+			}
+			status.Phase, status.Certificate = EnrollmentIssued, certificate
+			status.AgentID, status.EnrollmentGeneration = status.Approval.NodeID, 1
+			status.Approval = ports.EnrollmentRef{}
 		}
 		status.EnrollmentReceipt = receipt
 		result = status

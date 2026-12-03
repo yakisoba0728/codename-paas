@@ -1,6 +1,7 @@
 package trust
 
 import (
+	"crypto/sha256"
 	"time"
 
 	"github.com/codename-dev/codename/internal/model"
@@ -39,6 +40,7 @@ type Request struct {
 	ID          work.ID
 	Scope       EnrollmentScope
 	CSRDigest   work.Digest
+	CSR         []byte
 	IdentityKey [32]byte
 	Seal        Seal
 	ExpiresAt   time.Time
@@ -77,4 +79,12 @@ func (a Approval) AllowsReturn(ref ports.EnrollmentRef, scope EnrollmentScope, a
 		a.OperationID == ref.OperationID && a.AgentID == agent && a.AgentID == ref.NodeID &&
 		a.Scope.Matches(scope) && a.EnrollmentGeneration == generation && a.CertificateFingerprint == fingerprint &&
 		a.SealingKeyID == seal && a.CSRDigest != (work.Digest{})
+}
+
+func EnrollmentApprovalDigest(id work.ID, scope EnrollmentScope, csr work.Digest) work.Digest {
+	body := append([]byte("codename/enrollment-approval/v1\x00"), id[:]...)
+	body = append(body, scope.InstallationID[:]...)
+	body = append(body, scope.OrganizationID[:]...)
+	body = append(body, scope.TargetID[:]...)
+	return sha256.Sum256(append(body, csr[:]...))
 }

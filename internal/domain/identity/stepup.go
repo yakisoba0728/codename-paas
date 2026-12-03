@@ -169,10 +169,10 @@ func (s *Service) ConsumeInTx(ctx context.Context, tx ports.TenantTx, session po
 	if _, err := liveSession(ctx, rows, session, now); err != nil {
 		return ports.StepUpReceipt{}, err
 	}
-	return consumeStepUp(ctx, rows, session, binding, mac, now)
+	return consumeStepUp(ctx, rows, session, binding, mac, now, intent)
 }
 
-func consumeStepUp(ctx context.Context, rows TenantRows, session ports.HumanSession, binding, mac work.Digest, now time.Time) (ports.StepUpReceipt, error) {
+func consumeStepUp(ctx context.Context, rows TenantRows, session ports.HumanSession, binding, mac work.Digest, now time.Time, intent ports.ActionIntent) (ports.StepUpReceipt, error) {
 	challenge, err := rows.StepUpByMAC(ctx, mac)
 	if err != nil {
 		return ports.StepUpReceipt{}, err
@@ -181,7 +181,7 @@ func consumeStepUp(ctx context.Context, rows TenantRows, session ports.HumanSess
 		challenge.Binding != binding || !challenge.ProofExpiresAt.After(now) {
 		return ports.StepUpReceipt{}, errcode.AUTH003
 	}
-	consumed, err := rows.ConsumeStepUp(ctx, challenge.ID, session.ID, now)
+	consumed, err := rows.ConsumeStepUp(ctx, challenge.ID, session.ID, now, intent)
 	if err != nil {
 		return ports.StepUpReceipt{}, err
 	}

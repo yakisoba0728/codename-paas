@@ -1,0 +1,452 @@
+package bootstrap
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"math"
+	"slices"
+	"time"
+
+	"github.com/codename-dev/codename/internal/adapters/pki"
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/cp/signer"
+	"github.com/codename-dev/codename/internal/domain/trust"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/id"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
+)
+
+type agentAuthority struct {
+	store        *postgres.Store
+	installation work.ID
+	key          signer.SigningKey
+	keyID        string
+	nodeCA       []byte
+	issuer       signer.Authority
+	replacement  *signer.ReplacementAuthority
+	registry     *signer.Registry
+	registration *agentRegistryStore
+}
+
+type agentAuthorityTx struct {
+	authority agentAuthority
+	scope     postgres.AgentScope
+	row       postgres.AgentIdentityRow
+	key       postgres.WorkSigningKeyRow
+	tx        *postgres.AgentTx
+	now       time.Time
+	cert      sessionCertificate
+}
+
+func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req cpipc.AgentRequest) ([]byte, error) {
+	scope := postgres.AgentScope{Installation: a.installation, Org: req.Org, Agent: req.Agent}
+	var outgoing []byte
+	err := a.store.InAgentTx(ctx, scope, verb == cpipc.AgentConfirm, func(tx *postgres.AgentTx) error {
+		identity, err := tx.Identity(ctx)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(identity.RoleNames, []string{"workload"}) {
+			return cpipc.ErrDenied
+		}
+		key, err := tx.SigningKey(ctx, a.keyID, identity.Trust)
+		if err != nil {
+			return err
+		}
+		if key.Public != a.key.PublicKey() {
+			return cpipc.ErrDenied
+		}
+		active := agentAuthorityTx{authority: a, scope: scope, row: identity, key: key, tx: tx, now: time.Now().UTC()}
+		outgoing, err = active.handle(ctx, verb, req)
+		return err
+	})
+	switch {
+	case errors.Is(err, postgres.ErrNotFound):
+		if verb == cpipc.AgentAck || verb == cpipc.AgentWork {
+			return nil, nil
+		}
+		return nil, cpipc.ErrDenied
+	case errors.Is(err, errcode.AGENT003), errors.Is(err, postgres.ErrTenantScope), errors.Is(err, trust.ErrDenied):
+		return nil, cpipc.ErrDenied
+	case err != nil:
+		return nil, err
+	default:
+		return outgoing, nil
+	}
+}
+
+func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, req cpipc.AgentRequest) ([]byte, error) {
+	cert, err := a.sessionCertificate(ctx, verb, req.Fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	a.cert = cert
+	switch verb {
+	case cpipc.AgentAuthenticate:
+		if sha256.Sum256(req.Frame) != req.Fingerprint || pki.VerifyPeer(a.authority.nodeCA, req.Frame, ports.PeerIdentity{
+			InstallationID: a.scope.Installation, OrganizationID: a.scope.Org, AgentID: a.scope.Agent,
+			TargetID: a.row.Target, CertificateDigest: req.Fingerprint,
+		}, work.Generation(a.row.Enrollment), work.Generation(a.row.Trust), a.now) != nil {
+			return nil, cpipc.ErrDenied
+		}
+		data, err := agentwire.Encode(a.identity())
+		if err != nil {
+			return nil, err
+		}
+		replaces := a.cert.replaces
+		return append(replaces[:], data...), nil
+	case cpipc.AgentCheck:
+		return nil, nil
+	case cpipc.AgentCheckpoint:
+		return a.checkpoint(ctx, req)
+	case cpipc.AgentConfirm:
+		return a.confirm(ctx, req)
+	case cpipc.AgentLease:
+		return a.lease(ctx, req)
+	case cpipc.AgentRenew:
+		return a.renew(ctx, req)
+	case cpipc.AgentRotationBegin, cpipc.AgentRotationFinish:
+		return a.rotation(ctx, verb, req)
+	case cpipc.AgentAck:
+		return a.ack(ctx, req)
+	case cpipc.AgentWork:
+		return a.work(ctx, req.Session)
+	default:
+		return nil, cpipc.ErrDenied
+	}
+}
+
+func (a agentAuthorityTx) identity() *agentwire.Hello {
+	return &agentwire.Hello{
+		InstallationId: a.scope.Installation.String(), OrgId: a.scope.Org.String(), AgentId: a.scope.Agent.String(),
+		TargetId: a.row.Target.String(), TargetKind: agentwire.ServerTarget, Roles: []agentwire.AgentRole{agentwire.WorkloadRole},
+		TrustGeneration: a.row.Trust, EnrollmentGeneration: a.row.Enrollment,
+	}
+}
+
+func (a agentAuthorityTx) checkpoint(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
+	h := new(agentwire.Hello)
+	if agentwire.Decode(req.Frame, h) != nil || h.AgentId != a.scope.Agent.String() ||
+		h.OrgId != a.scope.Org.String() || h.InstallationId != a.scope.Installation.String() ||
+		h.TargetId != a.row.Target.String() || h.TrustGeneration != a.row.Trust ||
+		h.EnrollmentGeneration != a.row.Enrollment || len(h.ClientNonce) != 32 {
+		return nil, cpipc.ErrDenied
+	}
+	version, capabilities, compatible := agentwire.DockerCompatibility().Negotiate(h)
+	if version != req.Protocol || !slices.Equal(capabilities, req.Capabilities) {
+		return nil, cpipc.ErrDenied
+	}
+	state, err := a.tx.Checkpoint(ctx, a.row)
+	if err != nil {
+		return nil, err
+	}
+	marks, err := a.watermarks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sessionID, err := (id.Random{}).New()
+	if err != nil {
+		return nil, err
+	}
+	challenge := work.SessionChallenge(sessionID)
+	mode := agentwire.Normal
+	if !compatible {
+		mode = agentwire.ObserveOnly
+	}
+	response := &agentwire.HelloResult{
+		ProtocolVersion: version, Capabilities: capabilities, SessionId: sessionID.String(), AgentId: a.scope.Agent.String(),
+		TrustGeneration: a.row.Trust, EnrollmentGeneration: a.row.Enrollment, PolicyGeneration: a.row.Policy,
+		ServerTime: agentwire.Timestamp(a.now), HeartbeatIntervalSeconds: 15, ObservationMode: mode,
+		ExpectedJournalCounter: state.Counter, ExpectedJournalDigest: state.Digest[:], SessionChallenge: challenge[:],
+		LastReceiptSequence: state.Counter, ResourceWatermarks: marks,
+		CheckpointProof: &agentwire.CheckpointProof{
+			ClientNonce: h.ClientNonce, KeyId: a.key.ID, ExpiresAt: agentwire.Timestamp(a.expiry(25 * time.Second)),
+		},
+	}
+	return a.sign(response, &response.CheckpointProof.Signature)
+}
+
+func (a agentAuthorityTx) confirm(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
+	cp, proof := new(agentwire.HelloResult), new(agentwire.JournalProof)
+	if agentwire.Decode(req.Checkpoint, cp) != nil || agentwire.Decode(req.Frame, proof) != nil ||
+		!a.validCheckpoint(cp, req.Session) || !a.verifyReport(proof, proof.ReportProof, req.Session) ||
+		!bytes.Equal(proof.SessionChallenge, cp.SessionChallenge) ||
+		proof.ReportProof.ReportSequence != 0 || len(proof.JournalDigest) != 32 {
+		return nil, cpipc.ErrDenied
+	}
+	if proof.HistoryRegression != nil {
+		return a.regression(ctx, req)
+	}
+	state, err := a.tx.Checkpoint(ctx, a.row)
+	if err != nil {
+		return nil, err
+	}
+	if state.Counter != cp.ExpectedJournalCounter || !bytes.Equal(state.Digest[:], cp.ExpectedJournalDigest) {
+		return nil, cpipc.ErrDenied
+	}
+	instance, err := work.ParseID(proof.JournalInstance)
+	if err != nil || instance == (work.ID{}) {
+		return nil, cpipc.ErrDenied
+	}
+	counter := proof.ReportProof.JournalCounter
+	if counter < state.Counter || (counter == state.Counter && !bytes.Equal(proof.JournalDigest, state.Digest[:])) ||
+		(state.Instance != (work.ID{}) && state.Instance != instance) {
+		return []byte{byte(agentwire.Diverged)}, nil
+	}
+	if cp.ObservationMode == agentwire.Normal {
+		state.Instance, state.Session = instance, req.Session
+		if err := a.tx.SaveCheckpoint(ctx, a.row, state); err != nil {
+			return nil, err
+		}
+		if err := a.activateRenewal(ctx, req.Session); err != nil {
+			return nil, err
+		}
+	}
+	switch cp.ObservationMode {
+	case agentwire.Normal:
+		return []byte{byte(agentwire.Normal)}, nil
+	case agentwire.ObserveOnly:
+		return []byte{byte(agentwire.ObserveOnly)}, nil
+	case agentwire.UnspecifiedMode, agentwire.Diverged:
+		return nil, cpipc.ErrDenied
+	default:
+		return nil, cpipc.ErrDenied
+	}
+}
+
+func (a agentAuthorityTx) validCheckpoint(cp *agentwire.HelloResult, session work.ID) bool {
+	p := cp.CheckpointProof
+	if p == nil || p.KeyId != a.key.ID || p.ExpiresAt.CheckValid() != nil || !a.now.Before(p.ExpiresAt.AsTime()) ||
+		!a.sameBinding(cp.AgentId, cp.SessionId, cp.TrustGeneration, cp.EnrollmentGeneration, session) || cp.PolicyGeneration != a.row.Policy {
+		return false
+	}
+	challenge := work.SessionChallenge(session)
+	body, err := agentwire.SigningInput(cp)
+	return err == nil && bytes.Equal(challenge[:], cp.SessionChallenge) && ed25519.Verify(a.key.Public[:], body, p.Signature)
+}
+
+func (a agentAuthorityTx) verifyReport(message agentwire.Message, proof *agentwire.ReportProof, session work.ID) bool {
+	challenge := work.SessionChallenge(session)
+	if proof == nil || session == (work.ID{}) || proof.AgentId != a.scope.Agent.String() || proof.SessionId != session.String() ||
+		proof.KeyId != hex.EncodeToString(a.row.KeyFingerprint[:]) || !bytes.Equal(proof.SessionChallenge, challenge[:]) {
+		return false
+	}
+	body, err := agentwire.SigningInput(message)
+	return err == nil && ed25519.Verify(a.row.PublicKey[:], body, proof.Signature)
+}
+
+func (a agentAuthorityTx) sameBinding(agent, sessionID string, trust, enrollment uint64, session work.ID) bool {
+	return session != (work.ID{}) && agent == a.scope.Agent.String() && sessionID == session.String() &&
+		trust == a.row.Trust && enrollment == a.row.Enrollment
+}
+
+func (a agentAuthorityTx) expiry(ttl time.Duration) time.Time {
+	return minTime(a.now.Add(ttl), a.key.Expires, a.cert.expires)
+}
+
+func minTime(first time.Time, others ...time.Time) time.Time {
+	for _, other := range others {
+		if other.Before(first) {
+			first = other
+		}
+	}
+	return first
+}
+
+func (a agentAuthorityTx) sign(message agentwire.Message, signature *[]byte) ([]byte, error) {
+	body, err := agentwire.SigningInput(message)
+	if err != nil {
+		return nil, err
+	}
+	*signature, err = a.authority.key.Sign(body)
+	if err != nil {
+		return nil, err
+	}
+	return agentwire.Encode(message)
+}
+
+func (a agentAuthorityTx) lease(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
+	h := new(agentwire.Heartbeat)
+	if agentwire.Decode(req.Frame, h) != nil || !h.Writable || h.Sequence == 0 ||
+		!a.sameBinding(a.scope.Agent.String(), h.SessionId, h.TrustGeneration, h.EnrollmentGeneration, req.Session) ||
+		!a.verifyReport(h, h.ReportProof, req.Session) || h.ReportProof.ReportSequence != h.Sequence ||
+		h.SentAt.CheckValid() != nil || a.now.Sub(h.SentAt.AsTime()).Abs() > time.Minute {
+		return nil, cpipc.ErrDenied
+	}
+	state, err := a.tx.Checkpoint(ctx, a.row)
+	if err != nil {
+		return nil, err
+	}
+	if state.Session != req.Session || state.Counter != h.ReportProof.JournalCounter {
+		return nil, cpipc.ErrDenied
+	}
+	lease := &agentwire.SessionLease{
+		AgentId: a.scope.Agent.String(), SessionId: req.Session.String(), Sequence: h.Sequence, PolicyGeneration: a.row.Policy,
+		TrustGeneration: a.row.Trust, EnrollmentGeneration: a.row.Enrollment, IssuedAt: agentwire.Timestamp(a.now),
+		ExpiresAt: agentwire.Timestamp(a.expiry(25 * time.Second)), KeyId: a.key.ID,
+	}
+	return a.sign(lease, &lease.Signature)
+}
+
+func (a agentAuthorityTx) watermarks(ctx context.Context) ([]*agentwire.Watermark, error) {
+	rows, err := a.tx.Watermarks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	marks := make([]*agentwire.Watermark, len(rows))
+	for i, row := range rows {
+		marks[i] = &agentwire.Watermark{ResourceId: row.Resource.String(), MaxGeneration: row.Generation}
+	}
+	return marks, nil
+}
+
+func (a agentAuthorityTx) ack(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
+	if req.Session == (work.ID{}) || req.Sequence == 0 || req.Sequence > math.MaxInt64 {
+		return nil, cpipc.ErrDenied
+	}
+	state, err := a.tx.Checkpoint(ctx, a.row)
+	if err != nil {
+		return nil, err
+	}
+	if state.Session != req.Session || req.Sequence > state.Counter+1 {
+		return nil, cpipc.ErrDenied
+	}
+	row, err := a.tx.CommittedReceipt(ctx, a.row, req.Sequence)
+	if err != nil {
+		return nil, err
+	}
+	receipt, err := a.verifyCommittedReceipt(row, req.Sequence)
+	if err != nil {
+		return nil, err
+	}
+	if req.Sequence == state.Counter+1 {
+		state.Counter = req.Sequence
+		state.Digest = sha256.Sum256(append(state.Digest[:], row.ContentDigest[:]...))
+		if err := a.tx.SaveCheckpoint(ctx, a.row, state); err != nil {
+			return nil, err
+		}
+		if err := a.tx.SaveWatermark(ctx, row.Resource, row.Generation, req.Sequence); err != nil {
+			return nil, err
+		}
+	}
+	marks, err := a.watermarks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	challenge := work.SessionChallenge(req.Session)
+	ack := &agentwire.ReceiptAck{
+		OperationId: receipt.OperationId, Step: receipt.Step, Sequence: receipt.Sequence, ReceiptPhase: receipt.ReceiptPhase,
+		WorkDigest: receipt.WorkDigest, CommittedReportSequence: req.Sequence, ResourceWatermarks: marks,
+		AgentId: a.scope.Agent.String(), SessionId: req.Session.String(), SessionChallenge: challenge[:],
+		TrustGeneration: a.row.Trust, EnrollmentGeneration: a.row.Enrollment, KeyId: a.key.ID,
+	}
+	return a.sign(ack, &ack.Signature)
+}
+
+func (a agentAuthorityTx) verifyCommittedReceipt(row postgres.CommittedNodeReceipt, sequence uint64) (*agentwire.Receipt, error) {
+	receipt, err := agentwire.DecodeCommittedReceipt(row.SigningBytes, row.Signature)
+	if err != nil {
+		return nil, cpipc.ErrDenied
+	}
+	proof := receipt.ReportProof
+	sessionID, err := work.ParseID(proof.SessionId)
+	if err != nil || !a.verifyReport(receipt, proof, sessionID) ||
+		!a.sameBinding(receipt.AgentId, proof.SessionId, receipt.TrustGeneration, receipt.EnrollmentGeneration, sessionID) ||
+		receipt.TargetId != a.row.Target.String() || proof.ReportSequence != sequence || proof.JournalCounter != sequence ||
+		!matchesCommittedReceipt(receipt, row) {
+		return nil, cpipc.ErrDenied
+	}
+	digest, err := agentwire.ReceiptDigest(receipt)
+	if err != nil || digest != row.ContentDigest {
+		return nil, cpipc.ErrDenied
+	}
+	return receipt, nil
+}
+
+func matchesCommittedReceipt(receipt *agentwire.Receipt, row postgres.CommittedNodeReceipt) bool {
+	if receipt.OperationId != row.Operation.String() || receipt.Step != row.Step || receipt.Sequence != row.Sequence ||
+		receipt.Attempt != row.Attempt || receipt.ResourceGeneration != row.Generation ||
+		receipt.ResourceFence != row.ResourceFence || receipt.LeaseFence != row.LeaseFence || !bytes.Equal(receipt.WorkDigest, row.WorkDigest[:]) {
+		return false
+	}
+	switch receipt.ReceiptPhase {
+	case agentwire.Accepted:
+		return row.Phase == "Accepted"
+	case agentwire.Completed:
+		return row.Phase == "Completed" && receipt.ObservedGeneration == row.Generation &&
+			len(receipt.ResourceIds) == 1 && receipt.ResourceIds[0] == row.Resource.String()
+	case agentwire.Rejected:
+		return row.Phase == "Rejected"
+	case agentwire.ResultUnknown:
+		return row.Phase == "ResultUnknown"
+	case agentwire.UnspecifiedReceipt:
+		return false
+	default:
+		return false
+	}
+}
+
+func (a agentAuthorityTx) regression(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
+	proof, err := agentwire.DecodeJournalReport(req.Frame)
+	if err != nil || proof.Regression == nil {
+		return nil, cpipc.ErrDenied
+	}
+	node, err := a.trustIdentity()
+	if err != nil {
+		return nil, err
+	}
+	journal := signer.JournalAuthority{
+		Identity:     node,
+		Installation: trust.InstallState{Writer: trust.Signer, Generation: node.TrustGeneration},
+		Session: signer.ReportSession{
+			Ref:       ports.AgentSessionRef{SessionID: req.Session},
+			Challenge: ports.SessionChallenge(work.SessionChallenge(req.Session)),
+		},
+		Hello: ports.SignedCheckpoint(ports.NewWirePayload(req.Checkpoint)),
+		Key: signer.KeyRecord{
+			Writer: trust.Signer, ID: a.key.ID, InstallationID: a.scope.Installation,
+			Generation: node.TrustGeneration, Public: a.key.Public, NotBefore: a.key.NotBefore, ExpiresAt: a.key.Expires,
+		},
+	}
+	digest, err := journal.VerifyRegression(proof.Regression, a.now)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.tx.HoldInstallation(ctx, digest); err != nil {
+		return nil, err
+	}
+	return []byte{byte(agentwire.Diverged)}, nil
+}
+
+func (a agentAuthorityTx) work(ctx context.Context, session work.ID) ([]byte, error) {
+	state, err := a.tx.Checkpoint(ctx, a.row)
+	if err != nil {
+		return nil, err
+	}
+	if session == (work.ID{}) || state.Session != session {
+		return nil, cpipc.ErrDenied
+	}
+	step, err := a.tx.PendingWork(ctx, a.row)
+	if err != nil {
+		return nil, err
+	}
+	evidence, err := step.Evidence(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if evidence.Agent != a.scope.Agent {
+		return nil, cpipc.ErrDenied
+	}
+	view, err := newWorkEvidence(step, evidence, a.row, a.key, a.scope.Installation)
+	if err != nil {
+		return nil, err
+	}
+	return view.restore(a.now)
+}

@@ -10,6 +10,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -50,7 +51,11 @@ func (store *Store) WithReceipt(ctx context.Context, scope ports.TenantScope, pr
 		if err != nil {
 			return databaseError("could not lock receipt frame", err)
 		}
-		err = finishInboxFrame(ctx, q, org, row.ID, process(ctx, tx, row.Frame))
+		processErr := tx.processInboxFrame(ctx, row.Frame, process)
+		if processErr != nil && !errors.Is(processErr, errcode.AGENT003) {
+			return processErr
+		}
+		err = finishInboxFrame(ctx, q, org, row.ID, processErr != nil)
 		processed = err == nil
 		return err
 	})
@@ -71,11 +76,27 @@ func (store *Store) PruneReceiptInbox(ctx context.Context, org ports.ID) (int64,
 	return removed, nil
 }
 
-func finishInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbox pgtype.UUID, processErr error) error {
-	if processErr != nil {
-		if !errors.Is(processErr, errcode.AGENT003) {
-			return processErr
-		}
+// The savepoint rolls back a rejected frame's writes and clears any failed
+// statement before the outer transaction records its denial and retires it.
+func (tx *tenantTx) processInboxFrame(ctx context.Context, frame []byte, process func(context.Context, ports.TenantTx, []byte) error) error {
+	savepoint, err := tx.raw.Begin(ctx)
+	if err != nil {
+		return databaseError("could not begin receipt savepoint", err)
+	}
+	scoped := *tx
+	scoped.raw, scoped.queries = savepoint, tx.queries.WithTx(savepoint)
+	processErr := process(ctx, &scoped, frame)
+	if processErr == nil {
+		return databaseError("could not release receipt savepoint", savepoint.Commit(ctx))
+	}
+	if err := savepoint.Rollback(ctx); err != nil {
+		return databaseError("could not roll back receipt savepoint", err)
+	}
+	return processErr
+}
+
+func finishInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbox pgtype.UUID, rejected bool) error {
+	if rejected {
 		if err := q.AuditRejectedReceipt(ctx, sqlgen.AuditRejectedReceiptParams{OrgID: postgresID(org), InboxID: inbox}); err != nil {
 			return databaseError("could not audit rejected receipt", err)
 		}
@@ -88,6 +109,19 @@ func finishInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbo
 		return ErrNotFound
 	}
 	return nil
+}
+
+func invalidReceiptData(err error) bool {
+	var postgresErr *pgconn.PgError
+	if !errors.As(err, &postgresErr) {
+		return false
+	}
+	switch postgresErr.Code {
+	case "22001", "22003", "22021", "22P02", "23514":
+		return true
+	default:
+		return false
+	}
 }
 
 // RecordNodeReceipt consumes evidence returned by the worker verifier and checks it
@@ -148,6 +182,9 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 		ResultCode:    pgtype.Text{String: receipt.Result.Code, Valid: receipt.Result.Code != ""},
 		ReportCounter: int64(counter), ContentDigest: report.Digest[:], SigningBytes: signingBytes, KeyID: keyID, Signature: signature,
 	})
+	if invalidReceiptData(err) {
+		return errcode.AGENT003
+	}
 	if err != nil {
 		return databaseError("could not persist verified receipt", err)
 	}

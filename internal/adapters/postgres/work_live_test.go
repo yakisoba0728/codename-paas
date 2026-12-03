@@ -233,6 +233,7 @@ func TestWorkStoreInboxAndAcknowledgementDeadline(t *testing.T) {
 	requireOK(t, err)
 	signFixtureStep(t, ctx, store, fence, time.Now())
 	expectUnknown := false
+	phase := "Completed"
 	complete := func(ctx context.Context, tx ports.TenantTx, frame []byte) error {
 		if expectUnknown {
 			return errcode.AGENT003
@@ -242,10 +243,16 @@ func TestWorkStoreInboxAndAcknowledgementDeadline(t *testing.T) {
 			TrustGeneration: 1, EnrollmentGeneration: 1,
 		}, Sequence: 1, Digest: sha256.Sum256(frame)}
 		receipt := ports.StepReceipt{WorkDigest: fence.WorkDigest, Result: runtime.Receipt{Outcome: runtime.OutcomeObserved}}
+		if phase == "Accepted" {
+			receipt.Result.Outcome = 0
+		}
 		receipt.Result.Resource.ID = workID("00000000-0000-4000-8000-0000000000a8")
+		if string(frame) == "constraint fixture" {
+			receipt.Result.Code = "fixture"
+		}
 		receipt.Result.Resource.Generation, receipt.Result.Resource.Fence = 1, 1
 		return tx.(*tenantTx).RecordNodeReceipt(ctx, fence, receipt, report, workID("00000000-0000-4000-8000-0000000000a5"),
-			"Completed", 1, 7, "fixture-key", frame, make([]byte, 64))
+			phase, 1, 7, "fixture-key", frame, make([]byte, 64))
 	}
 	wantError(t, gateway.InsertReceipt(ctx, n.OrganizationID, nil), ErrTenantScope)
 	_, err = gateway.WithReceipt(ctx, scopeA, complete)
@@ -255,10 +262,38 @@ func TestWorkStoreInboxAndAcknowledgementDeadline(t *testing.T) {
 	if ok, err := store.WithReceipt(ctx, scopeA, complete); ok || err != nil {
 		t.Fatalf("empty inbox ok=%v err=%v", ok, err)
 	}
+	_, api := openFixture(t, API)
+	receiptDenials := func() (count int) {
+		t.Helper()
+		requireOK(t, api.InTenantTx(ctx, scopeA, ports.ReadOnly, func(ctx context.Context, tx ports.TenantTx) error {
+			return tx.(*tenantTx).raw.QueryRow(ctx,
+				`SELECT count(*) FROM audit_events WHERE org_id = $1 AND action = 'agent.receipt'
+				 AND result = 'denied' AND safe_fields->>'code' = 'E-AGENT-003'`, n.OrganizationID).Scan(&count)
+		}))
+		return count
+	}
+	denialsBefore := receiptDenials()
+	requireOK(t, gateway.InsertReceipt(ctx, n.OrganizationID, []byte("constraint fixture")))
+	processed, err := store.WithReceipt(ctx, scopeA, complete)
+	requireOK(t, err)
+	if !processed || receiptDenials() != denialsBefore+1 {
+		t.Fatal("constraint rejection did not retire the frame with a denial audit")
+	}
+	requireOK(t, store.inWorkerTx(ctx, n.OrganizationID, func(raw pgx.Tx, _ *sqlgen.Queries) error {
+		var pending, persisted int
+		err := raw.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM receipt_inbox WHERE org_id = $1 AND processed_at IS NULL),
+			(SELECT count(*) FROM work_receipts WHERE org_id = $1 AND operation_id = $2)`,
+			n.OrganizationID, n.OperationID).Scan(&pending, &persisted)
+		if err == nil && (pending != 0 || persisted != 0) {
+			t.Errorf("constraint rejection left %d pending and %d persisted", pending, persisted)
+		}
+		return err
+	}))
 	requireOK(t, gateway.InsertReceipt(ctx, n.OrganizationID, []byte("fixture report")))
 	_, err = store.WithReceipt(ctx, scopeA, func(context.Context, ports.TenantTx, []byte) error { return errcode.PLATFORM002 })
 	wantError(t, err, errcode.PLATFORM002)
-	processed, err := store.WithReceipt(ctx, scopeA, complete)
+	processed, err = store.WithReceipt(ctx, scopeA, complete)
 	requireOK(t, err)
 	if !processed {
 		t.Fatal("verified frame disappeared")
@@ -288,6 +323,16 @@ func TestWorkStoreInboxAndAcknowledgementDeadline(t *testing.T) {
 	fence, err = store.Acquire(ctx, fixtureStepKey(n))
 	requireOK(t, err)
 	signFixtureStep(t, ctx, store, fence, time.Now().Add(-time.Minute-time.Second))
+	requireOK(t, store.inWorkerTx(ctx, n.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
+		_, err := tx.Exec(ctx, `UPDATE operation_steps SET lease_expires_at = clock_timestamp() - interval '1 second'
+			WHERE org_id = $1 AND operation_id = $2 AND step_no = 0`, postgresID(n.OrganizationID), postgresID(ports.ID(n.OperationID)))
+		return err
+	}))
+	phase, expectUnknown = "Accepted", false
+	err = store.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		return complete(ctx, tx, []byte("late report"))
+	})
+	wantError(t, err, errcode.AGENT003)
 	requireOK(t, store.HoldUnacknowledged(ctx, n.OrganizationID))
 	_, err = store.Acquire(ctx, fixtureStepKey(n))
 	wantError(t, err, errcode.WORK002)

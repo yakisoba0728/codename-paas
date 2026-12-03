@@ -86,6 +86,8 @@ func withinRange(h *workcodec.Hello, cp *workcodec.HelloResult) bool {
 }
 
 func (l *live) lease(ctx context.Context) error {
+	// A failed renewal must not leave an earlier lease usable.
+	l.leaseUntil = time.Time{}
 	head, err := l.Journal.Snapshot(ctx)
 	if err != nil {
 		return err
@@ -118,5 +120,19 @@ func (l *live) verifyLease(ctx context.Context, lease *workcodec.SessionLease, s
 	if err := l.verify(ctx, lease, lease.KeyId, lease.Signature); err != nil {
 		return err
 	}
-	return l.time.validWindow(lease.IssuedAt.AsTime(), lease.ExpiresAt.AsTime(), sent, time.Now(), 30*time.Second)
+	now := time.Now()
+	issued, expires := lease.IssuedAt.AsTime(), lease.ExpiresAt.AsTime()
+	if err := l.time.validWindow(issued, expires, sent, now, 30*time.Second); err != nil {
+		return err
+	}
+	if !l.writable {
+		return ErrAuthority
+	}
+	estimated, _ := l.time.estimate(now)
+	// Add the conservative remaining duration to the local monotonic clock.
+	l.leaseUntil = now.Add(expires.Sub(estimated))
+	if sentDeadline := sent.Add(expires.Sub(issued)); sentDeadline.Before(l.leaseUntil) {
+		l.leaseUntil = sentDeadline
+	}
+	return nil
 }

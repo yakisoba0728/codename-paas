@@ -49,7 +49,7 @@ type TenantRows interface {
 	User(context.Context, model.SubjectID) (User, error)
 	Session(context.Context, work.ID) (Session, error)
 	StepUpByMAC(context.Context, work.Digest) (StepUp, error)
-	ConsumeStepUp(context.Context, model.ChallengeID, work.ID, time.Time) (bool, error)
+	ConsumeStepUp(context.Context, model.ChallengeID, work.ID, time.Time, ports.ActionIntent) (bool, error)
 	// TokenGrant loads the issuer's current delegation scope under the same lock as the issue or revoke.
 	TokenGrant(context.Context, model.SubjectID, model.ScopeRef) (TokenGrant, error)
 	InsertToken(context.Context, TokenRecord) error

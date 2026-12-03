@@ -13,10 +13,24 @@ import (
 const enrollmentBytes = 64 << 10
 
 type (
-	EnrollRequest  = agentv1.EnrollRequest
-	EnrollResponse = agentv1.EnrollResponse
-	ReturnRequest  = agentv1.ReturnRequest
-	ReturnResponse = agentv1.ReturnResponse
+	EnrollRequest              = agentv1.EnrollRequest
+	EnrollResponse             = agentv1.EnrollResponse
+	EnrollmentChallengeRequest = agentv1.EnrollmentChallengeRequest
+	EnrollmentRequest          = agentv1.EnrollmentRequest
+	EnrollRequestChallenge     = agentv1.EnrollRequest_SealingKeyBegin
+	EnrollRequestEnrollment    = agentv1.EnrollRequest_Enrollment
+	EnrollRequestPoll          = agentv1.EnrollRequest_Poll
+	ReturnRequest              = agentv1.ReturnRequest
+	ReturnResponse             = agentv1.ReturnResponse
+	ReturnIdentity             = agentv1.ReturnIdentity
+	ReturnProof                = agentv1.ReturnProof
+	ReturnChallenge            = agentv1.ReturnChallenge
+	ReturnRequestIdentity      = agentv1.ReturnRequest_Identity
+	ReturnRequestProof         = agentv1.ReturnRequest_Proof
+	ReturnResponseChallenge    = agentv1.ReturnResponse_Challenge
+	ReturnResponseResult       = agentv1.ReturnResponse_Result
+	EnrollmentResult           = agentv1.EnrollmentResult
+	EnrollmentPoll             = agentv1.EnrollmentPoll
 )
 
 type EnrollmentIntake interface {
@@ -83,3 +97,10 @@ func (c *EnrollmentClient) Return(ctx context.Context, request *ReturnRequest) (
 }
 
 func (c *EnrollmentClient) CloseIdleConnections() { c.http.CloseIdleConnections() }
+
+const (
+	EnrollmentPending = agentv1.EnrollmentState_ENROLLMENT_STATE_PENDING
+	EnrollmentIssued  = agentv1.EnrollmentState_ENROLLMENT_STATE_ISSUED
+	EnrollmentDenied  = agentv1.EnrollmentState_ENROLLMENT_STATE_DENIED
+	EnrollmentExpired = agentv1.EnrollmentState_ENROLLMENT_STATE_EXPIRED
+)

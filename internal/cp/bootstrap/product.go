@@ -1,0 +1,217 @@
+package bootstrap
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json/v2"
+	"encoding/pem"
+	"errors"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/codename-dev/codename/internal/adapters/pki"
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/cp/signer"
+	"github.com/codename-dev/codename/internal/platform/clock"
+	"github.com/codename-dev/codename/internal/platform/config"
+	"github.com/codename-dev/codename/internal/platform/id"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
+)
+
+const roleConfigEnv = "CODENAME_ROLE_CONFIG"
+
+var errProductConfig = errors.New("control plane role configuration is incomplete")
+
+type productConfig struct {
+	Installation                              work.ID
+	DatabaseDSNFile                           string
+	Listen, EnrollmentListen                  string
+	TLSCertificate, TLSKey, NodeCA, NodeCAKey string
+	SigningSeed, SigningKeyID                 string
+	EnrollmentTokenKey                        string
+	WorkerPrincipal                           work.ID
+	CheckpointReplication                     bool
+	WorkerSocket, GatewaySocket               cpipc.Endpoint
+}
+
+func runProductRole(ctx context.Context, role, configPath string) error {
+	raw, err := config.ReadPrivate(configPath)
+	if err != nil {
+		return errProductConfig
+	}
+	var roleConfig productConfig
+	if json.Unmarshal(raw, &roleConfig, json.RejectUnknownMembers(true)) != nil || roleConfig.Installation == (work.ID{}) ||
+		roleConfig.DatabaseDSNFile == "" {
+		return errProductConfig
+	}
+	rawDSN, err := config.ReadPrivate(roleConfig.DatabaseDSNFile)
+	if err != nil {
+		return errProductConfig
+	}
+	defer clear(rawDSN)
+	dsn := strings.TrimSpace(string(rawDSN))
+	switch role {
+	case "worker":
+		return roleConfig.runWorker(ctx, dsn)
+	case "gateway":
+		return roleConfig.runGateway(ctx, dsn)
+	case "signer":
+		return roleConfig.runSigner(ctx, dsn)
+	default:
+		return errProductConfig
+	}
+}
+
+func (c productConfig) runWorker(ctx context.Context, dsn string) error {
+	config := WorkerConfig{DatabaseDSN: dsn, Installation: c.Installation,
+		Principal: ports.SubjectID(c.WorkerPrincipal), LeaseTTL: postgres.DefaultLeaseTTL,
+		ScanInterval: 250 * time.Millisecond, Signer: c.WorkerSocket}
+	deps := WorkerDependencies{Dispatch: dockerDispatch(c.Installation, c.WorkerPrincipal)}
+	if !c.CheckpointReplication {
+		return RunWorker(ctx, config, deps)
+	}
+	store, err := postgres.Open(ctx, dsn, postgres.Worker, 2)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	replica := checkpointReplication(ctx, store, c.Installation, os.Stderr)
+	return waitProductPair(cancel, func() error { return RunWorker(ctx, config, deps) }, func() error { return replica.Run(ctx) })
+}
+
+func (c productConfig) runGateway(ctx context.Context, dsn string) error {
+	client, err := cpipc.NewSessionClient(c.GatewaySocket)
+	if err != nil {
+		return err
+	}
+	tlsCertificate, err := tls.LoadX509KeyPair(c.TLSCertificate, c.TLSKey)
+	if err != nil {
+		return errProductConfig
+	}
+	root, err := readNodeCA(c.NodeCA)
+	if err != nil {
+		return err
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(root)
+	sessions := gatewaySessions{client: client, installation: c.Installation}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	service, err := StartGateway(ctx, GatewayConfig{
+		DatabaseDSN: dsn, Installation: c.Installation, ListenAddress: c.Listen, TLS: tlsCertificate, ClientCA: pool,
+		Compatibility: agentwire.DockerCompatibility(), Actions: agentwire.DockerActions(),
+	}, GatewayDependencies{Authority: sessions, Relay: sessions, Renewal: sessions, Rotation: sessions})
+	if err != nil {
+		return err
+	}
+	if c.EnrollmentListen == "" {
+		return service.Wait()
+	}
+	enrollment, err := startEnrollmentGateway(ctx, c.EnrollmentListen, tlsCertificate, c.GatewaySocket)
+	if err != nil {
+		cancel()
+		return errors.Join(err, service.Wait())
+	}
+	return waitProductPair(cancel, service.Wait, enrollment.Wait)
+}
+
+func (c productConfig) runSigner(ctx context.Context, dsn string) error {
+	if c.SigningKeyID == "" {
+		return errProductConfig
+	}
+	key, err := readSigningKey(c.SigningSeed)
+	if err != nil {
+		return err
+	}
+	root, err := readNodeCA(c.NodeCA)
+	if err != nil {
+		return err
+	}
+	store, err := postgres.Open(ctx, dsn, postgres.Signer, 4)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	ca, replacement, err := c.nodeIssuer(root.Raw)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	evidence := workEvidenceStore{store: store, installation: c.Installation, keyID: c.SigningKeyID}
+	workIPC, err := StartSigner(ctx, SignerConfig{Socket: c.WorkerSocket, key: key}, evidence)
+	if err != nil {
+		return err
+	}
+	authority := agentAuthority{store: store, installation: c.Installation, key: key, keyID: c.SigningKeyID, nodeCA: root.Raw, issuer: ca, replacement: replacement}
+	if err := authority.configureRegistry(c.EnrollmentTokenKey); err != nil {
+		cancel()
+		return errors.Join(err, workIPC.Wait())
+	}
+	handlers := enrollmentIPC{intake: authority}
+	agentIPC, err := cpipc.StartAgentGateway(ctx, c.GatewaySocket, authority.handle,
+		cpipc.EnrollmentHandlers{Enroll: handlers.Enroll, Return: handlers.Return}, authority.auditEnrollment)
+	if err != nil {
+		cancel()
+		return errors.Join(err, workIPC.Wait())
+	}
+	return waitProductPair(cancel, workIPC.Wait, agentIPC.Wait)
+}
+
+func waitProductPair(cancel context.CancelFunc, first, second func() error) error {
+	stopped := make(chan error, 2)
+	go func() { stopped <- first() }()
+	go func() { stopped <- second() }()
+	err := <-stopped
+	cancel()
+	return errors.Join(err, <-stopped)
+}
+
+func readNodeCA(path string) (*x509.Certificate, error) {
+	body, err := config.ReadPublic(path)
+	if err != nil {
+		return nil, errProductConfig
+	}
+	block, rest := pem.Decode(body)
+	if block == nil || block.Type != "CERTIFICATE" || strings.TrimSpace(string(rest)) != "" {
+		return nil, errProductConfig
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil || !cert.IsCA {
+		return nil, errProductConfig
+	}
+	return cert, nil
+}
+
+func (c productConfig) nodeIssuer(root []byte) (signer.Authority, *signer.ReplacementAuthority, error) {
+	if c.NodeCAKey == "" {
+		return nil, nil, nil
+	}
+	seed, err := readOwnedSeed(c.NodeCAKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The seed and challenge key stay in the signer process.
+	defer clear(seed[:])
+	ca, err := pki.New(root, ed25519.NewKeyFromSeed(seed[:]))
+	if err != nil {
+		return nil, nil, err
+	}
+	mac := hmac.New(sha256.New, seed[:])
+	_, _ = mac.Write([]byte("codename/signer/node-challenge-secret/1\x00"))
+	_, _ = mac.Write(c.Installation[:])
+	material := mac.Sum(nil)
+	defer clear(material)
+	replacement, err := signer.NewReplacementAuthority(signer.Authority(ca), clock.Real{}, id.Random{}, [32]byte(material))
+	return ca, replacement, err
+}

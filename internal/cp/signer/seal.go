@@ -53,7 +53,7 @@ func mac256(key, message []byte) work.Digest {
 	return work.Digest(mac.Sum(nil))
 }
 
-func (r *Registry) ephemeral(challenge Challenge) (*ecdh.PrivateKey, error) {
+func (r *ReplacementAuthority) ephemeral(challenge Challenge) (*ecdh.PrivateKey, error) {
 	mac := hmac.New(sha256.New, r.challengeKey[:])
 	_, _ = mac.Write(challenge.ID[:])
 	_, _ = mac.Write(challenge.Nonce[:])
@@ -62,7 +62,7 @@ func (r *Registry) ephemeral(challenge Challenge) (*ecdh.PrivateKey, error) {
 	return ecdh.X25519().NewPrivateKey(scalar)
 }
 
-func (r *Registry) beginSeal(ctx context.Context, tx RegistrationTx, challenge Challenge, bound time.Time) (workcodec.SealChallenge, error) {
+func (r *ReplacementAuthority) beginSeal(ctx context.Context, tx challengeWriter, challenge Challenge, bound time.Time) (workcodec.SealChallenge, error) {
 	id, err := r.ids.New()
 	if err != nil {
 		return workcodec.SealChallenge{}, err
@@ -75,6 +75,8 @@ func (r *Registry) beginSeal(ctx context.Context, tx RegistrationTx, challenge C
 	if !bound.IsZero() && bound.Before(challenge.ExpiresAt) {
 		challenge.ExpiresAt = bound
 	}
+	// PostgreSQL preserves microseconds. The challenge is part of the signed preimage.
+	challenge.ExpiresAt = challenge.ExpiresAt.Truncate(time.Microsecond)
 	if _, err := rand.Read(challenge.Nonce[:]); err != nil {
 		return workcodec.SealChallenge{}, err
 	}
@@ -102,7 +104,7 @@ func (c Challenge) isCurrentReplacement(node trust.Identity, mode workcodec.Seal
 		c.AgentID == node.AgentID && c.IdentityKey == node.PublicKey
 }
 
-func (r *Registry) verifySeal(ctx context.Context, tx RegistrationTx, expected Challenge, id work.ID, proof SealProof, now time.Time) (trust.Seal, error) {
+func (r *ReplacementAuthority) verifySeal(ctx context.Context, tx challengeReader, expected Challenge, id work.ID, proof SealProof, now time.Time) (trust.Seal, error) {
 	challenge, err := readChallenge(ctx, tx, id)
 	if err != nil {
 		return trust.Seal{}, err
@@ -110,14 +112,14 @@ func (r *Registry) verifySeal(ctx context.Context, tx RegistrationTx, expected C
 	return r.verifyLiveSeal(challenge, expected, proof, now)
 }
 
-func (r *Registry) verifyLiveSeal(challenge, expected Challenge, proof SealProof, now time.Time) (trust.Seal, error) {
+func (r *ReplacementAuthority) verifyLiveSeal(challenge, expected Challenge, proof SealProof, now time.Time) (trust.Seal, error) {
 	if challenge.Consumed || !now.Before(challenge.ExpiresAt) || !challenge.matches(expected) {
 		return trust.Seal{}, trust.ErrDenied
 	}
 	return r.verifySealProof(challenge, proof)
 }
 
-func readChallenge(ctx context.Context, tx RegistrationTx, id work.ID) (Challenge, error) {
+func readChallenge(ctx context.Context, tx challengeReader, id work.ID) (Challenge, error) {
 	if id == (work.ID{}) {
 		return Challenge{}, trust.ErrDenied
 	}
@@ -131,7 +133,7 @@ func readChallenge(ctx context.Context, tx RegistrationTx, id work.ID) (Challeng
 	return challenge, nil
 }
 
-func (r *Registry) verifySealProof(challenge Challenge, proof SealProof) (trust.Seal, error) {
+func (r *ReplacementAuthority) verifySealProof(challenge Challenge, proof SealProof) (trust.Seal, error) {
 	if len(proof.Possession) != sha256.Size || len(proof.IdentitySignature) != ed25519.SignatureSize ||
 		proof.KeyID != sha256.Sum256(proof.PublicKey[:]) {
 		return trust.Seal{}, trust.ErrDenied
@@ -182,4 +184,10 @@ func sealingBinding(challenge Challenge, ephemeral *ecdh.PublicKey, proof SealPr
 		IdentityKeyDigest: sha256.Sum256(challenge.IdentityKey[:]), DeliveryPublicKey: proof.PublicKey,
 		DeliveryKeyID: proof.KeyID, Challenge: sealChallenge(challenge, ephemeral),
 	}
+}
+
+// ChallengeNonceMAC authenticates a persisted challenge nonce under the signer key.
+func (r *ReplacementAuthority) ChallengeNonceMAC(id work.ID, nonce [32]byte) work.Digest {
+	body := append([]byte("codename/challenge-storage/1\x00"), id[:]...)
+	return mac256(r.challengeKey[:], append(body, nonce[:]...))
 }

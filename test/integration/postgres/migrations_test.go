@@ -37,7 +37,7 @@ func TestPostgresMigrations(t *testing.T) {
 	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE")
 	runBoundaries(t, ctx, admin, dsns)
 	checkRegistry(t, ctx, admin)
-	checkAdapter(t, ctx, dsns, adminDSN)
+	checkAdapter(t, ctx, dsns, adminDSN, "")
 	// Lifecycle assertions expect the blueprint's fixture counts after adapter writes.
 	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE; DROP SCHEMA qa4 CASCADE")
 	runBoundaries(t, ctx, admin, dsns)
@@ -45,6 +45,27 @@ func TestPostgresMigrations(t *testing.T) {
 	runSQLFixture(t, ctx, admin, dsns, "db-round4.sql")
 	runSQLFixture(t, ctx, admin, dsns, "db-backup-acl.sql")
 	t.Run("RestartOrdinals", func(t *testing.T) { testRestartOrdinals(t, ctx, admin, dsns) })
+}
+
+func TestPostgresRoleRegistry(t *testing.T) {
+	ctx, dsn := testkit.Postgres(t)
+	admin := connect(t, ctx, dsn)
+	root, err := filepath.Abs("../../..")
+	require(t, err)
+	dsns := provision(t, ctx, admin, dsn)
+	checkRoundTrip(t, ctx, admin, root, dsns)
+	checkRegistry(t, ctx, admin)
+}
+
+func TestPostgresR2ReceiptBoundary(t *testing.T) {
+	ctx, dsn := testkit.Postgres(t)
+	admin := connect(t, ctx, dsn)
+	root, err := filepath.Abs("../../..")
+	require(t, err)
+	dsns := provision(t, ctx, admin, dsn)
+	checkRoundTrip(t, ctx, admin, root, dsns)
+	runBoundaries(t, ctx, admin, dsns)
+	checkAdapter(t, ctx, dsns, dsn, "^TestWorkStoreInboxAndAcknowledgementDeadline$")
 }
 
 func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN string) map[string]string {
@@ -172,22 +193,13 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 	}
 	require(t, rows.Err())
 	expected := read(t, "testdata/db-registry.tsv")
-	// The transition migration extends the frozen blueprint's rights registry.
-	const head = "trigger_observation_heads|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:head_sha,lookup_started_at,transition_no;codename_backup:SELECT:*\n"
-	if !strings.Contains(expected, head) {
-		expected = strings.Replace(expected, "trigger_observations|", head+"trigger_observations|", 1)
-		expected = strings.Replace(expected, "id,observed_sha,org_id,source_id,source_ref;", "id,observed_sha,org_id,source_id,source_ref,transition_no;", 1)
-	}
-	const streams = "observation_stream_entries|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;" +
-		"codename_worker:DELETE:*;codename_worker:INSERT:*;codename_worker:SELECT:*\n"
-	expected = strings.Replace(expected, "operation_authorizations|", streams+"operation_authorizations|", 1)
 	if actual.String() != expected {
 		t.Fatal("rights registry differs from the live catalog")
 	}
 	t.Log("catalog rights registry matches")
 }
 
-func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adminDSN string) {
+func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adminDSN, only string) {
 	t.Helper()
 	roleDSNs := map[string]string{"test_admin": adminDSN}
 	for _, role := range roles[1:] {
@@ -200,8 +212,11 @@ func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adm
 	work := t.TempDir()
 	config := filepath.Join(work, "roles.json")
 	require(t, os.WriteFile(config, data, 0600))
-	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), "-test.v",
-		"-test.coverprofile="+os.Getenv("CN_TEST_PG_COVERPROFILE"), "-postgres-fixture="+config)
+	args := []string{"-test.v", "-test.coverprofile=" + os.Getenv("CN_TEST_PG_COVERPROFILE"), "-postgres-fixture=" + config}
+	if only != "" {
+		args = append(args, "-test.run="+only)
+	}
+	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), args...)
 }
 
 func connect(t *testing.T, ctx context.Context, dsn string) *pgx.Conn {

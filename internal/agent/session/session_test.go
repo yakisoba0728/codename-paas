@@ -163,8 +163,6 @@ func TestSessionProofReplayAndExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.recv <- &workcodec.SignedEnvelope{Input: input, IssuedAt: workcodec.Timestamp(now), ExpiresAt: workcodec.Timestamp(now.Add(30 * time.Second))}
-	h = receiveTest(t, p.out).(*workcodec.Heartbeat)
-	p.recv <- testLease(cp, h)
 	receiveTest(t, r.applied)
 	rp := receiveTest(t, p.out).(*workcodec.Receipt)
 	p.recv <- testAck(cp, rp)
@@ -367,5 +365,25 @@ func TestRenewalPausesPriorSessionUntilReplacement(t *testing.T) {
 	}
 	if err := l.handleRenewal(t.Context(), Renewal{}, false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestExpiredLeaseStopsRuntimeWithStillValidEnvelope(t *testing.T) {
+	s, _, _, r, _ := fakeSession()
+	now := time.Now()
+	hello := workcodec.Clone(s.Identity)
+	s.Compatibility.Apply(hello)
+	controls := &workcodec.HelloResult{Capabilities: hello.Capabilities}
+	l := &live{Session: s, hello: hello, cp: controls, writable: true, time: establish(now, now, now), leaseUntil: now.Add(-time.Millisecond)}
+	input, err := workcodec.DecodeEnvelopeInput([]byte{0x52, 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope := &workcodec.SignedEnvelope{Input: input, IssuedAt: workcodec.Timestamp(now), ExpiresAt: workcodec.Timestamp(now.Add(time.Minute))}
+	if err := l.execute(t.Context(), envelope); !errors.Is(err, ErrAuthority) {
+		t.Fatalf("expired lease: %v", err)
+	}
+	if len(r.applied) != 0 {
+		t.Fatal("executor applied work after its lease expired")
 	}
 }

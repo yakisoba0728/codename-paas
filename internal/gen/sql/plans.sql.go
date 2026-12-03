@@ -725,8 +725,11 @@ SELECT o.id,o.plan_id,o.project_id,o.environment_id,o.action,o.phase,coalesce(o.
            SELECT a.safe_fields->>'detail' FROM audit_events a
            WHERE a.org_id = o.org_id AND a.operation_id = o.id AND a.action = 'operation.risk-escalated'
            ORDER BY a.id DESC LIMIT 1
-       ) END, '')::text AS reason_detail
+       ) END, '')::text AS reason_detail,
+       (i.issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed')::boolean AS history_regressed
 FROM operations o
+JOIN organizations org ON org.id = o.org_id
+JOIN installations i ON i.id = org.installation_id
 LEFT JOIN operations parent ON parent.org_id = o.org_id AND o.subject_kind = 'Operation'
   AND parent.id = o.subject_id AND parent.scope_key = o.scope_key
 WHERE o.org_id = $1 AND o.id = $2
@@ -738,20 +741,21 @@ type ReadOperationDetailParams struct {
 }
 
 type ReadOperationDetailRow struct {
-	ID            pgtype.UUID
-	PlanID        pgtype.UUID
-	ProjectID     pgtype.UUID
-	EnvironmentID pgtype.UUID
-	Action        string
-	Phase         OperationPhase
-	Reason        string
-	SubjectID     pgtype.UUID
-	SubjectKind   string
-	CreatedAt     pgtype.Timestamptz
-	FinishedAt    pgtype.Timestamptz
-	ReleaseID     pgtype.UUID
-	ApplicationID pgtype.UUID
-	ReasonDetail  string
+	ID               pgtype.UUID
+	PlanID           pgtype.UUID
+	ProjectID        pgtype.UUID
+	EnvironmentID    pgtype.UUID
+	Action           string
+	Phase            OperationPhase
+	Reason           string
+	SubjectID        pgtype.UUID
+	SubjectKind      string
+	CreatedAt        pgtype.Timestamptz
+	FinishedAt       pgtype.Timestamptz
+	ReleaseID        pgtype.UUID
+	ApplicationID    pgtype.UUID
+	ReasonDetail     string
+	HistoryRegressed bool
 }
 
 func (q *Queries) ReadOperationDetail(ctx context.Context, arg ReadOperationDetailParams) (ReadOperationDetailRow, error) {
@@ -772,6 +776,7 @@ func (q *Queries) ReadOperationDetail(ctx context.Context, arg ReadOperationDeta
 		&i.ReleaseID,
 		&i.ApplicationID,
 		&i.ReasonDetail,
+		&i.HistoryRegressed,
 	)
 	return i, err
 }
