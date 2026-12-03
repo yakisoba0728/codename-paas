@@ -149,12 +149,27 @@ coverage() {
     python3 -I "$quality/check-coverage.py" "$profile"
 }
 
-vuln() {
-    local scanner
+vuln() (
+    local scanner source scratch
     scanner=$("$install_tool" govulncheck)
+    source=${GOVULNDB:-https://vuln.go.dev}
     date -u '+권고 DB 조회 시작 %Y-%m-%dT%H:%M:%SZ'
-    "$scanner" -format text -show=version,verbose ./... | tee "$evidence/govulncheck.txt"
-}
+    if [[ ${source%/} == https://vuln.go.dev ]]; then
+        scratch=$(mktemp -d /tmp/cn-vulndb.XXXXXXXX)
+        trap 'rm -rf -- "$scratch"' EXIT
+        phase_time vuln.db-fetch curl --fail --silent --show-error --location \
+            --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 35 \
+            --retry 2 --retry-max-time 90 -o "$scratch/vulndb.zip" https://vuln.go.dev/vulndb.zip
+        sha256sum -- "$scratch/vulndb.zip"
+        python3 -I -m zipfile -e "$scratch/vulndb.zip" "$scratch/db"
+        test -s "$scratch/db/index/db.json"
+        test -s "$scratch/db/index/modules.json"
+        test -s "$scratch/db/index/vulns.json"
+        source="file://$scratch/db"
+    fi
+    timeout --kill-after=10s 8m "$scanner" -db "$source" -format text -show=version,verbose ./... |
+        tee "$evidence/govulncheck.txt"
+)
 
 sec() {
     local scanner
