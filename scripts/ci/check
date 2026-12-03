@@ -98,10 +98,10 @@ test_migrations() (
     go test -race -covermode=atomic -c -o "$adapter" ./internal/adapters/postgres
     chmod 0700 "$adapter"
     install -m 0700 "$goose" "$work/goose"
-    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" \
+    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CODENAME_TEST_PRIVATE_REGISTRY=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" \
         CN_TEST_PG_COVERPROFILE="$PWD/$evidence/postgres-adapter-coverage.out" CN_TEST_API_COVERDIR="$coverdir" \
         go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
-            -coverprofile="$integration" -v -run '^TestPostgresMigrations$' ./test/integration/postgres
+            -coverprofile="$integration" -v -skip '^TestGitHubWebhookPeer$' ./test/integration/postgres
     go tool covdata textfmt -i="$coverdir" -o="$process"
     test -s "$process"
     awk 'FNR > 1 { statements[$1] = $2; hits[$1] += $3 }
