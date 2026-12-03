@@ -36,46 +36,65 @@ func Postgres(t testing.TB) (context.Context, string) {
 }
 
 func (lab dockerRun) postgres() (string, error) {
+	password := rand.Text()
+	_, dsn, err := lab.postgresContainer("postgres", "", password, nil, nil)
+	if err != nil {
+		return "", err
+	}
+	err = lab.waitPostgres(dsn)
+	return dsn, err
+}
+
+func (lab dockerRun) postgresContainer(name, networkName, password string, env map[string]string, entrypoint []string) (testcontainers.Container, string, error) {
 	port, err := network.ParsePort("5432/tcp")
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
-	volume, err := lab.volume(lab.name + "-postgres-data")
+	volume, err := lab.volume(lab.name + "-" + name + "-data")
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
-	password := rand.Text()
-	node, err := lab.start(testcontainers.ContainerRequest{
-		Name: lab.name + "-postgres", Image: postgresImage,
-		Env:          map[string]string{"POSTGRES_PASSWORD": password, "POSTGRES_DB": "codename_test"},
+	if env == nil {
+		env = make(map[string]string)
+	}
+	env["POSTGRES_PASSWORD"], env["POSTGRES_DB"] = password, "codename_test"
+	request := testcontainers.ContainerRequest{
+		Name: lab.name + "-" + name, Image: postgresImage, Env: env, Entrypoint: entrypoint,
 		ExposedPorts: []string{"5432/tcp"},
 		HostConfigModifier: func(config *container.HostConfig) {
 			config.Mounts = []mount.Mount{{Type: mount.TypeVolume, Source: volume, Target: "/var/lib/postgresql"}}
 			config.PortBindings = network.PortMap{port: {{HostIP: netip.AddrFrom4([4]byte{127, 0, 0, 1}), HostPort: ""}}}
 		},
-	})
+	}
+	if networkName != "" {
+		request.Networks = []string{networkName}
+	}
+	node, err := lab.start(request)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	ports, err := node.Ports(lab.ctx)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	bindings := ports[port]
 	if len(bindings) != 1 || bindings[0].HostIP.String() != "127.0.0.1" || bindings[0].HostPort == "" {
-		return "", errors.New("PostgreSQL must have a loopback port binding")
+		return nil, "", errors.New("PostgreSQL must have a loopback port binding")
 	}
 	dsn := (&url.URL{
 		Scheme: "postgres", Host: net.JoinHostPort("127.0.0.1", bindings[0].HostPort),
 		User: url.UserPassword("postgres", password), Path: "/codename_test",
 		RawQuery: "sslmode=disable",
 	}).String()
-	err = waitReady(lab.ctx, func(ctx context.Context) error {
+	return node, dsn, nil
+}
+
+func (lab dockerRun) waitPostgres(dsn string) error {
+	return waitReady(lab.ctx, func(ctx context.Context) error {
 		connection, err := pgx.Connect(ctx, dsn)
 		if err != nil {
 			return err
 		}
 		return connection.Close(ctx)
 	})
-	return dsn, err
 }

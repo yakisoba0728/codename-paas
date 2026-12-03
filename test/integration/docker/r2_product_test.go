@@ -61,6 +61,8 @@ type r2Fixture struct {
 	root, prefix, gateway, api string
 	dsns                       map[string]string
 	admin                      *pgx.Conn
+	adminDSN                   string
+	database                   *testkit.PostgresFailover
 	nodeKey                    ed25519.PrivateKey
 	signSeed                   [32]byte
 	caDigest                   work.Digest
@@ -80,6 +82,9 @@ func TestR2ProductProcesses(t *testing.T) {
 	f := r2Setup(t, ctx, digest)
 	f.startRoles()
 	f.measureRSS()
+	socket := strings.TrimPrefix(nodes[0].engine.DaemonHost(), "unix://")
+	f.assertCertificateRenewal(socket)
+	stale := must(f.database.Standby(f.ctx, "stale", false))
 	f.rejectRevokedApprover()
 	f.wait("signer signature and worker proposal", func() bool {
 		var signed int
@@ -88,7 +93,6 @@ func TestR2ProductProcesses(t *testing.T) {
 	})
 	t.Log("River -> worker lease/fence -> 독립 근거 확인 -> signer 서명 1건")
 	f.rejectInvalidReceipts()
-	socket := strings.TrimPrefix(nodes[0].engine.DaemonHost(), "unix://")
 	stopAgent := f.startAgent(socket)
 	f.wait("mTLS, journal, and worker step advancement", func() bool {
 		var completed bool
@@ -110,17 +114,10 @@ func TestR2ProductProcesses(t *testing.T) {
 	if len(effects.Items) != 1 || !strings.Contains(effects.Items[0].Image, digest.String()) {
 		t.Fatalf("unexpected DinD workload count %d", len(effects.Items))
 	}
-	f.wait("certificate renewal", func() bool {
-		var activated bool
-		f.query(`SELECT count(*) FILTER (WHERE safe_fields->>'event'='issued')=1
-          AND count(*) FILTER (WHERE safe_fields->>'event'='activated')=1
-          FROM audit_events WHERE action='agent.certificate.renewal'`, &activated)
-		return activated
-	})
-	t.Log("기존 노드 키·세대를 유지한 실제 인증서 갱신, 새 인증서로 재연결")
 	t.Log("실제 codename-agent mTLS -> DinD 실행 -> SQLite Accepted/Completed -> gateway 수신함 -> worker 완료 -> signer ACK 2건")
 	f.checkDatabaseGrants()
-	f.assertHistoryHold(socket, stopAgent)
+	f.assertHistoryFailover(socket, stopAgent, stale)
+
 }
 
 func r2Setup(t *testing.T, ctx context.Context, image work.Digest) *r2Fixture {
@@ -128,11 +125,11 @@ func r2Setup(t *testing.T, ctx context.Context, image work.Digest) *r2Fixture {
 	root := must(os.MkdirTemp("", "cn-r2i-product-"))
 	t.Cleanup(func() { check(t, os.RemoveAll(root)) })
 	check(t, os.Chmod(root, 0o755))
-	_, dsn := testkit.Postgres(t)
+	database, dsn := testkit.NewPostgresFailover(t)
 	admin := must(pgx.Connect(ctx, dsn))
-	t.Cleanup(func() { check(t, admin.Close(context.WithoutCancel(ctx))) })
-	f := &r2Fixture{t: t, ctx: ctx, admin: admin, root: root, prefix: "cn-r2i-" + strings.ToLower(rand.Text()), dsns: make(map[string]string),
+	f := &r2Fixture{t: t, ctx: ctx, admin: admin, adminDSN: dsn, database: database, root: root, prefix: "cn-r2i-" + strings.ToLower(rand.Text()), dsns: make(map[string]string),
 		roles: make(map[string]string), gateway: r2Address(t), api: r2Address(t)}
+	t.Cleanup(func() { check(t, f.admin.Close(context.WithoutCancel(ctx))) })
 	buildArgs := []string{"build", "-o", root}
 	if os.Getenv("CN_TEST_R2_COVERAGE_DIR") != "" {
 		const module = "github.com/codename-dev/codename/"
@@ -387,7 +384,21 @@ func (f *r2Fixture) startAgent(socket string) func() {
 	return stop
 }
 
-func (f *r2Fixture) assertHistoryHold(socket string, stopAgent func()) {
+func (f *r2Fixture) assertCertificateRenewal(socket string) {
+	f.t.Helper()
+	stop := f.startAgent(socket)
+	f.wait("certificate renewal and first hello", func() bool {
+		var activated bool
+		f.query(`SELECT count(*) FILTER (WHERE safe_fields->>'event'='issued')=1
+          AND count(*) FILTER (WHERE safe_fields->>'event'='activated')=1
+          FROM audit_events WHERE action='agent.certificate.renewal'`, &activated)
+		return activated
+	})
+	stop()
+	f.t.Log("기존 노드 키·세대를 유지한 실제 인증서 발급 1건과 첫 Hello 인수 감사 1건")
+}
+
+func (f *r2Fixture) assertHistoryFailover(socket string, stopAgent func(), stale testkit.PostgresStandby) {
 	f.t.Helper()
 	agentJournal := must(journal.Open(f.ctx, filepath.Join(f.root, "journal.db"), r2Agent))
 	defer func() { check(f.t, agentJournal.Close()) }()
@@ -396,19 +407,67 @@ func (f *r2Fixture) assertHistoryHold(socket string, stopAgent func()) {
 		return proof != nil && proof.LastReceiptSequence == 2
 	})
 	stopAgent()
-	f.sql("UPDATE agent_progress_checkpoints SET counter=0,journal_digest=decode(repeat('00',32),'hex') WHERE agent_id=$1", r2Agent)
+	current := must(f.database.Standby(f.ctx, "current", true))
+	f.switchDatabase(current)
+	var counter int
+	f.query("SELECT counter FROM agent_progress_checkpoints WHERE agent_id='"+r2Agent+"'", &counter)
+	if counter != 2 {
+		f.t.Fatalf("lossless standby changed confirmed counter to %d", counter)
+	}
+	f.assertReconnected(socket)
+	f.t.Log("CH-26 물리 복제본 무손실 승격, 동일 DSN에서 ACK 2건 보존과 에이전트 정상 재연결 확인")
+
+	f.switchDatabase(stale)
 	f.startAgent(socket)
 	f.wait("signer locks issuance after confirmed history regresses", func() bool {
 		var held bool
 		f.query("SELECT issuance_locked AND issuance_lock_reason='cp-history-regressed' FROM installations", &held)
 		return held
 	})
-	f.t.Log("D-071 실제 에이전트 재연결에서 서명된 ACK보다 낮은 CP 이력을 감지하고 signer 발급 잠금 기록")
+	f.assertSignerCannotClearHold()
+	f.t.Log("CH-26 확인된 ACK 이전 물리 복제본 승격, 동일 DSN에서 실제 에이전트가 역행 감지, signer 잠금 및 해제 거부 확인")
+}
+
+func (f *r2Fixture) switchDatabase(standby testkit.PostgresStandby) {
+	f.t.Helper()
+	check(f.t, f.admin.Close(f.ctx))
+	check(f.t, f.database.Switch(f.ctx, standby))
+	f.admin = must(pgx.Connect(f.ctx, f.adminDSN))
+	f.sql("SET search_path=codename,pg_catalog")
+}
+
+func (f *r2Fixture) assertReconnected(socket string) {
+	f.t.Helper()
+	var before string
+	f.query("SELECT active_session_id::text FROM agent_progress_checkpoints WHERE agent_id='"+r2Agent+"'", &before)
+	stop := f.startAgent(socket)
+	defer stop()
+	f.wait("new agent session after lossless promotion", func() bool {
+		var current bool
+		f.query(`SELECT NOT i.issuance_locked AND c.counter=2 AND c.active_session_id::text<>$1
+            FROM installations i CROSS JOIN agent_progress_checkpoints c WHERE c.agent_id=$2`, &current, before, r2Agent)
+		return current
+	})
+}
+
+func (f *r2Fixture) assertSignerCannotClearHold() {
+	f.t.Helper()
+	conn := must(pgx.Connect(f.ctx, f.dsns["signer"]))
+	defer func() { check(f.t, conn.Close(f.ctx)) }()
+	_, err := conn.Exec(f.ctx, "SET ROLE codename_signer")
+	check(f.t, err)
+	_, err = conn.Exec(f.ctx, "SELECT set_config('app.installation_id',$1,false)", r2Installation)
+	check(f.t, err)
+	_, err = conn.Exec(f.ctx, "UPDATE codename.installations SET issuance_locked=false,issuance_lock_reason=NULL WHERE id=$1", r2Installation)
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "42501" {
+		f.t.Fatalf("signer cleared history hold: %v", err)
+	}
 }
 
 func (f *r2Fixture) rejectInvalidReceipts() {
 	f.t.Helper()
-	f.sql("INSERT INTO agent_progress_checkpoints (org_id,agent_id,enrollment_generation,trust_generation,journal_instance,counter,journal_digest,active_session_id,observed_at) VALUES ($1,$2,2,1,$3,0,decode(repeat('00',32),'hex'),$3,now())", r2Org, r2Agent, r2Session)
+	f.sql("INSERT INTO agent_progress_checkpoints (org_id,agent_id,enrollment_generation,trust_generation,journal_instance,counter,journal_digest,active_session_id,observed_at) VALUES ($1,$2,2,1,$3,0,decode(repeat('00',32),'hex'),$3,now()) ON CONFLICT (org_id,agent_id) DO UPDATE SET active_session_id=excluded.active_session_id", r2Org, r2Agent, r2Session)
 	var digest []byte
 	f.query("SELECT work_digest FROM operation_steps", &digest)
 	challenge := work.SessionChallenge(r2ID(r2Session))
@@ -565,9 +624,9 @@ func (f *r2Fixture) sql(stmt string, args ...any) {
 	check(f.t, err)
 }
 
-func (f *r2Fixture) query(stmt string, out any) {
+func (f *r2Fixture) query(stmt string, out any, args ...any) {
 	f.t.Helper()
-	check(f.t, f.admin.QueryRow(f.ctx, stmt).Scan(out))
+	check(f.t, f.admin.QueryRow(f.ctx, stmt, args...).Scan(out))
 }
 
 func (f *r2Fixture) write(name string, body []byte, mode os.FileMode) {
