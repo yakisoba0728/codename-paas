@@ -98,7 +98,7 @@ func supplyList[T, V any](ctx context.Context, key work.Digest, query ports.Supp
 	if err != nil {
 		return nil, nil, err
 	}
-	query.Limit = int32(limit + 1)
+	query.Limit = limit + 1
 	now := time.Now()
 	expires := now.Add(15 * time.Minute).Unix()
 	binding := pagination.Binding{Key: key, Domain: "codename/supply-page/v1/" + string(query.Action), Scope: query.Scope, Filter: query.Application}
@@ -117,14 +117,14 @@ func supplyList[T, V any](ctx context.Context, key work.Digest, query ports.Supp
 	if err != nil {
 		return nil, nil, err
 	}
-	items := make([]V, 0, min(limit, len(rows)))
+	items := make([]V, 0, min(int(limit), len(rows)))
 	var last work.ID
-	for _, row := range rows[:min(limit, len(rows))] {
+	for _, row := range rows[:min(int(limit), len(rows))] {
 		id, value := view(row)
 		items = append(items, value)
 		last = id
 	}
-	if len(rows) <= limit {
+	if len(rows) <= int(limit) {
 		return items, nil, nil
 	}
 	data, _ := binary.Append(nil, binary.BigEndian, expires)

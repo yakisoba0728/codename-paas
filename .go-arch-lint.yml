@@ -96,6 +96,8 @@ components:
     in: internal/transport/release
   release-update:
     in: internal/platform/update
+  request-proof:
+    in: internal/platform/requestproof
   exec:
     in: internal/platform/execargv
   postgres:
@@ -420,6 +422,7 @@ deps:
     - swarm-planner
   cp-rest:
     mayDependOn:
+    - request-proof
     - cp-rest
     - model
     - ports
@@ -568,6 +571,7 @@ deps:
     - yaml
   cli:
     mayDependOn:
+    - request-proof
     - rest-client
     - gen-client
     - exec
@@ -771,6 +775,7 @@ deps:
     - runtime-ports
   integration:
     mayDependOn:
+    - request-proof
     - builder-wiring
     - data-probe
     - cp-rest
@@ -877,6 +882,7 @@ deps:
     - crypto
   domain-plans:
     mayDependOn:
+    - request-proof
     - domain-plans
     - domain-policy
     - domain-audit

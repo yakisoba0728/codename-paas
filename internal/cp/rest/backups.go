@@ -128,7 +128,7 @@ func listBackupResources[Row backupPageRow, View any](ctx context.Context, servi
 		return nil, nil, err
 	}
 	cursor := paging.Binding{Key: service.CursorKey, Scope: scope, Domain: "codename/backup-resources/v1/", Action: action}
-	query := ports.BackupResourceQuery{Scope: scope, Limit: int32(limit + 1), AsOf: time.Now().UTC().Truncate(time.Microsecond)}
+	query := ports.BackupResourceQuery{Scope: scope, Limit: limit + 1, AsOf: time.Now().UTC().Truncate(time.Microsecond)}
 	if token != nil {
 		query.AsOf, query.BeforeTime, query.Before, err = cursor.Decode(query.AsOf, *token)
 		if err != nil {
@@ -140,7 +140,7 @@ func listBackupResources[Row backupPageRow, View any](ctx context.Context, servi
 		return nil, nil, hideDenied(err)
 	}
 	ports.ObserveAuditOrganization(ctx, scope.Ref().OrganizationID)
-	count := min(len(rows), limit)
+	count := min(len(rows), int(limit))
 	items := make([]View, 0, count)
 	for _, row := range rows[:count] {
 		body, _, err := view(scope.Ref(), row)
@@ -150,7 +150,7 @@ func listBackupResources[Row backupPageRow, View any](ctx context.Context, servi
 		items = append(items, body)
 	}
 	var next *string
-	if len(rows) > limit {
+	if len(rows) > int(limit) {
 		id, created := rows[count-1].CursorPosition()
 		next = cursor.Encode(query.AsOf, created, id)
 	}
