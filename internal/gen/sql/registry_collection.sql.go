@@ -13,7 +13,8 @@ import (
 
 const claimRegistryCollection = `-- name: ClaimRegistryCollection :exec
 INSERT INTO registry_collection_claims (org_id, registry_id, digest) VALUES ($1, $2, $3::bytea)
-ON CONFLICT DO NOTHING
+ON CONFLICT (org_id, registry_id, digest) DO UPDATE SET claimed_at = clock_timestamp(), deleted_at = NULL
+WHERE registry_collection_claims.deleted_at IS NOT NULL
 `
 
 type ClaimRegistryCollectionParams struct {
@@ -49,8 +50,7 @@ func (q *Queries) CompleteRegistryCollection(ctx context.Context, arg CompleteRe
 const listRegistryCollectionCandidates = `-- name: ListRegistryCollectionCandidates :many
 SELECT a.digest::bytea AS digest
 FROM artifact_submissions a
-LEFT JOIN registry_collection_claims c ON (c.org_id, c.registry_id, c.digest) = (a.org_id, a.registry_id, a.digest)
-WHERE a.org_id = $1 AND a.registry_id = $2 AND c.deleted_at IS NULL
+WHERE a.org_id = $1 AND a.registry_id = $2
 GROUP BY a.digest
 HAVING bool_and(a.created_at <= now() - interval '24 hours'
     AND (a.protected_until IS NULL OR a.protected_until <= now()))
@@ -160,7 +160,7 @@ func (q *Queries) ReadRegistryCollectionState(ctx context.Context, arg ReadRegis
 	return i, err
 }
 
-const removeCollectedArtifacts = `-- name: RemoveCollectedArtifacts :exec
+const removeCollectedArtifacts = `-- name: RemoveCollectedArtifacts :execrows
 DELETE FROM artifact_submissions
 WHERE org_id = $1 AND registry_id = $2 AND digest = $3::bytea
 `
@@ -171,7 +171,10 @@ type RemoveCollectedArtifactsParams struct {
 	Digest     []byte
 }
 
-func (q *Queries) RemoveCollectedArtifacts(ctx context.Context, arg RemoveCollectedArtifactsParams) error {
-	_, err := q.db.Exec(ctx, removeCollectedArtifacts, arg.OrgID, arg.RegistryID, arg.Digest)
-	return err
+func (q *Queries) RemoveCollectedArtifacts(ctx context.Context, arg RemoveCollectedArtifactsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeCollectedArtifacts, arg.OrgID, arg.RegistryID, arg.Digest)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
