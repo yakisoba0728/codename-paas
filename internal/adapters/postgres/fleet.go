@@ -96,7 +96,7 @@ func (store *Store) FleetAgents(ctx context.Context, query ports.FleetQuery) ([]
 			OrgID: tx.org(), ID: postgresID(query.ID), AfterID: postgresID(query.After), PageLimit: query.Limit, TargetID: postgresID(query.Target),
 		})
 	}, func(row sqlgen.ReadFleetAgentsRow) ports.FleetAgent {
-		return ports.FleetAgent{FleetObject: fleetObject(row.ID, "", row.Generation, row.ApprovedAt, row.LastSeenAt),
+		return ports.FleetAgent{Quarantine: fleetQuarantine(row.Quarantine), FleetObject: fleetObject(row.ID, "", row.Generation, row.ApprovedAt, row.LastSeenAt),
 			Target: ports.FleetTargetRef{Server: row.ServerID.Bytes, Cluster: row.ClusterID.Bytes}, Fingerprint: work.Digest(row.Fingerprint),
 			Approved: fleetTime(row.ApprovedAt), LastSeen: fleetTime(row.LastSeenAt), Revoked: fleetTime(row.RevokedAt), Expiry: fleetTime(row.CertificateExpiresAt)}
 	})
@@ -133,7 +133,7 @@ func (store *Store) FleetGroups(ctx context.Context, query ports.FleetQuery) ([]
 }
 
 func fleetEnrollment(row sqlgen.ReadFleetEnrollmentsRow) ports.FleetEnrollment {
-	return ports.FleetEnrollment{FleetObject: fleetObject(row.ID, "", row.Generation, pgtype.Timestamptz{}, pgtype.Timestamptz{}),
+	return ports.FleetEnrollment{Quarantine: fleetQuarantine(row.Quarantine), FleetObject: fleetObject(row.ID, "", row.Generation, pgtype.Timestamptz{}, pgtype.Timestamptz{}),
 		Target:      ports.FleetTargetRef{Server: row.ServerID.Bytes, Cluster: row.ClusterID.Bytes},
 		Fingerprint: work.Digest(row.Fingerprint), Phase: row.Phase, Expires: row.ExpiresAt.Time}
 }

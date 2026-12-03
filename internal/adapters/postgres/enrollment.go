@@ -29,7 +29,7 @@ func (s *IdentityStore) ApproveEnrollment(ctx context.Context, scope ports.Tenan
 	}
 	intent := ports.ActionIntent{Action: enrollmentApproval, Digest: input.RequestDigest,
 		Resource: ports.ScopedResource{Scope: scope.Ref(), Resource: work.ResourceRef{ID: input.ID}}}
-	replayDigest := work.Digest(sha256.Sum256(append(input.ID[:], input.RequestDigest[:]...)))
+	replayDigest := scopedEnrollmentDigest(input.ID, input.RequestDigest)
 	err := s.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
 		rows, err := NewPlanStore(s, nil).InTenant(tx)
 		if err != nil {
@@ -71,6 +71,10 @@ func (s *IdentityStore) ApproveEnrollment(ctx context.Context, scope ports.Tenan
 	return result, err
 }
 
+func scopedEnrollmentDigest(id work.ID, digest work.Digest) work.Digest {
+	return sha256.Sum256(append(id[:], digest[:]...))
+}
+
 func (s *IdentityStore) approveEnrollmentOnce(ctx context.Context, tx ports.TenantTx, rows *planRows, stepUp ports.StepUpAuthenticator,
 	intent ports.ActionIntent, input ports.EnrollmentDecision, trust work.Generation, digest work.Digest) error {
 	err := s.CheckTokenReplay(ctx, tx, enrollmentApproval, input.IdempotencyKey, digest)
@@ -105,12 +109,25 @@ func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.T
 	if row.Phase != "Pending" || row.RevokedAt.Valid || subtle.ConstantTimeCompare(row.Fingerprint, input.Fingerprint[:]) != 1 {
 		return errcode.AGENT001
 	}
+	incident, expired, err := activeQuarantine(ctx, rows, row.AgentID, trust)
+	if err != nil {
+		return err
+	}
+	if incident != input.Incident || (incident != (work.ID{}) && !expired) {
+		return errcode.PLAN003
+	}
 	receipt, err := stepUp.ConsumeInTx(ctx, tx, input.Session, intent, input.Proof)
 	if err != nil {
 		return err
 	}
 	if !row.ExpiresAt.Time.After(receipt.ConsumedAt) {
 		return errcode.PLAN002
+	}
+	if incident != (work.ID{}) {
+		if err := s.releaseQuarantine(ctx, tx, rows, row.AgentID.Bytes, incident, input.ID, input.Session.Subject,
+			receipt, "agent.identity.quarantine.release"); err != nil {
+			return err
+		}
 	}
 	approver := postgresID(work.ID(input.Session.Subject))
 	err = rows.queries.InsertFleetEnrollmentDecision(ctx, sqlgen.InsertFleetEnrollmentDecisionParams{

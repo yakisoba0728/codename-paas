@@ -19,6 +19,7 @@ type IdentityConnection struct {
 }
 
 type IdentityQuarantine struct {
+	ID            ID
 	Ref           IdentityQuarantineRef
 	Previous, New IdentityConnection
 	DetectedAt    time.Time

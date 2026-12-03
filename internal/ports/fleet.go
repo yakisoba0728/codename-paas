@@ -57,6 +57,7 @@ type FleetTarget struct {
 }
 
 type FleetAgent struct {
+	Quarantine *IdentityQuarantine
 	FleetObject
 	Target                              FleetTargetRef
 	Fingerprint                         work.Digest
@@ -79,6 +80,7 @@ type FleetGroup struct {
 }
 
 type FleetEnrollment struct {
+	Quarantine *IdentityQuarantine
 	FleetObject
 	Target      FleetTargetRef
 	Fingerprint work.Digest
