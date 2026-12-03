@@ -1,0 +1,275 @@
+package buildkit
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/codename-dev/codename/internal/platform/execargv"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+)
+
+const testDocker = "/usr/bin/true"
+
+var errFake = errors.New("fixture command failed")
+
+type argvFixture struct {
+	t        *testing.T
+	cancel   context.CancelFunc
+	failAt   string
+	corrupt  bool
+	badID    bool
+	noID     bool
+	removed  bool
+	commands []string
+}
+
+func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...string) (execargv.Result, error) {
+	fixture.t.Helper()
+	if ctx.Err() != nil {
+		return execargv.Result{}, ctx.Err()
+	}
+	operation := commandName(args)
+	fixture.commands = append(fixture.commands, operation)
+	if operation == fixture.failAt {
+		if fixture.cancel != nil {
+			fixture.cancel()
+		}
+		return execargv.Result{}, errFake
+	}
+	switch operation {
+	case "create":
+		fixture.checkCreate(args)
+	case "secret":
+		fixture.checkSecret(stdin, args)
+	case "export":
+		fixture.export(args)
+	case "ls":
+		if fixture.noID {
+			return execargv.Result{}, nil
+		}
+		if fixture.badID {
+			return execargv.Result{Stdout: []byte("not-an-id")}, nil
+		}
+		return execargv.Result{Stdout: []byte(strings.Repeat("a", 64))}, nil
+	case "rm":
+		if !slices.Equal(args[5:], []string{"--force", "--volumes", strings.Repeat("a", 64)}) {
+			fixture.t.Errorf("unexpected cleanup argv: %v", args)
+		}
+		fixture.removed = true
+	}
+	return execargv.Result{}, nil
+}
+
+func commandName(args []string) string {
+	if args[4] != "exec" {
+		return args[4]
+	}
+	switch {
+	case slices.Contains(args, "-xf"):
+		return "secret"
+	case slices.Contains(args, "debug"):
+		return "ready"
+	default:
+		return "export"
+	}
+}
+
+func (fixture *argvFixture) checkCreate(args []string) {
+	fixture.t.Helper()
+	for _, arg := range []string{"--pull=never", "--network=none", "--user=1000:1000", Image, "--entrypoint=rootlesskit", "buildkitd"} {
+		if !slices.Contains(args, arg) {
+			fixture.t.Errorf("missing required argument %q", arg)
+		}
+	}
+}
+
+func (fixture *argvFixture) checkSecret(stdin []byte, args []string) {
+	fixture.t.Helper()
+	reader := tar.NewReader(bytes.NewReader(stdin))
+	header, err := reader.Next()
+	if err != nil || header.Name != "fixture" || header.Mode != 0o400 {
+		fixture.t.Fatalf("invalid secret tar: %v, %v", header, err)
+	}
+	value, err := io.ReadAll(reader)
+	if err != nil || string(value) != "canary" || slices.Contains(args, "canary") {
+		fixture.t.Fatal("secret was not delivered only in the tar stream")
+	}
+}
+
+func (fixture *argvFixture) export(args []string) {
+	fixture.t.Helper()
+	if !slices.Contains(args, "--output=type=oci,dest=/output/image.tar") ||
+		!slices.Contains(args, "--opt=force-network-mode=none") {
+		fixture.t.Errorf("invalid exporter argv: %v", args)
+	}
+	dir := filepath.Join(filepath.Dir(args[2]), "export")
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		fixture.t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.Create(outputName)
+	if err != nil {
+		fixture.t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	writeArchive(fixture.t, file, fixture.corrupt)
+}
+
+var manifest = []byte(`{"schemaVersion":2}`)
+
+func writeArchive(t *testing.T, output io.Writer, corrupt bool) {
+	t.Helper()
+	digest := sha256.Sum256(manifest)
+	fullDigest := "sha256:" + hex.EncodeToString(digest[:])
+	index, err := json.Marshal(struct {
+		SchemaVersion int
+		Manifests     []descriptor
+	}{2, []descriptor{{MediaType: manifestType, Digest: fullDigest, Size: int64(len(manifest))}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := manifest
+	if corrupt {
+		content = bytes.Repeat([]byte("x"), len(manifest))
+	}
+	archive := tar.NewWriter(output)
+	for _, entry := range []struct {
+		name string
+		data []byte
+	}{{blobPath(digest), content}, {"index.json", index}} {
+		if err := archive.WriteHeader(&tar.Header{Name: entry.name, Mode: 0o644, Size: int64(len(entry.data))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := archive.Write(entry.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testBuild(t *testing.T, fixture *argvFixture) (*Builder, Request) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	builder, err := New(Config{DockerPath: testDocker, SocketPath: "/var/run/docker.sock", ArtifactDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.t = t
+	builder.docker = fixture
+	input := t.TempDir()
+	if err := os.WriteFile(filepath.Join(input, "Dockerfile"), []byte("FROM scratch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return builder, Request{Trusted: true, ContextDir: input}
+}
+
+func TestBuildCommitsValidatedArtifact(t *testing.T) {
+	fixture := new(argvFixture)
+	builder, request := testBuild(t, fixture)
+	material := secretvalue.New([]byte("canary"))
+	t.Cleanup(material.Destroy)
+	request.Secrets = map[string]secretvalue.Value{"fixture": material}
+	artifact, err := builder.Build(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if artifact.Digest != sha256.Sum256(manifest) || !fixture.removed {
+		t.Fatalf("bad artifact or missing cleanup: %+v, %v", artifact, fixture.commands)
+	}
+	entries, err := os.ReadDir(builder.artifactDir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(artifact.Path) {
+		t.Fatalf("publication leaked staging files: %v, %v", entries, err)
+	}
+}
+
+func TestBuildCleansUpAfterErrors(t *testing.T) {
+	cases := []struct {
+		name    string
+		fixture argvFixture
+		want    error
+		removed bool
+	}{
+		{"create", argvFixture{failAt: "create", noID: true}, ErrBuild, false},
+		{"start", argvFixture{failAt: "start"}, ErrBuild, true},
+		{"ready", argvFixture{failAt: "ready"}, context.Canceled, true},
+		{"secret", argvFixture{failAt: "secret"}, ErrBuild, true},
+		{"export", argvFixture{failAt: "export"}, ErrBuild, true},
+		{"cleanup listing", argvFixture{failAt: "ls"}, ErrCleanup, false},
+		{"cleanup removal", argvFixture{failAt: "rm"}, ErrCleanup, false},
+		{"unexpected cleanup id", argvFixture{badID: true}, ErrCleanup, false},
+		{"corrupt output", argvFixture{corrupt: true}, ErrArchive, true},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := test.fixture
+			builder, request := testBuild(t, &fixture)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if test.name == "ready" {
+				fixture.cancel = cancel
+			}
+			material := secretvalue.New([]byte("canary"))
+			t.Cleanup(material.Destroy)
+			request.Secrets = map[string]secretvalue.Value{"fixture": material}
+			artifact, err := builder.Build(ctx, request)
+			if !errors.Is(err, test.want) || artifact != (Artifact{}) || fixture.removed != test.removed {
+				t.Fatalf("build=%+v err=%v commands=%v", artifact, err, fixture.commands)
+			}
+			entries, err := os.ReadDir(builder.artifactDir)
+			if err != nil || len(entries) > 0 {
+				t.Fatalf("failure leaked staging: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestBuildRejectsInputBeforeStarting(t *testing.T) {
+	cases := map[string]func(*testing.T, *Builder, *Request){
+		"untrusted": func(_ *testing.T, _ *Builder, request *Request) { request.Trusted = false },
+		"relative":  func(_ *testing.T, _ *Builder, request *Request) { request.ContextDir = "." },
+		"overlap":   func(_ *testing.T, builder *Builder, request *Request) { request.ContextDir = builder.artifactDir },
+		"secret id": func(_ *testing.T, _ *Builder, request *Request) {
+			request.Secrets = map[string]secretvalue.Value{"bad,id": {}}
+		},
+		"secret destroyed": func(_ *testing.T, _ *Builder, request *Request) {
+			request.Secrets = map[string]secretvalue.Value{"fixture": {}}
+		},
+		"secret budget": func(t *testing.T, _ *Builder, request *Request) {
+			value := secretvalue.New(bytes.Repeat([]byte{1}, maxSecretBytes+1))
+			t.Cleanup(value.Destroy)
+			request.Secrets = map[string]secretvalue.Value{"fixture": value}
+		},
+		"missing Dockerfile": func(t *testing.T, _ *Builder, request *Request) {
+			if err := os.Remove(filepath.Join(request.ContextDir, "Dockerfile")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, modify := range cases {
+		t.Run(name, func(t *testing.T) {
+			fixture := new(argvFixture)
+			builder, request := testBuild(t, fixture)
+			modify(t, builder, &request)
+			if _, err := builder.Build(t.Context(), request); !errors.Is(err, ErrInput) || len(fixture.commands) != 0 {
+				t.Fatalf("invalid build reached runtime: %v, %v", err, fixture.commands)
+			}
+		})
+	}
+}
