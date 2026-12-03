@@ -1,7 +1,6 @@
 package agentwire
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"math"
@@ -13,24 +12,12 @@ import (
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
-const workloadEvidenceMax = 4096
-
-var workloadEvidencePrefix = []byte{0, 255}
-
 func WorkloadEvidenceFrame(observation *Observation) ([]byte, error) {
-	data, err := Encode(observation)
-	if err != nil || len(data) > workloadEvidenceMax {
-		return nil, ErrFrame
-	}
-	return append(slices.Clone(workloadEvidencePrefix), data...), nil
+	return runtimeReportFrame(workloadEvidencePrefix, observation)
 }
 
 func ReadWorkloadEvidenceFrame(frame []byte) ([]byte, bool) {
-	body, found := bytes.CutPrefix(frame, workloadEvidencePrefix)
-	if len(body) > workloadEvidenceMax {
-		return nil, found
-	}
-	return body, found
+	return readRuntimeReportFrame(workloadEvidencePrefix, frame)
 }
 
 func ParseWorkloadEvidence(report *Observation, now time.Time) (runtime.WorkloadEvidence, error) {
@@ -77,9 +64,9 @@ func workloadEvidenceReady(item *agentv1.ResourceObservation, generation uint64)
 }
 
 func VerifyWorkloadEvidence(report *Observation, key ed25519.PublicKey) (work.Digest, error) {
-	input, err := SigningInput(report)
-	if err != nil || len(key) != ed25519.PublicKeySize || !ed25519.Verify(key, input, report.GetReportProof().GetSignature()) {
-		return work.Digest{}, ErrFrame
+	input, err := VerifiedReportInput(report, key)
+	if err != nil {
+		return work.Digest{}, err
 	}
 	return sha256.Sum256(input), nil
 }
