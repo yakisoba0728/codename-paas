@@ -1,0 +1,147 @@
+package session
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"io"
+	"time"
+
+	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/workcodec"
+)
+
+func signingDigest(m workcodec.Message) ([]byte, error) {
+	body, err := workcodec.SigningInput(m)
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(body)
+	return digest[:], nil
+}
+
+func (l *live) reportProof(counter, sequence uint64) *workcodec.ReportProof {
+	return &workcodec.ReportProof{SessionId: l.cp.SessionId, AgentId: l.hello.AgentId, KeyId: l.KeyID,
+		SessionChallenge: l.cp.SessionChallenge, JournalCounter: counter, ReportSequence: sequence}
+}
+
+func (l *live) sendReport(ctx context.Context, m workcodec.Message, p *workcodec.ReportProof) error {
+	preimage, err := workcodec.SigningInput(m)
+	if err != nil {
+		return err
+	}
+	signature, err := l.Sign(ctx, preimage)
+	if err != nil {
+		return err
+	}
+	p.Signature = signature
+	return l.stream.Send(m)
+}
+
+func (l *live) replay(ctx context.Context) error {
+	for counter := l.cp.ExpectedJournalCounter + 1; counter <= l.head.Counter; counter++ {
+		receipt, err := l.Journal.Receipt(ctx, counter)
+		if err != nil {
+			return err
+		}
+		if err := l.publish(ctx, receipt); err != nil {
+			return err
+		}
+
+	}
+	return nil
+}
+
+func (l *live) publish(ctx context.Context, receipt *workcodec.Receipt) error {
+	report := workcodec.Clone(receipt)
+	p := l.reportProof(0, 0)
+	workcodec.SetReceiptProof(report, p)
+	if err := l.sendReport(ctx, report, p); err != nil {
+		return err
+	}
+	return l.await(ctx, func(m workcodec.Message) (bool, error) {
+		ack, ok := m.(*workcodec.ReceiptAck)
+		if !ok || ack.CommittedReportSequence != p.ReportSequence {
+			return false, nil
+		}
+		return true, l.ack(ctx, ack)
+	})
+}
+
+func (l *live) ack(ctx context.Context, ack *workcodec.ReceiptAck) error {
+	h := l.hello
+	if ack.AgentId != h.AgentId || ack.SessionId != l.cp.SessionId ||
+		!bytes.Equal(ack.SessionChallenge, l.cp.SessionChallenge) || ack.TrustGeneration != h.TrustGeneration ||
+		ack.EnrollmentGeneration != h.EnrollmentGeneration || ack.CommittedReportSequence == 0 {
+		return ErrAuthority
+	}
+	if err := l.verify(ctx, ack, ack.KeyId, ack.Signature); err != nil {
+		return err
+	}
+	receipt, err := l.Journal.Receipt(ctx, ack.CommittedReportSequence)
+	if err != nil {
+		return err
+	}
+	if ack.OperationId != receipt.OperationId || ack.Step != receipt.Step || ack.Sequence != receipt.Sequence ||
+		ack.ReceiptPhase != receipt.ReceiptPhase || !bytes.Equal(ack.WorkDigest, receipt.WorkDigest) {
+		return ErrAuthority
+	}
+	return l.Journal.ConfirmAck(ctx, ack)
+}
+
+func (l *live) await(ctx context.Context, accept func(workcodec.Message) (bool, error)) error {
+	timer := time.NewTimer(12 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return ErrAuthority
+		case m, open := <-l.frames:
+			if !open {
+				return io.EOF
+			}
+			done, err := accept(m)
+			if done || err != nil {
+				return err
+			}
+			if err := l.deferFrame(ctx, m); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (l *live) deferFrame(ctx context.Context, m workcodec.Message) error {
+	switch frame := m.(type) {
+	case *workcodec.ProtocolProblem:
+		l.writable = false
+		return ErrDiverged
+	case *workcodec.SignedEnvelope:
+		if len(l.pending) == 32 {
+			return agentwire.ErrFrame
+		}
+		l.pending = append(l.pending, frame)
+		return nil
+	case *workcodec.ReceiptAck:
+		return l.ack(ctx, frame)
+	default:
+		return agentwire.ErrFrame
+	}
+}
+
+func (l *live) observe(ctx context.Context, observation *workcodec.Observation) error {
+	if observation == nil {
+		return agentwire.ErrFrame
+	}
+	head, err := l.Journal.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	frame := workcodec.Clone(observation)
+	l.sequence++
+	frame.Sequence = l.sequence
+	frame.ReportProof = l.reportProof(head.Counter, l.sequence)
+	return l.sendReport(ctx, frame, frame.ReportProof)
+}

@@ -1,0 +1,38 @@
+package session
+
+import (
+	"context"
+
+	"github.com/codename-dev/codename/internal/workcodec"
+)
+
+// Renewal delegates CSR creation and certificate installation to the node identity owner.
+// Install must verify the returned certificate against the requested key before opening its successor session.
+type Renewal struct {
+	Request *workcodec.CertificateRenewal
+	Install func(context.Context, *workcodec.CertificateResult) error
+}
+
+func (l *live) renewCertificate(ctx context.Context, request Renewal) error {
+	h := l.hello
+	if request.Request == nil || request.Install == nil ||
+		request.Request.EnrollmentGeneration != h.EnrollmentGeneration ||
+		request.Request.TrustGeneration != h.TrustGeneration {
+		return ErrAuthority
+	}
+	l.writable = false
+	if err := l.stream.Send(request.Request); err != nil {
+		return err
+	}
+	return l.await(ctx, func(frame workcodec.Message) (bool, error) {
+		result, ok := frame.(*workcodec.CertificateResult)
+		if !ok {
+			return false, nil
+		}
+		if len(result.CertificateChainDer) == 0 || result.ExpiresAt.CheckValid() != nil ||
+			result.EnrollmentGeneration != h.EnrollmentGeneration || result.TrustGeneration != h.TrustGeneration {
+			return true, ErrAuthority
+		}
+		return true, request.Install(ctx, result)
+	})
+}

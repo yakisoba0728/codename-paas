@@ -1,0 +1,123 @@
+package session
+
+import (
+	"bytes"
+	"context"
+	"time"
+
+	"github.com/codename-dev/codename/internal/workcodec"
+)
+
+type timeAnchor struct {
+	local, server time.Time
+	uncertainty   time.Duration
+	safe          bool
+}
+
+func establish(server, sent, received time.Time) timeAnchor {
+	rtt := received.Sub(sent)
+	midpoint := sent.Add(rtt / 2)
+	delta := server.Sub(midpoint)
+	uncertainty := rtt/2 + time.Second
+	return timeAnchor{midpoint, server, uncertainty, delta.Abs() <= time.Minute && uncertainty <= 5*time.Second}
+}
+
+func (t timeAnchor) estimate(now time.Time) (time.Time, bool) {
+	elapsed := now.Sub(t.local)
+	wallElapsed := now.Round(0).Sub(t.local.Round(0))
+	uncertainty := t.uncertainty + elapsed/10000
+	return t.server.Add(elapsed).Add(uncertainty), t.safe && uncertainty <= 5*time.Second &&
+		(wallElapsed-elapsed).Abs() < time.Second
+}
+
+func (t timeAnchor) validWork(w *workcodec.SignedEnvelope, received, now time.Time) error {
+	if w.IssuedAt.CheckValid() != nil || w.ExpiresAt.CheckValid() != nil {
+		return ErrAuthority
+	}
+	return t.validWindow(w.IssuedAt.AsTime(), w.ExpiresAt.AsTime(), received, now, time.Minute)
+}
+
+func (t timeAnchor) validWindow(issued, expires, received, now time.Time, limit time.Duration) error {
+	latest, safe := t.estimate(now)
+	ttl := expires.Sub(issued)
+	if !safe || ttl <= 0 || ttl > limit || issued.After(latest) ||
+		!latest.Before(expires) || !now.Before(received.Add(ttl)) {
+		return ErrAuthority
+	}
+	return nil
+}
+
+func (l *live) verify(ctx context.Context, m workcodec.Message, keyID string, signature []byte) error {
+	if keyID == "" || len(signature) != 64 {
+		return ErrAuthority
+	}
+	body, err := workcodec.SigningInput(m)
+	if err != nil {
+		return err
+	}
+	return l.Verify(ctx, keyID, body, signature)
+}
+
+func (l *live) verifyCheckpoint(ctx context.Context, cp *workcodec.HelloResult, sent, received time.Time) error {
+	h, proof := l.hello, cp.CheckpointProof
+	if proof == nil || !bytes.Equal(proof.ClientNonce, h.ClientNonce) || len(cp.SessionChallenge) != 32 ||
+		len(cp.ExpectedJournalDigest) != 32 || cp.SessionId == "" ||
+		cp.AgentId != h.AgentId || cp.EnrollmentGeneration != h.EnrollmentGeneration ||
+		cp.TrustGeneration != h.TrustGeneration || !l.confirmCapabilities(cp) || !withinRange(h, cp) ||
+		cp.ServerTime.CheckValid() != nil || proof.ExpiresAt.CheckValid() != nil {
+		return ErrAuthority
+	}
+	if err := l.verify(ctx, cp, proof.KeyId, proof.Signature); err != nil {
+		return err
+	}
+	l.time = establish(cp.ServerTime.AsTime(), sent, received)
+	ttl := proof.ExpiresAt.AsTime().Sub(cp.ServerTime.AsTime())
+	if ttl <= received.Sub(sent)+time.Second || ttl > 30*time.Second {
+		return ErrAuthority
+	}
+	return nil
+}
+
+func withinRange(h *workcodec.Hello, cp *workcodec.HelloResult) bool {
+	if cp.ProtocolVersion == 0 {
+		return cp.ObservationMode != workcodec.Normal
+	}
+	return cp.ProtocolVersion >= h.MinProtocolVersion && cp.ProtocolVersion <= h.ProtocolVersion
+}
+
+func (l *live) lease(ctx context.Context) error {
+	head, err := l.Journal.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	l.sequence++
+	seq := l.sequence
+	now := time.Now()
+	h := &workcodec.Heartbeat{SessionId: l.cp.SessionId, Sequence: seq, SentAt: workcodec.Timestamp(now),
+		TrustGeneration: l.hello.TrustGeneration, EnrollmentGeneration: l.hello.EnrollmentGeneration,
+		Writable: true, ReportProof: l.reportProof(head.Counter, seq)}
+	if err := l.sendReport(ctx, h, h.ReportProof); err != nil {
+		return err
+	}
+	return l.await(ctx, func(m workcodec.Message) (bool, error) {
+		lease, ok := m.(*workcodec.SessionLease)
+		if !ok {
+			return false, nil
+		}
+		return true, l.verifyLease(ctx, lease, seq, now)
+	})
+}
+
+func (l *live) verifyLease(ctx context.Context, lease *workcodec.SessionLease, seq uint64, sent time.Time) error {
+	cp := l.cp
+	if lease.Sequence != seq || lease.SessionId != cp.SessionId || lease.AgentId != cp.AgentId ||
+		lease.TrustGeneration != cp.TrustGeneration || lease.EnrollmentGeneration != cp.EnrollmentGeneration ||
+		lease.PolicyGeneration != cp.PolicyGeneration ||
+		lease.IssuedAt.CheckValid() != nil || lease.ExpiresAt.CheckValid() != nil {
+		return ErrAuthority
+	}
+	if err := l.verify(ctx, lease, lease.KeyId, lease.Signature); err != nil {
+		return err
+	}
+	return l.time.validWindow(lease.IssuedAt.AsTime(), lease.ExpiresAt.AsTime(), sent, time.Now(), 30*time.Second)
+}
