@@ -37,6 +37,13 @@ agent:
 
 커넥터는 접속 전과 그 뒤 10분마다 클러스터 근거를 자기 ServiceAccount로 증명한다. NetworkPolicy 집행은 탐침으로 증명한다. 차트가 탐침 전용 NetworkPolicy(`<릴리스>-network-probe`)를 설치하고, 커넥터는 환경 네임스페이스에 탐침 Deployment 둘(`codename-network-probe-server`, `codename-network-probe-client`)을 잠시 만들었다 지운다. 탐침 이미지는 `networkProbeImage`(digest 고정, 기본값은 busybox)이며 클러스터가 받을 수 있어야 한다. 운영자 정책이 탐침 서버의 8081 포트를 열거나 환경 네임스페이스의 egress를 막으면 증명하지 못하므로 배포가 보류된다.
 
+근거의 주기와 조회 전용:
+- 근거는 증명 회차가 시작된 때부터 15분 동안 유효하다. 다음 회차는 앞 회차가 시작되고 10분 뒤에 돈다. 회차는 탐침 정리까지 마쳐도 앞 근거가 만료되기 전에 끝난다.
+- 증명하지 못한 항목이 있으면 1분 뒤에 다시 증명한다. 계속 실패하면 간격을 두 배씩 늘리고, 최대 10분이다.
+- 근거가 만료됐거나 증명하지 못한 항목이 있으면 커넥터는 조회 전용이다. 이때 배포는 `E-RUN-002`로 보류된다.
+- cert-manager는 API가 설치됐는지만 증명한다. 인증서를 실제로 서빙하는지는 승인된 Gateway listener의 `Accepted`·`Programmed`·`ResolvedRefs` 상태로 따로 확인한다. 인증서 갱신 준비는 증명하지 않는다.
+- Ingress 프로필은 컨트롤러 준비를 증명하지 않는다. 그래서 지원이 정해질 때까지 조회 전용이다.
+
 저장 암호화는 운영자가 증명한다.
 - 운영자는 k3s 서버에서 `k3s secrets-encrypt status`로 다음을 확인한다: `Encryption Status: Enabled`이고 모든 서버의 해시가 같다.
 - 확인한 뒤 환경 네임스페이스에 주석 `codename.example/secrets-encryption`을 단다. 값은 다음 JSON이다.
