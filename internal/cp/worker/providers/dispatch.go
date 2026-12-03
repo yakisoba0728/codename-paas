@@ -52,10 +52,15 @@ func (d Dispatch) apply(ctx context.Context, effect Effect, lease ports.LeaseFen
 	outcome := runtime.OutcomeObserved
 	if err := effect(bounded, ports.ApprovedStepRef{Key: lease.Key, Fence: lease}); err != nil {
 		var uncertain interface{ OutcomeUnknown() bool }
-		if !errors.As(err, &uncertain) || !uncertain.OutcomeUnknown() {
+		var rejected interface{ EffectRejected() bool }
+		switch {
+		case errors.As(err, &uncertain) && uncertain.OutcomeUnknown():
+			outcome = runtime.OutcomeUnknown
+		case errors.As(err, &rejected) && rejected.EffectRejected():
+			outcome = runtime.OutcomeRejected
+		default:
 			return err
 		}
-		outcome = runtime.OutcomeUnknown
 	}
 	return d.Leases.Complete(ctx, lease, ports.StepReceipt{
 		WorkDigest: lease.WorkDigest, Result: runtime.Receipt{Outcome: outcome},
