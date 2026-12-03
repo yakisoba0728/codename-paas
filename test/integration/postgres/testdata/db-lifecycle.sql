@@ -51,6 +51,7 @@ SELECT qa4.expect_denied('T-8 연결이 남은 종료 관측 거부',
 SELECT qa4.expect_rows('T-9 같은 세대의 연결 없는 종료 관측',
     $$UPDATE tunnels SET phase='Deleted',observed_generation=generation,connector_count=0$$, 1);
 SELECT qa4.expect_denied('R-4 worker 라우트 삭제 거부', 'DELETE FROM routes');
+SELECT qa4.expect_denied('R-15 worker 라우트 그룹 삭제 거부', 'DELETE FROM route_groups');
 SELECT qa4.expect_rows('R-5 전환 대기 DNS 정리',
     $$DELETE FROM dns_records WHERE remote_record_id='rec-1'$$, 1);
 COMMIT;
@@ -99,7 +100,8 @@ COMMIT;
 BEGIN;
 SET LOCAL ROLE codename_api;
 SELECT set_config('app.org_id', :'A', true);
-DELETE FROM route_groups WHERE route_id IN (SELECT id FROM routes WHERE pending_operation_id=:'O');
+SELECT qa4.expect_rows('R-16 승인 작업의 라우트 그룹 마무리',
+    format('DELETE FROM route_groups WHERE route_id IN (SELECT id FROM routes WHERE pending_operation_id=%L)', :'O'), 1);
 SELECT qa4.expect_rows('R-12 관리·터널 라우트 마무리', format('DELETE FROM routes WHERE pending_operation_id=%L', :'O'), 2);
 SELECT qa4.expect_rows('R-13 같은 거래의 호스트 예약 해제',
     $$DELETE FROM host_reservations WHERE host IN ('dns.example.test','app.example.test')$$, 2);

@@ -3,6 +3,11 @@
 CREATE SCHEMA codename AUTHORIZATION codename_migrator;
 REVOKE ALL ON SCHEMA codename FROM PUBLIC;
 GRANT USAGE ON SCHEMA codename TO codename_gateway, codename_api, codename_worker, codename_signer, codename_recovery;
+GRANT USAGE ON SCHEMA codename, codename_queue, codename_migrations TO codename_backup;
+ALTER DEFAULT PRIVILEGES IN SCHEMA codename, codename_queue, codename_migrations
+    GRANT SELECT ON TABLES TO codename_backup;
+ALTER DEFAULT PRIVILEGES IN SCHEMA codename, codename_queue, codename_migrations
+    GRANT SELECT ON SEQUENCES TO codename_backup;
 SET LOCAL search_path = codename, pg_catalog;
 
 CREATE DOMAIN seq_no AS bigint CHECK (VALUE >= 0);
@@ -903,12 +908,21 @@ CREATE TABLE routes (
     account_id uuid,
     approved_origin_addresses inet[] NOT NULL DEFAULT '{}'::inet[],
     pending_operation_id uuid,
-    pending_change text CHECK (pending_change IN ('delete', 'dns-change')),
+    pending_change text CHECK (pending_change IN ('delete', 'dns-change', 'exposure-change')),
+    pending_exposure_mode text CHECK (pending_exposure_mode IN ('edge', 'tunnel')),
+    pending_tunnel_id uuid,
+    pending_account_id uuid,
     route_generation generation_no NOT NULL DEFAULT 1,
     observed_generation seq_no NOT NULL DEFAULT 0,
     last_probe_at timestamptz,
     certificate_expires_at timestamptz,
     CHECK ((pending_operation_id IS NULL) = (pending_change IS NULL)),
+    CHECK ((pending_exposure_mode IS NOT NULL) = (pending_change IS NOT DISTINCT FROM 'exposure-change')),
+    CHECK (pending_exposure_mode IS NULL OR pending_exposure_mode <> exposure_mode),
+    CHECK ((pending_tunnel_id IS NOT NULL) = (pending_exposure_mode IS NOT DISTINCT FROM 'tunnel')),
+    CHECK (pending_tunnel_id IS NULL OR pending_account_id IS NOT NULL),
+    CHECK (pending_account_id IS NULL OR pending_exposure_mode IS NOT NULL),
+    CHECK (pending_exposure_mode IS NULL OR dns_mode <> 'managed' OR pending_account_id IS NOT DISTINCT FROM account_id),
     CHECK (cardinality(approved_origin_addresses) <= 16 AND array_position(approved_origin_addresses,NULL) IS NULL),
     CHECK (cardinality(approved_origin_addresses) = 0 OR (dns_mode = 'managed' AND exposure_mode = 'edge')),
     PRIMARY KEY (org_id, id),
@@ -921,6 +935,9 @@ CREATE TABLE routes (
         REFERENCES placement_group_grants (org_id, project_id, environment_id, group_id),
     FOREIGN KEY (org_id, account_id) REFERENCES provider_accounts (org_id, id),
     FOREIGN KEY (org_id, tunnel_id, account_id, selected_group_id)
+        REFERENCES tunnels (org_id, id, account_id, group_id),
+    FOREIGN KEY (org_id, pending_account_id) REFERENCES provider_accounts (org_id, id),
+    FOREIGN KEY (org_id, pending_tunnel_id, pending_account_id, selected_group_id)
         REFERENCES tunnels (org_id, id, account_id, group_id),
     CHECK ((exposure_mode = 'tunnel' AND tunnel_id IS NOT NULL AND account_id IS NOT NULL)
         OR (exposure_mode = 'edge' AND tunnel_id IS NULL)),
@@ -957,6 +974,16 @@ CREATE TABLE host_reservations (
 ALTER TABLE routes ADD CONSTRAINT routes_host_reservation_fk
     FOREIGN KEY (org_id, id, host) REFERENCES host_reservations (org_id, route_id, host)
     DEFERRABLE INITIALLY DEFERRED;
+
+-- 대기 증명은 호스트를 점유하지 않는다. 같은 호스트에 조직별 독립 요청을 둔다.
+CREATE TABLE route_dns_challenges (
+    org_id uuid NOT NULL REFERENCES organizations (id),
+    host fqdn NOT NULL CHECK (octet_length('_codename-verify.' || host) <= 253),
+    token text NOT NULL CHECK (token ~ '^[A-Z2-7]{26,}$'),
+    issued_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL CHECK (expires_at = issued_at + interval '168 hours'),
+    PRIMARY KEY (org_id, host)
+);
 
 CREATE TABLE dns_records (
     org_id uuid NOT NULL,
@@ -1163,7 +1190,7 @@ CREATE TABLE operations (
     trust_generation generation_no NOT NULL,
     policy_generation generation_no NOT NULL,
     phase operation_phase NOT NULL DEFAULT 'Queued',
-    reason text CHECK (reason IN ('result-unknown','principal-revoked','ai-disabled','policy-changed','cp-history-regressed')),
+    reason text CHECK (reason IN ('result-unknown','principal-revoked','ai-disabled','policy-changed','cp-history-regressed','risk-escalated')),
     CHECK (CASE phase WHEN 'Held' THEN reason IS NOT NULL
         WHEN 'Cancelled' THEN reason IS NULL OR reason = 'ai-disabled' ELSE reason IS NULL END),
     release_id uuid,
@@ -1795,12 +1822,32 @@ ALTER TABLE revisions ADD COLUMN origin_operation_id uuid NOT NULL,
         REFERENCES operations (org_id, id, plan_id, subject_id),
     ADD FOREIGN KEY (org_id, verified_build_ref) REFERENCES verified_builder_evidence (org_id, id);
 
+-- +goose StatementBegin
+CREATE FUNCTION recovery_checkpoint_subject_valid(kind text, subject text, installation uuid)
+RETURNS boolean LANGUAGE sql IMMUTABLE STRICT SECURITY INVOKER SET search_path = pg_catalog
+AS $subject_ref$
+SELECT octet_length(subject) <= 256 AND CASE kind
+    WHEN 'trust-advanced' THEN subject = 'installation/' || installation::text
+    WHEN 'account-disabled' THEN subject ~ ('^user/' || id || '$')
+    WHEN 'account-deleted' THEN subject ~ ('^user/' || id || '$')
+    WHEN 'session-revoked' THEN subject ~ ('^user/' || id || '/session/' || id || '$')
+    WHEN 'role-removed' THEN subject ~ ('^org/' || id || '/(member/' || id || '|project/' || id || '/grant/' || id || ')$')
+    WHEN 'token-revoked' THEN subject ~ ('^org/' || id || '/token/' || id || '$')
+    WHEN 'certificate-revoked' THEN subject ~ ('^org/' || id || '/node/' || id || '(/cert/([0-9a-f]{2}){1,20})?$')
+    WHEN 'provider-revoked' THEN subject ~ ('^org/' || id || '/provider/' || id || '$')
+    ELSE false END
+FROM (VALUES ('[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')) AS canonical(id);
+$subject_ref$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION recovery_checkpoint_subject_valid(text, text, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION recovery_checkpoint_subject_valid(text, text, uuid) TO codename_signer, codename_recovery;
+
 CREATE TABLE recovery_checkpoint_entries (
     installation_id uuid NOT NULL REFERENCES installations (id),
     sequence seq_no NOT NULL,
     trust_generation generation_no NOT NULL,
     event_kind text NOT NULL CHECK (event_kind IN ('token-revoked','session-revoked','certificate-revoked','provider-revoked','account-disabled','account-deleted','role-removed','trust-advanced')),
-    subject_ref uuid NOT NULL,
+    subject_ref text NOT NULL CHECK (codename.recovery_checkpoint_subject_valid(event_kind, subject_ref, installation_id)),
     occurred_at timestamptz NOT NULL,
     previous_digest sha256_digest NOT NULL,
     entry_digest sha256_digest NOT NULL,
@@ -1817,6 +1864,21 @@ CREATE TABLE recovery_checkpoint_destinations (
     org_id uuid NOT NULL,
     verified_at timestamptz,
     FOREIGN KEY (installation_id, org_id) REFERENCES organizations (installation_id, id)
+);
+
+CREATE TABLE recovery_states (
+    installation_id uuid PRIMARY KEY REFERENCES installations (id),
+    cause text NOT NULL CHECK (cause IN ('restore', 'cp-history-regressed')),
+    stage text NOT NULL CHECK (stage IN ('awaiting-checkpoint', 'checkpoint-unavailable', 'awaiting-fence',
+        'awaiting-administrator', 'awaiting-nodes', 'awaiting-providers', 'awaiting-unlock', 'unlocked')),
+    trust_generation generation_no NOT NULL,
+    floor_generation generation_no NOT NULL,
+    checkpoint_sequence generation_no,
+    checkpoint_generation generation_no,
+    checkpoint_digest sha256_digest,
+    emergency boolean NOT NULL DEFAULT false,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CHECK (num_nonnulls(checkpoint_sequence, checkpoint_generation, checkpoint_digest) IN (0, 3))
 );
 
 -- 릴리스 명령의 v0.3 승격 전에는 이 내부 저장 계약만 둔다.
@@ -1986,6 +2048,8 @@ CREATE POLICY dns_retire ON dns_records AS RESTRICTIVE FOR DELETE TO codename_wo
     USING (EXISTS (SELECT FROM routes
         WHERE routes.org_id = dns_records.org_id AND routes.id = dns_records.route_id
             AND routes.pending_operation_id IS NOT NULL));
+CREATE POLICY route_dns_challenge_rotate ON route_dns_challenges AS RESTRICTIVE FOR UPDATE TO codename_api
+    USING (expires_at <= now()) WITH CHECK (issued_at = now());
 CREATE POLICY stage_plan_scope ON staged_secret_values AS RESTRICTIVE TO codename_api
     USING (plan_id::text = current_setting('app.stage_plan_id', true))
     WITH CHECK (plan_id::text = current_setting('app.stage_plan_id', true));
@@ -2110,6 +2174,7 @@ GRANT INSERT (org_id, id, installation_id, name, endpoint, bucket, prefix, crede
     UPDATE (name, endpoint, bucket, prefix, credential_version_id, credential_purpose, generation)
     ON backup_destinations TO codename_api;
 GRANT SELECT (org_id, route_id, host), INSERT, DELETE ON host_reservations TO codename_api;
+GRANT SELECT, INSERT, UPDATE (token, issued_at, expires_at), DELETE ON route_dns_challenges TO codename_api;
 GRANT DELETE ON tunnels, routes, route_groups TO codename_api;
 GRANT SELECT, INSERT ON releases TO codename_api;
 GRANT SELECT ON releases, routes, route_groups TO codename_worker;
@@ -2144,6 +2209,9 @@ GRANT UPDATE (restore_locked, upgrade_failed_locked) ON installations TO codenam
 GRANT SELECT, INSERT ON recovery_checkpoint_entries TO codename_signer, codename_recovery;
 GRANT SELECT, INSERT, UPDATE ON recovery_checkpoint_destinations TO codename_recovery;
 GRANT SELECT ON recovery_checkpoint_destinations TO codename_worker, codename_signer;
+GRANT SELECT (cause, stage, emergency) ON recovery_states TO codename_api;
+GRANT INSERT, UPDATE (cause, stage, trust_generation, floor_generation, checkpoint_sequence, checkpoint_generation,
+    checkpoint_digest, emergency, updated_at) ON recovery_states TO codename_recovery;
 GRANT SELECT ON release_placement_states TO codename_api;
 GRANT SELECT, INSERT, UPDATE ON release_placement_states TO codename_worker;
 GRANT SELECT, INSERT, UPDATE (phase) ON release_command_runs TO codename_worker;
@@ -2171,7 +2239,8 @@ GRANT SELECT ON agents, operation_steps, step_signing_intents, resource_fences, 
 -- 선언과 스코프를 다시 계산하고, 실행 결과는 노드 서명으로 확인한다.
 GRANT SELECT (org_id, id, project_id, environment_id, application_id, service_id, host, port_name,
     exposure_mode, dns_mode, routing_mode, selected_group_id, tunnel_id, account_id,
-    approved_origin_addresses, route_generation, pending_operation_id, pending_change) ON routes TO codename_signer;
+    approved_origin_addresses, route_generation, pending_operation_id, pending_change,
+    pending_exposure_mode, pending_tunnel_id, pending_account_id) ON routes TO codename_signer;
 GRANT SELECT (org_id, project_id, environment_id, route_id, group_id) ON route_groups TO codename_signer;
 GRANT SELECT (org_id, id, project_id, environment_id, application_id, service_id, group_id, desired_replicas,
     max_per_server, server_pin, generation) ON placements TO codename_signer;
@@ -2228,6 +2297,20 @@ BEGIN
 END
 $install$;
 -- +goose StatementEnd
+
+ALTER TABLE recovery_states ENABLE ROW LEVEL SECURITY;
+ALTER TABLE recovery_states FORCE ROW LEVEL SECURITY;
+CREATE POLICY recovery_state_read ON recovery_states FOR SELECT TO codename_api
+    USING (installation_id = codename.local_installation());
+CREATE POLICY recovery_state_insert ON recovery_states FOR INSERT TO codename_recovery
+    WITH CHECK (installation_id = codename.local_installation());
+CREATE POLICY recovery_state_advance ON recovery_states FOR UPDATE TO codename_recovery
+    USING (installation_id = codename.local_installation())
+    WITH CHECK (installation_id = codename.local_installation());
+
+-- 0001 전에 만들어지는 goose 이력과 이미 존재하는 큐 객체도 전체 덤프에 들어간다.
+GRANT SELECT ON ALL TABLES IN SCHEMA codename, codename_queue, codename_migrations TO codename_backup;
+GRANT SELECT ON ALL SEQUENCES IN SCHEMA codename, codename_queue, codename_migrations TO codename_backup;
 
 -- +goose Down
 -- 빈 DB 왕복과 폐기 가능한 시험 인스턴스에서만 사용한다. 운영 복귀는 보존 가능한 expand/contract를 따른다.
