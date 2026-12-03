@@ -20,7 +20,7 @@ func (store *Store) ExplainFleetPlacement(ctx context.Context, query ports.Place
 	if store.role != API || query.Scope.Kind() != work.ScopeEnvironment {
 		return result, ErrTenantScope
 	}
-	err := store.inScopedTx(ctx, query.Scope, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead},
+	err := store.inScopedTx(ctx, query.Scope, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, false,
 		func(ctx context.Context, transaction ports.TenantTx) error {
 			var err error
 			result, err = transaction.(*tenantTx).explainFleetPlacement(ctx, query)
