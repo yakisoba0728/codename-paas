@@ -253,6 +253,10 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	config := APIConfig{ManagementAddress: env.address, ManagementOrigin: state.Origin,
 		BootstrapSocket: env.socket, AccessProfile: state.Profile, IsolationProfile: state.Isolation,
 		TLSTermination: env.termination}
+	config.ProviderMaterial, err = configuredProviderMaterial(store, env.installation)
+	if err != nil {
+		return err
+	}
 	if env.certificate != "" || env.privateKey != "" {
 		pair, err := tls.LoadX509KeyPair(env.certificate, env.privateKey)
 		if err != nil {
