@@ -113,7 +113,7 @@ func recordResult(result *workcodec.Receipt, report runtime.Receipt, err error) 
 		return
 	}
 	if err != nil || report.Outcome != runtime.OutcomeObserved {
-		result.ReceiptPhase, result.Code = workcodec.ResultUnknown, "result-unknown"
+		result.ReceiptPhase, result.Code = workcodec.ResultUnknown, workcodec.ResultUnknownCode
 		return
 	}
 	result.ReceiptPhase, result.Code = workcodec.Completed, report.Code

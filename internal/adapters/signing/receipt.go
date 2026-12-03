@@ -127,9 +127,13 @@ func receiptResult(message *workcodec.Receipt, authority ports.ReceiptAuthority,
 	}
 	result := runtime.Receipt{Resource: resource, Outcome: outcome}
 	switch {
+	case outcome == runtime.OutcomeUnknown:
+		if authority.Build || !workcodec.ValidResultUnknown(message) {
+			return runtime.Receipt{}, errcode.AGENT003
+		}
+		result.Code = workcodec.ResultUnknownCode
 	case message.Code == "", receiptCode.MatchString(message.Code):
 		result.Code = message.Code
-	case outcome == runtime.OutcomeUnknown && message.Code == "result-unknown":
 	case outcome == runtime.OutcomeRejected && message.Code == "execution-not-authorized":
 	default:
 		return runtime.Receipt{}, errcode.AGENT003

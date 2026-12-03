@@ -58,6 +58,17 @@ func TestNodeReceiptVerification(t *testing.T) {
 			asAccepted(r, a)
 			r.ReceiptPhase, r.Code = workcodec.ResultUnknown, "result-unknown"
 		}, phase: "ResultUnknown", result: runtime.OutcomeUnknown},
+		{name: "route unknown", change: func(r *workcodec.Receipt, a *ports.ReceiptAuthority) {
+			r.ReceiptPhase, r.ObservedGeneration, r.Code, a.Route = workcodec.ResultUnknown, 0, workcodec.ResultUnknownCode, true
+		}, phase: "ResultUnknown", result: runtime.OutcomeUnknown},
+		{name: "unknown with an unrelated error code", change: func(r *workcodec.Receipt, a *ports.ReceiptAuthority) {
+			asAccepted(r, a)
+			r.ReceiptPhase, r.Code = workcodec.ResultUnknown, string(errcode.ROUTE002)
+		}, failure: errcode.AGENT003},
+		{name: "build cannot report an unknown result", change: func(r *workcodec.Receipt, a *ports.ReceiptAuthority) {
+			asAccepted(r, a)
+			r.ReceiptPhase, r.Code, a.Build = workcodec.ResultUnknown, workcodec.ResultUnknownCode, true
+		}, failure: errcode.AGENT003},
 		{name: "rejection", change: func(r *workcodec.Receipt, a *ports.ReceiptAuthority) {
 			asAccepted(r, a)
 			r.ReceiptPhase, r.Code = workcodec.Rejected, "E-WORK-003"
@@ -138,6 +149,9 @@ func runReceiptCase(t *testing.T, org work.ID, base *workcodec.Receipt, current 
 		verified.Report.Digest != digest || verified.Report.Session != current.Session ||
 		verified.Fence.Attempt != 2 || verified.Fence.Token != 8 || verified.Receipt.Result.Resource != current.Resource {
 		t.Fatalf("verified report did not preserve claims: %+v", verified)
+	}
+	if test.result == runtime.OutcomeUnknown && verified.Receipt.Result.Code != workcodec.ResultUnknownCode {
+		t.Fatalf("unknown result was recorded with code %q", verified.Receipt.Result.Code)
 	}
 }
 

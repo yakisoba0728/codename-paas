@@ -6,6 +6,7 @@ import (
 	"time"
 
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -54,7 +55,14 @@ const (
 	Completed                  = agentv1.ReceiptPhase_RECEIPT_PHASE_COMPLETED
 	Rejected                   = agentv1.ReceiptPhase_RECEIPT_PHASE_REJECTED
 	ResultUnknown              = agentv1.ReceiptPhase_RECEIPT_PHASE_RESULT_UNKNOWN
+	ResultUnknownCode          = string(errcode.WORK002)
 )
+
+func ValidResultUnknown(r *Receipt) bool {
+	// Older agents wrote the operation hold reason into the signed code.
+	return r.GetReceiptPhase() == ResultUnknown && r.GetObservedGeneration() == 0 &&
+		(r.GetCode() == ResultUnknownCode || r.GetCode() == "result-unknown")
+}
 
 func Clone[M Message](m M) M  { return proto.CloneOf(m) }
 func Equal(a, b Message) bool { return proto.Equal(a, b) }

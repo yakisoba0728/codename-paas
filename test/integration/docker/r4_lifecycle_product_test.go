@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -121,6 +122,14 @@ FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &leased, r2Agent)
 	if slots != 1 {
 		t.Fatalf("the four lifecycle operations left %d active slots", slots)
 	}
+
+	stage := filepath.Join(f.root, "r4-edge", "stage")
+	check(t, os.Rename(stage, stage+"-unavailable"))
+	api.call(http.MethodGet, appPath, nil, "", http.StatusOK, &app)
+	held := api.apply(api.plan(appPath+"/releases/rollback/plan", r2Config{
+		"baseGeneration": app.Metadata.Generation, "placementRef": placement, "revisionRef": secondRev.String(),
+	}))
+	f.assertR4UnknownShift(edge, work.ID(held.Metadata.Uid).String(), placement, firstRev.String())
 }
 
 func (f *r2Fixture) assertR4ReadinessWindow(app, operation string, seconds int) {

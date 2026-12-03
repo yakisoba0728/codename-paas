@@ -28,6 +28,7 @@ type ReceiptAuthority struct {
 	TargetID  ID
 	Resource  work.ResourceRef
 	Route     bool
+	Build     bool
 }
 
 type ReceiptLookup struct {
