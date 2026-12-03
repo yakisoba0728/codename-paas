@@ -27,35 +27,34 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 }
 
 func RunWithOutput(ctx context.Context, args []string, stdout, output io.Writer) int {
-	if len(args) > 0 && args[0] == "init" {
-		return runSecretKeyCommand("init", args[1:], output)
-	}
-	if len(args) > 1 && args[0] == "keys" {
-		if args[1] == "status" {
-			return runSecretKeyStatus(ctx, args[2:], output)
+	if len(args) > 0 {
+		command, parameters := args[0], args[1:]
+		switch command {
+		case "init":
+			return runSecretKeyCommand(command, parameters, output)
+		case "keys":
+			if len(parameters) > 0 {
+				if parameters[0] == "status" {
+					return runSecretKeyStatus(ctx, parameters[1:], output)
+				}
+				return runSecretKeyCommand(parameters[0], parameters[1:], output)
+			}
+		case "install":
+			return runInstall(ctx, parameters, output)
+		case "status":
+			if len(parameters) > 0 && parameters[0] == "--secret-keys" {
+				return runSecretKeyStatus(ctx, parameters, output)
+			}
+			return runStatus(ctx, parameters, stdout, output)
+		case "backup":
+			return runArchiveCommand(ctx, parameters, output)
+		case "upgrade":
+			return runUpgrade(ctx, parameters, output)
+		case "restore":
+			return runRestoreCommand(ctx, parameters, output)
+		case "checkpoint":
+			return runCheckpointCommand(ctx, parameters, os.Stdin, output)
 		}
-		return runSecretKeyCommand(args[1], args[2:], output)
-	}
-	if len(args) > 0 && args[0] == "install" {
-		return runInstall(ctx, args[1:], output)
-	}
-	if len(args) > 0 && args[0] == "status" {
-		if len(args) > 1 && args[1] == "--secret-keys" {
-			return runSecretKeyStatus(ctx, args[1:], output)
-		}
-		return runStatus(ctx, args[1:], stdout, output)
-	}
-	if len(args) > 0 && args[0] == "backup" {
-		return runArchiveCommand(ctx, args[1:], output)
-	}
-	if len(args) > 0 && args[0] == "upgrade" {
-		return runUpgrade(ctx, args[1:], output)
-	}
-	if len(args) > 0 && args[0] == "restore" {
-		return runRestoreCommand(ctx, args[1:], output)
-	}
-	if len(args) > 0 && args[0] == "checkpoint" {
-		return runCheckpointCommand(ctx, args[1:], os.Stdin, output)
 	}
 	role, err := configuration(args, os.Getuid(), os.Geteuid())
 	if errors.Is(err, flag.ErrHelp) {
