@@ -102,7 +102,7 @@ step_signing_intents|조직|codename_backup:SELECT:*;codename_signer:SELECT:*;co
 step_up_challenges|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*
 tailnet_join_material|조직|codename_api:INSERT:account_id,expires_at,id,operation_id,org_id,server_id,token_version_id;codename_backup:SELECT:*;codename_worker:SELECT:*;codename_worker:UPDATE:claimed_at
 targets|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:capabilities,cluster_id,generation,id,org_id,runtime,server_id;codename_worker:SELECT:*
-trigger_observation_heads|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:etag,head_sha,lookup_again,lookup_expires_at,lookup_fence,transition_no;codename_backup:SELECT:*
+trigger_observation_heads|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:accepted_etag,head_sha,lookup_expires_at,lookup_fence_no,lookup_pending,transition_no;codename_backup:SELECT:*
 trigger_observations|조직|codename_api:INSERT:*;codename_api:SELECT:id,observed_sha,org_id,source_id,source_ref,transition_no;codename_backup:SELECT:*;codename_signer:SELECT:*
 trust_checkpoints|3|codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:*
 trust_keys|3|codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:*

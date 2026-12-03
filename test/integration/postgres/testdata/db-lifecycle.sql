@@ -254,7 +254,7 @@ SELECT qa4.expect_denied('W-2 API 웹훅 정리 거부', 'DELETE FROM webhook_de
 INSERT INTO trigger_observations (org_id,id,source_id,delivery_id,source_ref,transition_no,observed_sha,observed_at)
     VALUES (:'A','00000000-0000-4000-8000-000000000055',:'SOURCE',
         '00000000-0000-4000-8000-000000000051','refs/heads/main',1,repeat('a',40),now());
-INSERT INTO trigger_observation_heads (org_id,source_id,source_ref,head_sha,transition_no,lookup_fence)
+INSERT INTO trigger_observation_heads (org_id,source_id,source_ref,head_sha,transition_no,lookup_fence_no)
     VALUES (:'A',:'SOURCE','refs/heads/main',repeat('a',40),1,1);
 INSERT INTO webhook_deliveries (org_id,source_id,delivery_id,event_type,raw_body,signature_header)
     VALUES
@@ -281,7 +281,7 @@ SELECT qa4.expect_rows('W-7 검증 기록은 한 번만 기록',
 SELECT qa4.expect_denied('TRG-1 worker의 head INSERT 거부',
     $$INSERT INTO trigger_observation_heads (org_id) SELECT NULL WHERE false$$);
 SELECT qa4.expect_denied('TRG-2 worker의 head UPDATE 거부',
-    $$UPDATE trigger_observation_heads SET lookup_fence=lookup_fence+1$$);
+    $$UPDATE trigger_observation_heads SET lookup_fence_no=lookup_fence_no+1$$);
 SELECT qa4.expect_denied('TRG-3 worker의 head DELETE 거부', $$DELETE FROM trigger_observation_heads$$);
 COMMIT;
 
@@ -303,23 +303,23 @@ SELECT qa4.expect_denied('TRG-6 존재하지 않는 관측 전이로 head 결속
     $$UPDATE trigger_observation_heads SET transition_no=2 WHERE transition_no=1$$, '23503');
 INSERT INTO trigger_observations (org_id,id,source_id,source_ref,transition_no,observed_sha,observed_at)
     VALUES (:'A',gen_random_uuid(),:'SOURCE','refs/heads/main',2,repeat('b',40),now());
-UPDATE trigger_observation_heads SET lookup_expires_at=clock_timestamp()+interval '30 seconds' WHERE lookup_fence=1;
+UPDATE trigger_observation_heads SET lookup_expires_at=clock_timestamp()+interval '30 seconds' WHERE lookup_fence_no=1;
 SELECT qa4.expect_rows('TRG-7 현재 펜스의 다른 SHA를 전이 2로 기록',
     $$UPDATE trigger_observation_heads SET head_sha=repeat('b',40),transition_no=2,etag='"B"',lookup_expires_at=NULL
-      WHERE lookup_fence=1 AND lookup_expires_at>clock_timestamp() AND transition_no=1 RETURNING transition_no$$, 1);
-UPDATE trigger_observation_heads SET lookup_fence=2,lookup_expires_at=clock_timestamp()+interval '30 seconds' WHERE lookup_fence=1;
+      WHERE lookup_fence_no=1 AND lookup_expires_at>clock_timestamp() AND transition_no=1 RETURNING transition_no$$, 1);
+UPDATE trigger_observation_heads SET lookup_fence_no=2,lookup_expires_at=clock_timestamp()+interval '30 seconds' WHERE lookup_fence_no=1;
 SELECT qa4.expect_rows('TRG-8 같은 SHA의 200에서 접수한 ETag 갱신',
     $$UPDATE trigger_observation_heads SET etag='"B refreshed"',lookup_expires_at=NULL
-      WHERE lookup_fence=2 AND lookup_expires_at>clock_timestamp() AND head_sha=repeat('b',40) AND transition_no=2 RETURNING transition_no$$, 1);
-UPDATE trigger_observation_heads SET lookup_fence=3,lookup_expires_at=clock_timestamp()+interval '30 seconds' WHERE lookup_fence=2;
+      WHERE lookup_fence_no=2 AND lookup_expires_at>clock_timestamp() AND head_sha=repeat('b',40) AND transition_no=2 RETURNING transition_no$$, 1);
+UPDATE trigger_observation_heads SET lookup_fence_no=3,lookup_expires_at=clock_timestamp()+interval '30 seconds' WHERE lookup_fence_no=2;
 SELECT qa4.expect_rows('TRG-9 이미 지난 펜스가 head를 바꾸지 못함',
     $$UPDATE trigger_observation_heads SET head_sha=repeat('a',40),transition_no=3
-      WHERE lookup_fence=2 AND lookup_expires_at>clock_timestamp() RETURNING transition_no$$, 0);
+      WHERE lookup_fence_no=2 AND lookup_expires_at>clock_timestamp() RETURNING transition_no$$, 0);
 INSERT INTO trigger_observations (org_id,id,source_id,source_ref,transition_no,observed_sha,observed_at)
     VALUES (:'A',gen_random_uuid(),:'SOURCE','refs/heads/main',3,repeat('a',40),now());
 SELECT qa4.expect_rows('TRG-10 첫 SHA로 돌아와도 새 전이 3을 기록',
     $$UPDATE trigger_observation_heads SET head_sha=repeat('a',40),transition_no=3,etag='"A again"',lookup_expires_at=NULL
-      WHERE lookup_fence=3 AND lookup_expires_at>clock_timestamp() AND transition_no=2 RETURNING transition_no$$, 1);
+      WHERE lookup_fence_no=3 AND lookup_expires_at>clock_timestamp() AND transition_no=2 RETURNING transition_no$$, 1);
 SELECT qa4.expect_rows('TRG-11 A→B→A의 세 번 관측을 보존',
     $$SELECT FROM (SELECT array_agg(left(observed_sha,1) ORDER BY transition_no) AS heads
         FROM trigger_observations WHERE source_ref='refs/heads/main') AS trace WHERE heads=ARRAY['a','b','a']$$, 1);
@@ -343,9 +343,9 @@ SELECT qa4.expect_rows('TRG-12 같은 대상에 전이마다 Operation 하나',
 SELECT set_config('app.org_id', :'B', true);
 SELECT qa4.expect_rows('TRG-13 다른 조직의 head 조회 차단', $$SELECT FROM trigger_observation_heads$$, 0);
 SELECT qa4.expect_rows('TRG-14 다른 조직의 head 갱신 차단',
-    $$UPDATE trigger_observation_heads SET lookup_fence=lookup_fence+1 RETURNING transition_no$$, 0);
+    $$UPDATE trigger_observation_heads SET lookup_fence_no=lookup_fence_no+1 RETURNING transition_no$$, 0);
 SELECT qa4.expect_denied('TRG-15 다른 조직으로 head 삽입 거부',
-    format($sql$INSERT INTO trigger_observation_heads (org_id,source_id,source_ref,head_sha,transition_no,lookup_fence)
+    format($sql$INSERT INTO trigger_observation_heads (org_id,source_id,source_ref,head_sha,transition_no,lookup_fence_no)
         VALUES (%L,%L,'refs/heads/main',repeat('a',40),1,1)$sql$, :'A', :'SOURCE'));
 COMMIT;
 \connect - postgres

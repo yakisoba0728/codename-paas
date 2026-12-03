@@ -31,7 +31,7 @@ func (s *Store) BeginGitHubLookup(ctx context.Context, installation ports.ID, ac
 		if err != nil {
 			return lookupError(err)
 		}
-		if !row.LookupAgain {
+		if !row.LookupPending {
 			fence = lookupFence(row.Fence, row.LookupExpiresAt, row.Etag)
 		}
 		return nil
