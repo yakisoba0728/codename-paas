@@ -61,23 +61,8 @@ func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
 		defer cancel()
 		_ = conn.Close(cleanup)
 	}()
-	if err := checkWritableDatabase(ctx, conn); err != nil {
+	if err := preflightBackupTarget(ctx, conn, prepare); err != nil {
 		return err
-	}
-	if prepare {
-		if err := checkRestorePreparation(ctx, conn); err != nil {
-			return err
-		}
-	}
-	if err := checkPreparedRestore(ctx, conn); err != nil {
-		return err
-	}
-	var empty bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended('codename.backup-rehearsal', 0))
-        AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public')
-            AND left(nspname, 3) <> 'pg_')
-        AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public')`).Scan(&empty); err != nil || !empty {
-		return errcode.BACKUP001
 	}
 	if loginPlan != nil {
 		if err := checkRestoreLoginIsolation(ctx, loginPlan.AdminDSN, loginPlan.Logins, conn.Config().User, conn.PgConn().PID()); err != nil {
@@ -97,19 +82,45 @@ func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
 		AND EXISTS (SELECT FROM pg_roles WHERE rolname='codename_backup' AND rolbypassrls AND NOT rolsuper AND NOT rolcanlogin)`).Scan(&restored); err != nil || !restored {
 		return errcode.BACKUP001
 	}
-	if loginPlan != nil {
-		if err := checkPreparedRestore(ctx, conn); err != nil {
+	if loginPlan == nil {
+		return nil
+	}
+	if err := checkRestoredBackupTarget(ctx, conn, *loginPlan); err != nil {
+		return err
+	}
+	return lock(ctx)
+}
+
+func preflightBackupTarget(ctx context.Context, conn *pgx.Conn, prepare bool) error {
+	if err := checkWritableDatabase(ctx, conn); err != nil {
+		return err
+	}
+	if prepare {
+		if err := checkRestorePreparation(ctx, conn); err != nil {
 			return err
 		}
-		if err := checkRestoreLoginIsolation(ctx, loginPlan.AdminDSN, loginPlan.Logins, conn.Config().User, conn.PgConn().PID()); err != nil {
-			return err
-		}
-		if err := checkRestoredDatabaseEvidence(ctx, loginPlan.AdminDSN, *loginPlan.Evidence); err != nil {
-			return err
-		}
-		return lock(ctx)
+	}
+	if err := checkPreparedRestore(ctx, conn); err != nil {
+		return err
+	}
+	var empty bool
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended('codename.backup-rehearsal', 0))
+        AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public')
+            AND left(nspname, 3) <> 'pg_')
+        AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public')`).Scan(&empty); err != nil || !empty {
+		return errcode.BACKUP001
 	}
 	return nil
+}
+
+func checkRestoredBackupTarget(ctx context.Context, conn *pgx.Conn, plan RestoreLoginPlan) error {
+	if err := checkPreparedRestore(ctx, conn); err != nil {
+		return err
+	}
+	if err := checkRestoreLoginIsolation(ctx, plan.AdminDSN, plan.Logins, conn.Config().User, conn.PgConn().PID()); err != nil {
+		return err
+	}
+	return checkRestoredDatabaseEvidence(ctx, plan.AdminDSN, *plan.Evidence)
 }
 
 // SameRestoreDatabase requires the archive writer and recovery role to address the same isolated database.

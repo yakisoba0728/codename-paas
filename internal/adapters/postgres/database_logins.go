@@ -56,33 +56,48 @@ func checkRestoreLoginIsolation(ctx context.Context, dsn string, logins []LoginR
 		if err := checkDatabaseMemberships(ctx, conn, previous, false); err != nil {
 			return err
 		}
-		var isDBA bool
-		if writer != "" {
-			if err := conn.QueryRow(ctx, "SELECT rolsuper FROM pg_roles WHERE rolname=$1", writer).Scan(&isDBA); err != nil {
-				return databaseError("could not verify restore login identity", err)
-			}
-			if !isDBA && previous[migratorRole] != writer {
-				return errLoginMembership
-			}
+		if err := checkRestoreWriter(ctx, conn, writer, previous[migratorRole]); err != nil {
+			return err
 		}
 		for _, login := range logins {
 			if login.Previous == "" {
 				continue
 			}
-			var exposed bool
-			writerLogin := login.Base == migratorRole && login.Previous == writer && !isDBA
-			err := conn.QueryRow(ctx, `SELECT ($2::boolean = false AND has_database_privilege($1, current_database(), 'CONNECT'))
-				OR EXISTS (SELECT FROM pg_stat_activity WHERE usename=$1 AND datname=current_database() AND pid<>$3)`,
-				login.Previous, writerLogin, int32(writerPID)).Scan(&exposed)
-			if err != nil {
-				return databaseError("could not verify restore login isolation", err)
-			}
-			if exposed {
-				return errLoginIsolation
+			if err := checkPreviousRestoreLogin(ctx, conn, login, writer, writerPID); err != nil {
+				return err
 			}
 		}
 		return checkLoginConnectACL(ctx, conn, map[string]string{migratorRole: writer})
 	})
+}
+
+func checkRestoreWriter(ctx context.Context, conn *pgx.Conn, writer, previousMigrator string) error {
+	if writer == "" || writer == previousMigrator {
+		return nil
+	}
+	var superuser bool
+	if err := conn.QueryRow(ctx, "SELECT rolsuper FROM pg_roles WHERE rolname=$1", writer).Scan(&superuser); err != nil {
+		return databaseError("could not verify restore login identity", err)
+	}
+	if !superuser {
+		return errLoginMembership
+	}
+	return nil
+}
+
+func checkPreviousRestoreLogin(ctx context.Context, conn *pgx.Conn, login LoginReplacement, writer string, writerPID uint32) error {
+	var exposed bool
+	writerLogin := login.Base == migratorRole && login.Previous == writer
+	err := conn.QueryRow(ctx, `SELECT (NOT $2::boolean AND has_database_privilege($1, current_database(), 'CONNECT'))
+		OR EXISTS (SELECT FROM pg_stat_activity WHERE usename=$1 AND datname=current_database() AND pid<>$3)`,
+		login.Previous, writerLogin, int32(writerPID)).Scan(&exposed)
+	if err != nil {
+		return databaseError("could not verify restore login isolation", err)
+	}
+	if exposed {
+		return errLoginIsolation
+	}
+	return nil
 }
 
 func RotateRestoredLogins(ctx context.Context, dsn string, installation work.ID, floor work.Generation, logins []LoginReplacement) error {
@@ -232,37 +247,46 @@ func replaceDatabaseLogins(ctx context.Context, conn *pgx.Conn, installation wor
 		if err := checkDatabaseMemberships(ctx, tx, loginInventory(logins, false), true); err != nil {
 			return err
 		}
-		if err := useLoginRecoveryRole(ctx, tx, installation); err != nil {
+		if err := commitRotationBoundary(ctx, tx, installation, authorize, apply); err != nil {
 			return err
 		}
-		if err := lockInstallationTrust(ctx, tx, installation); err != nil {
-			return err
-		}
-		if err := authorize(ctx, tx); err != nil {
-			return err
-		}
-		if apply != nil {
-			if err := apply(ctx, tx); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(ctx, "RESET ROLE; REVOKE CONNECT ON DATABASE "+db+" FROM PUBLIC"); err != nil {
-			return databaseError("could not revoke PUBLIC database CONNECT", err)
-		}
-		for _, login := range logins {
-			if err := replaceDatabaseRole(ctx, tx, db, login); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, "GRANT CONNECT ON DATABASE "+db+" TO "+pgx.Identifier{login.Login}.Sanitize()); err != nil {
-				return databaseError("could not grant CONNECT to the staged database login", err)
-			}
-		}
-		next := loginInventory(logins, true)
-		if err := checkDatabaseMemberships(ctx, tx, next, false); err != nil {
-			return err
-		}
-		return checkLoginConnectACL(ctx, tx, next)
+		return publishDatabaseLogins(ctx, tx, db, logins)
 	})
+}
+
+func commitRotationBoundary(ctx context.Context, tx pgx.Tx, installation work.ID, authorize, apply loginRotationStep) error {
+	if err := useLoginRecoveryRole(ctx, tx, installation); err != nil {
+		return err
+	}
+	if err := lockInstallationTrust(ctx, tx, installation); err != nil {
+		return err
+	}
+	if err := authorize(ctx, tx); err != nil {
+		return err
+	}
+	if apply != nil {
+		return apply(ctx, tx)
+	}
+	return nil
+}
+
+func publishDatabaseLogins(ctx context.Context, tx pgx.Tx, db string, logins []LoginReplacement) error {
+	if _, err := tx.Exec(ctx, "RESET ROLE; REVOKE CONNECT ON DATABASE "+db+" FROM PUBLIC"); err != nil {
+		return databaseError("could not revoke PUBLIC database CONNECT", err)
+	}
+	for _, login := range logins {
+		if err := replaceDatabaseRole(ctx, tx, db, login); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "GRANT CONNECT ON DATABASE "+db+" TO "+pgx.Identifier{login.Login}.Sanitize()); err != nil {
+			return databaseError("could not grant CONNECT to the staged database login", err)
+		}
+	}
+	next := loginInventory(logins, true)
+	if err := checkDatabaseMemberships(ctx, tx, next, false); err != nil {
+		return err
+	}
+	return checkLoginConnectACL(ctx, tx, next)
 }
 
 func endRetiredDatabaseSessions(ctx context.Context, conn *pgx.Conn, logins []LoginReplacement) error {
