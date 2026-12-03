@@ -45,6 +45,15 @@ BEGIN
     END LOOP;
     IF has_any_column_privilege('codename_signer','codename.secret_payloads','SELECT')
         OR has_any_column_privilege('codename_signer','codename.approvals','UPDATE')
+        OR has_table_privilege('codename_api','codename.rate_buckets','DELETE')
+        OR has_column_privilege('codename_api','codename.tailnet_join_material','token_version_id','SELECT')
+        OR NOT has_column_privilege('codename_api','codename.tailnet_join_material','claimed_at','SELECT')
+        OR has_any_column_privilege('codename_worker','codename.agent_enrollment_challenges','SELECT, INSERT, UPDATE')
+        OR NOT has_column_privilege('codename_signer','codename.agent_enrollment_challenges','consumed_at','UPDATE')
+        OR has_column_privilege('codename_signer','codename.agent_enrollment_challenges','nonce','UPDATE')
+        OR NOT has_column_privilege('codename_signer','codename.agent_certificates','overlap_until','UPDATE')
+        OR NOT has_column_privilege('codename_worker','codename.operation_steps','provider_attempt','UPDATE')
+        OR has_column_privilege('codename_api','codename.operation_steps','provider_attempt','UPDATE')
         OR NOT has_table_privilege('codename_worker','codename.receipt_inbox','DELETE')
         OR NOT has_column_privilege('codename_worker','codename.receipt_inbox','processed_at','UPDATE')
         OR has_column_privilege('codename_worker','codename.receipt_inbox','frame','UPDATE')
@@ -62,15 +71,7 @@ BEGIN
         AND (rolbypassrls OR rolsuper OR rolcanlogin OR rolinherit))
        OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='codename' AND c.relkind='v' AND NOT coalesce(c.reloptions @> ARRAY['security_invoker=true'],false))
-       OR EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-        WHERE n.nspname='codename' AND p.prosecdef AND (
-            p.oid NOT IN (
-                'codename.record_installation_request_audit(uuid,text,text,jsonb,text,text,inet,uuid)'::regprocedure,
-                'codename.summarize_revoked_organization_credential(uuid,uuid)'::regprocedure)
-            OR pg_get_userbyid(p.proowner) <> 'codename_migrator'
-            OR NOT coalesce(p.proconfig @> ARRAY['search_path=pg_catalog'], false)
-            OR EXISTS (SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-                       WHERE a.grantee NOT IN (p.proowner, 'codename_api'::regrole::oid))))
+       OR EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='codename' AND p.prosecdef)
        OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='codename' AND c.relkind='r' AND NOT (c.relrowsecurity AND c.relforcerowsecurity))
     THEN RAISE EXCEPTION 'migration role, RLS or SQL object boundary'; END IF;
@@ -87,6 +88,24 @@ BEGIN
         RAISE EXCEPTION '조건부 쓰기 SELECT 권한 또는 RLS 정책 누락: %', missing_writer_reads;
     END IF;
     RAISE NOTICE '조건부 쓰기 역할·표 %건의 SELECT 권한과 정책 확인', writer_count;
+    FOR item IN SELECT * FROM (VALUES
+        ('users','disabled_at'), ('memberships','revoked_at'), ('project_grants','revoked_at'),
+        ('api_tokens','revoked_at'), ('agents','revoked_at'), ('agent_certificates','revoked_at'),
+        ('confirmation_tokens','revoked_at'), ('enrollments','revoked_at'),
+        ('human_sessions','revoked_at'), ('agent_sealing_keys','revoked_at')
+    ) AS x(relation, field)
+    LOOP
+        IF NOT EXISTS (
+            SELECT FROM pg_policy p
+            WHERE p.polrelid = ('codename.' || item.relation)::regclass
+                AND NOT p.polpermissive AND p.polcmd = 'w'
+                AND p.polroles = ARRAY['codename_recovery'::regrole::oid]
+                AND pg_get_expr(p.polqual, p.polrelid) = format('(%I IS NULL)', item.field)
+                AND pg_get_expr(p.polwithcheck, p.polrelid) = format('(%I IS NOT NULL)', item.field)
+        ) THEN
+            RAISE EXCEPTION '복구 폐기 덮어쓰기 금지 정책 누락: %.%', item.relation, item.field;
+        END IF;
+    END LOOP;
 END
 $checks$;
 
@@ -102,6 +121,31 @@ EXCEPTION WHEN OTHERS THEN
     RAISE NOTICE '%: % 거부', label, SQLSTATE;
 END
 $denial$;
+
+BEGIN;
+INSERT INTO codename.enrollment_token_index (token_mac, org_id, enrollment_id)
+SELECT token_mac, org_id, id FROM codename.enrollments
+WHERE id = '00000000-0000-4000-8000-0000000000a7';
+SELECT set_config('app.lookup_mac', token_mac::text, true)
+FROM codename.enrollment_token_index WHERE enrollment_id = '00000000-0000-4000-8000-0000000000a7';
+SET LOCAL ROLE codename_signer;
+DO $enrollment$
+BEGIN
+    IF EXISTS (SELECT FROM codename.enrollment_token_index) THEN
+        RAISE EXCEPTION 'signer가 등록 ID 없이 토큰 색인을 읽음';
+    END IF;
+    PERFORM set_config('app.lookup_enrollment', '00000000-0000-4000-8000-0000000000b7', true);
+    IF EXISTS (SELECT FROM codename.enrollment_token_index) THEN
+        RAISE EXCEPTION 'signer가 다른 ID의 토큰 색인을 읽음';
+    END IF;
+    PERFORM set_config('app.lookup_enrollment', '00000000-0000-4000-8000-0000000000a7', true);
+    IF (SELECT count(*) FROM codename.enrollment_token_index) <> 1 THEN
+        RAISE EXCEPTION 'signer 등록 ID의 조회 행 수가 예상과 다름';
+    END IF;
+END
+$enrollment$;
+SELECT qa4.expect_denied('signer 등록 토큰 색인 갱신', 'UPDATE codename.enrollment_token_index SET enrollment_id=DEFAULT WHERE false');
+ROLLBACK;
 
 INSERT INTO codename.human_sessions
     (id, user_id, session_mac, credential_generation, trust_generation, authenticated_at, recent_mfa_at, last_seen_at, expires_at, revoked_at)
@@ -156,6 +200,63 @@ INSERT INTO codename.operations
 SELECT org_id,'00000000-0000-4000-8000-0000000000fd',project_id,environment_id,id,plan_digest,
     actor_id,subject_kind,subject_id,action,'environment','managed',actor_id,1,1
 FROM codename.change_plans WHERE org_id='00000000-0000-4000-8000-00000000000b';
+
+BEGIN;
+INSERT INTO codename.project_grants (org_id, project_id, user_id, access)
+SELECT p.org_id, p.id, m.user_id, 'manage'
+FROM codename.projects AS p JOIN codename.memberships AS m USING (org_id);
+SET LOCAL SESSION AUTHORIZATION recovery_login;
+SET LOCAL ROLE codename_recovery;
+SET LOCAL app.subject_id = '00000000-0000-4000-8000-0000000000a1';
+SET LOCAL app.installation_id = '00000000-0000-4000-8000-000000000099';
+SET LOCAL app.org_id = '00000000-0000-4000-8000-00000000000a';
+DO $revoke$
+BEGIN
+    IF EXISTS (SELECT id FROM codename.users) THEN
+        RAISE EXCEPTION '다른 설치에서 주체 조회 문맥으로 계정 범위를 우회함';
+    END IF;
+    PERFORM set_config('app.installation_id','00000000-0000-4000-8000-000000000001',true);
+    PERFORM set_config('app.subject_id','',true);
+    IF (SELECT count(id) FROM codename.users) <> 2
+        OR (SELECT count(org_id) FROM codename.memberships) <> 1
+        OR (SELECT count(project_id) FROM codename.project_grants) <> 1
+    THEN RAISE EXCEPTION '복구 설치·조직 조회 범위 불일치'; END IF;
+
+    UPDATE codename.users SET disabled_at = now()
+        WHERE id = '00000000-0000-4000-8000-0000000000a1';
+    UPDATE codename.memberships SET revoked_at = now();
+    UPDATE codename.project_grants SET revoked_at = now();
+    -- 이미 폐기한 행은 되돌리거나 시간 값을 덮어쓸 수 없다.
+    UPDATE codename.users SET disabled_at = NULL
+        WHERE id = '00000000-0000-4000-8000-0000000000a1';
+    IF FOUND THEN RAISE EXCEPTION '이미 기록한 계정 폐기가 바뀜'; END IF;
+    UPDATE codename.memberships SET revoked_at = now() + interval '1 hour';
+    IF FOUND THEN RAISE EXCEPTION '이미 기록한 멤버십 폐기가 바뀜'; END IF;
+    UPDATE codename.project_grants SET revoked_at = NULL;
+    IF FOUND THEN RAISE EXCEPTION '이미 기록한 프로젝트 권한 폐기가 바뀜'; END IF;
+    IF NOT EXISTS (SELECT id FROM codename.users WHERE disabled_at = now())
+        OR NOT EXISTS (SELECT user_id FROM codename.memberships WHERE revoked_at = now())
+        OR NOT EXISTS (SELECT project_id FROM codename.project_grants WHERE revoked_at = now())
+    THEN RAISE EXCEPTION '복구 폐기 또는 기존 폐기 시각 보존 실패'; END IF;
+    PERFORM set_config('app.org_id','00000000-0000-4000-8000-00000000000b',true);
+    IF NOT EXISTS (SELECT user_id FROM codename.memberships WHERE revoked_at IS NULL)
+        OR NOT EXISTS (SELECT project_id FROM codename.project_grants WHERE revoked_at IS NULL)
+    THEN RAISE EXCEPTION '다른 조직의 폐기 상태가 바뀜'; END IF;
+    PERFORM set_config('app.org_id','00000000-0000-4000-8000-00000000000a',true);
+    RAISE NOTICE 'QA16-001 설치·조직 범위의 세 폐기 열과 폐기 시각 보존';
+END
+$revoke$;
+SELECT qa4.expect_denied('복구 비밀번호 해시 읽기', 'SELECT password_phc FROM codename.users');
+SELECT qa4.expect_denied('복구 MFA 암호문 읽기', 'SELECT mfa_ciphertext FROM codename.users');
+SELECT qa4.expect_denied('복구 폐기 열 외 읽기', 'SELECT role FROM codename.memberships');
+SELECT qa4.expect_denied('복구 권한 열 읽기', 'SELECT access FROM codename.project_grants');
+SELECT qa4.expect_denied('복구 INSERT ' || table_name,
+    format('INSERT INTO codename.%I (%I) SELECT NULL WHERE false', table_name, key_name))
+FROM (VALUES ('users','id'), ('memberships','user_id'), ('project_grants','project_id')) AS t(table_name,key_name);
+SELECT qa4.expect_denied('복구 DELETE ' || table_name,
+    format('DELETE FROM codename.%I WHERE false', table_name))
+FROM (VALUES ('users'), ('memberships'), ('project_grants')) AS t(table_name);
+ROLLBACK;
 
 \connect - recovery_login
 BEGIN;

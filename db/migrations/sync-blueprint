@@ -46,7 +46,8 @@ fi
 sources+=("$schema/database-access.sql" "$schema/new-install-schemas.sql")
 targets+=(db/database-access.sql db/new-install-schemas.sql)
 sources+=("$schema/0001_init.sql" "$qa_seed")
-targets+=(db/migrations/0001_init.sql "$verify/seed.sql")
+# Keep the current design available for comparison with the append-only migration history.
+targets+=(db/blueprint/0001_init.sql "$verify/seed.sql")
 for fixture in seed2.sql seed3.sql seed4.sql; do
     sources+=("$blueprint/../../review/qa-scripts/qa4-r3/pg/$fixture")
     targets+=("$verify/$fixture")
@@ -70,10 +71,6 @@ done
 
 for i in "${!sources[@]}"; do
     if [[ $mode == sync ]] && ! cmp -s -- "${sources[i]}" "${targets[i]}"; then
-        if [[ ${targets[i]} == db/migrations/0001_init.sql ]]; then
-            printf '기존 이관은 가산 이관으로 갱신하세요. %s\n' "${targets[i]}" >&2
-            exit 1
-        fi
         mkdir -p -- "$(dirname -- "${targets[i]}")"
         cp -- "${sources[i]}" "${targets[i]}"
     fi
