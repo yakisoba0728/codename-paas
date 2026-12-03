@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
@@ -141,5 +142,23 @@ func TestBackendHealthIsBoundByWorkInputDigest(t *testing.T) {
 	changed, err := InputDigest(input)
 	if err != nil || changed == digest {
 		t.Fatalf("헬스 경로 변경이 서명 입력 digest에 반영되지 않음: %v", err)
+	}
+}
+
+func TestCanonicalNestedLengthPrefixes(t *testing.T) {
+	for _, size := range []int{0, 123, 124, 16378, 16379, 2_097_145, 2_097_146} {
+		message := &agentv1.LogBatch{Entries: []*agentv1.LogEntry{{Offset: 1, SafeText: strings.Repeat("x", size)}}}
+		expected, err := proto.MarshalOptions{Deterministic: true}.Marshal(message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual, err := Canonical(message)
+		if err != nil || !bytes.Equal(actual, expected) {
+			t.Fatalf("text %d: canonical bytes differ from the field-ordered encoding: %v", size, err)
+		}
+		decoded := new(agentv1.LogBatch)
+		if err := Decode(actual, decoded); err != nil || !proto.Equal(decoded, message) {
+			t.Fatalf("text %d: round trip failed: %v", size, err)
+		}
 	}
 }
