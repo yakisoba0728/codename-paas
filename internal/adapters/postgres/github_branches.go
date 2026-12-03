@@ -18,11 +18,12 @@ type WorkerGitHubBranch struct {
 	Installation, Repository int64
 }
 
-func (s *Store) WorkerGitHubBranches(ctx context.Context, org, key ports.ID, app string) ([]WorkerGitHubBranch, error) {
+func (s *Store) WorkerGitHubBranches(ctx context.Context, org, key ports.ID, app string, source ports.SourceConnectionRef) ([]WorkerGitHubBranch, error) {
 	var branches []WorkerGitHubBranch
 	err := s.inWorkerTx(ctx, org, func(_ pgx.Tx, q *sqlgen.Queries) error {
 		rows, err := q.ReadWorkerGitHubBranches(ctx, sqlgen.ReadWorkerGitHubBranchesParams{
 			OrgID: postgresID(org), InstallationID: postgresID(s.installation), GithubAppID: app, PrivateKeyVersionID: postgresID(key),
+			SourceID: postgresID(ports.ID(source)),
 		})
 		if err != nil {
 			return databaseError("could not read approved GitHub branches", err)

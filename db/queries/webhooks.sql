@@ -136,4 +136,5 @@ FROM source_connections s JOIN organizations o ON o.id = s.org_id
 JOIN secret_versions v ON (v.org_id, v.id) = (s.org_id, s.private_key_version_id)
 WHERE s.org_id = $1 AND o.installation_id = $2 AND s.github_app_id = $3 AND s.private_key_version_id = $4
   AND v.revoked_at IS NULL
+  AND (sqlc.narg(source_id)::uuid IS NULL OR s.id = sqlc.narg(source_id)::uuid)
 ORDER BY s.id;

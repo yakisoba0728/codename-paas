@@ -49,7 +49,7 @@ func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Applicat
 	notice, ok := ctx.Value(releaseDispatchNotice{}).(ports.DispatchNotice)
 	token, scope := cmd.Token, app.Scope.Ref()
 	// The product issuer currently supports initial Docker preparation.
-	if !ok || notice.OrganizationID != scope.OrganizationID || work.ID(notice.OperationID) != token.OperationID ||
+	if !ok || notice.Step != 0 || notice.OrganizationID != scope.OrganizationID || work.ID(notice.OperationID) != token.OperationID ||
 		token.Sequence != 1 || token.Phase != releases.Prepare || token.Target.Kind != work.RuntimeDocker ||
 		cmd.Restart || cmd.Previous.ID != (work.ID{}) {
 		return errcode.WORK001

@@ -14,6 +14,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 	"github.com/codename-dev/codename/internal/transport/egress"
 )
@@ -47,8 +48,8 @@ func (c productGitHubConfig) configure(runtime *WorkerConfig, deps *WorkerDepend
 		}
 		secretFiles[secret.Version] = secret.File
 	}
-	branches := func(ctx context.Context) ([]supply.GitHubBranch, error) {
-		rows, err := store.WorkerGitHubBranches(ctx, c.Organization, c.PrivateKeyVersion, c.AppID)
+	branches := func(ctx context.Context, source ports.SourceConnectionRef) ([]supply.GitHubBranch, error) {
+		rows, err := store.WorkerGitHubBranches(ctx, c.Organization, c.PrivateKeyVersion, c.AppID, source)
 		if err != nil {
 			return nil, err
 		}
@@ -60,9 +61,12 @@ func (c productGitHubConfig) configure(runtime *WorkerConfig, deps *WorkerDepend
 		return result, nil
 	}
 	deps.GitHubPolling = &GitHubPolling{
-		Client: github.New(egress.Scoped(egress.New(), false)), Branches: branches,
+		Client: github.New(egress.Scoped(egress.New(), false)),
+		Branches: func(ctx context.Context) ([]supply.GitHubBranch, error) {
+			return branches(ctx, ports.SourceConnectionRef{})
+		},
 		AppJWT: func(ctx context.Context, branch supply.GitHubBranch) (secretvalue.Value, error) {
-			approved, err := branches(ctx)
+			approved, err := branches(ctx, branch.Hook.Source)
 			if err != nil {
 				return secretvalue.Value{}, err
 			}

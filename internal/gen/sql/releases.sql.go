@@ -47,7 +47,7 @@ func (q *Queries) LockReleaseApplication(ctx context.Context, binding string) er
 const readProductRolloutApplication = `-- name: ReadProductRolloutApplication :one
 SELECT op.subject_id, op.project_id, op.environment_id
 FROM operations op JOIN organizations org ON org.id = op.org_id
-WHERE op.org_id = $1 AND op.id = $2 AND org.installation_id = $3 AND op.trust_generation = $4
+WHERE op.org_id = $1 AND op.id = $2 AND org.installation_id = $3 AND op.trust_generation = $4::bigint
   AND op.scope_kind = 'environment' AND op.action = 'planAppDeploy' AND op.release_id IS NOT NULL
 `
 
@@ -55,7 +55,7 @@ type ReadProductRolloutApplicationParams struct {
 	OrgID           pgtype.UUID
 	ID              pgtype.UUID
 	InstallationID  pgtype.UUID
-	TrustGeneration interface{}
+	TrustGeneration int64
 }
 
 type ReadProductRolloutApplicationRow struct {

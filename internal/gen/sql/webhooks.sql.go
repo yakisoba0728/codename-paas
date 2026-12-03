@@ -498,6 +498,7 @@ FROM source_connections s JOIN organizations o ON o.id = s.org_id
 JOIN secret_versions v ON (v.org_id, v.id) = (s.org_id, s.private_key_version_id)
 WHERE s.org_id = $1 AND o.installation_id = $2 AND s.github_app_id = $3 AND s.private_key_version_id = $4
   AND v.revoked_at IS NULL
+  AND ($5::uuid IS NULL OR s.id = $5::uuid)
 ORDER BY s.id
 `
 
@@ -506,6 +507,7 @@ type ReadWorkerGitHubBranchesParams struct {
 	InstallationID      pgtype.UUID
 	GithubAppID         string
 	PrivateKeyVersionID pgtype.UUID
+	SourceID            pgtype.UUID
 }
 
 type ReadWorkerGitHubBranchesRow struct {
@@ -521,6 +523,7 @@ func (q *Queries) ReadWorkerGitHubBranches(ctx context.Context, arg ReadWorkerGi
 		arg.InstallationID,
 		arg.GithubAppID,
 		arg.PrivateKeyVersionID,
+		arg.SourceID,
 	)
 	if err != nil {
 		return nil, err
