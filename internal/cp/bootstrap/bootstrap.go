@@ -29,7 +29,7 @@ func RunWithOutput(ctx context.Context, args []string, stdout, output io.Writer)
 		command, parameters := args[0], args[1:]
 		switch command {
 		case "init":
-			return runSecretKeyCommand(command, parameters, output)
+			return runInit(ctx, parameters, stdout, output)
 		case "keys":
 			if len(parameters) > 0 {
 				return runSecretKeyCommand(parameters[0], parameters[1:], output)
@@ -53,7 +53,7 @@ func RunWithOutput(ctx context.Context, args []string, stdout, output io.Writer)
 	}
 	role, err := configuration(args, os.Getuid(), os.Geteuid())
 	if errors.Is(err, flag.ErrHelp) {
-		_, _ = fmt.Fprintln(output, usage+"\n"+installUsage+"\n"+restoreUsage+"\n"+restoreTrustUsage+"\n"+upgradeUsage+"\nusage: codename-server status [--socket PATH]")
+		_, _ = fmt.Fprintln(output, usage+"\n"+initialSetupUsage+"\n"+keyCommandUsage+"\n"+installUsage+"\n"+restoreUsage+"\n"+restoreTrustUsage+"\n"+upgradeUsage+"\nusage: codename-server status [--socket PATH]")
 		return 0
 	}
 	if err != nil {

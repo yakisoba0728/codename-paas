@@ -132,6 +132,28 @@ worker의 `RegistryGC`에는 `Organization`, `Registry`, `Origin`, `Repository`,
 `keys check`는 같은 UID와 디렉터리 옵션으로 두 역할의 파일을 대조한다. 용도 회전은 위의
 `install rotate-secret-key`를 사용한다.
 
+### 설치 DB 초기화와 설정 토큰
+
+DB 스키마와 역할 자격을 준비한 뒤 설치 호스트의 root에서 다음 명령을 실행한다. DSN 파일은
+`codename_recovery` 역할 전용 로그인 자격을 담고, 신원 키 파일은 API와 동일한 32바이트 키를
+담는다. 입력 파일은 root 소유 `0600`으로 둔다. 작업 서명 공개키는 raw Ed25519 32바이트
+형식이며 키 ID는 signer 역할 구성과 같아야 한다.
+
+```sh
+codename-server init --access local --installation "$installation_id" \
+  --management-origin http://127.0.0.1:8080 \
+  --recovery-dsn-file /etc/codename/recovery.dsn \
+  --identity-key-file /etc/codename/install-identity.key \
+  --work-key-id "$work_key_id" --work-public-key-file /etc/codename/work-signing.pub \
+  --work-key-expires-at "$work_key_expiry"
+```
+
+`work_key_expiry`는 RFC3339 시각이다. 초기 설정 토큰은 기본으로
+`/etc/codename/setup-token`에 root 소유 `0600`으로 저장하고 명령은 경로만 출력한다.
+첫 관리자 등록 전에 토큰이 만료되거나 토큰 파일 저장이 실패하면 `init --resume`에 같은
+`--installation`, `--recovery-dsn-file`, `--identity-key-file`만 넘긴다. 새 토큰을
+발급하면 이전 토큰을 폐기한다.
+
 ### 설치 백업 생성과 검증
 
 설치 UUID를 사용해 기존 River 스키마와 `db/river-access.sql`을 적용합니다. worker의
