@@ -117,14 +117,20 @@ type SealedProviderMaterial struct {
 }
 
 type ApprovedProviderMaterial struct {
-	Scope     model.ScopeRef
-	Step      ApprovedStepRef
-	Version   SecretVersionRef
-	Account   ProviderAccountRef
-	Target    ID
-	Previous  ID
-	ExpiresAt time.Time
-	Recorded  bool
+	Scope          model.ScopeRef
+	Step           ApprovedStepRef
+	Version        SecretVersionRef
+	Account        ProviderAccountRef
+	Target         ID
+	Previous       ID
+	ExpiresAt      time.Time
+	Recorded       bool
+	TailnetAttempt TailnetIssueAttempt
+}
+
+type TailnetIssueAttempt interface {
+	Begin(context.Context) error
+	Failed(context.Context, bool) error
 }
 
 type ProviderMaterialApproval func(context.Context, ApprovedStepRef) (ApprovedProviderMaterial, error)

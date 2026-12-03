@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
@@ -31,7 +32,7 @@ func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 	binding := ProviderMaterialBinding{
 		Step: key.Step, Account: materialTestID(4), Target: materialTestID(5), Generation: 1,
 		Version:   ports.SecretVersionRef{SecretID: materialTestID(6), VersionID: materialTestID(7), Purpose: "tailnet-join"},
-		ExpiresAt: time.Now().Add(time.Minute),
+		ExpiresAt: time.Now().Add(20 * time.Minute),
 	}
 	seedProviderMaterial(t, ctx, api, key, binding)
 	digest := ports.Digest{1}
@@ -46,6 +47,13 @@ func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 		approved.Account != ports.ProviderAccountRef(binding.Account) || approved.Recorded {
 		t.Fatal("worker did not resolve the immutable provider material input")
 	}
+	step = resumeUnconfirmedTailnetIssue(t, ctx, worker, approved)
+	approved, err = worker.ReadProviderMaterialApproval(ctx, scopeA.Ref().InstallationID, step)
+	requireOK(t, err)
+	if approved.Version != binding.Version || approved.Recorded {
+		t.Fatal("expiry retry lost the originally approved version")
+	}
+	requireOK(t, approved.TailnetAttempt.Begin(ctx))
 	payload := ports.SealedProviderMaterial{Version: approved.Version, Sealed: ports.SealedValue{
 		KeyID: ports.Digest{2}, Ciphertext: make([]byte, 40),
 	}}
@@ -77,11 +85,17 @@ func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 			t.Fatalf("provider material version = %v", got)
 		}
 	}
-	approved, err = worker.ReadProviderMaterialApproval(ctx, scopeA.Ref().InstallationID, step)
+	// The API committed but the worker lost its acknowledgement.
+	assertTailnetWait(t, approved.TailnetAttempt.Failed(ctx, true))
+	ageTailnetHold(t, ctx, worker, key)
+	next, err := worker.Acquire(ctx, key)
+	requireOK(t, err)
+	approved, err = worker.ReadProviderMaterialApproval(ctx, scopeA.Ref().InstallationID, ports.ApprovedStepRef{Key: key, Fence: next})
 	requireOK(t, err)
 	if !approved.Recorded || approved.Version != binding.Version {
 		t.Fatal("worker cannot resume from the committed version")
 	}
+	step = approved.Step
 	resealed := payload
 	resealed.Sealed.Ciphertext = make([]byte, len(payload.Sealed.Ciphertext))
 	resealed.Sealed.Ciphertext[0] = 1
@@ -108,6 +122,62 @@ func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 			t.Fatalf("material rows = %d", rows)
 		}
 		return nil
+	}))
+}
+
+func resumeUnconfirmedTailnetIssue(t *testing.T, ctx context.Context, worker *Store, approved ports.ApprovedProviderMaterial) ports.ApprovedStepRef {
+	t.Helper()
+	requireOK(t, approved.TailnetAttempt.Begin(ctx))
+	key := approved.Step.Key
+	org, op := postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID))
+	// Simulate a worker dying before it can report the result by expiring only
+	// the lease. The committed mint marker must remain across the restart.
+	requireOK(t, worker.inWorkerTx(ctx, key.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
+		_, err := tx.Exec(ctx, `UPDATE operation_steps SET lease_expires_at = clock_timestamp() - interval '1 second'
+WHERE org_id = $1 AND operation_id = $2`, org, op)
+		return err
+	}))
+	fence, err := worker.Acquire(ctx, key)
+	requireOK(t, err)
+	next, err := worker.ReadProviderMaterialApproval(ctx, scopeA.Ref().InstallationID, ports.ApprovedStepRef{Key: key, Fence: fence})
+	requireOK(t, err)
+	assertTailnetWait(t, next.TailnetAttempt.Begin(ctx))
+	_, err = worker.Acquire(ctx, key)
+	assertTailnetWait(t, err)
+	ageTailnetHold(t, ctx, worker, key)
+	fence, err = worker.Acquire(ctx, key)
+	requireOK(t, err)
+	return ports.ApprovedStepRef{Key: key, Fence: fence}
+}
+
+func assertTailnetWait(t *testing.T, err error) {
+	t.Helper()
+	var wait interface{ RetryAfter() time.Duration }
+	if !errors.As(err, &wait) || wait.RetryAfter() < 659*time.Second || wait.RetryAfter() > 660*time.Second {
+		t.Fatalf("tailnet issue was not held until key expiry plus skew: %v", err)
+	}
+}
+
+func ageTailnetHold(t *testing.T, ctx context.Context, worker *Store, key ports.StepKey) {
+	t.Helper()
+	org, op := postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID))
+	requireOK(t, worker.inWorkerTx(ctx, key.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
+		var phase, reason string
+		var seconds float64
+		err := tx.QueryRow(ctx, `SELECT o.phase, o.reason, extract(epoch FROM (o.retry_at - s.tailnet_issue_started_at))
+FROM operations o JOIN operation_steps s ON (o.org_id, o.id) = (s.org_id, s.operation_id)
+WHERE o.org_id = $1 AND o.id = $2`, org, op).Scan(&phase, &reason, &seconds)
+		requireOK(t, err)
+		if phase != "Held" || reason != "result-unknown" || seconds != 660 {
+			t.Fatalf("unexpected persisted hold: %s %s %v", phase, reason, seconds)
+		}
+		_, err = tx.Exec(ctx, `WITH aged AS (
+  UPDATE operation_steps SET tailnet_issue_started_at = clock_timestamp() - interval '11 minutes 1 second',
+    lease_holder = NULL, lease_expires_at = NULL WHERE org_id = $1 AND operation_id = $2 RETURNING tailnet_issue_started_at
+)
+UPDATE operations SET retry_at = (SELECT tailnet_issue_started_at + interval '11 minutes' FROM aged)
+WHERE org_id = $1 AND id = $2`, org, op)
+		return err
 	}))
 }
 

@@ -46,7 +46,7 @@ func (i ProviderIntake) AcceptIssued(ctx context.Context, step ports.ApprovedSte
 	}
 	err = i.Store.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, transaction ports.TenantTx) error {
 		tx := transaction.(*tenantTx)
-		approved, err := tx.approvedMaterial(ctx, step)
+		approved, err := tx.approvedMaterial(ctx, step, i.Store.role == API)
 		if err != nil {
 			return err
 		}
@@ -74,7 +74,7 @@ func (store *Store) ReadProviderMaterialApproval(ctx context.Context, installati
 	err = store.InTenantTx(ctx, scope, ports.ReadOnly, func(ctx context.Context, transaction ports.TenantTx) error {
 		tx := transaction.(*tenantTx)
 		var err error
-		binding, err = tx.approvedMaterial(ctx, step)
+		binding, err = tx.approvedMaterial(ctx, step, false)
 		if err != nil {
 			return err
 		}
@@ -85,10 +85,14 @@ func (store *Store) ReadProviderMaterialApproval(ctx context.Context, installati
 	if err != nil {
 		return ports.ApprovedProviderMaterial{}, err
 	}
-	return ports.ApprovedProviderMaterial{
+	approved := ports.ApprovedProviderMaterial{
 		Scope: scope.Ref(), Step: step, Version: binding.Version, Account: ports.ProviderAccountRef(binding.Account),
 		Target: binding.Target, Previous: binding.Previous, ExpiresAt: binding.ExpiresAt, Recorded: recorded,
-	}, nil
+	}
+	if binding.Version.Purpose == "tailnet-join" {
+		approved.TailnetAttempt = tailnetIssueAttempt{store: store, scope: scope, step: step}
+	}
+	return approved, nil
 }
 
 func providerMaterialScope(installation ports.ID, step ports.ApprovedStepRef) (ports.TenantScope, error) {
@@ -106,7 +110,7 @@ func providerMaterialScope(installation ports.ID, step ports.ApprovedStepRef) (p
 	return scope, nil
 }
 
-func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedStepRef) (ProviderMaterialBinding, error) {
+func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedStepRef, lock bool) (ProviderMaterialBinding, error) {
 	var binding ProviderMaterialBinding
 	key, fence := step.Key, step.Fence
 	install := postgresID(tx.session.scope.Ref().InstallationID)
@@ -120,7 +124,7 @@ func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedSte
 	var action string
 	var input []byte
 	query := providerPlanSQL
-	if tx.store.role == API {
+	if lock {
 		query += " FOR UPDATE OF o"
 	}
 	err := tx.raw.QueryRow(ctx, query, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)),
@@ -255,7 +259,7 @@ func (tx *tenantTx) attachMaterial(ctx context.Context, key ports.StepKey, b Pro
 		}
 		return nil
 	}
-	result, err := tx.raw.Exec(ctx, attachJoinSQL, org, target, account, postgresID(ports.ID(key.OperationID)), version, b.ExpiresAt, generation)
+	result, err := tx.raw.Exec(ctx, attachJoinSQL, org, target, account, postgresID(ports.ID(key.OperationID)), version, b.ExpiresAt, generation, signedStepNumber(uint32(key.Step)))
 	if err != nil || result.RowsAffected() != 1 {
 		return materialWriteResult(err)
 	}
@@ -270,8 +274,9 @@ WHERE org_id = $1 AND id = $2 AND account_id = $3 AND generation = $4
 
 const attachJoinSQL = `
 INSERT INTO tailnet_join_material (org_id, id, server_id, account_id, operation_id, token_version_id, expires_at)
-SELECT $1, $5, $2, $3, $4, $5, $6
+SELECT $1, $5, $2, $3, $4, $5, LEAST($6, step.tailnet_issue_started_at + interval '10 minutes')
 FROM servers s JOIN provider_accounts a ON a.org_id = s.org_id
+JOIN operation_steps step ON step.org_id = s.org_id AND step.operation_id = $4 AND step.step_no = $8
 WHERE s.org_id = $1 AND s.id = $2 AND s.generation = $7 AND s.network_provider = 'tailscale'
   AND s.decommissioned_at IS NULL AND a.id = $3 AND a.provider_type = 'tailscale' AND a.active`
 

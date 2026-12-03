@@ -39,8 +39,8 @@ var _ ports.StepLeases = (*Store)(nil)
 func (store *Store) Acquire(ctx context.Context, key ports.StepKey) (ports.LeaseFence, error) {
 	var fence ports.LeaseFence
 	var held bool
-	err := store.inWorkerTx(ctx, key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
-		value, err := store.acquireStep(ctx, q, key)
+	err := store.inWorkerTx(ctx, key.OrganizationID, func(tx pgx.Tx, q *sqlgen.Queries) error {
+		value, err := store.acquireStep(ctx, tx, q, key)
 		fence = value
 		if errors.Is(err, errcode.WORK002) {
 			held = true
@@ -84,7 +84,7 @@ func (tx *tenantTx) Acquire(ctx context.Context, key ports.StepKey) (ports.Lease
 	if err := tx.bindStep(ctx, key); err != nil {
 		return ports.LeaseFence{}, err
 	}
-	return tx.store.acquireStep(ctx, tx.queries, key)
+	return tx.store.acquireStep(ctx, tx.raw, tx.queries, key)
 }
 
 func (tx *tenantTx) Renew(ctx context.Context, fence ports.LeaseFence) (ports.LeaseFence, error) {
@@ -194,11 +194,17 @@ func (store *Store) EnsureStep(ctx context.Context, key ports.StepKey, digest po
 	})
 }
 
-func (store *Store) acquireStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey) (ports.LeaseFence, error) {
+func (store *Store) acquireStep(ctx context.Context, tx pgx.Tx, q *sqlgen.Queries, key ports.StepKey) (ports.LeaseFence, error) {
 	if key.HolderID == (ports.ID{}) {
 		return ports.LeaseFence{}, errcode.REQ006
 	}
 	step, err := store.lockStep(ctx, q, key)
+	if errors.Is(err, errcode.WORK002) {
+		if err := resumeTailnetIssue(ctx, tx, key); err != nil {
+			return ports.LeaseFence{}, err
+		}
+		step, err = store.lockStep(ctx, q, key)
+	}
 	if err != nil {
 		return ports.LeaseFence{}, err
 	}
