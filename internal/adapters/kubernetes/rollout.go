@@ -370,7 +370,8 @@ func (e *Executor) deleteRevision(ctx context.Context, stamp meta.ObjectMeta, re
 		return err
 	}
 	err = e.kube.AppsV1().Deployments(e.config.Namespace).Delete(ctx, deployment.Name, meta.DeleteOptions{
-		Preconditions: &meta.Preconditions{UID: &deployment.UID, ResourceVersion: &deployment.ResourceVersion},
+		Preconditions:     &meta.Preconditions{UID: &deployment.UID, ResourceVersion: &deployment.ResourceVersion},
+		PropagationPolicy: new(meta.DeletePropagationBackground),
 	})
 	if apierrors.IsNotFound(err) {
 		return nil

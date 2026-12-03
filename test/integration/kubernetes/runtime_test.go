@@ -63,7 +63,7 @@ func TestRuntimeOnK3s(t *testing.T) {
 	assertForeignService(t, executor, admin, namespace, placement)
 	deploy(t, executor, connector, config, placement)
 	if !t.Failed() {
-		testCandidateRollout(t, restricted, connector, config, executor, placement)
+		testCandidateRollout(t, restricted, admin, connector, config, executor, placement)
 	}
 	if !t.Failed() {
 		testAdmissionBoundary(t, connector, config.Namespace, placement.Resource)

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	client "k8s.io/client-go/kubernetes"
@@ -27,7 +28,7 @@ import (
 
 const revisionLabel = "codename.example/revision"
 
-func testCandidateRollout(t *testing.T, limited *rest.Config, kube client.Interface, config adapter.Config, executor *adapter.Executor, initial runtime.ResolvedPlacement) {
+func testCandidateRollout(t *testing.T, limited *rest.Config, admin, kube client.Interface, config adapter.Config, executor *adapter.Executor, initial runtime.ResolvedPlacement) {
 	t.Helper()
 	t.Run("CT-LC-03", func(t *testing.T) {
 		beforeRoute := captureRoute(t, limited, kube, config, initial.Resource)
@@ -57,8 +58,10 @@ func testCandidateRollout(t *testing.T, limited *rest.Config, kube client.Interf
 			!reflect.DeepEqual(selected.Spec.Ports, before.Spec.Ports) || selected.Annotations["fixture.example/keep"] != "yes" {
 			t.Fatalf("unexpected stable Service after switch: %+v", selected)
 		}
+		oldSecret := createRevisionSecret(t, admin, config.Namespace, initial.RevisionID)
 		assertRetirement(t, kube, config, executor, initial, next)
-		assertSelectorRollback(t, limited, kube, config, next)
+		waitRevisionSecretDeleted(t, admin, config.Namespace, oldSecret)
+		assertSelectorRollback(t, limited, admin, kube, config, next)
 		if after := captureRoute(t, limited, kube, config, initial.Resource); !reflect.DeepEqual(beforeRoute, after) {
 			t.Fatalf("rollout changed route spec: before=%v after=%v", beforeRoute, after)
 		}
@@ -130,7 +133,7 @@ func assertRetirement(t *testing.T, kube client.Interface, config adapter.Config
 	applyAction(t, executor, config, retire)
 }
 
-func assertSelectorRollback(t *testing.T, limited *rest.Config, kube client.Interface, config adapter.Config, current runtime.ResolvedPlacement) {
+func assertSelectorRollback(t *testing.T, limited *rest.Config, admin, kube client.Interface, config adapter.Config, current runtime.ResolvedPlacement) {
 	t.Helper()
 	failure := nextPlacement(current, work.ID{10})
 	before := readService(t, kube, config.Namespace, current.Resource)
@@ -138,6 +141,7 @@ func assertSelectorRollback(t *testing.T, limited *rest.Config, kube client.Inte
 	executor, err := adapter.New(limited, config)
 	check(t, err)
 	plan := stage(t, executor, config, failure)
+	failedSecret := createRevisionSecret(t, admin, config.Namespace, failure.RevisionID)
 	receipt, err := executor.Apply(t.Context(), envelope(t, config.Target, plan.Actions[1]))
 	if !errors.Is(err, errcode.RUN002) || receipt.Outcome != runtime.OutcomeRejected {
 		t.Fatalf("expected verified rollback: %+v %v", receipt, err)
@@ -148,7 +152,40 @@ func assertSelectorRollback(t *testing.T, limited *rest.Config, kube client.Inte
 		t.Fatalf("selector and ports not restored: %+v", after.Spec)
 	}
 	waitDeleted(t, kube, config.Namespace, failure.RevisionID)
+	waitRevisionSecretDeleted(t, admin, config.Namespace, failedSecret)
 	waitForRollout(t, executor, current)
+}
+
+func createRevisionSecret(t *testing.T, admin client.Interface, namespace string, revision work.ID) string {
+	t.Helper()
+	deployments, err := admin.AppsV1().Deployments(namespace).List(t.Context(), meta.ListOptions{
+		LabelSelector: revisionLabel + "=" + revision.String(),
+	})
+	check(t, err)
+	if len(deployments.Items) != 1 {
+		t.Fatalf("expected one revision owner: %d", len(deployments.Items))
+	}
+	owner := deployments.Items[0]
+	name := owner.Name + "-fixture"
+	_, err = admin.CoreV1().Secrets(namespace).Create(t.Context(), &core.Secret{
+		ObjectMeta: meta.ObjectMeta{Name: name, OwnerReferences: []meta.OwnerReference{{
+			APIVersion: "apps/v1", Kind: "Deployment", Name: owner.Name, UID: owner.UID,
+		}}},
+		Type: core.SecretTypeOpaque,
+	}, meta.CreateOptions{})
+	check(t, err)
+	return name
+}
+
+func waitRevisionSecretDeleted(t *testing.T, admin client.Interface, namespace, name string) {
+	t.Helper()
+	check(t, wait.PollUntilContextTimeout(t.Context(), 200*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
+		_, err := admin.CoreV1().Secrets(namespace).Get(ctx, name, meta.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	}))
 }
 
 func countRevision(t *testing.T, kube client.Interface, namespace string, revision work.ID) int {

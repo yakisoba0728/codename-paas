@@ -4,6 +4,8 @@
 
 커넥터의 Deployment는 환경별 워크로드 ServiceAccount를 쓰며 토큰 자동 마운트를 끈다. 환경에 바인딩한 ValidatingAdmissionPolicy는 커넥터가 제출한 Deployment에 이 설정을 요구하고, 볼륨과 외부 환경 변수 참조를 거부한다.
 
+리비전별 Deployment를 준비한 뒤 안정 Service의 selector와 포트 목록을 한 번 갱신한다. 검증에 실패하면 이전 selector와 포트 목록을 복원한다. 승인된 별도 발급자가 리비전 전용 Secret에 Deployment UID를 소유자로 지정하면, 롤백이나 은퇴로 Deployment를 지울 때 Kubernetes가 그 Secret도 회수한다.
+
 저장소 루트에서 다음 명령으로 라이브 시험을 실행한다.
 
 ```sh
