@@ -46,8 +46,12 @@ func ApplyIntent(plan model.ChangePlan, metadata Metadata, approval work.ID) (po
 }
 
 func (s *Service) Apply(ctx context.Context, request ApplyRequest) (ApplyResult, error) {
+	ctx, err := s.prepareRouteApply(ctx, request)
+	if err != nil {
+		return ApplyResult{}, err
+	}
 	var result ApplyResult
-	err := s.transact(ctx, request.Scope, request.RequestID, applyAction, func(ctx context.Context, tx ports.TenantTx, rows Rows) error {
+	err = s.transact(ctx, request.Scope, request.RequestID, applyAction, func(ctx context.Context, tx ports.TenantTx, rows Rows) error {
 		var err error
 		result, err = s.apply(ctx, tx, rows, request)
 		if err != nil {
@@ -65,6 +69,43 @@ func (s *Service) Apply(ctx context.Context, request ApplyRequest) (ApplyResult,
 		return ApplyResult{}, result.denial
 	}
 	return result, nil
+}
+
+// RouteApplyPreparation snapshots the ownership proof inside a short tenant transaction.
+type RouteApplyPreparation interface {
+	PrepareRouteApply(context.Context, ports.TenantTx, model.ChangePlan, Metadata) (func(context.Context) context.Context, error)
+}
+
+func (s *Service) prepareRouteApply(ctx context.Context, request ApplyRequest) (context.Context, error) {
+	preparer, ok := s.registry.(RouteApplyPreparation)
+	if !ok || request.Scope.Kind() != work.ScopeEnvironment {
+		return ctx, nil
+	}
+	var observe func(context.Context) context.Context
+	err := s.transact(ctx, request.Scope, request.RequestID, applyAction, func(ctx context.Context, tx ports.TenantTx, rows Rows) error {
+		plan, err := tx.Plans().GetForApply(ctx, request.PlanID)
+		if err != nil || plan.Action != "planRouteSet" || plan.BaseGeneration != 0 ||
+			(plan.Phase != model.PlanReady && plan.Phase != model.PlanAwaitingApproval) {
+			return nil
+		}
+		input, err := parseApply(s.key, request)
+		if err != nil {
+			return err
+		}
+		if err := s.loadApplication(ctx, tx, rows, &input); err != nil {
+			return err
+		}
+		input.now = s.clock.Now()
+		if input.checkCurrent() != nil {
+			return nil
+		}
+		observe, err = preparer.PrepareRouteApply(ctx, tx, input.plan, input.meta)
+		return err
+	})
+	if observe == nil || err != nil {
+		return ctx, err
+	}
+	return observe(ctx), nil
 }
 
 type application struct {

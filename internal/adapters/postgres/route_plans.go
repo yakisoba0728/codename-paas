@@ -248,6 +248,50 @@ func lockEnvironmentConfiguration(ctx context.Context, db *tenantTx) error {
 	return nil
 }
 
+type routeProofKey struct{}
+
+type observedRouteProof struct {
+	claim      ports.HostClaim
+	token      ports.PendingTXT
+	validUntil time.Time
+	err        error
+}
+
+const routeObservationTTL = 5 * time.Second
+
+func (s EdgeConfiguration) PrepareRouteApply(ctx context.Context, tx ports.TenantTx, plan model.ChangePlan,
+	meta plans.Metadata) (func(context.Context) context.Context, error) {
+	var input routeChangeInput
+	if err := json.Unmarshal(meta.Input, &input); err != nil {
+		return nil, errcode.REQ006
+	}
+	if input.Spec.DNS.Mode != "manual" || s.RouteTXT == nil {
+		return nil, nil
+	}
+	db := tx.(*tenantTx)
+	token, err := routeChallengeInTx(ctx, db, input.Spec.Host, false)
+	if err != nil {
+		return nil, err
+	}
+	claim := routeClaim(plan.Scope, meta.Resource.Resource.ID, input.Spec.Host)
+	return func(ctx context.Context) context.Context {
+		probe, cancel := context.WithTimeout(ctx, routeObservationTTL)
+		defer cancel()
+		err := s.RouteTXT(probe, claim, token, time.Now().UTC())
+		if err == nil && probe.Err() != nil {
+			err = errcode.ROUTE002
+		}
+		return context.WithValue(ctx, routeProofKey{}, observedRouteProof{
+			claim: claim, token: token, validUntil: time.Now().Add(routeObservationTTL), err: err,
+		})
+	}, nil
+}
+
+func routeClaim(ref model.ScopeRef, target work.ID, host string) ports.HostClaim {
+	return ports.HostClaim{Host: runtime.ApprovedHostname(host), Route: target, Organization: ref.OrganizationID,
+		Installation: ref.InstallationID}
+}
+
 func (s EdgeConfiguration) applyRouteSet(ctx context.Context, tx ports.TenantTx, plan model.ChangePlan) error {
 	db, meta, input, err := configurationInput[routeChangeInput](ctx, s, tx, plan)
 	if err != nil {
@@ -269,7 +313,7 @@ func (s EdgeConfiguration) applyRouteSet(ctx context.Context, tx ports.TenantTx,
 		return errcode.PLAN003
 	}
 	if state.subject.Generation == 0 {
-		return s.createApprovedRoute(ctx, db, target, input, state)
+		return createApprovedRoute(ctx, db, target, input, state)
 	}
 	if s.RouteWork != nil && simpleManualRoute(input, state.subject) {
 		return configurationWrite(db.queries.ApplyManualEdgeRoute(ctx, sqlgen.ApplyManualEdgeRouteParams{
@@ -293,20 +337,20 @@ func stageRouteSet(ctx context.Context, db *tenantTx, plan model.PlanID, target 
 	return configurationWrite(db.queries.StageApprovedRouteChange(ctx, params))
 }
 
-func (s EdgeConfiguration) createApprovedRoute(ctx context.Context, db *tenantTx, target work.ID, input routeChangeInput, state routePlanState) error {
+func createApprovedRoute(ctx context.Context, db *tenantTx, target work.ID, input routeChangeInput, state routePlanState) error {
 	ref, spec := db.session.scope.Ref(), input.Spec
-	claim := ports.HostClaim{Host: runtime.ApprovedHostname(spec.Host), Route: target, Organization: ref.OrganizationID,
-		Installation: ref.InstallationID}
+	claim := routeClaim(ref, target, spec.Host)
 	binding := routeHostBinding{db}
 	if current, err := binding.Lookup(ctx, claim.Host); err != nil || current != (ports.HostClaim{}) {
 		return errcode.New(errcode.ROUTE001, err)
 	}
 	if spec.DNS.Mode == "manual" {
-		if s.RouteTXT == nil {
+		proof, _ := ctx.Value(routeProofKey{}).(observedRouteProof)
+		if proof.claim != claim || proof.token != state.token || !time.Now().Before(proof.validUntil) {
 			return errcode.ROUTE002
 		}
-		if err := s.RouteTXT(ctx, claim, state.token, time.Now().UTC()); err != nil {
-			return err
+		if proof.err != nil {
+			return proof.err
 		}
 	}
 	if err := binding.Reserve(ctx, claim, state.token); err != nil {

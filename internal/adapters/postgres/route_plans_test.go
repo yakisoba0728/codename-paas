@@ -32,13 +32,22 @@ func TestRoutePlansInTenant(t *testing.T) {
 	defer key.Destroy()
 	backend, err := NewIdentityStore(api, ref.InstallationID, key)
 	requireOK(t, err)
+	_, probe := openFixture(t, API)
 	var observed ports.PendingTXT
 	allow := false
-	config := EdgeConfiguration{RouteTXT: func(_ context.Context, claim ports.HostClaim, token ports.PendingTXT, at time.Time) error {
+	config := EdgeConfiguration{RouteTXT: func(ctx context.Context, claim ports.HostClaim, token ports.PendingTXT, at time.Time) error {
 		if !allow || claim.Host != "reviewed.example.test" || token != observed || !at.Before(token.ExpiresAt) {
 			return errcode.ROUTE002
 		}
-		return nil
+		return probe.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+			db := tx.(*tenantTx)
+			var locked bool
+			if err := db.raw.QueryRow(ctx, `SELECT true FROM environments WHERE org_id=$1 AND project_id=$2 AND id=$3 FOR UPDATE NOWAIT`,
+				db.org(), postgresID(ref.ProjectID), postgresID(ref.EnvironmentID)).Scan(&locked); err != nil {
+				t.Errorf("DNS lookup ran while the environment was locked: %v", err)
+			}
+			return nil
+		})
 	}}
 	config.Plans = NewPlanStore(backend, config.Evaluate)
 	service, err := plans.New(backend, config.Plans, config, backend, clock.Real{}, id.Random{},
