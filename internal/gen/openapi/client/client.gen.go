@@ -145,6 +145,27 @@ func (e AccessStatusManagementTlsTermination) Valid() bool {
 	}
 }
 
+// Defines values for AccessStatusWriteLockReason.
+const (
+	AccessStatusWriteLockReasonCpHistoryRegressed AccessStatusWriteLockReason = "cp-history-regressed"
+	AccessStatusWriteLockReasonRestore            AccessStatusWriteLockReason = "restore"
+	AccessStatusWriteLockReasonUpgradeFailed      AccessStatusWriteLockReason = "upgrade-failed"
+)
+
+// Valid indicates whether the value is a known member of the AccessStatusWriteLockReason enum.
+func (e AccessStatusWriteLockReason) Valid() bool {
+	switch e {
+	case AccessStatusWriteLockReasonCpHistoryRegressed:
+		return true
+	case AccessStatusWriteLockReasonRestore:
+		return true
+	case AccessStatusWriteLockReasonUpgradeFailed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentKind.
 const (
 	AgentKindAgent AgentKind = "Agent"
@@ -1212,28 +1233,28 @@ func (e OperationPhase) Valid() bool {
 
 // Defines values for OperationStatusReason.
 const (
-	AiDisabled         OperationStatusReason = "ai-disabled"
-	CpHistoryRegressed OperationStatusReason = "cp-history-regressed"
-	PolicyChanged      OperationStatusReason = "policy-changed"
-	PrincipalRevoked   OperationStatusReason = "principal-revoked"
-	ResultUnknown      OperationStatusReason = "result-unknown"
-	RiskEscalated      OperationStatusReason = "risk-escalated"
+	OperationStatusReasonAiDisabled         OperationStatusReason = "ai-disabled"
+	OperationStatusReasonCpHistoryRegressed OperationStatusReason = "cp-history-regressed"
+	OperationStatusReasonPolicyChanged      OperationStatusReason = "policy-changed"
+	OperationStatusReasonPrincipalRevoked   OperationStatusReason = "principal-revoked"
+	OperationStatusReasonResultUnknown      OperationStatusReason = "result-unknown"
+	OperationStatusReasonRiskEscalated      OperationStatusReason = "risk-escalated"
 )
 
 // Valid indicates whether the value is a known member of the OperationStatusReason enum.
 func (e OperationStatusReason) Valid() bool {
 	switch e {
-	case AiDisabled:
+	case OperationStatusReasonAiDisabled:
 		return true
-	case CpHistoryRegressed:
+	case OperationStatusReasonCpHistoryRegressed:
 		return true
-	case PolicyChanged:
+	case OperationStatusReasonPolicyChanged:
 		return true
-	case PrincipalRevoked:
+	case OperationStatusReasonPrincipalRevoked:
 		return true
-	case ResultUnknown:
+	case OperationStatusReasonResultUnknown:
 		return true
-	case RiskEscalated:
+	case OperationStatusReasonRiskEscalated:
 		return true
 	default:
 		return false
@@ -2776,6 +2797,7 @@ type APIVersion string
 type AccessStatus struct {
 	AccessProfile            AccessStatusAccessProfile            `json:"accessProfile"`
 	AdminMfaConfigured       bool                                 `json:"adminMfaConfigured"`
+	AvailableVersion         *string                              `json:"availableVersion,omitempty"`
 	DrEvidenceConfigured     *bool                                `json:"drEvidenceConfigured,omitempty"`
 	IsolationProfile         AccessStatusIsolationProfile         `json:"isolationProfile"`
 	ListenAddresses          []string                             `json:"listenAddresses"`
@@ -2783,10 +2805,12 @@ type AccessStatus struct {
 	LoginRateLimitEnabled    bool                                 `json:"loginRateLimitEnabled"`
 	ManagementOrigin         string                               `json:"managementOrigin"`
 	ManagementTlsTermination AccessStatusManagementTlsTermination `json:"managementTlsTermination"`
+	MinSafeVersion           *string                              `json:"minSafeVersion,omitempty"`
 	OpenTailnetAccepted      *bool                                `json:"openTailnetAccepted,omitempty"`
 	PublicExposure           bool                                 `json:"publicExposure"`
 	RestoreLocked            *bool                                `json:"restoreLocked,omitempty"`
 	UpgradeFailureLocked     *bool                                `json:"upgradeFailureLocked,omitempty"`
+	WriteLockReason          *AccessStatusWriteLockReason         `json:"writeLockReason,omitempty"`
 }
 
 // AccessStatusAccessProfile defines model for AccessStatus.AccessProfile.
@@ -2797,6 +2821,9 @@ type AccessStatusIsolationProfile string
 
 // AccessStatusManagementTlsTermination defines model for AccessStatus.ManagementTlsTermination.
 type AccessStatusManagementTlsTermination string
+
+// AccessStatusWriteLockReason defines model for AccessStatus.WriteLockReason.
+type AccessStatusWriteLockReason string
 
 // Agent defines model for Agent.
 type Agent struct {

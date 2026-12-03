@@ -1,0 +1,14 @@
+[Unit]
+Description=Verify Codename release notice
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/codename/upgrade.json
+
+[Service]
+Type=oneshot
+User=root
+UMask=0022
+RuntimeDirectory=codename-upgrade
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/local/bin/codename-server upgrade --check

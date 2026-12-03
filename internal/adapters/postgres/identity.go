@@ -104,6 +104,9 @@ type InstallationAccess struct {
 	Ready                bool
 	AdminMFA             bool
 	DREvidenceConfigured bool
+	RestoreLocked        bool
+	UpgradeFailureLocked bool
+	HistoryRegressed     bool
 }
 
 func (s *IdentityStore) Access(ctx context.Context) (access InstallationAccess, err error) {
@@ -113,7 +116,8 @@ func (s *IdentityStore) Access(ctx context.Context) (access InstallationAccess, 
 			return databaseError("could not read installation configuration", err)
 		}
 		access = InstallationAccess{Profile: state.AccessProfile, Isolation: state.IsolationProfile,
-			Origin: state.ManagementOrigin, Ready: state.BootstrappedAt.Valid}
+			Origin: state.ManagementOrigin, Ready: state.BootstrappedAt.Valid, RestoreLocked: state.RestoreLocked,
+			UpgradeFailureLocked: state.UpgradeFailedLocked, HistoryRegressed: state.HistoryRegressed}
 		access.DREvidenceConfigured, err = rows.q.CheckpointEvidenceConfigured(ctx, postgresID(s.installation))
 		if err != nil {
 			return databaseError("could not read checkpoint verification status", err)
@@ -295,6 +299,9 @@ func (r *identityRows) ConsumeBootstrapToken(ctx context.Context, mac work.Diges
 }
 
 func (r *identityRows) InsertLoginChallenge(ctx context.Context, challenge identity.LoginChallenge) error {
+	if err := requireUpgradeWrites(ctx, r.q, r.owner.installation); err != nil {
+		return err
+	}
 	challengeID := work.ID(challenge.ID)
 	purpose := "login"
 	var packet []byte

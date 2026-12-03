@@ -15,9 +15,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	local "github.com/codename-dev/codename/internal/cp/local/bootstrap"
+	upgrade "github.com/codename-dev/codename/internal/cp/local/upgrade"
 	"github.com/codename-dev/codename/internal/cp/rest"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/model"
@@ -361,8 +363,11 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 func IdentityAPIDependencies(identityService *identity.Service, backend *postgres.IdentityStore, operator model.InstallAction) APIDependencies {
 	deps := rest.IdentityDependencies(identityService, backend, operator, func(ctx context.Context) (AccessState, error) {
 		state, err := backend.Access(ctx)
+		notice := upgrade.ReadNotice(upgrade.NoticePath, time.Now())
 		return AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA,
-			LoginRateLimitEnabled: identityService.LoginRateLimitEnabled(), DREvidenceConfigured: state.DREvidenceConfigured}, err
+			LoginRateLimitEnabled: identityService.LoginRateLimitEnabled(), DREvidenceConfigured: state.DREvidenceConfigured,
+			RestoreLocked: state.RestoreLocked, UpgradeFailureLocked: state.UpgradeFailureLocked, HistoryRegressed: state.HistoryRegressed,
+			AvailableVersion: notice.Version, MinSafeVersion: notice.MinSafeVersion}, err
 	})
 	deps.ReadOperation = func(ctx context.Context, principal ports.Principal, scope model.ScopeRef, application, operation work.ID) (rest.OperationView, error) {
 		value, detail, err := backend.ReadOperation(ctx, principal, scope, application, operation)

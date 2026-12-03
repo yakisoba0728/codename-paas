@@ -19,6 +19,9 @@ var errUsage = errors.New(usage)
 
 // Run validates the outbound gateway origin before entering the agent lifecycle.
 func Run(ctx context.Context, args []string, output io.Writer) int {
+	if len(args) > 0 && args[0] == "upgrade" {
+		return runAgentUpgrade(ctx, args[1:], output)
+	}
 	if err := validateConfiguration(args); errors.Is(err, flag.ErrHelp) {
 		_, _ = fmt.Fprintln(output, usage)
 		return 0

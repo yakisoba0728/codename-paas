@@ -29,7 +29,9 @@ SELECT set_config('app.lookup_mac', sqlc.arg(mac)::bytea::text, true);
 SELECT pg_advisory_xact_lock(hashtextextended('bootstrap/' || sqlc.arg(installation_id)::uuid::text, 0));
 
 -- name: IdentityInstallation :one
-SELECT access_profile, isolation_profile, management_origin, bootstrapped_at
+SELECT access_profile, isolation_profile, management_origin, bootstrapped_at,
+    restore_locked, upgrade_failed_locked,
+    (issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed')::boolean AS history_regressed
 FROM installations WHERE id = $1;
 
 -- name: LockTrustGeneration :one

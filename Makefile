@@ -39,7 +39,7 @@ test-k3s-host: ## 보호 후보의 실제 호스트 제한 자격·Gateway 적�
 test-providers: ## PROVIDER_MODE=mock이 기본. live는 보호된 야간/RC 시험 전용
 test-regression: ## SEC-REQ·주입 코퍼스·합성 카나리·경쟁 회귀
 test-e2e: ## API·CLI·MCP 실제 프로세스, 지원 경계 및 부하 증거
-test-upgrade-restore: ## 이전 아티팩트 업그레이드와 새 CP 복원·재신뢰
+test-upgrade-restore: ## 업그레이드 서명·실패 잠금·호환 복귀와 UP-INV-06 DinD 리허설
 ci-pr: ## PR 공통 게이트, 참조 환경 스모크와 후보 증거
 ci-round: ## IR=0 공통 게이트와 IR=1..6 회차별 누적 통합 시험
 ci-nightly: ## 보호된 VM·실계정 공급자·장애 순환과 증거
