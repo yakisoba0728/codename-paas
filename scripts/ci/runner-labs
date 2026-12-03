@@ -116,6 +116,7 @@ if [[ $actual != "$docker_version" || -n $volume_tmpfs ]]; then
         fi
         mkdir -p "$tmp/data/volumes"
         "${sudo_cmd[@]}" mount -t tmpfs -o "size=$volume_bytes,mode=0700" tmpfs "$tmp/data/volumes"
+        export CODENAME_K3S_TMPFS_BYTES=$volume_bytes
         printf '일회용 k3s Docker 볼륨 tmpfs 한도 %s bytes\n' "$volume_bytes"
     fi
     "${sudo_cmd[@]}" ip link add cn-runquill0 type bridge
