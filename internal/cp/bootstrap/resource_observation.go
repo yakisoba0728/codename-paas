@@ -18,8 +18,8 @@ type resourceObservationRows interface {
 	RecordResourceObservation(context.Context, runtime.ResourceReport, runtime.SignedResourceReport, func([32]byte) bool) error
 }
 
-// recordResourceObservationFrame keeps the signing input and node signature of a connector
-// report so the signer can verify the observed revision without trusting this worker.
+// recordResourceObservationFrame keeps the signing input and node signature of a node
+// report so the signer can verify the observed state without trusting this worker.
 func recordResourceObservationFrame(ctx context.Context, tx ports.TenantTx, payload []byte) error {
 	report := new(agentwire.Observation)
 	if agentwire.Decode(payload, report) != nil {

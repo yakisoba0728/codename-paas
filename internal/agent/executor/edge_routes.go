@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -37,14 +38,21 @@ func (e EdgeRoutes) Observe(ctx context.Context, target runtime.TargetRef, resou
 		return runtime.Observation{}, err
 	}
 	renderer := e.Renderer
-	if renderer == nil {
-		renderer = e.Tunnel
+	if e.Tunnel != nil {
+		known, err := e.Tunnel.LastKnownRoute(ctx, resource.ID)
+		if err != nil {
+			return runtime.Observation{}, err
+		}
+		if known.Resource == resource || renderer == nil {
+			renderer = e.Tunnel
+		}
 	}
 	seen, err := renderer.Observe(ctx, resource)
 	if err != nil {
 		return runtime.Observation{}, err
 	}
-	return runtime.Observation{Resource: resource, Target: target, Ready: !seen.ReadyAt.IsZero(), ObservedAt: seen.ReadyAt}, nil
+	return runtime.Observation{Resource: seen.Resource, Target: target, Edge: &seen,
+		Ready: !seen.ReadyAt.IsZero(), ObservedAt: time.Now().UTC()}, nil
 }
 
 func (e EdgeRoutes) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope) (runtime.Receipt, error) {

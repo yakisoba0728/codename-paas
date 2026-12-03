@@ -78,8 +78,7 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	runner.Journal = local
 	engine := executor.Executor{Journal: local, Bind: bind, Runtime: components.Executor}
 	runner.Actions = map[work.ActionKind]workcodec.ActionRequirement{action: {Version: "0.1.0"}}
-	_, edgeRoutes := components.Executor.(executor.EdgeRoutes)
-	if edgeRoutes {
+	if _, ok := components.Executor.(executor.EdgeRoutes); ok {
 		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.EdgeRouteCapability)
 		runner.Actions[work.ActionApplyRoute] = workcodec.EdgeRouteRequirement()
 	}
@@ -100,9 +99,7 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	}
 	runner.Executor = engine
 	components.session = &configuredSession{runner: runner, pins: pins}
-	// The edge gateway accepts the signed route work receipts. It does not
-	// have an inbox for unsolicited edge resource observations.
-	if config.Role != work.RoleBuilder && !edgeRoutes {
+	if config.Role != work.RoleBuilder {
 		components.session.reports = runtimeReportSource{local, components.Executor, config.Target}
 	}
 	return components, nil

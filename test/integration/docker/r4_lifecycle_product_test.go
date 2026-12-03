@@ -52,6 +52,7 @@ func TestR4ProductDockerLifecycle(t *testing.T) {
 	f.assertR4ReadinessWindow(appID, firstDeploy, minReadySeconds)
 	f.assertR4Serving(engine, appID, placement, firstDeploy, firstRev.String(), first)
 	f.assertR4Shifts(edge, firstDeploy, 2)
+	edgeSession := f.assertR4RouteObservation(edge, firstDeploy, r4EdgeRoute, 2)
 	if retired := f.r4Retirements(firstDeploy); len(retired) != 0 {
 		t.Fatalf("a first deployment has nothing to retire: %v", retired)
 	}
@@ -74,6 +75,9 @@ func TestR4ProductDockerLifecycle(t *testing.T) {
 	f.waitR4Rollout(rollbackID)
 	f.assertR4Serving(engine, appID, placement, rollbackID, firstRev.String(), first)
 	f.assertR4Shifts(edge, rollbackID, 4)
+	if current := f.assertR4RouteObservation(edge, rollbackID, r4AliasRoute, 4); current != edgeSession {
+		t.Fatal("the dedicated edge session reconnected between signed observations")
+	}
 	f.assertR4Retired(rollbackID, secondRev.String())
 
 	f.assertR4RESTRestart(api, edge, engine, appPath, placement, rollbackID, firstRev, first)
@@ -147,7 +151,9 @@ func TestR4ProductDockerDisconnectedTunnelShift(t *testing.T) {
 	appID := work.ID(app.Metadata.Uid).String()
 	f.seedR4EdgeRoute(appID, r4EdgeRoute, r4EdgeHost)
 	firstOp, firstRev := api.deploy(app, intake, key, first)
-	f.waitR4Rollout(work.ID(firstOp.Metadata.Uid).String())
+	firstOperation := work.ID(firstOp.Metadata.Uid).String()
+	f.waitR4Rollout(firstOperation)
+	session := f.assertR4RouteObservation(edge, firstOperation, r4EdgeRoute, 2)
 
 	f.seedR4EdgeRoute(appID, r4TunnelRoute, r4TunnelHost)
 	f.seedR4Tunnel(r4TunnelRoute)
@@ -156,13 +162,17 @@ func TestR4ProductDockerDisconnectedTunnelShift(t *testing.T) {
 	f.connectR4Tunnel(r4TunnelRoute)
 	api.call(http.MethodGet, r4RESTEnv+"/applications/"+appID, nil, "", http.StatusOK, &app)
 	secondOp, _ := api.deploy(app, intake, key, second)
-	f.assertR4DisconnectedTunnel(edge, work.ID(secondOp.Metadata.Uid).String(), appID, firstRev)
+	secondOperation := work.ID(secondOp.Metadata.Uid).String()
+	f.assertR4DisconnectedTunnel(edge, secondOperation, appID, firstRev)
+	if next := f.assertR4RouteObservation(edge, secondOperation, r4EdgeRoute, 3); next != session {
+		t.Fatal("the edge reconnected between signed observations")
+	}
 	var runningOld bool
 	for _, item := range r4WorkloadContainers(t, engine) {
 		runningOld = runningOld || item.State == container.StateRunning &&
 			item.Labels["codename.example/revision"] == firstRev.String()
 	}
-	if !runningOld || len(f.r4Retirements(work.ID(secondOp.Metadata.Uid).String())) != 0 {
+	if !runningOld || len(f.r4Retirements(secondOperation)) != 0 {
 		t.Fatal("the disconnected tunnel let the previous workload retire")
 	}
 }

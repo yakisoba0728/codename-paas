@@ -76,6 +76,31 @@ func TestResourceObservationParsesOnlyOneBoundFreshResource(t *testing.T) {
 	}
 }
 
+func TestRouteObservationBindsTheAppliedWork(t *testing.T) {
+	now := time.Unix(1000, 0)
+	report := resourceObservationFixture(now)
+	item := report.Resources[0]
+	item.RouteGeneration = new(item.ResourceGeneration)
+	item.RevisionId = ""
+	seen, err := ParseResourceObservation(report, now)
+	want := runtime.AppliedResource{OperationID: work.ID{6}, Step: 1, Generation: 2, WorkDigest: work.Digest{5}}
+	if err != nil || seen.Route == nil || *seen.Route != want {
+		t.Fatalf("applied route = %+v, err = %v, want %+v", seen.Route, err, want)
+	}
+	for name, mutate := range map[string]func(*Observation){
+		"generation": func(r *Observation) { *r.Resources[0].RouteGeneration++ },
+		"operation":  func(r *Observation) { r.Resources[0].AppliedOperationId = "" },
+		"step":       func(r *Observation) { r.Resources[0].AppliedStep = nil },
+		"digest":     func(r *Observation) { r.Resources[0].AppliedWorkDigest = make([]byte, 32) },
+	} {
+		bad := workcodec.Clone(report)
+		mutate(bad)
+		if _, err := ParseResourceObservation(bad, now); !errors.Is(err, ErrFrame) {
+			t.Errorf("%s: malformed route report accepted: %v", name, err)
+		}
+	}
+}
+
 func TestResourceObservationFrameIsDistinctAndBounded(t *testing.T) {
 	report := resourceObservationFixture(time.Unix(1000, 0))
 	frame, err := ResourceObservationFrame(report)

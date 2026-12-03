@@ -25,15 +25,33 @@ JOIN agent_certificates c ON (c.org_id, c.agent_id) = (a.org_id, a.id)
 JOIN resource_fences f ON (f.org_id, f.target_id) = (a.org_id, a.target_id)
 WHERE a.org_id=$1 AND a.id=$2 AND f.resource_id=$3 AND f.resource_generation >= $4 AND p.active_session_id=$5
     AND (p.enrollment_generation, p.trust_generation) = (a.enrollment_generation, a.trust_generation)
-    AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL AND a.approved_roles @> ARRAY['cluster-connector']::agent_role[]
-    AND t.runtime='kubernetes' AND c.activated_at IS NOT NULL AND c.revoked_at IS NULL
+    AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL
+    AND (
+        (NOT $7::boolean AND t.runtime='kubernetes' AND a.approved_roles @> ARRAY['cluster-connector']::agent_role[])
+        OR ($7 AND t.runtime='docker' AND a.approved_roles=ARRAY['edge']::agent_role[] AND EXISTS (
+            SELECT FROM routes r
+            JOIN placement_groups g ON (g.org_id,g.id)=(r.org_id,r.selected_group_id)
+            JOIN step_signing_intents i ON (i.org_id,i.operation_id,i.step_no)=(r.org_id,$8,$9)
+            JOIN operations o ON (o.org_id,o.id)=(i.org_id,i.operation_id)
+            JOIN signed_envelopes signed ON (signed.org_id,signed.operation_id,signed.step_no,signed.sequence_no)
+                =(i.org_id,i.operation_id,i.step_no,i.sequence_no)
+            WHERE (r.org_id,r.id)=(a.org_id,$3)
+              AND r.route_generation >= $4 AND g.runtime='docker' AND o.scope_kind='environment'
+              AND EXISTS (SELECT ` + dockerGroupEdgeTargets + ` AND edge_target.id=t.id)
+              AND (o.project_id,o.environment_id,i.target_id,i.agent_id,i.resource_id)=(r.project_id,r.environment_id,t.id,a.id,r.id)
+              AND (i.enrollment_generation,i.trust_generation)=(a.enrollment_generation,a.trust_generation)
+              AND i.authorized_action='ApplyRoute' AND i.role='edge'
+              AND i.resource_generation=$4 AND i.work_digest=$10
+        ))
+    )
+    AND c.activated_at IS NOT NULL AND c.revoked_at IS NULL
     AND c.issued_at <= statement_timestamp() AND c.expires_at > statement_timestamp()
     AND install.id=$6 AND install.trust_generation=a.trust_generation
     AND NOT (install.restore_locked OR install.upgrade_failed_locked)
 ORDER BY c.issued_at DESC, c.serial DESC LIMIT 1`
 
 // One row per reported resource keeps the latest signed report. A resource keeps the
-// sequence it was first given, so a connector cannot grow the table beyond its fenced resources.
+// sequence it was first given, so a node cannot grow the table beyond its authorized resources.
 const saveResourceObservation = `
 INSERT INTO resource_observations (org_id, target_id, agent_id, observation_seq, observed_at, trust_generation, observation,
     report_counter, report_content_digest, report_digest, report_signing_bytes, report_key_id, report_signature)
@@ -48,7 +66,7 @@ SET observed_at=excluded.observed_at, trust_generation=excluded.trust_generation
     report_signing_bytes=excluded.report_signing_bytes, report_key_id=excluded.report_key_id, report_signature=excluded.report_signature
 WHERE resource_observations.observed_at < excluded.observed_at AND resource_observations.report_counter <= excluded.report_counter`
 
-// RecordResourceObservation stores a connector report after the caller's signature check
+// RecordResourceObservation stores a node report after the caller's signature check
 // passes against the identity key this transaction reads. Reports without authority are dropped.
 func (tx *tenantTx) RecordResourceObservation(ctx context.Context, report runtime.ResourceReport, signed runtime.SignedResourceReport,
 	verify func([32]byte) bool) error {
@@ -63,11 +81,16 @@ func (tx *tenantTx) RecordResourceObservation(ctx context.Context, report runtim
 	if err := lockAgentReceipts(ctx, tx.raw, tx.session.scope.Ref().OrganizationID, report.Agent); err != nil {
 		return err
 	}
+	var applied runtime.AppliedResource
+	if report.Route != nil {
+		applied = *report.Route
+	}
 	var target pgtype.UUID
 	var trust int64
 	var der, fingerprint []byte
 	err := tx.raw.QueryRow(ctx, resourceObservationAuthority, tx.org(), postgresID(report.Agent), postgresID(report.Resource),
-		signedStepGeneration(uint64(report.Generation)), postgresID(report.Session), postgresID(tx.store.installation)).
+		signedStepGeneration(uint64(report.Generation)), postgresID(report.Session), postgresID(tx.store.installation),
+		report.Route != nil, postgresID(applied.OperationID), signedStepNumber(uint32(applied.Step)), applied.WorkDigest[:]).
 		Scan(&target, &trust, &der, &fingerprint)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
