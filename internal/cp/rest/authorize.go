@@ -1,0 +1,109 @@
+package rest
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/ports"
+)
+
+type Authorization struct {
+	Operation      string
+	Policy         string
+	OrganizationID string
+	Bearer         secretvalue.Value
+}
+
+type principalKey struct{}
+type setupKey struct{}
+type peerAddressKey struct{}
+
+func Principal(ctx context.Context) ports.Principal {
+	principal, _ := ctx.Value(principalKey{}).(ports.Principal)
+	return principal
+}
+
+func PeerAddress(ctx context.Context) string {
+	peer, _ := ctx.Value(peerAddressKey{}).(string)
+	return peer
+}
+
+func setupBearer(ctx context.Context) secretvalue.Value {
+	token, _ := ctx.Value(setupKey{}).(secretvalue.Value)
+	return token
+}
+
+func (s *strictServer) authorize(listener surface) server.StrictMiddlewareFunc {
+	return func(next server.StrictHandlerFunc, name string) server.StrictHandlerFunc {
+		return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+			op, ok := ctx.Value(operationKey{}).(operation)
+			if !ok || op.surface != listener || op.route.Operation.OperationID != name {
+				return nil, errcode.RES001
+			}
+			peer, _, _ := net.SplitHostPort(r.RemoteAddr)
+			ctx = context.WithValue(ctx, peerAddressKey{}, peer)
+			switch op.policy {
+			case "credentials", "login-proof", "local-operator":
+				return next(ctx, w, r, request)
+			}
+
+			token, err := bearer(r.Header)
+			if err != nil {
+				return nil, err
+			}
+			defer token.Destroy()
+			if op.policy == "local-setup" {
+				return next(context.WithValue(ctx, setupKey{}, token), w, r, request)
+			}
+			auth := Authorization{op.id, op.policy, chi.URLParam(r, "orgId"), token}
+			principal, err := s.authorizeHuman(ctx, auth)
+			if err != nil {
+				return nil, err
+			}
+			response, err := next(context.WithValue(ctx, principalKey{}, principal), w, r, request)
+			if auth.OrganizationID != "" {
+				err = hideDenied(err)
+			}
+			return response, err
+		}
+	}
+}
+
+func (s *strictServer) authorizeHuman(ctx context.Context, auth Authorization) (ports.Principal, error) {
+	principal, err := s.deps.Authorize(ctx, auth)
+	if err != nil {
+		return ports.Principal{}, hideDenied(err)
+	}
+	if !principal.Valid() || principal.Kind() != model.SubjectHuman {
+		return ports.Principal{}, errcode.AUTH001
+	}
+	return principal, nil
+}
+
+func hideDenied(err error) error {
+	if errcode.Of(err) == errcode.AUTH002 {
+		return errcode.RES001
+	}
+	return err
+}
+
+func bearer(header http.Header) (secretvalue.Value, error) {
+	values := header.Values("Authorization")
+	if len(values) != 1 {
+		return secretvalue.Value{}, errcode.AUTH001
+	}
+	scheme, token, ok := strings.Cut(values[0], " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" ||
+		strings.ContainsAny(token, " ,\t") {
+		return secretvalue.Value{}, errcode.AUTH001
+	}
+	return secretvalue.New([]byte(token)), nil
+}

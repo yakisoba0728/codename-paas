@@ -74,12 +74,13 @@ func TestTenantTx_CommitAndReuse(t *testing.T) {
 	ctx, store := openFixture(t, API)
 	before := idleBackend(t, ctx, store)
 	const inserted = "00000000-0000-4000-8000-0000000000c3"
-	err := store.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+	requestID := ports.RequestID{1}
+	err := store.InTenantTx(ports.WithRequestID(ctx, requestID), scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
 		session := tx.Session()
-		if session.Scope() != scopeA || session.PrincipalID() != scopeA.Subject().ID() || session.TraceID() != (ports.RequestID{}) {
+		if session.Scope() != scopeA || session.PrincipalID() != scopeA.Subject().ID() || session.TraceID() != requestID {
 			return errors.New("transaction scope metadata differs")
 		}
-		read, err := tx.(*tenantTx).organizationName(ctx)
+		read, err := tx.Organizations().OrganizationName(ctx)
 		if err != nil || read != "org-a" {
 			return fmt.Errorf("scoped organization = %q: %w", read, err)
 		}
@@ -146,7 +147,7 @@ func TestTenantTx_BoundSessionAndForeignKey(t *testing.T) {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("other tenant project visible: %w", err)
 		}
-		_, err = tx.(*tenantTx).projectName(ctx, ports.ID{})
+		_, err = tx.Projects().ProjectName(ctx, ports.ID{})
 		if !errors.Is(err, ErrTenantScope) {
 			return fmt.Errorf("invalid project ID accepted: %w", err)
 		}
@@ -251,7 +252,7 @@ func insertProject(ctx context.Context, tx ports.TenantTx, organization, project
 func checkProject(t *testing.T, ctx context.Context, store *Store, project, expected string) {
 	t.Helper()
 	err := store.InTenantTx(ctx, scopeA, ports.ReadOnly, func(ctx context.Context, tx ports.TenantTx) error {
-		name, err := tx.(*tenantTx).projectName(ctx, workID(project))
+		name, err := tx.Projects().ProjectName(ctx, workID(project))
 		if expected == "" && errors.Is(err, ErrNotFound) {
 			return nil
 		}

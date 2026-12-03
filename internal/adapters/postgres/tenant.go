@@ -23,13 +23,13 @@ var (
 
 type session struct {
 	scope ports.TenantScope
+	trace ports.RequestID
 }
 
 func (s session) Scope() ports.TenantScope     { return s.scope }
 func (s session) PrincipalID() ports.SubjectID { return s.scope.Subject().ID() }
 
-// The shared scope has no request ID carrier yet.
-func (s session) TraceID() ports.RequestID { return ports.RequestID{} }
+func (s session) TraceID() ports.RequestID { return s.trace }
 
 type tenantTx struct {
 	session session
@@ -60,7 +60,7 @@ func (store *Store) InTenantTx(ctx context.Context, scope ports.TenantScope, mod
 		if err := queries.SetTenantScope(ctx, binding); err != nil {
 			return databaseError("could not bind tenant scope", err)
 		}
-		return fn(ctx, &tenantTx{session: session{scope: scope}, queries: queries})
+		return fn(ctx, &tenantTx{session: session{scope: scope, trace: ports.RequestIDFromContext(ctx)}, queries: queries})
 	})
 }
 
@@ -122,12 +122,15 @@ func transactionOptions(mode ports.TxMode) (pgx.TxOptions, error) {
 
 func (tx *tenantTx) Session() ports.RLSSession { return tx.session }
 
-func (tx *tenantTx) organizationName(ctx context.Context) (string, error) {
+func (tx *tenantTx) Organizations() ports.OrganizationRows { return tx }
+func (tx *tenantTx) Projects() ports.ProjectRows           { return tx }
+
+func (tx *tenantTx) OrganizationName(ctx context.Context) (string, error) {
 	name, err := tx.queries.GetOrganizationName(ctx, postgresID(tx.session.scope.Ref().OrganizationID))
 	return name, rowError("could not read organization", err)
 }
 
-func (tx *tenantTx) projectName(ctx context.Context, id ports.ID) (string, error) {
+func (tx *tenantTx) ProjectName(ctx context.Context, id ports.ID) (string, error) {
 	ref := tx.session.scope.Ref()
 	if id == (ports.ID{}) {
 		return "", ErrTenantScope

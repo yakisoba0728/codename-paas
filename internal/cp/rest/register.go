@@ -1,0 +1,190 @@
+package rest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/routers"
+	"github.com/go-chi/chi/v5"
+
+	"github.com/codename-dev/codename/internal/cp/rest/middleware"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+)
+
+//go:generate go run ./internal/genexposure
+
+type surface uint8
+
+const (
+	management surface = iota + 1
+	unix
+	webhook
+)
+
+type exposure struct {
+	surface surface
+	id      string
+}
+
+type Routers struct {
+	management http.Handler
+	unix       http.Handler
+	webhook    http.Handler
+}
+
+func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error) {
+	origin, err := middleware.ManagementOrigin(config.ManagementOrigin)
+	if err != nil {
+		return nil, err
+	}
+	if err := deps.validate(); err != nil {
+		return nil, err
+	}
+	doc, err := server.GetSpec()
+	if err != nil {
+		return nil, err
+	}
+	if err := doc.Validate(ctx); err != nil {
+		return nil, err
+	}
+	operations, err := catalog(doc)
+	if err != nil {
+		return nil, err
+	}
+	service := &strictServer{config: config, deps: deps}
+	listeners := &Routers{}
+	listeners.management, err = register(service, service.authorize(management), management, origin, operations)
+	if err != nil {
+		return nil, err
+	}
+	listeners.unix, err = register(service, service.authorize(unix), unix, middleware.UnixOrigin(), operations)
+	if err != nil {
+		return nil, err
+	}
+	listeners.webhook, err = register(service, service.authorize(webhook), webhook, middleware.Origin{}, operations)
+	if err != nil {
+		return nil, err
+	}
+	return listeners, nil
+}
+
+type operation struct {
+	exposure
+	route  routers.Route
+	policy string
+}
+
+type routeKey struct{ method, path string }
+
+func catalog(doc *openapi3.T) (map[routeKey]operation, error) {
+	strict := reflect.TypeFor[server.StrictServerInterface]()
+	operations := make(map[routeKey]operation, len(exposedOperations))
+	for path, item := range doc.Paths.Map() {
+		for method, contract := range item.Operations() {
+			entry, ok := exposedOperations[contract.OperationID]
+			if !ok {
+				continue
+			}
+			policy, _ := contract.Extensions["x-codename-policy"].(string)
+			if err := checkExposure(entry, strict, contract, policy); err != nil {
+				return nil, fmt.Errorf("%s: %w", contract.OperationID, err)
+			}
+			route := routers.Route{Spec: doc, Path: path, PathItem: item, Method: method, Operation: contract}
+			operations[routeKey{method, path}] = operation{entry, route, policy}
+		}
+	}
+	if len(operations) != len(exposedOperations) {
+		return nil, errors.New("exposure does not match the OpenAPI operation catalog")
+	}
+	return operations, nil
+}
+
+func checkExposure(entry exposure, strict reflect.Type, contract *openapi3.Operation, policy string) error {
+	if _, ok := strict.MethodByName(contract.OperationID); !ok || contract.Extensions["x-stability"] != "alpha" || policy == "" {
+		return errors.New("exposure requires a generated strict handler, policy and alpha contract")
+	}
+	switch entry.surface {
+	case unix:
+		mcp, _ := contract.Extensions["x-codename-mcp"].(map[string]any)
+		if contract.Servers != nil && len(*contract.Servers) == 1 &&
+			(*contract.Servers)[0].URL == "http://unix.invalid" && mcp["exposure"] == "excluded" &&
+			(policy == "local-operator" || policy == "local-setup") {
+			return nil
+		}
+	case management:
+		if contract.Servers == nil && (policy == "human" || policy == "human-fresh-mfa" ||
+			policy == "credentials" || policy == "login-proof") {
+			return nil
+		}
+	case webhook:
+		return errors.New("webhook exposure requires a raw-body handler")
+	}
+	return errors.New("operation policy or server does not match the listener")
+}
+
+type operationKey struct{}
+
+func register(service server.StrictServerInterface, authorize server.StrictMiddlewareFunc, listener surface, origin middleware.Origin, operations map[routeKey]operation) (http.Handler, error) {
+	mux := chi.NewRouter()
+	mux.Use(requestMetadata)
+	mux.NotFound(notFound)
+	mux.MethodNotAllowed(notFound)
+
+	strict := server.NewStrictHandlerWithOptions(service, []server.StrictMiddlewareFunc{authorize}, server.StrictHTTPServerOptions{
+		RequestErrorHandlerFunc:  badRequest,
+		ResponseErrorHandlerFunc: writeProblem,
+	})
+	all := chi.NewRouter()
+	server.HandlerWithOptions(strict, server.ChiServerOptions{BaseRouter: all, ErrorHandlerFunc: badRequest})
+	registered := 0
+	err := chi.Walk(all, func(method, path string, handler http.Handler, wrapped ...func(http.Handler) http.Handler) error {
+		op, ok := operations[routeKey{method, path}]
+		if !ok || op.surface != listener {
+			return nil
+		}
+		if len(wrapped) != 0 {
+			return fmt.Errorf("generated route %s has unexpected middleware", op.route.Operation.OperationID)
+		}
+		mux.Method(method, path, boundary(origin, op, handler))
+		registered++
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, op := range operations {
+		if op.surface == listener {
+			registered--
+		}
+	}
+	if registered != 0 {
+		return nil, errors.New("exposed operation is missing a generated HTTP route")
+	}
+	return mux, nil
+}
+
+func boundary(origin middleware.Origin, op operation, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := origin.Check(r); err != nil {
+			writeProblem(w, r, err)
+			return
+		}
+		data, err := validateRequest(w, r, op)
+		if err != nil {
+			writeProblem(w, r, err)
+			return
+		}
+		defer clear(data)
+		ctx := context.WithValue(r.Context(), operationKey{}, op)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func notFound(w http.ResponseWriter, r *http.Request) {
+	writeProblem(w, r, errcode.RES001)
+}

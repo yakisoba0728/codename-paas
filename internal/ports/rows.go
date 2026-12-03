@@ -7,6 +7,14 @@ import (
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
+type OrganizationRows interface {
+	OrganizationName(context.Context) (string, error)
+}
+
+type ProjectRows interface {
+	ProjectName(context.Context, ID) (string, error)
+}
+
 type TrustRows interface {
 	TrustGeneration(context.Context) (work.Generation, error)
 }

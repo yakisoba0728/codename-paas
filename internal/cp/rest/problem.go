@@ -1,0 +1,52 @@
+package rest
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/id"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+)
+
+func requestMetadata(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestID, _ := (id.Random{}).New()
+		w.Header().Set("X-Request-Id", requestID.String())
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		ctx := ports.WithRequestID(r.Context(), ports.RequestID(requestID))
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func badRequest(w http.ResponseWriter, r *http.Request, _ error) {
+	writeProblem(w, r, errcode.REQ001)
+}
+
+func writeProblem(w http.ResponseWriter, r *http.Request, err error) {
+	requestID := work.ID(ports.RequestIDFromContext(r.Context()))
+	problem, _ := errcode.ToProblem(err, requestID.String())
+	if problem.Status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+	}
+	if problem.Status == http.StatusTooManyRequests || problem.Status == http.StatusServiceUnavailable {
+		var hint interface{ RetryAfter() time.Duration }
+		seconds := int64(1)
+		if errors.As(err, &hint) {
+			delay := hint.RetryAfter()
+			if delay > 0 {
+				seconds = 1 + int64((delay-1)/time.Second)
+			}
+		}
+		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(problem.Status)
+	_ = json.NewEncoder(w).Encode(problem)
+}

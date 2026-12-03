@@ -1,0 +1,109 @@
+package rest
+
+import (
+	"context"
+	"errors"
+
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/ports"
+)
+
+type Config struct {
+	ManagementOrigin string
+	AccessProfile    string
+	TLSTermination   string
+	IsolationProfile string
+	ListenAddress    string
+	ListenPort       int
+}
+
+type AccessState struct {
+	Ready                 bool
+	AdminMFAConfigured    bool
+	LoginRateLimitEnabled bool
+}
+
+type Dependencies struct {
+	ReadAccess        func(context.Context) (AccessState, error)
+	Authorize         func(context.Context, Authorization) (ports.Principal, error)
+	StartLogin        func(context.Context, server.LoginInput) (server.MFAChallenge, error)
+	FinishLogin       func(context.Context, server.MFAInput) (server.SessionIssued, error)
+	CreateToken       func(context.Context, server.CreateTokenRequestObject) (server.TokenIssued, error)
+	BootstrapBegin    func(context.Context, secretvalue.Value, server.BootstrapBegin) (server.BootstrapChallenge, error)
+	BootstrapComplete func(context.Context, secretvalue.Value, server.BootstrapComplete) (server.BootstrapResult, error)
+}
+
+func (d Dependencies) validate() error {
+	if d.ReadAccess == nil || d.Authorize == nil || d.StartLogin == nil || d.FinishLogin == nil ||
+		d.CreateToken == nil || d.BootstrapBegin == nil || d.BootstrapComplete == nil {
+		return errors.New("REST services are incomplete")
+	}
+	return nil
+}
+
+type strictServer struct {
+	server.UnexposedStrictServer
+	config Config
+	deps   Dependencies
+}
+
+var _ server.StrictServerInterface = (*strictServer)(nil)
+
+func (s *strictServer) accessStatus(state AccessState) server.AccessStatus {
+	return server.AccessStatus{
+		ManagementOrigin:         s.config.ManagementOrigin,
+		AccessProfile:            server.AccessStatusAccessProfile(s.config.AccessProfile),
+		PublicExposure:           s.config.AccessProfile == "public",
+		ListenAddresses:          []string{s.config.ListenAddress},
+		ListenPorts:              []int{s.config.ListenPort},
+		ManagementTlsTermination: server.AccessStatusManagementTlsTermination(s.config.TLSTermination),
+		IsolationProfile:         server.AccessStatusIsolationProfile(s.config.IsolationProfile),
+		AdminMfaConfigured:       state.AdminMFAConfigured,
+		LoginRateLimitEnabled:    state.LoginRateLimitEnabled,
+	}
+}
+
+func (s *strictServer) getAccess(ctx context.Context, _ server.GetAccessRequestObject) (server.GetAccessResponseObject, error) {
+	state, err := s.deps.ReadAccess(ctx)
+	return server.GetAccess200JSONResponse{Body: s.accessStatus(state)}, err
+}
+
+func (s *strictServer) getOnboardingStatus(ctx context.Context, _ server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
+	state, err := s.deps.ReadAccess(ctx)
+	phase := server.OnboardingStatusPhasePending
+	if state.Ready {
+		phase = server.OnboardingStatusPhaseReady
+	}
+	return server.GetOnboardingStatus200JSONResponse{
+		Body: server.OnboardingStatus{Phase: phase, Access: s.accessStatus(state)},
+	}, err
+}
+
+func (s *strictServer) startLogin(ctx context.Context, request server.StartLoginRequestObject) (server.StartLoginResponseObject, error) {
+	body, err := s.deps.StartLogin(ctx, *request.Body)
+	body.PublicExposure = s.config.AccessProfile == "public"
+	return server.StartLogin200JSONResponse{Body: body}, err
+}
+
+func (s *strictServer) finishLogin(ctx context.Context, request server.FinishLoginRequestObject) (server.FinishLoginResponseObject, error) {
+	body, err := s.deps.FinishLogin(ctx, *request.Body)
+	body.PublicExposure = s.config.AccessProfile == "public"
+	return server.FinishLogin200JSONResponse{Body: body}, err
+}
+
+func (s *strictServer) createToken(ctx context.Context, request server.CreateTokenRequestObject) (server.CreateTokenResponseObject, error) {
+	body, err := s.deps.CreateToken(ctx, request)
+	body.PublicExposure = s.config.AccessProfile == "public"
+	return server.CreateToken201JSONResponse{Body: body}, err
+}
+
+func (s *strictServer) bootstrapBegin(ctx context.Context, request server.BootstrapBeginRequestObject) (server.BootstrapBeginResponseObject, error) {
+	body, err := s.deps.BootstrapBegin(ctx, setupBearer(ctx), *request.Body)
+	return server.BootstrapBegin200JSONResponse{Body: body}, err
+}
+
+func (s *strictServer) bootstrapComplete(ctx context.Context, request server.BootstrapCompleteRequestObject) (server.BootstrapCompleteResponseObject, error) {
+	body, err := s.deps.BootstrapComplete(ctx, setupBearer(ctx), *request.Body)
+	return server.BootstrapComplete200JSONResponse{Body: body}, err
+}
