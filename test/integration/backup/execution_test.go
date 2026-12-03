@@ -296,9 +296,11 @@ func TestRecoveryEmergencyCLI(t *testing.T) {
 		FROM codename.users WHERE account_name='restore-admin' RETURNING id`).Scan(&other))
 	seedEmergencyRevocableWork(t, ctx, admin, stale.Session)
 	must(t, service.LockImportedArchive(ctx, installation, 2))
+	assertCheckpointRestorePending(t, ctx, local, true)
 	keys := prepareEmergencyCLIKeys(t, ctx, admin, cli)
 	cli.run(t, ctx, 1, "continue", "--recovery-kit", "/tmp/restore-kit")
 	cli.stage(t, ctx, recovery.CheckpointUnavailable, "status")
+	assertCheckpointRestorePending(t, ctx, local, true)
 	t.Run("ProviderCredentialRevocationIsWriteOnce", func(t *testing.T) {
 		assertEmergencyProviderRevocationIsWriteOnce(t, ctx, recoveryDSN)
 	})
@@ -314,6 +316,7 @@ func TestRecoveryEmergencyCLI(t *testing.T) {
 	fence := []string{"continue", "--previous-cp-stopped", "--recovery-key", "/tmp/recovery-key",
 		"--node-ca", "/tmp/node-ca", "--work-key", "/tmp/work-key"}
 	cli.stage(t, ctx, recovery.AwaitingAdministrator, fence...)
+	assertCheckpointRestorePending(t, ctx, local, false)
 	verifyCommittedEmergencyFence(t, ctx, admin, keys)
 	newLogin := owner.loginAt(t, ctx, time.Now().Add(30*time.Second))
 	defer newLogin.Token.Destroy()
@@ -329,6 +332,16 @@ func TestRecoveryEmergencyCLI(t *testing.T) {
 	}
 	cli.stage(t, ctx, recovery.AwaitingUnlock, "continue")
 	cli.stage(t, ctx, recovery.Unlocked, "unlock", "--recovery-key", "/tmp/recovery-key")
+	assertCheckpointRestorePending(t, ctx, local, false)
+}
+
+func assertCheckpointRestorePending(t *testing.T, ctx context.Context, store *postgres.Store, want bool) {
+	t.Helper()
+	got, err := store.CheckpointRestorePending(ctx, installation)
+	must(t, err)
+	if got != want {
+		t.Fatalf("checkpoint verification pending: got %t, want %t", got, want)
+	}
 }
 
 func assertEmergencyProviderRevocationIsWriteOnce(t *testing.T, ctx context.Context, login string) {

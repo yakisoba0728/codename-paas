@@ -118,6 +118,7 @@ func TestCheckpointHandoverLiveMinIO(t *testing.T) {
 		t.Fatal("destination generation did not commit")
 	}
 	requireError(t, store.SaveCheckpointLocation(ctx, installation, newLocation, 1, "0000000000000003"), recovery.ErrCheckpoint)
+	assertCheckpointTransferBackupFailure(t, ctx, admin, store, worker)
 	checkBackupAfterCheckpointTransfer(t, ctx, admin, dsn, store, location)
 }
 
@@ -149,6 +150,20 @@ func assertCheckpointDestinationSubject(t *testing.T, ctx context.Context, admin
 	must(t, admin.QueryRow(ctx, check, prefix+(work.Digest{}).String(), installation).Scan(&rejected))
 	if !allowed || rejected {
 		t.Fatalf("destination subject validation: real=%t zero=%t", allowed, rejected)
+	}
+}
+
+func assertCheckpointTransferBackupFailure(t *testing.T, ctx context.Context, admin *pgx.Conn, local, worker *postgres.Store) {
+	t.Helper()
+	requireError(t, worker.AuditCheckpointTransferBackup(ctx, installation, work.Digest{}, work.Digest{}), recovery.ErrCheckpoint)
+	must(t, local.AuditCheckpointTransferBackup(ctx, installation, work.Digest{}, work.Digest{}))
+	var failed, published int
+	must(t, admin.QueryRow(ctx, `SELECT
+		count(*) FILTER (WHERE action='checkpoint-forced-backup-failed' AND safe_fields='{}'::jsonb),
+		count(*) FILTER (WHERE action='checkpoint-forced-backup')
+		FROM codename.installation_audit WHERE installation_id=$1`, installation).Scan(&failed, &published))
+	if failed != 1 || published != 0 {
+		t.Fatalf("forced checkpoint transfer backup audit: failures=%d successes=%d", failed, published)
 	}
 }
 
