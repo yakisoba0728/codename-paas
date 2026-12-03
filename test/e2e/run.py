@@ -127,13 +127,13 @@ class Suite:
             check(api_denied.stderr.strip() == b"api configuration is missing or invalid",
                   "설정 없는 API 역할의 실행 거부 누락")
             worker_denied = output([server, "--role", "worker"], env=env, expected=1)
-            check(worker_denied.stderr.strip() == b"worker secret key configuration is missing or invalid",
-                  "키 파일이 없는 worker 역할의 실행 거부 누락")
+            check(worker_denied.stderr.strip() == b"checkpoint worker startup or serving failed",
+                  "설정 없는 worker 역할의 실행 거부 누락")
             samples = {role: [lifecycle(server, ["--role", role], role, env) for _ in range(10)]
                        for role in ("gateway", "signer")}
             cp = {role: {"samples_s": values, "p90_s": nearest_rank(values, 90)} for role, values in samples.items()}
             cp["api"] = {"missing_config": "rejected", "configured_process_check": "api-process"}
-            cp["worker"] = {"missing_key_files": "rejected"}
+            cp["worker"] = {"missing_config": "rejected", "configured_process_check": "api-process"}
         agent_time = lifecycle(agent, ["--gateway", "https://127.0.0.1:1"], "agent", env, signal.SIGINT)
         version = output([self.binaries / "codename", "version", "-o", "json"], env=env)
         return {"scope": "binary-process-startup", "cp": cp, "agent_s": agent_time, "cli": json.loads(version.stdout)}
@@ -144,8 +144,11 @@ class Suite:
         nested = os.path.relpath(self.evidence / "api-process-evidence")
         env = dict(self.env, CI_EVIDENCE_ROOT=nested)
         code = command(["make", "test-migrations"], env, log, timeout=600)
-        check(not code and "--- PASS: TestPostgresMigrations/APIProcess (" in log.read_text(),
+        text = log.read_text()
+        check(not code and "--- PASS: TestPostgresMigrations/APIProcessWithoutSecretFiles (" in text,
               "실제 API 프로세스의 초기 승인·신원·작업·감사 검증 실패")
+        check("--- PASS: TestPostgresMigrations/WorkerProcessWithoutSecretFiles (" in text,
+              "키 파일 없이 기동한 worker 프로세스의 검증 실패")
         return {"log": log.name, "db_evidence": nested}
 
     def box(self, name):

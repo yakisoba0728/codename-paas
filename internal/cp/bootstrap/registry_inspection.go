@@ -97,11 +97,11 @@ func configuredRegistryWorker(ctx context.Context, store *postgres.Store, instal
 	if err != nil || endpoint.Path == "" {
 		return nil, err
 	}
-	return cpipc.StartRegistryInspection(ctx, endpoint, workerRegistryInspector(store, installation, keys.current.Load, egress.New()), keys.reload)
+	return cpipc.StartRegistryInspection(ctx, endpoint, workerRegistryInspector(store, installation, keys.current.Load, egress.New()), keys.ids, keys.reload)
 }
 
 func loadWorkerSecretKeys(ctx context.Context, store *postgres.Store, installation work.ID, keys *workerSecretKeys) error {
-	keys.record = func(ctx context.Context, ids map[ports.SecretPurpose]ports.SecretKeyIDs) error {
+	keys.record = func(ctx context.Context, ids map[ports.SecretPurpose]ports.SecretKeyIDs) ([]ports.SecretPurpose, error) {
 		return store.RecordStorageKeyHistory(ctx, installation, ids)
 	}
 	_, err := keys.reload(ctx)

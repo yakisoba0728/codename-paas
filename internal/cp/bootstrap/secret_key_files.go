@@ -31,18 +31,24 @@ type SecretKeyFiles struct {
 }
 
 func (f SecretKeyFiles) readWorker() (*secrets.StorageKeyring, []secrets.WrappedStorageKey, string, error) {
-	raw, masterErr := readSecretKeyFile(f.Master, f.WorkerUID, masterKeyLimit)
+	raw, data, err := f.readWorkerFiles()
 	defer clear(raw)
-	data, manifestErr := readSecretKeyFile(f.Manifest, f.WorkerUID, manifestKeyLimit)
 	defer clear(data)
-	if err := errors.Join(masterErr, manifestErr); err != nil {
+	if err != nil {
 		return nil, nil, "", err
 	}
 	return unlockWorkerManifest(raw, data)
 }
 
-// unlockWorkerManifest opens a manifest with the master key and derives the
-// master's public recipient.
+// readWorkerFiles reads the master key and manifest with the role file checks.
+func (f SecretKeyFiles) readWorkerFiles() ([]byte, []byte, error) {
+	raw, masterErr := readSecretKeyFile(f.Master, f.WorkerUID, masterKeyLimit)
+	data, manifestErr := readSecretKeyFile(f.Manifest, f.WorkerUID, manifestKeyLimit)
+	return raw, data, errors.Join(masterErr, manifestErr)
+}
+
+// unlockWorkerManifest opens a manifest whose every purpose is valid with the
+// master key and derives the master's public recipient.
 func unlockWorkerManifest(rawMaster, manifest []byte) (*secrets.StorageKeyring, []secrets.WrappedStorageKey, string, error) {
 	entries, err := ParseSecretKeyManifest(manifest)
 	if err != nil {

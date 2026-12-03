@@ -52,7 +52,7 @@ func validRoleOwners(api, worker int) bool {
 func (f SecretKeyFiles) Rotate(ctx context.Context, purpose ports.SecretPurpose, compromised bool) (active, retired string, err error) {
 	err = f.WithLock(func() error {
 		var rotateErr error
-		active, retired, rotateErr = f.rotate(ctx, purpose, compromised, f.workerKeyReader())
+		active, retired, rotateErr = f.rotate(ctx, purpose, compromised, f.workerKeys(reloadWorkerKeyIDs))
 		return rotateErr
 	})
 	return active, retired, err

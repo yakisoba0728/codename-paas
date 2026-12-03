@@ -5,9 +5,11 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -65,40 +67,79 @@ func TestRecipientAgreementDeniesOnlyAffectedPurpose(t *testing.T) {
 	}
 }
 
-func TestRecipientMonitorReportsWithoutAWrite(t *testing.T) {
+func TestRecipientMonitorAuditsEachStateChangeOnce(t *testing.T) {
 	public, private, err := secrets.GenerateMasterKey()
 	requireKeyTest(t, err)
 	defer private.Destroy()
 	keyID, err := secrets.StorageKeyID(public)
 	requireKeyTest(t, err)
-	keys, err := secrets.NewPublicKeyring(map[ports.SecretPurpose]string{"runtime": public})
+	recipients := make(map[ports.SecretPurpose]string)
+	for _, purpose := range ports.SecretPurposes() {
+		recipients[purpose] = public
+	}
+	keys, err := secrets.NewPublicKeyring(recipients)
 	requireKeyTest(t, err)
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		var remote atomic.Pointer[ports.SecretKeyIDs]
-		remote.Store(&ports.SecretKeyIDs{Active: keyID})
-		agreement := recipientAgreement{clock: clock.Real{},
-			read: func() (*secrets.StorageKeyring, error) { return keys, nil },
-			worker: func(context.Context, map[ports.SecretPurpose]string) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
-				return map[ports.SecretPurpose]ports.SecretKeyIDs{"runtime": *remote.Load()}, nil
-			},
-		}
-		reports := make(chan recipientState, 4)
-		go agreement.monitor(ctx, func(_ context.Context, _ ports.SecretPurpose, state recipientState) error {
-			reports <- state
-			return nil
+	for _, missing := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var readable atomic.Bool
+			readable.Store(!missing)
+			var runtime atomic.Pointer[ports.SecretKeyIDs]
+			runtime.Store(&ports.SecretKeyIDs{Active: keyID})
+			agreement := recipientAgreement{clock: clock.Real{},
+				read: func() (*secrets.StorageKeyring, error) {
+					if !readable.Load() {
+						return nil, errSecretKeyConfiguration
+					}
+					return keys, nil
+				},
+				worker: func(context.Context, map[ports.SecretPurpose]string) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+					ids := make(map[ports.SecretPurpose]ports.SecretKeyIDs)
+					for purpose := range recipients {
+						ids[purpose] = ports.SecretKeyIDs{Active: keyID}
+					}
+					ids["runtime"] = *runtime.Load()
+					return ids, nil
+				},
+			}
+			var mu sync.Mutex
+			reports := make(map[ports.SecretPurpose][]recipientState)
+			go agreement.monitor(ctx, func(_ context.Context, purpose ports.SecretPurpose, state recipientState) error {
+				mu.Lock()
+				defer mu.Unlock()
+				reports[purpose] = append(reports[purpose], state)
+				return nil
+			})
+			// Each step lands between two monitor checks, which repeat the same states in between.
+			time.Sleep(2*time.Minute + time.Second)
+			readable.Store(true)
+			time.Sleep(time.Minute)
+			runtime.Store(&ports.SecretKeyIDs{Active: "next", Retired: []string{keyID}})
+			time.Sleep(2 * time.Minute)
+			cancel()
+			synctest.Wait()
+			checkMonitorReports(t, reports, missing)
 		})
-		synctest.Wait()
-		remote.Store(&ports.SecretKeyIDs{Active: "next", Retired: []string{keyID}})
-		time.Sleep(time.Minute)
-		synctest.Wait()
-		time.Sleep(2 * time.Minute)
-		synctest.Wait()
-		if count := len(reports); count != 1 || <-reports != recipientRetired {
-			t.Fatalf("expected one retired-key warning, got %d reports", count)
+	}
+}
+
+// checkMonitorReports expects one row per state change: a missing file is
+// reported for every purpose and then its recovery, and runtime's retirement.
+func checkMonitorReports(t *testing.T, reports map[ports.SecretPurpose][]recipientState, missing bool) {
+	t.Helper()
+	for _, purpose := range ports.SecretPurposes() {
+		var want []recipientState
+		if missing {
+			want = []recipientState{recipientInvalid, recipientActive}
 		}
-	})
+		if purpose == "runtime" {
+			want = append(want, recipientRetired)
+		}
+		if !slices.Equal(reports[purpose], want) {
+			t.Fatalf("missing file %v: %s reported %v, want %v", missing, purpose, reports[purpose], want)
+		}
+	}
 }
 
 func TestRecipientRotationConfirmsWorkerBeforePublishing(t *testing.T) {
@@ -121,9 +162,11 @@ func TestRecipientRotationConfirmsWorkerBeforePublishing(t *testing.T) {
 	}
 	publish(oldPublic)
 	worker := &workerSecretKeys{}
+	_, err = worker.reload(t.Context())
+	requireKeyTest(t, err)
 	clock := &recipientTestClock{now: time.Now()}
 	agreement := recipientAgreement{clock: clock, read: func() (*secrets.StorageKeyring, error) { return readPublicRecipients(publicPath, false) }, worker: func(ctx context.Context, _ map[ports.SecretPurpose]string) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
-		return worker.reload(ctx)
+		return worker.ids(ctx)
 	}}
 	assertRecipient(t, &agreement, purpose, recipientActive, nil)
 	if err := confirmSecretKey(t.Context(), worker.reload, purpose, nextKey.KeyID, oldKey.KeyID); !errors.Is(err, cpipc.ErrDenied) {
@@ -150,9 +193,12 @@ func TestRecipientRotationConfirmsWorkerBeforePublishing(t *testing.T) {
 	clock.now = clock.now.Add(time.Minute)
 	assertRecipient(t, &agreement, purpose, recipientActive, nil)
 	writeKeyTest(t, listPath, marshalManifestTest(t, nextKey), 0o400)
-	if _, err := worker.reload(t.Context()); err == nil || worker.current.Load() == nil {
-		t.Fatal("worker acknowledged a dropped retired key or discarded the last readable keyring")
+	ids, err := worker.reload(t.Context())
+	if _, kept := ids[purpose]; err != nil || kept || worker.current.Load().KeyIDs()[purpose].Active != "" {
+		t.Fatalf("worker kept a purpose whose retired key was dropped: %v", err)
 	}
+	clock.now = clock.now.Add(time.Minute)
+	assertRecipient(t, &agreement, purpose, recipientMismatch, errcode.PLATFORM002)
 }
 
 func rotationKeyTest(t *testing.T, master string, purpose ports.SecretPurpose) (string, secrets.WrappedStorageKey) {
@@ -246,16 +292,16 @@ func TestCompromisedManifestRemainsReadable(t *testing.T) {
 			return worker.KeyIDs(), nil
 		}}
 	assertRecipient(t, agreement, "registry-pull", recipientCompromised, errcode.PLATFORM002)
-	if reported["registry-pull"] != old.KeyID {
-		t.Fatal("API did not report its active key IDs to the worker")
+	if reported == nil || len(reported) != 0 {
+		t.Fatal("API reported key IDs that it does not seal with")
 	}
 	reloads := &workerSecretKeys{}
 	_, err = reloads.reload(t.Context())
 	requireKeyTest(t, err)
 	old.State = secrets.StorageKeyRetired
 	writeKeyTest(t, listPath, marshalManifestTest(t, old, next), 0o400)
-	if _, err := reloads.reload(t.Context()); err == nil {
-		t.Fatal("worker reload cleared a compromised mark")
+	if ids, err := reloads.reload(t.Context()); err != nil || ids["registry-pull"].Active != "" || reloads.current.Load().KeyIDs()["registry-pull"].Active != "" {
+		t.Fatalf("worker reload accepted a cleared compromised mark: %v", err)
 	}
 	if classifyRecipient(next.KeyID, ids, false) != recipientActive {
 		t.Fatal("API did not distinguish the compromised recipient from the active recipient")
@@ -263,5 +309,93 @@ func TestCompromisedManifestRemainsReadable(t *testing.T) {
 	ids.Compromised = nil
 	if classifyRecipient(old.KeyID, ids, false) != recipientRetired {
 		t.Fatal("ordinary retired recipients must still seal with a warning")
+	}
+}
+
+// adoptionWorker stands in for the worker's key read: it keeps the key IDs that
+// the last API comparison sent and confirms an active key that matches them.
+type adoptionWorker struct {
+	ids      map[ports.SecretPurpose]ports.SecretKeyIDs
+	reported map[ports.SecretPurpose]string
+}
+
+func (w *adoptionWorker) read(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+	confirmed := maps.Clone(w.ids)
+	for purpose, id := range confirmed {
+		id.APIConfirmed = id.Active != "" && w.reported[purpose] == id.Active
+		confirmed[purpose] = id
+	}
+	return confirmed, nil
+}
+
+func TestCompromisedConfirmWaitsForAPIAdoption(t *testing.T) {
+	const purpose ports.SecretPurpose = "registry-pull"
+	oldPublic, oldPrivate, err := secrets.GenerateMasterKey()
+	requireKeyTest(t, err)
+	oldPrivate.Destroy()
+	newPublic, newPrivate, err := secrets.GenerateMasterKey()
+	requireKeyTest(t, err)
+	newPrivate.Destroy()
+	oldID, err := secrets.StorageKeyID(oldPublic)
+	requireKeyTest(t, err)
+	newID, err := secrets.StorageKeyID(newPublic)
+	requireKeyTest(t, err)
+	published := oldPublic
+	worker := &adoptionWorker{ids: map[ports.SecretPurpose]ports.SecretKeyIDs{purpose: {Active: oldID}}}
+	var fail error
+	var cancelCall context.CancelFunc
+	clk := &recipientTestClock{now: time.Now()}
+	agreement := &recipientAgreement{clock: clk,
+		read: func() (*secrets.StorageKeyring, error) {
+			return secrets.NewPublicKeyring(map[ports.SecretPurpose]string{purpose: published})
+		},
+		worker: func(_ context.Context, apiKeyIDs map[ports.SecretPurpose]string) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+			// The worker has read the request before the API sees the outcome.
+			worker.reported = apiKeyIDs
+			if cancelCall != nil {
+				cancelCall()
+			}
+			if fail != nil {
+				return nil, fail
+			}
+			return worker.ids, nil
+		}}
+	compare := func(ctx context.Context) {
+		clk.now = clk.now.Add(recipientCheckInterval)
+		agreement.current(ctx, false)
+	}
+	confirmed := func() bool {
+		read := checkCompromisedTransition(worker.read, purpose, oldID, true, true)
+		return confirmSecretKey(t.Context(), read, purpose, newID, oldID) == nil
+	}
+	compare(t.Context())
+	compare(t.Context())
+	worker.ids = map[ports.SecretPurpose]ports.SecretKeyIDs{purpose: {Active: newID, Retired: []string{oldID}, Compromised: []string{oldID}}}
+	published = newPublic
+
+	fail = cpipc.ErrUnavailable
+	compare(t.Context())
+	fail = nil
+	if confirmed() {
+		t.Fatal("confirmed after a comparison whose response the API lost")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancelCall = cancel
+	compare(ctx)
+	cancelCall = nil
+	if confirmed() {
+		t.Fatal("confirmed after a cancelled comparison")
+	}
+	compare(t.Context())
+	if confirmed() {
+		t.Fatal("confirmed in the comparison that adopted the new key, before the API used it")
+	}
+	keys, state, err := agreement.forPurpose(t.Context(), purpose)
+	if err != nil || state != recipientActive || keys.ActiveKeyIDs()[purpose] != newID {
+		t.Fatalf("API did not adopt the new key: %s, %v", state, err)
+	}
+	compare(t.Context())
+	if !confirmed() {
+		t.Fatal("confirmation failed after the API reported the adopted key")
 	}
 }

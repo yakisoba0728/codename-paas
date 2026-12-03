@@ -1,22 +1,11 @@
 package bootstrap
 
 import (
-	"context"
 	"crypto/rand"
-	json "encoding/json/v2"
 	"errors"
 	"os"
-	"os/user"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"syscall"
-	"time"
-
-	"github.com/codename-dev/codename/internal/platform/execargv"
-
-	"github.com/codename-dev/codename/internal/ports"
-	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
 // WithLock serializes rotation with local setup and backup key-file operations.
@@ -109,64 +98,4 @@ func writeKeyReplacement(file *os.File, uid int, data []byte) error {
 		return err
 	}
 	return file.Sync()
-}
-
-// The root command delegates only the public fingerprint request to the API UID.
-func (f SecretKeyFiles) workerKeyReader() cpipc.SecretKeyReader {
-	return func(ctx context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
-		cred, err := apiPeerCredentials(f.APIUID)
-		if err != nil {
-			return nil, cpipc.ErrConfig
-		}
-		executable, err := os.Executable()
-		if err != nil {
-			return nil, cpipc.ErrUnavailable
-		}
-		path := os.Getenv("CODENAME_REGISTRY_INSPECTION_SOCKET")
-		if path == "" {
-			path = "/run/codename/registry-inspection/worker.sock"
-		}
-		args := []string{"install", "read-secret-key-ids", path, strconv.Itoa(f.WorkerUID)}
-		program, err := execargv.Approve(execargv.Policy{Path: executable, Directory: "/", Timeout: 6 * time.Second,
-			MaxOutput: 512 << 10, AllowArgs: func(input []string) bool { return slices.Equal(args, input) }})
-		if err != nil {
-			return nil, cpipc.ErrConfig
-		}
-		result, err := program.RunAs(ctx, *cred, args...)
-		if err != nil {
-			return nil, cpipc.ErrUnavailable
-		}
-		var ids map[ports.SecretPurpose]ports.SecretKeyIDs
-		if json.Unmarshal(result.Stdout, &ids) != nil {
-			return nil, cpipc.ErrUnavailable
-		}
-		return ids, nil
-	}
-}
-
-func apiPeerCredentials(uid int) (*syscall.Credential, error) {
-	if uid <= 0 || uint64(uid) >= 1<<32-1 {
-		return nil, cpipc.ErrConfig
-	}
-	role, err := user.LookupId(strconv.Itoa(uid))
-	if err != nil {
-		return nil, err
-	}
-	gid, err := strconv.ParseUint(role.Gid, 10, 32)
-	if err != nil || gid == 0 {
-		return nil, cpipc.ErrConfig
-	}
-	names, err := role.GroupIds()
-	if err != nil {
-		return nil, err
-	}
-	var groups []uint32
-	for _, name := range names {
-		group, err := strconv.ParseUint(name, 10, 32)
-		if err != nil || group == 0 {
-			return nil, cpipc.ErrConfig
-		}
-		groups = append(groups, uint32(group))
-	}
-	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}, nil
 }

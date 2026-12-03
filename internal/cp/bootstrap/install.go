@@ -19,8 +19,8 @@ func runInstall(ctx context.Context, args []string, output io.Writer) int {
 			return runConfirmSecretKey(ctx, args[1:], output)
 		case "rotate-secret-key":
 			return runRotateSecretKey(ctx, args[1:], output)
-		case "read-secret-key-ids":
-			return runReadSecretKeyIDs(ctx, args[1:], output)
+		case readWorkerKeyIDs, reloadWorkerKeyIDs:
+			return runWorkerKeyIDs(ctx, args[0], args[1:], output)
 		}
 	}
 	if len(args) > 0 && args[0] == "rotate-db-logins" {

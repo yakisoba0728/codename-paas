@@ -11,36 +11,40 @@ import (
 )
 
 const (
-	inspectRegistry = "/v1/registry/inspect"
-	readSecretKeys  = "/v1/secrets/keys"
+	inspectRegistry  = "/v1/registry/inspect"
+	readSecretKeys   = "/v1/secrets/keys"
+	reloadSecretKeys = "/v1/secrets/keys/reload"
 )
 
 type RegistryInspector func(context.Context, ports.RegistryInspection) ([]string, error)
 
 type SecretKeyReader func(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error)
 
-// SecretKeyComparer sends the API's active key IDs with a worker key read.
+// SecretKeyComparer sends the key IDs the API seals with along with a worker key read.
 type SecretKeyComparer func(context.Context, map[ports.SecretPurpose]string) (map[ports.SecretPurpose]ports.SecretKeyIDs, error)
 
 type secretKeyRequest struct {
-	APIKeyIDs map[ports.SecretPurpose]string `json:"api_key_ids,omitempty"`
+	// APIKeyIDs replaces the recorded API key IDs. Reads without it keep them.
+	APIKeyIDs map[ports.SecretPurpose]string `json:"api_key_ids,omitzero"`
 }
 
-func StartRegistryInspection(ctx context.Context, endpoint Endpoint, inspect RegistryInspector, keys SecretKeyReader) (*Server, error) {
-	if inspect == nil || keys == nil {
+// StartRegistryInspection serves registry inspection and the worker's key IDs.
+// read reports the loaded IDs. reload rereads the key files first and is used
+// only by the local root rotation.
+func StartRegistryInspection(ctx context.Context, endpoint Endpoint, inspect RegistryInspector, read, reload SecretKeyReader) (*Server, error) {
+	if inspect == nil || read == nil || reload == nil {
 		return nil, ErrConfig
 	}
-	return serveWithRequestLimit(ctx, endpoint, registryInspectionHandlers(inspect, keys), maxBody, true)
+	return serveWithRequestLimit(ctx, endpoint, registryInspectionHandlers(inspect, read, reload), maxBody, true)
 }
 
 const registryCallsPerOrg = 4
 
-func registryInspectionHandlers(inspect RegistryInspector, keys SecretKeyReader) map[string]handler {
+func registryInspectionHandlers(inspect RegistryInspector, read, reload SecretKeyReader) map[string]handler {
 	var mu sync.Mutex
 	inFlight := make(map[work.ID]int)
 	count := 0
-	keySlot := make(chan struct{}, 1)
-	var adopted map[ports.SecretPurpose]string
+	keys := &secretKeyIDs{slot: make(chan struct{}, 1)}
 	return map[string]handler{
 		inspectRegistry: procedure(func(ctx context.Context, in ports.RegistryInspection) ([]string, error) {
 			if !in.Valid() {
@@ -66,28 +70,40 @@ func registryInspectionHandlers(inspect RegistryInspector, keys SecretKeyReader)
 			}()
 			return inspect(ctx, in)
 		}),
-		readSecretKeys: procedure(func(ctx context.Context, in secretKeyRequest) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
-			select {
-			case keySlot <- struct{}{}:
-				defer func() { <-keySlot }()
-			case <-ctx.Done():
-				return nil, ErrUnavailable
-			}
-			ids, err := keys(ctx)
-			if err != nil {
-				return nil, err
-			}
-			if in.APIKeyIDs != nil {
-				adopted = in.APIKeyIDs
-			}
-			confirmed := maps.Clone(ids)
-			for purpose, id := range confirmed {
-				id.APIConfirmed = id.Active != "" && adopted[purpose] == id.Active
-				confirmed[purpose] = id
-			}
-			return confirmed, nil
-		}),
+		readSecretKeys:   keys.handler(read),
+		reloadSecretKeys: keys.handler(reload),
 	}
+}
+
+// secretKeyIDs serves key ID requests one at a time and keeps the IDs the API
+// last reported, which mark the active keys it has adopted.
+type secretKeyIDs struct {
+	slot    chan struct{}
+	adopted map[ports.SecretPurpose]string
+}
+
+func (s *secretKeyIDs) handler(keys SecretKeyReader) handler {
+	return procedure(func(ctx context.Context, in secretKeyRequest) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+		select {
+		case s.slot <- struct{}{}:
+			defer func() { <-s.slot }()
+		case <-ctx.Done():
+			return nil, ErrUnavailable
+		}
+		ids, err := keys(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if in.APIKeyIDs != nil {
+			s.adopted = in.APIKeyIDs
+		}
+		confirmed := maps.Clone(ids)
+		for purpose, id := range confirmed {
+			id.APIConfirmed = id.Active != "" && s.adopted[purpose] == id.Active
+			confirmed[purpose] = id
+		}
+		return confirmed, nil
+	})
 }
 
 func NewRegistryInspector(endpoint Endpoint) (RegistryInspector, error) {
@@ -99,19 +115,28 @@ func NewRegistryInspector(endpoint Endpoint) (RegistryInspector, error) {
 	}, nil
 }
 
-// NewSecretKeyReader returns the worker's active and retired key IDs over role IPC.
+// NewSecretKeyReader returns the worker's loaded key IDs over role IPC.
 func NewSecretKeyReader(endpoint Endpoint) (SecretKeyReader, error) {
-	compare, err := NewSecretKeyComparer(endpoint)
-	if err != nil {
+	return newSecretKeyReader(endpoint, readSecretKeys)
+}
+
+// NewSecretKeyReloader asks the worker to reread its key files and returns the
+// key IDs it adopted.
+func NewSecretKeyReloader(endpoint Endpoint) (SecretKeyReader, error) {
+	return newSecretKeyReader(endpoint, reloadSecretKeys)
+}
+
+func newSecretKeyReader(endpoint Endpoint, method string) (SecretKeyReader, error) {
+	if err := endpoint.Validate(); err != nil {
 		return nil, err
 	}
 	return func(ctx context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
-		return compare(ctx, nil)
+		return call[secretKeyRequest, map[ports.SecretPurpose]ports.SecretKeyIDs](ctx, endpoint, method, secretKeyRequest{})
 	}, nil
 }
 
-// NewSecretKeyComparer reads the worker's key IDs and records the API's active
-// IDs so that later reads report whether the API has adopted each active key.
+// NewSecretKeyComparer reads the worker's key IDs and records the IDs the API
+// seals with, so that later reads report whether the API adopted each active key.
 func NewSecretKeyComparer(endpoint Endpoint) (SecretKeyComparer, error) {
 	if err := endpoint.Validate(); err != nil {
 		return nil, err
