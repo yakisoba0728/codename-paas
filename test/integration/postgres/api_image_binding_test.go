@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -32,7 +33,9 @@ type imageBinding struct {
 	*supplyFixture
 	signer                                        ed25519.PrivateKey
 	project, environment, server, group, registry work.ID
-	env                                           string
+	// web is the application the deployment declares, and revision the revision its deployment recorded.
+	web, revision work.ID
+	env           string
 }
 
 // TestPostgresImageBindingREST walks an image application from its declaration to an accepted deployment
@@ -53,6 +56,14 @@ func TestPostgresImageBindingREST(t *testing.T) {
 	})
 	b.declareEnvironment(t)
 	t.Run("DeploysFromRESTAlone", b.checkDeployment)
+	t.Run("RefusesUnmatchedImages", b.checkUnmatchedImages)
+	t.Run("HidesOtherOrganizations", b.checkOtherOrganization)
+	t.Run("KeepsBindingAndPinsDigest", b.checkPinnedDigest)
+	t.Run("RebindsAndRollsBack", b.checkRebinding)
+	t.Run("RefusesAccountChangeBeforeApply", b.checkAccountChangeBeforeApply)
+	t.Run("GuardsBoundAccount", b.checkBoundAccount)
+	t.Run("BindsUnboundApplication", b.checkUnboundApplication)
+	t.Run("LeavesGitApplications", b.checkGitApplication)
 }
 
 func (b *imageBinding) planned(t *testing.T, path string, body any) server.ChangePlan {
@@ -128,12 +139,26 @@ func declaration(kind, name string, spec map[string]any) map[string]any {
 }
 
 func imageApplication(name, image string, group work.ID) map[string]any {
+	return application(name, map[string]any{"image": image}, group)
+}
+
+func gitApplication(name, ref string, group work.ID) map[string]any {
+	return application(name, map[string]any{"git": map[string]any{"url": "https://github.com/example/" + name, "ref": ref}}, group)
+}
+
+func application(name string, source map[string]any, group work.ID) map[string]any {
 	return declaration("Application", name, map[string]any{
-		"source": map[string]any{"image": image},
+		"source": source,
 		"services": map[string]any{"web": map[string]any{"type": "web", "availability": "replicated",
 			"ports": []map[string]any{{"name": "http", "port": 8080, "protocol": "http"}}}},
 		"placements": []map[string]any{{"name": "default", "service": "web", "groupRef": group.String(), "replicas": 1}},
 	})
+}
+
+// newApplication plans an application the environment does not hold, without the diff call that would refuse the
+// documents first.
+func newApplication(name, image string, group work.ID) map[string]any {
+	return map[string]any{"documents": []any{imageApplication(name, image, group)}, "baseGenerations": map[string]int{"Application/" + name: 0}}
 }
 
 // specRequest gives the documents the base generations the server reports for them.
@@ -188,11 +213,71 @@ func (b *imageBinding) application(t *testing.T, name string) (work.ID, int64) {
 // requireBinding checks the columns the spec apply wrote: the matched account, and no source connection.
 func (b *imageBinding) requireBinding(t *testing.T, app, registry work.ID) {
 	t.Helper()
-	var bound, source *string
-	require(t, b.admin.QueryRow(b.ctx, "SELECT registry_id::text, source_id::text FROM codename.applications WHERE org_id=$1 AND id=$2",
-		b.org.String(), app.String()).Scan(&bound, &source))
-	if bound == nil || *bound != registry.String() || source != nil {
-		t.Fatalf("the application is bound to registry %v and source %v, want %s and none", bound, source, registry)
+	b.requireColumns(t, app, registry.String(), "")
+}
+
+// requireColumns checks the registry account and source connection an application row names, empty for none.
+func (b *imageBinding) requireColumns(t *testing.T, app work.ID, registry, source string) {
+	t.Helper()
+	var bound, connected string
+	require(t, b.admin.QueryRow(b.ctx, `SELECT coalesce(registry_id::text,''), coalesce(source_id::text,'')
+FROM codename.applications WHERE org_id=$1 AND id=$2`, b.org.String(), app.String()).Scan(&bound, &connected))
+	if bound != registry || connected != source {
+		t.Fatalf("application %s names registry %q and source %q, want %q and %q", app, bound, connected, registry, source)
+	}
+}
+
+// refused sends a request the server must refuse before it records a plan. It returns the problem without the
+// fields that name the request.
+func (b *imageBinding) refused(t *testing.T, path string, body any, status int, code string, fields ...string) map[string]any {
+	t.Helper()
+	before := b.planRows(t)
+	result := b.send(b.ctx, false, "POST", path, b.bearer, body, map[string]string{"Idempotency-Key": rand.Text()})
+	require(t, result.err)
+	var problem struct {
+		Code   string
+		Errors []server.FieldIssue
+	}
+	var shape map[string]any
+	require(t, json.Unmarshal(result.body, &problem))
+	require(t, json.Unmarshal(result.body, &shape))
+	issues := make([]string, 0, len(problem.Errors))
+	for _, issue := range problem.Errors {
+		issues = append(issues, issue.Code+" "+issue.Path)
+	}
+	want := make([]string, 0, len(fields))
+	for _, field := range fields {
+		want = append(want, code+" "+field)
+	}
+	if result.status != status || problem.Code != code || !slices.Equal(issues, want) {
+		t.Fatalf("POST %s: HTTP %d %s at %v, want %d %s at %v", path, result.status, problem.Code, issues, status, code, want)
+	}
+	if after := b.planRows(t); after != before {
+		t.Fatalf("POST %s changed change_plans, idempotency_keys and plan_index rows from %v to %v", path, before, after)
+	}
+	delete(shape, "requestId")
+	delete(shape, "instance")
+	return shape
+}
+
+// conflicted applies a plan the server must refuse at apply time.
+func (b *imageBinding) conflicted(t *testing.T, plan server.ChangePlan, code string) {
+	t.Helper()
+	var problem server.Problem
+	b.callHeaders(t, false, "POST", "/api/v1/change-plans/"+work.ID(plan.Metadata.Uid).String()+"/apply", b.bearer, map[string]any{},
+		map[string]string{"If-Match": `"` + plan.Status.Digest + `"`, "Idempotency-Key": rand.Text()}, 409, &problem)
+	if problem.Code != code {
+		t.Fatalf("applying plan %s failed with %s, want %s", work.ID(plan.Metadata.Uid), problem.Code, code)
+	}
+}
+
+// requireAbsent checks that no application of the name exists in the organization.
+func (b *imageBinding) requireAbsent(t *testing.T, name string) {
+	t.Helper()
+	var count int
+	require(t, b.admin.QueryRow(b.ctx, "SELECT count(*) FROM codename.applications WHERE org_id=$1 AND name=$2", b.org.String(), name).Scan(&count))
+	if count != 0 {
+		t.Fatalf("application %q exists after its plan was refused", name)
 	}
 }
 
@@ -217,6 +302,7 @@ func (b *imageBinding) checkDeployment(t *testing.T) {
 	b.requireAcceptedDeployment(t, work.ID(operation.Metadata.Uid))
 	revision := b.supplyRevision(t, work.ID(operation.Metadata.Uid), app, digest)
 	b.requireImmutableSpec(t, revision, app, image)
+	b.web, b.revision = app, revision
 }
 
 // requireAcceptedDeployment checks that the apply left the operation queued under the plan it approved, with the
@@ -251,7 +337,9 @@ func (b *imageBinding) supplyRevision(t *testing.T, operation, app work.ID, dige
 	actor, err := model.NewSubject(model.SubjectID(newFixtureID(t)), model.SubjectSystem)
 	require(t, err)
 	intake, err := b.store.NewSupplyIntake(b.installation, actor, id.Random{}, registry.OCIKeys(
-		func(work.ID, work.ID, work.Generation) (ed25519.PublicKey, bool) { return b.signer.Public().(ed25519.PublicKey), true }))
+		func(work.ID, work.ID, work.Generation) (ed25519.PublicKey, bool) {
+			return b.signer.Public().(ed25519.PublicKey), true
+		}))
 	require(t, err)
 	ref := ports.SupplyWorkRef{Organization: b.org, Operation: model.OperationID(operation), TrustGeneration: 1}
 	job, err := intake.Load(b.ctx, ref)
@@ -299,4 +387,154 @@ WHERE r.org_id=$1 AND r.id=$2 AND r.application_id=$3`, b.org.String(), revision
 		spec.Port != nil || spec.Repository != nil {
 		t.Fatalf("revision %s records %s", revision, stored)
 	}
+}
+
+// checkUnmatchedImages refuses, at the image field and before any plan exists, an image that no account of the
+// organization matches exactly and an image that is not in the canonical form.
+func (b *imageBinding) checkUnmatchedImages(t *testing.T) {
+	const field = "/documents/0/spec/source/image"
+	for _, image := range []string{
+		"registry.example.test/missing/app:v1", "registry.example.test/binding", "registry.example.test/binding/app/web",
+		"docker.io/library/nginx", "nginx", "nginx:latest", "library/nginx",
+		"https://registry.example.test/binding/app", "REGISTRY.example.test/binding/app", "registry.example.test:443/binding/app",
+		"user@registry.example.test/binding/app", "registry.example.test/binding/app/", "registry.example.test//binding/app",
+		"registry.example.test/binding/app:", " registry.example.test/binding/app", "registry.example.test/binding/app@sha256:1",
+	} {
+		b.refused(t, b.env+"/spec/plan", newApplication("refused", image, b.group), 422, "E-REQ-006", field)
+	}
+	bundle := map[string]any{"baseGenerations": map[string]int{"Application/refused": 0}, "bundle": map[string]any{
+		"documents": []any{imageApplication("refused", "registry.example.test/missing/app:v1", b.group)}, "requiredSecretKeys": []string{}}}
+	b.refused(t, b.env+"/imports/bundle/plan", bundle, 422, "E-REQ-006", "/bundle"+field)
+	b.requireAbsent(t, "refused")
+}
+
+// checkOtherOrganization answers an image that only another organization's account matches as it answers an image
+// that no account matches.
+func (b *imageBinding) checkOtherOrganization(t *testing.T) {
+	b.exec(t, "INSERT INTO codename.registry_accounts(org_id,id,name,origin,repository) VALUES ($1,$2,'elsewhere',$3,'elsewhere/app')",
+		b.other.String(), newFixtureID(t).String(), bindingOrigin)
+	const field = "/documents/0/spec/source/image"
+	elsewhere := b.refused(t, b.env+"/spec/plan", newApplication("hidden", "registry.example.test/elsewhere/app:v1", b.group), 422, "E-REQ-006", field)
+	nowhere := b.refused(t, b.env+"/spec/plan", newApplication("hidden", "registry.example.test/nowhere/app:v1", b.group), 422, "E-REQ-006", field)
+	if !reflect.DeepEqual(elsewhere, nowhere) {
+		t.Fatalf("an account of another organization changes the refusal from %v to %v", nowhere, elsewhere)
+	}
+}
+
+// checkPinnedDigest keeps the binding when only the tag or the digest changes. Once the image pins a digest, a
+// deployment plan must deploy that digest, whether it names an image or a recorded revision.
+func (b *imageBinding) checkPinnedDigest(t *testing.T) {
+	pinned := "sha256:" + work.Digest{2}.String()
+	for _, image := range []string{bindingImage + ":v2", bindingImage + "@" + pinned, bindingImage + ":v2@" + pinned} {
+		b.applySpec(t, imageApplication("web", image, b.group))
+		b.requireBinding(t, b.web, b.registry)
+	}
+	_, generation := b.application(t, "web")
+	path := b.env + "/applications/" + b.web.String() + "/releases/plan"
+	b.refused(t, path, map[string]any{"baseGeneration": generation, "oci": map[string]any{"digest": "sha256:" + work.Digest{1}.String()}}, 422, "E-REQ-006")
+	b.refused(t, path, map[string]any{"baseGeneration": generation, "revisionRef": b.revision.String()}, 422, "E-REQ-006")
+	b.planned(t, path, map[string]any{"baseGeneration": generation, "oci": map[string]any{"digest": pinned}})
+}
+
+// checkRebinding moves the application to another account. The submission of the previous account no longer
+// deploys, while rolling back to the revision recorded under it still does.
+func (b *imageBinding) checkRebinding(t *testing.T) {
+	next := b.registerRegistry(t, "binding-next", "binding/next")
+	b.applySpec(t, imageApplication("web", "registry.example.test/binding/next:v1", b.group))
+	b.requireBinding(t, b.web, next)
+	_, generation := b.application(t, "web")
+	path := b.env + "/applications/" + b.web.String()
+	submitted := "sha256:" + work.Digest{1}.String()
+	b.refused(t, path+"/artifacts/plan", map[string]any{"digest": submitted, "registryRef": b.registry.String(), "baseGeneration": generation},
+		404, "E-RES-001")
+	b.refused(t, path+"/releases/plan", map[string]any{"baseGeneration": generation,
+		"oci": map[string]any{"digest": submitted, "registryRef": b.registry.String()}}, 422, "E-RUN-002")
+	// A placement records its healthy revision when the worker sees the rollout converge, which no REST call does.
+	var placement work.ID
+	require(t, b.admin.QueryRow(b.ctx, `INSERT INTO codename.release_placement_states
+  (org_id,project_id,environment_id,application_id,placement_id,last_healthy_revision_id)
+SELECT org_id,project_id,environment_id,application_id,id,$3 FROM codename.placements WHERE org_id=$1 AND application_id=$2 AND name='default'
+RETURNING placement_id::text`, b.org.String(), b.web.String(), b.revision.String()).Scan((*stringID)(&placement)))
+	rollback := b.accepted(t, b.planned(t, path+"/releases/rollback/plan", map[string]any{"baseGeneration": generation, "placementRef": placement.String()}))
+	var release server.Release
+	b.call(t, false, "GET", path+"/releases/"+work.ID(rollback.Metadata.Uid).String(), b.bearer, nil, 200, &release)
+	if work.ID(release.Spec.RevisionRef) != b.revision || len(release.Spec.PlacementRefs) != 1 || work.ID(release.Spec.PlacementRefs[0]) != placement {
+		t.Fatalf("the rollback released %+v, want revision %s on placement %s", release.Spec, b.revision, placement)
+	}
+}
+
+// checkAccountChangeBeforeApply refuses to apply a binding when the account changed or went away after the plan.
+func (b *imageBinding) checkAccountChangeBeforeApply(t *testing.T) {
+	b.registerRegistry(t, "binding-moved", "binding/moved")
+	moved := b.planned(t, b.env+"/spec/plan", b.specRequest(t, imageApplication("moved", "registry.example.test/binding/moved:v1", b.group)))
+	b.accepted(t, b.planned(t, b.orgPath+"/registries/plan", map[string]any{
+		"name": "binding-moved", "origin": bindingOrigin, "repository": "binding/elsewhere", "baseGeneration": 1}))
+	b.conflicted(t, moved, "E-PLAN-003")
+	b.requireAbsent(t, "moved")
+	removed := b.registerRegistry(t, "binding-removed", "binding/removed")
+	plan := b.planned(t, b.env+"/spec/plan", b.specRequest(t, imageApplication("removed", "registry.example.test/binding/removed:v1", b.group)))
+	// No REST call deletes a registry account.
+	b.exec(t, "DELETE FROM codename.registry_accounts WHERE org_id=$1 AND id=$2", b.org.String(), removed.String())
+	b.conflicted(t, plan, "E-PLAN-003")
+	b.requireAbsent(t, "removed")
+}
+
+// checkBoundAccount refuses to move the repository of an account that an application is bound to or that holds
+// submissions, and still takes a credential change.
+func (b *imageBinding) checkBoundAccount(t *testing.T) {
+	path := b.orgPath + "/registries/plan"
+	for _, change := range []map[string]any{
+		{"name": "binding-next", "origin": bindingOrigin, "repository": "binding/later"},
+		{"name": "binding-next", "origin": "https://mirror.example.test", "repository": "binding/next"},
+		{"name": "binding", "origin": bindingOrigin, "repository": "binding/later"},
+	} {
+		change["baseGeneration"] = 1
+		b.refused(t, path, change, 409, "E-RES-002")
+	}
+	pull := b.seedSupplyVersion(t, "BINDING_PULL", "registry-pull")
+	b.accepted(t, b.planned(t, path, map[string]any{
+		"name": "binding-next", "origin": bindingOrigin, "repository": "binding/next", "pullCredentialRef": pull.String(), "baseGeneration": 1}))
+}
+
+// checkUnboundApplication binds an application written before the binding when its unchanged spec is applied
+// again, and clears the source connection an image application does not use.
+func (b *imageBinding) checkUnboundApplication(t *testing.T) {
+	image := bindingImage + ":unbound"
+	b.applySpec(t, imageApplication("unbound", image, b.group))
+	app, _ := b.application(t, "unbound")
+	source := b.sourceConnection(t)
+	b.exec(t, "UPDATE codename.applications SET registry_id=NULL, source_id=$3 WHERE org_id=$1 AND id=$2", b.org.String(), app.String(), source.String())
+	_, generation := b.application(t, "unbound")
+	artifacts := b.env + "/applications/" + app.String() + "/artifacts/plan"
+	// The fixture registry answers for the first two digests only.
+	submission := map[string]any{"digest": "sha256:" + work.Digest{2}.String(), "registryRef": b.registry.String(), "baseGeneration": generation}
+	b.refused(t, artifacts, submission, 404, "E-RES-001")
+	b.applySpec(t, imageApplication("unbound", image, b.group))
+	b.requireBinding(t, app, b.registry)
+	_, submission["baseGeneration"] = b.application(t, "unbound")
+	b.accepted(t, b.planned(t, artifacts, submission))
+}
+
+// sourceConnection registers a GitHub source connection, whose key and webhook secrets are written directly as the
+// supply tests write them.
+func (b *imageBinding) sourceConnection(t *testing.T) work.ID {
+	t.Helper()
+	key, hook := b.seedSupplyVersion(t, "BINDING_GITHUB_KEY", "source-key"), b.seedSupplyVersion(t, "BINDING_GITHUB_HOOK", "webhook")
+	b.accepted(t, b.planned(t, b.orgPath+"/sources/github/plan", server.GitHubSourcePlan{Name: "binding-github", AppId: "1",
+		InstallationId: "2", RepositoryId: "4", ApprovedBranch: "main", PrivateKeyRef: server.UID(key), WebhookSecretRef: server.UID(hook)}))
+	source, _ := b.listed(t, b.orgPath+"/sources", "binding-github")
+	return source
+}
+
+// checkGitApplication leaves the registry account and source connection of a Git source application as they are.
+// Binding one needs references the specification does not have yet.
+func (b *imageBinding) checkGitApplication(t *testing.T) {
+	b.applySpec(t, gitApplication("built", "main", b.group))
+	app, _ := b.application(t, "built")
+	b.requireColumns(t, app, "", "")
+	source, _ := b.listed(t, b.orgPath+"/sources", "binding-github")
+	b.exec(t, "UPDATE codename.applications SET registry_id=$3, source_id=$4 WHERE org_id=$1 AND id=$2",
+		b.org.String(), app.String(), b.registry.String(), source.String())
+	b.applySpec(t, gitApplication("built", "release", b.group))
+	b.requireColumns(t, app, b.registry.String(), source.String())
 }

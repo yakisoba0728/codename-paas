@@ -42,7 +42,15 @@ type declaredImage struct {
 	validate.ImageReference
 }
 
-func declaredImages(docs []declaration) []declaredImage {
+// documentsPointer is where the request body of action holds its documents.
+func documentsPointer(action string) string {
+	if action == "planImportBundle" {
+		return "/bundle/documents/"
+	}
+	return "/documents/"
+}
+
+func declaredImages(pointer string, docs []declaration) []declaredImage {
 	var images []declaredImage
 	for i, doc := range docs {
 		var spec struct{ Source struct{ Image string } }
@@ -50,7 +58,7 @@ func declaredImages(docs []declaration) []declaredImage {
 			continue
 		}
 		if image, err := validate.RegistryImage(spec.Source.Image); err == nil {
-			images = append(images, declaredImage{key: doc.key(), path: "/documents/" + strconv.Itoa(i) + specImageField, ImageReference: image})
+			images = append(images, declaredImage{key: doc.key(), path: pointer + strconv.Itoa(i) + specImageField, ImageReference: image})
 		}
 	}
 	return images
@@ -68,12 +76,12 @@ func (doc declaration) key() string {
 	return (plans.SpecificationDocument{Kind: doc.Kind, Name: doc.Metadata.Name, Spec: doc.Spec}).Key()
 }
 
-func reviewDeclarations(input []server.Declaration) ([]declaration, []server.FieldIssue) {
+func reviewDeclarations(pointer string, input []server.Declaration) ([]declaration, []server.FieldIssue) {
 	result := make([]declaration, 0, len(input))
 	issues := []server.FieldIssue{}
 	seen := make(map[string]bool, len(input))
 	for i, entry := range input {
-		path := "/documents/" + strconv.Itoa(i)
+		path := pointer + strconv.Itoa(i)
 		doc, err := readDeclaration(entry)
 		if err != nil {
 			issues = append(issues, server.FieldIssue{Path: path, Code: string(errcode.REQ006)})
@@ -233,7 +241,7 @@ func (s *strictServer) validateSpec(ctx context.Context, req server.ValidateSpec
 	if _, err := s.deps.Edge.Specs.EnvironmentDeclarations(ctx, scope, "validateSpec", nil); err != nil {
 		return nil, err
 	}
-	_, issues := reviewDeclarations(req.Body.Documents)
+	_, issues := reviewDeclarations(documentsPointer("validateSpec"), req.Body.Documents)
 	return server.ValidateSpec200JSONResponse{Valid: len(issues) == 0, Errors: issues}, nil
 }
 
@@ -242,7 +250,7 @@ func (s *strictServer) diffSpec(ctx context.Context, req server.DiffSpecRequestO
 	if err != nil {
 		return nil, err
 	}
-	docs, issues := reviewDeclarations(req.Body.Documents)
+	docs, issues := reviewDeclarations(documentsPointer("diffSpec"), req.Body.Documents)
 	keys := make([]string, 0, len(docs))
 	for _, doc := range docs {
 		keys = append(keys, doc.key())
