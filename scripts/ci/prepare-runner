@@ -22,18 +22,25 @@ k3s_image_name() {
     esac
 }
 
-verify_k3s_images() {
+verify_k3s_images() (
     local directory=$1 name reference destination
+    shopt -s nullglob
+    local -a archives=("$directory"/*.tar)
+    if (( ${#archives[@]} != ${#k3s_images[@]} )); then
+        printf 'k3s 이미지 아카이브 목록이 핀과 일치하지 않습니다. %s\n' "$directory" >&2
+        return 1
+    fi
     for name in "${k3s_images[@]}"; do
         reference=$(image_pin "$name")
         destination=$(k3s_image_name "$name" "$reference")
-        if ! tar -xOf "$directory/$name.tar" index.json |
+        if [[ ! -f $directory/$name.tar || -L $directory/$name.tar ]] ||
+            ! tar -xOf "$directory/$name.tar" index.json |
             jq -e --arg name "$destination" --arg digest "${reference##*@}"                 'any(.manifests[]; .digest == $digest and .annotations["io.containerd.image.name"] == $name)' >/dev/null; then
             printf 'k3s 이미지 아카이브의 핀 또는 이름이 일치하지 않습니다. %s\n' "$name" >&2
             return 1
         fi
     done
-}
+)
 
 prepare_k3s_images() (
     local directory=$1 scratch container pin platform name reference destination attempt
