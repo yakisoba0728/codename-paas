@@ -38,6 +38,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -87,7 +88,7 @@ func TestPostgresEdgeProviderWork(t *testing.T) {
 	f.river = setUpEdgeRiver(t, f, roles["migrator"])
 	t.Run("Route", f.checkRoutePlans)
 	t.Run("Account", f.checkProviderAccountWork)
-	t.Run("Tunnel", func(t *testing.T) { f.checkTunnelWork(t, roles["signer"]) })
+	t.Run("Tunnel", func(t *testing.T) { f.checkTunnelWork(t, roles) })
 	t.Run("Tailnet", f.checkTailnetWork)
 	t.Run("SpecInventory", f.checkSpecInventoryChange)
 	t.Run("SpecRoutes", f.checkSpecRouteChanges)
@@ -388,12 +389,7 @@ func (f *edgeProviderFixture) checkRoutePlans(t *testing.T) {
 		route.Status.PendingExposure != nil || route.Status.OwnershipChallenge != nil {
 		t.Fatal("staged route deletion missing from route status")
 	}
-	f.checkExecutorWait(t, deletionNotice)
-	var released server.Route
-	f.call(t, false, "GET", resource, f.token, nil, 200, &released)
-	if released.Status.PendingChange != nil || released.Status.PendingOperationRef != nil || released.Status.PendingExposure != nil {
-		t.Error("실행기 대기 소진 뒤 라우트의 대기 변경이 남았습니다")
-	}
+	f.checkRouteWaitRelease(t, resource, deletionNotice)
 	replacement := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 2}, 201)
 	replacementOp := f.apply(t, replacement, 202)
 	replacementNotice := f.notice(t, model.OperationID(replacementOp.Metadata.Uid))
@@ -414,10 +410,83 @@ func (f *edgeProviderFixture) checkInFlightRouteWait(t *testing.T, resource stri
 	if delay != 0 || f.operationState(t, notice.OperationID) != "Held/result-unknown" {
 		t.Fatal("실행 이력이 있는 라우트 작업이 확인 대기로 전환되지 않았습니다")
 	}
+	if f.routePending(t, resource) != operation {
+		t.Fatal("실행 이력이 있는 라우트의 대기 변경이 해제됐습니다")
+	}
+	// Even a worker that rewrites the operation as failed and unstarted cannot have
+	// the API drop the binding: the API reads the step history itself.
+	f.exec(t, `UPDATE codename.operations SET phase='Failed',reason=NULL,failure_class='platform_executor_unavailable',finished_at=now()
+		WHERE org_id=$1 AND id=$2`, org, operation.String())
+	require(t, f.apiStore.ReleaseRouteWait(f.ctx, f.install, notice.OrganizationID, notice.OperationID))
+	if f.routePending(t, resource) != operation || f.routeWaitAudits(t, operation) != 0 {
+		t.Fatal("단계 이력이 있는 연산의 라우트 대기 변경을 api가 해제했습니다")
+	}
+}
+
+func (f *edgeProviderFixture) routePending(t *testing.T, resource string) work.ID {
+	t.Helper()
 	var route server.Route
 	f.call(t, false, "GET", resource, f.token, nil, 200, &route)
-	if route.Status.PendingOperationRef == nil || *route.Status.PendingOperationRef != server.UID(operation) {
-		t.Fatal("실행 이력이 있는 라우트의 대기 변경이 해제됐습니다")
+	if route.Status.PendingOperationRef == nil {
+		if route.Status.PendingChange != nil || route.Status.PendingExposure != nil {
+			t.Fatal("대기 연산이 없는 라우트에 대기 변경이 남았습니다")
+		}
+		return work.ID{}
+	}
+	return work.ID(*route.Status.PendingOperationRef)
+}
+
+func (f *edgeProviderFixture) routeWaitAudits(t *testing.T, operation work.ID) int {
+	t.Helper()
+	var count int
+	require(t, f.admin.QueryRow(f.ctx, `SELECT count(*) FROM codename.audit_events
+		WHERE org_id=$1 AND operation_id=$2 AND action='route.wait-released' AND result='allowed'`,
+		f.org.String(), operation.String()).Scan(&count))
+	return count
+}
+
+// checkRouteWaitRelease covers RESTC-002: the worker cannot write the approval
+// binding, and only the API releases it after its own check of the operation.
+func (f *edgeProviderFixture) checkRouteWaitRelease(t *testing.T, resource string, notice ports.DispatchNotice) {
+	t.Helper()
+	operation := work.ID(notice.OperationID)
+	var writable bool
+	require(t, f.admin.QueryRow(f.ctx, `SELECT bool_or(has_column_privilege('codename_worker','codename.routes',c,'UPDATE'))
+		FROM unnest(ARRAY['pending_operation_id','pending_change','pending_exposure_mode','pending_tunnel_id','pending_account_id','updated_at']) c`).Scan(&writable))
+	if writable {
+		t.Fatal("worker가 api의 라우트 승인 결속 열을 쓸 수 있습니다")
+	}
+	release := func() {
+		t.Helper()
+		require(t, f.apiStore.ReleaseRouteWait(f.ctx, f.install, notice.OrganizationID, notice.OperationID))
+	}
+	release()
+	if f.routePending(t, resource) != operation {
+		t.Fatal("아직 실행할 수 있는 연산의 라우트 승인 결속을 api가 해제했습니다")
+	}
+	f.checkExecutorWait(t, notice)
+	if f.routePending(t, resource) != operation {
+		t.Fatal("worker의 대기 소진만으로 라우트의 승인 결속이 지워졌습니다")
+	}
+	other := newFixtureID(t)
+	require(t, f.apiStore.ReleaseRouteWait(f.ctx, f.install, notice.OrganizationID, model.OperationID(other)))
+	if f.routePending(t, resource) != operation {
+		t.Fatal("다른 연산의 해제 요청이 라우트의 승인 결속을 지웠습니다")
+	}
+	if err := f.worker.ReleaseRouteWait(f.ctx, f.install, notice.OrganizationID, notice.OperationID); !errors.Is(err, errcode.ROUTE002) {
+		t.Fatalf("worker 역할이 라우트 대기 해제를 실행했습니다: %v", err)
+	}
+	const classify = "UPDATE codename.operations SET failure_class=$3 WHERE org_id=$1 AND id=$2"
+	f.exec(t, classify, notice.OrganizationID.String(), operation.String(), model.FailureProviderUnavailable)
+	release()
+	f.exec(t, classify, notice.OrganizationID.String(), operation.String(), model.FailureExecutorUnavailable)
+	if f.routePending(t, resource) != operation {
+		t.Fatal("실행기 부재가 아닌 사유로 실패한 연산의 라우트 승인 결속을 api가 해제했습니다")
+	}
+	release()
+	release()
+	if f.routePending(t, resource) != (work.ID{}) || f.routeWaitAudits(t, operation) != 1 {
+		t.Fatal("시작하지 못하고 실패한 연산의 라우트 대기 변경을 api가 한 번 해제하고 감사하지 않았습니다")
 	}
 }
 
@@ -599,10 +668,10 @@ func (f *edgeProviderFixture) verifyNewAccount(t *testing.T, check accountVerifi
 	}
 }
 
-func (f *edgeProviderFixture) checkTunnelWork(t *testing.T, signerDSN string) {
-	signing := f.connectorSigning(t, signerDSN)
+func (f *edgeProviderFixture) checkTunnelWork(t *testing.T, roles map[string]string) {
+	signing := f.connectorSigning(t, roles)
 	f.recording.onConnector = func(step ports.ApprovedStepRef) {
-		signing.signApproved(t, step)
+		signing.signApproved(t, step, runtime.OutcomeObserved)
 		f.recording.onConnector = nil
 	}
 	intake := postgres.ProviderIntake{Store: f.apiStore, Installation: f.install, ActiveKey: f.storage.CheckIssuedKey}
@@ -635,10 +704,23 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T, signerDSN string) {
 		t.Fatalf("approved tunnel did not connect exactly once (tunnel %s, operation %s, calls %v)", tunnel.Status.Phase, f.operationState(t, model.OperationID(op.Metadata.Uid)), f.recording.calls)
 	}
 	signing.signReconnect(t)
+	signing.checkSignerAuthority(t)
 	rotate := f.plan(t, resource+"/rotate/plan", map[string]any{"baseGeneration": 1, "compromised": true}, 201)
 	rotated := f.apply(t, rotate, 202)
+	signing.refuseReconnectDuringOperation(t)
 	n = f.notice(t, model.OperationID(rotated.Metadata.Uid))
+	f.recording.onConnector = func(step ports.ApprovedStepRef) {
+		signing.refuseForgedStep(t, step)
+		f.recording.onConnector = nil
+	}
 	intakeProbe := &rotationIntake{ProviderMaterialIntake: intake, loseBeforeCommit: true, loseAfterCommit: true}
+	// Until the API attaches the version it derived from this rotation's plan, the
+	// tunnel still names the previous token: no connector delivery may be claimed.
+	intakeProbe.beforeFirst = func(step ports.ApprovedStepRef) {
+		if _, err := f.worker.TunnelConnectorClaim(f.ctx, step.Fence, 2); !errors.Is(err, errcode.TUN001) {
+			t.Errorf("승인된 버전이 붙기 전의 회전에 이전 토큰 전달을 청구했습니다: %v", err)
+		}
+	}
 	worker.Materials = intakeProbe
 	var delayed interface{ RetryAfter() time.Duration }
 	opID := work.ID(rotated.Metadata.Uid)
@@ -672,10 +754,11 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T, signerDSN string) {
 		t.Fatal("replacement rotation left the lost token valid")
 	}
 	f.call(t, false, "GET", resource, f.token, nil, 200, &tunnel)
-	if tunnel.Status.Phase != "Connected" || tunnel.Metadata.Generation != 2 || f.recording.cfRotate != 2 {
+	if tunnel.Status.Phase != "Connected" || tunnel.Metadata.Generation != 2 || f.recording.cfRotate != 2 || f.recording.onConnector != nil {
 		t.Fatal("tunnel rotation was not reconciled")
 	}
-	remove := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 2}, 201)
+	f.checkLostRotationWait(t, signing, worker, intake, resource)
+	remove := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 3}, 201)
 	deleted := f.apply(t, remove, 202)
 	n = f.notice(t, model.OperationID(deleted.Metadata.Uid))
 	require(t, worker.Handle(f.ctx, n))
@@ -691,13 +774,92 @@ func (f *edgeProviderFixture) makeRotationRetryReady(t *testing.T, op work.ID) {
 	f.exec(t, "UPDATE codename.operations SET retry_at=clock_timestamp() WHERE org_id=$1 AND id=$2", f.org.String(), op.String())
 }
 
+// checkLostRotationWait covers RESTC-003: a rotation whose issued token was lost
+// invalidates it without an edge executor, and running out of executor waits
+// leaves the operation open instead of admitting the next rotation.
+func (f *edgeProviderFixture) checkLostRotationWait(t *testing.T, signing *connectorSigningFixture, worker bootstrap.TunnelWorker,
+	intake ports.ProviderMaterialIntake, resource string) {
+	t.Helper()
+	plan := map[string]any{"baseGeneration": 2, "compromised": true}
+	rotated := f.apply(t, f.plan(t, resource+"/rotate/plan", plan, 201), 202)
+	operation := model.OperationID(rotated.Metadata.Uid)
+	n := f.notice(t, operation)
+	probe := &rotationIntake{ProviderMaterialIntake: intake, loseBeforeCommit: true}
+	worker.Materials = probe
+	waiting := worker
+	waiting.Connectors = nil
+	org, id := f.org.String(), work.ID(operation).String()
+	wait := func() (attempt int) {
+		t.Helper()
+		var unavailable interface{ ExecutorUnavailable() bool }
+		if err := waiting.Handle(f.ctx, n); !errors.As(err, &unavailable) || !unavailable.ExecutorUnavailable() {
+			t.Fatalf("실행기 없는 회전을 실행기 대기로 분류하지 않았습니다: %v", err)
+		}
+		require(t, f.admin.QueryRow(f.ctx, "SELECT coalesce(max(attempt),0) FROM codename.operation_steps WHERE org_id=$1 AND operation_id=$2",
+			org, id).Scan(&attempt))
+		return attempt
+	}
+	calls := f.recording.cfRotate
+	// Neither a fresh rotation nor one whose step exists without a provider attempt has a token to invalidate.
+	for range 2 {
+		if wait() != 0 || f.recording.cfRotate != calls {
+			t.Fatal("실행기 없이 새 회전의 제공자 호출을 시작했습니다")
+		}
+		key := ports.StepKey{OrganizationID: n.OrganizationID, OperationID: n.OperationID, Step: n.Step, TrustGeneration: n.TrustGeneration, HolderID: worker.Holder}
+		state, err := f.worker.TunnelWorkStep(f.ctx, key)
+		require(t, err)
+		require(t, f.worker.EnsureStep(f.ctx, key, state.Digest, ports.ID{}, ports.ID{}))
+	}
+	var delayed interface{ RetryAfter() time.Duration }
+	if err := worker.Handle(f.ctx, n); !errors.As(err, &delayed) || f.recording.cfRotate != calls+1 {
+		t.Fatalf("유실된 회전 발급을 다시 시도하지 않았습니다: %v", err)
+	}
+	lost := bytes.Clone(f.recording.secret)
+	defer clear(lost)
+	// The reissue runs once the durable backoff of the lost issuance has passed.
+	f.makeRotationRetryReady(t, work.ID(operation))
+	reissued := wait()
+	if probe.accepted != 1 || f.recording.cfRotate != calls+2 || bytes.Equal(lost, f.recording.secret) {
+		t.Fatalf("실행기 없이 유실된 토큰을 한 번의 재회전으로 무효화하지 않았습니다(수락 %d, 회전 %d)", probe.accepted, f.recording.cfRotate-calls)
+	}
+	if wait() != reissued || f.recording.cfRotate != calls+2 {
+		t.Fatal("토큰이 수락된 뒤의 실행기 대기가 회전 단계를 다시 잡았습니다")
+	}
+	f.exec(t, "UPDATE codename.operations SET executor_wait_count=8,retry_at=now() WHERE org_id=$1 AND id=$2", org, id)
+	delay, err := f.worker.RecordExecutorWait(f.ctx, n)
+	require(t, err)
+	if state := f.operationState(t, operation); delay != 0 || state != "Held/result-unknown" {
+		t.Fatalf("제공자 호출이 시작된 회전의 실행기 대기 소진이 확인 대기가 아닙니다: %s", state)
+	}
+	f.callHeaders(t, false, "POST", resource+"/rotate/plan", f.token, map[string]any{"baseGeneration": 3, "compromised": true},
+		map[string]string{"Idempotency-Key": rand.Text()}, 409, nil)
+	// The operator returns the held rotation to the queue once an executor is back.
+	f.exec(t, "UPDATE codename.operations SET phase='Queued',reason=NULL,failure_class=NULL,executor_wait_count=0 WHERE org_id=$1 AND id=$2", org, id)
+	f.recording.onConnector = func(step ports.ApprovedStepRef) {
+		signing.signApproved(t, step, runtime.OutcomeRejected)
+		f.recording.onConnector = nil
+	}
+	require(t, worker.Handle(f.ctx, n))
+	require(t, worker.Handle(f.ctx, n))
+	var tunnel server.Tunnel
+	f.call(t, false, "GET", resource, f.token, nil, 200, &tunnel)
+	if tunnel.Status.Phase != "Connected" || tunnel.Metadata.Generation != 3 || f.recording.cfRotate != calls+2 || f.recording.onConnector != nil {
+		t.Fatal("대기에서 돌아온 회전이 같은 토큰 버전으로 끝나지 않았습니다")
+	}
+}
+
 type rotationIntake struct {
 	ports.ProviderMaterialIntake
 	loseBeforeCommit, loseAfterCommit bool
 	accepted                          int
+	beforeFirst                       func(ports.ApprovedStepRef)
 }
 
 func (i *rotationIntake) AcceptIssued(ctx context.Context, step ports.ApprovedStepRef, payload ports.SealedProviderMaterial) (ports.SecretVersionRef, error) {
+	if i.beforeFirst != nil {
+		i.beforeFirst(step)
+		i.beforeFirst = nil
+	}
 	if i.loseBeforeCommit {
 		i.loseBeforeCommit = false
 		return ports.SecretVersionRef{}, cpipc.UnconfirmedAcceptance{}

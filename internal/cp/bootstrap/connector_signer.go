@@ -19,13 +19,18 @@ func (s EdgeSigner) SignTunnelConnector(ctx context.Context, step ports.Approved
 	return envelope, err
 }
 
-func (s EdgeSigner) signConnector(binding ports.TunnelConnectorBinding, i postgres.EdgeSigningIntent) (postgres.EdgeSignedIntent, error) {
-	envelope, err := signer.PrepareTunnelConnector(binding, i.Work.CanonicalInput)
-	if err == nil && binding.Session != (ports.ID{}) {
-		i.Fence.WorkDigest = envelope.Digest()
-	}
+func (s EdgeSigner) signConnector(binding ports.TunnelConnectorBinding, remote postgres.ConnectorRemoteAuthority,
+	i postgres.EdgeSigningIntent) (postgres.EdgeSignedIntent, error) {
+	binding, err := signer.PinTunnelRemote(binding, remote.FirstSigned, i.Work.CanonicalInput, remote.Establish)
 	if err != nil {
 		return postgres.EdgeSignedIntent{}, err
+	}
+	envelope, err := signer.PrepareTunnelConnector(binding, i.Work.CanonicalInput)
+	if err != nil {
+		return postgres.EdgeSignedIntent{}, err
+	}
+	if binding.Session != (ports.ID{}) {
+		i.Fence.WorkDigest = envelope.Digest()
 	}
 	signed, signature, err := envelope.Sign(i.Fence, i.IssuedAt, i.ExpiresAt, i.KeyID, i.Nonce, i.Signature, s.Key)
 	return postgres.EdgeSignedIntent{Envelope: signed, Signature: signature}, err

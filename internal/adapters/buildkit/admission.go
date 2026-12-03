@@ -5,8 +5,6 @@ import (
 	"errors"
 	"math/bits"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 type diskUnavailable struct{}
@@ -72,21 +70,6 @@ func (b *Builder) checkAdmission() error {
 	}
 	if b.managed {
 		return b.diskCheck(b.artifactDir, maxArchive+uint64(b.cacheMaxMB)*1_000_000)
-	}
-	return nil
-}
-
-func requireDisk(path string, budget uint64) error {
-	var stats unix.Statfs_t
-	if err := unix.Statfs(path, &stats); err != nil {
-		return errors.Join(ErrDiskUnavailable, err)
-	}
-	blockSize := stats.Frsize
-	if blockSize == 0 {
-		blockSize = stats.Bsize
-	}
-	if !availableDisk(stats.Bavail, blockSize, budget) {
-		return ErrDiskUnavailable
 	}
 	return nil
 }
