@@ -52,6 +52,8 @@ components:
     - internal/agent/spool/**
   cli-wiring:
     in: internal/client/bootstrap
+  openapi-spec:
+    in: api/openapi
   cli:
     in:
     - internal/client/cli
@@ -512,6 +514,12 @@ deps:
     - cli
     - mcp
     - rest-client
+    - openapi-spec
+    canUse:
+    - keyring
+  openapi-spec:
+    canUse:
+    - yaml
   cli:
     mayDependOn:
     - rest-client
@@ -520,7 +528,6 @@ deps:
     - cli
     canUse:
     - cobra
-    - keyring
     - yaml
   mcp:
     mayDependOn:
