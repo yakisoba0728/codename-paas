@@ -361,7 +361,8 @@ func (f *edgeProviderFixture) checkRoutePlans(t *testing.T) {
 	f.call(t, false, "GET", resource, f.token, nil, 200, &route)
 	remove := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 1}, 201)
 	deleted := f.apply(t, remove, 202)
-	f.publishNotice(t, f.notice(t, model.OperationID(deleted.Metadata.Uid)))
+	deletionNotice := f.notice(t, model.OperationID(deleted.Metadata.Uid))
+	f.publishNotice(t, deletionNotice)
 	f.checkRouteExecution(t, remove, 2, true)
 	var pending string
 	require(t, f.admin.QueryRow(f.ctx, "SELECT pending_change FROM codename.routes WHERE org_id=$1 AND id=$2",
@@ -374,6 +375,24 @@ func (f *edgeProviderFixture) checkRoutePlans(t *testing.T) {
 		route.Status.PendingOperationRef == nil || *route.Status.PendingOperationRef != deleted.Metadata.Uid ||
 		route.Status.PendingExposure != nil || route.Status.OwnershipChallenge != nil {
 		t.Fatal("staged route deletion missing from route status")
+	}
+	f.checkExecutorWait(t, deletionNotice)
+}
+
+func (f *edgeProviderFixture) checkExecutorWait(t *testing.T, notice ports.DispatchNotice) {
+	t.Helper()
+	for _, step := range []struct {
+		delay time.Duration
+		phase string
+	}{{time.Minute, "RetryWait"}, {0, "Failed"}} {
+		require(t, f.worker.RecordExecutorWait(f.ctx, notice, step.delay))
+		var phase, class string
+		var retry bool
+		require(t, f.admin.QueryRow(f.ctx, `SELECT phase, failure_class, retry_at IS NOT NULL FROM codename.operations
+			WHERE org_id=$1 AND id=$2`, notice.OrganizationID.String(), work.ID(notice.OperationID).String()).Scan(&phase, &class, &retry))
+		if phase != step.phase || class != "executor-unavailable" || retry != (step.delay > 0) {
+			t.Fatalf("executor wait has incorrect durable phase or reason: %s/%s, retry %t", phase, class, retry)
+		}
 	}
 }
 
@@ -500,10 +519,11 @@ func (f *edgeProviderFixture) verifyNewAccount(t *testing.T, check accountVerifi
 		t.Fatalf("expected %s provider scope condition, got %+v", check.name, verification.Conditions)
 	}
 	if check.exhaustRetries {
-		var result server.Operation
-		f.call(t, false, "GET", "/api/v1/operations/"+op.Metadata.Uid.String(), f.token, nil, 200, &result)
-		if len(result.Status.Conditions) != 1 || result.Status.Conditions[0].Reason != "ProviderUnavailable" {
-			t.Fatalf("retry budget exhausted with incorrect operation status: %+v", result.Status)
+		var class string
+		require(t, f.admin.QueryRow(f.ctx, "SELECT failure_class FROM codename.operations WHERE org_id=$1 AND id=$2",
+			f.org.String(), op.Metadata.Uid.String()).Scan(&class))
+		if class != "provider-unavailable" {
+			t.Fatalf("retry budget exhausted with incorrect failure class: %s", class)
 		}
 	}
 }
