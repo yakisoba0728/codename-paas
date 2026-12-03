@@ -76,6 +76,41 @@ func testOperatorGateway(t *testing.T, adminREST, restricted *rest.Config, admin
 		assertGatewayRejection(t, admin, adminGateway, config, executor, outside, "gateway_hostname")
 	})
 
+	listenerIndex := func(listeners []gateway.Listener) int {
+		return slices.IndexFunc(listeners, func(listener gateway.Listener) bool {
+			return string(listener.Name) == config.Listener
+		})
+	}
+	index := listenerIndex(bound.Spec.Listeners)
+	if index < 0 {
+		t.Fatal("fixture listener missing")
+	}
+	original := bound.Spec.Listeners[index].AllowedRoutes.DeepCopy()
+	setAllowedRoutes := func(ctx context.Context, routes *gateway.AllowedRoutes) error {
+		return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			gw, err := gateways.Get(ctx, config.GatewayName, meta.GetOptions{})
+			if err != nil {
+				return err
+			}
+			index := listenerIndex(gw.Spec.Listeners)
+			if index < 0 {
+				return errors.New("fixture listener missing")
+			}
+			gw.Spec.Listeners[index].AllowedRoutes = routes
+			_, err = gateways.Update(ctx, gw, meta.UpdateOptions{})
+			return err
+		})
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
+		defer cancel()
+		check(t, setAllowedRoutes(ctx, original))
+		check(t, wait.PollUntilContextCancel(ctx, 200*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+			capability, err := executor.Capabilities(ctx, config.Target)
+			return len(capability.Diagnostics) == 0, err
+		}))
+	})
+
 	for _, tt := range []struct {
 		name   string
 		policy gateway.RouteNamespaces
@@ -87,20 +122,12 @@ func testOperatorGateway(t *testing.T, adminREST, restricted *rest.Config, admin
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			check(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
-				gw, err := gateways.Get(t.Context(), config.GatewayName, meta.GetOptions{})
-				if err != nil {
-					return err
-				}
-				for i := range gw.Spec.Listeners {
-					if string(gw.Spec.Listeners[i].Name) == config.Listener {
-						gw.Spec.Listeners[i].AllowedRoutes.Namespaces = &tt.policy
-						_, err := gateways.Update(t.Context(), gw, meta.UpdateOptions{})
-						return err
-					}
-				}
-				return errors.New("fixture listener missing")
-			}))
+			routes := original.DeepCopy()
+			if routes == nil {
+				routes = &gateway.AllowedRoutes{}
+			}
+			routes.Namespaces = &tt.policy
+			check(t, setAllowedRoutes(t.Context(), routes))
 			check(t, wait.PollUntilContextTimeout(t.Context(), 200*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
 				capability, err := executor.Capabilities(ctx, config.Target)
 				return hasDiagnostic(capability, "gateway_allowed_routes"), err

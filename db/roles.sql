@@ -1,4 +1,4 @@
--- 설치 관리자 자격으로 한 번 실행한다. 로그인은 배치 환경에서 전용 NOINHERIT 계정에 따로 부여한다.
+-- ① 설치·복원의 기반 역할 준비. 전용 NOINHERIT 로그인과 SET 멤버십은 배치 환경에서 부여한다.
 DO $roles$
 DECLARE
     role_name text;
@@ -22,13 +22,3 @@ BEGIN
     END LOOP;
 END
 $roles$;
--- +goose 구문이 있는 마이그레이션은 이 스키마 밖에서 goose가 추적한다.
--- 덤프 자격이 PUBLIC을 통해 DDL 권한을 얻지 않도록 전용 DB를 초기화한다.
--- 로그인별 CONNECT/pg_hba 범위는 설치 관리자가 제한한다.
-REVOKE TEMPORARY ON DATABASE :"DBNAME" FROM PUBLIC;
-REVOKE ALL ON SCHEMA public FROM PUBLIC;
-GRANT CREATE ON DATABASE :"DBNAME" TO codename_migrator;
-CREATE SCHEMA IF NOT EXISTS codename_migrations AUTHORIZATION codename_migrator;
-REVOKE ALL ON SCHEMA codename_migrations FROM PUBLIC;
-CREATE SCHEMA IF NOT EXISTS codename_queue AUTHORIZATION codename_migrator;
-REVOKE ALL ON SCHEMA codename_queue FROM PUBLIC;

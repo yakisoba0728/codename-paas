@@ -11,8 +11,25 @@ esac
 
 verify=test/integration/postgres/testdata
 qa_seed="$blueprint/../../review/qa-scripts/qa4/pg/seed.sql"
-sources=("$blueprint/schema/roles.sql" "$blueprint/schema/0001_init.sql" "$qa_seed")
-targets=(db/roles.sql db/migrations/0001_init.sql "$verify/seed.sql")
+schema="$blueprint/schema"
+sources=()
+targets=()
+if [[ ! -r "$schema/roles.sql" ]]; then
+    printf '청사진 역할 원천을 읽을 수 없습니다. %s\n' "$schema/roles.sql" >&2
+    exit 1
+fi
+# Older snapshots published all three setup steps in roles.sql.
+if grep -Fq ':"DBNAME"' "$schema/roles.sql"; then
+    cmp -- <(sed '/^--/d; /^[[:space:]]*$/d' "$schema/roles.sql") \
+        <(cat db/{roles,database-access,new-install-schemas}.sql | sed '/^--/d; /^[[:space:]]*$/d')
+else
+    sources+=("$schema/roles.sql")
+    targets+=(db/roles.sql)
+fi
+sources+=("$schema/database-access.sql" "$schema/new-install-schemas.sql")
+targets+=(db/database-access.sql db/new-install-schemas.sql)
+sources+=("$schema/0001_init.sql" "$qa_seed")
+targets+=(db/migrations/0001_init.sql "$verify/seed.sql")
 for fixture in seed2.sql seed3.sql seed4.sql; do
     sources+=("$blueprint/../../review/qa-scripts/qa4-r3/pg/$fixture")
     targets+=("$verify/$fixture")
@@ -36,6 +53,10 @@ done
 
 for i in "${!sources[@]}"; do
     if [[ $mode == sync ]] && ! cmp -s -- "${sources[i]}" "${targets[i]}"; then
+        if [[ ${targets[i]} == db/migrations/0001_init.sql ]]; then
+            printf '기존 이관은 가산 이관으로 갱신하세요. %s\n' "${targets[i]}" >&2
+            exit 1
+        fi
         mkdir -p -- "$(dirname -- "${targets[i]}")"
         cp -- "${sources[i]}" "${targets[i]}"
     fi

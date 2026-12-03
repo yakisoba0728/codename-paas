@@ -111,7 +111,7 @@ func decodeSupply[T any](raw json.RawMessage, build func(T) (supplyEffect, error
 
 func setSupplyTarget(review *PlanEvaluation, name string, generation int64) {
 	review.SubjectName = name
-	review.Resource.Resource.Generation = work.Generation(generation)
+	review.Resource.Resource.Generation = work.Generation(unsignedCounter(generation))
 }
 
 func supplyFingerprint(review *PlanEvaluation, value any) error {
