@@ -47,7 +47,7 @@ func (f *apiFixture) checkBackupJobs(t *testing.T, admin *pgx.Conn, ctx context.
 		_, err := admin.Exec(ctx, "UPDATE codename.installations SET isolation_profile='standard' WHERE id=$1", scope.InstallationID)
 		require(t, err)
 	}()
-	provisionBackupRiver(t, ctx, f.migratorDSN, scope.InstallationID)
+	provisionFixtureRiver(t, ctx, f.migratorDSN, scope.InstallationID)
 	policy, destination := seedBackupJobPolicy(t, ctx, admin, scope)
 	store, err := postgres.OpenWorker(ctx, f.workerDSN, scope.InstallationID, 4, postgres.DefaultLeaseTTL)
 	require(t, err)
@@ -141,7 +141,7 @@ func consumeBackupFixture(store *postgres.Store, scope model.ScopeRef, destinati
 	}
 }
 
-func provisionBackupRiver(t *testing.T, ctx context.Context, dsn string, installation work.ID) {
+func provisionFixtureRiver(t *testing.T, ctx context.Context, dsn string, installation work.ID) {
 	t.Helper()
 	config, err := pgxpool.ParseConfig(dsn)
 	require(t, err)
