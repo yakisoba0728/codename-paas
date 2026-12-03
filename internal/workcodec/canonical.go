@@ -58,7 +58,11 @@ func Canonical(message proto.Message) ([]byte, error) {
 	if message == nil {
 		return nil, ErrNonCanonical
 	}
-	return appendMessage(nil, message.ProtoReflect())
+	var dst []byte
+	if size := proto.Size(message); size > 0 {
+		dst = make([]byte, 0, size)
+	}
+	return appendMessage(dst, message.ProtoReflect())
 }
 
 func appendMessage(dst []byte, message protoreflect.Message) ([]byte, error) {
