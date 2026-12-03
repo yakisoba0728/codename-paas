@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -40,14 +41,18 @@ func (r *resourceReports) admit(resource work.ID, digest work.Digest, now time.T
 	return true
 }
 
-// A connector report that cannot be recorded is dropped. Only a report bound to
-// another session or signed by another key ends the session.
+func edgeObservationPeer(l live) bool {
+	return l.peer.Identity.GetTargetKind() == agentwire.ServerTarget &&
+		slices.Equal(l.peer.Identity.GetRoles(), []agentwire.AgentRole{agentwire.EdgeRole})
+}
+
+// Unusable observations are dropped. An invalid identity or signature is rejected.
 func (g *Gateway) recordResourceObservation(ctx context.Context, s stream, l live, report *agentwire.Observation, now time.Time) error {
 	if !boundReport(l, report) {
 		return agentwire.Denied()
 	}
 	seen, err := agentwire.ParseResourceObservation(report, now)
-	if err != nil || l.mode != agentwire.Normal || l.resources == nil {
+	if err != nil || (seen.Route != nil) != edgeObservationPeer(l) || l.mode != agentwire.Normal || l.resources == nil {
 		return nil
 	}
 	if !signedByPeer(s, report) {

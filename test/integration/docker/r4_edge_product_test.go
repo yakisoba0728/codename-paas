@@ -368,3 +368,25 @@ WHERE receipt.operation_id=$1 AND receipt.step_no=5 AND receipt.phase='Rejected'
 		f.t.Fatalf("the unconfirmed tunnel route remained published: status=%d err=%v", status, err)
 	}
 }
+
+func (f *r2Fixture) assertR4RouteObservation(edge r4Edge, operation, route string, generation uint64) string {
+	f.t.Helper()
+	f.waitWithin(20*time.Second, "the worker records the signed route observation", func() bool {
+		var recorded bool
+		f.query(`SELECT EXISTS (SELECT FROM resource_observations WHERE agent_id=$1
+  AND observation->>'resource_id'=$2 AND observation->>'applied_operation_id'=$3
+  AND (observation->>'route_generation')::bigint=$4)`, &recorded, r4EdgeAgent, route, operation, generation)
+		return recorded
+	})
+	var signed, signature []byte
+	check(f.t, f.admin.QueryRow(f.ctx, `
+SELECT report_signing_bytes,report_signature FROM codename.resource_observations
+WHERE agent_id=$1 AND target_id=$2 AND observation->>'resource_id'=$3`, r4EdgeAgent, r4EdgeTarget, route).Scan(&signed, &signature))
+	report := must(agentwire.DecodeCommittedObservation(signed, signature))
+	seen := must(agentwire.ParseResourceObservation(report, time.Now()))
+	if !ed25519.Verify(edge.key, signed, signature) || seen.Agent != r2ID(r4EdgeAgent) || seen.Route == nil ||
+		seen.Resource != r2ID(route) || seen.Generation != work.Generation(generation) || seen.Route.OperationID != r2ID(operation) {
+		f.t.Fatal("the persisted edge observation did not bind the applied work and node signature")
+	}
+	return seen.Session.String()
+}
