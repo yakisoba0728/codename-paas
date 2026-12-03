@@ -163,12 +163,29 @@ func configureFixtureUplinks(t *testing.T, ctx context.Context, host *client.Cli
 			t.Fatalf("provision workload uplink: receipt=%+v error=%v cause=%v", receipt, err, errors.Unwrap(err))
 		}
 		replica := onlyReplica(t, nodes[i], input, true)
-		if !replica.Uplink.IsValid() || replica.Uplink.Addr() != private || !observe(t, nodes[i], input).Ready {
+		if !replica.Uplink.IsValid() || replica.Uplink.Addr() != private {
 			t.Fatalf("missing provisioned private uplink: %+v", replica)
 		}
+		waitProductionReady(t, ctx, nodes[i], input, replica)
 		backends = append(backends, runtime.ApprovedEndpoint{Host: private.String(), Port: replica.Uplink.Port()})
 	}
 	return replicas, backends, allowed
+}
+
+func waitProductionReady(t *testing.T, ctx context.Context, n node, input runtime.ResolvedPlacement, replica runtime.DockerReplica) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	for {
+		if state, err := n.executor.Observe(ctx, n.target, input.Resource); err == nil && state.Ready {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("production readiness did not observe %s through %s", replica.Address, replica.Uplink)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 func fixtureRouteProbe(t *testing.T, engine *client.Client, edge, address string) traefik.Probe {

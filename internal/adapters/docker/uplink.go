@@ -242,12 +242,22 @@ func (e *Executor) probeThroughUplink(ctx context.Context, item container.Inspec
 		port = health.Port
 	}
 	exec, err := e.engine.ExecCreate(ctx, relay.ID, client.ExecCreateOptions{
-		Cmd: uplinkProbeCommand(netip.AddrPortFrom(address, port), health),
+		Cmd: uplinkProbeCommand(netip.AddrPortFrom(address, port), health), AttachStdout: true, AttachStderr: true,
 	})
 	if err != nil {
 		return false
 	}
-	if _, err := e.engine.ExecStart(ctx, exec.ID, client.ExecStartOptions{}); err != nil {
+	stream, err := e.engine.ExecAttach(ctx, exec.ID, client.ExecAttachOptions{})
+	if err != nil {
+		return false
+	}
+	defer stream.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := stream.Conn.SetDeadline(deadline); err != nil {
+			return false
+		}
+	}
+	if _, err := io.Copy(io.Discard, io.LimitReader(stream.Reader, 4096)); err != nil {
 		return false
 	}
 	result, err := e.engine.ExecInspect(ctx, exec.ID, client.ExecInspectOptions{})
