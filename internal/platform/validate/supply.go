@@ -28,7 +28,9 @@ func GitBranch(branch string) bool {
 
 // ApprovedGitBranch accepts a branch as stored by a source connection.
 func ApprovedGitBranch(branch string) bool {
-	return len(branch) <= 255 && GitBranch(strings.TrimPrefix(branch, "refs/heads/"))
+	const prefix = "refs/heads/"
+	name := strings.TrimPrefix(branch, prefix)
+	return len(name)+len(prefix) <= 255 && GitBranch(name)
 }
 
 // RegistryRepository validates the HTTPS origin and repository of a registry reference.

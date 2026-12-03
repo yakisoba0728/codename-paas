@@ -3,6 +3,7 @@ package rest
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
@@ -22,13 +23,13 @@ func (r *branchPlanReader) NamedSupplyID(context.Context, ports.TenantScope, mod
 	return work.ID{}, errors.New("plan reader reached")
 }
 
-func TestSourcePlanRejectsOptionLikeBranchBeforePlanning(t *testing.T) {
+func TestSourcePlanRejectsInvalidBranchBeforePlanning(t *testing.T) {
 	actor, err := model.NewSubject(model.SubjectID{1}, model.SubjectHuman)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.WithValue(t.Context(), principalKey{}, actor)
-	for _, branch := range []string{"--upload-pack", "refs/heads/--upload-pack"} {
+	for _, branch := range []string{"--upload-pack", "refs/heads/--upload-pack", strings.Repeat("a", 245)} {
 		t.Run(branch, func(t *testing.T) {
 			reader := new(branchPlanReader)
 			s := strictServer{deps: Dependencies{Supply: &SupplyDependencies{Reader: reader, Installation: work.ID{2}}}}
