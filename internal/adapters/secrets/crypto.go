@@ -44,7 +44,7 @@ func wrapStorageKey(master *age.HybridRecipient, purpose ports.SecretPurpose, id
 	id := keyID(master)
 	var data []byte
 	err := identity.Reveal(func(raw []byte) error {
-		if _, err := age.ParseHybridIdentity(string(raw)); err != nil {
+		if _, err := parseStorageIdentity(string(raw)); err != nil {
 			return ErrSeal
 		}
 		var err error
@@ -69,7 +69,7 @@ func unlockStorageKey(master *age.HybridIdentity, purpose ports.SecretPurpose, w
 	var identity *age.HybridIdentity
 	if err := value.Reveal(func(raw []byte) error {
 		var parseErr error
-		identity, parseErr = age.ParseHybridIdentity(string(raw))
+		identity, parseErr = parseStorageIdentity(string(raw))
 		return parseErr
 	}); err != nil {
 		return nil, ErrOpen

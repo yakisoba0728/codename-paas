@@ -1,69 +1,44 @@
 package bootstrap
 
 import (
-	"encoding/json"
-	"maps"
+	"context"
 	"os"
 	"strconv"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
-	"github.com/codename-dev/codename/internal/adapters/secrets"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 )
 
-func configuredProviderMaterial(store *postgres.Store, installation ports.ID) (*ProviderMaterialSocket, error) {
+func configuredProviderMaterial(store *postgres.Store, installation ports.ID, agreement *recipientAgreement) (*ProviderMaterialSocket, error) {
 	path := os.Getenv("CODENAME_PROVIDER_MATERIAL_SOCKET")
 	peer := os.Getenv("CODENAME_PROVIDER_MATERIAL_WORKER_UID")
-	recipients := os.Getenv(providerKeysEnv)
-	canonical := os.Getenv(recipientKeysEnv)
-	if canonical != "" {
-		active, err := readRecipients(canonical, os.Geteuid())
-		if err != nil || checkProviderRecipients(canonical, os.Geteuid(), active) != nil {
-			return nil, errSecretKeyFiles
-		}
-	}
-	if path == "" && peer == "" && recipients == "" {
+	if path == "" && peer == "" {
 		return nil, nil
 	}
 	uid, err := strconv.ParseUint(peer, 10, 32)
-	if path == "" || err != nil || uid == 0 {
+	if agreement == nil || path == "" || err != nil || uid == 0 {
 		return nil, errAPIConfiguration
 	}
-	if recipients == "" {
-		recipients = canonical
-	}
-	if _, err := readRecipients(recipients, os.Geteuid()); err != nil {
-		return nil, err
-	}
-	active := func(material ports.SealedProviderMaterial) bool {
-		keys, err := readRecipients(recipients, os.Geteuid())
-		if err != nil {
-			return false
-		}
-		if canonical != "" && canonical != recipients {
-			canonicalKeys, err := readRecipients(canonical, os.Geteuid())
-			issuedKeys := map[ports.SecretPurpose]string{"connector": keys["connector"], "tailnet-join": keys["tailnet-join"]}
-			activeKeys := map[ports.SecretPurpose]string{"connector": canonicalKeys["connector"], "tailnet-join": canonicalKeys["tailnet-join"]}
-			if err != nil || !maps.Equal(issuedKeys, activeKeys) {
-				return false
-			}
-		}
-		keyring, err := secrets.NewPublicKeyring(keys)
-		return err == nil && keyring.CheckIssuedKey(material)
-	}
-	intake := postgres.ProviderIntake{Store: store, Installation: installation, ActiveKey: active}
+	intake := recipientMaterialIntake{store: store, installation: installation, agreement: agreement}
 	return &ProviderMaterialSocket{Path: path, WorkerUID: uint32(uid), Intake: intake}, nil
 }
 
-func parseProviderRecipients(data []byte) (*secrets.StorageKeyring, error) {
-	var recipients map[ports.SecretPurpose]string
-	if json.Unmarshal(data, &recipients) != nil || len(recipients) == 0 {
-		return nil, errAPIConfiguration
+type recipientMaterialIntake struct {
+	store        *postgres.Store
+	installation ports.ID
+	agreement    *recipientAgreement
+}
+
+func (i recipientMaterialIntake) AcceptIssued(ctx context.Context, step ports.ApprovedStepRef, payload ports.SealedProviderMaterial) (ports.SecretVersionRef, error) {
+	purpose := payload.Version.Purpose
+	if purpose != "connector" && purpose != "tailnet-join" {
+		return ports.SecretVersionRef{}, errcode.SECRET001
 	}
-	for purpose := range recipients {
-		if purpose != "connector" && purpose != "tailnet-join" {
-			return nil, errAPIConfiguration
-		}
+	keys, _, err := i.agreement.forPurpose(ctx, purpose)
+	if err != nil {
+		return ports.SecretVersionRef{}, err
 	}
-	return secrets.NewPublicKeyring(recipients)
+	intake := postgres.ProviderIntake{Store: i.store, Installation: i.installation, ActiveKey: keys.CheckIssuedKey}
+	return intake.AcceptIssued(ctx, step, payload)
 }

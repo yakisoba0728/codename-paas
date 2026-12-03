@@ -119,7 +119,7 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 func runWorkerServices(ctx context.Context, config WorkerConfig, grants LogGrantResolver, store *postgres.Store, run func(context.Context) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	inspection, err := configuredRegistryWorker(ctx, store, config.Installation)
+	inspection, err := configuredRegistryWorker(ctx, store, config.Installation, nil)
 	if err != nil {
 		return err
 	}

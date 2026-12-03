@@ -183,13 +183,20 @@ func fixtureSupplySealer(t *testing.T, store *postgres.Store, key secretvalue.Va
 	master, private, err := secrets.GenerateMasterKey()
 	require(t, err)
 	defer private.Destroy()
-	recipient, _, err := secrets.GenerateStorageKey(master, "runtime")
+	recipient, runtime, err := secrets.GenerateStorageKey(master, "runtime")
 	require(t, err)
 	pull, wrapped, err := secrets.GenerateStorageKey(master, "registry-pull")
 	require(t, err)
 	ring, err := secrets.NewPublicKeyring(map[ports.SecretPurpose]string{"runtime": recipient, "registry-pull": pull})
 	require(t, err)
-	worker, err := ring.Unlock(private, map[ports.SecretPurpose][]secrets.Ciphertext{"registry-pull": {wrapped}})
+	runtimeID, err := secrets.StorageKeyID(recipient)
+	require(t, err)
+	pullID, err := secrets.StorageKeyID(pull)
+	require(t, err)
+	worker, err := secrets.UnlockStorageManifest(private, []secrets.WrappedStorageKey{
+		{Purpose: "runtime", KeyID: runtimeID, Wrapped: runtime, Active: true},
+		{Purpose: "registry-pull", KeyID: pullID, Wrapped: wrapped, Active: true},
+	})
 	require(t, err)
 	return func(ctx context.Context, tx ports.TenantTx, plan ports.PlanRef, value ports.WriteOnlyValue) error {
 		_, err := store.StageSecretValue(ctx, tx, plan, func(intent ports.SecretStageIntent) (ports.SealedSecretStage, error) {

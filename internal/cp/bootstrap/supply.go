@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/registry"
@@ -76,31 +75,24 @@ func inspectPublicRegistry(ctx context.Context, source postgres.ArtifactRegistry
 	return platforms, nil
 }
 
-func configuredSupplySealer(store *postgres.Store, mac work.Digest) (func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error, error) {
-	path := os.Getenv("CODENAME_SECRET_RECIPIENTS_FILE")
-	if path == "" {
-		return nil, nil
-	}
-	if _, err := readRecipients(path, os.Geteuid()); err != nil {
-		return nil, err
-	}
-
+func supplySealer(store *postgres.Store, mac work.Digest, agreement *recipientAgreement) func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error {
 	return func(ctx context.Context, tx ports.TenantTx, plan ports.PlanRef, value ports.WriteOnlyValue) error {
-		recipients, err := readRecipients(path, os.Geteuid())
-		if err != nil {
-			return err
-		}
-		keys, err := secrets.NewPublicKeyring(recipients)
-		if err != nil {
-			return err
-		}
 		key := secretvalue.New(mac[:])
 		defer key.Destroy()
-		_, err = store.StageSecretValue(ctx, tx, plan, func(intent ports.SecretStageIntent) (ports.SealedSecretStage, error) {
+		_, err := store.StageSecretValue(ctx, tx, plan, func(intent ports.SecretStageIntent) (ports.SealedSecretStage, error) {
+			keys, state, err := agreement.forPurpose(ctx, intent.Version.Purpose)
+			if err != nil {
+				return ports.SealedSecretStage{}, err
+			}
+			if state == recipientRetired {
+				if err := store.RecordRetiredSecretUse(ctx, tx, intent.Version.Purpose); err != nil {
+					return ports.SealedSecretStage{}, errcode.PLATFORM002
+				}
+			}
 			return secrets.SealApprovedVersionStage(keys, key, intent, value)
 		})
 		return err
-	}, nil
+	}
 }
 
 func registryInspectionError(err error) error {

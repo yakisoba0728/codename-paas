@@ -105,31 +105,19 @@ func checkpointReplication(ctx context.Context, store *postgres.Store, installat
 	}
 }
 
-func runCheckpointWorkerRole(ctx context.Context, output io.Writer) int {
-	id, file := os.Getenv("CODENAME_INSTALLATION_ID"), os.Getenv("CODENAME_DATABASE_DSN_FILE")
-	if id == "" && file == "" && os.Getenv("CODENAME_REGISTRY_INSPECTION_SOCKET") == "" &&
-		os.Getenv("CODENAME_REGISTRY_INSPECTION_API_UID") == "" {
-		log.WaitForShutdown(ctx, output, "worker")
-		return 0
-	}
-	if os.Getenv(wrappedKeysEnv) != "" {
-		files := keyFiles("/etc/codename", os.Geteuid(), 0)
-		if _, _, err := files.workerKeys(); err != nil {
-			return checkpointWorkerError(output)
-		}
-	}
-	installation, err := work.ParseID(id)
+func runCheckpointWorkerRole(ctx context.Context, output io.Writer, keys *workerSecretKeys) int {
+	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
 	if err != nil {
 		return checkpointWorkerError(output)
 	}
-	store, err := openCheckpointDB(ctx, file, postgres.Worker)
+	store, err := openCheckpointDB(ctx, os.Getenv("CODENAME_DATABASE_DSN_FILE"), postgres.Worker)
 	if err != nil {
 		return checkpointWorkerError(output)
 	}
 	defer store.Close()
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
-	inspection, err := configuredRegistryWorker(run, store, installation)
+	inspection, err := configuredRegistryWorker(run, store, installation, keys)
 	if err != nil {
 		_, _ = io.WriteString(output, "registry inspection worker startup failed\n")
 		return 1

@@ -51,16 +51,31 @@ API 서비스는 `/etc/codename/api/environment`에 `CODENAME_INSTALLATION_ID`, 
 만료 복귀를 켜려면 에이전트 세션에 `EnrollmentAddress`와 소유자 전용 `ReturnDirectory`를 설정한다. 에이전트는 복귀 키와 CSR을 먼저 보존하며 `return-request.json`에 운영자 확인용 지문을 기록한다. 승인이 소비되면 새 등록 세대 인증서로 연결을 다시 맺는다. 승인 거래를 호출하는 관리 경로는 해당 역할의 승인 인터페이스에서 구성한다.
 
 API의 공급자 접수 소켓을 켜려면 `CODENAME_PROVIDER_MATERIAL_SOCKET`에 소켓 경로,
-`CODENAME_PROVIDER_MATERIAL_WORKER_UID`에 worker UID, `CODENAME_PROVIDER_MATERIAL_RECIPIENTS_FILE`에
-`connector`·`tailnet-join` 용도의 age 공개 수신 키를 담은 JSON 객체 파일 경로를 설정한다.
+`CODENAME_PROVIDER_MATERIAL_WORKER_UID`에 worker UID를 설정한다. 공급자 접수는 공통 수신 키 파일의
+`connector`·`tailnet-join` 키를 사용한다.
 
-비공개 OCI 아티팩트 검증은 API와 worker에 같은 `CODENAME_REGISTRY_INSPECTION_SOCKET`을 설정해 켠다.
-기본 배치 디렉터리는 `/run/codename/registry-inspection/`이다. API에는
+용도별 비밀 키 대조와 비공개 OCI 아티팩트 검증은 공통 역할 IPC 소켓을 사용한다.
+기본 경로는 `/run/codename/registry-inspection/worker.sock`이다. API에는
 `CODENAME_REGISTRY_INSPECTION_WORKER_UID`, worker에는 `CODENAME_REGISTRY_INSPECTION_API_UID`로
-상대 역할의 UID를 설정한다. worker는 전용 `0400` 파일인 `CODENAME_SECRET_MASTER_KEY_FILE`의
-age 설치 개인키와 `CODENAME_REGISTRY_PULL_KEYS_FILE`의 감싼 `registry-pull` 키 배열
-(`KeyID`, base64 `Data`)을 사용한다. API의 `CODENAME_SECRET_RECIPIENTS_FILE`에 있는
-`registry-pull` 공개 수신 키는 이 배열의 활성 키와 일치해야 한다.
+상대 역할의 UID를 설정한다. 설치 프로그램이 제공하는 `CODENAME_WORKER_UID`와 `CODENAME_API_UID`도 사용할 수 있다.
+
+| 환경 변수 | 경로 | 소유 역할 |
+| --- | --- | --- |
+| `CODENAME_SECRET_MASTER_KEY_FILE` | `/etc/codename/secret-master.age` | worker |
+| `CODENAME_SECRET_KEYS_FILE` | `/etc/codename/secret-keys.json` | worker |
+| `CODENAME_SECRET_RECIPIENTS_FILE` | `/etc/codename/secret-recipients.json` | API |
+
+세 파일의 모드는 `0400`이다. 설치 마스터 키와 용도별 키는 age 하이브리드 형식이다.
+감싼 키 목록은 용도를 키로 하는 JSON 객체다. 각 값은 용도별 `key_id`, `wrapped`(`KeyID`는 마스터 키 ID,
+`Data`는 base64 암호문), `active`를 담은 배열이다. 용도마다 활성 키 하나와 모든 은퇴 키를 보관한다.
+API는 공개 수신 키를 시작 시 읽고, 60초마다 파일을 다시 읽어 worker의 활성·은퇴 키 ID와 대조한다.
+은퇴 키와 일치하는 쓰기는 설치 감사에 경고를 남긴다. 불일치나 worker 미도달은 해당 용도의 쓰기를
+`E-PLATFORM-002`로 거부한다. API 역할 UID와 소켓 설정으로 `codename-server status --secret-keys`를 실행하면
+용도별 대조 결과를 확인할 수 있다.
+
+회전 시 감싼 키 목록을 원자적으로 교체한다. API 역할 UID와 해당 소켓 설정으로 `codename-server install
+confirm-secret-key --purpose NAME --active-key-id SHA256 --retired-key-id SHA256`을 실행한다. 종료 코드가 0이면
+공개 수신 키 파일을 교체한다. 역할 IPC는 새 목록을 검증하고 worker 메모리에 반영한 뒤 응답한다.
 Basic 자격은 `사용자명:비밀번호` 형식의 쓰기 전용 비밀 값으로 등록한다.
 등록한 레지스트리의 HTTPS 출처와 저장소 안에서만 자격을 사용한다.
 
@@ -78,8 +93,9 @@ Basic 자격은 `사용자명:비밀번호` 형식의 쓰기 전용 비밀 값�
 ### 설치 백업 생성과 검증
 
 설치 UUID를 사용해 기존 River 스키마와 `db/river-access.sql`을 적용합니다. worker의
-`CODENAME_BACKUP_EXECUTOR_SOCKET`에는 로컬 실행기 소켓의 기본 경로를, `CODENAME_BACKUP_KEY_FILE`에는
-봉인된 `backup` 자격 증명을 열 전용 age 키 파일을 지정합니다. `CODENAME_BACKUP_PROBE_SOCKET`을
+`CODENAME_BACKUP_EXECUTOR_SOCKET`에는 로컬 실행기 소켓의 기본 경로를 지정합니다. worker는 감싼 키 목록의
+`backup` 키로 자격 증명을 엽니다. 기존 자격을 열려면 그 자격을 봉인한 키도 감싼 목록에 포함합니다.
+`CODENAME_BACKUP_PROBE_SOCKET`을
 함께 사용하면 대상 연결 검증과 체크포인트 복제도 같은 worker에서 실행됩니다. 대상 검증을
 사용하는 API와 worker에 같은 소켓 경로를 넣고, API의 `CODENAME_BACKUP_WORKER_UID`와
 worker의 `CODENAME_BACKUP_API_UID`에 각각 상대 UID를 지정합니다.

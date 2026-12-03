@@ -1,9 +1,7 @@
 package bootstrap
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"strconv"
@@ -20,7 +18,15 @@ import (
 
 // WorkerRegistryInspector only returns validated OCI platform names to the API.
 func WorkerRegistryInspector(store *postgres.Store, installation work.ID, keys *secrets.StorageKeyring, outbound ports.Egress) cpipc.RegistryInspector {
+	return workerRegistryInspector(store, installation, func() *secrets.StorageKeyring { return keys }, outbound)
+}
+
+func workerRegistryInspector(store *postgres.Store, installation work.ID, current func() *secrets.StorageKeyring, outbound ports.Egress) cpipc.RegistryInspector {
 	return func(ctx context.Context, in ports.RegistryInspection) (platforms []string, err error) {
+		keys := current()
+		if keys == nil {
+			return nil, cpipc.ErrUnavailable
+		}
 		err = store.WithRegistryPullMaterial(ctx, installation, in, func(material postgres.RegistryPullMaterial) error {
 			client, err := registry.New(material.Origin, material.Repository, egress.Scoped(outbound, false))
 			if err != nil {
@@ -45,10 +51,13 @@ func WorkerRegistryInspector(store *postgres.Store, installation work.ID, keys *
 	}
 }
 
-func registryInspectionEndpoint(peerVariable string) (cpipc.Endpoint, error) {
+func registryInspectionEndpoint(peerVariable, fallbackVariable string) (cpipc.Endpoint, error) {
 	path, peer := os.Getenv("CODENAME_REGISTRY_INSPECTION_SOCKET"), os.Getenv(peerVariable)
 	if path == "" && peer == "" {
 		return cpipc.Endpoint{}, nil
+	}
+	if peer == "" {
+		peer = os.Getenv(fallbackVariable)
 	}
 	uid, err := strconv.ParseUint(peer, 10, 32)
 	endpoint := cpipc.Endpoint{Path: path, PeerUID: uint32(uid)}
@@ -58,56 +67,29 @@ func registryInspectionEndpoint(peerVariable string) (cpipc.Endpoint, error) {
 	return endpoint, nil
 }
 
-func configuredRegistryInspector() (cpipc.RegistryInspector, error) {
-	endpoint, err := registryInspectionEndpoint("CODENAME_REGISTRY_INSPECTION_WORKER_UID")
+func configuredRegistryInspector() (cpipc.RegistryInspector, cpipc.SecretKeyReader, error) {
+	endpoint, err := registryInspectionEndpoint("CODENAME_REGISTRY_INSPECTION_WORKER_UID", "CODENAME_WORKER_UID")
 	if err != nil || endpoint.Path == "" {
-		return nil, err
+		return nil, nil, err
 	}
-	return cpipc.NewRegistryInspector(endpoint)
+	inspect, err := cpipc.NewRegistryInspector(endpoint)
+	if err != nil {
+		return nil, nil, err
+	}
+	keys, err := cpipc.NewSecretKeyReader(endpoint)
+	return inspect, keys, err
 }
 
-func configuredRegistryWorker(ctx context.Context, store *postgres.Store, installation work.ID) (*cpipc.Server, error) {
-	endpoint, err := registryInspectionEndpoint("CODENAME_REGISTRY_INSPECTION_API_UID")
+func configuredRegistryWorker(ctx context.Context, store *postgres.Store, installation work.ID, keys *workerSecretKeys) (*cpipc.Server, error) {
+	endpoint, err := registryInspectionEndpoint("CODENAME_REGISTRY_INSPECTION_API_UID", "CODENAME_API_UID")
 	if err != nil || endpoint.Path == "" {
 		return nil, err
 	}
-	if _, err := readRegistryKeys(); err != nil {
-		return nil, err
-	}
-	outbound := egress.New()
-	return cpipc.StartRegistryInspection(ctx, endpoint, func(ctx context.Context, input ports.RegistryInspection) ([]string, error) {
-		keys, err := readRegistryKeys()
-		if err != nil {
-			return nil, cpipc.ErrDenied
+	if keys == nil {
+		keys = &workerSecretKeys{}
+		if _, err := keys.reload(ctx); err != nil {
+			return nil, err
 		}
-		return WorkerRegistryInspector(store, installation, keys, outbound)(ctx, input)
-	})
-}
-
-func readRegistryKeys() (*secrets.StorageKeyring, error) {
-	if os.Getenv(wrappedKeysEnv) != "" {
-		keys, _, err := keyFiles("/etc/codename", os.Geteuid(), 0).workerKeys()
-		return keys, err
 	}
-	masterBytes, err := readAPISecret(os.Getenv("CODENAME_SECRET_MASTER_KEY_FILE"), 16<<10)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(masterBytes)
-	master := secretvalue.New(bytes.TrimSpace(masterBytes))
-	defer master.Destroy()
-	wrapped, err := readAPISecret(os.Getenv("CODENAME_REGISTRY_PULL_KEYS_FILE"), 128<<10)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(wrapped)
-	var keys []secrets.Ciphertext
-	if json.Unmarshal(wrapped, &keys) != nil || len(keys) == 0 {
-		return nil, errAPIConfiguration
-	}
-	public, err := secrets.NewPublicKeyring(nil)
-	if err != nil {
-		return nil, errAPIConfiguration
-	}
-	return public.Unlock(master, map[ports.SecretPurpose][]secrets.Ciphertext{"registry-pull": keys})
+	return cpipc.StartRegistryInspection(ctx, endpoint, workerRegistryInspector(store, installation, keys.current.Load, egress.New()), keys.reload)
 }

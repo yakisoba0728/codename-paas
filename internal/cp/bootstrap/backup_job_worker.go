@@ -14,12 +14,10 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/queue"
-	"github.com/codename-dev/codename/internal/adapters/secrets"
 	local "github.com/codename-dev/codename/internal/cp/local/recovery"
 	"github.com/codename-dev/codename/internal/cp/worker"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/errcode"
-	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
@@ -30,7 +28,7 @@ const backupExecutorSocket = "CODENAME_BACKUP_EXECUTOR_SOCKET"
 
 type backupJobWorker struct {
 	store    *postgres.Store
-	keys     *secrets.StorageKeyring
+	keys     *workerSecretKeys
 	outbound ports.Egress
 	execute  ports.BackupArchiveExecutor
 	holder   work.ID
@@ -137,7 +135,7 @@ func archiveCredentialBinding(grant postgres.BackupProbeGrant, config backupStor
 
 func (w backupJobWorker) executeJob(ctx context.Context, job postgres.BackupJob, grant postgres.BackupProbeGrant) (ports.BackupArchiveResult, error) {
 	var input ports.BackupArchiveRequest
-	err := w.keys.WithBackupCredential(grant.Scope, grant.Version, grant.Payload, func(value []byte) error {
+	err := w.keys.current.Load().WithBackupCredential(grant.Scope, grant.Version, grant.Payload, func(value []byte) error {
 		config, err := parseBackupStorageCredential(value)
 		if err != nil {
 			return err
@@ -180,27 +178,16 @@ func checkBackupSeparation(outbound ports.Egress, credential backupArchiveCreden
 	return nil
 }
 
-func runBackupWorkerRole(ctx context.Context, output io.Writer) int {
-	if err := serveBackupWorker(ctx, output); err != nil && ctx.Err() == nil {
+func runBackupWorkerRole(ctx context.Context, output io.Writer, keys *workerSecretKeys) int {
+	if err := serveBackupWorker(ctx, output, keys); err != nil && ctx.Err() == nil {
 		_, _ = io.WriteString(output, "backup worker startup or serving failed\n")
 		return 1
 	}
 	return 0
 }
 
-func serveBackupWorker(ctx context.Context, output io.Writer) error {
+func serveBackupWorker(ctx context.Context, output io.Writer, keys *workerSecretKeys) error {
 	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
-	if err != nil {
-		return err
-	}
-	raw, err := readAPISecret(os.Getenv("CODENAME_BACKUP_KEY_FILE"), 8192)
-	if err != nil {
-		return err
-	}
-	key := secretvalue.New(raw)
-	clear(raw)
-	keys, err := secrets.NewBackupKeyring(key)
-	key.Destroy()
 	if err != nil {
 		return err
 	}
@@ -218,7 +205,7 @@ func serveBackupWorker(ctx context.Context, output io.Writer) error {
 }
 
 func runBackupWorkerServices(ctx context.Context, output io.Writer, store *postgres.Store, installation work.ID,
-	keys *secrets.StorageKeyring) error {
+	keys *workerSecretKeys) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	outbound := egress.New()
@@ -244,6 +231,13 @@ func runBackupWorkerServices(ctx context.Context, output io.Writer, store *postg
 		}
 		tasks = append(tasks, task)
 	}
+	inspection, err := configuredRegistryWorker(ctx, store, installation, keys)
+	if err != nil {
+		return err
+	}
+	if inspection != nil {
+		tasks = append(tasks, inspection.Wait)
+	}
 	done := make(chan error, len(tasks))
 	for _, run := range tasks {
 		go func() {
@@ -260,7 +254,7 @@ func runBackupWorkerServices(ctx context.Context, output io.Writer, store *postg
 	return errors.Join(failures...)
 }
 
-func backupQueueTask(ctx context.Context, store *postgres.Store, keys *secrets.StorageKeyring,
+func backupQueueTask(ctx context.Context, store *postgres.Store, keys *workerSecretKeys,
 	outbound ports.Egress, installation work.ID, path string) (func() error, error) {
 	execute, err := cpipc.NewBackupArchiveClient(path)
 	if err != nil {

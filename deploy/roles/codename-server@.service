@@ -7,6 +7,7 @@ StartLimitBurst=5
 
 [Service]
 Type=exec
+EnvironmentFile=-/etc/codename/peers.env
 Restart=on-failure
 RestartSec=5s
 User=codename-%i

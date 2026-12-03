@@ -260,13 +260,21 @@ func runAPI(ctx context.Context, output io.Writer) int {
 		return 2
 	}
 	if err := env.serve(ctx, output); err != nil {
-		_, _ = fmt.Fprintln(output, "api startup or serving failed")
+		if errors.Is(err, errSecretKeyConfiguration) {
+			_, _ = fmt.Fprintln(output, "api secret key configuration is missing or invalid")
+		} else {
+			_, _ = fmt.Fprintln(output, "api startup or serving failed")
+		}
 		return 1
 	}
 	return 0
 }
 
 func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
+	agreement, privateRegistry, err := configuredRecipientAgreement()
+	if err != nil {
+		return err
+	}
 	database, err := readAPISecret(env.databaseFile, 4096)
 	if err != nil {
 		return err
@@ -309,11 +317,11 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		return err
 	}
 	key.Destroy()
-	stageSecret, err := configuredSupplySealer(store, stageMAC)
-	clear(stageMAC[:])
-	if err != nil {
-		return err
+	var stageSecret func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error
+	if agreement != nil {
+		stageSecret = supplySealer(store, stageMAC, agreement)
 	}
+	clear(stageMAC[:])
 	planSecret := secretvalue.New(planKey[:])
 	clear(planKey[:])
 	defer planSecret.Destroy()
@@ -332,7 +340,7 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	config := APIConfig{ManagementAddress: env.address, ManagementOrigin: state.Origin,
 		BootstrapSocket: env.socket, AccessProfile: state.Profile, IsolationProfile: state.Isolation,
 		TLSTermination: env.termination, WebhookAddress: env.webhookAddress}
-	config.ProviderMaterial, err = configuredProviderMaterial(store, env.installation)
+	config.ProviderMaterial, err = configuredProviderMaterial(store, env.installation, agreement)
 	if err != nil {
 		return err
 	}
@@ -352,13 +360,15 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		GitHubPrincipal: model.SubjectID(env.installation), SupplyIntake: env.supplyIntake,
 		WebhookStore: webhookStore, WebhookVerify: webhookVerify,
 	}
-	if err := configureReleaseAPI(&deps, &releaseDeps); err != nil {
+	releaseDeps.InspectPrivateRegistry = privateRegistry
+	deps.BackupDestinationVerifier, err = configuredBackupProbe()
+	if err != nil {
 		return err
 	}
-	return serveReleaseWithRouteCompletion(ctx, config, deps, releaseDeps, output)
+	return serveReleaseWithRouteCompletion(ctx, config, deps, releaseDeps, agreement, backend, output)
 }
 
-func serveReleaseWithRouteCompletion(ctx context.Context, config APIConfig, deps APIDependencies, releaseDeps ReleaseDependencies, output io.Writer) error {
+func serveReleaseWithRouteCompletion(ctx context.Context, config APIConfig, deps APIDependencies, releaseDeps ReleaseDependencies, agreement *recipientAgreement, backend *postgres.IdentityStore, output io.Writer) error {
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
 	routeIPC, err := openAPIRouteCompletion(run, releaseDeps.Store, releaseDeps.Installation)
@@ -374,6 +384,10 @@ func serveReleaseWithRouteCompletion(ctx context.Context, config APIConfig, deps
 		return err
 	}
 	logger := log.New(output, slog.LevelInfo, redact.Redactor{})
+	if agreement != nil {
+		stopKeyMonitor := startRecipientMonitor(run, agreement, backend, logger)
+		defer stopKeyMonitor()
+	}
 	logger.Write(ctx, slog.LevelInfo, "bootstrap started", log.Fields{Component: "api", Phase: "started"})
 	if err := waitAPIWithRouteCompletion(cancel, server, routeIPC); err != nil {
 		return err
@@ -395,16 +409,6 @@ func IdentityAPIDependencies(identityService *identity.Service, backend *postgre
 			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
 	}
 	return deps
-}
-
-func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) error {
-	var err error
-	deps.BackupDestinationVerifier, err = configuredBackupProbe()
-	if err != nil {
-		return err
-	}
-	releases.InspectPrivateRegistry, err = configuredRegistryInspector()
-	return err
 }
 
 func waitAPIWithRouteCompletion(cancel context.CancelFunc, api *API, route *cpipc.Server) error {

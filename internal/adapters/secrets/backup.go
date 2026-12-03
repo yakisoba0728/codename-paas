@@ -1,11 +1,7 @@
 package secrets
 
 import (
-	"bytes"
-
-	"filippo.io/age"
 	"github.com/codename-dev/codename/internal/model"
-	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -25,21 +21,4 @@ func (r *StorageKeyring) WithBackupCredential(scope model.ScopeRef, ref ports.Se
 	}
 	defer value.Destroy()
 	return safeSink(func() error { return value.Reveal(use) })
-}
-
-// NewBackupKeyring loads a purpose-specific worker identity.
-func NewBackupKeyring(key secretvalue.Value) (*StorageKeyring, error) {
-	var identity *age.HybridIdentity
-	if err := key.Reveal(func(raw []byte) error {
-		var err error
-		identity, err = age.ParseHybridIdentity(string(bytes.TrimSpace(raw)))
-		return err
-	}); err != nil {
-		return nil, ErrBinding
-	}
-	recipient := identity.Recipient()
-	return &StorageKeyring{
-		active: map[ports.SecretPurpose]*age.HybridRecipient{"backup": recipient},
-		read:   map[ports.SecretPurpose]map[string]*age.HybridIdentity{"backup": {keyID(recipient): identity}},
-	}, nil
 }

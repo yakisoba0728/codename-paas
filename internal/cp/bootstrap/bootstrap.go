@@ -27,6 +27,9 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 	if len(args) > 0 && args[0] == "install" {
 		return runInstall(ctx, args[1:], output)
 	}
+	if len(args) > 0 && args[0] == "status" {
+		return runSecretKeyStatus(ctx, args[1:], output)
+	}
 	if len(args) > 0 && args[0] == "backup" {
 		return runArchiveCommand(ctx, args[1:], output)
 	}
@@ -57,11 +60,9 @@ func runRole(ctx context.Context, output io.Writer, role string) int {
 		if role == "signer" && os.Getenv(edgeSignerSocketEnv) != "" {
 			return runRouteSignerRole(ctx, output)
 		}
-		if role == "worker" && (os.Getenv(backupProbeSocket) != "" || os.Getenv(backupExecutorSocket) != "") {
-			return runBackupWorkerRole(ctx, output)
-		}
-		if role == "worker" && os.Getenv("CODENAME_CHECKPOINT_WORKER_ONLY") == "1" {
-			return runCheckpointWorkerRole(ctx, output)
+		if role == "worker" && (os.Getenv(backupProbeSocket) != "" || os.Getenv(backupExecutorSocket) != "" ||
+			os.Getenv("CODENAME_CHECKPOINT_WORKER_ONLY") == "1") {
+			return runWorkerRole(ctx, output)
 		}
 		if os.Getenv("CODENAME_BOOT_SMOKE") == "1" {
 			log.WaitForShutdown(ctx, output, role)
@@ -74,6 +75,18 @@ func runRole(ctx context.Context, output io.Writer, role string) int {
 		return 2
 	}
 	return 0
+}
+
+func runWorkerRole(ctx context.Context, output io.Writer) int {
+	keys := &workerSecretKeys{}
+	if _, err := keys.reload(ctx); err != nil {
+		_, _ = io.WriteString(output, "worker secret key configuration is missing or invalid\n")
+		return 1
+	}
+	if os.Getenv(backupProbeSocket) != "" || os.Getenv(backupExecutorSocket) != "" {
+		return runBackupWorkerRole(ctx, output, keys)
+	}
+	return runCheckpointWorkerRole(ctx, output, keys)
 }
 
 func configuration(args []string, uid, effectiveUID int) (string, error) {
