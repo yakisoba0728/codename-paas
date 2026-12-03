@@ -222,10 +222,24 @@ func (s *session) input(cmd *cobra.Command, args []string, op operation, scopes 
 	if err != nil {
 		return request{}, err
 	}
+	if err := setRequestHeaders(cmd, op, &input, params); err != nil {
+		return request{}, err
+	}
+	if op.body || sessionCommand(op.ID) {
+		if err := readOperationBody(cmd, op, &input); err != nil {
+			clear(input.body)
+			return request{}, err
+		}
+	}
+	input.params, err = json.Marshal(params)
+	return input, err
+}
+
+func setRequestHeaders(cmd *cobra.Command, op operation, input *request, params map[string]any) error {
 	if slices.Contains(op.headers, "Idempotency-Key") {
 		key, err := idempotencyKey(cmd)
 		if err != nil {
-			return request{}, err
+			return err
 		}
 		input.planKey = key
 		params["Idempotency-Key"] = key
@@ -233,37 +247,35 @@ func (s *session) input(cmd *cobra.Command, args []string, op operation, scopes 
 	if slices.Contains(op.headers, "If-Match") {
 		match, _ := cmd.Flags().GetString("if-match")
 		if !digestPattern.MatchString(match) {
-			return request{}, issue(errcode.CLI001, "invalid", "--if-match")
+			return issue(errcode.CLI001, "invalid", "--if-match")
 		}
 		params["If-Match"] = match
 	}
 	if slices.Contains(op.headers, "Codename-Step-Up") {
-		input.stepUp, err = stepUpFromFile(cmd)
+		proof, err := stepUpFromFile(cmd)
 		if err != nil {
-			return request{}, err
+			return err
 		}
-		params["Codename-Step-Up"] = input.stepUp
+		input.stepUp = proof
+		params["Codename-Step-Up"] = proof
 	}
-	input.params, err = json.Marshal(params)
+	return nil
+}
+
+func readOperationBody(cmd *cobra.Command, op operation, input *request) error {
+	body, err := readStdin(cmd, 1<<20)
 	if err != nil {
-		return request{}, err
+		return err
 	}
-	if op.body || sessionCommand(op.ID) {
-		input.body, err = readStdin(cmd, 1<<20)
-		if err == nil {
-			trimmed := bytes.TrimSpace(input.body)
-			if !json.Valid(trimmed) || trimmed[0] != '{' {
-				err = issue(errcode.CLI001, "body", "--from-stdin")
-			}
-		}
-		if err == nil && networkFlag(op) != "" {
-			err = serverNetworkInput(cmd, op, &input)
-		}
-		if err != nil {
-			clear(input.body)
-		}
+	input.body = body
+	trimmed := bytes.TrimSpace(body)
+	if !json.Valid(trimmed) || trimmed[0] != '{' {
+		return issue(errcode.CLI001, "body", "--from-stdin")
 	}
-	return input, err
+	if networkFlag(op) != "" {
+		return serverNetworkInput(cmd, op, input)
+	}
+	return nil
 }
 
 func serverNetworkInput(cmd *cobra.Command, op operation, input *request) error {

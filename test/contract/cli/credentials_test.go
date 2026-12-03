@@ -21,22 +21,7 @@ func TestLoginAliasStoresSessionWithoutDisclosingCredentials(t *testing.T) {
 	var calls atomic.Int32
 	options := optionsFor(t, func(w http.ResponseWriter, request *http.Request) {
 		call := calls.Add(1)
-		var body map[string]string
-		if request.Method != "POST" || request.Header.Get("Authorization") != "" || json.NewDecoder(request.Body).Decode(&body) != nil {
-			t.Error("unexpected login request")
-		}
-		switch call % 2 {
-		case 1:
-			if request.URL.Path != "/api/v1/auth/login" || body["password"] != password || body["totp"] != "" {
-				t.Error("login must send the password only to the first operation")
-			}
-			respond(w, 200, `{"challengeToken":"`+challenge+`"}`)
-		case 0:
-			if request.URL.Path != "/api/v1/auth/login/verify" || body["challengeToken"] != challenge || body["password"] != "" {
-				t.Error("login must use the received challenge for its second operation")
-			}
-			respond(w, 200, `{"sessionToken":"`+token+`","publicExposure":true,"session":{"expiresAt":"2030-01-01T00:00:00Z","subjectRef":"`+orgID+`","mfaVerified":true}}`)
-		}
+		respondLogin(t, w, request, call, password, challenge, token)
 	}, map[string]string{})
 	options.Contexts = &fakeContexts{active: "team", contexts: map[string]cli.SavedContext{
 		"team": {Name: "team", Server: options.Getenv("CODENAME_SERVER"), CredentialRef: "keyring"},
@@ -65,6 +50,26 @@ func TestLoginAliasStoresSessionWithoutDisclosingCredentials(t *testing.T) {
 	}
 	if calls.Load() != 4 || saveCount != 2 {
 		t.Fatalf("login requests = %d, saved sessions = %d", calls.Load(), saveCount)
+	}
+}
+
+func respondLogin(t *testing.T, w http.ResponseWriter, request *http.Request, call int32, password, challenge, token string) {
+	t.Helper()
+	var body map[string]string
+	if request.Method != "POST" || request.Header.Get("Authorization") != "" || json.NewDecoder(request.Body).Decode(&body) != nil {
+		t.Error("unexpected login request")
+	}
+	switch call % 2 {
+	case 1:
+		if request.URL.Path != "/api/v1/auth/login" || body["password"] != password || body["totp"] != "" {
+			t.Error("login must send the password only to the first operation")
+		}
+		respond(w, 200, `{"challengeToken":"`+challenge+`"}`)
+	case 0:
+		if request.URL.Path != "/api/v1/auth/login/verify" || body["challengeToken"] != challenge || body["password"] != "" {
+			t.Error("login must use the received challenge for its second operation")
+		}
+		respond(w, 200, `{"sessionToken":"`+token+`","publicExposure":true,"session":{"expiresAt":"2030-01-01T00:00:00Z","subjectRef":"`+orgID+`","mfaVerified":true}}`)
 	}
 }
 
@@ -100,7 +105,12 @@ func TestTokenCreateUsesPrivateFiles(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("invalid credential file: %+v, %v", info, err)
 	}
-	stored, err := os.ReadFile(credentialPath)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	stored, err := root.ReadFile("token")
 	if err != nil || string(stored) != token+"\n" {
 		t.Fatal("one-time credential was not delivered to the protected file")
 	}

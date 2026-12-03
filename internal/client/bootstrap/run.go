@@ -137,9 +137,13 @@ func (options Options) cli(ctx context.Context, args []string, store *contextSto
 			return api, nil
 		},
 	}
-	localArgs := withoutLanguageFlag(args)
-	help := len(localArgs) == 0 || slices.Equal(localArgs, []string{"--help"}) || slices.Equal(localArgs, []string{"-h"})
 	exit := cli.Run(ctx, args, wiring)
+	options.localCLIHelp(ctx, withoutLanguageFlag(args), wiring, exit)
+	return exit
+}
+
+func (options Options) localCLIHelp(ctx context.Context, localArgs []string, wiring cli.Options, exit int) {
+	help := len(localArgs) == 0 || slices.Equal(localArgs, []string{"--help"}) || slices.Equal(localArgs, []string{"-h"})
 	if help && exit == 0 {
 		_, _ = fmt.Fprintln(options.Stdout, "  version\n  mcp serve\n  context credential set")
 	}
@@ -149,7 +153,6 @@ func (options Options) cli(ctx context.Context, args []string, store *contextSto
 			_, _ = fmt.Fprintln(options.Stderr, options.text("help.short-usage"))
 		}
 	}
-	return exit
 }
 
 func terminal(value any) bool {

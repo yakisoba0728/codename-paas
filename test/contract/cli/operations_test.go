@@ -162,23 +162,7 @@ func TestDestructiveConfirmationUsesReviewedName(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var writes atomic.Int32
 			options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case planPath:
-					status := `"risk":"destructive","digest":"` + digest + `"`
-					if tc.subject != "" {
-						status += `,"subjectName":"` + tc.subject + `"`
-					}
-					respond(w, 200, `{"metadata":{"uid":"`+appID+`"},"spec":{"subjectRef":{"kind":"Operation","uid":"`+appID+`"}},"status":{`+status+`}}`)
-				case planPath + "/apply":
-					writes.Add(1)
-					if r.Method != "POST" || r.Header.Get("If-Match") != `"`+digest+`"` {
-						t.Error("apply did not carry the reviewed plan digest")
-					}
-					respond(w, 202, operationJSON("Queued"))
-				default:
-					t.Errorf("unexpected request: %s", r.URL.Path)
-					w.WriteHeader(500)
-				}
+				respondDestructiveReview(t, w, r, tc.subject, digest, &writes)
 			}, map[string]string{"CODENAME_NONINTERACTIVE": "1"})
 			args := []string{"plan", "apply", appID, "--if-match", `"` + digest + `"`, "--no-wait", "-o", "json"}
 			got := invoke(t, options, append(args, tc.flags...)...)
@@ -194,6 +178,27 @@ func TestDestructiveConfirmationUsesReviewedName(t *testing.T) {
 				t.Fatalf("apply requests = %d, want %d", writes.Load(), tc.writes)
 			}
 		})
+	}
+}
+
+func respondDestructiveReview(t *testing.T, w http.ResponseWriter, r *http.Request, subject, digest string, writes *atomic.Int32) {
+	t.Helper()
+	switch r.URL.Path {
+	case planPath:
+		status := `"risk":"destructive","digest":"` + digest + `"`
+		if subject != "" {
+			status += `,"subjectName":"` + subject + `"`
+		}
+		respond(w, 200, `{"metadata":{"uid":"`+appID+`"},"spec":{"subjectRef":{"kind":"Operation","uid":"`+appID+`"}},"status":{`+status+`}}`)
+	case planPath + "/apply":
+		writes.Add(1)
+		if r.Method != "POST" || r.Header.Get("If-Match") != `"`+digest+`"` {
+			t.Error("apply did not carry the reviewed plan digest")
+		}
+		respond(w, 202, operationJSON("Queued"))
+	default:
+		t.Errorf("unexpected request: %s", r.URL.Path)
+		w.WriteHeader(500)
 	}
 }
 
@@ -214,13 +219,7 @@ func TestDestructivePlanCommandOrdersRequests(t *testing.T) {
 			respond(w, 201, plan)
 		case planPath + "/apply":
 			applyRequests.Add(1)
-			key := r.Header.Get("Idempotency-Key")
-			if r.Method != "POST" || r.Header.Get("If-Match") != `"`+digest+`"` || key == "" || key == "same-plan-request" {
-				t.Error("apply request missing digest or distinct idempotency key")
-			}
-			if previous := applyKey.Swap(key); previous != nil && previous != key {
-				t.Error("apply changed its idempotency key on retry")
-			}
+			checkInlineApply(t, r, digest, &applyKey)
 			respond(w, 202, operationJSON("Queued"))
 		default:
 			t.Errorf("unexpected request: %s", r.URL.Path)
@@ -250,5 +249,16 @@ func TestDestructivePlanCommandOrdersRequests(t *testing.T) {
 	}
 	if planRequests.Load() != 4 || applyRequests.Load() != 2 {
 		t.Fatalf("plan calls=%d, apply calls=%d", planRequests.Load(), applyRequests.Load())
+	}
+}
+
+func checkInlineApply(t *testing.T, r *http.Request, digest string, applyKey *atomic.Value) {
+	t.Helper()
+	key := r.Header.Get("Idempotency-Key")
+	if r.Method != "POST" || r.Header.Get("If-Match") != `"`+digest+`"` || key == "" || key == "same-plan-request" {
+		t.Error("apply request missing digest or distinct idempotency key")
+	}
+	if previous := applyKey.Swap(key); previous != nil && previous != key {
+		t.Error("apply changed its idempotency key on retry")
 	}
 }

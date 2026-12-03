@@ -58,21 +58,26 @@ func checkCommandHelp(t *testing.T, op cli.Operation) {
 	primary, variant, _ := strings.Cut(op.Command, " --")
 	for _, command := range append([]string{primary}, op.Aliases...) {
 		for _, language := range []string{"en", "ko"} {
-			result := invoke(t, cli.Options{}, append(strings.Fields(command), "--lang", language, "--help")...)
-			requireStatus(t, result, 0)
-			example := "codename " + command
-			if variant != "" {
-				example += " --" + variant
-			}
-			if result.errout != "" || !strings.Contains(result.out, cli.Text(language, "help.example")) ||
-				!strings.Contains(result.out, example) || !strings.Contains(result.out, "# "+op.ID+"\n") {
-				t.Errorf("%s (%s) has incomplete help or examples: %+v", command, language, result)
-			}
-			for _, next := range op.Then {
-				if !strings.Contains(result.out, next) {
-					t.Errorf("missing follow-up %s in %s help", next, command)
-				}
-			}
+			checkLocalizedHelp(t, op, command, variant, language)
+		}
+	}
+}
+
+func checkLocalizedHelp(t *testing.T, op cli.Operation, command, variant, language string) {
+	t.Helper()
+	result := invoke(t, cli.Options{}, append(strings.Fields(command), "--lang", language, "--help")...)
+	requireStatus(t, result, 0)
+	example := "codename " + command
+	if variant != "" {
+		example += " --" + variant
+	}
+	if result.errout != "" || !strings.Contains(result.out, cli.Text(language, "help.example")) ||
+		!strings.Contains(result.out, example) || !strings.Contains(result.out, "# "+op.ID+"\n") {
+		t.Errorf("%s (%s) has incomplete help or examples: %+v", command, language, result)
+	}
+	for _, next := range op.Then {
+		if !strings.Contains(result.out, next) {
+			t.Errorf("missing follow-up %s in %s help", next, command)
 		}
 	}
 }
@@ -174,25 +179,30 @@ func checkErrorFormats(t *testing.T, api errorAPI, exit int) {
 	for _, lang := range []string{"en", "ko"} {
 		for _, format := range []string{"table", "json", "yaml", "ndjson"} {
 			t.Run(lang+"/"+format, func(t *testing.T) {
-				args := []string{"status"}
-				if format == "ndjson" {
-					args = []string{"logs", appID}
-				}
-				got := invoke(t, options, append(args, "--lang", lang, "-o", format)...)
-				requireStatus(t, got, exit)
-				if strings.Contains(got.out+got.errout, "remote-only-title") {
-					t.Fatalf("remote human text leaked: %+v", got)
-				}
-				link := "https://docs.codename.example/problems/" + string(api.code)
-				switch format {
-				case "json", "yaml":
-					checkMachineProblem(t, got, format, lang, api, link)
-				case "table", "ndjson":
-					if got.out != "" || !strings.Contains(got.errout, string(api.code)) || !strings.Contains(got.errout, link) {
-						t.Fatalf("diagnostic channel or payload mismatch: %+v", got)
-					}
-				}
+				checkErrorOutput(t, options, api, exit, lang, format)
 			})
+		}
+	}
+}
+
+func checkErrorOutput(t *testing.T, options cli.Options, api errorAPI, exit int, lang, format string) {
+	t.Helper()
+	args := []string{"status"}
+	if format == "ndjson" {
+		args = []string{"logs", appID}
+	}
+	got := invoke(t, options, append(args, "--lang", lang, "-o", format)...)
+	requireStatus(t, got, exit)
+	if strings.Contains(got.out+got.errout, "remote-only-title") {
+		t.Fatalf("remote human text leaked: %+v", got)
+	}
+	link := "https://docs.codename.example/problems/" + string(api.code)
+	switch format {
+	case "json", "yaml":
+		checkMachineProblem(t, got, format, lang, api, link)
+	case "table", "ndjson":
+		if got.out != "" || !strings.Contains(got.errout, string(api.code)) || !strings.Contains(got.errout, link) {
+			t.Fatalf("diagnostic channel or payload mismatch: %+v", got)
 		}
 	}
 }
