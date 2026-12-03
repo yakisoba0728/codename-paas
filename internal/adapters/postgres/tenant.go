@@ -189,7 +189,7 @@ func databaseError(operation string, cause error) error {
 	var pgErr *pgconn.PgError
 	if errors.Is(cause, context.DeadlineExceeded) ||
 		(errors.As(cause, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014")) {
-		return errcode.New(errcode.PLATFORM002, err)
+		return errors.Join(errcode.PLATFORM002, err)
 	}
 	return err
 }
