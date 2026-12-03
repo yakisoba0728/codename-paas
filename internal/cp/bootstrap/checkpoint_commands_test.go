@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codename-dev/codename/internal/adapters/backup"
 	local "github.com/codename-dev/codename/internal/cp/local/recovery"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -222,5 +223,22 @@ func checkpointVerifyAndKey(t *testing.T, r checkpointLocal, cmd checkpointComma
 	if len(network.access) == 0 || network.access[0] != key ||
 		!strings.Contains(output.String(), "database=0 remote=0") || !strings.Contains(output.String(), "delete objects") {
 		t.Fatal("verification did not use the expected current credential or report its authority")
+	}
+}
+
+func TestForcedCheckpointMoveRequiresUnavailableSourceAndExplicitConfirmation(t *testing.T) {
+	r := checkpointLocal{}
+	source := new(backup.S3)
+	for _, item := range []struct {
+		options checkpointCommand
+		source  *backup.S3
+	}{
+		{options: checkpointCommand{force: true, forcedConfirmation: forcedTransferConfirmation}, source: source},
+		{options: checkpointCommand{force: true, forcedConfirmation: "wrong confirmation"}},
+		{options: checkpointCommand{}},
+	} {
+		if _, _, err := r.configureForcedTransfer(item.options, item.source); !errors.Is(err, recovery.ErrCheckpoint) {
+			t.Fatalf("unexpected forced move authorization: %v", err)
+		}
 	}
 }

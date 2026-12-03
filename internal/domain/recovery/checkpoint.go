@@ -26,6 +26,7 @@ const (
 	AccountDeleted     EventKind = "account-deleted"
 	RoleRemoved        EventKind = "role-removed"
 	TrustAdvanced      EventKind = "trust-advanced"
+	DestinationMoved   EventKind = "destination-moved"
 )
 
 type Head struct {

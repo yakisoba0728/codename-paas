@@ -15,6 +15,7 @@ type SubjectKind string
 
 const (
 	SubjectInstallation SubjectKind = "installation"
+	SubjectDestination  SubjectKind = "destination"
 	SubjectAccount      SubjectKind = "account"
 	SubjectSession      SubjectKind = "session"
 	SubjectMembership   SubjectKind = "membership"
@@ -30,6 +31,7 @@ type SubjectKey struct {
 	Kind                                   SubjectKind
 	Organization, Project, User, Agent, ID work.ID
 	Serial                                 string
+	Destination                            work.Digest
 }
 
 type subjectShape struct {
@@ -39,6 +41,7 @@ type subjectShape struct {
 
 var subjectShapes = []subjectShape{
 	{SubjectInstallation, "installation/:id"},
+	{SubjectDestination, "installation/:id/destination/:destination"},
 	{SubjectAccount, "user/:user"},
 	{SubjectSession, "user/:user/session/:id"},
 	{SubjectMembership, "org/:org/member/:user"},
@@ -73,6 +76,8 @@ func (key SubjectKey) format(path string) SubjectRef {
 			parts[index] = id.String()
 		} else if part == ":serial" {
 			parts[index] = key.Serial
+		} else if part == ":destination" {
+			parts[index] = key.Destination.String()
 		}
 	}
 	return SubjectRef(strings.Join(parts, "/"))
@@ -127,6 +132,13 @@ func (key *SubjectKey) parseParts(pattern, parts []string) bool {
 				return false
 			}
 			key.Serial = hex.EncodeToString(serial)
+		} else if part == ":destination" {
+			if len(value) != hex.EncodedLen(len(key.Destination)) {
+				return false
+			}
+			if _, err := hex.Decode(key.Destination[:], []byte(value)); err != nil || key.Destination == (work.Digest{}) {
+				return false
+			}
 		} else if value != part {
 			return false
 		}
@@ -138,6 +150,8 @@ func (key SubjectKey) matches(event EventKind, installation work.ID) bool {
 	switch event {
 	case TrustAdvanced:
 		return key.Kind == SubjectInstallation && key.ID == installation
+	case DestinationMoved:
+		return key.Kind == SubjectDestination && key.ID == installation
 	case AccountDisabled, AccountDeleted:
 		return key.Kind == SubjectAccount
 	case SessionRevoked:

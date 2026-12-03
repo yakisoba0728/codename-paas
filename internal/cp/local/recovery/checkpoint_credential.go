@@ -212,3 +212,58 @@ func fileOwner(info os.FileInfo, owner int) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	return ok && int64(stat.Uid) == int64(owner) && (info.IsDir() || stat.Nlink == 1)
 }
+
+// RemoveUncommittedCheckpointCredentials runs while the destination session lock is held.
+func RemoveUncommittedCheckpointCredentials(path string, committed uint64) error {
+	root, err := checkpointDirectory(CheckpointCredentialPath(path, 1))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	directory, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = directory.Close() }()
+	entries, err := directory.Readdirnames(-1)
+	if err != nil {
+		return ErrCheckpointCredential
+	}
+	for _, name := range entries {
+		generation, err := strconv.ParseUint(name, 10, 64)
+		if err == nil && generation > committed && name == strconv.FormatUint(generation, 10) {
+			if err := root.Remove(name); err != nil {
+				return ErrCheckpointCredential
+			}
+		}
+	}
+	return directory.Sync()
+}
+
+func CreateCheckpointCredential(path string, owner int, raw []byte) error {
+	if owner <= 0 || len(raw) == 0 || len(raw) > MaxCheckpointCredential {
+		return ErrCheckpointCredential
+	}
+	root, err := checkpointDirectory(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	name := filepath.Base(path)
+	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return ErrCheckpointCredential
+	}
+	defer func() { _ = file.Close() }()
+	if _, err := file.Write(raw); err != nil {
+		return ErrCheckpointCredential
+	}
+	if err := secureCheckpointCredential(file, owner); err != nil {
+		return err
+	}
+	directory, err := root.Open(".")
+	if err != nil {
+		return ErrCheckpointCredential
+	}
+	return errors.Join(directory.Sync(), directory.Close())
+}

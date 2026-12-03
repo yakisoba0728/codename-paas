@@ -17,10 +17,8 @@ import (
 	"strings"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
-	local "github.com/codename-dev/codename/internal/cp/local/recovery"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/work"
-	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 const restoreTrustUsage = "usage: codename-server restore continue --previous-cp-stopped --recovery-key <file> --node-ca <file> --work-key <file>"
@@ -140,9 +138,10 @@ func continueLocalRestore(ctx context.Context, store *postgres.Store, service *p
 }
 
 type restoreReplayOptions struct {
-	kit         string
-	head        recovery.Head
-	expectedSet bool
+	kit, destinations, backupFile string
+	head                          recovery.Head
+	fallback                      work.Digest
+	expectedSet                   bool
 }
 
 func parseRestoreReplay(args []string) (restoreReplayOptions, error) {
@@ -150,11 +149,14 @@ func parseRestoreReplay(args []string) (restoreReplayOptions, error) {
 	if len(args) == 0 {
 		return options, nil
 	}
-	var head string
+	var head, fallback string
 	flags := flag.NewFlagSet("restore continue", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&options.kit, "recovery-kit", "", "root-owned recovery kit JSON")
 	flags.StringVar(&head, "checkpoint-head", "", "independently preserved sequence:generation:digest")
+	flags.StringVar(&options.destinations, "checkpoint-destinations", "", "local 0400 JSON list of authorized destination credentials")
+	flags.StringVar(&options.backupFile, "backup-credential-file", "", "local backup credential for checking destination separation")
+	flags.StringVar(&fallback, "checkpoint-fallback", "", "destination ID to use if the backed-up source is unavailable")
 	if flags.Parse(args) != nil || flags.NArg() != 0 || options.kit == "" {
 		return restoreReplayOptions{}, errUsage
 	}
@@ -165,6 +167,15 @@ func parseRestoreReplay(args []string) (restoreReplayOptions, error) {
 			return restoreReplayOptions{}, err
 		}
 		options.expectedSet = true
+	}
+	if fallback != "" {
+		if len(fallback) != hex.EncodedLen(len(options.fallback)) {
+			return restoreReplayOptions{}, errUsage
+		}
+		if _, err := hex.Decode(options.fallback[:], []byte(fallback)); err != nil || fallback != options.fallback.String() ||
+			options.fallback == (work.Digest{}) || options.destinations == "" {
+			return restoreReplayOptions{}, errUsage
+		}
 	}
 	return options, nil
 }
@@ -187,31 +198,6 @@ func parseCheckpointHead(value string) (recovery.Head, error) {
 	return head, nil
 }
 
-func replayLocalCheckpoints(ctx context.Context, store *postgres.Store, service *postgres.RecoveryStore, id work.ID, options restoreReplayOptions) error {
-	if options.kit == "" {
-		return errUsage
-	}
-	public, err := readCheckpointKitKey(options.kit)
-	if err != nil {
-		return err
-	}
-	if !options.expectedSet {
-		return service.Replay(ctx, id, recovery.Head{}, nil, nil)
-	}
-	base, err := store.ReadCheckpointHead(ctx, id)
-	if err != nil {
-		return err
-	}
-	entries, err := readLocalCheckpointSuffix(ctx, store, id, base, options.head, public)
-	if err != nil {
-		if errors.Is(err, local.ErrCheckpointCredential) || errors.Is(err, recovery.ErrCheckpoint) {
-			return errors.Join(err, service.Replay(ctx, id, recovery.Head{}, nil, nil))
-		}
-		return err
-	}
-	return service.Replay(ctx, id, options.head, entries, public)
-}
-
 func readCheckpointKitKey(path string) (ed25519.PublicKey, error) {
 	raw, err := readKeyFile(path, 0)
 	if err != nil {
@@ -227,40 +213,6 @@ func readCheckpointKitKey(path string) (ed25519.PublicKey, error) {
 		return nil, recovery.ErrCheckpoint
 	}
 	return public, nil
-}
-
-func readLocalCheckpointSuffix(ctx context.Context, store *postgres.Store, id work.ID, base, head recovery.Head, key ed25519.PublicKey) ([]recovery.Checkpoint, error) {
-	uid, err := checkpointWorkerUID()
-	if err != nil {
-		return nil, err
-	}
-	location, err := store.ReadCheckpointLocation(ctx, id)
-	if err != nil || location.VerifiedAt.IsZero() {
-		return nil, errors.Join(local.ErrCheckpointCredential, err)
-	}
-	remote, release, err := checkpointRemoteFromFile(local.CheckpointPath, uid, id, egress.New(), location)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	end, err := remote.CheckpointEnd(ctx)
-	if err != nil || end != head.Sequence {
-		return nil, recovery.ErrCheckpoint
-	}
-	source := recovery.CheckpointReplica(remote)
-	if base == head && base.Sequence != 0 {
-		return nil, verifyRemoteCheckpointHead(ctx, source, id, head, key)
-	}
-	return recovery.ReadSuffix(ctx, source, id, base, head, key)
-}
-
-func verifyRemoteCheckpointHead(ctx context.Context, source recovery.CheckpointReplica, id work.ID, head recovery.Head, key ed25519.PublicKey) error {
-	raw, err := source.GetCheckpoint(ctx, head.Sequence)
-	var entry recovery.Checkpoint
-	if err != nil || len(raw) > 4096 || json.Unmarshal(raw, &entry) != nil || !entry.MatchesHead(id, head, key) {
-		return recovery.ErrCheckpoint
-	}
-	return nil
 }
 
 type restoreStart struct {

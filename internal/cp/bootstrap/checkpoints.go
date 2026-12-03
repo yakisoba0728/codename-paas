@@ -94,7 +94,7 @@ func checkpointReplication(ctx context.Context, store *postgres.Store, installat
 	logger := log.New(output, slog.LevelInfo, redact.Redactor{})
 	outbound := egress.New()
 	return &worker.CheckpointWorker{
-		Installation: installation, Source: store,
+		Installation: installation, Source: store, Lock: store.WithCheckpointReplication,
 		Open: func(location recovery.CheckpointLocation) (recovery.CheckpointEndpoint, func(), error) {
 			return checkpointRemoteFromFile(local.CheckpointPath, os.Geteuid(), installation, outbound, location)
 		},
