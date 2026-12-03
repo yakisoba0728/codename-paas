@@ -269,10 +269,10 @@ WHERE id = '00000000-0000-4000-8000-0000000001c7'`, previousArtifact, previousIm
 		t.Fatalf("return of the selector: worker %+v, %v; signer %+v, %v", step, proposed, placed, signed)
 	}
 	pinned := `UPDATE codename.revisions SET immutable_spec = jsonb_set(immutable_spec, '{source,image}', to_jsonb($1::text)) WHERE id = $2`
-	lab.exec(pinned, "docker.io/traefik/whoami@sha256:"+strings.Repeat("0", 64), previous)
+	lab.exec(pinned, want.Repository+"@sha256:"+strings.Repeat("0", 64), previous)
 	_, proposed = lab.returning(previous)
 	_, signed = placedBySigner(previous)
-	lab.exec(pinned, "docker.io/traefik/whoami:v1.11", previous)
+	lab.exec(pinned, want.Repository+"@sha256:"+hex.EncodeToString(previousImage[:]), previous)
 	if !errors.Is(proposed, errcode.WORK001) || !errors.Is(signed, postgres.ErrNotFound) {
 		t.Fatalf("a revision pinned to another image: worker %v, signer %v", proposed, signed)
 	}

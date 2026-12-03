@@ -2,7 +2,9 @@ package kubernetes
 
 import (
 	"context"
+	"path"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -182,11 +184,12 @@ func TestConnectorProbeWithoutProofIsNotEnforcement(t *testing.T) {
 
 // Only a probe image pinned by digest configures the connector.
 func TestConnectorProbeImageIsPinned(t *testing.T) {
+	repository, digest, _ := strings.Cut(networkProbeImage, "@")
 	for image, valid := range map[string]bool{
-		"":                               true,
-		networkProbeImage:                true,
-		"docker.io/library/busybox:1.37": false,
-		"busybox@sha256:" + networkProbeImage[len(networkProbeImage)-64:]: false,
+		"":                                   true,
+		networkProbeImage:                    true,
+		repository + ":1.37.0":               false,
+		path.Base(repository) + "@" + digest: false,
 	} {
 		config := fixtureConfig(runtime.ProfileGateway)
 		config.NetworkProbeImage = image
