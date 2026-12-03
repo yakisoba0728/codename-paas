@@ -96,9 +96,8 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	require(t, os.WriteFile(keyFile, key, 0o600))
 	require(t, os.WriteFile(dsnFile, []byte(dsns["api"]), 0o600))
 
-	dialer := net.Dialer{}
 	local := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return dialer.DialContext(ctx, "unix", socket)
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}
 	defer local.CloseIdleConnections()
 	fixture.local = &http.Client{Transport: local, Timeout: 3 * time.Second}

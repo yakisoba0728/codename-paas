@@ -252,16 +252,16 @@ func sampleTraffic(ctx context.Context, probe httpsProbe) <-chan trafficSample {
 				return
 			case <-ticker.C:
 				started := time.Now()
-				results <- trafficSample{started: started, err: sampleRequest(probe)}
+				results <- trafficSample{started: started, err: sampleRequest(ctx, probe)}
 			}
 		}
 	}()
 	return results
 }
 
-func sampleRequest(probe httpsProbe) error {
+func sampleRequest(ctx context.Context, probe httpsProbe) error {
 	// Use the same request deadline as the verified rollout probe.
-	req, err := http.NewRequest(http.MethodGet, probe.endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probe.endpoint, nil)
 	if err != nil {
 		return err
 	}
