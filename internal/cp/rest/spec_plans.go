@@ -36,7 +36,7 @@ func (s *strictServer) specPlan(ctx context.Context, org, project, environment s
 	if err != nil {
 		return server.PlanCreatedJSONResponse{}, err
 	}
-	docs, issues := reviewDeclarations(input)
+	docs, issues := reviewDeclarations(documentsPointer(string(action)), input)
 	if len(issues) != 0 {
 		return server.PlanCreatedJSONResponse{}, rejectedFields(issues)
 	}
@@ -63,7 +63,7 @@ func (s *strictServer) specPlan(ctx context.Context, org, project, environment s
 	slices.SortFunc(request.Documents, func(a, b plans.SpecificationDocument) int { return strings.Compare(a.Key(), b.Key()) })
 	create := plans.CreateRequest{Scope: scope, RequestID: ports.RequestIDFromContext(ctx), Action: action,
 		Target: work.ID(environment), Input: request, IdempotencyKey: key}
-	if images := declaredImages(docs); len(images) != 0 {
+	if images := declaredImages(documentsPointer(string(action)), docs); len(images) != 0 {
 		create.PrepareInput = func(ctx context.Context, tx ports.TenantTx) (any, error) {
 			return s.bindImageRegistries(ctx, tx, action, request, images)
 		}

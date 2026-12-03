@@ -52,11 +52,21 @@ func (s DeploymentStore) ResolveDeployment(ctx context.Context, tx ports.TenantT
 		return deploy.Snapshot{}, err
 	}
 	app := resource.Resource.ID
-	if input.OCI != nil {
-		if err := db.checkPinnedImage(ctx, app, input.OCI.Digest); err != nil {
-			return deploy.Snapshot{}, err
-		}
+	pinned, err := db.pinnedImage(ctx, app)
+	if err != nil {
+		return deploy.Snapshot{}, err
 	}
+	if input.OCI != nil && pinned != (work.Digest{}) && input.OCI.Digest != "sha256:"+pinned.String() {
+		return deploy.Snapshot{}, errcode.REQ006
+	}
+	snapshot, err := s.resolveDeployment(ctx, db, app, input)
+	if err == nil && pinned != (work.Digest{}) && snapshot.Desired.Image != pinned {
+		return deploy.Snapshot{}, errcode.REQ006
+	}
+	return snapshot, err
+}
+
+func (s DeploymentStore) resolveDeployment(ctx context.Context, db *tenantTx, app work.ID, input deploy.Request) (deploy.Snapshot, error) {
 	revision, err := db.deploymentRevision(ctx, app, input)
 	if err == nil {
 		return db.resolveRevisionDeployment(ctx, app, revision, input.PlacementRefs)
@@ -67,28 +77,33 @@ func (s DeploymentStore) ResolveDeployment(ctx context.Context, tx ports.TenantT
 	return db.planSourceDeployment(ctx, app, input)
 }
 
-// checkPinnedImage refuses to deploy another digest than the one the application's image reference pins.
-// Rolling back to a recorded revision does not pass through here.
-func (db *tenantTx) checkPinnedImage(ctx context.Context, app work.ID, digest string) error {
+// pinnedImage returns the digest the application's image reference pins, or zero when it pins none. A deployment
+// plan must deploy that digest, whether it names the image or a recorded revision. Rolling back to a recorded
+// revision does not pass through here.
+func (db *tenantTx) pinnedImage(ctx context.Context, app work.ID) (work.Digest, error) {
 	ref := db.session.scope.Ref()
 	row, err := db.queries.LockDeployApplication(ctx, sqlgen.LockDeployApplicationParams{
 		OrgID: db.org(), ProjectID: postgresID(ref.ProjectID), EnvironmentID: postgresID(ref.EnvironmentID), ID: postgresID(app),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return work.Digest{}, nil
 	}
 	if err != nil {
-		return databaseError("could not read the application image", err)
+		return work.Digest{}, databaseError("could not read the application image", err)
 	}
 	var spec specApplication
 	if json.Unmarshal(row.Spec, &spec) != nil {
-		return errcode.PLATFORM001
+		return work.Digest{}, errcode.PLATFORM001
 	}
+	var pinned work.Digest
 	image, err := validate.RegistryImage(spec.Source.Image)
-	if err == nil && image.Digest != "" && "sha256:"+image.Digest != digest {
-		return errcode.REQ006
+	if err != nil || image.Digest == "" {
+		return pinned, nil
 	}
-	return nil
+	if written, err := hex.Decode(pinned[:], []byte(image.Digest)); err != nil || written != len(pinned) {
+		return work.Digest{}, errcode.PLATFORM001
+	}
+	return pinned, nil
 }
 
 func (db *tenantTx) deploymentRevision(ctx context.Context, app work.ID, input deploy.Request) (work.ID, error) {
