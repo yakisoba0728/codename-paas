@@ -45,18 +45,19 @@ ORDER BY i.sequence_no DESC LIMIT 1`, postgresID(tx.key.OrganizationID), postgre
 }
 
 type SignedRouteShift struct {
-	Operation                   work.ID
+	Operation, Agent, Target    work.ID
 	Step                        work.StepNumber
 	Generation, Fence, Sequence uint64
+	Trust, Enrollment           uint64
 	Digest                      work.Digest
 	Receipt                     RestartReceipt
 }
 
 func (tx *SigningStepTx) RouteShiftReceipt(ctx context.Context, e ManagedStepEvidence, current bool) (SignedRouteShift, bool, error) {
 	var shift SignedRouteShift
-	var operation pgtype.UUID
+	var operation, agent, target pgtype.UUID
 	var step pgtype.Int4
-	var generation, fence, sequence pgtype.Int8
+	var generation, fence, sequence, trust, enrollment pgtype.Int8
 	var digest []byte
 	var found bool
 	// The immediately preceding signed route generation must have a verified
@@ -64,7 +65,8 @@ func (tx *SigningStepTx) RouteShiftReceipt(ctx context.Context, e ManagedStepEvi
 	err := tx.tx.QueryRow(ctx, `
 WITH issued AS (
     SELECT i.org_id,i.operation_id,i.step_no,i.sequence_no,i.canonical_input,
-           i.resource_generation::bigint,i.resource_fence::bigint,i.work_digest::bytea
+           i.resource_generation::bigint,i.resource_fence::bigint,i.work_digest::bytea,
+           i.agent_id,i.target_id,i.trust_generation::bigint,i.enrollment_generation::bigint
     FROM signed_envelopes signed
     JOIN step_signing_intents i USING (org_id,operation_id,step_no,sequence_no)
     WHERE i.org_id=$1 AND i.resource_id=$2 AND i.role='edge' AND i.authorized_action='ApplyRoute'
@@ -73,17 +75,20 @@ WITH issued AS (
     ORDER BY i.resource_generation DESC,i.resource_fence DESC LIMIT 1
 )
 SELECT issued.operation_id IS NOT NULL,issued.operation_id,issued.step_no,issued.resource_generation,issued.resource_fence,
-       issued.sequence_no,issued.work_digest,coalesce(issued.canonical_input,''::bytea),
+       issued.sequence_no,issued.work_digest,issued.agent_id,issued.target_id,issued.trust_generation,issued.enrollment_generation,
+       coalesce(issued.canonical_input,''::bytea),
        coalesce(r.report_signing_bytes,''::bytea),coalesce(r.report_signature,''::bytea)
 FROM (SELECT 1) dummy LEFT JOIN issued ON true
 LEFT JOIN work_receipts r ON (r.org_id,r.operation_id,r.step_no,r.sequence_no)
     =(issued.org_id,issued.operation_id,issued.step_no,issued.sequence_no) AND r.phase='Completed'`,
 		postgresID(tx.key.OrganizationID), postgresID(e.Shift.ID), postgresID(work.ID(tx.key.OperationID)),
 		signedStepNumber(uint32(e.Shift.Step)), signedStepGeneration(e.Shift.Generation), current).
-		Scan(&found, &operation, &step, &generation, &fence, &sequence, &digest,
+		Scan(&found, &operation, &step, &generation, &fence, &sequence, &digest, &agent, &target, &trust, &enrollment,
 			&shift.Receipt.Input, &shift.Receipt.SigningBytes, &shift.Receipt.Signature)
 	shift.Operation, shift.Step = operation.Bytes, work.StepNumber(unsignedStepNumber(step.Int32))
 	shift.Generation, shift.Fence, shift.Sequence = unsignedCounter(generation.Int64), unsignedCounter(fence.Int64), unsignedCounter(sequence.Int64)
+	shift.Agent, shift.Target = agent.Bytes, target.Bytes
+	shift.Trust, shift.Enrollment = unsignedCounter(trust.Int64), unsignedCounter(enrollment.Int64)
 	shift.Digest = digestValue(digest)
 	return shift, found, databaseError("could not read signed route shifts", err)
 }
