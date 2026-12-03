@@ -22,6 +22,9 @@ func ProcessKubernetesInventoryFrame(ctx context.Context, tx ports.TenantTx, fra
 	if !inventory {
 		return false, nil
 	}
+	if len(serial) == 0 {
+		return true, errcode.AGENT003
+	}
 	rows, ok := tx.(inventoryRows)
 	if !ok {
 		return true, errcode.PLATFORM001

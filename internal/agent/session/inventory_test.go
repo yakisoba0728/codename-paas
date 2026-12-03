@@ -35,6 +35,8 @@ func TestConnectorReportsSignedInventory(t *testing.T) {
 
 	cp, result, cancel := startTest(t, s, p)
 	cp.ObservationMode = agentwire.ObserveOnly
+	cp.ServerTime = workcodec.Timestamp(cp.ServerTime.AsTime().Add(-20 * time.Second))
+	cp.CheckpointProof.ExpiresAt = workcodec.Timestamp(cp.ServerTime.AsTime().Add(15 * time.Second))
 	cp.Capabilities = append(cp.Capabilities, agentwire.KubernetesInventoryCapability)
 	p.recv <- cp
 	if _, ok := receiveTest(t, p.out).(*workcodec.JournalProof); !ok {
@@ -44,6 +46,9 @@ func TestConnectorReportsSignedInventory(t *testing.T) {
 	inventory, err := agentwire.ParseInventory(report, time.Now())
 	if err != nil || len(inventory.Nodes) != 1 || inventory.Nodes[0].Allocatable["cpu"] != "2" {
 		t.Fatalf("inventory = %+v, err = %v", inventory, err)
+	}
+	if skew := inventory.ObservedAt.Sub(cp.ServerTime.AsTime()); skew < 0 || skew > 6*time.Second {
+		t.Fatalf("inventory time differs from signed CP clock by %v", skew)
 	}
 	if err := agentwire.VerifyInventorySignature(report, public); err != nil {
 		t.Fatal(err)

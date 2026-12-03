@@ -18,6 +18,7 @@ const (
 	KubernetesInventoryCapability = "kubernetes-node-inventory"
 	inventoryInboxBytes           = 1 << 18
 	inventorySerialBytes          = 20
+	inventoryMaxLabels            = 256
 )
 
 // InventoryFitsInbox checks whether a signed observation fits with its certificate serial.
@@ -38,6 +39,11 @@ func InventoryInboxFrame(serial, report []byte) ([]byte, error) {
 	frame = append(frame, 0, byte(len(serial)))
 	frame = append(frame, serial...)
 	return append(frame, report...), nil
+}
+
+// InventoryRejectionFrame leaves the rejected report out of the inbox while allowing the worker to audit it.
+func InventoryRejectionFrame() []byte {
+	return []byte{0, 0}
 }
 
 func ReadInventoryInboxFrame(frame []byte) (serial, report []byte, inventory bool) {
@@ -100,11 +106,18 @@ func ParseInventory(report *Observation, now time.Time) (runtime.KubernetesInven
 		Trust: int64(snapshot.TrustGeneration), Generation: int64(report.Sequence), Nodes: make([]runtime.KubernetesNode, 0, len(snapshot.Nodes))}
 	names := make(map[string]bool, len(snapshot.Nodes))
 	for _, row := range snapshot.Nodes {
-		node, err := parseInventoryNode(row)
-		if err != nil || names[node.Name] {
+		name := row.GetName()
+		if names[name] {
 			return runtime.KubernetesInventory{}, ErrFrame
 		}
-		names[node.Name] = true
+		names[name] = true
+		if len(row.GetLabels()) > inventoryMaxLabels {
+			continue
+		}
+		node, err := parseInventoryNode(row)
+		if err != nil {
+			return runtime.KubernetesInventory{}, ErrFrame
+		}
 		result.Nodes = append(result.Nodes, node)
 	}
 	return result, nil
@@ -117,7 +130,7 @@ func parseInventoryNode(row *agent.KubernetesNode) (runtime.KubernetesNode, erro
 	if name, err := validate.DNSName(row.Name); err != nil || name != row.Name {
 		return runtime.KubernetesNode{}, ErrFrame
 	}
-	labels, ok := parseInventoryValues(row.Labels, 256)
+	labels, ok := parseInventoryValues(row.Labels, inventoryMaxLabels)
 	resources, valid := parseInventoryValues(row.Allocatable, 128)
 	if !ok || !valid {
 		return runtime.KubernetesNode{}, ErrFrame
