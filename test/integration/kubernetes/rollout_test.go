@@ -116,7 +116,8 @@ func captureRoute(t *testing.T, limited *rest.Config, kube client.Interface, con
 
 func assertRetirement(t *testing.T, kube client.Interface, config adapter.Config, executor *adapter.Executor, previous, next runtime.ResolvedPlacement) {
 	t.Helper()
-	retire := runtime.KubernetesRetirement{Ref: next.Resource, RevisionID: previous.RevisionID, DrainTimeout: 8 * time.Second}
+	retire, err := runtime.NewKubernetesRetirement(runtime.KubernetesRetirementSpec{Ref: next.Resource, RevisionID: previous.RevisionID, DrainTimeout: 8 * time.Second})
+	check(t, err)
 	input := envelope(t, config.Target, retire)
 	receipt, err := executor.Apply(t.Context(), input)
 	if !errors.Is(err, errcode.RUN002) || receipt.Outcome != runtime.OutcomeRejected || countRevision(t, kube, config.Namespace, previous.RevisionID) != 1 {

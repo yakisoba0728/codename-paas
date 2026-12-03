@@ -39,7 +39,7 @@ func TestAdmissionCapabilityFailsClosed(t *testing.T) {
 			if !errors.Is(err, errcode.RUN002) || !slices.ContainsFunc(capability.Diagnostics, func(d runtime.Diagnostic) bool { return d.Field == tc.field }) {
 				t.Fatalf("expected %q diagnostic, got %+v, %v", tc.field, capability.Diagnostics, err)
 			}
-			receipt, err := executor.Apply(t.Context(), bound(t, executor, guardedRevision()))
+			receipt, err := executor.Apply(t.Context(), bound(t, executor, revisionAction(t, guardedRevision())))
 			if !errors.Is(err, errcode.RUN002) || !errors.Is(err, runtime.ErrObservationOnly) || receipt.Outcome != runtime.OutcomeRejected {
 				t.Fatalf("expected observation-only deployment rejection, got %+v, %v", receipt, err)
 			}

@@ -4,9 +4,11 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
@@ -69,7 +71,7 @@ func (r KubernetesReadiness) valid() bool {
 	return err == nil
 }
 
-type KubernetesRevision struct {
+type KubernetesRevisionSpec struct {
 	Ref        ResourceRef
 	RevisionID ID
 	Repository string
@@ -80,16 +82,40 @@ type KubernetesRevision struct {
 	Ports      []KubernetesPort
 }
 
-func (a KubernetesRevision) Kind() work.ActionKind { return work.ActionEnsureRevision }
-func (a KubernetesRevision) Resource() ResourceRef { return a.Ref }
+type KubernetesRevision struct {
+	spec KubernetesRevisionSpec
+}
 
-func (a KubernetesRevision) Valid() bool {
+func NewKubernetesRevision(spec KubernetesRevisionSpec) (KubernetesRevision, error) {
+	if !spec.valid() {
+		return KubernetesRevision{}, errcode.RUN002
+	}
+	spec.Ports = slices.Clone(spec.Ports)
+	return KubernetesRevision{spec: spec}, nil
+}
+
+func (a KubernetesRevision) Kind() work.ActionKind {
+	if a.spec.Ref.ID == (ID{}) {
+		return 0
+	}
+	return work.ActionEnsureRevision
+}
+
+func (a KubernetesRevision) Resource() ResourceRef { return a.spec.Ref }
+
+func (a KubernetesRevision) Spec() KubernetesRevisionSpec {
+	spec := a.spec
+	spec.Ports = slices.Clone(spec.Ports)
+	return spec
+}
+
+func (a KubernetesRevisionSpec) valid() bool {
 	return ValidResource(a.Ref) && a.RevisionID != (ID{}) && a.Digest != (Digest{}) &&
 		validate.OCIRepository(a.Repository) && a.Replicas > 0 && validKubernetesPorts(a.Ports, a.Port) && a.Readiness.valid() &&
 		(a.Readiness == (KubernetesReadiness{}) || len(a.Ports) != 0 || a.Port != 0)
 }
 
-type KubernetesRoute struct {
+type KubernetesRouteSpec struct {
 	Ref        ResourceRef
 	RevisionID ID
 	PortName   string
@@ -98,24 +124,62 @@ type KubernetesRoute struct {
 	Port       uint16
 }
 
-func (a KubernetesRoute) Kind() work.ActionKind { return work.ActionApplyRoute }
-func (a KubernetesRoute) Resource() ResourceRef { return a.Ref }
+type KubernetesRoute struct {
+	spec KubernetesRouteSpec
+}
 
-func (a KubernetesRoute) Valid() bool {
+func NewKubernetesRoute(spec KubernetesRouteSpec) (KubernetesRoute, error) {
+	if !spec.valid() {
+		return KubernetesRoute{}, errcode.RUN002
+	}
+	return KubernetesRoute{spec: spec}, nil
+}
+
+func (a KubernetesRoute) Kind() work.ActionKind {
+	if a.spec.Ref.ID == (ID{}) {
+		return 0
+	}
+	return work.ActionApplyRoute
+}
+
+func (a KubernetesRoute) Resource() ResourceRef { return a.spec.Ref }
+
+func (a KubernetesRoute) Spec() KubernetesRouteSpec { return a.spec }
+
+func (a KubernetesRouteSpec) valid() bool {
 	return ValidResource(a.Ref) && (a.Port > 0 || validKubernetesPortName(a.PortName)) && ValidKubernetesHostname(a.Hostname) &&
 		(a.Profile == ProfileGateway || a.Profile == ProfileIngress)
 }
 
-type KubernetesRetirement struct {
+type KubernetesRetirementSpec struct {
 	Ref          ResourceRef
 	RevisionID   ID
 	DrainTimeout time.Duration
 }
 
-func (a KubernetesRetirement) Kind() work.ActionKind { return work.ActionRetireRevision }
-func (a KubernetesRetirement) Resource() ResourceRef { return a.Ref }
+type KubernetesRetirement struct {
+	spec KubernetesRetirementSpec
+}
 
-func (a KubernetesRetirement) Valid() bool {
+func NewKubernetesRetirement(spec KubernetesRetirementSpec) (KubernetesRetirement, error) {
+	if !spec.valid() {
+		return KubernetesRetirement{}, errcode.RUN002
+	}
+	return KubernetesRetirement{spec: spec}, nil
+}
+
+func (a KubernetesRetirement) Kind() work.ActionKind {
+	if a.spec.Ref.ID == (ID{}) {
+		return 0
+	}
+	return work.ActionRetireRevision
+}
+
+func (a KubernetesRetirement) Resource() ResourceRef { return a.spec.Ref }
+
+func (a KubernetesRetirement) Spec() KubernetesRetirementSpec { return a.spec }
+
+func (a KubernetesRetirementSpec) valid() bool {
 	return ValidResource(a.Ref) && a.RevisionID != (ID{}) && a.DrainTimeout >= 0 &&
 		a.DrainTimeout <= time.Hour && a.DrainTimeout%time.Second == 0
 }

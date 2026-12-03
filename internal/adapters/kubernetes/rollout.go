@@ -35,7 +35,7 @@ type previousService struct {
 	Revision string             `json:"revision"`
 }
 
-func (e *Executor) switchRevision(ctx context.Context, active *core.Service, stamp meta.ObjectMeta, action runtime.KubernetesRoute) error {
+func (e *Executor) switchRevision(ctx context.Context, active *core.Service, stamp meta.ObjectMeta, action runtime.KubernetesRouteSpec) error {
 	revision := action.RevisionID.String()
 	if active.Annotations[failedSwitchKey] == revision && active.Annotations[switchKey] != "" {
 		return e.finishRollback(ctx, active, stamp, action)
@@ -68,7 +68,7 @@ func (e *Executor) switchRevision(ctx context.Context, active *core.Service, sta
 	return e.commitSwitch(ctx, active)
 }
 
-func (e *Executor) sameRoute(ctx context.Context, stamp meta.ObjectMeta, active *core.Service, action runtime.KubernetesRoute) bool {
+func (e *Executor) sameRoute(ctx context.Context, stamp meta.ObjectMeta, active *core.Service, action runtime.KubernetesRouteSpec) bool {
 	port, err := servicePort(active.Spec.Ports, action)
 	if err != nil || action.Port != 0 && action.Port != port {
 		return false
@@ -94,7 +94,7 @@ func (e *Executor) sameRoute(ctx context.Context, stamp meta.ObjectMeta, active 
 	return ref.Namespace == nil && string(ref.Name) == active.Name && ref.Port != nil && int32(*ref.Port) == int32(port)
 }
 
-func (e *Executor) waitCandidate(ctx context.Context, stamp meta.ObjectMeta, action runtime.KubernetesRoute) (*apps.Deployment, error) {
+func (e *Executor) waitCandidate(ctx context.Context, stamp meta.ObjectMeta, action runtime.KubernetesRouteSpec) (*apps.Deployment, error) {
 	deployments := e.kube.AppsV1().Deployments(e.config.Namespace)
 	stamp.Name = revisionDeploymentName(action.Ref.ID, action.RevisionID)
 	var candidate *apps.Deployment
@@ -115,7 +115,7 @@ func (e *Executor) waitCandidate(ctx context.Context, stamp meta.ObjectMeta, act
 	return candidate, nil
 }
 
-func (e *Executor) selectCandidate(ctx context.Context, active *core.Service, candidate *apps.Deployment, action runtime.KubernetesRoute) (*core.Service, error) {
+func (e *Executor) selectCandidate(ctx context.Context, active *core.Service, candidate *apps.Deployment, action runtime.KubernetesRouteSpec) (*core.Service, error) {
 	next := active.DeepCopy()
 	stamp := e.metadata(action.Ref)
 	expectedSelector := revisionPodLabels(action.Ref.ID, action.RevisionID, stamp.Labels)
@@ -197,7 +197,7 @@ func (e *Executor) commitSwitch(ctx context.Context, active *core.Service) error
 	return err
 }
 
-func (e *Executor) rollbackSwitch(active *core.Service, stamp meta.ObjectMeta, action runtime.KubernetesRoute, caller context.Context) error {
+func (e *Executor) rollbackSwitch(active *core.Service, stamp meta.ObjectMeta, action runtime.KubernetesRouteSpec, caller context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(caller), e.rolloutTimeout()+5*time.Second)
 	defer cancel()
 	var previous previousService
@@ -213,7 +213,7 @@ func (e *Executor) rollbackSwitch(active *core.Service, stamp meta.ObjectMeta, a
 	return e.finishRollback(ctx, restored, stamp, action)
 }
 
-func (e *Executor) finishRollback(ctx context.Context, restored *core.Service, stamp meta.ObjectMeta, action runtime.KubernetesRoute) error {
+func (e *Executor) finishRollback(ctx context.Context, restored *core.Service, stamp meta.ObjectMeta, action runtime.KubernetesRouteSpec) error {
 	var previous previousService
 	if err := decodeAnnotation(restored, switchKey, &previous); err != nil {
 		return errcode.New(errcode.WORK002, err)
@@ -260,7 +260,7 @@ func (e *Executor) updateService(ctx context.Context, service *core.Service) (*c
 	return e.kube.CoreV1().Services(e.config.Namespace).Update(ctx, service, meta.UpdateOptions{FieldManager: manager})
 }
 
-func (e *Executor) waitServing(ctx context.Context, service *core.Service, action runtime.KubernetesRoute, deployment string, replicas int32) error {
+func (e *Executor) waitServing(ctx context.Context, service *core.Service, action runtime.KubernetesRouteSpec, deployment string, replicas int32) error {
 	if e.config.Probe == nil {
 		return errcode.RUN002
 	}
@@ -342,7 +342,7 @@ func (e *Executor) revisionDeployment(ctx context.Context, stamp meta.ObjectMeta
 	return deployment, nil
 }
 
-func (e *Executor) retireRevision(ctx context.Context, action runtime.KubernetesRetirement) error {
+func (e *Executor) retireRevision(ctx context.Context, action runtime.KubernetesRetirementSpec) error {
 	stamp := e.metadata(action.Ref)
 	active, found, err := readOwned(ctx, e.kube.CoreV1().Services(e.config.Namespace), stamp)
 	if err != nil {

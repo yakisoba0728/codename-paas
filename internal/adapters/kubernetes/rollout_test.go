@@ -32,7 +32,7 @@ func TestStablePortsAndDrainJournal(t *testing.T) {
 	active := service(executor.metadata(prior.Ref), previous, portsForDeployment(previous))
 	active.UID = "fixture-service"
 	executor.kube = fake.NewSimpleClientset(active, previous, candidate)
-	action := runtime.KubernetesRoute{Ref: revision.Ref, RevisionID: revision.RevisionID, PortName: "http"}
+	action := runtime.KubernetesRouteSpec{Ref: revision.Ref, RevisionID: revision.RevisionID, PortName: "http"}
 	selected, err := executor.selectCandidate(t.Context(), active, candidate, action)
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +44,7 @@ func TestStablePortsAndDrainJournal(t *testing.T) {
 	if err := executor.commitSwitch(t.Context(), selected); err != nil {
 		t.Fatal(err)
 	}
-	retire := runtime.KubernetesRetirement{Ref: revision.Ref, RevisionID: prior.RevisionID, DrainTimeout: time.Hour}
+	retire := runtime.KubernetesRetirementSpec{Ref: revision.Ref, RevisionID: prior.RevisionID, DrainTimeout: time.Hour}
 	if err := executor.retireRevision(t.Context(), retire); !errors.Is(err, errcode.RUN002) {
 		t.Fatalf("retirement before deadline: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestSelectCandidatePreservesLegacyAndRejectsRemovedRoutePort(t *testing.T) 
 	if candidate.Spec.Selector.MatchLabels[domain+"resource"] != "" {
 		t.Fatal("legacy Service selector would route to the candidate")
 	}
-	_, err := executor.selectCandidate(t.Context(), active, candidate, runtime.KubernetesRoute{
+	_, err := executor.selectCandidate(t.Context(), active, candidate, runtime.KubernetesRouteSpec{
 		Ref: next.Ref, PortName: "http", RevisionID: next.RevisionID,
 	})
 	if !errors.Is(err, errcode.REQ006) || !reflect.DeepEqual(active.Spec.Selector, stamp.Labels) {
@@ -136,7 +136,7 @@ func TestWorkerRevisionWaitsForReadySuccessor(t *testing.T) {
 	candidate := executor.deployment(executor.metadata(next.Ref), next)
 	old.Status = apps.DeploymentStatus{Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}
 	executor.kube = fake.NewSimpleClientset(old, candidate)
-	action := runtime.KubernetesRetirement{Ref: next.Ref, RevisionID: previous.RevisionID}
+	action := runtime.KubernetesRetirementSpec{Ref: next.Ref, RevisionID: previous.RevisionID}
 	if err := executor.retireRevision(t.Context(), action); !errors.Is(err, errcode.RUN002) {
 		t.Fatalf("unready worker allowed retirement: %v", err)
 	}

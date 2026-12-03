@@ -41,14 +41,14 @@ func TestConnectorRollout(t *testing.T) {
 		t.Run(profile, func(t *testing.T) {
 			executor, server := fixtureExecutor(t, profile)
 			ref := fixtureRef()
-			revision := runtime.KubernetesRevision{
+			revision := runtime.KubernetesRevisionSpec{
 				Ref: ref, RevisionID: work.ID{9}, Repository: "registry.example/app",
 				Digest: work.Digest{7}, Port: 8080, Replicas: 1,
 			}
-			route := runtime.KubernetesRoute{Ref: ref, Hostname: "app.test", Profile: profile, Port: 8080}
-			checkApply(t, executor, revision)
-			checkApply(t, executor, route)
-			checkApply(t, executor, revision)
+			route := runtime.KubernetesRouteSpec{Ref: ref, Hostname: "app.test", Profile: profile, Port: 8080}
+			checkApply(t, executor, revisionAction(t, revision))
+			checkApply(t, executor, routeAction(t, route))
+			checkApply(t, executor, revisionAction(t, revision))
 			if posts, patches := server.counts(); posts != 3 || patches != 3 {
 				t.Fatalf("expected race-safe create and repeated apply: %d POST, %d PATCH", posts, patches)
 			}
@@ -96,32 +96,31 @@ func exerciseRouteStatus(t *testing.T, executor *Executor, server *apiFixture, p
 func TestGuardedApply(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
-		change func(*Executor, *apiFixture, *runtime.KubernetesRevision)
+		change func(*Executor, *apiFixture, *runtime.KubernetesRevisionSpec)
 		want   error
 	}{
-		{"expired evidence", func(e *Executor, _ *apiFixture, _ *runtime.KubernetesRevision) { e.config.Evidence = nil }, runtime.ErrObservationOnly},
-		{"unrestricted namespace", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevision) {
+		{"expired evidence", func(e *Executor, _ *apiFixture, _ *runtime.KubernetesRevisionSpec) { e.config.Evidence = nil }, runtime.ErrObservationOnly},
+		{"unrestricted namespace", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevisionSpec) {
 			s.put(nsPath, `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"fixture","labels":{"test":"true"}}}`)
 		}, runtime.ErrObservationOnly},
-		{"unavailable Gateway API", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevision) {
+		{"unavailable Gateway API", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevisionSpec) {
 			s.put(gatewayAPI+"/v1", "")
 		}, runtime.ErrObservationOnly},
-		{"unprogrammed Gateway", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevision) {
+		{"unprogrammed Gateway", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevisionSpec) {
 			s.put(gwPath, strings.Replace(gatewayJSON, `"Programmed","status":"True"`, `"Programmed","status":"False"`, 1))
 		}, runtime.ErrObservationOnly},
-		{"invalid revision", func(_ *Executor, _ *apiFixture, r *runtime.KubernetesRevision) { r.Digest = work.Digest{} }, errcode.RUN002},
-		{"foreign service", func(e *Executor, s *apiFixture, r *runtime.KubernetesRevision) {
+		{"foreign service", func(e *Executor, s *apiFixture, r *runtime.KubernetesRevisionSpec) {
 			s.put(svcPath+"/"+e.metadata(r.Ref).Name, `{"kind":"Service","apiVersion":"v1","metadata":{"resourceVersion":"25"}}`)
 		}, ErrForeignResource},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			executor, server := fixtureExecutor(t, runtime.ProfileGateway)
-			revision := runtime.KubernetesRevision{
+			revision := runtime.KubernetesRevisionSpec{
 				Ref: fixtureRef(), RevisionID: work.ID{9}, Repository: "registry.example/app",
 				Digest: work.Digest{7}, Port: 8080, Replicas: 1,
 			}
 			tt.change(executor, server, &revision)
-			receipt, err := executor.Apply(t.Context(), bound(t, executor, revision))
+			receipt, err := executor.Apply(t.Context(), bound(t, executor, revisionAction(t, revision)))
 			if !errors.Is(err, tt.want) || receipt.Outcome != runtime.OutcomeRejected {
 				t.Fatalf("expected %v, got %+v %v", tt.want, receipt, err)
 			}
@@ -134,13 +133,13 @@ func TestGuardedApply(t *testing.T) {
 
 func TestRouteChecksBackendAndProfile(t *testing.T) {
 	executor, server := fixtureExecutor(t, runtime.ProfileGateway)
-	route := runtime.KubernetesRoute{Ref: fixtureRef(), Hostname: "app.test", Port: 80, Profile: runtime.ProfileIngress}
-	receipt, err := executor.Apply(t.Context(), bound(t, executor, route))
+	route := runtime.KubernetesRouteSpec{Ref: fixtureRef(), Hostname: "app.test", Port: 80, Profile: runtime.ProfileIngress}
+	receipt, err := executor.Apply(t.Context(), bound(t, executor, routeAction(t, route)))
 	if !errors.Is(err, runtime.ErrUnsupported) || receipt.Outcome != runtime.OutcomeRejected {
 		t.Fatalf("profile mismatch: %+v %v", receipt, err)
 	}
 	route.Profile = runtime.ProfileGateway
-	_, err = executor.Apply(t.Context(), bound(t, executor, route))
+	_, err = executor.Apply(t.Context(), bound(t, executor, routeAction(t, route)))
 	if !errors.Is(err, ErrBackend) {
 		t.Fatalf("route without backend: %v", err)
 	}
@@ -489,4 +488,22 @@ func TestRetriesResourceVersionConflict(t *testing.T) {
 	if !retried || !errors.Is(err, ErrForeignResource) || attempts != 2 {
 		t.Fatalf("retry did not stop after the ownership check: attempts=%d error=%v", attempts, err)
 	}
+}
+
+func revisionAction(t *testing.T, spec runtime.KubernetesRevisionSpec) runtime.KubernetesRevision {
+	t.Helper()
+	action, err := runtime.NewKubernetesRevision(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return action
+}
+
+func routeAction(t *testing.T, spec runtime.KubernetesRouteSpec) runtime.KubernetesRoute {
+	t.Helper()
+	action, err := runtime.NewKubernetesRoute(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return action
 }

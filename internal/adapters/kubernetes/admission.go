@@ -149,7 +149,7 @@ func includes(values []string, value string) bool {
 func (e *Executor) checkAdmissionDryRuns(ctx context.Context, names [2]string) bool {
 	dryRun := meta.CreateOptions{DryRun: []string{meta.DryRunAll}}
 	deployments := e.kube.AppsV1().Deployments(e.config.Namespace)
-	deployment := e.deployment(e.metadata(runtime.ResourceRef{ID: runtime.ID{1}}), runtime.KubernetesRevision{
+	deployment := e.deployment(e.metadata(runtime.ResourceRef{ID: runtime.ID{1}}), runtime.KubernetesRevisionSpec{
 		Ref: runtime.ResourceRef{ID: runtime.ID{1}}, RevisionID: runtime.ID{1}, Replicas: 1,
 		Repository: "example.invalid/codename/admission-check",
 	})

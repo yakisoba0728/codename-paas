@@ -85,9 +85,9 @@ func assertGatewayPolicyDenied(t *testing.T, executor *Executor, server *apiFixt
 	if !slices.ContainsFunc(caps.Diagnostics, func(d runtime.Diagnostic) bool { return d.Field == field }) {
 		t.Fatalf("expected diagnostic %s: %+v", field, caps.Diagnostics)
 	}
-	action := runtime.KubernetesRevision{Ref: fixtureRef(), RevisionID: work.ID{9}, Repository: "registry.example/app",
+	action := runtime.KubernetesRevisionSpec{Ref: fixtureRef(), RevisionID: work.ID{9}, Repository: "registry.example/app",
 		Digest: work.Digest{7}, Port: 8080, Replicas: 1}
-	receipt, err := executor.Apply(t.Context(), bound(t, executor, action))
+	receipt, err := executor.Apply(t.Context(), bound(t, executor, revisionAction(t, action)))
 	if !errors.Is(err, errcode.RUN002) || receipt.Code != string(errcode.RUN002) || receipt.Outcome != runtime.OutcomeRejected {
 		t.Fatalf("expected observation-only rejection: %+v %v", receipt, err)
 	}
@@ -98,7 +98,7 @@ func assertGatewayPolicyDenied(t *testing.T, executor *Executor, server *apiFixt
 
 func TestGatewayRouteParentNamespace(t *testing.T) {
 	executor, _ := fixtureExecutor(t, runtime.ProfileGateway)
-	action := runtime.KubernetesRoute{Ref: fixtureRef(), Profile: runtime.ProfileGateway, Hostname: "app.test", Port: 80}
+	action := runtime.KubernetesRouteSpec{Ref: fixtureRef(), Profile: runtime.ProfileGateway, Hostname: "app.test", Port: 80}
 	for _, ns := range []string{"fixture", "operator"} {
 		executor.config.GatewayNamespace = ns
 		route := executor.httpRoute(executor.metadata(action.Ref), action)

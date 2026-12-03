@@ -178,9 +178,9 @@ func certificateOwner(spec RouteSpec, backend BackendBinding, now time.Time) (Ce
 		if spec.Path != DirectEdge {
 			break
 		}
-		action := kubernetesAction(spec, backend)
+		_, actionErr := kubernetesAction(spec, backend)
 		tls := backend.TLS
-		if !action.Valid() || !validLabel(spec.Namespace) || !backend.matchesTLSNamespace(spec.Namespace) ||
+		if actionErr != nil || !validLabel(spec.Namespace) || !backend.matchesTLSNamespace(spec.Namespace) ||
 			tls.Host != spec.Host || tls.Issuer == "" || tls.Secret == "" || !tls.ExpiresAt.After(now) {
 			return "", errcode.ROUTE002
 		}
@@ -199,15 +199,15 @@ func (b BackendBinding) matchesTLSNamespace(applicationNamespace string) bool {
 	return validLabel(expected) && b.TLS.Namespace == expected
 }
 
-func kubernetesAction(spec RouteSpec, backend BackendBinding) runtime.KubernetesRoute {
-	return runtime.KubernetesRoute{
+func kubernetesAction(spec RouteSpec, backend BackendBinding) (runtime.KubernetesRoute, error) {
+	return runtime.NewKubernetesRoute(runtime.KubernetesRouteSpec{
 		Ref: spec.Resource, Hostname: spec.Host, Profile: backend.Capabilities.RoutingProfile, Port: backend.ServicePort,
-	}
+	})
 }
 
 func (p RoutePlan) KubernetesAction() (runtime.KubernetesRoute, error) {
 	if p.owner != CertManager {
 		return runtime.KubernetesRoute{}, runtime.ErrUnsupported
 	}
-	return kubernetesAction(p.spec, p.backend), nil
+	return kubernetesAction(p.spec, p.backend)
 }

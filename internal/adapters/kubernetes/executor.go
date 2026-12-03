@@ -149,32 +149,27 @@ func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope)
 	if envelope.Target() != e.config.Target || envelope.Key().InstallationID != e.config.Installation {
 		return reject(runtime.ResourceRef{}, errcode.AGENT003)
 	}
+	if envelope.Action() == nil || envelope.Action().Kind() == 0 {
+		return reject(runtime.ResourceRef{}, errcode.RUN002)
+	}
 	e.lifecycle.Lock()
 	defer e.lifecycle.Unlock()
 	switch action := envelope.Action().(type) {
 	case runtime.KubernetesRevision:
-		if !action.Valid() {
-			return reject(action.Ref, errcode.RUN002)
-		}
-		return e.applyVerified(ctx, action.Ref, "", func(ctx context.Context) error {
-			return e.applyRevision(ctx, action)
+		return e.applyVerified(ctx, action.Resource(), "", func(ctx context.Context) error {
+			return e.applyRevision(ctx, action.Spec())
 		})
 	case runtime.KubernetesRetirement:
-		if !action.Valid() {
-			return reject(action.Ref, errcode.RUN002)
-		}
-		return e.applyVerified(ctx, action.Ref, "", func(ctx context.Context) error {
-			return e.retireRevision(ctx, action)
+		return e.applyVerified(ctx, action.Resource(), "", func(ctx context.Context) error {
+			return e.retireRevision(ctx, action.Spec())
 		})
 	case runtime.KubernetesRoute:
-		if action.Profile != e.config.Profile {
-			return reject(action.Ref, errcode.New(errcode.RUN001, runtime.ErrUnsupported))
+		spec := action.Spec()
+		if spec.Profile != e.config.Profile {
+			return reject(spec.Ref, errcode.New(errcode.RUN001, runtime.ErrUnsupported))
 		}
-		if !action.Valid() {
-			return reject(action.Ref, errcode.RUN002)
-		}
-		return e.applyVerified(ctx, action.Ref, action.Hostname, func(ctx context.Context) error {
-			return e.applyRoute(ctx, action)
+		return e.applyVerified(ctx, spec.Ref, spec.Hostname, func(ctx context.Context) error {
+			return e.applyRoute(ctx, spec)
 		})
 	}
 	return reject(runtime.ResourceRef{}, errcode.New(errcode.RUN001, runtime.ErrUnsupported))

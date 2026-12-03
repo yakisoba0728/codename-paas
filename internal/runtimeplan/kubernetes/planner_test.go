@@ -102,12 +102,14 @@ func assertEffects(t *testing.T, result runtime.RuntimePlan, placement runtime.R
 	if len(result.Actions) != 2 || result.Resource != placement.Resource || result.Target != placement.Target {
 		t.Fatalf("unexpected plan: %+v", result)
 	}
-	rollout, ok := result.Actions[0].(runtime.KubernetesRevision)
+	revision, ok := result.Actions[0].(runtime.KubernetesRevision)
+	rollout := revision.Spec()
 	if !ok || rollout.Ref != placement.Resource || rollout.Digest != placement.ImageDigest ||
 		rollout.RevisionID != placement.RevisionID || rollout.Replicas != placement.Kubernetes.Replicas {
 		t.Fatalf("unexpected rollout: %+v", result.Actions[0])
 	}
-	route, ok := result.Actions[1].(runtime.KubernetesRoute)
+	action, ok := result.Actions[1].(runtime.KubernetesRoute)
+	route := action.Spec()
 	if !ok || route.Ref != placement.Resource || route.Profile != profile || route.Hostname != placement.Kubernetes.Hostname ||
 		route.Port != rollout.Port {
 		t.Fatalf("unexpected route: %+v", result.Actions[1])
@@ -142,7 +144,7 @@ func TestNamedServicePortKeptAcrossRevisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if route := result.Actions[1].(runtime.KubernetesRoute); route.PortName != "app" || route.Port != 80 {
+	if route := result.Actions[1].(runtime.KubernetesRoute).Spec(); route.PortName != "app" || route.Port != 80 {
 		t.Fatalf("route moved from its stable named port: %+v", route)
 	}
 	placement.Kubernetes.Ports = []runtime.KubernetesPort{{Name: "metrics", Port: 8082}}

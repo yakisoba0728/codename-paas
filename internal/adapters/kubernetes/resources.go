@@ -148,7 +148,7 @@ func migrateBootstrapFields[T object](ctx context.Context, client resourceClient
 	return client.Patch(ctx, current.GetName(), types.JSONPatchType, patch, meta.PatchOptions{FieldManager: manager})
 }
 
-func (e *Executor) applyRevision(ctx context.Context, action runtime.KubernetesRevision) error {
+func (e *Executor) applyRevision(ctx context.Context, action runtime.KubernetesRevisionSpec) error {
 	deployments := e.kube.AppsV1().Deployments(e.config.Namespace)
 	services := e.kube.CoreV1().Services(e.config.Namespace)
 	stamp := e.metadata(action.Ref)
@@ -246,7 +246,7 @@ func revisionPodLabels(resource, revision runtime.ID, ownership map[string]strin
 	return labels
 }
 
-func (e *Executor) deployment(stamp meta.ObjectMeta, action runtime.KubernetesRevision) *apps.Deployment {
+func (e *Executor) deployment(stamp meta.ObjectMeta, action runtime.KubernetesRevisionSpec) *apps.Deployment {
 	stamp.Name = revisionDeploymentName(action.Ref.ID, action.RevisionID)
 	stamp.Annotations = maps.Clone(stamp.Annotations)
 	stamp.Annotations[revisionKey] = action.RevisionID.String()
@@ -303,7 +303,7 @@ func readinessProbe(readiness runtime.KubernetesReadiness) *core.Probe {
 	return probe
 }
 
-func containerPorts(action runtime.KubernetesRevision) []core.ContainerPort {
+func containerPorts(action runtime.KubernetesRevisionSpec) []core.ContainerPort {
 	var ports []core.ContainerPort
 	for _, port := range action.Ports {
 		ports = append(ports, core.ContainerPort{Name: port.Name, ContainerPort: int32(port.Port)})
@@ -332,7 +332,7 @@ func service(stamp meta.ObjectMeta, deployment *apps.Deployment, ports []core.Se
 	}
 }
 
-func (e *Executor) applyRoute(ctx context.Context, action runtime.KubernetesRoute) error {
+func (e *Executor) applyRoute(ctx context.Context, action runtime.KubernetesRouteSpec) error {
 	stamp := e.metadata(action.Ref)
 	backend, exists, err := readOwned(ctx, e.kube.CoreV1().Services(e.config.Namespace), stamp)
 	if err != nil {
@@ -357,7 +357,7 @@ func (e *Executor) applyRoute(ctx context.Context, action runtime.KubernetesRout
 	return applyRouteObject(ctx, e.gateway.HTTPRoutes(e.config.Namespace), e.httpRoute(stamp, action), stamp)
 }
 
-func servicePort(ports []core.ServicePort, action runtime.KubernetesRoute) (uint16, error) {
+func servicePort(ports []core.ServicePort, action runtime.KubernetesRouteSpec) (uint16, error) {
 	name := action.PortName
 	if name == "" {
 		name = "http"
@@ -378,7 +378,7 @@ func applyRouteObject[T object](ctx context.Context, client resourceClient[T], d
 	return applyObject(ctx, client, desired, current, exists)
 }
 
-func (e *Executor) httpRoute(stamp meta.ObjectMeta, action runtime.KubernetesRoute) *gateway.HTTPRoute {
+func (e *Executor) httpRoute(stamp meta.ObjectMeta, action runtime.KubernetesRouteSpec) *gateway.HTTPRoute {
 	return &gateway.HTTPRoute{
 		TypeMeta:   meta.TypeMeta{APIVersion: gateway.GroupVersion.String(), Kind: "HTTPRoute"},
 		ObjectMeta: stamp,
@@ -398,7 +398,7 @@ func (e *Executor) httpRoute(stamp meta.ObjectMeta, action runtime.KubernetesRou
 	}
 }
 
-func (e *Executor) ingress(stamp meta.ObjectMeta, action runtime.KubernetesRoute) *networking.Ingress {
+func (e *Executor) ingress(stamp meta.ObjectMeta, action runtime.KubernetesRouteSpec) *networking.Ingress {
 	host := string(action.Hostname)
 	return &networking.Ingress{
 		TypeMeta:   meta.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "Ingress"},
