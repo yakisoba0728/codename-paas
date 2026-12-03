@@ -9,7 +9,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
-	"github.com/codename-dev/codename/internal/transport/egress"
+	"github.com/codename-dev/codename/internal/transport/egress/probe"
 )
 
 type EdgeRuntimeConfig struct {
@@ -29,12 +29,12 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 	if err != nil || !listener.Addr().IsLoopback() || listener.Port() == 0 {
 		return RuntimeComponents{}, errcode.RUN002
 	}
-	probes, err := network.New(egress.ProbePrivateTCP, publicHTTPS(egress.New()))
+	probes, err := network.New(probe.PrivateTCP, publicHTTPS)
 	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.RUN002, err)
 	}
 	renderer, err := traefik.New(ctx, edge.Directory, func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
-		status, revision, err := egress.ProbeLocalRoute(ctx, listener, string(host), traefik.RevisionHeader)
+		status, revision, err := probe.LocalRoute(ctx, listener, string(host), traefik.RevisionHeader)
 		return traefik.ProbeResponse{StatusCode: status, Revision: revision}, err
 	}, traefik.Options{
 		Target: config.Target, Installation: config.Installation,
@@ -46,23 +46,12 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 	return RuntimeComponents{Routes: renderer, Probes: probes}, nil
 }
 
-func publicHTTPS(client *egress.Client) network.HTTPSProbe {
-	return func(ctx context.Context, host runtime.ApprovedHostname, expect runtime.ExpectedService) (runtime.PublicProbe, error) {
-		origin := "https://" + string(host)
-		approved, err := egress.ApproveDestination(origin)
-		if err != nil {
-			return runtime.PublicProbe{}, err
-		}
-		response, err := client.Do(ctx, approved, egress.BoundedRequest{
-			Method: "GET", URL: origin + expect.Path,
-		})
-		if err != nil {
-			return runtime.PublicProbe{}, err
-		}
-
-		return runtime.PublicProbe{
-			Connectivity: runtime.Connectivity{Reachable: true}, TLSValid: true,
-			StatusCode: response.Status,
-		}, nil
+func publicHTTPS(ctx context.Context, host runtime.ApprovedHostname, expect runtime.ExpectedService) (runtime.PublicProbe, error) {
+	status, err := probe.PublicHTTPS(ctx, string(host), expect.Path)
+	if err != nil {
+		return runtime.PublicProbe{}, err
 	}
+	return runtime.PublicProbe{
+		Connectivity: runtime.Connectivity{Reachable: true}, TLSValid: true, StatusCode: status,
+	}, nil
 }

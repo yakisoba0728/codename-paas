@@ -12,7 +12,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/ports/runtime"
-	"github.com/codename-dev/codename/internal/transport/egress"
+	"github.com/codename-dev/codename/internal/transport/egress/probe"
 )
 
 const (
@@ -44,7 +44,7 @@ func backendProbe(ctx context.Context, endpoint runtime.ApprovedEndpoint, path s
 	if err != nil {
 		return 0, ErrRoute
 	}
-	return egress.ProbePrivateHTTP(ctx, netip.AddrPortFrom(ip, endpoint.Port), path)
+	return probe.PrivateHTTP(ctx, netip.AddrPortFrom(ip, endpoint.Port), path)
 }
 
 func (r *Renderer) healthy(ctx context.Context, endpoint runtime.ApprovedEndpoint) bool {
