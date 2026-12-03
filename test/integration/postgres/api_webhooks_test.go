@@ -166,7 +166,7 @@ func (f *apiFixture) seedWebhookProcess(t *testing.T, admin *pgx.Conn, installat
 		query string
 		args  []any
 	}{
-		{"UPDATE codename.installations SET access_profile='public', management_origin='https://management.example.test' WHERE id=$1", []any{installation.String()}},
+		{"UPDATE codename.installations SET access_profile='public', management_origin='https://management.example.test', issuance_locked=false WHERE id=$1", []any{installation.String()}},
 		{"INSERT INTO codename.secret_refs (org_id,id,secret_key,delivery_mode) VALUES ($1,$2,'GITHUB_APP_KEY','file'),($1,$3,'GITHUB_HOOK','file')", []any{org, keyRef, hookRef}},
 		{"INSERT INTO codename.secret_versions (org_id,id,secret_id,version_no,purpose) VALUES ($1,$2,$3,1,'source-key'),($1,$4,$5,1,'webhook')", []any{org, keyVersion, keyRef, version.String(), hookRef}},
 		{`INSERT INTO codename.source_connections (org_id,id,name,github_app_id,github_installation_id,repository_id,approved_branch,private_key_version_id,webhook_secret_version_id)
