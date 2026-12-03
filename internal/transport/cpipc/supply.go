@@ -8,8 +8,9 @@ import (
 )
 
 const (
-	supplyLoad     = "/v1/sources/operation/read"
-	supplyFinalize = "/v1/sources/operation/finalize"
+	supplyLoad                 = "/v1/sources/operation/read"
+	supplyFinalize             = "/v1/sources/operation/finalize"
+	registryCollectionConflict = "registry-collection-in-progress"
 )
 
 type SupplyHandlers struct {

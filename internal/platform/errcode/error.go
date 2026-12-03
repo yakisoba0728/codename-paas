@@ -27,8 +27,9 @@ func Lookup(code Code) (Entry, bool) {
 
 // Error hides the internal cause from formatting while preserving errors.Is and errors.As.
 type Error struct {
-	code  Code
-	cause error
+	code   Code
+	cause  error
+	detail string
 }
 
 // New attaches a code to an optional internal cause.
@@ -38,6 +39,9 @@ func New(code Code, cause error) *Error {
 	}
 	return &Error{code: code, cause: cause}
 }
+
+// RegistryCollectionInProgress is a resource conflict with a safe recovery hint.
+var RegistryCollectionInProgress = &Error{code: RES002, detail: "수집이 끝난 뒤 다시 게시하고 이미지를 제출하세요."}
 
 func (err *Error) Error() string    { return string(err.Code()) }
 func (err *Error) GoString() string { return err.Error() }
@@ -100,9 +104,14 @@ func ToProblem(err error, requestID string) (Problem, error) {
 		code = PLATFORM001
 		entry = registry[code]
 	}
+	detail := entry.Title
+	var coded *Error
+	if errors.As(err, &coded) && coded != nil && coded.Code() == code && coded.detail != "" {
+		detail = coded.detail
+	}
 	return Problem{
 		Type:  "https://docs.codename.example/problems/" + string(code),
-		Title: entry.Title, Status: entry.HTTPStatus, Detail: entry.Title,
+		Title: entry.Title, Status: entry.HTTPStatus, Detail: detail,
 		Instance: "urn:uuid:" + requestID, Code: code, RequestID: requestID, Retryable: entry.Retryable,
 	}, nil
 }

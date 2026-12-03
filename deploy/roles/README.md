@@ -88,6 +88,13 @@ confirm-secret-key --purpose NAME --active-key-id SHA256 --retired-key-id SHA256
 Basic 자격은 `사용자명:비밀번호` 형식의 쓰기 전용 비밀 값으로 등록한다.
 등록한 레지스트리의 HTTPS 출처와 저장소 안에서만 자격을 사용한다.
 
+### 레지스트리 수집
+
+worker의 `RegistryGC`에는 `Organization`, `Registry`, `Origin`, `Repository`, `CredentialFile`을 설정한다.
+수집 대상 저장소는 `Organization`에 지정한 조직 전용이어야 한다.
+예약과 보호 참조 검사는 해당 조직의 레지스트리 계정 범위에서만 이루어진다.
+레지스트리가 삭제를 404 이외의 4xx로 거부하면 worker 경고에 예약된 digest와 HTTP 응답 상태가 기록된다.
+
 ### 설치 비밀 키
 
 첫 관리자 설정 전에 로컬 root에서 `codename-server init --api-uid <uid> --worker-uid <uid>

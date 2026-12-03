@@ -145,6 +145,8 @@ func serveCallWithRequestLimit(parent context.Context, conn *net.UnixConn, handl
 	switch {
 	case errors.Is(err, ErrDenied):
 		_ = writeFrame(conn, reply{Status: "denied"})
+	case in.Method == supplyFinalize && errors.Is(err, errcode.RegistryCollectionInProgress):
+		_ = writeFrame(conn, reply{Status: registryCollectionConflict})
 	case err != nil:
 		_ = writeFrame(conn, reply{Status: "unavailable"})
 	default:
@@ -296,6 +298,10 @@ func exchangeWithRequestLimit[O any](conn net.Conn, req request, limit uint32) (
 	switch res.Status {
 	case "denied":
 		return zero, ErrDenied
+	case registryCollectionConflict:
+		if req.Method == supplyFinalize {
+			return zero, errcode.RegistryCollectionInProgress
+		}
 	case "backup-unverified":
 		if req.Method == backupArchiveCall {
 			return zero, errcode.WORK002
