@@ -98,12 +98,26 @@ class Suite:
                 check(b"requires a non-root user" in denied.stderr, "CP root 실행 거부 누락")
             cp = {"status": "skipped", "reason": "CP 바이너리는 비루트 실행이 필요"}
         else:
+            api_denied = output([server, "--role", "api"], env=env, expected=2)
+            check(api_denied.stderr.strip() == b"api configuration is missing or invalid",
+                  "설정 없는 API 역할의 실행 거부 누락")
             samples = {role: [lifecycle(server, ["--role", role], role, env) for _ in range(10)]
-                       for role in ("api", "gateway", "worker", "signer")}
+                       for role in ("gateway", "worker", "signer")}
             cp = {role: {"samples_s": values, "p90_s": nearest_rank(values, 90)} for role, values in samples.items()}
+            cp["api"] = {"missing_config": "rejected", "configured_process_check": "api-process"}
         agent_time = lifecycle(agent, ["--gateway", "https://127.0.0.1:1"], "agent", env, signal.SIGINT)
         version = output([self.binaries / "codename", "version", "-o", "json"], env=env)
         return {"scope": "binary-process-startup", "cp": cp, "agent_s": agent_time, "cli": json.loads(version.stdout)}
+
+    def api_process(self):
+        log = self.evidence / "api-process.log"
+        # The migration gate assembles the deployed API with scoped PostgreSQL logins and checks its audit effects.
+        nested = os.path.relpath(self.evidence / "api-process-evidence")
+        env = dict(self.env, CI_EVIDENCE_ROOT=nested)
+        code = command(["make", "test-migrations"], env, log, timeout=600)
+        check(not code and "--- PASS: TestPostgresMigrations/APIProcess (" in log.read_text(),
+              "실제 API 프로세스의 초기 승인·신원·작업·감사 검증 실패")
+        return {"log": log.name, "db_evidence": nested}
 
     def box(self, name):
         path = self.scratch / name
@@ -190,6 +204,7 @@ class Suite:
         self.observe("install-preflight", self.preflight)
         self.observe("runtime-probe", self.runtime_probe)
         self.observe("management", lambda: compare(self.binaries, self.box("api"), self.env))
+        self.observe("api-process", self.api_process)
         self.observe("edge-load", self.edge)
         self.observe("routing", self.routing)
         for name, tests, packages in COMPONENTS:
