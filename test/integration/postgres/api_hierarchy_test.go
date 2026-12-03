@@ -38,9 +38,10 @@ func TestHierarchyREST(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	require(t, err)
 	dsns := provision(t, ctx, admin, dsn)
-	migrate := func(action string) {
-		require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", migrationEnv(t, dsns["migrator"], "codename_migrator"),
-			"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version", action))
+	migrate := func(action ...string) {
+		args := []string{"-env", migrationEnv(t, dsns["migrator"], "codename_migrator"),
+			"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version"}
+		require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), append(args, action...)...))
 	}
 	migrate("up")
 	checkRegistry(t, ctx, admin)
@@ -48,7 +49,7 @@ func TestHierarchyREST(t *testing.T) {
 		fixture := newHierarchyFixture(t, f, admin, installation, otherOrg, dsns["api"], key)
 		fixture.test(t)
 	})
-	migrate("down")
+	migrate("down-to", "10")
 	migrate("up")
 	var progress int
 	require(t, admin.QueryRow(ctx, "SELECT count(*) FROM codename.observation_stream_entries WHERE phase IS NOT NULL").Scan(&progress))

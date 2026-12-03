@@ -1,0 +1,408 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/client/cli"
+	"github.com/codename-dev/codename/internal/domain/identity"
+	"github.com/codename-dev/codename/internal/domain/plans"
+	client "github.com/codename-dev/codename/internal/gen/openapi/client"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/jackc/pgx/v5"
+)
+
+type fleetFixture struct {
+	*apiFixture
+	admin      *pgx.Conn
+	ctx        context.Context
+	backend    *postgres.IdentityStore
+	auth       *identity.Service
+	scope      model.TenantScope
+	session    ports.HumanSession
+	clock      *testClock
+	human, pat string
+	otherOrg   work.ID
+}
+
+type fleetIDs struct {
+	server, target, agent, enrollment, project, environment, application, group, assignment work.ID
+}
+
+func (f fleetFixture) seed(t *testing.T) fleetIDs {
+	t.Helper()
+	ids := fleetIDs{server: newFixtureID(t), target: newFixtureID(t), agent: newFixtureID(t), enrollment: newFixtureID(t),
+		application: newFixtureID(t), group: newFixtureID(t), assignment: newFixtureID(t)}
+	require(t, f.admin.QueryRow(f.ctx, `SELECT project_id::text, environment_id::text FROM codename.applications
+		WHERE org_id=$1 AND name='scoped-ci'`, f.org.String()).Scan((*stringID)(&ids.project), (*stringID)(&ids.environment)))
+
+	org, srv, target, agent := f.org.String(), ids.server.String(), ids.target.String(), ids.agent.String()
+	project, env, app, group := ids.project.String(), ids.environment.String(), ids.application.String(), ids.group.String()
+	service, placement, reservation := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String()
+	steps := []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO codename.servers(org_id,id,name,roles,network_provider,private_address,labels)
+		  VALUES($1,$2,'fleet-seed','{workload,edge}','byo','10.2.3.4','{"zone":"east"}')`, []any{org, srv}},
+		{`INSERT INTO codename.servers(org_id,id,name,roles,network_provider)
+		  VALUES($1,$2,'fleet-hidden','{workload}','byo')`, []any{f.otherOrg.String(), srv}},
+		{`INSERT INTO codename.targets(org_id,id,runtime,server_id,capabilities)
+		  VALUES($1,$2,'docker',$3,'{"Runtime":1,"Version":"28.0"}')`, []any{org, target, srv}},
+		{`INSERT INTO codename.agents(org_id,id,target_id,approved_roles,public_key_fingerprint,delivery_public_key,enrollment_generation,trust_generation,approved_at,last_seen_at)
+		  VALUES($1,$2,$3,'{workload}',sha256('agent'),sha256('delivery'),1,1,now(),now())`, []any{org, agent, target}},
+		{`INSERT INTO codename.enrollments(org_id,id,target_id,requested_roles,token_mac,consumed_at,csr_fingerprint,csr_der,delivery_public_key,trust_generation,expires_at,phase)
+		  VALUES($1,$2,$3,'{workload}',sha256('enrollment'),now(),sha256('fleet-csr'),'fleet-csr'::bytea,sha256('fleet-enrollment-delivery'),1,now()+interval '1 hour','Pending')`, []any{org, ids.enrollment.String(), target}},
+		{`INSERT INTO codename.placement_groups(org_id,id,name,runtime) VALUES($1,$2,'fleet-group','docker')`, []any{org, group}},
+		{`INSERT INTO codename.placement_group_targets(org_id,group_id,target_id,runtime) VALUES($1,$2,$3,'docker')`, []any{org, group, target}},
+		{`INSERT INTO codename.placement_group_grants(org_id,project_id,environment_id,group_id) VALUES($1,$2,$3,$4)`, []any{org, project, env, group}},
+		{`INSERT INTO codename.applications(org_id,project_id,environment_id,id,name,spec_digest,spec)
+		  VALUES($1,$2,$3,$4,'fleet-app',sha256('fleet-app'),'{}')`, []any{org, project, env, app}},
+		{`INSERT INTO codename.services(org_id,project_id,environment_id,application_id,id,name,availability,spec)
+		  VALUES($1,$2,$3,$4,$5,'web','replicated','{}')`, []any{org, project, env, app, service}},
+		{`INSERT INTO codename.placements(org_id,project_id,environment_id,application_id,id,service_id,group_id,name,desired_replicas)
+		  VALUES($1,$2,$3,$4,$5,$6,$7,'fleet-placement',1)`, []any{org, project, env, app, placement, service, group}},
+		{`INSERT INTO codename.runtime_reservations(org_id,target_id,id,cpu_millicores,memory_bytes) VALUES($1,$2,$3,250,1024)`, []any{org, target, reservation}},
+		{`INSERT INTO codename.assignments(org_id,project_id,environment_id,application_id,id,placement_id,group_id,slot,server_id,target_id,reservation_id)
+		  VALUES($1,$2,$3,$4,$5,$6,$7,1,$8,$9,$10)`, []any{org, project, env, app, ids.assignment.String(), placement, group, srv, target, reservation}},
+	}
+	for _, step := range steps {
+		_, err := f.admin.Exec(f.ctx, step.sql, step.args...)
+		require(t, err)
+	}
+	return ids
+}
+
+func (f fleetFixture) run(t *testing.T) {
+	t.Helper()
+	ids := f.seed(t)
+	org := "/api/v1/organizations/" + f.org.String()
+	env := org + "/projects/" + ids.project.String() + "/environments/" + ids.environment.String()
+	var cluster, added work.ID
+	t.Run("Plans", func(t *testing.T) {
+		cluster, added = f.checkPlans(t, ids, org)
+	})
+	t.Run("Inventory", func(t *testing.T) {
+		f.checkInventory(t, ids, cluster, org, env)
+	})
+	t.Run("Explain", func(t *testing.T) {
+		f.checkExplanation(t, ids, env)
+	})
+	t.Run("ApproveEnrollment", func(t *testing.T) {
+		f.checkEnrollmentApproval(t, ids, org)
+	})
+	t.Run("ApplyRemove", func(t *testing.T) {
+		f.checkRemoval(t, org, added)
+	})
+	t.Run("PlanApproval", func(t *testing.T) {
+		f.checkFleetPlanApproval(t, org)
+	})
+	t.Run("CLI", func(t *testing.T) {
+		f.checkFleetCLI(t, ids.server)
+	})
+}
+
+func (f fleetFixture) checkInventory(t *testing.T, ids fleetIDs, cluster work.ID, org, env string) {
+	t.Helper()
+	paths := []struct {
+		path   string
+		id     work.ID
+		filter string
+	}{
+		{org + "/servers", ids.server, "&runtime=docker&role=workload"},
+		{org + "/clusters", cluster, ""},
+		{org + "/targets", ids.target, "&runtime=docker"},
+		{org + "/agents", ids.agent, "&targetRef=" + ids.target.String()},
+		{env + "/assignments", ids.assignment, "&groupRef=" + ids.group.String() + "&targetRef=" + ids.target.String()},
+		{org + "/enrollments", ids.enrollment, ""},
+		{org + "/placement-groups", ids.group, "&runtime=docker"},
+	}
+	for _, item := range paths {
+		t.Run(item.path[strings.LastIndexByte(item.path, '/')+1:], func(t *testing.T) {
+			if item.id == (work.ID{}) {
+				t.Fatal("inventory fixture is missing")
+			}
+			var page struct{ Items []json.RawMessage }
+			f.call(t, false, "GET", item.path+"?pageSize=50"+item.filter, f.human, nil, 200, &page)
+			if len(page.Items) == 0 {
+				t.Fatal("inventory page is empty")
+			}
+			f.call(t, false, "GET", item.path+"?pageSize=0", f.human, nil, 400, nil)
+			f.call(t, false, "GET", strings.Replace(item.path, f.org.String(), f.otherOrg.String(), 1), f.human, nil, 404, nil)
+			f.call(t, false, "GET", item.path+"/"+newFixtureID(t).String(), f.human, nil, 404, nil)
+			f.call(t, false, "GET", item.path+"/malformed", f.human, nil, 400, nil)
+			f.call(t, false, "GET", item.path+"/"+item.id.String(), "", nil, 401, nil)
+			result := f.send(f.ctx, false, "GET", item.path+"/"+item.id.String(), f.human, nil, nil)
+			require(t, result.err)
+			if result.status != 200 || !strings.HasPrefix(result.headers.Get("ETag"), `"sha256:`) {
+				t.Fatalf("get returned %d or missing strong tag", result.status)
+			}
+		})
+	}
+	var page, next server.ServerPage
+	paged := org + "/servers?pageSize=1"
+	f.call(t, false, "GET", paged, f.human, nil, 200, &page)
+	if len(page.Items) != 1 || page.NextPageToken == nil {
+		t.Fatal("server cursor missing")
+	}
+	cursor := "&pageToken=" + url.QueryEscape(*page.NextPageToken)
+	f.call(t, false, "GET", paged+cursor, f.human, nil, 200, &next)
+	if len(next.Items) != 1 || next.Items[0].Metadata.Uid == page.Items[0].Metadata.Uid {
+		t.Fatal("cursor repeated the first server")
+	}
+	f.call(t, false, "GET", paged+cursor+"&role=workload", f.human, nil, 400, nil)
+	f.call(t, false, "GET", org+"/servers", f.pat, nil, 404, nil)
+	f.call(t, false, "GET", org+"/enrollments", f.pat, nil, 401, nil)
+}
+
+func (f fleetFixture) checkExplanation(t *testing.T, ids fleetIDs, env string) {
+	t.Helper()
+	input := server.PlacementExplain{ApplicationRef: server.UID(ids.application), GroupRef: server.UID(ids.group), Service: "web", Replicas: 1}
+	var explanation server.PlacementExplanation
+	path := env + "/placement/explain"
+	f.call(t, false, "POST", path, f.human, input, 200, &explanation)
+	if explanation.Desired != 1 || len(explanation.Candidates) != 1 || work.ID(explanation.Candidates[0].TargetRef) != ids.target ||
+		explanation.Candidates[0].Eligible || len(explanation.Candidates[0].Reasons) == 0 {
+		t.Fatalf("unexpected placement simulation: %+v", explanation)
+	}
+	_, err := f.admin.Exec(f.ctx, `INSERT INTO codename.agent_certificates
+		(org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at)
+		VALUES($1,$2,'certificate-serial'::bytea,1,1,'certificate-chain'::bytea,now(),now()+interval '1 hour')`,
+		f.org.String(), ids.agent.String())
+	require(t, err)
+	f.call(t, false, "POST", path, f.human, input, 200, &explanation)
+	if explanation.Available != 1 || !explanation.Candidates[0].Eligible {
+		t.Fatal("eligible connected target was excluded")
+	}
+	input.Resources = &server.ResourceQuantity{Cpu: new("1")}
+	f.call(t, false, "POST", path, f.human, input, 200, &explanation)
+	if explanation.Available != 0 || explanation.Candidates[0].Eligible {
+		t.Fatal("target with unknown capacity was counted for a resource request")
+	}
+	f.call(t, false, "POST", path, f.pat, input, 404, nil)
+	input.Service = "unknown"
+	f.call(t, false, "POST", path, f.human, input, 404, nil)
+	input.Replicas = 101
+	f.call(t, false, "POST", path, f.human, input, 422, nil)
+}
+
+func (f fleetFixture) checkPlans(t *testing.T, ids fleetIDs, org string) (work.ID, work.ID) {
+	t.Helper()
+	serverSpec := server.ServerSpec{Network: server.PrivateNetwork{Provider: "byo", PrivateAddress: new("10.9.8.7")}, Roles: []server.AgentRole{"workload"}}
+	add := server.ServerPlan{Name: "fleet-added", Spec: serverSpec}
+	added := f.planAndApply(t, org+"/servers/plan", add)
+	edit := server.ServerPlan{Name: add.Name, BaseGeneration: 1, Spec: serverSpec, Labels: &map[string]string{"zone": "west"}}
+	f.planAndApply(t, org+"/servers/"+added.String()+"/edit/plan", edit)
+	f.callHeaders(t, false, "POST", org+"/servers/"+newFixtureID(t).String()+"/edit/plan", f.human, edit,
+		map[string]string{"Idempotency-Key": rand.Text()}, 404, nil)
+	cluster := f.planAndApply(t, org+"/clusters/connect/plan", server.ClusterPlan{Name: "fleet-cluster", Namespace: "fleet",
+		GatewayName: "public-gw", GatewayNamespace: "gateway", ProjectRef: server.UID(ids.project), EnvironmentRef: server.UID(ids.environment),
+		Spec: server.ClusterSpec{Runtime: "kubernetes", Distribution: "k3s"}})
+	group := server.PlacementGroupPlan{Name: "fleet-added-group", Spec: server.PlacementGroupSpec{Runtime: "docker",
+		TargetRefs: []server.TargetRef{{Kind: "Server", Uid: server.UID(added)}}}}
+	g := f.planAndApply(t, org+"/placement-groups/plan", group)
+	group.BaseGeneration = 1
+	group.Spec.TargetRefs = []server.TargetRef{{Kind: "Server", Uid: server.UID(ids.server)}}
+	f.planAndApply(t, org+"/placement-groups/plan", group)
+	var saved server.PlacementGroup
+	f.call(t, false, "GET", org+"/placement-groups/"+g.String(), f.human, nil, 200, &saved)
+	if len(saved.Spec.TargetRefs) != 1 || work.ID(saved.Spec.TargetRefs[0].Uid) != ids.server {
+		t.Fatal("group membership was not replaced")
+	}
+	return cluster, added
+}
+
+func (f fleetFixture) planAndApply(t *testing.T, endpoint string, body any) work.ID {
+	t.Helper()
+	headers := map[string]string{"Idempotency-Key": rand.Text()}
+	f.callHeaders(t, false, "POST", endpoint, f.pat, body, headers, 404, nil)
+	f.callHeaders(t, false, "POST", endpoint, f.human, map[string]string{"unknown": "field"}, headers, 422, nil)
+	var plan server.ChangePlan
+	f.callHeaders(t, false, "POST", endpoint, f.human, body, headers, 201, &plan)
+	if plan.Status == nil || len(plan.Status.Diff) == 0 {
+		t.Fatal("plan omitted reviewed changes")
+	}
+	path := "/api/v1/change-plans/" + plan.Metadata.Uid.String() + "/apply"
+	apply := applyTag(plan)
+	stale := map[string]string{"Idempotency-Key": apply["Idempotency-Key"], "If-Match": plans.ETag(work.Digest{1})}
+	f.callHeaders(t, false, "POST", path, f.human, map[string]any{}, stale, 412, nil)
+	var op, replay server.Operation
+	f.callHeaders(t, false, "POST", path, f.human, map[string]any{}, apply, 202, &op)
+	f.callHeaders(t, false, "POST", path, f.human, map[string]any{}, apply, 202, &replay)
+	if op.Status == nil || op.Status.Phase != "Succeeded" || op.Metadata.Uid != replay.Metadata.Uid {
+		t.Fatal("inline plan did not complete or replay consistently")
+	}
+	var repeated server.ChangePlan
+	f.callHeaders(t, false, "POST", endpoint, f.human, body, headers, 201, &repeated)
+	if repeated.Metadata.Uid != plan.Metadata.Uid {
+		t.Fatal("plan replay created another plan")
+	}
+	f.call(t, false, "GET", "/api/v1/operations/"+op.Metadata.Uid.String(), f.human, nil, 200, nil)
+	return work.ID(plan.Spec.SubjectRef.Uid)
+}
+
+func (f fleetFixture) checkEnrollmentApproval(t *testing.T, ids fleetIDs, org string) {
+	t.Helper()
+	digest := work.Digest(sha256.Sum256([]byte("fleet-csr")))
+	body := server.EnrollmentApprovalInput{BaseGeneration: 1, Fingerprint: "sha256:" + digest.String()}
+	path := org + "/enrollments/" + ids.enrollment.String() + "/approve"
+	headers := map[string]string{"Idempotency-Key": rand.Text(), "Codename-Step-Up": strings.Repeat("A", 43)}
+	f.callHeaders(t, false, "POST", path, f.human, body, headers, 403, nil)
+	f.callHeaders(t, false, "POST", path, f.pat, body, headers, 401, nil)
+	f.callHeaders(t, false, "POST", org+"/enrollments/"+newFixtureID(t).String()+"/approve", f.human, body, headers, 404, nil)
+	f.callHeaders(t, false, "POST", path, f.human, server.EnrollmentApprovalInput{BaseGeneration: 1, Fingerprint: "invalid"}, headers, 422, nil)
+	canonical, err := plans.CanonicalInput(body)
+	require(t, err)
+	intent := ports.ActionIntent{Action: "approveEnrollment", Digest: sha256.Sum256(canonical),
+		Resource: ports.ScopedResource{Scope: f.scope.Ref(), Resource: work.ResourceRef{ID: ids.enrollment}}}
+	headers["Codename-Step-Up"] = f.fleetProof(t, intent, f.step+15)
+	var first, replay server.EnrollmentStatus
+	f.callHeaders(t, false, "POST", path, f.human, body, headers, 200, &first)
+	f.callHeaders(t, false, "POST", path, f.human, body, headers, 200, &replay)
+	if first != replay || first.Phase != "Approved" || first.Generation != 2 {
+		t.Fatal("enrollment decision did not advance and replay")
+	}
+	body.BaseGeneration = 2
+	f.callHeaders(t, false, "POST", path, f.human, body, headers, 409, nil)
+	var count int
+	require(t, f.admin.QueryRow(f.ctx, `SELECT count(*) FROM codename.enrollment_decisions WHERE org_id=$1 AND enrollment_id=$2`,
+		f.org.String(), ids.enrollment.String()).Scan(&count))
+	if count != 1 {
+		t.Fatal("enrollment approval wrote duplicate proof evidence")
+	}
+}
+
+func (f fleetFixture) fleetProof(t *testing.T, intent ports.ActionIntent, step int64) string {
+	t.Helper()
+	f.clock.now = time.Unix(step*30, 0)
+	proof := f.proveIntent(t, f.ctx, f.auth, f.session, intent, step)
+	defer proof.Destroy()
+	var wire string
+	require(t, proof.Reveal(func(raw []byte) error {
+		wire = strings.TrimPrefix(string(raw), "cdn_step_")
+		return nil
+	}))
+	return wire
+}
+
+func (f fleetFixture) checkRemoval(t *testing.T, org string, id work.ID) {
+	t.Helper()
+	if id == (work.ID{}) {
+		t.Fatal("server to remove was not created")
+	}
+	path := org + "/servers/" + id.String() + "/remove/plan"
+	body := map[string]int{"baseGeneration": 2}
+	key := map[string]string{"Idempotency-Key": rand.Text()}
+	f.callHeaders(t, false, "POST", path, f.pat, body, key, 404, nil)
+	f.callHeaders(t, false, "POST", org+"/servers/"+newFixtureID(t).String()+"/remove/plan", f.human, body, key, 404, nil)
+	f.callHeaders(t, false, "POST", path, f.human, map[string]int{"baseGeneration": -1}, key, 422, nil)
+	f.callHeaders(t, false, "POST", path, f.human, map[string]int{"baseGeneration": 0}, key, 409, nil)
+	var plan server.ChangePlan
+	f.callHeaders(t, false, "POST", path, f.human, body, key, 201, &plan)
+	digest, err := plans.ParseIfMatch(applyTag(plan)["If-Match"])
+	require(t, err)
+	intent, err := plans.ApplyIntent(model.ChangePlan{Action: model.PlanServerRemove, ID: model.PlanID(plan.Metadata.Uid), Digest: digest}, plans.Metadata{
+		Resource: ports.ScopedResource{Scope: f.scope.Ref(), Resource: work.ResourceRef{ID: id, Generation: 2}},
+	}, work.ID{})
+	require(t, err)
+	apply := applyTag(plan)
+	applyPath := "/api/v1/change-plans/" + plan.Metadata.Uid.String() + "/apply"
+	f.callHeaders(t, false, "POST", applyPath, f.human, map[string]any{}, apply, 403, nil)
+	apply["Codename-Step-Up"] = f.fleetProof(t, intent, f.step+16)
+	f.callHeaders(t, false, "POST", applyPath, f.human, map[string]any{}, apply, 202, nil)
+	var removed server.Server
+	f.call(t, false, "GET", org+"/servers/"+id.String(), f.human, nil, 200, &removed)
+	if removed.Status == nil || removed.Status.Phase != server.CommonPhaseDecommissioned {
+		t.Fatal("server was not decommissioned")
+	}
+}
+
+func (f fleetFixture) checkFleetPlanApproval(t *testing.T, org string) {
+	t.Helper()
+	step := f.step + 17
+	f.clock.now = time.Unix(step*30, 0)
+	token := f.issueScopedToken(t, f.ctx, f.backend, f.auth, f.scope, f.session, identity.TokenSpec{
+		Kind: identity.TokenAI, Scope: f.scope.Ref(), Permissions: []string{"servers:write"}, Toolsets: []string{"servers"},
+		Risk: model.RiskSensitive, IPs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+	}, step)
+	defer token.Value.Destroy()
+	var bearer string
+	require(t, token.Value.Reveal(func(raw []byte) error { bearer = string(raw); return nil }))
+	path := org + "/servers/plan"
+	body := server.ServerPlan{Name: "fleet-ai-server", Spec: server.ServerSpec{
+		Network: server.PrivateNetwork{Provider: "byo"}, Roles: []server.AgentRole{"workload"},
+	}}
+	var plan server.ChangePlan
+	f.callHeaders(t, false, "POST", path, bearer, body, map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)
+	if plan.Status == nil || plan.Status.Phase != server.ChangePlanStatusPhaseAwaitingApproval {
+		t.Fatal("fleet AI plan did not require approval")
+	}
+	applyPath := "/api/v1/change-plans/" + plan.Metadata.Uid.String() + "/apply"
+	headers := applyTag(plan)
+	f.callHeaders(t, false, "POST", applyPath, bearer, map[string]any{}, headers, 403, nil)
+
+	var approvals server.ApprovalPage
+	f.call(t, false, "GET", org+"/approvals", f.human, nil, 200, &approvals)
+	var approval work.ID
+	for _, value := range approvals.Items {
+		if value.Spec.PlanRef == plan.Metadata.Uid {
+			approval = work.ID(value.Metadata.Uid)
+			break
+		}
+	}
+	if approval == (work.ID{}) {
+		t.Fatal("fleet plan approval is absent")
+	}
+	digest, err := plans.ParseIfMatch(headers["If-Match"])
+	require(t, err)
+	intent, err := plans.ApprovalIntent(f.scope.Ref(), []plans.ApprovalItem{
+		{ID: approval, PlanID: model.PlanID(plan.Metadata.Uid), Digest: digest},
+	}, false)
+	require(t, err)
+	f.callHeaders(t, false, "POST", org+"/approvals/"+approval.String()+"/approve", f.human, map[string]any{},
+		map[string]string{"If-Match": headers["If-Match"], "Idempotency-Key": rand.Text(),
+			"Codename-Step-Up": f.fleetProof(t, intent, step+1)}, 200, nil)
+	f.callHeaders(t, false, "POST", applyPath, bearer, map[string]string{"approvalRef": approval.String()}, headers, 202, nil)
+}
+
+func (f fleetFixture) checkFleetCLI(t *testing.T, id work.ID) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	options := cli.Options{Stdout: &stdout, Stderr: &stderr,
+		Getenv: func(name string) string {
+			return map[string]string{"CODENAME_SERVER": "https://management.example.test", "CODENAME_TOKEN": f.human}[name]
+		},
+		NewClient: func(_ context.Context, c cli.Connection) (client.ClientInterface, error) {
+			return client.NewClient(f.origin, client.WithHTTPClient(f.management), client.WithRequestEditorFn(func(_ context.Context, r *http.Request) error {
+				return c.Credential.Reveal(func(raw []byte) error {
+					r.Header.Set("Authorization", "Bearer "+string(raw))
+					return nil
+				})
+			}))
+		},
+	}
+	args := []string{"server", "show", id.String(), "--org-id", f.org.String(), "-o", "json"}
+	if code := cli.Run(f.ctx, args, options); code != 0 {
+		t.Fatalf("fleet CLI exited %d: %s", code, stderr.String())
+	}
+	var result server.Server
+	require(t, json.Unmarshal(stdout.Bytes(), &result))
+	if result.Metadata.Name != "fleet-seed" {
+		t.Fatal("CLI returned another server")
+	}
+}

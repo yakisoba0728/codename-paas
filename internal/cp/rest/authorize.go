@@ -115,7 +115,7 @@ func (s *strictServer) authorizeHierarchy(ctx context.Context, op operation, tok
 
 func (s *strictServer) authorizePrincipal(ctx context.Context, auth Authorization) (context.Context, ports.Principal, error) {
 	if s.deps.Identity != nil {
-		if isReleasePolicy(auth.Policy) || isPlanPolicy(auth.Policy) {
+		if isReleasePolicy(auth.Policy) || isPlanPolicy(auth.Policy) || auth.Policy == "inventory:read" || model.FleetPlan(model.Action(auth.Operation)) {
 			ctx, credential, err := s.deps.Identity.authenticateCredential(ctx, auth)
 			return ctx, credential.Principal, hideDenied(err)
 		}

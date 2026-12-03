@@ -3,9 +3,9 @@ package release
 import (
 	"context"
 	"math"
-	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
@@ -107,6 +107,9 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	if plan.Action == "planAppDeploy" || plan.Action == "planReleaseRollback" || plan.Action == "planResolveHeldOperation" {
 		source = "deployment-review"
 	}
+	if model.FleetPlan(plan.Action) {
+		source = "fleet-review"
+	}
 	diff := make([]server.PlanDifference, 0, len(display.Differences))
 	for _, value := range display.Differences {
 		path := "/" + value.Component
@@ -133,11 +136,20 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	}, nil
 }
 
-func reviewedValue(source, text string) *server.UntrustedBlock {
-	if text == "" {
+func reviewedValue(source, value string) *server.UntrustedBlock {
+	if value == "" {
 		return nil
 	}
-	return &server.UntrustedBlock{Source: source, Text: text, Untrusted: true}
+	const textLimit = 65536
+	truncated := len(value) > textLimit
+	if truncated {
+		end := textLimit
+		for !utf8.RuneStart(value[end]) {
+			end--
+		}
+		value = value[:end]
+	}
+	return &server.UntrustedBlock{Source: source, Text: value, Untrusted: true, Truncated: truncated}
 }
 
 func scopedMetadata(scope model.ScopeRef, id work.ID, created time.Time, version string) server.ScopedMetadata {
@@ -168,7 +180,5 @@ func (s PlanOperations) PlanResponse(ctx context.Context, request plans.CreateRe
 	if err != nil {
 		return server.PlanCreatedJSONResponse{}, err
 	}
-	return server.PlanCreatedJSONResponse{Body: plan, Headers: server.PlanCreatedResponseHeaders{
-		ETag: new(strconv.Quote(plan.Status.Digest)), Location: new("/api/v1/change-plans/" + plan.Metadata.Uid.String()),
-	}}, nil
+	return CreatedPlan(plan), nil
 }

@@ -49,6 +49,27 @@ management:
   - planOperationCancel
   - enableAI
   - disableAI
+  - getServer
+  - listServer
+  - getCluster
+  - listCluster
+  - getTarget
+  - listTarget
+  - getAgent
+  - listAgent
+  - getAssignment
+  - listAssignment
+  - getEnrollment
+  - listEnrollment
+  - getPlacementGroup
+  - listPlacementGroup
+  - approveEnrollment
+  - planServerAdd
+  - planServerEdit
+  - planServerRemove
+  - planClusterConnect
+  - planPlacementGroupSet
+  - explainPlacement
 unix:
   - getOnboardingStatus
   - bootstrapBegin

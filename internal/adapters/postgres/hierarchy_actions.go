@@ -47,7 +47,7 @@ func (h HierarchyActions) CompletesInTransaction(action model.Action) bool {
 }
 
 func hierarchySubject(action model.Action) string {
-	switch action {
+	switch string(action) {
 	case "planProjectCreate":
 		return "Organization"
 	case "planEnvironmentCreate":
@@ -125,7 +125,7 @@ func decodeHierarchyInput(action model.Action, raw json.RawMessage) (hierarchyIn
 	if err := json.Unmarshal(raw, &input); err != nil {
 		return input, errcode.REQ006
 	}
-	switch action {
+	switch string(action) {
 	case "planProjectCreate", "planEnvironmentCreate":
 		name, err := validate.DNSName(input.Name)
 		if err != nil || name != input.Name || len(name) > 63 || strings.Contains(name, ".") || input.BaseGeneration != 0 {
@@ -146,7 +146,7 @@ func decodeHierarchyInput(action model.Action, raw json.RawMessage) (hierarchyIn
 func reviewHierarchy(ctx context.Context, tx *tenantTx, action model.Action, input hierarchyInput, evaluation *PlanEvaluation,
 	fingerprint *hierarchyFingerprint) error {
 	ref, target := evaluation.Resource.Scope, evaluation.Resource.Resource.ID
-	switch action {
+	switch string(action) {
 	case "planProjectCreate":
 		generation, err := tx.queries.HierarchyProjectNameGeneration(ctx, sqlgen.HierarchyProjectNameGenerationParams{OrgID: tx.org(), Name: input.Name})
 		fingerprint.Generation = work.Generation(generation)
@@ -261,7 +261,7 @@ func applyHierarchy(ctx context.Context, transaction ports.TenantTx, plan model.
 		return err
 	}
 	target, created := row.SubjectID, postgresID(work.ID(plan.ID))
-	switch plan.Action {
+	switch string(plan.Action) {
 	case "planProjectCreate":
 		err = tx.queries.InsertProject(ctx, sqlgen.InsertProjectParams{OrgID: tx.org(), ProjectID: created, Name: input.Name})
 	case "planEnvironmentCreate":
@@ -360,7 +360,7 @@ func hierarchyTx(transaction ports.TenantTx, ref model.ScopeRef) (*tenantTx, err
 func hierarchyDifference(action model.Action, input hierarchyInput, boundary hierarchyFingerprint,
 	target work.ID, name string) ports.PlanDifferenceRecord {
 	diff := ports.PlanDifferenceRecord{Reference: target, Change: "replace"}
-	switch action {
+	switch string(action) {
 	case "planProjectCreate":
 		diff.Component, diff.Change, diff.After = "projects", "add", input.Name
 	case "planEnvironmentCreate":

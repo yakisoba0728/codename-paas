@@ -320,10 +320,6 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 	if err != nil {
 		return ApplyResult{}, err
 	}
-	outboxID, err := s.newID()
-	if err != nil {
-		return ApplyResult{}, err
-	}
 	op := model.Operation{
 		ID: model.OperationID(id), Scope: input.plan.Scope, PlanID: input.plan.ID, Action: input.plan.Action,
 		Status: model.PhaseChange{Phase: model.OperationQueued}, Generation: 1,
@@ -337,11 +333,15 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 	if err := handler(ctx, tx, input.plan); err != nil {
 		return ApplyResult{}, err
 	}
-	notice := ports.DispatchNotice{
-		DispatchRef: ports.DispatchRef{OrganizationID: op.Scope.OrganizationID, OutboxID: outboxID},
-		OperationID: op.ID, Step: 1, TrustGeneration: input.meta.TrustGeneration,
-	}
 	if op.Status.Phase == model.OperationQueued {
+		outboxID, err := s.newID()
+		if err != nil {
+			return ApplyResult{}, err
+		}
+		notice := ports.DispatchNotice{
+			DispatchRef: ports.DispatchRef{OrganizationID: op.Scope.OrganizationID, OutboxID: outboxID},
+			OperationID: op.ID, Step: 1, TrustGeneration: input.meta.TrustGeneration,
+		}
 		if err := tx.Outbox().InsertNotice(ctx, notice); err != nil {
 			return ApplyResult{}, err
 		}

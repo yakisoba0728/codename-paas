@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/cp/rest"
 	"github.com/codename-dev/codename/internal/cp/rest/release"
 	"github.com/codename-dev/codename/internal/cp/worker/rollout"
 	"github.com/codename-dev/codename/internal/domain/audit"
@@ -42,13 +43,9 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	}
 	deployments := postgres.DeploymentStore{}
 	hierarchy := postgres.HierarchyActions{}
-	backing := postgres.NewPlanStore(releases.Identity, func(ctx context.Context, tx ports.TenantTx, action model.Action,
-		resource ports.ScopedResource, input json.RawMessage) (postgres.PlanEvaluation, error) {
-		if _, ok := hierarchy.Lookup(action); ok {
-			return hierarchy.Evaluate(ctx, tx, action, resource, input)
-		}
-		return deployments.Evaluate(ctx, tx, action, resource, input)
-	})
+	fleet := postgres.FleetPlans{}
+	registry := releasePlanRegistry{deployment: deployments, fleet: fleet, HierarchyActions: hierarchy}
+	backing := postgres.NewPlanStore(releases.Identity, registry.evaluate)
 	held := releases.Held
 	if held == nil {
 		held = postgres.DeploymentHolds{}
@@ -59,11 +56,13 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 		return known
 	})
 	now := clock.Real{}
-	planner, err := plans.New(plans.Repository(releases.Identity), stores, stores.Registry(rollbackRegistry{deployment: deployments, HierarchyActions: hierarchy}), log, now, id.Random{},
+	planner, err := plans.New(plans.Repository(releases.Identity), stores, stores.Registry(registry), log, now, id.Random{},
 		releases.StepUp, releases.Confirmation, releases.PlanKey)
 	if err != nil {
 		return nil, err
 	}
+	deps.Fleet = &rest.Fleet{Reader: releases.Store, Subjects: releases.Store, Placement: releases.Store, Enrollment: releases.Identity, Authorizer: policy.New(backing), Generation: releases.Store.FleetPolicyGeneration,
+		Installation: releases.Installation, CursorKey: releases.CursorKey, Now: now.Now}
 	ops := &release.PlanOperations{Service: planner, Reader: release.PlanReader(releases.Store), Installation: releases.Installation}
 	deps.PlanOperations = ops
 	deps.Hierarchy = releases.Identity
@@ -122,12 +121,32 @@ func startReleaseWithGitHubIntake(ctx context.Context, config APIConfig, deps AP
 	return all, nil
 }
 
-type rollbackRegistry struct {
+type releasePlanRegistry struct {
 	deployment postgres.DeploymentStore
+	fleet      postgres.FleetPlans
 	postgres.HierarchyActions
 }
 
-func (r rollbackRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
+func (r releasePlanRegistry) evaluate(ctx context.Context, tx ports.TenantTx, action model.Action,
+	resource ports.ScopedResource, input json.RawMessage) (postgres.PlanEvaluation, error) {
+	switch {
+	case model.FleetPlan(action):
+		return r.fleet.Evaluate(ctx, tx, action, resource, input)
+	case r.HierarchyActions.CompletesInTransaction(action):
+		return r.Evaluate(ctx, tx, action, resource, input)
+	default:
+		return r.deployment.Evaluate(ctx, tx, action, resource, input)
+	}
+}
+
+func (r releasePlanRegistry) CompletesInTransaction(action model.Action) bool {
+	return model.FleetPlan(action) || r.HierarchyActions.CompletesInTransaction(action)
+}
+
+func (r releasePlanRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
+	if model.FleetPlan(action) {
+		return r.fleet.Apply, true
+	}
 	if action == postgres.RollbackAction {
 		return r.deployment.ApplyRollback, true
 	}

@@ -50,6 +50,7 @@ type tenantTx struct {
 	restartReview      deploy.RestartReview
 	restartGenerations map[work.ID]work.Generation
 	hierarchyReview    *hierarchyReview
+	fleetReview        *fleetReview
 }
 
 var _ ports.TenantTx = (*tenantTx)(nil)

@@ -256,7 +256,7 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 
 func presentPlanDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRecord, error) {
 	switch {
-	case hierarchySubject(action) != "":
+	case hierarchySubject(action) != "" || model.FleetPlan(action):
 		var differences []ports.PlanDifferenceRecord
 		if err := json.Unmarshal(raw, &differences); err != nil {
 			return nil, errcode.PLATFORM001

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"strconv"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
@@ -159,6 +160,13 @@ func (s *Service) plan(ctx context.Context, actor ports.Principal, app Applicati
 		Scope: scope, RequestID: ports.RequestIDFromContext(ctx), Action: action,
 		Target: work.ID(app.ID), Input: body, IdempotencyKey: key,
 	})
+
+}
+
+func CreatedPlan(plan server.ChangePlan) server.PlanCreatedJSONResponse {
+	return server.PlanCreatedJSONResponse{Body: plan, Headers: server.PlanCreatedResponseHeaders{
+		ETag: new(strconv.Quote(plan.Status.Digest)), Location: new("/api/v1/change-plans/" + plan.Metadata.Uid.String()),
+	}}
 }
 
 func version(body any) (string, error) {

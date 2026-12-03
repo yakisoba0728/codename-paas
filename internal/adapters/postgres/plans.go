@@ -154,6 +154,12 @@ func (r *planRows) planPresentation(plan model.ChangePlan) ([]byte, string, stri
 		}
 		diff, err := json.Marshal([]deploy.RestartReview{r.restartReview})
 		return diff, "Application", impact, err
+	case r.fleetReview != nil:
+		if err := r.fleetReview.check(); err != nil {
+			return nil, "", "", err
+		}
+		data, err := json.Marshal(r.fleetReview.differences)
+		return data, r.fleetReview.kind, r.fleetReview.impact, err
 	case r.hierarchyReview != nil:
 		return r.hierarchyReview.presentation(plan)
 	case r.stagedHeld != nil:

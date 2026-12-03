@@ -32,7 +32,7 @@ func (tx *tenantTx) InsertAuthorized(ctx context.Context, input ports.Authorized
 	}
 	op, authorization := input.Operation, input.Authorization
 	if op.Scope != tx.session.scope.Ref() || op.Scope != authorization.Scope || op.Action != authorization.Action ||
-		authorization.Subject != tx.session.scope.Subject() || op.Status.Phase != model.OperationQueued && (op.Status.Phase != model.OperationSucceeded || hierarchySubject(op.Action) == "") {
+		authorization.Subject != tx.session.scope.Subject() || op.Status.Phase != model.OperationQueued && (op.Status.Phase != model.OperationSucceeded || (hierarchySubject(op.Action) == "" && !model.FleetPlan(op.Action))) {
 		return ErrTenantScope
 	}
 	row, err := tx.plan(ctx, op.PlanID)
