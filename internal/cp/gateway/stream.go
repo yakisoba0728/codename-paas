@@ -311,6 +311,9 @@ func (g *Gateway) handleFrame(ctx context.Context, s stream, l live, frame agent
 		if message.KubernetesInventory != nil {
 			return g.inventory(ctx, s, l, message, time.Now())
 		}
+		if workloadEvidencePeer(l) {
+			return g.recordWorkloadEvidence(ctx, s, l, message, time.Now())
+		}
 		return g.Relay.Observe(ctx, l.scope(), message)
 	case *agentwire.SealingKeyRotationRequest:
 		return g.beginRotation(ctx, s, l, message)

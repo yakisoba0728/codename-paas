@@ -12,7 +12,7 @@ import (
 func matchesRestartReceipt(installation work.ID, step postgres.ManagedStepEvidence, publicKey [32]byte, prior postgres.RestartReceipt) bool {
 	r, err := agentwire.DecodeCommittedReceipt(prior.SigningBytes, prior.Signature)
 	if err != nil || !ed25519.Verify(publicKey[:], prior.SigningBytes, prior.Signature) ||
-		r.ReceiptPhase != agentwire.Completed || r.ResourceGeneration == 0 || r.ObservedGeneration != r.ResourceGeneration ||
+		r.ReceiptPhase != agentwire.Completed || r.Code != "" || r.ResourceGeneration == 0 || r.ObservedGeneration != r.ResourceGeneration ||
 		r.ResourceFence == 0 || r.ResourceFence >= step.Fence || len(r.ResourceIds) != 1 || r.ResourceIds[0] != step.Resource.String() ||
 		r.AgentId != step.Agent.String() || r.ReportProof.AgentId != r.AgentId || r.TargetId != step.Target.String() ||
 		r.EnrollmentGeneration != step.Enrollment || r.TrustGeneration != uint64(step.Lease.Key.TrustGeneration) {
@@ -23,7 +23,7 @@ func matchesRestartReceipt(installation work.ID, step postgres.ManagedStepEviden
 		return false
 	}
 	revision := raw.GetEnsureRevision()
-	if revision.GetApplicationId() != step.Resource.String() || revision.GetPlacementId() != step.Placement.String() ||
+	if revision.GetApplicationId() != step.Application.String() || revision.GetPlacementId() != step.Placement.String() ||
 		revision.GetServiceId() != step.Service.String() || revision.GetRevisionId() != step.Revision.String() ||
 		revision.GetRestartOrdinal() != step.PreviousOrdinal {
 		return false

@@ -15,7 +15,7 @@ func TestRestartSigningRequiresNodeReceiptForAppliedOrdinal(t *testing.T) {
 	installation := restartEvidenceID(1)
 	step := postgres.ManagedStepEvidence{
 		Project: restartEvidenceID(2), Environment: restartEvidenceID(3), Resource: restartEvidenceID(4),
-		Service: restartEvidenceID(5), Placement: restartEvidenceID(6), Revision: restartEvidenceID(7),
+		Application: restartEvidenceID(13), Service: restartEvidenceID(5), Placement: restartEvidenceID(6), Revision: restartEvidenceID(7),
 		Target: restartEvidenceID(8), Agent: restartEvidenceID(9),
 		RestartOrdinal: 43, PreviousOrdinal: 41, Enrollment: 2, Fence: 8,
 		Lease: ports.LeaseFence{Key: ports.StepKey{OrganizationID: restartEvidenceID(10), TrustGeneration: 1}},
@@ -51,7 +51,7 @@ func previousRestartReceipt(t *testing.T, installation work.ID, step postgres.Ma
 	key := step.Lease.Key
 	key.OperationID = ports.OperationID(restartEvidenceID(11))
 	previous := postgres.DockerStep{
-		Project: step.Project, Environment: step.Environment, Application: step.Resource, Service: step.Service,
+		Project: step.Project, Environment: step.Environment, Application: step.Application, Resource: step.Resource, Service: step.Service,
 		Revision: step.Revision, Placement: step.Placement, Agent: step.Agent, Target: step.Target,
 		Slot: 1, Port: 8080, Repository: "registry.example.com/example/app", ImageDigest: work.Digest{1}, Generation: 1,
 		RestartOrdinal: step.PreviousOrdinal,

@@ -48,27 +48,41 @@ type releaseDispatchNotice struct{}
 func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Application, cmd releases.Command) error {
 	notice, ok := ctx.Value(releaseDispatchNotice{}).(ports.DispatchNotice)
 	token, scope := cmd.Token, app.Scope.Ref()
-	// The product issuer currently supports initial Docker preparation.
-	if !ok || notice.Step != 0 || notice.OrganizationID != scope.OrganizationID || work.ID(notice.OperationID) != token.OperationID ||
-		token.Sequence != 1 || token.Phase != releases.Prepare || token.Target.Kind != work.RuntimeDocker ||
-		cmd.Restart || cmd.Previous.ID != (work.ID{}) {
+	if !ok || notice.OrganizationID != scope.OrganizationID || work.ID(notice.OperationID) != token.OperationID {
+		return errcode.WORK001
+	}
+	if token.Phase == releases.Verify && token.Sequence == 2 && notice.Step == 1 && token.Target.Kind == work.RuntimeDocker {
+		// Verification waits for a signed workload observation.
+		return nil
+	}
+	if notice.Step != 0 || token.Sequence != 1 || token.Phase != releases.Prepare || token.Target.Kind != work.RuntimeDocker ||
+		(cmd.Restart && cmd.Exclusive) || (!cmd.Restart && cmd.Previous.ID != (work.ID{})) {
 		return errcode.WORK001
 	}
 	key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID, Step: 0,
 		TrustGeneration: notice.TrustGeneration, HolderID: d.holder}
+	var binding releases.ReceiptBinding
 	fence, err := d.store.PrepareDockerStep(ctx, key, func(step postgres.DockerStep) ([]byte, work.Digest, error) {
 		if step.Application != app.ID || step.Project != scope.ProjectID || step.Environment != scope.EnvironmentID ||
 			step.Target != token.Target.TargetID || step.Agent != token.Target.AgentID || step.Assignment != token.Resource.ID ||
 			step.Revision != cmd.Desired.ID || step.ImageDigest != cmd.Desired.Digest ||
-			step.Placement != cmd.PlacementID {
+			step.Placement != cmd.PlacementID || step.RestartOrdinal != cmd.Ordinal {
 			return nil, work.Digest{}, errcode.WORK001
 		}
-		return prepareDockerInput(scope.InstallationID, key, step)
+		raw, digest, err := prepareDockerInput(scope.InstallationID, key, step)
+		binding = releases.ReceiptBinding{Step: key.Step, Digest: digest, ResourceID: step.Resource, RestartOrdinal: step.RestartOrdinal, Generation: work.Generation(step.Generation)}
+		return raw, digest, err
 	})
 	if errors.Is(err, postgres.ErrLeaseBusy) {
 		fence, err = d.store.LiveDockerStep(ctx, key)
 	}
 	if err != nil {
+		return err
+	}
+	if binding.Digest != fence.WorkDigest {
+		return errcode.WORK001
+	}
+	if err := d.store.BindRolloutReceipt(ctx, app.Scope, app.ID, token, binding); err != nil {
 		return err
 	}
 	return d.issuer.IssueDeploymentStep(ctx, ApprovedDeploymentStep{

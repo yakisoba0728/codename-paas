@@ -114,13 +114,16 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	if err != nil {
 		return err
 	}
+	if deps.productRollouts {
+		store.ConfigureRolloutContinuation(dispatcher.Enqueue)
+	}
 	handle, tailnet, err := workerDispatch(config, deps, store, principal, signer)
 	if err != nil {
 		return err
 	}
 	handle = (NotificationTests{Store: store, Holder: ports.ID(config.Principal),
 		Egress: egress.New(), Credential: deps.NotificationCredential, Next: handle}).Handle
-	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier, Inventory: ProcessKubernetesInventoryFrame}
+	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier, Inventory: processRuntimeReportFrame}
 	if deps.Verifier == nil {
 		processor.VerifyInTx = verifyNodeReceipt
 	}
@@ -351,7 +354,7 @@ func prepareDockerInput(installation work.ID, key ports.StepKey, s postgres.Dock
 			InputDigest: input.Digest,
 		},
 		InstallationID: installation, OrganizationID: key.OrganizationID, ProjectID: s.Project, EnvironmentID: s.Environment,
-		ResourceID: s.Application, Role: work.RoleWorkload, Scope: work.ScopeEnvironment, Input: input,
+		ResourceID: s.Resource, Role: work.RoleWorkload, Scope: work.ScopeEnvironment, Input: input,
 	})
 	return raw, env.WorkDigest, err
 }

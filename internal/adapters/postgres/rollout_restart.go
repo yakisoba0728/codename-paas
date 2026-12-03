@@ -127,3 +127,29 @@ func (db *tenantTx) recordRolloutRestart(ctx context.Context, app work.ID, rows 
 		Release: row.ReleaseID.Bytes, Target: item.Target.TargetID, Revision: approved.Revision,
 		Previous: approved.Before, Ordinal: approved.After, Generation: generation, ObservedAt: item.ObservedAt})
 }
+
+func (db *tenantTx) recordRestartPrepareReceipt(ctx context.Context, app work.ID, cmd releases.Command,
+	result releases.Result, generation work.Generation) error {
+	ref := db.session.scope.Ref()
+	review, err := db.readRestartApproval(ctx, ref, app, cmd.Token.OperationID)
+	if err != nil {
+		return err
+	}
+	target := cmd.Token.Target
+	i := slices.IndexFunc(review.Changes, func(change deploy.RestartChange) bool {
+		return change.Target == target.TargetID && change.Placement == cmd.PlacementID &&
+			change.Revision == cmd.Desired.ID && change.After == cmd.Ordinal && change.Before == cmd.PreviousOrdinal
+	})
+	if i < 0 {
+		return errcode.AGENT003
+	}
+	rows, err := db.queries.ReadRestartTargets(ctx, sqlgen.ReadRestartTargetsParams{
+		OrgID: db.org(), ProjectID: postgresID(ref.ProjectID), EnvironmentID: postgresID(ref.EnvironmentID), ApplicationID: postgresID(app),
+	})
+	if err != nil {
+		return databaseError("could not match restart receipt to a serving target", err)
+	}
+	return db.recordRolloutRestart(ctx, app, rows, releases.TargetProgress{
+		PlacementID: cmd.PlacementID, Target: target, ObservedAt: result.ObservedAt,
+	}, review.Changes[i], generation)
+}

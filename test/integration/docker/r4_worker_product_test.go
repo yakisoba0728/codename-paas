@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
@@ -82,6 +83,13 @@ func TestR4ProductRecordsVerifiedPrepareReceipt(t *testing.T) {
 	f.publish()
 
 	f.sendR4PrepareReceipts()
+	f.wait("verified workload evidence and continuation", func() bool {
+		var evidence, deliveries int
+		f.query("SELECT count(*) FROM rollout_workload_evidence WHERE operation_id=$1 AND step_no=0", &evidence, r2Operation)
+		f.query(`SELECT count(*) FROM codename_queue.river_job WHERE kind='operation.step' AND state='completed'
+AND args->>'operation_id'=$1 AND (args->>'step_no')::int=1`, &deliveries, r2Operation)
+		return evidence == 1 && deliveries == 1
+	})
 	var checkpoints, prepared, phaseRows, completed int
 	f.query(`SELECT count(*) FROM domain_events WHERE event_type='example.codename.release.checkpoint'`, &checkpoints)
 	f.query(`SELECT count(*) FROM (
@@ -136,6 +144,32 @@ func (f *r2Fixture) sendR4PrepareReceipts() {
 	receipt.ObservedGeneration = envelope.ResourceGeneration
 	receipt.ResourceIds = []string{envelope.ResourceId}
 	send(head.Counter + 2)
+	observation := r4ReadyWorkloadObservation(envelope)
+	observation.Sequence = head.Counter + 3
+	observation.ReportProof = proof(observation.Sequence, head.Counter+2)
+	observation.ReportProof.Signature = ed25519.Sign(f.nodeKey, must(agentwire.SigningInput(observation)))
+	check(f.t, stream.Send(observation))
+	// Keep the authenticated session open until the worker checks the agent's session proof.
+	f.wait("candidate workload evidence persisted", func() bool {
+		var evidence int
+		f.query("SELECT count(*) FROM rollout_workload_evidence WHERE operation_id=$1", &evidence, r2Operation)
+		return evidence == 1
+	})
+}
+
+func r4ReadyWorkloadObservation(envelope *agentwire.SignedEnvelope) *agentwire.Observation {
+	input := envelope.GetInput().GetEnsureRevision()
+	ref := work.ResourceRef{ID: r2ID(envelope.ResourceId), Generation: work.Generation(envelope.ResourceGeneration),
+		Fence: work.ResourceFence(envelope.ResourceFence)}
+	revision := r2ID(input.RevisionId)
+	applied := runtime.AppliedResource{RevisionID: revision, Generation: ref.Generation,
+		OperationID: r2ID(envelope.OperationId), Step: work.StepNumber(envelope.Step), WorkDigest: work.Digest(envelope.WorkDigest),
+		RestartOrdinal: input.RestartOrdinal}
+	return agentwire.RuntimeObservation(ref, runtime.Observation{
+		Resource: ref, Ready: true, RevisionID: revision, Conditions: []work.ResourceCondition{work.ResourceReady},
+		Docker: []runtime.DockerReplica{{Resource: ref, RevisionID: revision, RestartOrdinal: input.RestartOrdinal,
+			Running: true, ImageDigest: work.Digest(input.Image.Digest), SpecDigest: work.Digest{1}}},
+	}, applied)
 }
 
 func (f *r2Fixture) seedR4ProductRelease() {

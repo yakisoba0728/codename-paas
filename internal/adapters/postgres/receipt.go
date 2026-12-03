@@ -149,7 +149,7 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 		!receiptMatchesOutcome(phase, receipt.Result.Outcome) {
 		return errcode.AGENT003
 	}
-	release, rolloutErr := tx.lockPrepareRolloutReceipt(ctx, key)
+	release, rolloutErr := tx.lockRolloutReceipt(ctx, key)
 	if rolloutErr != nil {
 		return rolloutErr
 	}

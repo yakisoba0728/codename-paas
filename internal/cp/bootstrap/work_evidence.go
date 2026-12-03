@@ -91,7 +91,7 @@ func newWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepEv
 		TrustGeneration: certificate.TrustGeneration, PublicKey: row.PublicKey, SealingKeyID: row.SealID, Current: certificate,
 	}
 	input, raw, err := agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
-		Application: evidence.Resource, Service: evidence.Service, Revision: evidence.Revision, Placement: evidence.Placement,
+		Application: evidence.Application, Service: evidence.Service, Revision: evidence.Revision, Placement: evidence.Placement,
 		Slot: evidence.Slot, Repository: evidence.Repository, ImageDigest: evidence.ImageDigest, Port: uint32(evidence.Port), RestartOrdinal: evidence.RestartOrdinal,
 	})
 	if err != nil {

@@ -30,10 +30,11 @@ var (
 
 // Store is bound to one runtime database login and base role for its lifetime.
 type Store struct {
-	pool         *pgxpool.Pool
-	role         Role
-	installation ports.ID
-	leaseTTL     time.Duration
+	pool           *pgxpool.Pool
+	role           Role
+	installation   ports.ID
+	leaseTTL       time.Duration
+	rolloutEnqueue func(context.Context, pgx.Tx, ports.DispatchNotice) error
 }
 
 // Open verifies a dedicated PostgreSQL 18 login before returning a role-bound pool.

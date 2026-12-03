@@ -18,6 +18,7 @@ type ManagedStepEvidence struct {
 	Phase                                                                                            model.OperationPhase
 	Action                                                                                           model.Action
 	Project, Environment, Plan, Principal, Credential, Group, Resource, Placement, Service, Revision ports.ID
+	Application                                                                                      ports.ID
 	PlanDigest, ImageDigest                                                                          work.Digest
 	Port                                                                                             int32
 	Repository                                                                                       string
@@ -64,7 +65,7 @@ func (store *Store) InSigningStep(ctx context.Context, installation ports.ID, ke
 
 const managedStepEvidence = `
 SELECT o.project_id, o.environment_id, p.id, u.id, h.id, placement.group_id, application.id, placement.id,
-       service.id, revision.id, p.plan_digest::bytea, artifact.digest::bytea,
+       service.id, revision.id, p.plan_digest::bytea, artifact.digest::bytea, intent.resource_id,
        registry.repository, CASE WHEN revision.immutable_spec->>'port' ~ '^[0-9]{1,5}$' THEN (revision.immutable_spec->>'port')::integer ELSE 0 END, o.policy_generation::bigint,
        application.generation::bigint, h.expires_at, 1::integer,
        step.lease_holder, step.lease_fence::bigint, step.attempt, step.lease_expires_at, step.work_digest::bytea,
@@ -85,8 +86,8 @@ JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id
 LEFT JOIN LATERAL (
     SELECT change FROM jsonb_array_elements(
         CASE WHEN o.action = 'planAppRestart' THEN p.sanitized_diff->0->'Changes' END
-    ) AS approved(change)
-    WHERE change->>'Target' = step.target_id::text
+    ) WITH ORDINALITY AS approved(change, position)
+    WHERE position = 1 AND step.step_no = 0 AND change->>'Target' = step.target_id::text
 ) AS restart ON true
 JOIN memberships AS m ON (m.org_id, m.user_id) = (o.org_id, a.principal_user_id)
 JOIN organizations AS org ON org.id = o.org_id
@@ -115,7 +116,7 @@ JOIN targets AS target ON (target.org_id, target.id) = (member.org_id, member.ta
 JOIN step_signing_intents AS intent ON (intent.org_id, intent.operation_id, intent.step_no, intent.attempt)
   = (step.org_id, step.operation_id, step.step_no, step.attempt)
 JOIN resource_fences AS fence ON (fence.org_id, fence.target_id, fence.resource_id)
-  = (o.org_id, member.target_id, application.id)
+  = (o.org_id, member.target_id, intent.resource_id)
 LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no) = (intent.org_id, intent.operation_id, intent.step_no, intent.sequence_no)
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_generation = o.trust_generation
   AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked) AND o.phase IN ('Queued', 'Prepare')
@@ -135,13 +136,15 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND (
     (o.action = 'planAppRestart' AND o.release_id IS NULL AND placement.issued_restart_ordinal > 0
       AND restart.change->>'After' = placement.issued_restart_ordinal::text
+      AND restart.change->>'Interruption' = '' AND service.availability = 'replicated'
       AND serving.active_revision_id = revision.id)
     OR (o.action = 'planAppDeploy' AND (p.typed_input ? 'revisionRef' OR (
       p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
       AND p.typed_input->'oci'->>'registryRef' = registry.id::text
     )))
   )
-  AND intent.resource_id = application.id AND intent.resource_generation = application.generation
+  AND intent.resource_id = CASE WHEN o.release_id IS NULL AND o.action = 'planAppDeploy' THEN application.id ELSE service.id END
+  AND intent.resource_generation = application.generation
   AND intent.resource_fence = fence.fence_token AND fence.resource_generation = application.generation
   AND fence.work_digest = step.work_digest AND intent.lease_fence = step.lease_fence
   AND intent.trust_generation = o.trust_generation AND intent.policy_generation = o.policy_generation
@@ -160,7 +163,7 @@ func (tx *SigningStepTx) Evidence(ctx context.Context) (ManagedStepEvidence, err
 
 func (tx *SigningStepTx) evidence(ctx context.Context) (ManagedStepEvidence, error) {
 	var e ManagedStepEvidence
-	var project, env, plan, principal, credential, group, resource, placement, service, revision, holder, target, agent pgtype.UUID
+	var project, env, plan, principal, credential, group, app, resource, placement, service, revision, holder, target, agent pgtype.UUID
 	var planDigest, imageDigest, nonce, digest []byte
 	var policy, generation, lease, fence, enrollment, restartOrdinal int64
 	var slot, attempt int32
@@ -186,8 +189,8 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 		}
 		return e, pgx.ErrNoRows
 	}
-	err = rows.Scan(&project, &env, &plan, &principal, &credential, &group, &resource, &placement, &service, &revision,
-		&planDigest, &imageDigest, &e.Repository, &e.Port, &policy, &generation, &e.CredentialExpires, &slot,
+	err = rows.Scan(&project, &env, &plan, &principal, &credential, &group, &app, &placement, &service, &revision,
+		&planDigest, &imageDigest, &resource, &e.Repository, &e.Port, &policy, &generation, &e.CredentialExpires, &slot,
 		&holder, &lease, &attempt, &expires, &digest, &target, &agent, &e.Input, &fence, &enrollment, &nonce,
 		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.Action, &restartOrdinal, &previousOrdinal, &e.UnsignedPredecessors)
 	if err != nil {
@@ -198,7 +201,7 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 	}
 	e.Project, e.Environment, e.Plan, e.Principal, e.Credential = project.Bytes, env.Bytes, plan.Bytes, principal.Bytes, credential.Bytes
 	e.Group, e.Resource, e.Placement, e.Service, e.Revision = group.Bytes, resource.Bytes, placement.Bytes, service.Bytes, revision.Bytes
-	e.Target, e.Agent = target.Bytes, agent.Bytes
+	e.Application, e.Target, e.Agent = app.Bytes, target.Bytes, agent.Bytes
 	e.PlanDigest, e.ImageDigest, e.Nonce = work.Digest(planDigest), work.Digest(imageDigest), [32]byte(nonce)
 	e.Policy, e.Generation, e.Fence, e.Enrollment, e.Slot = unsignedCounter(policy), unsignedCounter(generation), unsignedCounter(fence), unsignedCounter(enrollment), unsignedStepNumber(slot)
 	e.Lease = ports.LeaseFence{Key: tx.key, Token: work.ResourceFence(unsignedCounter(lease)), Attempt: unsignedStepNumber(attempt), ExpiresAt: expires, WorkDigest: work.Digest(digest)}
