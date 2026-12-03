@@ -246,16 +246,18 @@ func (q *Queries) InsertAcceptedAuthority(ctx context.Context, arg InsertAccepte
 
 const insertAcceptedOperation = `-- name: InsertAcceptedOperation :execrows
 INSERT INTO operations (org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,action,
-                        scope_kind,authority,authority_ref,trust_generation,policy_generation,phase)
+                        scope_kind,authority,authority_ref,trust_generation,policy_generation,phase,finished_at)
 SELECT p.org_id, $1, p.project_id, p.environment_id, p.id, p.plan_digest, p.actor_id, p.subject_kind, p.subject_id,
-       p.action, $2, 'managed', $3, p.trust_generation, p.base_policy_generation, 'Queued'
-FROM change_plans p WHERE p.org_id = $4 AND p.id = $5 AND p.plan_digest = $6
+       p.action, $2, 'managed', $3, p.trust_generation, p.base_policy_generation,
+       $4::operation_phase, CASE WHEN $4::operation_phase = 'Succeeded' THEN clock_timestamp() END
+FROM change_plans p WHERE p.org_id = $5 AND p.id = $6 AND p.plan_digest = $7
 `
 
 type InsertAcceptedOperationParams struct {
 	ID           pgtype.UUID
 	ScopeKind    string
 	AuthorityRef pgtype.UUID
+	Phase        OperationPhase
 	OrgID        pgtype.UUID
 	PlanID       pgtype.UUID
 	PlanDigest   interface{}
@@ -266,6 +268,7 @@ func (q *Queries) InsertAcceptedOperation(ctx context.Context, arg InsertAccepte
 		arg.ID,
 		arg.ScopeKind,
 		arg.AuthorityRef,
+		arg.Phase,
 		arg.OrgID,
 		arg.PlanID,
 		arg.PlanDigest,
@@ -900,7 +903,8 @@ SELECT a.plan_id, a.plan_digest::bytea
 FROM approvals a JOIN change_plans p ON (p.org_id,p.id) = (a.org_id,a.plan_id)
 WHERE a.org_id = $1 AND a.id = $2 AND p.project_id IS NOT DISTINCT FROM $3::uuid
   AND p.environment_id IS NOT DISTINCT FROM $4::uuid
-  AND p.risk_level = 'change' AND p.phase = 'AwaitingApproval' AND a.phase = 'Pending'
+  AND (p.risk_level = 'change' OR (p.risk_level = 'sensitive' AND p.action IN ('planBackupDestination', 'planBackupPolicySet')))
+  AND p.phase = 'AwaitingApproval' AND a.phase = 'Pending'
   AND NOT p.irreversible AND a.expires_at > now() AND p.expires_at > now()
 `
 

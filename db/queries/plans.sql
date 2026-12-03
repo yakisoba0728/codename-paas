@@ -81,9 +81,10 @@ FROM operations o WHERE o.org_id = $1 AND o.id = $2;
 
 -- name: InsertAcceptedOperation :execrows
 INSERT INTO operations (org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,action,
-                        scope_kind,authority,authority_ref,trust_generation,policy_generation,phase)
+                        scope_kind,authority,authority_ref,trust_generation,policy_generation,phase,finished_at)
 SELECT p.org_id, sqlc.arg(id), p.project_id, p.environment_id, p.id, p.plan_digest, p.actor_id, p.subject_kind, p.subject_id,
-       p.action, sqlc.arg(scope_kind), 'managed', sqlc.arg(authority_ref), p.trust_generation, p.base_policy_generation, 'Queued'
+       p.action, sqlc.arg(scope_kind), 'managed', sqlc.arg(authority_ref), p.trust_generation, p.base_policy_generation,
+       sqlc.arg(phase)::operation_phase, CASE WHEN sqlc.arg(phase)::operation_phase = 'Succeeded' THEN clock_timestamp() END
 FROM change_plans p WHERE p.org_id = sqlc.arg(org_id) AND p.id = sqlc.arg(plan_id) AND p.plan_digest = sqlc.arg(plan_digest);
 
 -- name: InsertAcceptedAuthority :execrows
@@ -115,7 +116,8 @@ SELECT a.plan_id, a.plan_digest::bytea
 FROM approvals a JOIN change_plans p ON (p.org_id,p.id) = (a.org_id,a.plan_id)
 WHERE a.org_id = $1 AND a.id = $2 AND p.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::uuid
   AND p.environment_id IS NOT DISTINCT FROM sqlc.narg(environment_id)::uuid
-  AND p.risk_level = 'change' AND p.phase = 'AwaitingApproval' AND a.phase = 'Pending'
+  AND (p.risk_level = 'change' OR (p.risk_level = 'sensitive' AND p.action IN ('planBackupDestination', 'planBackupPolicySet')))
+  AND p.phase = 'AwaitingApproval' AND a.phase = 'Pending'
   AND NOT p.irreversible AND a.expires_at > now() AND p.expires_at > now();
 
 -- name: ResolveOperationOrganization :one

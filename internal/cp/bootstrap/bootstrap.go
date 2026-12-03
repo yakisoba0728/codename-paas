@@ -35,6 +35,9 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 		return runAPI(ctx, output)
 	}
 
+	if role == "worker" && os.Getenv(backupProbeSocket) != "" {
+		return runBackupProbeRole(ctx, output)
+	}
 	log.WaitForShutdown(ctx, output, role)
 	return 0
 }

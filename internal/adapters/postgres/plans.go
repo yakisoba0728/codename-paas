@@ -111,31 +111,15 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 		return errcode.REQ006
 	}
 	inputDigest := sha256.Sum256(meta.Input)
-	diff, impact, kindName := []byte("[]"), "instant", "resource"
-	if len(r.stagedReview.Review.Steps) != 0 {
-		var err error
-		diff, err = json.Marshal([]storedDeployment{r.stagedReview})
-		if err != nil {
-			return err
-		}
-		impact, kindName = "rolling", "Application"
-		if plan.Risk == model.RiskDestructive {
-			impact = "data"
-		}
-	}
-	if r.stagedHeld != nil {
-		var err error
-		diff, err = json.Marshal([]deploymentHold{*r.stagedHeld})
-		if err != nil {
-			return err
-		}
-		kindName = "Operation"
+	diff, impact, kindName, err := r.planPresentation(ctx, plan)
+	if err != nil {
+		return err
 	}
 	if r.rollbackBase != 0 && r.rollbackBase != plan.BaseGeneration {
 		return errcode.PLAN003
 	}
 	planID := postgresID(work.ID(plan.ID))
-	err := r.queries.InsertChangePlan(ctx, sqlgen.InsertChangePlanParams{
+	err = r.queries.InsertChangePlan(ctx, sqlgen.InsertChangePlanParams{
 		OrgID: r.org(), ID: planID, ProjectID: postgresID(plan.Scope.ProjectID), EnvironmentID: postgresID(plan.Scope.EnvironmentID),
 		ActorID: postgresID(work.ID(plan.Subject)), ActorKind: actor, Action: string(plan.Action), SubjectKind: kindName, SanitizedDiff: diff, Impact: impact,
 		SubjectID: postgresID(meta.Resource.Resource.ID), InputDigest: inputDigest[:], DiffDigest: meta.DiffDigest[:],
@@ -156,6 +140,44 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 	}
 	r.pendingPlan = model.ChangePlan{}
 	return nil
+}
+
+func (r *planRows) planPresentation(ctx context.Context, plan model.ChangePlan) ([]byte, string, string, error) {
+	diff, impact, kindName := []byte("[]"), "instant", "resource"
+	if len(r.stagedReview.Review.Steps) != 0 {
+		var err error
+		diff, err = json.Marshal([]storedDeployment{r.stagedReview})
+		if err != nil {
+			return nil, "", "", err
+		}
+		impact, kindName = "rolling", "Application"
+		if plan.Risk == model.RiskDestructive {
+			impact = "data"
+		}
+	}
+	if r.stagedHeld != nil {
+		var err error
+		diff, err = json.Marshal([]deploymentHold{*r.stagedHeld})
+		if err != nil {
+			return nil, "", "", err
+		}
+		kindName = "Operation"
+	}
+	if r.backupConfigBase != nil && r.backupConfigDiff != nil {
+		if err := checkBackupWritable(ctx, r.queries, plan.Scope.InstallationID); err != nil {
+			return nil, "", "", err
+		}
+		if *r.backupConfigBase != plan.BaseGeneration {
+			return nil, "", "", errcode.PLAN003
+		}
+		var err error
+		diff, err = json.Marshal([]ports.PlanDifferenceRecord{*r.backupConfigDiff})
+		if err != nil {
+			return nil, "", "", err
+		}
+		kindName = "Organization"
+	}
+	return diff, impact, kindName, nil
 }
 
 func planActor(credential policy.Credential) (string, policy.Credential, model.SubjectKind) {

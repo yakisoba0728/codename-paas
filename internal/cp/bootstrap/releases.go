@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/cp/rest"
 	"github.com/codename-dev/codename/internal/cp/rest/release"
 	"github.com/codename-dev/codename/internal/cp/worker/rollout"
 	"github.com/codename-dev/codename/internal/domain/audit"
@@ -40,7 +41,7 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 		return nil, errcode.REQ006
 	}
 	deployments := postgres.DeploymentStore{}
-	backing := postgres.NewPlanStore(releases.Identity, postgres.PlanEvaluator(deployments.Evaluate))
+	backing, registry := backupPlanRegistry(releases.Identity, deployments)
 	held := releases.Held
 	if held == nil {
 		held = postgres.DeploymentHolds{}
@@ -51,13 +52,16 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 		return known
 	})
 	now := clock.Real{}
-	planner, err := plans.New(plans.Repository(releases.Identity), stores, stores.Registry(rollbackRegistry{deployments}), log, now, id.Random{},
+	planner, err := plans.New(plans.Repository(releases.Identity), stores, stores.Registry(registry), log, now, id.Random{},
 		releases.StepUp, releases.Confirmation, releases.PlanKey)
 	if err != nil {
 		return nil, err
 	}
 	ops := &release.PlanOperations{Service: planner, Reader: release.PlanReader(releases.Store), Installation: releases.Installation}
 	deps.PlanOperations = ops
+	deps.BackupResources = &rest.BackupResources{
+		Reader: postgres.BackupStore{Plans: backing}, Installation: releases.Installation, CursorKey: releases.CursorKey,
+	}
 	if config.WebhookAddress != "" {
 		deps.ReceiveWebhook = func(ctx context.Context, delivery ports.GitHubDelivery) (bool, error) {
 			return releases.Store.ReceiveGitHub(ctx, releases.Installation, delivery)

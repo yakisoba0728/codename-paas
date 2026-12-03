@@ -3,6 +3,7 @@ package release
 import (
 	"context"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,6 +35,20 @@ func (s PlanOperations) PlanRelease(ctx context.Context, request plans.CreateReq
 		return server.ChangePlan{}, err
 	}
 	return s.view(ctx, request.Scope, plan)
+}
+
+func (s PlanOperations) PlanResponse(ctx context.Context, request plans.CreateRequest) (server.PlanCreatedJSONResponse, error) {
+	return planResponse(ctx, s, request)
+}
+
+func planResponse(ctx context.Context, planner Planner, request plans.CreateRequest) (server.PlanCreatedJSONResponse, error) {
+	plan, err := planner.PlanRelease(ctx, request)
+	if err != nil {
+		return server.PlanCreatedJSONResponse{}, err
+	}
+	return server.PlanCreatedJSONResponse{Body: plan, Headers: server.PlanCreatedResponseHeaders{
+		ETag: new(strconv.Quote(plan.Status.Digest)), Location: new("/api/v1/change-plans/" + plan.Metadata.Uid.String()),
+	}}, nil
 }
 
 func (s PlanOperations) Get(ctx context.Context, actor ports.Principal, req server.GetChangePlanRequestObject) (server.GetChangePlanResponseObject, error) {
@@ -108,7 +123,7 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 			path += "/" + value.Reference.String()
 		}
 		diff = append(diff, server.PlanDifference{Path: path, Change: server.PlanDifferenceChange(value.Change),
-			Before: reviewedStepRisk(value.Before), After: reviewedStepRisk(value.After)})
+			Before: reviewedPlanValue(value.Component, value.Before), After: reviewedPlanValue(value.Component, value.After)})
 	}
 	approvals := []server.ApprovalRequirement{}
 	if plan.Phase == model.PlanAwaitingApproval {
@@ -127,11 +142,15 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	}, nil
 }
 
-func reviewedStepRisk(risk string) *server.UntrustedBlock {
-	if risk == "" {
+func reviewedPlanValue(component, value string) *server.UntrustedBlock {
+	if value == "" {
 		return nil
 	}
-	return &server.UntrustedBlock{Source: "deployment-review", Text: risk, Untrusted: true}
+	source := "deployment-review"
+	if strings.HasPrefix(component, "backup") {
+		source = "backup-review"
+	}
+	return &server.UntrustedBlock{Source: source, Text: value, Untrusted: true}
 }
 
 func scopedMetadata(scope model.ScopeRef, id work.ID, created time.Time, version string) server.ScopedMetadata {

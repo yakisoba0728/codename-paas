@@ -25,6 +25,17 @@ management:
   - getApproval
   - approveApproval
   - denyApproval
+  - getBackup
+  - listBackup
+  - getBackupDestination
+  - listBackupDestination
+  - getBackupPolicy
+  - listBackupPolicy
+  - getVolumeClaim
+  - listVolumeClaim
+  - planBackupDestination
+  - planBackupPolicySet
+  - verifyBackupDestination
 unix:
   - getOnboardingStatus
   - bootstrapBegin

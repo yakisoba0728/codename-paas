@@ -94,7 +94,14 @@ func (s *Service) DecideApproval(ctx context.Context, ops *PlanOperations, actor
 	}
 	ref := query.Scope.Ref()
 	ref.ProjectID, ref.EnvironmentID = row.Project, row.Environment
-	scope, err := model.NewTenantScope(actor, work.ScopeEnvironment, ref)
+	kind := work.ScopeOrganization
+	switch {
+	case ref.EnvironmentID != (work.ID{}):
+		kind = work.ScopeEnvironment
+	case ref.ProjectID != (work.ID{}):
+		kind = work.ScopeProject
+	}
+	scope, err := model.NewTenantScope(actor, kind, ref)
 	if err != nil {
 		return server.Approval{}, errcode.RES001
 	}
