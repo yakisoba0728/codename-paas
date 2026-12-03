@@ -51,10 +51,29 @@ func PostgresRoleSQL(t testing.TB, dbDir, database string, newInstall bool) stri
 		if err != nil {
 			t.Fatal(err)
 		}
+		if path == "database-access.sql" {
+			raw = []byte(databaseAccessForPGX(t, string(raw), database))
+		}
 		sql.Write(raw)
 		sql.WriteByte('\n')
 	}
 	return strings.ReplaceAll(sql.String(), `:"DBNAME"`, pgx.Identifier{database}.Sanitize())
+}
+
+// Translate the blueprint's psql authorization conditional for fixtures that connect with pgx.
+func databaseAccessForPGX(t testing.TB, source, database string) string {
+	t.Helper()
+	condition, body, conditional := strings.Cut(source, "\n\\gset\n\\if :codename_can_prepare\nBEGIN;\n")
+	grants, alternative, transaction := strings.Cut(body, "\nCOMMIT;\n\\else\n")
+	denied, ending, complete := strings.Cut(alternative, "\nEND\n$access$;\n\\endif")
+	denied, block := strings.CutPrefix(denied, "DO $access$\nBEGIN\n")
+	if !conditional || !transaction || !complete || !block || strings.TrimSpace(ending) != "" {
+		t.Fatal("unexpected psql structure in database-access.sql")
+	}
+	literal := "'" + strings.ReplaceAll(database, "'", "''") + "'"
+	condition = strings.ReplaceAll(condition, `:'DBNAME'`, literal)
+	return "DO $access$\nBEGIN\nIF NOT coalesce((" + condition + "), false) THEN\n" +
+		denied + "\nEND IF;\n" + grants + "\nEND\n$access$;"
 }
 
 // PostgresMigrationUp locates one migration by its stable name across branch renumbering.

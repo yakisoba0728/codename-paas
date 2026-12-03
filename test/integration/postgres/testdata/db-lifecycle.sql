@@ -254,8 +254,10 @@ SELECT qa4.expect_denied('W-2 API 웹훅 정리 거부', 'DELETE FROM webhook_de
 INSERT INTO trigger_observations (org_id,id,source_id,delivery_id,source_ref,transition_no,observed_sha,observed_at)
     VALUES (:'A','00000000-0000-4000-8000-000000000055',:'SOURCE',
         '00000000-0000-4000-8000-000000000051','refs/heads/main',1,repeat('a',40),now());
-INSERT INTO trigger_observation_heads (org_id,source_id,source_ref,head_sha,transition_no,lookup_started_at)
-    VALUES (:'A',:'SOURCE','refs/heads/main',repeat('a',40),1,'2026-12-03 00:00:01Z');
+INSERT INTO trigger_observation_heads (org_id,source_id,source_ref,lookup_fence_no,lookup_expires_at)
+    VALUES (:'A',:'SOURCE','refs/heads/main',1,'2026-12-03 00:00:30Z');
+UPDATE trigger_observation_heads SET head_sha=repeat('a',40),transition_no=1,accepted_etag='"a"',
+    lookup_expires_at=NULL WHERE lookup_fence_no=1 AND lookup_expires_at>'2026-12-03 00:00:02Z';
 INSERT INTO webhook_deliveries (org_id,source_id,delivery_id,event_type,raw_body,signature_header)
     VALUES
         (:'A','00000000-0000-4000-8000-0000000000e2','00000000-0000-4000-8000-000000000052','push','\x43','sha256='||repeat('1',64)),
@@ -281,7 +283,7 @@ SELECT qa4.expect_rows('W-7 검증 기록은 한 번만 기록',
 SELECT qa4.expect_denied('TRG-1 worker의 head INSERT 거부',
     $$INSERT INTO trigger_observation_heads (org_id) SELECT NULL WHERE false$$);
 SELECT qa4.expect_denied('TRG-2 worker의 head UPDATE 거부',
-    $$UPDATE trigger_observation_heads SET lookup_started_at=now()$$);
+    $$UPDATE trigger_observation_heads SET lookup_fence_no=lookup_fence_no+1$$);
 SELECT qa4.expect_denied('TRG-3 worker의 head DELETE 거부', $$DELETE FROM trigger_observation_heads$$);
 COMMIT;
 
@@ -301,22 +303,49 @@ SELECT qa4.expect_denied('TRG-5 전이 번호 0 거부',
         VALUES (%L,gen_random_uuid(),%L,'refs/heads/main',0,repeat('a',40),now())$sql$, :'A', :'SOURCE'), '23514');
 SELECT qa4.expect_denied('TRG-6 존재하지 않는 관측 전이로 head 결속 거부',
     $$UPDATE trigger_observation_heads SET transition_no=2 WHERE transition_no=1$$, '23503');
+-- 고정한 DB 시각으로 공급자 조회와 응답 도착 순서를 독립적으로 재현한다.
+UPDATE trigger_observation_heads SET lookup_fence_no=2,lookup_expires_at='2026-12-03 00:01:00Z'
+    WHERE lookup_expires_at IS NULL;
+SELECT qa4.expect_rows('TRG 펜스 점유 중 두 번째 조회 금지',
+    $$UPDATE trigger_observation_heads SET lookup_fence_no=lookup_fence_no+1
+      WHERE lookup_expires_at IS NULL OR lookup_expires_at<='2026-12-03 00:00:40Z'$$, 0);
+UPDATE trigger_observation_heads SET lookup_pending=true WHERE lookup_fence_no=2;
+UPDATE trigger_observation_heads SET lookup_pending=true WHERE lookup_fence_no=2;
+SELECT qa4.expect_rows('TRG 만료된 현재 번호도 수락하지 않음',
+    $$UPDATE trigger_observation_heads SET accepted_etag='"discarded"'
+      WHERE lookup_fence_no=2 AND lookup_expires_at>'2026-12-03 00:01:00Z'$$, 0);
+SELECT qa4.expect_rows('TRG 만료 인수와 대기 신호 하나 소비',
+    $$UPDATE trigger_observation_heads SET lookup_fence_no=lookup_fence_no+1,lookup_pending=false,
+        lookup_expires_at='2026-12-03 00:01:31Z'
+      WHERE lookup_pending AND lookup_expires_at<='2026-12-03 00:01:01Z'
+        AND accepted_etag='"a"' AND transition_no=1 RETURNING lookup_fence_no$$, 1);
 INSERT INTO trigger_observations (org_id,id,source_id,source_ref,transition_no,observed_sha,observed_at)
     VALUES (:'A',gen_random_uuid(),:'SOURCE','refs/heads/main',2,repeat('b',40),now());
-SELECT qa4.expect_rows('TRG-7 다른 SHA를 전이 2로 기록',
-    $$UPDATE trigger_observation_heads SET head_sha=repeat('b',40),transition_no=2,lookup_started_at='2026-12-03 00:00:03Z'
-      WHERE lookup_started_at<'2026-12-03 00:00:03Z' AND transition_no=1 RETURNING transition_no$$, 1);
-SELECT qa4.expect_rows('TRG-8 같은 SHA를 재관측하면 시각만 전진',
-    $$UPDATE trigger_observation_heads SET lookup_started_at='2026-12-03 00:00:05Z'
-      WHERE lookup_started_at<'2026-12-03 00:00:05Z' AND head_sha=repeat('b',40) AND transition_no=2 RETURNING transition_no$$, 1);
-SELECT qa4.expect_rows('TRG-9 먼저 시작한 조회가 더 새 head를 덮지 못함',
-    $$UPDATE trigger_observation_heads SET head_sha=repeat('a',40),transition_no=3,lookup_started_at='2026-12-03 00:00:04Z'
-      WHERE lookup_started_at<'2026-12-03 00:00:04Z' RETURNING transition_no$$, 0);
+SELECT qa4.expect_rows('TRG-7 현재 펜스의 다른 SHA와 ETag를 전이 2로 접수',
+    $$UPDATE trigger_observation_heads SET head_sha=repeat('b',40),transition_no=2,accepted_etag='"b"',
+        lookup_expires_at=NULL
+      WHERE lookup_fence_no=3 AND lookup_expires_at>'2026-12-03 00:01:02Z' RETURNING transition_no$$, 1);
+SELECT qa4.expect_rows('TRG-9 늦게 도착한 옛 펜스가 head·ETag를 덮지 못함',
+    $$UPDATE trigger_observation_heads SET head_sha=repeat('a',40),accepted_etag='"discarded"'
+      WHERE lookup_fence_no=2 AND lookup_expires_at>'2026-12-03 00:01:03Z' RETURNING transition_no$$, 0);
+SELECT qa4.expect_rows('TRG 가짜 전이 없이 최종 head B',
+    $$SELECT FROM trigger_observation_heads WHERE head_sha=repeat('b',40) AND accepted_etag='"b"'
+        AND transition_no=2 AND NOT lookup_pending
+        AND (SELECT count(*) FROM trigger_observations)=2$$, 1);
+UPDATE trigger_observation_heads SET lookup_fence_no=4,lookup_expires_at='2026-12-03 00:01:34Z'
+    WHERE lookup_expires_at IS NULL;
+SELECT qa4.expect_rows('TRG-8 같은 SHA는 전이 없이 접수 ETag만 갱신',
+    $$UPDATE trigger_observation_heads SET accepted_etag='"b-new"',lookup_expires_at=NULL
+      WHERE lookup_fence_no=4 AND lookup_expires_at>'2026-12-03 00:01:05Z'
+        AND head_sha=repeat('b',40) AND transition_no=2 RETURNING transition_no$$, 1);
+UPDATE trigger_observation_heads SET lookup_fence_no=5,lookup_expires_at='2026-12-03 00:01:36Z'
+    WHERE lookup_expires_at IS NULL;
 INSERT INTO trigger_observations (org_id,id,source_id,source_ref,transition_no,observed_sha,observed_at)
     VALUES (:'A',gen_random_uuid(),:'SOURCE','refs/heads/main',3,repeat('a',40),now());
 SELECT qa4.expect_rows('TRG-10 첫 SHA로 돌아와도 새 전이 3을 기록',
-    $$UPDATE trigger_observation_heads SET head_sha=repeat('a',40),transition_no=3,lookup_started_at='2026-12-03 00:00:06Z'
-      WHERE lookup_started_at<'2026-12-03 00:00:06Z' AND transition_no=2 RETURNING transition_no$$, 1);
+    $$UPDATE trigger_observation_heads SET head_sha=repeat('a',40),transition_no=3,accepted_etag='"a"',
+        lookup_expires_at=NULL
+      WHERE lookup_fence_no=5 AND lookup_expires_at>'2026-12-03 00:01:07Z' RETURNING transition_no$$, 1);
 SELECT qa4.expect_rows('TRG-11 A→B→A의 세 번 관측을 보존',
     $$SELECT FROM (SELECT array_agg(left(observed_sha,1) ORDER BY transition_no) AS heads
         FROM trigger_observations WHERE source_ref='refs/heads/main') AS trace WHERE heads=ARRAY['a','b','a']$$, 1);
@@ -340,9 +369,9 @@ SELECT qa4.expect_rows('TRG-12 같은 대상에 전이마다 Operation 하나',
 SELECT set_config('app.org_id', :'B', true);
 SELECT qa4.expect_rows('TRG-13 다른 조직의 head 조회 차단', $$SELECT FROM trigger_observation_heads$$, 0);
 SELECT qa4.expect_rows('TRG-14 다른 조직의 head 갱신 차단',
-    $$UPDATE trigger_observation_heads SET lookup_started_at=now() RETURNING transition_no$$, 0);
+    $$UPDATE trigger_observation_heads SET lookup_fence_no=lookup_fence_no+1 RETURNING transition_no$$, 0);
 SELECT qa4.expect_denied('TRG-15 다른 조직으로 head 삽입 거부',
-    format($sql$INSERT INTO trigger_observation_heads (org_id,source_id,source_ref,head_sha,transition_no,lookup_started_at)
-        VALUES (%L,%L,'refs/heads/main',repeat('a',40),1,now())$sql$, :'A', :'SOURCE'));
+    format($sql$INSERT INTO trigger_observation_heads (org_id,source_id,source_ref,lookup_fence_no,lookup_expires_at)
+        VALUES (%L,%L,'refs/heads/main',1,now())$sql$, :'A', :'SOURCE'));
 COMMIT;
 \connect - postgres

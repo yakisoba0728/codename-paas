@@ -11,16 +11,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// The migrated fixtures verify the shipped migration chain's catalog during integration.
 func runBoundaries(t *testing.T, ctx context.Context, admin *pgx.Conn, dsns map[string]string) {
 	t.Helper()
 	runSQLFixture(t, ctx, admin, dsns, "seed.sql")
-	runSQLFixture(t, ctx, admin, dsns, "db-boundaries.sql")
+	runSQLFixture(t, ctx, admin, dsns, "migrated/db-boundaries.sql")
 	t.Log("D-059 actual role logins passed")
 }
 
 func runLifecycle(t *testing.T, ctx context.Context, admin *pgx.Conn, dsns map[string]string) {
 	t.Helper()
-	for _, file := range []string{"seed2.sql", "seed3.sql", "seed4.sql", "db-lifecycle.sql"} {
+	for _, file := range []string{"seed2.sql", "seed3.sql", "seed4.sql", "migrated/db-lifecycle.sql"} {
 		runSQLFixture(t, ctx, admin, dsns, file)
 	}
 	t.Log("Lifecycle assertions passed with actual role logins")

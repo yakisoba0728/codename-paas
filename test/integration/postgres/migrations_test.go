@@ -42,7 +42,7 @@ func TestPostgresMigrations(t *testing.T) {
 	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE; DROP SCHEMA qa4 CASCADE")
 	runBoundaries(t, ctx, admin, dsns)
 	runLifecycle(t, ctx, admin, dsns)
-	runSQLFixture(t, ctx, admin, dsns, "db-round4.sql")
+	runSQLFixture(t, ctx, admin, dsns, "migrated/db-round4.sql")
 	t.Log("db-round4.sql passed")
 	runSQLFixture(t, ctx, admin, dsns, "db-backup-acl.sql")
 	t.Log("db-backup-acl.sql passed")
@@ -180,7 +180,7 @@ func checkInvalidLoginRole(t *testing.T, ctx context.Context, admin *pgx.Conn, d
 
 func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 	t.Helper()
-	rows, err := admin.Query(ctx, read(t, "testdata/db-registry.sql"))
+	rows, err := admin.Query(ctx, read(t, "testdata/migrated/db-registry.sql"))
 	require(t, err)
 	defer rows.Close()
 	var actual strings.Builder
@@ -190,7 +190,7 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 		fmt.Fprintf(&actual, "%s|%s|%s\n", relation, path, acl)
 	}
 	require(t, rows.Err())
-	expected := read(t, "testdata/db-registry.tsv")
+	expected := read(t, "testdata/migrated/db-registry.tsv")
 	// The transition migration extends the frozen blueprint's rights registry.
 	const head = "trigger_observation_heads|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:head_sha,lookup_started_at,transition_no;codename_backup:SELECT:*\n"
 	if !strings.Contains(expected, head) {

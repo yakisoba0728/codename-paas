@@ -29,7 +29,12 @@ fi
 sources+=("$schema/database-access.sql" "$schema/new-install-schemas.sql")
 targets+=(db/database-access.sql db/new-install-schemas.sql)
 sources+=("$schema/0001_init.sql" "$qa_seed")
-targets+=(db/migrations/0001_init.sql "$verify/seed.sql")
+# The blueprint is a complete fresh schema. Keep the applied migration chain separate.
+targets+=(db/schema/0001_init.sql "$verify/seed.sql")
+sha256sum -c --status <<< '9cd3f5983a9c287e7b83040d9cb186f4b637e53fd15a320cefc0256c7e7d3f8c  db/migrations/0001_init.sql' || {
+    printf '적용된 0001_init.sql을 변경했습니다. 기존 이관은 보존하고 가산 이관을 추가하세요.\n' >&2
+    exit 1
+}
 for fixture in seed2.sql seed3.sql seed4.sql; do
     sources+=("$blueprint/../../review/qa-scripts/qa4-r3/pg/$fixture")
     targets+=("$verify/$fixture")
@@ -39,10 +44,8 @@ for fixture in db-boundaries.sql db-lifecycle.sql db-registry.sql db-registry.ts
     targets+=("$verify/$fixture")
 done
 
-for fixture in checkpoint-preimages.json recheck-db-dump.sh; do
-    sources+=("$blueprint/verification/$fixture")
-    targets+=("test/integration/backup/testdata/$fixture")
-done
+sources+=("$blueprint/verification/checkpoint-preimages.json" "$blueprint/verification/recheck-db-dump.sh")
+targets+=(test/integration/backup/testdata/checkpoint-preimages.json db/verification/recheck-db-dump.sh)
 
 for source in "${sources[@]}"; do
     if [[ ! -r "$source" ]]; then
@@ -53,10 +56,6 @@ done
 
 for i in "${!sources[@]}"; do
     if [[ $mode == sync ]] && ! cmp -s -- "${sources[i]}" "${targets[i]}"; then
-        if [[ ${targets[i]} == db/migrations/0001_init.sql ]]; then
-            printf '기존 이관은 가산 이관으로 갱신하세요. %s\n' "${targets[i]}" >&2
-            exit 1
-        fi
         mkdir -p -- "$(dirname -- "${targets[i]}")"
         cp -- "${sources[i]}" "${targets[i]}"
     fi
