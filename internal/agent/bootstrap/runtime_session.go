@@ -69,9 +69,17 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 		}
 		components.Journal = local
 	}
+	if config.Role == work.RoleBuilder {
+		if err := bindBuilderMaterial(s, config, &components); err != nil {
+			return components, err
+		}
+	}
 	runner.Journal = local
 	engine := executor.Executor{Journal: local, Bind: bind, Runtime: components.Executor}
 	runner.Actions = map[work.ActionKind]workcodec.ActionRequirement{action: {Version: "0.1.0"}}
+	if config.Role == work.RoleBuilder {
+		runner.Actions[work.ActionDeliverSecret] = workcodec.ActionRequirement{Version: "0.1.0"}
+	}
 	if config.Role == work.RoleWorkload || config.Role == work.RoleClusterConnector {
 		runner.Actions[work.ActionRetireRevision] = workcodec.ActionRequirement{Version: "0.1.0"}
 	}

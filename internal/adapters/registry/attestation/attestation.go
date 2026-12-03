@@ -1,4 +1,4 @@
-package registry
+package attestation
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"slices"
 
+	"github.com/codename-dev/codename/internal/adapters/registry"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -58,13 +59,13 @@ func OCIApprovalMessage(job ports.SupplyJob, platforms []string) ([]byte, error)
 }
 
 // VerifyPinned resolves the exact bytes before requesting their signed provenance.
-func (client *Client) VerifyPinned(ctx context.Context, job ports.SupplyJob, credential secretvalue.Value,
-	proof func(context.Context, PinnedImage) (ports.OCIApproval, error)) (ports.OCIApproval, error) {
-	if client == nil || client.send == nil || proof == nil || job.Source.Git != nil ||
-		job.Source.Repository != "https://"+client.image || job.Source.Image == (work.Digest{}) {
-		return ports.OCIApproval{}, ErrReference
+func VerifyPinned(ctx context.Context, client *registry.Client, job ports.SupplyJob, credential secretvalue.Value,
+	proof func(context.Context, registry.PinnedImage) (ports.OCIApproval, error)) (ports.OCIApproval, error) {
+	if client == nil || proof == nil || job.Source.Git != nil ||
+		job.Source.Repository != client.Repository() || job.Source.Image == (work.Digest{}) {
+		return ports.OCIApproval{}, registry.ErrReference
 	}
-	image, err := client.Resolve(ctx, digestText(job.Source.Image), credential)
+	image, err := client.Resolve(ctx, "sha256:"+job.Source.Image.String(), credential)
 	if err != nil {
 		return ports.OCIApproval{}, err
 	}

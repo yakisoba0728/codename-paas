@@ -4,7 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 
-	"github.com/codename-dev/codename/internal/adapters/registry"
+	"github.com/codename-dev/codename/internal/adapters/registry/attestation"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
@@ -51,7 +51,7 @@ func configuredSupplyIntake(enabled, keyFile string) (*SupplyIntakeConfig, error
 		}
 		keys[binding] = ed25519.PublicKey(entry.PublicKey)
 	}
-	result.OCIVerifier = registry.OCIKeys(func(org, registryID work.ID, generation work.Generation) (ed25519.PublicKey, bool) {
+	result.OCIVerifier = attestation.OCIKeys(func(org, registryID work.ID, generation work.Generation) (ed25519.PublicKey, bool) {
 		key, ok := keys[ociKeyBinding{Organization: org, Registry: registryID, Generation: generation}]
 		return key, ok
 	})

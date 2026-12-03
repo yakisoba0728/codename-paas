@@ -53,6 +53,7 @@ type (
 const (
 	ServerTarget       = workcodec.ServerTarget
 	WorkloadRole       = workcodec.WorkloadRole
+	BuilderRole        = workcodec.BuilderRole
 	Accepted           = workcodec.Accepted
 	Completed          = workcodec.Completed
 	Rejected           = workcodec.Rejected
@@ -92,3 +93,8 @@ func AllowsRestartInput(w *SignedEnvelope, capabilities []string) bool {
 
 var DecodeEnvelopeInput = workcodec.DecodeEnvelopeInput
 var DecodeSignerInput = workcodec.DecodeSignerInput
+
+type RunBuildInput = workcodec.RunBuildInput
+
+var EncodeRunBuild = workcodec.EncodeRunBuild
+var RecordVerifiedBuild = workcodec.RecordVerifiedBuild

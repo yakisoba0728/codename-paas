@@ -151,8 +151,16 @@ func distributionFixture(t *testing.T, ctx context.Context, docker dockerLab) *h
 
 func distributionClient(t *testing.T, server *httptest.Server) *registry.Client {
 	t.Helper()
+	client, err := registry.New(server.URL, "fixture/gc", distributionTransport(t, server))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func distributionTransport(t *testing.T, server *httptest.Server) func(context.Context, string, string, string, map[string][]string, []byte) (int, map[string][]string, []byte, error) {
 	httpClient := server.Client()
-	client, err := registry.New(server.URL, "fixture/gc", func(ctx context.Context, scope, method, address string,
+	return func(ctx context.Context, scope, method, address string,
 		headers map[string][]string, body []byte) (int, map[string][]string, []byte, error) {
 		if scope != address || !strings.HasPrefix(address, server.URL+"/v2/fixture/gc/") {
 			t.Errorf("registry request left approved repository: %s", address)
@@ -169,9 +177,5 @@ func distributionClient(t *testing.T, server *httptest.Server) *registry.Client 
 		defer resp.Body.Close()
 		data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		return resp.StatusCode, resp.Header, data, err
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-	return client
 }

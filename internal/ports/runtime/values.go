@@ -135,6 +135,7 @@ const (
 type TunnelConnectorObservation = work.TunnelConnectorObservation
 
 type Receipt struct {
+	VerifiedBuild    *work.VerifiedBuild
 	TunnelConnectors []TunnelConnectorObservation
 	Outcome          Outcome
 	Code             string

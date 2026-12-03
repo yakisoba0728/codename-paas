@@ -3,10 +3,13 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/transport/egress/githubread"
 )
 
 type tokenRequest struct {
@@ -33,7 +36,7 @@ func (c *Client) withReadToken(ctx context.Context, source Source, appJWT secret
 	if !source.valid() {
 		return ErrInput
 	}
-	address := fmt.Sprintf("%s/app/installations/%d/access_tokens", apiOrigin, source.InstallationID)
+	address := fmt.Sprintf("%s/app/installations/%d/access_tokens", githubread.APIOrigin, source.InstallationID)
 	body, err := json.Marshal(tokenRequest{
 		RepositoryIDs: []int64{source.RepositoryID},
 		Permissions:   map[string]string{"contents": "read"},
@@ -41,16 +44,16 @@ func (c *Client) withReadToken(ctx context.Context, source Source, appJWT secret
 	if err != nil {
 		return err
 	}
-	response, err := c.request(ctx, address, address, "POST", appJWT, "", body)
+	response, err := githubread.Request(ctx, c.send, address, address, "POST", appJWT, "", body)
 	if err != nil {
 		return err
 	}
 	var issued tokenResponse
-	if err := decode(response, 201, &issued); err != nil {
+	if err := githubread.Decode(response, 201, &issued); err != nil {
 		return err
 	}
 	now := time.Now()
-	if len(issued.Token) > 8192 || !tokenText.MatchString(issued.Token) || !issued.ExpiresAt.After(now) ||
+	if !githubread.ValidToken(issued.Token) || !issued.ExpiresAt.After(now) ||
 		issued.ExpiresAt.After(now.Add(time.Hour+time.Minute)) || !readPermissions(issued.Permissions) ||
 		(issued.Repositories != nil && (len(issued.Repositories) != 1 || issued.Repositories[0].ID != source.RepositoryID)) {
 		return ErrResponse
@@ -59,7 +62,7 @@ func (c *Client) withReadToken(ctx context.Context, source Source, appJWT secret
 	token := secretvalue.New(plaintext)
 	clear(plaintext)
 	defer token.Destroy()
-	repo, err := c.repository(ctx, source.RepositoryID, token)
+	repo, err := c.reader.Repository(ctx, source.RepositoryID, token)
 	if err != nil {
 		return err
 	}
@@ -74,3 +77,22 @@ func readPermissions(permissions map[string]string) bool {
 	}
 	return permissions["contents"] == "read"
 }
+
+// WithBuildReadToken checks the application's repository claim before exposing material for delivery.
+func (c *Client) WithBuildReadToken(ctx context.Context, source Source, claim, commit string, appJWT secretvalue.Value,
+	use func(secretvalue.Value) error) error {
+	if c == nil || c.send == nil || !githubread.ValidCommit(commit) || use == nil {
+		return ErrInput
+	}
+	return c.withReadToken(ctx, source, appJWT, func(repo Repository, token secretvalue.Value, _ time.Time) error {
+		if "https://github.com/"+repo.FullName != claim || !githubread.ValidBuildToken(token) {
+			return errcode.New(errcode.RUN002, ErrRepositoryClaim)
+		}
+		if err := c.reader.VerifyCommit(ctx, source.Branch, repo.Endpoint(), token, commit); err != nil {
+			return err
+		}
+		return use(token)
+	})
+}
+
+var ErrRepositoryClaim = errors.New("GitHub repository differs from the approved source claim")

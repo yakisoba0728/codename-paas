@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -290,5 +291,11 @@ func TestRiverPeriodicWorkerRunsCallbackAndSanitizesErrors(t *testing.T) {
 		if err != nil && err.Error() != tc.want.Error() {
 			t.Fatalf("worker error = %q, want only the safe code %q", err, tc.want)
 		}
+	}
+}
+
+func TestRunBuildDeadlineFitsWorkerJob(t *testing.T) {
+	if work.RunBuildTimeout != 20*time.Minute || work.RunBuildTimeout >= defaultJobTTL || defaultJobTTL != 22*time.Minute {
+		t.Fatalf("빌드 단계 기한 %s, River 작업 상한 %s", work.RunBuildTimeout, defaultJobTTL)
 	}
 }

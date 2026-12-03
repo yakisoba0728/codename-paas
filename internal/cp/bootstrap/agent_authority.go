@@ -60,6 +60,7 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 			return err
 		}
 		if !slices.Equal(identity.RoleNames, []string{"workload"}) && !slices.Equal(identity.RoleNames, []string{"edge"}) &&
+			!slices.Equal(identity.RoleNames, []string{"builder"}) &&
 			!slices.Equal(identity.RoleNames, []string{connectorRole}) {
 			return cpipc.ErrDenied
 		}
@@ -145,6 +146,8 @@ func (a agentAuthorityTx) identity() *agentwire.Hello {
 		role = agentwire.EdgeRole
 	case a.isConnector():
 		role, kind = agentwire.ClusterConnector, agentwire.ClusterTarget
+	case slices.Equal(a.row.RoleNames, []string{"builder"}):
+		role = agentwire.BuilderRole
 	}
 	return &agentwire.Hello{
 		InstallationId: a.scope.Installation.String(), OrgId: a.scope.Org.String(), AgentId: a.scope.Agent.String(),
@@ -369,6 +372,11 @@ func (a agentAuthorityTx) ack(ctx context.Context, req cpipc.AgentRequest) ([]by
 		return nil, err
 	}
 	if req.Sequence == state.Counter+1 {
+		if receipt.GetVerifiedGitBuild() != nil {
+			if err := a.recordVerifiedBuild(ctx, row, receipt); err != nil {
+				return nil, err
+			}
+		}
 		state.Counter = req.Sequence
 		state.Digest = sha256.Sum256(append(state.Digest[:], row.ContentDigest[:]...))
 		if err := a.tx.SaveCheckpoint(ctx, a.row, state); err != nil {
@@ -474,6 +482,9 @@ func (a agentAuthorityTx) work(ctx context.Context, session work.ID) ([]byte, er
 	}
 	if session == (work.ID{}) || state.Session != session {
 		return nil, cpipc.ErrDenied
+	}
+	if slices.Equal(a.row.RoleNames, []string{"builder"}) {
+		return a.pendingBuilderWork(ctx)
 	}
 	step, err := a.tx.PendingWork(ctx, a.row)
 	if err != nil {

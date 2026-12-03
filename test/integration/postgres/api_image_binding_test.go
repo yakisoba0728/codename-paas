@@ -12,7 +12,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/codename-dev/codename/internal/adapters/registry"
+	"github.com/codename-dev/codename/internal/adapters/registry/attestation"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
@@ -51,7 +51,7 @@ func TestPostgresImageBindingREST(t *testing.T) {
 		require(t, os.Chmod(directory, 0700))
 		releases.GitHubIntake = cpipc.Endpoint{Path: filepath.Join(directory, "intake.sock"), PeerUID: uint32(os.Geteuid()) + 1}
 		releases.GitHubPrincipal = model.SubjectID(f.installation)
-		releases.SupplyIntake = &bootstrap.SupplyIntakeConfig{OCIVerifier: registry.OCIKeys(
+		releases.SupplyIntake = &bootstrap.SupplyIntakeConfig{OCIVerifier: attestation.OCIKeys(
 			func(work.ID, work.ID, work.Generation) (ed25519.PublicKey, bool) { return public, true })}
 	})
 	b.declareEnvironment(t)
@@ -355,7 +355,7 @@ func (b *imageBinding) supplyRevision(t *testing.T, operation, app work.ID, dige
 	b.exec(t, "UPDATE codename.installations SET issuance_locked=false WHERE id=$1", b.installation.String())
 	actor, err := model.NewSubject(model.SubjectID(newFixtureID(t)), model.SubjectSystem)
 	require(t, err)
-	intake, err := b.store.NewSupplyIntake(b.installation, actor, id.Random{}, registry.OCIKeys(
+	intake, err := b.store.NewSupplyIntake(b.installation, actor, id.Random{}, attestation.OCIKeys(
 		func(work.ID, work.ID, work.Generation) (ed25519.PublicKey, bool) {
 			return b.signer.Public().(ed25519.PublicKey), true
 		}))
@@ -368,7 +368,7 @@ func (b *imageBinding) supplyRevision(t *testing.T, operation, app work.ID, dige
 		t.Fatalf("the approved deployment loads as %+v", job)
 	}
 	proof := ports.OCIApproval{Platforms: []string{"linux/amd64"}}
-	message, err := registry.OCIApprovalMessage(*job, proof.Platforms)
+	message, err := attestation.OCIApprovalMessage(*job, proof.Platforms)
 	require(t, err)
 	proof.Signature = ed25519.Sign(b.signer, message)
 	revision, err := intake.Finalize(b.ctx, ports.SupplyResult{Ref: ref, OCI: &proof})

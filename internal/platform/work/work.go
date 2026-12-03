@@ -4,9 +4,12 @@ package work
 import (
 	"encoding/hex"
 	"errors"
+	"time"
 
 	"github.com/codename-dev/codename/internal/platform/validate"
 )
+
+const RunBuildTimeout = 20 * time.Minute
 
 const CapabilityRestart = "rollout.restart"
 const DockerRevisionCapability = "docker.ensure-revision"
@@ -126,3 +129,10 @@ func (id *ID) UnmarshalText(data []byte) error {
 }
 
 func (digest Digest) String() string { return hex.EncodeToString(digest[:]) }
+
+type VerifiedBuild struct {
+	Source                  ID
+	Repository, Ref, Commit string
+	Image                   Digest
+	VerifiedAt              time.Time
+}
