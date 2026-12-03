@@ -352,7 +352,10 @@ func (e *Executor) waitCandidate(ctx context.Context, stamp meta.ObjectMeta, ref
 		if err != nil || !exists {
 			return false, err
 		}
-		if !matchesStamp(current, stamp) || current.Labels[revisionKey] != revision.String() {
+		// The candidate keeps the stamp of the work that prepared it; only a
+		// later work's candidate is stale for this one.
+		made, err := ownedStamp(current, &stamp)
+		if err != nil || made.Generation > ref.Generation || made.Fence > ref.Fence || current.Labels[revisionKey] != revision.String() {
 			return false, ErrStaleResource
 		}
 		candidate = current

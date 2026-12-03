@@ -17,6 +17,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
@@ -108,5 +109,37 @@ func TestRuntimeSessionSelectsOnlyItsProvisionedRole(t *testing.T) {
 	}
 	if bind, _ := sessionAction(RuntimeConfig{Role: work.RoleWorkload, Kubernetes: &KubernetesRuntimeConfig{}}, new(workcodec.Hello), nil); bind != nil {
 		t.Fatal("a Docker agent used connector registration")
+	}
+}
+
+// The product gateway and signer negotiate with the Docker compatibility. A
+// runtime agent they cannot negotiate with is held observe-only and drops every
+// signed work without a receipt.
+func TestRuntimeSessionNegotiatesWithTheProductControlPlane(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := pinFixture(t, public, private, public)
+	session.Organization, session.EnrollmentGeneration, session.TrustGeneration = work.ID{1}, 1, 1
+	session.KeyID, session.Version = "fixture-agent", "0.1.0"
+	for name, config := range map[string]RuntimeConfig{
+		"Docker":    {Role: work.RoleWorkload, DockerSocket: "/fixture.sock"},
+		"connector": {Role: work.RoleClusterConnector, Kubernetes: &KubernetesRuntimeConfig{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config.Installation, config.JournalPath = work.ID{2}, filepath.Join(t.TempDir(), "journal.db")
+			config.Target = work.TargetRef{TargetID: work.ID{3}, AgentID: work.ID{4}}
+			components, err := session.bind(t.Context(), config, RuntimeComponents{Executor: struct{ runtime.RuntimeExecutor }{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = components.Close() })
+			hello := workcodec.Clone(components.session.runner.Identity)
+			components.session.runner.Compatibility.Apply(hello)
+			if version, _, ok := workcodec.DockerCompatibility().Negotiate(hello); !ok || version != 1 {
+				t.Fatalf("the product control plane negotiated protocol %d with a runtime %s agent", version, name)
+			}
+		})
 	}
 }

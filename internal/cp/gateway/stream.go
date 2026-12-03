@@ -285,7 +285,11 @@ func (g *Gateway) dispatch(ctx context.Context, s stream, l live, envelope *agen
 		return nil
 	}
 	action, err := agentwire.EnvelopeAction(envelope)
-	if err != nil || !g.Actions[action].Allows(l.hello.AgentVersion, l.checkpoint.Capabilities) ||
+	actions := g.Actions
+	if agentwire.KubernetesInventoryPeer(l.hello) {
+		actions = g.ClusterActions
+	}
+	if err != nil || !actions[action].Allows(l.hello.AgentVersion, l.checkpoint.Capabilities) ||
 		!agentwire.AllowsRestartInput(envelope, l.checkpoint.Capabilities) {
 		return nil
 	}

@@ -140,7 +140,7 @@ func (c productConfig) runGateway(ctx context.Context, dsn string) error {
 	actions[work.ActionApplyRoute] = agentwire.EdgeRouteRequirement()
 	service, err := StartGateway(ctx, GatewayConfig{
 		DatabaseDSN: dsn, Installation: c.Installation, ListenAddress: c.Listen, TLS: tlsCertificate, ClientCA: pool, EdgeSocket: c.EdgeRelay,
-		Compatibility: compatibility, Actions: actions,
+		Compatibility: compatibility, Actions: actions, ClusterActions: agentwire.KubernetesActions(),
 	}, GatewayDependencies{Authority: sessions, Relay: sessions, Renewal: sessions, Rotation: sessions, Quarantine: client})
 	if err != nil {
 		return err
