@@ -20,9 +20,13 @@ import (
 
 const fixtureRepo = "example.invalid/cn-r3a-fixture"
 
-func loadFixture(t *testing.T, ctx context.Context, nodes [3]node, baseImage string) work.Digest {
+func loadFixture(t *testing.T, ctx context.Context, nodes [3]node, baseImage string, health ...*container.HealthConfig) work.Digest {
 	t.Helper()
-	archive := saveFixture(t, ctx, nodes[0].engine, baseImage)
+	image := &container.Config{Cmd: []string{"/bin/httpd", "-f", "-p", "8080", "-h", "/data"}}
+	if len(health) == 1 {
+		image.Healthcheck = health[0]
+	}
+	archive := saveFixture(t, ctx, nodes[0].engine, baseImage, image)
 	digest := archiveDigest(t, archive)
 	ref := fixtureRepo + "@sha256:" + digest.String()
 	for _, n := range nodes {
@@ -39,7 +43,7 @@ func loadFixture(t *testing.T, ctx context.Context, nodes [3]node, baseImage str
 	return digest
 }
 
-func saveFixture(t *testing.T, ctx context.Context, engine *client.Client, baseImage string) []byte {
+func saveFixture(t *testing.T, ctx context.Context, engine *client.Client, baseImage string, config *container.Config) []byte {
 	t.Helper()
 	seed := must(engine.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: "cn-r3a-fixture-seed", Image: baseImage,
@@ -50,7 +54,7 @@ func saveFixture(t *testing.T, ctx context.Context, engine *client.Client, baseI
 	}))
 	tag := fixtureRepo + ":fixture"
 	must(engine.ContainerCommit(ctx, seed.ID, client.ContainerCommitOptions{
-		Reference: tag, Config: &container.Config{Cmd: []string{"/bin/httpd", "-f", "-p", "8080", "-h", "/data"}},
+		Reference: tag, Config: config,
 	}))
 	must(engine.ContainerRemove(ctx, seed.ID, client.ContainerRemoveOptions{}))
 	export := must(engine.ImageSave(ctx, []string{tag}))

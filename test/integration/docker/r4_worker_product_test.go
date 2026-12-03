@@ -3,6 +3,8 @@
 package docker_test
 
 import (
+	"context"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
@@ -12,8 +14,11 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
 const r4WebhookVersion = "00000000-0000-4000-8000-0000000000fd"
@@ -68,9 +73,108 @@ func TestR4ProductWorkerRegistersPeriodicJobs(t *testing.T) {
 	}
 }
 
+func TestR4ProductRecordsVerifiedPrepareReceipt(t *testing.T) {
+	if os.Getenv("CODENAME_TEST_R4_WORKER") != "1" || os.Getenv("CODENAME_TEST_POSTGRES") != "1" {
+		t.Skip("CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1")
+	}
+	f := r2Setup(t, t.Context(), buildR2Binaries(t, "../../../cmd/codename-server"), work.Digest{0x51})
+	f.seedR4ProductRelease()
+	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, nil)
+	f.publish()
+
+	f.sendR4PrepareReceipts()
+	f.wait("verified workload evidence and continuation", func() bool {
+		var evidence, deliveries int
+		f.query("SELECT count(*) FROM rollout_workload_evidence WHERE operation_id=$1 AND step_no=0", &evidence, r2Operation)
+		f.query(`SELECT count(*) FROM codename_queue.river_job WHERE kind='operation.step' AND state='completed'
+AND args->>'operation_id'=$1 AND (args->>'step_no')::int=1`, &deliveries, r2Operation)
+		return evidence == 1 && deliveries == 1
+	})
+	var checkpoints, prepared, phaseRows, completed int
+	f.query(`SELECT count(*) FROM domain_events WHERE event_type='example.codename.release.checkpoint'`, &checkpoints)
+	f.query(`SELECT count(*) FROM (
+    SELECT payload FROM domain_events WHERE event_type='example.codename.release.checkpoint'
+      AND source='application/' || $1 ORDER BY occurred_at DESC, id DESC LIMIT 1
+) AS latest WHERE payload #> '{Run,Results,0,Token,Phase}' = '1'::jsonb`, &prepared, r2App)
+	f.query("SELECT count(*) FROM release_target_states WHERE release_id=$1 AND phase='Prepare'", &phaseRows, r2Operation)
+	f.query("SELECT count(*) FROM operation_steps WHERE operation_id=$1 AND completed_at IS NOT NULL", &completed, r2Operation)
+	if prepared != 1 || phaseRows != 1 || completed != 1 {
+		var state string
+		f.query(`SELECT jsonb_agg(jsonb_build_object('current', payload #> '{Run,Current,Token}', 'results', payload #> '{Run,Results}')
+ORDER BY occurred_at)::text FROM domain_events WHERE event_type='example.codename.release.checkpoint'`, &state)
+		t.Fatalf("검증된 준비 영수증의 결과 불일치: checkpoints=%d prepared=%d targets=%d completed=%d state=%s",
+			checkpoints, prepared, phaseRows, completed, state)
+	}
+}
+
+func (f *r2Fixture) sendR4PrepareReceipts() {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
+	defer cancel()
+	stream, checkpoint, head := f.authenticatedStream(ctx)
+	defer func() { _ = stream.CloseRequest(); _ = stream.CloseResponse() }()
+	key := sha256.Sum256(f.nodeKey.Public().(ed25519.PublicKey))
+	proof := func(sequence, counter uint64) *agentwire.ReportProof {
+		return &agentwire.ReportProof{AgentId: r2Agent, SessionId: checkpoint.SessionId, SessionChallenge: checkpoint.SessionChallenge,
+			KeyId: hex.EncodeToString(key[:]), ReportSequence: sequence, JournalCounter: counter}
+	}
+	heartbeat := &agentwire.Heartbeat{SessionId: checkpoint.SessionId, Sequence: 1, TrustGeneration: 1, EnrollmentGeneration: 2,
+		SentAt: agentwire.Timestamp(time.Now()), Writable: true, ReportProof: proof(1, head.Counter)}
+	heartbeat.ReportProof.Signature = ed25519.Sign(f.nodeKey, must(agentwire.SigningInput(heartbeat)))
+	check(f.t, stream.Send(heartbeat))
+	_, err := receiveAgent[*agentwire.SessionLease](stream)
+	check(f.t, err)
+	envelope, err := receiveAgent[*agentwire.SignedEnvelope](stream)
+	check(f.t, err)
+
+	receipt := &agentwire.Receipt{OperationId: envelope.OperationId, AgentId: r2Agent, TargetId: r2Target,
+		Step: envelope.Step, Sequence: envelope.Sequence, Attempt: envelope.Attempt, WorkDigest: envelope.WorkDigest,
+		TrustGeneration: envelope.TrustGeneration, EnrollmentGeneration: envelope.EnrollmentGeneration, LeaseFence: envelope.LeaseFence,
+		ResourceGeneration: envelope.ResourceGeneration, ResourceFence: envelope.ResourceFence,
+		ReceiptPhase: agentwire.Accepted}
+	send := func(counter uint64) {
+		receipt.ReportProof = proof(counter, counter)
+		receipt.ReportProof.Signature = ed25519.Sign(f.nodeKey, must(agentwire.SigningInput(receipt)))
+		check(f.t, stream.Send(receipt))
+		_, err := receiveAgent[*agentwire.ReceiptAck](stream)
+		check(f.t, err)
+	}
+	send(head.Counter + 1)
+	receipt.ReceiptPhase = agentwire.Completed
+	receipt.ObservedGeneration = envelope.ResourceGeneration
+	receipt.ResourceIds = []string{envelope.ResourceId}
+	send(head.Counter + 2)
+	observation := r4ReadyWorkloadObservation(envelope)
+	observation.Sequence = head.Counter + 3
+	observation.ReportProof = proof(observation.Sequence, head.Counter+2)
+	observation.ReportProof.Signature = ed25519.Sign(f.nodeKey, must(agentwire.SigningInput(observation)))
+	check(f.t, stream.Send(observation))
+	// Keep the authenticated session open until the worker checks the agent's session proof.
+	f.wait("candidate workload evidence persisted", func() bool {
+		var evidence int
+		f.query("SELECT count(*) FROM rollout_workload_evidence WHERE operation_id=$1", &evidence, r2Operation)
+		return evidence == 1
+	})
+}
+
+func r4ReadyWorkloadObservation(envelope *agentwire.SignedEnvelope) *agentwire.Observation {
+	input := envelope.GetInput().GetEnsureRevision()
+	ref := work.ResourceRef{ID: r2ID(envelope.ResourceId), Generation: work.Generation(envelope.ResourceGeneration),
+		Fence: work.ResourceFence(envelope.ResourceFence)}
+	revision := r2ID(input.RevisionId)
+	applied := runtime.AppliedResource{RevisionID: revision, Generation: ref.Generation,
+		OperationID: r2ID(envelope.OperationId), Step: work.StepNumber(envelope.Step), WorkDigest: work.Digest(envelope.WorkDigest),
+		RestartOrdinal: input.RestartOrdinal}
+	return agentwire.RuntimeObservation(ref, runtime.Observation{
+		Resource: ref, Ready: true, RevisionID: revision, Conditions: []work.ResourceCondition{work.ResourceReady},
+		Docker: []runtime.DockerReplica{{Resource: ref, RevisionID: revision, RestartOrdinal: input.RestartOrdinal,
+			Running: true, ImageDigest: work.Digest(input.Image.Digest), SpecDigest: work.Digest{1}}},
+	}, applied)
+}
+
 func (f *r2Fixture) seedR4ProductRelease() {
 	f.t.Helper()
-	const release = "00000000-0000-4000-8000-0000000000fa"
+	const release = r2Operation
 	f.sql(`INSERT INTO releases(org_id, project_id, environment_id, application_id, id, revision_id, phase)
 SELECT org_id, project_id, environment_id, application_id, $1, id, 'Pending'
 FROM revisions WHERE origin_operation_id=$2`, release, r2Operation)

@@ -5,12 +5,14 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	registryapi "github.com/codename-dev/codename/internal/adapters/registry"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
@@ -81,6 +83,24 @@ VALUES ($1,$2,$3,$4,gen_random_uuid(),$5,$6,ARRAY['linux/amd64'],now()-interval 
 		return nil
 	}), errcode.RES002)
 	seed("UPDATE codename.artifact_submissions SET protected_until=NULL WHERE org_id=$1 AND digest=$2", org.String(), remove[:])
+
+	client, err := registryapi.New(origin, repository, func(context.Context, string, string, string, map[string][]string, []byte) (int, map[string][]string, []byte, error) {
+		return http.StatusForbidden, nil, nil, nil
+	})
+	require(t, err)
+	err = collection.WithDigest(ctx, remove, func(ctx context.Context) error {
+		return (registryapi.Deleter{Client: client}).Delete(ctx, remove)
+	})
+	var refusal *registryapi.DeleteResponseError
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusForbidden {
+		t.Fatalf("수집 중 레지스트리 거부 응답: %v", err)
+	}
+	var claimed bool
+	require(t, admin.QueryRow(ctx, `SELECT EXISTS (SELECT FROM codename.registry_collection_claims
+WHERE org_id=$1 AND registry_id=$2 AND digest=$3 AND deleted_at IS NULL)`, org.String(), registry.String(), remove[:]).Scan(&claimed))
+	if !claimed {
+		t.Fatal("레지스트리 삭제 거부 뒤 예약이 사라짐")
+	}
 
 	lost := errors.New("registry reply lost")
 	err = collection.WithDigest(ctx, remove, func(context.Context) error { return lost })

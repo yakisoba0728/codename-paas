@@ -73,6 +73,7 @@ func TestPostgresSupplyREST(t *testing.T) {
 	t.Run("RegistryOrigins", f.checkRegistryOriginBoundary)
 	t.Run("Source", f.checkSupplySource)
 	t.Run("Artifact", f.checkSupplyArtifact)
+	t.Run("ArtifactCollectionConflict", f.checkArtifactCollectionConflict)
 	t.Run("Secret", f.checkSupplySecret)
 	t.Run("HumanSecretStepUp", f.checkHumanSecretStepUp)
 	t.Run("AISecret", f.checkAISecret)
@@ -135,7 +136,7 @@ VALUES ($1,'local','standard',$2)`, f.installation.String(), f.origin)
 		StepUp: f.auth, Confirmation: f.auth.ConsumeConfirmationInTx, SecretStage: seal,
 		InspectPrivateRegistry: inspectPrivate,
 		InspectRegistry: func(_ context.Context, source postgres.ArtifactRegistry, digest work.Digest) ([]string, error) {
-			if source.Origin != "https://registry.example.test" || digest != (work.Digest{1}) {
+			if source.Origin != "https://registry.example.test" || (digest != (work.Digest{1}) && digest != (work.Digest{2})) {
 				return nil, fmt.Errorf("unexpected registry request")
 			}
 			return []string{"linux/amd64"}, nil
@@ -452,6 +453,43 @@ func (f *supplyFixture) checkSupplyArtifact(t *testing.T) {
 		t.Fatal("artifact metadata did not match checked manifest")
 	}
 	f.checkReads(t, path, work.ID(page.Items[0].Metadata.Uid), &server.Artifact{})
+}
+
+func (f *supplyFixture) checkArtifactCollectionConflict(t *testing.T) {
+	digest := work.Digest{2}
+	f.exec(t, "INSERT INTO codename.registry_collection_claims(org_id, registry_id, digest) VALUES ($1,$2,$3)",
+		f.org.String(), f.registry.String(), digest[:])
+	f.tidyCollectionClaim(t, digest)
+
+	scope := model.ScopeRef{InstallationID: f.installation, OrganizationID: f.org, ProjectID: f.project, EnvironmentID: f.environment}
+	ci := f.issueSupplyCredential(t, identity.TokenSpec{Kind: identity.TokenCI, Scope: scope, Application: f.app,
+		Permissions: []string{"artifacts:write", "operations:read"}}, map[string]any{
+		"kind": "ci", "projectRef": f.project, "environmentRef": f.environment, "applicationRef": f.app,
+		"scopes": []string{"artifacts:write", "operations:read"},
+	})
+	submit := f.envPath + "/applications/" + f.app.String() + "/artifacts/plan"
+	input := server.ArtifactPlan{BaseGeneration: 1, Digest: "sha256:" + digest.String(), RegistryRef: server.UID(f.registry)}
+	var plan server.ChangePlan
+	f.callHeaders(t, false, "POST", submit, ci, input, map[string]string{"Idempotency-Key": rand.Text()}, http.StatusCreated, &plan)
+	path := "/api/v1/change-plans/" + work.ID(plan.Metadata.Uid).String() + "/apply"
+	headers := map[string]string{"If-Match": `"` + plan.Status.Digest + `"`, "Idempotency-Key": rand.Text()}
+	var problem server.Problem
+	f.callHeaders(t, false, "POST", path, ci, map[string]string{}, headers, http.StatusConflict, &problem)
+	if problem.Code != "E-RES-002" || !strings.Contains(problem.Detail, "수집이 끝난 뒤 다시 게시") {
+		t.Fatalf("수집 충돌 응답: %+v", problem)
+	}
+	f.exec(t, "UPDATE codename.registry_collection_claims SET deleted_at=clock_timestamp() WHERE org_id=$1 AND registry_id=$2 AND digest=$3",
+		f.org.String(), f.registry.String(), digest[:])
+	// A conflict leaves the plan and idempotency key available for the republished image.
+	f.callHeaders(t, false, "POST", path, ci, map[string]string{}, headers, http.StatusAccepted, &server.Operation{})
+}
+
+func (f *supplyFixture) tidyCollectionClaim(t *testing.T, digest work.Digest) {
+	t.Helper()
+	t.Cleanup(func() {
+		f.exec(t, "DELETE FROM codename.registry_collection_claims WHERE org_id=$1 AND registry_id=$2 AND digest=$3",
+			f.org.String(), f.registry.String(), digest[:])
+	})
 }
 
 func (f *supplyFixture) checkSupplySecret(t *testing.T) {

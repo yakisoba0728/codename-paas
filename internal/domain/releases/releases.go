@@ -110,6 +110,16 @@ type Command struct {
 	Restart         bool
 	Ordinal         uint64
 	PreviousOrdinal uint64
+	Receipt         *ReceiptBinding
+}
+
+// ReceiptBinding identifies the issued work that may settle this command.
+type ReceiptBinding struct {
+	Step           work.StepNumber
+	Digest         work.Digest
+	ResourceID     work.ID
+	Generation     work.Generation
+	RestartOrdinal uint64
 }
 
 type Result struct {

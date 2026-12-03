@@ -197,12 +197,17 @@ WHERE org_id=$1 AND subject_id=$2 AND finished_at IS NULL AND action IN ('planAp
 	var accepted server.Operation
 	f.callHeaders(t, false, "POST", applyPath, token, map[string]string{}, applyTag(rolling), 202, &accepted)
 	var ordinal int64
-	var releaseCreated bool
+	var releaseCreated, approvalBound bool
 	require(t, admin.QueryRow(f.ctx, `SELECT issued_restart_ordinal,
-    EXISTS (SELECT FROM codename.releases r WHERE r.org_id=p.org_id AND r.id=$3)
-FROM codename.placements p WHERE p.org_id=$1 AND p.id=$2`, ref.OrganizationID.String(), placement, accepted.Metadata.Uid.String()).Scan(&ordinal, &releaseCreated))
-	if ordinal != 1 || releaseCreated {
-		t.Fatalf("restart acceptance = ordinal %d, release %t", ordinal, releaseCreated)
+    EXISTS (SELECT FROM codename.releases r WHERE r.org_id=p.org_id AND r.id=$3),
+    EXISTS (SELECT FROM codename.approved_restart_steps approval
+        JOIN codename.operations op ON (op.org_id,op.plan_id,op.plan_digest)=(approval.org_id,approval.plan_id,approval.plan_digest)
+        WHERE op.id=$3 AND approval.placement_id=p.id AND approval.target_id=$4 AND approval.step_no=0
+          AND approval.issued_ordinal=p.issued_restart_ordinal AND approval.previous_ordinal=0 AND NOT approval.interrupts)
+FROM codename.placements p WHERE p.org_id=$1 AND p.id=$2`, ref.OrganizationID.String(), placement,
+		accepted.Metadata.Uid.String(), target).Scan(&ordinal, &releaseCreated, &approvalBound))
+	if ordinal != 1 || releaseCreated || !approvalBound {
+		t.Fatalf("restart acceptance = ordinal %d, release %t, signer evidence %t", ordinal, releaseCreated, approvalBound)
 	}
 	_, err = admin.Exec(f.ctx, `UPDATE codename.services SET availability='singleton' WHERE org_id=$1 AND id=$2`,
 		ref.OrganizationID.String(), service)

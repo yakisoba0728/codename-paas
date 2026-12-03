@@ -111,6 +111,8 @@ func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.J
 	defer cancel()
 	stream := c.session(client, j, rt, private)
 	stream.Renewals = c.renewals(s, cancel, cert, private)
+	stream.Reports = (runtimeReportSource{journal: j, executor: rt,
+		target: work.TargetRef{Kind: work.RuntimeDocker, TargetID: c.TargetID, AgentID: c.AgentID}}).start(s)
 	if logSource != nil {
 		stream.ReplayLogs = (LogReplay{Client: client, Source: logSource}).ReplayGrant
 	}

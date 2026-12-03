@@ -114,13 +114,16 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	if err != nil {
 		return err
 	}
+	if deps.productRollouts {
+		store.ConfigureRolloutContinuation(dispatcher.Enqueue)
+	}
 	handle, tailnet, err := workerDispatch(config, deps, store, principal, signer)
 	if err != nil {
 		return err
 	}
 	handle = (NotificationTests{Store: store, Holder: ports.ID(config.Principal),
 		Egress: egress.New(), Credential: deps.NotificationCredential, Next: handle}).Handle
-	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier, Inventory: ProcessKubernetesInventoryFrame}
+	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier, Inventory: processRuntimeReportFrame}
 	if deps.Verifier == nil {
 		processor.VerifyInTx = verifyNodeReceipt
 	}
@@ -343,7 +346,7 @@ func (signingRetry) RetryAfter() time.Duration { return 5 * time.Second }
 func prepareDockerInput(installation work.ID, key ports.StepKey, s postgres.DockerStep) ([]byte, work.Digest, error) {
 	input, raw, err := agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
 		Application: s.Application, Service: s.Service, Revision: s.Revision, Placement: s.Placement,
-		Slot: s.Slot, Repository: s.Repository, ImageDigest: s.ImageDigest, Port: s.Port,
+		Slot: s.Slot, Repository: s.Repository, ImageDigest: s.ImageDigest, Port: s.Port, RestartOrdinal: s.RestartOrdinal,
 	})
 	if err != nil {
 		return nil, work.Digest{}, err
@@ -355,7 +358,7 @@ func prepareDockerInput(installation work.ID, key ports.StepKey, s postgres.Dock
 			InputDigest: input.Digest,
 		},
 		InstallationID: installation, OrganizationID: key.OrganizationID, ProjectID: s.Project, EnvironmentID: s.Environment,
-		ResourceID: s.Application, Role: work.RoleWorkload, Scope: work.ScopeEnvironment, Input: input,
+		ResourceID: s.Resource, Role: work.RoleWorkload, Scope: work.ScopeEnvironment, Input: input,
 	})
 	return raw, env.WorkDigest, err
 }

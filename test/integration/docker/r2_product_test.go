@@ -112,7 +112,7 @@ func TestR2ProductProcesses(t *testing.T) {
 	})
 	var receipts, inbox int
 	f.query("SELECT count(*) FROM work_receipts", &receipts)
-	f.query("SELECT count(*) FROM receipt_inbox WHERE processed_at IS NOT NULL", &inbox)
+	f.query("SELECT count(*) FROM receipt_inbox WHERE processed_at IS NOT NULL AND get_byte(frame,0) <> 0", &inbox)
 	if receipts != 2 || inbox != 6 {
 		t.Fatalf("receipts=%d inbox=%d", receipts, inbox)
 	}
@@ -393,6 +393,11 @@ func (f *r2Fixture) publish() { f.publishStep(0) }
 
 func (f *r2Fixture) publishStep(step work.StepNumber) {
 	f.t.Helper()
+	f.publishOperationStep(r2Operation, "00000000-0000-4000-8000-0000000000f3", step)
+}
+
+func (f *r2Fixture) publishOperationStep(operation, outbox string, step work.StepNumber) {
+	f.t.Helper()
 	store := must(postgres.Open(f.ctx, f.dsns["api"], postgres.API, 1))
 	defer store.Close()
 	org := r2ID(r2Org)
@@ -400,8 +405,8 @@ func (f *r2Fixture) publishStep(step work.StepNumber) {
 	scope := must(model.NewTenantScope(principal, work.ScopeOrganization, model.ScopeRef{InstallationID: r2ID(r2Installation), OrganizationID: org}))
 	check(f.t, store.InTenantTx(f.ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
 		return tx.Outbox().InsertNotice(ctx, ports.DispatchNotice{
-			DispatchRef: ports.DispatchRef{OrganizationID: org, OutboxID: r2ID("00000000-0000-4000-8000-0000000000f3")},
-			OperationID: ports.OperationID(r2ID(r2Operation)), TrustGeneration: 1, Step: step,
+			DispatchRef: ports.DispatchRef{OrganizationID: org, OutboxID: r2ID(outbox)},
+			OperationID: ports.OperationID(r2ID(operation)), TrustGeneration: 1, Step: step,
 		})
 	}))
 	f.t.Log("실제 API DB 로그인으로 outbox 발행 1건 (승인 및 관리 API 픽스처)")

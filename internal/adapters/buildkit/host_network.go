@@ -10,7 +10,12 @@ func (session buildSession) bridge() string {
 	return "cb" + strings.TrimPrefix(session.name, session.builder.prefix)[:13]
 }
 
-func (session buildSession) installHostFilter(ctx context.Context) (string, error) {
+func (session buildSession) hostFilterRules() string {
+	bridge := session.bridge()
+	return "-N " + bridge + "\n" + session.builder.egress.destinationRules(bridge, "RETURN")
+}
+
+func (session buildSession) installHostFilter(ctx context.Context) error {
 	bridge := session.bridge()
 	rules := "*filter\n:" + bridge + " - [0:0]\n" +
 		"-I INPUT 1 -i " + bridge + " -j REJECT\n" +
@@ -18,10 +23,7 @@ func (session buildSession) installHostFilter(ctx context.Context) (string, erro
 		"-I DOCKER-USER 1 -i " + bridge + " -j " + bridge + "\n" +
 		session.builder.egress.destinationRules(bridge, "RETURN") + "COMMIT\n"
 	_, err := session.hostFirewall(ctx, []byte(rules), "/usr/sbin/iptables-restore", "--wait", "--noflush")
-	if err != nil {
-		return "", err
-	}
-	return session.readHostFilter(ctx)
+	return err
 }
 
 func (session buildSession) readHostFilter(ctx context.Context) (string, error) {

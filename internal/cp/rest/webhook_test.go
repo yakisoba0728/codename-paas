@@ -2,12 +2,15 @@ package rest
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -27,7 +30,7 @@ func TestWebhookLimitsRequestsByHookAndPeer(t *testing.T) {
 				} else {
 					h = work.ID{3, byte(i)}
 				}
-				if !l.allow(now, h, p) {
+				if !takeWebhookRequest(l, now, h, p) {
 					t.Fatal("initial webhook burst was rejected")
 				}
 			}
@@ -35,7 +38,7 @@ func TestWebhookLimitsRequestsByHookAndPeer(t *testing.T) {
 			if key == "peer" {
 				h = other
 			}
-			if l.allow(now, h, ip) || !l.allow(now.Add(time.Second), h, ip) {
+			if takeWebhookRequest(l, now, h, ip) || !takeWebhookRequest(l, now.Add(time.Second), h, ip) {
 				t.Fatal("webhook limit did not reject then recover after refill")
 			}
 		})
@@ -63,8 +66,10 @@ func TestWebhookLimitsConcurrentRequestsBeforeTransfer(t *testing.T) {
 		}
 		return true, nil
 	})
-	for range 4 {
-		go router.ServeHTTP(httptest.NewRecorder(), request())
+	for i := range 4 {
+		r := request()
+		r.RemoteAddr = netip.AddrPortFrom(netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 1)}), 1024).String()
+		go router.ServeHTTP(httptest.NewRecorder(), r)
 		select {
 		case <-started:
 		case <-time.After(time.Second):
@@ -148,4 +153,142 @@ func TestPublicWebhookPreservesSignedBytesAndBoundsInput(t *testing.T) {
 	if calls != 2 || closed.Code != http.StatusNotFound {
 		t.Fatal("비공개 리스너가 웹훅을 접수함")
 	}
+}
+
+func takeWebhookRequest(l *webhookLimiter, now time.Time, hook work.ID, peer netip.Addr) bool {
+	if !l.enter(now, hook, peer) {
+		return false
+	}
+	l.leave(peer)
+	return true
+}
+
+func TestWebhookPeerLimitBeforeGlobalTokensAndSlots(t *testing.T) {
+	l := newWebhookLimiter()
+	now := time.Unix(100, 0)
+	peer := netip.MustParseAddr("192.0.2.1")
+	other := netip.MustParseAddr("192.0.2.2")
+	for i := range 16 {
+		if !takeWebhookRequest(l, now, work.ID{1, byte(i)}, peer) {
+			t.Fatal("첫 피어의 허용량을 모두 쓸 수 없었음")
+		}
+	}
+	for i := range 32 {
+		if l.enter(now, work.ID{2, byte(i)}, peer) {
+			t.Fatal("한도를 넘긴 피어가 처리 슬롯을 점유함")
+		}
+	}
+	for i := range 16 {
+		if !takeWebhookRequest(l, now, work.ID{3, byte(i)}, other) {
+			t.Fatal("거부된 요청이 다른 피어의 전역 토큰 또는 처리 슬롯을 소모함")
+		}
+	}
+}
+
+func TestWebhookGlobalLimitAcrossDistinctHooksAndPeers(t *testing.T) {
+	l := newWebhookLimiter()
+	now := time.Unix(100, 0)
+	status := func(i int) int {
+		hook := work.ID{6: 0x40, 8: 0x80, 15: byte(i)}
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
+		r.RemoteAddr = netip.AddrPortFrom(netip.AddrFrom4([4]byte{192, 0, 2, byte(i)}), 1024).String()
+		rec := httptest.NewRecorder()
+		l.serveAt(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
+			func() time.Time { return now })(rec, scopedWebhookRequest(r, hook))
+		return rec.Code
+	}
+	for i := 1; i <= 32; i++ {
+		if got := status(i); got != http.StatusNoContent {
+			t.Fatalf("%d번째 요청의 상태: %d", i, got)
+		}
+	}
+	if got := status(33); got != http.StatusTooManyRequests {
+		t.Fatalf("전역 한도를 넘은 요청의 상태: %d", got)
+	}
+	now = now.Add(time.Second)
+	if got := status(33); got != http.StatusNoContent {
+		t.Fatalf("전역 버킷 보충 뒤 요청의 상태: %d", got)
+	}
+}
+
+func scopedWebhookRequest(request *http.Request, hook work.ID) *http.Request {
+	route := chi.NewRouteContext()
+	route.URLParams.Add("hookId", hook.String())
+	return request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, route))
+}
+
+func TestWebhookSlowBodiesLeaveSlotsForAnotherPeer(t *testing.T) {
+	started, unblock := make(chan struct{}, 4), make(chan struct{})
+	defer close(unblock)
+	router := webhookRouter(func(_ context.Context, _ ports.GitHubDelivery) (bool, error) { return true, nil })
+	send := func(peer string, slow bool) <-chan int {
+		done := make(chan int, 1)
+		go func() {
+			body := webhookTestBody(started, unblock, slow)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+				"/api/v1/hooks/github/00000000-0000-4000-8000-000000000011", body)
+			r.RemoteAddr = peer
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("X-GitHub-Event", "ping")
+			r.Header.Set("X-GitHub-Delivery", "00000000-0000-4000-8000-000000000012")
+			r.Header.Set("X-Hub-Signature-256", "sha256="+strings.Repeat("a", 64))
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, r)
+			done <- rec.Code
+		}()
+		return done
+	}
+	for range 2 {
+		done := send("192.0.2.1:1024", true)
+		select {
+		case <-started:
+		case got := <-done:
+			t.Fatalf("피어의 첫 두 건이 본문 읽기에 도달하지 않음: %d", got)
+		case <-time.After(time.Second):
+			t.Fatal("본문 읽기에 도달하지 않음")
+		}
+	}
+	for range 2 {
+		select {
+		case got := <-send("192.0.2.1:2048", true):
+			if got != http.StatusTooManyRequests {
+				t.Fatalf("같은 피어의 추가 요청 상태: %d", got)
+			}
+		case <-started:
+			t.Fatal("동시 상한을 넘긴 피어의 본문을 읽음")
+		case <-time.After(time.Second):
+			t.Fatal("동시 상한 거부가 지연됨")
+		}
+	}
+	select {
+	case got := <-send("192.0.2.2:1024", false):
+		if got != http.StatusAccepted {
+			t.Fatalf("다른 피어의 정상 요청 상태: %d", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("다른 피어가 느린 본문 읽기를 기다림")
+	}
+}
+
+func webhookTestBody(started chan<- struct{}, unblock <-chan struct{}, slow bool) io.Reader {
+	body := strings.NewReader("{}")
+	if !slow {
+		return body
+	}
+	return &slowWebhookBody{Reader: body, started: started, unblock: unblock}
+}
+
+type slowWebhookBody struct {
+	io.Reader
+	started chan<- struct{}
+	unblock <-chan struct{}
+}
+
+func (b *slowWebhookBody) Read(p []byte) (int, error) {
+	if b.started != nil {
+		b.started <- struct{}{}
+		b.started = nil
+		<-b.unblock
+	}
+	return b.Reader.Read(p)
 }

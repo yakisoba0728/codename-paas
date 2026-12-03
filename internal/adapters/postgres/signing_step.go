@@ -15,11 +15,13 @@ import (
 
 type ManagedStepEvidence struct {
 	Phase                                                                                            model.OperationPhase
+	Action                                                                                           model.Action
 	Project, Environment, Plan, Principal, Credential, Group, Resource, Placement, Service, Revision ports.ID
+	Application                                                                                      ports.ID
 	PlanDigest, ImageDigest                                                                          work.Digest
 	Port                                                                                             int32
 	Repository                                                                                       string
-	Policy, Generation                                                                               uint64
+	Policy, Generation, RestartOrdinal, PreviousOrdinal                                              uint64
 	CredentialExpires                                                                                time.Time
 	Slot                                                                                             uint32
 	Lease                                                                                            ports.LeaseFence
@@ -62,12 +64,13 @@ func (store *Store) InSigningStep(ctx context.Context, installation ports.ID, ke
 
 const managedStepEvidence = `
 SELECT o.project_id, o.environment_id, p.id, u.id, h.id, placement.group_id, application.id, placement.id,
-       service.id, revision.id, p.plan_digest::bytea, artifact.digest::bytea,
+       service.id, revision.id, p.plan_digest::bytea, artifact.digest::bytea, intent.resource_id,
        registry.repository, CASE WHEN revision.immutable_spec->>'port' ~ '^[0-9]{1,5}$' THEN (revision.immutable_spec->>'port')::integer ELSE 0 END, o.policy_generation::bigint,
        application.generation::bigint, h.expires_at, 1::integer,
        step.lease_holder, step.lease_fence::bigint, step.attempt, step.lease_expires_at, step.work_digest::bytea,
        intent.target_id, intent.agent_id, intent.canonical_input, intent.resource_fence::bigint,
-       intent.enrollment_generation::bigint, intent.nonce, intent.issued_at, intent.expires_at, signed.signature, signed.key_id, o.phase::text,
+       intent.enrollment_generation::bigint, intent.nonce, intent.issued_at, intent.expires_at, signed.signature, signed.key_id, o.phase::text, o.action,
+       COALESCE(restart.issued_ordinal, 0)::bigint, COALESCE(restart.previous_ordinal, 0)::bigint,
        NOT EXISTS (
            SELECT FROM signed_envelopes AS previous
            JOIN step_signing_intents AS prior USING (org_id, operation_id, step_no, sequence_no)
@@ -78,6 +81,10 @@ FROM operations AS o
 JOIN operation_steps AS step ON (step.org_id, step.operation_id, step.step_no) = (o.org_id, o.id, $3)
 JOIN operation_authorizations AS a ON (a.org_id, a.operation_id) = (o.org_id, o.id)
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
+LEFT JOIN approved_restart_steps AS restart
+  ON (restart.org_id, restart.plan_id, restart.plan_digest, restart.step_no, restart.target_id)
+   = (o.org_id, o.plan_id, o.plan_digest, step.step_no, step.target_id)
+  AND o.action = 'planAppRestart'
 JOIN memberships AS m ON (m.org_id, m.user_id) = (o.org_id, a.principal_user_id)
 JOIN organizations AS org ON org.id = o.org_id
 JOIN installations AS i ON i.id = $4
@@ -87,13 +94,15 @@ JOIN users AS u ON u.id = h.user_id
 JOIN applications AS application ON (application.org_id, application.project_id, application.environment_id, application.id)
   = (o.org_id, o.project_id, o.environment_id, o.subject_id)
 JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (application.org_id, application.id)
-  AND (revision.id::text = p.typed_input->>'revisionRef'
-       OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci'))
+  AND (revision.id = restart.revision_id
+       OR (o.action = 'planAppDeploy' AND (revision.id::text = p.typed_input->>'revisionRef'
+           OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci'))))
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
 JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)
 JOIN placements AS placement ON (placement.org_id, placement.application_id) = (application.org_id, application.id)
-  AND placement.id::text = p.typed_input->'placementRefs'->>$3::integer
+  AND placement.id::text = coalesce(restart.placement_id::text, p.typed_input->'placementRefs'->>$3::integer)
+LEFT JOIN release_placement_states AS serving ON (serving.org_id, serving.placement_id) = (placement.org_id, placement.id)
 JOIN services AS service ON (service.org_id, service.id) = (placement.org_id, placement.service_id)
 JOIN placement_group_grants AS grant_row ON (grant_row.org_id, grant_row.project_id, grant_row.environment_id, grant_row.group_id)
   = (o.org_id, o.project_id, o.environment_id, placement.group_id)
@@ -103,12 +112,12 @@ JOIN targets AS target ON (target.org_id, target.id) = (member.org_id, member.ta
 JOIN step_signing_intents AS intent ON (intent.org_id, intent.operation_id, intent.step_no, intent.attempt)
   = (step.org_id, step.operation_id, step.step_no, step.attempt)
 JOIN resource_fences AS fence ON (fence.org_id, fence.target_id, fence.resource_id)
-  = (o.org_id, member.target_id, application.id)
+  = (o.org_id, member.target_id, intent.resource_id)
 LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no) = (intent.org_id, intent.operation_id, intent.step_no, intent.sequence_no)
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_generation = o.trust_generation
   AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked) AND o.phase IN ('Queued', 'Prepare')
   AND o.cancel_requested_at IS NULL AND step.lease_expires_at > statement_timestamp() AND step.completed_at IS NULL
-  AND o.authority = 'managed' AND o.action = 'planAppDeploy' AND o.scope_kind = 'environment'
+  AND o.authority = 'managed' AND o.action IN ('planAppDeploy', 'planAppRestart') AND o.scope_kind = 'environment'
   AND p.phase = 'Applied' AND p.action = o.action AND p.subject_id = o.subject_id AND p.actor_kind = 'human'
   AND p.actor_id = a.principal_user_id AND o.actor_id = a.principal_user_id
   AND p.trust_generation = o.trust_generation AND p.base_policy_generation = o.policy_generation
@@ -120,11 +129,18 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND application.archived_at IS NULL AND registry.pull_version_id IS NULL
   AND revision.immutable_spec->>'port' = service.spec->>'port'
   AND revision.immutable_spec->>'repository' = registry.repository
-  AND (p.typed_input ? 'revisionRef' OR (
-    p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
-    AND p.typed_input->'oci'->>'registryRef' = registry.id::text
-  ))
-  AND intent.resource_id = application.id AND intent.resource_generation = application.generation
+  AND (
+    (o.action = 'planAppRestart' AND o.release_id IS NULL AND placement.issued_restart_ordinal > 0
+      AND restart.issued_ordinal = placement.issued_restart_ordinal
+      AND NOT restart.interrupts AND service.availability = 'replicated'
+      AND serving.active_revision_id = revision.id)
+    OR (o.action = 'planAppDeploy' AND (p.typed_input ? 'revisionRef' OR (
+      p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
+      AND p.typed_input->'oci'->>'registryRef' = registry.id::text
+    )))
+  )
+  AND intent.resource_id = CASE WHEN o.release_id IS NULL AND o.action = 'planAppDeploy' THEN application.id ELSE service.id END
+  AND intent.resource_generation = application.generation
   AND intent.resource_fence = fence.fence_token AND fence.resource_generation = application.generation
   AND fence.work_digest = step.work_digest AND intent.lease_fence = step.lease_fence
   AND intent.trust_generation = o.trust_generation AND intent.policy_generation = o.policy_generation
@@ -143,9 +159,9 @@ func (tx *SigningStepTx) Evidence(ctx context.Context) (ManagedStepEvidence, err
 
 func (tx *SigningStepTx) evidence(ctx context.Context) (ManagedStepEvidence, error) {
 	var e ManagedStepEvidence
-	var project, env, plan, principal, credential, group, resource, placement, service, revision, holder, target, agent pgtype.UUID
+	var project, env, plan, principal, credential, group, app, resource, placement, service, revision, holder, target, agent pgtype.UUID
 	var planDigest, imageDigest, nonce, digest []byte
-	var policy, generation, lease, fence, enrollment int64
+	var policy, generation, lease, fence, enrollment, restartOrdinal, previousOrdinal int64
 	var slot, attempt int32
 	var signedKey pgtype.Text
 	var expires time.Time
@@ -168,10 +184,10 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 		}
 		return e, pgx.ErrNoRows
 	}
-	err = rows.Scan(&project, &env, &plan, &principal, &credential, &group, &resource, &placement, &service, &revision,
-		&planDigest, &imageDigest, &e.Repository, &e.Port, &policy, &generation, &e.CredentialExpires, &slot,
+	err = rows.Scan(&project, &env, &plan, &principal, &credential, &group, &app, &placement, &service, &revision,
+		&planDigest, &imageDigest, &resource, &e.Repository, &e.Port, &policy, &generation, &e.CredentialExpires, &slot,
 		&holder, &lease, &attempt, &expires, &digest, &target, &agent, &e.Input, &fence, &enrollment, &nonce,
-		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.UnsignedPredecessors)
+		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.Action, &restartOrdinal, &previousOrdinal, &e.UnsignedPredecessors)
 	if err != nil {
 		return e, err
 	}
@@ -180,11 +196,15 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 	}
 	e.Project, e.Environment, e.Plan, e.Principal, e.Credential = project.Bytes, env.Bytes, plan.Bytes, principal.Bytes, credential.Bytes
 	e.Group, e.Resource, e.Placement, e.Service, e.Revision = group.Bytes, resource.Bytes, placement.Bytes, service.Bytes, revision.Bytes
-	e.Target, e.Agent = target.Bytes, agent.Bytes
+	e.Application, e.Target, e.Agent = app.Bytes, target.Bytes, agent.Bytes
 	e.PlanDigest, e.ImageDigest, e.Nonce = work.Digest(planDigest), work.Digest(imageDigest), [32]byte(nonce)
 	e.Policy, e.Generation, e.Fence, e.Enrollment, e.Slot = unsignedCounter(policy), unsignedCounter(generation), unsignedCounter(fence), unsignedCounter(enrollment), unsignedStepNumber(slot)
 	e.Lease = ports.LeaseFence{Key: tx.key, Token: work.ResourceFence(unsignedCounter(lease)), Attempt: unsignedStepNumber(attempt), ExpiresAt: expires, WorkDigest: work.Digest(digest)}
 	e.Lease.Key.HolderID = holder.Bytes
+	e.RestartOrdinal, e.PreviousOrdinal = unsignedCounter(restartOrdinal), unsignedCounter(previousOrdinal)
+	if e.Action == "planAppRestart" && e.PreviousOrdinal >= e.RestartOrdinal {
+		return e, pgx.ErrNoRows
+	}
 	e.SigningKeyID = signedKey.String
 	return e, rows.Err()
 }

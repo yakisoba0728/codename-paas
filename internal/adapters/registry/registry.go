@@ -253,8 +253,21 @@ func (d Deleter) Delete(ctx context.Context, digest ports.Digest) error {
 	case 202, 404:
 		return nil
 	default:
-		return statusError(response.status)
+		return &DeleteResponseError{Status: response.status}
 	}
+}
+
+// DeleteResponseError records a registry rejection without retaining its headers or body.
+type DeleteResponseError struct {
+	Status int
+}
+
+func (e *DeleteResponseError) Unwrap() error { return ErrManifest }
+func (e *DeleteResponseError) Error() string { return statusError(e.Status).Error() }
+
+// ClientRejection reports a client error that leaves the deletion unconfirmed.
+func (e *DeleteResponseError) ClientRejection() bool {
+	return e.Status >= 400 && e.Status < 500 && e.Status != 404
 }
 
 // Repository identifies the exact HTTPS repository bound to this client.

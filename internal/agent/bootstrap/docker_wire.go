@@ -23,7 +23,7 @@ func bindDockerRevision(envelope *workcodec.SignedEnvelope) (runtime.VerifiedEnv
 		OperationID: wireID(envelope.OperationId), Step: work.StepNumber(envelope.Step), TargetID: target.TargetID}
 	action, err := runtime.NewDockerAction(runtime.ResolvedPlacement{
 		Target: target, Resource: resource, ApplicationID: wireID(revision.ApplicationId),
-		RevisionID: wireID(revision.RevisionId), ImageDigest: work.Digest(revision.Image.Digest),
+		RevisionID: wireID(revision.RevisionId), ImageDigest: work.Digest(revision.Image.Digest), RestartOrdinal: revision.RestartOrdinal,
 		Docker: &runtime.DockerPlacement{
 			InstallationID: key.InstallationID, OrganizationID: key.OrganizationID, EnvironmentID: wireID(envelope.EnvironmentId),
 			Operation: runtime.DockerEnsure, Repository: revision.Image.Repository, Replicas: 1, Port: uint16(port),

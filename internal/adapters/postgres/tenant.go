@@ -231,8 +231,10 @@ func databaseError(operation string, cause error) error {
 	}
 	err := &operationError{operation: operation, cause: cause}
 	var pgErr *pgconn.PgError
-	if errors.Is(cause, context.DeadlineExceeded) ||
-		(errors.As(cause, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014")) {
+	if errors.As(cause, &pgErr) && pgErr.Code == "23514" && pgErr.Message == "manifest is reserved for collection" {
+		return errors.Join(errcode.RegistryCollectionInProgress, err)
+	}
+	if errors.Is(cause, context.DeadlineExceeded) || (pgErr != nil && (pgErr.Code == "55P03" || pgErr.Code == "57014")) {
 		return errors.Join(errcode.PLATFORM002, err)
 	}
 	return err

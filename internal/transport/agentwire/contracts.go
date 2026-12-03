@@ -83,3 +83,6 @@ var PrepareSignerEnvelope = workcodec.PrepareSignerEnvelope
 func AllowsRestartInput(w *SignedEnvelope, capabilities []string) bool {
 	return workcodec.AllowsRestartInput(w, capabilities)
 }
+
+var DecodeEnvelopeInput = workcodec.DecodeEnvelopeInput
+var DecodeSignerInput = workcodec.DecodeSignerInput
