@@ -56,7 +56,7 @@ VALUES ($1,$2,$3,'protected',true),($1,$2,$4,'open',false),($1,$5,$6,'outside',t
 		layouts = append(layouts, appLayout{fmt.Sprintf("chaos-%d", index), ids["project"], ids["open"], true})
 	}
 	for _, entry := range layouts {
-		app, rows, err := p.appStatements(entry, subject, session)
+		app, rows, err := p.appStatements(p.org, entry, subject, session)
 		if err != nil {
 			return nil, err
 		}
@@ -88,14 +88,14 @@ func freshIDs(names ...string) (map[string]string, error) {
 	return ids, nil
 }
 
-// appStatements mirrors seedReleaseProcess with names and digests unique per application.
-func (p *controlPlane) appStatements(entry appLayout, actor, session string) (seededApp, []seedStatement, error) {
+// appStatements mirrors seedReleaseProcess with names and digests unique per application in org.
+func (p *controlPlane) appStatements(org string, entry appLayout, actor, session string) (seededApp, []seedStatement, error) {
 	ids, err := freshIDs("app", "plan", "operation", "registry", "artifact", "revision", "service", "server", "target",
 		"agent", "group", "placement")
 	if err != nil {
 		return seededApp{}, nil, err
 	}
-	scoped := []any{p.org, entry.project, entry.environment, ids["app"]}
+	scoped := []any{org, entry.project, entry.environment, ids["app"]}
 	with := func(values ...any) []any { return slices.Concat(scoped, values) }
 	origin, revision := entry.name+"-origin", entry.name+"-revision"
 	statements := []seedStatement{
@@ -113,9 +113,9 @@ VALUES ($1,$2,$3,$5,$6,sha256(convert_to($8,'UTF8')),$7,'Application',$4,'planAp
 			with(ids["operation"], ids["plan"], actor, origin)},
 		{`INSERT INTO codename.operation_authorizations (org_id,operation_id,policy_generation,subject_id,authorized_by,plan_digest,
 authority,principal_user_id,principal_session_id) VALUES ($1,$2,1,$3,$4,sha256(convert_to($6,'UTF8')),'managed',$4,$5)`,
-			[]any{p.org, ids["operation"], ids["app"], actor, session, origin}},
+			[]any{org, ids["operation"], ids["app"], actor, session, origin}},
 		{"INSERT INTO codename.registry_accounts (org_id,id,name,origin,repository) VALUES ($1,$2,$3,'https://registry.example.test',$4)",
-			[]any{p.org, ids["registry"], entry.name, entry.name}},
+			[]any{org, ids["registry"], entry.name, entry.name}},
 		{`INSERT INTO codename.artifact_submissions (org_id,project_id,environment_id,application_id,id,registry_id,digest,platforms)
 VALUES ($1,$2,$3,$4,$5,$6,sha256(convert_to($7,'UTF8')),ARRAY['linux/amd64'])`, with(ids["artifact"], ids["registry"], revision)},
 		{`INSERT INTO codename.revisions (org_id,project_id,environment_id,application_id,id,spec_digest,immutable_spec,
@@ -126,17 +126,17 @@ VALUES ($1,$2,$3,$4,$5,$6)`, with(ids["revision"], ids["artifact"])},
 		{`INSERT INTO codename.services (org_id,project_id,environment_id,application_id,id,name,availability,spec)
 VALUES ($1,$2,$3,$4,$5,'web','replicated','{}')`, with(ids["service"])},
 		{"INSERT INTO codename.servers (org_id,id,name,roles,network_provider) VALUES ($1,$2,$3,'{workload}','byo')",
-			[]any{p.org, ids["server"], entry.name}},
-		{"INSERT INTO codename.targets (org_id,id,runtime,server_id) VALUES ($1,$2,'docker',$3)", []any{p.org, ids["target"], ids["server"]}},
+			[]any{org, ids["server"], entry.name}},
+		{"INSERT INTO codename.targets (org_id,id,runtime,server_id) VALUES ($1,$2,'docker',$3)", []any{org, ids["target"], ids["server"]}},
 		{`INSERT INTO codename.agents (org_id,id,target_id,approved_roles,public_key_fingerprint,delivery_public_key,
 enrollment_generation,trust_generation,approved_at)
 VALUES ($1,$2,$3,'{workload}',sha256(convert_to($4,'UTF8')),sha256(convert_to($5,'UTF8')),1,1,now())`,
-			[]any{p.org, ids["agent"], ids["target"], entry.name + "-fingerprint", entry.name + "-delivery"}},
-		{"INSERT INTO codename.placement_groups (org_id,id,name,runtime) VALUES ($1,$2,$3,'docker')", []any{p.org, ids["group"], entry.name}},
+			[]any{org, ids["agent"], ids["target"], entry.name + "-fingerprint", entry.name + "-delivery"}},
+		{"INSERT INTO codename.placement_groups (org_id,id,name,runtime) VALUES ($1,$2,$3,'docker')", []any{org, ids["group"], entry.name}},
 		{"INSERT INTO codename.placement_group_grants (org_id,project_id,environment_id,group_id) VALUES ($1,$2,$3,$4)",
-			[]any{p.org, entry.project, entry.environment, ids["group"]}},
+			[]any{org, entry.project, entry.environment, ids["group"]}},
 		{"INSERT INTO codename.placement_group_targets (org_id,group_id,target_id,runtime) VALUES ($1,$2,$3,'docker')",
-			[]any{p.org, ids["group"], ids["target"]}},
+			[]any{org, ids["group"], ids["target"]}},
 		{`INSERT INTO codename.placements (org_id,project_id,environment_id,application_id,id,service_id,group_id,name,desired_replicas)
 VALUES ($1,$2,$3,$4,$5,$6,$7,'default',1)`, with(ids["placement"], ids["service"], ids["group"])},
 	}
@@ -146,5 +146,6 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,'default',1)`, with(ids["placement"], ids["service"
 			with(ids["placement"], ids["revision"])})
 	}
 	return seededApp{ID: ids["app"], Project: entry.project, Environment: entry.environment,
-		Revision: ids["revision"], Placement: ids["placement"]}, statements, nil
+		Revision: ids["revision"], Placement: ids["placement"], Service: ids["service"], Server: ids["server"], Target: ids["target"],
+		Agent: ids["agent"], Group: ids["group"], Plan: ids["plan"], Operation: ids["operation"], Registry: ids["registry"]}, statements, nil
 }
