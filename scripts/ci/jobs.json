@@ -6,10 +6,10 @@
   {"id":"contracts-boundaries","class":"plain","node":true,"gates":["check-contracts-only","arch-lint","test-regression"]},
   {"id":"unit-race-0","class":"plain","shard":0,"files":["unit.test.jsonl","unit-coverage.out"]},
   {"id":"unit-race-1","class":"plain","shard":1,"files":["unit.test.jsonl","unit-coverage.out"]},
+  {"id":"k3s-ingress","class":"lab","lab":"isolated","k3s":"ingress","files":["k3s-runtime-ingress-coverage.out","ir3-kubernetes-ingress.lab.json","round-suites.json"]},
   {"id":"postgres","class":"lab","lab":"docker","gates":["test-migrations","test-postgres-smoke"],"files":["postgres-coverage.out","postgres.lab.json"]},
   {"id":"docker-dind","class":"lab","lab":"docker","gates":["test-dind-smoke"],"files":["dind.lab.json"]},
   {"id":"k3s-gateway","class":"lab","lab":"isolated","k3s":"gateway","files":["k3s-runtime-gateway-coverage.out","ir3-kubernetes-gateway.lab.json","round-suites.json"]},
-  {"id":"k3s-ingress","class":"lab","lab":"isolated","k3s":"ingress","files":["k3s-runtime-ingress-coverage.out","ir3-kubernetes-ingress.lab.json","round-suites.json"]},
   {"id":"vuln","class":"plain","gates":["vuln"],"files":["govulncheck.txt"]},
   {"id":"sec","class":"plain","gates":["sec"]},
   {"id":"sbom","class":"plain","after":["build-boot"],"gates":["sbom"],"files":["codename-server.sbom.json","codename-agent.sbom.json","codename.sbom.json"]}
