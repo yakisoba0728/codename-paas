@@ -600,7 +600,7 @@ func (q *Queries) PlanParentScope(ctx context.Context, arg PlanParentScopeParams
 
 const planPresentation = `-- name: PlanPresentation :one
 SELECT p.subject_id, p.subject_kind, coalesce(p.subject_name::text, '')::text AS subject_name, p.stale_reason, p.stale_at, p.created_at, p.impact, p.sanitized_diff, o.id AS operation_id,
-    o.release_id, a.id AS approval_id
+    o.release_id, a.id AS approval_id, p.typed_input
 FROM change_plans p
 LEFT JOIN operations o ON o.org_id = p.org_id AND o.plan_id = p.id
 LEFT JOIN approvals a ON a.org_id = p.org_id AND a.plan_id = p.id
@@ -626,6 +626,7 @@ type PlanPresentationRow struct {
 	OperationID   pgtype.UUID
 	ReleaseID     pgtype.UUID
 	ApprovalID    pgtype.UUID
+	TypedInput    []byte
 }
 
 func (q *Queries) PlanPresentation(ctx context.Context, arg PlanPresentationParams) (PlanPresentationRow, error) {
@@ -648,6 +649,7 @@ func (q *Queries) PlanPresentation(ctx context.Context, arg PlanPresentationPara
 		&i.OperationID,
 		&i.ReleaseID,
 		&i.ApprovalID,
+		&i.TypedInput,
 	)
 	return i, err
 }

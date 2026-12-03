@@ -86,6 +86,45 @@ func TestHumanPlansRequireApplyMFAInsteadOfApproval(t *testing.T) {
 	}
 }
 
+func TestHumanFreshMFA(t *testing.T) {
+	for _, tc := range []struct {
+		action       model.Action
+		irreversible bool
+		want         bool
+	}{
+		{"planEnvironmentCreate", false, false}, {"planEnvironmentCreate", true, true},
+		{"planSecretSet", false, true}, {"issueTailnetJoin", false, true}, {"planEnvironmentAIPolicy", false, true},
+		{"planResolveHeldOperation", false, false}, {"planResolveHeldOperation", true, false}, {"unknown", true, false},
+	} {
+		if got := HumanFreshMFA(tc.action, tc.irreversible); got != tc.want {
+			t.Errorf("HumanFreshMFA(%s, %t) = %t, want %t", tc.action, tc.irreversible, got, tc.want)
+		}
+	}
+}
+
+// TestHumanFreshMFAMatchesEvaluate keeps the requirement a plan shows its human author equal to the one its apply
+// enforces, for every action a person may plan.
+func TestHumanFreshMFAMatchesEvaluate(t *testing.T) {
+	scope := model.ScopeRef{InstallationID: work.ID{1}, OrganizationID: work.ID{2}}
+	principal := actor(t, model.SubjectHuman)
+	for action, rule := range catalog {
+		for _, irreversible := range []bool{false, true} {
+			risk := rule.Risk
+			if irreversible {
+				risk = model.RiskDestructive
+			}
+			access := Access{Scope: scope, Subject: principal, Credential: Human, MFA: true, Permissions: []string{rule.Permission}, Generation: 1}
+			got, err := Evaluate(access, principal, action, ports.ScopedResource{Scope: scope}, ports.PolicySnapshot{Generation: 1, Risk: risk}, irreversible)
+			if err != nil {
+				continue
+			}
+			if enforced := got == FreshMFA || got == ApprovalWithFreshMFA; enforced != HumanFreshMFA(action, irreversible) {
+				t.Errorf("%s irreversible=%t: apply requires %v, HumanFreshMFA reports %t", action, irreversible, got, !enforced)
+			}
+		}
+	}
+}
+
 type source struct {
 	access Access
 	err    error
