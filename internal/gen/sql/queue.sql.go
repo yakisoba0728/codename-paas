@@ -64,13 +64,14 @@ const deleteExpiredReceiptFrames = `-- name: DeleteExpiredReceiptFrames :execrow
 WITH expired AS (
     SELECT candidate.org_id, candidate.id FROM receipt_inbox AS candidate
     WHERE candidate.org_id = $1 AND candidate.processed_at < now() - interval '24 hours'
-    ORDER BY candidate.processed_at, candidate.id LIMIT 64 FOR UPDATE SKIP LOCKED
+    ORDER BY candidate.processed_at, candidate.id LIMIT 64
 )
 DELETE FROM receipt_inbox AS inbox
 USING expired
 WHERE (inbox.org_id, inbox.id) = (expired.org_id, expired.id)
 `
 
+// Row locks in the selection would apply the UPDATE policy, which hides processed frames.
 func (q *Queries) DeleteExpiredReceiptFrames(ctx context.Context, orgID pgtype.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredReceiptFrames, orgID)
 	if err != nil {

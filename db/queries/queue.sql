@@ -67,10 +67,11 @@ UPDATE receipt_inbox SET processed_at = now()
 WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(inbox_id) AND processed_at IS NULL;
 
 -- name: DeleteExpiredReceiptFrames :execrows
+-- Row locks in the selection would apply the UPDATE policy, which hides processed frames.
 WITH expired AS (
     SELECT candidate.org_id, candidate.id FROM receipt_inbox AS candidate
     WHERE candidate.org_id = sqlc.arg(org_id) AND candidate.processed_at < now() - interval '24 hours'
-    ORDER BY candidate.processed_at, candidate.id LIMIT 64 FOR UPDATE SKIP LOCKED
+    ORDER BY candidate.processed_at, candidate.id LIMIT 64
 )
 DELETE FROM receipt_inbox AS inbox
 USING expired
