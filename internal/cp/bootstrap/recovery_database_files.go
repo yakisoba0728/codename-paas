@@ -132,8 +132,11 @@ func stageRecoveryDatabaseFiles(config recoveryDatabaseConfig, admin string, add
 	return files, nil
 }
 
+const credentialDirectoryMode = 0o755
+
 func publishCredentialDirectory(parent, directory string) error {
-	if err := os.Chmod(directory, 0o711); err != nil {
+	// Role processes open this directory before reading their owner-only files.
+	if err := os.Chmod(directory, credentialDirectoryMode); err != nil {
 		return err
 	}
 	for _, path := range []string{directory, parent} {

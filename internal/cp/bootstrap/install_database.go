@@ -117,8 +117,13 @@ func initialDatabaseConfig(path string) (recoveryDatabaseConfig, *url.URL, error
 
 func ensureInitialDatabaseFiles(config recoveryDatabaseConfig, server *url.URL, directory string) error {
 	info, err := os.Lstat(directory)
-	if err == nil && info.IsDir() && info.Mode() == os.ModeDir|0o711 && validate.OwnedByRoot(info) {
-		return nil
+	if err == nil && info.IsDir() && validate.OwnedByRoot(info) {
+		switch mode := info.Mode(); {
+		case mode == os.ModeDir|credentialDirectoryMode:
+			return nil
+		case mode == os.ModeDir|0o711:
+			return publishCredentialDirectory(config.Directory, directory)
+		}
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return errInstallDatabaseConfig
