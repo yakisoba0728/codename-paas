@@ -85,7 +85,7 @@ func relayLogs(ctx context.Context, s stream, commit LogCommit) error {
 func (g *Gateway) bindLogSession(conn *connection, session string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if conn != nil && conn.ctx.Err() == nil && g.active[conn.peer.Identity.AgentId] == conn {
+	if conn != nil && conn.ctx.Err() == nil && g.active[sessionIdentityOf(conn.peer)] == conn {
 		conn.logSession = session
 	}
 }
@@ -93,7 +93,7 @@ func (g *Gateway) bindLogSession(conn *connection, session string) {
 func (g *Gateway) logSessionActive(peer Peer, session string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	conn := g.active[peer.Identity.AgentId]
+	conn := g.active[sessionIdentityOf(peer)]
 	return conn != nil && conn.ctx.Err() == nil && conn.logSession == session &&
 		conn.peer.Fingerprint == peer.Fingerprint && sameIdentity(conn.peer.Identity, peer.Identity)
 }

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"crypto/sha256"
 	"crypto/subtle"
 	"time"
@@ -151,7 +152,7 @@ func checkRecoveryEnrollmentApproval(ctx context.Context, tx *tenantTx, enrollme
 		e.agent_id FROM installations i CROSS JOIN enrollments e WHERE i.id=$1 AND e.org_id=$2 AND e.id=$3`,
 		postgresID(install), tx.org(), postgresID(enrollment)).Scan(&locked, &agent)
 	if err != nil {
-		return fleetLookupError(err)
+		return requiredLookupError(err)
 	}
 	if !locked {
 		return nil
