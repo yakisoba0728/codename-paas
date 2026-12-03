@@ -1,0 +1,347 @@
+"""Run cumulative integration suites and archive scoped Linux resource measurements."""
+
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+
+# Isolated mode omits the script directory, even for checked-in siblings.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from lab_resources import KUBECONFIG, pins, preflight, residue, sample_docker, temporary_bytes
+
+TOGGLES = {
+    "postgres": "CODENAME_TEST_POSTGRES",
+    "dind": "CODENAME_TEST_DIND",
+    "k3s": "CODENAME_TEST_K3S",
+    "buildkit": "CODENAME_TEST_BUILDKIT",
+}
+IMAGES = {
+    "postgres": ("postgres",),
+    "dind": ("docker", "busybox"),
+    "k3s": (),
+    "isolated-k3s": ("k3s", "traefik", "busybox", "cert-manager-controller",
+                     "cert-manager-webhook", "cert-manager-cainjector", "cert-manager-startupapicheck"),
+    "docker": ("traefik", "busybox"),
+    "uid-probe": ("postgres",),
+    "buildkit": ("buildkit", "busybox"),
+}
+GO_TEST = ("go", "test", "-tags=integration", "-race", "-count=1", "-timeout=7m", "-json")
+ERRORS = (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError)
+
+
+def passed_tests(log, events, package, required, profiles=()):
+    passed = set()
+    completed = set()
+    started = set()
+    skipped = set()
+    failed = set()
+    seen_profiles = []
+    profile_passes = {}
+    with log.open() as source, events.open("w") as destination:
+        for line in source:
+            if profiles and line.startswith("프로필="):
+                profile = line.split(maxsplit=1)[0].removeprefix("프로필=")
+                seen_profiles.append(profile)
+                profile_passes[profile] = set()
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(event, dict) or "Action" not in event:
+                continue
+            destination.write(line)
+            action = event["Action"]
+            name = event.get("Package", "")
+            test = event.get("Test")
+            if action == "start":
+                started.add(name)
+            if action == "skip":
+                skipped.add(f"{name}:{test or '<package>'}")
+            if action in ("fail", "build-fail"):
+                failed.add(f"{name}:{test or '<package>'}")
+            if action == "pass" and test is None:
+                completed.add(name)
+            if action == "pass" and test and package == name:
+                passed.add(test)
+                if seen_profiles:
+                    profile_passes[seen_profiles[-1]].add(test)
+    missing_by_profile = {name: sorted(set(required) - tests) for name, tests in profile_passes.items()}
+    if tuple(seen_profiles) != profiles or any(missing_by_profile.values()):
+        raise RuntimeError(f"k3s 프로필 시험 증거 누락: 필요 {list(profiles)}, 관측 {seen_profiles}, "
+                           f"필수 시험 누락 {missing_by_profile}")
+    missing = set(required) - passed
+    incomplete = started - completed
+    if package is not None and package not in completed:
+        incomplete.add(package)
+    if not passed or missing or skipped or failed or incomplete:
+        raise RuntimeError(f"필수 시험 미통과 {sorted(missing)}, 건너뛴 시험 {sorted(skipped)}, "
+                           f"실패 {sorted(failed)}, 완료 증거 없는 패키지 {sorted(incomplete)}, 합격 시험 {len(passed)}")
+    return sorted(passed)
+
+
+def execute(evidence, name, command, package, labs=(), required=(), container_count=None, extra_env=None,
+            verify_evidence=None, profiles=()):
+    lock = pins()
+    gate = "cn-ci-" + uuid.uuid4().hex
+    report = {"run": gate, "labs": list(labs), "status": "failed"}
+    images = dict.fromkeys(image for lab in labs for image in IMAGES[lab])
+    report["images"] = ["@".join(lock["image", image][:2]) for image in images]
+    env = {**os.environ, **dict.fromkeys(TOGGLES.values(), "0"),
+           "TESTCONTAINERS_RYUK_DISABLED": "true", "CODENAME_IR0_GATE_ID": gate,
+           **(extra_env or {})}
+    if "k3s" in labs:
+        env["KUBECONFIG"] = KUBECONFIG
+    for lab in labs:
+        if lab in TOGGLES:
+            env[TOGGLES[lab]] = "1"
+    docker_labs = tuple(lab for lab in labs if lab in ("postgres", "dind")) if verify_evidence is None else ()
+    label = f"codename.example/ir0-gate={gate}"
+    log = evidence / f"{name}.log"
+    events = evidence / f"{name}.test.jsonl"
+    usage = evidence / f"{name}.process-usage.json"
+    report_file = evidence / f"{name}.lab.json"
+    started = time.monotonic()
+    peers = {}
+    previous = {}
+    report["test_temp_disk_sampled_peak_bytes"] = 0
+    runtime_versions = {}
+    try:
+        for lab in labs:
+            runtime = "k3s" if lab == "k3s" else "docker"
+            if runtime not in runtime_versions:
+                runtime_versions[runtime] = preflight(runtime, lock)
+        # Go appends test names to TMPDIR, including for Unix sockets with a 108-byte path limit.
+        with log.open("w") as output_log, tempfile.TemporaryDirectory(prefix="cn-ci-", dir="/tmp") as scratch:
+            env["TMPDIR"] = scratch
+            timed = [
+                "/usr/bin/time", "-o", str(usage), "-f",
+                '{"process_max_rss_kib": %M, "user_cpu_seconds": %U, "system_cpu_seconds": %S, "file_system_outputs": %O}',
+                *command,
+            ]
+            with subprocess.Popen(timed, stdout=output_log, stderr=subprocess.STDOUT, env=env,
+                                  start_new_session=True) as proc:
+                try:
+                    while proc.poll() is None:
+                        report["test_temp_disk_sampled_peak_bytes"] = max(
+                            report["test_temp_disk_sampled_peak_bytes"], temporary_bytes(scratch)
+                        )
+                        if docker_labs:
+                            try:
+                                sample_docker(label, docker_labs, peers, previous)
+                            except (OSError, subprocess.SubprocessError, ValueError, KeyError) as err:
+                                # Let the fixture's cleanup finish even if sampling fails.
+                                report["sampling_error"] = str(err)
+                        time.sleep(0.5)
+                finally:
+                    if proc.poll() is None:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                        try:
+                            proc.wait(timeout=100)
+                        except subprocess.TimeoutExpired:
+                            os.killpg(proc.pid, signal.SIGKILL)
+            if not proc.returncode:
+                report.update(json.loads(usage.read_text().splitlines()[-1]))
+            report["exit_code"] = proc.returncode
+        if proc.returncode:
+            # Keep Go events even when a fixture or assertion fails.
+            if package is not None:
+                try:
+                    passed_tests(log, events, package, required, profiles)
+                except RuntimeError as err:
+                    report["test_error"] = str(err)
+            raise RuntimeError(f"시험 종료 코드 {proc.returncode} ({log})")
+        if package is not None:
+            report["passed_tests"] = passed_tests(log, events, package, required, profiles)
+        if profiles:
+            report["profiles"] = list(profiles)
+        if verify_evidence is not None:
+            report["e2e_evidence"] = str(verify_evidence())
+        if "sampling_error" in report:
+            raise RuntimeError(report["sampling_error"])
+        if docker_labs and (not peers or (container_count is not None and len(peers) != container_count)):
+            raise RuntimeError("컨테이너 자원 계측 누락")
+        if any(not all(peak[metric] for metric in ("anonymous_rss_bytes", "cpu_usec", "volume_bytes"))
+               for peak in peers.values()):
+            raise RuntimeError("컨테이너 자원 계측값 없음")
+        report["status"] = "passed"
+    except ERRORS as err:
+        report["error"] = str(err)
+    finally:
+        report["elapsed_seconds"] = round(time.monotonic() - started, 3)
+        report["runtime_versions"] = runtime_versions
+        report["container_sampled_peaks"] = peers
+        for lab in ("docker" if docker_labs else None, "k3s" if "k3s" in labs and verify_evidence is None else None):
+            if lab is None:
+                continue
+            try:
+                remaining = residue(lab, label)
+                report.setdefault("remaining", {}).update(remaining)
+                if any(remaining.values()):
+                    raise RuntimeError(f"시험 자원 잔여 {remaining}")
+            except ERRORS as err:
+                report["status"] = "failed"
+                report["cleanup_error"] = str(err)
+        report_file.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+        print(f"{name}: {report['status']} ({report_file})", flush=True)
+    if report["status"] != "passed":
+        print(f"{name}: {' / '.join(report[key] for key in ('error', 'cleanup_error') if key in report)}",
+              file=sys.stderr, flush=True)
+    return report["status"] == "passed"
+
+
+def go_package(path):
+    return "github.com/codename-dev/codename/" + path
+
+
+@contextmanager
+def postgres_fixture(evidence, name):
+    subprocess.run([sys.executable, "-I", "tools/quality/executable-paths.py", ".", evidence], check=True)
+    goose = subprocess.check_output(
+        ["./scripts/ci/install-tool", "goose"], text=True).strip()
+    with tempfile.TemporaryDirectory(prefix=f"{name}-", dir=evidence) as directory:
+        adapter = Path(directory) / "postgres.test"
+        local_goose = Path(directory) / "goose"
+        shutil.copyfile(goose, local_goose)
+        local_goose.chmod(0o700)
+        subprocess.run(["go", "test", "-race", "-covermode=atomic", "-c", "-o", adapter,
+                        "./internal/adapters/postgres"], check=True)
+        adapter.chmod(0o700)
+        yield {"CN_TEST_GOOSE": str(local_goose.resolve()), "CN_TEST_PG_ADAPTER_BINARY": str(adapter.resolve()),
+               "CN_TEST_PG_COVERPROFILE": str((evidence / f"{name}-coverage.out").resolve())}
+
+
+def run_suite(evidence, name, suite):
+    path = suite["path"]
+    labs = suite["labs"]
+    runner = suite.get("runner", "go")
+    required = suite.get("required", [])
+    if runner == "postgres":
+        with postgres_fixture(evidence, name) as env:
+            return execute(evidence, name, [*GO_TEST, f"./{path}"], go_package(path), labs, required,
+                           extra_env=env)
+
+    command = [*GO_TEST, f"./{path}"]
+    if child := suite.get("child"):
+        # The parent launches this helper with its own arguments and observes the process crash.
+        command.insert(-1, "-skip=^" + re.escape(child) + "$")
+    if runner in ("go", "roles"):
+        result = execute(evidence, name, command, go_package(path), labs, required)
+        if runner == "roles":
+            uids = execute(evidence, f"{name}-uids", [sys.executable, "-I", f"{path}/uid_boundaries.py"],
+                           None, ("uid-probe",))
+            return result and uids
+        return result
+
+    if runner == "e2e":
+        return e2e_suite(evidence, name, suite)
+    flags = os.environ.get("GOFLAGS", "") + " -json"
+    env = {"GOFLAGS": flags.strip()}
+    if runner == "k3s":
+        results = [
+            execute(evidence, f"{name}-{profile}", [f"./{path}/run.sh", profile], go_package(path),
+                    profile_labs, required, extra_env=env, profiles=expected_profiles)
+            for profile, profile_labs, expected_profiles in (
+                ("host", ("k3s",), ("gateway",)),
+                ("isolated", ("isolated-k3s",), ("ingress", "gateway")),
+            )
+        ]
+        return all(results)
+    scripts = {"edge": "./deploy/lab/edge/run.sh", "routing": "./deploy/lab/access/run.sh"}
+    return execute(evidence, name, [scripts[runner]], go_package(path), labs, required, extra_env=env)
+
+
+def e2e_suite(evidence, name, suite):
+    destination = evidence / f"{name}-evidence"
+
+    def verify():
+        reports = list(destination.glob("run.*/e2e-results.json"))
+        if len(reports) != 1:
+            raise RuntimeError(f"E2E 결과 파일이 필요합니다 ({destination})")
+        result = json.loads(reports[0].read_text())
+        incomplete = [key for key in suite["ids"] if key.startswith("E2E-")
+                      and result["scenarios"].get(key, {}).get("status") != "passed"]
+        rc = json.loads(reports[0].with_name("rc-security.json").read_text())
+        if incomplete or rc.get("ready") is not True:
+            raise RuntimeError(f"필수 E2E 미통과 {incomplete}, RC 권고 증거 준비={rc.get('ready')} ({reports[0]})")
+        return reports[0]
+
+    # The E2E owner captures its own Go events, resource evidence and cleanup.
+    return execute(evidence, name, ["make", "test-e2e"], None, suite["labs"],
+                   extra_env={"CI_EVIDENCE_ROOT": str(destination.resolve())}, verify_evidence=verify)
+
+
+def suites_for_rounds():
+    return json.loads(Path("scripts/ci/round-suites.json").read_text())
+
+
+def implemented(suite):
+    path = Path(suite["path"])
+    tests = path.rglob("*_test.go") if suite.get("runner") == "e2e" else path.glob("*_test.go")
+    return any(tests)
+
+
+def highest_round():
+    missing = [suite["ir"] for suite in suites_for_rounds() if not implemented(suite)]
+    return min(missing, default=7) - 1
+
+
+def run_round(evidence, selected, paths=()):
+    suites = suites_for_rounds()
+    integration_root = Path("test/integration")
+    discovered = {str(path.parent) for path in integration_root.rglob("*_test.go")}
+    registered = {suite["path"] for suite in suites}
+    if unassigned := discovered - registered:
+        raise RuntimeError(f"회차 배정 없는 통합 패키지: {', '.join(sorted(unassigned))}")
+    eligible = [suite for suite in suites if suite["ir"] <= selected and (not paths or suite["path"] in paths)]
+    if set(paths) - {suite["path"] for suite in eligible}:
+        raise RuntimeError("지정 경로가 요청한 회차에 배정되지 않았습니다.")
+    started = time.monotonic()
+    summary = []
+    for suite in eligible:
+        path = Path(suite["path"])
+        name = f"ir{suite['ir']}-{path.name}"
+        status = "unimplemented"
+        suite_started = time.monotonic()
+        if not implemented(suite):
+            print(f"{name}: 미구현 ({path}, {', '.join(suite['ids'])})", file=sys.stderr, flush=True)
+        else:
+            try:
+                status = "passed" if run_suite(evidence, name, suite) else "failed"
+            except ERRORS as err:
+                status = "failed"
+                print(f"{name}: {err}", file=sys.stderr, flush=True)
+        summary.append({**suite, "status": status, "elapsed_seconds": round(time.monotonic() - suite_started, 3)})
+    (evidence / "round-suites.json").write_text(json.dumps({
+        "ir": selected, "elapsed_seconds": round(time.monotonic() - started, 3), "suites": summary,
+    }, indent=2) + "\n")
+    return all(suite["status"] == "passed" for suite in summary)
+
+
+def interrupted(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+if __name__ == "__main__":
+    os.umask(0o022)
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGINT, interrupted)
+    try:
+        mode, *args = sys.argv[1:]
+        if mode == "--highest":
+            print(highest_round())
+        else:
+            sys.exit(0 if run_round(Path(mode), int(args[0]), args[1:]) else 1)
+    except ERRORS as err:
+        sys.exit(str(err))

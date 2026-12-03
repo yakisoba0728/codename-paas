@@ -51,7 +51,33 @@ func (node DinDNode) NewClient() (*client.Client, error) {
 
 // Docker runs Docker argv inside this node, using its Unix socket.
 func (node DinDNode) Docker(ctx context.Context, args ...string) (string, error) {
-	code, reader, err := node.node.Exec(ctx, append([]string{"docker", "--host=unix:///var/run/docker.sock"}, args...), tcexec.Multiplexed())
+	return node.exec(ctx, append([]string{"docker", "--host=unix:///var/run/docker.sock"}, args...)...)
+}
+
+// DropInboundTCP enters only the given nested container's network namespace.
+// The returned undo function has to run before that container is removed.
+func (node DinDNode) DropInboundTCP(ctx context.Context, containerID string, port uint16) (func(context.Context) error, error) {
+	pid, err := node.Docker(ctx, "container", "inspect", "--format={{.State.Pid}}", "--", containerID)
+	if err != nil {
+		return nil, err
+	}
+	number, err := strconv.ParseUint(pid, 10, 32)
+	if err != nil || number <= 1 {
+		return nil, errors.New("invalid nested container PID for network fault")
+	}
+	apply := func(ctx context.Context, operation string) error {
+		_, err := node.exec(ctx, "nsenter", "-t", pid, "-n", "iptables", "-w", "2", operation,
+			"INPUT", "-p", "tcp", "--dport", strconv.FormatUint(uint64(port), 10), "-j", "DROP")
+		return err
+	}
+	if err := apply(ctx, "-I"); err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error { return apply(ctx, "-D") }, nil
+}
+
+func (node DinDNode) exec(ctx context.Context, args ...string) (string, error) {
+	code, reader, err := node.node.Exec(ctx, args, tcexec.Multiplexed())
 	if err != nil {
 		return "", err
 	}
