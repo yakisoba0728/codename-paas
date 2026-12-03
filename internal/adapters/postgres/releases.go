@@ -249,11 +249,11 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 			Operation: row.OperationID.Bytes, Release: row.ReleaseID.Bytes, Approval: row.ApprovalID.Bytes,
 		}
 		if plan.Action == deploy.RestartAction {
-			var review deploy.RestartReview
-			if json.Unmarshal(row.SanitizedDiff, &review) != nil || len(review.Changes) == 0 {
+			var restart []deploy.RestartReview
+			if json.Unmarshal(row.SanitizedDiff, &restart) != nil || len(restart) != 1 || len(restart[0].Changes) == 0 {
 				return errcode.PLATFORM001
 			}
-			for _, change := range review.Changes {
+			for _, change := range restart[0].Changes {
 				output.Differences = append(output.Differences, ports.PlanDifferenceRecord{
 					Component: "restart-ordinal/" + change.Placement.String(), Reference: change.Target, Change: "replace",
 					Before: strconv.FormatUint(change.Before, 10), After: strconv.FormatUint(change.After, 10),

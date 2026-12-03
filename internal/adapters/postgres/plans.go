@@ -126,7 +126,7 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 	}
 	if plan.Action == deploy.RestartAction {
 		var err error
-		diff, err = json.Marshal(r.restartReview)
+		diff, err = json.Marshal([]deploy.RestartReview{r.restartReview})
 		if err != nil {
 			return err
 		}
