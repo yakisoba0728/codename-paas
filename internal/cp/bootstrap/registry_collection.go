@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/http"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/registry"
@@ -53,10 +52,13 @@ type collectionDeleter struct {
 func (d collectionDeleter) Delete(ctx context.Context, digest work.Digest) error {
 	err := d.registry.Delete(ctx, digest)
 	var response *registry.DeleteResponseError
-	if errors.As(err, &response) && response.Status >= 400 && response.Status < 500 && response.Status != http.StatusNotFound {
+	if !errors.As(err, &response) {
+		return err
+	}
+	if response.ClientRejection() {
 		d.logger.WarnContext(ctx, "레지스트리가 매니페스트 삭제를 거부해 수집 예약이 남았습니다",
 			"organization", d.account.Organization.String(), "registry", d.account.Registry.String(),
-			"digest", "sha256:"+digest.String(), "http_status", response.Status, "response", http.StatusText(response.Status))
+			"digest", "sha256:"+digest.String(), "http_status", response.Status, "response", response.Error())
 	}
 	return err
 }

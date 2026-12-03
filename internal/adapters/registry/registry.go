@@ -265,6 +265,11 @@ type DeleteResponseError struct {
 func (e *DeleteResponseError) Unwrap() error { return ErrManifest }
 func (e *DeleteResponseError) Error() string { return statusError(e.Status).Error() }
 
+// ClientRejection reports a client error that leaves the deletion unconfirmed.
+func (e *DeleteResponseError) ClientRejection() bool {
+	return e.Status >= 400 && e.Status < 500 && e.Status != 404
+}
+
 // Repository identifies the exact HTTPS repository bound to this client.
 func (client *Client) Repository() string {
 	if client == nil || client.send == nil {
