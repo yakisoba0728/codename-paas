@@ -15,13 +15,15 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 
 	adapter "github.com/codename-dev/codename/internal/adapters/kubernetes"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
 // TestConnectorProvesEvidenceOnK3s runs the connector's own evidence round
 // with the chart's ServiceAccount. The chart's RBAC and the shared cert-manager
-// prove; a Secret read or a cluster read beyond the chart does not. The test is
-// not parallel: its temporary grants end before the parallel tests that check
-// the connector's boundaries resume.
+// prove; a Secret read, a cluster read beyond the chart or a Gateway read
+// beyond the approved name does not. The test is not parallel: its temporary
+// grants end before the parallel tests that check the connector's boundaries
+// resume.
 func TestConnectorProvesEvidenceOnK3s(t *testing.T) {
 	fixture := openConnector(t)
 	config := runtimeConfig(t, fixture.admin, fixture.namespace)
@@ -49,9 +51,10 @@ func TestConnectorProvesEvidenceOnK3s(t *testing.T) {
 	name := namespace + "-evidence-grant"
 	subject := []rbac.Subject{{Kind: rbac.ServiceAccountKind, Name: os.Getenv("R3B_CONNECTOR"), Namespace: namespace}}
 	for _, grant := range []struct {
-		name  string
-		rule  rbac.PolicyRule
-		check authorization.ResourceAttributes
+		name    string
+		profile string
+		rule    rbac.PolicyRule
+		check   authorization.ResourceAttributes
 	}{
 		{
 			name:  "a Secret read in the environment",
@@ -63,8 +66,22 @@ func TestConnectorProvesEvidenceOnK3s(t *testing.T) {
 			rule:  rbac.PolicyRule{APIGroups: []string{"scheduling.k8s.io"}, Resources: []string{"priorityclasses"}, Verbs: []string{"list"}},
 			check: authorization.ResourceAttributes{Group: "scheduling.k8s.io", Resource: "priorityclasses", Verb: "list"},
 		},
+		{
+			name:  "a named cluster read beyond the chart",
+			rule:  rbac.PolicyRule{APIGroups: []string{""}, Resources: []string{"namespaces"}, ResourceNames: []string{"kube-system"}, Verbs: []string{"get"}},
+			check: authorization.ResourceAttributes{Resource: "namespaces", Verb: "get", Name: "kube-system"},
+		},
+		{
+			name: "a read of every Gateway in the Gateway namespace", profile: runtime.ProfileGateway,
+			rule: rbac.PolicyRule{APIGroups: []string{"gateway.networking.k8s.io"}, Resources: []string{"gateways"}, Verbs: []string{"get"}},
+			check: authorization.ResourceAttributes{Namespace: config.GatewayNamespace, Group: "gateway.networking.k8s.io",
+				Resource: "gateways", Verb: "get"},
+		},
 	} {
-		roles, bindings := admin.RbacV1().Roles(namespace), admin.RbacV1().RoleBindings(namespace)
+		if grant.profile != "" && grant.profile != config.Profile {
+			continue
+		}
+		roles, bindings := admin.RbacV1().Roles(grant.check.Namespace), admin.RbacV1().RoleBindings(grant.check.Namespace)
 		clusterRoles, clusterBindings := admin.RbacV1().ClusterRoles(), admin.RbacV1().ClusterRoleBindings()
 		cluster := grant.check.Namespace == ""
 		ctx := t.Context()
