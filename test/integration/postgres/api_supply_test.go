@@ -43,6 +43,7 @@ import (
 type supplyFixture struct {
 	apiFixture
 	admin                                                             *pgx.Conn
+	store                                                             *postgres.Store
 	backend                                                           *postgres.IdentityStore
 	stopAPI                                                           func() error
 	auth                                                              *identity.Service
@@ -52,7 +53,8 @@ type supplyFixture struct {
 	installation, other, project, environment, app, builder, registry work.ID
 }
 
-func TestPostgresSupplyREST(t *testing.T) {
+func migratedSupplyDatabase(t *testing.T) (context.Context, *pgx.Conn, map[string]string) {
+	t.Helper()
 	ctx, dsn := testkit.Postgres(t)
 	admin := connect(t, ctx, dsn)
 	dsns := provision(t, ctx, admin, dsn)
@@ -61,8 +63,12 @@ func TestPostgresSupplyREST(t *testing.T) {
 	require(t, err)
 	require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", envfile, "-dir", migrationDir,
 		"-table", "codename_migrations.goose_db_version", "-timeout", "30s", "up"))
-
 	checkRegistry(t, ctx, admin)
+	return ctx, admin, dsns
+}
+
+func TestPostgresSupplyREST(t *testing.T) {
+	ctx, admin, dsns := migratedSupplyDatabase(t)
 	var private *authenticatedRegistry
 	if os.Getenv("CODENAME_TEST_PRIVATE_REGISTRY") == "1" {
 		private = startAuthenticatedRegistry(t)
@@ -85,7 +91,8 @@ func TestPostgresSupplyREST(t *testing.T) {
 	})
 }
 
-func startSupplyFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, dsns map[string]string, private *authenticatedRegistry) *supplyFixture {
+func startSupplyFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, dsns map[string]string, private *authenticatedRegistry,
+	configure ...func(*supplyFixture, *bootstrap.ReleaseDependencies)) *supplyFixture {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	require(t, err)
@@ -105,6 +112,7 @@ VALUES ($1,'local','standard',$2)`, f.installation.String(), f.origin)
 	store, err := postgres.Open(ctx, dsns["api"], postgres.API, 4)
 	require(t, err)
 	t.Cleanup(store.Close)
+	f.store = store
 	f.backend, err = postgres.NewIdentityStore(store, f.installation, key)
 	require(t, err)
 	f.clock = &testClock{now: time.Now()}
@@ -128,10 +136,7 @@ VALUES ($1,'local','standard',$2)`, f.installation.String(), f.origin)
 	require(t, os.Chmod(socketDir, 0700))
 	socket := filepath.Join(socketDir, "bootstrap.sock")
 	run, cancel := context.WithCancel(ctx)
-	api, err := bootstrap.StartReleaseAPI(run, bootstrap.APIConfig{
-		ManagementAddress: address, ManagementOrigin: f.origin, BootstrapSocket: socket,
-		AccessProfile: "local", IsolationProfile: "standard", TLSTermination: "local",
-	}, deps, bootstrap.ReleaseDependencies{
+	releases := bootstrap.ReleaseDependencies{
 		Store: store, Identity: f.backend, Installation: f.installation, CursorKey: work.Digest{1}, PlanKey: key,
 		StepUp: f.auth, Confirmation: f.auth.ConsumeConfirmationInTx, SecretStage: seal,
 		InspectPrivateRegistry: inspectPrivate,
@@ -141,7 +146,14 @@ VALUES ($1,'local','standard',$2)`, f.installation.String(), f.origin)
 			}
 			return []string{"linux/amd64"}, nil
 		},
-	})
+	}
+	for _, option := range configure {
+		option(f, &releases)
+	}
+	api, err := bootstrap.StartReleaseAPI(run, bootstrap.APIConfig{
+		ManagementAddress: address, ManagementOrigin: f.origin, BootstrapSocket: socket,
+		AccessProfile: "local", IsolationProfile: "standard", TLSTermination: "local",
+	}, deps, releases)
 	if err != nil {
 		cancel()
 		t.Fatal(err)

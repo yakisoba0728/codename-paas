@@ -94,9 +94,16 @@ INSERT INTO build_pool_members (org_id, pool_id, server_id)
 SELECT $1, $2, unnest(sqlc.arg(server_ids)::uuid[]);
 
 -- name: LockSupplyRegistry :one
-SELECT r.id, r.generation::bigint AS generation, r.origin, r.repository,
-       EXISTS (SELECT FROM artifact_submissions a WHERE (a.org_id, a.registry_id) = (r.org_id, r.id)) AS has_artifacts
-FROM registry_accounts r WHERE r.org_id = $1 AND r.name = $2 FOR UPDATE;
+SELECT id, generation::bigint AS generation, origin, repository
+FROM registry_accounts WHERE org_id = $1 AND name = $2 FOR UPDATE;
+
+-- name: SupplyRegistryInUse :one
+SELECT EXISTS (
+    SELECT FROM artifact_submissions a WHERE (a.org_id, a.registry_id) = (sqlc.arg(org_id), sqlc.arg(id))
+    UNION ALL
+    SELECT FROM applications app
+    WHERE (app.org_id, app.registry_id) = (sqlc.arg(org_id), sqlc.arg(id)) AND app.archived_at IS NULL
+);
 
 -- name: LockSupplyRegistryOrigin :one
 SELECT id, origin, repository, generation::bigint, pull_version_id

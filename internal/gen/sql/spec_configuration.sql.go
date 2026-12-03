@@ -29,6 +29,37 @@ func (q *Queries) BindAppliedSpecOperation(ctx context.Context, arg BindAppliedS
 	return column_1, err
 }
 
+const findSpecRegistry = `-- name: FindSpecRegistry :many
+SELECT id FROM registry_accounts
+WHERE org_id=$1 AND origin=$2 AND repository=$3 LIMIT 2
+`
+
+type FindSpecRegistryParams struct {
+	OrgID      pgtype.UUID
+	Origin     string
+	Repository string
+}
+
+func (q *Queries) FindSpecRegistry(ctx context.Context, arg FindSpecRegistryParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, findSpecRegistry, arg.OrgID, arg.Origin, arg.Repository)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const grantSpecPlacementGroup = `-- name: GrantSpecPlacementGroup :exec
 INSERT INTO placement_group_grants (org_id,project_id,environment_id,group_id)
 VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING
@@ -127,13 +158,16 @@ func (q *Queries) RetireSpecServices(ctx context.Context, arg RetireSpecServices
 }
 
 const setSpecApplication = `-- name: SetSpecApplication :execrows
-INSERT INTO applications (org_id,project_id,environment_id,id,name,spec,spec_digest)
+INSERT INTO applications (org_id,project_id,environment_id,id,name,spec,spec_digest,registry_id,source_id)
 VALUES ($1,$2,$3,$4,$5::text::dns_label,
-        $6::jsonb,sha256(convert_to(($6::jsonb)::text,'UTF8')))
+        $6::jsonb,sha256(convert_to(($6::jsonb)::text,'UTF8')),
+        $7,$8)
 ON CONFLICT (org_id,project_id,environment_id,name) DO UPDATE SET
     spec=excluded.spec,spec_digest=excluded.spec_digest,
+    registry_id=CASE WHEN $9::boolean THEN excluded.registry_id ELSE applications.registry_id END,
+    source_id=CASE WHEN $9::boolean THEN excluded.source_id ELSE applications.source_id END,
     generation=applications.generation+1,resource_version=applications.resource_version+1,updated_at=statement_timestamp()
-WHERE applications.generation=$7::bigint AND applications.archived_at IS NULL
+WHERE applications.generation=$10::bigint AND applications.archived_at IS NULL
 `
 
 type SetSpecApplicationParams struct {
@@ -143,6 +177,9 @@ type SetSpecApplicationParams struct {
 	ID             pgtype.UUID
 	Name           string
 	Spec           []byte
+	RegistryID     pgtype.UUID
+	SourceID       pgtype.UUID
+	BindsSource    bool
 	BaseGeneration int64
 }
 
@@ -154,6 +191,9 @@ func (q *Queries) SetSpecApplication(ctx context.Context, arg SetSpecApplication
 		arg.ID,
 		arg.Name,
 		arg.Spec,
+		arg.RegistryID,
+		arg.SourceID,
+		arg.BindsSource,
 		arg.BaseGeneration,
 	)
 	if err != nil {
