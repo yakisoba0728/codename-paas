@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 	source, hook := seedWebhookSource(t, ctx, api, scope, app)
 	ref := scope.Ref()
 	head := ports.GitHubHeadObservation{
-		Organization: ref.OrganizationID, Delivery: work.ID{51},
+		Organization: ref.OrganizationID, LookupStartedAt: time.Now().UTC(), Delivery: work.ID{51},
 		Revision: ports.SourceRevision{Source: ports.SourceConnectionRef(source), Ref: "refs/heads/main", Commit: strings.Repeat("1", 40)},
 	}
 	delivery := ports.GitHubDelivery{HookID: hook, DeliveryID: head.Delivery, Event: "push",
@@ -70,9 +71,10 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 	requirePlanSQL(t, worker.ProcessGitHubBatches(ctx, verify))
 	checkBlockedHead(t, ctx, api, recovery, ref, system, head, ids, accept)
 	head.Delivery = work.ID{53}
+	head.LookupStartedAt = head.LookupStartedAt.Add(time.Second)
 	replayed, err := api.AdmitGitHubHead(ctx, ref.InstallationID, system, head, ids, func(context.Context,
 		ports.TenantTx, ports.GitHubHeadObservation, ports.ID) error {
-		return errors.New("같은 출처·참조·SHA가 다시 수락됨")
+		return errors.New("같은 head가 새 전이로 다시 수락됨")
 	})
 	requirePlanSQL(t, err)
 	if replayed {
@@ -91,7 +93,8 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 	})
 	requirePlanSQL(t, err)
 	requirePlanSQL(t, worker.RetainGitHubDeliveries(ctx))
-	checkWebhookAcceptedOnce(t, ctx, worker, ref.OrganizationID, work.ID(system.ID()))
+	checkGitHubTransitions(t, ctx, api, ref, system, head, ids, accept)
+	checkWebhookAccepted(t, ctx, worker, ref.OrganizationID, work.ID(system.ID()), 3)
 }
 
 type interruptedIDs struct {
@@ -138,6 +141,7 @@ func checkBlockedHead(t *testing.T, ctx context.Context, api, recovery *Store, r
 	head ports.GitHubHeadObservation, ids ports.IDSource, intake AdmitGitHubWork) {
 	t.Helper()
 	head.Revision.Commit = strings.Repeat("2", 40)
+	head.LookupStartedAt = head.LookupStartedAt.Add(time.Second)
 	invalid := head
 	invalid.Revision.Commit = strings.Repeat("0", 40)
 	_, err := api.AdmitGitHubHead(ctx, ref.InstallationID, actor, invalid, ids, intake)
@@ -209,7 +213,50 @@ func seedWebhookSource(t *testing.T, ctx context.Context, api *Store, scope mode
 	return source, hook
 }
 
-func checkWebhookAcceptedOnce(t *testing.T, ctx context.Context, worker *Store, org, actor work.ID) {
+func checkGitHubTransitions(t *testing.T, ctx context.Context, api *Store, ref model.ScopeRef, actor ports.Principal,
+	initial ports.GitHubHeadObservation, ids ports.IDSource, accept AdmitGitHubWork) {
+	t.Helper()
+	alternate := strings.Repeat("2", 40)
+	admit := func(head ports.GitHubHeadObservation) (bool, error) {
+		return api.AdmitGitHubHead(ctx, ref.InstallationID, actor, head, ids, accept)
+	}
+	for i, sha := range []string{alternate, initial.Revision.Commit} {
+		hook, poll := initial, initial
+		hook.Delivery = work.ID{60, byte(i)}
+		poll.Delivery = work.ID{}
+		hook.Revision.Commit, poll.Revision.Commit = sha, sha
+		hook.LookupStartedAt = initial.LookupStartedAt.Add(time.Duration(2*i+1) * time.Second)
+		poll.LookupStartedAt = hook.LookupStartedAt.Add(time.Millisecond)
+		var wg sync.WaitGroup
+		var added [2]bool
+		var errs [2]error
+		for index, observed := range []ports.GitHubHeadObservation{hook, poll} {
+			wg.Go(func() { added[index], errs[index] = admit(observed) })
+		}
+		wg.Wait()
+		requirePlanSQL(t, errors.Join(errs[:]...))
+		if added[0] == added[1] {
+			t.Fatalf("전이 %d의 웹훅·폴링 경합에서 하나만 접수해야 함: %v", i+2, added)
+		}
+	}
+	current := initial
+	current.LookupStartedAt = initial.LookupStartedAt.Add(8 * time.Second)
+	added, err := admit(current)
+	requirePlanSQL(t, err)
+	if added {
+		t.Fatal("원문 보존 기간 이후 현재 head 재전달로 작업이 추가됨")
+	}
+	stale := current
+	stale.Revision.Commit = alternate
+	stale.LookupStartedAt = current.LookupStartedAt.Add(-time.Second)
+	added, err = admit(stale)
+	requirePlanSQL(t, err)
+	if added {
+		t.Fatal("이전에 시작한 조회가 더 최근에 확인한 head를 덮어씀")
+	}
+}
+
+func checkWebhookAccepted(t *testing.T, ctx context.Context, worker *Store, org, actor work.ID, want int) {
 	t.Helper()
 	process := func(ctx context.Context) error {
 		return worker.inWorkerTx(ctx, org, func(tx pgx.Tx, _ *sqlgen.Queries) error {
@@ -221,8 +268,8 @@ func checkWebhookAcceptedOnce(t *testing.T, ctx context.Context, worker *Store, 
 			if err != nil {
 				return err
 			}
-			if count != 1 {
-				return errors.New("웹훅이 하나의 승인된 작업을 만들지 않음")
+			if count != want {
+				return errors.New("웹훅 작업 수가 관측 전이 수와 다름")
 			}
 			_, err = tx.Exec(ctx, `
 				DELETE FROM outbox USING operations o
@@ -235,5 +282,5 @@ func checkWebhookAcceptedOnce(t *testing.T, ctx context.Context, worker *Store, 
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	requirePlanSQL(t, process(cleanup))
-	t.Log("PostgreSQL 웹훅: 원문 1회 저장, 같은 본문 및 같은 출처·참조·SHA 재접수 0건")
+	t.Log("PostgreSQL 웹훅: 원문 1회 저장, 같은 본문 및 웹훅·폴링 경합, 관측 전이 A→B→A와 오래된 head 거부")
 }

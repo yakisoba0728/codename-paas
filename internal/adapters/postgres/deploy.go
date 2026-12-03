@@ -183,7 +183,7 @@ func (db *tenantTx) revisionVector(ctx context.Context, org, app, revision pgtyp
 		return nil, errcode.RUN002
 	}
 	out.Image = work.Digest(artifacts[0].ADigest)
-	out.Source = work.Generation(artifacts[0].SourceGeneration)
+	out.Source = work.Generation(unsignedCounter(artifacts[0].SourceGeneration))
 	secrets, err := db.queries.ReadDeploySecrets(ctx, sqlgen.ReadDeploySecretsParams{OrgID: org, RevisionID: revision})
 	if err != nil {
 		return nil, databaseError("could not load revision secret versions", err)
