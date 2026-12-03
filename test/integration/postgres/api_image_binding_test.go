@@ -398,7 +398,7 @@ func (b *imageBinding) checkUnmatchedImages(t *testing.T) {
 		"docker.io/library/nginx", "nginx", "nginx:latest", "library/nginx",
 		"https://registry.example.test/binding/app", "REGISTRY.example.test/binding/app", "registry.example.test:443/binding/app",
 		"user@registry.example.test/binding/app", "registry.example.test/binding/app/", "registry.example.test//binding/app",
-		"registry.example.test/binding/app:", " registry.example.test/binding/app", "registry.example.test/binding/app@sha256:1",
+		bindingImage + ":", " " + bindingImage, bindingImage + "@sha256:1",
 	} {
 		b.refused(t, b.env+"/spec/plan", newApplication("refused", image, b.group), 422, "E-REQ-006", field)
 	}
