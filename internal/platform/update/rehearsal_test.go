@@ -273,15 +273,21 @@ func TestUPF09RootPolicy(t *testing.T) {
 	for _, scenario := range []struct {
 		name      string
 		roots     int
-		threshold int
-	}{{"one-key-threshold-one", 1, 1}, {"three-keys-threshold-one", 3, 1}, {"two-keys-threshold-two", 2, 2}} {
+		threshold map[string]int
+	}{
+		{"one-key-threshold-one", 1, map[string]int{metadata.ROOT: 1}},
+		{"three-keys-threshold-one", 3, map[string]int{metadata.ROOT: 1}},
+		{"two-keys-threshold-two", 2, map[string]int{metadata.ROOT: 2}},
+		{"timestamp-threshold-zero", 3, map[string]int{metadata.ROOT: 2, metadata.TIMESTAMP: 0}},
+		{"targets-threshold-above-keys", 3, map[string]int{metadata.ROOT: 2, metadata.TARGETS: 4}},
+	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			f, repo := accepted(t, Server)
 			next := []signingKey{generate(t), generate(t), generate(t)}[:scenario.roots]
 			signers := append([]signingKey{f.root[0], f.root[1]}, next...)
-			f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles(next, f.target), map[string]int{metadata.ROOT: scenario.threshold}}, signers...)
+			f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles(next, f.target), scenario.threshold}, signers...)
 			if _, err := repo.Open(t.Context()); err == nil {
-				t.Fatalf("rotation below the D-058 root policy accepted; stored generation=%d", storedRootVersion(t, repo))
+				t.Fatalf("rotation outside the D-058 role policy accepted; stored generation=%d", storedRootVersion(t, repo))
 			}
 			if got := storedRootVersion(t, repo); got != 1 {
 				t.Fatalf("stored root advanced to %d", got)
@@ -488,12 +494,25 @@ func TestUPF09RootAnchor(t *testing.T) {
 
 func TestUPF09ViewBounds(t *testing.T) {
 	f, repo := accepted(t, Server)
-	view, err := repo.Open(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := view.Digest("v0.9.0"); !errors.Is(err, ErrPolicy) {
-		t.Fatalf("version below the signed minimum: %v", err)
+	prior := f.release
+	prior.Version = "v1.0.0"
+	payload := map[string]string{"latest": "candidate", "v1.1.0": "candidate", "v1.1.0.sigstore.json": "bundle", "v1.0.0": "prior"}
+	var view *View
+	for generation, step := range []struct {
+		minimum, priorMinimum string
+		want                  error
+	}{{"v1.0.0", "v1.0.0", nil}, {"v1.1.0", "v1.0.0", ErrPolicy}, {"v1.0.0", "v1.0.1", ErrPolicy}} {
+		raised, described := f, prior
+		raised.release.MinSafeVersion, described.MinSafeVersion = step.minimum, step.priorMinimum
+		version := int64(generation + 2)
+		raised.publish(t, version, raised.describedTargets(t, version, map[string]Release{prior.Version: described}, payload, f.target[0]))
+		var err error
+		if view, err = repo.Open(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := view.Digest(prior.Version); !errors.Is(err, step.want) {
+			t.Fatalf("signed %s with its own minimum %s under the latest minimum %s: %v", prior.Version, step.priorMinimum, step.minimum, err)
+		}
 	}
 	if _, err := view.Digest("v1.2.0"); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("version above latest: %v", err)
@@ -505,7 +524,7 @@ func TestUPF09ViewBounds(t *testing.T) {
 	closed.release.CompatibleUntil = time.Now().Add(-time.Minute)
 	closed.release.PublishedAt = closed.release.CompatibleUntil.Add(-time.Hour)
 	closed.release.ObservedSince = closed.release.PublishedAt.Add(-48 * time.Hour)
-	closed.publish(t, 2, closed.targets(t, 2, f.target[0]))
+	closed.publish(t, 5, closed.targets(t, 5, f.target[0]))
 	if view, err := repo.Open(t.Context()); err != nil || view.CanRevert() {
 		t.Fatalf("revert allowed after the compatibility window: %v", err)
 	}
