@@ -138,3 +138,17 @@ func TestObservationRequiresEvidenceForCurrentRevision(t *testing.T) {
 		t.Fatal("500 응답을 준비로 봄")
 	}
 }
+
+func TestRegistryErrorUsesStructuredCode(t *testing.T) {
+	for status, wanted := range map[int]errcode.Code{
+		401: errcode.AUTH001, 403: errcode.AUTH002, 404: errcode.RES001, 502: errcode.WORK002,
+	} {
+		in := testPlacement()
+		ref := imageReference(in)
+		body := encode(map[string]any{"errorDetail": map[string]any{"code": status, "message": "sensitive detail"}}) + "\n"
+		e := fakeExecutor(t, mutate("POST", "/images/create", body))
+		if err := e.pullImage(t.Context(), ref); errcode.Of(err) != wanted || err.Error() != string(wanted) {
+			t.Fatalf("레지스트리 상태 %d 분류: %v, 기대 %s", status, err, wanted)
+		}
+	}
+}

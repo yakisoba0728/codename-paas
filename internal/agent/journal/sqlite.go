@@ -80,24 +80,8 @@ func (j *Journal) initialize(ctx context.Context, agentID string) error {
 		if version > SchemaVersion {
 			return errors.New("unsupported journal schema")
 		}
-		if version == 0 {
-			if _, err := tx.ExecContext(ctx, schema); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 1"); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO journal VALUES (1, ?, ?, 0, zeroblob(32), zeroblob(32))", instance.String(), agentID); err != nil {
-				return err
-			}
-		}
-		if version < 2 {
-			if _, err := tx.ExecContext(ctx, appliedSchema); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 2"); err != nil {
-				return err
-			}
+		if err := migrate(ctx, tx, version, instance.String(), agentID); err != nil {
+			return err
 		}
 		var bound string
 		if err := tx.QueryRowContext(ctx, "SELECT agent_id FROM journal WHERE id = 1").Scan(&bound); err != nil {
@@ -108,6 +92,25 @@ func (j *Journal) initialize(ctx context.Context, agentID string) error {
 		}
 		return nil
 	})
+}
+
+func migrate(ctx context.Context, tx *sql.Tx, version uint32, instance, agentID string) error {
+	if version == 0 {
+		if _, err := tx.ExecContext(ctx, schema); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO journal VALUES (1, ?, ?, 0, zeroblob(32), zeroblob(32))", instance, agentID); err != nil {
+			return err
+		}
+	}
+	if version < SchemaVersion {
+		if _, err := tx.ExecContext(ctx, appliedSchema); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "PRAGMA user_version = 2")
+		return err
+	}
+	return nil
 }
 
 func (j *Journal) Close() error { return j.db.Close() }

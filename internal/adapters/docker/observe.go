@@ -55,21 +55,25 @@ func (e *Executor) Observe(ctx context.Context, target work.TargetRef, resource 
 		}
 		result.Docker = append(result.Docker, replica)
 	}
-	slices.SortFunc(result.Docker, func(a, b runtime.DockerReplica) int {
-		switch {
-		case a.RevisionID == applied.RevisionID && b.RevisionID != applied.RevisionID:
-			return -1
-		case a.RevisionID != applied.RevisionID && b.RevisionID == applied.RevisionID:
-			return 1
-		default:
-			return slices.Compare(a.RevisionID[:], b.RevisionID[:])
-		}
-	})
+	sortReplicas(result.Docker, applied.RevisionID)
 	if result.RevisionID == (work.ID{}) && (applied.RevisionID != (work.ID{}) || applied.Generation == 0) {
 		result.Conditions = []work.ResourceCondition{work.ResourceMissing}
 	}
 	result.ObservedAt = time.Now()
 	return result, nil
+}
+
+func sortReplicas(replicas []runtime.DockerReplica, current work.ID) {
+	slices.SortFunc(replicas, func(a, b runtime.DockerReplica) int {
+		switch {
+		case a.RevisionID == current && b.RevisionID != current:
+			return -1
+		case a.RevisionID != current && b.RevisionID == current:
+			return 1
+		default:
+			return slices.Compare(a.RevisionID[:], b.RevisionID[:])
+		}
+	})
 }
 
 func (e *Executor) ready(ctx context.Context, replica runtime.DockerReplica) bool {

@@ -2,6 +2,7 @@ package egress
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -51,4 +52,16 @@ func probeHTTP(ctx context.Context, endpoint netip.AddrPort, host, path string) 
 		request.Host = host
 	}
 	return client.Do(request)
+}
+
+// ProbePrivateTCP opens and immediately closes a connection to a pinned private peer.
+func ProbePrivateTCP(ctx context.Context, endpoint netip.AddrPort) error {
+	if endpoint.Port() == 0 || !validate.PrivateBackendIP(endpoint.Addr()) {
+		return ErrDestination
+	}
+	connection, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", endpoint.String())
+	if err != nil {
+		return err
+	}
+	return connection.Close()
 }

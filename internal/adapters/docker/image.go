@@ -2,9 +2,12 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/moby/moby/api/types/jsonstream"
 	"github.com/moby/moby/client"
 )
 
@@ -31,10 +34,21 @@ func (e *Executor) pullImage(ctx context.Context, ref string) error {
 	if err == nil {
 		err = stream.Wait(ctx)
 	}
-	if err != nil {
-		return unknown(ctx)
+	if err == nil {
+		return nil
 	}
-	return nil
+	var detail *jsonstream.Error
+	if ctx.Err() == nil && errors.As(err, &detail) {
+		switch detail.Code {
+		case 401:
+			return errcode.AUTH001
+		case 403:
+			return errcode.AUTH002
+		case 404:
+			return errcode.RES001
+		}
+	}
+	return unknown(ctx)
 }
 
 func matchesImageDigest(digests []string, ref string) bool {

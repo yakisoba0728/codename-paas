@@ -2,7 +2,6 @@ package bootstrap
 
 import (
 	"context"
-	"net"
 	"net/netip"
 
 	"github.com/codename-dev/codename/internal/adapters/network"
@@ -30,7 +29,7 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 	if err != nil || !listener.Addr().IsLoopback() || listener.Port() == 0 {
 		return RuntimeComponents{}, errcode.RUN002
 	}
-	probes, err := network.New(privateTCP, publicHTTPS(egress.New()))
+	probes, err := network.New(egress.ProbePrivateTCP, publicHTTPS(egress.New()))
 	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.RUN002, err)
 	}
@@ -45,14 +44,6 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 		return RuntimeComponents{}, errcode.New(errcode.RUN002, err)
 	}
 	return RuntimeComponents{Routes: renderer, Probes: probes}, nil
-}
-
-func privateTCP(ctx context.Context, peer netip.AddrPort) error {
-	connection, err := (&net.Dialer{}).DialContext(ctx, "tcp", peer.String())
-	if err != nil {
-		return err
-	}
-	return connection.Close()
 }
 
 func publicHTTPS(client *egress.Client) network.HTTPSProbe {

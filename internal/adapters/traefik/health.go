@@ -99,10 +99,25 @@ func (r *Renderer) projectWithHealth(ctx context.Context, config routeConfig, sa
 			return nil, ErrRoute
 		}
 	}
+	healthy := r.checkBackends(ctx, config.Backends, samples)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	servers := make([]server, 0, len(approved))
+	for i, entry := range approved {
+		if healthy[i] {
+			servers = append(servers, entry)
+		}
+	}
+	rendered.HTTP.Services[name] = service{LoadBalancer: loadBalancer{Servers: servers}}
+	return json.Marshal(rendered)
+}
+
+func (r *Renderer) checkBackends(ctx context.Context, backends []runtime.ApprovedEndpoint, samples []healthSample) []bool {
 	var group sync.WaitGroup
-	healthy := make([]bool, len(approved))
+	healthy := make([]bool, len(backends))
 	now := time.Now()
-	for i, endpoint := range config.Backends {
+	for i, endpoint := range backends {
 		group.Go(func() {
 			if samples != nil && now.Before(samples[i].next) {
 				healthy[i] = samples[i].ready
@@ -119,17 +134,7 @@ func (r *Renderer) projectWithHealth(ctx context.Context, config routeConfig, sa
 		})
 	}
 	group.Wait()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	servers := make([]server, 0, len(approved))
-	for i, entry := range approved {
-		if healthy[i] {
-			servers = append(servers, entry)
-		}
-	}
-	rendered.HTTP.Services[name] = service{LoadBalancer: loadBalancer{Servers: servers}}
-	return json.Marshal(rendered)
+	return healthy
 }
 
 func (r *Renderer) watchHealth(ctx context.Context) {
