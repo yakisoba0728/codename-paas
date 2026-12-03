@@ -228,7 +228,8 @@ func TestInsecureRoleKeyFilesPreventStartup(t *testing.T) {
 			writeKeyTest(t, path, []byte("key"), 0o400)
 			requireKeyTest(t, os.Link(path, path+".alias"))
 		},
-		"directory": func(t *testing.T, path string) { requireKeyTest(t, os.Mkdir(path, 0o400)) },
+		"directory":  func(t *testing.T, path string) { requireKeyTest(t, os.Mkdir(path, 0o400)) },
+		"named pipe": func(t *testing.T, path string) { requireKeyTest(t, syscall.Mkfifo(path, 0o400)) },
 		"other owner": func(t *testing.T, path string) {
 			if os.Geteuid() != 0 {
 				t.Skip("chown to another UID needs root; test/integration/roles/uid_boundaries.py runs this case")

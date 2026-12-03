@@ -241,11 +241,24 @@ func TestCompromisedManifestRemainsReadable(t *testing.T) {
 	}
 	ring, err := secrets.NewPublicKeyring(map[ports.SecretPurpose]string{"registry-pull": oldPublic})
 	requireKeyTest(t, err)
+	var reported map[ports.SecretPurpose]string
 	agreement := &recipientAgreement{clock: clock.Real{}, read: func() (*secrets.StorageKeyring, error) { return ring, nil },
-		worker: func(context.Context, map[ports.SecretPurpose]string) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+		worker: func(_ context.Context, apiKeyIDs map[ports.SecretPurpose]string) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
+			reported = apiKeyIDs
 			return worker.KeyIDs(), nil
 		}}
 	assertRecipient(t, agreement, "registry-pull", recipientCompromised, errcode.PLATFORM002)
+	if reported["registry-pull"] != old.KeyID {
+		t.Fatal("API did not report its active key IDs to the worker")
+	}
+	reloads := &workerSecretKeys{}
+	_, err = reloads.reload(t.Context())
+	requireKeyTest(t, err)
+	old.State = secrets.StorageKeyRetired
+	writeKeyTest(t, listPath, marshalManifestTest(t, old, next), 0o400)
+	if _, err := reloads.reload(t.Context()); err == nil {
+		t.Fatal("worker reload cleared a compromised mark")
+	}
 	if classifyRecipient(next.KeyID, ids, false) != recipientActive {
 		t.Fatal("API did not distinguish the compromised recipient from the active recipient")
 	}
