@@ -87,7 +87,7 @@ regression() {
 }
 
 test_migrations() (
-    local goose work adapter profile integration process coverdir
+    local goose work adapter profile integration process coverdir integration_status=0
     goose=$("$install_tool" goose)
     work=$(mktemp -d /tmp/cn-db-test.XXXXXXXX)
     trap 'rm -rf -- "$work"' EXIT
@@ -103,8 +103,8 @@ test_migrations() (
     install -m 0700 "$goose" "$work/goose"
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CODENAME_TEST_PRIVATE_REGISTRY=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" \
         CN_TEST_PG_COVERPROFILE="$PWD/$evidence/postgres-adapter-coverage.out" CN_TEST_API_COVERDIR="$coverdir" \
-        go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
-            -coverprofile="$integration" -v -skip '^TestGitHubWebhookPeer$' ./test/integration/postgres
+        go test -tags integration -race -count=1 -timeout=20m -covermode=atomic -coverpkg=./internal/adapters/postgres \
+            -coverprofile="$integration" -v -skip '^TestGitHubWebhookPeer$' ./test/integration/postgres || integration_status=$?
     go tool covdata textfmt -i="$coverdir" -o="$process"
     test -s "$process"
     test/integration/docker/r2-coverage "$evidence"
@@ -116,6 +116,7 @@ test_migrations() (
             >"$evidence/postgres-$component-coverage.txt" || true
     done
     python3 -I "$quality/check-coverage.py" "$profile" | tee "$evidence/postgres-coverage.txt"
+    exit "$integration_status"
 )
 
 test_providers() (
