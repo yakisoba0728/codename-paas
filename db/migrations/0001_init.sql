@@ -33,11 +33,13 @@ CREATE TABLE installations (
     policy_generation generation_no NOT NULL DEFAULT 1,
     revocation_sequence seq_no NOT NULL DEFAULT 0,
     issuance_locked boolean NOT NULL DEFAULT true,
+    issuance_lock_reason text CHECK (issuance_lock_reason = 'cp-history-regressed'),
     open_tailnet_accepted boolean NOT NULL DEFAULT false,
     auto_return_grace_days integer NOT NULL DEFAULT 0 CHECK (auto_return_grace_days BETWEEN 0 AND 30),
     restore_locked boolean NOT NULL DEFAULT false,
     upgrade_failed_locked boolean NOT NULL DEFAULT false,
-    created_at timestamptz NOT NULL DEFAULT now()
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CHECK (issuance_lock_reason IS NULL OR issuance_locked)
 );
 
 CREATE TABLE trust_checkpoints (
@@ -354,8 +356,16 @@ CREATE TABLE agent_return_challenges (
     nonce_mac sha256_digest NOT NULL,
     expires_at timestamptz NOT NULL,
     consumed_at timestamptz,
+    completed_key_id sha256_digest,
+    completed_enrollment_generation generation_no,
+    result_certificate_serial bytea,
     PRIMARY KEY (org_id, id),
-    FOREIGN KEY (org_id, agent_id) REFERENCES agents (org_id, id)
+    FOREIGN KEY (org_id, agent_id) REFERENCES agents (org_id, id),
+    FOREIGN KEY (org_id, agent_id, completed_enrollment_generation, completed_key_id)
+        REFERENCES agent_sealing_keys (org_id, agent_id, enrollment_generation, key_id),
+    CHECK ((completed_key_id IS NULL) = (completed_enrollment_generation IS NULL)),
+    CHECK (completed_key_id IS NULL OR consumed_at IS NOT NULL),
+    CHECK (result_certificate_serial IS NULL OR completed_key_id IS NOT NULL)
 );
 
 CREATE TABLE agent_certificates (
@@ -372,6 +382,9 @@ CREATE TABLE agent_certificates (
     FOREIGN KEY (org_id, agent_id) REFERENCES agents (org_id, id)
 );
 CREATE INDEX agent_certificates_by_agent ON agent_certificates (org_id, agent_id, expires_at);
+ALTER TABLE agent_certificates ADD UNIQUE (org_id, agent_id, serial);
+ALTER TABLE agent_return_challenges ADD FOREIGN KEY (org_id, agent_id, result_certificate_serial)
+    REFERENCES agent_certificates (org_id, agent_id, serial);
 
 CREATE TABLE revocations (
     org_id uuid NOT NULL REFERENCES organizations (id),
@@ -855,11 +868,14 @@ CREATE TABLE tunnels (
     remote_id uuid,
     connector_version_id uuid,
     connector_purpose text NOT NULL DEFAULT 'connector' CHECK (connector_purpose = 'connector'),
+    delete_operation_id uuid,
     generation generation_no NOT NULL DEFAULT 1,
     observed_generation seq_no NOT NULL DEFAULT 0,
-    phase text NOT NULL CHECK (phase IN ('Pending', 'Provisioning', 'Connected', 'Disconnected', 'Rotating', 'Deleting', 'Failed')),
+    phase text NOT NULL CHECK (phase IN ('Pending', 'Provisioning', 'Connected', 'Disconnected', 'Rotating', 'Deleting', 'Deleted', 'Failed')),
     connector_count integer NOT NULL DEFAULT 0 CHECK (connector_count BETWEEN 0 AND 25),
     last_checked_at timestamptz,
+    CHECK (phase NOT IN ('Deleting', 'Deleted') OR delete_operation_id IS NOT NULL),
+    CHECK (phase <> 'Deleted' OR (observed_generation = generation AND connector_count = 0)),
     PRIMARY KEY (org_id, id),
     UNIQUE (org_id, id, account_id, group_id),
     UNIQUE (org_id, group_id),
@@ -886,16 +902,19 @@ CREATE TABLE routes (
     tunnel_id uuid,
     account_id uuid,
     approved_origin_addresses inet[] NOT NULL DEFAULT '{}'::inet[],
+    pending_operation_id uuid,
+    pending_change text CHECK (pending_change IN ('delete', 'dns-change')),
     route_generation generation_no NOT NULL DEFAULT 1,
     observed_generation seq_no NOT NULL DEFAULT 0,
     last_probe_at timestamptz,
     certificate_expires_at timestamptz,
+    CHECK ((pending_operation_id IS NULL) = (pending_change IS NULL)),
     CHECK (cardinality(approved_origin_addresses) <= 16 AND array_position(approved_origin_addresses,NULL) IS NULL),
     CHECK (cardinality(approved_origin_addresses) = 0 OR (dns_mode = 'managed' AND exposure_mode = 'edge')),
     PRIMARY KEY (org_id, id),
     UNIQUE (org_id, project_id, environment_id, id),
     UNIQUE (org_id, id, host),
-    UNIQUE (org_id, id, account_id),
+    UNIQUE (org_id, id, account_id, dns_mode),
     FOREIGN KEY (org_id, project_id, environment_id, application_id, service_id)
         REFERENCES services (org_id, project_id, environment_id, application_id, id),
     FOREIGN KEY (org_id, project_id, environment_id, selected_group_id)
@@ -943,6 +962,7 @@ CREATE TABLE dns_records (
     org_id uuid NOT NULL,
     route_id uuid NOT NULL,
     account_id uuid NOT NULL,
+    dns_mode text GENERATED ALWAYS AS ('managed'::text) STORED,
     zone_id text NOT NULL,
     remote_record_id text NOT NULL,
     record_type text NOT NULL CHECK (record_type IN ('A', 'AAAA', 'CNAME')),
@@ -953,7 +973,7 @@ CREATE TABLE dns_records (
     propagation_started_at timestamptz,
     observed_at timestamptz,
     PRIMARY KEY (org_id, account_id, zone_id, remote_record_id),
-    FOREIGN KEY (org_id, route_id, account_id) REFERENCES routes (org_id, id, account_id),
+    FOREIGN KEY (org_id, route_id, account_id, dns_mode) REFERENCES routes (org_id, id, account_id, dns_mode),
     FOREIGN KEY (org_id, account_id, zone_id) REFERENCES provider_zones (org_id, account_id, zone_id)
 );
 CREATE INDEX dns_records_by_route ON dns_records (org_id, route_id);
@@ -1016,6 +1036,7 @@ CREATE TABLE change_plans (
     action text NOT NULL CHECK (length(action) BETWEEN 1 AND 96),
     subject_kind text NOT NULL,
     subject_id uuid NOT NULL,
+    subject_name dns_label,
     input_digest sha256_digest NOT NULL,
     diff_digest sha256_digest NOT NULL,
     plan_digest sha256_digest NOT NULL,
@@ -1025,6 +1046,7 @@ CREATE TABLE change_plans (
     base_policy_generation generation_no NOT NULL,
     trust_generation generation_no NOT NULL,
     risk_level risk NOT NULL CHECK (risk_level <> 'read'),
+    CHECK (risk_level <> 'destructive' OR subject_name IS NOT NULL),
     impact text NOT NULL CHECK (impact IN ('instant', 'rolling', 'rebuild', 'disruptive', 'data')),
     irreversible boolean NOT NULL DEFAULT false CHECK (NOT irreversible OR risk_level = 'destructive'),
     change_count integer NOT NULL CHECK (change_count BETWEEN 0 AND 500),
@@ -1046,11 +1068,13 @@ CREATE TABLE staged_secret_values (
     org_id uuid NOT NULL,
     plan_id uuid NOT NULL,
     id uuid NOT NULL,
-    key_id text NOT NULL,
-    ciphertext bytea NOT NULL CHECK (octet_length(ciphertext) BETWEEN 32 AND 131072),
+    key_id text,
+    ciphertext bytea CHECK (octet_length(ciphertext) BETWEEN 32 AND 131072),
     request_mac sha256_digest NOT NULL,
     expires_at timestamptz NOT NULL,
     consumed_at timestamptz,
+    CHECK ((key_id IS NULL) = (consumed_at IS NOT NULL)),
+    CHECK ((ciphertext IS NULL) = (consumed_at IS NOT NULL)),
     PRIMARY KEY (org_id, id),
     UNIQUE (org_id, plan_id),
     FOREIGN KEY (org_id, plan_id) REFERENCES change_plans (org_id, id)
@@ -1166,6 +1190,8 @@ CREATE TABLE operations (
 CREATE INDEX operations_scope_history ON operations (org_id, project_id, environment_id, created_at DESC, id);
 CREATE INDEX operations_subject_history ON operations (org_id, subject_id, created_at DESC, id);
 CREATE INDEX operations_active_actor ON operations (org_id, actor_id, phase) WHERE finished_at IS NULL;
+ALTER TABLE tunnels ADD FOREIGN KEY (org_id, delete_operation_id) REFERENCES operations (org_id, id);
+ALTER TABLE routes ADD FOREIGN KEY (org_id, pending_operation_id) REFERENCES operations (org_id, id);
 
 -- 정식 URI의 불투명 ID로 조직 거래를 고른다. 읽을 권한은 별도 인가에서 확인한다.
 CREATE TABLE plan_index (
@@ -1231,15 +1257,22 @@ CREATE TABLE rate_buckets (
 CREATE TABLE webhook_deliveries (
     org_id uuid NOT NULL,
     source_id uuid NOT NULL,
+    id uuid NOT NULL DEFAULT gen_random_uuid(),
     delivery_id uuid NOT NULL,
     event_type text NOT NULL CHECK (event_type IN ('ping','push')),
     raw_body bytea NOT NULL CHECK (octet_length(raw_body) BETWEEN 1 AND 1048576),
+    body_digest sha256_digest GENERATED ALWAYS AS (sha256(raw_body)) STORED,
     signature_header text NOT NULL CHECK (signature_header ~ '^sha256=[a-f0-9]{64}$'),
-    processed_at timestamptz,
     received_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (org_id, source_id, delivery_id),
+    processed_at timestamptz CHECK (processed_at IS NULL OR processed_at >= received_at),
+    verified boolean NOT NULL DEFAULT false CHECK (NOT verified OR processed_at IS NOT NULL),
+    PRIMARY KEY (org_id, id),
+    UNIQUE (org_id, source_id, delivery_id, body_digest, signature_header, event_type),
     FOREIGN KEY (org_id, source_id) REFERENCES source_connections (org_id, id)
 );
+CREATE UNIQUE INDEX webhook_verified_delivery ON webhook_deliveries (org_id, source_id, delivery_id) WHERE verified;
+CREATE UNIQUE INDEX webhook_verified_body ON webhook_deliveries (org_id, source_id, body_digest) WHERE verified;
+CREATE INDEX webhook_retention ON webhook_deliveries (org_id, processed_at, id) WHERE processed_at IS NOT NULL;
 
 CREATE TABLE operation_steps (
     org_id uuid NOT NULL,
@@ -1685,6 +1718,7 @@ CREATE TABLE receipt_inbox (
     PRIMARY KEY (org_id, id)
 );
 CREATE INDEX receipt_inbox_pending ON receipt_inbox (org_id, received_at, id) WHERE processed_at IS NULL;
+CREATE INDEX receipt_inbox_retention ON receipt_inbox (org_id, processed_at, id) WHERE processed_at IS NOT NULL;
 
 CREATE TABLE release_placement_states (
     org_id uuid NOT NULL,
@@ -1708,11 +1742,12 @@ CREATE TABLE trigger_observations (
     id uuid NOT NULL,
     source_id uuid NOT NULL,
     delivery_id uuid,
+    source_ref text NOT NULL CHECK (length(source_ref) BETWEEN 1 AND 255),
     observed_sha text NOT NULL CHECK (observed_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
     observed_at timestamptz NOT NULL,
     PRIMARY KEY (org_id, id),
-    FOREIGN KEY (org_id, source_id) REFERENCES source_connections (org_id, id),
-    FOREIGN KEY (org_id, source_id, delivery_id) REFERENCES webhook_deliveries (org_id, source_id, delivery_id)
+    UNIQUE (org_id, source_id, source_ref, observed_sha),
+    FOREIGN KEY (org_id, source_id) REFERENCES source_connections (org_id, id)
 );
 CREATE TABLE verified_builder_evidence (
     org_id uuid NOT NULL,
@@ -1750,6 +1785,8 @@ ALTER TABLE operations
         WHEN 'controller' THEN confirmed_revision_ref = authority_ref AND confirmed_revision_ref IS NOT NULL
             AND scope_kind = 'environment' AND trigger_ref IS NULL AND schedule_ref IS NULL AND action = 'reconcile'
         ELSE false END);
+CREATE UNIQUE INDEX operations_trigger_subject ON operations (org_id, trigger_ref, subject_id)
+    WHERE trigger_ref IS NOT NULL;
 ALTER TABLE revisions ADD COLUMN origin_operation_id uuid NOT NULL,
     ADD COLUMN origin_plan_id uuid NOT NULL,
     ADD COLUMN verified_build_ref uuid,
@@ -1778,19 +1815,30 @@ CREATE TABLE recovery_checkpoint_destinations (
     endpoint text NOT NULL,
     bucket text NOT NULL,
     org_id uuid NOT NULL,
-    credential_version_id uuid NOT NULL,
-    FOREIGN KEY (installation_id, org_id) REFERENCES organizations (installation_id, id),
-    FOREIGN KEY (org_id, credential_version_id) REFERENCES secret_versions (org_id, id)
+    verified_at timestamptz,
+    FOREIGN KEY (installation_id, org_id) REFERENCES organizations (installation_id, id)
 );
 
 -- 릴리스 명령의 v0.3 승격 전에는 이 내부 저장 계약만 둔다.
 CREATE TABLE release_command_runs (
     org_id uuid NOT NULL,
-    release_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    environment_id uuid NOT NULL,
+    application_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    placement_id uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    run_no generation_no NOT NULL,
     run_id uuid NOT NULL UNIQUE,
+    command_digest sha256_digest NOT NULL,
     idempotent boolean NOT NULL DEFAULT false,
-    PRIMARY KEY (org_id, release_id),
-    FOREIGN KEY (org_id, release_id) REFERENCES releases (org_id, id)
+    phase text NOT NULL DEFAULT 'Pending' CHECK (phase IN ('Pending', 'Succeeded', 'Failed', 'ResultUnknown')),
+    PRIMARY KEY (org_id, application_id, revision_id, run_no),
+    FOREIGN KEY (org_id, project_id, environment_id, application_id, revision_id)
+        REFERENCES revisions (org_id, project_id, environment_id, application_id, id),
+    FOREIGN KEY (org_id, project_id, environment_id, application_id, placement_id)
+        REFERENCES placements (org_id, project_id, environment_id, application_id, id),
+    FOREIGN KEY (org_id, operation_id) REFERENCES operations (org_id, id)
 );
 
 -- 탐색·업무 역할은 분리된 로그인에서 이 트랜잭션 문맥만 설정한다.
@@ -1921,9 +1969,34 @@ CREATE POLICY host_admin_insert ON host_reservations FOR INSERT TO codename_reco
 CREATE POLICY inbox_insert ON receipt_inbox FOR INSERT TO codename_gateway
     WITH CHECK (org_id = codename.tenant_org());
 CREATE POLICY inbox_mark_processed ON receipt_inbox AS RESTRICTIVE FOR UPDATE TO codename_worker
-    USING (processed_at IS NULL) WITH CHECK (processed_at IS NOT NULL);
+    USING (processed_at IS NULL) WITH CHECK (processed_at = now());
+CREATE POLICY inbox_retention ON receipt_inbox AS RESTRICTIVE FOR DELETE TO codename_worker
+    USING (processed_at < now() - interval '24 hours');
+CREATE POLICY webhook_mark_processed ON webhook_deliveries AS RESTRICTIVE FOR UPDATE TO codename_worker
+    USING (processed_at IS NULL) WITH CHECK (processed_at = now());
+CREATE POLICY webhook_retire ON webhook_deliveries AS RESTRICTIVE FOR DELETE TO codename_worker
+    USING (processed_at < now() - interval '7 days');
+CREATE POLICY tunnel_apply_insert ON tunnels AS RESTRICTIVE FOR INSERT TO codename_api
+    WITH CHECK (phase = 'Pending' AND delete_operation_id IS NULL);
+CREATE POLICY tunnel_finalize ON tunnels AS RESTRICTIVE FOR DELETE TO codename_api
+    USING (delete_operation_id IS NOT NULL AND phase = 'Deleted');
+CREATE POLICY route_finalize ON routes AS RESTRICTIVE FOR DELETE TO codename_api
+    USING (pending_change = 'delete' OR (pending_change IS NULL AND dns_mode = 'manual' AND exposure_mode = 'edge'));
+CREATE POLICY dns_retire ON dns_records AS RESTRICTIVE FOR DELETE TO codename_worker
+    USING (EXISTS (SELECT FROM routes
+        WHERE routes.org_id = dns_records.org_id AND routes.id = dns_records.route_id
+            AND routes.pending_operation_id IS NOT NULL));
+CREATE POLICY stage_plan_scope ON staged_secret_values AS RESTRICTIVE TO codename_api
+    USING (plan_id::text = current_setting('app.stage_plan_id', true))
+    WITH CHECK (plan_id::text = current_setting('app.stage_plan_id', true));
+CREATE POLICY stage_consume ON staged_secret_values AS RESTRICTIVE FOR UPDATE TO codename_api
+    USING (consumed_at IS NULL AND expires_at > now()) WITH CHECK (consumed_at = now());
+CREATE POLICY stage_retention ON staged_secret_values AS RESTRICTIVE FOR DELETE TO codename_worker
+    USING (consumed_at IS NULL AND expires_at <= now());
+CREATE POLICY history_lock_set ON installations AS RESTRICTIVE FOR UPDATE TO codename_signer
+    WITH CHECK (issuance_locked AND issuance_lock_reason = 'cp-history-regressed');
 GRANT INSERT (org_id, frame) ON receipt_inbox TO codename_gateway;
-GRANT SELECT, UPDATE (processed_at) ON receipt_inbox TO codename_worker;
+GRANT SELECT, UPDATE (processed_at), DELETE ON receipt_inbox TO codename_worker;
 GRANT SELECT ON receipt_inbox TO codename_signer;
 
 -- 전역 인덱스는 필요한 열뿐이며 DDL 소유권과 원격 DB 로그인을 부여하지 않는다.
@@ -1938,7 +2011,8 @@ GRANT SELECT ON installation_owners TO codename_api, codename_worker, codename_s
 GRANT INSERT ON installation_owners TO codename_api;
 GRANT SELECT ON installations TO codename_api, codename_worker, codename_signer, codename_recovery;
 GRANT UPDATE (bootstrapped_at) ON installations TO codename_api;
-GRANT UPDATE (trust_generation, issuance_locked, revocation_sequence, policy_generation) ON installations TO codename_recovery;
+GRANT UPDATE (issuance_locked, issuance_lock_reason) ON installations TO codename_signer;
+GRANT UPDATE (trust_generation, issuance_locked, issuance_lock_reason, revocation_sequence, policy_generation) ON installations TO codename_recovery;
 GRANT INSERT ON installations, trust_checkpoints, trust_keys TO codename_recovery;
 GRANT SELECT ON trust_checkpoints, trust_keys TO codename_worker, codename_signer, codename_recovery;
 GRANT INSERT ON installation_audit TO codename_api, codename_worker, codename_signer, codename_recovery;
@@ -1970,11 +2044,14 @@ GRANT INSERT ON confirmation_consumptions, mfa_consumptions TO codename_api;
 GRANT SELECT ON confirmation_consumptions, mfa_consumptions TO codename_worker, codename_signer;
 GRANT SELECT, INSERT, DELETE ON pending_ai_approval_slots TO codename_api;
 GRANT UPDATE (revoked_at) ON confirmation_tokens TO codename_api;
-GRANT INSERT ON change_plans, approvals, staged_secret_values, operations, operation_authorizations, outbox, audit_events, enrollments TO codename_api;
+GRANT INSERT ON change_plans, approvals, operations, operation_authorizations, outbox, audit_events, enrollments TO codename_api;
 GRANT UPDATE (phase) ON change_plans TO codename_api;
 GRANT UPDATE (phase, decided_at, decided_by, mfa_at, mfa_challenge_id) ON approvals TO codename_api;
 GRANT UPDATE (phase, generation, request_approved_by, request_approved_at) ON enrollments TO codename_api;
-GRANT SELECT (org_id, plan_id, id, request_mac, expires_at, consumed_at) ON staged_secret_values TO codename_api;
+GRANT SELECT (org_id, plan_id, id, key_id, ciphertext, request_mac, expires_at, consumed_at),
+    INSERT (org_id, plan_id, id, key_id, ciphertext, request_mac, expires_at),
+    UPDATE (consumed_at, key_id, ciphertext)
+    ON staged_secret_values TO codename_api;
 GRANT INSERT ON secret_payloads TO codename_api;
 
 GRANT SELECT ON organizations, memberships, project_grants, approvals, change_plans, domain_events TO codename_worker;
@@ -2000,14 +2077,14 @@ GRANT SELECT ON projects, environments, servers, clusters, cluster_bindings, tar
     placement_groups, placement_group_targets, placement_group_grants, build_pools, build_pool_members,
     cluster_namespace_reservations, services, service_volume_mounts, volume_claims, placements,
     host_reservations, provider_accounts, provider_zones, provider_tailnet_tags,
-    secret_refs, secret_versions, secret_payloads, staged_secret_values, notification_channels,
+    secret_refs, secret_versions, secret_payloads, notification_channels,
     tunnels, backup_destinations TO codename_worker;
 GRANT SELECT, INSERT ON operation_steps TO codename_worker;
 GRANT UPDATE (attempt, lease_holder, lease_fence, lease_expires_at, completed_at) ON operation_steps TO codename_worker;
 GRANT UPDATE (remote_id, observed_generation, phase, connector_count, last_checked_at) ON tunnels TO codename_worker;
 GRANT UPDATE (checked_at) ON backup_destinations TO codename_worker;
 GRANT UPDATE (isolation_degraded) ON servers TO codename_worker;
-GRANT UPDATE (consumed_at) ON staged_secret_values TO codename_worker;
+GRANT SELECT (org_id, plan_id, id, expires_at, consumed_at) ON staged_secret_values TO codename_worker;
 GRANT SELECT ON outbox TO codename_worker;
 GRANT UPDATE (published_at) ON outbox TO codename_worker;
 GRANT SELECT ON operation_steps, release_command_runs TO codename_api;
@@ -2027,21 +2104,22 @@ GRANT INSERT, UPDATE ON applications, routes, route_groups, projects, environmen
     provider_accounts, provider_zones, provider_tailnet_tags, secret_refs, secret_versions, notification_channels,
     source_connections, registry_accounts, backup_policies TO codename_api;
 GRANT INSERT (org_id, id, group_id, account_id, runtime, provider_type, connector_purpose, generation, phase),
-    UPDATE (group_id, account_id, runtime, provider_type, connector_purpose, generation, connector_version_id)
+    UPDATE (group_id, account_id, runtime, provider_type, connector_purpose, generation, connector_version_id, delete_operation_id)
     ON tunnels TO codename_api;
 GRANT INSERT (org_id, id, installation_id, name, endpoint, bucket, prefix, credential_version_id, credential_purpose, generation),
     UPDATE (name, endpoint, bucket, prefix, credential_version_id, credential_purpose, generation)
     ON backup_destinations TO codename_api;
 GRANT SELECT (org_id, route_id, host), INSERT, DELETE ON host_reservations TO codename_api;
-GRANT DELETE ON routes, route_groups TO codename_api;
+GRANT DELETE ON tunnels, routes, route_groups TO codename_api;
 GRANT SELECT, INSERT ON releases TO codename_api;
 GRANT SELECT ON releases, routes, route_groups TO codename_worker;
 GRANT UPDATE (active_revision_id, previous_healthy_revision_id, observed_generation, phase) ON releases TO codename_worker;
 GRANT UPDATE (observed_generation, last_probe_at, certificate_expires_at, tls_termination) ON routes TO codename_worker;
 GRANT INSERT ON revisions, revision_artifacts, revision_secrets, enrollment_decisions, trigger_observations,
     scheduled_actions, revocations TO codename_api;
+GRANT SELECT (org_id, id, source_id, source_ref, observed_sha) ON trigger_observations TO codename_api;
 GRANT INSERT (org_id, source_id, delivery_id, event_type, raw_body, signature_header) ON webhook_deliveries TO codename_api;
-GRANT UPDATE (processed_at) ON webhook_deliveries TO codename_worker;
+GRANT UPDATE (processed_at, verified), DELETE ON webhook_deliveries TO codename_worker;
 GRANT SELECT ON enrollment_decisions, trigger_observations, scheduled_actions, source_connections, backup_policies,
     revisions, revision_artifacts, revision_secrets, applications, release_placements, release_placement_states,
     revocations, work_receipts, resource_observations TO codename_signer;
@@ -2067,38 +2145,40 @@ GRANT SELECT, INSERT ON recovery_checkpoint_entries TO codename_signer, codename
 GRANT SELECT, INSERT, UPDATE ON recovery_checkpoint_destinations TO codename_recovery;
 GRANT SELECT ON recovery_checkpoint_destinations TO codename_worker, codename_signer;
 GRANT SELECT ON release_placement_states TO codename_api;
-GRANT SELECT, INSERT, UPDATE ON release_placement_states, release_command_runs TO codename_worker;
+GRANT SELECT, INSERT, UPDATE ON release_placement_states TO codename_worker;
+GRANT SELECT, INSERT, UPDATE (phase) ON release_command_runs TO codename_worker;
 GRANT SELECT ON operation_authorizations TO codename_worker, codename_signer;
 GRANT SELECT, UPDATE (protected_until) ON artifact_submissions TO codename_worker;
 GRANT SELECT ON agent_certificates TO codename_worker;
 
-GRANT DELETE ON staged_secret_values, outbox, logs, log_gaps, dns_records,
-    cluster_namespace_reservations TO codename_worker;
+GRANT DELETE ON staged_secret_values, outbox, logs, log_gaps, dns_records TO codename_worker;
 GRANT INSERT ON audit_events TO codename_signer;
 GRANT USAGE ON SEQUENCE logs_id_seq TO codename_worker;
 GRANT USAGE ON SEQUENCE audit_events_id_seq TO codename_api, codename_worker, codename_signer, codename_recovery;
 
 GRANT SELECT (id, policy_generation, ai_write_disabled, operation_acceptance_sequence) ON organizations TO codename_signer;
-GRANT SELECT (org_id, id, policy_generation) ON environments TO codename_signer;
-GRANT SELECT (org_id, id, actor_kind, actor_id, project_id, environment_id, action, subject_id, plan_digest, input_digest,
+GRANT SELECT (org_id, project_id, id, protected, mutable_keys, confirmation_risks, generation, policy_generation)
+    ON environments TO codename_signer;
+GRANT SELECT (org_id, id, project_id, environment_id, application_id, revision_id, generation) ON releases TO codename_signer;
+GRANT SELECT (org_id, id, actor_kind, actor_id, project_id, environment_id, action, subject_id, subject_name, plan_digest, input_digest,
     typed_input, base_policy_generation, trust_generation, phase, expires_at)
     ON change_plans TO codename_signer;
 GRANT SELECT (org_id, id, plan_id, plan_digest, actor_id, project_id, environment_id, subject_kind, subject_id, action,
-    scope_kind, policy_generation, trust_generation, phase, cancel_requested_at, authority, authority_ref, trigger_ref, schedule_ref,
+    scope_kind, policy_generation, trust_generation, phase, cancel_requested_at, release_id, authority, authority_ref, trigger_ref, schedule_ref,
     confirmed_revision_ref)
     ON operations TO codename_signer;
 GRANT SELECT ON agents, operation_steps, step_signing_intents, resource_fences, agent_certificates, signed_envelopes TO codename_signer;
--- 독립 검증은 이 선언·관측 열에서 다시 계산한다. 공급자 비밀과 인증 MAC은 포함하지 않는다.
+-- 선언과 스코프를 다시 계산하고, 실행 결과는 노드 서명으로 확인한다.
 GRANT SELECT (org_id, id, project_id, environment_id, application_id, service_id, host, port_name,
-    exposure_mode, dns_mode, routing_mode, tls_termination, selected_group_id, tunnel_id, account_id,
-    approved_origin_addresses, route_generation, observed_generation) ON routes TO codename_signer;
+    exposure_mode, dns_mode, routing_mode, selected_group_id, tunnel_id, account_id,
+    approved_origin_addresses, route_generation, pending_operation_id, pending_change) ON routes TO codename_signer;
 GRANT SELECT (org_id, project_id, environment_id, route_id, group_id) ON route_groups TO codename_signer;
 GRANT SELECT (org_id, id, project_id, environment_id, application_id, service_id, group_id, desired_replicas,
     max_per_server, server_pin, generation) ON placements TO codename_signer;
 GRANT SELECT (org_id, id, project_id, environment_id, application_id, placement_id, group_id, slot,
-    server_id, target_id, reservation_id, retired_at) ON assignments TO codename_signer;
+    server_id, target_id, reservation_id) ON assignments TO codename_signer;
 GRANT SELECT (org_id, id, runtime, server_id, cluster_id, generation, capabilities) ON targets TO codename_signer;
-GRANT SELECT (org_id, id, roles, network_provider, generation, isolation_degraded, decommissioned_at) ON servers TO codename_signer;
+GRANT SELECT (org_id, id, roles, network_provider, generation, decommissioned_at) ON servers TO codename_signer;
 GRANT SELECT (org_id, id, runtime, edge_server_id, generation) ON placement_groups TO codename_signer;
 GRANT SELECT (org_id, group_id, target_id, runtime) ON placement_group_targets TO codename_signer;
 GRANT SELECT (org_id, project_id, environment_id, group_id) ON placement_group_grants TO codename_signer;
@@ -2110,8 +2190,8 @@ GRANT SELECT (org_id, project_id, environment_id, application_id, service_id, cl
 GRANT SELECT (org_id, id, project_id, environment_id, secret_key, generation, delivery_mode, needs_review, archived_at)
     ON secret_refs TO codename_signer;
 GRANT SELECT (org_id, id, secret_id, version_no, purpose, revoked_at) ON secret_versions TO codename_signer;
-GRANT SELECT (org_id, id, group_id, account_id, runtime, provider_type, remote_id, connector_version_id, connector_purpose,
-    generation, observed_generation, phase) ON tunnels TO codename_signer;
+GRANT SELECT (org_id, id, group_id, account_id, runtime, provider_type, connector_version_id, connector_purpose,
+    generation, delete_operation_id) ON tunnels TO codename_signer;
 GRANT SELECT (org_id, id, architecture, max_concurrent, generation) ON build_pools TO codename_signer;
 GRANT SELECT (org_id, pool_id, server_id) ON build_pool_members TO codename_signer;
 GRANT SELECT (org_id, id, origin, repository, pull_version_id, push_version_id, generation)

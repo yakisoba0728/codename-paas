@@ -18,6 +18,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var roles = []string{"migrator", "api", "worker", "gateway", "signer", "recovery"}
@@ -31,7 +32,8 @@ func TestPostgresMigrations(t *testing.T) {
 	checkRoundTrip(t, ctx, admin, root, dsns["migrator"])
 	runBoundaries(t, ctx, admin, dsns)
 	checkRegistry(t, ctx, admin)
-	checkAdapter(t, ctx, root, dsns)
+	checkAdapter(t, ctx, dsns)
+	runLifecycle(t, ctx, admin, dsns)
 }
 
 func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN string) map[string]string {
@@ -83,7 +85,7 @@ func checkRoundTrip(t *testing.T, ctx context.Context, admin *pgx.Conn, root, mi
 		WHERE nspname = 'codename' AND relkind = 'r'`
 	var counts [3][2]int
 	for i, step := range []string{"up", "down", "up"} {
-		run(t, ctx, root, os.Getenv("CN_TEST_GOOSE"), "-env", envfile, "-dir", "db/migrations",
+		run(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", envfile, "-dir", filepath.Join(root, "db/migrations"),
 			"-table", "codename_migrations.goose_db_version", "-timeout", "30s", step)
 		require(t, admin.QueryRow(ctx, catalog).Scan(&counts[i][0], &counts[i][1]))
 	}
@@ -91,32 +93,6 @@ func checkRoundTrip(t *testing.T, ctx context.Context, admin *pgx.Conn, root, mi
 		t.Fatalf("unexpected migration catalog counts: %v", counts)
 	}
 	t.Logf("PostgreSQL 18.7 Up/Down/Up: %d → %d → %d", counts[0][0], counts[1][0], counts[2][0])
-}
-
-func runBoundaries(t *testing.T, ctx context.Context, admin *pgx.Conn, dsns map[string]string) {
-	t.Helper()
-	seed := read(t, "testdata/seed.sql")
-	start, value, found := strings.Cut(seed, "\n\\set d32 '''\\\\x")
-	digest, rest, terminated := strings.Cut(value, "'''\n")
-	if !found || !terminated || len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
-		t.Fatal("invalid d32 fixture directive")
-	}
-	execute(t, ctx, admin, start+"\n"+strings.ReplaceAll(rest, ":d32", "decode('"+digest+"', 'hex')"))
-
-	groups := strings.Split(read(t, "testdata/db-boundaries.sql"), "\n\\connect - ")
-	execute(t, ctx, admin, groups[0])
-	for _, group := range groups[1:] {
-		login, statements, _ := strings.Cut(group, "\n")
-		role := strings.TrimSuffix(login, "_login")
-		dsn := dsns[role]
-		if dsn == "" || login != role+"_login" || role == "migrator" {
-			t.Fatalf("invalid fixture login %q", login)
-		}
-		session := connect(t, ctx, dsn)
-		execute(t, ctx, session, statements)
-		require(t, session.Close(ctx))
-	}
-	t.Log("D-059 actual role logins passed")
 }
 
 func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
@@ -137,7 +113,7 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 	t.Log("catalog rights registry matches")
 }
 
-func checkAdapter(t *testing.T, ctx context.Context, root string, dsns map[string]string) {
+func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string) {
 	t.Helper()
 	roleDSNs := make(map[string]string, len(dsns))
 	for _, role := range roles[1:] {
@@ -147,13 +123,18 @@ func checkAdapter(t *testing.T, ctx context.Context, root string, dsns map[strin
 	require(t, err)
 	config := filepath.Join(t.TempDir(), "roles.json")
 	require(t, os.WriteFile(config, data, 0600))
-	run(t, ctx, root, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), "-test.v",
+	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), "-test.v",
 		"-test.coverprofile="+os.Getenv("CN_TEST_PG_COVERPROFILE"), "-postgres-fixture="+config)
 }
 
 func connect(t *testing.T, ctx context.Context, dsn string) *pgx.Conn {
 	t.Helper()
-	conn, err := pgx.Connect(ctx, dsn)
+	config, err := pgx.ParseConfig(dsn)
+	require(t, err)
+	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
+		t.Log(notice.Message)
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		t.Fatal("fixture login failed")
 	}
@@ -180,16 +161,16 @@ func read(t *testing.T, path string) string {
 	return string(data)
 }
 
-func run(t *testing.T, ctx context.Context, root, program string, args ...string) {
+func run(t *testing.T, ctx context.Context, program string, args ...string) {
 	t.Helper()
 	binary, err := execargv.Approve(execargv.Policy{
-		Path: program, Directory: root, Timeout: time.Minute, MaxOutput: 1 << 20,
+		Path: program, Directory: filepath.Dir(program), Timeout: time.Minute, MaxOutput: 1 << 20,
 		AllowArgs: func(candidate []string) bool { return slices.Equal(candidate, args) },
 	})
 	require(t, err)
 	output, err := binary.Run(ctx, nil, args...)
-	require(t, err)
 	t.Log(strings.TrimSpace(string(output.Stdout) + string(output.Stderr)))
+	require(t, err)
 }
 
 func require(t *testing.T, err error) {

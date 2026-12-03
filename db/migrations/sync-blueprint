@@ -13,14 +13,18 @@ verify=test/integration/postgres/testdata
 qa_seed="$blueprint/../../review/qa-scripts/qa4/pg/seed.sql"
 sources=("$blueprint/schema/roles.sql" "$blueprint/schema/0001_init.sql" "$qa_seed")
 targets=(db/roles.sql db/migrations/0001_init.sql "$verify/seed.sql")
-for fixture in db-boundaries.sql db-registry.sql db-registry.tsv; do
+for fixture in seed2.sql seed3.sql seed4.sql; do
+    sources+=("$blueprint/../../review/qa-scripts/qa4-r3/pg/$fixture")
+    targets+=("$verify/$fixture")
+done
+for fixture in db-boundaries.sql db-lifecycle.sql db-registry.sql db-registry.tsv; do
     sources+=("$blueprint/verification/$fixture")
     targets+=("$verify/$fixture")
 done
 
 for source in "${sources[@]}"; do
     if [[ ! -r "$source" ]]; then
-        printf '청사진 원천을 읽을 수 없습니다. %s\n' "$source" >&2
+        printf '청사진 원천을 읽을 수 없습니다. %s\nBLUEPRINT_DIR에 final/blueprint 경로를 지정하고 같은 프로젝트의 review/ 픽스처를 제공하세요.\n' "$source" >&2
         exit 1
     fi
 done

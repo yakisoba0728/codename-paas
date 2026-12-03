@@ -275,6 +275,14 @@ func TestWorkStoreInboxAndAcknowledgementDeadline(t *testing.T) {
 		}
 	}
 
+	_, err = gateway.PruneReceiptInbox(ctx, n.OrganizationID)
+	wantError(t, err, ErrTenantScope)
+	removed, err := store.PruneReceiptInbox(ctx, n.OrganizationID)
+	requireOK(t, err)
+	if removed != 0 {
+		t.Fatalf("pruned %d fresh receipt frames", removed)
+	}
+
 	n = operationFixture(t, 3, false)
 	insertFixtureStep(t, ctx, store, n, true)
 	fence, err = store.Acquire(ctx, fixtureStepKey(n))

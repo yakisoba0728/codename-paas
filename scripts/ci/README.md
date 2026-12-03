@@ -13,3 +13,5 @@ Go 1.27.4, Bash, Python 3, Git, GCC(race 시험), flock이 필요하다. `make c
 `*.lab.json`은 실행 시간, 핀 이미지, 필수 시험 결과 및 실행 라벨로 조회한 잔여 개수를 기록한다. Docker에서는 cgroup 익명 RSS, CPU 사용 시간·표본 간 최대 사용률, 쓰기 계층·볼륨 크기 표본의 최댓값을 보존한다. 공용 k3s에서는 시험 프로세스 자원과 임시 디스크 피크를 잰다. 세 랩의 Go 시험 이벤트와 프로세스 계측 원본도 같은 디렉터리에 남긴다. 시험 skip, 환경·계측 실패, 잔여 자원은 모두 회차 실패다.
 
 CI는 Runquill 일회용 러너에서 돈다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. 각 워크플로는 실행마다 고유한 `runquill-{run_id}-{attempt}-gates` 라벨을 쓰고, 공통 단계는 `.github/actions/ci-round`에 둔다.
+
+PostgreSQL 원천 비교는 기본으로 체크아웃 옆의 `../final/blueprint`와 같은 프로젝트의 `review/qa-scripts/`를 읽는다. Runquill에서 다른 위치에 설계 프로젝트를 제공하면 저장소 변수 `BLUEPRINT_DIR`에 러너의 `final/blueprint` 절대 경로를 지정한다. 원천 파일이 없거나 이관본과 다르면 게이트가 실패한다.

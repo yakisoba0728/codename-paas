@@ -57,6 +57,20 @@ func (store *Store) WithReceipt(ctx context.Context, scope ports.TenantScope, pr
 	return processed && err == nil, err
 }
 
+// PruneReceiptInbox removes one batch of expired raw frames in a separate organization transaction.
+func (store *Store) PruneReceiptInbox(ctx context.Context, org ports.ID) (int64, error) {
+	var removed int64
+	err := store.inWorkerTx(ctx, org, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		var err error
+		removed, err = q.DeleteExpiredReceiptFrames(ctx, postgresID(org))
+		return databaseError("could not prune receipt inbox", err)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return removed, nil
+}
+
 func finishInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbox pgtype.UUID, processErr error) error {
 	if processErr != nil {
 		if !errors.Is(processErr, errcode.AGENT003) {

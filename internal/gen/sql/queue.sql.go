@@ -60,6 +60,26 @@ func (q *Queries) BindWorkerScope(ctx context.Context, arg BindWorkerScopeParams
 	return err
 }
 
+const deleteExpiredReceiptFrames = `-- name: DeleteExpiredReceiptFrames :execrows
+WITH expired AS (
+    SELECT candidate.org_id, candidate.id FROM receipt_inbox AS candidate
+    WHERE candidate.org_id = $1 AND candidate.processed_at < now() - interval '24 hours'
+    ORDER BY candidate.processed_at, candidate.id LIMIT 64
+)
+DELETE FROM receipt_inbox AS inbox
+USING expired
+WHERE (inbox.org_id, inbox.id) = (expired.org_id, expired.id)
+`
+
+// Row locks in the selection would apply the UPDATE policy, which hides processed frames.
+func (q *Queries) DeleteExpiredReceiptFrames(ctx context.Context, orgID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredReceiptFrames, orgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertReceiptFrame = `-- name: InsertReceiptFrame :exec
 INSERT INTO receipt_inbox (org_id, frame) VALUES ($1, $2)
 `
@@ -151,7 +171,7 @@ func (q *Queries) LockReceiptFrame(ctx context.Context, orgID pgtype.UUID) (Lock
 }
 
 const markReceiptProcessed = `-- name: MarkReceiptProcessed :execrows
-UPDATE receipt_inbox SET processed_at = GREATEST(clock_timestamp(), received_at)
+UPDATE receipt_inbox SET processed_at = now()
 WHERE org_id = $1 AND id = $2 AND processed_at IS NULL
 `
 
