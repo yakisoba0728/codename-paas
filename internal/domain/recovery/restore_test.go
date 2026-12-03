@@ -1,18 +1,17 @@
-package backup_test
+package recovery_test
 
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/domain/trust"
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
-	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 var operator = work.ID{9, 8, 7}
@@ -86,20 +85,15 @@ func (l localAuthority) Authorize(_ context.Context, _ work.ID, step recovery.St
 }
 
 func (l localAuthority) SignTransition(_ context.Context, req recovery.FenceRequest) ([]byte, error) {
-	manifest := work.Digest{42}
-	transition := &agentv1.TrustTransition{
-		InstallationId: req.Installation.String(), PreviousGeneration: uint64(req.Previous), TrustGeneration: uint64(req.Next),
-		TrustManifestDigest: manifest[:], KeyId: "recovery-key",
-	}
-	input, err := workcodec.SigningInput(transition)
+	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
-	transition.Signature, err = l.sign(input)
+	signature, err := l.sign(body)
 	if err != nil {
 		return nil, err
 	}
-	return workcodec.Canonical(transition)
+	return append(signature, body...), nil
 }
 
 func TestRecoveryFencesOldGenerationAfterCheckpointReplay(t *testing.T) {
@@ -161,11 +155,13 @@ func completeRecovery(t *testing.T, service *recovery.Recovery, store *recoveryS
 	requireError(t, store.state.WriterState().Check(4), trust.ErrDenied)
 	requireError(t, store.state.WriterState().Check(5), trust.ErrHistoryRegressed)
 	requireError(t, service.Unlock(ctx, installation), recovery.ErrRestore)
-	var proof agentv1.TrustTransition
-	must(t, workcodec.Decode(store.proof, &proof))
-	input, err := workcodec.SigningInput(&proof)
-	must(t, err)
-	if proof.PreviousGeneration != 4 || proof.TrustGeneration != 5 || !ed25519.Verify(key, input, proof.Signature) {
+	var proof recovery.FenceRequest
+	if len(store.proof) <= ed25519.SignatureSize {
+		t.Fatal("missing signed transition")
+	}
+	signature, body := store.proof[:ed25519.SignatureSize], store.proof[ed25519.SignatureSize:]
+	must(t, json.Unmarshal(body, &proof))
+	if proof.Previous != 4 || proof.Next != 5 || !ed25519.Verify(key, body, signature) {
 		t.Fatal("invalid recovery-signed trust transition")
 	}
 	must(t, service.ConfirmAdministrator(ctx, installation))

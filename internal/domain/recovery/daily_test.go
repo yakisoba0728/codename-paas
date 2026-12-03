@@ -1,4 +1,4 @@
-package backup_test
+package recovery_test
 
 import (
 	"testing"

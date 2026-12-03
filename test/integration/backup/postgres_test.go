@@ -14,7 +14,6 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/domain/trust"
-	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
@@ -29,7 +28,8 @@ func TestPostgresBackupRestore(t *testing.T) {
 	must(t, err)
 	dir := privateDir(t)
 	source, targetDSN := toolsFor(t, dir, dsn)
-	archive, err := backup.NewArchive(memoryObjects{}, dir, 16*backup.ObjectSize)
+	archiveObjects := memoryObjects{}
+	archive, err := backup.NewArchive(archiveObjects, dir, 16*backup.ObjectSize)
 	must(t, err)
 	recipient, identity, err := backup.GenerateRecoveryKey()
 	must(t, err)
@@ -55,24 +55,22 @@ func TestPostgresBackupRestore(t *testing.T) {
 
 	files, err := backup.NewLocalWatermarks(dir)
 	must(t, err)
-	must(t, recovery.RecordCommitted(ctx, files, "api", history(4, 23, recovery.Head{})))
-	restored := history(work.Generation(generation), uint64(accepted), recovery.Head{})
+	must(t, recovery.RecordCommitted(ctx, files, "api", history(4, 23)))
+	restored := history(work.Generation(generation), uint64(accepted))
 	regression, err := recovery.CheckHistory(ctx, files, "api", restored, recovery.Head{})
 	if !errors.Is(err, trust.ErrHistoryRegressed) {
 		t.Fatalf("older restored database was not held: %v", err)
 	}
 	state, err := recovery.LockedState(restored, 4)
 	must(t, err)
-	store := &recoveryStore{state: state}
-	must(t, recovery.HoldDetected(ctx, store, regression))
-	if store.hold != (model.PhaseChange{Phase: model.OperationHeld, Reason: model.ReasonCPHistoryRegressed}) {
-		t.Fatalf("held operation status = %v", store.hold)
+	if regression.Source != recovery.LocalWatermark || state.Floor != 4 {
+		t.Fatalf("restored database did not preserve independent history floor: %v", state)
 	}
-	service, err := recovery.New(store, localAuthority{sign: sign})
-	must(t, err)
-	requireError(t, service.Replay(ctx, installation, recovery.Head{}, nil, key), recovery.ErrCheckpoint)
-	must(t, service.BreakGlass(ctx, installation, "checkpoint unavailable in fixture"))
-	completeRecovery(t, service, store, key)
+	requireError(t, state.WriterState().Check(2), trust.ErrHistoryRegressed)
+	objects := archiveObjects
+	object := objects["archives/"+m.Digest.String()+"/0"]
+	object[len(object)-1] ^= 1
+	requireError(t, archive.Restore(ctx, m, installation, key, identity, target), backup.ErrIntegrity)
 }
 
 func toolsFor(t *testing.T, dir, dsn string) (*backup.Postgres, func() (*backup.Postgres, string)) {
@@ -96,5 +94,26 @@ func toolsFor(t *testing.T, dir, dsn string) (*backup.Postgres, func() (*backup.
 		p := newTool()
 		local.User = url.UserPassword(user, password)
 		return p, local.String()
+	}
+}
+
+func history(generation work.Generation, accepted uint64) recovery.History {
+	return recovery.History{
+		Installation: installation, Generation: generation,
+		Organizations: map[work.ID]recovery.OrganizationFloor{{4, 5, 6}: {Accepted: accepted}},
+	}
+}
+
+func privateDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	must(t, os.Chmod(dir, 0o700))
+	return dir
+}
+
+func requireError(t *testing.T, got, want error) {
+	t.Helper()
+	if !errors.Is(got, want) {
+		t.Fatalf("error = %v, want %v", got, want)
 	}
 }
