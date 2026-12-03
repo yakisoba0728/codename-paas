@@ -331,6 +331,9 @@ func consumeApproval(ctx context.Context, rows Rows, plan model.ChangePlan, id w
 	if err != nil {
 		return err
 	}
+	if id == (work.ID{}) {
+		id = approval.ID
+	}
 	if approval.ID != id || id == (work.ID{}) || approval.PlanID != plan.ID || approval.Digest != plan.Digest ||
 		approval.Receipt.ChallengeID == (model.ChallengeID{}) || approval.Decider == (model.SubjectID{}) || approval.Denied ||
 		approval.Consumed || !approval.ExpiresAt.After(now) || plan.Phase != model.PlanReady {

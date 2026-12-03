@@ -223,14 +223,7 @@ func (w *wire) listTools() map[string]toolDescription {
 
 func TestStdioCatalog(t *testing.T) {
 	spec := specJSON(t)
-	raw, err := os.ReadFile("../testdata/catalog.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var catalog []catalogEntry
-	if err := json.Unmarshal(raw, &catalog); err != nil {
-		t.Fatal(err)
-	}
+	catalog := readCatalog(t)
 	api := newAPI(t, func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("목록에서 REST 요청 발생")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -239,27 +232,53 @@ func TestStdioCatalog(t *testing.T) {
 		checkCatalog(t, start(t, spec, api, nil), catalogNames(catalog, []string{"read", "deploy"}))
 	})
 	t.Run("전체", func(t *testing.T) {
-		sets := []string{"read", "deploy", "config", "routes", "servers", "backups"}
-		expected := catalogNames(catalog, sets)
-		if len(expected) != 98 {
-			t.Fatalf("전체 도구 수: %d", len(expected))
+		expected := catalogNames(catalog, allSets)
+		if len(expected) != 64 {
+			t.Fatalf("전체 읽기 도구 수: %d", len(expected))
 		}
-		checkCatalog(t, start(t, spec, api, sets), expected)
+		checkCatalog(t, start(t, spec, api, allSets), expected)
 	})
 }
 
+var allSets = []string{"read", "deploy", "config", "routes", "servers", "backups"}
+
 type catalogEntry = struct {
-	MCP struct {
+	Risk string
+	MCP  struct {
 		Exposure, Name string
 		Toolset        []string
 	}
 }
 
+func readCatalog(t *testing.T) []catalogEntry {
+	t.Helper()
+	raw, err := os.ReadFile("../testdata/catalog.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog []catalogEntry
+	if err := json.Unmarshal(raw, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	return catalog
+}
+
+// D-063 4: the alpha exposes read tools only.
 func catalogNames(catalog []catalogEntry, sets []string) []string {
 	var names []string
 	for _, op := range catalog {
-		if op.MCP.Exposure == "tool" && op.MCP.Name != "secret_set" &&
+		if op.MCP.Exposure == "tool" && op.Risk == "read" &&
 			slices.ContainsFunc(op.MCP.Toolset, func(set string) bool { return slices.Contains(sets, set) }) {
+			names = append(names, op.MCP.Name)
+		}
+	}
+	return names
+}
+
+func writeToolNames(catalog []catalogEntry) []string {
+	var names []string
+	for _, op := range catalog {
+		if op.MCP.Exposure == "tool" && op.Risk != "read" {
 			names = append(names, op.MCP.Name)
 		}
 	}
@@ -278,13 +297,14 @@ func checkCatalog(t *testing.T, w *wire, names []string) {
 			t.Errorf("도구 누락: %s", name)
 		}
 	}
-	apply := tools["plan_apply"]
-	if !apply.Annotations.DestructiveHint || apply.Annotations.ReadOnlyHint || len(apply.InputSchema.Properties) != 3 {
-		t.Errorf("적용 입력/주석: %+v", apply)
-	}
-	for _, name := range []string{"planId", "If-Match", "Idempotency-Key"} {
-		if apply.InputSchema.Properties[name] == nil {
-			t.Errorf("적용 입력 누락: %s", name)
+	for name, tool := range tools {
+		if !tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint {
+			t.Errorf("읽기 전용 주석 누락: %s", name)
+		}
+		for _, field := range []string{"scope", "Codename-Step-Up", "Codename-Confirmation", "follow"} {
+			if tool.InputSchema.Properties[field] != nil {
+				t.Errorf("%s 입력에 서버 파생·사람 전용 필드 %s", name, field)
+			}
 		}
 	}
 	logs := tools["app_logs"]

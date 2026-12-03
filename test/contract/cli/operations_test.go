@@ -262,3 +262,39 @@ func checkInlineApply(t *testing.T, r *http.Request, digest string, applyKey *at
 		t.Error("apply changed its idempotency key on retry")
 	}
 }
+
+func TestRequestBodyIsForwardedVerbatim(t *testing.T) {
+	const input = `{"unknownField":true}`
+	var received atomic.Value
+	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		received.Store(string(body))
+		respond(w, 422, `{"type":"about:blank","title":"invalid","status":422,"code":"E-REQ-006","requestId":"`+requestID+`","retryable":false}`)
+	}, map[string]string{})
+	options.Stdin = strings.NewReader(input)
+	got := invoke(t, options, "app", "delete", "--org-id", orgID, "--project-id", projectID, "--environment-id", envID,
+		"--app-id", appID, "--from-stdin", "-o", "json")
+	if got.status == 0 || received.Load() != input {
+		t.Fatalf("stdin 본문이 그대로 전달되지 않음: %q, %+v", received.Load(), got)
+	}
+}
+
+func TestAIDisableKillSwitch(t *testing.T) {
+	const input, output = `{"baseGeneration":3}`, `{"disabled":true,"policyGeneration":4}`
+	var calls atomic.Int32
+	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Method != "POST" || r.URL.Path != "/api/v1/organizations/"+orgID+"/ai/disable" || string(body) != input ||
+			r.Header.Get("Idempotency-Key") != "synthetic-kill-switch" || r.Header.Get("Codename-Step-Up") != "" {
+			t.Errorf("킬 스위치 요청: %s %s %q", r.Method, r.URL.Path, body)
+		}
+		calls.Add(1)
+		respond(w, 200, output)
+	}, map[string]string{})
+	options.Stdin = strings.NewReader(input)
+	got := invoke(t, options, "ai", "disable", "--org-id", orgID, "--from-stdin", "--idempotency-key", "synthetic-kill-switch", "-o", "json")
+	requireStatus(t, got, 0)
+	if !jsonEqual(got.out, output) || calls.Load() != 1 {
+		t.Fatalf("킬 스위치 결과: %+v", got)
+	}
+}

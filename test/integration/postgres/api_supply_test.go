@@ -46,6 +46,7 @@ type supplyFixture struct {
 	auth                                                              *identity.Service
 	clock                                                             *testClock
 	bearer                                                            string
+	approver                                                          *planApprover
 	orgPath, envPath                                                  string
 	installation, other, project, environment, app, builder, registry work.ID
 }
@@ -71,6 +72,7 @@ func TestPostgresSupplyREST(t *testing.T) {
 	t.Run("Source", f.checkSupplySource)
 	t.Run("Artifact", f.checkSupplyArtifact)
 	t.Run("Secret", f.checkSupplySecret)
+	t.Run("SecretSelfApproval", f.checkSecretSelfApproval)
 	t.Run("AISecret", f.checkAISecret)
 	t.Run("PrivateArtifact", func(t *testing.T) {
 		if private == nil {
@@ -167,6 +169,10 @@ VALUES ($1,'local','standard',$2)`, f.installation.String(), f.origin)
 	}, 200, &issued)
 	f.bearer = issued.SessionToken
 	f.seedSupply(t)
+	f.approver = addPlanApprover(t, &f.apiFixture, admin, f.installation, data[:])
+	f.step++
+	f.clock.now = time.Unix(f.step*30, 0)
+	f.approver.login(t, &f.apiFixture, f.step)
 	return f
 }
 
@@ -487,10 +493,20 @@ func (f *supplyFixture) checkSupplySecret(t *testing.T) {
 	f.assertSecretAbsent(t, planID, canary, create.body, rejected.body, read.body, list.body, showPlan.body, logs.Bytes())
 }
 
+// approveSecret has the second human approve: whoever created the plan never approves it (R6AB-001).
 func (f *supplyFixture) approveSecret(t *testing.T, plan server.ChangePlan) work.ID {
 	t.Helper()
+	id, intent := f.secretApproval(t, plan)
+	proof := f.stepUpAs(t, f.approver.token, f.approver.totpKey, intent)
+	f.callHeaders(t, false, "POST", f.orgPath+"/approvals/"+id.String()+"/approve", f.approver.token, map[string]string{},
+		map[string]string{"Idempotency-Key": rand.Text(), "If-Match": `"` + plan.Status.Digest + `"`, "Codename-Step-Up": proof}, 200, &server.Approval{})
+	return id
+}
+
+func (f *supplyFixture) secretApproval(t *testing.T, plan server.ChangePlan) (work.ID, ports.ActionIntent) {
+	t.Helper()
 	var page server.ApprovalPage
-	f.call(t, false, "GET", f.orgPath+"/approvals", f.bearer, nil, 200, &page)
+	f.call(t, false, "GET", f.orgPath+"/approvals", f.approver.token, nil, 200, &page)
 	for _, entry := range page.Items {
 		if entry.Spec.PlanRef != plan.Metadata.Uid {
 			continue
@@ -501,13 +517,54 @@ func (f *supplyFixture) approveSecret(t *testing.T, plan server.ChangePlan) work
 		intent, err := plans.ApprovalIntent(model.ScopeRef{InstallationID: f.installation, OrganizationID: f.org},
 			[]plans.ApprovalItem{{ID: id, PlanID: model.PlanID(plan.Metadata.Uid), Digest: digest}}, false)
 		require(t, err)
-		proof := f.supplyStepUp(t, intent)
-		f.callHeaders(t, false, "POST", f.orgPath+"/approvals/"+id.String()+"/approve", f.bearer, map[string]string{},
-			map[string]string{"Idempotency-Key": rand.Text(), "If-Match": plans.ETag(digest), "Codename-Step-Up": proof}, 200, &server.Approval{})
-		return id
+		return id, intent
 	}
 	t.Fatal("approval list did not include the secret plan")
-	return work.ID{}
+	return work.ID{}, ports.ActionIntent{}
+}
+
+// R6AB-001: one human working alone cannot approve their own secret plan, even with a fresh step-up
+// proof. Nothing changes until a second human approves; the creator then applies without approvalRef.
+// Run alone: go test -tags=integration -run 'TestPostgresSupplyREST/SecretSelfApproval' ./test/integration/postgres
+func (f *supplyFixture) checkSecretSelfApproval(t *testing.T) {
+	var plan server.ChangePlan
+	f.callHeaders(t, false, "POST", f.orgPath+"/secret-refs/value/plan", f.bearer,
+		server.ScopedSecretValuePlan{Key: "SELF_APPROVAL", Purpose: "runtime", Value: new("self-approval-marker")},
+		map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)
+	if plan.Status == nil || plan.Status.Phase != server.ChangePlanStatusPhaseAwaitingApproval {
+		t.Fatal("the human secret plan was not gated by approval")
+	}
+	planPath := "/api/v1/change-plans/" + plan.Metadata.Uid.String()
+	var problem struct{ Code string }
+	if f.callHeaders(t, false, "POST", planPath+"/apply", f.bearer, map[string]string{}, applyTag(plan), 403, &problem); problem.Code != "E-APPROVAL-001" {
+		t.Fatalf("apply before approval: %s", problem.Code)
+	}
+	id, intent := f.secretApproval(t, plan)
+	approve := func(bearer, proof string, status int, out any) {
+		f.callHeaders(t, false, "POST", f.orgPath+"/approvals/"+id.String()+"/approve", bearer, map[string]string{},
+			map[string]string{"Idempotency-Key": rand.Text(), "If-Match": `"` + plan.Status.Digest + `"`, "Codename-Step-Up": proof}, status, out)
+	}
+	// The service denies with E-AUTH-002, which organization routes report as E-RES-001.
+	approve(f.bearer, f.supplyStepUp(t, intent), 404, &problem)
+	var shown server.ChangePlan
+	f.call(t, false, "GET", planPath, f.bearer, nil, 200, &shown)
+	if problem.Code != "E-RES-001" || f.approvalPhase(t, plan) != "Pending" ||
+		shown.Status == nil || shown.Status.Phase != server.ChangePlanStatusPhaseAwaitingApproval {
+		t.Fatalf("the creator's own approval: %s, approval %s", problem.Code, f.approvalPhase(t, plan))
+	}
+	approve(f.approver.token, f.stepUpAs(t, f.approver.token, f.approver.totpKey, intent), 200, &server.Approval{})
+	f.apply(t, plan, map[string]string{}, "")
+	if phase := f.approvalPhase(t, plan); phase != "Consumed" {
+		t.Fatalf("second human's approval was not consumed by the creator's apply: %s", phase)
+	}
+}
+
+func (f *supplyFixture) approvalPhase(t *testing.T, plan server.ChangePlan) string {
+	t.Helper()
+	var phase string
+	require(t, f.admin.QueryRow(f.ctx, "SELECT phase::text FROM codename.approvals WHERE org_id=$1 AND plan_id=$2",
+		f.org.String(), plan.Metadata.Uid.String()).Scan(&phase))
+	return phase
 }
 
 func (f *supplyFixture) checkAISecret(t *testing.T) {
@@ -548,6 +605,12 @@ func (f *supplyFixture) issueSupplyCredential(t *testing.T, spec identity.TokenS
 
 func (f *supplyFixture) supplyStepUp(t *testing.T, intent ports.ActionIntent) string {
 	t.Helper()
+	return f.stepUpAs(t, f.bearer, f.totpKey, intent)
+}
+
+// stepUpAs proves intent through the API for the session bearer, whose TOTP key is key.
+func (f *supplyFixture) stepUpAs(t *testing.T, bearer string, key []byte, intent ports.ActionIntent) string {
+	t.Helper()
 	f.step++
 	f.clock.now = time.Unix(f.step*30, 0)
 	scope := intent.Resource.Scope
@@ -562,10 +625,10 @@ func (f *supplyFixture) supplyStepUp(t *testing.T, intent ports.ActionIntent) st
 		body["targetRef"] = intent.Resource.Resource.ID
 	}
 	var challenge server.StepUpChallenge
-	f.call(t, false, "POST", "/api/v1/auth/step-up/challenge", f.bearer, body, 200, &challenge)
+	f.call(t, false, "POST", "/api/v1/auth/step-up/challenge", bearer, body, 200, &challenge)
 	var proof server.StepUpProofIssued
-	f.call(t, false, "POST", "/api/v1/auth/step-up/verify", f.bearer, map[string]any{
-		"challengeId": challenge.ChallengeId, "totp": f.code(f.step),
+	f.call(t, false, "POST", "/api/v1/auth/step-up/verify", bearer, map[string]any{
+		"challengeId": challenge.ChallengeId, "totp": totpCode(key, f.step),
 	}, 200, &proof)
 	return proof.Proof
 }

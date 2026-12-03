@@ -8,9 +8,11 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -235,6 +237,27 @@ func TestGeneratedLogBinding(t *testing.T) {
 	}
 }
 
+// D-046: plan_apply carries no human evidence; the parity E2E sends this exact request to the real API.
+func TestApplyBindingCarriesNoApprovalEvidence(t *testing.T) {
+	ifMatch := `"sha256:` + strings.Repeat("a", 64) + `"`
+	client := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != "{}" || r.Header.Get("If-Match") != ifMatch || r.Header.Get("Idempotency-Key") != "apply-key" ||
+			r.Header.Get("Codename-Step-Up") != "" || r.Header.Get("Codename-Confirmation") != "" {
+			t.Errorf("plan_apply 요청: 본문 %q, 헤더 %v", body, r.Header)
+		}
+		return &http.Response{StatusCode: 202, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})}
+	api, err := openapi.NewClientWithResponses("http://localhost", openapi.WithHTTPClient(client))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"planId":"00000000-0000-4000-8000-000000000041","If-Match":` + strconv.Quote(ifMatch) + `,"Idempotency-Key":"apply-key"}`)
+	if _, err := bindings["applyChangePlan"](t.Context(), api, raw); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestReadResponseBudgets(t *testing.T) {
 	for _, test := range []struct {
 		media string
@@ -273,12 +296,137 @@ func TestProblemRedactsAndGuidesStepUp(t *testing.T) {
 	}
 }
 
+// R6AB-003: masking can push a Problem past its contract. Prose is clipped back to its limit, and any
+// other field that no longer fits fails closed instead of leaving the schema.
+func TestProblemRevalidatesAfterSanitize(t *testing.T) {
+	schema, err := document{}.compile(object{"type": "object", "required": []any{"status", "title", "detail"},
+		"properties": object{
+			"status": object{"type": "integer"},
+			"title":  object{"type": "string", "maxLength": 160},
+			"detail": object{"type": "string", "maxLength": 1024},
+			"errors": object{"type": "array", "items": object{"type": "object",
+				"properties": object{"detail": object{"type": "string", "maxLength": 512}}}},
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	title := strings.TrimSpace(strings.Repeat("token=x ", 20))
+	payload := decodeObject([]byte(`{"status":422,"title":` + strconv.Quote(title) + `,"detail":"d",` +
+		`"errors":[{"detail":"password=hunter2 \u001b[31m"}]}`))
+	result, err := problemResult(payload, 422, schema)
+	if err != nil || !result.IsError {
+		t.Fatalf("정제 뒤 Problem 거부: %v", err)
+	}
+	clipped, _ := payload["title"].(string)
+	if len(title) != 159 || utf8.RuneCountInString(clipped) != 160 || strings.Contains(clipped, "token=x") ||
+		!validSchema(schema, payload) {
+		t.Fatalf("제목 절단 실패: %d자 %q", utf8.RuneCountInString(clipped), clipped)
+	}
+	issue, _ := payload["errors"].([]any)[0].(object)
+	if detail, _ := issue["detail"].(string); strings.Contains(detail, "hunter2") || strings.Contains(detail, "\x1b") ||
+		!strings.Contains(detail, "[REDACTED]") {
+		t.Fatalf("중첩 오류 정제 실패: %q", detail)
+	}
+	overflow := decodeObject([]byte(`{"status":422,"title":"t","detail":"d","errors":[{"detail":` +
+		strconv.Quote(strings.TrimSpace(strings.Repeat("token=x ", 64))) + `}]}`))
+	var rpcErr *jsonrpc.Error
+	if _, err := problemResult(overflow, 422, schema); !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeInternalError {
+		t.Fatalf("정제 뒤 스키마를 벗어난 중첩 필드 수락: %v", err)
+	}
+}
+
 func TestLogTextBudgetDoesNotSplitUTF8(t *testing.T) {
-	block := object{"untrusted": true, "source": "untrusted-source", "text": "가나다라", "truncated": false}
+	block := object{"untrusted": true, "source": "build", "text": "가나다라", "truncated": false}
 	budget := textBudget{remaining: 8}
-	nested := object{"items": []any{object{"stream": "build", "entry": block}}}
-	if !budget.project(nested, "app_logs") || block["text"] != "가나" || block["source"] != "build" ||
-		block["truncated"] != true || budget.remaining != 2 {
+	nested := object{"items": []any{object{"stream": "runtime", "entry": block}}}
+	if !budget.project(nested) || block["text"] != "가나" || block["truncated"] != true || budget.remaining != 2 {
 		t.Fatalf("UTF-8 잘림: %+v, 예산 %d", block, budget.remaining)
+	}
+}
+
+// R6AB-008: the budget only shortens text; the server's source label stays whatever the block said.
+func TestTextBudgetKeepsSourceLabels(t *testing.T) {
+	blocks := []object{
+		{"untrusted": true, "source": "github.branch", "text": "main", "truncated": false},
+		{"untrusted": true, "source": "server-label", "text": strings.Repeat("a", 32), "truncated": false},
+		{"untrusted": true, "source": "build", "text": "", "truncated": true},
+	}
+	payload := object{"approvedBranch": blocks[0], "metadata": object{"labels": object{"zone": blocks[1]}},
+		"items": []any{object{"stream": "runtime", "entry": blocks[2]}}}
+	budget := textBudget{remaining: 8}
+	if !budget.project(payload) {
+		t.Fatal("잘림 표시 누락")
+	}
+	for i, source := range []string{"github.branch", "server-label", "build"} {
+		if blocks[i]["source"] != source || blocks[i]["untrusted"] != true {
+			t.Errorf("출처 변경: %v → %v", source, blocks[i]["source"])
+		}
+	}
+}
+
+func TestCatalogRegistersReadToolsOnly(t *testing.T) {
+	spec := testSpec(t)
+	for mask := 1; mask < 1<<len(knownSets); mask++ {
+		var sets []string
+		for i, set := range knownSets {
+			if mask&(1<<i) != 0 {
+				sets = append(sets, set)
+			}
+		}
+		tools, _, err := loadCatalog(bytes.NewReader(spec), sets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range tools {
+			if tool.Risk != "read" {
+				t.Fatalf("%v 묶음에 쓰기 도구 등록: %s", sets, tool.MCP.Name)
+			}
+		}
+	}
+}
+
+func TestResultSanitizesEveryString(t *testing.T) {
+	tools, problem, err := loadCatalog(bytes.NewReader(testSpec(t)), []string{"read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var operation tool
+	for _, tool := range tools {
+		if tool.ID == "getOperation" {
+			operation = tool
+		}
+	}
+	canary := "cdn_ai_synthetic_canary_value"
+	body := `{"status":{"problem":{"detail":"\u001b[31mtoken=` + canary + `\u202e"},"conditions":["\u0007ok",{"message":"` + canary + `"}]}}`
+	result, err := operation.result(apiResponse{200, jsonMedia, []byte(body)}, nil, problem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), canary) || strings.ContainsAny(string(data), "\x1b\x07\u202e") ||
+		!strings.Contains(string(data), `"ok"`) {
+		t.Fatalf("정제되지 않은 출력: %s", data)
+	}
+	forged := apiResponse{200, jsonMedia, []byte(`{"labels":{"a\u001b[2Jb":"x"}}`)}
+	if _, err := operation.result(forged, nil, problem); err == nil {
+		t.Fatal("제어 문자를 담은 키 수락")
+	}
+}
+
+func TestResultRevalidatesSanitizedOutput(t *testing.T) {
+	output, err := document{}.compile(object{"type": "object",
+		"properties": object{"name": object{"type": "string", "pattern": "^[a-z=]+$"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := tool{output: output, status: 200}
+	if _, err := probe.result(apiResponse{200, jsonMedia, []byte(`{"name":"token=abc"}`)}, nil, nil); err == nil {
+		t.Fatal("정제 뒤 출력 스키마를 어긴 결과 수락")
+	}
+	if _, err := probe.result(apiResponse{200, jsonMedia, []byte(`{"name":"abc"}`)}, nil, nil); err != nil {
+		t.Fatalf("정상 결과 거부: %v", err)
 	}
 }

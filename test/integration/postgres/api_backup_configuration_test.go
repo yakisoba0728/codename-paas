@@ -5,9 +5,7 @@ package postgres_test
 import (
 	"context"
 	"crypto/rand"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,11 +14,10 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
-	"github.com/codename-dev/codename/internal/ports"
 )
 
 func (f *apiFixture) checkBackupConfiguration(t *testing.T, admin *pgx.Conn, ctx context.Context, auth *identity.Service,
-	scope model.ScopeRef, session ports.HumanSession, clock *testClock, human, limited string) {
+	scope model.ScopeRef, approver *planApprover, clock *testClock, human, limited string) {
 	t.Helper()
 	secret, credential := newFixtureID(t), newFixtureID(t)
 	_, err := admin.Exec(ctx, "INSERT INTO codename.secret_refs (org_id,id,secret_key,delivery_mode) VALUES ($1,$2,'OTHER_BACKUP_STORE','file')",
@@ -46,8 +43,7 @@ func (f *apiFixture) checkBackupConfiguration(t *testing.T, admin *pgx.Conn, ctx
 	f.callHeaders(t, false, "POST", destinations+"/plan", human, invalid, newPlanKey(), 409, nil)
 
 	plan := f.reviewBackupConfig(t, destinations+"/plan", human, dest)
-	step := max(clock.now.Unix()/30, f.step+17) + 1
-	f.approveBackupConfig(t, ctx, auth, scope, session, clock, human, plan, step)
+	f.approveBackupConfig(t, auth, clock, approver, scope, human, plan)
 	f.applyBackupConfig(t, human, plan)
 	var loaded server.BackupDestinationSummary
 	f.call(t, false, "GET", destinations+"/"+plan.Metadata.Uid.String(), human, nil, 200, &loaded)
@@ -75,7 +71,7 @@ func (f *apiFixture) checkBackupConfiguration(t *testing.T, admin *pgx.Conn, ctx
 		require(t, err)
 	}()
 	plan = f.reviewBackupConfig(t, policies+"/plan", human, policy)
-	f.approveBackupConfig(t, ctx, auth, scope, session, clock, human, plan, step+1)
+	f.approveBackupConfig(t, auth, clock, approver, scope, human, plan)
 	f.applyBackupConfig(t, human, plan)
 	var configured server.BackupPolicy
 	f.call(t, false, "GET", policies+"/"+plan.Metadata.Uid.String(), human, nil, 200, &configured)
@@ -104,14 +100,15 @@ func (f *apiFixture) reviewBackupConfig(t *testing.T, path, token string, body a
 	return plan
 }
 
-func (f *apiFixture) approveBackupConfig(t *testing.T, ctx context.Context, auth *identity.Service, scope model.ScopeRef,
-	session ports.HumanSession, clock *testClock, token string, plan server.ChangePlan, step int64) server.UID {
+// approveBackupConfig has a second human approve the creator's plan: the creator never approves it.
+func (f *apiFixture) approveBackupConfig(t *testing.T, auth *identity.Service, clock *testClock, approver *planApprover,
+	scope model.ScopeRef, creator string, plan server.ChangePlan) server.UID {
 	t.Helper()
 	planPath := "/api/v1/change-plans/" + plan.Metadata.Uid.String()
-	f.callHeaders(t, false, "POST", planPath+"/apply", token, map[string]string{}, applyTag(plan), 403, nil)
+	f.callHeaders(t, false, "POST", planPath+"/apply", creator, map[string]string{}, applyTag(plan), 403, nil)
 	var page server.ApprovalPage
 	org := "/api/v1/organizations/" + f.org.String()
-	f.call(t, false, "GET", org+"/approvals", token, nil, 200, &page)
+	f.call(t, false, "GET", org+"/approvals", approver.token, nil, 200, &page)
 	var approval server.UID
 	for _, item := range page.Items {
 		if item.Spec.PlanRef == plan.Metadata.Uid {
@@ -128,15 +125,9 @@ func (f *apiFixture) approveBackupConfig(t *testing.T, ctx context.Context, auth
 		ID: work.ID(approval), PlanID: model.PlanID(plan.Metadata.Uid), Digest: digest,
 	}}, false)
 	require(t, err)
-	clock.now = time.Unix(step*30, 0)
-	proof := f.proveIntent(t, ctx, auth, session, intent, step)
-	defer proof.Destroy()
 	headers := applyTag(plan)
-	require(t, proof.Reveal(func(value []byte) error {
-		headers["Codename-Step-Up"] = strings.TrimPrefix(string(value), "cdn_step_")
-		return nil
-	}))
-	f.callHeaders(t, false, "POST", org+"/approvals/"+approval.String()+"/approve", token,
+	headers["Codename-Step-Up"] = approver.prove(t, auth, clock, intent)
+	f.callHeaders(t, false, "POST", org+"/approvals/"+approval.String()+"/approve", approver.token,
 		map[string]string{}, headers, 200, &server.Approval{})
 	return approval
 }

@@ -84,15 +84,18 @@ func (t tool) result(response apiResponse, args object, problem *jsonschema.Reso
 	}
 	switch {
 	case response.status == t.status && response.media == jsonMedia:
-		if !validSchema(t.output, payload) {
+		if !validSchema(t.output, payload) || !sanitize(payload) {
 			return nil, internalError()
 		}
 		if t.ID == "getAppLogs" {
 			limitLogPage(payload, args)
 		}
 		budget := textBudget{remaining: untrustedTextBudget}
-		if budget.project(payload, t.MCP.Name) && t.ID == "getAppLogs" {
+		if budget.project(payload) && t.ID == "getAppLogs" {
 			payload["truncated"] = true
+		}
+		if !validSchema(t.output, payload) {
+			return nil, internalError()
 		}
 		return &mcpsdk.CallToolResult{StructuredContent: payload}, nil
 	case response.status >= 400 && response.media == problemMedia:
@@ -102,12 +105,45 @@ func (t tool) result(response apiResponse, args object, problem *jsonschema.Reso
 	}
 }
 
+// sanitize strips terminal and control text and masks credentials in every returned string.
+// A key that would change is rejected rather than renamed.
+func sanitize(node any) bool {
+	switch value := node.(type) {
+	case object:
+		for key, child := range value {
+			if redactText(key, maxAPIResponse) != key {
+				return false
+			}
+			if text, ok := child.(string); ok {
+				value[key] = redactText(text, maxAPIResponse)
+			} else if !sanitize(child) {
+				return false
+			}
+		}
+	case []any:
+		for i, child := range value {
+			if text, ok := child.(string); ok {
+				value[i] = redactText(text, maxAPIResponse)
+			} else if !sanitize(child) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func problemResult(payload object, status int, schema *jsonschema.Resolved) (*mcpsdk.CallToolResult, error) {
-	if payload["status"] != json.Number(strconv.Itoa(status)) || !validSchema(schema, payload) {
+	if payload["status"] != json.Number(strconv.Itoa(status)) || !validSchema(schema, payload) || !sanitize(payload) {
 		return nil, internalError()
 	}
+	// Masking can lengthen the prose fields; clip them to the contract, then revalidate everything.
 	for _, key := range []string{"title", "detail"} {
-		payload[key] = redactText(payload[key].(string), 4096)
+		if property := schema.Schema().Properties[key]; property != nil && property.MaxLength != nil {
+			payload[key] = clipRunes(payload[key].(string), *property.MaxLength)
+		}
+	}
+	if !validSchema(schema, payload) {
+		return nil, internalError()
 	}
 	result := &mcpsdk.CallToolResult{StructuredContent: payload, IsError: true}
 	if payload["code"] == string(errcode.AUTH003) {
@@ -118,26 +154,32 @@ func problemResult(payload object, status int, schema *jsonschema.Resolved) (*mc
 	return result, nil
 }
 
+func clipRunes(text string, limit int) string {
+	for i := range text {
+		if limit == 0 {
+			return text[:i]
+		}
+		limit--
+	}
+	return text
+}
+
 type textBudget struct {
 	remaining int
 }
 
-func (budget *textBudget) project(value any, source string) (truncated bool) {
+func (budget *textBudget) project(value any) (truncated bool) {
 	switch node := value.(type) {
 	case object:
 		if isUntrusted(node) {
-			return budget.projectBlock(node, source)
+			return budget.projectBlock(node)
 		}
 		for _, key := range slices.Sorted(maps.Keys(node)) {
-			childSource := source
-			if source == "app_logs" && key == "entry" && (node["stream"] == "runtime" || node["stream"] == "build") {
-				childSource = node["stream"].(string)
-			}
-			truncated = budget.project(node[key], childSource) || truncated
+			truncated = budget.project(node[key]) || truncated
 		}
 	case []any:
 		for _, child := range node {
-			truncated = budget.project(child, source) || truncated
+			truncated = budget.project(child) || truncated
 		}
 	}
 	return truncated
@@ -150,14 +192,15 @@ func isUntrusted(node object) bool {
 	return node["untrusted"] == true && hasSource && hasText && hasTruncated
 }
 
-func (budget *textBudget) projectBlock(node object, source string) bool {
-	text := redactText(node["text"].(string), maxAPIResponse)
+// projectBlock only spends the budget: sanitize already cleaned the text, and the server's source label stays.
+func (budget *textBudget) projectBlock(node object) bool {
+	text := node["text"].(string)
 	end := min(len(text), budget.remaining)
 	for end < len(text) && !utf8.RuneStart(text[end]) {
 		end--
 	}
 	budget.remaining -= end
 	truncated := node["truncated"] == true || end < len(text)
-	node["source"], node["text"], node["truncated"] = source, text[:end], truncated
+	node["text"], node["truncated"] = text[:end], truncated
 	return truncated
 }
