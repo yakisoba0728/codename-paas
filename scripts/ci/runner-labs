@@ -11,7 +11,7 @@ mkdir "$tmp/bin"
 export PATH="$tmp/bin:$PATH"
 sudo_cmd=()
 if (( EUID != 0 )); then sudo_cmd=(sudo -n); fi
-dockerd_pid=
+dockerd_launcher=
 bridge=
 socket_bound=
 k3s_id=
@@ -26,12 +26,16 @@ cleanup() {
     if [[ -n $socket_bound ]]; then
         "${sudo_cmd[@]}" umount /var/run/docker.sock || rc=1
     fi
-    if [[ -n $dockerd_pid ]]; then
-        "${sudo_cmd[@]}" kill -TERM "$dockerd_pid" || rc=1
-        wait "$dockerd_launcher" || rc=1
+    if [[ -n $dockerd_launcher ]] && kill -0 "$dockerd_launcher" 2>/dev/null; then
+        if dockerd_pid=$("${sudo_cmd[@]}" cat -- "$tmp/dockerd.pid"); then
+            "${sudo_cmd[@]}" kill -TERM "$dockerd_pid" || rc=1
+            wait "$dockerd_launcher" || rc=1
+        else
+            rc=1
+        fi
     fi
     if mountpoint -q "$tmp/data"; then
-        "${sudo_cmd[@]}" umount "$tmp/data" || rc=1
+        "${sudo_cmd[@]}" umount --recursive "$tmp/data" || rc=1
     fi
     if [[ -n $bridge ]]; then "${sudo_cmd[@]}" ip link delete "$bridge" || rc=1; fi
     "${sudo_cmd[@]}" rm -rf -- "$tmp" || rc=1
@@ -67,12 +71,11 @@ if [[ $actual != "$docker_version" ]]; then
         > "$tmp/dockerd.log" 2>&1 &
     dockerd_launcher=$!
     for ((attempt=0; attempt<60; attempt++)); do
-        if [[ -r $tmp/dockerd.pid ]]; then dockerd_pid=$(cat "$tmp/dockerd.pid"); fi
         if timeout 2s docker --host="unix://$tmp/docker.sock" info >/dev/null 2>&1; then break; fi
         if ! kill -0 "$dockerd_launcher" 2>/dev/null; then break; fi
         sleep 1
     done
-    if [[ -z $dockerd_pid ]] || ! timeout 2s docker --host="unix://$tmp/docker.sock" info >/dev/null; then
+    if ! timeout 2s docker --host="unix://$tmp/docker.sock" info >/dev/null; then
         tail -80 "$tmp/dockerd.log" >&2
         exit 1
     fi
