@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
+	"os"
 	"testing"
 	"time"
 
@@ -12,6 +14,8 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 )
+
+var providerWaitEvidence = flag.String("provider-wait-evidence", "", "test-only evidence file for the provider hold assertion")
 
 func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 	ctx, api := openFixture(t, API)
@@ -154,6 +158,9 @@ func assertTailnetWait(t *testing.T, err error) {
 	t.Helper()
 	var wait interface{ RetryAfter() time.Duration }
 	if !errors.As(err, &wait) || wait.RetryAfter() < 659*time.Second || wait.RetryAfter() > 660*time.Second {
+		if *providerWaitEvidence != "" {
+			requireOK(t, os.WriteFile(*providerWaitEvidence, []byte("tailnet wait assertion failed\n"), 0o600))
+		}
 		t.Fatalf("tailnet issue was not held until key expiry plus skew: %v", err)
 	}
 }

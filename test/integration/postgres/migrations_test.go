@@ -57,8 +57,11 @@ func TestProviderMaterialRecovery(t *testing.T) {
 		"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version", "up")
 	runSQLFixture(t, ctx, admin, dsns, "seed.sql")
 	config := adapterRoleFile(t, dsns, dsn)
-	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), "-test.v", "-test.run=^TestProviderMaterialAcceptanceUsesApprovedStep$",
-		"-postgres-fixture="+config)
+	args := []string{"-test.v", "-test.run=^TestProviderMaterialAcceptanceUsesApprovedStep$", "-postgres-fixture=" + config}
+	if evidence := os.Getenv("CN_TEST_PROVIDER_WAIT_EVIDENCE"); evidence != "" {
+		args = append(args, "-provider-wait-evidence="+evidence)
+	}
+	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), args...)
 }
 
 func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN string) map[string]string {

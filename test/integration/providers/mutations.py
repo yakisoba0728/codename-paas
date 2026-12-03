@@ -161,14 +161,16 @@ def run_database_mutation(directory):
     runner = directory / "goose"
     shutil.copyfile(goose, runner)
     runner.chmod(0o700)
+    evidence = directory / "wait-assertion"
     env = {**os.environ, "TESTCONTAINERS_RYUK_DISABLED": "true", "CODENAME_TEST_POSTGRES": "1",
-           "CN_TEST_GOOSE": str(runner), "CN_TEST_PG_ADAPTER_BINARY": str(binary)}
+           "CN_TEST_GOOSE": str(runner), "CN_TEST_PG_ADAPTER_BINARY": str(binary),
+           "CN_TEST_PROVIDER_WAIT_EVIDENCE": str(evidence)}
     result = subprocess.run(
         ["go", "test", "-tags=integration", "-v", "-count=1", "-timeout=90s",
          "-run", "^TestProviderMaterialRecovery$", "./test/integration/postgres"],
         cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
     )
-    if result.returncode != 1 or "tailnet issue was not held until key expiry plus skew" not in result.stdout:
+    if result.returncode != 1 or not evidence.is_file() or evidence.read_text() != "tailnet wait assertion failed\n":
         raise RuntimeError(f"tailnet-wait: 지정 시험 실패를 확인할 수 없습니다.\n{result.stdout}")
     print("tailnet-wait: TestProviderMaterialAcceptanceUsesApprovedStep 실패 검출", flush=True)
 
@@ -176,13 +178,15 @@ def run_database_mutation(directory):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mutation", nargs="*", metavar="mutation")
-    parser.add_argument("--database", action="store_true")
+    database = parser.add_mutually_exclusive_group()
+    database.add_argument("--database", action="store_true")
+    database.add_argument("--database-only", action="store_true")
     args = parser.parse_args()
-    names = args.mutation or MUTATIONS
+    names = () if args.database_only else args.mutation or MUTATIONS
     with tempfile.TemporaryDirectory(prefix="cn-ir5-mutations-") as work:
         for name in names:
             run_mutation(name, Path(work))
-        if args.database:
+        if args.database or args.database_only:
             run_database_mutation(Path(work))
 
 
