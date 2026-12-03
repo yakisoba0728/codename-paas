@@ -22,6 +22,7 @@ import (
 )
 
 func TestRunConfiguredRuntime(t *testing.T) {
+	t.Setenv("CODENAME_BOOT_SMOKE", "1")
 	const registration = `"installationId":"01000000-0000-0000-0000-000000000000",` +
 		`"targetId":"02000000-0000-0000-0000-000000000000","agentId":"03000000-0000-0000-0000-000000000000"`
 	for _, test := range []struct {
