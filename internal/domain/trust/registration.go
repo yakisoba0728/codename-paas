@@ -81,10 +81,15 @@ func (a Approval) AllowsReturn(ref ports.EnrollmentRef, scope EnrollmentScope, a
 		a.SealingKeyID == seal && a.CSRDigest != (work.Digest{})
 }
 
-func EnrollmentApprovalDigest(id work.ID, scope EnrollmentScope, csr work.Digest) work.Digest {
-	body := append([]byte("codename/enrollment-approval/v1\x00"), id[:]...)
-	body = append(body, scope.InstallationID[:]...)
-	body = append(body, scope.OrganizationID[:]...)
-	body = append(body, scope.TargetID[:]...)
-	return sha256.Sum256(append(body, csr[:]...))
+// EnrollmentApprovalDigest is the intent digest that the human step-up of approveEnrollment binds. The approving client
+// computes it from what it has checked: the organization and enrollment in the request path, the CSR fingerprint it
+// compared with the node, and the quarantine incident it confirmed (zero when there is none). The API derives the same
+// value from the request before it consumes the proof, and the signer recomputes it from the enrollment row before it
+// issues, so neither the API nor the client can bind a proof to another enrollment, CSR, incident or organization.
+// The installation is already part of the step-up binding.
+func EnrollmentApprovalDigest(enrollment, organization work.ID, csr work.Digest, incident work.ID) work.Digest {
+	body := append([]byte("codename/approveEnrollment/v1\x00"), enrollment[:]...)
+	body = append(body, organization[:]...)
+	body = append(body, csr[:]...)
+	return sha256.Sum256(append(body, incident[:]...))
 }

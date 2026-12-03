@@ -4,7 +4,7 @@ package e2e
 
 import (
 	"context"
-	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -17,8 +17,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
-	"github.com/codename-dev/codename/internal/domain/plans"
-	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/transport/egress"
 )
@@ -356,10 +355,13 @@ func unpresentedKey() map[string]any {
 // approvalProof is a valid step-up proof for approving the own enrollment with a key no agent presented.
 func (h *advisoryHarness) approvalProof(t *testing.T) string {
 	t.Helper()
-	fingerprint := "sha256:" + strings.Repeat("2", 64)
-	canonical, err := plans.CanonicalInput(server.ApproveEnrollmentJSONRequestBody{Fingerprint: server.Digest(fingerprint), BaseGeneration: 1})
+	enrollment, err := work.ParseID(h.own.Enrollment)
 	require(t, err)
-	return h.stepUp(t, "approveEnrollment", work.ID{}, work.Digest(sha256.Sum256(canonical)))
+	org, err := work.ParseID(h.own.Org)
+	require(t, err)
+	fingerprint, err := hex.DecodeString(strings.Repeat("2", 64))
+	require(t, err)
+	return h.stepUp(t, "approveEnrollment", work.ID{}, trust.EnrollmentApprovalDigest(enrollment, org, work.Digest(fingerprint), work.ID{}))
 }
 
 // emptyTrust approves no enrollment without the key the agent presented, with or without a valid step-up, and leaves

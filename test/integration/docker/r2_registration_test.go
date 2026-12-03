@@ -349,8 +349,14 @@ func (f *r2Fixture) enrollChallenge(c *agentwire.EnrollmentClient, token, csr []
 
 func (f *r2Fixture) approveEnrollment(registration work.ID, scope trust.EnrollmentScope, csr work.Digest) {
 	f.t.Helper()
+	f.writeEnrollmentApproval(registration, csr, trust.EnrollmentApprovalDigest(registration, scope.OrganizationID, csr, work.ID{}))
+}
+
+// writeEnrollmentApproval records an approval the way the api role does, with the MFA consumption bound to intent.
+func (f *r2Fixture) writeEnrollmentApproval(registration work.ID, csr, intent work.Digest) {
+	f.t.Helper()
 	f.apiEvidence(func(conn *pgx.Conn) {
-		mfa, at := f.seedMFA(conn, "approveEnrollment", trust.EnrollmentApprovalDigest(registration, scope, csr))
+		mfa, at := f.seedMFA(conn, "approveEnrollment", intent)
 		_, err := conn.Exec(f.ctx, `
 INSERT INTO enrollment_decisions (org_id,enrollment_id,approver_id,mfa_at,mfa_challenge_id,csr_fingerprint)
 VALUES ($1,$2,$3,$4,$5,$6)`, r2Org, registration.String(), r2Approver, at, mfa.String(), csr[:])
