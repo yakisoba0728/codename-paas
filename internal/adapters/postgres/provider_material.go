@@ -9,6 +9,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -156,6 +157,12 @@ func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedSte
 	if !live || json.Unmarshal(input, &binding) != nil || !binding.matches(key, action) {
 		return binding, errcode.SECRET001
 	}
+	if action == string(recovery.ReissueProvider) {
+		job := recoveryProviderJob(install.Bytes, key.TrustGeneration, key.OrganizationID, binding.Account)
+		if err := checkRecoveryJob(ctx, tx.raw, job); err != nil {
+			return binding, errors.Join(errcode.SECRET001, err)
+		}
+	}
 	return binding, nil
 }
 
@@ -172,8 +179,10 @@ WHERE o.org_id = $1 AND o.id = $2 AND i.id = $3
   AND p.actor_kind = 'human' AND p.actor_id = o.actor_id
   AND EXISTS (SELECT FROM memberships m WHERE m.org_id = o.org_id AND m.user_id = o.actor_id AND m.revoked_at IS NULL)
   AND o.finished_at IS NULL AND o.cancel_requested_at IS NULL AND o.phase NOT IN ('Held','Cancelling')
-  AND NOT (i.restore_locked OR i.upgrade_failed_locked OR i.issuance_locked)
-  AND NOT EXISTS (SELECT FROM recovery_states recovery WHERE recovery.stage<>'unlocked')
+  AND NOT i.upgrade_failed_locked
+  AND ((o.action='recovery-provider-reissue' AND (i.restore_locked OR i.issuance_lock_reason='cp-history-regressed'))
+    OR (o.action<>'recovery-provider-reissue' AND NOT (i.restore_locked OR i.issuance_locked)
+      AND NOT EXISTS (SELECT FROM recovery_states recovery WHERE recovery.stage<>'unlocked')))
   AND p.typed_input ? 'providerMaterial'`
 
 const providerLeaseSQL = `
@@ -195,6 +204,8 @@ func (b ProviderMaterialBinding) matches(key ports.StepKey, action string) bool 
 		return b.Generation <= 1<<63-1 && b.Version.Purpose == "connector"
 	case "planServerAdd":
 		return b.Generation <= 1<<63-1 && b.Version.Purpose == "tailnet-join"
+	case string(recovery.ReissueProvider):
+		return b.Generation <= 1<<63-1 && (b.Version.Purpose == "connector" || b.Version.Purpose == "tailnet-join")
 	default:
 		return false
 	}

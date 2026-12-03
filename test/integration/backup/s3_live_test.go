@@ -224,7 +224,7 @@ func TestBackupCreateVerifyLiveMinIO(t *testing.T) {
 	recovered, err := pgx.Connect(dbctx, targetDSN.String())
 	must(t, err)
 	defer func() { _ = recovered.Close(t.Context()) }()
-	_, err = recovered.Exec(dbctx, "REVOKE TEMPORARY ON DATABASE backup_rehearsal FROM PUBLIC; REVOKE ALL ON SCHEMA public FROM PUBLIC")
+	_, err = recovered.Exec(dbctx, testkit.PostgresRoleSQL(t, "../../../db", "backup_rehearsal", false))
 	must(t, err)
 	target := postgresTool(t, dir, targetDSN.String())
 	passwordless := *targetDSN
