@@ -19,7 +19,11 @@ concurrency:
 
 jobs:
   gates:
-    if: ${{ !inputs.serial && (github.event_name != 'push' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/main-ready') }}
+    if: >-
+      ${{ !inputs.serial && (github.event_name != 'push'
+      || github.ref == 'refs/heads/main'
+      || github.ref == 'refs/heads/ci/main-ready'
+      || github.ref == 'refs/heads/ci/wave2-ready') }}
     uses: ./.github/workflows/ci-parallel.yml
     with:
       profile: pr
@@ -33,7 +37,11 @@ jobs:
       ir: '0'
 
   test-changes:
-    if: github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/ci/main-ready'
+    if: >-
+      github.event_name == 'push'
+      && github.ref != 'refs/heads/main'
+      && github.ref != 'refs/heads/ci/main-ready'
+      && github.ref != 'refs/heads/ci/wave2-ready'
     runs-on: ${{ format('runquill-{0}-{1}-gates', github.run_id, github.run_attempt) }}
     timeout-minutes: 10
     steps:
