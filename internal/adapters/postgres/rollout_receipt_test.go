@@ -58,7 +58,10 @@ func TestProductRolloutPrepareReceiptAdvancesOnlyItsMatchingCommand(t *testing.T
 func TestRolloutReceiptRequiresTheIssuedDigestAndActiveStep(t *testing.T) {
 	target := work.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{1}, AgentID: work.ID{2}}
 	operation, resource := work.ID{3}, work.ID{4}
-	binding := releases.ReceiptBinding{Step: 2, Digest: work.Digest{5}, ResourceID: resource, Generation: 7, RestartOrdinal: 8}
+	binding := releases.ReceiptBinding{
+		Step: 2, Digest: work.Digest{5}, ResourceID: resource, Generation: 7, RestartOrdinal: 8,
+		Target: work.ID{6}, Agent: work.ID{7},
+	}
 	token := releases.Token{OperationID: operation, Sequence: 3, Phase: releases.Shift, Target: target}
 	command := &releases.Command{Token: token, Restart: true, Ordinal: binding.RestartOrdinal, Receipt: &binding}
 	release := rolloutReceipt{state: releases.State{Run: &releases.Run{Current: command}}}
@@ -92,18 +95,21 @@ func TestRolloutReceiptRequiresTheIssuedDigestAndActiveStep(t *testing.T) {
 			cmd, lease, evidence := *command, fence, receipt
 			tc.edit(&cmd, &lease, &evidence)
 			release.state.Run.Current = &cmd
-			if _, err := release.result(lease, evidence, target.TargetID, target.AgentID, now); !errors.Is(err, errcode.AGENT003) {
+			if _, err := release.result(lease, evidence, binding.Target, binding.Agent, now); !errors.Is(err, errcode.AGENT003) {
 				t.Fatalf("허용되지 않은 영수증의 결과: %v", err)
 			}
 		})
 	}
 	release.state.Run.Current = command
-	result, err := release.result(fence, receipt, target.TargetID, target.AgentID, now)
+	if _, err := release.result(fence, receipt, target.TargetID, target.AgentID, now); !errors.Is(err, errcode.AGENT003) {
+		t.Fatalf("워크로드 에이전트의 전환 영수증이 허용됨: %v", err)
+	}
+	result, err := release.result(fence, receipt, binding.Target, binding.Agent, now)
 	if err != nil || result.Token != token || result.Effect != releases.Succeeded {
 		t.Fatalf("정상 영수증 결과: %+v, %v", result, err)
 	}
 	receipt.Result.Code = string(errcode.RUN002)
-	result, err = release.result(fence, receipt, target.TargetID, target.AgentID, now)
+	result, err = release.result(fence, receipt, binding.Target, binding.Agent, now)
 	if err != nil || result.Effect != releases.Failed {
 		t.Fatalf("실패 코드를 가진 완료 영수증의 결과: %+v, %v", result, err)
 	}
