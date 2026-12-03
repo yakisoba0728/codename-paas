@@ -142,6 +142,9 @@ func (h connectorHistory) approvedInput() (agentwire.SignerInput, []byte, error)
 		return agentwire.SignerInput{}, nil, err
 	}
 	if step.Retire {
+		if !own.mayRetire() {
+			return agentwire.SignerInput{}, nil, trust.ErrDenied
+		}
 		return h.approvedRetirement(own)
 	}
 	stage, expected := runtime.KubernetesPrepare, work.ID{}
@@ -208,7 +211,7 @@ func (h connectorHistory) checkCandidateReadiness(prepared postgres.ConnectorInt
 // returns the selector to: the one the shift replaced, while the selector
 // still holds the approved revision.
 func (h connectorHistory) restoredRevision(own operationWork, selected work.ID) (postgres.PlacedRevision, error) {
-	if !own.shifted || own.replaced == (work.ID{}) || selected != h.step.Revision {
+	if own.shiftFence == 0 || own.replaced == (work.ID{}) || selected != h.step.Revision {
 		return postgres.PlacedRevision{}, trust.ErrDenied
 	}
 	placed, err := h.ledger.PlacedRevision(h.ctx, h.step, own.replaced)
@@ -231,7 +234,7 @@ func (h connectorHistory) approvedRetirement(own operationWork) (agentwire.Signe
 	if own.unverified {
 		retired, serving = step.Revision, own.replaced
 	}
-	if !own.shifted || own.replaced == (work.ID{}) || own.unverified != own.restored || active != serving {
+	if active != serving {
 		return agentwire.SignerInput{}, nil, trust.ErrDenied
 	}
 	return agentwire.PrepareKubernetesRetirement(step.Service, retired, step.Namespace, step.Limits.DrainTimeout)
@@ -307,9 +310,15 @@ func (h connectorHistory) restartOrdinal() (uint64, error) {
 // approved revision: its candidate, the revision its shift moved the selector
 // from, a check of that selector which failed, and a shift back from it.
 type operationWork struct {
-	prepared                                postgres.ConnectorIntent
-	selected, shifted, unverified, restored bool
-	replaced                                work.ID
+	prepared                               postgres.ConnectorIntent
+	selected, unverified, restored         bool
+	shiftFence, servingFence, failureFence uint64
+	replaced                               work.ID
+}
+
+func (o operationWork) mayRetire() bool {
+	return o.shiftFence > 0 && o.replaced != (work.ID{}) &&
+		(o.servingFence > o.shiftFence && !o.restored || o.unverified && o.restored)
 }
 
 // ownWork reads what this operation completed for the approved revision. A
@@ -318,8 +327,7 @@ type operationWork struct {
 // attempt of it that failed.
 func (h connectorHistory) ownWork() (operationWork, error) {
 	var own operationWork
-	var checked, unchecked bool
-	var returned []work.ID
+	returned := make(map[work.ID]uint64)
 	key := h.step.Lease.Key
 	current := connectorStep{work.ID(key.OperationID), uint32(key.Step)}
 	err := h.each(current.operation, func(row postgres.ConnectorIntent, revision agentwire.ConnectorRevision) (bool, error) {
@@ -333,22 +341,31 @@ func (h connectorHistory) ownWork() (operationWork, error) {
 		case revision.Stage != runtime.KubernetesShift:
 		case revision.Revision != h.step.Revision:
 			if succeeded && revision.Expected == h.step.Revision {
-				returned = append(returned, revision.Revision)
+				returned[revision.Revision] = max(returned[revision.Revision], row.Fence)
 			}
 		case revision.Expected != revision.Revision:
-			if succeeded {
-				own.selected, own.shifted, own.replaced = true, true, revision.Expected
+			if succeeded && own.shiftFence == 0 {
+				own.selected, own.shiftFence, own.replaced = true, row.Fence, revision.Expected
 			}
 		case (connectorStep{row.Operation, row.Step}) != current:
-			own.selected = own.selected || succeeded
-			checked = checked || succeeded
-			unchecked = unchecked || report == reportFailed || report == reportRejected
+			own.recordServingCheck(row.Fence, report)
 		}
 		return false, nil
 	})
-	own.unverified = unchecked && !checked
-	own.restored = own.shifted && slices.Contains(returned, own.replaced)
+	own.unverified = own.failureFence > own.shiftFence && own.servingFence <= own.shiftFence
+	own.restored = own.shiftFence > 0 && returned[own.replaced] > max(own.shiftFence, own.failureFence)
 	return own, err
+}
+
+func (o *operationWork) recordServingCheck(fence uint64, report connectorReport) {
+	switch report {
+	case reportSucceeded:
+		o.selected = true
+		o.servingFence = max(o.servingFence, fence)
+	case reportFailed, reportRejected:
+		o.failureFence = max(o.failureFence, fence)
+	case reportOpen, reportReplaced, reportForged:
+	}
 }
 
 // activeRevision returns the revision of the last shift that succeeded. It is
