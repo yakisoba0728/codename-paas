@@ -129,3 +129,11 @@ WITH op AS (
     SELECT org_id, id, policy_generation, subject_id, actor_id, plan_digest, authority FROM op
 )
 INSERT INTO operation_index (id, org_id) SELECT id, org_id FROM op;
+
+-- name: ReadWorkerGitHubBranches :many
+SELECT s.id, s.github_installation_id, s.repository_id, s.approved_branch
+FROM source_connections s JOIN organizations o ON o.id = s.org_id
+JOIN secret_versions v ON (v.org_id, v.id) = (s.org_id, s.private_key_version_id)
+WHERE s.org_id = $1 AND o.installation_id = $2 AND s.github_app_id = $3 AND s.private_key_version_id = $4
+  AND v.revoked_at IS NULL
+ORDER BY s.id;

@@ -114,3 +114,9 @@ UPDATE operations SET phase = sqlc.arg(phase)::text::operation_phase, reason = s
 WHERE org_id = $1 AND id = $2 AND release_id = $2 AND finished_at IS NULL
     AND phase <> 'Cancelling' AND (phase <> 'Held' OR reason = 'result-unknown')
     AND cancel_requested_at IS NULL;
+
+-- name: ReadProductRolloutApplication :one
+SELECT op.subject_id, op.project_id, op.environment_id
+FROM operations op JOIN organizations org ON org.id = op.org_id
+WHERE op.org_id = $1 AND op.id = $2 AND org.installation_id = $3 AND op.trust_generation = $4
+  AND op.scope_kind = 'environment' AND op.action = 'planAppDeploy' AND op.release_id IS NOT NULL;

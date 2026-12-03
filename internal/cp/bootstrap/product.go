@@ -40,6 +40,9 @@ type productConfig struct {
 	EnrollmentTokenKey                        string
 	WorkerPrincipal                           work.ID
 	CheckpointReplication                     bool
+	GitHub                                    *productGitHubConfig
+	RegistryGC                                *productRegistryConfig
+	ReleaseRollouts                           bool
 	WorkerSocket, GatewaySocket               cpipc.Endpoint
 }
 
@@ -95,7 +98,16 @@ func (c productConfig) workerSession(ctx context.Context, dsn string) error {
 	config := WorkerConfig{DatabaseDSN: dsn, Installation: c.Installation,
 		Principal: ports.SubjectID(c.WorkerPrincipal), LeaseTTL: postgres.DefaultLeaseTTL,
 		ScanInterval: 250 * time.Millisecond, Signer: c.WorkerSocket}
-	deps := WorkerDependencies{Dispatch: dockerDispatch(c.Installation, c.WorkerPrincipal)}
+	deps := WorkerDependencies{
+		Dispatch: dockerDispatch(c.Installation, c.WorkerPrincipal), productGitHub: c.GitHub, productRollouts: c.ReleaseRollouts,
+	}
+	if c.RegistryGC != nil {
+		credential, err := c.RegistryGC.configure(&deps)
+		if err != nil {
+			return err
+		}
+		defer credential.Destroy()
+	}
 	if !c.CheckpointReplication {
 		return RunWorker(ctx, config, deps)
 	}

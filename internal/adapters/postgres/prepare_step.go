@@ -17,15 +17,15 @@ import (
 )
 
 type DockerStep struct {
-	Project, Environment, Application, Service, Revision, Placement, Target, Agent ports.ID
-	Slot, Port                                                                     uint32
-	Repository                                                                     string
-	ImageDigest                                                                    work.Digest
-	Policy, Generation, Enrollment                                                 uint64
+	Project, Environment, Application, Service, Revision, Placement, Assignment, Target, Agent ports.ID
+	Slot, Port                                                                                 uint32
+	Repository                                                                                 string
+	ImageDigest                                                                                work.Digest
+	Policy, Generation, Enrollment                                                             uint64
 }
 
 const dockerStepInput = `
-SELECT o.project_id, o.environment_id, app.id, service.id, revision.id, placement.id, target.id, agent.id,
+SELECT o.project_id, o.environment_id, app.id, service.id, revision.id, placement.id, assignment.id, target.id, agent.id,
        assignment.slot, CASE WHEN revision.immutable_spec->>'port' ~ '^[0-9]{1,5}$' THEN (revision.immutable_spec->>'port')::integer ELSE 0 END, registry.repository, artifact.digest::bytea,
        o.policy_generation::bigint, app.generation::bigint, agent.enrollment_generation::bigint
 FROM operations AS o
@@ -106,7 +106,7 @@ func insertDockerStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey,
 
 func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerStep, error) {
 	var input DockerStep
-	var project, env, app, service, revision, placement, target, agent pgtype.UUID
+	var project, env, app, service, revision, placement, assignment, target, agent pgtype.UUID
 	var digest []byte
 	var slot, port int32
 	var policy, generation, enrollment int64
@@ -121,7 +121,7 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 		}
 		return input, errcode.WORK001
 	}
-	if err := rows.Scan(&project, &env, &app, &service, &revision, &placement, &target, &agent, &slot, &port, &input.Repository,
+	if err := rows.Scan(&project, &env, &app, &service, &revision, &placement, &assignment, &target, &agent, &slot, &port, &input.Repository,
 		&digest, &policy, &generation, &enrollment); err != nil {
 		return input, databaseError("could not read planned worker step", err)
 	}
@@ -129,7 +129,7 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 		return input, errcode.WORK001
 	}
 	input.Project, input.Environment, input.Application, input.Service = project.Bytes, env.Bytes, app.Bytes, service.Bytes
-	input.Revision, input.Placement, input.Target, input.Agent = revision.Bytes, placement.Bytes, target.Bytes, agent.Bytes
+	input.Revision, input.Placement, input.Assignment, input.Target, input.Agent = revision.Bytes, placement.Bytes, assignment.Bytes, target.Bytes, agent.Bytes
 	input.Slot, input.Port, input.ImageDigest = unsignedStepNumber(slot), unsignedStepNumber(port), work.Digest(digest)
 	input.Policy, input.Generation, input.Enrollment = unsignedCounter(policy), unsignedCounter(generation), unsignedCounter(enrollment)
 	return input, databaseError("could not finish planned worker step", rows.Err())

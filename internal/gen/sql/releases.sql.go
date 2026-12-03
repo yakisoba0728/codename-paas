@@ -44,6 +44,38 @@ func (q *Queries) LockReleaseApplication(ctx context.Context, binding string) er
 	return err
 }
 
+const readProductRolloutApplication = `-- name: ReadProductRolloutApplication :one
+SELECT op.subject_id, op.project_id, op.environment_id
+FROM operations op JOIN organizations org ON org.id = op.org_id
+WHERE op.org_id = $1 AND op.id = $2 AND org.installation_id = $3 AND op.trust_generation = $4
+  AND op.scope_kind = 'environment' AND op.action = 'planAppDeploy' AND op.release_id IS NOT NULL
+`
+
+type ReadProductRolloutApplicationParams struct {
+	OrgID           pgtype.UUID
+	ID              pgtype.UUID
+	InstallationID  pgtype.UUID
+	TrustGeneration interface{}
+}
+
+type ReadProductRolloutApplicationRow struct {
+	SubjectID     pgtype.UUID
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+}
+
+func (q *Queries) ReadProductRolloutApplication(ctx context.Context, arg ReadProductRolloutApplicationParams) (ReadProductRolloutApplicationRow, error) {
+	row := q.db.QueryRow(ctx, readProductRolloutApplication,
+		arg.OrgID,
+		arg.ID,
+		arg.InstallationID,
+		arg.TrustGeneration,
+	)
+	var i ReadProductRolloutApplicationRow
+	err := row.Scan(&i.SubjectID, &i.ProjectID, &i.EnvironmentID)
+	return i, err
+}
+
 const readReleaseOperation = `-- name: ReadReleaseOperation :one
 SELECT o.project_id, o.environment_id, o.plan_id, o.subject_id, o.subject_kind, o.action,
     o.release_id, o.phase::text, o.reason, o.created_at, o.finished_at, o.failure_class

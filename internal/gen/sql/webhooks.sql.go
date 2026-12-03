@@ -492,6 +492,59 @@ func (q *Queries) ReadTriggeredApps(ctx context.Context, arg ReadTriggeredAppsPa
 	return items, nil
 }
 
+const readWorkerGitHubBranches = `-- name: ReadWorkerGitHubBranches :many
+SELECT s.id, s.github_installation_id, s.repository_id, s.approved_branch
+FROM source_connections s JOIN organizations o ON o.id = s.org_id
+JOIN secret_versions v ON (v.org_id, v.id) = (s.org_id, s.private_key_version_id)
+WHERE s.org_id = $1 AND o.installation_id = $2 AND s.github_app_id = $3 AND s.private_key_version_id = $4
+  AND v.revoked_at IS NULL
+ORDER BY s.id
+`
+
+type ReadWorkerGitHubBranchesParams struct {
+	OrgID               pgtype.UUID
+	InstallationID      pgtype.UUID
+	GithubAppID         string
+	PrivateKeyVersionID pgtype.UUID
+}
+
+type ReadWorkerGitHubBranchesRow struct {
+	ID                   pgtype.UUID
+	GithubInstallationID string
+	RepositoryID         string
+	ApprovedBranch       string
+}
+
+func (q *Queries) ReadWorkerGitHubBranches(ctx context.Context, arg ReadWorkerGitHubBranchesParams) ([]ReadWorkerGitHubBranchesRow, error) {
+	rows, err := q.db.Query(ctx, readWorkerGitHubBranches,
+		arg.OrgID,
+		arg.InstallationID,
+		arg.GithubAppID,
+		arg.PrivateKeyVersionID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadWorkerGitHubBranchesRow
+	for rows.Next() {
+		var i ReadWorkerGitHubBranchesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.GithubInstallationID,
+			&i.RepositoryID,
+			&i.ApprovedBranch,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setGitHubDeliveryProcessed = `-- name: SetGitHubDeliveryProcessed :execrows
 UPDATE webhook_deliveries SET processed_at = now(), verified = $3::boolean
 WHERE org_id = $1 AND id = $2 AND processed_at IS NULL
