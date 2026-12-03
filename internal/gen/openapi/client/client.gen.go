@@ -3360,6 +3360,9 @@ type ChangePlanStatus struct {
 	Phase              ChangePlanStatusPhase `json:"phase"`
 	RequiredApprovals  []ApprovalRequirement `json:"requiredApprovals"`
 	Risk               Risk                  `json:"risk"`
+
+	// SubjectName 계획 시점의 정규 대상 이름. 파괴적 계획에는 필수다.
+	SubjectName *Name `json:"subjectName,omitempty"`
 }
 
 // ChangePlanStatusPhase defines model for ChangePlanStatus.Phase.

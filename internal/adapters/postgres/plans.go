@@ -61,6 +61,9 @@ func (tx *tenantTx) org() pgtype.UUID {
 }
 
 func (tx *tenantTx) plan(ctx context.Context, id model.PlanID) (sqlgen.LockChangePlanRow, error) {
+	if _, err := tx.queries.LockTokenScope(ctx, tokenScope(tx.session.scope.Ref())); err != nil {
+		return sqlgen.LockChangePlanRow{}, lookupError(err)
+	}
 	row, err := tx.queries.LockChangePlan(ctx, sqlgen.LockChangePlanParams{OrgID: tx.org(), ID: postgresID(work.ID(id))})
 	return row, lookupError(err)
 }
@@ -111,7 +114,7 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 		return ErrTenantScope
 	}
 	if meta.ChangeCount < 0 || meta.ChangeCount > 500 ||
-		(plan.Risk == model.RiskDestructive && r.planSubjectName == "") {
+		(plan.Risk == model.RiskDestructive && meta.SubjectName == "") {
 		return errcode.REQ006
 	}
 	inputDigest := sha256.Sum256(meta.Input)
@@ -128,7 +131,7 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 		BasePolicyGeneration: signedStepGeneration(uint64(meta.PolicyGeneration)), TrustGeneration: signedStepGeneration(uint64(meta.TrustGeneration)),
 		RiskLevel: sqlgen.Risk(plan.Risk), Irreversible: plan.Irreversible, ChangeCount: int32(meta.ChangeCount),
 		Phase: sqlgen.PlanPhase(plan.Phase), ExpiresAt: timestamp(plan.ExpiresAt), ResourceFence: signedStepGeneration(uint64(meta.Resource.Resource.Fence)),
-		SubjectName: pgtype.Text{String: r.planSubjectName, Valid: r.planSubjectName != ""},
+		SubjectName: pgtype.Text{String: meta.SubjectName, Valid: meta.SubjectName != ""},
 	})
 	if err != nil {
 		return databaseError("could not insert plan and metadata", err)
@@ -246,7 +249,7 @@ func (r *planRows) Metadata(ctx context.Context, id model.PlanID) (plans.Metadat
 		return plans.Metadata{}, err
 	}
 	_, credential, kind := planActor(credentialKind(row.ActorKind))
-	return plans.Metadata{SubjectKind: kind, Credential: credential, Resource: ports.ScopedResource{
+	return plans.Metadata{SubjectName: row.SubjectName, SubjectKind: kind, Credential: credential, Resource: ports.ScopedResource{
 		Scope: ref, Resource: work.ResourceRef{ID: row.SubjectID.Bytes, Generation: work.Generation(unsignedCounter(row.PBaseGeneration)),
 			Fence: work.ResourceFence(unsignedCounter(row.PResourceFence))},
 	}, PolicyGeneration: work.Generation(unsignedCounter(row.PBasePolicyGeneration)), TrustGeneration: work.Generation(unsignedCounter(row.PTrustGeneration)),
@@ -431,4 +434,9 @@ func (s *PlanStore) InTenantTx(ctx context.Context, scope ports.TenantScope, mod
 
 func (*PlanStore) InInstallTx(context.Context, ports.InstallAction, ports.TxMode, func(context.Context, ports.InstallTx) error) error {
 	return ErrRowsUnavailable
+}
+
+func (r *planRows) LockOrganizationForApply(ctx context.Context) error {
+	_, err := r.queries.LockOrganizationForApply(ctx, r.org())
+	return lookupError(err)
 }

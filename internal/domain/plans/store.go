@@ -20,6 +20,7 @@ type Rows interface {
 	// Boundary resolves the parent chain, active grant, risk and live generations under the transaction.
 	// It validates the input according to the action before deriving the change units.
 	Boundary(context.Context, ports.Principal, model.Action, ports.ScopedResource, json.RawMessage) (Boundary, error)
+	LockOrganizationForApply(context.Context) error
 	LockIdempotency(context.Context, IdempotencyRef, time.Time) (IdempotencyRecord, error)
 	PutIdempotency(context.Context, IdempotencyRef, IdempotencyRecord) error
 	Metadata(context.Context, model.PlanID) (Metadata, error)
@@ -43,6 +44,7 @@ type ChangeUnit struct {
 }
 
 type Boundary struct {
+	SubjectName     string
 	Access          policy.Access
 	Resource        ports.ScopedResource
 	Policy          ports.PolicySnapshot
@@ -54,6 +56,7 @@ type Boundary struct {
 }
 
 type Metadata struct {
+	SubjectName      string `json:",omitempty"`
 	SubjectKind      model.SubjectKind
 	Credential       policy.Credential
 	Resource         ports.ScopedResource

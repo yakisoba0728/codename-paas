@@ -246,7 +246,8 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 			return databaseError("could not read plan presentation", err)
 		}
 		output = ports.PlanPresentation{
-			Subject: row.SubjectID.Bytes, SubjectKind: row.SubjectKind, CreatedAt: row.CreatedAt.Time, Impact: row.Impact,
+			Subject: row.SubjectID.Bytes, SubjectKind: row.SubjectKind, SubjectName: row.SubjectName,
+			StaleReason: row.StaleReason.String, StaleAt: row.StaleAt.Time, CreatedAt: row.CreatedAt.Time, Impact: row.Impact,
 			Operation: row.OperationID.Bytes, Release: row.ReleaseID.Bytes, Approval: row.ApprovalID.Bytes,
 		}
 		output.Subject = presentedSupplySubject(plan.Action, output.Subject, plan.Scope.OrganizationID)

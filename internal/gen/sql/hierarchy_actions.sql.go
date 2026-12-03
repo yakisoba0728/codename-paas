@@ -149,6 +149,17 @@ func (q *Queries) LockHierarchyCancelTarget(ctx context.Context, arg LockHierarc
 	return i, err
 }
 
+const lockOrganizationForApply = `-- name: LockOrganizationForApply :one
+SELECT id FROM organizations WHERE id = $1 FOR NO KEY UPDATE
+`
+
+func (q *Queries) LockOrganizationForApply(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, lockOrganizationForApply, id)
+	var id_2 pgtype.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const readHierarchyPlanApplication = `-- name: ReadHierarchyPlanApplication :one
 SELECT a.name::text AS name, a.generation::bigint AS generation, a.spec, a.archived_at,
     (EXISTS (SELECT FROM releases r WHERE r.org_id = a.org_id AND r.application_id = a.id)
@@ -309,7 +320,7 @@ func (q *Queries) RequestHierarchyCancellation(ctx context.Context, arg RequestH
 
 const setOrganizationAI = `-- name: SetOrganizationAI :one
 UPDATE organizations SET ai_write_disabled = $1,
-    policy_generation = policy_generation + 1, updated_at = clock_timestamp()
+    updated_at = clock_timestamp()
 WHERE id = $2 AND policy_generation = $3::bigint
 RETURNING policy_generation::bigint
 `
@@ -325,6 +336,22 @@ func (q *Queries) SetOrganizationAI(ctx context.Context, arg SetOrganizationAIPa
 	var policy_generation int64
 	err := row.Scan(&policy_generation)
 	return policy_generation, err
+}
+
+const staleDisabledAIPlans = `-- name: StaleDisabledAIPlans :exec
+WITH closed AS (
+    UPDATE change_plans p
+    SET phase = 'Stale', stale_reason = 'ai-disabled', stale_at = clock_timestamp()
+    WHERE p.org_id = $1 AND p.actor_kind = 'ai' AND phase IN ('Planned', 'AwaitingApproval', 'Ready')
+    RETURNING p.org_id, p.id
+)
+DELETE FROM pending_ai_approval_slots slot USING closed
+WHERE slot.org_id = closed.org_id AND slot.plan_id = closed.id
+`
+
+func (q *Queries) StaleDisabledAIPlans(ctx context.Context, orgID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, staleDisabledAIPlans, orgID)
+	return err
 }
 
 const updateHierarchyEnvironmentPolicy = `-- name: UpdateHierarchyEnvironmentPolicy :execrows

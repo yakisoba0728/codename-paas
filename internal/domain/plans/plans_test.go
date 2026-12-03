@@ -209,6 +209,8 @@ func (r planRows) ConsumeApproval(_ context.Context, _ work.ID, id model.PlanID)
 	return nil
 }
 
+func (planRows) LockOrganizationForApply(context.Context) error { return nil }
+
 func (planRows) CheckApplyLimit(context.Context, model.SubjectID, time.Time) error { return nil }
 func (planRows) RecordAcceptance(context.Context, model.OperationID) error         { return nil }
 
@@ -616,4 +618,24 @@ func TestBatchApprovalIdempotency(t *testing.T) {
 	request.Items[0].Digest = second.Digest
 	f.clock.Advance(24 * time.Hour)
 	requireError(t, f.service.DecideApproval(t.Context(), request), errcode.APPROVAL001)
+}
+
+func TestAIPlanReadWhileWritesDisabled(t *testing.T) {
+	f := newFixture(t)
+	owner := scopeFor(t, 1, model.SubjectAutomation)
+	plan := f.create(t, createRequest(owner, 4, "plan-key-123456789"))
+	f.repo.state.killed = true
+
+	read, err := f.service.Get(t.Context(), owner, requestID, plan.ID)
+	requireError(t, err, nil)
+	if read.ID != plan.ID {
+		t.Fatal("AI owner could not read its plan during the kill switch")
+	}
+	_, err = f.service.Get(t.Context(), scopeFor(t, 2, model.SubjectAutomation), requestID, plan.ID)
+	requireError(t, err, errcode.RES001)
+	_, err = f.service.Apply(t.Context(), plans.ApplyRequest{
+		Scope: owner, RequestID: requestID, PlanID: plan.ID,
+		IdempotencyKey: "apply-key-12345678", IfMatch: plans.ETag(plan.Digest),
+	})
+	requireError(t, err, errcode.AI001)
 }

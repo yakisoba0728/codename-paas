@@ -12,6 +12,9 @@ type PlanDifferenceRecord struct {
 type PlanPresentation struct {
 	Subject     ID
 	SubjectKind string
+	SubjectName string
+	StaleReason string
+	StaleAt     time.Time
 	CreatedAt   time.Time
 	Impact      string
 	Differences []PlanDifferenceRecord

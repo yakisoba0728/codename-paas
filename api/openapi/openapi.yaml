@@ -9934,6 +9934,10 @@ components:
       - baseGeneration
       - requiredApprovals
       properties:
+        subjectName:
+          $ref: '#/components/schemas/Name'
+          readOnly: true
+          description: 계획 시점의 정규 대상 이름. 파괴적 계획에는 필수다.
         phase:
           type: string
           enum:

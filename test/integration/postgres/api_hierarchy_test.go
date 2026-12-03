@@ -578,7 +578,7 @@ func (h *hierarchyFixture) organizationAI(t *testing.T) {
 		Resource: ports.ScopedResource{Scope: h.refAtOrg(), Resource: work.ResourceRef{ID: h.orgID()}}})
 	var on server.AIDisabled
 	h.callHeaders(t, false, "POST", enable, h.token, input, headers, 200, &on)
-	if on.Disabled || on.PolicyGeneration != off.PolicyGeneration+1 {
-		t.Fatal("AI enable did not advance the policy generation")
+	if on.Disabled || on.PolicyGeneration != off.PolicyGeneration {
+		t.Fatal("AI enable changed the policy generation")
 	}
 }

@@ -67,6 +67,34 @@ func (q *Queries) ConsumePlanApproval(ctx context.Context, arg ConsumePlanApprov
 	return result.RowsAffected(), nil
 }
 
+const countAIRequest = `-- name: CountAIRequest :one
+INSERT INTO rate_buckets (org_id,principal_id,purpose,bucket_start,request_count)
+VALUES ($1,$2,$3,date_trunc('minute', statement_timestamp()),1)
+ON CONFLICT (org_id,principal_id,purpose,bucket_start) DO UPDATE
+SET request_count = rate_buckets.request_count + 1
+WHERE rate_buckets.request_count < $4::int
+RETURNING request_count
+`
+
+type CountAIRequestParams struct {
+	OrgID        pgtype.UUID
+	PrincipalID  pgtype.UUID
+	Purpose      string
+	RequestLimit int32
+}
+
+func (q *Queries) CountAIRequest(ctx context.Context, arg CountAIRequestParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countAIRequest,
+		arg.OrgID,
+		arg.PrincipalID,
+		arg.Purpose,
+		arg.RequestLimit,
+	)
+	var request_count int32
+	err := row.Scan(&request_count)
+	return request_count, err
+}
+
 const countActiveOperations = `-- name: CountActiveOperations :one
 SELECT count(*) FROM operations WHERE org_id = $1 AND actor_id = $2 AND finished_at IS NULL
 `
@@ -393,7 +421,7 @@ const lockChangePlan = `-- name: LockChangePlan :one
 SELECT p.id, p.project_id, p.environment_id, p.actor_id, p.actor_kind, p.action, p.subject_id,
        p.plan_digest::bytea, p.base_generation::bigint, p.base_policy_generation::bigint, p.trust_generation::bigint,
        p.risk_level, p.irreversible, p.phase, p.expires_at, p.change_count, p.typed_input, p.diff_digest::bytea,
-       p.resource_fence::bigint
+       p.resource_fence::bigint, coalesce(p.subject_name::text, '')::text AS subject_name
 FROM change_plans p WHERE p.org_id = $1 AND p.id = $2 FOR UPDATE
 `
 
@@ -422,6 +450,7 @@ type LockChangePlanRow struct {
 	TypedInput            []byte
 	PDiffDigest           []byte
 	PResourceFence        int64
+	SubjectName           string
 }
 
 func (q *Queries) LockChangePlan(ctx context.Context, arg LockChangePlanParams) (LockChangePlanRow, error) {
@@ -447,6 +476,7 @@ func (q *Queries) LockChangePlan(ctx context.Context, arg LockChangePlanParams) 
 		&i.TypedInput,
 		&i.PDiffDigest,
 		&i.PResourceFence,
+		&i.SubjectName,
 	)
 	return i, err
 }
@@ -564,7 +594,7 @@ func (q *Queries) PlanParentScope(ctx context.Context, arg PlanParentScopeParams
 }
 
 const planPresentation = `-- name: PlanPresentation :one
-SELECT p.subject_id, p.subject_kind, p.created_at, p.impact, p.sanitized_diff, o.id AS operation_id,
+SELECT p.subject_id, p.subject_kind, coalesce(p.subject_name::text, '')::text AS subject_name, p.stale_reason, p.stale_at, p.created_at, p.impact, p.sanitized_diff, o.id AS operation_id,
     o.release_id, a.id AS approval_id
 FROM change_plans p
 LEFT JOIN operations o ON o.org_id = p.org_id AND o.plan_id = p.id
@@ -582,6 +612,9 @@ type PlanPresentationParams struct {
 type PlanPresentationRow struct {
 	SubjectID     pgtype.UUID
 	SubjectKind   string
+	SubjectName   string
+	StaleReason   pgtype.Text
+	StaleAt       pgtype.Timestamptz
 	CreatedAt     pgtype.Timestamptz
 	Impact        string
 	SanitizedDiff []byte
@@ -601,6 +634,9 @@ func (q *Queries) PlanPresentation(ctx context.Context, arg PlanPresentationPara
 	err := row.Scan(
 		&i.SubjectID,
 		&i.SubjectKind,
+		&i.SubjectName,
+		&i.StaleReason,
+		&i.StaleAt,
 		&i.CreatedAt,
 		&i.Impact,
 		&i.SanitizedDiff,
@@ -609,6 +645,23 @@ func (q *Queries) PlanPresentation(ctx context.Context, arg PlanPresentationPara
 		&i.ApprovalID,
 	)
 	return i, err
+}
+
+const pruneAIRequestBuckets = `-- name: PruneAIRequestBuckets :exec
+DELETE FROM rate_buckets
+WHERE org_id = $1 AND principal_id = $2 AND purpose = $3
+AND bucket_start < date_trunc('minute', statement_timestamp()) - interval '1 minute'
+`
+
+type PruneAIRequestBucketsParams struct {
+	OrgID       pgtype.UUID
+	PrincipalID pgtype.UUID
+	Purpose     string
+}
+
+func (q *Queries) PruneAIRequestBuckets(ctx context.Context, arg PruneAIRequestBucketsParams) error {
+	_, err := q.db.Exec(ctx, pruneAIRequestBuckets, arg.OrgID, arg.PrincipalID, arg.Purpose)
+	return err
 }
 
 const putPlanIdempotency = `-- name: PutPlanIdempotency :exec
