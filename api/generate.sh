@@ -52,7 +52,10 @@ python3 -I internal/client/mcp/generate-bindings.py --output "$stage/bindings.ge
 for target in internal/client/cli/catalog.gen.go internal/client/mcp/bindings.gen.go; do
     source="$stage/${target##*/}"
     if [ "$mode" = --check ]; then
-        cmp -- "$target" "$source"
+        if ! cmp -- "$target" "$source"; then
+            printf '재생성 결과가 현재 파일과 다릅니다. %s\n' "$target" >&2
+            exit 1
+        fi
     elif ! cmp -s -- "$target" "$source"; then
         mv -- "$source" "$target"
     fi
