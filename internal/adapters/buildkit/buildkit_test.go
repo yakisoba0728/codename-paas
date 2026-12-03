@@ -100,7 +100,7 @@ func fixtureHostFilter(stdin []byte, args []string) execargv.Result {
 	}
 	bridge := args[len(args)-1]
 	return execargv.Result{Stdout: []byte("-A INPUT -i " + bridge + " -j REJECT\n" +
-		"-A FORWARD -j DOCKER-USER\n-A DOCKER-USER -i " + bridge + " -j " + bridge + "\n-N " + bridge +
+		"-A FORWARD -i " + bridge + " -j " + bridge + "\n-A DOCKER-USER -i " + bridge + " -j " + bridge + "\n-N " + bridge +
 		"\n-A " + bridge + " -j REJECT\n")}
 }
 
