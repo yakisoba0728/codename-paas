@@ -11,18 +11,18 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const auditRejectedInventory = `-- name: AuditRejectedInventory :exec
+const auditRejectedInventory = `-- name: AuditRejectedInventory :execrows
 INSERT INTO audit_events (org_id, public_id, subject_actor, request_id, action, result, safe_fields)
 SELECT inbox.org_id,
-       CASE WHEN $1::uuid IS NULL THEN inbox.id ELSE
+       CASE WHEN $1::uuid IS NULL OR $2::bigint > 0 THEN inbox.id ELSE
          left(encode(sha256(convert_to(concat('agent.inventory:', $1::uuid, ':',
-              $2::text, ':', $3::text, ':',
+              $3::text, ':', $4::text, ':',
               to_char(inbox.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24')), 'UTF8')), 'hex'), 32)::uuid
        END,
        $1::uuid, inbox.id, 'agent.inventory', 'denied',
-       jsonb_build_object('code', 'E-AGENT-003', 'reason', $3::text,
-         'source', $2::text, 'count', 1 + $4::bigint,
-         'suppressed', $4::bigint,
+       jsonb_build_object('code', 'E-AGENT-003', 'reason', $4::text,
+         'source', $3::text, 'count', 1 + $2::bigint,
+         'suppressed', $2::bigint,
          'agent_registered', EXISTS (SELECT FROM agents a WHERE a.org_id = inbox.org_id AND a.id = $1::uuid))
 FROM receipt_inbox inbox
 WHERE inbox.org_id = $5 AND inbox.id = $6
@@ -31,23 +31,27 @@ ON CONFLICT DO NOTHING
 
 type AuditRejectedInventoryParams struct {
 	AgentID    pgtype.UUID
+	Suppressed int64
 	Source     string
 	Reason     string
-	Suppressed int64
 	OrgID      pgtype.UUID
 	InboxID    pgtype.UUID
 }
 
-func (q *Queries) AuditRejectedInventory(ctx context.Context, arg AuditRejectedInventoryParams) error {
-	_, err := q.db.Exec(ctx, auditRejectedInventory,
+// A counted summary has its own inbox key so a sampled denial cannot hide the count.
+func (q *Queries) AuditRejectedInventory(ctx context.Context, arg AuditRejectedInventoryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, auditRejectedInventory,
 		arg.AgentID,
+		arg.Suppressed,
 		arg.Source,
 		arg.Reason,
-		arg.Suppressed,
 		arg.OrgID,
 		arg.InboxID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const auditRejectedReceipt = `-- name: AuditRejectedReceipt :exec

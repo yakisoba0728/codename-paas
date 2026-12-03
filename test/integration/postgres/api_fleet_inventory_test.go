@@ -3,14 +3,17 @@
 package postgres_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,22 +83,24 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 	t.Run("InventoryRejectionAudit", func(t *testing.T) {
 		agent, err := work.ParseID(hello.AgentId)
 		require(t, err)
-		frame := agentwire.InventoryRejectionFrame(runtime.InventoryRejection{
+		initial := agentwire.InventoryRejectionFrame(runtime.InventoryRejection{Agent: agent, Reason: runtime.InventoryObservationTime})
+		for range 5 {
+			process(t, initial, errcode.AGENT003)
+		}
+		summary := agentwire.InventoryRejectionFrame(runtime.InventoryRejection{
 			Agent: agent, Reason: runtime.InventoryObservationTime, Suppressed: 239,
 		})
-		for range 5 {
-			process(t, frame, errcode.AGENT003)
-		}
+		process(t, summary, errcode.AGENT003)
 		receivedAt = auditHour.Add(time.Hour)
-		process(t, frame, errcode.AGENT003)
+		process(t, initial, errcode.AGENT003)
 		receivedAt = auditHour
-		var n int
-		require(t, f.admin.QueryRow(f.ctx, `SELECT count(*) FROM codename.audit_events
-			WHERE org_id=$1 AND action='agent.inventory' AND result='denied' AND subject_actor=$2
-			  AND safe_fields @> '{"reason":"observation-time","source":"gateway","count":240,"suppressed":239}'`,
-			org, hello.AgentId).Scan(&n))
-		if n != 2 {
-			t.Fatalf("aggregated inventory rejection audits across two hours = %d, want 2", n)
+		var rows, suppressed int
+		require(t, f.admin.QueryRow(f.ctx, `SELECT count(*), sum((safe_fields->>'suppressed')::int)
+			FROM codename.audit_events WHERE org_id=$1 AND action='agent.inventory' AND result='denied' AND subject_actor=$2
+			  AND safe_fields @> '{"reason":"observation-time","source":"gateway"}'`,
+			org, hello.AgentId).Scan(&rows, &suppressed))
+		if rows != 3 || suppressed != 239 {
+			t.Fatalf("inventory audits across two hours: %d rows, %d suppressed; want 3 and 239", rows, suppressed)
 		}
 	})
 	resign := func(t *testing.T, report *agentwire.Observation) {
@@ -106,7 +111,23 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 	}
 	resign(t, report)
 	report.ReportProof.Signature[0] ^= 1
-	process(t, fleetInventoryFrame(t, serial, report), errcode.AGENT003)
+	t.Run("InventoryWorkerDuplicateCount", func(t *testing.T) {
+		logs := new(bytes.Buffer)
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+		t.Cleanup(func() { slog.SetDefault(previous) })
+		frame := fleetInventoryFrame(t, serial, report)
+		for range 5 {
+			process(t, frame, errcode.AGENT003)
+		}
+		var rows int
+		require(t, f.admin.QueryRow(f.ctx, `SELECT count(*) FROM codename.audit_events
+			WHERE org_id=$1 AND subject_actor=$2 AND action='agent.inventory'
+			AND safe_fields @> '{"reason":"worker-signature","source":"worker","count":1}'`, org, hello.AgentId).Scan(&rows))
+		if rows != 1 || strings.Count(logs.String(), "reason=worker-signature count=1") != 4 {
+			t.Fatalf("five worker denials: %d audit rows and logs %s", rows, logs)
+		}
+	})
 	report.ReportProof.Signature[0] ^= 1
 	process(t, fleetInventoryFrame(t, serial, report), nil)
 

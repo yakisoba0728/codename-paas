@@ -192,7 +192,8 @@ func TestGatewayInventoryRejectionFlood(t *testing.T) {
 				t.Fatalf("stream returned %v, want rate disconnect=%v", err, wantClose)
 			}
 			if remaining := tc.reports - 2 - tc.dropped; len(receiver.reports) < remaining-1 || inbox.rejections != 1 ||
-				strings.Count(logs.String(), "\n") != 2 || !strings.Contains(logs.String(), fmt.Sprintf("dropped_reports=%d", tc.dropped)) {
+				strings.Count(logs.String(), "\n") != 3 || !strings.Contains(logs.String(), "suppressed_reports=1") ||
+				!strings.Contains(logs.String(), fmt.Sprintf("dropped_reports=%d", tc.dropped)) {
 				t.Fatalf("remaining=%d rejection records=%d logs=%s", len(receiver.reports), inbox.rejections, logs)
 			}
 		})
@@ -233,9 +234,74 @@ func TestGatewayAuditsSkewedInventoryAtMostHourly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	g.flushInventoryAudits(t.Context(), f.session, state, start.Add(24*time.Hour), false)
 	if inbox.rejections != 24 || inbox.suppressed != 23*239 ||
-		strings.Count(logs.String(), "suppressed_reports=239") != 23 || strings.Count(logs.String(), "\n") != 24 {
-		t.Fatalf("day of skewed inventory: rejection records=%d, log lines=%d", inbox.rejections, strings.Count(logs.String(), "\n"))
+		strings.Count(logs.String(), "suppressed_reports=239") != 24 || strings.Count(logs.String(), "\n") != 25 {
+		t.Fatalf("day of skewed inventory: %d audits, %d suppressed in the inbox, logs: %s", inbox.rejections, inbox.suppressed, logs)
+	}
+}
+
+type checkingInventoryAuthority struct {
+	Authority
+	check func() error
+}
+
+func (a checkingInventoryAuthority) Check(context.Context, Peer, string) error { return a.check() }
+
+func TestInventoryAuditKeepsSuppressedAfterAuthorityFailure(t *testing.T) {
+	f := newInventoryFixture(t)
+	inbox := new(inventoryTestInbox)
+	var checkErr error
+	g := Gateway{Authority: checkingInventoryAuthority{check: func() error { return checkErr }}, Inbox: inbox}
+	now := time.Now()
+	reject := func(at time.Time) error {
+		return g.rejectInventory(t.Context(), f.session.peer, f.session.scope(), f.session.inventory, runtime.InventoryObservationTime, at)
+	}
+	for i := range 3 {
+		if err := reject(now.Add(time.Duration(i) * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkErr = agentwire.Denied()
+	after := now.Add(inventoryAuditWindow)
+	if err := reject(after); err == nil {
+		t.Fatal("failed authority check accepted")
+	}
+	checkErr = nil
+	if err := reject(after.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if inbox.rejections != 2 || inbox.suppressed != 3 {
+		t.Fatalf("audits=%d suppressed=%d, want 2 and 3", inbox.rejections, inbox.suppressed)
+	}
+}
+
+func TestInventoryAuditFlushesFallbackAndIdleEntries(t *testing.T) {
+	f := newInventoryFixture(t)
+	logs := captureInventoryLogs(t)
+	var g Gateway
+	scope, state, now := f.session.scope(), f.session.inventory, time.Now()
+	reason := runtime.InventoryObservationTime
+	g.inventoryLimits.audit(scope, state, reason, now)
+	g.inventoryLimits.audit(scope, state, reason, now)
+	g.flushInventoryAudits(t.Context(), f.session, state, now.Add(3*time.Hour), false)
+	if strings.Count(logs.String(), "suppressed_reports=1") != 1 {
+		t.Fatalf("idle audit summary: %s", logs)
+	}
+
+	// Fill the organization so this agent has to keep the count on its stream.
+	now = now.Add(4 * time.Hour)
+	for i := range inventoryTrackedAgents {
+		other := scope
+		other.Agent = fmt.Sprintf("other-%d", i)
+		g.inventoryLimits.admit(other, new(inventorySession), now)
+	}
+	g.inventoryLimits.audit(scope, state, reason, now)
+	g.inventoryLimits.audit(scope, state, reason, now)
+	g.flushInventoryAudits(t.Context(), f.session, state, now, true)
+	g.flushInventoryAudits(t.Context(), f.session, state, now, true)
+	if strings.Count(logs.String(), "suppressed_reports=1") != 2 {
+		t.Fatalf("fallback close audit summary: %s", logs)
 	}
 }
 

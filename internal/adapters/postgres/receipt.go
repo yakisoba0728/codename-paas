@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
@@ -38,6 +39,7 @@ func (store *Store) WithReceipt(ctx context.Context, scope ports.TenantScope, pr
 	}
 	org := scope.Ref().OrganizationID
 	var processed bool
+	var duplicate runtime.InventoryRejection
 	err := store.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, scoped ports.TenantTx) error {
 		// InTenantTx already bound scope.Ref().InstallationID, which equals store.installation here.
 		tx := scoped.(*tenantTx)
@@ -50,10 +52,14 @@ func (store *Store) WithReceipt(ctx context.Context, scope ports.TenantScope, pr
 			return databaseError("could not lock receipt frame", err)
 		}
 		processErr := tx.processInboxFrame(ctx, row.Frame, process)
-		err = finishInboxFrame(ctx, q, org, row.ID, processErr)
+		duplicate, err = finishInboxFrame(ctx, q, org, row.ID, processErr)
 		processed = err == nil
 		return err
 	})
+	if err == nil && duplicate.Reason != 0 {
+		slog.WarnContext(ctx, "Kubernetes inventory rejection audit deduplicated",
+			"organization_id", org.String(), "agent_id", duplicate.Agent.String(), "reason", duplicate.Reason.String(), "count", 1)
+	}
 	return processed && err == nil, err
 }
 
@@ -90,20 +96,23 @@ func (tx *tenantTx) processInboxFrame(ctx context.Context, frame []byte, process
 	return processErr
 }
 
-func finishInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbox pgtype.UUID, processErr error) error {
+func finishInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbox pgtype.UUID, processErr error) (runtime.InventoryRejection, error) {
+	var duplicate runtime.InventoryRejection
 	if processErr != nil {
-		if err := auditRejectedInboxFrame(ctx, q, org, inbox, processErr); err != nil {
-			return err
+		var err error
+		duplicate, err = auditRejectedInboxFrame(ctx, q, org, inbox, processErr)
+		if err != nil {
+			return duplicate, err
 		}
 	}
 	count, err := q.MarkReceiptProcessed(ctx, sqlgen.MarkReceiptProcessedParams{OrgID: postgresID(org), InboxID: inbox})
 	if err != nil {
-		return databaseError("could not mark receipt processed", err)
+		return duplicate, databaseError("could not mark receipt processed", err)
 	}
 	if count != 1 {
-		return ErrNotFound
+		return duplicate, ErrNotFound
 	}
-	return nil
+	return duplicate, nil
 }
 
 func invalidReceiptData(err error) bool {
@@ -119,22 +128,26 @@ func invalidReceiptData(err error) bool {
 	}
 }
 
-func auditRejectedInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbox pgtype.UUID, processErr error) error {
+func auditRejectedInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbox pgtype.UUID, processErr error) (runtime.InventoryRejection, error) {
 	var inventory runtime.InventoryRejection
 	if errors.As(processErr, &inventory) {
 		source := "worker"
 		if inventory.Gateway {
 			source = "gateway"
 		}
-		return databaseError("could not audit rejected inventory", q.AuditRejectedInventory(ctx, sqlgen.AuditRejectedInventoryParams{
+		count, err := q.AuditRejectedInventory(ctx, sqlgen.AuditRejectedInventoryParams{
 			OrgID: postgresID(org), InboxID: inbox, AgentID: postgresID(inventory.Agent), Reason: inventory.Reason.String(),
 			Source: source, Suppressed: int64(inventory.Suppressed),
-		}))
+		})
+		if err == nil && count == 0 {
+			return inventory, nil
+		}
+		return runtime.InventoryRejection{}, databaseError("could not audit rejected inventory", err)
 	}
 	if !errors.Is(processErr, errcode.AGENT003) {
-		return processErr
+		return runtime.InventoryRejection{}, processErr
 	}
-	return databaseError("could not audit rejected receipt", q.AuditRejectedReceipt(ctx, sqlgen.AuditRejectedReceiptParams{
+	return runtime.InventoryRejection{}, databaseError("could not audit rejected receipt", q.AuditRejectedReceipt(ctx, sqlgen.AuditRejectedReceiptParams{
 		OrgID: postgresID(org), InboxID: inbox,
 	}))
 }

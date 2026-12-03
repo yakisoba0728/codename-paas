@@ -73,10 +73,36 @@ type inventoryLimits struct {
 	pruneAt       time.Time
 }
 
-func (l *inventoryLimits) prune(now time.Time) {
+type inventorySuppression struct {
+	organization, agent string
+	reason              runtime.InventoryRejectionReason
+	count               uint32
+}
+
+func (a *inventoryAgent) takeSuppressions(org, agent string, now time.Time, closing bool) []inventorySuppression {
+	var pending []inventorySuppression
+	for i := range a.audits {
+		window := &a.audits[i]
+		if window.suppressed == 0 || (!closing && now.Before(window.until)) {
+			continue
+		}
+		pending = append(pending, inventorySuppression{org, agent, runtime.InventoryRejectionReason(i + 1), window.suppressed})
+		window.suppressed = 0
+	}
+	return pending
+}
+
+func (l *inventoryLimits) prune(now time.Time) []inventorySuppression {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if now.Before(l.pruneAt) {
+		return nil
+	}
+	var pending []inventorySuppression
 	for orgID, org := range l.organizations {
 		for id, agent := range org.agents {
 			if agent.idle(now) {
+				pending = append(pending, agent.takeSuppressions(orgID, id, now, true)...)
 				delete(org.agents, id)
 			}
 		}
@@ -85,12 +111,10 @@ func (l *inventoryLimits) prune(now time.Time) {
 		}
 	}
 	l.pruneAt = now.Add(inventoryDropWindow)
+	return pending
 }
 
-func (l *inventoryLimits) agent(scope Scope, now time.Time) (*inventoryOrganization, *inventoryAgent) {
-	if !now.Before(l.pruneAt) {
-		l.prune(now)
-	}
+func (l *inventoryLimits) agent(scope Scope) (*inventoryOrganization, *inventoryAgent) {
 	org := l.organizations[scope.Organization]
 	if org == nil {
 		if l.organizations == nil {
@@ -110,7 +134,7 @@ func (l *inventoryLimits) agent(scope Scope, now time.Time) (*inventoryOrganizat
 func (l *inventoryLimits) admit(scope Scope, session *inventorySession, now time.Time) (allowed bool, dropped int, capacity bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	org, agent := l.agent(scope, now)
+	org, agent := l.agent(scope)
 	tracked := agent != nil
 	if !tracked {
 		agent = &session.fallback
@@ -142,7 +166,7 @@ func (a *inventoryAgent) flushDrops(now time.Time) int {
 func (l *inventoryLimits) audit(scope Scope, session *inventorySession, reason runtime.InventoryRejectionReason, now time.Time) (bool, uint32) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	_, agent := l.agent(scope, now)
+	_, agent := l.agent(scope)
 	if agent == nil {
 		agent = &session.fallback
 	}
@@ -158,9 +182,52 @@ func (l *inventoryLimits) audit(scope Scope, session *inventorySession, reason r
 	return true, suppressed
 }
 
+func (l *inventoryLimits) restoreAudit(scope Scope, session *inventorySession, reason runtime.InventoryRejectionReason,
+	now time.Time, suppressed uint32,
+) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, agent := l.agent(scope)
+	if agent == nil {
+		agent = &session.fallback
+	}
+	window := &agent.audits[reason-1]
+	if window.until.Equal(now.Add(inventoryAuditWindow)) {
+		window.until = now
+	}
+	window.suppressed = uint32(min(uint64(math.MaxUint32), uint64(window.suppressed)+uint64(suppressed)+1))
+}
+
+func (l *inventoryLimits) takeSuppressions(scope Scope, session *inventorySession, now time.Time, closing bool) []inventorySuppression {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	pending := session.fallback.takeSuppressions(scope.Organization, scope.Agent, now, closing)
+	if org := l.organizations[scope.Organization]; org != nil {
+		if agent := org.agents[scope.Agent]; agent != nil {
+			pending = append(pending, agent.takeSuppressions(scope.Organization, scope.Agent, now, closing)...)
+		}
+	}
+	return pending
+}
+
+func logInventorySuppressions(ctx context.Context, pending []inventorySuppression) {
+	for _, summary := range pending {
+		slog.WarnContext(ctx, "Kubernetes inventory rejection summary",
+			"organization_id", summary.organization, "agent_id", summary.agent, "reason", summary.reason.String(),
+			"suppressed_reports", summary.count)
+	}
+}
+
+func (g *Gateway) flushInventoryAudits(ctx context.Context, l live, state *inventorySession, now time.Time, closing bool) {
+	logInventorySuppressions(ctx, g.inventoryLimits.takeSuppressions(l.scope(), state, now, closing))
+	logInventorySuppressions(ctx, g.inventoryLimits.prune(now))
+}
+
 func (g *Gateway) admitInventory(ctx context.Context, l live, state *inventorySession) (bool, error) {
 	scope := l.scope()
-	allowed, dropped, capacity := g.inventoryLimits.admit(scope, state, time.Now())
+	now := time.Now()
+	logInventorySuppressions(ctx, g.inventoryLimits.prune(now))
+	allowed, dropped, capacity := g.inventoryLimits.admit(scope, state, now)
 	if capacity {
 		slog.WarnContext(ctx, "Kubernetes inventory agent tracking capacity reached",
 			"organization_id", scope.Organization, "agent_limit", inventoryTrackedAgents)

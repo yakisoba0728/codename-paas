@@ -56,6 +56,7 @@ func (g *Gateway) rejectInventory(ctx context.Context, peer Peer, scope Scope, s
 		return nil
 	}
 	if err := g.check(ctx, peer, scope.Session); err != nil {
+		g.inventoryLimits.restoreAudit(scope, session, reason, now, suppressed)
 		return err
 	}
 	agent, err := work.ParseID(scope.Agent)

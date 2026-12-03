@@ -87,10 +87,11 @@ WHERE (inbox.org_id, inbox.id) = (expired.org_id, expired.id);
 INSERT INTO audit_events (org_id, public_id, request_id, action, result, safe_fields)
 VALUES (sqlc.arg(org_id), gen_random_uuid(), sqlc.arg(inbox_id), 'agent.receipt', 'denied', '{"code":"E-AGENT-003"}');
 
--- name: AuditRejectedInventory :exec
+-- name: AuditRejectedInventory :execrows
+-- A counted summary has its own inbox key so a sampled denial cannot hide the count.
 INSERT INTO audit_events (org_id, public_id, subject_actor, request_id, action, result, safe_fields)
 SELECT inbox.org_id,
-       CASE WHEN sqlc.narg(agent_id)::uuid IS NULL THEN inbox.id ELSE
+       CASE WHEN sqlc.narg(agent_id)::uuid IS NULL OR sqlc.arg(suppressed)::bigint > 0 THEN inbox.id ELSE
          left(encode(sha256(convert_to(concat('agent.inventory:', sqlc.narg(agent_id)::uuid, ':',
               sqlc.arg(source)::text, ':', sqlc.arg(reason)::text, ':',
               to_char(inbox.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24')), 'UTF8')), 'hex'), 32)::uuid
