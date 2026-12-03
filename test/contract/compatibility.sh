@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+umask 022
 
 frozen=afa43f7b154eeb24c0c9c5b1665578f8365cfc82
 spec=api/openapi/openapi.yaml
@@ -30,8 +31,15 @@ if [ -n "${CI_BASE:-}" ] && [ "$CI_BASE" != "$frozen" ]; then
 fi
 
 redocly=$(awk -F '|' '$1 == "reference" && $2 == "redocly" { print $3 }' tools/versions.lock)
-test -n "$redocly"
+install -m 0600 tools/redocly/package.json tools/redocly/package-lock.json "$stage"
+node -e '
+    const lock = require(process.argv[1]);
+    const cli = lock.packages["node_modules/@redocly/cli"];
+    if (!cli || cli.version !== process.argv[2] || !cli.integrity ||
+        Object.entries(lock.packages).some(([path, pkg]) => path && !pkg.integrity)) process.exit(1);
+' "$stage/package-lock.json" "$redocly"
+npm ci --prefix "$stage" --ignore-scripts --no-audit --no-fund
 (
     cd api/openapi
-    npx --yes --package "@redocly/cli@$redocly" -- redocly lint --config redocly.yml openapi.yaml
+    "$stage/node_modules/.bin/redocly" lint --config redocly.yml openapi.yaml
 )

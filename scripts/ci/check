@@ -11,6 +11,7 @@ install_tool=./scripts/ci/install-tool
 
 preflight() {
     local required
+    python3 -I "$quality/executable-paths.py" . dist/ci
     required=$(awk -F '|' '$1 == "toolchain" && $2 == "go" { print $3 }' tools/versions.lock)
     if [[ $(go env GOVERSION) != "$required" ]]; then
         printf 'CI에는 %s가 필요합니다.\n' "$required" >&2
@@ -22,6 +23,7 @@ preflight() {
     fi
     command -v python3 flock git gcc >/dev/null
     python3 -I "$quality/dependencies.py"
+    python3 -I "$quality/image-pins.py"
     printf '커밋 %s, Go %s\n' "$(git rev-parse HEAD)" "$required"
 }
 
@@ -66,11 +68,13 @@ regression() {
     local arch lint_tool
     arch=$("$install_tool" go-arch-lint)
     lint_tool=$("$install_tool" golangci-lint)
+    python3 -I "$quality/test_test_changes.py"
     python3 -I "$quality/go-boundaries.py" "$arch" "$lint_tool"
 }
 
 test_migrations() (
     local goose adapter profile
+    python3 -I "$quality/executable-paths.py" . "$evidence"
     goose=$("$install_tool" goose)
     adapter="$PWD/$evidence/postgres.test"
     profile="$PWD/$evidence/postgres-coverage.out"

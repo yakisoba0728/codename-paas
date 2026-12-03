@@ -8,6 +8,10 @@ import subprocess
 import sys
 
 
+BYPASS = re.compile(r"\.Skip(?:f|Now)?\s*\(|\btesting\s*\.\s*Short\s*\(|\breturn\b")
+PROTECTED_FILES = {"Makefile", "tools/versions.lock", ".golangci.yml", ".go-arch-lint.yml"}
+PROTECTED_TREES = ("scripts/ci/", "tools/quality/", "tools/redocly/", ".github/")
+
 REASON = re.compile(r"^Test change reason:[ \t]*(\S.*)$", re.IGNORECASE | re.MULTILINE)
 
 
@@ -15,22 +19,34 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True)
 
 
-def candidates(base):
-    diff = git("diff", "--no-ext-diff", "--no-color", "--unified=0", base, "--", "*_test.go")
-    path = ""
+def test_changes(base, path):
+    diff = git("diff", "--no-ext-diff", "--no-color", "--unified=0", base, "--", path)
+    in_hunk = False
     for line in diff.splitlines():
-        if line.startswith("--- a/"):
-            path = line[6:]
-        elif line.startswith("--- "):
-            path = ""
-        elif path and line.startswith("-"):
-            removed = line[1:].strip()
-            if removed and not removed.startswith("//") and removed not in {"{", "}", ")", "},", "),"}:
-                yield f"{path}: 기존 시험 로직 삭제 또는 변경"
+        if line.startswith("@@ "):
+            in_hunk = True
+        if not in_hunk or line[:1] not in ("+", "-"):
+            continue
+        content = line[1:].strip()
+        if content.startswith(("//go:build", "// +build")):
+            yield f"{path}: 시험 빌드 태그 변경"
+        if not content or content.startswith("//") or content in {"{", "}", ")", "},", "),"}:
+            continue
+        if line.startswith("-"):
+            yield f"{path}: 기존 시험 로직 삭제 또는 변경"
+        elif BYPASS.search(content):
+            yield f"{path}: 시험 건너뛰기 또는 조기 종료 추가"
 
+
+def candidates(base):
     changes = git("diff", "--no-renames", "--name-status", "-z", base, "--")
     entries = iter(changes.rstrip("\0").split("\0") if changes else [])
     for status, path in zip(entries, entries, strict=True):
+        if path.endswith("_test.go") and not status.startswith("A"):
+            yield from test_changes(base, path)
+        if (path in PROTECTED_FILES or path.startswith(PROTECTED_TREES)
+                or Path(path).parent == Path("test/contract") and path.endswith(".sh")):
+            yield f"{path}: 보호된 게이트 정의 변경"
         parts = Path(path).parts
         if status.startswith("D") and {"corpus", "fixtures"}.intersection(parts):
             yield f"{path}: 코퍼스/픽스처 삭제"
