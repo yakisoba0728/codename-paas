@@ -283,7 +283,8 @@ func (f fleetFixture) checkExplanationServerRef(t *testing.T, own work.ID, path 
 		}
 		return bytes.ReplaceAll(result.body, []byte(problem.RequestID), []byte("request-id"))
 	}
-	if !bytes.Equal(missingBody(foreign), missingBody(newFixtureID(t))) {
+	missing := missingBody(newFixtureID(t))
+	if !bytes.Equal(missingBody(foreign), missing) || !bytes.Equal(missingBody(work.ID{}), missing) {
 		t.Fatal("invisible and missing server references return different bodies")
 	}
 }
