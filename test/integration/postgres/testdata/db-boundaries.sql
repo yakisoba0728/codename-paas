@@ -2,6 +2,8 @@
 DO $checks$
 DECLARE
     item record;
+    writer_count integer;
+    missing_writer_reads text;
 BEGIN
     FOR item IN SELECT * FROM (VALUES
         ('H1','enrollments','phase'), ('H1','enrollments','request_approved_by'),
@@ -64,6 +66,19 @@ BEGIN
        OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='codename' AND c.relkind='r' AND NOT (c.relrowsecurity AND c.relforcerowsecurity))
     THEN RAISE EXCEPTION 'migration role, RLS or SQL object boundary'; END IF;
+    SELECT count(*), string_agg(format('%I on %I', r.rolname, c.relname), ', ') FILTER (WHERE
+        NOT has_any_column_privilege(r.oid, c.oid, 'SELECT') OR NOT EXISTS (
+            SELECT FROM pg_policy p WHERE p.polrelid = c.oid AND p.polpermissive
+                AND p.polcmd IN ('r', '*') AND (r.oid = ANY(p.polroles) OR 0 = ANY(p.polroles))))
+    INTO writer_count, missing_writer_reads
+    FROM pg_class c CROSS JOIN pg_roles r
+    WHERE c.relnamespace = 'codename'::regnamespace AND c.relkind = 'r'
+        AND r.rolname IN ('codename_api','codename_worker','codename_gateway','codename_signer','codename_recovery')
+        AND (has_any_column_privilege(r.oid, c.oid, 'UPDATE') OR has_table_privilege(r.oid, c.oid, 'DELETE'));
+    IF missing_writer_reads IS NOT NULL THEN
+        RAISE EXCEPTION '조건부 쓰기 SELECT 권한 또는 RLS 정책 누락: %', missing_writer_reads;
+    END IF;
+    RAISE NOTICE '조건부 쓰기 역할·표 %건의 SELECT 권한과 정책 확인', writer_count;
 END
 $checks$;
 
