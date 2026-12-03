@@ -31,43 +31,11 @@ func TestRegistryGCDeletesOnlyUnprotectedManifest(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	docker := newDockerLab(t)
-	docker.ensureImage(t, ctx, distributionImage)
-	id := docker.must(t, ctx, "container", "run", "--detach", "--pull=never", "--publish=127.0.0.1::5000",
-		"--env=REGISTRY_STORAGE_DELETE_ENABLED=true", distributionImage)
-	t.Cleanup(func() { docker.must(t, context.WithoutCancel(ctx), "container", "rm", "--force", "--volumes", id) })
-	endpoint := "http://" + docker.must(t, ctx, "container", "port", id, "5000/tcp")
-	origin, err := url.Parse(endpoint)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(origin))
-	defer server.Close()
+	server := distributionFixture(t, ctx, newDockerLab(t))
 	httpClient := server.Client()
-	waitRegistry(t, ctx, httpClient, server.URL)
 	keep := publishRegistryManifest(t, ctx, httpClient, server.URL, "protected")
 	remove := publishRegistryManifest(t, ctx, httpClient, server.URL, "collectible")
-	client, err := registry.New(server.URL, "fixture/gc", func(ctx context.Context, scope, method, address string,
-		headers map[string][]string, body []byte) (int, map[string][]string, []byte, error) {
-		if scope != address || !strings.HasPrefix(address, server.URL+"/v2/fixture/gc/manifests/") {
-			t.Errorf("registry request left approved repository: %s", address)
-		}
-		req, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(body))
-		if err != nil {
-			return 0, nil, nil, err
-		}
-		req.Header = headers
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			return 0, nil, nil, err
-		}
-		defer resp.Body.Close()
-		data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return resp.StatusCode, resp.Header, data, err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := distributionClient(t, server)
 	gc := rollout.ImageGC{
 		Store: protectedRegistryDigest{keep}, Registry: registry.Deleter{Client: client},
 		Candidates: func(context.Context) ([]work.Digest, error) { return []work.Digest{keep, remove}, nil },
@@ -161,4 +129,49 @@ func registryTestRequest(t *testing.T, ctx context.Context, client *http.Client,
 		t.Fatalf("registry %s status %d, want %d: %s", method, resp.StatusCode, status, data)
 	}
 	return resp.Header
+}
+
+func distributionFixture(t *testing.T, ctx context.Context, docker dockerLab) *httptest.Server {
+	t.Helper()
+	docker.ensureImage(t, ctx, distributionImage)
+	id := docker.must(t, ctx, "container", "run", "--detach", "--pull=never", "--publish=127.0.0.1::5000",
+		"--env=REGISTRY_STORAGE_DELETE_ENABLED=true", "--env=REGISTRY_HTTP_RELATIVEURLS=true", distributionImage)
+	t.Cleanup(func() { docker.must(t, context.WithoutCancel(ctx), "container", "rm", "--force", "--volumes", id) })
+	endpoint := "http://" + docker.must(t, ctx, "container", "port", id, "5000/tcp")
+	origin, err := url.Parse(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(origin))
+	t.Cleanup(server.Close)
+	httpClient := server.Client()
+	waitRegistry(t, ctx, httpClient, server.URL)
+	return server
+}
+
+func distributionClient(t *testing.T, server *httptest.Server) *registry.Client {
+	t.Helper()
+	httpClient := server.Client()
+	client, err := registry.New(server.URL, "fixture/gc", func(ctx context.Context, scope, method, address string,
+		headers map[string][]string, body []byte) (int, map[string][]string, []byte, error) {
+		if scope != address || !strings.HasPrefix(address, server.URL+"/v2/fixture/gc/") {
+			t.Errorf("registry request left approved repository: %s", address)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(body))
+		if err != nil {
+			return 0, nil, nil, err
+		}
+		req.Header = headers
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return 0, nil, nil, err
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return resp.StatusCode, resp.Header, data, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
 }

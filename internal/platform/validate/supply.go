@@ -29,7 +29,7 @@ func GitBranch(branch string) bool {
 // RegistryRepository validates the HTTPS origin and repository of a registry reference.
 func RegistryRepository(origin, name string) (*url.URL, error) {
 	base, err := url.Parse(origin)
-	if err != nil || base.Scheme != "https" || base.Host == "" || base.Path != "" ||
+	if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.Path != "" ||
 		base.User != nil || base.ForceQuery || base.RawQuery != "" || strings.Contains(origin, "#") ||
 		len(base.Host)+1+len(name) > 255 || !repository.MatchString(name) {
 		return nil, ErrRegistryReference

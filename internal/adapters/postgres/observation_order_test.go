@@ -1,28 +1,28 @@
 package postgres
 
 import (
+	"strings"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
-func TestGitHubLookupStartOrder(t *testing.T) {
-	current := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
-	previous := pgtype.Timestamptz{Time: current, Valid: true}
+func TestGitHubLookupResponseShapes(t *testing.T) {
 	for _, item := range []struct {
-		started  time.Time
-		obsolete bool
+		head ports.GitHubHeadObservation
+		sha  string
+		ok   bool
 	}{
-		{current.Add(-time.Microsecond), true},
-		{current, true},
-		{current.Add(time.Microsecond), false},
+		{ports.GitHubHeadObservation{}, strings.Repeat("1", 40), true},
+		{ports.GitHubHeadObservation{}, strings.Repeat("0", 40), false},
+		{ports.GitHubHeadObservation{NotModified: true, ETag: `"a"`}, "", true},
+		{ports.GitHubHeadObservation{NotModified: true}, "", false},
+		{ports.GitHubHeadObservation{NotModified: true, ETag: `"a"`}, strings.Repeat("1", 40), false},
+		{ports.GitHubHeadObservation{Failed: true}, "", true},
+		{ports.GitHubHeadObservation{Failed: true, ETag: `"a"`}, "", false},
 	} {
-		if actual := obsoleteGitHubLookup(item.started, previous); actual != item.obsolete {
-			t.Fatalf("조회 시작 시각 %s의 오래된 관측 판정 = %t, 기대 %t", item.started.Format(time.RFC3339Nano), actual, item.obsolete)
+		if result := validLookupObservation(item.head, item.sha); result != item.ok {
+			t.Fatalf("lookup shape %+v with commit %q: %t", item.head, item.sha, result)
 		}
-	}
-	if obsoleteGitHubLookup(current, pgtype.Timestamptz{}) {
-		t.Fatal("관측 이력이 없는 첫 조회를 거부함")
 	}
 }

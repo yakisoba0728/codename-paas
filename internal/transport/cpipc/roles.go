@@ -76,13 +76,27 @@ func (c *EnrollmentClient) Audit(ctx context.Context, attempt EnrollmentAttempt)
 	return err
 }
 
+const gitHubBegin = "/v1/sources/github/begin"
 const gitHubHead = "/v1/sources/github/head"
 
-func StartGitHubIntake(ctx context.Context, endpoint Endpoint, admit func(context.Context, ports.GitHubHeadObservation) (bool, error)) (*Server, error) {
-	if admit == nil {
+type GitHubLookupHandlers struct {
+	Begin    func(context.Context, ports.GitHubLookupKey) (ports.GitHubLookupFence, error)
+	Complete func(context.Context, ports.GitHubHeadObservation) (ports.GitHubLookupResult, error)
+}
+
+func (intake GitHubLookupHandlers) handlers() (map[string]handler, error) {
+	if intake.Begin == nil || intake.Complete == nil {
 		return nil, ErrConfig
 	}
-	return serve(ctx, endpoint, map[string]handler{gitHubHead: procedure(admit)})
+	return map[string]handler{gitHubBegin: procedure(intake.Begin), gitHubHead: procedure(intake.Complete)}, nil
+}
+
+func StartGitHubIntake(ctx context.Context, endpoint Endpoint, intake GitHubLookupHandlers) (*Server, error) {
+	handlers, err := intake.handlers()
+	if err != nil {
+		return nil, err
+	}
+	return serve(ctx, endpoint, handlers)
 }
 
 type GitHubIntakeClient struct{ endpoint Endpoint }
@@ -94,7 +108,10 @@ func NewGitHubIntakeClient(endpoint Endpoint) (*GitHubIntakeClient, error) {
 	return &GitHubIntakeClient{endpoint}, nil
 }
 
-func (c *GitHubIntakeClient) Admit(ctx context.Context, observation ports.GitHubHeadObservation) error {
-	_, err := call[ports.GitHubHeadObservation, bool](ctx, c.endpoint, gitHubHead, observation)
-	return err
+func (c *GitHubIntakeClient) Begin(ctx context.Context, key ports.GitHubLookupKey) (ports.GitHubLookupFence, error) {
+	return call[ports.GitHubLookupKey, ports.GitHubLookupFence](ctx, c.endpoint, gitHubBegin, key)
+}
+
+func (c *GitHubIntakeClient) Complete(ctx context.Context, observation ports.GitHubHeadObservation) (ports.GitHubLookupResult, error) {
+	return call[ports.GitHubHeadObservation, ports.GitHubLookupResult](ctx, c.endpoint, gitHubHead, observation)
 }

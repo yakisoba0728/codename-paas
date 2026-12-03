@@ -50,6 +50,54 @@ func (q *Queries) AdmitGitHubHead(ctx context.Context, arg AdmitGitHubHeadParams
 	return result.RowsAffected(), nil
 }
 
+const beginGitHubLookup = `-- name: BeginGitHubLookup :one
+INSERT INTO trigger_observation_heads (org_id, source_id, source_ref, lookup_fence, lookup_expires_at)
+SELECT s.org_id, s.id, $1::text, 1, clock_timestamp() + interval '30 seconds'
+FROM source_connections s JOIN organizations o ON o.id = s.org_id
+WHERE s.org_id = $2 AND s.id = $3
+    AND o.installation_id = $4
+    AND (CASE WHEN left(s.approved_branch, 11) = 'refs/heads/' THEN s.approved_branch
+        ELSE 'refs/heads/' || s.approved_branch END) = $1
+ON CONFLICT (org_id, source_id, source_ref) DO UPDATE
+SET lookup_fence = CASE WHEN trigger_observation_heads.lookup_expires_at > statement_timestamp()
+        THEN trigger_observation_heads.lookup_fence ELSE trigger_observation_heads.lookup_fence + 1 END,
+    lookup_expires_at = CASE WHEN trigger_observation_heads.lookup_expires_at > statement_timestamp()
+        THEN trigger_observation_heads.lookup_expires_at ELSE clock_timestamp() + interval '30 seconds' END,
+    lookup_again = COALESCE(trigger_observation_heads.lookup_expires_at > statement_timestamp(), false)
+RETURNING lookup_fence::bigint AS fence, lookup_expires_at, lookup_again, etag
+`
+
+type BeginGitHubLookupParams struct {
+	SourceRef      string
+	OrgID          pgtype.UUID
+	SourceID       pgtype.UUID
+	InstallationID pgtype.UUID
+}
+
+type BeginGitHubLookupRow struct {
+	Fence           int64
+	LookupExpiresAt pgtype.Timestamptz
+	LookupAgain     bool
+	Etag            string
+}
+
+func (q *Queries) BeginGitHubLookup(ctx context.Context, arg BeginGitHubLookupParams) (BeginGitHubLookupRow, error) {
+	row := q.db.QueryRow(ctx, beginGitHubLookup,
+		arg.SourceRef,
+		arg.OrgID,
+		arg.SourceID,
+		arg.InstallationID,
+	)
+	var i BeginGitHubLookupRow
+	err := row.Scan(
+		&i.Fence,
+		&i.LookupExpiresAt,
+		&i.LookupAgain,
+		&i.Etag,
+	)
+	return i, err
+}
+
 const confirmWebhookOrganization = `-- name: ConfirmWebhookOrganization :one
 SELECT EXISTS (SELECT FROM organizations WHERE id = $1 AND installation_id = $2)
 `
@@ -109,6 +157,47 @@ func (q *Queries) FindVerifiedGitHubDuplicate(ctx context.Context, arg FindVerif
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const finishGitHubLookup = `-- name: FinishGitHubLookup :one
+UPDATE trigger_observation_heads
+SET head_sha = coalesce($4::text, head_sha),
+    transition_no = coalesce($5::bigint, transition_no),
+    etag = coalesce($6::text, etag),
+    lookup_fence = lookup_fence + CASE WHEN lookup_again THEN 1 ELSE 0 END,
+    lookup_expires_at = CASE WHEN lookup_again THEN clock_timestamp() + interval '30 seconds' END,
+    lookup_again = false
+WHERE org_id = $1 AND source_id = $2 AND source_ref = $3
+RETURNING lookup_fence::bigint AS fence, lookup_expires_at, etag
+`
+
+type FinishGitHubLookupParams struct {
+	OrgID        pgtype.UUID
+	SourceID     pgtype.UUID
+	SourceRef    string
+	HeadSha      pgtype.Text
+	TransitionNo pgtype.Int8
+	Etag         pgtype.Text
+}
+
+type FinishGitHubLookupRow struct {
+	Fence           int64
+	LookupExpiresAt pgtype.Timestamptz
+	Etag            string
+}
+
+func (q *Queries) FinishGitHubLookup(ctx context.Context, arg FinishGitHubLookupParams) (FinishGitHubLookupRow, error) {
+	row := q.db.QueryRow(ctx, finishGitHubLookup,
+		arg.OrgID,
+		arg.SourceID,
+		arg.SourceRef,
+		arg.HeadSha,
+		arg.TransitionNo,
+		arg.Etag,
+	)
+	var i FinishGitHubLookupRow
+	err := row.Scan(&i.Fence, &i.LookupExpiresAt, &i.Etag)
+	return i, err
 }
 
 const insertGitHubDelivery = `-- name: InsertGitHubDelivery :execrows
@@ -261,26 +350,49 @@ func (q *Queries) LockGitHubDelivery(ctx context.Context, orgID pgtype.UUID) (Lo
 }
 
 const lockGitHubHead = `-- name: LockGitHubHead :one
-SELECT head_sha, transition_no::bigint, lookup_started_at
-FROM trigger_observation_heads WHERE org_id = $1 AND source_id = $2 AND source_ref = $3 FOR UPDATE
+SELECT head_sha, coalesce(transition_no::bigint, 0)::bigint AS transition_no, etag,
+    lookup_fence::bigint AS fence, lookup_again,
+    coalesce(lookup_expires_at > clock_timestamp(), false)::boolean AS live
+FROM trigger_observation_heads h JOIN source_connections s ON (s.org_id, s.id) = (h.org_id, h.source_id)
+JOIN organizations o ON o.id = h.org_id
+WHERE h.org_id = $1 AND h.source_id = $2 AND h.source_ref = $3 AND o.installation_id = $4::uuid
+  AND (CASE WHEN left(s.approved_branch, 11) = 'refs/heads/' THEN s.approved_branch
+       ELSE 'refs/heads/' || s.approved_branch END) = h.source_ref
+FOR UPDATE OF h
 `
 
 type LockGitHubHeadParams struct {
-	OrgID     pgtype.UUID
-	SourceID  pgtype.UUID
-	SourceRef string
+	OrgID          pgtype.UUID
+	SourceID       pgtype.UUID
+	SourceRef      string
+	InstallationID pgtype.UUID
 }
 
 type LockGitHubHeadRow struct {
-	HeadSha         string
-	TransitionNo    int64
-	LookupStartedAt pgtype.Timestamptz
+	HeadSha      pgtype.Text
+	TransitionNo int64
+	Etag         string
+	Fence        int64
+	LookupAgain  bool
+	Live         bool
 }
 
 func (q *Queries) LockGitHubHead(ctx context.Context, arg LockGitHubHeadParams) (LockGitHubHeadRow, error) {
-	row := q.db.QueryRow(ctx, lockGitHubHead, arg.OrgID, arg.SourceID, arg.SourceRef)
+	row := q.db.QueryRow(ctx, lockGitHubHead,
+		arg.OrgID,
+		arg.SourceID,
+		arg.SourceRef,
+		arg.InstallationID,
+	)
 	var i LockGitHubHeadRow
-	err := row.Scan(&i.HeadSha, &i.TransitionNo, &i.LookupStartedAt)
+	err := row.Scan(
+		&i.HeadSha,
+		&i.TransitionNo,
+		&i.Etag,
+		&i.Fence,
+		&i.LookupAgain,
+		&i.Live,
+	)
 	return i, err
 }
 
@@ -307,6 +419,23 @@ func (q *Queries) ReadGitHubHook(ctx context.Context, hookID pgtype.UUID) (ReadG
 	var i ReadGitHubHookRow
 	err := row.Scan(&i.OrgID, &i.SourceID)
 	return i, err
+}
+
+const readGitHubWebhookSecret = `-- name: ReadGitHubWebhookSecret :one
+SELECT webhook_secret_version_id FROM source_connections
+WHERE org_id = $1 AND id = $2
+`
+
+type ReadGitHubWebhookSecretParams struct {
+	OrgID pgtype.UUID
+	ID    pgtype.UUID
+}
+
+func (q *Queries) ReadGitHubWebhookSecret(ctx context.Context, arg ReadGitHubWebhookSecretParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, readGitHubWebhookSecret, arg.OrgID, arg.ID)
+	var webhook_secret_version_id pgtype.UUID
+	err := row.Scan(&webhook_secret_version_id)
+	return webhook_secret_version_id, err
 }
 
 const readTriggeredApps = `-- name: ReadTriggeredApps :many
@@ -360,46 +489,6 @@ func (q *Queries) ReadTriggeredApps(ctx context.Context, arg ReadTriggeredAppsPa
 		return nil, err
 	}
 	return items, nil
-}
-
-const saveGitHubHead = `-- name: SaveGitHubHead :execrows
-INSERT INTO trigger_observation_heads (org_id, source_id, source_ref, head_sha, transition_no, lookup_started_at)
-SELECT s.org_id, s.id, $1::text, $2::text,
-    $3::bigint, $4::timestamptz
-FROM source_connections s JOIN organizations o ON o.id = s.org_id
-WHERE s.org_id = $5 AND s.id = $6
-    AND o.installation_id = $7
-    AND (CASE WHEN left(s.approved_branch, 11) = 'refs/heads/' THEN s.approved_branch
-        ELSE 'refs/heads/' || s.approved_branch END) = $1
-ON CONFLICT (org_id, source_id, source_ref) DO UPDATE
-SET head_sha = excluded.head_sha, transition_no = excluded.transition_no,
-    lookup_started_at = excluded.lookup_started_at
-`
-
-type SaveGitHubHeadParams struct {
-	SourceRef       string
-	HeadSha         string
-	TransitionNo    int64
-	LookupStartedAt pgtype.Timestamptz
-	OrgID           pgtype.UUID
-	SourceID        pgtype.UUID
-	InstallationID  pgtype.UUID
-}
-
-func (q *Queries) SaveGitHubHead(ctx context.Context, arg SaveGitHubHeadParams) (int64, error) {
-	result, err := q.db.Exec(ctx, saveGitHubHead,
-		arg.SourceRef,
-		arg.HeadSha,
-		arg.TransitionNo,
-		arg.LookupStartedAt,
-		arg.OrgID,
-		arg.SourceID,
-		arg.InstallationID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const setGitHubDeliveryProcessed = `-- name: SetGitHubDeliveryProcessed :execrows

@@ -59,11 +59,7 @@ type pushPayload struct {
 
 func AcceptGitHubPush(ctx context.Context, inbox PushInbox, hook GitHubHook, receipt WebhookReceipt, secret secretvalue.Value,
 	resolve ResolveHead, admit AdmitRevision) error {
-	delivery, err := verifyGitHubPush(hook, receipt, secret)
-	if err != nil {
-		return err
-	}
-	accepted, err := inbox.AcceptPush(ctx, delivery, func(ctx context.Context) error {
+	return AcceptGitHubSignal(ctx, hook, receipt, secret, inbox.AcceptPush, func(ctx context.Context) error {
 		head, err := resolve(ctx, hook)
 		if err != nil {
 			return err
@@ -73,6 +69,15 @@ func AcceptGitHubPush(ctx context.Context, inbox PushInbox, hook GitHubHook, rec
 		}
 		return admit(ctx, ports.SourceRevision{Source: hook.Source, Ref: hook.Ref, Commit: head})
 	})
+}
+
+func AcceptGitHubSignal(ctx context.Context, hook GitHubHook, receipt WebhookReceipt, secret secretvalue.Value,
+	acceptPush func(context.Context, ports.VerifiedDelivery, func(context.Context) error) (bool, error), signal func(context.Context) error) error {
+	delivery, err := verifyGitHubPush(hook, receipt, secret)
+	if err != nil {
+		return err
+	}
+	accepted, err := acceptPush(ctx, delivery, signal)
 	if err != nil {
 		return err
 	}
@@ -123,6 +128,10 @@ func validSignature(receipt WebhookReceipt, secret secretvalue.Value) bool {
 }
 
 func VerifyGitHubPing(receipt WebhookReceipt, secret secretvalue.Value) bool {
-	return receipt.Event == "ping" && len(receipt.Body) > 0 && len(receipt.Body) <= MaxWebhookBytes &&
+	return receipt.Event == "ping" && VerifyGitHubSignature(receipt, secret)
+}
+
+func VerifyGitHubSignature(receipt WebhookReceipt, secret secretvalue.Value) bool {
+	return (receipt.Event == "push" || receipt.Event == "ping") && len(receipt.Body) > 0 && len(receipt.Body) <= MaxWebhookBytes &&
 		deliveryID.MatchString(receipt.ID) && validSignature(receipt, secret)
 }

@@ -32,6 +32,7 @@ type WorkerConfig struct {
 	Signer           cpipc.Endpoint
 	ProviderMaterial *cpipc.Endpoint
 	GitHubIntake     cpipc.Endpoint
+	WebhookVerifier  *cpipc.Endpoint
 	LogIntake        *cpipc.Endpoint
 }
 
@@ -42,7 +43,9 @@ type WorkerDependencies struct {
 	ResolveProvider        func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
 	GitHub                 *supply.Webhooks
 	GitHubPolling          *GitHubPolling
+	Supply                 *supply.Effects
 	RegistryGC             *rollout.ImageGC
+	RegistryGCAccount      *RegistryGCAccount
 	RegistryDeleter        *registry.Deleter
 	Deployments            DeploymentResolver
 	DeploymentIssuer       DeploymentIssuer
@@ -69,25 +72,17 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		return err
 	}
 	defer store.Close()
-	riverConfig := queue.RiverConfig{}
-	if err := configureGitHubSupply(&riverConfig, store, config.GitHubIntake, deps.GitHub, deps.GitHubPolling); err != nil {
+	riverConfig, err := workerSupplyConfig(config, deps, store)
+	if err != nil {
 		return err
 	}
-	riverConfig.CollectRegistryImages = registryCollection(deps.RegistryGC, deps.RegistryDeleter)
 	dispatcher, err := queue.NewRiver(store.QueuePool(), store.DispatchBinder, riverConfig)
 	if err != nil {
 		return err
 	}
-	handle, err := providerDispatch(config, deps, store, deps.Dispatch(store, signer))
+	handle, err := workerDispatch(config, deps, store, principal, signer)
 	if err != nil {
 		return err
-	}
-	if deps.Deployments != nil {
-		issuer := deps.DeploymentIssuer
-		if issuer == nil {
-			issuer = NewDeploymentIssuer(store, signer, config.Installation)
-		}
-		handle = DeploymentDispatch(store, principal, deps.Deployments, issuer, handle)
 	}
 	handle = (NotificationTests{Store: store, Holder: ports.ID(config.Principal),
 		Egress: egress.New(), Credential: deps.NotificationCredential, Next: handle}).Handle
@@ -107,7 +102,9 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 			return drainReceiptInbox(ctx, processor, scope)
 		},
 	}
-	return runWorkerServices(ctx, config, deps.LogGrants, store, loop.Run)
+	return runWithWebhookVerifier(ctx, config.WebhookVerifier, deps.GitHub, func(ctx context.Context) error {
+		return runWorkerServices(ctx, config, deps.LogGrants, store, loop.Run)
+	})
 }
 
 func runWorkerServices(ctx context.Context, config WorkerConfig, grants LogGrantResolver, store *postgres.Store, run func(context.Context) error) error {

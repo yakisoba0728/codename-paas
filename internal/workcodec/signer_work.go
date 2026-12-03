@@ -53,6 +53,10 @@ func (i SignerInput) BuildSource() (BuildSource, bool) {
 	}, true
 }
 
+func (i SignerInput) RestartOrdinal() uint64 {
+	return i.message.GetEnsureRevision().GetRestartOrdinal()
+}
+
 func (i SignerInput) DeliveryTarget() (DeliveryTarget, bool) {
 	d := i.message.GetDeliverSecret()
 	if d == nil {

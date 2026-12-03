@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -29,14 +28,20 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 	source, hook := seedWebhookSource(t, ctx, api, scope, app)
 	ref := scope.Ref()
 	head := ports.GitHubHeadObservation{
-		Organization: ref.OrganizationID, LookupStartedAt: time.Now().UTC(), Delivery: work.ID{51},
+		Organization: ref.OrganizationID, Delivery: work.ID{51},
 		Revision: ports.SourceRevision{Source: ports.SourceConnectionRef(source), Ref: "refs/heads/main", Commit: strings.Repeat("1", 40)},
 	}
 	delivery := ports.GitHubDelivery{HookID: hook, DeliveryID: head.Delivery, Event: "push",
 		Body: []byte(`{"fixture":true}`), Signature: "sha256=" + strings.Repeat("1", 64)}
 	checkWebhookRejectedRoles(t, ctx, api, worker, ref, delivery)
+	forged := delivery
+	forged.Body = make([]byte, 1<<20)
+	_, err := api.ReceiveGitHub(ctx, ref.InstallationID, forged, func(_ context.Context, input ports.GitHubVerification) (bool, error) {
+		return input.Organization == ref.OrganizationID && len(input.Delivery.Body) < 1<<20, nil
+	})
+	wantError(t, err, errcode.AUTH002)
 	for _, want := range []bool{true, false} {
-		added, err := api.ReceiveGitHub(ctx, ref.InstallationID, delivery)
+		added, err := api.ReceiveGitHub(ctx, ref.InstallationID, delivery, acceptWebhookFixture)
 		requirePlanSQL(t, err)
 		if added != want {
 			t.Fatalf("원문 접수 중복 결과: %v", added)
@@ -46,6 +51,7 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 	requireOK(t, err)
 	ids := id.Random{}
 	accept := api.GitHubBuildIntake(ids)
+	head.Fence = openFixtureLookup(t, ctx, api, ref, system, head).Number
 	checkWebhookIntakeRollback(t, ctx, api, ref, system, head, ids)
 	verify := func(ctx context.Context, row ports.QueuedGitHubDelivery, duplicate func(context.Context) (bool, error)) (bool, error) {
 		if row.Source != source {
@@ -58,7 +64,8 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 		if err != nil || replay {
 			return false, errors.Join(err, errors.New("첫 전달이 중복으로 표시됨"))
 		}
-		return api.AdmitGitHubHead(ctx, ref.InstallationID, system, head, ids, accept)
+		result, err := api.AdmitGitHubHead(ctx, ref.InstallationID, system, head, ids, accept)
+		return result.Accepted, err
 	}
 	headUnavailable := errors.New("fixture head temporarily unavailable")
 	wantError(t, worker.ProcessGitHubBatches(ctx, func(_ context.Context, row ports.QueuedGitHubDelivery,
@@ -69,19 +76,19 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 		return false, nil
 	}), headUnavailable)
 	requirePlanSQL(t, worker.ProcessGitHubBatches(ctx, verify))
+	head.Fence = openFixtureLookup(t, ctx, api, ref, system, head).Number
 	checkBlockedHead(t, ctx, api, recovery, ref, system, head, ids, accept)
 	head.Delivery = work.ID{53}
-	head.LookupStartedAt = head.LookupStartedAt.Add(time.Second)
 	replayed, err := api.AdmitGitHubHead(ctx, ref.InstallationID, system, head, ids, func(context.Context,
 		ports.TenantTx, ports.GitHubHeadObservation, ports.ID) error {
 		return errors.New("같은 head가 새 전이로 다시 수락됨")
 	})
 	requirePlanSQL(t, err)
-	if replayed {
+	if replayed.Admitted || !replayed.Accepted {
 		t.Fatal("같은 head가 새 빌드 작업을 만듦")
 	}
 	delivery.DeliveryID = head.Delivery
-	_, err = api.ReceiveGitHub(ctx, ref.InstallationID, delivery)
+	_, err = api.ReceiveGitHub(ctx, ref.InstallationID, delivery, acceptWebhookFixture)
 	requirePlanSQL(t, err)
 	_, err = worker.ProcessGitHubDelivery(ctx, ref.OrganizationID, func(ctx context.Context, _ ports.QueuedGitHubDelivery,
 		duplicate func(context.Context) (bool, error)) (bool, error) {
@@ -96,6 +103,8 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 	checkGitHubTransitions(t, ctx, api, ref, system, head, ids, accept)
 	checkWebhookAccepted(t, ctx, worker, ref.OrganizationID, work.ID(system.ID()), 3)
 }
+
+func acceptWebhookFixture(context.Context, ports.GitHubVerification) (bool, error) { return true, nil }
 
 type interruptedIDs struct {
 	remaining int
@@ -118,7 +127,7 @@ func checkWebhookIntakeRollback(t *testing.T, ctx context.Context, api *Store, r
 		buildIDs := &interruptedIDs{remaining: available, failure: failure}
 		added, err := api.AdmitGitHubHead(ctx, ref.InstallationID, actor, head, ids, api.GitHubBuildIntake(buildIDs))
 		wantError(t, err, failure)
-		if added {
+		if added.Admitted || added.Accepted {
 			t.Fatal("failed build admission consumed the GitHub head")
 		}
 	}
@@ -126,13 +135,13 @@ func checkWebhookIntakeRollback(t *testing.T, ctx context.Context, api *Store, r
 
 func checkWebhookRejectedRoles(t *testing.T, ctx context.Context, api, worker *Store, ref model.ScopeRef, delivery ports.GitHubDelivery) {
 	t.Helper()
-	_, err := worker.ReceiveGitHub(ctx, ref.InstallationID, delivery)
+	_, err := worker.ReceiveGitHub(ctx, ref.InstallationID, delivery, acceptWebhookFixture)
 	wantError(t, err, errcode.REQ001)
-	_, err = api.ReceiveGitHub(ctx, work.ID{101}, delivery)
+	_, err = api.ReceiveGitHub(ctx, work.ID{101}, delivery, acceptWebhookFixture)
 	wantError(t, err, errcode.RES001)
 	missing := delivery
 	missing.HookID = work.ID{102}
-	_, err = api.ReceiveGitHub(ctx, ref.InstallationID, missing)
+	_, err = api.ReceiveGitHub(ctx, ref.InstallationID, missing, acceptWebhookFixture)
 	wantError(t, err, errcode.RES001)
 	wantError(t, worker.ProcessGitHubBatches(ctx, nil), ErrTenantScope)
 }
@@ -141,7 +150,6 @@ func checkBlockedHead(t *testing.T, ctx context.Context, api, recovery *Store, r
 	head ports.GitHubHeadObservation, ids ports.IDSource, intake AdmitGitHubWork) {
 	t.Helper()
 	head.Revision.Commit = strings.Repeat("2", 40)
-	head.LookupStartedAt = head.LookupStartedAt.Add(time.Second)
 	invalid := head
 	invalid.Revision.Commit = strings.Repeat("0", 40)
 	_, err := api.AdmitGitHubHead(ctx, ref.InstallationID, actor, invalid, ids, intake)
@@ -154,13 +162,13 @@ func checkBlockedHead(t *testing.T, ctx context.Context, api, recovery *Store, r
 	wrongRef.Revision.Ref = "refs/heads/unapproved"
 	admitted, err := api.AdmitGitHubHead(ctx, ref.InstallationID, actor, wrongRef, ids, intake)
 	requirePlanSQL(t, err)
-	if admitted {
+	if admitted.Admitted || admitted.Accepted {
 		t.Fatal("승인되지 않은 Git 참조 접수")
 	}
 	setFixtureIssuance(t, ctx, recovery, true)
 	admitted, err = api.AdmitGitHubHead(ctx, ref.InstallationID, actor, head, ids, intake)
 	wantError(t, err, errcode.RUN002)
-	if admitted {
+	if admitted.Admitted || admitted.Accepted {
 		t.Fatal("발급 잠금 상태에서 빌드 작업 접수")
 	}
 	setFixtureIssuance(t, ctx, recovery, false)
@@ -213,75 +221,97 @@ func seedWebhookSource(t *testing.T, ctx context.Context, api *Store, scope mode
 	return source, hook
 }
 
+func openFixtureLookup(t *testing.T, ctx context.Context, api *Store, ref model.ScopeRef, actor ports.Principal,
+	head ports.GitHubHeadObservation) ports.GitHubLookupFence {
+	t.Helper()
+	fence, err := api.BeginGitHubLookup(ctx, ref.InstallationID, actor, ports.GitHubLookupKey{
+		Organization: head.Organization, Source: head.Revision.Source, Ref: head.Revision.Ref,
+	})
+	requirePlanSQL(t, err)
+	if fence.Number == 0 || fence.ExpiresAt.IsZero() {
+		t.Fatal("fixture did not acquire a lookup fence")
+	}
+	return fence
+}
+
 func checkGitHubTransitions(t *testing.T, ctx context.Context, api *Store, ref model.ScopeRef, actor ports.Principal,
 	initial ports.GitHubHeadObservation, ids ports.IDSource, accept AdmitGitHubWork) {
 	t.Helper()
-	alternate := strings.Repeat("2", 40)
-	admit := func(head ports.GitHubHeadObservation) (bool, error) {
-		return api.AdmitGitHubHead(ctx, ref.InstallationID, actor, head, ids, accept)
+	admit := func(head ports.GitHubHeadObservation) ports.GitHubLookupResult {
+		t.Helper()
+		result, err := api.AdmitGitHubHead(ctx, ref.InstallationID, actor, head, ids, accept)
+		requirePlanSQL(t, err)
+		return result
 	}
-	for i, sha := range []string{alternate, initial.Revision.Commit} {
-		hook, poll := initial, initial
-		hook.Delivery = work.ID{60, byte(i)}
-		poll.Delivery = work.ID{}
-		hook.Revision.Commit, poll.Revision.Commit = sha, sha
-		hook.LookupStartedAt = initial.LookupStartedAt.Add(time.Duration(2*i+1) * time.Second)
-		poll.LookupStartedAt = hook.LookupStartedAt.Add(time.Millisecond)
-		var wg sync.WaitGroup
-		var added [2]bool
-		var errs [2]error
-		for index, observed := range []ports.GitHubHeadObservation{hook, poll} {
-			wg.Go(func() { added[index], errs[index] = admit(observed) })
-		}
-		wg.Wait()
-		requirePlanSQL(t, errors.Join(errs[:]...))
-		if added[0] == added[1] {
-			t.Fatalf("전이 %d의 웹훅·폴링 경합에서 하나만 접수해야 함: %v", i+2, added)
-		}
-		checkGitHubObservationClock(t, ctx, api, ref, actor, poll, int64(i+2))
-	}
-	current := initial
-	current.LookupStartedAt = initial.LookupStartedAt.Add(8 * time.Second)
-	added, err := admit(current)
+	// The second signal arrives before the first provider read completes.
+	// It must not read the older A while the first lookup is reading B.
+	head := initial
+	head.Fence = openFixtureLookup(t, ctx, api, ref, actor, initial).Number
+	head.Revision.Commit, head.ETag, head.Delivery = strings.Repeat("2", 40), `"B"`, work.ID{60}
+	busy, err := api.BeginGitHubLookup(ctx, ref.InstallationID, actor, ports.GitHubLookupKey{
+		Organization: head.Organization, Source: head.Revision.Source, Ref: head.Revision.Ref,
+	})
 	requirePlanSQL(t, err)
-	if added {
-		t.Fatal("원문 보존 기간 이후 현재 head 재전달로 작업이 추가됨")
+	if busy.Number != 0 {
+		t.Fatal("concurrent signal acquired a second live fence")
 	}
-	checkGitHubObservationClock(t, ctx, api, ref, actor, current, 3)
-	stale := current
-	stale.Revision.Commit = alternate
-	stale.LookupStartedAt = current.LookupStartedAt.Add(-time.Second)
-	added, err = admit(stale)
-	requirePlanSQL(t, err)
-	if added {
-		t.Fatal("이전에 시작한 조회가 더 최근에 확인한 head를 덮어씀")
+	first := admit(head)
+	if !first.Admitted || first.Next.Number != head.Fence+1 || first.Next.ETag != head.ETag {
+		t.Fatalf("a single immediate recheck was not reserved: %+v", first)
+	}
+	late := initial
+	late.Fence, late.ETag = head.Fence, `"stale-A"`
+	if result := admit(late); result.Accepted {
+		t.Fatal("late response for the previous fence replaced the current head or ETag")
+	}
+
+	unchanged := head
+	unchanged.Fence, unchanged.Revision.Commit = first.Next.Number, ""
+	unchanged.NotModified = true
+	if result := admit(unchanged); !result.Accepted || result.Admitted || result.Next.Number != 0 {
+		t.Fatalf("304 created a transition or an extra recheck: %+v", result)
+	}
+	checkExpiredGitHubLookup(t, ctx, api, ref, actor, head, admit)
+
+	back := initial
+	fence := openFixtureLookup(t, ctx, api, ref, actor, initial)
+	if fence.ETag != head.ETag {
+		t.Fatalf("discarded provider response changed accepted ETag to %q", fence.ETag)
+	}
+	back.Fence, back.ETag = fence.Number, `"A again"`
+	if result := admit(back); !result.Admitted {
+		t.Fatal("A → B → A did not create a new third transition")
 	}
 }
 
-func checkGitHubObservationClock(t *testing.T, ctx context.Context, api *Store, ref model.ScopeRef, actor ports.Principal,
-	observation ports.GitHubHeadObservation, transition int64) {
+func checkExpiredGitHubLookup(t *testing.T, ctx context.Context, api *Store, ref model.ScopeRef, actor ports.Principal,
+	head ports.GitHubHeadObservation, admit func(ports.GitHubHeadObservation) ports.GitHubLookupResult) {
 	t.Helper()
+	expired := openFixtureLookup(t, ctx, api, ref, actor, head)
 	scope, err := model.NewTenantScope(actor, work.ScopeOrganization, model.ScopeRef{
 		InstallationID: ref.InstallationID, OrganizationID: ref.OrganizationID,
 	})
 	requireOK(t, err)
-	err = api.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
-		key := sqlgen.LockGitHubHeadParams{
-			OrgID: postgresID(ref.OrganizationID), SourceID: postgresID(ports.ID(observation.Revision.Source)),
-			SourceRef: string(observation.Revision.Ref),
-		}
-		head, err := tx.(*tenantTx).queries.LockGitHubHead(ctx, key)
-		if err != nil {
-			return err
-		}
-		if head.TransitionNo != transition || head.HeadSha != observation.Revision.Commit ||
-			!head.LookupStartedAt.Time.Equal(observation.LookupStartedAt.Truncate(time.Microsecond)) {
-			t.Errorf("같은 SHA에서는 조회 시작 시각만 전진해야 함: 저장한 head %+v, 기대 전이 %d와 시각 %v",
-				head, transition, observation.LookupStartedAt)
-		}
-		return nil
-	})
-	requirePlanSQL(t, err)
+	requirePlanSQL(t, api.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		_, err := tx.(*tenantTx).raw.Exec(ctx, `UPDATE trigger_observation_heads SET lookup_expires_at=clock_timestamp()-interval '1 second'
+WHERE org_id=$1 AND source_id=$2 AND source_ref=$3`, postgresID(ref.OrganizationID), postgresID(work.ID(head.Revision.Source)), head.Revision.Ref)
+		return err
+	}))
+	head.Fence, head.ETag = expired.Number, `"expired"`
+	if result := admit(head); result.Accepted {
+		t.Fatal("expired response accepted before takeover")
+	}
+	takeover := openFixtureLookup(t, ctx, api, ref, actor, head)
+	if takeover.Number != expired.Number+1 || takeover.ETag == head.ETag {
+		t.Fatalf("takeover did not replace the expired fence: %+v", takeover)
+	}
+	if result := admit(head); result.Accepted {
+		t.Fatal("expired response accepted after takeover")
+	}
+	head.Fence, head.ETag = takeover.Number, takeover.ETag
+	if result := admit(head); !result.Accepted || result.Admitted {
+		t.Fatal("same-SHA 200 under the new fence did not preserve the transition")
+	}
 }
 
 func checkWebhookAccepted(t *testing.T, ctx context.Context, worker *Store, org, actor work.ID, want int) {

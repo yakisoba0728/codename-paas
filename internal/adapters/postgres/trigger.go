@@ -6,13 +6,23 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
 
 func (s *Store) GitHubBuildIntake(ids ports.IDSource) AdmitGitHubWork {
+	return s.githubBuildIntake(ids, false)
+}
+
+func (s *Store) GitHubSourceIntake(ids ports.IDSource) AdmitGitHubWork {
+	return s.githubBuildIntake(ids, true)
+}
+
+func (s *Store) githubBuildIntake(ids ports.IDSource, materialize bool) AdmitGitHubWork {
 	return func(ctx context.Context, txn ports.TenantTx, head ports.GitHubHeadObservation, observationID ports.ID) error {
 		tx, ok := txn.(*tenantTx)
 		if !ok || tx.store != s || s.role != API || ids == nil || tx.session.scope.Ref().OrganizationID != head.Organization {
@@ -25,12 +35,12 @@ func (s *Store) GitHubBuildIntake(ids ports.IDSource) AdmitGitHubWork {
 		if err := tx.queries.ShareTrustLock(ctx, installation); err != nil {
 			return databaseError("could not lock build intake trust", err)
 		}
-		return tx.enqueueTriggeredApps(ctx, ids, head, observationID)
+		return tx.enqueueTriggeredApps(ctx, ids, head, observationID, materialize)
 	}
 }
 
 func (tx *tenantTx) enqueueTriggeredApps(ctx context.Context, ids ports.IDSource, head ports.GitHubHeadObservation,
-	observationID ports.ID) error {
+	observationID ports.ID, materialize bool) error {
 	org := postgresID(head.Organization)
 	apps, err := tx.queries.ReadTriggeredApps(ctx, sqlgen.ReadTriggeredAppsParams{
 		OrgID: org, SourceID: postgresID(ports.ID(head.Revision.Source)),
@@ -42,7 +52,7 @@ func (tx *tenantTx) enqueueTriggeredApps(ctx context.Context, ids ports.IDSource
 		return errcode.RUN002
 	}
 	for _, app := range apps {
-		if err := tx.enqueueTriggeredBuild(ctx, ids, head, observationID, app); err != nil {
+		if err := tx.enqueueTriggeredBuild(ctx, ids, head, observationID, app, materialize); err != nil {
 			return err
 		}
 	}
@@ -50,7 +60,7 @@ func (tx *tenantTx) enqueueTriggeredApps(ctx context.Context, ids ports.IDSource
 }
 
 func (tx *tenantTx) enqueueTriggeredBuild(ctx context.Context, ids ports.IDSource, head ports.GitHubHeadObservation,
-	observationID ports.ID, app sqlgen.ReadTriggeredAppsRow) error {
+	observationID ports.ID, app sqlgen.ReadTriggeredAppsRow, materialize bool) error {
 	if app.TrustGeneration <= 0 || app.Generation <= 0 || app.PolicyGeneration <= 0 {
 		return errcode.PLATFORM001
 	}
@@ -73,7 +83,17 @@ func (tx *tenantTx) enqueueTriggeredBuild(ctx context.Context, ids ports.IDSourc
 	if err != nil {
 		return err
 	}
-	digest := sha256.Sum256(input)
+	inputDigest := sha256.Sum256(input)
+	diff, review := []byte("[]"), inputDigest
+	planDigest := inputDigest
+	if materialize {
+		var err error
+		diff, review, err = tx.triggerSourceReview(ctx, head, app)
+		if err != nil {
+			return err
+		}
+		planDigest = sha256.Sum256(append(inputDigest[:], review[:]...))
+	}
 	actor, org := postgresID(work.ID(tx.session.PrincipalID())), postgresID(head.Organization)
 	if err := tx.queries.BindObjectIndex(ctx, postgresID(planID)); err != nil {
 		return err
@@ -81,7 +101,7 @@ func (tx *tenantTx) enqueueTriggeredBuild(ctx context.Context, ids ports.IDSourc
 	err = tx.queries.InsertChangePlan(ctx, sqlgen.InsertChangePlanParams{
 		OrgID: org, ID: postgresID(planID), ProjectID: app.ProjectID, EnvironmentID: app.EnvironmentID,
 		ActorID: actor, ActorKind: "trigger", Action: "planAppDeploy", SubjectKind: "Application", SubjectID: app.ID,
-		TypedInput: input, SanitizedDiff: []byte("[]"), InputDigest: digest[:], DiffDigest: digest[:], PlanDigest: digest[:],
+		TypedInput: input, SanitizedDiff: diff, InputDigest: inputDigest[:], DiffDigest: review[:], PlanDigest: planDigest[:],
 		BaseGeneration: app.Generation, BasePolicyGeneration: app.PolicyGeneration, TrustGeneration: app.TrustGeneration,
 		Impact: "rebuild", RiskLevel: "change", Phase: "Applied", ChangeCount: 1,
 		ResourceFence: int64(0),
@@ -110,4 +130,38 @@ func (tx *tenantTx) enqueueTriggeredBuild(ctx context.Context, ids ports.IDSourc
 	}
 	count, err = tx.queries.RecordOperationAcceptance(ctx, sqlgen.RecordOperationAcceptanceParams{ID: org, ID_2: postgresID(operation)})
 	return affected("could not record GitHub build acceptance", count, err)
+}
+
+func (tx *tenantTx) triggerSourceReview(ctx context.Context, head ports.GitHubHeadObservation,
+	app sqlgen.ReadTriggeredAppsRow) ([]byte, work.Digest, error) {
+	scope := tx.session.scope.Ref()
+	scope.ProjectID, scope.EnvironmentID = app.ProjectID.Bytes, app.EnvironmentID.Bytes
+	env, err := model.NewTenantScope(tx.session.scope.Subject(), work.ScopeEnvironment, scope)
+	if err != nil {
+		return nil, work.Digest{}, err
+	}
+	db := *tx
+	db.session.scope = env
+	snapshot, err := db.planSourceDeployment(ctx, app.ID.Bytes, deploy.Request{
+		BaseGeneration: work.Generation(app.Generation), Git: &deploy.GitInput{SourceSHA: head.Revision.Commit},
+	})
+	if err != nil {
+		return nil, work.Digest{}, err
+	}
+	if db.deploymentIntent.Source.Git.Revision != head.Revision {
+		return nil, work.Digest{}, errcode.RUN002
+	}
+	review, err := deploy.Analyze(snapshot.Base, snapshot.Desired, snapshot.Steps)
+	if err != nil {
+		return nil, work.Digest{}, err
+	}
+	if review.Risk != model.RiskChange || review.Irreversible {
+		return nil, work.Digest{}, errcode.AUTH002
+	}
+	fingerprint, err := review.Digest()
+	if err != nil {
+		return nil, work.Digest{}, err
+	}
+	diff, err := json.Marshal([]storedDeployment{{Review: review, Intent: db.deploymentIntent}})
+	return diff, fingerprint, err
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
@@ -30,19 +31,20 @@ var (
 type scopedCall func(context.Context, string, string, string, map[string][]string, []byte) (int, map[string][]string, []byte, error)
 
 type Client struct {
-	send scopedCall
+	send       scopedCall
+	mu         sync.Mutex
+	pollTokens map[pollIdentity]pollToken
 }
 
 // New receives the scoped egress call from composition.
 func New(send scopedCall) *Client {
-	return &Client{send: send}
+	return &Client{send: send, pollTokens: make(map[pollIdentity]pollToken)}
 }
 
 type response struct {
-	started time.Time
-	status  int
-	header  map[string][]string
-	body    []byte
+	status int
+	header map[string][]string
+	body   []byte
 }
 
 type Source struct {
@@ -60,10 +62,9 @@ type Repository struct {
 }
 
 type PollResult struct {
-	Commit          string
-	ETag            string
-	NotModified     bool
-	LookupStartedAt time.Time
+	Commit      string
+	ETag        string
+	NotModified bool
 }
 
 func (source Source) valid() bool {
@@ -116,13 +117,25 @@ func (c *Client) repository(ctx context.Context, repositoryID int64, token secre
 }
 
 func (c *Client) Poll(ctx context.Context, source Source, appJWT secretvalue.Value, etag string) (PollResult, error) {
-	if !validETag(etag) {
+	if !source.valid() || !validETag(etag) {
 		return PollResult{}, ErrInput
 	}
+	key := pollIdentity{source.InstallationID, source.RepositoryID}
+	if cached, ok := c.pollToken(key); ok {
+		defer cached.token.Destroy()
+		result, err := c.poll(ctx, source, cached.endpoint, cached.token, etag)
+		if err != nil {
+			c.evictPollToken(key, cached.expires)
+		}
+		return result, err
+	}
 	var result PollResult
-	err := c.withSource(ctx, source, appJWT, func(endpoint string, token secretvalue.Value) error {
+	err := c.withReadToken(ctx, source, appJWT, func(repo Repository, token secretvalue.Value, expires time.Time) error {
 		var err error
-		result, err = c.poll(ctx, source, endpoint, token, etag)
+		result, err = c.poll(ctx, source, repo.endpoint(), token, etag)
+		if err == nil {
+			c.cachePollToken(key, repo.endpoint(), token, expires)
+		}
 		return err
 	})
 	return result, err
@@ -142,7 +155,8 @@ func (c *Client) poll(ctx context.Context, source Source, endpoint string, token
 		return PollResult{}, err
 	}
 	if response.status == 304 && etag != "" {
-		return PollResult{ETag: etag, NotModified: true, LookupStartedAt: response.started}, nil
+		defer clear(response.body)
+		return PollResult{ETag: etag, NotModified: true}, nil
 	}
 
 	var result struct {
@@ -155,7 +169,7 @@ func (c *Client) poll(ctx context.Context, source Source, endpoint string, token
 	if result.Ref != branch || result.Object.Type != "commit" || !validCommit(result.Object.SHA) {
 		return PollResult{}, ErrResponse
 	}
-	poll := PollResult{Commit: result.Object.SHA, LookupStartedAt: response.started}
+	poll := PollResult{Commit: result.Object.SHA}
 	etags := response.header["Etag"]
 	if len(etags) == 1 && validETag(etags[0]) {
 		poll.ETag = etags[0]
@@ -171,27 +185,31 @@ func (c *Client) VerifyCommit(ctx context.Context, source Source, appJWT secretv
 		return ErrInput
 	}
 	return c.withSource(ctx, source, appJWT, func(endpoint string, token secretvalue.Value) error {
-		head, err := c.poll(ctx, source, endpoint, token, "")
-		if err != nil || head.Commit == candidate {
-			return err
-		}
-		address := endpoint + "/compare/" + head.Commit + "..." + candidate
-		response, err := c.request(ctx, address, address+"?per_page=1", "GET", token, "", nil)
-		if err != nil {
-			return err
-		}
-		var comparison struct {
-			Status    string
-			MergeBase struct{ SHA string } `json:"merge_base_commit"`
-		}
-		if err := decode(response, 200, &comparison); err != nil {
-			return err
-		}
-		if comparison.Status != "behind" || comparison.MergeBase.SHA != candidate {
-			return ErrCommit
-		}
-		return nil
+		return c.verifyCommit(ctx, source, endpoint, token, candidate)
 	})
+}
+
+func (c *Client) verifyCommit(ctx context.Context, source Source, endpoint string, token secretvalue.Value, candidate string) error {
+	head, err := c.poll(ctx, source, endpoint, token, "")
+	if err != nil || head.Commit == candidate {
+		return err
+	}
+	address := endpoint + "/compare/" + head.Commit + "..." + candidate
+	response, err := c.request(ctx, address, address+"?per_page=1", "GET", token, "", nil)
+	if err != nil {
+		return err
+	}
+	var comparison struct {
+		Status    string
+		MergeBase struct{ SHA string } `json:"merge_base_commit"`
+	}
+	if err := decode(response, 200, &comparison); err != nil {
+		return err
+	}
+	if comparison.Status != "behind" || comparison.MergeBase.SHA != candidate {
+		return ErrCommit
+	}
+	return nil
 }
 
 func (c *Client) withSource(ctx context.Context, source Source, appJWT secretvalue.Value, use func(string, secretvalue.Value) error) error {
@@ -219,7 +237,6 @@ func (c *Client) request(ctx context.Context, scope, address, method string, tok
 		header["Authorization"] = []string{"Bearer " + string(value)}
 		defer delete(header, "Authorization")
 		var err error
-		result.started = time.Now().UTC()
 		result.status, result.header, result.body, err = c.send(ctx, scope, method, address, header, body)
 		return err
 	})
@@ -241,8 +258,11 @@ func validETag(value string) bool {
 	if value == "" {
 		return true
 	}
+	if len(value) > 1024 {
+		return false
+	}
 	value = strings.TrimPrefix(value, "W/")
-	if len(value) < 2 || len(value) > 1024 || value[0] != '"' || value[len(value)-1] != '"' {
+	if len(value) < 2 || value[0] != '"' || value[len(value)-1] != '"' {
 		return false
 	}
 	for _, char := range []byte(value[1 : len(value)-1]) {

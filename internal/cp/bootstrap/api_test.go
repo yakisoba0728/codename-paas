@@ -2,9 +2,35 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"testing"
 )
+
+func TestGitHubListenerBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name, profile, origin, webhook, termination string
+		tls, allowed                                bool
+	}{
+		{"public separate loopback", "public", "https://manage.example", "127.0.0.1:8444", "edge", false, true},
+		{"local", "local", "http://localhost:8443", "127.0.0.1:8444", "local", false, false},
+		{"lan", "lan", "https://manage.example", "127.0.0.1:8444", "local", false, false},
+		{"cleartext wildcard", "public", "https://manage.example", "0.0.0.0:8444", "edge", false, false},
+		{"shared management", "public", "https://manage.example", "127.0.0.1:8443", "edge", true, false},
+		{"separate TLS", "public", "https://manage.example", "0.0.0.0:8444", "edge", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := APIConfig{ManagementAddress: "127.0.0.1:8443", ManagementOrigin: tc.origin, AccessProfile: tc.profile,
+				TLSTermination: tc.termination, IsolationProfile: "standard", WebhookAddress: tc.webhook}
+			if tc.tls {
+				c.WebhookTLS = &tls.Config{MinVersion: tls.VersionTLS13}
+			}
+			if err := c.validate(); (err == nil) != tc.allowed {
+				t.Fatalf("validate returned %v, allowed %v", err, tc.allowed)
+			}
+		})
+	}
+}
 
 func TestAPIConfigKeepsDefaultManagementPrivate(t *testing.T) {
 	tests := []struct {

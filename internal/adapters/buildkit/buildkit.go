@@ -21,7 +21,7 @@ import (
 const (
 	Image = "docker.io/moby/buildkit:v0.35.1-rootless@sha256:7d02292556e66feea6d2d89b7ec143503b57e4f59a4efc6b7ece8547e4d3e5be"
 
-	resourcePrefix = "cn-r4a-"
+	resourcePrefix = "cdn-build-"
 	buildTimeout   = 20 * time.Minute
 	commandTimeout = 30 * time.Second
 	mountDir       = "/run/codename-secrets"
@@ -35,13 +35,15 @@ var (
 	ErrCleanup  = errors.New("isolated builder cleanup failed")
 	containerID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	safeMount   = regexp.MustCompile(`^[^,"\x00-\x1f\x7f]+$`)
+	validPrefix = regexp.MustCompile(`^[a-z][a-z0-9-]{1,19}-$`)
 )
 
 type Config struct {
-	DockerPath  string
-	SocketPath  string
-	ArtifactDir string
-	Egress      EgressConfig
+	DockerPath     string
+	SocketPath     string
+	ArtifactDir    string
+	ResourcePrefix string
+	Egress         EgressConfig
 }
 
 type argvRunner interface {
@@ -52,6 +54,7 @@ type Builder struct {
 	docker      argvRunner
 	host        string
 	artifactDir string
+	prefix      string
 	dns, filter string
 	egress      EgressConfig
 	slot        chan struct{}
@@ -61,6 +64,10 @@ type Request struct {
 	// The caller must independently verify the approved commit and stage an
 	// immutable, credential-free context on a dedicated builder node.
 	ContextDir string
+	Dockerfile string
+	Platform   string
+	Target     string
+	Arguments  map[string]string
 	Trusted    bool
 	Secrets    map[string]secretvalue.Value
 }
@@ -71,6 +78,12 @@ type Artifact struct {
 }
 
 func New(config Config) (*Builder, error) {
+	if config.ResourcePrefix == "" {
+		config.ResourcePrefix = resourcePrefix
+	}
+	if !validPrefix.MatchString(config.ResourcePrefix) {
+		return nil, ErrInput
+	}
 	dir, err := directory(config.ArtifactDir)
 	if err != nil || !filepath.IsAbs(config.SocketPath) || filepath.Clean(config.SocketPath) != config.SocketPath ||
 		!safeMount.MatchString(config.SocketPath) {
@@ -98,7 +111,7 @@ func New(config Config) (*Builder, error) {
 	egress.Protected = slices.Clone(egress.Protected)
 	egress.PrivateRegistries = slices.Clone(egress.PrivateRegistries)
 	return &Builder{docker: docker, host: host, artifactDir: dir, dns: egress.DNS.String(), filter: filter,
-		egress: egress, slot: make(chan struct{}, 1)}, nil
+		egress: egress, prefix: config.ResourcePrefix, slot: make(chan struct{}, 1)}, nil
 }
 
 func (builder *Builder) Build(ctx context.Context, request Request) (artifact Artifact, resultErr error) {
@@ -109,9 +122,9 @@ func (builder *Builder) Build(ctx context.Context, request Request) (artifact Ar
 	if err != nil || pathsOverlap(contextDir, builder.artifactDir) {
 		return Artifact{}, ErrInput
 	}
-	dockerfile, err := os.Lstat(filepath.Join(contextDir, "Dockerfile"))
-	if err != nil || !dockerfile.Mode().IsRegular() {
-		return Artifact{}, ErrInput
+	options, err := request.frontendOptions(contextDir)
+	if err != nil {
+		return Artifact{}, err
 	}
 	select {
 	case builder.slot <- struct{}{}:
@@ -138,7 +151,7 @@ func (builder *Builder) Build(ctx context.Context, request Request) (artifact Ar
 			}
 		}
 	}()
-	name := resourcePrefix + strings.ToLower(rand.Text())
+	name := builder.prefix + strings.ToLower(rand.Text())
 	session := buildSession{builder: builder, stage: stage, name: name}
 
 	secrets, ids, err := packSecrets(request.Secrets)
@@ -147,7 +160,7 @@ func (builder *Builder) Build(ctx context.Context, request Request) (artifact Ar
 	}
 	defer clear(secrets)
 
-	if err := session.run(ctx, contextDir, secrets, ids); err != nil {
+	if err := session.run(ctx, contextDir, secrets, ids, options); err != nil {
 		return Artifact{}, err
 	}
 	export := filepath.Join(stage, "export")
@@ -171,7 +184,7 @@ type buildSession struct {
 	hostFilterAttempted bool
 }
 
-func (session *buildSession) run(ctx context.Context, contextDir string, secrets []byte, ids []string) (resultErr error) {
+func (session *buildSession) run(ctx context.Context, contextDir string, secrets []byte, ids, options []string) (resultErr error) {
 	export := filepath.Join(session.stage, "export")
 	if err := os.Mkdir(export, 0o700); err != nil {
 		return err
@@ -230,6 +243,7 @@ func (session *buildSession) run(ctx context.Context, contextDir string, secrets
 	args := []string{"exec", session.name, "buildctl", "build", "--progress=quiet", "--frontend=dockerfile.v0",
 		"--opt=cmdline=",
 		"--local=context=/context", "--local=dockerfile=/context", "--output=type=oci,dest=/output/" + outputName}
+	args = append(args, options...)
 	for _, id := range ids {
 		args = append(args, "--secret=id="+id+",src="+mountDir+"/"+id)
 	}

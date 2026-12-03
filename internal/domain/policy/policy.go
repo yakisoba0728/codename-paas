@@ -57,6 +57,7 @@ const (
 	Approval
 	ApprovalOrConfirmation
 	FreshMFA
+	ApprovalWithFreshMFA
 )
 
 type Rule struct {
@@ -233,7 +234,7 @@ func (a Authorizer) Decide(ctx context.Context, subject ports.Principal, action 
 	switch requirement {
 	case FreshMFA:
 		return denied(errcode.AUTH003), nil
-	case Approval, ApprovalOrConfirmation:
+	case Approval, ApprovalOrConfirmation, ApprovalWithFreshMFA:
 		return denied(errcode.APPROVAL001), nil
 	case None:
 		return ports.Decision{Allowed: true}, nil

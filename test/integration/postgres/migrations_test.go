@@ -194,7 +194,13 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 	require(t, rows.Err())
 	expected := read(t, "testdata/db-registry.tsv")
 	if actual.String() != expected {
-		t.Fatal("rights registry differs from the live catalog")
+		got, want := strings.Split(actual.String(), "\n"), strings.Split(expected, "\n")
+		for i := 0; i < min(len(got), len(want)); i++ {
+			if got[i] != want[i] {
+				t.Fatalf("rights registry differs at row %d\nactual: %s\nexpected: %s", i+1, got[i], want[i])
+			}
+		}
+		t.Fatalf("rights registry rows: got %d, want %d", len(got), len(want))
 	}
 	t.Log("catalog rights registry matches")
 }

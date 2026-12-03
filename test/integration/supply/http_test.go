@@ -121,22 +121,9 @@ func (fixture *githubFixture) handler(t *testing.T, w http.ResponseWriter, r *ht
 func TestGitHubPollAndCommitVerification(t *testing.T) {
 	t.Parallel()
 	fixture := new(githubFixture)
-	var repositoryChecked, lookupArrived time.Time
 	client := github.New(bindMock(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == branchPath {
-			lookupArrived = time.Now()
-		}
 		fixture.handler(t, w, r)
-		if r.URL.Path == "/installation/repositories" {
-			repositoryChecked = time.Now()
-		}
 	})))
-	checkLookupStart := func(started time.Time) {
-		t.Helper()
-		if started.Before(repositoryChecked) || started.After(lookupArrived) {
-			t.Fatalf("head lookup started at %v, outside [%v, %v]", started, repositoryChecked, lookupArrived)
-		}
-	}
 	source := github.Source{Branch: "release/v1", InstallationID: 12, RepositoryID: 34}
 	jwt := secretvalue.New([]byte("jwt.fixture"))
 	t.Cleanup(jwt.Destroy)
@@ -149,7 +136,6 @@ func TestGitHubPollAndCommitVerification(t *testing.T) {
 	if err != nil || poll.Commit != tip || poll.ETag != expectedTag || poll.NotModified {
 		t.Fatalf("poll: %+v, %v", poll, err)
 	}
-	checkLookupStart(poll.LookupStartedAt)
 	head, err := client.Head(ctx, source, jwt)
 	if err != nil || head != tip {
 		t.Fatalf("unconditional head: %s, %v", head, err)
@@ -158,7 +144,6 @@ func TestGitHubPollAndCommitVerification(t *testing.T) {
 	if err != nil || !unchanged.NotModified || unchanged.Commit != "" || unchanged.ETag != poll.ETag {
 		t.Fatalf("conditional poll: %+v, %v", unchanged, err)
 	}
-	checkLookupStart(unchanged.LookupStartedAt)
 	for _, sha := range []string{tip, ancestor} {
 		if err := client.VerifyCommit(ctx, source, jwt, sha); err != nil {
 			t.Fatalf("approved commit %s: %v", sha, err)

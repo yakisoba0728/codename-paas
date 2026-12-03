@@ -3,24 +3,20 @@ package postgres
 import (
 	"context"
 	"errors"
-	"math"
-	"regexp"
 	"strconv"
-	"strings"
-	"time"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
-	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
-	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-func (s *Store) ReceiveGitHub(ctx context.Context, install ports.ID, delivery ports.GitHubDelivery) (bool, error) {
+type GitHubIngressVerifier func(context.Context, ports.GitHubVerification) (bool, error)
+
+func (s *Store) ReceiveGitHub(ctx context.Context, install ports.ID, delivery ports.GitHubDelivery, verify GitHubIngressVerifier) (bool, error) {
 	if s.role != API || install == (ports.ID{}) || delivery.HookID == (ports.ID{}) ||
-		delivery.DeliveryID == (ports.ID{}) || len(delivery.Body) == 0 || len(delivery.Body) > 1<<20 {
+		delivery.DeliveryID == (ports.ID{}) || len(delivery.Body) == 0 || len(delivery.Body) > 1<<20 || verify == nil {
 		return false, errcode.REQ001
 	}
 	var added bool
@@ -48,6 +44,20 @@ func (s *Store) ReceiveGitHub(ctx context.Context, install ports.ID, delivery po
 		}
 		if !bound {
 			return errcode.RES001
+		}
+		secret, err := q.ReadGitHubWebhookSecret(ctx, sqlgen.ReadGitHubWebhookSecretParams{OrgID: row.OrgID, ID: row.SourceID})
+		if err != nil {
+			return lookupError(err)
+		}
+		if !secret.Valid {
+			return errcode.RES001
+		}
+		valid, err := verify(ctx, ports.GitHubVerification{Organization: row.OrgID.Bytes, Secret: secret.Bytes, Delivery: delivery})
+		if err != nil {
+			return err
+		}
+		if !valid {
+			return errcode.AUTH002
 		}
 		count, err := q.InsertGitHubDelivery(ctx, sqlgen.InsertGitHubDeliveryParams{
 			OrgID: row.OrgID, InstallationID: postgresID(install), SourceID: row.SourceID,
@@ -181,86 +191,4 @@ func (s *Store) webhookOrganizations(ctx context.Context, after ports.ID) ([]pgt
 		return err
 	})
 	return orgs, err
-}
-
-var webhookHeadSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
-type AdmitGitHubWork func(context.Context, ports.TenantTx, ports.GitHubHeadObservation, ports.ID) error
-
-func (s *Store) AdmitGitHubHead(ctx context.Context, installation ports.ID, actor ports.Principal,
-	observation ports.GitHubHeadObservation, ids ports.IDSource, admit AdmitGitHubWork) (bool, error) {
-	revision := observation.Revision
-	if s.role != API || ids == nil || admit == nil || actor.Kind() != model.SubjectSystem ||
-		!webhookHeadSHA.MatchString(revision.Commit) || strings.Trim(revision.Commit, "0") == "" ||
-		revision.Source == (ports.SourceConnectionRef{}) || observation.LookupStartedAt.IsZero() {
-		return false, errcode.REQ006
-	}
-	scope, err := model.NewTenantScope(actor, work.ScopeOrganization, model.ScopeRef{
-		InstallationID: installation, OrganizationID: observation.Organization,
-	})
-	if err != nil {
-		return false, errcode.RES001
-	}
-	var added bool
-	err = s.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
-		var obs ports.ID
-		var err error
-		obs, err = recordGitHubObservation(ctx, tx.(*tenantTx).queries, installation, observation, ids)
-		if err != nil || obs == (ports.ID{}) {
-			return err
-		}
-		added = true
-		return admit(ctx, tx, observation, obs)
-	})
-	return added && err == nil, err
-}
-
-func recordGitHubObservation(ctx context.Context, q *sqlgen.Queries, installation ports.ID,
-	observation ports.GitHubHeadObservation, ids ports.IDSource) (ports.ID, error) {
-	revision := observation.Revision
-	started := observation.LookupStartedAt.UTC().Truncate(time.Microsecond)
-	key := sqlgen.LockGitHubHeadParams{
-		OrgID: postgresID(observation.Organization), SourceID: postgresID(ports.ID(revision.Source)), SourceRef: string(revision.Ref),
-	}
-	previous, err := q.LockGitHubHead(ctx, key)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return ports.ID{}, databaseError("could not lock GitHub head", err)
-	}
-	if obsoleteGitHubLookup(started, previous.LookupStartedAt) {
-		return ports.ID{}, nil
-	}
-	params := sqlgen.SaveGitHubHeadParams{
-		OrgID: key.OrgID, SourceID: key.SourceID, SourceRef: key.SourceRef, InstallationID: postgresID(installation),
-		HeadSha: revision.Commit, TransitionNo: previous.TransitionNo, LookupStartedAt: timestamp(started),
-	}
-	if previous.HeadSha == revision.Commit {
-		_, err := q.SaveGitHubHead(ctx, params)
-		return ports.ID{}, databaseError("could not refresh GitHub head", err)
-	}
-	if params.TransitionNo == math.MaxInt64 {
-		return ports.ID{}, errcode.PLATFORM001
-	}
-	params.TransitionNo++
-	return insertGitHubTransition(ctx, q, params, observation.Delivery, ids)
-}
-
-func obsoleteGitHubLookup(started time.Time, previous pgtype.Timestamptz) bool {
-	return previous.Valid && !started.After(previous.Time)
-}
-
-func insertGitHubTransition(ctx context.Context, q *sqlgen.Queries, head sqlgen.SaveGitHubHeadParams,
-	delivery ports.ID, ids ports.IDSource) (ports.ID, error) {
-	obs, err := ids.New()
-	if err != nil {
-		return ports.ID{}, err
-	}
-	count, err := q.AdmitGitHubHead(ctx, sqlgen.AdmitGitHubHeadParams{
-		OrgID: head.OrgID, SourceID: head.SourceID, SourceRef: head.SourceRef, ObservationID: postgresID(obs),
-		InstallationID: head.InstallationID, DeliveryID: postgresID(delivery), ObservedSha: head.HeadSha, TransitionNo: head.TransitionNo,
-	})
-	if err != nil || count == 0 {
-		return ports.ID{}, databaseError("could not admit approved GitHub head", err)
-	}
-	count, err = q.SaveGitHubHead(ctx, head)
-	return obs, affected("could not record GitHub head", count, err)
 }

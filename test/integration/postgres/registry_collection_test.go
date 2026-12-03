@@ -1,0 +1,106 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+func TestRegistryCollectionPostgres(t *testing.T) {
+	ctx, dsn := testkit.Postgres(t)
+	admin := connect(t, ctx, dsn)
+	dsns := provision(t, ctx, admin, dsn)
+	root, err := filepath.Abs("../../..")
+	require(t, err)
+	checkRoundTrip(t, ctx, admin, root, dsns)
+	checkRegistry(t, ctx, admin)
+	seed := func(query string, args ...any) {
+		t.Helper()
+		_, err := admin.Exec(ctx, query, args...)
+		require(t, err)
+	}
+	installation, org, project, env := newFixtureID(t), newFixtureID(t), newFixtureID(t), newFixtureID(t)
+	app, otherApp, registry := newFixtureID(t), newFixtureID(t), newFixtureID(t)
+	seed("INSERT INTO codename.installations(id,access_profile,isolation_profile,management_origin) VALUES ($1,'local','standard','http://127.0.0.1:8080')", installation.String())
+	seed("INSERT INTO codename.organizations(id,installation_id,name) VALUES ($1,$2,'registry-gc')", org.String(), installation.String())
+	seed("INSERT INTO codename.projects(org_id,id,name) VALUES ($1,$2,'gc')", org.String(), project.String())
+	seed("INSERT INTO codename.environments(org_id,project_id,id,name) VALUES ($1,$2,$3,'gc')", org.String(), project.String(), env.String())
+	const origin, repository = "https://registry.example.test", "fixture/gc"
+	seed("INSERT INTO codename.registry_accounts(org_id,id,name,origin,repository) VALUES ($1,$2,'gc',$3,$4)", org.String(), registry.String(), origin, repository)
+	for i, id := range []work.ID{app, otherApp} {
+		seed("INSERT INTO codename.applications(org_id,project_id,environment_id,id,name,registry_id,spec_digest,spec) VALUES ($1,$2,$3,$4,$5,$6,sha256('spec'),'{}')",
+			org.String(), project.String(), env.String(), id.String(), []string{"first", "second"}[i], registry.String())
+	}
+	const insert = `INSERT INTO codename.artifact_submissions(org_id, project_id, environment_id, application_id, id, registry_id, digest, platforms, created_at, protected_until)
+VALUES ($1,$2,$3,$4,gen_random_uuid(),$5,$6,ARRAY['linux/amd64'],now()-interval '2 days',$7)`
+	remove, protect := work.Digest{1}, work.Digest{2}
+	seed(insert, org.String(), project.String(), env.String(), app.String(), registry.String(), remove[:], nil)
+	seed(insert, org.String(), project.String(), env.String(), app.String(), registry.String(), protect[:], time.Now().Add(time.Hour))
+
+	worker, err := postgres.OpenWorker(ctx, dsns["worker"], installation, 4, time.Minute)
+	require(t, err)
+	defer worker.Close()
+	collection, err := worker.NewRegistryCollection(org, registry, origin+"/"+repository)
+	require(t, err)
+	candidates, err := collection.Candidates(ctx)
+	require(t, err)
+	if !slices.Equal(candidates, []work.Digest{remove}) {
+		t.Fatalf("candidates = %v", candidates)
+	}
+	// An independent reference can arrive after listing a candidate.
+	seed("UPDATE codename.artifact_submissions SET protected_until=now()+interval '1 hour' WHERE org_id=$1 AND digest=$2", org.String(), remove[:])
+	expectCode(t, collection.WithDigest(ctx, remove, func(context.Context) error {
+		t.Error("deletion called despite new protection")
+		return nil
+	}), errcode.RES002)
+	seed("UPDATE codename.artifact_submissions SET protected_until=NULL WHERE org_id=$1 AND digest=$2", org.String(), remove[:])
+
+	lost := errors.New("registry reply lost")
+	err = collection.WithDigest(ctx, remove, func(context.Context) error { return lost })
+	if !errors.Is(err, lost) {
+		t.Fatalf("lost deletion reply = %v", err)
+	}
+	api := connect(t, ctx, dsns["api"])
+	tx, err := api.Begin(ctx)
+	require(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "SET LOCAL ROLE codename_api")
+	require(t, err)
+	_, err = tx.Exec(ctx, "SELECT set_config('app.org_id',$1,true)", org.String())
+	require(t, err)
+	_, err = tx.Exec(ctx, `INSERT INTO codename.artifact_submissions(org_id,project_id,environment_id,application_id,id,registry_id,digest,platforms)
+VALUES ($1,$2,$3,$4,gen_random_uuid(),$5,$6,ARRAY['linux/amd64'])`, org.String(), project.String(), env.String(), otherApp.String(), registry.String(), remove[:])
+	var conflict *pgconn.PgError
+	if !errors.As(err, &conflict) || conflict.Code != "23514" {
+		t.Fatalf("reservation allowed a new reference or failed for the wrong reason: %v", err)
+	}
+	require(t, tx.Rollback(ctx))
+
+	calls := 0
+	for range 2 {
+		require(t, collection.WithDigest(ctx, remove, func(context.Context) error { calls++; return nil }))
+	}
+	if calls != 1 {
+		t.Fatalf("registry deletion calls after transient error = %d", calls)
+	}
+	candidates, err = collection.Candidates(ctx)
+	require(t, err)
+	if len(candidates) != 0 {
+		t.Fatalf("collected manifest was listed again: %v", candidates)
+	}
+	mismatch, err := worker.NewRegistryCollection(org, registry, origin+"/other")
+	require(t, err)
+	_, err = mismatch.Candidates(ctx)
+	expectCode(t, err, errcode.RES002)
+}

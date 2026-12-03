@@ -37,8 +37,8 @@ VALUES ($1,$2,$3,1,$4)`, org, secret.id, secretRef.String(), secret.purpose)
 VALUES ($1,$2,'release-git','11','12','13','main',$3,$4)`, []any{org, source, key, hook}},
 		{`INSERT INTO codename.trigger_observations (org_id,id,source_id,source_ref,observed_sha,observed_at,transition_no)
 VALUES ($1,$2,$3,'refs/heads/main',$4,clock_timestamp(),1)`, []any{org, observation, source, sha}},
-		{`INSERT INTO codename.trigger_observation_heads (org_id,source_id,source_ref,head_sha,transition_no,lookup_started_at)
-VALUES ($1,$2,'refs/heads/main',$3,1,clock_timestamp())`, []any{org, source, sha}},
+		{`INSERT INTO codename.trigger_observation_heads (org_id,source_id,source_ref,head_sha,transition_no)
+VALUES ($1,$2,'refs/heads/main',$3,1)`, []any{org, source, sha}},
 		{`UPDATE codename.applications SET source_id=$1 WHERE org_id=$2 AND id=$3`, []any{source, org, app.String()}},
 		{`UPDATE codename.artifact_submissions SET source_sha=$1 WHERE org_id=$2 AND application_id=$3`, []any{sha, org, app.String()}},
 		{`UPDATE codename.revisions SET source_sha=$1 WHERE org_id=$2 AND application_id=$3 AND id=$4`, []any{sha, org, app.String(), revision.String()}},

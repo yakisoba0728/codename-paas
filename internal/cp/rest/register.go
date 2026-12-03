@@ -74,12 +74,15 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 	if err != nil {
 		return nil, err
 	}
-	var receive ReceiveWebhook
-	if config.AccessProfile == "public" && operations[routeKey{http.MethodPost, webhookPath}].surface == webhook {
-		receive = deps.ReceiveWebhook
-	}
-	listeners.webhook = webhookRouter(receive)
+	listeners.webhook = configuredWebhookRouter(config.AccessProfile, operations, deps.ReceiveWebhook)
 	return listeners, nil
+}
+
+func configuredWebhookRouter(profile string, operations map[routeKey]operation, receive ReceiveWebhook) http.Handler {
+	if profile != "public" || operations[routeKey{http.MethodPost, webhookPath}].surface != webhook {
+		receive = nil
+	}
+	return webhookRouter(receive)
 }
 
 func (d Dependencies) exposes(op operation) bool {

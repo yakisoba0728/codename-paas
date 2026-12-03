@@ -277,13 +277,8 @@ func (s *Service) consumeEvidence(ctx context.Context, tx ports.TenantTx, rows R
 		}
 	}
 	switch input.requirement {
-	case policy.FreshMFA:
-		intent, err := ApplyIntent(input.plan, input.meta, input.request.ApprovalID)
-		if err != nil {
-			return err
-		}
-		_, err = s.stepUp.ConsumeInTx(ctx, tx, input.request.Session, intent, input.request.StepUp)
-		return err
+	case policy.FreshMFA, policy.ApprovalWithFreshMFA:
+		return s.consumeFreshApplyEvidence(ctx, tx, rows, input)
 	case policy.Approval, policy.ApprovalOrConfirmation:
 		if input.request.Confirmation != nil {
 			if input.requirement != policy.ApprovalOrConfirmation {
@@ -300,6 +295,21 @@ func (s *Service) consumeEvidence(ctx context.Context, tx ports.TenantTx, rows R
 	default:
 		return errcode.AUTH002
 	}
+}
+
+func (s *Service) consumeFreshApplyEvidence(ctx context.Context, tx ports.TenantTx, rows Rows, input application) error {
+	if input.request.Confirmation != nil {
+		return errcode.APPROVAL002
+	}
+	intent, err := ApplyIntent(input.plan, input.meta, input.request.ApprovalID)
+	if err != nil {
+		return err
+	}
+	_, err = s.stepUp.ConsumeInTx(ctx, tx, input.request.Session, intent, input.request.StepUp)
+	if err != nil || input.requirement == policy.FreshMFA {
+		return err
+	}
+	return consumeApproval(ctx, rows, input.plan, input.request.ApprovalID, input.now)
 }
 
 func consumeApproval(ctx context.Context, rows Rows, plan model.ChangePlan, id work.ID, now time.Time) error {

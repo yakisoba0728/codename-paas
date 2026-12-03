@@ -21,13 +21,14 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-type DeploymentStore struct{}
+type DeploymentStore struct{ SourceIntake bool }
 
 var _ deploy.DeploymentRows = DeploymentStore{}
 
 type deploymentIntent struct {
 	Revision   work.ID
 	Placements []pgtype.UUID
+	Source     *ports.DeploymentSource `json:",omitempty"`
 }
 
 type storedDeployment struct {
@@ -44,16 +45,20 @@ func deployTx(tx ports.TenantTx, ref model.ScopeRef) (*tenantTx, error) {
 	return db, nil
 }
 
-func (DeploymentStore) ResolveDeployment(ctx context.Context, tx ports.TenantTx, resource ports.ScopedResource, input deploy.Request) (deploy.Snapshot, error) {
+func (s DeploymentStore) ResolveDeployment(ctx context.Context, tx ports.TenantTx, resource ports.ScopedResource, input deploy.Request) (deploy.Snapshot, error) {
 	db, err := deployTx(tx, resource.Scope)
 	if err != nil {
 		return deploy.Snapshot{}, err
 	}
-	revision, err := db.deploymentRevision(ctx, resource.Resource.ID, input)
-	if err != nil {
+	app := resource.Resource.ID
+	revision, err := db.deploymentRevision(ctx, app, input)
+	if err == nil {
+		return db.resolveRevisionDeployment(ctx, app, revision, input.PlacementRefs)
+	}
+	if !s.SourceIntake || (!errors.Is(err, errcode.RUN001) && !errors.Is(err, errcode.RUN002)) {
 		return deploy.Snapshot{}, err
 	}
-	return db.resolveRevisionDeployment(ctx, resource.Resource.ID, revision, input.PlacementRefs)
+	return db.planSourceDeployment(ctx, app, input)
 }
 
 func (db *tenantTx) deploymentRevision(ctx context.Context, app work.ID, input deploy.Request) (work.ID, error) {
@@ -95,6 +100,11 @@ func (db *tenantTx) resolveRevisionDeployment(ctx context.Context, app, revision
 
 func (db *tenantTx) resolveRevisionRollout(ctx context.Context, app, revision work.ID, placementIDs []work.ID,
 	scale *int32) (deploy.Snapshot, error) {
+	return db.deploymentSnapshot(ctx, app, revision, placementIDs, scale, nil)
+}
+
+func (db *tenantTx) deploymentSnapshot(ctx context.Context, app, revision work.ID, placementIDs []work.ID,
+	scale *int32, source *ports.DeploymentSource) (deploy.Snapshot, error) {
 	scope := db.session.scope.Ref()
 	org, application := postgresID(scope.OrganizationID), postgresID(app)
 	lock, err := db.queries.LockDeployApplication(ctx, sqlgen.LockDeployApplicationParams{
@@ -141,7 +151,7 @@ func (db *tenantTx) resolveRevisionRollout(ctx context.Context, app, revision wo
 	if len(targets) == 0 || len(targets) > 500 {
 		return deploy.Snapshot{}, errcode.RUN002
 	}
-	current, desired, artifacts, err := db.deployVectors(ctx, org, application, revision, placements[0].ActiveRevisionID, lock.Generation)
+	current, desired, artifacts, err := db.deployVectors(ctx, org, application, revision, placements[0].ActiveRevisionID, lock.Generation, source)
 	if err != nil {
 		return deploy.Snapshot{}, err
 	}
@@ -151,11 +161,12 @@ func (db *tenantTx) resolveRevisionRollout(ctx context.Context, app, revision wo
 		Placements []sqlgen.ReadDeployPlacementsRow
 		Targets    []sqlgen.ReadDeployTargetVersionsRow
 		Artifacts  []sqlgen.ResolveDeployRevisionRow
-	}{lock.SpecDigest, revision, placements, targets, artifacts})
+		Source     *ports.DeploymentSource `json:",omitempty"`
+	}{lock.SpecDigest, revision, placements, targets, artifacts, source})
 	if err != nil {
 		return deploy.Snapshot{}, err
 	}
-	stages := []deploy.Stage{deploy.Prepare, deploy.Verify, deploy.Shift, deploy.Drain}
+	stages := deploymentStages(source)
 	steps := make([]deploy.Step, 0, len(stages))
 	for _, stage := range stages {
 		step := deploy.Step{
@@ -164,8 +175,20 @@ func (db *tenantTx) resolveRevisionRollout(ctx context.Context, app, revision wo
 		}
 		steps = append(steps, step)
 	}
-	db.deploymentIntent = deploymentIntent{Revision: revision, Placements: selected}
+	db.deploymentIntent = deploymentIntent{Revision: revision, Placements: selected, Source: source}
 	return deploy.Snapshot{Generation: work.Generation(lock.Generation), Base: current, Desired: desired, Steps: steps}, nil
+}
+
+func deploymentStages(source *ports.DeploymentSource) []deploy.Stage {
+	stages := []deploy.Stage{deploy.Prepare, deploy.Verify, deploy.Shift, deploy.Drain}
+	if source == nil {
+		return stages
+	}
+	prefix := []deploy.Stage{deploy.Resolve, deploy.Publish}
+	if source.Git != nil {
+		prefix = []deploy.Stage{deploy.Resolve, deploy.Build, deploy.Publish}
+	}
+	return append(prefix, stages...)
 }
 
 func applyScaleReview(placements []sqlgen.ReadDeployPlacementsRow, wanted int, scale *int32) error {
@@ -183,7 +206,7 @@ func applyScaleReview(placements []sqlgen.ReadDeployPlacementsRow, wanted int, s
 }
 
 func (db *tenantTx) deployVectors(ctx context.Context, org, app pgtype.UUID, revision work.ID, active pgtype.UUID,
-	generation int64) (deploy.Vector, deploy.Vector, []sqlgen.ResolveDeployRevisionRow, error) {
+	generation int64, source *ports.DeploymentSource) (deploy.Vector, deploy.Vector, []sqlgen.ResolveDeployRevisionRow, error) {
 	base := deploy.Vector{}
 	desired := deploy.Vector{}
 	if generation <= 0 {
@@ -202,10 +225,26 @@ func (db *tenantTx) deployVectors(ctx context.Context, org, app pgtype.UUID, rev
 		base.Routes[route.ID.Bytes] = deploy.RouteVersion{Generation: work.Generation(route.RouteGeneration), Public: route.ExposureMode != ""}
 	}
 	desired.Routes = base.Routes
-	artifacts, err := db.revisionVector(ctx, org, app, postgresID(revision), &desired)
-	if err == nil && active.Valid {
-		_, err = db.revisionVector(ctx, org, app, active, &base)
+	if active.Valid {
+		if _, err := db.revisionVector(ctx, org, app, active, &base); err != nil {
+			return base, desired, nil, err
+		}
 	}
+	if source != nil {
+		desired.Image = source.Image
+		desired.Secrets = make(map[work.ID]work.Generation, len(source.Secrets))
+		for _, secret := range source.Secrets {
+			if known := desired.Secrets[secret.Binding.SecretID]; known != 0 && known != secret.Generation {
+				return base, desired, nil, errcode.RUN002
+			}
+			desired.Secrets[secret.Binding.SecretID] = secret.Generation
+		}
+		if source.Git != nil {
+			desired.Source = source.Git.Generation
+		}
+		return base, desired, nil, nil
+	}
+	artifacts, err := db.revisionVector(ctx, org, app, postgresID(revision), &desired)
 	return base, desired, artifacts, err
 }
 
@@ -238,7 +277,7 @@ func (DeploymentStore) InsertReview(_ context.Context, tx ports.TenantTx, id mod
 	if err != nil {
 		return err
 	}
-	if db.pendingPlan.ID != id || db.deploymentIntent.Revision == (work.ID{}) {
+	if db.pendingPlan.ID != id || (db.deploymentIntent.Revision == (work.ID{}) && db.deploymentIntent.Source == nil) {
 		return errcode.PLAN003
 	}
 	db.stagedReview = storedDeployment{Review: review, Intent: db.deploymentIntent}
@@ -287,11 +326,14 @@ func (s DeploymentStore) AcceptDeployment(ctx context.Context, tx ports.TenantTx
 		!sameDeploymentIntent(stored.Intent, db.deploymentIntent) {
 		return errcode.PLAN003
 	}
+	if stored.Intent.Source != nil {
+		return nil
+	}
 	return db.insertRelease(ctx, plan, resource.Resource.ID, stored.Intent)
 }
 
 func sameDeploymentIntent(a, b deploymentIntent) bool {
-	if a.Revision != b.Revision || len(a.Placements) != len(b.Placements) {
+	if a.Revision != b.Revision || !sameDeploymentSource(a.Source, b.Source) || len(a.Placements) != len(b.Placements) {
 		return false
 	}
 	for i, id := range a.Placements {
@@ -303,13 +345,17 @@ func sameDeploymentIntent(a, b deploymentIntent) bool {
 }
 
 func (db *tenantTx) insertRelease(ctx context.Context, plan model.ChangePlan, app work.ID, intent deploymentIntent) error {
+	return db.insertReleaseForSubject(ctx, plan, app, app, intent)
+}
+
+func (db *tenantTx) insertReleaseForSubject(ctx context.Context, plan model.ChangePlan, subject, app work.ID, intent deploymentIntent) error {
 	scope := plan.Scope
 	org := postgresID(scope.OrganizationID)
 	op, err := db.queries.ReadReleaseForOperation(ctx, sqlgen.ReadReleaseForOperationParams{OrgID: org, PlanID: postgresID(work.ID(plan.ID))})
 	if err != nil {
 		return rowError("could not load release operation", err)
 	}
-	if op.SubjectID.Bytes != app || op.ProjectID.Bytes != scope.ProjectID || op.EnvironmentID.Bytes != scope.EnvironmentID ||
+	if op.SubjectID.Bytes != subject || op.ProjectID.Bytes != scope.ProjectID || op.EnvironmentID.Bytes != scope.EnvironmentID ||
 		plan.BaseGeneration >= math.MaxInt64 {
 		return errcode.PLAN003
 	}

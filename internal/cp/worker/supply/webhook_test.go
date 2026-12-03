@@ -26,7 +26,6 @@ func TestVerifiedWebhookUsesLiveHeadAndSkipsDuplicates(t *testing.T) {
 			Signature: "sha256=" + hex.EncodeToString(mac.Sum(nil))},
 	}
 	var calls, reads int
-	started := time.Now().UTC()
 	worker := Webhooks{
 		Secret: func(_ context.Context, gotOrg, gotSecret ports.ID) (secretvalue.Value, error) {
 			if gotOrg != org || gotSecret != secret {
@@ -34,20 +33,27 @@ func TestVerifiedWebhookUsesLiveHeadAndSkipsDuplicates(t *testing.T) {
 			}
 			return secretvalue.New(key), nil
 		},
-		Head: func(_ context.Context, branch GitHubBranch) (PolledHead, error) {
-			reads++
-			if branch.Organization != org || branch.Hook.RepositoryID != 7 || branch.Hook.Ref != "refs/heads/main" {
-				t.Fatal("검증된 출처의 승인 참조가 바뀜")
-			}
-			return PolledHead{Commit: actual, LookupStartedAt: started}, nil
-		},
-		Admit: func(_ context.Context, got ports.GitHubHeadObservation) error {
-			calls++
-			if got.Revision.Commit != actual || got.Organization != org || got.Revision.Source != ports.SourceConnectionRef(source) ||
-				!got.LookupStartedAt.Equal(started) {
-				t.Fatal("웹훅 힌트를 승인하거나 범위를 바꿈")
-			}
-			return nil
+		Lookup: GitHubLookup{
+			Poll: func(_ context.Context, branch GitHubBranch, _ string) (PolledHead, error) {
+				reads++
+				if branch.Organization != org || branch.Hook.RepositoryID != 7 || branch.Hook.Ref != "refs/heads/main" {
+					t.Fatal("검증된 출처의 승인 참조가 바뀜")
+				}
+				return PolledHead{Commit: actual}, nil
+			},
+			Intake: lookupIntake{
+				begin: func(context.Context, ports.GitHubLookupKey) (ports.GitHubLookupFence, error) {
+					return ports.GitHubLookupFence{Number: 3, ExpiresAt: time.Now().Add(30 * time.Second)}, nil
+				},
+				complete: func(_ context.Context, got ports.GitHubHeadObservation) (ports.GitHubLookupResult, error) {
+					calls++
+					if got.Revision.Commit != actual || got.Organization != org || got.Revision.Source != ports.SourceConnectionRef(source) ||
+						got.Fence != 3 || got.Delivery != input.Delivery.DeliveryID {
+						t.Fatal("웹훅 힌트를 승인하거나 범위를 바꿈")
+					}
+					return ports.GitHubLookupResult{Accepted: true}, nil
+				},
+			},
 		},
 	}
 	for _, repeat := range []bool{false, true} {

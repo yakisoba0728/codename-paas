@@ -12,13 +12,31 @@ import (
 )
 
 const issueRestartOrdinal = `-- name: IssueRestartOrdinal :one
-UPDATE placements
-SET issued_restart_ordinal = issued_restart_ordinal + 1
-WHERE org_id = $1 AND project_id = $2
-  AND environment_id = $3 AND application_id = $4
-  AND id = $5 AND generation = $6::bigint
-  AND desired_replicas > 0 AND issued_restart_ordinal = $7::bigint
-RETURNING issued_restart_ordinal::bigint
+UPDATE placements AS placement
+SET issued_restart_ordinal = placement.issued_restart_ordinal + 1
+WHERE placement.org_id = $1 AND placement.project_id = $2
+  AND placement.environment_id = $3 AND placement.application_id = $4
+  AND placement.id = $5 AND placement.generation = $6::bigint
+  AND placement.desired_replicas > 0 AND placement.issued_restart_ordinal = $7::bigint
+  AND NOT EXISTS (
+      SELECT FROM operations op
+      JOIN change_plans plan ON (plan.org_id, plan.id) = (op.org_id, op.plan_id)
+      WHERE (op.org_id, op.project_id, op.environment_id, op.subject_id) =
+          (placement.org_id, placement.project_id, placement.environment_id, placement.application_id)
+        AND op.plan_id IS DISTINCT FROM $8::uuid
+        AND op.phase NOT IN ('Succeeded', 'Failed', 'Cancelled', 'PartiallyApplied')
+        AND (
+            EXISTS (SELECT FROM release_placements rp
+                    WHERE (rp.org_id, rp.release_id, rp.placement_id) = (op.org_id, op.release_id, placement.id))
+            OR (op.release_id IS NULL AND op.action = 'planAppDeploy' AND
+                (NOT (plan.typed_input ? 'placementRefs') OR plan.typed_input->'placementRefs' ? placement.id::text))
+            OR (op.action = 'planAppRestart' AND EXISTS (
+                SELECT FROM jsonb_array_elements(plan.sanitized_diff->0->'Changes') AS target
+                WHERE target->>'Placement' = placement.id::text
+            ))
+        )
+  )
+RETURNING placement.issued_restart_ordinal::bigint
 `
 
 type IssueRestartOrdinalParams struct {
@@ -29,6 +47,7 @@ type IssueRestartOrdinalParams struct {
 	PlacementID     pgtype.UUID
 	Generation      int64
 	PreviousOrdinal int64
+	ExcludePlan     pgtype.UUID
 }
 
 func (q *Queries) IssueRestartOrdinal(ctx context.Context, arg IssueRestartOrdinalParams) (int64, error) {
@@ -40,26 +59,27 @@ func (q *Queries) IssueRestartOrdinal(ctx context.Context, arg IssueRestartOrdin
 		arg.PlacementID,
 		arg.Generation,
 		arg.PreviousOrdinal,
+		arg.ExcludePlan,
 	)
-	var issued_restart_ordinal int64
-	err := row.Scan(&issued_restart_ordinal)
-	return issued_restart_ordinal, err
+	var placement_issued_restart_ordinal int64
+	err := row.Scan(&placement_issued_restart_ordinal)
+	return placement_issued_restart_ordinal, err
 }
 
 const readRestartTargets = `-- name: ReadRestartTargets :many
 SELECT p.id AS placement_id, p.generation::bigint, p.desired_replicas,
     p.issued_restart_ordinal::bigint, svc.name::text AS service_name, svc.availability,
     g.runtime::text, st.target_id, st.serving_revision_id, st.applied_restart_ordinal::bigint,
+    st.release_id, st.observed_generation::bigint,
     COALESCE(t.capabilities->'rollout.restart' = 'true'::jsonb, false)::boolean AS restart_capable,
     (svc.spec ? 'fixedPort')::boolean AS fixed_port,
-    EXISTS (SELECT FROM service_volume_mounts m WHERE (m.org_id, m.service_id) = (svc.org_id, svc.id)
-        AND NOT m.read_only) AS single_writer
+    EXISTS (SELECT FROM service_volume_mounts m WHERE (m.org_id, m.service_id) = (svc.org_id, svc.id)) AS has_volume
 FROM placements p
 JOIN services svc ON (svc.org_id, svc.id) = (p.org_id, p.service_id)
 JOIN placement_groups g ON (g.org_id, g.id) = (p.org_id, p.group_id)
 JOIN release_placement_states active ON (active.org_id, active.placement_id) = (p.org_id, p.id)
 JOIN LATERAL (
-    SELECT DISTINCT ON (s.target_id) s.target_id, s.serving_revision_id, s.applied_restart_ordinal
+    SELECT DISTINCT ON (s.target_id) s.target_id, s.serving_revision_id, s.applied_restart_ordinal, s.release_id, s.observed_generation
     FROM release_target_states s
     JOIN releases r ON (r.org_id, r.id) = (s.org_id, s.release_id)
     WHERE (s.org_id, s.placement_id) = (p.org_id, p.id)
@@ -96,9 +116,11 @@ type ReadRestartTargetsRow struct {
 	TargetID                pgtype.UUID
 	ServingRevisionID       pgtype.UUID
 	StAppliedRestartOrdinal int64
+	ReleaseID               pgtype.UUID
+	StObservedGeneration    int64
 	RestartCapable          bool
 	FixedPort               bool
-	SingleWriter            bool
+	HasVolume               bool
 }
 
 func (q *Queries) ReadRestartTargets(ctx context.Context, arg ReadRestartTargetsParams) ([]ReadRestartTargetsRow, error) {
@@ -128,9 +150,11 @@ func (q *Queries) ReadRestartTargets(ctx context.Context, arg ReadRestartTargets
 			&i.TargetID,
 			&i.ServingRevisionID,
 			&i.StAppliedRestartOrdinal,
+			&i.ReleaseID,
+			&i.StObservedGeneration,
 			&i.RestartCapable,
 			&i.FixedPort,
-			&i.SingleWriter,
+			&i.HasVolume,
 		); err != nil {
 			return nil, err
 		}
@@ -190,6 +214,35 @@ func (q *Queries) RecordRestartOrdinal(ctx context.Context, arg RecordRestartOrd
 		arg.TargetID,
 		arg.RevisionID,
 		arg.PreviousOrdinal,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const syncRestartOperation = `-- name: SyncRestartOperation :execrows
+UPDATE operations SET phase = $3::text::operation_phase, reason = $4,
+    finished_at = CASE WHEN $5::boolean THEN clock_timestamp() ELSE NULL END
+WHERE org_id = $1 AND id = $2 AND action = 'planAppRestart' AND release_id IS NULL AND finished_at IS NULL
+    AND phase <> 'Cancelling' AND (phase <> 'Held' OR reason = 'result-unknown') AND cancel_requested_at IS NULL
+`
+
+type SyncRestartOperationParams struct {
+	OrgID    pgtype.UUID
+	ID       pgtype.UUID
+	Phase    string
+	Reason   pgtype.Text
+	Terminal bool
+}
+
+func (q *Queries) SyncRestartOperation(ctx context.Context, arg SyncRestartOperationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, syncRestartOperation,
+		arg.OrgID,
+		arg.ID,
+		arg.Phase,
+		arg.Reason,
+		arg.Terminal,
 	)
 	if err != nil {
 		return 0, err

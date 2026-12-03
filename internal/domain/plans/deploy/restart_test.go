@@ -11,6 +11,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
 func TestRestartPlanCapabilitiesAndRisk(t *testing.T) {
@@ -35,6 +36,23 @@ func TestRestartPlanCapabilitiesAndRisk(t *testing.T) {
 	target.Runtime = work.RuntimeKubernetes
 	if _, err := AnalyzeRestart(request, []RestartTarget{target}); !errors.Is(err, errcode.RUN001) {
 		t.Fatalf("K의 단일 writer 재시작: %v", err)
+	}
+}
+
+func TestRestartRiskMatchesDockerReplacementOrder(t *testing.T) {
+	for _, tc := range []struct {
+		placement runtime.DockerPlacement
+		reason    string
+	}{
+		{runtime.DockerPlacement{Availability: "replicated"}, ""},
+		{runtime.DockerPlacement{Availability: "replicated", FixedPort: 8080}, "fixed-port"},
+		{runtime.DockerPlacement{Availability: "replicated", Volumes: []runtime.DockerVolume{{MountPath: "/data"}}}, "single-writer-volume"},
+	} {
+		target := RestartTarget{Availability: tc.placement.Availability, FixedPort: tc.placement.FixedPort != 0, SingleWriter: len(tc.placement.Volumes) != 0}
+		if reviewed := describeRestart(target); reviewed.Interruption != tc.reason ||
+			(reviewed.Interruption != "") != tc.placement.StopBeforeStart() {
+			t.Fatalf("replacement order diverged from the approved interruption: %+v", reviewed)
+		}
 	}
 }
 

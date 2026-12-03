@@ -3,7 +3,6 @@ package supply
 import (
 	"context"
 	"errors"
-	"sync"
 	"time"
 
 	domain "github.com/codename-dev/codename/internal/domain/supply"
@@ -11,70 +10,98 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 )
 
+const githubLookupTimeout = 20 * time.Second
+
 type GitHubBranch struct {
 	Organization ports.ID
 	Hook         domain.GitHubHook
 }
 
 type PolledHead struct {
-	Commit, ETag    string
-	NotModified     bool
-	LookupStartedAt time.Time
+	Commit, ETag string
+	NotModified  bool
 }
 
 type BranchList func(context.Context) ([]GitHubBranch, error)
-
 type PollHead func(context.Context, GitHubBranch, string) (PolledHead, error)
 
-func NewGitHubPolls(list BranchList, poll PollHead, admit func(context.Context, ports.GitHubHeadObservation) error) (func(context.Context) error, error) {
-	if list == nil || poll == nil || admit == nil {
+type GitHubLookupIntake interface {
+	Begin(context.Context, ports.GitHubLookupKey) (ports.GitHubLookupFence, error)
+	Complete(context.Context, ports.GitHubHeadObservation) (ports.GitHubLookupResult, error)
+}
+
+type GitHubLookup struct {
+	Intake GitHubLookupIntake
+	Poll   PollHead
+}
+
+func NewGitHubPolls(list BranchList, lookup GitHubLookup) (func(context.Context) error, error) {
+	if list == nil || lookup.Poll == nil || lookup.Intake == nil {
 		return nil, errcode.REQ006
 	}
-	var mu sync.Mutex
-	current := make(map[GitHubBranch]PolledHead)
 	return func(ctx context.Context) error {
-		mu.Lock()
-		defer mu.Unlock()
 		branches, err := list(ctx)
 		if err != nil {
 			return err
 		}
-		next := make(map[GitHubBranch]PolledHead, len(branches))
 		var failures error
 		for _, branch := range branches {
-			head, err := pollAndAdmit(ctx, branch, current[branch], poll, admit)
-			failures = errors.Join(failures, err)
-			next[branch] = head
+			failures = errors.Join(failures, lookup.Observe(ctx, branch, ports.ID{}))
 		}
-		current = next
 		return failures
 	}, nil
 }
 
-func pollAndAdmit(ctx context.Context, branch GitHubBranch, previous PolledHead, poll PollHead,
-	admit func(context.Context, ports.GitHubHeadObservation) error) (PolledHead, error) {
-	head, err := poll(ctx, branch, previous.ETag)
-	if err != nil {
-		return previous, err
+func (lookup GitHubLookup) Observe(ctx context.Context, branch GitHubBranch, delivery ports.ID) error {
+	if lookup.Intake == nil || lookup.Poll == nil {
+		return errcode.REQ006
 	}
-	started := head.LookupStartedAt
-	if started.IsZero() {
-		return previous, errcode.RUN002
-	}
-	if head.NotModified {
-		head = previous
-	}
-	if head.Commit == "" {
-		return previous, errcode.RUN002
-	}
-	// A 304 confirms the cached head at this lookup's start, so it also
-	// advances the observation clock even though it creates no transition.
-	err = admit(ctx, ports.GitHubHeadObservation{
-		Organization: branch.Organization, LookupStartedAt: started,
-		Revision: ports.SourceRevision{Source: branch.Hook.Source, Ref: branch.Hook.Ref, Commit: head.Commit},
+	fence, err := lookup.Intake.Begin(ctx, ports.GitHubLookupKey{
+		Organization: branch.Organization, Source: branch.Hook.Source, Ref: branch.Hook.Ref,
 	})
 	if err != nil {
-		return previous, err
+		return err
+	}
+	var failures error
+	for fence.Number != 0 {
+		head, err := lookup.read(ctx, branch, fence)
+		result, completeErr := lookup.Intake.Complete(ctx, ports.GitHubHeadObservation{
+			Organization: branch.Organization, Delivery: delivery, Fence: fence.Number, Failed: err != nil,
+			Revision: ports.SourceRevision{Source: branch.Hook.Source, Ref: branch.Hook.Ref, Commit: head.Commit},
+			ETag:     head.ETag, NotModified: head.NotModified,
+		})
+		failures = errors.Join(failures, err, completeErr)
+		if completeErr != nil || !result.Accepted {
+			return failures
+		}
+		if result.Next.Number != 0 && result.Next.Number <= fence.Number {
+			return errors.Join(failures, errcode.WORK001)
+		}
+		fence, delivery = result.Next, ports.ID{}
+	}
+	return failures
+}
+
+func (lookup GitHubLookup) read(ctx context.Context, branch GitHubBranch, fence ports.GitHubLookupFence) (PolledHead, error) {
+	deadline := time.Now().Add(githubLookupTimeout)
+	if fence.ExpiresAt.Before(deadline) {
+		deadline = fence.ExpiresAt
+	}
+	call, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	if err := call.Err(); err != nil {
+		return PolledHead{}, err
+	}
+	head, err := lookup.Poll(call, branch, fence.ETag)
+	if err != nil {
+		return PolledHead{}, err
+	}
+	if head.NotModified {
+		if fence.ETag == "" || head.ETag != fence.ETag || head.Commit != "" {
+			return PolledHead{}, errcode.RUN002
+		}
+	} else if head.Commit == "" {
+		return PolledHead{}, errcode.RUN002
 	}
 	return head, nil
 }

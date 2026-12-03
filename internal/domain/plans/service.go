@@ -207,6 +207,9 @@ func (s *Service) authorize(ctx context.Context, rows Rows, principal ports.Prin
 			return Boundary{}, policy.None, handlerOK, errcode.AUTH002
 		}
 		requirement = policy.FreshMFA
+		if boundary.RequireApproval {
+			requirement = policy.ApprovalWithFreshMFA
+		}
 	}
 	return boundary, requirement, handlerOK, err
 }
@@ -259,7 +262,7 @@ func reviewDigest(plan model.ChangePlan, metadata Metadata) (work.Digest, error)
 }
 
 func (s *Service) persist(ctx context.Context, tx ports.TenantTx, rows Rows, plan *model.ChangePlan, metadata Metadata, requirement policy.Requirement) error {
-	needsApproval := requirement == policy.Approval || requirement == policy.ApprovalOrConfirmation
+	needsApproval := requirement == policy.Approval || requirement == policy.ApprovalOrConfirmation || requirement == policy.ApprovalWithFreshMFA
 	if needsApproval {
 		plan.Phase = model.PlanAwaitingApproval
 	}

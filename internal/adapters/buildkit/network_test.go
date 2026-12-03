@@ -53,3 +53,20 @@ func TestEgressRejectsInvalidConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestHostFilterRejectsRulesPrecedingTheIsolatedBuilder(t *testing.T) {
+	const bridge = "cbabcdefghijklm"
+	const rules = "-P INPUT ACCEPT\n-A INPUT -i cb0123456789123 -j REJECT\n-A INPUT -i " + bridge + " -j REJECT\n" +
+		"-P FORWARD DROP\n-A FORWARD -j DOCKER-USER\n-N DOCKER-USER\n-A DOCKER-USER -i " + bridge + " -j " + bridge + "\n" +
+		"-N " + bridge + "\n-A " + bridge + " -j REJECT\n"
+	if _, err := scopedHostRules(rules, bridge); err != nil {
+		t.Fatalf("independent builder rule was rejected: %v", err)
+	}
+	for _, chain := range []string{"INPUT", "FORWARD", "DOCKER-USER"} {
+		before := "-A " + chain + " "
+		changed := strings.Replace(rules, before, before+"-i "+bridge+" -j ACCEPT\n"+before, 1)
+		if _, err := scopedHostRules(changed, bridge); !errors.Is(err, ErrBuild) {
+			t.Fatalf("preemptive %s rule was accepted: %v", chain, err)
+		}
+	}
+}

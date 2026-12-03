@@ -231,6 +231,22 @@ func (t *stepTransaction) SetPhase(_ context.Context, _ model.OperationID, _ por
 	return nil
 }
 
+func TestStepCoverageRequiresRiskAndExposureIndependently(t *testing.T) {
+	step := rate(Step{Stage: Shift, EffectDigest: work.Digest{11}}, false)
+	approved := step
+	approved.Risk = model.RiskSafe
+	current := approved
+	current.Risk = model.RiskSensitive
+	if stepCovered(approved, current) {
+		t.Fatal("same effect was allowed after its risk increased")
+	}
+	current = approved
+	current.ChangesPublicExposure = true
+	if stepCovered(approved, current) {
+		t.Fatal("same risk and effect were allowed after public exposure appeared")
+	}
+}
+
 func TestCheckStepFailsClosed(t *testing.T) {
 	p := newProbe(t, work.ID{2})
 	scope, err := model.NewTenantScope(p.boundary.Access.Subject, work.ScopeEnvironment, p.boundary.Resource.Scope)

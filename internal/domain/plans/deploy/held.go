@@ -177,6 +177,7 @@ func (r *rows) heldBoundary(ctx context.Context, base plans.Boundary, input json
 		}
 		base.Irreversible = snapshot.Current.Irreversible
 	}
+	base.RequireApproval = request.Resolution == Skip || request.Resolution == Rollback
 	base.DiffDigest, err = digest("deploy-held-resolution", snapshot)
 	base.Changes = []plans.ChangeUnit{{Target: base.Resource.Resource.ID, Transition: ResolveHeldAction}}
 	r.held, r.expectedGeneration = &snapshot, request.BaseGeneration
