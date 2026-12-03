@@ -206,6 +206,11 @@ func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedSte
 	if action == string(recovery.ReissueProvider) {
 		binding.recovery = true
 		job := recoveryProviderJob(install.Bytes, key.TrustGeneration, key.OrganizationID, binding.Account)
+		if tx.store.role == API {
+			if err := lockRecoveryTarget(ctx, tx.raw, job.Installation, job.Target); err != nil {
+				return binding, err
+			}
+		}
 		if err := checkRecoveryJob(ctx, tx.raw, job); err != nil {
 			return binding, errors.Join(errcode.SECRET001, err)
 		}

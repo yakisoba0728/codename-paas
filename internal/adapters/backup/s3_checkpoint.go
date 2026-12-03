@@ -45,30 +45,59 @@ func (s *S3) VerifyCheckpointAccess(ctx context.Context) (deleteAllowed bool, er
 }
 
 func (s *S3) CheckpointEnd(ctx context.Context) (uint64, error) {
+	var end uint64
+	err := s.visitCheckpointObjects(ctx, "checkpoints", func(value string) error {
+		sequence, err := strconv.ParseUint(value, 10, 63)
+		if err != nil || sequence == 0 || strconv.FormatUint(sequence, 10) != value {
+			return ErrStorage
+		}
+		end = max(end, sequence)
+		return nil
+	})
+	return end, err
+}
+
+func (s *S3) ListHandovers(ctx context.Context) (map[string][]byte, error) {
+	objects := make(map[string][]byte)
+	err := s.visitCheckpointObjects(ctx, "handover", func(name string) error {
+		if _, exists := objects[name]; exists || len(objects) >= 10000 {
+			return ErrStorage
+		}
+		raw, err := s.Get(ctx, "handover/"+name)
+		if err != nil || len(raw) > 4096 {
+			return ErrStorage
+		}
+		objects[name] = raw
+		return nil
+	})
+	return objects, err
+}
+
+func (s *S3) visitCheckpointObjects(ctx context.Context, collection string, visit func(string) error) error {
 	scope, err := ports.ApproveDestination(s.config.Endpoint + "/" + s.config.Bucket)
 	if err != nil {
-		return 0, ErrStorage
+		return ErrStorage
 	}
-	prefix := s.config.Prefix + "/checkpoints/"
-	var end uint64
+	prefix := s.config.Prefix + "/" + collection + "/"
 	for token := ""; ; {
-		page, err := s.listCheckpoints(ctx, scope, token)
+		page, err := s.listCheckpoints(ctx, scope, collection, token)
 		if err != nil {
-			return 0, err
+			return err
 		}
 		for _, object := range page.Contents {
 			value, found := strings.CutPrefix(object.Key, prefix)
-			sequence, err := strconv.ParseUint(value, 10, 63)
-			if !found || err != nil || sequence == 0 || strconv.FormatUint(sequence, 10) != value {
-				return 0, ErrStorage
+			if !found {
+				return ErrStorage
 			}
-			end = max(end, sequence)
+			if err := visit(value); err != nil {
+				return err
+			}
 		}
 		if !page.IsTruncated {
-			return end, nil
+			return nil
 		}
 		if page.NextContinuationToken == "" || page.NextContinuationToken == token || ctx.Err() != nil {
-			return 0, ErrStorage
+			return ErrStorage
 		}
 		token = page.NextContinuationToken
 	}
@@ -81,9 +110,9 @@ type checkpointListing struct {
 	Contents              []struct{ Key string }
 }
 
-func (s *S3) listCheckpoints(ctx context.Context, scope ports.ApprovedDestination, token string) (checkpointListing, error) {
+func (s *S3) listCheckpoints(ctx context.Context, scope ports.ApprovedDestination, collection, token string) (checkpointListing, error) {
 	var page checkpointListing
-	signed, err := s.presign(ctx, "LIST", token)
+	signed, err := s.presign(ctx, "LIST-"+collection, token)
 	if err != nil {
 		return page, err
 	}
@@ -96,7 +125,7 @@ func (s *S3) listCheckpoints(ctx context.Context, scope ports.ApprovedDestinatio
 	return page, nil
 }
 
-func (s *S3) presignCheckpointList(ctx context.Context, credentials aws.Credentials, token string) (*v4.PresignedHTTPRequest, error) {
+func (s *S3) presignCheckpointList(ctx context.Context, credentials aws.Credentials, collection, token string) (*v4.PresignedHTTPRequest, error) {
 	endpoint := s.config.Endpoint + "/" + s.config.Bucket
 	scope, err := ports.ApproveDestination(endpoint)
 	if err != nil {
@@ -108,7 +137,7 @@ func (s *S3) presignCheckpointList(ctx context.Context, credentials aws.Credenti
 	}
 	query := target.Query()
 	query.Set("list-type", "2")
-	query.Set("prefix", s.config.Prefix+"/checkpoints/")
+	query.Set("prefix", s.config.Prefix+"/"+collection+"/")
 	query.Set("X-Amz-Expires", "60")
 	if token != "" {
 		query.Set("continuation-token", token)

@@ -10,6 +10,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/moby/moby/api/types/container"
 )
 
 func TestRestartOrdinalChangesSpecDigest(t *testing.T) {
@@ -96,17 +97,15 @@ func TestRestartSortsAppliedInstanceFirst(t *testing.T) {
 	}
 }
 
-func TestRestartProbeRequiresPrivateReplica(t *testing.T) {
+func TestRestartProbeUsesContainerHealthWithoutUplink(t *testing.T) {
 	e := fakeExecutor(t)
-	for _, address := range []string{"invalid", "192.0.2.11"} {
-		replica := runtime.DockerReplica{Address: address, Port: 8080}
-		evidence := runtime.BackendHealth{Port: 8081, Timeout: time.Second}
-		if e.probeRevision(t.Context(), replica, evidence) {
-			t.Fatalf("허용되지 않은 주소의 HTTP 준비 확인: %s", address)
-		}
-		evidence.Kind = runtime.ProbeTCP
-		if e.probeRevision(t.Context(), replica, evidence) {
-			t.Fatalf("허용되지 않은 주소의 TCP 준비 확인: %s", address)
-		}
+	item := container.InspectResponse{State: &container.State{Running: true}}
+	replica := runtime.DockerReplica{Address: "10.0.0.2", Port: 8080}
+	if e.probeRevision(t.Context(), item, replica, runtime.BackendHealth{}) {
+		t.Fatal("container without readiness evidence was accepted")
+	}
+	item.State.Health = &container.Health{Status: container.Healthy}
+	if !e.probeRevision(t.Context(), item, replica, runtime.BackendHealth{}) {
+		t.Fatal("healthy container was rejected")
 	}
 }

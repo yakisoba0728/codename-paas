@@ -1671,14 +1671,15 @@ paths:
     - $ref: '#/components/parameters/AgentId'
     post:
       operationId: releaseAgentQuarantine
-      summary: 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+      summary: 유효한 인증서로 연결한 노드의 중복 신원 격리를 해제한다.
+      description: 조직 운영자의 동작별 MFA를 현재 사건 ID와 결속한다. 만료 복귀 요청은 등록 승인에서 해제한다.
       x-stability: alpha
       x-codename-cli:
+        command: agent release-quarantine
         flow: direct
-        command: agent quarantine release
       x-codename-mcp:
         exposure: excluded
-        reason: 사람의 키 지문 확인
+        reason: 조직 운영자의 격리 사건 확인과 동작별 MFA
       x-codename-risk: sensitive
       x-codename-feature-ids:
       - F-SRV-001
@@ -1695,10 +1696,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/QuarantineReleaseInput'
+              $ref: '#/components/schemas/AgentQuarantineReleaseInput'
       responses:
-        '204':
-          description: 중복 신원 격리를 해제했다.
+        '200':
+          description: 해제 거래가 커밋됐거나 같은 멱등 요청의 결과다.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1709,10 +1714,6 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
-        '410':
-          $ref: '#/components/responses/Gone'
-        '413':
-          $ref: '#/components/responses/TooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -8895,8 +8896,9 @@ components:
           $ref: '#/components/schemas/Digest'
         certificateExpiresAt:
           $ref: '#/components/schemas/Timestamp'
-        quarantine:
+        identityQuarantine:
           $ref: '#/components/schemas/AgentIdentityQuarantine'
+          readOnly: true
     Agent:
       type: object
       additionalProperties: false
@@ -12854,26 +12856,42 @@ components:
     AgentIdentityQuarantine:
       type: object
       additionalProperties: false
-      required: [incidentId, detectedAt, previousFingerprint, previousAddress, newFingerprint, newAddress]
+      description: 조직 운영자 사람 세션에만 보이는 현재 세대의 미해제 중복 신원 사건.
+      required:
+      - incidentId
+      - detectedAt
+      - previousConnection
+      - incomingConnection
       properties:
         incidentId:
           $ref: '#/components/schemas/UID'
         detectedAt:
           $ref: '#/components/schemas/Timestamp'
-        previousFingerprint:
-          $ref: '#/components/schemas/Digest'
-        previousAddress:
-          type: string
-          maxLength: 45
-        newFingerprint:
-          $ref: '#/components/schemas/Digest'
-        newAddress:
-          type: string
-          maxLength: 45
-    QuarantineReleaseInput:
+        previousConnection:
+          $ref: '#/components/schemas/AgentIdentityQuarantineConnection'
+        incomingConnection:
+          $ref: '#/components/schemas/AgentIdentityQuarantineConnection'
+    AgentIdentityQuarantineConnection:
       type: object
       additionalProperties: false
-      required: [incidentId]
+      required:
+      - certificateFingerprint
+      - remoteAddress
+      properties:
+        certificateFingerprint:
+          $ref: '#/components/schemas/Digest'
+        remoteAddress:
+          type: string
+          maxLength: 45
+          description: 포트와 망 길이를 뺀 정규 IPv4 또는 IPv6 주소.
+          anyOf:
+          - format: ipv4
+          - format: ipv6
+    AgentQuarantineReleaseInput:
+      type: object
+      additionalProperties: false
+      required:
+      - incidentId
       properties:
         incidentId:
           $ref: '#/components/schemas/UID'
@@ -12888,7 +12906,7 @@ components:
           $ref: '#/components/schemas/Digest'
         baseGeneration:
           $ref: '#/components/schemas/Generation'
-        incidentId:
+        quarantineIncidentId:
           $ref: '#/components/schemas/UID'
     EnrollmentStatus:
       type: object
@@ -12918,8 +12936,9 @@ components:
           $ref: '#/components/schemas/Generation'
         expiresAt:
           $ref: '#/components/schemas/Timestamp'
-        quarantine:
+        identityQuarantine:
           $ref: '#/components/schemas/AgentIdentityQuarantine'
+          readOnly: true
     JoinMaterialIssued:
       type: object
       additionalProperties: false

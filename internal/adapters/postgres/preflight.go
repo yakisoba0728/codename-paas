@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,25 +12,67 @@ import (
 )
 
 var (
-	ErrExternalPrimary = errors.New("installation requires a writable PostgreSQL 18 server")
-	ErrRestoreRole     = errors.New("restore login requires SET membership in codename_migrator and permission to create schemas in the target database")
-	ErrBackupRole      = errors.New("installation administrator cannot create the BYPASSRLS backup role")
+	ErrExternalPrimary    = errors.New("installation requires a writable PostgreSQL 18 server")
+	ErrRestoreRole        = errors.New("DB owner or DBA must grant restore login SET membership in codename_migrator")
+	ErrRestorePreparation = errors.New("database permission preparation requires the target database owner or a superuser")
+	ErrRestoreACL         = errors.New("DB owner or DBA must correct the effective restore database privileges")
+	ErrBackupRole         = errors.New("installation administrator cannot create the BYPASSRLS backup role")
 )
 
 // CheckExternalInstallation proves the installer can create a backup role on the
 // selected primary. The probe is rolled back before the connection is closed.
 func CheckExternalInstallation(ctx context.Context, dsn string) error {
-	return checkExternalDatabase(ctx, dsn, probeBackupRole)
+	return CheckExternalInstallationLogins(ctx, dsn, nil)
+}
+
+func CheckExternalInstallationLogins(ctx context.Context, dsn string, expected map[string]string) error {
+	return checkExternalDatabase(ctx, dsn, func(ctx context.Context, conn *pgx.Conn) error {
+		if err := probeBackupRole(ctx, conn); err != nil {
+			return err
+		}
+		var provisioned bool
+		if err := conn.QueryRow(ctx, "SELECT to_regrole('codename_migrator') IS NOT NULL").Scan(&provisioned); err != nil {
+			return databaseError("could not verify database provisioning", err)
+		}
+		if !provisioned && expected == nil {
+			return nil
+		}
+		if err := checkPreparedDatabaseConnect(ctx, conn); err != nil {
+			return err
+		}
+		return checkDatabaseMemberships(ctx, conn, expected)
+	})
 }
 
 func CheckExternalRestore(ctx context.Context, dsn string) error {
-	return checkExternalDatabase(ctx, dsn, checkRestoreMembership)
+	return checkExternalDatabase(ctx, dsn, func(ctx context.Context, conn *pgx.Conn) error {
+		if err := checkRestorePreparation(ctx, conn); err != nil {
+			return err
+		}
+		return checkRestoreMembership(ctx, conn)
+	})
+}
+
+func CheckPreparedExternalRestore(ctx context.Context, dsn string) error {
+	return checkExternalDatabase(ctx, dsn, checkPreparedRestore)
+}
+
+func checkRestorePreparation(ctx context.Context, conn *pgx.Conn) error {
+	var allowed bool
+	err := conn.QueryRow(ctx, `SELECT r.rolsuper OR d.datdba=r.oid FROM pg_database d
+		JOIN pg_roles r ON r.rolname=session_user WHERE d.datname=current_database()`).Scan(&allowed)
+	if err != nil {
+		return databaseError("could not verify restore preparation authority", err)
+	}
+	if !allowed {
+		return ErrRestorePreparation
+	}
+	return nil
 }
 
 func checkRestoreMembership(ctx context.Context, conn *pgx.Conn) error {
 	var allowed bool
-	err := conn.QueryRow(ctx, `SELECT COALESCE(pg_has_role(current_user, to_regrole('codename_migrator'), 'SET'), false)
-		AND has_database_privilege(current_user,current_database(),'CREATE')`).Scan(&allowed)
+	err := conn.QueryRow(ctx, `SELECT COALESCE(pg_has_role(session_user, to_regrole('codename_migrator'), 'SET'), false)`).Scan(&allowed)
 	if err != nil {
 		return databaseError("restore database role check failed", err)
 	}
@@ -37,6 +80,43 @@ func checkRestoreMembership(ctx context.Context, conn *pgx.Conn) error {
 		return ErrRestoreRole
 	}
 	return nil
+}
+
+func checkPreparedRestore(ctx context.Context, conn *pgx.Conn) error {
+	if err := checkRestoreMembership(ctx, conn); err != nil {
+		return err
+	}
+	var migratorCreate, publicTemporary, publicConnect, schemaCreate bool
+	err := conn.QueryRow(ctx, `SELECT has_database_privilege('codename_migrator', d.oid, 'CREATE'),
+		EXISTS (SELECT FROM aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba)))
+			WHERE grantee=0 AND privilege_type='TEMPORARY'),
+		EXISTS (SELECT FROM aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba)))
+			WHERE grantee=0 AND privilege_type='CONNECT'),
+		has_schema_privilege('codename_migrator', 'public', 'CREATE')
+		OR EXISTS (SELECT FROM pg_namespace n, aclexplode(n.nspacl) a
+			WHERE n.nspname='public' AND a.grantee=0 AND a.privilege_type='CREATE')
+		FROM pg_database d WHERE d.datname=current_database()`).Scan(&migratorCreate, &publicTemporary, &publicConnect, &schemaCreate)
+	if err != nil {
+		return databaseError("could not verify effective restore database permissions", err)
+	}
+	switch {
+	case !migratorCreate:
+		return fmt.Errorf("%w: codename_migrator lacks CREATE on the target database", ErrRestoreACL)
+	case publicTemporary:
+		return fmt.Errorf("%w: PUBLIC can create temporary objects", ErrRestoreACL)
+	case publicConnect:
+		return fmt.Errorf("%w: PUBLIC still has CONNECT", ErrRestoreACL)
+	case schemaCreate:
+		return fmt.Errorf("%w: CREATE is available on schema public", ErrRestoreACL)
+	}
+	if _, err := conn.Exec(ctx, "SET ROLE codename_migrator"); err != nil {
+		return ErrRestoreRole
+	}
+	_, err = conn.Exec(ctx, "RESET ROLE")
+	if err != nil {
+		return databaseError("could not reset restore role", err)
+	}
+	return checkDatabaseMemberships(ctx, conn, nil)
 }
 
 func checkExternalDatabase(ctx context.Context, dsn string, check func(context.Context, *pgx.Conn) error) error {
@@ -51,8 +131,15 @@ func checkExternalDatabase(ctx context.Context, dsn string, check func(context.C
 		defer cancel()
 		_ = conn.Close(cleanup)
 	}()
+	if err := checkWritableDatabase(ctx, conn); err != nil {
+		return err
+	}
+	return check(ctx, conn)
+}
+
+func checkWritableDatabase(ctx context.Context, conn *pgx.Conn) error {
 	var writable bool
-	err = conn.QueryRow(ctx, `SELECT current_setting('server_version_num')::int / 10000 = 18
+	err := conn.QueryRow(ctx, `SELECT current_setting('server_version_num')::int / 10000 = 18
 		AND NOT pg_is_in_recovery() AND current_setting('transaction_read_only') = 'off'`).Scan(&writable)
 	if err != nil {
 		return databaseError("installation database server check failed", err)
@@ -60,7 +147,7 @@ func checkExternalDatabase(ctx context.Context, dsn string, check func(context.C
 	if !writable {
 		return ErrExternalPrimary
 	}
-	return check(ctx, conn)
+	return nil
 }
 
 func probeBackupRole(ctx context.Context, conn *pgx.Conn) error {

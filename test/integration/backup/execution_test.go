@@ -20,6 +20,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/pki"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
+	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -60,13 +61,17 @@ func TestRecoveryStagedExecution(t *testing.T) {
 	administrator.approveNode(t, ctx, session, request)
 	signer := openTargetRole(t, ctx, admin, dsn, postgres.Signer)
 	issueRecoveredNode(t, ctx, service, keys, signer, request)
-	cli.run(t, ctx, 0, "exclude", string(other.Reference()), "--reason", "node not available for recovery")
+	otherRequest := seedRecoveredNodeRequest(t, ctx, admin, other)
+	administrator.approveNode(t, ctx, session, otherRequest)
+	raceNodeApprovalAndExclusion(t, ctx, service, keys, signer, otherRequest, other)
 	cli.stage(t, ctx, recovery.AwaitingProviders, "continue")
 
 	account := targetRef(t, "provider/00000000-0000-4000-8000-000000000043")
 	unreachable := targetRef(t, "provider/00000000-0000-4000-8000-000000000044")
 	workerDSN := targetRoleDSN(t, ctx, admin, dsn, postgres.Worker)
 	provider := seedRecoveryProviderStep(t, ctx, admin, session, account)
+	cli.run(t, ctx, 1, "exclude", string(account.Reference()), "--reason", "queued reissue has not completed")
+	cli.run(t, ctx, 1, "continue")
 	runRecoveredProvider(t, ctx, admin, dsn, workerDSN, api, provider, func(ctx context.Context) error {
 		return service.Exclude(ctx, installation, account, "attempt is waiting for ciphertext intake")
 	})
@@ -156,10 +161,11 @@ func seedRecoveredNodeRequest(t *testing.T, ctx context.Context, admin *pgx.Conn
 		node.Organization, node.ID, fingerprint[:])
 	must(t, err)
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	enrollment := work.ID{20}
+	enrollmentHash := sha256.Sum256(append([]byte("recovery-enrollment"), node.ID[:]...))
+	enrollment := work.ID(enrollmentHash[:16])
 	_, err = admin.Exec(ctx, `INSERT INTO codename.enrollments(org_id,id,target_id,agent_id,requested_roles,token_mac,consumed_at,
 		csr_fingerprint,csr_der,delivery_public_key,trust_generation,expires_at,phase)
-		VALUES ($1,$2,$3,$3,'{workload}',sha256('r5-recovery-token'),$4,sha256($5),$5,$6,3,$4::timestamptz+interval '5 minutes','Pending')`,
+		VALUES ($1,$2,$3,$3,'{workload}',sha256(uuid_send($3::uuid)),$4,sha256($5),$5,$6,3,$4::timestamptz+interval '5 minutes','Pending')`,
 		node.Organization, enrollment, node.ID, at, csr, seal.PublicKey().Bytes())
 	must(t, err)
 	return ports.RecoveryNodeRequest{Installation: installation, Organization: node.Organization, Agent: node.ID,
@@ -185,6 +191,34 @@ func issueRecoveredNode(t *testing.T, ctx context.Context, service *postgres.Rec
 	must(t, err)
 	if len(chain) != 2 || !bytes.Equal(cert.ChainDER, replayed.ChainDER) || chain[0].CheckSignatureFrom(keys.ca) != nil {
 		t.Fatal("the signer did not issue the new-generation certificate idempotently")
+	}
+}
+
+func raceNodeApprovalAndExclusion(t *testing.T, ctx context.Context, service *postgres.RecoveryStore,
+	keys stagedRecoveryKeys, store *postgres.Store, request ports.RecoveryNodeRequest, target recovery.TargetRef,
+) {
+	t.Helper()
+	issue := bootstrap.RecoveryNodeSigner{Store: store, Installation: installation, Authority: keys.authority,
+		PublicKey: keys.ca.PublicKey.(ed25519.PublicKey)}
+	start, reapproved, excluded := make(chan struct{}), make(chan error, 1), make(chan error, 1)
+	go func() {
+		<-start
+		_, err := issue.Issue(ctx, request)
+		reapproved <- err
+	}()
+	go func() {
+		<-start
+		excluded <- service.Exclude(ctx, installation, target, "node retired during recovery")
+	}()
+	close(start)
+	approvalErr, exclusionErr := <-reapproved, <-excluded
+	if (approvalErr == nil) == (exclusionErr == nil) {
+		t.Fatalf("exactly one node operation must succeed: approval=%v exclusion=%v", approvalErr, exclusionErr)
+	}
+	if approvalErr != nil {
+		requireError(t, approvalErr, cpipc.ErrDenied)
+	} else {
+		requireError(t, exclusionErr, recovery.ErrRestore)
 	}
 }
 
@@ -238,47 +272,32 @@ func TestRecoveryEmergencyCLI(t *testing.T) {
 	admin, err := pgx.Connect(ctx, dsn)
 	must(t, err)
 	t.Cleanup(func() { _ = admin.Close(ctx) })
-	installBackupSchema(t, ctx, admin)
-	applyRecoveryMigration(t, ctx, admin, "identity_generations")
-	installRecoveryTargetsSchema(t, ctx, admin)
-	applyRecoveryMigration(t, ctx, admin, "recovery_emergency_revocation")
-	seedRecoveryTargets(t, ctx, admin)
-	recoveryDSN := targetRoleDSN(t, ctx, admin, dsn, postgres.Recovery)
-	apiDSN := targetRoleDSN(t, ctx, admin, dsn, postgres.API)
-	cli := newRestoreCLI(t, ctx, node, recoveryDSN)
+	fixture := openEmergencyFixture(t, ctx, admin, dsn)
+	cli := newRestoreCLI(t, ctx, node, fixture.recoveryDSN)
 	t.Run("CheckpointCredentialUIDs", func(t *testing.T) { checkCheckpointCredentialUIDs(t, ctx, cli) })
-	cli.database(t, ctx, "/tmp/api-dsn", apiDSN)
-	local := openTargetStore(t, ctx, recoveryDSN, postgres.Recovery)
-	api := openTargetStore(t, ctx, apiDSN, postgres.API)
-	service, err := postgres.NewLocalRecoveryStore(local)
-	must(t, err)
-	owner := bootstrapRecoveryAdministrator(t, ctx, admin, api, local)
-	cli.file(t, ctx, "/tmp/identity-key", owner.key[:])
-	stale := owner.loginAt(t, ctx, time.Now().Add(-30*time.Second))
-	defer stale.Token.Destroy()
-	var other work.ID
-	must(t, admin.QueryRow(ctx, `INSERT INTO codename.users(id,installation_id,account_name,password_phc,mfa_ciphertext)
-		SELECT '00000000-0000-4000-8000-000000000098',installation_id,'restored-user',password_phc,mfa_ciphertext
-		FROM codename.users WHERE account_name='restore-admin' RETURNING id`).Scan(&other))
-	seedEmergencyRevocableWork(t, ctx, admin, stale.Session)
-	must(t, service.LockImportedArchive(ctx, installation, 2))
+	cli.database(t, ctx, "/tmp/api-dsn", fixture.apiDSN)
+	cli.file(t, ctx, "/tmp/identity-key", fixture.owner.key[:])
+	stale := seedEmergencyEvidence(t, ctx, admin, fixture)
 	keys := prepareEmergencyCLIKeys(t, ctx, admin, cli)
 	cli.run(t, ctx, 1, "continue", "--recovery-kit", "/tmp/restore-kit")
 	cli.stage(t, ctx, recovery.CheckpointUnavailable, "status")
 	args := []string{"unlock", "--break-glass", "--recovery-key", "/tmp/recovery-key",
-		"--reason", "checkpoint storage lost", "--operator-session-file", "/tmp/operator-session"}
+		"--reason", "checkpoint storage lost", "--operator-session-file", "/tmp/operator-session",
+		"--db-logins-file", "/tmp/database-logins"}
+	prepareEmergencyDatabaseLogins(t, ctx, cli, dsn)
 	must(t, stale.Token.Reveal(func(raw []byte) error { cli.file(t, ctx, "/tmp/operator-session", raw); return nil }))
 	cli.run(t, ctx, 1, args...)
-	fresh := owner.loginAt(t, ctx, time.Now())
+	fresh := fixture.owner.loginAt(t, ctx, time.Now())
 	defer fresh.Token.Destroy()
 	must(t, fresh.Token.Reveal(func(raw []byte) error { cli.file(t, ctx, "/tmp/operator-session", raw); return nil }))
 	data := cli.run(t, ctx, 0, args...)
-	assertEmergencyEffects(t, ctx, admin, data, other, fresh.Session)
+	assertEmergencyEffects(t, ctx, admin, data, fixture.other, fresh.Session)
+	reopenEmergencyDatabaseLogins(t, ctx, cli, data, dsn, &fixture.owner)
 	fence := []string{"continue", "--previous-cp-stopped", "--recovery-key", "/tmp/recovery-key",
 		"--node-ca", "/tmp/node-ca", "--work-key", "/tmp/work-key"}
 	cli.stage(t, ctx, recovery.AwaitingAdministrator, fence...)
 	verifyCommittedEmergencyFence(t, ctx, admin, keys)
-	newLogin := owner.loginAt(t, ctx, time.Now().Add(30*time.Second))
+	newLogin := fixture.owner.loginAt(t, ctx, time.Now().Add(30*time.Second))
 	defer newLogin.Token.Destroy()
 	cli.stage(t, ctx, recovery.AwaitingNodes, "continue")
 	for _, id := range []string{"41", "42"} {
@@ -294,6 +313,54 @@ func TestRecoveryEmergencyCLI(t *testing.T) {
 	cli.stage(t, ctx, recovery.Unlocked, "unlock", "--recovery-key", "/tmp/recovery-key")
 }
 
+type emergencyFixture struct {
+	recoveryDSN, apiDSN string
+	owner               recoveryAdministrator
+	service             *postgres.RecoveryStore
+	other               work.ID
+}
+
+func openEmergencyFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn string) emergencyFixture {
+	t.Helper()
+	installBackupSchema(t, ctx, admin)
+	applyRecoveryMigration(t, ctx, admin, "identity_generations")
+	installRecoveryTargetsSchema(t, ctx, admin)
+	for _, migration := range []string{"checkpoint_credential_generation", "recovery_emergency_revocation", "recovery_revocations_write_once"} {
+		applyRecoveryMigration(t, ctx, admin, migration)
+	}
+	seedRecoveryTargets(t, ctx, admin)
+	f := emergencyFixture{
+		recoveryDSN: targetRoleDSN(t, ctx, admin, dsn, postgres.Recovery),
+		apiDSN:      targetRoleDSN(t, ctx, admin, dsn, postgres.API),
+	}
+	local := openTargetStore(t, ctx, f.recoveryDSN, postgres.Recovery)
+	api := openTargetStore(t, ctx, f.apiDSN, postgres.API)
+	var err error
+	f.service, err = postgres.NewLocalRecoveryStore(local)
+	must(t, err)
+	f.owner = bootstrapRecoveryAdministrator(t, ctx, admin, api, local)
+	must(t, admin.QueryRow(ctx, `INSERT INTO codename.users(id,installation_id,account_name,password_phc,mfa_ciphertext)
+		SELECT '00000000-0000-4000-8000-000000000098',installation_id,'restored-user',password_phc,mfa_ciphertext
+		FROM codename.users WHERE account_name='restore-admin' RETURNING id`).Scan(&f.other))
+	return f
+}
+
+func seedEmergencyEvidence(t *testing.T, ctx context.Context, admin *pgx.Conn, f emergencyFixture) identity.IssuedSession {
+	t.Helper()
+	stale := f.owner.loginAt(t, ctx, time.Now().Add(-30*time.Second))
+	t.Cleanup(stale.Token.Destroy)
+	seedEmergencyRevocableWork(t, ctx, admin, stale.Session)
+	must(t, f.service.LockImportedArchive(ctx, installation, 2))
+	return stale
+}
+
+func seedEmergencyRecoveryKey(t *testing.T, ctx context.Context, admin *pgx.Conn, key ed25519.PublicKey) {
+	t.Helper()
+	_, err := admin.Exec(ctx, `INSERT INTO codename.trust_keys(installation_id,key_id,purpose,trust_generation,public_key,not_before,expires_at)
+		VALUES ($1,'recovery-live','recovery',2,$2,now()-interval '1 day',now()+interval '2 days')`, installation, []byte(key))
+	must(t, err)
+}
+
 func prepareEmergencyCLIKeys(t *testing.T, ctx context.Context, admin *pgx.Conn, cli restoreCLI) ed25519.PublicKey {
 	t.Helper()
 	key, signingKey, err := ed25519.GenerateKey(rand.Reader)
@@ -304,9 +371,7 @@ func prepareEmergencyCLIKeys(t *testing.T, ctx context.Context, admin *pgx.Conn,
 	ca, caSecret, err := pki.CreateRoot(time.Now().Add(-time.Minute), 48*time.Hour)
 	must(t, err)
 	defer clear(caSecret)
-	_, err = admin.Exec(ctx, `INSERT INTO codename.trust_keys(installation_id,key_id,purpose,trust_generation,public_key,not_before,expires_at)
-		VALUES ($1,'recovery-live','recovery',2,$2,now()-interval '1 day',now()+interval '2 days')`, installation, []byte(key))
-	must(t, err)
+	seedEmergencyRecoveryKey(t, ctx, admin, key)
 	cli.file(t, ctx, "/tmp/recovery-key", signingKey.Seed())
 	cli.file(t, ctx, "/tmp/node-ca", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca}))
 	cli.file(t, ctx, "/tmp/work-key", workKey)
@@ -323,14 +388,21 @@ func assertEmergencyEffects(t *testing.T, ctx context.Context, admin *pgx.Conn, 
 		Affected postgres.EmergencyReport `json:"affected"`
 	}
 	must(t, json.Unmarshal(data, &result))
-	affectedOrg := slices.IndexFunc(result.Affected.Organizations, func(entry postgres.EmergencyOrganization) bool {
+	assertEmergencyReport(t, ctx, admin, result.Status, result.Affected, other, session)
+}
+
+func assertEmergencyReport(t *testing.T, ctx context.Context, admin *pgx.Conn, status recovery.Status,
+	report postgres.EmergencyReport, other work.ID, session ports.HumanSession,
+) {
+	t.Helper()
+	affectedOrg := slices.IndexFunc(report.Organizations, func(entry postgres.EmergencyOrganization) bool {
 		return entry.Organization.String() == restoreOrg
 	})
-	if result.Status.Stage != recovery.AwaitingFence || !result.Status.Emergency ||
-		!slices.Contains(result.Affected.DisabledUsers, other) || !slices.Contains(result.Affected.Sessions, session.ID) || affectedOrg < 0 {
-		t.Fatalf("unexpected emergency report: %s", data)
+	if status.Stage != recovery.AwaitingFence || !status.Emergency ||
+		!slices.Contains(report.DisabledUsers, other) || !slices.Contains(report.Sessions, session.ID) || affectedOrg < 0 {
+		t.Fatalf("unexpected emergency report: %+v", report)
 	}
-	affected := result.Affected.Organizations[affectedOrg]
+	affected := report.Organizations[affectedOrg]
 	if len(affected.Providers) != 2 || len(affected.APITokens) != 3 || len(affected.Confirmation) != 1 || len(affected.Nodes) != 1 {
 		t.Fatalf("unexpected revoked authorization: %+v", affected)
 	}

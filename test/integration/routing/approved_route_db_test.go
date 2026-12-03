@@ -72,8 +72,8 @@ func openRouteDatabase(t *testing.T, keys routePKI, backend string) *routeDataba
 	db.exec(db.admin, testkit.PostgresRoleSQL(t, "../../../db", db.admin.Config().ConnConfig.Database, true))
 	for _, role := range []string{"migrator", "api", "worker", "gateway", "signer"} {
 		password, login := rand.Text(), role+"_edge_login"
-		db.exec(db.admin, fmt.Sprintf("CREATE ROLE %s LOGIN NOINHERIT PASSWORD '%s'; GRANT codename_%s TO %s WITH INHERIT FALSE, SET TRUE;",
-			login, password, role, login))
+		db.exec(db.admin, fmt.Sprintf("CREATE ROLE %s LOGIN NOINHERIT PASSWORD '%s'; GRANT codename_%s TO %s WITH INHERIT FALSE, SET TRUE; GRANT CONNECT ON DATABASE %s TO %s;",
+			login, password, role, login, pgx.Identifier{db.admin.Config().ConnConfig.Database}.Sanitize(), login))
 		u, err := url.Parse(dsn)
 		check(t, err)
 		u.User = url.UserPassword(login, password)

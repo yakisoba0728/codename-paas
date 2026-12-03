@@ -60,6 +60,10 @@ func TestBreakGlassRequiresReasonAndMFASession(t *testing.T) {
 		t.Fatal("emergency authorization accepted no operator MFA evidence")
 	}
 	args = append(args, "--operator-session-file", "/keys/operator-session")
+	if _, err := parseRestoreTrust(args); err == nil {
+		t.Fatal("emergency authorization accepted no database login rotation configuration")
+	}
+	args = append(args, "--db-logins-file", "/keys/database-logins")
 	if _, err := parseRestoreTrust(args); err != nil {
 		t.Fatalf("emergency authorization rejected both required fields: %v", err)
 	}

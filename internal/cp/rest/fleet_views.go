@@ -99,7 +99,7 @@ func fleetAgentView(scope ports.TenantScope, row ports.FleetAgent) server.Agent 
 	status := &server.AgentStatus{Phase: server.CommonPhasePending, Conditions: []server.Condition{}, LastSeenAt: row.LastSeen,
 		Fingerprint: new("sha256:" + row.Fingerprint.String()), CertificateExpiresAt: row.Expiry}
 	if scope.Subject().Kind() == model.SubjectHuman {
-		status.Quarantine = fleetQuarantineView(row.Quarantine)
+		status.IdentityQuarantine = fleetQuarantineView(row.Quarantine)
 	}
 	if row.Revoked != nil {
 		status.Phase = server.CommonPhaseDecommissioned
@@ -149,7 +149,7 @@ func fleetGroupView(scope ports.TenantScope, row ports.FleetGroup) server.Placem
 func fleetEnrollmentView(_ ports.TenantScope, row ports.FleetEnrollment) server.EnrollmentStatus {
 	return server.EnrollmentStatus{Uid: server.UID(row.ID), TargetRef: fleetTargetReference(row.Target),
 		Fingerprint: "sha256:" + row.Fingerprint.String(), Generation: row.Generation,
-		Phase: server.EnrollmentStatusPhase(row.Phase), ExpiresAt: row.Expires, Quarantine: fleetQuarantineView(row.Quarantine)}
+		Phase: server.EnrollmentStatusPhase(row.Phase), ExpiresAt: row.Expires, IdentityQuarantine: fleetQuarantineView(row.Quarantine)}
 }
 
 func fleetQuarantineView(record *ports.IdentityQuarantine) *server.AgentIdentityQuarantine {
@@ -158,7 +158,14 @@ func fleetQuarantineView(record *ports.IdentityQuarantine) *server.AgentIdentity
 	}
 	return &server.AgentIdentityQuarantine{
 		IncidentId: server.UID(record.ID), DetectedAt: record.DetectedAt,
-		PreviousFingerprint: "sha256:" + record.Previous.CertificateFingerprint.String(), PreviousAddress: record.Previous.Address.String(),
-		NewFingerprint: "sha256:" + record.New.CertificateFingerprint.String(), NewAddress: record.New.Address.String(),
+		PreviousConnection: fleetQuarantineConnection(record.Previous),
+		IncomingConnection: fleetQuarantineConnection(record.New),
+	}
+}
+
+func fleetQuarantineConnection(connection ports.IdentityConnection) server.AgentIdentityQuarantineConnection {
+	return server.AgentIdentityQuarantineConnection{
+		CertificateFingerprint: "sha256:" + connection.CertificateFingerprint.String(),
+		RemoteAddress:          connection.Address.String(),
 	}
 }

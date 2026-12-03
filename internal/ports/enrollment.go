@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
 )
@@ -28,6 +29,11 @@ type AgentQuarantineDecision struct {
 	Proof           StepUpToken
 }
 
+type AgentQuarantineRelease struct {
+	Operation             Operation
+	CreatedAt, FinishedAt time.Time
+}
+
 type AgentQuarantineReleaser interface {
-	ReleaseAgentQuarantine(context.Context, TenantScope, StepUpAuthenticator, AgentQuarantineDecision) error
+	ReleaseAgentQuarantine(context.Context, TenantScope, StepUpAuthenticator, AgentQuarantineDecision) (AgentQuarantineRelease, error)
 }

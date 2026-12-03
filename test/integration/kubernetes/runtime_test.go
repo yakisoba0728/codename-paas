@@ -315,8 +315,12 @@ func waitForRollout(t *testing.T, executor *adapter.Executor, placement runtime.
 	var lastErr error
 	err := wait.PollUntilContextTimeout(t.Context(), 250*time.Millisecond, 90*time.Second, true,
 		func(ctx context.Context) (bool, error) {
-			last, lastErr = executor.Observe(ctx, placement.Target, placement.Resource)
-			return lastErr == nil && last.Ready && last.RevisionID == placement.RevisionID, nil
+			observed, err := executor.Observe(ctx, placement.Target, placement.Resource)
+			lastErr = err
+			if err == nil {
+				last = observed
+			}
+			return err == nil && observed.Ready && observed.RevisionID == placement.RevisionID, nil
 		})
 	if err != nil {
 		t.Fatalf("last observation: %+v, Kubernetes: %+v, error: %v: %v", last, last.Kubernetes, lastErr, err)

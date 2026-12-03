@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/validate"
@@ -114,7 +115,7 @@ func (e *Executor) createUplink(ctx context.Context, name, netID, image string, 
 			Entrypoint: []string{uplinkBinary}, Cmd: args, ExposedPorts: network.PortSet{port: {}},
 		},
 		HostConfig: &container.HostConfig{
-			NetworkMode: "bridge", ReadonlyRootfs: true, CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges=true"},
+			NetworkMode: "bridge", ReadonlyRootfs: true, RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped}, CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges=true"},
 			PortBindings: network.PortMap{port: []network.PortBinding{{HostIP: e.uplink.Address}}},
 			Mounts: []mount.Mount{{Type: mount.TypeVolume, Target: uplinkDirectory,
 				VolumeOptions: &mount.VolumeOptions{NoCopy: true}}},
@@ -208,13 +209,72 @@ func (e *Executor) observeUplink(ctx context.Context, item container.InspectResp
 	if e.uplink == nil || item.State.Status != container.StateRunning {
 		return netip.AddrPort{}, nil
 	}
-	labels := uplinkLabels(item.Config.Labels)
-	labels[uplinkContainerLabel] = item.ID
-	relay, err := e.findUplink(ctx, strings.TrimPrefix(item.Name, "/")+"-uplink", labels)
+	relay, err := e.relayFor(ctx, item)
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
 	return publishedUplink(relay, e.uplink.Address), nil
+}
+
+func (e *Executor) relayFor(ctx context.Context, item container.InspectResponse) (container.InspectResponse, error) {
+	labels := uplinkLabels(item.Config.Labels)
+	labels[uplinkContainerLabel] = item.ID
+	return e.findUplink(ctx, strings.TrimPrefix(item.Name, "/")+"-uplink", labels)
+}
+
+func (e *Executor) probeThroughUplink(ctx context.Context, item container.InspectResponse, replica runtime.DockerReplica, health runtime.BackendHealth) bool {
+	timeout := health.Timeout
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	relay, err := e.relayFor(ctx, item)
+	if err != nil || !publishedUplink(relay, e.uplink.Address).IsValid() {
+		return false
+	}
+	address, err := netip.ParseAddr(replica.Address)
+	if err != nil {
+		return false
+	}
+	port := replica.Port
+	if health.Port != 0 {
+		port = health.Port
+	}
+	exec, err := e.engine.ExecCreate(ctx, relay.ID, client.ExecCreateOptions{
+		Cmd: uplinkProbeCommand(netip.AddrPortFrom(address, port), health), AttachStdout: true, AttachStderr: true,
+	})
+	if err != nil {
+		return false
+	}
+	stream, err := e.engine.ExecAttach(ctx, exec.ID, client.ExecAttachOptions{})
+	if err != nil {
+		return false
+	}
+	defer stream.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := stream.Conn.SetDeadline(deadline); err != nil {
+			return false
+		}
+	}
+	if _, err := io.Copy(io.Discard, io.LimitReader(stream.Reader, 4096)); err != nil {
+		return false
+	}
+	result, err := e.engine.ExecInspect(ctx, exec.ID, client.ExecInspectOptions{})
+	return err == nil && !result.Running && result.ExitCode == 0
+}
+
+func uplinkProbeCommand(endpoint netip.AddrPort, health runtime.BackendHealth) []string {
+	path, minimum, maximum := health.Path, health.SuccessMin, health.SuccessMax
+	if health.Kind == runtime.ProbeTCP {
+		path = ""
+	} else if path == "" {
+		path = "/"
+	}
+	if minimum == 0 {
+		minimum, maximum = 200, 499
+	}
+	return []string{uplinkBinary, "runtime-probe", endpoint.String(), path, strconv.Itoa(int(minimum)), strconv.Itoa(int(maximum))}
 }
 
 func uplinkLabels(labels map[string]string) map[string]string {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -160,9 +161,9 @@ func (s *S3) presign(ctx context.Context, method, key string) (*v4.PresignedHTTP
 			}
 		}
 		credentials := aws.Credentials{AccessKeyID: s.config.AccessKeyID, SecretAccessKey: string(secret), SessionToken: token}
-		if method == "LIST" {
+		if collection, list := strings.CutPrefix(method, "LIST-"); list {
 			var err error
-			result, err = s.presignCheckpointList(ctx, credentials, key)
+			result, err = s.presignCheckpointList(ctx, credentials, collection, key)
 			return err
 		}
 		client := s3.New(s3.Options{

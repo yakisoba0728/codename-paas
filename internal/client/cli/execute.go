@@ -72,6 +72,8 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 		s.addConfirmationFlags(cmd)
 	}
 	switch op.ID {
+	case "releaseAgentQuarantine":
+		flags.String("incident-id", "", s.message("Required quarantine incident ID", "필수 격리 사건 ID"))
 	case "diffSpec":
 		flags.Bool("exit-code", false, s.t("ui.exit-10-when-there-are-changes"))
 	case "streamOperation":
@@ -317,6 +319,18 @@ func setRequestHeaders(cmd *cobra.Command, op operation, input *request, params 
 }
 
 func readOperationBody(cmd *cobra.Command, op operation, input *request) error {
+	if op.ID == "releaseAgentQuarantine" && cmd.Flags().Changed("incident-id") {
+		if cmd.Flags().Changed("request-file") || cmd.Flags().Changed("from-stdin") {
+			return issue(errcode.CLI001, "arguments", "")
+		}
+		incident, _ := cmd.Flags().GetString("incident-id")
+		id, err := requiredID(incident, "--incident-id")
+		if err != nil {
+			return err
+		}
+		input.body, err = json.Marshal(client.AgentQuarantineReleaseInput{IncidentId: id})
+		return err
+	}
 	if emptyHumanBody(op.ID) && !cmd.Flags().Changed("request-file") && !cmd.Flags().Changed("from-stdin") {
 		input.body = []byte("{}")
 		return nil

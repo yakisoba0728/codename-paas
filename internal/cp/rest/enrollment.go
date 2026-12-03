@@ -29,8 +29,8 @@ func (s *strictServer) approveEnrollment(ctx context.Context, req server.Approve
 	proof := secretvalue.New([]byte(stepUpPrefix + req.Params.CodenameStepUp))
 	defer proof.Destroy()
 	var incident work.ID
-	if req.Body.IncidentId != nil {
-		incident = work.ID(*req.Body.IncidentId)
+	if req.Body.QuarantineIncidentId != nil {
+		incident = work.ID(*req.Body.QuarantineIncidentId)
 	}
 	value, err := f.Enrollment.ApproveEnrollment(ctx, scope, s.deps.Identity.service, ports.EnrollmentDecision{
 		ID: work.ID(req.EnrollmentId), Incident: incident, BaseGeneration: req.Body.BaseGeneration, Fingerprint: fingerprint,
@@ -51,9 +51,14 @@ func (s *strictServer) releaseAgentQuarantine(ctx context.Context, req server.Re
 	}
 	proof := secretvalue.New([]byte(stepUpPrefix + req.Params.CodenameStepUp))
 	defer proof.Destroy()
-	err = f.Quarantine.ReleaseAgentQuarantine(ctx, scope, s.deps.Identity.service, ports.AgentQuarantineDecision{
+	release, err := f.Quarantine.ReleaseAgentQuarantine(ctx, scope, s.deps.Identity.service, ports.AgentQuarantineDecision{
 		Agent: work.ID(req.AgentId), Incident: work.ID(req.Body.IncidentId), RequestDigest: sha256.Sum256(body),
 		IdempotencyKey: req.Params.IdempotencyKey, Proof: proof, Session: authSession(ctx).session,
 	})
-	return server.ReleaseAgentQuarantine204Response{}, err
+	if err != nil {
+		return nil, err
+	}
+	value, err := operationResponse(OperationView{Operation: release.Operation, Subject: work.ID(req.AgentId),
+		SubjectKind: "Agent", CreatedAt: release.CreatedAt, UpdatedAt: release.FinishedAt}, ports.RequestIDFromContext(ctx))
+	return server.ReleaseAgentQuarantine200JSONResponse(value), err
 }

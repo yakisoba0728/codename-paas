@@ -269,11 +269,15 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string) {
 	}
 	workerUID, gatewayUID, apiUID := 21001, 21002, 21003
 	f.mkdir("ipc", os.ModeSetgid|0o750)
+	f.mkdir("enrollment-lookup", os.ModeSetgid|0o750)
+	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
+		strconv.Itoa(apiUID), "/lab/enrollment-lookup")
 	f.startRole("signer", signerUID, group, r2Config{
 		"SigningSeed": "/private/work.seed", "NodeCAKey": "/private/node-ca.seed", "SigningKeyID": "work-test", "NodeCA": "/ca.pem",
-		"EnrollmentTokenKey": "/private/enrollment-token.key",
-		"WorkerSocket":       r2Endpoint("/sockets/work.sock", workerUID), "GatewaySocket": r2Endpoint("/sockets/agent.sock", gatewayUID),
-	}, "-v", f.root+"/private:/private:ro", "-v", f.root+"/ca.pem:/ca.pem:ro", "-v", f.root+"/ipc:/sockets")
+		"EnrollmentTokenKey":     "/private/enrollment-token.key",
+		"EnrollmentLookupSocket": r2Endpoint("/lookup/enrollment.sock", apiUID),
+		"WorkerSocket":           r2Endpoint("/sockets/work.sock", workerUID), "GatewaySocket": r2Endpoint("/sockets/agent.sock", gatewayUID),
+	}, "-v", f.root+"/private:/private:ro", "-v", f.root+"/ca.pem:/ca.pem:ro", "-v", f.root+"/ipc:/sockets", "-v", f.root+"/enrollment-lookup:/lookup:ro")
 	f.wait("role socket availability", func() bool {
 		_, err := os.Stat(filepath.Join(f.root, "ipc/agent.sock"))
 		return err == nil
@@ -302,7 +306,8 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string) {
 	f.sql("UPDATE installations SET management_origin=$1 WHERE id=$2", "http://"+f.api, r2Installation)
 	f.startRole("api", apiUID, group, nil,
 		"--tmpfs", fmt.Sprintf("/bootstrap:mode=0700,uid=%d,gid=%d", apiUID, apiUID),
-		"-v", f.root+"/identity.key:/identity.key:ro",
+		"-v", f.root+"/identity.key:/identity.key:ro", "-v", f.root+"/enrollment-lookup:/lookup",
+		"-e", "CODENAME_ENROLLMENT_LOOKUP_SOCKET=/lookup/enrollment.sock", "-e", "CODENAME_ENROLLMENT_LOOKUP_SIGNER_UID="+strconv.Itoa(signerUID),
 		"-e", "CODENAME_INSTALLATION_ID="+r2Installation, "-e", "CODENAME_DATABASE_DSN_FILE=/database",
 		"-e", "CODENAME_IDENTITY_KEY_FILE=/identity.key", "-e", "CODENAME_BOOTSTRAP_SOCKET=/bootstrap/local.sock",
 		"-e", "CODENAME_MANAGEMENT_ADDRESS="+f.api)

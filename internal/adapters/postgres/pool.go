@@ -155,7 +155,7 @@ func connectRole(ctx context.Context, conn *pgx.Conn, role Role) error {
 // after their first use, which is equivalent to an unset scope.
 var scopeSettings = [...]string{
 	"app.account_name", "app.challenge_id", "app.installation_id", "app.lookup_id",
-	"app.lookup_mac", "app.org_id", "app.session_id", "app.stage_plan_id", "app.subject_id",
+	"app.lookup_enrollment", "app.lookup_mac", "app.org_id", "app.session_id", "app.stage_plan_id", "app.subject_id",
 }
 
 func cleanSession(ctx context.Context, conn *pgx.Conn, role Role, names, values []string) bool {

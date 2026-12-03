@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -78,13 +79,14 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 		runner.ReconnectConnector = components.connector.reconnect(local, runner.Verify)
 	}
 	runner.Executor = engine
-	components.session = &configuredSession{runner: runner, pins: pins}
+	components.session = &configuredSession{runner: runner, pins: pins, reports: runtimeReportSource{local, components.Executor, config.Target}}
 	return components, nil
 }
 
 type configuredSession struct {
-	runner session.Session
-	pins   sessionPins
+	runner  session.Session
+	pins    sessionPins
+	reports runtimeReportSource
 }
 
 func (s *configuredSession) run(ctx context.Context, gateway string) error {
@@ -93,8 +95,12 @@ func (s *configuredSession) run(ctx context.Context, gateway string) error {
 		return err
 	}
 	defer client.CloseIdleConnections()
-	s.runner.Client = client
-	return s.runner.Run(ctx)
+	runner := s.runner
+	runner.Client = client
+	reportContext, cancel := context.WithCancel(ctx)
+	defer cancel()
+	runner.Reports = s.reports.start(reportContext)
+	return runner.Run(ctx)
 }
 
 func sessionAction(config RuntimeConfig, hello *workcodec.Hello, verify session.Verify) (executor.Bind, work.ActionKind) {
@@ -104,10 +110,10 @@ func sessionAction(config RuntimeConfig, hello *workcodec.Hello, verify session.
 		return (executor.DockerRevisionBinder{
 			Target: config.Target, Installation: config.Installation, Verify: verify,
 		}).Bind, work.ActionEnsureRevision
-	case config.Role == work.RoleEdge && config.Edge != nil && len(config.Edge.Peers) != 0:
+	case config.Role == work.RoleEdge && config.Edge != nil && (len(config.Edge.Peers) != 0 || len(config.Edge.PeerRanges) != 0):
 		hello.TargetKind, hello.Roles = workcodec.ServerTarget, []workcodec.AgentRole{workcodec.EdgeRole}
 		return (executor.EdgeRouteBinder{
-			Target: config.Target, Installation: config.Installation, Peers: config.Edge.Peers, Verify: verify,
+			Target: config.Target, Installation: config.Installation, Peers: config.Edge.Peers, PeerRanges: config.Edge.PeerRanges, Verify: verify,
 		}).Bind, work.ActionApplyRoute
 	case config.Role == work.RoleClusterConnector && config.Kubernetes != nil:
 		hello.TargetKind, hello.Roles = workcodec.ClusterTarget, []workcodec.AgentRole{workcodec.ClusterConnector}
@@ -144,7 +150,7 @@ func (s runtimeSessionConfig) loadPins() (sessionPins, error) {
 		return sessionPins{}, errcode.AGENT001
 	}
 	root, err := x509.ParseCertificate(certificate.Bytes)
-	if err != nil {
+	if err != nil || sha256.Sum256(root.Raw) != [32]byte(pin) {
 		return sessionPins{}, errcode.AGENT001
 	}
 	identity, err := tls.LoadX509KeyPair(s.CertificateFile, s.KeyFile)

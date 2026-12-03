@@ -504,13 +504,15 @@ SELECT a.id, a.enrollment_generation::bigint AS generation, a.public_key_fingerp
        (SELECT max(c.expires_at)::timestamptz FROM agent_certificates c
         WHERE c.org_id = a.org_id AND c.agent_id = a.id AND c.enrollment_generation = a.enrollment_generation
           AND c.revoked_at IS NULL)::timestamptz AS certificate_expires_at,
-       jsonb_build_object('id', quarantine.id, 'detectedAt', quarantine.detected_at,
-           'previousFingerprint', encode(quarantine.previous_fingerprint, 'hex'), 'previousAddress', host(quarantine.previous_address),
-           'newFingerprint', encode(quarantine.new_fingerprint, 'hex'), 'newAddress', host(quarantine.new_address)) AS quarantine
+       jsonb_build_object('id', quarantine.incident_id, 'detectedAt', quarantine.detected_at,
+           'previousFingerprint', encode(quarantine.previous_certificate_fingerprint, 'hex'), 'previousAddress', host(quarantine.previous_remote_address),
+           'newFingerprint', encode(quarantine.incoming_certificate_fingerprint, 'hex'), 'newAddress', host(quarantine.incoming_remote_address)) AS quarantine
 FROM agents a JOIN targets t ON t.org_id = a.org_id AND t.id = a.target_id
 LEFT JOIN agent_identity_quarantines AS quarantine
     ON (quarantine.org_id, quarantine.agent_id, quarantine.trust_generation, quarantine.enrollment_generation)
        = (a.org_id, a.id, a.trust_generation, a.enrollment_generation) AND quarantine.released_at IS NULL
+    AND EXISTS (SELECT FROM memberships member WHERE member.org_id = a.org_id
+                AND member.user_id = codename.tenant_subject() AND member.role = 'admin' AND member.revoked_at IS NULL)
 WHERE a.org_id = $1
   AND ($2::uuid IS NULL OR a.id = $2)
   AND ($3::uuid IS NULL OR a.id > $3)
@@ -725,14 +727,16 @@ SELECT e.id, e.generation::bigint AS generation, e.csr_fingerprint::bytea AS fin
             WHEN e.revoked_at IS NOT NULL THEN 'Denied'
             ELSE e.phase END::text AS phase,
        t.server_id, t.cluster_id,
-       jsonb_build_object('id', quarantine.id, 'detectedAt', quarantine.detected_at,
-           'previousFingerprint', encode(quarantine.previous_fingerprint, 'hex'), 'previousAddress', host(quarantine.previous_address),
-           'newFingerprint', encode(quarantine.new_fingerprint, 'hex'), 'newAddress', host(quarantine.new_address)) AS quarantine
+       jsonb_build_object('id', quarantine.incident_id, 'detectedAt', quarantine.detected_at,
+           'previousFingerprint', encode(quarantine.previous_certificate_fingerprint, 'hex'), 'previousAddress', host(quarantine.previous_remote_address),
+           'newFingerprint', encode(quarantine.incoming_certificate_fingerprint, 'hex'), 'newAddress', host(quarantine.incoming_remote_address)) AS quarantine
 FROM enrollments e JOIN targets t ON t.org_id = e.org_id AND t.id = e.target_id
 LEFT JOIN agents a ON (a.org_id, a.id, a.trust_generation) = (e.org_id, e.agent_id, e.trust_generation)
 LEFT JOIN agent_identity_quarantines AS quarantine
     ON (quarantine.org_id, quarantine.agent_id, quarantine.trust_generation, quarantine.enrollment_generation)
         = (a.org_id, a.id, a.trust_generation, a.enrollment_generation) AND quarantine.released_at IS NULL
+    AND EXISTS (SELECT FROM memberships member WHERE member.org_id = a.org_id
+                AND member.user_id = codename.tenant_subject() AND member.role = 'admin' AND member.revoked_at IS NULL)
 WHERE e.org_id = $1 AND e.csr_fingerprint IS NOT NULL
   AND ($2::uuid IS NULL OR e.id = $2)
   AND ($3::uuid IS NULL OR e.id > $3)
