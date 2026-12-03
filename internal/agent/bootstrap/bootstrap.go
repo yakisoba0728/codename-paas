@@ -29,6 +29,8 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 				return 2
 			}
 			return 0
+		case enrollCommand:
+			return runEnrollment(ctx, args[1:], os.Stdin, output)
 		case "upgrade":
 			return runAgentUpgrade(ctx, args[1:], output)
 		case "runtime-probe":
