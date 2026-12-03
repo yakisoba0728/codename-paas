@@ -56,6 +56,12 @@ func (a Service) AppendDenied(ctx context.Context, denied ports.DeniedAudit) err
 	return a.writer.AppendDenied(ctx, denied)
 }
 
+var identityActions = map[model.Action]struct{}{
+	"issueBootstrapToken": {}, "bootstrapBegin": {}, "bootstrapComplete": {}, "startLogin": {}, "finishLogin": {},
+	"recoverAccount": {}, "refreshSession": {}, "reauthenticate": {}, "logout": {}, "revokeSubjectCredentials": {},
+	"startStepUp": {}, "finishStepUp": {}, "createToken": {}, "revokeToken": {},
+}
+
 type IdentityEvent struct {
 	InstallationID work.ID
 	RequestID      model.RequestID
@@ -69,10 +75,7 @@ func NewIdentityEvent(ctx context.Context, installation work.ID, subject model.S
 	if installation == (work.ID{}) || request == (model.RequestID{}) {
 		return IdentityEvent{}, errcode.REQ006
 	}
-	switch action {
-	case "issueBootstrapToken", "bootstrapBegin", "bootstrapComplete", "startLogin", "finishLogin", "recoverAccount",
-		"refreshSession", "reauthenticate", "logout", "revokeSubjectCredentials", "startStepUp", "finishStepUp", "createToken", "revokeToken":
-	default:
+	if _, identity := identityActions[action]; !identity {
 		return IdentityEvent{}, errcode.REQ006
 	}
 	if code != "" {
