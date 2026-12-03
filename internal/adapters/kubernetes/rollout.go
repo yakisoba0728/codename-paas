@@ -10,6 +10,7 @@ import (
 
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -20,11 +21,14 @@ import (
 )
 
 const (
-	selectionFromKey = domain + "selection-from"
-	switchKey        = domain + "switch"
-	failedSwitchKey  = domain + "failed-switch"
-	drainKey         = domain + "draining"
-	portHistoryKey   = domain + "service-port-history"
+	initialBindingKey = domain + "initial-binding"
+	selectionFromKey  = domain + "selection-from"
+	switchKey         = domain + "switch"
+	failedSwitchKey   = domain + "failed-switch"
+	drainKey          = domain + "draining"
+	portHistoryKey    = domain + "service-port-history"
+	// unboundRevision is a valid label value that no revision Pod carries.
+	unboundRevision = "unbound"
 )
 
 type previousService struct {
@@ -44,10 +48,13 @@ func (e *Executor) shiftRevision(ctx context.Context, stamp meta.ObjectMeta, act
 		return err
 	}
 	if !exists {
-		return e.bindFirstRevision(ctx, stamp, action)
+		return e.bindFirstRevision(ctx, nil, stamp, action)
 	}
 	if !allowedService(&active.Spec) {
 		return ErrBackend
+	}
+	if active.Annotations[initialBindingKey] != "" {
+		return e.bindFirstRevision(ctx, active, stamp, action)
 	}
 	revision := action.RevisionID.String()
 	pending := active.Annotations[switchKey] != ""
@@ -86,9 +93,19 @@ func (e *Executor) shiftRevision(ctx context.Context, stamp meta.ObjectMeta, act
 	return e.switchRevision(ctx, active, stamp, route, action.Replicas)
 }
 
-func (e *Executor) bindFirstRevision(ctx context.Context, stamp meta.ObjectMeta, action runtime.KubernetesRevisionSpec) error {
+// bindFirstRevision gives a resource that has never served its stable Service.
+// Until the candidate serves, initialBindingKey keeps observation and routes
+// off the Service. The connector Role cannot delete Services, so a failed
+// binding is parked on a selector that matches no Pod and is reused by the
+// next first binding.
+func (e *Executor) bindFirstRevision(ctx context.Context, active *core.Service, stamp meta.ObjectMeta, action runtime.KubernetesRevisionSpec) error {
 	if action.ExpectedActiveRevisionID != (runtime.ID{}) {
 		return ErrStaleResource
+	}
+	if active != nil {
+		if err := e.releaseUnboundService(ctx, active, stamp, action.RevisionID); err != nil {
+			return err
+		}
 	}
 	candidate, err := e.waitCandidate(ctx, stamp, action.Ref, action.RevisionID)
 	if err != nil {
@@ -102,24 +119,87 @@ func (e *Executor) bindFirstRevision(ctx context.Context, stamp meta.ObjectMeta,
 	if !target.valid() {
 		return errcode.RUN002
 	}
-	services := e.kube.CoreV1().Services(e.config.Namespace)
-	active, err := services.Create(ctx, service(stamp, candidate, ports), meta.CreateOptions{FieldManager: manager})
+	active, err = e.claimFirstBinding(ctx, active, stamp, candidate, ports, action.RevisionID.String())
 	if err != nil {
 		return err
 	}
 	route := runtime.KubernetesRouteSpec{Ref: action.Ref, RevisionID: action.RevisionID}
 	if err := e.waitServing(ctx, active, route, target); err != nil {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.rolloutTimeout())
-		defer cancel()
-		remove := services.Delete(cleanup, active.Name, meta.DeleteOptions{Preconditions: &meta.Preconditions{
-			UID: &active.UID, ResourceVersion: &active.ResourceVersion,
-		}})
-		if remove != nil && !apierrors.IsNotFound(remove) {
-			return errcode.New(errcode.WORK002, errors.Join(err, remove))
-		}
-		return errcode.New(errcode.RUN002, err)
+		return e.parkFirstBinding(ctx, active, stamp, action.RevisionID, err)
+	}
+	delete(active.Annotations, initialBindingKey)
+	if _, err := e.updateService(ctx, active); err != nil {
+		return errcode.New(errcode.WORK002, err)
 	}
 	return nil
+}
+
+// releaseUnboundService keeps a failed revision rejected and removes any other
+// candidate that an earlier first binding left unconfirmed.
+func (e *Executor) releaseUnboundService(ctx context.Context, active *core.Service, stamp meta.ObjectMeta, revision runtime.ID) error {
+	if active.Annotations[failedSwitchKey] == revision.String() {
+		if !matchesStamp(active, stamp) {
+			return errcode.RUN002
+		}
+		return e.finishFirstBindingRollback(ctx, active, stamp, revision)
+	}
+	pending := active.Annotations[initialBindingKey]
+	if pending == revision.String() {
+		return nil
+	}
+	abandoned, err := work.ParseID(pending)
+	if err != nil || abandoned == (work.ID{}) {
+		return ErrForeignResource
+	}
+	return e.deleteRevision(ctx, stamp, abandoned)
+}
+
+func (e *Executor) claimFirstBinding(ctx context.Context, active *core.Service, stamp meta.ObjectMeta, candidate *apps.Deployment, ports []core.ServicePort, revision string) (*core.Service, error) {
+	if active == nil {
+		desired := service(stamp, candidate, ports)
+		desired.Annotations = maps.Clone(desired.Annotations)
+		desired.Annotations[initialBindingKey] = revision
+		return e.kube.CoreV1().Services(e.config.Namespace).Create(ctx, desired, meta.CreateOptions{FieldManager: manager})
+	}
+	if active.Annotations[initialBindingKey] == revision && matchesStamp(active, stamp) &&
+		maps.Equal(active.Spec.Selector, candidate.Spec.Selector.MatchLabels) && apiequality.Semantic.DeepEqual(active.Spec.Ports, ports) {
+		return active, nil
+	}
+	next := active.DeepCopy()
+	next.Spec.Selector, next.Spec.Ports = maps.Clone(candidate.Spec.Selector.MatchLabels), ports
+	next.Annotations[initialBindingKey] = revision
+	next.Annotations[generationKey] = stamp.Annotations[generationKey]
+	next.Annotations[fenceKey] = stamp.Annotations[fenceKey]
+	delete(next.Annotations, failedSwitchKey)
+	return e.updateService(ctx, next)
+}
+
+// parkFirstBinding withdraws the unconfirmed endpoints without deleting the
+// Service, then removes the failed candidate.
+func (e *Executor) parkFirstBinding(caller context.Context, active *core.Service, stamp meta.ObjectMeta, revision runtime.ID, cause error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(caller), e.rolloutTimeout())
+	defer cancel()
+	parked := active.DeepCopy()
+	parked.Spec.Selector[revisionKey] = unboundRevision
+	parked.Annotations[failedSwitchKey] = revision.String()
+	parked, err := e.updateService(ctx, parked)
+	if err != nil {
+		return errcode.New(errcode.WORK002, errors.Join(cause, err))
+	}
+	if err := e.finishFirstBindingRollback(ctx, parked, stamp, revision); !errors.Is(err, errcode.RUN002) {
+		return err
+	}
+	return errcode.New(errcode.RUN002, cause)
+}
+
+func (e *Executor) finishFirstBindingRollback(ctx context.Context, parked *core.Service, stamp meta.ObjectMeta, revision runtime.ID) error {
+	if parked.Spec.Selector[revisionKey] != unboundRevision {
+		return errcode.WORK002
+	}
+	if err := e.deleteRevision(ctx, stamp, revision); err != nil {
+		return errcode.New(errcode.WORK002, fmt.Errorf("retire failed first candidate: %w", err))
+	}
+	return errcode.RUN002
 }
 
 func (e *Executor) verifySelectedRevision(ctx context.Context, active *core.Service, stamp meta.ObjectMeta, action runtime.KubernetesRevisionSpec) error {
