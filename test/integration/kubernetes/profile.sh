@@ -19,7 +19,12 @@ k() { kubectl -n "$ns" "$@"; }
 operator() { kubectl -n "$edge_ns" "$@"; }
 inventory() {
   kubectl get ns -l "codename.example/test-run=$ns" -o name
-  kubectl get crd -o name | awk '/(gateway.networking.k8s.io|cert-manager.io)$/'
+  kubectl get crd -o json | jq -r --arg release "$ns-cert" --arg namespace "$edge_ns" '
+    .items[]
+    | select(.spec.group == "gateway.networking.k8s.io" or
+        (.metadata.annotations["meta.helm.sh/release-name"] == $release and
+         .metadata.annotations["meta.helm.sh/release-namespace"] == $namespace))
+    | .metadata.name' | sort
   kubectl get ingressclass "$ns" --ignore-not-found -o name
   if [[ -n "$(kubectl get crd gatewayclasses.gateway.networking.k8s.io --ignore-not-found -o name)" ]]; then
     kubectl get gatewayclass "$ns" --ignore-not-found -o name
