@@ -1,0 +1,88 @@
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"os"
+	"testing"
+
+	"github.com/codename-dev/codename/internal/adapters/buildkit"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/workcodec"
+)
+
+func TestBuilderRoleStartsWithAdmissionHeld(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := RuntimeConfig{
+		Role: work.RoleBuilder, Target: work.TargetRef{Kind: work.RuntimeDocker},
+		DockerSocket: "/var/run/docker.sock",
+		Builder: &BuilderRuntimeConfig{DockerPath: "/usr/bin/true", ArtifactDir: dir,
+			Egress: buildkit.EgressConfig{DNS: netip.MustParseAddr("1.1.1.1"),
+				Protected: []netip.Prefix{netip.MustParsePrefix("203.0.113.1/32")}}},
+	}
+	components, err := OpenRuntime(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if components.builder == nil || !errors.Is(components.builder.CheckAdmission(t.Context()), buildkit.ErrIsolationHeld) {
+		t.Fatal("빌더 역할의 기동 보류가 적용되지 않음")
+	}
+	hello := new(workcodec.Hello)
+	bind, action := sessionAction(config, hello, nil)
+	if bind == nil || action != work.ActionRunBuild || len(hello.Roles) != 1 || hello.Roles[0] != workcodec.BuilderRole {
+		t.Fatalf("빌더 역할의 작업 바인딩 불일치: %v, %v", action, hello)
+	}
+	_, err = components.Executor.Observe(t.Context(), config.Target, work.ResourceRef{})
+	if !errors.Is(err, runtime.ErrObservationOnly) {
+		t.Fatalf("빌더가 일반 관측 응답을 생성함: %v", err)
+	}
+}
+
+type fixtureBuildAction struct{ ref work.ResourceRef }
+
+func (fixtureBuildAction) Kind() work.ActionKind        { return work.ActionRunBuild }
+func (a fixtureBuildAction) Resource() work.ResourceRef { return a.ref }
+
+func TestBuilderMapsAdmissionAndExecutionReceipts(t *testing.T) {
+	resource := work.ResourceRef{ID: work.ID{1}, Generation: 2, Fence: 3}
+	target := work.TargetRef{Kind: work.RuntimeDocker, AgentID: work.ID{4}, TargetID: work.ID{5}}
+	key := work.WorkKey{InstallationID: work.ID{6}, OrganizationID: work.ID{7}, OperationID: work.ID{8}, TargetID: target.TargetID}
+	envelope, err := runtime.BindVerifiedEnvelope(key, target, fixtureBuildAction{resource}, work.Digest{9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name        string
+		admit, fail error
+		outcome     runtime.Outcome
+		code        errcode.Code
+	}{
+		{"isolation held", buildkit.ErrIsolationHeld, nil, runtime.OutcomeRejected, errcode.RUN002},
+		{"disk shortage", buildkit.ErrDiskUnavailable, nil, runtime.OutcomeRejected, errcode.RUN002},
+		{"verification interrupted", nil, errors.Join(buildkit.ErrBuildInterrupted, buildkit.ErrIsolationHeld),
+			runtime.OutcomeObserved, errcode.RUN002},
+		{"buildkitd exited", nil, buildkit.ErrBuild, runtime.OutcomeObserved, errcode.RUN001},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runner := builderWork{
+				admit: func(context.Context) error { return test.admit },
+				build: func(context.Context, runtime.VerifiedEnvelope) (runtime.Receipt, error) {
+					if test.admit != nil {
+						t.Fatal("거부된 빌드에서 실행기 호출")
+					}
+					return runtime.Receipt{}, test.fail
+				},
+			}
+			got, err := runner.Apply(t.Context(), envelope)
+			if err != nil || got.Outcome != test.outcome || got.Code != string(test.code) || got.Resource != resource {
+				t.Fatalf("영수증 불일치: %+v, %v", got, err)
+			}
+		})
+	}
+}

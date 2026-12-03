@@ -39,12 +39,15 @@ var (
 )
 
 type Config struct {
-	DockerPath     string
-	SocketPath     string
-	ArtifactDir    string
-	ResourcePrefix string
-	CacheMaxMB     uint32 // Reclaimable cache budget per scope. Zero selects the default.
-	Egress         EgressConfig
+	IsolationStatus func(held bool, cause error)
+	DockerPath      string
+	SocketPath      string
+	ArtifactDir     string
+	ResourcePrefix  string
+	// Managed requires continuous event coverage and startup recovery before admission.
+	Managed    bool
+	CacheMaxMB uint32 // Reclaimable cache budget per scope. Zero selects the default.
+	Egress     EgressConfig
 }
 
 type argvRunner interface {
@@ -59,6 +62,10 @@ type Builder struct {
 	cacheMaxMB  uint32
 	dns, filter string
 	egress      EgressConfig
+	socketPath  string
+	managed     bool
+	diskCheck   func(string, uint64) error
+	status      func(bool, error)
 	slot        chan struct{}
 	isolation   isolationState
 }
@@ -118,7 +125,7 @@ func New(config Config) (*Builder, error) {
 	egress.Protected = slices.Clone(egress.Protected)
 	egress.PrivateRegistries = slices.Clone(egress.PrivateRegistries)
 	return &Builder{docker: docker, host: host, artifactDir: dir, dns: egress.DNS.String(), filter: filter,
-		egress: egress, prefix: config.ResourcePrefix, cacheMaxMB: config.CacheMaxMB, slot: make(chan struct{}, 1),
+		egress: egress, socketPath: config.SocketPath, managed: config.Managed, diskCheck: requireDisk, status: config.IsolationStatus, prefix: config.ResourcePrefix, cacheMaxMB: config.CacheMaxMB, slot: make(chan struct{}, 1),
 		isolation: isolationState{reload: make(chan struct{}, 1)}}, nil
 }
 
@@ -138,16 +145,26 @@ func (builder *Builder) Build(ctx context.Context, request Request) (Artifact, e
 	if err != nil {
 		return Artifact{}, err
 	}
-	select {
-	case builder.slot <- struct{}{}:
-	case <-ctx.Done():
-		return Artifact{}, ctx.Err()
-	}
-	defer func() { <-builder.slot }()
-	if err := builder.admitBuild(); err != nil {
+	if err := builder.takeSlot(ctx); err != nil {
 		return Artifact{}, err
 	}
-	return builder.build(ctx, request, contextDir, volume, options)
+	defer func() { <-builder.slot }()
+	if err := builder.checkAdmission(); err != nil {
+		return Artifact{}, err
+	}
+	if builder.managed {
+		var release func()
+		ctx, release = builder.managedBuildContext(ctx)
+		defer release()
+	}
+	artifact, err := builder.build(ctx, request, contextDir, volume, options)
+	if errors.Is(context.Cause(ctx), ErrIsolationHeld) {
+		if artifact.Path != "" {
+			err = errors.Join(err, os.Remove(artifact.Path))
+		}
+		return Artifact{}, builder.holdIsolation(errors.Join(ErrBuildInterrupted, err))
+	}
+	return artifact, err
 }
 
 func (builder *Builder) build(ctx context.Context, request Request, contextDir, volume string, options []string) (artifact Artifact, resultErr error) {
@@ -180,9 +197,12 @@ func (builder *Builder) build(ctx context.Context, request Request, contextDir, 
 
 	if err := session.run(ctx, contextDir, secrets, ids, options); err != nil {
 		if errors.Is(err, ErrIsolationHeld) {
-			return Artifact{}, builder.holdIsolation(err)
+			return Artifact{}, builder.holdIsolation(errors.Join(ErrBuildInterrupted, err))
 		}
 		return Artifact{}, err
+	}
+	if builder.isolation.missingEvents.Load() {
+		return Artifact{}, builder.holdIsolation(ErrBuildInterrupted)
 	}
 	export := filepath.Join(stage, "export")
 	digest, err := archiveDigest(ctx, export)
@@ -191,6 +211,9 @@ func (builder *Builder) build(ctx context.Context, request Request, contextDir, 
 	}
 	if err := ctx.Err(); err != nil {
 		return Artifact{}, err
+	}
+	if builder.isolation.missingEvents.Load() {
+		return Artifact{}, builder.holdIsolation(ErrBuildInterrupted)
 	}
 	destination := filepath.Join(builder.artifactDir, name+".oci.tar")
 	if err := os.Link(filepath.Join(export, outputName), destination); err != nil {
@@ -254,8 +277,8 @@ func (session *buildSession) run(ctx context.Context, contextDir string, secrets
 	if err := session.ready(ctx); err != nil {
 		return sessionError("readiness", err)
 	}
-	if err := session.checkFilter(ctx, filter); err != nil {
-		return errors.Join(ErrIsolationHeld, err)
+	if err := session.checkRunningIsolation(ctx, filter); err != nil {
+		return err
 	}
 	if err := session.pruneCache(ctx); err != nil {
 		return err
