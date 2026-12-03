@@ -45,6 +45,7 @@ const (
 	KubernetesStageUnspecified = agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_UNSPECIFIED
 	KubernetesPrepare          = agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_PREPARE
 	KubernetesShift            = agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_SHIFT
+	KubernetesRestart          = agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_RESTART
 	UnspecifiedReceipt         = agentv1.ReceiptPhase_RECEIPT_PHASE_UNSPECIFIED
 	Normal                     = agentv1.ObservationMode_OBSERVATION_MODE_NORMAL
 	ObserveOnly                = agentv1.ObservationMode_OBSERVATION_MODE_OBSERVE_ONLY

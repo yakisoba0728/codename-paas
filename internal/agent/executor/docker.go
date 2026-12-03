@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -55,6 +56,7 @@ func (b DockerRevisionBinder) revision(wire *workcodec.SignedEnvelope, key work.
 		return runtime.DockerAction{}, err
 	}
 	placement.ImageDigest = work.Digest(image.GetDigest())
+	placement.RestartOrdinal = input.GetRestartOrdinal()
 	placement.Docker.Operation = runtime.DockerEnsure
 	placement.Docker.Repository = image.GetRepository()
 	placement.Docker.Port = port
@@ -72,7 +74,8 @@ func (b DockerRevisionBinder) retirement(wire *workcodec.SignedEnvelope, key wor
 		return runtime.DockerAction{}, err
 	}
 	placement.Docker.Operation = runtime.DockerRetire
-	placement.Docker.DrainSeconds = input.GetDrainTimeoutSeconds()
+	placement.Docker.DrainTimeout = time.Duration(input.GetDrainTimeoutSeconds()) * time.Second
+	placement.RestartOrdinal = input.GetRestartOrdinal()
 	return runtime.NewDockerAction(placement)
 }
 

@@ -391,7 +391,7 @@ func (q *Queries) ReadConfirmationCredential(ctx context.Context, arg ReadConfir
 }
 
 const readPlanEnvironment = `-- name: ReadPlanEnvironment :one
-SELECT generation::bigint, policy_generation::bigint, protected
+SELECT generation::bigint, policy_generation::bigint, protected, confirmation_risks::text[] AS confirmation_risks
 FROM environments WHERE org_id = $1 AND project_id = $2 AND id = $3
 `
 
@@ -402,15 +402,21 @@ type ReadPlanEnvironmentParams struct {
 }
 
 type ReadPlanEnvironmentRow struct {
-	Generation       int64
-	PolicyGeneration int64
-	Protected        bool
+	Generation        int64
+	PolicyGeneration  int64
+	Protected         bool
+	ConfirmationRisks []string
 }
 
 func (q *Queries) ReadPlanEnvironment(ctx context.Context, arg ReadPlanEnvironmentParams) (ReadPlanEnvironmentRow, error) {
 	row := q.db.QueryRow(ctx, readPlanEnvironment, arg.OrgID, arg.ProjectID, arg.ID)
 	var i ReadPlanEnvironmentRow
-	err := row.Scan(&i.Generation, &i.PolicyGeneration, &i.Protected)
+	err := row.Scan(
+		&i.Generation,
+		&i.PolicyGeneration,
+		&i.Protected,
+		&i.ConfirmationRisks,
+	)
 	return i, err
 }
 

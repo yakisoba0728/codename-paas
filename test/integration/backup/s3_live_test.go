@@ -8,12 +8,19 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
+	"net/url"
+	"path/filepath"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/codename-dev/codename/internal/adapters/backup"
+	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/worker"
 	"github.com/codename-dev/codename/internal/domain/recovery"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -171,4 +178,68 @@ func TestCheckpointWorkerLiveMinIO(t *testing.T) {
 	must(t, json.Unmarshal(raw, &uploaded))
 	must(t, recovery.VerifyChain(installation, recovery.Head{}, entry.Head, []recovery.Checkpoint{uploaded}, key))
 	t.Log("worker published and verified the signed checkpoint on MinIO")
+}
+
+func TestBackupCreateVerifyLiveMinIO(t *testing.T) {
+	const bucket = "archive-bucket"
+	ctx, endpoint, access, secret := testkit.S3(t, bucket)
+	dbctx, dsn := testkit.Postgres(t)
+	source, err := pgx.Connect(dbctx, dsn)
+	must(t, err)
+	defer func() { _ = source.Close(t.Context()) }()
+	installBackupSchema(t, dbctx, source)
+	dump := testkit.BackupLogin(t, dbctx, source, dsn)
+	_, err = source.Exec(dbctx, "CREATE DATABASE backup_rehearsal TEMPLATE template0")
+	must(t, err)
+	targetDSN, err := url.Parse(dsn)
+	must(t, err)
+	targetDSN.Path = "/backup_rehearsal"
+
+	credential := secretvalue.New([]byte(secret))
+	defer credential.Destroy()
+	client := &http.Client{Transport: &http.Transport{}}
+	defer client.CloseIdleConnections()
+	out := s3LiveEgress{t: t, client: client, fixtureURL: endpoint, wantHost: "s3.example.test", wantDial: "s3.example.test:443"}
+	store, err := backup.NewS3(out, backup.S3Config{
+		Endpoint: "https://s3.example.test", Region: "us-east-1", Bucket: bucket, Prefix: "approved", AccessKeyID: access,
+		SecretKey: credential,
+	})
+	must(t, err)
+	dir := privateDir(t)
+	archive, err := backup.NewArchive(store, dir, 16*backup.ObjectSize)
+	must(t, err)
+	recipient, recoveryKey, err := backup.GenerateRecoveryKey()
+	must(t, err)
+	defer recoveryKey.Destroy()
+	public, sign := newSigningKey(t)
+	org := work.ID{7, 9}
+	created, err := archive.CreateForOrganization(ctx, postgresTool(t, dir, dump), installation, org, now, recipient, sign)
+	must(t, err)
+	loaded, err := archive.LoadManifest(ctx, created.Digest, installation, public, recoveryKey)
+	must(t, err)
+	if loaded.Organization == nil || *loaded.Organization != org || loaded.EncryptedDigest != created.EncryptedDigest ||
+		loaded.EncryptedDigest == (work.Digest{}) {
+		t.Fatal("MinIO manifest lost its signed scope or encrypted digest")
+	}
+	recovered, err := pgx.Connect(dbctx, targetDSN.String())
+	must(t, err)
+	defer func() { _ = recovered.Close(t.Context()) }()
+	_, err = recovered.Exec(dbctx, "REVOKE TEMPORARY ON DATABASE backup_rehearsal FROM PUBLIC; REVOKE ALL ON SCHEMA public FROM PUBLIC")
+	must(t, err)
+	target := postgresTool(t, dir, targetDSN.String())
+	passwordless := *targetDSN
+	login := targetDSN.User.Username()
+	passwordless.User = url.User(login)
+	passfile := filepath.Join(dir, login+".passfile")
+	must(t, postgres.OnEmptyBackupTarget(ctx, passwordless.String(), passfile, func(ctx context.Context) error {
+		return archive.Restore(ctx, loaded, installation, public, recoveryKey, target)
+	}))
+	requireError(t, postgres.OnEmptyBackupTarget(ctx, passwordless.String(), passfile, func(context.Context) error {
+		t.Fatal("a rehearse request reused a populated database")
+		return nil
+	}), errcode.BACKUP001)
+	if !maps.Equal(tableCounts(t, dbctx, source), tableCounts(t, dbctx, recovered)) {
+		t.Fatal("MinIO archive did not reconstruct the database")
+	}
+	checkBackupACL(t, dbctx, recovered)
 }

@@ -14,8 +14,11 @@ func KubernetesRevisionInput(action runtime.KubernetesRevision, namespace string
 		return nil, errcode.REQ006
 	}
 	stage := agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_PREPARE
-	if spec.Stage == runtime.KubernetesShift {
+	switch spec.Stage {
+	case runtime.KubernetesShift:
 		stage = agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_SHIFT
+	case runtime.KubernetesRestart:
+		stage = agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_RESTART
 	}
 	settings := &agentv1.WorkloadSettings{Namespace: namespace}
 	for _, label := range spec.RequiredNodeLabels {
@@ -26,7 +29,7 @@ func KubernetesRevisionInput(action runtime.KubernetesRevision, namespace string
 			IntervalSeconds: uint32(spec.Readiness.IntervalSeconds), TimeoutSeconds: uint32(spec.Readiness.TimeoutSeconds)}
 	}
 	revision := &agentv1.EnsureRevision{
-		ServiceId: spec.Ref.ID.String(), RevisionId: spec.RevisionID.String(), Settings: settings, KubernetesStage: stage,
+		ServiceId: spec.Ref.ID.String(), RevisionId: spec.RevisionID.String(), Settings: settings, KubernetesStage: stage, RestartOrdinal: spec.RestartOrdinal,
 		Image: &agentv1.ImageReference{Repository: spec.Repository, Digest: spec.Digest[:]},
 	}
 	if spec.ExpectedActiveRevisionID != (work.ID{}) {

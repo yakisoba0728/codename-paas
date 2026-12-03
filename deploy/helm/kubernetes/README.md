@@ -11,10 +11,11 @@ Kubernetes 지원 하한은 1.30이다. 운영자는 커넥터 차트와 함께 
 저장소 루트에서 다음 명령으로 라이브 시험을 실행한다.
 
 ```sh
-./test/integration/kubernetes/run.sh host
-./test/integration/kubernetes/run.sh isolated
+CI_PROFILE=protected ./test/integration/kubernetes/run.sh host
+./test/integration/kubernetes/run.sh isolated ingress
+./test/integration/kubernetes/run.sh isolated gateway
 ```
 
-`make test-k3s`는 호스트 네임스페이스 경계 시험과 다른 네임스페이스의 Gateway 연결 및 제한 RBAC 시험을 실행한다. 호스트 시험은 `/etc/rancher/k3s/k3s.yaml`과 기존 Gateway API v1.6.3를 사용한다. 호스트의 시크릿 암호화 증거는 이 시험에서 모의 입력으로 전달한다. 일회용 k3s v1.37.2+k3s1은 시크릿 암호화를 켜고, Gateway API CRD 없는 Ingress를 검증한 뒤 Standard v1.7.0을 설치해 Gateway를 검증한다.
+`make test-k3s`는 서로 독립된 일회용 Ingress와 Gateway 시험을 실행한다. `CI_PROFILE=protected make test-k3s-host`는 호스트 네임스페이스 경계와 다른 네임스페이스의 Gateway 연결 및 제한 RBAC을 시험한다. 호스트 시험은 `/etc/rancher/k3s/k3s.yaml`과 `tools/versions.lock`에 고정된 Gateway API v1.6.3를 사용한다. k3s가 제공하는 번들의 버전과 준비 상태를 확인한다. 랩이 직접 설치한 번들과 공유 cert-manager 릴리스 `codename-lab-cert-manager`는 호스트에 유지된다. 호스트의 시크릿 암호화 증거는 이 시험에서 모의 입력으로 전달한다. 일회용 k3s v1.37.2+k3s1은 시크릿 암호화를 켜고, Ingress 클러스터에서는 Gateway API CRD 부재를 검증하고, Gateway 클러스터에는 Standard v1.7.0을 설치한다.
 
-두 경로 모두 임시 CA와 cert-manager v1.21.3로 발급한 인증서의 체인 및 호스트 이름을 검증한다. Traefik v3.8.0(Helm 43.0.0)의 포트는 loopback에 전달한다. 백엔드 시험 이미지는 `docker.io/traefik/whoami` v1.11.0의 OCI 인덱스 digest로 고정한다. 시험 이름은 `cdn-it-<runid>-<case>` 형식이며 `CODENAME_INTEGRATION_RUN_ID`로 실행 ID를 지정할 수 있다. 실행이 끝나면 시험 네임스페이스, Helm 릴리스 및 일회용 Docker 자원을 회수한다.
+두 경로 모두 임시 CA와 cert-manager v1.21.3로 발급한 인증서의 체인 및 호스트 이름을 검증한다. Traefik v3.8.0(Helm 43.0.0)의 포트는 loopback에 전달한다. 백엔드 시험 이미지는 `docker.io/traefik/whoami` v1.11.0의 OCI 인덱스 digest로 고정한다. 시험 이름은 `cdn-it-<runid>-<case>` 형식이며 `CODENAME_INTEGRATION_RUN_ID`로 실행 ID를 지정할 수 있다. 실행이 끝나면 UID와 실행 라벨을 확인해 해당 실행의 시험 네임스페이스, Helm 릴리스 및 일회용 Docker 자원을 회수한다. Gateway는 시험에서 리스너를 변경하므로 고유한 운영자 네임스페이스에 만들고, GatewayClass·IngressClass·ClusterRole·ClusterRoleBinding·커넥터의 정책과 바인딩에는 실행 ID를 넣는다. 정책의 검증식을 제거하고 복원하는 시험은 전용 Docker 컨테이너의 일회용 k3s API에서 실행한다.

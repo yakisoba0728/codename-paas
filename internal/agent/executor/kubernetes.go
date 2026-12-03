@@ -47,7 +47,7 @@ func (b KubernetesRevisionBinder) revision(wire *workcodec.SignedEnvelope) (runt
 	}
 	spec := runtime.KubernetesRevisionSpec{
 		Ref:        work.ResourceRef{ID: resourceID, Generation: work.Generation(wire.ResourceGeneration), Fence: work.ResourceFence(wire.ResourceFence)},
-		RevisionID: revisionID, Repository: image.GetRepository(), Digest: work.Digest(image.GetDigest()), Replicas: 1,
+		RevisionID: revisionID, Repository: image.GetRepository(), Digest: work.Digest(image.GetDigest()), Replicas: 1, RestartOrdinal: input.GetRestartOrdinal(),
 	}
 	switch input.GetKubernetesStage() {
 	case workcodec.KubernetesStageUnspecified:
@@ -56,6 +56,8 @@ func (b KubernetesRevisionBinder) revision(wire *workcodec.SignedEnvelope) (runt
 		spec.Stage = runtime.KubernetesPrepare
 	case workcodec.KubernetesShift:
 		spec.Stage = runtime.KubernetesShift
+	case workcodec.KubernetesRestart:
+		spec.Stage = runtime.KubernetesRestart
 	default:
 		return runtime.KubernetesRevision{}, workcodec.ErrWorkDenied
 	}

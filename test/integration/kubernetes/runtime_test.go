@@ -51,6 +51,9 @@ func TestRuntimeOnK3s(t *testing.T) {
 	}
 	restricted, err := testkit.K3sServiceAccount(t.Context(), admin, adminREST, namespace, os.Getenv("R3B_CONNECTOR"))
 	check(t, err)
+	// The rollout deadline measures k3s reconciliation, including the real
+	// capability checks, without queuing those reads behind the default 5 QPS.
+	restricted.QPS, restricted.Burst = 50, 100
 	connector, err := client.NewForConfig(restricted)
 	check(t, err)
 
@@ -70,6 +73,11 @@ func TestRuntimeOnK3s(t *testing.T) {
 		})
 	}
 	deploy(t, executor, connector, config, placement)
+	if !t.Failed() && config.Profile == runtime.ProfileGateway {
+		t.Run("CT-LC-06 rolling restart", func(t *testing.T) {
+			placement.Resource = testRestart(t, executor, admin, restricted, config, placement)
+		})
+	}
 	if !t.Failed() {
 		if wanted := os.Getenv("R3B_MATCH_NODE"); wanted != "" {
 			t.Run("CT-SCALE-01/MatchingNode", func(t *testing.T) {
@@ -273,12 +281,13 @@ func checkConformance(t *testing.T, executor *adapter.Executor, config adapter.C
 			InstallationID: config.Installation, OrganizationID: work.ID{6}, OperationID: work.ID{7}, TargetID: placement.Target.TargetID,
 		},
 		WantCapabilities: runtime.CapabilitySet{
-			Runtime: work.RuntimeKubernetes, Version: "v1.37.2+k3s1", APIVersion: "v1",
+			Runtime: work.RuntimeKubernetes, Restart: true, Version: "v1.37.2+k3s1", APIVersion: "v1",
 			RoutingProfile: config.Profile, Controller: config.Controller, Class: config.Class, APIs: []string{api},
 			GatewayHostname: gatewayHostname,
 		},
-		WantActions: []work.ActionKind{work.ActionEnsureRevision, work.ActionEnsureRevision, work.ActionApplyRoute},
-		Timeout:     90 * time.Second,
+		WantActions:  []work.ActionKind{work.ActionEnsureRevision, work.ActionEnsureRevision, work.ActionApplyRoute},
+		RequireReady: true,
+		Timeout:      90 * time.Second,
 	})
 }
 
@@ -386,6 +395,13 @@ func (p httpsProbe) ProbePublic(ctx context.Context, host runtime.ApprovedHostna
 	req.Host = hostname
 	response, err := p.client.Do(req)
 	if err != nil {
+		var mismatch x509.HostnameError
+		// The Ingress can exist before Traefik has loaded its TLS configuration.
+		// Until then the generated fallback certificate indicates an unready route.
+		if errors.As(err, &mismatch) && len(mismatch.Certificate.DNSNames) == 1 &&
+			strings.HasSuffix(mismatch.Certificate.DNSNames[0], ".traefik.default") {
+			return runtime.PublicProbe{}, nil
+		}
 		return runtime.PublicProbe{}, err
 	}
 	_, err = io.Copy(io.Discard, io.LimitReader(response.Body, 8192))

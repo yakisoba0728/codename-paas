@@ -78,6 +78,7 @@ func (e *Executor) capabilities(ctx context.Context, target runtime.TargetRef, v
 			c.KubernetesNodeLabels = e.schedulableNodeLabels(ctx)
 		}
 	}
+	c.Restart = len(c.Diagnostics) == 0
 	return c, gw, ctx.Err()
 }
 

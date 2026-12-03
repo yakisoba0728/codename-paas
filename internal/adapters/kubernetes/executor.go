@@ -162,7 +162,11 @@ func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope)
 	switch action := envelope.Action().(type) {
 	case runtime.KubernetesRevision:
 		return e.applyVerified(ctx, action.Resource(), "", func(ctx context.Context) error {
-			return e.applyRevision(ctx, action.Spec())
+			spec := action.Spec()
+			if spec.Stage == runtime.KubernetesRestart {
+				return e.restartRevision(ctx, spec)
+			}
+			return e.applyRevision(ctx, spec)
 		})
 	case runtime.KubernetesRetirement:
 		return e.applyVerified(ctx, action.Resource(), "", func(ctx context.Context) error {

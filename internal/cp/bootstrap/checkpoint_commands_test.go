@@ -85,6 +85,10 @@ func TestCheckpointCredentialCommandVerifiesBeforeRotation(t *testing.T) {
 		t.Skip("requires a non-root worker fixture UID")
 	}
 	dir := t.TempDir()
+	// The credential directory must reject group and other writes regardless of umask.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	backupPath := filepath.Join(dir, "backup")
 	backup := `{"endpoint":"https://s3.example.test","bucket":"database-backup","region":"us-east-1","access_key_id":"backup-id","secret_key":"backup-only"}`
 	if err := os.WriteFile(backupPath, []byte(backup), 0o400); err != nil {

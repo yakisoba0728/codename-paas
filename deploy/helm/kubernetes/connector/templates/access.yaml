@@ -28,6 +28,9 @@ rules:
     resources: ["replicasets"]
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: [""]
     resources: ["services"]
     verbs: ["get", "create", "update", "patch"]
   {{- if eq $profile "gateway" }}

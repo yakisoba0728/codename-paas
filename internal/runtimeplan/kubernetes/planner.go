@@ -69,7 +69,14 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet,
 		Stage: runtime.KubernetesPrepare,
 		Ref:   placement.Resource, RevisionID: placement.RevisionID, Repository: settings.Repository,
 		Digest: placement.ImageDigest, Replicas: settings.Replicas, Port: settings.Port, Readiness: settings.Readiness, Ports: settings.Ports,
-		RequiredNodeLabels: nodeLabels,
+		RequiredNodeLabels: nodeLabels, RestartOrdinal: placement.RestartOrdinal,
+	}
+	if settings.ExpectedActiveRevision != (runtime.ID{}) {
+		if !capability.Restart {
+			return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN001), Field: "restart"}}
+		}
+		revisionSpec.Stage = runtime.KubernetesRestart
+		revisionSpec.ExpectedActiveRevisionID = settings.ExpectedActiveRevision
 	}
 	revision, revisionErr := runtime.NewKubernetesRevision(revisionSpec)
 	portName, port := routePort(settings)
@@ -101,6 +108,9 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet,
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN002), Field: "gateway_hostname"}}
 	}
 	actions := []work.TypedAction{revision}
+	if revisionSpec.Stage == runtime.KubernetesRestart {
+		return runtime.RuntimePlan{Resource: placement.Resource, Target: placement.Target, Actions: actions}, nil
+	}
 	if settings.Port != 0 || len(settings.Ports) != 0 {
 		revisionSpec.Stage = runtime.KubernetesShift
 		revisionSpec.ExpectedActiveRevisionID = activeRevision

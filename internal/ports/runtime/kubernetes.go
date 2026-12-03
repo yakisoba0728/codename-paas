@@ -49,17 +49,18 @@ type KubernetesNodeRequirement struct {
 }
 
 type KubernetesPlacement struct {
-	Repository       string
-	Port             uint16
-	Replicas         int32
-	Hostname         ApprovedHostname
-	Ports            []KubernetesPort
-	RoutePort        string
-	FixedNode        string
-	ExclusiveVolume  bool
-	SingleWriter     bool
-	Readiness        KubernetesReadiness
-	NodeRequirements []KubernetesNodeRequirement
+	Repository             string
+	Port                   uint16
+	Replicas               int32
+	Hostname               ApprovedHostname
+	Ports                  []KubernetesPort
+	RoutePort              string
+	FixedNode              string
+	ExclusiveVolume        bool
+	SingleWriter           bool
+	Readiness              KubernetesReadiness
+	NodeRequirements       []KubernetesNodeRequirement
+	ExpectedActiveRevision ID
 }
 
 type KubernetesReadiness struct {
@@ -90,6 +91,7 @@ type KubernetesRevisionStage uint8
 const (
 	KubernetesPrepare KubernetesRevisionStage = iota + 1
 	KubernetesShift
+	KubernetesRestart
 )
 
 type KubernetesRevisionSpec struct {
@@ -104,6 +106,7 @@ type KubernetesRevisionSpec struct {
 	Readiness                KubernetesReadiness
 	Ports                    []KubernetesPort
 	RequiredNodeLabels       []KubernetesNodeLabel
+	RestartOrdinal           uint64
 }
 
 type KubernetesRevision struct {
@@ -177,6 +180,8 @@ func (a KubernetesRevisionSpec) validStage() bool {
 		return a.ExpectedActiveRevisionID == (ID{})
 	case KubernetesShift:
 		return true
+	case KubernetesRestart:
+		return a.ExpectedActiveRevisionID == a.RevisionID && a.RestartOrdinal != 0
 	default:
 		return false
 	}

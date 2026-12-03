@@ -3,9 +3,11 @@ package postgres
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
@@ -29,17 +31,17 @@ type deploymentIntent struct {
 }
 
 type storedDeployment struct {
-	Review deploy.Review
-	Intent deploymentIntent
+	Review      deploy.Review
+	Intent      deploymentIntent
+	Differences []ports.PlanDifferenceRecord `json:",omitempty"`
 }
 
 func deployTx(tx ports.TenantTx, ref model.ScopeRef) (*tenantTx, error) {
-	value, ok := tx.(*tenantTx)
-	if !ok || value.store == nil || value.store.role != API || ref != value.session.scope.Ref() ||
-		value.session.scope.Kind() != work.ScopeEnvironment {
+	db, err := apiTenantTx(tx, ref)
+	if err != nil || db.session.scope.Kind() != work.ScopeEnvironment {
 		return nil, ErrTenantScope
 	}
-	return value, nil
+	return db, nil
 }
 
 func (DeploymentStore) ResolveDeployment(ctx context.Context, tx ports.TenantTx, resource ports.ScopedResource, input deploy.Request) (deploy.Snapshot, error) {
@@ -47,13 +49,52 @@ func (DeploymentStore) ResolveDeployment(ctx context.Context, tx ports.TenantTx,
 	if err != nil {
 		return deploy.Snapshot{}, err
 	}
-	if input.RevisionRef == nil {
-		return deploy.Snapshot{}, errcode.RUN001
+	revision, err := db.deploymentRevision(ctx, resource.Resource.ID, input)
+	if err != nil {
+		return deploy.Snapshot{}, err
 	}
-	return db.resolveRevisionDeployment(ctx, resource.Resource.ID, *input.RevisionRef, input.PlacementRefs)
+	return db.resolveRevisionDeployment(ctx, resource.Resource.ID, revision, input.PlacementRefs)
+}
+
+func (db *tenantTx) deploymentRevision(ctx context.Context, app work.ID, input deploy.Request) (work.ID, error) {
+	ref := db.session.scope.Ref()
+	org, project, environment, application := db.org(), postgresID(ref.ProjectID), postgresID(ref.EnvironmentID), postgresID(app)
+	var revision pgtype.UUID
+	var err error
+	switch {
+	case input.RevisionRef != nil:
+		return *input.RevisionRef, nil
+	case input.OCI != nil:
+		digest, decodeErr := hex.DecodeString(strings.TrimPrefix(input.OCI.Digest, "sha256:"))
+		if decodeErr != nil || len(digest) != len(work.Digest{}) {
+			return work.ID{}, errcode.REQ006
+		}
+		var registry pgtype.UUID
+		if input.OCI.RegistryRef != nil {
+			registry = postgresID(*input.OCI.RegistryRef)
+		}
+		revision, err = db.queries.ResolveRegisteredImageRevision(ctx, sqlgen.ResolveRegisteredImageRevisionParams{
+			OrgID: org, ProjectID: project, EnvironmentID: environment, ID: application, RegistryID: registry, ImageDigest: digest,
+		})
+	case input.Git != nil && input.Git.BuildPoolRef == nil:
+		revision, err = db.queries.ResolveObservedGitRevision(ctx, sqlgen.ResolveObservedGitRevisionParams{
+			OrgID: org, ProjectID: project, EnvironmentID: environment, ID: application, CommitSha: input.Git.SourceSHA,
+		})
+	default:
+		return work.ID{}, errcode.RUN001
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return work.ID{}, errcode.RUN002
+	}
+	return revision.Bytes, databaseError("could not resolve trusted deployment revision", err)
 }
 
 func (db *tenantTx) resolveRevisionDeployment(ctx context.Context, app, revision work.ID, placementIDs []work.ID) (deploy.Snapshot, error) {
+	return db.resolveRevisionRollout(ctx, app, revision, placementIDs, nil)
+}
+
+func (db *tenantTx) resolveRevisionRollout(ctx context.Context, app, revision work.ID, placementIDs []work.ID,
+	scale *int32) (deploy.Snapshot, error) {
 	scope := db.session.scope.Ref()
 	org, application := postgresID(scope.OrganizationID), postgresID(app)
 	lock, err := db.queries.LockDeployApplication(ctx, sqlgen.LockDeployApplicationParams{
@@ -78,8 +119,8 @@ func (db *tenantTx) resolveRevisionDeployment(ctx context.Context, app, revision
 	if err != nil {
 		return deploy.Snapshot{}, databaseError("could not read deployment placements", err)
 	}
-	if len(placements) == 0 || len(placements) > 100 || (len(wanted) != 0 && len(wanted) != len(placements)) {
-		return deploy.Snapshot{}, errcode.RUN002
+	if err := applyScaleReview(placements, len(wanted), scale); err != nil {
+		return deploy.Snapshot{}, err
 	}
 	groups := make([]pgtype.UUID, 0, len(placements))
 	selected := make([]pgtype.UUID, 0, len(placements))
@@ -127,6 +168,20 @@ func (db *tenantTx) resolveRevisionDeployment(ctx context.Context, app, revision
 	return deploy.Snapshot{Generation: work.Generation(lock.Generation), Base: current, Desired: desired, Steps: steps}, nil
 }
 
+func applyScaleReview(placements []sqlgen.ReadDeployPlacementsRow, wanted int, scale *int32) error {
+	if len(placements) == 0 || len(placements) > 100 || wanted != 0 && wanted != len(placements) {
+		return errcode.RUN002
+	}
+	if scale == nil {
+		return nil
+	}
+	if len(placements) != 1 || *scale <= 0 {
+		return errcode.RUN002
+	}
+	placements[0].DesiredReplicas = *scale
+	return nil
+}
+
 func (db *tenantTx) deployVectors(ctx context.Context, org, app pgtype.UUID, revision work.ID, active pgtype.UUID,
 	generation int64) (deploy.Vector, deploy.Vector, []sqlgen.ResolveDeployRevisionRow, error) {
 	base := deploy.Vector{}
@@ -163,7 +218,7 @@ func (db *tenantTx) revisionVector(ctx context.Context, org, app, revision pgtyp
 		return nil, errcode.RUN002
 	}
 	out.Image = work.Digest(artifacts[0].ADigest)
-	out.Source = work.Generation(artifacts[0].SourceGeneration)
+	out.Source = work.Generation(unsignedCounter(artifacts[0].SourceGeneration))
 	secrets, err := db.queries.ReadDeploySecrets(ctx, sqlgen.ReadDeploySecretsParams{OrgID: org, RevisionID: revision})
 	if err != nil {
 		return nil, databaseError("could not load revision secret versions", err)
@@ -313,7 +368,7 @@ func (s DeploymentStore) Evaluate(ctx context.Context, tx ports.TenantTx, action
 		resource.Resource.Generation = op.Generation
 		return PlanEvaluation{Resource: resource, SubjectName: work.ID(op.ID).String(), Risk: model.RiskSensitive}, err
 	}
-	if action != deploy.Action && action != RollbackAction {
+	if action != deploy.Action && action != RollbackAction && action != deploy.RestartAction {
 		return PlanEvaluation{}, errcode.AUTH002
 	}
 	db, err := deployTx(tx, resource.Scope)
@@ -333,7 +388,7 @@ func (s DeploymentStore) Evaluate(ctx context.Context, tx ports.TenantTx, action
 	}
 	resource.Resource.Generation = work.Generation(row.Generation)
 	rule, _ := policy.Lookup(action)
-	if action == deploy.Action {
+	if action != RollbackAction {
 		return PlanEvaluation{Resource: resource, SubjectName: row.Name, Risk: rule.Risk}, nil
 	}
 	base, err := s.RollbackBoundary(ctx, tx, plans.Boundary{Resource: resource,

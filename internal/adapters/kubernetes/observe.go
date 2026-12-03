@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"context"
+	"math"
 	"slices"
 	"time"
 
@@ -105,6 +106,9 @@ func (e *Executor) activeRevision(ctx context.Context, stamp meta.ObjectMeta) (*
 	if err != nil {
 		return nil, nil, ErrForeignResource
 	}
+	// A restart advances the active Deployment's stamp while the Service retains
+	// its last cutover stamp. The selected revision still determines ownership.
+	ref.Generation, ref.Fence = math.MaxUint64, math.MaxUint64
 	deployment, err := e.revisionDeployment(ctx, e.metadata(ref), id)
 	return backend, deployment, err
 }

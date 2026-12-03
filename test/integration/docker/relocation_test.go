@@ -25,7 +25,7 @@ import (
 	"github.com/moby/moby/client"
 )
 
-func testControlPlaneRelocation(t *testing.T, ctx context.Context, nodes [3]node, replicas [2]runtime.ResolvedPlacement, renderer *traefik.Renderer, intent runtime.RouteIntent, path string) {
+func testControlPlaneRelocation(t *testing.T, ctx context.Context, nodes [3]node, replicas [2]runtime.ResolvedPlacement, renderer *traefik.Renderer, intent runtime.RouteIntent, path string) runtime.RouteIntent {
 	t.Helper()
 	current := replicas[1]
 	before := onlyReplica(t, nodes[1], current, true)
@@ -77,6 +77,7 @@ func testControlPlaneRelocation(t *testing.T, ctx context.Context, nodes [3]node
 	waitEdgeMembership(t, ctx, path, oldEndpoint, false, 15*time.Second)
 	waitEdgeMembership(t, ctx, path, replacement.Uplink.String(), true, 30*time.Second)
 	t.Log("operator-selected move retired slot 2, applied the same OCI digest on node 3, and switched the signed edge route")
+	return intent
 }
 
 func relocationSnapshot(t *testing.T, nodes [3]node) domainplacement.Snapshot {
@@ -160,7 +161,7 @@ func signRelocation(t *testing.T, key ed25519.PrivateKey, action runtime.DockerA
 		wire.Action, wire.Step = agentv1.Action_ACTION_RETIRE_REVISION, 1
 		wire.Input = &agentv1.WorkInput{Action: &agentv1.WorkInput_RetireRevision{RetireRevision: &agentv1.RetireRevision{
 			ApplicationId: placement.ApplicationID.String(), ServiceId: resource.ID.String(), RevisionId: placement.RevisionID.String(),
-			PlacementId: (work.ID{0x60}).String(), Slot: 2, DrainTimeoutSeconds: placement.Docker.DrainSeconds,
+			PlacementId: (work.ID{0x60}).String(), Slot: 2, RestartOrdinal: placement.RestartOrdinal,
 		}}}
 	} else {
 		wire.Action, wire.Step = agentv1.Action_ACTION_ENSURE_REVISION, 2

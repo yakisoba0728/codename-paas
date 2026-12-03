@@ -5,6 +5,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/validate"
@@ -33,8 +34,11 @@ type DockerPlacement struct {
 	Repository     string
 	Port           uint16
 	Replicas       uint32
-	DrainSeconds   uint32
 	Volumes        []DockerVolume
+	Availability   string
+	FixedPort      uint16
+	Readiness      BackendHealth
+	DrainTimeout   time.Duration
 }
 
 type DockerVolume struct {
@@ -44,14 +48,15 @@ type DockerVolume struct {
 }
 
 type DockerReplica struct {
-	Resource    ResourceRef
-	RevisionID  ID
-	ImageDigest Digest
-	SpecDigest  Digest
-	Running     bool
-	Address     string
-	Port        uint16
-	Uplink      netip.AddrPort
+	Resource       ResourceRef
+	RevisionID     ID
+	ImageDigest    Digest
+	SpecDigest     Digest
+	RestartOrdinal uint64
+	Uplink         netip.AddrPort
+	Running        bool
+	Address        string
+	Port           uint16
 }
 
 type DockerAction struct {
@@ -67,11 +72,11 @@ func NewDockerAction(input ResolvedPlacement) (DockerAction, error) {
 	switch input.Docker.Operation {
 	case DockerEnsure:
 		kind = work.ActionEnsureRevision
-		if input.Docker.DrainSeconds != 0 || !validDockerWorkload(input) {
+		if input.Docker.DrainTimeout != 0 || !validDockerWorkload(input) {
 			return DockerAction{}, errcode.RUN002
 		}
 	case DockerRetire:
-		if input.Docker.DrainSeconds > 3600 {
+		if input.Docker.DrainTimeout < 0 || input.Docker.DrainTimeout > time.Hour {
 			return DockerAction{}, errcode.RUN002
 		}
 		kind = work.ActionRetireRevision
@@ -88,6 +93,10 @@ func validDockerScope(input ResolvedPlacement) bool {
 	spec := input.Docker
 	return input.Target.Kind == work.RuntimeDocker && input.ValidRuntimePlacement() && spec.InstallationID != (ID{}) &&
 		spec.OrganizationID != (ID{}) && spec.EnvironmentID != (ID{}) && input.ApplicationID != (ID{})
+}
+
+func (p DockerPlacement) StopBeforeStart() bool {
+	return p.Availability == "singleton" || p.Availability == "stateful" || p.FixedPort != 0 || len(p.Volumes) != 0
 }
 
 func validDockerWorkload(input ResolvedPlacement) bool {

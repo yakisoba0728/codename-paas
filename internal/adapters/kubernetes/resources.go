@@ -32,6 +32,7 @@ const (
 	generationKey    = domain + "generation"
 	fenceKey         = domain + "fence"
 	revisionKey      = domain + "revision"
+	instanceKey      = domain + "instance"
 	bootstrapManager = manager + "-bootstrap"
 )
 
@@ -266,6 +267,10 @@ func (e *Executor) deployment(stamp meta.ObjectMeta, action runtime.KubernetesRe
 			selector[label.Key] = label.Value
 		}
 	}
+	templateLabels := maps.Clone(podLabels)
+	if action.RestartOrdinal != 0 {
+		templateLabels[instanceKey] = strconv.FormatUint(action.RestartOrdinal, 10)
+	}
 	ports := containerPorts(action)
 	var probe *core.Probe
 	if len(ports) > 0 {
@@ -280,9 +285,10 @@ func (e *Executor) deployment(stamp meta.ObjectMeta, action runtime.KubernetesRe
 		TypeMeta: meta.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}, ObjectMeta: stamp,
 		Spec: apps.DeploymentSpec{
 			Replicas: new(action.Replicas),
+			Strategy: rollingStrategy(),
 			Selector: &meta.LabelSelector{MatchLabels: podLabels},
 			Template: core.PodTemplateSpec{
-				ObjectMeta: meta.ObjectMeta{Labels: podLabels, Annotations: map[string]string{revisionKey: action.RevisionID.String()}},
+				ObjectMeta: meta.ObjectMeta{Labels: templateLabels, Annotations: map[string]string{revisionKey: action.RevisionID.String()}},
 				Spec: core.PodSpec{
 					ServiceAccountName:           e.config.WorkloadServiceAccount,
 					NodeSelector:                 selector,

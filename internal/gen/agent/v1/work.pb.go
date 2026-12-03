@@ -260,6 +260,7 @@ const (
 	KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_UNSPECIFIED KubernetesRevisionStage = 0
 	KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_PREPARE     KubernetesRevisionStage = 1
 	KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_SHIFT       KubernetesRevisionStage = 2
+	KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_RESTART     KubernetesRevisionStage = 3
 )
 
 // Enum value maps for KubernetesRevisionStage.
@@ -268,11 +269,13 @@ var (
 		0: "KUBERNETES_REVISION_STAGE_UNSPECIFIED",
 		1: "KUBERNETES_REVISION_STAGE_PREPARE",
 		2: "KUBERNETES_REVISION_STAGE_SHIFT",
+		3: "KUBERNETES_REVISION_STAGE_RESTART",
 	}
 	KubernetesRevisionStage_value = map[string]int32{
 		"KUBERNETES_REVISION_STAGE_UNSPECIFIED": 0,
 		"KUBERNETES_REVISION_STAGE_PREPARE":     1,
 		"KUBERNETES_REVISION_STAGE_SHIFT":       2,
+		"KUBERNETES_REVISION_STAGE_RESTART":     3,
 	}
 )
 
@@ -964,10 +967,12 @@ type EnsureRevision struct {
 	Volumes         []*VolumeMount          `protobuf:"bytes,9,rep,name=volumes,proto3" json:"volumes,omitempty"`
 	Ports           []*ServicePort          `protobuf:"bytes,10,rep,name=ports,proto3" json:"ports,omitempty"`
 	KubernetesStage KubernetesRevisionStage `protobuf:"varint,11,opt,name=kubernetes_stage,json=kubernetesStage,proto3,enum=codename.agent.v1.KubernetesRevisionStage" json:"kubernetes_stage,omitempty"`
-	// SHIFT는 현재 안정 Service 선택자와 이 리비전을 대조한다.
+	// SHIFT와 RESTART는 현재 안정 Service 선택자와 이 리비전을 대조한다.
 	ExpectedActiveRevisionId string `protobuf:"bytes,12,opt,name=expected_active_revision_id,json=expectedActiveRevisionId,proto3" json:"expected_active_revision_id,omitempty"`
-	unknownFields            protoimpl.UnknownFields
-	sizeCache                protoimpl.SizeCache
+	// 같은 리비전에서 다른 순번은 새 인스턴스 교체를 뜻한다. 기본 순번은 0이다.
+	RestartOrdinal uint64 `protobuf:"varint,13,opt,name=restart_ordinal,json=restartOrdinal,proto3" json:"restart_ordinal,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *EnsureRevision) Reset() {
@@ -1082,6 +1087,13 @@ func (x *EnsureRevision) GetExpectedActiveRevisionId() string {
 		return x.ExpectedActiveRevisionId
 	}
 	return ""
+}
+
+func (x *EnsureRevision) GetRestartOrdinal() uint64 {
+	if x != nil {
+		return x.RestartOrdinal
+	}
+	return 0
 }
 
 type ImageReference struct {
@@ -1654,8 +1666,10 @@ type RetireRevision struct {
 	Slot                uint32                 `protobuf:"varint,5,opt,name=slot,proto3" json:"slot,omitempty"`
 	Namespace           string                 `protobuf:"bytes,6,opt,name=namespace,proto3" json:"namespace,omitempty"`
 	DrainTimeoutSeconds uint32                 `protobuf:"varint,7,opt,name=drain_timeout_seconds,json=drainTimeoutSeconds,proto3" json:"drain_timeout_seconds,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// 은퇴시킬 인스턴스의 적용 순번이다.
+	RestartOrdinal uint64 `protobuf:"varint,8,opt,name=restart_ordinal,json=restartOrdinal,proto3" json:"restart_ordinal,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RetireRevision) Reset() {
@@ -1733,6 +1747,13 @@ func (x *RetireRevision) GetNamespace() string {
 func (x *RetireRevision) GetDrainTimeoutSeconds() uint32 {
 	if x != nil {
 		return x.DrainTimeoutSeconds
+	}
+	return 0
+}
+
+func (x *RetireRevision) GetRestartOrdinal() uint64 {
+	if x != nil {
+		return x.RestartOrdinal
 	}
 	return 0
 }
@@ -2759,7 +2780,7 @@ const file_codename_agent_v1_work_proto_rawDesc = "" +
 	"\x17ensure_tunnel_connector\x18\t \x01(\v2(.codename.agent.v1.EnsureTunnelConnectorH\x00R\x15ensureTunnelConnector\x12b\n" +
 	"\x17retire_tunnel_connector\x18\n" +
 	" \x01(\v2(.codename.agent.v1.RetireTunnelConnectorH\x00R\x15retireTunnelConnectorB\b\n" +
-	"\x06action\"\xed\x04\n" +
+	"\x06action\"\x96\x05\n" +
 	"\x0eEnsureRevision\x12%\n" +
 	"\x0eapplication_id\x18\x01 \x01(\tR\rapplicationId\x12\x1d\n" +
 	"\n" +
@@ -2775,7 +2796,8 @@ const file_codename_agent_v1_work_proto_rawDesc = "" +
 	"\x05ports\x18\n" +
 	" \x03(\v2\x1e.codename.agent.v1.ServicePortR\x05ports\x12U\n" +
 	"\x10kubernetes_stage\x18\v \x01(\x0e2*.codename.agent.v1.KubernetesRevisionStageR\x0fkubernetesStage\x12=\n" +
-	"\x1bexpected_active_revision_id\x18\f \x01(\tR\x18expectedActiveRevisionId\"|\n" +
+	"\x1bexpected_active_revision_id\x18\f \x01(\tR\x18expectedActiveRevisionId\x12'\n" +
+	"\x0frestart_ordinal\x18\r \x01(\x04R\x0erestartOrdinal\"|\n" +
 	"\x0eImageReference\x12\x1e\n" +
 	"\n" +
 	"repository\x18\x01 \x01(\tR\n" +
@@ -2823,7 +2845,7 @@ const file_codename_agent_v1_work_proto_rawDesc = "" +
 	"revisionId\x12!\n" +
 	"\fplacement_id\x18\x04 \x01(\tR\vplacementId\x12\x1a\n" +
 	"\breplicas\x18\x05 \x01(\rR\breplicas\x12\x1c\n" +
-	"\tnamespace\x18\x06 \x01(\tR\tnamespace\"\x80\x02\n" +
+	"\tnamespace\x18\x06 \x01(\tR\tnamespace\"\xa9\x02\n" +
 	"\x0eRetireRevision\x12%\n" +
 	"\x0eapplication_id\x18\x01 \x01(\tR\rapplicationId\x12\x1d\n" +
 	"\n" +
@@ -2833,7 +2855,8 @@ const file_codename_agent_v1_work_proto_rawDesc = "" +
 	"\fplacement_id\x18\x04 \x01(\tR\vplacementId\x12\x12\n" +
 	"\x04slot\x18\x05 \x01(\rR\x04slot\x12\x1c\n" +
 	"\tnamespace\x18\x06 \x01(\tR\tnamespace\x122\n" +
-	"\x15drain_timeout_seconds\x18\a \x01(\rR\x13drainTimeoutSeconds\"\x96\x01\n" +
+	"\x15drain_timeout_seconds\x18\a \x01(\rR\x13drainTimeoutSeconds\x12'\n" +
+	"\x0frestart_ordinal\x18\b \x01(\x04R\x0erestartOrdinal\"\x96\x01\n" +
 	"\fEnsureVolume\x12\x19\n" +
 	"\bclaim_id\x18\x01 \x01(\tR\aclaimId\x12\x1d\n" +
 	"\n" +
@@ -2954,11 +2977,12 @@ const file_codename_agent_v1_work_proto_rawDesc = "" +
 	"\x17WORK_SCOPE_INSTALLATION\x10\x01\x12\x1b\n" +
 	"\x17WORK_SCOPE_ORGANIZATION\x10\x02\x12\x16\n" +
 	"\x12WORK_SCOPE_PROJECT\x10\x03\x12\x1a\n" +
-	"\x16WORK_SCOPE_ENVIRONMENT\x10\x04*\x90\x01\n" +
+	"\x16WORK_SCOPE_ENVIRONMENT\x10\x04*\xb7\x01\n" +
 	"\x17KubernetesRevisionStage\x12)\n" +
 	"%KUBERNETES_REVISION_STAGE_UNSPECIFIED\x10\x00\x12%\n" +
 	"!KUBERNETES_REVISION_STAGE_PREPARE\x10\x01\x12#\n" +
-	"\x1fKUBERNETES_REVISION_STAGE_SHIFT\x10\x02*P\n" +
+	"\x1fKUBERNETES_REVISION_STAGE_SHIFT\x10\x02\x12%\n" +
+	"!KUBERNETES_REVISION_STAGE_RESTART\x10\x03*P\n" +
 	"\tProbeKind\x12\x1a\n" +
 	"\x16PROBE_KIND_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fPROBE_KIND_HTTP\x10\x01\x12\x12\n" +

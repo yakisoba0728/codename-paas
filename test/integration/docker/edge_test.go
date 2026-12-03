@@ -94,7 +94,8 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 	waitEdgeMembership(t, ctx, path, second, true, 15*time.Second)
 
 	exerciseUplinkOutages(t, ctx, host, nodes, labs, replicas, request, intent.Hostname, path, second)
-	testControlPlaneRelocation(t, ctx, nodes, replicas, renderer, intent, path)
+	intent = testControlPlaneRelocation(t, ctx, nodes, replicas, renderer, intent, path)
+	testRestartThroughUplink(t, nodes[0], replicas[0], renderer, request, intent, path)
 }
 
 func startFixtureEdge(t *testing.T, ctx context.Context, host *client.Client, edgeName, networkID string) (string, netip.Addr) {
@@ -219,6 +220,85 @@ func exerciseUplinkOutages(t *testing.T, ctx context.Context, host *client.Clien
 	}
 	apply(t, nodes[1], failed)
 	waitEdgeMembership(t, ctx, path, second, true, 30*time.Second)
+}
+
+func testRestartThroughUplink(t *testing.T, n node, old runtime.ResolvedPlacement, renderer *traefik.Renderer, request traefik.Probe, intent runtime.RouteIntent, path string) {
+	t.Helper()
+	t.Run("CT-LC-06 probe through restart", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(n.ctx)
+		done := make(chan error, 1)
+		started := make(chan struct{})
+		go func() {
+			defer close(done)
+			for sent := false; ; sent = true {
+				response, err := request(ctx, intent.Hostname)
+				if ctx.Err() != nil {
+					return
+				}
+				if err != nil || response.StatusCode != 200 {
+					done <- fmt.Errorf("재시작 탐침 실패: %+v, %v", response, err)
+					return
+				}
+				if !sent {
+					close(started)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(20 * time.Millisecond):
+				}
+			}
+		}()
+		t.Cleanup(func() { cancel(); check(t, <-done) })
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatal(err)
+		}
+		oldID := containerID(ctx, n, old)
+		next := old
+		next.Resource.Generation++
+		next.Resource.Fence++
+		next.RestartOrdinal = 1
+		apply(t, n, next)
+		newID := containerID(ctx, n, next)
+		if newID == oldID {
+			t.Fatal("새 컨테이너가 생성되지 않음")
+		}
+		candidate := restartUplink(t, n, next)
+		updated := intent
+		updated.Resource.Generation++
+		updated.Resource.Fence++
+		updated.Backends = append([]runtime.ApprovedEndpoint(nil), intent.Backends...)
+		updated.Backends[0] = runtime.ApprovedEndpoint{Host: candidate.Addr().String(), Port: candidate.Port()}
+		must(renderer.ApplySigned(ctx, signedEdgeRoute(t, n.target, updated)))
+		waitEdgeMembership(t, ctx, path, candidate.String(), true, 15*time.Second)
+		old.Resource = next.Resource
+		retire := *old.Docker
+		old.Docker = &retire
+		old.Docker.Operation = runtime.DockerRetire
+		apply(t, n, old)
+		if _, err := n.engine.ContainerInspect(ctx, oldID, client.ContainerInspectOptions{}); err == nil {
+			t.Fatal("은퇴할 컨테이너가 남음")
+		}
+		next.Resource.Generation++
+		next.Resource.Fence++
+		apply(t, n, next)
+		if containerID(ctx, n, next) != newID {
+			t.Fatal("같은 순번의 수렴이 컨테이너를 교체함")
+		}
+	})
+}
+
+func restartUplink(t *testing.T, n node, next runtime.ResolvedPlacement) netip.AddrPort {
+	t.Helper()
+	for _, replica := range observe(t, n, next).Docker {
+		if replica.RestartOrdinal == next.RestartOrdinal && replica.Running && replica.Uplink.IsValid() {
+			return replica.Uplink
+		}
+	}
+	t.Fatal("재시작한 인스턴스의 uplink가 없습니다.")
+	return netip.AddrPort{}
 }
 
 func waitEdgeMembership(t *testing.T, ctx context.Context, path, endpoint string, included bool, limit time.Duration) {

@@ -1,6 +1,7 @@
 package release
 
 import (
+	"github.com/codename-dev/codename/internal/cp/rest/internal/representation"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -26,6 +27,6 @@ func operationView(row ports.ReleaseOperation) (server.Operation, error) {
 		body.Metadata.UpdatedAt = *row.FinishedAt
 	}
 	var err error
-	body.Metadata.ResourceVersion, err = version(body)
+	body.Metadata.ResourceVersion, err = representation.Version(body)
 	return body, err
 }
