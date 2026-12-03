@@ -88,7 +88,15 @@ for ((attempt=0; attempt<120; attempt++)); do
   fi
   sleep 1
 done
-(( attempt < 120 ))
+if (( attempt == 120 )); then
+  printf 'k3s API 준비 시간이 초과됐습니다. %s\n' "$listen" >&2
+  docker inspect --format '{{json .State}}' "$id" >&2 || true
+  docker logs --tail 100 "$id" >&2 || true
+  if [[ -s $KUBECONFIG ]]; then
+    kubectl --request-timeout=5s get node -o name >&2 || true
+  fi
+  exit 1
+fi
 kubectl wait "node/$name" --for=condition=Ready --timeout=90s
 if [[ -n ${CODENAME_K3S_IMAGE_ARCHIVE_DIR:-} ]]; then
   archives=$(realpath -e "$CODENAME_K3S_IMAGE_ARCHIVE_DIR")

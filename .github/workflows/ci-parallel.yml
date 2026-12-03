@@ -53,9 +53,13 @@ jobs:
           CI_PROFILE: ${{ inputs.profile }}
           CI_IR: ${{ inputs.ir }}
           CI_BASE: ${{ inputs.base }}
+          CI_FORCED_PUSH: ${{ github.event.forced }}
         run: |
           if [[ "$CI_IR" == auto ]]; then
             CI_IR=$(python3 -I scripts/ci/round-suites.py --highest)
+          fi
+          if [[ "$CI_FORCED_PUSH" == true && -n "$CI_BASE" ]] && ! git cat-file -e "${CI_BASE}^{commit}" 2>/dev/null; then
+            CI_BASE=$(git merge-base origin/main "$GITHUB_SHA")
           fi
           mkdir -p dist/ci-parallel
           export CI_TIMINGS_FILE=dist/ci-parallel/plan-timings.jsonl
