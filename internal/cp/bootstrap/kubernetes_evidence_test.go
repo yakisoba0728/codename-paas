@@ -121,8 +121,10 @@ func (lab *connectorLab) shift(operation byte, revision, expected work.ID, phase
 		revision: revision, expected: expected, phase: phase, code: code})
 }
 
-// former stores a shift the target's former connector identity was signed,
-// whose reports the key the signer certified for that identity verifies.
+// former stores an attempt of a shift the target's former connector identity
+// was signed, whose reports the key the signer certified for that identity
+// verifies. The ledger binds every attempt of a step to the one agent of its
+// step row, so a retry of that shift is another attempt of the former identity.
 func (lab *connectorLab) former(revision work.ID, phase string) *postgres.ConnectorIntent {
 	agent := restartEvidenceID(0x98)
 	lab.keys[connectorSigner{agent: agent, trust: 1, enrollment: 2}] = lab.keys[connectorSigner{agent: lab.step.Agent, trust: 1, enrollment: 2}]
@@ -280,11 +282,11 @@ func TestConnectorExpectedRevisionComesFromNodeReports(t *testing.T) {
 		}},
 		{name: "a retry in flight after the former connector rejected it holds", err: errcode.WORK002, build: func(lab *connectorLab) {
 			lab.former(first, rejected)
-			lab.shift(0x11, first, work.ID{}, unanswered, "")
+			lab.former(first, unanswered)
 		}},
 		{name: "a retry in flight after the former connector completed it holds", err: errcode.WORK002, build: func(lab *connectorLab) {
 			lab.former(first, completed)
-			lab.shift(0x11, first, work.ID{}, unanswered, "")
+			lab.former(first, unanswered)
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -416,7 +418,7 @@ func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 		}},
 		{name: "a retry in flight after the former connector rejected it holds despite the observation", err: errcode.WORK002, build: func(lab *connectorLab) {
 			lab.former(first, rejected)
-			lab.shift(0x11, first, work.ID{}, unanswered, "")
+			lab.former(first, unanswered)
 			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
 		}},
 		{name: "reports of the latest sequence naming different revisions hold", err: errcode.RUN002, build: func(lab *connectorLab) {
