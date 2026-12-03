@@ -9,6 +9,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/registry"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -28,14 +29,7 @@ func workerRegistryInspector(store *postgres.Store, installation work.ID, curren
 			return nil, cpipc.ErrUnavailable
 		}
 		err = store.WithRegistryPullMaterial(ctx, installation, in, func(material postgres.RegistryPullMaterial) error {
-			client, err := registry.New(material.Origin, material.Repository, egress.Scoped(outbound, false))
-			if err != nil {
-				return cpipc.ErrDenied
-			}
-			// The version is an organization credential even though the inspected app is environment-scoped.
-			scope := in.Scope
-			scope.ProjectID, scope.EnvironmentID = work.ID{}, work.ID{}
-			return keys.WithRegistryPull(scope, material.Version, material.Payload, func(value secretvalue.Value) error {
+			return useRegistryPull(in.Scope, material, keys, outbound, func(client *registry.Client, value secretvalue.Value) error {
 				platforms, err = client.Platforms(ctx, in.Digest, value)
 				return err
 			})
@@ -49,6 +43,19 @@ func workerRegistryInspector(store *postgres.Store, installation work.ID, curren
 			return nil, cpipc.ErrDenied
 		}
 	}
+}
+
+func useRegistryPull(scope model.ScopeRef, material postgres.RegistryPullMaterial, keys *secrets.StorageKeyring,
+	outbound ports.Egress, use func(*registry.Client, secretvalue.Value) error) error {
+	client, err := registry.New(material.Origin, material.Repository, egress.Scoped(outbound, false))
+	if err != nil {
+		return err
+	}
+	// The credential belongs to the organization even when the app is environment-scoped.
+	scope.ProjectID, scope.EnvironmentID = work.ID{}, work.ID{}
+	return keys.WithRegistryPull(scope, material.Version, material.Payload, func(value secretvalue.Value) error {
+		return use(client, value)
+	})
 }
 
 func registryInspectionEndpoint(peerVariable, fallbackVariable string) (cpipc.Endpoint, error) {

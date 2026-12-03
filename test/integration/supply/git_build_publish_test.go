@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -91,7 +92,7 @@ func TestApprovedGitBuildPublishesPinnedOCI(t *testing.T) {
 	}
 	assertEmpty(t, artifacts)
 	job.Source.Git, job.Source.Image = nil, reported.Digest
-	checkDistributionOCIProof(t, ctx, registryClient, job)
+	checkDistributionOCIProof(t, ctx, distributionTransport(t, server), registryClient, job)
 }
 
 func TestAgentRepositoryTokenBuildPublishesReceiptDigest(t *testing.T) {
@@ -142,7 +143,9 @@ func TestAgentRepositoryTokenBuildPublishesReceiptDigest(t *testing.T) {
 	assertEmpty(t, artifacts)
 }
 
-func checkDistributionOCIProof(t *testing.T, ctx context.Context, client *registry.Client, job ports.SupplyJob) {
+type approvalRegistryCall = func(context.Context, string, string, string, map[string][]string, []byte) (int, map[string][]string, []byte, error)
+
+func checkDistributionOCIProof(t *testing.T, ctx context.Context, send approvalRegistryCall, client *registry.Client, job ports.SupplyJob) {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(nil)
 	requireNoError(t, err)
@@ -150,23 +153,78 @@ func checkDistributionOCIProof(t *testing.T, ctx context.Context, client *regist
 	verify := attestation.OCIKeys(func(org, registry work.ID, generation work.Generation) (ed25519.PublicKey, bool) {
 		return public, org == job.Ref.Organization && registry == job.Source.Registry && generation == job.Source.RegistryGeneration
 	})
-	proof, err := attestation.VerifyPinned(ctx, client, job, secretvalue.Value{}, func(_ context.Context, image registry.PinnedImage) (ports.OCIApproval, error) {
-		if image.Digest != job.Source.Image {
-			t.Fatal("registry resolved a digest other than the approved build")
-		}
-		approval := ports.OCIApproval{Platforms: []string{"linux/amd64"}}
-		message, err := attestation.OCIApprovalMessage(job, approval.Platforms)
-		if err != nil {
-			return ports.OCIApproval{}, err
-		}
-		approval.Signature = ed25519.Sign(private, message)
-		return approval, nil
-	})
+	approval := ports.OCIApproval{Platforms: []string{"linux/amd64"}}
+	message, err := attestation.OCIApprovalMessage(job, approval.Platforms)
 	requireNoError(t, err)
-	requireNoError(t, verify.VerifyOCI(job, proof))
+	approval.Signature = ed25519.Sign(private, message)
+	publishFixtureApproval(t, ctx, send, client, job.Source.Image, approval)
+	proof, err := attestation.ReadApproval(ctx, client, job, secretvalue.Value{}, verify)
+	requireNoError(t, err)
+	if !bytes.Equal(proof.Signature, approval.Signature) {
+		t.Fatal("registry referrer did not preserve the original signature")
+	}
 	job.Source.Image[0] ^= 1
 	if err := verify.VerifyOCI(job, proof); err == nil {
 		t.Fatal("signature for another digest was accepted")
+	}
+}
+
+func publishFixtureApproval(t *testing.T, ctx context.Context, send approvalRegistryCall, client *registry.Client,
+	image work.Digest, approval ports.OCIApproval) {
+	t.Helper()
+	const (
+		imageType = "application/vnd.oci.image.manifest.v1+json"
+		indexType = "application/vnd.oci.image.index.v1+json"
+	)
+	encode := func(value any) []byte {
+		raw, err := json.Marshal(value)
+		requireNoError(t, err)
+		return raw
+	}
+	request := func(method, address, mediaType string, raw []byte, want int) http.Header {
+		t.Helper()
+		status, headers, response, err := send(ctx, address, method, address, http.Header{"Content-Type": {mediaType}}, raw)
+		requireNoError(t, err)
+		if status != want {
+			t.Fatalf("registry fixture %s returned %d: %s", method, status, response)
+		}
+		return http.Header(headers)
+	}
+	manifests := client.ManifestEndpoint()
+	base := strings.TrimSuffix(manifests, "/manifests")
+	config := []byte("{}")
+	configDigest := "sha256:" + work.Digest(sha256.Sum256(config)).String()
+	headers := request("POST", base+"/blobs/uploads/", "application/octet-stream", nil, http.StatusAccepted)
+	location := headers.Get("Location")
+	if !strings.HasPrefix(location, "/v2/fixture/gc/blobs/uploads/") {
+		t.Fatal("registry fixture did not return a repository-local upload")
+	}
+	origin, _, _ := strings.Cut(base, "/v2/")
+	separator := "?"
+	if strings.Contains(location, "?") {
+		separator = "&"
+	}
+	request("PUT", origin+location+separator+"digest="+configDigest, "application/octet-stream", config, http.StatusCreated)
+	raw, err := client.ReadPinnedManifest(ctx, image, secretvalue.Value{})
+	requireNoError(t, err)
+	var subject struct{ MediaType string }
+	requireNoError(t, json.Unmarshal(raw, &subject))
+	subjectDigest := "sha256:" + image.String()
+	artifact := encode(map[string]any{
+		"schemaVersion": 2, "mediaType": imageType, "artifactType": attestation.OCIArtifactType,
+		"config": map[string]any{"mediaType": "application/vnd.oci.empty.v1+json", "digest": configDigest, "size": len(config)},
+		"layers": []any{}, "subject": map[string]any{"digest": subjectDigest, "mediaType": subject.MediaType, "size": len(raw)},
+		"annotations": map[string]string{attestation.OCIAnnotation: string(encode(approval))},
+	})
+	artifactDigest := "sha256:" + work.Digest(sha256.Sum256(artifact)).String()
+	headers = request("PUT", manifests+"/"+artifactDigest, imageType, artifact, http.StatusCreated)
+	if headers.Get("OCI-Subject") == "" {
+		index := encode(map[string]any{
+			"schemaVersion": 2, "mediaType": indexType, "manifests": []any{
+				map[string]any{"mediaType": imageType, "artifactType": attestation.OCIArtifactType, "digest": artifactDigest, "size": len(artifact)},
+			},
+		})
+		request("PUT", manifests+"/sha256-"+image.String(), indexType, index, http.StatusCreated)
 	}
 }
 

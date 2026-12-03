@@ -18,6 +18,7 @@ type productWorkerServices struct {
 	backupProbe     *cpipc.Endpoint
 	backupExecutor  string
 	connectorSigner cpipc.Endpoint
+	oci             *productOCISupply
 }
 
 func (c productConfig) configuredProductWorker(dsn string) (WorkerConfig, productWorkerServices, error) {
@@ -48,7 +49,10 @@ func (c productConfig) configuredProductWorker(dsn string) (WorkerConfig, produc
 		}
 		*item.target = endpoint
 	}
-	err := services.configureEdge(&cfg, c.EdgeRelay)
+	if err := services.configureEdge(&cfg, c.EdgeRelay); err != nil {
+		return cfg, services, err
+	}
+	err := c.configureOCISupply(&cfg, &services)
 	return cfg, services, err
 }
 

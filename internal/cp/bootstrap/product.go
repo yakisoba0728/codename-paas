@@ -39,6 +39,7 @@ type productConfig struct {
 	WorkerPrincipal                           work.ID
 	CheckpointReplication                     *bool
 	GitHub                                    *productGitHubConfig
+	SupplyIntake                              *cpipc.Endpoint
 	RegistryGC                                *productRegistryConfig
 	ReleaseRollouts                           bool
 	WorkerSocket, GatewaySocket               cpipc.Endpoint

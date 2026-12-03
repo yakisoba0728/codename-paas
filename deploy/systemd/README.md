@@ -25,6 +25,17 @@
 - 커넥터 토큰은 등록 키에 봉인해 전달한다. 에이전트는 서명과 터널·노드 결속을 검증한 뒤 같은 사용자로 실행한 에이전트 하위 프로세스의 표준 입력으로 토큰을 전달한다. 하위 프로세스는 `0700` tmpfs 디렉터리에 버전별 파일을 쓰고, 에이전트는 읽기 전용 마운트와 로그 드라이버 `none`으로 커넥터를 시작한다. 에지가 다시 연결되면 worker는 현재 연결된 세대의 토큰을 새 세션에 다시 봉인한다.
 
 
+## 외부 CI의 OCI digest 배포
+
+API에 `CODENAME_SUPPLY_INTAKE=1`, `CODENAME_GITHUB_INTAKE_SOCKET`, `CODENAME_GITHUB_WORKER_UID`를 지정한다. worker 역할 JSON에는 같은 소켓의 `SupplyIntake` 객체를 넣고 `PeerUID`를 API 서비스 UID로 지정한다. GitHub도 쓰는 설치에서는 기존 `GitHub.Intake`를 공유할 수 있다. 두 객체를 지정하면 경로와 UID가 같아야 한다.
+
+API와 worker 각각의 환경에 `CODENAME_OCI_TRUST_KEYS_FILE`을 지정한다. 파일에는 `Organization`, `Registry`, `Generation`, `PublicKey` 객체 배열을 둔다. 조직·레지스트리 ID는 UUID, 세대는 양의 정수, 공개 키는 32바이트 Ed25519 키의 표준 Base64다. 각 서비스 사용자가 읽을 수 있는 개별 `0600` 파일에 같은 키를 배치한다. 개인 키는 외부 CI에서 관리한다. 비공개 레지스트리에는 등록된 읽기 자격을 사용한다.
+
+1. 외부 CI는 승인된 저장소에 이미지를 올린 뒤 이미지 digest와 플랫폼을 확인한다.
+2. Ed25519로 `codename/registry-image/v1`과 NUL 한 바이트 뒤에 붙인 압축 JSON을 서명한다. JSON 키 순서는 `Organization`, `Registry`, `Generation`, `Repository`, `Digest`, `Platforms`다. `Repository`는 승인된 전체 HTTPS 저장소, `Digest`는 SHA-256의 32바이트 정수 배열, `Platforms`는 사전순 문자열 배열이다. 정확한 인코딩은 `attestation.OCIApprovalMessage`를 따른다.
+3. 같은 저장소에 이미지 digest를 `subject`로 하는 OCI 이미지 매니페스트를 첨부한다. `artifactType`은 `application/vnd.codename.oci-approval.v1+json`이다. `example.codename.oci-approval.v1` annotation 값에는 `Platforms` 배열과 `Signature` 문자열을 담은 JSON을 넣는다. 서명은 64바이트의 표준 Base64다. 같은 digest에 이 형식의 승인 산출물은 하나만 유지한다.
+4. 외부 CI의 기존 아티팩트 제출과 digest 배포 계획을 실행한다. worker는 OCI Referrers API와 표준 호환 인덱스를 사용해 산출물을 찾고 이미지와 승인 매니페스트를 digest로 읽는다. worker가 확인한 원래 서명을 API가 같은 조직·레지스트리·세대의 키로 다시 검증한 뒤 리비전을 확정한다.
+
 ## 호스트 업그레이드
 
 설치 도구가 배포 저장소의 HTTPS URL과 최초 TUF root 파일의 SHA-256을 별도로 확인한 뒤, root 소유의 `/etc/codename/upgrade.json`을 준비한다. 설치에 맞는 네이티브 훅, 고정한 goose, 운영용 DB 자격이 준비되면 다음 구성을 사용할 수 있다.
