@@ -5,8 +5,14 @@ package queue_test
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	osexec "os/exec"
+	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -17,6 +23,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
@@ -64,14 +71,39 @@ func TestUPINV06UpgradeFenceHoldsOnce(t *testing.T) {
 	first := upgrade.Audit{ID: ports.ID{6: 0x40, 8: 0x80, 15: 2}, Action: upgrade.Started, Version: "v1.1.0", Stage: "backup"}
 	second := first
 	second.ID[15] = 3
-	must(t, fence.Begin(f.ctx, first, false))
-	expect(t, fence.Begin(f.ctx, second, false), postgres.ErrUpgradeFence)
-	must(t, fence.Finish(f.ctx, first, false))
-	expect(t, fence.Finish(f.ctx, first, false), postgres.ErrUpgradeFence)
+	var committed []uint64
+	durable := func(xact uint64) error {
+		committed = append(committed, xact)
+		return nil
+	}
+	must(t, fence.Begin(f.ctx, first, false, durable))
+	expect(t, fence.Begin(f.ctx, second, false, durable), postgres.ErrUpgradeFence)
+	must(t, fence.Finish(f.ctx, first, false, durable))
+	expect(t, fence.Finish(f.ctx, first, false, durable), postgres.ErrUpgradeFence)
 	for _, lock := range []string{"restore_locked = true", "issuance_lock_reason = 'cp-history-regressed'"} {
 		exec(t, f.ctx, f.admin, "UPDATE installations SET "+lock+" WHERE id=$1", installation.String())
-		expect(t, fence.Begin(f.ctx, second, false), postgres.ErrUpgradeFence)
+		expect(t, fence.Begin(f.ctx, second, false, durable), postgres.ErrUpgradeFence)
 		exec(t, f.ctx, f.admin, "UPDATE installations SET restore_locked = false, issuance_lock_reason = NULL WHERE id=$1", installation.String())
+	}
+	// R6DRO-001: PostgreSQL reports the recorded fence transaction while it
+	// is open, after a failed record rolled it back, and after it committed.
+	// An ID that this cluster has not assigned reads as aborted.
+	var open uint64
+	expect(t, fence.Begin(f.ctx, second, false, func(xact uint64) error {
+		open = xact
+		status, err := fence.Transaction(f.ctx, xact)
+		if err != nil || status != upgrade.TransactionInProgress {
+			return errors.Join(errors.New("the open fence transaction is not in progress"), err)
+		}
+		return errInjectedDDL
+	}), errInjectedDDL)
+	for xact, want := range map[uint64]upgrade.TransactionStatus{
+		committed[0]: upgrade.TransactionCommitted, committed[1]: upgrade.TransactionCommitted,
+		open: upgrade.TransactionAborted, open + 1<<32: upgrade.TransactionAborted,
+	} {
+		if status, err := fence.Transaction(f.ctx, xact); err != nil || status != want {
+			t.Fatalf("transaction %d: %q %v; want %q", xact, status, err, want)
+		}
 	}
 	if locked, err := fence.Locked(f.ctx); err != nil || locked {
 		t.Fatalf("refused fence changes left a hold: %v %v", locked, err)
@@ -132,10 +164,141 @@ func workloadProbe(t *testing.T) func() {
 
 var errInjectedDDL = errors.New("expand interrupted")
 
+func TestMain(m *testing.M) {
+	if point := os.Getenv("CN_UPGRADE_DRIVER"); point != "" {
+		os.Exit(driveUpgrade(point))
+	}
+	os.Exit(m.Run())
+}
+
+// R6DRO-001 on the production SQL fence: a driver process is killed while it
+// commits the terminal event of a partial expand, after the audit row but
+// before the attempt record (insert), after the durable record before COMMIT
+// (record) and after COMMIT before the journal is settled (commit). The next
+// run closes each attempt with exactly one terminal event.
+func TestUPINV06TerminalAuditOnce(t *testing.T) {
+	f := setup(t, "river")
+	store, err := postgres.Open(f.ctx, f.dsns["recovery"], postgres.Recovery, 2)
+	must(t, err)
+	defer store.Close()
+	fence := upgrade.DatabaseFence{Store: store, Installation: installation}
+	release := fixtureRelease{update.Release{Version: "v1.1.0", MinSafeVersion: installed, CompatibleUntil: time.Now().Add(time.Hour)}}
+	migrator := rawPool(t, f.ctx, f.dsns["migrator"], "migrator")
+	for _, point := range []string{"insert", "record", "commit"} {
+		dir := t.TempDir()
+		must(t, os.Chmod(dir, 0o700))
+		journal := filepath.Join(dir, "transition.json")
+		driver := osexec.CommandContext(f.ctx, os.Args[0], "-test.run=^$")
+		driver.Env = append(os.Environ(), "CN_UPGRADE_DRIVER="+point, "CN_UPGRADE_JOURNAL="+journal,
+			"CN_UPGRADE_RECOVERY_DSN="+f.dsns["recovery"], "CN_UPGRADE_MIGRATOR_DSN="+f.dsns["migrator"])
+		var exit *osexec.ExitError
+		if output, err := driver.CombinedOutput(); !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+			t.Fatalf("%s: the driver was not killed: %v %s", point, err, output)
+		}
+		run := upgrade.Coordinator{Host: &fileHost{upgradeHost: &upgradeHost{active: installed, migrator: migrator}, path: journal},
+			Fence: fence, Now: time.Now}
+		err := run.Apply(f.ctx, release, false)
+		for deadline := time.Now().Add(10 * time.Second); errors.Is(err, upgrade.ErrInProgress) && time.Now().Before(deadline); {
+			time.Sleep(50 * time.Millisecond)
+			err = run.Apply(f.ctx, release, false)
+		}
+		expect(t, err, upgrade.ErrLocked)
+		must(t, run.Revert(f.ctx, release))
+	}
+	rows, err := f.admin.Query(f.ctx, `SELECT request_id::text, action FROM installation_audit
+		WHERE installation_id=$1 AND action LIKE 'example.codename.upgrade.%' ORDER BY id`, installation.String())
+	must(t, err)
+	events, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Request, Action string }])
+	must(t, err)
+	attempts := map[string][2]int{}
+	for _, event := range events {
+		counts := attempts[event.Request]
+		if event.Action == upgrade.Started {
+			counts[0]++
+		} else {
+			counts[1]++
+		}
+		attempts[event.Request] = counts
+	}
+	if len(attempts) != 6 {
+		t.Fatalf("attempts: %v", attempts)
+	}
+	for request, counts := range attempts {
+		if counts != [2]int{1, 1} {
+			t.Fatalf("attempt %s has %d start and %d terminal audit rows", request, counts[0], counts[1])
+		}
+	}
+}
+
+// driveUpgrade applies a partial expand and kills itself at point while the
+// terminal event commits.
+func driveUpgrade(point string) int {
+	ctx := context.Background()
+	store, err := postgres.Open(ctx, os.Getenv("CN_UPGRADE_RECOVERY_DSN"), postgres.Recovery, 2)
+	if err != nil {
+		return 2
+	}
+	config, err := pgxpool.ParseConfig(os.Getenv("CN_UPGRADE_MIGRATOR_DSN"))
+	if err != nil {
+		return 2
+	}
+	config.ConnConfig.RuntimeParams["role"] = "codename_migrator"
+	config.ConnConfig.RuntimeParams["search_path"] = "codename,pg_catalog"
+	migrator, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return 2
+	}
+	host := &fileHost{upgradeHost: &upgradeHost{active: installed, migrator: migrator}, path: os.Getenv("CN_UPGRADE_JOURNAL"), kill: point}
+	run := upgrade.Coordinator{Host: host, Fence: upgrade.DatabaseFence{Store: store, Installation: installation}, Now: time.Now}
+	release := fixtureRelease{update.Release{Version: "v1.1.0", MinSafeVersion: installed, CompatibleUntil: time.Now().Add(time.Hour)}}
+	fmt.Fprintln(os.Stderr, run.Apply(ctx, release, false))
+	return 3
+}
+
+// fileHost keeps upgradeHost's journal in a file that outlives a killed
+// driver, which dies at kill while the terminal event commits.
+type fileHost struct {
+	*upgradeHost
+	path, kill string
+}
+
+func (h *fileHost) Load() (upgrade.Journal, error) {
+	raw, err := os.ReadFile(h.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return upgrade.Journal{Current: installed}, nil
+	}
+	var j upgrade.Journal
+	if err == nil {
+		err = json.Unmarshal(raw, &j)
+	}
+	return j, err
+}
+
+func (h *fileHost) Save(j upgrade.Journal) error {
+	recorded := j.Attempt.FinishXact != 0
+	if (h.kill == "insert" && recorded) || (h.kill == "commit" && j.Attempt == (upgrade.Attempt{})) {
+		die()
+	}
+	raw, err := json.Marshal(j)
+	if err == nil {
+		err = update.WriteFile(h.path, raw, 0o600)
+	}
+	if h.kill == "record" && recorded {
+		die()
+	}
+	return err
+}
+
+func die() {
+	_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+	select {}
+}
+
 // upgradeHost applies part of an expand through the migrator role and then
 // fails, so that the prior binary must keep working on the expanded schema.
 type upgradeHost struct {
 	active   string
+	staged   []byte
 	journal  upgrade.Journal
 	migrator *pgxpool.Pool
 }
@@ -145,8 +308,9 @@ func (h *upgradeHost) Activate(data []byte) error                 { h.active = s
 func (h *upgradeHost) Load() (upgrade.Journal, error)             { return h.journal, nil }
 func (h *upgradeHost) Save(value upgrade.Journal) error           { h.journal = value; return nil }
 func (h *upgradeHost) Step(context.Context, string, string) error { return nil }
-func (h *upgradeHost) Expand(ctx context.Context, version string, binary []byte) error {
-	if string(binary) != version {
+func (h *upgradeHost) Stage(binary []byte) error                  { h.staged = binary; return nil }
+func (h *upgradeHost) Expand(ctx context.Context, target upgrade.Target) error {
+	if sha256.Sum256(h.staged) != target.Digest {
 		return errors.New("expand outside the verified candidate")
 	}
 	if _, err := h.migrator.Exec(ctx, "ALTER TABLE operations ADD COLUMN IF NOT EXISTS upgrade_probe integer"); err != nil {

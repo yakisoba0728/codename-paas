@@ -70,9 +70,13 @@ func TestUPF09KeylessVerifierArgv(t *testing.T) {
 		t.Fatal(err)
 	}
 	cosign := installExecutable(t, exe, "cosign")
+	trusted := filepath.Join(privateDir(t), "sigstore-trusted-root.json")
+	if err := os.WriteFile(trusted, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	policy := KeylessPolicy{
 		Executable: cosign, Identity: "https://github.com/codename-dev/codename/.github/workflows/release.yml@refs/heads/main",
-		Issuer: "https://token.actions.githubusercontent.com", TrustedRoot: "/etc/codename/sigstore-trusted-root.json",
+		Issuer: "https://token.actions.githubusercontent.com", TrustedRoot: trusted,
 	}
 	verify, err := policy.verifier()
 	if err != nil {
@@ -103,6 +107,18 @@ func TestUPF09KeylessVerifierArgv(t *testing.T) {
 	if err := verify(t.Context(), "binary", "/state/verify/binary.sigstore.json"); !errors.Is(err, execargv.ErrArgs) {
 		t.Fatalf("relative artifact path: %v", err)
 	}
+	if err := os.Remove(filepath.Join(filepath.Dir(cosign), "call.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(trusted, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := verify(t.Context(), "/state/verify/binary", "/state/verify/binary.sigstore.json"); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("writable trusted root: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(cosign), "call.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cosign ran with an unsafe trusted root: %v", err)
+	}
 	for name, change := range map[string]func(*KeylessPolicy){
 		"no-identity":           func(p *KeylessPolicy) { p.Identity = "" },
 		"no-issuer":             func(p *KeylessPolicy) { p.Issuer = "" },
@@ -130,9 +146,17 @@ func TestUPF09RealCosign(t *testing.T) {
 		t.Fatal(err)
 	}
 	artifact, bundle := filepath.Join(data, "cosign_checksums.txt"), filepath.Join(data, "cosign_checksums.txt.sigstore.json")
+	root, err := os.ReadFile("testdata/sigstore/trusted_root.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := filepath.Join(privateDir(t), "trusted_root.json")
+	if err := os.WriteFile(trusted, root, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	policy := KeylessPolicy{
 		Executable: installExecutable(t, source, "cosign"), Identity: "keyless@projectsigstore.iam.gserviceaccount.com",
-		Issuer: "https://accounts.google.com", TrustedRoot: filepath.Join(data, "trusted_root.json"),
+		Issuer: "https://accounts.google.com", TrustedRoot: trusted,
 	}
 	check := func(policy KeylessPolicy, artifact string) error {
 		verify, err := policy.verifier()

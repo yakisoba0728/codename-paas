@@ -150,6 +150,7 @@ const (
 	AccessStatusWriteLockReasonCpHistoryRegressed AccessStatusWriteLockReason = "cp-history-regressed"
 	AccessStatusWriteLockReasonRestore            AccessStatusWriteLockReason = "restore"
 	AccessStatusWriteLockReasonUpgradeFailed      AccessStatusWriteLockReason = "upgrade-failed"
+	AccessStatusWriteLockReasonUpgradeInProgress  AccessStatusWriteLockReason = "upgrade-in-progress"
 )
 
 // Valid indicates whether the value is a known member of the AccessStatusWriteLockReason enum.
@@ -160,6 +161,8 @@ func (e AccessStatusWriteLockReason) Valid() bool {
 	case AccessStatusWriteLockReasonRestore:
 		return true
 	case AccessStatusWriteLockReasonUpgradeFailed:
+		return true
+	case AccessStatusWriteLockReasonUpgradeInProgress:
 		return true
 	default:
 		return false
@@ -2876,8 +2879,10 @@ type APIVersion string
 
 // AccessStatus defines model for AccessStatus.
 type AccessStatus struct {
-	AccessProfile            AccessStatusAccessProfile            `json:"accessProfile"`
-	AdminMfaConfigured       bool                                 `json:"adminMfaConfigured"`
+	AccessProfile      AccessStatusAccessProfile `json:"accessProfile"`
+	AdminMfaConfigured bool                      `json:"adminMfaConfigured"`
+
+	// AvailableVersion root 업그레이드 도구가 검증한 새 버전이다. 인가와 별개인 알림이며 minSafeVersion과 함께 표시하거나 두 값을 모두 생략한다.
 	AvailableVersion         *string                              `json:"availableVersion,omitempty"`
 	DrEvidenceConfigured     *bool                                `json:"drEvidenceConfigured,omitempty"`
 	IsolationProfile         AccessStatusIsolationProfile         `json:"isolationProfile"`
@@ -2886,16 +2891,20 @@ type AccessStatus struct {
 	LoginRateLimitEnabled    bool                                 `json:"loginRateLimitEnabled"`
 	ManagementOrigin         string                               `json:"managementOrigin"`
 	ManagementTlsTermination AccessStatusManagementTlsTermination `json:"managementTlsTermination"`
-	MinSafeVersion           *string                              `json:"minSafeVersion,omitempty"`
-	OpenTailnetAccepted      *bool                                `json:"openTailnetAccepted,omitempty"`
-	PublicExposure           bool                                 `json:"publicExposure"`
+
+	// MinSafeVersion root 업그레이드 도구가 검증한 최소 안전 버전이다. 인가와 별개인 알림이며 availableVersion과 함께 표시하거나 두 값을 모두 생략한다.
+	MinSafeVersion      *string `json:"minSafeVersion,omitempty"`
+	OpenTailnetAccepted *bool   `json:"openTailnetAccepted,omitempty"`
+	PublicExposure      bool    `json:"publicExposure"`
 
 	// Recovery 기록된 설치 복구의 원인·단계·비상 여부.
 	Recovery      *RecoveryStatus `json:"recovery,omitempty"`
 	RestoreLocked *bool           `json:"restoreLocked,omitempty"`
 
 	// TailnetJoinAvailable 이 설치가 issueTailnetJoin을 제공하면 참이다. 없으면 거짓으로 본다. 인가 근거가 아니다.
-	TailnetJoinAvailable *bool                        `json:"tailnetJoinAvailable,omitempty"`
+	TailnetJoinAvailable *bool `json:"tailnetJoinAvailable,omitempty"`
+
+	// UpgradeFailureLocked 업그레이드 실패 잠금일 때 참이다. 진행 중 보류는 writeLockReason의 upgrade-in-progress로 표시한다.
 	UpgradeFailureLocked *bool                        `json:"upgradeFailureLocked,omitempty"`
 	WriteLockReason      *AccessStatusWriteLockReason `json:"writeLockReason,omitempty"`
 }

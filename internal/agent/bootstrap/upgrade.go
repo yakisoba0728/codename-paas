@@ -47,7 +47,7 @@ func runAgentUpgrade(ctx context.Context, args []string, output io.Writer) int {
 		_, _ = fmt.Fprintln(output, agentUpgradeUsage+" (root required)")
 		return 2
 	}
-	if err := applyAgentUpgrade(ctx, options); err != nil {
+	if err := applyAgentUpgrade(ctx, options, output); err != nil {
 		_, _ = fmt.Fprintln(output, "agent upgrade:", err)
 		return 1
 	}
@@ -83,7 +83,7 @@ func readAgentArgs(args []string) (agentArgs, error) {
 	return agentArgs{pin: &update.Pin{Version: *version, BinarySHA256: binary, TargetsSHA256: targets}}, nil
 }
 
-func applyAgentUpgrade(ctx context.Context, options agentArgs) error {
+func applyAgentUpgrade(ctx context.Context, options agentArgs, output io.Writer) error {
 	cfg, err := readAgentUpgradeConfig()
 	if err != nil {
 		return err
@@ -94,13 +94,13 @@ func applyAgentUpgrade(ctx context.Context, options agentArgs) error {
 	}
 	defer unlock()
 	if options.resetFloor {
-		return update.ResetFloor(agentState)
+		return update.ResetFloor(agentState, output)
 	}
 	current, err := readAgentVersion(cfg.InstalledVersion)
 	if err != nil {
 		return err
 	}
-	run, err := agentUpdater(cfg)
+	run, err := agentUpdater(cfg, output)
 	if err != nil {
 		return err
 	}
@@ -140,12 +140,12 @@ func readAgentVersion(initial string) (string, error) {
 	return strings.TrimSpace(string(raw)), err
 }
 
-func agentUpdater(cfg agentUpgradeConfig) (executor.AgentUpgrade, error) {
+func agentUpdater(cfg agentUpgradeConfig, notice io.Writer) (executor.AgentUpgrade, error) {
 	fetch, err := egress.Downloads(egress.New(), cfg.Repository.Repository)
 	if err != nil {
 		return executor.AgentUpgrade{}, err
 	}
-	repo, err := update.NewRepository(cfg.Repository, fetch)
+	repo, err := update.NewRepository(cfg.Repository, fetch, notice)
 	if err != nil {
 		return executor.AgentUpgrade{}, err
 	}

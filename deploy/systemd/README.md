@@ -27,7 +27,7 @@
 
 ## 호스트 업그레이드
 
-설치 도구가 배포 저장소의 HTTPS URL과 최초 TUF root 파일의 SHA-256을 별도로 확인한 뒤, root 소유의 `/etc/codename/upgrade.json`을 준비한다. 설치에 맞는 네이티브 훅과 운영용 DB 자격이 준비되면 다음 구성을 사용할 수 있다.
+설치 도구가 배포 저장소의 HTTPS URL과 최초 TUF root 파일의 SHA-256을 별도로 확인한 뒤, root 소유의 `/etc/codename/upgrade.json`을 준비한다. 설치에 맞는 네이티브 훅, 고정한 goose, 운영용 DB 자격이 준비되면 다음 구성을 사용할 수 있다.
 
 ```json
 {
@@ -38,35 +38,45 @@
     "channel": "stable",
     "keyless": {
       "executable": "/usr/local/bin/cosign",
-      "identity": "<승인된 릴리스 워크플로의 인증서 신원>",
+      "identity": "https://github.com/<조직>/<저장소>/.github/workflows/release.yml@refs/heads/<보호 릴리스 브랜치>",
       "issuer": "https://token.actions.githubusercontent.com",
       "trustedRoot": "/etc/codename/sigstore-trusted-root.json"
     }
   },
   "installedVersion": "v0.1.0",
   "hook": "/usr/local/libexec/codename-upgrade",
+  "migration": {
+    "goose": "/usr/local/libexec/codename/goose",
+    "databaseDsnFile": "/etc/codename/migrator.dsn"
+  },
   "auto": false
 }
 ```
 
 - `codename-server upgrade`는 설치 호스트에서 실행한다. `/etc/codename/upgrade.env`의 `CODENAME_INSTALLATION_ID`와 `CODENAME_RECOVERY_DATABASE_DSN_FILE`은 로컬 복구 역할 자격을 지정한다. 수동 실행에서도 같은 환경을 사용한다.
-- `keyless.identity`는 서명 인증서의 신원과 정확히 같아야 한다. GitHub Actions라면 `https://github.com/<조직>/<저장소>/.github/workflows/<워크플로>.yml@refs/heads/<브랜치>` 형식이므로, 릴리스는 고정 브랜치에서 서명한다. 태그 ref로 서명하면 릴리스마다 신원이 바뀌어 검증에 실패한다.
+- `keyless.identity`와 `keyless.issuer`는 서명 인증서의 신원·OIDC 발급자와 정확히 같아야 하며 정규식은 쓰지 않는다. 신원은 보호 릴리스 브랜치의 `release.yml`(`https://github.com/<조직>/<저장소>/.github/workflows/release.yml@refs/heads/<보호 릴리스 브랜치>`)이고, 릴리스 워크플로는 그 브랜치에서 `workflow_dispatch`로만 실행해 서명한다(nightly만 `schedule`을 더한다). 태그 ref로 서명하면 릴리스마다 신원이 바뀌어 검증에 실패한다.
 - 저장소 요청은 `Egress`를 거쳐 `repository`의 HTTPS 호스트·경로 범위 안에서만 공개 주소로 연결한다. 리디렉션과 프록시를 쓰지 않으므로 미러도 같은 조건을 지켜야 한다. 바이너리를 바꿀 폴더와 상태 폴더는 root나 실행 사용자만 바꿀 수 있어야 한다.
-- 훅은 root 소유 네이티브 실행 파일이다. `preflight`·`backup`·`health`는 단계 이름과 대상 릴리스 버전을, `expand`는 `expand <버전> <후보 경로> <SHA-256>`을 인수로 받는다. `preflight`는 시간·디스크·호환성을 점검한다. `backup`은 검증한 전체 설치 백업이 확보된 뒤 성공한다. 후보 경로는 상태 폴더 안의 `candidate`이고, TUF와 keyless 검증을 마친 후보 바이너리(0500)가 훅이 끝날 때까지 놓인다. `expand`는 그 파일의 digest가 인수와 같을 때만 해당 버전의 재시도 가능한 호환 DDL을 실행한다. 후보 바이너리가 DDL을 직접 제공하는 방식은 청사진 확정 뒤 따른다. `health`는 서비스 재시작 이후 API·DB·큐·노드와 앱 경로를 검증한다. 훅은 단계마다 다시 승인하므로, 훅이 없거나 실패하면 그 단계에서 절차를 멈춘다.
-- `codename-upgrade-check.timer`를 활성화하면 서명이 확인된 버전과 최소 안전 버전을 API의 `GET /api/v1/access`에 표시한다. `codename-upgrade.timer`는 설치 운영자가 별도로 활성화하고 `auto`를 `true`로 설정할 때 적용한다. 두 타이머를 함께 쓰면 설치 작업은 같은 호스트 잠금으로 직렬화된다.
-- `--auto`는 서명된 게시 시각과 이 설치가 같은 digest의 릴리스를 처음 검증한 시각 중 늦은 쪽부터 48시간이 지나야 적용한다. 시계가 상태 폴더에 기록된 마지막 관측보다 뒤로 가면 자동 적용을 멈춘다. 앞으로 간 시계는 TUF timestamp 만료가 막는다. 헬스 실패로 롤백되었거나 `--revert`로 되돌린 릴리스는 더 높은 버전이 나올 때까지 자동 적용하지 않는다. 운영자가 `codename-server upgrade`를 직접 실행하면 그 릴리스도 적용한다.
+- 훅은 root 소유 네이티브 실행 파일이고 단계 이름(`preflight`·`backup`·`health`)과 대상 릴리스 버전을 인수로 받는다. `preflight`는 시간·디스크·호환성을 점검한다. `backup`은 검증한 전체 설치 백업이 확보된 뒤 성공한다. `health`는 서비스 재시작 이후 API·DB·큐·노드와 앱 경로를 검증한다. 훅은 단계마다 다시 승인하므로, 훅이 없거나 실패하면 그 단계에서 절차를 멈춘다. 훅은 DDL을 실행하지 않는다.
+- expand는 검증한 후보 바이너리가 한다. 도구는 preflight 뒤 TUF와 keyless 검증을 마친 후보를 상태 폴더의 `candidate`(0500)로 두고, expand 직전에 다시 해시해 TUF digest와 같을 때만 후보의 `upgrade expand --version <버전>`을 고정 argv·빈 환경으로 실행한다. 다르면 DDL 없이 `verification` 실패로 닫고 쓰기 잠금을 남기지 않는다. 후보는 `migration.databaseDsnFile`(비공개 파일, 공백·따옴표·`#`·`$`·`\` 없는 `postgres://` URL)의 migrator 자격으로 실행기 잠금(`pg_try_advisory_lock`)을 잡고, 스키마가 자기 내장 이관 범위 안인지 확인한 뒤 `queue.Migrate`와 `migration.goose`로 내장 이관 SQL만 적용하고, 모든 이관이 한 번씩 기록됐는지 확인한다.
+  - 다른 실행이 실행기 잠금을 쥐고 있으면 후보는 종료 코드 75로 끝난다. 수동 실행은 한 번 안내한 뒤 2초마다 다시 시도하고 중단 신호로 멈춘다. 타이머 실행은 그 회차를 건너뛴다. 어느 쪽도 DDL 없이 `expand` 실패로 닫고 쓰기 잠금을 남기지 않는다.
+  - 도구가 강제 종료되거나 터미널이 닫히면 후보와 goose도 함께 끝나 DDL을 실행하는 프로세스가 남지 않는다. 도구는 후보와 goose의 출력을 전달하지 않는다.
+- `codename-upgrade-check.timer`를 활성화하면 서명이 확인된 최신 버전이 설치본보다 높고 회수되지 않았을 때만 그 버전과 최소 안전 버전을 API의 `GET /api/v1/access`에 표시하고, 아니면 알림을 지운다. `codename-upgrade.timer`는 설치 운영자가 별도로 활성화하고 `auto`를 `true`로 설정할 때 적용한다. 두 타이머를 함께 쓰면 설치 작업은 같은 호스트 잠금으로 직렬화된다.
+- `--auto`는 서명된 게시 시각과 이 설치가 같은 digest의 릴리스를 처음 검증한 시각 중 늦은 쪽부터 48시간이 지나야 적용한다. 시계가 상태 폴더에 기록된 마지막 관측보다 뒤로 가면 자동 적용을 멈춘다. 앞으로 간 시계는 TUF timestamp 만료가 막는다. 헬스 실패로 롤백되었거나 `--revert`로 되돌린 릴리스는 더 높은 버전이 나올 때까지 자동 적용하지 않는다. 운영자가 `codename-server upgrade`를 직접 실행하면 그 릴리스도 적용한다. 서명된 메타데이터가 회수(`recalled`)로 표시한 릴리스는 수동·자동 실행과 설치 검증(`--check --sha256`) 모두 적용 대상으로 고르지 않고 사유를 출력한다. 이미 설치된 회수 릴리스는 그대로 두며 `--revert`는 호환 창 안에서 계속 쓸 수 있다.
 - 저장소에 닿지 못한 실행은 감사하지 않는다. 같은 버전·단계의 거부가 이어지면 처음 한 번만 감사하고, 변경 없이 끝난 실행 뒤의 거부는 다시 감사한다.
 - 전환은 단계마다 상태 폴더의 `transition.json`에 먼저 기록하고, 종료 사건도 DB 펜스에 커밋하기 전에 기록한다. 중단된 시도가 남아 있으면 다음 실행(수동·`--revert`·타이머 모두)이 새 전환 없이 그 시도를 같은 시도 ID의 종료 감사로 마무리하고 끝난다. 다시 실행하면 정상 절차를 따른다.
   - expand 전(펜스 시작·backup) 중단은 잠금을 푼다. 펜스 커밋 전 중단은 감사 없이 기록만 지운다.
   - expand 중 중단과 부분 expand 실패는 쓰기 잠금을 남긴다.
   - 바이너리 교체·헬스·롤백 중 중단은 서명된 호환 창 안에서 검증된 이전 바이너리로 되돌린다.
   - 성공 커밋 뒤 중단은 기록만 완성한다.
-- 쓰기 잠금 동안 API는 접근을 줄이는 쓰기만 받는다. 세션 갱신·로그아웃, step-up을 거친 토큰 폐기, 로그인 시도 정리와 감사 기록이다. 로그인과 세션 생성, 토큰 발급, 사용자·MFA 변경, 조직 쓰기는 `E-PLATFORM-002`로 거부하므로 잠금 전에 연 세션으로 상태를 확인한다.
+  - 펜스 시작·종료 거래는 감사 행을 넣은 뒤 그 거래 ID를 `transition.json`에 디스크까지 기록하고 나서 COMMIT한다. 다음 실행은 기록한 ID를 `pg_xact_status`로 가린다. 커밋된 종료는 다시 넣지 않고, 커밋되지 않은 종료만 다시 커밋하며, 커밋되지 않은 시작은 감사 없이 기록만 지운다. 그래서 한 시도의 종료 감사는 최대 한 번이고 언제나 시작 감사 뒤에 온다.
+  - 그 거래가 아직 진행 중이면 수동 실행은 그 사실을 알리고 끝나며 타이머 실행은 회차를 건너뛴다. PostgreSQL이 상태를 지울 만큼 오래된 거래면 다시 커밋하지 않고 진단을 남긴 채 기록을 정리한다. 이때 펜스가 잠긴 채 남으면 아래의 실패 잠금 절차로 푼다.
+- 쓰기 잠금 동안 API는 접근을 줄이는 쓰기만 받는다. 세션 갱신·로그아웃, step-up을 거친 토큰 폐기(그 step-up의 시작·검증과 검증이 남기는 마지막 TOTP 단계 포함), 로그인 시도 정리와 감사 기록이다. 로그인과 세션 생성, 토큰 발급, 다른 동작의 step-up 시작, 사용자·MFA 변경, 확인·복구 코드 소비, 조직 쓰기는 `E-PLATFORM-002`로 거부하므로 잠금 전에 연 세션으로 상태를 확인한다.
+- 시도가 열려 있는 동안 root 도구는 `/run/codename-upgrade/attempt.json`(root 소유 0644)에 시도 ID·대상 버전·단계·만료 시각을 펜스 시작 커밋 전에 기록하고, 1분마다 만료를 5분 뒤로 늦추며, 종료 커밋과 기록 정리 뒤 지운다. API는 쓰기 잠금이 있고 이 파일이 만료 전이면 `writeLockReason`을 `upgrade-in-progress`로, 아니면 `upgrade-failed`로 보이며 `upgradeFailureLocked`는 후자일 때만 참이다. 도구가 강제 종료되면 마지막 갱신 5분 뒤, 재부팅으로 파일이 없으면 바로 `upgrade-failed`가 된다.
 - 남은 쓰기 잠금은 서명된 호환 창 안에서 `codename-server upgrade --revert`로 검증된 이전 바이너리를 복귀해 푼다. 호환 창이 지나거나 이전 버전이 안전 하한 아래면 설치의 DR 절차를 사용한다. `transition.json`이 없거나 손상되었는데 잠금이 남으면 중단된 시도를 마무리할 수 없으므로 같은 DR 절차를 사용한다.
-- 상태 폴더의 `release-floor.json`은 TUF와 keyless 검증을 모두 마친 최신 릴리스와 이를 서명한 targets 키를 기록한다. 서명된 최신 릴리스가 이 하한보다 낮거나, 같은 버전인데 digest·게시 정보가 다르면 새 적용을 멈추고 진단을 남긴다. `--check`는 같은 오류로 끝나고 `--revert`는 계속 동작한다. D-058 키 복구로 새 root가 그 targets 키를 빼면 하한을 버리고 다음에 검증한 릴리스가 새 하한이 된다. 키 회전 없이 하한을 지워야 하면 root가 `codename-server upgrade --reset-floor`(에이전트는 `codename-agent upgrade --reset-floor`)를 실행한다.
-- `repository-binding.json`은 상태 폴더를 `repository`, `rootSHA256`, 채널, 구성 요소에 묶는다. D-058 재설치처럼 이 값을 바꾸면 다음 실행이 저장된 TUF 메타데이터와 하한을 버리고 새 root부터 다시 검증한다.
+- 상태 폴더의 `release-floor.json`은 TUF와 keyless 검증을 모두 마친 최신 릴리스와 이를 서명한 targets 키를 기록한다. 서명된 최신 릴리스가 이 하한보다 낮거나, 같은 버전인데 digest·게시 정보가 다르면 새 적용을 멈추고 진단을 남긴다. `--check`는 같은 오류로 끝나고 `--revert`는 계속 동작한다. D-058 키 복구로 새 root가 그 targets 키를 빼면 하한을 버리고 다음에 검증한 릴리스가 새 하한이 된다. 키 회전 없이 하한을 지워야 하면 root가 `codename-server upgrade --reset-floor`(에이전트는 `codename-agent upgrade --reset-floor`)를 실행한다. 하한을 버리거나 지운 실행은 그 사실을 도구 출력(타이머 실행은 journal)에 남긴다.
+- `repository-binding.json`은 상태 폴더를 `rootSHA256`, 채널, 구성 요소에 묶는다. D-058 재설치처럼 이 값을 바꾸면 다음 실행이 저장된 TUF 메타데이터와 하한을 버리고 새 root부터 다시 검증하며, 그 사실을 도구 출력에 남긴다. `repository`만 바꾼 미러 전환은 회전된 root와 하한을 그대로 쓴다.
 - 에이전트는 `/etc/codename/agent-upgrade.json`의 같은 `release` 설정과 `installedVersion`, 노드 고유의 `health` 실행 파일을 사용한다. root가 `codename-agent upgrade`를 호출하면 에이전트 호스트가 독립 검증 후 서비스를 재시작한다. 작업에 승인된 고정 값이 있으면 `--version`, `--binary-sha256`, `--targets-sha256` 세 플래그를 함께 전달한다.
 
-미러의 `metadata/`에는 TUF 메타데이터를, `targets/`에는 `<channel>/<os>/<arch>/<component>/<version>`의 바이너리를 게시한다. 같은 위치의 `latest` 엔트리는 최신 버전의 digest와 서명된 설명을 가리킨다. 버전과 `latest`의 설명에는 `version`, `minSafeVersion`, `channel`, `component`, `os`, `arch`, `observedSince`, `publishedAt`, `compatibleUntil`을 기록한다. TUF targets에 각 `<version>.sigstore.json` 번들의 digest도 서명한다.
+미러의 `metadata/`에는 TUF 메타데이터를, `targets/`에는 `<channel>/<os>/<arch>/<component>/<version>`의 바이너리를 게시한다. 같은 위치의 `latest` 엔트리는 최신 버전의 digest와 서명된 설명을 가리킨다. 버전과 `latest`의 설명에는 `version`, `minSafeVersion`, `channel`, `component`, `os`, `arch`, `observedSince`, `publishedAt`, `compatibleUntil`을 기록한다. 회수는 targets 키로 다시 서명한 메타데이터에서 해당 버전 항목과 `latest` 설명에 `recalled: true`와 `recallReason`(제어 문자 없는 200자 이하)을 더해 알린다. 항목을 지우거나 `latest`를 낮추지 않는다. TUF targets에 각 `<version>.sigstore.json` 번들의 digest도 서명한다.
 
 승격 환경에서 `deploy/install/verify-release.sh <후보 SHA-256>`으로 같은 digest의 TUF 오프라인 승인과 Cosign keyless 서명을 확인한다. `observedSince`부터 `publishedAt`까지 48시간과 설치의 게시 후 자동 적용 지연 48시간은 별도 조건이다. 실제 하드웨어 키 보관과 회전은 D-058 확정 뒤 운영 절차에서 수행한다.

@@ -13,6 +13,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/update"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 const (
@@ -41,6 +42,22 @@ var (
 	ErrCompatibility = errors.New("upgrade rollback is outside the signed compatibility window")
 	ErrClock         = errors.New("system clock is behind the last release observation")
 	ErrInterrupted   = errors.New("closed an upgrade attempt that an earlier run left open; run the command again")
+	ErrRepository    = errors.New("the interrupted upgrade attempt needs the release repository to restore a verified binary")
+	ErrInProgress    = errors.New("an earlier run's upgrade fence transaction is still in progress; run the command again later")
+	// ErrForgotten reports a fence transaction whose commit status PostgreSQL
+	// no longer keeps. The attempt is closed without committing it again.
+	ErrForgotten = errors.New("PostgreSQL no longer knows whether the interrupted attempt's fence transaction committed")
+)
+
+// TransactionStatus is pg_xact_status of a fence transaction (D-058, R6DRO-001).
+type TransactionStatus string
+
+const (
+	TransactionCommitted  TransactionStatus = "committed"
+	TransactionAborted    TransactionStatus = "aborted"
+	TransactionInProgress TransactionStatus = "in progress"
+	// TransactionForgotten is the NULL status of a transaction too old to look up.
+	TransactionForgotten TransactionStatus = ""
 )
 
 type ReleaseView interface {
@@ -51,8 +68,10 @@ type ReleaseView interface {
 
 type Host interface {
 	Step(context.Context, string, string) error
-	// Expand runs the expand step against the verified candidate binary.
-	Expand(context.Context, string, []byte) error
+	// Stage keeps the verified candidate binary for Expand.
+	Stage([]byte) error
+	// Expand runs the staged candidate's migration executor for the target.
+	Expand(context.Context, Target) error
 	ActiveDigest() ([sha256.Size]byte, error)
 	Activate([]byte) error
 	Load() (Journal, error)
@@ -64,11 +83,16 @@ type Audit struct {
 	Action, Version, Stage string
 }
 
+// Fence commits the start and the terminal event of an attempt. Begin and
+// Finish hand their transaction's ID to record before COMMIT and roll back
+// when record fails, so that the next run can ask Transaction whether they
+// committed.
 type Fence interface {
 	Locked(context.Context) (bool, error)
-	Begin(context.Context, Audit, bool) error
-	Finish(context.Context, Audit, bool) error
+	Begin(ctx context.Context, a Audit, resume bool, record func(uint64) error) error
+	Finish(ctx context.Context, a Audit, lock bool, record func(uint64) error) error
 	Reject(context.Context, Audit) error
+	Transaction(context.Context, uint64) (TransactionStatus, error)
 }
 
 // Target names one signed release binary.
@@ -95,6 +119,10 @@ type Attempt struct {
 	Resume          bool      `json:"resume,omitempty"`
 	Stage           string    `json:"stage"`
 	Outcome         Outcome   `json:"outcome,omitzero"`
+	// BeginXact and FinishXact are the fence transactions, recorded before
+	// they commit.
+	BeginXact  uint64 `json:"beginXact,omitempty"`
+	FinishXact uint64 `json:"finishXact,omitempty"`
 }
 
 // Outcome is the terminal event of an attempt. It is saved before the fence
@@ -129,6 +157,10 @@ func (c Coordinator) Apply(ctx context.Context, view ReleaseView, automatic bool
 		return nil
 	}
 	j, locked, err := c.recover(ctx, view)
+	if automatic && errors.Is(err, ErrInProgress) {
+		// The timer skips the round; a manual run reports it.
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -140,6 +172,11 @@ func (c Coordinator) Apply(ctx context.Context, view ReleaseView, automatic bool
 			return err
 		}
 	}
+	return c.install(ctx, view, j, automatic)
+}
+
+// install moves the installation to the signed latest release when it is newer.
+func (c Coordinator) install(ctx context.Context, view ReleaseView, j Journal, automatic bool) error {
 	latest := view.Latest()
 	active, err := c.Host.ActiveDigest()
 	if err != nil {
@@ -154,6 +191,9 @@ func (c Coordinator) Apply(ctx context.Context, view ReleaseView, automatic bool
 			return errors.Join(update.ErrPolicy, err)
 		}
 		return c.quiet(j)
+	}
+	if err := latest.Recall(); err != nil {
+		return c.reject(ctx, j, latest.Version, "verification", err)
 	}
 	digest, err := view.Digest(latest.Version)
 	if err != nil {
@@ -171,6 +211,9 @@ func (c Coordinator) Apply(ctx context.Context, view ReleaseView, automatic bool
 	}
 	if err := c.Host.Step(ctx, "preflight", latest.Version); err != nil {
 		return c.reject(ctx, j, latest.Version, "preflight", fmt.Errorf("preflight: %w", err))
+	}
+	if err := c.Host.Stage(candidate); err != nil {
+		return c.reject(ctx, j, latest.Version, "preflight", fmt.Errorf("stage the candidate: %w", err))
 	}
 	attempt := Attempt{Target: target, From: Target{Version: j.Current, Digest: active}, CompatibleUntil: latest.CompatibleUntil}
 	if err := c.begin(ctx, &j, attempt, stageBackup); err != nil {
@@ -225,7 +268,13 @@ func (c Coordinator) transition(ctx context.Context, view ReleaseView, j Journal
 	if err := c.advance(&j, stageExpand); err != nil {
 		return err
 	}
-	if err := c.Host.Expand(ctx, version, candidate); err != nil {
+	if err := c.Host.Expand(ctx, j.Attempt.Target); err != nil {
+		switch {
+		case errors.Is(err, ErrCandidate):
+			return c.close(ctx, j, Failed, "verification", false, err)
+		case errors.Is(err, ports.ErrMigrationBusy):
+			return c.close(ctx, j, Failed, "expand", false, err)
+		}
 		return c.close(ctx, j, Failed, "expand", true, err)
 	}
 	if _, err := view.Digest(version); err != nil {
@@ -315,8 +364,10 @@ func (c Coordinator) Revert(ctx context.Context, view ReleaseView) error {
 	return c.close(ctx, j, RolledBack, "revert", false, nil)
 }
 
-// begin writes the attempt ahead of the fence. When Begin fails its commit
-// outcome is unknown, so the attempt stays for the next run to reconcile.
+// begin writes the attempt ahead of the fence and its transaction before
+// COMMIT. A refused compare-and-set committed nothing, so the attempt is
+// dropped. Any other Begin failure leaves the attempt for the next run, which
+// asks PostgreSQL whether the start committed.
 func (c Coordinator) begin(ctx context.Context, j *Journal, attempt Attempt, stage string) error {
 	var err error
 	if attempt.ID, err = (id.Random{}).New(); err != nil {
@@ -327,7 +378,16 @@ func (c Coordinator) begin(ctx context.Context, j *Journal, attempt Attempt, sta
 	if err := c.Host.Save(*j); err != nil {
 		return err
 	}
-	return c.Fence.Begin(ctx, Audit{ID: attempt.ID, Action: Started, Version: attempt.Target.Version, Stage: stage}, attempt.Resume)
+	err = c.Fence.Begin(ctx, Audit{ID: attempt.ID, Action: Started, Version: attempt.Target.Version, Stage: stage}, attempt.Resume,
+		func(xact uint64) error {
+			j.Attempt.BeginXact = xact
+			return c.Host.Save(*j)
+		})
+	if errors.Is(err, ports.ErrUpgradeFence) {
+		j.Attempt = Attempt{}
+		return errors.Join(err, c.Host.Save(*j))
+	}
+	return err
 }
 
 func (c Coordinator) advance(j *Journal, stage string) error {
@@ -344,20 +404,42 @@ func (c Coordinator) close(ctx context.Context, j Journal, action, stage string,
 	if err := c.Host.Save(j); err != nil {
 		return errors.Join(cause, err)
 	}
-	return errors.Join(cause, c.commit(ctx, j, true))
+	return errors.Join(cause, c.commit(ctx, j, TransactionAborted))
 }
 
-// commit finishes the attempt in the fence unless the unlocked fence shows
-// that an earlier run already did, and then settles the journal.
-func (c Coordinator) commit(ctx context.Context, j Journal, locked bool) error {
+// commit finishes the attempt in the fence unless its recorded terminal
+// transaction committed or is forgotten, and then settles the journal.
+func (c Coordinator) commit(ctx context.Context, j Journal, recorded TransactionStatus) error {
 	a := j.Attempt
-	if locked {
+	var err error
+	switch recorded {
+	case TransactionCommitted:
+	case TransactionForgotten:
+		err = fmt.Errorf("%w: terminal event of attempt %s", ErrForgotten, a.ID)
+	case TransactionAborted, TransactionInProgress:
 		event := Audit{ID: a.ID, Action: a.Outcome.Action, Version: a.Target.Version, Stage: a.Outcome.Stage}
-		if err := c.Fence.Finish(ctx, event, a.Outcome.Lock); err != nil {
+		if err := c.Fence.Finish(ctx, event, a.Outcome.Lock, func(xact uint64) error {
+			j.Attempt.FinishXact = xact
+			return c.Host.Save(j)
+		}); err != nil {
 			return err
 		}
 	}
-	return c.Host.Save(j.settle())
+	return errors.Join(err, c.Host.Save(j.settle()))
+}
+
+// transaction asks PostgreSQL about a fence transaction recorded before its
+// COMMIT; one without a record never committed. A transaction that is still
+// open ends the run with ErrInProgress.
+func (c Coordinator) transaction(ctx context.Context, xact uint64) (TransactionStatus, error) {
+	if xact == 0 {
+		return TransactionAborted, nil
+	}
+	status, err := c.Fence.Transaction(ctx, xact)
+	if err == nil && status == TransactionInProgress {
+		err = fmt.Errorf("%w (transaction %d)", ErrInProgress, xact)
+	}
+	return status, err
 }
 
 // settle applies a closed attempt to the installed state.
@@ -383,39 +465,54 @@ func (j Journal) settle() Journal {
 }
 
 // recover loads the journal and closes an attempt that an earlier run left
-// open. A run that closes one stops there instead of starting a transition.
+// open, asking PostgreSQL whether its recorded fence transaction committed.
+// A run that closes one stops there instead of starting a transition.
+// Without a view it closes only attempts that need no earlier binary.
 func (c Coordinator) recover(ctx context.Context, view ReleaseView) (Journal, bool, error) {
 	j, err := c.Host.Load()
 	if err != nil {
 		return Journal{}, false, err
 	}
+	a := &j.Attempt
+	starting := a.Outcome.Action == "" && a.Stage == stageBegin
+	recorded := a.FinishXact
+	if starting {
+		recorded = a.BeginXact
+	}
+	// An open fence transaction holds the installation lock that Locked takes.
+	status, err := c.transaction(ctx, recorded)
+	if err != nil {
+		return j, false, err
+	}
 	locked, err := c.Fence.Locked(ctx)
-	if err != nil || j.Attempt.ID == (work.ID{}) {
+	if err != nil || a.ID == (work.ID{}) {
 		return j, locked, err
 	}
-	a := &j.Attempt
+	if starting && status != TransactionCommitted {
+		err = c.drop(&j, status)
+		return j, locked, err
+	}
 	var cause error
 	if a.Outcome.Action == "" {
 		switch a.Stage {
 		case stageBegin:
-			if !locked {
-				// The fence never committed, so nothing ran.
-				j.Attempt = Attempt{}
-				return j, false, errors.Join(ErrInterrupted, c.Host.Save(j))
-			}
 			a.Outcome = Outcome{Action: Failed, Stage: a.Stage, Lock: a.Resume}
 		case stageBackup:
 			a.Outcome = Outcome{Action: Failed, Stage: a.Stage, Lock: a.Resume}
 		case stageExpand:
 			a.Outcome = Outcome{Action: Failed, Stage: a.Stage, Lock: true}
 		default:
+			if view == nil {
+				return j, locked, ErrRepository
+			}
 			a.Outcome, cause = c.recoverBinary(ctx, view, *a)
 		}
 		if err := c.Host.Save(j); err != nil {
 			return j, locked, errors.Join(cause, err)
 		}
+		status = TransactionAborted
 	}
-	if err := c.commit(ctx, j, locked); err != nil {
+	if err := c.commit(ctx, j, status); err != nil {
 		return j, locked, errors.Join(cause, err)
 	}
 	closed := fmt.Errorf("%w: attempt %s %s at %s", ErrInterrupted, a.ID, a.Outcome.Action, a.Outcome.Stage)
@@ -423,6 +520,17 @@ func (c Coordinator) recover(ctx context.Context, view ReleaseView) (Journal, bo
 		closed = errors.Join(closed, ErrLocked)
 	}
 	return j, a.Outcome.Lock, errors.Join(closed, cause)
+}
+
+// drop forgets an attempt whose start did not commit, since a terminal event
+// would have no start.
+func (c Coordinator) drop(j *Journal, status TransactionStatus) error {
+	var forgotten error
+	if status == TransactionForgotten {
+		forgotten = fmt.Errorf("%w: start of attempt %s", ErrForgotten, j.Attempt.ID)
+	}
+	j.Attempt = Attempt{}
+	return errors.Join(ErrInterrupted, forgotten, c.Host.Save(*j))
 }
 
 // recoverBinary finishes a crash after the binary may have changed: an
@@ -441,8 +549,10 @@ func (c Coordinator) recoverBinary(ctx context.Context, view ReleaseView, a Atte
 }
 
 // Reject audits a refusal that happened before the release could be opened.
+// An interrupted attempt is closed first when it needs no release, so an
+// unreachable repository does not keep the write hold.
 func (c Coordinator) Reject(ctx context.Context, version, stage string, cause error) error {
-	j, err := c.Host.Load()
+	j, _, err := c.recover(ctx, nil)
 	if err != nil {
 		return errors.Join(cause, err)
 	}

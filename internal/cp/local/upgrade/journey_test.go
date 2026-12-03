@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -61,6 +62,9 @@ func frozenRepository(t *testing.T, dir string, generation *string) update.Repos
 	if err := os.WriteFile(rootFile, anchor, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "trusted_root.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	sum := sha256.Sum256(anchor)
 	cfg := update.Config{
 		Repository: "https://releases.example.net/release", RootFile: rootFile,
@@ -86,7 +90,7 @@ func frozenRepository(t *testing.T, dir string, generation *string) update.Repos
 			return 404, nil, nil
 		}
 		return 200, data, err
-	})
+	}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +101,8 @@ func frozenRepository(t *testing.T, dir string, generation *string) update.Repos
 // The frozen signed v1.0.0 is verified and installed; the frozen v1.1.0
 // candidate fails health and rolls back, applies, is reverted inside its
 // signed compatibility window and applies again. Every run opens the signed
-// repository and goes through the native hook, systemctl and the binary on disk.
+// repository and goes through the native hook, systemctl, the staged
+// candidate's expand and the binary on disk.
 func TestE2E18FrozenReleaseJourney(t *testing.T) {
 	exe := testExecutable(t)
 	dir := fixture(t, exe)
@@ -132,8 +137,7 @@ func TestE2E18FrozenReleaseJourney(t *testing.T) {
 	apply := func(view *update.View) error { return run.Apply(t.Context(), view, false) }
 	revert := func(view *update.View) error { return run.Revert(t.Context(), view) }
 	prior, next := frozenDigest(t, priorVersion), frozenDigest(t, nextVersion)
-	upgrade := []string{"preflight " + nextVersion, "backup " + nextVersion,
-		"expand " + nextVersion + " " + host.candidate + " " + next, "health " + nextVersion}
+	upgrade := []string{"preflight " + nextVersion, "backup " + nextVersion, "health " + nextVersion}
 	for _, step := range []struct {
 		name, fail   string
 		run          func(*update.View) error

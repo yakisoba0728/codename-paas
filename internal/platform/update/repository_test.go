@@ -11,10 +11,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/url"
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,7 +91,8 @@ func newFixture(t *testing.T, component string) fixture {
 		root:     []signingKey{generate(t), generate(t), generate(t)},
 		target:   []signingKey{generate(t), generate(t), generate(t)},
 		snapshot: generate(t), timestamp: generate(t),
-		release: Release{"v1.1.0", "v1.0.0", "stable", component, runtime.GOOS, runtime.GOARCH, now.Add(-72 * time.Hour), now.Add(-120 * time.Hour), now.Add(24 * time.Hour)},
+		release: Release{Version: "v1.1.0", MinSafeVersion: "v1.0.0", Channel: "stable", Component: component, OS: runtime.GOOS, Arch: runtime.GOARCH,
+			PublishedAt: now.Add(-72 * time.Hour), ObservedSince: now.Add(-120 * time.Hour), CompatibleUntil: now.Add(24 * time.Hour)},
 	}
 }
 
@@ -169,7 +173,7 @@ func (f fixture) repository(t *testing.T, verifier SignatureVerifier) Repository
 		Repository: "https://updates.example.net/release", RootFile: anchor,
 		RootSHA256: hex.EncodeToString(digestFor(root)["sha256"]), Channel: "stable",
 		Component: f.release.Component, StateDir: state,
-	}, f.lookup.GetRelease, verifier}
+	}, f.lookup.GetRelease, verifier, io.Discard}
 }
 
 func acceptSignature(context.Context, string, string) error { return nil }
@@ -200,8 +204,8 @@ func TestUPF09RootRotationQuorums(t *testing.T) {
 			repo := f.repository(t, acceptSignature)
 			view, err := repo.Open(t.Context())
 			if scenario != "lost-key" {
-				if err == nil {
-					t.Fatal("untrusted release accepted")
+				if !errors.Is(err, &metadata.ErrUnsignedMetadata{}) {
+					t.Fatalf("untrusted release: %v", err)
 				}
 				return
 			}
@@ -214,6 +218,43 @@ func TestUPF09RootRotationQuorums(t *testing.T) {
 			delete(f.lookup, "/release/metadata/2.root.json")
 			if _, err := repo.Open(t.Context()); err != nil {
 				t.Fatal("rotation was not persisted", err)
+			}
+		})
+	}
+}
+
+// UP-F-07: a recall travels in the signed release description, and a
+// malformed one rejects the whole metadata.
+func TestUPF07SignedRecall(t *testing.T) {
+	for name, scenario := range map[string]struct {
+		recalled bool
+		reason   string
+		valid    bool
+	}{
+		"recalled":                {true, "expand loses data", true},
+		"recalled-without-reason": {true, "", true},
+		"longest-reason":          {true, strings.Repeat("가", maxRecallReason), true},
+		"reason-without-recall":   {false, "stale", false},
+		"control-character":       {true, "line\nbreak", false},
+		"too-long":                {true, strings.Repeat("가", maxRecallReason+1), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, Server)
+			f.release.Recalled, f.release.RecallReason = scenario.recalled, scenario.reason
+			f.publish(t, 1, f.targets(t, 1, f.target[0]))
+			view, err := f.repository(t, acceptSignature).Open(t.Context())
+			if !scenario.valid {
+				if !errors.Is(err, ErrPolicy) {
+					t.Fatalf("malformed recall: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			recall := view.Latest().Recall()
+			if !errors.Is(recall, ErrRecalled) || !strings.Contains(recall.Error(), strconv.Quote(scenario.reason)) {
+				t.Fatalf("recall diagnostic: %v", recall)
 			}
 		})
 	}
@@ -248,13 +289,15 @@ func TestUPF09PinsAndSignatures(t *testing.T) {
 	}
 	name, _ := url.JoinPath("/release/targets", view.prefix, f.release.Version)
 	f.lookup[name] = []byte("modified!")
-	if _, err := view.Download(t.Context(), f.release.Version, nil); err == nil || calls != 1 {
+	if _, err := view.Download(t.Context(), f.release.Version, nil); !errors.Is(err, &metadata.ErrLengthOrHashMismatch{}) || calls != 1 {
 		t.Fatalf("modified artifact reached keyless verification: %v, %d", err, calls)
 	}
 }
 
 func TestMetadataRollbackAndFreeze(t *testing.T) {
-	for _, scenario := range []string{"version", "expired-root", "expired-timestamp", "expired-snapshot", "expired-targets", "snapshot-digest"} {
+	outdated := &metadata.ErrExpiredMetadata{}
+	for scenario, refusal := range map[string]error{"version": &metadata.ErrBadVersionNumber{}, "expired-root": outdated, "expired-timestamp": outdated,
+		"expired-snapshot": outdated, "expired-targets": outdated, "snapshot-digest": &metadata.ErrLengthOrHashMismatch{}} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newFixture(t, Server)
 			repo := f.repository(t, acceptSignature)
@@ -293,8 +336,8 @@ func TestMetadataRollbackAndFreeze(t *testing.T) {
 				ts.Signed.Meta["snapshot.json"] = link(2, []byte("different digest"))
 				f.lookup["/release/metadata/timestamp.json"] = signed(t, ts, f.timestamp)
 			}
-			if _, err := repo.Open(t.Context()); err == nil {
-				t.Fatal("invalid metadata accepted")
+			if _, err := repo.Open(t.Context()); !errors.Is(err, refusal) {
+				t.Fatalf("invalid metadata: %v", err)
 			}
 		})
 	}

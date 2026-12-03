@@ -450,10 +450,12 @@ func openAPIIdentity(store *postgres.Store, installation work.ID, keyFile string
 func IdentityAPIDependencies(identityService *identity.Service, backend *postgres.IdentityStore, operator model.InstallAction) APIDependencies {
 	deps := rest.IdentityDependencies(identityService, rest.IdentityBackend(backend), operator, func(ctx context.Context) (AccessState, error) {
 		state, err := backend.Access(ctx)
-		notice := upgrade.ReadNotice(upgrade.NoticePath, time.Now())
+		now := time.Now()
+		notice := upgrade.ReadNotice(upgrade.NoticePath, now)
 		return AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA,
-			LoginRateLimitEnabled: identityService.LoginRateLimitEnabled(), DREvidenceConfigured: state.DREvidenceConfigured,
-			RestoreLocked: state.RestoreLocked, UpgradeFailureLocked: state.UpgradeFailureLocked, HistoryRegressed: state.HistoryRegressed,
+			LoginRateLimitEnabled: identityService.LoginRateLimitEnabled(), DREvidenceConfigured: state.DREvidenceConfigured, RestoreLocked: state.RestoreLocked,
+			UpgradeLocked: state.UpgradeFailureLocked, UpgradeInProgress: state.UpgradeFailureLocked && upgrade.ReadProgress(upgrade.ProgressPath, now),
+			HistoryRegressed: state.HistoryRegressed,
 			AvailableVersion: notice.Version, MinSafeVersion: notice.MinSafeVersion}, err
 	})
 	deps.ReadOperation = func(ctx context.Context, principal ports.Principal, scope model.ScopeRef, application, operation work.ID) (rest.OperationView, error) {

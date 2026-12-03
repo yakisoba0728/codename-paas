@@ -42,7 +42,7 @@ test-k3s-host: ## 보호 후보의 실제 호스트 제한 자격·Gateway 적�
 test-providers: ## PROVIDER_MODE=mock이 기본. live는 보호된 야간/RC 시험 전용
 test-regression: ## SEC-REQ·주입 코퍼스·합성 카나리·경쟁 회귀
 test-e2e: ## API·CLI·MCP 실제 프로세스, 지원 경계 및 부하 증거
-test-upgrade-restore: ## 이전 아티팩트 업그레이드와 새 CP 복원·재신뢰
+test-upgrade-restore: ## 업그레이드 서명·실패 잠금·호환 복귀와 UP-INV-06 DinD 리허설
 ci-serial: ## 비교용으로 회차 게이트를 직렬 실행
 ci-pr: ## PR 잡 정의를 GNU Make 병렬 실행
 ci-round: ## 공통 잡과 지정 회차의 통합 잡을 GNU Make 병렬 실행

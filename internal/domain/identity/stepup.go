@@ -52,7 +52,8 @@ func (s *Service) Begin(ctx context.Context, session ports.HumanSession, intent 
 			return session.Subject, errcode.AUTH004
 		}
 		challenge = ports.StepUpChallenge{ID: model.ChallengeID(id), ExpiresAt: minTime(now.Add(challengeTTL), session.ExpiresAt)}
-		return session.Subject, rows.InsertStepUp(ctx, StepUp{ID: challenge.ID, SessionID: session.ID, Binding: binding, ExpiresAt: challenge.ExpiresAt})
+		return session.Subject, rows.InsertStepUp(ctx, StepUp{ID: challenge.ID, SessionID: session.ID, Binding: binding,
+			ExpiresAt: challenge.ExpiresAt, Revocation: intent.Action == "revokeToken"})
 	})
 	if err != nil {
 		return ports.StepUpChallenge{}, err

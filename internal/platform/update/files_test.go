@@ -45,6 +45,16 @@ func TestReadFileRejectsUnsafeFiles(t *testing.T) {
 	if _, err := ReadFile(dir+"/./config.json", 2); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("unclean path: %v", err)
 	}
+	hard := filepath.Join(dir, "hard.json")
+	if err := os.Link(name, hard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadFile(name, 2); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("second hard link: %v", err)
+	}
+	if err := os.Remove(hard); err != nil {
+		t.Fatal(err)
+	}
 	for _, mode := range []os.FileMode{0o664, 0o646} {
 		if err := os.Chmod(name, mode); err != nil {
 			t.Fatal(err)

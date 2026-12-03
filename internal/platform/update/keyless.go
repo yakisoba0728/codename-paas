@@ -4,6 +4,7 @@ package update
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 	"time"
@@ -12,6 +13,8 @@ import (
 )
 
 type SignatureVerifier func(context.Context, string, string) error
+
+const maxTrustedRoot = 4 << 20
 
 type KeylessPolicy struct {
 	Executable  string `json:"executable"`
@@ -36,6 +39,10 @@ func (p KeylessPolicy) verifier() (SignatureVerifier, error) {
 		return nil, err
 	}
 	return func(ctx context.Context, binary, bundle string) error {
+		// The trusted root passes the same file checks as the TUF root anchor.
+		if _, err := ReadFile(p.TrustedRoot, maxTrustedRoot); err != nil {
+			return errors.Join(ErrPolicy, err)
+		}
 		_, err := cmd.Run(ctx, nil, append(slices.Clone(fixed), bundle, binary)...)
 		return err
 	}, nil

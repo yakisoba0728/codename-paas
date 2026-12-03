@@ -21,6 +21,8 @@ const (
 	Gateway  Role = "codename_gateway"
 	Signer   Role = "codename_signer"
 	Recovery Role = "codename_recovery"
+	// Migrator is the installation migration executor's role.
+	Migrator Role = "codename_migrator"
 )
 
 var (
@@ -112,7 +114,7 @@ func (store *Store) Close() {
 
 func (role Role) valid() bool {
 	switch role {
-	case API, Worker, Gateway, Signer, Recovery:
+	case API, Worker, Gateway, Signer, Recovery, Migrator:
 		return true
 	default:
 		return false

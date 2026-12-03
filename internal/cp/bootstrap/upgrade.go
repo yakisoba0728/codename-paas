@@ -22,12 +22,19 @@ import (
 
 const upgradeUsage = "usage: codename-server upgrade [--auto | --revert | --check [--sha256 DIGEST] | --reset-floor]"
 
+// upgradeConfig and upgradeState are the root-owned host paths; tests point
+// them at a private folder.
+var upgradeConfig, upgradeState = local.ConfigPath, local.StatePath
+
 type upgradeArgs struct {
 	auto, revert, check, resetFloor bool
 	digest                          string
 }
 
 func runUpgrade(ctx context.Context, args []string, output io.Writer) int {
+	if len(args) > 0 && args[0] == "expand" {
+		return runExpand(ctx, args[1:], output)
+	}
 	options, err := parseUpgrade(args)
 	if errors.Is(err, flag.ErrHelp) {
 		_, _ = fmt.Fprintln(output, upgradeUsage)
@@ -37,7 +44,7 @@ func runUpgrade(ctx context.Context, args []string, output io.Writer) int {
 		_, _ = fmt.Fprintln(output, upgradeUsage+" (root required)")
 		return 2
 	}
-	if err := applyHostUpgrade(ctx, options); err != nil {
+	if err := applyHostUpgrade(ctx, options, output); err != nil {
 		_, _ = fmt.Fprintln(output, "upgrade:", err)
 		return 1
 	}
@@ -63,32 +70,35 @@ func parseUpgrade(args []string) (upgradeArgs, error) {
 	return options, nil
 }
 
-func applyHostUpgrade(ctx context.Context, options upgradeArgs) (result error) {
-	cfg, err := local.ReadConfig(local.ConfigPath)
+func applyHostUpgrade(ctx context.Context, options upgradeArgs, output io.Writer) (result error) {
+	cfg, err := local.ReadConfig(upgradeConfig)
 	if err != nil || (options.auto && !cfg.Auto) {
 		return err
 	}
-	unlock, err := update.Lock(local.StatePath)
+	unlock, err := update.Lock(upgradeState)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	if options.resetFloor {
-		return update.ResetFloor(local.StatePath)
+		return update.ResetFloor(upgradeState, output)
+	}
+	if err := local.PrepareRuntime(local.RuntimePath); err != nil {
+		return err
 	}
 	if options.check && options.digest == "" {
 		defer func() {
 			if result != nil {
-				_ = os.Remove(local.NoticePath)
+				_ = local.RemoveRuntimeFile(local.NoticePath)
 			}
 		}()
 	}
-	cfg.Repository.StateDir, cfg.Repository.Component = local.StatePath, update.Server
+	cfg.Repository.StateDir, cfg.Repository.Component = upgradeState, update.Server
 	fetch, err := egress.Downloads(egress.New(), cfg.Repository.Repository)
 	if err != nil {
 		return err
 	}
-	repo, err := update.NewRepository(cfg.Repository, fetch)
+	repo, err := update.NewRepository(cfg.Repository, fetch, output)
 	if err != nil {
 		return err
 	}
@@ -97,12 +107,22 @@ func applyHostUpgrade(ctx context.Context, options upgradeArgs) (result error) {
 		if err != nil {
 			return err
 		}
-		return checkRelease(ctx, view, options.digest)
+		installed, err := local.InstalledVersion(cfg)
+		if err != nil {
+			return err
+		}
+		return checkRelease(ctx, view, options.digest, installed, output)
 	}
-	return runHostTransition(ctx, cfg, repo, options.auto, options.revert)
+	waiting := output
+	if options.auto {
+		waiting = nil
+	}
+	return runHostTransition(ctx, cfg, repo, options.auto, options.revert, waiting)
 }
 
-func checkRelease(ctx context.Context, view *update.View, expected string) error {
+// checkRelease verifies the signed latest release. With a digest it is the
+// installer's promotion check; otherwise it refreshes the release notice.
+func checkRelease(ctx context.Context, view *update.View, expected, installed string, output io.Writer) error {
 	version := view.Latest().Version
 	if expected != "" {
 		signed, err := view.Digest(version)
@@ -117,13 +137,19 @@ func checkRelease(ctx context.Context, view *update.View, expected string) error
 	if _, err := view.Digest(version); err != nil {
 		return err
 	}
+	recall := view.Latest().Recall()
 	if expected != "" {
-		return nil
+		return recall
 	}
-	return local.WriteNotice(view)
+	if recall != nil {
+		_, _ = fmt.Fprintln(output, "upgrade:", recall)
+	}
+	return local.PublishNotice(local.NoticePath, view.Latest(), view.ExpiresAt(), installed)
 }
 
-func runHostTransition(ctx context.Context, cfg local.Config, repo update.Repository, auto, revert bool) error {
+// runHostTransition runs one upgrade or revert. A manual run passes waiting,
+// where it announces that it waits for another migration run.
+func runHostTransition(ctx context.Context, cfg local.Config, repo update.Repository, auto, revert bool, waiting io.Writer) error {
 	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
 	if err != nil {
 		return errAPIConfiguration
@@ -133,8 +159,10 @@ func runHostTransition(ctx context.Context, cfg local.Config, repo update.Reposi
 		return err
 	}
 	defer store.Close()
+	host := local.NewSystemHost(cfg, waiting)
+	defer host.KeepAlive(ctx)()
 	run := local.Coordinator{
-		Host: local.NewSystemHost(cfg), Fence: local.DatabaseFence{Store: store, Installation: installation},
+		Host: host, Fence: local.DatabaseFence{Store: store, Installation: installation},
 		Now: time.Now, AutoEnabled: cfg.Auto,
 	}
 	view, err := repo.Open(ctx)

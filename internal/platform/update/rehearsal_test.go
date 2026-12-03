@@ -147,8 +147,8 @@ func TestUPF09SnapshotAndTargetsRollback(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.publishLinks(t, 3, scenario.snapshot, scenario.targets, f.targets(t, 1, f.target[0]), f.snapshot, f.timestamp)
-			if _, err := repo.Open(t.Context()); err == nil {
-				t.Fatal("rolled-back metadata accepted")
+			if _, err := repo.Open(t.Context()); !errors.Is(err, &metadata.ErrBadVersionNumber{}) {
+				t.Fatalf("rolled-back metadata: %v", err)
 			}
 		})
 	}
@@ -191,23 +191,23 @@ func TestUPF09MixAndMatch(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, repo := accepted(t, Server)
 			f.publish(t, 2, f.describedTargets(t, 2, mutate(f.release), payload, f.target[0]))
-			if _, err := verifyLatest(t, repo); err == nil {
-				t.Fatal("mixed release description accepted")
+			if _, err := verifyLatest(t, repo); !errors.Is(err, ErrPolicy) {
+				t.Fatalf("mixed release description: %v", err)
 			}
 		})
 	}
 	t.Run("latest-and-version-digest-differ", func(t *testing.T) {
 		f, repo := accepted(t, Server)
 		f.publish(t, 2, f.describedTargets(t, 2, nil, map[string]string{"latest": "candidate", "v1.1.0": "other bytes", "v1.1.0.sigstore.json": "bundle"}, f.target[0]))
-		if _, err := repo.Open(t.Context()); err == nil {
-			t.Fatal("latest digest differing from its version entry accepted")
+		if _, err := repo.Open(t.Context()); !errors.Is(err, ErrPolicy) {
+			t.Fatalf("latest digest differing from its version entry: %v", err)
 		}
 	})
 	t.Run("snapshot-from-other-repository", func(t *testing.T) {
 		f, repo := accepted(t, Server)
 		f.publishLinks(t, 2, 2, 2, f.targets(t, 2, f.target[0]), generate(t), f.timestamp)
-		if _, err := repo.Open(t.Context()); err == nil {
-			t.Fatal("snapshot signed by a foreign key accepted")
+		if _, err := repo.Open(t.Context()); !errors.Is(err, &metadata.ErrUnsignedMetadata{}) {
+			t.Fatalf("snapshot signed by a foreign key: %v", err)
 		}
 	})
 	t.Run("bundle-swapped", func(t *testing.T) {
@@ -219,7 +219,7 @@ func TestUPF09MixAndMatch(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.lookup["/release/targets/"+path.Join(view.prefix, "v1.1.0.sigstore.json")] = []byte("bundl3")
-		if _, err := view.Download(t.Context(), "v1.1.0", nil); err == nil || calls != 0 {
+		if _, err := view.Download(t.Context(), "v1.1.0", nil); !errors.Is(err, &metadata.ErrLengthOrHashMismatch{}) || calls != 0 {
 			t.Fatalf("swapped bundle reached keyless verification: err=%v calls=%d", err, calls)
 		}
 	})
@@ -238,8 +238,8 @@ func TestUPF09RootChain(t *testing.T) {
 		ts2 := generate(t)
 		f.lookup["/release/metadata/3.root.json"] = f.buildRoot(t, rootSpec{3, f.roles(f.root, f.target, ts2.key), map[string]int{metadata.ROOT: 2}}, f.root[:2]...)
 		f.publishLinks(t, 2, 2, 2, f.targets(t, 2, f.target[0]), f.snapshot, ts2)
-		if _, err := repo.Open(t.Context()); err == nil {
-			t.Fatal("v3 root reached without v2")
+		if _, err := repo.Open(t.Context()); !errors.Is(err, &metadata.ErrUnsignedMetadata{}) {
+			t.Fatalf("v3 root reached without v2: %v", err)
 		}
 		if got := storedRootVersion(t, repo); got != 1 {
 			t.Fatalf("stored root advanced to %d", got)
@@ -248,8 +248,8 @@ func TestUPF09RootChain(t *testing.T) {
 	t.Run("generation-served-under-wrong-number", func(t *testing.T) {
 		f, repo := accepted(t, Server)
 		f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{3, f.roles(f.root, f.target), map[string]int{metadata.ROOT: 2}}, f.root[:2]...)
-		if _, err := repo.Open(t.Context()); err == nil {
-			t.Fatal("root v3 accepted as generation 2")
+		if _, err := repo.Open(t.Context()); !errors.Is(err, &metadata.ErrBadVersionNumber{}) {
+			t.Fatalf("root v3 served as generation 2: %v", err)
 		}
 	})
 	t.Run("third-generation-signed-only-by-first", func(t *testing.T) {
@@ -259,8 +259,8 @@ func TestUPF09RootChain(t *testing.T) {
 		other := generate(t)
 		// The removed device f.root[0] plus one new key, but none of generation 2's quorum.
 		f.lookup["/release/metadata/3.root.json"] = f.buildRoot(t, rootSpec{3, f.roles([]signingKey{f.root[0], other, generate(t)}, f.target), map[string]int{metadata.ROOT: 2}}, f.root[0], other)
-		if _, err := repo.Open(t.Context()); err == nil {
-			t.Fatal("generation 3 accepted without generation 2 quorum")
+		if _, err := repo.Open(t.Context()); !errors.Is(err, &metadata.ErrUnsignedMetadata{}) {
+			t.Fatalf("generation 3 without generation 2 quorum: %v", err)
 		}
 		if got := storedRootVersion(t, repo); got != 2 {
 			t.Fatalf("expected the client to stop at generation 2, stored %d", got)
@@ -286,8 +286,8 @@ func TestUPF09RootPolicy(t *testing.T) {
 			next := []signingKey{generate(t), generate(t), generate(t)}[:scenario.roots]
 			signers := append([]signingKey{f.root[0], f.root[1]}, next...)
 			f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles(next, f.target), scenario.threshold}, signers...)
-			if _, err := repo.Open(t.Context()); err == nil {
-				t.Fatalf("rotation outside the D-058 role policy accepted; stored generation=%d", storedRootVersion(t, repo))
+			if _, err := repo.Open(t.Context()); !errors.Is(err, ErrPolicy) {
+				t.Fatalf("rotation outside the D-058 role policy: %v; stored generation=%d", err, storedRootVersion(t, repo))
 			}
 			if got := storedRootVersion(t, repo); got != 1 {
 				t.Fatalf("stored root advanced to %d", got)
@@ -300,8 +300,8 @@ func TestUPF09KeyReuse(t *testing.T) {
 	t.Run("same-encoding", func(t *testing.T) {
 		f, repo := accepted(t, Server)
 		f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles(f.root, f.target, f.target[0].key), map[string]int{metadata.ROOT: 2}}, f.root[:2]...)
-		if _, err := repo.Open(t.Context()); err == nil {
-			t.Fatal("root reusing the targets key for timestamp accepted")
+		if _, err := repo.Open(t.Context()); !errors.Is(err, ErrPolicy) {
+			t.Fatalf("root reusing the targets key for timestamp: %v", err)
 		}
 	})
 	t.Run("uppercase-hex-encoding", func(t *testing.T) {
@@ -333,8 +333,8 @@ func TestUPF09KeyReuse(t *testing.T) {
 		f.lookup["/release/metadata/timestamp.json"] = tsRaw
 		f.lookup["/release/metadata/snapshot.json"] = snapRaw
 		f.lookup["/release/metadata/targets.json"] = targets
-		if _, err := repo.Open(t.Context()); err == nil {
-			t.Fatalf("root v2 reusing the targets key as timestamp under an alias accepted; stored generation=%d", storedRootVersion(t, repo))
+		if _, err := repo.Open(t.Context()); !errors.Is(err, ErrPolicy) {
+			t.Fatalf("root v2 reusing the targets key as timestamp under an alias: %v; stored generation=%d", err, storedRootVersion(t, repo))
 		}
 	})
 }
@@ -387,8 +387,9 @@ func TestUPF09ReleaseFloor(t *testing.T) {
 	if view, err := repo.Open(t.Context()); err != nil || !errors.Is(view.Regression(), ErrRegressed) {
 		t.Fatalf("existing release version with a different digest: %v", err)
 	}
-	if err := ResetFloor(repo.policy.StateDir); err != nil {
-		t.Fatal(err)
+	var notice strings.Builder
+	if err := ResetFloor(repo.policy.StateDir, &notice); err != nil || !strings.HasPrefix(notice.String(), "release floor reset by root") {
+		t.Fatalf("operator reset: %v %q", err, notice.String())
 	}
 	if view, err := repo.Open(t.Context()); err != nil || view.Regression() != nil {
 		t.Fatalf("operator reset kept the floor: %v", err)
@@ -416,7 +417,12 @@ func TestUPF09KeyRecoveryReleasesFloor(t *testing.T) {
 	f.lookup["/release/metadata/2.root.json"] = f.buildRoot(t, rootSpec{2, f.roles([]signingKey{f.root[1], f.root[2], replacement},
 		[]signingKey{f.target[1], f.target[2], newTarget}), map[string]int{metadata.ROOT: 2}}, f.root[1], f.root[2], replacement)
 	fixed.publish(t, 4, fixed.targets(t, 4, f.target[1]))
+	var notice strings.Builder
+	repo.notice = &notice
 	view, err := verifyLatest(t, repo)
+	if want := "release floor " + attacker.release.Version + " dropped: root version 2 "; !strings.HasPrefix(notice.String(), want) {
+		t.Errorf("dropping the floor left no diagnostic: %q", notice.String())
+	}
 	if err != nil {
 		floor, _ := os.ReadFile(filepath.Join(repo.policy.StateDir, floorFile))
 		t.Fatalf("legitimate v1.2.0 rejected after the D-058 key recovery: %v; %s", err, floor)
@@ -454,23 +460,34 @@ func TestUPF09UnverifiedReleaseLeavesFloor(t *testing.T) {
 	}
 }
 
-// The cache belongs to one repository binding. Reconfiguring the root-owned
-// policy starts from the new anchor instead of reusing the old floor.
+// The cache belongs to one root anchor, channel and component (R6DRO-008).
+// A mirror URL keeps the trusted root and the floor; another channel starts
+// from the anchor again and says so instead of reusing the old floor.
 func TestUPF09RepositoryBinding(t *testing.T) {
 	f, repo := accepted(t, Server)
+	var notice strings.Builder
+	repo.notice = &notice
 	if _, err := verifyLatest(t, repo); err != nil {
 		t.Fatal(err)
 	}
 	stale := f
 	stale.release.Version = "v1.0.0"
 	stale.publish(t, 2, stale.targets(t, 2, f.target[0]))
-	if view, err := repo.Open(t.Context()); err != nil || !errors.Is(view.Regression(), ErrRegressed) {
-		t.Fatalf("the same binding must keep the floor: %v", err)
-	}
 	mirror := repo
 	mirror.policy.Repository = "https://mirror.example.net/release"
-	if view, err := mirror.Open(t.Context()); err != nil || view.floor != nil || view.Regression() != nil {
-		t.Fatalf("state of another repository was reused: %v", err)
+	if view, err := mirror.Open(t.Context()); err != nil || !errors.Is(view.Regression(), ErrRegressed) || notice.Len() != 0 {
+		t.Fatalf("a mirror URL must keep the floor: %v %q", err, notice.String())
+	}
+	beta := repo
+	beta.policy.Channel = "beta"
+	if _, err := beta.Open(t.Context()); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("no beta release is published: %v", err)
+	}
+	if view, err := repo.Open(t.Context()); err != nil || view.floor != nil || view.Regression() != nil {
+		t.Fatalf("state of another binding was reused: %v", err)
+	}
+	if got := strings.Count(notice.String(), "release cache rebound: "); got != 2 {
+		t.Fatalf("rebinding left %d diagnostics: %q", got, notice.String())
 	}
 }
 

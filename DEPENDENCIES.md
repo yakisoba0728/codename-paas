@@ -40,6 +40,8 @@ Go 직접 모듈은 `go.mod`와 함께 갱신한다. 데이터베이스·Docker�
 
 전이 모듈의 해결 버전과 체크섬은 `go.mod`와 `go.sum`이 기록한다. 실제 제품에서 사용하는 범위와 라이선스는 바이너리별 SBOM으로 판정하고, 통합 시험 전용 라이브러리의 합류는 배포 의존 경계에서 검사한다. Go 도구와 Redocly는 개발 도구 BOM에 속한다.
 
+go-tuf와 sigstore가 끌어오는 전이 모듈 `github.com/google/go-containerregistry`, `github.com/sigstore/protobuf-specs`, `google.golang.org/genproto/googleapis/api`, `github.com/youmark/pkcs8`, `github.com/secure-systems-lab/go-securesystemslib`, `github.com/cenkalti/backoff/v5`는 표에 올리지 않고 SBOM·라이선스 게이트로 대조한다. `tools/versions.lock`의 `module` 행은 `go.mod`의 같은 모듈 버전과 같아야 하며 `scripts/ci/check`가 `tools/quality/dependencies.py`로 대조한다.
+
 | 도구 | 버전 | 유지보수 | 용도와 선택 근거 | 라이선스 |
 |---|---|---|---|---|
 | golangci-lint | v2.15.0 | golangci | 한 구성으로 dupl, gocognit와 보안 분석기를 실행한다. 개별 실행 설정의 불일치를 줄인다. | GPL-3.0, 개발 도구 예외 |

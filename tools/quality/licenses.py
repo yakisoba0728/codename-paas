@@ -46,6 +46,11 @@ REVIEWED_FILES = {
         "sigs.k8s.io/randfill", "v1.0.0", "NOTICE",
         "sha256:69b2d8ca988fc62b41cd6217562c7804aed88826c393f40512e22e4aaa5ea38f",
     ): "Apache-2.0",
+    # A copyright notice classified as a license by name.
+    (
+        "github.com/theupdateframework/go-tuf/v2", "v2.6.0", "NOTICE",
+        "sha256:86ce5e2bb72f603a8849e085524022bdac6668df4f0baca507033610237365f3",
+    ): "Apache-2.0",
     # The pinned SQLite stack includes notices, a logo attribution, and SQLite's public-domain dedication.
     (
         "modernc.org/libc", "v1.80.1", "LICENSE-3RD-PARTY.md",

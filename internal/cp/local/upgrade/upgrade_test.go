@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/update"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 const (
@@ -34,16 +36,24 @@ type trial struct {
 	events   []Audit
 	saved    []byte
 	active   string
+	staged   []byte
 	expanded []byte
-	failure  string
-	broken   string
-	locked   bool
+	// expandErr is what the staged candidate's executor reports.
+	expandErr error
+	failure   string
+	broken    string
+	locked    bool
 	// crash kills the run right after the named point. It sees the last saved journal.
 	crash func(point string, j Journal) bool
+	// xacts is PostgreSQL's status of each fence transaction. A killed run's
+	// open transaction aborts unless lingering keeps it in progress, as before
+	// the server notices the closed connection.
+	xacts     map[uint64]TransactionStatus
+	lingering bool
 }
 
 func newTrial() *trial {
-	state := &trial{active: priorVersion}
+	state := &trial{active: priorVersion, xacts: map[uint64]TransactionStatus{}}
 	if err := state.Save(Journal{Current: priorVersion}); err != nil {
 		panic(err)
 	}
@@ -78,9 +88,21 @@ func (t *trial) collect(event, version string) error {
 func (t *trial) Step(_ context.Context, event, version string) error {
 	return t.collect(event, version)
 }
-func (t *trial) Expand(_ context.Context, version string, binary []byte) error {
-	t.expanded = binary
-	return t.collect("expand", version)
+func (t *trial) Stage(binary []byte) error {
+	if t.failure == "stage" {
+		t.failure = ""
+		return errInjected
+	}
+	t.staged = binary
+	return nil
+}
+func (t *trial) Expand(_ context.Context, target Target) error {
+	t.expanded = t.staged
+	if t.expandErr != nil {
+		t.steps = append(t.steps, "expand")
+		return t.expandErr
+	}
+	return t.collect("expand", target.Version)
 }
 func (t *trial) ActiveDigest() ([sha256.Size]byte, error) {
 	return sha256.Sum256([]byte(t.active)), nil
@@ -100,23 +122,42 @@ func (t *trial) Save(j Journal) error {
 	return nil
 }
 func (t *trial) Locked(context.Context) (bool, error) { return t.locked, nil }
-func (t *trial) Begin(_ context.Context, audit Audit, resume bool) error {
+func (t *trial) Begin(_ context.Context, audit Audit, resume bool, record func(uint64) error) error {
 	if resume != t.locked {
-		return ErrLocked
+		return ports.ErrUpgradeFence
 	}
-	t.locked = true
-	t.events = append(t.events, audit)
-	t.die("begin")
-	return nil
+	return t.transact(record, audit, true, "begin")
 }
-func (t *trial) Finish(_ context.Context, audit Audit, locked bool) error {
+func (t *trial) Finish(_ context.Context, audit Audit, locked bool, record func(uint64) error) error {
 	if !t.locked {
-		return ErrLocked
+		return ports.ErrUpgradeFence
+	}
+	return t.transact(record, audit, locked, "finish")
+}
+
+// transact commits a fence change after record, like SetUpgradeFence.
+func (t *trial) transact(record func(uint64) error, audit Audit, locked bool, point string) error {
+	xact := uint64(len(t.xacts) + 1)
+	t.xacts[xact] = TransactionInProgress
+	defer func() {
+		if t.xacts[xact] == TransactionInProgress && !t.lingering {
+			t.xacts[xact] = TransactionAborted
+		}
+	}()
+	if err := record(xact); err != nil {
+		return err
 	}
 	t.locked = locked
 	t.events = append(t.events, audit)
-	t.die("finish")
+	t.xacts[xact] = TransactionCommitted
+	t.die(point)
 	return nil
+}
+func (t *trial) Transaction(_ context.Context, xact uint64) (TransactionStatus, error) {
+	if status, ok := t.xacts[xact]; ok {
+		return status, nil
+	}
+	return TransactionAborted, nil
 }
 func (t *trial) Reject(_ context.Context, audit Audit) error {
 	t.events = append(t.events, audit)
@@ -365,6 +406,23 @@ func TestUPF11Transition(t *testing.T) {
 	}
 }
 
+// R6DV-008 and R6DRO-003: a candidate that no longer matches its digest and a
+// busy executor ran no DDL, so they close the attempt and release the hold.
+func TestUPF11ExpandWithoutDDL(t *testing.T) {
+	for _, scenario := range []struct {
+		err   error
+		stage string
+	}{{ErrCandidate, "verification"}, {ports.ErrMigrationBusy, "expand"}} {
+		run, release, state, _ := testCoordinator()
+		state.expandErr = scenario.err
+		err := run.Apply(t.Context(), release, false)
+		if !errors.Is(err, scenario.err) || state.locked || state.active != priorVersion || state.journal().Attempt != (Attempt{}) ||
+			!reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:failed@" + scenario.stage}) {
+			t.Fatalf("%v: %v %+v", scenario.err, err, state)
+		}
+	}
+}
+
 func TestUPF11CompatibilityRevert(t *testing.T) {
 	run, release, state, now := testCoordinator()
 	state.failure = "expand"
@@ -393,11 +451,13 @@ func TestUPF11CompatibilityRevert(t *testing.T) {
 }
 
 func TestUPF11PreflightRejectionIsAuditedWithoutLock(t *testing.T) {
-	run, release, state, _ := testCoordinator()
-	state.failure = "preflight"
-	if err := run.Apply(t.Context(), release, false); !errors.Is(err, errInjected) || state.locked ||
-		len(state.events) != 1 || state.events[0].Action != Failed || state.events[0].Stage != "preflight" {
-		t.Fatalf("preflight audit = %+v, error = %v", state.events, err)
+	for _, failure := range []string{"preflight", "stage"} {
+		run, release, state, _ := testCoordinator()
+		state.failure = failure
+		if err := run.Apply(t.Context(), release, false); !errors.Is(err, errInjected) || state.locked || state.journal().Attempt != (Attempt{}) ||
+			len(state.events) != 1 || state.events[0].Action != Failed || state.events[0].Stage != "preflight" {
+			t.Fatalf("%s audit = %+v, error = %v", failure, state.events, err)
+		}
 	}
 }
 
@@ -444,6 +504,35 @@ func TestUPF11ApplyGuards(t *testing.T) {
 			t.Fatalf("revert after the window closed during download: %v %s", err, state.active)
 		}
 	})
+}
+
+// C06 (R6DRO-007): a closed window refuses a revert before any download, and
+// the refusal names the window even when the prior release is no longer safe.
+func TestUPF11RevertWindowClosed(t *testing.T) {
+	run, release, state, now := testCoordinator()
+	if err := run.Apply(t.Context(), release, false); err != nil {
+		t.Fatal(err)
+	}
+	*now = release.release.CompatibleUntil
+	view := countingView{releaseStub: release, downloads: new(int)}
+	if err := run.Revert(t.Context(), view); !errors.Is(err, ErrCompatibility) || *view.downloads != 0 {
+		t.Fatalf("revert after the window closed: %v (downloads %d)", err, *view.downloads)
+	}
+	view.release.MinSafeVersion = nextVersion
+	if err := run.Revert(t.Context(), view); !errors.Is(err, ErrCompatibility) || *view.downloads != 0 || state.active != nextVersion {
+		t.Fatalf("revert below the new minimum after the window closed: %v (downloads %d) %s", err, *view.downloads, state.active)
+	}
+}
+
+// countingView counts the binaries a coordinator downloads.
+type countingView struct {
+	releaseStub
+	downloads *int
+}
+
+func (v countingView) Download(ctx context.Context, version string, pin *update.Pin) ([]byte, error) {
+	*v.downloads++
+	return v.releaseStub.Download(ctx, version, pin)
 }
 
 // windowView closes the compatibility window while the prior binary downloads.
@@ -607,6 +696,109 @@ func TestUPF11CrashDuringBackup(t *testing.T) {
 	}
 }
 
+// UP-F-07: neither the operator nor --auto applies a recalled release, while
+// an installed recalled release stays and --revert keeps working.
+func TestUPF07RecalledReleaseIsNotApplied(t *testing.T) {
+	for _, automatic := range []bool{false, true} {
+		run, release, state, _ := testCoordinator()
+		release.release.Recalled, release.release.RecallReason = true, "expand loses data"
+		for range 2 {
+			if err := run.Apply(t.Context(), release, automatic); !errors.Is(err, update.ErrRecalled) || state.locked || len(state.steps) != 0 {
+				t.Fatalf("auto=%v: recalled release: %v %v", automatic, err, state.steps)
+			}
+		}
+		if !reflect.DeepEqual(state.trail(), []string{"#1:failed@verification"}) || state.journal().Seen.Target != (Target{}) {
+			t.Fatalf("auto=%v: recall refusal: %v %+v", automatic, state.trail(), state.journal().Seen)
+		}
+	}
+	run, release, state, _ := testCoordinator()
+	if err := run.Apply(t.Context(), release, false); err != nil {
+		t.Fatal(err)
+	}
+	release.release.Recalled = true
+	if err := run.Apply(t.Context(), release, false); err != nil || state.active != nextVersion {
+		t.Fatalf("installed recalled release: %v active=%s", err, state.active)
+	}
+	if err := run.Revert(t.Context(), release); err != nil || state.active != priorVersion {
+		t.Fatalf("revert from a recalled release: %v active=%s", err, state.active)
+	}
+}
+
+// R6DRO-004: a Begin that the fence refused committed nothing, so no later
+// run may close that attempt with a terminal event.
+func TestUPF11RefusedBeginLeavesNoAttempt(t *testing.T) {
+	run, release, state, _ := testCoordinator()
+	fence := fileFence{path: filepath.Join(privateDir(t), "fence.json")}
+	run.Fence = DatabaseFence{Store: fence, Installation: fixtureInstallation}
+	state.failure = "expand"
+	if err := run.Apply(t.Context(), release, false); !errors.Is(err, errInjected) {
+		t.Fatalf("partial expand: %v", err)
+	}
+	record, err := fence.load()
+	if err != nil || !record.Locked {
+		t.Fatalf("hold: %+v %v", record, err)
+	}
+	record.Restoring = true
+	if err := fence.store(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.Revert(t.Context(), release); !errors.Is(err, ports.ErrUpgradeFence) || state.journal().Attempt != (Attempt{}) {
+		t.Fatalf("revert under a restore lock: %v %+v", err, state.journal().Attempt)
+	}
+	if err := run.Apply(t.Context(), release, false); !errors.Is(err, ErrLocked) || errors.Is(err, ErrInterrupted) {
+		t.Fatalf("run after the refusal: %v", err)
+	}
+	record, err = fence.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireStarts(t, record.Events)
+}
+
+// requireStarts checks that every terminal event closes a started attempt.
+func requireStarts(t *testing.T, events []Audit) {
+	t.Helper()
+	started := map[work.ID]bool{}
+	for _, event := range events {
+		if event.Action == Started {
+			started[event.ID] = true
+		} else if !started[event.ID] {
+			t.Errorf("terminal %s@%s without a start: %v", event.Action, event.Stage, trailOf(events))
+		}
+	}
+}
+
+// R6DRO-002: a run that cannot open the repository still closes an attempt
+// that needs no earlier binary. Only a binary stage waits for the repository.
+func TestUPF11UnreachableRepositoryClosesInterruptedAttempt(t *testing.T) {
+	outage := errors.Join(update.ErrUnavailable, errInjected)
+	t.Run("backup", func(t *testing.T) {
+		run, release, state, _ := testCoordinator()
+		state.crash = func(p string, _ Journal) bool { return p == "backup" }
+		if _, crashed := killed(func() error { return run.Apply(t.Context(), release, false) }); !crashed {
+			t.Fatal("the crash point was not reached")
+		}
+		if err := run.Reject(t.Context(), "", "verification", outage); !errors.Is(err, ErrInterrupted) || !errors.Is(err, update.ErrUnavailable) ||
+			state.locked || !reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:failed@backup"}) {
+			t.Fatalf("closing without the repository: %v locked=%v %v", err, state.locked, state.trail())
+		}
+	})
+	t.Run("activate", func(t *testing.T) {
+		run, release, state, _ := testCoordinator()
+		state.crash = func(p string, _ Journal) bool { return p == "activate" }
+		if _, crashed := killed(func() error { return run.Apply(t.Context(), release, false) }); !crashed {
+			t.Fatal("the crash point was not reached")
+		}
+		if err := run.Reject(t.Context(), "", "verification", outage); !errors.Is(err, ErrRepository) || !state.locked ||
+			state.journal().Attempt.Stage != stageActivate || len(state.events) != 1 {
+			t.Fatalf("binary stage without the repository: %v locked=%v %v", err, state.locked, state.trail())
+		}
+		if err := run.Apply(t.Context(), release, false); !errors.Is(err, ErrInterrupted) || state.locked || state.active != priorVersion {
+			t.Fatalf("closing with the repository: %v locked=%v active=%s", err, state.locked, state.active)
+		}
+	})
+}
+
 func TestUPF11RecoversInterruptedRevert(t *testing.T) {
 	t.Run("after-activate", revertCrashAfterActivate)
 	t.Run("resumed-from-lock", revertCrashResumedFromLock)
@@ -642,13 +834,14 @@ func revertCrashResumedFromLock(t *testing.T) {
 	if _, crashed := killed(func() error { return run.Revert(t.Context(), release) }); !crashed {
 		t.Fatal("the crash point was not reached")
 	}
-	if err := run.Revert(t.Context(), release); !errors.Is(err, ErrLocked) || !state.locked {
+	if err := run.Revert(t.Context(), release); !errors.Is(err, ErrInterrupted) || errors.Is(err, ErrLocked) || !state.locked {
 		t.Fatalf("closing a resumed revert: %v", err)
 	}
 	if err := run.Revert(t.Context(), release); err != nil || state.locked ||
-		!reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:failed@expand", "#2:failed@begin", "#3:started@revert", "#3:rolled_back@revert"}) {
+		!reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:failed@expand", "#2:started@revert", "#2:rolled_back@revert"}) {
 		t.Fatalf("revert after recovery: %v %v", err, state.trail())
 	}
+	requireTerminalOnce(t, state.events)
 }
 
 func count(steps []string, name string) int {
@@ -659,4 +852,195 @@ func count(steps []string, name string) int {
 		}
 	}
 	return n
+}
+
+// requireTerminalOnce checks the attempt audit of 02 A.10 and UP-INV-05·06
+// (R6DRO-001·004): every terminal event follows its attempt's start, and an
+// attempt has at most one terminal event.
+func requireTerminalOnce(t *testing.T, events []Audit) {
+	t.Helper()
+	started, terminals := map[work.ID]bool{}, map[work.ID]int{}
+	for _, event := range events {
+		if event.Action == Started {
+			started[event.ID] = true
+			continue
+		}
+		if terminals[event.ID]++; !started[event.ID] || terminals[event.ID] > 1 {
+			t.Fatalf("attempt audit %v", trailOf(events))
+		}
+	}
+}
+
+// R6DRO-001: the next run asks PostgreSQL whether the recorded terminal
+// transaction of a lock-keeping attempt committed. A committed one is only
+// settled, a rolled-back one is committed again, an open one ends the run
+// (the timer skips it), and a forgotten one is settled without a commit.
+func TestUPF11TerminalTransaction(t *testing.T) {
+	beforeCommit := func(p string, j Journal) bool { return p == "save" && j.Attempt.FinishXact != 0 }
+	afterCommit := func(p string, _ Journal) bool { return p == "finish" }
+	once := []string{"#1:started@backup", "#1:failed@expand"}
+	for _, scenario := range []struct {
+		name              string
+		crash             func(string, Journal) bool
+		lingering, forget bool
+		recovered         error
+		trail             []string
+	}{
+		{"rolled-back", beforeCommit, false, false, ErrLocked, once},
+		{"committed", afterCommit, false, false, ErrLocked, once},
+		{"in-progress", beforeCommit, true, false, ErrLocked, once},
+		{"forgotten-after-commit", afterCommit, false, true, ErrForgotten, once},
+		{"forgotten-before-commit", beforeCommit, false, true, ErrForgotten, once[:1]},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			run, release, state, _ := testCoordinator()
+			state.failure, state.crash, state.lingering = "expand", scenario.crash, scenario.lingering
+			if _, crashed := killed(func() error { return run.Apply(t.Context(), release, false) }); !crashed {
+				t.Fatal("the crash point was not reached")
+			}
+			xact := state.journal().Attempt.FinishXact
+			if scenario.forget {
+				state.xacts[xact] = TransactionForgotten
+			}
+			if scenario.lingering {
+				requireRunsWait(t, run, release, state)
+				state.xacts[xact] = TransactionAborted
+			}
+			if err := run.Apply(t.Context(), release, false); !errors.Is(err, scenario.recovered) || !state.locked ||
+				!reflect.DeepEqual(state.trail(), scenario.trail) || state.journal().Attempt != (Attempt{}) {
+				t.Fatalf("recovery: %v %v", err, state.trail())
+			}
+			if err := run.Revert(t.Context(), release); err != nil || state.locked {
+				t.Fatalf("revert after recovery: %v", err)
+			}
+			requireTerminalOnce(t, state.events)
+		})
+	}
+}
+
+// R6DRO-001: an interrupted start whose transaction PostgreSQL no longer
+// knows is dropped without a terminal event, and the run names it.
+func TestUPF11ForgottenStart(t *testing.T) {
+	run, release, state, _ := testCoordinator()
+	state.crash = func(p string, j Journal) bool { return p == "save" && j.Attempt.BeginXact != 0 }
+	if _, crashed := killed(func() error { return run.Apply(t.Context(), release, false) }); !crashed {
+		t.Fatal("the crash point was not reached")
+	}
+	state.xacts[state.journal().Attempt.BeginXact] = TransactionForgotten
+	if err := run.Apply(t.Context(), release, false); !errors.Is(err, ErrInterrupted) || !errors.Is(err, ErrForgotten) ||
+		state.journal().Attempt != (Attempt{}) || len(state.events) != 0 {
+		t.Fatalf("forgotten start: %v %v", err, state.trail())
+	}
+}
+
+// requireRunsWait checks that an open fence transaction ends a manual run and
+// that the timer skips the round without an audit.
+func requireRunsWait(t *testing.T, run Coordinator, release releaseStub, state *trial) {
+	t.Helper()
+	if err := run.Apply(t.Context(), release, false); !errors.Is(err, ErrInProgress) {
+		t.Fatalf("manual run over an open fence transaction: %v", err)
+	}
+	if err := run.Apply(t.Context(), release, true); err != nil || len(state.events) != 1 {
+		t.Fatalf("timer run over an open fence transaction: %v %v", err, state.trail())
+	}
+}
+
+// settleFails fails the journal write that settles a closed attempt, like a full disk.
+type settleFails struct {
+	*trial
+	failures int
+}
+
+func (h *settleFails) Save(j Journal) error {
+	if j.Attempt == (Attempt{}) && h.failures > 0 {
+		h.failures--
+		return errInjected
+	}
+	return h.trial.Save(j)
+}
+
+// R6DRO-001: a lock-keeping terminal event stays single when the run dies
+// after its commit and when the recovering run dies too.
+func TestUPF11LockedTerminalOnce(t *testing.T) {
+	t.Run("rollback-below-minimum", func(t *testing.T) {
+		run, release, state, _ := testCoordinator()
+		release.release.MinSafeVersion = nextVersion
+		state.failure = "health"
+		state.crash = func(p string, j Journal) bool { return p == "finish" && j.Attempt.Outcome.Lock }
+		if _, crashed := killed(func() error { return run.Apply(t.Context(), release, false) }); !crashed {
+			t.Fatal("the crash point was not reached")
+		}
+		if err := run.Apply(t.Context(), release, false); !errors.Is(err, ErrLocked) ||
+			!reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:failed@health"}) {
+			t.Fatalf("recovery: %v %v", err, state.trail())
+		}
+	})
+	t.Run("recovery-dies-after-commit", func(t *testing.T) {
+		run, release, state, _ := testCoordinator()
+		state.crash = func(p string, _ Journal) bool { return p == "expand" }
+		if _, crashed := killed(func() error { return run.Apply(t.Context(), release, false) }); !crashed {
+			t.Fatal("the crash point was not reached")
+		}
+		state.crash = func(p string, _ Journal) bool { return p == "finish" }
+		if _, crashed := killed(func() error { return run.Apply(t.Context(), release, false) }); !crashed {
+			t.Fatal("the recovery crash point was not reached")
+		}
+		if err := run.Apply(t.Context(), release, false); !errors.Is(err, ErrLocked) ||
+			!reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:failed@expand"}) {
+			t.Fatalf("second recovery: %v %v", err, state.trail())
+		}
+	})
+}
+
+// R6DRO-001: a lock-keeping terminal event stays single while settling the
+// journal keeps failing.
+func TestUPF11SettleKeepsFailing(t *testing.T) {
+	run, release, state, _ := testCoordinator()
+	host := &settleFails{trial: state}
+	run.Host = host
+	state.failure = "expand"
+	if err := run.Apply(t.Context(), release, false); !errors.Is(err, errInjected) {
+		t.Fatalf("partial expand: %v", err)
+	}
+	host.failures, state.broken = 3, "activate:"+priorVersion
+	for range 3 {
+		if err := run.Revert(t.Context(), release); !errors.Is(err, errInjected) {
+			t.Fatalf("revert while settling fails: %v", err)
+		}
+	}
+	if err := run.Revert(t.Context(), release); !errors.Is(err, ErrLocked) ||
+		!reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:failed@expand", "#2:started@revert", "#2:failed@revert"}) {
+		t.Fatalf("revert after settling: %v %v", err, state.trail())
+	}
+	requireTerminalOnce(t, state.events)
+}
+
+// R6DRO-004: a resumed revert that the restore lock refuses leaves no
+// attempt behind, so no terminal event without a start follows.
+func TestUPF11RefusedResumeLeavesNoAttempt(t *testing.T) {
+	run, release, state, _ := testCoordinator()
+	fence := fileFence{path: filepath.Join(privateDir(t), "fence.json")}
+	run.Fence = DatabaseFence{Store: fence, Installation: fixtureInstallation}
+	state.failure = "expand"
+	if err := run.Apply(t.Context(), release, false); !errors.Is(err, errInjected) {
+		t.Fatalf("partial expand: %v", err)
+	}
+	record, err := fence.load()
+	if err != nil || !record.Locked {
+		t.Fatalf("hold: %+v %v", record, err)
+	}
+	record.Restoring = true
+	if err := fence.store(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.Revert(t.Context(), release); !errors.Is(err, ports.ErrUpgradeFence) || state.journal().Attempt != (Attempt{}) {
+		t.Fatalf("revert under a restore lock: %v %+v", err, state.journal().Attempt)
+	}
+	if err := run.Apply(t.Context(), release, false); !errors.Is(err, ErrLocked) {
+		t.Fatalf("run after the refusal: %v", err)
+	}
+	if record, err = fence.load(); err != nil || len(record.Events) != 2 {
+		t.Fatalf("fence events: %v %v", trailOf(record.Events), err)
+	}
+	requireTerminalOnce(t, record.Events)
 }

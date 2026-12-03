@@ -15,10 +15,11 @@ import (
 type agentReleaseFixture struct {
 	reject     bool
 	compatible bool
+	recalled   bool
 }
 
 func (r agentReleaseFixture) Latest() update.Release {
-	return update.Release{Version: "v1.1.0", MinSafeVersion: "v1.0.0"}
+	return update.Release{Version: "v1.1.0", MinSafeVersion: "v1.0.0", Recalled: r.recalled}
 }
 func (r agentReleaseFixture) CanRevert() bool { return r.compatible }
 func (r agentReleaseFixture) Digest(v string) ([sha256.Size]byte, error) {
@@ -57,6 +58,27 @@ func TestAgentHealthFailureRestoresPreviouslyVerifiedBinary(t *testing.T) {
 	}
 	if err := run.Apply(t.Context(), active, nil); !errors.Is(err, failed) || active != "v1.0.0" {
 		t.Fatalf("failure = %v, active = %v", err, active)
+	}
+}
+
+// UP-F-07: the agent never installs a recalled release and keeps one that is installed.
+func TestUPF07AgentSkipsRecalledRelease(t *testing.T) {
+	for _, scenario := range []struct {
+		current string
+		want    error
+	}{{"v1.0.0", update.ErrRecalled}, {"v1.1.0", nil}} {
+		healthy := 0
+		run := AgentUpgrade{
+			Open: func(context.Context) (AgentRelease, error) {
+				return agentReleaseFixture{compatible: true, recalled: true}, nil
+			},
+			ReadActive: func() ([sha256.Size]byte, error) { return sha256.Sum256([]byte(scenario.current)), nil },
+			Install:    func([]byte) error { t.Fatal("recalled release reached installation"); return nil },
+			Health:     func(context.Context) error { healthy++; return nil },
+		}
+		if err := run.Apply(t.Context(), scenario.current, nil); !errors.Is(err, scenario.want) || (scenario.want == nil) != (healthy == 1) {
+			t.Fatalf("current %s: %v health=%d", scenario.current, err, healthy)
+		}
 	}
 }
 

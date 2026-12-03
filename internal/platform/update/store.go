@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -242,8 +244,9 @@ func observe(root *metadata.Metadata[metadata.RootType], targets *metadata.Metad
 
 // floor returns the stored floor while its signers still meet the targets
 // threshold of the trusted root. A rotation that revokes them (D-058 key
-// recovery) drops the floor, and the next verified release sets it again.
-func (s metadataStore) floor(root metadata.RootType) (*releaseFloor, error) {
+// recovery) drops the floor with a notice, and the next verified release
+// sets it again.
+func (s metadataStore) floor(root metadata.RootType, notice io.Writer) (*releaseFloor, error) {
 	raw, err := ReadFile(filepath.Join(string(s), floorFile), 16<<10)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -256,6 +259,8 @@ func (s metadataStore) floor(root metadata.RootType) (*releaseFloor, error) {
 		return nil, ErrPolicy
 	}
 	if !floor.trustedBy(root) {
+		_, _ = fmt.Fprintf(notice, "release floor %s dropped: root version %d no longer trusts the targets keys that signed it\n",
+			floor.Release.Version, root.Version)
 		return nil, s.remove(floorFile)
 	}
 	return &floor, nil
@@ -297,29 +302,38 @@ func (candidate releaseFloor) follows(previous releaseFloor) bool {
 		next.PublishedAt.Equal(floor.PublishedAt) && next.ObservedSince.Equal(floor.ObservedSince))
 }
 
-// ResetFloor forgets the last verified release. The caller holds Lock.
-func ResetFloor(stateDir string) error {
-	return metadataStore(stateDir).remove(floorFile)
+// ResetFloor forgets the last verified release and says so on notice. The
+// caller holds Lock.
+func ResetFloor(stateDir string, notice io.Writer) error {
+	if err := metadataStore(stateDir).remove(floorFile); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintln(notice, "release floor reset by root; the next verified release sets it again")
+	return err
 }
 
 func (s metadataStore) remove(name string) error {
 	return RemoveFile(filepath.Join(string(s), name))
 }
 
-// bind ties the cache to one repository, root anchor, channel and component.
-// When the root-owned configuration changes (for example a D-058 reinstall
-// with a new root), cached metadata and the floor are discarded, not reused.
-func (s metadataStore) bind(cfg Config) error {
-	expected, err := json.Marshal([]string{cfg.Repository, cfg.RootSHA256, cfg.Channel, cfg.Component})
+// bind ties the cache to one root anchor, channel and component. When one of
+// them changes (for example a D-058 reinstall with a new root), cached
+// metadata and the floor are discarded with a notice, not reused. A new
+// repository URL alone keeps the trusted root and the floor (R6DRO-008).
+func (s metadataStore) bind(cfg Config, notice io.Writer) error {
+	expected, err := json.Marshal([]string{cfg.RootSHA256, cfg.Channel, cfg.Component})
 	if err != nil {
 		return err
 	}
 	old, err := ReadFile(filepath.Join(string(s), bindingFile), 16<<10)
 	switch {
-	case err == nil && string(expected) == string(old):
-		return nil
-	case err != nil && !errors.Is(err, os.ErrNotExist):
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
 		return err
+	case string(expected) == string(old):
+		return nil
+	default:
+		_, _ = fmt.Fprintln(notice, "release cache rebound: the root anchor, channel or component changed, so cached metadata and the release floor were discarded")
 	}
 	for _, role := range []string{metadata.ROOT, metadata.TIMESTAMP, metadata.SNAPSHOT, metadata.TARGETS} {
 		if err := s.remove(filepath.Base(s.filename(role))); err != nil {
