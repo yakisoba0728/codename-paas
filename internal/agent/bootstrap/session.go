@@ -16,6 +16,7 @@ import (
 	"github.com/codename-dev/codename/internal/agent/executor"
 	"github.com/codename-dev/codename/internal/agent/journal"
 	"github.com/codename-dev/codename/internal/agent/session"
+	"github.com/codename-dev/codename/internal/agent/spool"
 	"github.com/codename-dev/codename/internal/platform/config"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -42,6 +43,7 @@ type sessionConfig struct {
 	SigningPublicKey     string
 	EnrollmentAddress    string
 	ReturnDirectory      string
+	LogSpool             *logSpoolConfig
 }
 
 func runConfiguredSession(ctx context.Context, gateway, path string, runtime runtime.RuntimeExecutor) error {
@@ -53,13 +55,20 @@ func runConfiguredSession(ctx context.Context, gateway, path string, runtime run
 	if json.Unmarshal(raw, &cfg, json.RejectUnknownMembers(true)) != nil || !cfg.valid() || runtime == nil {
 		return errcode.AGENT001
 	}
+	source, err := cfg.LogSpool.open()
+	if err != nil {
+		return errcode.New(errcode.AGENT001, err)
+	}
+	if source != nil {
+		defer func() { _ = source.Close() }()
+	}
 	j, err := journal.Open(ctx, cfg.Journal, cfg.AgentID.String())
 	if err != nil {
 		return errcode.AGENT002
 	}
 	defer func() { _ = j.Close() }()
 	for ctx.Err() == nil {
-		err := cfg.connect(ctx, gateway, j, runtime)
+		err := cfg.connect(ctx, gateway, j, runtime, source)
 		if errors.Is(err, session.ErrDiverged) || errors.Is(err, errcode.AGENT001) {
 			return err
 		}
@@ -77,7 +86,7 @@ func runConfiguredSession(ctx context.Context, gateway, path string, runtime run
 	return nil
 }
 
-func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.Journal, rt runtime.RuntimeExecutor) error {
+func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.Journal, rt runtime.RuntimeExecutor, logSource *spool.Spool) error {
 	c, err := c.returnedSession()
 	if err != nil {
 		return errcode.New(errcode.AGENT001, err)
@@ -102,6 +111,9 @@ func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.J
 	defer cancel()
 	stream := c.session(client, j, rt, private)
 	stream.Renewals = c.renewals(s, cancel, cert, private)
+	if logSource != nil {
+		stream.ReplayLogs = (LogReplay{Client: client, Source: logSource}).ReplayGrant
+	}
 	return stream.Run(s)
 }
 

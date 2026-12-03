@@ -143,6 +143,9 @@ func r2Setup(t *testing.T, ctx context.Context, image work.Digest) *r2Fixture {
 	build := exec.CommandContext(ctx, "go", append(buildArgs, "../../../cmd/...")...)
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	f.command(build)
+	probe := exec.CommandContext(ctx, "go", "test", "-c", "-o", filepath.Join(root, "signer-probe.test"), "../../../internal/transport/cpipc")
+	probe.Env = append(os.Environ(), "CGO_ENABLED=0")
+	f.command(probe)
 	f.sql(strings.ReplaceAll(f.source("../../../db/roles.sql"), `:"DBNAME"`, "codename_test"))
 	f.sql("REVOKE CONNECT,TEMP ON DATABASE codename_test FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC")
 	for _, role := range []string{"migrator", "api", "gateway", "worker", "signer"} {
@@ -344,6 +347,7 @@ func (f *r2Fixture) rejectRevokedApprover() {
 		f.t.Fatal("revoked approver produced a signed envelope")
 	}
 	f.sql("UPDATE memberships SET revoked_at=NULL" + membership)
+	f.checkProductSignerHolds()
 	f.t.Log("폐기된 승인 주체의 signer 서명 0건, 같은 리스의 정상 대조군을 이어서 검증")
 }
 
@@ -418,7 +422,7 @@ func (f *r2Fixture) assertHistoryFailover(socket string, stopAgent func(), stale
 	agentJournal := must(journal.Open(f.ctx, filepath.Join(f.root, "journal.db"), r2Agent))
 	defer func() { check(f.t, agentJournal.Close()) }()
 	f.wait("agent confirms signed ACK", func() bool {
-		proof := must(agentJournal.Regression(f.ctx, &workcodec.HelloResult{TrustGeneration: 1}))
+		proof := must(agentJournal.Regression(f.ctx, &workcodec.HelloResult{TrustGeneration: 1, EnrollmentGeneration: 2}))
 		return proof != nil && proof.LastReceiptSequence == 2
 	})
 	stopAgent()
@@ -663,4 +667,49 @@ func (f *r2Fixture) source(path string) string {
 func r2ID(s string) work.ID { return must(work.ParseID(s)) }
 func r2PEM(kind string, der []byte) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der})
+}
+
+func (f *r2Fixture) checkProductSignerHolds() {
+	f.t.Helper()
+	var holder, operation string
+	var token, sequence int64
+	var expires time.Time
+	var digest []byte
+	check(f.t, f.admin.QueryRow(f.ctx, `
+SELECT lease_holder::text,operation_id::text,lease_fence::bigint,attempt::bigint,lease_expires_at,work_digest::bytea
+FROM operation_steps WHERE step_no=0`).Scan(&holder, &operation, &token, &sequence, &expires, &digest))
+	if token <= 0 || sequence != 1 || len(digest) != 32 {
+		f.t.Fatal("expected a live unsigned step")
+	}
+	key := ports.StepKey{OrganizationID: r2ID(r2Org), OperationID: ports.OperationID(r2ID(operation)),
+		HolderID: r2ID(holder), TrustGeneration: 1}
+	ref := ports.ApprovedStepRef{Key: key, Fence: ports.LeaseFence{
+		Key: key, Token: work.ResourceFence(token), Attempt: 1, ExpiresAt: expires, WorkDigest: work.Digest(digest),
+	}}
+	f.write("reference.json", must(json.Marshal(ref)), 0o444)
+	for _, lock := range []string{
+		"UPDATE installations SET restore_locked=true",
+		"UPDATE installations SET issuance_locked=true,issuance_lock_reason='cp-history-regressed'",
+	} {
+		f.sql(lock)
+		f.probeProductSigner("deny")
+		var signed int
+		f.query("SELECT count(*) FROM signed_envelopes", &signed)
+		if signed != 0 {
+			f.t.Fatal("locked signer wrote an envelope")
+		}
+		f.sql("UPDATE installations SET restore_locked=false,issuance_locked=false,issuance_lock_reason=NULL")
+	}
+	f.probeProductSigner("allow")
+	f.t.Log("QA16-004 실제 signer IPC가 복구·역행 잠금에서 각각 서명 0건, 같은 리스의 잠금 해제 대조군 서명 1건")
+}
+
+func (f *r2Fixture) probeProductSigner(expect string) {
+	f.t.Helper()
+	f.docker("run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+		"--user", "21001:21001", "--group-add", strconv.Itoa(os.Getegid()),
+		"-e", "CN_R2I_SIGNER_PROBE="+expect, "-e", "CN_R2D_PEER_UID="+strconv.Itoa(os.Geteuid()),
+		"-v", f.root+"/ipc:/sockets:ro", "-v", f.root+"/reference.json:/fixture/reference.json:ro",
+		"-v", f.root+"/signer-probe.test:/signer-probe:ro",
+		"--entrypoint", "/signer-probe", roleImage, "-test.run=^TestProductSignerProbe$", "-test.timeout=10s")
 }

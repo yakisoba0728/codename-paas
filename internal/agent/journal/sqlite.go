@@ -41,6 +41,10 @@ CREATE TABLE IF NOT EXISTS cp_evidence (
  trust INTEGER NOT NULL, resource TEXT NOT NULL, value INTEGER NOT NULL,
  checkpoint BLOB, ack BLOB, PRIMARY KEY (trust, resource)
 );
+CREATE TABLE IF NOT EXISTS cp_evidence_by_enrollment (
+ trust INTEGER NOT NULL, enrollment INTEGER NOT NULL, resource TEXT NOT NULL, value INTEGER NOT NULL,
+ checkpoint BLOB, ack BLOB, PRIMARY KEY (trust, enrollment, resource)
+);
 `
 
 const appliedSchema = `
@@ -423,15 +427,19 @@ func (j *Journal) Regression(ctx context.Context, hello *workcodec.HelloResult) 
 		watermarks[w.ResourceId] = w.MaxGeneration
 	}
 	watermarks[""] = hello.LastReceiptSequence
-	checkpoint, err := j.checkpointRegression(ctx, hello.TrustGeneration, watermarks)
+	checkpoint, err := j.checkpointRegression(ctx, hello.TrustGeneration, hello.EnrollmentGeneration, watermarks)
 	if err != nil || checkpoint != nil {
 		return checkpoint, err
 	}
 	return j.envelopeRegression(ctx, hello, watermarks)
 }
 
-func (j *Journal) checkpointRegression(ctx context.Context, trust uint64, watermarks map[string]uint64) (*workcodec.HistoryRegression, error) {
-	rows, err := j.db.QueryContext(ctx, "SELECT resource, value, checkpoint, ack FROM cp_evidence WHERE trust = ? ORDER BY resource", trust)
+func (j *Journal) checkpointRegression(ctx context.Context, trust, enrollment uint64, watermarks map[string]uint64) (*workcodec.HistoryRegression, error) {
+	rows, err := j.db.QueryContext(ctx, `
+SELECT resource,value,checkpoint,ack FROM cp_evidence_by_enrollment WHERE trust=? AND enrollment=?
+UNION ALL
+SELECT resource,value,checkpoint,ack FROM cp_evidence WHERE trust=?
+ORDER BY resource`, trust, enrollment, trust)
 	if err != nil {
 		return nil, err
 	}
@@ -444,7 +452,10 @@ func (j *Journal) checkpointRegression(ctx context.Context, trust uint64, waterm
 			return nil, err
 		}
 		if value > watermarks[resource] {
-			return regressionEvidence(checkpoint, ack)
+			proof, err := regressionEvidence(checkpoint, ack, enrollment)
+			if err != nil || proof != nil {
+				return proof, err
+			}
 		}
 	}
 	return nil, rows.Err()
@@ -476,17 +487,23 @@ func (j *Journal) envelopeRegression(ctx context.Context, hello *workcodec.Hello
 	return nil, rows.Err()
 }
 
-func regressionEvidence(checkpoint, ack []byte) (*workcodec.HistoryRegression, error) {
+func regressionEvidence(checkpoint, ack []byte, enrollment uint64) (*workcodec.HistoryRegression, error) {
 	if len(ack) != 0 {
 		p := new(workcodec.ReceiptAck)
 		if err := workcodec.Decode(ack, p); err != nil {
 			return nil, err
+		}
+		if p.EnrollmentGeneration != enrollment {
+			return nil, nil
 		}
 		return workcodec.RegressionFromAck(p), nil
 	}
 	p := new(workcodec.HelloResult)
 	if err := workcodec.Decode(checkpoint, p); err != nil {
 		return nil, err
+	}
+	if p.EnrollmentGeneration != enrollment {
+		return nil, nil
 	}
 	return workcodec.RegressionFromCheckpoint(p), nil
 }
@@ -496,7 +513,7 @@ func (j *Journal) ConfirmCheckpoint(ctx context.Context, hello *workcodec.HelloR
 	if err != nil {
 		return err
 	}
-	return j.confirm(ctx, hello.TrustGeneration, hello.LastReceiptSequence, hello.ResourceWatermarks, body, nil)
+	return j.confirm(ctx, hello.TrustGeneration, hello.EnrollmentGeneration, hello.LastReceiptSequence, hello.ResourceWatermarks, body, nil)
 }
 
 func (j *Journal) ConfirmAck(ctx context.Context, ack *workcodec.ReceiptAck) error {
@@ -504,15 +521,15 @@ func (j *Journal) ConfirmAck(ctx context.Context, ack *workcodec.ReceiptAck) err
 	if err != nil {
 		return err
 	}
-	return j.confirm(ctx, ack.TrustGeneration, ack.CommittedReportSequence, ack.ResourceWatermarks, nil, body)
+	return j.confirm(ctx, ack.TrustGeneration, ack.EnrollmentGeneration, ack.CommittedReportSequence, ack.ResourceWatermarks, nil, body)
 }
 
-func (j *Journal) confirm(ctx context.Context, trust, sequence uint64, watermarks []*workcodec.Watermark, checkpoint, ack []byte) error {
+func (j *Journal) confirm(ctx context.Context, trust, enrollment, sequence uint64, watermarks []*workcodec.Watermark, checkpoint, ack []byte) error {
 	return j.transaction(ctx, func(tx *sql.Tx) error {
 		put := func(resource string, value uint64) error {
-			_, err := tx.ExecContext(ctx, `INSERT INTO cp_evidence VALUES (?, ?, ?, ?, ?)
-				ON CONFLICT (trust, resource) DO UPDATE SET value=excluded.value, checkpoint=excluded.checkpoint, ack=excluded.ack
-				WHERE excluded.value > cp_evidence.value`, trust, resource, value, checkpoint, ack)
+			_, err := tx.ExecContext(ctx, `INSERT INTO cp_evidence_by_enrollment VALUES (?, ?, ?, ?, ?, ?)
+				ON CONFLICT (trust, enrollment, resource) DO UPDATE SET value=excluded.value, checkpoint=excluded.checkpoint, ack=excluded.ack
+				WHERE excluded.value > cp_evidence_by_enrollment.value`, trust, enrollment, resource, value, checkpoint, ack)
 			return err
 		}
 		if err := put("", sequence); err != nil {

@@ -71,13 +71,18 @@ func (f *r2Fixture) certificate() tls.Certificate {
 
 func (f *r2Fixture) expireCertificate() {
 	f.t.Helper()
+	f.replaceCertificate(-2*time.Hour, -time.Minute)
+}
+
+func (f *r2Fixture) replaceCertificate(issued, expires time.Duration) {
+	f.t.Helper()
 	current := f.certificate()
 	now := time.Now().UTC().Truncate(time.Second)
 	seed := must(os.ReadFile(filepath.Join(f.root, "private", "node-ca.seed")))
 	ca := must(pki.New(current.Certificate[1], ed25519.NewKeyFromSeed(seed)))
 	cert, _, err := ca.Issue(ports.PeerIdentity{InstallationID: r2ID(r2Installation), OrganizationID: r2ID(r2Org),
 		AgentID: r2ID(r2Agent), TargetID: r2ID(r2Target)}, 2, 1,
-		[32]byte(f.nodeKey.Public().(ed25519.PublicKey)), now.Add(-2*time.Hour), now.Add(-time.Minute))
+		[32]byte(f.nodeKey.Public().(ed25519.PublicKey)), now.Add(issued), now.Add(expires))
 	check(f.t, err)
 	leaf := must(x509.ParseCertificates(cert.ChainDER))[0]
 	f.write("node.pem", append(r2PEM("CERTIFICATE", leaf.Raw), r2PEM("CERTIFICATE", current.Certificate[1])...), 0o600)

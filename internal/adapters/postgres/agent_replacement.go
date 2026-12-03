@@ -176,6 +176,9 @@ func (tx *AgentTx) CompleteReplacement(ctx context.Context, identity AgentIdenti
 		if err := tx.insertReturnCertificate(ctx, identity, result); err != nil {
 			return err
 		}
+		if err := tx.carryReturnCheckpoint(ctx, identity, result); err != nil {
+			return err
+		}
 	}
 	var csr []byte
 	if result.CSR != (work.Digest{}) {
@@ -229,6 +232,17 @@ INSERT INTO agent_certificates (org_id,agent_id,serial,trust_generation,enrollme
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, postgresID(tx.scope.Org), postgresID(tx.scope.Agent), cert.Serial,
 		signedStepGeneration(identity.Trust), signedStepGeneration(result.Enrollment), cert.Chain, cert.IssuedAt, cert.ExpiresAt, result.Now)
 	return databaseError("could not persist agent return certificate", err)
+}
+
+func (tx *AgentTx) carryReturnCheckpoint(ctx context.Context, identity AgentIdentityRow, result CompleteReplacement) error {
+	// Preserve the confirmed journal while invalidating the previous live session.
+	_, err := tx.tx.Exec(ctx, `
+UPDATE agent_progress_checkpoints
+SET enrollment_generation=$3, active_session_id=gen_random_uuid(), observed_at=$4
+WHERE org_id=$1 AND agent_id=$2 AND enrollment_generation=$5 AND trust_generation=$6`,
+		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), signedStepGeneration(result.Enrollment), result.Now,
+		signedStepGeneration(identity.Enrollment), signedStepGeneration(identity.Trust))
+	return databaseError("could not retain the committed journal across return", err)
 }
 
 func (s *Store) RecordEnrollmentAttempt(ctx context.Context, installation work.ID, procedure string, admitted bool) error {

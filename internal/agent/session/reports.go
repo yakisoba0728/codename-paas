@@ -117,6 +117,7 @@ func (l *live) deferFrame(ctx context.Context, m workcodec.Message) error {
 	switch frame := m.(type) {
 	case *workcodec.ProtocolProblem:
 		l.writable = false
+		l.leaseUntil = time.Time{}
 		return ErrDiverged
 	case *workcodec.SignedEnvelope, *agentwire.DataStreamGrant:
 		if len(l.pending) == 32 {

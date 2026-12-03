@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -106,5 +107,42 @@ func TestPeerProcess(t *testing.T) {
 		}
 	default:
 		t.Fatal("invalid test mode")
+	}
+}
+
+func TestProductSignerProbe(t *testing.T) {
+	expect := os.Getenv("CN_R2I_SIGNER_PROBE")
+	if expect == "" {
+		t.Skip("product signer process harness")
+	}
+	uid, err := strconv.ParseUint(os.Getenv("CN_R2D_PEER_UID"), 10, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ref ports.ApprovedStepRef
+	file, err := os.Open("/fixture/reference.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	if err := json.NewDecoder(file).Decode(&ref); err != nil {
+		t.Fatal(err)
+	}
+	signer, err := NewSignerClient(Endpoint{Path: "/sockets/work.sock", PeerUID: uint32(uid)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := signer.SignApprovedStep(t.Context(), ref)
+	switch expect {
+	case "allow":
+		if err != nil || len(ports.WirePayload(result).Bytes()) == 0 {
+			t.Fatalf("current authority did not sign: %v", err)
+		}
+	case "deny":
+		if !errors.Is(err, ErrDenied) || len(ports.WirePayload(result).Bytes()) != 0 {
+			t.Fatalf("locked authority published an envelope: %v", err)
+		}
+	default:
+		t.Fatal("invalid probe expectation")
 	}
 }

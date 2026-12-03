@@ -5,9 +5,23 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/agent/spool"
+	"github.com/codename-dev/codename/internal/platform/redact"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
+
+type logSpoolConfig struct {
+	Directory string
+	Scope     spool.Scope
+	MaxBytes  int
+}
+
+func (c *logSpoolConfig) open() (*spool.Spool, error) {
+	if c == nil {
+		return nil, nil
+	}
+	return spool.Open(c.Directory, c.Scope, c.MaxBytes, redact.New())
+}
 
 type LogClient interface {
 	OpenData(context.Context) agentwire.Stream
