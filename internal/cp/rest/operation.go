@@ -79,16 +79,20 @@ func (h *IdentityHandlers) authenticateCredential(ctx context.Context, auth Auth
 	}
 	peer, _ := netip.ParseAddr(PeerAddress(ctx))
 	credential, err := h.service.AuthenticateToken(ctx, kind, auth.Bearer, peer)
-	if err == nil {
-		observeCredential(ctx, credential.Principal, credential.Scope.OrganizationID)
-		if kind == identity.TokenAI && auth.Operation != "" {
-			return ctx, credential, h.countAIRequest(ctx, auth.Operation, credential)
-		}
-	}
 	if err != nil {
 		observeAuthFailure(ctx, err, "invalid")
+		return ctx, credential, err
 	}
-	return ctx, credential, err
+	observeCredential(ctx, credential.Principal, credential.Scope.OrganizationID)
+	// The organization path parameter is canonical. Reject foreign scopes
+	// before any target lookup or AI request accounting.
+	if auth.OrganizationID != "" && auth.OrganizationID != credential.Scope.OrganizationID.String() {
+		return ctx, credential, errcode.RES001
+	}
+	if kind == identity.TokenAI && auth.Operation != "" {
+		return ctx, credential, h.countAIRequest(ctx, auth.Operation, credential)
+	}
+	return ctx, credential, nil
 }
 
 func (h *IdentityHandlers) countAIRequest(ctx context.Context, operation string, credential identity.AuthenticatedToken) error {

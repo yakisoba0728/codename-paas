@@ -68,6 +68,9 @@ func invalidDeclaration(doc declaration) string {
 		if json.Unmarshal(doc.Spec, &spec) != nil {
 			return "/spec"
 		}
+		if spec.Source != nil && spec.Source.Git != nil && !validGitURL(spec.Source.Git.Url) {
+			return "/spec/source/git/url"
+		}
 		return invalidApplicationDeclaration(spec)
 	case "Route":
 		var spec server.RouteSpec
@@ -135,6 +138,14 @@ func invalidApplicationDeclaration(spec server.ApplicationSpec) string {
 		seen[placement.Name] = true
 	}
 	return ""
+}
+
+func validGitURL(value string) bool {
+	if strings.HasPrefix(value, "-") {
+		return false
+	}
+	target, err := parseURIReference(value)
+	return err == nil && target.Scheme == "https" && target.Hostname() != ""
 }
 
 func invalidRouteDeclaration(spec server.RouteSpec) string {
