@@ -27,7 +27,7 @@ var (
 	ErrInvalidRequest = errors.New("invalid stream request")
 	ErrInvalidCursor  = errors.New("invalid stream cursor")
 	ErrSource         = errors.New("stream source unavailable")
-	ErrRetention      = errors.New("stream position outside retention")
+	ErrRetention      = ports.ErrStreamRetention
 	ErrComplete       = ports.ErrStreamComplete
 )
 
@@ -64,8 +64,7 @@ type Authorizer interface {
 	Authorize(context.Context, model.TenantScope, work.ID, Permission, Target) error
 }
 
-type Filter ports.StreamFilter
-
+type Filter = ports.StreamFilter
 type Bounds = ports.StreamBounds
 
 // Source supplies ordered committed records from one stable position space.

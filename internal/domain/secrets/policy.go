@@ -1,13 +1,19 @@
 // Package secrets defines policy for write-only, purpose-bound secret versions.
 package secrets
 
-import "github.com/codename-dev/codename/internal/ports"
+import (
+	"errors"
 
-var ErrPolicy = ports.ErrSecretPolicy
+	"github.com/codename-dev/codename/internal/ports"
+)
 
-func ValidPurpose(purpose ports.SecretPurpose) bool { return ports.ValidSecretPurpose(purpose) }
+var ErrPolicy = errors.New("invalid secret policy")
 
-type Mode = ports.SecretMode
+func ValidPurpose(purpose ports.SecretPurpose) bool {
+	return purpose.Valid()
+}
+
+type Mode = ports.SecretDeliveryMode
 
 const (
 	File   = ports.SecretFile
@@ -15,5 +21,17 @@ const (
 )
 
 func DeliveryMode(key string, requested Mode, fileOnly bool) (Mode, error) {
-	return ports.SecretDeliveryMode(key, requested, fileOnly)
+	if !ports.ValidSecretKey(key) {
+		return "", ErrPolicy
+	}
+	if requested == "" {
+		if fileOnly {
+			return File, nil
+		}
+		return Compat, nil
+	}
+	if requested.Allowed(fileOnly) {
+		return requested, nil
+	}
+	return "", ErrPolicy
 }

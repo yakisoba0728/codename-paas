@@ -10,6 +10,7 @@ import (
 	"github.com/codename-dev/codename/internal/cp/rest/release"
 	"github.com/codename-dev/codename/internal/cp/worker/rollout"
 	"github.com/codename-dev/codename/internal/domain/audit"
+	"github.com/codename-dev/codename/internal/domain/observability"
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	"github.com/codename-dev/codename/internal/domain/policy"
@@ -72,7 +73,7 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	deps.PlanOperations = ops
 	deps.Hierarchy = releases.Identity
 	deps.OrganizationAI = releases.Identity
-	deps.StreamSource = streamSource{releases.Identity}
+	deps.StreamSource = observability.HistorySource{StreamHistory: releases.Identity}
 	deps.History = releases.Identity
 	deps.HierarchyInstallation = releases.Installation
 	deps.HierarchyCursorKey = releases.CursorKey

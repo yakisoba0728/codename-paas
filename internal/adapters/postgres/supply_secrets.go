@@ -53,7 +53,7 @@ func (tx *tenantTx) lockSecretKey(ctx context.Context, key string) (sqlgen.LockS
 }
 
 func (tx *tenantTx) planSecretValue(ctx context.Context, id pgtype.UUID, input ports.SupplySecretValuePlan, review *PlanEvaluation) (supplyEffect, error) {
-	if _, err := ports.SecretDeliveryMode(input.Key, "", false); err != nil || !ports.ValidSecretPurpose(input.Purpose) ||
+	if !ports.ValidSecretKey(input.Key) || !input.Purpose.Valid() ||
 		input.Purpose == "connector" || input.Purpose == "tailnet-join" {
 		return nil, errcode.REQ006
 	}
@@ -143,7 +143,7 @@ func (tx *tenantTx) planSecretBind(ctx context.Context, appID pgtype.UUID, input
 		(secret.EnvironmentID.Valid && secret.EnvironmentID.Bytes != ref.EnvironmentID) {
 		return nil, errcode.RES001
 	}
-	if _, err := ports.SecretDeliveryMode(input.Key, ports.SecretMode(input.Delivery), secret.PlatformGenerated); err != nil || input.Version < 1 || input.Delivery == "" {
+	if !ports.ValidSecretKey(input.Key) || !ports.SecretDeliveryMode(input.Delivery).Allowed(secret.PlatformGenerated) || input.Version < 1 {
 		return nil, errcode.SECRET001
 	}
 	version, err := tx.queries.ReadSupplyRuntimeVersion(ctx, sqlgen.ReadSupplyRuntimeVersionParams{

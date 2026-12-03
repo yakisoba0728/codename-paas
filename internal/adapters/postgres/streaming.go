@@ -50,7 +50,7 @@ func streamPosition(position int64) uint64 {
 	return uint64(position)*2 + 1
 }
 
-func (s *IdentityStore) Next(ctx context.Context, filter ports.StreamFilter, after, through uint64) (item ports.StreamEntry, err error) {
+func (s *IdentityStore) NextStreamEntry(ctx context.Context, filter ports.StreamFilter, after, through uint64) (item ports.StreamEntry, err error) {
 	if after >= through {
 		return item, io.EOF
 	}
@@ -70,8 +70,8 @@ func (s *IdentityStore) Next(ctx context.Context, filter ports.StreamFilter, aft
 		if err != nil {
 			return lookupError(err)
 		}
-		item = streamEntry(row, target)
-		return nil
+		item, err = streamItem(row, target, after)
+		return err
 	})
 	return item, err
 }
@@ -92,13 +92,21 @@ func streamIdle(ctx context.Context, q *sqlgen.Queries, target ports.StreamTarge
 	return io.EOF
 }
 
-func streamEntry(row sqlgen.ReadStreamEntryRow, target ports.StreamTarget) ports.StreamEntry {
-	entry := ports.StreamEntry{Position: streamPosition(row.Position), Target: target, ObservedAt: row.ObservedAt.Time, Lost: row.Lost}
+func streamItem(row sqlgen.ReadStreamEntryRow, target ports.StreamTarget, after uint64) (ports.StreamEntry, error) {
+	if row.Lost {
+		return ports.StreamEntry{}, ports.ErrStreamRetention
+	}
+	entry := ports.StreamEntry{Position: streamPosition(row.Position), Target: target, At: row.ObservedAt.Time}
 	if row.Phase.Valid {
 		entry.Phase = model.OperationPhase(row.Phase.OperationPhase)
-	} else {
-		entry.Target.Operation, entry.Target.Release, entry.Target.Service = row.OperationID.Bytes, row.ReleaseID.Bytes, row.ServiceName
-		entry.StreamType, entry.SafeText, entry.GapReason = row.StreamType, row.SafeText, row.GapReason
+		return entry, nil
 	}
-	return entry
+	entry.Target.Operation, entry.Target.Release, entry.Target.Service = row.OperationID.Bytes, row.ReleaseID.Bytes, row.ServiceName
+	if row.GapReason != "" && after < entry.Position-1 {
+		entry.Position--
+		entry.GapReason = row.GapReason
+		return entry, nil
+	}
+	entry.LogKind, entry.SafeText = row.StreamType, row.SafeText
+	return entry, nil
 }

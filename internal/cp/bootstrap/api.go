@@ -357,7 +357,7 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	return nil
 }
 
-// IdentityAPIDependencies binds the management router to the identity store.
+// IdentityAPIDependencies wires the installation and operation stores into the API.
 func IdentityAPIDependencies(identityService *identity.Service, backend *postgres.IdentityStore, operator model.InstallAction) APIDependencies {
 	deps := rest.IdentityDependencies(identityService, rest.IdentityBackend(backend), operator, func(ctx context.Context) (AccessState, error) {
 		state, err := backend.Access(ctx)

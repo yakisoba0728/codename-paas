@@ -50,7 +50,7 @@ func TestScaleServingRevisionOnK3s(t *testing.T) {
 		app.Kubernetes.Replicas = replicas
 		stage(t, executor, config, app)
 		check(t, wait.PollUntilContextTimeout(t.Context(), 200*time.Millisecond, 25*time.Second, true, func(ctx context.Context) (bool, error) {
-			items, err := deployments.List(ctx, meta.ListOptions{LabelSelector: revisionLabel + "=" + app.RevisionID.String()})
+			items, err := deployments.List(ctx, meta.ListOptions{LabelSelector: "codename.example/resource=" + app.Resource.ID.String() + "," + revisionLabel + "=" + app.RevisionID.String()})
 			if err != nil || len(items.Items) != 1 {
 				return false, err
 			}

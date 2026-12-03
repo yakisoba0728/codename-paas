@@ -59,13 +59,28 @@ func testAPIProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, root str
 	testAPIProcessWith(t, ctx, admin, root, dsns, withBackups, nil)
 }
 
-func testAPIProcessWith(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool,
-	check func(*apiFixture, work.ID, work.ID, []byte)) {
+// loopbackAddress reserves a free loopback port for an API process's management listener.
+func loopbackAddress(t *testing.T, ctx context.Context) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	require(t, err)
 	address := listener.Addr().String()
 	require(t, listener.Close())
+	return address
+}
+
+// unixTransport reaches an API process's bootstrap socket.
+func unixTransport(socket string) *http.Transport {
+	dialer := net.Dialer{}
+	return &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, "unix", socket)
+	}}
+}
+
+func testAPIProcessWith(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool,
+	check func(*apiFixture, work.ID, work.ID, []byte)) {
+	t.Helper()
+	address := loopbackAddress(t, ctx)
 	management := &http.Transport{DisableKeepAlives: true}
 	defer management.CloseIdleConnections()
 	fixture := apiFixture{
@@ -76,7 +91,7 @@ func testAPIProcessWith(t *testing.T, ctx context.Context, admin *pgx.Conn, root
 		fixture.migratorDSN = dsns["migrator"]
 	}
 	installation, otherOrg := newFixtureID(t), newFixtureID(t)
-	_, err = admin.Exec(ctx, `INSERT INTO codename.installations(id, access_profile, isolation_profile, management_origin)
+	_, err := admin.Exec(ctx, `INSERT INTO codename.installations(id, access_profile, isolation_profile, management_origin)
 VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	require(t, err)
 	_, err = admin.Exec(ctx, `INSERT INTO codename.organizations(id,installation_id,name) VALUES($1,$2,'unrelated')`,
@@ -95,10 +110,7 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	require(t, os.WriteFile(keyFile, key, 0o600))
 	require(t, os.WriteFile(dsnFile, []byte(dsns["api"]), 0o600))
 
-	dialer := net.Dialer{}
-	local := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return dialer.DialContext(ctx, "unix", socket)
-	}}
+	local := unixTransport(socket)
 	defer local.CloseIdleConnections()
 	fixture.local = &http.Client{Transport: local, Timeout: 3 * time.Second}
 	t.Cleanup(fixture.management.CloseIdleConnections)

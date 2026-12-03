@@ -5,9 +5,11 @@ package kubernetes_test
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
+	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -20,8 +22,13 @@ import (
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
-func testRestart(t *testing.T, executor *adapter.Executor, admin client.Interface, restricted *rest.Config, config adapter.Config, placement runtime.ResolvedPlacement) work.ResourceRef {
+func testRestart(t *testing.T, admin client.Interface, restricted *rest.Config, config adapter.Config, placement runtime.ResolvedPlacement) work.ResourceRef {
 	t.Helper()
+	// The short fixture timeout accelerates route rollback. Restart waits for
+	// graceful termination as well, so exercise it with the runtime default.
+	config.RolloutTimeout = 0
+	executor, err := adapter.New(restricted, config)
+	check(t, err)
 	ctx := t.Context()
 	name := objectName(placement.Resource)
 	deployments := admin.AppsV1().Deployments(config.Namespace)
@@ -88,9 +95,15 @@ func testRestart(t *testing.T, executor *adapter.Executor, admin client.Interfac
 			t.Fatalf("이전 Pod가 남아 있는 동안 재시작 반환: %+v, %v", got.receipt, got.err)
 		default:
 		}
-		current, err := deployments.Get(ctx, deploymentName, meta.GetOptions{})
-		return err == nil && current.Spec.Template.Labels["codename.example/instance"] == "1" &&
-			current.Status.UpdatedReplicas == action.Replicas && current.Status.AvailableReplicas == action.Replicas, err
+		replacements, err := pods.List(ctx, meta.ListOptions{LabelSelector: selector + ",codename.example/instance=1"})
+		if err != nil || len(replacements.Items) != int(action.Replicas) {
+			return false, err
+		}
+		return !slices.ContainsFunc(replacements.Items, func(pod core.Pod) bool {
+			return pod.DeletionTimestamp != nil || !slices.ContainsFunc(pod.Status.Conditions, func(condition core.PodCondition) bool {
+				return condition.Type == core.PodReady && condition.Status == core.ConditionTrue
+			})
+		}), nil
 	}))
 	for _, pod := range oldPods.Items {
 		current, err := pods.Get(ctx, pod.Name, meta.GetOptions{})
@@ -106,7 +119,7 @@ func testRestart(t *testing.T, executor *adapter.Executor, admin client.Interfac
 		if got.receipt.Outcome != runtime.OutcomeObserved || got.receipt.ObservedAt.IsZero() {
 			t.Fatalf("롤아웃 영수증 불일치: %+v", got.receipt)
 		}
-	case <-time.After(15 * time.Second):
+	case <-time.After(45 * time.Second):
 		t.Fatal("롤아웃 영수증 대기 시간 초과")
 	}
 	currentPods, err := pods.List(ctx, meta.ListOptions{LabelSelector: selector})

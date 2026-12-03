@@ -195,7 +195,7 @@ func (tx *tenantTx) supplyCredential(ctx context.Context, ref *work.ID, purpose 
 }
 
 func (tx *tenantTx) planRegistry(ctx context.Context, id pgtype.UUID, input ports.SupplyRegistryPlan, review *PlanEvaluation) (supplyEffect, error) {
-	if _, err := validate.RegistryReference(input.Origin, input.Repository); err != nil {
+	if _, err := validate.RegistryRepository(input.Origin, input.Repository); err != nil {
 		return nil, errcode.REQ006
 	}
 	pull, err := tx.supplyCredential(ctx, input.PullCredentialRef, "registry-pull")

@@ -66,6 +66,15 @@ REVIEWED_FILES = {
 }
 
 
+# Content-addressed files that contain attribution only or configure CI.
+# These are not license grants, regardless of which module reports them.
+NON_LICENSE_FILES = {
+    ("NOTICE.txt", "sha256:a6e830174d62dafad3a718384772ea1f4c0e27989f050932dc442a5e3ddad080"),
+    ("NOTICE", "sha256:d4290ed64c2edd0fce1d84e3f9dfb2881240fe534def76b8cd29ed6af683e287"),
+    (".github/workflows/license-check.yml", "sha256:f19d6aac3a063b4ea43196472248ff68e277b7c2a9e0a193799134677d496cda"),
+}
+
+
 # D-009 and D-045 allow MPL-2.0 only for unmodified River files; the go.sum hash proves the module is the pinned original.
 UNMODIFIED_MPL = {
     ("github.com/riverqueue/river", "v0.51.2"): "h1:lCFmF8zlKftfjDEW6zCtcRamXmCgOFk6XjeJ82gAEh8=",
@@ -96,6 +105,16 @@ def reviewed_file(item, entry):
     return expected is not None and any(
         other.get("spdxExpression") == expected and base + "LICENSE" in other.get("urls", [])
         for other in item["licenses"]
+    )
+
+
+def non_license_file(item, entry):
+    if item["type"] != "go-module" or entry.get("spdxExpression"):
+        return False
+    base = f"file://$GOPATH/pkg/mod/{item['name']}@{item['version']}/"
+    urls = entry.get("urls", [])
+    return bool(urls) and all(
+        url.startswith(base) and (url[len(base):], entry["value"]) in NON_LICENSE_FILES for url in urls
     )
 
 
@@ -158,7 +177,9 @@ def check(path):
         licenses = [
             entry.get("spdxExpression") or entry["value"]
             for entry in item["licenses"]
-            if not reviewed_file(item, entry) and not mcp_documentation_license(item, entry) and not libc_test_license(item, entry)
+            if not any(exclude(item, entry) for exclude in (
+                non_license_file, reviewed_file, mcp_documentation_license, libc_test_license,
+            ))
         ]
         # Even an optional disallowed operand needs a reviewed module-specific decision.
         identifiers = {

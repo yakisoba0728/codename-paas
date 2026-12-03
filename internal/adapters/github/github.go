@@ -67,7 +67,7 @@ type PollResult struct {
 }
 
 func (source Source) valid() bool {
-	return source.InstallationID > 0 && source.RepositoryID > 0 && ValidBranch(source.Branch)
+	return source.InstallationID > 0 && source.RepositoryID > 0 && validate.GitBranch(source.Branch)
 }
 
 func (repo Repository) endpoint() string {
@@ -77,9 +77,6 @@ func (repo Repository) endpoint() string {
 func validRepoSegment(segment string) bool {
 	return repoSegment.MatchString(segment) && segment != "." && segment != ".."
 }
-
-// ValidBranch reports whether branch is an approved Git branch name.
-func ValidBranch(branch string) bool { return validate.GitBranch(branch) }
 
 func validCommit(value string) bool {
 	return commitSHA.MatchString(value) && strings.Trim(value, "0") != ""
@@ -112,7 +109,7 @@ func (c *Client) repository(ctx context.Context, repositoryID int64, token secre
 	}
 	repo := accessible.Repositories[0]
 	owner, name, _ := strings.Cut(repo.FullName, "/")
-	if repo.ID != repositoryID || !validRepoSegment(owner) || !validRepoSegment(name) || !ValidBranch(repo.DefaultBranch) {
+	if repo.ID != repositoryID || !validRepoSegment(owner) || !validRepoSegment(name) || !validate.GitBranch(repo.DefaultBranch) {
 		return Repository{}, ErrResponse
 	}
 	return repo, nil
