@@ -14,6 +14,8 @@ const (
 	ChallengeLifetime   = time.Minute
 	CertificateLifetime = 24 * time.Hour
 	RenewalOverlap      = 30 * time.Second
+	// ReturnRequestLifetime bounds how long an expired agent's recorded return request stays approvable.
+	ReturnRequestLifetime = 24 * time.Hour
 )
 
 var (
