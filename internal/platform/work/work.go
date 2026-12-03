@@ -9,6 +9,7 @@ import (
 )
 
 const CapabilityRestart = "rollout.restart"
+const DockerRevisionCapability = "docker.ensure-revision"
 
 const TunnelConnectorImage = "docker.io/cloudflare/cloudflared@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6"
 

@@ -41,20 +41,31 @@ func Run(ctx context.Context, args []string) error {
 		return err
 	}
 	defer func() { _ = listener.Close() }()
-	return serve(ctx, listener, backend, peers)
+	return serve(ctx, listener, backend, peers, 30*time.Second)
 }
 
-func serve(parent context.Context, listener net.Listener, backend netip.AddrPort, peers []netip.Addr) error {
-	ctx, cancel := context.WithCancel(parent)
-	closeListener := context.AfterFunc(ctx, func() { _ = listener.Close() })
+func serve(parent context.Context, listener net.Listener, backend netip.AddrPort, peers []netip.Addr, grace time.Duration) error {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	defer cancel()
+	closeListener := context.AfterFunc(parent, func() { _ = listener.Close() })
 	defer closeListener()
 	var workers sync.WaitGroup
-	defer func() { cancel(); workers.Wait() }()
+	defer func() {
+		if parent.Err() == nil || grace == 0 {
+			cancel()
+			workers.Wait()
+			return
+		}
+		// The Docker stop timeout may end the grace period sooner.
+		deadline := time.AfterFunc(grace, cancel)
+		defer deadline.Stop()
+		workers.Wait()
+	}()
 	slots := make(chan struct{}, 128)
 	for {
 		connection, err := listener.Accept()
 		if err != nil {
-			if ctx.Err() != nil {
+			if parent.Err() != nil {
 				return nil
 			}
 			return err

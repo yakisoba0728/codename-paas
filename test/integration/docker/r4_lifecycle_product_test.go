@@ -58,6 +58,16 @@ func TestR4ProductDockerLifecycle(t *testing.T) {
 	}
 	f := r2Setup(t, ctx, root, first)
 	f.seedR4ProductRelease()
+	f.removeSeedR4Slot()
+	f.sql(`UPDATE change_plans p SET sanitized_diff='[{"Intent":{"Placements":["00000000-0000-4000-8000-0000000000e4"]}}]'::jsonb
+FROM operations o WHERE (p.org_id,p.id)=(o.org_id,o.plan_id) AND o.id=$1`, r2Operation)
+	f.sql(`INSERT INTO approved_docker_placement_members (org_id,operation_id,placement_id,group_generation,target_id,target_generation,agent_id,enrollment_generation)
+SELECT rp.org_id,rp.release_id,rp.placement_id,g.generation,t.id,t.generation,a.id,a.enrollment_generation
+FROM release_placements rp JOIN placements p ON (p.org_id,p.id)=(rp.org_id,rp.placement_id)
+JOIN placement_groups g ON (g.org_id,g.id)=(p.org_id,p.group_id)
+JOIN targets t ON t.org_id=rp.org_id
+JOIN agents a ON (a.org_id,a.target_id)=(t.org_id,t.id)
+WHERE rp.release_id=$1 AND t.id=$2`, r2Operation, r2Target)
 	f.sql(`WITH configured AS (
     SELECT org_id, id, jsonb_set(spec, '{placements,0,rollout}', jsonb_build_object('minReadySeconds', 6, 'drainTimeout', $2::integer)) AS spec
     FROM applications WHERE id=$1
@@ -68,7 +78,6 @@ FROM configured WHERE (a.org_id,a.id)=(configured.org_id,configured.id)`, r2App,
 FROM applications AS a WHERE (r.org_id,r.application_id)=(a.org_id,a.id) AND a.id=$1`, r2App)
 	edge := f.startR4Edge(labs[0])
 	f.approveR4Shift(r2Operation)
-	f.assertR4IsolatedWorkerCannotShift()
 	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, nil)
 	f.startR2Agent(r2Config{
 		"role": "workload", "runtime": "docker", "installationId": r2Installation, "targetId": r2Target, "agentId": r2Agent,
@@ -76,9 +85,15 @@ FROM applications AS a WHERE (r.org_id,r.application_id)=(a.org_id,a.id) AND a.i
 		"dockerUplink": r2Config{"address": edge.workload, "peers": []string{edge.peer}, "image": fixtureRepo + "@sha256:" + first.String()},
 	}, false)
 	engine := nodes[0].engine
+	f.wait("the rollout target has a Docker workload lease", func() bool {
+		var leased bool
+		f.query(`SELECT coalesce((SELECT docker_workload_lease_until>statement_timestamp()
+FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &leased, r2Agent)
+		return leased
+	})
 
 	started := time.Now()
-	f.publish()
+	f.publishStep(2)
 	f.waitR4Rollout(r2Operation)
 	if held := time.Since(started); held < 6*time.Second {
 		t.Fatalf("verification settled before the approved readiness window: %s", held)
@@ -91,6 +106,7 @@ FROM applications AS a WHERE (r.org_id,r.application_id)=(a.org_id,a.id) AND a.i
 
 	f.seedR4Deployment(r4SecondDeploy, r4SecondRevision, second)
 	f.approveR4Shift(r4SecondDeploy)
+	f.assertR4IsolatedWorkerCannotShift(r4SecondDeploy)
 	f.publishOperationStep(r4SecondDeploy, "00000000-0000-4000-8000-0000000000c3", 0)
 	f.waitR4Rollout(r4SecondDeploy)
 	f.assertR4Serving(engine, r4SecondDeploy, r4SecondRevision, second)
@@ -99,7 +115,7 @@ FROM applications AS a WHERE (r.org_id,r.application_id)=(a.org_id,a.id) AND a.i
 
 	f.seedR4Rollback(r4Rollback, r4FirstRevision)
 	f.approveR4Shift(r4Rollback)
-	f.publishOperationStep(r4Rollback, "00000000-0000-4000-8000-0000000000d3", 0)
+	f.publishOperationStep(r4Rollback, "00000000-0000-4000-8000-0000000000d3", 1)
 	f.waitR4Rollout(r4Rollback)
 	f.assertR4Serving(engine, r4Rollback, r4FirstRevision, first)
 	f.assertR4Shift(edge, r4Rollback, 4)
@@ -122,7 +138,7 @@ FROM applications AS a WHERE (r.org_id,r.application_id)=(a.org_id,a.id) AND a.i
 	}
 }
 
-func (f *r2Fixture) assertR4IsolatedWorkerCannotShift() {
+func (f *r2Fixture) assertR4IsolatedWorkerCannotShift(operation string) {
 	f.t.Helper()
 	store := must(postgres.OpenWorker(f.ctx, f.dsns["worker"], r2ID(r2Installation), 1, time.Minute))
 	defer store.Close()
@@ -130,10 +146,14 @@ func (f *r2Fixture) assertR4IsolatedWorkerCannotShift() {
 		f.sql(`UPDATE servers SET isolation_degraded=$2
 WHERE (org_id,id)=(SELECT org_id,server_id FROM targets WHERE id=$1)`, r2Target, degraded)
 	}
+	key := ports.StepKey{OrganizationID: r2ID(r2Org), OperationID: ports.OperationID(r2ID(operation)),
+		Step: work.StepNumber(postgres.StageShift), TrustGeneration: 1}
+	source, err := store.DockerStepSource(f.ctx, key)
+	if err != nil || !source.HasShift || source.Routes != 1 {
+		f.t.Fatalf("the prepared shift was not eligible before isolation: %+v %v", source, err)
+	}
 	setIsolation(true)
 	defer setIsolation(false)
-	key := ports.StepKey{OrganizationID: r2ID(r2Org), OperationID: ports.OperationID(r2ID(r2Operation)),
-		Step: work.StepNumber(postgres.StageShift), TrustGeneration: 1}
 	if _, err := store.DockerStepSource(f.ctx, key); !errors.Is(err, errcode.WORK001) {
 		f.t.Fatalf("isolated workload server was eligible for the edge shift: %v", err)
 	}

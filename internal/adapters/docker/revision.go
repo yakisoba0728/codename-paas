@@ -199,7 +199,7 @@ func (e *Executor) restoreRevision(ctx context.Context, input runtime.ResolvedPl
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	defer cancel()
 	if e.uplink != nil {
-		_ = e.retireUplink(ctx, input)
+		_ = e.retireUplink(ctx, input, 0)
 	}
 	if err := e.stop(ctx, candidate); err != nil {
 		return err
@@ -332,13 +332,15 @@ func (e *Executor) retire(ctx context.Context, input runtime.ResolvedPlacement) 
 	if err != nil {
 		return err
 	}
+	grace := input.Docker.DrainTimeout
 	if e.uplink != nil || (item.Config != nil && item.Config.Labels[uplinkEnabledLabel] == "true") {
-		if err := e.retireUplink(ctx, input); err != nil {
+		if err := e.retireUplink(ctx, input, grace); err != nil {
 			return err
 		}
+		grace = 0
 	}
 	if item.ID != "" {
-		if err := e.stopWithTimeout(ctx, item.ID, input.Docker.DrainTimeout); err != nil {
+		if err := e.stopWithTimeout(ctx, item.ID, grace); err != nil {
 			return err
 		}
 		_, err = e.engine.ContainerRemove(ctx, item.ID, client.ContainerRemoveOptions{})

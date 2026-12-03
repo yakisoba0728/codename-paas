@@ -38,6 +38,12 @@ func productReleaseHandlers(store *postgres.Store, signer cpipc.StepSigner, prin
 		}
 		app := rollout.Application{Scope: scope, ID: appID}
 		op := model.OperationID(notice.OperationID)
+		if err := store.EnsureDockerRolloutReservations(ctx, scope, appID, op); err != nil {
+			if errors.Is(err, errcode.RUN002) {
+				return true, store.RejectUnplacedDockerRollout(ctx, scope, op)
+			}
+			return true, err
+		}
 		if err := worker.Start(ctx, app, op); err != nil {
 			return true, err
 		}
@@ -66,7 +72,15 @@ func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Applicat
 	notice, ok := ctx.Value(releaseDispatchNotice{}).(ports.DispatchNotice)
 	token, scope := cmd.Token, app.Scope.Ref()
 	if !ok || notice.OrganizationID != scope.OrganizationID || work.ID(notice.OperationID) != token.OperationID ||
-		token.Target.Kind != work.RuntimeDocker || notice.Step >= token.Sequence {
+		token.Target.Kind != work.RuntimeDocker {
+		return errcode.WORK001
+	}
+	// Apply publishes step 1 and source intake publishes step 2. Once the release
+	// is attached, either notice can open the rollout's first work step.
+	if token.Sequence == 1 && token.Phase == releases.Prepare && notice.Step <= 2 {
+		notice.Step = 0
+	}
+	if notice.Step >= token.Sequence {
 		return errcode.WORK001
 	}
 	if notice.Step+1 != token.Sequence {

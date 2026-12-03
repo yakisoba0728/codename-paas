@@ -174,6 +174,16 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND intent.trust_generation = o.trust_generation AND intent.policy_generation = o.policy_generation
   AND intent.role = CASE WHEN stage.phase = 2 THEN 'edge'::agent_role ELSE 'workload'::agent_role END AND intent.sequence_no = intent.attempt
   AND intent.authorized_action = CASE stage.phase WHEN 0 THEN 'EnsureRevision' WHEN 2 THEN 'ApplyRoute' WHEN 3 THEN 'RetireRevision' END
+  AND (stage.phase = 2 OR NOT EXISTS (
+      SELECT FROM approved_docker_placement_members approved
+      WHERE (approved.org_id,approved.operation_id,approved.placement_id)=(o.org_id,o.id,placement.id)
+  ) OR EXISTS (
+      SELECT FROM approved_docker_placement_members approved
+      JOIN placement_groups chosen ON (chosen.org_id,chosen.id,chosen.generation)=(placement.org_id,placement.group_id,approved.group_generation)
+      WHERE (approved.org_id,approved.operation_id,approved.placement_id,approved.target_id,approved.target_generation,
+             approved.agent_id,approved.enrollment_generation)
+          =(o.org_id,o.id,placement.id,target.id,target.generation,intent.agent_id,intent.enrollment_generation)
+  ))
   AND NOT EXISTS (SELECT FROM service_volume_mounts v WHERE v.org_id = service.org_id AND v.service_id = service.id)
   AND NOT EXISTS (SELECT FROM revision_secrets s WHERE s.org_id = revision.org_id AND s.revision_id = revision.id)
 LIMIT 2`

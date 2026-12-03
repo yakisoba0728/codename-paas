@@ -11,7 +11,7 @@ import (
 const (
 	ServerTarget   = agentv1.TargetKind_TARGET_KIND_SERVER
 	WorkloadRole   = agentv1.AgentRole_AGENT_ROLE_WORKLOAD
-	dockerRevision = "docker.ensure-revision"
+	dockerRevision = work.DockerRevisionCapability
 )
 
 func DockerCompatibility() Compatibility {

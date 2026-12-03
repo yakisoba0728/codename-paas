@@ -53,12 +53,12 @@ func TestR4ProductBindsRestartOrdinalToNodeReceipt(t *testing.T) {
 	// Set up an already-serving release for this test on the boundary of the restart.
 	f.seedR4ServingCheckpoint()
 	f.seedR4LaterReceipts(digest)
+	f.sql(`UPDATE applications SET spec=jsonb_set(spec,'{placements,0,rollout}', '{"minReadySeconds":600}'::jsonb)
+WHERE id=$1`, r2App)
 	f.publishR4Restart(r2Operation, true)
 
-	f.wait("restart has a real node receipt and recorded ordinal", func() bool {
-		var ordinal uint64
-		f.query("SELECT applied_restart_ordinal FROM release_target_states WHERE release_id=$1", &ordinal, r2Operation)
-		return ordinal == 1 && f.countWorkReceipt(r4RestartOperation) == 1
+	f.wait("restart has a real Prepare receipt", func() bool {
+		return f.countWorkReceipt(r4RestartOperation) == 1
 	})
 	f.wait("candidate observation from the Docker agent", func() bool {
 		var observed bool
@@ -69,6 +69,11 @@ func TestR4ProductBindsRestartOrdinalToNodeReceipt(t *testing.T) {
 )`, &observed, r4RestartOperation, r2Target, r2Agent)
 		return observed
 	})
+	var ordinal uint64
+	f.query("SELECT applied_restart_ordinal FROM release_target_states WHERE release_id=$1", &ordinal, r2Operation)
+	if ordinal != 0 {
+		t.Fatalf("Prepare marked restart ordinal %d active before Shift", ordinal)
+	}
 	effects := must(nodes[0].engine.ContainerList(ctx, client.ContainerListOptions{}))
 	if len(effects.Items) != 2 {
 		t.Fatalf("restart must prepare a replacement while retaining the prior revision, replicas=%d", len(effects.Items))
@@ -190,7 +195,7 @@ principal_user_id,principal_session_id)
 SELECT a.org_id,o.id,a.policy_generation,a.subject_id,a.authorized_by,o.plan_digest,a.authority,a.principal_user_id,a.principal_session_id
 FROM operations o JOIN operation_authorizations a ON a.org_id=o.org_id WHERE o.id=$1 AND a.operation_id=$2`, r4RestartOperation, release)
 	f.approveR4Shift(r4RestartOperation)
-	f.publishOperationStep(r4RestartOperation, "00000000-0000-4000-8000-0000000000b2", 0)
+	f.publishOperationStep(r4RestartOperation, "00000000-0000-4000-8000-0000000000b2", 1)
 }
 
 func (f *r2Fixture) seedR4SecondPlacement(release string) {

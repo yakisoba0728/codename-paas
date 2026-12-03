@@ -143,6 +143,14 @@ func operationResponse(view OperationView, requestID model.RequestID) (server.Op
 		status.FailureClass = &view.FailureClass
 	}
 	switch view.FailureClass {
+	case model.FailureResourceUnavailable:
+		problem, err := errcode.ToProblem(errcode.RUN002, work.ID(requestID).String())
+		if err != nil {
+			return server.Operation{}, err
+		}
+		operation := server.UID(op.ID)
+		status.Problem = &server.Problem{Type: problem.Type, Code: string(problem.Code), Status: problem.Status,
+			Title: problem.Title, Detail: problem.Detail, OperationRef: &operation, RequestId: server.UID(requestID), Retryable: problem.Retryable, Instance: problem.Instance}
 	case model.FailureExecutorUnavailable:
 		status.Conditions = append(status.Conditions, server.Condition{Type: "ExecutorAvailable", Status: server.ConditionStatusFalse,
 			Reason: "ExecutorUnavailable", LastTransitionTime: view.UpdatedAt})
