@@ -9,12 +9,10 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/trust"
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/workcodec"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const envelopeTTL = 45 * time.Second
@@ -220,7 +218,7 @@ func (k KeyRecord) validAt(installation work.ID, generation work.Generation, now
 		k.Public != ([32]byte{}) && !k.Revoked && !now.Before(k.NotBefore) && now.Before(k.ExpiresAt)
 }
 
-func prepareWork(ref ports.ApprovedStepRef, a WorkAuthority, p Proposal, now time.Time) (*agentv1.SignedEnvelope, trust.Identity, error) {
+func prepareWork(ref ports.ApprovedStepRef, a WorkAuthority, p Proposal, now time.Time) (*workcodec.SignerEnvelope, trust.Identity, error) {
 	if err := a.Installation.Check(ref.Key.TrustGeneration); err != nil {
 		return nil, trust.Identity{}, err
 	}
@@ -235,20 +233,15 @@ func prepareWork(ref ports.ApprovedStepRef, a WorkAuthority, p Proposal, now tim
 	if err != nil {
 		return nil, trust.Identity{}, err
 	}
-	input, digest, err := approvedInput(a.Approval, a.Effect, p, node)
+	input, err := approvedInput(a.Approval, a.Effect, p, node)
 	if err != nil {
 		return nil, trust.Identity{}, err
 	}
-	env := makeEnvelope(ref, a, node, input, digest, now)
-	workDigest, err := workcodec.WorkDigest(env)
-	if err != nil || workDigest != ref.Fence.WorkDigest {
+	env, err := workcodec.PrepareSignerEnvelope(makeEnvelope(ref, a, node, input, now))
+	if err != nil || env.WorkDigest != ref.Fence.WorkDigest || !env.ExpiresAt.After(now) {
 		return nil, trust.Identity{}, trust.ErrDenied
 	}
-	env.WorkDigest = workDigest[:]
-	if !env.ExpiresAt.AsTime().After(now) || workcodec.CheckEnvelopeDigests(env) != nil {
-		return nil, trust.Identity{}, trust.ErrDenied
-	}
-	return env, node, nil
+	return &env, node, nil
 }
 
 func (a WorkApproval) allows(ref ports.ApprovedStepRef, effect DesiredEffect) bool {
@@ -330,76 +323,63 @@ func (a WorkAuthority) recomputeTarget(p Proposal, now time.Time) (trust.Identit
 	return selected, nil
 }
 
-func approvedInput(a WorkApproval, effect DesiredEffect, p Proposal, node trust.Identity) (*agentv1.WorkInput, work.Digest, error) {
+func approvedInput(a WorkApproval, effect DesiredEffect, p Proposal, node trust.Identity) (workcodec.SignerInput, error) {
 	approved, proposed := effect.CanonicalInput.Bytes(), p.CanonicalInput.Bytes()
 	if len(approved) == 0 || len(approved) > 256*1024 || !bytes.Equal(approved, proposed) {
-		return nil, work.Digest{}, trust.ErrDenied
+		return workcodec.SignerInput{}, trust.ErrDenied
 	}
-	input := new(agentv1.WorkInput)
-	if err := workcodec.Decode(approved, input); err != nil {
-		return nil, work.Digest{}, err
+	input, err := workcodec.DecodeSignerInput(approved)
+	if err != nil {
+		return workcodec.SignerInput{}, err
 	}
-	action, err := workcodec.InputAction(input)
-	if err != nil || action != a.RuntimeAction {
-		return nil, work.Digest{}, trust.ErrDenied
+	if input.Action != a.RuntimeAction || input.Digest != a.InputDigest || !a.allowsBuild(input) {
+		return workcodec.SignerInput{}, trust.ErrDenied
 	}
-	digest, err := workcodec.InputDigest(input)
-	if err != nil || digest != a.InputDigest {
-		return nil, work.Digest{}, trust.ErrDenied
-	}
-	if !a.allowsBuild(input.GetRunBuild()) {
-		return nil, work.Digest{}, trust.ErrDenied
-	}
-	if d := input.GetDeliverSecret(); d != nil {
-		if !bytes.Equal(d.DeliveryKeyId, node.SealingKeyID[:]) || len(d.SealedValue) == 0 ||
-			d.DestinationRef != node.TargetID.String() || d.Secret == nil || d.SecretId == "" ||
-			d.Secret.VersionId == "" || d.Secret.Purpose == "" {
-			return nil, work.Digest{}, trust.ErrDenied
+	if d, ok := input.DeliveryTarget(); ok {
+		if d.KeyID != node.SealingKeyID || !d.HasCiphertext || d.DestinationRef != node.TargetID.String() ||
+			d.SecretID == "" || d.VersionID == "" || d.Purpose == "" {
+			return workcodec.SignerInput{}, trust.ErrDenied
 		}
 	}
-	return input, digest, nil
+	return input, nil
 }
 
-func (a WorkApproval) allowsBuild(build *agentv1.RunBuild) bool {
-	if build == nil {
+func (a WorkApproval) allowsBuild(input workcodec.SignerInput) bool {
+	build, ok := input.BuildSource()
+	if !ok {
 		return a.Origin != Trigger
 	}
 	if a.Origin != Trigger && a.Operation.Authorization.Subject.Kind() != model.SubjectAutomation {
 		return true
 	}
 	evidence := a.SystemEvidence
-	return build.VerifyGitMembership && evidence.Writer == trust.API && !evidence.Disabled &&
+	return build.VerifyMembership && evidence.Writer == trust.API && !evidence.Disabled &&
 		evidence.Scope == a.Operation.Authorization.Scope && evidence.PolicyGeneration == a.Operation.Authorization.PolicyGeneration &&
-		evidence.SourceConnectionID != "" && build.SourceConnectionId == evidence.SourceConnectionID &&
-		evidence.RepositoryID != "" && build.RepositoryId == evidence.RepositoryID &&
-		evidence.Ref != "" && build.SourceRef == evidence.Ref && build.SourceCommit != ""
+		evidence.SourceConnectionID != "" && build.ConnectionID == evidence.SourceConnectionID &&
+		evidence.RepositoryID != "" && build.RepositoryID == evidence.RepositoryID &&
+		evidence.Ref != "" && build.Ref == evidence.Ref && build.Commit != ""
 }
 
-func makeEnvelope(ref ports.ApprovedStepRef, a WorkAuthority, node trust.Identity, input *agentv1.WorkInput, digest work.Digest, now time.Time) *agentv1.SignedEnvelope {
-	scope := a.Effect.Scope
+func makeEnvelope(ref ports.ApprovedStepRef, a WorkAuthority, node trust.Identity, input workcodec.SignerInput, now time.Time) workcodec.SignerEnvelope {
+	scope, resource := a.Effect.Scope, a.Effect.Resource
 	expiry := earliest(now.Add(envelopeTTL), ref.Fence.ExpiresAt, a.Key.ExpiresAt, node.Current.ExpiresAt)
 	if !a.Principal.ExpiresAt.IsZero() {
 		expiry = earliest(expiry, a.Principal.ExpiresAt)
 	}
-	env := &agentv1.SignedEnvelope{
-		InstallationId: scope.InstallationID.String(), OrgId: scope.OrganizationID.String(),
-		AgentId: node.AgentID.String(), TargetKind: agentv1.TargetKind(node.Kind), TargetId: node.TargetID.String(),
-		Role: agentv1.AgentRole(a.Effect.Role), Action: agentv1.Action(a.Approval.RuntimeAction), InputDigest: digest[:],
-		PolicyGeneration: uint64(a.Principal.PolicyGeneration), EnrollmentGeneration: uint64(node.EnrollmentGeneration),
-		TrustGeneration: uint64(node.TrustGeneration), OperationId: work.ID(ref.Key.OperationID).String(),
-		Step: uint32(ref.Key.Step), Sequence: uint64(ref.Fence.Attempt),
-		IssuedAt: timestamppb.New(now), ExpiresAt: timestamppb.New(expiry), KeyId: a.Key.ID,
-		LeaseFence: uint64(ref.Fence.Token), Input: input, SigningFormat: 1, ProtocolVersion: 1,
-		ResourceGeneration: uint64(a.Effect.Resource.Generation), Scope: agentv1.WorkScope(a.Effect.ScopeKind),
-		ResourceId: a.Effect.Resource.ID.String(), ResourceFence: uint64(a.Effect.Resource.Fence), Attempt: ref.Fence.Attempt,
+	return workcodec.SignerEnvelope{
+		WorkAuthorization: workcodec.WorkAuthorization{
+			WorkAttempt: workcodec.WorkAttempt{
+				AgentID: node.AgentID, TargetID: node.TargetID, OperationID: work.ID(ref.Key.OperationID),
+				TrustGeneration: node.TrustGeneration, EnrollmentGeneration: node.EnrollmentGeneration,
+				ResourceGeneration: resource.Generation, ResourceFence: resource.Fence, LeaseFence: ref.Fence.Token,
+				Step: ref.Key.Step, Sequence: uint64(ref.Fence.Attempt), Attempt: ref.Fence.Attempt,
+			},
+			InputDigest: input.Digest, PolicyGeneration: a.Principal.PolicyGeneration, KeyID: a.Key.ID, ExpiresAt: expiry,
+		},
+		InstallationID: scope.InstallationID, OrganizationID: scope.OrganizationID,
+		ProjectID: scope.ProjectID, EnvironmentID: scope.EnvironmentID, ResourceID: resource.ID,
+		ClusterTarget: node.Kind == trust.Cluster, Role: a.Effect.Role, Scope: a.Effect.ScopeKind, IssuedAt: now, Input: input,
 	}
-	if scope.ProjectID != (work.ID{}) {
-		env.ProjectId = scope.ProjectID.String()
-	}
-	if scope.EnvironmentID != (work.ID{}) {
-		env.EnvironmentId = scope.EnvironmentID.String()
-	}
-	return env
 }
 
 func earliest(first time.Time, rest ...time.Time) time.Time {
@@ -411,12 +391,12 @@ func earliest(first time.Time, rest ...time.Time) time.Time {
 	return first
 }
 
-func (s *Service) signEnvelope(envelope *agentv1.SignedEnvelope) (ports.SignedEnvelope, error) {
-	envelope.Nonce = make([]byte, 32)
-	if _, err := rand.Read(envelope.Nonce); err != nil {
+func (s *Service) signEnvelope(envelope *workcodec.SignerEnvelope) (ports.SignedEnvelope, error) {
+	var nonce [32]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
 		return ports.SignedEnvelope{}, err
 	}
-	body, err := workcodec.SigningInput(envelope)
+	body, err := envelope.SigningInput(nonce)
 	if err != nil {
 		return ports.SignedEnvelope{}, err
 	}
@@ -428,8 +408,7 @@ func (s *Service) signEnvelope(envelope *agentv1.SignedEnvelope) (ports.SignedEn
 	if !ed25519.Verify(public[:], body, signature) {
 		return ports.SignedEnvelope{}, trust.ErrDenied
 	}
-	envelope.Signature = signature
-	canonical, err := workcodec.Canonical(envelope)
+	canonical, err := envelope.EncodeSigned(nonce, signature)
 	if err != nil {
 		return ports.SignedEnvelope{}, err
 	}

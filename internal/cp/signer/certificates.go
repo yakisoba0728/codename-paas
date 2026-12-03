@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/trust"
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 func (r *Registry) IssueApprovedIdentity(ctx context.Context, ref ports.EnrollmentRef, proof ports.KeyProof) (ports.Certificate, error) {
@@ -89,16 +89,16 @@ type ReturnRequest struct {
 	Seal            SealProof
 }
 
-func (r *Registry) BeginReturn(ctx context.Context, peer ports.AuthenticatedAgent, generation work.Generation) (*agentv1.SealingKeyChallenge, error) {
-	return r.beginExistingSeal(ctx, peer, generation, agentv1.SealingBindingMode_SEALING_BINDING_MODE_RETURN)
+func (r *Registry) BeginReturn(ctx context.Context, peer ports.AuthenticatedAgent, generation work.Generation) (workcodec.SealChallenge, error) {
+	return r.beginExistingSeal(ctx, peer, generation, workcodec.SealReturn)
 }
 
-func (r *Registry) BeginRotation(ctx context.Context, peer ports.AuthenticatedAgent, generation work.Generation) (*agentv1.SealingKeyChallenge, error) {
-	return r.beginExistingSeal(ctx, peer, generation, agentv1.SealingBindingMode_SEALING_BINDING_MODE_ROTATE)
+func (r *Registry) BeginRotation(ctx context.Context, peer ports.AuthenticatedAgent, generation work.Generation) (workcodec.SealChallenge, error) {
+	return r.beginExistingSeal(ctx, peer, generation, workcodec.SealRotate)
 }
 
-func (r *Registry) beginExistingSeal(ctx context.Context, peer ports.AuthenticatedAgent, generation work.Generation, mode agentv1.SealingBindingMode) (*agentv1.SealingKeyChallenge, error) {
-	var result *agentv1.SealingKeyChallenge
+func (r *Registry) beginExistingSeal(ctx context.Context, peer ports.AuthenticatedAgent, generation work.Generation, mode workcodec.SealMode) (workcodec.SealChallenge, error) {
+	var result workcodec.SealChallenge
 	err := r.withIdentity(ctx, peer, func(ctx context.Context, tx RegistrationTx, node trust.Identity, now time.Time) error {
 		if node.TrustGeneration != generation || !allowsSeal(node, peer, mode, now) {
 			return trust.ErrDenied
@@ -108,13 +108,13 @@ func (r *Registry) beginExistingSeal(ctx context.Context, peer ports.Authenticat
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return workcodec.SealChallenge{}, err
 	}
 	return result, nil
 }
 
-func allowsSeal(node trust.Identity, peer ports.AuthenticatedAgent, mode agentv1.SealingBindingMode, now time.Time) bool {
-	if mode == agentv1.SealingBindingMode_SEALING_BINDING_MODE_ROTATE {
+func allowsSeal(node trust.Identity, peer ports.AuthenticatedAgent, mode workcodec.SealMode, now time.Time) bool {
+	if mode == workcodec.SealRotate {
 		return node.Authorizes(peer, node.TrustGeneration, now, false)
 	}
 	return !node.Current.Revoked && !node.Current.ExpiresAt.IsZero() &&
@@ -123,7 +123,7 @@ func allowsSeal(node trust.Identity, peer ports.AuthenticatedAgent, mode agentv1
 		peer.Peer.CertificateDigest == node.Current.Fingerprint
 }
 
-func existingChallenge(node trust.Identity, mode agentv1.SealingBindingMode) Challenge {
+func existingChallenge(node trust.Identity, mode workcodec.SealMode) Challenge {
 	return Challenge{
 		Mode: mode, Scope: trust.EnrollmentScope{Target: node.Target, Roles: node.Roles, TrustGeneration: node.TrustGeneration},
 		AgentID: node.AgentID, EnrollmentGeneration: node.EnrollmentGeneration,
@@ -134,7 +134,7 @@ func existingChallenge(node trust.Identity, mode agentv1.SealingBindingMode) Cha
 func (r *Registry) Return(ctx context.Context, input ReturnRequest) (ports.Certificate, error) {
 	var result ports.Certificate
 	err := r.withIdentity(ctx, input.Peer, func(ctx context.Context, tx RegistrationTx, node trust.Identity, now time.Time) error {
-		mode := agentv1.SealingBindingMode_SEALING_BINDING_MODE_RETURN
+		mode := workcodec.SealReturn
 		if node.TrustGeneration != input.TrustGeneration || !allowsSeal(node, input.Peer, mode, now) || node.EnrollmentGeneration == ^work.Generation(0) ||
 			input.Approval.NodeID != node.AgentID {
 			return trust.ErrDenied
@@ -174,7 +174,7 @@ func checkReturnApproval(ctx context.Context, tx RegistrationTx, input ReturnReq
 func (r *Registry) RotateSeal(ctx context.Context, peer ports.AuthenticatedAgent, generation work.Generation, id work.ID, proof SealProof) (work.Digest, error) {
 	var result work.Digest
 	err := r.withIdentity(ctx, peer, func(ctx context.Context, tx RegistrationTx, node trust.Identity, now time.Time) error {
-		mode := agentv1.SealingBindingMode_SEALING_BINDING_MODE_ROTATE
+		mode := workcodec.SealRotate
 		if node.TrustGeneration != generation || !allowsSeal(node, peer, mode, now) {
 			return trust.ErrDenied
 		}

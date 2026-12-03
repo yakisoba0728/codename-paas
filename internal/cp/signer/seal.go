@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/trust"
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
@@ -19,7 +18,7 @@ import (
 type Challenge struct {
 	PreviousSealingKeyID                           work.Digest
 	ID                                             work.ID
-	Mode                                           agentv1.SealingBindingMode
+	Mode                                           workcodec.SealMode
 	Scope                                          trust.EnrollmentScope
 	EnrollmentID, AgentID                          work.ID
 	EnrollmentGeneration                           work.Generation
@@ -51,13 +50,13 @@ func (r *Registry) ephemeral(challenge Challenge) (*ecdh.PrivateKey, error) {
 	return ecdh.X25519().NewPrivateKey(scalar)
 }
 
-func (r *Registry) beginSeal(ctx context.Context, tx RegistrationTx, challenge Challenge, bound time.Time) (*agentv1.SealingKeyChallenge, error) {
+func (r *Registry) beginSeal(ctx context.Context, tx RegistrationTx, challenge Challenge, bound time.Time) (workcodec.SealChallenge, error) {
 	id, err := r.ids.New()
 	if err != nil {
-		return nil, err
+		return workcodec.SealChallenge{}, err
 	}
 	if id == (work.ID{}) {
-		return nil, trust.ErrDenied
+		return workcodec.SealChallenge{}, trust.ErrDenied
 	}
 	challenge.ID = id
 	challenge.ExpiresAt = r.clock.Now().Add(trust.ChallengeLifetime)
@@ -65,16 +64,16 @@ func (r *Registry) beginSeal(ctx context.Context, tx RegistrationTx, challenge C
 		challenge.ExpiresAt = bound
 	}
 	if _, err := rand.Read(challenge.Nonce[:]); err != nil {
-		return nil, err
+		return workcodec.SealChallenge{}, err
 	}
 	key, err := r.ephemeral(challenge)
 	if err != nil {
-		return nil, err
+		return workcodec.SealChallenge{}, err
 	}
 	if err := tx.PutChallenge(ctx, challenge); err != nil {
-		return nil, err
+		return workcodec.SealChallenge{}, err
 	}
-	return challengeMessage(id, challenge.Nonce, challenge.ExpiresAt, key.PublicKey().Bytes()), nil
+	return sealChallenge(challenge, key.PublicKey()), nil
 }
 
 func (c Challenge) matches(expected Challenge) bool {
@@ -101,7 +100,7 @@ func (r *Registry) verifySeal(ctx context.Context, tx RegistrationTx, expected C
 	if err != nil {
 		return trust.Seal{}, err
 	}
-	body, err := workcodec.SigningInput(sealingBinding(challenge, key.PublicKey().Bytes(), proof))
+	body, err := workcodec.SealBindingSigningInput(sealingBinding(challenge, key.PublicKey(), proof))
 	if err != nil || !ed25519.Verify(ed25519.PublicKey(expected.IdentityKey[:]), body, proof.IdentitySignature) {
 		return trust.Seal{}, trust.ErrDenied
 	}
@@ -127,20 +126,20 @@ func (r *Registry) verifySeal(ctx context.Context, tx RegistrationTx, expected C
 	return trust.Seal{ID: proof.KeyID, PublicKey: proof.PublicKey}, nil
 }
 
-func sealingBinding(challenge Challenge, ephemeral []byte, proof SealProof) *agentv1.SealingKeyBinding {
-	identityDigest := sha256.Sum256(challenge.IdentityKey[:])
-	binding := &agentv1.SealingKeyBinding{
-		Mode: challenge.Mode, InstallationId: challenge.Scope.InstallationID.String(),
-		OrgId: challenge.Scope.OrganizationID.String(), TargetId: challenge.Scope.TargetID.String(),
-		TrustGeneration: uint64(challenge.Scope.TrustGeneration), IdentityPublicKeyDigest: identityDigest[:],
-		DeliveryPublicKey: proof.PublicKey[:], DeliveryKeyId: proof.KeyID[:], Purpose: "secret-delivery",
-		Challenge: challengeMessage(challenge.ID, challenge.Nonce, challenge.ExpiresAt, ephemeral),
+func sealChallenge(challenge Challenge, ephemeral *ecdh.PublicKey) workcodec.SealChallenge {
+	return workcodec.SealChallenge{
+		ID: challenge.ID, Nonce: challenge.Nonce, ExpiresAt: challenge.ExpiresAt,
+		EphemeralPublicKey: [32]byte(ephemeral.Bytes()),
 	}
-	if challenge.Mode == agentv1.SealingBindingMode_SEALING_BINDING_MODE_ENROLL {
-		binding.EnrollmentTokenDigest = challenge.TokenDigest[:]
-	} else {
-		binding.AgentId = challenge.AgentID.String()
-		binding.EnrollmentGeneration = uint64(challenge.EnrollmentGeneration)
+}
+
+func sealingBinding(challenge Challenge, ephemeral *ecdh.PublicKey, proof SealProof) workcodec.SealBinding {
+	return workcodec.SealBinding{
+		Mode: challenge.Mode, InstallationID: challenge.Scope.InstallationID,
+		OrganizationID: challenge.Scope.OrganizationID, TargetID: challenge.Scope.TargetID,
+		AgentID: challenge.AgentID, EnrollmentGeneration: challenge.EnrollmentGeneration,
+		TrustGeneration: challenge.Scope.TrustGeneration, TokenDigest: challenge.TokenDigest,
+		IdentityKeyDigest: sha256.Sum256(challenge.IdentityKey[:]), DeliveryPublicKey: proof.PublicKey,
+		DeliveryKeyID: proof.KeyID, Challenge: sealChallenge(challenge, ephemeral),
 	}
-	return binding
 }

@@ -1,13 +1,12 @@
 package signer
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
+	"slices"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/trust"
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -50,30 +49,33 @@ func (j *Journal) VerifyAndAdvanceJournal(ctx context.Context, ref ports.AgentCh
 	if ref.AgentID == (work.ID{}) || ref.TrustGeneration == 0 {
 		return ports.JournalCheckpoint{}, trust.ErrDenied
 	}
-	var proof agentv1.JournalProof
 	raw := ports.WirePayload(input).Bytes()
-	if len(raw) > 256*1024 || workcodec.Decode(raw, &proof) != nil {
+	if len(raw) > 256*1024 {
+		return ports.JournalCheckpoint{}, trust.ErrDenied
+	}
+	proof, err := workcodec.DecodeJournalReport(raw)
+	if err != nil {
 		return ports.JournalCheckpoint{}, trust.ErrDenied
 	}
 	var result ports.JournalCheckpoint
 	var regression bool
-	err := j.store.InJournal(ctx, ref, func(ctx context.Context, tx JournalTx) error {
+	err = j.store.InJournal(ctx, ref, func(ctx context.Context, tx JournalTx) error {
 		a, err := tx.JournalAuthority(ctx)
 		if err != nil {
 			return err
 		}
-		if err := a.verify(ref, &proof, j.clock.Now()); err != nil {
+		if err := a.verify(ref, proof, j.clock.Now()); err != nil {
 			return err
 		}
-		if proof.HistoryRegression != nil {
-			digest, err := a.verifyRegression(proof.HistoryRegression, j.clock.Now())
+		if proof.Regression != nil {
+			digest, err := a.verifyRegression(proof.Regression, j.clock.Now())
 			if err != nil {
 				return err
 			}
 			regression = true
 			return tx.HoldInstallation(ctx, digest)
 		}
-		result, err = a.nextHead(&proof)
+		result, err = a.nextHead(proof)
 		if err != nil || result == a.Head {
 			return err
 		}
@@ -88,30 +90,24 @@ func (j *Journal) VerifyAndAdvanceJournal(ctx context.Context, ref ports.AgentCh
 	return result, nil
 }
 
-func (a JournalAuthority) verify(ref ports.AgentCheckpointRef, proof *agentv1.JournalProof, now time.Time) error {
+func (a JournalAuthority) verify(ref ports.AgentCheckpointRef, proof workcodec.JournalReport, now time.Time) error {
 	if err := a.Installation.Check(ref.TrustGeneration); err != nil {
 		return err
 	}
 	if !a.IdentityWriter.Trusted() || a.HeadWriter != trust.Signer || a.Identity.AgentID != ref.AgentID ||
 		!a.Identity.Active(ref.TrustGeneration) || !a.Identity.CurrentValidAt(now) ||
-		!bytes.Equal(proof.SessionChallenge, a.Session.Challenge[:]) ||
-		!verifyReportProof(a.Identity, a.Session, proof, proof.ReportProof) {
+		proof.SessionChallenge != work.Digest(a.Session.Challenge) ||
+		!verifyReportProof(a.Identity, a.Session, proof.Report) {
 		return trust.ErrDenied
 	}
 	return nil
 }
 
-func (a JournalAuthority) nextHead(proof *agentv1.JournalProof) (ports.JournalCheckpoint, error) {
-	instance, err := work.ParseID(proof.JournalInstance)
-	if err != nil || instance == (work.ID{}) || len(proof.JournalDigest) != sha256.Size ||
-		len(proof.PreviousJournalDigest) != sha256.Size {
-		return ports.JournalCheckpoint{}, trust.ErrDenied
-	}
+func (a JournalAuthority) nextHead(proof workcodec.JournalReport) (ports.JournalCheckpoint, error) {
 	next := ports.JournalCheckpoint{
-		Instance: instance, Counter: proof.ReportProof.JournalCounter,
-		Digest: work.Digest(proof.JournalDigest), PreviousDigest: work.Digest(proof.PreviousJournalDigest),
+		Instance: proof.Instance, Counter: proof.Report.JournalCounter, Digest: proof.Digest, PreviousDigest: proof.PreviousDigest,
 	}
-	if next.Digest == (work.Digest{}) {
+	if next.Instance == (work.ID{}) || next.Digest == (work.Digest{}) {
 		return ports.JournalCheckpoint{}, trust.ErrDenied
 	}
 	if next == a.Head || (a.Head == (ports.JournalCheckpoint{}) && next.Counter == 0 && next.PreviousDigest == (work.Digest{})) {
@@ -124,79 +120,42 @@ func (a JournalAuthority) nextHead(proof *agentv1.JournalProof) (ports.JournalCh
 	return next, nil
 }
 
-func (a JournalAuthority) verifyRegression(proof *agentv1.HistoryRegression, now time.Time) (work.Digest, error) {
-	key := a.Key
-	if !key.validAt(a.Identity.InstallationID, a.Installation.Generation, now) ||
-		len(proof.HelloSigningDigest) != sha256.Size {
+func (a JournalAuthority) verifyRegression(proof *workcodec.HistoryRegressionProof, now time.Time) (work.Digest, error) {
+	if !a.Key.validAt(a.Identity.InstallationID, a.Installation.Generation, now) {
 		return work.Digest{}, trust.ErrDenied
 	}
-	var hello agentv1.HelloResult
-	if workcodec.Decode(ports.WirePayload(a.Hello).Bytes(), &hello) != nil || !a.validHello(&hello) ||
-		hello.SessionId != a.Session.Ref.SessionID.String() || !bytes.Equal(hello.SessionChallenge, a.Session.Challenge[:]) ||
-		!now.Before(hello.CheckpointProof.ExpiresAt.AsTime()) {
+	hello, err := workcodec.DecodeHelloCheckpoint(ports.WirePayload(a.Hello).Bytes())
+	if err != nil || !a.validFloor(hello.CommittedFloor) || hello.SessionID != a.Session.Ref.SessionID ||
+		hello.SessionChallenge != work.Digest(a.Session.Challenge) || !now.Before(hello.ExpiresAt) {
 		return work.Digest{}, trust.ErrDenied
 	}
-	body, err := workcodec.SigningInput(&hello)
-	if err != nil {
-		return work.Digest{}, err
-	}
-	digest := sha256.Sum256(body)
-	if digest != work.Digest(proof.HelloSigningDigest) {
-		return work.Digest{}, trust.ErrDenied
-	}
-	sequence, marks, ok := a.previousFloor(proof)
-	if !ok || sequence != proof.LastReceiptSequence || !sameWatermarks(marks, proof.ResourceWatermarks) ||
-		!regressed(&hello, sequence, marks) {
+	digest := sha256.Sum256(hello.Evidence.Input)
+	floor := proof.Previous
+	if digest != proof.HelloSigningDigest || !a.validFloor(floor) ||
+		floor.LastReceiptSequence != proof.LastReceiptSequence || !slices.Equal(floor.Watermarks, proof.Watermarks) ||
+		!regressed(hello.CommittedFloor, floor) {
 		return work.Digest{}, trust.ErrDenied
 	}
 	return digest, nil
 }
 
-func (a JournalAuthority) previousFloor(proof *agentv1.HistoryRegression) (uint64, []*agentv1.ResourceWatermark, bool) {
-	if prior := proof.GetPreviousCheckpoint(); prior != nil && a.validHello(prior) {
-		return prior.LastReceiptSequence, prior.ResourceWatermarks, true
-	}
-	ack := proof.GetPreviousAck()
-	if ack != nil && ack.KeyId == a.Key.ID && ack.AgentId == a.Identity.AgentID.String() &&
-		ack.TrustGeneration == uint64(a.Identity.TrustGeneration) &&
-		ack.EnrollmentGeneration == uint64(a.Identity.EnrollmentGeneration) &&
-		verifyMessage(a.Key.Public, ack, ack.Signature) {
-		return ack.CommittedReportSequence, ack.ResourceWatermarks, true
-	}
-	return 0, nil, false
+func (a JournalAuthority) validFloor(floor workcodec.CommittedFloor) bool {
+	return floor.KeyID == a.Key.ID && floor.AgentID == a.Identity.AgentID &&
+		floor.TrustGeneration == a.Identity.TrustGeneration &&
+		floor.EnrollmentGeneration == a.Identity.EnrollmentGeneration &&
+		verifySignature(a.Key.Public, floor.Evidence)
 }
 
-func (a JournalAuthority) validHello(hello *agentv1.HelloResult) bool {
-	proof := hello.CheckpointProof
-	return proof != nil && proof.ExpiresAt != nil && len(proof.ClientNonce) == sha256.Size && hello.ProtocolVersion == 1 &&
-		proof.KeyId == a.Key.ID && hello.AgentId == a.Identity.AgentID.String() &&
-		hello.TrustGeneration == uint64(a.Identity.TrustGeneration) &&
-		hello.EnrollmentGeneration == uint64(a.Identity.EnrollmentGeneration) &&
-		verifyMessage(a.Key.Public, hello, proof.Signature)
-}
-
-func sameWatermarks(left, right []*agentv1.ResourceWatermark) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for i, mark := range left {
-		if mark.ResourceId != right[i].ResourceId || mark.MaxGeneration != right[i].MaxGeneration {
-			return false
-		}
-	}
-	return true
-}
-
-func regressed(hello *agentv1.HelloResult, sequence uint64, marks []*agentv1.ResourceWatermark) bool {
-	if hello.LastReceiptSequence < sequence {
+func regressed(current, previous workcodec.CommittedFloor) bool {
+	if current.LastReceiptSequence < previous.LastReceiptSequence {
 		return true
 	}
-	current := make(map[string]uint64, len(hello.ResourceWatermarks))
-	for _, mark := range hello.ResourceWatermarks {
-		current[mark.ResourceId] = mark.MaxGeneration
+	marks := make(map[work.ID]work.Generation, len(current.Watermarks))
+	for _, mark := range current.Watermarks {
+		marks[mark.ResourceID] = mark.Generation
 	}
-	for _, floor := range marks {
-		if current[floor.ResourceId] < floor.MaxGeneration {
+	for _, floor := range previous.Watermarks {
+		if marks[floor.ResourceID] < floor.Generation {
 			return true
 		}
 	}

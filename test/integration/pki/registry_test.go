@@ -24,6 +24,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/workcodec"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 var startTime = time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
@@ -107,18 +108,20 @@ func (f *registryFixture) enrollProof(t *testing.T) (work.ID, signer.SealProof) 
 		binding.EnrollmentTokenDigest = digest[:]
 		return nil
 	}))
-	id, err := work.ParseID(challenge.ChallengeId)
-	requireNoError(t, err)
-	return id, proveSeal(t, binding, f.identity, f.seal)
+	return challenge.ID, proveSeal(t, binding, f.identity, f.seal)
 }
 
-func (f *registryFixture) binding(challenge *agentv1.SealingKeyChallenge, mode agentv1.SealingBindingMode) *agentv1.SealingKeyBinding {
+func (f *registryFixture) binding(challenge workcodec.SealChallenge, mode agentv1.SealingBindingMode) *agentv1.SealingKeyBinding {
 	scope := f.input.Scope
 	digest := sha256.Sum256(f.identity.Public().(ed25519.PublicKey))
 	binding := &agentv1.SealingKeyBinding{
 		Mode: mode, InstallationId: scope.InstallationID.String(), OrgId: scope.OrganizationID.String(),
 		TargetId: scope.TargetID.String(), TrustGeneration: uint64(scope.TrustGeneration),
-		IdentityPublicKeyDigest: digest[:], Challenge: challenge, Purpose: "secret-delivery",
+		IdentityPublicKeyDigest: digest[:], Purpose: "secret-delivery",
+		Challenge: &agentv1.SealingKeyChallenge{
+			ChallengeId: challenge.ID.String(), Nonce: challenge.Nonce[:], ExpiresAt: timestamppb.New(challenge.ExpiresAt),
+			EphemeralPublicKey: challenge.EphemeralPublicKey[:],
+		},
 	}
 	if mode != agentv1.SealingBindingMode_SEALING_BINDING_MODE_ENROLL {
 		binding.AgentId = f.ref.NodeID.String()

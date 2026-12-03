@@ -11,11 +11,10 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/trust"
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
-	"google.golang.org/protobuf/types/known/timestamppb"
+	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 const tokenPrefix = "cdn_et_"
@@ -128,15 +127,15 @@ type Enrollment struct {
 	CSR   []byte
 }
 
-func (r *Registry) BeginEnrollment(ctx context.Context, input Enrollment) (*agentv1.SealingKeyChallenge, error) {
-	var result *agentv1.SealingKeyChallenge
+func (r *Registry) BeginEnrollment(ctx context.Context, input Enrollment) (workcodec.SealChallenge, error) {
+	var result workcodec.SealChallenge
 	err := r.withEnrollment(ctx, input, func(ctx context.Context, tx RegistrationTx, token trust.Token, expected Challenge, _ time.Time) error {
 		var err error
 		result, err = r.beginSeal(ctx, tx, expected, token.ExpiresAt)
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return workcodec.SealChallenge{}, err
 	}
 	return result, nil
 }
@@ -196,7 +195,7 @@ func (r *Registry) withEnrollment(ctx context.Context, input Enrollment, run fun
 			return err
 		}
 		return run(ctx, tx, token, Challenge{
-			Mode: agentv1.SealingBindingMode_SEALING_BINDING_MODE_ENROLL, Scope: token.Scope,
+			Mode: workcodec.SealEnroll, Scope: token.Scope,
 			EnrollmentID: token.EnrollmentID, TokenDigest: tokenDigest,
 			CSRDigest: csrDigest, IdentityKey: key,
 		}, now)
@@ -234,10 +233,4 @@ func checkInstallation(ctx context.Context, tx RegistrationTx, expected work.Gen
 		return err
 	}
 	return state.Check(expected)
-}
-
-func challengeMessage(id work.ID, nonce [32]byte, expires time.Time, public []byte) *agentv1.SealingKeyChallenge {
-	return &agentv1.SealingKeyChallenge{
-		ChallengeId: id.String(), Nonce: nonce[:], ExpiresAt: timestamppb.New(expires), EphemeralPublicKey: public,
-	}
 }
