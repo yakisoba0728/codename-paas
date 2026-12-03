@@ -3,12 +3,16 @@
 package docker_test
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/moby/moby/api/types/container"
@@ -64,6 +68,7 @@ FROM configured WHERE (a.org_id,a.id)=(configured.org_id,configured.id)`, r2App,
 FROM applications AS a WHERE (r.org_id,r.application_id)=(a.org_id,a.id) AND a.id=$1`, r2App)
 	edge := f.startR4Edge(labs[0])
 	f.approveR4Shift(r2Operation)
+	f.assertR4IsolatedWorkerCannotShift()
 	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, nil)
 	f.startR2Agent(r2Config{
 		"role": "workload", "runtime": "docker", "installationId": r2Installation, "targetId": r2Target, "agentId": r2Agent,
@@ -114,6 +119,23 @@ FROM applications AS a WHERE (r.org_id,r.application_id)=(a.org_id,a.id) AND a.i
 	f.query("SELECT applied_restart_ordinal FROM release_target_states WHERE release_id=$1", &ordinal, r4Rollback)
 	if ordinal != 1 {
 		t.Fatalf("applied restart ordinal: %d", ordinal)
+	}
+}
+
+func (f *r2Fixture) assertR4IsolatedWorkerCannotShift() {
+	f.t.Helper()
+	store := must(postgres.OpenWorker(f.ctx, f.dsns["worker"], r2ID(r2Installation), 1, time.Minute))
+	defer store.Close()
+	setIsolation := func(degraded bool) {
+		f.sql(`UPDATE servers SET isolation_degraded=$2
+WHERE (org_id,id)=(SELECT org_id,server_id FROM targets WHERE id=$1)`, r2Target, degraded)
+	}
+	setIsolation(true)
+	defer setIsolation(false)
+	key := ports.StepKey{OrganizationID: r2ID(r2Org), OperationID: ports.OperationID(r2ID(r2Operation)),
+		Step: work.StepNumber(postgres.StageShift), TrustGeneration: 1}
+	if _, err := store.DockerStepSource(f.ctx, key); !errors.Is(err, errcode.WORK001) {
+		f.t.Fatalf("isolated workload server was eligible for the edge shift: %v", err)
 	}
 }
 

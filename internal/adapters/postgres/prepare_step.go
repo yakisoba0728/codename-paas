@@ -193,6 +193,11 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND o.authority = 
   )
   AND assignment.retired_at IS NULL AND assignment.slot = 1 AND placement.desired_replicas = 1
   AND target.runtime = 'docker' AND agent.approved_at IS NOT NULL AND agent.revoked_at IS NULL
+  AND (stage.phase <> 2 OR routed.count = 0 OR EXISTS (
+    SELECT FROM servers AS workload
+    WHERE (workload.org_id, workload.id) = (target.org_id, target.server_id)
+      AND NOT workload.isolation_degraded
+  ))
   AND agent.trust_generation = o.trust_generation AND agent.approved_roles = ARRAY['workload']::agent_role[]
 LIMIT 2`
 

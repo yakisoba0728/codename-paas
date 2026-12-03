@@ -32,7 +32,7 @@ JOIN placements p ON (p.org_id,p.id)=(i.org_id,$6)
 JOIN placement_group_targets gt ON (gt.org_id,gt.group_id,gt.target_id)=(p.org_id,p.group_id,t.id)
 WHERE (i.org_id,i.operation_id,i.step_no,i.resource_id,i.trust_generation)=($1,$2,$3,$4,$5)
   AND i.role='workload' AND i.authorized_action='EnsureRevision' AND r.phase='Completed'
-  AND s.private_address IS NOT NULL AND s.decommissioned_at IS NULL AND NOT s.isolation_degraded
+  AND s.private_address IS NOT NULL AND s.decommissioned_at IS NULL
   AND (p.server_pin IS NULL OR p.server_pin=s.id)
 ORDER BY i.sequence_no DESC LIMIT 1`, postgresID(tx.key.OrganizationID), postgresID(work.ID(tx.key.OperationID)),
 		signedStepNumber(uint32(RolloutStep(tx.key.Step, StagePrepare))), postgresID(e.Service),
