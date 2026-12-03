@@ -2,6 +2,8 @@
 
 `connector/`는 환경 네임스페이스에 제한 ServiceAccount와 프로필별 RBAC을 설치한다. 운영자가 만든 Gateway와 HTTPS listener는 `ClusterPlan`의 `gatewayName`·`gatewayNamespace`·`gatewayListener`로 지정한다. 커넥터의 listener 설정은 이 계획과 일치해야 한다. Gateway 네임스페이스의 Role은 지정한 Gateway 하나의 `get`과 이름 필터를 건 `watch`를 허용한다. Gateway와 TLS Secret은 운영자 네임스페이스에 둔다. Gateway가 환경 네임스페이스에 있으면 커넥터는 조회만 허용한다. Ingress 프로필의 TLS Secret은 환경 네임스페이스에 둔다.
 
+커넥터는 제한 RBAC 증거(`restricted_rbac`)를 자기 권한 검토로 만든다. 검토 범위는 환경·Gateway 네임스페이스, `default`·`kube-system`·`kube-public`·`kube-node-lease`, 그리고 전역 부여다. 부여는 객체 이름까지 차트와 대조한다. 커넥터는 네임스페이스 목록을 읽지 않는다. 그래서 그 밖의 네임스페이스에 커넥터 ServiceAccount를 묶은 RoleBinding은 증명하지 못한다. 운영자는 커넥터 ServiceAccount를 차트가 만든 바인딩 밖에서 묶지 않는다.
+
 Kubernetes 지원 하한은 1.30이다. 운영자는 커넥터 차트와 함께 환경에 바인딩한 Deployment 및 Service ValidatingAdmissionPolicy를 설치한다. Deployment는 전용 워크로드 ServiceAccount와 토큰 자동 마운트 비활성화를 요구한다. 볼륨, 외부 환경 변수 참조, 노드 직접 배치, toleration, 이미지 풀 Secret을 거부한다. Service는 `ClusterIP`만 허용하며 `externalIPs`를 거부한다.
 
 커넥터는 능력 확인에서 실제 인증 신원과 정책·바인딩의 적용 범위, 변경 권한 부재, 해당 정책의 서버 dry-run 거부를 확인한다. 하나라도 실패하면 배포를 `E-RUN-002`로 거부하고 조회를 제공한다. D-027 K 시크릿 전달을 구현할 때 계획기와 Deployment 정책에 동일한 리비전의 버전 Secret 한 개만 참조하도록 허용 범위를 추가한다.
