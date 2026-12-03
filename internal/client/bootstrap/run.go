@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/codename-dev/codename/internal/client/mcp"
 	"github.com/codename-dev/codename/internal/client/rest"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"golang.org/x/term"
 )
 
 type ServeStdio func(context.Context, io.Reader, *rest.Client, []string) error
@@ -29,6 +31,7 @@ type Options struct {
 	MCP            ServeStdio
 	MCPSpec        io.Reader
 	MCPToolsets    []string
+	language       string
 }
 
 func Run(ctx context.Context, args []string, options Options) int {
@@ -50,23 +53,44 @@ func run(ctx context.Context, args []string, options Options, credentials creden
 			options.ConfigDir = filepath.Join(dir, "codename")
 		}
 	}
+	options.language = cli.Language(args, options.Getenv)
+	localArgs := withoutLanguageFlag(args)
 	store := &contextStore{dir: options.ConfigDir}
 	switch {
-	case len(args) > 0 && args[0] == "version":
-		return options.version(args[1:])
-	case len(args) > 0 && args[0] == "mcp":
-		return options.mcp(ctx, args[1:], store, credentials)
-	case slices.Equal(args, []string{"context", "credential", "set"}):
+	case len(localArgs) > 0 && localArgs[0] == "version":
+		return options.version(localArgs[1:])
+	case len(localArgs) > 0 && localArgs[0] == "mcp":
+		return options.mcp(ctx, localArgs[1:], store, credentials)
+	case slices.Equal(localArgs, []string{"context", "credential", "set", "--help"}):
+		_, _ = fmt.Fprintln(options.Stdout, options.text("help.credential-usage"))
+		return 0
+	case slices.Equal(localArgs, []string{"context", "credential", "set"}):
 		if _, err := selectContext(ctx, store, options.Getenv); err != nil {
-			return options.fail(2, "저장 컨텍스트를 선택할 수 없습니다")
+			return options.fail(2, "bootstrap.context")
 		}
 		if err := credentials.save(ctx, store.selected, options.Getenv); err != nil {
-			return options.fail(3, "키링에 자격을 저장할 수 없습니다")
+			return options.fail(3, "bootstrap.keyring")
 		}
 		return 0
 	default:
 		return options.cli(ctx, args, store, credentials)
 	}
+}
+
+func withoutLanguageFlag(args []string) []string {
+	result := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; {
+		case arg == "--":
+			return append(result, args[i:]...)
+		case arg == "--lang" && i+1 < len(args):
+			i++
+		case strings.HasPrefix(arg, "--lang="):
+		default:
+			result = append(result, arg)
+		}
+	}
+	return result
 }
 
 func (options Options) cli(ctx context.Context, args []string, store *contextStore, credentials credentialStore) int {
@@ -79,11 +103,19 @@ func (options Options) cli(ctx context.Context, args []string, store *contextSto
 	wiring := cli.Options{
 		Stdin: options.Stdin, Stdout: options.Stdout, Stderr: options.Stderr,
 		Getenv: options.Getenv, Contexts: store,
+		CanPrompt:     terminal(options.Stdin) && terminal(options.Stdout),
+		ConfirmChange: options.confirmChange,
 		LoadCredential: func(ctx context.Context, ref string) (secretvalue.Value, error) {
 			if ref != store.selected.CredentialRef {
 				return secretvalue.Value{}, errCredential
 			}
 			return credentials.load(ctx, store.selected)
+		},
+		SaveSession: func(ctx context.Context, saved cli.SavedContext, token secretvalue.Value) error {
+			if saved.CredentialRef == "" || saved.CredentialRef != store.selected.CredentialRef {
+				return errCredential
+			}
+			return credentials.store(ctx, store.selected, token)
 		},
 		NewClient: func(_ context.Context, connection cli.Connection) (rest.API, error) {
 			origin, err := rest.Origin(connection.Origin)
@@ -105,22 +137,34 @@ func (options Options) cli(ctx context.Context, args []string, store *contextSto
 			return api, nil
 		},
 	}
-	// IR-0 boot smoke checks the original lowercase usage prefix.
-	help := len(args) == 0 || slices.Equal(args, []string{"--help"}) || slices.Equal(args, []string{"-h"})
-	if help {
-		_, _ = fmt.Fprintln(options.Stdout, "usage: codename [flags] [command]")
-	}
+	localArgs := withoutLanguageFlag(args)
+	help := len(localArgs) == 0 || slices.Equal(localArgs, []string{"--help"}) || slices.Equal(localArgs, []string{"-h"})
 	exit := cli.Run(ctx, args, wiring)
 	if help && exit == 0 {
 		_, _ = fmt.Fprintln(options.Stdout, "  version\n  mcp serve\n  context credential set")
 	}
-	if exit == 2 && len(args) == 1 && !strings.HasPrefix(args[0], "-") {
+	if exit == 2 && len(localArgs) == 1 && !strings.HasPrefix(localArgs[0], "-") {
 		root := cli.New(ctx, wiring)
-		if command, _, err := root.Find(args); err != nil || command == root {
-			_, _ = fmt.Fprintln(options.Stderr, "usage: codename --help")
+		if command, _, err := root.Find(localArgs); err != nil || command == root {
+			_, _ = fmt.Fprintln(options.Stderr, options.text("help.short-usage"))
 		}
 	}
 	return exit
+}
+
+func terminal(value any) bool {
+	file, ok := value.(*os.File)
+	return ok && term.IsTerminal(int(file.Fd()))
+}
+
+func (options Options) confirmChange(ctx context.Context) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	_, _ = fmt.Fprintln(options.Stderr, options.text("help.confirm-prompt"))
+	answer, err := bufio.NewReader(options.Stdin).ReadString('\n')
+	answer = strings.TrimSpace(answer)
+	return strings.EqualFold(answer, "y") || answer == "예", err
 }
 
 func selectContext(ctx context.Context, store *contextStore, getenv func(string) string) (cli.SavedContext, error) {
@@ -140,12 +184,12 @@ func (options Options) version(args []string) int {
 	switch {
 	case len(args) == 0:
 	case slices.Equal(args, []string{"--help"}), slices.Equal(args, []string{"-h"}):
-		_, _ = fmt.Fprintln(options.Stdout, "usage: codename version [-o json]")
+		_, _ = fmt.Fprintln(options.Stdout, options.text("help.version-usage"))
 		return 0
 	case len(args) == 2 && (args[0] == "-o" || args[0] == "--output"):
 		format = args[1]
 	default:
-		return options.fail(2, "version 인수가 올바르지 않습니다")
+		return options.fail(2, "bootstrap.version-args")
 	}
 	version := options.Version
 	if version == "" {
@@ -158,18 +202,20 @@ func (options Options) version(args []string) int {
 	case "", "table":
 		_, err = fmt.Fprintln(options.Stdout, "codename", version)
 	default:
-		return options.fail(2, "version 출력 형식이 올바르지 않습니다")
+		return options.fail(2, "bootstrap.version-format")
 	}
 	if err != nil {
-		return options.fail(1, "버전을 출력할 수 없습니다")
+		return options.fail(1, "bootstrap.version-output")
 	}
 	return 0
 }
 
 func (options Options) fail(code int, message string) int {
-	_, _ = fmt.Fprintln(options.Stderr, message)
+	_, _ = fmt.Fprintln(options.Stderr, options.text(message))
 	return code
 }
+
+func (options Options) text(key string) string { return cli.Text(options.language, key) }
 
 var errMCP = errors.New("MCP stdio failed")
 
@@ -202,26 +248,26 @@ func AssembleMCP(ctx context.Context, serve ServeStdio, spec io.Reader, connecti
 func (options Options) mcp(ctx context.Context, args []string, store *contextStore, credentials credentialStore) int {
 	switch {
 	case len(args) == 0, slices.Equal(args, []string{"--help"}), slices.Equal(args, []string{"serve", "--help"}):
-		_, _ = fmt.Fprintln(options.Stdout, "usage: codename mcp serve")
+		_, _ = fmt.Fprintln(options.Stdout, options.text("help.mcp-usage"))
 		return 0
 	case !slices.Equal(args, []string{"serve"}):
-		return options.fail(2, "mcp 인수가 올바르지 않습니다")
+		return options.fail(2, "bootstrap.mcp-args")
 	}
 	saved, err := selectContext(ctx, store, options.Getenv)
 	if err != nil {
-		return options.fail(2, "저장 컨텍스트를 선택할 수 없습니다")
+		return options.fail(2, "bootstrap.context")
 	}
 	server, err := options.mcpOrigin(saved.Server)
 	if err != nil {
-		return options.fail(2, "MCP 관리 HTTPS 출처가 올바르지 않습니다")
+		return options.fail(2, "bootstrap.mcp-origin")
 	}
 	ca, err := store.ca(server, options.Getenv)
 	if err != nil {
-		return options.fail(9, "관리 서버 CA를 사용할 수 없습니다")
+		return options.fail(9, "bootstrap.ca")
 	}
 	credential, err := options.mcpCredential(ctx, store.selected, credentials)
 	if err != nil {
-		return options.fail(3, "MCP 자격을 사용할 수 없습니다")
+		return options.fail(3, "bootstrap.mcp-credential")
 	}
 	defer credential.Destroy()
 	serve, spec := options.MCP, options.MCPSpec
@@ -231,17 +277,17 @@ func (options Options) mcp(ctx context.Context, args []string, store *contextSto
 	if spec == nil {
 		spec, err = openapi.JSON()
 		if err != nil {
-			return options.fail(9, "임베드된 OpenAPI 명세를 읽을 수 없습니다")
+			return options.fail(9, "bootstrap.mcp-spec")
 		}
 	}
 	err = AssembleMCP(ctx, serve, spec, rest.Options{
 		Server: server, CAPEM: ca, Credential: credential,
 	}, options.MCPToolsets)
 	if errors.Is(err, errCredential) || errors.Is(err, rest.ErrCredential) {
-		return options.fail(3, "MCP 자격을 사용할 수 없습니다")
+		return options.fail(3, "bootstrap.mcp-credential")
 	}
 	if err != nil {
-		return options.fail(9, "MCP를 시작할 수 없습니다")
+		return options.fail(9, "bootstrap.mcp-start")
 	}
 	return 0
 }

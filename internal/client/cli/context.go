@@ -55,7 +55,7 @@ func (s *session) selected(ctx context.Context) (SavedContext, error) {
 	return saved, nil
 }
 
-func (s *session) connect(ctx context.Context, saved SavedContext, scopes map[string]string, accept string) (Connection, error) {
+func (s *session) target(saved SavedContext, scopes map[string]string, accept string) (Connection, error) {
 	serverEnv := s.Getenv("CODENAME_SERVER")
 	server, ok := origin(first(s.server, serverEnv, saved.Server))
 	if !ok {
@@ -68,10 +68,18 @@ func (s *session) connect(ctx context.Context, saved SavedContext, scopes map[st
 		}
 	}
 	link := Connection{Origin: server, Organization: scopes["org-id"], Language: s.language, Accept: accept}
+	return link, nil
+}
+
+func (s *session) connect(ctx context.Context, saved SavedContext, scopes map[string]string, accept string) (Connection, error) {
+	link, err := s.target(saved, scopes, accept)
+	if err != nil {
+		return Connection{}, err
+	}
 	token := s.Getenv("CODENAME_TOKEN")
 	if token != "" {
-		bound, _ := origin(serverEnv)
-		if bound != server || disagrees(s.Getenv("CODENAME_ORG"), link.Organization) {
+		bound, _ := origin(s.Getenv("CODENAME_SERVER"))
+		if bound != link.Origin || disagrees(s.Getenv("CODENAME_ORG"), link.Organization) {
 			return Connection{}, issue(errcode.CLI001, "conflict", "")
 		}
 		link.Credential = secretvalue.New([]byte(token))

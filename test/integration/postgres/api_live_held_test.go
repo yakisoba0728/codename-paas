@@ -136,6 +136,9 @@ func (f *apiFixture) checkPersistedHeldResolution(t *testing.T, admin *pgx.Conn,
 
 func (f *apiFixture) applyHeldWithCLI(t *testing.T, token string, original work.ID, resolution server.ChangePlan, proof ports.StepUpToken) server.Operation {
 	t.Helper()
+	if resolution.Status == nil || resolution.Status.SubjectName == nil || *resolution.Status.SubjectName != original.String() {
+		t.Fatal("destructive resolution did not publish the reviewed operation name")
+	}
 	var stdout, stderr bytes.Buffer
 	var input string
 	require(t, proof.Reveal(func(raw []byte) error { input = strings.TrimPrefix(string(raw), "cdn_step_"); return nil }))
@@ -155,7 +158,7 @@ func (f *apiFixture) applyHeldWithCLI(t *testing.T, token string, original work.
 		},
 	}
 	args := []string{"plan", "apply", work.ID(resolution.Metadata.Uid).String(),
-		"--if-match", applyTag(resolution)["If-Match"], "--confirm", original.String(), "--step-up-stdin", "--no-wait", "-o", "json"}
+		"--if-match", applyTag(resolution)["If-Match"], "--confirm", *resolution.Status.SubjectName, "--step-up-stdin", "--no-wait", "-o", "json"}
 	if code := cli.Run(f.ctx, args, options); code != 0 {
 		t.Fatalf("CLI applied held plan with exit %d: %s", code, stderr.String())
 	}

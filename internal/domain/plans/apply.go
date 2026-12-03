@@ -257,7 +257,7 @@ func checkBoundary(plan model.ChangePlan, meta Metadata, live Boundary) error {
 	}
 	if meta.PolicyGeneration != live.Policy.Generation || meta.TrustGeneration != live.TrustGeneration ||
 		meta.Resource != live.Resource || plan.Risk != live.Policy.Risk ||
-		meta.ChangeCount != count || meta.DiffDigest != live.DiffDigest || live.Irreversible != plan.Irreversible {
+		meta.ChangeCount != count || (plan.Risk == model.RiskDestructive && meta.SubjectName != live.SubjectName) || meta.DiffDigest != live.DiffDigest || live.Irreversible != plan.Irreversible {
 		return errcode.PLAN003
 	}
 	return nil

@@ -43,6 +43,7 @@ type ChangeUnit struct {
 }
 
 type Boundary struct {
+	SubjectName     string
 	Access          policy.Access
 	Resource        ports.ScopedResource
 	Policy          ports.PolicySnapshot
@@ -54,6 +55,7 @@ type Boundary struct {
 }
 
 type Metadata struct {
+	SubjectName      string `json:"SubjectName,omitempty"`
 	SubjectKind      model.SubjectKind
 	Credential       policy.Credential
 	Resource         ports.ScopedResource

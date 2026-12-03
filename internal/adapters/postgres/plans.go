@@ -111,7 +111,7 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 		return ErrTenantScope
 	}
 	if meta.ChangeCount < 0 || meta.ChangeCount > 500 ||
-		(plan.Risk == model.RiskDestructive && r.planSubjectName == "") {
+		(plan.Risk == model.RiskDestructive && meta.SubjectName == "") {
 		return errcode.REQ006
 	}
 	inputDigest := sha256.Sum256(meta.Input)
@@ -128,7 +128,7 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 		BasePolicyGeneration: signedStepGeneration(uint64(meta.PolicyGeneration)), TrustGeneration: signedStepGeneration(uint64(meta.TrustGeneration)),
 		RiskLevel: sqlgen.Risk(plan.Risk), Irreversible: plan.Irreversible, ChangeCount: int32(meta.ChangeCount),
 		Phase: sqlgen.PlanPhase(plan.Phase), ExpiresAt: timestamp(plan.ExpiresAt), ResourceFence: signedStepGeneration(uint64(meta.Resource.Resource.Fence)),
-		SubjectName: pgtype.Text{String: r.planSubjectName, Valid: r.planSubjectName != ""},
+		SubjectName: pgtype.Text{String: meta.SubjectName, Valid: meta.SubjectName != ""},
 	})
 	if err != nil {
 		return databaseError("could not insert plan and metadata", err)
@@ -250,7 +250,14 @@ func (r *planRows) Metadata(ctx context.Context, id model.PlanID) (plans.Metadat
 		Scope: ref, Resource: work.ResourceRef{ID: row.SubjectID.Bytes, Generation: work.Generation(unsignedCounter(row.PBaseGeneration)),
 			Fence: work.ResourceFence(unsignedCounter(row.PResourceFence))},
 	}, PolicyGeneration: work.Generation(unsignedCounter(row.PBasePolicyGeneration)), TrustGeneration: work.Generation(unsignedCounter(row.PTrustGeneration)),
-		ChangeCount: int(row.ChangeCount), Input: row.TypedInput, DiffDigest: digestValue(row.PDiffDigest)}, nil
+		SubjectName: storedPlanSubject(row.RiskLevel, row.SubjectName), ChangeCount: int(row.ChangeCount), Input: row.TypedInput, DiffDigest: digestValue(row.PDiffDigest)}, nil
+}
+
+func storedPlanSubject(risk sqlgen.Risk, name string) string {
+	if model.Risk(risk) == model.RiskDestructive {
+		return name
+	}
+	return ""
 }
 
 func (r *planRows) SetPhase(ctx context.Context, id model.PlanID, phase model.PlanPhase) error {

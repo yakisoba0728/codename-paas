@@ -10,6 +10,7 @@ type PlanDifferenceRecord struct {
 }
 
 type PlanPresentation struct {
+	SubjectName string
 	Subject     ID
 	SubjectKind string
 	CreatedAt   time.Time
