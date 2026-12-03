@@ -35,6 +35,10 @@ func (l *live) sendReport(ctx context.Context, m workcodec.Message, p *workcodec
 		return err
 	}
 	p.Signature = signature
+	if report, ok := m.(*workcodec.Observation); ok && report.KubernetesInventory != nil && !agentwire.InventoryFitsInbox(report) {
+		// An oversized snapshot expires the previous observation without interrupting the session.
+		return nil
+	}
 	return l.stream.Send(m)
 }
 

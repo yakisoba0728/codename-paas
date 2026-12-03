@@ -103,6 +103,8 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 	if !savedTime.Equal(observed) {
 		t.Fatal("late observation replaced the latest snapshot")
 	}
+	_, err = f.admin.Exec(f.ctx, `UPDATE codename.agents SET last_seen_at=now() WHERE org_id=$1 AND id=$2`, org, hello.AgentId)
+	require(t, err)
 	_, err = f.admin.Exec(f.ctx, `UPDATE codename.kubernetes_node_inventory SET observed_at=now()-interval '3 minutes' WHERE org_id=$1`, org)
 	require(t, err)
 	result = server.PlacementExplanation{}
@@ -130,7 +132,7 @@ func (f fleetFixture) seedFleetConnector(t *testing.T, cluster work.ID) (ed25519
 	require(t, err)
 	_, err = f.admin.Exec(f.ctx, `INSERT INTO codename.agents(org_id,id,target_id,approved_roles,public_key_fingerprint,
 		delivery_public_key,enrollment_generation,trust_generation,approved_at,last_seen_at)
-		VALUES($1,$2,$3,'{cluster-connector}',sha256('inventory-agent'),sha256('inventory-delivery'),1,1,now(),now())`, org, agent, target)
+		VALUES($1,$2,$3,'{cluster-connector}',sha256('inventory-agent'),sha256('inventory-delivery'),1,1,now(),NULL)`, org, agent, target)
 	require(t, err)
 	serial := template.SerialNumber.Bytes()
 	_, err = f.admin.Exec(f.ctx, `INSERT INTO codename.agent_certificates(org_id,agent_id,serial,trust_generation,enrollment_generation,

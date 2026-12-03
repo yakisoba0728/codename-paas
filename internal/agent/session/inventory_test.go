@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -24,8 +23,8 @@ func TestConnectorReportsSignedInventory(t *testing.T) {
 	j.counter = 0
 	s.Executor = inventoryRunner{runner}
 	s.Identity.TargetId = reportID
-	s.Identity.TargetKind = agentv1.TargetKind_TARGET_KIND_CLUSTER
-	s.Identity.Roles = []agentv1.AgentRole{agentv1.AgentRole_AGENT_ROLE_CLUSTER_CONNECTOR}
+	s.Identity.TargetKind = agentwire.ClusterTarget
+	s.Identity.Roles = []agentwire.AgentRole{agentwire.ClusterConnector}
 	public, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -36,7 +35,9 @@ func TestConnectorReportsSignedInventory(t *testing.T) {
 	cp.ObservationMode = agentwire.ObserveOnly
 	cp.Capabilities = append(cp.Capabilities, agentwire.KubernetesInventoryCapability)
 	p.recv <- cp
-	receiveTest(t, p.out).(*workcodec.JournalProof)
+	if _, ok := receiveTest(t, p.out).(*workcodec.JournalProof); !ok {
+		t.Fatal("expected journal proof before inventory")
+	}
 	report := receiveTest(t, p.out).(*workcodec.Observation)
 	inventory, err := agentwire.ParseInventory(report, time.Now())
 	if err != nil || len(inventory.Nodes) != 1 || inventory.Nodes[0].Allocatable["cpu"] != "2" {

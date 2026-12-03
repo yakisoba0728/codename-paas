@@ -11,13 +11,27 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
+	"google.golang.org/protobuf/proto"
 )
 
-const KubernetesInventoryCapability = "kubernetes-node-inventory"
+const (
+	KubernetesInventoryCapability = "kubernetes-node-inventory"
+	inventoryInboxBytes           = 1 << 18
+	inventorySerialBytes          = 20
+)
+
+// InventoryFitsInbox checks whether a signed observation fits with its certificate serial.
+func InventoryFitsInbox(report *Observation) bool {
+	return proto.Size(report)+inventorySerialBytes+2 <= inventoryInboxBytes
+}
+
+func InventorySigningInput(report *Observation) ([]byte, error) {
+	return workcodec.SigningInput(report)
+}
 
 // Inventory frames in the shared inbox use tag zero, an invalid protobuf field tag.
 func InventoryInboxFrame(serial, report []byte) ([]byte, error) {
-	if len(serial) == 0 || len(serial) > 20 || len(report) == 0 || len(report)+len(serial)+2 > 262144 {
+	if len(serial) == 0 || len(serial) > inventorySerialBytes || len(report) == 0 || len(report)+len(serial)+2 > inventoryInboxBytes {
 		return nil, ErrFrame
 	}
 	frame := make([]byte, 0, len(report)+len(serial)+2)
@@ -30,7 +44,7 @@ func ReadInventoryInboxFrame(frame []byte) (serial, report []byte, inventory boo
 	if len(frame) == 0 || frame[0] != 0 {
 		return nil, nil, false
 	}
-	if len(frame) < 2 || frame[1] == 0 || frame[1] > 20 || len(frame) <= 2+int(frame[1]) {
+	if len(frame) < 2 || frame[1] == 0 || frame[1] > inventorySerialBytes || len(frame) <= 2+int(frame[1]) {
 		return nil, nil, true
 	}
 	end := 2 + int(frame[1])
@@ -38,8 +52,8 @@ func ReadInventoryInboxFrame(frame []byte) (serial, report []byte, inventory boo
 }
 
 func KubernetesInventoryPeer(h *Hello) bool {
-	return h != nil && h.TargetKind == agent.TargetKind_TARGET_KIND_CLUSTER &&
-		slices.Contains(h.Roles, agent.AgentRole_AGENT_ROLE_CLUSTER_CONNECTOR)
+	return h != nil && h.TargetKind == ClusterTarget &&
+		slices.Contains(h.Roles, ClusterConnector)
 }
 
 func InventoryObservation(h *Hello, at time.Time, nodes []runtime.KubernetesNode) *Observation {
@@ -138,7 +152,7 @@ func parseInventoryValues(items []*agent.InventoryValue, limit int) (map[string]
 }
 
 func VerifyInventorySignature(report *Observation, key ed25519.PublicKey) error {
-	input, err := workcodec.SigningInput(report)
+	input, err := InventorySigningInput(report)
 	if err != nil || len(key) != ed25519.PublicKeySize || !ed25519.Verify(key, input, report.GetReportProof().GetSignature()) {
 		return ErrFrame
 	}

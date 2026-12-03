@@ -1,6 +1,7 @@
 package agentwire
 
 import (
+	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
@@ -15,6 +16,8 @@ type (
 	Receipt            = workcodec.Receipt
 	ReceiptAck         = workcodec.ReceiptAck
 	Observation        = workcodec.Observation
+	AgentRole          = agentv1.AgentRole
+	ReportProof        = workcodec.ReportProof
 	SignedEnvelope     = workcodec.SignedEnvelope
 	CertificateRenewal = workcodec.CertificateRenewal
 	CertificateResult  = workcodec.CertificateResult
@@ -25,9 +28,11 @@ type (
 )
 
 const (
-	Normal      = workcodec.Normal
-	Diverged    = workcodec.Diverged
-	ObserveOnly = workcodec.ObserveOnly
+	ClusterTarget    = agentv1.TargetKind_TARGET_KIND_CLUSTER
+	ClusterConnector = agentv1.AgentRole_AGENT_ROLE_CLUSTER_CONNECTOR
+	Normal           = workcodec.Normal
+	Diverged         = workcodec.Diverged
+	ObserveOnly      = workcodec.ObserveOnly
 )
 
 func Encode(m Message) ([]byte, error)    { return workcodec.Canonical(m) }
