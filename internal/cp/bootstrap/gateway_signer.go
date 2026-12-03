@@ -347,10 +347,8 @@ func minTime(a, b time.Time) time.Time {
 }
 
 func gatewaySignerError(err error) error {
-	switch errcode.Of(err) {
-	case errcode.AGENT003:
+	if errcode.Of(err) == errcode.AGENT003 {
 		return cpipc.ErrDenied
-	default:
-		return err
 	}
+	return err
 }
