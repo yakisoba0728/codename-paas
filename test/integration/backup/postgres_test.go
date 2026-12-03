@@ -4,6 +4,7 @@ package backup_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"maps"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
+	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -79,8 +81,7 @@ func TestPostgresBackupRestore(t *testing.T) {
 	if !errors.Is(err, trust.ErrHistoryRegressed) {
 		t.Fatalf("older restored database was not held: %v", err)
 	}
-	state, err := recovery.LockedState(restored, 4)
-	must(t, err)
+	state := lockRestoredDatabase(t, ctx, recovered, targetURL, restored)
 	if regression.Source != recovery.LocalWatermark || state.Floor != 4 {
 		t.Fatalf("restored database did not preserve independent history floor: %v", state)
 	}
@@ -126,12 +127,16 @@ func installBackupSchema(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 	}
 	_, err = conn.Exec(ctx, "BEGIN; SET LOCAL ROLE codename_migrator; "+up+"\nCOMMIT;")
 	must(t, err)
+	_, err = conn.Exec(ctx, `INSERT INTO codename.installations
+		(id, access_profile, isolation_profile, management_origin, trust_generation)
+		VALUES ($1, 'local', 'standard', 'https://admin.example.test', 2)`, installation.String())
+	must(t, err)
 	_, err = conn.Exec(ctx, `
-		INSERT INTO codename.installations (id, access_profile, isolation_profile, management_origin)
-		VALUES ('00000000-0000-4000-8000-000000000001', 'local', 'standard', 'https://admin.example.test');
-		INSERT INTO codename.organizations (id, installation_id, name) VALUES
-			('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-000000000001', 'org-a'),
-			('00000000-0000-4000-8000-00000000000b', '00000000-0000-4000-8000-000000000001', 'org-b');
+		INSERT INTO codename.organizations (id, installation_id, name)
+			SELECT fixture.id::uuid, i.id, fixture.name
+			FROM codename.installations i CROSS JOIN (VALUES
+				('00000000-0000-4000-8000-00000000000a', 'org-a'),
+				('00000000-0000-4000-8000-00000000000b', 'org-b')) fixture(id,name);
 		INSERT INTO codename.projects (org_id, id, name)
 			SELECT id, '00000000-0000-4000-8000-000000000011', 'backup-test'
 			FROM codename.organizations;
@@ -145,6 +150,36 @@ func installBackupSchema(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 		INSERT INTO codename_migrations.fixture_version VALUES (1);
 		COMMIT;`)
 	must(t, err)
+}
+
+type restoreFixtureEffects struct{ recovery.Effects }
+
+func lockRestoredDatabase(t *testing.T, ctx context.Context, admin *pgx.Conn, target *url.URL, restored recovery.History) recovery.State {
+	t.Helper()
+	password := rand.Text()
+	_, err := admin.Exec(ctx, "CREATE ROLE restore_tool_login LOGIN NOINHERIT PASSWORD '"+password+"'; "+
+		"GRANT codename_recovery TO restore_tool_login WITH INHERIT FALSE, SET TRUE")
+	must(t, err)
+	dsn := *target
+	dsn.User = url.UserPassword("restore_tool_login", password)
+	conn, err := postgres.Open(ctx, dsn.String(), postgres.Recovery, 1)
+	must(t, err)
+	t.Cleanup(conn.Close)
+	store, err := postgres.NewRecoveryStore(conn, func(pgx.Tx) recovery.Effects { return restoreFixtureEffects{} })
+	must(t, err)
+	must(t, store.LockRestored(ctx, restored, 4))
+	var persisted recovery.State
+	must(t, store.InRecovery(ctx, restored.Installation, func(_ context.Context, _ recovery.Tx, state recovery.State) error {
+		persisted = state
+		return nil
+	}))
+	var locked bool
+	must(t, admin.QueryRow(ctx, "SELECT restore_locked AND issuance_locked FROM codename.installations").Scan(&locked))
+	if persisted.Cause != recovery.Restored || persisted.Stage != recovery.AwaitingCheckpoint || !locked {
+		t.Fatal("restore lock and initial stage were not saved together")
+	}
+	t.Log("isolated restored database persisted its initial locked recovery stage")
+	return persisted
 }
 
 func assertBackupAccess(t *testing.T, ctx context.Context, dsn string) {
