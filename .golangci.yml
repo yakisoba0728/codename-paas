@@ -62,6 +62,7 @@ linters:
             - "!${config-path}/internal/cp/bootstrap/secret_keys_unix.go"
             - "!${config-path}/internal/cp/bootstrap/secret_keys_test.go"
             - "!${config-path}/internal/cp/local/bootstrap/socket_test.go"
+            - "!${config-path}/internal/cp/local/recovery/checkpoint_credential_test.go"
             - "!${config-path}/internal/platform/{config/flags_unix.go,execargv/process_unix.go,validate/owner_unix.go}"
             - "!${config-path}/internal/platform/update/store.go"
             - "!${config-path}/internal/testkit/live.go"

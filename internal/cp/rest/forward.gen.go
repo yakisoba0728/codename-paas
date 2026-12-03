@@ -75,6 +75,7 @@ var exposedOperations = map[string]exposure{
 	"GetPlacementGroup":          {management, "getPlacementGroup"},
 	"ListPlacementGroup":         {management, "listPlacementGroup"},
 	"ApproveEnrollment":          {management, "approveEnrollment"},
+	"ReleaseAgentQuarantine":     {management, "releaseAgentQuarantine"},
 	"PlanServerAdd":              {management, "planServerAdd"},
 	"PlanServerEdit":             {management, "planServerEdit"},
 	"PlanServerRemove":           {management, "planServerRemove"},
@@ -336,6 +337,9 @@ func (s *strictServer) ListPlacementGroup(ctx context.Context, request server.Li
 }
 func (s *strictServer) ApproveEnrollment(ctx context.Context, request server.ApproveEnrollmentRequestObject) (server.ApproveEnrollmentResponseObject, error) {
 	return s.approveEnrollment(ctx, request)
+}
+func (s *strictServer) ReleaseAgentQuarantine(ctx context.Context, request server.ReleaseAgentQuarantineRequestObject) (server.ReleaseAgentQuarantineResponseObject, error) {
+	return s.releaseAgentQuarantine(ctx, request)
 }
 func (s *strictServer) PlanServerAdd(ctx context.Context, request server.PlanServerAddRequestObject) (server.PlanServerAddResponseObject, error) {
 	return s.planServerAdd(ctx, request)

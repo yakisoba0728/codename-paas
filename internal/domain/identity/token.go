@@ -227,6 +227,12 @@ func RevokeTokenIntent(scope model.ScopeRef, id work.ID) (ports.ActionIntent, er
 	}, Digest: sha256.Sum256([]byte("{}"))}, nil
 }
 
+// RevokeTokenReplayDigest binds revocation replay to the selected token.
+func RevokeTokenReplayDigest(scope model.ScopeRef, id work.ID) (work.Digest, error) {
+	intent, err := tokenIntent("revokeToken", scope, id, id)
+	return intent.Digest, err
+}
+
 func tokenIntent(action model.Action, scope model.ScopeRef, target work.ID, input any) (ports.ActionIntent, error) {
 	encoded, err := json.Marshal(input)
 	if err != nil {

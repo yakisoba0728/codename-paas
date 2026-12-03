@@ -154,10 +154,19 @@ func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.T
 			return err
 		}
 	}
-	approver := postgresID(work.ID(input.Session.Subject))
-	err = rows.queries.InsertFleetEnrollmentDecision(ctx, sqlgen.InsertFleetEnrollmentDecisionParams{
+	if err := persistFleetEnrollmentApproval(ctx, rows, target, input.Session.Subject, row.Fingerprint, receipt); err != nil {
+		return err
+	}
+	return s.AppendInTx(ctx, tx, ports.AuditRecord{Action: enrollmentApproval,
+		SubjectID: input.Session.Subject, RequestID: tx.Session().TraceID()})
+}
+
+func persistFleetEnrollmentApproval(ctx context.Context, rows *planRows, target pgtype.UUID, subject ports.SubjectID,
+	fingerprint []byte, receipt ports.StepUpReceipt) error {
+	approver := postgresID(work.ID(subject))
+	err := rows.queries.InsertFleetEnrollmentDecision(ctx, sqlgen.InsertFleetEnrollmentDecisionParams{
 		OrgID: rows.org(), EnrollmentID: target, ApproverID: approver, MfaAt: timestamp(receipt.ConsumedAt),
-		MfaChallengeID: postgresID(work.ID(receipt.ChallengeID)), CsrFingerprint: row.Fingerprint,
+		MfaChallengeID: postgresID(work.ID(receipt.ChallengeID)), CsrFingerprint: fingerprint,
 	})
 	if err != nil {
 		return databaseError("could not record enrollment evidence", err)
@@ -168,8 +177,7 @@ func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.T
 	if err := affected("could not approve enrollment", count, err); err != nil {
 		return err
 	}
-	return s.AppendInTx(ctx, tx, ports.AuditRecord{Action: enrollmentApproval,
-		SubjectID: input.Session.Subject, RequestID: tx.Session().TraceID()})
+	return nil
 }
 
 func checkRecoveryEnrollmentApproval(ctx context.Context, tx *tenantTx, enrollment work.ID, generation work.Generation) error {
