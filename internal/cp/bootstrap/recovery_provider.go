@@ -91,7 +91,7 @@ func reissueRecoveryConnector(ctx context.Context, task postgres.RecoveryProvide
 	if _, err := tunnel.CheckAccess(ctx, ports.ProviderAccountRef(task.Account)); err != nil {
 		return err
 	}
-	return providerCallResult(approved, tunnel.ReissueConnector(ctx, ref, func(value secretvalue.Value) error {
+	return providerCallResult(approved, tunnel.ReissueConnector(ports.WithProviderSend(ctx, approved.CheckSend), ref, func(value secretvalue.Value) error {
 		_, err := material.Keys.SealIssued(ctx, approved, value, material.Intake)
 		return err
 	}))

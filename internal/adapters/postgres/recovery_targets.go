@@ -250,9 +250,10 @@ func checkProviderAttemptBeforeExclusion(ctx context.Context, tx pgx.Tx, state r
 	var pending bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM domain_events e WHERE e.org_id=$1
 		AND e.event_type=$2 AND e.payload->>'recoveryAccount'=$3 AND e.payload->>'trustGeneration'=$4
+		AND NOT EXISTS (SELECT FROM domain_events u WHERE u.org_id=e.org_id AND u.event_type=$5 AND u.source=e.source AND u.payload=e.payload)
 		AND NOT EXISTS (SELECT FROM secret_versions v WHERE v.org_id=e.org_id
 			AND v.id::text=e.payload->>'version' AND v.secret_id::text=e.payload->>'secret'))`,
-		postgresID(ref.Organization), providerAttemptType, ref.ID.String(), fmt.Sprint(state.Generation)).Scan(&pending)
+		postgresID(ref.Organization), providerAttemptType, ref.ID.String(), fmt.Sprint(state.Generation), providerUnsentType).Scan(&pending)
 	if err != nil {
 		return databaseError("could not check outstanding provider material", err)
 	}

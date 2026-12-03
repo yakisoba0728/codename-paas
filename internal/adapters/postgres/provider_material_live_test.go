@@ -9,12 +9,21 @@ import (
 	"testing"
 	"time"
 
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 )
 
-var providerWaitEvidence = flag.String("provider-wait-evidence", "", "write evidence when a mutated provider wait is rejected")
+var providerMutationEvidence = flag.String("provider-mutation-evidence", "", "record the failed provider assertion")
+
+func failProviderAssertion(t *testing.T, name, format string, args ...any) {
+	t.Helper()
+	if *providerMutationEvidence != "" {
+		requireOK(t, os.WriteFile(*providerMutationEvidence, []byte(name), 0600))
+	}
+	t.Fatalf(format, args...)
+}
 
 func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 	ctx, api := openFixture(t, API)
@@ -51,6 +60,7 @@ func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 		t.Fatal("worker did not resolve the immutable provider material input")
 	}
 	step = checkIssuedAttemptReplay(t, ctx, worker, step, binding)
+	var approvedExpiry time.Time
 	payload := ports.SealedProviderMaterial{Version: approved.Version, Sealed: ports.SealedValue{
 		KeyID: ports.Digest{2}, Ciphertext: make([]byte, 40),
 	}}
@@ -105,32 +115,47 @@ func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 		wantError(t, err, ErrNotFound)
 		tx := transaction.(*tenantTx).raw
 		var rows int
-		err = tx.QueryRow(ctx, `SELECT count(*) FROM tailnet_join_material m JOIN secret_payloads p
+		err = tx.QueryRow(ctx, `SELECT count(*), min(m.expires_at) FROM tailnet_join_material m JOIN secret_payloads p
 			ON p.org_id = m.org_id AND p.version_id = m.token_version_id WHERE m.operation_id = $1 AND m.claimed_at IS NULL`,
-			postgresID(ports.ID(key.OperationID))).Scan(&rows)
+			postgresID(ports.ID(key.OperationID))).Scan(&rows, &approvedExpiry)
 		requireOK(t, err)
 		if rows != 1 {
 			t.Fatalf("material rows = %d", rows)
 		}
 		return nil
 	}))
+	if window := time.Until(approvedExpiry); window < 9*time.Minute || window > 10*time.Minute {
+		failProviderAssertion(t, "stored-expiry-unclamped", "persisted join expiry exceeds the provider lifetime: %s", window)
+	}
 }
 
 func checkIssuedAttemptReplay(t *testing.T, ctx context.Context, worker *Store, step ports.ApprovedStepRef, binding ProviderMaterialBinding) ports.ApprovedStepRef {
 	t.Helper()
 	installation := scopeA.Ref().InstallationID
+	checkLegacyProviderAttempt(t, ctx, worker, step)
+	pid := idleBackend(t, ctx, worker)
 	first, err := worker.BeginProviderMaterialAttempt(ctx, installation, step)
 	requireOK(t, err)
 	if first.AttemptStartedAt.IsZero() || first.Reissued {
 		t.Fatal("provider attempt did not commit its start time")
 	}
+	checkProviderApprovalDisconnect(t, ctx, worker, step, pid, first)
+	step.Fence, err = worker.AcquireProviderStep(ctx, step.Key)
+	requireOK(t, err)
+	first, err = worker.BeginProviderMaterialAttempt(ctx, installation, step)
+	requireOK(t, err)
+	if first.Reissued {
+		t.Fatal("a proven unsent attempt prevented safe replay")
+	}
+	deadline, err := first.CheckSend(ctx)
+	requireOK(t, err)
+	if remaining := time.Until(deadline); remaining <= 0 || remaining > 10*time.Second {
+		t.Fatalf("fresh approval returned an invalid send budget: %s", remaining)
+	}
 	_, err = worker.BeginProviderMaterialAttempt(ctx, installation, step)
 	var retry ports.ProviderMaterialRetry
 	if !errors.As(err, &retry) || !retry.At.Equal(first.AttemptStartedAt.Add(11*time.Minute)) {
-		if *providerWaitEvidence != "" {
-			requireOK(t, os.WriteFile(*providerWaitEvidence, []byte("tailnet wait assertion failed\n"), 0600))
-		}
-		t.Fatalf("tailnet join retry ignored the provider lifetime: %v", err)
+		failProviderAssertion(t, "tailnet-wait", "tailnet join retry ignored the provider lifetime: %v", err)
 	}
 	requireOK(t, worker.HoldProviderRetry(ctx, step.Fence, retry))
 	_, err = worker.AcquireProviderStep(ctx, step.Key)
@@ -153,6 +178,109 @@ func checkIssuedAttemptReplay(t *testing.T, ctx context.Context, worker *Store, 
 		t.Fatal("the resumed provider attempt switched versions or failed to record its own start")
 	}
 	return step
+}
+
+func checkLegacyProviderAttempt(t *testing.T, ctx context.Context, worker *Store, step ports.ApprovedStepRef) {
+	t.Helper()
+	admin, err := pgx.Connect(ctx, fixtureDSN(t, "test_admin"))
+	requireOK(t, err)
+	defer func() { _ = admin.Close(ctx) }()
+	key := step.Key
+	setLegacy := func(mark bool) {
+		_, err := admin.Exec(ctx, `UPDATE codename.operation_steps SET tailnet_issue_started_at=
+			CASE WHEN $4 THEN clock_timestamp() ELSE NULL END WHERE org_id=$1 AND operation_id=$2 AND step_no=$3`,
+			postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), key.Step, mark)
+		requireOK(t, err)
+	}
+	setLegacy(true)
+	_, err = worker.BeginProviderMaterialAttempt(ctx, scopeA.Ref().InstallationID, step)
+	var retry ports.ProviderMaterialRetry
+	if !errors.As(err, &retry) || retry.At.IsZero() {
+		failProviderAssertion(t, "legacy-wait-disabled", "legacy provider attempt did not wait for expiry: %v", err)
+	}
+	setLegacy(false)
+}
+
+func checkProviderApprovalDisconnect(t *testing.T, ctx context.Context, worker *Store,
+	step ports.ApprovedStepRef, pid uint32, approval ports.ApprovedProviderMaterial,
+) {
+	t.Helper()
+	admin, err := pgx.Connect(ctx, fixtureDSN(t, "test_admin"))
+	requireOK(t, err)
+	defer func() { _ = admin.Close(ctx) }()
+	installation := scopeA.Ref().InstallationID
+	var recorded time.Time
+	var attempt uint32
+	requireOK(t, admin.QueryRow(ctx, `SELECT provider_attempt_started_at, provider_attempt FROM codename.operation_steps
+		WHERE org_id=$1 AND operation_id=$2 AND step_no=$3`, postgresID(step.Key.OrganizationID),
+		postgresID(ports.ID(step.Key.OperationID)), step.Key.Step).Scan(&recorded, &attempt))
+	if !recorded.Equal(approval.AttemptStartedAt) || attempt != step.Fence.Attempt {
+		t.Fatal("the send approval returned before the attempt was durably recorded")
+	}
+	_, signer := openFixture(t, Signer)
+	lock := func(locked bool) error {
+		return signer.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			var available bool
+			if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('codename.trust:' || $1::uuid::text, 0))`,
+				postgresID(installation)).Scan(&available); err != nil {
+				return err
+			}
+			if !available {
+				t.Fatal("approval retained the trust lock after commit")
+			}
+			if err := sqlgen.New(tx).BindInstallation(ctx, postgresID(installation)); err != nil {
+				return err
+			}
+			if !locked {
+				return nil
+			}
+			_, err := tx.Exec(ctx, `UPDATE installations SET issuance_locked=true, issuance_lock_reason='cp-history-regressed' WHERE id=$1`,
+				postgresID(installation))
+			return err
+		})
+	}
+	requireOK(t, lock(false))
+	var terminated bool
+	requireOK(t, admin.QueryRow(ctx, "SELECT pg_terminate_backend($1, 1000)", pid).Scan(&terminated))
+	if !terminated {
+		t.Fatal("could not terminate the approving backend")
+	}
+	defer func() {
+		_, _ = admin.Exec(context.WithoutCancel(ctx), "UPDATE codename.installations SET issuance_locked=false, issuance_lock_reason=NULL WHERE id=$1", postgresID(installation))
+	}()
+	requireOK(t, lock(true))
+	_, err = worker.BeginProviderMaterialAttempt(ctx, installation, step)
+	wantError(t, err, errcode.SECRET001)
+	if approval.CheckSend == nil {
+		t.Fatal("committed approval had no send guard")
+	}
+	var blocked ports.ProviderSendBlocked
+	if _, err := approval.CheckSend(ctx); !errors.As(err, &blocked) || blocked.PreviouslySent {
+		t.Fatalf("disconnected approval permitted a send: %v", err)
+	}
+	var unsent bool
+	requireOK(t, admin.QueryRow(ctx, `SELECT s.provider_attempt IS NULL AND EXISTS (
+		SELECT FROM codename.domain_events e WHERE e.org_id=s.org_id AND e.event_type=$4 AND e.payload->>'operation'=$2::uuid::text)
+		FROM codename.operation_steps s WHERE s.org_id=$1 AND s.operation_id=$2 AND s.step_no=$3`,
+		postgresID(step.Key.OrganizationID), postgresID(ports.ID(step.Key.OperationID)), step.Key.Step, providerUnsentType).Scan(&unsent))
+	if !unsent {
+		t.Fatal("the disconnected send was not durably recorded as unsent")
+	}
+	_, err = admin.Exec(ctx, "UPDATE codename.installations SET issuance_locked=false, issuance_lock_reason=NULL WHERE id=$1", postgresID(installation))
+	requireOK(t, err)
+}
+
+func TestProviderSendDeadline(t *testing.T) {
+	approval := providerSendApproval{deadline: time.Now().Add(providerSendWindow)}
+	check := approval.committed(nil)
+	if remaining := time.Until(approval.deadline); remaining < 9*time.Second || remaining > 10*time.Second {
+		t.Fatalf("approval deadline is %s", remaining)
+	}
+	approval.deadline = time.Now().Add(-time.Nanosecond)
+	var blocked ports.ProviderSendBlocked
+	if _, err := check(t.Context()); !errors.As(err, &blocked) || blocked.PreviouslySent {
+		t.Fatalf("expired approval permitted a send: %v", err)
+	}
 }
 
 func materialTestID(last byte) ports.ID {

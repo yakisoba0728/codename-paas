@@ -107,11 +107,19 @@ func (c *Client) call(ctx context.Context, method, path, contentType, authorizat
 	if authorization != "" {
 		headers["Authorization"] = []string{authorization}
 	}
+	write := method != "GET" && path != "/oauth/token"
+	if write {
+		var cancel context.CancelFunc
+		ctx, cancel, err = ports.ProviderSendContext(ctx)
+		if err != nil {
+			return err
+		}
+		defer cancel()
+	}
 	response, err := c.outbound.Do(ctx, destination, egress.BoundedRequest{
 		Method: method, URL: baseURL + path, Header: headers, Body: body,
 	})
 	defer clear(response.Body)
-	write := method != "GET" && path != "/oauth/token"
 	if err != nil {
 		if errors.Is(err, errcode.REQ006) {
 			return errcode.REQ006

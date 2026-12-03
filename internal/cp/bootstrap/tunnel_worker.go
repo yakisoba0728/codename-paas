@@ -77,10 +77,16 @@ func (w TunnelWorker) Handle(ctx context.Context, notice ports.DispatchNotice) e
 	if connector, ok := w.Connectors.(interface{ Accepts(ports.ID, ports.ID) bool }); ok && !connector.Accepts(key.OrganizationID, state.Group) {
 		return edgeWorkerPending{}
 	}
-	if err := w.Store.EnsureStep(ctx, key, state.Digest, ports.ID{}, ports.ID{}); err != nil {
-		return err
+	if !state.RetryPending {
+		if err := w.Store.EnsureStep(ctx, key, state.Digest, ports.ID{}, ports.ID{}); err != nil {
+			return err
+		}
 	}
-	lease, err := w.Store.Acquire(ctx, key)
+	acquire := w.Store.Acquire
+	if state.Action != "planTunnelDelete" {
+		acquire = w.Store.AcquireProviderStep
+	}
+	lease, err := acquire(ctx, key)
 	if err != nil {
 		return err
 	}
@@ -94,6 +100,7 @@ func (w TunnelWorker) execute(ctx context.Context, lease ports.LeaseFence) error
 	if err != nil || !ready {
 		return err
 	}
+	bounded = ports.WithProviderSend(bounded, work.CheckSend)
 	step := ports.ApprovedStepRef{Key: lease.Key, Fence: lease}
 	scope := model.ScopeRef{InstallationID: w.Installation, OrganizationID: work.Organization}
 	var count int32
@@ -103,6 +110,20 @@ func (w TunnelWorker) execute(ctx context.Context, lease ports.LeaseFence) error
 		return nil
 	})
 	err = errors.Join(err, effectErr)
+	var delayed ports.ProviderMaterialRetry
+	if errors.As(err, &delayed) {
+		if holdErr := w.Store.HoldProviderRetry(ctx, lease, delayed); holdErr != nil {
+			return holdErr
+		}
+		return delayed
+	}
+	var blocked ports.ProviderSendBlocked
+	if errors.As(err, &blocked) && !blocked.PreviouslySent {
+		if clearErr := w.Store.ClearProviderAttempt(ctx, lease); clearErr != nil {
+			return clearErr
+		}
+		return blocked
+	}
 	switch outcome, retry := tunnelOutcome(err); {
 	case retry:
 		return err
@@ -164,7 +185,9 @@ func (w TunnelWorker) act(ctx context.Context, step ports.ApprovedStepRef, work 
 		return 0, err
 	}
 	issued := IssuedMaterial{Keys: w.Keys, Intake: w.Materials, Approval: func(ctx context.Context, step ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
-		return w.Store.ReadProviderMaterialApproval(ctx, w.Installation, step)
+		approved, err := w.Store.ReadProviderMaterialApproval(ctx, w.Installation, step)
+		approved.AttemptStartedAt = work.AttemptStartedAt
+		return approved, err
 	}}
 	switch string(work.Action) {
 	case "planTunnelConnect":
@@ -214,15 +237,6 @@ func workIDFromRemote(remote ports.ProviderTunnelRef) (ports.ID, error) {
 func (w TunnelWorker) rotate(ctx context.Context, step ports.ApprovedStepRef, work postgres.TunnelWork, client *cloudflare.Client,
 	tunnel *cloudflare.Tunnel, binding cloudflare.TunnelBinding, issued IssuedMaterial) (int32, error) {
 	if err := issued.RotateConnector(client, work.Tunnel, binding)(ctx, step); err != nil {
-		if !errors.Is(err, connectorRotationRetry{}) {
-			return 0, err
-		}
-		if step.Fence.Attempt >= 5 {
-			return 0, unconfirmedTunnel{}
-		}
-		if releaseErr := w.Store.ReleaseLocalStep(ctx, step.Fence); releaseErr != nil {
-			return 0, releaseErr
-		}
 		return 0, err
 	}
 	if work.Compromised && !work.ConnectionsRetired {

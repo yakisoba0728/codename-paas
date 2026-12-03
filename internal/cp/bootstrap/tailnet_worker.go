@@ -68,6 +68,7 @@ func (w TailnetWorker) issue(ctx context.Context, lease ports.LeaseFence) error 
 	if err != nil || !ready {
 		return err
 	}
+	bounded = ports.WithProviderSend(bounded, task.CheckSend)
 	scope := model.ScopeRef{InstallationID: w.Installation, OrganizationID: lease.Key.OrganizationID}
 	step := ports.ApprovedStepRef{Key: lease.Key, Fence: lease}
 	var effectErr error
@@ -76,9 +77,16 @@ func (w TailnetWorker) issue(ctx context.Context, lease ports.LeaseFence) error 
 		return nil
 	})
 	err = errors.Join(err, effectErr)
+	var delayed ports.ProviderMaterialRetry
+	if errors.As(err, &delayed) {
+		if err := w.Store.CompleteTailnetWork(ctx, lease, runtime.OutcomeUnknown); err != nil {
+			return err
+		}
+		return delayed
+	}
 	outcome, retry := tunnelOutcome(err)
 	if retry {
-		if clearErr := w.Store.ClearTailnetAttempt(bounded, lease); clearErr != nil {
+		if clearErr := w.Store.ClearProviderAttempt(ctx, lease); clearErr != nil {
 			return clearErr
 		}
 		return err

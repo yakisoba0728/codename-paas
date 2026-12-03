@@ -81,8 +81,8 @@ func TestProviderMaterialRecovery(t *testing.T) {
 		"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version", "up")
 	runSQLFixture(t, ctx, admin, dsns, "seed.sql")
 	options := []string{"-test.run=^TestProviderMaterialAcceptanceUsesApprovedStep$"}
-	if evidence := os.Getenv("CN_TEST_PROVIDER_WAIT_EVIDENCE"); evidence != "" {
-		options = append(options, "-provider-wait-evidence="+evidence)
+	if evidence := os.Getenv("CN_TEST_PROVIDER_MUTATION_EVIDENCE"); evidence != "" {
+		options = append(options, "-provider-mutation-evidence="+evidence)
 	}
 	runAdapter(t, ctx, dsns, dsn, options...)
 }

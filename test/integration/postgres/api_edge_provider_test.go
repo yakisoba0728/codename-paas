@@ -561,14 +561,31 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T, signerDSN string) {
 	intakeProbe := &rotationIntake{ProviderMaterialIntake: intake, loseBeforeCommit: true, loseAfterCommit: true}
 	worker.Materials = intakeProbe
 	var delayed interface{ RetryAfter() time.Duration }
-	if err := worker.Handle(f.ctx, n); !errors.As(err, &delayed) || f.recording.cfRotate != 1 {
-		t.Fatalf("lost rotation issuance must be retried: %v", err)
+	opID := work.ID(rotated.Metadata.Uid)
+	f.recording.onRotate = func() {
+		var started time.Time
+		var approvedAttempt, leaseAttempt int
+		require(t, f.admin.QueryRow(f.ctx, `SELECT provider_attempt_started_at, provider_attempt, attempt
+			FROM codename.operation_steps WHERE org_id=$1 AND operation_id=$2 AND step_no=1`,
+			f.org.String(), opID.String()).Scan(&started, &approvedAttempt, &leaseAttempt))
+		if started.IsZero() || approvedAttempt != leaseAttempt {
+			t.Fatal("Cloudflare PATCH was sent before the approval committed")
+		}
+	}
+	defer func() { f.recording.onRotate = nil }()
+	if err := worker.Handle(f.ctx, n); !errors.As(err, &delayed) || delayed.RetryAfter() < 25*time.Second || f.recording.cfRotate != 1 {
+		t.Fatalf("lost rotation issuance must back off: %v", err)
 	}
 	lost := f.recording.secret
 	defer clear(lost)
-	if err := worker.Handle(f.ctx, n); !errors.As(err, &delayed) {
-		t.Fatalf("lost commit acknowledgement must be reconciled: %v", err)
+	if err := worker.Handle(f.ctx, n); !errors.As(err, &delayed) || f.recording.cfRotate != 1 {
+		t.Fatalf("rotation ran during durable backoff: %v", err)
 	}
+	f.makeRotationRetryReady(t, opID)
+	if err := worker.Handle(f.ctx, n); !errors.As(err, &delayed) || delayed.RetryAfter() < 55*time.Second {
+		t.Fatalf("lost commit acknowledgement must be reconciled after increased backoff: %v", err)
+	}
+	f.makeRotationRetryReady(t, opID)
 	require(t, worker.Handle(f.ctx, n))
 	require(t, worker.Handle(f.ctx, n))
 	if intakeProbe.accepted != 1 || bytes.Equal(lost, f.recording.secret) {
@@ -587,6 +604,11 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T, signerDSN string) {
 	if f.recording.cfDelete != 1 {
 		t.Fatal("tunnel deletion did not happen exactly once")
 	}
+}
+
+func (f *edgeProviderFixture) makeRotationRetryReady(t *testing.T, op work.ID) {
+	t.Helper()
+	f.exec(t, "UPDATE codename.operations SET retry_at=clock_timestamp() WHERE org_id=$1 AND id=$2", f.org.String(), op.String())
 }
 
 type rotationIntake struct {
@@ -839,6 +861,7 @@ type edgeProviderRecording struct {
 	routeProof                                    bool
 	txt                                           string
 	cfCreate, cfRotate, cfDelete, tailscaleCreate int
+	onRotate                                      func()
 	deleted, connected, loseTailnetCreate         bool
 	accountReply                                  int
 	verifyZone                                    bool
@@ -893,6 +916,9 @@ func (r *edgeProviderRecording) cloudflare(method, path string, body []byte) (po
 		return cfReply(remote)
 	case path == tunnels+"/"+r.remote && method == "PATCH":
 		r.cfRotate++
+		if r.onRotate != nil {
+			r.onRotate()
+		}
 		var patch struct {
 			Secret []byte `json:"tunnel_secret"`
 		}
