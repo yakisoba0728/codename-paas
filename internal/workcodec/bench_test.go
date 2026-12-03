@@ -11,8 +11,8 @@ import (
 
 func benchID(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012x", n) }
 
-func benchEnvelope(b *testing.B) *agentv1.SignedEnvelope {
-	b.Helper()
+func benchEnvelope(tb testing.TB) *agentv1.SignedEnvelope {
+	tb.Helper()
 	settings := &agentv1.WorkloadSettings{
 		CpuRequestMillis: 250, MemoryRequestBytes: 256 << 20, CpuLimitMillis: 1000, MemoryLimitBytes: 512 << 20,
 		Readiness: &agentv1.ProbeSpec{HttpPath: "/ready", Port: 8080, IntervalSeconds: 5, TimeoutSeconds: 2},
@@ -52,16 +52,16 @@ func benchEnvelope(b *testing.B) *agentv1.SignedEnvelope {
 	}
 	inputDigest, err := InputDigest(input)
 	if err != nil {
-		b.Fatal(err)
+		tb.Fatal(err)
 	}
 	envelope.InputDigest = inputDigest[:]
 	workDigest, err := WorkDigest(envelope)
 	if err != nil {
-		b.Fatal(err)
+		tb.Fatal(err)
 	}
 	envelope.WorkDigest = workDigest[:]
 	if err := CheckEnvelopeDigests(envelope); err != nil {
-		b.Fatal(err)
+		tb.Fatal(err)
 	}
 	return envelope
 }
