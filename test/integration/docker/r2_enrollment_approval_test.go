@@ -241,6 +241,10 @@ func r2TOTP(key []byte, step int64) string {
 
 // stepUp asks the api role for an approveEnrollment proof bound to intent, in a fresh session.
 func (a *r2RESTApprover) stepUp(org string, enrollment work.ID, intent work.Digest) (string, string) {
+	return a.stepUpAction("approveEnrollment", org, enrollment.String(), intent)
+}
+
+func (a *r2RESTApprover) stepUpAction(action, org, target string, intent work.Digest) (string, string) {
 	a.f.t.Helper()
 	if len(a.sessions) == 0 {
 		a.f.t.Fatal("no session left for another step-up")
@@ -251,8 +255,11 @@ func (a *r2RESTApprover) stepUp(org string, enrollment work.ID, intent work.Dige
 	var challenge struct {
 		ChallengeID string `json:"challengeId"`
 	}
-	a.call(session, http.MethodPost, "/api/v1/auth/step-up/challenge", map[string]string{"operation": "approveEnrollment",
-		"orgRef": org, "targetRef": enrollment.String(), "requestDigest": "sha256:" + intent.String()}, http.StatusOK, &challenge)
+	request := map[string]string{"operation": action, "orgRef": org, "requestDigest": "sha256:" + intent.String()}
+	if target != "" {
+		request["targetRef"] = target
+	}
+	a.call(session, http.MethodPost, "/api/v1/auth/step-up/challenge", request, http.StatusOK, &challenge)
 	var proof struct {
 		Proof string `json:"proof"`
 	}

@@ -135,8 +135,8 @@ func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.T
 	if row.Generation != input.BaseGeneration || work.Generation(unsignedCounter(row.TrustGeneration)) != trust {
 		return errcode.PLAN003
 	}
-	if row.Phase != "Pending" || row.RevokedAt.Valid || subtle.ConstantTimeCompare(row.Fingerprint, input.Fingerprint[:]) != 1 {
-		return errcode.AGENT001
+	if err := rows.validateEnrollmentApproval(ctx, target, row, input.Fingerprint); err != nil {
+		return err
 	}
 	incident, expired, err := activeQuarantine(ctx, rows, row.AgentID, trust)
 	if err != nil {
@@ -163,6 +163,13 @@ func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.T
 	}
 	return s.AppendInTx(ctx, tx, ports.AuditRecord{Action: enrollmentApproval,
 		SubjectID: input.Session.Subject, RequestID: tx.Session().TraceID()})
+}
+
+func (rows *planRows) validateEnrollmentApproval(ctx context.Context, id pgtype.UUID, row sqlgen.LockFleetEnrollmentRow, fingerprint work.Digest) error {
+	if row.Phase != "Pending" || row.RevokedAt.Valid || subtle.ConstantTimeCompare(row.Fingerprint, fingerprint[:]) != 1 {
+		return errcode.AGENT001
+	}
+	return rows.checkConnectorEnrollment(ctx, id)
 }
 
 func persistFleetEnrollmentApproval(ctx context.Context, rows *planRows, target pgtype.UUID, subject ports.SubjectID,

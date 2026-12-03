@@ -15,6 +15,7 @@ import (
 	"encoding/json/v2"
 	"encoding/pem"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -30,7 +31,7 @@ import (
 
 const (
 	enrollCommand = "enroll"
-	enrollUsage   = "usage: codename-agent enroll < ENROLLMENT_TOKEN"
+	enrollUsage   = "usage: codename-agent enroll [--bootstrap-config FILE] < ENROLLMENT_TOKEN"
 	// The enrollment listener admits twelve requests a minute from one address.
 	enrollmentRetry = 10 * time.Second
 	// D-028 limits a token and the request it opens to ten minutes.
@@ -66,11 +67,19 @@ type enrollment struct {
 }
 
 func runEnrollment(ctx context.Context, args []string, stdin io.Reader, output io.Writer) int {
-	if len(args) != 0 {
+	flags := flag.NewFlagSet(enrollCommand, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	template := flags.String("bootstrap-config", "", "pre-enrollment configuration")
+	if flags.Parse(args) != nil || flags.NArg() != 0 {
 		_, _ = fmt.Fprintln(output, enrollUsage)
 		return 2
 	}
-	e := enrollment{path: os.Getenv(sessionConfigEnv), output: output, retry: enrollmentRetry, window: enrollmentWindow, slack: enrollmentClockError}
+	e := enrollment{path: os.Getenv(sessionConfigEnv),
+		output: output, retry: enrollmentRetry, window: enrollmentWindow, slack: enrollmentClockError}
+	if *template != "" && prepareEnrollmentConfig(e.path, *template) != nil {
+		_, _ = fmt.Fprintln(output, errcode.AGENT001)
+		return 2
+	}
 	if err := e.run(ctx, stdin); err != nil {
 		_, _ = fmt.Fprintln(output, err)
 		return 2
@@ -83,7 +92,7 @@ func (e enrollment) run(ctx context.Context, stdin io.Reader) error {
 	if err != nil {
 		return errcode.AGENT001
 	}
-	if json.Unmarshal(raw, &e.config, json.RejectUnknownMembers(true)) != nil || !e.config.scoped() || e.config.EnrollmentAddress == "" {
+	if json.Unmarshal(raw, &e.config, json.RejectUnknownMembers(true)) != nil || !e.config.scoped() || !e.config.enrollmentRole() || e.config.EnrollmentAddress == "" {
 		return errcode.AGENT001
 	}
 	if e.config.AgentID != (work.ID{}) || e.config.EnrollmentGeneration != 0 {
@@ -274,9 +283,13 @@ func (e enrollment) request(ctx context.Context, intake *agentwire.EnrollmentCli
 	if err != nil {
 		return nil, errcode.New(errcode.AGENT001, err)
 	}
+	kind, role := agentwire.ServerTarget, agentwire.WorkloadRole
+	if c.Role == clusterConnector {
+		kind, role = agentwire.ClusterTarget, agentwire.ClusterConnector
+	}
 	accepted, err := intake.Enroll(ctx, &agentwire.EnrollRequest{Input: &agentwire.EnrollRequestEnrollment{Enrollment: &agentwire.EnrollmentRequest{
 		EnrollmentToken: token, InstallationId: installation, OrgId: organization, TargetId: target,
-		TargetKind: agentwire.ServerTarget, Roles: []agentwire.AgentRole{agentwire.WorkloadRole}, TrustGeneration: c.TrustGeneration,
+		TargetKind: kind, Roles: []agentwire.AgentRole{role}, TrustGeneration: c.TrustGeneration,
 		CsrDer: csr, DeliveryPublicKey: proof.public[:], DeliveryKeyId: proof.keyID[:], DeliveryKeyProof: proof.possession,
 		DeliveryIdentitySignature: proof.signature, SealingChallengeId: challenge.GetChallengeId(),
 	}}})

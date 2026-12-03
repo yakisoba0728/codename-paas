@@ -28,6 +28,7 @@ import (
 const sessionConfigEnv = "CODENAME_AGENT_SESSION_CONFIG"
 
 type sessionConfig struct {
+	Role                 string
 	Identity             string
 	Certificate          string
 	CA                   string
@@ -52,7 +53,7 @@ func runConfiguredSession(ctx context.Context, gateway, path string, runtime run
 		return errcode.AGENT001
 	}
 	var cfg sessionConfig
-	if json.Unmarshal(raw, &cfg, json.RejectUnknownMembers(true)) != nil || !cfg.valid() || runtime == nil {
+	if json.Unmarshal(raw, &cfg, json.RejectUnknownMembers(true)) != nil || !cfg.valid() || cfg.Role == clusterConnector || runtime == nil {
 		return errcode.AGENT001
 	}
 	source, err := cfg.LogSpool.open()

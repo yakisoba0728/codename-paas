@@ -126,8 +126,8 @@ func (a agentAuthority) beginEnrollment(ctx context.Context, req *agentwire.Enro
 }
 
 func (a agentAuthority) acceptEnrollment(ctx context.Context, req *agentwire.EnrollmentRequest) (*agentwire.EnrollmentResult, error) {
-	if len(req.EnrollmentToken) > 128 || req.InstallationId != a.installation.String() ||
-		req.TargetKind != agentwire.ServerTarget || !slices.Equal(req.Roles, []agentwire.AgentRole{agentwire.WorkloadRole}) {
+	kind, role := enrollmentTarget(req)
+	if len(req.EnrollmentToken) > 128 || req.InstallationId != a.installation.String() || kind == 0 {
 		return nil, cpipc.ErrDenied
 	}
 	org, orgErr := work.ParseID(req.OrgId)
@@ -139,8 +139,8 @@ func (a agentAuthority) acceptEnrollment(ctx context.Context, req *agentwire.Enr
 	}
 	receipt, err := a.registry.AcceptEnrollment(ctx, signer.Enrollment{
 		Scope: trust.EnrollmentScope{
-			Target: trust.Target{InstallationID: a.installation, OrganizationID: org, TargetID: target, Kind: trust.Server},
-			Roles:  []work.AgentRole{work.RoleWorkload}, TrustGeneration: work.Generation(req.TrustGeneration),
+			Target: trust.Target{InstallationID: a.installation, OrganizationID: org, TargetID: target, Kind: kind},
+			Roles:  []work.AgentRole{role}, TrustGeneration: work.Generation(req.TrustGeneration),
 		},
 		Token: secretvalue.New(req.EnrollmentToken), CSR: req.CsrDer,
 	}, challenge, proof)
@@ -152,4 +152,15 @@ func (a agentAuthority) acceptEnrollment(ctx context.Context, req *agentwire.Enr
 		PollChallenge: receipt.PollChallenge[:], RequestExpiresAt: agentwire.Timestamp(receipt.ExpiresAt),
 		TrustGeneration: req.TrustGeneration, DeliveryKeyId: proof.KeyID[:],
 	}, nil
+}
+
+func enrollmentTarget(req *agentwire.EnrollmentRequest) (trust.TargetKind, work.AgentRole) {
+	switch {
+	case req.GetTargetKind() == agentwire.ServerTarget && slices.Equal(req.GetRoles(), []agentwire.AgentRole{agentwire.WorkloadRole}):
+		return trust.Server, work.RoleWorkload
+	case req.GetTargetKind() == agentwire.ClusterTarget && slices.Equal(req.GetRoles(), []agentwire.AgentRole{agentwire.ClusterConnector}):
+		return trust.Cluster, work.RoleClusterConnector
+	default:
+		return 0, 0
+	}
 }

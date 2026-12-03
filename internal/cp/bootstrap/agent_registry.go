@@ -55,9 +55,6 @@ func (s agentRegistryStore) InRegistration(ctx context.Context, lookup signer.Re
 		if err != nil {
 			return err
 		}
-		if !slices.Equal(row.Roles, []string{"workload"}) {
-			return trust.ErrDenied
-		}
 		view := registryTx{authority: s.authority, enrollment: tx, row: row, now: time.Now().UTC()}
 		return run(ctx, view)
 	})
@@ -104,9 +101,13 @@ type registryTx struct {
 }
 
 func (r registryTx) scope() trust.EnrollmentScope {
+	kind, role := trust.Server, work.RoleWorkload
+	if r.row.Runtime == "kubernetes" {
+		kind, role = trust.Cluster, work.RoleClusterConnector
+	}
 	return trust.EnrollmentScope{
-		Target: trust.Target{InstallationID: r.authority.installation, OrganizationID: r.row.Org, TargetID: r.row.Target, Kind: trust.Server},
-		Roles:  []work.AgentRole{work.RoleWorkload}, TrustGeneration: work.Generation(r.row.Trust),
+		Target: trust.Target{InstallationID: r.authority.installation, OrganizationID: r.row.Org, TargetID: r.row.Target, Kind: kind},
+		Roles:  []work.AgentRole{role}, TrustGeneration: work.Generation(r.row.Trust),
 	}
 }
 

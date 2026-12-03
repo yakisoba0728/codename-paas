@@ -1,0 +1,36 @@
+# k3s 커넥터 등록
+
+1. 조직 관리자 세션에서 `planClusterConnect`를 만들고 적용한다. 승인한 환경 네임스페이스, Gateway 네임스페이스·이름과 HTTPS listener를 사용한다.
+2. 같은 조직의 `createToken`을 동작별 step-up으로 실행한다. 본문은 `{"kind":"enrollment","targetRef":{"kind":"Cluster","uid":"<Cluster UID>"},"roles":["cluster-connector"]}`다. 토큰은 한 번 반환된다. 런타임 설정에는 `listTarget`에서 이 Cluster를 가리키는 Target의 UID를 사용한다.
+3. 환경 네임스페이스에 제어면 등록 CA의 공개 PEM을 담은 ConfigMap(`ca.pem` 키), 커넥터 전용 PVC 및 `token` 키에 일회용 토큰을 담은 Secret을 준비한다. 토큰은 보호된 입력 파일에서 Secret으로 넣는다. Helm 값에는 Secret 이름만 넣는다.
+4. 기존 Gateway 프로필의 전제와 차트 값을 갖춘 뒤 아래 값을 추가해 관리자로 차트를 설치한다. 초기화 컨테이너가 토큰을 표준 입력으로 읽고 PVC에 신원과 봉인 키를 만든다.
+5. 초기화 컨테이너의 `enrollment fingerprint`를 별도 경로로 확인해 등록 조회의 `csrFingerprint`와 대조한다. 해당 등록·CSR에 묶인 step-up으로 `approveEnrollment`를 호출한다. 인증서를 받으면 같은 PVC를 쓰는 커넥터 컨테이너가 운영 게이트웨이에 접속한다. 등록이 끝난 후 차트의 `agent.enrollmentSecret` 설정을 비우고 해당 Secret을 삭제한다.
+
+```yaml
+profile: gateway
+className: <gateway-class>
+gatewayName: <operator-gateway>
+gatewayNamespace: <operator-namespace>
+workloadServiceAccount: codename-workload
+
+agent:
+  enabled: true
+  image: <registry>/<image>@sha256:<digest>
+  gateway: https://control.example.test:7443
+  enrollmentAddress: https://control.example.test:7444
+  installation: <installation-uid>
+  organization: <organization-uid>
+  target: <target-uid>
+  trustGeneration: 1
+  signingKeyID: <active-work-key-id>
+  signingPublicKey: <raw-ed25519-public-key-hex>
+  caFingerprint: sha256:<node-ca-fingerprint>
+  caConfigMap: codename-node-ca
+  stateClaim: codename-connector-state
+  enrollmentSecret: codename-enrollment
+  controller: traefik.io/gateway-controller
+  gatewayListener: websecure
+  tlsSecret: <operator-gateway-tls-secret>
+```
+
+이미지는 검증한 출시 바이너리를 `/codename-agent`에 담고 `/bin/sh`와 필요한 신뢰 CA를 제공한다. 커넥터와 초기화 컨테이너는 UID 10001로 실행한다. PVC는 해당 Pod가 쓸 수 있어야 하고 재시작·업그레이드 간에 보존한다. 차트는 승인된 환경 네임스페이스로 런타임 쓰기를 한정한다. 클러스터 운영자는 PSA·VAP·NetworkPolicy, 저장 암호화와 Gateway 인증서 전제를 갖춘다. 준비 근거가 없으면 커넥터가 접속해도 배포는 보류된다.
