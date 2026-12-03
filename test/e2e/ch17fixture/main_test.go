@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -40,13 +39,15 @@ type call struct {
 	Credential bool
 }
 
-func TestMain(m *testing.M) {
+// TestProviderFixture serves the lab's provider API when the CH-17 runtime test runs this binary in the provider's
+// lab container; anywhere else it skips.
+func TestProviderFixture(t *testing.T) {
 	if os.Getenv("CODENAME_E2E_CH17_PROVIDER") != "1" {
-		os.Exit(m.Run())
+		t.Skip("the provider fixture serves only in its lab container")
 	}
 	credential, err := os.ReadFile("/lab/token")
 	if err != nil {
-		log.Fatal("the provider fixture could not load its credential")
+		t.Fatal("the provider fixture could not load its credential")
 	}
 	f := fixture{credential: credential}
 	server := &http.Server{
@@ -54,7 +55,7 @@ func TestMain(m *testing.M) {
 		WriteTimeout: 3 * time.Second, IdleTimeout: 5 * time.Second,
 	}
 	if err := server.ListenAndServeTLS("/lab/tls.crt", "/lab/tls.key"); err != nil {
-		log.Fatal("the provider fixture could not serve HTTPS")
+		t.Fatal("the provider fixture could not serve HTTPS")
 	}
 }
 

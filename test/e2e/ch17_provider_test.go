@@ -78,7 +78,7 @@ func (f *ch17Provider) prepare(s *fullStack) {
 		"--user", uid, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
 		"--sysctl", "net.ipv4.ip_unprivileged_port_start=443",
 		"-v", f.dir+":/lab", "-v", binary+":/provider:ro", "-e", "CODENAME_E2E_CH17_PROVIDER=1",
-		"--entrypoint", "/provider", testkit.OCIImage)
+		"--entrypoint", "/provider", testkit.OCIImage, "-test.run=^TestProviderFixture$", "-test.timeout=3h")
 
 	socketDirectory := filepath.Join(s.dir, "run", "provider-material")
 	require(t, os.Mkdir(socketDirectory, 0o750))
