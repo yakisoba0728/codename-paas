@@ -25,12 +25,59 @@ func (session buildSession) installHostFilter(ctx context.Context) (string, erro
 
 func (session buildSession) readHostFilter(ctx context.Context) (string, error) {
 	const script = `
-iptables -w -C INPUT -i "$1" -j REJECT
-iptables -w -C FORWARD -j DOCKER-USER
-iptables -w -C DOCKER-USER -i "$1" -j "$1"
+iptables -w -S INPUT
+iptables -w -S FORWARD
+iptables -w -S DOCKER-USER
 iptables -w -S "$1"
 `
-	return session.hostFirewall(ctx, []byte(script), "/bin/sh", "-es", "--", session.bridge())
+	bridge := session.bridge()
+	rules, err := session.hostFirewall(ctx, []byte(script), "/bin/sh", "-es", "--", bridge)
+	if err != nil {
+		return "", err
+	}
+	return scopedHostRules(rules, bridge)
+}
+
+func scopedHostRules(rules, bridge string) (string, error) {
+	wanted := map[string]string{
+		"INPUT":       "-A INPUT -i " + bridge + " -j REJECT",
+		"FORWARD":     "-A FORWARD -j DOCKER-USER",
+		"DOCKER-USER": "-A DOCKER-USER -i " + bridge + " -j " + bridge,
+	}
+	found := make(map[string]bool, len(wanted))
+	var policy strings.Builder
+	for line := range strings.SplitSeq(rules, "\n") {
+		line = strings.TrimSuffix(line, " --reject-with icmp-port-unreachable")
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		chain := fields[1]
+		if chain == bridge {
+			policy.WriteString(line)
+			policy.WriteByte('\n')
+		}
+		if fields[0] != "-A" || wanted[chain] == "" || found[chain] {
+			continue
+		}
+		if line == wanted[chain] {
+			found[chain] = true
+		} else if !otherBuilderRule(fields, bridge) {
+			return "", ErrBuild
+		}
+	}
+	if len(found) != len(wanted) || policy.Len() == 0 {
+		return "", ErrBuild
+	}
+	return policy.String(), nil
+}
+
+func otherBuilderRule(fields []string, bridge string) bool {
+	if len(fields) != 6 || fields[2] != "-i" || fields[4] != "-j" || fields[3] == bridge ||
+		len(fields[3]) != 15 || !strings.HasPrefix(fields[3], "cb") {
+		return false
+	}
+	return (fields[1] == "INPUT" && fields[5] == "REJECT") || (fields[1] == "DOCKER-USER" && fields[5] == fields[3])
 }
 
 func (session buildSession) removeHostFilter(ctx context.Context) error {

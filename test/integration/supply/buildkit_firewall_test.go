@@ -17,7 +17,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/buildkit"
 )
 
-func testAnchorRuleLoss(t *testing.T, ctx context.Context, docker dockerLab, builder *buildkit.Builder, request buildkit.Request) {
+func testBuildRuleLoss(t *testing.T, ctx context.Context, docker dockerLab, builder *buildkit.Builder, request buildkit.Request, hostLayer bool) {
 	t.Helper()
 	host := docker.must(t, ctx, "network", "inspect", "--format={{(index .IPAM.Config 0).Gateway}}", "bridge")
 	ip, err := netip.ParseAddr(host)
@@ -59,14 +59,24 @@ func testAnchorRuleLoss(t *testing.T, ctx context.Context, docker dockerLab, bui
 	}()
 	id := awaitFirewallProbe(t, ctx, docker, request.ContextDir, "/busybox sh -c "+command, finished)
 	name := strings.TrimPrefix(docker.must(t, ctx, "container", "inspect", "--format={{.Name}}", id), "/")
-	// Change only the disposable build's network namespace.
-	docker.must(t, ctx, "container", "exec", name+"-net", "/usr/sbin/iptables", "-F", "OUTPUT")
-	docker.must(t, ctx, "container", "exec", name+"-net", "/usr/sbin/iptables", "-P", "OUTPUT", "ACCEPT")
+	want := "anchor network policy"
+	if hostLayer {
+		bridge := docker.must(t, ctx, "network", "inspect", "--format={{index .Options \"com.docker.network.bridge.name\"}}", name+"-net")
+		if !strings.HasPrefix(bridge, "cb") || len(bridge) != 15 {
+			t.Fatalf("invalid disposable builder bridge %q", bridge)
+		}
+		docker.must(t, ctx, "container", "run", "--rm", "--pull=never", "--network=host", "--cap-drop=ALL", "--cap-add=NET_ADMIN",
+			"--entrypoint=iptables", buildkit.NetworkImage, "-w", "-F", bridge)
+		want = "host network policy"
+	} else {
+		docker.must(t, ctx, "container", "exec", name+"-net", "/usr/sbin/iptables", "-F", "OUTPUT")
+		docker.must(t, ctx, "container", "exec", name+"-net", "/usr/sbin/iptables", "-P", "OUTPUT", "ACCEPT")
+	}
 	select {
 	case <-reached:
-		t.Fatal("protected receiver reached after anchor filter loss")
+		t.Fatal("protected receiver reached after filter loss")
 	case err := <-finished:
-		if !errors.Is(err, buildkit.ErrBuild) || errors.Is(err, buildkit.ErrCleanup) || !strings.Contains(err.Error(), "anchor network policy") {
+		if !errors.Is(err, buildkit.ErrBuild) || errors.Is(err, buildkit.ErrCleanup) || !strings.Contains(err.Error(), want) {
 			t.Fatalf("filter loss did not cancel and clean the build: %v", err)
 		}
 	case <-time.After(50 * time.Second):
@@ -75,7 +85,7 @@ func testAnchorRuleLoss(t *testing.T, ctx context.Context, docker dockerLab, bui
 	if remaining := docker.must(t, ctx, "container", "ls", "-aq", "--filter=label=codename.build="+name); remaining != "" {
 		t.Fatalf("build left containers after firewall loss: %s", remaining)
 	}
-	t.Log("anchor OUTPUT rules and default deny removed in isolation, protected receiver saw no connections, build canceled")
+	t.Logf("%s changed in isolation, protected receiver saw no connections, build canceled", want)
 }
 
 func awaitFirewallProbe(t *testing.T, ctx context.Context, docker dockerLab, input, command string, finished <-chan error) string {

@@ -71,6 +71,13 @@ func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...strin
 		fixture.checkCreate(args)
 	case "filter read":
 		return execargv.Result{Stdout: []byte("-P OUTPUT DROP\n-A OUTPUT -d 169.254.0.0/16 -j REJECT")}, nil
+	case "run":
+		if strings.Contains(string(stdin), "iptables -w -S INPUT") {
+			bridge := args[len(args)-1]
+			return execargv.Result{Stdout: []byte("-A INPUT -i " + bridge + " -j REJECT\n" +
+				"-A FORWARD -j DOCKER-USER\n-A DOCKER-USER -i " + bridge + " -j " + bridge + "\n-N " + bridge +
+				"\n-A " + bridge + " -j REJECT\n")}, nil
+		}
 	case "secret":
 		fixture.checkSecret(stdin, args)
 	case "export":

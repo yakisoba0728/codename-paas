@@ -112,7 +112,11 @@ RUN set -eu; if output=$(iptables -N CN_RUN_TEST 2>&1); then iptables -X CN_RUN_
 		}
 	})
 	t.Run("blocks and cancels on anchor rule loss during RUN", func(t *testing.T) {
-		testAnchorRuleLoss(t, ctx, docker, builder, request)
+		testBuildRuleLoss(t, ctx, docker, builder, request, false)
+		assertEmpty(t, artifactDir)
+	})
+	t.Run("blocks and cancels on host rule loss during RUN", func(t *testing.T) {
+		testBuildRuleLoss(t, ctx, docker, builder, request, true)
 		assertEmpty(t, artifactDir)
 	})
 	t.Run("cancels an in-progress registry pull when anchor rules disappear", func(t *testing.T) {
