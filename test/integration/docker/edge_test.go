@@ -289,7 +289,7 @@ func requireContinuousProbes(t *testing.T, ctx context.Context, request traefik.
 				return
 			}
 			if err != nil || response.StatusCode != 200 {
-				done <- fmt.Errorf("재시작 탐침 실패: %+v, %v", response, err)
+				done <- errors.Join(fmt.Errorf("재시작 탐침 실패: %+v", response), err)
 				return
 			}
 			if !sent {
