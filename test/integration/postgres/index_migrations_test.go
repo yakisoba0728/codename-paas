@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -78,19 +80,21 @@ type indexHarness struct {
 	ctx      context.Context
 	admin    *pgx.Conn
 	adminDSN string
+	root     string
 	goose    func(timeout string, args ...string) error
 }
 
 // checkOnlineIndexMigrations starts from an empty schema just before the
 // online index migrations. Each step runs Up while writers load its table and
 // an open snapshot or reader holds the concurrent DDL, then Down and Up again
-// with catalog checks. Interrupted builds and drops are retried, and the plans
-// of the queries that the indexes serve are checked on a seeded distribution.
-// The schema is left fully migrated and empty.
+// with catalog checks; an index step's second Up is overlapped by another
+// goose run. Interrupted builds and drops are retried, and the plans of the
+// queries that the indexes serve are checked on a seeded distribution. The
+// schema is left fully migrated and empty.
 func checkOnlineIndexMigrations(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN, root string, dsns map[string]string) {
 	t.Helper()
 	envfile := migrationEnv(t, dsns["migrator"], "codename_migrator")
-	h := &indexHarness{ctx: ctx, admin: admin, adminDSN: adminDSN, goose: func(timeout string, args ...string) error {
+	h := &indexHarness{ctx: ctx, admin: admin, adminDSN: adminDSN, root: root, goose: func(timeout string, args ...string) error {
 		return runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), append([]string{"-env", envfile,
 			"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version",
 			"-timeout", timeout}, args...)...)
@@ -119,7 +123,11 @@ func checkOnlineIndexMigrations(t *testing.T, ctx context.Context, admin *pgx.Co
 		h.requireCatalog(t, step, true)
 		require(t, h.goose("30s", "down"))
 		h.requireCatalog(t, step, false)
-		require(t, h.goose("30s", "up-to", strconv.FormatInt(step.version, 10)))
+		if len(step.creates) != 0 {
+			h.checkOverlappingRuns(t, step)
+		} else {
+			require(t, h.goose("30s", "up-to", strconv.FormatInt(step.version, 10)))
+		}
 		h.requireCatalog(t, step, true)
 	}
 	require(t, h.goose("30s", "up"))
@@ -130,15 +138,20 @@ func checkOnlineIndexMigrations(t *testing.T, ctx context.Context, admin *pgx.Co
 
 func migrationVersion(t *testing.T, root, suffix string) int64 {
 	t.Helper()
+	digits, _, _ := strings.Cut(filepath.Base(migrationFile(t, root, suffix)), "_")
+	version, err := strconv.ParseInt(digits, 10, 64)
+	require(t, err)
+	return version
+}
+
+func migrationFile(t *testing.T, root, suffix string) string {
+	t.Helper()
 	matches, err := filepath.Glob(filepath.Join(root, "db/migrations", "[0-9]*"+suffix))
 	require(t, err)
 	if len(matches) != 1 {
 		t.Fatalf("%d migrations end in %s", len(matches), suffix)
 	}
-	digits, _, _ := strings.Cut(filepath.Base(matches[0]), "_")
-	version, err := strconv.ParseInt(digits, 10, 64)
-	require(t, err)
-	return version
+	return matches[0]
 }
 
 func (h *indexHarness) requireCatalog(t *testing.T, step indexStep, applied bool) {
@@ -260,6 +273,80 @@ func (h *indexHarness) interrupt(t *testing.T, ctx context.Context, step indexSt
 	require(t, reader.Commit(h.ctx))
 	t.Logf("%s cancelled while waiting: %s left invalid, %d writes, longest lock wait %s",
 		step.suffix, strings.Join(names, ","), result.writes, result.waited)
+}
+
+// checkOverlappingRuns starts a second goose run while an open reader holds the
+// first run's concurrent build. goose does not lock out other runs, so the
+// second reaches the same step and finds the index invalid. It must fail at
+// once instead of renaming that index for cleanup or waiting behind the build,
+// and the first run then completes with the index it built.
+func (h *indexHarness) checkOverlappingRuns(t *testing.T, step indexStep) {
+	t.Helper()
+	version := strconv.FormatInt(step.version, 10)
+	reader, blocker := h.holdReader(t, step.table)
+	first := h.background(t, "30s", "up-to", version)
+	h.awaitMigrationWait(t, first, blocker)
+	building := h.indexOIDs(t, step)
+	started := time.Now()
+	second := h.background(t, "30s", "up-to", version)
+	select {
+	case err := <-second:
+		if err == nil {
+			t.Fatalf("%s: an overlapping goose run applied the step during the first run's build", step.suffix)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s: an overlapping goose run waited behind the first run's build; index OIDs %v, were %v",
+			step.suffix, h.indexOIDs(t, step), building)
+	}
+	refused := time.Since(started)
+	// The goose runner keeps no output of a failed run, so the cleanup block shows why it failed.
+	var locked *pgconn.PgError
+	if _, err := h.admin.Exec(h.ctx, cleanupBlock(t, h.root, step.suffix)); !errors.As(err, &locked) || locked.Code != "55P03" {
+		t.Fatalf("%s: the invalid index cleanup did not refuse during the build: %v", step.suffix, err)
+	}
+	if during := h.indexOIDs(t, step); !maps.Equal(during, building) {
+		t.Fatalf("%s: the overlapping run changed the index under construction: %v → %v", step.suffix, building, during)
+	}
+	require(t, reader.Commit(h.ctx))
+	require(t, <-first)
+	if after := h.indexOIDs(t, step); !maps.Equal(after, building) {
+		t.Fatalf("%s: the index built by the first run was replaced: %v → %v", step.suffix, building, after)
+	}
+	var rows int
+	require(t, h.admin.QueryRow(h.ctx, "SELECT count(*) FROM codename_migrations.goose_db_version WHERE version_id = $1",
+		step.version).Scan(&rows))
+	if rows != 1 {
+		t.Fatalf("%s: %d version rows after overlapping runs, want 1", step.suffix, rows)
+	}
+	t.Logf("%s: an overlapping goose run failed after %s without touching the build; the first run kept its index",
+		step.suffix, refused.Round(time.Millisecond))
+}
+
+// cleanupBlock returns the step's first StatementBegin block, the DO block
+// that moves an invalid index aside before the concurrent drop.
+func cleanupBlock(t *testing.T, root, suffix string) string {
+	t.Helper()
+	source, err := os.ReadFile(migrationFile(t, root, suffix))
+	require(t, err)
+	_, block, begun := strings.Cut(string(source), "-- +goose StatementBegin\n")
+	block, _, ended := strings.Cut(block, "-- +goose StatementEnd")
+	if !begun || !ended || !strings.Contains(block, "RENAME TO") {
+		t.Fatalf("%s has no invalid index cleanup block", suffix)
+	}
+	return block
+}
+
+// indexOIDs returns the OID of each index the step creates, or 0 when the name is absent.
+func (h *indexHarness) indexOIDs(t *testing.T, step indexStep) map[string]uint32 {
+	t.Helper()
+	oids := make(map[string]uint32, len(step.creates))
+	for name := range step.creates {
+		var oid uint32
+		require(t, h.admin.QueryRow(h.ctx, "SELECT coalesce(pg_catalog.to_regclass('codename.' || $1)::oid, 0)",
+			name).Scan(&oid))
+		oids[name] = oid
+	}
+	return oids
 }
 
 // checkRetireGuard runs the retire step while its replacement is invalid. The
