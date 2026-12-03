@@ -153,10 +153,45 @@ func TestRiverUsesSuppliedTransaction(t *testing.T) {
 	if err := r.Consume(ctx, func(context.Context, ports.DispatchNotice) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
+	callback := func(context.Context) error {
+		t.Error("a cancelled River client started a periodic job")
+		return nil
+	}
+	periodic, err := NewRiver(pool, newBinder, RiverConfig{
+		RetainWebhooks: callback, ProcessWebhooks: callback, CollectRegistryImages: callback,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := periodic.Consume(ctx, func(context.Context, ports.DispatchNotice) error { return nil }); err != nil {
+		t.Fatalf("periodic jobs prevented clean cancellation: %v", err)
+	}
 	if err := Migrate(ctx, nil); !errors.Is(err, errcode.REQ006) {
 		t.Fatalf("missing migrator accepted: %v", err)
 	}
 	if err := Migrate(ctx, pool); err == nil {
 		t.Fatal("cancelled migration succeeded")
+	}
+}
+
+func TestPeriodicWorkersPreservePublicErrors(t *testing.T) {
+	private := errors.New("private callback failure")
+	for _, tc := range []struct {
+		failure error
+		want    error
+	}{
+		{nil, nil},
+		{errcode.WORK002, errcode.WORK002},
+		{private, errcode.PLATFORM001},
+	} {
+		w := periodicWorker[registryCollection]{run: func(ctx context.Context) error {
+			if ctx != t.Context() {
+				t.Fatal("periodic worker changed the callback context")
+			}
+			return tc.failure
+		}}
+		if err := w.Work(t.Context(), &river.Job[registryCollection]{}); !errors.Is(err, tc.want) {
+			t.Fatalf("periodic callback error = %v, want %v", err, tc.want)
+		}
 	}
 }
