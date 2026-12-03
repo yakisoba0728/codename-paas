@@ -90,8 +90,7 @@ func (l *live) lease(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	l.sequence++
-	seq := l.sequence
+	seq := l.sequence.Add(1)
 	now := time.Now()
 	h := &workcodec.Heartbeat{SessionId: l.cp.SessionId, Sequence: seq, SentAt: workcodec.Timestamp(now),
 		TrustGeneration: l.hello.TrustGeneration, EnrollmentGeneration: l.hello.EnrollmentGeneration,

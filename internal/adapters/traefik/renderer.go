@@ -28,7 +28,7 @@ type ProbeResponse struct {
 	Revision   string
 }
 
-// Probe requests the approved host on this edge using the configured transport.
+// Probe requests the approved host on this edge. An ACME edge probe must verify its TLS chain and SNI.
 type Probe func(context.Context, runtime.ApprovedHostname) (ProbeResponse, error)
 
 type Options struct {
@@ -37,6 +37,7 @@ type Options struct {
 	BackendProbe  BackendProbe
 	PublicProbe   Probe
 	EntryPoint    string
+	ACMEResolver  string
 	ReservedHosts []runtime.ApprovedHostname
 	ProbeTimeout  time.Duration
 }
@@ -46,6 +47,7 @@ type Renderer struct {
 	installation      runtime.ID
 	root              *os.Root
 	entryPoint        string
+	acmeResolver      string
 	probe             Probe
 	publicProbe       Probe
 	probeTimeout      time.Duration
@@ -67,6 +69,9 @@ func New(ctx context.Context, directory string, probe Probe, options Options) (*
 	if !entryPointName.MatchString(options.EntryPoint) || options.EntryPoint == "traefik" {
 		return nil, fmt.Errorf("%w: invalid application entry point", ErrRoute)
 	}
+	if options.ACMEResolver != "" && !entryPointName.MatchString(options.ACMEResolver) {
+		return nil, fmt.Errorf("%w: invalid ACME resolver name", ErrRoute)
+	}
 	if probe == nil || options.ProbeTimeout < 0 {
 		return nil, fmt.Errorf("%w: invalid probe configuration", ErrRoute)
 	}
@@ -85,7 +90,9 @@ func New(ctx context.Context, directory string, probe Probe, options Options) (*
 		return nil, err
 	}
 	renderer := &Renderer{
-		root: root, target: options.Target, installation: options.Installation, entryPoint: options.EntryPoint, probe: probe, publicProbe: options.PublicProbe, probeTimeout: options.ProbeTimeout, reserved: reserved,
+		root: root, target: options.Target, installation: options.Installation,
+		entryPoint: options.EntryPoint, acmeResolver: options.ACMEResolver,
+		probe: probe, publicProbe: options.PublicProbe, probeTimeout: options.ProbeTimeout, reserved: reserved,
 		owners: make(map[runtime.ApprovedHostname]runtime.ID),
 	}
 	renderer.backendProbe = options.BackendProbe

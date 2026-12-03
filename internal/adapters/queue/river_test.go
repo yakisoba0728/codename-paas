@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 )
 
 type testBinder struct{ tx *testDispatchTx }
@@ -174,24 +175,78 @@ func TestRiverUsesSuppliedTransaction(t *testing.T) {
 	}
 }
 
-func TestPeriodicWorkersPreservePublicErrors(t *testing.T) {
-	private := errors.New("private callback failure")
+func TestRiverRegistersOnlyConfiguredPeriodicJobs(t *testing.T) {
+	pool, err := pgxpool.New(t.Context(), "postgres://fixture@127.0.0.1:1/fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	callback := func(context.Context) error { return nil }
+	jobs := []struct {
+		args   river.JobArgs
+		kind   string
+		enable func(*RiverConfig)
+	}{
+		{webhookRetention{}, "webhook.retention", func(c *RiverConfig) { c.RetainWebhooks = callback }},
+		{webhookProcess{}, "webhook.process", func(c *RiverConfig) { c.ProcessWebhooks = callback }},
+		{registryCollection{}, "registry.collect", func(c *RiverConfig) { c.CollectRegistryImages = callback }},
+	}
+	for _, enabled := range jobs {
+		t.Run(enabled.kind, func(t *testing.T) {
+			r := River{driver: riverpgxv5.New(pool), config: RiverConfig{
+				Concurrency: 1, JobTimeout: defaultJobTTL, RescueStuckJobsAfter: defaultRescue,
+			}}
+			enabled.enable(&r.config)
+			config := r.consumerConfig(func(context.Context, ports.DispatchNotice) error { return nil })
+			if len(config.PeriodicJobs) != 1 {
+				t.Fatalf("scheduled %d jobs, want 1", len(config.PeriodicJobs))
+			}
+			client, err := river.NewClient(r.driver, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, job := range jobs {
+				if got := job.args.Kind(); got != job.kind {
+					t.Fatalf("persisted job kind = %q, want %q", got, job.kind)
+				}
+				checkRiverWorkerRegistration(t, client, job.args, job.kind == enabled.kind)
+			}
+		})
+	}
+}
+
+func checkRiverWorkerRegistration(t *testing.T, client *river.Client[pgx.Tx], args river.JobArgs, registered bool) {
+	t.Helper()
+	_, err := client.InsertTx(t.Context(), canceledTx{}, args, nil)
+	var unknown *river.UnknownJobKindError
+	if registered && !errors.Is(err, context.Canceled) || !registered && !errors.As(err, &unknown) {
+		t.Fatalf("registered=%v, job=%s: unexpected insert result: %v", registered, args.Kind(), err)
+	}
+}
+
+func TestRiverPeriodicWorkerRunsCallbackAndSanitizesErrors(t *testing.T) {
 	for _, tc := range []struct {
-		failure error
-		want    error
+		input error
+		want  error
 	}{
 		{nil, nil},
 		{errcode.WORK002, errcode.WORK002},
-		{private, errcode.PLATFORM001},
+		{errors.New("private provider failure"), errcode.PLATFORM001},
 	} {
-		w := periodicWorker[registryCollection]{run: func(ctx context.Context) error {
+		called := false
+		worker := periodicWorker[webhookProcess]{run: func(ctx context.Context) error {
 			if ctx != t.Context() {
-				t.Fatal("periodic worker changed the callback context")
+				t.Fatal("worker did not forward the job context")
 			}
-			return tc.failure
+			called = true
+			return tc.input
 		}}
-		if err := w.Work(t.Context(), &river.Job[registryCollection]{}); !errors.Is(err, tc.want) {
-			t.Fatalf("periodic callback error = %v, want %v", err, tc.want)
+		err := worker.Work(t.Context(), &river.Job[webhookProcess]{})
+		if !called || !errors.Is(err, tc.want) {
+			t.Fatalf("callback called=%v, error=%v, want %v", called, err, tc.want)
+		}
+		if err != nil && err.Error() != tc.want.Error() {
+			t.Fatalf("worker error = %q, want only the safe code %q", err, tc.want)
 		}
 	}
 }

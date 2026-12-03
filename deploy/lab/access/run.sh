@@ -13,6 +13,10 @@ export TESTCONTAINERS_RYUK_DISABLED=true
 export CN_R5B_TRAEFIK
 CN_R5B_TRAEFIK=$(awk -F '|' '$1 == "image" && $2 == "traefik" {print $3 "@" $4}' tools/versions.lock)
 
+export CN_R5B_PEBBLE CN_R5B_CHALLENGE_DNS
+CN_R5B_PEBBLE=$(awk -F '|' '$1 == "image" && $2 == "pebble" {print $3 "@" $4}' tools/versions.lock)
+CN_R5B_CHALLENGE_DNS=$(awk -F '|' '$1 == "image" && $2 == "pebble-challtestsrv" {print $3 "@" $4}' tools/versions.lock)
+
 cleanup() {
     local status=$? containers networks
     trap - EXIT
@@ -41,9 +45,9 @@ openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc     -subj /C
 cat > "$tmp/server.ext" <<'EXT'
 basicConstraints=critical,CA:FALSE
 extendedKeyUsage=serverAuth
-subjectAltName=DNS:app.r5b.test,DNS:manage.r5b.ts.net
+subjectAltName=DNS:app.r5b.test,DNS:manage.r5b.ts.net,DNS:pebble
 EXT
 openssl x509 -req -days 1 -in "$tmp/server.csr" -CA "$tmp/ca.pem" -CAkey "$tmp/ca.key"     -extfile "$tmp/server.ext" -out "$tmp/server.pem"
 rm -f -- "$tmp/ca.key" "$tmp/server.csr" "$tmp/server.ext" "$tmp/ca.srl"
 
-go test -tags=integration -race -count=1 -timeout=90s -v ./test/integration/routing
+go test -tags=integration -race -count=1 -timeout=6m -v "$@" ./test/integration/routing
