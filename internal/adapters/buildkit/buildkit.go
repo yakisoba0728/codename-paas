@@ -14,7 +14,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
-	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
 const (
@@ -58,7 +58,7 @@ type Request struct {
 }
 
 type Artifact struct {
-	Digest ports.Digest
+	Digest runtime.Digest
 	Path   string
 }
 
@@ -280,6 +280,6 @@ func relative(base, path string) string {
 	return rel
 }
 
-func blobPath(digest ports.Digest) string {
+func blobPath(digest runtime.Digest) string {
 	return "blobs/sha256/" + hex.EncodeToString(digest[:])
 }

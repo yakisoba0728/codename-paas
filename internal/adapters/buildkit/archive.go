@@ -11,7 +11,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
 const manifestType = "application/vnd.oci.image.manifest.v1+json"
@@ -24,19 +24,19 @@ type descriptor struct {
 	Size      int64
 }
 
-func archiveDigest(ctx context.Context, dir string) (ports.Digest, error) {
+func archiveDigest(ctx context.Context, dir string) (runtime.Digest, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return ports.Digest{}, err
+		return runtime.Digest{}, err
 	}
 	defer func() { _ = root.Close() }()
 	info, err := root.Lstat(outputName)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxArchive {
-		return ports.Digest{}, ErrArchive
+		return runtime.Digest{}, ErrArchive
 	}
 	file, err := root.Open(outputName)
 	if err != nil {
-		return ports.Digest{}, err
+		return runtime.Digest{}, err
 	}
 	defer func() { _ = file.Close() }()
 
@@ -54,15 +54,15 @@ func archiveDigest(ctx context.Context, dir string) (ports.Digest, error) {
 		}
 		return nil
 	}); err != nil {
-		return ports.Digest{}, err
+		return runtime.Digest{}, err
 	}
 	if index.SchemaVersion != 2 || len(index.Manifests) != 1 {
-		return ports.Digest{}, ErrArchive
+		return runtime.Digest{}, ErrArchive
 	}
 	desc := index.Manifests[0]
 	digest, err := parseDescriptor(desc)
 	if err != nil {
-		return ports.Digest{}, err
+		return runtime.Digest{}, err
 	}
 	err = archiveEntry(ctx, file, blobPath(digest), func(body io.Reader, size int64) error {
 		if size != desc.Size {
@@ -72,26 +72,26 @@ func archiveDigest(ctx context.Context, dir string) (ports.Digest, error) {
 		if _, err := io.Copy(hash, body); err != nil {
 			return err
 		}
-		if ports.Digest(hash.Sum(nil)) != digest {
+		if runtime.Digest(hash.Sum(nil)) != digest {
 			return ErrArchive
 		}
 		return nil
 	})
 	if err != nil {
-		return ports.Digest{}, err
+		return runtime.Digest{}, err
 	}
 	return digest, nil
 }
 
-func parseDescriptor(desc descriptor) (ports.Digest, error) {
-	var digest ports.Digest
+func parseDescriptor(desc descriptor) (runtime.Digest, error) {
+	var digest runtime.Digest
 	raw, ok := strings.CutPrefix(desc.Digest, "sha256:")
 	if !ok || len(raw) != sha256.Size*2 || raw != strings.ToLower(raw) ||
 		desc.MediaType != manifestType || desc.Size <= 0 || desc.Size > 1<<20 {
 		return digest, ErrArchive
 	}
 	if _, err := hex.Decode(digest[:], []byte(raw)); err != nil {
-		return ports.Digest{}, ErrArchive
+		return runtime.Digest{}, ErrArchive
 	}
 	return digest, nil
 }
