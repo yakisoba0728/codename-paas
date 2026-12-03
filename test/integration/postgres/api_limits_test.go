@@ -4,8 +4,10 @@ package postgres_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -26,17 +28,14 @@ func (f *apiFixture) checkAuditLockTimeout(t *testing.T, admin *pgx.Conn, sessio
 
 	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
 	defer cancel()
-	fixture := *f
-	fixture.management = &http.Client{Transport: f.management.Transport}
-	result := fixture.send(ctx, false, "POST", "/api/v1/auth/login", "", map[string]string{
-		"account": "invalid account", "password": "test",
-	}, nil)
+	result, elapsed := f.timedLogin(ctx, nil, map[string]string{"account": "invalid account", "password": "test"})
 	require(t, result.err)
 	var problem server.Problem
 	require(t, json.Unmarshal(result.body, &problem))
+	// The audit INSERT waited for the 1s lock_timeout before the server answered.
 	if result.status != http.StatusServiceUnavailable || problem.Code != string(errcode.PLATFORM002) ||
-		!problem.Retryable || result.headers.Get("Retry-After") == "" {
-		t.Fatalf("blocked audit returned HTTP %d, code %s", result.status, problem.Code)
+		!problem.Retryable || result.headers.Get("Retry-After") == "" || elapsed < time.Second {
+		t.Fatalf("blocked audit returned HTTP %d, code %s after %s", result.status, problem.Code, elapsed)
 	}
 	var waiters int
 	require(t, tx.QueryRow(f.ctx, `SELECT count(*) FROM pg_catalog.pg_locks
@@ -48,6 +47,31 @@ WHERE relation = 'codename.installation_audit'::regclass AND NOT granted`).Scan(
 	// These reads must finish while the audit lock is still held.
 	f.call(t, true, "GET", "/api/v1/bootstrap/status", "", nil, 200, &server.OnboardingStatus{})
 	f.call(t, false, "GET", "/api/v1/auth/session", session, nil, 200, &server.SessionStatus{})
+}
+
+// timedLogin waits for the server's own answer, bounded only by ctx, and reports its latency.
+func (f *apiFixture) timedLogin(ctx context.Context, transport http.RoundTripper, body map[string]string) (apiResult, time.Duration) {
+	fixture := *f
+	fixture.management = &http.Client{Transport: transport}
+	started := time.Now()
+	result := fixture.send(ctx, false, "POST", "/api/v1/auth/login", "", body, nil)
+	return result, time.Since(started)
+}
+
+// loopbackPeer dials the management listener from another loopback address, so the server sees another TCP peer.
+func loopbackPeer(address string) http.RoundTripper {
+	dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(address)}}
+	return &http.Transport{DialContext: dialer.DialContext, DisableKeepAlives: true}
+}
+
+func expectThrottled(t *testing.T, result apiResult, label string) {
+	t.Helper()
+	require(t, result.err)
+	var problem server.Problem
+	if result.status != http.StatusTooManyRequests || json.Unmarshal(result.body, &problem) != nil ||
+		problem.Code != string(errcode.AUTH004) || result.headers.Get("Retry-After") == "" {
+		t.Fatalf("%s: HTTP %d (%s), want 429 %s", label, result.status, problem.Code, errcode.AUTH004)
+	}
 }
 
 func (f *apiFixture) checkLoginIsolation(t *testing.T, admin *pgx.Conn, installation work.ID) {
@@ -92,6 +116,25 @@ WHERE installation_id=$1 AND action='startLogin' AND safe_fields->>'code'=$2`, i
 	}
 	if delta := count(string(errcode.AUTH004)) - before; delta != 1 {
 		t.Fatalf("sampled audit rows = %d", delta)
+	}
+	ctx, cancel = context.WithTimeout(f.ctx, 30*time.Second)
+	defer cancel()
+	// A throttled source learns nothing from latency: known and unknown names share one release time.
+	for _, account := range []string{"throttled-timing@example.test", apiAccount} {
+		result, elapsed := f.timedLogin(ctx, nil, map[string]string{"account": account, "password": rand.Text()})
+		expectThrottled(t, result, account)
+		if elapsed < time.Second {
+			t.Fatalf("throttled login for %s answered after %s", account, elapsed)
+		}
+	}
+	// Failed passwords for the owner from another peer exhaust only that peer's budget.
+	attacker := loopbackPeer("127.0.0.2")
+	for i := range 9 {
+		result, _ := f.timedLogin(ctx, attacker, map[string]string{"account": apiAccount, "password": rand.Text()})
+		require(t, result.err)
+		if result.status != http.StatusUnauthorized || i == 8 {
+			expectThrottled(t, result, "targeted owner login")
+		}
 	}
 
 	var challenge server.MFAChallenge

@@ -122,6 +122,46 @@ func TestTokenRevocationRequiresBoundMFAAndAudits(t *testing.T) {
 	}
 }
 
+func TestTokenRevocationReplaysRecordedResult(t *testing.T) {
+	f := newFixture(t)
+	f.finish(t, f.begin(t))
+	human := f.login(t).Session
+	scope := f.tenantScope(t, model.SubjectHuman, f.subject)
+	spec := identity.TokenSpec{Scope: scope.Ref(), Kind: identity.TokenPAT, Permissions: []string{"applications:read"}}
+	issued, live := f.issue(t, human, scope, spec), f.issue(t, human, scope, spec)
+	proof := f.proof(t, human, must(identity.RevokeTokenIntent(scope.Ref(), issued.ID))(t))
+	var recorded work.ID
+	revoke := func(id work.ID) (identity.RevokedToken, error) {
+		var result identity.RevokedToken
+		err := f.store.commit(func(rows *rows) error {
+			var err error
+			result, err = f.svc.RevokeTokenWithMetadataInTx(f.ctx, tenant{scope: scope, rows: rows}, human, id, proof,
+				func(context.Context) (work.ID, error) { return recorded, nil })
+			return err
+		})
+		return result, err
+	}
+	first := must(revoke(issued.ID))(t)
+	recorded = first.ID
+	audits, consumed := len(f.store.rows.tokenAudit), len(f.store.rows.used)
+	// A retry after the proof expired returns the recorded result without consuming MFA or auditing again.
+	f.clock.Advance(2 * time.Minute)
+	if replayed := must(revoke(issued.ID))(t); replayed != first || first.RevokedAt.IsZero() {
+		t.Fatalf("replayed %+v, recorded %+v", replayed, first)
+	}
+	if len(f.store.rows.tokenAudit) != audits || len(f.store.rows.used) != consumed {
+		t.Fatal("replay consumed MFA or wrote another audit record")
+	}
+	// A replay record must name the requested token, and that token must be revoked.
+	_, err := revoke(live.ID)
+	check(t, err, errcode.PLATFORM001)
+	recorded = live.ID
+	_, err = revoke(live.ID)
+	check(t, err, errcode.PLATFORM001)
+	_, err = f.svc.AuthenticateToken(f.ctx, identity.TokenPAT, live.Value, netip.Addr{})
+	check(t, err, nil)
+}
+
 func TestBootstrapExpiryAndLoginBudget(t *testing.T) {
 	f := newFixture(t)
 	token := must(f.svc.IssueBootstrapToken(f.ctx, f.actor))(t)

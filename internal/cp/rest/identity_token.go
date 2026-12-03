@@ -94,7 +94,8 @@ func (h *IdentityHandlers) createToken(ctx context.Context, request server.Creat
 			return err
 		}
 		if result != (work.ID{}) {
-			return errcode.APPROVAL003
+			// The credential was revealed once, so a retry only learns that issuance was accepted.
+			return errcode.AUTH005
 		}
 		issued, err = h.service.IssueTokenInTx(ctx, tx, authSession(ctx).session, spec, proof)
 		if err != nil {
