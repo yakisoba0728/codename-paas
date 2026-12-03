@@ -59,7 +59,7 @@ func (s *strictServer) authorizeRead(ctx context.Context, action model.Action, s
 		grant.Credential = policy.PAT
 	case identity.TokenCI:
 		grant.Credential = policy.CI
-	case identity.TokenConfirmation, "":
+	case identity.TokenConfirmation, identity.TokenEnrollment, "":
 		return errcode.RES001
 	}
 	// Streaming has no MCP tool of its own. Apply the underlying operation read grant.

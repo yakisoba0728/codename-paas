@@ -79,6 +79,8 @@ func (k TokenKind) prefix() string {
 		return "cdn_ai_"
 	case TokenConfirmation:
 		return "cdn_cf_"
+	case TokenEnrollment:
+		return ""
 	default:
 		return ""
 	}
@@ -121,7 +123,7 @@ func normalizeDelegation(spec TokenSpec) (TokenSpec, error) {
 		if spec.Application == (work.ID{}) || !subset(spec.Permissions, []string{"artifacts:write", "releases:write", "operations:read"}) {
 			return TokenSpec{}, errcode.REQ006
 		}
-	case TokenConfirmation:
+	case TokenConfirmation, TokenEnrollment:
 		return TokenSpec{}, errcode.REQ006
 	case TokenAI:
 		var err error
