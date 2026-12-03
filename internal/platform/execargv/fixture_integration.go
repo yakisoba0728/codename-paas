@@ -1,0 +1,176 @@
+//go:build integration
+
+package execargv
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// BuildFixtureAPI builds the real API process for the PostgreSQL integration fixture.
+func BuildFixtureAPI(ctx context.Context, root, binary string, coverage bool) ([]byte, error) {
+	args := []string{"build", "-o", binary}
+	if coverage {
+		args = append(args, "-cover", "-covermode=atomic", "-coverpkg=./cmd/codename-server,./internal/adapters/postgres")
+	}
+	args = append(args, "./cmd/codename-server")
+	command, err := fixtureCommand(ctx, "go", args)
+	if err != nil {
+		return nil, err
+	}
+	command.Dir = root
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return output, err
+	}
+	return output, os.Chmod(binary, 0o700)
+}
+
+// StartFixtureRole starts the built server in a control plane role for lifecycle tests.
+func StartFixtureRole(ctx context.Context, binary, role string, env []string, stderr io.Writer) (*os.Process, func() error, error) {
+	if !filepath.IsAbs(binary) || filepath.Base(binary) != "codename-server" ||
+		!slices.Contains([]string{"api", "worker", "gateway", "signer"}, role) {
+		return nil, nil, ErrPolicy
+	}
+	command, err := fixtureCommand(ctx, binary, []string{"--role", role})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, value := range os.Environ() {
+		if !strings.HasPrefix(value, "CODENAME_") {
+			command.Env = append(command.Env, value)
+		}
+	}
+	command.Env = append(command.Env, env...)
+	command.Stderr = stderr
+	if err := command.Start(); err != nil {
+		return nil, nil, err
+	}
+	return command.Process, command.Wait, nil
+}
+
+const webhookPeerImage = "docker.io/library/postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
+
+// RunFixtureWebhookPeer runs the cross-UID IPC peer in a networkless container.
+func RunFixtureWebhookPeer(ctx context.Context, shared string, uid int, payload []byte) ([]byte, error) {
+	binary, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-i",
+		"--name", "cn-r4d-intake-" + strings.ToLower(rand.Text()),
+		"--user", strconv.Itoa(uid) + ":" + strconv.Itoa(uid), "--group-add", strconv.Itoa(os.Getegid()),
+		"--volume", shared + ":/fixture:ro", "--volume", binary + ":/probe:ro",
+		"--env", "CN_R4D_API_PEER_UID=" + strconv.Itoa(os.Geteuid()), "--entrypoint", "/probe",
+		webhookPeerImage, "-test.run=^TestGitHubWebhookPeer$", "-test.timeout=10s"}
+	command, err := fixtureCommand(ctx, "docker", args)
+	if err != nil {
+		return nil, err
+	}
+	command.Stdin = bytes.NewReader(payload)
+	return command.CombinedOutput()
+}
+
+// StartFixtureWebhookVerifier starts the isolated worker-side webhook verifier.
+func StartFixtureWebhookVerifier(ctx context.Context, directory string, uid int, org, version, key string) (string, error) {
+	binary, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	args := []string{"run", "--detach", "--rm", "--pull=never", "--network=none",
+		"--env", "CN_R4D_VERIFY_API_UID=" + strconv.Itoa(os.Geteuid()),
+		"--env", "CN_R4D_VERIFY_ORG=" + org, "--env", "CN_R4D_VERIFY_VERSION=" + version,
+		"--env", "CN_R4D_VERIFY_KEY=" + key, "--volume", directory + ":/verify", "--volume", binary + ":/probe:ro",
+		"--entrypoint", "/bin/sh", webhookPeerImage, "-ec",
+		`chown "$1:$2" /verify; chmod 2750 /verify; exec gosu "$1:$2" /probe -test.run '^TestGitHubWebhookVerifyPeer$'`,
+		"fixture", strconv.Itoa(uid), strconv.Itoa(os.Getegid())}
+	command, err := fixtureCommand(ctx, "docker", args)
+	if err != nil {
+		return "", err
+	}
+	output, err := command.Output()
+	return strings.TrimSpace(string(output)), err
+}
+
+// StopFixtureWebhookVerifier stops the named fixture using the returned container ID.
+func StopFixtureWebhookVerifier(ctx context.Context, container string) error {
+	if id, err := hex.DecodeString(container); err != nil || len(id) != 32 {
+		return ErrArgs
+	}
+	command, err := fixtureCommand(ctx, "docker", []string{"stop", "--signal=SIGTERM", container})
+	if err != nil {
+		return err
+	}
+	return command.Run()
+}
+
+func fixtureCommand(ctx context.Context, name string, args []string) (*exec.Cmd, error) {
+	if !validArgs(args) {
+		return nil, ErrArgs
+	}
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return nil, err
+	}
+	executable, err := Approve(Policy{
+		Path: path, Directory: filepath.Dir(path), Timeout: time.Minute, MaxOutput: 1 << 20,
+		AllowArgs: func(candidate []string) bool { return slices.Equal(candidate, args) },
+	})
+	if err != nil || !executable.unchanged() {
+		return nil, ErrPolicy
+	}
+	return executable.command(ctx, args), nil
+}
+
+// RunProductFixtureGo runs the build and inspection actions used by product fixtures.
+func RunProductFixtureGo(ctx context.Context, args ...string) ([]byte, error) {
+	if len(args) < 2 || !slices.Contains([]string{"build", "test", "tool"}, args[0]) ||
+		(args[0] == "tool" && args[1] != "nm") {
+		return nil, ErrArgs
+	}
+	command, err := fixtureCommand(ctx, "go", args)
+	if err != nil {
+		return nil, err
+	}
+	command.Env = append(os.Environ(), "CGO_ENABLED=0")
+	return command.CombinedOutput()
+}
+
+// RunProductFixtureDocker runs an operation on the product test's own role containers.
+func RunProductFixtureDocker(ctx context.Context, args ...string) ([]byte, error) {
+	if len(args) < 2 || !slices.Contains([]string{"exec", "logs", "rm", "run", "stop"}, args[0]) {
+		return nil, ErrArgs
+	}
+	command, err := fixtureCommand(ctx, "docker", args)
+	if err != nil {
+		return nil, err
+	}
+	return command.CombinedOutput()
+}
+
+// StartProductFixtureAgent starts the built agent for the product lifecycle tests.
+func StartProductFixtureAgent(ctx context.Context, binary, gateway string, env []string, output io.Writer) (*os.Process, func() error, error) {
+	if !filepath.IsAbs(binary) || filepath.Base(binary) != "codename-agent" || !strings.HasPrefix(gateway, "https://") {
+		return nil, nil, ErrPolicy
+	}
+	command, err := fixtureCommand(ctx, binary, []string{"--gateway", gateway})
+	if err != nil {
+		return nil, nil, err
+	}
+	command.Env = append(os.Environ(), env...)
+	command.Stdout, command.Stderr = output, output
+	if err := command.Start(); err != nil {
+		return nil, nil, err
+	}
+	return command.Process, command.Wait, nil
+}

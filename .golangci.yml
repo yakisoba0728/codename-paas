@@ -31,7 +31,6 @@ linters:
           files:
             - "$all"
             - "!${config-path}/internal/platform/execargv/**"
-            - "!${config-path}/test/integration/postgres/api_{process,webhooks}_test.go"
           deny:
             - pkg: os/exec$
               desc: 고정 실행 경계만 사용한다.
@@ -146,18 +145,6 @@ linters:
         path: '^internal/client/rest/client\.go$'
         text: '원시 연결은 지정 전송 경계'
         source: '^\s*return \(&net\.Dialer\{Timeout: 5 \* time\.Second\}\)\.DialContext\(ctx, "unix", socket\)\s*$'
-      - linters: [forbidigo]
-        path: '^test/integration/postgres/api_process_test\.go$'
-        text: '승인된 argv 호출 위치'
-        source: '^\s*(build := exec\.CommandContext\(ctx, goBinary, arguments\.\.\.\)|proc := exec\.CommandContext\(ctx, binary, "--role", "api"\))\s*$'
-      - linters: [forbidigo]
-        path: '^test/integration/postgres/api_webhooks_test\.go$'
-        text: '승인된 argv 호출 위치'
-        source: '^\s*command := exec\.CommandContext\(ctx, "docker", args\.\.\.\)\s*$'
-      - linters: [forbidigo]
-        path: '^test/integration/postgres/api_webhooks_test\.go$'
-        text: '원시 연결은 지정 전송 경계'
-        source: '^\s*pending, err := \(&net\.Dialer\{Timeout: time\.Second\}\)\.DialContext\(f\.ctx, "tcp", address\)\s*$'
       - linters: [forbidigo]
         path: '^internal/cp/local/bootstrap/socket_linux\.go$'
         text: '원시 소켓 호출은 지정 소켓 경계'
