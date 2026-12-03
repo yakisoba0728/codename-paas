@@ -33,7 +33,7 @@ func (store *Store) CommitLogPage(ctx context.Context, page ports.LogPage) error
 				AND NOT (i.restore_locked OR i.upgrade_failed_locked
 					OR i.issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed')`,
 			postgresID(store.installation), postgresID(page.Organization)).Scan(&generation)
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && generation != int64(page.TrustGeneration)) {
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && generation != signedStepGeneration(uint64(page.TrustGeneration))) {
 			return errcode.AGENT003
 		}
 		if err != nil {

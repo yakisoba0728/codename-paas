@@ -110,7 +110,7 @@ func workerLogHandler(installation ports.ID, grants LogGrantResolver, store logS
 		if err := store.CommitLogPage(ctx, page); err != nil {
 			return 0, err
 		}
-		return uint64(page.End), nil
+		return logWireOffset(page.End), nil
 	}
 }
 
@@ -144,7 +144,7 @@ func verifiedLogPage(request cpipc.LogRequest, source LogScope, frame agentwire.
 		if message.SpoolEpoch != page.Epoch.String() || message.EndOffset > math.MaxInt64 || message.StartOffset >= message.EndOffset {
 			return ports.LogPage{}, cpipc.ErrDenied
 		}
-		page.Start, page.End = int64(message.StartOffset), int64(message.EndOffset)
+		page.Start, page.End = signedLogOffset(message.StartOffset), signedLogOffset(message.EndOffset)
 		switch message.Reason {
 		case agentwire.LogCapacity:
 			page.GapReason = "spool-limit"
@@ -160,7 +160,7 @@ func verifiedLogPage(request cpipc.LogRequest, source LogScope, frame agentwire.
 	default:
 		return ports.LogPage{}, cpipc.ErrDenied
 	}
-	if page.Start < int64(source.Grant.Cursor.NextOffset) {
+	if page.Start < signedLogOffset(source.Grant.Cursor.NextOffset) {
 		return ports.LogPage{}, cpipc.ErrDenied
 	}
 	return page, nil
@@ -183,7 +183,7 @@ func parseLogBatch(page *ports.LogPage, batch *agentwire.LogBatch, source LogSco
 	default:
 		return cpipc.ErrDenied
 	}
-	page.Start, page.End = int64(batch.Cursor.NextOffset), int64(batch.Cursor.NextOffset)+int64(count)
+	page.Start, page.End = signedLogOffset(batch.Cursor.NextOffset), signedLogOffset(batch.Cursor.NextOffset)+int64(count)
 	for i, entry := range batch.Entries {
 		if entry == nil || entry.Offset != batch.Cursor.NextOffset+uint64(i) || entry.Kind != source.Kind ||
 			entry.ApplicationId != source.Application.String() || entry.ServiceId != optionalLogID(source.Service) ||
@@ -203,4 +203,18 @@ func optionalLogID(id ports.ID) string {
 		return ""
 	}
 	return id.String()
+}
+
+func signedLogOffset(offset uint64) int64 {
+	if offset > math.MaxInt64 {
+		return -1
+	}
+	return int64(offset)
+}
+
+func logWireOffset(offset int64) uint64 {
+	if offset < 0 {
+		return 0
+	}
+	return uint64(offset)
 }
