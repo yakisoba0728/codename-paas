@@ -148,7 +148,7 @@ func RunProductFixtureGo(ctx context.Context, args ...string) ([]byte, error) {
 
 // RunProductFixtureDocker runs an operation on the product test's own role containers.
 func RunProductFixtureDocker(ctx context.Context, args ...string) ([]byte, error) {
-	if len(args) < 2 || !slices.Contains([]string{"exec", "logs", "rm", "run", "stop"}, args[0]) {
+	if len(args) < 2 || !slices.Contains([]string{"exec", "inspect", "logs", "restart", "rm", "run", "start", "stop"}, args[0]) {
 		return nil, ErrArgs
 	}
 	command, err := fixtureCommand(ctx, "docker", args)
