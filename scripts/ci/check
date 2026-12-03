@@ -106,15 +106,41 @@ regression() {
 }
 
 test_migrations() (
-    local goose work adapter api profile integration process coverdir backupdir backup_process backup_dirs integration_status=0
-    goose=$("$install_tool" goose)
+    local part=${1:-all} work integration_status=0
     work=$(mktemp -d /tmp/cn-db-test.XXXXXXXX)
     trap 'rm -rf -- "$work"' EXIT
     python3 -I "$quality/executable-paths.py" "$work"
+    evidence=$(realpath -- "$evidence")
+    if [[ $part != labs ]]; then
+        test_migrations_database "$work"
+    fi
+    if [[ $part == database ]]; then
+        exit "$integration_status"
+    fi
+
+    test_migrations_labs "$work"
+    if [[ $part == labs ]]; then
+        exit 0
+    fi
+
+    phase_time test-migrations.r2 test/integration/docker/r2-coverage "$evidence"
+    local profile="$evidence/postgres-coverage.out" component
+    awk 'FNR > 1 { statements[$1] = $2; hits[$1] += $3 }
+         END { print "mode: atomic"; for (block in statements) print block, statements[block], hits[block] }' \
+        "$evidence"/postgres-{adapter,integration,api,backup,restore,routing,queue,r2}-coverage.out >"$profile"
+    for component in adapter integration api backup restore routing queue r2; do
+        python3 -I "$quality/check-coverage.py" "$evidence/postgres-$component-coverage.out" \
+            >"$evidence/postgres-$component-coverage.txt" || true
+    done
+    python3 -I "$quality/check-coverage.py" "$profile" | tee "$evidence/postgres-coverage.txt"
+    exit "$integration_status"
+)
+
+test_migrations_database() {
+    local work=$1 goose adapter api integration process coverdir
+    goose=$("$install_tool" goose)
     adapter="$work/postgres.test"
     api="$work/codename-server"
-    evidence=$(realpath -- "$evidence")
-    profile="$evidence/postgres-coverage.out"
     integration="$evidence/postgres-integration-coverage.out"
     process="$evidence/postgres-api-coverage.out"
     coverdir="$evidence/postgres-api-covdata"
@@ -126,43 +152,34 @@ test_migrations() (
     install -m 0700 "$goose" "$work/goose"
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CODENAME_TEST_PRIVATE_REGISTRY=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" CN_TEST_API_BINARY="$api" \
         CN_TEST_PG_COVERPROFILE="$evidence/postgres-adapter-coverage.out" CN_TEST_API_COVERDIR="$coverdir" \
-        go test -tags integration -race -count=1 -timeout=20m -covermode=atomic -coverpkg=./internal/adapters/postgres \
+        phase_time test-migrations.database go test -tags integration -race -count=1 -timeout=20m -covermode=atomic -coverpkg=./internal/adapters/postgres \
             -coverprofile="$integration" -v -skip '^TestGitHubWebhookPeer$' ./test/integration/postgres || integration_status=$?
     go tool covdata textfmt -i="$coverdir" -o="$process"
     test -s "$process"
+}
 
+test_migrations_labs() {
     # Retain coverage from the privileged restore CLI and from the PostgreSQL storage used by
     # the MinIO and route labs. The gate checks the same complete adapter package.
+    local work=$1 backupdir backup_process backup_dirs
     backupdir="$evidence/postgres-restore-covdata"
     backup_process="$evidence/postgres-restore-coverage.out"
     mkdir -p "$backupdir"
-    go test -race -c -o "$work/checkpoint.test" ./internal/cp/local/recovery
+    phase_time test-migrations.build-checkpoint go test -race -c -o "$work/checkpoint.test" ./internal/cp/local/recovery
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CODENAME_TEST_S3=1 \
         CN_TEST_CHECKPOINT_CREDENTIAL_BINARY="$work/checkpoint.test" CN_TEST_BACKUP_COVERDIR="$backupdir" \
-        go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
+        phase_time test-migrations.backup go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
             -coverprofile="$evidence/postgres-backup-coverage.out" -v ./test/integration/backup
     backup_dirs=$(printf '%s,' "$backupdir"/restore-*)
     go tool covdata textfmt -i="${backup_dirs%,}" -o="$backup_process"
     test -s "$backup_process"
-    CODENAME_TEST_POSTGRES=1 CODENAME_TEST_DIND=1 deploy/lab/access/run.sh \
+    CODENAME_TEST_POSTGRES=1 CODENAME_TEST_DIND=1 phase_time test-migrations.routing deploy/lab/access/run.sh \
         -covermode=atomic -coverpkg=./internal/adapters/postgres \
         -coverprofile="$evidence/postgres-routing-coverage.out"
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 \
-        go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
+        phase_time test-migrations.queue go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
             -coverprofile="$evidence/postgres-queue-coverage.out" -v ./test/integration/queue
-    test/integration/docker/r2-coverage "$evidence"
-    awk 'FNR > 1 { statements[$1] = $2; hits[$1] += $3 }
-         END { print "mode: atomic"; for (block in statements) print block, statements[block], hits[block] }' \
-        "$evidence/postgres-adapter-coverage.out" "$integration" "$process" "$backup_process" \
-        "$evidence/postgres-backup-coverage.out" "$evidence/postgres-routing-coverage.out" \
-        "$evidence/postgres-queue-coverage.out" "$evidence/postgres-r2-coverage.out" >"$profile"
-    for component in adapter integration api backup restore routing queue r2; do
-        python3 -I "$quality/check-coverage.py" "$evidence/postgres-$component-coverage.out" \
-            >"$evidence/postgres-$component-coverage.txt" || true
-    done
-    python3 -I "$quality/check-coverage.py" "$profile" | tee "$evidence/postgres-coverage.txt"
-    exit "$integration_status"
-)
+}
 
 test_providers() (
     if [[ ${PROVIDER_MODE:-mock} != mock ]]; then
@@ -362,6 +379,9 @@ dispatch() {
         gen-sql) test/integration/postgres/sqlc generate ;;
         check-sql-generated) test/integration/postgres/sqlc check ;;
         test-migrations) test_migrations ;;
+        test-migrations-database) test_migrations database ;;
+        test-migrations-labs) test_migrations labs ;;
+        test-migrations-r2) test/integration/docker/r2-coverage "$evidence" ;;
         test-parity) test_parity ;;
         test-security) CN_MUTATION_REPORT="$evidence/mutation.json" ./test/security/run ;;
         test-postgres-smoke) python3 -I scripts/ci/live-labs.py "$evidence" postgres ;;
@@ -432,7 +452,7 @@ fi
 
 target=${1:?게이트 이름을 지정하세요.}
 case "$target" in
-    ci-pr|ci-round|cover|test-race|test-migrations|test-parity|test-security|test-providers|test-docker|test-k3s|test-k3s-gateway|test-k3s-ingress|test-k3s-host|test-e2e|test-upgrade-restore|vuln|scan-security|sbom)
+    ci-pr|ci-round|cover|test-race|test-migrations|test-migrations-database|test-migrations-labs|test-migrations-r2|test-parity|test-security|test-providers|test-docker|test-k3s|test-k3s-gateway|test-k3s-ingress|test-k3s-host|test-e2e|test-upgrade-restore|vuln|scan-security|sbom)
         evidence_root=${CI_EVIDENCE_ROOT:-dist/ci}
         mkdir -p "$evidence_root"
         evidence=$(mktemp -d "$evidence_root/run.XXXXXXXX")

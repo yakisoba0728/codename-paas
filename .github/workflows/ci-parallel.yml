@@ -101,6 +101,7 @@ jobs:
     name: ${{ matrix.id }}
     strategy:
       fail-fast: false
+      # The Runquill lab pool has one privileged Docker slot.
       max-parallel: 1
       matrix: ${{ fromJSON(needs.plan.outputs.lab) }}
     runs-on: ${{ format('runquill-{0}-{1}-{2}{3}', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__lab__' || '', matrix.id) }}
