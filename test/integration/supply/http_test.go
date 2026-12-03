@@ -156,7 +156,10 @@ func TestGitHubPollAndCommitVerification(t *testing.T) {
 		testInvalidGitRef(t, client, fixture, source, jwt)
 	})
 	t.Run("binds identity and scope for every token", func(t *testing.T) {
-		testGitHubToken(t, client, fixture, source, jwt)
+		fresh := github.New(bindMock(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fixture.handler(t, w, r)
+		})))
+		testGitHubToken(t, fresh, fixture, source, jwt)
 	})
 }
 
