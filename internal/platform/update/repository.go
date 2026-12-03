@@ -32,9 +32,7 @@ const (
 
 var ErrPolicy = errors.New("release update policy rejected the candidate")
 
-type Transport interface {
-	GetRelease(context.Context, string, int64) (int, []byte, error)
-}
+type Fetch func(context.Context, string, int64) (int, []byte, error)
 
 // Config comes from the local installation. Each component has its own StateDir.
 type Config struct {
@@ -49,11 +47,11 @@ type Config struct {
 
 type Repository struct {
 	policy    Config
-	transport Transport
+	transport Fetch
 	signature SignatureVerifier
 }
 
-func NewRepository(policy Config, transport Transport) (Repository, error) {
+func NewRepository(policy Config, transport Fetch) (Repository, error) {
 	signature, err := policy.Keyless.verifier()
 	if err != nil {
 		return Repository{}, err
@@ -269,7 +267,7 @@ func (v *View) download(ctx context.Context, target, bundle *metadata.TargetFile
 }
 
 type releaseFetcher struct {
-	Transport
+	fetch Fetch
 }
 
 func (f releaseFetcher) DownloadFile(string, int64, time.Duration) ([]byte, error) {
@@ -277,7 +275,7 @@ func (f releaseFetcher) DownloadFile(string, int64, time.Duration) ([]byte, erro
 }
 
 func (f releaseFetcher) DownloadFileContext(ctx context.Context, raw string, limit int64) ([]byte, error) {
-	status, payload, err := f.GetRelease(ctx, raw, limit)
+	status, payload, err := f.fetch(ctx, raw, limit)
 	if err != nil {
 		return nil, err
 	}

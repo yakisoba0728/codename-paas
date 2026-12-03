@@ -231,7 +231,12 @@ run() {
             python3 -I scripts/ci/round-suites.py "$evidence" 3 test/integration/kubernetes
             ;;
         test-e2e) test_e2e ;;
-        test-providers|test-upgrade-restore|ci-nightly|ci-rc|ci-clean)
+        test-upgrade-restore)
+            go test -count=1 -v -run '^(TestUPF09|TestUPF10|TestUPF11)' ./internal/platform/update ./internal/agent/executor ./internal/cp/local/upgrade
+            CODENAME_TEST_POSTGRES=1 CODENAME_TEST_DIND=1 TESTCONTAINERS_RYUK_DISABLED=true \
+                go test -tags integration -count=1 -v -run '^TestUPINV06UpgradeRetainsAcceptedWork$' ./test/integration/queue
+            ;;
+        test-providers|ci-nightly|ci-rc|ci-clean)
             unavailable "$1" ;;
         *) printf '알 수 없는 게이트 %s\n' "$1" >&2; return 2 ;;
     esac
@@ -260,7 +265,7 @@ round_integration() {
 
 target=${1:?게이트 이름을 지정하세요.}
 case "$target" in
-    ci-pr|ci-round|cover|test-race|test-migrations|test-docker|test-k3s|test-e2e|vuln|scan-security)
+    ci-pr|ci-round|cover|test-race|test-migrations|test-docker|test-k3s|test-e2e|test-upgrade-restore|vuln|scan-security|sbom)
         evidence_root=${CI_EVIDENCE_ROOT:-dist/ci}
         mkdir -p "$evidence_root"
         evidence=$(mktemp -d "$evidence_root/run.XXXXXXXX")

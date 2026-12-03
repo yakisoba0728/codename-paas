@@ -111,6 +111,10 @@ func (f fixtureFence) Finish(ctx context.Context, a upgrade.Audit, locked bool) 
 	return f.store.SetUpgradeFence(ctx, installation, a.ID, a.Action, a.Version, a.Stage, true, locked, false)
 }
 
+func (f fixtureFence) Reject(ctx context.Context, a upgrade.Audit) error {
+	return f.store.RecordUpgradeRejection(ctx, installation, a.ID, a.Action, a.Version, a.Stage)
+}
+
 var errInjectedDDL = errors.New("expand interrupted")
 
 type upgradeHost struct {

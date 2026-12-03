@@ -136,7 +136,7 @@ func agentUpdater(cfg agentUpgradeConfig) (executor.AgentUpgrade, error) {
 	if err != nil {
 		return executor.AgentUpgrade{}, err
 	}
-	repo, err := update.NewRepository(cfg.Repository, fetch)
+	repo, err := update.NewRepository(cfg.Repository, fetch.GetRelease)
 	if err != nil {
 		return executor.AgentUpgrade{}, err
 	}

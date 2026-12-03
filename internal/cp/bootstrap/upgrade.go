@@ -72,7 +72,7 @@ func applyHostUpgrade(ctx context.Context, options upgradeArgs) (result error) {
 		return err
 	}
 	defer unlock()
-	if options.check {
+	if options.check && options.digest == "" {
 		defer func() {
 			if result != nil {
 				_ = os.Remove(local.NoticePath)
@@ -84,18 +84,18 @@ func applyHostUpgrade(ctx context.Context, options upgradeArgs) (result error) {
 	if err != nil {
 		return err
 	}
-	repo, err := update.NewRepository(cfg.Repository, fetch)
-	if err != nil {
-		return err
-	}
-	view, err := repo.Open(ctx)
+	repo, err := update.NewRepository(cfg.Repository, fetch.GetRelease)
 	if err != nil {
 		return err
 	}
 	if options.check {
+		view, err := repo.Open(ctx)
+		if err != nil {
+			return err
+		}
 		return checkRelease(ctx, view, options.digest)
 	}
-	return runHostTransition(ctx, cfg, view, options.auto, options.revert)
+	return runHostTransition(ctx, cfg, repo, options.auto, options.revert)
 }
 
 func checkRelease(ctx context.Context, view *update.View, expected string) error {
@@ -113,10 +113,13 @@ func checkRelease(ctx context.Context, view *update.View, expected string) error
 	if _, err := view.Digest(version); err != nil {
 		return err
 	}
+	if expected != "" {
+		return nil
+	}
 	return local.WriteNotice(view)
 }
 
-func runHostTransition(ctx context.Context, cfg local.Config, view *update.View, auto, revert bool) error {
+func runHostTransition(ctx context.Context, cfg local.Config, repo update.Repository, auto, revert bool) error {
 	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
 	if err != nil {
 		return errAPIConfiguration
@@ -126,11 +129,16 @@ func runHostTransition(ctx context.Context, cfg local.Config, view *update.View,
 		return err
 	}
 	defer store.Close()
+	fence := upgradeFence{store, installation}
+	view, err := repo.Open(ctx)
+	if err != nil {
+		return local.RecordRejection(ctx, fence, "", "verification", err)
+	}
 	host, err := local.NewSystemHost(cfg)
 	if err != nil {
-		return err
+		return local.RecordRejection(ctx, fence, view.Latest().Version, "preflight", err)
 	}
-	run := local.Coordinator{Host: host, Fence: upgradeFence{store, installation}, Now: time.Now, AutoEnabled: cfg.Auto}
+	run := local.Coordinator{Host: host, Fence: fence, Now: time.Now, AutoEnabled: cfg.Auto}
 	if revert {
 		return run.Revert(ctx, view)
 	}
@@ -150,4 +158,8 @@ func (f upgradeFence) Begin(ctx context.Context, a local.Audit, resume bool) err
 }
 func (f upgradeFence) Finish(ctx context.Context, a local.Audit, locked bool) error {
 	return f.store.SetUpgradeFence(ctx, f.installation, a.ID, a.Action, a.Version, a.Stage, true, locked, false)
+}
+
+func (f upgradeFence) Reject(ctx context.Context, a local.Audit) error {
+	return f.store.RecordUpgradeRejection(ctx, f.installation, a.ID, a.Action, a.Version, a.Stage)
 }

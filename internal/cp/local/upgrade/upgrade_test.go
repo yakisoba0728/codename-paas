@@ -63,6 +63,11 @@ func (t *trial) Finish(_ context.Context, audit Audit, locked bool) error {
 	return nil
 }
 
+func (t *trial) Reject(_ context.Context, audit Audit) error {
+	t.events = append(t.events, audit)
+	return nil
+}
+
 type releaseStub struct{ release update.Release }
 
 func (r releaseStub) Latest() update.Release { return r.release }
@@ -158,5 +163,14 @@ func TestUPF11CompatibilityRevert(t *testing.T) {
 	before := len(state.steps)
 	if err := run.Apply(t.Context(), release, false); err != nil || before != len(state.steps) {
 		t.Fatalf("duplicate activation = %v", err)
+	}
+}
+
+func TestUPF11PreflightRejectionIsAuditedWithoutLock(t *testing.T) {
+	run, release, state, _ := testCoordinator()
+	state.failure = "preflight"
+	if err := run.Apply(t.Context(), release, false); !errors.Is(err, errInjected) || state.locked ||
+		len(state.events) != 1 || state.events[0].Action != Failed || state.events[0].Stage != "preflight" {
+		t.Fatalf("preflight audit = %+v, error = %v", state.events, err)
 	}
 }

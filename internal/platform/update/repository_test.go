@@ -169,7 +169,7 @@ func (f fixture) repository(t *testing.T, verifier SignatureVerifier) Repository
 		Repository: "https://updates.example.net/release", RootFile: anchor,
 		RootSHA256: hex.EncodeToString(digestFor(root)["sha256"]), Channel: "stable",
 		Component: f.release.Component, StateDir: state,
-	}, f.lookup, verifier}
+	}, f.lookup.GetRelease, verifier}
 }
 
 func acceptSignature(context.Context, string, string) error { return nil }
@@ -272,7 +272,11 @@ func TestMetadataRollbackAndFreeze(t *testing.T) {
 			case "expired-root":
 				f.lookup["/release/metadata/2.root.json"] = expired.rootDoc(t, 2, f.root, f.target, f.root[:2]...)
 			case "expired-timestamp":
-				expired.publish(t, 3, f.targets(t, 3, f.target[0]))
+				f.publish(t, 3, f.targets(t, 3, f.target[0]))
+				ts := metadata.Timestamp(expired.expiry)
+				ts.Signed.Version = 3
+				ts.Signed.Meta["snapshot.json"] = link(3, f.lookup["/release/metadata/snapshot.json"])
+				f.lookup["/release/metadata/timestamp.json"] = signed(t, ts, f.timestamp)
 			case "expired-snapshot":
 				expired.publish(t, 3, f.targets(t, 3, f.target[0]))
 				raw := f.lookup["/release/metadata/snapshot.json"]

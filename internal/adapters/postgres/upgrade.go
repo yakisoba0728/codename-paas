@@ -38,11 +38,22 @@ func (s *Store) SetUpgradeFence(ctx context.Context, installation, attempt work.
 		if result.RowsAffected() != 1 {
 			return ErrUpgradeFence
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO installation_audit (installation_id,request_id,action,decision,safe_fields)
-			VALUES ($1,$2,$3,'local-root',jsonb_build_object('version',$4::text,'stage',$5::text))`,
-			installationID, postgresID(attempt), action, version, stage)
-		return databaseError("could not record upgrade audit", err)
+		return insertUpgradeAudit(ctx, tx, installation, attempt, action, version, stage)
 	})
+}
+
+// RecordUpgradeRejection records a failure before the host holds installation writes.
+func (s *Store) RecordUpgradeRejection(ctx context.Context, installation, attempt work.ID, action, version, stage string) error {
+	return s.withUpgrade(ctx, installation, func(tx pgx.Tx) error {
+		return insertUpgradeAudit(ctx, tx, installation, attempt, action, version, stage)
+	})
+}
+
+func insertUpgradeAudit(ctx context.Context, tx pgx.Tx, installation, attempt work.ID, action, version, stage string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO installation_audit (installation_id,request_id,action,decision,safe_fields)
+		VALUES ($1,$2,$3,'local-root',jsonb_build_object('version',$4::text,'stage',$5::text))`,
+		postgresID(installation), postgresID(attempt), action, version, stage)
+	return databaseError("could not record upgrade audit", err)
 }
 
 func (s *Store) withUpgrade(ctx context.Context, installation work.ID, run func(pgx.Tx) error) error {

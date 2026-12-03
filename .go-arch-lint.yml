@@ -465,9 +465,6 @@ deps:
     - domain-trust
     - cp-signer
     - workcodec
-  release-transport:
-    mayDependOn:
-    - release-update
   release-update:
     mayDependOn:
     - exec

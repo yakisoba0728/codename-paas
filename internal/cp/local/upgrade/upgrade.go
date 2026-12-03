@@ -53,6 +53,7 @@ type Fence interface {
 	Locked(context.Context) (bool, error)
 	Begin(context.Context, Audit, bool) error
 	Finish(context.Context, Audit, bool) error
+	Reject(context.Context, Audit) error
 }
 
 type Journal struct {
@@ -102,10 +103,10 @@ func (c Coordinator) Apply(ctx context.Context, view ReleaseView, automatic bool
 	}
 	candidate, err := view.Download(ctx, latest.Version, nil)
 	if err != nil {
-		return err
+		return RecordRejection(ctx, c.Fence, latest.Version, "verification", err)
 	}
 	if err := c.Host.Step(ctx, "preflight"); err != nil {
-		return fmt.Errorf("preflight: %w", err)
+		return RecordRejection(ctx, c.Fence, latest.Version, "preflight", fmt.Errorf("preflight: %w", err))
 	}
 	return c.transition(ctx, view, journal, latest, candidate, active)
 }
@@ -154,28 +155,25 @@ func (c Coordinator) switchBinary(ctx context.Context, binary []byte) (string, e
 func (c Coordinator) rollbackFailure(ctx context.Context, view ReleaseView, audit Audit, j Journal, phase string, cause error) error {
 	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 	defer cancel()
-	rollbackErr := c.restoreBinary(recovery, view, j)
+	binary, rollbackErr := c.rollbackCandidate(recovery, view, j)
+	if rollbackErr == nil {
+		_, rollbackErr = c.switchBinary(recovery, binary)
+	}
 	if rollbackErr != nil {
 		return c.finalize(recovery, audit, Failed, phase, true, j, errors.Join(cause, rollbackErr))
 	}
-	j.Pending = ""
-	return c.finalize(recovery, audit, RolledBack, phase, false, j, cause)
+	return c.finalize(recovery, audit, RolledBack, phase, false, Journal{Current: j.Prior}, cause)
 }
 
-func (c Coordinator) restoreBinary(ctx context.Context, view ReleaseView, j Journal) error {
+func (c Coordinator) rollbackCandidate(ctx context.Context, view ReleaseView, j Journal) ([]byte, error) {
 	if j.Prior == "" || !c.Now().Before(j.CompatibleUntil) {
-		return ErrCompatibility
+		return nil, ErrCompatibility
 	}
 	digest, err := view.Digest(j.Prior)
 	if err != nil || digest != j.PriorDigest {
-		return errors.Join(update.ErrPolicy, err)
+		return nil, errors.Join(update.ErrPolicy, err)
 	}
-	binary, err := view.Download(ctx, j.Prior, nil)
-	if err != nil {
-		return err
-	}
-	_, err = c.switchBinary(ctx, binary)
-	return err
+	return view.Download(ctx, j.Prior, nil)
 }
 
 func (c Coordinator) Revert(ctx context.Context, view ReleaseView) error {
@@ -187,8 +185,9 @@ func (c Coordinator) Revert(ctx context.Context, view ReleaseView) error {
 	if err != nil {
 		return err
 	}
-	if journal.Prior == "" || !c.Now().Before(journal.CompatibleUntil) {
-		return ErrCompatibility
+	binary, err := c.rollbackCandidate(ctx, view, journal)
+	if err != nil {
+		return RecordRejection(ctx, c.Fence, journal.Prior, "revert-verification", err)
 	}
 	attempt, err := (id.Random{}).New()
 	if err != nil {
@@ -198,7 +197,7 @@ func (c Coordinator) Revert(ctx context.Context, view ReleaseView) error {
 	if err := c.Fence.Begin(ctx, event, locked); err != nil {
 		return err
 	}
-	if err := c.restoreBinary(ctx, view, journal); err != nil {
+	if _, err := c.switchBinary(ctx, binary); err != nil {
 		return c.finalize(ctx, event, Failed, "revert", true, journal, err)
 	}
 	return c.finalize(ctx, event, RolledBack, "revert", false, Journal{Current: journal.Prior}, nil)
@@ -212,4 +211,14 @@ func (c Coordinator) finalize(ctx context.Context, audit Audit, action, stage st
 		return errors.Join(cause, err)
 	}
 	return errors.Join(cause, c.Host.Save(state))
+}
+
+func RecordRejection(ctx context.Context, fence Fence, version, stage string, cause error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	attempt, err := (id.Random{}).New()
+	if err != nil {
+		return errors.Join(cause, err)
+	}
+	return errors.Join(cause, fence.Reject(ctx, Audit{ID: attempt, Action: Failed, Version: version, Stage: stage}))
 }
