@@ -107,10 +107,14 @@ func (s *Service) encodeCursor(action model.Action, query ports.ReleaseQuery, id
 
 func (s *Service) decodeCursor(action model.Action, query *ports.ReleaseQuery, token string) error {
 	asOf, before, id, err := s.cursor(action, *query).Decode(query.AsOf, token)
-	if err == nil {
-		query.AsOf, query.BeforeTime, query.Before = asOf, before, id
+	if err != nil {
+		return err
 	}
-	return err
+	if asOf.UnixMicro() < 0 || before.UnixMicro() < 0 {
+		return errcode.REQ001
+	}
+	query.AsOf, query.BeforeTime, query.Before = asOf, before, id
+	return nil
 }
 
 func (s *Service) plan(ctx context.Context, actor ports.Principal, app Application, action model.Action,

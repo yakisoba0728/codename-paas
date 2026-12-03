@@ -128,6 +128,8 @@ func (c *deploymentCheck) LockStep(ctx context.Context, transaction ports.Tenant
 	if index < 0 {
 		return deploy.StepBoundary{}, errcode.RUN002
 	}
+	acceptedPolicy := work.Generation(unsignedCounter(row.AcceptedPolicy))
+	currentPolicy := work.Generation(unsignedCounter(row.CurrentPolicy))
 	currentScale, err := db.liveScaleEffectCurrent(ctx, fence, row.Action, reviews[0].Intent)
 	if err != nil {
 		return deploy.StepBoundary{}, err
@@ -142,9 +144,8 @@ func (c *deploymentCheck) LockStep(ctx context.Context, transaction ports.Tenant
 			Action: model.Action(row.Action), Generation: 1,
 			Status: model.PhaseChange{Phase: model.OperationPhase(row.Phase), Reason: model.OperationReason(row.Reason.String)}},
 		Approved: approved, Current: current, Base: base, Desired: desired,
-		AcceptedPolicyGeneration: work.Generation(unsignedCounter(row.AcceptedPolicy)),
-		CurrentPolicyGeneration:  work.Generation(unsignedCounter(row.CurrentPolicy)),
-		AIDisabled:               row.ActorKind == "ai" && row.AiWriteDisabled, PrincipalRevoked: row.PrincipalRevoked,
+		AcceptedPolicyGeneration: acceptedPolicy, CurrentPolicyGeneration: currentPolicy,
+		AIDisabled: row.ActorKind == "ai" && row.AiWriteDisabled, PrincipalRevoked: row.PrincipalRevoked,
 		ResultUnknown: !currentScale,
 	}
 	return c.boundary, nil
