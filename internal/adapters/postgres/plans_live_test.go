@@ -111,7 +111,12 @@ func TestPlanAcceptsWithActualRoleAndReplays(t *testing.T) {
 	t.Log("API DB 역할: 계획 생성·정식 URI 조회·If-Match 거부·적용·outbox 멱등 재생 통과")
 	run := acceptFixtureRelease(t, ctx, store, scope, app, session, key, backend, result.Operation)
 	accepted = append(accepted, run.Operation.ID)
-	verifyFixtureRollout(t, workerCtx, store, worker, scope, app, run.Operation.ID)
+	verifyFixtureRollout(t, workerCtx, store, worker, scope, app, run.Operation.ID, 2, work.ID{22})
+	const nextGeneration = 3
+	replacement := work.ID{31}
+	next := acceptFixtureReplacement(t, ctx, store, scope, app, session, key, backend, replacement)
+	accepted = append(accepted, next.Operation.ID)
+	verifyFixtureRollout(t, workerCtx, store, worker, scope, app, next.Operation.ID, nextGeneration, replacement)
 	verifyPostgresWebhook(t, ctx, store, worker, scope, app)
 
 }
@@ -199,7 +204,43 @@ func acceptFixtureRelease(t *testing.T, ctx context.Context, store *Store, scope
 	return accepted
 }
 
-func verifyFixtureRollout(t *testing.T, ctx context.Context, api, worker *Store, scope ports.TenantScope, app work.ID, operation model.OperationID) {
+func acceptFixtureReplacement(t *testing.T, ctx context.Context, store *Store, scope ports.TenantScope, app work.ID,
+	session ports.HumanSession, key secretvalue.Value, backend *IdentityStore, revision work.ID) plans.ApplyResult {
+	t.Helper()
+	initial := postgresID(work.ID{22})
+	requirePlanSQL(t, store.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, txn ports.TenantTx) error {
+		tx := txn.(*tenantTx).raw
+		org, next := postgresID(scope.Ref().OrganizationID), postgresID(revision)
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO revisions (org_id,project_id,environment_id,application_id,id,spec_digest,immutable_spec,origin_operation_id,origin_plan_id)
+			SELECT org_id,project_id,environment_id,application_id,$3,sha256('replacement'::bytea),immutable_spec,origin_operation_id,origin_plan_id
+			FROM revisions WHERE org_id=$1 AND id=$2`, org, initial, next); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO revision_artifacts (org_id,project_id,environment_id,application_id,revision_id,artifact_id)
+			SELECT org_id,project_id,environment_id,application_id,$3,artifact_id
+			FROM revision_artifacts WHERE org_id=$1 AND revision_id=$2`, org, initial, next)
+		return err
+	}))
+	deployments := DeploymentStore{}
+	stores := deploy.Store{Plans: NewPlanStore(backend, deployments.Evaluate), Deployments: deployments}
+	planner, err := plans.New(backend, stores, stores.Registry(nil), backend, clock.Real{}, id.Random{}, unusedStepUp{},
+		func(context.Context, ports.TenantTx, model.ChangePlan, work.Generation, int, secretvalue.Value) error {
+			return errcode.APPROVAL001
+		}, key)
+	requireOK(t, err)
+	plan, err := planner.Create(ctx, plans.CreateRequest{Scope: scope, RequestID: model.RequestID{7}, Action: deploy.Action, Target: app,
+		Input: deploy.Request{BaseGeneration: 2, RevisionRef: &revision, PlacementRefs: []work.ID{{26}}}, IdempotencyKey: "replacement-plan"})
+	requirePlanSQL(t, err)
+	accepted, err := planner.Apply(ctx, plans.ApplyRequest{Scope: scope, RequestID: model.RequestID{8}, PlanID: plan.ID,
+		Session: session, IfMatch: plans.ETag(plan.Digest), IdempotencyKey: "replacement-apply"})
+	requirePlanSQL(t, err)
+	return accepted
+}
+
+func verifyFixtureRollout(t *testing.T, ctx context.Context, api, worker *Store, scope ports.TenantScope, app work.ID,
+	operation model.OperationID, generation work.Generation, revision work.ID) {
 	t.Helper()
 	actor, err := model.NewSubject(model.SubjectID{29}, model.SubjectSystem)
 	requireOK(t, err)
@@ -229,9 +270,12 @@ func verifyFixtureRollout(t *testing.T, ctx context.Context, api, worker *Store,
 	if !assigned.Equal(repeat) || len(repeat.Slots) != 1 || repeat.Slots[0].Target != target.Ref {
 		t.Fatalf("예약 재생 상태 불일치: %+v", repeat)
 	}
-	plan := releases.Plan{OperationID: work.ID(operation), Generation: 2, Fence: 2,
+	if len(assigned.Reservations) != 1 || assigned.Reservations[0].Temporary != (generation > 2) {
+		t.Fatalf("예상한 슬롯 예약 방식과 다름: %+v", assigned.Reservations)
+	}
+	plan := releases.Plan{OperationID: work.ID(operation), Generation: generation, Fence: work.ResourceFence(generation),
 		Deployments: []releases.Deployment{{PlacementID: work.ID{26}, Targets: []releases.Target{target},
-			Revision: releases.Revision{ID: work.ID{22}, Digest: work.Digest{1}},
+			Revision: releases.Revision{ID: revision, Digest: work.Digest{1}},
 		}},
 	}
 	requirePlanSQL(t, worker.UpdateRollout(ctx, system, app, func(state *releases.State) error { return state.Start(plan) }))
@@ -245,9 +289,17 @@ func verifyFixtureRollout(t *testing.T, ctx context.Context, api, worker *Store,
 			picked = command
 			return err
 		}))
+		if phase == releases.Drain {
+			wantError(t, reservations.CompleteDrain(ctx, system, app, request.PlacementID, picked.Token), errcode.WORK001)
+		}
 		requirePlanSQL(t, worker.UpdateRollout(ctx, system, app, func(state *releases.State) error {
 			return state.Record(releases.Result{Token: picked.Token, Effect: releases.Succeeded, ObservedAt: time.Now()})
 		}))
+		if phase == releases.Drain {
+			for range 2 {
+				requirePlanSQL(t, reservations.CompleteDrain(ctx, system, app, request.PlacementID, picked.Token))
+			}
+		}
 	}
 	query := ports.ReleaseQuery{Scope: scope, Application: app, ID: plan.OperationID, Limit: 1, AsOf: time.Now()}
 	rows, err := api.Releases(ctx, query)
@@ -255,7 +307,7 @@ func verifyFixtureRollout(t *testing.T, ctx context.Context, api, worker *Store,
 	if len(rows) != 1 || rows[0].Phase != "Ready" || len(rows[0].Targets) != 1 || rows[0].Targets[0].Phase != "Ready" {
 		t.Fatalf("저장된 관측 결과 불일치: %+v", rows)
 	}
-	query.ID = work.ID{22}
+	query.ID = revision
 	revisions, err := api.Revisions(ctx, query)
 	requirePlanSQL(t, err)
 	if len(revisions) != 1 || len(revisions[0].Artifacts) != 1 {
