@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"math"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
 const RestartAction model.Action = "planAppRestart"
@@ -46,6 +48,22 @@ type RestartChange struct {
 type RestartReview struct {
 	Changes []RestartChange
 	Risk    model.Risk
+}
+
+func (review RestartReview) Step(number work.StepNumber) (RatedStep, error) {
+	if number == 0 || uint64(number) > uint64(len(review.Changes)) {
+		return RatedStep{}, errcode.PLAN003
+	}
+	change := review.Changes[number-1]
+	if change.After == 0 || change.After <= change.Before {
+		return RatedStep{}, errcode.PLAN003
+	}
+	encoded, err := json.Marshal(change)
+	if err != nil {
+		return RatedStep{}, err
+	}
+	return rate(Step{Stage: Restart, EffectDigest: sha256.Sum256(append([]byte("codename/restart/v1\x00"), encoded...)),
+		Interrupts: change.Interruption != ""}, false), nil
 }
 
 type RestartRows interface {
@@ -113,16 +131,8 @@ func (t RestartTarget) validate(duplicate bool) error {
 func describeRestart(target RestartTarget) RestartChange {
 	change := RestartChange{Placement: target.Placement, Target: target.Target, Revision: target.Revision,
 		Service: target.Service, Before: target.AppliedOrdinal, After: target.IssuedOrdinal + 1}
-	switch {
-	case target.Availability == "singleton":
-		change.Interruption = "singleton"
-	case target.Availability == "stateful":
-		change.Interruption = "stateful"
-	case target.FixedPort:
-		change.Interruption = "fixed-port"
-	case target.SingleWriter:
-		change.Interruption = "single-writer-volume"
-	default:
+	change.Interruption = runtime.RestartInterruption(target.Availability, target.FixedPort, target.SingleWriter)
+	if change.Interruption == "" {
 		change.AdditionalReplicas = 1
 	}
 	return change

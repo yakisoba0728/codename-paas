@@ -18,6 +18,11 @@ import (
 
 // IssueRestartOrdinal reserves the next reviewed ordinal in the acceptance transaction.
 func (s *Store) IssueRestartOrdinal(ctx context.Context, transaction ports.TenantTx, app, placement work.ID, generation work.Generation, issued uint64) (uint64, error) {
+	return s.issueRestartOrdinal(ctx, transaction, app, placement, generation, issued, model.PlanID{})
+}
+
+func (s *Store) issueRestartOrdinal(ctx context.Context, transaction ports.TenantTx, app, placement work.ID,
+	generation work.Generation, issued uint64, plan model.PlanID) (uint64, error) {
 	tx, scope, err := s.restartTransaction(transaction, API)
 	if err != nil {
 		return 0, err
@@ -28,7 +33,7 @@ func (s *Store) IssueRestartOrdinal(ctx context.Context, transaction ports.Tenan
 	ordinal, err := tx.queries.IssueRestartOrdinal(ctx, sqlgen.IssueRestartOrdinalParams{
 		OrgID: tx.org(), ProjectID: postgresID(scope.ProjectID), EnvironmentID: postgresID(scope.EnvironmentID),
 		ApplicationID: postgresID(app), PlacementID: postgresID(placement),
-		Generation: signedStepGeneration(uint64(generation)), PreviousOrdinal: signedStepGeneration(issued),
+		Generation: signedStepGeneration(uint64(generation)), PreviousOrdinal: signedStepGeneration(issued), ExcludePlan: postgresID(work.ID(plan)),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, errcode.PLAN003
@@ -115,7 +120,7 @@ func (DeploymentStore) ResolveRestart(ctx context.Context, transaction ports.Ten
 			Placement: target.PlacementID.Bytes, Target: target.TargetID.Bytes, Revision: target.ServingRevisionID.Bytes,
 			Service: target.ServiceName, Replicas: uint32(target.DesiredReplicas), Runtime: kind, Availability: target.Availability,
 			IssuedOrdinal: uint64(target.PIssuedRestartOrdinal), AppliedOrdinal: uint64(target.StAppliedRestartOrdinal),
-			FixedPort: target.FixedPort, SingleWriter: target.SingleWriter, SupportsRestart: target.RestartCapable,
+			FixedPort: target.FixedPort, SingleWriter: target.HasVolume, SupportsRestart: target.RestartCapable,
 		})
 		tx.restartGenerations[target.PlacementID.Bytes] = work.Generation(target.PGeneration)
 	}
@@ -123,7 +128,7 @@ func (DeploymentStore) ResolveRestart(ctx context.Context, transaction ports.Ten
 	return result, err
 }
 
-func (DeploymentStore) AcceptRestart(ctx context.Context, transaction ports.TenantTx, _ model.ChangePlan,
+func (DeploymentStore) AcceptRestart(ctx context.Context, transaction ports.TenantTx, plan model.ChangePlan,
 	resource ports.ScopedResource, review deploy.RestartReview) error {
 	tx, err := deployTx(transaction, resource.Scope)
 	if err != nil || len(review.Changes) == 0 {
@@ -140,8 +145,8 @@ func (DeploymentStore) AcceptRestart(ctx context.Context, transaction ports.Tena
 			}
 			continue
 		}
-		ordinal, err := tx.store.IssueRestartOrdinal(ctx, transaction, resource.Resource.ID, change.Placement,
-			tx.restartGenerations[change.Placement], change.After-1)
+		ordinal, err := tx.store.issueRestartOrdinal(ctx, transaction, resource.Resource.ID, change.Placement,
+			tx.restartGenerations[change.Placement], change.After-1, plan.ID)
 		if err != nil {
 			return err
 		}

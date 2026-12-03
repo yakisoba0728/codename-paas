@@ -125,6 +125,35 @@ func TestDinDRollout(t *testing.T) {
 		t.Fatalf("롤백/응답 실패: 상태=%v 요청=%d 오류=%d", state.Run.Status, stats.requests.Load(), stats.failed.Load())
 	}
 	t.Logf("정상 교체 10회, 20 RPS 프로브 %d건 오류 0, 롤백 %s", stats.requests.Load(), elapsed)
+	t.Run("CT-LC-06 restart uses issued ordinal and preserves the revision", func(t *testing.T) {
+		checkRestartRollout(t, ctx, &state, &proxy, nodes, stable)
+	})
+}
+
+func checkRestartRollout(t *testing.T, ctx context.Context, state *releases.State, proxy *edge, nodes []node, revision releases.Revision) {
+	t.Helper()
+	failed := releasePlan(nodes, 15, revision)
+	failed.Restart = true
+	failed.Deployments[0].RestartOrdinal = 41
+	check(t, state.Start(failed))
+	command, available, err := state.Next(failed.OperationID)
+	check(t, err)
+	if !available || command.Ordinal != 41 {
+		t.Fatalf("failed restart did not claim the issued ordinal: %+v", command)
+	}
+	check(t, state.Record(releases.Result{Token: command.Token, Effect: releases.Failed, ObservedAt: time.Now()}))
+	assertServing(t, ctx, proxy, revision)
+	restart := releasePlan(nodes, 16, revision)
+	restart.Restart = true
+	restart.Deployments[0].RestartOrdinal = 43
+	drive(t, ctx, state, proxy, nodes, restart)
+	assertServing(t, ctx, proxy, revision)
+	for _, n := range nodes {
+		target := state.Placements[placementID].Targets[n.target.Ref.TargetID]
+		if target.Serving != revision || target.AppliedOrdinal != 43 {
+			t.Fatalf("restart changed the revision or reused the failed ordinal: %+v", target)
+		}
+	}
 }
 
 func checkSameRevision(t *testing.T, ctx context.Context, state *releases.State, proxy *edge, nodes []node, revision releases.Revision) {
@@ -202,7 +231,7 @@ func apply(t *testing.T, ctx context.Context, n node, cmd releases.Command, revi
 	t.Helper()
 	in := runtime.ResolvedPlacement{
 		Target: cmd.Token.Target, Resource: cmd.Token.Resource, ApplicationID: work.ID{4},
-		RevisionID: revision.ID, ImageDigest: revision.Digest,
+		RevisionID: revision.ID, ImageDigest: revision.Digest, RestartOrdinal: cmd.Ordinal,
 		Docker: &runtime.DockerPlacement{
 			InstallationID: installationID, OrganizationID: orgID, EnvironmentID: work.ID{3},
 			Operation: operation, Repository: repository, Port: 8080, Replicas: 1,
@@ -224,12 +253,15 @@ func retireOtherRevisions(t *testing.T, ctx context.Context, n node, cmd release
 	t.Helper()
 	observed := must(n.executor.Observe(ctx, n.target.Ref, cmd.Token.Resource))
 	for _, item := range observed.Docker {
-		if item.RevisionID != cmd.Desired.ID {
-			apply(t, ctx, n, cmd, releases.Revision{ID: item.RevisionID, Digest: item.ImageDigest}, runtime.DockerRetire)
+		if item.RevisionID != cmd.Desired.ID || item.RestartOrdinal != cmd.Ordinal {
+			retiring := cmd
+			retiring.Ordinal = item.RestartOrdinal
+			apply(t, ctx, n, retiring, releases.Revision{ID: item.RevisionID, Digest: item.ImageDigest}, runtime.DockerRetire)
 		}
 	}
 	observed = must(n.executor.Observe(ctx, n.target.Ref, cmd.Token.Resource))
-	if len(observed.Docker) != 1 || observed.Docker[0].RevisionID != cmd.Desired.ID || !observed.Docker[0].Running {
+	if len(observed.Docker) != 1 || observed.Docker[0].RevisionID != cmd.Desired.ID ||
+		observed.Docker[0].RestartOrdinal != cmd.Ordinal || !observed.Docker[0].Running {
 		t.Fatalf("drain 이후 실제 복제본: %+v", observed.Docker)
 	}
 }
@@ -238,7 +270,7 @@ func find(t *testing.T, ctx context.Context, n node, cmd releases.Command) endpo
 	t.Helper()
 	observed := must(n.executor.Observe(ctx, n.target.Ref, cmd.Token.Resource))
 	for _, item := range observed.Docker {
-		if item.Running && item.RevisionID == cmd.Desired.ID && item.ImageDigest == cmd.Desired.Digest {
+		if item.Running && item.RevisionID == cmd.Desired.ID && item.ImageDigest == cmd.Desired.Digest && item.RestartOrdinal == cmd.Ordinal {
 			if item.Resource.Fence != 0 || (cmd.Previous != cmd.Desired && item.Resource.Generation != cmd.Token.Resource.Generation) {
 				t.Fatalf("관측된 리비전의 생성 세대 또는 기록 위치 불일치: %+v", item)
 			}
@@ -272,6 +304,9 @@ func revisionBody(id work.ID) string { return "cn-r4b-" + strconv.Itoa(int(id[0]
 
 func (e endpoint) get(ctx context.Context, path string) (string, error) {
 	name := "cn-app-" + e.replica.Resource.ID.String() + "-" + e.replica.RevisionID.String()
+	if e.replica.RestartOrdinal != 0 {
+		name += "-" + strconv.FormatUint(e.replica.RestartOrdinal, 10)
+	}
 	address := net.JoinHostPort(e.replica.Address, strconv.Itoa(int(e.replica.Port)))
 	engine := e.node.engine
 	exec, err := engine.ExecCreate(ctx, name, client.ExecCreateOptions{

@@ -77,6 +77,12 @@ func (db *tenantTx) writeRollout(ctx context.Context, position sqlgen.ReadRollou
 		OrgID: position.OrgID, ProjectID: position.ProjectID, EnvironmentID: position.EnvironmentID,
 		ApplicationID: postgresID(app), ID: postgresID(state.Run.Plan.OperationID),
 	}
+	if state.Run.Plan.Restart {
+		if err := db.projectRestartRollout(ctx, app, state); err != nil {
+			return err
+		}
+		return db.saveRolloutCheckpoint(ctx, position, payload)
+	}
 	generation, err := db.queries.VerifyRolloutRelease(ctx, verification)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && generation != int64(state.Run.Plan.Generation)) {
 		return errcode.AGENT003
@@ -87,6 +93,10 @@ func (db *tenantTx) writeRollout(ctx context.Context, position sqlgen.ReadRollou
 	if err := db.projectRollout(ctx, verification, state, generation); err != nil {
 		return err
 	}
+	return db.saveRolloutCheckpoint(ctx, position, payload)
+}
+
+func (db *tenantTx) saveRolloutCheckpoint(ctx context.Context, position sqlgen.ReadRolloutCheckpointParams, payload []byte) error {
 	return databaseError("could not append rollout checkpoint", db.queries.AppendRolloutCheckpoint(ctx, sqlgen.AppendRolloutCheckpointParams{
 		OrgID: position.OrgID, ProjectID: position.ProjectID, EnvironmentID: position.EnvironmentID,
 		Source: position.Source, Payload: payload,
@@ -151,6 +161,18 @@ func (db *tenantTx) projectRollout(ctx context.Context, args sqlgen.VerifyRollou
 }
 
 func (db *tenantTx) projectRolloutOperation(ctx context.Context, args sqlgen.VerifyRolloutReleaseParams, run *releases.Run) error {
+	phase, reason, terminal := rolloutOperationStatus(run)
+	count, err := db.queries.SyncRolloutOperation(ctx, sqlgen.SyncRolloutOperationParams{
+		OrgID: args.OrgID, ID: args.ID, Phase: string(phase), Reason: pgtype.Text{String: reason, Valid: reason != ""}, Terminal: terminal,
+	})
+	if err != nil || !terminal || count != 1 {
+		return databaseError("could not project rollout operation", err)
+	}
+	return databaseError("could not audit scale settlement", db.queries.AuditLiveScaleSettlement(ctx,
+		sqlgen.AuditLiveScaleSettlementParams{OrgID: args.OrgID, ID: args.ID}))
+}
+
+func rolloutOperationStatus(run *releases.Run) (model.OperationPhase, string, bool) {
 	phase, reason, terminal := model.OperationPrepare, "", false
 	switch run.Status {
 	case releases.Successful:
@@ -162,16 +184,11 @@ func (db *tenantTx) projectRolloutOperation(ctx context.Context, args sqlgen.Ver
 	case releases.EffectUnknown:
 		phase, reason = model.OperationHeld, string(model.ReasonResultUnknown)
 	case releases.Pending:
-		phase = operationPhase(run.Results[len(run.Results)-1].Token.Phase)
+		if len(run.Results) > 0 {
+			phase = operationPhase(run.Results[len(run.Results)-1].Token.Phase)
+		}
 	}
-	count, err := db.queries.SyncRolloutOperation(ctx, sqlgen.SyncRolloutOperationParams{
-		OrgID: args.OrgID, ID: args.ID, Phase: string(phase), Reason: pgtype.Text{String: reason, Valid: reason != ""}, Terminal: terminal,
-	})
-	if err != nil || !terminal || count != 1 {
-		return databaseError("could not project rollout operation", err)
-	}
-	return databaseError("could not audit scale settlement", db.queries.AuditLiveScaleSettlement(ctx,
-		sqlgen.AuditLiveScaleSettlementParams{OrgID: args.OrgID, ID: args.ID}))
+	return phase, reason, terminal
 }
 
 func operationPhase(phase releases.Phase) model.OperationPhase {

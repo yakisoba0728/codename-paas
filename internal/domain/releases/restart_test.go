@@ -19,23 +19,26 @@ func TestRestartOrdinals(t *testing.T) {
 	}
 
 	restart := initial
+	restart.Deployments = append([]Deployment(nil), initial.Deployments...)
+	restart.Deployments[0].RestartOrdinal = 41
 	restart.Restart = true
 	restart.OperationID, restart.Generation, restart.Fence = work.ID{2}, 2, 2
 	start(t, &state, restart)
 	start(t, &state, restart)
-	if got := step(t, &state, Prepare, Failed); got.Ordinal != 1 || got.PreviousOrdinal != 0 {
+	if got := step(t, &state, Prepare, Failed); got.Ordinal != 41 || got.PreviousOrdinal != 0 {
 		t.Fatalf("첫 재시작 순번 불일치: %+v", got)
 	}
 	placement := initial.Deployments[0].PlacementID
 	target := initial.Deployments[0].Targets[0].Ref.TargetID
-	if got := state.Placements[placement]; got.IssuedOrdinal != 1 || got.Targets[target].AppliedOrdinal != 0 {
+	if got := state.Placements[placement]; got.Targets[target].AppliedOrdinal != 0 {
 		t.Fatalf("실패 순번 처리 불일치: %+v", got)
 	}
 
 	restart.OperationID, restart.Generation, restart.Fence = work.ID{3}, 3, 3
+	restart.Deployments[0].RestartOrdinal = 43
 	start(t, &state, restart)
 	for range 2 {
-		if got := complete(t, &state); got.Ordinal != 2 || got.PreviousOrdinal != 0 {
+		if got := complete(t, &state); got.Ordinal != 43 || got.PreviousOrdinal != 0 {
 			t.Fatalf("대상 간 발급 순번 불일치: %+v", got)
 		}
 	}
@@ -43,7 +46,7 @@ func TestRestartOrdinals(t *testing.T) {
 	initial.OperationID, initial.Generation, initial.Fence = work.ID{4}, 4, 4
 	start(t, &state, initial)
 	for range 2 {
-		if got := complete(t, &state); got.Ordinal != 2 || got.PreviousOrdinal != 2 {
+		if got := complete(t, &state); got.Ordinal != 43 || got.PreviousOrdinal != 43 {
 			t.Fatalf("같은 리비전 순번 유지 실패: %+v", got)
 		}
 	}
@@ -52,7 +55,7 @@ func TestRestartOrdinals(t *testing.T) {
 	initial.Deployments[0].Revision = revision(2)
 	start(t, &state, initial)
 	for range 2 {
-		if got := complete(t, &state); got.Ordinal != 0 || got.PreviousOrdinal != 2 {
+		if got := complete(t, &state); got.Ordinal != 0 || got.PreviousOrdinal != 43 {
 			t.Fatalf("신규 리비전과 은퇴 순번 불일치: %+v", got)
 		}
 	}
@@ -65,6 +68,7 @@ func TestRestartKubernetesRestoresPriorOrdinal(t *testing.T) {
 	start(t, &state, initial)
 	complete(t, &state)
 	initial.Restart = true
+	initial.Deployments[0].RestartOrdinal = 1
 	initial.OperationID, initial.Generation, initial.Fence = work.ID{2}, 2, 2
 	start(t, &state, initial)
 	if got := step(t, &state, Prepare, Failed); got.Ordinal != 1 {

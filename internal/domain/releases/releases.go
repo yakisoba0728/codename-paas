@@ -2,7 +2,6 @@
 package releases
 
 import (
-	"math"
 	"slices"
 	"time"
 
@@ -27,9 +26,10 @@ type Target struct {
 }
 
 type Deployment struct {
-	PlacementID work.ID
-	Revision    Revision
-	Targets     []Target
+	PlacementID    work.ID
+	Revision       Revision
+	Targets        []Target
+	RestartOrdinal uint64
 }
 
 type Plan struct {
@@ -50,14 +50,15 @@ type TargetState struct {
 
 type PlacementState struct {
 	LastHealthy     Revision
-	IssuedOrdinal   uint64
 	PreviousHealthy Revision
 	Targets         map[work.ID]TargetState
 }
 
 type State struct {
-	Placements map[work.ID]PlacementState
-	Run        *Run
+	Placements            map[work.ID]PlacementState
+	Run                   *Run
+	LastReleaseGeneration work.Generation
+	LastReleaseFence      work.ResourceFence
 }
 
 type Phase uint8
@@ -155,12 +156,12 @@ func (s *State) Start(plan Plan) error {
 	}
 	run := &Run{Plan: clonePlan(plan), Progress: progress, Status: Pending}
 	if plan.Restart {
+		if s.Run != nil && !s.Run.Plan.Restart {
+			s.LastReleaseGeneration, s.LastReleaseFence = s.Run.Plan.Generation, s.Run.Plan.Fence
+		}
 		run.RestartOrdinals = make(map[work.ID]uint64, len(plan.Deployments))
 		for _, deployment := range plan.Deployments {
-			state := s.Placements[deployment.PlacementID]
-			state.IssuedOrdinal++
-			s.Placements[deployment.PlacementID] = state
-			run.RestartOrdinals[deployment.PlacementID] = state.IssuedOrdinal
+			run.RestartOrdinals[deployment.PlacementID] = deployment.RestartOrdinal
 		}
 	}
 	s.Run = run
@@ -178,7 +179,11 @@ func (s *State) checkStart(plan Plan) (bool, error) {
 	if plan.OperationID == previous.OperationID {
 		return false, errcode.WORK001
 	}
-	if plan.Generation <= previous.Generation || plan.Fence <= previous.Fence {
+	generation, fence := previous.Generation, previous.Fence
+	if previous.Restart && !plan.Restart {
+		generation, fence = s.LastReleaseGeneration, s.LastReleaseFence
+	}
+	if plan.Generation <= generation || plan.Fence <= fence {
 		return false, errcode.AGENT003
 	}
 	if s.Run.Status == Pending || s.Run.Status == EffectUnknown {
@@ -218,9 +223,10 @@ func (s *State) validateDeployments(plan Plan) ([]TargetProgress, error) {
 }
 
 func (s PlacementState) canRestart(deployment Deployment) bool {
-	return s.IssuedOrdinal < math.MaxUint64 && deployment.Revision == s.LastHealthy &&
+	return deployment.RestartOrdinal > 0 && deployment.Revision == s.LastHealthy &&
 		len(s.Targets) == len(deployment.Targets) && !slices.ContainsFunc(deployment.Targets, func(target Target) bool {
-		return s.Targets[target.Ref.TargetID].Serving != deployment.Revision
+		current := s.Targets[target.Ref.TargetID]
+		return current.Serving != deployment.Revision || deployment.RestartOrdinal <= current.AppliedOrdinal
 	})
 }
 
@@ -282,6 +288,6 @@ func clonePlan(plan Plan) Plan {
 func samePlan(a, b Plan) bool {
 	return a.OperationID == b.OperationID && a.Generation == b.Generation && a.Fence == b.Fence &&
 		a.Rollback == b.Rollback && a.Restart == b.Restart && slices.EqualFunc(a.Deployments, b.Deployments, func(a, b Deployment) bool {
-		return a.PlacementID == b.PlacementID && a.Revision == b.Revision && slices.Equal(a.Targets, b.Targets)
+		return a.PlacementID == b.PlacementID && a.Revision == b.Revision && a.RestartOrdinal == b.RestartOrdinal && slices.Equal(a.Targets, b.Targets)
 	})
 }

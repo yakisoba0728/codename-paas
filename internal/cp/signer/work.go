@@ -78,6 +78,7 @@ type WorkApproval struct {
 	InputDigest     work.Digest
 	RuntimeAction   work.ActionKind
 	CredentialID    work.ID
+	RestartOrdinal  uint64
 }
 
 type SystemEvidence struct {
@@ -335,7 +336,8 @@ func approvedInput(a WorkApproval, effect DesiredEffect, p Proposal, node trust.
 	if err != nil {
 		return workcodec.SignerInput{}, err
 	}
-	if input.Action != a.RuntimeAction || input.Digest != a.InputDigest || !a.allowsBuild(input) {
+	if input.Action != a.RuntimeAction || input.Digest != a.InputDigest || !a.allowsBuild(input) ||
+		!a.allowsRestart(input.RestartOrdinal()) {
 		return workcodec.SignerInput{}, trust.ErrDenied
 	}
 	if d, ok := input.DeliveryTarget(); ok {
@@ -345,6 +347,13 @@ func approvedInput(a WorkApproval, effect DesiredEffect, p Proposal, node trust.
 		}
 	}
 	return input, nil
+}
+
+func (a WorkApproval) allowsRestart(ordinal uint64) bool {
+	if a.Operation.Operation.Action != "planAppRestart" {
+		return true
+	}
+	return a.RuntimeAction == work.ActionEnsureRevision && a.RestartOrdinal != 0 && ordinal == a.RestartOrdinal
 }
 
 func (a WorkApproval) allowsBuild(input workcodec.SignerInput) bool {

@@ -135,6 +135,16 @@ func (c *deploymentCheck) LockStep(ctx context.Context, transaction ports.Tenant
 	}
 	var stored storedDeployment
 	switch {
+	case row.Action == string(deploy.RestartAction) && row.AppliedReview && c.stage == deploy.Restart:
+		var reviews []deploy.RestartReview
+		if json.Unmarshal(row.SanitizedDiff, &reviews) != nil || len(reviews) != 1 {
+			return deploy.StepBoundary{}, errcode.PLATFORM001
+		}
+		approved, err := reviews[0].Step(fence.Key.Step)
+		if err != nil {
+			return deploy.StepBoundary{}, err
+		}
+		stored.Review.Steps = []deploy.RatedStep{approved}
 	case row.ReleaseID.Valid && (row.Action == string(deploy.Action) || row.Action == string(deploy.ScaleAction)):
 		var reviews []storedDeployment
 		if json.Unmarshal(row.SanitizedDiff, &reviews) != nil || len(reviews) != 1 {

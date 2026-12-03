@@ -91,7 +91,23 @@ func validDockerScope(input ResolvedPlacement) bool {
 }
 
 func (p DockerPlacement) StopBeforeStart() bool {
-	return p.Availability == "singleton" || p.Availability == "stateful" || p.FixedPort != 0 || len(p.Volumes) != 0
+	return RestartInterruption(p.Availability, p.FixedPort != 0, len(p.Volumes) != 0) != ""
+}
+
+// RestartInterruption is shared by plan review and the runtime replacement order.
+func RestartInterruption(availability string, fixedPort, volume bool) string {
+	switch {
+	case availability == "singleton":
+		return "singleton"
+	case availability == "stateful":
+		return "stateful"
+	case fixedPort:
+		return "fixed-port"
+	case volume:
+		return "single-writer-volume"
+	default:
+		return ""
+	}
 }
 
 func validDockerWorkload(input ResolvedPlacement) bool {
