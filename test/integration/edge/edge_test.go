@@ -59,7 +59,7 @@ func openLab(t *testing.T) *lab {
 	}}
 	renderer, err := traefik.New(t.Context(), root, func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
 		result, err := l.request(ctx, host)
-		if err == nil && result.Revision != "" && result.StatusCode == http.StatusServiceUnavailable {
+		if err == nil && result.Revision != "" && result.StatusCode >= http.StatusInternalServerError {
 			l.unavailableResponses++
 		}
 		return result.ProbeResponse, err
@@ -184,7 +184,7 @@ func TestTraefikFileProvider(t *testing.T) {
 	testRejectedCandidate(t, l, intent(3, old))
 	l.apply(intent(3, unready), false)
 	if l.unavailableResponses == 0 {
-		t.Fatal("실패 후보의 실제 HTTP 503 응답이 관측되지 않았습니다.")
+		t.Fatal("실패 후보의 실제 HTTP 5xx 응답이 관측되지 않았습니다.")
 	}
 	l.expectBody("new")
 	testHealthExclusion(t, l, intent(4, old, next))

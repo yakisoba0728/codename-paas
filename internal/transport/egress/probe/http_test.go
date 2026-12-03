@@ -171,3 +171,16 @@ func TestLocalTraefikRevisionUsesProviderState(t *testing.T) {
 		t.Fatalf("non-loopback status endpoint = %v", err)
 	}
 }
+
+func TestTraefikRouteRejectsProviderChangeDuringHTTP200(t *testing.T) {
+	loaded := "previous"
+	status, revision, err := TraefikRoute(func() (string, error) {
+		return loaded, nil
+	}, func() (int, error) {
+		loaded = "candidate"
+		return http.StatusOK, nil
+	})
+	if err != nil || status != http.StatusOK || revision != "" {
+		t.Fatalf("old HTTP response was attributed to the candidate revision: %d %q %v", status, revision, err)
+	}
+}
