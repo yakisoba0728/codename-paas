@@ -9,7 +9,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
-	"syscall"
 	"testing"
 	"time"
 
@@ -18,6 +17,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
@@ -57,7 +57,7 @@ func TestGitHubWebhookVerifyPeer(t *testing.T) {
 	}()
 	peer, err := strconv.ParseUint(value, 10, 32)
 	require(t, err)
-	ctx, cancel := signal.NotifyContext(t.Context(), syscall.SIGTERM, syscall.SIGINT)
+	ctx, cancel := signal.NotifyContext(t.Context(), testkit.TerminationSignal, os.Interrupt)
 	defer cancel()
 	webhooks := supply.Webhooks{Secret: func(_ context.Context, org, version ports.ID) (secretvalue.Value, error) {
 		if org.String() != os.Getenv("CN_R4D_VERIFY_ORG") || version.String() != os.Getenv("CN_R4D_VERIFY_VERSION") {
