@@ -34,8 +34,11 @@ func (tx *tenantTx) beginMaterialAttempt(ctx context.Context, material *ports.Ap
 	if err != nil {
 		return err
 	}
+	if previous < 0 {
+		return errcode.SECRET001
+	}
 	if !started.IsZero() {
-		at := providerRetryAt(material.Version.Purpose, started, unsignedCounter(previous))
+		at := providerRetryAt(material.Version.Purpose, started, uint32(previous))
 		if !now.Before(material.ExpiresAt) || at.IsZero() || !at.Before(material.ExpiresAt) {
 			return ports.ProviderMaterialConflict{}
 		}
