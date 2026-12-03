@@ -36,7 +36,10 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 		_, _ = fmt.Fprintln(output, err)
 		return 2
 	}
+	return runRole(ctx, output, role)
+}
 
+func runRole(ctx context.Context, output io.Writer, role string) int {
 	if role == "api" {
 		return runAPI(ctx, output)
 	}

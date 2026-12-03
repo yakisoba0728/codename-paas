@@ -202,9 +202,7 @@ func (store *Store) ProposeDockerStep(ctx context.Context, ref ports.ApprovedSte
 		if err != nil {
 			return err
 		}
-		if !step.LeaseLive || step.CompletedAt.Valid || !step.LeaseHolder.Valid || step.LeaseHolder.Bytes != key.HolderID ||
-			unsignedStepNumber(step.Attempt) != fence.Attempt || unsignedCounter(step.LeaseFence) != uint64(fence.Token) ||
-			!step.LeaseExpiresAt.Time.Equal(fence.ExpiresAt) || !bytes.Equal(step.WorkDigest, fence.WorkDigest[:]) {
+		if !matchesDockerStepLease(step, fence) {
 			return ErrFenceLost
 		}
 		source, err := loadDockerStep(ctx, tx, key)
@@ -228,4 +226,10 @@ func (store *Store) ProposeDockerStep(ctx context.Context, ref ports.ApprovedSte
 		}
 		return store.insertDockerIntent(ctx, tx, fence, source, raw)
 	})
+}
+
+func matchesDockerStepLease(step sqlgen.LockStepRow, fence ports.LeaseFence) bool {
+	return step.LeaseLive && !step.CompletedAt.Valid && step.LeaseHolder.Valid && step.LeaseHolder.Bytes == fence.Key.HolderID &&
+		unsignedStepNumber(step.Attempt) == fence.Attempt && unsignedCounter(step.LeaseFence) == uint64(fence.Token) &&
+		step.LeaseExpiresAt.Time.Equal(fence.ExpiresAt) && bytes.Equal(step.WorkDigest, fence.WorkDigest[:])
 }
