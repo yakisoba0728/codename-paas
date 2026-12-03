@@ -1,0 +1,9 @@
+# tool-release|name|version|platform|official URL|SHA-256|archive member or - for a standalone binary
+tool-release|goose|v3.30.2|linux-amd64|https://github.com/pressly/goose/releases/download/v3.30.2/goose_linux_x86_64|82d5818c1f33a28396822ce6bbaa18d05ee1c4591ed4b2257a2395743f2d12b5|-
+tool-release|goose|v3.30.2|linux-arm64|https://github.com/pressly/goose/releases/download/v3.30.2/goose_linux_arm64|405956e6af9cfc4d585423eadccdce74c337b51d632986c83bbeeb763d235730|-
+tool-release|gosec|v2.30.0|linux-amd64|https://github.com/securego/gosec/releases/download/v2.30.0/gosec_2.30.0_linux_amd64.tar.gz|3fcce2c4e802ff4169217874602a7df355e9a37bcb6ffaa34b08f3d5f336cdfb|gosec
+tool-release|gosec|v2.30.0|linux-arm64|https://github.com/securego/gosec/releases/download/v2.30.0/gosec_2.30.0_linux_arm64.tar.gz|0867994920453070a5d6a713e35921a3058473e5c3bf777fdd5a2d6f95313fda|gosec
+tool-release|oasdiff|v1.41.0|linux-amd64|https://github.com/oasdiff/oasdiff/releases/download/v1.41.0/oasdiff_1.41.0_linux_amd64.tar.gz|96365453163118e6503eb71742643d9ee67f91aedbaadd1a1ce9c6213e3b71c7|oasdiff
+tool-release|oasdiff|v1.41.0|linux-arm64|https://github.com/oasdiff/oasdiff/releases/download/v1.41.0/oasdiff_1.41.0_linux_arm64.tar.gz|8d4b8ddd467440885675db918e229ab8db330111c6428eb864e7eb766a7f4071|oasdiff
+tool-release|syft|v1.57.2|linux-amd64|https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_amd64.tar.gz|ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b|syft
+tool-release|syft|v1.57.2|linux-arm64|https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_arm64.tar.gz|8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6|syft

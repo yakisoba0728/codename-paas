@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname -- "$0")/.."
+
+mode=${1:?check 또는 write를 지정하세요.}
+blueprint=${2:-}
+manifest=api/blueprint.sha256
+openapi=api/openapi
+fixture=test/contract/testdata/agent-preimages.json
+
+pin() {
+    local hash
+    hash=$(sha256sum < "$1") || return 1
+    printf '%s  %s\n' "${hash%% *}" "$2"
+}
+
+pins() {
+    local root=$1 proto=$2 file
+    for file in openapi.yaml redocly.yml .redocly.lint-ignore.yaml oasdiff-severity.txt; do
+        pin "$root/$file" "$openapi/$file" || return 1
+    done
+    shift 2
+    pin "$1" "$openapi/codegen-server.yaml" || return 1
+    pin "$2" "$openapi/codegen-client.yaml" || return 1
+    pin "$3" "$fixture" || return 1
+    (
+        cd "$proto" || exit 1
+        find . -type f -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' file; do
+            pin "$file" "api/proto/${file#./}" || exit 1
+        done
+    )
+}
+
+case "$mode" in
+    write)
+        contents=$(pins "$openapi" api/proto "$openapi/codegen-server.yaml" "$openapi/codegen-client.yaml" "$fixture")
+        printf '%s\n' "$contents" > "$manifest"
+        ;;
+    check)
+        if [[ -n $blueprint ]]; then
+            contents=$(pins "$blueprint" "$blueprint/proto" "$blueprint/oapi-server.yml" \
+                "$blueprint/oapi-client.yml" "$blueprint/verification/agent-preimages.json")
+            if ! diff -u -- "$manifest" - <<< "$contents"; then
+                printf 'API 청사진이 이관 뒤에 갱신됨(재이관 필요)\n' >&2
+                exit 3
+            fi
+        fi
+        if ! pins "$openapi" api/proto "$openapi/codegen-server.yaml" "$openapi/codegen-client.yaml" "$fixture" |
+            diff -u -- "$manifest" -; then
+            printf 'API 이관본이 커밋된 핀과 다릅니다.\n' >&2
+            exit 1
+        fi
+        ;;
+    *) printf '알 수 없는 API 핀 검사 방식 %s\n' "$mode" >&2; exit 2 ;;
+esac
