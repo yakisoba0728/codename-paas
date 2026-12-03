@@ -351,11 +351,9 @@ func (f *fixture) kill(t *testing.T) {
 	config := filepath.Join(t.TempDir(), f.kind)
 	must(t, os.WriteFile(config, []byte(f.dsns["worker"]), 0600))
 	path := privateTestExecutable(t)
-	dir, err := os.Getwd()
-	must(t, err)
 	args := []string{"-test.run=^TestCrashedConsumerChild$", "-queue-child-config=" + config}
 	child, err := execargv.Approve(execargv.Policy{
-		Path: path, Directory: dir, Timeout: 30 * time.Second, MaxOutput: 8192,
+		Path: path, Directory: filepath.Dir(path), Timeout: 30 * time.Second, MaxOutput: 8192,
 		AllowArgs: func(v []string) bool { return len(v) == 2 && v[0] == args[0] && v[1] == args[1] },
 	})
 	must(t, err)
@@ -441,7 +439,10 @@ func privateTestExecutable(t *testing.T) string {
 	input, err := os.Open(source)
 	must(t, err)
 	defer func() { _ = input.Close() }()
-	path := filepath.Join(t.TempDir(), "queue.test")
+	dir, err := os.MkdirTemp("", "cn-queue-crash-")
+	must(t, err)
+	t.Cleanup(func() { must(t, os.RemoveAll(dir)) })
+	path := filepath.Join(dir, "queue.test")
 	output, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0700)
 	must(t, err)
 	_, copyErr := io.Copy(output, input)

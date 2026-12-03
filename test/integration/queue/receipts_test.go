@@ -191,10 +191,11 @@ func (f *fixture) pruneInbox(t *testing.T, op ports.OperationID, pub ed25519.Pub
 		SET received_at=now()-interval '2 days', processed_at=now()-interval '25 hours'
 		WHERE org_id=$1 AND processed_at IS NOT NULL`, orgA.String())
 	exec(t, f.ctx, f.admin, `INSERT INTO receipt_inbox (org_id,frame,received_at,processed_at)
-		SELECT $1::uuid,'old'::bytea,now()-interval '2 days',now()-interval '25 hours' FROM generate_series(1,59)
-		UNION ALL VALUES ($1,'recent',now()-interval '23 hours',now()-interval '23 hours'),
+		SELECT $1,'old',now()-interval '2 days',now()-interval '25 hours' FROM generate_series(1,59)`, orgA.String())
+	exec(t, f.ctx, f.admin, `INSERT INTO receipt_inbox (org_id,frame,received_at,processed_at)
+		VALUES ($1,'recent',now()-interval '23 hours',now()-interval '23 hours'),
 		                 ($1,'pending',now()-interval '2 days',NULL),
-		                 ($2::uuid,'other organization',now()-interval '2 days',now()-interval '25 hours')`,
+		                 ($2,'other organization',now()-interval '2 days',now()-interval '25 hours')`,
 		orgA.String(), orgB.String())
 
 	for _, want := range []int64{64, 1, 0} {
