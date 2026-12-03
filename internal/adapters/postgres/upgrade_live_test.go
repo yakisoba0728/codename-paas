@@ -146,3 +146,55 @@ func inRevocationTx(ctx context.Context, api *Store, identities *IdentityStore, 
 		return fn(rows.(*identityRows))
 	})
 }
+
+// R6DRO-001: the recovery role commits the fence and its audit event only
+// after record accepts the transaction ID, and pg_xact_status reads the
+// outcome back: in progress while open, aborted when record refuses or when
+// the ID lies past this cluster's history, and committed otherwise.
+func TestUPF11FenceTransactionStatus(t *testing.T) {
+	ctx, recovery := openFixture(t, Recovery)
+	_, observer := openFixture(t, Recovery)
+	_, api := openFixture(t, API)
+	admin, err := pgx.Connect(ctx, fixtureDSN(t, "test_admin"))
+	requireOK(t, err)
+	installation, attempt := scopeA.Ref().InstallationID, work.ID{0xfe, 1}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, err := admin.Exec(cleanup, "UPDATE codename.installations SET upgrade_failed_locked=false WHERE id=$1", postgresID(installation))
+		requireOK(t, err)
+		_, err = admin.Exec(cleanup, "DELETE FROM codename.installation_audit WHERE request_id=$1", postgresID(attempt))
+		requireOK(t, err)
+		requireOK(t, admin.Close(cleanup))
+	})
+	status := func(xact uint64) string {
+		t.Helper()
+		got, err := observer.UpgradeTransaction(ctx, xact)
+		requireOK(t, err)
+		return got
+	}
+	begin := func(record func(uint64) error) error {
+		return recovery.SetUpgradeFence(ctx, installation, attempt, "upgrade", "v1.1.0", "backup", false, true, true, record)
+	}
+	refused := errors.New("the attempt record was not written")
+	var open, committed uint64
+	err = begin(func(xact uint64) error {
+		open = xact
+		if got := status(xact); got != "in progress" {
+			t.Errorf("open fence transaction reads %q", got)
+		}
+		return refused
+	})
+	if locked, lookup := recovery.UpgradeLocked(ctx, installation); !errors.Is(err, refused) || lookup != nil || locked {
+		t.Fatalf("a refused record committed the fence: %v, %v, locked %v", err, lookup, locked)
+	}
+	requireOK(t, begin(func(xact uint64) error { committed = xact; return nil }))
+	for xact, want := range map[uint64]string{open: "aborted", committed: "committed", committed + 1<<32: "aborted"} {
+		if got := status(xact); got != want {
+			t.Errorf("transaction %d reads %q, want %q", xact, got, want)
+		}
+	}
+	if _, err := api.UpgradeTransaction(ctx, committed); !errors.Is(err, ErrUpgradeFence) {
+		t.Errorf("the API role read a fence transaction: %v", err)
+	}
+}
