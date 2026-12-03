@@ -37,7 +37,7 @@ type ReleaseView interface {
 }
 
 type Host interface {
-	Step(context.Context, string) error
+	Step(context.Context, string, string) error
 	ActiveDigest() ([sha256.Size]byte, error)
 	Activate([]byte) error
 	Load() (Journal, error)
@@ -103,10 +103,10 @@ func (c Coordinator) Apply(ctx context.Context, view ReleaseView, automatic bool
 	}
 	candidate, err := view.Download(ctx, latest.Version, nil)
 	if err != nil {
-		return RecordRejection(ctx, c.Fence, latest.Version, "verification", err)
+		return c.Reject(ctx, latest.Version, "verification", err)
 	}
-	if err := c.Host.Step(ctx, "preflight"); err != nil {
-		return RecordRejection(ctx, c.Fence, latest.Version, "preflight", fmt.Errorf("preflight: %w", err))
+	if err := c.Host.Step(ctx, "preflight", latest.Version); err != nil {
+		return c.Reject(ctx, latest.Version, "preflight", fmt.Errorf("preflight: %w", err))
 	}
 	return c.transition(ctx, view, journal, latest, candidate, active)
 }
@@ -125,19 +125,19 @@ func (c Coordinator) transition(ctx context.Context, view ReleaseView, previous 
 		// The commit outcome may be unknown. The pending record requires local reconciliation.
 		return err
 	}
-	if err := c.Host.Step(ctx, "backup"); err != nil {
+	if err := c.Host.Step(ctx, "backup", latest.Version); err != nil {
 		return c.finalize(ctx, event, Failed, "backup", false, previous, err)
 	}
 	if _, err := view.Digest(latest.Version); err != nil {
 		return c.finalize(ctx, event, Failed, "verification", false, previous, err)
 	}
-	if err := c.Host.Step(ctx, "expand"); err != nil {
+	if err := c.Host.Step(ctx, "expand", latest.Version); err != nil {
 		return c.finalize(ctx, event, Failed, "expand", true, pending, err)
 	}
 	if _, err := view.Digest(latest.Version); err != nil {
 		return c.finalize(ctx, event, Failed, "verification", true, pending, err)
 	}
-	step, err := c.switchBinary(ctx, candidate)
+	step, err := c.switchBinary(ctx, candidate, latest.Version)
 	if err != nil {
 		return c.rollbackFailure(ctx, view, event, pending, step, err)
 	}
@@ -145,11 +145,11 @@ func (c Coordinator) transition(ctx context.Context, view ReleaseView, previous 
 	return c.finalize(ctx, event, Succeeded, "health", false, next, nil)
 }
 
-func (c Coordinator) switchBinary(ctx context.Context, binary []byte) (string, error) {
+func (c Coordinator) switchBinary(ctx context.Context, binary []byte, version string) (string, error) {
 	if err := c.Host.Activate(binary); err != nil {
 		return "activate", err
 	}
-	return "health", c.Host.Step(ctx, "health")
+	return "health", c.Host.Step(ctx, "health", version)
 }
 
 func (c Coordinator) rollbackFailure(ctx context.Context, view ReleaseView, audit Audit, j Journal, phase string, cause error) error {
@@ -157,7 +157,7 @@ func (c Coordinator) rollbackFailure(ctx context.Context, view ReleaseView, audi
 	defer cancel()
 	binary, rollbackErr := c.rollbackCandidate(recovery, view, j)
 	if rollbackErr == nil {
-		_, rollbackErr = c.switchBinary(recovery, binary)
+		_, rollbackErr = c.switchBinary(recovery, binary, j.Prior)
 	}
 	if rollbackErr != nil {
 		return c.finalize(recovery, audit, Failed, phase, true, j, errors.Join(cause, rollbackErr))
@@ -173,7 +173,17 @@ func (c Coordinator) rollbackCandidate(ctx context.Context, view ReleaseView, j 
 	if err != nil || digest != j.PriorDigest {
 		return nil, errors.Join(update.ErrPolicy, err)
 	}
-	return view.Download(ctx, j.Prior, nil)
+	binary, err := view.Download(ctx, j.Prior, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !c.Now().Before(j.CompatibleUntil) {
+		return nil, ErrCompatibility
+	}
+	if _, err := view.Digest(j.Prior); err != nil {
+		return nil, err
+	}
+	return binary, nil
 }
 
 func (c Coordinator) Revert(ctx context.Context, view ReleaseView) error {
@@ -187,7 +197,7 @@ func (c Coordinator) Revert(ctx context.Context, view ReleaseView) error {
 	}
 	binary, err := c.rollbackCandidate(ctx, view, journal)
 	if err != nil {
-		return RecordRejection(ctx, c.Fence, journal.Prior, "revert-verification", err)
+		return c.Reject(ctx, journal.Prior, "revert-verification", err)
 	}
 	attempt, err := (id.Random{}).New()
 	if err != nil {
@@ -197,7 +207,7 @@ func (c Coordinator) Revert(ctx context.Context, view ReleaseView) error {
 	if err := c.Fence.Begin(ctx, event, locked); err != nil {
 		return err
 	}
-	if _, err := c.switchBinary(ctx, binary); err != nil {
+	if _, err := c.switchBinary(ctx, binary, journal.Prior); err != nil {
 		return c.finalize(ctx, event, Failed, "revert", true, journal, err)
 	}
 	return c.finalize(ctx, event, RolledBack, "revert", false, Journal{Current: journal.Prior}, nil)
@@ -213,12 +223,12 @@ func (c Coordinator) finalize(ctx context.Context, audit Audit, action, stage st
 	return errors.Join(cause, c.Host.Save(state))
 }
 
-func RecordRejection(ctx context.Context, fence Fence, version, stage string, cause error) error {
+func (c Coordinator) Reject(ctx context.Context, version, stage string, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	attempt, err := (id.Random{}).New()
 	if err != nil {
 		return errors.Join(cause, err)
 	}
-	return errors.Join(cause, fence.Reject(ctx, Audit{ID: attempt, Action: Failed, Version: version, Stage: stage}))
+	return errors.Join(cause, c.Fence.Reject(ctx, Audit{ID: attempt, Action: Failed, Version: version, Stage: stage}))
 }

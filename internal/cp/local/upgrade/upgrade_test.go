@@ -38,7 +38,7 @@ func (t *trial) collect(event string) error {
 	return nil
 }
 
-func (t *trial) Step(_ context.Context, event string) error { return t.collect(event) }
+func (t *trial) Step(_ context.Context, event, _ string) error { return t.collect(event) }
 func (t *trial) ActiveDigest() ([sha256.Size]byte, error) {
 	return sha256.Sum256([]byte(t.active)), nil
 }

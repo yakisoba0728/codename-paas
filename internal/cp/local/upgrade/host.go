@@ -53,7 +53,7 @@ func NewSystemHost(cfg Config) (SystemHost, error) {
 	hook, err := execargv.Approve(execargv.Policy{
 		Path: cfg.Hook, Directory: "/", Timeout: 30 * time.Minute, MaxOutput: 1 << 20,
 		AllowArgs: func(args []string) bool {
-			return len(args) == 1 && slices.Contains([]string{"preflight", "backup", "expand", "health"}, args[0])
+			return len(args) == 2 && update.ValidVersion(args[1]) && slices.Contains([]string{"preflight", "backup", "expand", "health"}, args[0])
 		},
 	})
 	if err != nil {
@@ -72,13 +72,13 @@ func NewSystemHost(cfg Config) (SystemHost, error) {
 	}, nil
 }
 
-func (h SystemHost) Step(ctx context.Context, step string) error {
+func (h SystemHost) Step(ctx context.Context, step, version string) error {
 	if step == "health" {
 		if _, err := h.restart.Run(ctx, nil, serverUnits...); err != nil {
 			return err
 		}
 	}
-	_, err := h.hook.Run(ctx, nil, step)
+	_, err := h.hook.Run(ctx, nil, step, version)
 	return err
 }
 

@@ -299,6 +299,9 @@ func (r *identityRows) ConsumeBootstrapToken(ctx context.Context, mac work.Diges
 }
 
 func (r *identityRows) InsertLoginChallenge(ctx context.Context, challenge identity.LoginChallenge) error {
+	if err := requireUpgradeWrites(ctx, r.q, r.owner.installation); err != nil {
+		return err
+	}
 	challengeID := work.ID(challenge.ID)
 	purpose := "login"
 	var packet []byte

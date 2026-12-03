@@ -225,8 +225,11 @@ class Suite:
 
 
 COMPONENTS = (
-    ("upgrade-rehearsal", ("TestUPF09", "TestUPF10", "TestUPF11"),
-     ("./internal/platform/update", "./internal/cp/local/upgrade")),
+    ("upgrade-rehearsal", ("TestUPF09RootRotationQuorums", "TestUPF09PinsAndSignatures",
+                           "TestMetadataRollbackAndFreeze", "TestUPF09AgentNeverActivatesRejectedCandidate",
+                           "TestUPF10AutoDelay", "TestUPF10CandidateObservation", "TestUPF11Transition",
+                           "TestUPF11CompatibilityRevert", "TestUPF11PreflightRejectionIsAuditedWithoutLock"),
+     ("./internal/platform/update", "./internal/agent/executor", "./internal/cp/local/upgrade")),
     ("upgrade-queue-dind", ("TestUPINV06UpgradeRetainsAcceptedWork",), ("./test/integration/queue",)),
     ("postgres", ("TestPostgres_Bundle",), ("./internal/testkit",)),
     ("identity", ("TestBootstrapLocalOneUseAndAuditRollback", "TestSessionRotationExpiryAndRecoveryRevocation",
@@ -303,6 +306,11 @@ def main(evidence):
                 "binary_digests": suite.artifacts, "checks": suite.results, "scenarios": records,
                 "vm_install_p90": suite.results.get("vm-install", {"status": "unrun"}),
             })
+            status_rows = ["scenario\tstatus\tchecks\tskip_reason"]
+            for key, record in records.items():
+                reason = record["dependency"] if record["status"] == "skipped" else ""
+                status_rows.append("\t".join((key, record["status"], ",".join(record["checks"]), reason)))
+            (evidence / "scenario-status.tsv").write_text("\n".join(status_rows) + "\n", encoding="utf-8")
             for key, record in records.items():
                 parts = ", ".join(f'{part}={suite.results.get(part, {}).get("status", "unrun")}' for part in record["checks"])
                 gates = ", ".join(record["missing_opt_ins"])

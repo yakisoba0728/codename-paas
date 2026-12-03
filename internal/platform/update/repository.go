@@ -135,10 +135,11 @@ func (r Repository) refresh(ctx context.Context, client *updater.Updater, store 
 	if err != nil {
 		return nil, err
 	}
-	if _, err := v.Digest(v.latest.Version); err != nil {
+	digest, err := v.Digest(v.latest.Version)
+	if err != nil {
 		return nil, err
 	}
-	if err := store.acceptRelease(v.latest); err != nil {
+	if err := store.acceptRelease(releaseFloor{v.latest, digest}); err != nil {
 		return nil, err
 	}
 	return v, nil

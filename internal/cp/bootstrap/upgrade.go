@@ -129,16 +129,16 @@ func runHostTransition(ctx context.Context, cfg local.Config, repo update.Reposi
 		return err
 	}
 	defer store.Close()
-	fence := upgradeFence{store, installation}
+	run := local.Coordinator{Fence: upgradeFence{store, installation}, Now: time.Now, AutoEnabled: cfg.Auto}
 	view, err := repo.Open(ctx)
 	if err != nil {
-		return local.RecordRejection(ctx, fence, "", "verification", err)
+		return run.Reject(ctx, "", "verification", err)
 	}
 	host, err := local.NewSystemHost(cfg)
 	if err != nil {
-		return local.RecordRejection(ctx, fence, view.Latest().Version, "preflight", err)
+		return run.Reject(ctx, view.Latest().Version, "preflight", err)
 	}
-	run := local.Coordinator{Host: host, Fence: fence, Now: time.Now, AutoEnabled: cfg.Auto}
+	run.Host = host
 	if revert {
 		return run.Revert(ctx, view)
 	}

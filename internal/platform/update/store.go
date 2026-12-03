@@ -203,25 +203,38 @@ func verifyLink(link *metadata.MetaFiles, raw []byte) error {
 	return link.VerifyLengthHashes(raw)
 }
 
-func (s metadataStore) acceptRelease(latest Release) error {
+type releaseFloor struct {
+	Release Release           `json:"release"`
+	Digest  [sha256.Size]byte `json:"sha256"`
+}
+
+func (s metadataStore) acceptRelease(observed releaseFloor) error {
 	name := filepath.Join(string(s), "release-floor.json")
 	previous, err := ReadFile(name, 4096)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if err == nil {
-		var floor Release
-		if json.Unmarshal(previous, &floor) != nil || floor.Component != latest.Component || floor.Channel != latest.Channel ||
-			CompareVersion(latest.Version, floor.Version) < 0 || CompareVersion(latest.MinSafeVersion, floor.MinSafeVersion) < 0 ||
-			(latest.Version == floor.Version && !latest.PublishedAt.Equal(floor.PublishedAt)) {
+		var floor releaseFloor
+		if json.Unmarshal(previous, &floor) != nil || !observed.follows(floor) {
 			return ErrPolicy
 		}
 	}
-	raw, err := json.Marshal(latest)
+	raw, err := json.Marshal(observed)
 	if err != nil {
 		return err
 	}
 	return WriteFile(name, raw, 0600)
+}
+
+func (candidate releaseFloor) follows(previous releaseFloor) bool {
+	next, floor := candidate.Release, previous.Release
+	if floor.Component != next.Component || floor.Channel != next.Channel ||
+		CompareVersion(next.Version, floor.Version) < 0 || CompareVersion(next.MinSafeVersion, floor.MinSafeVersion) < 0 {
+		return false
+	}
+	return next.Version != floor.Version || (candidate.Digest == previous.Digest &&
+		next.PublishedAt.Equal(floor.PublishedAt) && next.ObservedSince.Equal(floor.ObservedSince))
 }
 
 func (s metadataStore) bind(cfg Config) error {

@@ -126,7 +126,7 @@ func (h *upgradeHost) ActiveDigest() ([32]byte, error)  { return sha256.Sum256([
 func (h *upgradeHost) Activate(data []byte) error       { h.active = string(data); return nil }
 func (h *upgradeHost) Load() (upgrade.Journal, error)   { return h.journal, nil }
 func (h *upgradeHost) Save(value upgrade.Journal) error { h.journal = value; return nil }
-func (h *upgradeHost) Step(_ context.Context, step string) error {
+func (h *upgradeHost) Step(_ context.Context, step, _ string) error {
 	if step == "expand" {
 		return errInjectedDDL
 	}
