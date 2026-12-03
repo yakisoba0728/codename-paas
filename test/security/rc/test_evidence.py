@@ -17,13 +17,15 @@ spec.loader.exec_module(evidence)
 
 PACKAGE = evidence.MODULE + "/internal/fixture"
 UNRUN = "후보 커밋에서 등록한 시험이 한 번 실행되지 않음"
+BINDINGS = evidence.read_assignment(evidence.read_inventory())
+GATE = '#!/bin/sh\necho "fixture security gate $*"\nexit {}\n'
 
 
 def registry(release="v0.1"):
     """Register one fixture subtest for every binding the release requires."""
     cases = {}
     for row in evidence.read_inventory():
-        for suite, cell in sorted(evidence.required_bindings(row)):
+        for suite, cell in sorted(BINDINGS[row["advisory_id"]]):
             if evidence.released((suite, cell), release):
                 cases.setdefault(row["advisory_id"], []).append({
                     "suite": suite, "cell": cell, "required_scope": row["required_cells"], "package": PACKAGE,
@@ -69,8 +71,9 @@ class LedgerTest(unittest.TestCase):
         self.repo, self.evidence = root / "candidate", root / "evidence"
         ledger = self.repo / "test/security/rc"
         ledger.mkdir(parents=True)
-        for name in ("evidence.py", "advisories.tsv"):
+        for name in ("evidence.py", "advisories.tsv", "cells.tsv"):
             shutil.copy2(DIRECTORY / name, ledger / name)
+        (self.repo / "scripts/ci").mkdir(parents=True)
         (self.repo / "go.mod").write_text(f"module {evidence.MODULE}\n\ngo 1.22\n", encoding="utf-8")
         self.git("init", "-q")
 
@@ -78,8 +81,13 @@ class LedgerTest(unittest.TestCase):
         return subprocess.run(["git", "-C", self.repo, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
                                "-c", "commit.gpgsign=false", *args], check=True, capture_output=True, text=True).stdout.strip()
 
-    def candidate(self, cases, names=None, behavior=None, commit_tests=True):
+    def candidate(self, cases, names=None, behavior=None, commit_tests=True, gate=0, cells=None):
         (self.repo / "test/security/rc/cases.json").write_text(json.dumps(cases, ensure_ascii=False), encoding="utf-8")
+        check = self.repo / "scripts/ci/check"
+        check.write_text(GATE.format(gate), encoding="utf-8")
+        check.chmod(0o755)
+        if cells is not None:
+            (self.repo / "test/security/rc/cells.tsv").write_text(cells, encoding="utf-8")
         test = self.repo / "internal/fixture/fixture_test.go"
         test.parent.mkdir(parents=True, exist_ok=True)
         if commit_tests:
@@ -110,12 +118,14 @@ class LedgerTest(unittest.TestCase):
             self.assertEqual(len(outcome["observations"]), 1)
             self.assertTrue(outcome["candidate_digest"].startswith("sha256:"))
         self.assertEqual(list(report["candidate_digests"]), [PACKAGE])
+        self.assertEqual(report["security_gate"]["exit_code"], 0)
+        self.assertEqual(sorted(path.name for path in self.evidence.iterdir()), sorted(evidence.OUTPUTS))
         public = json.loads((self.evidence / "rc-security-public.json").read_text(encoding="utf-8"))
         self.assertEqual(set(public), {"candidate_sha", "release", "ready", "advisories"})
         self.assertEqual({key for row in public["advisories"] for key in row}, {"id", "class", "result", "tests", "out_of_release"})
         self.assertNotIn("observations", json.dumps(public))
         later = sum(len(row["out_of_release"]) for row in report["advisories"])
-        self.assertIn(f"해당 출시 범위 밖 {evidence.LATER} {later}건(통과로 세지 않음)", result.stdout)
+        self.assertIn(f"부분 관측 시험 0건, 해당 출시 범위 밖 {evidence.LATER} {later}건(둘 다 통과로 세지 않음)", result.stdout)
 
         result, report = self.check("--release", "v0.2")
         self.assertEqual(result.returncode, 1, "후속 출시의 미바인딩 셀을 통과로 셌습니다.")
@@ -167,10 +177,66 @@ class LedgerTest(unittest.TestCase):
         cases = registry()
         advisory, rows = next(iter(cases.items()))
         for change, reason in ((dict(rows[0], test="TestLedger/" + advisory + "-copy"), "권고 ID를 하위 시험 이름에 둔 Go 시험이 아님"),
-                               (dict(rows[0], cell="v0.1 UI"), "잘못된 시험 등록"),
+                               (dict(rows[0], suite="E2E-07"), "잘못된 시험 등록"),
                                (dict(rows[0], required_scope="v0.1 CP"), "설계의 필수 범위 불일치")):
             with self.subTest(reason):
                 self.candidate(dict(cases, **{advisory: [change, *rows[1:]]}), names=[])
+                result, _ = self.check()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(reason, result.stderr)
+
+    def test_failed_rerun_leaves_no_previous_results(self):
+        self.candidate(registry())
+        result, _ = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result, report = self.check("--release", "v0.0")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("지원하지 않는 출시 버전 v0.0", result.stderr)
+        self.assertIsNone(report)
+        self.assertEqual(list(self.evidence.iterdir()), [], "실패한 재실행 뒤 이전 결과가 남았습니다.")
+
+    def test_release_without_required_tests_cannot_pass(self):
+        with self.assertRaisesRegex(ValueError, "출시 v0.0의 필수 시험 0건"):
+            evidence.required(BINDINGS, "v0.0")
+        current = evidence.required(BINDINGS, "v0.1")
+        self.assertEqual(sum(len(cases) for cases, _ in current.values()), sum(map(len, registry().values())))
+
+    def test_partial_observation_is_reported_separately(self):
+        cases = registry()
+        advisory, rows = next(iter(cases.items()))
+        partial = dict(rows[0], partial="success response not observed")
+        self.candidate(dict(cases, **{advisory: [partial, *rows[1:]]}))
+        result, report = self.check()
+        self.assertEqual(result.returncode, 1, "부분 관측을 통과로 셌습니다.")
+        outcome = self.results(report)[partial["test"]]
+        self.assertEqual((outcome["status"], outcome["reason"]), ("partial", "부분 관측: success response not observed"))
+        self.assertEqual(report["incomplete"], [advisory])
+        self.assertIn("부분 관측 시험 1건", result.stdout)
+        public = json.loads((self.evidence / "rc-security-public.json").read_text(encoding="utf-8"))
+        self.assertIn({"suite": partial["suite"], "cell": partial["cell"], "package": PACKAGE, "test": partial["test"],
+                       "result": "partial"}, [test for row in public["advisories"] for test in row["tests"]])
+
+    def test_failed_security_gate_blocks_ready(self):
+        self.candidate(registry(), gate=3)
+        result, report = self.check()
+        self.assertEqual(result.returncode, 1, "필수 보안 게이트 실패를 준비 완료로 판정했습니다.")
+        self.assertFalse(report["ready"])
+        self.assertEqual(report["security_gate"]["exit_code"], 3)
+        self.assertIn("필수 보안 게이트 실패(scripts/ci/check sec 종료 코드 3)", report["reasons"])
+        self.assertIn("fixture security gate sec", (self.evidence / "rc-security-gate.log").read_text(encoding="utf-8"))
+
+    def test_cells_are_bound_only_to_their_assigned_suites(self):
+        self.assertIn(("UI-12", "v0.1 CP"), BINDINGS["GHSA-mw6q-2hmg-mhxv"])
+        self.assertNotIn(("UI-12", "v0.1 런타임"), BINDINGS["GHSA-mw6q-2hmg-mhxv"])
+        self.assertEqual({cell for suite, cell in BINDINGS["GHSA-h67g-mpq5-6ph5"] if suite == "E2E-07"}, {"v0.4 프리뷰"})
+        self.assertEqual({cell for suite, cell in BINDINGS["GHSA-gjqq-6r35-w3r8"] if suite == "UP-F-02"}, {"v0.1 CP", "v0.1 런타임"})
+        cells = (DIRECTORY / "cells.tsv").read_text(encoding="utf-8")
+        web = "GHSA-h52r-jxv9-9vhf\tv0.2 웹\tUI-12\n"
+        for change, reason in ((cells.replace(web, ""), "원장의 연결 시험군·필수 셀과 다른 셀 배정 GHSA-h52r-jxv9-9vhf"),
+                               (cells.replace(web, web.replace("UI-12", "UI-12·CT-POL-01")), "원장의 연결 시험군·필수 셀과 다른 셀 배정"),
+                               (cells + web.replace("v0.2", "v0.3"), "원장에 없는 셀 배정")):
+            with self.subTest(reason):
+                self.candidate(registry(), cells=change)
                 result, _ = self.check()
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(reason, result.stderr)

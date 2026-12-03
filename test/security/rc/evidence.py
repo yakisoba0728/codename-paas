@@ -18,6 +18,10 @@ REPO = DIRECTORY.parents[2]
 INVENTORY_SHA = "36ed680320d0fc1916f703340f3af52378b72d8f6c2d9da396bdf8da56f4694f"
 MODULE = "github.com/codename-dev/codename"
 BUILD_TAGS = {"e2e", "integration"}
+# Public releases of final/06-quality-release.md §1.5; the ledger starts at Alpha v0.1 (06:723).
+RELEASES = ("v0.1", "v0.2", "v0.3", "v0.4", "v0.5", "v0.6", "v0.7", "v0.8", "1.0")
+SECURITY_GATE = ("scripts/ci/check", "sec")
+OUTPUTS = ("rc-security.json", "rc-security-public.json", "rc-go-test", "rc-security-gate.log")
 LATER = "후속 버전(미출시) 셀"
 
 
@@ -46,11 +50,14 @@ def fingerprint(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def read_tsv(name):
+    with (DIRECTORY / name).open(encoding="utf-8", newline="") as source:
+        return list(csv.DictReader(source, delimiter="\t"))
+
+
 def read_inventory():
-    inventory = DIRECTORY / "advisories.tsv"
-    require(fingerprint(inventory) == INVENTORY_SHA, "Critical 권고 인벤토리 SHA-256 불일치")
-    with inventory.open(encoding="utf-8", newline="") as source:
-        rows = list(csv.DictReader(source, delimiter="\t"))
+    require(fingerprint(DIRECTORY / "advisories.tsv") == INVENTORY_SHA, "Critical 권고 인벤토리 SHA-256 불일치")
+    rows = read_tsv("advisories.tsv")
     require(len(rows) == 96 and len({row["advisory_id"] for row in rows}) == 96
             and all(all(row.values()) for row in rows), "Critical 권고 원장 항목 오류")
     return rows
@@ -71,21 +78,44 @@ def cells(scope):
     return parsed
 
 
-def required_bindings(row):
-    return {(suite, cell) for suite in row["suites"].split("·") for cell in cells(row["required_cells"])}
+def read_assignment(inventory):
+    """Return each advisory's (suite, cell) bindings from cells.tsv after matching its linked suites and cells."""
+    assigned = {}
+    for row in read_tsv("cells.tsv"):
+        key = (row["advisory_id"], row["cell"])
+        require(all(row.values()) and key not in assigned and all(row["suites"].split("·")), f"셀 시험군 배정 오류 {key}")
+        assigned[key] = row["suites"].split("·")
+    bindings = {}
+    for row in inventory:
+        scope = cells(row["required_cells"])
+        pairs = {(suite, cell) for cell in scope for suite in assigned.pop((row["advisory_id"], cell), [])}
+        require({cell for _, cell in pairs} == set(scope) and {suite for suite, _ in pairs} == set(row["suites"].split("·")),
+                f"원장의 연결 시험군·필수 셀과 다른 셀 배정 {row['advisory_id']}")
+        bindings[row["advisory_id"]] = pairs
+    require(not assigned, f"원장에 없는 셀 배정 {sorted(assigned)}")
+    return bindings
 
 
 def released(binding, release):
     return version(binding[1].split(" ", 1)[0]) <= version(release)
 
 
-def registered(row, candidate):
-    advisory, required = row["advisory_id"], required_bindings(row)
+def required(bindings, release):
+    """Split bindings into the release's required set and later cells. A release without required tests cannot pass."""
+    split = {advisory: ({binding for binding in pairs if released(binding, release)},
+                        sorted(binding for binding in pairs if not released(binding, release)))
+             for advisory, pairs in bindings.items()}
+    require(any(current for current, _ in split.values()), f"출시 {release}의 필수 시험 0건")
+    return split
+
+
+def registered(row, candidate, bindings):
+    advisory = row["advisory_id"]
     require(isinstance(candidate, list), "시험 등록은 배열이어야 함")
     indexed = {}
     for case in candidate:
         key = (case["suite"], case["cell"])
-        require(key in required and key not in indexed, f"잘못된 시험 등록 {advisory} {key}")
+        require(key in bindings and key not in indexed, f"잘못된 시험 등록 {advisory} {key}")
         require(case["required_scope"] == row["required_cells"], f"설계의 필수 범위 불일치 {advisory} {key}")
         require(re.fullmatch(rf"{re.escape(MODULE)}(?:/[\w-][\w.-]*)+", case["package"], re.ASCII),
                 f"Go 패키지 경로 오류 {advisory} {key}")
@@ -94,6 +124,8 @@ def registered(row, candidate):
         tags = case.get("tags", [])
         require(isinstance(tags, list) and tags == sorted(set(tags)) and set(tags) <= BUILD_TAGS,
                 f"허용하지 않은 빌드 태그 {advisory} {key}")
+        require("partial" not in case or isinstance(case["partial"], str) and case["partial"].strip(),
+                f"부분 관측 사유 오류 {advisory} {key}")
         indexed[key] = case
     return indexed
 
@@ -114,42 +146,44 @@ def export(sha, destination):
     require(archive.returncode == 0, "후보 커밋 내보내기 실패")
 
 
-def execute(evidence, sha, cases):
-    logs = evidence / "rc-go-test"
-    if logs.exists() or logs.is_symlink():
-        shutil.rmtree(logs)
+def execute(source, scratch, staging, cases):
+    logs = staging / "rc-go-test"
     logs.mkdir()
     tests = {}
     for case in cases:
         tests.setdefault(group(case), set()).add(case["test"].split("/", 1)[0])
-    if not tests:
-        return {}
     probe = go(["env", "GOVERSION", "GOOS", "GOARCH"], REPO, capture_output=True, text=True)
     require(probe.returncode == 0, "Go 도구 정보를 읽지 못함")
     toolchain = dict(zip(("go", "os", "arch"), probe.stdout.split()))
     runs = {}
-    with tempfile.TemporaryDirectory(prefix="rc-ledger.") as scratch:
-        source = Path(scratch) / "source"
-        export(sha, source)
-        for (package, tags), names in sorted(tests.items()):
-            name = package.removeprefix(MODULE + "/").replace("/", ".") + "".join(f"+{tag}" for tag in tags)
-            binary, log = Path(scratch) / f"{name}.test", logs / f"{name}.json"
-            run = {"environment": dict(toolchain, tags=list(tags))}
-            built = go(["test", "-c", "-trimpath", "-mod=readonly", f"-tags={','.join(tags)}", "-o", str(binary), package],
-                       source, capture_output=True, text=True)
-            if built.returncode or not binary.is_file():
-                sys.stderr.write(built.stderr)
-                runs[package, tags] = dict(run, failure="후보 커밋의 시험 바이너리 빌드 실패")
-                continue
-            with log.open("wb") as output:
-                go(["tool", "test2json", "-t", "-p", package, str(binary), "-test.v=test2json", "-test.paniconexit0",
-                    "-test.timeout=10m0s", f"-test.run=^({'|'.join(sorted(names))})$"],
-                   source / package.removeprefix(MODULE + "/"), stdout=output)
-            events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-            runs[package, tags] = dict(run, candidate_digest=f"sha256:{fingerprint(binary)}", events=events,
-                                       log=f"{logs.name}/{log.name}", log_sha256=fingerprint(log),
-                                       passed=any(item["Action"] == "pass" and "Test" not in item for item in events))
+    for (package, tags), names in sorted(tests.items()):
+        name = package.removeprefix(MODULE + "/").replace("/", ".") + "".join(f"+{tag}" for tag in tags)
+        binary, log = scratch / f"{name}.test", logs / f"{name}.json"
+        run = {"environment": dict(toolchain, tags=list(tags))}
+        built = go(["test", "-c", "-trimpath", "-mod=readonly", f"-tags={','.join(tags)}", "-o", str(binary), package],
+                   source, capture_output=True, text=True)
+        if built.returncode or not binary.is_file():
+            sys.stderr.write(built.stderr)
+            runs[package, tags] = dict(run, failure="후보 커밋의 시험 바이너리 빌드 실패")
+            continue
+        with log.open("wb") as output:
+            go(["tool", "test2json", "-t", "-p", package, str(binary), "-test.v=test2json", "-test.paniconexit0",
+                "-test.timeout=10m0s", f"-test.run=^({'|'.join(sorted(names))})$"],
+               source / package.removeprefix(MODULE + "/"), stdout=output)
+        events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        runs[package, tags] = dict(run, candidate_digest=f"sha256:{fingerprint(binary)}", events=events,
+                                   log=f"{logs.name}/{log.name}", log_sha256=fingerprint(log),
+                                   passed=any(item["Action"] == "pass" and "Test" not in item for item in events))
     return runs
+
+
+def security_gate(source, staging):
+    """Run the candidate's required security gate (06 §3.1, D-066 9) on the exported commit."""
+    log = staging / "rc-security-gate.log"
+    with log.open("wb") as output:
+        status = subprocess.run([source / SECURITY_GATE[0], *SECURITY_GATE[1:]], cwd=source, stdout=output,
+                                stderr=subprocess.STDOUT, check=False).returncode
+    return {"command": " ".join(SECURITY_GATE), "exit_code": status, "log": log.name, "log_sha256": fingerprint(log)}
 
 
 def observe(case, run):
@@ -168,6 +202,8 @@ def observe(case, run):
         status, reason = "failed", "Go 패키지 통과 증거 누락"
     elif status == "passed" and not observations:
         status, reason = "failed", "직접 관측 출력 누락"
+    elif status == "passed" and "partial" in case:
+        status, reason = "partial", f"부분 관측: {case['partial']}"
     result.update(status=status, finished_at=finished["Time"], observations=observations)
     return dict(result, reason=reason) if reason else result
 
@@ -184,51 +220,75 @@ def public(report):
     }
 
 
+def clear(evidence):
+    """Remove the previous run's results so that a failed run leaves none behind."""
+    for name in OUTPUTS:
+        path = evidence / name
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        elif path.exists() or path.is_symlink():
+            path.unlink()
+
+
 def main(evidence, strict=False, release="v0.1"):
-    require(re.fullmatch(r"v?\d+\.\d+", release), f"출시 버전 형식 오류 {release}")
     evidence.mkdir(parents=True, exist_ok=True)
+    clear(evidence)
+    require(release in RELEASES, f"지원하지 않는 출시 버전 {release}")
     sha, dirty = candidate()
     inventory = read_inventory()
+    bindings = read_assignment(inventory)
+    split = required(bindings, release)
     case_file = DIRECTORY / "cases.json"
     registry = read_json(case_file)
-    require(isinstance(registry, dict) and registry.keys() <= {row["advisory_id"] for row in inventory},
-            "등록된 권고 ID가 원장에 없음")
+    require(isinstance(registry, dict) and registry.keys() <= bindings.keys(), "등록된 권고 ID가 원장에 없음")
     plans = []
     for row in inventory:
-        required = required_bindings(row)
-        current = {binding for binding in required if released(binding, release)}
-        cases = {key: case for key, case in registered(row, registry.get(row["advisory_id"], [])).items() if key in current}
-        plans.append((row, cases, current, sorted(required - current)))
-    runs = execute(evidence, sha, [case for _, cases, _, _ in plans for case in cases.values()])
-    head, changed = candidate()
-    require(head == sha, "검사 중 후보 HEAD가 바뀜")
-    dirty = dirty or changed
-    missing, incomplete = [], []
-    reasons = ["후보 작업 트리에 커밋되지 않은 변경이 있음"] if dirty else []
-    for row, cases, current, later in plans:
-        advisory = row["advisory_id"]
-        outcomes = [dict(case, result=observe(case, runs[group(case)])) for _, case in sorted(cases.items())]
-        unbound = sorted(current - cases.keys())
-        failed = [f"{case['test']} {case['result']['reason']}" for case in outcomes if case["result"]["status"] != "passed"]
-        if not cases:
-            missing.append(advisory)
-        if unbound or failed:
-            incomplete.append(advisory)
-            reasons.append(f"{advisory} " + ", ".join([f"미바인딩 {suite} {cell}" for suite, cell in unbound] + failed))
-        row.update(cases=outcomes, unbound_cases=unbound, out_of_release=later, status="unverified" if unbound or failed else "passed")
-    report = {
-        "candidate_sha": sha, "dirty": dirty, "release": release, "inventory_sha256": INVENTORY_SHA,
-        "registry_sha256": fingerprint(case_file),
-        "candidate_digests": {" ".join([package, *tags]): run["candidate_digest"]
-                              for (package, tags), run in sorted(runs.items()) if "candidate_digest" in run},
-        "ready": not dirty and not incomplete, "reasons": reasons, "missing_tests": missing,
-        "incomplete": incomplete, "advisories": inventory,
-    }
-    write_json(evidence / "rc-security.json", report)
-    write_json(evidence / "rc-security-public.json", public(report))
+        current, later = split[row["advisory_id"]]
+        cases = registered(row, registry.get(row["advisory_id"], []), bindings[row["advisory_id"]])
+        plans.append((row, {key: case for key, case in cases.items() if key in current}, current, later))
+    with tempfile.TemporaryDirectory(prefix="rc-ledger.") as scratch, \
+            tempfile.TemporaryDirectory(prefix=".rc-ledger.", dir=evidence) as staging:
+        scratch, staging = Path(scratch), Path(staging)
+        source = scratch / "source"
+        export(sha, source)
+        runs = execute(source, scratch, staging, [case for _, cases, _, _ in plans for case in cases.values()])
+        gate = security_gate(source, staging)
+        head, changed = candidate()
+        require(head == sha, "검사 중 후보 HEAD가 바뀜")
+        dirty = dirty or changed
+        missing, incomplete, partial = [], [], 0
+        reasons = ["후보 작업 트리에 커밋되지 않은 변경이 있음"] if dirty else []
+        if gate["exit_code"]:
+            reasons.append(f"필수 보안 게이트 실패({gate['command']} 종료 코드 {gate['exit_code']})")
+        for row, cases, current, later in plans:
+            advisory = row["advisory_id"]
+            outcomes = [dict(case, result=observe(case, runs[group(case)])) for _, case in sorted(cases.items())]
+            unbound = sorted(current - cases.keys())
+            failed = [f"{case['test']} {case['result']['reason']}" for case in outcomes if case["result"]["status"] != "passed"]
+            partial += sum(case["result"]["status"] == "partial" for case in outcomes)
+            if not cases:
+                missing.append(advisory)
+            if unbound or failed:
+                incomplete.append(advisory)
+                reasons.append(f"{advisory} " + ", ".join([f"미바인딩 {suite} {cell}" for suite, cell in unbound] + failed))
+            row.update(cases=outcomes, unbound_cases=unbound, out_of_release=later,
+                       status="unverified" if unbound or failed else "passed")
+        report = {
+            "candidate_sha": sha, "dirty": dirty, "release": release, "inventory_sha256": INVENTORY_SHA,
+            "assignment_sha256": fingerprint(DIRECTORY / "cells.tsv"), "registry_sha256": fingerprint(case_file),
+            "security_gate": gate,
+            "candidate_digests": {" ".join([package, *tags]): run["candidate_digest"]
+                                  for (package, tags), run in sorted(runs.items()) if "candidate_digest" in run},
+            "ready": not dirty and not gate["exit_code"] and not incomplete, "reasons": reasons, "missing_tests": missing,
+            "incomplete": incomplete, "advisories": inventory,
+        }
+        write_json(staging / "rc-security.json", report)
+        write_json(staging / "rc-security-public.json", public(report))
+        for name in OUTPUTS:
+            (staging / name).rename(evidence / name)
     later = sum(len(row["out_of_release"]) for row in inventory)
     print(f"Critical 권고 {len(inventory)}건(출시 {release}), 개별 시험 미등록 {len(missing)}건, 증거 미완료 {len(incomplete)}건, "
-          f"해당 출시 범위 밖 {LATER} {later}건(통과로 세지 않음)")
+          f"부분 관측 시험 {partial}건, 해당 출시 범위 밖 {LATER} {later}건(둘 다 통과로 세지 않음)")
     if reasons:
         print("RC 원장 미준비 사유", *reasons, sep="\n")
     return int(strict and not report["ready"])
