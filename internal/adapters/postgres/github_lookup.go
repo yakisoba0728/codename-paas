@@ -101,7 +101,7 @@ func (db *tenantTx) recordGitHubLookup(ctx context.Context, installation ports.I
 		return ports.GitHubLookupResult{}, nil
 	case err != nil:
 		return ports.GitHubLookupResult{}, databaseError("could not lock GitHub lookup", err)
-	case !head.Live || head.Fence != int64(observation.Fence):
+	case !head.Live || work.Generation(unsignedCounter(head.Fence)) != observation.Fence:
 		return ports.GitHubLookupResult{}, nil
 	}
 	if observation.NotModified && (!head.HeadSha.Valid || observation.ETag != head.Etag) {
@@ -156,5 +156,5 @@ func lookupFence(number int64, deadline pgtype.Timestamptz, etag string) ports.G
 	if !deadline.Valid {
 		return ports.GitHubLookupFence{}
 	}
-	return ports.GitHubLookupFence{Number: work.Generation(number), ExpiresAt: deadline.Time, ETag: etag}
+	return ports.GitHubLookupFence{Number: work.Generation(unsignedCounter(number)), ExpiresAt: deadline.Time, ETag: etag}
 }
