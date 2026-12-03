@@ -85,6 +85,10 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 	case "createToken":
 		flags.String("credential-ref", "", s.message("Keyring credential name", "키링 자격 이름"))
 		flags.String("kind", "", s.t("ui.token-kind"))
+		flags.String("target-kind", "", s.t("ui.enrollment-target-kind"))
+		flags.String("target-id", "", s.t("ui.enrollment-target-id"))
+		flags.StringSlice("roles", nil, s.t("ui.enrollment-roles"))
+		flags.Duration("ttl", 0, s.t("ui.enrollment-ttl"))
 		flags.String("credential-file", "", s.t("ui.write-credential-file"))
 	case "startLogin":
 		s.addSSHFlags(cmd)
@@ -314,6 +318,11 @@ func setRequestHeaders(cmd *cobra.Command, op operation, input *request, params 
 }
 
 func readOperationBody(cmd *cobra.Command, op operation, input *request) error {
+	if op.ID == "createToken" {
+		body, err := tokenInput(cmd)
+		input.body = body
+		return err
+	}
 	if op.ID == "releaseAgentQuarantine" && cmd.Flags().Changed("incident-id") {
 		if cmd.Flags().Changed("request-file") || cmd.Flags().Changed("from-stdin") {
 			return issue(errcode.CLI001, "arguments", "")

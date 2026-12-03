@@ -35,12 +35,25 @@ class TestMutationVerdicts(unittest.TestCase):
 
     def test_only_the_expected_assertion_detects(self):
         for source, verdict in (
-            ('import "testing"\n\nfunc TestGuard(t *testing.T) { t.Fatal("guard removed") }\n', "검출"),
+            ('import "testing"\n\nfunc TestGuard(t *testing.T) { t.Fatal("[mutation assertion] guard removed") }\n', "검출"),
+            ('import "testing"\n\nfunc TestGuard(t *testing.T) { t.Log("guard removed"); t.Fatal("another failure") }\n', "다른 단언"),
             ('import "testing"\n\nfunc TestGuard(t *testing.T) { t.Fatal("unrelated") }\n', "다른 단언"),
             ('import "testing"\n\nfunc TestGuard(t *testing.T) {}\n', "생존"),
         ):
             with self.subTest(verdict):
                 self.assertEqual(self.judge(source), verdict)
+
+    def test_shutdown_error_cannot_count_as_detection(self):
+        source = '''import ("fmt"; "os"; "testing")
+func TestMain(m *testing.M) {
+    code := m.Run()
+    fmt.Println("synthetic shutdown error")
+    os.Exit(code)
+}
+func TestGuard(t *testing.T) { t.Fatal("[mutation assertion] guard removed") }
+'''
+        with self.assertRaisesRegex(mutation.HarnessError, "synthetic shutdown error"):
+            self.judge(source)
 
     def test_unjudgeable_runs_are_harness_errors(self):
         for name, source, message, timeout in (
@@ -62,7 +75,7 @@ class TestMutationVerdicts(unittest.TestCase):
 
     def test_every_guard_must_detect(self):
         other = (".", "TestOther", "guard removed")
-        results = {GUARD[:2]: ("fail", "    probe_test.go:5: guard removed\n"), other[:2]: ("pass", "")}
+        results = {GUARD[:2]: ("fail", "    probe_test.go:5: [mutation assertion] guard removed\n"), other[:2]: ("pass", "")}
         self.assertEqual(mutation.judge([GUARD, other], results)[0], "생존")
         results[other[:2]] = ("fail", "    probe_test.go:9: unrelated\n")
         self.assertEqual(mutation.judge([GUARD, other], results)[0], "다른 단언")

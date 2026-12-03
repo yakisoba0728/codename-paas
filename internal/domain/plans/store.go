@@ -34,7 +34,7 @@ type Rows interface {
 	InsertApproval(context.Context, Approval) error
 	DecideApproval(context.Context, model.PlanID, model.SubjectID, ports.StepUpReceipt, bool) error
 	ConsumeApproval(context.Context, work.ID, model.PlanID) error
-	CheckApplyLimit(context.Context, model.SubjectID, time.Time) error
+	CheckActiveOperations(context.Context, model.SubjectID) error
 	RecordAcceptance(context.Context, model.OperationID) error
 }
 

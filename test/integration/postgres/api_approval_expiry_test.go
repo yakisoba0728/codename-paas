@@ -59,7 +59,7 @@ func (f *apiFixture) checkApprovalDatabaseExpiry(t *testing.T, ctx context.Conte
 	})
 	t.Run("ApprovalExpiresDuringLockWait", func(t *testing.T) {
 		e.restoreApprovalExpiry(t)
-		e.checkLockWaitExpiry(t, clock.now)
+		e.checkLockWaitExpiry(t)
 	})
 	t.Run("ConcurrentApplyKeys", func(t *testing.T) {
 		e.restoreApprovalExpiry(t)
@@ -167,21 +167,15 @@ SELECT count(*) FROM blocked`).Scan(&blocked))
 	}
 }
 
-// The apply takes the AI apply counter row before it reads the approval. It starts and begins to wait while
-// the approval is live; the approval expires during the wait, and the counter is released afterwards.
-func (e approvalExpiry) checkLockWaitExpiry(t *testing.T, serviceNow time.Time) {
+// The apply locks its plan row before it reads the approval. It starts and begins to wait while the approval
+// is live; the approval expires during the wait, and the plan row is released afterwards.
+func (e approvalExpiry) checkLockWaitExpiry(t *testing.T) {
 	t.Helper()
 	second, err := pgx.Connect(e.ctx, e.admin.Config().ConnString())
 	require(t, err)
 	defer func() { _ = second.Close(e.ctx) }()
-	hold, err := e.admin.Begin(e.ctx)
-	require(t, err)
+	hold := e.holdPlan(t)
 	defer func() { _ = hold.Rollback(e.ctx) }()
-	_, err = hold.Exec(e.ctx, `INSERT INTO codename.rate_buckets AS b (org_id, principal_id, purpose, bucket_start, request_count)
-VALUES ($1, $2, 'ai-apply', $3, 0)
-ON CONFLICT (org_id, principal_id, purpose, bucket_start) DO UPDATE SET request_count = b.request_count`,
-		e.f.org.String(), work.ID(e.scope.Subject().ID()).String(), serviceNow.Truncate(10*time.Minute))
-	require(t, err)
 	request := e.request(t)
 	done := make(chan error, 1)
 	go func() {
@@ -202,16 +196,22 @@ ON CONFLICT (org_id, principal_id, purpose, bucket_start) DO UPDATE SET request_
 	e.requireUnconsumed(t)
 }
 
+func (e approvalExpiry) holdPlan(t *testing.T) pgx.Tx {
+	t.Helper()
+	hold, err := e.admin.Begin(e.ctx)
+	require(t, err)
+	_, err = hold.Exec(e.ctx, `SELECT 1 FROM codename.change_plans WHERE org_id = $1 AND id = $2 FOR UPDATE`,
+		e.f.org.String(), work.ID(e.item.PlanID).String())
+	require(t, err)
+	return hold
+}
+
 // Two applies under different idempotency keys queue behind the held plan row (the second also behind the
 // first's session row); one is accepted and the other sees the applied plan, so the approval is spent once.
 func (e approvalExpiry) checkConcurrentKeys(t *testing.T) {
 	t.Helper()
-	hold, err := e.admin.Begin(e.ctx)
-	require(t, err)
+	hold := e.holdPlan(t)
 	defer func() { _ = hold.Rollback(e.ctx) }()
-	_, err = hold.Exec(e.ctx, `SELECT 1 FROM codename.change_plans WHERE org_id = $1 AND id = $2 FOR UPDATE`,
-		e.f.org.String(), work.ID(e.item.PlanID).String())
-	require(t, err)
 	requests := []plans.ApplyRequest{e.request(t), e.request(t)}
 	done := make(chan error, len(requests))
 	for _, request := range requests {

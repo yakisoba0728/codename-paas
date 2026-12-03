@@ -106,7 +106,6 @@ spec_route_work|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_back
 staged_secret_values|조직|codename_api:INSERT:ciphertext,expires_at,id,key_id,org_id,plan_id,request_mac;codename_api:SELECT:ciphertext,consumed_at,expires_at,id,key_id,org_id,plan_id,request_mac;codename_api:UPDATE:ciphertext,consumed_at,key_id;codename_backup:SELECT:*;codename_worker:DELETE:*;codename_worker:SELECT:consumed_at,expires_at,id,org_id,plan_id
 step_signing_intents|조직|codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*
 step_up_challenges|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*
-storage_key_history|3|codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*
 tailnet_join_admissions|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:SELECT:*
 tailnet_join_material|조직|codename_api:INSERT:account_id,expires_at,id,operation_id,org_id,server_id,token_version_id;codename_api:SELECT:claimed_at,expires_at,operation_id,org_id,server_id;codename_backup:SELECT:*;codename_worker:SELECT:*;codename_worker:UPDATE:claimed_at
 targets|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:capabilities,cluster_id,generation,id,org_id,runtime,server_id;codename_worker:SELECT:*

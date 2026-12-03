@@ -2,10 +2,11 @@ package bootstrap
 
 import (
 	"errors"
-	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/codename-dev/codename/internal/cp/rest"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 // TestAPIRefusesConnectorCredentialRegistry keeps cluster write credentials out
@@ -16,18 +17,14 @@ func TestAPIRefusesConnectorCredentialRegistry(t *testing.T) {
 	t.Setenv("CODENAME_REGISTRY_INSPECTION_SOCKET", "")
 	t.Setenv("CODENAME_REGISTRY_INSPECTION_WORKER_UID", "")
 	t.Setenv(clusterRegistryFile, "")
-	var deps APIDependencies
+	deps := APIDependencies{Identity: &rest.IdentityHandlers{}}
 	if err := configureReleaseAPI(&deps, &ReleaseDependencies{}); err != nil || deps.ResolveCluster != nil {
 		t.Fatalf("default API assembly: cluster resolver %t, %v", deps.ResolveCluster != nil, err)
 	}
 
 	// Opening a FIFO for reading blocks until a writer appears, so any attempt
 	// to read the registry stalls startup instead of returning.
-	registry := filepath.Join(t.TempDir(), "clusters.json")
-	if err := syscall.Mkfifo(registry, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(clusterRegistryFile, registry)
+	t.Setenv(clusterRegistryFile, testkit.MakeFIFO(t))
 	result := make(chan error, 1)
 	go func() { result <- configureReleaseAPI(&APIDependencies{}, &ReleaseDependencies{}) }()
 	select {

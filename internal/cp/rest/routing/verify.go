@@ -18,7 +18,7 @@ type VerificationTarget struct {
 }
 
 type Verification struct {
-	Resolve func(context.Context, ports.Principal, server.VerifyRouteRequestObject) (VerificationTarget, error)
+	Resolve func(context.Context, ports.Principal, ports.ID, ports.ID, ports.ID, ports.ID) (VerificationTarget, error)
 	Clock   ports.Clock
 }
 
@@ -26,7 +26,7 @@ func (v Verification) Verify(ctx context.Context, principal ports.Principal, req
 	if v.Resolve == nil || v.Clock == nil || !principal.Valid() {
 		return server.Verification{}, errcode.ROUTE002
 	}
-	target, err := v.Resolve(ctx, principal, request)
+	target, err := v.Resolve(ctx, principal, ports.ID(request.OrgId), ports.ID(request.ProjectId), ports.ID(request.EnvironmentId), ports.ID(request.RouteId))
 	if err != nil {
 		return server.Verification{}, err
 	}
@@ -42,10 +42,11 @@ func (v Verification) Verify(ctx context.Context, principal ports.Principal, req
 		err = target.ManagedProof(ctx)
 	default:
 		condition.Reason = "TXTVerified"
-		if !target.Challenge.MatchesRoute(target.Organization, target.Route) {
-			return server.Verification{}, errcode.RES001
+		if target.Challenge.MatchesRoute(target.Organization, target.Route) {
+			_, err = target.Challenge.Verify(ctx, target.Observe, now)
+		} else {
+			err = errcode.ROUTE002
 		}
-		_, err = target.Challenge.Verify(ctx, target.Observe, now)
 	}
 	if err != nil {
 		condition.Status, condition.Reason = "False", "OwnershipUnverified"

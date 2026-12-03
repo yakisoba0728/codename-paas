@@ -125,11 +125,19 @@ func runCheckpointWorkerRole(ctx context.Context, output io.Writer, keys *worker
 		_, _ = io.WriteString(output, "registry inspection worker startup failed\n")
 		return 1
 	}
+	edge, err := configuredEdgeWorker(run, store, installation)
+	if err != nil {
+		cancel()
+		if inspection != nil {
+			_ = inspection.Wait()
+		}
+		return checkpointWorkerError(output)
+	}
 	replication := checkpointReplication(run, store, installation, output)
 	serve := func(ctx context.Context) error {
 		return runConfiguredWorker(ctx, installation, os.Getenv("CODENAME_DATABASE_DSN_FILE"), replication.Run)
 	}
-	if err := serveAPI(run, cancel, serve, inspection); err != nil {
+	if err := serveAPI(run, cancel, serve, inspection, edge); err != nil {
 		return checkpointWorkerError(output)
 	}
 	return 0

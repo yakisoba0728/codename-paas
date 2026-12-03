@@ -12,6 +12,7 @@ import (
 )
 
 const claimTailnetJoin = "/v1/tailnet-join/claim"
+const tailnetReadiness = "/v1/tailnet-join/ready"
 
 type tailnetClaimReply struct {
 	Key       []byte
@@ -22,28 +23,47 @@ func StartTailnetJoin(ctx context.Context, endpoint Endpoint, claim ports.Tailne
 	if claim == nil {
 		return nil, ErrConfig
 	}
+	return serve(ctx, endpoint, map[string]handler{claimTailnetJoin: tailnetClaimHandler(claim, true)})
+}
+
+func StartEdgeChecks(ctx context.Context, endpoint Endpoint, claim ports.TailnetJoinRedeemer, check ProviderCheck, tailnetReady bool) (*Server, error) {
+	if claim == nil || check == nil {
+		return nil, ErrConfig
+	}
 	return serve(ctx, endpoint, map[string]handler{
-		claimTailnetJoin: func(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
-			grant, err := decode[ports.TailnetJoinAdmission](body)
-			if err != nil {
-				return nil, ErrDenied
+		tailnetReadiness: procedure(func(context.Context, struct{}) (bool, error) { return tailnetReady, nil }),
+		verifyProvider: procedure(func(ctx context.Context, req providerCheckRequest) (ports.ScopeReport, error) {
+			report, err := check(ctx, req.Organization, req.Account)
+			if errors.Is(err, errcode.PROVIDER001) || errors.Is(err, errcode.RES001) {
+				return report, ErrDenied
 			}
-			value, expires, err := claim(ctx, grant)
-			if errors.Is(err, errcode.PLAN002) {
-				return nil, ErrDenied
-			}
-			if err != nil {
-				return nil, err
-			}
-			defer value.Destroy()
-			var reply []byte
-			err = value.Reveal(func(raw []byte) error {
-				reply, err = json.Marshal(tailnetClaimReply{Key: raw, ExpiresAt: expires})
-				return err
-			})
-			return reply, err
-		},
+			return report, err
+		}),
+		claimTailnetJoin: tailnetClaimHandler(claim, tailnetReady),
 	})
+}
+
+func tailnetClaimHandler(claim ports.TailnetJoinRedeemer, ready bool) handler {
+	return func(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
+		grant, err := decode[ports.TailnetJoinAdmission](body)
+		if !ready || err != nil {
+			return nil, ErrDenied
+		}
+		value, expires, err := claim(ctx, grant)
+		if errors.Is(err, errcode.PLAN002) {
+			return nil, ErrDenied
+		}
+		if err != nil {
+			return nil, err
+		}
+		defer value.Destroy()
+		var reply []byte
+		err = value.Reveal(func(raw []byte) error {
+			reply, err = json.Marshal(tailnetClaimReply{Key: raw, ExpiresAt: expires})
+			return err
+		})
+		return reply, err
+	}
 }
 
 func TailnetJoinClient(endpoint Endpoint) (ports.TailnetJoinRedeemer, error) {
@@ -61,4 +81,13 @@ func TailnetJoinClient(endpoint Endpoint) (ports.TailnetJoinRedeemer, error) {
 		}
 		return secretvalue.New(reply.Key), reply.ExpiresAt, nil
 	}, nil
+}
+
+func TailnetReady(endpoint Endpoint) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		ready, err := call[struct{}, bool](ctx, endpoint, tailnetReadiness, struct{}{})
+		return err == nil && ready
+	}
 }

@@ -11,8 +11,13 @@ JOIN servers s ON (s.org_id,s.id)=(o.org_id,sqlc.arg(server_id))
 LEFT JOIN tailnet_join_material m ON (m.org_id,m.operation_id,m.server_id)=(o.org_id,o.id,s.id)
 LEFT JOIN tailnet_join_admissions ad ON (ad.org_id,ad.operation_id)=(o.org_id,o.id)
 WHERE o.org_id=sqlc.arg(org_id) AND o.id=sqlc.arg(operation_id) AND o.action='planServerAdd' AND o.scope_kind='organization'
-    AND (o.subject_id=s.id OR m.operation_id IS NOT NULL) AND s.network_provider='tailscale' AND s.decommissioned_at IS NULL
-    AND o.cancel_requested_at IS NULL AND o.phase NOT IN ('Held','Cancelling','Cancelled','Failed','PartiallyApplied')
+    AND o.subject_id=s.id AND s.network_provider='tailscale' AND s.decommissioned_at IS NULL
+    AND p.typed_input #>> '{spec,network,provider}'='tailscale'
+    AND s.provider_account_id::text=p.typed_input ->> 'providerAccountRef'
+    AND (m.operation_id IS NULL OR m.account_id=s.provider_account_id)
+    AND EXISTS (SELECT FROM memberships member
+        WHERE (member.org_id,member.user_id)=(o.org_id,o.actor_id) AND member.role='admin' AND member.revoked_at IS NULL)
+    AND o.cancel_requested_at IS NULL AND o.phase='Succeeded'
     AND i.id=sqlc.arg(installation_id);
 
 -- name: AdmitTailnetJoin :execrows
@@ -25,6 +30,7 @@ WITH claim AS (
     SELECT m.org_id,m.id,m.expires_at,m.token_version_id
     FROM tailnet_join_material m JOIN tailnet_join_admissions ad ON (ad.org_id,ad.operation_id,ad.server_id)=(m.org_id,m.operation_id,m.server_id)
     JOIN operations o ON (o.org_id,o.id)=(m.org_id,m.operation_id)
+    JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
     JOIN memberships member ON (member.org_id,member.user_id)=(m.org_id,ad.actor_id)
     JOIN organizations z ON z.id=m.org_id
     JOIN installations i ON i.id=z.installation_id
@@ -35,6 +41,9 @@ WITH claim AS (
       AND i.trust_generation=o.trust_generation AND z.policy_generation=o.policy_generation AND NOT i.restore_locked
       AND NOT i.upgrade_failed_locked AND NOT i.issuance_locked AND a.active AND s.decommissioned_at IS NULL AND s.network_provider='tailscale'
       AND o.actor_id=ad.actor_id AND o.cancel_requested_at IS NULL AND o.phase='Succeeded'
+      AND o.action='planServerAdd' AND o.authority='managed' AND o.subject_id=s.id AND o.scope_kind='organization'
+      AND p.actor_kind='human' AND p.phase='Applied' AND p.typed_input #>> '{spec,network,provider}'='tailscale'
+      AND a.id=s.provider_account_id AND a.id::text=p.typed_input ->> 'providerAccountRef'
       AND member.role='admin' AND member.revoked_at IS NULL
     FOR UPDATE OF m
 ), taken AS (

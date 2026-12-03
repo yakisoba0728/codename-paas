@@ -178,7 +178,8 @@ E-RES-001 존재하지 않거나 숨겨진 자원
 
 - `auth login --from-stdin`은 `account`, `password`, `totp`를 담은 JSON을 읽는다. 로그인 세션은 선택한 컨텍스트의 키링에 보관한다.
 - `approval approve`와 `approval deny`에는 검토한 `--if-match`를 넘긴다. CLI는 승인 ID와 계획 digest에 결속한 MFA를 요청한다.
-- `token create`와 `token revoke`는 보낼 JSON 본문의 digest에 MFA를 결속한다. 발급한 토큰은 `--credential-file`로 새 비공개 파일에 저장한다. 등록 토큰 발급은 서버 발급 경로가 필요하다.
+- `token create`와 `token revoke`는 보낼 JSON 본문의 digest에 MFA를 결속한다. 발급한 토큰은 `--credential-file`로 새 비공개 파일에 저장한다.
+- 등록 토큰은 `token create --kind enrollment --target-kind Server --target-id <서버 UUID> --roles workload --ttl 2m --credential-file <새 파일>`로 발급한다. 클러스터는 `--target-kind Cluster --roles cluster-connector`를 사용한다. 기본 유효 기간은 10분이며 1분부터 10분까지 지정할 수 있다. 발급 응답의 등록 URL과 CA 지문을 에이전트 설치에 사용한다.
 - 비대화식 MFA는 JSON 본문을 `--request-file`로 지정하고 `--totp-stdin`으로 코드 한 줄을 넘긴다. 대화식에서는 CLI가 TTY로 코드를 묻는다.
 - 사람의 `secret set`과 백업 계획에는 적용할 계획 digest에 결속한 MFA가 필요하다. 입력을 stdin으로 읽는 동안에도 CLI는 제어 TTY로 TOTP를 묻는다. TTY가 없는 경우 계획만 만든 뒤 `plan apply --totp-stdin`으로 적용한다.
 - 별도 동작 증명은 `auth reauth --proof-file <경로> --from-stdin`에 `intent`와 `totp`를 담은 JSON을 넘긴다. `--step-up-file`로 읽은 증명 파일은 삭제한다.

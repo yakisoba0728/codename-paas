@@ -80,3 +80,9 @@
 미러의 `metadata/`에는 TUF 메타데이터를, `targets/`에는 `<channel>/<os>/<arch>/<component>/<version>`의 바이너리를 게시한다. 같은 위치의 `latest` 엔트리는 최신 버전의 digest와 서명된 설명을 가리킨다. 버전과 `latest`의 설명에는 `version`, `minSafeVersion`, `channel`, `component`, `os`, `arch`, `observedSince`, `publishedAt`, `compatibleUntil`을 기록한다. 회수는 targets 키로 다시 서명한 메타데이터에서 해당 버전 항목과 `latest` 설명에 `recalled: true`와 `recallReason`(제어 문자 없는 200자 이하)을 더해 알린다. 항목을 지우거나 `latest`를 낮추지 않는다. TUF targets에 각 `<version>.sigstore.json` 번들의 digest도 서명한다.
 
 승격 환경에서 `deploy/install/verify-release.sh <후보 SHA-256>`으로 같은 digest의 TUF 오프라인 승인과 Cosign keyless 서명을 확인한다. `observedSince`부터 `publishedAt`까지 48시간과 설치의 게시 후 자동 적용 지연 48시간은 별도 조건이다. 실제 하드웨어 키 보관과 회전은 D-058 확정 뒤 운영 절차에서 수행한다.
+
+### 등록 토큰과 연결 검증
+
+- 등록 토큰을 발급하는 API에 `CODENAME_ENROLLMENT_URL`(HTTPS 7444), `CODENAME_ENROLLMENT_CA_FILE`(PEM), `CODENAME_ENROLLMENT_TOKEN_KEY_FILE`(32바이트 MAC 키)을 지정한다. 등록 커넥터는 발급자와 같은 MAC 키를 사용하며 작업 서명 키는 별도로 관리한다.
+- 라우트의 TXT 확인에는 설치에서 승인한 두 공개 DNS 서버를 `CODENAME_ROUTE_AUTHORITY_IP`와 `CODENAME_ROUTE_RECURSOR_IP`로 지정한다.
+- 공급자 범위 검증과 Tailnet 자격 수령은 `CODENAME_EDGE_CHECK_SOCKET`을 통해 워커에서 실행한다. API의 `CODENAME_EDGE_CHECK_WORKER_UID`와 워커의 `CODENAME_EDGE_CHECK_API_UID`는 서로의 UID를 지정한다. 워커에 `CODENAME_SECRET_MASTER_KEY_FILE`과 목적별 age 래핑 키 JSON인 `CODENAME_EDGE_CHECK_KEYS_FILE`을 제공한다. `tailnet-join` 키를 열 수 있는 워커가 준비되면 API 상태에 수령 가능 여부가 표시된다.

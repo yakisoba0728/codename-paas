@@ -75,11 +75,11 @@ func loopbackAddress(t *testing.T, ctx context.Context) string {
 func testAPIProcessWith(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool,
 	check func(*apiFixture, work.ID, work.ID, []byte)) {
 	t.Helper()
-	testAPIProcessWithHooks(t, ctx, admin, root, dsns, withBackups, nil, check)
+	testAPIProcessWithHooks(t, ctx, admin, root, dsns, withBackups, nil, nil, check)
 }
 
 func testAPIProcessWithHooks(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool,
-	beforeBootstrap func(*apiFixture, work.ID) bool, check func(*apiFixture, work.ID, work.ID, []byte)) {
+	extra []string, beforeBootstrap func(*apiFixture, work.ID) bool, check func(*apiFixture, work.ID, work.ID, []byte)) {
 	t.Helper()
 	address := loopbackAddress(t, ctx)
 	management := &http.Transport{DisableKeepAlives: true}
@@ -122,6 +122,7 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 		"CODENAME_IDENTITY_KEY_FILE=" + keyFile,
 		"CODENAME_DATABASE_DSN_FILE=" + dsnFile,
 	}
+	env = append(env, extra...)
 	launch := func(t *testing.T) func(bool) string {
 		t.Helper()
 		proc, stop := launchRoleBinary(t, ctx, fixture.binary, "api", env)

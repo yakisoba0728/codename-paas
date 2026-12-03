@@ -381,6 +381,40 @@ FROM generate_series(0,1) AS offset_bucket`, s.orgID(), principal)
 	s.apply(t, tenth, token, "", nil, 202)
 	eleventh := s.approvedProject(t, token, "apply-budget-eleventh")
 	s.requireApplyLimit(t, token, eleventh)
+	s.refusedAppliesSpendBudget(t)
+}
+
+// R6ABV-001: the budget is counted where an apply enters, so applies refused for a missing approval exhaust
+// it like accepted ones.
+func (s *surfaces) refusedAppliesSpendBudget(t *testing.T) {
+	const window = `SELECT date_bin(interval '10 minutes',clock_timestamp(),timestamp with time zone '2000-01-01 UTC')`
+	for {
+		var started, finished time.Time
+		require(t, s.admin.QueryRow(s.ctx, window).Scan(&started))
+		token, principal := s.projectWriter(t)
+		plan := s.plan(t, s.org+"/projects/plan", token, server.NamedPlan{Name: "refused-" + strings.ToLower(rand.Text())}, 201)
+		codes := make([]string, 11)
+		for i := range codes {
+			result := s.send(s.ctx, false, "POST", "/api/v1/change-plans/"+plan.Metadata.Uid.String()+"/apply", token, map[string]any{},
+				map[string]string{"Idempotency-Key": rand.Text(), "If-Match": `"` + plan.Status.Digest + `"`})
+			require(t, result.err)
+			var problem struct{ Code string }
+			require(t, json.Unmarshal(result.body, &problem))
+			codes[i] = fmt.Sprintf("%d %s", result.status, problem.Code)
+		}
+		require(t, s.admin.QueryRow(s.ctx, window).Scan(&finished))
+		if !finished.Equal(started) {
+			continue // the ten-minute window rolled over between the requests
+		}
+		var buckets, counted int
+		require(t, s.admin.QueryRow(s.ctx, `SELECT count(*),coalesce(sum(request_count),0) FROM codename.rate_buckets
+WHERE org_id=$1 AND principal_id=$2 AND purpose='ai-apply'`, s.orgID(), principal).Scan(&buckets, &counted))
+		want := append(slices.Repeat([]string{"403 E-APPROVAL-001"}, 10), "429 E-AI-003")
+		if !slices.Equal(codes, want) || buckets != 1 || counted != 10 || s.approvalPhase(t, plan.Metadata.Uid.String()) != "Pending" {
+			t.Fatalf("승인 없는 적용 11건: %v, 버킷 %d행 %d회", codes, buckets, counted)
+		}
+		return
+	}
 }
 
 func (s *surfaces) requireApplyLimit(t *testing.T, token string, plan server.ChangePlan) {
@@ -408,14 +442,14 @@ func (s *surfaces) aiExecutionAfterDisable(t *testing.T) {
 	for i := range 3 {
 		pl := s.approvedProject(t, token, fmt.Sprintf("active-budget-%d", i))
 		operation = s.apply(t, pl, token, "", nil, 202)
-	}
-	// Make the successful inline operations available as queued fixtures for the worker,
-	// while preserving the accepted plan, principal and trust bindings.
-	result, err := s.admin.Exec(s.ctx, `UPDATE codename.operations SET phase='Queued',finished_at=NULL
+		// Requeue each inline success as a worker fixture that keeps the accepted plan, principal and trust
+		// bindings. The next apply then meets i+1 active operations: two are admitted, three are not.
+		result, err := s.admin.Exec(s.ctx, `UPDATE codename.operations SET phase='Queued',finished_at=NULL
 WHERE org_id=$1 AND actor_id=$2`, s.orgID(), principal)
-	require(t, err)
-	if result.RowsAffected() != 3 {
-		t.Fatalf("활성 작업 시드 %d건", result.RowsAffected())
+		require(t, err)
+		if result.RowsAffected() != int64(i+1) {
+			t.Fatalf("활성 작업 시드 %d건", result.RowsAffected())
+		}
 	}
 	fourth := s.approvedProject(t, token, "active-budget-fourth")
 	s.requireApplyLimit(t, token, fourth)

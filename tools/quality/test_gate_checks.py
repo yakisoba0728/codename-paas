@@ -173,6 +173,43 @@ class TestRequiredTests(unittest.TestCase):
             self.assertEqual(judge(checkout).returncode, 1)
             self.assertTrue(json.loads(report.read_text())["startDirty"])
 
+            # R6ABV-004: Git hides ignored files from `git status`, and a restored edit leaves no diff.
+            (checkout / ".gitignore").write_text("coverage*\n")
+            source = checkout / "pkg" / "probe.go"
+            source.parent.mkdir()
+            source.write_text("package pkg\n")
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-q", "-m", "tracked source"], check=True)
+            self.assertEqual(check({**child, "Action": "pass"}, {**parent, "Action": "pass"}).returncode, 0)
+            tracked_log = events.read_bytes()
+            for ignored in ("pkg/coverage_probe.go", "db/coverage.sql", "api/coverage.yaml"):
+                with self.subTest(ignored=ignored):
+                    hidden = checkout / ignored
+                    hidden.parent.mkdir(exist_ok=True)
+                    hidden.write_text("")
+                    status = subprocess.check_output([*git, "status", "--porcelain", "--untracked-files=all"], text=True)
+                    self.assertEqual(status, "")
+                    self.assertEqual(run_gate("required-tests.py", checkout, "--begin", str(events)).returncode, 1)
+                    events.write_bytes(tracked_log)
+                    self.assertEqual(judge(checkout).returncode, 1)
+                    self.assertTrue(json.loads(report.read_text())["dirty"])
+                    hidden.unlink()
+            (checkout / "coverage.out").write_text("")
+            self.assertEqual(judge(checkout).returncode, 0)
+            for path, ignored in (("coverage.out", 0), ("internal/domain/plans/coverage_probe.go", 1)):
+                listed = subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-q", "--no-index", path])
+                self.assertEqual(listed.returncode, ignored, path)
+
+            with self.subTest("source edited and restored during the run"):
+                original = source.read_text()
+                source.write_text("package pkg\n\nvar probe = 1\n")
+                source.write_text(original)
+                failed = judge(checkout)
+                self.assertEqual(failed.returncode, 1, failed.stderr)
+                evidence = json.loads(report.read_text())
+                self.assertEqual((evidence["dirty"], evidence["changedDuringRun"]), (False, ["pkg/probe.go"]))
+                self.assertEqual(check({**child, "Action": "pass"}, {**parent, "Action": "pass"}).returncode, 0)
+
             foreign = Path(directory, "foreign")
             subprocess.run(["git", "init", "-q", foreign], check=True)
             git[2] = str(foreign)
@@ -183,6 +220,16 @@ class TestRequiredTests(unittest.TestCase):
             evidence = json.loads(report.read_text())
             self.assertEqual(evidence["startCommit"], commit)
             self.assertNotEqual(evidence["commit"], commit)
+
+
+class TestParityRequirements(unittest.TestCase):
+    def test_every_parity_subtest_is_required(self):
+        # R6ABV-003: a subtest that the gate does not name can be removed or renamed without failing it.
+        source = (ROOT / "test/integration/postgres/api_surface_parity_test.go").read_text()
+        body = source.partition("func TestSurfaceParity(")[2].partition("\n}\n")[0]
+        declared = {"TestSurfaceParity", *("TestSurfaceParity/" + name for name in re.findall(r'\bt\.Run\("([^"]+)"', body))}
+        required = re.search(r"^parity_tests=\(([^)]*)\)", (ROOT / "scripts/ci/check").read_text(), re.MULTILINE)
+        self.assertEqual(sorted(required.group(1).split()), sorted(declared))
 
 
 class TestLicenseEvidence(unittest.TestCase):

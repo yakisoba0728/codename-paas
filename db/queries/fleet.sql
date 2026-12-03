@@ -56,6 +56,7 @@ WHERE a.org_id = sqlc.arg(org_id)
   AND (sqlc.narg(id)::uuid IS NULL OR a.id = sqlc.narg(id))
   AND (sqlc.narg(after_id)::uuid IS NULL OR a.id > sqlc.narg(after_id))
   AND (sqlc.narg(target_id)::uuid IS NULL OR t.id = sqlc.narg(target_id))
+  AND (sqlc.narg(role)::agent_role IS NULL OR sqlc.narg(role)::agent_role = ANY(a.approved_roles))
 ORDER BY a.id LIMIT sqlc.arg(page_limit);
 
 -- name: ReadFleetGroups :many

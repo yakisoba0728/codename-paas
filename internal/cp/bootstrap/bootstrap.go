@@ -76,7 +76,8 @@ func runRole(ctx context.Context, output io.Writer, role string) int {
 			return runGatewayRole(ctx, output)
 		}
 		if role == "worker" && (os.Getenv(backupProbeSocket) != "" || os.Getenv(backupExecutorSocket) != "" ||
-			os.Getenv("CODENAME_CHECKPOINT_WORKER_ONLY") == "1" || os.Getenv(providerMaterialSocketEnv) != "") {
+			os.Getenv("CODENAME_CHECKPOINT_WORKER_ONLY") == "1" || os.Getenv(providerMaterialSocketEnv) != "" ||
+			os.Getenv(edgeCheckSocket) != "") {
 			return runWorkerWithProviders(ctx, output, func(ctx context.Context) int { return runWorkerRole(ctx, output) })
 		}
 		if os.Getenv("CODENAME_BOOT_SMOKE") == "1" {

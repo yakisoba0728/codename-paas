@@ -517,7 +517,8 @@ WHERE a.org_id = $1
   AND ($2::uuid IS NULL OR a.id = $2)
   AND ($3::uuid IS NULL OR a.id > $3)
   AND ($4::uuid IS NULL OR t.id = $4)
-ORDER BY a.id LIMIT $5
+  AND ($5::agent_role IS NULL OR $5::agent_role = ANY(a.approved_roles))
+ORDER BY a.id LIMIT $6
 `
 
 type ReadFleetAgentsParams struct {
@@ -525,6 +526,7 @@ type ReadFleetAgentsParams struct {
 	ID        pgtype.UUID
 	AfterID   pgtype.UUID
 	TargetID  pgtype.UUID
+	Role      NullAgentRole
 	PageLimit int32
 }
 
@@ -547,6 +549,7 @@ func (q *Queries) ReadFleetAgents(ctx context.Context, arg ReadFleetAgentsParams
 		arg.ID,
 		arg.AfterID,
 		arg.TargetID,
+		arg.Role,
 		arg.PageLimit,
 	)
 	if err != nil {

@@ -76,7 +76,7 @@ func (s *IdentityStore) AdmitTailnetJoin(ctx context.Context, scope ports.Tenant
 		switch {
 		case row.ClaimedAt.Valid || row.AdmissionID.Valid:
 			return errcode.PLAN002
-		case row.Phase != sqlgen.OperationPhaseSucceeded || !row.ExpiresAt.Valid:
+		case !row.ExpiresAt.Valid:
 			return errcode.RES002
 		case !row.ExpiresAt.Time.After(time.Now()):
 			return errcode.PLAN002
@@ -88,11 +88,15 @@ func (s *IdentityStore) AdmitTailnetJoin(ctx context.Context, scope ports.Tenant
 		if err != nil {
 			return err
 		}
-		if err := requireWrite(db.queries.AdmitTailnetJoin(ctx, sqlgen.AdmitTailnetJoinParams{
+		count, err := db.queries.AdmitTailnetJoin(ctx, sqlgen.AdmitTailnetJoinParams{
 			OrgID: db.org(), OperationID: postgresID(work.ID(operation)), ServerID: postgresID(server), ActorID: row.ActorID,
 			AdmissionID: postgresID(nonce), ExpiresAt: timestamp(tailnetAdmissionExpiry(row.ExpiresAt.Time)),
-		})); err != nil {
-			return err
+		})
+		if err != nil {
+			return databaseError("could not record tailnet admission", err)
+		}
+		if count != 1 {
+			return errcode.PLAN002
 		}
 		if err := s.AppendInTx(ctx, tx, ports.AuditRecord{
 			SubjectID: session.Subject, RequestID: ports.RequestIDFromContext(ctx), Action: "issueTailnetJoin", OperationID: operation,

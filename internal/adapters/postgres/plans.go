@@ -409,18 +409,9 @@ func (r *planRows) ConsumeApproval(ctx context.Context, id work.ID, plan model.P
 	return err
 }
 
-func (r *planRows) CheckApplyLimit(ctx context.Context, subject model.SubjectID, now time.Time) error {
+func (r *planRows) CheckActiveOperations(ctx context.Context, subject model.SubjectID) error {
 	if subject != r.session.PrincipalID() {
 		return ErrTenantScope
-	}
-	count, err := r.queries.IncrementApplyBucket(ctx, sqlgen.IncrementApplyBucketParams{
-		OrgID: r.org(), PrincipalID: postgresID(work.ID(subject)), BucketStart: timestamp(now.Truncate(10 * time.Minute)),
-	})
-	if err != nil {
-		return lookupError(err)
-	}
-	if count > 10 {
-		return errcode.AI003
 	}
 	active, err := r.queries.CountActiveOperations(ctx, sqlgen.CountActiveOperationsParams{
 		OrgID: r.org(), ActorID: postgresID(work.ID(subject)),

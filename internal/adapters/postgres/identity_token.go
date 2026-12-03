@@ -120,6 +120,9 @@ func (r *identityRows) InsertToken(ctx context.Context, token identity.TokenReco
 	}
 	scope := tokenScope(token.Scope)
 	tokenID, issuer := postgresID(token.ID), postgresID(work.ID(token.Issuer))
+	if token.Kind == identity.TokenEnrollment {
+		return r.insertEnrollmentToken(ctx, token)
+	}
 	if token.Kind == identity.TokenConfirmation {
 		if token.MaxChanges < 0 || token.MaxChanges > 100 {
 			return errcode.REQ006
@@ -169,6 +172,9 @@ func (r *identityRows) TokenForRevoke(ctx context.Context, id work.ID) (identity
 	row, err := r.q.LockAPICredential(ctx, sqlgen.LockAPICredentialParams{OrgID: org, ID: token})
 	if errors.Is(err, pgx.ErrNoRows) {
 		confirmation, err := r.q.LockConfirmationCredential(ctx, sqlgen.LockConfirmationCredentialParams{OrgID: org, ID: token})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return r.enrollmentTokenForRevoke(ctx, org, token)
+		}
 		return identity.TokenRecord{ID: confirmation.ID.Bytes, Issuer: model.SubjectID(confirmation.IssuedBy.Bytes),
 			TokenSpec: identity.TokenSpec{Kind: identity.TokenConfirmation, Scope: r.credentialScope(org, confirmation.ProjectID, confirmation.EnvironmentID)},
 			ExpiresAt: confirmation.ExpiresAt.Time, RevokedAt: confirmation.RevokedAt.Time}, lookupError(err)
@@ -184,9 +190,13 @@ func (r *identityRows) RevokeToken(ctx context.Context, id work.ID, now time.Tim
 	if err != nil || count == 1 {
 		return requireWrite(count, err)
 	}
-	return requireWrite(r.q.RevokeConfirmationCredential(ctx, sqlgen.RevokeConfirmationCredentialParams{
+	count, err = r.q.RevokeConfirmationCredential(ctx, sqlgen.RevokeConfirmationCredentialParams{
 		OrgID: org, ID: token, RevokedAt: timestamp(now),
-	}))
+	})
+	if err != nil || count == 1 {
+		return requireWrite(count, err)
+	}
+	return r.revokeEnrollmentToken(ctx, org, token, now)
 }
 
 func (r *identityRows) ConfirmationByMAC(ctx context.Context, mac work.Digest) (identity.TokenRecord, error) {

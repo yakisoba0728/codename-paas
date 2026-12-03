@@ -39,10 +39,14 @@ var messages = map[string]translation{
 
 	"ui.network-provider": {"Network provider (byo or tailscale)", "네트워크 공급자 (byo 또는 tailscale)"},
 
-	"ui.token-kind":            {"Kind of token to issue", "발급할 토큰 종류"},
-	"ui.write-credential-file": {"Write issued credential once to a new private file", "발급 자격을 새 보호 파일에 한 번 기록"},
-	"ui.write-proof-file":      {"Request an action-specific proof and write it to a new private file", "동작별 MFA 증거를 요청해 새 보호 파일에 기록"},
-	"credential-output":        {"Could not write the one-time value to its private file", "일회 값을 보호 파일에 기록할 수 없습니다"},
+	"ui.enrollment-target-kind": {"Enrollment target kind (Server or Cluster)", "등록 대상 종류(Server 또는 Cluster)"},
+	"ui.enrollment-target-id":   {"Enrollment target ID", "등록 대상 ID"},
+	"ui.enrollment-roles":       {"Comma-separated enrollment roles", "쉼표로 구분한 등록 역할"},
+	"ui.enrollment-ttl":         {"Enrollment token lifetime", "등록 토큰 유효 기간"},
+	"ui.token-kind":             {"Kind of token to issue", "발급할 토큰 종류"},
+	"ui.write-credential-file":  {"Write issued credential once to a new private file", "발급 자격을 새 보호 파일에 한 번 기록"},
+	"ui.write-proof-file":       {"Request an action-specific proof and write it to a new private file", "동작별 MFA 증거를 요청해 새 보호 파일에 기록"},
+	"credential-output":         {"Could not write the one-time value to its private file", "일회 값을 보호 파일에 기록할 수 없습니다"},
 
 	"session-context": {"Select a saved context with a keyring reference", "키링 참조가 있는 저장 컨텍스트를 선택하세요"},
 	"ui.read-a-one-time-step-up-proof-from-a-private-file": {"Read a one-time MFA proof from a private file", "보호된 파일에서 일회 MFA 증거 읽기"},

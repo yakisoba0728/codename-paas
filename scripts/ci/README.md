@@ -2,6 +2,8 @@
 
 `go.mod`의 `toolchain`이 지정한 Go, Bash, Python 3, Git, GCC(race 시험), flock이 필요하다. `make ci-round IR=0`은 빌드, vet, 린트, 직접 및 전이 import, 린터 부정 픽스처, race·핵심 패키지 커버리지, 실제 바이너리 부팅, 취약점 및 바이너리별 SBOM을 검사한다. 병렬 실행의 증거는 `dist/ci/parallel.*/`에 남는다.
 
+PR 공통 게이트는 `make test-parity`와 `make test-security`도 실행한다. `test-parity`는 실제 API 프로세스와 PostgreSQL에서 `TestSurfaceParity`와 그 하위 시험 전부(REST·CLI·MCP 결과별 패리티, 이벤트와 작업 스트림, 승인된 계획 적용, AI 쓰기 차단과 속도·동시 작업 상한, 출력 정제, 로컬·공개 관리 상태)를 race 모드로 실행한다. 필수 시험 하나라도 통과 이벤트가 없거나 건너뛰면 실패한다. 무시 파일로 숨은 Go·SQL·YAML 원본이 있거나 실행 중에 추적 파일이 다시 쓰여도 실패하고, 판정과 커밋 SHA는 `parity.json`, Go 이벤트는 `parity.test.jsonl`에 남는다. `test-security`는 `test/security/run`의 SEC-REQ 부정 시험과 변이 하네스를 실행하고 변이별 판정, 실패한 단언, 커밋 SHA를 `mutation.json`에 남긴다. 변이의 빌드 실패·시간 초과·시험 미실행은 검출이 아니라 하네스 오류다.
+
 `make build boot-smoke`는 바이너리의 설정 거부와 신호 처리를 검사한다. worker·gateway·signer와 에이전트의 신호 시험은 `CODENAME_BOOT_SMOKE=1`을 써서 제품 조립을 우회한다. 실제 역할 조립과 의존성 기동은 제품 통합 시험에서 검증한다.
 
 `CI_BASE=<병합 기준 커밋> make ci-round IR=0`은 변경된 Go 파일의 주석·TODO와 시험 변경 후보를 해당 기준부터 평가한다. PR 본문에서 `Test change reason: 사유`로 단언 수정·삭제, 시험 건너뛰기·조기 종료, 코퍼스 삭제, 골든과 게이트 정의 변경을 설명한다. RC 권고 원장(`test/security/rc/`)과 후보 출시 버전 파일(`RELEASE`)도 게이트 정의로 보호한다. 원장의 `partial` 표시 삭제와 셀 배정 축소는 약화로 따로 표시한다. 보호 경로와 그 상위 디렉터리가 기준이나 후보에서 심링크이거나, 변경으로 심링크가 되거나 심링크에서 바뀌면 사유가 있어도 실패한다. 로컬 회차에서 `CI_BASE`를 생략하면 `origin/main`과의 병합 기준을 쓴다. 원격 추적 브랜치가 없으면 로컬 `main`을 기준으로 삼는다. 로컬 재현에는 `CI_TEST_CHANGE_REASON`을 쓸 수 있다.
@@ -52,7 +54,7 @@ IR-3 이상 보호 후보의 참조 호스트는 `CI_PROFILE=protected make test
 
 ## 회차별 통합 시험
 
-`make ci-round IR=N`은 IR-0 공통 게이트에 IR-1부터 지정 회차까지의 통합 시험을 추가한다. `round-suites.json`은 청사진 시험 ID, 소유 경로, 필요한 실환경을 연결한다. 등록된 경로에 시험 파일이 없으면 `미구현`으로 보고하고 해당 회차를 실패시킨다. 새 `test/integration` 패키지가 배정 없이 추가되어도 실패한다. PR은 IR-0을 유지하고 야간 예약 실행은 매일 03:42 KST에 IR-6까지의 선언된 시험을 검사한다. 수동 야간 실행은 회차를 직접 선택하거나 `auto`로 시험 경로가 모두 있는 최고 연속 회차를 진단한다. RC는 필요한 회차를 직접 지정한다. RC에서 지정한 회차의 미구현 셀도 실패한다.
+`make ci-round IR=N`은 IR-0 공통 게이트에 IR-1부터 지정 회차까지의 통합 시험을 추가한다. `round-suites.json`은 청사진 시험 ID, 소유 경로, 필요한 실환경을 연결한다. 등록된 경로에 시험 파일이 없으면 `미구현`으로 보고하고 해당 회차를 실패시킨다. `required`에 지정한 시험과 하위 시험은 통과 이벤트를 남겨야 한다. PostgreSQL 배정에는 IR6-B-01 패리티와 승인 만료·자기 승인 거부 검사가 포함된다. 새 `test/integration` 패키지가 배정 없이 추가되어도 실패한다. PR은 IR-0을 유지하고 야간 예약 실행은 매일 03:42 KST에 IR-6까지의 선언된 시험을 검사한다. 수동 야간 실행은 회차를 직접 선택하거나 `auto`로 시험 경로가 모두 있는 최고 연속 회차를 진단한다. RC는 필요한 회차를 직접 지정한다. RC에서 지정한 회차의 미구현 셀도 실패한다.
 
 병렬 증거의 `jobs/<잡 ID>/round-suites.json`에서 배정별 상태와 소요 시간을 확인한다. 각 시험의 출력, Go 이벤트, 프로세스·임시 디스크 계측은 같은 디렉터리에 둔다. PostgreSQL과 DinD는 testkit의 실행 라벨로 컨테이너 계측과 잔여 자원도 확인한다. 호스트와 일회용 k3s, Traefik은 각 픽스처의 정리 검사를 사용한다. k3s 프로필 실행에는 Helm, jq, ripgrep, curl, OpenSSL도 필요하다.
 

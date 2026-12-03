@@ -5,7 +5,7 @@ WITH relations AS (
             WHEN c.relname IN ('host_reservations','cluster_namespace_reservations') THEN '1'
             WHEN c.relname = 'dispatch_organizations' THEN '2'
             WHEN c.relname IN ('installations','installation_owners','trust_keys','trust_checkpoints',
-                'revocations','recovery_checkpoint_entries','recovery_checkpoint_destinations','recovery_states','recovery_targets') THEN '3'
+                'revocations','recovery_checkpoint_entries','recovery_checkpoint_destinations','recovery_states','recovery_targets','storage_key_history') THEN '3'
             WHEN c.relname IN ('audit_events','installation_audit','authentication_summary_runs') THEN '4'
             WHEN c.relname IN ('users','human_sessions','mfa_challenges','recovery_codes','step_up_challenges',
                 'mfa_consumptions','bootstrap_tokens','api_token_index','enrollment_token_index',

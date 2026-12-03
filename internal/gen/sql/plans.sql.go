@@ -73,13 +73,13 @@ func (q *Queries) ConsumePlanApproval(ctx context.Context, arg ConsumePlanApprov
 }
 
 const countAIRequest = `-- name: CountAIRequest :one
-WITH current_minute AS (
-    SELECT date_trunc('minute', statement_timestamp()) AS starts_at
+WITH current_window AS (
+    SELECT date_bin($1::interval, statement_timestamp(), 'epoch'::timestamptz) AS starts_at
 ), rolled AS (
     UPDATE rate_buckets b
     SET bucket_start = m.starts_at, request_count = 1
-    FROM current_minute m
-    WHERE b.org_id = $1 AND b.principal_id = $2 AND b.purpose = $3
+    FROM current_window m
+    WHERE b.org_id = $2 AND b.principal_id = $3 AND b.purpose = $4
       AND b.bucket_start < m.starts_at
       AND b.bucket_start = (
           SELECT max(previous.bucket_start) FROM rate_buckets previous
@@ -89,17 +89,18 @@ WITH current_minute AS (
     RETURNING b.request_count
 ), counted AS (
     INSERT INTO rate_buckets (org_id,principal_id,purpose,bucket_start,request_count)
-    SELECT $1,$2,$3,m.starts_at,1
-    FROM current_minute m WHERE NOT EXISTS (SELECT FROM rolled)
+    SELECT $2,$3,$4,m.starts_at,1
+    FROM current_window m WHERE NOT EXISTS (SELECT FROM rolled)
     ON CONFLICT (org_id,principal_id,purpose,bucket_start) DO UPDATE
     SET request_count = rate_buckets.request_count + 1
-    WHERE rate_buckets.request_count < $4::int
+    WHERE rate_buckets.request_count < $5::int
     RETURNING request_count
 )
 SELECT request_count FROM rolled UNION ALL SELECT request_count FROM counted
 `
 
 type CountAIRequestParams struct {
+	BucketWindow pgtype.Interval
 	OrgID        pgtype.UUID
 	PrincipalID  pgtype.UUID
 	Purpose      string
@@ -109,6 +110,7 @@ type CountAIRequestParams struct {
 // The tenant write lock serializes rollover with the other API counters.
 func (q *Queries) CountAIRequest(ctx context.Context, arg CountAIRequestParams) (int32, error) {
 	row := q.db.QueryRow(ctx, countAIRequest,
+		arg.BucketWindow,
 		arg.OrgID,
 		arg.PrincipalID,
 		arg.Purpose,
@@ -213,27 +215,6 @@ func (q *Queries) FindPlanApproval(ctx context.Context, arg FindPlanApprovalPara
 		&i.ExpiresAt,
 	)
 	return i, err
-}
-
-const incrementApplyBucket = `-- name: IncrementApplyBucket :one
-INSERT INTO rate_buckets (org_id,principal_id,purpose,bucket_start,request_count)
-VALUES ($1,$2,'ai-apply',$3,1)
-ON CONFLICT (org_id,principal_id,purpose,bucket_start) DO UPDATE
-SET request_count = rate_buckets.request_count + 1
-RETURNING request_count
-`
-
-type IncrementApplyBucketParams struct {
-	OrgID       pgtype.UUID
-	PrincipalID pgtype.UUID
-	BucketStart pgtype.Timestamptz
-}
-
-func (q *Queries) IncrementApplyBucket(ctx context.Context, arg IncrementApplyBucketParams) (int32, error) {
-	row := q.db.QueryRow(ctx, incrementApplyBucket, arg.OrgID, arg.PrincipalID, arg.BucketStart)
-	var request_count int32
-	err := row.Scan(&request_count)
-	return request_count, err
 }
 
 const indexOperation = `-- name: IndexOperation :exec

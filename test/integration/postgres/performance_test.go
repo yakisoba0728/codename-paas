@@ -114,7 +114,7 @@ func TestPerformanceOnboarding(t *testing.T) {
 			}
 		})
 	}
-	testAPIProcessWithHooks(t, ctx, admin, root, dsns, false, func(f *apiFixture, installation work.ID) bool {
+	testAPIProcessWithHooks(t, ctx, admin, root, dsns, false, nil, func(f *apiFixture, installation work.ID) bool {
 		audit.runControl(cpTestHook, func() {
 			for _, client := range []*http.Client{f.local, f.management} {
 				client.Transport = cpAuditedTransport{client.Transport, audit}

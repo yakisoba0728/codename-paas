@@ -98,7 +98,7 @@ func TestSurfaceParity(t *testing.T) {
 	require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", migrationEnv(t, dsns["migrator"], "codename_migrator"),
 		"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version", "up"))
 	execute(t, ctx, admin, "ALTER ROLE api_login SET default_transaction_isolation = 'repeatable read'")
-	testAPIProcessWith(t, ctx, admin, root, dsns, false, func(f *apiFixture, installation, otherOrg work.ID, key []byte) {
+	testAPIProcessWithHooks(t, ctx, admin, root, dsns, false, parityAPIEnvironment(t), nil, func(f *apiFixture, installation, otherOrg work.ID, key []byte) {
 		h := newHierarchyFixture(t, f, admin, installation, otherOrg, dsns["api"], key)
 		h.projects(t)
 		h.environments(t)
@@ -112,6 +112,8 @@ func TestSurfaceParity(t *testing.T) {
 			t.Run("VerificationCases", func(t *testing.T) { s.verificationCases(t, failing) })
 		})
 		t.Run("HumanCommands", s.humanCommands)
+		t.Run("EnrollmentToken", func(t *testing.T) { s.enrollmentToken(t, dsns["signer"]) })
+		t.Run("ProductionVerification", s.productionVerification)
 		t.Run("MCPToolsets", s.mcpToolsets)
 		t.Run("ManagementAccess", func(t *testing.T) { s.managementAccess(t, false) })
 		t.Run("PlanReplayAndEventIDs", s.planReplay)

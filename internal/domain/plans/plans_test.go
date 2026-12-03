@@ -229,8 +229,8 @@ func (r planRows) ConsumeApproval(_ context.Context, _ work.ID, id model.PlanID)
 
 func (planRows) LockOrganizationForApply(context.Context) error { return nil }
 
-func (planRows) CheckApplyLimit(context.Context, model.SubjectID, time.Time) error { return nil }
-func (planRows) RecordAcceptance(context.Context, model.OperationID) error         { return nil }
+func (planRows) CheckActiveOperations(context.Context, model.SubjectID) error { return nil }
+func (planRows) RecordAcceptance(context.Context, model.OperationID) error    { return nil }
 
 func (p *planRepo) AppendInTx(_ context.Context, transaction ports.TenantTx, event ports.AuditRecord) error {
 	state := transaction.(tx).state
@@ -291,7 +291,7 @@ func newFixture(t *testing.T) fixture {
 func requireError(t *testing.T, got, want error) {
 	t.Helper()
 	if !errors.Is(got, want) {
-		t.Fatalf("error = %v, want %v", got, want)
+		t.Fatalf("[mutation assertion] error = %v, want %v", got, want)
 	}
 }
 
@@ -442,7 +442,7 @@ func TestApplyWithoutRefBindsPlanApproval(t *testing.T) {
 		change(&changed)
 		f.repo.state.approvals[plan.ID] = changed
 		if _, err := f.service.Apply(t.Context(), apply); !errors.Is(err, errcode.APPROVAL001) {
-			t.Errorf("%s approval: error = %v", name, err)
+			t.Errorf("[mutation assertion] %s approval: error = %v", name, err)
 		}
 	}
 	f.repo.state.approvals[plan.ID] = approved
@@ -539,7 +539,7 @@ func TestApprovalExpiryReadAfterLockWait(t *testing.T) {
 			IdempotencyKey: "apply-key-12345678", IfMatch: plans.ETag(plan.Digest)}
 		if _, err := f.service.Apply(t.Context(), apply); !errors.Is(err, errcode.APPROVAL001) ||
 			f.repo.state.approvals[plan.ID].Consumed || len(f.repo.state.operations) != 0 {
-			t.Fatalf("%s expired during the lock wait: error = %v", expiring, err)
+			t.Fatalf("[mutation assertion] %s expired during the lock wait: error = %v", expiring, err)
 		}
 	}
 }

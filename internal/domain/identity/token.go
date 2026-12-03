@@ -23,6 +23,7 @@ const (
 	TokenCI           TokenKind = "ci"
 	TokenAI           TokenKind = "ai"
 	TokenConfirmation TokenKind = "confirmation"
+	TokenEnrollment   TokenKind = "enrollment"
 )
 
 type TokenSpec struct {
@@ -37,6 +38,7 @@ type TokenSpec struct {
 	PlanID      model.PlanID
 	PlanDigest  work.Digest
 	MaxChanges  int
+	Enrollment  EnrollmentScope `json:"-"`
 }
 
 type TokenGrant struct {
@@ -53,6 +55,7 @@ type TokenRecord struct {
 	ID                   work.ID
 	Issuer               model.SubjectID
 	MAC                  work.Digest
+	IssuedAt             time.Time
 	ExpiresAt            time.Time
 	CredentialGeneration work.Generation
 	TrustGeneration      work.Generation
@@ -77,6 +80,8 @@ func (k TokenKind) prefix() string {
 		return "cdn_ai_"
 	case TokenConfirmation:
 		return "cdn_cf_"
+	case TokenEnrollment:
+		return ""
 	default:
 		return ""
 	}
@@ -120,7 +125,7 @@ func normalizeDelegation(spec TokenSpec) (TokenSpec, error) {
 		if spec.Application == (work.ID{}) || !subset(spec.Permissions, []string{"artifacts:write", "releases:write", "operations:read"}) {
 			return TokenSpec{}, errcode.REQ006
 		}
-	case TokenConfirmation:
+	case TokenConfirmation, TokenEnrollment:
 		return TokenSpec{}, errcode.REQ006
 	case TokenAI:
 		var err error
@@ -277,13 +282,25 @@ func (s *Service) issueTokenWithIntent(ctx context.Context, tx ports.TenantTx, s
 	if _, err := s.ConsumeInTx(ctx, tx, session, intent, proof); err != nil {
 		return IssuedToken{}, err
 	}
+	return s.persistToken(ctx, tx, rows, user, grant, trust, spec, func() (secretvalue.Value, work.Digest, error) {
+		value, mac := s.credential(spec.Kind.prefix())
+		return value, mac, nil
+	})
+}
+
+func (s *Service) persistToken(ctx context.Context, tx ports.TenantTx, rows TenantRows, user User, grant TokenGrant,
+	trust work.Generation, spec TokenSpec, mint EnrollmentMinter) (IssuedToken, error) {
 	id, err := s.newID()
 	if err != nil {
 		return IssuedToken{}, err
 	}
-	value, mac := s.credential(spec.Kind.prefix())
+	value, mac, err := mint()
+	if err != nil {
+		return IssuedToken{}, errcode.New(errcode.PLATFORM001, err)
+	}
+	now := s.clock.Now()
 	record := TokenRecord{
-		TokenSpec: spec, ID: id, Issuer: user.ID, MAC: mac, ExpiresAt: s.clock.Now().Add(spec.TTL),
+		TokenSpec: spec, ID: id, Issuer: user.ID, MAC: mac, IssuedAt: now, ExpiresAt: now.Add(spec.TTL),
 		CredentialGeneration: user.CredentialGeneration, TrustGeneration: trust, PolicyGeneration: grant.PolicyGeneration,
 	}
 	if err := rows.InsertToken(ctx, record); err != nil {

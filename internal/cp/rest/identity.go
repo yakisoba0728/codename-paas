@@ -18,7 +18,7 @@ import (
 )
 
 type IdentityBackend interface {
-	CountAIRequest(context.Context, model.TenantScope, model.Action, string, int32) error
+	CountAIRequest(context.Context, model.TenantScope, model.Action, ports.RequestBudget) error
 	WithSession(context.Context, ports.HumanSession) context.Context
 	FindTokenReplay(context.Context, ports.TenantTx, string, string, work.Digest) (work.ID, error)
 	RecordTokenReplay(context.Context, ports.TenantTx, string, string, work.Digest, work.ID) error
@@ -30,9 +30,10 @@ type IdentityBackend interface {
 }
 
 type IdentityHandlers struct {
-	service  *identity.Service
-	backend  IdentityBackend
-	operator model.InstallAction
+	service    *identity.Service
+	backend    IdentityBackend
+	operator   model.InstallAction
+	enrollment EnrollmentTokenIssuer
 }
 
 func IdentityDependencies(service *identity.Service, backend IdentityBackend, operator model.InstallAction,

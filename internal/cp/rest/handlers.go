@@ -129,9 +129,15 @@ func (s AccessState) writeLockReason() string {
 
 func (s AccessState) upgradeFailed() bool { return s.UpgradeLocked && !s.UpgradeInProgress }
 
+func (s *strictServer) tailnetReady(ctx context.Context) bool {
+	return s.tailnetJoinAvailable && (s.deps.Edge == nil || s.deps.Edge.TailnetReady == nil || s.deps.Edge.TailnetReady(ctx))
+}
+
 func (s *strictServer) getAccess(ctx context.Context, _ server.GetAccessRequestObject) (server.GetAccessResponseObject, error) {
 	state, err := s.deps.ReadAccess(ctx)
-	return server.GetAccess200JSONResponse{Body: s.accessStatus(state)}, err
+	status := s.accessStatus(state)
+	status.TailnetJoinAvailable = new(err == nil && s.tailnetReady(ctx))
+	return server.GetAccess200JSONResponse{Body: status}, err
 }
 
 func (s *strictServer) getOnboardingStatus(ctx context.Context, _ server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
@@ -140,8 +146,10 @@ func (s *strictServer) getOnboardingStatus(ctx context.Context, _ server.GetOnbo
 	if state.Ready {
 		phase = server.OnboardingStatusPhaseReady
 	}
+	status := s.accessStatus(state)
+	status.TailnetJoinAvailable = new(err == nil && s.tailnetReady(ctx))
 	return server.GetOnboardingStatus200JSONResponse{
-		Body: server.OnboardingStatus{Phase: phase, Access: s.accessStatus(state)},
+		Body: server.OnboardingStatus{Phase: phase, Access: status},
 	}, err
 }
 
@@ -160,7 +168,8 @@ func (s *strictServer) finishLogin(ctx context.Context, request server.FinishLog
 func (s *strictServer) createToken(ctx context.Context, request server.CreateTokenRequestObject) (server.CreateTokenResponseObject, error) {
 	body, err := s.deps.CreateToken(ctx, request)
 	body.PublicExposure = s.config.publicExposure()
-	return server.CreateToken201JSONResponse{Body: body}, err
+	return server.CreateToken201JSONResponse{Body: body,
+		Headers: server.CreateToken201ResponseHeaders{CacheControl: new("no-store")}}, err
 }
 
 func (s *strictServer) bootstrapBegin(ctx context.Context, request server.BootstrapBeginRequestObject) (server.BootstrapBeginResponseObject, error) {

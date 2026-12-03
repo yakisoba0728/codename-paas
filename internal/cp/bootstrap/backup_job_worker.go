@@ -216,6 +216,13 @@ func runBackupWorkerServices(ctx context.Context, output io.Writer, store *postg
 	tasks := []func() error{func() error {
 		return runConfiguredWorker(ctx, installation, os.Getenv("CODENAME_DATABASE_DSN_FILE"), replication.Run)
 	}}
+	edge, err := configuredEdgeWorker(ctx, store, installation)
+	if err != nil {
+		return err
+	}
+	if edge != nil {
+		tasks = append(tasks, edge.Wait)
+	}
 	if os.Getenv(backupProbeSocket) != "" {
 		endpoint, err := backupProbeEndpoint("CODENAME_BACKUP_API_UID")
 		if err != nil {

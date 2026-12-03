@@ -276,7 +276,7 @@ func TestRequestBodyIsForwardedVerbatim(t *testing.T) {
 	got := invoke(t, options, "app", "delete", "--org-id", orgID, "--project-id", projectID, "--environment-id", envID,
 		"--app-id", appID, "--from-stdin", "-o", "json")
 	if got.status == 0 || received.Load() != input {
-		t.Fatalf("stdin 본문이 그대로 전달되지 않음: %q, %+v", received.Load(), got)
+		t.Fatalf("[mutation assertion] stdin 본문이 그대로 전달되지 않음: %q, %+v", received.Load(), got)
 	}
 }
 

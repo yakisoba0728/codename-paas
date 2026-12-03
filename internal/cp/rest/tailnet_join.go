@@ -6,6 +6,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -14,6 +15,9 @@ import (
 type TailnetJoinClaim func(context.Context, ports.TenantScope, ports.HumanSession, work.ID, model.OperationID, ports.StepUpToken) (secretvalue.Value, time.Time, error)
 
 func (s *strictServer) issueTailnetJoin(ctx context.Context, req server.IssueTailnetJoinRequestObject) (server.IssueTailnetJoinResponseObject, error) {
+	if !s.tailnetReady(ctx) {
+		return nil, errcode.PLATFORM002
+	}
 	scope, err := s.edgeScope(ctx, req.OrgId, server.UID{}, server.UID{})
 	if err != nil {
 		return nil, err

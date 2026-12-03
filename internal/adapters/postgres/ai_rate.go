@@ -10,15 +10,17 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
-func (s *IdentityStore) CountAIRequest(ctx context.Context, scope model.TenantScope, action model.Action, purpose string, limit int32) error {
+func (s *IdentityStore) CountAIRequest(ctx context.Context, scope model.TenantScope, action model.Action, budget ports.RequestBudget) error {
 	var limited bool
 	err := s.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
 		rows := tx.(*tenantTx)
 		principal := postgresID(work.ID(scope.Subject().ID()))
 		_, err := rows.queries.CountAIRequest(ctx, sqlgen.CountAIRequestParams{
-			OrgID: rows.org(), PrincipalID: principal, Purpose: purpose, RequestLimit: limit,
+			OrgID: rows.org(), PrincipalID: principal, Purpose: budget.Purpose, RequestLimit: budget.Limit,
+			BucketWindow: pgtype.Interval{Microseconds: budget.Window.Microseconds(), Valid: true},
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			limited = true

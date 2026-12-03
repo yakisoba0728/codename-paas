@@ -128,11 +128,16 @@ func BindHost(ctx context.Context, store HostBindingStore, spec RouteSpec, manag
 	return store.Reserve(ctx, wanted, challenge.pending)
 }
 
-func VerifyPendingHost(ctx context.Context, claim ports.HostClaim, token ports.PendingTXT, observe TXTObserver, now time.Time) error {
+// ReadDNSChallenge restores a stored challenge; an invalid claim or token never verifies.
+func ReadDNSChallenge(claim ports.HostClaim, token ports.PendingTXT) DNSChallenge {
 	if claim.Installation == (ports.ID{}) || claim.Organization == (ports.ID{}) || claim.Route == (ports.ID{}) ||
 		!validHost(claim.Host) || !validTXTToken(token.Value) {
-		return errcode.ROUTE002
+		return DNSChallenge{}
 	}
-	_, err := (DNSChallenge{claim: claim, pending: token}).Verify(ctx, observe, now)
+	return DNSChallenge{claim: claim, pending: token}
+}
+
+func VerifyPendingHost(ctx context.Context, claim ports.HostClaim, token ports.PendingTXT, observe TXTObserver, now time.Time) error {
+	_, err := ReadDNSChallenge(claim, token).Verify(ctx, observe, now)
 	return err
 }

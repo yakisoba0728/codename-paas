@@ -11,7 +11,7 @@ import (
 type CheckAccount func(context.Context) (ports.ScopeReport, error)
 
 type Verification struct {
-	Resolve func(context.Context, ports.Principal, server.VerifyProviderAccountRequestObject) (CheckAccount, error)
+	Resolve func(context.Context, ports.Principal, ports.ID, ports.ProviderAccountRef) (CheckAccount, error)
 	Clock   ports.Clock
 }
 
@@ -19,7 +19,7 @@ func (v Verification) Verify(ctx context.Context, principal ports.Principal, req
 	if v.Resolve == nil || v.Clock == nil || !principal.Valid() {
 		return server.Verification{}, errcode.PROVIDER001
 	}
-	check, err := v.Resolve(ctx, principal, request)
+	check, err := v.Resolve(ctx, principal, ports.ID(request.OrgId), ports.ProviderAccountRef(request.ProviderAccountId))
 	if err != nil {
 		return server.Verification{}, err
 	}

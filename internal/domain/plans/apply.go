@@ -315,7 +315,7 @@ func checkBoundary(plan model.ChangePlan, meta Metadata, live Boundary) error {
 
 func (s *Service) consumeEvidence(ctx context.Context, tx ports.TenantTx, rows Rows, input application) error {
 	if input.meta.Credential == policy.AI {
-		if err := rows.CheckApplyLimit(ctx, input.plan.Subject, input.now); err != nil {
+		if err := rows.CheckActiveOperations(ctx, input.plan.Subject); err != nil {
 			return err
 		}
 	}
@@ -363,7 +363,7 @@ func (s *Service) consumeFreshApplyEvidence(ctx context.Context, tx ports.Tenant
 }
 
 // MCP omits approvalRef (D-046), so the plan's own approval is bound; a supplied ref must still name it.
-// Expiry is read only once the approval row is locked, since the apply may have waited on rate and approval
+// Expiry is read only once the approval row is locked, since the apply may have waited on plan and approval
 // locks; the store compares it again with database time at the transition itself.
 func consumeApproval(ctx context.Context, rows Rows, plan model.ChangePlan, id work.ID, clock interface{ Now() time.Time }) error {
 	approval, err := rows.ApprovalForPlan(ctx, plan.ID)

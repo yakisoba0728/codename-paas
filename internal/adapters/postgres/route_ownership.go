@@ -110,3 +110,36 @@ func sameClaimScope(claim ports.HostClaim, scope ports.TenantScope) bool {
 	return scope.Valid() && claim.Installation == scope.Ref().InstallationID &&
 		claim.Organization == scope.Ref().OrganizationID && claim.Host != ""
 }
+
+func (s RouteOwnership) VerificationEvidence(ctx context.Context, claim ports.HostClaim) (bool, ports.PendingTXT, error) {
+	var bound bool
+	var pending ports.PendingTXT
+	if !sameClaimScope(claim, s.scope) || claim.Route == (ports.ID{}) {
+		return false, pending, ErrTenantScope
+	}
+	err := s.store.InTenantTx(ctx, s.scope, ports.ReadOnly, func(ctx context.Context, transaction ports.TenantTx) error {
+		tx := transaction.(*tenantTx)
+		ref := s.scope.Ref()
+		err := tx.raw.QueryRow(ctx, `
+SELECT EXISTS (
+    SELECT FROM host_reservations WHERE (host,org_id,route_id)=($5,$1,$4)
+)
+FROM routes
+WHERE (org_id,project_id,environment_id,id,host)=($1,$2,$3,$4,$5)`,
+			tx.org(), postgresID(ref.ProjectID), postgresID(ref.EnvironmentID), postgresID(claim.Route), claim.Host).Scan(&bound)
+		if err != nil {
+			return errorsOrNotFoundCode(err, "could not read route proof scope")
+		}
+		if bound {
+			return nil
+		}
+		err = tx.raw.QueryRow(ctx, `
+SELECT token,expires_at FROM route_dns_challenges WHERE org_id=$1 AND host=$2 AND expires_at>statement_timestamp()`,
+			tx.org(), claim.Host).Scan(&pending.Value, &pending.ExpiresAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return databaseError("could not read current route proof", err)
+	})
+	return bound, pending, err
+}

@@ -377,8 +377,20 @@ func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) e
 	if err != nil {
 		return err
 	}
+	releases.ObserveRouteTXT, err = configuredRouteObserver()
+	if err != nil {
+		return err
+	}
+	issuer, err := configuredEnrollmentIssuer()
+	if err != nil {
+		return err
+	}
+	deps.Identity.ConfigureEnrollmentTokens(issuer)
 	deps.BackupDestinationVerifier, err = configuredBackupProbe()
-	return err
+	if err != nil {
+		return err
+	}
+	return configureEdgeChecks(deps, releases)
 }
 
 func serveReleaseWithRouteCompletion(ctx context.Context, config APIConfig, deps APIDependencies, releaseDeps ReleaseDependencies, agreement *recipientAgreement, backend *postgres.IdentityStore, output io.Writer) error {
@@ -512,19 +524,26 @@ func (config APIConfig) providerMaterial(ctx context.Context) (*cpipc.Server, er
 	return cpipc.StartMaterial(ctx, cpipc.Endpoint{Path: socket.Path, PeerUID: socket.WorkerUID}, socket.Intake)
 }
 
-func serveAPI(ctx context.Context, cancel context.CancelFunc, rest func(context.Context) error, intake *cpipc.Server) error {
+func serveAPI(ctx context.Context, cancel context.CancelFunc, rest func(context.Context) error, intakes ...*cpipc.Server) error {
 	defer cancel()
-	if intake == nil {
-		return rest(ctx)
+	done := make(chan error, len(intakes))
+	count := 0
+	for _, intake := range intakes {
+		if intake == nil {
+			continue
+		}
+		count++
+		go func() {
+			done <- intake.Wait()
+			cancel()
+		}()
 	}
-	done := make(chan error, 1)
-	go func() {
-		done <- intake.Wait()
-		cancel()
-	}()
 	err := rest(ctx)
 	cancel()
-	return errors.Join(err, <-done)
+	for range count {
+		err = errors.Join(err, <-done)
+	}
+	return err
 }
 
 func deriveAPIKey(key secretvalue.Value, purpose string) (work.Digest, error) {

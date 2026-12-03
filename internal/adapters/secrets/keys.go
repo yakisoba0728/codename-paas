@@ -316,3 +316,7 @@ func (r *StorageKeyring) ActiveRecipients() map[ports.SecretPurpose]string {
 	}
 	return recipients
 }
+
+func (r *StorageKeyring) CanOpen(purpose ports.SecretPurpose) bool {
+	return len(r.read[purpose]) > 0
+}
