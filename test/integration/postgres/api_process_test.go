@@ -182,19 +182,25 @@ func provisionSetup(t *testing.T, ctx context.Context, dsn string, installation 
 
 func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, env []string) func() {
 	t.Helper()
-	binary := filepath.Join(directory, "codename-server")
-	goBinary, err := exec.LookPath("go")
-	require(t, err)
-	arguments := []string{"build", "-o", binary}
-	if coverdir := os.Getenv("CN_TEST_API_COVERDIR"); coverdir != "" {
-		arguments = append(arguments, "-cover", "-covermode=atomic", "-coverpkg=./cmd/codename-server,./internal/adapters/postgres")
+	binary := os.Getenv("CN_TEST_API_BINARY")
+	coverdir := os.Getenv("CN_TEST_API_COVERDIR")
+	if coverdir != "" {
 		env = append(env, "GOCOVERDIR="+coverdir)
 	}
-	arguments = append(arguments, "./cmd/codename-server")
-	build := exec.CommandContext(ctx, goBinary, arguments...)
-	build.Dir = root
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("API binary build failed: %s", output)
+	if binary == "" {
+		binary = filepath.Join(directory, "codename-server")
+		goBinary, err := exec.LookPath("go")
+		require(t, err)
+		arguments := []string{"build", "-o", binary}
+		if coverdir != "" {
+			arguments = append(arguments, "-cover", "-covermode=atomic", "-coverpkg=./cmd/codename-server,./internal/adapters/postgres")
+		}
+		arguments = append(arguments, "./cmd/codename-server")
+		build := exec.CommandContext(ctx, goBinary, arguments...)
+		build.Dir = root
+		if output, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("API binary build failed: %s", output)
+		}
 	}
 	proc := exec.CommandContext(ctx, binary, "--role", "api")
 	for _, value := range os.Environ() {

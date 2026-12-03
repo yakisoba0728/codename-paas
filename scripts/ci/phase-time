@@ -1,0 +1,32 @@
+# Sourced by the gate entry point so Bash functions retain errexit.
+phase_time() (
+    if [[ -z ${CI_TIMINGS_FILE:-} ]]; then
+        shift
+        "$@"
+        return
+    fi
+
+    local phase=$1 started
+    shift
+    started=$(python3 -I -c 'import time; print(time.monotonic_ns())')
+    finish_phase() {
+        local status=$?
+        trap - EXIT
+        python3 -I - "$CI_TIMINGS_FILE" "$phase" "$started" "$status" <<'PY' || exit 1
+import json
+import sys
+import time
+
+path, phase, started, status = sys.argv[1:]
+with open(path, "a", encoding="utf-8") as stream:
+    stream.write(json.dumps({
+        "phase": phase,
+        "duration_ms": (time.monotonic_ns() - int(started)) // 1_000_000,
+        "exit_code": int(status),
+    }) + "\n")
+PY
+        exit "$status"
+    }
+    trap finish_phase EXIT
+    "$@"
+)
