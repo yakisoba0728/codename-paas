@@ -19,7 +19,6 @@ import (
 	"github.com/codename-dev/codename/internal/cp/gateway"
 	"github.com/codename-dev/codename/internal/domain/providers"
 	"github.com/codename-dev/codename/internal/domain/routing"
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -54,7 +53,8 @@ func TestApprovedRouteRiverDinDPebble(t *testing.T) {
 	probe := acmeProbe{&http.Client{Transport: transport, Timeout: 2 * time.Second}, listener}
 	connector := fixtureRouteConnector{edge: probe, tunnel: tunnel}
 	gatewayAddress := db.startRouteControl(keys, bootstrap.RouteNetworkRuntime{Connector: connector})
-	l.startEdgeAgent(gatewayAddress, listener, storage, tunnelListener, tunnelStorage, keys, l.issuerPEM)
+	logDirectory := l.startEdgeAgent(gatewayAddress, listener, storage, tunnelListener, tunnelStorage, keys, l.issuerPEM)
+	db.waitForSpoolLog(logDirectory)
 
 	challenge := db.challenge(backend)
 	l.proveApprovedTXT(bridge, dns, challenge)
@@ -107,7 +107,7 @@ func (l *lab) openRouteTunnel(bridge string) (proxy, string, string) {
 
 func manualRouteTransition(t *testing.T, generation work.Generation, backend string, towardsEdge bool) ports.RouteNetworkInput {
 	t.Helper()
-	from, to := agentv1.RouteProfile_ROUTE_PROFILE_EDGE, agentv1.RouteProfile_ROUTE_PROFILE_TUNNEL
+	from, to := "edge", "tunnel"
 	if towardsEdge {
 		from, to = to, from
 	}
@@ -217,13 +217,33 @@ func (db *routeDatabase) startRouteControl(keys routePKI, network bootstrap.Rout
 	check(t, err)
 	t.Cleanup(apiStore.Close)
 	edgeSigner := bootstrap.EdgeSigner{Store: signStore, Installation: routeID(edgeInstall), Key: key}
+	workerLogStore, err := postgres.OpenWorker(run, db.roles["worker"], routeID(edgeInstall), 3, 3*time.Minute)
+	check(t, err)
+	t.Cleanup(workerLogStore.Close)
+	commitLogs, pullGrants, err := bootstrap.WorkerLogHandlers(workerLogStore, routeID(edgeInstall),
+		[]ports.LogSource{{Organization: routeID(edgeOrg), Agent: routeID(edgeAgent), Application: routeID(edgeApp),
+			Service: routeID(edgeService), Epoch: routeID(edgeLogEpoch), Kind: "runtime"}}, control.verifySession, edgeSigner.SignLogGrant)
+	check(t, err)
+	logAuthority, logGrants := bootstrap.GatewayLogHandlers(func(ctx context.Context, request cpipc.LogRequest) (uint64, error) {
+		next, err := commitLogs(ctx, request)
+		if err != nil {
+			t.Logf("로그 수신: %v", err)
+		}
+		return next, err
+	}, func(ctx context.Context, request ports.LogSession) ([][]byte, error) {
+		grants, err := pullGrants(ctx, request)
+		if err != nil {
+			t.Logf("로그 grant: %v", err)
+		}
+		return grants, err
+	})
 	service, err := bootstrap.StartGateway(run, bootstrap.GatewayConfig{
 		DatabaseDSN: db.roles["gateway"], Installation: routeID(edgeInstall), ListenAddress: "127.0.0.1:0",
 		TLS: keys.server, ClientCA: keys.pool,
 		Compatibility: agentwire.Compatibility{Version: "0.3.0", MinProtocol: 1, Protocol: 1, JournalSchema: 1,
 			Capabilities: []string{workcodec.EdgeRouteCapability}},
 		Actions: map[work.ActionKind]agentwire.ActionRequirement{work.ActionApplyRoute: workcodec.EdgeRouteRequirement()},
-	}, bootstrap.GatewayDependencies{Authority: control, Relay: relay})
+	}, bootstrap.GatewayDependencies{Authority: control, Relay: relay, Logs: logAuthority, LogGrants: logGrants})
 	check(t, err)
 	results := make(chan error, 1)
 	go func() {

@@ -28,20 +28,21 @@ import (
 const edgeSessionConfigEnv = "CODENAME_AGENT_EDGE_SESSION_FILE"
 
 type edgeSessionRegistration struct {
-	Installation  work.ID `json:"installationId"`
-	Organization  work.ID `json:"organizationId"`
-	Agent         work.ID `json:"agentId"`
-	Target        work.ID `json:"targetId"`
-	Enrollment    uint64  `json:"enrollmentGeneration"`
-	Trust         uint64  `json:"trustGeneration"`
-	Version       string  `json:"agentVersion"`
-	Certificate   string  `json:"certificateFile"`
-	PrivateKey    string  `json:"privateKeyFile"`
-	CABundle      string  `json:"gatewayCAFile"`
-	CAFingerprint string  `json:"gatewayCAFingerprint"`
-	NodeKeyID     string  `json:"nodeKeyId"`
-	WorkKeyID     string  `json:"workKeyId"`
-	WorkKey       string  `json:"workPublicKey"`
+	Installation  work.ID            `json:"installationId"`
+	Organization  work.ID            `json:"organizationId"`
+	Agent         work.ID            `json:"agentId"`
+	Target        work.ID            `json:"targetId"`
+	Enrollment    uint64             `json:"enrollmentGeneration"`
+	Trust         uint64             `json:"trustGeneration"`
+	Version       string             `json:"agentVersion"`
+	Certificate   string             `json:"certificateFile"`
+	PrivateKey    string             `json:"privateKeyFile"`
+	CABundle      string             `json:"gatewayCAFile"`
+	CAFingerprint string             `json:"gatewayCAFingerprint"`
+	NodeKeyID     string             `json:"nodeKeyId"`
+	WorkKeyID     string             `json:"workKeyId"`
+	WorkKey       string             `json:"workPublicKey"`
+	LogSources    []sessionLogSource `json:"logSources,omitempty"`
 }
 
 func runEdgeSession(ctx context.Context, args []string, path string, components RuntimeComponents) error {
@@ -74,6 +75,14 @@ func runEdgeSession(ctx context.Context, args []string, path string, components 
 	edgeSession, err := config.session(client, key, components)
 	if err != nil {
 		return err
+	}
+	logs, err := openSessionLogs(ctx, client, config.LogSources)
+	if err != nil {
+		return err
+	}
+	defer logs.close()
+	if len(logs.replays) != 0 {
+		edgeSession.ReplayLogs = logs.replay
 	}
 	for ctx.Err() == nil {
 		_ = edgeSession.Run(ctx)

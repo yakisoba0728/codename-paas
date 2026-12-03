@@ -17,6 +17,7 @@ type Dispatch struct {
 	Leases    ports.StepLeases
 	Acquire   func(context.Context, ports.StepKey) (ports.LeaseFence, error)
 	HoldRetry func(context.Context, ports.LeaseFence, ports.ProviderMaterialRetry) error
+	Complete  func(context.Context, ports.LeaseFence, ports.StepReceipt) error
 	// Resolve loads the immutable approved input and binds it to the current account scope.
 	// A nil effect delegates unrelated operations to Next.
 	Resolve func(context.Context, ports.DispatchNotice) (Effect, error)
@@ -75,7 +76,11 @@ func (d Dispatch) apply(ctx context.Context, effect Effect, lease ports.LeaseFen
 			return err
 		}
 	}
-	return d.Leases.Complete(ctx, lease, ports.StepReceipt{
+	complete := d.Complete
+	if complete == nil {
+		complete = d.Leases.Complete
+	}
+	return complete(ctx, lease, ports.StepReceipt{
 		WorkDigest: lease.WorkDigest, Result: runtime.Receipt{Outcome: outcome},
 	})
 }

@@ -10,7 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,15 +23,16 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/queue"
+	"github.com/codename-dev/codename/internal/agent/spool"
 	"github.com/codename-dev/codename/internal/domain/routing"
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/testkit"
-	"github.com/codename-dev/codename/internal/workcodec"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -146,6 +150,7 @@ func (db *routeDatabase) exec(pool *pgxpool.Pool, query string, args ...any) {
 func (db *routeDatabase) seedEdge(keys routePKI, backend string) {
 	t := db.t
 	t.Helper()
+	db.exec(db.admin, "UPDATE installations SET issuance_locked=false WHERE id=$1", edgeInstall)
 	db.exec(db.admin, "UPDATE servers SET roles='{edge,workload}', private_address=$3 WHERE org_id=$1 AND id=$2", edgeOrg, edgeServer, backend)
 	db.exec(db.admin, "UPDATE agents SET approved_roles='{edge}' WHERE org_id=$1 AND id=$2", edgeOrg, edgeAgent)
 	db.exec(db.admin, "DELETE FROM agent_progress_checkpoints WHERE org_id=$1 AND agent_id=$2", edgeOrg, edgeAgent)
@@ -235,7 +240,7 @@ func approvedRouteInput(t *testing.T, generation int64, backend string, port uin
 	if generation <= 0 || generation == math.MaxInt64 {
 		t.Fatal("잘못된 픽스처 라우트 세대")
 	}
-	wire := canonicalRoutePath(t, backend, port, agentv1.RouteProfile_ROUTE_PROFILE_EDGE, remove)
+	wire := canonicalRoutePath(t, backend, port, "edge", remove)
 	raw, err := json.Marshal(map[string]ports.RouteExecutionInput{"routeExecution": {
 		Generation: work.Generation(generation), CanonicalInput: wire,
 	}})
@@ -243,14 +248,15 @@ func approvedRouteInput(t *testing.T, generation int64, backend string, port uin
 	return raw
 }
 
-func canonicalRoutePath(t *testing.T, backend string, port uint16, profile agentv1.RouteProfile, remove bool) []byte {
+func canonicalRoutePath(t *testing.T, backend string, port uint16, profile string, remove bool) []byte {
 	t.Helper()
-	action := &agentv1.ApplyRoute{RouteId: edgeRoute, GroupId: edgeGroup, Host: acmeHost,
-		Profile: profile, Remove: remove}
+	input := runtime.RouteWorkInput{Route: routeID(edgeRoute), Group: routeID(edgeGroup), Host: acmeHost, Profile: profile, Remove: remove}
 	if !remove {
-		action.Backends = []*agentv1.BackendEndpoint{{Uid: edgeServer, PrivateAddress: backend, Port: uint32(port)}}
+		address, err := netip.ParseAddr(backend)
+		check(t, err)
+		input.Backends = []runtime.RouteWorkBackend{{Server: routeID(edgeServer), Address: netip.AddrPortFrom(address, port)}}
 	}
-	wire, err := workcodec.Canonical(&agentv1.WorkInput{Action: &agentv1.WorkInput_ApplyRoute{ApplyRoute: action}})
+	wire, err := agentwire.EncodeRouteWork(input)
 	check(t, err)
 	return wire
 }
@@ -374,5 +380,60 @@ func (db *routeDatabase) verifyFinalizationReplay(op acceptedRoute) {
 		AND action='route.approved-finalized' AND subject_actor=$3`, edgeOrg, op.op, edgeUser).Scan(&count))
 	if count != 1 {
 		t.Fatalf("마무리 재호출 뒤 원 주체의 감사 수=%d", count)
+	}
+}
+
+func (db *routeDatabase) waitForSpoolLog(directory string) {
+	t := db.t
+	t.Helper()
+	ctx, cancel := context.WithTimeout(db.ctx, 25*time.Second)
+	defer cancel()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	db.appendSpoolLog(ctx, tick.C, directory)
+	for {
+		var next, lines int64
+		err := db.admin.QueryRow(ctx, `SELECT coalesce((SELECT next_offset FROM log_spool_offsets
+			WHERE org_id=$1 AND agent_id=$2 AND spool_epoch=$3),0),
+			(SELECT count(*) FROM logs WHERE org_id=$1 AND agent_id=$2 AND spool_epoch=$3 AND spool_offset=0
+			AND safe_text='approved runtime stdout' AND application_id=$4 AND service_id=$5 AND stream_type='runtime')`,
+			edgeOrg, edgeAgent, edgeLogEpoch, edgeApp, edgeService).Scan(&next, &lines)
+		if err == nil && next == 1 && lines == 1 {
+			// Acknowledging the line trims the persistent spool payload.
+			data, err := os.ReadFile(filepath.Join(directory, "spool"))
+			if err == nil && !strings.Contains(string(data), "approved runtime stdout") {
+				t.Log("에이전트 스풀에서 서명된 grant로 전송하고 PostgreSQL 커밋 뒤 ACK를 받았습니다.")
+				return
+			}
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatalf("로그 전송이 영속 커서와 로컬 ACK에 도달하지 못했습니다. offset=%d lines=%d err=%v", next, lines, err)
+		}
+	}
+}
+
+func (db *routeDatabase) appendSpoolLog(ctx context.Context, tick <-chan time.Time, directory string) {
+	db.t.Helper()
+	dialer := net.Dialer{}
+	for {
+		conn, err := dialer.DialContext(ctx, "unix", filepath.Join(directory, "input.sock"))
+		if err == nil {
+			defer func() { check(db.t, conn.Close()) }()
+			check(db.t, conn.SetDeadline(time.Now().Add(2*time.Second)))
+			check(db.t, json.NewEncoder(conn).Encode([]spool.Input{{At: time.Now(), Text: "approved runtime stdout"}}))
+			ack, err := io.ReadAll(io.LimitReader(conn, 4))
+			check(db.t, err)
+			if string(ack) != "ok\n" {
+				db.t.Fatalf("로컬 스풀 수신 확인=%q", ack)
+			}
+			return
+		}
+		select {
+		case <-tick:
+		case <-ctx.Done():
+			db.t.Fatalf("로컬 스풀 소켓 미응답: %v", err)
+		}
 	}
 }

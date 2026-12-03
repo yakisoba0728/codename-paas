@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/hex"
 
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
 )
 
@@ -53,4 +55,20 @@ func (r *StorageKeyring) CheckIssuedKey(material ports.SealedProviderMaterial) b
 	id, _, err := r.recipient(material.Version.Purpose)
 	return err == nil && id == hex.EncodeToString(material.Sealed.KeyID[:]) &&
 		len(material.Sealed.Ciphertext) >= 32 && len(material.Sealed.Ciphertext) <= maxCiphertext
+}
+
+// WithRecoveryProviderCredential opens only the current approved account credential.
+func (r *StorageKeyring) WithRecoveryProviderCredential(scope model.ScopeRef, ref ports.SecretVersionRef,
+	payload ports.StorageCiphertext, use func(secretvalue.Value) error) error {
+	if r == nil || !validVersion(ref) || scope.InstallationID == (ports.ID{}) || scope.OrganizationID == (ports.ID{}) ||
+		scope.ProjectID != (ports.ID{}) || scope.EnvironmentID != (ports.ID{}) || use == nil ||
+		(ref.Purpose != "provider-cloudflare" && ref.Purpose != "provider-tailscale") {
+		return errcode.SECRET001
+	}
+	value, err := decryptStorage(r, ref.Purpose, versionContext(scope, ref), Ciphertext(payload))
+	if err != nil {
+		return errcode.SECRET001
+	}
+	defer value.Destroy()
+	return safeSink(func() error { return use(value) })
 }
