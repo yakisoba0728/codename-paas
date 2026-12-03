@@ -10,6 +10,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -283,13 +284,7 @@ func releaseSlot(ctx context.Context, rows Rows, entry Pending, plan model.Chang
 	return true, rows.DeletePending(ctx, entry.Plan.ID)
 }
 
-func (s *Service) newID() (work.ID, error) {
-	id, err := s.ids.New()
-	if err != nil || id == (work.ID{}) {
-		return work.ID{}, errcode.New(errcode.PLATFORM001, err)
-	}
-	return id, nil
-}
+func (s *Service) newID() (work.ID, error) { return id.Next(s.ids) }
 
 func (s *Service) transact(ctx context.Context, scope model.TenantScope, request model.RequestID, action model.Action, run func(context.Context, ports.TenantTx, Rows) error) error {
 	if !scope.Valid() || request == (model.RequestID{}) {

@@ -3,6 +3,7 @@ package id
 import (
 	"crypto/rand"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
@@ -22,3 +23,12 @@ func (Random) New() (work.ID, error) {
 }
 
 var _ IDSource = Random{}
+
+// Next treats a zero identifier as a source failure, because the zero ID means "unset" everywhere else.
+func Next(source IDSource) (work.ID, error) {
+	value, err := source.New()
+	if err != nil || value == (work.ID{}) {
+		return work.ID{}, errcode.New(errcode.PLATFORM001, err)
+	}
+	return value, nil
+}

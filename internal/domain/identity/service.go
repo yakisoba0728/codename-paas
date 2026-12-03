@@ -12,6 +12,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/audit"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -95,13 +96,7 @@ func validAccount(account string) bool {
 		strings.IndexFunc(account, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) < 0
 }
 
-func (s *Service) newID() (work.ID, error) {
-	id, err := s.ids.New()
-	if err != nil || id == (work.ID{}) {
-		return work.ID{}, errcode.New(errcode.PLATFORM001, err)
-	}
-	return id, nil
-}
+func (s *Service) newID() (work.ID, error) { return id.Next(s.ids) }
 
 func (s *Service) record(ctx context.Context, rows Rows, subject model.SubjectID, action model.Action, code errcode.Code) error {
 	event, err := audit.NewIdentityEvent(ctx, s.installation, subject, action, code)
