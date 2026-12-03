@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"crypto/ed25519"
+	"slices"
 
 	"time"
 
@@ -94,4 +95,37 @@ func matchVerifiedBuild(input agentwire.SignerInput, receipt *agentwire.Receipt,
 		return work.VerifiedBuild{}, cpipc.ErrDenied
 	}
 	return work.VerifiedBuild{Source: source, Repository: approved.RepositoryID, Ref: approved.Ref, Commit: approved.Commit, Image: image, VerifiedAt: at}, nil
+}
+
+func (a agentAuthorityTx) leaseExpiry(ctx context.Context, counter uint64) (time.Time, error) {
+	expiry := a.expiry(25 * time.Second)
+	if counter == 0 || !slices.Equal(a.row.RoleNames, []string{"builder"}) {
+		return expiry, nil
+	}
+	row, err := a.tx.CommittedReceipt(ctx, a.row, counter)
+	if err != nil {
+		return time.Time{}, err
+	}
+	receipt, err := a.verifyCommittedReceipt(row, counter)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if receipt.ReceiptPhase != agentwire.Accepted {
+		return expiry, nil
+	}
+	intent, err := a.tx.SignedBuildIntent(ctx, row)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if _, _, err := a.verifySignedBuilderEnvelope(row, intent); err != nil {
+		return time.Time{}, err
+	}
+	bound, err := a.tx.BuilderExecutionExpiry(ctx, row)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if bound.Before(expiry) {
+		expiry = bound
+	}
+	return expiry, nil
 }

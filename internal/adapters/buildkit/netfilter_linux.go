@@ -60,10 +60,14 @@ func readNetfilter(fd int, buffer []byte, notify func()) error {
 	if !ok || source.Pid != 0 {
 		return nil
 	}
+	return netfilterPacket(flags, buffer[:n], notify)
+}
+
+func netfilterPacket(flags int, packet []byte, notify func()) error {
 	if flags&unix.MSG_TRUNC != 0 {
 		return errNetfilterOverrun
 	}
-	return nftChanges(buffer[:n], notify)
+	return nftChanges(packet, notify)
 }
 
 func nftChanges(packet []byte, notify func()) error {

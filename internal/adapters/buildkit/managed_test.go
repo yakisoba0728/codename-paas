@@ -159,9 +159,9 @@ func awaitSignal(t *testing.T, ctx context.Context, ready <-chan struct{}, phase
 }
 
 type reloadFixture struct {
-	started, checked chan struct{}
-	anchor, host     string
-	sent             sync.Once
+	started, checked, anchorStopped chan struct{}
+	anchor, host                    string
+	sent                            sync.Once
 }
 
 func (f *reloadFixture) Run(ctx context.Context, _ []byte, args ...string) (execargv.Result, error) {
@@ -171,8 +171,12 @@ func (f *reloadFixture) Run(ctx context.Context, _ []byte, args ...string) (exec
 		<-ctx.Done()
 		return execargv.Result{}, ctx.Err()
 	case "wait":
-		<-ctx.Done()
-		return execargv.Result{}, ctx.Err()
+		select {
+		case <-f.anchorStopped:
+			return execargv.Result{}, nil
+		case <-ctx.Done():
+			return execargv.Result{}, ctx.Err()
+		}
 	case "filter read":
 		// Docker output is trimmed by command(). Include an actual output rule.
 		return execargv.Result{Stdout: []byte(f.anchor)}, nil
@@ -299,5 +303,28 @@ func TestManagedBuildCleanupFailureHoldsAdmission(t *testing.T) {
 	}
 	if builder.isolation.recovered || builder.isolation.ready.Load() {
 		t.Fatal("잔여 세션 재정리 전에 수락을 허용함")
+	}
+}
+
+func TestBuilderAnchorStopCancelsTheExport(t *testing.T) {
+	builder, _ := testBuild(t, new(argvFixture))
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	fixture := &reloadFixture{started: make(chan struct{}), checked: make(chan struct{}), anchorStopped: make(chan struct{})}
+	builder.docker = fixture
+	session := buildSession{builder: builder, stage: builder.artifactDir, name: builder.prefix + "abcdefgh"}
+	done := make(chan error, 1)
+	go func() {
+		done <- session.export(ctx, networkFilters{}, []string{"exec", session.name, "buildctl", "build"})
+	}()
+	awaitSignal(t, ctx, fixture.started, "BuildKit export")
+	close(fixture.anchorStopped)
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrIsolationHeld) {
+			t.Fatalf("stopped build network did not hold admission: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("BuildKit export kept running after the build network stopped")
 	}
 }

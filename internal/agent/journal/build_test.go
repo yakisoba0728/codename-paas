@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
@@ -52,6 +53,16 @@ func TestBuilderJournalRecoversInterruptedBuildAndRequiresNewStep(t *testing.T) 
 	check(t, err)
 	if !fresh || receipt.ReceiptPhase != workcodec.Accepted {
 		t.Fatal("새 빌드 단계를 수락하지 않음")
+	}
+	receipt.ReceiptPhase, receipt.ObservedGeneration = workcodec.Completed, build.ResourceGeneration
+	receipt.ResourceIds = []string{resourceID}
+	check(t, j.Finish(ctx, build, receipt, "key"))
+	id, err := work.ParseID(resourceID)
+	check(t, err)
+	applied, err := j.LastApplied(ctx, id)
+	check(t, err)
+	if applied.OperationID != (work.ID{}) {
+		t.Fatalf("빌드 완료가 런타임 적용 상태를 변경함: %+v", applied)
 	}
 }
 
