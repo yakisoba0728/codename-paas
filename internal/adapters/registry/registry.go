@@ -78,28 +78,36 @@ func (client *Client) Resolve(ctx context.Context, reference string, credential 
 	} else if !tag.MatchString(reference) {
 		return PinnedImage{}, ErrReference
 	}
-	response, err := client.request(ctx, "GET", reference, credential)
+	digest, _, err := client.readManifest(ctx, reference, expected, credential)
 	if err != nil {
 		return PinnedImage{}, err
 	}
+	return PinnedImage{Repository: client.image, Digest: digest}, nil
+}
+
+func (client *Client) readManifest(ctx context.Context, reference, expected string, credential secretvalue.Value) (ports.Digest, []byte, error) {
+	response, err := client.request(ctx, "GET", reference, credential)
+	if err != nil {
+		return ports.Digest{}, nil, err
+	}
 	if response.status == 404 {
-		return PinnedImage{}, ErrNotFound
+		return ports.Digest{}, nil, ErrNotFound
 	}
 	if response.status != 200 {
-		return PinnedImage{}, statusError(response.status)
+		return ports.Digest{}, nil, statusError(response.status)
 	}
 	data := response.body
 	mediaTypes := response.header["Content-Type"]
 	if len(data) > 1<<20 || len(mediaTypes) != 1 || !validManifest(mediaTypes[0], data) {
-		return PinnedImage{}, ErrManifest
+		return ports.Digest{}, nil, ErrManifest
 	}
 	digest := sha256.Sum256(data)
 	actual := digestText(digest)
 	digests := response.header[digestHeader]
 	if (expected != "" && actual != expected) || (len(digests) != 0 && !matchesDigest(digests, actual)) {
-		return PinnedImage{}, ErrManifest
+		return ports.Digest{}, nil, ErrManifest
 	}
-	return PinnedImage{Repository: client.image, Digest: digest}, nil
+	return digest, data, nil
 }
 
 // Exists checks only the digest in the approved repository.
@@ -134,10 +142,12 @@ func (client *Client) Exists(ctx context.Context, image PinnedImage, credential 
 }
 
 func (client *Client) request(ctx context.Context, method, reference string, credential secretvalue.Value) (response, error) {
-	header := map[string][]string{
-		"Accept": {strings.Join([]string{ociManifest, ociIndex, dockerManifest, dockerIndex}, ", ")},
-	}
-	address := client.scope + "/" + reference
+	mediaTypes := strings.Join([]string{ociManifest, ociIndex, dockerManifest, dockerIndex}, ", ")
+	return client.sendRequest(ctx, method, client.scope+"/"+reference, mediaTypes, credential)
+}
+
+func (client *Client) sendRequest(ctx context.Context, method, address, accept string, credential secretvalue.Value) (response, error) {
+	header := map[string][]string{"Accept": {accept}}
 	if credential == (secretvalue.Value{}) {
 		status, headers, body, err := client.send(ctx, address, method, address, header, nil)
 		return response{status: status, header: headers, body: body}, err

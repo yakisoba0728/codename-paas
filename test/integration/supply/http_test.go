@@ -292,3 +292,49 @@ func TestBoundEgressRejectsScopeEscape(t *testing.T) {
 		t.Fatalf("scope escape: %v", err)
 	}
 }
+
+func TestOCIRegistryVerifiesPlatformEvidence(t *testing.T) {
+	t.Parallel()
+	const config = `{"os":"linux","architecture":"arm64"}`
+	configDigest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(config)))
+	manifestBody := fmt.Sprintf(`{"schemaVersion":2,"config":{"digest":%q},"layers":[]}`, configDigest)
+	idxBody := fmt.Sprintf(`{"schemaVersion":2,"manifests":[{"digest":%q,"platform":{"os":"linux","architecture":"amd64"}}]}`,
+		fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(manifestBody))))
+	for _, fixture := range []struct {
+		name, mediaType, body, blob, want string
+	}{
+		{"manifest", "application/vnd.oci.image.manifest.v1+json", manifestBody, config, "linux/arm64"},
+		{"index", "application/vnd.oci.image.index.v1+json", idxBody, "", "linux/amd64"},
+		{"substituted config", "application/vnd.oci.image.manifest.v1+json", manifestBody, `{"os":"linux","architecture":"amd64"}`, ""},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			digest := sha256.Sum256([]byte(fixture.body))
+			manifestPath := fmt.Sprintf("/v2/library/example/manifests/sha256:%x", digest)
+			mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case manifestPath:
+					w.Header().Set("Content-Type", fixture.mediaType)
+					_, _ = fmt.Fprint(w, fixture.body)
+				case "/v2/library/example/blobs/" + configDigest:
+					_, _ = fmt.Fprint(w, fixture.blob)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			client, err := registry.New("https://registry.example", "library/example", bindMock(mux))
+			if err != nil {
+				t.Fatal(err)
+			}
+			platforms, err := client.Platforms(t.Context(), digest, secretvalue.Value{})
+			if fixture.want == "" {
+				if !errors.Is(err, registry.ErrManifest) {
+					t.Fatalf("substituted config was not rejected: %v", err)
+				}
+				return
+			}
+			if err != nil || len(platforms) != 1 || platforms[0] != fixture.want {
+				t.Fatalf("platforms = %v, error = %v", platforms, err)
+			}
+		})
+	}
+}
