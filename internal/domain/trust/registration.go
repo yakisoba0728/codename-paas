@@ -39,6 +39,7 @@ type Request struct {
 	ID          work.ID
 	Scope       EnrollmentScope
 	CSRDigest   work.Digest
+	CSR         []byte
 	IdentityKey [32]byte
 	Seal        Seal
 	ExpiresAt   time.Time

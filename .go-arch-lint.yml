@@ -82,6 +82,7 @@ components:
     - internal/platform/config
     - internal/platform/errcode
     - internal/platform/id
+    - internal/platform/lifecycle
     - internal/platform/log
     - internal/platform/redact
     - internal/platform/retry
@@ -556,6 +557,7 @@ deps:
     - protobuf
   cp-ipc:
     mayDependOn:
+    - platform
     - ports
     - model
     - runtime-ports

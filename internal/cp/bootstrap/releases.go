@@ -16,6 +16,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/clock"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
+	"github.com/codename-dev/codename/internal/platform/lifecycle"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -94,16 +95,8 @@ func startReleaseWebhookAPI(ctx context.Context, config APIConfig, deps APIDepen
 		cancel()
 		return nil, errors.Join(err, ipc.Wait())
 	}
-	all := &API{ManagementAddress: api.ManagementAddress, WebhookAddress: api.WebhookAddress, done: make(chan struct{})}
-	go func() {
-		defer close(all.done)
-		finished := make(chan error, 2)
-		go func() { finished <- api.Wait() }()
-		go func() { finished <- ipc.Wait() }()
-		first := <-finished
-		cancel()
-		all.err = errors.Join(first, <-finished)
-	}()
+	all := &API{ManagementAddress: api.ManagementAddress, WebhookAddress: api.WebhookAddress}
+	all.Task = lifecycle.Start(func() error { return waitProductPair(cancel, api.Wait, ipc.Wait) })
 	return all, nil
 }
 

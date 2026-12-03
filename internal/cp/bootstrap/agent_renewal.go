@@ -59,6 +59,7 @@ func (a agentAuthorityTx) sessionCertificate(ctx context.Context, verb cpipc.Ses
 		if fingerprint != (work.Digest{}) && fingerprint == cert.Fingerprint && a.now.Before(cert.ExpiresAt) {
 			return sessionCertificate{expires: cert.ExpiresAt}, nil
 		}
+	case cpipc.AgentAck, cpipc.AgentRenew, cpipc.AgentWork, cpipc.AgentRotationBegin, cpipc.AgentRotationFinish:
 	}
 	return sessionCertificate{}, cpipc.ErrDenied
 }
@@ -147,14 +148,7 @@ func (a agentAuthorityTx) renew(ctx context.Context, req cpipc.AgentRequest) ([]
 	if err != nil || len(chain) == 0 {
 		return nil, cpipc.ErrUnavailable
 	}
-	action := "reclaimed"
-	if event == signer.RenewalIssued {
-		action = "issued"
-		if err := a.tx.InsertPendingCertificate(ctx, a.row, result.ChainDER, chain[0].SerialNumber.Bytes(), result.IssuedAt, result.ExpiresAt); err != nil {
-			return nil, err
-		}
-	}
-	if err := a.tx.AuditRenewal(ctx, req.Session, action); err != nil {
+	if err := a.savePendingRenewal(ctx, req.Session, result, event, chain[0].SerialNumber.Bytes()); err != nil {
 		return nil, err
 	}
 	der := make([][]byte, len(chain))
@@ -175,4 +169,46 @@ func (a agentAuthorityTx) activateRenewal(ctx context.Context, session work.ID) 
 		return err
 	}
 	return a.tx.AuditRenewal(ctx, session, "activated")
+}
+
+func (a agentAuthorityTx) savePendingRenewal(ctx context.Context, session work.ID, cert trust.Certificate, event signer.RenewalEvent, serial []byte) error {
+	switch event {
+	case signer.RenewalIssued:
+		if err := a.tx.InsertPendingCertificate(ctx, a.row, cert.ChainDER, serial, cert.IssuedAt, cert.ExpiresAt); err != nil {
+			return err
+		}
+		return a.tx.AuditRenewal(ctx, session, "issued")
+	case signer.RenewalReclaimed:
+		return a.tx.AuditRenewal(ctx, session, "reclaimed")
+	case signer.RenewalActivated:
+		return trust.ErrDenied
+	default:
+		return trust.ErrDenied
+	}
+}
+
+func (a agentAuthorityTx) recordRenewal(ctx context.Context, node trust.Identity, event signer.RenewalEvent) error {
+	state, err := a.tx.Checkpoint(ctx, a.row)
+	if err != nil {
+		return err
+	}
+	if state.Session == (work.ID{}) {
+		return trust.ErrDenied
+	}
+	if event == signer.RenewalActivated {
+		a.cert.pending, err = a.tx.PendingCertificate(ctx, a.row)
+		if err != nil {
+			return err
+		}
+		if len(a.cert.pending.Serial) == 0 {
+			return trust.ErrDenied
+		}
+		return a.activateRenewal(ctx, state.Session)
+	}
+	cert := node.Pending
+	chain, err := x509.ParseCertificates(cert.ChainDER)
+	if err != nil || len(chain) == 0 {
+		return trust.ErrDenied
+	}
+	return a.savePendingRenewal(ctx, state.Session, cert, event, chain[0].SerialNumber.Bytes())
 }

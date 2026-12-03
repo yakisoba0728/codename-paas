@@ -39,31 +39,35 @@ type RegistrationStore interface {
 	InRegistration(context.Context, RegistrationLookup, func(context.Context, RegistrationTx) error) error
 }
 
+type challengeWriter interface {
+	PutChallenge(context.Context, Challenge) error
+}
+
+type challengeReader interface {
+	Challenge(context.Context, work.ID) (Challenge, error)
+	SealingKeyUsed(context.Context, work.Digest) (bool, error)
+}
+
+type ReplacementTx interface {
+	challengeWriter
+	challengeReader
+	ApprovedReturn(context.Context, ports.EnrollmentRef) (trust.Approval, error)
+	// ApprovedRotation joins the scoped approval slot to its human and consumed step-up proof.
+	ApprovedRotation(context.Context, work.ID) (trust.RotationApproval, error)
+	// SaveIdentity atomically retires the previous seal, consumes the challenge
+	// and approval, and retains the authenticated retry result.
+	SaveIdentity(context.Context, trust.Identity, *trust.Seal, *ReplacementResult) error
+}
+
 type RegistrationTx interface {
+	ReplacementTx
 	Installation(context.Context) (trust.InstallState, error)
 	Token(context.Context) (trust.Token, error)
-	// ApprovedRequest joins the API approval to consumed MFA and the signer-verified request.
 	ApprovedRequest(context.Context) (trust.Approval, trust.Request, error)
-	ApprovedReturn(context.Context, ports.EnrollmentRef) (trust.Approval, error)
-	// ApprovedRotation joins the scoped R1-B approval slot to the human principal
-	// and consumed, action-bound step-up proof in the locked transaction.
-	ApprovedRotation(context.Context, work.ID) (trust.RotationApproval, error)
-	SealingKeyUsed(context.Context, work.Digest) (bool, error)
 	Identity(context.Context) (trust.Writer, trust.Identity, error)
-	// CurrentReportSession returns the active signer-owned session for the locked identity.
 	CurrentReportSession(context.Context) (ReportSession, error)
-	// EnrollmentStatus reads the accepted request and its public outcome in the same transaction.
 	EnrollmentStatus(context.Context) (trust.Request, EnrollmentStatus, error)
-	Challenge(context.Context, work.ID) (Challenge, error)
-	PutChallenge(context.Context, Challenge) error
-	// AcceptEnrollment consumes the token and challenge and records the verified request.
 	AcceptEnrollment(context.Context, trust.Request, work.ID) error
-	// SaveIdentity inserts only if the agent is absent for first issuance. It
-	// consumes any issuance approval. For a replacement it atomically retires
-	// the old seal, consumes the challenge and bound approval, and records the
-	// replacement result with the consumed challenge for authenticated retries.
-	SaveIdentity(context.Context, trust.Identity, *trust.Seal, *ReplacementResult) error
-	// RecordRenewal saves the pending/active certificates and their audit event in one commit.
 	RecordRenewal(context.Context, trust.Identity, RenewalEvent) error
 }
 
@@ -72,19 +76,38 @@ type EnrollmentLocator interface {
 }
 
 type Registry struct {
-	locator      EnrollmentLocator
-	store        RegistrationStore
+	*ReplacementAuthority
+	locator EnrollmentLocator
+	store   RegistrationStore
+}
+
+type ReplacementAuthority struct {
 	ca           Authority
 	clock        Clock
 	ids          ports.IDSource
 	challengeKey [32]byte
 }
 
-func NewRegistry(store RegistrationStore, locator EnrollmentLocator, ca Authority, clock Clock, ids ports.IDSource, challengeKey [32]byte) (*Registry, error) {
-	if store == nil || locator == nil || ca == nil || clock == nil || ids == nil || challengeKey == ([32]byte{}) {
+func NewReplacementAuthority(ca Authority, clock Clock, ids ports.IDSource, challengeKey [32]byte) (*ReplacementAuthority, error) {
+	if ca == nil || clock == nil || ids == nil || challengeKey == ([32]byte{}) {
 		return nil, trust.ErrDenied
 	}
-	return &Registry{store: store, locator: locator, ca: ca, clock: clock, ids: ids, challengeKey: challengeKey}, nil
+	return &ReplacementAuthority{ca: ca, clock: clock, ids: ids, challengeKey: challengeKey}, nil
+}
+
+func NewRegistry(store RegistrationStore, locator EnrollmentLocator, ca Authority, clock Clock, ids ports.IDSource, challengeKey [32]byte) (*Registry, error) {
+	replacement, err := NewReplacementAuthority(ca, clock, ids, challengeKey)
+	if err != nil {
+		return nil, err
+	}
+	return replacement.Registry(store, locator)
+}
+
+func (r *ReplacementAuthority) Registry(store RegistrationStore, locator EnrollmentLocator) (*Registry, error) {
+	if store == nil || locator == nil {
+		return nil, trust.ErrDenied
+	}
+	return &Registry{ReplacementAuthority: r, store: store, locator: locator}, nil
 }
 
 var _ ports.NodeIssuer = (*Registry)(nil)
@@ -159,7 +182,7 @@ func (r *Registry) AcceptEnrollment(ctx context.Context, input Enrollment, chall
 		}
 		request := trust.Request{
 			Writer: trust.Signer, ID: token.EnrollmentID, Scope: token.Scope, CSRDigest: expected.CSRDigest,
-			IdentityKey: expected.IdentityKey, Seal: seal, ExpiresAt: token.ExpiresAt,
+			CSR: slices.Clone(input.CSR), IdentityKey: expected.IdentityKey, Seal: seal, ExpiresAt: token.ExpiresAt,
 		}
 		if err := tx.AcceptEnrollment(ctx, request, challengeID); err != nil {
 			return err

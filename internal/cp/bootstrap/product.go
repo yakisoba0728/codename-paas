@@ -3,6 +3,8 @@ package bootstrap
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json/v2"
@@ -14,7 +16,9 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/pki"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/signer"
+	"github.com/codename-dev/codename/internal/platform/clock"
 	"github.com/codename-dev/codename/internal/platform/config"
+	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
@@ -28,9 +32,10 @@ var errProductConfig = errors.New("control plane role configuration is incomplet
 type productConfig struct {
 	Installation                              work.ID
 	DatabaseDSNFile                           string
-	Listen                                    string
+	Listen, EnrollmentListen                  string
 	TLSCertificate, TLSKey, NodeCA, NodeCAKey string
 	SigningSeed, SigningKeyID                 string
+	EnrollmentTokenKey                        string
 	WorkerPrincipal                           work.ID
 	WorkerSocket, GatewaySocket               cpipc.Endpoint
 }
@@ -82,14 +87,24 @@ func (c productConfig) runGateway(ctx context.Context, dsn string) error {
 	pool := x509.NewCertPool()
 	pool.AddCert(root)
 	sessions := gatewaySessions{client: client, installation: c.Installation}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	service, err := StartGateway(ctx, GatewayConfig{
 		DatabaseDSN: dsn, Installation: c.Installation, ListenAddress: c.Listen, TLS: tlsCertificate, ClientCA: pool,
 		Compatibility: agentwire.DockerCompatibility(), Actions: agentwire.DockerActions(),
-	}, GatewayDependencies{Authority: sessions, Relay: sessions, Renewal: sessions})
+	}, GatewayDependencies{Authority: sessions, Relay: sessions, Renewal: sessions, Rotation: sessions})
 	if err != nil {
 		return err
 	}
-	return service.Wait()
+	if c.EnrollmentListen == "" {
+		return service.Wait()
+	}
+	enrollment, err := startEnrollmentGateway(ctx, c.EnrollmentListen, tlsCertificate, c.GatewaySocket)
+	if err != nil {
+		cancel()
+		return errors.Join(err, service.Wait())
+	}
+	return waitProductPair(cancel, service.Wait, enrollment.Wait)
 }
 
 func (c productConfig) runSigner(ctx context.Context, dsn string) error {
@@ -109,29 +124,39 @@ func (c productConfig) runSigner(ctx context.Context, dsn string) error {
 		return err
 	}
 	defer store.Close()
-	ca, err := c.nodeIssuer(root.Raw)
+	ca, replacement, err := c.nodeIssuer(root.Raw)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	evidence := workEvidenceStore{store: store, installation: c.Installation, keyID: c.SigningKeyID}
-	workIPC, err := startWorkSigner(ctx, c.WorkerSocket, evidence, key)
+	workIPC, err := StartSigner(ctx, SignerConfig{Socket: c.WorkerSocket, key: key}, evidence)
 	if err != nil {
 		return err
 	}
-	authority := agentAuthority{store: store, installation: c.Installation, key: key, keyID: c.SigningKeyID, nodeCA: root.Raw, issuer: ca}
-	agentIPC, err := cpipc.StartSessions(ctx, c.GatewaySocket, authority.handle)
+	authority := agentAuthority{store: store, installation: c.Installation, key: key, keyID: c.SigningKeyID, nodeCA: root.Raw, issuer: ca, replacement: replacement}
+	if err := authority.configureRegistry(c.EnrollmentTokenKey); err != nil {
+		cancel()
+		return errors.Join(err, workIPC.Wait())
+	}
+	handlers := apiEnrollment{intake: authority}
+	agentIPC, err := cpipc.StartAgentGateway(ctx, c.GatewaySocket, authority.handle,
+		cpipc.EnrollmentHandlers{Enroll: handlers.Enroll, Return: handlers.Return}, authority.auditEnrollment)
 	if err != nil {
 		cancel()
 		return errors.Join(err, workIPC.Wait())
 	}
+	return waitProductPair(cancel, workIPC.Wait, agentIPC.Wait)
+}
+
+func waitProductPair(cancel context.CancelFunc, first, second func() error) error {
 	stopped := make(chan error, 2)
-	go func() { stopped <- workIPC.Wait() }()
-	go func() { stopped <- agentIPC.Wait() }()
-	first := <-stopped
+	go func() { stopped <- first() }()
+	go func() { stopped <- second() }()
+	err := <-stopped
 	cancel()
-	return errors.Join(first, <-stopped)
+	return errors.Join(err, <-stopped)
 }
 
 func readNodeCA(path string) (*x509.Certificate, error) {
@@ -150,15 +175,25 @@ func readNodeCA(path string) (*x509.Certificate, error) {
 	return cert, nil
 }
 
-func (c productConfig) nodeIssuer(root []byte) (signer.Authority, error) {
+func (c productConfig) nodeIssuer(root []byte) (signer.Authority, *signer.ReplacementAuthority, error) {
 	if c.NodeCAKey == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	seed, err := readOwnedSeed(c.NodeCAKey)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	// The seed must be loaded by the signer process only.
+	// The seed and challenge key stay in the signer process.
 	defer clear(seed[:])
-	return pki.New(root, ed25519.NewKeyFromSeed(seed[:]))
+	ca, err := pki.New(root, ed25519.NewKeyFromSeed(seed[:]))
+	if err != nil {
+		return nil, nil, err
+	}
+	mac := hmac.New(sha256.New, seed[:])
+	_, _ = mac.Write([]byte("codename/signer/node-challenge-secret/1\x00"))
+	_, _ = mac.Write(c.Installation[:])
+	material := mac.Sum(nil)
+	defer clear(material)
+	replacement, err := signer.NewReplacementAuthority(ca, clock.Real{}, id.Random{}, [32]byte(material))
+	return ca, replacement, err
 }

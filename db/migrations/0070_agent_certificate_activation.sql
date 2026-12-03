@@ -3,7 +3,9 @@ ALTER TABLE codename.agent_certificates
     ADD COLUMN activated_at timestamptz,
     ADD COLUMN overlap_until timestamptz;
 
+ALTER TABLE codename.agent_certificates NO FORCE ROW LEVEL SECURITY;
 UPDATE codename.agent_certificates SET activated_at = issued_at;
+ALTER TABLE codename.agent_certificates FORCE ROW LEVEL SECURITY;
 
 ALTER TABLE codename.agent_certificates
     ALTER COLUMN activated_at SET DEFAULT now(),

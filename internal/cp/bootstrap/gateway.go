@@ -9,6 +9,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/gateway"
+	"github.com/codename-dev/codename/internal/platform/lifecycle"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
@@ -28,19 +29,14 @@ type GatewayDependencies struct {
 	Authority gateway.Authority
 	Relay     gateway.Relay
 	Renewal   gateway.Renewal
+	Rotation  gateway.Rotation
 	Logs      gateway.LogAuthority
 	LogGrants func(context.Context, gateway.Scope) <-chan *agentwire.DataStreamGrant
 }
 
 type Gateway struct {
+	*lifecycle.Task
 	Address string
-	done    chan struct{}
-	err     error
-}
-
-func (g *Gateway) Wait() error {
-	<-g.done
-	return g.err
 }
 
 func StartGateway(ctx context.Context, config GatewayConfig, deps GatewayDependencies) (*Gateway, error) {
@@ -52,7 +48,7 @@ func StartGateway(ctx context.Context, config GatewayConfig, deps GatewayDepende
 		return nil, err
 	}
 	service := gateway.Gateway{
-		Authority: deps.Authority, Relay: deps.Relay, Renewal: deps.Renewal, Logs: deps.Logs, LogGrants: deps.LogGrants,
+		Authority: deps.Authority, Relay: deps.Relay, Renewal: deps.Renewal, Rotation: deps.Rotation, Logs: deps.Logs, LogGrants: deps.LogGrants,
 		Inbox: gatewayInbox{store, config.Installation}, Compatibility: config.Compatibility, Actions: config.Actions,
 	}
 	server, err := service.Operations(config.TLS, config.ClientCA)
@@ -69,17 +65,45 @@ func StartGateway(ctx context.Context, config GatewayConfig, deps GatewayDepende
 		return nil, err
 	}
 	server.BaseContext = func(net.Listener) context.Context { return ctx }
-	run := &Gateway{Address: listener.Addr().String(), done: make(chan struct{})}
-	go func() {
-		defer close(run.done)
+	run := &Gateway{Address: listener.Addr().String()}
+	run.Task = lifecycle.Start(func() error {
 		defer store.Close()
 		stop := context.AfterFunc(ctx, func() { _ = server.Close() })
 		defer stop()
 		err := server.ServeTLS(listener, "", "")
 		if ctx.Err() == nil {
-			run.err = err
+			return err
 		}
-	}()
+		return nil
+	})
+	return run, nil
+}
+
+func startEnrollmentGateway(ctx context.Context, address string, certificate tls.Certificate, endpoint cpipc.Endpoint) (*Gateway, error) {
+	client, err := cpipc.NewEnrollmentClient(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	server, err := gateway.Enrollment(certificate, enrollmentRelay{client}, func(ctx context.Context, event gateway.EnrollmentEvent) error {
+		return client.Audit(ctx, cpipc.EnrollmentAttempt{Procedure: event.Procedure, Admitted: event.Admitted})
+	})
+	if err != nil {
+		return nil, err
+	}
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	server.BaseContext = func(net.Listener) context.Context { return ctx }
+	run := &Gateway{Address: listener.Addr().String()}
+	run.Task = lifecycle.Start(func() error {
+		stop := context.AfterFunc(ctx, func() { _ = server.Close() })
+		defer stop()
+		if err := server.ServeTLS(listener, "", ""); ctx.Err() == nil {
+			return err
+		}
+		return nil
+	})
 	return run, nil
 }
 

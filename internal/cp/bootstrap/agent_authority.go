@@ -30,6 +30,9 @@ type agentAuthority struct {
 	keyID        string
 	nodeCA       []byte
 	issuer       signer.Authority
+	replacement  *signer.ReplacementAuthority
+	registry     *signer.Registry
+	registration *agentRegistryStore
 }
 
 type agentAuthorityTx struct {
@@ -109,6 +112,8 @@ func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, re
 		return a.lease(ctx, req)
 	case cpipc.AgentRenew:
 		return a.renew(ctx, req)
+	case cpipc.AgentRotationBegin, cpipc.AgentRotationFinish:
+		return a.rotation(ctx, verb, req)
 	case cpipc.AgentAck:
 		return a.ack(ctx, req)
 	case cpipc.AgentWork:

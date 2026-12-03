@@ -9,18 +9,20 @@ import (
 type SessionVerb string
 
 const (
-	AgentAuthenticate SessionVerb = "/v1/agent/authenticate"
-	AgentCheckpoint   SessionVerb = "/v1/agent/checkpoint"
-	AgentConfirm      SessionVerb = "/v1/agent/confirm"
-	AgentCheck        SessionVerb = "/v1/agent/check"
-	AgentLease        SessionVerb = "/v1/agent/lease"
-	AgentAck          SessionVerb = "/v1/agent/ack"
-	AgentRenew        SessionVerb = "/v1/agent/renew"
-	AgentWork         SessionVerb = "/v1/agent/work"
+	AgentAuthenticate   SessionVerb = "/v1/agent/authenticate"
+	AgentCheckpoint     SessionVerb = "/v1/agent/checkpoint"
+	AgentConfirm        SessionVerb = "/v1/agent/confirm"
+	AgentCheck          SessionVerb = "/v1/agent/check"
+	AgentLease          SessionVerb = "/v1/agent/lease"
+	AgentAck            SessionVerb = "/v1/agent/ack"
+	AgentRotationBegin  SessionVerb = "/v1/agent/rotation/begin"
+	AgentRotationFinish SessionVerb = "/v1/agent/rotation/finish"
+	AgentRenew          SessionVerb = "/v1/agent/renew"
+	AgentWork           SessionVerb = "/v1/agent/work"
 )
 
 var sessionVerbs = [...]SessionVerb{
-	AgentAuthenticate, AgentCheckpoint, AgentConfirm, AgentCheck, AgentLease, AgentAck, AgentRenew, AgentWork,
+	AgentAuthenticate, AgentCheckpoint, AgentConfirm, AgentCheck, AgentLease, AgentAck, AgentRenew, AgentWork, AgentRotationBegin, AgentRotationFinish,
 }
 
 type AgentRequest struct {
@@ -36,13 +38,31 @@ func StartSessions(ctx context.Context, endpoint Endpoint, handle func(context.C
 	if handle == nil {
 		return nil, ErrConfig
 	}
+	return serve(ctx, endpoint, agentSessionHandlers(handle))
+}
+
+func StartAgentGateway(ctx context.Context, endpoint Endpoint, handle func(context.Context, SessionVerb, AgentRequest) ([]byte, error),
+	intake EnrollmentHandlers, audit func(context.Context, EnrollmentAttempt) error) (*Server, error) {
+	if handle == nil || intake.Enroll == nil || intake.Return == nil || audit == nil {
+		return nil, ErrConfig
+	}
+	handlers := agentSessionHandlers(handle)
+	handlers[enroll], handlers[rejoin] = procedure(intake.Enroll), procedure(intake.Return)
+	handlers[enrollmentAudit] = procedure(func(ctx context.Context, attempt EnrollmentAttempt) (bool, error) {
+		err := audit(ctx, attempt)
+		return err == nil, err
+	})
+	return serve(ctx, endpoint, handlers)
+}
+
+func agentSessionHandlers(handle func(context.Context, SessionVerb, AgentRequest) ([]byte, error)) map[string]handler {
 	handlers := make(map[string]handler, len(sessionVerbs))
 	for _, verb := range sessionVerbs {
 		handlers[string(verb)] = procedure(func(ctx context.Context, request AgentRequest) ([]byte, error) {
 			return handle(ctx, verb, request)
 		})
 	}
-	return serve(ctx, endpoint, handlers)
+	return handlers
 }
 
 type SessionClient struct{ endpoint Endpoint }

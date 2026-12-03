@@ -79,7 +79,7 @@ SELECT a.target_id, a.approved_roles::text[], c.certificate_chain_der, a.public_
        a.trust_generation::bigint, a.enrollment_generation::bigint, o.policy_generation::bigint,
        c.serial, c.issued_at, c.expires_at, seal.key_id::bytea
 FROM agents AS a
-JOIN organizations AS o ON o.id = a.org_id
+JOIN organizations AS o ON o.id = a.org_id AND o.installation_id = $3
 JOIN installations AS i ON i.id = $3
 JOIN LATERAL (
     SELECT cert.serial, cert.certificate_chain_der, cert.issued_at, cert.expires_at, cert.revoked_at

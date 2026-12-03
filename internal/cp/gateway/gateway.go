@@ -66,6 +66,11 @@ type Renewal interface {
 	Renew(context.Context, Peer, *agentwire.CertificateRenewal) (*agentwire.CertificateResult, error)
 }
 
+type Rotation interface {
+	BeginRotation(context.Context, Peer, string, *agentwire.SealingKeyRotationRequest) (*agentwire.SealingKeyChallenge, error)
+	FinishRotation(context.Context, Peer, string, *agentwire.SealingKeyRotation) (*agentwire.SealingKeyRotationResult, error)
+}
+
 type Gateway struct {
 	Authority     Authority
 	Inbox         ReceiptInbox
@@ -73,6 +78,7 @@ type Gateway struct {
 	Logs          LogAuthority
 	LogGrants     func(context.Context, Scope) <-chan *agentwire.DataStreamGrant
 	Renewal       Renewal
+	Rotation      Rotation
 	Quarantine    ports.IdentityQuarantineIngress
 	Compatibility agentwire.Compatibility
 	Actions       map[work.ActionKind]agentwire.ActionRequirement

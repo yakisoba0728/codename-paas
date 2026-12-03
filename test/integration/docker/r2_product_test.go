@@ -59,12 +59,14 @@ type r2Fixture struct {
 	t                          *testing.T
 	ctx                        context.Context
 	root, prefix, gateway, api string
+	enrollment                 string
 	dsns                       map[string]string
 	admin                      *pgx.Conn
 	adminDSN                   string
 	database                   *testkit.PostgresFailover
 	nodeKey                    ed25519.PrivateKey
 	signSeed                   [32]byte
+	tokenKey                   [32]byte
 	caDigest                   work.Digest
 	roles                      map[string]string
 }
@@ -84,6 +86,7 @@ func TestR2ProductProcesses(t *testing.T) {
 	f.measureRSS()
 	socket := strings.TrimPrefix(nodes[0].engine.DaemonHost(), "unix://")
 	f.assertCertificateRenewal(socket)
+	f.assertSealRotation()
 	stale := must(f.database.Standby(f.ctx, "stale", false))
 	f.rejectRevokedApprover()
 	f.wait("signer signature and worker proposal", func() bool {
@@ -128,7 +131,7 @@ func r2Setup(t *testing.T, ctx context.Context, image work.Digest) *r2Fixture {
 	database, dsn := testkit.NewPostgresFailover(t)
 	admin := must(pgx.Connect(ctx, dsn))
 	f := &r2Fixture{t: t, ctx: ctx, admin: admin, adminDSN: dsn, database: database, root: root, prefix: "cn-r2i-" + strings.ToLower(rand.Text()), dsns: make(map[string]string),
-		roles: make(map[string]string), gateway: r2Address(t), api: r2Address(t)}
+		roles: make(map[string]string), gateway: r2Address(t), api: r2Address(t), enrollment: r2Address(t)}
 	t.Cleanup(func() { check(t, f.admin.Close(context.WithoutCancel(ctx))) })
 	buildArgs := []string{"build", "-o", root}
 	if os.Getenv("CN_TEST_R2_COVERAGE_DIR") != "" {
@@ -212,6 +215,8 @@ func (f *r2Fixture) seedCertificates() {
 	f.mkdir("private", 0o700)
 	f.write("private/work.seed", f.signSeed[:], 0o400)
 	f.write("private/node-ca.seed", rootKey.Seed(), 0o400)
+	rand.Read(f.tokenKey[:])
+	f.write("private/enrollment-token.key", f.tokenKey[:], 0o400)
 	fingerprint := sha256.Sum256(agentPublic)
 	f.sql("UPDATE agents SET public_key_fingerprint=$1,enrollment_generation=2 WHERE id=$2", fingerprint[:], r2Agent)
 	f.sql("INSERT INTO agent_certificates (org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at) VALUES ($1,$2,$3,1,2,$4,$5,$6)",
@@ -240,7 +245,8 @@ func (f *r2Fixture) startRoles() {
 	f.mkdir("ipc", os.ModeSetgid|0o750)
 	f.startRole("signer", signerUID, group, r2Config{
 		"SigningSeed": "/private/work.seed", "NodeCAKey": "/private/node-ca.seed", "SigningKeyID": "work-test", "NodeCA": "/ca.pem",
-		"WorkerSocket": r2Endpoint("/sockets/work.sock", workerUID), "GatewaySocket": r2Endpoint("/sockets/agent.sock", gatewayUID),
+		"EnrollmentTokenKey": "/private/enrollment-token.key",
+		"WorkerSocket":       r2Endpoint("/sockets/work.sock", workerUID), "GatewaySocket": r2Endpoint("/sockets/agent.sock", gatewayUID),
 	}, "-v", f.root+"/private:/private:ro", "-v", f.root+"/ca.pem:/ca.pem:ro", "-v", f.root+"/ipc:/sockets")
 	f.wait("role socket availability", func() bool {
 		_, err := os.Stat(filepath.Join(f.root, "ipc/agent.sock"))
@@ -252,7 +258,7 @@ func (f *r2Fixture) startRoles() {
 	// The fixture bind mount exposes the TLS key only to the gateway process.
 	check(f.t, os.Chmod(filepath.Join(f.root, "gateway.key"), 0o444))
 	f.startRole("gateway", gatewayUID, group, r2Config{
-		"Listen": f.gateway, "NodeCA": "/ca.pem", "TLSKey": "/gateway.key", "TLSCertificate": "/gateway.pem",
+		"Listen": f.gateway, "EnrollmentListen": f.enrollment, "NodeCA": "/ca.pem", "TLSKey": "/gateway.key", "TLSCertificate": "/gateway.pem",
 		"GatewaySocket": r2Endpoint("/sockets/agent.sock", signerUID),
 	}, "-v", f.root+"/ipc:/sockets:ro", "-v", f.root+"/ca.pem:/ca.pem:ro",
 		"-v", f.root+"/gateway.key:/gateway.key:ro", "-v", f.root+"/gateway.pem:/gateway.pem:ro")
@@ -359,11 +365,20 @@ func (f *r2Fixture) publish() {
 
 func (f *r2Fixture) startAgent(socket string) func() {
 	f.t.Helper()
+	return f.startAgentWithReturn(socket, false)
+}
+
+func (f *r2Fixture) startAgentWithReturn(socket string, expiredReturn bool) func() {
+	f.t.Helper()
 	public := ed25519.NewKeyFromSeed(f.signSeed[:]).Public().(ed25519.PublicKey)
 	session := r2Config{"InstallationID": r2Installation, "OrganizationID": r2Org, "AgentID": r2Agent, "TargetID": r2Target,
 		"Certificate": filepath.Join(f.root, "node.pem"), "Identity": filepath.Join(f.root, "node.key"), "CA": filepath.Join(f.root, "ca.pem"),
 		"CAFingerprint": f.caDigest.String(), "Journal": filepath.Join(f.root, "journal.db"), "EnrollmentGeneration": 2,
 		"TrustGeneration": 1, "SigningKeyID": "work-test", "SigningPublicKey": hex.EncodeToString(public)}
+	if expiredReturn {
+		session["EnrollmentAddress"] = "https://" + f.enrollment
+		session["ReturnDirectory"] = filepath.Join(f.root, "return")
+	}
 	f.write("session.json", must(json.Marshal(session)), 0o600)
 	runtime := r2Config{"role": "workload", "runtime": "docker", "installationId": r2Installation, "targetId": r2Target, "agentId": r2Agent, "dockerSocket": socket}
 	logFile := must(os.OpenFile(filepath.Join(f.root, "agent.log"), os.O_CREATE|os.O_RDWR, 0o600))

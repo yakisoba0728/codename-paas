@@ -40,6 +40,8 @@ type sessionConfig struct {
 	TrustGeneration      uint64
 	SigningKeyID         string
 	SigningPublicKey     string
+	EnrollmentAddress    string
+	ReturnDirectory      string
 }
 
 func runConfiguredSession(ctx context.Context, gateway, path string, runtime runtime.RuntimeExecutor) error {
@@ -61,7 +63,11 @@ func runConfiguredSession(ctx context.Context, gateway, path string, runtime run
 		if errors.Is(err, session.ErrDiverged) || errors.Is(err, errcode.AGENT001) {
 			return err
 		}
-		timer := time.NewTimer(time.Second)
+		retry := time.Second
+		if errors.Is(err, errReturnPending) {
+			retry = 5 * time.Second
+		}
+		timer := time.NewTimer(retry)
 		select {
 		case <-ctx.Done():
 		case <-timer.C:
@@ -72,6 +78,10 @@ func runConfiguredSession(ctx context.Context, gateway, path string, runtime run
 }
 
 func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.Journal, rt runtime.RuntimeExecutor) error {
+	c, err := c.returnedSession()
+	if err != nil {
+		return errcode.New(errcode.AGENT001, err)
+	}
 	cert, err := tls.LoadX509KeyPair(c.Certificate, c.Identity)
 	if err != nil {
 		return errcode.AGENT001
@@ -79,6 +89,9 @@ func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.J
 	private, ok := cert.PrivateKey.(ed25519.PrivateKey)
 	if !ok || cert.Leaf == nil {
 		return errcode.AGENT001
+	}
+	if c.EnrollmentAddress != "" && !time.Now().Before(cert.Leaf.NotAfter) {
+		return c.recoverExpired(ctx, cert, private)
 	}
 	client, err := c.client(gateway, cert)
 	if err != nil {
@@ -94,27 +107,35 @@ func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.J
 
 func (c sessionConfig) valid() bool {
 	key, err := hex.DecodeString(c.SigningPublicKey)
-	return err == nil && len(key) == ed25519.PublicKeySize && c.SigningKeyID != "" &&
+	return (c.EnrollmentAddress == "") == (c.ReturnDirectory == "") && err == nil && len(key) == ed25519.PublicKeySize && c.SigningKeyID != "" &&
 		c.InstallationID != (work.ID{}) && c.OrganizationID != (work.ID{}) &&
 		c.AgentID != (work.ID{}) && c.TargetID != (work.ID{}) && c.EnrollmentGeneration != 0 && c.TrustGeneration != 0
 }
 
-func (c sessionConfig) client(address string, identity tls.Certificate) (*agentwire.Client, error) {
+func (c sessionConfig) pinnedCA() (*x509.Certificate, [sha256.Size]byte, error) {
 	body, err := config.ReadPublic(c.CA)
 	if err != nil {
-		return nil, errcode.AGENT001
+		return nil, [sha256.Size]byte{}, errcode.AGENT001
 	}
 	block, tail := pem.Decode(body)
 	fingerprint, hexErr := hex.DecodeString(c.CAFingerprint)
 	if block == nil || block.Type != "CERTIFICATE" || strings.TrimSpace(string(tail)) != "" ||
 		hexErr != nil || len(fingerprint) != sha256.Size {
-		return nil, errcode.AGENT001
+		return nil, [sha256.Size]byte{}, errcode.AGENT001
 	}
 	root, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return nil, errcode.AGENT001
+		return nil, [sha256.Size]byte{}, errcode.AGENT001
 	}
-	return agentwire.NewClient(strings.TrimSuffix(address, "/"), root, [sha256.Size]byte(fingerprint), identity)
+	return root, [sha256.Size]byte(fingerprint), nil
+}
+
+func (c sessionConfig) client(address string, identity tls.Certificate) (*agentwire.Client, error) {
+	root, fingerprint, err := c.pinnedCA()
+	if err != nil {
+		return nil, err
+	}
+	return agentwire.NewClient(strings.TrimSuffix(address, "/"), root, fingerprint, identity)
 }
 
 func (c sessionConfig) session(client *agentwire.Client, j *journal.Journal, rt runtime.RuntimeExecutor, key ed25519.PrivateKey) session.Session {

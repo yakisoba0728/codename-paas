@@ -288,6 +288,10 @@ func (g *Gateway) handleFrame(ctx context.Context, s stream, l live, frame agent
 		return g.receipt(ctx, s, l, message)
 	case *agentwire.Observation:
 		return g.Relay.Observe(ctx, l.scope(), message)
+	case *agentwire.SealingKeyRotationRequest:
+		return g.beginRotation(ctx, s, l, message)
+	case *agentwire.SealingKeyRotation:
+		return g.finishRotation(ctx, s, l, message)
 	case *agentwire.CertificateRenewal:
 		if g.Renewal == nil {
 			return agentwire.Denied()

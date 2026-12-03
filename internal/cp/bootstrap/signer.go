@@ -20,6 +20,7 @@ import (
 type SignerConfig struct {
 	SeedPath string
 	Socket   cpipc.Endpoint
+	key      signer.SigningKey
 }
 
 func StartSigner(ctx context.Context, config SignerConfig, evidence signer.WorkStore) (*cpipc.Server, error) {
@@ -29,19 +30,19 @@ func StartSigner(ctx context.Context, config SignerConfig, evidence signer.WorkS
 	if err := config.Socket.Validate(); err != nil {
 		return nil, err
 	}
-	key, err := readSigningKey(config.SeedPath)
-	if err != nil {
-		return nil, err
+	key := config.key
+	if key == nil {
+		var err error
+		key, err = readSigningKey(config.SeedPath)
+		if err != nil {
+			return nil, err
+		}
 	}
-	return startWorkSigner(ctx, config.Socket, evidence, key)
-}
-
-func startWorkSigner(ctx context.Context, endpoint cpipc.Endpoint, evidence signer.WorkStore, key signer.SigningKey) (*cpipc.Server, error) {
 	service, err := signer.New(evidence, key, clock.Real{})
 	if err != nil {
 		return nil, err
 	}
-	return cpipc.StartSigner(ctx, endpoint, approvedSigner{service}.SignApprovedStep)
+	return cpipc.StartSigner(ctx, config.Socket, approvedSigner{service}.SignApprovedStep)
 }
 
 type approvedSigner struct{ service *signer.Service }

@@ -57,18 +57,23 @@ func (c sessionConfig) renewals(ctx context.Context, reconnect context.CancelFun
 }
 
 func validateRenewal(current tls.Certificate, public ed25519.PublicKey, result *workcodec.CertificateResult) ([]byte, error) {
-	if len(current.Certificate) < 2 || len(result.CertificateChainDer) < 2 {
+	if current.Leaf == nil || len(current.Leaf.URIs) != 1 || !result.GetExpiresAt().AsTime().After(current.Leaf.NotAfter) {
 		return nil, session.ErrAuthority
 	}
-	cert, err := x509.ParseCertificate(result.CertificateChainDer[0])
-	if err != nil || len(cert.URIs) != 1 || len(current.Leaf.URIs) != 1 ||
-		cert.URIs[0].String() != current.Leaf.URIs[0].String() || !cert.NotAfter.After(current.Leaf.NotAfter) ||
-		!cert.NotAfter.Equal(result.ExpiresAt.AsTime()) || cert.IsCA {
+	return validateCertificateReplacement(current, public, current.Leaf.URIs[0].String(), result.GetCertificateChainDer(), result.GetExpiresAt().AsTime())
+}
+
+func validateCertificateReplacement(current tls.Certificate, public ed25519.PublicKey, uri string, chain [][]byte, expires time.Time) ([]byte, error) {
+	if len(current.Certificate) < 2 || len(chain) < 2 {
+		return nil, session.ErrAuthority
+	}
+	cert, err := x509.ParseCertificate(chain[0])
+	if err != nil || len(cert.URIs) != 1 || cert.URIs[0].String() != uri || !cert.NotAfter.Equal(expires) || cert.IsCA {
 		return nil, session.ErrAuthority
 	}
 	newKey, ok := cert.PublicKey.(ed25519.PublicKey)
 	rootDER := current.Certificate[len(current.Certificate)-1]
-	if !ok || !public.Equal(newKey) || !bytes.Equal(rootDER, result.CertificateChainDer[len(result.CertificateChainDer)-1]) {
+	if !ok || !public.Equal(newKey) || !bytes.Equal(rootDER, chain[len(chain)-1]) {
 		return nil, session.ErrAuthority
 	}
 	root, err := x509.ParseCertificate(rootDER)
@@ -78,8 +83,8 @@ func validateRenewal(current tls.Certificate, public ed25519.PublicKey, result *
 	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
 	roots.AddCert(root)
 	var output []byte
-	for i, der := range result.CertificateChainDer {
-		if i > 0 && i < len(result.CertificateChainDer)-1 {
+	for i, der := range chain {
+		if i > 0 && i < len(chain)-1 {
 			intermediate, err := x509.ParseCertificate(der)
 			if err != nil {
 				return nil, session.ErrAuthority
@@ -110,5 +115,12 @@ func installCertificate(path string, body []byte) error {
 	if err := errors.Join(err, file.Close()); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), path)
+	if err := os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/clock"
 	"github.com/codename-dev/codename/internal/platform/id"
+	"github.com/codename-dev/codename/internal/platform/lifecycle"
 	"github.com/codename-dev/codename/internal/platform/log"
 	"github.com/codename-dev/codename/internal/platform/redact"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
@@ -55,15 +56,9 @@ type AccessState = rest.AccessState
 type Authorization = rest.Authorization
 
 type API struct {
+	*lifecycle.Task
 	ManagementAddress string
 	WebhookAddress    string
-	done              chan struct{}
-	err               error
-}
-
-func (api *API) Wait() error {
-	<-api.done
-	return api.err
 }
 
 func StartAPI(ctx context.Context, config APIConfig, deps APIDependencies) (*API, error) {
@@ -119,12 +114,11 @@ func StartAPI(ctx context.Context, config APIConfig, deps APIDependencies) (*API
 		}
 		return nil, err
 	}
-	api := &API{ManagementAddress: address.String(), done: make(chan struct{})}
+	api := &API{ManagementAddress: address.String()}
 	if hooks != nil {
 		api.WebhookAddress = hooks.Addr().String()
 	}
-	go func() {
-		defer close(api.done)
+	api.Task = lifecycle.Start(func() error {
 		defer func() {
 			_ = tcp.Close()
 			_ = socket.Close()
@@ -135,8 +129,8 @@ func StartAPI(ctx context.Context, config APIConfig, deps APIDependencies) (*API
 		serve := func(ctx context.Context) error {
 			return routers.ServeWithWebhook(ctx, tcp, socket, hooks, config.TLS, config.WebhookTLS)
 		}
-		api.err = serveAPI(run, cancel, serve, material)
-	}()
+		return serveAPI(run, cancel, serve, material)
+	})
 	return api, nil
 }
 

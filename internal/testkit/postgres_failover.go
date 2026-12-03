@@ -132,7 +132,7 @@ func standbyQuery(ctx context.Context, dsn, sql string) error {
 	if err != nil {
 		return err
 	}
-	defer conn.Close(ctx)
+	defer func() { _ = conn.Close(ctx) }()
 	var passed bool
 	if err := conn.QueryRow(ctx, sql).Scan(&passed); err != nil {
 		return err
@@ -187,12 +187,12 @@ func (p *databaseProxy) bridge(ctx context.Context, incoming net.Conn, upstream 
 		delete(p.conns, incoming)
 		p.mu.Unlock()
 	}()
-	dialer := net.Dialer{Timeout: time.Second}
-	outgoing, err := dialer.DialContext(ctx, "tcp", upstream)
+	dialer := net.Dialer{Timeout: time.Second}                //nolint:forbidigo // The test proxy forwards only to its loopback PostgreSQL containers.
+	outgoing, err := dialer.DialContext(ctx, "tcp", upstream) //nolint:forbidigo // The test proxy forwards only to its loopback PostgreSQL containers.
 	if err != nil {
 		return
 	}
-	defer outgoing.Close()
+	defer func() { _ = outgoing.Close() }()
 	go func() {
 		_, _ = io.Copy(outgoing, incoming)
 		_ = outgoing.Close()

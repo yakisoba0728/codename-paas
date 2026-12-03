@@ -189,3 +189,11 @@ func sessionCall[T agentwire.Message](ctx context.Context, client *cpipc.Session
 func (s gatewaySessions) Renew(ctx context.Context, peer gateway.Peer, message *agentwire.CertificateRenewal) (*agentwire.CertificateResult, error) {
 	return sessionCall(ctx, s.client, cpipc.AgentRenew, agentPeerRequest(peer, message.GetReportProof().GetSessionId()), message, new(agentwire.CertificateResult))
 }
+
+func (s gatewaySessions) BeginRotation(ctx context.Context, peer gateway.Peer, session string, req *agentwire.SealingKeyRotationRequest) (*agentwire.SealingKeyChallenge, error) {
+	return sessionCall(ctx, s.client, cpipc.AgentRotationBegin, agentPeerRequest(peer, session), req, new(agentwire.SealingKeyChallenge))
+}
+
+func (s gatewaySessions) FinishRotation(ctx context.Context, peer gateway.Peer, session string, req *agentwire.SealingKeyRotation) (*agentwire.SealingKeyRotationResult, error) {
+	return sessionCall(ctx, s.client, cpipc.AgentRotationFinish, agentPeerRequest(peer, session), req, new(agentwire.SealingKeyRotationResult))
+}
