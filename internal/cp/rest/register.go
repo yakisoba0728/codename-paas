@@ -57,7 +57,8 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 		return nil, err
 	}
 	for key, op := range operations {
-		if (edgeOperation(op.id) && deps.Edge == nil) || (isReleasePolicy(op.policy) && deps.Releases == nil) || (isPlanPolicy(op.policy) && deps.PlanOperations == nil) ||
+		if (edgeOperation(op.id) && (deps.Edge == nil || deps.Edge.Inventory == nil)) ||
+			(specOperation(op.id) && (deps.Edge == nil || deps.Edge.Specs == nil)) || (isReleasePolicy(op.policy) && deps.Releases == nil) || (isPlanPolicy(op.policy) && deps.PlanOperations == nil) ||
 			(isApprovalOperation(op.id) && (deps.Releases == nil || deps.PlanOperations == nil || deps.Identity == nil)) {
 			delete(operations, key)
 		}
@@ -127,7 +128,7 @@ func checkExposure(entry exposure, strict reflect.Type, contract *openapi3.Opera
 		if contract.Servers == nil && (policy == "human" || policy == "human-fresh-mfa" ||
 			policy == "credentials" || policy == "login-proof" ||
 			policy == "human-mfa" || isReleasePolicy(policy) || isPlanPolicy(policy) ||
-			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy) || edgeOperation(entry.id)) {
+			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy) || edgeOperation(entry.id) || specOperation(entry.id)) {
 			return nil
 		}
 	case webhook:

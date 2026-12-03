@@ -59,7 +59,7 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	}
 	ops := &release.PlanOperations{Service: planner, Reader: release.PlanReader(releases.Store), Installation: releases.Installation}
 	deps.PlanOperations = ops
-	deps.Edge = &rest.EdgeServices{Inventory: backing, Installation: releases.Installation, CursorKey: releases.CursorKey, Clock: now}
+	deps.Edge = &rest.EdgeServices{Inventory: backing, Specs: backing, Installation: releases.Installation, CursorKey: releases.CursorKey, Clock: now}
 	if config.WebhookAddress != "" {
 		deps.ReceiveWebhook = func(ctx context.Context, delivery ports.GitHubDelivery) (bool, error) {
 			return releases.Store.ReceiveGitHub(ctx, releases.Installation, delivery)

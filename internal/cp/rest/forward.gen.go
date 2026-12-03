@@ -43,6 +43,9 @@ var exposedOperations = map[string]exposure{
 	"ListProviderAccount":      {management, "listProviderAccount"},
 	"GetNotification":          {management, "getNotification"},
 	"ListNotification":         {management, "listNotification"},
+	"ValidateSpec":             {management, "validateSpec"},
+	"DiffSpec":                 {management, "diffSpec"},
+	"ExportSpec":               {management, "exportSpec"},
 	"GetOnboardingStatus":      {unix, "getOnboardingStatus"},
 	"BootstrapBegin":           {unix, "bootstrapBegin"},
 	"BootstrapComplete":        {unix, "bootstrapComplete"},
@@ -149,6 +152,15 @@ func (s *strictServer) GetNotification(ctx context.Context, request server.GetNo
 }
 func (s *strictServer) ListNotification(ctx context.Context, request server.ListNotificationRequestObject) (server.ListNotificationResponseObject, error) {
 	return s.listNotification(ctx, request)
+}
+func (s *strictServer) ValidateSpec(ctx context.Context, request server.ValidateSpecRequestObject) (server.ValidateSpecResponseObject, error) {
+	return s.validateSpec(ctx, request)
+}
+func (s *strictServer) DiffSpec(ctx context.Context, request server.DiffSpecRequestObject) (server.DiffSpecResponseObject, error) {
+	return s.diffSpec(ctx, request)
+}
+func (s *strictServer) ExportSpec(ctx context.Context, request server.ExportSpecRequestObject) (server.ExportSpecResponseObject, error) {
+	return s.exportSpec(ctx, request)
 }
 func (s *strictServer) GetOnboardingStatus(ctx context.Context, request server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
 	return s.getOnboardingStatus(ctx, request)

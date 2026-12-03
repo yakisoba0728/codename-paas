@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ func (f *apiFixture) checkEdgeInventory(t *testing.T, admin *pgx.Conn, installat
 	project, env := newFixtureID(t), newFixtureID(t)
 	group, app, service, route := newFixtureID(t), newFixtureID(t), newFixtureID(t), newFixtureID(t)
 	secret, version, account, tunnel := newFixtureID(t), newFixtureID(t), newFixtureID(t), newFixtureID(t)
+	node, target := newFixtureID(t), newFixtureID(t)
 	channel, secondChannel := newFixtureID(t), newFixtureID(t)
 	tx, err := admin.Begin(f.ctx)
 	require(t, err)
@@ -34,6 +36,9 @@ func (f *apiFixture) checkEdgeInventory(t *testing.T, admin *pgx.Conn, installat
 		{"INSERT INTO codename.projects(org_id,id,name) VALUES($1,$2,'edge-project')", []any{f.org, project}},
 		{"INSERT INTO codename.environments(org_id,project_id,id,name,protected) VALUES($1,$2,$3,'edge-env',true)", []any{f.org, project, env}},
 		{"INSERT INTO codename.placement_groups(org_id,id,name,runtime) VALUES($1,$2,'edge-group','docker')", []any{f.org, group}},
+		{"INSERT INTO codename.servers(org_id,id,name,roles,network_provider) VALUES($1,$2,'edge-node','{workload}','byo')", []any{f.org, node}},
+		{"INSERT INTO codename.targets(org_id,id,runtime,server_id) VALUES($1,$2,'docker',$3)", []any{f.org, target, node}},
+		{"INSERT INTO codename.placement_group_targets(org_id,group_id,target_id,runtime) VALUES($1,$2,$3,'docker')", []any{f.org, group, target}},
 		{"INSERT INTO codename.placement_group_grants(org_id,project_id,environment_id,group_id) VALUES($1,$2,$3,$4)", []any{f.org, project, env, group}},
 		{"INSERT INTO codename.applications(org_id,project_id,environment_id,id,name,spec_digest,spec) VALUES($1,$2,$3,$4,'edge-app',sha256(convert_to('{}','UTF8')),'{}')", []any{f.org, project, env, app}},
 		{"INSERT INTO codename.services(org_id,project_id,environment_id,application_id,id,name,availability,spec) VALUES($1,$2,$3,$4,$5,'web','replicated','{}')", []any{f.org, project, env, app, service}},
@@ -96,6 +101,7 @@ func (f *apiFixture) checkEdgeInventory(t *testing.T, admin *pgx.Conn, installat
 	f.call(t, false, "GET", org+"/tunnels?pageToken="+*first.NextPageToken, human, nil, 400, nil)
 	f.call(t, false, "GET", envPath+"/routes?service=other", human, nil, 200, &server.RoutePage{})
 	f.checkEdgeCLI(t, human)
+	t.Run("Specs", func(t *testing.T) { f.checkEnvironmentSpecs(t, admin, app, group, envPath, human, limited) })
 }
 
 func (f *apiFixture) checkEdgeCLI(t *testing.T, token string) {
@@ -113,5 +119,52 @@ func (f *apiFixture) checkEdgeCLI(t *testing.T, token string) {
 	})
 	if code != 0 || !strings.Contains(output.String(), "edge-channel") {
 		t.Fatalf("notification list failed (%d): %s", code, errors.String())
+	}
+}
+
+func (f *apiFixture) checkEnvironmentSpecs(t *testing.T, admin *pgx.Conn, app, group work.ID, path, human, limited string) {
+	t.Helper()
+	appSpec := fmt.Sprintf(`{"services":{"web":{"type":"web","availability":"replicated"}},"placements":[{"name":"web","service":"web","groupRef":"%s","replicas":1}]}`, group)
+	_, err := admin.Exec(f.ctx, "UPDATE codename.applications SET spec=$3 WHERE org_id=$1 AND id=$2", f.org.String(), app.String(), appSpec)
+	require(t, err)
+	var bundle server.Bundle
+	f.call(t, false, "GET", path+"/spec/export", human, nil, 200, &bundle)
+	if len(bundle.Documents) != 3 || len(bundle.RequiredSecretKeys) != 0 {
+		t.Fatal("expected the application, group and route in the exported declarations")
+	}
+	var validated server.SpecValidation
+	f.call(t, false, "POST", path+"/spec/validate", human, server.SpecInput{Documents: bundle.Documents}, 200, &validated)
+	if !validated.Valid || len(validated.Errors) > 0 {
+		t.Fatalf("exported declarations had validation issues: %+v", validated.Errors)
+	}
+	var diff server.SpecDifference
+	f.call(t, false, "POST", path+"/spec/diff", human, server.SpecInput{Documents: bundle.Documents}, 200, &diff)
+	if len(diff.Diff) != 0 || diff.BaseGenerations["Application/edge-app"] != 1 {
+		t.Fatalf("unexpected difference against the exported configuration: %+v", diff)
+	}
+	application, err := bundle.Documents[0].AsApplicationDeclaration()
+	require(t, err)
+	application.Spec.Placements[0].Replicas = 2
+	var changed server.Declaration
+	require(t, changed.FromApplicationDeclaration(application))
+	f.call(t, false, "POST", path+"/spec/diff", human, server.SpecInput{Documents: []server.Declaration{changed}}, 200, &diff)
+	if len(diff.Diff) != 1 || diff.Diff[0].Change != "replace" || diff.Diff[0].Path != "/Application/edge-app" {
+		t.Fatalf("application change was missing from diff: %+v", diff)
+	}
+	input := server.SpecInput{Documents: []server.Declaration{changed, changed}}
+	f.call(t, false, "POST", path+"/spec/validate", human, input, 200, &validated)
+	if validated.Valid || len(validated.Errors) != 1 {
+		t.Fatal("duplicate declarations were not rejected")
+	}
+	f.call(t, false, "POST", path+"/spec/diff", human, input, 422, nil)
+	f.call(t, false, "GET", path+"/spec/export", limited, nil, 404, nil)
+	for _, action := range []string{"validate", "diff"} {
+		f.call(t, false, "POST", path+"/spec/"+action, limited, input, 404, nil)
+		f.call(t, false, "POST", path+"/spec/"+action, human, map[string]any{"documents": []any{}}, 422, nil)
+	}
+	wrong := path[:strings.LastIndexByte(path, '/')+1] + newFixtureID(t).String()
+	f.call(t, false, "GET", wrong+"/spec/export", human, nil, 404, nil)
+	for _, action := range []string{"validate", "diff"} {
+		f.call(t, false, "POST", wrong+"/spec/"+action, human, input, 404, nil)
 	}
 }

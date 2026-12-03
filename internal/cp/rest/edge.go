@@ -19,6 +19,7 @@ import (
 
 type EdgeServices struct {
 	Inventory    ports.EdgeInventory
+	Specs        ports.EnvironmentSpecs
 	Installation work.ID
 	CursorKey    work.Digest
 	Clock        ports.Clock
