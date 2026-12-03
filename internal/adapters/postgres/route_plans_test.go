@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ func TestRoutePlansInTenant(t *testing.T) {
 	ref.ProjectID, ref.EnvironmentID = workID(projectA), workID("00000000-0000-4000-8000-0000000000a3")
 	scope, err := model.NewTenantScope(scopeA.Subject(), work.ScopeEnvironment, ref)
 	requireOK(t, err)
+	preserveRouteDispatchSchedule(t, ctx, ref.OrganizationID)
 	group, app := seedRoutePlanInventory(t, ctx, api, scope)
 	session := routePlanSession(t, ctx, api, scope)
 	key := secretvalue.New([]byte("0123456789abcdef0123456789abcdef"))
@@ -95,6 +97,35 @@ func TestRoutePlansInTenant(t *testing.T) {
 	deleted, err := service.Apply(ctx, apply)
 	requirePlanSQL(t, err)
 	assertRouteNotice(t, workerCtx, worker, scope, target, deleted.Operation.ID, "delete")
+}
+
+func preserveRouteDispatchSchedule(t *testing.T, ctx context.Context, org work.ID) {
+	t.Helper()
+	admin, err := pgx.Connect(ctx, fixtureDSN(t, "test_admin"))
+	requireOK(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		requireOK(t, admin.Close(ctx))
+	})
+	var previous time.Time
+	err = admin.QueryRow(ctx, `SELECT next_check_at FROM codename.dispatch_organizations WHERE org_id=$1`, postgresID(org)).Scan(&previous)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		requireOK(t, err)
+	}
+	hadSchedule := err == nil
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if hadSchedule {
+			_, err := admin.Exec(ctx, `UPDATE codename.dispatch_organizations SET next_check_at=$2 WHERE org_id=$1`,
+				postgresID(org), previous)
+			requireOK(t, err)
+			return
+		}
+		_, err := admin.Exec(ctx, `DELETE FROM codename.dispatch_organizations WHERE org_id=$1`, postgresID(org))
+		requireOK(t, err)
+	})
 }
 
 func routePlanSession(t *testing.T, ctx context.Context, api *Store, scope ports.TenantScope) ports.HumanSession {
