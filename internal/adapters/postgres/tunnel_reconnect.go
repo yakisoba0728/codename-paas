@@ -101,7 +101,7 @@ func (store *Store) ActiveTunnelConnector(ctx context.Context, org, group work.I
 		}
 		row, err := q.ReadTunnelConnectorCredential(ctx, sqlgen.ReadTunnelConnectorCredentialParams{
 			OrgID: postgresID(org), TunnelID: postgresID(claim.Tunnel), VersionID: postgresID(claim.Version),
-			Generation: int64(claim.Generation),
+			Generation: signedStepGeneration(uint64(claim.Generation)),
 		})
 		if err != nil || row.SecretID.Bytes != claim.Secret {
 			return errors.Join(err, errcode.TUN001)
