@@ -11,7 +11,7 @@ import (
 	"syscall"
 )
 
-const CheckpointCredentialPath = "/etc/codename/checkpoint-credential"
+const CheckpointPath = "/etc/codename/checkpoint-credential"
 const MaxCheckpointCredential = 8192
 
 var ErrCheckpointCredential = errors.New("checkpoint credential unavailable or invalid")

@@ -59,7 +59,7 @@ func runCheckpointCommand(ctx context.Context, args []string, input io.Reader, o
 		return reportCheckpointError(output, err)
 	}
 	run := checkpointLocal{
-		Store: store, Installation: installation, Path: local.CheckpointCredentialPath, WorkerUID: uid, Egress: egress.New(),
+		Store: store, Installation: installation, Path: local.CheckpointPath, WorkerUID: uid, Egress: egress.New(),
 	}
 	if command.verb == "set" {
 		err = run.set(ctx, command, input)

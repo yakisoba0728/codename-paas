@@ -88,7 +88,7 @@ func checkpointReplication(ctx context.Context, store *postgres.Store, installat
 	return &worker.CheckpointWorker{
 		Installation: installation, Source: store,
 		Open: func(location recovery.CheckpointLocation) (recovery.CheckpointEndpoint, func(), error) {
-			return checkpointRemoteFromFile(local.CheckpointCredentialPath, os.Geteuid(), installation, outbound, location)
+			return checkpointRemoteFromFile(local.CheckpointPath, os.Geteuid(), installation, outbound, location)
 		},
 		IsConflict: func(err error) bool { return errors.Is(err, backup.ErrObjectConflict) },
 		Watch: func(message string) {
