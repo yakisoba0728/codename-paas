@@ -62,6 +62,10 @@ func TestGitHubWebhookVerifyPeer(t *testing.T) {
 	if value == "" {
 		t.Skip("requires the isolated worker verifier fixture")
 	}
+	defer func() {
+		_ = os.Remove("/verify/github-verify.sock")
+		_ = os.Chmod("/verify", 0o770)
+	}()
 	peer, err := strconv.ParseUint(value, 10, 32)
 	require(t, err)
 	ctx, cancel := signal.NotifyContext(t.Context(), syscall.SIGTERM)

@@ -85,3 +85,24 @@ func TestIR1C01WebhookDoesNotServeBootstrap(t *testing.T) {
 		}
 	}
 }
+
+func TestWebhookRoutesRequirePublicProfile(t *testing.T) {
+	key := routeKey{http.MethodPost, webhookPath}
+	operations := map[routeKey]operation{key: {surface: webhook}}
+	receive := func(context.Context, ports.GitHubDelivery) (bool, error) {
+		t.Fatal("invalid webhook reached the receiver")
+		return false, nil
+	}
+	for _, tt := range []struct {
+		profile string
+		status  int
+	}{{"public", http.StatusUnsupportedMediaType}, {"local", http.StatusNotFound}, {"lan", http.StatusNotFound}} {
+		writer := httptest.NewRecorder()
+		router := configuredWebhookRouter(tt.profile, operations, receive)
+		router.ServeHTTP(writer, httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+			"/api/v1/hooks/github/00000000-0000-4000-8000-000000000011", nil))
+		if writer.Code != tt.status {
+			t.Fatalf("profile %s webhook response %d, want %d", tt.profile, writer.Code, tt.status)
+		}
+	}
+}
