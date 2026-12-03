@@ -162,9 +162,19 @@ func (f *apiFixture) checkBackupProbeWorker(t *testing.T, admin *pgx.Conn, insta
 	store, err := postgres.OpenWorker(f.ctx, f.workerDSN, installation, 2, postgres.DefaultLeaseTTL)
 	require(t, err)
 	defer store.Close()
+	const generation = 1
+	seedBackupCheckpoint(t, f.ctx, admin, installation, f.org, generation)
+	t.Cleanup(func() {
+		_, err := admin.Exec(f.ctx, "DELETE FROM codename.recovery_checkpoint_destinations WHERE installation_id=$1", installation)
+		require(t, err)
+	})
 	probe := ports.BackupProbe{Organization: f.org, Destination: own.destination,
 		Subject: ports.SubjectID(f.subject), Request: ports.RequestID(newFixtureID(t)), Generation: 1}
 	verify := func(_ context.Context, grant postgres.BackupProbeGrant) error {
+		if grant.Checkpoint.CredentialGeneration != generation || grant.Checkpoint.Organization != f.org ||
+			grant.Checkpoint.VerifiedAt.IsZero() {
+			t.Fatal("probe did not load the verified checkpoint credential generation")
+		}
 		if grant.Scope.OrganizationID != f.org || grant.Version.VersionID != own.credential ||
 			grant.Bucket != "backup-bucket" || grant.Prefix != "cp" || grant.Payload.KeyID != "fixture" {
 			t.Fatalf("worker loaded another credential or destination: %+v", grant.Scope)
@@ -197,4 +207,12 @@ func (f *apiFixture) checkBackupProbeWorker(t *testing.T, admin *pgx.Conn, insta
 	wrong.Organization, wrong.Destination = otherOrg, other.destination
 	_, err = store.ProbeBackupDestination(f.ctx, wrong, verify)
 	expectCode(t, err, errcode.RES001)
+}
+
+func seedBackupCheckpoint(t *testing.T, ctx context.Context, admin *pgx.Conn, installation, org work.ID, generation int64) {
+	t.Helper()
+	_, err := admin.Exec(ctx, `INSERT INTO codename.recovery_checkpoint_destinations
+(installation_id,org_id,endpoint,bucket,verified_at,credential_generation)
+VALUES ($1,$2,'https://s3.example.test','checkpoints',statement_timestamp(),$3)`, installation, org, generation)
+	require(t, err)
 }

@@ -197,14 +197,16 @@ func (q *Queries) InsertRunningBackup(ctx context.Context, arg InsertRunningBack
 }
 
 const readBackupCheckpointLocation = `-- name: ReadBackupCheckpointLocation :one
-SELECT org_id, endpoint, bucket, verified_at FROM recovery_checkpoint_destinations WHERE installation_id = $1
+SELECT org_id, endpoint, bucket, verified_at, credential_generation::bigint AS credential_generation
+FROM recovery_checkpoint_destinations WHERE installation_id = $1
 `
 
 type ReadBackupCheckpointLocationRow struct {
-	OrgID      pgtype.UUID
-	Endpoint   string
-	Bucket     string
-	VerifiedAt pgtype.Timestamptz
+	OrgID                pgtype.UUID
+	Endpoint             string
+	Bucket               string
+	VerifiedAt           pgtype.Timestamptz
+	CredentialGeneration int64
 }
 
 func (q *Queries) ReadBackupCheckpointLocation(ctx context.Context, installationID pgtype.UUID) (ReadBackupCheckpointLocationRow, error) {
@@ -215,6 +217,7 @@ func (q *Queries) ReadBackupCheckpointLocation(ctx context.Context, installation
 		&i.Endpoint,
 		&i.Bucket,
 		&i.VerifiedAt,
+		&i.CredentialGeneration,
 	)
 	return i, err
 }
