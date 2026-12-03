@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -42,6 +43,24 @@ func TestText_RedactsBeforeTruncating(t *testing.T) {
 		}
 		if result != tc.want || !utf8.ValidString(result) {
 			t.Errorf("sanitized %q: got %q, want %q", tc.input, result, tc.want)
+		}
+	}
+}
+
+func TestReplaceMatchesRegexpReplacement(t *testing.T) {
+	pieces := []string{
+		"", "plain text ", "password=hunter2", "token: 'a b'", "Authorization: Bearer abc", "\r\n\tcontinued", "Cookie: a=b",
+		"https://user:pw@host/", "basic Zm9v", "ghp_ABC", "-----BEGIN EC PRIVATE KEY-----\nMIIB\n-----END EC PRIVATE KEY-----",
+		"-----begin rsa private key-----", "\x1b[31m", "\x1b]0;title\x07", "\x1bPdcs\x1b\\", "\x1b", "é", "\u200b", Mask,
+	}
+	for _, pattern := range []*regexp.Regexp{terminal, privateKey, header, credential} {
+		for _, first := range pieces {
+			for _, second := range pieces {
+				value := first + second + first
+				if got, want := replace(pattern, value, Mask), pattern.ReplaceAllString(value, Mask); got != want {
+					t.Fatalf("%s on %q: got %q, want %q", pattern, value, got, want)
+				}
+			}
 		}
 	}
 }

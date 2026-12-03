@@ -46,12 +46,12 @@ func (redactor Redactor) Text(value string, maxBytes int) string {
 	if redactor.contains(value) || redactor.contains(clean(value)) {
 		return Mask[:min(maxBytes, len(Mask))]
 	}
-	value = terminal.ReplaceAllString(value, "")
-	value = privateKey.ReplaceAllString(value, Mask)
-	value = header.ReplaceAllString(value, Mask)
-	value = credential.ReplaceAllString(value, Mask)
+	value = replace(terminal, value, "")
+	value = replace(privateKey, value, Mask)
+	value = replace(header, value, Mask)
+	value = replace(credential, value, Mask)
 	value = clean(value)
-	value = credential.ReplaceAllString(value, Mask)
+	value = replace(credential, value, Mask)
 	if len(value) <= maxBytes {
 		return value
 	}
@@ -59,6 +59,24 @@ func (redactor Redactor) Text(value string, maxBytes int) string {
 		maxBytes--
 	}
 	return value[:maxBytes]
+}
+
+// replace matches like ReplaceAllString but copies only when something matches, and most log lines match nothing.
+func replace(pattern *regexp.Regexp, value, with string) string {
+	matches := pattern.FindAllStringIndex(value, -1)
+	if matches == nil {
+		return value
+	}
+	var out strings.Builder
+	out.Grow(len(value))
+	last := 0
+	for _, match := range matches {
+		out.WriteString(value[last:match[0]])
+		out.WriteString(with)
+		last = match[1]
+	}
+	out.WriteString(value[last:])
+	return out.String()
 }
 
 func (redactor Redactor) contains(value string) bool {
@@ -71,5 +89,5 @@ func clean(value string) string {
 			return -1
 		}
 		return char
-	}, terminal.ReplaceAllString(value, ""))
+	}, replace(terminal, value, ""))
 }
