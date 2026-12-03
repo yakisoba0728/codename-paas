@@ -1,6 +1,14 @@
 --- a/go-boundaries.py
 +++ b/go-boundaries.py
-@@ -19,10 +19,14 @@
+@@ -1,6 +1,7 @@
+ """구현 저장소의 Go 의존 그래프와 실제 린트 설정을 §2·§8.1과 대조한다."""
+
+ import argparse
++from bisect import bisect_right
+ from collections import defaultdict, deque
+ import json
+ import os
+@@ -19,10 +20,14 @@
      "internal/adapters/backup/postgres_linux.go",
      "internal/adapters/backup/watermark_linux.go",
      "internal/adapters/docker/state.go",
@@ -15,7 +23,7 @@
      "internal/transport/cpipc/socket_linux.go",
  })
  SOCKET_SCOPE = (
-@@ -290,21 +294,42 @@
+@@ -290,30 +295,52 @@
  def allowed_glob(pattern, scope, tests):
      if pattern == "$test":
          return tests
@@ -27,44 +35,81 @@
      return True
 
 
-+def depguard_match(entries, pkg):
-+    # depguard selects the last sorted entry at or before the import path.
-+    for entry in reversed(sorted(entries)):
-+        path = entry.rstrip("$")
-+        if path > pkg:
-+            continue
-+        if entry.endswith("$"):
-+            return len(entry) if pkg == path else 0
-+        if "." in pkg and not any(char in entry for char in "./"):
-+            return 0
-+        return len(entry) if pkg.startswith(entry) else 0
-+    return 0
+-def deny_import(rules, pkg, scope, tests, errors):
+-    candidates = []
++def depguard_match(entries, pkg, standard_packages=()):
++    # depguard v2는 정렬된 목록에서 패키지 이하의 마지막 항목 하나를 확인한다.
++    entries = sorted({item for entry in entries for item in (standard_packages if entry == "$gostd" else (entry,))})
++    index = bisect_right([entry.rstrip("$") for entry in entries], pkg) - 1
++    if index < 0:
++        return 0
++    entry = entries[index]
++    if entry.endswith("$"):
++        return len(entry) if pkg == entry[:-1] else 0
++    if "." in pkg and not any(char in entry for char in "./"):
++        return 0
++    return len(entry) if pkg.startswith(entry) else 0
 +
 +
- def deny_import(rules, pkg, scope, tests, errors):
-     candidates = []
++def deny_import(rules, pkg, scope, tests, errors, standard_packages=()):
++    candidate_found = False
      for key, rule in rules.items():
 -        denied = [item["pkg"] for item in rule.get("deny", ())]
 -        if not any(item == pkg + "$" or pkg.startswith(item) for item in denied):
--            continue
--        if any(pkg.startswith(entry.removesuffix("$")) for entry in rule.get("allow", ())):
--            errors.append(f"depguard: {key} 예외로 {pkg} 허용")
-+        denied = depguard_match((item["pkg"] for item in rule.get("deny", ())), pkg)
-+        allowed = depguard_match(rule.get("allow", ()), pkg)
++        denied = depguard_match((item["pkg"] for item in rule.get("deny", ())), pkg, standard_packages)
++        allowed = depguard_match(rule.get("allow", ()), pkg, standard_packages)
 +        mode = rule.get("list-mode", "").lower()
 +        if mode == "strict":
 +            blocked = not allowed or allowed <= denied
 +        elif mode == "lax":
 +            blocked = denied and allowed <= denied
-+        else:
++        elif mode in ("", "original"):
 +            blocked = denied or (rule.get("allow") and not allowed)
++        else:
++            raise ValueError(f"depguard: {key}의 알 수 없는 list-mode {mode}")
 +        if not blocked:
-+            if denied:
-+                errors.append(f"depguard: {key} 예외로 {pkg} 허용")
              continue
-         files = rule.get("files", ["$all"])
-         if "$all" not in files:
-@@ -401,7 +426,9 @@
+-        if any(pkg.startswith(entry.removesuffix("$")) for entry in rule.get("allow", ())):
+-            errors.append(f"depguard: {key} 예외로 {pkg} 허용")
++        files = rule.get("files", ())
++        included = [pattern for pattern in files if not pattern.startswith("!")]
++        if included and "$all" not in included:
+             continue
+-        files = rule.get("files", ["$all"])
+-        if "$all" not in files:
+-            continue
+-        candidates.append(key)
++        candidate_found = True
+         for pattern in files:
+             if pattern.startswith("!") and not allowed_glob(pattern[1:], scope, tests):
+                 errors.append(f"depguard: {pkg} 범위 밖 예외 {pattern}")
+-    if not candidates:
++    if not candidate_found:
+         errors.append(f"depguard: {pkg}의 전체 경계 import 차단 규칙 누락")
+
+
+@@ -346,6 +373,11 @@
+     if missing := required - enabled:
+         errors.append(f"golangci 설정: 필수 린터 비활성 {', '.join(sorted(missing))}")
+     deny = settings.get("depguard", {}).get("rules", {})
++    standard_packages = ()
++    if any("$gostd" in rule.get("allow", ()) or any(item["pkg"] == "$gostd" for item in rule.get("deny", ()))
++           for rule in deny.values()):
++        go_root = subprocess.check_output(["go", "env", "GOROOT"], text=True).strip()
++        standard_packages = tuple(entry.name for entry in (Path(go_root) / "src").iterdir() if entry.is_dir())
+     syscall_scope = (*CONSTANT_SCOPE, *FILE_SCOPE, *SOCKET_SCOPE, EXEC_PROCESS)
+     for pkg, scope, tests in (
+         ("os/exec", (EXEC_SCOPE,), False),
+@@ -357,7 +389,7 @@
+         (module + "/internal/testkit", (), True),
+         *((pkg, syscall_scope, False) for pkg in SYSTEM_PACKAGES),
+     ):
+-        deny_import(deny, pkg, scope, tests, errors)
++        deny_import(deny, pkg, scope, tests, errors, standard_packages)
+     settings_forbid = settings.get("forbidigo", {})
+     patterns = [(re.compile(rule["pattern"]), rule.get("msg", "")) for rule in settings_forbid.get("forbid", ())]
+     if not settings_forbid.get("analyze-types"):
+@@ -401,7 +433,9 @@
 
 
  def system_category(name):
@@ -75,7 +120,16 @@
          return "파일", FILE_SCOPE
      if name in {"Ucred", "Sockaddr", "SockaddrUnix"} or name.startswith(("AF_", "SOCK_", "SOL_", "SO_", "MSG_")) or name in SOCKET_CALLS:
          return "소켓", SOCKET_SCOPE
-@@ -455,6 +482,21 @@
+@@ -437,7 +471,7 @@
+     return seen
+
+
+-def fixtures():
++def policy_fixtures():
+     for src, dst, expected in (
+         ("internal/adapters/postgres", "internal/domain/newstore", False),
+         ("internal/domain/newstore", "internal/adapters/postgres", True),
+@@ -455,6 +489,27 @@
      assert not allowed_regex(r"^internal/client/rest/[^/]+\.go$", SOCKET_SCOPE)
      assert not allowed_regex(r"^internal/transport/egress/|^internal/domain/", SOCKET_SCOPE)
 
@@ -93,22 +147,36 @@
 +            deny_import({"fixture": {"list-mode": mode, "allow": [allow], "deny": [{"pkg": deny}]}},
 +                        pkg, (), False, errors)
 +            assert (not errors) == blocked, (mode, allow, deny, pkg, errors)
++    assert depguard_match(["$gostd"], "net/http", ("net",)) == 3
++    assert not depguard_match(["$gostd"], "net.example/pkg", ("net",))
++    for symbol in ("S_IRUSR", "S_IWUSR", "S_IXGRP", "S_IRWXO", "S_ISUID"):
++        category, scope = system_category(symbol)
++        assert category == "파일" and under("internal/agent/secretfiles/volume.go", scope)
++        assert not under("internal/agent/secretfiles/volume_test.go", scope)
 +
      fixture_module = "example.invalid/fixture"
      denied_packages = {
          "os/exec", "net/http", "net/smtp", "net/rpc", "golang.org/x/net/proxy",
-@@ -485,6 +527,10 @@
+@@ -480,11 +535,18 @@
+     inspect_lint(config, fixture_module, errors)
+     assert len(errors) == 3, errors
+
++
++def fixtures():
++    policy_fixtures()
+     with TemporaryDirectory(prefix="codename-go-boundary-fixtures-") as temp:
+         root = Path(temp)
          examples = {
              ("internal/domain/plans/signal.go", "SIGTERM", "상수", False),
              ("cmd/codename/file.go", "Mkfifo", "파일", False),
 +            ("internal/client/bootstrap/ownership_unix.go", "S_IRUSR", "파일", True),
 +            ("internal/client/bootstrap/fixture.go", "S_IRUSR", "파일", False),
 +            ("internal/client/bootstrap/ownership_unix.go", "S_IRWXU", "파일", True),
-+            ("internal/client/bootstrap/fixture.go", "S_ISUID", "파일", False),
++            ("internal/client/bootstrap/special_mode.go", "S_ISUID", "파일", False),
              ("internal/adapters/backup/socket_linux.go", "Socket", "소켓", False),
          }
          for category, symbol, paths in (
-@@ -510,7 +556,7 @@
+@@ -510,7 +572,7 @@
          for path, symbol, category, permitted in examples:
              assert path in uses[category], (path, uses)
              assert (f"시스템 호출 {category}: {path}: {symbol}" not in errors) == permitted, errors
