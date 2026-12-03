@@ -17,7 +17,17 @@ type EdgePreparation struct {
 }
 
 func (p EdgePreparation) Prepare(ctx context.Context) error {
-	if p.Tunnel == nil || p.Reference == "" || !p.Ingress.HTTP01Target.IsValid() || p.ApplyEdge == nil {
+	if p.ApplyEdge == nil {
+		return errcode.REQ006
+	}
+	if err := p.Configure(ctx); err != nil {
+		return err
+	}
+	return p.ApplyEdge(ctx)
+}
+
+func (p EdgePreparation) Configure(ctx context.Context) error {
+	if p.Tunnel == nil || p.Reference == "" || !p.Ingress.HTTP01Target.IsValid() {
 		return errcode.REQ006
 	}
 	connector, err := p.Tunnel.Observe(ctx, p.Reference)
@@ -27,8 +37,6 @@ func (p EdgePreparation) Prepare(ctx context.Context) error {
 	if !connector.Connected {
 		return errcode.TUN001
 	}
-	if _, err := p.Tunnel.ApplyIngress(ctx, p.Reference, p.Ingress); err != nil {
-		return err
-	}
-	return p.ApplyEdge(ctx)
+	_, err = p.Tunnel.ApplyIngress(ctx, p.Reference, p.Ingress)
+	return err
 }

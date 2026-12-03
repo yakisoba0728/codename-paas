@@ -75,3 +75,58 @@ func (tx *tenantTx) observeApprovedEdge(ctx context.Context, key ports.StepKey, 
 	}
 	return true, settleStep(ctx, tx.queries, key, sqlgen.OperationPhaseSucceeded, "")
 }
+
+func (tx *tenantTx) finishRoutePathReceipt(ctx context.Context, fence ports.LeaseFence, receipt ports.StepReceipt) (bool, error) {
+	key := fence.Key
+	var edge bool
+	err := tx.raw.QueryRow(ctx, `SELECT EXISTS(SELECT FROM step_signing_intents WHERE org_id=$1 AND operation_id=$2
+		AND step_no=$3 AND attempt=$4 AND authorized_action='ApplyRoute')`, tx.org(), postgresID(work.ID(key.OperationID)),
+		signedStepNumber(uint32(key.Step)), signedStepNumber(fence.Attempt)).Scan(&edge)
+	if err != nil || !edge {
+		return edge, databaseError("could not classify route path receipt", err)
+	}
+	result := receipt.Result
+	// The parent owns compensation and outcome. Preserve the signed child report first.
+	receipt.Result.Outcome = runtime.OutcomeObserved
+	if err := finishStep(ctx, tx.queries, fence, receipt); err != nil {
+		return true, err
+	}
+	_, err = tx.raw.Exec(ctx, `INSERT INTO audit_events (org_id,public_id,operation_id,request_id,action,result,safe_fields)
+		VALUES ($1,gen_random_uuid(),$2,$2,'route.path-result',$3,jsonb_build_object('step',$4::integer,'outcome',$5::text))`,
+		tx.org(), postgresID(work.ID(key.OperationID)), auditResultForRoute(result.Outcome),
+		signedStepNumber(uint32(key.Step)), edgeOutcome(result.Outcome))
+	return true, databaseError("could not append route path audit", err)
+}
+
+func (store *Store) RoutePathOutcome(ctx context.Context, parent ports.ApprovedStepRef, step work.StepNumber) (runtime.Outcome, error) {
+	if parent.Key != parent.Fence.Key || parent.Key.Step != 1 || step < 2 || step > 4 {
+		return 0, ErrTenantScope
+	}
+	var outcome runtime.Outcome
+	err := store.inWorkerTx(ctx, parent.Key.OrganizationID, func(tx pgx.Tx, q *sqlgen.Queries) error {
+		locked, err := store.lockStep(ctx, q, parent.Key)
+		if err != nil {
+			return err
+		}
+		if !sameLease(locked, parent.Fence) || locked.AgentID.Valid {
+			return ErrFenceLost
+		}
+		var phase string
+		err = tx.QueryRow(ctx, `SELECT r.phase FROM work_receipts r JOIN operation_steps s USING (org_id,operation_id,step_no)
+			JOIN step_signing_intents p ON (p.org_id,p.operation_id,p.step_no,p.sequence_no)=(r.org_id,r.operation_id,r.step_no,r.sequence_no)
+			WHERE r.org_id=$1 AND r.operation_id=$2 AND r.step_no=$3 AND s.completed_at IS NOT NULL
+			  AND p.authorized_action='ApplyRoute' AND r.phase IN ('Completed','Rejected','ResultUnknown')
+			ORDER BY r.sequence_no DESC LIMIT 1`, postgresID(parent.Key.OrganizationID), postgresID(work.ID(parent.Key.OperationID)),
+			signedStepNumber(uint32(step))).Scan(&phase)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return databaseError("could not read route path result", err)
+		}
+		outcome = map[string]runtime.Outcome{"Completed": runtime.OutcomeObserved, "Rejected": runtime.OutcomeRejected,
+			"ResultUnknown": runtime.OutcomeUnknown}[phase]
+		return nil
+	})
+	return outcome, err
+}

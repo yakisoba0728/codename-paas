@@ -21,19 +21,19 @@ type EdgeWork struct {
 }
 
 type edgeWorkSource struct {
-	scope                 [2]pgtype.UUID
-	route, group, target  pgtype.UUID
-	agent                 pgtype.UUID
-	host, action, pending string
-	generation, policy    int64
-	enrollment            int64
-	credentialExpiry      time.Time
-	typedInput            []byte
+	scope                           [2]pgtype.UUID
+	route, group, target            pgtype.UUID
+	agent                           pgtype.UUID
+	host, action, pending, from, to string
+	generation, policy              int64
+	enrollment                      int64
+	credentialExpiry                time.Time
+	typedInput                      []byte
 }
 
 const approvedEdgeWork = `
 SELECT o.project_id,o.environment_id,r.id,r.selected_group_id,t.id,a.id,
-       r.host,o.action,coalesce(r.pending_change,''),r.route_generation::bigint,
+       r.host,o.action,coalesce(r.pending_change,''),r.exposure_mode,coalesce(r.pending_exposure_mode,''),r.route_generation::bigint,
        o.policy_generation::bigint,a.enrollment_generation::bigint,
        least(coalesce(s.expires_at,k.expires_at), c.expires_at),p.typed_input
 FROM operations o
@@ -73,9 +73,12 @@ WHERE o.org_id=$1 AND o.id=$2 AND o.trust_generation=$4 AND i.trust_generation=$
         AND (k.project_id IS NULL OR k.project_id=o.project_id) AND (k.environment_id IS NULL OR k.environment_id=o.environment_id)
         AND (k.application_id IS NULL OR k.application_id=r.application_id) AND 'routes:write'=ANY(k.scope_names)
         AND (k.kind<>'ai' OR (NOT org.ai_write_disabled AND 'routes'=ANY(k.toolsets)))))
-  AND r.exposure_mode='edge' AND r.dns_mode='manual'
-  AND ((o.action='planRouteSet' AND r.pending_operation_id IS NULL)
-       OR (o.action='planRouteDelete' AND r.pending_operation_id=o.id AND r.pending_change='delete'))
+  AND (($5=1 AND r.exposure_mode='edge' AND r.dns_mode='manual'
+       AND ((o.action='planRouteSet' AND r.pending_operation_id IS NULL)
+         OR (o.action='planRouteDelete' AND r.pending_operation_id=o.id AND r.pending_change='delete')))
+       OR ($5 IN (2,3,4) AND r.pending_operation_id=o.id AND o.action='planRouteSet' AND r.pending_change='exposure-change')
+       OR ($5=2 AND r.pending_operation_id=o.id AND o.action='planRouteDelete' AND r.pending_change='delete'
+           AND (r.dns_mode='managed' OR r.exposure_mode='tunnel')))
   AND pg.runtime='docker' AND t.runtime='docker' AND v.decommissioned_at IS NULL
   AND 'edge'=ANY(v.roles) AND 'edge'=ANY(a.approved_roles)
   AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL AND a.trust_generation=i.trust_generation
@@ -97,7 +100,7 @@ func loadEdgeWorkSource(ctx context.Context, tx pgx.Tx, installation work.ID, ke
 		return edgeWorkSource{}, err
 	}
 	rows, err := tx.Query(ctx, approvedEdgeWork, postgresID(key.OrganizationID), postgresID(work.ID(key.OperationID)),
-		postgresID(installation), signedStepGeneration(uint64(key.TrustGeneration)))
+		postgresID(installation), signedStepGeneration(uint64(key.TrustGeneration)), signedStepNumber(uint32(key.Step)))
 	if err != nil {
 		return edgeWorkSource{}, databaseError("could not read approved edge route", err)
 	}
@@ -105,7 +108,7 @@ func loadEdgeWorkSource(ctx context.Context, tx pgx.Tx, installation work.ID, ke
 	source, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (edgeWorkSource, error) {
 		var s edgeWorkSource
 		err := row.Scan(&s.scope[0], &s.scope[1], &s.route, &s.group, &s.target, &s.agent, &s.host, &s.action,
-			&s.pending, &s.generation, &s.policy, &s.enrollment, &s.credentialExpiry, &s.typedInput)
+			&s.pending, &s.from, &s.to, &s.generation, &s.policy, &s.enrollment, &s.credentialExpiry, &s.typedInput)
 		return s, err
 	})
 	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, pgx.ErrTooManyRows) {
@@ -114,27 +117,52 @@ func loadEdgeWorkSource(ctx context.Context, tx pgx.Tx, installation work.ID, ke
 	return source, databaseError("could not read approved edge route", err)
 }
 
+type approvedEdgeInputs struct {
+	RouteExecution ports.RouteExecutionInput `json:"routeExecution"`
+	Transition     ports.RouteNetworkInput   `json:"routeTransition"`
+	Cleanup        ports.RouteNetworkInput   `json:"routeCleanup"`
+}
+
 func (s edgeWorkSource) work(installation work.ID, key ports.StepKey) (EdgeWork, error) {
-	var plan struct {
-		RouteExecution ports.RouteExecutionInput `json:"routeExecution"`
-	}
-	if s.generation < 1 || s.policy < 1 || s.enrollment < 1 || json.Unmarshal(s.typedInput, &plan) != nil ||
-		plan.RouteExecution.Generation != work.Generation(s.generation) {
+	var plan approvedEdgeInputs
+	if s.generation < 1 || s.generation > math.MaxInt64/8 || s.policy < 1 || s.enrollment < 1 ||
+		json.Unmarshal(s.typedInput, &plan) != nil {
 		return EdgeWork{}, errcode.ROUTE002
 	}
-	raw := plan.RouteExecution.CanonicalInput
-	if len(raw) == 0 || len(raw) > 256*1024 || (s.action == "planRouteDelete") != (s.pending == "delete") {
+	resource := work.Generation(s.generation)
+	generation, profile, remove, raw := edgePathInput(s, key.Step, plan)
+	if generation != resource || len(raw) == 0 || len(raw) > 256*1024 || (profile != "edge" && profile != "tunnel") {
 		return EdgeWork{}, errcode.ROUTE002
 	}
 	return EdgeWork{
 		Binding: ports.EdgeWorkBinding{
 			Installation: installation, Organization: key.OrganizationID, Project: s.scope[0].Bytes, Environment: s.scope[1].Bytes,
 			Operation: work.ID(key.OperationID), Route: s.route.Bytes, Group: s.group.Bytes, Target: s.target.Bytes, Agent: s.agent.Bytes,
-			Generation: work.Generation(s.generation), Policy: work.Generation(s.policy), Trust: key.TrustGeneration,
-			Enrollment: work.Generation(s.enrollment), Step: key.Step, Host: s.host, Remove: s.pending == "delete",
+			Generation: resource, Fence: work.ResourceFence(resource)*8 + work.ResourceFence(key.Step),
+			Policy: work.Generation(s.policy), Trust: key.TrustGeneration, Enrollment: work.Generation(s.enrollment),
+			Step: key.Step, Host: s.host, Profile: profile, Remove: remove,
 		},
 		CanonicalInput: raw,
 	}, nil
+}
+
+func edgePathInput(s edgeWorkSource, step work.StepNumber, plan approvedEdgeInputs) (work.Generation, string, bool, []byte) {
+	if step == 1 {
+		return plan.RouteExecution.Generation, s.from, s.pending == "delete", plan.RouteExecution.CanonicalInput
+	}
+	if step == 2 && s.pending == "delete" {
+		return plan.Cleanup.Generation, s.from, true, plan.Cleanup.PathWork.Retire
+	}
+	switch step {
+	case 2:
+		return plan.Transition.Generation, s.to, false, plan.Transition.PathWork.Prepare
+	case 3:
+		return plan.Transition.Generation, s.from, true, plan.Transition.PathWork.Retire
+	case 4:
+		return plan.Transition.Generation, s.to, true, plan.Transition.PathWork.Discard
+	default:
+		return 0, "", false, nil
+	}
 }
 
 func (store *Store) EdgeWork(ctx context.Context, key ports.StepKey) (*EdgeWork, error) {
@@ -153,7 +181,7 @@ func (store *Store) EdgeWork(ctx context.Context, key ports.StepKey) (*EdgeWork,
 		if terminal {
 			return ErrAlreadyDone
 		}
-		if key.Step != 1 {
+		if key.Step < 1 || key.Step > 4 {
 			return errcode.ROUTE002
 		}
 		source, err := loadEdgeWorkSource(ctx, tx, store.installation, key)
@@ -178,7 +206,7 @@ func (store *Store) EdgeWork(ctx context.Context, key ports.StepKey) (*EdgeWork,
 }
 
 func validEdgeFence(fence ports.LeaseFence) bool {
-	return fence.Key.Step == 1 && fence.Attempt > 0 && fence.Attempt <= math.MaxInt32 &&
+	return fence.Key.Step >= 1 && fence.Key.Step <= 4 && fence.Attempt > 0 && fence.Attempt <= math.MaxInt32 &&
 		fence.Token > 0 && fence.Token <= math.MaxInt64 && fence.WorkDigest != (work.Digest{}) &&
 		fence.Key.TrustGeneration > 0 && fence.Key.TrustGeneration <= math.MaxInt64
 }

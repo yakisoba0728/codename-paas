@@ -90,11 +90,13 @@ func finalizeRouteTx(ctx context.Context, tx pgx.Tx, installation work.ID, ref p
 			return err
 		}
 	}
-	switch action {
-	case "planRouteDelete":
+	switch field {
+	case "routeExecution", "routeCleanup":
 		err = deleteApprovedRoute(ctx, tx, ref, field == "routeExecution")
-	case "planRouteSet":
+	case "routeTransition":
 		err = promoteApprovedRoute(ctx, tx, ref)
+	case "routeDNSChange":
+		err = promoteManualDNS(ctx, tx, ref)
 	}
 	if err != nil {
 		return err
@@ -193,7 +195,9 @@ func (store *Store) FinishFinalizedRoute(ctx context.Context, key ports.StepKey,
 				  ON (e.org_id,e.project_id,e.environment_id)=(r.org_id,r.project_id,r.environment_id)
 				  WHERE (r.org_id,r.id)=(o.org_id,o.subject_id) AND e.event_type=$6 AND e.source=$7
 				    AND e.payload->>'phase'='done' AND e.payload->>'planDigest'=encode(o.plan_digest,'hex')
-				    AND r.exposure_mode=e.payload->>'to' AND r.route_generation=$5 AND r.pending_operation_id IS NULL))))`,
+				    AND ((e.payload->>'kind'='exposure-change' AND r.exposure_mode=e.payload->>'to')
+				      OR (e.payload->>'kind'='dns-change' AND r.dns_mode='manual'))
+				    AND r.route_generation=$5 AND r.pending_operation_id IS NULL))))`,
 			postgresID(ref.Organization), postgresID(work.ID(ref.Operation)), postgresID(ref.Route), ref.PlanDigest[:],
 			signedStepGeneration(uint64(ref.Generation)), routeNetworkEvent, routeEventSource(ref.Operation)).Scan(&done)
 		if err != nil {
@@ -210,6 +214,7 @@ func approvedRouteCompletionField(ctx context.Context, tx pgx.Tx, ref ports.Rout
 	var action, field string
 	err := tx.QueryRow(ctx, `SELECT o.action,CASE
 		WHEN o.action='planRouteSet' AND p.typed_input ? 'routeTransition' THEN 'routeTransition'
+		WHEN o.action='planRouteSet' AND p.typed_input ? 'routeDNSChange' THEN 'routeDNSChange'
 		WHEN o.action='planRouteDelete' AND p.typed_input ? 'routeCleanup' THEN 'routeCleanup'
 		WHEN o.action='planRouteDelete' AND p.typed_input ? 'routeExecution' THEN 'routeExecution' ELSE '' END
 		FROM operations o JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
@@ -231,7 +236,7 @@ func checkRouteNetworkCompletion(ctx context.Context, tx pgx.Tx, ref ports.Route
 		  AND s.step_no=1 AND s.completed_at IS NOT NULL AND e.event_type=$5 AND e.source=$6
 		  AND e.payload->>'phase'='done' AND e.payload->>'planDigest'=encode(o.plan_digest,'hex')
 		  AND e.payload->>'generation'=r.route_generation::text AND e.payload->>'routeId'=r.id::text
-		  AND e.payload->>'to'=coalesce(r.pending_exposure_mode,''))`,
+		  AND e.payload->>'to'=coalesce(r.pending_exposure_mode,'') AND e.payload->>'kind'=r.pending_change)`,
 		postgresID(ref.Organization), postgresID(ref.Route), postgresID(work.ID(ref.Operation)),
 		signedStepGeneration(uint64(ref.Generation)), routeNetworkEvent, routeEventSource(ref.Operation)).Scan(&ready)
 	if err != nil {
@@ -257,6 +262,22 @@ func promoteApprovedRoute(ctx context.Context, tx pgx.Tx, ref ports.RouteComplet
 		postgresID(ref.Organization), postgresID(ref.Route), postgresID(work.ID(ref.Operation)), signedStepGeneration(uint64(ref.Generation)))
 	if err != nil {
 		return databaseError("could not finalize approved route exposure", err)
+	}
+	if result.RowsAffected() != 1 {
+		return errcode.ROUTE002
+	}
+	return nil
+}
+
+func promoteManualDNS(ctx context.Context, tx pgx.Tx, ref ports.RouteCompletion) error {
+	result, err := tx.Exec(ctx, `UPDATE routes r SET dns_mode='manual', pending_operation_id=NULL,pending_change=NULL,
+		account_id=CASE WHEN r.exposure_mode='tunnel' THEN r.account_id END,approved_origin_addresses=ARRAY[]::inet[]
+		WHERE r.org_id=$1 AND r.id=$2 AND r.pending_operation_id=$3 AND r.pending_change='dns-change'
+		  AND r.dns_mode='managed' AND r.route_generation=$4 AND r.observed_generation=r.route_generation
+		  AND NOT EXISTS (SELECT FROM dns_records d WHERE d.org_id=r.org_id AND d.route_id=r.id)`,
+		postgresID(ref.Organization), postgresID(ref.Route), postgresID(work.ID(ref.Operation)), signedStepGeneration(uint64(ref.Generation)))
+	if err != nil {
+		return databaseError("could not finalize manual DNS", err)
 	}
 	if result.RowsAffected() != 1 {
 		return errcode.ROUTE002

@@ -21,16 +21,17 @@ import (
 )
 
 type RuntimeComponents struct {
-	Planner  runtime.RuntimePlanner
-	Executor runtime.RuntimeExecutor
-	Journal  *journal.Journal
-	Routes   runtime.RouteRenderer
-	Probes   runtime.DataPlaneProbe
+	Planner      runtime.RuntimePlanner
+	Executor     runtime.RuntimeExecutor
+	Journal      *journal.Journal
+	Routes       runtime.RouteRenderer
+	TunnelRoutes runtime.RouteRenderer
+	Probes       runtime.DataPlaneProbe
 }
 
 func (c RuntimeComponents) Close() error {
 	var result error
-	for _, component := range []any{c.Executor, c.Routes} {
+	for _, component := range []any{c.Executor, c.Routes, c.TunnelRoutes} {
 		if closer, ok := component.(io.Closer); ok {
 			result = errors.Join(result, closer.Close())
 		}

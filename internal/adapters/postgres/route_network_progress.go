@@ -73,7 +73,7 @@ func persistRouteNetworkObservation(ctx context.Context, tx pgx.Tx, approved por
 	count, err := tx.Exec(ctx, `UPDATE routes SET observed_generation=route_generation,last_probe_at=clock_timestamp(),
 		tls_termination=CASE WHEN $5 THEN NULL ELSE tls_termination END
 		WHERE org_id=$1 AND pending_operation_id=$2 AND id=$3 AND route_generation=$4
-		  AND pending_change IN ('delete','exposure-change')`,
+		  AND pending_change IN ('delete','exposure-change','dns-change')`,
 		postgresID(ref.Organization), postgresID(work.ID(ref.Operation)), postgresID(ref.Route),
 		signedStepGeneration(uint64(ref.Generation)), approved.Delete)
 	if err != nil {

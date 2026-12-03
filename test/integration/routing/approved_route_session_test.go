@@ -252,7 +252,7 @@ func (c *routeControl) sign(msg agentwire.Message) ([]byte, error) {
 	return ed25519.Sign(c.keys.work, body), nil
 }
 
-func (l *lab) startEdgeAgent(address, listener, storage string, keys routePKI, issuer []byte) {
+func (l *lab) startEdgeAgent(address, listener, storage, tunnelListener, tunnelStorage string, keys routePKI, issuer []byte) {
 	t := l.t
 	t.Helper()
 	dir := t.TempDir()
@@ -260,7 +260,7 @@ func (l *lab) startEdgeAgent(address, listener, storage string, keys routePKI, i
 	if binary == "" {
 		t.Fatal("라우트 시험에서 빌드한 에이전트 바이너리가 필요합니다.")
 	}
-	runtime := writeRouteAgentConfig(t, dir, listener, storage)
+	runtime := writeRouteAgentConfig(t, dir, listener, storage, tunnelListener, tunnelStorage)
 	registration := writeRouteAgentSession(t, dir, keys, issuer)
 	agent := l.container("route-agent", "", testkit.OCIImage, []string{"--gateway", "https://" + address}, func(r *testcontainers.ContainerRequest) {
 		r.Networks = nil
@@ -276,6 +276,7 @@ func (l *lab) startEdgeAgent(address, listener, storage string, keys routePKI, i
 				{Type: mount.TypeBind, Source: binary, Target: "/agent", ReadOnly: true},
 				{Type: mount.TypeBind, Source: dir, Target: dir},
 				{Type: mount.TypeBind, Source: storage, Target: storage},
+				{Type: mount.TypeBind, Source: tunnelStorage, Target: tunnelStorage},
 			}
 		}
 	})
@@ -289,12 +290,13 @@ func (l *lab) startEdgeAgent(address, listener, storage string, keys routePKI, i
 	})
 }
 
-func writeRouteAgentConfig(t *testing.T, dir, listener, storage string) string {
+func writeRouteAgentConfig(t *testing.T, dir, listener, storage, tunnelListener, tunnelStorage string) string {
 	t.Helper()
 	data, err := json.Marshal(map[string]any{
 		"role": "edge", "runtime": "docker", "installationId": edgeInstall, "targetId": edgeTarget, "agentId": edgeAgent,
 		"journalPath": filepath.Join(dir, "journal.db"), "edge": map[string]any{
 			"directory": storage, "listener": listener, "entryPoint": "public", "acmeResolver": "pebble", "probeTimeoutSeconds": 12,
+			"tunnel": map[string]string{"directory": tunnelStorage, "listener": tunnelListener, "entryPoint": "tunnel"},
 		},
 	})
 	check(t, err)
