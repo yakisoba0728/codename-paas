@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"context"
+	"errors"
 	"path"
 	"slices"
 	"strings"
@@ -119,6 +120,35 @@ func TestConnectorProbesNetworkPolicy(t *testing.T) {
 		!slices.Contains(environment, core.EnvVar{Name: "OPEN", Value: "http://[fd00::7]:8080/hostname"}) ||
 		!slices.Contains(environment, core.EnvVar{Name: "CLOSED", Value: "http://[fd00::7]:8081/hostname"}) {
 		t.Fatalf("probe client does not target the server's two ports: %+v", environment)
+	}
+}
+
+func TestConnectorProbeCleanupFailureInvalidatesEvidence(t *testing.T) {
+	for _, verb := range []string{"list", "delete"} {
+		t.Run(verb, func(t *testing.T) {
+			cluster, executor := newProbeCluster(t, probeScenario{server: true, client: true})
+			var attempted int
+			cluster.client.PrependReactor(verb, "deployments", func(action k8stesting.Action) (bool, kuberuntime.Object, error) {
+				if len(cluster.created) != 2 {
+					return false, nil, nil
+				}
+				attempted++
+				if verb == "delete" && action.(k8stesting.DeleteAction).GetName() != "codename-network-probe-client" {
+					return false, nil, nil
+				}
+				return true, nil, errors.New("probe cleanup failed")
+			})
+			if executor.networkPolicyEnforced(t.Context()) {
+				t.Fatal("the connector proved enforcement after cleanup failed")
+			}
+			want := 1
+			if verb == "delete" {
+				want = 2
+			}
+			if attempted != want {
+				t.Fatalf("cleanup %s attempts = %d, want %d", verb, attempted, want)
+			}
+		})
 	}
 }
 
