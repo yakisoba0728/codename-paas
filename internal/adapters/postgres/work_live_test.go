@@ -108,10 +108,15 @@ func wantError(t *testing.T, err, want error) {
 func TestWorkStorePublishesAndFences(t *testing.T) {
 	ctx, store := openWorkFixture(t)
 	requireOK(t, store.HoldUnacknowledged(ctx, scopeA.Ref().OrganizationID))
-	rolledBack := operationFixture(t, 1, true)
-	_, err := store.Acquire(ctx, fixtureStepKey(rolledBack))
-	wantError(t, err, errcode.AGENT003)
 	org, batch, err := store.NextDispatchBatch(ctx, time.Second)
+	requireOK(t, err)
+	if org != (ports.ID{}) || batch != nil {
+		t.Fatal("dispatch fixture contains notices left by a previous test")
+	}
+	rolledBack := operationFixture(t, 1, true)
+	_, err = store.Acquire(ctx, fixtureStepKey(rolledBack))
+	wantError(t, err, errcode.AGENT003)
+	org, batch, err = store.NextDispatchBatch(ctx, time.Second)
 	requireOK(t, err)
 	if org != (ports.ID{}) || batch != nil {
 		t.Fatal("rolled-back transaction scheduled delivery")
