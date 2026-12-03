@@ -154,6 +154,15 @@ unavailable() {
     return 2
 }
 
+test_e2e() {
+    local result=0
+    python3 -E -B test/e2e/run.py "$evidence" || result=$?
+    if [[ -f "$evidence/e2e-results.json" ]]; then
+        python3 -I test/security/rc/evidence.py "$evidence" || result=$?
+    fi
+    return "$result"
+}
+
 run() {
     printf '\n[%s]\n' "$1"
     case "$1" in
@@ -203,7 +212,8 @@ run() {
             run test-k3s-smoke
             python3 -I scripts/ci/round-suites.py "$evidence" 3 test/integration/kubernetes
             ;;
-        test-providers|test-e2e|test-upgrade-restore|ci-nightly|ci-rc|ci-clean)
+        test-e2e) test_e2e ;;
+        test-providers|test-upgrade-restore|ci-nightly|ci-rc|ci-clean)
             unavailable "$1" ;;
         *) printf '알 수 없는 게이트 %s\n' "$1" >&2; return 2 ;;
     esac
@@ -234,7 +244,7 @@ round_integration() {
 
 target=${1:?게이트 이름을 지정하세요.}
 case "$target" in
-    ci-pr|ci-round|cover|test-race|test-migrations|test-docker|test-k3s|vuln|scan-security)
+    ci-pr|ci-round|cover|test-race|test-migrations|test-docker|test-k3s|test-e2e|vuln|scan-security)
         evidence_root=${CI_EVIDENCE_ROOT:-dist/ci}
         mkdir -p "$evidence_root"
         evidence=$(mktemp -d "$evidence_root/run.XXXXXXXX")

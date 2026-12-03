@@ -1,0 +1,97 @@
+advisory_id	boundary	suites	required_cells
+GHSA-h67g-mpq5-6ph5	빌더 신뢰·프리뷰 격리 (SEC-REQ-017·019)	E2E-06·E2E-07	v0.1 런타임 · v0.4 프리뷰
+GHSA-vx6x-6559-x35r	고정 실행 경계·지연 작업·스트림 범위 (SEC-REQ-001·003)	CT-POL-01·CH-03	v0.1 CP·런타임
+GHSA-3frc-cfh9-ch2c	고정 실행 경계·웹훅·콜백 검증 (SEC-REQ-001·015)	CT-POL-01·E2E-03	v0.1 CP·런타임
+GHSA-66v7-g3fh-47h3	파일·볼륨 경계 (SEC-REQ-008)	CT-VOL-01	v0.1 런타임 · v0.2 볼륨
+GHSA-7wmr-57mg-h5q6	고정 실행 경계·지연 작업·스트림 범위 (SEC-REQ-001·003)	CT-POL-01·CH-03	v0.1 CP·런타임
+GHSA-9m66-74x3-5mwr	고정 실행 경계·파일·볼륨 경계 (SEC-REQ-001·008)	CT-POL-01·CT-VOL-01	v0.1 런타임 · v0.2 볼륨
+GHSA-fcgq-jjfg-hrhj	고정 실행 경계·조직·대상 인가 (SEC-REQ-001·002)	CT-POL-01·E2E-25	v0.1 CP·런타임
+GHSA-r73h-qr3p-hf7f	고정 실행 경계·지연 작업·스트림 범위 (SEC-REQ-001·003)	CT-POL-01·CH-03	v0.1 CP·런타임
+GHSA-w3gm-rc4p-9rhj	부트스트랩 (SEC-REQ-013)	E2E-01	v0.1 CP
+GHSA-wmqj-wr9q-327p	고정 실행 경계·지연 작업·스트림 범위 (SEC-REQ-001·003)	CT-POL-01·CH-03	v0.1 CP·런타임
+GHSA-2xjq-p4xx-5x2p	고정 실행 경계·파일·볼륨 경계·암호화·복원 (SEC-REQ-001·008·020)	CT-POL-01·CT-VOL-01·E2E-13	v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱
+GHSA-478p-cx3j-hghc	고정 실행 경계·라우팅 소유·세대 (SEC-REQ-001·016)	CT-POL-01·CT-EDGE-01	v0.1 런타임 · v0.3 Ingress·v0.6 S
+GHSA-56g6-wjr4-5q7p	고정 실행 경계·파일·볼륨 경계 (SEC-REQ-001·008)	CT-POL-01·CT-VOL-01	v0.1 런타임 · v0.2 볼륨
+GHSA-56qv-89fq-3h2q	조직·대상 인가·시크릿 노출·암호화·복원 (SEC-REQ-002·009·020)	E2E-25·CT-SEC-01·E2E-13	v0.1 CP·런타임 · v0.2 앱
+GHSA-5vjv-73wr-rf79	고정 실행 경계·조직·대상 인가·암호화·복원 (SEC-REQ-001·002·020)	CT-POL-01·E2E-25·E2E-13	v0.1 CP·런타임 · v0.2 앱
+GHSA-6693-xv3f-69px	고정 실행 경계·목적지·송신·연동 자격증명 (SEC-REQ-001·010·011)	CT-POL-01·CH-17·CH-11	v0.1 CP·런타임
+GHSA-7r6p-v9gw-pwc8	지연 작업·스트림 범위 (SEC-REQ-003)	CH-03	v0.1 CP
+GHSA-899j-cjwp-v4gw	조직·대상 인가·지연 작업·스트림 범위 (SEC-REQ-002·003)	E2E-25·CH-03	v0.1 CP
+GHSA-8r5w-vqjr-8c44	고정 실행 경계·입력·최종 스펙·파일·볼륨 경계 (SEC-REQ-001·007·008)	CT-POL-01·CT-VOL-01	v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨
+GHSA-cg8g-x23v-5fw8	고정 실행 경계·입력·최종 스펙·웹훅·콜백 검증 (SEC-REQ-001·007·015)	CT-POL-01·E2E-03	v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기
+GHSA-f6x8-vfwh-8hjr	고정 실행 경계·목적지·송신·암호화·복원 (SEC-REQ-001·010·020)	CT-POL-01·CH-17·E2E-13	v0.1 CP·런타임 · v0.2 앱
+GHSA-f7mp-9jfp-mjrr	고정 실행 경계·지연 작업·스트림 범위·암호화·복원 (SEC-REQ-001·003·020)	CT-POL-01·CH-03·E2E-13	v0.1 CP·런타임 · v0.2 앱
+GHSA-grrj-6xrh-j6vp	고정 실행 경계·연동 자격증명 (SEC-REQ-001·011)	CT-POL-01·CH-11	v0.1 CP·런타임
+GHSA-jj6h-388v-9rwm	조직·대상 인가·서명·재생·실행 격리 (SEC-REQ-002·005·006)	E2E-25·CT-GEN-01·CT-POL-01	v0.1 CP·런타임 · v0.6 S
+GHSA-jxxj-gmpx-h5rj	고정 실행 경계·빌더 신뢰·캐시·승격 (SEC-REQ-001·017·018)	CT-POL-01·E2E-06	v0.1 런타임 · 1.0 출처
+GHSA-q9qw-ch66-5hw3	고정 실행 경계·파일·볼륨 경계·라우팅 소유·세대 (SEC-REQ-001·008·016)	CT-POL-01·CT-VOL-01·CT-EDGE-01	v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S
+GHSA-qcf5-jjjp-7794	고정 실행 경계·입력·최종 스펙·파일·볼륨 경계 (SEC-REQ-001·007·008)	CT-POL-01·CT-VOL-01	v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨
+GHSA-qh6h-669j-77rw	고정 실행 경계·입력·최종 스펙 (SEC-REQ-001·007)	CT-POL-01	v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기
+GHSA-qxcw-cx35-2hrw	고정 실행 경계·목적지·송신·웹훅·콜백 검증 (SEC-REQ-001·010·015)	CT-POL-01·CH-17·E2E-03	v0.1 CP·런타임
+GHSA-r89g-h7x9-phr2	고정 실행 경계·지연 작업·스트림 범위 (SEC-REQ-001·003)	CT-POL-01·CH-03	v0.1 CP·런타임
+GHSA-w223-vw9m-4f9c	고정 실행 경계·조직·대상 인가·암호화·복원 (SEC-REQ-001·002·020)	CT-POL-01·E2E-25·E2E-13	v0.1 CP·런타임 · v0.2 앱
+GHSA-w6r4-f26v-8g36	고정 실행 경계·목적지·송신·연동 자격증명 (SEC-REQ-001·010·011)	CT-POL-01·CH-17·CH-11	v0.1 CP·런타임
+GHSA-wx75-vxph-2m2f	조직·대상 인가·시크릿 노출 (SEC-REQ-002·009)	E2E-25·CT-SEC-01	v0.1 CP·런타임
+GHSA-x2p2-qq8g-2mqq	고정 실행 경계·목적지·송신·연동 자격증명 (SEC-REQ-001·010·011)	CT-POL-01·CH-17·CH-11	v0.1 CP·런타임
+GHSA-22pq-hhxw-773w	고정 실행 경계·지연 작업·스트림 범위 (SEC-REQ-001·003)	CT-POL-01·CH-03	v0.1 CP·런타임
+GHSA-2gq3-9q77-8hgv	고정 실행 경계·연동 자격증명·암호화·복원 (SEC-REQ-001·011·020)	CT-POL-01·CH-11·E2E-13	v0.1 CP·런타임 · v0.2 앱
+GHSA-2w53-7ppr-3xpp	고정 실행 경계·지연 작업·스트림 범위·암호화·복원 (SEC-REQ-001·003·020)	CT-POL-01·CH-03·E2E-13	v0.1 CP·런타임 · v0.2 앱
+GHSA-5cvm-v3wv-2gw3	고정 실행 경계·적용 표면 검증 (SEC-REQ-001·027)	CT-POL-01·CT-UNSUP-01	v0.1 CP·런타임
+GHSA-5mqv-h2xh-fvhg	입력·최종 스펙·파일·볼륨 경계 (SEC-REQ-007·008)	CT-POL-01·CT-VOL-01	v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨
+GHSA-5qmc-4xhw-j6vp	라우팅 소유·세대 (SEC-REQ-016)	CT-EDGE-01	v0.1 런타임 · v0.3 Ingress·v0.6 S
+GHSA-86jc-q5q3-78vv	조직·대상 인가·지연 작업·스트림 범위 (SEC-REQ-002·003)	E2E-25·CH-03	v0.1 CP
+GHSA-87rx-r765-9c93	지연 작업·스트림 범위·서명·재생·파일·볼륨 경계 (SEC-REQ-003·005·008)	CH-03·CT-GEN-01·CT-VOL-01	v0.1 CP·런타임 · v0.2 볼륨
+GHSA-8m32-h7qx-8r79	고정 실행 경계·지연 작업·스트림 범위 (SEC-REQ-001·003)	CT-POL-01·CH-03	v0.1 CP·런타임
+GHSA-8rch-pggc-942j	조직·대상 인가·지연 작업·스트림 범위·AI 데이터 경계 (SEC-REQ-002·003·024)	E2E-25·CH-03	v0.1 CP
+GHSA-945r-hp2m-928m	고정 실행 경계·파일·볼륨 경계 (SEC-REQ-001·008)	CT-POL-01·CT-VOL-01	v0.1 런타임 · v0.2 볼륨
+GHSA-9889-w3j8-rm22	조직·대상 인가·시크릿 노출·적용 표면 검증 (SEC-REQ-002·009·027)	E2E-25·CT-SEC-01·CT-UNSUP-01	v0.1 CP·런타임
+GHSA-98j8-6vjr-c3xw	고정 실행 경계·파일·볼륨 경계·빌더 신뢰 (SEC-REQ-001·008·017)	CT-POL-01·CT-VOL-01·E2E-06	v0.1 런타임 · v0.2 볼륨
+GHSA-9932-qg8x-pr32	고정 실행 경계·시크릿 노출 (SEC-REQ-001·009)	CT-POL-01·CT-SEC-01	v0.1 런타임
+GHSA-9f4v-6m79-92m8	고정 실행 경계·서명·재생·적용 표면 검증 (SEC-REQ-001·005·027)	CT-POL-01·CT-GEN-01·CT-UNSUP-01	v0.1 CP·런타임
+GHSA-fx4f-j8fj-2q69	조직·대상 인가 (SEC-REQ-002)	E2E-25	v0.1 CP
+GHSA-h52x-gwf8-4h58	조직·대상 인가·계정·MFA (SEC-REQ-002·014)	E2E-25·E2E-01	v0.1 CP · v0.6 초대·v0.7 OIDC
+GHSA-h542-rh5v-qgj2	고정 실행 경계·파일·볼륨 경계 (SEC-REQ-001·008)	CT-POL-01·CT-VOL-01	v0.1 런타임 · v0.2 볼륨
+GHSA-h8q2-p3w4-m3mr	파일·볼륨 경계·라우팅 소유·세대 (SEC-REQ-008·016)	CT-VOL-01·CT-EDGE-01	v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S
+GHSA-j329-jw7j-rxjm	고정 실행 경계·조직·대상 인가·암호화·복원 (SEC-REQ-001·002·020)	CT-POL-01·E2E-25·E2E-13	v0.1 CP·런타임 · v0.2 앱
+GHSA-jrg5-2gj5-h827	실행 격리·입력·최종 스펙·파일·볼륨 경계 (SEC-REQ-006·007·008)	CT-POL-01·CT-VOL-01	v0.1 런타임 · v0.6 S, v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨
+GHSA-phrr-h3mm-9vp6	고정 실행 경계·파일·볼륨 경계 (SEC-REQ-001·008)	CT-POL-01·CT-VOL-01	v0.1 런타임 · v0.2 볼륨
+GHSA-pwg8-2x8c-wc2m	조직·대상 인가·지연 작업·스트림 범위·적용 표면 검증 (SEC-REQ-002·003·027)	E2E-25·CH-03·CT-UNSUP-01	v0.1 CP
+GHSA-qh9m-682j-9fqr	고정 실행 경계·지연 작업·스트림 범위·암호화·복원 (SEC-REQ-001·003·020)	CT-POL-01·CH-03·E2E-13	v0.1 CP·런타임 · v0.2 앱
+GHSA-v2pj-9x4j-7hcj	고정 실행 경계·조직·대상 인가·등록·신뢰 (SEC-REQ-001·002·004)	CT-POL-01·E2E-25·E2E-02	v0.1 CP·런타임
+GHSA-w9cp-jqfw-4xj9	등록·신뢰·시크릿 노출 (SEC-REQ-004·009)	E2E-02·CT-SEC-01	v0.1 CP·런타임
+GHSA-wcp5-g62q-jfr9	고정 실행 경계·지연 작업·스트림 범위·파일·볼륨 경계 (SEC-REQ-001·003·008)	CT-POL-01·CH-03·CT-VOL-01	v0.1 CP·런타임 · v0.2 볼륨
+GHSA-x2r4-3gv4-jv6x	고정 실행 경계·입력·최종 스펙·파일·볼륨 경계 (SEC-REQ-001·007·008)	CT-POL-01·CT-VOL-01	v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨
+GHSA-x3g8-6v8j-rm56	고정 실행 경계·입력·최종 스펙·서명 템플릿 정책 (SEC-REQ-001·007·023)	CT-POL-01	v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.4 템플릿
+GHSA-xmmr-fhf3-cwwj	고정 실행 경계·조직·대상 인가·라우팅 소유·세대 (SEC-REQ-001·002·016)	CT-POL-01·E2E-25·CT-EDGE-01	v0.1 CP·런타임 · v0.3 Ingress·v0.6 S
+GHSA-3w2c-jfr2-9pg9	고정 실행 경계·조직·대상 인가·등록·신뢰 (SEC-REQ-001·002·004)	CT-POL-01·E2E-25·E2E-02	v0.1 CP·런타임
+GHSA-9w72-9qww-qj6g	조직·대상 인가·계정·MFA (SEC-REQ-002·014)	E2E-25·E2E-01	v0.1 CP · v0.6 초대·v0.7 OIDC
+GHSA-9wqm-fg79-4748	고정 실행 경계·등록·신뢰 (SEC-REQ-001·004)	CT-POL-01·E2E-02	v0.1 CP·런타임
+GHSA-ccp8-v65g-m526	고정 실행 경계·파일·볼륨 경계 (SEC-REQ-001·008)	CT-POL-01·CT-VOL-01	v0.1 런타임 · v0.2 볼륨
+GHSA-wg8x-cgq4-vjxj	조직·대상 인가·등록·신뢰·시크릿 노출 (SEC-REQ-002·004·009)	E2E-25·E2E-02·CT-SEC-01	v0.1 CP·런타임
+GHSA-234r-xrrg-m8f3	고정 실행 경계·입력·최종 스펙 (SEC-REQ-001·007)	CT-POL-01	v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기
+GHSA-24mp-fc9q-c884	고정 실행 경계·파일·볼륨 경계 (SEC-REQ-001·008)	CT-POL-01·CT-VOL-01	v0.1 런타임 · v0.2 볼륨
+GHSA-5cg9-38qj-8mc3	고정 실행 경계·목적지·송신·빌더 신뢰 (SEC-REQ-001·010·017)	CT-POL-01·CH-17·E2E-06	v0.1 CP·런타임
+GHSA-cj2c-9jx8-j427	고정 실행 경계·입력·최종 스펙·파일·볼륨 경계 (SEC-REQ-001·007·008)	CT-POL-01·CT-VOL-01	v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.2 볼륨
+GHSA-h52r-jxv9-9vhf	관리 출처 (SEC-REQ-012)	UI-12	v0.1 CP · v0.2 웹
+GHSA-h5xw-7xvp-xrxr	실행 격리·입력·최종 스펙 (SEC-REQ-006·007)	CT-POL-01	v0.1 런타임 · v0.6 S, v0.3 Compose·v0.4 템플릿·v0.7 가져오기
+GHSA-q33h-22xm-4cgh	고정 실행 경계·파일·볼륨 경계·암호화·복원 (SEC-REQ-001·008·020)	CT-POL-01·CT-VOL-01·E2E-13	v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱
+GHSA-q7rg-2j7p-83gp	고정 실행 경계·파일·볼륨 경계·라우팅 소유·세대 (SEC-REQ-001·008·016)	CT-POL-01·CT-VOL-01·CT-EDGE-01	v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S
+GHSA-qwxj-qch7-whpc	조직·대상 인가·시크릿 노출 (SEC-REQ-002·009)	E2E-25·CT-SEC-01	v0.1 CP·런타임
+GHSA-qx24-jhwj-8w6x	고정 실행 경계·목적지·송신·연동 자격증명 (SEC-REQ-001·010·011)	CT-POL-01·CH-17·CH-11	v0.1 CP·런타임
+GHSA-vm5p-43qh-7pmq	고정 실행 경계·연동 자격증명·암호화·복원 (SEC-REQ-001·011·020)	CT-POL-01·CH-11·E2E-13	v0.1 CP·런타임 · v0.2 앱
+GHSA-725v-f5gh-22q9	조직·대상 인가·지연 작업·스트림 범위 (SEC-REQ-002·003)	E2E-25·CH-03	v0.1 CP
+GHSA-652w-qv22-2r7c	지연 작업·스트림 범위·관리 출처 (SEC-REQ-003·012)	CH-03·UI-12	v0.1 CP · v0.2 웹
+GHSA-ggrr-wrvr-x83v	조직·대상 인가·시크릿 노출 (SEC-REQ-002·009)	E2E-25·CT-SEC-01	v0.1 CP·런타임
+GHSA-mw6q-2hmg-mhxv	고정 실행 경계·지연 작업·스트림 범위·관리 출처 (SEC-REQ-001·003·012)	CT-POL-01·CH-03·UI-12	v0.1 CP·런타임 · v0.2 웹
+GHSA-qqrq-r9h4-x6wp	고정 실행 경계·시크릿 노출 (SEC-REQ-001·009)	CT-POL-01·CT-SEC-01	v0.1 런타임
+GHSA-8g8g-9pv7-8jmg	실행 격리·입력·최종 스펙 (SEC-REQ-006·007)	CT-POL-01	v0.1 런타임 · v0.6 S, v0.3 Compose·v0.4 템플릿·v0.7 가져오기
+GHSA-j395-3pqh-9r5g	조직·대상 인가·실행 격리·입력·최종 스펙 (SEC-REQ-002·006·007)	E2E-25·CT-POL-01	v0.1 CP·런타임 · v0.6 S, v0.3 Compose·v0.4 템플릿·v0.7 가져오기
+GHSA-gjqq-6r35-w3r8	고정 실행 경계·입력·최종 스펙·릴리스 신뢰 (SEC-REQ-001·007·022)	CT-POL-01·UP-F-02	v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기
+GHSA-2jv8-39rp-cqqr	조직·대상 인가·서명·재생 (SEC-REQ-002·005)	E2E-25·CT-GEN-01	v0.1 CP·런타임
+GHSA-7h26-hg47-p9hx	조직·대상 인가·시크릿 노출·웹훅·콜백 검증 (SEC-REQ-002·009·015)	E2E-25·CT-SEC-01·E2E-03	v0.1 CP·런타임
+GHSA-9x85-7gxq-fcr3	고정 실행 경계·웹훅·콜백 검증 (SEC-REQ-001·015)	CT-POL-01·E2E-03	v0.1 CP·런타임
+GHSA-ggqh-98fj-8mg9	고정 실행 경계·파일·볼륨 경계·라우팅 소유·세대 (SEC-REQ-001·008·016)	CT-POL-01·CT-VOL-01·CT-EDGE-01	v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S
+GHSA-j6qq-xg73-ghqg	파일·볼륨 경계·라우팅 소유·세대 (SEC-REQ-008·016)	CT-VOL-01·CT-EDGE-01	v0.1 런타임 · v0.2 볼륨, v0.3 Ingress·v0.6 S
+GHSA-72vm-7pc2-x95w	고정 실행 경계·지연 작업·스트림 범위·입력·최종 스펙 (SEC-REQ-001·003·007)	CT-POL-01·CH-03	v0.1 CP·런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기
+GHSA-fccf-j7qf-2xp9	고정 실행 경계·입력·최종 스펙 (SEC-REQ-001·007)	CT-POL-01	v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기
+CVE-2026-110631	등록·신뢰·부트스트랩 (SEC-REQ-004·013)	E2E-02·E2E-01	v0.1 CP

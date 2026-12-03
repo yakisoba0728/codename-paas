@@ -19,3 +19,4 @@ jobs:
         with:
           ir: auto
           base: ''
+          e2e: 'true'
