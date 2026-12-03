@@ -3343,8 +3343,10 @@ type ClusterPage struct {
 
 // ClusterPlan defines model for ClusterPlan.
 type ClusterPlan struct {
-	BaseGeneration   int         `json:"baseGeneration"`
-	EnvironmentRef   UID         `json:"environmentRef"`
+	BaseGeneration int `json:"baseGeneration"`
+	EnvironmentRef UID `json:"environmentRef"`
+
+	// GatewayListener 승인한 HTTPS listener 이름(Gateway API SectionName). HTTPRoute parentRefs의 sectionName에 넣는다.
 	GatewayListener  string      `json:"gatewayListener"`
 	GatewayName      Name        `json:"gatewayName"`
 	GatewayNamespace Name        `json:"gatewayNamespace"`
@@ -8847,12 +8849,16 @@ type ClientInterface interface {
 
 	// VerifyClusterWithBody 현재 클러스터의 RBAC·정책·진입점 집행을 점검한다.
 	//
+	// Kubernetes 1.30 이상과 admissionregistration.k8s.io/v1의 validatingadmissionpolicies 자원을 확인한다. Deployment·Service VAP와 바인딩의 Fail·Deny·환경 네임스페이스 선택, 커넥터 SelfSubjectAccessReview의 VAP·바인딩·네임스페이스 변경 권한 0, 커넥터 신원의 금지 Deployment(다른 SA)와 금지 Service(externalIPs) 서버 dry-run 거부를 확인한다. Gateway 프로필은 승인한 gatewayListener와 커넥터 설정의 일치, 해당 listener의 존재, HTTPS 프로토콜, TLS Terminate(생략 시 기본값), 인증서 참조, ResolvedRefs, 환경 네임스페이스 허용과 위임 호스트도 확인한다. 전제 실패 시 조회만 가능하고 배포는 E-RUN-002로 차단된다.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/clusters/{clusterId}/verify (the `VerifyCluster` operationId).
 	VerifyClusterWithBody(ctx context.Context, orgId OrgId, clusterId ClusterId, params *VerifyClusterParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// VerifyCluster 현재 클러스터의 RBAC·정책·진입점 집행을 점검한다.
+	//
+	// Kubernetes 1.30 이상과 admissionregistration.k8s.io/v1의 validatingadmissionpolicies 자원을 확인한다. Deployment·Service VAP와 바인딩의 Fail·Deny·환경 네임스페이스 선택, 커넥터 SelfSubjectAccessReview의 VAP·바인딩·네임스페이스 변경 권한 0, 커넥터 신원의 금지 Deployment(다른 SA)와 금지 Service(externalIPs) 서버 dry-run 거부를 확인한다. Gateway 프로필은 승인한 gatewayListener와 커넥터 설정의 일치, 해당 listener의 존재, HTTPS 프로토콜, TLS Terminate(생략 시 기본값), 인증서 참조, ResolvedRefs, 환경 네임스페이스 허용과 위임 호스트도 확인한다. 전제 실패 시 조회만 가능하고 배포는 E-RUN-002로 차단된다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -10800,6 +10806,8 @@ func (c *Client) GetCluster(ctx context.Context, orgId OrgId, clusterId ClusterI
 
 // VerifyClusterWithBody 현재 클러스터의 RBAC·정책·진입점 집행을 점검한다.
 //
+// Kubernetes 1.30 이상과 admissionregistration.k8s.io/v1의 validatingadmissionpolicies 자원을 확인한다. Deployment·Service VAP와 바인딩의 Fail·Deny·환경 네임스페이스 선택, 커넥터 SelfSubjectAccessReview의 VAP·바인딩·네임스페이스 변경 권한 0, 커넥터 신원의 금지 Deployment(다른 SA)와 금지 Service(externalIPs) 서버 dry-run 거부를 확인한다. Gateway 프로필은 승인한 gatewayListener와 커넥터 설정의 일치, 해당 listener의 존재, HTTPS 프로토콜, TLS Terminate(생략 시 기본값), 인증서 참조, ResolvedRefs, 환경 네임스페이스 허용과 위임 호스트도 확인한다. 전제 실패 시 조회만 가능하고 배포는 E-RUN-002로 차단된다.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /api/v1/organizations/{orgId}/clusters/{clusterId}/verify (the `VerifyCluster` operationId).
@@ -10816,6 +10824,8 @@ func (c *Client) VerifyClusterWithBody(ctx context.Context, orgId OrgId, cluster
 }
 
 // VerifyCluster 현재 클러스터의 RBAC·정책·진입점 집행을 점검한다.
+//
+// Kubernetes 1.30 이상과 admissionregistration.k8s.io/v1의 validatingadmissionpolicies 자원을 확인한다. Deployment·Service VAP와 바인딩의 Fail·Deny·환경 네임스페이스 선택, 커넥터 SelfSubjectAccessReview의 VAP·바인딩·네임스페이스 변경 권한 0, 커넥터 신원의 금지 Deployment(다른 SA)와 금지 Service(externalIPs) 서버 dry-run 거부를 확인한다. Gateway 프로필은 승인한 gatewayListener와 커넥터 설정의 일치, 해당 listener의 존재, HTTPS 프로토콜, TLS Terminate(생략 시 기본값), 인증서 참조, ResolvedRefs, 환경 네임스페이스 허용과 위임 호스트도 확인한다. 전제 실패 시 조회만 가능하고 배포는 E-RUN-002로 차단된다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -23411,12 +23421,16 @@ type ClientWithResponsesInterface interface {
 
 	// VerifyClusterWithBodyWithResponse 현재 클러스터의 RBAC·정책·진입점 집행을 점검한다.
 	//
+	// Kubernetes 1.30 이상과 admissionregistration.k8s.io/v1의 validatingadmissionpolicies 자원을 확인한다. Deployment·Service VAP와 바인딩의 Fail·Deny·환경 네임스페이스 선택, 커넥터 SelfSubjectAccessReview의 VAP·바인딩·네임스페이스 변경 권한 0, 커넥터 신원의 금지 Deployment(다른 SA)와 금지 Service(externalIPs) 서버 dry-run 거부를 확인한다. Gateway 프로필은 승인한 gatewayListener와 커넥터 설정의 일치, 해당 listener의 존재, HTTPS 프로토콜, TLS Terminate(생략 시 기본값), 인증서 참조, ResolvedRefs, 환경 네임스페이스 허용과 위임 호스트도 확인한다. 전제 실패 시 조회만 가능하고 배포는 E-RUN-002로 차단된다.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/clusters/{clusterId}/verify (the `VerifyCluster` operationId).
 	VerifyClusterWithBodyWithResponse(ctx context.Context, orgId OrgId, clusterId ClusterId, params *VerifyClusterParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*VerifyClusterResponse, error)
 
 	// VerifyClusterWithResponse 현재 클러스터의 RBAC·정책·진입점 집행을 점검한다.
+	//
+	// Kubernetes 1.30 이상과 admissionregistration.k8s.io/v1의 validatingadmissionpolicies 자원을 확인한다. Deployment·Service VAP와 바인딩의 Fail·Deny·환경 네임스페이스 선택, 커넥터 SelfSubjectAccessReview의 VAP·바인딩·네임스페이스 변경 권한 0, 커넥터 신원의 금지 Deployment(다른 SA)와 금지 Service(externalIPs) 서버 dry-run 거부를 확인한다. Gateway 프로필은 승인한 gatewayListener와 커넥터 설정의 일치, 해당 listener의 존재, HTTPS 프로토콜, TLS Terminate(생략 시 기본값), 인증서 참조, ResolvedRefs, 환경 네임스페이스 허용과 위임 호스트도 확인한다. 전제 실패 시 조회만 가능하고 배포는 E-RUN-002로 차단된다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -41159,6 +41173,8 @@ func (c *ClientWithResponses) GetClusterWithResponse(ctx context.Context, orgId 
 
 // VerifyClusterWithBodyWithResponse 현재 클러스터의 RBAC·정책·진입점 집행을 점검한다.
 //
+// Kubernetes 1.30 이상과 admissionregistration.k8s.io/v1의 validatingadmissionpolicies 자원을 확인한다. Deployment·Service VAP와 바인딩의 Fail·Deny·환경 네임스페이스 선택, 커넥터 SelfSubjectAccessReview의 VAP·바인딩·네임스페이스 변경 권한 0, 커넥터 신원의 금지 Deployment(다른 SA)와 금지 Service(externalIPs) 서버 dry-run 거부를 확인한다. Gateway 프로필은 승인한 gatewayListener와 커넥터 설정의 일치, 해당 listener의 존재, HTTPS 프로토콜, TLS Terminate(생략 시 기본값), 인증서 참조, ResolvedRefs, 환경 네임스페이스 허용과 위임 호스트도 확인한다. 전제 실패 시 조회만 가능하고 배포는 E-RUN-002로 차단된다.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/organizations/{orgId}/clusters/{clusterId}/verify (the `VerifyCluster` operationId).
@@ -41171,6 +41187,8 @@ func (c *ClientWithResponses) VerifyClusterWithBodyWithResponse(ctx context.Cont
 }
 
 // VerifyClusterWithResponse 현재 클러스터의 RBAC·정책·진입점 집행을 점검한다.
+//
+// Kubernetes 1.30 이상과 admissionregistration.k8s.io/v1의 validatingadmissionpolicies 자원을 확인한다. Deployment·Service VAP와 바인딩의 Fail·Deny·환경 네임스페이스 선택, 커넥터 SelfSubjectAccessReview의 VAP·바인딩·네임스페이스 변경 권한 0, 커넥터 신원의 금지 Deployment(다른 SA)와 금지 Service(externalIPs) 서버 dry-run 거부를 확인한다. Gateway 프로필은 승인한 gatewayListener와 커넥터 설정의 일치, 해당 listener의 존재, HTTPS 프로토콜, TLS Terminate(생략 시 기본값), 인증서 참조, ResolvedRefs, 환경 네임스페이스 허용과 위임 호스트도 확인한다. 전제 실패 시 조회만 가능하고 배포는 E-RUN-002로 차단된다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
