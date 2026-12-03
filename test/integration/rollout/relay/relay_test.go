@@ -35,7 +35,7 @@ func TestRelay(t *testing.T) {
 		}
 		roundTrip(w, r, upstream)
 	})
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", "/run/codename-dind/relay.sock")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", "/relay/relay.sock")
 	if err != nil {
 		t.Fatal(err)
 	}

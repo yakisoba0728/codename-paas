@@ -38,11 +38,12 @@ var orgID = work.ID{2}
 var placementID = work.ID{5}
 
 type node struct {
-	lab      testkit.DinDNode
-	engine   *client.Client
-	executor runtime.RuntimeExecutor
-	relay    *http.Client
-	target   releases.Target
+	lab         testkit.DinDNode
+	engine      *client.Client
+	executor    runtime.RuntimeExecutor
+	relay       *http.Client
+	ensureRelay func(context.Context, endpoint)
+	target      releases.Target
 }
 
 type endpoint struct {
@@ -106,22 +107,7 @@ func TestDinDRollout(t *testing.T) {
 	ctx, labs := testkit.DinDWithOptions(t, options)
 	nodes := make([]node, 2)
 	for i := range nodes {
-		engine := must(labs[i].NewClient())
-		t.Cleanup(func() { check(t, engine.Close()) })
-		ref := work.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{10, byte(i)}, AgentID: work.ID{11, byte(i)}}
-		target := releases.Target{Ref: ref, HostID: work.ID{12, byte(i)}, ResourceID: work.ID{13, byte(i)}}
-		nodes[i] = node{lab: labs[i], engine: engine, executor: must(adapter.New(engine, installationID, ref)), target: target}
-		if socket := labs[i].RelaySocket; socket != "" {
-			relay := must(client.New(client.WithHost("unix://" + socket)))
-			t.Cleanup(func() { check(t, relay.Close()) })
-			dial := relay.Dialer()
-			proxy := &url.URL{Scheme: "http", Host: "relay.invalid"}
-			transport := &http.Transport{Proxy: http.ProxyURL(proxy), MaxIdleConnsPerHost: 24,
-				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) }}
-			t.Cleanup(transport.CloseIdleConnections)
-			nodes[i].relay = &http.Client{Transport: transport}
-			awaitRelay(t, ctx, nodes[i].relay)
-		}
+		nodes[i] = setupNode(t, labs[i], uint8(i))
 	}
 	stable, update, failing := image(t, ctx, nodes, 1), image(t, ctx, nodes, 2), image(t, ctx, nodes, 3)
 	if stable.Digest == update.Digest || update.Digest == failing.Digest || stable.Digest == failing.Digest {
@@ -196,6 +182,39 @@ func TestDinDRollout(t *testing.T) {
 		observed, stats.requests.Load(), elapsed)
 }
 
+func setupNode(t *testing.T, lab testkit.DinDNode, index byte) node {
+	t.Helper()
+	engine := must(lab.NewClient())
+	t.Cleanup(func() { check(t, engine.Close()) })
+	ref := work.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{10, index}, AgentID: work.ID{11, index}}
+	target := releases.Target{Ref: ref, HostID: work.ID{12, index}, ResourceID: work.ID{13, index}}
+	n := node{lab: lab, engine: engine, executor: must(adapter.New(engine, installationID, ref)), target: target}
+	if socket := lab.RelaySocket; socket != "" {
+		relay := must(client.New(client.WithHost("unix://" + socket)))
+		t.Cleanup(func() { check(t, relay.Close()) })
+		dial := relay.Dialer()
+		proxy := &url.URL{Scheme: "http", Host: "relay.invalid"}
+		transport := &http.Transport{Proxy: http.ProxyURL(proxy), MaxIdleConnsPerHost: 24,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) }}
+		t.Cleanup(transport.CloseIdleConnections)
+		n.relay = &http.Client{Transport: transport}
+		var once sync.Once
+		n.ensureRelay = func(ctx context.Context, backend endpoint) {
+			once.Do(func() {
+				container := must(engine.ContainerInspect(ctx, backend.containerName(), client.ContainerInspectOptions{})).Container
+				if len(container.NetworkSettings.Networks) != 1 {
+					t.Fatal("DinD workload requires exactly one observed network")
+				}
+				for name := range container.NetworkSettings.Networks {
+					check(t, lab.StartHTTPRelay(ctx, engine, name))
+				}
+				awaitRelay(t, ctx, n.relay)
+			})
+		}
+	}
+	return n
+}
+
 func checkSameRevision(t *testing.T, ctx context.Context, state *releases.State, proxy *edge, nodes []node, revision releases.Revision) {
 	t.Helper()
 	inspect := func(n node) (string, map[string]string) {
@@ -258,6 +277,9 @@ func runPhase(t *testing.T, ctx context.Context, proxy *edge, n node, index int,
 		apply(t, ctx, n, cmd, cmd.Desired, runtime.DockerEnsure)
 	case releases.Verify:
 		candidate := find(t, ctx, n, cmd)
+		if n.ensureRelay != nil {
+			n.ensureRelay(ctx, candidate)
+		}
 		awaitHTTP(t, ctx, candidate, cmd.Desired)
 		if index == 1 && cmd.Desired.ID == (work.ID{3}) {
 			if _, err := candidate.get(ctx, "/missing-health-check"); err == nil || !strings.Contains(err.Error(), "404") {
@@ -421,8 +443,12 @@ func (e endpoint) fetch(ctx context.Context, path string, trace *dindBackendTrac
 	return string(body), nil
 }
 
+func (e endpoint) containerName() string {
+	return "cn-app-" + e.replica.Resource.ID.String() + "-" + e.replica.RevisionID.String()
+}
+
 func (e endpoint) execProbe(ctx context.Context, address, path string, trace *dindBackendTrace) (string, error) {
-	name := "cn-app-" + e.replica.Resource.ID.String() + "-" + e.replica.RevisionID.String()
+	name := e.containerName()
 	engine := e.node.engine
 	trace.Stage = "exec_create"
 	stageStart := time.Now()

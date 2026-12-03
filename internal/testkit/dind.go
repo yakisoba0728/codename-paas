@@ -294,6 +294,9 @@ func (lab dockerRun) dindNode(index int, imageID, archive, socketDir, relay stri
 		if socketDir == "" {
 			return DinDNode{}, errors.New("DinD relay requires the fixture Unix socket mount")
 		}
+		if err := os.Mkdir(filepath.Join(socketDir, "relay"), 0o700); err != nil {
+			return DinDNode{}, err
+		}
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: relay, Target: "/run/codename-dind-relay", ReadOnly: true})
 	}
 	node, err := lab.start(testcontainers.ContainerRequest{
@@ -318,22 +321,37 @@ func (lab dockerRun) dindNode(index int, imageID, archive, socketDir, relay stri
 		return DinDNode{}, err
 	}
 	if relay != "" {
-		dind.RelaySocket = filepath.Join(socketDir, "relay.sock")
-		err = dind.startRelay(lab.ctx)
+		dind.RelaySocket = filepath.Join(socketDir, "relay", "relay.sock")
 	}
-	return dind, err
+	return dind, nil
 }
 
-func (node DinDNode) startRelay(ctx context.Context) error {
-	exec, err := node.host.client.ExecCreate(ctx, node.node.GetContainerID(), client.ExecCreateOptions{
-		Cmd:  []string{"/run/codename-dind-relay", "-test.run=^TestRelay$"},
-		Env:  []string{"CN_DIND_RELAY=1"},
-		User: strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
+// StartHTTPRelay joins the nested application bridge; the host only contacts
+// the relay over its dedicated Unix mount, separate from the Docker socket.
+func (node DinDNode) StartHTTPRelay(ctx context.Context, engine *client.Client, networkName string) error {
+	if node.RelaySocket == "" || networkName == "" {
+		return errors.New("DinD relay requires an observed application network")
+	}
+	const binary = "/run/codename-dind-relay"
+	relay, err := engine.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name: "cn-fixture-http-relay",
+		Config: &container.Config{
+			Image: node.ImageID, Entrypoint: []string{binary}, Cmd: []string{"-test.run=^TestRelay$"},
+			Env: []string{"CN_DIND_RELAY=1"}, User: strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
+		},
+		HostConfig: &container.HostConfig{
+			NetworkMode: container.NetworkMode(networkName), ReadonlyRootfs: true,
+			CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges=true"},
+			Mounts: []mount.Mount{
+				{Type: mount.TypeBind, Source: binary, Target: binary, ReadOnly: true},
+				{Type: mount.TypeBind, Source: "/run/codename-dind/relay", Target: "/relay"},
+			},
+		},
 	})
 	if err != nil {
 		return err
 	}
-	_, err = node.host.client.ExecStart(ctx, exec.ID, client.ExecStartOptions{Detach: true})
+	_, err = engine.ContainerStart(ctx, relay.ID, client.ContainerStartOptions{})
 	return err
 }
 
