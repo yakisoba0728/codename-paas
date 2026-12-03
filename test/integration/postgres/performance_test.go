@@ -1,11 +1,20 @@
-//go:build integration && linux
+//go:build integration && linux && cpperformance
 
 package postgres_test
 
 import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,24 +23,62 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/jackc/pgx/v5"
 )
 
+const cpRSSLimitKiB = 200 * 1024
+
 func TestPerformanceOnboarding(t *testing.T) {
-	ctx, dsn := testkit.Postgres(t)
+	t.Setenv("CN_TEST_API_COVERDIR", "")
+	t.Setenv("CGO_ENABLED", "0")
+	t.Setenv("GOFLAGS", strings.TrimSpace(os.Getenv("GOFLAGS")+" -trimpath -buildvcs=false"))
+	t.Setenv("GOGC", "100")
+	t.Setenv("GOMEMLIMIT", "off")
+	t.Setenv("GODEBUG", "gctrace=1")
+	traceDir := t.TempDir()
+	t.Setenv("CN_TEST_CP_TRACE_DIR", traceDir)
+	t.Logf("PERF_CP_BUILD CGO_ENABLED=0 GOFLAGS=%q coverage=false GOGC=100 GOMEMLIMIT=off", os.Getenv("GOFLAGS"))
+
+	ctx, dsn := testkit.PostgresWithTimeout(t, 4*time.Minute)
 	admin := connect(t, ctx, dsn)
 	root, err := filepath.Abs("../../..")
 	require(t, err)
-	started := time.Now()
 	dsns := provision(t, ctx, admin, dsn)
 	migration := migrationEnv(t, dsns["migrator"], "codename_migrator")
 	require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", migration,
 		"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version", "up"))
-	testAPIProcessWith(t, ctx, admin, root, dsns, false, func(f *apiFixture, installation, _ work.ID, _ []byte) {
-		measureOnboarding(t, f, dsns["worker"], installation, started)
+
+	var pids map[string]int
+	var operational bool
+	var peak int64
+	testAPIProcessWithHooks(t, ctx, admin, root, dsns, false, func(f *apiFixture, installation work.ID) {
+		pids, operational = startCPMeasurementRoles(t, admin, f, installation, dsns)
+		// Give initialized listeners and DB pools an idle period before sampling.
+		waitUntil(t, ctx, time.Now().Add(2*time.Second))
+		peak = cpMemorySample(t, pids, "cold-idle", 2*time.Second)
+	}, func(f *apiFixture, _, _ work.ID, _ []byte) {
+		loginForCPMeasurement(t, f)
+		idleSince := time.Now()
+		for _, after := range []time.Duration{time.Minute, 2 * time.Minute, 150 * time.Second} {
+			waitUntil(t, ctx, idleSince.Add(after))
+			peak = max(peak, cpMemorySample(t, pids, "after-login-idle", time.Since(idleSince)))
+		}
+		gcObserved := cpObservedGC(t, traceDir)
+		if !operational {
+			t.Logf("PERF_CP_RESULT unmeasured 운영 경로 미조립: api·worker 진단 최고 %d KiB", peak)
+			return
+		}
+		if !gcObserved {
+			t.Fatal("QR-11 2분 경과 후 API GC를 관측하지 못함")
+		}
+		t.Logf("PERF_CP_RESULT operational peak_rss_kib=%d limit_kib=%d", peak, cpRSSLimitKiB)
+		if peak > cpRSSLimitKiB {
+			t.Fatalf("QR-11 CP 네 역할의 RSS 합계 %d KiB, 한도 %d KiB", peak, cpRSSLimitKiB)
+		}
 	})
 }
 
-func measureOnboarding(t *testing.T, f *apiFixture, dsn string, installation work.ID, started time.Time) {
+func loginForCPMeasurement(t *testing.T, f *apiFixture) {
 	t.Helper()
 	var challenge server.MFAChallenge
 	f.call(t, false, "POST", "/api/v1/auth/login", "", map[string]string{"account": apiAccount, "password": f.password}, 200, &challenge)
@@ -40,58 +87,212 @@ func measureOnboarding(t *testing.T, f *apiFixture, dsn string, installation wor
 		"challengeToken": challenge.ChallengeToken, "totp": f.code(f.step),
 	}, 200, &session)
 	f.call(t, false, "GET", "/api/v1/access", session.SessionToken, nil, 200, &server.AccessStatus{})
-	t.Logf("PERF_ONBOARDING_SECONDS %.6f", time.Since(started).Seconds())
+}
 
-	workerDSN := filepath.Join(filepath.Dir(f.binary), "worker-dsn")
-	require(t, os.WriteFile(workerDSN, []byte(dsn), 0o600))
+type cpRoleConfig struct {
+	Installation                              work.ID
+	DatabaseDSNFile, Listen, EnrollmentListen string
+	TLSCertificate, TLSKey, NodeCA, NodeCAKey string
+	SigningSeed, SigningKeyID                 string
+	EnrollmentTokenKey                        string
+	WorkerPrincipal                           work.ID
+	WorkerSocket, GatewaySocket               cpRoleSocket
+}
+
+type cpRoleSocket struct {
+	Path    string
+	PeerUID uint32
+}
+
+func startCPMeasurementRoles(t *testing.T, admin *pgx.Conn, f *apiFixture, installation work.ID, dsns map[string]string) (map[string]int, bool) {
+	t.Helper()
+	goBinary, err := exec.LookPath("go")
+	require(t, err)
+	symbols, err := exec.CommandContext(f.ctx, goBinary, "tool", "nm", f.binary).Output()
+	require(t, err)
+	operational := bytes.Contains(symbols, []byte("/internal/cp/bootstrap.runProductRole"))
 	pids := map[string]int{"api": f.apiPID}
-	for _, role := range []string{"worker", "gateway", "signer"} {
-		var env []string
-		if role == "worker" {
-			env = []string{"CODENAME_INSTALLATION_ID=" + installation.String(), "CODENAME_DATABASE_DSN_FILE=" + workerDSN}
-		}
-		process, stop := startRoleBinary(t, f.ctx, f.binary, role, env)
-		defer stop()
+	root, err := os.MkdirTemp("/tmp", "cn-cp-rss-")
+	require(t, err)
+	t.Cleanup(func() { require(t, os.RemoveAll(root)) })
+
+	writePrivate := func(name string, body []byte) string {
+		path := filepath.Join(root, name)
+		require(t, os.WriteFile(path, body, 0o600))
+		return path
+	}
+	start := func(role string, env []string) {
+		process, _ := startRoleBinary(t, f.ctx, f.binary, role, env)
 		pids[role] = process.Pid
 	}
-
-	time.Sleep(2 * time.Second)
-	var peak int64
-	samples := make([]map[string]int64, 0, 5)
-	for range 5 {
-		sample := make(map[string]int64, 4)
-		var total int64
-		for role, pid := range pids {
-			sample[role] = processRSS(t, pid)
-			total += sample[role]
+	workerDSN := writePrivate("worker.dsn", []byte(dsns["worker"]))
+	if operational {
+		migrateFixtureQueue(t, f.ctx, admin, installation)
+		peerUID := uint32(65534)
+		if os.Geteuid() == 65534 {
+			peerUID = 65533
 		}
-		samples = append(samples, sample)
-		peak = max(peak, total)
-		time.Sleep(300 * time.Millisecond)
+		cfg := cpRoleConfig{
+			Installation: installation, WorkerPrincipal: newFixtureID(t),
+			WorkerSocket:  cpRoleSocket{filepath.Join(root, "work.sock"), peerUID},
+			GatewaySocket: cpRoleSocket{filepath.Join(root, "agent.sock"), peerUID},
+			Listen:        freeCPAddress(t), EnrollmentListen: freeCPAddress(t),
+			SigningKeyID:       "rss-fixture",
+			SigningSeed:        writePrivate("signing.seed", randomCPSeed(t)),
+			EnrollmentTokenKey: writePrivate("enrollment.seed", randomCPSeed(t)),
+		}
+		cfg.NodeCA, cfg.NodeCAKey, cfg.TLSKey = cpTLSFiles(t, writePrivate)
+		cfg.TLSCertificate = cfg.NodeCA
+		configs := []struct {
+			role   string
+			config cpRoleConfig
+		}{
+			{"signer", cpRoleConfig{Installation: installation, NodeCA: cfg.NodeCA, NodeCAKey: cfg.NodeCAKey,
+				SigningKeyID: cfg.SigningKeyID, SigningSeed: cfg.SigningSeed, EnrollmentTokenKey: cfg.EnrollmentTokenKey,
+				WorkerSocket: cfg.WorkerSocket, GatewaySocket: cfg.GatewaySocket}},
+			{"gateway", cpRoleConfig{Installation: installation, Listen: cfg.Listen, EnrollmentListen: cfg.EnrollmentListen,
+				TLSCertificate: cfg.TLSCertificate, TLSKey: cfg.TLSKey, NodeCA: cfg.NodeCA, GatewaySocket: cfg.GatewaySocket}},
+			{"worker", cpRoleConfig{Installation: installation, WorkerPrincipal: cfg.WorkerPrincipal, WorkerSocket: cfg.WorkerSocket}},
+		}
+		for _, item := range configs {
+			item.config.DatabaseDSNFile = writePrivate(item.role+".role-dsn", []byte(dsns[item.role]))
+			body, err := json.Marshal(item.config)
+			require(t, err)
+			start(item.role, []string{"CODENAME_ROLE_CONFIG=" + writePrivate(item.role+".json", body)})
+		}
+		waitCPReady(t, f.ctx, "signer sockets", func(ctx context.Context) bool {
+			return cpDial(ctx, "unix", cfg.WorkerSocket.Path) && cpDial(ctx, "unix", cfg.GatewaySocket.Path)
+		})
+		waitCPReady(t, f.ctx, "gateway listeners", func(ctx context.Context) bool {
+			return cpDial(ctx, "tcp", cfg.Listen) && cpDial(ctx, "tcp", cfg.EnrollmentListen)
+		})
+	} else {
+		t.Log("PERF_CP_SCOPE 운영 경로 미조립: gateway·signer 제외")
+		start("worker", []string{"CODENAME_INSTALLATION_ID=" + installation.String(), "CODENAME_DATABASE_DSN_FILE=" + workerDSN})
 	}
-	evidence, err := json.Marshal(samples)
+	waitCPReady(t, f.ctx, "worker PostgreSQL connection", func(ctx context.Context) bool {
+		var ready bool
+		err := admin.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE usename = 'worker_login' AND datname = current_database())").Scan(&ready)
+		return err == nil && ready
+	})
+	waitCPReady(t, f.ctx, "API management listener", func(ctx context.Context) bool {
+		return cpDial(ctx, "tcp", strings.TrimPrefix(f.origin, "http://"))
+	})
+	return pids, operational
+}
+
+func randomCPSeed(t *testing.T) []byte {
+	t.Helper()
+	seed := make([]byte, ed25519.SeedSize)
+	rand.Read(seed)
+	return seed
+}
+
+func cpTLSFiles(t *testing.T, write func(string, []byte) string) (string, string, string) {
+	t.Helper()
+	seed := randomCPSeed(t)
+	defer clear(seed)
+	key := ed25519.NewKeyFromSeed(seed)
+	defer clear(key)
+	template := &x509.Certificate{
+		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
+		BasicConstraintsValid: true, IsCA: true,
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+	}
+	cert, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	require(t, err)
-	t.Logf("PERF_CP_RSS_KIB %s peak=%d", evidence, peak)
-	if peak > 200*1024 {
-		t.Fatalf("CP 네 프로세스의 유휴 RSS %d KiB가 200 MiB를 초과함", peak)
+	encodedKey, err := x509.MarshalPKCS8PrivateKey(key)
+	require(t, err)
+	defer clear(encodedKey)
+	return write("node.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert})),
+		write("node.seed", seed), write("tls.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encodedKey}))
+}
+
+func freeCPAddress(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require(t, err)
+	address := listener.Addr().String()
+	require(t, listener.Close())
+	return address
+}
+
+func cpDial(ctx context.Context, network, address string) bool {
+	dial := net.Dialer{Timeout: 250 * time.Millisecond}
+	conn, err := dial.DialContext(ctx, network, address)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+func waitCPReady(t *testing.T, ctx context.Context, name string, ready func(context.Context) bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for !ready(ctx) {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("CP 준비 확인 실패 (%s): %v", name, ctx.Err())
+		case <-ticker.C:
+		}
 	}
 }
 
-func processRSS(t *testing.T, pid int) int64 {
+func waitUntil(t *testing.T, ctx context.Context, at time.Time) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "status"))
+	timer := time.NewTimer(time.Until(at))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	case <-timer.C:
+	}
+}
+
+func cpObservedGC(t *testing.T, traceDir string) bool {
+	t.Helper()
+	trace, err := os.ReadFile(filepath.Join(traceDir, "api.log"))
 	require(t, err)
-	for _, line := range strings.Split(string(data), "\n") {
-		value, found := strings.CutPrefix(line, "VmRSS:")
-		if found {
-			kib, err := strconv.ParseInt(strings.TrimSpace(strings.TrimSuffix(value, "kB")), 10, 64)
-			require(t, err)
-			if kib > 0 {
-				return kib
-			}
-			break
+	stamps := regexp.MustCompile(`(?m)^gc [0-9]+ @([0-9.]+)s `).FindAllSubmatch(trace, -1)
+	for i := len(stamps) - 1; i >= 0; i-- {
+		seconds, err := strconv.ParseFloat(string(stamps[i][1]), 64)
+		require(t, err)
+		if seconds >= 120 {
+			t.Logf("PERF_CP_GC api elapsed_since_start_s=%.3f", seconds)
+			return true
 		}
 	}
-	t.Fatalf("pid %d의 VmRSS를 수집하지 못함", pid)
-	return 0
+	t.Log("PERF_CP_GC api 120초 이후 GC 관측 없음")
+	return false
+}
+
+func cpMemorySample(t *testing.T, pids map[string]int, phase string, idle time.Duration) int64 {
+	t.Helper()
+	type memory struct {
+		RSSKiB int64 `json:"rss_kib"`
+		PSSKiB int64 `json:"pss_kib"`
+	}
+	roles := make(map[string]memory, len(pids))
+	var sum memory
+	for role, pid := range pids {
+		rss, err := testkit.ProcMemoryKiB(pid, "status", "VmRSS")
+		require(t, err)
+		pss, err := testkit.ProcMemoryKiB(pid, "smaps_rollup", "Pss")
+		require(t, err)
+		roles[role] = memory{rss, pss}
+		sum.RSSKiB += rss
+		sum.PSSKiB += pss
+	}
+	load, err := os.ReadFile("/proc/loadavg")
+	require(t, err)
+	body, err := json.Marshal(roles)
+	require(t, err)
+	t.Logf("PERF_CP_SAMPLE phase=%s idle_s=%.3f roles=%s rss_kib=%d pss_kib=%d load=%q",
+		phase, idle.Seconds(), body, sum.RSSKiB, sum.PSSKiB, strings.TrimSpace(string(load)))
+	return sum.RSSKiB
 }

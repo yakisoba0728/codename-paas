@@ -69,10 +69,7 @@ func (lab dockerRun) removeResources(ctx context.Context) error {
 }
 
 func (lab dockerRun) removeResourcesOnce(ctx context.Context, filters client.Filters) error {
-	if err := lab.removeContainers(ctx, filters); err != nil {
-		return err
-	}
-	return errors.Join(lab.removeNetworks(ctx, filters), lab.removeVolumes(ctx, filters))
+	return errors.Join(lab.removeContainers(ctx, filters), lab.removeNetworks(ctx, filters), lab.removeVolumes(ctx, filters))
 }
 
 func (lab dockerRun) owns(name string, labels map[string]string) bool {

@@ -172,7 +172,7 @@ def nearest_rank(samples, p):
 
 
 @contextmanager
-def traffic(port, tls, epoch, samples):
+def traffic(port, tls, epoch, samples, *, host=HOST):
     done = threading.Event()
     with ThreadPoolExecutor(max_workers=24) as workers:
         pending = []
@@ -180,7 +180,7 @@ def traffic(port, tls, epoch, samples):
         def schedule():
             due = time.monotonic()
             while not done.wait(max(0, due - time.monotonic())):
-                pending.append(workers.submit(request, port, epoch, due, tls=tls))
+                pending.append(workers.submit(request, port, epoch, due, tls=tls, host=host))
                 due += PERIOD
 
         thread = threading.Thread(target=schedule)
@@ -283,6 +283,30 @@ def health_failure(root, port, admin, tls, backends, epoch, data):
     raise RuntimeError("정상 연속 응답과 백엔드 제외를 30초 안에 관측하지 못함")
 
 
+def check_rollout(errors, actual_rps, route_count):
+    check(errors == 0 and actual_rps >= 19.8 and route_count == 11,
+          "롤아웃 요청 오류 또는 20 RPS 부하 부족")
+
+
+def unexpected_responses(samples, routes, backends):
+    wrong = []
+    route_index = 0
+    for sample in samples:
+        while route_index + 1 < len(routes) and sample["started_s"] >= routes[route_index + 1]["requested_s"]:
+            route_index += 1
+        result = routes[route_index]
+        current = backends[result.get("marker", "blue")]
+        previous = backends.get(result.get("previous"))
+        if matches(sample, current):
+            continue
+        if previous and matches(sample, previous) and sample["finished_s"] <= result["drain"]["observed_s"]:
+            result["last_previous_response_s"] = max(result.get("last_previous_response_s", 0), sample["finished_s"])
+            continue
+        wrong.append(sample)
+
+    return wrong
+
+
 def exercise(child, wire, root, port, admin, tls, backends, epoch, report):
     routes, samples, health = report["routes"], report["requests"], report["health"]
     blue, green = (backends[name]["address"] for name in ("blue", "green"))
@@ -309,20 +333,7 @@ def exercise(child, wire, root, port, admin, tls, backends, epoch, report):
             result["drain"] = stop_backend(previous, epoch)
         stable_response(port, tls, epoch, time.monotonic() - epoch, active, [], limit=15)
 
-    wrong = []
-    route_index = 0
-    for sample in samples:
-        while route_index + 1 < len(routes) and sample["started_s"] >= routes[route_index + 1]["requested_s"]:
-            route_index += 1
-        result = routes[route_index]
-        current = backends[result.get("marker", "blue")]
-        previous = backends.get(result.get("previous"))
-        if matches(sample, current):
-            continue
-        if previous and matches(sample, previous) and sample["finished_s"] <= result["drain"]["observed_s"]:
-            result["last_previous_response_s"] = max(result.get("last_previous_response_s", 0), sample["finished_s"])
-            continue
-        wrong.append(sample)
+    wrong = unexpected_responses(samples, routes, backends)
 
     for result in routes[1:]:
         result["convergence_s"] = max(0, result.get("last_previous_response_s", result["published_s"]) - result["published_s"])
@@ -333,7 +344,7 @@ def exercise(child, wire, root, port, admin, tls, backends, epoch, report):
         "scope": "docker-readiness-traefik-transition-graceful-stop",
     }
     report["unexpected_responses"] = wrong
-    check(not wrong and actual >= 19.8 and len(routes) == 11, "롤아웃 요청 오류 또는 20 RPS 부하 부족")
+    check_rollout(len(wrong), actual, len(routes))
 
     docker("start", old["container_id"])
     old["port"] = local_port(old["container_id"], 8080)
@@ -377,7 +388,7 @@ def run(bin_dir, scratch, env, report):
     check(not dirty, "변경된 작업 트리는 에지 성능 증거에서 제외")
     check(load_sample()["load"][0] <= 48, "에지 측정 시작 시 1분 부하 48 초과")
     epoch = time.monotonic()
-    report.update({"profile": "local-traefik-https", "qr04_release_evidence": False, "qr05_release_evidence": False, "started_at": datetime.now(timezone.utc).isoformat(),
+    report.update({"profile": "local-traefik-https", "started_at": datetime.now(timezone.utc).isoformat(),
                    "target_rps": 20, "routes": [], "requests": [], "route_restore_samples": [],
                    "percentile": "nearest-rank",
                    "health": {"probes": [], "stable_samples": STABLE_SAMPLES, "probe_interval_s": PERIOD},

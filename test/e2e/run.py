@@ -12,6 +12,7 @@ import tempfile
 import time
 import uuid
 
+from candidate import checkout
 from performance import docker, nearest_rank, run as edge_load
 from process import Wire, check, lifecycle, output, process
 from scenarios import SCENARIOS
@@ -66,24 +67,31 @@ class Suite:
         check(command(["go", "test", "-tags=integration,e2e", "-c", "-o", self.binaries / "e2e.test", "./test/e2e"],
                       self.env, log) == 0, f"시험 픽스처 빌드 실패 ({log.name})")
 
-    def go(self, name, tests, *packages):
+    def go(self, name, tests, *packages, tags="integration,e2e"):
         log = self.evidence / f"{name}.test.jsonl"
         pattern = "^(" + "|".join(tests) + ")$"
-        argv = ["go", "test", "-tags=integration,e2e", "-json", "-count=1", "-timeout=5m", "-run", pattern, *packages]
+        argv = ["go", "test", f"-tags={tags}", "-json", "-count=1", "-timeout=5m", "-run", pattern, *packages]
         shared = host_lock(self.run_id) if name == "k3s-namespace" else nullcontext()
         with shared:
             code = command(argv, self.env, log)
-        passed, skipped = set(), set()
+        passed, skipped, failed = set(), set(), set()
+        reasons = []
         for line in log.read_text().splitlines():
             if not line.startswith("{"):
                 continue
             event = json.loads(line)
             if event["Action"] == "pass" and event.get("Test"):
                 passed.add(event["Test"])
+            elif event["Action"] == "fail" and event.get("Test"):
+                failed.add(event["Test"])
+            elif event["Action"] == "output" and "QR-11 " in event.get("Output", ""):
+                reasons.append(event["Output"].strip())
             elif event["Action"] == "skip":
                 skipped.add(event.get("Test", event.get("Package")))
-        missing = set(tests) - passed
-        check(not code and not missing and not skipped, f"종료 {code}, 누락 {sorted(missing)}, skip {sorted(skipped)}")
+        missing = set(tests) - passed - failed - skipped
+        check(not code and not missing and not skipped,
+              f"종료 {code}, 실패 {sorted(failed)}, 누락 {sorted(missing)}, skip {sorted(skipped)}"
+              + (f" · {'; '.join(reasons)}" if reasons else f" · {log.name}"))
         return {"log": log.name, "tests": sorted(passed)}
 
     def observe(self, name, run):
@@ -132,9 +140,11 @@ class Suite:
         return path
 
     def edge(self):
-        report = {}
+        report = {"qr": dict.fromkeys(("QR-04", "QR-05", "QR-07"), "unmeasured")}
         try:
             edge_load(self.binaries, self.box("edge"), self.env, report)
+            report["qr"] = dict.fromkeys(report["qr"], "component")
+            report["summary"]["qr"] = report["qr"]
         finally:
             write(self.evidence / "edge-performance.json", report)
         return report["summary"]
@@ -278,6 +288,7 @@ def journeys(results):
     return {
         key: {
             "journey": name,
+            **({"qr": {"QR-08": "unmeasured"}} if key == "E2E-18" else {}),
             "status": journey_status(results, parts, reason),
             "checks": list(parts),
             "dependency": reason,
@@ -294,8 +305,7 @@ def interrupt(signum, _frame):
 def main(evidence):
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGINT, interrupt)
-    sha = output(["git", "rev-parse", "HEAD"]).stdout.decode().strip()
-    dirty = bool(output(["git", "status", "--porcelain"]).stdout)
+    sha, dirty = checkout()
     with tempfile.TemporaryDirectory(prefix="cn-r6c-", dir="/tmp") as directory:
         suite = Suite(evidence, Path(directory))
         try:

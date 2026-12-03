@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -65,6 +66,12 @@ func testAPIProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, root str
 
 func testAPIProcessWith(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool,
 	check func(*apiFixture, work.ID, work.ID, []byte)) {
+	t.Helper()
+	testAPIProcessWithHooks(t, ctx, admin, root, dsns, withBackups, nil, check)
+}
+
+func testAPIProcessWithHooks(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool,
+	beforeBootstrap func(*apiFixture, work.ID), check func(*apiFixture, work.ID, work.ID, []byte)) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require(t, err)
@@ -118,6 +125,9 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	fixture.apiPID = proc.Pid
 
 	fixture.waitReady(t)
+	if beforeBootstrap != nil {
+		beforeBootstrap(&fixture, installation)
+	}
 	fixture.bootstrap(t)
 	require(t, admin.QueryRow(ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1", installation.String()).
 		Scan((*stringID)(&fixture.org)))
@@ -203,8 +213,17 @@ func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env
 		}
 	}
 	proc.Env = append(proc.Env, env...)
+	expectLifecycle := role != "worker" && !slices.ContainsFunc(env, func(variable string) bool {
+		return strings.HasPrefix(variable, "CODENAME_ROLE_CONFIG=")
+	})
 	var logs bytes.Buffer
 	proc.Stderr = &logs
+	if traceDir := os.Getenv("CN_TEST_CP_TRACE_DIR"); traceDir != "" {
+		trace, err := os.Create(filepath.Join(traceDir, role+".log"))
+		require(t, err)
+		t.Cleanup(func() { require(t, trace.Close()) })
+		proc.Stderr = io.MultiWriter(&logs, trace)
+	}
 	require(t, proc.Start())
 	var once sync.Once
 	stop := func() {
@@ -216,7 +235,7 @@ func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env
 			if err != nil {
 				t.Errorf("API process failed: %v\nstderr tail:\n%s", err, tail)
 			}
-			if role != "worker" && (!strings.Contains(stderr, `"phase":"started"`) || !strings.Contains(stderr, `"phase":"stopped"`)) {
+			if expectLifecycle && (!strings.Contains(stderr, `"phase":"started"`) || !strings.Contains(stderr, `"phase":"stopped"`)) {
 				t.Errorf("API process did not record its lifecycle\nstderr tail:\n%s", tail)
 			}
 		})

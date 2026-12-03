@@ -21,24 +21,24 @@ VM 설치 드라이버는 격리 인프라 러너 관리자가 제공하는 실�
 |---|---|
 | `make test-perf-edge` | Traefik HTTPS에서 20 RPS·전환 10회·오류 0. 라우트 게시부터 이전 응답이 끝날 때까지와 드레인 종료 시각을 기록한다. 명시적 라우트 복귀 10회 p95 ≤ 60초, 실제 Traefik 백엔드 제외 ≤ 15초, 정상 응답 ≤ 30초 |
 | `make test-perf-dind` | 독립 DinD 두 노드에서 배치·전환·드레인 10회, 20 RPS 오류 0, 이전 정상 digest 복귀 ≤ 60초 |
-| `make test-perf-cp` | 빈 PostgreSQL에 이관한 뒤 실제 관리자 세션을 확인한다. CP 네 프로세스의 동시 유휴 RSS를 300ms 간격으로 5회 측정하며 합계 최고값이 200 MiB 이하여야 한다. 현재 gateway·signer 진입점은 라이프사이클만 실행한다 |
-| `make test-perf-queue` | 내구 PostgreSQL 큐의 접수 유실·효과 중복 0 (QR-02) |
+| `make test-perf-cp` | 비계측 바이너리의 관리 리스너·소켓과 DB 연결 준비를 확인한다. 냉기동 2초 유휴와 마지막 로그인 뒤 60·120·150초의 역할별 VmRSS·Pss 및 호스트 부하를 기록한다. 운영 역할 네 개가 모두 조립된 빌드에서만 RSS 합계 최고값 ≤ 200 MiB를 판정한다. 운영 경로 미조립 빌드는 API·worker 진단을 남기고 QR-11을 미측정으로 표시한다 |
+| `make test-perf-queue` | 디스패처 구성요소 적합성. QR-02의 접수 ID·실제 리소스 대조는 별도로 수행한다 |
 | `make test-perf-revocation` | 작업·스트림 폐기 회귀 및 열린 스트림 60초 이내 차단 (QR-14 일부) |
 | `make test-perf-k3s-gateway` / `make test-perf-k3s-ingress` | 기존 일회용 클러스터에 핀 이미지 적재. HTTPS 응답의 인스턴스를 Service 소유 EndpointSlice와 Deployment가 소유한 준비 Pod의 실제 digest로 검증 |
+| `make test-perf-mixed` | DinD+k3s 및 인메모리 상태 전이 진단. QR-12의 참조 VM·합성 제어면 스트레스는 미측정 |
 | `make nightly-perf-onboarding` | 새 참조 VM에서 프로필별 10회, 설치 p90 ≤ 300초, 첫 외부 HTTPS 배포 p90 ≤ 900초 |
 | `make nightly-perf-outage` | CP 업무·관리 중단 상태에서 외부 HTTPS 30분, 기존 앱 가용성 ≥ 99.9% |
 
 빌드 ID별 OCI manifest digest는 `tools/versions.lock`의 `fixture-image`에 고정한다.
 `python3 -B test/e2e/revision_image.py <기존 출력 디렉터리>`로 빌드하면 고정 도구 체인과 정규 OCI 아카이브를 사용하고 digest 불일치 시 중단한다.
 앱은 빌드 ID, `FIXTURE_MARKER`, 호스트 이름을 응답 헤더로 돌려준다. 배포 기록의 리비전 ID와 이미지는 하네스가 비교한다.
-연속 정상 응답 조건은 50ms 간격의 정상 HTTPS 응답 20개다. 시간을 처음 정상 응답과 확정 시점으로 나누어 남긴다.
+QR-07 에지 장애 주입은 현재 실행당 1회다. 연속 정상 응답 조건은 50ms 간격의 정상 HTTPS 응답 20개다. 시간을 처음 정상 응답과 확정 시점으로 나누어 남긴다.
 
 야간 VM 드라이버의 `prepare`에는 `os_image_digest`, `vcpus`, `memory_mib`, `network`, `image_cache`, `dns_preparation` 필드가 필요하다. 표준 및 평가 프로필을 각각 준비한다.
 `guide-and-deploy`는 가이드 준비부터 레지스트리·DNS·GitHub App 연결 및 배포까지 실행한다. `prepare-outage`는 기존 공개 앱을 준비한다.
 두 명령은 독립 관측용 `url`, 선택 `ca_file`, `revision_id`, `fixture`를 반환한다.
 참조 앱은 `build`, `marker`, `digest`, `runtime`과 함께 Docker의 실행 라벨 `run_id` 및 `container_ids`, 또는 Kubernetes의 `kubeconfig`, `namespace`, `service`, `deployment`, `deployment_uid`를 반환한다.
 표지가 없는 평가자 앱은 `fixture: false`와 `active_revision`을 반환한다. `active_revision`은 제품에서 확인한 뒤 기록한다.
-`stop-cp`와 `verify-cp-stopped`는 관리 연결과 신규 쓰기의 중단을 별도로 관측해 `management_unavailable`과 `new_writes_unavailable`을 반환한다.
 게이트 JSON과 원시 이벤트는 `CI_EVIDENCE_ROOT`의 실행별 디렉터리에 보존한다.
 
 에지 성능 프로필은 새 Docker 컨테이너의 readiness, Traefik 전환, 이전 컨테이너의 정상 종료를 차례로 관측한다. 제품 REST 작업 접수 및 디스패치가 필요한 출시 QR-04·05는 별도로 판정한다. `route_restore_p95_s`는 Traefik 구성요소 복귀 시간이다. k3s 성능 프로필은 일회용 클러스터 준비 시간과 Service 선택자 변경부터 연속 정상 응답 및 이전 Pod 삭제까지를 따로 기록한다.
@@ -46,3 +46,5 @@ VM 설치 드라이버는 격리 인프라 러너 관리자가 제공하는 실�
 VM 관리 상태 관측에는 신뢰 가능한 `url`, 선택적 `ca_file`, 실험용 `token`을 받는다. 설치 드라이버는 `session_probe`와 외부 관측기의 `public_management_probes`를 반환한다. 장애 준비에는 `management_probe`와 시험 전용 쓰기 요청의 `write_probe`가 필요하며, 후자는 `body`를 추가로 제공한다. `restore-cp` 이후 관리 세션과 앱 HTTPS를 다시 검사한다. 고정 OS와 일회용 인스턴스의 시초 상태는 실험 제공자의 별도 증거가 필요하다.
 
 성능 게이트는 실행 시작과 종료의 후보 SHA와 작업 트리를 대조하며 샘플링 중 1분 부하가 48을 넘은 결과를 거부한다. 공유 Docker 데몬에는 잠금 파일과 일치하는 픽스처 이미지를 캐시한다.
+
+성능 결과의 `qr` 값은 `release`(출시 기준 충족), `component`(랩 구성요소 통과), `unmeasured`(해당 기준 미측정)다. 에지·DinD·k3s의 QR-04 표본은 구성요소 범위다. 이전 후보의 QR-08 결과는 가짜 설치 호스트에서 실행한 구성요소 시험이었다. 공개판과 후보의 호환 복귀를 확인하는 E2E-18은 업그레이드 조립과 참조 VM이 제공될 때까지 `skipped`다.

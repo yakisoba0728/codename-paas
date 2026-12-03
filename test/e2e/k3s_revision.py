@@ -1,6 +1,5 @@
 """Probe the pinned responder through a disposable k3s Gateway or Ingress."""
 
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -9,7 +8,7 @@ import sys
 import tempfile
 import time
 
-from performance import PERIOD, STABLE_SAMPLES, request
+from performance import PERIOD, STABLE_SAMPLES, request, traffic
 from process import check, output
 from revision_image import BUILD_ID, REPO, image_pins
 from runtime_observation import observe
@@ -37,6 +36,13 @@ def wait_https(port, context, epoch, allowed, target, samples, limit):
             streak.clear()
         due = max(due + PERIOD, time.monotonic())
     raise RuntimeError("k3s 픽스처 연속 정상 응답 시간 초과")
+
+
+def approved_response(sample, endpoints, drained):
+    marker = sample.get("marker")
+    return (sample.get("status") == 200 and sample.get("build") == BUILD_ID
+            and sample.get("instance") in endpoints.get(marker, ())
+            and (marker != "blue" or sample["finished_s"] <= drained))
 
 
 def main(profile, namespace, edge_namespace, port, cafile):
@@ -101,37 +107,34 @@ def main(profile, namespace, edge_namespace, port, cafile):
             first = wait_https(int(port), context, started, {"blue"}, "blue", initial, 20)
             before = observe_revision("blue")
 
-            def switch():
-                at = time.monotonic() - started
+            transition, post, requests = [], [], []
+            with traffic(int(port), context, started, requests, host=HOST):
+                time.sleep(PERIOD)
+                published = time.monotonic() - started
                 output([*kube, "patch", "service", NAME, "--type=merge", "-p",
                         '{"spec":{"selector":{"revision":"green"}}}'], timeout=10)
-                return at, time.monotonic() - started
-
-            transition = []
-            with ThreadPoolExecutor(max_workers=1) as control:
-                pending = control.submit(switch)
+                acknowledged = time.monotonic() - started
                 stable = wait_https(int(port), context, started, {"blue", "green"}, "green", transition, 20)
-                published, acknowledged = pending.result()
-            after = observe_revision("green")
-            output([*kube, "scale", "deployment/" + NAME + "-blue", "--replicas=0"], timeout=10)
-            output([*kube, "wait", "--for=delete", "--timeout=20s", *(f"pod/{pod}" for pod in sorted(before))], timeout=25)
-            drained = time.monotonic() - started
-            post = []
-            wait_https(int(port), context, started, {"green"}, "green", post, 15)
+                after = observe_revision("green")
+                output([*kube, "scale", "deployment/" + NAME + "-blue", "--replicas=0"], timeout=10)
+                output([*kube, "wait", "--for=delete", "--timeout=20s", *(f"pod/{pod}" for pod in sorted(before))], timeout=25)
+                drained = time.monotonic() - started
+                wait_https(int(port), context, started, {"green"}, "green", post, 15)
+            endpoints = {"blue": before, "green": after}
             for sample in initial + transition + post:
                 if sample.get("status") == 200:
-                    instances = before if sample["marker"] == "blue" else after
-                    check(sample["instance"] in instances, "HTTPS 응답이 EndpointSlice 관측과 불일치")
-            failures = [sample for sample in transition + post if sample.get("status") != 200]
-            last = max((sample["finished_s"] for sample in transition if sample.get("marker") == "blue"), default=None)
+                    check(approved_response(sample, endpoints, drained), "HTTPS 응답이 EndpointSlice·드레인 관측과 불일치")
+            failures = [sample for sample in requests if not approved_response(sample, endpoints, drained)]
+            last = max((sample["finished_s"] for sample in requests if sample.get("marker") == "blue"), default=None)
             print(json.dumps({"profile": profile, "scope": "service-selector-transition", "first_https_s": first,
                               "digest": digest, "build": BUILD_ID, "selector_requested_s": published,
                               "selector_acknowledged_s": acknowledged, "last_previous_response_s": last,
                               "first_stable_target_response_s": stable, "old_pod_deleted_s": drained,
                               "convergence_upper_bound_s": max(0, last - published) if last is not None else None,
-                              "errors": len(failures), "requests": transition + post,
-                              "endpoint_instances": {"blue": sorted(before), "green": sorted(after)}}))
-            check(not failures and (last is None or last <= drained), "k3s 전환 요청 오류 또는 종료 뒤 이전 응답")
+                              "errors": len(failures), "target_rps": 20, "requests": requests,
+                              "endpoint_instances": {marker: sorted(values) for marker, values in endpoints.items()}}))
+            check(not failures and any(sample["started_s"] >= drained for sample in requests),
+                  "k3s 전환 요청 오류 또는 드레인 뒤 표본 누락")
         finally:
             output([*kube, "delete", "-f", manifest, "--ignore-not-found", "--wait=false"], timeout=15)
 
