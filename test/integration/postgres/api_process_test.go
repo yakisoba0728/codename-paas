@@ -222,7 +222,7 @@ func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env
 		trace, err := root.OpenFile(role+".log", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		require(t, err)
 		t.Cleanup(func() { require(t, trace.Close()) })
-		stderr = io.MultiWriter(&logs, trace)
+		stderr = io.MultiWriter(&logs, &cpTraceWriter{file: trace})
 	}
 	proc, wait, err := execargv.StartFixtureRole(ctx, binary, role, env, stderr)
 	require(t, err)
@@ -388,12 +388,12 @@ func (f *apiFixture) checkRecovery(t *testing.T) {
 
 func (f *apiFixture) code(step int64) string { return totpCode(f.totpKey, step) }
 
-func (f *apiFixture) call(t *testing.T, local bool, method, path, token string, body any, status int, out any) {
+func (f *apiFixture) call(t *testing.T, local bool, method, path, token string, body any, status int, out any) time.Time {
 	t.Helper()
-	f.callHeaders(t, local, method, path, token, body, nil, status, out)
+	return f.callHeaders(t, local, method, path, token, body, nil, status, out)
 }
 
-func (f *apiFixture) callHeaders(t *testing.T, local bool, method, path, token string, body any, headers map[string]string, status int, out any) {
+func (f *apiFixture) callHeaders(t *testing.T, local bool, method, path, token string, body any, headers map[string]string, status int, out any) time.Time {
 	t.Helper()
 	result := f.send(f.ctx, local, method, path, token, body, headers)
 	require(t, result.err)
@@ -407,13 +407,15 @@ func (f *apiFixture) callHeaders(t *testing.T, local bool, method, path, token s
 	if out != nil {
 		require(t, json.Unmarshal(result.body, out))
 	}
+	return result.receivedAt
 }
 
 type apiResult struct {
-	status  int
-	headers http.Header
-	body    []byte
-	err     error
+	status     int
+	headers    http.Header
+	body       []byte
+	err        error
+	receivedAt time.Time
 }
 
 func (f *apiFixture) send(ctx context.Context, local bool, method, path, token string, body any, headers map[string]string) apiResult {
@@ -448,5 +450,5 @@ func (f *apiFixture) send(ctx context.Context, local bool, method, path, token s
 	}
 	defer func() { _ = res.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 128<<10))
-	return apiResult{status: res.StatusCode, headers: res.Header, body: data, err: err}
+	return apiResult{status: res.StatusCode, headers: res.Header, body: data, err: err, receivedAt: time.Now()}
 }

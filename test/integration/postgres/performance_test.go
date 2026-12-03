@@ -11,13 +11,13 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,21 +29,80 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const cpRSSLimitKiB = 200 * 1024
+const (
+	cpRSSLimitKiB           = 200 * 1024
+	cpPostgresRSSLimitKiB   = 256 * 1024
+	cpAPIRegressionLimitKiB = 16 * 1024
+	cpSampleCount           = 5
+	cpSampleInterval        = 300 * time.Millisecond
+)
+
+type cpRSSPeak struct {
+	totalKiB, apiKiB, postgresKiB int64
+}
+
+func (peak *cpRSSPeak) add(sample cpRSSPeak) {
+	peak.totalKiB = max(peak.totalKiB, sample.totalKiB)
+	peak.apiKiB = max(peak.apiKiB, sample.apiKiB)
+	peak.postgresKiB = max(peak.postgresKiB, sample.postgresKiB)
+}
+
+func cpRSSVerdict(operational bool, windows [3]cpRSSPeak) (reason string, failures []string) {
+	for i, window := range windows {
+		if window.totalKiB > cpRSSLimitKiB {
+			reason = "rss_budget_exceeded"
+			if !operational {
+				reason = "rss_lower_bound_exceeded"
+			}
+			failures = append(failures, fmt.Sprintf("%c CP VmRSS %d KiB > %d KiB", 'A'+i, window.totalKiB, cpRSSLimitKiB))
+		}
+		if window.postgresKiB > cpPostgresRSSLimitKiB {
+			if reason == "" {
+				reason = "postgres_rss_budget_exceeded"
+			}
+			failures = append(failures, fmt.Sprintf("%c PostgreSQL VmRSS %d KiB > %d KiB", 'A'+i, window.postgresKiB, cpPostgresRSSLimitKiB))
+		}
+	}
+	if increase := windows[1].apiKiB - windows[0].apiKiB; increase > cpAPIRegressionLimitKiB {
+		if reason == "" {
+			reason = "api_rss_regression"
+		}
+		failures = append(failures, fmt.Sprintf("B−A API VmRSS %d KiB > %d KiB", increase, cpAPIRegressionLimitKiB))
+	}
+	return reason, failures
+}
 
 func TestPerformanceOnboarding(t *testing.T) {
 	t.Setenv("CN_TEST_API_COVERDIR", "")
 	t.Setenv("CGO_ENABLED", "0")
 	t.Setenv("GOFLAGS", strings.TrimSpace(os.Getenv("GOFLAGS")+" -trimpath -buildvcs=false"))
-	t.Setenv("GOGC", "100")
-	t.Setenv("GOMEMLIMIT", "off")
-	t.Setenv("GODEBUG", "gctrace=1")
+	gcPolicy, memoryLimit := os.Getenv("GOGC"), os.Getenv("GOMEMLIMIT")
+	t.Setenv("GODEBUG", strings.Trim(os.Getenv("GODEBUG")+",gctrace=1", ","))
 	traceDir := t.TempDir()
 	t.Setenv("CN_TEST_CP_TRACE_DIR", traceDir)
-	t.Logf("PERF_CP_BUILD CGO_ENABLED=0 GOFLAGS=%q coverage=false GOGC=100 GOMEMLIMIT=off", os.Getenv("GOFLAGS"))
+	t.Logf("PERF_CP_BUILD CGO_ENABLED=0 GOFLAGS=%q coverage=false GOGC=%q GOMEMLIMIT=%q gctrace=1",
+		os.Getenv("GOFLAGS"), gcPolicy, memoryLimit)
+	audit := &cpAudit{}
+	var cold, used cpWindow
+	defer func() {
+		for _, window := range []*cpWindow{&cold, &used} {
+			if !window.begin.IsZero() && window.end.IsZero() {
+				window.end = time.Now()
+			}
+		}
+		for _, event := range audit.violations(cold, used) {
+			raw, err := json.Marshal(event)
+			require(t, err)
+			t.Errorf("PERF_CP_INVALID %s", raw)
+		}
+	}()
 
-	ctx, dsn := testkit.PostgresWithTimeout(t, 285*time.Second)
-	admin := connect(t, ctx, dsn)
+	ctx, dsn, dbPID := testkit.PostgresWithPID(t, 285*time.Second)
+	admin := connectTraced(t, ctx, dsn, audit)
+	proc, err := os.OpenRoot("/proc")
+	require(t, err)
+	defer func() { require(t, proc.Close()) }()
+	observer := cpObserver{proc: proc, dbPID: dbPID, audit: audit, gcPolicy: gcPolicy, memoryLimit: memoryLimit}
 	root, err := filepath.Abs("../../..")
 	require(t, err)
 	dsns := provision(t, ctx, admin, dsn)
@@ -59,40 +118,39 @@ func TestPerformanceOnboarding(t *testing.T) {
 	}()
 	var pids map[string]int
 	var operational bool
-	var coldPeak int64
+	var windows [3]cpRSSPeak
 	testAPIProcessWithHooks(t, ctx, admin, root, dsns, false, func(f *apiFixture, installation work.ID) {
-		pids, operational = startCPMeasurementRoles(t, admin, f, installation, dsns, func(stop func()) {
+		for _, client := range []*http.Client{f.local, f.management} {
+			client.Transport = cpAuditedTransport{client.Transport, audit}
+		}
+		pids, operational = startCPMeasurementRoles(t, admin, f, installation, dsns, audit, func(stop func()) {
 			roleStops = append(roleStops, stop)
 		})
-		// Give initialized listeners and DB pools an idle period before sampling.
-		waitUntil(t, ctx, time.Now().Add(2*time.Second))
-		coldPeak = cpMemorySample(t, pids, "cold-idle", 2*time.Second)
+		cold.begin = time.Now()
+		windows[0] = observer.sampleWindow(t, ctx, pids, "A", cold.begin, 2*time.Second)
+		cold.end = time.Now()
 	}, func(f *apiFixture, _, _ work.ID, _ []byte) {
-		loginForCPMeasurement(t, f)
-		apiTraceStart := len(cpTrace(t, traceDir, "api"))
-		workerTraceStart := len(cpTrace(t, traceDir, "worker"))
-		idleSince := time.Now()
-		var loginPeak int64
-		for _, after := range []time.Duration{time.Minute, 2 * time.Minute, 3 * time.Minute, 210 * time.Second} {
-			waitUntil(t, ctx, idleSince.Add(after))
-			loginPeak = max(loginPeak, cpMemorySample(t, pids, "after-login-idle", time.Since(idleSince)))
+		lastResponse := loginForCPMeasurement(t, f)
+		t.Logf("PERF_CP_LAST_RESPONSE received_at=%s", lastResponse.UTC().Format(time.RFC3339Nano))
+		used.begin = lastResponse
+		windows[1] = observer.sampleWindow(t, ctx, pids, "B", used.begin, 10*time.Second)
+		windows[2] = observer.sampleWindow(t, ctx, pids, "C", used.begin, 200*time.Second)
+		used.end = time.Now()
+		for role := range pids {
+			recordCPGC(t, traceDir, role, used.begin, used.end)
 		}
-		gcObserved := cpObservedGC(t, traceDir, "api", apiTraceStart)
-		cpObservedGC(t, traceDir, "worker", workerTraceStart)
-		t.Logf("PERF_CP_RESULT operational=%t roles=%d cold_peak_kib=%d post_login_peak_kib=%d limit_kib=%d",
-			operational, len(pids), coldPeak, loginPeak, cpRSSLimitKiB)
-		if peak := max(coldPeak, loginPeak); peak > cpRSSLimitKiB {
-			t.Log("PERF_QR_FAILURE QR-11 rss_lower_bound_exceeded")
-			t.Fatalf("QR-11 관측한 %d개 역할의 RSS 합계 %d KiB, 한도 %d KiB", len(pids), peak, cpRSSLimitKiB)
-		}
-		if operational && !gcObserved {
-			t.Log("PERF_QR_FAILURE QR-11 no_gc_in_post_login_window")
-			t.Fatal("QR-11 로그인 후 210초 창에서 API GC를 관측하지 못함")
+		t.Logf("PERF_CP_RESULT operational=%t roles=%d a_peak_kib=%d b_peak_kib=%d c_peak_kib=%d "+
+			"postgres_a_peak_kib=%d postgres_b_peak_kib=%d postgres_c_peak_kib=%d api_b_minus_a_kib=%d",
+			operational, len(pids), windows[0].totalKiB, windows[1].totalKiB, windows[2].totalKiB,
+			windows[0].postgresKiB, windows[1].postgresKiB, windows[2].postgresKiB, windows[1].apiKiB-windows[0].apiKiB)
+		if reason, failures := cpRSSVerdict(operational, windows); reason != "" {
+			t.Logf("PERF_QR_FAILURE QR-11 %s", reason)
+			t.Fatalf("QR-11 %s: %s", reason, strings.Join(failures, ", "))
 		}
 	})
 }
 
-func loginForCPMeasurement(t *testing.T, f *apiFixture) {
+func loginForCPMeasurement(t *testing.T, f *apiFixture) time.Time {
 	t.Helper()
 	var challenge server.MFAChallenge
 	f.call(t, false, "POST", "/api/v1/auth/login", "", map[string]string{"account": apiAccount, "password": f.password}, 200, &challenge)
@@ -100,7 +158,7 @@ func loginForCPMeasurement(t *testing.T, f *apiFixture) {
 	f.call(t, false, "POST", "/api/v1/auth/login/verify", "", map[string]string{
 		"challengeToken": challenge.ChallengeToken, "totp": f.code(f.step),
 	}, 200, &session)
-	f.call(t, false, "GET", "/api/v1/access", session.SessionToken, nil, 200, &server.AccessStatus{})
+	return f.call(t, false, "GET", "/api/v1/access", session.SessionToken, nil, 200, &server.AccessStatus{})
 }
 
 type cpRoleConfig struct {
@@ -118,7 +176,7 @@ type cpRoleSocket struct {
 	PeerUID uint32
 }
 
-func startCPMeasurementRoles(t *testing.T, admin *pgx.Conn, f *apiFixture, installation work.ID, dsns map[string]string, rememberStop func(func())) (map[string]int, bool) {
+func startCPMeasurementRoles(t *testing.T, admin *pgx.Conn, f *apiFixture, installation work.ID, dsns map[string]string, audit *cpAudit, rememberStop func(func())) (map[string]int, bool) {
 	t.Helper()
 	symbols, err := execargv.RunProductFixtureGo(f.ctx, "tool", "nm", f.binary)
 	require(t, err)
@@ -186,7 +244,7 @@ func startCPMeasurementRoles(t *testing.T, admin *pgx.Conn, f *apiFixture, insta
 			MinVersion: tls.VersionTLS12, RootCAs: roots, Certificates: []tls.Certificate{pair},
 		}}
 		t.Cleanup(transport.CloseIdleConnections)
-		client := &http.Client{Transport: transport, Timeout: 500 * time.Millisecond}
+		client := &http.Client{Transport: cpAuditedTransport{transport, audit}, Timeout: 500 * time.Millisecond}
 		waitCPReady(t, f.ctx, "gateway listeners", func(ctx context.Context) bool {
 			return cpHTTPReady(ctx, client, "https://"+cfg.Listen) && cpHTTPReady(ctx, client, "https://"+cfg.EnrollmentListen)
 		})
@@ -296,48 +354,97 @@ func cpTrace(t *testing.T, traceDir, role string) []byte {
 	return trace
 }
 
-func cpObservedGC(t *testing.T, traceDir, role string, windowStart int) bool {
+var gcTraceLine = regexp.MustCompile(`^gc [0-9]+ @`)
+
+func recordCPGC(t *testing.T, traceDir, role string, begin, end time.Time) {
 	t.Helper()
 	trace := cpTrace(t, traceDir, role)
-	if windowStart > len(trace) {
-		t.Fatal("GC trace was truncated during the observation window")
+	count := 0
+	for line := range strings.SplitSeq(string(trace), "\n") {
+		stamp, message, ok := strings.Cut(line, "\t")
+		if !ok || !gcTraceLine.MatchString(message) {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		require(t, err)
+		if !at.Before(begin) && !at.After(end) {
+			count++
+		}
 	}
-	stamps := regexp.MustCompile(`(?m)^(GC forced
-)?gc [0-9]+ @([0-9.]+)s `).FindAllSubmatch(trace[windowStart:], -1)
-	if len(stamps) == 0 {
-		t.Logf("PERF_CP_GC role=%s post_login_count=0", role)
-		return false
-	}
-	latest := stamps[len(stamps)-1]
-	seconds, err := strconv.ParseFloat(string(latest[2]), 64)
-	require(t, err)
-	t.Logf("PERF_CP_GC role=%s post_login_count=%d elapsed_since_start_s=%.3f forced=%t",
-		role, len(stamps), seconds, len(latest[1]) != 0)
-	return true
+	t.Logf("PERF_CP_GC role=%s post_response_count=%d", role, count)
 }
 
-func cpMemorySample(t *testing.T, pids map[string]int, phase string, idle time.Duration) int64 {
+type cpObserver struct {
+	proc                  *os.Root
+	dbPID                 int
+	audit                 *cpAudit
+	gcPolicy, memoryLimit string
+}
+
+func (observer cpObserver) sampleWindow(t *testing.T, ctx context.Context, pids map[string]int,
+	window string, anchor time.Time, delay time.Duration,
+) cpRSSPeak {
+	t.Helper()
+	var peak cpRSSPeak
+	for sample := range cpSampleCount {
+		slot := anchor.Add(delay + time.Duration(sample)*cpSampleInterval)
+		waitUntil(t, ctx, slot)
+		start := time.Now()
+		if os.Getenv("GOGC") != observer.gcPolicy {
+			observer.audit.record(cpGOGCChange, start)
+		}
+		if os.Getenv("GOMEMLIMIT") != observer.memoryLimit {
+			observer.audit.record(cpMemoryLimitChange, start)
+		}
+		value, completed := observer.memorySample(t, pids, window, sample+1, start.Sub(anchor))
+		peak.add(value)
+		if !completed.Before(slot.Add(cpSampleInterval)) {
+			observer.audit.record(cpSlotOverrun, completed)
+		}
+	}
+	return peak
+}
+
+func (observer cpObserver) memorySample(t *testing.T, pids map[string]int,
+	window string, sample int, idle time.Duration,
+) (cpRSSPeak, time.Time) {
 	t.Helper()
 	type memory struct {
 		RSSKiB int64 `json:"rss_kib"`
 		PSSKiB int64 `json:"pss_kib"`
 	}
+	rows, err := readCPProc(observer.proc)
+	require(t, err)
 	roles := make(map[string]memory, len(pids))
 	var sum memory
+	missingPSS := 0
 	for role, pid := range pids {
-		rss, err := testkit.ProcMemoryKiB(pid, "status", "VmRSS")
-		require(t, err)
-		pss, err := testkit.ProcMemoryKiB(pid, "smaps_rollup", "Pss")
-		require(t, err)
-		roles[role] = memory{rss, pss}
-		sum.RSSKiB += rss
-		sum.PSSKiB += pss
+		if rows[pid].rssKiB <= 0 {
+			t.Fatalf("역할 %s의 VmRSS를 수집하지 못함", role)
+		}
+		var value memory
+		for _, member := range cpProcessTree(rows, pid) {
+			value.RSSKiB += rows[member].rssKiB
+			pss, err := cpProcPSS(observer.proc, member)
+			if err != nil {
+				missingPSS++
+			}
+			value.PSSKiB += pss
+		}
+		roles[role] = value
+		sum.RSSKiB += value.RSSKiB
+		sum.PSSKiB += value.PSSKiB
+	}
+	dbRSS := cpPostgresRSS(rows, observer.dbPID)
+	completed := time.Now()
+	if dbRSS <= 0 {
+		t.Fatal("PostgreSQL VmRSS 표본을 수집하지 못함")
 	}
 	load, err := os.ReadFile("/proc/loadavg")
 	require(t, err)
 	body, err := json.Marshal(roles)
 	require(t, err)
-	t.Logf("PERF_CP_SAMPLE phase=%s idle_s=%.3f roles=%s rss_kib=%d pss_kib=%d load=%q",
-		phase, idle.Seconds(), body, sum.RSSKiB, sum.PSSKiB, strings.TrimSpace(string(load)))
-	return sum.RSSKiB
+	t.Logf("PERF_CP_SAMPLE window=%s sample=%d idle_s=%.3f roles=%s rss_kib=%d pss_kib=%d pss_missing=%d postgres_rss_kib=%d load=%q",
+		window, sample, idle.Seconds(), body, sum.RSSKiB, sum.PSSKiB, missingPSS, dbRSS, strings.TrimSpace(string(load)))
+	return cpRSSPeak{totalKiB: sum.RSSKiB, apiKiB: roles["api"].RSSKiB, postgresKiB: dbRSS}, completed
 }

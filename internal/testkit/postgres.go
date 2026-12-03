@@ -16,6 +16,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 )
 
@@ -30,17 +31,32 @@ func Postgres(t testing.TB) (context.Context, string) {
 // PostgresWithTimeout starts the same fixture with a configurable observation window.
 func PostgresWithTimeout(t testing.TB, timeout time.Duration) (context.Context, string) {
 	t.Helper()
-	ctx, dsn, _ := postgresWithContainer(t, timeout)
+	ctx, dsn, _, _ := startPostgres(t, timeout)
 	return ctx, dsn
 }
 
 // PostgresContainer also provides the isolated container for tests that run local root commands.
 func PostgresContainer(t testing.TB) (context.Context, string, testcontainers.Container) {
 	t.Helper()
-	return postgresWithContainer(t, liveTimeout)
+	ctx, dsn, _, node := startPostgres(t, liveTimeout)
+	return ctx, dsn, node
 }
 
-func postgresWithContainer(t testing.TB, timeout time.Duration) (context.Context, string, testcontainers.Container) {
+// PostgresWithPID supplies the owned container's host PID before sampling.
+func PostgresWithPID(t testing.TB, timeout time.Duration) (context.Context, string, int) {
+	t.Helper()
+	ctx, dsn, lab, node := startPostgres(t, timeout)
+	inspected, err := lab.client.ContainerInspect(ctx, node.GetContainerID(), client.ContainerInspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inspected.Container.State == nil || inspected.Container.State.Pid <= 0 {
+		t.Fatal("PostgreSQL fixture has no running host PID")
+	}
+	return ctx, dsn, inspected.Container.State.Pid
+}
+
+func startPostgres(t testing.TB, timeout time.Duration) (context.Context, string, dockerRun, testcontainers.Container) {
 	t.Helper()
 	run := newLiveRunWithTimeout(t, "CODENAME_TEST_POSTGRES", timeout)
 	lab, err := newDockerRun(run)
@@ -51,7 +67,7 @@ func postgresWithContainer(t testing.TB, timeout time.Duration) (context.Context
 	if err != nil {
 		t.Fatal(err)
 	}
-	return run.ctx, dsn, node
+	return run.ctx, dsn, lab, node
 }
 
 func (lab dockerRun) postgres() (string, testcontainers.Container, error) {

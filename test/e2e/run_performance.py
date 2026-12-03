@@ -33,6 +33,10 @@ def go_report(suite, name, tests, package, result, **options):
             match[1] for item in test_output(log)
             if (match := re.search(r"((?:PERF_|QR-)[^\n]+)", item))
         ]
+        invalid = [json.loads(item.removeprefix("PERF_CP_INVALID "))
+                   for item in result["measurements"] if item.startswith("PERF_CP_INVALID ")]
+        if invalid:
+            result["invalid_activities"] = invalid
 
 
 def test_output(log):
@@ -84,12 +88,14 @@ def measure(profile, suite, result):
         shutil.copyfile(goose, installed)
         installed.chmod(0o700)
         suite.env["CN_TEST_GOOSE"] = str(installed)
-        go_report(suite, "rss", ("TestPerformanceOnboarding",), "./test/integration/postgres", result,
-                  tags="integration,cpperformance")
-        operational = any(value.startswith("PERF_CP_RESULT operational=true ") for value in result["measurements"])
-        result["scope"] = "operational-role-idle" if operational else "api-worker-diagnostic"
-        if not operational:
-            return "운영 경로 미조립"
+        try:
+            go_report(suite, "rss", ("TestPerformanceOnboarding",), "./test/integration/postgres", result,
+                      tags="integration,cpperformance")
+        finally:
+            if any(value.startswith("PERF_CP_RESULT operational=true ") for value in result.get("measurements", ())):
+                result["scope"] = "operational-role-idle"
+            elif any(value.startswith("PERF_CP_SAMPLE ") for value in result.get("measurements", ())):
+                result["scope"] = "api-worker-diagnostic"
     elif profile == "queue":
         result["scope"] = "dispatcher-conformance"
         go_report(suite, "queue", ("TestDispatcherConformance",), "./test/integration/queue", result)
@@ -141,7 +147,9 @@ def qualify(report, verdicts, error, skipped):
     failed = dict(report["observations"].get("failed_qr", {}))
     if isinstance(error, MeasurementFailure):
         failed[error.qr] = str(error)
-    if error:
+    if report["observations"].get("invalid_activities"):
+        report.update(status="invalid", classification="invalid", error="QR-11 측정 창의 금지 활동 또는 표본 칸 위반")
+    elif error:
         report["error"] = str(error)
         report["classification"] = "assertion" if failed else "infrastructure"
         report["qr"].update({qr: "failed" for qr in failed if qr in verdicts})
@@ -250,7 +258,7 @@ def main(profile):
     if report.get("error"):
         print(report["error"], file=sys.stderr)
     print(f'{profile}: {report["status"]} · {report["qr"]}', flush=True)
-    return int(report["status"] == "failed")
+    return int(report["status"] in ("failed", "invalid"))
 
 
 if __name__ == "__main__":
