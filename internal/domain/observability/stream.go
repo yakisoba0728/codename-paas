@@ -194,6 +194,8 @@ func (r *streamRun) next(ctx context.Context, limit int) (record, string) {
 	}
 	item, err := s.service.source.Next(ctx, s.filter, r.cursor.position, r.through)
 	switch {
+	case errors.Is(err, ErrComplete):
+		return record{}, "complete"
 	case errors.Is(err, io.EOF):
 		return r.idle(ctx)
 	case errors.Is(err, ErrRetention):

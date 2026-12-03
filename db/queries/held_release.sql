@@ -18,7 +18,7 @@ JOIN environments env ON env.org_id = op.org_id AND env.project_id = op.project_
 JOIN organizations org ON org.id = op.org_id
 WHERE op.org_id = $1 AND op.id = $2 AND org.installation_id = $3
   AND op.project_id = $4 AND op.environment_id = $5 AND
-    (op.action = 'planResolveHeldOperation' OR (op.action = 'planAppDeploy' AND op.release_id IS NOT NULL));
+    (op.action = 'planResolveHeldOperation' OR (op.action IN ('planAppDeploy', 'planAppScale') AND op.release_id IS NOT NULL));
 
 -- name: AppendDeploymentHold :exec
 INSERT INTO domain_events (org_id,project_id,environment_id,id,event_type,source,occurred_at,payload)

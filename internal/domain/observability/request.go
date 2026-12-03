@@ -27,6 +27,7 @@ var (
 	ErrInvalidCursor  = errors.New("invalid stream cursor")
 	ErrSource         = errors.New("stream source unavailable")
 	ErrRetention      = errors.New("stream position outside retention")
+	ErrComplete       = errors.New("operation stream complete")
 )
 
 type ExpiredCursor struct {

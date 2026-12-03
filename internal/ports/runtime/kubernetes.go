@@ -34,16 +34,17 @@ type KubernetesPort struct {
 }
 
 type KubernetesPlacement struct {
-	Repository      string
-	Port            uint16
-	Replicas        int32
-	Hostname        ApprovedHostname
-	Ports           []KubernetesPort
-	RoutePort       string
-	FixedNode       string
-	ExclusiveVolume bool
-	SingleWriter    bool
-	Readiness       KubernetesReadiness
+	Repository             string
+	Port                   uint16
+	Replicas               int32
+	Hostname               ApprovedHostname
+	Ports                  []KubernetesPort
+	RoutePort              string
+	FixedNode              string
+	ExpectedActiveRevision ID
+	ExclusiveVolume        bool
+	SingleWriter           bool
+	Readiness              KubernetesReadiness
 }
 
 type KubernetesReadiness struct {
@@ -70,23 +71,28 @@ func (r KubernetesReadiness) valid() bool {
 }
 
 type KubernetesRevision struct {
-	Ref        ResourceRef
-	RevisionID ID
-	Repository string
-	Digest     Digest
-	Port       uint16
-	Replicas   int32
-	Readiness  KubernetesReadiness
-	Ports      []KubernetesPort
+	Ref                    ResourceRef
+	RevisionID             ID
+	Repository             string
+	Digest                 Digest
+	Port                   uint16
+	Replicas               int32
+	RestartOrdinal         uint64
+	ExpectedActiveRevision ID
+	Readiness              KubernetesReadiness
+	Ports                  []KubernetesPort
 }
 
 func (a KubernetesRevision) Kind() work.ActionKind { return work.ActionEnsureRevision }
 func (a KubernetesRevision) Resource() ResourceRef { return a.Ref }
 
+func (a KubernetesRevision) Restart() bool { return a.ExpectedActiveRevision != (ID{}) }
+
 func (a KubernetesRevision) Valid() bool {
 	return ValidResource(a.Ref) && a.RevisionID != (ID{}) && a.Digest != (Digest{}) &&
 		validate.OCIRepository(a.Repository) && a.Replicas > 0 && validKubernetesPorts(a.Ports, a.Port) && a.Readiness.valid() &&
-		(a.Readiness == (KubernetesReadiness{}) || len(a.Ports) != 0 || a.Port != 0)
+		(a.Readiness == (KubernetesReadiness{}) || len(a.Ports) != 0 || a.Port != 0) &&
+		(!a.Restart() || a.ExpectedActiveRevision == a.RevisionID)
 }
 
 type KubernetesRoute struct {
