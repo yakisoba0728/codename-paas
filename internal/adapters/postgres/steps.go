@@ -292,17 +292,10 @@ func finishStep(ctx context.Context, q *sqlgen.Queries, fence ports.LeaseFence, 
 	default:
 		return errcode.REQ006
 	}
-	count, err := q.FinishStep(ctx, sqlgen.FinishStepParams{
-		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)),
-		StepNo: signedStepNumber(uint32(key.Step)), HolderID: postgresID(key.HolderID), Fence: signedStepGeneration(uint64(fence.Token)), Attempt: signedStepNumber(fence.Attempt),
-		Digest: fence.WorkDigest[:], ExpiresAt: pgtype.Timestamptz{Time: fence.ExpiresAt, Valid: true},
-		Finished: outcome == runtime.OutcomeObserved,
-	})
+	if err := clearStepLease(ctx, q, fence, outcome == runtime.OutcomeObserved); err != nil {
+		return err
+	}
 	switch {
-	case err != nil:
-		return databaseError("could not record work result", err)
-	case count != 1:
-		return ErrFenceLost
 	case cancelling:
 		return nil
 	case outcome == runtime.OutcomeUnknown:
@@ -312,6 +305,37 @@ func finishStep(ctx context.Context, q *sqlgen.Queries, fence ports.LeaseFence, 
 	default:
 		return nil
 	}
+}
+
+// ReleaseLocalStep returns a local lease to the queue without recording an effect.
+func (store *Store) ReleaseLocalStep(ctx context.Context, fence ports.LeaseFence) error {
+	return store.inWorkerTx(ctx, fence.Key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		step, err := store.lockStep(ctx, q, fence.Key)
+		if err != nil {
+			return err
+		}
+		if step.AgentID.Valid || step.IntentExists || !sameLease(step, fence) {
+			return ErrFenceLost
+		}
+		return clearStepLease(ctx, q, fence, false)
+	})
+}
+
+func clearStepLease(ctx context.Context, q *sqlgen.Queries, fence ports.LeaseFence, finished bool) error {
+	key := fence.Key
+	count, err := q.FinishStep(ctx, sqlgen.FinishStepParams{
+		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)),
+		StepNo: signedStepNumber(uint32(key.Step)), HolderID: postgresID(key.HolderID), Fence: signedStepGeneration(uint64(fence.Token)), Attempt: signedStepNumber(fence.Attempt),
+		Digest: fence.WorkDigest[:], ExpiresAt: pgtype.Timestamptz{Time: fence.ExpiresAt, Valid: true},
+		Finished: finished,
+	})
+	if err != nil {
+		return databaseError("could not record work result", err)
+	}
+	if count != 1 {
+		return ErrFenceLost
+	}
+	return nil
 }
 
 func settleStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, phase sqlgen.OperationPhase, reason string) error {

@@ -206,7 +206,7 @@ func configuredTunnelWorker(config WorkerConfig, store *postgres.Store, deps Tun
 	if deps.Egress == nil {
 		deps.Egress = egress.New()
 	}
-	if deps.Keys == nil || deps.Connectors == nil || deps.RotationKey == (ports.WriteOnlyValue{}) {
+	if deps.Keys == nil || deps.Connectors == nil {
 		return TunnelWorker{}, cpipc.ErrConfig
 	}
 	return TunnelWorker{Store: store, Holder: ports.ID(config.Principal), Installation: config.Installation,

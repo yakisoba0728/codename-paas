@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/rand"
 
 	"github.com/codename-dev/codename/internal/adapters/cloudflare"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
@@ -85,7 +86,7 @@ func (m IssuedMaterial) Tailnet(client *tailscale.Client, node ports.ID, tags po
 	}
 }
 
-func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.ID, binding cloudflare.TunnelBinding, secret secretvalue.Value) providers.Effect {
+func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.ID, binding cloudflare.TunnelBinding) providers.Effect {
 	return func(ctx context.Context, step ports.ApprovedStepRef) error {
 		if client == nil || binding.Ref == "" {
 			return errcode.SECRET001
@@ -94,6 +95,8 @@ func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.
 		if err != nil || approved.Recorded {
 			return err
 		}
+		secret := rotationSecret()
+		defer secret.Destroy()
 		previous := approved.Version
 		previous.VersionID = approved.Previous
 		tunnel, err := client.Tunnel(binding, cloudflare.Rotation{
@@ -108,4 +111,11 @@ func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.
 		_, err = tunnel.Rotate(ctx, binding.Ref, step)
 		return err
 	}
+}
+
+func rotationSecret() secretvalue.Value {
+	var raw [32]byte
+	defer clear(raw[:])
+	rand.Read(raw[:])
+	return secretvalue.New(raw[:])
 }

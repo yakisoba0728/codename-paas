@@ -3,6 +3,7 @@
 package postgres_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -486,7 +487,7 @@ func (f *edgeProviderFixture) verifyNewAccount(t *testing.T, check accountVerifi
 func (f *edgeProviderFixture) checkTunnelWork(t *testing.T) {
 	intake := postgres.ProviderIntake{Store: f.apiStore, Installation: f.install, ActiveKey: f.storage.CheckIssuedKey}
 	worker := bootstrap.TunnelWorker{Store: f.worker, Installation: f.install, Holder: newFixtureID(t), TunnelWorkerDependencies: bootstrap.TunnelWorkerDependencies{
-		Keys: f.storage, RotationKey: f.key, Egress: f.recording, Materials: intake, Finalizer: intake, Connectors: f.recording,
+		Keys: f.storage, Egress: f.recording, Materials: intake, Finalizer: intake, Connectors: f.recording,
 	}}
 	path := f.orgPath() + "/tunnels"
 	connect := f.plan(t, path+"/connect/plan", map[string]any{"name": "simulated-tunnel", "baseGeneration": 0,
@@ -503,9 +504,21 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T) {
 	}
 	rotate := f.plan(t, resource+"/rotate/plan", map[string]any{"baseGeneration": 1, "compromised": true}, 201)
 	rotated := f.apply(t, rotate, 202)
-	require(t, worker.Handle(f.ctx, f.notice(t, model.OperationID(rotated.Metadata.Uid))))
+	n = f.notice(t, model.OperationID(rotated.Metadata.Uid))
+	f.recording.loseRotationToken = true
+	var delayed interface{ RetryAfter() time.Duration }
+	if err := worker.Handle(f.ctx, n); !errors.As(err, &delayed) || f.recording.cfRotate != 1 {
+		t.Fatalf("lost rotation issuance must be retried: %v", err)
+	}
+	lost := f.recording.secret
+	defer clear(lost)
+	require(t, worker.Handle(f.ctx, n))
+	require(t, worker.Handle(f.ctx, n))
+	if bytes.Equal(lost, f.recording.secret) {
+		t.Fatal("replacement rotation left the lost token valid")
+	}
 	f.call(t, false, "GET", resource, f.token, nil, 200, &tunnel)
-	if tunnel.Status.Phase != "Connected" || tunnel.Metadata.Generation != 2 || f.recording.cfRotate != 1 {
+	if tunnel.Status.Phase != "Connected" || tunnel.Metadata.Generation != 2 || f.recording.cfRotate != 2 {
 		t.Fatal("tunnel rotation was not reconciled")
 	}
 	remove := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 2}, 201)
@@ -722,7 +735,7 @@ type edgeProviderRecording struct {
 	cfCreate, cfRotate, cfDelete, tailscaleCreate int
 	deleted, connected, loseTailnetCreate         bool
 	accountReply                                  int
-	verifyZone                                    bool
+	verifyZone, loseRotationToken                 bool
 }
 
 func (r *edgeProviderRecording) Do(_ context.Context, dest ports.ApprovedDestination, request ports.BoundedRequest) (ports.BoundedResponse, error) {
@@ -787,6 +800,10 @@ func (r *edgeProviderRecording) cloudflare(method, path string, body []byte) (po
 		r.cfDelete++
 		return cfReply(remote)
 	case path == tunnels+"/"+r.remote+"/token":
+		if r.loseRotationToken {
+			r.loseRotationToken = false
+			return ports.BoundedResponse{Status: 503}, nil
+		}
 		claims, _ := json.Marshal(map[string]any{"a": fakeCFAccount, "t": r.remote, "s": r.secret})
 		return cfReply(base64.StdEncoding.EncodeToString(claims))
 	case path == tunnels+"/"+r.remote+"/connections" && method == "DELETE":
