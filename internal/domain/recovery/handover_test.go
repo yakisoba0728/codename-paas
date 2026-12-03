@@ -13,11 +13,13 @@ import (
 
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 type recoveryBucket struct {
 	replica
 	intents []recovery.Handover
+	endErr  error
 }
 
 func (r recoveryBucket) CheckpointEnd(context.Context) (uint64, error) {
@@ -25,7 +27,7 @@ func (r recoveryBucket) CheckpointEnd(context.Context) (uint64, error) {
 	for sequence := range r.replica {
 		end = max(end, sequence)
 	}
-	return end, nil
+	return end, r.endErr
 }
 func (r recoveryBucket) ListHandovers(context.Context) (map[string][]byte, error) {
 	objects := make(map[string][]byte, len(r.intents))
@@ -314,6 +316,8 @@ func TestSameHeadHandoverAttemptsAreJudgedTogether(t *testing.T) {
 			wantErr       bool
 		}{
 			{name: "ProvenBesideUnreachable", sibling: "removed", proven: true},
+			{name: "ProvenBesideUnavailableListing", sibling: "unavailable-listing", proven: true},
+			{name: "ProvenBesideInvalidListing", sibling: "invalid-listing", proven: true, wantErr: true},
 			{name: "ProvenBesideEmptied", sibling: "emptied", proven: true},
 			{name: "ProvenBesideUncommitted", sibling: "uncommitted", proven: true},
 			{name: "ProvenTwiceForOneDestination", sibling: "same", proven: true},
@@ -345,6 +349,10 @@ func (f checkpointHandoverFixture) sameHeadAttempts(t *testing.T, proven bool, k
 	switch kind {
 	case "same":
 		sibling = b
+	case "unavailable-listing":
+		stores[sibling] = recoveryBucket{endErr: errors.New("listing unavailable")}
+	case "invalid-listing":
+		stores[sibling] = recoveryBucket{endErr: ports.ErrCheckpointListingIntegrity}
 	case "emptied":
 		stores[sibling] = recoveryBucket{replica: replica{}}
 	case "uncommitted":

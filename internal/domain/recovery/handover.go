@@ -14,6 +14,7 @@ import (
 	"strconv"
 
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 var (
@@ -152,6 +153,9 @@ func readDestinationTrail(ctx context.Context, lookup HandoverLookup, location w
 		return Trail{}, nil, errors.Join(ErrCheckpoint, errDestinationUnavailable, err)
 	}
 	end, err := endpoint.CheckpointEnd(ctx)
+	if errors.Is(err, ports.ErrCheckpointListingIntegrity) {
+		return Trail{}, nil, errors.Join(ErrCheckpoint, err)
+	}
 	if err != nil {
 		return Trail{}, nil, errors.Join(ErrCheckpoint, errDestinationUnavailable, err)
 	}
