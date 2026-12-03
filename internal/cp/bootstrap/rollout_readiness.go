@@ -28,19 +28,20 @@ type readyCandidate struct {
 }
 
 // sustainedReadiness counts the newest run of stored reports that the node key signed for this
-// candidate behind one uplink. It returns that uplink and whether the run covers the window.
+// candidate in one session behind one uplink. It returns that uplink and whether the run covers the window.
 func sustainedReadiness(reports []postgres.ReadinessReport, key [32]byte, want readyCandidate, window time.Duration, now time.Time) (netip.AddrPort, bool) {
 	var uplink netip.AddrPort
+	var session work.ID
 	seen := make([]time.Time, 0, len(reports))
 	for _, stored := range reports {
 		report, err := agentwire.DecodeWorkloadEvidence(stored.SigningBytes, stored.Signature, ed25519.PublicKey(key[:]))
 		if err != nil || report.Operation != want.Operation || report.Agent != want.Agent || report.Resource != want.Resource ||
 			report.Revision != want.Revision || report.Step != want.Prepared || report.WorkDigest != want.WorkDigest ||
 			report.ImageDigest != want.ImageDigest || report.Generation != want.Generation ||
-			report.RestartOrdinal != want.RestartOrdinal || (len(seen) != 0 && report.Uplink != uplink) {
+			report.RestartOrdinal != want.RestartOrdinal || (len(seen) != 0 && (report.Uplink != uplink || report.Session != session)) {
 			break
 		}
-		uplink = report.Uplink
+		uplink, session = report.Uplink, report.Session
 		seen = append(seen, report.ObservedAt)
 	}
 	rule := releases.Readiness{Window: window, MaxGap: readinessMaxGap, Fresh: readinessFresh}
