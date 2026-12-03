@@ -186,7 +186,7 @@ linters:
       - linters: [forbidigo]
         path: '^internal/client/rest/ssh\.go$'
         text: '원시 연결은 지정 전송 경계'
-        source: 'dialer\.DialContext\(ctx, "(unix|tcp)", (settings\.AgentSocket|address)\)'
+        source: '^\s*(socket|conn), err := \(&net\.Dialer\{Timeout: 5 \* time\.Second\}\)\.DialContext\(ctx, "(unix|tcp)", (settings\.AgentSocket|address)\)\s*$'
       - linters: [forbidigo]
         path: '^internal/client/rest/ssh_test\.go$'
         text: '원시 연결은 지정 전송 경계'
