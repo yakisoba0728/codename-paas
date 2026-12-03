@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -75,26 +76,27 @@ func TestRecipientMonitorReportsWithoutAWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		remote := ports.SecretKeyIDs{Active: keyID}
+		var remote atomic.Pointer[ports.SecretKeyIDs]
+		remote.Store(&ports.SecretKeyIDs{Active: keyID})
 		agreement := recipientAgreement{clock: clock.Real{},
 			read: func() (*secrets.StorageKeyring, error) { return keys, nil },
 			worker: func(context.Context) (map[ports.SecretPurpose]ports.SecretKeyIDs, error) {
-				return map[ports.SecretPurpose]ports.SecretKeyIDs{"runtime": remote}, nil
+				return map[ports.SecretPurpose]ports.SecretKeyIDs{"runtime": *remote.Load()}, nil
 			},
 		}
-		var reports []recipientState
+		reports := make(chan recipientState, 4)
 		go agreement.monitor(ctx, func(_ context.Context, _ ports.SecretPurpose, state recipientState) error {
-			reports = append(reports, state)
+			reports <- state
 			return nil
 		})
 		synctest.Wait()
-		remote = ports.SecretKeyIDs{Active: "next", Retired: []string{keyID}}
+		remote.Store(&ports.SecretKeyIDs{Active: "next", Retired: []string{keyID}})
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		time.Sleep(2 * time.Minute)
 		synctest.Wait()
-		if !slices.Equal(reports, []recipientState{recipientRetired}) {
-			t.Fatalf("unexpected monitor reports: %v", reports)
+		if count := len(reports); count != 1 || <-reports != recipientRetired {
+			t.Fatalf("expected one retired-key warning, got %d reports", count)
 		}
 	})
 }
