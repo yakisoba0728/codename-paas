@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -161,7 +160,7 @@ func (h SystemHost) Expand(ctx context.Context, target Target) error {
 	args := []string{"upgrade", "expand", "--version", target.Version}
 	for notified := false; ; notified = true {
 		err := h.runCandidate(ctx, target.Digest, args)
-		var exit *exec.ExitError
+		var exit interface{ ExitCode() int }
 		if !errors.As(err, &exit) || exit.ExitCode() != ExitMigrationBusy {
 			return err
 		}
