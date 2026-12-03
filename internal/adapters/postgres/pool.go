@@ -99,7 +99,7 @@ func open(ctx context.Context, dsn string, role Role, maxConns int32, installati
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, ErrRoleConnection
+		return nil, errors.Join(ErrRoleConnection, databaseError("could not ping postgres", err))
 	}
 	return &Store{pool: pool, role: role, installation: installation, leaseTTL: leaseTTL}, nil
 }

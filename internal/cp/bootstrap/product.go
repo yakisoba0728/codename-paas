@@ -10,6 +10,7 @@ import (
 	"encoding/json/v2"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -71,6 +72,26 @@ func runProductRole(ctx context.Context, role, configPath string) error {
 }
 
 func (c productConfig) runWorker(ctx context.Context, dsn string) error {
+	for delay := time.Second; ; delay = min(2*delay, 8*time.Second) {
+		err := c.workerSession(ctx, dsn)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if !postgres.TemporaryConnectionError(err) {
+			return err
+		}
+		slog.WarnContext(ctx, "worker database unavailable; retrying", "delay", delay)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
+		}
+	}
+}
+
+func (c productConfig) workerSession(ctx context.Context, dsn string) error {
 	config := WorkerConfig{DatabaseDSN: dsn, Installation: c.Installation,
 		Principal: ports.SubjectID(c.WorkerPrincipal), LeaseTTL: postgres.DefaultLeaseTTL,
 		ScanInterval: 250 * time.Millisecond, Signer: c.WorkerSocket}
@@ -94,7 +115,7 @@ func (c productConfig) runGateway(ctx context.Context, dsn string) error {
 	if err != nil {
 		return err
 	}
-	tlsCertificate, err := tls.LoadX509KeyPair(c.TLSCertificate, c.TLSKey)
+	tlsCertificate, err := loadGatewayTLS(c.TLSCertificate, c.TLSKey)
 	if err != nil {
 		return errProductConfig
 	}
@@ -110,7 +131,7 @@ func (c productConfig) runGateway(ctx context.Context, dsn string) error {
 	service, err := StartGateway(ctx, GatewayConfig{
 		DatabaseDSN: dsn, Installation: c.Installation, ListenAddress: c.Listen, TLS: tlsCertificate, ClientCA: pool,
 		Compatibility: agentwire.DockerCompatibility(), Actions: agentwire.DockerActions(),
-	}, GatewayDependencies{Authority: sessions, Relay: sessions, Renewal: sessions, Rotation: sessions})
+	}, GatewayDependencies{Authority: sessions, Relay: sessions, Renewal: sessions, Rotation: sessions, Quarantine: client})
 	if err != nil {
 		return err
 	}
@@ -123,6 +144,19 @@ func (c productConfig) runGateway(ctx context.Context, dsn string) error {
 		return errors.Join(err, service.Wait())
 	}
 	return waitProductPair(cancel, service.Wait, enrollment.Wait)
+}
+
+func loadGatewayTLS(certPath, keyPath string) (tls.Certificate, error) {
+	certificate, err := config.ReadPublic(certPath)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	key, err := config.ReadTLSKey(keyPath)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	defer clear(key)
+	return tls.X509KeyPair(certificate, key)
 }
 
 func (c productConfig) runSigner(ctx context.Context, dsn string) error {
@@ -160,7 +194,7 @@ func (c productConfig) runSigner(ctx context.Context, dsn string) error {
 	}
 	handlers := enrollmentIPC{intake: authority}
 	agentIPC, err := cpipc.StartAgentGateway(ctx, c.GatewaySocket, authority.handle,
-		cpipc.EnrollmentHandlers{Enroll: handlers.Enroll, Return: handlers.Return}, authority.auditEnrollment)
+		cpipc.EnrollmentHandlers{Enroll: handlers.Enroll, Return: handlers.Return}, authority.auditEnrollment, authority)
 	if err != nil {
 		cancel()
 		return errors.Join(err, workIPC.Wait())

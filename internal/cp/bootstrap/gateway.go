@@ -11,6 +11,7 @@ import (
 	"github.com/codename-dev/codename/internal/cp/gateway"
 	"github.com/codename-dev/codename/internal/platform/lifecycle"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
@@ -26,12 +27,13 @@ type GatewayConfig struct {
 }
 
 type GatewayDependencies struct {
-	Authority gateway.Authority
-	Relay     gateway.Relay
-	Renewal   gateway.Renewal
-	Rotation  gateway.Rotation
-	Logs      gateway.LogAuthority
-	LogGrants func(context.Context, gateway.Scope) <-chan *agentwire.DataStreamGrant
+	Authority  gateway.Authority
+	Relay      gateway.Relay
+	Renewal    gateway.Renewal
+	Rotation   gateway.Rotation
+	Quarantine ports.IdentityQuarantineIngress
+	Logs       gateway.LogAuthority
+	LogGrants  func(context.Context, gateway.Scope) <-chan *agentwire.DataStreamGrant
 }
 
 type Gateway struct {
@@ -48,7 +50,7 @@ func StartGateway(ctx context.Context, config GatewayConfig, deps GatewayDepende
 		return nil, err
 	}
 	service := gateway.Gateway{
-		Authority: deps.Authority, Relay: deps.Relay, Renewal: deps.Renewal, Rotation: deps.Rotation, Logs: deps.Logs, LogGrants: deps.LogGrants,
+		Authority: deps.Authority, Relay: deps.Relay, Renewal: deps.Renewal, Rotation: deps.Rotation, Quarantine: deps.Quarantine, Logs: deps.Logs, LogGrants: deps.LogGrants,
 		Inbox: gatewayInbox{store, config.Installation}, Compatibility: config.Compatibility, Actions: config.Actions,
 	}
 	server, err := service.Operations(config.TLS, config.ClientCA)

@@ -208,13 +208,21 @@ func dockerDispatch(installation, holder work.ID) func(ports.StepLeases, cpipc.S
 			if err != nil {
 				return err
 			}
-			return NewDeploymentIssuer(store, signer, installation).IssueDeploymentStep(ctx, ApprovedDeploymentStep{
+			err = NewDeploymentIssuer(store, signer, installation).IssueDeploymentStep(ctx, ApprovedDeploymentStep{
 				Reference: ports.ApprovedStepRef{Key: key, Fence: fence},
 				Scope:     model.ScopeRef{InstallationID: installation, OrganizationID: key.OrganizationID},
 			})
+			if fence.Attempt < 3 && (errors.Is(err, cpipc.ErrDenied) || errors.Is(err, cpipc.ErrUnavailable)) {
+				return signingRetry{err}
+			}
+			return err
 		}
 	}
 }
+
+type signingRetry struct{ error }
+
+func (signingRetry) RetryAfter() time.Duration { return 5 * time.Second }
 
 func prepareDockerInput(installation work.ID, key ports.StepKey, s postgres.DockerStep) ([]byte, work.Digest, error) {
 	input, raw, err := agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{

@@ -199,7 +199,10 @@ SELECT attempt, lease_holder, lease_fence::bigint, lease_expires_at, work_digest
        coalesce(lease_expires_at > clock_timestamp(), false)::boolean AS lease_live,
        EXISTS (SELECT FROM step_signing_intents AS intent
                WHERE (intent.org_id, intent.operation_id, intent.step_no, intent.attempt)
-                   = (s.org_id, s.operation_id, s.step_no, s.attempt)) AS intent_exists
+                   = (s.org_id, s.operation_id, s.step_no, s.attempt)) AS intent_exists,
+       EXISTS (SELECT FROM signed_envelopes AS signed
+               WHERE (signed.org_id, signed.operation_id, signed.step_no)
+                   = (s.org_id, s.operation_id, s.step_no)) AS signed_exists
 FROM operation_steps AS s
 WHERE s.org_id = $1 AND s.operation_id = $2 AND s.step_no = $3
 FOR UPDATE
@@ -222,6 +225,7 @@ type LockStepRow struct {
 	TargetID       pgtype.UUID
 	LeaseLive      bool
 	IntentExists   bool
+	SignedExists   bool
 }
 
 func (q *Queries) LockStep(ctx context.Context, arg LockStepParams) (LockStepRow, error) {
@@ -238,6 +242,7 @@ func (q *Queries) LockStep(ctx context.Context, arg LockStepParams) (LockStepRow
 		&i.TargetID,
 		&i.LeaseLive,
 		&i.IntentExists,
+		&i.SignedExists,
 	)
 	return i, err
 }
@@ -245,6 +250,7 @@ func (q *Queries) LockStep(ctx context.Context, arg LockStepParams) (LockStepRow
 const lockStepOperation = `-- name: LockStepOperation :one
 SELECT i.trust_generation::bigint AS trust_generation,
     (i.restore_locked OR i.upgrade_failed_locked OR i.issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed')::boolean AS writes_locked,
+       (i.issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed' AND NOT (i.restore_locked OR i.upgrade_failed_locked))::boolean AS reports_only,
        o.phase, o.reason, o.cancel_requested_at, o.finished_at
 FROM operations AS o
 JOIN organizations AS org ON org.id = o.org_id
@@ -264,6 +270,7 @@ type LockStepOperationParams struct {
 type LockStepOperationRow struct {
 	TrustGeneration   int64
 	WritesLocked      bool
+	ReportsOnly       bool
 	Phase             OperationPhase
 	Reason            pgtype.Text
 	CancelRequestedAt pgtype.Timestamptz
@@ -281,12 +288,29 @@ func (q *Queries) LockStepOperation(ctx context.Context, arg LockStepOperationPa
 	err := row.Scan(
 		&i.TrustGeneration,
 		&i.WritesLocked,
+		&i.ReportsOnly,
 		&i.Phase,
 		&i.Reason,
 		&i.CancelRequestedAt,
 		&i.FinishedAt,
 	)
 	return i, err
+}
+
+const lockStepSigning = `-- name: LockStepSigning :exec
+SELECT pg_advisory_xact_lock(hashtextextended('codename.sign-step:' ||
+    $1::uuid::text || '/' || $2::uuid::text || '/' || $3::int::text, 0))
+`
+
+type LockStepSigningParams struct {
+	OrgID       pgtype.UUID
+	OperationID pgtype.UUID
+	StepNo      int32
+}
+
+func (q *Queries) LockStepSigning(ctx context.Context, arg LockStepSigningParams) error {
+	_, err := q.db.Exec(ctx, lockStepSigning, arg.OrgID, arg.OperationID, arg.StepNo)
+	return err
 }
 
 const recordVerifiedReceipt = `-- name: RecordVerifiedReceipt :execrows

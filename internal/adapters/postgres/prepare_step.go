@@ -32,7 +32,7 @@ FROM operations AS o
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
 JOIN applications AS app ON (app.org_id, app.id) = (o.org_id, o.subject_id)
 JOIN placements AS placement ON (placement.org_id, placement.application_id) = (app.org_id, app.id)
-    AND placement.id::text = p.typed_input->'placementRefs'->>0
+    AND placement.id::text = p.typed_input->'placementRefs'->>$4::integer
 JOIN services AS service ON (service.org_id, service.id) = (placement.org_id, placement.service_id)
 JOIN assignments AS assignment ON (assignment.org_id, assignment.placement_id) = (placement.org_id, placement.id)
 JOIN targets AS target ON (target.org_id, target.id) = (assignment.org_id, assignment.target_id)
@@ -51,7 +51,6 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND o.authority = 
     p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
     AND p.typed_input->'oci'->>'registryRef' = registry.id::text
   ))
-  AND p.typed_input->'placementRefs' = jsonb_build_array(placement.id::text)
   AND assignment.retired_at IS NULL AND assignment.slot = 1 AND placement.desired_replicas = 1
   AND target.runtime = 'docker' AND agent.approved_at IS NOT NULL AND agent.revoked_at IS NULL
   AND agent.trust_generation = o.trust_generation AND agent.approved_roles = ARRAY['workload']::agent_role[]
@@ -59,7 +58,7 @@ LIMIT 2`
 
 func (store *Store) PrepareDockerStep(ctx context.Context, key ports.StepKey,
 	input func(DockerStep) ([]byte, work.Digest, error)) (ports.LeaseFence, error) {
-	if key.Step != 0 || key.HolderID == (work.ID{}) {
+	if key.HolderID == (work.ID{}) {
 		return ports.LeaseFence{}, errcode.WORK001
 	}
 	var fence ports.LeaseFence
@@ -87,7 +86,7 @@ func (store *Store) PrepareDockerStep(ctx context.Context, key ports.StepKey,
 		if err != nil {
 			return err
 		}
-		if fence.WorkDigest != digest || fence.Attempt != 1 {
+		if fence.WorkDigest != digest {
 			return errcode.WORK001
 		}
 		return store.insertDockerIntent(ctx, tx, fence, source, raw)
@@ -111,7 +110,7 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 	var digest []byte
 	var slot, port int32
 	var policy, generation, enrollment int64
-	rows, err := tx.Query(ctx, dockerStepInput, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), signedStepGeneration(uint64(key.TrustGeneration)))
+	rows, err := tx.Query(ctx, dockerStepInput, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), signedStepGeneration(uint64(key.TrustGeneration)), signedStepNumber(uint32(key.Step)))
 	if err != nil {
 		return input, databaseError("could not load planned worker step", err)
 	}
@@ -145,8 +144,16 @@ VALUES ($1,$2,$3,$4,1,$5)
 ON CONFLICT (org_id, target_id, resource_id) DO UPDATE
 SET resource_generation = excluded.resource_generation, fence_token = resource_fences.fence_token + 1, work_digest = excluded.work_digest
 WHERE resource_fences.resource_generation < excluded.resource_generation
+   OR (resource_fences.resource_generation = excluded.resource_generation
+       AND resource_fences.work_digest = excluded.work_digest
+       AND EXISTS (
+           SELECT FROM step_signing_intents AS prior
+           WHERE (prior.org_id, prior.operation_id, prior.step_no, prior.attempt) = ($1,$6,$7,$8-1)
+             AND prior.resource_fence = resource_fences.fence_token AND prior.work_digest = excluded.work_digest
+       ))
 RETURNING fence_token::bigint`, postgresID(key.OrganizationID), postgresID(source.Target), postgresID(source.Application),
-		signedStepGeneration(source.Generation), fence.WorkDigest[:]).Scan(&resourceFence)
+		signedStepGeneration(source.Generation), fence.WorkDigest[:], postgresID(ports.ID(key.OperationID)),
+		signedStepNumber(uint32(key.Step)), signedStepNumber(fence.Attempt)).Scan(&resourceFence)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errcode.WORK001
 	}
@@ -190,7 +197,7 @@ func (store *Store) LiveDockerStep(ctx context.Context, key ports.StepKey) (port
 func (store *Store) ProposeDockerStep(ctx context.Context, ref ports.ApprovedStepRef, scope model.ScopeRef,
 	input func(DockerStep) ([]byte, work.Digest, error)) error {
 	key, fence := ref.Key, ref.Fence
-	if key != fence.Key || key.Step != 0 || fence.Attempt != 1 || key.OrganizationID != scope.OrganizationID ||
+	if key != fence.Key || fence.Attempt == 0 || key.OrganizationID != scope.OrganizationID ||
 		scope.InstallationID != store.installation {
 		return errcode.WORK001
 	}

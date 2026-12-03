@@ -34,7 +34,7 @@ func (a agentAuthorityTx) sessionCertificate(ctx context.Context, verb cpipc.Ses
 		return sessionCertificate{expires: current.ExpiresAt}, nil
 	}
 	switch verb {
-	case cpipc.AgentAuthenticate, cpipc.AgentCheck, cpipc.AgentCheckpoint, cpipc.AgentConfirm:
+	case cpipc.AgentAuthenticate, cpipc.AgentCheck, cpipc.AgentCheckWork, cpipc.AgentCheckpoint, cpipc.AgentConfirm:
 		candidate, err := a.tx.PendingCertificate(ctx, a.row)
 		if err != nil {
 			return sessionCertificate{}, err
