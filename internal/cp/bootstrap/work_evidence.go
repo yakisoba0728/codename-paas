@@ -34,6 +34,15 @@ func (s workEvidenceStore) InStep(ctx context.Context, key ports.StepKey, run fu
 		if err != nil {
 			return err
 		}
+		if evidence.Action == "planAppRestart" {
+			prior, err := tx.PriorRestartReceipt(ctx, evidence)
+			if err != nil {
+				return err
+			}
+			if !matchesRestartReceipt(s.installation, evidence, node.PublicKey, prior) {
+				return trust.ErrDenied
+			}
+		}
 		active, err := agent.SigningKey(ctx, s.keyID, uint64(key.TrustGeneration))
 		if err != nil {
 			return err
@@ -83,7 +92,7 @@ func newWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepEv
 	}
 	input, raw, err := agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
 		Application: evidence.Resource, Service: evidence.Service, Revision: evidence.Revision, Placement: evidence.Placement,
-		Slot: evidence.Slot, Repository: evidence.Repository, ImageDigest: evidence.ImageDigest, Port: uint32(evidence.Port),
+		Slot: evidence.Slot, Repository: evidence.Repository, ImageDigest: evidence.ImageDigest, Port: uint32(evidence.Port), RestartOrdinal: evidence.RestartOrdinal,
 	})
 	if err != nil {
 		return nil, err
@@ -96,15 +105,15 @@ func (e *workEvidence) Authority(context.Context) (signer.WorkAuthority, error) 
 	if err != nil {
 		return signer.WorkAuthority{}, trust.ErrDenied
 	}
-	const action model.Action = "planAppDeploy"
 	row, policy := e.evidence, work.Generation(e.evidence.Policy)
+	action := row.Action
 	plan := ports.ChangePlan{ID: ports.PlanID(row.Plan), Scope: e.scope, Action: action, Subject: subject.ID(),
 		Digest: row.PlanDigest, Phase: model.PlanApplied}
 	return signer.WorkAuthority{
 		Installation: trust.InstallState{Writer: trust.Signer, Generation: e.node.TrustGeneration},
 		Approval: signer.WorkApproval{Writer: trust.API, Origin: signer.Managed, Plan: plan, Step: row.Lease.Key.Step,
 			AssignmentGroup: row.Group, ResourceID: row.Resource, InputDigest: e.approvedInput.Digest,
-			RuntimeAction: work.ActionEnsureRevision, CredentialID: row.Credential,
+			RuntimeAction: work.ActionEnsureRevision, CredentialID: row.Credential, RestartOrdinal: row.RestartOrdinal,
 			Operation: ports.AuthorizedOperation{
 				Operation: ports.Operation{ID: row.Lease.Key.OperationID, Scope: e.scope, PlanID: plan.ID, Action: action,
 					Status: model.PhaseChange{Phase: row.Phase}},

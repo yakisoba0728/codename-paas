@@ -21,7 +21,7 @@ type DockerStep struct {
 	Slot, Port                                                                                 uint32
 	Repository                                                                                 string
 	ImageDigest                                                                                work.Digest
-	Policy, Generation, Enrollment                                                             uint64
+	Policy, Generation, Enrollment, RestartOrdinal                                             uint64
 }
 
 const dockerStepInput = `

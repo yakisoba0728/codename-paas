@@ -28,12 +28,13 @@ type DockerRevisionInput struct {
 	Repository                                string
 	ImageDigest                               work.Digest
 	Port                                      uint32
+	RestartOrdinal                            uint64
 }
 
 func PrepareDockerRevision(input DockerRevisionInput) (SignerInput, []byte, error) {
 	message := &agentv1.WorkInput{Action: &agentv1.WorkInput_EnsureRevision{EnsureRevision: &agentv1.EnsureRevision{
 		ApplicationId: input.Application.String(), ServiceId: input.Service.String(), RevisionId: input.Revision.String(),
-		PlacementId: input.Placement.String(), Slot: input.Slot,
+		PlacementId: input.Placement.String(), Slot: input.Slot, RestartOrdinal: input.RestartOrdinal,
 		Image: &agentv1.ImageReference{Repository: input.Repository, Digest: input.ImageDigest[:]},
 		Ports: []*agentv1.ServicePort{{Name: "http", Port: input.Port, Protocol: "tcp"}},
 	}}}

@@ -339,7 +339,7 @@ func (signingRetry) RetryAfter() time.Duration { return 5 * time.Second }
 func prepareDockerInput(installation work.ID, key ports.StepKey, s postgres.DockerStep) ([]byte, work.Digest, error) {
 	input, raw, err := agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
 		Application: s.Application, Service: s.Service, Revision: s.Revision, Placement: s.Placement,
-		Slot: s.Slot, Repository: s.Repository, ImageDigest: s.ImageDigest, Port: s.Port,
+		Slot: s.Slot, Repository: s.Repository, ImageDigest: s.ImageDigest, Port: s.Port, RestartOrdinal: s.RestartOrdinal,
 	})
 	if err != nil {
 		return nil, work.Digest{}, err
