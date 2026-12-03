@@ -1,4 +1,4 @@
-//go:build linux && e2e && integration
+//go:build linux && integration
 
 package e2e
 

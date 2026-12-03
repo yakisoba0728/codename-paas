@@ -1,6 +1,6 @@
 # 종단 간 하네스
 
-`make test-e2e`는 Linux 비루트 러너에서 CP 네 역할, CLI, 에이전트, stdio MCP를 빌드하고 실행한다. PostgreSQL, DinD, 호스트 k3s는 기존 통합 하네스를 사용한다. `e2e,integration` 태그가 붙은 Go 조립기는 제품의 REST와 Traefik 구현을 독립 프로세스에서 구동한다. Docker는 로컬 소켓, 관리 리스너는 loopback, k3s 관측은 단기 ServiceAccount를 사용한다.
+`make test-e2e`는 Linux 비루트 러너에서 CP 네 역할, CLI, 에이전트, stdio MCP를 빌드하고 실행한다. PostgreSQL, DinD, 호스트 k3s는 기존 통합 하네스를 사용한다. 이 패키지의 Go 조립기는 `integration` 태그로 빌드되고(`run.py`는 `integration,e2e`를 준다), 제품의 REST와 Traefik 구현을 독립 프로세스에서 구동한다. Docker는 로컬 소켓, 관리 리스너는 loopback, k3s 관측은 단기 ServiceAccount를 사용한다.
 
 API 프로세스 시험은 기존 PostgreSQL 게이트를 재사용해 로컬 일회 승인, MFA, 작업 조회 권한과 감사 트랜잭션을 관측한다. 조립형 REST 경계는 인증 입력에 시험용 판단을 주입해 CLI 상태 응답과 미개방 조직 목록의 REST·CLI·MCP 오류 및 요청 ID를 비교한다. 실환경 부속 시험의 통과와 전체 여정의 통과는 별도 필드로 기록한다.
 
@@ -50,6 +50,32 @@ AI 쓰기 중지(`disableAI`·`enableAI`)는 사람 세션의 REST 요청이고,
 
 `python3 -E -B test/e2e/run.py <증거 디렉터리> e2e-25`처럼 두 번째 인수에 쉼표로 구분한 점검 이름을 주면 그 점검과 정리 점검만 실행한다. k3s 점검을 고르지 않으면 정리 점검은 k3s 네임스페이스를 조회하지 않는다.
 
+## 전체 스택 픽스처
+
+`stack_test.go`의 `startFullStack(t)`는 설치 하나를 출시 바이너리로 띄운다. 런타임 셀을 다루는 시험은 이 픽스처 위에서 제품 REST로 요청한다. 통합 시험 패키지끼리는 서로 가져올 수 없으므로 픽스처와 그것을 쓰는 시험은 이 패키지에 둔다.
+
+- `codename-server`, `codename-agent`, `codename`을 빌드하고, `codename-server`를 signer·worker·gateway·api 네 역할의 컨테이너로 실행한다(호스트 네트워크, 권한 없음). signer·worker·gateway는 서로 다른 UID로 돌고 `/etc/codename/<역할>/server.json`을 기본 경로에서 읽는다. API는 시험을 실행한 사용자의 UID로 돌아, 시험이 로컬 운영자처럼 API 전용 디렉터리의 초기화 소켓에 접근한다.
+- 설치마다 루프백 주소 하나를 골라 관리 `:8443`, 노드 세션 `:7443`, 등록 `:7444` 리스너를 연다. 등록 주소의 포트가 고정이라 주소로 설치를 구분한다.
+- 설치 프로그램 몫은 설치 문서(`deploy/roles/README.md`)의 출시 명령으로 한다. 둘 다 설치 호스트의 root처럼 root 컨테이너에서 돌리고, 입력은 root 소유 파일로 둔다.
+  - DB 준비: `codename-server install database`가 기반 역할, 역할별 로그인(`cn_<역할>_…`), River 스키마와 설치별 접근 정책, 이관을 만든다. 이관에는 고정 goose를 쓴다. 시험은 `CN_TEST_GOOSE`가 가리키는 goose(`scripts/ci/install-tool goose`)를 컨테이너의 기본 경로 `/usr/local/libexec/codename/goose`에 root 소유로 복사한다. 이 변수가 없으면 픽스처는 바로 실패한다. CI의 `make test-e2e`는 이 변수를 넘긴다. `run.py`나 `evidence.py`를 직접 돌릴 때는 `CODENAME_TEST_POSTGRES` 등과 함께 직접 넘긴다.
+  - 자격 디렉터리: 각 역할은 명령이 만든 `/etc/codename/db/initial/<역할>.dsn`을 읽는다. 스택의 `db/`를 모든 역할 컨테이너의 같은 경로에 읽기 전용으로 붙인다.
+  - 설치 행, 작업 서명 신뢰 키, 설정 토큰: `codename-server init --access local`을 실행한다. 복구 DSN은 `db/initial/recovery.dsn`을 쓴다.
+  - 그 뒤의 변경은 소유자 세션의 계획·적용 요청(`plan`, `apply`)으로만 한다. `admin` 연결은 관측에만 쓴다.
+- 준비는 조건을 기다린다. signer는 두 소켓, worker는 DB 준비가 만든 자기 로그인의 세션, gateway는 두 리스너, API는 초기화 소켓과 관리 리스너다. 기다리는 동안 역할 프로세스가 끝나면 그 로그와 함께 바로 실패한다.
+- `stopRole`·`restartRole`로 역할을 내렸다 올리고, `logs`로 역할 로그를 읽어 자격 노출을 확인한다. 끝나면 컨테이너와 임시 디렉터리를 지운다.
+- 노드는 DinD 데몬이다(`daemons`). `node_test.go`의 `enrollNode`는 제품 경로만 쓴다:
+  1. 서버를 REST로 등록하고, 1회용 등록 토큰을 소유자 step-up으로 발급한다.
+  2. 출시 `codename-agent enroll`이 토큰을 표준 입력으로 받아 등록하고, 지문을 출력한 뒤 기다린다.
+  3. 소유자가 그 지문을 API가 보여 주는 지문과 대조한 뒤 승인한다. step-up의 `targetRef`는 등록 ID, `requestDigest`는 `trust.EnrollmentApprovalDigest`다.
+  4. 에이전트는 인증서를 받은 뒤 노드의 Docker 엔진에서 게이트웨이와 세션을 맺는다. 픽스처는 첫 진행 체크포인트가 저장될 때까지 기다린다.
+- 등록 명령의 형식은 `stackNode.enroll` 한 곳에만 둔다.
+- 픽스처가 다룬 자격(설정 토큰, 등록 토큰, step-up 증명)은 `canary`로 모은다. `leakedCanaries`가 역할 로그, 에이전트 출력, 저장 행에서 이 자격을 찾는다.
+
+`run.py`의 `full-stack` 점검은 두 시험을 실행한다.
+
+- `TestStackServesTheOwner`: 네 역할이 DB 준비가 각자에게 만든 로그인으로 도는지, 소유자가 REST로 프로젝트를 만들 수 있는지, 역할 로그에 소유자 자격이 없는지 확인한다.
+- `TestStackEnrollsANode`: 노드 하나가 제품 경로로 등록·승인되는지 확인한다. 인증서와 세션 설정, 에이전트 1·인증서 1인 발급 수, 세션 유지, 자격 비노출을 본다.
+
 ## RC 권고 바인딩
 
 `TestCriticalAdvisories`(`advisory_*_test.go`)는 RC 보안 원장(`test/security/rc`)이 E2E·CH 시나리오에 건 Critical 권고의 v0.1 CP 셀을 하위 시험 하나씩으로 재현한다. 하위 시험 경로 `TestCriticalAdvisories/<시나리오>/<권고>/v0.1_CP`가 `cases.json`의 `test` 값이다.
@@ -71,10 +97,30 @@ AI 쓰기 중지(`disableAI`·`enableAI`)는 사람 세션의 REST 요청이고,
   - 명령을 실은 서비스 이름: 422 `E-REQ-006`
   - 자기 라우트를 피해 조직 라우트의 호스트로 옮기는 계획: 422 `E-ROUTE-002`
   - 없는 세대를 기준으로 한 계획: 409 `E-PLAN-003`
-- UI-12의 v0.1 CP 셀(관리 출처, SEC-REQ-012)은 관리 진입점에서 확인한다. 웹 콘솔의 렌더링은 v0.2 웹 셀이다. 프로젝트 이름에 넣은 마크업은 저장 전에 422 `E-REQ-006`으로 거부된다. 모든 응답은 JSON 형식에 `nosniff`, `default-src 'none'; frame-ancestors 'none'`이어야 한다. 다른 사이트·`null`·다른 스킴이나 포트의 `Origin`, 다른 `Host`(DNS 리바인딩 포함)는 전달 헤더가 무엇을 주장하든 403 `E-AUTH-002`여야 한다.
+- UI-12의 v0.1 CP 셀(관리 출처, SEC-REQ-012)은 관리 진입점에서 확인한다. 웹 콘솔의 렌더링은 v0.2 웹 셀이다. 모든 응답은 JSON 또는 NDJSON 형식에 `nosniff`, `default-src 'none'; frame-ancestors 'none'`이어야 한다. 관리 출처가 아닌 요청은 다른 사이트·`null`·다른 스킴이나 포트의 `Origin`, 다른 `Host`(DNS 리바인딩 포함)이고, 전달 헤더가 무엇을 주장하든 403 `E-AUTH-002`여야 한다.
+  - GHSA-h52r-jxv9-9vhf(쓰기): 프로젝트 이름에 넣은 마크업은 저장 전에 422 `E-REQ-006`으로 거부되고, 관리 출처가 아닌 프로젝트 계획은 거부된다.
+  - GHSA-652w-qv22-2r7c(스트림): 정상 대조는 관리 출처에서 연 자기 작업 스트림이다(`until`을 현재로 두어 `end` 기록으로 끝난다). 유효한 자격이 있어도 관리 출처가 아닌 작업 스트림과 로그 따라가기는 거부된다. 자격은 `Authorization` 헤더에서만 받으므로 주소의 `access_token`·`token`·`ticket`이나 쿠키로 보낸 토큰은 401 `E-AUTH-001`이다.
+  - GHSA-mw6q-2hmg-mhxv(일회 증명): 정상 대조는 관리 출처에서 step-up 증명으로 발급한 자기 PAT이다. 관리 출처가 아니면 step-up 도전은 발급되지 않고 유효한 증명도 받지 않는다. 증명은 `Codename-Step-Up` 헤더에서만 받으므로 주소나 쿠키에 둔 증명은 필수 헤더가 없는 요청과 같은 400 `E-REQ-001`이다. 터미널 경로로 보낸 WebSocket 전환 요청은 404 `E-RES-001`이고 터미널·exec·attach 작업은 카탈로그에 없다.
+  - 주소에 자격을 실은 요청은 주소의 자격 부분을 빼고 기록한다. 시험 로그에 자격을 남기지 않기 위해서다.
 - 런타임 셀(워커·게이트웨이·서명기·에이전트 실행)은 이 시험에 바인딩하지 않는다.
 
 `CN_RC_OBSERVATIONS=<파일>`을 주면 하위 시험별 요청·응답 관측을 JSON Lines로 남긴다.
+
+### 런타임 셀
+
+`TestRuntimeAdvisories`(`runtime_advisory_test.go`)는 v0.1 런타임 셀을 전체 스택 픽스처 위에서 재현한다. 하위 시험 경로 `TestRuntimeAdvisories/<시나리오>/<권고>/v0.1_런타임`이 `cases.json`의 `test` 값이다.
+
+- 실행 태그: 런타임 셀은 `cases.json`에 `integration` 태그만으로 등록한다. RC 증거 수집은 (패키지, 태그) 묶음마다 시험 바이너리 하나를 10분 제한으로 돌리므로, 이렇게 하면 런타임 셀이 `TestCriticalAdvisories`(`e2e`, `integration`)와 다른 실행에 들어간다. 그래서 이 패키지의 파일은 `integration` 태그만으로 빌드된다.
+- 설치 구성:
+  - 자기 조직 노드 하나: 제품 경로로 등록하고 세션을 유지한다.
+  - 피해 조직: v0.1에 조직을 만드는 REST가 없어, CP 하네스처럼 조직·서버·대상과 등록 토큰 행을 SQL로 쓴다. 그 노드는 출시 에이전트로 등록해 승인을 기다린다.
+  - 공격 노드: 예비 DinD 데몬에서 등록을 시도한다.
+- 사례마다 D-066 분류와 근거 한 줄을 로그에 남긴다. 지금 셀은 모두 (나) 공통 경계다.
+- 하위 시험의 순서: 정상 대조 → 공격 → 거부 뒤 상태 비교.
+  - 정상 대조 뒤와 공격 뒤에 자기 노드 세션이 살아 있어야 한다.
+  - 거부 뒤 비교 대상: 세 노드의 엔진 상태, 노드 발급 수(에이전트·인증서·서명 의도·서명 봉투·영수증), 피해 조직 행, 설치 신원, 피해 노드의 등록 상태.
+  - 역할 로그, 에이전트 출력, 저장 행에 카나리가 없어야 한다.
+- E2E-25가 E2E-02와 같이 거는 권고(v2pj, 3w2c, wg8x)는 E2E-02 사례를 E2E-25 묶음에서 다시 실행한다. CP 하네스가 두 묶음에 같은 공격을 쓰는 것과 같다.
 
 ## 시나리오 원장
 
