@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"github.com/codename-dev/codename/internal/gen/openapi/client"
 )
@@ -22,11 +23,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.DiffSpecJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.DiffSpec(ctx, input.ids[0], input.ids[1], input.ids[2], &params, body)
+			response, err := api.DiffSpecWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -40,11 +37,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.ExplainPlacementJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.ExplainPlacement(ctx, input.ids[0], input.ids[1], input.ids[2], &params, body)
+			response, err := api.ExplainPlacementWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -829,11 +822,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanAppDeleteJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanAppDelete(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, body)
+			response, err := api.PlanAppDeleteWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -845,11 +834,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanAppDeployJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanAppDeploy(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, body)
+			response, err := api.PlanAppDeployWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -861,11 +846,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanAppRestartJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanAppRestart(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, body)
+			response, err := api.PlanAppRestartWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -877,11 +858,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanAppScaleJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanAppScale(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, body)
+			response, err := api.PlanAppScaleWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -893,11 +870,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanArtifactSubmitJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanArtifactSubmit(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, body)
+			response, err := api.PlanArtifactSubmitWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -909,11 +882,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanBackupCreateJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanBackupCreate(ctx, &params, body)
+			response, err := api.PlanBackupCreateWithBody(ctx, &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -925,11 +894,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanBackupDestinationJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanBackupDestination(ctx, &params, body)
+			response, err := api.PlanBackupDestinationWithBody(ctx, &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -941,11 +906,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanBackupPolicySetJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanBackupPolicySet(ctx, &params, body)
+			response, err := api.PlanBackupPolicySetWithBody(ctx, &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -957,11 +918,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanBackupVerifyJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanBackupVerify(ctx, input.ids[0], &params, body)
+			response, err := api.PlanBackupVerifyWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -973,11 +930,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanBuildPoolSetJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanBuildPoolSet(ctx, input.ids[0], &params, body)
+			response, err := api.PlanBuildPoolSetWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -989,11 +942,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanClusterConnectJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanClusterConnect(ctx, input.ids[0], &params, body)
+			response, err := api.PlanClusterConnectWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1005,11 +954,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanEnvironmentAIPolicyJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanEnvironmentAIPolicy(ctx, input.ids[0], input.ids[1], input.ids[2], &params, body)
+			response, err := api.PlanEnvironmentAIPolicyWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1021,11 +966,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanEnvironmentCreateJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanEnvironmentCreate(ctx, input.ids[0], input.ids[1], &params, body)
+			response, err := api.PlanEnvironmentCreateWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1037,11 +978,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanImportBundleJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanImportBundle(ctx, input.ids[0], input.ids[1], input.ids[2], &params, body)
+			response, err := api.PlanImportBundleWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1053,11 +990,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanNotificationSetJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanNotificationSet(ctx, input.ids[0], &params, body)
+			response, err := api.PlanNotificationSetWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1069,11 +1002,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanNotificationTestJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanNotificationTest(ctx, input.ids[0], input.ids[1], &params, body)
+			response, err := api.PlanNotificationTestWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1085,11 +1014,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanOperationCancelJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanOperationCancel(ctx, input.ids[0], &params, body)
+			response, err := api.PlanOperationCancelWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1101,11 +1026,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanPlacementGroupSetJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanPlacementGroupSet(ctx, input.ids[0], &params, body)
+			response, err := api.PlanPlacementGroupSetWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1117,11 +1038,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanProjectCreateJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanProjectCreate(ctx, input.ids[0], &params, body)
+			response, err := api.PlanProjectCreateWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1133,11 +1050,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanProviderAccountConnectJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanProviderAccountConnect(ctx, input.ids[0], &params, body)
+			response, err := api.PlanProviderAccountConnectWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1149,11 +1062,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanRegistrySetJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanRegistrySet(ctx, input.ids[0], &params, body)
+			response, err := api.PlanRegistrySetWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1165,11 +1074,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanReleaseRollbackJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanReleaseRollback(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, body)
+			response, err := api.PlanReleaseRollbackWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1181,11 +1086,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanResolveHeldOperationJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanResolveHeldOperation(ctx, input.ids[0], &params, body)
+			response, err := api.PlanResolveHeldOperationWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1197,11 +1098,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanRouteDeleteJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanRouteDelete(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, body)
+			response, err := api.PlanRouteDeleteWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1213,11 +1110,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanRouteSetJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanRouteSet(ctx, input.ids[0], input.ids[1], input.ids[2], &params, body)
+			response, err := api.PlanRouteSetWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1229,11 +1122,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanSecretBindJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanSecretBind(ctx, input.ids[0], input.ids[1], &params, body)
+			response, err := api.PlanSecretBindWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1245,11 +1134,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanSecretRevokeJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanSecretRevoke(ctx, input.ids[0], input.ids[1], &params, body)
+			response, err := api.PlanSecretRevokeWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1262,11 +1147,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanServerAddJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanServerAdd(ctx, input.ids[0], &params, body)
+			response, err := api.PlanServerAddWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1278,11 +1159,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanServerEditJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanServerEdit(ctx, input.ids[0], input.ids[1], &params, body)
+			response, err := api.PlanServerEditWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1294,11 +1171,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanServerRemoveJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanServerRemove(ctx, input.ids[0], input.ids[1], &params, body)
+			response, err := api.PlanServerRemoveWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1310,11 +1183,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanSourceConnectJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanSourceConnect(ctx, input.ids[0], &params, body)
+			response, err := api.PlanSourceConnectWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1326,11 +1195,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanSpecApplyJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanSpecApply(ctx, input.ids[0], input.ids[1], input.ids[2], &params, body)
+			response, err := api.PlanSpecApplyWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1342,11 +1207,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanTunnelConnectJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanTunnelConnect(ctx, input.ids[0], &params, body)
+			response, err := api.PlanTunnelConnectWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1358,11 +1219,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanTunnelDeleteJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanTunnelDelete(ctx, input.ids[0], input.ids[1], &params, body)
+			response, err := api.PlanTunnelDeleteWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1374,11 +1231,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.PlanTunnelRotateJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.PlanTunnelRotate(ctx, input.ids[0], input.ids[1], &params, body)
+			response, err := api.PlanTunnelRotateWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1407,11 +1260,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.ValidateSpecJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.ValidateSpec(ctx, input.ids[0], input.ids[1], input.ids[2], &params, body)
+			response, err := api.ValidateSpecWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1423,11 +1272,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.VerifyBackupDestinationJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.VerifyBackupDestination(ctx, input.ids[0], &params, body)
+			response, err := api.VerifyBackupDestinationWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1439,11 +1284,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.VerifyClusterJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.VerifyCluster(ctx, input.ids[0], input.ids[1], &params, body)
+			response, err := api.VerifyClusterWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1455,11 +1296,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.VerifyProviderAccountJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.VerifyProviderAccount(ctx, input.ids[0], input.ids[1], &params, body)
+			response, err := api.VerifyProviderAccountWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
@@ -1471,11 +1308,7 @@ var operations = []operation{
 			if err != nil {
 				return reply{}, err
 			}
-			body, err := decode[client.VerifyRouteJSONRequestBody](input.body)
-			if err != nil {
-				return reply{}, err
-			}
-			response, err := api.VerifyRoute(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, body)
+			response, err := api.VerifyRouteWithBody(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, "application/json", bytes.NewReader(input.body))
 			if err != nil {
 				return reply{}, err
 			}
