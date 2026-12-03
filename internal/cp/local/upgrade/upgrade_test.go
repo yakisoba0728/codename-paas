@@ -504,23 +504,24 @@ func TestUPF11ApplyGuards(t *testing.T) {
 			t.Fatalf("revert after the window closed during download: %v %s", err, state.active)
 		}
 	})
-	// C06 (R6DRO-007): a closed window refuses before any download, and the
-	// refusal names the window even when the prior release is no longer safe.
-	t.Run("revert-window-closed-before-download", func(t *testing.T) {
-		run, release, state, now := testCoordinator()
-		if err := run.Apply(t.Context(), release, false); err != nil {
-			t.Fatal(err)
-		}
-		*now = release.release.CompatibleUntil
-		view := countingView{releaseStub: release, downloads: new(int)}
-		if err := run.Revert(t.Context(), view); !errors.Is(err, ErrCompatibility) || *view.downloads != 0 {
-			t.Fatalf("revert after the window closed: %v (downloads %d)", err, *view.downloads)
-		}
-		view.release.MinSafeVersion = nextVersion
-		if err := run.Revert(t.Context(), view); !errors.Is(err, ErrCompatibility) || *view.downloads != 0 || state.active != nextVersion {
-			t.Fatalf("revert below the new minimum after the window closed: %v (downloads %d) %s", err, *view.downloads, state.active)
-		}
-	})
+}
+
+// C06 (R6DRO-007): a closed window refuses a revert before any download, and
+// the refusal names the window even when the prior release is no longer safe.
+func TestUPF11RevertWindowClosed(t *testing.T) {
+	run, release, state, now := testCoordinator()
+	if err := run.Apply(t.Context(), release, false); err != nil {
+		t.Fatal(err)
+	}
+	*now = release.release.CompatibleUntil
+	view := countingView{releaseStub: release, downloads: new(int)}
+	if err := run.Revert(t.Context(), view); !errors.Is(err, ErrCompatibility) || *view.downloads != 0 {
+		t.Fatalf("revert after the window closed: %v (downloads %d)", err, *view.downloads)
+	}
+	view.release.MinSafeVersion = nextVersion
+	if err := run.Revert(t.Context(), view); !errors.Is(err, ErrCompatibility) || *view.downloads != 0 || state.active != nextVersion {
+		t.Fatalf("revert below the new minimum after the window closed: %v (downloads %d) %s", err, *view.downloads, state.active)
+	}
 }
 
 // countingView counts the binaries a coordinator downloads.
@@ -902,12 +903,7 @@ func TestUPF11TerminalTransaction(t *testing.T) {
 				state.xacts[xact] = TransactionForgotten
 			}
 			if scenario.lingering {
-				if err := run.Apply(t.Context(), release, false); !errors.Is(err, ErrInProgress) {
-					t.Fatalf("manual run over an open fence transaction: %v", err)
-				}
-				if err := run.Apply(t.Context(), release, true); err != nil || len(state.events) != 1 {
-					t.Fatalf("timer run over an open fence transaction: %v %v", err, state.trail())
-				}
+				requireRunsWait(t, run, release, state)
 				state.xacts[xact] = TransactionAborted
 			}
 			if err := run.Apply(t.Context(), release, false); !errors.Is(err, scenario.recovered) || !state.locked ||
@@ -919,6 +915,18 @@ func TestUPF11TerminalTransaction(t *testing.T) {
 			}
 			requireTerminalOnce(t, state.events)
 		})
+	}
+}
+
+// requireRunsWait checks that an open fence transaction ends a manual run and
+// that the timer skips the round without an audit.
+func requireRunsWait(t *testing.T, run Coordinator, release releaseStub, state *trial) {
+	t.Helper()
+	if err := run.Apply(t.Context(), release, false); !errors.Is(err, ErrInProgress) {
+		t.Fatalf("manual run over an open fence transaction: %v", err)
+	}
+	if err := run.Apply(t.Context(), release, true); err != nil || len(state.events) != 1 {
+		t.Fatalf("timer run over an open fence transaction: %v %v", err, state.trail())
 	}
 }
 
@@ -937,8 +945,7 @@ func (h *settleFails) Save(j Journal) error {
 }
 
 // R6DRO-001: a lock-keeping terminal event stays single when the run dies
-// after its commit, when the recovering run dies too, and while settling the
-// journal keeps failing.
+// after its commit and when the recovering run dies too.
 func TestUPF11LockedTerminalOnce(t *testing.T) {
 	t.Run("rollback-below-minimum", func(t *testing.T) {
 		run, release, state, _ := testCoordinator()
@@ -968,26 +975,29 @@ func TestUPF11LockedTerminalOnce(t *testing.T) {
 			t.Fatalf("second recovery: %v %v", err, state.trail())
 		}
 	})
-	t.Run("settle-keeps-failing", func(t *testing.T) {
-		run, release, state, _ := testCoordinator()
-		host := &settleFails{trial: state}
-		run.Host = host
-		state.failure = "expand"
-		if err := run.Apply(t.Context(), release, false); !errors.Is(err, errInjected) {
-			t.Fatalf("partial expand: %v", err)
+}
+
+// R6DRO-001: a lock-keeping terminal event stays single while settling the
+// journal keeps failing.
+func TestUPF11SettleKeepsFailing(t *testing.T) {
+	run, release, state, _ := testCoordinator()
+	host := &settleFails{trial: state}
+	run.Host = host
+	state.failure = "expand"
+	if err := run.Apply(t.Context(), release, false); !errors.Is(err, errInjected) {
+		t.Fatalf("partial expand: %v", err)
+	}
+	host.failures, state.broken = 3, "activate:"+priorVersion
+	for range 3 {
+		if err := run.Revert(t.Context(), release); !errors.Is(err, errInjected) {
+			t.Fatalf("revert while settling fails: %v", err)
 		}
-		host.failures, state.broken = 3, "activate:"+priorVersion
-		for range 3 {
-			if err := run.Revert(t.Context(), release); !errors.Is(err, errInjected) {
-				t.Fatalf("revert while settling fails: %v", err)
-			}
-		}
-		if err := run.Revert(t.Context(), release); !errors.Is(err, ErrLocked) ||
-			!reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:failed@expand", "#2:started@revert", "#2:failed@revert"}) {
-			t.Fatalf("revert after settling: %v %v", err, state.trail())
-		}
-		requireTerminalOnce(t, state.events)
-	})
+	}
+	if err := run.Revert(t.Context(), release); !errors.Is(err, ErrLocked) ||
+		!reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:failed@expand", "#2:started@revert", "#2:failed@revert"}) {
+		t.Fatalf("revert after settling: %v %v", err, state.trail())
+	}
+	requireTerminalOnce(t, state.events)
 }
 
 // R6DRO-004: a resumed revert that the restore lock refuses leaves no

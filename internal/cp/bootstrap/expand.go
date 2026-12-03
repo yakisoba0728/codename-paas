@@ -87,7 +87,7 @@ func ExpandSchema(ctx context.Context, dsn, goose string) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer lock.Close(ctx)
 	if err := checkSchema(ctx, lock, versions, false); err != nil {
 		return err
 	}

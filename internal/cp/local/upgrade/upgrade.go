@@ -172,6 +172,11 @@ func (c Coordinator) Apply(ctx context.Context, view ReleaseView, automatic bool
 			return err
 		}
 	}
+	return c.install(ctx, view, j, automatic)
+}
+
+// install moves the installation to the signed latest release when it is newer.
+func (c Coordinator) install(ctx context.Context, view ReleaseView, j Journal, automatic bool) error {
 	latest := view.Latest()
 	active, err := c.Host.ActiveDigest()
 	if err != nil {
@@ -411,7 +416,7 @@ func (c Coordinator) commit(ctx context.Context, j Journal, recorded Transaction
 	case TransactionCommitted:
 	case TransactionForgotten:
 		err = fmt.Errorf("%w: terminal event of attempt %s", ErrForgotten, a.ID)
-	default:
+	case TransactionAborted, TransactionInProgress:
 		event := Audit{ID: a.ID, Action: a.Outcome.Action, Version: a.Target.Version, Stage: a.Outcome.Stage}
 		if err := c.Fence.Finish(ctx, event, a.Outcome.Lock, func(xact uint64) error {
 			j.Attempt.FinishXact = xact
@@ -469,8 +474,9 @@ func (c Coordinator) recover(ctx context.Context, view ReleaseView) (Journal, bo
 		return Journal{}, false, err
 	}
 	a := &j.Attempt
+	starting := a.Outcome.Action == "" && a.Stage == stageBegin
 	recorded := a.FinishXact
-	if a.Outcome.Action == "" && a.Stage == stageBegin {
+	if starting {
 		recorded = a.BeginXact
 	}
 	// An open fence transaction holds the installation lock that Locked takes.
@@ -482,18 +488,12 @@ func (c Coordinator) recover(ctx context.Context, view ReleaseView) (Journal, bo
 	if err != nil || a.ID == (work.ID{}) {
 		return j, locked, err
 	}
+	if starting && status != TransactionCommitted {
+		err = c.drop(&j, status)
+		return j, locked, err
+	}
 	var cause error
 	if a.Outcome.Action == "" {
-		if a.Stage == stageBegin {
-			if status != TransactionCommitted {
-				// Without a committed start, a terminal event would have no start.
-				if status == TransactionForgotten {
-					cause = fmt.Errorf("%w: start of attempt %s", ErrForgotten, a.ID)
-				}
-				j.Attempt = Attempt{}
-				return j, locked, errors.Join(ErrInterrupted, cause, c.Host.Save(j))
-			}
-		}
 		switch a.Stage {
 		case stageBegin:
 			a.Outcome = Outcome{Action: Failed, Stage: a.Stage, Lock: a.Resume}
@@ -520,6 +520,17 @@ func (c Coordinator) recover(ctx context.Context, view ReleaseView) (Journal, bo
 		closed = errors.Join(closed, ErrLocked)
 	}
 	return j, a.Outcome.Lock, errors.Join(closed, cause)
+}
+
+// drop forgets an attempt whose start did not commit, since a terminal event
+// would have no start.
+func (c Coordinator) drop(j *Journal, status TransactionStatus) error {
+	var forgotten error
+	if status == TransactionForgotten {
+		forgotten = fmt.Errorf("%w: start of attempt %s", ErrForgotten, j.Attempt.ID)
+	}
+	j.Attempt = Attempt{}
+	return errors.Join(ErrInterrupted, forgotten, c.Host.Save(*j))
 }
 
 // recoverBinary finishes a crash after the binary may have changed: an

@@ -31,7 +31,7 @@ func LockMigrations(ctx context.Context, dsn string) (*Migrations, error) {
 	}
 	var locked bool
 	if err := m.conn.QueryRow(ctx, "SELECT pg_try_advisory_lock(hashtextextended('codename.migrations', 0))").Scan(&locked); err != nil || !locked {
-		m.Close()
+		m.Close(ctx)
 		if err != nil {
 			return nil, databaseError("could not take the migration executor lock", err)
 		}
@@ -68,11 +68,11 @@ WHERE version_id > 0 AND is_applied GROUP BY version_id`)
 
 // Close ends the migrator session, which also releases the executor lock
 // after a failure or cancellation.
-func (m *Migrations) Close() {
+func (m *Migrations) Close(ctx context.Context) {
 	if m.conn != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), rollbackBudget)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackBudget)
 		defer cancel()
-		_ = m.conn.Hijack().Close(ctx)
+		_ = m.conn.Hijack().Close(cleanup)
 	}
 	m.store.Close()
 }

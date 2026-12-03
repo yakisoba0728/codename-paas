@@ -90,8 +90,8 @@ func fakeHook(root string, args []string) int {
 	}
 	step := strings.Join(args, " ")
 	if swap, _ := readIn(root, "swap"); string(swap) == step {
+		raw, err := readIn(root, filepath.Join("state", "candidate"))
 		candidate := filepath.Join(root, "state", "candidate")
-		raw, err := os.ReadFile(candidate)
 		if err != nil || os.Remove(candidate) != nil || os.WriteFile(candidate, append(raw, '!'), 0o500) != nil {
 			return 4
 		}
@@ -474,6 +474,16 @@ func fixture(t *testing.T, exe string) string {
 	return dir
 }
 
+// instruct leaves instruction files for the fake hook and candidate in the fixture root.
+func instruct(t *testing.T, dir string, instructions map[string]string) {
+	t.Helper()
+	for name, content := range instructions {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func lines(t *testing.T, dir, name string) []string {
 	t.Helper()
 	raw, err := readIn(dir, name)
@@ -517,9 +527,7 @@ func TestUPF11SystemHost(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(dir, "state", "candidate")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("staged candidate outlived expand: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "fail"), []byte("backup "+nextVersion), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	instruct(t, dir, map[string]string{"fail": "backup " + nextVersion})
 	if err := host.Step(ctx, "backup", nextVersion); !errors.Is(err, execargv.ErrRun) {
 		t.Fatalf("failed hook: %v", err)
 	}
@@ -552,11 +560,7 @@ func TestUPF11CandidateExpand(t *testing.T) {
 	expand := func(t *testing.T, ctx context.Context, instructions map[string]string, waiting io.Writer, retry time.Duration) (string, error) {
 		t.Helper()
 		dir := fixture(t, exe)
-		for name, content := range instructions {
-			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
+		instruct(t, dir, instructions)
 		host := fixtureHost(dir)
 		host.waiting, host.retry = waiting, retry
 		if err := host.Stage(candidate); err != nil {
@@ -596,9 +600,7 @@ func TestUPF11CandidateExpand(t *testing.T) {
 	})
 	t.Run("swapped-before-expand", func(t *testing.T) {
 		dir := fixture(t, exe)
-		if err := os.WriteFile(filepath.Join(dir, "swap"), []byte("backup "+nextVersion), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		instruct(t, dir, map[string]string{"swap": "backup " + nextVersion})
 		until := time.Now().Add(72 * time.Hour)
 		run := Coordinator{
 			Host: fixtureHost(dir), Now: time.Now,
@@ -808,9 +810,7 @@ func TestUPF11ProgressFile(t *testing.T) {
 }
 
 // R6DV-011: the hook sees the run as live from the fence start to the health
-// check. A partial expand failure removes the file with the hold kept, and a
-// killed run's file stops counting five minutes after its last refresh or at
-// a reboot, until the next run closes the attempt.
+// check, and a partial expand failure removes the file with the hold kept.
 func TestUPF11ProgressRuns(t *testing.T) {
 	exe := testExecutable(t)
 	until := time.Now().Add(72 * time.Hour)
@@ -823,20 +823,23 @@ func TestUPF11ProgressRuns(t *testing.T) {
 		t.Fatalf("progress seen by the hook\n got %q\nwant %q", got, want)
 	}
 	failed := fixture(t, exe)
-	if err := os.WriteFile(filepath.Join(failed, "fail"), []byte("expand "+nextVersion), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	instruct(t, failed, map[string]string{"fail": "expand " + nextVersion})
 	if got := runDriver(t, exe, failed, "apply", "", until); !strings.HasPrefix(got, "error: ") {
 		t.Fatalf("partial expand failure: %s", got)
 	}
 	if state := inspect(t, failed); !state.locked || state.open || state.progress {
 		t.Fatalf("partial expand failure: %+v", state)
 	}
+}
+
+// R6DV-011: a killed run's progress file stops counting five minutes after
+// its last refresh or at a reboot, until the next run closes the attempt.
+func TestUPF11ProgressKilledRuns(t *testing.T) {
+	exe := testExecutable(t)
+	until := time.Now().Add(72 * time.Hour)
 	for _, reboot := range []bool{false, true} {
 		killed := fixture(t, exe)
-		if err := os.WriteFile(filepath.Join(killed, "kill"), []byte("expand "+nextVersion), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		instruct(t, killed, map[string]string{"kill": "expand " + nextVersion})
 		if got := runDriver(t, exe, killed, "apply", "", until); got != "killed" {
 			t.Fatalf("the crash point was not reached: %s", got)
 		}
@@ -900,13 +903,10 @@ func TestUPF11DatabaseFence(t *testing.T) {
 	if err := fence.Finish(ctx, revert, false, durable); !errors.Is(err, ports.ErrUpgradeFence) {
 		t.Fatalf("finish without a hold: %v", err)
 	}
-	for xact := range uint64(6) {
-		want := TransactionCommitted
-		if xact == 2 || xact == 5 {
-			want = TransactionAborted
-		}
-		if status, err := fence.Transaction(ctx, xact+1); err != nil || status != want || (want == TransactionCommitted) != slices.Contains(xacts, xact+1) {
-			t.Fatalf("transaction %d: %q %v; recorded %v", xact+1, status, err, xacts)
+	for i, want := range []TransactionStatus{TransactionCommitted, TransactionCommitted, TransactionAborted, TransactionCommitted, TransactionCommitted, TransactionAborted} {
+		xact := uint64(i) + 1
+		if status, err := fence.Transaction(ctx, xact); err != nil || status != want || (want == TransactionCommitted) != slices.Contains(xacts, xact) {
+			t.Fatalf("transaction %d: %q %v; recorded %v", xact, status, err, xacts)
 		}
 	}
 	if err := fence.Reject(ctx, event); err != nil {
@@ -1046,11 +1046,7 @@ type sigkill struct {
 
 func (scenario sigkill) check(t *testing.T, exe string, until time.Time) {
 	dir := fixture(t, exe)
-	for name, content := range map[string]string{"kill": scenario.hookKill, "fail": scenario.fail} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	instruct(t, dir, map[string]string{"kill": scenario.hookKill, "fail": scenario.fail})
 	if crash := runDriver(t, exe, dir, "apply", scenario.kill, until); crash != "killed" {
 		t.Fatalf("the crash point was not reached: %s", crash)
 	}

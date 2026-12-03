@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"errors"
-	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -55,32 +54,12 @@ func TestUPF11WriteHoldAllowlist(t *testing.T) {
 		role            Role
 		call            func(*identityRows) error
 	}{
-		"CreateOwner": {true, false, API, func(r *identityRows) error { return r.CreateOwner(ctx, identity.User{}, nil) }},
-		"UpdateUser": {true, false, API, func(r *identityRows) error {
-			user, err := r.User(ctx, model.SubjectID(workID(subjectA)))
-			if err != nil {
-				return err
-			}
-			user.LastTOTPStep++
-			if err := r.UpdateUser(ctx, user); err != nil {
-				return fmt.Errorf("recording a used TOTP step: %v", err)
-			}
-			user.LastTOTPStep++
-			var refusal error
-			for field, change := range map[string]func(*identity.User){
-				"credential generation": func(u *identity.User) { u.CredentialGeneration++ },
-				"disabled":              func(u *identity.User) { u.Disabled = true },
-				"password":              func(u *identity.User) { u.PasswordPHC += "-changed" },
-			} {
-				changed := user
-				change(&changed)
-				if refusal = r.UpdateUser(ctx, changed); !errors.Is(refusal, ErrUpgradeFence) {
-					return fmt.Errorf("TOTP step with a %s change: %v", field, refusal)
-				}
-			}
-			return refusal
-		}},
-		"ReplaceBootstrapToken": {true, false, Recovery, func(r *identityRows) error { return r.ReplaceBootstrapToken(ctx, identity.BootstrapToken{}) }},
+		"CreateOwner":                      {true, false, API, func(r *identityRows) error { return r.CreateOwner(ctx, identity.User{}, nil) }},
+		"UpdateUser":                       {false, false, API, raiseTOTPStep(ctx, func(*identity.User) {})},
+		"UpdateUser/credential generation": {true, false, API, raiseTOTPStep(ctx, func(u *identity.User) { u.CredentialGeneration++ })},
+		"UpdateUser/disabled":              {true, false, API, raiseTOTPStep(ctx, func(u *identity.User) { u.Disabled = true })},
+		"UpdateUser/password":              {true, false, API, raiseTOTPStep(ctx, func(u *identity.User) { u.PasswordPHC += "-changed" })},
+		"ReplaceBootstrapToken":            {true, false, Recovery, func(r *identityRows) error { return r.ReplaceBootstrapToken(ctx, identity.BootstrapToken{}) }},
 		"ConsumeBootstrapToken": {true, false, API, func(r *identityRows) error {
 			_, err := r.ConsumeBootstrapToken(ctx, work.Digest{}, now)
 			return err
@@ -134,6 +113,19 @@ func TestUPF11WriteHoldAllowlist(t *testing.T) {
 	err = api.InTenantTx(ctx, scopeA, ports.ReadWrite, func(context.Context, ports.TenantTx) error { called = true; return nil })
 	if !errors.Is(err, ErrUpgradeFence) || called {
 		t.Fatalf("tenant write under the upgrade hold: %v", err)
+	}
+}
+
+// raiseTOTPStep records a used TOTP step of the fixture user together with change.
+func raiseTOTPStep(ctx context.Context, change func(*identity.User)) func(*identityRows) error {
+	return func(r *identityRows) error {
+		user, err := r.User(ctx, model.SubjectID(workID(subjectA)))
+		if err != nil {
+			return err
+		}
+		user.LastTOTPStep++
+		change(&user)
+		return r.UpdateUser(ctx, user)
 	}
 }
 
