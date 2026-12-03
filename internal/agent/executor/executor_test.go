@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
@@ -115,4 +116,21 @@ func fixtureEnvelope(t *testing.T) (*workcodec.Hello, *workcodec.HelloResult, *w
 	}
 	w.WorkDigest = digest[:]
 	return h, cp, w
+}
+
+func TestRuntimeWorkBindingRequiresSignature(t *testing.T) {
+	_, _, wire := fixtureEnvelope(t)
+	id, err := work.ParseID(wire.TargetId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := runtime.TargetRef{Kind: work.RuntimeDocker, TargetID: id, AgentID: id}
+	denied := func(context.Context, string, []byte, []byte) error { return errDenied }
+	if _, err := verifyRuntimeWork(t.Context(), wire, target, id, wire.TargetKind, wire.Role, denied); !errors.Is(err, workcodec.ErrWorkDenied) {
+		t.Fatalf("rejected signature was accepted: %v", err)
+	}
+	accepted := func(context.Context, string, []byte, []byte) error { return nil }
+	if _, err := verifyRuntimeWork(t.Context(), wire, target, id, wire.TargetKind, wire.Role, accepted); err != nil {
+		t.Fatalf("verified work refused: %v", err)
+	}
 }

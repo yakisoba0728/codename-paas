@@ -17,6 +17,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: org list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: org_list
@@ -61,6 +62,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: org show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: org_show
@@ -108,6 +110,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: project list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: project_list
@@ -155,6 +158,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: project show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: project_show
@@ -203,6 +207,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: env list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: env_list
@@ -252,6 +257,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: env show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: env_show
@@ -300,6 +306,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: project create
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: project_create
@@ -358,6 +365,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: env create
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: env_create
@@ -417,6 +425,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: env ai-policy
+        flow: plan-apply
       x-codename-mcp:
         exposure: excluded
         reason: 사람 전용 정책 변경
@@ -471,6 +480,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: server list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: server_list
@@ -524,6 +534,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: server show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: server_show
@@ -574,6 +585,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: cluster list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: cluster_list
@@ -624,6 +636,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: cluster show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: cluster_show
@@ -674,6 +687,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: agent list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: agent_list
@@ -723,6 +737,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: agent show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: agent_show
@@ -771,6 +786,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: target list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: target_list
@@ -820,6 +836,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: target show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: target_show
@@ -868,6 +885,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: placement-group list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: placement_group_list
@@ -917,6 +935,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: placement-group show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: placement_group_show
@@ -967,6 +986,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: assignment list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: assignment_list
@@ -1019,6 +1039,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: assignment show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: assignment_show
@@ -1069,6 +1090,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: placement explain
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: placement_explain
@@ -1127,6 +1149,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: placement-group set
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: placement_group_set
@@ -1186,6 +1209,11 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: server add
+        flow: plan-apply
+        then:
+        - issueTailnetJoin
+        flags:
+          body.spec.network.provider: --network
       x-codename-mcp:
         exposure: tool
         name: server_add
@@ -1247,6 +1275,9 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: server edit
+        flow: plan-apply
+        flags:
+          body.spec.network.provider: --network
       x-codename-mcp:
         exposure: tool
         name: server_edit
@@ -1306,6 +1337,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: server remove
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: server_remove
@@ -1363,6 +1395,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: cluster connect
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: cluster_connect
@@ -1422,6 +1455,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: cluster verify
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: cluster_verify
@@ -1435,6 +1469,13 @@ paths:
       security:
       - HumanBearer: []
       - AutomationBearer: []
+      description: >-
+        Kubernetes 1.30 이상과 admissionregistration.k8s.io/v1의 validatingadmissionpolicies 자원을 확인한다.
+        Deployment·Service VAP와 바인딩의 Fail·Deny·환경 네임스페이스 선택, 커넥터 SelfSubjectAccessReview의
+        VAP·바인딩·네임스페이스 변경 권한 0, 커넥터 신원의 금지 Deployment(다른 SA)와 금지 Service(externalIPs)
+        서버 dry-run 거부를 확인한다. Gateway 프로필은 승인한 gatewayListener와 커넥터 설정의 일치,
+        해당 listener의 존재, HTTPS 프로토콜, TLS Terminate(생략 시 기본값), 인증서 참조, ResolvedRefs,
+        환경 네임스페이스 허용과 위임 호스트도 확인한다. 전제 실패 시 조회만 가능하고 배포는 E-RUN-002로 차단된다.
       parameters:
       - $ref: '#/components/parameters/AcceptLanguage'
       requestBody:
@@ -1479,6 +1520,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: enrollment list
+        flow: read
       x-codename-mcp:
         exposure: excluded
         reason: 노드 신뢰 결정은 사람 전용
@@ -1524,6 +1566,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: enrollment show
+        flow: read
       x-codename-mcp:
         exposure: excluded
         reason: 노드 신뢰 결정은 사람 전용
@@ -1570,6 +1613,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: enrollment approve
+        flow: direct
       x-codename-mcp:
         exposure: excluded
         reason: 사람의 키 지문 확인
@@ -1631,6 +1675,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: server add --network tailscale
+        flow: direct
       x-codename-mcp:
         exposure: excluded
         reason: 가입 자격의 제한 전달은 사람 전용
@@ -1696,6 +1741,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: build-pool list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: build_pool_list
@@ -1744,6 +1790,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: build-pool show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: build_pool_show
@@ -1792,6 +1839,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: build-pool set
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: build_pool_set
@@ -1852,6 +1900,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: artifact list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: artifact_list
@@ -1903,6 +1952,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: artifact show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: artifact_show
@@ -1954,6 +2004,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: artifact submit
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: artifact_submit
@@ -2014,6 +2065,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: app list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: app_list
@@ -2069,6 +2121,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: app status
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: app_status
@@ -2124,6 +2177,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: spec validate
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: spec_validate
@@ -2183,6 +2237,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: spec diff
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: spec_diff
@@ -2243,6 +2298,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: spec apply
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: spec_apply
@@ -2309,6 +2365,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: spec export
+        flow: read
         aliases:
         - export
       x-codename-mcp:
@@ -2358,6 +2415,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: import bundle
+        flow: plan-apply
         aliases:
         - import
       x-codename-mcp:
@@ -2566,6 +2624,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: app scale
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: app_scale
@@ -2624,10 +2683,11 @@ paths:
     - $ref: '#/components/parameters/AppId'
     post:
       operationId: planAppDelete
-      summary: 앱과 소유 라우트 삭제의 영향과 보존할 상태를 계획한다.
+      summary: 앱 보관과 소유 라우트 회수의 영향을 계획한다. 승인된 소유 DNS를 정리한 뒤 라우트·호스트 예약을 해제한다. 이름·볼륨·이력은 보존한다.
       x-stability: alpha
       x-codename-cli:
         command: app delete
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: app_delete
@@ -2688,6 +2748,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: app logs
+        flow: stream
         aliases:
         - logs
       x-codename-mcp:
@@ -2761,6 +2822,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: revision list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: revision_list
@@ -2812,6 +2874,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: revision show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: revision_show
@@ -2863,6 +2926,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: release list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: release_list
@@ -2914,6 +2978,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: release show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: release_show
@@ -2965,6 +3030,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: release rollback
+        flow: plan-apply
         aliases:
         - rollback
       x-codename-mcp:
@@ -3023,6 +3089,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: operation list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: operation_list
@@ -3077,6 +3144,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: operation show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: operation_show
@@ -3150,6 +3218,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: operation wait
+        flow: stream
       x-codename-mcp:
         exposure: excluded
         reason: MCP는 operation_show와 제한 app_logs를 사용
@@ -3205,6 +3274,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: operation cancel
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: operation_cancel
@@ -3319,6 +3389,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: event list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: event_list
@@ -3372,6 +3443,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: plan show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: plan_show
@@ -3430,6 +3502,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: plan apply
+        flow: direct
       x-codename-mcp:
         exposure: tool
         name: plan_apply
@@ -3503,6 +3576,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: approval list
+        flow: read
       x-codename-mcp:
         exposure: excluded
         reason: 사람 전용 승인함
@@ -3548,6 +3622,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: approval show
+        flow: read
       x-codename-mcp:
         exposure: excluded
         reason: 사람 전용 승인함
@@ -3594,6 +3669,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: approval approve
+        flow: direct
       x-codename-mcp:
         exposure: excluded
         reason: 사람 MFA 결정
@@ -3660,6 +3736,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: approval deny
+        flow: direct
       x-codename-mcp:
         exposure: excluded
         reason: 사람 MFA 결정
@@ -3789,6 +3866,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: route list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: route_list
@@ -3844,6 +3922,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: route show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: route_show
@@ -3892,10 +3971,12 @@ paths:
     - $ref: '#/components/parameters/EnvironmentId'
     post:
       operationId: planRouteSet
-      summary: 호스트·TLS 종단·노출 방식·DNS 레코드 변경을 계획한다.
+      summary: 호스트·TLS 종단·노출 방식·DNS 변경을 계획한다. 첫 수동 DNS 결속은 TXT 이름·값·만료를 반환한다. Docker 에지와 터널 사이의 전환은 새 경로 준비, DNS 교체·검증,
+        이전 경로 철거 순서로 적용한다.
       x-stability: alpha
       x-codename-cli:
         command: route set
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: route_set
@@ -3960,10 +4041,11 @@ paths:
     - $ref: '#/components/parameters/RouteId'
     post:
       operationId: planRouteDelete
-      summary: 라우트와 소유 DNS 레코드의 정리를 계획한다.
+      summary: 라우트의 삭제 의사를 먼저 기록한다. 승인된 원격 소유 레코드와 진입점을 정리한 뒤 같은 Operation으로 라우트와 호스트 예약을 해제한다.
       x-stability: alpha
       x-codename-cli:
         command: route delete
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: route_delete
@@ -4025,6 +4107,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: route verify
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: route_verify
@@ -4088,6 +4171,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: provider-account list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: provider_account_list
@@ -4138,6 +4222,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: provider-account show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: provider_account_show
@@ -4188,6 +4273,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: provider-account connect
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: provider_account_connect
@@ -4248,6 +4334,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: provider-account verify
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: provider_account_verify
@@ -4311,6 +4398,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: tunnel list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: tunnel_list
@@ -4360,6 +4448,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: tunnel show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: tunnel_show
@@ -4408,6 +4497,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: tunnel connect
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: tunnel_connect
@@ -4466,6 +4556,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: tunnel rotate
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: tunnel_rotate
@@ -4520,10 +4611,11 @@ paths:
     - $ref: '#/components/parameters/TunnelId'
     post:
       operationId: planTunnelDelete
-      summary: 터널과 소유 DNS 항목의 정리를 계획한다.
+      summary: 터널 삭제 의사를 기록하고 승인된 라우트와 소유 커넥터를 정리한다. 같은 Operation의 마무리 후 해당 배치 그룹에 새 터널을 만들 수 있다.
       x-stability: alpha
       x-codename-cli:
         command: tunnel delete
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: tunnel_delete
@@ -4582,6 +4674,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: secret list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: secret_list
@@ -4632,6 +4725,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: secret show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: secret_show
@@ -4681,6 +4775,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: secret bind
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: secret_bind
@@ -4740,6 +4835,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: secret revoke
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: secret_revoke
@@ -4797,6 +4893,9 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: secret set
+        flow: plan-apply
+        flags:
+          body.value: --from-stdin
       x-codename-mcp:
         exposure: tool
         name: secret_set
@@ -4858,6 +4957,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: volume-claim list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: volume_claim_list
@@ -4908,6 +5008,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: volume-claim show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: volume_claim_show
@@ -4954,6 +5055,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: backup-policy list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: backup_policy_list
@@ -5000,6 +5102,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: backup-policy show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: backup_policy_show
@@ -5047,6 +5150,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: backup list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: backup_list
@@ -5093,6 +5197,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: backup show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: backup_show
@@ -5140,6 +5245,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: backup-destination list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: backup_destination_list
@@ -5185,6 +5291,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: backup-destination show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: backup_destination_show
@@ -5231,6 +5338,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: backup-destination set
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: backup_destination_set
@@ -5286,6 +5394,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: backup-destination verify
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: backup_destination_verify
@@ -5345,6 +5454,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: backup-policy set
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: backup_policy_set
@@ -5399,6 +5509,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: backup create
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: backup_create
@@ -5455,6 +5566,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: backup verify
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: backup_verify
@@ -5513,6 +5625,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: source list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: source_list
@@ -5562,6 +5675,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: source show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: source_show
@@ -5611,6 +5725,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: source connect
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: source_connect
@@ -5669,6 +5784,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: registry list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: registry_list
@@ -5717,6 +5833,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: registry show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: registry_show
@@ -5765,6 +5882,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: registry set
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: registry_set
@@ -5823,6 +5941,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: notification list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: notification_list
@@ -5872,6 +5991,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: notification show
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: notification_show
@@ -5921,6 +6041,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: notification set
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: notification_set
@@ -5980,6 +6101,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: notification test
+        flow: plan-apply
       x-codename-mcp:
         exposure: tool
         name: notification_test
@@ -6038,6 +6160,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: audit list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: audit_list
@@ -6085,6 +6208,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: status
+        flow: read
       x-codename-mcp:
         exposure: excluded
         reason: 관리 접속과 사람 세션 확인
@@ -6127,6 +6251,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: codename-server status
+        flow: read
         transport: unix
       x-codename-mcp:
         exposure: excluded
@@ -6169,6 +6294,9 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: codename-server init
+        flow: direct
+        then:
+        - bootstrapComplete
         transport: unix
       x-codename-mcp:
         exposure: excluded
@@ -6231,6 +6359,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: codename-server init
+        flow: direct
         transport: unix
       x-codename-mcp:
         exposure: excluded
@@ -6293,6 +6422,9 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: auth login
+        flow: direct
+        then:
+        - finishLogin
         aliases:
         - login
       x-codename-mcp:
@@ -6348,6 +6480,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: auth login
+        flow: direct
       x-codename-mcp:
         exposure: excluded
         reason: 사람 세션 인증 전용
@@ -6401,6 +6534,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: auth reauth
+        flow: direct
       x-codename-mcp:
         exposure: excluded
         reason: 사람 세션 인증 전용
@@ -6455,6 +6589,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: auth logout
+        flow: direct
       x-codename-mcp:
         exposure: excluded
         reason: 사람 세션 인증 전용
@@ -6502,6 +6637,9 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: auth reauth
+        flow: direct
+        then:
+        - finishStepUp
       x-codename-mcp:
         exposure: excluded
         reason: 사람 세션에서 동작별 TOTP 증명을 수령한다
@@ -6561,6 +6699,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: auth reauth
+        flow: direct
       x-codename-mcp:
         exposure: excluded
         reason: 사람 세션에서 동작별 TOTP 증명을 수령한다
@@ -6620,6 +6759,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: auth status
+        flow: read
       x-codename-mcp:
         exposure: excluded
         reason: 사람 세션 조회
@@ -6662,6 +6802,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: token list
+        flow: read
       x-codename-mcp:
         exposure: excluded
         reason: 사람 전용 토큰 관리
@@ -6703,6 +6844,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: token create
+        flow: direct
       x-codename-mcp:
         exposure: excluded
         reason: 사람 MFA가 필요한 목적별 토큰 발급
@@ -6768,6 +6910,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: token revoke
+        flow: direct
       x-codename-mcp:
         exposure: excluded
         reason: 사람 전용 토큰 관리
@@ -6826,6 +6969,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: ai disable
+        flow: direct
       x-codename-mcp:
         exposure: excluded
         reason: 조직 운영자의 쓰기 정책 제어
@@ -6882,6 +7026,7 @@ paths:
       x-stability: alpha
       x-codename-cli:
         command: ai enable
+        flow: direct
       x-codename-mcp:
         exposure: excluded
         reason: 조직 운영자의 쓰기 정책 제어
@@ -9227,6 +9372,7 @@ components:
           type: string
           pattern: ^/
           maxLength: 512
+          description: 정규 절대 경로인 관리 볼륨 마운트. 시스템·진입 래퍼·중첩 경로는 서버 및 노드 검증에서 거부한다.
         readOnly:
           type: boolean
     ApplicationService:
@@ -9872,6 +10018,23 @@ components:
           $ref: '#/components/schemas/UID'
         environment:
           $ref: '#/components/schemas/UID'
+    RouteOwnershipChallenge:
+      type: object
+      additionalProperties: false
+      required:
+      - txtName
+      - txtValue
+      - expiresAt
+      properties:
+        txtName:
+          type: string
+          pattern: ^_codename-verify\.[a-z0-9.-]+$
+          maxLength: 253
+        txtValue:
+          type: string
+          pattern: ^[A-Z2-7]{26,}$
+        expiresAt:
+          $ref: '#/components/schemas/Timestamp'
     PlanDifference:
       type: object
       additionalProperties: false
@@ -9981,6 +10144,28 @@ components:
           maxItems: 3
         operationRef:
           $ref: '#/components/schemas/UID'
+        ownershipChallenge:
+          $ref: '#/components/schemas/RouteOwnershipChallenge'
+          readOnly: true
+          description: 수동 DNS 호스트의 첫 결속에만 사용하는 7일 대기 TXT. 이름을 예약하지 않는다.
+        subjectName:
+          $ref: '#/components/schemas/Name'
+          readOnly: true
+          description: 파괴적 계획의 대상 이름 스냅숏. 계획 digest에 결속되며 CLI의 --confirm 비교에 쓴다.
+      allOf:
+      - if:
+          required:
+          - risk
+          properties:
+            risk:
+              const: destructive
+          additionalProperties: true
+        then:
+          properties:
+            subjectName: {}
+          required:
+          - subjectName
+          additionalProperties: true
     ChangePlan:
       type: object
       additionalProperties: false
@@ -10205,6 +10390,50 @@ components:
             $ref: '#/components/schemas/DNSRecordObservation'
           minItems: 0
           maxItems: 32
+        pendingChange:
+          type: string
+          enum:
+          - delete
+          - dns-change
+          - exposure-change
+          readOnly: true
+        pendingOperationRef:
+          $ref: '#/components/schemas/UID'
+          readOnly: true
+        pendingExposure:
+          $ref: '#/components/schemas/RouteExposure'
+          readOnly: true
+          description: 승인 Operation에서 준비하는 새 경로. 전환이 끝날 때까지 spec.exposure는 이전 경로다.
+        ownershipChallenge:
+          $ref: '#/components/schemas/RouteOwnershipChallenge'
+          readOnly: true
+          description: 해당 라우트의 첫 수동 DNS 호스트 결속을 기다리는 경우에만 있다.
+      dependentRequired:
+        pendingChange:
+        - pendingOperationRef
+        pendingOperationRef:
+        - pendingChange
+        pendingExposure:
+        - pendingChange
+        - pendingOperationRef
+      allOf:
+      - if:
+          required:
+          - pendingChange
+          properties:
+            pendingChange:
+              const: exposure-change
+          additionalProperties: true
+        then:
+          properties:
+            pendingExposure: {}
+          required:
+          - pendingExposure
+          additionalProperties: true
+        else:
+          properties:
+            pendingExposure: false
+          additionalProperties: true
     Route:
       type: object
       additionalProperties: false
@@ -10383,6 +10612,7 @@ components:
           - Disconnected
           - Rotating
           - Deleting
+          - Deleted
           - Failed
         observedGeneration:
           type: integer
@@ -10401,6 +10631,9 @@ components:
           maximum: 25
         lastCheckedAt:
           $ref: '#/components/schemas/Timestamp'
+        deleteOperationRef:
+          $ref: '#/components/schemas/UID'
+          readOnly: true
     Tunnel:
       type: object
       additionalProperties: false
@@ -10801,6 +11034,7 @@ components:
       - namespace
       - gatewayName
       - gatewayNamespace
+      - gatewayListener
       - baseGeneration
       properties:
         name:
@@ -10817,6 +11051,12 @@ components:
           $ref: '#/components/schemas/Name'
         gatewayNamespace:
           $ref: '#/components/schemas/Name'
+        gatewayListener:
+          type: string
+          minLength: 1
+          maxLength: 253
+          pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+          description: 승인한 HTTPS listener 이름(Gateway API SectionName). HTTPRoute parentRefs의 sectionName에 넣는다.
         baseGeneration:
           type: integer
           minimum: 0
@@ -11184,6 +11424,8 @@ components:
           $ref: '#/components/schemas/Name'
         placementRef:
           $ref: '#/components/schemas/UID'
+      description: 서비스와 배치를 생략하면 복제본이 있는 모든 배치의 활성 리비전을 선택한다. 계획에는 대상별 교체 방식·중단 이유·여분 자원·순번 변화를 표시한다. 무중단은 safe, 중단이
+        있으면 change다.
     ScalePlan:
       type: object
       additionalProperties: false
@@ -12107,6 +12349,32 @@ components:
           format: password
           minLength: 43
           maxLength: 128
+    RecoveryStatus:
+      type: object
+      additionalProperties: false
+      required:
+      - cause
+      - stage
+      - emergency
+      properties:
+        cause:
+          type: string
+          enum:
+          - restore
+          - cp-history-regressed
+        stage:
+          type: string
+          enum:
+          - awaiting-checkpoint
+          - checkpoint-unavailable
+          - awaiting-fence
+          - awaiting-administrator
+          - awaiting-nodes
+          - awaiting-providers
+          - awaiting-unlock
+          - unlocked
+        emergency:
+          type: boolean
     AccessStatus:
       type: object
       additionalProperties: false
@@ -12172,6 +12440,17 @@ components:
           type: boolean
         upgradeFailureLocked:
           type: boolean
+        writeLockReason:
+          type: string
+          enum:
+          - restore
+          - upgrade-failed
+          - cp-history-regressed
+          readOnly: true
+        recovery:
+          $ref: '#/components/schemas/RecoveryStatus'
+          readOnly: true
+          description: 기록된 설치 복구의 원인·단계·비상 여부.
     OnboardingStatus:
       type: object
       additionalProperties: false
@@ -13000,6 +13279,7 @@ components:
           minLength: 1
           maxLength: 65536
           writeOnly: true
+          description: 길이 0은 E-REQ-006이다. 빈 환경 값은 일반 EnvValue로 지정하고 시크릿은 참조를 제거하거나 planSecretRevoke로 폐기한다.
         projectRef:
           $ref: '#/components/schemas/UID'
         environmentRef:

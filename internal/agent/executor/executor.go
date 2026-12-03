@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
@@ -105,4 +106,32 @@ func recordResult(result *workcodec.Receipt, report runtime.Receipt, err error) 
 	if report.Resource.ID != (runtime.ID{}) {
 		result.ResourceIds = []string{report.Resource.ID.String()}
 	}
+}
+
+// verifyRuntimeWork is called within the authenticated session's authority and
+// lifetime checks before projecting any runtime action.
+func verifyRuntimeWork(
+	ctx context.Context, wire *workcodec.SignedEnvelope, target runtime.TargetRef, installation work.ID,
+	kind workcodec.TargetKind, role workcodec.AgentRole, verify func(context.Context, string, []byte, []byte) error,
+) (work.WorkKey, error) {
+	if verify == nil || installation == (work.ID{}) || workcodec.CheckEnvelopeDigests(wire) != nil {
+		return work.WorkKey{}, workcodec.ErrWorkDenied
+	}
+	if wire.TargetKind != kind || wire.Role != role || wire.InstallationId != installation.String() ||
+		wire.AgentId != target.AgentID.String() || wire.TargetId != target.TargetID.String() {
+		return work.WorkKey{}, workcodec.ErrWorkDenied
+	}
+	payload, err := workcodec.SigningInput(wire)
+	if err != nil || verify(ctx, wire.KeyId, payload, wire.Signature) != nil {
+		return work.WorkKey{}, workcodec.ErrWorkDenied
+	}
+	organization, orgErr := work.ParseID(wire.OrgId)
+	operation, opErr := work.ParseID(wire.OperationId)
+	if orgErr != nil || opErr != nil {
+		return work.WorkKey{}, workcodec.ErrWorkDenied
+	}
+	return work.WorkKey{
+		InstallationID: installation, OrganizationID: organization, OperationID: operation,
+		Step: work.StepNumber(wire.Step), TargetID: target.TargetID,
+	}, nil
 }

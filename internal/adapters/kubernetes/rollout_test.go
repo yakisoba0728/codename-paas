@@ -32,7 +32,7 @@ func TestStablePortsAndDrainJournal(t *testing.T) {
 	active := service(executor.metadata(prior.Ref), previous, portsForDeployment(previous))
 	active.UID = "fixture-service"
 	executor.kube = fake.NewSimpleClientset(active, previous, candidate)
-	action := runtime.KubernetesRoute{Ref: revision.Ref, RevisionID: revision.RevisionID, PortName: "http"}
+	action := runtime.KubernetesRouteSpec{Ref: revision.Ref, RevisionID: revision.RevisionID, PortName: "http"}
 	selected, err := executor.selectCandidate(t.Context(), active, candidate, action)
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +44,7 @@ func TestStablePortsAndDrainJournal(t *testing.T) {
 	if err := executor.commitSwitch(t.Context(), selected); err != nil {
 		t.Fatal(err)
 	}
-	retire := runtime.KubernetesRetirement{Ref: revision.Ref, RevisionID: prior.RevisionID, DrainTimeout: time.Hour}
+	retire := runtime.KubernetesRetirementSpec{Ref: revision.Ref, RevisionID: prior.RevisionID, DrainTimeout: time.Hour}
 	if err := executor.retireRevision(t.Context(), retire); !errors.Is(err, errcode.RUN002) {
 		t.Fatalf("retirement before deadline: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestSelectCandidatePreservesLegacyAndRejectsRemovedRoutePort(t *testing.T) 
 	if candidate.Spec.Selector.MatchLabels[domain+"resource"] != "" {
 		t.Fatal("legacy Service selector would route to the candidate")
 	}
-	_, err := executor.selectCandidate(t.Context(), active, candidate, runtime.KubernetesRoute{
+	_, err := executor.selectCandidate(t.Context(), active, candidate, runtime.KubernetesRouteSpec{
 		Ref: next.Ref, PortName: "http", RevisionID: next.RevisionID,
 	})
 	if !errors.Is(err, errcode.REQ006) || !reflect.DeepEqual(active.Spec.Selector, stamp.Labels) {
@@ -91,34 +91,78 @@ func TestSelectCandidatePreservesLegacyAndRejectsRemovedRoutePort(t *testing.T) 
 }
 
 func TestEndpointSlicesOnlyStableServiceOwnedReadyPods(t *testing.T) {
-	config := fixtureConfig(runtime.ProfileGateway)
-	deployment := "fixture-candidate"
-	service := &core.Service{ObjectMeta: meta.ObjectMeta{Name: "fixture", Namespace: config.Namespace, UID: "fixture-service"}}
+	executor, _ := fixtureExecutor(t, runtime.ProfileGateway)
+	revision := guardedRevision()
+	deployment := executor.deployment(executor.metadata(revision.Ref), revision)
+	deployment.UID = "candidate"
+	service := service(executor.metadata(revision.Ref), deployment, portsForDeployment(deployment))
+	service.UID = "fixture-service"
+	set := &apps.ReplicaSet{ObjectMeta: meta.ObjectMeta{Name: deployment.Name + "-set", Namespace: service.Namespace, UID: "fixture-set",
+		OwnerReferences: []meta.OwnerReference{fixtureOwner("apps/v1", "Deployment", deployment.Name, string(deployment.UID))}}}
+	pod := &core.Pod{
+		ObjectMeta: meta.ObjectMeta{Name: deployment.Name + "-pod", Namespace: service.Namespace, UID: "fixture-pod",
+			Labels:          deployment.Spec.Template.Labels,
+			OwnerReferences: []meta.OwnerReference{fixtureOwner("apps/v1", "ReplicaSet", set.Name, string(set.UID))}},
+		Spec: deployment.Spec.Template.Spec,
+		Status: core.PodStatus{PodIPs: []core.PodIP{{IP: "10.1.0.1"}},
+			Conditions: []core.PodCondition{{Type: core.PodReady, Status: core.ConditionTrue}}},
+	}
+	slice := &discovery.EndpointSlice{
+		ObjectMeta: meta.ObjectMeta{Name: "fixture", Namespace: service.Namespace,
+			Labels:          map[string]string{discovery.LabelServiceName: service.Name, discovery.LabelManagedBy: endpointsController},
+			OwnerReferences: []meta.OwnerReference{fixtureOwner("v1", "Service", service.Name, string(service.UID))},
+		},
+		Endpoints: []discovery.Endpoint{{
+			TargetRef:  &core.ObjectReference{Kind: "Pod", Namespace: service.Namespace, Name: pod.Name, UID: pod.UID},
+			Addresses:  []string{pod.Status.PodIPs[0].IP},
+			Conditions: discovery.EndpointConditions{Ready: new(true)},
+		}},
+	}
 	for _, sample := range []struct {
 		name    string
-		mutate  func(*discovery.EndpointSlice)
+		mutate  func(*core.Service, *apps.ReplicaSet, *core.Pod, *discovery.EndpointSlice)
 		want    bool
 		wantErr error
 	}{
-		{name: "all ready", mutate: func(*discovery.EndpointSlice) {}, want: true},
-		{name: "other revision", mutate: func(slice *discovery.EndpointSlice) { slice.Endpoints[0].TargetRef.Name = "earlier-pod" }},
-		{name: "not ready", mutate: func(slice *discovery.EndpointSlice) { slice.Endpoints[0].Conditions.Ready = new(false) }},
-		{name: "foreign slice", mutate: func(slice *discovery.EndpointSlice) { slice.OwnerReferences = nil }, wantErr: ErrForeignResource},
+		{name: "all ready", want: true},
+		{name: "selector changed", mutate: func(service *core.Service, _ *apps.ReplicaSet, _ *core.Pod, _ *discovery.EndpointSlice) {
+			service.Spec.Selector[revisionKey] = "earlier"
+		}},
+		{name: "stale pod UID", mutate: func(_ *core.Service, _ *apps.ReplicaSet, _ *core.Pod, slice *discovery.EndpointSlice) {
+			slice.Endpoints[0].TargetRef.UID = "old-pod"
+		}},
+		{name: "other address", mutate: func(_ *core.Service, _ *apps.ReplicaSet, _ *core.Pod, slice *discovery.EndpointSlice) {
+			slice.Endpoints[0].Addresses[0] = "10.1.0.2"
+		}},
+		{name: "foreign deployment", mutate: func(_ *core.Service, set *apps.ReplicaSet, _ *core.Pod, _ *discovery.EndpointSlice) {
+			set.OwnerReferences[0].UID = "other"
+		}},
+		{name: "foreign replica set", mutate: func(_ *core.Service, _ *apps.ReplicaSet, pod *core.Pod, _ *discovery.EndpointSlice) {
+			pod.OwnerReferences[0].UID = "other"
+		}},
+		{name: "foreign pod with matching labels", mutate: func(_ *core.Service, _ *apps.ReplicaSet, pod *core.Pod, _ *discovery.EndpointSlice) {
+			pod.OwnerReferences = nil
+		}},
+		{name: "missing ready pod from endpoint set", mutate: func(_ *core.Service, _ *apps.ReplicaSet, _ *core.Pod, slice *discovery.EndpointSlice) {
+			slice.Endpoints[0].Conditions.Ready = new(false)
+		}},
+		{name: "terminating endpoint", mutate: func(_ *core.Service, _ *apps.ReplicaSet, _ *core.Pod, slice *discovery.EndpointSlice) {
+			slice.Endpoints[0].Conditions.Terminating = new(true)
+		}},
+		{name: "foreign slice owner", mutate: func(_ *core.Service, _ *apps.ReplicaSet, _ *core.Pod, slice *discovery.EndpointSlice) {
+			slice.OwnerReferences = nil
+		}, wantErr: ErrForeignResource},
+		{name: "foreign slice manager", mutate: func(_ *core.Service, _ *apps.ReplicaSet, _ *core.Pod, slice *discovery.EndpointSlice) {
+			slice.Labels[discovery.LabelManagedBy] = "test"
+		}, wantErr: ErrForeignResource},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
-			slice := &discovery.EndpointSlice{
-				ObjectMeta: meta.ObjectMeta{Name: "fixture", Namespace: config.Namespace,
-					Labels:          map[string]string{discovery.LabelServiceName: service.Name},
-					OwnerReferences: []meta.OwnerReference{{Kind: "Service", UID: service.UID}},
-				},
-				Endpoints: []discovery.Endpoint{{
-					TargetRef:  &core.ObjectReference{Kind: "Pod", Namespace: config.Namespace, Name: deployment + "-pod"},
-					Conditions: discovery.EndpointConditions{Ready: new(true)},
-				}},
+			current, controller, actual, endpoints := service.DeepCopy(), set.DeepCopy(), pod.DeepCopy(), slice.DeepCopy()
+			if sample.mutate != nil {
+				sample.mutate(current, controller, actual, endpoints)
 			}
-			sample.mutate(slice)
-			executor := &Executor{config: config, kube: fake.NewSimpleClientset(slice)}
-			ready, err := executor.endpointsReady(t.Context(), service, deployment, 1)
+			executor := &Executor{config: executor.config, kube: fake.NewSimpleClientset(current, controller, actual, endpoints)}
+			ready, err := executor.endpointsReady(t.Context(), service, deployment)
 			if ready != sample.want || !errors.Is(err, sample.wantErr) {
 				t.Fatalf("endpoint readiness = %t, %v", ready, err)
 			}
@@ -136,7 +180,7 @@ func TestWorkerRevisionWaitsForReadySuccessor(t *testing.T) {
 	candidate := executor.deployment(executor.metadata(next.Ref), next)
 	old.Status = apps.DeploymentStatus{Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}
 	executor.kube = fake.NewSimpleClientset(old, candidate)
-	action := runtime.KubernetesRetirement{Ref: next.Ref, RevisionID: previous.RevisionID}
+	action := runtime.KubernetesRetirementSpec{Ref: next.Ref, RevisionID: previous.RevisionID}
 	if err := executor.retireRevision(t.Context(), action); !errors.Is(err, errcode.RUN002) {
 		t.Fatalf("unready worker allowed retirement: %v", err)
 	}
@@ -174,5 +218,42 @@ func TestPendingSwitchFencesCandidatesAndAllowsReplay(t *testing.T) {
 	}
 	if !matchesStamp(active, stamp) || !maps.Equal(active.Spec.Selector, before) {
 		t.Fatal("refreshing the active revision changed its selector")
+	}
+}
+
+func TestShiftRequiresExpectedActiveRevision(t *testing.T) {
+	executor, server := fixtureExecutor(t, runtime.ProfileGateway)
+	existing := guardedRevision()
+	checkApply(t, executor, revisionAction(t, existing))
+	posts, patches := server.counts()
+	next := existing
+	next.Ref.Generation++
+	next.Ref.Fence++
+	next.RevisionID, next.Stage = work.ID{10}, runtime.KubernetesShift
+	for _, prior := range []work.ID{{}, {99}} {
+		next.ExpectedActiveRevisionID = prior
+		receipt, err := executor.Apply(t.Context(), bound(t, executor, revisionAction(t, next)))
+		if !errors.Is(err, errcode.AGENT003) || receipt.Outcome != runtime.OutcomeRejected {
+			t.Fatalf("unexpected current revision allowed SHIFT: %+v %v", receipt, err)
+		}
+	}
+	if gotPosts, gotPatches := server.counts(); gotPosts != posts || gotPatches != patches {
+		t.Fatal("a rejected SHIFT changed the live Service")
+	}
+}
+
+func TestPrepareDoesNotBindInitialService(t *testing.T) {
+	executor, _ := fixtureExecutor(t, runtime.ProfileGateway)
+	spec := guardedRevision()
+	spec.Stage = runtime.KubernetesPrepare
+	checkApply(t, executor, revisionAction(t, spec))
+	stamp := executor.metadata(spec.Ref)
+	candidate, err := executor.revisionDeployment(t.Context(), stamp, spec.RevisionID)
+	if err != nil || candidate == nil {
+		t.Fatalf("PREPARE did not stage the candidate: %v", err)
+	}
+	_, err = executor.kube.CoreV1().Services(executor.config.Namespace).Get(t.Context(), stamp.Name, meta.GetOptions{})
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("PREPARE bound a Service before SHIFT: %v", err)
 	}
 }

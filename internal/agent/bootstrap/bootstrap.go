@@ -12,6 +12,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/log"
 	"github.com/codename-dev/codename/internal/platform/validate"
+	"github.com/codename-dev/codename/internal/transport/egress/uplink"
 )
 
 const usage = "usage: codename-agent --gateway https://HOST[:PORT]"
@@ -20,6 +21,13 @@ var errUsage = errors.New(usage)
 
 // Run validates the outbound gateway origin before entering the agent lifecycle.
 func Run(ctx context.Context, args []string, output io.Writer) int {
+	if len(args) > 0 && args[0] == "runtime-uplink" {
+		if err := uplink.Run(ctx, args[1:]); err != nil {
+			_, _ = fmt.Fprintln(output, "workload uplink failed")
+			return 2
+		}
+		return 0
+	}
 	gateway, err := gatewayConfiguration(args)
 	if errors.Is(err, flag.ErrHelp) {
 		_, _ = fmt.Fprintln(output, usage)
@@ -39,6 +47,13 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 	if path := os.Getenv(sessionConfigEnv); path != "" {
 		if err := runConfiguredSession(ctx, gateway, path, runtime.Executor); err != nil {
 			_, _ = fmt.Fprintln(output, err)
+			return 2
+		}
+		return 0
+	}
+	if runtime.session != nil {
+		if err := runtime.session.run(ctx, gateway); err != nil && ctx.Err() == nil {
+			_, _ = fmt.Fprintln(output, "agent session failed")
 			return 2
 		}
 		return 0

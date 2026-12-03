@@ -49,6 +49,7 @@ type Dependencies struct {
 	CreateToken               func(context.Context, server.CreateTokenRequestObject) (server.TokenIssued, error)
 	BootstrapBegin            func(context.Context, secretvalue.Value, server.BootstrapBegin) (server.BootstrapChallenge, error)
 	BootstrapComplete         func(context.Context, secretvalue.Value, server.BootstrapComplete) (server.BootstrapResult, error)
+	ResolveCluster            ClusterResolver
 	VerifyRoute               func(context.Context, ports.Principal, server.VerifyRouteRequestObject) (server.Verification, error)
 	VerifyProviderAccount     func(context.Context, ports.Principal, server.VerifyProviderAccountRequestObject) (server.Verification, error)
 	BackupResources           *BackupResources

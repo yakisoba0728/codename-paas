@@ -46,6 +46,10 @@ func (e *Executor) Observe(ctx context.Context, target work.TargetRef, resource 
 			return runtime.Observation{}, err
 		}
 		replica.Resource = work.ResourceRef{ID: resource.ID}
+		replica.Uplink, err = e.observeUplink(ctx, item)
+		if err != nil {
+			return runtime.Observation{}, err
+		}
 		if replica.RevisionID == applied.RevisionID && replica.RestartOrdinal == applied.RestartOrdinal {
 			replica.Resource.Generation = applied.Generation
 			result.RevisionID = replica.RevisionID

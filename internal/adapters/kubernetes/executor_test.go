@@ -15,7 +15,9 @@ import (
 	admission "k8s.io/api/admissionregistration/v1"
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
+	discovery "k8s.io/api/discovery/v1"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -41,19 +43,20 @@ func TestConnectorRollout(t *testing.T) {
 		t.Run(profile, func(t *testing.T) {
 			executor, server := fixtureExecutor(t, profile)
 			ref := fixtureRef()
-			revision := runtime.KubernetesRevision{
+			revision := runtime.KubernetesRevisionSpec{
 				Ref: ref, RevisionID: work.ID{9}, Repository: "registry.example/app",
 				Digest: work.Digest{7}, Port: 8080, Replicas: 1,
 			}
-			route := runtime.KubernetesRoute{Ref: ref, Hostname: "app.test", Profile: profile, Port: 8080}
-			checkApply(t, executor, revision)
-			checkApply(t, executor, route)
-			checkApply(t, executor, revision)
+			route := runtime.KubernetesRouteSpec{Ref: ref, Hostname: "app.test", Profile: profile, Port: 8080}
+			checkApply(t, executor, revisionAction(t, revision))
+			checkApply(t, executor, routeAction(t, route))
+			checkApply(t, executor, revisionAction(t, revision))
 			if posts, patches := server.counts(); posts != 3 || patches != 3 {
 				t.Fatalf("expected race-safe create and repeated apply: %d POST, %d PATCH", posts, patches)
 			}
 			name := "/" + executor.metadata(ref).Name
 			server.setStatus(t, appPath+"/"+revisionDeploymentName(ref.ID, revision.RevisionID), `{"observedGeneration":1,"replicas":1,"readyReplicas":1,"updatedReplicas":1,"availableReplicas":1}`)
+			server.seedReadyEndpoint(t, executor, revision)
 			if profile == runtime.ProfileGateway {
 				exerciseRouteStatus(t, executor, server, routePath+name, ref)
 			}
@@ -96,32 +99,31 @@ func exerciseRouteStatus(t *testing.T, executor *Executor, server *apiFixture, p
 func TestGuardedApply(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
-		change func(*Executor, *apiFixture, *runtime.KubernetesRevision)
+		change func(*Executor, *apiFixture, *runtime.KubernetesRevisionSpec)
 		want   error
 	}{
-		{"expired evidence", func(e *Executor, _ *apiFixture, _ *runtime.KubernetesRevision) { e.config.Evidence = nil }, runtime.ErrObservationOnly},
-		{"unrestricted namespace", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevision) {
+		{"expired evidence", func(e *Executor, _ *apiFixture, _ *runtime.KubernetesRevisionSpec) { e.config.Evidence = nil }, runtime.ErrObservationOnly},
+		{"unrestricted namespace", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevisionSpec) {
 			s.put(nsPath, `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"fixture","labels":{"test":"true"}}}`)
 		}, runtime.ErrObservationOnly},
-		{"unavailable Gateway API", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevision) {
+		{"unavailable Gateway API", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevisionSpec) {
 			s.put(gatewayAPI+"/v1", "")
 		}, runtime.ErrObservationOnly},
-		{"unprogrammed Gateway", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevision) {
+		{"unprogrammed Gateway", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevisionSpec) {
 			s.put(gwPath, strings.Replace(gatewayJSON, `"Programmed","status":"True"`, `"Programmed","status":"False"`, 1))
 		}, runtime.ErrObservationOnly},
-		{"invalid revision", func(_ *Executor, _ *apiFixture, r *runtime.KubernetesRevision) { r.Digest = work.Digest{} }, errcode.RUN002},
-		{"foreign service", func(e *Executor, s *apiFixture, r *runtime.KubernetesRevision) {
+		{"foreign service", func(e *Executor, s *apiFixture, r *runtime.KubernetesRevisionSpec) {
 			s.put(svcPath+"/"+e.metadata(r.Ref).Name, `{"kind":"Service","apiVersion":"v1","metadata":{"resourceVersion":"25"}}`)
 		}, ErrForeignResource},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			executor, server := fixtureExecutor(t, runtime.ProfileGateway)
-			revision := runtime.KubernetesRevision{
+			revision := runtime.KubernetesRevisionSpec{
 				Ref: fixtureRef(), RevisionID: work.ID{9}, Repository: "registry.example/app",
 				Digest: work.Digest{7}, Port: 8080, Replicas: 1,
 			}
 			tt.change(executor, server, &revision)
-			receipt, err := executor.Apply(t.Context(), bound(t, executor, revision))
+			receipt, err := executor.Apply(t.Context(), bound(t, executor, revisionAction(t, revision)))
 			if !errors.Is(err, tt.want) || receipt.Outcome != runtime.OutcomeRejected {
 				t.Fatalf("expected %v, got %+v %v", tt.want, receipt, err)
 			}
@@ -134,13 +136,13 @@ func TestGuardedApply(t *testing.T) {
 
 func TestRouteChecksBackendAndProfile(t *testing.T) {
 	executor, server := fixtureExecutor(t, runtime.ProfileGateway)
-	route := runtime.KubernetesRoute{Ref: fixtureRef(), Hostname: "app.test", Port: 80, Profile: runtime.ProfileIngress}
-	receipt, err := executor.Apply(t.Context(), bound(t, executor, route))
+	route := runtime.KubernetesRouteSpec{Ref: fixtureRef(), Hostname: "app.test", Port: 80, Profile: runtime.ProfileIngress}
+	receipt, err := executor.Apply(t.Context(), bound(t, executor, routeAction(t, route)))
 	if !errors.Is(err, runtime.ErrUnsupported) || receipt.Outcome != runtime.OutcomeRejected {
 		t.Fatalf("profile mismatch: %+v %v", receipt, err)
 	}
 	route.Profile = runtime.ProfileGateway
-	_, err = executor.Apply(t.Context(), bound(t, executor, route))
+	_, err = executor.Apply(t.Context(), bound(t, executor, routeAction(t, route)))
 	if !errors.Is(err, ErrBackend) {
 		t.Fatalf("route without backend: %v", err)
 	}
@@ -255,7 +257,7 @@ func fixtureConfig(profile string) Config {
 		Target:       work.TargetRef{TargetID: work.ID{1}, AgentID: work.ID{2}, Kind: work.RuntimeKubernetes},
 		Installation: work.ID{3}, Namespace: "fixture", Profile: profile,
 		EnableExperimentalIngress: profile == runtime.ProfileIngress,
-		Class:                     "fixture", Controller: "example.test/controller", Gateway: "fixture", Listener: "https", TLSSecret: "fixture-tls",
+		Class:                     "fixture", Controller: "example.test/controller", Gateway: "fixture", GatewayListener: "https", Listener: "https", TLSSecret: "fixture-tls",
 		GatewayNamespace: "operator",
 		Evidence: func(context.Context, runtime.TargetRef) Evidence {
 			return Evidence{
@@ -273,6 +275,52 @@ type apiFixture struct {
 	posts, patches int
 	permissions    bool
 	allowDryRun    bool
+}
+
+func (a *apiFixture) seedReadyEndpoint(t *testing.T, executor *Executor, revision runtime.KubernetesRevisionSpec) {
+	t.Helper()
+	stamp := executor.metadata(revision.Ref)
+	deployment := executor.deployment(stamp, revision)
+	const replicaSet = "fixture-owned-set"
+	pod := core.Pod{
+		ObjectMeta: meta.ObjectMeta{Name: deployment.Name + "-pod", Namespace: stamp.Namespace,
+			UID: "fixture-pod", Labels: deployment.Spec.Template.Labels,
+			OwnerReferences: []meta.OwnerReference{fixtureOwner("apps/v1", "ReplicaSet", replicaSet, replicaSet)}},
+		Spec: deployment.Spec.Template.Spec,
+		Status: core.PodStatus{PodIPs: []core.PodIP{{IP: "10.1.0.1"}},
+			Conditions: []core.PodCondition{{Type: core.PodReady, Status: core.ConditionTrue}}},
+	}
+	a.putObject(t, nsPath+"/pods", &core.PodList{
+		TypeMeta: meta.TypeMeta{APIVersion: "v1", Kind: "PodList"}, Items: []core.Pod{pod},
+	})
+	a.putObject(t, "/apis/apps/v1/namespaces/"+stamp.Namespace+"/replicasets", &apps.ReplicaSetList{
+		TypeMeta: meta.TypeMeta{APIVersion: "apps/v1", Kind: "ReplicaSetList"},
+		Items: []apps.ReplicaSet{{ObjectMeta: meta.ObjectMeta{Name: replicaSet, UID: replicaSet, Namespace: stamp.Namespace,
+			OwnerReferences: []meta.OwnerReference{fixtureOwner("apps/v1", "Deployment", deployment.Name, deployment.Name)}}}},
+	})
+	a.putObject(t, "/apis/discovery.k8s.io/v1/namespaces/"+stamp.Namespace+"/endpointslices", &discovery.EndpointSliceList{
+		TypeMeta: meta.TypeMeta{APIVersion: discovery.SchemeGroupVersion.String(), Kind: "EndpointSliceList"},
+		Items: []discovery.EndpointSlice{{
+			ObjectMeta: meta.ObjectMeta{Labels: map[string]string{discovery.LabelManagedBy: endpointsController},
+				OwnerReferences: []meta.OwnerReference{fixtureOwner("v1", "Service", stamp.Name, stamp.Name)}},
+			Endpoints: []discovery.Endpoint{{Conditions: discovery.EndpointConditions{Ready: new(true)},
+				Addresses: []string{pod.Status.PodIPs[0].IP},
+				TargetRef: &core.ObjectReference{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID}}},
+		}},
+	})
+}
+
+func fixtureOwner(version, kind, name, uid string) meta.OwnerReference {
+	return meta.OwnerReference{APIVersion: version, Kind: kind, Name: name, UID: types.UID(uid), Controller: new(true)}
+}
+
+func (a *apiFixture) putObject(t *testing.T, path string, object any) {
+	t.Helper()
+	body, err := json.Marshal(object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.put(path, string(body))
 }
 
 func (a *apiFixture) counts() (int, int) {
@@ -455,7 +503,7 @@ func (a *apiFixture) writeResource(response http.ResponseWriter, request *http.R
 		response.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	fields["generation"], fields["resourceVersion"] = metadata.Generation, metadata.Version
+	fields["generation"], fields["resourceVersion"], fields["uid"] = metadata.Generation, metadata.Version, metadata.Name
 	body["metadata"], _ = json.Marshal(fields)
 	serialized, _ := json.Marshal(body)
 	a.objects[path] = string(serialized)
@@ -489,4 +537,22 @@ func TestRetriesResourceVersionConflict(t *testing.T) {
 	if !retried || !errors.Is(err, ErrForeignResource) || attempts != 2 {
 		t.Fatalf("retry did not stop after the ownership check: attempts=%d error=%v", attempts, err)
 	}
+}
+
+func revisionAction(t *testing.T, spec runtime.KubernetesRevisionSpec) runtime.KubernetesRevision {
+	t.Helper()
+	action, err := runtime.NewKubernetesRevision(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return action
+}
+
+func routeAction(t *testing.T, spec runtime.KubernetesRouteSpec) runtime.KubernetesRoute {
+	t.Helper()
+	action, err := runtime.NewKubernetesRoute(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return action
 }

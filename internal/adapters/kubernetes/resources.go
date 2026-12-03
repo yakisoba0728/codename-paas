@@ -149,10 +149,13 @@ func migrateBootstrapFields[T object](ctx context.Context, client resourceClient
 	return client.Patch(ctx, current.GetName(), types.JSONPatchType, patch, meta.PatchOptions{FieldManager: manager})
 }
 
-func (e *Executor) applyRevision(ctx context.Context, action runtime.KubernetesRevision) error {
+func (e *Executor) applyRevision(ctx context.Context, action runtime.KubernetesRevisionSpec) error {
 	deployments := e.kube.AppsV1().Deployments(e.config.Namespace)
 	services := e.kube.CoreV1().Services(e.config.Namespace)
 	stamp := e.metadata(action.Ref)
+	if action.Stage == runtime.KubernetesShift {
+		return e.shiftRevision(ctx, stamp, action)
+	}
 	active, hasService, err := readOwned(ctx, services, stamp)
 	if err != nil {
 		return err
@@ -179,6 +182,9 @@ func (e *Executor) applyRevision(ctx context.Context, action runtime.KubernetesR
 	}
 	if err := applyObject(ctx, deployments, desired, current, exists); err != nil {
 		return err
+	}
+	if action.Stage == runtime.KubernetesPrepare {
+		return nil
 	}
 	ports := portsForDeployment(desired)
 	if hasService {
@@ -233,7 +239,7 @@ func (e *Executor) allowedPod(spec *core.PodSpec) bool {
 	return spec.ServiceAccountName == e.config.WorkloadServiceAccount && spec.AutomountServiceAccountToken != nil &&
 		!*spec.AutomountServiceAccountToken && len(spec.Volumes) == 0 && len(spec.InitContainers) == 0 &&
 		len(spec.EphemeralContainers) == 0 && len(spec.Containers) == 1 &&
-		spec.NodeName == "" && len(spec.Tolerations) == 0 && len(spec.ImagePullSecrets) == 0 &&
+		spec.NodeName == "" && spec.Affinity == nil && len(spec.Tolerations) == 0 && len(spec.ImagePullSecrets) == 0 &&
 		len(spec.Containers[0].EnvFrom) == 0 && !slices.ContainsFunc(spec.Containers[0].Env, func(env core.EnvVar) bool {
 		return env.ValueFrom != nil
 	})
@@ -247,13 +253,24 @@ func revisionPodLabels(resource, revision runtime.ID, ownership map[string]strin
 	return labels
 }
 
-func (e *Executor) deployment(stamp meta.ObjectMeta, action runtime.KubernetesRevision) *apps.Deployment {
+func (e *Executor) deployment(stamp meta.ObjectMeta, action runtime.KubernetesRevisionSpec) *apps.Deployment {
 	stamp.Name = revisionDeploymentName(action.Ref.ID, action.RevisionID)
 	stamp.Annotations = maps.Clone(stamp.Annotations)
 	stamp.Annotations[revisionKey] = action.RevisionID.String()
 	stamp.Labels = maps.Clone(stamp.Labels)
 	stamp.Labels[revisionKey] = action.RevisionID.String()
 	podLabels := revisionPodLabels(action.Ref.ID, action.RevisionID, stamp.Labels)
+	var environment []core.EnvVar
+	for _, entry := range action.Environment {
+		environment = append(environment, core.EnvVar{Name: entry.Key, Value: entry.Value})
+	}
+	var selector map[string]string
+	if len(action.RequiredNodeLabels) != 0 {
+		selector = make(map[string]string, len(action.RequiredNodeLabels))
+		for _, label := range action.RequiredNodeLabels {
+			selector[label.Key] = label.Value
+		}
+	}
 	templateLabels := maps.Clone(podLabels)
 	if action.RestartOrdinal != 0 {
 		templateLabels[instanceKey] = strconv.FormatUint(action.RestartOrdinal, 10)
@@ -278,6 +295,7 @@ func (e *Executor) deployment(stamp meta.ObjectMeta, action runtime.KubernetesRe
 				ObjectMeta: meta.ObjectMeta{Labels: templateLabels, Annotations: map[string]string{revisionKey: action.RevisionID.String()}},
 				Spec: core.PodSpec{
 					ServiceAccountName:           e.config.WorkloadServiceAccount,
+					NodeSelector:                 selector,
 					AutomountServiceAccountToken: new(false),
 					EnableServiceLinks:           new(false),
 					SecurityContext: &core.PodSecurityContext{
@@ -286,7 +304,7 @@ func (e *Executor) deployment(stamp meta.ObjectMeta, action runtime.KubernetesRe
 					},
 					Containers: []core.Container{{
 						Name: "app", Image: action.Repository + "@sha256:" + action.Digest.String(),
-						Ports: ports,
+						Ports: ports, Env: environment,
 						SecurityContext: &core.SecurityContext{
 							AllowPrivilegeEscalation: new(false), ReadOnlyRootFilesystem: new(true), Capabilities: &core.Capabilities{Drop: []core.Capability{"ALL"}},
 						},
@@ -309,7 +327,7 @@ func readinessProbe(readiness runtime.KubernetesReadiness) *core.Probe {
 	return probe
 }
 
-func containerPorts(action runtime.KubernetesRevision) []core.ContainerPort {
+func containerPorts(action runtime.KubernetesRevisionSpec) []core.ContainerPort {
 	var ports []core.ContainerPort
 	for _, port := range action.Ports {
 		ports = append(ports, core.ContainerPort{Name: port.Name, ContainerPort: int32(port.Port)})
@@ -338,7 +356,7 @@ func service(stamp meta.ObjectMeta, deployment *apps.Deployment, ports []core.Se
 	}
 }
 
-func (e *Executor) applyRoute(ctx context.Context, action runtime.KubernetesRoute) error {
+func (e *Executor) applyRoute(ctx context.Context, action runtime.KubernetesRouteSpec) error {
 	stamp := e.metadata(action.Ref)
 	backend, exists, err := readOwned(ctx, e.kube.CoreV1().Services(e.config.Namespace), stamp)
 	if err != nil {
@@ -349,7 +367,7 @@ func (e *Executor) applyRoute(ctx context.Context, action runtime.KubernetesRout
 	}
 	if action.RevisionID != (runtime.ID{}) && (backend.Spec.Selector[revisionKey] != action.RevisionID.String() ||
 		backend.Annotations[switchKey] != "" || backend.Annotations[failedSwitchKey] == action.RevisionID.String()) {
-		return e.switchRevision(ctx, backend, stamp, action)
+		return ErrStaleResource
 	}
 	if action.RevisionID != (runtime.ID{}) && e.sameRoute(ctx, stamp, backend, action) {
 		return nil
@@ -363,7 +381,7 @@ func (e *Executor) applyRoute(ctx context.Context, action runtime.KubernetesRout
 	return applyRouteObject(ctx, e.gateway.HTTPRoutes(e.config.Namespace), e.httpRoute(stamp, action), stamp)
 }
 
-func servicePort(ports []core.ServicePort, action runtime.KubernetesRoute) (uint16, error) {
+func servicePort(ports []core.ServicePort, action runtime.KubernetesRouteSpec) (uint16, error) {
 	name := action.PortName
 	if name == "" {
 		name = "http"
@@ -384,7 +402,7 @@ func applyRouteObject[T object](ctx context.Context, client resourceClient[T], d
 	return applyObject(ctx, client, desired, current, exists)
 }
 
-func (e *Executor) httpRoute(stamp meta.ObjectMeta, action runtime.KubernetesRoute) *gateway.HTTPRoute {
+func (e *Executor) httpRoute(stamp meta.ObjectMeta, action runtime.KubernetesRouteSpec) *gateway.HTTPRoute {
 	return &gateway.HTTPRoute{
 		TypeMeta:   meta.TypeMeta{APIVersion: gateway.GroupVersion.String(), Kind: "HTTPRoute"},
 		ObjectMeta: stamp,
@@ -404,7 +422,7 @@ func (e *Executor) httpRoute(stamp meta.ObjectMeta, action runtime.KubernetesRou
 	}
 }
 
-func (e *Executor) ingress(stamp meta.ObjectMeta, action runtime.KubernetesRoute) *networking.Ingress {
+func (e *Executor) ingress(stamp meta.ObjectMeta, action runtime.KubernetesRouteSpec) *networking.Ingress {
 	host := string(action.Hostname)
 	return &networking.Ingress{
 		TypeMeta:   meta.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "Ingress"},

@@ -48,11 +48,13 @@ type Config struct {
 	Gateway                   string
 	GatewayName               string `json:"gatewayName"`
 	GatewayNamespace          string `json:"gatewayNamespace"`
-	Listener                  string
-	TLSSecret                 string
-	Evidence                  func(context.Context, runtime.TargetRef) Evidence
-	Probe                     runtime.DataPlaneProbe
-	RolloutTimeout            time.Duration
+	// GatewayListener comes from the approved ClusterPlan. Listener is the local connector setting.
+	GatewayListener string `json:"gatewayListener"`
+	Listener        string `json:"listener,case:ignore"`
+	TLSSecret       string
+	Evidence        func(context.Context, runtime.TargetRef) Evidence
+	Probe           runtime.DataPlaneProbe
+	RolloutTimeout  time.Duration
 }
 
 // Evidence comes from the verifier for the configured target and certificate.
@@ -137,7 +139,7 @@ func (c Config) valid() bool {
 		return (c.Gateway == "" || c.Gateway == c.GatewayName) &&
 			len(validation.IsDNS1123Subdomain(c.GatewayName)) == 0 &&
 			len(validation.IsDNS1123Label(c.GatewayNamespace)) == 0 &&
-			len(validation.IsDNS1123Label(c.Listener)) == 0
+			len(validation.IsDNS1123Subdomain(c.Listener)) == 0
 	case runtime.ProfileIngress:
 		return c.EnableExperimentalIngress
 	default:
@@ -146,38 +148,37 @@ func (c Config) valid() bool {
 }
 
 func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope) (runtime.Receipt, error) {
+	if kind := envelope.Target().Kind; kind != 0 && kind != work.RuntimeKubernetes {
+		return reject(runtime.ResourceRef{}, errcode.RUN001)
+	}
 	if envelope.Target() != e.config.Target || envelope.Key().InstallationID != e.config.Installation {
 		return reject(runtime.ResourceRef{}, errcode.AGENT003)
+	}
+	if envelope.Action() == nil || envelope.Action().Kind() == 0 {
+		return reject(runtime.ResourceRef{}, errcode.RUN002)
 	}
 	e.lifecycle.Lock()
 	defer e.lifecycle.Unlock()
 	switch action := envelope.Action().(type) {
 	case runtime.KubernetesRevision:
-		if !action.Valid() {
-			return reject(action.Ref, errcode.RUN002)
-		}
-		return e.applyVerified(ctx, action.Ref, "", func(ctx context.Context) error {
-			if action.Restart() {
-				return e.restartRevision(ctx, action)
+		return e.applyVerified(ctx, action.Resource(), "", func(ctx context.Context) error {
+			spec := action.Spec()
+			if spec.Stage == runtime.KubernetesRestart {
+				return e.restartRevision(ctx, spec)
 			}
-			return e.applyRevision(ctx, action)
+			return e.applyRevision(ctx, spec)
 		})
 	case runtime.KubernetesRetirement:
-		if !action.Valid() {
-			return reject(action.Ref, errcode.RUN002)
-		}
-		return e.applyVerified(ctx, action.Ref, "", func(ctx context.Context) error {
-			return e.retireRevision(ctx, action)
+		return e.applyVerified(ctx, action.Resource(), "", func(ctx context.Context) error {
+			return e.retireRevision(ctx, action.Spec())
 		})
 	case runtime.KubernetesRoute:
-		if action.Profile != e.config.Profile {
-			return reject(action.Ref, errcode.New(errcode.RUN001, runtime.ErrUnsupported))
+		spec := action.Spec()
+		if spec.Profile != e.config.Profile {
+			return reject(spec.Ref, errcode.New(errcode.RUN001, runtime.ErrUnsupported))
 		}
-		if !action.Valid() {
-			return reject(action.Ref, errcode.RUN002)
-		}
-		return e.applyVerified(ctx, action.Ref, action.Hostname, func(ctx context.Context) error {
-			return e.applyRoute(ctx, action)
+		return e.applyVerified(ctx, spec.Ref, spec.Hostname, func(ctx context.Context) error {
+			return e.applyRoute(ctx, spec)
 		})
 	}
 	return reject(runtime.ResourceRef{}, errcode.New(errcode.RUN001, runtime.ErrUnsupported))
@@ -202,7 +203,8 @@ func (e *Executor) applyVerified(ctx context.Context, ref runtime.ResourceRef, h
 		return apply(ctx)
 	})
 	if err != nil {
-		if !retried && errcode.Of(err) != errcode.PLATFORM001 {
+		code := errcode.Of(err)
+		if !retried && code != errcode.PLATFORM001 && code != errcode.WORK002 {
 			return reject(ref, err)
 		}
 		return runtime.Receipt{Outcome: runtime.OutcomeUnknown, Resource: ref, Code: string(errcode.WORK002)}, errcode.New(errcode.WORK002, err)

@@ -74,15 +74,7 @@ func newNode(t *testing.T, ctx context.Context, lab testkit.DinDNode, index byte
 	components, err := bootstrap.OpenRuntime(ctx, bootstrap.RuntimeConfig{
 		Role: work.RoleWorkload, Target: target, Installation: work.ID{1},
 		DockerSocket: strings.TrimPrefix(engine.DaemonHost(), "unix://"), Kubernetes: &bootstrap.KubernetesRuntimeConfig{},
-		DockerReadiness: func(ctx context.Context, replica runtime.DockerReplica) (runtime.PublicProbe, error) {
-			input := runtime.ResolvedPlacement{Resource: replica.Resource, RevisionID: replica.RevisionID, RestartOrdinal: replica.RestartOrdinal}
-			body, exit, err := wget(ctx, node{engine: engine}, name(input), replica)
-			result := runtime.PublicProbe{Revision: replica.RevisionID, TLSValid: true}
-			if err == nil && exit == 0 && body == fixtureBody {
-				result.Reachable, result.StatusCode = true, 200
-			}
-			return result, err
-		},
+		DockerReadiness: fixtureWorkloadReadiness(engine),
 	})
 	check(t, err)
 	t.Cleanup(func() { check(t, components.Close()) })
@@ -92,6 +84,18 @@ func newNode(t *testing.T, ctx context.Context, lab testkit.DinDNode, index byte
 	}
 	t.Logf("node=%s engine=%s api=%s", lab.Name, caps.Version, caps.APIVersion)
 	return node{ctx: ctx, engine: engine, executor: components.Executor, planner: components.Planner, target: target}
+}
+
+func fixtureWorkloadReadiness(engine *client.Client) func(context.Context, runtime.DockerReplica) (runtime.PublicProbe, error) {
+	return func(ctx context.Context, replica runtime.DockerReplica) (runtime.PublicProbe, error) {
+		input := runtime.ResolvedPlacement{Resource: replica.Resource, RevisionID: replica.RevisionID, RestartOrdinal: replica.RestartOrdinal}
+		body, exit, err := wget(ctx, node{engine: engine}, name(input), replica)
+		result := runtime.PublicProbe{Revision: replica.RevisionID, TLSValid: true}
+		if err == nil && exit == 0 && body == fixtureBody {
+			result.Reachable, result.StatusCode = true, 200
+		}
+		return result, err
+	}
 }
 
 func checkConformance(t *testing.T, n node, in runtime.ResolvedPlacement) {
@@ -105,8 +109,9 @@ func checkConformance(t *testing.T, n node, in runtime.ResolvedPlacement) {
 		WantCapabilities: runtime.CapabilitySet{
 			Runtime: work.RuntimeDocker, Version: "29.10.1", APIVersion: "1.57", Restart: true,
 		},
-		WantActions: []work.ActionKind{work.ActionEnsureRevision},
-		Timeout:     15 * time.Second,
+		WantActions:  []work.ActionKind{work.ActionEnsureRevision},
+		RequireReady: true,
+		Timeout:      15 * time.Second,
 	})
 }
 

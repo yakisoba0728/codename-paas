@@ -31,7 +31,8 @@ func TestPlacementProfiles(t *testing.T) {
 			*o = runtime.Observation{}
 		}, wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001)},
 		{name: "unknown profile", profile: "unknown", wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001)},
-		{name: "unverified", configure: func(_ *runtime.ResolvedPlacement, o *runtime.Observation) {
+		{name: "unverified", configure: func(p *runtime.ResolvedPlacement, o *runtime.Observation) {
+			p.Kubernetes.NodeRequirements = []runtime.KubernetesNodeRequirement{{Key: "zone", Value: "test", Operator: runtime.KubernetesNodeEquals}}
 			o.Kubernetes.Capabilities.Diagnostics = runtime.Diagnostics{{Code: "unverified", Field: "psa"}}
 		}, wantErr: runtime.ErrObservationOnly, code: string(errcode.RUN002)},
 		{name: "newer generation", configure: func(_ *runtime.ResolvedPlacement, o *runtime.Observation) {
@@ -54,6 +55,17 @@ func TestPlacementProfiles(t *testing.T) {
 		}, wantErr: runtime.ErrInvalidPlacement, code: string(errcode.REQ006)},
 		{name: "invalid host", configure: func(p *runtime.ResolvedPlacement, _ *runtime.Observation) {
 			p.Kubernetes.Hostname = "*.foo.example"
+		}, wantErr: runtime.ErrInvalidPlacement, code: string(errcode.REQ006)},
+		{name: "unsupported node label operator", configure: func(p *runtime.ResolvedPlacement, o *runtime.Observation) {
+			p.Kubernetes.NodeRequirements = []runtime.KubernetesNodeRequirement{{Key: "zone", Value: "test", Operator: "In"}}
+			o.Kubernetes.Capabilities.KubernetesNodeLabels = []map[string]string{{"zone": "test"}}
+		}, wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001)},
+		{name: "no node matches all labels", configure: func(p *runtime.ResolvedPlacement, o *runtime.Observation) {
+			p.Kubernetes.NodeRequirements = []runtime.KubernetesNodeRequirement{
+				{Key: "zone", Value: "test", Operator: runtime.KubernetesNodeEquals},
+				{Key: "dedicated", Value: "", Operator: runtime.KubernetesNodeEquals},
+			}
+			o.Kubernetes.Capabilities.KubernetesNodeLabels = []map[string]string{{"zone": "test"}, {"dedicated": ""}}
 		}, wantErr: runtime.ErrInvalidPlacement, code: string(errcode.REQ006)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -99,18 +111,20 @@ func assertRejected(t *testing.T, result runtime.RuntimePlan, diagnostics runtim
 
 func assertEffects(t *testing.T, result runtime.RuntimePlan, placement runtime.ResolvedPlacement, profile string) {
 	t.Helper()
-	if len(result.Actions) != 2 || result.Resource != placement.Resource || result.Target != placement.Target {
+	if len(result.Actions) != 3 || result.Resource != placement.Resource || result.Target != placement.Target {
 		t.Fatalf("unexpected plan: %+v", result)
 	}
-	rollout, ok := result.Actions[0].(runtime.KubernetesRevision)
+	revision, ok := result.Actions[0].(runtime.KubernetesRevision)
+	rollout := revision.Spec()
 	if !ok || rollout.Ref != placement.Resource || rollout.Digest != placement.ImageDigest ||
-		rollout.RevisionID != placement.RevisionID || rollout.Replicas != placement.Kubernetes.Replicas {
+		rollout.Stage != runtime.KubernetesPrepare || rollout.RevisionID != placement.RevisionID || rollout.Replicas != placement.Kubernetes.Replicas {
 		t.Fatalf("unexpected rollout: %+v", result.Actions[0])
 	}
-	route, ok := result.Actions[1].(runtime.KubernetesRoute)
+	action, ok := result.Actions[2].(runtime.KubernetesRoute)
+	route := action.Spec()
 	if !ok || route.Ref != placement.Resource || route.Profile != profile || route.Hostname != placement.Kubernetes.Hostname ||
 		route.Port != rollout.Port {
-		t.Fatalf("unexpected route: %+v", result.Actions[1])
+		t.Fatalf("unexpected route: %+v", result.Actions[2])
 	}
 }
 
@@ -142,7 +156,7 @@ func TestNamedServicePortKeptAcrossRevisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if route := result.Actions[1].(runtime.KubernetesRoute); route.PortName != "app" || route.Port != 80 {
+	if route := result.Actions[2].(runtime.KubernetesRoute).Spec(); route.PortName != "app" || route.Port != 80 {
 		t.Fatalf("route moved from its stable named port: %+v", route)
 	}
 	placement.Kubernetes.Ports = []runtime.KubernetesPort{{Name: "metrics", Port: 8082}}

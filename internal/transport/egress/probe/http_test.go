@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -143,5 +145,29 @@ func TestLocalTLSRoutePinsListenerAndVerifiesSNI(t *testing.T) {
 	}
 	if _, _, err := LocalTLSRoute(t.Context(), netip.MustParseAddrPort("192.0.2.10:443"), "app.example.test", "X-Revision"); !errors.Is(err, ErrDestination) {
 		t.Fatalf("non-loopback TLS endpoint was allowed: %v", err)
+	}
+}
+
+func TestLocalTraefikRevisionUsesProviderState(t *testing.T) {
+	const revision = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/api/http/routers" {
+			t.Errorf("unexpected status path %q", request.URL.Path)
+		}
+		_, _ = fmt.Fprintf(response, "[{\"name\":\"route-fixture@file\",\"rule\":\"Host(%sapp.example.test%s)\",\"service\":\"route-fixture-%s\",\"status\":\"enabled\"}]", "`", "`", revision)
+	}))
+	t.Cleanup(server.Close)
+	endpoint, err := netip.ParseAddrPort(strings.TrimPrefix(server.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := LocalTraefikRevision(t.Context(), endpoint, "app.example.test"); got != revision || err != nil {
+		t.Fatalf("provider state = %q: %v", got, err)
+	}
+	if got, err := LocalTraefikRevision(t.Context(), endpoint, "unpublished.example.test"); got != "" || err != nil {
+		t.Fatalf("unpublished host provider state = %q: %v", got, err)
+	}
+	if _, err := LocalTraefikRevision(t.Context(), netip.MustParseAddrPort("192.0.2.1:8080"), "app.example.test"); !errors.Is(err, ErrDestination) {
+		t.Fatalf("non-loopback status endpoint = %v", err)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	gateway "sigs.k8s.io/gateway-api/apis/v1"
 	gatewayclient "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned"
+	gatewaytyped "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned/typed/apis/v1"
 
 	adapter "github.com/codename-dev/codename/internal/adapters/kubernetes"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -53,9 +54,15 @@ func testOperatorGateway(t *testing.T, adminREST, restricted *rest.Config, admin
 		t.Fatal("backend Service was not namespace-local")
 	}
 
+	if !t.Run("QA13-002/MultiListener", func(t *testing.T) {
+		testSingleListener(t, adminGateway, restricted, config, executor, placement)
+	}) {
+		return
+	}
 	gateways := adminGateway.GatewayV1().Gateways(operator.Name)
 	bound, err := gateways.Get(t.Context(), config.GatewayName, meta.GetOptions{})
 	check(t, err)
+	registerGatewayRestore(t, gateways, executor, config.Target, bound)
 	if !t.Run("RBAC", func(t *testing.T) {
 		other := &gateway.Gateway{ObjectMeta: meta.ObjectMeta{Name: "r3b-other"}, Spec: *bound.Spec.DeepCopy()}
 		other.Spec.GatewayClassName = "r3b-unmanaged"
@@ -68,6 +75,9 @@ func testOperatorGateway(t *testing.T, adminREST, restricted *rest.Config, admin
 	}
 
 	placement.Resource.ID = work.ID{42}
+	settings := *placement.Kubernetes
+	settings.NodeRequirements = nil
+	placement.Kubernetes = &settings
 	t.Run("OutsideDelegatedHost", func(t *testing.T) {
 		settings := *placement.Kubernetes
 		settings.Hostname = "outside.r3b.test"
@@ -135,6 +145,27 @@ func testOperatorGateway(t *testing.T, adminREST, restricted *rest.Config, admin
 			assertGatewayRejection(t, admin, adminGateway, config, executor, placement, "gateway_allowed_routes")
 		})
 	}
+}
+
+func registerGatewayRestore(t *testing.T, gateways gatewaytyped.GatewayInterface, executor *adapter.Executor, target runtime.TargetRef, saved *gateway.Gateway) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
+		defer cancel()
+		check(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			current, err := gateways.Get(ctx, saved.Name, meta.GetOptions{})
+			if err != nil {
+				return err
+			}
+			current.Spec = *saved.Spec.DeepCopy()
+			_, err = gateways.Update(ctx, current, meta.UpdateOptions{})
+			return err
+		}))
+		check(t, wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 25*time.Second, true, func(ctx context.Context) (bool, error) {
+			capability, err := executor.Capabilities(ctx, target)
+			return len(capability.Diagnostics) == 0, err
+		}))
+	})
 }
 
 func assertGatewayRBAC(t *testing.T, limited gatewayclient.Interface, core client.Interface, config adapter.Config) {

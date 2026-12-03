@@ -199,9 +199,11 @@ if [[ ${CODENAME_TEST_MIXED:-} == 1 ]]; then
   flags+=(--set-string "fullnameOverride=$edge_service")
 fi
 if [[ "$profile" == gateway ]]; then
-  flags+=(--set-string "gatewayClass.name=$ns" --set "providers.kubernetesGateway.namespaces={$ns,$edge_ns}"
-    --set-string "gateway.listeners.websecure.namespacePolicy.from=Selector"
-    --set-json "gateway.listeners.websecure.namespacePolicy.selector={\"matchLabels\":{\"kubernetes.io/metadata.name\":\"$ns\"}}")
+  flags+=(--set-string "gatewayClass.name=$ns" --set "providers.kubernetesGateway.namespaces={$ns,$edge_ns}")
+  for listener in websecure web webalternate; do
+    flags+=(--set-string "gateway.listeners.$listener.namespacePolicy.from=Selector"
+      --set-json "gateway.listeners.$listener.namespacePolicy.selector={\"matchLabels\":{\"kubernetes.io/metadata.name\":\"$ns\"}}")
+  done
 else
   flags+=(--set-string "ingressClass.name=$ns" --set-string "providers.kubernetesIngress.ingressClass=$ns"
     --set "providers.kubernetesIngress.namespaces={$ns}")
@@ -214,21 +216,36 @@ if [[ "$profile" == gateway ]]; then
 fi
 connector="$ns-runtime"
 helm install "$connector" "$fixtures/connector" -n "$ns" --set-string "profile=$profile,className=$ns,gatewayName=r3b-gateway,gatewayNamespace=$edge_ns"
-kubectl -n "$edge_ns" port-forward --address 127.0.0.1 "svc/$edge_service" :443 > "$tmp/forward" 2>&1 &
+ports=(:443)
+if [[ "$profile" == gateway ]]; then ports+=(:80 :444); fi
+kubectl -n "$edge_ns" port-forward --address 127.0.0.1 "svc/$edge_service" "${ports[@]}" > "$tmp/forward" 2>&1 &
 forward=$!
+forwarded_port() {
+  awk -v target="$1" '$1 == "Forwarding" && $NF == target {split($3,a,":"); print a[2]; exit}' "$tmp/forward"
+}
 port=
+http_port=
+alternate_port=
 for ((attempt=0; attempt<100; attempt++)); do
-  port=$(awk '/^Forwarding from 127\.0\.0\.1:.* -> 8443$/{split($3,a,":"); print a[2]; exit}' "$tmp/forward")
-  [[ -z "$port" ]] || break
-  kill -0 "$forward"
-  sleep .05
+  port=$(forwarded_port 8443)
+  if [[ "$profile" == gateway ]]; then
+    http_port=$(forwarded_port 8000)
+    alternate_port=$(forwarded_port 8444)
+  fi
+  if [[ -n "$port" ]] && { [[ "$profile" != gateway ]] || [[ -n "$http_port" && -n "$alternate_port" ]]; }; then break; fi
+  kill -0 "$forward" 2>/dev/null
+  sleep .1
 done
-[[ -n "$port" ]]
+(( attempt < 100 )) || { cat "$tmp/forward" >&2; exit 1; }
 coverage_flags=()
 if [[ -n ${R3B_COVERPROFILE:-} ]]; then
   coverage_flags=(-coverpkg=./internal/adapters/kubernetes -coverprofile="$R3B_COVERPROFILE")
 fi
+test_flags=(-race)
+if [[ -n ${R3B_TEST_RUN:-} ]]; then
+  test_flags=(-run "$R3B_TEST_RUN")
+fi
 target=./test/integration/kubernetes
 if [[ ${CODENAME_TEST_MIXED:-} == 1 ]]; then target=./test/integration/mixed; fi
 R3B_CNI_VERIFIED=1 R3B_PROFILE="$profile" R3B_NAMESPACE="$ns" R3B_GATEWAY_NAMESPACE="$edge_ns" R3B_CONNECTOR="$connector" R3B_PORT="$port" \
-  R3B_CA="$(cat "$tmp/ca.pem")" go test -tags=integration -p 4 -race -count=1 -v "${coverage_flags[@]}" "$target"
+  R3B_HTTP_PORT="$http_port" R3B_ALTERNATE_PORT="$alternate_port" R3B_CA="$(cat "$tmp/ca.pem")" go test -tags=integration -p 4 -count=1 -v "${test_flags[@]}" "${coverage_flags[@]}" "$target"

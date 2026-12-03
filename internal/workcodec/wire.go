@@ -34,15 +34,24 @@ type (
 )
 
 const (
-	UnspecifiedReceipt = agentv1.ReceiptPhase_RECEIPT_PHASE_UNSPECIFIED
-	UnspecifiedMode    = agentv1.ObservationMode_OBSERVATION_MODE_UNSPECIFIED
-	Normal             = agentv1.ObservationMode_OBSERVATION_MODE_NORMAL
-	ObserveOnly        = agentv1.ObservationMode_OBSERVATION_MODE_OBSERVE_ONLY
-	Diverged           = agentv1.ObservationMode_OBSERVATION_MODE_DIVERGED
-	Accepted           = agentv1.ReceiptPhase_RECEIPT_PHASE_ACCEPTED
-	Completed          = agentv1.ReceiptPhase_RECEIPT_PHASE_COMPLETED
-	Rejected           = agentv1.ReceiptPhase_RECEIPT_PHASE_REJECTED
-	ResultUnknown      = agentv1.ReceiptPhase_RECEIPT_PHASE_RESULT_UNKNOWN
+	EnvironmentWorkScope       = agentv1.WorkScope_WORK_SCOPE_ENVIRONMENT
+	EdgeRole                   = agentv1.AgentRole_AGENT_ROLE_EDGE
+	EdgeProfile                = agentv1.RouteProfile_ROUTE_PROFILE_EDGE
+	HTTPProbe                  = agentv1.ProbeKind_PROBE_KIND_HTTP
+	ClusterTarget              = agentv1.TargetKind_TARGET_KIND_CLUSTER
+	ClusterConnector           = agentv1.AgentRole_AGENT_ROLE_CLUSTER_CONNECTOR
+	KubernetesStageUnspecified = agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_UNSPECIFIED
+	KubernetesPrepare          = agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_PREPARE
+	KubernetesShift            = agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_SHIFT
+	KubernetesRestart          = agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_RESTART
+	UnspecifiedReceipt         = agentv1.ReceiptPhase_RECEIPT_PHASE_UNSPECIFIED
+	Normal                     = agentv1.ObservationMode_OBSERVATION_MODE_NORMAL
+	ObserveOnly                = agentv1.ObservationMode_OBSERVATION_MODE_OBSERVE_ONLY
+	Diverged                   = agentv1.ObservationMode_OBSERVATION_MODE_DIVERGED
+	Accepted                   = agentv1.ReceiptPhase_RECEIPT_PHASE_ACCEPTED
+	Completed                  = agentv1.ReceiptPhase_RECEIPT_PHASE_COMPLETED
+	Rejected                   = agentv1.ReceiptPhase_RECEIPT_PHASE_REJECTED
+	ResultUnknown              = agentv1.ReceiptPhase_RECEIPT_PHASE_RESULT_UNKNOWN
 )
 
 func Clone[M Message](m M) M  { return proto.CloneOf(m) }

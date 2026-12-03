@@ -86,7 +86,7 @@ func (f *apiFixture) checkPersistedHeldResolution(t *testing.T, admin *pgx.Conn,
 	operationPath := "/api/v1/operations/" + work.ID(originalID).String()
 	var held server.Operation
 	f.call(t, false, "GET", operationPath, token, nil, 200, &held)
-	if held.Status == nil || held.Status.Reason == nil || *held.Status.Reason != server.RiskEscalated || held.Status.Problem == nil {
+	if held.Status == nil || held.Status.Reason == nil || *held.Status.Reason != server.OperationStatusReasonRiskEscalated || held.Status.Problem == nil {
 		t.Fatal("worker hold was not visible through the API")
 	}
 	var resolution server.ChangePlan

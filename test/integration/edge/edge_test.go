@@ -13,6 +13,8 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/traefik"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/transport/egress/probe"
+	"net/netip"
 )
 
 type routeAction struct {
@@ -28,6 +30,7 @@ const routeHost = "edge.r3c.test"
 type lab struct {
 	t                    *testing.T
 	address              string
+	management           netip.AddrPort
 	client               *http.Client
 	renderer             *traefik.Renderer
 	last                 runtime.LastKnownRoute
@@ -42,7 +45,11 @@ func openLab(t *testing.T) *lab {
 	}
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
-	l := &lab{t: t, address: os.Getenv("CN_R3C_EDGE_ADDRESS"), client: &http.Client{
+	management, err := netip.ParseAddrPort(os.Getenv("CN_R3C_EDGE_API"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &lab{t: t, management: management, address: os.Getenv("CN_R3C_EDGE_ADDRESS"), client: &http.Client{
 		Transport: transport, Timeout: time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -81,9 +88,13 @@ func (l *lab) request(ctx context.Context, host runtime.ApprovedHostname) (reply
 		return reply{}, err
 	}
 	body, readErr := io.ReadAll(io.LimitReader(res.Body, 4096))
-	return reply{ProbeResponse: traefik.ProbeResponse{
-		StatusCode: res.StatusCode, Revision: res.Header.Get(traefik.RevisionHeader),
-	}, body: string(body)}, errors.Join(readErr, res.Body.Close())
+	if res.Header.Get("X-Codename-Route-Revision") != "" {
+		readErr = errors.Join(readErr, errors.New("public revision header was injected"))
+	}
+	closeErr := res.Body.Close()
+	revision, err := probe.LocalTraefikRevision(ctx, l.management, string(host))
+	return reply{ProbeResponse: traefik.ProbeResponse{StatusCode: res.StatusCode, Revision: revision},
+		body: string(body)}, errors.Join(readErr, closeErr, err)
 }
 
 func (l *lab) apply(intent runtime.RouteIntent, ready bool) {

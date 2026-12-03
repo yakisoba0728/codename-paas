@@ -13,8 +13,8 @@ import (
 	"github.com/codename-dev/codename/internal/testkit"
 )
 
-func guardedRevision() runtime.KubernetesRevision {
-	return runtime.KubernetesRevision{
+func guardedRevision() runtime.KubernetesRevisionSpec {
+	return runtime.KubernetesRevisionSpec{
 		Ref: fixtureRef(), RevisionID: work.ID{9}, Repository: "registry.example/app", Digest: work.Digest{7}, Port: 8080, Replicas: 1,
 	}
 }
@@ -25,7 +25,7 @@ func TestKubernetesReportsStoredStampAndRejectsStaleWork(t *testing.T) {
 	current := stale
 	current.Ref.Fence++
 	current.Ref.Generation++
-	checkApply(t, executor, current)
+	checkApply(t, executor, revisionAction(t, current))
 
 	requested := current.Ref
 	requested.Generation++
@@ -40,7 +40,7 @@ func TestKubernetesReportsStoredStampAndRejectsStaleWork(t *testing.T) {
 		t.Fatalf("stored Service must reject an older stamp: %v", err)
 	}
 	posts, patches := server.counts()
-	receipt, err := executor.Apply(t.Context(), bound(t, executor, stale))
+	receipt, err := executor.Apply(t.Context(), bound(t, executor, revisionAction(t, stale)))
 	if !errors.Is(err, errcode.AGENT003) || receipt.Code != string(errcode.AGENT003) || receipt.Outcome != runtime.OutcomeRejected {
 		t.Fatalf("expected stale work rejection: %+v %v", receipt, err)
 	}
@@ -51,7 +51,7 @@ func TestKubernetesReportsStoredStampAndRejectsStaleWork(t *testing.T) {
 
 func TestKubernetesEnvelopeRejectsDifferentAgent(t *testing.T) {
 	executor, server := fixtureExecutor(t, runtime.ProfileGateway)
-	action := guardedRevision()
+	action := revisionAction(t, guardedRevision())
 	correct := bound(t, executor, action)
 	target := correct.Target()
 	target.AgentID[0] ^= 0xff
@@ -74,7 +74,7 @@ func TestExplicitHTTPReadiness(t *testing.T) {
 	action.Readiness = runtime.KubernetesReadiness{Path: "/ready", IntervalSeconds: 12, TimeoutSeconds: 2}
 	deployment := executor.deployment(executor.metadata(action.Ref), action)
 	probe := deployment.Spec.Template.Spec.Containers[0].ReadinessProbe
-	if !action.Valid() || probe.HTTPGet == nil || probe.HTTPGet.Path != "/ready" || probe.TCPSocket != nil ||
+	if probe.HTTPGet == nil || probe.HTTPGet.Path != "/ready" || probe.TCPSocket != nil ||
 		probe.TimeoutSeconds != 2 || probe.PeriodSeconds != 12 {
 		t.Fatalf("explicit HTTP readiness was not retained: %+v", probe)
 	}
@@ -117,5 +117,20 @@ func TestKubernetesServiceHardening(t *testing.T) {
 				t.Fatal("service boundary accepted a forbidden specification")
 			}
 		})
+	}
+}
+
+func TestRevisionRendersRequiredLabelsAndLiteralEnvironment(t *testing.T) {
+	executor, _ := fixtureExecutor(t, runtime.ProfileGateway)
+	revision := guardedRevision()
+	revision.RequiredNodeLabels = []runtime.KubernetesNodeLabel{{Key: "example.test/zone", Value: "edge"}}
+	revision.Environment = []runtime.KubernetesEnvironment{{Key: "FIXTURE_MARKER", Value: "sample"}}
+	deployment := executor.deployment(executor.metadata(revision.Ref), revision)
+	pod := deployment.Spec.Template.Spec
+	if len(pod.NodeSelector) != 1 || pod.NodeSelector["example.test/zone"] != "edge" {
+		t.Fatalf("unexpected required node labels: %+v", pod.NodeSelector)
+	}
+	if env := pod.Containers[0].Env; len(env) != 1 || env[0].Name != "FIXTURE_MARKER" || env[0].Value != "sample" || env[0].ValueFrom != nil {
+		t.Fatalf("unexpected literal application environment: %+v", env)
 	}
 }

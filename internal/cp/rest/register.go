@@ -208,7 +208,8 @@ func edgeExposurePolicy(action, permission string) bool {
 }
 
 func verificationPolicy(operation, policy string) bool {
-	return (operation == "VerifyRoute" && policy == "routes:read") ||
+	return (operation == "VerifyCluster" && policy == "inventory:read") ||
+		(operation == "VerifyRoute" && policy == "routes:read") ||
 		(operation == "VerifyProviderAccount" && policy == "providers:read")
 }
 

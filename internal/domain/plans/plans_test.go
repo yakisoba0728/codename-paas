@@ -533,6 +533,32 @@ func TestIrreversibleHumanApplyConsumesFreshProof(t *testing.T) {
 	}
 }
 
+func TestApprovalReplayBindsDecisionAndDoesNotConsumeProofTwice(t *testing.T) {
+	f := newFixture(t)
+	owner := scopeFor(t, 1, model.SubjectAutomation)
+	approver := scopeFor(t, 2, model.SubjectHuman)
+	plan := f.create(t, createRequest(owner, 1, "plan-key-123456789"))
+	approval := f.repo.state.approvals[plan.ID]
+	request := plans.ApprovalRequest{
+		Scope: approver, RequestID: requestID, Session: ports.HumanSession{Subject: approver.Subject().ID()},
+		Items:          []plans.ApprovalItem{{ID: approval.ID, PlanID: plan.ID, Digest: plan.Digest}},
+		IdempotencyKey: "short",
+	}
+	requireError(t, f.service.DecideApproval(t.Context(), request), errcode.REQ001)
+	if f.repo.state.proofUsed {
+		t.Fatal("invalid replay key consumed the approval proof")
+	}
+	request.IdempotencyKey = "approve-key-12345678"
+	requireError(t, f.service.DecideApproval(t.Context(), request), nil)
+	audits := len(f.repo.state.audit)
+	requireError(t, f.service.DecideApproval(t.Context(), request), nil)
+	if len(f.repo.state.audit) != audits || !f.repo.state.proofUsed {
+		t.Fatal("replay repeated the approval transition")
+	}
+	request.Items[0].Digest[0] ^= 1
+	requireError(t, f.service.DecideApproval(t.Context(), request), errcode.PLAN004)
+}
+
 func TestBatchApprovalIdempotency(t *testing.T) {
 	f := newFixture(t)
 	owner := scopeFor(t, 1, model.SubjectAutomation)

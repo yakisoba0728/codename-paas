@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -35,6 +36,9 @@ func (e *Executor) VerifyCluster(ctx context.Context, target runtime.TargetRef) 
 }
 
 func (e *Executor) capabilities(ctx context.Context, target runtime.TargetRef, verifyAdmission bool) (runtime.CapabilitySet, *gateway.Gateway, error) {
+	if target.Kind != 0 && target.Kind != work.RuntimeKubernetes {
+		return runtime.CapabilitySet{}, nil, errcode.RUN001
+	}
 	if target != e.config.Target {
 		return runtime.CapabilitySet{}, nil, errcode.RES001
 	}
@@ -70,9 +74,32 @@ func (e *Executor) capabilities(ctx context.Context, target runtime.TargetRef, v
 	}
 	if verifyAdmission && supported && len(c.Diagnostics) == 0 {
 		e.checkAdmission(ctx, &c)
+		if len(c.Diagnostics) == 0 {
+			c.KubernetesNodeLabels = e.schedulableNodeLabels(ctx)
+		}
 	}
 	c.Restart = len(c.Diagnostics) == 0
 	return c, gw, ctx.Err()
+}
+
+func (e *Executor) schedulableNodeLabels(ctx context.Context) []map[string]string {
+	nodes, err := e.kube.CoreV1().Nodes().List(ctx, meta.ListOptions{})
+	if err != nil {
+		return nil
+	}
+	var result []map[string]string
+	for _, node := range nodes.Items {
+		ready := slices.ContainsFunc(node.Status.Conditions, func(condition core.NodeCondition) bool {
+			return condition.Type == core.NodeReady && condition.Status == core.ConditionTrue
+		})
+		blocked := slices.ContainsFunc(node.Spec.Taints, func(taint core.Taint) bool {
+			return taint.Effect == core.TaintEffectNoSchedule || taint.Effect == core.TaintEffectNoExecute
+		})
+		if ready && !blocked && !node.Spec.Unschedulable {
+			result = append(result, node.Labels)
+		}
+	}
+	return result
 }
 
 func unverified(c *runtime.CapabilitySet, field string) {
@@ -132,6 +159,10 @@ func (e *Executor) checkIngress(ctx context.Context, c *runtime.CapabilitySet) {
 }
 
 func (e *Executor) checkGateway(ctx context.Context, c *runtime.CapabilitySet, namespaceLabels labels.Set) *gateway.Gateway {
+	if e.config.GatewayListener == "" || e.config.Listener != e.config.GatewayListener {
+		unverified(c, "gateway_listener_plan")
+		return nil
+	}
 	if !e.hasAPIs(ctx, gatewayAPI+"/v1", "gatewayclasses", "gateways", "httproutes") {
 		unverified(c, "gateway_api")
 		return nil
@@ -169,8 +200,9 @@ func (e *Executor) checkGateway(ctx context.Context, c *runtime.CapabilitySet, n
 	if listener.Hostname != nil {
 		c.GatewayHostname = string(*listener.Hostname)
 	}
-	if listener.Protocol != gateway.HTTPSProtocolType || listener.TLS == nil ||
-		len(listener.TLS.CertificateRefs) != 1 || !localCertificate(listener.TLS.CertificateRefs[0], e.config) {
+	if !terminatesHTTPS(listener) {
+		unverified(c, "gateway_listener_tls")
+	} else if len(listener.TLS.CertificateRefs) != 1 || !localCertificate(listener.TLS.CertificateRefs[0], e.config) {
 		unverified(c, "gateway_certificate")
 	}
 	sameNamespace := e.config.Namespace == e.config.GatewayNamespace
@@ -192,6 +224,11 @@ func (e *Executor) listener(gw *gateway.Gateway) *gateway.Listener {
 		}
 	}
 	return nil
+}
+
+func terminatesHTTPS(listener *gateway.Listener) bool {
+	return listener.Protocol == gateway.HTTPSProtocolType && listener.TLS != nil &&
+		(listener.TLS.Mode == nil || *listener.TLS.Mode == gateway.TLSModeTerminate)
 }
 
 func localCertificate(ref gateway.SecretObjectReference, config Config) bool {

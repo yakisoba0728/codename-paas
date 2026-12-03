@@ -5,11 +5,13 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"net/netip"
 	"os"
 	"time"
 
 	dockerexec "github.com/codename-dev/codename/internal/adapters/docker"
 	kubeexec "github.com/codename-dev/codename/internal/adapters/kubernetes"
+	"github.com/codename-dev/codename/internal/adapters/network"
 	swarmexec "github.com/codename-dev/codename/internal/adapters/swarm"
 	"github.com/codename-dev/codename/internal/agent/journal"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -18,9 +20,11 @@ import (
 	dockerplan "github.com/codename-dev/codename/internal/runtimeplan/docker"
 	kubeplan "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
 	swarmplan "github.com/codename-dev/codename/internal/runtimeplan/swarm"
+	"github.com/codename-dev/codename/internal/transport/egress/probe"
 )
 
 type RuntimeComponents struct {
+	session  *configuredSession
 	Planner  runtime.RuntimePlanner
 	Executor runtime.RuntimeExecutor
 	Journal  *journal.Journal
@@ -48,6 +52,7 @@ type RuntimeConfig struct {
 	DockerSocket    string
 	JournalPath     string
 	DockerReadiness dockerexec.ReadinessProbe
+	DockerUplink    *DockerUplinkConfig
 	Edge            *EdgeRuntimeConfig
 	Kubernetes      *KubernetesRuntimeConfig
 }
@@ -55,6 +60,12 @@ type RuntimeConfig struct {
 type KubernetesRuntimeConfig struct {
 	ServiceAccount kubeexec.ServiceAccount `json:"serviceAccount"`
 	Routing        kubeexec.Config         `json:"routing"`
+}
+
+type DockerUplinkConfig struct {
+	Address netip.Addr   `json:"address"`
+	Peers   []netip.Addr `json:"peers"`
+	Image   string       `json:"image"`
 }
 
 // OpenRuntime only probes the runtime bound to the enrollment, even on a node that has both.
@@ -78,6 +89,15 @@ func OpenRuntime(ctx context.Context, config RuntimeConfig) (RuntimeComponents, 
 func (config RuntimeConfig) openDocker(ctx context.Context) (RuntimeComponents, error) {
 	var components RuntimeComponents
 	options := dockerexec.Options{Readiness: config.DockerReadiness}
+	if uplink := config.DockerUplink; uplink != nil {
+		executable, err := os.Executable()
+		if err != nil {
+			return RuntimeComponents{}, errcode.New(errcode.RUN002, err)
+		}
+		options.Uplink = &dockerexec.UplinkOptions{
+			Address: uplink.Address, Peers: uplink.Peers, Image: uplink.Image, Executable: executable,
+		}
+	}
 	if config.JournalPath != "" {
 		local, err := journal.Open(ctx, config.JournalPath, config.Target.AgentID.String())
 		if err != nil {
@@ -106,6 +126,16 @@ func (config RuntimeConfig) openDocker(ctx context.Context) (RuntimeComponents, 
 func (config RuntimeConfig) openKubernetes(ctx context.Context) (RuntimeComponents, error) {
 	routing := config.Kubernetes.Routing
 	routing.Target, routing.Installation = config.Target, config.Installation
+	if routing.Probe == nil {
+		probes, err := network.New(probe.PrivateTCP, func(ctx context.Context, host runtime.ApprovedHostname, expect runtime.ExpectedService) (runtime.PublicProbe, error) {
+			status, err := probe.PublicHTTPS(ctx, string(host), expect.Path)
+			return runtime.PublicProbe{Connectivity: runtime.Connectivity{Reachable: err == nil}, TLSValid: err == nil, StatusCode: status}, err
+		})
+		if err != nil {
+			return RuntimeComponents{}, err
+		}
+		routing.Probe = kubernetesConnectivity{probes}
+	}
 	executor, err := kubeexec.OpenServiceAccount(ctx, config.Kubernetes.ServiceAccount, routing)
 	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.AGENT002, err)
@@ -120,6 +150,14 @@ func (config RuntimeConfig) openKubernetes(ctx context.Context) (RuntimeComponen
 	return RuntimeComponents{Planner: kubeplan.Planner{}, Executor: executor}, nil
 }
 
+// Kubernetes identifies the serving revision through the connector's Kubernetes API observations.
+type kubernetesConnectivity struct{ *network.Prober }
+
+func (p kubernetesConnectivity) ProbePublic(ctx context.Context, host runtime.ApprovedHostname, expect runtime.ExpectedService) (runtime.PublicProbe, error) {
+	expect.Revision = runtime.ID{}
+	return p.Prober.ProbePublic(ctx, host, expect)
+}
+
 const runtimeConfigEnv = "CODENAME_AGENT_RUNTIME_CONFIG_JSON"
 
 type runtimeRegistration struct {
@@ -129,9 +167,11 @@ type runtimeRegistration struct {
 	TargetID       work.ID                  `json:"targetId"`
 	AgentID        work.ID                  `json:"agentId"`
 	DockerSocket   string                   `json:"dockerSocket"`
+	DockerUplink   *DockerUplinkConfig      `json:"dockerUplink"`
 	JournalPath    string                   `json:"journalPath"`
 	Edge           *EdgeRuntimeConfig       `json:"edge"`
 	Kubernetes     *KubernetesRuntimeConfig `json:"kubernetes"`
+	Session        *runtimeSessionConfig    `json:"session"`
 }
 
 func openConfiguredRuntime(ctx context.Context) (RuntimeComponents, error) {
@@ -146,12 +186,22 @@ func openConfiguredRuntime(ctx context.Context) (RuntimeComponents, error) {
 	}
 	role := map[string]work.AgentRole{"workload": work.RoleWorkload, "cluster-connector": work.RoleClusterConnector, "edge": work.RoleEdge}
 	kind := map[string]work.RuntimeKind{"docker": work.RuntimeDocker, "kubernetes": work.RuntimeKubernetes, "swarm": work.RuntimeSwarm}
-	return OpenRuntime(ctx, RuntimeConfig{
+	config := RuntimeConfig{
 		Role: role[registration.Role], Installation: registration.InstallationID,
 		Target:       work.TargetRef{Kind: kind[registration.Runtime], TargetID: registration.TargetID, AgentID: registration.AgentID},
-		DockerSocket: registration.DockerSocket, Kubernetes: registration.Kubernetes,
+		DockerSocket: registration.DockerSocket, DockerUplink: registration.DockerUplink, Kubernetes: registration.Kubernetes,
 		JournalPath: registration.JournalPath, Edge: registration.Edge,
-	})
+	}
+	components, err := OpenRuntime(ctx, config)
+	if err != nil || registration.Session == nil {
+		return components, err
+	}
+	components, err = registration.Session.bind(ctx, config, components)
+	if err != nil {
+		_ = components.Close()
+		return RuntimeComponents{}, err
+	}
+	return components, nil
 }
 
 type RuntimeFactory func() (RuntimeComponents, error)

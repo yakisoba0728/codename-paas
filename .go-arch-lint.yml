@@ -141,6 +141,8 @@ components:
     in: internal/transport/egress
   data-probe:
     in: internal/transport/egress/probe
+  workload-uplink:
+    in: internal/transport/egress/uplink
   gen-server:
     in: internal/gen/openapi/server
   gen-client:
@@ -399,6 +401,7 @@ deps:
     - cp-rest
     - model
     - ports
+    - runtime-ports
     - gen-server
     - cp-ipc
     - domain-audit
@@ -472,6 +475,7 @@ deps:
     - tuf
   agent-wiring:
     mayDependOn:
+    - workload-uplink
     - network
     - data-probe
     - agent-session
@@ -611,6 +615,7 @@ deps:
     - workcodec
   docker:
     mayDependOn:
+    - workload-uplink
     - runtime-ports
     - docker
     - data-probe
@@ -731,6 +736,7 @@ deps:
   integration:
     mayDependOn:
     - builder-wiring
+    - data-probe
     - cp-rest
     - cp-ipc
     - cp-worker

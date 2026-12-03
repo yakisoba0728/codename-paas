@@ -50,17 +50,18 @@ func (p ResolvedPlacement) ValidRuntimePlacement() bool {
 const CapabilityRestart = work.CapabilityRestart
 
 type CapabilitySet struct {
-	Restart         bool
-	Runtime         work.RuntimeKind
-	Version         string
-	APIVersion      string
-	RoutingProfile  string
-	GatewayHostname string
-	Controller      string
-	Class           string
-	Unsupported     bool
-	Diagnostics     Diagnostics
-	APIs            []string
+	Restart              bool
+	Runtime              work.RuntimeKind
+	Version              string
+	APIVersion           string
+	RoutingProfile       string
+	GatewayHostname      string
+	Controller           string
+	Class                string
+	Unsupported          bool
+	Diagnostics          Diagnostics
+	APIs                 []string
+	KubernetesNodeLabels []map[string]string
 }
 
 type Diagnostic struct {
@@ -170,8 +171,9 @@ type PreparedRoute struct {
 }
 
 type RouteReceipt struct {
-	Resource  ResourceRef
-	AppliedAt time.Time
+	Resource      ResourceRef
+	AppliedAt     time.Time
+	PublicReadyAt time.Time
 }
 
 type RouteObservation struct {

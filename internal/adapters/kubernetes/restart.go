@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"context"
 	"maps"
+	"slices"
 	"strconv"
 
 	apps "k8s.io/api/apps/v1"
@@ -25,7 +26,7 @@ func rollingStrategy() apps.DeploymentStrategy {
 	}
 }
 
-func (e *Executor) restartRevision(ctx context.Context, action runtime.KubernetesRevision) error {
+func (e *Executor) restartRevision(ctx context.Context, action runtime.KubernetesRevisionSpec) error {
 	stamp := e.metadata(action.Ref)
 	backend, current, err := e.activeRevision(ctx, stamp)
 	if err != nil {
@@ -63,11 +64,15 @@ func (e *Executor) restartRevision(ctx context.Context, action runtime.Kubernete
 	return e.waitRestart(ctx, current, selector.String(), strconv.FormatUint(action.RestartOrdinal, 10))
 }
 
-func (e *Executor) validRestart(backend *core.Service, current, desired *apps.Deployment, action runtime.KubernetesRevision) bool {
+func (e *Executor) validRestart(backend *core.Service, current, desired *apps.Deployment, action runtime.KubernetesRevisionSpec) bool {
 	if current == nil || current.Name != desired.Name || current.Spec.Selector == nil ||
-		current.Annotations[revisionKey] != action.ExpectedActiveRevision.String() ||
+		current.Annotations[revisionKey] != action.ExpectedActiveRevisionID.String() ||
 		current.Spec.Replicas == nil || *current.Spec.Replicas != action.Replicas ||
 		!e.allowedPod(&current.Spec.Template.Spec) || !e.allowedPod(&desired.Spec.Template.Spec) ||
+		!maps.Equal(current.Spec.Template.Spec.NodeSelector, desired.Spec.Template.Spec.NodeSelector) ||
+		!slices.EqualFunc(current.Spec.Template.Spec.Containers[0].Env, desired.Spec.Template.Spec.Containers[0].Env, func(a, b core.EnvVar) bool {
+			return a.Name == b.Name && a.Value == b.Value
+		}) ||
 		current.Spec.Template.Spec.Containers[0].Image != desired.Spec.Template.Spec.Containers[0].Image {
 		return false
 	}
@@ -75,7 +80,7 @@ func (e *Executor) validRestart(backend *core.Service, current, desired *apps.De
 		return len(portsForDeployment(current)) == 0
 	}
 	return allowedService(&backend.Spec) && backend.Annotations[switchKey] == "" &&
-		backend.Spec.Selector[revisionKey] == action.ExpectedActiveRevision.String() &&
+		backend.Spec.Selector[revisionKey] == action.ExpectedActiveRevisionID.String() &&
 		maps.Equal(backend.Spec.Selector, current.Spec.Selector.MatchLabels)
 }
 

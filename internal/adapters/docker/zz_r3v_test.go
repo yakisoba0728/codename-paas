@@ -14,7 +14,10 @@ import (
 func TestR3VDockerErrorCodes(t *testing.T) {
 	in := testPlacement()
 	e := fakeExecutor(t)
-	k := runtime.KubernetesRevision{Ref: in.Resource, RevisionID: in.RevisionID, Repository: "registry.example/app", Digest: in.ImageDigest, Port: 80, Replicas: 1}
+	k, err := runtime.NewKubernetesRevision(runtime.KubernetesRevisionSpec{Ref: in.Resource, RevisionID: in.RevisionID, Repository: "registry.example/app", Digest: in.ImageDigest, Port: 80, Replicas: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
 	env, err := runtime.BindVerifiedEnvelope(work.WorkKey{InstallationID: in.Docker.InstallationID, OrganizationID: in.Docker.OrganizationID, OperationID: work.ID{9}, TargetID: in.Target.TargetID}, in.Target, k, work.Digest{1})
 	if err != nil {
 		t.Fatal(err)

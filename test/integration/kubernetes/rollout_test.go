@@ -4,7 +4,9 @@ package kubernetes_test
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -20,10 +22,14 @@ import (
 	gatewayclient "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned"
 
 	adapter "github.com/codename-dev/codename/internal/adapters/kubernetes"
+	nodeexec "github.com/codename-dev/codename/internal/agent/executor"
+	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	planner "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 const revisionLabel = "codename.example/revision"
@@ -45,16 +51,26 @@ func testCandidateRollout(t *testing.T, limited *rest.Config, admin, kube client
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		traffic := sampleTraffic(ctx, config.Probe.(httpsProbe))
-		count := waitForTraffic(t, traffic, 20, time.Time{})
-		applyAction(t, executor, config, plan.Actions[1])
-		waitForRollout(t, executor, next)
-		count += waitForTraffic(t, traffic, 20, time.Now())
-		cancel()
-		for sample := range traffic {
-			check(t, sample.err)
-			count++
+		beforeInstances := selectedInstances(t, admin, config.Namespace, initial)
+		samples := waitForTraffic(t, traffic, 20, time.Time{})
+		selectedAt := observeSelectorSwitch(t, admin, config.Namespace, before, next.RevisionID)
+		shift := plan.Actions[1].(runtime.KubernetesRevision).Spec()
+		wrong := shift
+		wrong.ExpectedActiveRevisionID = work.ID{99}
+		rejected, err := executor.Apply(t.Context(), signedRevision(t, config, wrong))
+		if !errors.Is(err, errcode.AGENT003) || rejected.Outcome != runtime.OutcomeRejected {
+			t.Fatalf("stale signed SHIFT: %+v %v", rejected, err)
 		}
-		t.Logf("20 RPS 전환 시험: 응답 %d건, 오류 0건", count)
+		if found := readService(t, kube, config.Namespace, initial.Resource); found.ResourceVersion != staged.ResourceVersion {
+			t.Fatal("stale signed SHIFT changed the Service")
+		}
+		receipt, err := executor.Apply(t.Context(), signedRevision(t, config, shift))
+		if err != nil || receipt.Outcome != runtime.OutcomeObserved {
+			t.Fatalf("signed SHIFT: %+v %v", receipt, err)
+		}
+		waitForRollout(t, executor, next)
+		samples = append(samples, waitForTraffic(t, traffic, 20, time.Now())...)
+		afterInstances := selectedInstances(t, admin, config.Namespace, next)
 		selected := readService(t, kube, config.Namespace, initial.Resource)
 		if selected.UID != before.UID || selected.Spec.Selector[revisionLabel] != next.RevisionID.String() ||
 			!reflect.DeepEqual(selected.Spec.Ports, before.Spec.Ports) || selected.Annotations["fixture.example/keep"] != "yes" {
@@ -62,8 +78,16 @@ func testCandidateRollout(t *testing.T, limited *rest.Config, admin, kube client
 		}
 		oldSecret := createRevisionSecret(t, admin, config.Namespace, initial.RevisionID)
 		assertRetirement(t, kube, config, executor, initial, next)
+		cancel()
+		for sample := range traffic {
+			samples = append(samples, sample)
+		}
+		checkTransitionTraffic(t, samples, selectedAt, beforeInstances, afterInstances)
 		waitRevisionSecretDeleted(t, admin, config.Namespace, oldSecret)
 		assertSelectorRollback(t, limited, admin, kube, config, next)
+		testEndpointOwnershipFailures(t, limited, admin, kube, config, next)
+		testEndpointReconciliation(t, executor, admin, config, next)
+		testDelayedEndpointObservation(t, limited, config, next)
 		if after := captureRoute(t, limited, kube, config, initial.Resource); !reflect.DeepEqual(beforeRoute, after) {
 			t.Fatalf("rollout changed route spec: before=%v after=%v", beforeRoute, after)
 		}
@@ -89,6 +113,11 @@ func nextPlacement(in runtime.ResolvedPlacement, revision work.ID) runtime.Resol
 	in.Resource.Generation++
 	in.Resource.Fence++
 	in.RevisionID = revision
+	if len(in.Kubernetes.Environment) != 0 {
+		settings := *in.Kubernetes
+		settings.Environment = []runtime.KubernetesEnvironment{{Key: referenceMarkerKey, Value: fmt.Sprintf("rollout-%d", in.Resource.Generation)}}
+		in.Kubernetes = &settings
+	}
 	return in
 }
 
@@ -98,7 +127,11 @@ func stage(t *testing.T, executor *adapter.Executor, config adapter.Config, plac
 	check(t, err)
 	plan, err := (planner.Planner{}).Plan(placement, observation)
 	check(t, err)
-	applyAction(t, executor, config, plan.Actions[0])
+	prepare := plan.Actions[0].(runtime.KubernetesRevision).Spec()
+	receipt, err := executor.Apply(t.Context(), signedRevision(t, config, prepare))
+	if err != nil || receipt.Outcome != runtime.OutcomeObserved {
+		t.Fatalf("signed PREPARE: %+v %v", receipt, err)
+	}
 	return plan
 }
 
@@ -133,7 +166,8 @@ func captureRoute(t *testing.T, limited *rest.Config, kube client.Interface, con
 
 func assertRetirement(t *testing.T, kube client.Interface, config adapter.Config, executor *adapter.Executor, previous, next runtime.ResolvedPlacement) {
 	t.Helper()
-	retire := runtime.KubernetesRetirement{Ref: next.Resource, RevisionID: previous.RevisionID, DrainTimeout: 8 * time.Second}
+	retire, err := runtime.NewKubernetesRetirement(runtime.KubernetesRetirementSpec{Ref: next.Resource, RevisionID: previous.RevisionID, DrainTimeout: 8 * time.Second})
+	check(t, err)
 	input := envelope(t, config.Target, retire)
 	receipt, err := executor.Apply(t.Context(), input)
 	if !errors.Is(err, errcode.RUN002) || receipt.Outcome != runtime.OutcomeRejected || countRevision(t, kube, config.Namespace, previous.RevisionID) != 1 {
@@ -154,11 +188,13 @@ func assertSelectorRollback(t *testing.T, limited *rest.Config, admin, kube clie
 	t.Helper()
 	failure := nextPlacement(current, work.ID{10})
 	settings := *failure.Kubernetes
+	appPort := settings.Port
 	settings.Port = 0
-	settings.Ports = []runtime.KubernetesPort{{Name: "http", Port: 80}, {Name: "metrics", Port: 9090}}
+	settings.Ports = []runtime.KubernetesPort{{Name: "http", Port: appPort}, {Name: "metrics", Port: 9090}}
 	failure.Kubernetes = &settings
 	before := readService(t, kube, config.Namespace, current.Resource)
 	config.Probe = rejectRevisionProbe{DataPlaneProbe: config.Probe, rejected: failure.RevisionID}
+	config.RolloutTimeout = 20 * time.Second
 	executor, err := adapter.New(limited, config)
 	check(t, err)
 	plan := stage(t, executor, config, failure)
@@ -236,8 +272,9 @@ func (p rejectRevisionProbe) ProbePublic(ctx context.Context, host runtime.Appro
 }
 
 type trafficSample struct {
-	started time.Time
-	err     error
+	started, completed time.Time
+	reply              fixtureIdentity
+	err                error
 }
 
 func sampleTraffic(ctx context.Context, probe httpsProbe) <-chan trafficSample {
@@ -252,36 +289,44 @@ func sampleTraffic(ctx context.Context, probe httpsProbe) <-chan trafficSample {
 				return
 			case <-ticker.C:
 				started := time.Now()
-				results <- trafficSample{started: started, err: sampleRequest(probe)}
+				identity, err := sampleRequest(ctx, probe)
+				if ctx.Err() != nil {
+					return
+				}
+				result := trafficSample{started: started, completed: time.Now(), reply: identity, err: err}
+				select {
+				case results <- result:
+				case <-ctx.Done():
+					return
+				}
 			}
 		}
 	}()
 	return results
 }
 
-func sampleRequest(probe httpsProbe) error {
-	// Use the same request deadline as the verified rollout probe.
-	req, err := http.NewRequest(http.MethodGet, probe.endpoint, nil)
+func sampleRequest(ctx context.Context, probe httpsProbe) (fixtureIdentity, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probe.endpoint, nil)
 	if err != nil {
-		return err
+		return fixtureIdentity{}, err
 	}
 	req.Host = hostname
 	response, err := probe.client.Do(req)
 	if err != nil {
-		return err
+		return fixtureIdentity{}, err
 	}
-	_, err = io.Copy(io.Discard, response.Body)
+	body, err := io.ReadAll(io.LimitReader(response.Body, 8192))
 	if response.StatusCode != http.StatusOK {
 		err = errors.Join(err, errors.New(response.Status))
 	}
-	return errors.Join(err, response.Body.Close())
+	return responseIdentity(response, body), errors.Join(err, response.Body.Close())
 }
 
-func waitForTraffic(t *testing.T, traffic <-chan trafficSample, count int, since time.Time) int {
+func waitForTraffic(t *testing.T, traffic <-chan trafficSample, count int, since time.Time) []trafficSample {
 	t.Helper()
 	timeout := time.NewTimer(5 * time.Second)
 	defer timeout.Stop()
-	total := 0
+	var samples []trafficSample
 	for count > 0 {
 		select {
 		case sample, ok := <-traffic:
@@ -289,7 +334,7 @@ func waitForTraffic(t *testing.T, traffic <-chan trafficSample, count int, since
 				t.Fatal("traffic sampler stopped before collecting enough responses")
 			}
 			check(t, sample.err)
-			total++
+			samples = append(samples, sample)
 			if !sample.started.Before(since) {
 				count--
 			}
@@ -297,5 +342,51 @@ func waitForTraffic(t *testing.T, traffic <-chan trafficSample, count int, since
 			t.Fatal("traffic sampler did not collect enough successful responses")
 		}
 	}
-	return total
+	return samples
+}
+
+func signedRevision(t *testing.T, config adapter.Config, spec runtime.KubernetesRevisionSpec) runtime.VerifiedEnvelope {
+	t.Helper()
+	public, private, err := ed25519.GenerateKey(nil)
+	check(t, err)
+	binder := nodeexec.KubernetesRevisionBinder{
+		Target: config.Target, Installation: config.Installation, Namespace: config.Namespace,
+		Verify: func(_ context.Context, keyID string, message, signature []byte) error {
+			if keyID != "fixture" || !ed25519.Verify(public, message, signature) {
+				return workcodec.ErrWorkDenied
+			}
+			return nil
+		},
+	}
+	action, err := runtime.NewKubernetesRevision(spec)
+	check(t, err)
+	input, err := agentwire.KubernetesRevisionInput(action, config.Namespace)
+	check(t, err)
+	envelope := &workcodec.SignedEnvelope{
+		InstallationId: config.Installation.String(), OrgId: work.ID{6}.String(),
+		AgentId: config.Target.AgentID.String(), TargetId: config.Target.TargetID.String(),
+		TargetKind: workcodec.ClusterTarget, Role: workcodec.ClusterConnector,
+		OperationId: work.ID{7}.String(), ResourceId: spec.Ref.ID.String(), ResourceGeneration: uint64(spec.Ref.Generation),
+		ResourceFence: uint64(spec.Ref.Fence), SigningFormat: 1, KeyId: "fixture",
+		Scope: agentv1.WorkScope_WORK_SCOPE_ORGANIZATION, Action: agentv1.Action_ACTION_ENSURE_REVISION,
+		Input: input,
+	}
+	inputDigest, err := workcodec.InputDigest(envelope.Input)
+	check(t, err)
+	envelope.InputDigest = inputDigest[:]
+	digest, err := workcodec.WorkDigest(envelope)
+	check(t, err)
+	envelope.WorkDigest = digest[:]
+	message, err := workcodec.SigningInput(envelope)
+	check(t, err)
+	envelope.Signature = ed25519.Sign(private, message)
+
+	invalid := workcodec.Clone(envelope)
+	invalid.Signature[0] ^= 1
+	if _, err := binder.Bind(t.Context(), invalid); !errors.Is(err, workcodec.ErrWorkDenied) {
+		t.Fatal("mutated signature passed revision binding")
+	}
+	bound, err := binder.Bind(t.Context(), envelope)
+	check(t, err)
+	return bound
 }

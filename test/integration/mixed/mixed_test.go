@@ -118,7 +118,7 @@ func prepareMixed(t *testing.T, namespace string) *mixedFixture {
 	probe := newPublicProbe(t, admin, namespace)
 	k, err := kubernetes.New(limited, kubernetes.Config{
 		Target: kTarget.Ref, Installation: install, Namespace: namespace, Profile: runtime.ProfileGateway,
-		Class: namespace, Controller: "traefik.io/gateway-controller", GatewayName: "r3b-gateway", Listener: "websecure",
+		Class: namespace, Controller: "traefik.io/gateway-controller", GatewayName: "r3b-gateway", GatewayListener: "websecure", Listener: "websecure",
 		TLSSecret: "r3b-tls", GatewayNamespace: os.Getenv("R3B_GATEWAY_NAMESPACE"), Probe: probe, RolloutTimeout: 12 * time.Second,
 		Evidence: func(context.Context, runtime.TargetRef) kubernetes.Evidence {
 			return kubernetes.Evidence{ExpiresAt: time.Now().Add(time.Minute), NetworkPolicyEnforced: os.Getenv("R3B_CNI_VERIFIED") == "1",
@@ -209,9 +209,12 @@ func (f *mixedFixture) applyDocker(t *testing.T, c releases.Command, revision re
 func (f *mixedFixture) kubernetesPhase(t *testing.T, c releases.Command) releases.Effect {
 	t.Helper()
 	var effect work.TypedAction
+	var err error
+	revision := runtime.KubernetesRevisionSpec{Ref: c.Token.Resource, RevisionID: c.Desired.ID, Repository: repository, Digest: c.Desired.Digest, Port: 80, Replicas: 1}
 	switch c.Token.Phase {
 	case releases.Prepare:
-		effect = runtime.KubernetesRevision{Ref: c.Token.Resource, RevisionID: c.Desired.ID, Repository: repository, Digest: c.Desired.Digest, Port: 80, Replicas: 1}
+		revision.Stage = runtime.KubernetesPrepare
+		effect, err = runtime.NewKubernetesRevision(revision)
 	case releases.Verify:
 		if err := wait.PollUntilContextTimeout(f.ctx, 100*time.Millisecond, 20*time.Second, true, func(ctx context.Context) (bool, error) {
 			rows, err := f.kube.AppsV1().Deployments(f.namespace).List(ctx, meta.ListOptions{LabelSelector: revisionKey + "=" + c.Desired.ID.String()})
@@ -220,7 +223,9 @@ func (f *mixedFixture) kubernetesPhase(t *testing.T, c releases.Command) release
 			t.Fatalf("Kubernetes candidate %v did not become available: %v", c.Desired.ID, err)
 		}
 	case releases.Shift:
-		effect = runtime.KubernetesRoute{Ref: c.Token.Resource, RevisionID: c.Desired.ID, Hostname: hostname, Profile: runtime.ProfileGateway, Port: 80}
+		revision.Stage = runtime.KubernetesShift
+		revision.ExpectedActiveRevisionID = c.Previous.ID
+		effect, err = runtime.NewKubernetesRevision(revision)
 	case releases.VerifyServing:
 		var observation runtime.Observation
 		var probeErr error
@@ -232,9 +237,10 @@ func (f *mixedFixture) kubernetesPhase(t *testing.T, c releases.Command) release
 		}
 	case releases.Retire:
 		if c.Retiring.ID != (work.ID{}) {
-			effect = runtime.KubernetesRetirement{Ref: c.Token.Resource, RevisionID: c.Retiring.ID}
+			effect, err = runtime.NewKubernetesRetirement(runtime.KubernetesRetirementSpec{Ref: c.Token.Resource, RevisionID: c.Retiring.ID})
 		}
 	}
+	require(t, err)
 	if effect == nil {
 		return releases.Succeeded
 	}
@@ -244,6 +250,16 @@ func (f *mixedFixture) kubernetesPhase(t *testing.T, c releases.Command) release
 	}
 	if err != nil || receipt.Outcome != runtime.OutcomeObserved {
 		t.Fatalf("Kubernetes phase %v, revision %v: receipt %+v, error %v", c.Token.Phase, c.Desired.ID, receipt, err)
+	}
+	if c.Token.Phase == releases.Shift && c.Previous.ID == (work.ID{}) {
+		route, err := runtime.NewKubernetesRoute(runtime.KubernetesRouteSpec{
+			Ref: c.Token.Resource, RevisionID: c.Desired.ID, Hostname: hostname, Profile: runtime.ProfileGateway, Port: 80,
+		})
+		require(t, err)
+		receipt, err := f.k.Apply(f.ctx, bind(t, c, route))
+		if err != nil || receipt.Outcome != runtime.OutcomeObserved {
+			t.Fatalf("initial Kubernetes route: receipt %+v, error %v", receipt, err)
+		}
 	}
 	return releases.Succeeded
 }

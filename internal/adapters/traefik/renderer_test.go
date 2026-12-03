@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -98,7 +99,7 @@ func (f *fixture) probe(_ context.Context, host runtime.ApprovedHostname) (Probe
 	if config.HTTP.Routers[key].Rule != "Host(`"+string(host)+"`)" {
 		return ProbeResponse{StatusCode: 404}, nil
 	}
-	revision := config.HTTP.Middlewares[key].Headers.CustomResponseHeaders[RevisionHeader]
+	revision := strings.TrimPrefix(config.HTTP.Routers[key].Service, key+"-")
 	if f.status != 0 && revision == f.block {
 		return ProbeResponse{StatusCode: f.status, Revision: revision}, nil
 	}
@@ -435,6 +436,9 @@ func TestRenderHTTP01Resolver(t *testing.T) {
 	config, err := r.render(fixtureIntent(1, "10.2.0.1"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if strings.Contains(string(config.Document), "customResponseHeaders") {
+		t.Fatal("the public route must preserve the workload's response headers")
 	}
 	var body document
 	if err := json.Unmarshal(config.Document, &body); err != nil {

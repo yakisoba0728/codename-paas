@@ -1,0 +1,2 @@
+# QA13-002 · D-029. 알파 동결 전 클러스터 등록 계획에 검증 대상 listener를 필수로 결속한다.
+POST /api/v1/organizations/{orgId}/clusters/connect/plan added the new required request property `gatewayListener`

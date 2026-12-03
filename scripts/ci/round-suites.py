@@ -43,7 +43,7 @@ GO_TEST = ("go", "test", "-tags=integration", "-race", "-count=1", "-timeout=7m"
 ERRORS = (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError)
 
 
-def passed_tests(log, events, package, required, profiles=(), isolated_gateway=False):
+def passed_tests(log, events, package, required, profiles=(), profile_required=None, isolated_gateway=False):
     passed = set()
     completed = set()
     started = set()
@@ -83,7 +83,9 @@ def passed_tests(log, events, package, required, profiles=(), isolated_gateway=F
                 passed.add(test)
                 if seen_profiles:
                     profile_passes[seen_profiles[-1]].add(test)
-    missing_by_profile = {name: sorted(set(required) - tests) for name, tests in profile_passes.items()}
+    extra = profile_required or {}
+    missing_by_profile = {name: sorted(set(required).union(extra.get(name, ())) - tests)
+                          for name, tests in profile_passes.items()}
     if tuple(seen_profiles) != profiles or any(missing_by_profile.values()):
         raise RuntimeError(f"k3s 프로필 시험 증거 누락: 필요 {list(profiles)}, 관측 {seen_profiles}, "
                            f"필수 시험 누락 {missing_by_profile}")
@@ -100,7 +102,7 @@ def passed_tests(log, events, package, required, profiles=(), isolated_gateway=F
 
 
 def execute(evidence, name, command, package, labs=(), required=(), container_count=None, extra_env=None,
-            verify_evidence=None, profiles=(), profile_manages_lock=False):
+            verify_evidence=None, profiles=(), profile_manages_lock=False, profile_required=None):
     lock = pins()
     gate = "cn-ci-" + uuid.uuid4().hex
     report = {"run": gate, "labs": list(labs), "status": "failed"}
@@ -169,12 +171,12 @@ def execute(evidence, name, command, package, labs=(), required=(), container_co
             # Keep Go events even when a fixture or assertion fails.
             if package is not None:
                 try:
-                    passed_tests(log, events, package, required, profiles, isolated_gateway)
+                    passed_tests(log, events, package, required, profiles, profile_required, isolated_gateway)
                 except RuntimeError as err:
                     report["test_error"] = str(err)
             raise RuntimeError(f"시험 종료 코드 {proc.returncode} ({log})")
         if package is not None:
-            report["passed_tests"] = passed_tests(log, events, package, required, profiles, isolated_gateway)
+            report["passed_tests"] = passed_tests(log, events, package, required, profiles, profile_required, isolated_gateway)
         if profiles:
             report["profiles"] = list(profiles)
         if verify_evidence is not None:
@@ -247,6 +249,13 @@ def run_suite(evidence, name, suite):
             return execute(evidence, name, command, go_package(path), labs, required,
                            extra_env=env)
 
+    if path == "test/integration/docker":
+        with tempfile.TemporaryDirectory(prefix="cn-uplink-agent-") as directory:
+            binary = Path(directory) / "codename-agent"
+            subprocess.run(["go", "build", "-o", binary, "./cmd/codename-agent"],
+                           env=os.environ | {"CGO_ENABLED": "0"}, check=True, timeout=420)
+            return execute(evidence, name, command, go_package(path), labs, required,
+                           extra_env={"CN_TEST_UPLINK_AGENT": str(binary)})
     if runner in ("go", "roles"):
         result = execute(evidence, name, command, go_package(path), labs, required)
         if runner == "roles":
@@ -272,10 +281,16 @@ def run_suite(evidence, name, suite):
         for profile in (selected,) if selected else ("gateway", "ingress"):
             host = profile == "host"
             args = ["host"] if host else ["isolated", profile]
+            required_by_profile = dict(suite.get("profile_required", {}))
+            if profile == "gateway":
+                extra = suite.get("isolated_profile_required", {}).get(profile, [])
+                required_by_profile[profile] = required_by_profile.get(profile, []) + extra
             results.append(execute(
                 evidence, f"{name}-{profile}", [f"./{path}/run.sh", *args], go_package(path),
                 ("k3s",) if host else ("isolated-k3s",), required,
-                extra_env=env | {"R3B_COVERPROFILE": str((evidence / f"k3s-runtime-{profile}-coverage.out").resolve())},
+                extra_env=env | {"R3B_COVERPROFILE": str((evidence / f"k3s-runtime-{profile}-coverage.out").resolve())}
+                | ({"R3B_NODE_LABEL_LAB": "1"} if profile == "gateway" else {}),
+                profile_required=required_by_profile,
                 profiles=("gateway" if host else profile,), profile_manages_lock=True,
             ))
         return all(results)

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"net/netip"
 	"path"
 	"slices"
 	"strings"
@@ -52,6 +53,7 @@ type DockerReplica struct {
 	ImageDigest    Digest
 	SpecDigest     Digest
 	RestartOrdinal uint64
+	Uplink         netip.AddrPort
 	Running        bool
 	Address        string
 	Port           uint16
@@ -70,10 +72,13 @@ func NewDockerAction(input ResolvedPlacement) (DockerAction, error) {
 	switch input.Docker.Operation {
 	case DockerEnsure:
 		kind = work.ActionEnsureRevision
-		if !validDockerWorkload(input) {
+		if input.Docker.DrainTimeout != 0 || !validDockerWorkload(input) {
 			return DockerAction{}, errcode.RUN002
 		}
 	case DockerRetire:
+		if input.Docker.DrainTimeout < 0 || input.Docker.DrainTimeout > time.Hour {
+			return DockerAction{}, errcode.RUN002
+		}
 		kind = work.ActionRetireRevision
 	default:
 		return DockerAction{}, errcode.RUN001

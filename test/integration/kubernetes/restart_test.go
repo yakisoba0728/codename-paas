@@ -66,13 +66,17 @@ func testRestart(t *testing.T, executor *adapter.Executor, admin client.Interfac
 	ref := placement.Resource
 	ref.Generation = placement.Resource.Generation + 1
 	ref.Fence = work.ResourceFence(ref.Generation)
-	action := runtime.KubernetesRevision{
-		Ref: ref, RevisionID: placement.RevisionID, ExpectedActiveRevision: placement.RevisionID,
+	spec := runtime.KubernetesRevisionSpec{
+		Stage: runtime.KubernetesRestart,
+		Ref:   ref, RevisionID: placement.RevisionID, ExpectedActiveRevisionID: placement.RevisionID,
 		RestartOrdinal: 1, Repository: placement.Kubernetes.Repository, Digest: placement.ImageDigest,
 		Port: placement.Kubernetes.Port, Replicas: *oldDeployment.Spec.Replicas, Readiness: placement.Kubernetes.Readiness,
-		Ports: placement.Kubernetes.Ports,
+		Ports: placement.Kubernetes.Ports, Environment: placement.Kubernetes.Environment,
 	}
-	bound := envelope(t, placement.Target, action)
+	for _, label := range placement.Kubernetes.NodeRequirements {
+		spec.RequiredNodeLabels = append(spec.RequiredNodeLabels, runtime.KubernetesNodeLabel{Key: label.Key, Value: label.Value})
+	}
+	bound := signedRevision(t, config, spec)
 	type result struct {
 		receipt runtime.Receipt
 		err     error
@@ -90,7 +94,7 @@ func testRestart(t *testing.T, executor *adapter.Executor, admin client.Interfac
 		}
 		current, err := deployments.Get(ctx, deploymentName, meta.GetOptions{})
 		return err == nil && current.Spec.Template.Labels["codename.example/instance"] == "1" &&
-			current.Status.UpdatedReplicas == action.Replicas && current.Status.AvailableReplicas == action.Replicas, err
+			current.Status.UpdatedReplicas == spec.Replicas && current.Status.AvailableReplicas == spec.Replicas, err
 	}))
 	for _, pod := range oldPods.Items {
 		current, err := pods.Get(ctx, pod.Name, meta.GetOptions{})
@@ -111,7 +115,7 @@ func testRestart(t *testing.T, executor *adapter.Executor, admin client.Interfac
 	}
 	currentPods, err := pods.List(ctx, meta.ListOptions{LabelSelector: selector})
 	check(t, err)
-	if len(currentPods.Items) != int(action.Replicas) {
+	if len(currentPods.Items) != int(spec.Replicas) {
 		t.Fatalf("완료 후 Pod 수 불일치: %d", len(currentPods.Items))
 	}
 	for _, pod := range currentPods.Items {
@@ -132,15 +136,16 @@ func testRestart(t *testing.T, executor *adapter.Executor, admin client.Interfac
 	placement.Resource = ref
 	waitForRollout(t, executor, placement)
 
-	action.ExpectedActiveRevision = work.ID{}
-	action.Ref.Generation++
-	action.Ref.Fence++
-	_, err = executor.Apply(ctx, envelope(t, placement.Target, action))
+	spec.Stage = runtime.KubernetesPrepare
+	spec.ExpectedActiveRevisionID = work.ID{}
+	spec.Ref.Generation++
+	spec.Ref.Fence++
+	_, err = executor.Apply(ctx, signedRevision(t, config, spec))
 	check(t, err)
 	converged, err := deployments.Get(ctx, deploymentName, meta.GetOptions{})
 	check(t, err)
 	if !reflect.DeepEqual(current.Spec.Template, converged.Spec.Template) {
 		t.Fatal("같은 순번의 수렴이 Pod 템플릿을 변경함")
 	}
-	return action.Ref
+	return spec.Ref
 }

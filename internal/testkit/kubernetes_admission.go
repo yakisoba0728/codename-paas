@@ -40,6 +40,7 @@ func KubernetesDeploymentAdmissionCases() []KubernetesAdmissionCase[core.PodSpec
 			}}}
 		}},
 		{"NodeName", "nodeName", func(p *core.PodSpec) { p.NodeName = "fixture-node" }},
+		{"Affinity", "affinity", func(p *core.PodSpec) { p.Affinity = &core.Affinity{NodeAffinity: &core.NodeAffinity{}} }},
 		{"Tolerations", "tolerations", func(p *core.PodSpec) {
 			p.Tolerations = []core.Toleration{{Key: "fixture", Operator: core.TolerationOpExists}}
 		}},

@@ -4,9 +4,11 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
@@ -33,6 +35,23 @@ type KubernetesPort struct {
 	Port uint16
 }
 
+const KubernetesNodeEquals = "Equals"
+
+type KubernetesNodeLabel struct {
+	Key   string
+	Value string
+}
+
+type KubernetesNodeRequirement struct {
+	Key      string
+	Value    string
+	Operator string
+}
+
+type KubernetesEnvironment struct {
+	Key, Value string
+}
+
 type KubernetesPlacement struct {
 	Repository             string
 	Port                   uint16
@@ -41,10 +60,12 @@ type KubernetesPlacement struct {
 	Ports                  []KubernetesPort
 	RoutePort              string
 	FixedNode              string
-	ExpectedActiveRevision ID
 	ExclusiveVolume        bool
 	SingleWriter           bool
 	Readiness              KubernetesReadiness
+	Environment            []KubernetesEnvironment
+	NodeRequirements       []KubernetesNodeRequirement
+	ExpectedActiveRevision ID
 }
 
 type KubernetesReadiness struct {
@@ -70,32 +91,127 @@ func (r KubernetesReadiness) valid() bool {
 	return err == nil
 }
 
-type KubernetesRevision struct {
-	Ref                    ResourceRef
-	RevisionID             ID
-	Repository             string
-	Digest                 Digest
-	Port                   uint16
-	Replicas               int32
-	RestartOrdinal         uint64
-	ExpectedActiveRevision ID
-	Readiness              KubernetesReadiness
-	Ports                  []KubernetesPort
+type KubernetesRevisionStage uint8
+
+const (
+	KubernetesPrepare KubernetesRevisionStage = iota + 1
+	KubernetesShift
+	KubernetesRestart
+)
+
+type KubernetesRevisionSpec struct {
+	Stage                    KubernetesRevisionStage
+	ExpectedActiveRevisionID ID
+	Ref                      ResourceRef
+	RevisionID               ID
+	Repository               string
+	Digest                   Digest
+	Port                     uint16
+	Replicas                 int32
+	Readiness                KubernetesReadiness
+	Ports                    []KubernetesPort
+	Environment              []KubernetesEnvironment
+	RequiredNodeLabels       []KubernetesNodeLabel
+	RestartOrdinal           uint64
 }
 
-func (a KubernetesRevision) Kind() work.ActionKind { return work.ActionEnsureRevision }
-func (a KubernetesRevision) Resource() ResourceRef { return a.Ref }
+type KubernetesRevision struct {
+	spec KubernetesRevisionSpec
+}
 
-func (a KubernetesRevision) Restart() bool { return a.ExpectedActiveRevision != (ID{}) }
+func NewKubernetesRevision(spec KubernetesRevisionSpec) (KubernetesRevision, error) {
+	if !spec.valid() {
+		return KubernetesRevision{}, errcode.RUN002
+	}
+	spec.Ports = slices.Clone(spec.Ports)
+	spec.RequiredNodeLabels = slices.Clone(spec.RequiredNodeLabels)
+	spec.Environment = slices.Clone(spec.Environment)
+	return KubernetesRevision{spec: spec}, nil
+}
 
-func (a KubernetesRevision) Valid() bool {
+func (a KubernetesRevision) Kind() work.ActionKind {
+	if a.spec.Ref.ID == (ID{}) {
+		return 0
+	}
+	return work.ActionEnsureRevision
+}
+
+func (a KubernetesRevision) Resource() ResourceRef { return a.spec.Ref }
+
+func (a KubernetesRevision) Spec() KubernetesRevisionSpec {
+	spec := a.spec
+	spec.Ports = slices.Clone(spec.Ports)
+	spec.RequiredNodeLabels = slices.Clone(spec.RequiredNodeLabels)
+	spec.Environment = slices.Clone(spec.Environment)
+	return spec
+}
+
+func (a KubernetesRevisionSpec) valid() bool {
+	if !a.validStage() {
+		return false
+	}
 	return ValidResource(a.Ref) && a.RevisionID != (ID{}) && a.Digest != (Digest{}) &&
 		validate.OCIRepository(a.Repository) && a.Replicas > 0 && validKubernetesPorts(a.Ports, a.Port) && a.Readiness.valid() &&
-		(a.Readiness == (KubernetesReadiness{}) || len(a.Ports) != 0 || a.Port != 0) &&
-		(!a.Restart() || a.ExpectedActiveRevision == a.RevisionID)
+		validKubernetesNodeLabels(a.RequiredNodeLabels) && validKubernetesEnvironment(a.Environment) &&
+		(a.Readiness == (KubernetesReadiness{}) || len(a.Ports) != 0 || a.Port != 0)
 }
 
-type KubernetesRoute struct {
+var kubeLabelPart = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9_.-]{0,61}[a-zA-Z0-9])?$`)
+
+func validKubernetesNodeLabels(labels []KubernetesNodeLabel) bool {
+	if len(labels) > 32 {
+		return false
+	}
+	seen := make(map[string]bool, len(labels))
+	for _, label := range labels {
+		name := label.Key
+		if prefix, suffix, hasPrefix := strings.Cut(name, "/"); hasPrefix {
+			if len(prefix) > 253 || prefix != strings.ToLower(prefix) {
+				return false
+			}
+			if _, err := validate.DNSName(prefix); err != nil || strings.HasSuffix(prefix, ".") {
+				return false
+			}
+			name = suffix
+		}
+		if seen[label.Key] || !kubeLabelPart.MatchString(name) || label.Value != "" && !kubeLabelPart.MatchString(label.Value) {
+			return false
+		}
+		seen[label.Key] = true
+	}
+	return true
+}
+
+var environmentName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,127}$`)
+
+func validKubernetesEnvironment(environment []KubernetesEnvironment) bool {
+	if len(environment) > 64 {
+		return false
+	}
+	seen := make(map[string]bool, len(environment))
+	for _, entry := range environment {
+		if seen[entry.Key] || !environmentName.MatchString(entry.Key) || len(entry.Value) > 4096 || strings.ContainsRune(entry.Value, 0) {
+			return false
+		}
+		seen[entry.Key] = true
+	}
+	return true
+}
+
+func (a KubernetesRevisionSpec) validStage() bool {
+	switch a.Stage {
+	case 0, KubernetesPrepare:
+		return a.ExpectedActiveRevisionID == (ID{})
+	case KubernetesShift:
+		return true
+	case KubernetesRestart:
+		return a.ExpectedActiveRevisionID == a.RevisionID && a.RestartOrdinal != 0
+	default:
+		return false
+	}
+}
+
+type KubernetesRouteSpec struct {
 	Ref        ResourceRef
 	RevisionID ID
 	PortName   string
@@ -104,24 +220,62 @@ type KubernetesRoute struct {
 	Port       uint16
 }
 
-func (a KubernetesRoute) Kind() work.ActionKind { return work.ActionApplyRoute }
-func (a KubernetesRoute) Resource() ResourceRef { return a.Ref }
+type KubernetesRoute struct {
+	spec KubernetesRouteSpec
+}
 
-func (a KubernetesRoute) Valid() bool {
+func NewKubernetesRoute(spec KubernetesRouteSpec) (KubernetesRoute, error) {
+	if !spec.valid() {
+		return KubernetesRoute{}, errcode.RUN002
+	}
+	return KubernetesRoute{spec: spec}, nil
+}
+
+func (a KubernetesRoute) Kind() work.ActionKind {
+	if a.spec.Ref.ID == (ID{}) {
+		return 0
+	}
+	return work.ActionApplyRoute
+}
+
+func (a KubernetesRoute) Resource() ResourceRef { return a.spec.Ref }
+
+func (a KubernetesRoute) Spec() KubernetesRouteSpec { return a.spec }
+
+func (a KubernetesRouteSpec) valid() bool {
 	return ValidResource(a.Ref) && (a.Port > 0 || validKubernetesPortName(a.PortName)) && ValidKubernetesHostname(a.Hostname) &&
 		(a.Profile == ProfileGateway || a.Profile == ProfileIngress)
 }
 
-type KubernetesRetirement struct {
+type KubernetesRetirementSpec struct {
 	Ref          ResourceRef
 	RevisionID   ID
 	DrainTimeout time.Duration
 }
 
-func (a KubernetesRetirement) Kind() work.ActionKind { return work.ActionRetireRevision }
-func (a KubernetesRetirement) Resource() ResourceRef { return a.Ref }
+type KubernetesRetirement struct {
+	spec KubernetesRetirementSpec
+}
 
-func (a KubernetesRetirement) Valid() bool {
+func NewKubernetesRetirement(spec KubernetesRetirementSpec) (KubernetesRetirement, error) {
+	if !spec.valid() {
+		return KubernetesRetirement{}, errcode.RUN002
+	}
+	return KubernetesRetirement{spec: spec}, nil
+}
+
+func (a KubernetesRetirement) Kind() work.ActionKind {
+	if a.spec.Ref.ID == (ID{}) {
+		return 0
+	}
+	return work.ActionRetireRevision
+}
+
+func (a KubernetesRetirement) Resource() ResourceRef { return a.spec.Ref }
+
+func (a KubernetesRetirement) Spec() KubernetesRetirementSpec { return a.spec }
+
+func (a KubernetesRetirementSpec) valid() bool {
 	return ValidResource(a.Ref) && a.RevisionID != (ID{}) && a.DrainTimeout >= 0 &&
 		a.DrainTimeout <= time.Hour && a.DrainTimeout%time.Second == 0
 }

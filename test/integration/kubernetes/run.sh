@@ -42,18 +42,18 @@ subnet=$((16#${hash:0:2}))
 tmp=$(mktemp -d)
 net=
 id=
+agent=
 volumes=
 cleanup() {
   local rc=$? failed=0
   trap - EXIT
   trap '' INT TERM
   set +e
-  if [[ -n "$id" ]]; then
-    docker rm -fv "$id" || failed=1
-    for volume in $volumes; do
-      [[ -z "$(docker volume ls --filter "name=$volume" -q)" ]] || failed=1
-    done
-  fi
+  if [[ -n "$agent" ]]; then docker rm -fv "$agent" || failed=1; fi
+  if [[ -n "$id" ]]; then docker rm -fv "$id" || failed=1; fi
+  for volume in $volumes; do
+    [[ -z "$(docker volume ls --filter "name=$volume" -q)" ]] || failed=1
+  done
   if [[ -n "$net" ]]; then docker network rm "$net" || failed=1; fi
   [[ -z "$(docker ps -aq --filter "label=$label")" ]] || failed=1
   [[ -z "$(docker network ls -q --filter "label=$label")" ]] || failed=1
@@ -68,9 +68,16 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+k3s_image=docker.io/rancher/k3s@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332
+node_flags=()
+if [[ ${R3B_NODE_LABEL_LAB:-} == 1 ]]; then
+  export R3B_MATCH_NODE="$name-worker" R3B_OTHER_NODE="$name"
+  node_flags=(--node-label codename.example/test-placement=other --kube-controller-manager-arg=node-cidr-mask-size-ipv4=25
+    --kube-controller-manager-arg=max-endpoints-per-slice=1)
+fi
 net=$(docker network create --label "$label" "$name")
 id=$(docker create --privileged --cgroupns private --name "$name" --label "$label" --network "$net" -p 127.0.0.1::6443 \
-  docker.io/rancher/k3s@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332 server \
+  "$k3s_image" server "${node_flags[@]}" \
   --disable=traefik,servicelb,gateway-api-crd,metrics-server,local-storage --disable-helm-controller \
   --node-name="$name" --snapshotter="$snapshotter" --cluster-cidr="10.68.$subnet.0/24" \
   --service-cidr="10.69.$subnet.0/24" --cluster-dns="10.69.$subnet.10" --secrets-encryption)
@@ -119,14 +126,50 @@ if (( attempt == 30 )); then
   exit 1
 fi
 export R3B_ENCRYPTION_VERIFIED=1
+if [[ ${R3B_NODE_LABEL_LAB:-} == 1 ]]; then
+  K3S_TOKEN=$(docker exec "$id" cat /var/lib/rancher/k3s/server/node-token)
+  export K3S_TOKEN
+  agent=$(docker create --privileged --cgroupns private --name "$R3B_MATCH_NODE" --label "$label" --network "$net" --env K3S_TOKEN \
+    "$k3s_image" agent --server "https://$name:6443" --node-name "$R3B_MATCH_NODE" \
+    --snapshotter="$snapshotter" --node-label codename.example/test-placement=workload)
+  unset K3S_TOKEN
+  volumes+=" $(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' "$agent")"
+  docker start "$agent" >/dev/null
+  for ((attempt=0; attempt<90; attempt++)); do
+    if kubectl get node "$R3B_MATCH_NODE" -o name 2>/dev/null; then break; fi
+    sleep 1
+  done
+  (( attempt < 90 ))
+  kubectl wait "node/$R3B_MATCH_NODE" --for=condition=Ready --timeout=90s
+  for ((attempt=0; attempt<30; attempt++)); do
+    if docker exec "$agent" test -s /run/flannel/subnet.env; then break; fi
+    sleep 1
+  done
+  (( attempt < 30 ))
+fi
+if [[ -n ${R3B_REVISION_FIXTURE_ARCHIVE:-} ]]; then
+  read -r build fixture_tag digest < <(awk -F '|' '$1 == "fixture-image" && $2 == "codename-revision-fixture-v1" {print $2, $3, $4}' ../../../tools/versions.lock)
+  [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+  for node in "$id" ${agent:+"$agent"}; do
+    containerd=(docker exec "$node" /bin/ctr --address /run/k3s/containerd/containerd.sock --namespace k8s.io images)
+    docker exec -i "$node" /bin/ctr --address /run/k3s/containerd/containerd.sock --namespace k8s.io \
+      images import --local --platform linux/amd64 --snapshotter "$snapshotter" - < "$R3B_REVISION_FIXTURE_ARCHIVE"
+    observed=$("${containerd[@]}" list | awk -v image="$fixture_tag" '$1 == image {print $3}')
+    [[ "$observed" == "$digest" ]]
+    "${containerd[@]}" tag "$fixture_tag" "${fixture_tag%:*}@$digest"
+  done
+  export R3B_RUNTIME_FIXTURE="$build ${fixture_tag%:*} $digest"
+fi
 if [[ "$profile" == ingress ]]; then
   ./profile.sh ingress
   exit
 fi
+smoke_flags=(-race)
+if [[ -n ${R3B_TEST_RUN:-} ]]; then smoke_flags=(); fi
 (
   cd ../../..
   CODENAME_TEST_K3S=1 CODENAME_K3S_FIXTURE_CONFIG="$KUBECONFIG" \
-    go test -tags=integration -p 4 -race -count=1 -timeout=90s -v \
+    go test -tags=integration -p 4 "${smoke_flags[@]}" -count=1 -timeout=90s -v \
       -run '^TestK3s_NamespaceBoundary$' ./internal/testkit
 )
 IFS='|' read -r _ _ R3B_GATEWAY_VERSION _ gateway_digest < <(

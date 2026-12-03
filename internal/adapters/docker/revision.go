@@ -119,13 +119,13 @@ func (e *Executor) cutover(ctx context.Context, input runtime.ResolvedPlacement,
 		return nil
 	}
 	if replacing {
-		if cleanup := e.restoreRevision(ctx, current.ID, writers, true); cleanup != nil {
+		if cleanup := e.restoreRevision(ctx, input, current.ID, writers, true); cleanup != nil {
 			return cleanup
 		}
 		return errcode.RUN002
 	}
 	if len(writers) == 1 {
-		_ = e.restoreRevision(ctx, current.ID, writers, false)
+		_ = e.restoreRevision(ctx, input, current.ID, writers, false)
 	}
 	return err
 }
@@ -143,10 +143,15 @@ func (e *Executor) startRevision(ctx context.Context, input runtime.ResolvedPlac
 	if observed.State.Status != container.StateRunning || !matchesContainer(observed, input, netID, imageID) {
 		return unknown(ctx)
 	}
-	if input.RestartOrdinal == 0 {
-		return nil
+	if e.uplink != nil {
+		if err := e.ensureUplink(ctx, input, observed, netID); err != nil {
+			return err
+		}
 	}
-	return e.waitReady(ctx, input, current.ID, netID, imageID)
+	if input.RestartOrdinal != 0 {
+		return e.waitReady(ctx, input, current.ID, netID, imageID)
+	}
+	return nil
 }
 
 func (e *Executor) waitReady(ctx context.Context, input runtime.ResolvedPlacement, id, netID, imageID string) error {
@@ -211,9 +216,12 @@ func (e *Executor) probeRevision(ctx context.Context, replica runtime.DockerRepl
 	return err == nil && status >= int(health.SuccessMin) && status <= int(health.SuccessMax)
 }
 
-func (e *Executor) restoreRevision(ctx context.Context, candidate string, writers []string, verify bool) error {
+func (e *Executor) restoreRevision(ctx context.Context, input runtime.ResolvedPlacement, candidate string, writers []string, verify bool) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	defer cancel()
+	if e.uplink != nil {
+		_ = e.retireUplink(ctx, input)
+	}
 	if err := e.stop(ctx, candidate); err != nil {
 		return err
 	}
@@ -241,6 +249,10 @@ func (e *Executor) create(ctx context.Context, input runtime.ResolvedPlacement, 
 		mounts = append(mounts, mount.Mount{Type: mount.TypeVolume, Source: volumeName(v.ClaimID), Target: v.MountPath})
 	}
 	port, _ := network.PortFrom(input.Docker.Port, network.TCP)
+	labels := containerLabels(input)
+	if e.uplink != nil {
+		labels[uplinkEnabledLabel] = "true"
+	}
 	var portBindings network.PortMap
 	if input.Docker.FixedPort != 0 {
 		portBindings = network.PortMap{port: {{HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: strconv.Itoa(int(input.Docker.FixedPort))}}}
@@ -248,7 +260,7 @@ func (e *Executor) create(ctx context.Context, input runtime.ResolvedPlacement, 
 	result, err := e.engine.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: containerName(input), Image: imageID,
 		Config: &container.Config{
-			User: strconv.Itoa(runtime.WorkloadUID) + ":" + strconv.Itoa(runtime.WorkloadGID), Labels: containerLabels(input),
+			User: strconv.Itoa(runtime.WorkloadUID) + ":" + strconv.Itoa(runtime.WorkloadGID), Labels: labels,
 			ExposedPorts: network.PortSet{port: {}},
 		},
 		HostConfig: &container.HostConfig{
@@ -340,6 +352,11 @@ func (e *Executor) retire(ctx context.Context, input runtime.ResolvedPlacement) 
 	item, err := e.targetContainer(ctx, input)
 	if err != nil {
 		return err
+	}
+	if e.uplink != nil || (item.Config != nil && item.Config.Labels[uplinkEnabledLabel] == "true") {
+		if err := e.retireUplink(ctx, input); err != nil {
+			return err
+		}
 	}
 	if item.ID != "" {
 		if err := e.stopWithTimeout(ctx, item.ID, input.Docker.DrainTimeout); err != nil {
