@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"slices"
 	"strings"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
@@ -123,7 +124,11 @@ func (r *rows) deploymentBoundary(ctx context.Context, base plans.Boundary, inpu
 	if err != nil {
 		return plans.Boundary{}, err
 	}
-	if review.Desired.Image == (work.Digest{}) && (request.Git == nil || review.Desired.Source == 0) {
+	if request.Git != nil && review.Desired.Source == 0 {
+		return plans.Boundary{}, errcode.REQ006
+	}
+	if review.Desired.Image == (work.Digest{}) &&
+		(request.Git == nil || !slices.ContainsFunc(snapshot.Steps, func(step Step) bool { return step.Stage == Build })) {
 		return plans.Boundary{}, errcode.REQ006
 	}
 	if request.OCI != nil && request.OCI.Digest != "sha256:"+review.Desired.Image.String() {

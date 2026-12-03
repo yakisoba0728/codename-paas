@@ -236,3 +236,22 @@ func TestIR4C01IrreversibleAIRequiresHumanApproval(t *testing.T) {
 		t.Fatal("acceptance failed to consume approval and bind the operation")
 	}
 }
+
+func TestIR4C01UnbuiltGitDeployRequiresBuildStep(t *testing.T) {
+	f := newFixture(t)
+	f.repo.state.snapshot.Desired.Image = work.Digest{}
+	request := createRequest(f.ai, target, 1, 1)
+	request.Input = deploy.Request{
+		BaseGeneration: 1, Git: &deploy.GitInput{SourceSHA: "1234567890abcdef1234567890abcdef12345678"},
+	}
+	_, err := f.service.Create(t.Context(), request)
+	requireError(t, err, errcode.REQ006)
+	f.repo.state.snapshot.Steps = append([]deploy.Step{
+		{Stage: deploy.Build, EffectDigest: work.Digest{31}},
+	}, f.repo.state.snapshot.Steps...)
+	plan := f.create(t, request)
+	review := f.repo.state.reviews[plan.ID]
+	if review.Desired.Source == 0 || review.Steps[0].Stage != deploy.Build {
+		t.Fatal("unbuilt deployment was not bound to its source generation and build")
+	}
+}
