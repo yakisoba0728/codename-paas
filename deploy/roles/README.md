@@ -33,12 +33,13 @@ Unix 소켓 설정에는 절대 `Path`와 상대 프로세스의 `PeerUID`를 �
 | --- | --- |
 | worker | `WorkerPrincipal`, `WorkerSocket`. 체크포인트 복제를 함께 실행하려면 `CheckpointReplication`을 켠다. |
 | gateway | `Listen`은 7443 운영 리스너, `EnrollmentListen`은 7444 등록과 복귀 리스너의 주소다. `TLSCertificate`, `TLSKey`, `NodeCA`, `GatewaySocket`을 지정한다. `TLSKey`는 gateway 또는 root 소유이며 허용 권한은 최대 `0640`이다. |
-| signer | `SigningSeed`, `SigningKeyID`, `NodeCA`, `WorkerSocket`, `GatewaySocket`. 인증서 발급과 갱신용 `NodeCAKey`는 signer 소유 32바이트 Ed25519 seed 파일이다. 초기 등록 토큰을 검증하려면 발급자가 쓰는 용도별 MAC 키를 signer 읽기 전용 `EnrollmentTokenKey`에 두며 인증서와 작업 서명 seed는 분리한다. |
+| signer | `SigningSeed`, `SigningKeyID`, `NodeCA`, `WorkerSocket`, `GatewaySocket`. 인증서 발급과 갱신용 `NodeCAKey`는 signer 소유 32바이트 Ed25519 seed 파일이다. 초기 등록 토큰을 검증하려면 발급자가 쓰는 용도별 MAC 키를 signer 읽기 전용 `EnrollmentTokenKey`에 두고, `EnrollmentLookupSocket`에 API 소켓 경로와 UID를 둔다. 인증서와 작업 서명 seed는 분리한다. |
 
 체크포인트 복제 전용 실행은 `CODENAME_CHECKPOINT_WORKER_ONLY=1`로 선택한다. 일반 worker는 River에서 승인된 작업을 수신한다.
 
 API 서비스는 `/etc/codename/api/environment`에 `CODENAME_INSTALLATION_ID`, `CODENAME_DATABASE_DSN_FILE`,
 `CODENAME_IDENTITY_KEY_FILE`, `CODENAME_MANAGEMENT_ADDRESS`, `CODENAME_BOOTSTRAP_SOCKET`을 설정한다.
+초기 등록을 사용할 때 API는 `CODENAME_ENROLLMENT_LOOKUP_SOCKET=/run/codename/enrollment-lookup/lookup.sock`과 `CODENAME_ENROLLMENT_LOOKUP_SIGNER_UID`를 설정한다. signer는 토큰 MAC으로 API에서 등록 ID를 얻은 뒤 해당 ID에 한해 DB 색인을 읽는다.
 관리 출처와 접근 프로필은 설치 행에서 읽는다. 로컬 TLS를 쓰면 `CODENAME_MANAGEMENT_CERT_FILE`과
 `CODENAME_MANAGEMENT_KEY_FILE`을 지정한다.
 

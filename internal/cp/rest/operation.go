@@ -153,11 +153,15 @@ func operationResponse(view OperationView, requestID model.RequestID) (server.Op
 			RequestId: server.UID(requestID), OperationRef: &operationID,
 		}
 	}
+	plan := optionalUID(work.ID(op.PlanID))
+	if op.Action == "releaseAgentQuarantine" || op.Action == "approveEnrollment" {
+		plan = nil
+	}
 	return server.Operation{ApiVersion: "codename.example/v1alpha1", Kind: "Operation",
 		Metadata: server.ScopedMetadata{Uid: server.UID(op.ID), Name: work.ID(op.ID).String(),
 			Org: optionalUID(op.Scope.OrganizationID), Project: optionalUID(op.Scope.ProjectID),
 			Environment: optionalUID(op.Scope.EnvironmentID), Generation: server.Generation(op.Generation), ResourceVersion: "rv-1",
 			CreatedAt: view.CreatedAt, UpdatedAt: view.UpdatedAt},
-		Spec:   server.OperationSpec{Type: string(op.Action), PlanRef: optionalUID(work.ID(op.PlanID)), SubjectRef: ref},
+		Spec:   server.OperationSpec{Type: string(op.Action), PlanRef: plan, SubjectRef: ref},
 		Status: status}, nil
 }

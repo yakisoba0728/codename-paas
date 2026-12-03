@@ -381,13 +381,20 @@ func serveReleaseWithRouteCompletion(ctx context.Context, config APIConfig, deps
 		}
 		return err
 	}
+	lookup, err := configuredEnrollmentLookup(run, releaseDeps.Store, releaseDeps.Installation)
+	if err != nil {
+		cancel()
+		return errors.Join(err, waitAPIWithRouteCompletion(cancel, server, routeIPC))
+	}
 	logger := log.New(output, slog.LevelInfo, redact.Redactor{})
 	if agreement != nil {
 		stopKeyMonitor := startRecipientMonitor(run, agreement, backend, logger)
 		defer stopKeyMonitor()
 	}
 	logger.Write(ctx, slog.LevelInfo, "bootstrap started", log.Fields{Component: "api", Phase: "started"})
-	if err := waitAPIWithRouteCompletion(cancel, server, routeIPC); err != nil {
+	if err := serveAPI(run, cancel, func(context.Context) error {
+		return waitAPIWithRouteCompletion(cancel, server, routeIPC)
+	}, lookup); err != nil {
 		return err
 	}
 	logger.Write(ctx, slog.LevelInfo, "bootstrap stopped", log.Fields{Component: "api", Phase: "stopped"})

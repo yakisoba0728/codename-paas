@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
@@ -33,51 +34,54 @@ func (s *IdentityStore) ApproveEnrollment(ctx context.Context, scope ports.Tenan
 		Resource: ports.ScopedResource{Scope: scope.Ref(), Resource: work.ResourceRef{ID: input.ID}}}
 	replayDigest := scopedEnrollmentDigest(input.ID, input.RequestDigest)
 	err := s.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		if err := lockQuarantineOrganization(ctx, tx.(*tenantTx)); err != nil {
+			return err
+		}
 		rows, err := NewPlanStore(s, nil).InTenant(tx)
 		if err != nil {
 			return err
 		}
 		bound := rows.(*planRows)
-		trust, err := bound.enrollmentApprovalAccess(ctx, scope, intent.Resource)
+		access, trust, err := bound.enrollmentApprovalAccess(ctx, scope, intent.Resource)
 		if err != nil {
 			return err
 		}
-		if err := s.approveEnrollmentOnce(ctx, tx, bound, stepUp, intent, input, trust, replayDigest); err != nil {
+		if !access.MFA {
+			return errcode.AUTH003
+		}
+		if err := s.approveEnrollmentOnce(ctx, tx, bound, stepUp, intent, input, trust, access.Generation, replayDigest); err != nil {
 			return err
 		}
 		result, err = readApprovedFleetEnrollment(ctx, bound, input.ID)
 		return err
 	})
+	return result, s.auditEnrollmentFailure(ctx, scope, enrollmentApproval, err)
+}
+
+func (s *IdentityStore) auditEnrollmentFailure(ctx context.Context, scope ports.TenantScope, action ports.Action, err error) error {
 	code := errcode.Of(err)
 	if err != nil && code != errcode.PLATFORM001 && code != errcode.PLATFORM002 {
 		auditErr := s.AppendDenied(ctx, ports.DeniedAudit{
-			AuditRecord: ports.AuditRecord{Action: enrollmentApproval, SubjectID: scope.Subject().ID(),
+			AuditRecord: ports.AuditRecord{Action: action, SubjectID: scope.Subject().ID(),
 				RequestID: ports.RequestIDFromContext(ctx), Code: string(code)}, Scope: scope,
 		})
 		if auditErr != nil {
-			return result, errcode.New(errcode.PLATFORM001, auditErr)
+			return errcode.New(errcode.PLATFORM001, auditErr)
 		}
 	}
-	return result, err
+	return err
 }
 
 func (bound *planRows) enrollmentApprovalAccess(ctx context.Context, scope ports.TenantScope,
-	resource ports.ScopedResource) (work.Generation, error) {
+	resource ports.ScopedResource) (policy.Access, work.Generation, error) {
 	install := postgresID(scope.Ref().InstallationID)
 	if err := bound.queries.BindInstallation(ctx, install); err != nil {
-		return 0, err
+		return policy.Access{}, 0, err
 	}
 	if err := bound.queries.ShareTrustLock(ctx, install); err != nil {
-		return 0, err
+		return policy.Access{}, 0, err
 	}
-	access, trust, err := bound.access(ctx, scope.Subject(), resource)
-	if err != nil {
-		return 0, err
-	}
-	if !access.MFA {
-		return 0, errcode.AUTH003
-	}
-	return trust, nil
+	return bound.access(ctx, scope.Subject(), resource)
 }
 
 func readApprovedFleetEnrollment(ctx context.Context, rows *planRows, enrollment work.ID) (ports.FleetEnrollment, error) {
@@ -98,7 +102,7 @@ func scopedEnrollmentDigest(id work.ID, digest work.Digest) work.Digest {
 }
 
 func (s *IdentityStore) approveEnrollmentOnce(ctx context.Context, tx ports.TenantTx, rows *planRows, stepUp ports.StepUpAuthenticator,
-	intent ports.ActionIntent, input ports.EnrollmentDecision, trust work.Generation, digest work.Digest) error {
+	intent ports.ActionIntent, input ports.EnrollmentDecision, trust, policyGeneration work.Generation, digest work.Digest) error {
 	result, err := s.FindTokenReplay(ctx, tx, enrollmentApproval, input.IdempotencyKey, digest)
 	if err == nil && result != (work.ID{}) {
 		return nil
@@ -106,14 +110,14 @@ func (s *IdentityStore) approveEnrollmentOnce(ctx context.Context, tx ports.Tena
 	if err != nil {
 		return err
 	}
-	if err := s.recordEnrollmentApproval(ctx, tx, rows, stepUp, intent, input, trust); err != nil {
+	if err := s.recordEnrollmentApproval(ctx, tx, rows, stepUp, intent, input, trust, policyGeneration); err != nil {
 		return err
 	}
 	return s.RecordTokenReplay(ctx, tx, enrollmentApproval, input.IdempotencyKey, digest, input.ID)
 }
 
 func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.TenantTx, rows *planRows, stepUp ports.StepUpAuthenticator,
-	intent ports.ActionIntent, input ports.EnrollmentDecision, trust work.Generation) error {
+	intent ports.ActionIntent, input ports.EnrollmentDecision, trust, policyGeneration work.Generation) error {
 	target := postgresID(input.ID)
 	if err := checkRecoveryEnrollmentApproval(ctx, rows.tenantTx, input.ID, trust); err != nil {
 		return err
@@ -149,7 +153,7 @@ func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.T
 		return errcode.PLAN002
 	}
 	if incident != (work.ID{}) {
-		if err := s.releaseQuarantine(ctx, tx, rows, row.AgentID.Bytes, incident, input.ID, input.Session.Subject,
+		if _, err := releaseQuarantine(ctx, rows, intent, row.AgentID.Bytes, incident, trust, policyGeneration,
 			receipt, "agent.identity.quarantine.release"); err != nil {
 			return err
 		}

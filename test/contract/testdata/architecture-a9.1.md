@@ -36,6 +36,7 @@ URI는 모두 `/api/v1` 아래다. 입출력의 원천은 OpenAPI 요청·응답
 | `enrollment list` · 제외 · 노드 신뢰 결정은 사람 전용 | A.9 | F-SRV-001·F-SEC-002 → `listEnrollment` · `GET /organizations/{orgId}/enrollments` · `read`. | v0.1 · 웹 v0.2~v0.5 | D-061 | 등록 |
 | `enrollment show` · 제외 · 노드 신뢰 결정은 사람 전용 | A.9 | F-SRV-001·F-SEC-002 → `getEnrollment` · `GET /organizations/{orgId}/enrollments/{enrollmentId}` · `read`. | v0.1 · 웹 v0.2~v0.5 | D-061 | 등록 |
 | `enrollment approve` · 제외 · 사람의 키 지문 확인 | A.9 | F-SRV-001·F-SEC-002 → `approveEnrollment` · `POST /organizations/{orgId}/enrollments/{enrollmentId}/approve` · `sensitive`. | v0.1 · 웹 v0.2~v0.5 | D-061 | 등록 |
+| `agent release-quarantine` · 제외 · 조직 운영자의 격리 사건 확인과 동작별 MFA | A.9 | F-SRV-001·F-SEC-002 → `releaseAgentQuarantine` · `POST /organizations/{orgId}/agents/{agentId}/quarantine/release` · `sensitive`. | v0.1 · 웹 제외(REST 관리 승인) | D-054·D-061 | 등록 |
 | `server add --network tailscale` · 제외 · 가입 자격의 제한 전달은 사람 전용 | A.9 | F-TUN-002 → `issueTailnetJoin` · `POST /organizations/{orgId}/servers/{serverId}/tailnet-join` · `sensitive`. | v0.1 · 웹 제외(설치 호스트 일회 가입 키 전달) | D-061 | 등록 |
 | `build-pool list` ↔ `build_pool_list` | A.9 | F-BLD-001·F-BLD-006 → `listBuildPool` · `GET /organizations/{orgId}/build-pools` · `read`. read. 승인된 빌더 상태 | v0.1 · 웹 v0.2~v0.5 | D-061 | 등록 |
 | `build-pool show` ↔ `build_pool_show` | A.9 | F-BLD-001·F-BLD-006 → `getBuildPool` · `GET /organizations/{orgId}/build-pools/{buildPoolId}` · `read`. read. 승인된 빌더 상태 | v0.1 · 웹 v0.2~v0.5 | D-061 | 등록 |
