@@ -22,8 +22,8 @@ func TestEgressRules(t *testing.T) {
 		"-d 10.2.3.0/24 -j REJECT",
 		"-d 10.2.3.4/32 -p tcp --dport 443 -j ACCEPT",
 		"-d 172.16.0.1/32 -p tcp --dport 5000 -j ACCEPT",
-		"-d 172.16.0.0/12 -j REJECT",
 		"-d 169.254.0.0/16 -j REJECT",
+		"-d 172.16.0.0/12 -j REJECT",
 		"--dst-type UNICAST -j ACCEPT",
 	}
 	last := -1
