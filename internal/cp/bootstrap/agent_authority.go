@@ -49,7 +49,13 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 	scope := postgres.AgentScope{Installation: a.installation, Org: req.Org, Agent: req.Agent}
 	var outgoing []byte
 	err := a.store.InAgentTx(ctx, scope, verb == cpipc.AgentConfirm, func(tx *postgres.AgentTx) error {
-		identity, err := tx.Identity(ctx)
+		loadIdentity := tx.Identity
+		switch verb {
+		case cpipc.AgentAuthenticate, cpipc.AgentCheckpoint, cpipc.AgentConfirm, cpipc.AgentCheck, cpipc.AgentAck:
+			loadIdentity = tx.ReportingIdentity
+		case cpipc.AgentLease, cpipc.AgentWork, cpipc.AgentCheckWork, cpipc.AgentRenew, cpipc.AgentRotationBegin, cpipc.AgentRotationFinish:
+		}
+		identity, err := loadIdentity(ctx)
 		if err != nil {
 			return err
 		}
@@ -69,7 +75,7 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 	})
 	switch {
 	case errors.Is(err, postgres.ErrNotFound):
-		if verb == cpipc.AgentAck || verb == cpipc.AgentWork {
+		if verb == cpipc.AgentAck || verb == cpipc.AgentWork || verb == cpipc.AgentLease || verb == cpipc.AgentCheckWork {
 			return nil, nil
 		}
 		return nil, cpipc.ErrDenied
@@ -104,6 +110,8 @@ func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, re
 		return append(replaces[:], data...), nil
 	case cpipc.AgentCheck:
 		return nil, nil
+	case cpipc.AgentCheckWork:
+		return []byte{1}, nil
 	case cpipc.AgentCheckpoint:
 		return a.checkpoint(ctx, req)
 	case cpipc.AgentConfirm:

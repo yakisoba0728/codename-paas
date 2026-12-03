@@ -236,21 +236,7 @@ func (f *r2Fixture) assertSealRotation() {
 
 func (f *r2Fixture) authenticatedStream(ctx context.Context) (agentwire.Stream, *agentwire.HelloResult, workcodec.JournalHead) {
 	f.t.Helper()
-	cert := f.certificate()
-	root := must(x509.ParseCertificate(cert.Certificate[1]))
-	pipe := must(agentwire.NewClient("https://"+f.gateway, root, f.caDigest, cert))
-	f.t.Cleanup(pipe.CloseIdleConnections)
-	wire := pipe.Open(ctx)
-	j := must(journal.Open(ctx, filepath.Join(f.root, "journal.db"), r2Agent))
-	head := must(j.Snapshot(ctx))
-	check(f.t, j.Close())
-	nonce := make([]byte, 32)
-	rand.Read(nonce)
-	hello := &agentwire.Hello{InstallationId: r2Installation, OrgId: r2Org, AgentId: r2Agent, TargetId: r2Target,
-		TargetKind: agentwire.ServerTarget, Roles: []agentwire.AgentRole{agentwire.WorkloadRole}, AgentVersion: "0.1.0",
-		TrustGeneration: 1, EnrollmentGeneration: 2, ClientNonce: nonce, JournalInstance: head.Instance, JournalDigest: head.Digest[:],
-		ProtocolVersion: 1, MinProtocolVersion: 1, JournalSchemaVersion: 1, Capabilities: agentwire.DockerCompatibility().Capabilities}
-	check(f.t, wire.Send(hello))
+	wire, head := f.openHelloWithHead(ctx)
 	cp, ok := must(wire.Receive()).(*agentwire.HelloResult)
 	if !ok {
 		f.t.Fatal("expected signer checkpoint")
@@ -262,6 +248,32 @@ func (f *r2Fixture) authenticatedStream(ctx context.Context) (agentwire.Stream, 
 	proof.ReportProof.Signature = ed25519.Sign(f.nodeKey, must(agentwire.SigningInput(proof)))
 	check(f.t, wire.Send(proof))
 	return wire, cp, head
+}
+
+func (f *r2Fixture) openHello(ctx context.Context) agentwire.Stream {
+	f.t.Helper()
+	wire, _ := f.openHelloWithHead(ctx)
+	return wire
+}
+
+func (f *r2Fixture) openHelloWithHead(ctx context.Context) (agentwire.Stream, workcodec.JournalHead) {
+	f.t.Helper()
+	j := must(journal.Open(ctx, filepath.Join(f.root, "journal.db"), r2Agent))
+	head := must(j.Snapshot(ctx))
+	check(f.t, j.Close())
+	cert := f.certificate()
+	root := must(x509.ParseCertificate(cert.Certificate[1]))
+	pipe := must(agentwire.NewClient("https://"+f.gateway, root, f.caDigest, cert))
+	f.t.Cleanup(pipe.CloseIdleConnections)
+	wire := pipe.Open(ctx)
+	nonce := make([]byte, 32)
+	rand.Read(nonce)
+	hello := &agentwire.Hello{InstallationId: r2Installation, OrgId: r2Org, AgentId: r2Agent, TargetId: r2Target,
+		TargetKind: agentwire.ServerTarget, Roles: []agentwire.AgentRole{agentwire.WorkloadRole}, AgentVersion: "0.1.0",
+		TrustGeneration: 1, EnrollmentGeneration: 2, ClientNonce: nonce, JournalInstance: head.Instance, JournalDigest: head.Digest[:],
+		ProtocolVersion: 1, MinProtocolVersion: 1, JournalSchemaVersion: 1, Capabilities: agentwire.DockerCompatibility().Capabilities}
+	check(f.t, wire.Send(hello))
+	return wire, head
 }
 
 type r2Possession struct{ signature, possession []byte }

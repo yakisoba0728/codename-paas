@@ -275,7 +275,8 @@ func (f *r2Fixture) startRoles() {
 		"WorkerPrincipal": "00000000-0000-4000-8000-000000000031", "WorkerSocket": r2Endpoint("/sockets/work.sock", signerUID),
 	}, "-v", f.root+"/ipc:/sockets:ro")
 	// The fixture bind mount exposes the TLS key only to the gateway process.
-	check(f.t, os.Chmod(filepath.Join(f.root, "gateway.key"), 0o444))
+	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
+		strconv.Itoa(gatewayUID), "/lab/gateway.key")
 	f.startRole("gateway", gatewayUID, group, r2Config{
 		"Listen": f.gateway, "EnrollmentListen": f.enrollment, "NodeCA": "/ca.pem", "TLSKey": "/gateway.key", "TLSCertificate": "/gateway.pem",
 		"GatewaySocket": r2Endpoint("/sockets/agent.sock", signerUID),
@@ -333,7 +334,6 @@ func (f *r2Fixture) startRole(role string, uid, group int, cfg r2Config, options
 	}
 	args = append(args, options...)
 	args = append(args, "--entrypoint", "/codename-server", roleImage, "--role", role)
-	f.docker(args...)
 	f.t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -344,6 +344,7 @@ func (f *r2Fixture) startRole(role string, uid, group int, cfg r2Config, options
 		_ = exec.CommandContext(ctx, "docker", "stop", "--timeout", "4", name).Run()
 		_ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run()
 	})
+	f.docker(args...)
 	f.roles[role] = name
 }
 
@@ -352,11 +353,13 @@ func (f *r2Fixture) rejectRevokedApprover() {
 	const membership = " WHERE org_id='" + r2Org + "' AND user_id='00000000-0000-4000-8000-0000000000a1'"
 	f.sql("UPDATE memberships SET revoked_at=now()" + membership)
 	f.publish()
-	f.wait("signer independently denies revoked approval", func() bool {
-		var retried bool
-		f.query("SELECT EXISTS (SELECT FROM codename_queue.river_job WHERE cardinality(errors) > 0)", &retried)
-		return retried
+	f.wait("worker prepares the unsigned proposal", func() bool {
+		var prepared bool
+		f.query("SELECT EXISTS (SELECT FROM step_signing_intents)", &prepared)
+		return prepared
 	})
+	f.writeProductSignerReference()
+	f.probeProductSigner("deny")
 	var signatures int
 	f.query("SELECT count(*) FROM signed_envelopes", &signatures)
 	if signatures != 0 {
@@ -367,7 +370,9 @@ func (f *r2Fixture) rejectRevokedApprover() {
 	f.t.Log("폐기된 승인 주체의 signer 서명 0건, 같은 리스의 정상 대조군을 이어서 검증")
 }
 
-func (f *r2Fixture) publish() {
+func (f *r2Fixture) publish() { f.publishStep(0) }
+
+func (f *r2Fixture) publishStep(step work.StepNumber) {
 	f.t.Helper()
 	store := must(postgres.Open(f.ctx, f.dsns["api"], postgres.API, 1))
 	defer store.Close()
@@ -377,7 +382,7 @@ func (f *r2Fixture) publish() {
 	check(f.t, store.InTenantTx(f.ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
 		return tx.Outbox().InsertNotice(ctx, ports.DispatchNotice{
 			DispatchRef: ports.DispatchRef{OrganizationID: org, OutboxID: r2ID("00000000-0000-4000-8000-0000000000f3")},
-			OperationID: ports.OperationID(r2ID(r2Operation)), TrustGeneration: 1,
+			OperationID: ports.OperationID(r2ID(r2Operation)), TrustGeneration: 1, Step: step,
 		})
 	}))
 	f.t.Log("실제 API DB 로그인으로 outbox 발행 1건 (승인 및 관리 API 픽스처)")
@@ -747,7 +752,7 @@ func r2PEM(kind string, der []byte) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der})
 }
 
-func (f *r2Fixture) checkProductSignerHolds() {
+func (f *r2Fixture) writeProductSignerReference() {
 	f.t.Helper()
 	var holder, operation string
 	var token, sequence int64
@@ -765,6 +770,10 @@ FROM operation_steps WHERE step_no=0`).Scan(&holder, &operation, &token, &sequen
 		Key: key, Token: work.ResourceFence(token), Attempt: 1, ExpiresAt: expires, WorkDigest: work.Digest(digest),
 	}}
 	f.write("reference.json", must(json.Marshal(ref)), 0o444)
+}
+
+func (f *r2Fixture) checkProductSignerHolds() {
+	f.t.Helper()
 	for _, lock := range []string{
 		"UPDATE installations SET restore_locked=true",
 		"UPDATE installations SET issuance_locked=true,issuance_lock_reason='cp-history-regressed'",

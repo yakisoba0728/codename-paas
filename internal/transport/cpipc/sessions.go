@@ -13,6 +13,7 @@ const (
 	AgentCheckpoint     SessionVerb = "/v1/agent/checkpoint"
 	AgentConfirm        SessionVerb = "/v1/agent/confirm"
 	AgentCheck          SessionVerb = "/v1/agent/check"
+	AgentCheckWork      SessionVerb = "/v1/agent/check-work"
 	AgentLease          SessionVerb = "/v1/agent/lease"
 	AgentAck            SessionVerb = "/v1/agent/ack"
 	AgentRotationBegin  SessionVerb = "/v1/agent/rotation/begin"
@@ -22,7 +23,7 @@ const (
 )
 
 var sessionVerbs = [...]SessionVerb{
-	AgentAuthenticate, AgentCheckpoint, AgentConfirm, AgentCheck, AgentLease, AgentAck, AgentRenew, AgentWork, AgentRotationBegin, AgentRotationFinish,
+	AgentAuthenticate, AgentCheckpoint, AgentConfirm, AgentCheck, AgentCheckWork, AgentLease, AgentAck, AgentRenew, AgentWork, AgentRotationBegin, AgentRotationFinish,
 }
 
 type AgentRequest struct {
@@ -35,11 +36,22 @@ type AgentRequest struct {
 }
 
 func StartAgentGateway(ctx context.Context, endpoint Endpoint, handle func(context.Context, SessionVerb, AgentRequest) ([]byte, error),
-	intake EnrollmentHandlers, audit func(context.Context, EnrollmentAttempt) error) (*Server, error) {
-	if handle == nil || intake.Enroll == nil || intake.Return == nil || audit == nil {
+	intake EnrollmentHandlers, audit func(context.Context, EnrollmentAttempt) error, quarantine QuarantineHandlers) (*Server, error) {
+	if handle == nil || intake.Enroll == nil || intake.Return == nil || audit == nil || quarantine.Active == nil || quarantine.Record == nil {
 		return nil, ErrConfig
 	}
 	handlers := agentSessionHandlers(handle)
+	handlers[quarantineActive] = procedure(func(ctx context.Context, ref ports.IdentityQuarantineRef) (*ports.IdentityQuarantine, error) {
+		record, active, err := quarantine.Active(ctx, ref)
+		if err != nil || !active {
+			return nil, err
+		}
+		return &record, nil
+	})
+	handlers[quarantineRecord] = procedure(func(ctx context.Context, record ports.IdentityQuarantine) (bool, error) {
+		err := quarantine.Record(ctx, record)
+		return err == nil, err
+	})
 	handlers[enroll], handlers[rejoin] = procedure(intake.Enroll), procedure(intake.Return)
 	handlers[enrollmentAudit] = procedure(func(ctx context.Context, attempt EnrollmentAttempt) (bool, error) {
 		err := audit(ctx, attempt)
@@ -69,4 +81,27 @@ func NewSessionClient(endpoint Endpoint) (*SessionClient, error) {
 
 func (c *SessionClient) Call(ctx context.Context, verb SessionVerb, request AgentRequest) ([]byte, error) {
 	return call[AgentRequest, []byte](ctx, c.endpoint, string(verb), request)
+}
+
+type QuarantineHandlers struct {
+	Active func(context.Context, ports.IdentityQuarantineRef) (ports.IdentityQuarantine, bool, error)
+	Record func(context.Context, ports.IdentityQuarantine) error
+}
+
+const (
+	quarantineActive = "/v1/agent/quarantine/active"
+	quarantineRecord = "/v1/agent/quarantine/record"
+)
+
+func (c *SessionClient) ActiveQuarantine(ctx context.Context, ref ports.IdentityQuarantineRef) (ports.IdentityQuarantine, bool, error) {
+	record, err := call[ports.IdentityQuarantineRef, *ports.IdentityQuarantine](ctx, c.endpoint, quarantineActive, ref)
+	if record == nil || err != nil {
+		return ports.IdentityQuarantine{}, false, err
+	}
+	return *record, true, nil
+}
+
+func (c *SessionClient) RecordQuarantine(ctx context.Context, record ports.IdentityQuarantine) error {
+	_, err := call[ports.IdentityQuarantine, bool](ctx, c.endpoint, quarantineRecord, record)
+	return err
 }

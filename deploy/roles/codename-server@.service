@@ -8,7 +8,7 @@ StartLimitBurst=5
 [Service]
 Type=exec
 Restart=on-failure
-RestartSec=5s
+RestartSec=15s
 User=codename-%i
 Group=codename-%i
 ExecStart=/usr/local/bin/codename-server --role %i

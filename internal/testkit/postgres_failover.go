@@ -187,8 +187,8 @@ func (p *databaseProxy) bridge(ctx context.Context, incoming net.Conn, upstream 
 		delete(p.conns, incoming)
 		p.mu.Unlock()
 	}()
-	dialer := net.Dialer{Timeout: time.Second}                //nolint:forbidigo // The test proxy forwards only to its loopback PostgreSQL containers.
-	outgoing, err := dialer.DialContext(ctx, "tcp", upstream) //nolint:forbidigo // The test proxy forwards only to its loopback PostgreSQL containers.
+	dialer := net.Dialer{Timeout: time.Second}
+	outgoing, err := dialer.DialContext(ctx, "tcp", upstream)
 	if err != nil {
 		return
 	}
@@ -212,4 +212,38 @@ func (p *databaseProxy) route(upstream string) {
 func (p *databaseProxy) close() {
 	_ = p.listener.Close()
 	p.route("")
+}
+
+// InterruptPrimary stops the fixture database and reopens its stable proxy after the outage.
+func (f *PostgresFailover) InterruptPrimary(ctx context.Context, downtime time.Duration) error {
+	f.proxy.route("")
+	stop := 4 * time.Second
+	if err := f.primary.node.Stop(ctx, &stop); err != nil {
+		return err
+	}
+	timer := time.NewTimer(downtime)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+	}
+	if err := f.primary.node.Start(ctx); err != nil {
+		return err
+	}
+	address, err := f.primary.node.PortEndpoint(ctx, "5432/tcp", "")
+	if err != nil {
+		return err
+	}
+	dsn, err := url.Parse(f.primary.dsn)
+	if err != nil {
+		return err
+	}
+	dsn.Host = address
+	if err := f.lab.waitPostgres(dsn.String()); err != nil {
+		return err
+	}
+	f.primary.dsn = dsn.String()
+	f.proxy.route(address)
+	return nil
 }
