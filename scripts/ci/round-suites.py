@@ -227,15 +227,14 @@ def run_suite(evidence, name, suite):
     labs = suite["labs"]
     runner = suite.get("runner", "go")
     required = suite.get("required", [])
-    if runner == "postgres":
-        with postgres_fixture(evidence, name) as env:
-            return execute(evidence, name, [*GO_TEST, f"./{path}"], go_package(path), labs, required,
-                           extra_env=env)
-
     command = [*GO_TEST, f"./{path}"]
     if child := suite.get("child"):
-        # The parent launches this helper with its own arguments and observes the process crash.
+        # The parent test launches this helper with its own arguments and checks its exit.
         command.insert(-1, "-skip=^" + re.escape(child) + "$")
+    if runner == "postgres":
+        with postgres_fixture(evidence, name) as env:
+            return execute(evidence, name, command, go_package(path), labs, required, extra_env=env)
+
     if runner in ("go", "roles"):
         result = execute(evidence, name, command, go_package(path), labs, required)
         if runner == "roles":
