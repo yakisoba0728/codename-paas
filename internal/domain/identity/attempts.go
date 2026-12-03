@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -22,7 +23,7 @@ const (
 type attempts struct {
 	mu      sync.Mutex
 	sweepAt time.Time
-	hits    map[work.Digest][]time.Time
+	hits    map[work.Digest][]time.Time // each key's attempts, oldest first
 }
 
 type attemptRule struct {
@@ -34,22 +35,24 @@ type attemptRule struct {
 type admission uint8
 
 const (
-	admitted admission = iota // every rule had room and the attempt was recorded under every key
+	admitted admission = iota // recorded under every key
 	limited                   // a key already holds its limit; nothing was recorded
 	full                      // every rule had room, but the table cannot take a new key
 )
 
-// allow records the attempt when every rule has room. A full table refuses any attempt that needs a new key.
-func (a *attempts) allow(now time.Time, rules ...attemptRule) bool {
-	return a.admit(now, false, rules...) == admitted
+// allow records the attempt when every rule has room and the table can hold its keys.
+func (a *attempts) allow(clock func() time.Time, rules ...attemptRule) bool {
+	return a.admit(clock, false, rules...) == admitted
 }
 
-// admit checks the rules and records the attempt. When the table cannot take a new key it reports full and, if
-// partial is set, records the attempt under the keys the table already holds.
-func (a *attempts) admit(now time.Time, partial bool, rules ...attemptRule) admission {
+// admit checks the rules and records the attempt. If the table cannot take a new key and partial is set, the attempt
+// still counts under the keys the table already holds.
+func (a *attempts) admit(clock func() time.Time, partial bool, rules ...attemptRule) admission {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	// Reading the time under the lock records concurrent attempts in time order.
+	now := clock()
 	cutoff := now.Add(-attemptWindow)
 	a.sweep(now, cutoff)
 	newKeys := 0
@@ -100,15 +103,22 @@ func (a *attempts) recent(key work.Digest, cutoff time.Time) ([]time.Time, bool)
 	return hits, exists
 }
 
-// record adds the attempt under the rules' keys. Without create it adds only to keys the table already holds.
+// record adds the attempt under the rules' keys, or only under the keys the table already holds when create is unset.
+// An attempt that arrives out of time order is inserted in place, so recent and sweep stay exact.
 func (a *attempts) record(now time.Time, rules []attemptRule, create bool) {
 	if a.hits == nil {
 		a.hits = make(map[work.Digest][]time.Time)
 	}
 	for _, rule := range rules {
-		if hits, ok := a.hits[rule.key]; ok || create {
-			a.hits[rule.key] = append(hits, now)
+		hits, ok := a.hits[rule.key]
+		if !ok && !create {
+			continue
 		}
+		at := len(hits)
+		for at > 0 && hits[at-1].After(now) {
+			at--
+		}
+		a.hits[rule.key] = slices.Insert(hits, at, now)
 	}
 }
 
@@ -127,31 +137,30 @@ func sourceKey(source netip.Addr) []byte {
 }
 
 func (s *Service) loginAllowed(account string, source netip.Addr) bool {
-	return s.loginAttempts.allow(s.clock.Now(),
+	return s.loginAttempts.allow(s.clock.Now,
 		attemptRule{s.mac("attempt-login-account", []byte(account)), accountAttempts},
 		attemptRule{s.mac("attempt-login-source", sourceKey(source)), sourceAttempts},
 		attemptRule{s.mac("attempt-login-global", nil), globalAttempts},
 	)
 }
 
-// accountLoginAllowed reports whether a known account may check a password from source. When the table has no room
-// for a new key, the check still goes ahead and counts only under the keys the table already holds: refusing it
-// would let a flood of new sources lock the owner out, and the reserved password slot still bounds guessing.
+// accountLoginAllowed reports whether a known account may check a password from source. A full table does not refuse
+// the check, or a flood of new sources would lock the owner out; the reserved password slot still bounds guessing.
 func (s *Service) accountLoginAllowed(account string, source netip.Addr) bool {
 	peer := sourceKey(source)
-	return s.accountAttempts.admit(s.clock.Now(), true,
+	return s.accountAttempts.admit(s.clock.Now, true,
 		attemptRule{s.mac("attempt-account-peer", []byte(account), peer), accountAttempts},
 		attemptRule{s.mac("attempt-account-source", peer), sourceAttempts},
 	) != limited
 }
 
 func (s *Service) allowSubject(budget *attempts, key []byte) bool {
-	return budget.allow(s.clock.Now(), attemptRule{s.mac("attempt-subject", key), accountAttempts})
+	return budget.allow(s.clock.Now, attemptRule{s.mac("attempt-subject", key), accountAttempts})
 }
 
 // Sample one rejected attempt per action in each rolling window, across all clients.
 func (s *Service) sampleThrottle(ctx context.Context, action model.Action, subject model.SubjectID, denial error) error {
-	if s.throttleAudit.allow(s.clock.Now(), attemptRule{s.mac("attempt-audit", []byte(action)), 1}) {
+	if s.throttleAudit.allow(s.clock.Now, attemptRule{s.mac("attempt-audit", []byte(action)), 1}) {
 		_ = s.reject(ctx, action, subject, denial)
 	}
 	return denial
