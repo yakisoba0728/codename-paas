@@ -28,7 +28,11 @@ func BuildFixtureAPI(ctx context.Context, root, binary string, coverage bool) ([
 		return nil, err
 	}
 	command.Dir = root
-	return command.CombinedOutput()
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return output, err
+	}
+	return output, os.Chmod(binary, 0o700)
 }
 
 // StartFixtureAPI starts the built server with the API role for lifecycle tests.
