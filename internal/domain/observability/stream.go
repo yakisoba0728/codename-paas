@@ -208,7 +208,7 @@ func (r *streamRun) next(ctx context.Context, limit int) (record, string) {
 
 func (r *streamRun) item(ctx context.Context, item Item) (record, string) {
 	s := r.stream
-	if item.position <= r.cursor.position || item.position > r.through || !s.filter.matches(item) {
+	if item.position <= r.cursor.position || item.position > r.through || !matchesFilter(s.filter, item) {
 		return record{}, "unavailable"
 	}
 	permission := ReadLogs

@@ -2,7 +2,9 @@
 set -euo pipefail
 umask 022
 cd "$(dirname "$0")/../.."
-export GOWORK=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly
+export GOWORK=off GOTOOLCHAIN=local
+export GOFLAGS="-mod=readonly${CI_GO_PARALLELISM:+ -p=$CI_GO_PARALLELISM}"
+go_parallelism=${CI_GO_PARALLELISM:-8}
 export PYTHONUTF8=1
 
 binaries=(codename-server codename-agent codename)
@@ -68,8 +70,8 @@ lint() {
 
 build() {
     go mod verify
-    CGO_ENABLED=0 go build -trimpath -p 8 ./...
-    CGO_ENABLED=0 go build -trimpath -p 8 -o bin/ ./cmd/...
+    CGO_ENABLED=0 go build -trimpath -p "$go_parallelism" ./...
+    CGO_ENABLED=0 go build -trimpath -p "$go_parallelism" -o bin/ ./cmd/...
 }
 
 arch_lint() {
@@ -110,10 +112,10 @@ test_migrations() (
         -coverpkg=./cmd/codename-server,./internal/adapters/postgres -o "$api" ./cmd/codename-server
     chmod 0700 "$adapter" "$api"
     install -m 0700 "$goose" "$work/goose"
-    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" CN_TEST_API_BINARY="$api" \
+    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CODENAME_TEST_PRIVATE_REGISTRY=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" CN_TEST_API_BINARY="$api" \
         CN_TEST_PG_COVERPROFILE="$evidence/postgres-adapter-coverage.out" CN_TEST_API_COVERDIR="$coverdir" \
         go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
-            -coverprofile="$integration" -v -run '^TestPostgresMigrations$' ./test/integration/postgres
+            -coverprofile="$integration" -v -skip '^TestGitHubWebhookPeer$' ./test/integration/postgres
     go tool covdata textfmt -i="$coverdir" -o="$process"
     test -s "$process"
     awk 'FNR > 1 { statements[$1] = $2; hits[$1] += $3 }
@@ -136,7 +138,7 @@ coverage() {
     fi
     local tests="$evidence/unit.test.jsonl"
     printf '단위 시험 이벤트 %s\n' "$tests"
-    go test -p 8 -parallel 4 -count=1 -json "$@" -covermode=atomic -coverprofile="$profile" ./... >"$tests"
+    go test -p "$go_parallelism" -parallel 4 -count=1 -json "$@" -covermode=atomic -coverprofile="$profile" ./... >"$tests"
     python3 -I "$quality/check-test-counts.py" "$quality/test-counts.json" "$tests"
     # The live profile includes the adapter's unit tests, so replace its unit-only entries.
     awk 'FNR == NR {
@@ -227,7 +229,7 @@ dispatch() {
         lint) lint ;;
         build) build ;;
         arch-lint|check-boundaries) arch_lint ;;
-        test) go test -p 8 -parallel 4 ./... ;;
+        test) go test -p "$go_parallelism" -parallel 4 ./... ;;
         test-race) coverage -race ;;
         cover) coverage ;;
         vuln) vuln ;;

@@ -3,34 +3,25 @@ package secrets
 
 import (
 	"errors"
-	"regexp"
 
 	"github.com/codename-dev/codename/internal/ports"
 )
 
 var ErrPolicy = errors.New("invalid secret policy")
 
-var keyPattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
-
 func ValidPurpose(purpose ports.SecretPurpose) bool {
-	switch purpose {
-	case "runtime", "build", "registry-pull", "registry-push", "source-key", "webhook",
-		"notification", "backup", "provider-cloudflare", "provider-tailscale", "connector", "tailnet-join":
-		return true
-	default:
-		return false
-	}
+	return purpose.Valid()
 }
 
-type Mode string
+type Mode = ports.SecretDeliveryMode
 
 const (
-	File   Mode = "file"
-	Compat Mode = "compat"
+	File   = ports.SecretFile
+	Compat = ports.SecretCompat
 )
 
 func DeliveryMode(key string, requested Mode, fileOnly bool) (Mode, error) {
-	if !keyPattern.MatchString(key) {
+	if !ports.ValidSecretKey(key) {
 		return "", ErrPolicy
 	}
 	if requested == "" {
@@ -39,7 +30,7 @@ func DeliveryMode(key string, requested Mode, fileOnly bool) (Mode, error) {
 		}
 		return Compat, nil
 	}
-	if requested == File || (requested == Compat && !fileOnly) {
+	if requested.Allowed(fileOnly) {
 		return requested, nil
 	}
 	return "", ErrPolicy

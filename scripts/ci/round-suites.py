@@ -23,12 +23,14 @@ from lab_resources import KUBECONFIG, pins, preflight, residue, sample_docker, t
 
 TOGGLES = {
     "postgres": "CODENAME_TEST_POSTGRES",
+    "registry": "CODENAME_TEST_PRIVATE_REGISTRY",
     "dind": "CODENAME_TEST_DIND",
     "k3s": "CODENAME_TEST_K3S",
     "buildkit": "CODENAME_TEST_BUILDKIT",
 }
 IMAGES = {
     "postgres": ("postgres",),
+    "registry": ("registry",),
     "dind": ("docker", "busybox"),
     "k3s": (),
     "isolated-k3s": ("k3s", "traefik", "busybox", "cert-manager-controller",
@@ -236,15 +238,15 @@ def run_suite(evidence, name, suite):
     labs = suite["labs"]
     runner = suite.get("runner", "go")
     required = suite.get("required", [])
-    if runner == "postgres":
-        with postgres_fixture(evidence, name) as env:
-            return execute(evidence, name, [*GO_TEST, f"./{path}"], go_package(path), labs, required,
-                           extra_env=env)
-
     command = [*GO_TEST, f"./{path}"]
     if child := suite.get("child"):
         # The parent launches this helper with its own arguments and observes the process crash.
         command.insert(-1, "-skip=^" + re.escape(child) + "$")
+    if runner == "postgres":
+        with postgres_fixture(evidence, name) as env:
+            return execute(evidence, name, command, go_package(path), labs, required,
+                           extra_env=env)
+
     if runner in ("go", "roles"):
         result = execute(evidence, name, command, go_package(path), labs, required)
         if runner == "roles":
