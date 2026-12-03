@@ -99,7 +99,8 @@ func checkpointReplication(ctx context.Context, store *postgres.Store, installat
 
 func runCheckpointWorkerRole(ctx context.Context, output io.Writer) int {
 	id, file := os.Getenv("CODENAME_INSTALLATION_ID"), os.Getenv("CODENAME_DATABASE_DSN_FILE")
-	if id == "" && file == "" {
+	if id == "" && file == "" && os.Getenv("CODENAME_REGISTRY_INSPECTION_SOCKET") == "" &&
+		os.Getenv("CODENAME_REGISTRY_INSPECTION_API_UID") == "" {
 		log.WaitForShutdown(ctx, output, "worker")
 		return 0
 	}
@@ -112,7 +113,15 @@ func runCheckpointWorkerRole(ctx context.Context, output io.Writer) int {
 		return checkpointWorkerError(output)
 	}
 	defer store.Close()
-	if err := checkpointReplication(ctx, store, installation, output).Run(ctx); err != nil {
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	inspection, err := configuredRegistryWorker(run, store, installation)
+	if err != nil {
+		_, _ = io.WriteString(output, "registry inspection worker startup failed\n")
+		return 1
+	}
+	replication := checkpointReplication(run, store, installation, output)
+	if err := serveAPI(run, cancel, replication.Run, inspection); err != nil {
 		return checkpointWorkerError(output)
 	}
 	return 0

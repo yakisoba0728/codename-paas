@@ -9,6 +9,8 @@ import (
 	"github.com/codename-dev/codename/internal/platform/validate"
 )
 
+const CapabilityRestart = "rollout.restart"
+
 type ID [16]byte
 type Digest [32]byte
 type Generation uint64

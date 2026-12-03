@@ -164,10 +164,14 @@ func (db *tenantTx) projectRolloutOperation(ctx context.Context, args sqlgen.Ver
 	case releases.Pending:
 		phase = operationPhase(run.Results[len(run.Results)-1].Token.Phase)
 	}
-	_, err := db.queries.SyncRolloutOperation(ctx, sqlgen.SyncRolloutOperationParams{
+	count, err := db.queries.SyncRolloutOperation(ctx, sqlgen.SyncRolloutOperationParams{
 		OrgID: args.OrgID, ID: args.ID, Phase: string(phase), Reason: pgtype.Text{String: reason, Valid: reason != ""}, Terminal: terminal,
 	})
-	return databaseError("could not project rollout operation", err)
+	if err != nil || !terminal || count != 1 {
+		return databaseError("could not project rollout operation", err)
+	}
+	return databaseError("could not audit scale settlement", db.queries.AuditLiveScaleSettlement(ctx,
+		sqlgen.AuditLiveScaleSettlementParams{OrgID: args.OrgID, ID: args.ID}))
 }
 
 func operationPhase(phase releases.Phase) model.OperationPhase {
@@ -176,7 +180,7 @@ func operationPhase(phase releases.Phase) model.OperationPhase {
 		return model.OperationPrepare
 	case releases.Verify, releases.VerifyServing:
 		return model.OperationVerify
-	case releases.Shift, releases.RestoreSelector:
+	case releases.Shift, releases.RestoreSelector, releases.Restore:
 		return model.OperationShift
 	case releases.Drain, releases.Retire:
 		return model.OperationDrain
@@ -192,11 +196,18 @@ func (db *tenantTx) projectRolloutTargets(ctx context.Context, args sqlgen.Verif
 			continue
 		}
 		target := state.Placements[item.PlacementID].Targets[item.Target.TargetID]
+		applied := target.AppliedOrdinal
+		if target.Serving.ID == (work.ID{}) {
+			applied = 0
+		}
+		if applied > math.MaxInt64 {
+			return errcode.RUN002
+		}
 		if err := db.queries.SaveReleaseTarget(ctx, sqlgen.SaveReleaseTargetParams{
 			OrgID: args.OrgID, ProjectID: args.ProjectID, EnvironmentID: args.EnvironmentID, ApplicationID: args.ApplicationID,
 			ReleaseID: args.ID, PlacementID: postgresID(item.PlacementID), TargetID: postgresID(item.Target.TargetID),
-			ServingRevisionID: postgresID(target.Serving.ID), Phase: targetPhase(item), ObservedAt: timestamp(item.ObservedAt),
-			ObservedGeneration: generation,
+			ServingRevisionID: postgresID(target.Serving.ID), Phase: targetPhase(item, run.Plan.Restart), ObservedAt: timestamp(item.ObservedAt),
+			ObservedGeneration: generation, AppliedRestartOrdinal: int64(applied),
 		}); err != nil {
 			return databaseError("could not project release target progress", err)
 		}
@@ -215,16 +226,19 @@ func servingRevision(p releases.PlacementState) work.ID {
 	return id
 }
 
-func targetPhase(item releases.TargetProgress) string {
+func targetPhase(item releases.TargetProgress, restart bool) string {
 	if item.Effect == releases.Failed {
 		return "Failed"
 	}
 	switch item.Phase {
 	case releases.Prepare:
+		if restart && item.Target.Kind == work.RuntimeKubernetes && item.Effect == releases.Succeeded {
+			return "Ready"
+		}
 		return "Prepare"
 	case releases.Verify, releases.VerifyServing:
 		return "Verify"
-	case releases.Shift, releases.RestoreSelector:
+	case releases.Shift, releases.RestoreSelector, releases.Restore:
 		return "Shift"
 	case releases.Drain:
 		if item.Target.Kind == work.RuntimeDocker && item.Effect == releases.Succeeded {

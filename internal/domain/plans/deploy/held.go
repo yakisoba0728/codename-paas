@@ -50,7 +50,7 @@ func CheckStep(ctx context.Context, tx ports.TenantTx, rows StepRows, fence port
 	}
 	op := boundary.Operation
 	if op.ID != fence.Key.OperationID || op.ID == (model.OperationID{}) ||
-		op.Scope != tx.Session().Scope().Ref() || op.Action != Action {
+		op.Scope != tx.Session().Scope().Ref() || (op.Action != Action && op.Action != RestartAction && op.Action != ScaleAction) {
 		return false, errcode.RES001
 	}
 	switch op.Status.Phase {
@@ -197,7 +197,7 @@ func (s Store) resolveHeld(ctx context.Context, tx ports.TenantTx, resource port
 	}
 	op := snapshot.Operation
 	if op.Scope != resource.Scope || work.ID(op.ID) != resource.Resource.ID ||
-		op.Action != Action || op.ID == (model.OperationID{}) {
+		(op.Action != Action && op.Action != RestartAction) || op.ID == (model.OperationID{}) {
 		return ResolveRequest{}, HeldSnapshot{}, errcode.RES001
 	}
 	if op.Generation != resource.Resource.Generation {

@@ -1,0 +1,248 @@
+//go:build linux
+
+package bootstrap
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/hmac"
+	"encoding/hex"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"flag"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/codename-dev/codename/internal/adapters/backup"
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
+	"github.com/codename-dev/codename/internal/transport/egress"
+)
+
+type archiveCreation struct {
+	archive   *backup.Archive
+	dump      backup.DumpSource
+	recipient string
+	private   ed25519.PrivateKey
+}
+
+func (r archiveCreation) execute(ctx context.Context, input ports.BackupArchiveRequest) (ports.BackupArchiveResult, error) {
+	if input.Artifact != (work.Digest{}) || r.dump == nil || len(r.private) != ed25519.PrivateKeySize {
+		return ports.BackupArchiveResult{}, cpipc.ErrDenied
+	}
+	manifest, err := r.archive.CreateForOrganization(ctx, r.dump, input.Installation, input.Organization, time.Now(),
+		r.recipient, func(message []byte) ([]byte, error) { return ed25519.Sign(r.private, message), nil })
+	if err != nil {
+		return ports.BackupArchiveResult{}, errcode.BACKUP001
+	}
+	return ports.BackupArchiveResult{Artifact: manifest.Digest, Manifest: manifest.EncryptedDigest}, nil
+}
+
+// The local one-shot verifier receives the offline identity for one rehearsal.
+
+type archiveVerification struct {
+	archive       *backup.Archive
+	restore       backup.RestoreTarget
+	beforeRestore func(context.Context, func(context.Context) error) error
+	public        ed25519.PublicKey
+	recovery      secretvalue.Value
+}
+
+func (r archiveVerification) execute(ctx context.Context, input ports.BackupArchiveRequest) (ports.BackupArchiveResult, error) {
+	if input.Artifact == (work.Digest{}) || r.restore == nil || r.beforeRestore == nil || len(r.public) != ed25519.PublicKeySize {
+		return ports.BackupArchiveResult{}, cpipc.ErrDenied
+	}
+	manifest, err := r.archive.LoadManifest(ctx, input.Artifact, input.Installation, r.public, r.recovery)
+	if err != nil || manifest.Organization == nil || *manifest.Organization != input.Organization || manifest.EncryptedDigest != input.Manifest {
+		return ports.BackupArchiveResult{}, errcode.BACKUP001
+	}
+	err = r.beforeRestore(ctx, func(ctx context.Context) error {
+		return r.archive.Restore(ctx, manifest, input.Installation, r.public, r.recovery, r.restore)
+	})
+	if err != nil {
+		return ports.BackupArchiveResult{}, errcode.BACKUP001
+	}
+	return ports.BackupArchiveResult{Artifact: manifest.Digest, Manifest: manifest.EncryptedDigest}, nil
+}
+
+type archiveCommand struct {
+	mode, socket, credential, dir, dsn, passfile, program, key, recipient, reader string
+	uid                                                                           uint
+	maxBytes                                                                      int64
+}
+
+func parseArchiveCommand(args []string) (archiveCommand, error) {
+	var c archiveCommand
+	if len(args) < 1 || (args[0] != "run" && args[0] != "verify") {
+		return c, errUsage
+	}
+	c.mode = args[0]
+	flags := flag.NewFlagSet("backup "+c.mode, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.StringVar(&c.socket, "socket", "", "root executor socket")
+	flags.UintVar(&c.uid, "worker-uid", 0, "approved River worker UID")
+	flags.StringVar(&c.credential, "backup-credential-file", "", "local backup credential compared by checkpoint verification")
+	flags.StringVar(&c.dir, "scratch", "", "private scratch directory")
+	flags.StringVar(&c.dsn, "dsn-file", "", "passwordless PostgreSQL DSN file for the dump or isolated rehearsal target")
+	flags.StringVar(&c.passfile, "passfile", "", "0600 libpq passfile")
+	flags.StringVar(&c.program, "postgres-tool", "", "absolute path to pg_dump or pg_restore")
+	if c.mode == "verify" {
+		flags.StringVar(&c.reader, "read-credential-file", "", "independent scoped read-only S3 credentials")
+		flags.StringVar(&c.key, "recovery-key-file", "", "offline age recovery identity for this rehearsal")
+		flags.StringVar(&c.recipient, "verification-key-file", "", "Ed25519 public key in hexadecimal")
+	} else {
+		flags.StringVar(&c.key, "signing-key-file", "", "Ed25519 signing key in hexadecimal")
+		flags.StringVar(&c.recipient, "recipient", "", "backup age recipient for backup run")
+	}
+	flags.Int64Var(&c.maxBytes, "max-bytes", 32<<30, "maximum encrypted archive size")
+	if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || c.socket == "" || c.uid == 0 ||
+		uint64(c.uid) > uint64(^uint32(0)) || c.credential == "" || c.dir == "" || c.dsn == "" ||
+		c.program == "" || c.key == "" || c.recipient == "" || c.maxBytes < 1 || c.mode == "verify" && c.reader == "" {
+		return archiveCommand{}, errUsage
+	}
+	return c, nil
+}
+
+func runArchiveCommand(ctx context.Context, args []string, output io.Writer) int {
+	if os.Geteuid() != 0 {
+		_, _ = io.WriteString(output, "backup requires the local root operator\n")
+		return 1
+	}
+	command, err := parseArchiveCommand(args)
+	if err != nil {
+		_, _ = io.WriteString(output, "usage: codename-server backup run|verify [local executor options]\n")
+		return 2
+	}
+	if err := command.serve(ctx); err != nil {
+		_, _ = io.WriteString(output, "local backup operation could not be completed\n")
+		return 1
+	}
+	return 0
+}
+
+func (c archiveCommand) serve(ctx context.Context) error {
+	raw, err := readAPISecret(c.credential, 8192)
+	if err != nil {
+		return err
+	}
+	defer clear(raw)
+	var credential backupArchiveCredential
+	if jsonv2.Unmarshal(raw, &credential, jsonv2.RejectUnknownMembers(true)) != nil {
+		return errcode.BACKUP001
+	}
+	storage, err := c.storageCredential(credential.backupStorageCredential)
+	if err != nil {
+		return err
+	}
+	store, release, err := openBackupStorage(egress.New(), credential.Endpoint, credential.Bucket, credential.Prefix, storage)
+	if err != nil {
+		return err
+	}
+	defer release()
+	execute, closeKeys, err := c.executor(store)
+	if err != nil {
+		return err
+	}
+	defer closeKeys()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	return cpipc.ServeBackupArchive(ctx, cpipc.BackupArchiveSocket(c.socket, c.mode == "verify"), uint32(c.uid), func(ctx context.Context, input ports.BackupArchiveRequest) (ports.BackupArchiveResult, error) {
+		proof, err := credential.proof(input)
+		if err != nil {
+			return ports.BackupArchiveResult{}, cpipc.ErrDenied
+		}
+		if input.Installation != credential.Installation || input.Organization != credential.Organization ||
+			input.Destination != credential.Destination || input.Credential != credential.Credential ||
+			!hmac.Equal(proof[:], input.CredentialProof[:]) {
+			return ports.BackupArchiveResult{}, cpipc.ErrDenied
+		}
+		return execute(ctx, input)
+	})
+}
+
+func (c archiveCommand) storageCredential(writer backupStorageCredential) (backupStorageCredential, error) {
+	if c.mode == "run" {
+		return writer, nil
+	}
+	raw, err := readAPISecret(c.reader, 8192)
+	if err != nil {
+		return backupStorageCredential{}, err
+	}
+	defer clear(raw)
+	reader, err := parseBackupStorageCredential(raw)
+	if err != nil || reader.AccessKeyID == writer.AccessKeyID || reader.SecretKey == writer.SecretKey {
+		return backupStorageCredential{}, errcode.BACKUP001
+	}
+	return reader, nil
+}
+
+func (c archiveCommand) executor(objects backup.Objects) (ports.BackupArchiveExecutor, func(), error) {
+	archive, err := backup.NewArchive(objects, c.dir, c.maxBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, err := readAPISecret(c.dsn, 4096)
+	if err != nil {
+		return nil, nil, err
+	}
+	dsn := strings.TrimSpace(string(raw))
+	clear(raw)
+	tool, err := backup.NewPostgres(c.program, c.program, c.dir, dsn, c.passfile, cpipc.BackupArchiveBudget)
+	if err != nil {
+		return nil, nil, err
+	}
+	if c.mode == "run" {
+		return c.createExecutor(archive, tool)
+	}
+	return c.verifyExecutor(archive, tool, dsn)
+}
+
+func (c archiveCommand) createExecutor(archive *backup.Archive, tool *backup.Postgres) (ports.BackupArchiveExecutor, func(), error) {
+	key, err := backupKeyBytes(c.key, ed25519.PrivateKeySize)
+	if err != nil {
+		return nil, nil, err
+	}
+	runner := archiveCreation{archive: archive, dump: tool, recipient: c.recipient, private: key}
+	return runner.execute, func() { clear(key) }, nil
+}
+
+func (c archiveCommand) verifyExecutor(archive *backup.Archive, tool *backup.Postgres, dsn string) (ports.BackupArchiveExecutor, func(), error) {
+	key, err := backupKeyBytes(c.recipient, ed25519.PublicKeySize)
+	if err != nil {
+		return nil, nil, err
+	}
+	identity, err := readAPISecret(c.key, 8192)
+	if err != nil {
+		return nil, nil, err
+	}
+	recovery := secretvalue.New([]byte(strings.TrimSpace(string(identity))))
+	clear(identity)
+	runner := archiveVerification{
+		archive: archive, public: key, restore: tool,
+		beforeRestore: func(ctx context.Context, run func(context.Context) error) error {
+			return postgres.OnEmptyBackupTarget(ctx, dsn, c.passfile, run)
+		},
+		recovery: recovery,
+	}
+	return runner.execute, recovery.Destroy, nil
+}
+
+func backupKeyBytes(path string, size int) ([]byte, error) {
+	raw, err := readAPISecret(path, 8192)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(raw)
+	key, err := hex.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil || len(key) != size {
+		clear(key)
+		return nil, errors.New("invalid local backup signing material")
+	}
+	return key, nil
+}
