@@ -107,6 +107,8 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	require(t, admin.QueryRow(ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1", installation.String()).
 		Scan((*stringID)(&fixture.org)))
 	fixture.verifySessions(t, admin, otherOrg, dsns, installation, key)
+	stop()
+	fixture.checkWebhookProcess(t, admin, installation, root, workDir, address, socket, keyFile, dsnFile)
 }
 
 type stringID work.ID

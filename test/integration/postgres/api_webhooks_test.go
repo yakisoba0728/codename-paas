@@ -1,0 +1,131 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/cp/worker/supply"
+	domain "github.com/codename-dev/codename/internal/domain/supply"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
+	"github.com/jackc/pgx/v5"
+)
+
+func (f *apiFixture) checkWebhookProcess(t *testing.T, admin *pgx.Conn, installation work.ID, root, directory, management, bootstrap, keyFile, dsnFile string) {
+	t.Helper()
+	hook, source, version := f.seedWebhookProcess(t, admin, installation)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require(t, err)
+	address := listener.Addr().String()
+	require(t, listener.Close())
+	socket := filepath.Join(directory, "github-intake.sock")
+	uid := strconv.Itoa(os.Geteuid())
+	stop := startAPIBinary(t, f.ctx, root, directory, []string{
+		"CODENAME_INSTALLATION_ID=" + installation.String(), "CODENAME_MANAGEMENT_ADDRESS=" + management,
+		"CODENAME_BOOTSTRAP_SOCKET=" + bootstrap, "CODENAME_IDENTITY_KEY_FILE=" + keyFile, "CODENAME_DATABASE_DSN_FILE=" + dsnFile,
+		"CODENAME_MANAGEMENT_TLS_TERMINATION=edge", "CODENAME_WEBHOOK_ADDRESS=" + address,
+		"CODENAME_GITHUB_INTAKE_SOCKET=" + socket, "CODENAME_GITHUB_WORKER_UID=" + uid,
+	})
+	defer stop()
+	f.waitReady(t)
+	peer, err := strconv.ParseUint(uid, 10, 32)
+	require(t, err)
+	intake, err := cpipc.NewGitHubIntakeClient(cpipc.Endpoint{Path: socket, PeerUID: uint32(peer)})
+	require(t, err)
+	store, err := postgres.OpenWorker(f.ctx, f.workerDSN, installation, 4, postgres.DefaultLeaseTTL)
+	require(t, err)
+	defer store.Close()
+
+	key := rand.Text()
+	var headReads int
+	fakeHead := strings.Repeat("2", 40)
+	worker := supply.Webhooks{
+		Secret: func(_ context.Context, org, secret ports.ID) (secretvalue.Value, error) {
+			if org != f.org || secret != version {
+				t.Fatal("webhook selected another tenant or signing secret")
+			}
+			return secretvalue.New([]byte(key)), nil
+		},
+		Head: func(_ context.Context, hook domain.GitHubHook) (string, error) {
+			if hook.Source != ports.SourceConnectionRef(source) || hook.Ref != "refs/heads/main" || hook.RepositoryID != 13 || hook.InstallationID != 12 {
+				t.Fatal("verified head requested outside the approved source")
+			}
+			headReads++
+			return fakeHead, nil
+		},
+		Admit: intake.Admit,
+	}
+	body := `{"ref":"refs/heads/main","after":"` + strings.Repeat("1", 40) + `","repository":{"id":13},"installation":{"id":12}}`
+	path := "http://" + address + "/api/v1/hooks/github/" + hook.String()
+	delivery := newFixtureID(t)
+	f.sendWebhookProcess(t, path, key, body, delivery)
+	require(t, store.ProcessGitHubBatches(f.ctx, postgres.VerifyGitHubDelivery(worker.Verify)))
+	f.sendWebhookProcess(t, path, key, body, delivery)
+	f.sendWebhookProcess(t, path, key, body, newFixtureID(t))
+	require(t, store.ProcessGitHubBatches(f.ctx, postgres.VerifyGitHubDelivery(worker.Verify)))
+	var builds, releases int
+	var observed string
+	require(t, admin.QueryRow(f.ctx, `SELECT count(*), min(g.observed_sha), count(o.release_id)
+FROM codename.operations o JOIN codename.trigger_observations g ON o.org_id=g.org_id AND o.trigger_ref=g.id
+WHERE o.org_id=$1 AND g.source_id=$2`, f.org.String(), source.String()).Scan(&builds, &observed, &releases))
+	if headReads != 1 || builds != 1 || observed != fakeHead || releases != 0 {
+		t.Fatal("webhook replay changed the approved head or accepted build count")
+	}
+	t.Log("public webhook API process: signed delivery, head lookup, worker IPC, one build admission and zero replay admissions verified")
+}
+
+func (f *apiFixture) sendWebhookProcess(t *testing.T, path, key, body string, delivery work.ID) {
+	t.Helper()
+	mac := hmac.New(sha256.New, []byte(key))
+	mac.Write([]byte(body))
+	request, err := http.NewRequestWithContext(f.ctx, http.MethodPost, path, strings.NewReader(body))
+	require(t, err)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-GitHub-Event", "push")
+	request.Header.Set("X-GitHub-Delivery", delivery.String())
+	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	response, err := f.management.Do(request)
+	require(t, err)
+	require(t, response.Body.Close())
+	if response.StatusCode != http.StatusAccepted {
+		t.Fatalf("public webhook listener returned HTTP %d", response.StatusCode)
+	}
+}
+
+func (f *apiFixture) seedWebhookProcess(t *testing.T, admin *pgx.Conn, installation work.ID) (work.ID, work.ID, work.ID) {
+	t.Helper()
+	hook, source, version := newFixtureID(t), newFixtureID(t), newFixtureID(t)
+	keyRef, hookRef, keyVersion := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String()
+	org := f.org.String()
+	for _, item := range []struct {
+		query string
+		args  []any
+	}{
+		{"UPDATE codename.installations SET access_profile='public', management_origin='https://management.example.test' WHERE id=$1", []any{installation.String()}},
+		{"INSERT INTO codename.secret_refs (org_id,id,secret_key,delivery_mode) VALUES ($1,$2,'GITHUB_APP_KEY','file'),($1,$3,'GITHUB_HOOK','file')", []any{org, keyRef, hookRef}},
+		{"INSERT INTO codename.secret_versions (org_id,id,secret_id,version_no,purpose) VALUES ($1,$2,$3,1,'source-key'),($1,$4,$5,1,'webhook')", []any{org, keyVersion, keyRef, version.String(), hookRef}},
+		{`INSERT INTO codename.source_connections (org_id,id,name,github_app_id,github_installation_id,repository_id,approved_branch,private_key_version_id,webhook_secret_version_id)
+VALUES ($1,$2,'release-webhook','11','12','13','main',$3,$4)`, []any{org, source.String(), keyVersion, version.String()}},
+		{"INSERT INTO codename.source_hook_index (hook_id,org_id,source_id) VALUES ($1,$2,$3)", []any{hook.String(), org, source.String()}},
+		{"UPDATE codename.applications SET source_id=$1 WHERE org_id=$2 AND name='scoped-ci'", []any{source.String(), org}},
+	} {
+		_, err := admin.Exec(f.ctx, item.query, item.args...)
+		require(t, err)
+	}
+	return hook, source, version
+}
