@@ -16,6 +16,7 @@ import (
 
 type EdgeRuntimeConfig struct {
 	Directory     string                     `json:"directory"`
+	TraefikAPI    string                     `json:"traefikApi"`
 	Listener      string                     `json:"listener"`
 	EntryPoint    string                     `json:"entryPoint"`
 	Peers         []netip.AddrPort           `json:"peers"`
@@ -33,6 +34,14 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 	if err != nil || !listener.Addr().IsLoopback() || listener.Port() == 0 {
 		return RuntimeComponents{}, errcode.RUN002
 	}
+	apiAddress := edge.TraefikAPI
+	if apiAddress == "" {
+		apiAddress = "127.0.0.1:8080"
+	}
+	management, err := netip.ParseAddrPort(apiAddress)
+	if err != nil || !management.Addr().IsLoopback() || management.Port() == 0 {
+		return RuntimeComponents{}, errcode.RUN002
+	}
 	probes, err := network.New(probe.PrivateTCP, publicHTTPS)
 	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.RUN002, err)
@@ -44,14 +53,18 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 		probeTimeout = 2 * time.Minute
 	}
 	renderer, err := traefik.New(ctx, edge.Directory, func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
-		status, revision, err := routeProbe(ctx, listener, string(host), traefik.RevisionHeader)
+		status, _, err := routeProbe(ctx, listener, string(host), "")
+		if err != nil {
+			return traefik.ProbeResponse{}, err
+		}
+		revision, err := probe.LocalTraefikRevision(ctx, management, string(host))
 		return traefik.ProbeResponse{StatusCode: status, Revision: revision}, err
 	}, traefik.Options{
 		Target: config.Target, Installation: config.Installation,
 		BackendProbe: edgeBackendProbe(probes, slices.Clone(edge.Peers)),
 		PublicProbe: func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
-			status, revision, err := probe.PublicHTTPSHeader(ctx, string(host), "/", traefik.RevisionHeader)
-			return traefik.ProbeResponse{StatusCode: status, Revision: revision}, err
+			status, err := probe.PublicHTTPS(ctx, string(host), "/")
+			return traefik.ProbeResponse{StatusCode: status}, err
 		},
 		EntryPoint: edge.EntryPoint, ReservedHosts: edge.ReservedHosts,
 		ACMEResolver: edge.ACMEResolver, ProbeTimeout: probeTimeout,
@@ -63,15 +76,10 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 }
 
 func publicHTTPS(ctx context.Context, host runtime.ApprovedHostname, expect runtime.ExpectedService) (runtime.PublicProbe, error) {
-	status, rawRevision, err := probe.PublicHTTPSRevision(ctx, string(host), expect.Path)
-	if err != nil {
-		return runtime.PublicProbe{}, err
-	}
-	revision, _ := work.ParseID(rawRevision)
+	status, err := probe.PublicHTTPS(ctx, string(host), expect.Path)
 	return runtime.PublicProbe{
-		Revision:     revision,
-		Connectivity: runtime.Connectivity{Reachable: true}, TLSValid: true, StatusCode: status,
-	}, nil
+		Connectivity: runtime.Connectivity{Reachable: err == nil}, TLSValid: err == nil, StatusCode: status,
+	}, err
 }
 
 func edgeBackendProbe(probes runtime.DataPlaneProbe, peers []netip.AddrPort) traefik.BackendProbe {

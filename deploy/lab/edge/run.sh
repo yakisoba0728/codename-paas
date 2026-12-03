@@ -87,9 +87,9 @@ for backend in old unready unauthorized redirect health; do
         "$busybox" nc -lk -p 8080 -e /www/respond >/dev/null
 done
 docker run -d --name "$run_id-edge" --label "$label" --network "$run_id" \
-    --publish 127.0.0.1::8000 \
+    --publish 127.0.0.1::8000 --publish 127.0.0.1::8080 \
     --mount "type=bind,src=$tmp/routes/dynamic,dst=/dynamic,readonly" \
-    "$traefik" --entrypoints.web.address=:8000 --providers.file.directory=/dynamic \
+    "$traefik" --api.insecure=true --entrypoints.traefik.address=:8080 --entrypoints.web.address=:8000 --providers.file.directory=/dynamic \
     --providers.file.watch=true >/dev/null
 
 backend_ip() {
@@ -97,6 +97,8 @@ backend_ip() {
 }
 export CN_R3C_EDGE_ROOT="$tmp/routes"
 CN_R3C_EDGE_ADDRESS=$(docker port "$run_id-edge" 8000/tcp)
+export CN_R3C_EDGE_API
+CN_R3C_EDGE_API=$(docker port "$run_id-edge" 8080/tcp)
 CN_R3C_EDGE_OLD=$(backend_ip old)
 CN_R3C_EDGE_NEW=$(backend_ip new)
 CN_R3C_EDGE_UNREADY=$(backend_ip unready)

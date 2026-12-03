@@ -3,6 +3,7 @@ package traefik
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"strings"
@@ -45,15 +46,39 @@ func (r *Renderer) recoverRoute(ctx context.Context, route confirmedRoute) error
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	projected, err := r.project(ctx, route.routeConfig)
+	config, migrated, err := r.upgradeRoute(route.routeConfig)
 	if err != nil {
 		return err
 	}
-	if bytes.Equal(watched, projected) {
-		return nil
+	projected, err := r.project(ctx, config)
+	if err != nil {
+		return err
 	}
-	// Observing the recovered route is independent of restoring its approved configuration.
-	return r.writeAtomic(path, projected, 0o644)
+	if !bytes.Equal(watched, projected) {
+		if err := r.writeAtomic(path, projected, 0o644); err != nil {
+			return err
+		}
+	}
+	if migrated {
+		return r.remember(config, route.Receipt)
+	}
+	return nil
+}
+
+func (r *Renderer) upgradeRoute(config routeConfig) (routeConfig, bool, error) {
+	if len(config.Backends) == 0 {
+		return config, false, nil
+	}
+	var document document
+	if err := json.Unmarshal(config.Document, &document); err != nil {
+		return routeConfig{}, false, err
+	}
+	name := routeName(config.Handle.Resource)
+	if document.HTTP.Routers[name].Service != name {
+		return config, false, nil
+	}
+	next, err := r.render(runtime.RouteIntent{Resource: config.Handle.Resource, Hostname: config.Hostname, Backends: config.Backends})
+	return next, err == nil, err
 }
 
 func (r *Renderer) confirmedRoutes() (map[runtime.ID]confirmedRoute, error) {

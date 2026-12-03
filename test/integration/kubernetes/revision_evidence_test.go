@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -209,4 +210,101 @@ func enforceEvidenceRBAC(t *testing.T, connector client.Interface, namespace str
 			}
 		}
 	}
+}
+
+// testEndpointReconciliation uses only resources owned by this disposable profile.
+func testEndpointReconciliation(t *testing.T, executor *adapter.Executor, admin client.Interface, config adapter.Config, placement runtime.ResolvedPlacement) {
+	t.Helper()
+	t.Run("EndpointReconciliation", func(t *testing.T) {
+		ns := config.Namespace
+		setSelector := revisionLabel + "=" + placement.RevisionID.String()
+		deployments := admin.AppsV1().Deployments(ns)
+		current, err := deployments.List(t.Context(), meta.ListOptions{LabelSelector: setSelector})
+		check(t, err)
+		if len(current.Items) != 1 {
+			t.Fatalf("expected the selected Deployment: %d", len(current.Items))
+		}
+		deployment := current.Items[0]
+		podSelector := meta.FormatLabelSelector(deployment.Spec.Selector)
+		sets := admin.AppsV1().ReplicaSets(ns)
+		pods := admin.CoreV1().Pods(ns)
+		before, err := pods.List(t.Context(), meta.ListOptions{LabelSelector: podSelector})
+		check(t, err)
+		if len(before.Items) != 1 {
+			t.Fatalf("expected one ready workload Pod: %d", len(before.Items))
+		}
+		old := before.Items[0]
+		check(t, pods.Delete(t.Context(), old.Name, meta.DeleteOptions{GracePeriodSeconds: new(int64(0)), Preconditions: &meta.Preconditions{UID: &old.UID}}))
+		waitForEndpointIdentity(t, executor, admin, placement, ns, 1, old.UID)
+		controller := meta.GetControllerOfNoCopy(&old)
+		if controller == nil || controller.Kind != "ReplicaSet" {
+			t.Fatal("expected a ReplicaSet-owned Pod")
+		}
+		check(t, sets.Delete(t.Context(), controller.Name, meta.DeleteOptions{
+			PropagationPolicy: new(meta.DeletePropagationForeground), Preconditions: &meta.Preconditions{UID: &controller.UID},
+		}))
+		waitForReplicaSetReplacement(t, admin, ns, deployment.UID, controller.UID)
+		waitForEndpointIdentity(t, executor, admin, placement, ns, 1, old.UID)
+		if os.Getenv("R3B_MATCH_NODE") != "" {
+			scaleFixture(t, admin, ns, deployment.Name, 2)
+			waitForEndpointIdentity(t, executor, admin, placement, ns, 2, old.UID)
+			scaleFixture(t, admin, ns, deployment.Name, 1)
+			waitForEndpointIdentity(t, executor, admin, placement, ns, 1, old.UID)
+		}
+	})
+}
+
+func waitForEndpointIdentity(t *testing.T, executor *adapter.Executor, admin client.Interface, placement runtime.ResolvedPlacement, namespace string, count int, excluded types.UID) {
+	t.Helper()
+	check(t, wait.PollUntilContextTimeout(t.Context(), 200*time.Millisecond, 45*time.Second, true, func(ctx context.Context) (bool, error) {
+		service := objectName(placement.Resource)
+		slices, err := admin.DiscoveryV1().EndpointSlices(namespace).List(ctx, meta.ListOptions{LabelSelector: discovery.LabelServiceName + "=" + service})
+		if err != nil {
+			return false, err
+		}
+		ready := make(map[types.UID]bool)
+		parts := 0
+		for _, part := range slices.Items {
+			inUse := false
+			for _, endpoint := range part.Endpoints {
+				if endpoint.Conditions.Ready != nil && *endpoint.Conditions.Ready && endpoint.TargetRef != nil {
+					inUse = true
+					ready[endpoint.TargetRef.UID] = true
+				}
+			}
+			if inUse {
+				parts++
+			}
+		}
+		if len(ready) != count || ready[excluded] || parts != count {
+			return false, nil
+		}
+		observation, err := executor.Observe(ctx, placement.Target, placement.Resource)
+		return err == nil && observation.Ready && observation.RevisionID == placement.RevisionID, nil
+	}))
+	t.Logf("준비된 Pod %d개와 EndpointSlice %d개 수렴 확인", count, count)
+}
+
+func waitForReplicaSetReplacement(t *testing.T, admin client.Interface, namespace string, deployment, old types.UID) {
+	t.Helper()
+	check(t, wait.PollUntilContextTimeout(t.Context(), 200*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		items, err := admin.AppsV1().ReplicaSets(namespace).List(ctx, meta.ListOptions{})
+		if err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(items.Items, func(set apps.ReplicaSet) bool {
+			owner := meta.GetControllerOfNoCopy(&set)
+			return owner != nil && owner.UID == deployment && set.UID != old
+		}), nil
+	}))
+}
+
+func scaleFixture(t *testing.T, admin client.Interface, namespace, name string, replicas int32) {
+	t.Helper()
+	deployments := admin.AppsV1().Deployments(namespace)
+	scale, err := deployments.GetScale(t.Context(), name, meta.GetOptions{})
+	check(t, err)
+	scale.Spec.Replicas = replicas
+	_, err = deployments.UpdateScale(t.Context(), name, scale, meta.UpdateOptions{})
+	check(t, err)
 }

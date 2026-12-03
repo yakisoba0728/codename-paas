@@ -85,12 +85,20 @@ func (r *Renderer) projectWithHealth(ctx context.Context, config routeConfig, sa
 	if err := json.Unmarshal(config.Document, &rendered); err != nil {
 		return nil, err
 	}
+	routerName := routeName(config.Handle.Resource)
+	router := rendered.HTTP.Routers[routerName]
+	name := routerName + "-" + config.Revision
+	backend := rendered.HTTP.Services[router.Service]
+	if router.Service != name {
+		delete(rendered.HTTP.Services, router.Service)
+		rendered.HTTP.Services[name] = backend
+		router.Service = name
+		rendered.HTTP.Routers[routerName] = router
+	}
 	if len(config.Backends) == 0 {
-		// Configurations from an older agent have no persisted health inputs.
 		return json.Marshal(rendered)
 	}
-	name := routeName(config.Handle.Resource)
-	approved := rendered.HTTP.Services[name].LoadBalancer.Servers
+	approved := backend.LoadBalancer.Servers
 	if len(approved) != len(config.Backends) || len(approved) > maxBackends {
 		return nil, ErrRoute
 	}

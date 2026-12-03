@@ -72,7 +72,8 @@ k3s_image=docker.io/rancher/k3s@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a
 node_flags=()
 if [[ ${R3B_NODE_LABEL_LAB:-} == 1 ]]; then
   export R3B_MATCH_NODE="$name-worker" R3B_OTHER_NODE="$name"
-  node_flags=(--node-label codename.example/test-placement=other --kube-controller-manager-arg=node-cidr-mask-size-ipv4=25)
+  node_flags=(--node-label codename.example/test-placement=other --kube-controller-manager-arg=node-cidr-mask-size-ipv4=25
+    --kube-controller-manager-arg=max-endpoints-per-slice=1)
 fi
 net=$(docker network create --label "$label" "$name")
 id=$(docker create --privileged --cgroupns private --name "$name" --label "$label" --network "$net" -p 127.0.0.1::6443 \

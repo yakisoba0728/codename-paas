@@ -86,6 +86,7 @@ func testCandidateRollout(t *testing.T, limited *rest.Config, admin, kube client
 		waitRevisionSecretDeleted(t, admin, config.Namespace, oldSecret)
 		assertSelectorRollback(t, limited, admin, kube, config, next)
 		testEndpointOwnershipFailures(t, limited, admin, kube, config, next)
+		testEndpointReconciliation(t, executor, admin, config, next)
 		if after := captureRoute(t, limited, kube, config, initial.Resource); !reflect.DeepEqual(beforeRoute, after) {
 			t.Fatalf("rollout changed route spec: before=%v after=%v", beforeRoute, after)
 		}

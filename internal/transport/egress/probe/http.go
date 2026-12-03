@@ -104,20 +104,6 @@ func privateTCP(ctx context.Context, endpoint netip.AddrPort, dial Dial) error {
 }
 
 // PublicHTTPS checks an application hostname with system TLS trust and no redirects.
-const ServiceRevisionHeader = "X-Codename-Service-Revision"
-
-// PublicHTTPSRevision reads the service's revision from the same validated
-// TLS response as its HTTP status. A missing or duplicate header has no proof.
-func PublicHTTPSRevision(ctx context.Context, host, path string) (int, string, error) {
-	return PublicHTTPSHeader(ctx, host, path, ServiceRevisionHeader)
-}
-
-// PublicHTTPSHeader reads a single named response header after TLS validation.
-func PublicHTTPSHeader(ctx context.Context, host, path, name string) (int, string, error) {
-	resolver := &net.Resolver{PreferGo: true, StrictErrors: true}
-	return publicHTTPSHeader(ctx, host, path, name, resolver.LookupNetIP, (&net.Dialer{Timeout: 2 * time.Second}).DialContext)
-}
-
 func PublicHTTPS(ctx context.Context, host, path string) (int, error) {
 	resolver := &net.Resolver{PreferGo: true, StrictErrors: true}
 	networkDial := (&net.Dialer{Timeout: 2 * time.Second}).DialContext

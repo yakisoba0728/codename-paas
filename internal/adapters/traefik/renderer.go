@@ -140,17 +140,13 @@ func (r *Renderer) ApplySigned(ctx context.Context, envelope runtime.VerifiedEnv
 	if err != nil || r.publicProbe == nil {
 		return receipt, err
 	}
-	revision, err := routeRevision(intent)
-	if err != nil {
-		return receipt, err
-	}
-	receipt.PublicReadyAt = r.publicReadyAt(ctx, intent.Hostname, revision)
+	receipt.PublicReadyAt = r.publicReadyAt(ctx, intent.Hostname)
 	return receipt, nil
 }
 
-func (r *Renderer) publicReadyAt(ctx context.Context, host runtime.ApprovedHostname, revision string) time.Time {
+func (r *Renderer) publicReadyAt(ctx context.Context, host runtime.ApprovedHostname) time.Time {
 	response, err := r.publicProbe(ctx, host)
-	if err != nil || response.Revision != revision || response.StatusCode < 200 || response.StatusCode >= 500 {
+	if err != nil || response.StatusCode < 200 || response.StatusCode >= 500 {
 		return time.Time{}
 	}
 	return time.Now().UTC()
@@ -345,7 +341,7 @@ func (r *Renderer) Observe(ctx context.Context, ref runtime.ResourceRef) (runtim
 	if err := json.Unmarshal(active, &config); err != nil {
 		return observation, err
 	}
-	servers := config.HTTP.Services[routeName(ref)].LoadBalancer.Servers
+	servers := config.HTTP.Services[config.HTTP.Routers[routeName(ref)].Service].LoadBalancer.Servers
 	ready := make(map[string]bool, len(servers))
 	for _, server := range servers {
 		ready[server.URL] = true
@@ -357,7 +353,7 @@ func (r *Renderer) Observe(ctx context.Context, ref runtime.ResourceRef) (runtim
 	}
 	observation.ReadyAt, err = r.waitForRoute(ctx, known.Hostname, known.Revision)
 	if err == nil && r.publicProbe != nil {
-		observation.ReadyAt = r.publicReadyAt(ctx, known.Hostname, known.Revision)
+		observation.ReadyAt = r.publicReadyAt(ctx, known.Hostname)
 	}
 	return observation, err
 }

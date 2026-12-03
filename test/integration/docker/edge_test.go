@@ -25,9 +25,11 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/transport/egress/probe"
 	"github.com/codename-dev/codename/internal/workcodec"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 )
 
@@ -64,16 +66,16 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 		})
 	}
 
-	root, edgeIP := startFixtureEdge(t, ctx, host, edgeName, uplink.ID)
+	root, edgeIP, management := startFixtureEdge(t, ctx, host, edgeName, uplink.ID)
 	replicas, backends := configureFixtureUplinks(t, ctx, host, &nodes, labs, edgeIP, edgeName, uplink.ID, digest)
 	intent.Backends = backends
-	request := fixtureRouteProbe(t, net.JoinHostPort(edgeIP.String(), "8000"))
+	request := fixtureRouteProbe(t, net.JoinHostPort(edgeIP.String(), "8000"), management)
 	target := nodes[0].target
-	wrongPublicRevision := false
+	publicUnavailable := false
 	public := func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
 		response, err := request(ctx, host)
-		if wrongPublicRevision {
-			response.Revision = "mismatch"
+		if publicUnavailable {
+			response.StatusCode = http.StatusServiceUnavailable
 		}
 		return response, err
 	}
@@ -84,11 +86,11 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 		t.Fatal("signed route has no matching revision evidence")
 	}
 	assertUnapprovedUplinkPeer(t, ctx, host, uplink.ID, edgeName, backends[0])
-	wrongPublicRevision = true
+	publicUnavailable = true
 	if receipt := must(renderer.ApplySigned(ctx, signed)); !receipt.PublicReadyAt.IsZero() {
-		t.Fatal("different public revision marked ready")
+		t.Fatal("failed public reachability marked ready")
 	}
-	wrongPublicRevision = false
+	publicUnavailable = false
 	path := filepath.Join(root, "dynamic", "route-"+intent.Resource.ID.String()+".yml")
 	second := net.JoinHostPort(intent.Backends[1].Host, strconv.Itoa(int(intent.Backends[1].Port)))
 	waitEdgeMembership(t, ctx, path, second, true, 15*time.Second)
@@ -98,21 +100,23 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 	testRestartThroughUplink(t, nodes[0], replicas[0], renderer, request, intent, path)
 }
 
-func startFixtureEdge(t *testing.T, ctx context.Context, host *client.Client, edgeName, networkID string) (string, netip.Addr) {
+func startFixtureEdge(t *testing.T, ctx context.Context, host *client.Client, edgeName, networkID string) (string, netip.Addr, netip.AddrPort) {
 	t.Helper()
 	if _, err := host.ImageInspect(ctx, edgeImage); err != nil {
 		check(t, must(host.ImagePull(ctx, edgeImage, client.ImagePullOptions{})).Wait(ctx))
 	}
 	root := filepath.Join(t.TempDir(), "routes")
 	check(t, os.MkdirAll(filepath.Join(root, "dynamic"), 0o755))
+	port, _ := network.PortFrom(8080, network.TCP)
 	edge := must(host.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: edgeName, Image: edgeImage,
-		Config: &container.Config{Cmd: []string{
-			"--entrypoints.web.address=:8000", "--providers.file.directory=/dynamic", "--providers.file.watch=true",
+		Config: &container.Config{ExposedPorts: network.PortSet{port: {}}, Cmd: []string{
+			"--api.insecure=true", "--entrypoints.traefik.address=:8080", "--entrypoints.web.address=:8000", "--providers.file.directory=/dynamic", "--providers.file.watch=true",
 		}},
 		HostConfig: &container.HostConfig{
-			NetworkMode: container.NetworkMode(networkID),
-			Mounts:      []mount.Mount{{Type: mount.TypeBind, Source: filepath.Join(root, "dynamic"), Target: "/dynamic", ReadOnly: true}},
+			NetworkMode:  container.NetworkMode(networkID),
+			PortBindings: network.PortMap{port: {{HostIP: netip.MustParseAddr("127.0.0.1")}}},
+			Mounts:       []mount.Mount{{Type: mount.TypeBind, Source: filepath.Join(root, "dynamic"), Target: "/dynamic", ReadOnly: true}},
 		},
 	}))
 	t.Cleanup(func() {
@@ -123,7 +127,8 @@ func startFixtureEdge(t *testing.T, ctx context.Context, host *client.Client, ed
 	})
 	must(host.ContainerStart(ctx, edge.ID, client.ContainerStartOptions{}))
 	item := must(host.ContainerInspect(ctx, edge.ID, client.ContainerInspectOptions{}))
-	return root, item.Container.NetworkSettings.Networks[edgeName].IPAddress
+	management := item.Container.NetworkSettings.Ports[port][0]
+	return root, item.Container.NetworkSettings.Networks[edgeName].IPAddress, must(netip.ParseAddrPort(net.JoinHostPort(management.HostIP.String(), management.HostPort)))
 }
 
 func configureFixtureUplinks(t *testing.T, ctx context.Context, host *client.Client, nodes *[3]node, labs []testkit.DinDNode, edgeIP netip.Addr, edgeName, networkID string, digest work.Digest) ([2]runtime.ResolvedPlacement, []runtime.ApprovedEndpoint) {
@@ -164,17 +169,17 @@ func configureFixtureUplinks(t *testing.T, ctx context.Context, host *client.Cli
 	return replicas, backends
 }
 
-func fixtureRouteProbe(t *testing.T, address string) traefik.Probe {
+func fixtureRouteProbe(t *testing.T, address string, management netip.AddrPort) traefik.Probe {
 	t.Helper()
 	transport := &http.Transport{DisableKeepAlives: true}
-	probe := &http.Client{Transport: transport, Timeout: time.Second}
+	client := &http.Client{Transport: transport, Timeout: time.Second}
 	return func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/", nil)
 		if err != nil {
 			return traefik.ProbeResponse{}, err
 		}
 		req.Host = string(host)
-		response, err := probe.Do(req)
+		response, err := client.Do(req)
 		if err != nil {
 			return traefik.ProbeResponse{}, err
 		}
@@ -186,7 +191,11 @@ func fixtureRouteProbe(t *testing.T, address string) traefik.Probe {
 		if readErr != nil || closeErr != nil {
 			return traefik.ProbeResponse{}, fmt.Errorf("incomplete reply: %w", errors.Join(readErr, closeErr))
 		}
-		return traefik.ProbeResponse{StatusCode: response.StatusCode, Revision: response.Header.Get(traefik.RevisionHeader)}, nil
+		if response.Header.Get("X-Codename-Route-Revision") != "" {
+			return traefik.ProbeResponse{}, errors.New("public route injected a revision header")
+		}
+		revision, err := probe.LocalTraefikRevision(ctx, management, string(host))
+		return traefik.ProbeResponse{StatusCode: response.StatusCode, Revision: revision}, err
 	}
 }
 

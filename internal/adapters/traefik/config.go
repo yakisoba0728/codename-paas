@@ -16,9 +16,8 @@ import (
 )
 
 const (
-	RevisionHeader = "X-Codename-Route-Revision"
-	routeError     = "E-ROUTE-002"
-	maxBackends    = 128
+	routeError  = "E-ROUTE-002"
+	maxBackends = 128
 )
 
 func validHost(host runtime.ApprovedHostname) bool {
@@ -67,16 +66,14 @@ type document struct {
 }
 
 type httpConfig struct {
-	Routers     map[string]router     `json:"routers"`
-	Services    map[string]service    `json:"services"`
-	Middlewares map[string]middleware `json:"middlewares"`
+	Routers  map[string]router  `json:"routers"`
+	Services map[string]service `json:"services"`
 }
 
 type router struct {
 	EntryPoints []string   `json:"entryPoints"`
 	Rule        string     `json:"rule"`
 	Service     string     `json:"service"`
-	Middlewares []string   `json:"middlewares"`
 	TLS         *routerTLS `json:"tls,omitempty"`
 }
 
@@ -96,14 +93,6 @@ type server struct {
 	URL string `json:"url"`
 }
 
-type middleware struct {
-	Headers responseHeaders `json:"headers"`
-}
-
-type responseHeaders struct {
-	CustomResponseHeaders map[string]string `json:"customResponseHeaders"`
-}
-
 func (r *Renderer) render(intent runtime.RouteIntent) (routeConfig, error) {
 	if diagnostics := r.Validate(intent, runtime.CapabilitySet{Runtime: work.RuntimeDocker}); len(diagnostics) != 0 {
 		return routeConfig{}, fmt.Errorf("%w: invalid %s", ErrRoute, diagnostics[0].Field)
@@ -119,18 +108,18 @@ func (r *Renderer) render(intent runtime.RouteIntent) (routeConfig, error) {
 		return routeConfig{}, err
 	}
 	name := routeName(intent.Resource)
+	serviceName := name + "-" + revision
 	// Rule syntax is interpolated only after the hostname has passed the DNS label check.
 	route := router{
 		EntryPoints: []string{r.entryPoint}, Rule: "Host(`" + string(intent.Hostname) + "`)",
-		Service: name, Middlewares: []string{name},
+		Service: serviceName,
 	}
 	if r.acmeResolver != "" {
 		route.TLS = &routerTLS{CertResolver: r.acmeResolver}
 	}
 	config := document{HTTP: httpConfig{
-		Routers:     map[string]router{name: route},
-		Services:    map[string]service{name: {LoadBalancer: balancer}},
-		Middlewares: map[string]middleware{name: {Headers: responseHeaders{CustomResponseHeaders: map[string]string{RevisionHeader: revision}}}},
+		Routers:  map[string]router{name: route},
+		Services: map[string]service{serviceName: {LoadBalancer: balancer}},
 	}}
 	body, err := json.Marshal(config)
 	if err != nil {
