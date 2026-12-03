@@ -18,6 +18,13 @@ var errRoot = errors.New("control plane requires a non-root user")
 
 // Run validates the selected control-plane role before entering its lifecycle.
 func Run(ctx context.Context, args []string, output io.Writer) int {
+	return RunWithOutput(ctx, args, os.Stdout, output)
+}
+
+func RunWithOutput(ctx context.Context, args []string, stdout, output io.Writer) int {
+	if len(args) > 0 && args[0] == "status" {
+		return runStatus(ctx, args[1:], stdout, output)
+	}
 	if len(args) > 0 && args[0] == "install" {
 		return runInstall(ctx, args[1:], output)
 	}
@@ -29,7 +36,7 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 	}
 	role, err := configuration(args, os.Getuid(), os.Geteuid())
 	if errors.Is(err, flag.ErrHelp) {
-		_, _ = fmt.Fprintln(output, usage+"\n"+installUsage)
+		_, _ = fmt.Fprintln(output, usage+"\n"+installUsage+"\nusage: codename-server status [--socket PATH]")
 		return 0
 	}
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -226,20 +227,38 @@ func callWithBudget[I, O any](parent context.Context, endpoint Endpoint, method 
 	}
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
-	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", endpoint.Path)
+	conn, err := dialPeer(ctx, endpoint.Path, endpoint.PeerUID)
 	if err != nil {
-		return zero, ErrUnavailable
+		return zero, err
 	}
 	defer func() { _ = conn.Close() }()
-	if !matchesPeer(conn.(*net.UnixConn), endpoint.PeerUID) {
-		return zero, ErrDenied
-	}
 	if err := bindDeadline(ctx, conn); err != nil {
 		return zero, ErrUnavailable
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	return exchange[O](conn, request{Method: method, Body: body})
+}
+
+// DialLocalOperator connects to a Unix endpoint owned by the current OS user.
+func DialLocalOperator(ctx context.Context, path string) (net.Conn, error) {
+	uid := os.Geteuid()
+	if uid < 0 || uint64(uid) > math.MaxUint32 || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, ErrConfig
+	}
+	return dialPeer(ctx, path, uint32(uid))
+}
+
+func dialPeer(ctx context.Context, path string, uid uint32) (net.Conn, error) {
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	if !matchesPeer(conn.(*net.UnixConn), uid) {
+		_ = conn.Close()
+		return nil, ErrDenied
+	}
+	return conn, nil
 }
 
 func bindDeadline(ctx context.Context, conn net.Conn) error {
