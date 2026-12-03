@@ -24,9 +24,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/pki"
 	"github.com/codename-dev/codename/internal/agent/journal"
-	"github.com/codename-dev/codename/internal/cp/signer"
 	"github.com/codename-dev/codename/internal/domain/trust"
-	"github.com/codename-dev/codename/internal/platform/clock"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -300,18 +298,8 @@ func (f *r2Fixture) assertRegistrationPoll() {
 	root := must(x509.ParseCertificate(block.Bytes))
 	intake := must(agentwire.NewEnrollmentClient("https://"+f.enrollment, root, f.caDigest))
 	defer intake.CloseIdleConnections()
-	registration := must((id.Random{}).New())
-	scope := trust.EnrollmentScope{
-		Target:          trust.Target{InstallationID: r2ID(r2Installation), OrganizationID: r2ID(r2Org), TargetID: r2ID(r2Target), Kind: trust.Server},
-		TrustGeneration: 1, Roles: []work.AgentRole{work.RoleWorkload},
-	}
-	tokens := must(signer.NewEnrollmentTokens(clock.Real{}, f.tokenKey))
-	credential, mac, tokenRecord, err := tokens.Mint(registration, scope)
-	check(f.t, err)
-	var token []byte
-	check(f.t, credential.Reveal(func(raw []byte) error { token = bytes.Clone(raw); return nil }))
+	registration, scope, token := f.mintEnrollmentToken()
 	defer clear(token)
-	f.seedEnrollmentToken(registration, mac, tokenRecord.ExpiresAt)
 	_, identity, err := ed25519.GenerateKey(rand.Reader)
 	check(f.t, err)
 	csr := must(x509.CreateCertificateRequest(rand.Reader, new(x509.CertificateRequest), identity))

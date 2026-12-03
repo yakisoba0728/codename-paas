@@ -38,7 +38,7 @@ func (s *strictServer) specPlan(ctx context.Context, org, project, environment s
 	}
 	docs, issues := reviewDeclarations(input)
 	if len(issues) != 0 {
-		return server.PlanCreatedJSONResponse{}, errcode.REQ006
+		return server.PlanCreatedJSONResponse{}, rejectedFields(issues)
 	}
 	request := plans.Specification{
 		Documents: make([]plans.SpecificationDocument, 0, len(docs)), BaseGenerations: make(map[string]int64, len(base)),
@@ -61,7 +61,40 @@ func (s *strictServer) specPlan(ctx context.Context, org, project, environment s
 		request.Documents = append(request.Documents, plans.SpecificationDocument{Kind: doc.Kind, Name: doc.Metadata.Name, Spec: spec})
 	}
 	slices.SortFunc(request.Documents, func(a, b plans.SpecificationDocument) int { return strings.Compare(a.Key(), b.Key()) })
-	return s.createConfigurationPlan(ctx, scope, action, work.ID(environment), key, request)
+	create := plans.CreateRequest{Scope: scope, RequestID: ports.RequestIDFromContext(ctx), Action: action,
+		Target: work.ID(environment), Input: request, IdempotencyKey: key}
+	if images := declaredImages(docs); len(images) != 0 {
+		create.PrepareInput = func(ctx context.Context, tx ports.TenantTx) (any, error) {
+			return s.bindImageRegistries(ctx, tx, action, request, images)
+		}
+	}
+	return s.createPlan(ctx, create)
+}
+
+// bindImageRegistries names in the plan the registry account each image was matched to. An image without
+// exactly one such account in the organization is rejected at its field, whatever other organizations hold.
+func (s *strictServer) bindImageRegistries(ctx context.Context, tx ports.TenantTx, action model.Action,
+	request plans.Specification, images []declaredImage) (plans.Specification, error) {
+	request.Documents = slices.Clone(request.Documents)
+	position := make(map[string]int, len(request.Documents))
+	for i, doc := range request.Documents {
+		position[doc.Key()] = i
+	}
+	var unmatched []string
+	for _, image := range images {
+		registry, found, err := s.deps.Edge.Specs.ImageRegistry(ctx, tx, action, image.Origin, image.Repository)
+		if err != nil {
+			return plans.Specification{}, err
+		}
+		if !found {
+			unmatched = append(unmatched, image.path)
+		}
+		request.Documents[position[image.key]].Registry = registry
+	}
+	if len(unmatched) != 0 {
+		return plans.Specification{}, errcode.Invalid(unmatched...)
+	}
+	return request, nil
 }
 
 func (s *strictServer) createConfigurationPlan(ctx context.Context, scope ports.TenantScope, action model.Action, target work.ID, key string,
@@ -74,6 +107,10 @@ func (s *strictServer) createConfigurationPlan(ctx context.Context, scope ports.
 			return s.deps.Edge.PrepareRouteInput(ctx, tx, action, target, input)
 		}
 	}
+	return s.createPlan(ctx, request)
+}
+
+func (s *strictServer) createPlan(ctx context.Context, request plans.CreateRequest) (server.PlanCreatedJSONResponse, error) {
 	body, err := s.deps.PlanOperations.PlanRelease(ctx, request)
 	if err != nil {
 		return server.PlanCreatedJSONResponse{}, err

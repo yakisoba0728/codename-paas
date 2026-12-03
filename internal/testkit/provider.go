@@ -2,6 +2,7 @@ package testkit
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 func SyntheticSecret(t *testing.T, value string) secretvalue.Value {
@@ -46,4 +48,12 @@ func CheckSecretCanary(t *testing.T, canary string, values ...any) {
 	if strings.Contains(log.String(), canary) {
 		t.Fatal("structured log exposed the secret canary")
 	}
+}
+
+// ProviderContext supplies explicit approval for adapter tests using synthetic providers.
+func ProviderContext(t *testing.T) context.Context {
+	t.Helper()
+	return ports.WithProviderSend(t.Context(), func(ctx context.Context) (time.Time, error) {
+		return time.Now().Add(10 * time.Second), ctx.Err()
+	})
 }

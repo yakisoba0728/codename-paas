@@ -9,7 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,20 +40,22 @@ func TestApprovedRouteRiverDinDPebble(t *testing.T) {
 	keys := routeCertificates(t)
 	db := openRouteDatabase(t, keys, backend)
 	dns, issuer := l.startACMEAuthorities(bridge)
-	edge, storage := l.startACMETraefik(bridge)
-	dns.addAddress(acmeHost, l.ip(edge))
-	listener, stop, err := egress.LabForwardLoopback(t.Context(), net.JoinHostPort(l.ip(edge), "8443"))
-	check(t, err)
-	t.Cleanup(func() { check(t, stop()) })
-	tunnel, tunnelListener, tunnelStorage := l.openRouteTunnel(bridge)
+	edge, storage := l.startACMETraefik(bridge, true)
+	edgeIP := l.ip(edge)
+	dns.addAddress(acmeHost, edgeIP)
+	public := routeAgentProxy{directory: storage,
+		listener:   l.forwardRoutePort(net.JoinHostPort(edgeIP, "8443")),
+		management: l.forwardRoutePort(net.JoinHostPort(edgeIP, managementPort)),
+	}
+	tunnel, tunnelConfig := l.openRouteTunnel(bridge)
 	transport := &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{
 		MinVersion: tls.VersionTLS12, RootCAs: issuer, ServerName: acmeHost,
 	}}
 	t.Cleanup(transport.CloseIdleConnections)
-	probe := acmeProbe{instance: edge, client: &http.Client{Transport: transport, Timeout: 2 * time.Second}, address: listener}
+	probe := acmeProbe{instance: edge, client: &http.Client{Transport: transport, Timeout: 2 * time.Second}, address: public.listener}
 	connector := fixtureRouteConnector{edge: probe, tunnel: tunnel}
 	gatewayAddress := db.startRouteControl(keys, bootstrap.RouteNetworkRuntime{Connector: connector})
-	logDirectory := l.startEdgeAgent(gatewayAddress, listener, storage, tunnelListener, tunnelStorage, keys, l.issuerPEM)
+	logDirectory := l.startEdgeAgent(gatewayAddress, public, tunnelConfig, backend, keys, l.issuerPEM)
 	db.waitForSpoolLog(logDirectory)
 
 	challenge := db.challenge(backend)
@@ -93,16 +95,23 @@ func TestApprovedRouteRiverDinDPebble(t *testing.T) {
 	t.Log("서명된 제거 완료 후 API가 라우트와 호스트 예약을 한 거래에서 지웠고, 다른 세대의 마무리를 거부했습니다.")
 }
 
-func (l *lab) openRouteTunnel(bridge string) (proxy, string, string) {
+func (l *lab) openRouteTunnel(bridge string) (proxy, routeAgentProxy) {
+	l.t.Helper()
+	storage := l.t.TempDir()
+	tunnel := l.startProxy("tunnel", bridge, storage, "", false, true)
+	return tunnel, routeAgentProxy{directory: storage,
+		listener:   l.forwardRoutePort(tunnel.address),
+		management: l.forwardRoutePort(net.JoinHostPort(tunnel.ip, managementPort)),
+	}
+}
+
+func (l *lab) forwardRoutePort(target string) string {
 	t := l.t
 	t.Helper()
-	storage := t.TempDir()
-	makeDir(t, filepath.Join(storage, "dynamic"))
-	edge := l.startProxy("tunnel", bridge, storage, "", false)
-	listener, stop, err := egress.LabForwardLoopback(t.Context(), edge.address)
+	listener, stop, err := egress.LabForwardLoopback(t.Context(), target)
 	check(t, err)
 	t.Cleanup(func() { check(t, stop()) })
-	return edge, listener, storage
+	return listener
 }
 
 func manualRouteTransition(t *testing.T, generation work.Generation, backend string, towardsEdge bool) ports.RouteNetworkInput {
@@ -159,7 +168,7 @@ func sampleApprovedRoute(t *testing.T, probe acmeProbe) acmeSample {
 
 func (l *lab) startDinDRouteBackend(bridge string) string {
 	l.t.Helper()
-	_, nodes := testkit.DinDWithOptions(l.t, testkit.DinDOptions{Prefix: "cn-r5edge-"})
+	_, nodes := testkit.DinDWithOptions(l.t, testkit.DinDOptions{Prefix: strings.ToLower(l.run) + "-"})
 	node := nodes[0]
 	_, err := l.bridge.NetworkConnect(l.t.Context(), bridge, client.NetworkConnectOptions{Container: node.Name})
 	check(l.t, err)

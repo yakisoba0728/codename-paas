@@ -57,6 +57,11 @@ func (i SignerInput) RestartOrdinal() uint64 {
 	return i.message.GetEnsureRevision().GetRestartOrdinal()
 }
 
+// RetiredOrdinal is the restart ordinal of the instance a retirement removes.
+func (i SignerInput) RetiredOrdinal() uint64 {
+	return i.message.GetRetireRevision().GetRestartOrdinal()
+}
+
 func (i SignerInput) DeliveryTarget() (DeliveryTarget, bool) {
 	d := i.message.GetDeliverSecret()
 	if d == nil {

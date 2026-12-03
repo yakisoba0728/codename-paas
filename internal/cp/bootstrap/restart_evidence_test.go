@@ -46,6 +46,34 @@ func TestRestartSigningRequiresNodeReceiptForAppliedOrdinal(t *testing.T) {
 	}
 }
 
+func TestRestartReceiptSelectionSkipsOtherPlacementsAndRevisions(t *testing.T) {
+	input := func(placement, revision byte) []byte {
+		_, raw, err := agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
+			Application: restartEvidenceID(13), Service: restartEvidenceID(5), Placement: restartEvidenceID(placement),
+			Revision: restartEvidenceID(revision), Slot: 1, Repository: "registry.example.com/example/app",
+			ImageDigest: work.Digest{1}, Port: 8080,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	selects := sameRevisionPlacement(postgres.ManagedStepEvidence{Placement: restartEvidenceID(6), Revision: restartEvidenceID(7)})
+	for name, tc := range map[string]struct {
+		input []byte
+		want  bool
+	}{
+		"same placement and revision": {input(6, 7), true},
+		"another placement":           {input(14, 7), false},
+		"another revision":            {input(6, 15), false},
+		"not a revision input":        {[]byte{0xff}, false},
+	} {
+		if selects(tc.input) != tc.want {
+			t.Errorf("%s: selected %t", name, !tc.want)
+		}
+	}
+}
+
 func previousRestartReceipt(t *testing.T, installation work.ID, step postgres.ManagedStepEvidence, private ed25519.PrivateKey) postgres.RestartReceipt {
 	t.Helper()
 	key := step.Lease.Key
@@ -56,7 +84,7 @@ func previousRestartReceipt(t *testing.T, installation work.ID, step postgres.Ma
 		Slot: 1, Port: 8080, Repository: "registry.example.com/example/app", ImageDigest: work.Digest{1}, Generation: 1,
 		RestartOrdinal: step.PreviousOrdinal,
 	}
-	input, digest, err := prepareDockerInput(installation, key, previous)
+	input, digest, err := prepareDockerInput(installation, key, previous, retiredInstance{})
 	if err != nil {
 		t.Fatal(err)
 	}

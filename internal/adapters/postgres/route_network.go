@@ -167,6 +167,30 @@ func (store *Store) ReadRouteNetworkProgress(ctx context.Context, fence ports.Le
 	return progress, err
 }
 
+// BeginRouteProviderAttempt revalidates the route and lease before authorizing provider writes.
+func (store *Store) BeginRouteProviderAttempt(ctx context.Context, fence ports.LeaseFence, approved ports.RouteNetworkWork) (ports.ProviderSendCheck, error) {
+	var send providerSendApproval
+	err := store.inWorkerRouteNetworkTx(ctx, fence, approved, func(tx pgx.Tx, q *sqlgen.Queries) error {
+		var locked bool
+		err := tx.QueryRow(ctx, "SELECT issuance_locked FROM installations WHERE id=$1",
+			postgresID(store.installation)).Scan(&locked)
+		if err != nil {
+			return databaseError("could not read route provider issuance lock", err)
+		}
+		if locked {
+			return ErrWritesLocked
+		}
+		if _, err := markProviderAttempt(ctx, q, fence.Key); err != nil {
+			return err
+		}
+		return send.bind(ctx, tx)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return send.committed(store), nil
+}
+
 func (store *Store) inWorkerRouteNetworkTx(ctx context.Context, fence ports.LeaseFence, approved ports.RouteNetworkWork,
 	run func(pgx.Tx, *sqlgen.Queries) error) error {
 	return store.inWorkerTx(ctx, fence.Key.OrganizationID, func(tx pgx.Tx, q *sqlgen.Queries) error {

@@ -39,20 +39,15 @@ func (s workEvidenceStore) InStep(ctx context.Context, key ports.StepKey, run fu
 		if err != nil {
 			return err
 		}
-		if evidence.Action == "planAppRestart" {
-			prior, err := tx.PriorRestartReceipt(ctx, evidence)
-			if err != nil {
-				return err
-			}
-			if !matchesRestartReceipt(s.installation, evidence, node.PublicKey, prior) {
-				return trust.ErrDenied
-			}
+		retired, err := s.validateRevisionWork(ctx, tx, evidence, node.PublicKey)
+		if err != nil {
+			return err
 		}
 		active, err := agent.SigningKey(ctx, s.keyID, uint64(key.TrustGeneration))
 		if err != nil {
 			return err
 		}
-		view, err := newWorkEvidence(tx, evidence, node, active, s.installation)
+		view, err := newWorkEvidence(tx, evidence, node, active, s.installation, retired)
 		if err != nil {
 			return err
 		}
@@ -62,6 +57,48 @@ func (s workEvidenceStore) InStep(ctx context.Context, key ports.StepKey, run fu
 		return trust.ErrDenied
 	}
 	return err
+}
+
+func (s workEvidenceStore) validateRevisionWork(ctx context.Context, tx *postgres.SigningStepTx, evidence postgres.ManagedStepEvidence,
+	publicKey [32]byte) (retiredInstance, error) {
+	switch {
+	case evidence.Stage == postgres.StageDrain && len(evidence.Signature) != 0:
+		// The stored signature already covers this input; restoring the envelope checks it.
+		retired, err := proposedRetirement(evidence.Input)
+		if err != nil {
+			return retiredInstance{}, trust.ErrDenied
+		}
+		return retired, nil
+	case evidence.Stage == postgres.StageDrain:
+		return s.retiring(ctx, tx, evidence, publicKey)
+	case evidence.Action == "planAppRestart":
+		prior, err := tx.PriorRestartReceipt(ctx, evidence, sameRevisionPlacement(evidence))
+		if err != nil {
+			return retiredInstance{}, err
+		}
+		if !matchesRestartReceipt(s.installation, evidence, publicKey, prior) {
+			return retiredInstance{}, trust.ErrDenied
+		}
+	}
+	return retiredInstance{}, nil
+}
+
+func (s workEvidenceStore) retiring(ctx context.Context, tx *postgres.SigningStepTx, evidence postgres.ManagedStepEvidence,
+	publicKey [32]byte) (retiredInstance, error) {
+	receipts, err := tx.PriorReceipts(ctx, evidence)
+	if err != nil {
+		return retiredInstance{}, err
+	}
+	prepared := postgres.RolloutStep(evidence.Lease.Key.Step, postgres.StagePrepare)
+	reports, err := tx.ReadinessReports(ctx, prepared, evidence.Target)
+	if err != nil {
+		return retiredInstance{}, err
+	}
+	retired, ok := drainEvidence(s.installation, evidence, publicKey, receipts, reports, time.Now())
+	if !ok {
+		return retiredInstance{}, trust.ErrDenied
+	}
+	return retired, nil
 }
 
 type workEvidence struct {
@@ -78,15 +115,23 @@ type workEvidence struct {
 }
 
 func newWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepEvidence, row postgres.AgentIdentityRow,
-	key postgres.WorkSigningKeyRow, installation work.ID) (*workEvidence, error) {
+	key postgres.WorkSigningKeyRow, installation work.ID, retired retiredInstance) (*workEvidence, error) {
 	view, err := nodeWorkEvidence(tx, evidence, row, key, installation, "workload", work.RoleWorkload, trust.Server)
 	if err != nil {
 		return nil, err
 	}
-	view.approvedInput, view.approvedBytes, err = agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
-		Application: evidence.Application, Service: evidence.Service, Revision: evidence.Revision, Placement: evidence.Placement,
-		Slot: evidence.Slot, Repository: evidence.Repository, ImageDigest: evidence.ImageDigest, Port: uint32(evidence.Port), RestartOrdinal: evidence.RestartOrdinal,
-	})
+	if evidence.Stage == postgres.StageDrain {
+		view.action = work.ActionRetireRevision
+		view.approvedInput, view.approvedBytes, err = agentwire.PrepareDockerRetirement(agentwire.DockerRetirementInput{
+			Application: evidence.Application, Service: evidence.Service, Revision: retired.Revision,
+			RestartOrdinal: retired.Ordinal, DrainTimeout: evidence.Limits.DrainTimeout,
+		})
+	} else {
+		view.approvedInput, view.approvedBytes, err = agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
+			Application: evidence.Application, Service: evidence.Service, Revision: evidence.Revision, Placement: evidence.Placement,
+			Slot: evidence.Slot, Repository: evidence.Repository, ImageDigest: evidence.ImageDigest, Port: uint32(evidence.Port), RestartOrdinal: evidence.RestartOrdinal,
+		})
+	}
 	return view, err
 }
 

@@ -99,13 +99,14 @@ regression() {
     python3 -I "$quality/test_test_changes.py"
     python3 -I "$quality/test_gate_checks.py"
     python3 -I scripts/ci/test_host_k3s_lock.py
+    python3 -I test/security/rc/test_evidence.py
     python3 -I scripts/ci/test_parallel.py
     python3 -IB -m unittest discover -s "$quality" -p test_licenses.py
     python3 -I "$quality/go-boundaries.py" "$arch" "$lint_tool"
 }
 
 test_migrations() (
-    local goose work adapter api profile integration process coverdir backupdir backup_process backup_dirs
+    local goose work adapter api profile integration process coverdir backupdir backup_process backup_dirs integration_status=0
     goose=$("$install_tool" goose)
     work=$(mktemp -d /tmp/cn-db-test.XXXXXXXX)
     trap 'rm -rf -- "$work"' EXIT
@@ -126,7 +127,7 @@ test_migrations() (
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CODENAME_TEST_PRIVATE_REGISTRY=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" CN_TEST_API_BINARY="$api" \
         CN_TEST_PG_COVERPROFILE="$evidence/postgres-adapter-coverage.out" CN_TEST_API_COVERDIR="$coverdir" \
         go test -tags integration -race -count=1 -timeout=20m -covermode=atomic -coverpkg=./internal/adapters/postgres \
-            -coverprofile="$integration" -v -skip '^TestGitHubWebhookPeer$' ./test/integration/postgres
+            -coverprofile="$integration" -v -skip '^TestGitHubWebhookPeer$' ./test/integration/postgres || integration_status=$?
     go tool covdata textfmt -i="$coverdir" -o="$process"
     test -s "$process"
 
@@ -160,6 +161,7 @@ test_migrations() (
             >"$evidence/postgres-$component-coverage.txt" || true
     done
     python3 -I "$quality/check-coverage.py" "$profile" | tee "$evidence/postgres-coverage.txt"
+    exit "$integration_status"
 )
 
 test_providers() (
@@ -179,7 +181,7 @@ test_providers() (
     go test -tags integration -race -count=1 -timeout=2m -v ./test/integration/providers
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" \
         go test -tags integration -race -count=1 -timeout=2m -v -run '^TestProviderMaterialRecovery$' ./test/integration/postgres
-    ./deploy/lab/access/run.sh -run '^TestPebbleHTTP01Provider$'
+    CODENAME_TEST_POSTGRES=1 ./deploy/lab/access/run.sh -run '^Test(PebbleHTTP01Provider|ApprovedRouteNetworkWork)$'
 )
 
 # IR6-B-01·SEC-REQ-028·030 on the real API process: every listed subtest must pass, and parity.json binds

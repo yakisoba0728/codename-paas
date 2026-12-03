@@ -3,9 +3,13 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,5 +114,69 @@ func TestEdgeRejectsNonLoopbackManagementAndProbe(t *testing.T) {
 	bind, action := sessionAction(config, hello, nil)
 	if bind == nil || action != work.ActionApplyRoute || len(hello.Roles) != 1 || hello.Roles[0] != workcodec.EdgeRole {
 		t.Fatalf("peer-range registration did not select edge binder: %+v %v", hello.Roles, action)
+	}
+}
+
+func TestEdgeTunnelManagementEndpoint(t *testing.T) {
+	config := RuntimeConfig{
+		Installation: work.ID{3},
+		Target:       runtime.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{1}, AgentID: work.ID{2}},
+		Edge: &EdgeRuntimeConfig{
+			Directory: edgeDirectory(t), Listener: "127.0.0.1:8000",
+			Tunnel: &TunnelEdgeConfig{Directory: edgeDirectory(t), Listener: "127.0.0.1:8001", EntryPoint: "tunnel"},
+		},
+	}
+	for _, tt := range []struct{ name, address string }{
+		{"missing", ""},
+		{"non-loopback", "10.2.0.1:9000"},
+		{"zero port", "127.0.0.1:0"},
+		{"shared with default edge", "127.0.0.1:8080"},
+		{"mapped alias of default edge", "[::ffff:127.0.0.1]:8080"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config.Edge.Tunnel.TraefikAPI = tt.address
+			if _, err := config.openTunnelRenderer(t.Context(), time.Second); !errors.Is(err, errcode.RUN002) {
+				t.Fatalf("tunnel management endpoint %q: got %v, want RUN002", tt.address, err)
+			}
+		})
+	}
+	config.Edge.TraefikAPI = "127.0.0.1:9000"
+	config.Edge.Tunnel.TraefikAPI = "127.0.0.1:9000"
+	if _, err := config.openTunnelRenderer(t.Context(), time.Second); !errors.Is(err, errcode.RUN002) {
+		t.Fatalf("shared with configured edge: got %v, want RUN002", err)
+	}
+	config.Edge.Tunnel.TraefikAPI = "127.0.0.1:9001"
+	renderer, err := config.openTunnelRenderer(t.Context(), time.Second)
+	if err != nil {
+		t.Fatalf("separate management endpoint was refused: %v", err)
+	}
+	if err := renderer.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEdgeRouteProbeReadsSelectedTraefik(t *testing.T) {
+	const host = "app.example.test"
+	listener := netip.MustParseAddrPort("127.0.0.1:8000")
+	request := func(_ context.Context, addr netip.AddrPort, gotHost, header string) (int, string, error) {
+		if addr != listener || gotHost != host || header != "" {
+			t.Fatalf("unexpected probe target: %s %q %q", addr, gotHost, header)
+		}
+		return http.StatusOK, "", nil
+	}
+	for _, revision := range []string{strings.Repeat("a", 64), strings.Repeat("b", 64)} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/http/routers" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = fmt.Fprintf(w, "[{\"name\":\"route-test@file\",\"rule\":\"Host(`%s`)\",\"service\":\"route-test-%s@file\",\"status\":\"enabled\"}]", host, revision)
+		}))
+		t.Cleanup(server.Close)
+		management := netip.MustParseAddrPort(server.Listener.Addr().String())
+		got, err := routeProbe(management, listener, request)(t.Context(), host)
+		if err != nil || got.StatusCode != http.StatusOK || got.Revision != revision {
+			t.Fatalf("management endpoint %s: got %+v, %v; want revision %s", management, got, err, revision)
+		}
 	}
 }

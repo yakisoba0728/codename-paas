@@ -36,9 +36,9 @@ func TestTraefikAccessBoundaries(t *testing.T) {
 	makeDir(t, tailDynamic)
 	writeConfig(t, tailDynamic, "management.yml", fmt.Sprintf(managementRoute, adminHost, net.JoinHostPort(adminIP, "8080")))
 
-	public := l.startProxy("edge", publicNet, publicRoot, appHost, true)
-	tunnel := l.startProxy("connector", tunnelNet, tunnelRoot, "", false)
-	tail := l.startProxy("tailnet", tailNet, tailRoot, adminHost, false)
+	public := l.startProxy("edge", publicNet, publicRoot, appHost, true, false)
+	tunnel := l.startProxy("connector", tunnelNet, tunnelRoot, "", false, false)
+	tail := l.startProxy("tailnet", tailNet, tailRoot, adminHost, false, false)
 	directRenderer := public.renderer(publicRoot, "edge")
 	tunnelRenderer := tunnel.renderer(tunnelRoot, "connector")
 	entry := routing.NewDockerRoutes(directRenderer, tunnelRenderer)

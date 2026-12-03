@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -211,32 +210,15 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8::agent_role,$9,$10,$11,$12,$13,$14,$15,$16,$17,$
 // SettleKubernetesCommand records a connector command that carries no node work
 // of its own and enqueues the stage after it in the same transaction.
 func (store *Store) SettleKubernetesCommand(ctx context.Context, scope model.TenantScope, app work.ID, key ports.StepKey, token releases.Token) error {
-	if store.role != Worker || scope.Kind() != work.ScopeEnvironment || scope.Subject().Kind() != model.SubjectSystem ||
-		app == (work.ID{}) || scope.Ref().InstallationID != store.installation {
-		return ErrTenantScope
-	}
-	return store.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, txn ports.TenantTx) error {
-		db := txn.(*tenantTx)
-		release := &rolloutReceipt{app: app, position: rolloutPosition(scope.Ref(), app)}
-		var err error
-		if release.state, err = db.readRollout(ctx, release.position); err != nil {
-			return err
-		}
-		run := release.state.Run
+	return store.updateRollout(ctx, scope, app, func(db *tenantTx, state *releases.State) error {
+		run := state.Run
 		if run == nil || run.Current == nil || run.Current.Token != token || !settlesWithoutNodeWork(run) {
 			return errcode.WORK001
 		}
-		if err := release.state.Record(releases.Result{Token: token, Effect: releases.Succeeded, ObservedAt: time.Now().UTC()}); err != nil {
+		if err := state.Record(releases.Result{Token: token, Effect: releases.Succeeded, ObservedAt: time.Now().UTC()}); err != nil {
 			return err
 		}
-		if err := release.enqueueNext(ctx, db, key); err != nil {
-			return err
-		}
-		payload, err := json.Marshal(release.state)
-		if err != nil {
-			return err
-		}
-		return db.writeRollout(ctx, release.position, app, release.state, payload)
+		return enqueueNextRollout(ctx, db, state, key)
 	})
 }
 

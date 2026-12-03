@@ -45,3 +45,12 @@ func (executable ApprovedExecutable) RunAs(ctx context.Context, role Role, args 
 	credential := &syscall.Credential{Uid: role.UID, Gid: role.GID, Groups: role.Groups}
 	return executable.run(ctx, nil, func(cmd *exec.Cmd) { cmd.SysProcAttr.Credential = credential }, args...)
 }
+
+// ExitedByKill reports whether an approved subprocess terminated with SIGKILL.
+func ExitedByKill(err error) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	return exit.String() == "signal: "+syscall.SIGKILL.String()
+}

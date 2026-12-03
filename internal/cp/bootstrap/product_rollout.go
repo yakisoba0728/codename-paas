@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/worker/rollout"
@@ -46,35 +47,84 @@ func productReleaseHandlers(store *postgres.Store, signer cpipc.StepSigner, prin
 
 type releaseDispatchNotice struct{}
 
+// stagePending puts the notice back until the stage can settle.
+type stagePending time.Duration
+
+func (stagePending) Error() string { return "the rollout stage is waiting on its evidence" }
+
+func (p stagePending) RetryAfter() time.Duration { return time.Duration(p) }
+
+var stagePhases = [...]releases.Phase{
+	postgres.StagePrepare: releases.Prepare, postgres.StageVerify: releases.Verify,
+	postgres.StageShift: releases.Shift, postgres.StageDrain: releases.Drain,
+}
+
+// Submit runs the stage the notice names. The notice of step n drives the command of
+// sequence n+1. A Docker target takes four steps in order.
 func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Application, cmd releases.Command) error {
 	notice, ok := ctx.Value(releaseDispatchNotice{}).(ports.DispatchNotice)
 	token, scope := cmd.Token, app.Scope.Ref()
-	if !ok || notice.OrganizationID != scope.OrganizationID || work.ID(notice.OperationID) != token.OperationID {
+	if !ok || notice.OrganizationID != scope.OrganizationID || work.ID(notice.OperationID) != token.OperationID ||
+		(token.Target.Kind != work.RuntimeDocker && token.Target.Kind != work.RuntimeKubernetes) || notice.Step >= token.Sequence {
 		return errcode.WORK001
+	}
+	if notice.Step+1 != token.Sequence {
+		// The stage this notice names has settled.
+		return nil
 	}
 	if token.Target.Kind == work.RuntimeKubernetes {
 		return d.submitKubernetes(ctx, app, cmd, notice)
 	}
-	if token.Phase == releases.Verify && token.Sequence == 2 && notice.Step == 1 && token.Target.Kind == work.RuntimeDocker {
-		// Verification waits for a signed workload observation.
-		return nil
+	key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID, Step: notice.Step,
+		TrustGeneration: notice.TrustGeneration, HolderID: d.holder}
+	step, err := d.store.DockerStepSource(ctx, key)
+	if err != nil {
+		return err
 	}
-	if notice.Step != 0 || token.Sequence != 1 || token.Phase != releases.Prepare || token.Target.Kind != work.RuntimeDocker ||
-		(cmd.Restart && cmd.Exclusive) || (!cmd.Restart && cmd.Previous.ID != (work.ID{})) {
+	if !step.Lifecycle || !approvedCandidate(app, cmd, step) || stagePhases[step.Stage] != token.Phase {
 		return errcode.WORK001
 	}
-	key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID, Step: 0,
-		TrustGeneration: notice.TrustGeneration, HolderID: d.holder}
+	switch step.Stage {
+	case postgres.StagePrepare:
+		if cmd.Restart && cmd.Exclusive {
+			return errcode.WORK001
+		}
+		return d.issue(ctx, app, cmd, key, retiredInstance{})
+	case postgres.StageVerify:
+		return d.verify(ctx, app, cmd, key, step)
+	case postgres.StageShift:
+		if step.Routes != 0 {
+			return errcode.WORK001
+		}
+		return d.settle(ctx, app, cmd, key, releases.Succeeded)
+	case postgres.StageDrain:
+		if cmd.Retiring.ID == (work.ID{}) {
+			return d.settle(ctx, app, cmd, key, releases.Succeeded)
+		}
+		return d.issue(ctx, app, cmd, key, retiredInstance{Revision: cmd.Retiring.ID, Ordinal: cmd.PreviousOrdinal})
+	default:
+		return errcode.WORK001
+	}
+}
+
+func approvedCandidate(app rollout.Application, cmd releases.Command, step postgres.DockerStep) bool {
+	token, scope := cmd.Token, app.Scope.Ref()
+	return step.Application == app.ID && step.Project == scope.ProjectID && step.Environment == scope.EnvironmentID &&
+		step.Target == token.Target.TargetID && step.Agent == token.Target.AgentID && step.Assignment == token.Resource.ID &&
+		step.Revision == cmd.Desired.ID && step.ImageDigest == cmd.Desired.Digest &&
+		step.Placement == cmd.PlacementID && step.RestartOrdinal == cmd.Ordinal
+}
+
+func (d productReleaseDispatch) issue(ctx context.Context, app rollout.Application, cmd releases.Command, key ports.StepKey,
+	retired retiredInstance) error {
+	scope := app.Scope.Ref()
 	var binding releases.ReceiptBinding
 	fence, err := d.store.PrepareDockerStep(ctx, key, func(step postgres.DockerStep) ([]byte, work.Digest, error) {
-		if step.Application != app.ID || step.Project != scope.ProjectID || step.Environment != scope.EnvironmentID ||
-			step.Target != token.Target.TargetID || step.Agent != token.Target.AgentID || step.Assignment != token.Resource.ID ||
-			step.Revision != cmd.Desired.ID || step.ImageDigest != cmd.Desired.Digest ||
-			step.Placement != cmd.PlacementID || step.RestartOrdinal != cmd.Ordinal {
+		if !approvedCandidate(app, cmd, step) {
 			return nil, work.Digest{}, errcode.WORK001
 		}
-		raw, digest, err := prepareDockerInput(scope.InstallationID, key, step)
-		binding = releases.ReceiptBinding{Step: key.Step, Digest: digest, ResourceID: step.Resource, RestartOrdinal: step.RestartOrdinal, Generation: work.Generation(step.Generation)}
+		raw, digest, err := prepareDockerInput(scope.InstallationID, key, step, retired)
+		binding = releases.ReceiptBinding{Step: key.Step, Digest: digest, ResourceID: step.Resource, RestartOrdinal: cmd.Ordinal, Generation: work.Generation(step.Generation)}
 		return raw, digest, err
 	})
 	if errors.Is(err, postgres.ErrLeaseBusy) {
@@ -86,10 +136,47 @@ func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Applicat
 	if binding.Digest != fence.WorkDigest {
 		return errcode.WORK001
 	}
-	if err := d.store.BindRolloutReceipt(ctx, app.Scope, app.ID, token, binding); err != nil {
+	if err := d.store.BindRolloutReceipt(ctx, app.Scope, app.ID, cmd.Token, binding); err != nil {
 		return err
 	}
 	return d.issuer.IssueDeploymentStep(ctx, ApprovedDeploymentStep{
-		Reference: ports.ApprovedStepRef{Key: key, Fence: fence}, Scope: scope,
+		Reference: ports.ApprovedStepRef{Key: key, Fence: fence}, Scope: scope, Retired: retired,
 	})
+}
+
+// verify settles the stage once signed reports show the candidate ready for the whole approved window.
+func (d productReleaseDispatch) verify(ctx context.Context, app rollout.Application, cmd releases.Command, key ports.StepKey,
+	step postgres.DockerStep) error {
+	prepared := key
+	prepared.Step = postgres.RolloutStep(key.Step, postgres.StagePrepare)
+	source, err := d.store.DockerStepSource(ctx, prepared)
+	if err != nil {
+		return err
+	}
+	_, digest, err := prepareDockerInput(app.Scope.Ref().InstallationID, prepared, source, retiredInstance{})
+	if err != nil {
+		return err
+	}
+	evidence, err := d.store.CandidateReadiness(ctx, prepared, source.Target, source.Agent)
+	if err != nil {
+		return err
+	}
+	candidate := readyCandidate{
+		Operation: work.ID(key.OperationID), Agent: source.Agent, Resource: source.Resource, Revision: source.Revision,
+		Prepared: prepared.Step, WorkDigest: digest, ImageDigest: source.ImageDigest,
+		Generation: work.Generation(source.Generation), RestartOrdinal: source.RestartOrdinal,
+	}
+	now := time.Now()
+	if _, ready := sustainedReadiness(evidence.Reports, evidence.NodeKey, candidate, step.Limits.MinReady, now); ready {
+		return d.settle(ctx, app, cmd, key, releases.Succeeded)
+	}
+	if now.Sub(evidence.PreparedAt) > step.Limits.MinReady+readinessDeadline {
+		return d.settle(ctx, app, cmd, key, releases.Failed)
+	}
+	return stagePending(2 * time.Second)
+}
+
+func (d productReleaseDispatch) settle(ctx context.Context, app rollout.Application, cmd releases.Command, key ports.StepKey,
+	effect releases.Effect) error {
+	return d.store.SettleRollout(ctx, app.Scope, app.ID, key, releases.Result{Token: cmd.Token, Effect: effect, ObservedAt: time.Now().UTC()})
 }

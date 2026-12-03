@@ -93,7 +93,7 @@ func edgeReceiptPhase(r *agentwire.Receipt) (string, runtime.Outcome, error) {
 			return "Rejected", runtime.OutcomeRejected, nil
 		}
 	case agentwire.ResultUnknown:
-		if r.ObservedGeneration == 0 && r.Code == string(errcode.WORK002) {
+		if r.ObservedGeneration == 0 && (r.Code == string(errcode.WORK002) || r.Code == "result-unknown") {
 			return "ResultUnknown", runtime.OutcomeUnknown, nil
 		}
 	}

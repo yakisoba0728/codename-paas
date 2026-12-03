@@ -76,7 +76,7 @@ func TestWorkloadEvidenceRejectsStaleOrChangedProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	report.ReportProof.Signature = ed25519.Sign(private, input)
-	if _, err := VerifyWorkloadEvidence(report, public); err != nil {
+	if _, err := VerifiedReportInput(report, public); err != nil {
 		t.Fatal(err)
 	}
 	got, err := ParseWorkloadEvidence(report, now)
@@ -94,7 +94,7 @@ func TestWorkloadEvidenceRejectsStaleOrChangedProof(t *testing.T) {
 	} {
 		changed := workcodec.Clone(report)
 		update(changed)
-		if _, err := VerifyWorkloadEvidence(changed, public); err == nil {
+		if _, err := VerifiedReportInput(changed, public); err == nil {
 			t.Fatal("accepted modified readiness evidence")
 		}
 	}

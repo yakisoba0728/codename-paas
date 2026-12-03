@@ -104,7 +104,7 @@ class LedgerTest(unittest.TestCase):
         return subprocess.run(["git", "-C", self.repo, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
                                "-c", "commit.gpgsign=false", *args], check=True, capture_output=True, text=True).stdout.strip()
 
-    def candidate(self, cases, names=None, behavior=None, commit_tests=True, gate=0, cells=None, release="v0.1\n"):
+    def candidate(self, cases, names=None, behavior=None, gate=0, cells=None, release="v0.1\n"):
         (self.repo / "test/security/rc/cases.json").write_text(json.dumps(cases, ensure_ascii=False), encoding="utf-8")
         marker = self.repo / "RELEASE"
         if release is None:
@@ -118,12 +118,9 @@ class LedgerTest(unittest.TestCase):
             (self.repo / "test/security/rc/cells.tsv").write_text(cells, encoding="utf-8")
         test = self.repo / "internal/fixture/fixture_test.go"
         test.parent.mkdir(parents=True, exist_ok=True)
-        if commit_tests:
-            test.write_text(source(subtests(cases) if names is None else names, behavior or {}), encoding="utf-8")
+        test.write_text(source(subtests(cases) if names is None else names, behavior or {}), encoding="utf-8")
         self.git("add", "-A")
         self.git("commit", "-qm", "candidate")
-        if not commit_tests:
-            test.write_text(source(subtests(cases), {}), encoding="utf-8")
 
     def check(self, *args):
         result = subprocess.run([sys.executable, "-I", self.repo / "test/security/rc/evidence.py", self.evidence, "--strict", *args],
@@ -186,7 +183,10 @@ class LedgerTest(unittest.TestCase):
         self.assertNotIn(missing, (self.evidence / "rc-go-test/internal.fixture.json").read_text(encoding="utf-8"))
 
     def test_uncommitted_tests_are_not_candidate_evidence(self):
-        self.candidate(registry(), commit_tests=False)
+        cases = registry()
+        self.candidate(cases, names=[])
+        test = self.repo / "internal/fixture/fixture_test.go"
+        test.write_text(source(subtests(cases), {}), encoding="utf-8")
         result, report = self.check()
         self.assertEqual(result.returncode, 1)
         self.assertTrue(report["dirty"] and not report["ready"])
@@ -328,7 +328,7 @@ class LedgerTest(unittest.TestCase):
                 self.candidate(cases)
                 result, report = self.check()
                 self.assertEqual((result.returncode, report["ready"]), (1, False), "커밋에서 실패하는 시험으로 판정했습니다.")
-                # ...and an unprotected .gitattributes drops or rewrites it in git archive.
+                # ...and archive attributes can still drop or rewrite it.
                 (self.repo / ".gitattributes").write_text(f"internal/fixture/accept.go {attribute}\n", encoding="utf-8")
                 self.candidate(cases)
                 result, report = self.check()
@@ -347,6 +347,31 @@ class LedgerTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, "심링크 뒤의 등록 시험으로 판정했습니다.")
                 self.assertIn(f"등록 시험 패키지에 일반 파일이 아닌 항목 {path}", result.stderr)
                 self.assertIsNone(report)
+
+    def test_registered_package_requires_ordinary_directories_and_direct_test_sources(self):
+        path = "nested/group/fixture"
+        directory = ("040000", "tree", "id")
+        source = ("100644", "blob", "id")
+        directories = {"nested": directory, "nested/group": directory, path: directory}
+        tests = {f"{path}/fixture_test.go": source}
+        cases = (
+            ({"nested": directory, "nested/group": ("120000", "blob", "id")}, "nested/group"),
+            ({}, "등록 시험 패키지 경로 없음 nested"),
+            ({**directories, f"{path}/sub": directory, f"{path}/sub/fixture_test.go": source}, "등록 시험 소스 없음"),
+        )
+        for entries, diagnostic in (({**directories, **tests}, None), *cases):
+            with self.subTest(diagnostic=diagnostic):
+                def listing(sha, *paths, directories=False):
+                    return {name: item for name, item in entries.items()
+                            if (directories or item[1] != "tree")
+                            and (not paths or name == paths[0] or name.startswith(paths[0] + "/"))}
+
+                with mock.patch.object(evidence, "tree", side_effect=listing):
+                    if diagnostic is None:
+                        evidence.registered_sources("candidate", [path])
+                    else:
+                        with self.assertRaisesRegex(ValueError, diagnostic):
+                            evidence.registered_sources("candidate", [path])
 
     def checker(self):
         """Load the candidate's checker in this process so that file operations can be interrupted."""

@@ -120,10 +120,14 @@ func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.J
 }
 
 func (c sessionConfig) valid() bool {
+	return c.scoped() && c.AgentID != (work.ID{}) && c.EnrollmentGeneration != 0
+}
+
+// scoped holds for the installation scope and trust anchors that exist before the node is enrolled.
+func (c sessionConfig) scoped() bool {
 	key, err := hex.DecodeString(c.SigningPublicKey)
 	return (c.EnrollmentAddress == "") == (c.ReturnDirectory == "") && err == nil && len(key) == ed25519.PublicKeySize && c.SigningKeyID != "" &&
-		c.InstallationID != (work.ID{}) && c.OrganizationID != (work.ID{}) &&
-		c.AgentID != (work.ID{}) && c.TargetID != (work.ID{}) && c.EnrollmentGeneration != 0 && c.TrustGeneration != 0
+		c.InstallationID != (work.ID{}) && c.OrganizationID != (work.ID{}) && c.TargetID != (work.ID{}) && c.TrustGeneration != 0
 }
 
 func (c sessionConfig) pinnedCA() (*x509.Certificate, [sha256.Size]byte, error) {
@@ -161,6 +165,11 @@ func (c sessionConfig) session(client *agentwire.Client, j *journal.Journal, rt 
 		}
 		return nil
 	}
+	binder := executor.DockerRevisionBinder{
+		Target:       work.TargetRef{Kind: work.RuntimeDocker, TargetID: c.TargetID, AgentID: c.AgentID},
+		Installation: c.InstallationID, LegacyApplicationResource: true,
+		Verify: verify,
+	}
 	return session.Session{
 		Client: client, Journal: j, KeyID: hex.EncodeToString(keyID[:]), Verify: verify,
 		Sign: func(_ context.Context, body []byte) ([]byte, error) { return ed25519.Sign(key, body), nil },
@@ -171,14 +180,17 @@ func (c sessionConfig) session(client *agentwire.Client, j *journal.Journal, rt 
 		},
 		Compatibility: workcodec.DockerCompatibility(), Actions: workcodec.DockerActions(),
 		Executor: executor.Executor{Journal: j, Runtime: rt, Bind: func(ctx context.Context, envelope *workcodec.SignedEnvelope) (runtime.VerifiedEnvelope, error) {
-			body, err := workcodec.SigningInput(envelope)
-			if err != nil {
-				return runtime.VerifiedEnvelope{}, err
+			if revision := envelope.GetInput().GetEnsureRevision(); revision != nil && !supportedDockerRevision(revision) {
+				return runtime.VerifiedEnvelope{}, workcodec.ErrWorkDenied
 			}
-			if err := verify(ctx, envelope.KeyId, body, envelope.Signature); err != nil {
-				return runtime.VerifiedEnvelope{}, err
-			}
-			return bindDockerRevision(envelope)
+			return binder.Bind(ctx, envelope)
 		}},
 	}
+}
+
+func supportedDockerRevision(revision *workcodec.DockerRevision) bool {
+	settings := revision.GetSettings()
+	ports := revision.GetPorts()
+	return revision.GetSlot() != 0 && len(ports) == 1 && ports[0].GetProtocol() == "tcp" &&
+		(settings == nil || workcodec.Equal(settings, &workcodec.WorkloadSettings{}))
 }

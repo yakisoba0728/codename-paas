@@ -64,7 +64,15 @@ func validateRenewal(current tls.Certificate, public ed25519.PublicKey, result *
 }
 
 func validateCertificateReplacement(current tls.Certificate, public ed25519.PublicKey, uri string, chain [][]byte, expires time.Time) ([]byte, error) {
-	if len(current.Certificate) < 2 || len(chain) < 2 {
+	if len(current.Certificate) < 2 {
+		return nil, session.ErrAuthority
+	}
+	return validateIssuedCertificate(current.Certificate[len(current.Certificate)-1], public, uri, chain, expires)
+}
+
+// validateIssuedCertificate accepts a chain only for the node's own key and URI under the already trusted root.
+func validateIssuedCertificate(rootDER []byte, public ed25519.PublicKey, uri string, chain [][]byte, expires time.Time) ([]byte, error) {
+	if len(chain) < 2 {
 		return nil, session.ErrAuthority
 	}
 	cert, err := x509.ParseCertificate(chain[0])
@@ -72,7 +80,6 @@ func validateCertificateReplacement(current tls.Certificate, public ed25519.Publ
 		return nil, session.ErrAuthority
 	}
 	newKey, ok := cert.PublicKey.(ed25519.PublicKey)
-	rootDER := current.Certificate[len(current.Certificate)-1]
 	if !ok || !public.Equal(newKey) || !bytes.Equal(rootDER, chain[len(chain)-1]) {
 		return nil, session.ErrAuthority
 	}
@@ -99,7 +106,10 @@ func validateCertificateReplacement(current tls.Certificate, public ed25519.Publ
 	return output, nil
 }
 
-func installCertificate(path string, body []byte) error {
+func installCertificate(path string, body []byte) error { return installFile(path, body, os.Rename) }
+
+// installFile publishes a complete owner-only file; os.Link as publish refuses to replace an existing one.
+func installFile(path string, body []byte, publish func(staged, path string) error) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return session.ErrAuthority
 	}
@@ -115,7 +125,7 @@ func installCertificate(path string, body []byte) error {
 	if err := errors.Join(err, file.Close()); err != nil {
 		return err
 	}
-	if err := os.Rename(file.Name(), path); err != nil {
+	if err := publish(file.Name(), path); err != nil {
 		return err
 	}
 	dir, err := os.Open(filepath.Dir(path))

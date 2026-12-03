@@ -1,6 +1,10 @@
 package plans
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/codename-dev/codename/internal/platform/work"
+)
 
 type Specification struct {
 	Documents          []SpecificationDocument `json:"documents"`
@@ -12,6 +16,8 @@ type SpecificationDocument struct {
 	Kind string          `json:"kind"`
 	Name string          `json:"name"`
 	Spec json.RawMessage `json:"spec"`
+	// Registry is the account an application's image was matched to when the plan was made.
+	Registry work.ID `json:"registry,omitzero"`
 }
 
 func (d SpecificationDocument) Key() string {

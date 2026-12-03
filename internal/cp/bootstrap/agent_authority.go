@@ -479,7 +479,13 @@ func (a agentAuthorityTx) work(ctx context.Context, session work.ID) ([]byte, er
 	if evidence.Agent != a.scope.Agent {
 		return nil, cpipc.ErrDenied
 	}
-	view, err := newWorkEvidence(step, evidence, a.row, a.key, a.scope.Installation)
+	var retired retiredInstance
+	if evidence.Stage == postgres.StageDrain {
+		if retired, err = proposedRetirement(evidence.Input); err != nil {
+			return nil, cpipc.ErrDenied
+		}
+	}
+	view, err := newWorkEvidence(step, evidence, a.row, a.key, a.scope.Installation, retired)
 	if err != nil {
 		return nil, err
 	}

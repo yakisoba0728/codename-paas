@@ -19,8 +19,7 @@ import (
 // receipts, so a proposal that disagrees with them is never signed.
 func (d productReleaseDispatch) submitKubernetes(ctx context.Context, app rollout.Application, cmd releases.Command, notice ports.DispatchNotice) error {
 	token, scope := cmd.Token, app.Scope.Ref()
-	// A notice is enqueued for one stage. A late one must not issue the command after it.
-	if cmd.Restart || cmd.Exclusive || uint64(notice.Step)+1 != uint64(token.Sequence) || token.Resource.ID != cmd.PlacementID {
+	if cmd.Restart || cmd.Exclusive || token.Resource.ID != cmd.PlacementID {
 		return errcode.WORK001
 	}
 	key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID, Step: notice.Step,

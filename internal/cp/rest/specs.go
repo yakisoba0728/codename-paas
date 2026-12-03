@@ -34,6 +34,36 @@ func readDeclaration(input server.Declaration) (declaration, error) {
 	return doc, nil
 }
 
+const specImageField = "/spec/source/image"
+
+// declaredImage is an application document whose image names a registry account.
+type declaredImage struct {
+	key, path string
+	validate.ImageReference
+}
+
+func declaredImages(docs []declaration) []declaredImage {
+	var images []declaredImage
+	for i, doc := range docs {
+		var spec struct{ Source struct{ Image string } }
+		if doc.Kind != "Application" || json.Unmarshal(doc.Spec, &spec) != nil {
+			continue
+		}
+		if image, err := validate.RegistryImage(spec.Source.Image); err == nil {
+			images = append(images, declaredImage{key: doc.key(), path: "/documents/" + strconv.Itoa(i) + specImageField, ImageReference: image})
+		}
+	}
+	return images
+}
+
+func rejectedFields(issues []server.FieldIssue) error {
+	paths := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		paths = append(paths, issue.Path)
+	}
+	return errcode.Invalid(paths...)
+}
+
 func (doc declaration) key() string {
 	return (plans.SpecificationDocument{Kind: doc.Kind, Name: doc.Metadata.Name, Spec: doc.Spec}).Key()
 }
@@ -68,8 +98,8 @@ func invalidDeclaration(doc declaration) string {
 		if json.Unmarshal(doc.Spec, &spec) != nil {
 			return "/spec"
 		}
-		if spec.Source != nil && spec.Source.Git != nil && !validGitURL(spec.Source.Git.Url) {
-			return "/spec/source/git/url"
+		if field := invalidApplicationSource(spec.Source); field != "" {
+			return field
 		}
 		return invalidApplicationDeclaration(spec)
 	case "Route":
@@ -106,6 +136,20 @@ func invalidPlacementGroup(spec server.PlacementGroupSpec) string {
 	}
 	if spec.EdgeServerRef != nil && (spec.Runtime != "docker" || !seen[*spec.EdgeServerRef]) {
 		return "/spec/edgeServerRef"
+	}
+	return ""
+}
+
+func invalidApplicationSource(source *server.AppSource) string {
+	switch {
+	case source == nil:
+		return ""
+	case source.Git != nil && !validGitURL(source.Git.Url):
+		return "/spec/source/git/url"
+	case source.Image != nil:
+		if _, err := validate.RegistryImage(*source.Image); err != nil {
+			return specImageField
+		}
 	}
 	return ""
 }

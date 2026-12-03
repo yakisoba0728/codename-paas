@@ -11,9 +11,10 @@ import (
 
 // DockerRevisionBinder projects authorized single-replica Docker work.
 type DockerRevisionBinder struct {
-	Target       runtime.TargetRef
-	Installation work.ID
-	Verify       func(context.Context, string, []byte, []byte) error
+	Target                    runtime.TargetRef
+	Installation              work.ID
+	LegacyApplicationResource bool
+	Verify                    func(context.Context, string, []byte, []byte) error
 }
 
 func (b DockerRevisionBinder) Bind(ctx context.Context, wire *workcodec.SignedEnvelope) (runtime.VerifiedEnvelope, error) {
@@ -40,7 +41,9 @@ func (b DockerRevisionBinder) revision(wire *workcodec.SignedEnvelope, key work.
 	input := wire.GetInput().GetEnsureRevision()
 	image, settings := input.GetImage(), input.GetSettings()
 	ports := input.GetPorts()
-	if input == nil || input.GetServiceId() != wire.GetResourceId() || len(ports) != 1 ||
+	resource := wire.GetResourceId()
+	legacy := b.LegacyApplicationResource && input.GetApplicationId() == resource
+	if input == nil || (input.GetServiceId() != resource && !legacy) || len(ports) != 1 ||
 		len(image.GetDigest()) != len(work.Digest{}) || image.GetCredentialVersionId() != "" ||
 		input.GetKubernetesStage() != workcodec.KubernetesStageUnspecified || input.GetExpectedActiveRevisionId() != "" ||
 		len(input.GetSecrets()) != 0 || len(input.GetVolumes()) != 0 || unsupportedDockerSettings(wire) {

@@ -12,6 +12,7 @@ import (
 
 type EdgeRenderer interface {
 	runtime.RouteRenderer
+	ObserveLocal(context.Context, runtime.ResourceRef) (runtime.RouteObservation, error)
 	LastKnownRoute(context.Context, runtime.ID) (runtime.LastKnownRoute, error)
 	Remove(context.Context, runtime.VerifiedEnvelope) (runtime.RouteReceipt, error)
 }
@@ -106,7 +107,12 @@ func requireHealthyAlternate(ctx context.Context, other EdgeRenderer, ref runtim
 	if err != nil || previous.Resource.ID != ref.ID || current && previous.Resource.Generation != ref.Generation {
 		return errcode.ROUTE002
 	}
-	seen, err := other.Observe(ctx, previous.Resource)
+	observe := other.Observe
+	if current {
+		// The worker confirms the new public path before signing retirement.
+		observe = other.ObserveLocal
+	}
+	seen, err := observe(ctx, previous.Resource)
 	if err != nil || seen.ReadyAt.IsZero() {
 		return errcode.ROUTE002
 	}

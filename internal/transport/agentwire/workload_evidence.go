@@ -4,12 +4,14 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"math"
+	"net/netip"
 	"slices"
 	"time"
 
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 func WorkloadEvidenceFrame(observation *Observation) ([]byte, error) {
@@ -21,21 +23,39 @@ func ReadWorkloadEvidenceFrame(frame []byte) ([]byte, bool) {
 }
 
 func ParseWorkloadEvidence(report *Observation, now time.Time) (runtime.WorkloadEvidence, error) {
+	result, err := readWorkloadEvidence(report)
+	if err != nil || result.ObservedAt.Before(now.Add(-30*time.Second)) || result.ObservedAt.After(now.Add(5*time.Second)) {
+		return runtime.WorkloadEvidence{}, ErrFrame
+	}
+	return result, nil
+}
+
+// DecodeWorkloadEvidence restores a stored readiness report and checks the node signature.
+// The caller decides how old the report may be.
+func DecodeWorkloadEvidence(preimage, signature []byte, key ed25519.PublicKey) (runtime.WorkloadEvidence, error) {
+	report, err := workcodec.DecodeCommittedObservation(preimage, signature)
+	if err != nil || len(key) != ed25519.PublicKeySize || !ed25519.Verify(key, preimage, signature) {
+		return runtime.WorkloadEvidence{}, ErrFrame
+	}
+	result, err := readWorkloadEvidence(report)
+	result.Digest = sha256.Sum256(preimage)
+	return result, err
+}
+
+func readWorkloadEvidence(report *Observation) (runtime.WorkloadEvidence, error) {
 	if report.GetKubernetesInventory() != nil || len(report.GetResources()) != 1 ||
 		report.GetObservedAt().CheckValid() != nil {
 		return runtime.WorkloadEvidence{}, ErrFrame
 	}
-	at := report.GetObservedAt().AsTime()
 	item, proof := report.Resources[0], report.GetReportProof()
-	if at.Before(now.Add(-30*time.Second)) || at.After(now.Add(5*time.Second)) || proof == nil ||
-		proof.ReportSequence == 0 || proof.ReportSequence > math.MaxInt64 || proof.ReportSequence != report.Sequence ||
+	if proof == nil || proof.ReportSequence == 0 || proof.ReportSequence > math.MaxInt64 || proof.ReportSequence != report.Sequence ||
 		proof.JournalCounter == 0 || proof.JournalCounter > math.MaxInt64 || !workloadEvidenceReady(item, report.ObservedGeneration) {
 		return runtime.WorkloadEvidence{}, ErrFrame
 	}
 	result := runtime.WorkloadEvidence{
 		Step: work.StepNumber(item.GetAppliedStep()), WorkDigest: work.Digest(item.AppliedWorkDigest), ImageDigest: work.Digest(item.ImageDigest),
 		Generation: work.Generation(item.ResourceGeneration), Sequence: proof.ReportSequence, Counter: proof.JournalCounter,
-		RestartOrdinal: item.GetRestartOrdinal(), ObservedAt: at,
+		RestartOrdinal: item.GetRestartOrdinal(), ObservedAt: report.GetObservedAt().AsTime(),
 	}
 	for field, data := range map[*work.ID]string{
 		&result.Agent: proof.AgentId, &result.Session: proof.SessionId, &result.Operation: item.AppliedOperationId,
@@ -50,6 +70,13 @@ func ParseWorkloadEvidence(report *Observation, now time.Time) (runtime.Workload
 	if result.ImageDigest == (work.Digest{}) || result.WorkDigest == (work.Digest{}) {
 		return runtime.WorkloadEvidence{}, ErrFrame
 	}
+	if item.PrivateUplink != "" {
+		uplink, err := netip.ParseAddrPort(item.PrivateUplink)
+		if err != nil || uplink.String() != item.PrivateUplink {
+			return runtime.WorkloadEvidence{}, ErrFrame
+		}
+		result.Uplink = uplink
+	}
 	return result, nil
 }
 
@@ -61,12 +88,4 @@ func workloadEvidenceReady(item *agentv1.ResourceObservation, generation uint64)
 		slices.Contains(item.Conditions, agentv1.ResourceCondition_RESOURCE_CONDITION_READY) &&
 		!slices.Contains(item.Conditions, agentv1.ResourceCondition_RESOURCE_CONDITION_MISSING) &&
 		!slices.Contains(item.Conditions, agentv1.ResourceCondition_RESOURCE_CONDITION_ISOLATION_DEGRADED)
-}
-
-func VerifyWorkloadEvidence(report *Observation, key ed25519.PublicKey) (work.Digest, error) {
-	input, err := VerifiedReportInput(report, key)
-	if err != nil {
-		return work.Digest{}, err
-	}
-	return sha256.Sum256(input), nil
 }

@@ -4,10 +4,11 @@ package postgres_test
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -134,7 +136,9 @@ WHERE installation_id=$1 AND request_id=$2 AND action='authenticationSummaryStop
 func (f *apiFixture) holdRequest(t *testing.T) {
 	t.Helper()
 	host := strings.TrimPrefix(f.origin, "http://")
-	conn, err := net.DialTimeout("tcp", host, 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	conn, err := testkit.LoopbackDialer(netip.MustParseAddr("127.0.0.1"))(ctx, "tcp", host)
 	require(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	require(t, conn.SetDeadline(time.Now().Add(3*time.Second)))

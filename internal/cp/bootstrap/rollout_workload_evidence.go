@@ -14,7 +14,7 @@ import (
 )
 
 type rolloutWorkloadEvidenceRows interface {
-	RecordRolloutWorkloadEvidence(context.Context, runtime.WorkloadEvidence, string, func([32]byte) (work.Digest, error)) error
+	RecordRolloutWorkloadEvidence(context.Context, runtime.WorkloadEvidence, string, []byte, func([32]byte) ([]byte, error)) error
 }
 
 // ProcessRuntimeReportFrame is the worker inbox handler for node reports that are not work receipts.
@@ -42,11 +42,12 @@ func recordWorkloadEvidenceFrame(ctx context.Context, tx ports.TenantTx, payload
 	if !ok {
 		return errcode.PLATFORM001
 	}
-	return rows.RecordRolloutWorkloadEvidence(ctx, proof, report.GetReportProof().GetKeyId(), func(public [32]byte) (work.Digest, error) {
-		digest, err := agentwire.VerifyWorkloadEvidence(report, ed25519.PublicKey(public[:]))
+	signature := report.GetReportProof().GetSignature()
+	return rows.RecordRolloutWorkloadEvidence(ctx, proof, report.GetReportProof().GetKeyId(), signature, func(public [32]byte) ([]byte, error) {
+		signed, err := agentwire.VerifiedReportInput(report, ed25519.PublicKey(public[:]))
 		if err != nil {
-			return work.Digest{}, errcode.AGENT003
+			return nil, errcode.AGENT003
 		}
-		return digest, nil
+		return signed, nil
 	})
 }
