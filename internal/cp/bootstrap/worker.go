@@ -7,15 +7,18 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/queue"
+	"github.com/codename-dev/codename/internal/adapters/registry"
 	"github.com/codename-dev/codename/internal/cp/worker"
 	"github.com/codename-dev/codename/internal/cp/worker/providers"
 	"github.com/codename-dev/codename/internal/cp/worker/rollout"
 	"github.com/codename-dev/codename/internal/cp/worker/supply"
 	"github.com/codename-dev/codename/internal/domain/operations"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 type WorkerConfig struct {
@@ -27,20 +30,29 @@ type WorkerConfig struct {
 	Signer           cpipc.Endpoint
 	ProviderMaterial *cpipc.Endpoint
 	GitHubIntake     cpipc.Endpoint
+	LogIntake        *cpipc.Endpoint
 }
 
 type WorkerDependencies struct {
-	Verifier        operations.ReceiptVerifier
-	Dispatch        func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
-	ResolveProvider func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake) (providers.Effect, error)
-	GitHub          *supply.Webhooks
-	RegistryGC      *rollout.ImageGC
-	Deployments     DeploymentResolver
+	Verifier               operations.ReceiptVerifier
+	LogGrants              LogGrantResolver
+	Dispatch               func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
+	ResolveProvider        func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
+	GitHub                 *supply.Webhooks
+	GitHubPolling          *GitHubPolling
+	RegistryGC             *rollout.ImageGC
+	RegistryDeleter        *registry.Deleter
+	Deployments            DeploymentResolver
+	DeploymentIssuer       DeploymentIssuer
+	NotificationCredential NotificationCredential
 }
 
 func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies) error {
 	if deps.Verifier == nil || deps.Dispatch == nil || config.ScanInterval <= 0 {
 		return errors.New("worker requires receipt verification, dispatch and a positive scan interval")
+	}
+	if (deps.Deployments == nil) != (deps.DeploymentIssuer == nil) {
+		return errcode.REQ006
 	}
 	principal, err := model.NewSubject(config.Principal, model.SubjectSystem)
 	if err != nil {
@@ -56,21 +68,10 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	}
 	defer store.Close()
 	riverConfig := queue.RiverConfig{}
-	if deps.GitHub != nil {
-		hooks := *deps.GitHub
-		intake, err := cpipc.NewGitHubIntakeClient(config.GitHubIntake)
-		if err != nil {
-			return err
-		}
-		hooks.Admit = intake.Admit
-		riverConfig.RetainWebhooks = store.RetainGitHubDeliveries
-		riverConfig.ProcessWebhooks = func(ctx context.Context) error {
-			return store.ProcessGitHubBatches(ctx, postgres.VerifyGitHubDelivery(hooks.Verify))
-		}
+	if err := configureGitHubSupply(&riverConfig, store, config.GitHubIntake, deps.GitHub, deps.GitHubPolling); err != nil {
+		return err
 	}
-	if deps.RegistryGC != nil {
-		riverConfig.CollectRegistryImages = deps.RegistryGC.Run
-	}
+	riverConfig.CollectRegistryImages = registryCollection(deps.RegistryGC, deps.RegistryDeleter)
 	dispatcher, err := queue.NewRiver(store.QueuePool(), store.DispatchBinder, riverConfig)
 	if err != nil {
 		return err
@@ -80,8 +81,10 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		return err
 	}
 	if deps.Deployments != nil {
-		handle = DeploymentDispatch(store, principal, signer, deps.Deployments, handle)
+		handle = DeploymentDispatch(store, principal, deps.Deployments, deps.DeploymentIssuer, handle)
 	}
+	handle = (NotificationTests{Store: store, Holder: ports.ID(config.Principal),
+		Egress: egress.New(), Credential: deps.NotificationCredential, Next: handle}).Handle
 	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier}
 	loop := worker.Worker{
 		Dispatcher: dispatcher, Outbox: store, Handle: handle, Interval: config.ScanInterval,
@@ -101,10 +104,36 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 			return ctx.Err()
 		},
 	}
-	return loop.Run(ctx)
+	return runWithLogIntake(ctx, config, deps.LogGrants, store, loop.Run)
 }
 
-func providerDispatch(config WorkerConfig, deps WorkerDependencies, leases ports.StepLeases, next ports.DispatchHandler) (ports.DispatchHandler, error) {
+func runWithLogIntake(ctx context.Context, config WorkerConfig, grants LogGrantResolver, store *postgres.Store, run func(context.Context) error) error {
+	if config.LogIntake == nil {
+		if grants != nil {
+			return cpipc.ErrConfig
+		}
+		return run(ctx)
+	}
+	if grants == nil {
+		return cpipc.ErrConfig
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	server, err := cpipc.StartLogIntake(ctx, *config.LogIntake, workerLogHandler(config.Installation, grants, store))
+	if err != nil {
+		return err
+	}
+	intake := make(chan error, 1)
+	go func() {
+		intake <- server.Wait()
+		cancel()
+	}()
+	err = run(ctx)
+	cancel()
+	return errors.Join(err, <-intake)
+}
+
+func providerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgres.Store, next ports.DispatchHandler) (ports.DispatchHandler, error) {
 	if deps.ResolveProvider == nil && config.ProviderMaterial == nil {
 		return next, nil
 	}
@@ -115,10 +144,24 @@ func providerDispatch(config WorkerConfig, deps WorkerDependencies, leases ports
 	if err != nil {
 		return nil, err
 	}
-	dispatch := providers.Dispatch{Holder: ports.ID(config.Principal), Leases: leases, Next: next,
+	approval := func(ctx context.Context, step ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
+		return store.ReadProviderMaterialApproval(ctx, config.Installation, step)
+	}
+	dispatch := providers.Dispatch{Holder: ports.ID(config.Principal), Leases: store, Next: next,
 		Resolve: func(ctx context.Context, notice ports.DispatchNotice) (providers.Effect, error) {
-			return deps.ResolveProvider(ctx, notice, intake)
+			return deps.ResolveProvider(ctx, notice, intake, approval)
 		},
 	}
 	return dispatch.Handle, nil
+}
+
+func registryCollection(gc *rollout.ImageGC, deleter *registry.Deleter) func(context.Context) error {
+	if gc == nil {
+		return nil
+	}
+	collector := *gc
+	if deleter != nil {
+		collector.Registry = *deleter
+	}
+	return collector.Run
 }

@@ -27,11 +27,13 @@ SELECT id, installation_id, clock_timestamp() FROM organizations WHERE id = sqlc
 ON CONFLICT (org_id) DO UPDATE SET next_check_at = LEAST(dispatch_organizations.next_check_at, excluded.next_check_at);
 
 -- name: LockPendingNotice :one
-SELECT operation_id, (payload->>'step_no')::integer AS step_no, trust_generation::bigint
-FROM outbox
-WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(outbox_id) AND event_kind = 'operation.step'
-    AND published_at IS NULL AND visible_at <= clock_timestamp()
-FOR UPDATE;
+SELECT pending.operation_id, (pending.payload->>'step_no')::integer AS step_no, pending.trust_generation::bigint AS trust_generation,
+       EXISTS (SELECT FROM operations o WHERE o.org_id = pending.org_id AND o.id = pending.operation_id
+           AND o.action IN ('planBackupCreate', 'planBackupVerify'))::boolean AS backup_job
+FROM outbox pending
+WHERE pending.org_id = sqlc.arg(org_id) AND pending.id = sqlc.arg(outbox_id) AND pending.event_kind = 'operation.step'
+    AND pending.published_at IS NULL AND pending.visible_at <= clock_timestamp()
+FOR UPDATE OF pending;
 
 -- name: PublishNotice :execrows
 UPDATE outbox SET published_at = clock_timestamp()

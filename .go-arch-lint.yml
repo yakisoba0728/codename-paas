@@ -604,6 +604,7 @@ deps:
     mayDependOn:
     - runtime-ports
     - docker
+    - data-probe
     canUse:
     - docker-sdk
   kubernetes:
@@ -664,6 +665,7 @@ deps:
     - model
     - exec
     - backup
+    - egress
     canUse:
     - aws-s3
     - crypto

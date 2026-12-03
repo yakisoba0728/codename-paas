@@ -54,6 +54,7 @@ func (client *Client) Do(ctx context.Context, destination ApprovedDestination, i
 	if err != nil {
 		return BoundedResponse{}, errcode.New(errcode.REQ006, err)
 	}
+	defer request.Header.Del("Authorization")
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			// net/http supplies the port even when the HTTP authority omits it.
@@ -76,6 +77,11 @@ func (client *Client) Do(ctx context.Context, destination ApprovedDestination, i
 	}
 	defer func() { _ = response.Body.Close() }()
 	return readResponse(response)
+}
+
+// RequestForSigning validates the request authority before building a signature.
+func RequestForSigning(ctx context.Context, destination ApprovedDestination, input BoundedRequest) (*http.Request, error) {
+	return newRequest(ctx, destination, input)
 }
 
 func newRequest(ctx context.Context, destination ApprovedDestination, input BoundedRequest) (*http.Request, error) {

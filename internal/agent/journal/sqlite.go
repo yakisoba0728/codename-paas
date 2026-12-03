@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -18,7 +19,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 const schema = `
 CREATE TABLE IF NOT EXISTS journal (
@@ -46,6 +47,12 @@ const appliedSchema = `
 CREATE TABLE IF NOT EXISTS applied_resource (
  id TEXT PRIMARY KEY, revision TEXT NOT NULL, generation INTEGER NOT NULL,
  operation TEXT NOT NULL, step INTEGER NOT NULL, digest BLOB NOT NULL
+);`
+
+const envelopeEvidenceSchema = `
+CREATE TABLE IF NOT EXISTS envelope_evidence (
+ trust INTEGER NOT NULL, enrollment INTEGER NOT NULL, resource TEXT NOT NULL,
+ generation INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY (trust, enrollment, resource)
 );`
 
 type Journal struct{ db *sql.DB }
@@ -83,6 +90,9 @@ func (j *Journal) initialize(ctx context.Context, agentID string) error {
 		if err := migrate(ctx, tx, version, instance.String(), agentID); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, envelopeEvidenceSchema); err != nil {
+			return err
+		}
 		var bound string
 		if err := tx.QueryRowContext(ctx, "SELECT agent_id FROM journal WHERE id = 1").Scan(&bound); err != nil {
 			return err
@@ -103,11 +113,16 @@ func migrate(ctx context.Context, tx *sql.Tx, version uint32, instance, agentID 
 			return err
 		}
 	}
-	if version < SchemaVersion {
+	if version < 2 {
 		if _, err := tx.ExecContext(ctx, appliedSchema); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "PRAGMA user_version = 2")
+	}
+	if version < 3 {
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE applied_resource ADD COLUMN ordinal TEXT NOT NULL DEFAULT '0'"); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "PRAGMA user_version = 3")
 		return err
 	}
 	return nil
@@ -167,7 +182,10 @@ func (j *Journal) Accept(ctx context.Context, work *workcodec.SignedEnvelope, ke
 	err = j.transaction(ctx, func(tx *sql.Tx) error {
 		var err error
 		receipt, fresh, err = accept(ctx, tx, work, keyID)
-		return err
+		if err != nil {
+			return err
+		}
+		return confirmEnvelope(ctx, tx, work)
 	})
 	return receipt, fresh && err == nil, err
 }
@@ -382,17 +400,42 @@ func (j *Journal) Match(ctx context.Context, hello *workcodec.HelloResult) error
 	return nil
 }
 
+func confirmEnvelope(ctx context.Context, tx *sql.Tx, envelope *workcodec.SignedEnvelope) error {
+	if len(envelope.Signature) == 0 {
+		return nil
+	}
+	header := workcodec.Clone(envelope)
+	header.Input = nil
+	body, err := workcodec.Canonical(header)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO envelope_evidence VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (trust, enrollment, resource) DO UPDATE SET generation=excluded.generation, body=excluded.body
+		WHERE excluded.generation > envelope_evidence.generation`,
+		envelope.TrustGeneration, envelope.EnrollmentGeneration, envelope.ResourceId, envelope.ResourceGeneration, body)
+	return err
+}
+
 func (j *Journal) Regression(ctx context.Context, hello *workcodec.HelloResult) (*workcodec.HistoryRegression, error) {
 	watermarks := make(map[string]uint64, len(hello.ResourceWatermarks))
 	for _, w := range hello.ResourceWatermarks {
 		watermarks[w.ResourceId] = w.MaxGeneration
 	}
-	rows, err := j.db.QueryContext(ctx, "SELECT resource, value, checkpoint, ack FROM cp_evidence WHERE trust = ? ORDER BY resource", hello.TrustGeneration)
+	watermarks[""] = hello.LastReceiptSequence
+	checkpoint, err := j.checkpointRegression(ctx, hello.TrustGeneration, watermarks)
+	if err != nil || checkpoint != nil {
+		return checkpoint, err
+	}
+	return j.envelopeRegression(ctx, hello, watermarks)
+}
+
+func (j *Journal) checkpointRegression(ctx context.Context, trust uint64, watermarks map[string]uint64) (*workcodec.HistoryRegression, error) {
+	rows, err := j.db.QueryContext(ctx, "SELECT resource, value, checkpoint, ack FROM cp_evidence WHERE trust = ? ORDER BY resource", trust)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	watermarks[""] = hello.LastReceiptSequence
 	for rows.Next() {
 		var resource string
 		var value uint64
@@ -403,6 +446,32 @@ func (j *Journal) Regression(ctx context.Context, hello *workcodec.HelloResult) 
 		if value > watermarks[resource] {
 			return regressionEvidence(checkpoint, ack)
 		}
+	}
+	return nil, rows.Err()
+}
+
+func (j *Journal) envelopeRegression(ctx context.Context, hello *workcodec.HelloResult, watermarks map[string]uint64) (*workcodec.HistoryRegression, error) {
+	rows, err := j.db.QueryContext(ctx, `SELECT resource, generation, body FROM envelope_evidence
+		WHERE trust = ? AND enrollment = ? ORDER BY resource`, hello.TrustGeneration, hello.EnrollmentGeneration)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var resource string
+		var generation uint64
+		var body []byte
+		if err := rows.Scan(&resource, &generation, &body); err != nil {
+			return nil, err
+		}
+		if current, found := watermarks[resource]; !found || generation <= current {
+			continue
+		}
+		envelope := new(workcodec.SignedEnvelope)
+		if err := workcodec.Decode(body, envelope); err != nil {
+			return nil, err
+		}
+		return workcodec.RegressionFromEnvelope(envelope), nil
 	}
 	return nil, rows.Err()
 }
@@ -466,18 +535,22 @@ func storeApplied(ctx context.Context, tx *sql.Tx, envelope *workcodec.SignedEnv
 			return workcodec.ErrJournalDiverged
 		}
 		_, err := tx.ExecContext(ctx, `
-INSERT INTO applied_resource (id, revision, generation, operation, step, digest) VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO applied_resource (id, revision, generation, operation, step, digest, ordinal) VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, generation=excluded.generation,
- operation=excluded.operation, step=excluded.step, digest=excluded.digest`,
-			envelope.ResourceId, revision, envelope.ResourceGeneration, envelope.OperationId, envelope.Step, envelope.WorkDigest)
+ operation=excluded.operation, step=excluded.step, digest=excluded.digest, ordinal=excluded.ordinal`,
+			envelope.ResourceId, revision, envelope.ResourceGeneration, envelope.OperationId, envelope.Step, envelope.WorkDigest,
+			strconv.FormatUint(input.GetEnsureRevision().GetRestartOrdinal(), 10))
 		return err
 	case input.GetRetireRevision() != nil:
 		revision := input.GetRetireRevision().GetRevisionId()
+		ordinal := strconv.FormatUint(input.GetRetireRevision().GetRestartOrdinal(), 10)
 		_, err := tx.ExecContext(ctx, `
 INSERT INTO applied_resource (id, revision, generation, operation, step, digest) VALUES (?, '', ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET revision=CASE WHEN revision = ? THEN '' ELSE revision END,
+ON CONFLICT(id) DO UPDATE SET revision=CASE WHEN revision = ? AND ordinal = ? THEN '' ELSE revision END,
+ ordinal=CASE WHEN revision = ? AND ordinal = ? THEN '0' ELSE ordinal END,
  generation=excluded.generation, operation=excluded.operation, step=excluded.step, digest=excluded.digest`,
-			envelope.ResourceId, envelope.ResourceGeneration, envelope.OperationId, envelope.Step, envelope.WorkDigest, revision)
+			envelope.ResourceId, envelope.ResourceGeneration, envelope.OperationId, envelope.Step, envelope.WorkDigest,
+			revision, ordinal, revision, ordinal)
 		return err
 	default:
 		return nil
@@ -487,11 +560,11 @@ ON CONFLICT(id) DO UPDATE SET revision=CASE WHEN revision = ? THEN '' ELSE revis
 // LastApplied reports only effects committed as successful with their journal receipt.
 func (j *Journal) LastApplied(ctx context.Context, resource work.ID) (runtime.AppliedResource, error) {
 	var applied runtime.AppliedResource
-	var revision, operation string
+	var revision, operation, ordinal string
 	var digest []byte
 	err := j.db.QueryRowContext(ctx,
-		"SELECT revision, generation, operation, step, digest FROM applied_resource WHERE id = ?", resource.String(),
-	).Scan(&revision, &applied.Generation, &operation, &applied.Step, &digest)
+		"SELECT revision, generation, operation, step, digest, ordinal FROM applied_resource WHERE id = ?", resource.String(),
+	).Scan(&revision, &applied.Generation, &operation, &applied.Step, &digest, &ordinal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return applied, nil
 	}
@@ -500,6 +573,10 @@ func (j *Journal) LastApplied(ctx context.Context, resource work.ID) (runtime.Ap
 	}
 	applied.OperationID, err = work.ParseID(operation)
 	if err != nil || len(digest) != len(work.Digest{}) {
+		return runtime.AppliedResource{}, workcodec.ErrJournalDiverged
+	}
+	applied.RestartOrdinal, err = strconv.ParseUint(ordinal, 10, 64)
+	if err != nil {
 		return runtime.AppliedResource{}, workcodec.ErrJournalDiverged
 	}
 	if revision != "" {

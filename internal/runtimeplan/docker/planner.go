@@ -20,6 +20,9 @@ func (Planner) Validate(input runtime.ResolvedPlacement, caps runtime.Capability
 	if caps.Runtime != work.RuntimeDocker {
 		return runtime.Diagnostics{{Code: string(errcode.RUN001), Field: "target"}}
 	}
+	if input.RestartOrdinal != 0 && !caps.Restart {
+		return runtime.Diagnostics{{Code: string(errcode.RUN001), Field: runtime.CapabilityRestart}}
+	}
 	return caps.Diagnostics
 }
 

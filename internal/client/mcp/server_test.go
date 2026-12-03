@@ -69,6 +69,8 @@ func addTestSchemas(id string, op object) {
 		}
 		op["parameters"] = params
 		op["responses"] = object{"200": object{"content": jsonContent("LogPage")}}
+	case "explainPlacement":
+		op["responses"] = object{"200": object{"content": jsonContent("PlacementExplanation")}}
 	case "planEnvironmentCreate":
 		op["requestBody"] = object{"required": true, "content": jsonContent("EnvironmentPlan")}
 	}

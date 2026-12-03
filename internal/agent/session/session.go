@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -51,8 +52,9 @@ type Session struct {
 	Sign          func(context.Context, []byte) ([]byte, error)
 	Verify        Verify
 	// Reports supplies observations whose proof is filled with the current stream binding.
-	Reports  <-chan *workcodec.Observation
-	Renewals <-chan Renewal
+	Reports    <-chan *workcodec.Observation
+	Renewals   <-chan Renewal
+	ReplayLogs LogReplay
 }
 
 func (s Session) Run(parent context.Context) error {
@@ -72,7 +74,14 @@ func (s Session) Run(parent context.Context) error {
 	}
 	frames, stopped := receive(ctx, cancel, stream)
 	l.frames = frames
-	defer func() { cancel(); _ = stream.CloseResponse(); <-stopped }()
+	defer func() {
+		cancel()
+		_ = stream.CloseResponse()
+		<-stopped
+		if l.logReplay != nil {
+			<-l.logReplay
+		}
+	}()
 	if l.writable {
 		if err := l.replay(ctx); err != nil {
 			return err
@@ -86,15 +95,16 @@ func (s Session) Run(parent context.Context) error {
 
 type live struct {
 	Session
-	stream   agentwire.Stream
-	hello    *workcodec.Hello
-	head     workcodec.JournalHead
-	cp       *workcodec.HelloResult
-	writable bool
-	time     timeAnchor
-	sequence uint64
-	frames   <-chan workcodec.Message
-	pending  []workcodec.Message
+	stream    agentwire.Stream
+	hello     *workcodec.Hello
+	head      workcodec.JournalHead
+	cp        *workcodec.HelloResult
+	writable  bool
+	time      timeAnchor
+	sequence  atomic.Uint64
+	logReplay <-chan struct{}
+	frames    <-chan workcodec.Message
+	pending   []workcodec.Message
 }
 
 func receive(ctx context.Context, cancel context.CancelFunc, stream agentwire.Stream) (<-chan workcodec.Message, <-chan struct{}) {
@@ -195,6 +205,8 @@ func (l *live) handle(ctx context.Context, frame workcodec.Message) error {
 		return l.ack(ctx, f)
 	case *workcodec.SignedEnvelope:
 		return l.execute(ctx, f)
+	case *agentwire.DataStreamGrant:
+		return l.replayLogs(ctx, f)
 	default:
 		return agentwire.ErrFrame
 	}
@@ -203,7 +215,8 @@ func (l *live) handle(ctx context.Context, frame workcodec.Message) error {
 func (l *live) execute(ctx context.Context, w *workcodec.SignedEnvelope) error {
 	received := time.Now()
 	action, err := workcodec.InputAction(w.Input)
-	if !l.writable || err != nil || !l.Actions[action].Allows(l.hello.AgentVersion, l.cp.Capabilities) {
+	if !l.writable || err != nil || !l.Actions[action].Allows(l.hello.AgentVersion, l.cp.Capabilities) ||
+		!workcodec.AllowsRestartInput(w, l.cp.Capabilities) {
 		return nil
 	}
 	if err := l.time.validWork(w, received, received); err != nil {

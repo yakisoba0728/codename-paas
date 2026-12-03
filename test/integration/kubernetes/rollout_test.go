@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -23,7 +24,6 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	planner "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
-	core "k8s.io/api/core/v1"
 )
 
 const revisionLabel = "codename.example/revision"
@@ -40,19 +40,21 @@ func testCandidateRollout(t *testing.T, limited *rest.Config, admin, kube client
 			t.Fatal("staging changed the live Service")
 		}
 
+		waitForCandidatePods(t, admin, config.Namespace, next.RevisionID)
+
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		traffic := sampleTraffic(ctx, config.Probe.(httpsProbe))
-		check(t, wait.PollUntilContextTimeout(t.Context(), 50*time.Millisecond, 3*time.Second, true, func(context.Context) (bool, error) {
-			return len(traffic) >= 20, nil
-		}))
+		count := waitForTraffic(t, traffic, 20, time.Time{})
 		applyAction(t, executor, config, plan.Actions[1])
 		waitForRollout(t, executor, next)
-		check(t, wait.PollUntilContextTimeout(t.Context(), 50*time.Millisecond, 3*time.Second, true, func(context.Context) (bool, error) {
-			return len(traffic) >= 40, nil
-		}))
+		count += waitForTraffic(t, traffic, 20, time.Now())
 		cancel()
-		assertTraffic(t, traffic)
+		for sample := range traffic {
+			check(t, sample.err)
+			count++
+		}
+		t.Logf("20 RPS 전환 시험: 응답 %d건, 오류 0건", count)
 		selected := readService(t, kube, config.Namespace, initial.Resource)
 		if selected.UID != before.UID || selected.Spec.Selector[revisionLabel] != next.RevisionID.String() ||
 			!reflect.DeepEqual(selected.Spec.Ports, before.Spec.Ports) || selected.Annotations["fixture.example/keep"] != "yes" {
@@ -66,6 +68,21 @@ func testCandidateRollout(t *testing.T, limited *rest.Config, admin, kube client
 			t.Fatalf("rollout changed route spec: before=%v after=%v", beforeRoute, after)
 		}
 	})
+}
+
+func waitForCandidatePods(t *testing.T, admin client.Interface, namespace string, revision work.ID) {
+	t.Helper()
+	deployments := admin.AppsV1().Deployments(namespace)
+	check(t, wait.PollUntilContextTimeout(t.Context(), 200*time.Millisecond, 45*time.Second, true, func(ctx context.Context) (bool, error) {
+		items, err := deployments.List(ctx, meta.ListOptions{LabelSelector: revisionLabel + "=" + revision.String()})
+		if err != nil || len(items.Items) != 1 {
+			return false, err
+		}
+		candidate := items.Items[0]
+		return candidate.Spec.Replicas != nil && *candidate.Spec.Replicas > 0 &&
+			candidate.Status.ObservedGeneration == candidate.Generation &&
+			candidate.Status.AvailableReplicas == *candidate.Spec.Replicas, nil
+	}))
 }
 
 func nextPlacement(in runtime.ResolvedPlacement, revision work.ID) runtime.ResolvedPlacement {
@@ -89,7 +106,7 @@ func applyAction(t *testing.T, executor *adapter.Executor, config adapter.Config
 	t.Helper()
 	receipt, err := executor.Apply(t.Context(), envelope(t, config.Target, action))
 	if err != nil || receipt.Outcome != runtime.OutcomeObserved {
-		t.Fatalf("apply %v: %+v %v", action.Kind(), receipt, err)
+		t.Fatalf("apply %v: %+v %v (cause: %v)", action.Kind(), receipt, err, errors.Unwrap(err))
 	}
 }
 
@@ -148,7 +165,7 @@ func assertSelectorRollback(t *testing.T, limited *rest.Config, admin, kube clie
 	failedSecret := createRevisionSecret(t, admin, config.Namespace, failure.RevisionID)
 	receipt, err := executor.Apply(t.Context(), envelope(t, config.Target, plan.Actions[1]))
 	if !errors.Is(err, errcode.RUN002) || receipt.Outcome != runtime.OutcomeRejected {
-		t.Fatalf("expected verified rollback: %+v %v", receipt, err)
+		t.Fatalf("expected verified rollback: %+v %v (cause: %v)", receipt, err, errors.Unwrap(err))
 	}
 	after := readService(t, kube, config.Namespace, current.Resource)
 	if after.UID != before.UID || !reflect.DeepEqual(before.Spec.Selector, after.Spec.Selector) ||
@@ -218,8 +235,13 @@ func (p rejectRevisionProbe) ProbePublic(ctx context.Context, host runtime.Appro
 	return p.DataPlaneProbe.ProbePublic(ctx, host, expected)
 }
 
-func sampleTraffic(ctx context.Context, probe httpsProbe) <-chan error {
-	results := make(chan error, 1024)
+type trafficSample struct {
+	started time.Time
+	err     error
+}
+
+func sampleTraffic(ctx context.Context, probe httpsProbe) <-chan trafficSample {
+	results := make(chan trafficSample, 1024)
 	go func() {
 		defer close(results)
 		ticker := time.NewTicker(time.Second / 20)
@@ -229,7 +251,8 @@ func sampleTraffic(ctx context.Context, probe httpsProbe) <-chan error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				results <- sampleRequest(probe)
+				started := time.Now()
+				results <- trafficSample{started: started, err: sampleRequest(probe)}
 			}
 		}
 	}()
@@ -237,9 +260,8 @@ func sampleTraffic(ctx context.Context, probe httpsProbe) <-chan error {
 }
 
 func sampleRequest(probe httpsProbe) error {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probe.endpoint, nil)
+	// Use the same request deadline as the verified rollout probe.
+	req, err := http.NewRequest(http.MethodGet, probe.endpoint, nil)
 	if err != nil {
 		return err
 	}
@@ -255,12 +277,25 @@ func sampleRequest(probe httpsProbe) error {
 	return errors.Join(err, response.Body.Close())
 }
 
-func assertTraffic(t *testing.T, traffic <-chan error) {
+func waitForTraffic(t *testing.T, traffic <-chan trafficSample, count int, since time.Time) int {
 	t.Helper()
-	count := 0
-	for err := range traffic {
-		check(t, err)
-		count++
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+	total := 0
+	for count > 0 {
+		select {
+		case sample, ok := <-traffic:
+			if !ok {
+				t.Fatal("traffic sampler stopped before collecting enough responses")
+			}
+			check(t, sample.err)
+			total++
+			if !sample.started.Before(since) {
+				count--
+			}
+		case <-timeout.C:
+			t.Fatal("traffic sampler did not collect enough successful responses")
+		}
 	}
-	t.Logf("20 RPS 전환 시험: 응답 %d건, 오류 0건", count)
+	return total
 }

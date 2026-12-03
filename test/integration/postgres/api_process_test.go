@@ -43,7 +43,7 @@ type apiFixture struct {
 	ctx                          context.Context
 	local, management            *http.Client
 	origin, setupToken, password string
-	workerDSN                    string
+	workerDSN, migratorDSN       string
 	subject, org                 work.ID
 	totpKey                      []byte
 	step                         int64
@@ -57,14 +57,25 @@ func newFixtureID(t *testing.T) work.ID {
 	return value
 }
 
-func testAPIProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string) {
+func testAPIProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool) {
+	testAPIProcessWith(t, ctx, admin, root, dsns, withBackups, nil)
+}
+
+func testAPIProcessWith(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool,
+	check func(*apiFixture, work.ID, work.ID, []byte)) {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require(t, err)
 	address := listener.Addr().String()
 	require(t, listener.Close())
+	management := &http.Transport{DisableKeepAlives: true}
+	defer management.CloseIdleConnections()
 	fixture := apiFixture{
-		ctx: ctx, origin: "http://" + address, management: &http.Client{Timeout: 3 * time.Second}, password: rand.Text(),
+		ctx: ctx, origin: "http://" + address, management: &http.Client{Transport: management, Timeout: 5 * time.Second}, password: rand.Text(),
 		workerDSN: dsns["worker"],
+	}
+	if withBackups {
+		fixture.migratorDSN = dsns["migrator"]
 	}
 	installation, otherOrg := newFixtureID(t), newFixtureID(t)
 	_, err = admin.Exec(ctx, `INSERT INTO codename.installations(id, access_profile, isolation_profile, management_origin)
@@ -86,7 +97,7 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	require(t, os.WriteFile(dsnFile, []byte(dsns["api"]), 0o600))
 
 	dialer := net.Dialer{}
-	local := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	local := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return dialer.DialContext(ctx, "unix", socket)
 	}}
 	defer local.CloseIdleConnections()
@@ -106,9 +117,15 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	fixture.bootstrap(t)
 	require(t, admin.QueryRow(ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1", installation.String()).
 		Scan((*stringID)(&fixture.org)))
+	if check != nil {
+		check(&fixture, installation, otherOrg, key)
+		return
+	}
 	fixture.verifySessions(t, admin, otherOrg, dsns, installation, key)
 	stop()
-	fixture.checkWebhookProcess(t, admin, installation, root, workDir, address, socket, keyFile, dsnFile)
+	t.Run("Webhook", func(t *testing.T) {
+		fixture.checkWebhookProcess(t, admin, installation, root, workDir, address, socket, keyFile, dsnFile)
+	})
 }
 
 type stringID work.ID
@@ -176,11 +193,14 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 	stop := func() {
 		once.Do(func() {
 			_ = proc.Process.Signal(syscall.SIGTERM)
-			if err := proc.Wait(); err != nil {
-				t.Errorf("API process failed: %v", err)
+			err := proc.Wait()
+			stderr := logs.String()
+			tail := stderr[max(0, len(stderr)-4096):]
+			if err != nil {
+				t.Errorf("API process failed: %v\nstderr tail:\n%s", err, tail)
 			}
-			if !strings.Contains(logs.String(), `"phase":"started"`) || !strings.Contains(logs.String(), `"phase":"stopped"`) {
-				t.Error("API process did not record its lifecycle")
+			if !strings.Contains(stderr, `"phase":"started"`) || !strings.Contains(stderr, `"phase":"stopped"`) {
+				t.Errorf("API process did not record its lifecycle\nstderr tail:\n%s", tail)
 			}
 		})
 	}
@@ -293,8 +313,17 @@ func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work
 
 	t.Run("LoginAuditLockTimeout", func(t *testing.T) { f.checkAuditLockTimeout(t, admin, rotated.SessionToken) })
 	apiToken := f.issuePAT(t, admin, installation, rotated.SessionToken, tokenURL(f.org))
+	if f.migratorDSN != "" {
+		t.Run("BackupResources", func(t *testing.T) {
+			f.checkBackupResources(t, admin, installation, otherOrg, rotated.SessionToken, apiToken.Token)
+		})
+	}
 	t.Run("OwnerLoginAfterRateLimit", func(t *testing.T) { f.checkLoginIsolation(t, admin, installation) })
 	f.verifyPlanStorage(t, admin, dsns, installation, key, rotated.SessionToken, apiToken, otherOrg)
+
+	t.Run("EdgeInventory", func(t *testing.T) {
+		f.checkEdgeInventory(t, admin, installation, otherOrg, rotated.SessionToken, apiToken.Token)
+	})
 
 	logout := "/api/v1/auth/logout"
 	execute(t, f.ctx, admin, "ALTER TABLE codename.installation_audit ADD CONSTRAINT test_audit_failure CHECK (action <> 'logout')")

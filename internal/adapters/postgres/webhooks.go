@@ -3,9 +3,11 @@ package postgres
 import (
 	"context"
 	"errors"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
@@ -190,7 +192,7 @@ func (s *Store) AdmitGitHubHead(ctx context.Context, installation ports.ID, acto
 	revision := observation.Revision
 	if s.role != API || ids == nil || admit == nil || actor.Kind() != model.SubjectSystem ||
 		!webhookHeadSHA.MatchString(revision.Commit) || strings.Trim(revision.Commit, "0") == "" ||
-		revision.Source == (ports.SourceConnectionRef{}) {
+		revision.Source == (ports.SourceConnectionRef{}) || observation.LookupStartedAt.IsZero() {
 		return false, errcode.REQ006
 	}
 	scope, err := model.NewTenantScope(actor, work.ScopeOrganization, model.ScopeRef{
@@ -201,21 +203,64 @@ func (s *Store) AdmitGitHubHead(ctx context.Context, installation ports.ID, acto
 	}
 	var added bool
 	err = s.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
-		obs, err := ids.New()
-		if err != nil {
+		var obs ports.ID
+		var err error
+		obs, err = recordGitHubObservation(ctx, tx.(*tenantTx).queries, installation, observation, ids)
+		if err != nil || obs == (ports.ID{}) {
 			return err
-		}
-		q := tx.(*tenantTx).queries
-		count, err := q.AdmitGitHubHead(ctx, sqlgen.AdmitGitHubHeadParams{
-			OrgID: postgresID(observation.Organization), InstallationID: postgresID(installation),
-			ObservationID: postgresID(obs), SourceID: postgresID(ports.ID(revision.Source)),
-			DeliveryID: postgresID(observation.Delivery), SourceRef: string(revision.Ref), ObservedSha: revision.Commit,
-		})
-		if err != nil || count == 0 {
-			return databaseError("could not admit approved GitHub head", err)
 		}
 		added = true
 		return admit(ctx, tx, observation, obs)
 	})
 	return added && err == nil, err
+}
+
+func recordGitHubObservation(ctx context.Context, q *sqlgen.Queries, installation ports.ID,
+	observation ports.GitHubHeadObservation, ids ports.IDSource) (ports.ID, error) {
+	revision := observation.Revision
+	started := observation.LookupStartedAt.UTC().Truncate(time.Microsecond)
+	key := sqlgen.LockGitHubHeadParams{
+		OrgID: postgresID(observation.Organization), SourceID: postgresID(ports.ID(revision.Source)), SourceRef: string(revision.Ref),
+	}
+	previous, err := q.LockGitHubHead(ctx, key)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return ports.ID{}, databaseError("could not lock GitHub head", err)
+	}
+	if obsoleteGitHubLookup(started, previous.LookupStartedAt) {
+		return ports.ID{}, nil
+	}
+	params := sqlgen.SaveGitHubHeadParams{
+		OrgID: key.OrgID, SourceID: key.SourceID, SourceRef: key.SourceRef, InstallationID: postgresID(installation),
+		HeadSha: revision.Commit, TransitionNo: previous.TransitionNo, LookupStartedAt: timestamp(started),
+	}
+	if previous.HeadSha == revision.Commit {
+		_, err := q.SaveGitHubHead(ctx, params)
+		return ports.ID{}, databaseError("could not refresh GitHub head", err)
+	}
+	if params.TransitionNo == math.MaxInt64 {
+		return ports.ID{}, errcode.PLATFORM001
+	}
+	params.TransitionNo++
+	return insertGitHubTransition(ctx, q, params, observation.Delivery, ids)
+}
+
+func obsoleteGitHubLookup(started time.Time, previous pgtype.Timestamptz) bool {
+	return previous.Valid && !started.After(previous.Time)
+}
+
+func insertGitHubTransition(ctx context.Context, q *sqlgen.Queries, head sqlgen.SaveGitHubHeadParams,
+	delivery ports.ID, ids ports.IDSource) (ports.ID, error) {
+	obs, err := ids.New()
+	if err != nil {
+		return ports.ID{}, err
+	}
+	count, err := q.AdmitGitHubHead(ctx, sqlgen.AdmitGitHubHeadParams{
+		OrgID: head.OrgID, SourceID: head.SourceID, SourceRef: head.SourceRef, ObservationID: postgresID(obs),
+		InstallationID: head.InstallationID, DeliveryID: postgresID(delivery), ObservedSha: head.HeadSha, TransitionNo: head.TransitionNo,
+	})
+	if err != nil || count == 0 {
+		return ports.ID{}, databaseError("could not admit approved GitHub head", err)
+	}
+	count, err = q.SaveGitHubHead(ctx, head)
+	return obs, affected("could not record GitHub head", count, err)
 }

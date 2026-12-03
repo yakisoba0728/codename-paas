@@ -234,3 +234,40 @@ func TestLastAppliedExcludesFailedAndPendingReleases(t *testing.T) {
 		t.Fatalf("은퇴 뒤 슬롯 상태: %+v", applied)
 	}
 }
+
+func TestEnvelopeEvidenceFollowsResourceAndEnrollment(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "journal.sqlite")
+	j, err := Open(ctx, path, agentID)
+	check(t, err)
+	w := envelope()
+	w.Signature = bytes.Repeat([]byte{1}, 64)
+	w.ResourceGeneration = 3
+	_, _, err = j.Accept(ctx, w, "key")
+	check(t, err)
+	check(t, j.Close())
+
+	j, err = Open(ctx, path, agentID)
+	check(t, err)
+	defer func() { check(t, j.Close()) }()
+	hello := &workcodec.HelloResult{TrustGeneration: 1, EnrollmentGeneration: 1,
+		ResourceWatermarks: []*workcodec.Watermark{{ResourceId: resourceID, MaxGeneration: 2}}}
+	proof, err := j.Regression(ctx, hello)
+	check(t, err)
+	if prior := proof.GetPreviousEnvelope(); !workcodec.Equal(prior, w) || proof.LastReceiptSequence != 0 {
+		t.Fatal("signed resource floor did not survive reopening the journal")
+	}
+	hello.ResourceWatermarks[0].ResourceId = secondID
+	proof, err = j.Regression(ctx, hello)
+	check(t, err)
+	if proof != nil {
+		t.Fatal("the watermark of a different resource was compared")
+	}
+	hello.ResourceWatermarks[0].ResourceId = resourceID
+	hello.EnrollmentGeneration++
+	proof, err = j.Regression(ctx, hello)
+	check(t, err)
+	if proof != nil {
+		t.Fatal("a past enrollment supplied evidence for the current identity")
+	}
+}

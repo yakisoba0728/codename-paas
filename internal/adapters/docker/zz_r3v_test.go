@@ -107,7 +107,7 @@ func TestInterruptedWriterStartRestoresPriorWriter(t *testing.T) {
 	if err := json.Unmarshal([]byte(inspectFixture(in, "current", "created", containerLabels(in)).body), &current); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.cutover(t.Context(), in, current, "network-id", "image-id", []string{"prior"}); errcode.Of(err) != errcode.WORK002 {
+	if err := e.cutover(t.Context(), in, current, "network-id", "image-id", []string{"prior"}, false); errcode.Of(err) != errcode.WORK002 {
 		t.Fatalf("writer 시작 실패 분류: %v", err)
 	}
 }
