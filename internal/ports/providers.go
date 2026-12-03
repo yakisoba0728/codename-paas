@@ -1,11 +1,13 @@
 package ports
 
 import (
+	"context"
 	"errors"
 	"net/netip"
 	"sync"
 	"time"
 
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
@@ -113,6 +115,26 @@ type SealedProviderMaterial struct {
 	Version SecretVersionRef
 	Sealed  SealedValue
 }
+
+type ApprovedProviderMaterial struct {
+	Scope     model.ScopeRef
+	Step      ApprovedStepRef
+	Version   SecretVersionRef
+	Account   ProviderAccountRef
+	Target    ID
+	Previous  ID
+	ExpiresAt time.Time
+	Recorded  bool
+}
+
+type ProviderMaterialApproval func(context.Context, ApprovedStepRef) (ApprovedProviderMaterial, error)
+
+type ProviderMaterialConflict struct{}
+
+func (ProviderMaterialConflict) Error() string {
+	return "provider material acceptance conflicts with the committed version"
+}
+func (ProviderMaterialConflict) OutcomeUnknown() bool { return true }
 
 type JoinMaterial struct {
 	state *joinMaterialState

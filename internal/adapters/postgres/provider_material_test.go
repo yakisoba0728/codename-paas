@@ -17,7 +17,7 @@ func TestProviderMaterialActionPurposeBinding(t *testing.T) {
 	step := ports.StepKey{Step: 1}
 	for _, action := range []string{"planTunnelConnect", "planTunnelRotate", "planServerAdd", "planSecretSet"} {
 		want := action == "planTunnelConnect" || action == "planTunnelRotate"
-		if got := binding.matches(step, binding.Version, action); got != want {
+		if got := binding.matches(step, action); got != want {
 			t.Errorf("%s approved = %t, want %t", action, got, want)
 		}
 	}

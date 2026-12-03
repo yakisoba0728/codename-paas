@@ -34,7 +34,7 @@ type WorkerDependencies struct {
 	Verifier        operations.ReceiptVerifier
 	LogGrants       LogGrantResolver
 	Dispatch        func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
-	ResolveProvider func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake) (providers.Effect, error)
+	ResolveProvider func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
 	GitHub          *supply.Webhooks
 	RegistryGC      *rollout.ImageGC
 	Deployments     DeploymentResolver
@@ -132,7 +132,7 @@ func runWithLogIntake(ctx context.Context, config WorkerConfig, grants LogGrantR
 	return errors.Join(err, <-intake)
 }
 
-func providerDispatch(config WorkerConfig, deps WorkerDependencies, leases ports.StepLeases, next ports.DispatchHandler) (ports.DispatchHandler, error) {
+func providerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgres.Store, next ports.DispatchHandler) (ports.DispatchHandler, error) {
 	if deps.ResolveProvider == nil && config.ProviderMaterial == nil {
 		return next, nil
 	}
@@ -143,9 +143,12 @@ func providerDispatch(config WorkerConfig, deps WorkerDependencies, leases ports
 	if err != nil {
 		return nil, err
 	}
-	dispatch := providers.Dispatch{Holder: ports.ID(config.Principal), Leases: leases, Next: next,
+	approval := func(ctx context.Context, step ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
+		return store.ReadProviderMaterialApproval(ctx, config.Installation, step)
+	}
+	dispatch := providers.Dispatch{Holder: ports.ID(config.Principal), Leases: store, Next: next,
 		Resolve: func(ctx context.Context, notice ports.DispatchNotice) (providers.Effect, error) {
-			return deps.ResolveProvider(ctx, notice, intake)
+			return deps.ResolveProvider(ctx, notice, intake, approval)
 		},
 	}
 	return dispatch.Handle, nil
