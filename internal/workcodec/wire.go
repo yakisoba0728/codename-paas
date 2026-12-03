@@ -34,6 +34,10 @@ type (
 )
 
 const (
+	ServerTarget               = agentv1.TargetKind_TARGET_KIND_SERVER
+	EdgeRole                   = agentv1.AgentRole_AGENT_ROLE_EDGE
+	EdgeProfile                = agentv1.RouteProfile_ROUTE_PROFILE_EDGE
+	HTTPProbe                  = agentv1.ProbeKind_PROBE_KIND_HTTP
 	ClusterTarget              = agentv1.TargetKind_TARGET_KIND_CLUSTER
 	ClusterConnector           = agentv1.AgentRole_AGENT_ROLE_CLUSTER_CONNECTOR
 	KubernetesStageUnspecified = agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_UNSPECIFIED

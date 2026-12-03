@@ -23,6 +23,7 @@ import (
 )
 
 type RuntimeComponents struct {
+	session  *configuredSession
 	Planner  runtime.RuntimePlanner
 	Executor runtime.RuntimeExecutor
 	Journal  *journal.Journal
@@ -141,6 +142,7 @@ type runtimeRegistration struct {
 	JournalPath    string                   `json:"journalPath"`
 	Edge           *EdgeRuntimeConfig       `json:"edge"`
 	Kubernetes     *KubernetesRuntimeConfig `json:"kubernetes"`
+	Session        *runtimeSessionConfig    `json:"session"`
 }
 
 func openConfiguredRuntime(ctx context.Context) (RuntimeComponents, error) {
@@ -155,12 +157,22 @@ func openConfiguredRuntime(ctx context.Context) (RuntimeComponents, error) {
 	}
 	role := map[string]work.AgentRole{"workload": work.RoleWorkload, "cluster-connector": work.RoleClusterConnector, "edge": work.RoleEdge}
 	kind := map[string]work.RuntimeKind{"docker": work.RuntimeDocker, "kubernetes": work.RuntimeKubernetes, "swarm": work.RuntimeSwarm}
-	return OpenRuntime(ctx, RuntimeConfig{
+	config := RuntimeConfig{
 		Role: role[registration.Role], Installation: registration.InstallationID,
 		Target:       work.TargetRef{Kind: kind[registration.Runtime], TargetID: registration.TargetID, AgentID: registration.AgentID},
 		DockerSocket: registration.DockerSocket, Kubernetes: registration.Kubernetes,
 		JournalPath: registration.JournalPath, Edge: registration.Edge,
-	})
+	}
+	components, err := OpenRuntime(ctx, config)
+	if err != nil || registration.Session == nil {
+		return components, err
+	}
+	components, err = registration.Session.bind(ctx, config, components)
+	if err != nil {
+		_ = components.Close()
+		return RuntimeComponents{}, err
+	}
+	return components, nil
 }
 
 type RuntimeFactory func() (RuntimeComponents, error)

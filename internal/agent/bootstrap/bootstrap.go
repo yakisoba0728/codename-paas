@@ -19,7 +19,8 @@ var errUsage = errors.New(usage)
 
 // Run validates the outbound gateway origin before entering the agent lifecycle.
 func Run(ctx context.Context, args []string, output io.Writer) int {
-	if err := validateConfiguration(args); errors.Is(err, flag.ErrHelp) {
+	gateway, err := gatewayAddress(args)
+	if errors.Is(err, flag.ErrHelp) {
 		_, _ = fmt.Fprintln(output, usage)
 		return 0
 	} else if err != nil {
@@ -34,27 +35,34 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 	}
 	defer func() { _ = runtime.Close() }()
 
+	if runtime.session != nil {
+		if err := runtime.session.run(ctx, gateway); err != nil && ctx.Err() == nil {
+			_, _ = fmt.Fprintln(output, "agent session failed")
+			return 2
+		}
+		return 0
+	}
 	log.WaitForShutdown(ctx, output, "agent")
 	return 0
 }
 
-func validateConfiguration(args []string) error {
+func gatewayAddress(args []string) (string, error) {
 	flags := flag.NewFlagSet("codename-agent", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	gateway := flags.String("gateway", "", "outbound gateway origin")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
-		return flag.ErrHelp
+		return "", flag.ErrHelp
 	} else if err != nil || flags.NArg() != 0 {
-		return errUsage
+		return "", errUsage
 	}
 
 	endpoint, err := url.ParseRequestURI(*gateway)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil ||
 		(endpoint.Path != "" && endpoint.Path != "/") || endpoint.ForceQuery || endpoint.RawQuery != "" ||
 		endpoint.Fragment != "" || strings.HasSuffix(endpoint.Host, ":") || !validPort(endpoint.Port()) {
-		return errUsage
+		return "", errUsage
 	}
-	return nil
+	return endpoint.String(), nil
 }
 
 func validPort(raw string) bool {

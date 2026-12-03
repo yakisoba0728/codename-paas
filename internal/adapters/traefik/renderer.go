@@ -35,6 +35,7 @@ type Options struct {
 	Target        runtime.TargetRef
 	Installation  runtime.ID
 	BackendProbe  BackendProbe
+	PublicProbe   Probe
 	EntryPoint    string
 	ReservedHosts []runtime.ApprovedHostname
 	ProbeTimeout  time.Duration
@@ -46,6 +47,7 @@ type Renderer struct {
 	root              *os.Root
 	entryPoint        string
 	probe             Probe
+	publicProbe       Probe
 	probeTimeout      time.Duration
 	reserved          map[runtime.ApprovedHostname]struct{}
 	owners            map[runtime.ApprovedHostname]runtime.ID
@@ -83,7 +85,7 @@ func New(ctx context.Context, directory string, probe Probe, options Options) (*
 		return nil, err
 	}
 	renderer := &Renderer{
-		root: root, target: options.Target, installation: options.Installation, entryPoint: options.EntryPoint, probe: probe, probeTimeout: options.ProbeTimeout, reserved: reserved,
+		root: root, target: options.Target, installation: options.Installation, entryPoint: options.EntryPoint, probe: probe, publicProbe: options.PublicProbe, probeTimeout: options.ProbeTimeout, reserved: reserved,
 		owners: make(map[runtime.ApprovedHostname]runtime.ID),
 	}
 	renderer.backendProbe = options.BackendProbe
@@ -106,6 +108,45 @@ func (r *Renderer) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.root.Close()
+}
+
+// ApplySigned uses the renderer's durable publication record as the compare
+// value for a verified action received by the edge.
+func (r *Renderer) ApplySigned(ctx context.Context, envelope runtime.VerifiedEnvelope) (runtime.RouteReceipt, error) {
+	action, ok := envelope.Action().(routeAction)
+	if !ok || envelope.Action().Kind() != work.ActionApplyRoute || envelope.Target() != r.target ||
+		envelope.Key().InstallationID != r.installation {
+		return runtime.RouteReceipt{}, ErrRoute
+	}
+	intent := action.RouteIntent()
+	r.mu.Lock()
+	known, err := r.known(intent.Resource)
+	r.mu.Unlock()
+	if err != nil {
+		return runtime.RouteReceipt{}, err
+	}
+	prepared, err := r.Prepare(ctx, runtime.LastKnownRoute(known.Handle), intent)
+	if err != nil {
+		return runtime.RouteReceipt{}, err
+	}
+	receipt, err := r.Apply(ctx, envelope, prepared)
+	if err != nil || r.publicProbe == nil {
+		return receipt, err
+	}
+	revision, err := routeRevision(intent)
+	if err != nil {
+		return receipt, err
+	}
+	receipt.PublicReadyAt = r.publicReadyAt(ctx, intent.Hostname, revision)
+	return receipt, nil
+}
+
+func (r *Renderer) publicReadyAt(ctx context.Context, host runtime.ApprovedHostname, revision string) time.Time {
+	response, err := r.publicProbe(ctx, host)
+	if err != nil || response.Revision != revision || response.StatusCode < 200 || response.StatusCode >= 500 {
+		return time.Time{}
+	}
+	return time.Now().UTC()
 }
 
 func (r *Renderer) Prepare(ctx context.Context, last runtime.LastKnownRoute, intent runtime.RouteIntent) (runtime.PreparedRoute, error) {
@@ -308,6 +349,9 @@ func (r *Renderer) Observe(ctx context.Context, ref runtime.ResourceRef) (runtim
 		})
 	}
 	observation.ReadyAt, err = r.waitForRoute(ctx, known.Hostname, known.Revision)
+	if err == nil && r.publicProbe != nil {
+		observation.ReadyAt = r.publicReadyAt(ctx, known.Hostname, known.Revision)
+	}
 	return observation, err
 }
 

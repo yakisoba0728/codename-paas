@@ -1,0 +1,105 @@
+package rest
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/codename-dev/codename/internal/cp/rest/middleware"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
+)
+
+type clusterVerifierFunc func(context.Context, runtime.TargetRef) (runtime.CapabilitySet, error)
+
+func (verify clusterVerifierFunc) VerifyCluster(ctx context.Context, target runtime.TargetRef) (runtime.CapabilitySet, error) {
+	return verify(ctx, target)
+}
+
+func TestVerifyClusterHTTPContract(t *testing.T) {
+	org, cluster := work.ID{1}, work.ID{2}
+	subject, err := model.NewSubject(model.SubjectID(work.ID{3}), model.SubjectHuman)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := server.GetSpec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	operations, err := catalog(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []clusterCase{
+		{name: "verified", status: 200},
+		{name: "verification failed", status: 422, verifyErr: errcode.RUN002},
+		{name: "unverified capabilities", status: 422, diagnostic: true},
+		{name: "incorrect resolution", status: 404, wrongTarget: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkClusterContract(t, operations, subject, org, cluster, tc)
+		})
+	}
+}
+
+type clusterCase struct {
+	name                    string
+	status                  int
+	verifyErr               error
+	diagnostic, wrongTarget bool
+}
+
+func checkClusterContract(t *testing.T, operations map[routeKey]operation, subject ports.Principal, org, cluster work.ID, tc clusterCase) {
+	target := runtime.TargetRef{Kind: work.RuntimeKubernetes, TargetID: cluster, AgentID: work.ID{4}}
+	if tc.wrongTarget {
+		target.TargetID = work.ID{9}
+	}
+	calls := 0
+	service := &strictServer{deps: Dependencies{
+		Authorize: func(_ context.Context, auth Authorization) (ports.Principal, error) {
+			if auth.Operation != "verifyCluster" || auth.Policy != "inventory:read" || auth.OrganizationID != org.String() {
+				t.Fatalf("request authorization: %+v", auth.Operation)
+			}
+			return subject, nil
+		},
+		ResolveCluster: func(_ context.Context, principal ports.Principal, gotOrg, gotCluster work.ID) (runtime.ClusterVerifier, runtime.TargetRef, error) {
+			if !principal.Valid() || gotOrg != org || gotCluster != cluster {
+				t.Fatal("resolver invoked without the authorized tenant and cluster")
+			}
+			return clusterVerifierFunc(func(_ context.Context, got runtime.TargetRef) (runtime.CapabilitySet, error) {
+				calls++
+				if got != target {
+					t.Fatalf("verifier target = %+v", got)
+				}
+				var caps runtime.CapabilitySet
+				if tc.diagnostic {
+					caps.Diagnostics = runtime.Diagnostics{{Code: "unverified", Field: "admission"}}
+				}
+				return caps, tc.verifyErr
+			}), target, nil
+		},
+	}}
+	router, err := register(service, service.authorize(management), management, middleware.UnixOrigin(), operations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+		"/api/v1/organizations/"+org.String()+"/clusters/"+cluster.String()+"/verify", strings.NewReader("{}"))
+	request.Host = "unix.invalid"
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer fixture-session")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != tc.status || (tc.status == 422 && !strings.Contains(response.Body.String(), "E-RUN-002")) {
+		t.Fatalf("got %d %s, want HTTP %d", response.Code, response.Body, tc.status)
+	}
+	if (calls == 0) != tc.wrongTarget {
+		t.Fatalf("VerifyCluster calls = %d", calls)
+	}
+}

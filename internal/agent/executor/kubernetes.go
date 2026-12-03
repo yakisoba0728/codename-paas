@@ -19,31 +19,16 @@ type KubernetesRevisionBinder struct {
 }
 
 func (b KubernetesRevisionBinder) Bind(ctx context.Context, wire *workcodec.SignedEnvelope) (runtime.VerifiedEnvelope, error) {
-	if b.Verify == nil || b.Target.Kind != work.RuntimeKubernetes || b.Namespace == "" ||
-		b.Installation == (work.ID{}) || workcodec.CheckEnvelopeDigests(wire) != nil {
+	if b.Target.Kind != work.RuntimeKubernetes || b.Namespace == "" {
 		return runtime.VerifiedEnvelope{}, workcodec.ErrWorkDenied
 	}
-	if wire.TargetKind != workcodec.ClusterTarget || wire.Role != workcodec.ClusterConnector ||
-		wire.InstallationId != b.Installation.String() || wire.AgentId != b.Target.AgentID.String() ||
-		wire.TargetId != b.Target.TargetID.String() {
-		return runtime.VerifiedEnvelope{}, workcodec.ErrWorkDenied
-	}
-	payload, err := workcodec.SigningInput(wire)
-	if err != nil || b.Verify(ctx, wire.KeyId, payload, wire.Signature) != nil {
-		return runtime.VerifiedEnvelope{}, workcodec.ErrWorkDenied
+	key, err := verifyRuntimeWork(ctx, wire, b.Target, b.Installation, workcodec.ClusterTarget, workcodec.ClusterConnector, b.Verify)
+	if err != nil {
+		return runtime.VerifiedEnvelope{}, err
 	}
 	action, err := b.revision(wire)
 	if err != nil {
 		return runtime.VerifiedEnvelope{}, workcodec.ErrWorkDenied
-	}
-	organization, orgErr := work.ParseID(wire.OrgId)
-	operation, opErr := work.ParseID(wire.OperationId)
-	if orgErr != nil || opErr != nil {
-		return runtime.VerifiedEnvelope{}, workcodec.ErrWorkDenied
-	}
-	key := work.WorkKey{
-		InstallationID: b.Installation, OrganizationID: organization, OperationID: operation,
-		Step: work.StepNumber(wire.Step), TargetID: b.Target.TargetID,
 	}
 	return runtime.BindVerifiedEnvelope(key, b.Target, action, work.Digest(wire.WorkDigest))
 }

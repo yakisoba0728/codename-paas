@@ -1,0 +1,151 @@
+package bootstrap
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
+	"os"
+	"path/filepath"
+
+	"github.com/codename-dev/codename/internal/agent/executor"
+	"github.com/codename-dev/codename/internal/agent/journal"
+	"github.com/codename-dev/codename/internal/agent/session"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/workcodec"
+)
+
+// The runtime registration points to the credentials and trust pins provisioned
+// for this agent. The session verifies the CP checkpoint before accepting work.
+type runtimeSessionConfig struct {
+	Organization         work.ID `json:"organizationId"`
+	EnrollmentGeneration uint64  `json:"enrollmentGeneration"`
+	TrustGeneration      uint64  `json:"trustGeneration"`
+	CertificateFile      string  `json:"certificateFile"`
+	KeyFile              string  `json:"keyFile"`
+	RootFile             string  `json:"rootFile"`
+	RootFingerprint      string  `json:"rootFingerprint"`
+	CPKeyID              string  `json:"cpKeyId"`
+	CPPublicKey          string  `json:"cpPublicKey"`
+	KeyID                string  `json:"keyId"`
+	Version              string  `json:"version"`
+}
+
+func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, components RuntimeComponents) (RuntimeComponents, error) {
+	if components.Executor == nil || !filepath.IsAbs(config.JournalPath) || s.Organization == (work.ID{}) ||
+		s.EnrollmentGeneration == 0 || s.TrustGeneration == 0 ||
+		s.CPKeyID == "" || s.KeyID == "" || s.Version == "" {
+		return components, errcode.AGENT001
+	}
+	pins, err := s.loadPins()
+	if err != nil {
+		return components, err
+	}
+	runner := session.Session{
+		Identity: &workcodec.Hello{
+			InstallationId: config.Installation.String(), OrgId: s.Organization.String(),
+			AgentId: config.Target.AgentID.String(), TargetId: config.Target.TargetID.String(),
+			EnrollmentGeneration: s.EnrollmentGeneration, TrustGeneration: s.TrustGeneration,
+		},
+		Compatibility: workcodec.Compatibility{Version: s.Version, Protocol: 1, MinProtocol: 1, JournalSchema: 1},
+		KeyID:         s.KeyID, Sign: pins.sign, Verify: pins.verify,
+	}
+	bind, action := sessionAction(config, runner.Identity, pins.verify)
+	if bind == nil {
+		return components, errcode.RUN001
+	}
+	local, err := journal.Open(ctx, config.JournalPath, config.Target.AgentID.String())
+	if err != nil {
+		return components, errcode.AGENT002
+	}
+	components.Journal = local
+	runner.Journal = local
+	runner.Executor = executor.Executor{Journal: local, Bind: bind, Runtime: components.Executor}
+	runner.Actions = map[work.ActionKind]workcodec.ActionRequirement{action: {Version: "0.1.0"}}
+	components.session = &configuredSession{runner: runner, pins: pins}
+	return components, nil
+}
+
+type configuredSession struct {
+	runner session.Session
+	pins   sessionPins
+}
+
+func (s *configuredSession) run(ctx context.Context, gateway string) error {
+	client, err := agentwire.NewClient(gateway, s.pins.root, s.pins.fingerprint, s.pins.identity)
+	if err != nil {
+		return err
+	}
+	defer client.CloseIdleConnections()
+	s.runner.Client = client
+	return s.runner.Run(ctx)
+}
+
+func sessionAction(config RuntimeConfig, hello *workcodec.Hello, verify session.Verify) (executor.Bind, work.ActionKind) {
+	switch {
+	case config.Role == work.RoleEdge && config.Edge != nil && len(config.Edge.Peers) != 0:
+		hello.TargetKind, hello.Roles = workcodec.ServerTarget, []workcodec.AgentRole{workcodec.EdgeRole}
+		return (executor.EdgeRouteBinder{
+			Target: config.Target, Installation: config.Installation, Peers: config.Edge.Peers, Verify: verify,
+		}).Bind, work.ActionApplyRoute
+	case config.Role == work.RoleClusterConnector && config.Kubernetes != nil:
+		hello.TargetKind, hello.Roles = workcodec.ClusterTarget, []workcodec.AgentRole{workcodec.ClusterConnector}
+		return (executor.KubernetesRevisionBinder{
+			Target: config.Target, Installation: config.Installation, Namespace: config.Kubernetes.Routing.Namespace, Verify: verify,
+		}).Bind, work.ActionEnsureRevision
+	}
+	return nil, 0
+}
+
+type sessionPins struct {
+	root        *x509.Certificate
+	fingerprint [32]byte
+	identity    tls.Certificate
+	sign        func(context.Context, []byte) ([]byte, error)
+	verify      session.Verify
+}
+
+func (s runtimeSessionConfig) loadPins() (sessionPins, error) {
+	if !filepath.IsAbs(s.CertificateFile) || !filepath.IsAbs(s.KeyFile) || !filepath.IsAbs(s.RootFile) {
+		return sessionPins{}, errcode.AGENT001
+	}
+	pin, pinErr := hex.DecodeString(s.RootFingerprint)
+	cpKey, keyErr := hex.DecodeString(s.CPPublicKey)
+	if pinErr != nil || keyErr != nil || len(pin) != 32 || len(cpKey) != ed25519.PublicKeySize {
+		return sessionPins{}, errcode.AGENT001
+	}
+	pemRoot, err := os.ReadFile(s.RootFile)
+	if err != nil {
+		return sessionPins{}, errcode.AGENT001
+	}
+	certificate, _ := pem.Decode(pemRoot)
+	if certificate == nil || certificate.Type != "CERTIFICATE" {
+		return sessionPins{}, errcode.AGENT001
+	}
+	root, err := x509.ParseCertificate(certificate.Bytes)
+	if err != nil {
+		return sessionPins{}, errcode.AGENT001
+	}
+	identity, err := tls.LoadX509KeyPair(s.CertificateFile, s.KeyFile)
+	if err != nil {
+		return sessionPins{}, errcode.AGENT001
+	}
+	key, ok := identity.PrivateKey.(ed25519.PrivateKey)
+	if !ok {
+		return sessionPins{}, errcode.AGENT001
+	}
+	return sessionPins{
+		root: root, fingerprint: [32]byte(pin), identity: identity,
+		sign: func(_ context.Context, message []byte) ([]byte, error) { return ed25519.Sign(key, message), nil },
+		verify: func(_ context.Context, keyID string, message, signature []byte) error {
+			if keyID != s.CPKeyID || !ed25519.Verify(cpKey, message, signature) {
+				return workcodec.ErrWorkDenied
+			}
+			return nil
+		},
+	}, nil
+}

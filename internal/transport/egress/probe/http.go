@@ -89,8 +89,13 @@ const ServiceRevisionHeader = "X-Codename-Service-Revision"
 // PublicHTTPSRevision reads the service's revision from the same validated
 // TLS response as its HTTP status. A missing or duplicate header has no proof.
 func PublicHTTPSRevision(ctx context.Context, host, path string) (int, string, error) {
+	return PublicHTTPSHeader(ctx, host, path, ServiceRevisionHeader)
+}
+
+// PublicHTTPSHeader reads a single named response header after TLS validation.
+func PublicHTTPSHeader(ctx context.Context, host, path, name string) (int, string, error) {
 	resolver := &net.Resolver{PreferGo: true, StrictErrors: true}
-	return publicHTTPSRevision(ctx, host, path, resolver.LookupNetIP, (&net.Dialer{Timeout: 2 * time.Second}).DialContext)
+	return publicHTTPSHeader(ctx, host, path, name, resolver.LookupNetIP, (&net.Dialer{Timeout: 2 * time.Second}).DialContext)
 }
 
 func PublicHTTPS(ctx context.Context, host, path string) (int, error) {
@@ -100,11 +105,11 @@ func PublicHTTPS(ctx context.Context, host, path string) (int, error) {
 }
 
 func publicHTTPS(ctx context.Context, host, path string, lookup func(context.Context, string, string) ([]netip.Addr, error), networkDial Dial) (int, error) {
-	status, _, err := publicHTTPSRevision(ctx, host, path, lookup, networkDial)
+	status, _, err := publicHTTPSHeader(ctx, host, path, "", lookup, networkDial)
 	return status, err
 }
 
-func publicHTTPSRevision(ctx context.Context, host, path string, lookup func(context.Context, string, string) ([]netip.Addr, error), networkDial Dial) (int, string, error) {
+func publicHTTPSHeader(ctx context.Context, host, path, name string, lookup func(context.Context, string, string) ([]netip.Addr, error), networkDial Dial) (int, string, error) {
 	if !validate.ApplicationHostname(host) || !validate.HTTPProbePath(path) {
 		return 0, "", ErrDestination
 	}
@@ -124,7 +129,7 @@ func publicHTTPSRevision(ctx context.Context, host, path string, lookup func(con
 		return 0, "", err
 	}
 	var revision string
-	if values := response.Header.Values(ServiceRevisionHeader); len(values) == 1 {
+	if values := response.Header.Values(name); len(values) == 1 {
 		revision = values[0]
 	}
 	return response.StatusCode, revision, response.Body.Close()

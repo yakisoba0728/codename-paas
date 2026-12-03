@@ -165,8 +165,9 @@ type PreparedRoute struct {
 }
 
 type RouteReceipt struct {
-	Resource  ResourceRef
-	AppliedAt time.Time
+	Resource      ResourceRef
+	AppliedAt     time.Time
+	PublicReadyAt time.Time
 }
 
 type RouteObservation struct {

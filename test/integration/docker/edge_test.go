@@ -6,6 +6,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -18,10 +20,13 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/traefik"
+	nodeexec "github.com/codename-dev/codename/internal/agent/executor"
+	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/workcodec"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
@@ -30,11 +35,7 @@ import (
 
 const edgeImage = "docker.io/library/traefik:v3.8.0@sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17"
 
-type edgeRoute struct{ intent runtime.RouteIntent }
-
-func (a edgeRoute) Kind() work.ActionKind            { return work.ActionApplyRoute }
-func (a edgeRoute) Resource() work.ResourceRef       { return a.intent.Resource }
-func (a edgeRoute) RouteIntent() runtime.RouteIntent { return a.intent }
+var installationID = work.ID{1}
 
 // E2E-05, CH-07. The lab relay represents a private node-to-edge uplink.
 func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, digest work.Digest) {
@@ -120,10 +121,25 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 		}
 		return traefik.ProbeResponse{StatusCode: response.StatusCode, Revision: response.Header.Get(traefik.RevisionHeader)}, nil
 	}
-	renderer := must(traefik.New(ctx, root, request, traefik.Options{EntryPoint: "web"}))
+	target := nodes[0].target
+	wrongPublicRevision := false
+	public := func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
+		response, err := request(ctx, host)
+		if wrongPublicRevision {
+			response.Revision = "mismatch"
+		}
+		return response, err
+	}
+	renderer := must(traefik.New(ctx, root, request, traefik.Options{EntryPoint: "web", Target: target, Installation: installationID, PublicProbe: public}))
 	t.Cleanup(func() { check(t, renderer.Close()) })
-	prepared := must(renderer.Prepare(ctx, runtime.LastKnownRoute{}, intent))
-	must(renderer.Apply(ctx, bind(nodes[0].target, edgeRoute{intent}), prepared))
+	signed := signedEdgeRoute(t, target, intent)
+	if receipt := must(renderer.ApplySigned(ctx, signed)); receipt.PublicReadyAt.IsZero() {
+		t.Fatal("signed route has no matching revision evidence")
+	}
+	wrongPublicRevision = true
+	if receipt := must(renderer.ApplySigned(ctx, signed)); !receipt.PublicReadyAt.IsZero() {
+		t.Fatal("different public revision marked ready")
+	}
 	path := filepath.Join(root, "dynamic", "route-"+intent.Resource.ID.String()+".yml")
 	second := net.JoinHostPort(intent.Backends[1].Host, strconv.Itoa(int(intent.Backends[1].Port)))
 	waitEdgeMembership(t, ctx, path, second, true, 15*time.Second)
@@ -217,4 +233,52 @@ func startLabRelay(t *testing.T, n node, lab testkit.DinDNode, input runtime.Res
 		t.Fatalf("사설 릴레이 포트 바인딩: %v", bindings)
 	}
 	return runtime.ApprovedEndpoint{Host: ip, Port: must(validate.Port(bindings[0].HostPort))}
+}
+
+func signedEdgeRoute(t *testing.T, target runtime.TargetRef, intent runtime.RouteIntent) runtime.VerifiedEnvelope {
+	t.Helper()
+	public, private, err := ed25519.GenerateKey(nil)
+	check(t, err)
+	binder := nodeexec.EdgeRouteBinder{
+		Target: target, Installation: installationID,
+		Verify: func(_ context.Context, keyID string, message, signature []byte) error {
+			if keyID != "fixture" || !ed25519.Verify(public, message, signature) {
+				return workcodec.ErrWorkDenied
+			}
+			return nil
+		},
+	}
+	route := &agentv1.ApplyRoute{RouteId: intent.Resource.ID.String(), Host: string(intent.Hostname), Profile: workcodec.EdgeProfile}
+	for i, endpoint := range intent.Backends {
+		binder.Peers = append(binder.Peers, netip.AddrPortFrom(must(netip.ParseAddr(endpoint.Host)), endpoint.Port))
+		route.Backends = append(route.Backends, &agentv1.BackendEndpoint{
+			Uid: (work.ID{byte(i + 1)}).String(), PrivateAddress: endpoint.Host, Port: uint32(endpoint.Port),
+		})
+	}
+	wire := &workcodec.SignedEnvelope{
+		InstallationId: installationID.String(), OrgId: work.ID{5}.String(),
+		AgentId: target.AgentID.String(), TargetId: target.TargetID.String(),
+		TargetKind: workcodec.ServerTarget, Role: workcodec.EdgeRole, OperationId: work.ID{6}.String(),
+		ResourceId: intent.Resource.ID.String(), ResourceGeneration: uint64(intent.Resource.Generation),
+		ResourceFence: uint64(intent.Resource.Fence), SigningFormat: 1, KeyId: "fixture",
+		Scope: agentv1.WorkScope_WORK_SCOPE_ORGANIZATION, Action: agentv1.Action_ACTION_APPLY_ROUTE,
+		Input: &agentv1.WorkInput{Action: &agentv1.WorkInput_ApplyRoute{ApplyRoute: route}},
+	}
+	inputDigest := must(workcodec.InputDigest(wire.Input))
+	wire.InputDigest = inputDigest[:]
+	digest := must(workcodec.WorkDigest(wire))
+	wire.WorkDigest = digest[:]
+	wire.Signature = ed25519.Sign(private, must(workcodec.SigningInput(wire)))
+
+	denied := binder
+	denied.Peers = denied.Peers[:1]
+	if _, err := denied.Bind(t.Context(), wire); !errors.Is(err, workcodec.ErrWorkDenied) {
+		t.Fatal("approved signature bypassed the peer allowlist")
+	}
+	invalid := workcodec.Clone(wire)
+	invalid.Signature[0] ^= 1
+	if _, err := binder.Bind(t.Context(), invalid); !errors.Is(err, workcodec.ErrWorkDenied) {
+		t.Fatal("invalid signature passed the edge binder")
+	}
+	return must(binder.Bind(t.Context(), wire))
 }
