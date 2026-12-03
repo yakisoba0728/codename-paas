@@ -123,12 +123,19 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 	if err != nil {
 		return err
 	}
+	var buildSource []byte
+	if plan.Action == deploy.Action {
+		buildSource, err = encodeRunBuildSource(r.stagedReview.Intent.Source)
+		if err != nil {
+			return err
+		}
+	}
 	planID := postgresID(work.ID(plan.ID))
 	err = r.queries.InsertChangePlan(ctx, sqlgen.InsertChangePlanParams{
 		OrgID: r.org(), ID: planID, ProjectID: postgresID(plan.Scope.ProjectID), EnvironmentID: postgresID(plan.Scope.EnvironmentID),
 		ActorID: postgresID(work.ID(plan.Subject)), ActorKind: actor, Action: string(plan.Action), SubjectKind: kindName, SanitizedDiff: diff, Impact: impact,
 		SubjectID: postgresID(meta.Resource.Resource.ID), InputDigest: inputDigest[:], DiffDigest: meta.DiffDigest[:],
-		PlanDigest: plan.Digest[:], TypedInput: meta.Input, BaseGeneration: signedStepGeneration(uint64(plan.BaseGeneration)),
+		PlanDigest: plan.Digest[:], TypedInput: meta.Input, RunbuildSource: buildSource, BaseGeneration: signedStepGeneration(uint64(plan.BaseGeneration)),
 		BasePolicyGeneration: signedStepGeneration(uint64(meta.PolicyGeneration)), TrustGeneration: signedStepGeneration(uint64(meta.TrustGeneration)),
 		RiskLevel: sqlgen.Risk(plan.Risk), Irreversible: plan.Irreversible, ChangeCount: int32(meta.ChangeCount),
 		Phase: sqlgen.PlanPhase(plan.Phase), ExpiresAt: timestamp(plan.ExpiresAt), ResourceFence: signedStepGeneration(uint64(meta.Resource.Resource.Fence)),

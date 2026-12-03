@@ -55,14 +55,16 @@ func TestBuilderSignerEvidenceReadsUseRestrictedGrants(t *testing.T) {
 		}
 		return nil
 	}))
-	var signerRead, workerWrite, signerInsert bool
+	var signerRead, signerDisplayRead, workerWrite, signerInsert bool
 	require(t, admin.QueryRow(ctx, `
-SELECT has_column_privilege('codename_signer','codename.change_plans','sanitized_diff','SELECT'),
-       has_column_privilege('codename_worker','codename.change_plans','sanitized_diff','UPDATE')
+SELECT has_column_privilege('codename_signer','codename.change_plans','runbuild_source','SELECT'),
+       has_column_privilege('codename_signer','codename.change_plans','sanitized_diff','SELECT'),
+       has_column_privilege('codename_worker','codename.change_plans','runbuild_source','UPDATE')
+       OR has_column_privilege('codename_worker','codename.change_plans','runbuild_source','INSERT')
        OR has_column_privilege('codename_worker','codename.builder_terminal_receipts','phase','INSERT'),
        has_column_privilege('codename_signer','codename.builder_terminal_receipts','phase','INSERT')
-`).Scan(&signerRead, &workerWrite, &signerInsert))
-	if !signerRead || workerWrite || !signerInsert {
+`).Scan(&signerRead, &signerDisplayRead, &workerWrite, &signerInsert))
+	if !signerRead || signerDisplayRead || workerWrite || !signerInsert {
 		t.Fatal("API 승인과 검증 영수증 권한이 올바르지 않습니다")
 	}
 }

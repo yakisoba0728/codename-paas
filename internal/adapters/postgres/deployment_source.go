@@ -18,6 +18,14 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+// encodeRunBuildSource stores the API-approved source separately from the display diff.
+func encodeRunBuildSource(source *ports.DeploymentSource) ([]byte, error) {
+	if source == nil || source.Git == nil {
+		return nil, nil
+	}
+	return json.Marshal(source)
+}
+
 func sameDeploymentSource(a, b *ports.DeploymentSource) bool {
 	return reflect.DeepEqual(a, b)
 }

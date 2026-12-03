@@ -336,8 +336,8 @@ func (q *Queries) InsertApprovalSlot(ctx context.Context, arg InsertApprovalSlot
 const insertChangePlan = `-- name: InsertChangePlan :exec
 INSERT INTO change_plans (org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,
    input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,
-   trust_generation,risk_level,impact,irreversible,change_count,phase,expires_at,resource_fence,subject_name)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$24::jsonb,$14,$15,$16,$17,$25::text,$18,$19,$20,$21,$22,$23)
+   trust_generation,risk_level,impact,irreversible,change_count,phase,expires_at,resource_fence,subject_name,runbuild_source)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$24::jsonb,$14,$15,$16,$17,$25::text,$18,$19,$20,$21,$22,$23,$26::jsonb)
 `
 
 type InsertChangePlanParams struct {
@@ -366,6 +366,7 @@ type InsertChangePlanParams struct {
 	SubjectName          interface{}
 	SanitizedDiff        []byte
 	Impact               string
+	RunbuildSource       []byte
 }
 
 func (q *Queries) InsertChangePlan(ctx context.Context, arg InsertChangePlanParams) error {
@@ -395,6 +396,7 @@ func (q *Queries) InsertChangePlan(ctx context.Context, arg InsertChangePlanPara
 		arg.SubjectName,
 		arg.SanitizedDiff,
 		arg.Impact,
+		arg.RunbuildSource,
 	)
 	return err
 }
