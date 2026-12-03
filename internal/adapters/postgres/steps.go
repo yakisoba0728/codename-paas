@@ -234,7 +234,11 @@ func (store *Store) acquireStep(ctx context.Context, q *sqlgen.Queries, key port
 	if err != nil {
 		return ports.LeaseFence{}, err
 	}
-	return store.acquireLockedStep(ctx, q, key, step)
+	fence, err := store.acquireLockedStep(ctx, q, key, step)
+	if err != nil || state.Phase != sqlgen.OperationPhaseRetryWait || state.FailureClass.String != model.FailureExecutorUnavailable {
+		return fence, err
+	}
+	return fence, settleStep(ctx, q, key, sqlgen.OperationPhaseQueued, "")
 }
 
 func (store *Store) acquireLockedStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, step sqlgen.LockStepRow) (ports.LeaseFence, error) {

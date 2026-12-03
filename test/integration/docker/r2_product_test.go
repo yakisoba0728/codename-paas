@@ -185,9 +185,10 @@ func r2Setup(t *testing.T, ctx context.Context, root string, image work.Digest) 
 		if !ok {
 			t.Fatalf("migration has no Down boundary: %s", path)
 		}
-		for _, statement := range testkit.PostgresMigrationStatements(up) {
-			_, err := pool.Exec(ctx, statement)
-			check(t, err)
+		for _, batch := range testkit.PostgresMigrationStatements(up) {
+			if _, err := pool.Exec(ctx, batch); err != nil {
+				t.Fatalf("%s: %v", filepath.Base(path), err)
+			}
 		}
 	}
 	check(t, queue.Migrate(ctx, pool))
