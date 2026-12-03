@@ -53,22 +53,6 @@ func (q *Queries) AcquireStep(ctx context.Context, arg AcquireStepParams) (Acqui
 	return i, err
 }
 
-const clearRouteExecutorWait = `-- name: ClearRouteExecutorWait :exec
-UPDATE routes SET pending_operation_id=NULL, pending_change=NULL, pending_exposure_mode=NULL,
-    pending_tunnel_id=NULL, pending_account_id=NULL, updated_at=statement_timestamp()
-WHERE org_id=$1 AND pending_operation_id=$2
-`
-
-type ClearRouteExecutorWaitParams struct {
-	OrgID       pgtype.UUID
-	OperationID pgtype.UUID
-}
-
-func (q *Queries) ClearRouteExecutorWait(ctx context.Context, arg ClearRouteExecutorWaitParams) error {
-	_, err := q.db.Exec(ctx, clearRouteExecutorWait, arg.OrgID, arg.OperationID)
-	return err
-}
-
 const executorWaitRouteInFlight = `-- name: ExecutorWaitRouteInFlight :one
 SELECT EXISTS (
     SELECT FROM routes r WHERE r.org_id=$1 AND r.pending_operation_id=$2 AND (

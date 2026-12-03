@@ -7,6 +7,7 @@ import (
 	"math"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -61,6 +62,37 @@ func (store *Store) FinalizeRoute(ctx context.Context, installation work.ID, ref
 	}
 	return store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		return finalizeRouteTx(ctx, tx, installation, ref)
+	})
+}
+
+const routeWaitReleased = "route.wait-released"
+
+// ReleaseRouteWait drops the approval binding of a route change whose operation
+// failed before any executor took it. The API decides from the operation and
+// step rows it can read; the worker only asks.
+func (store *Store) ReleaseRouteWait(ctx context.Context, installation, organization work.ID, operation ports.OperationID) error {
+	if store.role != API || installation == (work.ID{}) || organization == (work.ID{}) || operation == (ports.OperationID{}) {
+		return errcode.ROUTE002
+	}
+	return store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		org, op := postgresID(organization), postgresID(work.ID(operation))
+		if err := sqlgen.New(tx).BindWorkerScope(ctx, sqlgen.BindWorkerScopeParams{OrgID: org, InstallationID: postgresID(installation)}); err != nil {
+			return databaseError("could not bind route wait release", err)
+		}
+		_, err := tx.Exec(ctx, `WITH released AS (
+			UPDATE routes r SET pending_operation_id=NULL,pending_change=NULL,pending_exposure_mode=NULL,
+				pending_tunnel_id=NULL,pending_account_id=NULL,updated_at=statement_timestamp()
+			FROM operations o
+			WHERE (o.org_id,o.id)=(r.org_id,r.pending_operation_id) AND r.org_id=$1 AND o.id=$2
+			  AND o.phase='Failed' AND o.failure_class=$3
+			  AND NOT EXISTS (SELECT FROM operation_steps s WHERE (s.org_id,s.operation_id)=(o.org_id,o.id)
+			    AND (s.attempt>0 OR s.lease_holder IS NOT NULL OR s.completed_at IS NOT NULL))
+			RETURNING r.id,r.route_generation,o.actor_id)
+			INSERT INTO audit_events (org_id,public_id,operation_id,subject_actor,request_id,action,result,safe_fields)
+			SELECT $1,gen_random_uuid(),$2,actor_id,$2,$4,'allowed',
+				jsonb_build_object('routeId',id::text,'generation',route_generation::bigint) FROM released`,
+			org, op, model.FailureExecutorUnavailable, routeWaitReleased)
+		return databaseError("could not release unstarted route work", err)
 	})
 }
 

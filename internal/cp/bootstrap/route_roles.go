@@ -208,12 +208,16 @@ func openAPIRouteCompletion(ctx context.Context, store *postgres.Store, installa
 	if err != nil || endpoint == nil {
 		return nil, err
 	}
-	return cpipc.StartRouteCompletion(ctx, *endpoint, func(ctx context.Context, ref ports.RouteCompletion) error {
-		err := store.FinalizeRoute(ctx, installation, ref)
+	denied := func(err error) error {
 		if errors.Is(err, errcode.ROUTE002) {
 			return cpipc.ErrDenied
 		}
 		return err
+	}
+	return cpipc.StartRouteCompletion(ctx, *endpoint, func(ctx context.Context, ref ports.RouteCompletion) error {
+		return denied(store.FinalizeRoute(ctx, installation, ref))
+	}, func(ctx context.Context, ref ports.RouteWaitRelease) error {
+		return denied(store.ReleaseRouteWait(ctx, installation, ref.Organization, ref.Operation))
 	})
 }
 

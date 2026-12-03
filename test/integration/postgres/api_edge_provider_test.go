@@ -388,12 +388,7 @@ func (f *edgeProviderFixture) checkRoutePlans(t *testing.T) {
 		route.Status.PendingExposure != nil || route.Status.OwnershipChallenge != nil {
 		t.Fatal("staged route deletion missing from route status")
 	}
-	f.checkExecutorWait(t, deletionNotice)
-	var released server.Route
-	f.call(t, false, "GET", resource, f.token, nil, 200, &released)
-	if released.Status.PendingChange != nil || released.Status.PendingOperationRef != nil || released.Status.PendingExposure != nil {
-		t.Error("실행기 대기 소진 뒤 라우트의 대기 변경이 남았습니다")
-	}
+	f.checkRouteWaitRelease(t, resource, deletionNotice)
 	replacement := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 2}, 201)
 	replacementOp := f.apply(t, replacement, 202)
 	replacementNotice := f.notice(t, model.OperationID(replacementOp.Metadata.Uid))
@@ -414,10 +409,83 @@ func (f *edgeProviderFixture) checkInFlightRouteWait(t *testing.T, resource stri
 	if delay != 0 || f.operationState(t, notice.OperationID) != "Held/result-unknown" {
 		t.Fatal("실행 이력이 있는 라우트 작업이 확인 대기로 전환되지 않았습니다")
 	}
+	if f.routePending(t, resource) != operation {
+		t.Fatal("실행 이력이 있는 라우트의 대기 변경이 해제됐습니다")
+	}
+	// Even a worker that rewrites the operation as failed and unstarted cannot have
+	// the API drop the binding: the API reads the step history itself.
+	f.exec(t, `UPDATE codename.operations SET phase='Failed',reason=NULL,failure_class='platform_executor_unavailable',finished_at=now()
+		WHERE org_id=$1 AND id=$2`, org, operation.String())
+	require(t, f.apiStore.ReleaseRouteWait(f.ctx, f.install, notice.OrganizationID, notice.OperationID))
+	if f.routePending(t, resource) != operation || f.routeWaitAudits(t, operation) != 0 {
+		t.Fatal("단계 이력이 있는 연산의 라우트 대기 변경을 api가 해제했습니다")
+	}
+}
+
+func (f *edgeProviderFixture) routePending(t *testing.T, resource string) work.ID {
+	t.Helper()
 	var route server.Route
 	f.call(t, false, "GET", resource, f.token, nil, 200, &route)
-	if route.Status.PendingOperationRef == nil || *route.Status.PendingOperationRef != server.UID(operation) {
-		t.Fatal("실행 이력이 있는 라우트의 대기 변경이 해제됐습니다")
+	if route.Status.PendingOperationRef == nil {
+		if route.Status.PendingChange != nil || route.Status.PendingExposure != nil {
+			t.Fatal("대기 연산이 없는 라우트에 대기 변경이 남았습니다")
+		}
+		return work.ID{}
+	}
+	return work.ID(*route.Status.PendingOperationRef)
+}
+
+func (f *edgeProviderFixture) routeWaitAudits(t *testing.T, operation work.ID) int {
+	t.Helper()
+	var count int
+	require(t, f.admin.QueryRow(f.ctx, `SELECT count(*) FROM codename.audit_events
+		WHERE org_id=$1 AND operation_id=$2 AND action='route.wait-released' AND result='allowed'`,
+		f.org.String(), operation.String()).Scan(&count))
+	return count
+}
+
+// checkRouteWaitRelease covers RESTC-002: the worker cannot write the approval
+// binding, and only the API releases it after its own check of the operation.
+func (f *edgeProviderFixture) checkRouteWaitRelease(t *testing.T, resource string, notice ports.DispatchNotice) {
+	t.Helper()
+	operation := work.ID(notice.OperationID)
+	var writable bool
+	require(t, f.admin.QueryRow(f.ctx, `SELECT bool_or(has_column_privilege('codename_worker','codename.routes',c,'UPDATE'))
+		FROM unnest(ARRAY['pending_operation_id','pending_change','pending_exposure_mode','pending_tunnel_id','pending_account_id','updated_at']) c`).Scan(&writable))
+	if writable {
+		t.Fatal("worker가 api의 라우트 승인 결속 열을 쓸 수 있습니다")
+	}
+	release := func() {
+		t.Helper()
+		require(t, f.apiStore.ReleaseRouteWait(f.ctx, f.install, notice.OrganizationID, notice.OperationID))
+	}
+	release()
+	if f.routePending(t, resource) != operation {
+		t.Fatal("아직 실행할 수 있는 연산의 라우트 승인 결속을 api가 해제했습니다")
+	}
+	f.checkExecutorWait(t, notice)
+	if f.routePending(t, resource) != operation {
+		t.Fatal("worker의 대기 소진만으로 라우트의 승인 결속이 지워졌습니다")
+	}
+	other := newFixtureID(t)
+	require(t, f.apiStore.ReleaseRouteWait(f.ctx, f.install, notice.OrganizationID, model.OperationID(other)))
+	if f.routePending(t, resource) != operation {
+		t.Fatal("다른 연산의 해제 요청이 라우트의 승인 결속을 지웠습니다")
+	}
+	if err := f.worker.ReleaseRouteWait(f.ctx, f.install, notice.OrganizationID, notice.OperationID); !errors.Is(err, errcode.ROUTE002) {
+		t.Fatalf("worker 역할이 라우트 대기 해제를 실행했습니다: %v", err)
+	}
+	const classify = "UPDATE codename.operations SET failure_class=$3 WHERE org_id=$1 AND id=$2"
+	f.exec(t, classify, notice.OrganizationID.String(), operation.String(), model.FailureProviderUnavailable)
+	release()
+	f.exec(t, classify, notice.OrganizationID.String(), operation.String(), model.FailureExecutorUnavailable)
+	if f.routePending(t, resource) != operation {
+		t.Fatal("실행기 부재가 아닌 사유로 실패한 연산의 라우트 승인 결속을 api가 해제했습니다")
+	}
+	release()
+	release()
+	if f.routePending(t, resource) != (work.ID{}) || f.routeWaitAudits(t, operation) != 1 {
+		t.Fatal("시작하지 못하고 실패한 연산의 라우트 대기 변경을 api가 한 번 해제하고 감사하지 않았습니다")
 	}
 }
 

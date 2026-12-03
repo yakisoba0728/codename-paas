@@ -27,6 +27,12 @@ type RouteCompletion struct {
 	Trust        work.Generation
 }
 
+// RouteWaitRelease names an operation whose route change no executor took.
+type RouteWaitRelease struct {
+	Organization ID
+	Operation    OperationID
+}
+
 // RouteExecutionInput is written into immutable typed_input.routeExecution by the API.
 type RouteExecutionInput struct {
 	Generation     work.Generation `json:"generation"`

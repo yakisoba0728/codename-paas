@@ -426,9 +426,6 @@ func finishExecutorWait(ctx context.Context, q *sqlgen.Queries, key ports.StepKe
 	if inFlight {
 		return settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "result-unknown")
 	}
-	if err := q.ClearRouteExecutorWait(ctx, sqlgen.ClearRouteExecutorWaitParams{OrgID: org, OperationID: operation}); err != nil {
-		return databaseError("could not release pending route work", err)
-	}
 	return recordEdgeExecutionStatus(ctx, q, key, model.FailureExecutorUnavailable, 0)
 }
 

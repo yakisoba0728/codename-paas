@@ -83,11 +83,6 @@ SELECT EXISTS (
     )
 ) AS in_flight;
 
--- name: ClearRouteExecutorWait :exec
-UPDATE routes SET pending_operation_id=NULL, pending_change=NULL, pending_exposure_mode=NULL,
-    pending_tunnel_id=NULL, pending_account_id=NULL, updated_at=statement_timestamp()
-WHERE org_id=sqlc.arg(org_id) AND pending_operation_id=sqlc.arg(operation_id);
-
 -- name: RecordVerifiedReceipt :execrows
 INSERT INTO work_receipts (
     org_id, operation_id, step_no, work_digest, sequence_no, attempt, agent_id, target_id, phase,
