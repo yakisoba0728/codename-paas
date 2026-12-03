@@ -78,11 +78,19 @@ func TestEdgeRejectsNonLoopbackManagementAndProbe(t *testing.T) {
 		{Listener: "10.2.0.1:8000", TraefikAPI: "127.0.0.1:8080"},
 		{Listener: "127.0.0.1:8000", TraefikAPI: "10.2.0.1:8080"},
 	} {
-		edge.Directory = t.TempDir()
+		edge.Directory, edge.EntryPoint = t.TempDir(), "web"
 		config.Edge = &edge
 		if _, err := config.openEdge(t.Context()); !errors.Is(err, errcode.RUN002) {
 			t.Fatalf("invalid loopback edge was allowed: %+v %v", edge, err)
 		}
+	}
+	config.Edge = &EdgeRuntimeConfig{Directory: t.TempDir(), EntryPoint: "web", Listener: "127.0.0.1:8000", TraefikAPI: "127.0.0.1:8080"}
+	valid, err := config.openEdge(t.Context())
+	if err != nil {
+		t.Fatalf("valid local edge fixture: %v", err)
+	}
+	if err := valid.Close(); err != nil {
+		t.Fatal(err)
 	}
 	config.Edge = &EdgeRuntimeConfig{PeerRanges: []runtime.EdgePeerRange{{Address: netip.MustParseAddr("10.2.0.1"), First: 33000, Last: 34000}}}
 	hello := new(workcodec.Hello)
