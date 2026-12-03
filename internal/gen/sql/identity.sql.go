@@ -131,7 +131,8 @@ func (q *Queries) ConsumeBootstrapToken(ctx context.Context, arg ConsumeBootstra
 }
 
 const consumeIdentityChallenge = `-- name: ConsumeIdentityChallenge :execrows
-UPDATE mfa_challenges SET consumed_at = now()
+UPDATE mfa_challenges SET consumed_at = now(),
+    pending_ciphertext = CASE WHEN purpose = 'setup' THEN ''::bytea ELSE NULL END
 WHERE installation_id = $1 AND id = $2 AND consumed_at IS NULL
 `
 
@@ -780,22 +781,6 @@ func (q *Queries) OwnerOrganization(ctx context.Context, installationID pgtype.U
 	var org_id pgtype.UUID
 	err := row.Scan(&org_id)
 	return org_id, err
-}
-
-const readOrganizationMembership = `-- name: ReadOrganizationMembership :one
-SELECT role FROM memberships WHERE org_id = $1 AND user_id = $2 AND revoked_at IS NULL
-`
-
-type ReadOrganizationMembershipParams struct {
-	OrgID  pgtype.UUID
-	UserID pgtype.UUID
-}
-
-func (q *Queries) ReadOrganizationMembership(ctx context.Context, arg ReadOrganizationMembershipParams) (string, error) {
-	row := q.db.QueryRow(ctx, readOrganizationMembership, arg.OrgID, arg.UserID)
-	var role string
-	err := row.Scan(&role)
-	return role, err
 }
 
 const revokeBootstrapTokens = `-- name: RevokeBootstrapTokens :exec

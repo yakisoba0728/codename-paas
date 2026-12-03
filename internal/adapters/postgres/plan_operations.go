@@ -74,7 +74,7 @@ func (tx *tenantTx) InsertAuthorized(ctx context.Context, input ports.Authorized
 func (tx *tenantTx) managedAuthority(ctx context.Context, subject model.Subject) (user, session, token pgtype.UUID, err error) {
 	switch subject.Kind() {
 	case model.SubjectHuman:
-		current := planSession(ctx)
+		current := boundHumanSession(ctx)
 		if current.Subject != subject.ID() || current.ID == (work.ID{}) {
 			err = errcode.AUTH001
 			return

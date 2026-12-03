@@ -15,18 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-type planSessionKey struct{}
-
-// WithPlanSession binds the already authenticated session to managed human plan writes.
-func WithPlanSession(ctx context.Context, session ports.HumanSession) context.Context {
-	return context.WithValue(ctx, planSessionKey{}, session)
-}
-
-func planSession(ctx context.Context) ports.HumanSession {
-	session, _ := ctx.Value(planSessionKey{}).(ports.HumanSession)
-	return session
-}
-
 var humanPermissions = append([]string{"human", "human-mfa", "human-fresh-mfa"}, adminPermissions...)
 
 var _ policy.Source = (*PlanStore)(nil)
@@ -125,7 +113,7 @@ func (r *planRows) access(ctx context.Context, principal ports.Principal, resour
 }
 
 func (r *planRows) humanAccess(ctx context.Context, rows *identityRows, access *policy.Access) error {
-	session := planSession(ctx)
+	session := boundHumanSession(ctx)
 	if session.Subject != access.Subject.ID() {
 		return errcode.AUTH001
 	}

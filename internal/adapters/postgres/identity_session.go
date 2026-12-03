@@ -23,15 +23,24 @@ func (r *identityRows) SessionByMAC(ctx context.Context, mac work.Digest) (ident
 	return r.lockSession(ctx, row.ID, row.UserID)
 }
 
+type humanSessionKey struct{}
+
+// WithSession binds an authenticated session to subject-scoped identity reads.
 func (s *IdentityStore) WithSession(ctx context.Context, session ports.HumanSession) context.Context {
-	return context.WithValue(ctx, planSessionKey{}, session)
+	return context.WithValue(ctx, humanSessionKey{}, session)
+}
+
+func boundHumanSession(ctx context.Context) ports.HumanSession {
+	session, _ := ctx.Value(humanSessionKey{}).(ports.HumanSession)
+	return session
 }
 
 func (r *identityRows) Session(ctx context.Context, id work.ID) (identity.Session, error) {
-	subject := planSession(ctx).Subject
+	session := boundHumanSession(ctx)
+	subject := session.Subject
 	if r.tenant != nil {
 		subject = r.tenant.session.PrincipalID()
-	} else if planSession(ctx).ID != id {
+	} else if session.ID != id {
 		return identity.Session{}, nil
 	}
 	if id == (work.ID{}) || subject == (model.SubjectID{}) {

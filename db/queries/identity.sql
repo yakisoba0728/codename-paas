@@ -57,9 +57,6 @@ INSERT INTO installation_owners (installation_id, org_id) VALUES ($1, $2);
 -- name: InsertOwnerMembership :exec
 INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'admin');
 
--- name: ReadOrganizationMembership :one
-SELECT role FROM memberships WHERE org_id = $1 AND user_id = $2 AND revoked_at IS NULL;
-
 -- name: LockOrganizationMembership :one
 SELECT role FROM memberships WHERE org_id = $1 AND user_id = $2 AND revoked_at IS NULL FOR SHARE;
 
@@ -95,7 +92,8 @@ SELECT id, user_id, challenge_mac::bytea, pending_ciphertext, expires_at, coales
 WHERE installation_id = $1 AND id = $2 AND purpose = 'login' AND consumed_at IS NULL FOR UPDATE;
 
 -- name: ConsumeIdentityChallenge :execrows
-UPDATE mfa_challenges SET consumed_at = now()
+UPDATE mfa_challenges SET consumed_at = now(),
+    pending_ciphertext = CASE WHEN purpose = 'setup' THEN ''::bytea ELSE NULL END
 WHERE installation_id = $1 AND id = $2 AND consumed_at IS NULL;
 
 -- name: InsertRecoveryCode :exec
