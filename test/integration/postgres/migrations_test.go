@@ -245,9 +245,11 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 
 func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adminDSN, only string) {
 	t.Helper()
-	args := []string{"-test.coverprofile=" + os.Getenv("CN_TEST_PG_COVERPROFILE")}
+	var args []string
 	if only != "" {
 		args = append(args, "-test.run="+only)
+	} else if profile := os.Getenv("CN_TEST_PG_COVERPROFILE"); profile != "" {
+		args = append(args, "-test.coverprofile="+profile)
 	}
 	runAdapter(t, ctx, dsns, adminDSN, args...)
 }

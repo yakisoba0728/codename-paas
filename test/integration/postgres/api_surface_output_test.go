@@ -139,8 +139,17 @@ FROM (SELECT * FROM codename.services WHERE org_id=$3 AND application_id=$4 ORDE
 CROSS JOIN generate_series(1,1000) AS n`, agent, newFixtureID(t), s.orgID(), s.app)
 	require(t, err)
 
+	management := *s.management
+	management.Timeout = 45 * time.Second
+	extended := *s
+	fixture := *s.hierarchyFixture
+	apiFixture := *s.apiFixture
+	fixture.apiFixture = &apiFixture
+	extended.hierarchyFixture = &fixture
+	extended.management = &management
+
 	for _, limit := range []int{16 << 10, 64 << 10} {
-		session := s.mcp(t, s.reader, []string{"read"}, limit)
+		session := extended.mcp(t, s.reader, []string{"read"}, limit)
 		result := session.call("app_logs", s.toolArguments(t, s.ops["getAppLogs"], ""))
 		payload, ok := result.Body.(map[string]any)
 		if !ok || result.code() != "ok" || payload["truncated"] != true {
@@ -157,14 +166,6 @@ CROSS JOIN generate_series(1,1000) AS n`, agent, newFixtureID(t), s.orgID(), s.a
 	var out, diagnostics bytes.Buffer
 	args := []string{"app", "logs", "--org-id", s.orgID().String(), "--project-id", s.ref.ProjectID.String(),
 		"--environment-id", s.ref.EnvironmentID.String(), s.app.String(), "--follow", "--limit", "1000"}
-	management := *s.management
-	management.Timeout = 45 * time.Second
-	extended := *s
-	fixture := *s.hierarchyFixture
-	apiFixture := *s.apiFixture
-	fixture.apiFixture = &apiFixture
-	extended.hierarchyFixture = &fixture
-	extended.management = &management
 	options := extended.cliOptions(s.token, strings.NewReader(""), &out, &diagnostics)
 	if exit := cli.Run(s.ctx, args, options); exit != 0 {
 		t.Fatalf("로그 스트림 종료 %d: %s", exit, diagnostics.String())

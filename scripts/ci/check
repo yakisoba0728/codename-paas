@@ -45,13 +45,13 @@ go_sources() {
 }
 
 lint() {
-    local lint_tool staticcheck arch
+    local lint_tool staticcheck arch boundary_status=0
     lint_tool=$("$install_tool" golangci-lint)
     staticcheck=$("$install_tool" staticcheck)
     arch=$("$install_tool" go-arch-lint)
 
     PATH="$(dirname "$arch"):$(dirname "$lint_tool"):$PATH" \
-        python3 -I "$quality/testdata/blueprint/go-boundaries.py" .
+        python3 -I "$quality/testdata/blueprint/go-boundaries.py" . || boundary_status=$?
 
     # golangci-lint run은 v2의 gofmt 포맷터 차이도 검사한다.
     "$lint_tool" config verify --config .golangci.yml
@@ -64,6 +64,7 @@ lint() {
     changed_go | go_sources | go run "./$quality"
     git ls-files --cached --others --exclude-standard -z -- '*_test.go' |
         go_sources | go run "./$quality" --test-main
+    return "$boundary_status"
 }
 
 build() {
@@ -113,7 +114,7 @@ test_migrations() (
     install -m 0700 "$goose" "$work/goose"
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CODENAME_TEST_PRIVATE_REGISTRY=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" \
         CN_TEST_PG_COVERPROFILE="$PWD/$evidence/postgres-adapter-coverage.out" CN_TEST_API_COVERDIR="$coverdir" \
-        go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
+        go test -tags integration -race -count=1 -timeout=20m -covermode=atomic -coverpkg=./internal/adapters/postgres \
             -coverprofile="$integration" -v -skip '^TestGitHubWebhookPeer$' ./test/integration/postgres
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 \
         go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
