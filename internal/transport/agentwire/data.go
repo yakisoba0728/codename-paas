@@ -22,6 +22,7 @@ type (
 )
 
 const (
+	MaxLogGrantFrames  = 64
 	LogKindUnspecified = agentv1.LogStreamKind_LOG_STREAM_KIND_UNSPECIFIED
 	LogGapUnspecified  = agentv1.LogGapReason_LOG_GAP_REASON_UNSPECIFIED
 	LogRuntime         = agentv1.LogStreamKind_LOG_STREAM_KIND_RUNTIME

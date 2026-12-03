@@ -110,3 +110,20 @@ worker는 체크포인트 위치 행의 세대에 해당하는 `/etc/codename/ch
 `verify_key` JSON 파일 경로를 넣고 `codename-server restore continue`를 실행합니다.
 노드·공급자 단계에서 `codename-server restore exclude <대상 참조> --reason <사유>`를 실행할 수
 있습니다. 각 단계에서 대기 대상이 사라지면 `codename-server restore continue`로 한 단계 전진합니다.
+
+이전 CP의 정지를 확인한 운영자는 `codename-server restore continue --previous-cp-stopped
+--recovery-key <Ed25519 seed> --node-ca <새 CA PEM> --work-key <새 Ed25519 공개 키>`로 신뢰 세대를
+전환합니다. 세 파일은 root 소유 `0400`입니다. 서명한 전이와 체크포인트를 함께 커밋합니다.
+`awaiting-unlock`에서는 새 세대 관리자 MFA 세션을 확인한 뒤 `codename-server restore unlock
+--recovery-key <Ed25519 seed>`를 실행합니다.
+
+### 에이전트 로그 스풀
+
+에이전트 세션 파일의 `logSources`에는 `epoch`, `application`, 선택적인 `service`와 `operation`,
+`kind`, `directory`, `maxBytes`를 둡니다. 로컬 수집기를 연결할 때는 스풀 디렉터리 안의 `localSocket`도
+지정합니다. 수집기는 시간과 본문을 포함하는 JSON 배열(`At`, `Text`)을 한 번 보내고 `ok` 응답을 기다립니다.
+
+worker의 `CODENAME_LOG_SOURCES_FILE`에는 같은 소스의 `organization`, `agent`, `epoch`, `application`,
+`service`, `operation`, `kind`를 등록합니다. `CODENAME_LOG_INTAKE_SOCKET`과 `CODENAME_LOG_GATEWAY_UID`가
+게이트웨이에서 오는 연결을 제한합니다. 게이트웨이 조립의 `GatewayConfig.LogSocket`은 이 소켓과 worker UID를
+사용합니다. 스풀을 새로 만들 때는 양쪽 설정에 새로운 `epoch`를 배정합니다.

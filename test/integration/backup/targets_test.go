@@ -80,6 +80,21 @@ func targetRef(t *testing.T, ref string) recovery.TargetRef {
 
 func openTargetRole(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn string, role postgres.Role) *postgres.Store {
 	t.Helper()
+	login := targetRoleDSN(t, ctx, admin, dsn, role)
+	var err error
+	var store *postgres.Store
+	if role == postgres.Worker {
+		store, err = postgres.OpenWorker(ctx, login, installation, 2, time.Minute)
+	} else {
+		store, err = postgres.Open(ctx, login, role, 2)
+	}
+	must(t, err)
+	t.Cleanup(store.Close)
+	return store
+}
+
+func targetRoleDSN(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn string, role postgres.Role) string {
+	t.Helper()
 	password := rand.Text()
 	login := "fixture_" + string(role)
 	_, err := admin.Exec(ctx, "CREATE ROLE "+login+" LOGIN NOINHERIT PASSWORD '"+password+"'; GRANT "+
@@ -88,15 +103,7 @@ func openTargetRole(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn stri
 	target, err := url.Parse(dsn)
 	must(t, err)
 	target.User = url.UserPassword(login, password)
-	var store *postgres.Store
-	if role == postgres.Worker {
-		store, err = postgres.OpenWorker(ctx, target.String(), installation, 2, time.Minute)
-	} else {
-		store, err = postgres.Open(ctx, target.String(), role, 2)
-	}
-	must(t, err)
-	t.Cleanup(store.Close)
-	return store
+	return target.String()
 }
 
 func seedRecoveryTargets(t *testing.T, ctx context.Context, admin *pgx.Conn) {

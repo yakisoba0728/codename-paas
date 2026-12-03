@@ -65,3 +65,8 @@ func forwardLabConnection(ctx context.Context, inbound net.Conn, target string) 
 	_ = inbound.Close()
 	<-done
 }
+
+// LabLocalConnection opens an integration fixture's private Unix socket.
+func LabLocalConnection(ctx context.Context, path string) (net.Conn, error) {
+	return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", path)
+}
