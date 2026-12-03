@@ -173,3 +173,20 @@ func TestTokenConfigurationsRejectEscalation(t *testing.T) {
 		}
 	}
 }
+
+func TestStoredTOTPIntegrityFailureDoesNotConsumeLogin(t *testing.T) {
+	f := newFixture(t)
+	f.finish(t, f.begin(t))
+	challenge := f.beginLogin(t)
+	original := f.store.rows.user.TOTPCiphertext
+	f.store.rows.user.TOTPCiphertext = original[:len(original)-1]
+	_, err := f.svc.FinishLogin(f.ctx, challenge, identity.TOTP, f.code(t))
+	check(t, err, errcode.PLATFORM001)
+	f.store.rows.user.TOTPCiphertext = append([]byte(nil), original...)
+	f.store.rows.user.TOTPCiphertext[len(original)-1] ^= 1
+	_, err = f.svc.FinishLogin(f.ctx, challenge, identity.TOTP, f.code(t))
+	check(t, err, errcode.PLATFORM001)
+	f.store.rows.user.TOTPCiphertext = original
+	session := must(f.svc.FinishLogin(f.ctx, challenge, identity.TOTP, f.code(t)))(t)
+	defer session.Token.Destroy()
+}

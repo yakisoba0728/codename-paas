@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	passwordParams = "$argon2id$v=19$m=65536,t=3,p=1$"
+	argon2PHC      = "$argon2id$v=19$m=65536,t=3,p=1$"
 	passwordMemory = 64 * 1024
 	passwordRounds = 3
 	totpKeySize    = 20
@@ -40,7 +40,7 @@ func passwordHash(password secretvalue.Value) (string, error) {
 		}
 		key := argon2.IDKey(data, salt[:], passwordRounds, passwordMemory, 1, 32)
 		defer clear(key)
-		phc = passwordParams + base64.RawStdEncoding.EncodeToString(salt[:]) + "$" + base64.RawStdEncoding.EncodeToString(key)
+		phc = argon2PHC + base64.RawStdEncoding.EncodeToString(salt[:]) + "$" + base64.RawStdEncoding.EncodeToString(key)
 		return nil
 	})
 	if err != nil {
@@ -50,7 +50,7 @@ func passwordHash(password secretvalue.Value) (string, error) {
 }
 
 func verifyPassword(password secretvalue.Value, phc string) bool {
-	params, ok := strings.CutPrefix(phc, passwordParams)
+	params, ok := strings.CutPrefix(phc, argon2PHC)
 	if !ok || len(params) != 66 {
 		return false
 	}
@@ -100,7 +100,7 @@ func newSealer(key []byte) (cipher.AEAD, error) {
 	if err != nil {
 		return nil, err
 	}
-	return cipher.NewGCMWithRandomNonce(block)
+	return cipher.NewGCM(block)
 }
 
 func (s *Service) credential(prefix string, binding ...[]byte) (secretvalue.Value, work.Digest) {
@@ -140,7 +140,12 @@ func (s *Service) userAAD(user User) []byte {
 }
 
 func (s *Service) totpStep(user User, evidence secretvalue.Value, now time.Time) (uint64, error) {
-	key, err := s.sealer.Open(nil, nil, user.TOTPCiphertext, s.userAAD(user))
+	nonceSize := s.sealer.NonceSize()
+	if len(user.TOTPCiphertext) != nonceSize+s.sealer.Overhead()+totpKeySize {
+		return 0, errcode.PLATFORM001
+	}
+	nonce, ciphertext := user.TOTPCiphertext[:nonceSize], user.TOTPCiphertext[nonceSize:]
+	key, err := s.sealer.Open(nil, nonce, ciphertext, s.userAAD(user))
 	if err != nil || len(key) != totpKeySize {
 		clear(key)
 		return 0, errcode.PLATFORM001
@@ -149,10 +154,11 @@ func (s *Service) totpStep(user User, evidence secretvalue.Value, now time.Time)
 
 	var matched uint64
 	err = evidence.Reveal(func(code []byte) error {
-		if len(code) != 6 || now.Unix() < totpPeriod {
+		period := now.Unix() / totpPeriod
+		if len(code) != 6 || period <= 0 {
 			return errcode.AUTH003
 		}
-		current := uint64(now.Unix() / totpPeriod)
+		current := uint64(period)
 		for _, step := range [3]uint64{current - 1, current, current + 1} {
 			if subtle.ConstantTimeCompare(code, totp(key, step)) == 1 {
 				matched = step

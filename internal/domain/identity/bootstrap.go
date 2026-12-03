@@ -76,7 +76,9 @@ func (s *Service) BeginBootstrap(ctx context.Context, actor model.InstallAction,
 	var key [totpKeySize]byte
 	rand.Read(key[:])
 	defer clear(key[:])
-	user.TOTPCiphertext = s.sealer.Seal(nil, nil, key[:], s.userAAD(user))
+	nonce := make([]byte, s.sealer.NonceSize())
+	rand.Read(nonce)
+	user.TOTPCiphertext = s.sealer.Seal(nonce, nonce, key[:], s.userAAD(user))
 	challenge := LoginChallenge{ID: model.ChallengeID(id), MAC: s.mac("setup", mac[:], subject[:]), SetupUser: user}
 	err = s.mutate(ctx, action, subject, func(ctx context.Context, rows Rows) (model.SubjectID, error) {
 		return subject, s.saveSetup(ctx, rows, &challenge, mac)
