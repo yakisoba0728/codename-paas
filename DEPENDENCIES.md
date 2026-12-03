@@ -11,6 +11,7 @@ Go 직접 모듈은 `go.mod`와 함께 갱신한다. 데이터베이스·Docker�
 | `github.com/containerd/errdefs` | `v1.0.0` | containerd | Docker Engine이 반환한 리소스 부재를 분류한다. | Apache-2.0 |
 | `github.com/getkin/kin-openapi` | `v0.153.0` | kin-openapi | OpenAPI 계약·예제 검증. 제품 생성 코드와 별도로 스키마를 읽는다. | MIT |
 | `github.com/go-chi/chi/v5` | `v5.5.0` | go-chi | strict API 생성기의 라우터. 수동 `net/http` 경로 등록을 피한다. | MIT |
+| `github.com/godbus/dbus/v5` | `v5.2.2` | godbus | 빌더 호스트의 firewalld 재적재 신호 구독. D-Bus 인증과 프레이밍을 재사용한다. | BSD-2-Clause |
 | `github.com/google/jsonschema-go` | `v0.4.3` | Google | MCP 도구 입출력과 OpenAPI 레코드의 JSON Schema 2020-12 검증. 자체 스키마 검증기를 두지 않는다. | MIT |
 | `github.com/jackc/pgx/v5` | `v5.13.0` | jackc | PostgreSQL의 트랜잭션·타입 및 실환경 왕복. `database/sql`보다 직접 드라이버 API를 쓴다. | MIT |
 | `github.com/moby/moby/api` | `v1.57.0` | Moby | Docker Engine 타입. 수작업 JSON 계약을 대체한다. | Apache-2.0 |
@@ -27,6 +28,7 @@ Go 직접 모듈은 `go.mod`와 함께 갱신한다. 데이터베이스·Docker�
 | `github.com/zalando/go-keyring` | `v0.2.8` | Zalando | 운영체제 키링에 CLI 자격을 보관한다. 키링을 사용할 수 없으면 보호된 프로세스 입력을 사용한다. | MIT |
 | `go.yaml.in/yaml/v3` | `v3.0.6` | YAML 프로젝트 | YAML 계약·픽스처 파싱. JSON 사전 변환 단계를 줄인다. | MIT / Apache-2.0 |
 | `golang.org/x/crypto` | `v0.59.0` | Go 프로젝트 | Argon2id 암호 해시. 표준 라이브러리에 없는 KDF만 쓰고 나머지 암호는 표준 라이브러리를 우선한다. | BSD-3-Clause |
+| `golang.org/x/sys` | `v0.50.0` | Go 프로젝트 | 빌더의 Linux nf_tables 신호 구독과 파일시스템 여유 공간 조회. | BSD-3-Clause |
 | `golang.org/x/term` | `v0.48.0` | Go Authors | CLI의 TTY 확인과 비밀번호·MFA 입력의 화면 에코 차단 | BSD-3-Clause |
 | `golang.org/x/mod` | `v0.42.0` | Go 프로젝트 | 서명된 릴리스 버전과 최소 안전 버전의 SemVer 비교. | BSD-3-Clause |
 | `google.golang.org/protobuf` | `v1.36.12` | Go Protobuf | 에이전트 생성 타입·리플렉션·정규 인코딩. 수작업 프로토콜 타입을 피한다. | BSD-3-Clause |

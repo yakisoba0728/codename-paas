@@ -39,6 +39,9 @@ func (b GitBuild) Execute(ctx context.Context, job ports.SupplyJob) (evidence wo
 		(git.Build.Strategy != "" && git.Build.Strategy != "dockerfile") {
 		return work.ID{}, errcode.WORK001
 	}
+	if err := b.Builder.CheckAdmission(ctx); err != nil {
+		return work.ID{}, err
+	}
 	root, err := os.MkdirTemp("", "cn-build-context-")
 	if err != nil {
 		return work.ID{}, err

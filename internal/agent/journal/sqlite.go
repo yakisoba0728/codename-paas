@@ -247,20 +247,15 @@ func existing(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, k
 	if err != nil {
 		return nil, false, err
 	}
+	buildRetry := workcodec.IsRunBuild(work) && result.ReceiptPhase == workcodec.Completed && result.Code == string(errcode.RUN002)
+	if work.Attempt > e.attempt && (result.ReceiptPhase == workcodec.Rejected || buildRetry) {
+		return acceptRetry(ctx, tx, work, keyID)
+	}
 	switch result.ReceiptPhase {
 	case workcodec.Accepted:
 		result.ReceiptPhase, result.Code = workcodec.ResultUnknown, string(errcode.WORK002)
 		err = updateResult(ctx, tx, result, keyID)
 	case workcodec.Rejected:
-		if work.Attempt > e.attempt {
-			if err := checkUnresolved(ctx, tx, work); err != nil {
-				return nil, false, err
-			}
-			result = newReceipt(work)
-			result.ReceiptPhase = workcodec.Accepted
-			err = storeEffect(ctx, tx, work, keyID, result)
-			return result, err == nil, err
-		}
 	case workcodec.Completed:
 		if work.ResourceFence > e.resourceFence || work.LeaseFence > e.leaseFence || work.Attempt > e.attempt {
 			err = storeBinding(ctx, tx, work, e.receipt)
@@ -270,6 +265,16 @@ func existing(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, k
 		return nil, false, workcodec.ErrJournalDiverged
 	}
 	return result, false, err
+}
+
+func acceptRetry(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, keyID string) (*workcodec.Receipt, bool, error) {
+	if err := checkUnresolved(ctx, tx, work); err != nil {
+		return nil, false, err
+	}
+	result := newReceipt(work)
+	result.ReceiptPhase = workcodec.Accepted
+	err := storeEffect(ctx, tx, work, keyID, result)
+	return result, err == nil, err
 }
 
 func updateResult(ctx context.Context, tx *sql.Tx, r *workcodec.Receipt, keyID string) error {
@@ -358,7 +363,7 @@ func (j *Journal) Finish(ctx context.Context, work *workcodec.SignedEnvelope, re
 		if err := storeEffect(ctx, tx, work, keyID, receipt); err != nil {
 			return err
 		}
-		if receipt.ReceiptPhase == workcodec.Completed {
+		if receipt.ReceiptPhase == workcodec.Completed && !workcodec.IsRunBuild(work) {
 			return storeApplied(ctx, tx, work)
 		}
 		return nil

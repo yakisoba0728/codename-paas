@@ -1,0 +1,119 @@
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+
+	"github.com/codename-dev/codename/internal/adapters/buildkit"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports/runtime"
+)
+
+type BuilderRuntimeConfig struct {
+	DockerPath     string                `json:"dockerPath"`
+	ArtifactDir    string                `json:"artifactDir"`
+	ResourcePrefix string                `json:"resourcePrefix"`
+	CacheMaxMB     uint32                `json:"cacheMaxMB"`
+	Egress         buildkit.EgressConfig `json:"egress"`
+}
+
+func (config RuntimeConfig) openBuilder() (RuntimeComponents, error) {
+	if config.Builder == nil || config.Target.Kind != work.RuntimeDocker ||
+		config.Edge != nil || config.Kubernetes != nil || config.DockerUplink != nil {
+		return RuntimeComponents{}, errcode.AGENT001
+	}
+	settings := config.Builder
+	host, err := buildkit.New(buildkit.Config{
+		DockerPath: settings.DockerPath, SocketPath: config.DockerSocket, ArtifactDir: settings.ArtifactDir,
+		Managed: true, ResourcePrefix: settings.ResourcePrefix, CacheMaxMB: settings.CacheMaxMB, Egress: settings.Egress,
+		IsolationStatus: logBuilderIsolation,
+	})
+	if err != nil {
+		return RuntimeComponents{}, errcode.New(errcode.AGENT002, err)
+	}
+	return RuntimeComponents{builder: host, Executor: builderWork{admit: host.CheckAdmission}}, nil
+}
+
+func logBuilderIsolation(held bool, cause error) {
+	if held {
+		slog.Warn("builder isolation held", "cause", cause)
+	} else {
+		slog.Info("builder isolation verified")
+	}
+}
+
+func (c RuntimeComponents) runBuilder(ctx context.Context, gateway string, output io.Writer) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	if err := c.builder.Recover(ctx, func(ctx context.Context) error {
+		runner := c.session.runner
+		return c.Journal.RecoverInterruptedBuilds(ctx, runner.Identity.TrustGeneration,
+			runner.Identity.EnrollmentGeneration, runner.KeyID)
+	}); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- c.builder.ServeIsolation(ctx, func(err error) {
+			_, _ = fmt.Fprintf(output, "builder reload subscription unavailable: %v\n", err)
+		})
+	}()
+	err := c.session.run(ctx, gateway)
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		err = nil
+	}
+	stop()
+	return errors.Join(err, <-done)
+}
+
+type builderWork struct {
+	admit func(context.Context) error
+	build func(context.Context, runtime.VerifiedEnvelope) (runtime.Receipt, error)
+}
+
+func (builderWork) Capabilities(context.Context, runtime.TargetRef) (runtime.CapabilitySet, error) {
+	return runtime.CapabilitySet{}, nil
+}
+
+func (builderWork) Observe(context.Context, runtime.TargetRef, runtime.ResourceRef) (runtime.Observation, error) {
+	return runtime.Observation{}, runtime.ErrObservationOnly
+}
+
+func (b builderWork) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope) (runtime.Receipt, error) {
+	action := envelope.Action()
+	if action == nil || action.Kind() != work.ActionRunBuild {
+		return runtime.Receipt{}, errcode.WORK001
+	}
+	resource := action.Resource()
+	if err := b.admit(ctx); err != nil {
+		return buildFailure(resource, err)
+	}
+	if b.build == nil {
+		return runtime.Receipt{Resource: resource, Outcome: runtime.OutcomeRejected, Code: string(errcode.RUN001)}, nil
+	}
+	result, err := b.build(ctx, envelope)
+	if err != nil {
+		return buildFailure(resource, err)
+	}
+	return result, nil
+}
+
+func buildFailure(resource work.ResourceRef, err error) (runtime.Receipt, error) {
+	result := runtime.Receipt{Resource: resource, Code: string(errcode.RUN002)}
+	switch {
+	case errors.Is(err, buildkit.ErrBuildInterrupted):
+		result.Outcome = runtime.OutcomeObserved
+	case errors.Is(err, buildkit.ErrIsolationHeld), errors.Is(err, buildkit.ErrDiskUnavailable), errors.Is(err, buildkit.ErrBuilderBusy):
+		result.Outcome = runtime.OutcomeRejected
+	case errors.Is(err, buildkit.ErrBuild):
+		slog.Warn("build failed", "requirement", "F-BLD-007", "cause", err)
+		result.Outcome, result.Code = runtime.OutcomeObserved, string(errcode.RUN001)
+	default:
+		return runtime.Receipt{}, err
+	}
+	return result, nil
+}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/codename-dev/codename/internal/adapters/buildkit"
 	dockerexec "github.com/codename-dev/codename/internal/adapters/docker"
 	kubeexec "github.com/codename-dev/codename/internal/adapters/kubernetes"
 	"github.com/codename-dev/codename/internal/adapters/network"
@@ -24,6 +25,7 @@ import (
 )
 
 type RuntimeComponents struct {
+	builder      *buildkit.Builder
 	session      *configuredSession
 	connector    *edgeConnector
 	Planner      runtime.RuntimePlanner
@@ -49,6 +51,7 @@ func (c RuntimeComponents) Close() error {
 
 type RuntimeConfig struct {
 	Role            work.AgentRole
+	Builder         *BuilderRuntimeConfig
 	Target          work.TargetRef
 	Installation    work.ID
 	DockerSocket    string
@@ -72,6 +75,12 @@ type DockerUplinkConfig struct {
 
 // OpenRuntime only probes the runtime bound to the enrollment, even on a node that has both.
 func OpenRuntime(ctx context.Context, config RuntimeConfig) (RuntimeComponents, error) {
+	if config.Role == work.RoleBuilder {
+		return config.openBuilder()
+	}
+	if config.Builder != nil {
+		return RuntimeComponents{}, errcode.AGENT001
+	}
 	if config.Role == work.RoleEdge {
 		return config.openEdge(ctx)
 	}
@@ -174,6 +183,7 @@ type runtimeRegistration struct {
 	Edge           *EdgeRuntimeConfig       `json:"edge"`
 	Kubernetes     *KubernetesRuntimeConfig `json:"kubernetes"`
 	Session        *runtimeSessionConfig    `json:"session"`
+	Builder        *BuilderRuntimeConfig    `json:"builder"`
 }
 
 func openConfiguredRuntime(ctx context.Context) (RuntimeComponents, error) {
@@ -186,13 +196,16 @@ func openConfiguredRuntime(ctx context.Context) (RuntimeComponents, error) {
 		registration.InstallationID == (work.ID{}) || registration.TargetID == (work.ID{}) || registration.AgentID == (work.ID{}) {
 		return RuntimeComponents{}, errcode.AGENT001
 	}
-	role := map[string]work.AgentRole{"workload": work.RoleWorkload, "cluster-connector": work.RoleClusterConnector, "edge": work.RoleEdge}
+	role := map[string]work.AgentRole{"workload": work.RoleWorkload, "cluster-connector": work.RoleClusterConnector, "edge": work.RoleEdge, "builder": work.RoleBuilder}
 	kind := map[string]work.RuntimeKind{"docker": work.RuntimeDocker, "kubernetes": work.RuntimeKubernetes, "swarm": work.RuntimeSwarm}
 	config := RuntimeConfig{
 		Role: role[registration.Role], Installation: registration.InstallationID,
 		Target:       work.TargetRef{Kind: kind[registration.Runtime], TargetID: registration.TargetID, AgentID: registration.AgentID},
 		DockerSocket: registration.DockerSocket, DockerUplink: registration.DockerUplink, Kubernetes: registration.Kubernetes,
-		JournalPath: registration.JournalPath, Edge: registration.Edge,
+		JournalPath: registration.JournalPath, Edge: registration.Edge, Builder: registration.Builder,
+	}
+	if config.Role == work.RoleBuilder && (registration.Session == nil || os.Getenv(sessionConfigEnv) != "" || os.Getenv(edgeSessionConfigEnv) != "") {
+		return RuntimeComponents{}, errcode.AGENT001
 	}
 	components, err := OpenRuntime(ctx, config)
 	if err != nil || registration.Session == nil {

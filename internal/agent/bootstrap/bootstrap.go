@@ -64,6 +64,13 @@ func runAgent(ctx context.Context, args []string, output io.Writer) int {
 	}
 	defer func() { _ = runtime.Close() }()
 
+	if runtime.builder != nil {
+		if err := runtime.runBuilder(ctx, gateway, output); err != nil {
+			_, _ = fmt.Fprintln(output, err)
+			return 2
+		}
+		return 0
+	}
 	if path := os.Getenv(sessionConfigEnv); path != "" {
 		if err := runConfiguredSession(ctx, gateway, path, runtime.Executor); err != nil {
 			_, _ = fmt.Fprintln(output, err)

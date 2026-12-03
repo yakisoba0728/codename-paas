@@ -307,6 +307,10 @@ vendors:
     - github.com/moby/moby/client/**
     - github.com/moby/moby/api/**
     - github.com/containerd/errdefs
+  dbus:
+    in: github.com/godbus/dbus/v5
+  linux-syscalls:
+    in: golang.org/x/sys/unix
   kube-sdk:
     in:
     - k8s.io/api/**
@@ -697,6 +701,10 @@ deps:
     mayDependOn:
     - runtime-ports
     - exec
+    canUse:
+    - docker-sdk
+    - dbus
+    - linux-syscalls
   github:
     mayDependOn:
     - domain-supply

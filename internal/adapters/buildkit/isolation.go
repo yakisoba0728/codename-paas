@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -27,7 +28,14 @@ type isolationState struct {
 	reload        chan struct{}
 	monitor       atomic.Bool
 	missingEvents atomic.Bool
-	held          bool // Serialized with Builder.slot.
+	ready         atomic.Bool
+	activeMu      sync.Mutex
+	cancelBuild   context.CancelCauseFunc
+	held          bool // The remaining fields are serialized with Builder.slot.
+	recovered     bool
+	verified      bool
+	probe         *isolationProbe
+	nextProbe     time.Time
 }
 
 // RunIsolationChecks serves the dedicated builder process. The caller forwards
@@ -37,8 +45,11 @@ func (b *Builder) RunIsolationChecks(ctx context.Context, reloads <-chan struct{
 		return ErrInput
 	}
 	defer b.isolation.monitor.Store(false)
-	b.inspectIdle(ctx, false)
-	return b.monitorIsolation(ctx, reloads, idleFilterInterval)
+	if !b.managed {
+		b.inspectIdle(ctx, false)
+		return b.monitorIsolation(ctx, reloads, idleFilterInterval)
+	}
+	return b.runManagedChecks(ctx, reloads)
 }
 
 func (b *Builder) monitorIsolation(ctx context.Context, reloads <-chan struct{}, interval time.Duration) error {
@@ -51,8 +62,7 @@ func (b *Builder) monitorIsolation(ctx context.Context, reloads <-chan struct{},
 		case _, ok := <-reloads:
 			if !ok {
 				// Losing event coverage invalidates a running build and closes admission.
-				b.isolation.missingEvents.Store(true)
-				b.notifyBuild()
+				b.loseCoverage()
 				b.closeAdmission(ctx)
 				return ErrIsolationHeld
 			}
@@ -60,6 +70,32 @@ func (b *Builder) monitorIsolation(ctx context.Context, reloads <-chan struct{},
 		case <-tick.C:
 			b.inspectIdle(ctx, false)
 		}
+	}
+}
+
+func (b *Builder) loseCoverage() {
+	b.isolation.missingEvents.Store(true)
+	b.isolation.activeMu.Lock()
+	if b.isolation.cancelBuild != nil {
+		b.isolation.cancelBuild(ErrIsolationHeld)
+	}
+	b.isolation.activeMu.Unlock()
+	b.notifyBuild()
+}
+
+func (b *Builder) managedBuildContext(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	b.isolation.activeMu.Lock()
+	b.isolation.cancelBuild = cancel
+	if b.isolation.missingEvents.Load() {
+		cancel(ErrIsolationHeld)
+	}
+	b.isolation.activeMu.Unlock()
+	return ctx, func() {
+		b.isolation.activeMu.Lock()
+		b.isolation.cancelBuild = nil
+		b.isolation.activeMu.Unlock()
+		cancel(nil)
 	}
 }
 
@@ -92,7 +128,7 @@ func (b *Builder) inspectIdle(ctx context.Context, reload bool) {
 	if ctx.Err() != nil {
 		return
 	}
-	if err := b.probeIsolation(ctx); err != nil {
+	if err := b.verifyIdle(ctx); err != nil {
 		_ = b.holdIsolation(err)
 		return
 	}
@@ -101,8 +137,19 @@ func (b *Builder) inspectIdle(ctx context.Context, reload bool) {
 		_ = b.holdIsolation(err)
 		return
 	}
+	if b.isolation.missingEvents.Load() && b.managed {
+		_ = b.holdIsolation(ErrIsolationHeld)
+		return
+	}
+	if b.status != nil && !b.isolation.ready.Load() {
+		b.status(false, nil)
+	}
 	b.isolation.held = false
-	b.isolation.missingEvents.Store(false)
+	b.isolation.verified = true
+	b.isolation.ready.Store(true)
+	if !b.managed {
+		b.isolation.missingEvents.Store(false)
+	}
 }
 
 func (b *Builder) probeIsolation(ctx context.Context) (resultErr error) {
@@ -134,7 +181,8 @@ func (b *Builder) probeIsolation(ctx context.Context) (resultErr error) {
 }
 
 func (b *Builder) admitBuild() error {
-	if b.isolation.held || b.isolation.missingEvents.Load() {
+	if b.isolation.missingEvents.Load() || b.isolation.held ||
+		(b.managed && (!b.isolation.ready.Load() || !b.isolation.monitor.Load())) {
 		return ErrIsolationHeld
 	}
 	_, err := os.Lstat(filepath.Join(b.artifactDir, isolationMarker))
@@ -146,7 +194,12 @@ func (b *Builder) admitBuild() error {
 }
 
 func (b *Builder) holdIsolation(cause error) error {
+	if b.status != nil && !b.isolation.held {
+		b.status(true, cause)
+	}
 	b.isolation.held = true
+	b.isolation.verified = false
+	b.isolation.ready.Store(false)
 	return errors.Join(ErrIsolationHeld, cause, b.persistIsolation(true))
 }
 

@@ -6,8 +6,10 @@ import (
 	"strings"
 )
 
+const firewallHelperLabel = "codename.build.firewall-helper"
+
 func (session buildSession) bridge() string {
-	return "cb" + strings.TrimPrefix(session.name, session.builder.prefix)[:13]
+	return session.builder.bridgePrefix() + strings.TrimPrefix(session.name, session.builder.prefix)[:7]
 }
 
 func (session buildSession) hostFilterRules() string {
@@ -85,6 +87,10 @@ func otherBuilderRule(fields []string, bridge string) bool {
 }
 
 func (session buildSession) removeHostFilter(ctx context.Context) error {
+	return session.removeHostChain(ctx, session.bridge())
+}
+
+func (session buildSession) removeHostChain(ctx context.Context, bridge string) error {
 	const script = `
 if iptables -w -C INPUT -i "$1" -j REJECT 2>/dev/null; then
 	iptables -w -D INPUT -i "$1" -j REJECT
@@ -100,7 +106,7 @@ if iptables -w -S "$1" >/dev/null 2>&1; then
 	iptables -w -X "$1"
 fi
 `
-	_, err := session.hostFirewall(ctx, []byte(script), "/bin/sh", "-es", "--", session.bridge())
+	_, err := session.hostFirewall(ctx, []byte(script), "/bin/sh", "-es", "--", bridge)
 	if err != nil {
 		return errors.Join(ErrCleanup, err)
 	}
@@ -112,6 +118,6 @@ fi
 func (session buildSession) hostFirewall(ctx context.Context, input []byte, executable string, args ...string) (string, error) {
 	return session.docker(ctx, input, append([]string{"run", "--rm", "-i", "--pull=never",
 		"--network=host", "--cap-drop=ALL", "--cap-add=NET_ADMIN", "--security-opt=no-new-privileges",
-		"--read-only", "--pids-limit=16", "--label", "codename.build=" + session.name,
+		"--read-only", "--pids-limit=16", "--label", "codename.build=" + session.name, "--label", firewallHelperLabel + "=true",
 		"--entrypoint=" + executable, NetworkImage}, args...)...)
 }

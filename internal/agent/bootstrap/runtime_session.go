@@ -79,7 +79,10 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 		runner.ReconnectConnector = components.connector.reconnect(local, runner.Verify)
 	}
 	runner.Executor = engine
-	components.session = &configuredSession{runner: runner, pins: pins, reports: runtimeReportSource{local, components.Executor, config.Target}}
+	components.session = &configuredSession{runner: runner, pins: pins}
+	if config.Role != work.RoleBuilder {
+		components.session.reports = runtimeReportSource{local, components.Executor, config.Target}
+	}
 	return components, nil
 }
 
@@ -99,12 +102,17 @@ func (s *configuredSession) run(ctx context.Context, gateway string) error {
 	runner.Client = client
 	reportContext, cancel := context.WithCancel(ctx)
 	defer cancel()
-	runner.Reports = s.reports.start(reportContext)
+	if s.reports.executor != nil {
+		runner.Reports = s.reports.start(reportContext)
+	}
 	return runner.Run(ctx)
 }
 
 func sessionAction(config RuntimeConfig, hello *workcodec.Hello, verify session.Verify) (executor.Bind, work.ActionKind) {
 	switch {
+	case config.Role == work.RoleBuilder && config.Builder != nil:
+		hello.TargetKind, hello.Roles = workcodec.ServerTarget, []workcodec.AgentRole{workcodec.BuilderRole}
+		return (executor.BuilderBinder{Target: config.Target, Installation: config.Installation, Verify: verify}).Bind, work.ActionRunBuild
 	case config.Role == work.RoleWorkload && config.DockerSocket != "":
 		hello.TargetKind, hello.Roles = workcodec.ServerTarget, []workcodec.AgentRole{workcodec.WorkloadRole}
 		return (executor.DockerRevisionBinder{

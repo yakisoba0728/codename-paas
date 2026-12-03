@@ -25,10 +25,10 @@ var blockedIPv4 = strings.Fields(`
 type EgressConfig struct {
 	// Protected must include all management, control plane and node receiver
 	// addresses, including public addresses and any public frontend aliases.
-	Protected []netip.Prefix
-	DNS       netip.Addr
+	Protected []netip.Prefix `json:"protected"`
+	DNS       netip.Addr     `json:"dns"`
 	// PrivateRegistries are operator-approved, fixed IPv4 TLS endpoints.
-	PrivateRegistries []netip.AddrPort
+	PrivateRegistries []netip.AddrPort `json:"privateRegistries"`
 }
 
 func (config EgressConfig) rules() (string, error) {
