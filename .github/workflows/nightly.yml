@@ -1,28 +1,38 @@
-name: Nightly round gates
+name: Runquill live lab validation
 
 on:
   workflow_dispatch:
-    inputs:
-      ir:
-        description: Implementation round or auto for the highest complete round.
-        default: auto
-        type: choice
-        options: [auto, '0', '1', '2', '3', '4', '5', '6']
 
 permissions:
   contents: read
 
 jobs:
-  gates:
+  labs:
     runs-on: ${{ format('runquill-{0}-{1}-gates', github.run_id, github.run_attempt) }}
-    timeout-minutes: 110
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/ci-round
+      - id: go
+        run: |
+          version=$(scripts/ci/go-toolchain)
+          printf 'version=%s\n' "${version#go}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
-          ir: ${{ inputs.ir }}
-          base: ''
-          e2e: ${{ inputs.ir == 'auto' }}
+          go-version: ${{ steps.go.outputs.version }}
+      - run: scripts/ci/runner-prereqs
+      - name: Verify the reference live labs
+        run: |
+          umask 022
+          mkdir -p dist/ci/labs
+          scripts/ci/runner-labs 3 python3 -I scripts/ci/live-labs.py dist/ci/labs postgres dind k3s
+        env:
+          GOTOOLCHAIN: local
+          GOWORK: 'off'
+          GOFLAGS: '-mod=readonly'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: runquill-live-lab-evidence
+          path: dist/ci/
