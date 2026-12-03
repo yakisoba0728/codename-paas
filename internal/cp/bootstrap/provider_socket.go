@@ -22,15 +22,18 @@ func configuredProviderMaterial(store *postgres.Store, installation ports.ID) (*
 	if path == "" || err != nil || uid == 0 {
 		return nil, errAPIConfiguration
 	}
-	data, err := readAPISecret(recipients, 8192)
-	if err != nil {
-		return nil, err
+	intake := postgres.ProviderIntake{Store: store, Installation: installation}
+	if recipients != "" {
+		data, err := readAPISecret(recipients, 8192)
+		if err != nil {
+			return nil, err
+		}
+		keyring, err := parseProviderRecipients(data)
+		if err != nil {
+			return nil, err
+		}
+		intake.ActiveKey = keyring.CheckIssuedKey
 	}
-	keyring, err := parseProviderRecipients(data)
-	if err != nil {
-		return nil, err
-	}
-	intake := postgres.ProviderIntake{Store: store, Installation: installation, ActiveKey: keyring.CheckIssuedKey}
 	return &ProviderMaterialSocket{Path: path, WorkerUID: uint32(uid), Intake: intake}, nil
 }
 

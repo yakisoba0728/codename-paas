@@ -44,6 +44,7 @@ const (
 	edgeProviderHTTPTimeout = 15 * time.Second
 	fakeCFAccount           = "123456789012345678901234567890ab"
 	fakeCFTokenID           = "00001111222233334444555566667777"
+	fakeCFZoneID            = "11111111111111111111111111111111"
 	fakeJoinKey             = "tskey-auth-synthetic-not-for-use"
 )
 
@@ -80,6 +81,7 @@ func TestPostgresEdgeProviderWork(t *testing.T) {
 	f := newEdgeProviderFixture(t, ctx, admin, roles)
 	f.river = setUpEdgeRiver(t, f, roles["migrator"])
 	t.Run("Route", f.checkRoutePlans)
+	t.Run("Account", f.checkProviderAccountWork)
 	t.Run("Tunnel", f.checkTunnelWork)
 	t.Run("Tailnet", f.checkTailnetWork)
 	t.Run("SpecInventory", f.checkSpecInventoryChange)
@@ -101,7 +103,7 @@ func setUpEdgeRiver(t *testing.T, f *edgeProviderFixture, dsn string) *queue.Riv
 	policy := strings.ReplaceAll(read(t, "../../../db/river-access.sql"), `:'INSTALLATION_ID'`, "'"+f.install.String()+"'")
 	_, err = migrator.Exec(f.ctx, policy)
 	require(t, err)
-	river, err := queue.NewRiver(f.worker.QueuePool(), f.worker.DispatchBinder, queue.RiverConfig{})
+	river, err := queue.NewRiver(f.worker.QueuePool(), f.worker.DispatchBinder, queue.RiverConfig{IncludeProviders: true})
 	require(t, err)
 	return river
 }
@@ -388,6 +390,99 @@ func (f *edgeProviderFixture) checkRouteExecution(t *testing.T, plan server.Chan
 	}
 }
 
+type accountVerificationCase struct {
+	name                     string
+	response                 int
+	phase, condition, reason string
+	spec                     server.ProviderAccountSpec
+	loseActivationResponse   bool
+}
+
+func (f *edgeProviderFixture) checkProviderAccountWork(t *testing.T) {
+	cloud := server.ProviderAccountSpec{Type: "cloudflare", AccountId: fakeCFAccount, CredentialRef: f.providerCredential(t, f.cloudAccount)}
+	for _, check := range []accountVerificationCase{
+		{name: "verified", phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: cloud, loseActivationResponse: true},
+		{name: "rejected", response: 403, phase: "Failed", condition: "False", reason: "ScopeUnverified", spec: cloud},
+		{name: "unknown", response: 503, phase: "Held", condition: "Unknown", reason: "ResultUnknown", spec: cloud},
+		{name: "tailscale", phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: server.ProviderAccountSpec{
+			Type: "tailscale", AccountId: "recorded.example.test", CredentialRef: f.providerCredential(t, f.tailAccount),
+			AllowedTags: new([]server.ProviderAccountSpecAllowedTags{"tag:codename-server"}),
+		}},
+		{name: "managed-dns", phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: server.ProviderAccountSpec{
+			Type: "cloudflare", AccountId: fakeCFAccount, CredentialRef: cloud.CredentialRef, ZoneRefs: new([]string{fakeCFZoneID}),
+		}},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			f.recording.accountReply = check.response
+			f.recording.verifyZone = check.spec.ZoneRefs != nil
+			defer func() { f.recording.accountReply = 0; f.recording.verifyZone = false }()
+			f.verifyNewAccount(t, check)
+		})
+	}
+}
+
+func (f *edgeProviderFixture) providerCredential(t *testing.T, account ports.ID) server.UID {
+	t.Helper()
+	var credential work.ID
+	require(t, f.admin.QueryRow(f.ctx, `SELECT credential_version_id::text FROM codename.provider_accounts
+        WHERE org_id=$1 AND id=$2`, f.org.String(), account.String()).Scan((*stringID)(&credential)))
+	return server.UID(credential)
+}
+
+func (f *edgeProviderFixture) verifyNewAccount(t *testing.T, check accountVerificationCase) {
+	t.Helper()
+	intake := postgres.ProviderIntake{Store: f.apiStore, Installation: f.install}
+	worker := bootstrap.ProviderAccountWorker{Store: f.worker, Installation: f.install, Holder: newFixtureID(t), Keys: f.storage, Egress: f.recording,
+		Activate: func(ctx context.Context, step ports.ApprovedStepRef, evidence ports.ProviderAccountEvidence) error {
+			err := intake.ActivateProviderAccount(ctx, step, evidence)
+			if err != nil {
+				for cause := err; cause != nil; cause = errors.Unwrap(cause) {
+					t.Logf("activation: %T %v", cause, cause)
+				}
+				return err
+			}
+			if check.loseActivationResponse {
+				return errors.New("recorded API activation response was lost after commit")
+			}
+			return nil
+		}}
+	path := f.orgPath() + "/provider-accounts"
+	plan := f.plan(t, path+"/connect/plan", server.ProviderAccountPlan{
+		Name: "verify-" + check.name, BaseGeneration: 0, Spec: check.spec,
+	}, 201)
+	op := f.apply(t, plan, 202)
+	opID := model.OperationID(op.Metadata.Uid)
+	n := f.notice(t, opID)
+	f.publishNotice(t, n)
+	resource := path + "/" + plan.Spec.SubjectRef.Uid.String()
+	var account server.ProviderAccount
+	f.call(t, false, "GET", resource, f.token, nil, 200, &account)
+	if op.Status.Phase != "Queued" || account.Status.Phase != "Pending" {
+		t.Fatalf("account should await provider verification, operation %s account %s", op.Status.Phase, account.Status.Phase)
+	}
+	require(t, worker.Handle(f.ctx, n))
+	calls := len(f.recording.calls)
+	require(t, worker.Handle(f.ctx, n))
+	state := f.operationState(t, opID)
+	phase, _, _ := strings.Cut(state, "/")
+	if len(f.recording.calls) != calls || phase != check.phase {
+		t.Fatalf("expected one %s verification, operation %s", check.name, state)
+	}
+	var verification server.Verification
+	f.call(t, false, "POST", resource+"/verify", f.token, map[string]any{}, 200, &verification)
+	if len(verification.Conditions) != 1 || string(verification.Conditions[0].Status) != check.condition || verification.Conditions[0].Reason != check.reason {
+		t.Fatalf("expected %s provider scope condition, got %+v", check.name, verification.Conditions)
+	}
+	if check.phase == "Held" {
+		var reason string
+		require(t, f.admin.QueryRow(f.ctx, "SELECT reason FROM codename.operations WHERE org_id=$1 AND id=$2",
+			f.org.String(), work.ID(opID).String()).Scan(&reason))
+		if reason != "result-unknown" {
+			t.Fatalf("incorrect hold reason %s", reason)
+		}
+	}
+}
+
 func (f *edgeProviderFixture) checkTunnelWork(t *testing.T) {
 	intake := postgres.ProviderIntake{Store: f.apiStore, Installation: f.install, ActiveKey: f.storage.CheckIssuedKey}
 	worker := bootstrap.TunnelWorker{Store: f.worker, Installation: f.install, Holder: newFixtureID(t), TunnelWorkerDependencies: bootstrap.TunnelWorkerDependencies{
@@ -596,6 +691,16 @@ func (f *edgeProviderFixture) checkSpecRouteChanges(t *testing.T) {
 		t.Fatal("specification scheduled extra route work")
 	}
 	require(t, result.Err())
+	result.Close()
+	for _, number := range []work.StepNumber{1, 2} {
+		notice := ports.DispatchNotice{DispatchRef: ports.DispatchRef{OrganizationID: f.org},
+			OperationID: model.OperationID(operation.Metadata.Uid), Step: number, TrustGeneration: 1}
+		route, found, err := f.worker.ReadSpecRouteWork(f.ctx, notice)
+		require(t, err)
+		if !found || route.RouteID == (ports.ID{}) || route.Generation != 2 || route.PlanDigest == (ports.Digest{}) {
+			t.Fatalf("approved route work %d did not reach the worker", number)
+		}
+	}
 }
 
 func (f *edgeProviderFixture) operationState(t *testing.T, operation model.OperationID) string {
@@ -616,6 +721,8 @@ type edgeProviderRecording struct {
 	txt                                           string
 	cfCreate, cfRotate, cfDelete, tailscaleCreate int
 	deleted, connected, loseTailnetCreate         bool
+	accountReply                                  int
+	verifyZone                                    bool
 }
 
 func (r *edgeProviderRecording) Do(_ context.Context, dest ports.ApprovedDestination, request ports.BoundedRequest) (ports.BoundedResponse, error) {
@@ -644,12 +751,20 @@ func (r *edgeProviderRecording) cloudflare(method, path string, body []byte) (po
 	}
 	switch {
 	case path == accountPath+"/tokens/verify":
+		if r.accountReply != 0 {
+			return ports.BoundedResponse{Status: r.accountReply}, nil
+		}
 		return cfReply(map[string]any{"id": fakeCFTokenID, "status": "active"})
 	case path == accountPath+"/tokens/"+fakeCFTokenID:
+		if r.verifyZone {
+			return cfReply(recordedZoneToken())
+		}
 		return cfReply(map[string]any{"id": fakeCFTokenID, "status": "active", "policies": []map[string]any{{
 			"effect": "allow", "resources": map[string]string{"com.cloudflare.api.account." + fakeCFAccount: "*"},
 			"permission_groups": []map[string]string{{"name": "Cloudflare Tunnel Write"}},
 		}}})
+	case path == "/client/v4/zones/"+fakeCFZoneID:
+		return cfReply(map[string]any{"id": fakeCFZoneID, "name": "example.test", "account": map[string]string{"id": fakeCFAccount}})
 	case path == tunnels && method == "GET":
 		return cfReply([]any{})
 	case path == tunnels && method == "POST":
@@ -687,6 +802,15 @@ func (r *edgeProviderRecording) cloudflare(method, path string, body []byte) (po
 	}
 }
 
+func recordedZoneToken() map[string]any {
+	return map[string]any{"id": fakeCFTokenID, "status": "active", "policies": []map[string]any{
+		{"effect": "allow", "resources": map[string]string{"com.cloudflare.api.account." + fakeCFAccount: "*"},
+			"permission_groups": []map[string]string{{"name": "Account API Tokens Read"}}},
+		{"effect": "allow", "resources": map[string]string{"com.cloudflare.api.account.zone." + fakeCFZoneID: "*"},
+			"permission_groups": []map[string]string{{"name": "DNS Write"}}},
+	}}
+}
+
 func cfReply(value any) (ports.BoundedResponse, error) {
 	return edgeReply(map[string]any{"success": true, "result": value})
 }
@@ -722,7 +846,33 @@ func (r *edgeProviderRecording) tailscale(method, path string, body []byte) (por
 	return ports.BoundedResponse{}, errcode.REQ006
 }
 
-func (r *edgeProviderRecording) Ensure(context.Context, ports.ApprovedStepRef, postgres.TunnelWork) (bootstrap.TunnelConnectorState, error) {
+func (r *edgeProviderRecording) Check(ctx context.Context, step ports.ApprovedStepRef, work postgres.TunnelWork) error {
+	edge, err := r.fixture.worker.TunnelConnectorTarget(ctx, step.Fence, work)
+	if err != nil {
+		return err
+	}
+	if edge != r.fixture.node {
+		return errcode.TUN001
+	}
+	return nil
+}
+
+func (r *edgeProviderRecording) Ensure(ctx context.Context, step ports.ApprovedStepRef, work postgres.TunnelWork) (bootstrap.TunnelConnectorState, error) {
+	ref, cipher, err := r.fixture.worker.TunnelConnectorCredential(ctx, step.Fence, work)
+	if err != nil {
+		return bootstrap.TunnelConnectorState{}, err
+	}
+	err = r.fixture.storage.WithProviderVersion(r.fixture.actor.Ref(), ref, cipher, func(value secretvalue.Value) error {
+		return value.Reveal(func(raw []byte) error {
+			if len(raw) == 0 || ref.VersionID != work.Connector || ref.Purpose != "connector" {
+				return errcode.SECRET001
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return bootstrap.TunnelConnectorState{}, err
+	}
 	r.connected = true
 	return bootstrap.TunnelConnectorState{Current: []bootstrap.TunnelConnector{{ID: r.connectorID, Origin: r.origin}}}, nil
 }

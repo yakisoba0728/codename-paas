@@ -36,6 +36,7 @@ type WorkerConfig struct {
 
 type WorkerDependencies struct {
 	SpecRoutes             ports.SpecRouteExecutor
+	ProviderAccounts       *ProviderAccountWorker
 	Tunnels                *TunnelWorkerDependencies
 	Tailnet                *TailnetWorkerDependencies
 	Verifier               operations.ReceiptVerifier
@@ -71,7 +72,7 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		return err
 	}
 	defer store.Close()
-	riverConfig := queue.RiverConfig{}
+	riverConfig := queue.RiverConfig{IncludeProviders: deps.ProviderAccounts != nil || deps.Tunnels != nil || deps.Tailnet != nil}
 	if err := configureGitHubSupply(&riverConfig, store, config.GitHubIntake, deps.GitHub, deps.GitHubPolling); err != nil {
 		return err
 	}
@@ -116,6 +117,11 @@ func workerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgre
 	}
 	if deps.Deployments != nil {
 		handle = DeploymentDispatch(store, principal, deps.Deployments, deps.DeploymentIssuer, handle)
+	}
+	if deps.ProviderAccounts != nil {
+		accounts := *deps.ProviderAccounts
+		accounts.Store, accounts.Installation, accounts.Holder, accounts.Next = store, config.Installation, ports.ID(config.Principal), handle
+		handle = accounts.Handle
 	}
 	if deps.Tunnels != nil {
 		tunnels, err := configuredTunnelWorker(config, store, *deps.Tunnels, handle)
@@ -165,7 +171,7 @@ func runWithLogIntake(ctx context.Context, config WorkerConfig, grants LogGrantR
 }
 
 func providerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgres.Store, next ports.DispatchHandler) (ports.DispatchHandler, error) {
-	if deps.ResolveProvider == nil && (config.ProviderMaterial == nil || deps.Tunnels != nil || deps.Tailnet != nil) {
+	if deps.ResolveProvider == nil && (config.ProviderMaterial == nil || deps.Tunnels != nil || deps.Tailnet != nil || deps.ProviderAccounts != nil) {
 		return next, nil
 	}
 	if deps.ResolveProvider == nil || config.ProviderMaterial == nil {

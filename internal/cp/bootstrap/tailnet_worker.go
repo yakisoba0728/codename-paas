@@ -8,7 +8,6 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
-	"github.com/codename-dev/codename/internal/adapters/tailscale"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
@@ -95,27 +94,29 @@ func (w TailnetWorker) issue(ctx context.Context, lease ports.LeaseFence) error 
 
 func (w TailnetWorker) issueWithCredential(ctx context.Context, step ports.ApprovedStepRef,
 	task postgres.TailnetWork, value secretvalue.Value) error {
-	return value.Reveal(func(raw []byte) error {
-		var application struct {
-			ClientID     string `json:"clientId"`
-			ClientSecret string `json:"clientSecret"`
-		}
-		if json.Unmarshal(raw, &application) != nil || application.ClientID == "" || application.ClientSecret == "" {
-			return errcode.SECRET001
-		}
-		secret := secretvalue.New([]byte(application.ClientSecret))
-		defer secret.Destroy()
-		client, err := tailscale.New(w.Egress, tailscale.Scope{Account: ports.ProviderAccountRef(task.Account),
-			Tailnet: task.Tailnet, ClientID: application.ClientID}, secret)
-		if err != nil {
-			return err
-		}
-		issued := IssuedMaterial{Keys: w.Keys, Intake: w.Materials,
-			Approval: func(ctx context.Context, step ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
-				return w.Store.ReadProviderMaterialApproval(ctx, w.Installation, step)
-			}}
-		return issued.Tailnet(client, task.Server, ports.TagSet{"tag:codename-server"})(ctx, step)
-	})
+	client, closeClient, err := tailnetClient(w.Egress, ports.ProviderAccountRef(task.Account), task.Tailnet, value)
+	if err != nil {
+		return err
+	}
+	defer closeClient()
+	issued := IssuedMaterial{Keys: w.Keys, Intake: w.Materials,
+		Approval: func(ctx context.Context, step ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
+			return w.Store.ReadProviderMaterialApproval(ctx, w.Installation, step)
+		}}
+	return issued.Tailnet(client, task.Server, ports.TagSet{"tag:codename-server"})(ctx, step)
+}
+
+type tailnetCredential struct {
+	ClientID     string `json:"clientId"`
+	ClientSecret string `json:"clientSecret"`
+}
+
+func decodeTailnetCredential(raw []byte) (tailnetCredential, error) {
+	var credential tailnetCredential
+	if json.Unmarshal(raw, &credential) != nil || credential.ClientID == "" || credential.ClientSecret == "" {
+		return tailnetCredential{}, errcode.SECRET001
+	}
+	return credential, nil
 }
 
 // Redeem is only exposed on the authenticated API-to-worker claim socket.

@@ -62,3 +62,20 @@ FROM provider_tunnel_work w JOIN operations o ON (o.org_id,o.id)=(w.org_id,w.ope
 WHERE (v.org_id,v.id)=(w.org_id,w.previous_version_id) AND v.purpose='connector' AND v.revoked_at IS NULL
     AND w.org_id=sqlc.arg(org_id) AND o.id=sqlc.arg(operation_id)
     AND o.action IN ('planTunnelConnect','planTunnelRotate','planTunnelDelete') AND o.phase='Succeeded';
+
+-- name: ReadTunnelConnectorTarget :one
+SELECT g.edge_server_id
+FROM placement_groups g JOIN servers s ON (s.org_id,s.id)=(g.org_id,g.edge_server_id)
+WHERE g.org_id=$1 AND g.id=$2 AND g.runtime='docker' AND s.decommissioned_at IS NULL
+    AND NOT s.isolation_degraded AND 'edge'=ANY(s.roles)
+    AND EXISTS (SELECT FROM placement_group_targets p JOIN targets t ON (t.org_id,t.id)=(p.org_id,p.target_id)
+        WHERE (p.org_id,p.group_id)=(g.org_id,g.id) AND t.server_id=s.id);
+
+-- name: ReadTunnelConnectorCredential :one
+SELECT v.secret_id,p.key_id,p.ciphertext
+FROM tunnels t
+JOIN secret_versions v ON (v.org_id,v.id,v.purpose)=(t.org_id,t.connector_version_id,'connector') AND v.revoked_at IS NULL
+JOIN secret_refs r ON (r.org_id,r.id)=(v.org_id,v.secret_id) AND r.archived_at IS NULL AND NOT r.needs_review
+JOIN secret_payloads p ON (p.org_id,p.version_id,p.purpose)=(v.org_id,v.id,v.purpose)
+WHERE t.org_id=sqlc.arg(org_id) AND t.id=sqlc.arg(tunnel_id) AND t.generation=sqlc.arg(generation)::bigint
+    AND t.connector_version_id=sqlc.arg(version_id);

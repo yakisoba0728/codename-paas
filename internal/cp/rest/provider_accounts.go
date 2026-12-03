@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"time"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/ports"
@@ -46,15 +47,42 @@ func providerAccountView(org server.UID, row ports.EdgeProviderAccount) (server.
 		}
 		body.Spec.AllowedTags = &tags
 	}
-	if row.Verified != nil {
+	if checked := scopeCheckedAt(row); checked != nil {
 		body.Status.Phase = server.ProviderAccountStatusPhaseDegraded
 		if row.Active {
 			body.Status.Phase = server.ProviderAccountStatusPhaseReady
 			body.Status.ObservedGeneration = int(row.Generation)
 		}
-		body.Status.Scope = &server.ProviderScope{Allowed: row.Active, ScopeKnown: true, VerifiedAt: *row.Verified}
+		body.Status.Scope = &server.ProviderScope{Allowed: row.Active, ScopeKnown: row.CheckOutcome != ports.ProviderAccountUnknown, VerifiedAt: *checked}
 	}
 	version, err := edgeVersion(body)
 	body.Metadata.ResourceVersion = version
 	return body, err
+}
+
+func (s *strictServer) storedProviderVerification(ctx context.Context, req server.VerifyProviderAccountRequestObject) (server.Verification, error) {
+	return getOrganizationEdge(s, ctx, req.OrgId, req.ProviderAccountId, s.deps.Edge.Inventory.ProviderAccounts,
+		func(_ server.UID, row ports.EdgeProviderAccount) (server.Verification, error) {
+			now := s.deps.Edge.Clock.Now().UTC()
+			condition := server.Condition{Type: "ProviderScopeVerified", Status: "Unknown", Reason: "ScopePending", LastTransitionTime: now}
+			if checked := scopeCheckedAt(row); checked != nil {
+				condition.LastTransitionTime = *checked
+				switch {
+				case row.Active:
+					condition.Status, condition.Reason = "True", "ScopeVerified"
+				case row.CheckOutcome == ports.ProviderAccountUnknown:
+					condition.Reason = "ResultUnknown"
+				default:
+					condition.Status, condition.Reason = "False", "ScopeUnverified"
+				}
+			}
+			return server.Verification{CheckedAt: condition.LastTransitionTime, Conditions: []server.Condition{condition}}, nil
+		})
+}
+
+func scopeCheckedAt(row ports.EdgeProviderAccount) *time.Time {
+	if row.Checked != nil {
+		return row.Checked
+	}
+	return row.Verified
 }

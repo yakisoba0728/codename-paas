@@ -20,7 +20,7 @@ VALUES (sqlc.arg(org_id),sqlc.arg(id),sqlc.arg(name),sqlc.arg(provider_type),sql
         sqlc.arg(credential_version_id),sqlc.arg(requested_zone_refs),sqlc.arg(requested_tags))
 ON CONFLICT (org_id,name) DO UPDATE SET credential_version_id=excluded.credential_version_id,
     requested_zone_refs=excluded.requested_zone_refs, requested_tags=excluded.requested_tags,
-    active=false, scope_verified_at=NULL, generation=provider_accounts.generation+1, updated_at=statement_timestamp()
+    active=false, scope_verified_at=NULL, scope_checked_at=NULL, scope_check_outcome=NULL, generation=provider_accounts.generation+1, updated_at=statement_timestamp()
 WHERE provider_accounts.generation=sqlc.arg(base_generation)::bigint
   AND provider_accounts.provider_type=excluded.provider_type
   AND provider_accounts.provider_account_id=excluded.provider_account_id;

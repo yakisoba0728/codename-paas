@@ -11,6 +11,17 @@ import (
 const acceptMaterial = "/v1/provider-material/accept"
 const finalizeTunnel = "/v1/provider-material/finalize-tunnel"
 
+const activateProviderAccount = "/v1/provider-material/activate-account"
+
+type accountActivation struct {
+	Step     ports.ApprovedStepRef
+	Evidence ports.ProviderAccountEvidence
+}
+
+type accountActivator interface {
+	ActivateProviderAccount(context.Context, ports.ApprovedStepRef, ports.ProviderAccountEvidence) error
+}
+
 type tunnelFinalization struct {
 	Organization ports.ID
 	Operation    ports.OperationID
@@ -55,6 +66,15 @@ func StartMaterial(ctx context.Context, endpoint Endpoint, intake ports.Provider
 			return err == nil, err
 		})
 	}
+	if activator, ok := intake.(accountActivator); ok {
+		handlers[activateProviderAccount] = procedure(func(ctx context.Context, req accountActivation) (bool, error) {
+			err := activator.ActivateProviderAccount(ctx, req.Step, req.Evidence)
+			if errors.Is(err, errcode.SECRET001) || errors.Is(err, errcode.PROVIDER001) {
+				return false, ErrDenied
+			}
+			return err == nil, err
+		})
+	}
 	return serve(ctx, endpoint, handlers)
 }
 
@@ -72,6 +92,17 @@ func (c *MaterialClient) AcceptIssued(ctx context.Context, step ports.ApprovedSt
 func (c *MaterialClient) FinalizeTunnel(ctx context.Context, organization ports.ID, operation ports.OperationID) error {
 	ok, err := call[tunnelFinalization, bool](ctx, c.endpoint, finalizeTunnel,
 		tunnelFinalization{Organization: organization, Operation: operation})
+	if err != nil || !ok {
+		return UnconfirmedAcceptance{}
+	}
+	return nil
+}
+
+func (c *MaterialClient) ActivateProviderAccount(ctx context.Context, step ports.ApprovedStepRef, evidence ports.ProviderAccountEvidence) error {
+	ok, err := call[accountActivation, bool](ctx, c.endpoint, activateProviderAccount, accountActivation{Step: step, Evidence: evidence})
+	if errors.Is(err, ErrDenied) {
+		return errcode.PROVIDER001
+	}
 	if err != nil || !ok {
 		return UnconfirmedAcceptance{}
 	}

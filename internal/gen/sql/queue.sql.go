@@ -129,7 +129,11 @@ func (q *Queries) InsertStepNotice(ctx context.Context, arg InsertStepNoticePara
 const lockPendingNotice = `-- name: LockPendingNotice :one
 SELECT pending.operation_id, (pending.payload->>'step_no')::integer AS step_no, pending.trust_generation::bigint AS trust_generation,
        EXISTS (SELECT FROM operations o WHERE o.org_id = pending.org_id AND o.id = pending.operation_id
-           AND o.action IN ('planBackupCreate', 'planBackupVerify'))::boolean AS backup_job
+           AND o.action IN ('planBackupCreate', 'planBackupVerify'))::boolean AS backup_job,
+       EXISTS (SELECT FROM operations o WHERE o.org_id = pending.org_id AND o.id = pending.operation_id
+           AND (o.action IN ('planProviderAccountConnect','planTunnelConnect','planTunnelDelete','planTunnelRotate')
+              OR (o.action='planServerAdd' AND EXISTS (SELECT FROM provider_tailnet_work t
+                  WHERE (t.org_id,t.operation_id)=(o.org_id,o.id)))))::boolean AS provider_job
 FROM outbox pending
 WHERE pending.org_id = $1 AND pending.id = $2 AND pending.event_kind = 'operation.step'
     AND pending.published_at IS NULL AND pending.visible_at <= clock_timestamp()
@@ -146,6 +150,7 @@ type LockPendingNoticeRow struct {
 	StepNo          int32
 	TrustGeneration int64
 	BackupJob       bool
+	ProviderJob     bool
 }
 
 func (q *Queries) LockPendingNotice(ctx context.Context, arg LockPendingNoticeParams) (LockPendingNoticeRow, error) {
@@ -156,6 +161,7 @@ func (q *Queries) LockPendingNotice(ctx context.Context, arg LockPendingNoticePa
 		&i.StepNo,
 		&i.TrustGeneration,
 		&i.BackupJob,
+		&i.ProviderJob,
 	)
 	return i, err
 }

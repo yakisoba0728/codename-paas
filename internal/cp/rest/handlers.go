@@ -142,7 +142,11 @@ func (s *strictServer) verifyRoute(ctx context.Context, request server.VerifyRou
 
 func (s *strictServer) verifyProviderAccount(ctx context.Context, request server.VerifyProviderAccountRequestObject) (server.VerifyProviderAccountResponseObject, error) {
 	if s.deps.VerifyProviderAccount == nil {
-		return nil, errcode.RES001
+		if s.deps.Edge == nil {
+			return nil, errcode.RES001
+		}
+		body, err := s.storedProviderVerification(ctx, request)
+		return server.VerifyProviderAccount200JSONResponse(body), err
 	}
 	body, err := s.deps.VerifyProviderAccount(ctx, Principal(ctx), request)
 	return server.VerifyProviderAccount200JSONResponse(body), err

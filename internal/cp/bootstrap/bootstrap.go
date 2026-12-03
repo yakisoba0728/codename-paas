@@ -13,6 +13,11 @@ import (
 
 const usage = "usage: codename-server --role api|gateway|worker|signer"
 
+const (
+	providerWorkerKeysEnv = "CODENAME_PROVIDER_WORKER_KEYS_FILE"
+	cloudflaredEdgeEnv    = "CODENAME_CLOUDFLARED_EDGE_FILE"
+)
+
 var errUsage = errors.New(usage)
 var errRoot = errors.New("control plane requires a non-root user")
 
@@ -41,10 +46,12 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 		return runAPI(ctx, output)
 	}
 	if role == "worker" {
-		if os.Getenv(backupProbeSocket) != "" || os.Getenv(backupExecutorSocket) != "" {
-			return runBackupWorkerRole(ctx, output)
-		}
-		return runCheckpointWorkerRole(ctx, output)
+		return runWorkerWithProviders(ctx, output, func(ctx context.Context) int {
+			if os.Getenv(backupProbeSocket) != "" || os.Getenv(backupExecutorSocket) != "" {
+				return runBackupWorkerRole(ctx, output)
+			}
+			return runCheckpointWorkerRole(ctx, output)
+		})
 	}
 
 	log.WaitForShutdown(ctx, output, role)

@@ -122,6 +122,8 @@ components:
     in: internal/adapters/registry
   secrets:
     in: internal/adapters/secrets
+  cloudflared:
+    in: internal/adapters/cloudflared
   cloudflare:
     in:
     - internal/adapters/cloudflare
@@ -286,6 +288,7 @@ vendors:
     - github.com/moby/moby/client
     - github.com/moby/moby/client/**
     - github.com/moby/moby/api/**
+    - github.com/containerd/errdefs
   kube-sdk:
     in:
     - k8s.io/api/**
@@ -366,6 +369,7 @@ deps:
     - network
     - secrets
     - cloudflare
+    - cloudflared
     - tailscale
     - github
     - registry
@@ -647,6 +651,10 @@ deps:
     - runtime-ports
     canUse:
     - crypto
+  cloudflared:
+    mayDependOn:
+    - exec
+    - agent-wire
   cloudflare:
     mayDependOn:
     - egress

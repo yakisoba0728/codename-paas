@@ -162,6 +162,62 @@ func (q *Queries) LoadTunnelWork(ctx context.Context, arg LoadTunnelWorkParams) 
 	return i, err
 }
 
+const readTunnelConnectorCredential = `-- name: ReadTunnelConnectorCredential :one
+SELECT v.secret_id,p.key_id,p.ciphertext
+FROM tunnels t
+JOIN secret_versions v ON (v.org_id,v.id,v.purpose)=(t.org_id,t.connector_version_id,'connector') AND v.revoked_at IS NULL
+JOIN secret_refs r ON (r.org_id,r.id)=(v.org_id,v.secret_id) AND r.archived_at IS NULL AND NOT r.needs_review
+JOIN secret_payloads p ON (p.org_id,p.version_id,p.purpose)=(v.org_id,v.id,v.purpose)
+WHERE t.org_id=$1 AND t.id=$2 AND t.generation=$3::bigint
+    AND t.connector_version_id=$4
+`
+
+type ReadTunnelConnectorCredentialParams struct {
+	OrgID      pgtype.UUID
+	TunnelID   pgtype.UUID
+	Generation int64
+	VersionID  pgtype.UUID
+}
+
+type ReadTunnelConnectorCredentialRow struct {
+	SecretID   pgtype.UUID
+	KeyID      string
+	Ciphertext []byte
+}
+
+func (q *Queries) ReadTunnelConnectorCredential(ctx context.Context, arg ReadTunnelConnectorCredentialParams) (ReadTunnelConnectorCredentialRow, error) {
+	row := q.db.QueryRow(ctx, readTunnelConnectorCredential,
+		arg.OrgID,
+		arg.TunnelID,
+		arg.Generation,
+		arg.VersionID,
+	)
+	var i ReadTunnelConnectorCredentialRow
+	err := row.Scan(&i.SecretID, &i.KeyID, &i.Ciphertext)
+	return i, err
+}
+
+const readTunnelConnectorTarget = `-- name: ReadTunnelConnectorTarget :one
+SELECT g.edge_server_id
+FROM placement_groups g JOIN servers s ON (s.org_id,s.id)=(g.org_id,g.edge_server_id)
+WHERE g.org_id=$1 AND g.id=$2 AND g.runtime='docker' AND s.decommissioned_at IS NULL
+    AND NOT s.isolation_degraded AND 'edge'=ANY(s.roles)
+    AND EXISTS (SELECT FROM placement_group_targets p JOIN targets t ON (t.org_id,t.id)=(p.org_id,p.target_id)
+        WHERE (p.org_id,p.group_id)=(g.org_id,g.id) AND t.server_id=s.id)
+`
+
+type ReadTunnelConnectorTargetParams struct {
+	OrgID pgtype.UUID
+	ID    pgtype.UUID
+}
+
+func (q *Queries) ReadTunnelConnectorTarget(ctx context.Context, arg ReadTunnelConnectorTargetParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, readTunnelConnectorTarget, arg.OrgID, arg.ID)
+	var edge_server_id pgtype.UUID
+	err := row.Scan(&edge_server_id)
+	return edge_server_id, err
+}
+
 const recordTunnelConnectionsRetired = `-- name: RecordTunnelConnectionsRetired :execrows
 UPDATE provider_tunnel_work SET connections_retired=true
 WHERE org_id=$1 AND operation_id=$2 AND compromised

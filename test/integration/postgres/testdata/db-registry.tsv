@@ -60,6 +60,7 @@ placements|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDAT
 plan_index|5|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*
 project_grants|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:SELECT:*
 projects|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_worker:SELECT:*
+provider_account_work|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:outcome;codename_backup:SELECT:*;codename_worker:SELECT:*
 provider_accounts|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_recovery:SELECT:active,id,org_id;codename_recovery:UPDATE:active;codename_worker:SELECT:*
 provider_tailnet_tags|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_worker:SELECT:*
 provider_tailnet_work|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:SELECT:*

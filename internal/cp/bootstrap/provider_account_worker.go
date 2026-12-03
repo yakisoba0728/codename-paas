@@ -1,0 +1,135 @@
+package bootstrap
+
+import (
+	"context"
+	"errors"
+
+	"github.com/codename-dev/codename/internal/adapters/cloudflare"
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/adapters/secrets"
+	"github.com/codename-dev/codename/internal/adapters/tailscale"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/ports"
+)
+
+type AccountActivation func(context.Context, ports.ApprovedStepRef, ports.ProviderAccountEvidence) error
+
+type ProviderAccountWorker struct {
+	Store                *postgres.Store
+	Installation, Holder ports.ID
+	Keys                 *secrets.StorageKeyring
+	Egress               ports.Egress
+	Activate             AccountActivation
+	Next                 ports.DispatchHandler
+}
+
+func (w ProviderAccountWorker) Handle(ctx context.Context, notice ports.DispatchNotice) error {
+	key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID,
+		Step: notice.Step, TrustGeneration: notice.TrustGeneration, HolderID: w.Holder}
+	digest, found, terminal, err := w.Store.ProviderAccountStep(ctx, key)
+	if err != nil || terminal {
+		return err
+	}
+	if !found {
+		if w.Next == nil {
+			return errcode.WORK001
+		}
+		return w.Next(ctx, notice)
+	}
+	if w.Keys == nil || w.Egress == nil || w.Activate == nil {
+		return edgeWorkerPending{}
+	}
+	if err := w.Store.EnsureStep(ctx, key, digest, ports.ID{}, ports.ID{}); err != nil {
+		return err
+	}
+	lease, err := w.Store.Acquire(ctx, key)
+	if errors.Is(err, postgres.ErrLeaseBusy) {
+		return edgeWorkerPending{}
+	}
+	if err != nil {
+		return err
+	}
+	return w.verify(ctx, lease)
+}
+
+func (w ProviderAccountWorker) verify(ctx context.Context, lease ports.LeaseFence) error {
+	ctx, cancel := context.WithDeadline(ctx, lease.ExpiresAt)
+	defer cancel()
+	task, ready, err := w.Store.BeginProviderAccountVerification(ctx, lease)
+	if err != nil || !ready {
+		return err
+	}
+	if task.Outcome == "" {
+		step := ports.ApprovedStepRef{Key: lease.Key, Fence: lease}
+		evidence := w.check(ctx, step, task)
+		if ctx.Err() != nil {
+			return edgeWorkerPending{}
+		}
+		if err := w.Activate(ctx, step, evidence); err != nil {
+			// The commit may have succeeded before the response was lost.
+			// The next lease also inspects committed evidence before checking the provider.
+			if w.Store.CompleteProviderAccount(ctx, lease) == nil {
+				return nil
+			}
+			return edgeWorkerPending{}
+		}
+	}
+	return w.Store.CompleteProviderAccount(ctx, lease)
+}
+
+func (w ProviderAccountWorker) check(ctx context.Context, step ports.ApprovedStepRef, task postgres.ProviderAccountWork) ports.ProviderAccountEvidence {
+	var zones map[string]string
+	var checkErr error
+	scope := model.ScopeRef{InstallationID: w.Installation, OrganizationID: step.Key.OrganizationID}
+	keyErr := w.Keys.WithProviderVersion(scope, task.Credential, task.Payload, func(value secretvalue.Value) error {
+		zones, checkErr = w.checkWithCredential(ctx, task, value)
+		return nil
+	})
+	switch {
+	case keyErr != nil, errors.Is(checkErr, errcode.PROVIDER001), errors.Is(checkErr, errcode.REQ006), errors.Is(checkErr, errcode.SECRET001):
+		return ports.ProviderAccountEvidence{Outcome: ports.ProviderAccountRejected}
+	case checkErr != nil:
+		return ports.ProviderAccountEvidence{Outcome: ports.ProviderAccountUnknown}
+	default:
+		return ports.ProviderAccountEvidence{Outcome: ports.ProviderAccountVerified, Zones: zones}
+	}
+}
+
+func (w ProviderAccountWorker) checkWithCredential(ctx context.Context, task postgres.ProviderAccountWork, value secretvalue.Value) (map[string]string, error) {
+	if task.Provider == "cloudflare" {
+		client, err := cloudflare.New(w.Egress, cloudflare.Scope{InstallationID: w.Installation, Account: task.Account, AccountID: task.ExternalID}, value)
+		if err != nil {
+			return nil, err
+		}
+		return client.VerifyAccountScope(ctx, task.Zones)
+	}
+	client, closeClient, err := tailnetClient(w.Egress, task.Account, task.ExternalID, value)
+	if err != nil {
+		return nil, err
+	}
+	defer closeClient()
+	_, err = client.CheckAccess(ctx, task.Account, ports.TagSet(task.Tags))
+	return nil, err
+}
+
+// tailnetClient opens the OAuth client with the account-scoped credential.
+func tailnetClient(outbound ports.Egress, account ports.ProviderAccountRef, externalID string, value secretvalue.Value) (*tailscale.Client, func(), error) {
+	var client *tailscale.Client
+	var secret secretvalue.Value
+	err := value.Reveal(func(raw []byte) error {
+		credentials, err := decodeTailnetCredential(raw)
+		if err != nil {
+			return err
+		}
+		secret = secretvalue.New([]byte(credentials.ClientSecret))
+		client, err = tailscale.New(outbound, tailscale.Scope{Account: account, Tailnet: externalID, ClientID: credentials.ClientID}, secret)
+		return err
+	})
+	if err != nil {
+		secret.Destroy()
+		return nil, nil, err
+	}
+	return client, secret.Destroy, nil
+}

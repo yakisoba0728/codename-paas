@@ -11,7 +11,7 @@ import (
 // change desired configuration and perform no external effects.
 func LocalConfiguration(action model.Action) bool {
 	switch string(action) {
-	case "planNotificationSet", "planProviderAccountConnect", "planSpecApply", "planImportBundle":
+	case "planNotificationSet", "planSpecApply", "planImportBundle":
 		return true
 	default:
 		return false
@@ -21,7 +21,7 @@ func LocalConfiguration(action model.Action) bool {
 // EdgeConfiguration includes both transactional configuration and work scheduled from that configuration.
 func EdgeConfiguration(action model.Action) bool {
 	switch string(action) {
-	case "planNotificationTest", "planRouteSet", "planRouteDelete", "planTunnelConnect", "planTunnelRotate", "planTunnelDelete":
+	case "planProviderAccountConnect", "planNotificationTest", "planRouteSet", "planRouteDelete", "planTunnelConnect", "planTunnelRotate", "planTunnelDelete":
 		return true
 	default:
 		return LocalConfiguration(action)

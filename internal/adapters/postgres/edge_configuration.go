@@ -214,10 +214,23 @@ func evaluateProviderAccount(ctx context.Context, tx *tenantTx, req providerConf
 		return configurationSubject{}, err
 	}
 	subject, err := edgeConfigurationSubject(ctx, tx, "planProviderAccountConnect", req.Name)
-	if err == nil && subject.generation != 0 && (subject.providerType != spec.Type || subject.externalAccount != spec.AccountID) {
+	if err != nil || subject.generation == 0 {
+		return subject, err
+	}
+	if subject.providerType != spec.Type || subject.externalAccount != spec.AccountID {
 		return subject, errcode.REQ006
 	}
-	return subject, err
+	allowed, err := tx.queries.PreservesProviderAccountScope(ctx, sqlgen.PreservesProviderAccountScopeParams{
+		OrgID: tx.org(), AccountID: postgresID(subject.id), ApprovedZones: append([]string{}, spec.ZoneRefs...),
+		ApprovedTags: append([]string{}, spec.AllowedTags...),
+	})
+	if err != nil {
+		return subject, databaseError("could not validate existing provider scope", err)
+	}
+	if !allowed.Valid || !allowed.Bool {
+		return subject, errcode.PROVIDER001
+	}
+	return subject, nil
 }
 
 func duplicateScopeEntries(values []string) bool {
@@ -311,7 +324,12 @@ func (s EdgeConfiguration) bindProviderAccount(ctx context.Context, tx ports.Ten
 		RequestedZoneRefs: append([]string{}, req.Spec.ZoneRefs...), RequestedTags: append([]string{}, req.Spec.AllowedTags...),
 		BaseGeneration: req.BaseGeneration,
 	})
-	return configurationWrite(count, err)
+	if err := configurationWrite(count, err); err != nil {
+		return err
+	}
+	return configurationWrite(db.queries.BindProviderAccountWork(ctx, sqlgen.BindProviderAccountWorkParams{
+		OrgID: db.org(), PlanID: postgresID(work.ID(plan.ID)),
+	}))
 }
 
 func configurationWrite(count int64, err error) error {

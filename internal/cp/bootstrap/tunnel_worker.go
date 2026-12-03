@@ -68,13 +68,16 @@ func (w TunnelWorker) Handle(ctx context.Context, notice ports.DispatchNotice) e
 		return w.Next(ctx, notice)
 	}
 	if w.Finalizer == nil || w.Keys == nil || w.Egress == nil || w.Materials == nil || w.Connectors == nil {
-		return errcode.PROVIDER001
+		return edgeWorkerPending{}
 	}
 	if state.Complete {
 		if state.ReconcileComplete {
 			return w.Finalizer.FinalizeTunnel(ctx, key.OrganizationID, key.OperationID)
 		}
 		return nil
+	}
+	if connector, ok := w.Connectors.(interface{ Accepts(ports.ID, ports.ID) bool }); ok && !connector.Accepts(key.OrganizationID, state.Group) {
+		return edgeWorkerPending{}
 	}
 	if err := w.Store.EnsureStep(ctx, key, state.Digest, ports.ID{}, ports.ID{}); err != nil {
 		return err
@@ -132,6 +135,13 @@ func tunnelOutcome(err error) (runtime.Outcome, bool) {
 }
 
 func (w TunnelWorker) act(ctx context.Context, step ports.ApprovedStepRef, work postgres.TunnelWork, token secretvalue.Value) (int32, error) {
+	if runtime, ok := w.Connectors.(interface {
+		Check(context.Context, ports.ApprovedStepRef, postgres.TunnelWork) error
+	}); ok {
+		if err := runtime.Check(ctx, step, work); err != nil {
+			return 0, err
+		}
+	}
 	client, err := cloudflare.New(w.Egress, cloudflare.Scope{
 		InstallationID: w.Installation, Account: ports.ProviderAccountRef(work.Account), AccountID: work.AccountName,
 	}, token)

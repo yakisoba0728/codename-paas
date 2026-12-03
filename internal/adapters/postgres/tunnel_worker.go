@@ -7,6 +7,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
@@ -30,6 +31,7 @@ type TunnelWork struct {
 }
 
 type TunnelWorkNotice struct {
+	Group             ports.ID
 	Action            model.Action
 	Digest            ports.Digest
 	Found             bool
@@ -50,7 +52,7 @@ func (store *Store) TunnelWorkStep(ctx context.Context, key ports.StepKey) (Tunn
 		if key.Step != 1 {
 			return errcode.WORK003
 		}
-		notice = TunnelWorkNotice{Action: model.Action(row.Action), Found: true,
+		notice = TunnelWorkNotice{Action: model.Action(row.Action), Group: row.GroupID.Bytes, Found: true,
 			Complete:          row.FinishedAt.Valid || row.OperationPhase == sqlgen.OperationPhaseHeld,
 			ReconcileComplete: row.OperationPhase == sqlgen.OperationPhaseSucceeded,
 		}
@@ -77,7 +79,7 @@ func (store *Store) BeginTunnelWork(ctx context.Context, lease ports.LeaseFence)
 		if err != nil {
 			return err
 		}
-		active, err := providerWorkPrincipal(ctx, q, key, row)
+		active, err := providerWorkPrincipal(ctx, q, key, row.PrincipalValid, row.PrincipalUserID, row.PrincipalTokenID)
 		if err != nil {
 			return err
 		}
@@ -139,15 +141,15 @@ func tunnelWorkValue(key ports.StepKey, row sqlgen.LoadTunnelWorkRow) (TunnelWor
 	return result, nil
 }
 
-func providerWorkPrincipal(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, row sqlgen.LoadTunnelWorkRow) (bool, error) {
-	if !row.PrincipalValid {
+func providerWorkPrincipal(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, valid bool, user, token pgtype.UUID) (bool, error) {
+	if !valid {
 		return false, nil
 	}
-	if err := q.BindIdentitySubject(ctx, row.PrincipalUserID); err != nil {
+	if err := q.BindIdentitySubject(ctx, user); err != nil {
 		return false, databaseError("could not bind provider work principal", err)
 	}
 	active, err := q.NotificationTestPrincipalActive(ctx, sqlgen.NotificationTestPrincipalActiveParams{
-		ID: row.PrincipalUserID, OrgID: postgresID(key.OrganizationID), TokenID: row.PrincipalTokenID,
+		ID: user, OrgID: postgresID(key.OrganizationID), TokenID: token,
 	})
 	return active, databaseError("could not verify provider work principal", err)
 }
@@ -221,4 +223,58 @@ func (store *Store) MarkTunnelConnectionsRetired(ctx context.Context, lease port
 			OrgID: postgresID(lease.Key.OrganizationID), OperationID: postgresID(ports.ID(lease.Key.OperationID)),
 		}))
 	})
+}
+
+// TunnelConnectorTarget rechecks the configured edge against the live, leased tunnel work.
+func (store *Store) TunnelConnectorTarget(ctx context.Context, lease ports.LeaseFence, work TunnelWork) (ports.ID, error) {
+	var edge ports.ID
+	err := store.inWorkerTx(ctx, lease.Key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		row, err := store.tunnelWorkFenced(ctx, q, lease)
+		if err != nil {
+			return err
+		}
+		if !row.PolicyCurrent || !row.AccountCurrent || row.TunnelID.Bytes != work.Tunnel ||
+			row.WTunnelGeneration != int64(work.Generation) || row.CurrentGeneration != row.WTunnelGeneration {
+			return errcode.TUN001
+		}
+		server, err := q.ReadTunnelConnectorTarget(ctx, sqlgen.ReadTunnelConnectorTargetParams{
+			OrgID: postgresID(work.Organization), ID: row.GroupID,
+		})
+		if err != nil {
+			return errorsOrNotFoundCode(err, "could not read leased connector target")
+		}
+		edge = server.Bytes
+		return nil
+	})
+	return edge, err
+}
+
+func (store *Store) TunnelConnectorCredential(ctx context.Context, lease ports.LeaseFence, work TunnelWork) (ports.SecretVersionRef, ports.StorageCiphertext, error) {
+	var ref ports.SecretVersionRef
+	var payload ports.StorageCiphertext
+	err := store.inWorkerTx(ctx, lease.Key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		row, err := store.tunnelWorkFenced(ctx, q, lease)
+		if err != nil {
+			return err
+		}
+		if !row.PolicyCurrent || !row.AccountCurrent || row.Material == nil || row.TunnelID.Bytes != work.Tunnel ||
+			row.WTunnelGeneration != int64(work.Generation) || row.CurrentGeneration != row.WTunnelGeneration {
+			return errcode.TUN001
+		}
+		approved, err := tunnelWorkValue(lease.Key, row)
+		if err != nil || approved.Material != work.Connector || approved.Material == (ports.ID{}) {
+			return errcode.SECRET001
+		}
+		credential, err := q.ReadTunnelConnectorCredential(ctx, sqlgen.ReadTunnelConnectorCredentialParams{
+			OrgID: postgresID(lease.Key.OrganizationID), TunnelID: row.TunnelID,
+			Generation: row.WTunnelGeneration, VersionID: postgresID(approved.Material),
+		})
+		if err != nil {
+			return errorsOrNotFoundCode(err, "could not read leased connector credential")
+		}
+		ref = ports.SecretVersionRef{SecretID: credential.SecretID.Bytes, VersionID: approved.Material, Purpose: "connector"}
+		payload = ports.StorageCiphertext{KeyID: credential.KeyID, Data: credential.Ciphertext}
+		return nil
+	})
+	return ref, payload, err
 }
