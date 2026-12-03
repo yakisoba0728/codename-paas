@@ -65,7 +65,7 @@ func postgresConnection(dsn, passfile string) (string, error) {
 		query.Set("sslmode", "verify-full")
 	}
 	if passfile == "" {
-		passfile = "/dev/null"
+		passfile = os.DevNull
 	}
 	query.Set("passfile", passfile)
 	connection.RawQuery = query.Encode()

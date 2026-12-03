@@ -55,7 +55,7 @@ func (c Checkpoint) digest() work.Digest {
 	buf := append([]byte{}, c.Installation[:]...)
 	buf = binary.BigEndian.AppendUint64(buf, c.Sequence)
 	buf = binary.BigEndian.AppendUint64(buf, uint64(c.Generation))
-	buf = append(buf, byte(len(c.Kind)))
+	buf = binary.AppendUvarint(buf, uint64(len(c.Kind)))
 	buf = append(buf, c.Kind...)
 	buf = append(buf, c.Subject[:]...)
 	buf = binary.BigEndian.AppendUint64(buf, uint64(c.At.UnixMicro()))
