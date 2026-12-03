@@ -157,11 +157,24 @@ func (f deploymentSupplyFixture) checkGit(t *testing.T, store *postgres.Store, w
 		f.exec(t, "INSERT INTO codename.build_pools(org_id,id,name,architecture,max_concurrent) VALUES ($1,$2,$3,'amd64',1)", org, poolID.String(), []string{"supply-first", "supply-second"}[index])
 		f.exec(t, "INSERT INTO codename.build_pool_members(org_id,pool_id,server_id) VALUES ($1,$2,$3)", org, poolID.String(), host.String())
 	}
-	ref := f.apply(t, deploy.Request{Git: &deploy.GitInput{BuildPoolRef: &pool, SourceSHA: strings.Repeat("4", 40)}})
+	input := deploy.Request{BaseGeneration: f.generation(t), Git: &deploy.GitInput{BuildPoolRef: &pool, SourceSHA: strings.Repeat("4", 40)}}
+	_, err := f.service.Create(f.ctx, plans.CreateRequest{
+		Scope: f.scope, RequestID: model.RequestID(newFixtureID(t)), Action: deploy.Action, Target: f.app,
+		IdempotencyKey: rand.Text(), Input: input,
+	})
+	expectCode(t, err, errcode.RUN002)
+	secret, push := newFixtureID(t), newFixtureID(t)
+	f.exec(t, `INSERT INTO codename.secret_refs(org_id,id,secret_key,delivery_mode) VALUES ($1,$2,'SUPPLY_REGISTRY_PUSH','file')`,
+		org, secret.String())
+	f.exec(t, `INSERT INTO codename.secret_versions(org_id,id,secret_id,version_no,purpose) VALUES ($1,$2,$3,1,'registry-push')`,
+		org, push.String(), secret.String())
+	f.exec(t, "UPDATE codename.registry_accounts SET push_version_id=$1 WHERE org_id=$2 AND id=$3", push.String(), org, f.registry.String())
+	ref := f.apply(t, input)
 	job, err := f.intake.Load(f.ctx, ref)
 	require(t, err)
-	if job == nil || job.Source.Git == nil || job.Source.Git.Pool != pool || job.Source.Git.Builders[0].Server != host {
-		t.Fatalf("did not read the explicitly selected build pool: %v", job)
+	if job == nil || job.Source.Git == nil || job.Source.Git.Pool != pool || job.Source.Git.Builders[0].Server != host ||
+		job.Source.PushCredential != push {
+		t.Fatal("the approved Git job did not bind the selected build pool and registry push credential")
 	}
 	f.checkPoolLock(t, workerDSN, *job)
 	_, err = f.intake.Finalize(f.ctx, ports.SupplyResult{Ref: ref, VerifiedBuild: newFixtureID(t)})
