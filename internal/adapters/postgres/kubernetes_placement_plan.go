@@ -34,6 +34,11 @@ func (tx *tenantTx) reviewSpecificationPlacement(ctx context.Context, placement 
 		return databaseError("could not verify specification placement group", err)
 	}
 	if kind == "kubernetes" {
+		if placement.Rollout.DrainTimeout != nil {
+			if _, err := connectorDrainTimeout(*placement.Rollout.DrainTimeout); err != nil {
+				return err
+			}
+		}
 		return tx.checkKubernetesPlan(ctx, placement.GroupRef, placement.Scheduling)
 	}
 	if kind == "docker" {

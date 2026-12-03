@@ -85,8 +85,11 @@ func readHello(s stream, peer Peer) (*agentwire.Hello, error) {
 
 func (g *Gateway) handshake(ctx context.Context, s stream, peer Peer, hello *agentwire.Hello) (*agentwire.HelloResult, agentwire.ObservationMode, error) {
 	compatibility := g.Compatibility
-	if slices.Equal(hello.Roles, []agentwire.AgentRole{agentwire.EdgeRole}) &&
-		slices.Contains(compatibility.Capabilities, agentwire.EdgeRouteCapability) {
+	switch {
+	case slices.Equal(hello.Roles, []agentwire.AgentRole{agentwire.ClusterConnector}):
+		compatibility = agentwire.KubernetesCompatibility(compatibility)
+	case slices.Equal(hello.Roles, []agentwire.AgentRole{agentwire.EdgeRole}) &&
+		slices.Contains(compatibility.Capabilities, agentwire.EdgeRouteCapability):
 		compatibility.Version = agentwire.EdgeRouteRequirement().Version
 	}
 	version, capabilities, _ := compatibility.Negotiate(hello)

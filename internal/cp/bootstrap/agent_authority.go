@@ -170,7 +170,7 @@ func (a agentAuthorityTx) checkpoint(ctx context.Context, req cpipc.AgentRequest
 		compatibility.Version = agentwire.EdgeRouteRequirement().Version
 		compatibility.Capabilities = edgeCapabilities(nil)
 	case a.isConnector():
-		compatibility.Capabilities = []string{agentwire.KubernetesInventoryCapability}
+		compatibility = agentwire.KubernetesCompatibility(compatibility)
 	}
 	version, capabilities, compatible := compatibility.Negotiate(h)
 	if version != req.Protocol || !slices.Equal(capabilities, req.Capabilities) {
@@ -253,8 +253,10 @@ func (a agentAuthorityTx) confirmWritable(ctx context.Context, state postgres.Ag
 	if err := a.tx.SaveCheckpoint(ctx, a.row, state); err != nil {
 		return err
 	}
-	if !a.isEdge() && slices.Contains(capabilities, work.DockerRevisionCapability) {
-		if err := a.tx.ConfirmDockerWorkload(ctx, state.Session); err != nil {
+	docker := slices.Equal(a.row.RoleNames, []string{"workload"}) && slices.Contains(capabilities, work.DockerRevisionCapability)
+	restart := (docker || a.isConnector()) && slices.Contains(capabilities, work.CapabilityRestart)
+	if docker || restart {
+		if err := a.tx.ConfirmWorkloadCapabilities(ctx, state.Session, docker, restart); err != nil {
 			return err
 		}
 	}
@@ -333,7 +335,7 @@ func (a agentAuthorityTx) lease(ctx context.Context, req cpipc.AgentRequest) ([]
 		ExpiresAt: agentwire.Timestamp(a.expiry(25 * time.Second)), KeyId: a.key.ID,
 	}
 	if !a.isEdge() {
-		if err := a.tx.RecordDockerWorkloadLease(ctx, req.Session, lease.ExpiresAt.AsTime()); err != nil {
+		if err := a.tx.RecordWorkloadLease(ctx, req.Session, lease.ExpiresAt.AsTime()); err != nil {
 			return nil, err
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,6 +28,7 @@ import (
 	kubeexec "github.com/codename-dev/codename/internal/adapters/kubernetes"
 	"github.com/codename-dev/codename/internal/adapters/pki"
 	agentboot "github.com/codename-dev/codename/internal/agent/bootstrap"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -127,6 +129,7 @@ ON CONFLICT (org_id,placement_id) DO UPDATE SET active_revision_id=excluded.acti
 	if remaining := lab.deployments(second.revision); len(remaining) != 1 {
 		t.Fatalf("serving revision Deployments = %d", len(remaining))
 	}
+	lab.assertK3sDrain(second.operation)
 	var unsettled int
 	f.query(`SELECT count(*) FROM signed_envelopes e WHERE e.operation_id = ANY($1::uuid[]) AND NOT EXISTS (
     SELECT FROM work_receipts r WHERE (r.org_id,r.operation_id,r.step_no,r.sequence_no)=(e.org_id,e.operation_id,e.step_no,e.sequence_no)
@@ -139,6 +142,57 @@ ON CONFLICT (org_id,placement_id) DO UPDATE SET active_revision_id=excluded.acti
 	}
 	t.Log("리비전 전환: signer가 직전 SHIFT 영수증에서 기대 리비전을 정해 서명, 전환 뒤 이전 리비전 회수, 모든 서명 작업에 Completed 영수증")
 	t.Log("커넥터 세션: 첫 SHIFT 뒤 끊기지 않음, 서명된 관측이 자원당 한 행으로 기록되고 현재 리비전을 가리킴")
+	lab.assertK3sRestart(second)
+}
+
+func (lab *k3sLab) assertK3sDrain(operation string) {
+	lab.t.Helper()
+	var input []byte
+	lab.query("SELECT canonical_input FROM step_signing_intents WHERE operation_id=$1 AND authorized_action='RetireRevision'", &input, operation)
+	retirement := must(agentwire.DecodeEnvelopeInput(input)).GetRetireRevision()
+	var waited bool
+	lab.query(`SELECT i.issued_at >= r.committed_at+interval '4 seconds'
+FROM step_signing_intents i JOIN work_receipts r USING (org_id,operation_id)
+WHERE i.operation_id=$1 AND i.authorized_action='RetireRevision' AND r.step_no=3 AND r.phase='Completed'`, &waited, operation)
+	if retirement.GetDrainTimeoutSeconds() != 4 || !waited {
+		lab.t.Fatalf("retirement did not honor the approved drain: seconds=%d waited=%t", retirement.GetDrainTimeoutSeconds(), waited)
+	}
+}
+
+func (lab *k3sLab) assertK3sRestart(release k3sRelease) {
+	lab.t.Helper()
+	lab.wait("the signer has a writable connector restart lease", 30*time.Second, func() bool {
+		var valid bool
+		lab.query(`SELECT coalesce((SELECT restart_capable AND docker_workload_lease_until>statement_timestamp()
+FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &valid, k3sAgent)
+		return valid
+	})
+	lab.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
+	api, _, _ := lab.startR4REST(work.Digest(must(hex.DecodeString(k3sImage))))
+	path := r4RESTEnv + "/applications/" + k3sApp
+	var app server.Application
+	api.call(http.MethodGet, path, nil, "", http.StatusOK, &app)
+	old := must(lab.admin.AppsV1().Deployments(lab.namespace).Get(lab.ctx, lab.deployments(release.revision)[0], meta.GetOptions{}))
+	restart := api.apply(api.plan(path+"/restart/plan", r2Config{
+		"baseGeneration": app.Metadata.Generation, "placementRef": k3sPlacement,
+	}))
+	operation := work.ID(restart.Metadata.Uid).String()
+	lab.waitSucceeded(k3sRelease{operation: operation})
+	lab.assertSigned(k3sRelease{operation: operation},
+		[]k3sStage{{"EnsureRevision", runtime.KubernetesRestart, release.revision, release.revision}})
+	var input []byte
+	lab.query("SELECT canonical_input FROM step_signing_intents WHERE operation_id=$1", &input, operation)
+	intent := must(agentwire.ReadConnectorRevision(input))
+	current := must(lab.admin.AppsV1().Deployments(lab.namespace).Get(lab.ctx, old.Name, meta.GetOptions{}))
+	pods := must(lab.admin.CoreV1().Pods(lab.namespace).List(lab.ctx, meta.ListOptions{LabelSelector: k3sRevision + "=" + release.revision}))
+	var applied uint64
+	lab.query("SELECT applied_restart_ordinal FROM release_target_states WHERE release_id=$1 AND target_id=$2", &applied, release.operation, k3sTarget)
+	const instance = "codename.example/instance"
+	if intent.Ordinal != 1 || applied != 1 || current.UID != old.UID || current.Spec.Template.Labels[instance] != "1" ||
+		len(pods.Items) != 1 || pods.Items[0].Labels[instance] != "1" {
+		lab.t.Fatalf("restart did not replace the running Pod in place: signed=%d applied=%d pods=%d", intent.Ordinal, applied, len(pods.Items))
+	}
+	lab.assertServing(release.revision)
 }
 
 func (f *r2Fixture) seedK3sProduct(namespace, gateway string) *k3sLab {

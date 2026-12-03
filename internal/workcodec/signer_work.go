@@ -57,6 +57,10 @@ func (i SignerInput) RestartOrdinal() uint64 {
 	return i.message.GetEnsureRevision().GetRestartOrdinal()
 }
 
+func (i SignerInput) IsKubernetesRestart() bool {
+	return i.message.GetEnsureRevision().GetKubernetesStage() == KubernetesRestart
+}
+
 // RetiredOrdinal is the restart ordinal of the instance a retirement removes.
 func (i SignerInput) RetiredOrdinal() uint64 {
 	return i.message.GetRetireRevision().GetRestartOrdinal()

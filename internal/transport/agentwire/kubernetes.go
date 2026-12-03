@@ -1,11 +1,18 @@
 package agentwire
 
 import (
+	"time"
+
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
+
+func KubernetesCompatibility(base Compatibility) Compatibility {
+	base.Capabilities = []string{KubernetesInventoryCapability, work.CapabilityRestart}
+	return base
+}
 
 // KubernetesRevisionInput encodes a planned revision for the cluster connector.
 func KubernetesRevisionInput(action runtime.KubernetesRevision, namespace string) (*agentv1.WorkInput, error) {
@@ -30,12 +37,14 @@ func PrepareKubernetesRevision(spec runtime.KubernetesRevisionSpec, namespace st
 }
 
 // PrepareKubernetesRetirement returns the canonical input for removing a drained revision.
-func PrepareKubernetesRetirement(service, revision work.ID, namespace string) (SignerInput, []byte, error) {
-	if service == (work.ID{}) || revision == (work.ID{}) || namespace == "" {
+func PrepareKubernetesRetirement(service, revision work.ID, namespace string, drain time.Duration) (SignerInput, []byte, error) {
+	if service == (work.ID{}) || revision == (work.ID{}) || namespace == "" ||
+		drain < time.Second || drain > 300*time.Second || drain%time.Second != 0 {
 		return SignerInput{}, nil, errcode.REQ006
 	}
 	return canonicalSignerInput(&agentv1.WorkInput{Action: &agentv1.WorkInput_RetireRevision{RetireRevision: &agentv1.RetireRevision{
 		ServiceId: service.String(), RevisionId: revision.String(), Namespace: namespace,
+		DrainTimeoutSeconds: uint32(drain / time.Second),
 	}}})
 }
 
@@ -45,6 +54,7 @@ type ConnectorRevision struct {
 	Stage                       runtime.KubernetesRevisionStage
 	Service, Revision, Expected work.ID
 	Namespace                   string
+	Ordinal                     uint64
 }
 
 // ReadConnectorRevision decodes a retained connector revision input.
@@ -54,7 +64,7 @@ func ReadConnectorRevision(raw []byte) (ConnectorRevision, error) {
 		return ConnectorRevision{}, err
 	}
 	input := message.GetEnsureRevision()
-	result := ConnectorRevision{Namespace: input.GetSettings().GetNamespace()}
+	result := ConnectorRevision{Namespace: input.GetSettings().GetNamespace(), Ordinal: input.GetRestartOrdinal()}
 	switch input.GetKubernetesStage() {
 	case agentv1.KubernetesRevisionStage_KUBERNETES_REVISION_STAGE_PREPARE:
 		result.Stage = runtime.KubernetesPrepare

@@ -187,6 +187,8 @@ ON CONFLICT (org_id, agent_id) DO UPDATE SET
   active_session_id = excluded.active_session_id, observed_at = excluded.observed_at,
   docker_workload_capable = agent_progress_checkpoints.docker_workload_capable
       AND agent_progress_checkpoints.active_session_id IS NOT DISTINCT FROM excluded.active_session_id,
+  restart_capable = agent_progress_checkpoints.restart_capable
+      AND agent_progress_checkpoints.active_session_id IS NOT DISTINCT FROM excluded.active_session_id,
   docker_workload_lease_until = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
       THEN agent_progress_checkpoints.docker_workload_lease_until END`,
 		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), signedStepGeneration(identity.Enrollment), signedStepGeneration(identity.Trust),
@@ -194,20 +196,21 @@ ON CONFLICT (org_id, agent_id) DO UPDATE SET
 	return databaseError("could not save agent checkpoint", err)
 }
 
-func (tx *AgentTx) ConfirmDockerWorkload(ctx context.Context, session work.ID) error {
+func (tx *AgentTx) ConfirmWorkloadCapabilities(ctx context.Context, session work.ID, docker, restart bool) error {
 	_, err := tx.tx.Exec(ctx, `
-UPDATE agent_progress_checkpoints SET docker_workload_capable=true
+UPDATE agent_progress_checkpoints SET docker_workload_capable=$4, restart_capable=$5
 WHERE org_id=$1 AND agent_id=$2 AND active_session_id=$3`,
-		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(session))
-	return databaseError("could not confirm Docker workload capability", err)
+		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(session), docker, restart)
+	return databaseError("could not confirm workload capabilities", err)
 }
 
-func (tx *AgentTx) RecordDockerWorkloadLease(ctx context.Context, session work.ID, expires time.Time) error {
+// RecordWorkloadLease shares the lease column with older Docker-only binaries.
+func (tx *AgentTx) RecordWorkloadLease(ctx context.Context, session work.ID, expires time.Time) error {
 	_, err := tx.tx.Exec(ctx, `
 UPDATE agent_progress_checkpoints SET docker_workload_lease_until=$4
-WHERE org_id=$1 AND agent_id=$2 AND active_session_id=$3 AND docker_workload_capable`,
+WHERE org_id=$1 AND agent_id=$2 AND active_session_id=$3 AND (docker_workload_capable OR restart_capable)`,
 		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(session), timestamp(expires))
-	return databaseError("could not record Docker workload lease", err)
+	return databaseError("could not record workload lease", err)
 }
 
 func (tx *AgentTx) HoldInstallation(ctx context.Context, digest work.Digest) error {

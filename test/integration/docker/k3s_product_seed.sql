@@ -15,7 +15,7 @@ VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-00000000
 INSERT INTO codename.applications (org_id,project_id,environment_id,id,name,spec_digest,spec,registry_id)
 SELECT '00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2','00000000-0000-4000-8000-0000000000a3',
     '00000000-0000-4000-8000-0000000001d0','cluster-web',sha256(convert_to(seeded.spec::text, 'UTF8')),seeded.spec,'00000000-0000-4000-8000-0000000001c6'
-FROM (SELECT '{"source":{"image":"REPO:v1.11"},"services":{"web":{"type":"web","availability":"replicated","ports":[{"name":"http","port":80,"protocol":"http"}]}},"placements":[{"name":"primary","service":"web","groupRef":"00000000-0000-4000-8000-0000000001c3","replicas":1}]}'::jsonb AS spec) AS seeded;
+FROM (SELECT '{"source":{"image":"REPO:v1.11"},"services":{"web":{"type":"web","availability":"replicated","ports":[{"name":"http","port":80,"protocol":"http"}]}},"placements":[{"name":"primary","service":"web","groupRef":"00000000-0000-4000-8000-0000000001c3","replicas":1,"rollout":{"drainTimeout":4}}]}'::jsonb AS spec) AS seeded;
 INSERT INTO codename.services (org_id,project_id,environment_id,application_id,id,name,availability,spec)
 VALUES ('00000000-0000-4000-8000-00000000000a','00000000-0000-4000-8000-0000000000a2','00000000-0000-4000-8000-0000000000a3',
     '00000000-0000-4000-8000-0000000001d0','00000000-0000-4000-8000-0000000001c4','web','replicated',

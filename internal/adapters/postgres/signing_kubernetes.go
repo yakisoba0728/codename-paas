@@ -44,6 +44,7 @@ SELECT o.project_id, o.environment_id, p.id, u.id, h.id, placement.group_id, app
        intent.target_id, intent.agent_id, intent.canonical_input, intent.resource_fence::bigint,
        intent.enrollment_generation::bigint, intent.nonce, intent.issued_at, intent.expires_at, signed.signature, signed.key_id, o.phase::text, o.action,
        binding.namespace::text, intent.authorized_action = 'RetireRevision',
+       coalesce(restart.issued_ordinal,0)::bigint, coalesce(restart.previous_ordinal,0)::bigint, coalesce(rollout.drain,-1),
        NOT EXISTS (
            SELECT FROM signed_envelopes AS previous
            JOIN step_signing_intents AS prior USING (org_id, operation_id, step_no, sequence_no)
@@ -62,34 +63,35 @@ JOIN human_sessions AS h ON (h.id, h.user_id) = (a.principal_session_id, a.princ
 JOIN users AS u ON u.id = h.user_id
 JOIN applications AS application ON (application.org_id, application.project_id, application.environment_id, application.id)
   = (o.org_id, o.project_id, o.environment_id, o.subject_id)
-JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (application.org_id, application.id)
-  AND (revision.id::text = p.typed_input->>'revisionRef'
-       OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci'))
-JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
-JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
-JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)
 JOIN step_signing_intents AS intent ON (intent.org_id, intent.operation_id, intent.step_no, intent.attempt)
   = (step.org_id, step.operation_id, step.step_no, step.attempt)
 JOIN services AS service ON (service.org_id, service.application_id, service.id)
   = (application.org_id, application.id, intent.resource_id)
 JOIN placements AS placement ON (placement.org_id, placement.application_id, placement.service_id)
   = (service.org_id, service.application_id, service.id)
-  AND p.typed_input->'placementRefs' ? placement.id::text
 JOIN placement_group_grants AS grant_row ON (grant_row.org_id, grant_row.project_id, grant_row.environment_id, grant_row.group_id)
   = (o.org_id, o.project_id, o.environment_id, placement.group_id)
 JOIN placement_group_targets AS member ON (member.org_id, member.group_id, member.target_id)
   = (placement.org_id, placement.group_id, step.target_id)
 JOIN targets AS target ON (target.org_id, target.id) = (member.org_id, member.target_id)
+JOIN agents AS agent ON (agent.org_id, agent.id, agent.target_id, agent.enrollment_generation)
+  = (intent.org_id, intent.agent_id, target.id, intent.enrollment_generation)` + connectorRestartJoin + `
+JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (application.org_id, application.id)
+  AND (revision.id=restart.revision_id OR (o.action='planAppDeploy' AND (revision.id::text = p.typed_input->>'revisionRef'
+       OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci'))))
+JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
+JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
+JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)
 JOIN cluster_bindings AS binding ON (binding.org_id, binding.project_id, binding.environment_id, binding.cluster_id)
   = (o.org_id, o.project_id, o.environment_id, target.cluster_id)
 JOIN resource_fences AS fence ON (fence.org_id, fence.target_id, fence.resource_id)
   = (o.org_id, member.target_id, intent.resource_id)
-LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no) = (intent.org_id, intent.operation_id, intent.step_no, intent.sequence_no)` + revisionImageJoin + `
+LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no) = (intent.org_id, intent.operation_id, intent.step_no, intent.sequence_no)` + revisionImageJoin + connectorLimitsJoin + `
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_generation = o.trust_generation
   AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked)
   AND o.phase IN ('Queued', 'Prepare', 'Verify', 'Shift', 'Drain')
   AND o.cancel_requested_at IS NULL AND step.lease_expires_at > statement_timestamp() AND step.completed_at IS NULL
-  AND o.authority = 'managed' AND o.action = 'planAppDeploy' AND o.scope_kind = 'environment'
+  AND o.authority = 'managed' AND o.scope_kind = 'environment'
   AND p.phase = 'Applied' AND p.action = o.action AND p.subject_id = o.subject_id AND p.actor_kind = 'human'
   AND p.actor_id = a.principal_user_id AND o.actor_id = a.principal_user_id
   AND p.trust_generation = o.trust_generation AND p.base_policy_generation = o.policy_generation
@@ -100,11 +102,7 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND placement.desired_replicas = 1 AND placement.server_pin IS NULL
   AND member.runtime = 'kubernetes' AND target.runtime = 'kubernetes' AND service.availability = 'replicated'
   AND application.archived_at IS NULL AND registry.pull_version_id IS NULL
-` + matchesRevisionImage + `
-  AND (p.typed_input ? 'revisionRef' OR (
-    p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
-    AND coalesce(p.typed_input->'oci'->>'registryRef', application.registry_id::text) = registry.id::text
-  ))
+` + matchesRevisionImage + connectorReleaseApproval + `
   AND intent.resource_generation = application.generation
   AND intent.resource_fence = fence.fence_token AND fence.resource_generation = application.generation
   AND fence.work_digest = step.work_digest AND intent.lease_fence = step.lease_fence
@@ -127,8 +125,8 @@ func (tx *SigningStepTx) kubernetesEvidence(ctx context.Context) (KubernetesStep
 	var e KubernetesStepEvidence
 	var project, env, plan, principal, credential, group, app, resource, placement, service, revision, holder, target, agent pgtype.UUID
 	var planDigest, imageDigest, nonce, digest []byte
-	var policy, generation, lease, fence, enrollment int64
-	var attempt int32
+	var policy, generation, lease, fence, enrollment, issued, previous int64
+	var attempt, drain int32
 	var signedKey pgtype.Text
 	var expires time.Time
 	if err := tx.bindApprover(ctx); err != nil {
@@ -149,7 +147,8 @@ func (tx *SigningStepTx) kubernetesEvidence(ctx context.Context) (KubernetesStep
 	err = rows.Scan(&project, &env, &plan, &principal, &credential, &group, &app, &placement, &service, &revision,
 		&planDigest, &imageDigest, &resource, &e.Repository, &e.Port, &policy, &generation, &e.CredentialExpires,
 		&holder, &lease, &attempt, &expires, &digest, &target, &agent, &e.Input, &fence, &enrollment, &nonce,
-		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.Action, &e.Namespace, &e.Retire, &e.UnsignedPredecessors)
+		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.Action, &e.Namespace, &e.Retire,
+		&issued, &previous, &drain, &e.UnsignedPredecessors)
 	if err != nil {
 		return e, err
 	}
@@ -161,6 +160,10 @@ func (tx *SigningStepTx) kubernetesEvidence(ctx context.Context) (KubernetesStep
 	e.Application, e.Target, e.Agent = app.Bytes, target.Bytes, agent.Bytes
 	e.PlanDigest, e.ImageDigest, e.Nonce = work.Digest(planDigest), work.Digest(imageDigest), [32]byte(nonce)
 	e.Policy, e.Generation, e.Fence, e.Enrollment = unsignedCounter(policy), unsignedCounter(generation), unsignedCounter(fence), unsignedCounter(enrollment)
+	e.RestartOrdinal, e.PreviousOrdinal = unsignedCounter(issued), unsignedCounter(previous)
+	if e.Limits.DrainTimeout, err = connectorDrainTimeout(drain); err != nil {
+		return e, err
+	}
 	e.Lease = ports.LeaseFence{Key: tx.key, Token: work.ResourceFence(unsignedCounter(lease)), Attempt: unsignedStepNumber(attempt), ExpiresAt: expires, WorkDigest: work.Digest(digest)}
 	e.Lease.Key.HolderID = holder.Bytes
 	e.SigningKeyID = signedKey.String

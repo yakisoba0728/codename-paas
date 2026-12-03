@@ -19,38 +19,27 @@ import (
 // receipts, so a proposal that disagrees with them is never signed.
 func (d productReleaseDispatch) submitKubernetes(ctx context.Context, app rollout.Application, cmd releases.Command, notice ports.DispatchNotice) error {
 	token, scope := cmd.Token, app.Scope.Ref()
-	if cmd.Restart || cmd.Exclusive || token.Resource.ID != cmd.PlacementID {
+	if cmd.Exclusive || token.Resource.ID != cmd.PlacementID {
 		return errcode.WORK001
 	}
 	key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID, Step: notice.Step,
 		TrustGeneration: notice.TrustGeneration, HolderID: d.holder}
-	action, stage, revision := work.ActionEnsureRevision, runtime.KubernetesPrepare, work.ID{}
-	switch token.Phase {
-	case releases.Prepare:
-	case releases.Shift:
-		stage, revision = runtime.KubernetesShift, cmd.Previous.ID
-	case releases.VerifyServing:
-		stage, revision = runtime.KubernetesShift, cmd.Desired.ID
-	case releases.Verify, releases.Drain:
+	if !cmd.Restart && (token.Phase == releases.Verify || token.Phase == releases.Drain ||
+		token.Phase == releases.Retire && cmd.Retiring == (releases.Revision{})) {
 		return d.store.SettleKubernetesCommand(ctx, app.Scope, app.ID, key, token)
-	case releases.Retire:
-		if cmd.Retiring == (releases.Revision{}) {
-			return d.store.SettleKubernetesCommand(ctx, app.Scope, app.ID, key, token)
-		}
-		action, revision = work.ActionRetireRevision, cmd.Retiring.ID
-	case releases.RestoreSelector, releases.Restore:
-		return errcode.WORK001
-	default:
+	}
+	action, stage, revision := connectorCommand(cmd)
+	if action == 0 {
 		return errcode.WORK001
 	}
 	var binding releases.ReceiptBinding
 	fence, err := d.store.PrepareKubernetesStep(ctx, key, cmd.PlacementID, action, func(step postgres.KubernetesStep) ([]byte, work.Digest, error) {
 		if step.Application != app.ID || step.Project != scope.ProjectID || step.Environment != scope.EnvironmentID ||
 			step.Target != token.Target.TargetID || step.Agent != token.Target.AgentID ||
-			step.Revision != cmd.Desired.ID || step.ImageDigest != cmd.Desired.Digest {
+			step.Revision != cmd.Desired.ID || step.ImageDigest != cmd.Desired.Digest || !approvedConnectorOrdinal(cmd, step) {
 			return nil, work.Digest{}, errcode.WORK001
 		}
-		raw, digest, err := prepareKubernetesInput(scope.InstallationID, key, step, action, stage, revision)
+		raw, digest, err := prepareKubernetesInput(scope.InstallationID, key, step, action, stage, revision, cmd.Ordinal)
 		binding = releases.ReceiptBinding{Target: step.Target, Agent: step.Agent, Step: key.Step, Digest: digest, ResourceID: step.Service,
 			Generation: work.Generation(step.Generation), RestartOrdinal: cmd.Ordinal}
 		return raw, digest, err
@@ -71,19 +60,53 @@ func (d productReleaseDispatch) submitKubernetes(ctx context.Context, app rollou
 	return err
 }
 
+func connectorCommand(cmd releases.Command) (work.ActionKind, runtime.KubernetesRevisionStage, work.ID) {
+	if cmd.Restart {
+		if cmd.Token.Phase == releases.Prepare || cmd.Token.Phase == releases.Restore {
+			return work.ActionEnsureRevision, runtime.KubernetesRestart, cmd.Desired.ID
+		}
+		return 0, 0, work.ID{}
+	}
+	switch cmd.Token.Phase {
+	case releases.Prepare:
+		return work.ActionEnsureRevision, runtime.KubernetesPrepare, work.ID{}
+	case releases.Shift:
+		return work.ActionEnsureRevision, runtime.KubernetesShift, cmd.Previous.ID
+	case releases.VerifyServing:
+		return work.ActionEnsureRevision, runtime.KubernetesShift, cmd.Desired.ID
+	case releases.Retire:
+		return work.ActionRetireRevision, 0, cmd.Retiring.ID
+	case releases.Verify, releases.Drain, releases.RestoreSelector, releases.Restore:
+	}
+	return 0, 0, work.ID{}
+}
+
+func approvedConnectorOrdinal(cmd releases.Command, step postgres.KubernetesStep) bool {
+	if !cmd.Restart {
+		return step.RestartOrdinal == 0
+	}
+	if cmd.Token.Phase == releases.Restore {
+		return cmd.Ordinal == step.PreviousOrdinal && cmd.PreviousOrdinal == step.RestartOrdinal
+	}
+	return cmd.Ordinal == step.RestartOrdinal && cmd.PreviousOrdinal == step.PreviousOrdinal
+}
+
 // prepareKubernetesInput encodes the worker's proposal. For a revision stage,
 // revision is the one the selector is expected to hold; for a retirement it is
 // the drained revision to remove.
 func prepareKubernetesInput(installation work.ID, key ports.StepKey, s postgres.KubernetesStep, action work.ActionKind,
-	stage runtime.KubernetesRevisionStage, revision work.ID) ([]byte, work.Digest, error) {
+	stage runtime.KubernetesRevisionStage, revision work.ID, ordinal uint64) ([]byte, work.Digest, error) {
 	var input agentwire.SignerInput
 	var raw []byte
 	var err error
 	if action == work.ActionRetireRevision {
-		input, raw, err = agentwire.PrepareKubernetesRetirement(s.Service, revision, s.Namespace)
+		input, raw, err = agentwire.PrepareKubernetesRetirement(s.Service, revision, s.Namespace, s.DrainTimeout)
 	} else {
 		var spec runtime.KubernetesRevisionSpec
 		if spec, err = connectorRevisionSpec(s.Service, s.Revision, s.Repository, s.ImageDigest, s.Port, stage, revision); err == nil {
+			if stage == runtime.KubernetesRestart {
+				spec.RestartOrdinal = ordinal
+			}
 			input, raw, err = agentwire.PrepareKubernetesRevision(spec, s.Namespace)
 		}
 	}

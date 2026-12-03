@@ -146,16 +146,17 @@ func (s workEvidenceStore) retiring(ctx context.Context, tx *postgres.SigningSte
 }
 
 type workEvidence struct {
-	tx            *postgres.SigningStepTx
-	evidence      postgres.ManagedStepEvidence
-	node          trust.Identity
-	key           postgres.WorkSigningKeyRow
-	scope         model.ScopeRef
-	resource      work.ResourceRef
-	role          work.AgentRole
-	action        work.ActionKind
-	approvedInput agentwire.SignerInput
-	approvedBytes []byte
+	tx               *postgres.SigningStepTx
+	evidence         postgres.ManagedStepEvidence
+	node             trust.Identity
+	key              postgres.WorkSigningKeyRow
+	scope            model.ScopeRef
+	resource         work.ResourceRef
+	role             work.AgentRole
+	action           work.ActionKind
+	approvedInput    agentwire.SignerInput
+	approvedBytes    []byte
+	restoringRestart bool
 }
 
 func newWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepEvidence, row postgres.AgentIdentityRow,
@@ -237,6 +238,7 @@ func (e *workEvidence) Authority(context.Context) (signer.WorkAuthority, error) 
 		Approval: signer.WorkApproval{Writer: trust.API, Origin: signer.Managed, Plan: plan, Step: row.Lease.Key.Step,
 			AssignmentGroup: row.Group, ResourceID: row.Resource, InputDigest: e.approvedInput.Digest,
 			RuntimeAction: e.action, CredentialID: row.Credential, RestartOrdinal: row.RestartOrdinal,
+			PreviousOrdinal: row.PreviousOrdinal, RestoringRestart: e.restoringRestart,
 			Operation: ports.AuthorizedOperation{
 				Operation: ports.Operation{ID: row.Lease.Key.OperationID, Scope: e.scope, PlanID: plan.ID, Action: action,
 					Status: model.PhaseChange{Phase: row.Phase}},
