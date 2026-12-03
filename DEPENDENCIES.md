@@ -7,16 +7,20 @@ Go 직접 모듈은 `go.mod`와 함께 갱신한다. 데이터베이스·Docker�
 | `connectrpc.com/connect` | `v1.21.1` | ConnectRPC | 에이전트 RPC와 표준 HTTP 통합. 별도 gRPC 런타임을 두지 않는다. | Apache-2.0 |
 | `github.com/getkin/kin-openapi` | `v0.153.0` | kin-openapi | OpenAPI 계약·예제 검증. 제품 생성 코드와 별도로 스키마를 읽는다. | MIT |
 | `github.com/go-chi/chi/v5` | `v5.5.0` | go-chi | strict API 생성기의 라우터. 수동 `net/http` 경로 등록을 피한다. | MIT |
+| `github.com/google/jsonschema-go` | `v0.4.3` | Google | MCP 도구 입출력과 OpenAPI 레코드의 JSON Schema 2020-12 검증. 자체 스키마 검증기를 두지 않는다. | MIT |
 | `github.com/jackc/pgx/v5` | `v5.13.0` | jackc | PostgreSQL의 트랜잭션·타입 및 실환경 왕복. `database/sql`보다 직접 드라이버 API를 쓴다. | MIT |
 | `github.com/moby/moby/api` | `v1.57.0` | Moby | Docker Engine 타입. 수작업 JSON 계약을 대체한다. | Apache-2.0 |
 | `github.com/moby/moby/client` | `v0.6.3` | Moby | Docker Engine 협상·수명 주기. 제품에서 Docker CLI 파싱을 피한다. | Apache-2.0 |
+| `github.com/modelcontextprotocol/go-sdk` | `v1.9.0` | MCP 프로젝트 | 로컬 MCP stdio 협상·도구 등록. JSON-RPC 프레이밍을 직접 구현하지 않는다. | Apache-2.0 / MIT |
 | `github.com/oapi-codegen/runtime` | `v1.9.1` | oapi-codegen | 생성 서버·클라이언트의 직렬화·바인딩. 바인딩 코드를 직접 유지하지 않는다. | Apache-2.0 |
+| `github.com/spf13/cobra` | `v1.10.2` | spf13 | CLI 명령 트리·도움말·플래그. 계획·인가 판단은 API가 하고 CLI는 표면만 맡는다. | Apache-2.0 |
 | `github.com/testcontainers/testcontainers-go` | `v0.45.0` | Testcontainers | 통합 시험에서 이미지·컨테이너 프로비저닝을 공유한다. 개별 Docker CLI 설정을 대체한다. | MIT |
 | `go.yaml.in/yaml/v3` | `v3.0.6` | YAML 프로젝트 | YAML 계약·픽스처 파싱. JSON 사전 변환 단계를 줄인다. | MIT / Apache-2.0 |
 | `google.golang.org/protobuf` | `v1.36.12` | Go Protobuf | 에이전트 생성 타입·리플렉션·정규 인코딩. 수작업 프로토콜 타입을 피한다. | BSD-3-Clause |
 | `k8s.io/api` | `v0.37.3` | Kubernetes | Kubernetes 리소스 타입. 수동 JSON 선언을 대체한다. | Apache-2.0 |
 | `k8s.io/apimachinery` | `v0.37.3` | Kubernetes | 메타데이터·UID·오류·직렬화. 런타임의 API 공통 규칙을 재사용한다. | Apache-2.0 |
 | `k8s.io/client-go` | `v0.37.3` | Kubernetes | 제한된 자격 및 타입 기반 리소스 왕복. 제품에서 kubectl 호출을 피한다. | Apache-2.0 |
+| `sigs.k8s.io/gateway-api` | `v1.7.0` | Kubernetes SIG Network | HTTPRoute·Gateway 타입과 적용 입력. 수동 비정형 객체를 피한다. | Apache-2.0 |
 
 전이 모듈의 해결 버전과 체크섬은 `go.mod`와 `go.sum`이 기록한다. 실제 제품에서 사용하는 범위와 라이선스는 바이너리별 SBOM으로 판정하고, 통합 시험 전용 라이브러리의 합류는 배포 의존 경계에서 검사한다. Go 도구와 Redocly는 개발 도구 BOM에 속한다.
 
