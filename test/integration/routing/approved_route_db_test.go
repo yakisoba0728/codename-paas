@@ -390,6 +390,9 @@ func (db *routeDatabase) waitForSpoolLog(directory string) {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	db.appendSpoolLog(ctx, tick.C, directory)
+	spoolDirectory, err := os.OpenRoot(directory)
+	check(t, err)
+	defer func() { _ = spoolDirectory.Close() }()
 	for {
 		var next, lines int64
 		err := db.admin.QueryRow(ctx, `SELECT coalesce((SELECT next_offset FROM log_spool_offsets
@@ -399,7 +402,7 @@ func (db *routeDatabase) waitForSpoolLog(directory string) {
 			edgeOrg, edgeAgent, edgeLogEpoch, edgeApp, edgeService).Scan(&next, &lines)
 		if err == nil && next == 1 && lines == 1 {
 			// Acknowledging the line trims the persistent spool payload.
-			data, err := os.ReadFile(filepath.Join(directory, "spool"))
+			data, err := spoolDirectory.ReadFile("spool")
 			if err == nil && !strings.Contains(string(data), "approved runtime stdout") {
 				t.Log("에이전트 스풀에서 서명된 grant로 전송하고 PostgreSQL 커밋 뒤 ACK를 받았습니다.")
 				return
