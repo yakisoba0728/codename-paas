@@ -7,12 +7,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"net"
+	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -40,7 +41,7 @@ func TestPerformanceOnboarding(t *testing.T) {
 	t.Setenv("CN_TEST_CP_TRACE_DIR", traceDir)
 	t.Logf("PERF_CP_BUILD CGO_ENABLED=0 GOFLAGS=%q coverage=false GOGC=100 GOMEMLIMIT=off", os.Getenv("GOFLAGS"))
 
-	ctx, dsn := testkit.PostgresWithTimeout(t, 4*time.Minute)
+	ctx, dsn := testkit.PostgresWithTimeout(t, 285*time.Second)
 	admin := connect(t, ctx, dsn)
 	root, err := filepath.Abs("../../..")
 	require(t, err)
@@ -57,33 +58,35 @@ func TestPerformanceOnboarding(t *testing.T) {
 	}()
 	var pids map[string]int
 	var operational bool
-	var peak int64
+	var coldPeak int64
 	testAPIProcessWithHooks(t, ctx, admin, root, dsns, false, func(f *apiFixture, installation work.ID) {
 		pids, operational = startCPMeasurementRoles(t, admin, f, installation, dsns, func(stop func()) {
 			roleStops = append(roleStops, stop)
 		})
 		// Give initialized listeners and DB pools an idle period before sampling.
 		waitUntil(t, ctx, time.Now().Add(2*time.Second))
-		peak = cpMemorySample(t, pids, "cold-idle", 2*time.Second)
+		coldPeak = cpMemorySample(t, pids, "cold-idle", 2*time.Second)
 	}, func(f *apiFixture, _, _ work.ID, _ []byte) {
 		loginForCPMeasurement(t, f)
+		apiTraceStart := len(cpTrace(t, traceDir, "api"))
+		workerTraceStart := len(cpTrace(t, traceDir, "worker"))
 		idleSince := time.Now()
-		for _, after := range []time.Duration{time.Minute, 2 * time.Minute, 150 * time.Second} {
+		var loginPeak int64
+		for _, after := range []time.Duration{time.Minute, 2 * time.Minute, 3 * time.Minute, 210 * time.Second} {
 			waitUntil(t, ctx, idleSince.Add(after))
-			peak = max(peak, cpMemorySample(t, pids, "after-login-idle", time.Since(idleSince)))
+			loginPeak = max(loginPeak, cpMemorySample(t, pids, "after-login-idle", time.Since(idleSince)))
 		}
-		gcObserved := cpObservedGC(t, traceDir, "api")
-		cpObservedGC(t, traceDir, "worker")
-		if !operational {
-			t.Logf("PERF_CP_RESULT unmeasured 운영 경로 미조립: api·worker 진단 최고 %d KiB", peak)
-			return
+		gcObserved := cpObservedGC(t, traceDir, "api", apiTraceStart)
+		cpObservedGC(t, traceDir, "worker", workerTraceStart)
+		t.Logf("PERF_CP_RESULT operational=%t roles=%d cold_peak_kib=%d post_login_peak_kib=%d limit_kib=%d",
+			operational, len(pids), coldPeak, loginPeak, cpRSSLimitKiB)
+		if peak := max(coldPeak, loginPeak); peak > cpRSSLimitKiB {
+			t.Log("PERF_QR_FAILURE QR-11 rss_lower_bound_exceeded")
+			t.Fatalf("QR-11 관측한 %d개 역할의 RSS 합계 %d KiB, 한도 %d KiB", len(pids), peak, cpRSSLimitKiB)
 		}
-		if !gcObserved {
-			t.Fatal("QR-11 2분 경과 후 API GC를 관측하지 못함")
-		}
-		t.Logf("PERF_CP_RESULT operational peak_rss_kib=%d limit_kib=%d", peak, cpRSSLimitKiB)
-		if peak > cpRSSLimitKiB {
-			t.Fatalf("QR-11 CP 네 역할의 RSS 합계 %d KiB, 한도 %d KiB", peak, cpRSSLimitKiB)
+		if operational && !gcObserved {
+			t.Log("PERF_QR_FAILURE QR-11 no_gc_in_post_login_window")
+			t.Fatal("QR-11 로그인 후 210초 창에서 API GC를 관측하지 못함")
 		}
 	})
 }
@@ -116,9 +119,7 @@ type cpRoleSocket struct {
 
 func startCPMeasurementRoles(t *testing.T, admin *pgx.Conn, f *apiFixture, installation work.ID, dsns map[string]string, rememberStop func(func())) (map[string]int, bool) {
 	t.Helper()
-	goBinary, err := exec.LookPath("go")
-	require(t, err)
-	symbols, err := exec.CommandContext(f.ctx, goBinary, "tool", "nm", f.binary).Output()
+	symbols, err := testkit.RunGoTool(f.ctx, filepath.Dir(f.binary), nil, "tool", "nm", f.binary)
 	require(t, err)
 	operational := bytes.Contains(symbols, []byte("/internal/cp/bootstrap.runProductRole"))
 	pids := map[string]int{"api": f.apiPID}
@@ -147,7 +148,7 @@ func startCPMeasurementRoles(t *testing.T, admin *pgx.Conn, f *apiFixture, insta
 			Installation: installation, WorkerPrincipal: newFixtureID(t),
 			WorkerSocket:  cpRoleSocket{filepath.Join(root, "work.sock"), peerUID},
 			GatewaySocket: cpRoleSocket{filepath.Join(root, "agent.sock"), peerUID},
-			Listen:        freeCPAddress(t), EnrollmentListen: freeCPAddress(t),
+			Listen:        freeCPAddress(t, f.ctx), EnrollmentListen: freeCPAddress(t, f.ctx),
 			SigningKeyID:       "rss-fixture",
 			SigningSeed:        writePrivate("signing.seed", randomCPSeed(t)),
 			EnrollmentTokenKey: writePrivate("enrollment.seed", randomCPSeed(t)),
@@ -171,11 +172,22 @@ func startCPMeasurementRoles(t *testing.T, admin *pgx.Conn, f *apiFixture, insta
 			require(t, err)
 			start(item.role, []string{"CODENAME_ROLE_CONFIG=" + writePrivate(item.role+".json", body)})
 		}
-		waitCPReady(t, f.ctx, "signer sockets", func(ctx context.Context) bool {
-			return cpDial(ctx, "unix", cfg.WorkerSocket.Path) && cpDial(ctx, "unix", cfg.GatewaySocket.Path)
+		waitCPReady(t, f.ctx, "signer sockets", func(_ context.Context) bool {
+			return isCPSocket(cfg.WorkerSocket.Path) && isCPSocket(cfg.GatewaySocket.Path)
 		})
+		pair, err := tls.LoadX509KeyPair(cfg.TLSCertificate, cfg.TLSKey)
+		require(t, err)
+		cert, err := x509.ParseCertificate(pair.Certificate[0])
+		require(t, err)
+		roots := x509.NewCertPool()
+		roots.AddCert(cert)
+		transport := &http.Transport{TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12, RootCAs: roots, Certificates: []tls.Certificate{pair},
+		}}
+		t.Cleanup(transport.CloseIdleConnections)
+		client := &http.Client{Transport: transport, Timeout: 500 * time.Millisecond}
 		waitCPReady(t, f.ctx, "gateway listeners", func(ctx context.Context) bool {
-			return cpDial(ctx, "tcp", cfg.Listen) && cpDial(ctx, "tcp", cfg.EnrollmentListen)
+			return cpHTTPReady(ctx, client, "https://"+cfg.Listen) && cpHTTPReady(ctx, client, "https://"+cfg.EnrollmentListen)
 		})
 	} else {
 		t.Log("PERF_CP_SCOPE 운영 경로 미조립: gateway·signer 제외")
@@ -187,7 +199,7 @@ func startCPMeasurementRoles(t *testing.T, admin *pgx.Conn, f *apiFixture, insta
 		return err == nil && ready
 	})
 	waitCPReady(t, f.ctx, "API management listener", func(ctx context.Context) bool {
-		return cpDial(ctx, "tcp", strings.TrimPrefix(f.origin, "http://"))
+		return cpHTTPReady(ctx, f.management, f.origin)
 	})
 	return pids, operational
 }
@@ -220,22 +232,30 @@ func cpTLSFiles(t *testing.T, write func(string, []byte) string) (string, string
 		write("node.seed", seed), write("tls.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encodedKey}))
 }
 
-func freeCPAddress(t *testing.T) string {
+func freeCPAddress(t *testing.T, ctx context.Context) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	require(t, err)
 	address := listener.Addr().String()
 	require(t, listener.Close())
 	return address
 }
 
-func cpDial(ctx context.Context, network, address string) bool {
-	dial := net.Dialer{Timeout: 250 * time.Millisecond}
-	conn, err := dial.DialContext(ctx, network, address)
+func isCPSocket(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSocket != 0
+}
+
+func cpHTTPReady(ctx context.Context, client *http.Client, address string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return false
 	}
-	_ = conn.Close()
+	response, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = response.Body.Close()
 	return true
 }
 
@@ -265,21 +285,34 @@ func waitUntil(t *testing.T, ctx context.Context, at time.Time) {
 	}
 }
 
-func cpObservedGC(t *testing.T, traceDir, role string) bool {
+func cpTrace(t *testing.T, traceDir, role string) []byte {
 	t.Helper()
-	trace, err := os.ReadFile(filepath.Join(traceDir, role+".log"))
+	root, err := os.OpenRoot(traceDir)
 	require(t, err)
+	defer func() { require(t, root.Close()) }()
+	trace, err := root.ReadFile(role + ".log")
+	require(t, err)
+	return trace
+}
+
+func cpObservedGC(t *testing.T, traceDir, role string, windowStart int) bool {
+	t.Helper()
+	trace := cpTrace(t, traceDir, role)
+	if windowStart > len(trace) {
+		t.Fatal("GC trace was truncated during the observation window")
+	}
 	stamps := regexp.MustCompile(`(?m)^(GC forced
-)?gc [0-9]+ @([0-9.]+)s `).FindAllSubmatch(trace, -1)
+)?gc [0-9]+ @([0-9.]+)s `).FindAllSubmatch(trace[windowStart:], -1)
 	if len(stamps) == 0 {
-		t.Logf("PERF_CP_GC role=%s GC 관측 없음", role)
+		t.Logf("PERF_CP_GC role=%s post_login_count=0", role)
 		return false
 	}
 	latest := stamps[len(stamps)-1]
 	seconds, err := strconv.ParseFloat(string(latest[2]), 64)
 	require(t, err)
-	t.Logf("PERF_CP_GC role=%s elapsed_since_start_s=%.3f forced=%t", role, seconds, len(latest[1]) != 0)
-	return seconds >= 120
+	t.Logf("PERF_CP_GC role=%s post_login_count=%d elapsed_since_start_s=%.3f forced=%t",
+		role, len(stamps), seconds, len(latest[1]) != 0)
+	return true
 }
 
 func cpMemorySample(t *testing.T, pids map[string]int, phase string, idle time.Duration) int64 {

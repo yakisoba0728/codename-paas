@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,6 +34,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -186,16 +186,12 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 func buildServer(t *testing.T, ctx context.Context, root, directory string) string {
 	t.Helper()
 	binary := filepath.Join(directory, "codename-server")
-	goBinary, err := exec.LookPath("go")
-	require(t, err)
 	arguments := []string{"build", "-o", binary}
 	if coverdir := os.Getenv("CN_TEST_API_COVERDIR"); coverdir != "" {
 		arguments = append(arguments, "-cover", "-covermode=atomic", "-coverpkg=./cmd/codename-server,./internal/adapters/postgres")
 	}
 	arguments = append(arguments, "./cmd/codename-server")
-	build := exec.CommandContext(ctx, goBinary, arguments...)
-	build.Dir = root
-	if output, err := build.CombinedOutput(); err != nil {
+	if output, err := testkit.RunGoTool(ctx, root, nil, arguments...); err != nil {
 		t.Fatalf("API binary build failed: %s", output)
 	}
 	return binary
@@ -203,34 +199,29 @@ func buildServer(t *testing.T, ctx context.Context, root, directory string) stri
 
 func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env []string) (*os.Process, func()) {
 	t.Helper()
-	proc := exec.CommandContext(ctx, binary, "--role", role)
 	if coverdir := os.Getenv("CN_TEST_API_COVERDIR"); coverdir != "" {
 		env = append(env, "GOCOVERDIR="+coverdir)
 	}
-	for _, value := range os.Environ() {
-		if !strings.HasPrefix(value, "CODENAME_") {
-			proc.Env = append(proc.Env, value)
-		}
-	}
-	proc.Env = append(proc.Env, env...)
 	expectLifecycle := role != "worker" && !slices.ContainsFunc(env, func(variable string) bool {
 		return strings.HasPrefix(variable, "CODENAME_ROLE_CONFIG=")
 	})
-	var logs bytes.Buffer
-	proc.Stderr = &logs
+	var trace *os.File
 	if traceDir := os.Getenv("CN_TEST_CP_TRACE_DIR"); traceDir != "" {
-		trace, err := os.Create(filepath.Join(traceDir, role+".log"))
+		root, err := os.OpenRoot(traceDir)
+		require(t, err)
+		t.Cleanup(func() { require(t, root.Close()) })
+		trace, err = root.OpenFile(role+".log", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		require(t, err)
 		t.Cleanup(func() { require(t, trace.Close()) })
-		proc.Stderr = io.MultiWriter(&logs, trace)
 	}
-	require(t, proc.Start())
+	proc, wait, err := testkit.StartCPRole(ctx, binary, role, env, trace)
+	require(t, err)
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			_ = proc.Process.Signal(syscall.SIGTERM)
-			err := proc.Wait()
-			stderr := logs.String()
+			_ = proc.Signal(syscall.SIGTERM)
+			result, err := wait()
+			stderr := string(result.Stderr)
 			tail := stderr[max(0, len(stderr)-4096):]
 			if err != nil {
 				t.Errorf("CP %s process failed: %v\nstderr tail:\n%s", role, err, tail)
@@ -241,7 +232,7 @@ func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env
 		})
 	}
 	t.Cleanup(stop)
-	return proc.Process, stop
+	return proc, stop
 }
 
 func (f *apiFixture) waitReady(t *testing.T) {
