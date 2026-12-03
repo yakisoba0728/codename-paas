@@ -88,21 +88,13 @@ func runConfiguredSession(ctx context.Context, gateway, path string, runtime run
 }
 
 func (c sessionConfig) connect(ctx context.Context, gateway string, j *journal.Journal, rt runtime.RuntimeExecutor, logSource *spool.Spool) error {
-	c, err := c.returnedSession()
+	node, err := c.credentials(ctx)
 	if err != nil {
-		return errcode.New(errcode.AGENT001, err)
+		return err
 	}
-	cert, err := tls.LoadX509KeyPair(c.Certificate, c.Identity)
-	if err != nil {
-		return errcode.AGENT001
-	}
-	private, ok := cert.PrivateKey.(ed25519.PrivateKey)
-	if !ok || cert.Leaf == nil {
-		return errcode.AGENT001
-	}
-	if c.EnrollmentAddress != "" && !time.Now().Before(cert.Leaf.NotAfter) {
-		return c.recoverExpired(ctx, cert, private)
-	}
+	// The workload session takes no sealed deliveries.
+	clear(node.sealingKey)
+	c, cert, private := node.config, node.certificate, node.identity
 	client, err := c.client(gateway, cert)
 	if err != nil {
 		return errcode.New(errcode.AGENT001, err)

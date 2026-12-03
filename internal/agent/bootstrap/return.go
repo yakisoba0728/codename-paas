@@ -40,32 +40,82 @@ type returnedCredential struct {
 	SealingKey, Certificate []byte
 }
 
-func (c sessionConfig) returnedSession() (sessionConfig, error) {
+// returnedSession applies the newest committed return: its enrollment generation, the
+// certificate issued for it and the sealing key that it registered, which is nil
+// before any return. The caller clears the key.
+func (c sessionConfig) returnedSession() (sessionConfig, []byte, error) {
 	if c.ReturnDirectory == "" {
-		return c, nil
+		return c, nil, nil
 	}
 	if err := checkReturnDirectory(c.ReturnDirectory); err != nil {
-		return c, err
+		return c, nil, err
 	}
 	path := filepath.Join(c.ReturnDirectory, "current.json")
 	var committed returnedCredential
 	found, err := readReturnState(path, &committed)
 	if err != nil || !found {
-		return c, err
+		clear(committed.SealingKey)
+		return c, nil, err
 	}
 	if committed.EnrollmentGeneration <= c.EnrollmentGeneration || len(committed.SealingKey) != 32 || len(committed.Certificate) == 0 {
-		return c, session.ErrAuthority
+		clear(committed.SealingKey)
+		return c, nil, session.ErrAuthority
 	}
 	c.EnrollmentGeneration = committed.EnrollmentGeneration
 	c.Certificate = filepath.Join(c.ReturnDirectory, "node-"+strconv.FormatUint(c.EnrollmentGeneration, 10)+".pem")
 	if _, err := os.Lstat(c.Certificate); errors.Is(err, os.ErrNotExist) {
 		if err := installCertificate(c.Certificate, committed.Certificate); err != nil {
-			return c, err
+			clear(committed.SealingKey)
+			return c, nil, err
 		}
 	} else if err != nil {
-		return c, err
+		clear(committed.SealingKey)
+		return c, nil, err
 	}
-	return c, nil
+	return c, committed.SealingKey, nil
+}
+
+// nodeCredentials is what one session of the node uses: its configuration with the
+// newest committed return applied, that configuration's certificate and identity key,
+// and the sealing key that the return registered (nil before any return).
+type nodeCredentials struct {
+	config      sessionConfig
+	certificate tls.Certificate
+	identity    ed25519.PrivateKey
+	sealingKey  []byte
+}
+
+// credentials loads the node's credentials for its next session. Every role keeps its
+// agent ID and identity key across a return (D-028 5항): once the certificate expired, a
+// node with an enrollment address proves its return instead. That ends in
+// errReturnPending until a person approves the return, and in the returned credentials
+// after the next certificate is committed. The caller clears the sealing key.
+func (c sessionConfig) credentials(ctx context.Context) (nodeCredentials, error) {
+	for range 2 {
+		current, seal, err := c.returnedSession()
+		if err != nil {
+			return nodeCredentials{}, errcode.New(errcode.AGENT001, err)
+		}
+		cert, err := tls.LoadX509KeyPair(current.Certificate, current.Identity)
+		if err != nil {
+			clear(seal)
+			return nodeCredentials{}, errcode.AGENT001
+		}
+		private, ok := cert.PrivateKey.(ed25519.PrivateKey)
+		if !ok || cert.Leaf == nil {
+			clear(seal)
+			return nodeCredentials{}, errcode.AGENT001
+		}
+		if current.EnrollmentAddress == "" || time.Now().Before(cert.Leaf.NotAfter) {
+			return nodeCredentials{config: current, certificate: cert, identity: private, sealingKey: seal}, nil
+		}
+		clear(seal)
+		if err := current.recoverExpired(ctx, cert, private); err != nil {
+			return nodeCredentials{}, err
+		}
+	}
+	// The certificate that the return just committed has expired as well.
+	return nodeCredentials{}, errReturnPending
 }
 
 func checkReturnDirectory(path string) error {

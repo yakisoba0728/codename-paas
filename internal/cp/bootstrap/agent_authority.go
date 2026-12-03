@@ -60,9 +60,7 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 		if err != nil {
 			return err
 		}
-		if !slices.Equal(identity.RoleNames, []string{"workload"}) && !slices.Equal(identity.RoleNames, []string{"edge"}) &&
-			!slices.Equal(identity.RoleNames, []string{"builder"}) &&
-			!slices.Equal(identity.RoleNames, []string{connectorRole}) {
+		if _, _, ok := sessionRole(identity.RoleNames); !ok {
 			return cpipc.ErrDenied
 		}
 		key, err := tx.SigningKey(ctx, a.keyID, identity.Trust)
@@ -133,6 +131,27 @@ func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, re
 		return a.work(ctx, req.Session)
 	default:
 		return nil, cpipc.ErrDenied
+	}
+}
+
+// sessionRole reports the target kind and role of an identity that holds exactly one of the
+// agent roles. Each of them opens sessions, renews its certificate and, once the certificate
+// expired, returns with an operator's approval (D-028 5항).
+func sessionRole(names []string) (trust.TargetKind, work.AgentRole, bool) {
+	if len(names) != 1 {
+		return 0, 0, false
+	}
+	switch names[0] {
+	case "workload":
+		return trust.Server, work.RoleWorkload, true
+	case "edge":
+		return trust.Server, work.RoleEdge, true
+	case "builder":
+		return trust.Server, work.RoleBuilder, true
+	case connectorRole:
+		return trust.Cluster, work.RoleClusterConnector, true
+	default:
+		return 0, 0, false
 	}
 }
 
