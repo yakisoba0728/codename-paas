@@ -38,6 +38,7 @@ IMAGES = {
     "docker": ("traefik", "busybox"),
     "uid-probe": ("postgres",),
     "buildkit": ("buildkit", "busybox", "docker", "registry"),
+    "runbuild-dind": ("docker", "buildkit", "registry", "postgres"),
 }
 GO_TEST = ("go", "test", "-tags=integration", "-race", "-count=1", "-timeout=7m", "-json")
 ERRORS = (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError)
@@ -116,7 +117,8 @@ def execute(evidence, name, command, package, labs=(), required=(), container_co
     for lab in labs:
         if lab in TOGGLES:
             env[TOGGLES[lab]] = "1"
-    docker_labs = tuple(lab for lab in labs if lab in ("postgres", "dind")) if verify_evidence is None else ()
+    sample_labs = {"postgres": "postgres", "dind": "dind", "runbuild-dind": "dind"}
+    docker_labs = tuple(sample_labs[lab] for lab in labs if lab in sample_labs) if verify_evidence is None else ()
     label = f"codename.example/ir0-gate={gate}"
     log = evidence / f"{name}.log"
     events = evidence / f"{name}.test.jsonl"
@@ -307,6 +309,53 @@ def run_suite(evidence, name, suite):
     return execute(evidence, name, [scripts[runner]], go_package(path), labs, required, extra_env=env)
 
 
+def run_product(evidence, name):
+    jobs = json.loads(Path("scripts/ci/jobs.json").read_text())
+    suite = next(job["product"] for job in jobs if job["id"] == name)
+    path = suite["path"]
+    package = go_package(path)
+    required = list(suite["required"])
+    selection = "^(" + "|".join(re.escape(test) for test in required) + ")$"
+    command = ["go", "test", "-tags=integration", "-race", "-count=1", "-json",
+               "-timeout=12m", "-p=2", "-run", selection, f"./{path}"]
+    env = dict(suite.get("env", {}))
+    profiles = ()
+    runner = suite.get("runner")
+    with tempfile.TemporaryDirectory(prefix="cn-product-") as scratch:
+        if runner == "k3s":
+            # Warm the race test and the shipped static role before starting the cluster's budget.
+            subprocess.run(["go", "test", "-tags=integration", "-race", "-p=2", "-c",
+                            "-o", Path(scratch) / "docker.test", f"./{path}"], check=True)
+            subprocess.run(["go", "test", "-tags=integration", "-p=2", "-c",
+                            "-o", Path(scratch) / "testkit.test", "./internal/testkit"], check=True)
+            subprocess.run(["go", "build", "-p=2", "-o", Path(scratch) / "codename-server", "./cmd/codename-server"],
+                           env=os.environ | {"CGO_ENABLED": "0"}, check=True)
+            command = ["./test/integration/kubernetes/run.sh", "isolated", "gateway"]
+            profiles = ("gateway",)
+            env.update(CODENAME_TEST_K3S_PRODUCT="1", CODENAME_TEST_CONNECTOR_FIRST_RELEASE="1",
+                       R3B_TEST_RUN=selection,
+                       GOFLAGS=(os.environ.get("GOFLAGS", "") + " -json").strip())
+        elif runner == "runbuild":
+            command = [sys.executable, "-I", "scripts/ci/runbuild-lab.py", path, package, selection]
+        elif runner == "e2e-runtime":
+            if os.geteuid() == 0:
+                raise RuntimeError("출시 스택 시험은 비루트 러너가 필요합니다.")
+            ledger = json.loads(Path("test/security/rc/cases.json").read_text())
+            cells = [cell["test"] for entries in ledger.values() for cell in entries
+                     if cell["package"] == package and cell.get("tags") == ["integration"]
+                     and cell.get("test", "").startswith("TestRuntimeAdvisories/")]
+            if not cells:
+                raise RuntimeError("RC 원장에 integration 런타임 셀이 없습니다.")
+            required.extend(cells)
+            goose = subprocess.check_output(["./scripts/ci/install-tool", "goose"], text=True).strip()
+            source = Path(scratch) / "goose"
+            shutil.copyfile(goose, source)
+            source.chmod(0o700)
+            env["CN_TEST_GOOSE"] = str(source)
+        required.extend(suite.get("cells", ()))
+        return execute(evidence, name, command, package, suite["labs"], required, extra_env=env, profiles=profiles)
+
+
 def candidate_release(root=Path(".")):
     """Return the release the checked-out candidate declares; the RC ledger reads the same protected file."""
     return (root / "RELEASE").read_text().strip()
@@ -396,6 +445,8 @@ if __name__ == "__main__":
         mode, *args = sys.argv[1:]
         if mode == "--highest":
             print(highest_round())
+        elif mode == "--product":
+            sys.exit(0 if run_product(Path(args[0]), args[1]) else 1)
         else:
             sys.exit(0 if run_round(Path(mode), int(args[0]), args[1:]) else 1)
     except ERRORS as err:
