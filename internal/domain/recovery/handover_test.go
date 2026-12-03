@@ -1,11 +1,14 @@
 package recovery_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"maps"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -175,7 +178,15 @@ func TestHandoverSignatureCannotBeReusedAtDifferentSource(t *testing.T) {
 	}
 }
 
-func TestRecoverCheckpointMoveAfterHostLoss(t *testing.T) {
+type checkpointHandoverFixture struct {
+	key                      ed25519.PublicKey
+	sign                     func([]byte) ([]byte, error)
+	first, revocation, moved recovery.Checkpoint
+	intent                   recovery.Handover
+}
+
+func newCheckpointHandoverFixture(t *testing.T) checkpointHandoverFixture {
+	t.Helper()
 	key, sign := newSigningKey(t)
 	first, err := recovery.SignCheckpoint(recovery.Head{}, installation, 1, recovery.TrustAdvanced,
 		recovery.SubjectRef("installation/"+installation.String()), now, sign)
@@ -191,58 +202,54 @@ func TestRecoverCheckpointMoveAfterHostLoss(t *testing.T) {
 	intent, err := recovery.SignHandover(recovery.Handover{Installation: installation, Attempt: work.ID{1}, Source: a, Destination: b,
 		CredentialGeneration: 2, Sequence: revocation.Sequence, HeadDigest: revocation.Digest}, sign)
 	must(t, err)
-	entries := []recovery.Checkpoint{first, revocation, moved}
-	publish := func(t *testing.T, n uint64) recoveryBucket {
-		t.Helper()
-		remote := recoveryBucket{replica: replica{}}
-		_, err := recovery.Replicate(t.Context(), remote, installation, recovery.Head{}, entries[n-1].Head, entries[:n], key)
-		must(t, err)
-		return remote
-	}
+	return checkpointHandoverFixture{key, sign, first, revocation, moved, intent}
+}
+
+func (f checkpointHandoverFixture) publish(t *testing.T, n uint64) recoveryBucket {
+	t.Helper()
+	entries := []recovery.Checkpoint{f.first, f.revocation, f.moved}
+	remote := recoveryBucket{replica: replica{}}
+	_, err := recovery.Replicate(t.Context(), remote, installation, recovery.Head{}, entries[n-1].Head, entries[:n], f.key)
+	must(t, err)
+	return remote
+}
+
+func (f checkpointHandoverFixture) readBackup(_ context.Context, after uint64) (recovery.CheckpointBatch, error) {
+	// One entry per page to exercise authentication across page boundaries.
+	entries := []recovery.Checkpoint{f.first, f.revocation, f.moved}
+	return recovery.CheckpointBatch{Entries: entries[after : after+1], Key: f.key}, nil
+}
+
+func TestRecoverCheckpointMoveAfterHostLoss(t *testing.T) {
+	f := newCheckpointHandoverFixture(t)
+	a, b := f.intent.Source, f.intent.Destination
 	for _, tc := range []struct {
-		name                         string
-		movedInBackup, movedOnRemote bool
+		name                       string
+		start, wantDestination     work.Digest
+		saved, published, wantHead recovery.Head
 	}{
-		{name: "BeforeCommit"},
-		{name: "AfterCommitBeforePublish"},
-		{name: "AfterPublish", movedOnRemote: true},
-		{name: "BackupBetweenCommitAndPublish", movedInBackup: true},
+		{"BeforeCommit", a, a, f.first.Head, f.revocation.Head, f.revocation.Head},
+		{"AfterCommitBeforePublish", a, a, f.first.Head, f.revocation.Head, f.revocation.Head},
+		{"AfterPublish", a, b, f.first.Head, f.moved.Head, f.moved.Head},
+		{"BackupBetweenCommitAndPublish", b, b, f.moved.Head, f.revocation.Head, f.moved.Head},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			old := publish(t, revocation.Sequence)
-			old.intents = []recovery.Handover{intent}
-			next := publish(t, revocation.Sequence)
-			if tc.movedOnRemote {
-				next = publish(t, moved.Sequence)
-			}
-			lookup := func(id work.Digest) (recovery.HandoverReplica, error) {
-				if id == a {
-					return old, nil
-				}
-				return next, nil
-			}
-			start, saved, wantDestination, wantHead := a, first.Head, a, revocation.Head
-			var readBackup recovery.CheckpointPage
-			if tc.movedOnRemote {
-				wantDestination, wantHead = b, moved.Head
-			}
-			if tc.movedInBackup {
-				start, saved, wantDestination, wantHead = b, moved.Head, b, moved.Head
-				// One entry per page to exercise authentication across page boundaries.
-				readBackup = func(_ context.Context, after uint64) (recovery.CheckpointBatch, error) {
-					return recovery.CheckpointBatch{Entries: entries[after : after+1], Key: key}, nil
-				}
-			}
-			trail, err := recovery.FollowHandovers(t.Context(), lookup, start, work.Digest{}, installation, saved, key, readBackup)
+			old := f.publish(t, f.revocation.Sequence)
+			old.intents = []recovery.Handover{f.intent}
+			next := f.publish(t, tc.published.Sequence)
+			stores := map[work.Digest]recoveryBucket{a: old, b: next}
+			lookup := func(id work.Digest) (recovery.HandoverReplica, error) { return stores[id], nil }
+			trail, err := recovery.FollowHandovers(t.Context(), lookup, tc.start, work.Digest{}, installation, tc.saved, f.key, f.readBackup)
 			must(t, err)
-			if trail.Final != wantDestination || trail.Head != wantHead || len(trail.Entries) != int(wantHead.Sequence-saved.Sequence) {
+			if trail.Final != tc.wantDestination || trail.Head != tc.wantHead ||
+				len(trail.Entries) != int(tc.wantHead.Sequence-tc.saved.Sequence) {
 				t.Fatalf("wrong destination or replay head: %+v", trail)
 			}
-			if saved == first.Head && trail.Entries[0].Head != revocation.Head {
+			if tc.saved == f.first.Head && trail.Entries[0].Head != f.revocation.Head {
 				t.Fatalf("replay would omit the revocation copied in step three: %+v", trail.Entries)
 			}
-			if tc.movedInBackup {
-				suffix, err := recovery.ReadSuffix(t.Context(), next, installation, revocation.Head, moved.Head, key)
+			if tc.start == b {
+				suffix, err := recovery.ReadSuffix(t.Context(), next, installation, f.revocation.Head, f.moved.Head, f.key)
 				must(t, err)
 				if len(suffix) != 1 || suffix[0].Kind != recovery.DestinationMoved {
 					t.Fatalf("published repair: %+v", suffix)
@@ -250,38 +257,38 @@ func TestRecoverCheckpointMoveAfterHostLoss(t *testing.T) {
 			}
 		})
 	}
-	t.Run("DamagedSourcePrefixAndShortFallback", func(t *testing.T) {
-		readBackup := func(_ context.Context, after uint64) (recovery.CheckpointBatch, error) {
-			return recovery.CheckpointBatch{Entries: entries[after:], Key: key}, nil
-		}
-		for _, tc := range []struct {
-			name     string
-			remote   recoveryBucket
-			fallback bool
-		}{
-			{"Gap", recoveryBucket{replica: replica{revocation.Sequence: publish(t, revocation.Sequence).replica[revocation.Sequence]}}, false},
-			{"DifferentHistory", recoveryBucket{replica: replica{first.Sequence: []byte("{}")}}, false},
-			{"Fallback", publish(t, revocation.Sequence), true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				initialContents := maps.Clone(tc.remote.replica)
-				lookup := func(id work.Digest) (recovery.HandoverReplica, error) {
-					if tc.fallback && id == a {
-						return nil, errors.New("backup location missing")
-					}
-					return tc.remote, nil
+}
+
+func TestCheckpointRepairRejectsDivergenceAndDoesNotWriteFallback(t *testing.T) {
+	f := newCheckpointHandoverFixture(t)
+	a, b := f.intent.Source, f.intent.Destination
+	other, err := recovery.SignCheckpoint(recovery.Head{}, installation, f.first.Generation, f.first.Kind, f.first.Subject,
+		f.first.At.Add(time.Second), f.sign)
+	must(t, err)
+	otherBody, err := json.Marshal(other)
+	must(t, err)
+	for _, tc := range []struct {
+		name     string
+		remote   recoveryBucket
+		fallback bool
+	}{
+		{"Gap", recoveryBucket{replica: replica{f.revocation.Sequence: f.publish(t, f.revocation.Sequence).replica[f.revocation.Sequence]}}, false},
+		{"DifferentHistory", recoveryBucket{replica: replica{f.first.Sequence: otherBody}}, false},
+		{"Fallback", f.publish(t, f.revocation.Sequence), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initialContents := maps.Clone(tc.remote.replica)
+			lookup := func(id work.Digest) (recovery.HandoverReplica, error) {
+				if tc.fallback && id == a {
+					return nil, errors.New("backup location missing")
 				}
-				_, err := recovery.FollowHandovers(t.Context(), lookup, a, b, installation, moved.Head, key, readBackup)
-				requireError(t, err, recovery.ErrCheckpoint)
-				if len(tc.remote.replica) != len(initialContents) {
-					t.Fatal("a damaged prefix or fallback location was written")
-				}
-				for seq, body := range initialContents {
-					if string(tc.remote.replica[seq]) != string(body) {
-						t.Fatalf("existing checkpoint %d changed", seq)
-					}
-				}
-			})
-		}
-	})
+				return tc.remote, nil
+			}
+			_, err := recovery.FollowHandovers(t.Context(), lookup, a, b, installation, f.moved.Head, f.key, f.readBackup)
+			requireError(t, err, recovery.ErrCheckpoint)
+			if !maps.EqualFunc(tc.remote.replica, initialContents, bytes.Equal) {
+				t.Fatal("a damaged prefix or fallback location was written")
+			}
+		})
+	}
 }

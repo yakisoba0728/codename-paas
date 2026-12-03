@@ -65,10 +65,7 @@ func TestCheckpointHandoverLiveMinIO(t *testing.T) {
 			t.Fatalf("wrong destination or head: %+v", trail)
 		}
 	}
-	for _, destination := range []*backup.S3{left, right} {
-		_, err := recovery.Replicate(ctx, destination, installation, recovery.Head{}, first.Head, []recovery.Checkpoint{first}, key)
-		must(t, err)
-	}
+	replicateHandoverFixture(t, ctx, recovery.Head{}, first, key, left, right)
 	must(t, store.WithCheckpointDestination(ctx, installation, func(locked context.Context) error {
 		requireError(t, store.WithCheckpointDestination(ctx, installation, func(context.Context) error {
 			t.Error("a second set entered while the installation was locked")
@@ -87,13 +84,7 @@ func TestCheckpointHandoverLiveMinIO(t *testing.T) {
 				recovery.SubjectRef("user/"+work.ID{4}.String()+"/session/"+work.ID{5}.String()), at, sign)
 			must(t, err)
 			appendFixtureCheckpoint(t, locked, admin, revocation)
-			for _, destination := range []*backup.S3{left, right} {
-				head, err := recovery.Replicate(locked, destination, installation, first.Head, revocation.Head, []recovery.Checkpoint{revocation}, key)
-				must(t, err)
-				if head != revocation.Head {
-					t.Fatalf("transfer did not copy the new revocation: %+v", head)
-				}
-			}
+			replicateHandoverFixture(t, locked, first.Head, revocation, key, left, right)
 			base, generation, err := store.CheckpointMoveBase(locked, installation, key)
 			must(t, err)
 			intent, err := recovery.SignHandover(recovery.Handover{Installation: installation, Attempt: work.ID{19},
@@ -129,6 +120,19 @@ func TestCheckpointHandoverLiveMinIO(t *testing.T) {
 	requireError(t, store.SaveCheckpointLocation(ctx, installation, newLocation, 1, "0000000000000003"), recovery.ErrCheckpoint)
 	assertCheckpointTransferBackupFailure(t, ctx, admin, store, worker)
 	checkBackupAfterCheckpointTransfer(t, ctx, admin, dsn, store, location)
+}
+
+func replicateHandoverFixture(t *testing.T, ctx context.Context, base recovery.Head, entry recovery.Checkpoint, key ed25519.PublicKey,
+	destinations ...*backup.S3,
+) {
+	t.Helper()
+	for _, destination := range destinations {
+		head, err := recovery.Replicate(ctx, destination, installation, base, entry.Head, []recovery.Checkpoint{entry}, key)
+		must(t, err)
+		if head != entry.Head {
+			t.Fatalf("transfer did not copy checkpoint %d: %+v", entry.Sequence, head)
+		}
+	}
 }
 
 func repairCheckpointTransferFromBackup(t *testing.T, ctx context.Context, store *postgres.Store,
