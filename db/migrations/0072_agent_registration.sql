@@ -9,6 +9,7 @@ ALTER TABLE enrollments ALTER COLUMN issued_at SET DEFAULT now();
 GRANT SELECT (issued_at) ON enrollments TO codename_signer;
 GRANT SELECT (installation_id) ON organizations TO codename_signer;
 GRANT SELECT ON enrollment_token_index TO codename_signer;
+ALTER POLICY scoped_lookup ON enrollment_token_index TO codename_api, codename_worker, codename_recovery;
 CREATE POLICY enrollment_id_lookup ON enrollment_token_index FOR SELECT TO codename_signer
     USING (enrollment_id::text = current_setting('app.lookup_enrollment',true));
 
@@ -43,6 +44,7 @@ SET LOCAL search_path = codename, pg_catalog;
 DROP TABLE agent_enrollment_challenges;
 ALTER TABLE enrollment_decisions DROP COLUMN approver_session_id;
 DROP POLICY enrollment_id_lookup ON enrollment_token_index;
+ALTER POLICY scoped_lookup ON enrollment_token_index TO codename_api, codename_worker, codename_signer, codename_recovery;
 REVOKE SELECT ON enrollment_token_index FROM codename_signer;
 REVOKE SELECT (installation_id) ON organizations FROM codename_signer;
 REVOKE SELECT (issued_at) ON enrollments FROM codename_signer;

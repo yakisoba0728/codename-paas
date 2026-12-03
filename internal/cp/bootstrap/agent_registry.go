@@ -18,23 +18,28 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
 type agentRegistryStore struct {
 	authority agentAuthority
 	tokens    *signer.EnrollmentTokens
+	locate    func(context.Context, work.Digest) (work.ID, error)
 }
 
 func (s agentRegistryStore) LocateEnrollment(ctx context.Context, token secretvalue.Value) (work.ID, error) {
-	if s.tokens == nil {
+	if s.tokens == nil || s.locate == nil {
 		return work.ID{}, trust.ErrDenied
 	}
 	mac, err := s.tokens.LookupMAC(token)
 	if err != nil {
 		return work.ID{}, err
 	}
-	ref, err := s.authority.store.LocateEnrollment(ctx, mac)
-	return ref, registrationAccessError(err)
+	ref, err := s.locate(ctx, mac)
+	if errors.Is(err, cpipc.ErrDenied) {
+		return work.ID{}, trust.ErrDenied
+	}
+	return ref, err
 }
 
 func (s agentRegistryStore) InRegistration(ctx context.Context, lookup signer.RegistrationLookup, run func(context.Context, signer.RegistrationTx) error) error {

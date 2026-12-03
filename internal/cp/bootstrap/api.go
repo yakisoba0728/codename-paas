@@ -347,13 +347,20 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	if err := configureReleaseAPI(&deps, &releaseDeps); err != nil {
 		return err
 	}
-	server, err := StartReleaseAPI(ctx, config, deps, releaseDeps)
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	server, err := StartReleaseAPI(run, config, deps, releaseDeps)
 	if err != nil {
 		return err
 	}
+	lookup, err := configuredEnrollmentLookup(run, store, env.installation)
+	if err != nil {
+		cancel()
+		return errors.Join(err, server.Wait())
+	}
 	logger := log.New(output, slog.LevelInfo, redact.Redactor{})
 	logger.Write(ctx, slog.LevelInfo, "bootstrap started", log.Fields{Component: "api", Phase: "started"})
-	if err := server.Wait(); err != nil {
+	if err := serveAPI(run, cancel, func(context.Context) error { return server.Wait() }, lookup); err != nil {
 		return err
 	}
 	logger.Write(ctx, slog.LevelInfo, "bootstrap stopped", log.Fields{Component: "api", Phase: "stopped"})

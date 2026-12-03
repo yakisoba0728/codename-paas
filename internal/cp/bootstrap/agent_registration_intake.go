@@ -14,12 +14,17 @@ import (
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
-func (a *agentAuthority) configureRegistry(keyFile string) error {
+func (a *agentAuthority) configureRegistry(keyFile string, endpoint cpipc.Endpoint) error {
 	if a.replacement == nil {
 		return nil
 	}
 	registration := agentRegistryStore{authority: *a}
 	if keyFile != "" {
+		lookup, err := cpipc.NewEnrollmentLookup(endpoint)
+		if err != nil {
+			return err
+		}
+		registration.locate = lookup.Locate
 		key, err := readOwnedSeed(keyFile)
 		if err != nil {
 			return err

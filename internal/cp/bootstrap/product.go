@@ -41,6 +41,7 @@ type productConfig struct {
 	WorkerPrincipal                           work.ID
 	CheckpointReplication                     bool
 	WorkerSocket, GatewaySocket               cpipc.Endpoint
+	EnrollmentLookupSocket                    cpipc.Endpoint
 }
 
 func runProductRole(ctx context.Context, role, configPath string) error {
@@ -188,7 +189,7 @@ func (c productConfig) runSigner(ctx context.Context, dsn string) error {
 		return err
 	}
 	authority := agentAuthority{store: store, installation: c.Installation, key: key, keyID: c.SigningKeyID, nodeCA: root.Raw, issuer: ca, replacement: replacement}
-	if err := authority.configureRegistry(c.EnrollmentTokenKey); err != nil {
+	if err := authority.configureRegistry(c.EnrollmentTokenKey, c.EnrollmentLookupSocket); err != nil {
 		cancel()
 		return errors.Join(err, workIPC.Wait())
 	}
