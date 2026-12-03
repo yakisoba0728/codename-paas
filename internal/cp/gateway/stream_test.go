@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
@@ -127,13 +126,26 @@ func TestDispatchRechecksAuthorityImmediatelyBeforeSending(t *testing.T) {
 	peer := testPeer()
 	a := &gatewayAuthority{err: errors.New("inactive certificate")}
 	g := &Gateway{Authority: a, Actions: map[work.ActionKind]agentwire.ActionRequirement{
-		work.ActionRetireTunnelConnector: {Version: "0.1.0"},
+		work.ActionEnsureRevision: {Version: "0.1.0"},
 	}}
 	l := live{peer: peer, hello: peer.Identity, checkpoint: &agentwire.HelloResult{ProtocolVersion: 1}}
 	s, wire := testStream()
-	env := &agentwire.SignedEnvelope{ProtocolVersion: 1, Input: &agentv1.WorkInput{
-		Action: &agentv1.WorkInput_RetireTunnelConnector{RetireTunnelConnector: &agentv1.RetireTunnelConnector{}},
-	}}
+	id := work.ID{6: 0x40, 8: 0x80, 15: 1}
+	input, _, err := agentwire.PrepareDockerRevision(agentwire.DockerRevisionInput{
+		Application: id, Service: id, Revision: id, Placement: id,
+		Repository: "docker.io/library/test", ImageDigest: work.Digest{1}, Port: 8080,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := (agentwire.SignerEnvelope{Input: input}).EncodeSigned([32]byte{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := new(agentwire.SignedEnvelope)
+	if err := agentwire.Decode(body, env); err != nil {
+		t.Fatal(err)
+	}
 	if err := g.dispatch(t.Context(), s, l, env); err == nil || len(wire.out) != 0 {
 		t.Fatalf("dispatch after authority change: sent=%d error=%v", len(wire.out), err)
 	}
