@@ -18,6 +18,10 @@ PostgreSQL과 API 계약 검사는 이관본을 각각 `db/migrations/blueprint.
 
 CI는 `BLUEPRINT_SOURCE=pinned`로 실행한다. 설계 편집 중인 로컬에서도 `BLUEPRINT_SOURCE=pinned make ci-round IR=0`으로 같은 검사를 실행할 수 있다. 원천이 없는 체크아웃은 자동 모드에서도 핀을 검증한다. `make sync-postgres`와 `api/sync.sh`는 원천에서 이관본과 핀을 갱신한다.
 
+각 회차의 `phase-timings.jsonl`에는 단계 이름, 단조 시계 기준 경과 밀리초, 종료 코드가 기록된다. 독립 `make lint vet`의 계측 파일은 `CI_TIMINGS_FILE`로 지정할 수 있다. 린터 설치와 각각의 분석 시간을 따로 기록한다.
+
+`.github/actions/ci-go`는 러너 이미지·아키텍처·Go 버전으로 모듈과 빌드 캐시를 묶고, 커밋과 잡 이름으로 저장 키를 구분한다. 일치하는 의존성 캐시를 우선 복원하고, 같은 툴체인의 이전 캐시도 재사용할 수 있다. golangci-lint 분석 캐시는 도구 핀, 린터 설정, `go.sum`으로 별도 키를 만든다. Linux 린터는 기존 도구 버전의 릴리스와 SHA-256을 대조해 설치한다.
+
 ## 회차별 통합 시험
 
 `make ci-round IR=N`은 IR-0 공통 게이트에 IR-1부터 지정 회차까지의 통합 시험을 추가한다. `round-suites.json`은 청사진 시험 ID, 소유 경로, 필요한 실환경을 연결한다. 등록된 경로에 시험 파일이 없으면 `미구현`으로 보고하고 해당 회차를 실패시킨다. 새 `test/integration` 패키지가 배정 없이 추가되어도 실패한다. PR은 IR-0을 유지하고 야간·RC는 기본으로 시험 경로가 모두 있는 가장 높은 연속 회차를 선택한다. 야간 워크플로를 수동 실행할 때는 해당 회차를 직접 지정할 수 있다.

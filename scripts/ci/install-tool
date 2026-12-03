@@ -17,7 +17,15 @@ if [[ $(go env GOVERSION) != "$compiler" ]]; then
     exit 2
 fi
 
-target="$PWD/bin/tools/$compiler/$(go env GOHOSTOS)-$(go env GOHOSTARCH)/$name/$version"
+host_os=$(go env GOHOSTOS)
+host_arch=$(go env GOHOSTARCH)
+platform="$host_os-$host_arch"
+release=$(awk -F '|' -v name="$name" -v version="$version" -v platform="$platform" \
+    '$1 == "tool-release" && $2 == name && $3 == version && $4 == platform {print $5 "|" $6 "|" $7}' "$lock")
+IFS='|' read -r url digest archive_member <<< "$release"
+
+target="$PWD/bin/tools/$compiler/$platform/$name/$version"
+if [[ -n $release ]]; then target="$target/$digest"; fi
 mkdir -p "$target"
 exec 9>"$target/install.lock"
 flock 9
@@ -25,7 +33,22 @@ flock 9
 if [[ ! -x "$target/$name" ]]; then
     staging=$(mktemp -d "$target/.install.XXXXXXXX")
     trap 'rm -rf -- "$staging"' EXIT
-    GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH)         GOBIN="$staging" GOFLAGS=-trimpath GOSUMDB=sum.golang.org GONOSUMDB=         go install "$package@$version" >&2
+    if [[ -n $release ]]; then
+        curl --fail --silent --show-error --location --retry 3 "$url" -o "$staging/archive.tgz"
+        printf '%s  %s\n' "$digest" "$staging/archive.tgz" | sha256sum --check >&2
+        tar -xOzf "$staging/archive.tgz" "$archive_member" > "$staging/$name"
+        go version -m "$staging/$name" | awk -v package="$package" -v version="$version" \
+            -v series="${compiler%.*}." '
+            NR == 1 { compatible = index($NF, series) == 1 }
+            $1 == "path" { matching_path = $2 == package }
+            $1 == "mod" { matching_version = $3 == version }
+            END { exit !(compatible && matching_path && matching_version) }
+        '
+        chmod 0755 "$staging/$name"
+    else
+        GOOS=$host_os GOARCH=$host_arch GOBIN="$staging" GOFLAGS=-trimpath \
+            GOSUMDB=sum.golang.org GONOSUMDB= go install "$package@$version" >&2
+    fi
     mv -- "$staging/$name" "$target/$name"
 fi
 printf '%s\n' "$target/$name"
