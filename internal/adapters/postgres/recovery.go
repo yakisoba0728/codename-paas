@@ -115,6 +115,46 @@ type recoveryTx struct {
 	current recovery.State
 }
 
+func (tx *recoveryTx) ReapplyDenial(ctx context.Context, entry recovery.Checkpoint, subject recovery.SubjectKey) error {
+	if tx.current.Stage != recovery.AwaitingCheckpoint || entry.Installation != tx.current.Installation {
+		return recovery.ErrRestore
+	}
+	statement, args := recoveryRevocation(entry, subject)
+	if statement == "" {
+		return tx.Effects.ReapplyDenial(ctx, entry, subject)
+	}
+	if subject.Organization != (work.ID{}) {
+		if err := sqlgen.New(tx.tx).BindIdentityOrganization(ctx, postgresID(subject.Organization)); err != nil {
+			return databaseError("could not bind revocation organization", err)
+		}
+	}
+	change, err := tx.tx.Exec(ctx, statement, args...)
+	if err != nil {
+		return databaseError("could not reapply revocation", err)
+	}
+	if change.RowsAffected() == 0 {
+		return writeCheckpointAudit(ctx, tx.tx, entry.Installation, "checkpoint-revocation-subject-missing",
+			map[string]any{"sequence": entry.Sequence, "subject": entry.Subject})
+	}
+	return nil
+}
+
+func recoveryRevocation(entry recovery.Checkpoint, subject recovery.SubjectKey) (string, []any) {
+	switch subject.Kind {
+	case recovery.SubjectAccount:
+		return `UPDATE users SET disabled_at=COALESCE(disabled_at,$3) WHERE installation_id=$1 AND id=$2`,
+			[]any{postgresID(entry.Installation), postgresID(subject.User), entry.At}
+	case recovery.SubjectMembership:
+		return `UPDATE memberships SET revoked_at=COALESCE(revoked_at,$3) WHERE org_id=$1 AND user_id=$2`,
+			[]any{postgresID(subject.Organization), postgresID(subject.User), entry.At}
+	case recovery.SubjectProjectGrant:
+		return `UPDATE project_grants SET revoked_at=COALESCE(revoked_at,$4) WHERE org_id=$1 AND project_id=$2 AND user_id=$3`,
+			[]any{postgresID(subject.Organization), postgresID(subject.Project), postgresID(subject.User), entry.At}
+	default:
+		return "", nil
+	}
+}
+
 func loadRecoveryState(ctx context.Context, tx pgx.Tx, installation work.ID) (recovery.State, error) {
 	state := recovery.State{Installation: installation}
 	var sequence *uint64

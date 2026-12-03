@@ -52,7 +52,7 @@ func fakePostgres(args []string) error {
 	}
 	defer func() { _ = in.Close() }()
 	body, err := io.ReadAll(in)
-	if err != nil || string(body) != fixtureArchive || !slices.Contains(args, "--single-transaction") || slices.Contains(args, "--role=codename_backup") {
+	if err != nil || string(body) != fixtureArchive || !slices.Contains(args, "--role=codename_migrator") || !slices.Contains(args, "--single-transaction") || slices.Contains(args, "--role=codename_backup") {
 		return ErrPostgres
 	}
 	return nil

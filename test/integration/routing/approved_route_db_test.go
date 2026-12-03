@@ -66,7 +66,7 @@ func openRouteDatabase(t *testing.T, keys routePKI, backend string) *routeDataba
 	ctx, dsn := testkit.Postgres(t)
 	db := &routeDatabase{t: t, ctx: ctx, roles: make(map[string]string)}
 	db.admin = routePool(t, ctx, dsn, "")
-	db.exec(db.admin, strings.ReplaceAll(routeRead(t, "../../../db/roles.sql"), `:"DBNAME"`, "codename_test"))
+	db.exec(db.admin, testkit.PostgresRoleSQL(t, "../../../db", db.admin.Config().ConnConfig.Database, true))
 	for _, role := range []string{"migrator", "api", "worker", "gateway", "signer"} {
 		password, login := rand.Text(), role+"_edge_login"
 		db.exec(db.admin, fmt.Sprintf("CREATE ROLE %s LOGIN NOINHERIT PASSWORD '%s'; GRANT codename_%s TO %s WITH INHERIT FALSE, SET TRUE;",
@@ -82,6 +82,8 @@ func openRouteDatabase(t *testing.T, keys routePKI, backend string) *routeDataba
 		t.Fatal("초기 이관에서 goose Down 경계를 찾지 못했습니다.")
 	}
 	db.exec(migrate, up)
+	executionUp, _, _ := strings.Cut(routeRead(t, "../../../db/migrations/0093_recovery_execution_read.sql"), "-- +goose Down")
+	db.exec(migrate, "BEGIN; "+executionUp+"\nCOMMIT;")
 	check(t, queue.Migrate(ctx, migrate))
 	acl := strings.Replace(routeRead(t, "../../../db/river-access.sql"), `:'INSTALLATION_ID'`, "'"+edgeInstall+"'", 1)
 	db.exec(migrate, acl)

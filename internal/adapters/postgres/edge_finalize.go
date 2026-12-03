@@ -114,6 +114,7 @@ func lockApprovedRouteCompletion(ctx context.Context, tx pgx.Tx, installation wo
 		WHERE o.org_id=$1 AND o.id=$2 AND o.subject_id=$3 AND o.plan_digest=$4 AND i.id=$5
 		  AND o.trust_generation=$6 AND i.trust_generation=$6 AND NOT i.restore_locked AND NOT i.upgrade_failed_locked
 		  AND i.issuance_lock_reason IS DISTINCT FROM 'cp-history-regressed'
+  AND NOT EXISTS (SELECT FROM recovery_states recovery WHERE recovery.stage<>'unlocked')
 		  AND o.action=$7 AND p.action=o.action AND p.subject_id=o.subject_id AND p.phase='Applied'
 		  AND (p.typed_input->($8::text))->>'generation'=$9::bigint::text
 		  AND o.cancel_requested_at IS NULL AND o.phase IN ('Queued','Prepare','Succeeded')

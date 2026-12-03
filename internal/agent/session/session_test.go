@@ -86,8 +86,8 @@ type runner struct {
 }
 
 func (r runner) Run(ctx context.Context, _ *workcodec.SignedEnvelope, _ *workcodec.Hello, _ *workcodec.HelloResult, _ string,
-	current func(context.Context) error, publish func(*workcodec.Receipt) error) error {
-	if err := current(ctx); err != nil {
+	current func(context.Context) (time.Time, error), publish func(*workcodec.Receipt) error) error {
+	if _, err := current(ctx); err != nil {
 		return err
 	}
 	r.applied <- struct{}{}
