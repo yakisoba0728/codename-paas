@@ -3,6 +3,7 @@
 package providers_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -14,7 +15,9 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/cloudflare"
 	"github.com/codename-dev/codename/internal/domain/providers"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 const (
@@ -119,7 +122,7 @@ func TestCloudflareDNSReobservesLostWrite(t *testing.T) {
 	steps = append(steps, find)
 	dns := newCloudflare(t, replay(t, cfHost, steps...)).DNS()
 	for range 2 {
-		got, err := dns.Ensure(t.Context(), zone, intent)
+		got, err := dns.Ensure(testkit.ProviderContext(t), zone, intent)
 		requireOK(t, err)
 		if got.Ref != cfRecord || got.Created {
 			t.Fatal("the single existing record was not reconciled by observation")
@@ -130,7 +133,7 @@ func TestCloudflareDNSReobservesLostWrite(t *testing.T) {
 func TestCloudflareDNSRejectsForeignScopeAndOwnership(t *testing.T) {
 	t.Run("foreign-zone", func(t *testing.T) {
 		dns := newCloudflare(t, replay(t, cfHost, zoneAccess(t, zoneResource+"0")...)).DNS()
-		report, err := dns.CheckAccess(t.Context(), account, zone)
+		report, err := dns.CheckAccess(testkit.ProviderContext(t), account, zone)
 		if !errors.Is(err, errcode.PROVIDER001) || report.Verified {
 			t.Fatal("DNS credentials for a different zone authorized this zone")
 		}
@@ -141,7 +144,7 @@ func TestCloudflareDNSRejectsForeignScopeAndOwnership(t *testing.T) {
 		foreign := dnsRecord{ID: cfRecord, Name: "app.example.test", Type: "A", Content: "8.8.4.4", Comment: "foreign owner"}
 		steps := append(zoneAccess(t, zoneResource), cfReply(t, dnsQuery, []dnsRecord{foreign}))
 		dns := newCloudflare(t, replay(t, cfHost, steps...)).DNS()
-		err = dns.DeleteOwned(t.Context(), zone, cfRecord, ports.ExpectedRecord{
+		err = dns.DeleteOwned(testkit.ProviderContext(t), zone, cfRecord, ports.ExpectedRecord{
 			Zone: zone, Host: ports.Hostname(foreign.Name), Type: foreign.Type, Value: foreign.Content, OwnerMarker: marker,
 		})
 		if !errors.Is(err, errcode.DNS001) {
@@ -166,14 +169,56 @@ func TestCloudflareRetriesAndRetryAfter(t *testing.T) {
 				reply(t, w, check.status, map[string]any{"success": false, "errors": []string{cfCredential}})
 			}}
 			dns := newCloudflare(t, replay(t, cfHost, append([]exchange{fail}, zoneAccess(t, zoneResource)...)...)).DNS()
-			report, err := dns.CheckAccess(t.Context(), account, zone)
+			report, err := dns.CheckAccess(testkit.ProviderContext(t), account, zone)
 			assertFailure(t, err, check.status, true, false, check.delay)
 			assertNoCanaries(t, []string{cfCredential}, err, secret(t, cfCredential), report)
-			report, err = dns.CheckAccess(t.Context(), account, zone)
+			report, err = dns.CheckAccess(testkit.ProviderContext(t), account, zone)
 			requireOK(t, err)
 			if !report.Verified {
 				t.Fatal("retry did not verify DNS permissions")
 			}
 		})
+	}
+}
+
+func TestCloudflareDNSWriteRequiresSendApproval(t *testing.T) {
+	marker, err := providers.DNSOwnerMarker(installation, ports.ID{5})
+	requireOK(t, err)
+	intent := ports.OwnedRecordIntent{Record: ports.ExpectedRecord{
+		Zone: zone, Host: "app.example.test", Type: "A", Value: "8.8.4.4", OwnerMarker: marker,
+	}}
+	dns := newCloudflare(t, replay(t, cfHost, append(zoneAccess(t, zoneResource), cfReply(t, dnsQuery, []dnsRecord{}))...)).DNS()
+	if _, err := dns.Ensure(t.Context(), zone, intent); !errors.Is(err, ports.ProviderSendBlocked{}) {
+		t.Fatalf("DNS write without send approval returned %v", err)
+	}
+}
+
+func TestCloudflareBlockedAfterPatchRemainsUncertain(t *testing.T) {
+	approved := approval("connector")
+	approved.AttemptStartedAt = time.Now()
+	approved.ExpiresAt = approved.AttemptStartedAt.Add(time.Hour)
+	var sent bool
+	approved.CheckSend = func(context.Context) (time.Time, error) {
+		if sent {
+			return time.Time{}, ports.ProviderSendBlocked{PreviouslySent: true}
+		}
+		sent = true
+		return time.Now().Add(time.Second), nil
+	}
+	steps := append(cloudflareTunnel(t), (&rotationFixture{}).patch(t, false))
+	client := newCloudflare(t, replay(t, cfHost, steps...))
+	tunnel, err := client.Tunnel(connectorBinding(), cloudflare.Rotation{
+		Step: approved.Step, Previous: ports.SecretVersionRef{SecretID: approved.Version.SecretID, VersionID: approved.Previous, Purpose: "connector"},
+		Secret: secret(t, strings.Repeat("r", 32)),
+		Accept: func(context.Context, ports.ApprovedStepRef, secretvalue.Value) (ports.SecretVersionRef, error) {
+			t.Error("blocked token read reached intake")
+			return ports.SecretVersionRef{}, errcode.SECRET001
+		},
+	})
+	requireOK(t, err)
+	_, err = tunnel.Rotate(ports.WithProviderSend(t.Context(), approved.CheckSend), connectorBinding().Ref, approved.Step)
+	var blocked ports.ProviderSendBlocked
+	if !errors.As(err, &blocked) || !blocked.OutcomeUnknown() {
+		t.Fatalf("write followed by a blocked token read must remain uncertain: %v", err)
 	}
 }

@@ -695,6 +695,19 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T, roles map[string]str
 		t.Fatalf("첫 커넥터 실행기 대기의 간격은 %v입니다", delay)
 	}
 	f.exec(t, "UPDATE codename.operations SET retry_at=now() WHERE org_id=$1 AND id=$2", f.org.String(), op.Metadata.Uid.String())
+	f.recording.beforeCreate = func() { f.worker.QueuePool().Reset() }
+	err = worker.Handle(f.ctx, n)
+	f.recording.beforeCreate = nil
+	if !errors.Is(err, ports.ProviderSendBlocked{}) || f.recording.cfCreate != 0 {
+		t.Fatalf("unattempted tunnel creation was not blocked: %v", err)
+	}
+	var cleared bool
+	require(t, f.admin.QueryRow(f.ctx, `SELECT provider_attempt IS NULL AND lease_holder IS NULL
+		FROM codename.operation_steps WHERE org_id=$1 AND operation_id=$2 AND step_no=1`,
+		f.org.String(), work.ID(op.Metadata.Uid).String()).Scan(&cleared))
+	if !cleared {
+		t.Fatal("blocked tunnel creation retained the unsent attempt")
+	}
 	require(t, worker.Handle(f.ctx, n))
 	require(t, worker.Handle(f.ctx, n))
 	resource := path + "/" + connect.Spec.SubjectRef.Uid.String()
@@ -1103,7 +1116,7 @@ type edgeProviderRecording struct {
 	routeProof                                    bool
 	txt                                           string
 	cfCreate, cfRotate, cfDelete, tailscaleCreate int
-	onRotate                                      func()
+	onRotate, beforeCreate                        func()
 	deleted, connected, loseTailnetCreate         bool
 	accountReply                                  int
 	verifyZone                                    bool
@@ -1150,6 +1163,9 @@ func (r *edgeProviderRecording) cloudflare(method, path string, body []byte) (po
 	case path == "/client/v4/zones/"+fakeCFZoneID:
 		return cfReply(map[string]any{"id": fakeCFZoneID, "name": "example.test", "account": map[string]string{"id": fakeCFAccount}})
 	case path == tunnels && method == "GET":
+		if r.beforeCreate != nil {
+			r.beforeCreate()
+		}
 		return cfReply([]any{})
 	case path == tunnels && method == "POST":
 		r.cfCreate++
