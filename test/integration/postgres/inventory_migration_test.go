@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -19,7 +20,8 @@ func checkInventoryBackfill(t *testing.T, ctx context.Context, admin *pgx.Conn, 
 		run(t, ctx, os.Getenv("CN_TEST_GOOSE"), append([]string{"-env", envfile, "-dir", filepath.Join(root, "db/migrations"),
 			"-table", "codename_migrations.goose_db_version", "-timeout", "30s"}, args...)...)
 	}
-	migrate("down-to", "20")
+	version := migrationVersion(t, root, "_kubernetes_node_inventory.sql")
+	migrate("down-to", strconv.FormatInt(version-1, 10))
 	execute(t, ctx, admin, `
 INSERT INTO codename.installations (id, access_profile, isolation_profile, management_origin)
   VALUES ('00000000-0000-4000-8000-000000000001','local','standard','https://admin.example.test');
@@ -36,7 +38,7 @@ INSERT INTO codename.dispatch_organizations (org_id, installation_id, next_check
 		if step == "after rollback" {
 			migrate("down")
 		}
-		migrate("up-to", "21")
+		migrate("up-to", strconv.FormatInt(version, 10))
 		var dispatch, expected, policies int
 		require(t, admin.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE
 			org_id = '00000000-0000-4000-8000-00000000000a' OR
