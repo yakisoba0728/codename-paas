@@ -31,21 +31,7 @@ func runInstall(ctx context.Context, args []string, output io.Writer) int {
 		return 2
 	}
 	if *dsnPath != "" {
-		check := postgres.CheckExternalInstallation
-		if *inventory != "" {
-			config, err := readRecoveryDatabaseConfig(*inventory)
-			if err != nil {
-				return reportCheckpointError(output, err)
-			}
-			expected := make(map[string]string, len(config.Roles))
-			for role, entry := range config.Roles {
-				expected["codename_"+role] = entry.Login
-			}
-			check = func(ctx context.Context, dsn string) error {
-				return postgres.CheckExternalInstallationLogins(ctx, dsn, expected)
-			}
-		}
-		if code := databasePreflight(ctx, *dsnPath, check, output); code != 0 {
+		if code := installationPreflight(ctx, *dsnPath, *inventory, output); code != 0 {
 			return code
 		}
 	}
@@ -60,6 +46,23 @@ func runInstall(ctx context.Context, args []string, output io.Writer) int {
 	}
 	_, _ = fmt.Fprintln(output, "external PostgreSQL 18 role preflight passed")
 	return 0
+}
+
+func installationPreflight(ctx context.Context, dsnPath, inventory string, output io.Writer) int {
+	if inventory == "" {
+		return databasePreflight(ctx, dsnPath, postgres.CheckExternalInstallation, output)
+	}
+	config, err := readRecoveryDatabaseConfig(inventory)
+	if err != nil {
+		return reportCheckpointError(output, err)
+	}
+	expected := make(map[string]string, len(config.Roles))
+	for role, entry := range config.Roles {
+		expected["codename_"+role] = entry.Login
+	}
+	return databasePreflight(ctx, dsnPath, func(ctx context.Context, dsn string) error {
+		return postgres.CheckExternalInstallationLogins(ctx, dsn, expected)
+	}, output)
 }
 
 func databasePreflight(ctx context.Context, path string, check func(context.Context, string) error, output io.Writer) int {

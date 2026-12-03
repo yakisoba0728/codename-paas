@@ -21,7 +21,8 @@ DB를 준비할 때는 `db/roles.sql`, `db/database-access.sql` 순서로 실행
 새 설치에서는 `db/new-install-schemas.sql`을 이어서 실행한다. 복원에서는 아카이브가 스키마를 생성한다.
 DB 소유자 또는 superuser가 접속해서 `db/database-access.sql`을 적용한다. 이 스크립트는 PUBLIC의
 CONNECT와 TEMP를 회수한다. 설치 관리자는 각 전용 로그인과 이관 로그인에 대상 DB의 CONNECT를
-명시적으로 부여한다. 각 로그인에는 대응 `codename_<role>` 멤버십만
+명시적으로 부여한다. 설치 점검의 `--db-logins-file`에 아래 형식으로 기대한 로그인 이름을 전달하면
+카탈로그와 대조한다. 각 로그인에는 대응 `codename_<role>` 멤버십만
 `WITH INHERIT FALSE, SET TRUE, ADMIN FALSE`로 부여한다.
 마이그레이션과 초기 시드 자격은 런타임에 배치하지 않는다.
 새 설치는 `db/database-access.sql`과 `db/new-install-schemas.sql`을 순서대로 적용한다.

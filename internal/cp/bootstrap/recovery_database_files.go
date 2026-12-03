@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -86,7 +87,7 @@ func (config recoveryDatabaseConfig) valid() bool {
 	seen := make(map[int]bool, 4)
 	for _, role := range []string{"api", "worker", "signer", "gateway"} {
 		uid := config.Roles[role].UID
-		if uid <= 0 || seen[uid] {
+		if uid <= 0 || uint64(uid) >= math.MaxUint32 || seen[uid] {
 			return false
 		}
 		seen[uid] = true
@@ -196,7 +197,7 @@ func writeDatabaseCredential(root *os.Root, path string, uid int, value string) 
 		return err
 	}
 	_, write := file.WriteString(value + "\n")
-	return errors.Join(write, file.Chown(uid, -1), file.Sync(), file.Close())
+	return errors.Join(write, file.Chmod(0o600), file.Chown(uid, -1), file.Sync(), file.Close())
 }
 
 func runDatabaseLoginRotation(ctx context.Context, args []string, output io.Writer) int {

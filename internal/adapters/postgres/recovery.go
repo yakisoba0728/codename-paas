@@ -236,6 +236,8 @@ func recoveryRevocation(entry recovery.Checkpoint, subject recovery.SubjectKey) 
 	case recovery.SubjectProvider:
 		return revocationTarget{"provider_accounts", "org_id=$1 AND id=$2", ""},
 			[]any{org, postgresID(subject.ID)}
+	case recovery.SubjectInstallation:
+		return revocationTarget{}, nil
 	default:
 		return revocationTarget{}, nil
 	}
