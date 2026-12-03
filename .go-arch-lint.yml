@@ -581,6 +581,8 @@ deps:
     - domain-policy
     - domain-audit
     - domain-recovery
+    - domain-observability
+    - domain-secrets
     canUse:
     - pgx
   queue:
@@ -786,6 +788,7 @@ deps:
     - mcp-sdk
     - openapi
     - jsonschema
+    - crypto
   domain-audit:
     mayDependOn:
     - domain-audit

@@ -10,11 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"mime"
-	"net/url"
 	"regexp"
 	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/ports"
 )
 
@@ -22,9 +22,9 @@ var (
 	ErrReference = errors.New("invalid registry reference")
 	ErrManifest  = errors.New("invalid registry manifest response")
 	ErrNotFound  = errors.New("registry manifest was not found")
-	repository   = regexp.MustCompile(`^[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*)*$`)
-	tag          = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
-	bearer       = regexp.MustCompile(`^[A-Za-z0-9_.~+/-]+=*$`)
+
+	tag    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+	bearer = regexp.MustCompile(`^[A-Za-z0-9_.~+/-]+=*$`)
 )
 
 const (
@@ -59,10 +59,8 @@ func (image PinnedImage) String() string {
 
 // New binds a trusted registry origin and repository to the supplied egress factory.
 func New(origin, name string, send scopedCall) (*Client, error) {
-	base, err := url.Parse(origin)
-	if err != nil || base.Scheme != "https" || base.Host == "" || base.Path != "" ||
-		base.User != nil || base.ForceQuery || base.RawQuery != "" || strings.Contains(origin, "#") ||
-		len(base.Host)+1+len(name) > 255 || !repository.MatchString(name) {
+	base, ok := validate.RegistryRepository(origin, name)
+	if !ok {
 		return nil, ErrReference
 	}
 	scope := base.String() + "/v2/" + name + "/manifests"
