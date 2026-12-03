@@ -44,15 +44,7 @@ func TestNodeReceiptVerification(t *testing.T) {
 		PublicKey: [32]byte(public), KeyID: base.ReportProof.KeyId, Challenge: challenge, TargetID: target,
 		Resource: work.ResourceRef{ID: resource, Generation: 2, Fence: 9},
 	}
-	for _, test := range []struct {
-		name        string
-		change      func(*workcodec.Receipt, *ports.ReceiptAuthority)
-		failure     error
-		forged      bool
-		unavailable bool
-		phase       string
-		result      runtime.Outcome
-	}{
+	for _, test := range []receiptCase{
 		{name: "completion", phase: "Completed", result: runtime.OutcomeObserved},
 		{name: "acceptance", change: asAccepted, phase: "Accepted"},
 		{name: "unknown", change: func(r *workcodec.Receipt, a *ports.ReceiptAuthority) {
@@ -82,45 +74,62 @@ func TestNodeReceiptVerification(t *testing.T) {
 		{name: "unavailable", unavailable: true, failure: errcode.PLATFORM002},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			message, authority := workcodec.Clone(base), current
-			if test.change != nil {
-				test.change(message, &authority)
-			}
-			input, err := workcodec.SigningInput(message)
-			if err != nil {
-				t.Fatal(err)
-			}
-			message.ReportProof.Signature = ed25519.Sign(private, input)
-			if test.forged {
-				message.ReportProof.Signature[0] ^= 1
-			}
-			raw, err := workcodec.Canonical(message)
-			if err != nil {
-				t.Fatal(err)
-			}
-			source := receiptAuthorityFunc(func(_ context.Context, id ports.ID, ref ports.ReceiptLookup) (ports.ReceiptAuthority, error) {
-				if id != org || ref.OperationID != ports.OperationID(operation) || ref.ReportSequence != 10 || ref.SessionID != session {
-					t.Fatal("receipt lookup dropped the report scope")
-				}
-				if test.unavailable {
-					return ports.ReceiptAuthority{}, errcode.PLATFORM002
-				}
-				return authority, nil
-			})
-			verified, err := (NodeReceipts{Authorities: source}).VerifyReceipt(t.Context(), org, raw)
-			if !errors.Is(err, test.failure) {
-				t.Fatalf("verification error = %v, want %v", err, test.failure)
-			}
-			if err != nil {
-				return
-			}
-			digest, err := workcodec.ReceiptDigest(message)
-			if err != nil || verified.Phase != test.phase || verified.Receipt.Result.Outcome != test.result ||
-				verified.Report.Digest != digest || verified.Report.Session != current.Session ||
-				verified.Fence.Attempt != 2 || verified.Fence.Token != 8 || verified.Receipt.Result.Resource != current.Resource {
-				t.Fatalf("verified report did not preserve claims: %+v", verified)
-			}
+			runReceiptCase(t, org, base, current, private, test)
 		})
+	}
+}
+
+type receiptCase struct {
+	name        string
+	change      func(*workcodec.Receipt, *ports.ReceiptAuthority)
+	failure     error
+	forged      bool
+	unavailable bool
+	phase       string
+	result      runtime.Outcome
+}
+
+func runReceiptCase(t *testing.T, org work.ID, base *workcodec.Receipt, current ports.ReceiptAuthority, private ed25519.PrivateKey, test receiptCase) {
+	t.Helper()
+	operation, _ := work.ParseID(base.OperationId)
+	session := current.Session.SessionID
+	message, authority := workcodec.Clone(base), current
+	if test.change != nil {
+		test.change(message, &authority)
+	}
+	input, err := workcodec.SigningInput(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message.ReportProof.Signature = ed25519.Sign(private, input)
+	if test.forged {
+		message.ReportProof.Signature[0] ^= 1
+	}
+	raw, err := workcodec.Canonical(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := receiptAuthorityFunc(func(_ context.Context, id ports.ID, ref ports.ReceiptLookup) (ports.ReceiptAuthority, error) {
+		if id != org || ref.OperationID != ports.OperationID(operation) || ref.ReportSequence != 10 || ref.SessionID != session {
+			t.Fatal("receipt lookup dropped the report scope")
+		}
+		if test.unavailable {
+			return ports.ReceiptAuthority{}, errcode.PLATFORM002
+		}
+		return authority, nil
+	})
+	verified, err := (NodeReceipts{Authorities: source}).VerifyReceipt(t.Context(), org, raw)
+	if !errors.Is(err, test.failure) {
+		t.Fatalf("verification error = %v, want %v", err, test.failure)
+	}
+	if err != nil {
+		return
+	}
+	digest, err := workcodec.ReceiptDigest(message)
+	if err != nil || verified.Phase != test.phase || verified.Receipt.Result.Outcome != test.result ||
+		verified.Report.Digest != digest || verified.Report.Session != current.Session ||
+		verified.Fence.Attempt != 2 || verified.Fence.Token != 8 || verified.Receipt.Result.Resource != current.Resource {
+		t.Fatalf("verified report did not preserve claims: %+v", verified)
 	}
 }
 

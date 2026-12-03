@@ -22,12 +22,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/pki"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/queue"
+	"github.com/codename-dev/codename/internal/agent/journal"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -86,7 +88,8 @@ func TestR2ProductProcesses(t *testing.T) {
 	})
 	t.Log("River -> worker lease/fence -> 독립 근거 확인 -> signer 서명 1건")
 	f.rejectInvalidReceipts()
-	f.startAgent(strings.TrimPrefix(nodes[0].engine.DaemonHost(), "unix://"))
+	socket := strings.TrimPrefix(nodes[0].engine.DaemonHost(), "unix://")
+	stopAgent := f.startAgent(socket)
 	f.wait("mTLS, journal, and worker step advancement", func() bool {
 		var completed bool
 		f.query("SELECT completed_at IS NOT NULL FROM operation_steps", &completed)
@@ -115,6 +118,7 @@ func TestR2ProductProcesses(t *testing.T) {
 	t.Log("기존 노드 키·세대를 유지한 실제 인증서 갱신, 새 인증서로 재연결")
 	t.Log("실제 codename-agent mTLS -> DinD 실행 -> SQLite Accepted/Completed -> gateway 수신함 -> worker 완료 -> signer ACK 2건")
 	f.checkDatabaseGrants()
+	f.assertHistoryHold(socket, stopAgent)
 }
 
 func r2Setup(t *testing.T, ctx context.Context, image work.Digest) *r2Fixture {
@@ -313,7 +317,7 @@ func (f *r2Fixture) publish() {
 	f.t.Log("실제 API DB 로그인으로 outbox 발행 1건 (승인 및 관리 API 픽스처)")
 }
 
-func (f *r2Fixture) startAgent(socket string) {
+func (f *r2Fixture) startAgent(socket string) func() {
 	f.t.Helper()
 	public := ed25519.NewKeyFromSeed(f.signSeed[:]).Public().(ed25519.PublicKey)
 	session := r2Config{"InstallationID": r2Installation, "OrganizationID": r2Org, "AgentID": r2Agent, "TargetID": r2Target,
@@ -328,7 +332,7 @@ func (f *r2Fixture) startAgent(socket string) {
 		"CODENAME_AGENT_RUNTIME_CONFIG_JSON="+string(must(json.Marshal(runtime))))
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	check(f.t, cmd.Start())
-	f.t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		_ = cmd.Process.Signal(os.Interrupt)
 		_ = cmd.Wait()
 		check(f.t, logFile.Close())
@@ -336,6 +340,27 @@ func (f *r2Fixture) startAgent(socket string) {
 			f.t.Logf("codename-agent: %s", f.source(filepath.Join(f.root, "agent.log")))
 		}
 	})
+	f.t.Cleanup(stop)
+	return stop
+}
+
+func (f *r2Fixture) assertHistoryHold(socket string, stopAgent func()) {
+	f.t.Helper()
+	agentJournal := must(journal.Open(f.ctx, filepath.Join(f.root, "journal.db"), r2Agent))
+	defer func() { check(f.t, agentJournal.Close()) }()
+	f.wait("agent confirms signed ACK", func() bool {
+		proof := must(agentJournal.Regression(f.ctx, &workcodec.HelloResult{TrustGeneration: 1}))
+		return proof != nil && proof.LastReceiptSequence == 2
+	})
+	stopAgent()
+	f.sql("UPDATE agent_progress_checkpoints SET counter=0,journal_digest=decode(repeat('00',32),'hex') WHERE agent_id=$1", r2Agent)
+	f.startAgent(socket)
+	f.wait("signer locks issuance after confirmed history regresses", func() bool {
+		var held bool
+		f.query("SELECT issuance_locked AND issuance_lock_reason='cp-history-regressed' FROM installations", &held)
+		return held
+	})
+	f.t.Log("D-071 실제 에이전트 재연결에서 서명된 ACK보다 낮은 CP 이력을 감지하고 signer 발급 잠금 기록")
 }
 
 func (f *r2Fixture) rejectInvalidReceipts() {

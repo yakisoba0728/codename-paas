@@ -187,7 +187,7 @@ func signingMessageValue(t *testing.T, field protoreflect.FieldDescriptor, value
 	message := field.Message()
 	fields := message.Fields()
 	if message.FullName() == "codename.agent.v1.WorkInput" {
-		setSigningField(t, value.Message(), fields.Get(variant), false)
+		setSigningField(t, value.Message(), message.Oneofs().ByName("action").Fields().Get(variant), false)
 	} else if changed {
 		if fields.Len() == 0 {
 			t.Fatalf("%s: no field available to change", field.FullName())
