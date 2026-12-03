@@ -21,3 +21,12 @@ func TestCanonicalID(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkParseID(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := ParseID("12345678-0123-4abc-8def-123456789abc"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

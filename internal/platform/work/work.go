@@ -4,7 +4,6 @@ package work
 import (
 	"encoding/hex"
 	"errors"
-	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/validate"
 )
@@ -90,7 +89,13 @@ func ParseID(value string) (ID, error) {
 	if validate.UUID(value) != nil {
 		return ID{}, errors.New("invalid UUID")
 	}
-	_, err := hex.Decode(id[:], []byte(strings.ReplaceAll(value, "-", "")))
+	var digits [32]byte
+	copy(digits[0:8], value[0:8])
+	copy(digits[8:12], value[9:13])
+	copy(digits[12:16], value[14:18])
+	copy(digits[16:20], value[19:23])
+	copy(digits[20:32], value[24:36])
+	_, err := hex.Decode(id[:], digits[:])
 	return id, err
 }
 
