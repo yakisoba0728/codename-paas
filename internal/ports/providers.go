@@ -133,6 +133,13 @@ type ApprovedProviderMaterial struct {
 type ProviderMaterialApproval func(context.Context, ApprovedStepRef) (ApprovedProviderMaterial, error)
 
 // ProviderMaterialRetry is reserved for an approved version with an adapter-defined recovery policy.
+// Connector material issuers and recovery transactions share the same retry budget.
+const MaxConnectorAttempts = 5
+
+func ConnectorRetryDelay(attempt uint32) time.Duration {
+	return 30 * time.Second << min(max(attempt, 1)-1, MaxConnectorAttempts-1)
+}
+
 type ProviderMaterialRetry struct{ At time.Time }
 
 func (ProviderMaterialRetry) Error() string               { return "approved provider material reissue is pending" }
