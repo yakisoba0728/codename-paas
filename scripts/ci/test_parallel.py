@@ -62,7 +62,7 @@ class ParallelTest(unittest.TestCase):
             "product-cp-e2e": "docker",
         }
         self.assertEqual({name: job["lab"] for name, job in jobs.items()}, expected)
-        self.assertEqual(jobs["product-k3s"]["product"]["env"]["CODENAME_TEST_CONNECTOR_FIRST_RELEASE"], "0")
+        self.assertEqual(jobs["product-k3s"]["product"]["env"]["CODENAME_TEST_CONNECTOR_FIRST_RELEASE"], "1")
         cp = jobs["product-cp-e2e"]
         self.assertIn("TestCriticalAdvisories", cp["product"]["required"])
         self.assertIn("postgres-cp-coverage.out", cp["files"])

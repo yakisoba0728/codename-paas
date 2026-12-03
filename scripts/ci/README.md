@@ -59,12 +59,12 @@ PostgreSQL 실환경 프로필은 `postgres`(스키마·출시 API), `postgres-b
 |---|---|---:|
 | `product-enrollment` | REST 승인부터 에이전트 인증서 발급까지 | 20분 |
 | `product-docker` | 실제 DinD의 배포 수명 주기·재시작·첫 배포와 worker 영수증 | 25분 |
-| `product-k3s` | 일회용 Gateway에서 롤아웃 및 커넥터 등록 | 25분 |
+| `product-k3s` | 일회용 Gateway에서 롤아웃, 커넥터 등록과 출시 에이전트의 첫 배포 | 25분 |
 | `product-runbuild` | 전용 DinD 안의 rootless BuildKit·Distribution과 서명 영수증 | 20분 |
 | `product-runtime-e2e` | 출시 스택·노드 등록 및 RC 원장의 런타임 셀 | 25분 |
 | `product-cp-e2e` | RC 원장의 control-plane 셀과 PostgreSQL 프로필 | 25분 |
 
-k3s 잡은 실행별 kubeconfig를 쓰고 Secrets 저장 시 암호화 활성화를 확인한다. 등록한 커넥터의 첫 배포를 필수로 검증하려면 제품의 클러스터 증거 공급원이 준비된 뒤 `jobs.json`의 `CODENAME_TEST_CONNECTOR_FIRST_RELEASE`를 `1`로 바꾼다. RunBuild 잡은 고정 digest 이미지를 네트워크 연결이 없는 DinD에 적재한 뒤 실행한다. E2E 잡은 핀된 Goose로 출시 설치 명령을 실행하고, 런타임 셀은 `integration`, CP 셀은 `e2e,integration` 태그로 따로 실행하고 양쪽 모두 RC 원장에 연결된 하위 시험의 통과를 확인한다. 전체 회차와 실제 VM 시험은 기존 보호 게이트에서 실행한다.
+k3s 잡은 실행별 kubeconfig를 쓰고 Secrets 저장 시 암호화 활성화를 확인한다. 등록한 커넥터는 출시 `codename-agent`로 클러스터 증거를 스스로 증명하고 첫 배포까지 마치며, 이 하위 시험(`CODENAME_TEST_CONNECTOR_FIRST_RELEASE=1`)도 필수다. 저장 암호화 증명 주석은 운영자 몫이라 시험이 일회용 k3s 서버의 암호화 설정 해시로 단다. RunBuild 잡은 고정 digest 이미지를 네트워크 연결이 없는 DinD에 적재한 뒤 실행한다. E2E 잡은 핀된 Goose로 출시 설치 명령을 실행하고, 런타임 셀은 `integration`, CP 셀은 `e2e,integration` 태그로 따로 실행하고 양쪽 모두 RC 원장에 연결된 하위 시험의 통과를 확인한다. 전체 회차와 실제 VM 시험은 기존 보호 게이트에서 실행한다.
 
 ### 러너와 캐시
 

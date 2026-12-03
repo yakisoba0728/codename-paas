@@ -52,15 +52,8 @@ type supplyFixture struct {
 	installation, other, project, environment, app, builder, registry work.ID
 }
 
-func migratedSupplyDatabase(t *testing.T) (context.Context, *pgx.Conn, map[string]string) {
-	t.Helper()
-	ctx, admin, dsns := migratedFixture(t)
-	checkRegistry(t, ctx, admin)
-	return ctx, admin, dsns
-}
-
 func TestPostgresSupplyREST(t *testing.T) {
-	ctx, admin, dsns := migratedSupplyDatabase(t)
+	ctx, admin, dsns := migratedPostgres(t)
 	var private *authenticatedRegistry
 	if os.Getenv("CODENAME_TEST_PRIVATE_REGISTRY") == "1" {
 		private = startAuthenticatedRegistry(t)
