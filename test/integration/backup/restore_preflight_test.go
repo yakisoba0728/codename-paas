@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
 )
@@ -39,13 +40,14 @@ func TestRestorePreflightStopsBeforeArchiveTool(t *testing.T) {
 	stop := errors.New("archive tool reached")
 	reached := func(context.Context) error { return stop }
 	delegateDSN, delegatePass := restoreToolConnection(t, login.String())
-	requireError(t, postgres.OnImportedBackupTarget(ctx, delegateDSN, delegatePass, doNotRun, doNotRun, false),
+	plan := postgres.RestoreLoginPlan{AdminDSN: dsn, Logins: fixtureReplacementLogins(map[string]string{"migrator": "delegated"}), Evidence: &ports.BackupDatabaseEvidence{}}
+	requireError(t, postgres.OnImportedBackupTarget(ctx, delegateDSN, delegatePass, doNotRun, doNotRun, plan, false),
 		postgres.ErrRestorePreparation)
 
 	_, err = admin.Exec(ctx, "GRANT codename_migrator TO delegated WITH SET FALSE")
 	must(t, err)
 	requireError(t, postgres.CheckPreparedExternalRestore(ctx, login.String()), postgres.ErrRestoreRole)
-	requireError(t, postgres.OnImportedBackupTarget(ctx, delegateDSN, delegatePass, doNotRun, doNotRun, true), postgres.ErrRestoreRole)
+	requireError(t, postgres.OnImportedBackupTarget(ctx, delegateDSN, delegatePass, doNotRun, doNotRun, plan, true), postgres.ErrRestoreRole)
 	_, err = admin.Exec(ctx, "GRANT codename_migrator TO delegated WITH SET TRUE")
 	must(t, err)
 	must(t, postgres.CheckPreparedExternalRestore(ctx, login.String()))
@@ -69,5 +71,5 @@ func TestRestorePreflightStopsBeforeArchiveTool(t *testing.T) {
 		_, err = admin.Exec(ctx, acl.undo)
 		must(t, err)
 	}
-	requireError(t, postgres.OnImportedBackupTarget(ctx, delegateDSN, delegatePass, reached, doNotRun, true), stop)
+	requireError(t, postgres.OnImportedBackupTarget(ctx, delegateDSN, delegatePass, reached, doNotRun, plan, true), stop)
 }

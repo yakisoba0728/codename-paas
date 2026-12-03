@@ -16,6 +16,7 @@ var (
 	ErrRestoreRole        = errors.New("DB owner or DBA must grant restore login SET membership in codename_migrator")
 	ErrRestorePreparation = errors.New("database permission preparation requires the target database owner or a superuser")
 	ErrRestoreACL         = errors.New("DB owner or DBA must correct the effective restore database privileges")
+	ErrLoginInventory     = errors.New("provisioned database roles require the expected login inventory (--db-logins-file)")
 	ErrBackupRole         = errors.New("installation administrator cannot create the BYPASSRLS backup role")
 )
 
@@ -34,13 +35,16 @@ func CheckExternalInstallationLogins(ctx context.Context, dsn string, expected m
 		if err := conn.QueryRow(ctx, "SELECT to_regrole('codename_migrator') IS NOT NULL").Scan(&provisioned); err != nil {
 			return databaseError("could not verify database provisioning", err)
 		}
-		if !provisioned && expected == nil {
-			return nil
+		if expected == nil {
+			if !provisioned {
+				return nil
+			}
+			return ErrLoginInventory
 		}
 		if err := checkPreparedDatabaseConnect(ctx, conn); err != nil {
 			return err
 		}
-		return checkDatabaseMemberships(ctx, conn, expected)
+		return checkDatabaseMemberships(ctx, conn, expected, false)
 	})
 }
 
@@ -116,11 +120,15 @@ func checkPreparedRestore(ctx context.Context, conn *pgx.Conn) error {
 	if err != nil {
 		return databaseError("could not reset restore role", err)
 	}
-	return checkDatabaseMemberships(ctx, conn, nil)
+	return checkDatabaseMemberships(ctx, conn, nil, false)
 }
 
 func checkExternalDatabase(ctx context.Context, dsn string, check func(context.Context, *pgx.Conn) error) error {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	return onExternalDatabase(ctx, dsn, 15*time.Second, check)
+}
+
+func onExternalDatabase(ctx context.Context, dsn string, timeout time.Duration, check func(context.Context, *pgx.Conn) error) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {

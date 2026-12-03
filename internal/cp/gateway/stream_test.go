@@ -50,14 +50,19 @@ type gatewayAuthority struct {
 	Authority
 	peer Peer
 	err  error
+	ack  *agentwire.ReceiptAck
 }
 
 func (a *gatewayAuthority) Authenticate(context.Context, *x509.Certificate) (Peer, error) {
 	return a.peer, nil
 }
 
-func (a *gatewayAuthority) Check(context.Context, Peer) error {
+func (a *gatewayAuthority) Check(context.Context, Peer, string) error {
 	return a.err
+}
+
+func (a *gatewayAuthority) AwaitAck(context.Context, Peer, Scope, uint64) (*agentwire.ReceiptAck, error) {
+	return a.ack, nil
 }
 
 func testPeer() Peer {
@@ -92,22 +97,13 @@ func (i *receiptInbox) Insert(context.Context, Scope, []byte) error {
 	return nil
 }
 
-type receiptRelay struct {
-	Relay
-	ack *agentwire.ReceiptAck
-}
-
-func (r receiptRelay) AwaitAck(context.Context, Scope, uint64) (*agentwire.ReceiptAck, error) {
-	return r.ack, nil
-}
-
 func TestReceiptAgentMustMatchAuthenticatedIdentity(t *testing.T) {
 	peer := testPeer()
 	cp := &agentwire.HelloResult{SessionId: "00000000-0000-4000-8000-000000000005"}
 	l := live{peer: peer, hello: peer.Identity, checkpoint: cp}
 	inbox := &receiptInbox{}
 	ack := &agentwire.ReceiptAck{}
-	g := &Gateway{Authority: &gatewayAuthority{}, Inbox: inbox, Relay: receiptRelay{ack: ack}}
+	g := &Gateway{Authority: &gatewayAuthority{ack: ack}, Inbox: inbox}
 	s, wire := testStream()
 	r := &agentwire.Receipt{
 		AgentId: peer.Identity.TargetId, TargetId: peer.Identity.TargetId, EnrollmentGeneration: 1, TrustGeneration: 1,

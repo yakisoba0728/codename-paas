@@ -42,7 +42,7 @@ func (g *Gateway) openLogs(ctx context.Context, wire agentwire.AgentReceiver) er
 		if !g.logSessionActive(peer, hello.SessionId) {
 			return nil, agentwire.Denied()
 		}
-		if err := g.check(ctx, peer); err != nil {
+		if err := g.check(ctx, peer, hello.SessionId); err != nil {
 			return nil, err
 		}
 		return commit(ctx, message)
@@ -96,5 +96,5 @@ func (g *Gateway) logSessionActive(peer Peer, session string) bool {
 	defer g.mu.Unlock()
 	conn := g.active[sessionIdentityOf(peer)]
 	return conn != nil && conn.ctx.Err() == nil && conn.logSession == session &&
-		conn.peer.Fingerprint == peer.Fingerprint && sameIdentity(conn.peer.Identity, peer.Identity)
+		conn.peer.Fingerprint == peer.Fingerprint && SameIdentity(conn.peer.Identity, peer.Identity)
 }

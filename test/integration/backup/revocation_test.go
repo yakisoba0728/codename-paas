@@ -8,6 +8,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -114,6 +116,30 @@ func applyRecoveryMigration(t *testing.T, ctx context.Context, conn *pgx.Conn, f
 	t.Helper()
 	up := testkit.PostgresMigrationUp(t, "../../../db/migrations", file)
 	_, err := conn.Exec(ctx, "BEGIN; SET LOCAL ROLE codename_migrator; "+up+"\nCOMMIT")
+	must(t, err)
+}
+
+// applyLaterMigrations brings a fixture built from the initial migration to the current schema.
+func applyLaterMigrations(t *testing.T, ctx context.Context, conn *pgx.Conn) {
+	t.Helper()
+	files, err := filepath.Glob("../../../db/migrations/[0-9]*.sql")
+	must(t, err)
+	_, err = conn.Exec(ctx, "SET ROLE codename_migrator")
+	must(t, err)
+	for _, file := range files[1:] {
+		raw, err := os.ReadFile(file)
+		must(t, err)
+		up, _, found := strings.Cut(string(raw), "-- +goose Down")
+		if !found {
+			t.Fatalf("missing migration delimiter: %s", file)
+		}
+		for _, statement := range testkit.PostgresMigrationStatements(up) {
+			if _, err := conn.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s: %v", filepath.Base(file), err)
+			}
+		}
+	}
+	_, err = conn.Exec(ctx, "RESET ROLE")
 	must(t, err)
 }
 

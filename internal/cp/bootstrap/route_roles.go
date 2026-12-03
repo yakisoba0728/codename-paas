@@ -45,7 +45,7 @@ func routeRoleEndpoint(pathEnv, uidEnv string) (*cpipc.Endpoint, error) {
 
 func runRouteSignerRole(ctx context.Context, output io.Writer) int {
 	endpoints, err := readSignerEndpoints()
-	if err == nil && endpoints.edge == nil && endpoints.recovery == nil {
+	if err == nil && endpoints.edge == nil && endpoints.recovery == nil && endpoints.gateway == nil {
 		log.WaitForShutdown(ctx, output, "signer")
 		return 0
 	}
@@ -56,7 +56,7 @@ func runRouteSignerRole(ctx context.Context, output io.Writer) int {
 	return 0
 }
 
-type configuredSignerSockets struct{ edge, recovery *cpipc.Endpoint }
+type configuredSignerSockets struct{ edge, recovery, gateway *cpipc.Endpoint }
 
 func readSignerEndpoints() (configuredSignerSockets, error) {
 	edge, err := routeRoleEndpoint(edgeSignerSocketEnv, "CODENAME_EDGE_SIGNER_WORKER_UID")
@@ -64,7 +64,11 @@ func readSignerEndpoints() (configuredSignerSockets, error) {
 		return configuredSignerSockets{}, err
 	}
 	recovery, err := routeRoleEndpoint("CODENAME_RECOVERY_NODE_SIGNER_SOCKET", "CODENAME_RECOVERY_NODE_GATEWAY_UID")
-	return configuredSignerSockets{edge: edge, recovery: recovery}, err
+	if err != nil {
+		return configuredSignerSockets{}, err
+	}
+	gateway, err := routeRoleEndpoint(gatewaySignerSocketEnv, "CODENAME_GATEWAY_SIGNER_GATEWAY_UID")
+	return configuredSignerSockets{edge: edge, recovery: recovery, gateway: gateway}, err
 }
 
 func serveRouteSigner(ctx context.Context, sockets configuredSignerSockets) error {
@@ -97,6 +101,18 @@ func (s configuredSignerSockets) start(ctx context.Context, store *postgres.Stor
 	}
 	if s.recovery != nil {
 		server, err := startRecoveryNodeRole(ctx, *s.recovery, store, installation)
+		if err != nil {
+			return servers, err
+		}
+		servers = append(servers, server)
+	}
+	if s.gateway != nil {
+		key, err := readSigningKey(os.Getenv("CODENAME_WORK_SIGNING_SEED_FILE"))
+		if err != nil {
+			return servers, err
+		}
+		authority := &GatewaySessionSigner{Store: store, Installation: installation, Key: key, Compatibility: gatewayCompatibility()}
+		server, err := cpipc.StartGatewaySessionSigner(ctx, *s.gateway, authority.Call, authority.Report)
 		if err != nil {
 			return servers, err
 		}

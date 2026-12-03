@@ -47,7 +47,7 @@ func (g *Gateway) inventory(ctx context.Context, s stream, l live, report *agent
 	if err != nil {
 		return g.rejectInventory(ctx, l.peer, scope, runtime.InventoryInboxLimit, now)
 	}
-	if err := g.check(ctx, l.peer); err != nil {
+	if err := g.check(ctx, l.peer, scope.Session); err != nil {
 		return err
 	}
 	if err := g.Inbox.Insert(ctx, scope, frame); err != nil {
@@ -60,7 +60,7 @@ func (g *Gateway) rejectInventory(ctx context.Context, peer Peer, scope Scope, r
 	if !g.inventoryLimits.audit(scope, now) {
 		return nil
 	}
-	if err := g.check(ctx, peer); err != nil {
+	if err := g.check(ctx, peer, scope.Session); err != nil {
 		return err
 	}
 	agent, err := work.ParseID(scope.Agent)

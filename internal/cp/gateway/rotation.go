@@ -10,7 +10,7 @@ func (g *Gateway) checkRotation(ctx context.Context, l live) error {
 	if g.Rotation == nil || l.mode != agentwire.Normal {
 		return agentwire.Denied()
 	}
-	return g.check(ctx, l.peer)
+	return g.check(ctx, l.peer, l.checkpoint.SessionId)
 }
 
 func (g *Gateway) beginRotation(ctx context.Context, s stream, l live, message *agentwire.SealingKeyRotationRequest) error {

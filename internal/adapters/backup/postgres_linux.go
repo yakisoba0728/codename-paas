@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -14,14 +15,20 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/validate"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 var ErrPostgres = errors.New("postgres backup command failed")
+
+type backupSnapshot func(context.Context, string, func(context.Context, string) error) (ports.BackupDatabaseEvidence, error)
+
+var postgresSnapshot = regexp.MustCompile(`^[0-9A-Fa-f]+-[0-9A-Fa-f]+-[0-9]+$`)
 
 type Postgres struct {
 	dump, restore   string
 	dir, connection string
 	timeout         time.Duration
+	snapshot        backupSnapshot
 }
 
 // NewPostgres takes local configuration. Passwords live in the provisioned libpq passfile.
@@ -103,8 +110,35 @@ func validatePassfile(passfile string) error {
 	return nil
 }
 
+func (p Postgres) WithSnapshotEvidence(capture backupSnapshot) *Postgres {
+	p.snapshot = capture
+	return &p
+}
+
 func (p *Postgres) Dump(ctx context.Context, out io.Writer) error {
-	return p.run(ctx, true, func(stream *os.File) error {
+	return p.dumpSnapshot(ctx, out, "")
+}
+
+func (p *Postgres) DumpWithEvidence(ctx context.Context, out io.Writer) (*ports.BackupDatabaseEvidence, error) {
+	if p.snapshot == nil {
+		return nil, p.Dump(ctx, out)
+	}
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+	evidence, err := p.snapshot(ctx, p.connection, func(ctx context.Context, snapshot string) error {
+		if !postgresSnapshot.MatchString(snapshot) {
+			return ErrPostgres
+		}
+		return p.dumpSnapshot(ctx, out, snapshot)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &evidence, nil
+}
+
+func (p *Postgres) dumpSnapshot(ctx context.Context, out io.Writer, snapshot string) error {
+	return p.run(ctx, true, snapshot, func(stream *os.File) error {
 		_, err := io.Copy(out, stream)
 		return err
 	})
@@ -112,13 +146,13 @@ func (p *Postgres) Dump(ctx context.Context, out io.Writer) error {
 
 // Restore loads into a fresh, isolated CP database with its database roles already provisioned.
 func (p *Postgres) Restore(ctx context.Context, archive io.Reader) error {
-	return p.run(ctx, false, func(stream *os.File) error {
+	return p.run(ctx, false, "", func(stream *os.File) error {
 		_, err := io.Copy(stream, archive)
 		return err
 	})
 }
 
-func (p *Postgres) run(ctx context.Context, dump bool, copyArchive func(*os.File) error) error {
+func (p *Postgres) run(ctx context.Context, dump bool, snapshot string, copyArchive func(*os.File) error) error {
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	dir, err := os.MkdirTemp(p.dir, "postgres-")
@@ -130,7 +164,7 @@ func (p *Postgres) run(ctx context.Context, dump bool, copyArchive func(*os.File
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		return err
 	}
-	executable, args, err := p.executable(dir, fifo, dump)
+	executable, args, err := p.executable(dir, fifo, dump, snapshot)
 	if err != nil {
 		return err
 	}
@@ -214,10 +248,13 @@ func waitForRestoreReader(ctx context.Context, root *os.Root, exited <-chan stru
 	}
 }
 
-func (p *Postgres) executable(dir, fifo string, dump bool) (execargv.ApprovedExecutable, []string, error) {
+func (p *Postgres) executable(dir, fifo string, dump bool, snapshot string) (execargv.ApprovedExecutable, []string, error) {
 	program := p.dump
 	args := []string{"--no-password", "--dbname=" + p.connection, "--role=codename_backup", "--format=custom", "--no-sync",
 		"--schema=codename", "--schema=codename_queue", "--schema=codename_migrations", "--file=" + fifo}
+	if snapshot != "" {
+		args = append(args, "--snapshot="+snapshot)
+	}
 	if !dump {
 		program = p.restore
 		args = []string{"--no-password", "--dbname=" + p.connection, "--role=codename_migrator", "--single-transaction", "--exit-on-error", "--format=custom", fifo}

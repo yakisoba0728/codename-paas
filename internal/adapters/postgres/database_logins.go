@@ -10,15 +10,18 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/codename-dev/codename/internal/domain/recovery"
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/jackc/pgx/v5"
 )
 
-const databaseLoginLock = "SELECT pg_advisory_lock(hashtextextended('codename.database-logins', 0))"
+const databaseLoginLock = "SELECT pg_try_advisory_lock(hashtextextended('codename.database-logins', 0))"
 
 var (
 	errLoginAuthority  = errors.New("database login replacement requires the DBA's superuser connection to the target")
@@ -28,7 +31,9 @@ var (
 	loginPassword      = regexp.MustCompile(`^[A-Za-z0-9]{24,128}$`)
 )
 
-var runtimeRoles = [...]Role{API, Worker, Signer, Gateway, Recovery, "codename_backup"}
+const migratorRole = "codename_migrator"
+
+var runtimeRoles = [...]Role{API, Worker, Signer, Gateway, Recovery, "codename_backup", migratorRole}
 
 type LoginReplacement struct {
 	Base, Previous, Login, Password string
@@ -36,6 +41,10 @@ type LoginReplacement struct {
 
 // CheckRestoreLoginIsolation checks the configured login inventory before importing data.
 func CheckRestoreLoginIsolation(ctx context.Context, dsn string, logins []LoginReplacement) error {
+	return checkRestoreLoginIsolation(ctx, dsn, logins, "", 0)
+}
+
+func checkRestoreLoginIsolation(ctx context.Context, dsn string, logins []LoginReplacement, writer string, writerPID uint32) error {
 	if err := validateLoginReplacement(logins); err != nil {
 		return err
 	}
@@ -43,31 +52,63 @@ func CheckRestoreLoginIsolation(ctx context.Context, dsn string, logins []LoginR
 		if err := requireLoginAuthority(ctx, conn); err != nil {
 			return err
 		}
-		if err := checkDatabaseMemberships(ctx, conn, loginInventory(logins, false)); err != nil {
+		previous := loginInventory(logins, false)
+		if err := checkDatabaseMemberships(ctx, conn, previous, false); err != nil {
+			return err
+		}
+		if err := checkRestoreWriter(ctx, conn, writer, previous[migratorRole]); err != nil {
 			return err
 		}
 		for _, login := range logins {
 			if login.Previous == "" {
 				continue
 			}
-			var exposed bool
-			err := conn.QueryRow(ctx, `SELECT has_database_privilege($1, current_database(), 'CONNECT')
-				OR EXISTS (SELECT FROM pg_stat_activity WHERE usename=$1 AND datname=current_database())`,
-				login.Previous).Scan(&exposed)
-			if err != nil {
-				return databaseError("could not verify restore login isolation", err)
-			}
-			if exposed {
-				return errLoginIsolation
+			if err := checkPreviousRestoreLogin(ctx, conn, login, writer, writerPID); err != nil {
+				return err
 			}
 		}
-		return nil
+		return checkLoginConnectACL(ctx, conn, map[string]string{migratorRole: writer})
 	})
 }
 
+func checkRestoreWriter(ctx context.Context, conn *pgx.Conn, writer, previousMigrator string) error {
+	if writer == "" || writer == previousMigrator {
+		return nil
+	}
+	var superuser bool
+	if err := conn.QueryRow(ctx, "SELECT rolsuper FROM pg_roles WHERE rolname=$1", writer).Scan(&superuser); err != nil {
+		return databaseError("could not verify restore login identity", err)
+	}
+	if !superuser {
+		return errLoginMembership
+	}
+	return nil
+}
+
+func checkPreviousRestoreLogin(ctx context.Context, conn *pgx.Conn, login LoginReplacement, writer string, writerPID uint32) error {
+	var exposed bool
+	writerLogin := login.Base == migratorRole && login.Previous == writer
+	err := conn.QueryRow(ctx, `SELECT (NOT $2::boolean AND has_database_privilege($1, current_database(), 'CONNECT'))
+		OR EXISTS (SELECT FROM pg_stat_activity WHERE usename=$1 AND datname=current_database() AND pid<>$3::bigint)`,
+		login.Previous, writerLogin, int64(writerPID)).Scan(&exposed)
+	if err != nil {
+		return databaseError("could not verify restore login isolation", err)
+	}
+	if exposed {
+		return errLoginIsolation
+	}
+	return nil
+}
+
 func RotateRestoredLogins(ctx context.Context, dsn string, installation work.ID, floor work.Generation, logins []LoginReplacement) error {
-	return rotateDatabaseLogins(ctx, dsn, installation, logins, func(ctx context.Context, tx pgx.Tx) error {
-		return lockImportedArchive(ctx, tx, installation, floor)
+	var state recovery.State
+	authorize := func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		state, err = importedArchiveState(ctx, tx, installation, floor)
+		return err
+	}
+	return rotateDatabaseLogins(ctx, dsn, installation, logins, authorize, func(ctx context.Context, tx pgx.Tx) error {
+		return initializeRecovery(ctx, tx, state, true)
 	})
 }
 
@@ -83,10 +124,12 @@ func RotateLockedLogins(ctx context.Context, dsn string, installation work.ID, l
 			return recovery.ErrRestore
 		}
 		return nil
-	})
+	}, nil)
 }
 
-func rotateDatabaseLogins(ctx context.Context, dsn string, installation work.ID, logins []LoginReplacement, lock func(context.Context, pgx.Tx) error) error {
+type loginRotationStep func(context.Context, pgx.Tx) error
+
+func rotateDatabaseLogins(ctx context.Context, dsn string, installation work.ID, logins []LoginReplacement, authorize, apply loginRotationStep) error {
 	if installation == (work.ID{}) {
 		return recovery.ErrRestore
 	}
@@ -97,11 +140,100 @@ func rotateDatabaseLogins(ctx context.Context, dsn string, installation work.ID,
 		if err := requireLoginAuthority(ctx, conn); err != nil {
 			return err
 		}
-		if _, err := conn.Exec(ctx, databaseLoginLock); err != nil {
-			return databaseError("could not serialize database login replacement", err)
+		if err := disablePreviousDatabaseLogins(ctx, conn, installation, logins, authorize); err != nil {
+			return err
 		}
-		return replaceDatabaseLogins(ctx, conn, installation, logins, lock)
+		if err := endRetiredDatabaseSessions(ctx, conn, logins); err != nil {
+			return err
+		}
+		if err := waitDatabaseLock(ctx, conn, "database login rotation", databaseLoginLock); err != nil {
+			return err
+		}
+		return replaceDatabaseLogins(ctx, conn, installation, logins, authorize, apply)
 	})
+}
+
+func disablePreviousDatabaseLogins(ctx context.Context, conn *pgx.Conn, installation work.ID, logins []LoginReplacement, authorize loginRotationStep) error {
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		previous := loginInventory(logins, false)
+		if err := checkDatabaseMemberships(ctx, tx, previous, true); err != nil {
+			return err
+		}
+		if err := checkLoginConnectACL(ctx, tx, previous); err != nil {
+			return err
+		}
+		if err := checkAvailableReplacementLogins(ctx, tx, logins); err != nil {
+			return err
+		}
+		if err := useLoginRecoveryRole(ctx, tx, installation); err != nil {
+			return err
+		}
+		if err := authorize(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "RESET ROLE"); err != nil {
+			return databaseError("could not reset the database recovery role", err)
+		}
+		return disableLoginAccounts(ctx, tx, previous)
+	})
+}
+
+func disableLoginAccounts(ctx context.Context, tx pgx.Tx, previous map[string]string) error {
+	names := make([]string, 0, len(previous))
+	for _, name := range previous {
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if _, err := tx.Exec(ctx, "ALTER ROLE "+pgx.Identifier{name}.Sanitize()+" NOLOGIN"); err != nil {
+			return databaseError("could not disable the previous database login", err)
+		}
+	}
+	return nil
+}
+
+func checkAvailableReplacementLogins(ctx context.Context, db databaseCatalog, logins []LoginReplacement) error {
+	names := make([]string, 0, len(logins))
+	for _, login := range logins {
+		names = append(names, login.Login)
+	}
+	var exists bool
+	err := db.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_roles WHERE rolname=ANY($1::text[]))", names).Scan(&exists)
+	if err != nil {
+		return databaseError("could not check replacement database login names", err)
+	}
+	if exists {
+		return fmt.Errorf("%w: replacement login already exists", errLoginMembership)
+	}
+	return nil
+}
+
+func useLoginRecoveryRole(ctx context.Context, tx pgx.Tx, installation work.ID) error {
+	if _, err := tx.Exec(ctx, "SET LOCAL ROLE codename_recovery; SET LOCAL search_path=pg_catalog,codename,pg_temp"); err != nil {
+		return databaseError("could not assume the database recovery role", err)
+	}
+	return databaseError("could not bind recovery installation", sqlgen.New(tx).BindInstallation(ctx, postgresID(installation)))
+}
+
+func waitDatabaseLock(ctx context.Context, db databaseCatalog, purpose, query string, args ...any) error {
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var acquired bool
+		if err := db.QueryRow(ctx, query, args...).Scan(&acquired); err != nil {
+			return fmt.Errorf("could not acquire %s lock: %w", purpose, err)
+		}
+		if acquired {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("timed out waiting for %s lock: %w", purpose, ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 func requireLoginAuthority(ctx context.Context, conn *pgx.Conn) error {
@@ -113,43 +245,36 @@ func requireLoginAuthority(ctx context.Context, conn *pgx.Conn) error {
 	return nil
 }
 
-func replaceDatabaseLogins(ctx context.Context, conn *pgx.Conn, installation work.ID, logins []LoginReplacement, lock func(context.Context, pgx.Tx) error) error {
+func replaceDatabaseLogins(ctx context.Context, conn *pgx.Conn, installation work.ID, logins []LoginReplacement, authorize, apply loginRotationStep) error {
 	db := pgx.Identifier{conn.Config().Database}.Sanitize()
-	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		return stageDatabaseLogins(ctx, tx, db, installation, logins, lock)
-	}); err != nil {
-		return err
-	}
-	if err := endRetiredDatabaseSessions(ctx, conn, logins); err != nil {
-		return err
-	}
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if err := checkLoginConnectACL(ctx, tx, logins); err != nil {
+		if err := checkDatabaseMemberships(ctx, tx, loginInventory(logins, false), true); err != nil {
 			return err
 		}
-		for _, login := range logins {
-			if _, err := tx.Exec(ctx, "GRANT CONNECT ON DATABASE "+db+" TO "+pgx.Identifier{login.Login}.Sanitize()); err != nil {
-				return databaseError("could not grant CONNECT to the staged database login", err)
-			}
+		if err := commitRotationBoundary(ctx, tx, installation, authorize, apply); err != nil {
+			return err
 		}
-		return checkDatabaseMemberships(ctx, tx, loginInventory(logins, true))
+		return publishDatabaseLogins(ctx, tx, db, logins)
 	})
 }
-func stageDatabaseLogins(ctx context.Context, tx pgx.Tx, db string, installation work.ID, logins []LoginReplacement,
-	lock func(context.Context, pgx.Tx) error,
-) error {
-	if err := checkDatabaseMemberships(ctx, tx, loginInventory(logins, false)); err != nil {
+
+func commitRotationBoundary(ctx context.Context, tx pgx.Tx, installation work.ID, authorize, apply loginRotationStep) error {
+	if err := useLoginRecoveryRole(ctx, tx, installation); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, "SET LOCAL ROLE codename_recovery; SET LOCAL search_path=pg_catalog,codename,pg_temp"); err != nil {
-		return databaseError("could not assume the database recovery role", err)
-	}
-	if err := bindRecoveryTransaction(ctx, tx, installation); err != nil {
+	if err := lockInstallationTrust(ctx, tx, installation); err != nil {
 		return err
 	}
-	if err := lock(ctx, tx); err != nil {
+	if err := authorize(ctx, tx); err != nil {
 		return err
 	}
+	if apply != nil {
+		return apply(ctx, tx)
+	}
+	return nil
+}
+
+func publishDatabaseLogins(ctx context.Context, tx pgx.Tx, db string, logins []LoginReplacement) error {
 	if _, err := tx.Exec(ctx, "RESET ROLE; REVOKE CONNECT ON DATABASE "+db+" FROM PUBLIC"); err != nil {
 		return databaseError("could not revoke PUBLIC database CONNECT", err)
 	}
@@ -157,11 +282,15 @@ func stageDatabaseLogins(ctx context.Context, tx pgx.Tx, db string, installation
 		if err := replaceDatabaseRole(ctx, tx, db, login); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, "GRANT CONNECT ON DATABASE "+db+" TO "+pgx.Identifier{login.Login}.Sanitize()); err != nil {
+			return databaseError("could not grant CONNECT to the staged database login", err)
+		}
 	}
-	if err := checkDatabaseMemberships(ctx, tx, loginInventory(logins, true)); err != nil {
+	next := loginInventory(logins, true)
+	if err := checkDatabaseMemberships(ctx, tx, next, false); err != nil {
 		return err
 	}
-	return checkLoginConnectACL(ctx, tx, logins)
+	return checkLoginConnectACL(ctx, tx, next)
 }
 
 func endRetiredDatabaseSessions(ctx context.Context, conn *pgx.Conn, logins []LoginReplacement) error {
@@ -174,8 +303,11 @@ func endRetiredDatabaseSessions(ctx context.Context, conn *pgx.Conn, logins []Lo
 		var terminated bool
 		err := conn.QueryRow(ctx, `SELECT coalesce(bool_and(pg_terminate_backend(pid, 3000)), true)
 			FROM pg_stat_activity WHERE usename=$1 AND backend_type='client backend'`, login.Previous).Scan(&terminated)
-		if err != nil || !terminated {
-			return errors.New("DBA must end remaining sessions for the retired logins before granting CONNECT to the staged logins")
+		if err != nil {
+			return fmt.Errorf("could not end sessions for retired database login %q: %w", login.Previous, err)
+		}
+		if !terminated {
+			return fmt.Errorf("DBA must end remaining sessions for retired database login %q", login.Previous)
 		}
 	}
 	return nil

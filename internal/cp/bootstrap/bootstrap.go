@@ -69,8 +69,11 @@ func runRole(ctx context.Context, output io.Writer, role string) int {
 	}
 	path := os.Getenv(roleConfigEnv)
 	if path == "" {
-		if role == "signer" && os.Getenv(edgeSignerSocketEnv) != "" {
+		if role == "signer" && (os.Getenv(edgeSignerSocketEnv) != "" || os.Getenv(gatewaySignerSocketEnv) != "") {
 			return runRouteSignerRole(ctx, output)
+		}
+		if role == "gateway" && os.Getenv(gatewaySignerSocketEnv) != "" {
+			return runGatewayRole(ctx, output)
 		}
 		if role == "worker" && (os.Getenv(backupProbeSocket) != "" || os.Getenv(backupExecutorSocket) != "" ||
 			os.Getenv("CODENAME_CHECKPOINT_WORKER_ONLY") == "1" || os.Getenv(providerMaterialSocketEnv) != "") {

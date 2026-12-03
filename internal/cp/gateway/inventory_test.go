@@ -21,7 +21,7 @@ import (
 
 type inventoryAuthority struct{ Authority }
 
-func (inventoryAuthority) Check(context.Context, Peer) error { return nil }
+func (inventoryAuthority) Check(context.Context, Peer, string) error { return nil }
 
 type inventoryInbox func(context.Context, Scope, []byte) error
 

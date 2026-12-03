@@ -42,7 +42,7 @@ func TestPostgresBackupRestore(t *testing.T) {
 	dir := privateDir(t)
 	credentialCanary := []byte(rand.Text())
 	must(t, os.WriteFile(filepath.Join(dir, "checkpoint-credential"), credentialCanary, 0o400))
-	source := postgresTool(t, dir, dumpDSN)
+	source := postgresTool(t, dir, dumpDSN).WithSnapshotEvidence(postgres.CaptureBackupEvidence)
 	archiveObjects := memoryObjects{}
 	archive, err := backup.NewArchive(archiveObjects, dir, 16*backup.ObjectSize)
 	must(t, err)
@@ -52,6 +52,16 @@ func TestPostgresBackupRestore(t *testing.T) {
 	key, sign := newSigningKey(t)
 	m, err := archive.Create(ctx, source, installation, now, recipient, sign)
 	must(t, err)
+	if m.Database == nil {
+		t.Fatal("signed backup manifest is missing database evidence")
+	}
+	verified, err := archive.LoadManifest(ctx, m.Digest, installation, key, identity)
+	must(t, err)
+	if verified.Database == nil || *verified.Database != *m.Database {
+		t.Fatal("database evidence changed while loading the signed manifest")
+	}
+	verified.Database.Rows[0] ^= 1
+	requireError(t, archive.Verify(ctx, verified, installation, key, identity), backup.ErrManifest)
 
 	_, err = conn.Exec(ctx, "UPDATE codename_queue.fixture_history SET generation = 4, accepted = 23")
 	must(t, err)
@@ -62,20 +72,34 @@ func TestPostgresBackupRestore(t *testing.T) {
 	t.Cleanup(func() { _ = recovered.Close(t.Context()) })
 	target := postgresTool(t, dir, restoreURL.String())
 	ownerDSN, ownerPass := postgresToolConnection(t, dir, restoreURL.String())
-	logins := fixtureReplacementLogins(map[string]string{"backup": "backup_login"})
-	must(t, postgres.OnImportedBackupTarget(ctx, ownerDSN, ownerPass, func(ctx context.Context) error {
-		if err := postgres.CheckRestoreLoginIsolation(ctx, targetURL.String(), logins); err != nil {
-			return err
-		}
+	logins := fixtureReplacementLogins(map[string]string{"backup": "backup_login", "migrator": restoreURL.User.Username()})
+	plan := postgres.RestoreLoginPlan{AdminDSN: targetURL.String(), Logins: logins, Evidence: m.Database}
+	_, err = recovered.Exec(ctx, "GRANT CONNECT ON DATABASE restored TO backup_login")
+	must(t, err)
+	unexpected := func(context.Context) error {
+		t.Fatal("archive import or lock ran while a previous backup login could connect")
+		return nil
+	}
+	checkLoginError(t, postgres.OnImportedBackupTarget(ctx, ownerDSN, ownerPass, unexpected, unexpected, plan, false), "close existing sessions")
+	_, err = recovered.Exec(ctx, "REVOKE CONNECT ON DATABASE restored FROM backup_login")
+	must(t, err)
+	legacy := plan
+	legacy.Evidence = nil
+	checkLoginError(t, postgres.OnImportedBackupTarget(ctx, ownerDSN, ownerPass, unexpected, unexpected, legacy, false), "manifest has no database evidence")
+	restore := func(ctx context.Context) error {
 		return archive.Restore(ctx, m, installation, key, identity, checkpointCredentialFreeRestore{target, credentialCanary})
-	}, func(ctx context.Context) error {
+	}
+	assertRestoreEvidence(t, ctx, recovered, ownerDSN, ownerPass, plan, restore)
+	must(t, postgres.OnImportedBackupTarget(ctx, ownerDSN, ownerPass, restore, func(ctx context.Context) error {
 		if got := tableCounts(t, ctx, recovered); !maps.Equal(counts, got) {
 			t.Fatalf("restored table counts differ: %v != %v", got, counts)
 		}
 		checkBackupACL(t, ctx, recovered)
 		return postgres.RotateRestoredLogins(ctx, targetURL.String(), installation, 4, logins)
-	}, false))
+	}, plan, false))
 	t.Logf("restored %d tables with identical row counts and backup ACL", len(counts))
+	restorePassword, _ := restoreURL.User.Password()
+	assertRetiredLogin(t, ctx, recovered, targetURL.String(), restoreURL.User.Username(), restorePassword)
 	old, err := url.Parse(dumpDSN)
 	must(t, err)
 	password, _ := old.User.Password()
@@ -143,6 +167,46 @@ func prepareExternalRestore(t *testing.T, ctx context.Context, admin *pgx.Conn, 
 	recovered, err := pgx.Connect(ctx, target.String())
 	must(t, err)
 	return recovered, access
+}
+
+func assertRestoreEvidence(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn, passfile string,
+	plan postgres.RestoreLoginPlan, restore func(context.Context) error,
+) {
+	t.Helper()
+	noLock := func(context.Context) error {
+		t.Fatal("restore published the recovery lock before verifying the database evidence")
+		return nil
+	}
+	for _, mismatch := range []struct {
+		name, detail, change, undo string
+	}{
+		{"ACL", "schema or object ACLs", "REVOKE SELECT ON codename.projects FROM codename_backup", ""},
+		{"RLS", "FORCE RLS", "ALTER TABLE codename.projects NO FORCE ROW LEVEL SECURITY", ""},
+		{"database privileges", "PUBLIC can create temporary objects", "GRANT TEMP ON DATABASE restored TO PUBLIC", "REVOKE TEMP ON DATABASE restored FROM PUBLIC"},
+		{"organizations", "organization row counts", `UPDATE codename.projects
+			SET org_id='00000000-0000-4000-8000-00000000000b', id='00000000-0000-4000-8000-000000000012', name='relocated-fixture'
+			WHERE org_id='00000000-0000-4000-8000-00000000000a'`, ""},
+	} {
+		t.Run(mismatch.name, func(t *testing.T) {
+			t.Cleanup(func() {
+				_, err := admin.Exec(ctx, "DROP SCHEMA IF EXISTS codename, codename_queue, codename_migrations CASCADE")
+				must(t, err)
+				if mismatch.undo != "" {
+					_, err = admin.Exec(ctx, mismatch.undo)
+					must(t, err)
+				}
+			})
+			altered := func(ctx context.Context) error {
+				if err := restore(ctx); err != nil {
+					return err
+				}
+				_, err := admin.Exec(ctx, mismatch.change)
+				return err
+			}
+			err := postgres.OnImportedBackupTarget(ctx, dsn, passfile, altered, noLock, plan, false)
+			checkLoginError(t, err, mismatch.detail)
+		})
+	}
 }
 
 type checkpointCredentialFreeRestore struct {

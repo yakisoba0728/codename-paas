@@ -16,6 +16,7 @@ import (
 	"filippo.io/age"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 var (
@@ -34,7 +35,8 @@ type Manifest struct {
 	Size            int64
 	Digest          work.Digest
 	Signature       []byte
-	KeyFiles        *KeyFileManifest `json:",omitempty"`
+	KeyFiles        *KeyFileManifest              `json:",omitempty"`
+	Database        *ports.BackupDatabaseEvidence `json:",omitempty"`
 }
 
 func (m Manifest) signingInput() []byte {
@@ -114,7 +116,8 @@ func (a *Archive) create(ctx context.Context, source DumpSource, installation wo
 	defer discard(file)
 	digest := sha256.New()
 	bounded := &sizeWriter{dst: io.MultiWriter(file, digest), remaining: a.maxSize}
-	if err := encryptDump(ctx, source, recipient, bounded); err != nil {
+	m.Database, err = encryptDump(ctx, source, recipient, bounded)
+	if err != nil {
 		return Manifest{}, err
 	}
 	m.Size = a.maxSize - bounded.remaining
@@ -224,15 +227,23 @@ func (a *Archive) LoadManifest(ctx context.Context, digest work.Digest, installa
 	return m, nil
 }
 
-func encryptDump(ctx context.Context, source DumpSource, recipient age.Recipient, out io.Writer) error {
+func encryptDump(ctx context.Context, source DumpSource, recipient age.Recipient, out io.Writer) (*ports.BackupDatabaseEvidence, error) {
 	writer, err := age.Encrypt(out, recipient)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := source.Dump(ctx, writer); err != nil {
-		return err
+	var evidence *ports.BackupDatabaseEvidence
+	if withEvidence, ok := source.(interface {
+		DumpWithEvidence(context.Context, io.Writer) (*ports.BackupDatabaseEvidence, error)
+	}); ok {
+		evidence, err = withEvidence.DumpWithEvidence(ctx, writer)
+	} else {
+		err = source.Dump(ctx, writer)
 	}
-	return writer.Close()
+	if err != nil {
+		return nil, err
+	}
+	return evidence, writer.Close()
 }
 
 func (a *Archive) Verify(ctx context.Context, m Manifest, installation work.ID, key ed25519.PublicKey, recoveryKey secretvalue.Value) error {

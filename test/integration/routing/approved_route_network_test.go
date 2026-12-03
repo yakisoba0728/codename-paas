@@ -67,6 +67,52 @@ func TestApprovedRouteNetworkWork(t *testing.T) {
 	t.Log("관리 DNS와 터널 경로를 회수한 뒤 승인 작업에 결속된 API 거래에서 라우트를 삭제했습니다.")
 }
 
+func TestApprovedRouteManagedToManualDNS(t *testing.T) {
+	keys := routeCertificates(t)
+	db := openRouteDatabase(t, keys, "10.12.0.2")
+	cf := newRouteCloudflareMock(t)
+	db.startRouteControl(keys, bootstrap.RouteNetworkRuntime{OpenDNS: cf.open})
+	db.seedCloudflareRoute()
+	op := db.applyManualDNSPlan()
+	err := wait.PollUntilContextTimeout(db.ctx, 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		var phase, mode, exposure string
+		var seen, records, reservations int64
+		var pending, account bool
+		err := db.admin.QueryRow(ctx, `SELECT o.phase,r.dns_mode,r.exposure_mode,r.observed_generation,
+			r.pending_operation_id IS NOT NULL,r.account_id IS NOT NULL,
+			(SELECT count(*) FROM dns_records d WHERE (d.org_id,d.route_id)=(r.org_id,r.id)),
+			(SELECT count(*) FROM host_reservations h WHERE (h.org_id,h.route_id)=(r.org_id,r.id))
+			FROM operations o JOIN routes r ON (r.org_id,r.id)=(o.org_id,o.subject_id)
+			WHERE o.org_id=$1 AND o.id=$2`, edgeOrg, op.op).
+			Scan(&phase, &mode, &exposure, &seen, &pending, &account, &records, &reservations)
+		return phase == "Succeeded" && mode == "manual" && exposure == "edge" &&
+			seen == op.generation && !pending && !account && records == 0 && reservations == 1, err
+	})
+	check(t, err)
+	cf.assertBatches(t, 1, 0)
+}
+
+func (db *routeDatabase) applyManualDNSPlan() acceptedRoute {
+	t := db.t
+	t.Helper()
+	op := acceptedRoute{op: randomRouteID(t), plan: randomRouteID(t), generation: 2}
+	raw, err := json.Marshal(map[string]ports.RouteNetworkInput{"routeDNSChange": {
+		Generation: 2, Zone: cfZone, Credential: fixtureRouteCredential(),
+		Before: []ports.RouteDNSRecord{{RemoteRef: cfOldRecord, Type: "A", Value: "1.1.1.1", TTL: 2}},
+	}})
+	check(t, err)
+	op.digest = routePlanDigest(op.plan, raw)
+	tx, err := db.api.Begin(db.ctx)
+	check(t, err)
+	defer func() { _ = tx.Rollback(context.WithoutCancel(db.ctx)) }()
+	db.applyRouteOperation(tx, op, "planRouteSet", raw)
+	db.txExec(tx, `UPDATE routes SET pending_operation_id=$3, route_generation=$4,pending_change='dns-change'
+		WHERE org_id=$1 AND id=$2`, edgeOrg, edgeRoute, op.op, op.generation)
+	db.enqueueAcceptedRoute(tx, op)
+	check(t, tx.Commit(db.ctx))
+	return op
+}
+
 func (db *routeDatabase) seedCloudflareAccount() {
 	t := db.t
 	t.Helper()

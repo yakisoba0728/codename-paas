@@ -73,7 +73,7 @@ func readRecoveryDatabaseConfig(path string) (recoveryDatabaseConfig, error) {
 }
 
 func (config recoveryDatabaseConfig) valid() bool {
-	if !filepath.IsAbs(config.Directory) || filepath.Clean(config.Directory) != config.Directory || len(config.Roles) != 6 {
+	if !filepath.IsAbs(config.Directory) || filepath.Clean(config.Directory) != config.Directory || len(config.Roles) != 7 {
 		return false
 	}
 	info, err := os.Lstat(config.Directory)
@@ -91,9 +91,13 @@ func (config recoveryDatabaseConfig) valid() bool {
 		}
 		seen[uid] = true
 	}
-	recovery, hasRecovery := config.Roles["recovery"]
-	backup, hasBackup := config.Roles["backup"]
-	return hasRecovery && hasBackup && recovery.UID == 0 && backup.UID == 0
+	for _, role := range []string{"recovery", "backup", "migrator"} {
+		file, ok := config.Roles[role]
+		if !ok || file.UID != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func stageRecoveryDatabaseFiles(config recoveryDatabaseConfig, admin string, address *url.URL) (recoveryDatabaseFiles, error) {

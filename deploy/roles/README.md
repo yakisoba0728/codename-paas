@@ -9,7 +9,7 @@
 | api | `/etc/codename/api/`의 전용 DB 자격, 관리 TLS 키 | `/run/codename/bootstrap/` 및 `/run/codename/provider-material/accept.sock` 소유, 레지스트리 검증 소켓 연결 |
 | gateway | `/etc/codename/gateway/`의 전용 DB 자격, 서버 TLS 키, 노드 CA 공개 인증서 | signer의 등록·세션 권위 소켓 연결 |
 | worker | `/etc/codename/worker/`의 전용 DB 자격 | 서명·공급자 암호문 접수 소켓 연결, `/run/codename/registry-inspection/` 소켓 소유 |
-| signer | `/etc/codename/signer/`의 전용 DB 자격, 작업 서명 seed, 노드 CA 개인키 | `/run/codename/sign/work.sock` 및 `/run/codename/session/agent.sock` 소유 |
+| signer | `/etc/codename/signer/`의 전용 DB 자격, 작업 서명 seed, 노드 CA 개인키 | `/run/codename/sign/work.sock` 및 `/run/codename/session/agent.sock` 소유. 환경 변수로 구성하면 `/run/codename/gateway-session/` 소켓 소유 |
 
 개인키는 해당 역할 소유의 `0400` 파일, DB 자격은 해당 역할 소유의 `0600` 파일로 배치한다. 작업 서명 seed는 raw Ed25519 32바이트 형식이다.
 소켓은 `0660`이고 상위 setgid 디렉터리가 전용 그룹을 상속시킨다.
@@ -21,8 +21,8 @@ DB를 준비할 때는 `db/roles.sql`, `db/database-access.sql` 순서로 실행
 새 설치에서는 `db/new-install-schemas.sql`을 이어서 실행한다. 복원에서는 아카이브가 스키마를 생성한다.
 DB 소유자 또는 superuser가 접속해서 `db/database-access.sql`을 적용한다. 이 스크립트는 PUBLIC의
 CONNECT와 TEMP를 회수한다. 설치 관리자는 각 전용 로그인과 이관 로그인에 대상 DB의 CONNECT를
-명시적으로 부여한다. 설치 점검의 `--db-logins-file`에 아래 형식으로 기대한 로그인 이름을 전달하면
-카탈로그와 대조한다. 각 로그인에는 대응 `codename_<role>` 멤버십만
+명시적으로 부여한다. 기반 역할을 준비했다면 설치 점검의 `--db-logins-file`에 아래 형식으로
+기대한 로그인 이름을 전달한다. 설치 점검은 이 목록을 카탈로그와 대조한다. 각 로그인에는 대응 `codename_<role>` 멤버십만
 `WITH INHERIT FALSE, SET TRUE, ADMIN FALSE`로 부여한다.
 마이그레이션과 초기 시드 자격은 런타임에 배치하지 않는다.
 새 설치는 `db/database-access.sql`과 `db/new-install-schemas.sql`을 순서대로 적용한다.
@@ -58,6 +58,14 @@ API 서비스는 `/etc/codename/api/environment`에 `CODENAME_INSTALLATION_ID`, 
 `bootstrap.DeploymentIssuer.IssueDeploymentStep`은 R4에서 승인하고 임대한 `ApprovedDeploymentStep`을 받아 PostgreSQL에 의도를 기록하고 `cpipc.StepSigner.SignApprovedStep`을 호출한다. 이 IPC 메서드는 signer의 `ports.WorkSigner.SignApprovedStep`에 연결된다. signer는 독립 근거를 다시 계산한 후 봉투를 기록한다. gateway 전달과 worker 영수증 검증은 그 봉투와 수신함을 사용한다.
 
 만료 복귀를 켜려면 에이전트 세션에 `EnrollmentAddress`와 소유자 전용 `ReturnDirectory`를 설정한다. 에이전트는 복귀 키와 CSR을 먼저 보존하며 `return-request.json`에 운영자 확인용 지문을 기록한다. 승인이 소비되면 새 등록 세대 인증서로 연결을 다시 맺는다. 승인 거래를 호출하는 관리 경로는 해당 역할의 승인 인터페이스에서 구성한다.
+역할 설정 파일 없이 환경 변수로 구성하는 독립 운영 리스너에는 gateway의 `CODENAME_INSTALLATION_ID`, `CODENAME_DATABASE_DSN_FILE`,
+`CODENAME_GATEWAY_CERT_FILE`, `CODENAME_GATEWAY_KEY_FILE`, `CODENAME_GATEWAY_NODE_CA_FILE`을 설정한다.
+`CODENAME_GATEWAY_LISTEN_ADDRESS`를 생략하면 7443에서 수신한다. gateway와 signer에는 같은
+`CODENAME_GATEWAY_SIGNER_SOCKET` 경로(기본 배치 디렉터리 `/run/codename/gateway-session/`)와
+호환 버전 `CODENAME_GATEWAY_AGENT_VERSION`을 설정한다. gateway에는 `CODENAME_GATEWAY_SIGNER_UID`,
+signer에는 `CODENAME_GATEWAY_SIGNER_GATEWAY_UID`를 설정한다. signer는
+`CODENAME_WORK_SIGNING_SEED_FILE`과 signer DB 역할로 노드 신원, 저널, 임대와 영수증 ACK를 확인한다.
+gateway의 PostgreSQL 역할은 영수증 수신함에 INSERT만 한다.
 
 API의 공급자 접수 소켓을 켜려면 `CODENAME_PROVIDER_MATERIAL_SOCKET`에 소켓 경로,
 `CODENAME_PROVIDER_MATERIAL_WORKER_UID`에 worker UID를 설정한다. 공급자 접수는 공통 수신 키 파일의
@@ -178,18 +186,21 @@ worker는 체크포인트 위치 행의 세대에 해당하는 `/etc/codename/ch
 `backup_verify_key`, `checkpoint_verify_key`, `master_key_file`, `trust_floor`를 둡니다.
 두 검증 키는 Ed25519 공개 키를 소문자 16진수로 기록합니다.
 설치 키가 포함된 아카이브는 `--keys-dir`, `--key-api-uid`, `--worker-uid`를 요구합니다.
-복원 키트와 백업 읽기 구성 파일은 root 소유 `0400`입니다.
+복원 키트와 백업 읽기 구성 파일은 root 소유 `0400`입니다. 운영 복원에는 ACL, RLS·FORCE,
+조직별 행 수를 기록한 서명 매니페스트가 필요합니다. 해당 증거가 없는 이전 백업은 운영 복원을
+시작할 수 없으므로 원본이 있는 동안 새 백업을 생성합니다.
 
 DB 로그인 구성은 root 소유 `0400` JSON 파일입니다. `dsn_file`은 대상 DB superuser의 root 소유
 `0400` DSN 파일, `directory`는 root 소유이며 역할 UID가 통과 가능한 자격 저장 디렉터리를 지정합니다.
-`roles`에 `api`, `worker`, `signer`, `gateway`, `recovery`, `backup`을 등록하고 각각 `uid`와
-`previous_login`을 적습니다. 프로세스별 UID는 서로 달라야 하며 도구인 `recovery`와 `backup`은
+`roles`에 `api`, `worker`, `signer`, `gateway`, `recovery`, `backup`, `migrator`를 등록하고 각각 `uid`와
+`previous_login`을 적습니다. 프로세스별 UID는 서로 달라야 하며 도구인 `recovery`, `backup`, `migrator`는
 UID 0을 사용합니다. 해당 기반 역할에 기존 로그인이 없으면 `previous_login`을 비웁니다.
 PostgreSQL 로그인과 멤버십은 클러스터 전체에 적용되므로 복원에는 격리된 클러스터의 자격을 사용합니다.
 
-복원 전에 대상 DB에서 구 로그인에 CONNECT가 없어야 합니다. 복원 잠금과 초기 단계를 커밋하는
-거래에서 구 로그인의 멤버십, 비밀번호, LOGIN을 회수합니다. 구 세션을 종료한 후에 새 로그인에
-CONNECT를 부여합니다. 명령이 출력한 `databaseCredentials` 디렉터리에서 역할별 `<역할>.dsn`
+복원 전에 대상 DB의 구 로그인에서 CONNECT를 회수하고 세션을 종료합니다. 이전 migrator를
+복원 연결에 쓰는 경우 그 연결만 허용합니다. 회전을 시작하면 구 로그인의 LOGIN을 회수하고
+세션을 종료한 뒤 잠금을 획득합니다. 복원 초기 상태와 함께 구 멤버십과 비밀번호를 회수하고
+새 로그인에 CONNECT를 부여합니다. 명령이 출력한 `databaseCredentials` 디렉터리에서 역할별 `<역할>.dsn`
 파일을 사용합니다. 역할 프로세스에는 각자 `CODENAME_DATABASE_DSN_FILE`, 로컬 복구 도구에는
 `CODENAME_RECOVERY_DATABASE_DSN_FILE`을 설정합니다. 덤프 도구에는 `--dsn-file`과 `--passfile`에
 `backup.dsn`과 `backup.passfile`을 전달합니다. 자격을 인수한 뒤 이전 역할 파일을 폐기합니다.

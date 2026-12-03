@@ -29,6 +29,7 @@ const (
 
 type Peer struct {
 	Identity    *agentwire.Hello
+	Leaf        []byte
 	Fingerprint [32]byte
 	ExpiresAt   time.Time
 	remote      netip.Addr
@@ -50,16 +51,14 @@ type Authority interface {
 	Authenticate(context.Context, *x509.Certificate) (Peer, error)
 	Checkpoint(context.Context, Peer, *agentwire.Hello, uint32, []string) (*agentwire.HelloResult, error)
 	Confirm(context.Context, Peer, *agentwire.HelloResult, *agentwire.JournalProof) (agentwire.ObservationMode, error)
-	Check(context.Context, Peer) error
-	Lease(context.Context, Peer, *agentwire.HelloResult, uint64) (*agentwire.SessionLease, error)
+	Check(context.Context, Peer, string) error
+	Lease(context.Context, Peer, *agentwire.HelloResult, *agentwire.Heartbeat) (*agentwire.SessionLease, error)
+	AwaitAck(context.Context, Peer, Scope, uint64) (*agentwire.ReceiptAck, error)
 }
 
 type Relay interface {
 	Work(context.Context, Scope) <-chan *agentwire.SignedEnvelope
-	// AwaitAck supplies only a signer-issued ACK for a worker-verified, committed report.
-	AwaitAck(context.Context, Scope, uint64) (*agentwire.ReceiptAck, error)
 	Observe(context.Context, Scope, *agentwire.Observation) error
-	VerifyHeartbeat(context.Context, Scope, *agentwire.Heartbeat) error
 }
 
 type Renewal interface {
@@ -138,7 +137,8 @@ func (g *Gateway) authenticate(ctx context.Context, cert *x509.Certificate) (Pee
 	return peer, g.checkQuarantine(deadline, peer)
 }
 
-func sameIdentity(a, b *agentwire.Hello) bool {
+// SameIdentity compares the certificate-bound scope and approved roles.
+func SameIdentity(a, b *agentwire.Hello) bool {
 	return a.InstallationId == b.InstallationId && a.OrgId == b.OrgId &&
 		a.AgentId == b.AgentId && a.TargetId == b.TargetId && a.TargetKind == b.TargetKind &&
 		a.TrustGeneration == b.TrustGeneration && a.EnrollmentGeneration == b.EnrollmentGeneration &&
@@ -166,7 +166,7 @@ func (g *Gateway) reserve(ctx context.Context, peer Peer, cancel context.CancelF
 	current := &connection{ctx: ctx, peer: peer, cancel: cancel}
 	if old != nil && old.ctx.Err() == nil {
 		if old.previous != nil || peer.Fingerprint == old.peer.Fingerprint ||
-			peer.Replaces != old.peer.Fingerprint || !sameIdentity(peer.Identity, old.peer.Identity) {
+			peer.Replaces != old.peer.Fingerprint || !SameIdentity(peer.Identity, old.peer.Identity) {
 			old.cancel()
 			if old.previous != nil {
 				old.previous.cancel()

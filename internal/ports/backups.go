@@ -93,6 +93,11 @@ func (r BackupArchiveRequest) Valid() bool {
 		(r.Artifact == (Digest{})) == (r.Manifest == (Digest{}))
 }
 
+type BackupDatabaseEvidence struct {
+	Catalog Digest
+	Rows    Digest
+}
+
 type BackupArchiveResult struct {
 	Artifact, Manifest Digest
 }

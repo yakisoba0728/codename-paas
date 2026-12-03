@@ -46,10 +46,21 @@ func BreakGlassAndRotate(ctx context.Context, dsn string, installation work.ID, 
 	if !validExclusionReason(input.Reason) || len(input.Key) != ed25519.PublicKeySize || input.Sign == nil {
 		return EmergencyReport{}, recovery.ErrRestore
 	}
+	var authorized recovery.State
 	var report EmergencyReport
 	err := rotateDatabaseLogins(ctx, dsn, installation, logins, func(ctx context.Context, tx pgx.Tx) error {
+		state, err := loadRecoveryState(ctx, tx, installation)
+		if err != nil {
+			return err
+		}
+		if state.Stage != recovery.CheckpointUnavailable || state.Emergency {
+			return recovery.ErrRestore
+		}
+		authorized = state
+		return authorizeEmergency(ctx, tx, state, input)
+	}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		report, err = applyEmergencyRevocation(ctx, tx, installation, input)
+		report, err = applyEmergencyRevocation(ctx, tx, authorized, input)
 		return err
 	})
 	if err != nil {
@@ -58,17 +69,7 @@ func BreakGlassAndRotate(ctx context.Context, dsn string, installation work.ID, 
 	return report, nil
 }
 
-func applyEmergencyRevocation(ctx context.Context, tx pgx.Tx, installation work.ID, input RecoveryEmergency) (EmergencyReport, error) {
-	state, err := loadRecoveryState(ctx, tx, installation)
-	if err != nil {
-		return EmergencyReport{}, err
-	}
-	if state.Stage != recovery.CheckpointUnavailable || state.Emergency {
-		return EmergencyReport{}, recovery.ErrRestore
-	}
-	if err := authorizeEmergency(ctx, tx, state, input); err != nil {
-		return EmergencyReport{}, err
-	}
+func applyEmergencyRevocation(ctx context.Context, tx pgx.Tx, state recovery.State, input RecoveryEmergency) (EmergencyReport, error) {
 	report, err := revokeEmergencyCredentials(ctx, tx, state, work.ID(input.Session.Subject))
 	if err != nil {
 		return EmergencyReport{}, err
@@ -79,7 +80,7 @@ func applyEmergencyRevocation(ctx context.Context, tx pgx.Tx, installation work.
 	if err := locked.SaveRecoveryState(ctx, next); err != nil {
 		return EmergencyReport{}, err
 	}
-	return report, writeCheckpointAudit(ctx, tx, installation, "restore.break-glass", map[string]any{
+	return report, writeCheckpointAudit(ctx, tx, state.Installation, "restore.break-glass", map[string]any{
 		"operator": input.Session.Subject, "reason": input.Reason, "affected": report,
 	})
 }

@@ -74,21 +74,25 @@ func (s *RecoveryStore) LockImportedArchive(ctx context.Context, installation wo
 }
 
 func lockImportedArchive(ctx context.Context, tx pgx.Tx, installation work.ID, floor work.Generation) error {
-	var history recovery.History
-	history.Installation = installation
-	if err := tx.QueryRow(ctx, `SELECT trust_generation FROM installations WHERE id=$1`, postgresID(installation)).Scan(&history.Generation); err != nil {
-		return databaseError("could not read restored installation", err)
-	}
-	var err error
-	history.Checkpoint, err = loadCheckpointHead(ctx, tx, installation)
-	if err != nil {
-		return err
-	}
-	state, err := recovery.LockedState(history, floor)
+	state, err := importedArchiveState(ctx, tx, installation, floor)
 	if err != nil {
 		return err
 	}
 	return initializeRecovery(ctx, tx, state, true)
+}
+
+func importedArchiveState(ctx context.Context, tx pgx.Tx, installation work.ID, floor work.Generation) (recovery.State, error) {
+	var history recovery.History
+	history.Installation = installation
+	if err := tx.QueryRow(ctx, `SELECT trust_generation FROM installations WHERE id=$1`, postgresID(installation)).Scan(&history.Generation); err != nil {
+		return recovery.State{}, databaseError("could not read restored installation", err)
+	}
+	var err error
+	history.Checkpoint, err = loadCheckpointHead(ctx, tx, installation)
+	if err != nil {
+		return recovery.State{}, err
+	}
+	return recovery.LockedState(history, floor)
 }
 
 func recoveryProviderJob(key work.ID, gen work.Generation, org, target work.ID) recovery.Job {

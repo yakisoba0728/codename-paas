@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 	"github.com/codename-dev/codename/internal/workcodec"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestRecoveryStagedExecution(t *testing.T) {
@@ -38,11 +40,7 @@ func TestRecoveryStagedExecution(t *testing.T) {
 	must(t, err)
 	t.Cleanup(func() { _ = admin.Close(ctx) })
 	installBackupSchema(t, ctx, admin)
-	applyRecoveryMigration(t, ctx, admin, "identity_generations")
-	applyRecoveryMigration(t, ctx, admin, "provider_ciphertext_digest")
-	applyRecoveryMigration(t, ctx, admin, "fleet_inventory")
-	installRecoveryTargetsSchema(t, ctx, admin)
-	applyRecoveryMigration(t, ctx, admin, "recovery_node_approval")
+	applyLaterMigrations(t, ctx, admin)
 	seedRecoveryTargets(t, ctx, admin)
 	recoveryDSN := targetRoleDSN(t, ctx, admin, dsn, postgres.Recovery)
 	local := openTargetStore(t, ctx, recoveryDSN, postgres.Recovery)
@@ -281,6 +279,10 @@ func TestRecoveryEmergencyCLI(t *testing.T) {
 	keys := prepareEmergencyCLIKeys(t, ctx, admin, cli)
 	cli.run(t, ctx, 1, "continue", "--recovery-kit", "/tmp/restore-kit")
 	cli.stage(t, ctx, recovery.CheckpointUnavailable, "status")
+	assertCheckpointRestorePending(t, ctx, fixture.local, true)
+	t.Run("ProviderCredentialRevocationIsWriteOnce", func(t *testing.T) {
+		assertEmergencyProviderRevocationIsWriteOnce(t, ctx, fixture.recoveryDSN)
+	})
 	args := []string{"unlock", "--break-glass", "--recovery-key", "/tmp/recovery-key",
 		"--reason", "checkpoint storage lost", "--operator-session-file", "/tmp/operator-session",
 		"--db-logins-file", "/tmp/database-logins"}
@@ -292,10 +294,11 @@ func TestRecoveryEmergencyCLI(t *testing.T) {
 	must(t, fresh.Token.Reveal(func(raw []byte) error { cli.file(t, ctx, "/tmp/operator-session", raw); return nil }))
 	data := cli.run(t, ctx, 0, args...)
 	assertEmergencyEffects(t, ctx, admin, data, fixture.other, fresh.Session)
-	reopenEmergencyDatabaseLogins(t, ctx, cli, data, dsn, &fixture.owner)
+	replacement := reopenEmergencyDatabaseLogins(t, ctx, cli, data, dsn, &fixture.owner)
 	fence := []string{"continue", "--previous-cp-stopped", "--recovery-key", "/tmp/recovery-key",
 		"--node-ca", "/tmp/node-ca", "--work-key", "/tmp/work-key"}
 	cli.stage(t, ctx, recovery.AwaitingAdministrator, fence...)
+	assertCheckpointRestorePending(t, ctx, replacement, false)
 	verifyCommittedEmergencyFence(t, ctx, admin, keys)
 	newLogin := fixture.owner.loginAt(t, ctx, time.Now().Add(30*time.Second))
 	defer newLogin.Token.Destroy()
@@ -311,12 +314,64 @@ func TestRecoveryEmergencyCLI(t *testing.T) {
 	}
 	cli.stage(t, ctx, recovery.AwaitingUnlock, "continue")
 	cli.stage(t, ctx, recovery.Unlocked, "unlock", "--recovery-key", "/tmp/recovery-key")
+	assertCheckpointRestorePending(t, ctx, replacement, false)
+}
+
+func assertCheckpointRestorePending(t *testing.T, ctx context.Context, store *postgres.Store, want bool) {
+	t.Helper()
+	got, err := store.CheckpointRestorePending(ctx, installation)
+	must(t, err)
+	if got != want {
+		t.Fatalf("checkpoint verification pending: got %t, want %t", got, want)
+	}
+}
+
+func assertEmergencyProviderRevocationIsWriteOnce(t *testing.T, ctx context.Context, login string) {
+	t.Helper()
+	conn, err := pgx.Connect(ctx, login)
+	must(t, err)
+	t.Cleanup(func() { _ = conn.Close(context.WithoutCancel(ctx)) })
+	tx, err := conn.Begin(ctx)
+	must(t, err)
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	_, err = tx.Exec(ctx, "SET LOCAL ROLE codename_recovery")
+	must(t, err)
+	_, err = tx.Exec(ctx, "SELECT set_config('app.installation_id',$1,true),set_config('app.org_id',$2,true)", installation.String(), restoreOrg)
+	must(t, err)
+	const version = "00000000-0000-4000-8000-000000000043"
+	const revoke = "UPDATE codename.secret_versions SET revoked_at=$3 WHERE org_id=$1 AND id=$2"
+	savepoint, err := tx.Begin(ctx)
+	must(t, err)
+	_, err = savepoint.Exec(ctx, revoke, restoreOrg, version, nil)
+	var denied *pgconn.PgError
+	if !errors.As(err, &denied) || denied.Code != "42501" {
+		t.Fatalf("keeping the revocation NULL: got %v, want 42501", err)
+	}
+	must(t, savepoint.Rollback(ctx))
+	first := time.Now().UTC().Truncate(time.Microsecond)
+	rows, err := tx.Exec(ctx, revoke, restoreOrg, version, first)
+	must(t, err)
+	if rows.RowsAffected() != 1 {
+		t.Fatalf("recovery role could not first revoke the provider credential: %d rows", rows.RowsAffected())
+	}
+	rows, err = tx.Exec(ctx, revoke, restoreOrg, version, first.Add(time.Second))
+	must(t, err)
+	if rows.RowsAffected() != 0 {
+		t.Fatalf("recovery role rewrote the original revocation: %d rows", rows.RowsAffected())
+	}
+	var stored time.Time
+	must(t, tx.QueryRow(ctx, "SELECT revoked_at FROM codename.secret_versions WHERE org_id=$1 AND id=$2", restoreOrg, version).
+		Scan(&stored))
+	if !stored.Equal(first) {
+		t.Fatalf("revocation timestamp changed: got %s, want %s", stored, first)
+	}
 }
 
 type emergencyFixture struct {
 	recoveryDSN, apiDSN string
 	owner               recoveryAdministrator
 	service             *postgres.RecoveryStore
+	local               *postgres.Store
 	other               work.ID
 }
 
@@ -325,7 +380,7 @@ func openEmergencyFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, ds
 	installBackupSchema(t, ctx, admin)
 	applyRecoveryMigration(t, ctx, admin, "identity_generations")
 	installRecoveryTargetsSchema(t, ctx, admin)
-	for _, migration := range []string{"checkpoint_credential_generation", "recovery_emergency_revocation", "recovery_revocations_write_once"} {
+	for _, migration := range []string{"checkpoint_credential_generation", "recovery_emergency_revocation", "recovery_revocations_write_once", "recovery_provider_shutdown"} {
 		applyRecoveryMigration(t, ctx, admin, migration)
 	}
 	seedRecoveryTargets(t, ctx, admin)
@@ -334,6 +389,7 @@ func openEmergencyFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, ds
 		apiDSN:      targetRoleDSN(t, ctx, admin, dsn, postgres.API),
 	}
 	local := openTargetStore(t, ctx, f.recoveryDSN, postgres.Recovery)
+	f.local = local
 	api := openTargetStore(t, ctx, f.apiDSN, postgres.API)
 	var err error
 	f.service, err = postgres.NewLocalRecoveryStore(local)

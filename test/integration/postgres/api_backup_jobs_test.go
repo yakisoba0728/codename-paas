@@ -102,6 +102,22 @@ func (f *apiFixture) checkBackupJobs(t *testing.T, admin *pgx.Conn, ctx context.
 	if audit != 2 || evidence != 1 {
 		t.Fatalf("missing worker audit or verification evidence: %d, %d", audit, evidence)
 	}
+	t.Run("WorkerRejectsStaleAuthorityAndInvalidEvidence", func(t *testing.T) {
+		apply := func(t *testing.T, path string, input any) work.ID {
+			t.Helper()
+			accepted := f.applyHumanPlan(t, admin, scope, token, f.reviewBackupConfig(t, path, token, input), prove)
+			if accepted.Status == nil || accepted.Status.Phase != server.OperationPhaseQueued {
+				t.Fatal("apply did not produce one queued operation")
+			}
+			return work.ID(accepted.Metadata.Uid)
+		}
+		verifyFailed := apply(t, verifyURL, server.BaseGeneration{BaseGeneration: 1})
+		checkBackupWorkerInvalidEvidence(t, ctx, admin, store, scope, backupID, verifyFailed)
+		unknown := apply(t, createURL, create)
+		checkBackupWorkerUnknownArchive(t, ctx, admin, store, scope, unknown)
+		stale := apply(t, createURL, create)
+		checkBackupWorkerStalePolicy(t, ctx, admin, store, scope, policy, stale)
+	})
 }
 
 func consumeBackupFixture(store *postgres.Store, scope model.ScopeRef, destination work.ID, completed chan<- work.ID) ports.DispatchHandler {

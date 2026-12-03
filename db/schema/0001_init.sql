@@ -853,7 +853,9 @@ CREATE TABLE provider_accounts (
     UNIQUE (org_id, id, provider_type),
     UNIQUE (org_id, name),
     FOREIGN KEY (org_id, credential_version_id, credential_purpose) REFERENCES secret_versions (org_id, id, purpose),
-    CHECK (NOT active OR scope_verified_at IS NOT NULL)
+    CHECK (NOT active OR scope_verified_at IS NOT NULL),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE provider_zones (
@@ -899,7 +901,10 @@ CREATE TABLE tunnels (
     UNIQUE (org_id, account_id, remote_id),
     FOREIGN KEY (org_id, group_id, runtime) REFERENCES placement_groups (org_id, id, runtime),
     FOREIGN KEY (org_id, account_id, provider_type) REFERENCES provider_accounts (org_id, id, provider_type),
-    FOREIGN KEY (org_id, connector_version_id, connector_purpose) REFERENCES secret_versions (org_id, id, purpose)
+    FOREIGN KEY (org_id, connector_version_id, connector_purpose) REFERENCES secret_versions (org_id, id, purpose),
+    name dns_label,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE routes (
@@ -953,7 +958,11 @@ CREATE TABLE routes (
         REFERENCES tunnels (org_id, id, account_id, group_id),
     CHECK ((exposure_mode = 'tunnel' AND tunnel_id IS NOT NULL AND account_id IS NOT NULL)
         OR (exposure_mode = 'edge' AND tunnel_id IS NULL)),
-    CHECK (dns_mode <> 'managed' OR account_id IS NOT NULL)
+    CHECK (dns_mode <> 'managed' OR account_id IS NOT NULL),
+    name dns_label,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (org_id, project_id, environment_id, name)
 );
 
 CREATE TABLE route_groups (
@@ -1090,7 +1099,7 @@ CREATE TABLE change_plans (
     irreversible boolean NOT NULL DEFAULT false CHECK (NOT irreversible OR risk_level = 'destructive'),
     change_count integer NOT NULL CHECK (change_count BETWEEN 0 AND 500),
     phase plan_phase NOT NULL,
-    stale_reason text CHECK (stale_reason IS NULL OR (phase = 'Stale' AND stale_reason = 'ai-disabled')),
+    stale_reason text,
     stale_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     expires_at timestamptz NOT NULL CHECK (expires_at > created_at),
@@ -1100,7 +1109,8 @@ CREATE TABLE change_plans (
     UNIQUE (org_id, id, plan_digest, scope_key),
     FOREIGN KEY (org_id, project_id) REFERENCES projects (org_id, id),
     FOREIGN KEY (org_id, project_id, environment_id) REFERENCES environments (org_id, project_id, id),
-    CHECK (environment_id IS NULL OR project_id IS NOT NULL)
+    CHECK (environment_id IS NULL OR project_id IS NOT NULL),
+    CHECK (stale_reason IS NULL OR (phase = 'Stale' AND stale_reason = 'ai-disabled'))
 );
 CREATE INDEX change_plans_expiry ON change_plans (org_id, expires_at, id);
 CREATE INDEX change_plans_scope ON change_plans (org_id, project_id, environment_id, created_at DESC, id);
@@ -1240,7 +1250,7 @@ CREATE TABLE agent_identity_quarantines (
     agent_id uuid NOT NULL,
     trust_generation generation_no NOT NULL,
     enrollment_generation generation_no NOT NULL,
-    incident_id uuid NOT NULL,
+    incident_id uuid NOT NULL DEFAULT gen_random_uuid(),
     detected_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     previous_certificate_fingerprint sha256_digest NOT NULL,
     previous_remote_address inet NOT NULL,
@@ -1249,7 +1259,7 @@ CREATE TABLE agent_identity_quarantines (
     released_at timestamptz,
     released_by uuid,
     release_operation_id uuid,
-    release_mfa_challenge_id uuid,
+    release_mfa_challenge_id uuid UNIQUE,
     PRIMARY KEY (org_id, incident_id),
     FOREIGN KEY (installation_id, org_id) REFERENCES organizations (installation_id, id),
     FOREIGN KEY (org_id, agent_id) REFERENCES agents (org_id, id),
@@ -1698,7 +1708,8 @@ CREATE TABLE notification_channels (
     generation generation_no NOT NULL DEFAULT 1,
     PRIMARY KEY (org_id, id),
     UNIQUE (org_id, name),
-    FOREIGN KEY (org_id, credential_version_id, credential_purpose) REFERENCES secret_versions (org_id, id, purpose)
+    FOREIGN KEY (org_id, credential_version_id, credential_purpose) REFERENCES secret_versions (org_id, id, purpose),
+    created_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE domain_events (
@@ -1900,8 +1911,9 @@ CREATE FUNCTION recovery_checkpoint_subject_valid(kind text, subject text, insta
 RETURNS boolean LANGUAGE sql IMMUTABLE STRICT SECURITY INVOKER SET search_path = pg_catalog
 AS $subject_ref$
 SELECT octet_length(subject) <= 256 AND CASE kind
-    WHEN 'trust-advanced' THEN subject = 'installation/' || installation::text
     WHEN 'destination-moved' THEN subject ~ ('^installation/' || installation::text || '/destination/[0-9a-f]{64}$')
+        AND split_part(subject, '/', 4) <> repeat('0', 64)
+    WHEN 'trust-advanced' THEN subject = 'installation/' || installation::text
     WHEN 'account-disabled' THEN subject ~ ('^user/' || id || '$')
     WHEN 'account-deleted' THEN subject ~ ('^user/' || id || '$')
     WHEN 'session-revoked' THEN subject ~ ('^user/' || id || '/session/' || id || '$')
@@ -2284,7 +2296,8 @@ CREATE POLICY tenant_organization ON organizations TO codename_api, codename_wor
 ALTER TABLE agent_identity_quarantines ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_identity_quarantines FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_scope ON agent_identity_quarantines TO codename_api, codename_signer
-    USING (org_id = codename.tenant_org()) WITH CHECK (org_id = codename.tenant_org());
+    USING (org_id = codename.tenant_org() AND installation_id = codename.local_installation())
+    WITH CHECK (org_id = codename.tenant_org() AND installation_id = codename.local_installation());
 CREATE POLICY quarantine_record ON agent_identity_quarantines AS RESTRICTIVE FOR INSERT TO codename_signer
     WITH CHECK (released_at IS NULL);
 CREATE POLICY quarantine_release_once ON agent_identity_quarantines AS RESTRICTIVE FOR UPDATE TO codename_api
@@ -2353,7 +2366,8 @@ CREATE POLICY user_login_lookup ON users FOR SELECT TO codename_api
 -- 등록 토큰의 MAC locator는 API에 두고 signer는 지정한 등록 ID로만 읽는다.
 ALTER POLICY scoped_lookup ON enrollment_token_index TO codename_api, codename_worker, codename_recovery;
 CREATE POLICY enrollment_id_lookup ON enrollment_token_index FOR SELECT TO codename_signer
-    USING (enrollment_id::text = current_setting('app.lookup_enrollment',true));
+    USING (org_id::text = current_setting('app.org_id', true)
+        AND enrollment_id::text = current_setting('app.lookup_enrollment', true));
 
 CREATE POLICY recovery_user_scope ON users TO codename_recovery
     USING (installation_id = codename.local_installation())
@@ -2378,6 +2392,40 @@ CREATE POLICY recovery_revoke_once ON human_sessions AS RESTRICTIVE FOR UPDATE T
     USING (revoked_at IS NULL) WITH CHECK (revoked_at IS NOT NULL);
 CREATE POLICY recovery_revoke_once ON agent_sealing_keys AS RESTRICTIVE FOR UPDATE TO codename_recovery
     USING (revoked_at IS NULL) WITH CHECK (revoked_at IS NOT NULL);
+-- 재발급 계획 typed_input은 참조만 담는다. 복구 역할은 secret_payloads를 읽지 못한다.
+GRANT SELECT (org_id, plan_id, plan_digest, action, trust_generation, phase) ON operations TO codename_recovery;
+GRANT SELECT (org_id, id, plan_digest, action, trust_generation, typed_input) ON change_plans TO codename_recovery;
+
+CREATE POLICY recovery_provider_operations ON operations AS RESTRICTIVE FOR SELECT TO codename_recovery
+    USING (action = 'recovery-provider-reissue' AND EXISTS (SELECT FROM recovery_states r
+        WHERE r.stage = 'awaiting-providers' AND r.trust_generation = operations.trust_generation));
+CREATE POLICY recovery_provider_plans ON change_plans AS RESTRICTIVE FOR SELECT TO codename_recovery
+    USING (action = 'recovery-provider-reissue' AND EXISTS (SELECT FROM recovery_states r
+        WHERE r.stage = 'awaiting-providers' AND r.trust_generation = change_plans.trust_generation)
+        AND EXISTS (SELECT FROM recovery_targets t WHERE t.org_id = change_plans.org_id AND t.target_kind = 'provider'
+            AND t.target_id::text = change_plans.typed_input#>>'{providerMaterial,account}'));
+
+GRANT SELECT (credential_version_id) ON provider_accounts TO codename_recovery;
+GRANT SELECT (org_id, id, revoked_at), UPDATE (revoked_at) ON secret_versions TO codename_recovery;
+
+CREATE POLICY recovery_emergency_material_read ON secret_versions AS RESTRICTIVE FOR SELECT TO codename_recovery
+    USING (EXISTS (SELECT FROM recovery_states WHERE stage = 'checkpoint-unavailable')
+        AND EXISTS (SELECT FROM provider_accounts a WHERE a.org_id = secret_versions.org_id
+            AND a.credential_version_id = secret_versions.id));
+
+CREATE POLICY recovery_emergency_material_revocation ON secret_versions AS RESTRICTIVE FOR UPDATE TO codename_recovery
+    USING (EXISTS (SELECT FROM recovery_states WHERE stage = 'checkpoint-unavailable')
+        AND EXISTS (SELECT FROM provider_accounts a WHERE a.org_id = secret_versions.org_id
+            AND a.credential_version_id = secret_versions.id))
+    WITH CHECK (revoked_at IS NOT NULL
+        AND EXISTS (SELECT FROM recovery_states WHERE stage = 'checkpoint-unavailable')
+        AND EXISTS (SELECT FROM provider_accounts a WHERE a.org_id = secret_versions.org_id
+            AND a.credential_version_id = secret_versions.id));
+
+CREATE POLICY recovery_revoke_once ON secret_versions AS RESTRICTIVE FOR UPDATE TO codename_recovery
+    USING (revoked_at IS NULL) WITH CHECK (revoked_at IS NOT NULL);
+CREATE POLICY recovery_deactivate_only ON provider_accounts AS RESTRICTIVE FOR UPDATE TO codename_recovery
+    USING (true) WITH CHECK (NOT active);
 CREATE POLICY session_token_lookup ON human_sessions FOR SELECT TO codename_api
     USING (session_mac::text = current_setting('app.lookup_mac', true));
 CREATE POLICY login_challenge_lookup ON mfa_challenges FOR SELECT TO codename_api

@@ -2,32 +2,40 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 // OnEmptyBackupTarget locks a deliberately provisioned rehearsal database.
 // The lock prevents a second verifier from populating it concurrently.
 func OnEmptyBackupTarget(ctx context.Context, dsn, passfile string, restore func(context.Context) error) error {
-	return onEmptyBackupTarget(ctx, dsn, passfile, restore, nil, false)
+	return onEmptyBackupTarget(ctx, dsn, passfile, restore, nil, nil, false)
+}
+
+type RestoreLoginPlan struct {
+	AdminDSN string
+	Logins   []LoginReplacement
+	Evidence *ports.BackupDatabaseEvidence
 }
 
 // OnImportedBackupTarget verifies the restored schema before committing the local restore lock.
 func OnImportedBackupTarget(ctx context.Context, dsn, passfile string,
-	restore, lock func(context.Context) error, dbaPrepared bool,
+	restore, lock func(context.Context) error, loginPlan RestoreLoginPlan, dbaPrepared bool,
 ) error {
-	if lock == nil {
+	if lock == nil || !SameRestoreDatabase(dsn, loginPlan.AdminDSN) {
 		return errcode.BACKUP001
 	}
-	return onEmptyBackupTarget(ctx, dsn, passfile, restore, lock, !dbaPrepared)
+	return onEmptyBackupTarget(ctx, dsn, passfile, restore, lock, &loginPlan, !dbaPrepared)
 }
 
 func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
-	restore, lock func(context.Context) error, prepare bool,
+	restore, lock func(context.Context) error, loginPlan *RestoreLoginPlan, prepare bool,
 ) error {
 	target, err := url.Parse(dsn)
 	if err != nil || target.User == nil || restore == nil {
@@ -53,6 +61,37 @@ func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
 		defer cancel()
 		_ = conn.Close(cleanup)
 	}()
+	if err := preflightBackupTarget(ctx, conn, prepare); err != nil {
+		return err
+	}
+	if loginPlan != nil {
+		if err := checkRestoreLoginIsolation(ctx, loginPlan.AdminDSN, loginPlan.Logins, conn.Config().User, conn.PgConn().PID()); err != nil {
+			return err
+		}
+	}
+	if loginPlan != nil && loginPlan.Evidence == nil {
+		return fmt.Errorf("%w: backup manifest has no database evidence", ErrRestoreEvidence)
+	}
+	if err := restore(ctx); err != nil {
+		return err
+	}
+	var restored bool
+	if err := conn.QueryRow(ctx, `SELECT to_regnamespace('codename') IS NOT NULL
+		AND to_regnamespace('codename_queue') IS NOT NULL
+		AND to_regnamespace('codename_migrations') IS NOT NULL
+		AND EXISTS (SELECT FROM pg_roles WHERE rolname='codename_backup' AND rolbypassrls AND NOT rolsuper AND NOT rolcanlogin)`).Scan(&restored); err != nil || !restored {
+		return errcode.BACKUP001
+	}
+	if loginPlan == nil {
+		return nil
+	}
+	if err := checkRestoredBackupTarget(ctx, conn, *loginPlan); err != nil {
+		return err
+	}
+	return lock(ctx)
+}
+
+func preflightBackupTarget(ctx context.Context, conn *pgx.Conn, prepare bool) error {
 	if err := checkWritableDatabase(ctx, conn); err != nil {
 		return err
 	}
@@ -71,20 +110,17 @@ func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
         AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public')`).Scan(&empty); err != nil || !empty {
 		return errcode.BACKUP001
 	}
-	if err := restore(ctx); err != nil {
+	return nil
+}
+
+func checkRestoredBackupTarget(ctx context.Context, conn *pgx.Conn, plan RestoreLoginPlan) error {
+	if err := checkPreparedRestore(ctx, conn); err != nil {
 		return err
 	}
-	var restored bool
-	if err := conn.QueryRow(ctx, `SELECT to_regnamespace('codename') IS NOT NULL
-		AND to_regnamespace('codename_queue') IS NOT NULL
-		AND to_regnamespace('codename_migrations') IS NOT NULL
-		AND EXISTS (SELECT FROM pg_roles WHERE rolname='codename_backup' AND rolbypassrls AND NOT rolsuper AND NOT rolcanlogin)`).Scan(&restored); err != nil || !restored {
-		return errcode.BACKUP001
+	if err := checkRestoreLoginIsolation(ctx, plan.AdminDSN, plan.Logins, conn.Config().User, conn.PgConn().PID()); err != nil {
+		return err
 	}
-	if lock != nil {
-		return lock(ctx)
-	}
-	return nil
+	return checkRestoredDatabaseEvidence(ctx, plan.AdminDSN, *plan.Evidence)
 }
 
 // SameRestoreDatabase requires the archive writer and recovery role to address the same isolated database.

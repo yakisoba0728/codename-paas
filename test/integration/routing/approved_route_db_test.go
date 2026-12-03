@@ -3,6 +3,7 @@
 package routing_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -56,12 +57,11 @@ const (
 )
 
 type routeDatabase struct {
-	t      *testing.T
-	ctx    context.Context
-	admin  *pgxpool.Pool
-	roles  map[string]string
-	api    *pgxpool.Pool
-	signer *pgxpool.Pool
+	t     *testing.T
+	ctx   context.Context
+	admin *pgxpool.Pool
+	roles map[string]string
+	api   *pgxpool.Pool
 }
 
 func openRouteDatabase(t *testing.T, keys routePKI, backend string) *routeDatabase {
@@ -80,13 +80,17 @@ func openRouteDatabase(t *testing.T, keys routePKI, backend string) *routeDataba
 		db.roles[role] = u.String()
 	}
 	migrate := routePool(t, ctx, db.roles["migrator"], "migrator")
-	up, _, found := strings.Cut(routeRead(t, "../../../db/migrations/0001_init.sql"), "-- +goose Down")
-	if !found {
-		t.Fatal("초기 이관에서 goose Down 경계를 찾지 못했습니다.")
+	migrations, err := filepath.Glob("../../../db/migrations/[0-9]*.sql")
+	check(t, err)
+	for _, migration := range migrations {
+		up, _, found := strings.Cut(routeRead(t, migration), "-- +goose Down")
+		if !found {
+			t.Fatalf("이관에서 goose Down 경계를 찾지 못했습니다: %s", migration)
+		}
+		for _, statement := range testkit.PostgresMigrationStatements(up) {
+			db.exec(migrate, statement)
+		}
 	}
-	db.exec(migrate, up)
-	executionUp := testkit.PostgresMigrationUp(t, "../../../db/migrations", "recovery_execution_read")
-	db.exec(migrate, "BEGIN; "+executionUp+"\nCOMMIT;")
 	check(t, queue.Migrate(ctx, migrate))
 	acl := strings.Replace(routeRead(t, "../../../db/river-access.sql"), `:'INSTALLATION_ID'`, "'"+edgeInstall+"'", 1)
 	db.exec(migrate, acl)
@@ -95,7 +99,6 @@ func openRouteDatabase(t *testing.T, keys routePKI, backend string) *routeDataba
 	_, after, _ := strings.Cut(remaining, "\n")
 	db.exec(db.admin, before+"\n"+strings.ReplaceAll(after, ":d32", "decode(repeat('ab',32),'hex')"))
 	db.api = routePool(t, ctx, db.roles["api"], "api")
-	db.signer = routePool(t, ctx, db.roles["signer"], "signer")
 	db.seedEdge(keys, backend)
 	return db
 }
@@ -151,7 +154,8 @@ func (db *routeDatabase) seedEdge(keys routePKI, backend string) {
 	t.Helper()
 	db.exec(db.admin, "UPDATE installations SET issuance_locked=false WHERE id=$1", edgeInstall)
 	db.exec(db.admin, "UPDATE servers SET roles='{edge,workload}', private_address=$3 WHERE org_id=$1 AND id=$2", edgeOrg, edgeServer, backend)
-	db.exec(db.admin, "UPDATE agents SET approved_roles='{edge}' WHERE org_id=$1 AND id=$2", edgeOrg, edgeAgent)
+	fingerprint := sha256.Sum256(keys.node.Leaf.PublicKey.(ed25519.PublicKey))
+	db.exec(db.admin, "UPDATE agents SET approved_roles='{edge}', public_key_fingerprint=$3 WHERE org_id=$1 AND id=$2", edgeOrg, edgeAgent, fingerprint[:])
 	db.exec(db.admin, "DELETE FROM agent_progress_checkpoints WHERE org_id=$1 AND agent_id=$2", edgeOrg, edgeAgent)
 	db.exec(db.admin, `INSERT INTO services (org_id,project_id,environment_id,application_id,id,name,availability,spec)
 		VALUES ($1,$2,$3,$4,$5,'web','singleton','{"ports":[{"name":"http","port":8080}]}')`, edgeOrg, edgeProject, edgeEnv, edgeApp, edgeService)
@@ -162,8 +166,8 @@ func (db *routeDatabase) seedEdge(keys routePKI, backend string) {
 	db.exec(db.admin, `INSERT INTO trust_keys VALUES ($1,$2,'work-signing',1,$3,now()-interval '1 minute',now()+interval '30 minutes',NULL)`,
 		edgeInstall, edgeKey, keys.work.Public().(ed25519.PublicKey))
 	db.exec(db.admin, `INSERT INTO agent_certificates (org_id,agent_id,serial,trust_generation,enrollment_generation,
-		certificate_chain_der,issued_at,expires_at) VALUES ($1,$2,$3,1,1,$4,now()-interval '1 minute',now()+interval '30 minutes')`,
-		edgeOrg, edgeAgent, keys.node.Leaf.SerialNumber.Bytes(), keys.node.Certificate[0])
+		certificate_chain_der,issued_at,expires_at) VALUES ($1,$2,$3,1,1,$4,$5,$6)`,
+		edgeOrg, edgeAgent, keys.node.Leaf.SerialNumber.Bytes(), bytes.Join(keys.node.Certificate, nil), keys.node.Leaf.NotBefore, keys.node.Leaf.NotAfter)
 	db.exec(db.admin, `INSERT INTO human_sessions (id,user_id,session_mac,credential_generation,trust_generation,authenticated_at,recent_mfa_at,last_seen_at,expires_at)
 		VALUES ($1,$2,sha256('route-fixture-session'),1,1,now(),now(),now(),now()+interval '30 minutes')`, edgeHuman, edgeUser)
 }

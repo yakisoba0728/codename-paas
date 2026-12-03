@@ -75,7 +75,7 @@ func readHello(s stream, peer Peer) (*agentwire.Hello, error) {
 	}
 	frame, err := s.Receive()
 	hello, ok := frame.(*agentwire.Hello)
-	if err != nil || !ok || !sameIdentity(peer.Identity, hello) || len(hello.ClientNonce) != 32 ||
+	if err != nil || !ok || !SameIdentity(peer.Identity, hello) || len(hello.ClientNonce) != 32 ||
 		hello.JournalInstance == "" || len(hello.JournalDigest) != 32 {
 		return nil, agentwire.Denied()
 	}
@@ -130,7 +130,7 @@ func (g *Gateway) watch(ctx context.Context, conn *connection) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			if g.check(ctx, conn.peer) != nil {
+			if g.check(ctx, conn.peer, "") != nil {
 				conn.cancel()
 				return
 			}
@@ -138,7 +138,7 @@ func (g *Gateway) watch(ctx context.Context, conn *connection) {
 	}
 }
 
-func (g *Gateway) check(ctx context.Context, peer Peer) error {
+func (g *Gateway) check(ctx context.Context, peer Peer, session string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -147,7 +147,7 @@ func (g *Gateway) check(ctx context.Context, peer Peer) error {
 	}
 	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	if err := g.Authority.Check(bounded, peer); err != nil {
+	if err := g.Authority.Check(bounded, peer, session); err != nil {
 		return agentwire.Denied()
 	}
 	if err := g.checkQuarantine(bounded, peer); err != nil {
@@ -264,7 +264,7 @@ func (g *Gateway) dispatchLogGrant(ctx context.Context, s stream, l live, state 
 		grant.AgentId != l.peer.Identity.AgentId || grant.TrustGeneration != l.checkpoint.TrustGeneration {
 		return nil
 	}
-	if err := g.check(ctx, l.peer); err != nil {
+	if err := g.check(ctx, l.peer, l.checkpoint.SessionId); err != nil {
 		return err
 	}
 	return s.Send(grant)
@@ -279,7 +279,7 @@ func (g *Gateway) dispatch(ctx context.Context, s stream, l live, envelope *agen
 		!agentwire.AllowsRestartInput(envelope, l.checkpoint.Capabilities) {
 		return nil
 	}
-	if err := g.check(ctx, l.peer); err != nil {
+	if err := g.check(ctx, l.peer, l.checkpoint.SessionId); err != nil {
 		return err
 	}
 	if authority, ok := g.Authority.(interface {
@@ -320,7 +320,7 @@ func (g *Gateway) handleFrame(ctx context.Context, s stream, l live, frame agent
 		if g.Renewal == nil {
 			return agentwire.Denied()
 		}
-		if err := g.check(ctx, l.peer); err != nil {
+		if err := g.check(ctx, l.peer, l.checkpoint.SessionId); err != nil {
 			return err
 		}
 		result, err := g.Renewal.Renew(ctx, l.peer, message)
@@ -339,12 +339,12 @@ func (g *Gateway) lease(ctx context.Context, s stream, l live, h *agentwire.Hear
 		h.EnrollmentGeneration != l.checkpoint.EnrollmentGeneration {
 		return agentwire.Denied()
 	}
-	if err := g.check(ctx, l.peer); err != nil {
+	if err := g.check(ctx, l.peer, l.checkpoint.SessionId); err != nil {
 		return err
 	}
 	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	lease, err := g.authorizeHeartbeat(bounded, l, h)
+	lease, err := g.Authority.Lease(bounded, l.peer, l.checkpoint, h)
 	if err != nil || bounded.Err() != nil {
 		return agentwire.Denied()
 	}
@@ -358,20 +358,6 @@ func (g *Gateway) lease(ctx context.Context, s stream, l live, h *agentwire.Hear
 	return s.Send(lease)
 }
 
-type heartbeatAuthority interface {
-	AuthorizeHeartbeat(context.Context, Peer, *agentwire.HelloResult, *agentwire.Heartbeat) (*agentwire.SessionLease, error)
-}
-
-func (g *Gateway) authorizeHeartbeat(ctx context.Context, l live, h *agentwire.Heartbeat) (*agentwire.SessionLease, error) {
-	if authority, ok := g.Authority.(heartbeatAuthority); ok {
-		return authority.AuthorizeHeartbeat(ctx, l.peer, l.checkpoint, h)
-	}
-	if err := g.Relay.VerifyHeartbeat(ctx, l.scope(), h); err != nil {
-		return nil, err
-	}
-	return g.Authority.Lease(ctx, l.peer, l.checkpoint, h.Sequence)
-}
-
 func (g *Gateway) receipt(ctx context.Context, s stream, l live, receipt *agentwire.Receipt) error {
 	scope, proof := l.scope(), receipt.ReportProof
 	if proof == nil || proof.AgentId != scope.Agent || proof.SessionId != scope.Session ||
@@ -379,7 +365,7 @@ func (g *Gateway) receipt(ctx context.Context, s stream, l live, receipt *agentw
 		receipt.EnrollmentGeneration != scope.EnrollmentGeneration || receipt.TrustGeneration != scope.TrustGeneration {
 		return agentwire.Denied()
 	}
-	if err := g.check(ctx, l.peer); err != nil {
+	if err := g.check(ctx, l.peer, l.checkpoint.SessionId); err != nil {
 		return err
 	}
 	body, err := agentwire.Encode(receipt)
@@ -391,11 +377,11 @@ func (g *Gateway) receipt(ctx context.Context, s stream, l live, receipt *agentw
 	if err := g.Inbox.Insert(bounded, scope, body); err != nil {
 		return agentwire.Unavailable()
 	}
-	ack, err := g.Relay.AwaitAck(bounded, scope, proof.ReportSequence)
+	ack, err := g.Authority.AwaitAck(bounded, l.peer, scope, proof.ReportSequence)
 	if err != nil || ack == nil {
 		return agentwire.Unavailable()
 	}
-	if err := g.check(bounded, l.peer); err != nil {
+	if err := g.check(bounded, l.peer, l.checkpoint.SessionId); err != nil {
 		return err
 	}
 	return s.Send(ack)

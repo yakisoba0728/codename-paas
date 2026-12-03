@@ -63,7 +63,7 @@ func (s gatewaySessions) Confirm(ctx context.Context, peer gateway.Peer, checkpo
 	return agentwire.ObservationMode(out[0]), nil
 }
 
-func (s gatewaySessions) Check(ctx context.Context, peer gateway.Peer) error {
+func (s gatewaySessions) Check(ctx context.Context, peer gateway.Peer, _ string) error {
 	_, err := s.client.Call(ctx, cpipc.AgentCheck, agentPeerRequest(peer, ""))
 	return err
 }
@@ -73,23 +73,15 @@ func (s gatewaySessions) CheckWork(ctx context.Context, peer gateway.Peer) (bool
 	return len(result) == 1 && result[0] == 1, err
 }
 
-func (s gatewaySessions) AuthorizeHeartbeat(ctx context.Context, peer gateway.Peer, checkpoint *agentwire.HelloResult, heartbeat *agentwire.Heartbeat) (*agentwire.SessionLease, error) {
+func (s gatewaySessions) Lease(ctx context.Context, peer gateway.Peer, checkpoint *agentwire.HelloResult, heartbeat *agentwire.Heartbeat) (*agentwire.SessionLease, error) {
 	return sessionCall(ctx, s.client, cpipc.AgentLease, agentPeerRequest(peer, checkpoint.SessionId), heartbeat, new(agentwire.SessionLease))
-}
-
-func (gatewaySessions) Lease(context.Context, gateway.Peer, *agentwire.HelloResult, uint64) (*agentwire.SessionLease, error) {
-	return nil, cpipc.ErrDenied
-}
-
-func (gatewaySessions) VerifyHeartbeat(context.Context, gateway.Scope, *agentwire.Heartbeat) error {
-	return cpipc.ErrDenied
 }
 
 func (gatewaySessions) Observe(context.Context, gateway.Scope, *agentwire.Observation) error {
 	return cpipc.ErrDenied
 }
 
-func (s gatewaySessions) AwaitAck(ctx context.Context, scope gateway.Scope, sequence uint64) (*agentwire.ReceiptAck, error) {
+func (s gatewaySessions) AwaitAck(ctx context.Context, _ gateway.Peer, scope gateway.Scope, sequence uint64) (*agentwire.ReceiptAck, error) {
 	req := agentScopeRequest(scope)
 	req.Sequence = sequence
 	tick := time.NewTicker(100 * time.Millisecond)

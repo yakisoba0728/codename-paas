@@ -132,7 +132,7 @@ func (c *control) Authenticate(_ context.Context, cert *x509.Certificate) (gatew
 	return gateway.Peer{Identity: identity(), Fingerprint: c.cert}, nil
 }
 
-func (c *control) Check(_ context.Context, _ gateway.Peer) error {
+func (c *control) Check(_ context.Context, _ gateway.Peer, _ string) error {
 	if c.revoked.Load() {
 		return errAuthority
 	}
@@ -226,12 +226,12 @@ func greater(prior, now []*agentv1.ResourceWatermark) bool {
 	return false
 }
 
-func (c *control) Lease(_ context.Context, _ gateway.Peer, cp *agentv1.HelloResult, sequence uint64) (*agentv1.SessionLease, error) {
-	if c.revoked.Load() {
+func (c *control) Lease(ctx context.Context, _ gateway.Peer, cp *agentv1.HelloResult, beat *agentv1.Heartbeat) (*agentv1.SessionLease, error) {
+	if c.revoked.Load() || c.verifyHeartbeat(ctx, gateway.Scope{Session: cp.SessionId}, beat) != nil {
 		return nil, errAuthority
 	}
 	now := time.Now()
-	lease := &agentv1.SessionLease{SessionId: cp.SessionId, AgentId: cp.AgentId, Sequence: sequence,
+	lease := &agentv1.SessionLease{SessionId: cp.SessionId, AgentId: cp.AgentId, Sequence: beat.Sequence,
 		PolicyGeneration: cp.PolicyGeneration, EnrollmentGeneration: 1, TrustGeneration: 1, KeyId: cpKeyID,
 		IssuedAt: workcodec.Timestamp(now), ExpiresAt: workcodec.Timestamp(now.Add(30 * time.Second))}
 	signature, err := sign(c.key, lease)
@@ -244,7 +244,7 @@ func (c *control) proofValid(cp *agentv1.HelloResult, message workcodec.Message,
 		p.KeyId == nodeKeyID && bytes.Equal(p.SessionChallenge, cp.SessionChallenge) && valid(c.node, message, p.Signature)
 }
 
-func (c *control) VerifyHeartbeat(_ context.Context, scope gateway.Scope, h *agentv1.Heartbeat) error {
+func (c *control) verifyHeartbeat(_ context.Context, scope gateway.Scope, h *agentv1.Heartbeat) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.proofValid(c.checkpoints[scope.Session], h, h.ReportProof) {
@@ -279,7 +279,7 @@ func (c *control) Insert(ctx context.Context, scope gateway.Scope, body []byte) 
 	}
 }
 
-func (c *control) AwaitAck(ctx context.Context, scope gateway.Scope, sequence uint64) (*agentv1.ReceiptAck, error) {
+func (c *control) AwaitAck(ctx context.Context, _ gateway.Peer, scope gateway.Scope, sequence uint64) (*agentv1.ReceiptAck, error) {
 	for {
 		select {
 		case ack := <-c.acks:
