@@ -11,7 +11,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/codename-dev/codename/api/openapi"
 	"github.com/codename-dev/codename/internal/client/cli"
+	"github.com/codename-dev/codename/internal/client/mcp"
 	"github.com/codename-dev/codename/internal/client/rest"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 )
@@ -204,8 +206,6 @@ func (options Options) mcp(ctx context.Context, args []string, store *contextSto
 		return 0
 	case !slices.Equal(args, []string{"serve"}):
 		return options.fail(2, "mcp 인수가 올바르지 않습니다")
-	case options.MCP == nil || options.MCPSpec == nil:
-		return options.fail(2, "이 빌드에서는 MCP를 시작할 수 없습니다")
 	}
 	saved, err := selectContext(ctx, store, options.Getenv)
 	if err != nil {
@@ -224,7 +224,17 @@ func (options Options) mcp(ctx context.Context, args []string, store *contextSto
 		return options.fail(3, "MCP 자격을 사용할 수 없습니다")
 	}
 	defer credential.Destroy()
-	err = AssembleMCP(ctx, options.MCP, options.MCPSpec, rest.Options{
+	serve, spec := options.MCP, options.MCPSpec
+	if serve == nil {
+		serve = mcp.ServeStdio
+	}
+	if spec == nil {
+		spec, err = openapi.JSON()
+		if err != nil {
+			return options.fail(9, "임베드된 OpenAPI 명세를 읽을 수 없습니다")
+		}
+	}
+	err = AssembleMCP(ctx, serve, spec, rest.Options{
 		Server: server, CAPEM: ca, Credential: credential,
 	}, options.MCPToolsets)
 	if errors.Is(err, errCredential) || errors.Is(err, rest.ErrCredential) {
