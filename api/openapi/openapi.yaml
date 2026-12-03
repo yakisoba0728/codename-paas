@@ -10871,8 +10871,8 @@ components:
         eligible:
           type: boolean
         reasons:
-          description: capacity-unverified는 정보성 사유이며 배치 적격 여부에 영향을 주지 않는다.
           type: array
+          description: 후보의 포함·탈락 사유와 정보 사유. capacity-unverified는 자원 여유 미확인 표시이며 탈락이나 적용 차단을 뜻하지 않는다.
           items:
             type: string
             maxLength: 128
@@ -10880,6 +10880,92 @@ components:
           maxItems: 16
         reservation:
           $ref: '#/components/schemas/ResourceQuantity'
+          description: 서비스의 요청 자원.
+    PlacementSlotExplanation:
+      type: object
+      additionalProperties: false
+      required: [slot, targetRef, action, order]
+      properties:
+        slot:
+          type: integer
+          minimum: 1
+          maximum: 500
+        targetRef:
+          $ref: '#/components/schemas/UID'
+        action:
+          type: string
+          enum: [create, keep, replace, move]
+        order:
+          type: integer
+          minimum: 0
+          description: 적용 효과의 순서. keep은 적용 단계가 없어 0이다.
+        fromTargetRef:
+          $ref: '#/components/schemas/UID'
+          description: move의 기존 대상.
+      allOf:
+      - if:
+          properties:
+            action: {const: move}
+          required: [action]
+        then:
+          properties:
+            fromTargetRef: {}
+          required: [fromTargetRef]
+        else:
+          properties:
+            fromTargetRef: false
+    PlacementDelegation:
+      type: object
+      additionalProperties: false
+      required: [constraints, eligibleNodeCount]
+      properties:
+        constraints:
+          type: object
+          description: Pod nodeSelector로 렌더한 필수 라벨의 키·값.
+          additionalProperties:
+            type: string
+            maxLength: 63
+          maxProperties: 32
+        eligibleNodeCount:
+          type: integer
+          minimum: 0
+          description: 렌더한 제약을 만족하는 관측 노드 수. 필수 라벨이 같고 Ready이며 스케줄 가능하고 NoSchedule·NoExecute taint가 없는 노드다(알파는 toleration을 렌더하지 않는다).
+        nodes:
+          type: array
+          maxItems: 500
+          description: 그룹 클러스터의 유효한 최근 노드 관측에서 계산한 노드별 판정. 이름순이고 관측이 없으면 생략한다.
+          items:
+            $ref: '#/components/schemas/PlacementNodeDecision'
+    PlacementNodeDecision:
+      type: object
+      additionalProperties: false
+      required: [name, targetRef, eligible, reasons]
+      properties:
+        name:
+          $ref: '#/components/schemas/Hostname'
+        targetRef:
+          $ref: '#/components/schemas/UID'
+          description: 노드가 속한 클러스터 대상
+        eligible:
+          type: boolean
+        reasons:
+          type: array
+          maxItems: 16
+          description: labels-mismatch·node-not-ready·node-unschedulable·untolerated-taint·inventory-limit·cluster-target-ineligible
+          items:
+            type: string
+            maxLength: 128
+      allOf:
+      - if:
+          properties:
+            eligible: {const: true}
+          required: [eligible]
+        then:
+          properties:
+            reasons: {maxItems: 0}
+        else:
+          properties:
+            reasons: {minItems: 1}
     PlacementExplanation:
       type: object
       additionalProperties: false
@@ -10901,87 +10987,62 @@ components:
           type: integer
           minimum: 0
         available:
-          description: 적격 슬롯 수. K는 렌더한 제약을 만족하는 관측 노드 수로, delegation.eligibleNodeCount와 같다.
           type: integer
           minimum: 0
+          description: 적격 슬롯 수. K는 렌더한 제약을 만족하는 관측 노드 수로, delegation.eligibleNodeCount와 같다.
         runtime:
           type: string
           enum: [docker, kubernetes, swarm]
         basisGeneration:
           $ref: '#/components/schemas/Generation'
+          description: 배치 판정에 사용한 근거 세대.
         decision:
           type: string
           enum: [decided, delegated, unsupported]
         slots:
           type: array
-          maxItems: 100
           items:
-            $ref: '#/components/schemas/PlacementSlot'
+            $ref: '#/components/schemas/PlacementSlotExplanation'
+          maxItems: 100
         delegation:
           $ref: '#/components/schemas/PlacementDelegation'
         unsupportedReason:
           type: string
           minLength: 1
           maxLength: 128
-    PlacementSlot:
-      type: object
-      additionalProperties: false
-      required: [slot, targetRef, action, order]
-      properties:
-        slot:
-          type: integer
-          minimum: 1
-        targetRef:
-          $ref: '#/components/schemas/UID'
-        action:
-          type: string
-          enum: [create, keep, replace, move]
-        order:
-          type: integer
-          minimum: 1
-        fromTargetRef:
-          $ref: '#/components/schemas/UID'
-    PlacementDelegation:
-      type: object
-      additionalProperties: false
-      required: [constraints, eligibleNodeCount]
-      properties:
-        constraints:
-          type: object
-          additionalProperties: false
+      allOf:
+      - if:
           properties:
-            nodeSelector:
-              type: object
-              maxProperties: 32
-              additionalProperties:
-                type: string
-                maxLength: 63
-        eligibleNodeCount:
-          type: integer
-          minimum: 0
-          description: 최근 관측에서 준비 상태와 라벨 제약을 만족한 노드 수.
-        nodes:
-          type: array
-          description: 유효한 노드 관측에서 계산한 노드별 판정.
-          items:
-            $ref: '#/components/schemas/PlacementNodeDecision'
-    PlacementNodeDecision:
-      type: object
-      additionalProperties: false
-      required: [name, targetRef, eligible, reasons]
-      properties:
-        name:
-          $ref: '#/components/schemas/Hostname'
-        targetRef:
-          $ref: '#/components/schemas/UID'
-        eligible:
-          type: boolean
-        reasons:
-          type: array
-          maxItems: 16
-          items:
-            type: string
-            maxLength: 128
+            decision: {const: decided}
+          required: [decision]
+        then:
+          properties:
+            runtime: {const: docker}
+            slots: {}
+            delegation: false
+            unsupportedReason: false
+          required: [slots]
+      - if:
+          properties:
+            decision: {const: delegated}
+          required: [decision]
+        then:
+          properties:
+            runtime: {const: kubernetes}
+            slots: false
+            delegation: {}
+            unsupportedReason: false
+          required: [delegation]
+      - if:
+          properties:
+            decision: {const: unsupported}
+          required: [decision]
+        then:
+          properties:
+            slots: false
+            delegation: false
+            unsupportedReason: {}
+          required: [unsupportedReason]
     Verification:
       type: object
       additionalProperties: false

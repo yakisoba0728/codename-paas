@@ -211,7 +211,7 @@ func (f fleetFixture) checkExplanation(t *testing.T, ids fleetIDs, env string) {
 	}
 	if explanation.Decision != "decided" || explanation.Runtime != "docker" || explanation.BasisGeneration != 1 ||
 		explanation.Slots == nil || len(*explanation.Slots) != 1 || (*explanation.Slots)[0].Action != "keep" ||
-		(*explanation.Slots)[0].TargetRef != server.UID(ids.target) || (*explanation.Slots)[0].Order != 1 {
+		(*explanation.Slots)[0].TargetRef != server.UID(ids.target) || (*explanation.Slots)[0].Order != 0 {
 		t.Fatalf("unexpected slot decision: %+v", explanation)
 	}
 	t.Run("E2E-25-j395-DockerServerRef", func(t *testing.T) { f.checkExplanationServerRef(t, ids.server, path, input) })
@@ -242,8 +242,7 @@ func (f fleetFixture) checkKubernetesExplanation(t *testing.T, ids fleetIDs, clu
 	path := env + "/placement/explain"
 	f.call(t, false, "POST", path, f.human, input, 200, &result)
 	if result.Runtime != "kubernetes" || result.Decision != "delegated" || result.Slots != nil || result.Delegation == nil ||
-		result.Delegation.EligibleNodeCount != 0 || result.Delegation.Constraints.NodeSelector == nil ||
-		(*result.Delegation.Constraints.NodeSelector)["zone"] != "east" {
+		result.Delegation.EligibleNodeCount != 0 || result.Delegation.Constraints["zone"] != "east" {
 		t.Fatalf("unexpected delegated placement result: %+v", result)
 	}
 	assertInventoryUnverified(t, result)
