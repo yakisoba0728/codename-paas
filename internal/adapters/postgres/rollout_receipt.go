@@ -30,16 +30,16 @@ func (store *Store) ConfigureRolloutContinuation(publish func(context.Context, p
 }
 
 func (store *Store) BindRolloutReceipt(ctx context.Context, scope model.TenantScope, app work.ID,
-	token releases.Token, binding releases.ReceiptBinding) error {
+	expected releases.Command, binding releases.ReceiptBinding) error {
 	if binding.Digest == (work.Digest{}) || binding.ResourceID == (work.ID{}) || binding.Generation == 0 {
 		return errcode.WORK001
 	}
 	return store.UpdateRollout(ctx, scope, app, func(state *releases.State) error {
-		if state.Run == nil || state.Run.Current == nil || state.Run.Current.Token != token {
+		if state.Run == nil || state.Run.Current == nil || state.Run.Current.Token != expected.Token {
 			return errcode.WORK001
 		}
 		cmd := state.Run.Current
-		if binding.RestartOrdinal != cmd.Ordinal {
+		if binding.RestartOrdinal != cmd.Ordinal || cmd.RouteShiftIndex != expected.RouteShiftIndex {
 			return errcode.WORK001
 		}
 		if cmd.Receipt != nil && *cmd.Receipt != binding {
@@ -80,16 +80,12 @@ func (release *rolloutReceipt) finish(ctx context.Context, tx *tenantTx, fence p
 		return err
 	}
 	cmd := *release.state.Run.Current
-	if err := release.state.Record(result); err != nil {
+	next, err := release.advance(ctx, tx, fence.Key, cmd, result)
+	if err != nil {
 		return err
 	}
 	if err := clearStepLease(ctx, tx.queries, fence, result.Effect != releases.Unknown); err != nil {
 		return err
-	}
-	if cmd.Token.Target.Kind == work.RuntimeDocker && cmd.Token.Phase == releases.Shift && result.Effect == releases.Succeeded {
-		if err := tx.recordDockerRouteShift(ctx, fence.Key, cmd); err != nil {
-			return err
-		}
 	}
 	if cmd.Restart {
 		scoped, err := release.restartReceiptScope(tx)
@@ -98,7 +94,7 @@ func (release *rolloutReceipt) finish(ctx context.Context, tx *tenantTx, fence p
 		}
 		tx = &scoped
 	}
-	if err := enqueueNextRollout(ctx, tx, &release.state, fence.Key); err != nil {
+	if err := enqueueRolloutStep(ctx, tx, &release.state, fence.Key, next); err != nil {
 		return err
 	}
 	state, err := json.Marshal(release.state)
@@ -106,6 +102,26 @@ func (release *rolloutReceipt) finish(ctx context.Context, tx *tenantTx, fence p
 		return err
 	}
 	return tx.writeRollout(ctx, release.position, release.app, release.state, state)
+}
+
+func (release *rolloutReceipt) advance(ctx context.Context, tx *tenantTx, key ports.StepKey,
+	cmd releases.Command, result releases.Result,
+) (work.StepNumber, error) {
+	logical := key.Step
+	if cmd.Token.Target.Kind == work.RuntimeDocker && cmd.Token.Phase == releases.Shift && result.Effect == releases.Succeeded {
+		var more bool
+		var err error
+		logical, more, err = tx.recordDockerRouteShift(ctx, key, cmd)
+		if err != nil {
+			return 0, err
+		}
+		if more {
+			release.state.Run.Current.Receipt = nil
+			release.state.Run.Current.RouteShiftIndex++
+			return logical, nil
+		}
+	}
+	return logical + 1, release.state.Record(result)
 }
 
 func (release *rolloutReceipt) restartReceiptScope(tx *tenantTx) (tenantTx, error) {
@@ -119,11 +135,15 @@ func (release *rolloutReceipt) restartReceiptScope(tx *tenantTx) (tenantTx, erro
 }
 
 func enqueueNextRollout(ctx context.Context, tx *tenantTx, state *releases.State, completed ports.StepKey) error {
+	return enqueueRolloutStep(ctx, tx, state, completed, completed.Step+1)
+}
+
+func enqueueRolloutStep(ctx context.Context, tx *tenantTx, state *releases.State, completed ports.StepKey, step work.StepNumber) error {
 	publish := tx.store.rolloutEnqueue
 	if publish == nil || state.Run.Status != releases.Pending {
 		return nil
 	}
-	if completed.Step >= math.MaxInt32 {
+	if completed.Step >= math.MaxInt32 || step > math.MaxInt32 {
 		return errcode.WORK001
 	}
 	_, pending, err := state.Next(work.ID(completed.OperationID))
@@ -136,7 +156,7 @@ func enqueueNextRollout(ctx context.Context, tx *tenantTx, state *releases.State
 	}
 	return databaseError("could not enqueue the next rollout stage", publish(ctx, tx.raw, ports.DispatchNotice{
 		DispatchRef: ports.DispatchRef{OrganizationID: completed.OrganizationID, OutboxID: notice},
-		OperationID: completed.OperationID, Step: completed.Step + 1, TrustGeneration: completed.TrustGeneration,
+		OperationID: completed.OperationID, Step: step, TrustGeneration: completed.TrustGeneration,
 	}))
 }
 
@@ -160,6 +180,10 @@ func (release *rolloutReceipt) result(fence ports.LeaseFence, receipt ports.Step
 		effect = releases.Unknown
 	default:
 		return releases.Result{}, errcode.AGENT003
+	}
+	if cmd.Token.Phase == releases.Shift && cmd.RouteShiftIndex != 0 && effect == releases.Failed {
+		// A rejected later route does not undo routes that already switched.
+		effect = releases.Unknown
 	}
 	return releases.Result{Token: cmd.Token, Effect: effect, ObservedAt: committedAt}, nil
 }
@@ -185,16 +209,24 @@ func matchesReceiptTarget(cmd releases.Command, target, agent work.ID) bool {
 	return cmd.Token.Target.TargetID == target && cmd.Token.Target.AgentID == agent
 }
 
-func (tx *tenantTx) recordDockerRouteShift(ctx context.Context, key ports.StepKey, cmd releases.Command) error {
+func (tx *tenantTx) recordDockerRouteShift(ctx context.Context, key ports.StepKey, cmd releases.Command) (work.StepNumber, bool, error) {
 	if cmd.Receipt == nil {
-		return errcode.AGENT003
+		return 0, false, errcode.AGENT003
 	}
-	count, err := tx.raw.Exec(ctx, `
+	var logical int32
+	var more bool
+	err := tx.raw.QueryRow(ctx, `
 UPDATE routes r SET observed_generation=r.route_generation,last_probe_at=statement_timestamp()
 FROM approved_docker_route_shifts approved
 WHERE (approved.org_id,approved.operation_id,approved.placement_id,approved.route_id,approved.route_generation)=($1,$2,$3,$4,$5)
-  AND (r.org_id,r.id,r.route_generation)=(approved.org_id,approved.route_id,approved.route_generation)`,
-		tx.org(), postgresID(work.ID(key.OperationID)), postgresID(cmd.PlacementID),
-		postgresID(cmd.Receipt.ResourceID), signedStepGeneration(uint64(cmd.Receipt.Generation)))
-	return affected("could not record acknowledged route shift", count.RowsAffected(), err)
+  AND (r.org_id,r.id,r.route_generation)=(approved.org_id,approved.route_id,approved.route_generation)
+  AND approved.route_ordinal=$6 AND coalesce(approved.extra_step_no,approved.logical_step_no,$7::integer)=$7
+RETURNING coalesce(approved.logical_step_no,$7), EXISTS (
+    SELECT FROM approved_docker_route_shifts following
+    WHERE (following.org_id,following.operation_id,following.placement_id)=(approved.org_id,approved.operation_id,approved.placement_id)
+      AND following.route_ordinal=approved.route_ordinal+1
+)`, tx.org(), postgresID(work.ID(key.OperationID)), postgresID(cmd.PlacementID), postgresID(cmd.Receipt.ResourceID),
+		signedStepGeneration(uint64(cmd.Receipt.Generation)), signedStepNumber(cmd.RouteShiftIndex), signedStepNumber(uint32(key.Step))).
+		Scan(&logical, &more)
+	return work.StepNumber(unsignedStepNumber(logical)), more, requiredLookupError(err)
 }

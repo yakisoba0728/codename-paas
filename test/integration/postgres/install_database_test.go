@@ -75,6 +75,7 @@ func TestInstallDatabaseCommand(t *testing.T) {
 		dsn.Host = host
 		local[role] = dsn.String()
 	}
+	checkBootstrapTokenRevocation(t, ctx, admin)
 	verifyInstalledProcesses(t, admin, cli, binary, directory, installation, loginDirectory, local)
 	cli.run(t, true, "chmod", "0755", cli.dir, cli.path("server"))
 	assertPublishedSigner(t, admin, cli, installation, loginDirectory, initial["signer"], owners["signer"])

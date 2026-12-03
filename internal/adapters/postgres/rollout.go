@@ -25,13 +25,13 @@ func (store *Store) UpdateRollout(ctx context.Context, scope model.TenantScope, 
 }
 
 // SettleRollout records the result of a stage that waits on no receipt and queues the stage after it.
-func (store *Store) SettleRollout(ctx context.Context, scope model.TenantScope, app work.ID, key ports.StepKey, result releases.Result) error {
+func (store *Store) SettleRollout(ctx context.Context, scope model.TenantScope, app work.ID, key ports.StepKey, routeShiftIndex uint32, result releases.Result) error {
 	return store.updateRollout(ctx, scope, app, func(db *tenantTx, state *releases.State) error {
 		run := state.Run
 		if run == nil || run.Current == nil || run.Current.Token != result.Token {
 			return state.Record(result)
 		}
-		if run.Current.Receipt != nil {
+		if run.Current.Receipt != nil || run.Current.RouteShiftIndex != routeShiftIndex {
 			return errcode.WORK001
 		}
 		if err := state.Record(result); err != nil {

@@ -78,6 +78,11 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	runner.Journal = local
 	engine := executor.Executor{Journal: local, Bind: bind, Runtime: components.Executor}
 	runner.Actions = map[work.ActionKind]workcodec.ActionRequirement{action: {Version: "0.1.0"}}
+	_, edgeRoutes := components.Executor.(executor.EdgeRoutes)
+	if edgeRoutes {
+		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.EdgeRouteCapability)
+		runner.Actions[work.ActionApplyRoute] = workcodec.EdgeRouteRequirement()
+	}
 	if config.Role == work.RoleClusterConnector {
 		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, work.CapabilityRestart)
 		configureClusterVerification(&runner, config, components.Executor, s.Organization)
@@ -95,7 +100,9 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	}
 	runner.Executor = engine
 	components.session = &configuredSession{runner: runner, pins: pins}
-	if config.Role != work.RoleBuilder {
+	// The edge gateway accepts the signed route work receipts. It does not
+	// have an inbox for unsolicited edge resource observations.
+	if config.Role != work.RoleBuilder && !edgeRoutes {
 		components.session.reports = runtimeReportSource{local, components.Executor, config.Target}
 	}
 	return components, nil
@@ -157,9 +164,13 @@ func sessionAction(config RuntimeConfig, hello *workcodec.Hello, verify session.
 		}).Bind, work.ActionEnsureRevision
 	case config.Role == work.RoleEdge && config.Edge != nil && (len(config.Edge.Peers) != 0 || len(config.Edge.PeerRanges) != 0):
 		hello.TargetKind, hello.Roles = workcodec.ServerTarget, []workcodec.AgentRole{workcodec.EdgeRole}
-		return (executor.EdgeRouteBinder{
+		binder := executor.EdgeRouteBinder{
 			Target: config.Target, Installation: config.Installation, Peers: config.Edge.Peers, PeerRanges: config.Edge.PeerRanges, Verify: verify,
-		}).Bind, work.ActionApplyRoute
+		}
+		if config.Edge.ACMEResolver != "" || config.Edge.Tunnel != nil {
+			return binder.BindExposure, work.ActionApplyRoute
+		}
+		return binder.Bind, work.ActionApplyRoute
 	case config.Role == work.RoleClusterConnector && config.Kubernetes != nil:
 		hello.TargetKind, hello.Roles = workcodec.ClusterTarget, []workcodec.AgentRole{workcodec.ClusterConnector}
 		return (executor.KubernetesRevisionBinder{

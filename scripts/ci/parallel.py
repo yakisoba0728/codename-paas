@@ -233,6 +233,16 @@ def combine_coverage(destination, units, live):
     ))
 
 
+def verify_postgres_coverage(reference, results, destination):
+    shards = ("postgres", "postgres-labs", "postgres-r2")
+    profiles = [results[job["id"]] / name for job in reference["jobs"] if job["id"] in shards
+                for name in job["files"] if name.endswith("-coverage.out")]
+    coverage = destination / "postgres-coverage.out"
+    combine_coverage(coverage, [], profiles)
+    command(sys.executable, "-I", QUALITY / "check-coverage.py", coverage)
+    return coverage
+
+
 def verify_units(reference, results, destination):
     history = reference["history"]
     with (destination / "unit.test.jsonl").open("w") as combined:
@@ -257,7 +267,7 @@ def verify_units(reference, results, destination):
     command(sys.executable, "-I", QUALITY / "check-test-counts.py", QUALITY / "test-counts.json",
             destination / "unit.test.jsonl")
     units = [results[f"unit-race-{index}"] / "unit-coverage.out" for index in range(len(reference["shards"]))]
-    live = [results["postgres"] / "postgres-coverage.out"]
+    live = [verify_postgres_coverage(reference, results, destination)]
     live.extend(results[f"k3s-{profile}"] / f"k3s-runtime-{profile}-coverage.out"
                 for profile in ("gateway", "ingress"))
     if "ir3-kubernetes" in results:

@@ -19,10 +19,14 @@ import (
 
 func (d productReleaseDispatch) shift(ctx context.Context, app rollout.Application, cmd releases.Command, key ports.StepKey,
 	step postgres.DockerStep) error {
-	shift := step.Shift
-	if step.Routes != 1 || shift.ID == (work.ID{}) {
-		return d.settle(ctx, app, cmd, key, releases.Failed)
+	shifts, err := d.store.DockerRouteShiftsForStep(ctx, key, cmd.PlacementID)
+	if err != nil && !errors.Is(err, errcode.RUN002) {
+		return err
 	}
+	if err != nil || uint32(len(shifts)) != step.Routes || cmd.RouteShiftIndex >= uint32(len(shifts)) {
+		return d.settle(ctx, app, cmd, key, shiftFailure(cmd))
+	}
+	shift := shifts[cmd.RouteShiftIndex]
 	scope := app.Scope.Ref()
 	uplink, ready, preparedAt, err := d.ready(ctx, scope.InstallationID, key, step)
 	if err != nil {
@@ -30,14 +34,15 @@ func (d productReleaseDispatch) shift(ctx context.Context, app rollout.Applicati
 	}
 	if !ready {
 		if time.Since(preparedAt) > step.Limits.MinReady+readinessDeadline {
-			return d.settle(ctx, app, cmd, key, releases.Failed)
+			return d.settle(ctx, app, cmd, key, shiftFailure(cmd))
 		}
 		return stagePending(2 * time.Second)
 	}
 	raw, input, err := dockerRouteInput(shift, step.Server, uplink)
 	if err != nil {
-		return d.settle(ctx, app, cmd, key, releases.Failed)
+		return d.settle(ctx, app, cmd, key, shiftFailure(cmd))
 	}
+	key.Step = shift.Step
 	envelope, err := agentwire.PrepareSignerEnvelope(agentwire.SignerEnvelope{
 		WorkAuthorization: agentwire.WorkAuthorization{
 			WorkAttempt: agentwire.WorkAttempt{
@@ -64,7 +69,7 @@ func (d productReleaseDispatch) shift(ctx context.Context, app rollout.Applicati
 	if fence.Attempt != 1 || fence.WorkDigest != envelope.WorkDigest {
 		return errcode.WORK001
 	}
-	if err := d.store.BindRolloutReceipt(ctx, app.Scope, app.ID, cmd.Token, releases.ReceiptBinding{
+	if err := d.store.BindRolloutReceipt(ctx, app.Scope, app.ID, cmd, releases.ReceiptBinding{
 		Target: shift.Target, Agent: shift.Agent, Step: key.Step, ResourceID: shift.ID,
 		Generation: work.Generation(shift.Generation), RestartOrdinal: cmd.Ordinal, Digest: envelope.WorkDigest,
 	}); err != nil {
@@ -79,7 +84,7 @@ func dockerRouteInput(shift postgres.DockerRouteShift, server work.ID, uplink ne
 		return nil, agentwire.SignerInput{}, errcode.ROUTE002
 	}
 	raw, err := agentwire.EncodeRouteWork(runtime.RouteWorkInput{
-		Route: shift.ID, Group: shift.Group, Host: shift.Host, Profile: "edge",
+		Route: shift.ID, Group: shift.Group, Host: shift.Host, Profile: shift.Profile,
 		Backends: []runtime.RouteWorkBackend{{Server: server, Address: uplink}},
 	})
 	if err != nil {
@@ -87,4 +92,11 @@ func dockerRouteInput(shift postgres.DockerRouteShift, server work.ID, uplink ne
 	}
 	input, err := agentwire.DecodeSignerInput(raw)
 	return raw, input, err
+}
+
+func shiftFailure(cmd releases.Command) releases.Effect {
+	if cmd.RouteShiftIndex != 0 {
+		return releases.Unknown
+	}
+	return releases.Failed
 }

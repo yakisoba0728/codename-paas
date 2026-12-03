@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"time"
@@ -17,6 +18,8 @@ type ReplacementApprovalRow struct {
 	CSR                                 work.Digest
 	ExpiresAt, ConsumedMFA              time.Time
 	Enrollment, Trust                   uint64
+	// Request is the approved return request and Incident the quarantine its approval released.
+	Request, Incident work.ID
 }
 
 // FindReplacementApproval refuses to choose implicitly between approvals.
@@ -45,18 +48,37 @@ func (tx *AgentTx) ReplacementApproval(ctx context.Context, id work.ID, purpose 
 	if err != nil {
 		return row, err
 	}
-	var mfa pgtype.UUID
+	var mfa, request, incident pgtype.UUID
 	var key, intent, certificate, oldKey, csr []byte
 	var enrollment, trust int64
-	err = tx.tx.QueryRow(ctx, `
+	err = tx.tx.QueryRow(ctx, replacementApproval, postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(id), purpose, approver, session).
+		Scan(&mfa, &key, &intent, &certificate, &oldKey, &csr,
+			&row.ExpiresAt, &row.ConsumedMFA, &enrollment, &trust, &request, &incident)
+	if err != nil {
+		return row, rowError("could not validate agent replacement approval", err)
+	}
+	row.ID, row.Approver, row.MFA, row.Request, row.Incident = id, approver.Bytes, mfa.Bytes, request.Bytes, incident.Bytes
+	row.NewKey, row.Intent, row.Certificate, row.OldKey = digestValue(key), digestValue(intent), digestValue(certificate), digestValue(oldKey)
+	row.CSR, row.Enrollment, row.Trust = digestValue(csr), unsignedCounter(enrollment), unsignedCounter(trust)
+	return row, nil
+}
+
+// replacementApproval joins an approval to its human and consumed step-up proof. A return approval
+// must also name the request that a person approved with the same proof, for the same CSR and
+// sealing key, and may issue only when no quarantine of the identity is open: the one it names was
+// released by its own proof.
+const replacementApproval = `
 SELECT ap.mfa_challenge_id, ap.new_key_id::bytea, ap.intent_digest::bytea,
        ap.previous_certificate::bytea, ap.previous_key_id::bytea, ap.csr_digest::bytea,
-       ap.expires_at, mfa.consumed_at, ap.enrollment_generation::bigint, ap.trust_generation::bigint
+       ap.expires_at, mfa.consumed_at, ap.enrollment_generation::bigint, ap.trust_generation::bigint,
+       ap.enrollment_id, ap.quarantine_incident_id
 FROM agent_replacement_approvals AS ap
 JOIN mfa_consumptions AS mfa ON (mfa.challenge_id,mfa.session_id)=(ap.mfa_challenge_id,ap.approver_session_id)
 JOIN human_sessions AS hs ON hs.id=mfa.session_id AND hs.user_id=ap.approver_id
 JOIN memberships AS mem ON mem.org_id=ap.org_id AND mem.user_id=ap.approver_id
 JOIN users AS u ON u.id=ap.approver_id AND u.credential_generation=hs.credential_generation
+LEFT JOIN enrollments AS e ON (e.org_id,e.id)=(ap.org_id,ap.enrollment_id)
+LEFT JOIN enrollment_decisions AS d ON (d.org_id,d.enrollment_id)=(e.org_id,e.id)
 WHERE ap.org_id=$1 AND ap.agent_id=$2 AND ap.id=$3 AND ap.purpose=$4
   AND ap.consumed_at IS NULL AND ap.revoked_at IS NULL AND ap.expires_at>statement_timestamp()
   AND mfa.action_intent_digest=ap.intent_digest
@@ -64,17 +86,21 @@ WHERE ap.org_id=$1 AND ap.agent_id=$2 AND ap.id=$3 AND ap.purpose=$4
   AND mem.role='admin' AND mem.revoked_at IS NULL AND u.disabled_at IS NULL
   AND hs.revoked_at IS NULL AND hs.expires_at>statement_timestamp() AND hs.trust_generation=ap.trust_generation
   AND ap.approver_id=$5 AND ap.approver_session_id=$6
-FOR UPDATE OF ap`, postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(id), purpose, approver, session).
-		Scan(&mfa, &key, &intent, &certificate, &oldKey, &csr,
-			&row.ExpiresAt, &row.ConsumedMFA, &enrollment, &trust)
-	if err != nil {
-		return row, rowError("could not validate agent replacement approval", err)
-	}
-	row.ID, row.Approver, row.MFA = id, approver.Bytes, mfa.Bytes
-	row.NewKey, row.Intent, row.Certificate, row.OldKey = digestValue(key), digestValue(intent), digestValue(certificate), digestValue(oldKey)
-	row.CSR, row.Enrollment, row.Trust = digestValue(csr), unsignedCounter(enrollment), unsignedCounter(trust)
-	return row, nil
-}
+  AND (ap.purpose='rotate' OR (
+      e.agent_id=ap.agent_id AND e.phase='Approved' AND e.revoked_at IS NULL AND e.expires_at>statement_timestamp()
+      AND e.trust_generation=ap.trust_generation AND e.csr_fingerprint=ap.csr_digest
+      AND sha256(e.delivery_public_key)=ap.new_key_id
+      AND d.mfa_challenge_id=ap.mfa_challenge_id AND d.approver_id=ap.approver_id AND d.csr_fingerprint=ap.csr_digest
+      AND NOT EXISTS (
+          SELECT FROM agent_identity_quarantines AS q
+          WHERE (q.org_id,q.agent_id,q.enrollment_generation,q.trust_generation)
+              =(ap.org_id,ap.agent_id,ap.enrollment_generation,ap.trust_generation)
+            AND q.released_at IS NULL)
+      AND (ap.quarantine_incident_id IS NULL OR EXISTS (
+          SELECT FROM agent_identity_quarantines AS q
+          WHERE (q.org_id,q.incident_id,q.agent_id)=(ap.org_id,ap.quarantine_incident_id,ap.agent_id)
+            AND q.release_mfa_challenge_id=ap.mfa_challenge_id))))
+FOR UPDATE OF ap`
 
 func (tx *AgentTx) bindReplacementApprover(ctx context.Context, approval work.ID) (pgtype.UUID, pgtype.UUID, error) {
 	var approver, session pgtype.UUID
@@ -156,6 +182,60 @@ SELECT pg_advisory_xact_lock(hashtextextended('codename.agent.sealing-key:' || $
 	err = tx.tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_sealing_keys WHERE org_id=$1 AND key_id=$2)`,
 		postgresID(tx.scope.Org), key[:]).Scan(&used)
 	return used, databaseError("could not check prior sealing key binding", err)
+}
+
+// ReturnRequestRow is the verified CSR and new sealing key of an expired agent's return request.
+type ReturnRequestRow struct {
+	CSR       []byte
+	CSRDigest work.Digest
+	SealKey   [32]byte
+	Lifetime  time.Duration
+}
+
+// RecordReturnRequest keeps one open return request per agent (enrollments_open_return). It returns
+// the live request for the same CSR and sealing key, closes an expired one, and otherwise records a
+// Pending enrollment of the agent's target, roles and trust generation for approveEnrollment.
+func (tx *AgentTx) RecordReturnRequest(ctx context.Context, identity AgentIdentityRow, request ReturnRequestRow) (work.ID, error) {
+	org, agent := postgresID(tx.scope.Org), postgresID(tx.scope.Agent)
+	var open pgtype.UUID
+	var csr, key []byte
+	var live bool
+	err := tx.tx.QueryRow(ctx, `
+SELECT id, csr_fingerprint::bytea, delivery_public_key, expires_at>statement_timestamp()
+FROM enrollments WHERE org_id=$1 AND agent_id=$2 AND phase='Pending' AND revoked_at IS NULL
+FOR UPDATE`, org, agent).Scan(&open, &csr, &key, &live)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return work.ID{}, databaseError("could not read the open agent return request", err)
+	case !live:
+		tag, err := tx.tx.Exec(ctx, `
+UPDATE enrollments SET revoked_at=statement_timestamp()
+WHERE org_id=$1 AND id=$2 AND agent_id=$3 AND phase='Pending' AND revoked_at IS NULL AND expires_at<=statement_timestamp()`,
+			org, open, agent)
+		if err := requireWrite(tag.RowsAffected(), err); err != nil {
+			return work.ID{}, err
+		}
+	case bytes.Equal(csr, request.CSRDigest[:]) && bytes.Equal(key, request.SealKey[:]):
+		return open.Bytes, nil
+	default:
+		// A live request for another CSR or sealing key stays until it expires or a person revokes it.
+		return work.ID{}, ErrNotFound
+	}
+	var id pgtype.UUID
+	err = tx.tx.QueryRow(ctx, `
+WITH request AS (SELECT gen_random_uuid() AS id)
+INSERT INTO enrollments (org_id,id,target_id,agent_id,requested_roles,token_mac,consumed_at,csr_fingerprint,csr_der,
+    delivery_public_key,trust_generation,expires_at,phase)
+SELECT $1,request.id,$3,$2,$4::text[]::agent_role[],
+    sha256(convert_to('codename/return-request/v1:' || request.id::text,'UTF8')),statement_timestamp(),$5,$6,$7,$8,
+    statement_timestamp()+make_interval(secs => $9),'Pending'
+FROM request RETURNING id`, org, agent, postgresID(identity.Target), identity.RoleNames, request.CSRDigest[:], request.CSR,
+		request.SealKey[:], signedStepGeneration(identity.Trust), request.Lifetime.Seconds()).Scan(&id)
+	if err != nil {
+		return work.ID{}, databaseError("could not record the agent return request", err)
+	}
+	return id.Bytes, nil
 }
 
 type CompleteReplacement struct {

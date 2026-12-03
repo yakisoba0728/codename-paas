@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codename-dev/codename/internal/agent/executor"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -135,23 +136,51 @@ func TestEdgeTunnelManagementEndpoint(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			config.Edge.Tunnel.TraefikAPI = tt.address
-			if _, err := config.openTunnelRenderer(t.Context(), time.Second); !errors.Is(err, errcode.RUN002) {
+			if _, err := config.openTunnelRenderer(t.Context(), nil, time.Second); !errors.Is(err, errcode.RUN002) {
 				t.Fatalf("tunnel management endpoint %q: got %v, want RUN002", tt.address, err)
 			}
 		})
 	}
 	config.Edge.TraefikAPI = "127.0.0.1:9000"
 	config.Edge.Tunnel.TraefikAPI = "127.0.0.1:9000"
-	if _, err := config.openTunnelRenderer(t.Context(), time.Second); !errors.Is(err, errcode.RUN002) {
+	if _, err := config.openTunnelRenderer(t.Context(), nil, time.Second); !errors.Is(err, errcode.RUN002) {
 		t.Fatalf("shared with configured edge: got %v, want RUN002", err)
 	}
 	config.Edge.Tunnel.TraefikAPI = "127.0.0.1:9001"
-	renderer, err := config.openTunnelRenderer(t.Context(), time.Second)
+	renderer, err := config.openTunnelRenderer(t.Context(), nil, time.Second)
 	if err != nil {
 		t.Fatalf("separate management endpoint was refused: %v", err)
 	}
 	if err := renderer.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEdgeWithoutACMEOffersOnlyTunnel(t *testing.T) {
+	config := RuntimeConfig{
+		Role: work.RoleEdge, Installation: work.ID{3},
+		Target:      runtime.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{1}, AgentID: work.ID{2}},
+		JournalPath: filepath.Join(edgeDirectory(t), "journal.db"),
+		Edge: &EdgeRuntimeConfig{
+			Directory: edgeDirectory(t), EntryPoint: "web", Listener: "127.0.0.1:8000",
+			Tunnel: &TunnelEdgeConfig{Directory: edgeDirectory(t), Listener: "127.0.0.1:8001", EntryPoint: "tunnel", TraefikAPI: "127.0.0.1:9001"},
+		},
+	}
+	components, err := config.openEdge(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := components.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	routes, ok := components.Executor.(executor.EdgeRoutes)
+	if !ok || routes.Tunnel == nil || routes.Renderer != nil {
+		t.Fatal("a tunnel-only edge needs its HTTPS tunnel renderer and must refuse the ACME profile")
+	}
+	if _, err := routes.Capabilities(t.Context(), config.Target); err != nil {
+		t.Fatalf("the tunnel renderer could not serve signed routes: %v", err)
 	}
 }
 

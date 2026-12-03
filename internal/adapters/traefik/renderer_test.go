@@ -34,7 +34,12 @@ func fixtureIntent(version work.Generation, ip string) runtime.RouteIntent {
 
 func verified(t *testing.T, intent runtime.RouteIntent, kind work.ActionKind) runtime.VerifiedEnvelope {
 	t.Helper()
-	key := runtime.WorkKey{InstallationID: work.ID{1}, OrganizationID: work.ID{2}, OperationID: work.ID{4}, TargetID: work.ID{3}}
+	return verifiedStep(t, intent, kind, 0)
+}
+
+func verifiedStep(t *testing.T, intent runtime.RouteIntent, kind work.ActionKind, step work.StepNumber) runtime.VerifiedEnvelope {
+	t.Helper()
+	key := runtime.WorkKey{Step: step, InstallationID: work.ID{1}, OrganizationID: work.ID{2}, OperationID: work.ID{4}, TargetID: work.ID{3}}
 	target := runtime.TargetRef{Kind: work.RuntimeDocker, TargetID: key.TargetID, AgentID: work.ID{5}}
 	envelope, err := runtime.BindVerifiedEnvelope(key, target, action{kind, intent}, work.Digest{1})
 	if err != nil {
@@ -122,6 +127,67 @@ func (f *fixture) apply(t *testing.T, prepared runtime.PreparedRoute, intent run
 
 func knownHandle(prepared runtime.PreparedRoute) runtime.LastKnownRoute {
 	return runtime.LastKnownRoute(prepared)
+}
+
+func TestTunnelRolloutConfirmPublicBeforeReplacingLastKnown(t *testing.T) {
+	f := &fixture{directory: t.TempDir()}
+	if err := os.Chmod(f.directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var hosts []runtime.ApprovedHostname
+	status := 502
+	r, err := New(t.Context(), f.directory, f.probe, Options{
+		BackendProbe: func(context.Context, runtime.ApprovedEndpoint, string) (int, error) { return 200, nil },
+		EntryPoint:   "tunnel", ConfirmRolloutPublic: true,
+		PublicProbe: func(_ context.Context, host runtime.ApprovedHostname) (ProbeResponse, error) {
+			hosts = append(hosts, host)
+			return ProbeResponse{StatusCode: status}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.renderer = r
+	t.Cleanup(func() {
+		if err := r.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	apply := func(last runtime.LastKnownRoute, intent runtime.RouteIntent, step work.StepNumber) (runtime.PreparedRoute, error) {
+		prepared := f.prepare(t, last, intent)
+		_, err := r.Apply(t.Context(), verifiedStep(t, intent, work.ActionApplyRoute, step), prepared)
+		return prepared, err
+	}
+	initial := fixtureIntent(1, "10.2.0.1")
+	if _, err := apply(runtime.LastKnownRoute{}, initial, work.FirstRolloutRouteStep); !errors.Is(err, runtime.ErrRouteRestored) {
+		t.Fatalf("unreachable first rollout did not restore the empty route: %v", err)
+	}
+	if response, err := f.probe(t.Context(), initial.Hostname); err != nil || response.StatusCode != 404 {
+		t.Fatalf("unconfirmed first rollout was left published: %+v %v", response, err)
+	}
+	staged, err := apply(runtime.LastKnownRoute{}, initial, 2)
+	if err != nil || len(hosts) != 1 {
+		t.Fatalf("exposure staging must permit pending public DNS: %v, probes=%v", err, hosts)
+	}
+
+	next := fixtureIntent(2, "10.2.0.2")
+	if _, err := apply(knownHandle(staged), next, work.FirstRolloutRouteStep); !errors.Is(err, runtime.ErrRouteRestored) {
+		t.Fatalf("public failure did not restore the old route: %v", err)
+	}
+	known, err := r.LastKnownRoute(t.Context(), initial.Resource.ID)
+	if err != nil || known != knownHandle(staged) {
+		t.Fatalf("public failure changed the last known route: %+v %v", known, err)
+	}
+	status = 200
+	nextStep, err := apply(known, next, work.FirstRolloutRouteStep)
+	if err != nil || len(hosts) != 3 || hosts[0] != initial.Hostname || hosts[1] != next.Hostname || hosts[2] != next.Hostname {
+		t.Fatalf("successful shift must verify the approved public host: %v, probes=%v", err, hosts)
+	}
+	known, err = r.LastKnownRoute(t.Context(), next.Resource.ID)
+	if err != nil || known != knownHandle(nextStep) {
+		t.Fatalf("public success did not confirm the new route: %+v %v", known, err)
+	}
 }
 
 func TestApplyAndObserve(t *testing.T) {

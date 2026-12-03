@@ -77,16 +77,16 @@ func TestR2EnrollmentApprovalOverREST(t *testing.T) {
 		{"another organization", r2OtherOrg, trust.EnrollmentApprovalDigest(registration, other, csr, work.ID{})},
 	} {
 		session, proof := human.stepUp(refused.org, registration, refused.intent)
-		if status, code := human.approve(session, proof, registration, csr, generation); status != http.StatusForbidden || code != "E-AUTH-003" {
+		if status, code := human.approve(session, proof, registration, csr, generation, work.ID{}); status != http.StatusForbidden || code != "E-AUTH-003" {
 			t.Fatalf("%s: approval returned %d %s", refused.name, status, code)
 		}
-		human.assertUnapproved(registration)
+		human.assertUnapproved(registration, work.ID{})
 	}
 	t.Log("다른 등록·CSR·사건·조직으로 결속한 step-up 증명은 소비되지 않음: 403 E-AUTH-003, 승인 행·MFA 소비 0")
 
 	intent := trust.EnrollmentApprovalDigest(registration, org, csr, work.ID{})
 	session, proof := human.stepUp(r2Org, registration, intent)
-	if status, code := human.approve(session, proof, registration, csr, generation); status != http.StatusOK {
+	if status, code := human.approve(session, proof, registration, csr, generation, work.ID{}); status != http.StatusOK {
 		t.Fatalf("approval returned %d %s", status, code)
 	}
 	if code := run.exit(); code != 0 || !strings.Contains(run.output(), "enrolled as agent "+registration.String()) {
@@ -139,7 +139,9 @@ type r2RESTApprover struct {
 	password secretvalue.Value
 	totp     []byte
 	// last is the last TOTP step the server accepted; a step is accepted only once.
-	last     int64
+	last int64
+	// approved counts the approvals that consumed a proof.
+	approved int
 	sessions []string
 	client   *http.Client
 }
@@ -281,12 +283,16 @@ func (a *r2RESTApprover) generation(enrollment work.ID) int64 {
 	return status.Generation
 }
 
-// approve sends the approval request and returns its status with the problem code, if any.
-func (a *r2RESTApprover) approve(session, proof string, enrollment work.ID, csr work.Digest, generation int64) (int, string) {
+// approve sends the approval request, naming the quarantine incident unless it is zero, and returns its status with the
+// problem code, if any.
+func (a *r2RESTApprover) approve(session, proof string, enrollment work.ID, csr work.Digest, generation int64, incident work.ID) (int, string) {
 	a.f.t.Helper()
+	body := map[string]any{"fingerprint": "sha256:" + csr.String(), "baseGeneration": generation}
+	if incident != (work.ID{}) {
+		body["quarantineIncidentId"] = incident.String()
+	}
 	status, payload := a.send(session, http.MethodPost, "/api/v1/organizations/"+r2Org+"/enrollments/"+enrollment.String()+"/approve",
-		map[string]any{"fingerprint": "sha256:" + csr.String(), "baseGeneration": generation},
-		map[string]string{"Codename-Step-Up": proof, "Idempotency-Key": rand.Text()})
+		body, map[string]string{"Codename-Step-Up": proof, "Idempotency-Key": rand.Text()})
 	var reply struct {
 		Code  string `json:"code"`
 		Phase string `json:"phase"`
@@ -295,17 +301,26 @@ func (a *r2RESTApprover) approve(session, proof string, enrollment work.ID, csr 
 	if status == http.StatusOK && reply.Phase != "Approved" {
 		a.f.t.Fatalf("approval answered %s", payload)
 	}
+	if status == http.StatusOK {
+		a.approved++
+	}
 	return status, reply.Code
 }
 
-// assertUnapproved finds the enrollment pending, without a decision and without an approval consumed by this human.
-func (a *r2RESTApprover) assertUnapproved(enrollment work.ID) {
+// assertUnapproved finds the enrollment pending for the agent it returns, none for a first enrollment, without a
+// decision or a return approval, and without a proof this human consumed beyond the approvals that succeeded.
+func (a *r2RESTApprover) assertUnapproved(enrollment, agent work.ID) {
 	a.f.t.Helper()
+	var returning *string
+	if agent != (work.ID{}) {
+		returning = new(agent.String())
+	}
 	var untouched bool
-	a.f.query(`SELECT e.phase='Pending' AND e.agent_id IS NULL
+	a.f.query(`SELECT e.phase='Pending' AND e.agent_id IS NOT DISTINCT FROM $3::uuid
     AND NOT EXISTS (SELECT FROM enrollment_decisions d WHERE d.enrollment_id=e.id)
-    AND NOT EXISTS (SELECT FROM mfa_consumptions m JOIN human_sessions s ON s.id=m.session_id WHERE s.user_id=$2)
-FROM enrollments e WHERE e.id=$1`, &untouched, enrollment.String(), a.subject.String())
+    AND NOT EXISTS (SELECT FROM agent_replacement_approvals ap WHERE ap.enrollment_id=e.id)
+    AND (SELECT count(*) FROM mfa_consumptions m JOIN human_sessions s ON s.id=m.session_id WHERE s.user_id=$2)=$4
+FROM enrollments e WHERE e.id=$1`, &untouched, enrollment.String(), a.subject.String(), returning, a.approved)
 	if !untouched {
 		a.f.t.Fatal("a refused approval changed the enrollment or consumed the proof")
 	}
