@@ -11,6 +11,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
@@ -53,12 +54,7 @@ type RouteSpec struct {
 
 // HostClaim joins the global name reservation to a trusted verification of
 // domain control. Management and reserved names have no application route.
-type HostClaim struct {
-	Host         runtime.ApprovedHostname
-	Installation runtime.ID
-	Organization runtime.ID
-	Route        runtime.ID
-}
+type HostClaim = ports.HostClaim
 
 // BackendBinding describes the approved application service at the requested
 // generation. It is resolved from authorized inventory, never from URLs in a request.

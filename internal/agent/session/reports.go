@@ -118,7 +118,7 @@ func (l *live) deferFrame(ctx context.Context, m workcodec.Message) error {
 	case *workcodec.ProtocolProblem:
 		l.writable = false
 		return ErrDiverged
-	case *workcodec.SignedEnvelope:
+	case *workcodec.SignedEnvelope, *agentwire.DataStreamGrant:
 		if len(l.pending) == 32 {
 			return agentwire.ErrFrame
 		}
@@ -140,8 +140,7 @@ func (l *live) observe(ctx context.Context, observation *workcodec.Observation) 
 		return err
 	}
 	frame := workcodec.Clone(observation)
-	l.sequence++
-	frame.Sequence = l.sequence
-	frame.ReportProof = l.reportProof(head.Counter, l.sequence)
+	frame.Sequence = l.sequence.Add(1)
+	frame.ReportProof = l.reportProof(head.Counter, frame.Sequence)
 	return l.sendReport(ctx, frame, frame.ReportProof)
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
@@ -66,15 +67,9 @@ func (c DNSChallenge) Verify(ctx context.Context, observe TXTObserver, now time.
 }
 
 // PendingTXT is scoped to installation, organization and hostname in storage.
-type PendingTXT struct {
-	Value     string
-	ExpiresAt time.Time
-}
+type PendingTXT = ports.PendingTXT
 
-type PendingTXTStore interface {
-	// GetOrIssue atomically retains any still-live token for this key.
-	GetOrIssue(context.Context, HostClaim, PendingTXT, time.Time) (PendingTXT, error)
-}
+type PendingTXTStore = ports.PendingTXTStore
 
 func ChallengeForRoute(ctx context.Context, store PendingTXTStore, spec RouteSpec, now time.Time) (DNSChallenge, error) {
 	if store == nil || now.IsZero() {
@@ -100,12 +95,7 @@ func validTXTToken(value string) bool {
 	})
 }
 
-type HostBindingStore interface {
-	// Lookup returns a zero claim for an unreserved name. Reserve atomically
-	// checks global ownership, binds the route and consumes the supplied token.
-	Lookup(context.Context, runtime.ApprovedHostname) (HostClaim, error)
-	Reserve(context.Context, HostClaim, PendingTXT) error
-}
+type HostBindingStore = ports.HostBindingStore
 
 type ManagedHostProof func(context.Context, RouteSpec) error
 

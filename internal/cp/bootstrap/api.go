@@ -334,7 +334,8 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	}
 	deps := rest.IdentityDependencies(identityService, rest.IdentityBackend(backend), operator, func(ctx context.Context) (AccessState, error) {
 		state, err := backend.Access(ctx)
-		return AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA, LoginRateLimitEnabled: identityService.LoginRateLimitEnabled()}, err
+		return AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA,
+			LoginRateLimitEnabled: identityService.LoginRateLimitEnabled(), DREvidenceConfigured: state.DREvidenceConfigured}, err
 	})
 	deps.ReadOperation = func(ctx context.Context, principal ports.Principal, scope model.ScopeRef, application, operation work.ID) (rest.OperationView, error) {
 		value, detail, err := backend.ReadOperation(ctx, principal, scope, application, operation)
