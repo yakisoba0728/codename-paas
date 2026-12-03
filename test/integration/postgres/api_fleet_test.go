@@ -98,7 +98,15 @@ func (f fleetFixture) run(t *testing.T) {
 	env := org + "/projects/" + ids.project.String() + "/environments/" + ids.environment.String()
 	var cluster, added work.ID
 	t.Run("Plans", func(t *testing.T) {
+		_, err := f.admin.Exec(f.ctx, `DELETE FROM codename.dispatch_organizations WHERE org_id=$1`, f.org.String())
+		require(t, err)
 		cluster, added = f.checkPlans(t, ids, org)
+		var scheduled bool
+		require(t, f.admin.QueryRow(f.ctx, `SELECT EXISTS (SELECT FROM codename.dispatch_organizations WHERE org_id=$1)`,
+			f.org.String()).Scan(&scheduled))
+		if !scheduled {
+			t.Fatal("cluster connection did not schedule the worker inbox")
+		}
 	})
 	t.Run("Inventory", func(t *testing.T) {
 		f.checkInventory(t, ids, cluster, org, env)
