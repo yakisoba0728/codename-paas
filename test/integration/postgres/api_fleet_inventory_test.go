@@ -57,9 +57,14 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 	report.ReportProof = &agentv1.ReportProof{SessionId: newFixtureID(t).String(), AgentId: hello.AgentId,
 		KeyId: "test-key", ReportSequence: 7, SessionChallenge: make([]byte, 32)}
 
+	auditHour := observed.Truncate(time.Hour).Add(-time.Hour)
+	receivedAt := auditHour
 	process := func(t *testing.T, frame []byte, want error) {
 		t.Helper()
 		require(t, gateway.InsertReceipt(f.ctx, f.org, frame))
+		_, err := f.admin.Exec(f.ctx, `UPDATE codename.receipt_inbox SET received_at=$2
+			WHERE org_id=$1 AND processed_at IS NULL`, org, receivedAt)
+		require(t, err)
 		done, err := worker.WithReceipt(f.ctx, scope, func(ctx context.Context, tx ports.TenantTx, raw []byte) error {
 			handled, err := bootstrap.ProcessKubernetesInventoryFrame(ctx, tx, raw)
 			if !handled || !errors.Is(err, want) {
@@ -75,16 +80,22 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 	t.Run("InventoryRejectionAudit", func(t *testing.T) {
 		agent, err := work.ParseID(hello.AgentId)
 		require(t, err)
-		frame := agentwire.InventoryRejectionFrame(runtime.InventoryRejection{Agent: agent, Reason: runtime.InventoryObservationTime})
+		frame := agentwire.InventoryRejectionFrame(runtime.InventoryRejection{
+			Agent: agent, Reason: runtime.InventoryObservationTime, Suppressed: 239,
+		})
 		for range 5 {
 			process(t, frame, errcode.AGENT003)
 		}
+		receivedAt = auditHour.Add(time.Hour)
+		process(t, frame, errcode.AGENT003)
+		receivedAt = auditHour
 		var n int
 		require(t, f.admin.QueryRow(f.ctx, `SELECT count(*) FROM codename.audit_events
-			WHERE org_id=$1 AND action='agent.inventory' AND result='denied'
-			  AND subject_actor=$2 AND safe_fields->>'reason'='observation-time'`, org, hello.AgentId).Scan(&n))
-		if n != 1 {
-			t.Fatalf("aggregated inventory rejection audit count = %d, want 1", n)
+			WHERE org_id=$1 AND action='agent.inventory' AND result='denied' AND subject_actor=$2
+			  AND safe_fields @> '{"reason":"observation-time","source":"gateway","count":240,"suppressed":239}'`,
+			org, hello.AgentId).Scan(&n))
+		if n != 2 {
+			t.Fatalf("aggregated inventory rejection audits across two hours = %d, want 2", n)
 		}
 	})
 	resign := func(t *testing.T, report *agentwire.Observation) {
@@ -104,7 +115,7 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 	var zone string
 	var hasCapacity bool
 	require(t, f.admin.QueryRow(f.ctx, `SELECT generation,observed_at,nodes->0->'Labels'->>'zone', nodes->0 ? 'Allocatable'
-		FROM codename.kubernetes_node_inventory WHERE org_id=$1`, org).Scan(&savedGeneration, &savedTime, &zone, &hasCapacity))
+		FROM codename.kubernetes_node_inventory WHERE org_id=$1 AND target_id=$2`, org, hello.TargetId).Scan(&savedGeneration, &savedTime, &zone, &hasCapacity))
 	if savedGeneration != 7 || !savedTime.Equal(observed) || zone != "east" || hasCapacity {
 		t.Fatalf("stored inventory generation=%d observed_at=%v zone=%s allocatable=%v", savedGeneration, savedTime, zone, hasCapacity)
 	}
@@ -124,7 +135,7 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 	report.ObservedAt = workcodec.Timestamp(observed.Add(-time.Second))
 	resign(t, report)
 	process(t, fleetInventoryFrame(t, serial, report), nil)
-	require(t, f.admin.QueryRow(f.ctx, `SELECT observed_at FROM codename.kubernetes_node_inventory WHERE org_id=$1`, org).Scan(&savedTime))
+	require(t, f.admin.QueryRow(f.ctx, `SELECT observed_at FROM codename.kubernetes_node_inventory WHERE org_id=$1 AND target_id=$2`, org, hello.TargetId).Scan(&savedTime))
 	if !savedTime.Equal(observed) {
 		t.Fatal("late observation replaced the latest snapshot")
 	}
@@ -132,8 +143,10 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 		fresh := workcodec.Clone(report)
 		fresh.ObservedAt = workcodec.Timestamp(observed.Add(time.Second))
 		var otherTarget string
-		require(t, f.admin.QueryRow(f.ctx, `SELECT id::text FROM codename.targets
-			WHERE org_id=$1 AND id::text <> $2 ORDER BY id LIMIT 1`, org, hello.TargetId).Scan(&otherTarget))
+		require(t, f.admin.QueryRow(f.ctx, `SELECT t.id::text FROM codename.targets t
+			WHERE t.org_id=$1 AND t.id::text <> $2 AND NOT EXISTS (
+				SELECT FROM codename.kubernetes_node_inventory i WHERE i.org_id=t.org_id AND i.target_id=t.id
+			) ORDER BY t.id LIMIT 1`, org, hello.TargetId).Scan(&otherTarget))
 		misbound := workcodec.Clone(fresh)
 		misbound.KubernetesInventory.TargetId = otherTarget
 		resign(t, misbound)
@@ -170,15 +183,72 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 		_, err = f.admin.Exec(f.ctx, `UPDATE codename.agents SET revoked_at=NULL WHERE org_id=$1 AND id=$2`, org, hello.AgentId)
 		require(t, err)
 	})
+	t.Run("InventoryAuditSeparatesReasons", func(t *testing.T) {
+		f.checkInventoryAuditReasons(t, org, hello.AgentId)
+	})
+	t.Run("InventoryMalformedFramesAudited", func(t *testing.T) {
+		f.checkMalformedInventoryAudits(t, org, report, serial, process)
+	})
 	_, err = f.admin.Exec(f.ctx, `UPDATE codename.agents SET last_seen_at=now() WHERE org_id=$1 AND id=$2`, org, hello.AgentId)
 	require(t, err)
-	_, err = f.admin.Exec(f.ctx, `UPDATE codename.kubernetes_node_inventory SET observed_at=now()-interval '3 minutes' WHERE org_id=$1`, org)
+	_, err = f.admin.Exec(f.ctx, `UPDATE codename.kubernetes_node_inventory SET observed_at=now()-interval '3 minutes' WHERE org_id=$1 AND target_id=$2`, org, hello.TargetId)
 	require(t, err)
 	result = server.PlacementExplanation{}
 	f.call(t, false, "POST", path, f.human, input, 200, &result)
 	assertInventoryUnverified(t, result)
 	if len(result.Candidates) != 1 || !result.Candidates[0].Eligible {
 		t.Fatal("stale node inventory must be informational")
+	}
+}
+
+func (f fleetFixture) checkInventoryAuditReasons(t *testing.T, org, agent string) {
+	t.Helper()
+	var reasons []string
+	require(t, f.admin.QueryRow(f.ctx, `SELECT array_agg(safe_fields->>'reason' ORDER BY safe_fields->>'reason')
+		FROM codename.audit_events WHERE org_id=$1 AND subject_actor=$2 AND action='agent.inventory'
+		AND safe_fields->>'source'='worker'`, org, agent).Scan(&reasons))
+	want := []string{"worker-certificate", "worker-generation", "worker-signature", "worker-target"}
+	if !slices.Equal(reasons, want) {
+		t.Fatalf("worker inventory audit reasons = %v, want %v", reasons, want)
+	}
+}
+
+func (f fleetFixture) checkMalformedInventoryAudits(t *testing.T, org string, report *agentwire.Observation, serial []byte,
+	process func(*testing.T, []byte, error)) {
+	t.Helper()
+	agent, err := work.ParseID(report.ReportProof.AgentId)
+	require(t, err)
+	noProof := workcodec.Clone(report)
+	noProof.ReportProof = nil
+	for _, frame := range [][]byte{
+		append([]byte{0, 0, 99}, agent[:]...),
+		append([]byte{0, 0, 1}, make([]byte, 16)...),
+		{0, 0, 1, 2},
+		append([]byte{0, 255}, make([]byte, 300)...),
+		{0, 1, 7, 0xff, 0xff},
+		fleetInventoryFrame(t, serial, noProof),
+		agentwire.InventoryRejectionFrame(runtime.InventoryRejection{Agent: agent, Reason: runtime.InventoryWorkerAuthority}),
+	} {
+		process(t, frame, errcode.AGENT003)
+	}
+	var malformed int
+	require(t, f.admin.QueryRow(f.ctx, `SELECT count(*) FROM codename.audit_events
+		WHERE org_id=$1 AND subject_actor IS NULL AND action='agent.inventory'
+		AND safe_fields @> '{"reason":"malformed-frame","source":"worker"}'`, org).Scan(&malformed))
+	if malformed != 7 {
+		t.Fatalf("malformed inventory audit count = %d, want 7", malformed)
+	}
+	unknown := newFixtureID(t)
+	unregistered := workcodec.Clone(report)
+	unregistered.ReportProof.AgentId = unknown.String()
+	process(t, fleetInventoryFrame(t, serial, unregistered), errcode.AGENT003)
+	var recorded bool
+	require(t, f.admin.QueryRow(f.ctx, `SELECT EXISTS (SELECT FROM codename.audit_events
+		WHERE org_id=$1 AND subject_actor=$2 AND action='agent.inventory'
+		AND safe_fields @> '{"reason":"worker-authority","source":"worker","agent_registered":false}')`,
+		org, unknown.String()).Scan(&recorded))
+	if !recorded {
+		t.Fatal("unregistered agent claim was not audited")
 	}
 }
 

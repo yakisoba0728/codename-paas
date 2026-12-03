@@ -90,11 +90,16 @@ VALUES (sqlc.arg(org_id), gen_random_uuid(), sqlc.arg(inbox_id), 'agent.receipt'
 -- name: AuditRejectedInventory :exec
 INSERT INTO audit_events (org_id, public_id, subject_actor, request_id, action, result, safe_fields)
 SELECT inbox.org_id,
-       left(encode(sha256(convert_to(concat('agent.inventory:', a.id, ':',
-            to_char(inbox.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24')), 'UTF8')), 'hex'), 32)::uuid,
-       a.id, inbox.id, 'agent.inventory', 'denied',
-       jsonb_build_object('code', 'E-AGENT-003', 'reason', sqlc.arg(reason)::text)
+       CASE WHEN sqlc.narg(agent_id)::uuid IS NULL THEN inbox.id ELSE
+         left(encode(sha256(convert_to(concat('agent.inventory:', sqlc.narg(agent_id)::uuid, ':',
+              sqlc.arg(source)::text, ':', sqlc.arg(reason)::text, ':',
+              to_char(inbox.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24')), 'UTF8')), 'hex'), 32)::uuid
+       END,
+       sqlc.narg(agent_id)::uuid, inbox.id, 'agent.inventory', 'denied',
+       jsonb_build_object('code', 'E-AGENT-003', 'reason', sqlc.arg(reason)::text,
+         'source', sqlc.arg(source)::text, 'count', 1 + sqlc.arg(suppressed)::bigint,
+         'suppressed', sqlc.arg(suppressed)::bigint,
+         'agent_registered', EXISTS (SELECT FROM agents a WHERE a.org_id = inbox.org_id AND a.id = sqlc.narg(agent_id)::uuid))
 FROM receipt_inbox inbox
-JOIN agents a ON a.org_id = inbox.org_id AND a.id = sqlc.arg(agent_id)
 WHERE inbox.org_id = sqlc.arg(org_id) AND inbox.id = sqlc.arg(inbox_id)
 ON CONFLICT DO NOTHING;

@@ -131,3 +131,9 @@ SELECT EXISTS (
 -- name: SpecApplicationHasReleaseWork :one
 SELECT EXISTS (SELECT FROM operations o
     WHERE o.org_id=$1 AND o.subject_id=$2 AND o.release_id IS NOT NULL AND o.finished_at IS NULL) AS active;
+-- name: ReadSpecPlacementGroupRuntime :one
+SELECT g.runtime::text
+FROM placement_groups g
+JOIN placement_group_grants grant_scope ON grant_scope.org_id = g.org_id AND grant_scope.group_id = g.id
+WHERE g.org_id = sqlc.arg(org_id) AND g.id = sqlc.arg(group_id)
+    AND grant_scope.project_id = sqlc.arg(project_id) AND grant_scope.environment_id = sqlc.arg(environment_id);

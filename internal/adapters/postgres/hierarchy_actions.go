@@ -233,6 +233,12 @@ func reviewApplicationChange(ctx context.Context, tx *tenantTx, action model.Act
 	if err != nil {
 		return unknownOperation(err)
 	}
+	if placement.GRuntime == "kubernetes" {
+		if err := tx.reviewStoredKubernetesPlacement(ctx, row.Spec, placement.Name, placement.GroupID.Bytes,
+			placement.ServerPin.Valid); err != nil {
+			return err
+		}
+	}
 	fingerprint.PlacementGeneration = work.Generation(unsignedCounter(placement.Generation))
 	fingerprint.Replicas = placement.DesiredReplicas
 	if input.Replicas == 0 && placement.DesiredReplicas > 0 {

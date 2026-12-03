@@ -1348,24 +1348,24 @@ func (e PlacementGroupDeclarationKind) Valid() bool {
 	}
 }
 
-// Defines values for PlacementSlotAction.
+// Defines values for PlacementSlotExplanationAction.
 const (
-	PlacementSlotActionCreate  PlacementSlotAction = "create"
-	PlacementSlotActionKeep    PlacementSlotAction = "keep"
-	PlacementSlotActionMove    PlacementSlotAction = "move"
-	PlacementSlotActionReplace PlacementSlotAction = "replace"
+	PlacementSlotExplanationActionCreate  PlacementSlotExplanationAction = "create"
+	PlacementSlotExplanationActionKeep    PlacementSlotExplanationAction = "keep"
+	PlacementSlotExplanationActionMove    PlacementSlotExplanationAction = "move"
+	PlacementSlotExplanationActionReplace PlacementSlotExplanationAction = "replace"
 )
 
-// Valid indicates whether the value is a known member of the PlacementSlotAction enum.
-func (e PlacementSlotAction) Valid() bool {
+// Valid indicates whether the value is a known member of the PlacementSlotExplanationAction enum.
+func (e PlacementSlotExplanationAction) Valid() bool {
 	switch e {
-	case PlacementSlotActionCreate:
+	case PlacementSlotExplanationActionCreate:
 		return true
-	case PlacementSlotActionKeep:
+	case PlacementSlotExplanationActionKeep:
 		return true
-	case PlacementSlotActionMove:
+	case PlacementSlotExplanationActionMove:
 		return true
-	case PlacementSlotActionReplace:
+	case PlacementSlotExplanationActionReplace:
 		return true
 	default:
 		return false
@@ -4128,22 +4128,23 @@ type Placement struct {
 type PlacementCandidate struct {
 	Eligible bool `json:"eligible"`
 
-	// Reasons capacity-unverified는 정보성 사유이며 배치 적격 여부에 영향을 주지 않는다.
-	Reasons     []string          `json:"reasons"`
+	// Reasons 후보의 포함·탈락 사유와 정보 사유. capacity-unverified는 자원 여유 미확인 표시이며 탈락이나 적용 차단을 뜻하지 않는다.
+	Reasons []string `json:"reasons"`
+
+	// Reservation 서비스의 요청 자원.
 	Reservation *ResourceQuantity `json:"reservation,omitempty"`
 	TargetRef   UID               `json:"targetRef"`
 }
 
 // PlacementDelegation defines model for PlacementDelegation.
 type PlacementDelegation struct {
-	Constraints struct {
-		NodeSelector *map[string]string `json:"nodeSelector,omitempty"`
-	} `json:"constraints"`
+	// Constraints Pod nodeSelector로 렌더한 필수 라벨의 키·값.
+	Constraints map[string]string `json:"constraints"`
 
-	// EligibleNodeCount 최근 관측에서 준비 상태와 라벨 제약을 만족한 노드 수.
+	// EligibleNodeCount 렌더한 제약을 만족하는 관측 노드 수. 필수 라벨이 같고 Ready이며 스케줄 가능하고 NoSchedule·NoExecute taint가 없는 노드다(알파는 toleration을 렌더하지 않는다).
 	EligibleNodeCount int `json:"eligibleNodeCount"`
 
-	// Nodes 유효한 노드 관측에서 계산한 노드별 판정.
+	// Nodes 그룹 클러스터의 유효한 최근 노드 관측에서 계산한 노드별 판정. 이름순이고 관측이 없으면 생략한다.
 	Nodes *[]PlacementNodeDecision `json:"nodes,omitempty"`
 }
 
@@ -4160,14 +4161,16 @@ type PlacementExplain struct {
 // PlacementExplanation defines model for PlacementExplanation.
 type PlacementExplanation struct {
 	// Available 적격 슬롯 수. K는 렌더한 제약을 만족하는 관측 노드 수로, delegation.eligibleNodeCount와 같다.
-	Available         int                          `json:"available"`
+	Available int `json:"available"`
+
+	// BasisGeneration 배치 판정에 사용한 근거 세대.
 	BasisGeneration   Generation                   `json:"basisGeneration"`
 	Candidates        []PlacementCandidate         `json:"candidates"`
 	Decision          PlacementExplanationDecision `json:"decision"`
 	Delegation        *PlacementDelegation         `json:"delegation,omitempty"`
 	Desired           int                          `json:"desired"`
 	Runtime           PlacementExplanationRuntime  `json:"runtime"`
-	Slots             *[]PlacementSlot             `json:"slots,omitempty"`
+	Slots             *[]PlacementSlotExplanation  `json:"slots,omitempty"`
 	UnsupportedReason *string                      `json:"unsupportedReason,omitempty"`
 }
 
@@ -4231,23 +4234,31 @@ type PlacementGroupStatus struct {
 
 // PlacementNodeDecision defines model for PlacementNodeDecision.
 type PlacementNodeDecision struct {
-	Eligible  bool     `json:"eligible"`
-	Name      Hostname `json:"name"`
-	Reasons   []string `json:"reasons"`
-	TargetRef UID      `json:"targetRef"`
+	Eligible bool     `json:"eligible"`
+	Name     Hostname `json:"name"`
+
+	// Reasons labels-mismatch·node-not-ready·node-unschedulable·untolerated-taint·inventory-limit·cluster-target-ineligible
+	Reasons []string `json:"reasons"`
+
+	// TargetRef 노드가 속한 클러스터 대상
+	TargetRef UID `json:"targetRef"`
 }
 
-// PlacementSlot defines model for PlacementSlot.
-type PlacementSlot struct {
-	Action        PlacementSlotAction `json:"action"`
-	FromTargetRef *UID                `json:"fromTargetRef,omitempty"`
-	Order         int                 `json:"order"`
-	Slot          int                 `json:"slot"`
-	TargetRef     UID                 `json:"targetRef"`
+// PlacementSlotExplanation defines model for PlacementSlotExplanation.
+type PlacementSlotExplanation struct {
+	Action PlacementSlotExplanationAction `json:"action"`
+
+	// FromTargetRef move의 기존 대상.
+	FromTargetRef *UID `json:"fromTargetRef,omitempty"`
+
+	// Order 적용 효과의 순서. keep은 적용 단계가 없어 0이다.
+	Order     int `json:"order"`
+	Slot      int `json:"slot"`
+	TargetRef UID `json:"targetRef"`
 }
 
-// PlacementSlotAction defines model for PlacementSlot.Action.
-type PlacementSlotAction string
+// PlacementSlotExplanationAction defines model for PlacementSlotExplanation.Action.
+type PlacementSlotExplanationAction string
 
 // PlanDifference defines model for PlanDifference.
 type PlanDifference struct {

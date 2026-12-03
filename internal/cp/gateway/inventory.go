@@ -37,7 +37,7 @@ func (g *Gateway) inventory(ctx context.Context, s stream, l live, report *agent
 		if errors.Is(err, agentwire.ErrInventoryTime) {
 			reason = runtime.InventoryObservationTime
 		}
-		return g.rejectInventory(ctx, l.peer, scope, reason, now)
+		return g.rejectInventory(ctx, l.peer, scope, l.inventory, reason, now)
 	}
 	encoded, err := agentwire.Encode(report)
 	if err != nil {
@@ -45,7 +45,7 @@ func (g *Gateway) inventory(ctx context.Context, s stream, l live, report *agent
 	}
 	frame, err := agentwire.InventoryInboxFrame(s.transport.cert.SerialNumber.Bytes(), encoded)
 	if err != nil {
-		return g.rejectInventory(ctx, l.peer, scope, runtime.InventoryInboxLimit, now)
+		return g.rejectInventory(ctx, l.peer, scope, l.inventory, runtime.InventoryInboxLimit, now)
 	}
 	if err := g.check(ctx, l.peer, scope.Session); err != nil {
 		return err
@@ -56,8 +56,9 @@ func (g *Gateway) inventory(ctx context.Context, s stream, l live, report *agent
 	return nil
 }
 
-func (g *Gateway) rejectInventory(ctx context.Context, peer Peer, scope Scope, reason runtime.InventoryRejectionReason, now time.Time) error {
-	if !g.inventoryLimits.audit(scope, now) {
+func (g *Gateway) rejectInventory(ctx context.Context, peer Peer, scope Scope, session *inventorySession, reason runtime.InventoryRejectionReason, now time.Time) error {
+	admitted, suppressed := g.inventoryLimits.audit(scope, session, reason, now)
+	if !admitted {
 		return nil
 	}
 	if err := g.check(ctx, peer, scope.Session); err != nil {
@@ -67,8 +68,9 @@ func (g *Gateway) rejectInventory(ctx context.Context, peer Peer, scope Scope, r
 	if err != nil || agent == (work.ID{}) {
 		return agentwire.Denied()
 	}
-	frame := agentwire.InventoryRejectionFrame(runtime.InventoryRejection{Agent: agent, Reason: reason})
+	frame := agentwire.InventoryRejectionFrame(runtime.InventoryRejection{Agent: agent, Reason: reason, Suppressed: suppressed})
 	err = g.Inbox.Insert(ctx, scope, frame)
-	slog.WarnContext(ctx, "Kubernetes inventory rejected", "agent_id", scope.Agent, "reason", reason.String(), "audit_enqueue_error", err)
+	slog.WarnContext(ctx, "Kubernetes inventory rejected", "agent_id", scope.Agent, "reason", reason.String(),
+		"suppressed_reports", suppressed, "audit_enqueue_error", err)
 	return nil
 }

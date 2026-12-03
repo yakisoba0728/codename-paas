@@ -204,8 +204,11 @@ func (q *Queries) ReadHierarchyPlanApplication(ctx context.Context, arg ReadHier
 }
 
 const readHierarchyScalePlacement = `-- name: ReadHierarchyScalePlacement :one
-SELECT name::text AS name, generation::bigint AS generation, desired_replicas
-FROM placements WHERE org_id = $1 AND application_id = $2 AND id = $3
+SELECT p.name::text AS name, p.generation::bigint AS generation, p.desired_replicas, p.group_id,
+    p.server_pin, g.runtime::text
+FROM placements p
+JOIN placement_groups g ON g.org_id = p.org_id AND g.id = p.group_id
+WHERE p.org_id = $1 AND p.application_id = $2 AND p.id = $3
 `
 
 type ReadHierarchyScalePlacementParams struct {
@@ -218,12 +221,22 @@ type ReadHierarchyScalePlacementRow struct {
 	Name            string
 	Generation      int64
 	DesiredReplicas int32
+	GroupID         pgtype.UUID
+	ServerPin       pgtype.UUID
+	GRuntime        string
 }
 
 func (q *Queries) ReadHierarchyScalePlacement(ctx context.Context, arg ReadHierarchyScalePlacementParams) (ReadHierarchyScalePlacementRow, error) {
 	row := q.db.QueryRow(ctx, readHierarchyScalePlacement, arg.OrgID, arg.AppID, arg.PlacementID)
 	var i ReadHierarchyScalePlacementRow
-	err := row.Scan(&i.Name, &i.Generation, &i.DesiredReplicas)
+	err := row.Scan(
+		&i.Name,
+		&i.Generation,
+		&i.DesiredReplicas,
+		&i.GroupID,
+		&i.ServerPin,
+		&i.GRuntime,
+	)
 	return i, err
 }
 

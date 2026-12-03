@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/inventory"
@@ -81,7 +82,9 @@ func (tx *tenantTx) explainFleetPlacement(ctx context.Context, query ports.Place
 			result.Decision, result.UnsupportedReason = "unsupported", "unsupported-cluster-constraints"
 			break
 		}
-		explainKubernetesNodes(&result, query.Labels, nodes)
+		if err := explainKubernetesNodes(&result, query.Labels, nodes); err != nil {
+			return result, err
+		}
 		result.Available = result.EligibleNodeCount
 	default:
 		result.Decision, result.UnsupportedReason = "unsupported", "unsupported-runtime"
@@ -133,11 +136,17 @@ func explainDockerSlots(replicas int, candidates []ports.FleetPlacementCandidate
 		slots[i] = next
 	}
 	result := make([]ports.FleetPlacementSlot, 0, replicas)
+	order := 0
 	for _, slot := range slots {
-		if slot.Action != "" {
-			slot.Order = len(result) + 1
-			result = append(result, slot)
+		switch slot.Action {
+		case "":
+			continue
+		case "keep":
+		default:
+			order++
+			slot.Order = order
 		}
+		result = append(result, slot)
 	}
 	return result, available
 }
@@ -237,13 +246,16 @@ func (tx *tenantTx) readKubernetesNodes(ctx context.Context, group work.ID) (map
 	return byTarget, nil
 }
 
-func explainKubernetesNodes(result *ports.FleetPlacementExplanation, labels map[string]string, byTarget map[work.ID][]runtime.KubernetesNode) {
+func explainKubernetesNodes(result *ports.FleetPlacementExplanation, labels map[string]string, byTarget map[work.ID][]runtime.KubernetesNode) error {
 	for i := range result.Candidates {
 		candidate := &result.Candidates[i]
 		nodes, ok := byTarget[candidate.Target]
 		if !ok {
 			candidate.Reasons = append(candidate.Reasons, "node-inventory-unverified")
 			continue
+		}
+		if len(nodes) > runtime.KubernetesInventoryMaxNodes-len(result.Nodes) {
+			return errcode.RUN002
 		}
 		if result.Nodes == nil {
 			result.Nodes = make([]ports.FleetPlacementNode, 0, len(nodes))
@@ -256,6 +268,13 @@ func explainKubernetesNodes(result *ports.FleetPlacementExplanation, labels map[
 			}
 		}
 	}
+	slices.SortFunc(result.Nodes, func(a, b ports.FleetPlacementNode) int {
+		if cmp := strings.Compare(a.Name, b.Name); cmp != 0 {
+			return cmp
+		}
+		return slices.Compare(a.Target[:], b.Target[:])
+	})
+	return nil
 }
 
 func explainKubernetesNode(candidate ports.FleetPlacementCandidate, node runtime.KubernetesNode,

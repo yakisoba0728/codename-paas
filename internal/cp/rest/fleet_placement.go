@@ -54,14 +54,18 @@ func fleetPlacementResponse(body *server.PlacementExplain, explanation ports.Fle
 	}
 	switch explanation.Decision {
 	case "decided":
-		slots := make([]server.PlacementSlot, 0, len(explanation.Slots))
+		slots := make([]server.PlacementSlotExplanation, 0, len(explanation.Slots))
 		for _, row := range explanation.Slots {
-			slots = append(slots, server.PlacementSlot{Slot: row.Slot, Order: row.Order, TargetRef: server.UID(row.Target),
-				Action: server.PlacementSlotAction(row.Action), FromTargetRef: optionalUID(row.From)})
+			slot := server.PlacementSlotExplanation{Slot: row.Slot, Order: row.Order, TargetRef: server.UID(row.Target),
+				Action: server.PlacementSlotExplanationAction(row.Action)}
+			if row.Action == "move" {
+				slot.FromTargetRef = optionalUID(row.From)
+			}
+			slots = append(slots, slot)
 		}
 		result.Slots = &slots
 	case "delegated":
-		result.Delegation = &server.PlacementDelegation{EligibleNodeCount: explanation.EligibleNodeCount}
+		result.Delegation = &server.PlacementDelegation{Constraints: map[string]string{}, EligibleNodeCount: explanation.EligibleNodeCount}
 		if explanation.Nodes != nil {
 			nodes := make([]server.PlacementNodeDecision, 0, len(explanation.Nodes))
 			for _, node := range explanation.Nodes {
@@ -70,8 +74,8 @@ func fleetPlacementResponse(body *server.PlacementExplain, explanation ports.Fle
 			}
 			result.Delegation.Nodes = &nodes
 		}
-		if body.Scheduling != nil {
-			result.Delegation.Constraints.NodeSelector = body.Scheduling.Require
+		if body.Scheduling != nil && body.Scheduling.Require != nil {
+			result.Delegation.Constraints = *body.Scheduling.Require
 		}
 	case "unsupported":
 		result.UnsupportedReason = new(explanation.UnsupportedReason)

@@ -162,6 +162,7 @@ type live struct {
 	hello      *agentwire.Hello
 	checkpoint *agentwire.HelloResult
 	mode       agentwire.ObservationMode
+	inventory  *inventorySession
 }
 
 func (l live) scope() Scope {
@@ -203,6 +204,7 @@ func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
 	frames, stopped := receive(ctx, s)
 	defer func() { cancel(); _ = s.transport.stopRead(); <-stopped }()
 	var state relayState
+	l.inventory = &state.inventory
 	defer g.flushInventoryDrops(ctx, l, &state.inventory)
 	for {
 		select {

@@ -2,6 +2,7 @@ package agentwire
 
 import (
 	"crypto/ed25519"
+	"encoding/binary"
 	"errors"
 	"math"
 	"slices"
@@ -46,17 +47,23 @@ func InventoryInboxFrame(serial, report []byte) ([]byte, error) {
 // InventoryRejectionFrame carries authenticated gateway metadata without the rejected report.
 func InventoryRejectionFrame(rejection runtime.InventoryRejection) []byte {
 	frame := []byte{0, 0, byte(rejection.Reason)}
-	return append(frame, rejection.Agent[:]...)
+	frame = append(frame, rejection.Agent[:]...)
+	return binary.BigEndian.AppendUint32(frame, rejection.Suppressed)
 }
 
 func ReadInventoryRejectionFrame(frame []byte) (runtime.InventoryRejection, bool) {
 	var rejection runtime.InventoryRejection
-	if len(frame) != len(rejection.Agent)+3 || frame[0] != 0 || frame[1] != 0 {
+	end := len(rejection.Agent) + 3
+	if (len(frame) != end && len(frame) != end+4) || frame[0] != 0 || frame[1] != 0 {
 		return rejection, false
 	}
-	rejection.Agent = work.ID(frame[3:])
+	rejection.Agent = work.ID(frame[3:end])
 	rejection.Reason = runtime.InventoryRejectionReason(frame[2])
-	return rejection, rejection.Agent != (work.ID{}) && rejection.Reason.String() != ""
+	rejection.Gateway = true
+	if len(frame) != end {
+		rejection.Suppressed = binary.BigEndian.Uint32(frame[end:])
+	}
+	return rejection, rejection.Agent != (work.ID{}) && rejection.Reason.GatewayAllowed()
 }
 
 var ErrInventoryTime = errors.New("inventory observation outside freshness window")

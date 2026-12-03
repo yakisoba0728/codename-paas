@@ -103,7 +103,7 @@ func (q *Queries) InsertAcceptedReleasePlacements(ctx context.Context, arg Inser
 }
 
 const lockDeployApplication = `-- name: LockDeployApplication :one
-SELECT generation::bigint, spec_digest::bytea
+SELECT generation::bigint, spec_digest::bytea, spec
 FROM applications
 WHERE org_id = $1 AND project_id = $2 AND environment_id = $3 AND id = $4 AND archived_at IS NULL
 FOR UPDATE
@@ -119,6 +119,7 @@ type LockDeployApplicationParams struct {
 type LockDeployApplicationRow struct {
 	Generation int64
 	SpecDigest []byte
+	Spec       []byte
 }
 
 func (q *Queries) LockDeployApplication(ctx context.Context, arg LockDeployApplicationParams) (LockDeployApplicationRow, error) {
@@ -129,7 +130,7 @@ func (q *Queries) LockDeployApplication(ctx context.Context, arg LockDeployAppli
 		arg.ID,
 	)
 	var i LockDeployApplicationRow
-	err := row.Scan(&i.Generation, &i.SpecDigest)
+	err := row.Scan(&i.Generation, &i.SpecDigest, &i.Spec)
 	return i, err
 }
 
@@ -312,6 +313,43 @@ func (q *Queries) ReadDeployTargetVersions(ctx context.Context, arg ReadDeployTa
 			&i.AEnrollmentGeneration,
 			&i.ATrustGeneration,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const readKubernetesPlanPlacements = `-- name: ReadKubernetesPlanPlacements :many
+SELECT id, name::text AS name
+FROM placements
+WHERE org_id = $1 AND application_id = $2 AND id = ANY($3::uuid[])
+`
+
+type ReadKubernetesPlanPlacementsParams struct {
+	OrgID         pgtype.UUID
+	ApplicationID pgtype.UUID
+	Ids           []pgtype.UUID
+}
+
+type ReadKubernetesPlanPlacementsRow struct {
+	ID   pgtype.UUID
+	Name string
+}
+
+func (q *Queries) ReadKubernetesPlanPlacements(ctx context.Context, arg ReadKubernetesPlanPlacementsParams) ([]ReadKubernetesPlanPlacementsRow, error) {
+	rows, err := q.db.Query(ctx, readKubernetesPlanPlacements, arg.OrgID, arg.ApplicationID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadKubernetesPlanPlacementsRow
+	for rows.Next() {
+		var i ReadKubernetesPlanPlacementsRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -1,5 +1,5 @@
 -- name: LockDeployApplication :one
-SELECT generation::bigint, spec_digest::bytea
+SELECT generation::bigint, spec_digest::bytea, spec
 FROM applications
 WHERE org_id = $1 AND project_id = $2 AND environment_id = $3 AND id = $4 AND archived_at IS NULL
 FOR UPDATE;
@@ -35,6 +35,11 @@ LEFT JOIN release_placement_states ps ON ps.org_id = p.org_id AND ps.placement_i
 WHERE p.org_id = $1 AND p.application_id = $2 AND p.archived_at IS NULL AND s.archived_at IS NULL
     AND (cardinality(sqlc.arg(ids)::uuid[]) = 0 OR p.id = ANY(sqlc.arg(ids)))
 ORDER BY p.id LIMIT 101;
+
+-- name: ReadKubernetesPlanPlacements :many
+SELECT id, name::text AS name
+FROM placements
+WHERE org_id = $1 AND application_id = $2 AND id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: ReadDeployTargetVersions :many
 SELECT m.group_id, t.id, t.generation::bigint, t.capabilities, a.id AS agent_id,
