@@ -135,9 +135,9 @@ func emit(out *bytes.Buffer, op operation, types map[string]ast.Expr) error {
 }
 
 func emitBinding(out *bytes.Buffer, op operation, call *ast.FuncType, types map[string]ast.Expr, method string) error {
-	// Direct mutations bind only when a human session suffices; fresh-MFA flows need the human approval channel.
+	// The CLI composes login and reauthentication separately.
 	plan := strings.HasSuffix(op.Path, "/plan")
-	if op.Method != "GET" && op.Risk != "read" && !plan && op.Policy != "human-mfa" {
+	if op.Method != "GET" && op.Risk != "read" && !plan && op.Policy != "human-mfa" && op.Policy != "human-fresh-mfa" && op.ID != "logout" {
 		return nil
 	}
 	if op.ID == "planSecretSet" {
@@ -201,10 +201,13 @@ func queryFlags(name string, types map[string]ast.Expr) (string, bool, error) {
 		wire, _, _ := strings.Cut(tag.Get("form"), ",")
 		if wire == "" {
 			header, _, _ := strings.Cut(tag.Get("json"), ",")
-			if header != "Accept-Language" && header != "Idempotency-Key" {
+			if header != "Accept-Language" && header != "Idempotency-Key" && header != "Codename-Step-Up" && header != "If-Match" {
 				return "", false, fmt.Errorf("unsupported header %s", header)
 			}
 			idempotent = idempotent || header == "Idempotency-Key"
+			if header == "Codename-Step-Up" || header == "If-Match" {
+				fmt.Fprintf(&flags, "{%q, %q, %q},", strings.ToLower(header), header, "header")
+			}
 			continue
 		}
 		kind := scalar(field.Type.(*ast.StarExpr).X.(*ast.Ident).Name, types)

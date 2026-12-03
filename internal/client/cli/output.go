@@ -230,7 +230,7 @@ func media(value string) string {
 
 type protector []string
 
-var credentialText = regexp.MustCompile(`(?i)\b(?:cdn_(?:ai|cf|ci|en|et|pat|st|ses)_|tskey-|ghp_|github_pat_)[a-z0-9_-]+`)
+var credentialText = regexp.MustCompile(`(?i)\b(?:cdn_(?:ai|cf|ci|en|et|pat|st|session)_|tskey-|ghp_|github_pat_)[a-z0-9_-]+`)
 var credentialFields = map[string]bool{
 	"token": true, "accesstoken": true, "refreshtoken": true, "sessiontoken": true,
 	"challengetoken": true, "password": true, "recoverycodes": true, "proof": true,
@@ -275,7 +275,7 @@ func (s *session) show(data []byte, guard protector) error {
 		return issue(errcode.PLATFORM001, "response", "")
 	}
 	if obj, ok := value.(map[string]any); ok && obj["publicExposure"] == true {
-		_, _ = fmt.Fprintln(s.Stderr, s.message("Warning: the management endpoint is publicly exposed.", "경고: 관리 엔드포인트가 공개되어 있습니다."))
+		s.warnPublic()
 	}
 	return s.writeValue(value, guard)
 }
@@ -291,7 +291,9 @@ func (s *session) writeValue(value any, guard protector) error {
 	case "yaml":
 		var document yaml.Node
 		if err = yaml.Unmarshal(data, &document); err == nil {
+			blockYAML(&document)
 			encoder := yaml.NewEncoder(s.Stdout)
+			encoder.SetIndent(2)
 			err = errors.Join(encoder.Encode(&document), encoder.Close())
 		}
 	default:
@@ -374,5 +376,16 @@ func cell(value any) string {
 	default:
 		data, _ := json.Marshal(value)
 		return (redact.Redactor{}).Text(string(data), 4096)
+	}
+}
+
+func (s *session) warnPublic() {
+	_, _ = fmt.Fprintln(s.Stderr, s.message("Warning: the management endpoint is publicly exposed.", "경고: 관리 엔드포인트가 공개되어 있습니다."))
+}
+
+func blockYAML(node *yaml.Node) {
+	node.Style &^= yaml.FlowStyle | yaml.DoubleQuotedStyle
+	for _, child := range node.Content {
+		blockYAML(child)
 	}
 }

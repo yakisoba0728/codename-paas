@@ -10,13 +10,68 @@ import (
 
 var operations = []operation{
 	{Operation: Operation{ID: "applyChangePlan", Command: "plan apply", Aliases: []string(nil), Transport: "", ExcludedReason: ""}},
-	{Operation: Operation{ID: "approveApproval", Command: "approval approve", Aliases: []string(nil), Transport: "", ExcludedReason: ""}},
-	{Operation: Operation{ID: "approveApprovalBatch", Command: "approval approve-batch", Aliases: []string(nil), Transport: "", ExcludedReason: ""}},
-	{Operation: Operation{ID: "approveEnrollment", Command: "enrollment approve", Aliases: []string(nil), Transport: "", ExcludedReason: ""}},
+	{Operation: Operation{ID: "approveApproval", Command: "approval approve", Aliases: []string(nil), Transport: "", ExcludedReason: ""}, paths: []string{"org-id", "approval-id"}, query: []queryFlag{{"if-match", "If-Match", "header"}, {"codename-step-up", "Codename-Step-Up", "header"}}, body: true, plan: false, idempotent: true,
+		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
+			params, err := decode[client.ApproveApprovalParams](input.params)
+			if err != nil {
+				return reply{}, err
+			}
+			response, err := api.ApproveApprovalWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			if err != nil {
+				return reply{}, err
+			}
+			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
+		}},
+	{Operation: Operation{ID: "approveApprovalBatch", Command: "approval approve-batch", Aliases: []string(nil), Transport: "", ExcludedReason: ""}, paths: []string(nil), query: []queryFlag{{"codename-step-up", "Codename-Step-Up", "header"}}, body: true, plan: false, idempotent: true,
+		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
+			params, err := decode[client.ApproveApprovalBatchParams](input.params)
+			if err != nil {
+				return reply{}, err
+			}
+			response, err := api.ApproveApprovalBatchWithBody(ctx, &params, "application/json", bytes.NewReader(input.body))
+			if err != nil {
+				return reply{}, err
+			}
+			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
+		}},
+	{Operation: Operation{ID: "approveEnrollment", Command: "enrollment approve", Aliases: []string(nil), Transport: "", ExcludedReason: ""}, paths: []string{"org-id", "enrollment-id"}, query: []queryFlag{{"codename-step-up", "Codename-Step-Up", "header"}}, body: true, plan: false, idempotent: true,
+		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
+			params, err := decode[client.ApproveEnrollmentParams](input.params)
+			if err != nil {
+				return reply{}, err
+			}
+			response, err := api.ApproveEnrollmentWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			if err != nil {
+				return reply{}, err
+			}
+			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
+		}},
 	{Operation: Operation{ID: "bootstrapBegin", Command: "codename-server init", Aliases: []string(nil), Transport: "unix", ExcludedReason: ""}},
 	{Operation: Operation{ID: "bootstrapComplete", Command: "codename-server init", Aliases: []string(nil), Transport: "unix", ExcludedReason: ""}},
-	{Operation: Operation{ID: "createToken", Command: "token create", Aliases: []string(nil), Transport: "", ExcludedReason: ""}},
-	{Operation: Operation{ID: "denyApproval", Command: "approval deny", Aliases: []string(nil), Transport: "", ExcludedReason: ""}},
+	{Operation: Operation{ID: "createToken", Command: "token create", Aliases: []string(nil), Transport: "", ExcludedReason: ""}, paths: []string{"org-id"}, query: []queryFlag{{"codename-step-up", "Codename-Step-Up", "header"}}, body: true, plan: false, idempotent: true,
+		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
+			params, err := decode[client.CreateTokenParams](input.params)
+			if err != nil {
+				return reply{}, err
+			}
+			response, err := api.CreateTokenWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			if err != nil {
+				return reply{}, err
+			}
+			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
+		}},
+	{Operation: Operation{ID: "denyApproval", Command: "approval deny", Aliases: []string(nil), Transport: "", ExcludedReason: ""}, paths: []string{"org-id", "approval-id"}, query: []queryFlag{{"if-match", "If-Match", "header"}, {"codename-step-up", "Codename-Step-Up", "header"}}, body: true, plan: false, idempotent: true,
+		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
+			params, err := decode[client.DenyApprovalParams](input.params)
+			if err != nil {
+				return reply{}, err
+			}
+			response, err := api.DenyApprovalWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			if err != nil {
+				return reply{}, err
+			}
+			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
+		}},
 	{Operation: Operation{ID: "diffSpec", Command: "spec diff", Aliases: []string(nil), Transport: "", ExcludedReason: ""}, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: true, plan: false, idempotent: false,
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.DiffSpecParams](input.params)
@@ -41,7 +96,18 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "enableAI", Command: "ai enable", Aliases: []string(nil), Transport: "", ExcludedReason: ""}},
+	{Operation: Operation{ID: "enableAI", Command: "ai enable", Aliases: []string(nil), Transport: "", ExcludedReason: ""}, paths: []string{"org-id"}, query: []queryFlag{{"codename-step-up", "Codename-Step-Up", "header"}}, body: true, plan: false, idempotent: true,
+		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
+			params, err := decode[client.EnableAIParams](input.params)
+			if err != nil {
+				return reply{}, err
+			}
+			response, err := api.EnableAIWithBody(ctx, input.ids[0], &params, "application/json", bytes.NewReader(input.body))
+			if err != nil {
+				return reply{}, err
+			}
+			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
+		}},
 	{Operation: Operation{ID: "explainPlacement", Command: "placement explain", Aliases: []string(nil), Transport: "", ExcludedReason: ""}, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: true, plan: false, idempotent: false,
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ExplainPlacementParams](input.params)
@@ -453,7 +519,18 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "issueTailnetJoin", Command: "server add --network tailscale", Aliases: []string(nil), Transport: "", ExcludedReason: ""}},
+	{Operation: Operation{ID: "issueTailnetJoin", Command: "server add --network tailscale", Aliases: []string(nil), Transport: "", ExcludedReason: ""}, paths: []string{"org-id", "server-id"}, query: []queryFlag{{"codename-step-up", "Codename-Step-Up", "header"}}, body: true, plan: false, idempotent: true,
+		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
+			params, err := decode[client.IssueTailnetJoinParams](input.params)
+			if err != nil {
+				return reply{}, err
+			}
+			response, err := api.IssueTailnetJoinWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			if err != nil {
+				return reply{}, err
+			}
+			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
+		}},
 	{Operation: Operation{ID: "listAgent", Command: "agent list", Aliases: []string(nil), Transport: "", ExcludedReason: ""}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"target-ref", "targetRef", "uid"}}, body: false, plan: false, idempotent: false,
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListAgentParams](input.params)
@@ -826,7 +903,18 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "logout", Command: "auth logout", Aliases: []string(nil), Transport: "", ExcludedReason: ""}},
+	{Operation: Operation{ID: "logout", Command: "auth logout", Aliases: []string(nil), Transport: "", ExcludedReason: ""}, paths: []string(nil), query: []queryFlag{}, body: true, plan: false, idempotent: false,
+		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
+			params, err := decode[client.LogoutParams](input.params)
+			if err != nil {
+				return reply{}, err
+			}
+			response, err := api.LogoutWithBody(ctx, &params, "application/json", bytes.NewReader(input.body))
+			if err != nil {
+				return reply{}, err
+			}
+			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
+		}},
 	{Operation: Operation{ID: "planAppDelete", Command: "app delete", Aliases: []string(nil), Transport: "", ExcludedReason: ""}, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{}, body: true, plan: true, idempotent: true,
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanAppDeleteParams](input.params)
@@ -1250,7 +1338,18 @@ var operations = []operation{
 		}},
 	{Operation: Operation{ID: "reauthenticate", Command: "auth reauth", Aliases: []string(nil), Transport: "", ExcludedReason: ""}},
 	{Operation: Operation{ID: "receiveGitHubWebhook", Command: "", Aliases: []string(nil), Transport: "", ExcludedReason: "외부 공급자가 전송하는 서명 웹훅"}},
-	{Operation: Operation{ID: "revokeToken", Command: "token revoke", Aliases: []string(nil), Transport: "", ExcludedReason: ""}},
+	{Operation: Operation{ID: "revokeToken", Command: "token revoke", Aliases: []string(nil), Transport: "", ExcludedReason: ""}, paths: []string{"org-id", "token-id"}, query: []queryFlag{{"codename-step-up", "Codename-Step-Up", "header"}}, body: true, plan: false, idempotent: true,
+		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
+			params, err := decode[client.RevokeTokenParams](input.params)
+			if err != nil {
+				return reply{}, err
+			}
+			response, err := api.RevokeTokenWithBody(ctx, input.ids[0], input.ids[1], &params, "application/json", bytes.NewReader(input.body))
+			if err != nil {
+				return reply{}, err
+			}
+			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
+		}},
 	{Operation: Operation{ID: "startLogin", Command: "auth login", Aliases: []string{"login"}, Transport: "", ExcludedReason: ""}},
 	{Operation: Operation{ID: "startStepUp", Command: "auth reauth", Aliases: []string(nil), Transport: "", ExcludedReason: ""}},
 	{Operation: Operation{ID: "streamOperation", Command: "operation wait", Aliases: []string(nil), Transport: "", ExcludedReason: ""}, paths: []string{"operation-id"}, query: []queryFlag{{"cursor", "cursor", "string"}, {"include-logs", "includeLogs", "bool"}, {"from", "from", "timestamp"}, {"until", "until", "timestamp"}, {"limit", "limit", "int"}}, body: false, plan: false, idempotent: false,

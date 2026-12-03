@@ -44,6 +44,7 @@ type apiFixture struct {
 	local, management            *http.Client
 	origin, setupToken, password string
 	workerDSN, migratorDSN       string
+	socket                       string
 	subject, org                 work.ID
 	totpKey                      []byte
 	step                         int64
@@ -91,6 +92,7 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	fixture.setupToken = provisionSetup(t, ctx, dsns["recovery"], installation, key)
 	workDir := t.TempDir()
 	socket := filepath.Join(workDir, "bootstrap.sock")
+	fixture.socket = socket
 	keyFile, dsnFile := filepath.Join(workDir, "key"), filepath.Join(workDir, "dsn")
 	require(t, os.Chmod(workDir, 0o700))
 	require(t, os.WriteFile(keyFile, key, 0o600))

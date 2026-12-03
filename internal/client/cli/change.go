@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"regexp"
 	"strings"
@@ -59,7 +60,7 @@ func (s *session) applyRequest(cmd *cobra.Command, args []string) (request, erro
 	}
 	yes, _ := cmd.Flags().GetBool("yes")
 	confirm, _ := cmd.Flags().GetString("confirm")
-	if !yes && confirm == "" && !s.canConfirm() {
+	if !yes && confirm == "" && !s.promptEnabled() {
 		return request{}, issue(errcode.CLI001, "required", "--yes / --confirm")
 	}
 	if err := validateWait(cmd); err != nil {
@@ -162,57 +163,50 @@ func (s *session) reviewPlan(ctx context.Context, cmd *cobra.Command, api client
 	if match != "\""+string(plan.Status.Digest)+"\"" {
 		return issue(errcode.PLAN001, "", "")
 	}
-	return s.confirmPlan(ctx, cmd, api, plan, guard)
+	return s.confirmPlan(ctx, cmd, plan, guard)
 }
 
-func (s *session) canConfirm() bool {
-	return s.CanPrompt && s.ConfirmChange != nil && !s.nonInteractive && s.Getenv("CODENAME_NONINTERACTIVE") != "1"
-}
-
-func (s *session) confirmPlan(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, plan client.ChangePlan, guard protector) error {
-	confirm, _ := cmd.Flags().GetString("confirm")
-	if plan.Status.Irreversible || plan.Status.Risk == client.RiskDestructive || confirm != "" {
-		if confirm == "" {
-			return issue(errcode.CLI001, "confirmation", "")
-		}
-		name, err := s.confirmationTarget(ctx, api, plan, guard)
-		if err != nil || name != confirm {
-			return issue(errcode.CLI001, "confirmation", "")
-		}
-		return nil
+func (s *session) confirmPlan(ctx context.Context, cmd *cobra.Command, plan client.ChangePlan, guard protector) error {
+	if plan.Status.Irreversible || plan.Status.Risk == client.RiskDestructive || cmd.Flags().Changed("confirm") {
+		return s.confirmName(cmd, plan.Status.SubjectName, guard)
 	}
 	if yes, _ := cmd.Flags().GetBool("yes"); yes {
 		return nil
 	}
-	if s.canConfirm() {
-		confirmed, err := s.ConfirmChange(ctx, plan)
-		if err == nil && confirmed {
-			return nil
+	if s.promptEnabled() {
+		if s.ConfirmChange != nil {
+			confirmed, err := s.ConfirmChange(ctx, plan)
+			if err == nil && confirmed {
+				return nil
+			}
+		} else if s.ReadConfirmation != nil {
+			answer, err := s.ReadConfirmation(s.message("Apply the reviewed plan? [y/N]", "검토한 계획을 적용하시겠습니까? [y/N]"))
+			if err == nil && strings.EqualFold(answer, "y") {
+				return nil
+			}
 		}
 	}
 	return issue(errcode.CLI001, "required", "--yes")
 }
 
-func (s *session) confirmationTarget(ctx context.Context, api client.ClientInterface, plan client.ChangePlan, guard protector) (string, error) {
-	if s.ResolveTargetName != nil {
-		return s.ResolveTargetName(ctx, api, plan)
+func (s *session) confirmName(cmd *cobra.Command, name *string, guard protector) error {
+	rejected := issue(errcode.CLI001, "confirmation", "")
+	if name == nil || *name == "" || !guard.safeText(*name) {
+		return rejected
 	}
-	if plan.Spec.SubjectRef.Kind != "Operation" {
-		return "", issue(errcode.CLI001, "confirmation", "")
+	confirm, _ := cmd.Flags().GetString("confirm")
+	if !cmd.Flags().Changed("confirm") && s.promptEnabled() && s.ReadConfirmation != nil {
+		prompt := fmt.Sprintf(s.message("Type %q to confirm the change", "변경을 확인하려면 %q을(를) 입력하세요"), *name)
+		var err error
+		confirm, err = s.ReadConfirmation(prompt)
+		if err != nil {
+			return rejected
+		}
 	}
-	response, err := api.GetOperation(ctx, plan.Spec.SubjectRef.Uid, &client.GetOperationParams{AcceptLanguage: &s.language})
-	if err != nil {
-		return "", executionError(err)
+	if confirm != *name {
+		return rejected
 	}
-	data, err := readJSON(reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, guard)
-	if err != nil {
-		return "", err
-	}
-	var operation client.Operation
-	if json.Unmarshal(data, &operation) != nil || operation.Metadata.Uid != plan.Spec.SubjectRef.Uid || operation.Metadata.Name == "" {
-		return "", issue(errcode.PLATFORM001, "response", "")
-	}
-	return operation.Metadata.Name, nil
+	return nil
 }
 
 func (s *session) addSecretFlags(cmd *cobra.Command) {
@@ -285,4 +279,8 @@ func (s *session) setSecret(ctx context.Context, cmd *cobra.Command, api client.
 		return err
 	}
 	return s.show(data, guard)
+}
+
+func (s *session) promptEnabled() bool {
+	return s.CanPrompt && !s.nonInteractive && s.Getenv("CODENAME_NONINTERACTIVE") != "1"
 }

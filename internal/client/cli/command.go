@@ -37,15 +37,19 @@ func Catalog() []Operation {
 }
 
 type Options struct {
-	Stdin             io.Reader
-	Stdout, Stderr    io.Writer
-	Getenv            func(string) string
-	Contexts          ContextStore
-	LoadCredential    func(context.Context, string) (secretvalue.Value, error)
-	NewClient         func(context.Context, Connection) (client.ClientInterface, error)
-	CanPrompt         bool
-	ConfirmChange     func(context.Context, client.ChangePlan) (bool, error)
-	ResolveTargetName func(context.Context, client.ClientInterface, client.ChangePlan) (string, error)
+	Stdin            io.Reader
+	Stdout, Stderr   io.Writer
+	Getenv           func(string) string
+	Contexts         ContextStore
+	LoadCredential   func(context.Context, string) (secretvalue.Value, error)
+	NewClient        func(context.Context, Connection) (client.ClientInterface, error)
+	CanPrompt        bool
+	ReadSecret       func(string) ([]byte, error)
+	ReadConfirmation func(string) (string, error)
+	SaveSession      func(context.Context, SavedContext, Connection, secretvalue.Value) error
+	ClearSession     func(context.Context, SavedContext) error
+	SaveToken        func(context.Context, Connection, string, secretvalue.Value) error
+	ConfirmChange    func(context.Context, client.ChangePlan) (bool, error)
 }
 
 type Connection struct {
@@ -76,6 +80,7 @@ type queryFlag struct{ flag, wire, kind string }
 type request struct {
 	ids          []client.UID
 	params, body []byte
+	proof        string
 }
 
 type reply struct {
@@ -158,6 +163,7 @@ func newCommand(ctx context.Context, options Options) (*cobra.Command, *session)
 		state.bind(ctx, ensureCommand(root, name), groups[name])
 	}
 	state.addContexts(ctx, root)
+	state.addHumanCommands(ctx, root)
 	return root, state
 }
 

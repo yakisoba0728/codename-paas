@@ -1,9 +1,11 @@
 package bootstrap
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"github.com/codename-dev/codename/internal/client/mcp"
 	"github.com/codename-dev/codename/internal/client/rest"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"golang.org/x/term"
 )
 
 type ServeStdio func(context.Context, io.Reader, *rest.Client, []string) error
@@ -79,6 +82,22 @@ func (options Options) cli(ctx context.Context, args []string, store *contextSto
 	wiring := cli.Options{
 		Stdin: options.Stdin, Stdout: options.Stdout, Stderr: options.Stderr,
 		Getenv: options.Getenv, Contexts: store,
+		SaveSession: func(ctx context.Context, saved cli.SavedContext, link cli.Connection, value secretvalue.Value) error {
+			return store.saveSession(ctx, saved, link, credentials, value)
+		},
+		ClearSession: func(_ context.Context, _ cli.SavedContext) error {
+			if credentials.delete == nil {
+				return errCredential
+			}
+			return credentials.delete(credentialService, store.selected.account())
+		},
+		SaveToken: func(_ context.Context, link cli.Connection, ref string, value secretvalue.Value) error {
+			if !validContextKey(ref) || ref == store.selected.CredentialRef {
+				return errCredential
+			}
+			entry := contextEntry{Server: link.Origin, Organization: link.Organization, CredentialRef: ref}
+			return credentials.put(entry, value)
+		},
 		LoadCredential: func(ctx context.Context, ref string) (secretvalue.Value, error) {
 			if ref != store.selected.CredentialRef {
 				return secretvalue.Value{}, errCredential
@@ -105,6 +124,7 @@ func (options Options) cli(ctx context.Context, args []string, store *contextSto
 			return api, nil
 		},
 	}
+	options.attachTerminal(&wiring)
 	// IR-0 boot smoke checks the original lowercase usage prefix.
 	help := len(args) == 0 || slices.Equal(args, []string{"--help"}) || slices.Equal(args, []string{"-h"})
 	if help {
@@ -121,6 +141,26 @@ func (options Options) cli(ctx context.Context, args []string, store *contextSto
 		}
 	}
 	return exit
+}
+
+func (options Options) attachTerminal(wiring *cli.Options) {
+	input, inTTY := options.Stdin.(*os.File)
+	output, outTTY := options.Stdout.(*os.File)
+	if !inTTY || !outTTY || !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(output.Fd())) {
+		return
+	}
+	wiring.CanPrompt = true
+	wiring.ReadSecret = func(prompt string) ([]byte, error) {
+		_, _ = fmt.Fprint(options.Stderr, prompt+" > ")
+		value, err := term.ReadPassword(int(input.Fd()))
+		_, _ = fmt.Fprintln(options.Stderr)
+		return value, err
+	}
+	wiring.ReadConfirmation = func(prompt string) (string, error) {
+		_, _ = fmt.Fprint(options.Stderr, prompt+" > ")
+		value, err := bufio.NewReaderSize(input, 1024).ReadSlice('\n')
+		return strings.TrimSuffix(strings.TrimSuffix(string(value), "\n"), "\r"), err
+	}
 }
 
 func selectContext(ctx context.Context, store *contextStore, getenv func(string) string) (cli.SavedContext, error) {
@@ -202,10 +242,21 @@ func AssembleMCP(ctx context.Context, serve ServeStdio, spec io.Reader, connecti
 func (options Options) mcp(ctx context.Context, args []string, store *contextStore, credentials credentialStore) int {
 	switch {
 	case len(args) == 0, slices.Equal(args, []string{"--help"}), slices.Equal(args, []string{"serve", "--help"}):
-		_, _ = fmt.Fprintln(options.Stdout, "usage: codename mcp serve")
+		_, _ = fmt.Fprintln(options.Stdout, "usage: codename mcp serve [--toolsets read,deploy] [--response-budget 16384]")
 		return 0
-	case !slices.Equal(args, []string{"serve"}):
+	case args[0] != "serve":
 		return options.fail(2, "mcp 인수가 올바르지 않습니다")
+	}
+	flags := flag.NewFlagSet("mcp serve", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	sets := flags.String("toolsets", strings.Join(options.MCPToolsets, ","), "MCP 도구 묶음")
+	budget := flags.Int("response-budget", 16<<10, "비신뢰 텍스트 응답 예산(바이트)")
+	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || *budget < 1 || *budget > mcp.MaxTextBudget {
+		return options.fail(2, "MCP 인수가 올바르지 않습니다")
+	}
+	var toolsets []string
+	if *sets != "" {
+		toolsets = strings.Split(*sets, ",")
 	}
 	saved, err := selectContext(ctx, store, options.Getenv)
 	if err != nil {
@@ -226,7 +277,9 @@ func (options Options) mcp(ctx context.Context, args []string, store *contextSto
 	defer credential.Destroy()
 	serve, spec := options.MCP, options.MCPSpec
 	if serve == nil {
-		serve = mcp.ServeStdio
+		serve = func(ctx context.Context, spec io.Reader, api *rest.Client, toolsets []string) error {
+			return mcp.ServeStdioWithBudget(ctx, spec, api, toolsets, *budget)
+		}
 	}
 	if spec == nil {
 		spec, err = openapi.JSON()
@@ -236,7 +289,7 @@ func (options Options) mcp(ctx context.Context, args []string, store *contextSto
 	}
 	err = AssembleMCP(ctx, serve, spec, rest.Options{
 		Server: server, CAPEM: ca, Credential: credential,
-	}, options.MCPToolsets)
+	}, toolsets)
 	if errors.Is(err, errCredential) || errors.Is(err, rest.ErrCredential) {
 		return options.fail(3, "MCP 자격을 사용할 수 없습니다")
 	}

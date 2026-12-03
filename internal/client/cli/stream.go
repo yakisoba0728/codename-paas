@@ -44,7 +44,7 @@ func (s *session) consumeStream(response reply, guard protector, cursor string) 
 			return result, err
 		}
 	}
-	return result, nil
+	return result, issue(errcode.PLATFORM002, "stream", "")
 }
 
 func (s *session) streamRecord(line []byte, result *streamResult, guard protector) (bool, error) {

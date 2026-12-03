@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -34,6 +36,13 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 		flags.String(name, "", s.message("Required resource ID", "필수 리소스 ID"))
 	}
 	for _, query := range op.query {
+		if query.wire == "Codename-Step-Up" {
+			flags.Bool("step-up-stdin", false, s.message("Read the MFA proof from stdin", "표준 입력에서 MFA 증명 읽기"))
+			if op.body {
+				flags.String("request-file", "", s.message("Read request JSON from a file", "파일에서 요청 JSON 읽기"))
+			}
+			continue
+		}
 		label := s.message("Filter", "필터") + " (" + query.wire + ")"
 		if query.kind == "bool" {
 			flags.Bool(query.flag, false, label)
@@ -41,7 +50,7 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 			flags.String(query.flag, "", label)
 		}
 	}
-	if op.body || op.ID == "planSecretSet" {
+	if op.body && op.ID != "logout" || op.ID == "planSecretSet" {
 		flags.Bool("from-stdin", false, s.message("Read request input from stdin", "표준 입력에서 요청 읽기"))
 	}
 	if op.idempotent || op.ID == "planSecretSet" || op.ID == "applyChangePlan" {
@@ -51,6 +60,9 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 		flags.Bool("dry-run", false, s.message("Generate a plan", "계획 생성"))
 	}
 	switch op.ID {
+	case "createToken":
+		flags.String("kind", "", s.message("Token kind", "토큰 종류"))
+		flags.String("credential-ref", "", s.message("Keyring credential name", "키링 자격 이름"))
 	case "diffSpec":
 		flags.Bool("exit-code", false, s.message("Exit 10 when there are changes", "변경이 있으면 종료 코드 10 반환"))
 	case "streamOperation":
@@ -85,16 +97,22 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 		return err
 	}
 	defer clear(input.body)
+	defer clear(input.params)
+	if op.ID == "createToken" {
+		if err := s.validateTokenRequest(cmd, input.body); err != nil {
+			return err
+		}
+	}
 	accept, err := s.accept(op, params)
 	if err != nil {
 		return err
 	}
-	link, err := s.connect(ctx, saved, scopes, accept)
+	link, err := s.connect(ctx, saved, scopes, accept, false)
 	if err != nil {
 		return err
 	}
 	defer link.Credential.Destroy()
-	guard := guardFor(link)
+	guard := append(guardFor(link), input.proof)
 	if s.NewClient == nil {
 		return issue(errcode.PLATFORM001, "connection", "")
 	}
@@ -102,16 +120,28 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 	if err != nil || api == nil {
 		return issue(errcode.PLATFORM001, "connection", "")
 	}
-	return s.invoke(ctx, cmd, op, api, link, input, guard)
+	if err := s.invoke(ctx, cmd, op, api, link, input, guard); err != nil {
+		return err
+	}
+	if op.ID == "logout" {
+		return s.clearSavedSession(ctx, saved)
+	}
+	return nil
 }
 
 func (s *session) parameters(cmd *cobra.Command, op operation, scopes map[string]string) (map[string]any, error) {
 	params := map[string]any{"Accept-Language": s.language}
 	for _, query := range op.query {
+		if query.wire == "Codename-Step-Up" {
+			continue
+		}
 		scope := queryScope(query.wire)
 		value := scopes[scope]
 		if cmd.Flags().Changed(query.flag) {
 			value = cmd.Flags().Lookup(query.flag).Value.String()
+		}
+		if query.wire == "If-Match" && !digestPattern.MatchString(value) {
+			return nil, issue(errcode.CLI001, "invalid", "--if-match")
 		}
 		if value == "" && !cmd.Flags().Changed(query.flag) {
 			continue
@@ -192,21 +222,22 @@ func (s *session) input(cmd *cobra.Command, args []string, op operation, scopes 
 		}
 		params["Idempotency-Key"] = key
 	}
+	input.proof, err = s.readMutationProof(cmd)
+	if err != nil {
+		return request{}, err
+	}
+	if input.proof != "" {
+		params["Codename-Step-Up"] = input.proof
+	}
 	input.params, err = json.Marshal(params)
 	if err != nil {
 		return request{}, err
 	}
-	if op.body {
-		input.body, err = readStdin(cmd, 1<<20)
-		if err == nil {
-			trimmed := bytes.TrimSpace(input.body)
-			if !json.Valid(trimmed) || trimmed[0] != '{' {
-				err = issue(errcode.CLI001, "body", "--from-stdin")
-			}
-		}
-		if err != nil {
-			clear(input.body)
-		}
+	switch {
+	case op.ID == "logout":
+		input.body = []byte("{}")
+	case op.body:
+		input.body, err = requestBody(cmd)
 	}
 	return input, err
 }
@@ -284,6 +315,9 @@ func (s *session) invoke(ctx context.Context, cmd *cobra.Command, op operation, 
 	if err != nil {
 		return executionError(err)
 	}
+	if op.ID == "createToken" {
+		return s.tokenIssued(ctx, cmd, link, response, guard)
+	}
 	if link.Accept == ndjsonType {
 		_, err = s.consumeStream(response, guard, "")
 		return err
@@ -339,4 +373,53 @@ func canceled(ctx context.Context, operationID string) error {
 		return &failure{code: errcode.CLI002, text: "wait", operation: operationID}
 	}
 	return nil
+}
+
+func requestBody(cmd *cobra.Command) ([]byte, error) {
+	path, _ := cmd.Flags().GetString("request-file")
+	fromStdin, _ := cmd.Flags().GetBool("from-stdin")
+	if path != "" {
+		if fromStdin {
+			return nil, issue(errcode.CLI001, "arguments", "")
+		}
+		return readRequestFile(path, "--request-file")
+	}
+	if proof, _ := cmd.Flags().GetBool("step-up-stdin"); proof {
+		return nil, issue(errcode.CLI001, "required", "--request-file")
+	}
+	data, err := readStdin(cmd, maxRequestInput)
+	if err != nil {
+		return nil, err
+	}
+	return requestObject(data, "--from-stdin")
+}
+
+const maxRequestInput = 1 << 20
+
+func readRequestFile(path, label string) ([]byte, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, issue(errcode.CLI001, "body", label)
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(filepath.Base(path))
+	if err != nil {
+		return nil, issue(errcode.CLI001, "body", label)
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, maxRequestInput+1))
+	if err != nil || len(data) > maxRequestInput {
+		clear(data)
+		return nil, issue(errcode.CLI001, "body", label)
+	}
+	return requestObject(data, label)
+}
+
+func requestObject(data []byte, label string) ([]byte, error) {
+	trimmed := bytes.TrimSpace(data)
+	if !json.Valid(trimmed) || trimmed[0] != '{' {
+		clear(data)
+		return nil, issue(errcode.CLI001, "body", label)
+	}
+	return data, nil
 }
