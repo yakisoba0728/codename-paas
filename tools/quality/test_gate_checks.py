@@ -1,4 +1,4 @@
-"""Regression cases for the image, execution path, test-count, required-test and license gates."""
+"""Regression cases for image, executable path, test evidence, licenses, and OpenAPI template gates."""
 
 import json
 import os
@@ -164,6 +164,39 @@ class TestLicenseEvidence(unittest.TestCase):
             ):
                 result = check(evidence)
                 self.assertEqual(result.returncode, 1, result.stderr)
+
+
+class TestOpenAPITemplate(unittest.TestCase):
+    def test_pinned_template_mutations(self):
+        pin = next(line.split("|") for line in (ROOT / "tools/versions.lock").read_text().splitlines()
+                   if line.startswith("tool|oapi-codegen|"))
+        module = f"{pin[2].removesuffix('/cmd/oapi-codegen')}@{pin[3]}"
+        download = subprocess.run(["go", "mod", "download", "-json", module], cwd=ROOT, capture_output=True, text=True, check=True)
+        pinned = Path(json.loads(download.stdout)["Dir"], "pkg/codegen/templates/inline.tmpl").read_text()
+        variants = {
+            "declaration": ("var rawSpec = decodeSpecCached()", "var rawSpec  = decodeSpecCached()"),
+            "cache comment": ("// a naive cache of the decoded OpenAPI spec", "// a cache of the decoded OpenAPI spec"),
+            "cache closing line": ("\t}\n}\n\n// Constructs", "\t}\n} // cache\n\n// Constructs"),
+            "init wording": ("cached at package init time", "cached when the package initializes"),
+            "remaining cache call": ("\nfunc GetSwagger(", "\nfunc cachedSpec() func() ([]byte, error) { return decodeSpecCached() }\n\nfunc GetSwagger("),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            source, target = Path(directory, "inline.tmpl"), Path(directory, "patched.tmpl")
+            source.write_text(pinned)
+            result = run_gate("openapi-template.py", directory, str(source), str(target))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            patched = target.read_text()
+            self.assertIn("\nvar rawSpec = sync.OnceValues(decodeSpec)\n", patched)
+            self.assertIn("\nfunc PathToRawSpec(", patched)
+            self.assertNotIn("decodeSpecCached", patched)
+            for name, (old, new) in variants.items():
+                with self.subTest(variant=name):
+                    self.assertEqual(pinned.count(old), 1)
+                    source.write_text(pinned.replace(old, new))
+                    target.unlink(missing_ok=True)
+                    result = run_gate("openapi-template.py", directory, str(source), str(target))
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertFalse(target.exists())
 
 
 if __name__ == "__main__":

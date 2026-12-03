@@ -24,16 +24,7 @@ middleware="$upstream/pkg/codegen/templates/server-middleware.tmpl"
 grep -Fq 'fmt.Errorf("Header parameter' "$middleware"
 sed 's/fmt.Errorf("Header parameter/fmt.Errorf("header parameter/' "$middleware" > "$stage/templates/server-middleware.tmpl"
 # Decode the embedded specification on first use instead of at package init in every server role.
-inline="$stage/templates/inline.tmpl"
-sed -e 's/^var rawSpec = decodeSpecCached()$/var rawSpec = sync.OnceValues(decodeSpec)/' \
-    -e '/^\/\/ a naive cache of the decoded OpenAPI spec$/,/^}$/d' \
-    -e 's/cached at package init time/cached on first use/' \
-    "$upstream/pkg/codegen/templates/inline.tmpl" > "$inline"
-if ! grep -Fxq 'var rawSpec = sync.OnceValues(decodeSpec)' "$inline" || ! grep -Fq 'cached on first use' "$inline" ||
-    grep -Eq 'decodeSpecCached|package init' "$inline"; then
-    echo 'api/generate.sh: oapi-codegen inline.tmpl이 명세 지연 디코드 패치와 맞지 않습니다.' >&2
-    exit 1
-fi
+python3 -I tools/quality/openapi-template.py "$upstream/pkg/codegen/templates/inline.tmpl" "$stage/templates/inline.tmpl"
 (
     cd "$stage"
     "$oapi" -config "$root/api/openapi/codegen-client.yaml" "$root/api/openapi/openapi.yaml"
