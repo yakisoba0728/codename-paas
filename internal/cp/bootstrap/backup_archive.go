@@ -244,7 +244,7 @@ func (c archiveCommand) createExecutor(archive *backup.Archive, tool *backup.Pos
 	}
 	runner := archiveCreation{archive: archive, dump: tool, recipient: c.recipient, private: key}
 	if c.keyAPI > 0 {
-		runner.keys = configuredSecretKeyFiles(secretKeyDirectory, c.keyAPI, int(c.uid)).backupKeys
+		runner.keys = configuredSecretKeyFiles(keyFileDirectory, c.keyAPI, int(c.uid)).backupKeys
 	} else if os.Getenv(wrappedKeysFile) != "" || os.Getenv(recipientsFile) != "" {
 		clear(key)
 		return nil, nil, errSecretKeyConfiguration

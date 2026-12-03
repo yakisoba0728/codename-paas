@@ -53,7 +53,7 @@ func confirmConfiguredSecretKey(ctx context.Context, api, worker int, purpose po
 		if !validRoleOwners(api, worker) {
 			return cpipc.ErrConfig
 		}
-		files := configuredSecretKeyFiles(secretKeyDirectory, api, worker)
+		files := configuredSecretKeyFiles(keyFileDirectory, api, worker)
 		return files.WithLock(func() error {
 			return files.confirm(ctx, checkCompromisedTransition(files.workerKeys(readWorkerKeyIDs), purpose, previous, compromised, true), purpose, active, previous)
 		})

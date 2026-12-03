@@ -29,7 +29,7 @@ func runRotateSecretKey(ctx context.Context, args []string, output io.Writer) in
 		_, _ = fmt.Fprintln(output, rotateKeyUsage)
 		return 2
 	}
-	files := configuredSecretKeyFiles(secretKeyDirectory, *api, *worker)
+	files := configuredSecretKeyFiles(keyFileDirectory, *api, *worker)
 	active, retired, err := files.Rotate(ctx, ports.SecretPurpose(*purposeFlag), *compromised)
 	if err != nil {
 		_, _ = fmt.Fprintln(output, "secret key rotation incomplete")

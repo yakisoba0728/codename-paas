@@ -20,9 +20,9 @@ import (
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
-const secretKeyDirectory = "/etc/codename"
+const keyFileDirectory = "/etc/codename"
 
-const secretKeyCommandUsage = "usage: codename-server init|keys check --api-uid UID --worker-uid UID [--keys-dir DIR] [--recovery-kit-file PATH]"
+const keyCommandUsage = "usage: codename-server init|keys check --api-uid UID --worker-uid UID [--keys-dir DIR] [--recovery-kit-file PATH]"
 
 // SecretKeyFiles identifies the role-owned files shared by setup, rotation and recovery.
 type SecretKeyFiles struct {
@@ -274,11 +274,11 @@ func runSecretKeyCommand(action string, args []string, output io.Writer) int {
 	flags.SetOutput(io.Discard)
 	api := flags.Int("api-uid", 0, "API UID")
 	worker := flags.Int("worker-uid", 0, "worker UID")
-	dir := flags.String("keys-dir", secretKeyDirectory, "root-owned key file directory")
+	dir := flags.String("keys-dir", keyFileDirectory, "root-owned key file directory")
 	kit := flags.String("recovery-kit-file", "", "recovery kit copy of the master key")
 	if flags.Parse(args) != nil || flags.NArg() != 0 || os.Geteuid() != 0 || !validRoleOwners(*api, *worker) ||
 		(action != "init" && action != "check") || (action == "init" && *kit == "") {
-		_, _ = fmt.Fprintln(output, secretKeyCommandUsage)
+		_, _ = fmt.Fprintln(output, keyCommandUsage)
 		return 2
 	}
 	files := configuredSecretKeyFiles(*dir, *api, *worker)
