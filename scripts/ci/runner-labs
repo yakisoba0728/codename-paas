@@ -55,19 +55,26 @@ download() {
 # The privileged Runquill container starts with its processes at its private cgroup root.
 "${sudo_cmd[@]}" bash -euo pipefail <<'CGROUP'
     cd /sys/fs/cgroup
-    [[ -f /.dockerenv && -f cgroup.type && $(cat /proc/1/cgroup) == "0::/" ]]
-    [[ $(cat cgroup.type) == domain ]]
+    if [[ ! -f /.dockerenv || ! -f cgroup.type || $(cat /proc/1/cgroup) != "0::/" ||
+          $(cat cgroup.type) != domain ]]; then
+        printf '실습에는 Docker 러너의 전용 cgroup v2 계층이 필요합니다.\n' >&2
+        exit 1
+    fi
     mkdir cn-runquill-infra
-    for ((attempt=0; attempt<10; attempt++)); do
-        while read -r pid; do
-            if ! printf "%s\n" "$pid" > cn-runquill-infra/cgroup.procs; then
-                [[ ! -d /proc/$pid ]]
+    for ((attempt=0; attempt<20; attempt++)); do
+        mapfile -t pids < cgroup.procs
+        for pid in "${pids[@]}"; do
+            if (( pid > 0 )); then
+                { printf "%s\n" "$pid" > cn-runquill-infra/cgroup.procs; } 2>/dev/null || :
             fi
-        done < cgroup.procs
-        if printf "+cpu +cpuset +io +memory +pids\n" > cgroup.subtree_control; then
+        done
+        if { printf "+cpu +cpuset +io +memory +pids\n" > cgroup.subtree_control; } 2>/dev/null; then
             exit 0
         fi
+        sleep .1
     done
+    printf '실습용 cgroup 컨트롤러를 활성화하지 못했습니다.\n' >&2
+    cat cgroup.type cgroup.controllers cgroup.subtree_control cgroup.procs >&2
     exit 1
 CGROUP
 
