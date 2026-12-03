@@ -26,7 +26,6 @@ import (
 	"github.com/codename-dev/codename/internal/client/cli"
 	restclient "github.com/codename-dev/codename/internal/client/rest"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
-	"github.com/codename-dev/codename/internal/cp/rest"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/plans"
 	client "github.com/codename-dev/codename/internal/gen/openapi/client"
@@ -110,15 +109,7 @@ VALUES ($1,'local','standard',$2)`, f.installation.String(), f.origin)
 	require(t, err)
 	operator, err := model.NewInstallAction(f.installation, human, model.InstallBootstrap)
 	require(t, err)
-	deps := rest.IdentityDependencies(f.auth, f.backend, operator, func(ctx context.Context) (rest.AccessState, error) {
-		access, err := f.backend.Access(ctx)
-		return rest.AccessState{Ready: access.Ready, AdminMFAConfigured: access.AdminMFA, LoginRateLimitEnabled: true}, err
-	})
-	deps.ReadOperation = func(ctx context.Context, principal ports.Principal, scope model.ScopeRef, app, operation work.ID) (rest.OperationView, error) {
-		value, detail, err := f.backend.ReadOperation(ctx, principal, scope, app, operation)
-		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind,
-			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
-	}
+	deps := bootstrap.IdentityAPIDependencies(f.auth, f.backend, operator)
 	seal, workerKeys := fixtureSupplySealer(t, store, key)
 	var inspectPrivate cpipc.RegistryInspector
 	if private != nil {

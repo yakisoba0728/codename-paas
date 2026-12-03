@@ -1,46 +1,19 @@
 // Package secrets defines policy for write-only, purpose-bound secret versions.
 package secrets
 
-import (
-	"errors"
-	"regexp"
+import "github.com/codename-dev/codename/internal/ports"
 
-	"github.com/codename-dev/codename/internal/ports"
-)
+var ErrPolicy = ports.ErrSecretPolicy
 
-var ErrPolicy = errors.New("invalid secret policy")
+func ValidPurpose(purpose ports.SecretPurpose) bool { return ports.ValidSecretPurpose(purpose) }
 
-var keyPattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
-
-func ValidPurpose(purpose ports.SecretPurpose) bool {
-	switch purpose {
-	case "runtime", "build", "registry-pull", "registry-push", "source-key", "webhook",
-		"notification", "backup", "provider-cloudflare", "provider-tailscale", "connector", "tailnet-join":
-		return true
-	default:
-		return false
-	}
-}
-
-type Mode string
+type Mode = ports.SecretMode
 
 const (
-	File   Mode = "file"
-	Compat Mode = "compat"
+	File   = ports.SecretFile
+	Compat = ports.SecretCompat
 )
 
 func DeliveryMode(key string, requested Mode, fileOnly bool) (Mode, error) {
-	if !keyPattern.MatchString(key) {
-		return "", ErrPolicy
-	}
-	if requested == "" {
-		if fileOnly {
-			return File, nil
-		}
-		return Compat, nil
-	}
-	if requested == File || (requested == Compat && !fileOnly) {
-		return requested, nil
-	}
-	return "", ErrPolicy
+	return ports.SecretDeliveryMode(key, requested, fileOnly)
 }

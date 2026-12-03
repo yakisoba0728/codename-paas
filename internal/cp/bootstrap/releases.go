@@ -66,13 +66,13 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	if err != nil {
 		return nil, err
 	}
-	deps.Fleet = &rest.Fleet{Reader: releases.Store, Subjects: releases.Store, Placement: releases.Store, Enrollment: releases.Identity, Authorizer: policy.New(backing), Generation: releases.Store.FleetPolicyGeneration,
+	deps.Fleet = &rest.Fleet{Reader: releases.Store, Subjects: releases.Store, Placement: releases.Store, Enrollment: releases.Identity, Authorizer: policy.New(policy.Source(backing)), Generation: releases.Store.FleetPolicyGeneration,
 		Installation: releases.Installation, CursorKey: releases.CursorKey, Now: now.Now}
 	ops := &release.PlanOperations{Service: planner, Reader: release.PlanReader(releases.Store), Installation: releases.Installation}
 	deps.PlanOperations = ops
 	deps.Hierarchy = releases.Identity
 	deps.OrganizationAI = releases.Identity
-	deps.StreamSource = releases.Identity
+	deps.StreamSource = streamSource{releases.Identity}
 	deps.History = releases.Identity
 	deps.HierarchyInstallation = releases.Installation
 	deps.HierarchyCursorKey = releases.CursorKey
