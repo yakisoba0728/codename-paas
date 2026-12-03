@@ -13,7 +13,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 )
 
-const authenticatedRegistryImage = "docker.io/library/registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
+const AuthenticatedRegistryImage = "docker.io/library/registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
 
 // AuthenticatedRegistry starts a loopback-only distribution fixture and returns its URL and password.
 func AuthenticatedRegistry(t testing.TB) (baseURL, password string) {
@@ -31,7 +31,7 @@ func AuthenticatedRegistry(t testing.TB) (baseURL, password string) {
 		t.Fatal(err)
 	}
 	node, err := lab.start(testcontainers.ContainerRequest{
-		Name: lab.name + "-registry", Image: authenticatedRegistryImage,
+		Name: lab.name + "-registry", Image: AuthenticatedRegistryImage,
 		Env: map[string]string{"REGISTRY_AUTH": "htpasswd", "REGISTRY_AUTH_HTPASSWD_PATH": "/auth/htpasswd",
 			"REGISTRY_AUTH_HTPASSWD_REALM": "fixture", "REGISTRY_LOG_ACCESSLOG_DISABLED": "true"},
 		Files:        []testcontainers.ContainerFile{{Reader: bytes.NewBufferString(htpasswd), ContainerFilePath: "/auth/htpasswd", FileMode: 0o400}},
