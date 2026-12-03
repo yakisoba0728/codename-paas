@@ -41,11 +41,18 @@ func (s *IdentityStore) ReadOperation(ctx context.Context, principal ports.Princ
 			Action: model.Action(row.Action), Generation: 1, Status: model.PhaseChange{
 				Phase: model.OperationPhase(row.Phase), Reason: model.OperationReason(row.Reason), Detail: row.ReasonDetail,
 			}}
+		if row.HistoryRegressed && activeOperation(result.Status.Phase) {
+			result.Status = model.PhaseChange{Phase: model.OperationHeld, Reason: model.ReasonCPHistoryRegressed}
+		}
 		detail = OperationDetail{Subject: presentedSupplySubject(model.Action(row.Action), row.SubjectID.Bytes, scope.OrganizationID), Application: row.ApplicationID.Bytes, SubjectKind: row.SubjectKind, CreatedAt: row.CreatedAt.Time,
 			UpdatedAt: maxTime(row.CreatedAt.Time, row.FinishedAt.Time), Release: row.ReleaseID.Bytes}
 		return nil
 	})
 	return result, detail, err
+}
+
+func activeOperation(phase model.OperationPhase) bool {
+	return phase.AllowsNewEffect() || phase == model.OperationHeld || phase == model.OperationCancelling
 }
 
 func (rows *identityRows) bindOperationOrganization(ctx context.Context, principal ports.Principal, grant model.ScopeRef,

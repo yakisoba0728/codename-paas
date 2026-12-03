@@ -31,6 +31,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/queue"
 	"github.com/codename-dev/codename/internal/agent/journal"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
@@ -500,8 +501,26 @@ func (f *r2Fixture) assertHistoryFailover(socket string, stopAgent func(), stale
 	if !audited {
 		f.t.Fatal("history regression was locked without its audit evidence")
 	}
+	f.assertOperationHistoryHold()
 	f.assertSignerCannotClearHold()
-	f.t.Log("CH-26 확인된 ACK 이전 물리 복제본 승격, 동일 DSN에서 실제 에이전트가 역행 감지, signer 잠금·감사 및 해제 거부 확인")
+	f.t.Log("CH-26 확인된 ACK 이전 물리 복제본 승격, 실제 에이전트 역행 감지, signer 잠금·감사와 해제 거부, API 읽기 저장소에서 Held(cp-history-regressed) 확인")
+}
+
+func (f *r2Fixture) assertOperationHistoryHold() {
+	f.t.Helper()
+	store := must(postgres.Open(f.ctx, f.dsns["api"], postgres.API, 1))
+	defer store.Close()
+	var material [32]byte
+	rand.Read(material[:])
+	key := secretvalue.New(material[:])
+	defer key.Destroy()
+	backend := must(postgres.NewIdentityStore(store, r2ID(r2Installation), key))
+	principal := must(model.NewSubject(model.SubjectID(r2ID("00000000-0000-4000-8000-0000000000a1")), model.SubjectHuman))
+	op, _, err := backend.ReadOperation(f.ctx, principal, model.ScopeRef{}, work.ID{}, r2ID(r2Operation))
+	check(f.t, err)
+	if op.Status != (model.PhaseChange{Phase: model.OperationHeld, Reason: model.ReasonCPHistoryRegressed}) {
+		f.t.Fatalf("API operation status after history regression = %+v", op.Status)
+	}
 }
 
 func (f *r2Fixture) switchDatabase(standby testkit.PostgresStandby) {
