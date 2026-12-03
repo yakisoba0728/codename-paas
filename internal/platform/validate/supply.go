@@ -15,7 +15,7 @@ var (
 
 // GitBranch reports whether branch is a supported Git branch name.
 func GitBranch(branch string) bool {
-	if len(branch) > 255 || branch == "@" || strings.Contains(branch, "..") || strings.HasSuffix(branch, ".") {
+	if len(branch) > 255 || branch == "@" || strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") || strings.HasSuffix(branch, ".") {
 		return false
 	}
 	for _, segment := range strings.Split(branch, "/") {
@@ -24,6 +24,11 @@ func GitBranch(branch string) bool {
 		}
 	}
 	return true
+}
+
+// ApprovedGitBranch accepts a branch as stored by a source connection.
+func ApprovedGitBranch(branch string) bool {
+	return len(branch) <= 255 && GitBranch(strings.TrimPrefix(branch, "refs/heads/"))
 }
 
 // RegistryRepository validates the HTTPS origin and repository of a registry reference.

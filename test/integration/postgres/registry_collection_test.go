@@ -99,6 +99,35 @@ VALUES ($1,$2,$3,$4,gen_random_uuid(),$5,$6,ARRAY['linux/amd64'])`, org.String()
 	if len(candidates) != 0 {
 		t.Fatalf("collected manifest was listed again: %v", candidates)
 	}
+	t.Run("ResubmitCollectedDigest", func(t *testing.T) {
+		tx, err := api.Begin(ctx)
+		require(t, err)
+		defer func() { _ = tx.Rollback(ctx) }()
+		_, err = tx.Exec(ctx, "SET LOCAL ROLE codename_api")
+		require(t, err)
+		_, err = tx.Exec(ctx, "SELECT set_config('app.org_id',$1,true)", org.String())
+		require(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO codename.artifact_submissions(org_id,project_id,environment_id,application_id,id,registry_id,digest,platforms)
+VALUES ($1,$2,$3,$4,gen_random_uuid(),$5,$6,ARRAY['linux/amd64'])`, org.String(), project.String(), env.String(), app.String(), registry.String(), remove[:])
+		require(t, err)
+		require(t, tx.Commit(ctx))
+
+		candidates, err := collection.Candidates(ctx)
+		require(t, err)
+		if len(candidates) != 0 {
+			t.Fatalf("new submission immediately eligible for collection: %v", candidates)
+		}
+		seed("UPDATE codename.artifact_submissions SET created_at=now()-interval '2 days' WHERE org_id=$1 AND digest=$2", org.String(), remove[:])
+		candidates, err = collection.Candidates(ctx)
+		require(t, err)
+		if !slices.Equal(candidates, []work.Digest{remove}) {
+			t.Fatalf("new submission never becomes eligible for collection: %v", candidates)
+		}
+		require(t, collection.WithDigest(ctx, remove, func(context.Context) error { calls++; return nil }))
+		if calls != 2 {
+			t.Fatalf("registry deletion calls after resubmission = %d", calls)
+		}
+	})
 	mismatch, err := worker.NewRegistryCollection(org, registry, origin+"/other")
 	require(t, err)
 	_, err = mismatch.Candidates(ctx)

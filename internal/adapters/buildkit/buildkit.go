@@ -43,6 +43,7 @@ type Config struct {
 	SocketPath     string
 	ArtifactDir    string
 	ResourcePrefix string
+	CacheMaxMB     uint32 // Reclaimable cache budget per scope. Zero selects the default.
 	Egress         EgressConfig
 }
 
@@ -55,6 +56,7 @@ type Builder struct {
 	host        string
 	artifactDir string
 	prefix      string
+	cacheMaxMB  uint32
 	dns, filter string
 	egress      EgressConfig
 	slot        chan struct{}
@@ -66,6 +68,7 @@ type Request struct {
 	ContextDir string
 	Dockerfile string
 	Platform   string
+	CacheScope CacheScope
 	Target     string
 	Arguments  map[string]string
 	Trusted    bool
@@ -83,6 +86,9 @@ func New(config Config) (*Builder, error) {
 	}
 	if !validPrefix.MatchString(config.ResourcePrefix) {
 		return nil, ErrInput
+	}
+	if config.CacheMaxMB == 0 {
+		config.CacheMaxMB = defaultCacheMaxMB
 	}
 	dir, err := directory(config.ArtifactDir)
 	if err != nil || !filepath.IsAbs(config.SocketPath) || filepath.Clean(config.SocketPath) != config.SocketPath ||
@@ -111,7 +117,7 @@ func New(config Config) (*Builder, error) {
 	egress.Protected = slices.Clone(egress.Protected)
 	egress.PrivateRegistries = slices.Clone(egress.PrivateRegistries)
 	return &Builder{docker: docker, host: host, artifactDir: dir, dns: egress.DNS.String(), filter: filter,
-		egress: egress, prefix: config.ResourcePrefix, slot: make(chan struct{}, 1)}, nil
+		egress: egress, prefix: config.ResourcePrefix, cacheMaxMB: config.CacheMaxMB, slot: make(chan struct{}, 1)}, nil
 }
 
 func (builder *Builder) Build(ctx context.Context, request Request) (artifact Artifact, resultErr error) {
@@ -123,6 +129,10 @@ func (builder *Builder) Build(ctx context.Context, request Request) (artifact Ar
 		return Artifact{}, ErrInput
 	}
 	options, err := request.frontendOptions(contextDir)
+	if err != nil {
+		return Artifact{}, err
+	}
+	volume, err := request.CacheScope.volume(builder.prefix, request.Platform)
 	if err != nil {
 		return Artifact{}, err
 	}
@@ -152,7 +162,7 @@ func (builder *Builder) Build(ctx context.Context, request Request) (artifact Ar
 		}
 	}()
 	name := builder.prefix + strings.ToLower(rand.Text())
-	session := buildSession{builder: builder, stage: stage, name: name}
+	session := buildSession{builder: builder, stage: stage, name: name, cacheVolume: volume}
 
 	secrets, ids, err := packSecrets(request.Secrets)
 	if err != nil {
@@ -181,6 +191,7 @@ func (builder *Builder) Build(ctx context.Context, request Request) (artifact Ar
 type buildSession struct {
 	builder             *Builder
 	stage, name         string
+	cacheVolume         string
 	hostFilterAttempted bool
 }
 
@@ -218,8 +229,10 @@ func (session *buildSession) run(ctx context.Context, contextDir string, secrets
 		"--security-opt=seccomp=unconfined", "--security-opt=apparmor=unconfined", "--security-opt=systempaths=unconfined",
 		"--mount", "type=bind,src="+contextDir+",dst=/context,readonly,bind-recursive=disabled",
 		"--mount", "type=bind,src="+export+",dst=/output,bind-recursive=disabled",
+		"--mount", "type=volume,src="+session.cacheVolume+",dst="+cacheRoot,
 		"--tmpfs", mountDir+":rw,noexec,nosuid,nodev,uid=1000,gid=1000,mode=0700,size=2m",
-		"--entrypoint=rootlesskit", Image, "buildkitd", "--oci-worker-snapshotter=native", "--oci-worker-net=host")
+		"--entrypoint=rootlesskit", Image, "buildkitd", "--root="+cacheRoot, "--oci-worker-snapshotter=native", "--oci-worker-net=host",
+		"--oci-worker-gc", fmt.Sprintf("--oci-worker-gc-keepstorage=0,0,%d", session.builder.cacheMaxMB))
 	stop()
 	if err != nil {
 		return sessionError("create", err)
@@ -233,6 +246,13 @@ func (session *buildSession) run(ctx context.Context, contextDir string, secrets
 	if err := session.checkFilter(ctx, filter); err != nil {
 		return err
 	}
+	if err := session.pruneCache(ctx); err != nil {
+		return err
+	}
+	return session.solve(ctx, filter, secrets, ids, options)
+}
+
+func (session buildSession) solve(ctx context.Context, filter networkFilters, secrets []byte, ids, options []string) error {
 	if len(secrets) > 0 {
 		if _, err := session.docker(ctx, secrets, "exec", "-i", session.name, "/bin/tar", "-xf", "-", "-C", mountDir); err != nil {
 			return sessionError("secret mount", err)
@@ -247,7 +267,18 @@ func (session *buildSession) run(ctx context.Context, contextDir string, secrets
 	for _, id := range ids {
 		args = append(args, "--secret=id="+id+",src="+mountDir+"/"+id)
 	}
-	return session.export(ctx, filter, args)
+	if err := session.export(ctx, filter, args); err != nil {
+		return err
+	}
+	if err := session.pruneCache(ctx); err != nil {
+		return err
+	}
+	stop, cancel := context.WithTimeout(ctx, commandTimeout)
+	defer cancel()
+	if _, err := session.docker(stop, nil, "stop", "--time=10", session.name); err != nil {
+		return sessionError("stop", err)
+	}
+	return nil
 }
 
 func (session buildSession) docker(ctx context.Context, stdin []byte, args ...string) (string, error) {

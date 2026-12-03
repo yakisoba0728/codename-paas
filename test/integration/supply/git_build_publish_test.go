@@ -21,6 +21,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/github"
 	"github.com/codename-dev/codename/internal/adapters/registry"
 	"github.com/codename-dev/codename/internal/builder"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -40,14 +41,15 @@ func TestApprovedGitBuildPublishesPinnedOCI(t *testing.T) {
 	artifacts := t.TempDir()
 	requireNoError(t, os.Chmod(artifacts, 0o700))
 	buildExecutor, err := buildkit.New(buildkit.Config{
-		DockerPath: dockerPath, SocketPath: dockerSocket, ArtifactDir: artifacts, ResourcePrefix: "cn-r4git-",
+		DockerPath: dockerPath, SocketPath: dockerSocket, ArtifactDir: artifacts, ResourcePrefix: cacheFixturePrefix(t, docker, "cn-r4git"),
 		Egress: buildkit.EgressConfig{DNS: netip.MustParseAddr("1.1.1.1"), Protected: []netip.Prefix{netip.MustParsePrefix("1.0.0.1/32")}},
 	})
 	requireNoError(t, err)
 	commit := strings.Repeat("a", 40)
 	member := ports.BuildMember{Server: work.ID{11}, Generation: 2}
 	job := ports.SupplyJob{
-		Ref: ports.SupplyWorkRef{Organization: work.ID{5}, Operation: ports.OperationID{9}, TrustGeneration: 1},
+		Ref:   ports.SupplyWorkRef{Organization: work.ID{5}, Operation: ports.OperationID{9}, TrustGeneration: 1},
+		Scope: model.ScopeRef{InstallationID: work.ID{1}, OrganizationID: work.ID{5}, ProjectID: work.ID{2}, EnvironmentID: work.ID{3}},
 		Source: ports.DeploymentSource{Registry: work.ID{8}, RegistryGeneration: 1, Repository: registryClient.Repository(),
 			Git: &ports.DeploymentGitSource{Revision: ports.SourceRevision{Source: ports.SourceConnectionRef{6}, Ref: "refs/heads/main", Commit: commit},
 				Installation: 12, Repository: 34, Pool: work.ID{12}, PoolGeneration: 1, Platform: "linux/amd64", MaxConcurrent: 1,

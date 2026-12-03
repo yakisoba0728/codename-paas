@@ -35,7 +35,7 @@ type GitBuild struct {
 func (b GitBuild) Execute(ctx context.Context, job ports.SupplyJob) (evidence work.ID, resultErr error) {
 	git := job.Source.Git
 	if git == nil || b.Client == nil || b.Builder == nil || b.AppJWT == nil || b.Publish == nil || b.Report == nil ||
-		!slices.Contains(git.Builders, b.Host) || b.Platform != git.Platform ||
+		job.Ref.Organization != job.Scope.OrganizationID || !slices.Contains(git.Builders, b.Host) || b.Platform != git.Platform ||
 		(git.Build.Strategy != "" && git.Build.Strategy != "dockerfile") {
 		return work.ID{}, errcode.WORK001
 	}
@@ -62,6 +62,8 @@ func (b GitBuild) Execute(ctx context.Context, job ports.SupplyJob) (evidence wo
 	}
 	artifact, err := b.Builder.Build(ctx, buildkit.Request{
 		Trusted: true, ContextDir: dir, Dockerfile: git.Build.Dockerfile, Platform: git.Platform,
+		CacheScope: buildkit.CacheScope{Installation: job.Scope.InstallationID, Organization: job.Scope.OrganizationID,
+			Project: job.Scope.ProjectID, Environment: job.Scope.EnvironmentID, TrustGeneration: job.Ref.TrustGeneration},
 		Target: git.Build.Target, Arguments: git.Build.Args, Secrets: secrets,
 	})
 	if err != nil {

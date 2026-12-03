@@ -187,12 +187,16 @@ func writeLimitedFrame(w io.Writer, frame any, limit uint32) error {
 	encoded, err := json.Marshal(frame)
 	defer clear(encoded)
 	size := len(encoded)
-	if err != nil || size == 0 || int64(size) > math.MaxUint32 || int64(size) > int64(limit) {
+	if err != nil || size == 0 || size > webhookFrameLimit {
+		return ErrDenied
+	}
+	frameSize := uint32(size)
+	if frameSize > limit {
 		return ErrDenied
 	}
 	buf := make([]byte, 4+size)
 	defer clear(buf)
-	binary.BigEndian.PutUint32(buf[:4], uint32(size))
+	binary.BigEndian.PutUint32(buf[:4], frameSize)
 	copy(buf[4:], encoded)
 	n, err := w.Write(buf)
 	if err == nil && n != 4+size {

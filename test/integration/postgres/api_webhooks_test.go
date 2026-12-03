@@ -152,7 +152,7 @@ func (f *apiFixture) checkConditionalPollIntake(t *testing.T, admin *pgx.Conn, s
 		require(t, poll(f.ctx))
 		var fence, transition int64
 		var head, etag string
-		require(t, admin.QueryRow(f.ctx, `SELECT lookup_fence, etag, head_sha, transition_no
+		require(t, admin.QueryRow(f.ctx, `SELECT lookup_fence_no, accepted_etag, head_sha, transition_no
 FROM codename.trigger_observation_heads WHERE org_id=$1 AND source_id=$2 AND source_ref='refs/heads/main'`,
 			f.org.String(), source.String()).Scan(&fence, &etag, &head, &transition))
 		if head != sha || transition != 1 || fence != int64(i+2) || etag != tag {
