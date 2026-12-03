@@ -123,6 +123,12 @@ func checkArchitecture(catalog Catalog, architecture, prd, remaining io.Reader) 
 		}
 		problems = append(problems, checkFeatures(id, row.features, features)...)
 	}
+	problems = append(problems, checkFeatureCoverage(features, covered)...)
+	return errors.Join(problems...)
+}
+
+func checkFeatureCoverage(features map[string]string, covered map[string]bool) []error {
+	var problems []error
 	for id, release := range features {
 		if release == "v0.1" && !covered[id] {
 			problems = append(problems, fmt.Errorf("%s: v0.1 PRD feature absent from OpenAPI and §5.3", id))
@@ -135,7 +141,7 @@ func checkArchitecture(catalog Catalog, architecture, prd, remaining io.Reader) 
 			problems = append(problems, fmt.Errorf("%s: v0.1 contract has PRD release %s", id, release))
 		}
 	}
-	return errors.Join(problems...)
+	return problems
 }
 
 func (row architectureOperation) matches(op Operation) bool {
