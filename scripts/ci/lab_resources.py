@@ -64,9 +64,10 @@ def sample_docker(label, labs, peers, previous):
     ids = output(*DOCKER, "ps", "--filter", f"label={label}", "--no-trunc", "-q").splitlines()
     for container in ids:
         try:
-            pid, rootfs, mounts = output(
-                *DOCKER, "inspect", "--size", "--format", "{{.State.Pid}} {{.SizeRw}} {{json .Mounts}}", container
-            ).split(maxsplit=2)
+            pid, paused, rootfs, mounts = output(
+                *DOCKER, "inspect", "--size", "--format",
+                "{{.State.Pid}} {{.State.Paused}} {{.SizeRw}} {{json .Mounts}}", container
+            ).split(maxsplit=3)
             targets = {mount["Destination"] for mount in json.loads(mounts) if mount["Type"] == "volume"}
             candidates = {"postgres": "/var/lib/postgresql", "dind": "/var/lib/docker"}
             mount = next((candidates[lab] for lab in labs if candidates[lab] in targets), None)
@@ -75,24 +76,30 @@ def sample_docker(label, labs, peers, previous):
             stats = cgroup_stats(pid)
             cpu = stats["cpu_usec"]
             rootfs = int(rootfs)
-            usage = subprocess.run([*DOCKER, "exec", container, "du", "-sk", mount],
-                                   capture_output=True, text=True, timeout=15)
-            size, _, _ = usage.stdout.partition("\t")
-            if not size.isdecimal():
-                continue
-            volume = int(size) * 1024
         except (FileNotFoundError, subprocess.CalledProcessError):
             # A resource can exit between listing, inspecting and reading its cgroup.
             continue
-        peaks = peers.setdefault(container, {"cpu_sampled_peak_millicores": 0})
+        peaks = peers.setdefault(container, {"cpu_sampled_peak_millicores": 0, "volume_bytes": 0})
         now = time.monotonic()
         earlier, earlier_cpu = previous.get(container, (now, cpu))
         previous[container] = now, cpu
         if now > earlier:
             rate = round((cpu - earlier_cpu) / ((now - earlier) * 1000))
             peaks["cpu_sampled_peak_millicores"] = max(peaks["cpu_sampled_peak_millicores"], rate)
-        for key, value in {**stats, "rootfs_bytes": rootfs, "volume_bytes": volume}.items():
+        for key, value in {**stats, "rootfs_bytes": rootfs}.items():
             peaks[key] = max(peaks.get(key, 0), value)
+        if paused == "true":
+            continue
+        try:
+            usage = subprocess.run([*DOCKER, "exec", container, "du", "-sk", mount],
+                                   capture_output=True, text=True, timeout=15)
+        except subprocess.TimeoutExpired:
+            # A fault-injection test can pause the container after inspect.
+            # The runner still requires a successful volume sample for every container.
+            continue
+        size, _, _ = usage.stdout.partition("\t")
+        if usage.returncode == 0 and size.isdecimal():
+            peaks["volume_bytes"] = max(peaks["volume_bytes"], int(size) * 1024)
 
 
 def temporary_bytes(directory):
