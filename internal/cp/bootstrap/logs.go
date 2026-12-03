@@ -135,6 +135,8 @@ func verifiedLogPage(request cpipc.LogRequest, source LogScope, frame agentwire.
 			page.GapReason = "retention"
 		case agentwire.LogStorage:
 			page.GapReason = "storage-failure"
+		case agentwire.LogGapUnspecified:
+			return ports.LogPage{}, cpipc.ErrDenied
 		default:
 			return ports.LogPage{}, cpipc.ErrDenied
 		}
@@ -156,6 +158,8 @@ func parseLogBatch(page *ports.LogPage, batch *agentwire.LogBatch, source LogSco
 		kind = "build"
 	case agentwire.LogRuntime:
 		kind = "runtime"
+	case agentwire.LogKindUnspecified:
+		return cpipc.ErrDenied
 	default:
 		return cpipc.ErrDenied
 	}
