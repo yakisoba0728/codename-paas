@@ -48,14 +48,14 @@ func TestCursorTokenAuthenticatesPositionAndQueryBinding(t *testing.T) {
 
 func TestCursorTokenRejectsMalformedAndTamperedPosition(t *testing.T) {
 	binding := Binding{Key: work.Digest{1}, Domain: "fixture/list"}
-	position := []byte{1, 2}
+	position := []byte{1}
 	token := *binding.Encode(position)
 	data, err := base64.RawURLEncoding.DecodeString(token)
 	if err != nil {
 		t.Fatal(err)
 	}
 	data[0]++
-	for _, invalid := range []string{token + "=", "!!", token[:len(token)-1], base64.RawURLEncoding.EncodeToString(data)} {
+	for _, invalid := range []string{token + "=", token + "!", "!!", token[:len(token)-1], base64.RawURLEncoding.EncodeToString(data)} {
 		assertInvalidToken(t, binding, invalid, len(position))
 	}
 	assertInvalidToken(t, binding, token, len(position)+1)
