@@ -1,22 +1,44 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 umask 077
-cd -- "$(dirname -- "$0")"
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+cd -- "$script_dir"
 export CODENAME_INTEGRATION_RUN_ID=${CODENAME_INTEGRATION_RUN_ID:-$(openssl rand -hex 6)}
 [[ "$CODENAME_INTEGRATION_RUN_ID" =~ ^[a-z0-9]{6,16}$ ]]
 case "${1:-}" in
   host)
-    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-    export R3B_GATEWAY_VERSION=v1.6.3
-    if [[ ${CODENAME_TEST_MIXED:-} == 1 ]]; then exec ./profile.sh gateway; fi
-    exec flock --close -x "/tmp/codename-r3b-host-k3s-v2-$UID.lock" ./profile.sh gateway
+    if [[ ${CI_PROFILE:-pr} != protected ]]; then
+      printf '호스트 k3s는 CI_PROFILE=protected에서 실행하세요.\n' >&2
+      exit 2
+    fi
+    cd ../../..
+    exec python3 -I scripts/ci/k3s-prerequisites.py host "$CODENAME_INTEGRATION_RUN_ID" \
+      ./test/integration/kubernetes/profile.sh gateway
     ;;
-  isolated) ;;
-  *) printf '사용법: %s host|isolated\n' "$0" >&2; exit 2 ;;
+  isolated)
+    case "${2:-}" in
+      gateway|ingress)
+        exec timeout --signal=TERM --kill-after=20s 280s "$script_dir/run.sh" isolated-job "$2"
+        ;;
+      "")
+        "$script_dir/run.sh" isolated ingress
+        exec "$script_dir/run.sh" isolated gateway
+        ;;
+      *) printf '지원하지 않는 일회용 k3s 프로필: %s\n' "$2" >&2; exit 2 ;;
+    esac
+    ;;
+  isolated-job) profile=${2:?} ;;
+  *) printf '사용법: %s host|isolated [gateway|ingress]\n' "$0" >&2; exit 2 ;;
 esac
+[[ "$profile" == ingress || "$profile" == gateway ]]
 [[ -z "${DOCKER_HOST:-}" && "$(docker context show)" == default ]]
-name="cdn-it-$CODENAME_INTEGRATION_RUN_ID-k3s"
+snapshotter=${CODENAME_K3S_SNAPSHOTTER:-${K3S_SNAPSHOTTER:-overlayfs}}
+[[ "$snapshotter" == native || "$snapshotter" == overlayfs ]]
+name="cdn-it-$CODENAME_INTEGRATION_RUN_ID-$profile-k3s"
 label="codename.example/test-run=$name"
+started=$SECONDS
+hash=$(printf '%s' "$name" | sha256sum)
+subnet=$((16#${hash:0:2}))
 tmp=$(mktemp -d)
 net=
 id=
@@ -24,6 +46,7 @@ volumes=
 cleanup() {
   local rc=$? failed=0
   trap - EXIT
+  trap '' INT TERM
   set +e
   if [[ -n "$id" ]]; then
     docker rm -fv "$id" || failed=1
@@ -35,6 +58,8 @@ cleanup() {
   [[ -z "$(docker ps -aq --filter "label=$label")" ]] || failed=1
   [[ -z "$(docker network ls -q --filter "label=$label")" ]] || failed=1
   rm -rf -- "$tmp"
+  printf '일회용 k3s 프로필=%s 실행=%s 네트워크=%s 정리=%d 소요=%d초\n' \
+    "$profile" "$name" "$net" "$failed" "$((SECONDS - started))"
   printf '일회용 k3s 리소스 정리 상태: %s\n' "$failed"
   if (( rc != 0 )); then exit "$rc"; fi
   exit "$failed"
@@ -44,14 +69,18 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 net=$(docker network create --label "$label" "$name")
-id=$(docker create --privileged --name "$name" --label "$label" --network "$net" -p 127.0.0.1::6443 \
+id=$(docker create --privileged --cgroupns private --name "$name" --label "$label" --network "$net" -p 127.0.0.1::6443 \
   docker.io/rancher/k3s@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332 server \
   --disable=traefik,servicelb,gateway-api-crd,metrics-server,local-storage --disable-helm-controller \
-  --cluster-cidr=10.68.0.0/16 --service-cidr=10.69.0.0/16 --cluster-dns=10.69.0.10 --secrets-encryption)
+  --node-name="$name" --snapshotter="$snapshotter" --cluster-cidr="10.68.$subnet.0/24" \
+  --service-cidr="10.69.$subnet.0/24" --cluster-dns="10.69.$subnet.10" --secrets-encryption)
 volumes=$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' "$id")
 docker start "$id" >/dev/null
 listen=$(docker port "$id" 6443/tcp)
-export KUBECONFIG="$tmp/kubeconfig"
+printf '일회용 k3s 프로필=%s 실행=%s 네트워크=%s API=%s snapshotter=%s\n' \
+  "$profile" "$name" "$net" "$listen" "$snapshotter"
+export KUBECONFIG="$tmp/kubeconfig" R3B_DISPOSABLE_PROFILE=1
+unset R3B_HOST_PROFILE R3B_SHARED_CERT_MANAGER
 for ((attempt=0; attempt<120; attempt++)); do
   if docker exec "$id" cat /etc/rancher/k3s/k3s.yaml > "$tmp/server-config" 2>/dev/null; then
     sed "s|https://127.0.0.1:6443|https://$listen|" "$tmp/server-config" > "$KUBECONFIG"
@@ -60,7 +89,25 @@ for ((attempt=0; attempt<120; attempt++)); do
   sleep 1
 done
 (( attempt < 120 ))
-kubectl wait node --all --for=condition=Ready --timeout=90s
+kubectl wait "node/$name" --for=condition=Ready --timeout=90s
+if [[ -n ${CODENAME_K3S_IMAGE_ARCHIVE_DIR:-} ]]; then
+  archives=$(realpath -e "$CODENAME_K3S_IMAGE_ARCHIVE_DIR")
+  shopt -s nullglob
+  files=("$archives"/*.tar)
+  (( ${#files[@]} > 0 ))
+  platform=$(kubectl get "node/$name" -o jsonpath='{.status.nodeInfo.operatingSystem}/{.status.nodeInfo.architecture}')
+  import_flags=(--local --platform "$platform" --snapshotter "$snapshotter")
+  if [[ "$snapshotter" == overlayfs ]]; then import_flags+=(--no-unpack); fi
+  for archive in "${files[@]}"; do
+    docker exec -i "$id" /bin/ctr --address /run/k3s/containerd/containerd.sock --namespace k8s.io \
+      images import "${import_flags[@]}" - < "$archive"
+  done
+fi
+kubectl wait -n kube-system deployment/coredns --for=create --timeout=90s
+if ! kubectl rollout status -n kube-system deployment/coredns --timeout=90s; then
+  kubectl -n kube-system --request-timeout=5s get pods,events
+  exit 1
+fi
 for ((attempt=0; attempt<30; attempt++)); do
   if encryption=$(docker exec "$id" k3s secrets-encrypt status 2>&1) &&
     rg -x 'Encryption Status: Enabled' <<< "$encryption"; then break; fi
@@ -72,20 +119,24 @@ if (( attempt == 30 )); then
   exit 1
 fi
 export R3B_ENCRYPTION_VERIFIED=1
-./profile.sh ingress
-
-export R3B_GATEWAY_VERSION=v1.7.0
-curl -fsSL "https://github.com/kubernetes-sigs/gateway-api/releases/download/$R3B_GATEWAY_VERSION/standard-install.yaml" -o "$tmp/gateway.yaml"
+if [[ "$profile" == ingress ]]; then
+  ./profile.sh ingress
+  exit
+fi
 (
-  cd "$tmp"
-  sha256sum --check <<'PIN'
-4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1  gateway.yaml
-PIN
+  cd ../../..
+  CODENAME_TEST_K3S=1 CODENAME_K3S_FIXTURE_CONFIG="$KUBECONFIG" \
+    go test -tags=integration -p 4 -race -count=1 -timeout=90s -v \
+      -run '^TestK3s_NamespaceBoundary$' ./internal/testkit
 )
+IFS='|' read -r _ _ R3B_GATEWAY_VERSION _ gateway_digest < <(
+  awk -F '|' '$1 == "artifact" && $2 == "gateway-api" { print }' ../../../tools/versions.lock
+)
+export R3B_GATEWAY_VERSION
+curl -fsSL "https://github.com/kubernetes-sigs/gateway-api/releases/download/$R3B_GATEWAY_VERSION/standard-install.yaml" -o "$tmp/gateway.yaml"
+printf '%s  %s\n' "${gateway_digest#sha256:}" "$tmp/gateway.yaml" | sha256sum --check
 kubectl create -f "$tmp/gateway.yaml"
 resources=$(kubectl get -f "$tmp/gateway.yaml" -o name)
 mapfile -t crds < <(rg '^customresourcedefinition\.' <<< "$resources")
 kubectl wait --for=condition=Established --timeout=90s "${crds[@]}"
 ./profile.sh gateway
-kubectl delete -f "$tmp/gateway.yaml" --wait --timeout=90s
-[[ -z "$(kubectl get -f "$tmp/gateway.yaml" --ignore-not-found -o name)" ]]

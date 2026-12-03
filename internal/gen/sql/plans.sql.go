@@ -246,16 +246,18 @@ func (q *Queries) InsertAcceptedAuthority(ctx context.Context, arg InsertAccepte
 
 const insertAcceptedOperation = `-- name: InsertAcceptedOperation :execrows
 INSERT INTO operations (org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,action,
-                        scope_kind,authority,authority_ref,trust_generation,policy_generation,phase)
+                        scope_kind,authority,authority_ref,trust_generation,policy_generation,phase,finished_at)
 SELECT p.org_id, $1, p.project_id, p.environment_id, p.id, p.plan_digest, p.actor_id, p.subject_kind, p.subject_id,
-       p.action, $2, 'managed', $3, p.trust_generation, p.base_policy_generation, 'Queued'
-FROM change_plans p WHERE p.org_id = $4 AND p.id = $5 AND p.plan_digest = $6
+       p.action, $2, 'managed', $3, p.trust_generation, p.base_policy_generation, $4::operation_phase,
+       CASE WHEN $4::operation_phase = 'Succeeded' THEN clock_timestamp() ELSE NULL END
+FROM change_plans p WHERE p.org_id = $5 AND p.id = $6 AND p.plan_digest = $7
 `
 
 type InsertAcceptedOperationParams struct {
 	ID           pgtype.UUID
 	ScopeKind    string
 	AuthorityRef pgtype.UUID
+	Phase        OperationPhase
 	OrgID        pgtype.UUID
 	PlanID       pgtype.UUID
 	PlanDigest   interface{}
@@ -266,6 +268,7 @@ func (q *Queries) InsertAcceptedOperation(ctx context.Context, arg InsertAccepte
 		arg.ID,
 		arg.ScopeKind,
 		arg.AuthorityRef,
+		arg.Phase,
 		arg.OrgID,
 		arg.PlanID,
 		arg.PlanDigest,
@@ -503,6 +506,30 @@ func (q *Queries) LockPlanToken(ctx context.Context, arg LockPlanTokenParams) (L
 	return i, err
 }
 
+const ownApprovalOrganizations = `-- name: OwnApprovalOrganizations :many
+SELECT org_id FROM memberships WHERE user_id = $1 AND role = 'admin' AND revoked_at IS NULL ORDER BY org_id
+`
+
+func (q *Queries) OwnApprovalOrganizations(ctx context.Context, userID pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, ownApprovalOrganizations, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var org_id pgtype.UUID
+		if err := rows.Scan(&org_id); err != nil {
+			return nil, err
+		}
+		items = append(items, org_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const planOrganization = `-- name: PlanOrganization :one
 SELECT org_id FROM plan_index WHERE id = $1
 `
@@ -691,12 +718,18 @@ func (q *Queries) ReadApprovalSlots(ctx context.Context, arg ReadApprovalSlotsPa
 const readOperationDetail = `-- name: ReadOperationDetail :one
 SELECT o.id,o.plan_id,o.project_id,o.environment_id,o.action,o.phase,coalesce(o.reason,'')::text AS reason,
        o.subject_id,o.subject_kind,o.created_at,o.finished_at,o.release_id,
+       CASE WHEN o.subject_kind = 'Application' THEN o.subject_id
+            WHEN parent.subject_kind = 'Application' THEN parent.subject_id
+            ELSE NULL::uuid END::uuid AS application_id,
        coalesce(CASE WHEN o.reason = 'risk-escalated' THEN (
            SELECT a.safe_fields->>'detail' FROM audit_events a
            WHERE a.org_id = o.org_id AND a.operation_id = o.id AND a.action = 'operation.risk-escalated'
            ORDER BY a.id DESC LIMIT 1
        ) END, '')::text AS reason_detail
-FROM operations o WHERE o.org_id = $1 AND o.id = $2
+FROM operations o
+LEFT JOIN operations parent ON parent.org_id = o.org_id AND o.subject_kind = 'Operation'
+  AND parent.id = o.subject_id AND parent.scope_key = o.scope_key
+WHERE o.org_id = $1 AND o.id = $2
 `
 
 type ReadOperationDetailParams struct {
@@ -717,6 +750,7 @@ type ReadOperationDetailRow struct {
 	CreatedAt     pgtype.Timestamptz
 	FinishedAt    pgtype.Timestamptz
 	ReleaseID     pgtype.UUID
+	ApplicationID pgtype.UUID
 	ReasonDetail  string
 }
 
@@ -736,6 +770,7 @@ func (q *Queries) ReadOperationDetail(ctx context.Context, arg ReadOperationDeta
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.ReleaseID,
+		&i.ApplicationID,
 		&i.ReasonDetail,
 	)
 	return i, err
@@ -900,7 +935,10 @@ SELECT a.plan_id, a.plan_digest::bytea
 FROM approvals a JOIN change_plans p ON (p.org_id,p.id) = (a.org_id,a.plan_id)
 WHERE a.org_id = $1 AND a.id = $2 AND p.project_id IS NOT DISTINCT FROM $3::uuid
   AND p.environment_id IS NOT DISTINCT FROM $4::uuid
-  AND p.risk_level = 'change' AND p.phase = 'AwaitingApproval' AND a.phase = 'Pending'
+  AND (p.risk_level = 'change' OR (p.risk_level = 'sensitive' AND p.action IN ('planBackupDestination', 'planBackupPolicySet'))
+      OR p.action IN ('planBuildPoolSet', 'planRegistrySet', 'planSourceConnect', 'planSecretSet', 'planSecretBind', 'planSecretRevoke')
+       OR (p.risk_level = 'safe' AND p.action = 'planBackupVerify'))
+  AND p.phase = 'AwaitingApproval' AND a.phase = 'Pending'
   AND NOT p.irreversible AND a.expires_at > now() AND p.expires_at > now()
 `
 

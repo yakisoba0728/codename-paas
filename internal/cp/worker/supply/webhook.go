@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"time"
 
 	domain "github.com/codename-dev/codename/internal/domain/supply"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -15,7 +14,7 @@ import (
 
 type Webhooks struct {
 	Secret func(context.Context, ports.ID, ports.ID) (secretvalue.Value, error)
-	Head   domain.ResolveHead
+	Head   func(context.Context, GitHubBranch) (PolledHead, error)
 	Admit  func(context.Context, ports.GitHubHeadObservation) error
 }
 
@@ -45,13 +44,20 @@ func (w Webhooks) Verify(ctx context.Context, item ports.QueuedGitHubDelivery, d
 		Source: ports.SourceConnectionRef(item.Source), RepositoryID: item.Repository, InstallationID: item.Installation,
 		Ref: ports.ApprovedGitRef(branch),
 	}
-	var lookupStarted time.Time
+	var observed PolledHead
 	resolve := func(ctx context.Context, hook domain.GitHubHook) (string, error) {
-		lookupStarted = time.Now().UTC()
-		return w.Head(ctx, hook)
+		var err error
+		observed, err = w.Head(ctx, GitHubBranch{Organization: item.Organization, Hook: hook})
+		if err != nil {
+			return "", err
+		}
+		if observed.NotModified || observed.LookupStartedAt.IsZero() {
+			return "", errcode.RUN002
+		}
+		return observed.Commit, nil
 	}
 	err = domain.AcceptGitHubPush(ctx, domain.PushInbox(webhookDuplicate{duplicate}), hook, receipt, key, resolve, func(ctx context.Context, revision ports.SourceRevision) error {
-		return w.Admit(ctx, ports.GitHubHeadObservation{Organization: item.Organization, Delivery: item.Delivery.DeliveryID, Revision: revision, LookupStartedAt: lookupStarted})
+		return w.Admit(ctx, ports.GitHubHeadObservation{Organization: item.Organization, Delivery: item.Delivery.DeliveryID, Revision: revision, LookupStartedAt: observed.LookupStartedAt})
 	})
 	if errors.Is(err, domain.ErrDelivery) || errors.Is(err, domain.ErrReplay) {
 		return false, nil

@@ -14,7 +14,11 @@ import (
 )
 
 func validateRequest(w http.ResponseWriter, r *http.Request, op operation) ([]byte, error) {
-	if err := middleware.CheckAccept(r); err != nil {
+	if isStreamOperation(op.id) {
+		if preferredStreamType(r.Header.Values("Accept"), op.id == "getAppLogs") == "" {
+			return nil, errcode.REQ005
+		}
+	} else if err := middleware.CheckAccept(r); err != nil {
 		return nil, err
 	}
 	if err := validateParameters(r, op); err != nil {

@@ -9,35 +9,127 @@ import (
 )
 
 var exposedOperations = map[string]exposure{
-	"GetAccess":                {management, "getAccess"},
-	"StartLogin":               {management, "startLogin"},
-	"FinishLogin":              {management, "finishLogin"},
-	"Reauthenticate":           {management, "reauthenticate"},
-	"Logout":                   {management, "logout"},
-	"GetSession":               {management, "getSession"},
-	"GetOperation":             {management, "getOperation"},
-	"StartStepUp":              {management, "startStepUp"},
-	"FinishStepUp":             {management, "finishStepUp"},
-	"CreateToken":              {management, "createToken"},
-	"RevokeToken":              {management, "revokeToken"},
-	"VerifyRoute":              {management, "verifyRoute"},
-	"VerifyProviderAccount":    {management, "verifyProviderAccount"},
-	"ListRelease":              {management, "listRelease"},
-	"GetRelease":               {management, "getRelease"},
-	"ListRevision":             {management, "listRevision"},
-	"GetRevision":              {management, "getRevision"},
-	"PlanAppDeploy":            {management, "planAppDeploy"},
-	"PlanReleaseRollback":      {management, "planReleaseRollback"},
-	"PlanResolveHeldOperation": {management, "planResolveHeldOperation"},
-	"GetChangePlan":            {management, "getChangePlan"},
-	"ApplyChangePlan":          {management, "applyChangePlan"},
-	"ListApproval":             {management, "listApproval"},
-	"GetApproval":              {management, "getApproval"},
-	"ApproveApproval":          {management, "approveApproval"},
-	"DenyApproval":             {management, "denyApproval"},
-	"GetOnboardingStatus":      {unix, "getOnboardingStatus"},
-	"BootstrapBegin":           {unix, "bootstrapBegin"},
-	"BootstrapComplete":        {unix, "bootstrapComplete"},
+	"GetAccess":                  {management, "getAccess"},
+	"StartLogin":                 {management, "startLogin"},
+	"FinishLogin":                {management, "finishLogin"},
+	"Reauthenticate":             {management, "reauthenticate"},
+	"Logout":                     {management, "logout"},
+	"GetSession":                 {management, "getSession"},
+	"GetOperation":               {management, "getOperation"},
+	"StartStepUp":                {management, "startStepUp"},
+	"FinishStepUp":               {management, "finishStepUp"},
+	"CreateToken":                {management, "createToken"},
+	"RevokeToken":                {management, "revokeToken"},
+	"VerifyRoute":                {management, "verifyRoute"},
+	"VerifyProviderAccount":      {management, "verifyProviderAccount"},
+	"ListRelease":                {management, "listRelease"},
+	"GetRelease":                 {management, "getRelease"},
+	"ListRevision":               {management, "listRevision"},
+	"GetRevision":                {management, "getRevision"},
+	"PlanAppRestart":             {management, "planAppRestart"},
+	"PlanAppDeploy":              {management, "planAppDeploy"},
+	"PlanReleaseRollback":        {management, "planReleaseRollback"},
+	"PlanResolveHeldOperation":   {management, "planResolveHeldOperation"},
+	"GetChangePlan":              {management, "getChangePlan"},
+	"ApplyChangePlan":            {management, "applyChangePlan"},
+	"ListApproval":               {management, "listApproval"},
+	"GetApproval":                {management, "getApproval"},
+	"ApproveApproval":            {management, "approveApproval"},
+	"ApproveApprovalBatch":       {management, "approveApprovalBatch"},
+	"DenyApproval":               {management, "denyApproval"},
+	"GetOrg":                     {management, "getOrg"},
+	"ListOrg":                    {management, "listOrg"},
+	"GetProject":                 {management, "getProject"},
+	"ListProject":                {management, "listProject"},
+	"GetEnv":                     {management, "getEnv"},
+	"ListEnv":                    {management, "listEnv"},
+	"GetApp":                     {management, "getApp"},
+	"ListApp":                    {management, "listApp"},
+	"ListOperations":             {management, "listOperations"},
+	"ListEvents":                 {management, "listEvents"},
+	"ListAudit":                  {management, "listAudit"},
+	"ListTokens":                 {management, "listTokens"},
+	"GetAppLogs":                 {management, "getAppLogs"},
+	"StreamOperation":            {management, "streamOperation"},
+	"PlanProjectCreate":          {management, "planProjectCreate"},
+	"PlanEnvironmentCreate":      {management, "planEnvironmentCreate"},
+	"PlanEnvironmentAIPolicy":    {management, "planEnvironmentAIPolicy"},
+	"PlanAppDelete":              {management, "planAppDelete"},
+	"PlanAppScale":               {management, "planAppScale"},
+	"PlanOperationCancel":        {management, "planOperationCancel"},
+	"EnableAI":                   {management, "enableAI"},
+	"DisableAI":                  {management, "disableAI"},
+	"GetServer":                  {management, "getServer"},
+	"ListServer":                 {management, "listServer"},
+	"GetCluster":                 {management, "getCluster"},
+	"ListCluster":                {management, "listCluster"},
+	"GetTarget":                  {management, "getTarget"},
+	"ListTarget":                 {management, "listTarget"},
+	"GetAgent":                   {management, "getAgent"},
+	"ListAgent":                  {management, "listAgent"},
+	"GetAssignment":              {management, "getAssignment"},
+	"ListAssignment":             {management, "listAssignment"},
+	"GetEnrollment":              {management, "getEnrollment"},
+	"ListEnrollment":             {management, "listEnrollment"},
+	"GetPlacementGroup":          {management, "getPlacementGroup"},
+	"ListPlacementGroup":         {management, "listPlacementGroup"},
+	"ApproveEnrollment":          {management, "approveEnrollment"},
+	"PlanServerAdd":              {management, "planServerAdd"},
+	"PlanServerEdit":             {management, "planServerEdit"},
+	"PlanServerRemove":           {management, "planServerRemove"},
+	"PlanClusterConnect":         {management, "planClusterConnect"},
+	"PlanPlacementGroupSet":      {management, "planPlacementGroupSet"},
+	"ExplainPlacement":           {management, "explainPlacement"},
+	"GetBackup":                  {management, "getBackup"},
+	"ListBackup":                 {management, "listBackup"},
+	"GetBackupDestination":       {management, "getBackupDestination"},
+	"ListBackupDestination":      {management, "listBackupDestination"},
+	"GetBackupPolicy":            {management, "getBackupPolicy"},
+	"ListBackupPolicy":           {management, "listBackupPolicy"},
+	"GetVolumeClaim":             {management, "getVolumeClaim"},
+	"ListVolumeClaim":            {management, "listVolumeClaim"},
+	"PlanBackupDestination":      {management, "planBackupDestination"},
+	"PlanBackupPolicySet":        {management, "planBackupPolicySet"},
+	"VerifyBackupDestination":    {management, "verifyBackupDestination"},
+	"GetBuildPool":               {management, "getBuildPool"},
+	"ListBuildPool":              {management, "listBuildPool"},
+	"GetArtifact":                {management, "getArtifact"},
+	"ListArtifact":               {management, "listArtifact"},
+	"GetRegistry":                {management, "getRegistry"},
+	"ListRegistry":               {management, "listRegistry"},
+	"GetSource":                  {management, "getSource"},
+	"ListSource":                 {management, "listSource"},
+	"GetSecret":                  {management, "getSecret"},
+	"ListSecrets":                {management, "listSecrets"},
+	"PlanBuildPoolSet":           {management, "planBuildPoolSet"},
+	"PlanArtifactSubmit":         {management, "planArtifactSubmit"},
+	"PlanRegistrySet":            {management, "planRegistrySet"},
+	"PlanSourceConnect":          {management, "planSourceConnect"},
+	"PlanSecretSet":              {management, "planSecretSet"},
+	"PlanSecretBind":             {management, "planSecretBind"},
+	"PlanSecretRevoke":           {management, "planSecretRevoke"},
+	"GetRoute":                   {management, "getRoute"},
+	"ListRoute":                  {management, "listRoute"},
+	"GetTunnel":                  {management, "getTunnel"},
+	"ListTunnel":                 {management, "listTunnel"},
+	"GetProviderAccount":         {management, "getProviderAccount"},
+	"ListProviderAccount":        {management, "listProviderAccount"},
+	"GetNotification":            {management, "getNotification"},
+	"ListNotification":           {management, "listNotification"},
+	"ValidateSpec":               {management, "validateSpec"},
+	"DiffSpec":                   {management, "diffSpec"},
+	"ExportSpec":                 {management, "exportSpec"},
+	"PlanNotificationSet":        {management, "planNotificationSet"},
+	"PlanProviderAccountConnect": {management, "planProviderAccountConnect"},
+	"PlanSpecApply":              {management, "planSpecApply"},
+	"PlanImportBundle":           {management, "planImportBundle"},
+	"PlanNotificationTest":       {management, "planNotificationTest"},
+	"PlanBackupCreate":           {management, "planBackupCreate"},
+	"PlanBackupVerify":           {management, "planBackupVerify"},
+	"GetOnboardingStatus":        {unix, "getOnboardingStatus"},
+	"BootstrapBegin":             {unix, "bootstrapBegin"},
+	"BootstrapComplete":          {unix, "bootstrapComplete"},
+	"ReceiveGitHubWebhook":       {webhook, "receiveGitHubWebhook"},
 }
 
 func (s *strictServer) GetAccess(ctx context.Context, request server.GetAccessRequestObject) (server.GetAccessResponseObject, error) {
@@ -91,6 +183,9 @@ func (s *strictServer) ListRevision(ctx context.Context, request server.ListRevi
 func (s *strictServer) GetRevision(ctx context.Context, request server.GetRevisionRequestObject) (server.GetRevisionResponseObject, error) {
 	return s.getRevision(ctx, request)
 }
+func (s *strictServer) PlanAppRestart(ctx context.Context, request server.PlanAppRestartRequestObject) (server.PlanAppRestartResponseObject, error) {
+	return s.planAppRestart(ctx, request)
+}
 func (s *strictServer) PlanAppDeploy(ctx context.Context, request server.PlanAppDeployRequestObject) (server.PlanAppDeployResponseObject, error) {
 	return s.planAppDeploy(ctx, request)
 }
@@ -115,8 +210,278 @@ func (s *strictServer) GetApproval(ctx context.Context, request server.GetApprov
 func (s *strictServer) ApproveApproval(ctx context.Context, request server.ApproveApprovalRequestObject) (server.ApproveApprovalResponseObject, error) {
 	return s.approveApproval(ctx, request)
 }
+func (s *strictServer) ApproveApprovalBatch(ctx context.Context, request server.ApproveApprovalBatchRequestObject) (server.ApproveApprovalBatchResponseObject, error) {
+	return s.approveApprovalBatch(ctx, request)
+}
 func (s *strictServer) DenyApproval(ctx context.Context, request server.DenyApprovalRequestObject) (server.DenyApprovalResponseObject, error) {
 	return s.denyApproval(ctx, request)
+}
+func (s *strictServer) GetOrg(ctx context.Context, request server.GetOrgRequestObject) (server.GetOrgResponseObject, error) {
+	return s.getOrg(ctx, request)
+}
+func (s *strictServer) ListOrg(ctx context.Context, request server.ListOrgRequestObject) (server.ListOrgResponseObject, error) {
+	return s.listOrg(ctx, request)
+}
+func (s *strictServer) GetProject(ctx context.Context, request server.GetProjectRequestObject) (server.GetProjectResponseObject, error) {
+	return s.getProject(ctx, request)
+}
+func (s *strictServer) ListProject(ctx context.Context, request server.ListProjectRequestObject) (server.ListProjectResponseObject, error) {
+	return s.listProject(ctx, request)
+}
+func (s *strictServer) GetEnv(ctx context.Context, request server.GetEnvRequestObject) (server.GetEnvResponseObject, error) {
+	return s.getEnv(ctx, request)
+}
+func (s *strictServer) ListEnv(ctx context.Context, request server.ListEnvRequestObject) (server.ListEnvResponseObject, error) {
+	return s.listEnv(ctx, request)
+}
+func (s *strictServer) GetApp(ctx context.Context, request server.GetAppRequestObject) (server.GetAppResponseObject, error) {
+	return s.getApp(ctx, request)
+}
+func (s *strictServer) ListApp(ctx context.Context, request server.ListAppRequestObject) (server.ListAppResponseObject, error) {
+	return s.listApp(ctx, request)
+}
+func (s *strictServer) ListOperations(ctx context.Context, request server.ListOperationsRequestObject) (server.ListOperationsResponseObject, error) {
+	return s.listOperations(ctx, request)
+}
+func (s *strictServer) ListEvents(ctx context.Context, request server.ListEventsRequestObject) (server.ListEventsResponseObject, error) {
+	return s.listEvents(ctx, request)
+}
+func (s *strictServer) ListAudit(ctx context.Context, request server.ListAuditRequestObject) (server.ListAuditResponseObject, error) {
+	return s.listAudit(ctx, request)
+}
+func (s *strictServer) ListTokens(ctx context.Context, request server.ListTokensRequestObject) (server.ListTokensResponseObject, error) {
+	return s.listTokens(ctx, request)
+}
+func (s *strictServer) GetAppLogs(ctx context.Context, request server.GetAppLogsRequestObject) (server.GetAppLogsResponseObject, error) {
+	return s.getAppLogs(ctx, request)
+}
+func (s *strictServer) StreamOperation(ctx context.Context, request server.StreamOperationRequestObject) (server.StreamOperationResponseObject, error) {
+	return s.streamOperation(ctx, request)
+}
+func (s *strictServer) PlanProjectCreate(ctx context.Context, request server.PlanProjectCreateRequestObject) (server.PlanProjectCreateResponseObject, error) {
+	return s.planProjectCreate(ctx, request)
+}
+func (s *strictServer) PlanEnvironmentCreate(ctx context.Context, request server.PlanEnvironmentCreateRequestObject) (server.PlanEnvironmentCreateResponseObject, error) {
+	return s.planEnvironmentCreate(ctx, request)
+}
+func (s *strictServer) PlanEnvironmentAIPolicy(ctx context.Context, request server.PlanEnvironmentAIPolicyRequestObject) (server.PlanEnvironmentAIPolicyResponseObject, error) {
+	return s.planEnvironmentAIPolicy(ctx, request)
+}
+func (s *strictServer) PlanAppDelete(ctx context.Context, request server.PlanAppDeleteRequestObject) (server.PlanAppDeleteResponseObject, error) {
+	return s.planAppDelete(ctx, request)
+}
+func (s *strictServer) PlanAppScale(ctx context.Context, request server.PlanAppScaleRequestObject) (server.PlanAppScaleResponseObject, error) {
+	return s.planAppScale(ctx, request)
+}
+func (s *strictServer) PlanOperationCancel(ctx context.Context, request server.PlanOperationCancelRequestObject) (server.PlanOperationCancelResponseObject, error) {
+	return s.planOperationCancel(ctx, request)
+}
+func (s *strictServer) EnableAI(ctx context.Context, request server.EnableAIRequestObject) (server.EnableAIResponseObject, error) {
+	return s.enableAI(ctx, request)
+}
+func (s *strictServer) DisableAI(ctx context.Context, request server.DisableAIRequestObject) (server.DisableAIResponseObject, error) {
+	return s.disableAI(ctx, request)
+}
+func (s *strictServer) GetServer(ctx context.Context, request server.GetServerRequestObject) (server.GetServerResponseObject, error) {
+	return s.getServer(ctx, request)
+}
+func (s *strictServer) ListServer(ctx context.Context, request server.ListServerRequestObject) (server.ListServerResponseObject, error) {
+	return s.listServer(ctx, request)
+}
+func (s *strictServer) GetCluster(ctx context.Context, request server.GetClusterRequestObject) (server.GetClusterResponseObject, error) {
+	return s.getCluster(ctx, request)
+}
+func (s *strictServer) ListCluster(ctx context.Context, request server.ListClusterRequestObject) (server.ListClusterResponseObject, error) {
+	return s.listCluster(ctx, request)
+}
+func (s *strictServer) GetTarget(ctx context.Context, request server.GetTargetRequestObject) (server.GetTargetResponseObject, error) {
+	return s.getTarget(ctx, request)
+}
+func (s *strictServer) ListTarget(ctx context.Context, request server.ListTargetRequestObject) (server.ListTargetResponseObject, error) {
+	return s.listTarget(ctx, request)
+}
+func (s *strictServer) GetAgent(ctx context.Context, request server.GetAgentRequestObject) (server.GetAgentResponseObject, error) {
+	return s.getAgent(ctx, request)
+}
+func (s *strictServer) ListAgent(ctx context.Context, request server.ListAgentRequestObject) (server.ListAgentResponseObject, error) {
+	return s.listAgent(ctx, request)
+}
+func (s *strictServer) GetAssignment(ctx context.Context, request server.GetAssignmentRequestObject) (server.GetAssignmentResponseObject, error) {
+	return s.getAssignment(ctx, request)
+}
+func (s *strictServer) ListAssignment(ctx context.Context, request server.ListAssignmentRequestObject) (server.ListAssignmentResponseObject, error) {
+	return s.listAssignment(ctx, request)
+}
+func (s *strictServer) GetEnrollment(ctx context.Context, request server.GetEnrollmentRequestObject) (server.GetEnrollmentResponseObject, error) {
+	return s.getEnrollment(ctx, request)
+}
+func (s *strictServer) ListEnrollment(ctx context.Context, request server.ListEnrollmentRequestObject) (server.ListEnrollmentResponseObject, error) {
+	return s.listEnrollment(ctx, request)
+}
+func (s *strictServer) GetPlacementGroup(ctx context.Context, request server.GetPlacementGroupRequestObject) (server.GetPlacementGroupResponseObject, error) {
+	return s.getPlacementGroup(ctx, request)
+}
+func (s *strictServer) ListPlacementGroup(ctx context.Context, request server.ListPlacementGroupRequestObject) (server.ListPlacementGroupResponseObject, error) {
+	return s.listPlacementGroup(ctx, request)
+}
+func (s *strictServer) ApproveEnrollment(ctx context.Context, request server.ApproveEnrollmentRequestObject) (server.ApproveEnrollmentResponseObject, error) {
+	return s.approveEnrollment(ctx, request)
+}
+func (s *strictServer) PlanServerAdd(ctx context.Context, request server.PlanServerAddRequestObject) (server.PlanServerAddResponseObject, error) {
+	return s.planServerAdd(ctx, request)
+}
+func (s *strictServer) PlanServerEdit(ctx context.Context, request server.PlanServerEditRequestObject) (server.PlanServerEditResponseObject, error) {
+	return s.planServerEdit(ctx, request)
+}
+func (s *strictServer) PlanServerRemove(ctx context.Context, request server.PlanServerRemoveRequestObject) (server.PlanServerRemoveResponseObject, error) {
+	return s.planServerRemove(ctx, request)
+}
+func (s *strictServer) PlanClusterConnect(ctx context.Context, request server.PlanClusterConnectRequestObject) (server.PlanClusterConnectResponseObject, error) {
+	return s.planClusterConnect(ctx, request)
+}
+func (s *strictServer) PlanPlacementGroupSet(ctx context.Context, request server.PlanPlacementGroupSetRequestObject) (server.PlanPlacementGroupSetResponseObject, error) {
+	return s.planPlacementGroupSet(ctx, request)
+}
+func (s *strictServer) ExplainPlacement(ctx context.Context, request server.ExplainPlacementRequestObject) (server.ExplainPlacementResponseObject, error) {
+	return s.explainPlacement(ctx, request)
+}
+func (s *strictServer) GetBackup(ctx context.Context, request server.GetBackupRequestObject) (server.GetBackupResponseObject, error) {
+	return s.getBackup(ctx, request)
+}
+func (s *strictServer) ListBackup(ctx context.Context, request server.ListBackupRequestObject) (server.ListBackupResponseObject, error) {
+	return s.listBackup(ctx, request)
+}
+func (s *strictServer) GetBackupDestination(ctx context.Context, request server.GetBackupDestinationRequestObject) (server.GetBackupDestinationResponseObject, error) {
+	return s.getBackupDestination(ctx, request)
+}
+func (s *strictServer) ListBackupDestination(ctx context.Context, request server.ListBackupDestinationRequestObject) (server.ListBackupDestinationResponseObject, error) {
+	return s.listBackupDestination(ctx, request)
+}
+func (s *strictServer) GetBackupPolicy(ctx context.Context, request server.GetBackupPolicyRequestObject) (server.GetBackupPolicyResponseObject, error) {
+	return s.getBackupPolicy(ctx, request)
+}
+func (s *strictServer) ListBackupPolicy(ctx context.Context, request server.ListBackupPolicyRequestObject) (server.ListBackupPolicyResponseObject, error) {
+	return s.listBackupPolicy(ctx, request)
+}
+func (s *strictServer) GetVolumeClaim(ctx context.Context, request server.GetVolumeClaimRequestObject) (server.GetVolumeClaimResponseObject, error) {
+	return s.getVolumeClaim(ctx, request)
+}
+func (s *strictServer) ListVolumeClaim(ctx context.Context, request server.ListVolumeClaimRequestObject) (server.ListVolumeClaimResponseObject, error) {
+	return s.listVolumeClaim(ctx, request)
+}
+func (s *strictServer) PlanBackupDestination(ctx context.Context, request server.PlanBackupDestinationRequestObject) (server.PlanBackupDestinationResponseObject, error) {
+	return s.planBackupDestination(ctx, request)
+}
+func (s *strictServer) PlanBackupPolicySet(ctx context.Context, request server.PlanBackupPolicySetRequestObject) (server.PlanBackupPolicySetResponseObject, error) {
+	return s.planBackupPolicySet(ctx, request)
+}
+func (s *strictServer) VerifyBackupDestination(ctx context.Context, request server.VerifyBackupDestinationRequestObject) (server.VerifyBackupDestinationResponseObject, error) {
+	return s.verifyBackupDestination(ctx, request)
+}
+func (s *strictServer) GetBuildPool(ctx context.Context, request server.GetBuildPoolRequestObject) (server.GetBuildPoolResponseObject, error) {
+	return s.getBuildPool(ctx, request)
+}
+func (s *strictServer) ListBuildPool(ctx context.Context, request server.ListBuildPoolRequestObject) (server.ListBuildPoolResponseObject, error) {
+	return s.listBuildPool(ctx, request)
+}
+func (s *strictServer) GetArtifact(ctx context.Context, request server.GetArtifactRequestObject) (server.GetArtifactResponseObject, error) {
+	return s.getArtifact(ctx, request)
+}
+func (s *strictServer) ListArtifact(ctx context.Context, request server.ListArtifactRequestObject) (server.ListArtifactResponseObject, error) {
+	return s.listArtifact(ctx, request)
+}
+func (s *strictServer) GetRegistry(ctx context.Context, request server.GetRegistryRequestObject) (server.GetRegistryResponseObject, error) {
+	return s.getRegistry(ctx, request)
+}
+func (s *strictServer) ListRegistry(ctx context.Context, request server.ListRegistryRequestObject) (server.ListRegistryResponseObject, error) {
+	return s.listRegistry(ctx, request)
+}
+func (s *strictServer) GetSource(ctx context.Context, request server.GetSourceRequestObject) (server.GetSourceResponseObject, error) {
+	return s.getSource(ctx, request)
+}
+func (s *strictServer) ListSource(ctx context.Context, request server.ListSourceRequestObject) (server.ListSourceResponseObject, error) {
+	return s.listSource(ctx, request)
+}
+func (s *strictServer) GetSecret(ctx context.Context, request server.GetSecretRequestObject) (server.GetSecretResponseObject, error) {
+	return s.getSecret(ctx, request)
+}
+func (s *strictServer) ListSecrets(ctx context.Context, request server.ListSecretsRequestObject) (server.ListSecretsResponseObject, error) {
+	return s.listSecrets(ctx, request)
+}
+func (s *strictServer) PlanBuildPoolSet(ctx context.Context, request server.PlanBuildPoolSetRequestObject) (server.PlanBuildPoolSetResponseObject, error) {
+	return s.planBuildPoolSet(ctx, request)
+}
+func (s *strictServer) PlanArtifactSubmit(ctx context.Context, request server.PlanArtifactSubmitRequestObject) (server.PlanArtifactSubmitResponseObject, error) {
+	return s.planArtifactSubmit(ctx, request)
+}
+func (s *strictServer) PlanRegistrySet(ctx context.Context, request server.PlanRegistrySetRequestObject) (server.PlanRegistrySetResponseObject, error) {
+	return s.planRegistrySet(ctx, request)
+}
+func (s *strictServer) PlanSourceConnect(ctx context.Context, request server.PlanSourceConnectRequestObject) (server.PlanSourceConnectResponseObject, error) {
+	return s.planSourceConnect(ctx, request)
+}
+func (s *strictServer) PlanSecretSet(ctx context.Context, request server.PlanSecretSetRequestObject) (server.PlanSecretSetResponseObject, error) {
+	return s.planSecretSet(ctx, request)
+}
+func (s *strictServer) PlanSecretBind(ctx context.Context, request server.PlanSecretBindRequestObject) (server.PlanSecretBindResponseObject, error) {
+	return s.planSecretBind(ctx, request)
+}
+func (s *strictServer) PlanSecretRevoke(ctx context.Context, request server.PlanSecretRevokeRequestObject) (server.PlanSecretRevokeResponseObject, error) {
+	return s.planSecretRevoke(ctx, request)
+}
+func (s *strictServer) GetRoute(ctx context.Context, request server.GetRouteRequestObject) (server.GetRouteResponseObject, error) {
+	return s.getRoute(ctx, request)
+}
+func (s *strictServer) ListRoute(ctx context.Context, request server.ListRouteRequestObject) (server.ListRouteResponseObject, error) {
+	return s.listRoute(ctx, request)
+}
+func (s *strictServer) GetTunnel(ctx context.Context, request server.GetTunnelRequestObject) (server.GetTunnelResponseObject, error) {
+	return s.getTunnel(ctx, request)
+}
+func (s *strictServer) ListTunnel(ctx context.Context, request server.ListTunnelRequestObject) (server.ListTunnelResponseObject, error) {
+	return s.listTunnel(ctx, request)
+}
+func (s *strictServer) GetProviderAccount(ctx context.Context, request server.GetProviderAccountRequestObject) (server.GetProviderAccountResponseObject, error) {
+	return s.getProviderAccount(ctx, request)
+}
+func (s *strictServer) ListProviderAccount(ctx context.Context, request server.ListProviderAccountRequestObject) (server.ListProviderAccountResponseObject, error) {
+	return s.listProviderAccount(ctx, request)
+}
+func (s *strictServer) GetNotification(ctx context.Context, request server.GetNotificationRequestObject) (server.GetNotificationResponseObject, error) {
+	return s.getNotification(ctx, request)
+}
+func (s *strictServer) ListNotification(ctx context.Context, request server.ListNotificationRequestObject) (server.ListNotificationResponseObject, error) {
+	return s.listNotification(ctx, request)
+}
+func (s *strictServer) ValidateSpec(ctx context.Context, request server.ValidateSpecRequestObject) (server.ValidateSpecResponseObject, error) {
+	return s.validateSpec(ctx, request)
+}
+func (s *strictServer) DiffSpec(ctx context.Context, request server.DiffSpecRequestObject) (server.DiffSpecResponseObject, error) {
+	return s.diffSpec(ctx, request)
+}
+func (s *strictServer) ExportSpec(ctx context.Context, request server.ExportSpecRequestObject) (server.ExportSpecResponseObject, error) {
+	return s.exportSpec(ctx, request)
+}
+func (s *strictServer) PlanNotificationSet(ctx context.Context, request server.PlanNotificationSetRequestObject) (server.PlanNotificationSetResponseObject, error) {
+	return s.planNotificationSet(ctx, request)
+}
+func (s *strictServer) PlanProviderAccountConnect(ctx context.Context, request server.PlanProviderAccountConnectRequestObject) (server.PlanProviderAccountConnectResponseObject, error) {
+	return s.planProviderAccountConnect(ctx, request)
+}
+func (s *strictServer) PlanSpecApply(ctx context.Context, request server.PlanSpecApplyRequestObject) (server.PlanSpecApplyResponseObject, error) {
+	return s.planSpecApply(ctx, request)
+}
+func (s *strictServer) PlanImportBundle(ctx context.Context, request server.PlanImportBundleRequestObject) (server.PlanImportBundleResponseObject, error) {
+	return s.planImportBundle(ctx, request)
+}
+func (s *strictServer) PlanNotificationTest(ctx context.Context, request server.PlanNotificationTestRequestObject) (server.PlanNotificationTestResponseObject, error) {
+	return s.planNotificationTest(ctx, request)
+}
+func (s *strictServer) PlanBackupCreate(ctx context.Context, request server.PlanBackupCreateRequestObject) (server.PlanBackupCreateResponseObject, error) {
+	return s.planBackupCreate(ctx, request)
+}
+func (s *strictServer) PlanBackupVerify(ctx context.Context, request server.PlanBackupVerifyRequestObject) (server.PlanBackupVerifyResponseObject, error) {
+	return s.planBackupVerify(ctx, request)
 }
 func (s *strictServer) GetOnboardingStatus(ctx context.Context, request server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
 	return s.getOnboardingStatus(ctx, request)

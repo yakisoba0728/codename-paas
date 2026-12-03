@@ -1,5 +1,6 @@
 """Run the IR-0 live labs and archive scoped Linux resource measurements."""
 
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import uuid
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from host_k3s_lock import host_lock
 from lab_resources import KUBECONFIG, cgroup_stats, output, pins, preflight, residue, sample_docker, temporary_bytes
 
 LABS = {
@@ -143,7 +145,8 @@ def main(evidence, labs):
         images = {"postgres": ("postgres",), "dind": ("docker", "busybox"), "k3s": ()}[lab]
         report["images"] = ["@".join(lock["image", name][:2]) for name in images]
         try:
-            execute(lab, evidence, gate, lock, report)
+            with host_lock(gate) if lab == "k3s" else nullcontext():
+                execute(lab, evidence, gate, lock, report)
             report["status"] = "passed"
         finally:
             report_file = evidence / f"{lab}.lab.json"

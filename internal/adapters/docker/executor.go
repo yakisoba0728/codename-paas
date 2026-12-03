@@ -92,6 +92,8 @@ func (e *Executor) Capabilities(ctx context.Context, target work.TargetRef) (run
 	caps := runtime.CapabilitySet{Runtime: work.RuntimeDocker, Version: version.Version, APIVersion: e.engine.ClientVersion()}
 	if version.Os != "linux" || !supportedAPI(caps.APIVersion) || !supportedAPI(version.APIVersion) {
 		caps.Diagnostics = runtime.Diagnostics{{Code: string(errcode.RUN001), Field: "engine"}}
+	} else {
+		caps.Restart = true
 	}
 	return caps, nil
 }
@@ -170,7 +172,11 @@ func (e *Executor) apply(ctx context.Context, root *os.Root, input runtime.Resol
 	}
 	switch input.Docker.Operation {
 	case runtime.DockerEnsure:
-		return e.ensureRevision(ctx, input)
+		applied, err := e.applied(ctx, root, input.Resource.ID)
+		if err != nil {
+			return err
+		}
+		return e.ensureRevision(ctx, input, applied)
 	case runtime.DockerRetire:
 		return e.retire(ctx, input)
 	default:
