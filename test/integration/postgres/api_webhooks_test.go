@@ -8,9 +8,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -33,20 +35,26 @@ func (f *apiFixture) checkWebhookProcess(t *testing.T, admin *pgx.Conn, installa
 	require(t, err)
 	address := listener.Addr().String()
 	require(t, listener.Close())
-	socket := filepath.Join(directory, "github-intake.sock")
-	uid := strconv.Itoa(os.Geteuid())
+	shared, err := os.MkdirTemp("", "cn-r4d-peer-")
+	require(t, err)
+	t.Cleanup(func() { require(t, os.RemoveAll(shared)) })
+	require(t, os.Chmod(shared, 0o755))
+	socketDir := filepath.Join(shared, "socket")
+	require(t, os.Mkdir(socketDir, 0o750))
+	require(t, os.Chmod(socketDir, os.ModeSetgid|0o750))
+	socket := filepath.Join(socketDir, "github-intake.sock")
+	workerUID := 21001
+	if os.Geteuid() == workerUID {
+		workerUID++
+	}
 	stop := startAPIBinary(t, f.ctx, root, directory, []string{
 		"CODENAME_INSTALLATION_ID=" + installation.String(), "CODENAME_MANAGEMENT_ADDRESS=" + management,
 		"CODENAME_BOOTSTRAP_SOCKET=" + bootstrap, "CODENAME_IDENTITY_KEY_FILE=" + keyFile, "CODENAME_DATABASE_DSN_FILE=" + dsnFile,
 		"CODENAME_MANAGEMENT_TLS_TERMINATION=edge", "CODENAME_WEBHOOK_ADDRESS=" + address,
-		"CODENAME_GITHUB_INTAKE_SOCKET=" + socket, "CODENAME_GITHUB_WORKER_UID=" + uid,
+		"CODENAME_GITHUB_INTAKE_SOCKET=" + socket, "CODENAME_GITHUB_WORKER_UID=" + strconv.Itoa(workerUID),
 	})
 	defer stop()
 	f.waitReady(t)
-	peer, err := strconv.ParseUint(uid, 10, 32)
-	require(t, err)
-	intake, err := cpipc.NewGitHubIntakeClient(cpipc.Endpoint{Path: socket, PeerUID: uint32(peer)})
-	require(t, err)
 	store, err := postgres.OpenWorker(f.ctx, f.workerDSN, installation, 4, postgres.DefaultLeaseTTL)
 	require(t, err)
 	defer store.Close()
@@ -68,7 +76,9 @@ func (f *apiFixture) checkWebhookProcess(t *testing.T, admin *pgx.Conn, installa
 			headReads++
 			return fakeHead, nil
 		},
-		Admit: intake.Admit,
+		Admit: func(ctx context.Context, observation ports.GitHubHeadObservation) error {
+			return sendWebhookPeer(ctx, shared, workerUID, observation)
+		},
 	}
 	body := `{"ref":"refs/heads/main","after":"` + strings.Repeat("1", 40) + `","repository":{"id":13},"installation":{"id":12}}`
 	path := "http://" + address + "/api/v1/hooks/github/" + hook.String()
@@ -87,6 +97,42 @@ WHERE o.org_id=$1 AND g.source_id=$2`, f.org.String(), source.String()).Scan(&bu
 		t.Fatal("webhook replay changed the approved head or accepted build count")
 	}
 	t.Log("public webhook API process: signed delivery, head lookup, worker IPC, one build admission and zero replay admissions verified")
+}
+
+const webhookPeerImage = "docker.io/library/postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
+
+func sendWebhookPeer(ctx context.Context, shared string, uid int, observation ports.GitHubHeadObservation) error {
+	binary, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	args := []string{"run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-i",
+		"--name", "cn-r4d-intake-" + observation.Delivery.String(),
+		"--user", strconv.Itoa(uid) + ":" + strconv.Itoa(uid), "--group-add", strconv.Itoa(os.Getegid()),
+		"--volume", shared + ":/fixture:ro", "--volume", binary + ":/probe:ro",
+		"--env", "CN_R4D_API_PEER_UID=" + strconv.Itoa(os.Geteuid()), "--entrypoint", "/probe",
+		webhookPeerImage, "-test.run=^TestGitHubWebhookPeer$", "-test.timeout=10s"}
+	command := exec.CommandContext(ctx, "docker", args...) // #nosec G204 -- Fixed fixture image and non-secret typed argv.
+	payload, err := json.Marshal(observation)
+	if err != nil {
+		return err
+	}
+	command.Stdin = strings.NewReader(string(payload))
+	return command.Run()
+}
+
+func TestGitHubWebhookPeer(t *testing.T) {
+	peer := os.Getenv("CN_R4D_API_PEER_UID")
+	if peer == "" {
+		t.Skip("cross-UID webhook fixture")
+	}
+	uid, err := strconv.ParseUint(peer, 10, 32)
+	require(t, err)
+	client, err := cpipc.NewGitHubIntakeClient(cpipc.Endpoint{Path: "/fixture/socket/github-intake.sock", PeerUID: uint32(uid)})
+	require(t, err)
+	var observation ports.GitHubHeadObservation
+	require(t, json.NewDecoder(os.Stdin).Decode(&observation))
+	require(t, client.Admit(t.Context(), observation))
 }
 
 func (f *apiFixture) sendWebhookProcess(t *testing.T, path, key, body string, delivery work.ID) {
