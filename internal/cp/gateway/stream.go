@@ -213,11 +213,7 @@ func (g *Gateway) relay(ctx context.Context, s stream, l live) error {
 				return err
 			}
 		case grant, open := <-state.logs:
-			if !open {
-				state.logs = nil
-				continue
-			}
-			if err := g.dispatchLogGrant(ctx, s, l, grant); err != nil {
+			if err := g.dispatchLogGrant(ctx, s, l, &state, grant, open); err != nil {
 				return err
 			}
 		case envelope, open := <-state.work:
@@ -249,7 +245,11 @@ func (g *Gateway) relayInput(ctx context.Context, s stream, l live, state *relay
 	return nil
 }
 
-func (g *Gateway) dispatchLogGrant(ctx context.Context, s stream, l live, grant *agentwire.DataStreamGrant) error {
+func (g *Gateway) dispatchLogGrant(ctx context.Context, s stream, l live, state *relayState, grant *agentwire.DataStreamGrant, open bool) error {
+	if !open {
+		state.logs = nil
+		return nil
+	}
 	if grant == nil || grant.SessionId != l.checkpoint.SessionId ||
 		grant.AgentId != l.peer.Identity.AgentId || grant.TrustGeneration != l.checkpoint.TrustGeneration {
 		return nil
