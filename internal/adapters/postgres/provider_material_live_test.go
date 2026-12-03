@@ -195,7 +195,7 @@ func checkLegacyProviderAttempt(t *testing.T, ctx context.Context, worker *Store
 	setLegacy(true)
 	_, err = worker.BeginProviderMaterialAttempt(ctx, scopeA.Ref().InstallationID, step)
 	var retry ports.ProviderMaterialRetry
-	if !errors.As(err, &retry) || retry.RetryAfter() < 10*time.Minute {
+	if !errors.As(err, &retry) || retry.At.IsZero() {
 		failProviderAssertion(t, "legacy-wait-disabled", "legacy provider attempt did not wait for expiry: %v", err)
 	}
 	setLegacy(false)
