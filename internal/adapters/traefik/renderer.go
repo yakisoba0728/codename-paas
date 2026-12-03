@@ -140,7 +140,10 @@ func (r *Renderer) ApplySigned(ctx context.Context, envelope runtime.VerifiedEnv
 	if err != nil || r.publicProbe == nil {
 		return receipt, err
 	}
-	receipt.PublicReadyAt = r.publicReadyAt(ctx, intent.Hostname)
+	observation, err := r.Observe(ctx, intent.Resource)
+	if err == nil {
+		receipt.PublicReadyAt = observation.ReadyAt
+	}
 	return receipt, nil
 }
 
