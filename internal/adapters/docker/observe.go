@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"encoding/hex"
+	"os"
 	"slices"
 	"strconv"
 	"time"
@@ -15,38 +16,81 @@ import (
 )
 
 func (e *Executor) Observe(ctx context.Context, target work.TargetRef, resource work.ResourceRef) (runtime.Observation, error) {
-	if target != e.target || resource.ID == (work.ID{}) {
+	if err := e.checkTarget(target); err != nil {
+		return runtime.Observation{}, err
+	}
+	if resource.ID == (work.ID{}) {
 		return runtime.Observation{}, policy()
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	root, lock, err := e.lock(ctx)
+	if err != nil {
+		return runtime.Observation{}, err
+	}
+	defer func() { _ = root.Close(); _ = lock.Close() }()
 	items, err := e.ownedReplicas(ctx, resource.ID)
 	if err != nil {
 		return runtime.Observation{}, err
 	}
-	result := runtime.Observation{Target: target, Resource: work.ResourceRef{ID: resource.ID}}
+	applied, err := e.applied(ctx, root, resource.ID)
+	if err != nil {
+		return runtime.Observation{}, err
+	}
+	result := runtime.Observation{
+		Target: target, Applied: applied,
+		Resource: work.ResourceRef{ID: resource.ID, Generation: applied.Generation},
+	}
 	for _, item := range items {
 		replica, err := observedReplica(resource.ID, item)
 		if err != nil {
 			return runtime.Observation{}, err
 		}
+		replica.Resource = work.ResourceRef{ID: resource.ID}
+		if replica.RevisionID == applied.RevisionID {
+			replica.Resource.Generation = applied.Generation
+			result.RevisionID = replica.RevisionID
+			if replica.Running && e.ready(ctx, replica) {
+				result.Ready = true
+				result.Conditions = []work.ResourceCondition{work.ResourceReady, work.ResourceServing}
+			}
+		}
 		result.Docker = append(result.Docker, replica)
 	}
 	slices.SortFunc(result.Docker, func(a, b runtime.DockerReplica) int {
-		if a.Resource.Fence != b.Resource.Fence {
-			if a.Resource.Fence > b.Resource.Fence {
-				return -1
-			}
+		switch {
+		case a.RevisionID == applied.RevisionID && b.RevisionID != applied.RevisionID:
+			return -1
+		case a.RevisionID != applied.RevisionID && b.RevisionID == applied.RevisionID:
 			return 1
+		default:
+			return slices.Compare(a.RevisionID[:], b.RevisionID[:])
 		}
-		return slices.Compare(a.RevisionID[:], b.RevisionID[:])
 	})
-	if len(result.Docker) != 0 {
-		result.Resource = result.Docker[0].Resource
-		result.RevisionID = result.Docker[0].RevisionID
+	if result.RevisionID == (work.ID{}) && (applied.RevisionID != (work.ID{}) || applied.Generation == 0) {
+		result.Conditions = []work.ResourceCondition{work.ResourceMissing}
 	}
 	result.ObservedAt = time.Now()
 	return result, nil
+}
+
+func (e *Executor) ready(ctx context.Context, replica runtime.DockerReplica) bool {
+	if e.readiness == nil {
+		return false
+	}
+	evidence, err := e.readiness(ctx, replica)
+	return err == nil && evidence.Revision == replica.RevisionID &&
+		evidence.Reachable && evidence.TLSValid && evidence.StatusCode >= 200 && evidence.StatusCode < 500
+}
+
+func (e *Executor) applied(ctx context.Context, root *os.Root, resource work.ID) (runtime.AppliedResource, error) {
+	if e.appliedReader != nil {
+		applied, err := e.appliedReader.LastApplied(ctx, resource)
+		if err != nil {
+			return runtime.AppliedResource{}, unknown(ctx)
+		}
+		return applied, nil
+	}
+	record, err := e.readFence(root, resource)
+	return record.Applied, err
 }
 
 func (e *Executor) ownedReplicas(ctx context.Context, resource work.ID) ([]container.InspectResponse, error) {
@@ -83,13 +127,15 @@ func observedReplica(resource work.ID, item container.InspectResponse) (runtime.
 	port, portErr := strconv.ParseUint(labels[portLabel], 10, 16)
 	revision, idErr := work.ParseID(labels[revisionLabel])
 	digest, digestErr := hex.DecodeString(labels[digestLabel])
+	spec, specErr := hex.DecodeString(labels[specLabel])
 	if genErr != nil || fenceErr != nil || portErr != nil || idErr != nil || digestErr != nil ||
-		generation == 0 || fence == 0 || port == 0 || len(digest) != len(work.Digest{}) {
+		specErr != nil || generation == 0 || fence == 0 || port == 0 ||
+		len(digest) != len(work.Digest{}) || len(spec) != len(work.Digest{}) {
 		return runtime.DockerReplica{}, policy()
 	}
 	replica := runtime.DockerReplica{
 		Resource:   work.ResourceRef{ID: resource, Generation: work.Generation(generation), Fence: work.ResourceFence(fence)},
-		RevisionID: revision, ImageDigest: work.Digest(digest), Port: uint16(port),
+		RevisionID: revision, ImageDigest: work.Digest(digest), SpecDigest: work.Digest(spec), Port: uint16(port),
 		Running: item.State.Status == container.StateRunning,
 	}
 	if replica.Running && item.NetworkSettings != nil && len(item.NetworkSettings.Networks) == 1 {

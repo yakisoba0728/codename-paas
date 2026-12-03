@@ -69,9 +69,9 @@ func staticFixture(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var files bytes.Buffer
 	writer := tar.NewWriter(&files)
-	check(t, writer.WriteHeader(&tar.Header{Name: "data/", Typeflag: tar.TypeDir, Mode: 0o755, Uid: 65532, Gid: 65532}))
+	check(t, writer.WriteHeader(&tar.Header{Name: "data/", Typeflag: tar.TypeDir, Mode: 0o755, Uid: 10000, Gid: 10000}))
 	check(t, writer.WriteHeader(&tar.Header{
-		Name: "data/index.html", Mode: 0o644, Size: int64(len(fixtureBody)), Uid: 65532, Gid: 65532,
+		Name: "data/index.html", Mode: 0o644, Size: int64(len(fixtureBody)), Uid: 10000, Gid: 10000,
 	}))
 	must(io.WriteString(writer, fixtureBody))
 	check(t, writer.Close())

@@ -12,11 +12,13 @@ import (
 	"slices"
 
 	"github.com/codename-dev/codename/internal/platform/id"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
 	_ "modernc.org/sqlite"
 )
 
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 const schema = `
 CREATE TABLE IF NOT EXISTS journal (
@@ -39,6 +41,12 @@ CREATE TABLE IF NOT EXISTS cp_evidence (
  checkpoint BLOB, ack BLOB, PRIMARY KEY (trust, resource)
 );
 `
+
+const appliedSchema = `
+CREATE TABLE IF NOT EXISTS applied_resource (
+ id TEXT PRIMARY KEY, revision TEXT NOT NULL, generation INTEGER NOT NULL,
+ operation TEXT NOT NULL, step INTEGER NOT NULL, digest BLOB NOT NULL
+);`
 
 type Journal struct{ db *sql.DB }
 
@@ -80,6 +88,14 @@ func (j *Journal) initialize(ctx context.Context, agentID string) error {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, "INSERT INTO journal VALUES (1, ?, ?, 0, zeroblob(32), zeroblob(32))", instance.String(), agentID); err != nil {
+				return err
+			}
+		}
+		if version < 2 {
+			if _, err := tx.ExecContext(ctx, appliedSchema); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 2"); err != nil {
 				return err
 			}
 		}
@@ -309,7 +325,13 @@ func (j *Journal) Finish(ctx context.Context, work *workcodec.SignedEnvelope, re
 			prior.Attempt != work.Attempt || !bytes.Equal(prior.WorkDigest, work.WorkDigest) {
 			return workcodec.ErrWorkFenced
 		}
-		return storeEffect(ctx, tx, work, keyID, receipt)
+		if err := storeEffect(ctx, tx, work, keyID, receipt); err != nil {
+			return err
+		}
+		if receipt.ReceiptPhase == workcodec.Completed {
+			return storeApplied(ctx, tx, work)
+		}
+		return nil
 	})
 }
 
@@ -431,4 +453,58 @@ func (j *Journal) confirm(ctx context.Context, trust, sequence uint64, watermark
 		}
 		return nil
 	})
+}
+func storeApplied(ctx context.Context, tx *sql.Tx, envelope *workcodec.SignedEnvelope) error {
+	input := envelope.GetInput()
+	switch {
+	case input.GetEnsureRevision() != nil:
+		revision := input.GetEnsureRevision().GetRevisionId()
+		if _, err := work.ParseID(revision); err != nil {
+			return workcodec.ErrJournalDiverged
+		}
+		_, err := tx.ExecContext(ctx, `
+INSERT INTO applied_resource (id, revision, generation, operation, step, digest) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, generation=excluded.generation,
+ operation=excluded.operation, step=excluded.step, digest=excluded.digest`,
+			envelope.ResourceId, revision, envelope.ResourceGeneration, envelope.OperationId, envelope.Step, envelope.WorkDigest)
+		return err
+	case input.GetRetireRevision() != nil:
+		revision := input.GetRetireRevision().GetRevisionId()
+		_, err := tx.ExecContext(ctx, `
+INSERT INTO applied_resource (id, revision, generation, operation, step, digest) VALUES (?, '', ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET revision=CASE WHEN revision = ? THEN '' ELSE revision END,
+ generation=excluded.generation, operation=excluded.operation, step=excluded.step, digest=excluded.digest`,
+			envelope.ResourceId, envelope.ResourceGeneration, envelope.OperationId, envelope.Step, envelope.WorkDigest, revision)
+		return err
+	default:
+		return nil
+	}
+}
+
+// LastApplied reports only effects committed as successful with their journal receipt.
+func (j *Journal) LastApplied(ctx context.Context, resource work.ID) (runtime.AppliedResource, error) {
+	var applied runtime.AppliedResource
+	var revision, operation string
+	var digest []byte
+	err := j.db.QueryRowContext(ctx,
+		"SELECT revision, generation, operation, step, digest FROM applied_resource WHERE id = ?", resource.String(),
+	).Scan(&revision, &applied.Generation, &operation, &applied.Step, &digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return applied, nil
+	}
+	if err != nil {
+		return runtime.AppliedResource{}, err
+	}
+	applied.OperationID, err = work.ParseID(operation)
+	if err != nil || len(digest) != len(work.Digest{}) {
+		return runtime.AppliedResource{}, workcodec.ErrJournalDiverged
+	}
+	if revision != "" {
+		applied.RevisionID, err = work.ParseID(revision)
+		if err != nil {
+			return runtime.AppliedResource{}, workcodec.ErrJournalDiverged
+		}
+	}
+	copy(applied.WorkDigest[:], digest)
+	return applied, nil
 }

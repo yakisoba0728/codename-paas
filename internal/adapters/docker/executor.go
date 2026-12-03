@@ -3,11 +3,10 @@ package docker
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -17,15 +16,29 @@ import (
 )
 
 type Executor struct {
-	engine       *client.Client
-	installation work.ID
-	target       work.TargetRef
-	mu           sync.Mutex
+	engine        *client.Client
+	installation  work.ID
+	target        work.TargetRef
+	stateDir      string
+	appliedReader AppliedReader
+	readiness     ReadinessProbe
+}
+
+// AppliedReader supplies the node journal's committed resource state.
+type AppliedReader interface {
+	LastApplied(context.Context, work.ID) (runtime.AppliedResource, error)
+}
+
+type ReadinessProbe func(context.Context, runtime.DockerReplica) (runtime.PublicProbe, error)
+
+type Options struct {
+	Journal   AppliedReader
+	Readiness ReadinessProbe
 }
 
 var _ runtime.RuntimeExecutor = (*Executor)(nil)
 
-func OpenUnixSocket(path string, installation work.ID, target work.TargetRef) (*Executor, error) {
+func OpenUnixSocket(path string, installation work.ID, target work.TargetRef, options ...Options) (*Executor, error) {
 	if !filepath.IsAbs(path) {
 		return nil, policy()
 	}
@@ -40,7 +53,7 @@ func OpenUnixSocket(path string, installation work.ID, target work.TargetRef) (*
 	if err != nil {
 		return nil, err
 	}
-	executor, err := New(engine, installation, target)
+	executor, err := New(engine, installation, target, options...)
 	if err != nil {
 		_ = engine.Close()
 		return nil, err
@@ -51,47 +64,93 @@ func OpenUnixSocket(path string, installation work.ID, target work.TargetRef) (*
 func (e *Executor) Close() error { return e.engine.Close() }
 
 // New binds one executor to the local Engine and to the enrolled target.
-func New(engine *client.Client, installation work.ID, target work.TargetRef) (*Executor, error) {
-	if engine == nil || !strings.HasPrefix(engine.DaemonHost(), "unix://") || installation == (work.ID{}) || target.Kind != work.RuntimeDocker ||
+func New(engine *client.Client, installation work.ID, target work.TargetRef, options ...Options) (*Executor, error) {
+	if len(options) > 1 || engine == nil || !strings.HasPrefix(engine.DaemonHost(), "unix://") || installation == (work.ID{}) || target.Kind != work.RuntimeDocker ||
 		target.TargetID == (work.ID{}) || target.AgentID == (work.ID{}) {
 		return nil, policy()
 	}
-	return &Executor{engine: engine, installation: installation, target: target}, nil
+	dir, err := stateDirectory(strings.TrimPrefix(engine.DaemonHost(), "unix://"))
+	if err != nil {
+		return nil, err
+	}
+	executor := &Executor{engine: engine, installation: installation, target: target, stateDir: dir}
+	if len(options) != 0 {
+		executor.appliedReader = options[0].Journal
+		executor.readiness = options[0].Readiness
+	}
+	return executor, nil
 }
 
 func (e *Executor) Capabilities(ctx context.Context, target work.TargetRef) (runtime.CapabilitySet, error) {
-	if target != e.target {
-		return runtime.CapabilitySet{}, policy()
+	if err := e.checkTarget(target); err != nil {
+		return runtime.CapabilitySet{}, err
 	}
 	version, err := e.engine.ServerVersion(ctx, client.ServerVersionOptions{})
 	if err != nil {
 		return runtime.CapabilitySet{}, unknown(ctx)
 	}
 	caps := runtime.CapabilitySet{Runtime: work.RuntimeDocker, Version: version.Version, APIVersion: e.engine.ClientVersion()}
-	if version.Os != "linux" || !strings.HasPrefix(version.Version, "29.") {
+	if version.Os != "linux" || !supportedAPI(caps.APIVersion) || !supportedAPI(version.APIVersion) {
 		caps.Diagnostics = runtime.Diagnostics{{Code: string(errcode.RUN001), Field: "engine"}}
 	}
 	return caps, nil
 }
 
+func supportedAPI(version string) bool {
+	major, minor, ok := strings.Cut(version, ".")
+	number, err := strconv.ParseUint(minor, 10, 16)
+	return ok && major == "1" && err == nil && number >= 57
+}
+
+func (e *Executor) checkTarget(target work.TargetRef) error {
+	if target.Kind != work.RuntimeDocker {
+		return errcode.RUN001
+	}
+	if target != e.target {
+		return errcode.RES001
+	}
+	return nil
+}
+
 func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope) (runtime.Receipt, error) {
-	action, ok := envelope.Action().(runtime.DockerAction)
-	if !ok || action.Kind() == 0 || envelope.Target() != e.target {
+	if envelope.Action() == nil {
 		return receipt(work.ResourceRef{}, policy())
+	}
+	if envelope.Target().Kind != work.RuntimeDocker {
+		return receipt(work.ResourceRef{}, errcode.RUN001)
+	}
+	if envelope.Target() != e.target {
+		return receipt(work.ResourceRef{}, errcode.AGENT003)
+	}
+	action, ok := envelope.Action().(runtime.DockerAction)
+	if !ok || action.Kind() == 0 {
+		return receipt(work.ResourceRef{}, errcode.RUN001)
 	}
 	input := action.Placement()
 	key := envelope.Key()
-	if input.Target != e.target || key.InstallationID != e.installation ||
-		key.InstallationID != input.Docker.InstallationID || key.OrganizationID != input.Docker.OrganizationID {
+	if input.Target != e.target {
+		return receipt(input.Resource, errcode.AGENT003)
+	}
+	if key.InstallationID != e.installation || key.InstallationID != input.Docker.InstallationID ||
+		key.OrganizationID != input.Docker.OrganizationID {
 		return receipt(input.Resource, policy())
 	}
 
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return receipt(input.Resource, e.apply(ctx, input))
+	root, lock, err := e.lock(ctx)
+	if err != nil {
+		return receipt(input.Resource, err)
+	}
+	defer func() { _ = root.Close(); _ = lock.Close() }()
+	if err := e.apply(ctx, root, input); err != nil {
+		return receipt(input.Resource, err)
+	}
+	if e.appliedReader == nil {
+		return receipt(input.Resource, e.recordApplied(root, input, envelope))
+	}
+	return receipt(input.Resource, nil)
 }
 
-func (e *Executor) apply(ctx context.Context, input runtime.ResolvedPlacement) error {
+func (e *Executor) apply(ctx context.Context, root *os.Root, input runtime.ResolvedPlacement) error {
 	caps, err := e.Capabilities(ctx, e.target)
 	if err != nil {
 		return err
@@ -106,15 +165,14 @@ func (e *Executor) apply(ctx context.Context, input runtime.ResolvedPlacement) e
 	if err = checkReplicas(owned, input); err != nil {
 		return err
 	}
+	if err := e.recordFence(root, input); err != nil {
+		return err
+	}
 	switch input.Docker.Operation {
 	case runtime.DockerEnsure:
 		return e.ensureRevision(ctx, input)
-	case runtime.DockerStop, runtime.DockerRetire:
+	case runtime.DockerRetire:
 		return e.retire(ctx, input)
-	case runtime.DockerRemoveNetwork:
-		return e.removeNetwork(ctx, input)
-	case runtime.DockerRemoveVolume:
-		return e.removeVolume(ctx, input, input.Docker.Volumes[0])
 	default:
 		return errcode.RUN001
 	}
@@ -127,15 +185,12 @@ func receipt(resource work.ResourceRef, err error) (runtime.Receipt, error) {
 		result.ObservedAt = time.Now()
 		return result, nil
 	}
-	result.Outcome = runtime.OutcomeUnknown
-	result.Code = string(errcode.WORK002)
-	var failure errcode.Code
-	if errors.As(err, &failure) {
-		result.Code = string(failure)
-		if failure != errcode.WORK002 {
-			result.Outcome = runtime.OutcomeRejected
-		}
+	failure := errcode.Of(err)
+	result.Outcome = runtime.OutcomeRejected
+	if failure == errcode.WORK002 {
+		result.Outcome = runtime.OutcomeUnknown
 	}
+	result.Code = string(failure)
 	return result, err
 }
 
@@ -145,7 +200,7 @@ func conflict() error { return errcode.RES002 }
 
 func unknown(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
-		return err
+		return errcode.New(errcode.WORK002, err)
 	}
 	return errcode.WORK002
 }

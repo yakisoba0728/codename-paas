@@ -49,7 +49,7 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet)
 	if requiresExclusivePlacement(settings) {
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: "unsupported", Field: "F-PLC-009"}}
 	}
-	if settings == nil {
+	if !placement.ValidRuntimePlacement() {
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: "invalid", Field: "placement"}}
 	}
 	revision := runtime.KubernetesRevision{

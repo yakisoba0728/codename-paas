@@ -67,7 +67,8 @@ func newFixture(t *testing.T) *fixture {
 func (f *fixture) open(t *testing.T) {
 	t.Helper()
 	r, err := New(t.Context(), f.directory, f.probe, Options{
-		EntryPoint: "web", ReservedHosts: []runtime.ApprovedHostname{"admin.example.test"}, ProbeTimeout: 55 * time.Millisecond,
+		BackendProbe: func(context.Context, runtime.ApprovedEndpoint, string) (int, error) { return 200, nil },
+		EntryPoint:   "web", ReservedHosts: []runtime.ApprovedHostname{"admin.example.test"}, ProbeTimeout: 55 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)

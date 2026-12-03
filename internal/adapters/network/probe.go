@@ -5,9 +5,6 @@ import (
 	"context"
 	"errors"
 	"net/netip"
-	"net/url"
-	"path"
-	"strings"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/validate"
@@ -16,8 +13,6 @@ import (
 
 var (
 	ErrProbe = errors.New("data path probe failed")
-	tailnet  = netip.MustParsePrefix("100.64.0.0/10")
-	metadata = netip.MustParseAddr("100.100.100.200")
 )
 
 const probeTimeout = 3 * time.Second
@@ -44,7 +39,7 @@ func New(tcp TCPProbe, https HTTPSProbe) (*Prober, error) {
 
 func (p *Prober) ProbePrivate(ctx context.Context, endpoint runtime.ApprovedEndpoint) (runtime.Connectivity, error) {
 	ip, err := netip.ParseAddr(endpoint.Host)
-	if err != nil || endpoint.Port == 0 || !privateAddress(ip) {
+	if err != nil || endpoint.Port == 0 || !validate.PrivateBackendIP(ip) {
 		return runtime.Connectivity{}, ErrProbe
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
@@ -56,12 +51,8 @@ func (p *Prober) ProbePrivate(ctx context.Context, endpoint runtime.ApprovedEndp
 	return runtime.Connectivity{Reachable: err == nil, CheckedAt: time.Now().UTC()}, err
 }
 
-func privateAddress(ip netip.Addr) bool {
-	return ip.Zone() == "" && !ip.Is4In6() && ip != metadata && (ip.IsPrivate() || tailnet.Contains(ip))
-}
-
 func (p *Prober) ProbePublic(ctx context.Context, host runtime.ApprovedHostname, service runtime.ExpectedService) (runtime.PublicProbe, error) {
-	if !validHostname(host) || !validService(service) {
+	if !validate.ApplicationHostname(string(host)) || !runtime.ValidResource(service.Resource) || !validate.HTTPProbePath(service.Path) {
 		return runtime.PublicProbe{}, ErrProbe
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
@@ -72,29 +63,11 @@ func (p *Prober) ProbePublic(ctx context.Context, host runtime.ApprovedHostname,
 	}
 	result.CheckedAt = time.Now().UTC()
 	result.Reachable = err == nil && result.Reachable
-	if err == nil && (!result.Reachable || !result.TLSValid || result.StatusCode < 200 || result.StatusCode >= 500) {
+	if err == nil && (!result.Reachable || !result.TLSValid || result.StatusCode < 200 || result.StatusCode >= 500 ||
+		(service.Revision != (runtime.ID{}) && result.Revision != service.Revision)) {
 		err = ErrProbe
 	}
 	return result, err
-}
-
-func validService(service runtime.ExpectedService) bool {
-	ref := service.Resource
-	if ref.ID == (runtime.ID{}) || ref.Generation == 0 || ref.Fence == 0 || validate.Text(service.Path, 4096) != nil ||
-		!strings.HasPrefix(service.Path, "/") || strings.ContainsAny(service.Path, "\\%#") {
-		return false
-	}
-	target, err := url.ParseRequestURI(service.Path)
-	if err != nil || target.IsAbs() || target.RawQuery != "" || target.ForceQuery {
-		return false
-	}
-	return target.Path == path.Clean(target.Path) || target.Path == path.Clean(target.Path)+"/"
-}
-
-func validHostname(host runtime.ApprovedHostname) bool {
-	name, err := validate.DNSName(string(host))
-	_, ipErr := netip.ParseAddr(name)
-	return err == nil && name == string(host) && strings.Contains(name, ".") && ipErr != nil
 }
 
 // ManagementSession is supplied by the authenticated agent session.

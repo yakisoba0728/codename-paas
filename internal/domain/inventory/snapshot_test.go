@@ -157,3 +157,27 @@ func records() ([]Node, Target) {
 		Capabilities: runtime.CapabilitySet{Runtime: work.RuntimeDocker, Version: "29.10.1"},
 	}
 }
+
+func TestPublicDeploymentChecksRoleAndProfile(t *testing.T) {
+	nodes, target := records()
+	nodes[0].Roles = []work.AgentRole{work.RoleEdge}
+	s, err := NewSnapshot(nodes, []Target{target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, _ := s.Target(target.Ref.TargetID)
+	if result.SupportsDeployment() {
+		t.Fatal("에지 역할에서 Docker 워크로드를 허용")
+	}
+	nodes[0].Roles = []work.AgentRole{work.RoleClusterConnector}
+	target.Ref.Kind, target.Capabilities.Runtime = work.RuntimeKubernetes, work.RuntimeKubernetes
+	target.Capabilities.RoutingProfile = runtime.ProfileIngress
+	s, err = NewSnapshot(nodes, []Target{target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, _ = s.Target(target.Ref.TargetID)
+	if result.SupportsDeployment() {
+		t.Fatal("비공개 Ingress 프로필에서 공개 배포를 허용")
+	}
+}

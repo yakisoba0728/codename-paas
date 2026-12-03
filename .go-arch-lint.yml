@@ -467,6 +467,8 @@ deps:
     - tuf
   agent-wiring:
     mayDependOn:
+    - network
+    - egress
     - agent-session
     - agent-executor
     - agent-journal
@@ -610,6 +612,7 @@ deps:
   traefik:
     mayDependOn:
     - runtime-ports
+    - egress
     canUse:
     - yaml
   network:

@@ -255,11 +255,29 @@ func testHealthExclusion(t *testing.T, l *lab, candidate runtime.RouteIntent) {
 	if len(before) != 2 || !before["old"] || !before["new"] {
 		t.Fatalf("장애 주입 전 백엔드 분배: %v", before)
 	}
-	oldFile := filepath.Join(os.Getenv("CN_R3C_EDGE_OLD_ROOT"), "index.html")
-	if err := os.Remove(oldFile); err != nil {
+	status := filepath.Join(os.Getenv("CN_R3C_EDGE_OLD_ROOT"), "status")
+	if err := os.WriteFile(status, []byte("500\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	waitForHealthyOnly(t, l)
+	if err := os.WriteFile(status, []byte("200\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("30초 안에 복구한 백엔드가 트래픽을 받지 못했습니다.")
+		case <-ticker.C:
+			result, err := l.request(ctx, routeHost)
+			if err == nil && result.StatusCode == 200 && result.body == "old" {
+				return
+			}
+		}
+	}
 }
 
 func waitForHealthyOnly(t *testing.T, l *lab) {

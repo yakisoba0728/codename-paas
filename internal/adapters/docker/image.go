@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/moby/moby/client"
 )
 
@@ -33,10 +32,7 @@ func (e *Executor) pullImage(ctx context.Context, ref string) error {
 		err = stream.Wait(ctx)
 	}
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return errcode.RUN002
+		return unknown(ctx)
 	}
 	return nil
 }

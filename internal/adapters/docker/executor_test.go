@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -66,6 +67,7 @@ func fakeExecutor(t *testing.T, steps ...exchange) *Executor {
 	if err != nil {
 		t.Fatal(err)
 	}
+	executor.stateDir = filepath.Join(t.TempDir(), "state")
 	return executor
 }
 
@@ -105,7 +107,9 @@ func mutate(method, path, body string) exchange {
 	return exchange{method: method, path: path, status: 200, body: body}
 }
 
-func engineVersion() exchange { return get("/version", `{"Version":"29.10.1","Os":"linux"}`) }
+func engineVersion() exchange {
+	return get("/version", `{"Version":"29.10.1","ApiVersion":"1.57","Os":"linux"}`)
+}
 
 func inspectedImage(ref string) exchange {
 	return get("/images/"+ref+"/json", encode(map[string]any{
@@ -192,7 +196,7 @@ func TestEnsurePullsByDigestAndCreatesHardenedContainer(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Fatal(err)
 		}
-		if req.User != "65532:65532" || req.Image != "image-id" ||
+		if req.User != "10000:10000" || req.Image != "image-id" ||
 			!req.HostConfig.ReadonlyRootfs || req.HostConfig.Privileged ||
 			strings.Join(req.HostConfig.CapDrop, ",") != "ALL" || len(req.HostConfig.PortBindings) != 0 {
 			t.Fatalf("컨테이너 보안 설정 불일치: %+v", req)
@@ -218,9 +222,9 @@ func TestEnsureReplacesOnlyPinnedWriter(t *testing.T) {
 		volumeList(in), containerList(prior, "prior"),
 		inspectFixture(prior, "prior", "running", containerLabels(prior)),
 		inspectedImage(imageReference(in)), mutate("POST", "/volumes/create", encode(volumeFixture(in))),
-		mutate("POST", "/containers/prior/stop", ""), inspectFixture(prior, "prior", "exited", containerLabels(prior)),
 		mutate("POST", "/containers/create", `{"Id":"current"}`),
 		inspectFixture(in, "current", "created", containerLabels(in)),
+		mutate("POST", "/containers/prior/stop", ""), inspectFixture(prior, "prior", "exited", containerLabels(prior)),
 		mutate("POST", "/containers/current/start", ""), inspectFixture(in, "current", "running", containerLabels(in)))
 	assertApply(t, e, in, runtime.OutcomeObserved, nil)
 }
@@ -229,7 +233,7 @@ func TestImagePullStreamFailureIsRedacted(t *testing.T) {
 	in := testPlacement()
 	ref := imageReference(in)
 	e := fakeExecutor(t, missingImage(ref), mutate("POST", "/images/create", "{\"errorDetail\":{\"message\":\"sensitive internal detail\"},\"error\":\"sensitive internal detail\"}\n"))
-	if _, err := e.resolveImage(t.Context(), ref); !errors.Is(err, errcode.RUN002) || err.Error() != "E-RUN-002" {
+	if _, err := e.resolveImage(t.Context(), ref); !errors.Is(err, errcode.WORK002) || err.Error() != "E-WORK-002" {
 		t.Fatalf("pull 오류 분류: %v", err)
 	}
 }
@@ -241,31 +245,38 @@ func TestObserveAndRetire(t *testing.T) {
 	running := inspectFixture(in, "current", "running", containerLabels(in))
 	e := fakeExecutor(t, list, running, engineVersion(), list, running, list, running,
 		mutate("POST", "/containers/current/stop", ""), inspectFixture(in, "current", "exited", containerLabels(in)),
-		mutate("DELETE", "/containers/current", ""))
+		mutate("DELETE", "/containers/current", ""), get("/networks", "[]"))
+	root, lock, err := e.lock(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ensure := in
+	settings := *in.Docker
+	settings.Operation = runtime.DockerEnsure
+	ensure.Docker = &settings
+	if err := e.recordFence(root, ensure); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.recordApplied(root, ensure, envelope(t, ensure)); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(root.Close(), lock.Close()); err != nil {
+		t.Fatal(err)
+	}
 	observation, err := e.Observe(t.Context(), in.Target, in.Resource)
-	if err != nil || observation.Ready || observation.RevisionID != in.RevisionID ||
-		len(observation.Docker) != 1 || observation.Docker[0].Address != "172.19.0.2" || !observation.Docker[0].Running {
+	if err != nil || observation.Ready || observation.RevisionID != in.RevisionID || observation.Resource.Fence != 0 ||
+		observation.Resource.Generation != in.Resource.Generation || len(observation.Docker) != 1 || observation.Docker[0].Address != "172.19.0.2" || !observation.Docker[0].Running {
 		t.Fatalf("관측 불일치: %+v, %v", observation, err)
 	}
 	assertApply(t, e, in, runtime.OutcomeObserved, nil)
 }
 
-func TestRemoveUnusedOwnedStorage(t *testing.T) {
-	t.Run("volume", func(t *testing.T) {
-		in := testPlacement()
-		in.Docker.Operation = runtime.DockerRemoveVolume
-		in.Docker.Volumes = []runtime.DockerVolume{{ClaimID: work.ID{11}, PinnedTargetID: in.Target.TargetID, MountPath: "/data"}}
-		e := fakeExecutor(t, engineVersion(), get("/containers/json", "[]"), volumeList(in),
-			get("/containers/json", "[]"), mutate("DELETE", "/volumes/"+volumeName(in.Docker.Volumes[0].ClaimID), ""))
-		assertApply(t, e, in, runtime.OutcomeObserved, nil)
-	})
-	t.Run("network", func(t *testing.T) {
-		in := testPlacement()
-		in.Docker.Operation = runtime.DockerRemoveNetwork
-		e := fakeExecutor(t, engineVersion(), get("/containers/json", "[]"), networkList(in),
-			inspectNetworkFixture(in, true), get("/containers/json", "[]"), mutate("DELETE", "/networks/network-id", ""))
-		assertApply(t, e, in, runtime.OutcomeObserved, nil)
-	})
+func TestRetireRemovesEmptyOwnedNetwork(t *testing.T) {
+	in := testPlacement()
+	in.Docker.Operation = runtime.DockerRetire
+	e := fakeExecutor(t, engineVersion(), get("/containers/json", "[]"), get("/containers/json", "[]"),
+		networkList(in), inspectNetworkFixture(in, true), get("/containers/json", "[]"), mutate("DELETE", "/networks/network-id", ""))
+	assertApply(t, e, in, runtime.OutcomeObserved, nil)
 }
 
 func TestRejectedAndUnknownEffects(t *testing.T) {
@@ -321,7 +332,7 @@ func TestInvalidBindingsDoNotCallEngine(t *testing.T) {
 	}
 	badTarget := env.Target()
 	badTarget.AgentID = work.ID{99}
-	if _, err := e.Observe(t.Context(), badTarget, env.Action().Resource()); !errors.Is(err, errcode.RUN002) {
+	if _, err := e.Observe(t.Context(), badTarget, env.Action().Resource()); !errors.Is(err, errcode.RES001) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -338,17 +349,6 @@ func TestRepeatedEnsureKeepsExistingRevision(t *testing.T) {
 	e := fakeExecutor(t, engineVersion(), list, item, list, item, networkList(in), inspectNetworkFixture(in, true),
 		inspectedImage(imageReference(in)), item)
 	assertApply(t, e, in, runtime.OutcomeObserved, nil)
-}
-
-func TestRemoveForeignVolumeDoesNotMutate(t *testing.T) {
-	in := testPlacement()
-	in.Docker.Operation = runtime.DockerRemoveVolume
-	in.Docker.Volumes = []runtime.DockerVolume{{ClaimID: work.ID{11}, PinnedTargetID: in.Target.TargetID, MountPath: "/data"}}
-	foreign := volumeFixture(in)
-	foreign["Labels"] = map[string]string{ownerLabel: work.ID{12}.String()}
-	e := fakeExecutor(t, engineVersion(), get("/containers/json", "[]"),
-		get("/volumes", encode(map[string]any{"Volumes": []any{foreign}})))
-	assertApply(t, e, in, runtime.OutcomeRejected, errcode.RES002)
 }
 
 func TestRejectsImplicitImageVolume(t *testing.T) {

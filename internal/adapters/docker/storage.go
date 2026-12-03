@@ -76,7 +76,7 @@ func (e *Executor) removeNetwork(ctx context.Context, input runtime.ResolvedPlac
 		return unknown(ctx)
 	}
 	if len(list.Items) != 0 || len(item.Containers) != 0 {
-		return conflict()
+		return nil
 	}
 	_, err = e.engine.NetworkRemove(ctx, item.ID, client.NetworkRemoveOptions{})
 	return removal(ctx, err)
@@ -116,25 +116,6 @@ func (e *Executor) ensureVolume(ctx context.Context, input runtime.ResolvedPlace
 		return conflict()
 	}
 	return nil
-}
-
-func (e *Executor) removeVolume(ctx context.Context, input runtime.ResolvedPlacement, spec runtime.DockerVolume) error {
-	name := volumeName(spec.ClaimID)
-	exists, err := e.inspectVolume(ctx, input, name, spec)
-	if err != nil || !exists {
-		return err
-	}
-	list, err := e.engine.ContainerList(ctx, client.ContainerListOptions{
-		All: true, Filters: client.Filters{}.Add("volume", name),
-	})
-	if err != nil {
-		return unknown(ctx)
-	}
-	if len(list.Items) != 0 {
-		return conflict()
-	}
-	_, err = e.engine.VolumeRemove(ctx, name, client.VolumeRemoveOptions{})
-	return removal(ctx, err)
 }
 
 func removal(ctx context.Context, err error) error {

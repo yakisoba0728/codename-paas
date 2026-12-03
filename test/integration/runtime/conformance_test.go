@@ -70,7 +70,7 @@ func TestSwarmApplyIgnoresAllWork(t *testing.T) {
 	}
 
 	_, err = f.Executor.Capabilities(t.Context(), runtime.TargetRef{Kind: work.RuntimeDocker})
-	checkCode(t, err, errcode.RUN002)
+	checkCode(t, err, errcode.RUN001)
 }
 
 func newFixture(kind work.RuntimeKind) Fixture {
@@ -111,17 +111,20 @@ func executorDouble(in runtime.ResolvedPlacement, caps runtime.CapabilitySet) ru
 	return runtime.RuntimeExecutorStub{
 		GetCapabilities: func(_ context.Context, target work.TargetRef) (runtime.CapabilitySet, error) {
 			if target != in.Target {
-				return runtime.CapabilitySet{}, errcode.RUN002
+				return runtime.CapabilitySet{}, errcode.RES001
 			}
 			return caps, nil
 		},
 		GetObservation: func(_ context.Context, target work.TargetRef, ref work.ResourceRef) (runtime.Observation, error) {
 			if target != in.Target {
-				return runtime.Observation{}, errcode.RUN002
+				return runtime.Observation{}, errcode.RES001
 			}
 			observation := runtime.Observation{Resource: work.ResourceRef{ID: ref.ID}, Target: target, ObservedAt: time.Now()}
 			if present {
 				observation.Resource = in.Resource
+				if target.Kind == work.RuntimeDocker {
+					observation.Resource.Fence = 0
+				}
 				observation.RevisionID = in.RevisionID
 				observation.Ready = true
 			}
@@ -129,7 +132,7 @@ func executorDouble(in runtime.ResolvedPlacement, caps runtime.CapabilitySet) ru
 		},
 		ApplyWork: func(_ context.Context, envelope runtime.VerifiedEnvelope) (runtime.Receipt, error) {
 			if envelope.Target() != in.Target {
-				return runtime.Receipt{Outcome: runtime.OutcomeRejected, Code: string(errcode.RUN002)}, errcode.RUN002
+				return runtime.Receipt{Outcome: runtime.OutcomeRejected, Code: string(errcode.AGENT003)}, errcode.AGENT003
 			}
 			present = true
 			return runtime.Receipt{Outcome: runtime.OutcomeObserved, Resource: envelope.Action().Resource(), ObservedAt: time.Now()}, nil
