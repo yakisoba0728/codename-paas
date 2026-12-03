@@ -62,8 +62,14 @@ UPDATE applications AS a SET spec = configured.spec, spec_digest = sha256(conver
 FROM configured WHERE (a.org_id,a.id)=(configured.org_id,configured.id)`, r2App, r4DrainSeconds)
 	f.sql(`UPDATE revisions AS r SET immutable_spec = a.spec, spec_digest = a.spec_digest
 FROM applications AS a WHERE (r.org_id,r.application_id)=(a.org_id,a.id) AND a.id=$1`, r2App)
+	edge := f.startR4Edge(labs[0])
+	f.approveR4Shift(r2Operation)
 	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, nil)
-	f.startAgent(strings.TrimPrefix(nodes[0].engine.DaemonHost(), "unix://"))
+	f.startR2Agent(r2Config{
+		"role": "workload", "runtime": "docker", "installationId": r2Installation, "targetId": r2Target, "agentId": r2Agent,
+		"dockerSocket": strings.TrimPrefix(nodes[0].engine.DaemonHost(), "unix://"),
+		"dockerUplink": r2Config{"address": edge.workload, "peers": []string{edge.peer}, "image": fixtureRepo + "@sha256:" + first.String()},
+	}, false)
 	engine := nodes[0].engine
 
 	started := time.Now()
@@ -73,29 +79,35 @@ FROM applications AS a WHERE (r.org_id,r.application_id)=(a.org_id,a.id) AND a.i
 		t.Fatalf("verification settled before the approved readiness window: %s", held)
 	}
 	f.assertR4Serving(engine, r2Operation, r4FirstRevision, first)
+	f.assertR4Shift(edge, r2Operation, 2)
 	if retired := f.r4Retirements(r2Operation); len(retired) != 0 {
 		t.Fatalf("a first deployment has nothing to retire: %v", retired)
 	}
 
 	f.seedR4Deployment(r4SecondDeploy, r4SecondRevision, second)
+	f.approveR4Shift(r4SecondDeploy)
 	f.publishOperationStep(r4SecondDeploy, "00000000-0000-4000-8000-0000000000c3", 0)
 	f.waitR4Rollout(r4SecondDeploy)
 	f.assertR4Serving(engine, r4SecondDeploy, r4SecondRevision, second)
+	f.assertR4Shift(edge, r4SecondDeploy, 3)
 	f.assertR4Retired(r4SecondDeploy, r4FirstRevision)
 
 	f.seedR4Rollback(r4Rollback, r4FirstRevision)
+	f.approveR4Shift(r4Rollback)
 	f.publishOperationStep(r4Rollback, "00000000-0000-4000-8000-0000000000d3", 0)
 	f.waitR4Rollout(r4Rollback)
 	f.assertR4Serving(engine, r4Rollback, r4FirstRevision, first)
+	f.assertR4Shift(edge, r4Rollback, 4)
 	f.assertR4Retired(r4Rollback, r4SecondRevision)
 
 	f.publishR4Restart(r4Rollback, false)
 	f.waitR4Rollout(r4RestartOperation)
-	running := must(engine.ContainerList(ctx, client.ContainerListOptions{All: true}))
-	if len(running.Items) != 1 || running.Items[0].Labels["codename.example/instance"] != "1" ||
-		running.Items[0].Labels["codename.example/revision"] != r4FirstRevision ||
-		!strings.Contains(running.Items[0].Image, first.String()) || running.Items[0].State != container.StateRunning {
-		t.Fatalf("the node must run only the restarted instance of %s: %+v", r4FirstRevision, running.Items)
+	f.assertR4Shift(edge, r4RestartOperation, 5)
+	running := r4WorkloadContainers(t, engine)
+	if len(running) != 1 || running[0].Labels["codename.example/instance"] != "1" ||
+		running[0].Labels["codename.example/revision"] != r4FirstRevision ||
+		!strings.Contains(running[0].Image, first.String()) || running[0].State != container.StateRunning {
+		t.Fatalf("the node must run only the restarted instance of %s: %+v", r4FirstRevision, running)
 	}
 	f.assertR4Retired(r4RestartOperation, r4FirstRevision)
 	var ordinal uint64
@@ -140,13 +152,25 @@ FROM step_signing_intents i LEFT JOIN signed_envelopes e USING (org_id, operatio
 	})
 }
 
+func r4WorkloadContainers(t *testing.T, engine *client.Client) []container.Summary {
+	t.Helper()
+	all := must(engine.ContainerList(t.Context(), client.ContainerListOptions{All: true}))
+	var workloads []container.Summary
+	for _, item := range all.Items {
+		if item.Labels["codename.example/uplink-resource"] == "" {
+			workloads = append(workloads, item)
+		}
+	}
+	return workloads
+}
+
 // assertR4Serving checks the node runs exactly the released instance and the rollout recorded every stage.
 func (f *r2Fixture) assertR4Serving(engine *client.Client, operation, revision string, image work.Digest) {
 	f.t.Helper()
-	running := must(engine.ContainerList(f.ctx, client.ContainerListOptions{All: true}))
-	if len(running.Items) != 1 || running.Items[0].Labels["codename.example/revision"] != revision ||
-		!strings.Contains(running.Items[0].Image, image.String()) || running.Items[0].State != container.StateRunning {
-		f.t.Fatalf("the node must run only revision %s: %+v", revision, running.Items)
+	running := r4WorkloadContainers(f.t, engine)
+	if len(running) != 1 || running[0].Labels["codename.example/revision"] != revision ||
+		!strings.Contains(running[0].Image, image.String()) || running[0].State != container.StateRunning {
+		f.t.Fatalf("the node must run only revision %s: %+v", revision, running)
 	}
 	var stages, active, healthy string
 	f.query(`SELECT coalesce((SELECT string_agg(result->'Token'->>'Phase' || ':' || (result->>'Effect'), ',' ORDER BY position)

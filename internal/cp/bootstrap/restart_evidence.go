@@ -21,15 +21,21 @@ func sameRevisionPlacement(step postgres.ManagedStepEvidence) func([]byte) bool 
 
 // priorWork is a completed step restored from the receipt its node signed.
 type priorWork struct {
-	Operation  work.ID
-	Step       work.StepNumber
-	WorkDigest work.Digest
-	Input      *agentwire.WorkInput
+	Operation                   work.ID
+	Step                        work.StepNumber
+	WorkDigest                  work.Digest
+	Generation, Fence, Sequence uint64
+	Input                       *agentwire.WorkInput
 }
 
 // verifyPriorWork checks a stored receipt against the node key and against the work digest
 // of the input kept with it. The receipt must be for the step's resource, below its fence.
 func verifyPriorWork(installation work.ID, step postgres.ManagedStepEvidence, publicKey [32]byte, prior postgres.RestartReceipt) (priorWork, bool) {
+	return verifyCompletedWork(installation, step, publicKey, prior, work.RoleWorkload)
+}
+
+func verifyCompletedWork(installation work.ID, step postgres.ManagedStepEvidence, publicKey [32]byte,
+	prior postgres.RestartReceipt, role work.AgentRole) (priorWork, bool) {
 	r, err := agentwire.DecodeCommittedReceipt(prior.SigningBytes, prior.Signature)
 	if err != nil || !ed25519.Verify(publicKey[:], prior.SigningBytes, prior.Signature) ||
 		r.ReceiptPhase != agentwire.Completed || r.Code != "" || r.ResourceGeneration == 0 || r.ObservedGeneration != r.ResourceGeneration ||
@@ -53,12 +59,13 @@ func verifyPriorWork(installation work.ID, step postgres.ManagedStepEvidence, pu
 			ResourceGeneration: work.Generation(r.ResourceGeneration),
 		}, InputDigest: input.Digest},
 		InstallationID: installation, OrganizationID: step.Lease.Key.OrganizationID, ProjectID: step.Project,
-		EnvironmentID: step.Environment, ResourceID: step.Resource, Role: work.RoleWorkload, Scope: work.ScopeEnvironment, Input: input,
+		EnvironmentID: step.Environment, ResourceID: step.Resource, Role: role, Scope: work.ScopeEnvironment, Input: input,
 	})
 	if err != nil || !bytes.Equal(env.WorkDigest[:], r.WorkDigest) {
 		return priorWork{}, false
 	}
-	return priorWork{Operation: operation, Step: work.StepNumber(r.Step), WorkDigest: env.WorkDigest, Input: raw}, true
+	return priorWork{Operation: operation, Step: work.StepNumber(r.Step), WorkDigest: env.WorkDigest, Input: raw,
+		Generation: r.ResourceGeneration, Fence: r.ResourceFence, Sequence: r.Sequence}, true
 }
 
 func matchesRestartReceipt(installation work.ID, step postgres.ManagedStepEvidence, publicKey [32]byte, prior postgres.RestartReceipt) bool {
@@ -80,7 +87,8 @@ func ensuresRevision(done priorWork, step postgres.ManagedStepEvidence, ordinal 
 func drainEvidence(installation work.ID, step postgres.ManagedStepEvidence, publicKey [32]byte,
 	receipts []postgres.RestartReceipt, reports []postgres.ReadinessReport, now time.Time) (retiredInstance, bool) {
 	target, err := proposedRetirement(step.Input)
-	if err != nil || len(receipts) == 0 || step.Routes != 0 ||
+	if err != nil || len(receipts) == 0 ||
+		(step.Action == "planAppRestart" && target != (retiredInstance{Revision: step.Revision, Ordinal: step.PreviousOrdinal})) ||
 		target == (retiredInstance{Revision: step.Revision, Ordinal: step.RestartOrdinal}) {
 		return retiredInstance{}, false
 	}

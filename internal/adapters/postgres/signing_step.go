@@ -22,7 +22,7 @@ type ManagedStepEvidence struct {
 	PlanDigest, ImageDigest                                                                          work.Digest
 	Port                                                                                             int32
 	Repository                                                                                       string
-	Policy, Generation, RestartOrdinal, PreviousOrdinal                                              uint64
+	Policy, Generation, ApplicationGeneration, RestartOrdinal, PreviousOrdinal                       uint64
 	CredentialExpires                                                                                time.Time
 	Slot                                                                                             uint32
 	Lease                                                                                            ports.LeaseFence
@@ -37,6 +37,8 @@ type ManagedStepEvidence struct {
 	Stage                                                                                            RolloutStage
 	Limits                                                                                           releases.Limits
 	Routes                                                                                           uint32
+	Shift                                                                                            DockerRouteShift
+	HasShift                                                                                         bool
 }
 
 type SigningStepTx struct {
@@ -70,13 +72,14 @@ const managedStepEvidence = `
 SELECT o.project_id, o.environment_id, p.id, u.id, h.id, placement.group_id, application.id, placement.id,
        service.id, revision.id, p.plan_digest::bytea, artifact.digest::bytea, intent.resource_id,
        image.repository, backend.number, o.policy_generation::bigint,
-       application.generation::bigint, h.expires_at, 1::integer,
+       intent.resource_generation::bigint, application.generation::bigint, h.expires_at, 1::integer,
        step.lease_holder, step.lease_fence::bigint, step.attempt, step.lease_expires_at, step.work_digest::bytea,
        intent.target_id, intent.agent_id, intent.canonical_input, intent.resource_fence::bigint,
        intent.enrollment_generation::bigint, intent.nonce, intent.issued_at, intent.expires_at, signed.signature, signed.key_id, o.phase::text, o.action,
        COALESCE(restart.issued_ordinal, 0)::bigint, COALESCE(restart.previous_ordinal, 0)::bigint,
        stage.phase, coalesce(rollout.min_ready, -1), coalesce(rollout.drain, -1),
-       routed.count,
+       routed.count, approved_shift.route_id IS NOT NULL, shift.id, shift.selected_group_id, shift.target,
+       shift.agent, shift.route_generation, shift.enrollment_generation, shift.host,
        NOT EXISTS (
            SELECT FROM signed_envelopes AS previous
            JOIN step_signing_intents AS prior USING (org_id, operation_id, step_no, sequence_no)
@@ -93,8 +96,9 @@ CROSS JOIN LATERAL (
     FROM (SELECT o.release_id IS NOT NULL OR o.action = 'planAppRestart' AS lifecycle) AS kind
 ) AS stage
 LEFT JOIN approved_restart_steps AS restart
-  ON (restart.org_id, restart.plan_id, restart.plan_digest, restart.step_no, restart.target_id)
-   = (o.org_id, o.plan_id, o.plan_digest, stage.target_index, step.target_id)
+  ON (restart.org_id, restart.plan_id, restart.plan_digest, restart.step_no)
+   = (o.org_id, o.plan_id, o.plan_digest, stage.target_index)
+  AND (stage.phase = 2 OR restart.target_id = step.target_id)
   AND o.action = 'planAppRestart'
 LEFT JOIN releases AS release ON (release.org_id, release.id) = (o.org_id, o.release_id)
 LEFT JOIN LATERAL (
@@ -123,8 +127,8 @@ JOIN placements AS placement ON (placement.org_id, placement.application_id) = (
   AND placement.id::text = CASE WHEN o.action = 'planAppRestart' THEN restart.placement_id::text
                                 WHEN o.release_id IS NOT NULL THEN released.placement_id::text
                                 ELSE p.typed_input->'placementRefs'->>stage.target_index END
-LEFT JOIN release_placement_states AS serving ON (serving.org_id, serving.placement_id) = (placement.org_id, placement.id)
 JOIN services AS service ON (service.org_id, service.id) = (placement.org_id, placement.service_id)
+` + rolloutLimitsJoin + dockerRevisionJoin + dockerRouteShiftJoin + `
 JOIN placement_group_grants AS grant_row ON (grant_row.org_id, grant_row.project_id, grant_row.environment_id, grant_row.group_id)
   = (o.org_id, o.project_id, o.environment_id, placement.group_id)
 JOIN placement_group_targets AS member ON (member.org_id, member.group_id, member.target_id)
@@ -134,9 +138,9 @@ JOIN step_signing_intents AS intent ON (intent.org_id, intent.operation_id, inte
   = (step.org_id, step.operation_id, step.step_no, step.attempt)
 JOIN resource_fences AS fence ON (fence.org_id, fence.target_id, fence.resource_id)
   = (o.org_id, member.target_id, intent.resource_id)
-LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no) = (intent.org_id, intent.operation_id, intent.step_no, intent.sequence_no)` + rolloutLimitsJoin + dockerRevisionJoin + `
+LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no) = (intent.org_id, intent.operation_id, intent.step_no, intent.sequence_no)
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_generation = o.trust_generation
-  AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked) AND ((stage.phase = 0 AND o.phase IN ('Queued', 'Prepare', 'Drain')) OR (stage.phase = 3 AND o.phase IN ('Shift', 'Drain')))
+  AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked) AND ((stage.phase = 0 AND o.phase IN ('Queued', 'Prepare', 'Drain')) OR (stage.phase = 2 AND o.phase IN ('Verify', 'Shift')) OR (stage.phase = 3 AND o.phase IN ('Shift', 'Drain')))
   AND o.cancel_requested_at IS NULL AND step.lease_expires_at > statement_timestamp() AND step.completed_at IS NULL
   AND o.authority = 'managed' AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback') AND o.scope_kind = 'environment'
   AND p.phase = 'Applied' AND p.action = o.action AND p.subject_id = o.subject_id AND p.actor_kind = 'human'
@@ -145,7 +149,7 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
   AND a.policy_generation = o.policy_generation AND o.policy_generation = greatest(org.policy_generation, env.policy_generation)
   AND m.role = 'admin' AND m.revoked_at IS NULL AND u.disabled_at IS NULL AND h.revoked_at IS NULL
   AND h.credential_generation = u.credential_generation AND h.trust_generation = o.trust_generation
-  AND h.expires_at > statement_timestamp() AND (placement.server_pin IS NULL OR placement.server_pin = target.server_id)
+  AND h.expires_at > statement_timestamp() AND (stage.phase = 2 OR placement.server_pin IS NULL OR placement.server_pin = target.server_id)
   AND placement.desired_replicas = 1 AND member.runtime = 'docker'
   AND application.archived_at IS NULL AND registry.pull_version_id IS NULL
 ` + matchesDockerImage + `
@@ -156,20 +160,20 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
       AND coalesce(p.typed_input->>'revisionRef', revision.id::text) = revision.id::text)
     OR (o.action = 'planAppRestart' AND o.release_id IS NULL AND placement.issued_restart_ordinal > 0
       AND restart.issued_ordinal = placement.issued_restart_ordinal
-      AND NOT restart.interrupts AND service.availability = 'replicated'
-      AND serving.active_revision_id = revision.id)
+      AND NOT restart.interrupts AND service.availability = 'replicated')
     OR (o.action = 'planAppDeploy' AND (p.typed_input ? 'revisionRef' OR (
       p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
       AND coalesce(p.typed_input->'oci'->>'registryRef', application.registry_id::text) = registry.id::text
     )))
   )
-  AND intent.resource_id = CASE WHEN stage.lifecycle THEN service.id ELSE application.id END
-  AND intent.resource_generation = application.generation
-  AND intent.resource_fence = fence.fence_token AND fence.resource_generation = application.generation
+  AND intent.resource_id = CASE WHEN stage.phase = 2 THEN shift.id WHEN stage.lifecycle THEN service.id ELSE application.id END
+  AND (stage.phase <> 2 OR (routed.count = 1 AND intent.target_id = shift.target AND intent.agent_id = shift.agent))
+  AND intent.resource_generation = CASE WHEN stage.phase = 2 THEN shift.route_generation ELSE application.generation::bigint END
+  AND intent.resource_fence = fence.fence_token AND fence.resource_generation = intent.resource_generation
   AND fence.work_digest = step.work_digest AND intent.lease_fence = step.lease_fence
   AND intent.trust_generation = o.trust_generation AND intent.policy_generation = o.policy_generation
-  AND intent.role = 'workload' AND intent.sequence_no = intent.attempt
-  AND intent.authorized_action = CASE stage.phase WHEN 0 THEN 'EnsureRevision' WHEN 3 THEN 'RetireRevision' END
+  AND intent.role = CASE WHEN stage.phase = 2 THEN 'edge'::agent_role ELSE 'workload'::agent_role END AND intent.sequence_no = intent.attempt
+  AND intent.authorized_action = CASE stage.phase WHEN 0 THEN 'EnsureRevision' WHEN 2 THEN 'ApplyRoute' WHEN 3 THEN 'RetireRevision' END
   AND NOT EXISTS (SELECT FROM service_volume_mounts v WHERE v.org_id = service.org_id AND v.service_id = service.id)
   AND NOT EXISTS (SELECT FROM revision_secrets s WHERE s.org_id = revision.org_id AND s.revision_id = revision.id)
 LIMIT 2`
@@ -186,8 +190,11 @@ func (tx *SigningStepTx) evidence(ctx context.Context) (ManagedStepEvidence, err
 	var e ManagedStepEvidence
 	var project, env, plan, principal, credential, group, app, resource, placement, service, revision, holder, target, agent pgtype.UUID
 	var planDigest, imageDigest, nonce, digest []byte
-	var policy, generation, lease, fence, enrollment, restartOrdinal, previousOrdinal int64
+	var policy, generation, applicationGeneration, lease, fence, enrollment, restartOrdinal, previousOrdinal int64
 	var slot, attempt, stage, minReady, drain, routes int32
+	var route, shiftGroup, edgeTarget, edgeAgent pgtype.UUID
+	var routeGeneration, edgeEnrollment pgtype.Int8
+	var host pgtype.Text
 	var signedKey pgtype.Text
 	var expires time.Time
 	_, err := tx.tx.Exec(ctx, `
@@ -210,10 +217,11 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 		return e, pgx.ErrNoRows
 	}
 	err = rows.Scan(&project, &env, &plan, &principal, &credential, &group, &app, &placement, &service, &revision,
-		&planDigest, &imageDigest, &resource, &e.Repository, &e.Port, &policy, &generation, &e.CredentialExpires, &slot,
+		&planDigest, &imageDigest, &resource, &e.Repository, &e.Port, &policy, &generation, &applicationGeneration, &e.CredentialExpires, &slot,
 		&holder, &lease, &attempt, &expires, &digest, &target, &agent, &e.Input, &fence, &enrollment, &nonce,
 		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.Action, &restartOrdinal, &previousOrdinal,
-		&stage, &minReady, &drain, &routes, &e.UnsignedPredecessors)
+		&stage, &minReady, &drain, &routes,
+		&e.HasShift, &route, &shiftGroup, &edgeTarget, &edgeAgent, &routeGeneration, &edgeEnrollment, &host, &e.UnsignedPredecessors)
 	if err != nil {
 		return e, err
 	}
@@ -231,7 +239,10 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 	if e.Action == "planAppRestart" && e.PreviousOrdinal >= e.RestartOrdinal {
 		return e, pgx.ErrNoRows
 	}
+	e.ApplicationGeneration = unsignedCounter(applicationGeneration)
 	e.SigningKeyID = signedKey.String
+	e.Shift = DockerRouteShift{ID: route.Bytes, Group: shiftGroup.Bytes, Target: edgeTarget.Bytes, Agent: edgeAgent.Bytes,
+		Generation: unsignedCounter(routeGeneration.Int64), Enrollment: unsignedCounter(edgeEnrollment.Int64), Host: host.String}
 	e.Stage, e.Routes = RolloutStage(unsignedStepNumber(stage)), unsignedStepNumber(routes)
 	if e.Limits, err = rolloutLimits(minReady, drain); err != nil {
 		return e, pgx.ErrNoRows

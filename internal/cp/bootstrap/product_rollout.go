@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -18,13 +19,14 @@ import (
 type productReleaseDispatch struct {
 	store  *postgres.Store
 	issuer DeploymentIssuer
+	signer cpipc.StepSigner
 	holder work.ID
 }
 
 func productReleaseHandlers(store *postgres.Store, signer cpipc.StepSigner, principal ports.Principal, config WorkerConfig) (
 	func(context.Context, rollout.Worker, ports.DispatchNotice) (bool, error), rollout.Dispatch,
 ) {
-	dispatch := productReleaseDispatch{store: store, issuer: NewDeploymentIssuer(store, signer, config.Installation), holder: ports.ID(config.Principal)}
+	dispatch := productReleaseDispatch{store: store, issuer: NewDeploymentIssuer(store, signer, config.Installation), signer: signer, holder: ports.ID(config.Principal)}
 	return func(ctx context.Context, worker rollout.Worker, notice ports.DispatchNotice) (bool, error) {
 		ref, appID, err := store.ProductRolloutApplication(ctx, notice)
 		if err != nil || appID == (work.ID{}) {
@@ -77,7 +79,7 @@ func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Applicat
 	if err != nil {
 		return err
 	}
-	if !step.Lifecycle || !approvedCandidate(app, cmd, step) || stagePhases[step.Stage] != token.Phase {
+	if !step.Lifecycle || !approvedCandidate(app, cmd, step) || int(step.Stage) >= len(stagePhases) || stagePhases[step.Stage] != token.Phase {
 		return errcode.WORK001
 	}
 	switch step.Stage {
@@ -89,8 +91,8 @@ func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Applicat
 	case postgres.StageVerify:
 		return d.verify(ctx, app, cmd, key, step)
 	case postgres.StageShift:
-		if step.Routes != 0 {
-			return errcode.WORK001
+		if step.Routes != 0 || step.HasShift {
+			return d.shift(ctx, app, cmd, key, step)
 		}
 		return d.settle(ctx, app, cmd, key, releases.Succeeded)
 	case postgres.StageDrain:
@@ -101,6 +103,7 @@ func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Applicat
 	default:
 		return errcode.WORK001
 	}
+	return errcode.WORK001
 }
 
 func approvedCandidate(app rollout.Application, cmd releases.Command, step postgres.DockerStep) bool {
@@ -143,33 +146,39 @@ func (d productReleaseDispatch) issue(ctx context.Context, app rollout.Applicati
 // verify settles the stage once signed reports show the candidate ready for the whole approved window.
 func (d productReleaseDispatch) verify(ctx context.Context, app rollout.Application, cmd releases.Command, key ports.StepKey,
 	step postgres.DockerStep) error {
-	prepared := key
-	prepared.Step = postgres.RolloutStep(key.Step, postgres.StagePrepare)
-	source, err := d.store.DockerStepSource(ctx, prepared)
+	_, ready, preparedAt, err := d.ready(ctx, app.Scope.Ref().InstallationID, key, step)
 	if err != nil {
 		return err
 	}
-	_, digest, err := prepareDockerInput(app.Scope.Ref().InstallationID, prepared, source, retiredInstance{})
+	if ready {
+		return d.settle(ctx, app, cmd, key, releases.Succeeded)
+	}
+	if time.Since(preparedAt) > step.Limits.MinReady+readinessDeadline {
+		return d.settle(ctx, app, cmd, key, releases.Failed)
+	}
+	return stagePending(2 * time.Second)
+}
+
+func (d productReleaseDispatch) ready(ctx context.Context, installation work.ID, key ports.StepKey,
+	source postgres.DockerStep) (netip.AddrPort, bool, time.Time, error) {
+	prepared := key
+	prepared.Step = postgres.RolloutStep(key.Step, postgres.StagePrepare)
+	source.Stage = postgres.StagePrepare
+	_, digest, err := prepareDockerInput(installation, prepared, source, retiredInstance{})
 	if err != nil {
-		return err
+		return netip.AddrPort{}, false, time.Time{}, err
 	}
 	evidence, err := d.store.CandidateReadiness(ctx, prepared, source.Target, source.Agent)
 	if err != nil {
-		return err
+		return netip.AddrPort{}, false, time.Time{}, err
 	}
 	candidate := readyCandidate{
 		Operation: work.ID(key.OperationID), Agent: source.Agent, Resource: source.Resource, Revision: source.Revision,
 		Prepared: prepared.Step, WorkDigest: digest, ImageDigest: source.ImageDigest,
 		Generation: work.Generation(source.Generation), RestartOrdinal: source.RestartOrdinal,
 	}
-	now := time.Now()
-	if _, ready := sustainedReadiness(evidence.Reports, evidence.NodeKey, candidate, step.Limits.MinReady, now); ready {
-		return d.settle(ctx, app, cmd, key, releases.Succeeded)
-	}
-	if now.Sub(evidence.PreparedAt) > step.Limits.MinReady+readinessDeadline {
-		return d.settle(ctx, app, cmd, key, releases.Failed)
-	}
-	return stagePending(2 * time.Second)
+	uplink, ready := sustainedReadiness(evidence.Reports, evidence.NodeKey, candidate, source.Limits.MinReady, time.Now())
+	return uplink, ready, evidence.PreparedAt, nil
 }
 
 func (d productReleaseDispatch) settle(ctx context.Context, app rollout.Application, cmd releases.Command, key ports.StepKey,

@@ -52,6 +52,7 @@ func (tx *SigningStepTx) priorReceiptRows(ctx context.Context, step ManagedStepE
 	return tx.tx.Query(ctx, `
 SELECT prior.canonical_input, receipt.report_signing_bytes, receipt.report_signature
 FROM step_signing_intents AS prior
+JOIN signed_envelopes USING (org_id, operation_id, step_no, sequence_no)
 JOIN work_receipts AS receipt USING (org_id, operation_id, step_no, sequence_no)
 WHERE prior.org_id = $1 AND prior.target_id = $2 AND prior.resource_id = $3
   AND prior.agent_id = $4 AND prior.trust_generation = $5 AND prior.enrollment_generation = $6

@@ -86,17 +86,17 @@ func (release *rolloutReceipt) finish(ctx context.Context, tx *tenantTx, fence p
 	if err := clearStepLease(ctx, tx.queries, fence, result.Effect != releases.Unknown); err != nil {
 		return err
 	}
+	if cmd.Token.Phase == releases.Shift && result.Effect == releases.Succeeded {
+		if err := tx.recordDockerRouteShift(ctx, fence.Key, cmd); err != nil {
+			return err
+		}
+	}
 	if cmd.Restart {
 		scoped, err := release.restartReceiptScope(tx)
 		if err != nil {
 			return err
 		}
 		tx = &scoped
-		if result.Effect == releases.Succeeded && cmd.Token.Phase == releases.Prepare {
-			if err := tx.recordRestartPrepareReceipt(ctx, release.app, cmd, result, release.state.Run.Plan.Generation); err != nil {
-				return err
-			}
-		}
 	}
 	if err := enqueueNextRollout(ctx, tx, &release.state, fence.Key); err != nil {
 		return err
@@ -144,7 +144,7 @@ func (release *rolloutReceipt) result(fence ports.LeaseFence, receipt ports.Step
 	target, agent work.ID, committedAt time.Time) (releases.Result, error) {
 	cmd := release.state.Run.Current
 	if cmd == nil || cmd.Token.OperationID != work.ID(fence.Key.OperationID) ||
-		cmd.Token.Target.TargetID != target || cmd.Token.Target.AgentID != agent || !release.matches(*cmd, fence, receipt) {
+		!matchesReceiptTarget(*cmd, target, agent) || !release.matches(*cmd, fence, receipt) {
 		return releases.Result{}, errcode.AGENT003
 	}
 	var effect releases.Effect
@@ -175,4 +175,25 @@ func (release *rolloutReceipt) matches(cmd releases.Command, fence ports.LeaseFe
 	// Existing first-step intents may have been issued before the checkpoint recorded the binding.
 	return !cmd.Restart && cmd.Token.Target.Kind == work.RuntimeDocker && cmd.Token.Sequence == 1 &&
 		cmd.Token.Phase == releases.Prepare && fence.Key.Step == 0 && receipt.Result.Resource.ID == release.app
+}
+
+func matchesReceiptTarget(cmd releases.Command, target, agent work.ID) bool {
+	if cmd.Token.Phase == releases.Shift && cmd.Receipt != nil {
+		return cmd.Receipt.Target == target && cmd.Receipt.Agent == agent
+	}
+	return cmd.Token.Target.TargetID == target && cmd.Token.Target.AgentID == agent
+}
+
+func (tx *tenantTx) recordDockerRouteShift(ctx context.Context, key ports.StepKey, cmd releases.Command) error {
+	if cmd.Receipt == nil {
+		return errcode.AGENT003
+	}
+	count, err := tx.raw.Exec(ctx, `
+UPDATE routes r SET observed_generation=r.route_generation,last_probe_at=statement_timestamp()
+FROM approved_docker_route_shifts approved
+WHERE (approved.org_id,approved.operation_id,approved.placement_id,approved.route_id,approved.route_generation)=($1,$2,$3,$4,$5)
+  AND (r.org_id,r.id,r.route_generation)=(approved.org_id,approved.route_id,approved.route_generation)`,
+		tx.org(), postgresID(work.ID(key.OperationID)), postgresID(cmd.PlacementID),
+		postgresID(cmd.Receipt.ResourceID), signedStepGeneration(uint64(cmd.Receipt.Generation)))
+	return affected("could not record acknowledged route shift", count.RowsAffected(), err)
 }

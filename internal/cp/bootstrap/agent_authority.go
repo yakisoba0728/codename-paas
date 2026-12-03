@@ -155,6 +155,7 @@ func (a agentAuthorityTx) checkpoint(ctx context.Context, req cpipc.AgentRequest
 	}
 	compatibility := agentwire.DockerCompatibility()
 	if a.isEdge() {
+		compatibility.Version = agentwire.EdgeRouteRequirement().Version
 		compatibility.Capabilities = edgeCapabilities(nil)
 	}
 	version, capabilities, compatible := compatibility.Negotiate(h)
@@ -444,9 +445,6 @@ func (a agentAuthorityTx) regression(ctx context.Context, req cpipc.AgentRequest
 }
 
 func (a agentAuthorityTx) work(ctx context.Context, session work.ID) ([]byte, error) {
-	if a.isEdge() {
-		return nil, nil
-	}
 	state, err := a.tx.Checkpoint(ctx, a.row)
 	if err != nil {
 		return nil, err
@@ -471,7 +469,11 @@ func (a agentAuthorityTx) work(ctx context.Context, session work.ID) ([]byte, er
 			return nil, cpipc.ErrDenied
 		}
 	}
-	view, err := newWorkEvidence(step, evidence, a.row, a.key, a.scope.Installation, retired)
+	var route []byte
+	if evidence.Stage == postgres.StageShift {
+		route = evidence.Input
+	}
+	view, err := newWorkEvidence(step, evidence, a.row, a.key, a.scope.Installation, retired, route)
 	if err != nil {
 		return nil, err
 	}

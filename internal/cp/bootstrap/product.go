@@ -142,9 +142,13 @@ func (c productConfig) runGateway(ctx context.Context, dsn string) error {
 	sessions := gatewaySessions{client: client, installation: c.Installation}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	compatibility := agentwire.DockerCompatibility()
+	compatibility.Capabilities = edgeCapabilities(compatibility.Capabilities)
+	actions := agentwire.DockerActions()
+	actions[work.ActionApplyRoute] = agentwire.EdgeRouteRequirement()
 	service, err := StartGateway(ctx, GatewayConfig{
 		DatabaseDSN: dsn, Installation: c.Installation, ListenAddress: c.Listen, TLS: tlsCertificate, ClientCA: pool, EdgeSocket: c.EdgeRelay,
-		Compatibility: agentwire.DockerCompatibility(), Actions: agentwire.DockerActions(),
+		Compatibility: compatibility, Actions: actions,
 	}, GatewayDependencies{Authority: sessions, Relay: sessions, Renewal: sessions, Rotation: sessions, Quarantine: client})
 	if err != nil {
 		return err

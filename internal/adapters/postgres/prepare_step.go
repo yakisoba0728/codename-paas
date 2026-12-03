@@ -19,7 +19,7 @@ import (
 
 type DockerStep struct {
 	Project, Environment, Application, Service, Revision, Placement, Assignment, Target, Agent ports.ID
-	Resource                                                                                   ports.ID
+	Resource, Server                                                                           ports.ID
 	Slot, Port                                                                                 uint32
 	Repository                                                                                 string
 	ImageDigest                                                                                work.Digest
@@ -29,6 +29,8 @@ type DockerStep struct {
 	Lifecycle bool
 	Limits    releases.Limits
 	Routes    uint32
+	Shift     DockerRouteShift
+	HasShift  bool
 }
 
 // RolloutStage is the position of a step within the four stages one target runs.
@@ -48,11 +50,14 @@ func RolloutStep(step work.StepNumber, stage RolloutStage) work.StepNumber {
 }
 
 func (step DockerStep) action() (string, error) {
-	if step.Stage == StagePrepare {
+	switch step.Stage {
+	case StagePrepare:
 		return "EnsureRevision", nil
-	}
-	if step.Stage == StageDrain {
+	case StageShift:
+		return "ApplyRoute", nil
+	case StageDrain:
 		return "RetireRevision", nil
+	case StageVerify, rolloutStages:
 	}
 	return "", errcode.WORK001
 }
@@ -124,12 +129,13 @@ const matchesDockerImage = `
 
 const dockerStepInput = `
 SELECT o.project_id, o.environment_id, app.id, service.id, revision.id, placement.id, assignment.id, target.id, agent.id,
-       assignment.slot, backend.number, image.repository, artifact.digest::bytea,
+       target.server_id, assignment.slot, backend.number, image.repository, artifact.digest::bytea,
        o.policy_generation::bigint, app.generation::bigint, agent.enrollment_generation::bigint,
        CASE WHEN stage.lifecycle THEN service.id ELSE app.id END,
        CASE WHEN o.action = 'planAppRestart' THEN placement.issued_restart_ordinal ELSE 0 END::bigint,
        stage.lifecycle, stage.phase, coalesce(rollout.min_ready, -1), coalesce(rollout.drain, -1),
-       routed.count
+       routed.count, approved_shift.route_id IS NOT NULL, shift.id, shift.selected_group_id, shift.target, shift.agent,
+       shift.route_generation, shift.enrollment_generation, shift.host
 FROM operations AS o
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
 CROSS JOIN LATERAL (
@@ -167,7 +173,7 @@ JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (app.
 LEFT JOIN release_placement_states AS serving ON (serving.org_id, serving.placement_id) = (placement.org_id, placement.id)
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
-JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + rolloutLimitsJoin + dockerRevisionJoin + `
+JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + rolloutLimitsJoin + dockerRevisionJoin + dockerRouteShiftJoin + `
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND o.authority = 'managed'
   AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback') AND o.scope_kind = 'environment' AND p.phase = 'Applied'
 ` + matchesDockerImage + `
@@ -192,6 +198,11 @@ LIMIT 2`
 
 func (store *Store) PrepareDockerStep(ctx context.Context, key ports.StepKey,
 	input func(DockerStep) ([]byte, work.Digest, error)) (ports.LeaseFence, error) {
+	return store.prepareDockerStep(ctx, key, DockerRouteShift{}, input)
+}
+
+func (store *Store) prepareDockerStep(ctx context.Context, key ports.StepKey, approved DockerRouteShift,
+	input func(DockerStep) ([]byte, work.Digest, error)) (ports.LeaseFence, error) {
 	if key.HolderID == (work.ID{}) {
 		return ports.LeaseFence{}, errcode.WORK001
 	}
@@ -203,6 +214,9 @@ func (store *Store) PrepareDockerStep(ctx context.Context, key ports.StepKey,
 		}
 		source, err := loadDockerStep(ctx, tx, key)
 		if err != nil {
+			return err
+		}
+		if err := source.bindRoute(approved); err != nil {
 			return err
 		}
 		raw, digest, err := input(source)
@@ -251,11 +265,14 @@ func insertDockerStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey,
 
 func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerStep, error) {
 	var input DockerStep
-	var project, env, app, service, revision, placement, assignment, target, agent, resource pgtype.UUID
+	var project, env, app, service, revision, placement, assignment, target, agent, resource, server pgtype.UUID
 	var digest []byte
 	var slot, port int32
 	var policy, generation, enrollment, ordinal int64
 	var stage, minReady, drain, routes int32
+	var route, group, edgeTarget, edgeAgent pgtype.UUID
+	var routeGeneration, edgeEnrollment pgtype.Int8
+	var host pgtype.Text
 	rows, err := tx.Query(ctx, dockerStepInput, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), signedStepGeneration(uint64(key.TrustGeneration)), signedStepNumber(uint32(key.Step)))
 	if err != nil {
 		return input, databaseError("could not load planned worker step", err)
@@ -267,8 +284,9 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 		}
 		return input, errcode.WORK001
 	}
-	if err := rows.Scan(&project, &env, &app, &service, &revision, &placement, &assignment, &target, &agent, &slot, &port, &input.Repository,
-		&digest, &policy, &generation, &enrollment, &resource, &ordinal, &input.Lifecycle, &stage, &minReady, &drain, &routes); err != nil {
+	if err := rows.Scan(&project, &env, &app, &service, &revision, &placement, &assignment, &target, &agent, &server, &slot, &port, &input.Repository,
+		&digest, &policy, &generation, &enrollment, &resource, &ordinal, &input.Lifecycle, &stage, &minReady, &drain, &routes,
+		&input.HasShift, &route, &group, &edgeTarget, &edgeAgent, &routeGeneration, &edgeEnrollment, &host); err != nil {
 		return input, databaseError("could not read planned worker step", err)
 	}
 	if rows.Next() || len(digest) != 32 || port <= 0 || port > 65535 {
@@ -277,8 +295,10 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 	input.Project, input.Environment, input.Application, input.Service = project.Bytes, env.Bytes, app.Bytes, service.Bytes
 	input.Revision, input.Placement, input.Assignment, input.Target, input.Agent = revision.Bytes, placement.Bytes, assignment.Bytes, target.Bytes, agent.Bytes
 	input.Slot, input.Port, input.ImageDigest = unsignedStepNumber(slot), unsignedStepNumber(port), work.Digest(digest)
-	input.Resource, input.RestartOrdinal = resource.Bytes, unsignedCounter(ordinal)
+	input.Resource, input.Server, input.RestartOrdinal = resource.Bytes, server.Bytes, unsignedCounter(ordinal)
 	input.Policy, input.Generation, input.Enrollment = unsignedCounter(policy), unsignedCounter(generation), unsignedCounter(enrollment)
+	input.Shift = DockerRouteShift{ID: route.Bytes, Group: group.Bytes, Target: edgeTarget.Bytes, Agent: edgeAgent.Bytes,
+		Generation: unsignedCounter(routeGeneration.Int64), Enrollment: unsignedCounter(edgeEnrollment.Int64), Host: host.String}
 	input.Stage, input.Routes = RolloutStage(unsignedStepNumber(stage)), unsignedStepNumber(routes)
 	if input.Limits, err = rolloutLimits(minReady, drain); err != nil {
 		return input, err
@@ -293,6 +313,10 @@ func (store *Store) insertDockerIntent(ctx context.Context, tx pgx.Tx, fence por
 		return err
 	}
 	var resourceFence int64
+	role := "workload"
+	if source.Stage == StageShift {
+		role = "edge"
+	}
 	// A lifecycle step takes over the fence once the work that held it has ended or was never sent.
 	err = tx.QueryRow(ctx, `
 INSERT INTO resource_fences (org_id, target_id, resource_id, resource_generation, fence_token, work_digest)
@@ -341,11 +365,11 @@ RETURNING fence_token::bigint`, postgresID(key.OrganizationID), postgresID(sourc
 INSERT INTO step_signing_intents (org_id, operation_id, step_no, sequence_no, attempt, target_id, agent_id, role,
  resource_id, resource_generation, resource_fence, work_digest, nonce, authorized_action, canonical_input,
  issued_at, expires_at, policy_generation, enrollment_generation, trust_generation, lease_fence)
-VALUES ($1,$2,$3,$4,$5,$6,$7,'workload',$8,$9,$10,$11,$12,$20,$13,$14,$15,$16,$17,$18,$19)`,
+VALUES ($1,$2,$3,$4,$5,$6,$7,$21,$8,$9,$10,$11,$12,$20,$13,$14,$15,$16,$17,$18,$19)`,
 		postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), signedStepNumber(uint32(key.Step)), signedStepGeneration(uint64(fence.Attempt)), signedStepNumber(fence.Attempt),
 		postgresID(source.Target), postgresID(source.Agent), postgresID(source.Resource), signedStepGeneration(source.Generation),
 		resourceFence, fence.WorkDigest[:], nonce[:], raw, issued, issued.Add(expires), signedStepGeneration(source.Policy), signedStepGeneration(source.Enrollment),
-		signedStepGeneration(uint64(key.TrustGeneration)), signedStepGeneration(uint64(fence.Token)), action)
+		signedStepGeneration(uint64(key.TrustGeneration)), signedStepGeneration(uint64(fence.Token)), action, role)
 	return databaseError("could not record proposed work intent", err)
 }
 

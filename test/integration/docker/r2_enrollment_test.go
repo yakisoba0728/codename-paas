@@ -79,7 +79,9 @@ FROM agents a JOIN enrollments e ON (e.org_id,e.id)=(a.org_id,a.id) WHERE a.id=$
 	}
 	t.Log("출시 codename-agent enroll: 7444 등록 -> 중단 -> 같은 키로 재개 -> 지문 승인 -> 인증서 수령")
 
-	stop := f.runAgent(filepath.Join(node.dir, "session.json"), registration.String(), socket, filepath.Join(node.dir, "agent.log"))
+	runtime := r2Config{"role": "workload", "runtime": "docker", "installationId": r2Installation,
+		"targetId": r2Target, "agentId": registration.String(), "dockerSocket": socket}
+	stop := f.runAgent(filepath.Join(node.dir, "session.json"), runtime, filepath.Join(node.dir, "agent.log"))
 	f.wait("enrolled agent session", func() bool {
 		var connected bool
 		f.query("SELECT EXISTS (SELECT FROM agent_progress_checkpoints WHERE agent_id=$1 AND enrollment_generation=1)", &connected, registration.String())
