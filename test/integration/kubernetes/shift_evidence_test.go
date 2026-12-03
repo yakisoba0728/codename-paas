@@ -217,7 +217,7 @@ func replaceSelectedPod(t *testing.T, ctx context.Context, admin client.Interfac
 		return prior != nil
 	})
 	ref := prior.Endpoints[0].TargetRef
-	check(t, admin.CoreV1().Pods(namespace).Delete(ctx, ref.Name, meta.DeleteOptions{Preconditions: &meta.Preconditions{UID: &ref.UID}}))
+	check(t, admin.CoreV1().Pods(namespace).Delete(ctx, ref.Name, meta.DeleteOptions{GracePeriodSeconds: new(int64(0)), Preconditions: &meta.Preconditions{UID: &ref.UID}}))
 	waitForSlices(t, ctx, admin, namespace, service, func(parts []discovery.EndpointSlice) bool {
 		ready := readyShards(parts)
 		return len(ready) == 2 && !slices.ContainsFunc(ready, func(part discovery.EndpointSlice) bool {

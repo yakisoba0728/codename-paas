@@ -169,7 +169,7 @@ func intent(generation work.Generation, backends ...string) runtime.RouteIntent 
 
 func (l *lab) expectBody(want string) {
 	l.t.Helper()
-	result, err := l.request(l.t.Context(), routeHost)
+	result, err := l.requestTraffic(l.t.Context(), routeHost)
 	if err != nil || result.StatusCode != 200 || result.body != want {
 		l.t.Fatalf("응답=%+v, 오류=%v, 기대 본문=%s", result, err, want)
 	}
@@ -276,7 +276,7 @@ func testHealthExclusion(t *testing.T, l *lab, candidate runtime.RouteIntent) {
 	l.apply(candidate, true)
 	before := make(map[string]bool)
 	for range 12 {
-		result, err := l.request(t.Context(), routeHost)
+		result, err := l.requestTraffic(t.Context(), routeHost)
 		if err != nil || result.StatusCode != 200 {
 			t.Fatalf("건강한 백엔드 응답=%+v, 오류=%v", result, err)
 		}
@@ -302,7 +302,7 @@ func testHealthExclusion(t *testing.T, l *lab, candidate runtime.RouteIntent) {
 		case <-ctx.Done():
 			t.Fatal("30초 안에 복구한 백엔드가 트래픽을 받지 못했습니다.")
 		case <-ticker.C:
-			result, err := l.request(ctx, routeHost)
+			result, err := l.requestTraffic(ctx, routeHost)
 			if err == nil && result.StatusCode == 200 && result.body == "old" {
 				return
 			}
@@ -322,7 +322,7 @@ func waitForHealthyOnly(t *testing.T, l *lab) {
 		case <-ctx.Done():
 			t.Fatal("15초 안에 비정상 백엔드 제외를 관측하지 못했습니다.")
 		case <-ticker.C:
-			result, err := l.request(ctx, routeHost)
+			result, err := l.requestTraffic(ctx, routeHost)
 			if err != nil || result.StatusCode != 200 || result.body != "new" {
 				streak = 0
 			} else {
