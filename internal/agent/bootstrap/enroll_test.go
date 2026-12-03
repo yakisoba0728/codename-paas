@@ -17,6 +17,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"io/fs"
 	"math/big"
 	"net"
 	"net/http"
@@ -366,10 +367,9 @@ func (f *enrollFixture) state() enrollmentState {
 	return state
 }
 
-// assertNoSecret fails when the token or a private key reached the output or a file other than its own.
-func (f *enrollFixture) assertNoSecret() {
+// secrets lists the token and both private keys in the encodings a file or a log line could carry.
+func (f *enrollFixture) secrets() map[string][]byte {
 	f.t.Helper()
-	state := f.state()
 	key, err := os.ReadFile(f.path("node.key"))
 	if err != nil {
 		f.t.Fatal(err)
@@ -379,45 +379,41 @@ func (f *enrollFixture) assertNoSecret() {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	seed := parsed.(ed25519.PrivateKey).Seed()
-	secrets := map[string][]byte{"token": f.authority.token, "identity key": []byte(base64.StdEncoding.EncodeToString(block.Bytes)),
+	seed, sealing := parsed.(ed25519.PrivateKey).Seed(), f.state().SealingKey
+	return map[string][]byte{"token": f.authority.token, "identity key": []byte(base64.StdEncoding.EncodeToString(block.Bytes)),
 		"identity seed": []byte(base64.StdEncoding.EncodeToString(seed)), "identity seed hex": []byte(hex.EncodeToString(seed)),
-		"sealing key": []byte(base64.StdEncoding.EncodeToString(state.SealingKey)), "sealing key hex": []byte(hex.EncodeToString(state.SealingKey))}
-	check := func(where string, body []byte, allowed ...string) {
+		"sealing key": []byte(base64.StdEncoding.EncodeToString(sealing)), "sealing key hex": []byte(hex.EncodeToString(sealing))}
+}
+
+// assertNoSecret fails when the token or a private key reached the output or a file other than its own.
+func (f *enrollFixture) assertNoSecret() {
+	f.t.Helper()
+	secrets := f.secrets()
+	absent := func(where string, body []byte, own string) {
 		for name, secret := range secrets {
-			allow := false
-			for _, permitted := range allowed {
-				allow = allow || strings.HasPrefix(name, permitted)
-			}
-			if !allow && bytes.Contains(body, secret) {
+			if (own == "" || !strings.HasPrefix(name, own)) && bytes.Contains(body, secret) {
 				f.t.Fatalf("%s reached %s", name, where)
 			}
 		}
 	}
-	check("the command output", f.output.Bytes())
-	err = filepath.WalkDir(f.dir, func(path string, entry os.DirEntry, err error) error {
+	absent("the command output", f.output.Bytes(), "")
+	tree := os.DirFS(f.dir)
+	err := fs.WalkDir(tree, ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
 		}
-		body, err := os.ReadFile(path)
+		body, err := fs.ReadFile(tree, path)
 		if err != nil {
 			return err
-		}
-		switch filepath.Base(path) {
-		case "node.key":
-			check(path, body, "identity key")
-		case "enrollment.json":
-			check(path, body, "sealing key")
-		default:
-			check(path, body)
 		}
 		info, err := entry.Info()
 		if err != nil {
 			return err
 		}
-		if filepath.Base(path) != "ca.pem" && info.Mode().Perm() != 0o600 {
+		if entry.Name() != "ca.pem" && info.Mode().Perm() != 0o600 {
 			f.t.Fatalf("%s has mode %v", path, info.Mode().Perm())
 		}
+		absent(path, body, map[string]string{"node.key": "identity key", "enrollment.json": "sealing key"}[entry.Name()])
 		return nil
 	})
 	if err != nil {
@@ -529,39 +525,43 @@ func TestEnrollmentResumesWithTheSameKey(t *testing.T) {
 
 func TestEnrollmentStopsOnOperatorDecisionOrExpiry(t *testing.T) {
 	for phase, want := range map[string]error{"denied": errEnrollmentDenied, "expired": errEnrollmentExpired} {
-		t.Run(phase, func(t *testing.T) {
-			f := newEnrollFixture(t)
-			f.authority.phase = phase
-			if err := f.run(t.Context(), f.token()); !errors.Is(err, want) {
-				t.Fatalf("got %v, want %v", err, want)
-			}
-			f.assertNotIssued()
-			f.assertNoSecret()
-			closed := f.state()
-			if closed.EnrollmentID != "" || len(closed.PollChallenge) != 0 || !closed.RequestExpiresAt.IsZero() {
-				t.Fatalf("the finished request is still pending: %+v", closed)
-			}
+		t.Run(phase, func(t *testing.T) { assertEnrollmentStops(t, phase, want) })
+	}
+}
 
-			_, _, polls := f.authority.counts()
-			if err := f.run(t.Context(), nil); !errors.Is(err, errEnrollmentToken) {
-				t.Fatalf("a finished request resumed without a token: %v", err)
-			}
-			if _, _, again := f.authority.counts(); again != polls {
-				t.Fatal("the finished request was polled again")
-			}
-			secret := make([]byte, enrollmentSecret)
-			_, _ = rand.Read(secret)
-			f.authority.set(func(a *enrollmentAuthority) {
-				a.token, a.used, a.phase = base64.RawURLEncoding.AppendEncode([]byte(enrollmentPrefix), secret), false, "issued"
-			})
-			if err := f.run(t.Context(), f.token()); err != nil {
-				t.Fatalf("a new token did not continue with the node key: %v", err)
-			}
-			f.assertIssued()
-			if !bytes.Equal(closed.CSR, f.state().CSR) || !bytes.Equal(closed.SealingKey, f.state().SealingKey) {
-				t.Fatal("the new token replaced the node keys")
-			}
-		})
+// assertEnrollmentStops ends a request in the given phase and continues with a new token and the same keys.
+func assertEnrollmentStops(t *testing.T, phase string, want error) {
+	t.Helper()
+	f := newEnrollFixture(t)
+	f.authority.phase = phase
+	if err := f.run(t.Context(), f.token()); !errors.Is(err, want) {
+		t.Fatalf("got %v, want %v", err, want)
+	}
+	f.assertNotIssued()
+	f.assertNoSecret()
+	closed := f.state()
+	if closed.EnrollmentID != "" || len(closed.PollChallenge) != 0 || !closed.RequestExpiresAt.IsZero() {
+		t.Fatalf("the finished request is still pending: %+v", closed)
+	}
+
+	_, _, polls := f.authority.counts()
+	if err := f.run(t.Context(), nil); !errors.Is(err, errEnrollmentToken) {
+		t.Fatalf("a finished request resumed without a token: %v", err)
+	}
+	if _, _, again := f.authority.counts(); again != polls {
+		t.Fatal("the finished request was polled again")
+	}
+	secret := make([]byte, enrollmentSecret)
+	_, _ = rand.Read(secret)
+	f.authority.set(func(a *enrollmentAuthority) {
+		a.token, a.used, a.phase = base64.RawURLEncoding.AppendEncode([]byte(enrollmentPrefix), secret), false, "issued"
+	})
+	if err := f.run(t.Context(), f.token()); err != nil {
+		t.Fatalf("a new token did not continue with the node key: %v", err)
+	}
+	f.assertIssued()
+	if !bytes.Equal(closed.CSR, f.state().CSR) || !bytes.Equal(closed.SealingKey, f.state().SealingKey) {
+		t.Fatal("the new token replaced the node keys")
 	}
 }
 
@@ -825,30 +825,32 @@ func TestEnrollmentRequiresPinnedPrivateConfiguration(t *testing.T) {
 			}
 		})
 	}
-	t.Run("readable configuration", func(t *testing.T) {
-		f := newEnrollFixture(t)
-		if err := os.Chmod(f.path("session.json"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.run(t.Context(), f.token()); !errors.Is(err, errcode.AGENT001) || f.served() != 0 {
-			t.Fatalf("got %v", err)
-		}
-	})
-	t.Run("state of another key", func(t *testing.T) {
-		f := newEnrollFixture(t)
-		f.authority.used = true
-		if err := f.run(t.Context(), f.token()); !errors.Is(err, errEnrollmentRefused) {
-			t.Fatal(err)
-		}
-		if err := os.Remove(f.path("node.key")); err != nil {
-			t.Fatal(err)
-		}
-		f.authority.set(func(a *enrollmentAuthority) { a.used, a.phase = false, "issued" })
-		served := f.served()
-		if err := f.run(t.Context(), f.token()); !errors.Is(err, errcode.AGENT001) || f.served() != served {
-			t.Fatalf("a request staged for another key was sent: %v", err)
-		}
-	})
+}
+
+func TestEnrollmentRefusesReadableConfiguration(t *testing.T) {
+	f := newEnrollFixture(t)
+	if err := os.Chmod(f.path("session.json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.run(t.Context(), f.token()); !errors.Is(err, errcode.AGENT001) || f.served() != 0 {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestEnrollmentRefusesRequestStagedForAnotherKey(t *testing.T) {
+	f := newEnrollFixture(t)
+	f.authority.used = true
+	if err := f.run(t.Context(), f.token()); !errors.Is(err, errEnrollmentRefused) {
+		t.Fatal(err)
+	}
+	if err := os.Remove(f.path("node.key")); err != nil {
+		t.Fatal(err)
+	}
+	f.authority.set(func(a *enrollmentAuthority) { a.used, a.phase = false, "issued" })
+	served := f.served()
+	if err := f.run(t.Context(), f.token()); !errors.Is(err, errcode.AGENT001) || f.served() != served {
+		t.Fatalf("a request staged for another key was sent: %v", err)
+	}
 }
 
 func TestEnrollmentKeepsAnExistingNodeKey(t *testing.T) {

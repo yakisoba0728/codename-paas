@@ -309,15 +309,15 @@ func (e enrollment) await(ctx context.Context, intake *agentwire.EnrollmentClien
 		response, err := intake.Enroll(bounded, request)
 		cancel()
 		if err == nil {
-			switch result := response.GetResult(); result.GetState() {
-			case agentwire.EnrollmentIssued:
+			result := response.GetResult()
+			switch phase := result.GetState(); {
+			case phase == agentwire.EnrollmentIssued:
 				return e.commit(result, root, key, seal)
-			case agentwire.EnrollmentDenied:
+			case phase == agentwire.EnrollmentDenied:
 				return e.abandon(state, errEnrollmentDenied)
-			case agentwire.EnrollmentExpired:
+			case phase == agentwire.EnrollmentExpired:
 				return e.abandon(state, errEnrollmentExpired)
-			case agentwire.EnrollmentPending:
-			default:
+			case phase != agentwire.EnrollmentPending:
 				return errcode.AGENT001
 			}
 		}
