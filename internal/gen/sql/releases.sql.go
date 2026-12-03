@@ -522,8 +522,9 @@ func (q *Queries) SyncRolloutOperation(ctx context.Context, arg SyncRolloutOpera
 
 const verifyRolloutRelease = `-- name: VerifyRolloutRelease :one
 SELECT r.generation::bigint AS release_generation
-FROM releases r JOIN operations o ON o.org_id = r.org_id AND o.release_id = r.id
-WHERE r.org_id = $1 AND r.project_id = $2 AND r.environment_id = $3 AND r.application_id = $4 AND o.id = $5
+FROM releases r
+WHERE r.org_id = $1 AND r.project_id = $2 AND r.environment_id = $3 AND r.application_id = $4
+    AND r.id = (SELECT o.release_id FROM operations o WHERE o.org_id = $1 AND o.id = $5)
 `
 
 type VerifyRolloutReleaseParams struct {
@@ -534,6 +535,7 @@ type VerifyRolloutReleaseParams struct {
 	ID            pgtype.UUID
 }
 
+// The operation names at most one release, so read that release by key instead of scanning the application history.
 func (q *Queries) VerifyRolloutRelease(ctx context.Context, arg VerifyRolloutReleaseParams) (int64, error) {
 	row := q.db.QueryRow(ctx, verifyRolloutRelease,
 		arg.OrgID,

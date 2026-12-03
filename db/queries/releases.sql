@@ -58,9 +58,11 @@ INSERT INTO domain_events (org_id, project_id, environment_id, id, event_type, s
 VALUES ($1, $2, $3, gen_random_uuid(), 'example.codename.release.checkpoint', $4, clock_timestamp(), $5);
 
 -- name: VerifyRolloutRelease :one
+-- The operation names at most one release, so read that release by key instead of scanning the application history.
 SELECT r.generation::bigint AS release_generation
-FROM releases r JOIN operations o ON o.org_id = r.org_id AND o.release_id = r.id
-WHERE r.org_id = $1 AND r.project_id = $2 AND r.environment_id = $3 AND r.application_id = $4 AND o.id = $5;
+FROM releases r
+WHERE r.org_id = $1 AND r.project_id = $2 AND r.environment_id = $3 AND r.application_id = $4
+    AND r.id = (SELECT o.release_id FROM operations o WHERE o.org_id = $1 AND o.id = $5);
 
 -- name: RecordReleaseProgress :execrows
 UPDATE releases SET active_revision_id = sqlc.narg(active_revision_id),
