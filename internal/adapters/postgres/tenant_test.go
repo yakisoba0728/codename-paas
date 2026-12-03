@@ -18,7 +18,7 @@ func TestOpen_InvalidConfiguration(t *testing.T) {
 		{"empty DSN", "", API, 1},
 		{"invalid DSN", "postgres://[", API, 1},
 		{"zero connections", "host=localhost", API, 0},
-		{"migrator role", "host=localhost", "codename_migrator", 1},
+		{"backup role", "host=localhost", "codename_backup", 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store, err := Open(t.Context(), test.dsn, test.role, test.max)
