@@ -2153,6 +2153,17 @@
         "e2e",
         "integration"
       ]
+    },
+    {
+      "suite": "UI-12",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP · v0.2 웹",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/UI-12/GHSA-652w-qv22-2r7c/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
     }
   ],
   "GHSA-ggrr-wrvr-x83v": [
@@ -2205,6 +2216,17 @@
       "required_scope": "v0.1 CP·런타임 · v0.2 웹",
       "package": "github.com/codename-dev/codename/test/e2e",
       "test": "TestCriticalAdvisories/CH-03/GHSA-mw6q-2hmg-mhxv/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    },
+    {
+      "suite": "UI-12",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP·런타임 · v0.2 웹",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/UI-12/GHSA-mw6q-2hmg-mhxv/v0.1_CP",
       "tags": [
         "e2e",
         "integration"
