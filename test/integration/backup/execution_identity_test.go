@@ -122,7 +122,7 @@ func (a recoveryAdministrator) approveNode(t *testing.T, ctx context.Context, se
 	must(t, err)
 	scope, err := model.NewTenantScope(actor, work.ScopeOrganization, model.ScopeRef{InstallationID: installation, OrganizationID: request.Organization})
 	must(t, err)
-	digest := sha256.Sum256([]byte("fixtures/recovery-node-approval"))
+	digest := sha256.Sum256(append([]byte("fixtures/recovery-node-approval"), request.Enrollment[:]...))
 	intent := ports.ActionIntent{Action: "approveEnrollment", Digest: digest,
 		Resource: ports.ScopedResource{Scope: scope.Ref(), Resource: work.ResourceRef{ID: request.Enrollment}}}
 	a.clock.current = a.clock.current.Add(30 * time.Second)
@@ -143,7 +143,7 @@ func (a recoveryAdministrator) approveNode(t *testing.T, ctx context.Context, se
 		request.Enrollment).Scan(&fingerprint))
 	approved, err := a.backend.ApproveEnrollment(ctx, scope, a.auth, ports.EnrollmentDecision{
 		ID: request.Enrollment, BaseGeneration: 1, Fingerprint: work.Digest(fingerprint), RequestDigest: digest,
-		IdempotencyKey: "restore-fixture-approve-node", Session: session, Proof: proof})
+		IdempotencyKey: "restore-fixture-approve-" + request.Enrollment.String(), Session: session, Proof: proof})
 	if err != nil {
 		t.Fatalf("approve recovery enrollment: %v", err)
 	}

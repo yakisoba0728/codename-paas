@@ -311,17 +311,7 @@ func (f *r2Fixture) assertRegistrationPoll() {
 	var token []byte
 	check(f.t, credential.Reveal(func(raw []byte) error { token = bytes.Clone(raw); return nil }))
 	defer clear(token)
-	f.apiEvidence(func(conn *pgx.Conn) {
-		_, err := conn.Exec(f.ctx, `
-INSERT INTO enrollments (org_id,id,target_id,requested_roles,token_mac,trust_generation,expires_at,phase)
-VALUES ($1,$2,$3,ARRAY['workload']::agent_role[],$4,1,$5,'Pending')`, r2Org, registration.String(), r2Target, mac[:], tokenRecord.ExpiresAt)
-		check(f.t, err)
-		_, err = conn.Exec(f.ctx, `SELECT set_config('app.lookup_mac',$1::bytea::text,false)`, mac[:])
-		check(f.t, err)
-		_, err = conn.Exec(f.ctx, `INSERT INTO enrollment_token_index (token_mac,org_id,enrollment_id) VALUES ($1,$2,$3)`,
-			mac[:], r2Org, registration.String())
-		check(f.t, err)
-	})
+	f.seedEnrollmentToken(registration, mac, tokenRecord.ExpiresAt)
 	_, identity, err := ed25519.GenerateKey(rand.Reader)
 	check(f.t, err)
 	csr := must(x509.CreateCertificateRequest(rand.Reader, new(x509.CertificateRequest), identity))
@@ -381,4 +371,65 @@ VALUES ($1,$2,$3,$4,$5,$6)`, r2Org, registration.String(), r2Approver, at, mfa.S
 			r2Org, registration.String(), at, r2Approver)
 		check(f.t, err)
 	})
+}
+
+func TestR2SignerEnrollmentIndex(t *testing.T) {
+	if os.Getenv("CODENAME_TEST_R2_PRODUCT") != "1" {
+		t.Skip("CODENAME_TEST_R2_PRODUCT=1")
+	}
+	f := r2Setup(t, t.Context(), t.TempDir(), work.Digest{1})
+	first := must((id.Random{}).New())
+	second := must((id.Random{}).New())
+	expires := time.Now().Add(time.Minute)
+	f.seedEnrollmentToken(first, work.Digest{1}, expires)
+	f.seedEnrollmentToken(second, work.Digest{2}, expires)
+	f.assertSignerEnrollmentIndex(first, second, work.Digest{1})
+}
+
+func (f *r2Fixture) seedEnrollmentToken(registration work.ID, mac work.Digest, expires time.Time) {
+	f.t.Helper()
+	f.apiEvidence(func(conn *pgx.Conn) {
+		_, err := conn.Exec(f.ctx, `
+INSERT INTO enrollments (org_id,id,target_id,requested_roles,token_mac,trust_generation,expires_at,phase)
+VALUES ($1,$2,$3,ARRAY['workload']::agent_role[],$4,1,$5,'Pending')`, r2Org, registration.String(), r2Target, mac[:], expires)
+		check(f.t, err)
+		_, err = conn.Exec(f.ctx, `SELECT set_config('app.lookup_mac',$1::bytea::text,false)`, mac[:])
+		check(f.t, err)
+		_, err = conn.Exec(f.ctx, `INSERT INTO enrollment_token_index (token_mac,org_id,enrollment_id) VALUES ($1,$2,$3)`,
+			mac[:], r2Org, registration.String())
+		check(f.t, err)
+	})
+}
+
+func (f *r2Fixture) assertSignerEnrollmentIndex(id, other work.ID, mac work.Digest) {
+	f.t.Helper()
+	conn := must(pgx.Connect(f.ctx, f.dsns["signer"]))
+	defer func() { check(f.t, conn.Close(f.ctx)) }()
+	_, err := conn.Exec(f.ctx, "SET ROLE codename_signer")
+	check(f.t, err)
+	count := func(label string, expected int) {
+		f.t.Helper()
+		var visible int
+		check(f.t, conn.QueryRow(f.ctx, "SELECT count(*) FROM codename.enrollment_token_index").Scan(&visible))
+		if visible != expected {
+			f.t.Fatalf("%s: signer sees %d rows, want %d", label, visible, expected)
+		}
+	}
+	count("no lookup setting", 0)
+	_, err = conn.Exec(f.ctx, "SELECT set_config('app.lookup_mac',$1::bytea::text,false)", mac[:])
+	check(f.t, err)
+	count("MAC setting without enrollment ID", 0)
+	_, err = conn.Exec(f.ctx, "SELECT set_config('app.lookup_enrollment',$1::uuid::text,false)", id.String())
+	check(f.t, err)
+	count("requested enrollment ID", 1)
+	var actual string
+	check(f.t, conn.QueryRow(f.ctx, "SELECT enrollment_id::text FROM codename.enrollment_token_index").Scan(&actual))
+	if actual != id.String() {
+		f.t.Fatalf("signer read enrollment %s, want %s", actual, id)
+	}
+	var visible int
+	check(f.t, conn.QueryRow(f.ctx, "SELECT count(*) FROM codename.enrollment_token_index WHERE enrollment_id=$1", other.String()).Scan(&visible))
+	if visible != 0 {
+		f.t.Fatalf("signer sees %d rows for a different enrollment ID", visible)
+	}
 }

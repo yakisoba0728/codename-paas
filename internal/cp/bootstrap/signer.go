@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/codename-dev/codename/internal/adapters/signing"
@@ -72,12 +73,12 @@ func readOwnedSeed(path string) ([ed25519.SeedSize]byte, error) {
 	if os.Geteuid() <= 0 || !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return [ed25519.SeedSize]byte{}, errSignerKey
 	}
-	dir, err := os.OpenRoot(filepath.Dir(path))
+	dir, err := openSigningDirectory(filepath.Dir(path))
 	if err != nil {
 		return [ed25519.SeedSize]byte{}, errSignerKey
 	}
 	defer func() { _ = dir.Close() }()
-	file, info, err := validate.OpenRegular(dir, filepath.Base(path), os.O_RDONLY|syscall.O_NONBLOCK)
+	file, info, err := validate.OpenRegular(dir, filepath.Base(path))
 	if err != nil {
 		return [ed25519.SeedSize]byte{}, errSignerKey
 	}
@@ -96,4 +97,44 @@ func readOwnedSeed(path string) ([ed25519.SeedSize]byte, error) {
 		return [ed25519.SeedSize]byte{}, errSignerKey
 	}
 	return [ed25519.SeedSize]byte(seed[:ed25519.SeedSize]), nil
+}
+
+func openSigningDirectory(path string) (*os.Root, error) {
+	root, err := os.OpenRoot("/")
+	if err != nil {
+		return nil, err
+	}
+	relative := strings.TrimPrefix(path, "/")
+	if relative == "" {
+		relative = "."
+	}
+	for component, rest, more := strings.Cut(relative, "/"); ; component, rest, more = strings.Cut(rest, "/") {
+		next, err := openSigningSubdirectory(root, component, more)
+		_ = root.Close()
+		if err != nil {
+			return nil, err
+		}
+		if !more {
+			return next, nil
+		}
+		root = next
+	}
+}
+
+func openSigningSubdirectory(root *os.Root, name string, ancestor bool) (*os.Root, error) {
+	before, err := root.Lstat(name)
+	if err != nil || !before.IsDir() {
+		return nil, errSignerKey
+	}
+	dir, err := root.OpenRoot(name)
+	if err != nil {
+		return nil, errSignerKey
+	}
+	info, err := dir.Stat(".")
+	if err != nil || !os.SameFile(before, info) || !validate.OwnedByRootOrUser(info) ||
+		(info.Mode().Perm()&0o022 != 0 && (!ancestor || info.Mode()&os.ModeSticky == 0)) {
+		_ = dir.Close()
+		return nil, errSignerKey
+	}
+	return dir, nil
 }

@@ -11,6 +11,36 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const auditRejectedInventory = `-- name: AuditRejectedInventory :exec
+INSERT INTO audit_events (org_id, public_id, subject_actor, request_id, action, result, safe_fields)
+SELECT inbox.org_id,
+       left(encode(sha256(convert_to(concat('agent.inventory:', a.id, ':',
+            to_char(inbox.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24')), 'UTF8')), 'hex'), 32)::uuid,
+       a.id, inbox.id, 'agent.inventory', 'denied',
+       jsonb_build_object('code', 'E-AGENT-003', 'reason', $1::text)
+FROM receipt_inbox inbox
+JOIN agents a ON a.org_id = inbox.org_id AND a.id = $2
+WHERE inbox.org_id = $3 AND inbox.id = $4
+ON CONFLICT DO NOTHING
+`
+
+type AuditRejectedInventoryParams struct {
+	Reason  string
+	AgentID pgtype.UUID
+	OrgID   pgtype.UUID
+	InboxID pgtype.UUID
+}
+
+func (q *Queries) AuditRejectedInventory(ctx context.Context, arg AuditRejectedInventoryParams) error {
+	_, err := q.db.Exec(ctx, auditRejectedInventory,
+		arg.Reason,
+		arg.AgentID,
+		arg.OrgID,
+		arg.InboxID,
+	)
+	return err
+}
+
 const auditRejectedReceipt = `-- name: AuditRejectedReceipt :exec
 INSERT INTO audit_events (org_id, public_id, request_id, action, result, safe_fields)
 VALUES ($1, gen_random_uuid(), $2, 'agent.receipt', 'denied', '{"code":"E-AGENT-003"}')

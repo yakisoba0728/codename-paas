@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"syscall"
+
+	"github.com/codename-dev/codename/internal/platform/validate"
 )
 
 const CheckpointPath = "/etc/codename/checkpoint-credential"
@@ -42,9 +44,15 @@ func PrepareCheckpointDirectory(path string) error {
 	}
 	// Opening the directory requires read access. The worker's 0400 file protects the credential.
 	if os.Geteuid() == 0 && info.Mode().Perm()&0o055 != 0o055 {
-		return parent.Chmod(name, 0o755)
+		if err := parent.Chmod(name, 0o755); err != nil {
+			return err
+		}
 	}
-	return nil
+	directory, err := parent.Open(".")
+	if err != nil {
+		return err
+	}
+	return errors.Join(directory.Sync(), directory.Close())
 }
 
 func PruneCheckpointCredentials(path string, current uint64) error {
@@ -115,7 +123,7 @@ func ReadCheckpointCredential(path string, owner int) ([]byte, error) {
 		return nil, ErrCheckpointCredential
 	}
 	defer func() { _ = root.Close() }()
-	file, err := root.OpenFile(filepath.Base(path), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, info, err := validate.OpenRegular(root, filepath.Base(path))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, errors.Join(ErrCheckpointCredential, os.ErrNotExist)
 	}
@@ -123,8 +131,7 @@ func ReadCheckpointCredential(path string, owner int) ([]byte, error) {
 		return nil, ErrCheckpointCredential
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil || info.Mode() != 0o400 || !fileOwner(info, owner) ||
+	if info.Mode() != 0o400 || !fileOwner(info, owner) ||
 		info.Size() < 1 || info.Size() > MaxCheckpointCredential {
 		return nil, ErrCheckpointCredential
 	}
@@ -211,4 +218,59 @@ func checkpointDirectory(path string) (*os.Root, error) {
 func fileOwner(info os.FileInfo, owner int) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	return ok && int64(stat.Uid) == int64(owner) && (info.IsDir() || stat.Nlink == 1)
+}
+
+// RemoveUncommittedCheckpointCredentials runs while the destination session lock is held.
+func RemoveUncommittedCheckpointCredentials(path string, committed uint64) error {
+	root, err := checkpointDirectory(CheckpointCredentialPath(path, 1))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	directory, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = directory.Close() }()
+	entries, err := directory.Readdirnames(-1)
+	if err != nil {
+		return ErrCheckpointCredential
+	}
+	for _, name := range entries {
+		generation, err := strconv.ParseUint(name, 10, 64)
+		if err == nil && generation > committed && name == strconv.FormatUint(generation, 10) {
+			if err := root.Remove(name); err != nil {
+				return ErrCheckpointCredential
+			}
+		}
+	}
+	return directory.Sync()
+}
+
+func CreateCheckpointCredential(path string, owner int, raw []byte) error {
+	if owner <= 0 || len(raw) == 0 || len(raw) > MaxCheckpointCredential {
+		return ErrCheckpointCredential
+	}
+	root, err := checkpointDirectory(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	name := filepath.Base(path)
+	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return ErrCheckpointCredential
+	}
+	defer func() { _ = file.Close() }()
+	if _, err := file.Write(raw); err != nil {
+		return ErrCheckpointCredential
+	}
+	if err := secureCheckpointCredential(file, owner); err != nil {
+		return err
+	}
+	directory, err := root.Open(".")
+	if err != nil {
+		return ErrCheckpointCredential
+	}
+	return errors.Join(directory.Sync(), directory.Close())
 }

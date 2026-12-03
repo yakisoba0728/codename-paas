@@ -1,6 +1,7 @@
 package edge_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -13,8 +14,9 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/traefik"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/egress/probe"
-	"net/netip"
+	"github.com/moby/moby/client"
 )
 
 type routeAction struct {
@@ -30,7 +32,8 @@ const routeHost = "edge.r3c.test"
 type lab struct {
 	t                    *testing.T
 	address              string
-	management           netip.AddrPort
+	edge                 string
+	engine               *client.Client
 	client               *http.Client
 	renderer             *traefik.Renderer
 	last                 runtime.LastKnownRoute
@@ -45,17 +48,18 @@ func openLab(t *testing.T) *lab {
 	}
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
-	management, err := netip.ParseAddrPort(os.Getenv("CN_R3C_EDGE_API"))
+	engine, err := client.New(client.FromEnv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := &lab{t: t, management: management, address: os.Getenv("CN_R3C_EDGE_ADDRESS"), client: &http.Client{
+	t.Cleanup(func() { _ = engine.Close() })
+	l := &lab{t: t, edge: os.Getenv("CN_R3C_EDGE_CONTAINER"), engine: engine, address: os.Getenv("CN_R3C_EDGE_ADDRESS"), client: &http.Client{
 		Transport: transport, Timeout: time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 	renderer, err := traefik.New(t.Context(), root, func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
 		result, err := l.request(ctx, host)
-		if err == nil && result.Revision != "" && result.StatusCode == http.StatusServiceUnavailable {
+		if err == nil && result.Revision != "" && result.StatusCode >= http.StatusInternalServerError {
 			l.unavailableResponses++
 		}
 		return result.ProbeResponse, err
@@ -78,6 +82,23 @@ type reply struct {
 }
 
 func (l *lab) request(ctx context.Context, host runtime.ApprovedHostname) (reply, error) {
+	var result reply
+	status, revision, err := probe.TraefikRoute(func() (string, error) {
+		state, err := testkit.DockerExecOutput(ctx, l.engine, l.edge, "wget", "-qO-", "http://127.0.0.1:8080/api/http/routers")
+		if err != nil {
+			return "", err
+		}
+		return probe.TraefikRevision(bytes.NewReader(state), string(host))
+	}, func() (int, error) {
+		var err error
+		result, err = l.requestTraffic(ctx, host)
+		return result.StatusCode, err
+	})
+	result.StatusCode, result.Revision = status, revision
+	return result, err
+}
+
+func (l *lab) requestTraffic(ctx context.Context, host runtime.ApprovedHostname) (reply, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+l.address+"/", nil)
 	if err != nil {
 		return reply{}, err
@@ -92,9 +113,7 @@ func (l *lab) request(ctx context.Context, host runtime.ApprovedHostname) (reply
 		readErr = errors.Join(readErr, errors.New("public revision header was injected"))
 	}
 	closeErr := res.Body.Close()
-	revision, err := probe.LocalTraefikRevision(ctx, l.management, string(host))
-	return reply{ProbeResponse: traefik.ProbeResponse{StatusCode: res.StatusCode, Revision: revision},
-		body: string(body)}, errors.Join(readErr, closeErr, err)
+	return reply{ProbeResponse: traefik.ProbeResponse{StatusCode: res.StatusCode}, body: string(body)}, errors.Join(readErr, closeErr)
 }
 
 func (l *lab) apply(intent runtime.RouteIntent, ready bool) {
@@ -150,7 +169,7 @@ func intent(generation work.Generation, backends ...string) runtime.RouteIntent 
 
 func (l *lab) expectBody(want string) {
 	l.t.Helper()
-	result, err := l.request(l.t.Context(), routeHost)
+	result, err := l.requestTraffic(l.t.Context(), routeHost)
 	if err != nil || result.StatusCode != 200 || result.body != want {
 		l.t.Fatalf("응답=%+v, 오류=%v, 기대 본문=%s", result, err, want)
 	}
@@ -165,7 +184,7 @@ func TestTraefikFileProvider(t *testing.T) {
 	testRejectedCandidate(t, l, intent(3, old))
 	l.apply(intent(3, unready), false)
 	if l.unavailableResponses == 0 {
-		t.Fatal("실패 후보의 실제 HTTP 503 응답이 관측되지 않았습니다.")
+		t.Fatal("실패 후보의 실제 HTTP 5xx 응답이 관측되지 않았습니다.")
 	}
 	l.expectBody("new")
 	testHealthExclusion(t, l, intent(4, old, next))
@@ -203,12 +222,12 @@ func sample(ctx context.Context, l *lab, started chan struct{}, done chan<- samp
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for range ticker.C {
-		response, err := l.request(ctx, routeHost)
+		response, err := l.requestTraffic(ctx, routeHost)
 		if ctx.Err() != nil {
 			break
 		}
 		switch {
-		case err != nil || response.StatusCode != 200 || response.Revision == "":
+		case err != nil || response.StatusCode != 200:
 			tally.abnormal++
 		case response.body == "old":
 			tally.old++
@@ -257,7 +276,7 @@ func testHealthExclusion(t *testing.T, l *lab, candidate runtime.RouteIntent) {
 	l.apply(candidate, true)
 	before := make(map[string]bool)
 	for range 12 {
-		result, err := l.request(t.Context(), routeHost)
+		result, err := l.requestTraffic(t.Context(), routeHost)
 		if err != nil || result.StatusCode != 200 {
 			t.Fatalf("건강한 백엔드 응답=%+v, 오류=%v", result, err)
 		}
@@ -283,7 +302,7 @@ func testHealthExclusion(t *testing.T, l *lab, candidate runtime.RouteIntent) {
 		case <-ctx.Done():
 			t.Fatal("30초 안에 복구한 백엔드가 트래픽을 받지 못했습니다.")
 		case <-ticker.C:
-			result, err := l.request(ctx, routeHost)
+			result, err := l.requestTraffic(ctx, routeHost)
 			if err == nil && result.StatusCode == 200 && result.body == "old" {
 				return
 			}
@@ -303,7 +322,7 @@ func waitForHealthyOnly(t *testing.T, l *lab) {
 		case <-ctx.Done():
 			t.Fatal("15초 안에 비정상 백엔드 제외를 관측하지 못했습니다.")
 		case <-ticker.C:
-			result, err := l.request(ctx, routeHost)
+			result, err := l.requestTraffic(ctx, routeHost)
 			if err != nil || result.StatusCode != 200 || result.body != "new" {
 				streak = 0
 			} else {

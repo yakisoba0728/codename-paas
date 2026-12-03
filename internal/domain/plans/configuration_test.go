@@ -14,6 +14,11 @@ func TestConfigurationActionKeepsExternalWorkOutOfTheTenantTransaction(t *testin
 	}{
 		{"planNotificationSet", true, true},
 		{"planProviderAccountConnect", false, true},
+		{"planRouteSet", false, true},
+		{"planRouteDelete", false, true},
+		{"planTunnelConnect", false, true},
+		{"planTunnelRotate", false, true},
+		{"planTunnelDelete", false, true},
 		{"planSpecApply", true, true},
 		{"planImportBundle", true, true},
 		{"planNotificationTest", false, true},

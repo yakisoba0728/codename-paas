@@ -30,6 +30,7 @@ type CheckpointWorker struct {
 	Installation work.ID
 	IsConflict   func(error) bool
 	Watch        func(string)
+	Lock         func(context.Context, work.ID, func(context.Context) error) (bool, error)
 
 	location             recovery.CheckpointLocation
 	base                 recovery.Head
@@ -60,6 +61,16 @@ func (w *CheckpointWorker) ReplicateOnce(ctx context.Context, now time.Time) err
 	if w.Source == nil || w.Open == nil || w.IsConflict == nil || w.Installation == (work.ID{}) || now.IsZero() {
 		return recovery.ErrCheckpoint
 	}
+	if w.Lock != nil {
+		_, err := w.Lock(ctx, w.Installation, func(ctx context.Context) error {
+			return w.replicateCycle(ctx, now)
+		})
+		return err
+	}
+	return w.replicateCycle(ctx, now)
+}
+
+func (w *CheckpointWorker) replicateCycle(ctx context.Context, now time.Time) error {
 	location, err := w.Source.ReadCheckpointLocation(ctx, w.Installation)
 	if err != nil || location.VerifiedAt.IsZero() {
 		return err

@@ -354,6 +354,10 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		GitHubPrincipal: model.SubjectID(env.installation), SupplyIntake: env.supplyIntake,
 		WebhookStore: webhookStore, WebhookVerify: webhookVerify,
 	}
+	deps.ResolveCluster, err = configuredClusterResolver(os.Getenv("CODENAME_API_CLUSTER_REGISTRY_FILE"), env.installation, store)
+	if err != nil {
+		return err
+	}
 	releaseDeps.InspectPrivateRegistry = privateRegistry
 	releaseDeps.TailnetRedeemer, err = configuredTailnetClaims()
 	if err != nil {
@@ -381,13 +385,20 @@ func serveReleaseWithRouteCompletion(ctx context.Context, config APIConfig, deps
 		}
 		return err
 	}
+	lookup, err := configuredEnrollmentLookup(run, releaseDeps.Store, releaseDeps.Installation)
+	if err != nil {
+		cancel()
+		return errors.Join(err, waitAPIWithRouteCompletion(cancel, server, routeIPC))
+	}
 	logger := log.New(output, slog.LevelInfo, redact.Redactor{})
 	if agreement != nil {
 		stopKeyMonitor := startRecipientMonitor(run, agreement, backend, logger)
 		defer stopKeyMonitor()
 	}
 	logger.Write(ctx, slog.LevelInfo, "bootstrap started", log.Fields{Component: "api", Phase: "started"})
-	if err := waitAPIWithRouteCompletion(cancel, server, routeIPC); err != nil {
+	if err := serveAPI(run, cancel, func(context.Context) error {
+		return waitAPIWithRouteCompletion(cancel, server, routeIPC)
+	}, lookup); err != nil {
 		return err
 	}
 	logger.Write(ctx, slog.LevelInfo, "bootstrap stopped", log.Fields{Component: "api", Phase: "stopped"})

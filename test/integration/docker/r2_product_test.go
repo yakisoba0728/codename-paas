@@ -18,7 +18,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -31,6 +30,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/queue"
 	"github.com/codename-dev/codename/internal/agent/journal"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -128,6 +128,13 @@ func TestR2ProductProcesses(t *testing.T) {
 
 func buildR2(t *testing.T) string {
 	t.Helper()
+	root := buildR2Binaries(t, "../../../cmd/codename-server", "../../../cmd/codename-agent")
+	runR2Build(t, "test", "-c", "-o", filepath.Join(root, "signer-probe.test"), "../../../internal/transport/cpipc")
+	return root
+}
+
+func buildR2Binaries(t *testing.T, packages ...string) string {
+	t.Helper()
 	root := must(os.MkdirTemp("", "cn-r2i-product-"))
 	t.Cleanup(func() { check(t, os.RemoveAll(root)) })
 	check(t, os.Chmod(root, 0o755))
@@ -138,18 +145,13 @@ func buildR2(t *testing.T) string {
 			module + "internal/cp/gateway", module + "internal/cp/signer", module + "internal/cp/worker", module + "internal/transport/cpipc"}
 		buildArgs = append(buildArgs, "-cover", "-covermode=atomic", "-coverpkg="+strings.Join(covered, ","))
 	}
-	build := exec.CommandContext(t.Context(), "go", append(buildArgs, "../../../cmd/codename-server", "../../../cmd/codename-agent")...)
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	runR2Build(t, build)
-	probe := exec.CommandContext(t.Context(), "go", "test", "-c", "-o", filepath.Join(root, "signer-probe.test"), "../../../internal/transport/cpipc")
-	probe.Env = append(os.Environ(), "CGO_ENABLED=0")
-	runR2Build(t, probe)
+	runR2Build(t, append(buildArgs, packages...)...)
 	return root
 }
 
-func runR2Build(t *testing.T, command *exec.Cmd) {
+func runR2Build(t *testing.T, args ...string) {
 	t.Helper()
-	out, err := command.CombinedOutput()
+	out, err := execargv.RunProductFixtureGo(t.Context(), args...)
 	if err != nil {
 		t.Fatalf("fixture build: %v: %s", err, out)
 	}
@@ -183,9 +185,10 @@ func r2Setup(t *testing.T, ctx context.Context, root string, image work.Digest) 
 		if !ok {
 			t.Fatalf("migration has no Down boundary: %s", path)
 		}
-		for _, statement := range testkit.PostgresMigrationStatements(up) {
-			_, err := pool.Exec(ctx, statement)
-			check(t, err)
+		for _, batch := range testkit.PostgresMigrationStatements(up) {
+			if _, err := pool.Exec(ctx, batch); err != nil {
+				t.Fatalf("%s: %v", filepath.Base(path), err)
+			}
 		}
 	}
 	check(t, queue.Migrate(ctx, pool))
@@ -269,11 +272,15 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string) {
 	}
 	workerUID, gatewayUID, apiUID := 21001, 21002, 21003
 	f.mkdir("ipc", os.ModeSetgid|0o750)
+	f.mkdir("enrollment-lookup", os.ModeSetgid|0o750)
+	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chown", roleImage,
+		strconv.Itoa(apiUID), "/lab/enrollment-lookup")
 	f.startRole("signer", signerUID, group, r2Config{
 		"SigningSeed": "/private/work.seed", "NodeCAKey": "/private/node-ca.seed", "SigningKeyID": "work-test", "NodeCA": "/ca.pem",
-		"EnrollmentTokenKey": "/private/enrollment-token.key",
-		"WorkerSocket":       r2Endpoint("/sockets/work.sock", workerUID), "GatewaySocket": r2Endpoint("/sockets/agent.sock", gatewayUID),
-	}, "-v", f.root+"/private:/private:ro", "-v", f.root+"/ca.pem:/ca.pem:ro", "-v", f.root+"/ipc:/sockets")
+		"EnrollmentTokenKey":     "/private/enrollment-token.key",
+		"EnrollmentLookupSocket": r2Endpoint("/lookup/enrollment.sock", apiUID),
+		"WorkerSocket":           r2Endpoint("/sockets/work.sock", workerUID), "GatewaySocket": r2Endpoint("/sockets/agent.sock", gatewayUID),
+	}, "-v", f.root+"/private:/private:ro", "-v", f.root+"/ca.pem:/ca.pem:ro", "-v", f.root+"/ipc:/sockets", "-v", f.root+"/enrollment-lookup:/lookup:ro")
 	f.wait("role socket availability", func() bool {
 		_, err := os.Stat(filepath.Join(f.root, "ipc/agent.sock"))
 		return err == nil
@@ -302,7 +309,8 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string) {
 	f.sql("UPDATE installations SET management_origin=$1 WHERE id=$2", "http://"+f.api, r2Installation)
 	f.startRole("api", apiUID, group, nil,
 		"--tmpfs", fmt.Sprintf("/bootstrap:mode=0700,uid=%d,gid=%d", apiUID, apiUID),
-		"-v", f.root+"/identity.key:/identity.key:ro",
+		"-v", f.root+"/identity.key:/identity.key:ro", "-v", f.root+"/enrollment-lookup:/lookup",
+		"-e", "CODENAME_ENROLLMENT_LOOKUP_SOCKET=/lookup/enrollment.sock", "-e", "CODENAME_ENROLLMENT_LOOKUP_SIGNER_UID="+strconv.Itoa(signerUID),
 		"-e", "CODENAME_INSTALLATION_ID="+r2Installation, "-e", "CODENAME_DATABASE_DSN_FILE=/database",
 		"-e", "CODENAME_IDENTITY_KEY_FILE=/identity.key", "-e", "CODENAME_BOOTSTRAP_SOCKET=/bootstrap/local.sock",
 		"-e", "CODENAME_MANAGEMENT_ADDRESS="+f.api)
@@ -310,7 +318,7 @@ func (f *r2Fixture) startRolesWithWorker(extra r2Config, mounts []string) {
 		ctx, cancel := context.WithTimeout(f.ctx, time.Second)
 		defer cancel()
 		req := must(http.NewRequestWithContext(ctx, http.MethodGet, "http://"+f.api+"/api/v1/access", nil))
-		res, err := http.DefaultClient.Do(req)
+		res, err := (&http.Client{Timeout: time.Second}).Do(req)
 		if err != nil {
 			return false
 		}
@@ -349,11 +357,11 @@ func (f *r2Fixture) startRole(role string, uid, group int, cfg r2Config, options
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if f.t.Failed() {
-			output, _ := exec.CommandContext(ctx, "docker", "logs", name).CombinedOutput()
+			output, _ := execargv.RunProductFixtureDocker(ctx, "logs", name)
 			f.t.Logf("%s: %s", role, output)
 		}
-		_ = exec.CommandContext(ctx, "docker", "stop", "--timeout", "4", name).Run()
-		_ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run()
+		_, _ = execargv.RunProductFixtureDocker(ctx, "stop", "--timeout", "4", name)
+		_, _ = execargv.RunProductFixtureDocker(ctx, "rm", "-f", name)
 	})
 	f.docker(args...)
 	f.roles[role] = name
@@ -418,14 +426,13 @@ func (f *r2Fixture) startAgentWithReturn(socket string, expiredReturn bool) func
 	f.write("session.json", must(json.Marshal(session)), 0o600)
 	runtime := r2Config{"role": "workload", "runtime": "docker", "installationId": r2Installation, "targetId": r2Target, "agentId": r2Agent, "dockerSocket": socket}
 	logFile := must(os.OpenFile(filepath.Join(f.root, "agent.log"), os.O_CREATE|os.O_RDWR, 0o600))
-	cmd := exec.CommandContext(f.ctx, filepath.Join(f.root, "codename-agent"), "--gateway", "https://"+f.gateway)
-	cmd.Env = append(os.Environ(), "CODENAME_AGENT_SESSION_CONFIG="+filepath.Join(f.root, "session.json"),
-		"CODENAME_AGENT_RUNTIME_CONFIG_JSON="+string(must(json.Marshal(runtime))))
-	cmd.Stdout, cmd.Stderr = logFile, logFile
-	check(f.t, cmd.Start())
+	env := []string{"CODENAME_AGENT_SESSION_CONFIG=" + filepath.Join(f.root, "session.json"),
+		"CODENAME_AGENT_RUNTIME_CONFIG_JSON=" + string(must(json.Marshal(runtime)))}
+	process, wait, err := execargv.StartProductFixtureAgent(f.ctx, filepath.Join(f.root, "codename-agent"), "https://"+f.gateway, env, logFile)
+	check(f.t, err)
 	stop := sync.OnceFunc(func() {
-		_ = cmd.Process.Signal(os.Interrupt)
-		_ = cmd.Wait()
+		_ = process.Signal(os.Interrupt)
+		_ = wait()
 		check(f.t, logFile.Close())
 		if f.t.Failed() {
 			f.t.Logf("codename-agent: %s", f.source(filepath.Join(f.root, "agent.log")))
@@ -719,12 +726,7 @@ func (f *r2Fixture) debugSigningEvidence() {
 
 func (f *r2Fixture) docker(args ...string) string {
 	f.t.Helper()
-	return f.command(exec.CommandContext(f.ctx, "docker", args...))
-}
-
-func (f *r2Fixture) command(cmd *exec.Cmd) string {
-	f.t.Helper()
-	out, err := cmd.CombinedOutput()
+	out, err := execargv.RunProductFixtureDocker(f.ctx, args...)
 	if err != nil {
 		f.t.Fatalf("process failed: %v: %s", err, out)
 	}

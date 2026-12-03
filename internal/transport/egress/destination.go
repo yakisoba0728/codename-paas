@@ -1,11 +1,11 @@
 package egress
 
-import "github.com/codename-dev/codename/internal/ports"
+import "github.com/codename-dev/codename/internal/ports/outbound"
 
-var ErrDestination = ports.ErrDestination
+var ErrDestination = outbound.ErrDestination
 
-type ApprovedDestination = ports.ApprovedDestination
+type ApprovedDestination = outbound.ApprovedDestination
 
 func ApproveDestination(scope string) (ApprovedDestination, error) {
-	return ports.ApproveDestination(scope)
+	return outbound.ApproveDestination(scope)
 }

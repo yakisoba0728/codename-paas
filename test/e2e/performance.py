@@ -17,7 +17,7 @@ import uuid
 
 from candidate import checkout, load_sample
 from docker_cli import docker
-from process import Wire, check, output, process
+from process import Wire, assert_measurement, check, output, process
 from revision_image import BUILD_ID, REPO, build, locked_images
 
 HOST = "edge.e2e.example.test"
@@ -276,7 +276,7 @@ def health_failure(root, port, admin, tls, backends, epoch, data):
             data["first_health_failure_s"] = (observed[0]["wall_ns"] - injected_wall) / 1_000_000_000
             data["stable_s"] = streak[0]["finished_s"] - start
             data["stable_confirmed_s"] = streak[-1]["finished_s"] - start
-            check(data["exclusion_observed_s"] <= 15 and data["stable_confirmed_s"] <= 30,
+            assert_measurement(data["exclusion_observed_s"] <= 15 and data["stable_confirmed_s"] <= 30, "QR-07",
                   "헬스 실패 제외 또는 안정 응답 제한 초과")
             return
         due = max(time.monotonic(), due + PERIOD)
@@ -284,7 +284,7 @@ def health_failure(root, port, admin, tls, backends, epoch, data):
 
 
 def check_rollout(errors, actual_rps, route_count):
-    check(errors == 0 and actual_rps >= 19.8 and route_count == 11,
+    assert_measurement(errors == 0 and actual_rps >= 19.8 and route_count == 11, "QR-04",
           "롤아웃 요청 오류 또는 20 RPS 부하 부족")
 
 
@@ -376,7 +376,7 @@ def exercise(child, wire, root, port, admin, tls, backends, epoch, report):
         )
 
     report["route_restore_p95_s"] = nearest_rank([item["stable_s"] for item in rollbacks], 95)
-    check(report["route_restore_p95_s"] <= 60, "라우트 복귀 구성요소 p95 60초 초과")
+    assert_measurement(report["route_restore_p95_s"] <= 60, "QR-05", "라우트 복귀 구성요소 p95 60초 초과")
     routes.append(apply(child, wire, 34, [blue, green], epoch))
     require_route(routes[-1], 34)
     health_failure(root, port, admin, tls, backends, epoch, health)

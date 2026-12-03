@@ -51,7 +51,7 @@ ci-clean: ## RUN_ID에 결속한 시험 자원 정리와 잔여 자원 보고
 $(CI_TARGETS):
 	@$(CI_CHECK) "$@"
 
-PERF_TARGETS := test-perf-edge test-perf-dind test-perf-cp test-perf-queue test-perf-revocation test-perf-k3s-gateway test-perf-k3s-ingress test-perf-mixed nightly-perf-onboarding nightly-perf-outage
+PERF_TARGETS := test-perf-edge test-perf-dind test-perf-cp test-perf-queue test-perf-revocation test-perf-k3s-gateway test-perf-k3s-ingress test-perf-mixed nightly-perf-dind nightly-perf-onboarding nightly-perf-outage
 .PHONY: $(PERF_TARGETS) test-rc-ledger
 $(PERF_TARGETS):
 	@umask 022 && python3 -E -B test/e2e/run_performance.py $(patsubst test-perf-%,%,$(patsubst nightly-perf-%,%,$@))

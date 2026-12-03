@@ -2769,11 +2769,11 @@
     ],
     "cli": {
       "flow": "direct",
-      "command": "agent quarantine release"
+      "command": "agent release-quarantine"
     },
     "mcp": {
       "exposure": "excluded",
-      "reason": "사람의 키 지문 확인"
+      "reason": "조직 운영자의 격리 사건 확인과 동작별 MFA"
     }
   },
   {

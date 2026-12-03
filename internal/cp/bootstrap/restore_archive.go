@@ -16,6 +16,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -47,15 +48,47 @@ func runRestoreStart(ctx context.Context, args []string, output io.Writer) int {
 	if err != nil {
 		return reportCheckpointError(output, err)
 	}
-	return withLocalRestore(ctx, output, func(ctx context.Context, _ *postgres.Store, service *postgres.RecoveryStore, installation work.ID) error {
-		if err := start.restore(ctx, service, installation, input); err != nil {
-			return err
+	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
+	if err != nil || installation == (work.ID{}) {
+		return reportCheckpointError(output, errAPIConfiguration)
+	}
+	files, err := prepareRecoveryDatabaseFiles(start.databaseLogins)
+	if err != nil {
+		return reportCheckpointError(output, err)
+	}
+	if !postgres.SameRestoreDatabase(input.dsn, files.admin) {
+		_ = os.RemoveAll(files.directory)
+		return reportCheckpointError(output, errcode.BACKUP001)
+	}
+	startedRotation := false
+	err = start.restore(ctx, installation, input, files, &startedRotation)
+	if !startedRotation {
+		_ = os.RemoveAll(files.directory)
+	}
+	if err != nil {
+		if startedRotation {
+			_, _ = fmt.Fprintln(output, "staged database credentials:", files.directory)
 		}
-		if start.drill {
-			_, _ = fmt.Fprintln(output, "restore drill target remains isolated")
-		}
-		return writeRestoreStatus(output, service, ctx, installation)
-	})
+		return reportCheckpointError(output, err)
+	}
+	return restoreDatabaseStatus(ctx, output, installation, files, start.drill)
+}
+
+func restoreDatabaseStatus(ctx context.Context, output io.Writer, installation work.ID, files recoveryDatabaseFiles, drill bool) int {
+	status, err := rotatedRecoveryStatus(ctx, installation, files)
+	if err != nil {
+		_, _ = fmt.Fprintln(output, "staged database credentials:", files.directory)
+		return reportCheckpointError(output, err)
+	}
+	err = json.NewEncoder(output).Encode(struct {
+		recovery.Status
+		DatabaseCredentials string `json:"databaseCredentials"`
+		Drill               bool   `json:"drill"`
+	}{status, files.directory, drill})
+	if err != nil {
+		return reportCheckpointError(output, err)
+	}
+	return 0
 }
 
 func (s restoreStart) inputs() (restoreArchiveInputs, error) {
@@ -77,28 +110,18 @@ func (s restoreStart) inputs() (restoreArchiveInputs, error) {
 	if err != nil || len(input.public) != ed25519.PublicKeySize {
 		return input, errcode.BACKUP001
 	}
-	return readRestoreConnections(s.dsn, input)
-}
-
-func readRestoreConnections(path string, input restoreArchiveInputs) (restoreArchiveInputs, error) {
-	dsn, err := readAPISecret(path, 4096)
+	dsn, err := readAPISecret(s.dsn, 4096)
 	if err != nil {
 		return input, errcode.BACKUP001
 	}
 	defer clear(dsn)
-	recovery, err := readAPISecret(os.Getenv("CODENAME_RECOVERY_DATABASE_DSN_FILE"), 4096)
-	if err != nil {
-		return input, errcode.BACKUP001
-	}
-	defer clear(recovery)
 	input.dsn = strings.TrimSpace(string(dsn))
-	if !postgres.SameRestoreDatabase(input.dsn, strings.TrimSpace(string(recovery))) {
-		return input, errcode.BACKUP001
-	}
 	return input, nil
 }
 
-func (s restoreStart) restore(ctx context.Context, service *postgres.RecoveryStore, installation work.ID, input restoreArchiveInputs) error {
+func (s restoreStart) restore(ctx context.Context, installation work.ID, input restoreArchiveInputs,
+	files recoveryDatabaseFiles, startedRotation *bool,
+) error {
 	archive, organization, release, err := s.openArchive(installation)
 	if err != nil {
 		return err
@@ -115,10 +138,14 @@ func (s restoreStart) restore(ctx context.Context, service *postgres.RecoverySto
 		return err
 	}
 	return postgres.OnImportedBackupTarget(ctx, input.dsn, s.passfile, func(ctx context.Context) error {
+		if err := postgres.CheckRestoreLoginIsolation(ctx, files.admin, files.logins); err != nil {
+			return err
+		}
 		return s.restoreDatabase(ctx, installation, input, archive, manifest, recoveryKey, tool)
 	}, func(ctx context.Context) error {
-		return service.LockImportedArchive(ctx, installation, input.kit.TrustFloor)
-	})
+		*startedRotation = true
+		return postgres.RotateRestoredLogins(ctx, files.admin, installation, input.kit.TrustFloor, files.logins)
+	}, s.dbaPrepared)
 }
 
 func (s restoreStart) restoreDatabase(ctx context.Context, installation work.ID, input restoreArchiveInputs,

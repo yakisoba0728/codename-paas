@@ -202,6 +202,10 @@ message ResourceObservation {
   string applied_operation_id = 21;
   optional uint32 applied_step = 22;
   RouteAddressEvidence route_address_evidence = 23;
+  string private_uplink = 24;
+  google.protobuf.Timestamp public_ready_at = 25;
+  repeated string ready_edge_backends = 26;
+  optional uint64 restart_ordinal = 27;
 }
 
 message RouteAddressEvidence {
@@ -272,6 +276,7 @@ message WorkReceipt {
   uint32 attempt = 17;
   VerifiedGitBuild verified_git_build = 18;
   repeated TunnelConnectorObservation tunnel_connectors = 19;
+  google.protobuf.Timestamp public_ready_at = 20;
 }
 
 message TunnelConnectorObservation {

@@ -79,16 +79,20 @@ func (h *IdentityHandlers) authenticateCredential(ctx context.Context, auth Auth
 	}
 	peer, _ := netip.ParseAddr(PeerAddress(ctx))
 	credential, err := h.service.AuthenticateToken(ctx, kind, auth.Bearer, peer)
-	if err == nil {
-		observeCredential(ctx, credential.Principal, credential.Scope.OrganizationID)
-		if kind == identity.TokenAI && auth.Operation != "" {
-			return ctx, credential, h.countAIRequest(ctx, auth.Operation, credential)
-		}
-	}
 	if err != nil {
 		observeAuthFailure(ctx, err, "invalid")
+		return ctx, credential, err
 	}
-	return ctx, credential, err
+	observeCredential(ctx, credential.Principal, credential.Scope.OrganizationID)
+	// The organization path parameter is canonical. Reject foreign scopes
+	// before any target lookup or AI request accounting.
+	if auth.OrganizationID != "" && auth.OrganizationID != credential.Scope.OrganizationID.String() {
+		return ctx, credential, errcode.RES001
+	}
+	if kind == identity.TokenAI && auth.Operation != "" {
+		return ctx, credential, h.countAIRequest(ctx, auth.Operation, credential)
+	}
+	return ctx, credential, nil
 }
 
 func (h *IdentityHandlers) countAIRequest(ctx context.Context, operation string, credential identity.AuthenticatedToken) error {
@@ -129,10 +133,10 @@ func operationResponse(view OperationView, requestID model.RequestID) (server.Op
 		status.FailureClass = &view.FailureClass
 	}
 	switch view.FailureClass {
-	case "executor-unavailable":
+	case model.FailureExecutorUnavailable:
 		status.Conditions = append(status.Conditions, server.Condition{Type: "ExecutorAvailable", Status: server.ConditionStatusFalse,
 			Reason: "ExecutorUnavailable", LastTransitionTime: view.UpdatedAt})
-	case "provider-unavailable":
+	case model.FailureProviderUnavailable:
 		status.Conditions = append(status.Conditions, server.Condition{Type: "ProviderAvailable", Status: server.ConditionStatusFalse,
 			Reason: "ProviderUnavailable", LastTransitionTime: view.UpdatedAt})
 	}
@@ -153,11 +157,15 @@ func operationResponse(view OperationView, requestID model.RequestID) (server.Op
 			RequestId: server.UID(requestID), OperationRef: &operationID,
 		}
 	}
+	plan := optionalUID(work.ID(op.PlanID))
+	if op.Action == "releaseAgentQuarantine" || op.Action == "approveEnrollment" {
+		plan = nil
+	}
 	return server.Operation{ApiVersion: "codename.example/v1alpha1", Kind: "Operation",
 		Metadata: server.ScopedMetadata{Uid: server.UID(op.ID), Name: work.ID(op.ID).String(),
 			Org: optionalUID(op.Scope.OrganizationID), Project: optionalUID(op.Scope.ProjectID),
 			Environment: optionalUID(op.Scope.EnvironmentID), Generation: server.Generation(op.Generation), ResourceVersion: "rv-1",
 			CreatedAt: view.CreatedAt, UpdatedAt: view.UpdatedAt},
-		Spec:   server.OperationSpec{Type: string(op.Action), PlanRef: optionalUID(work.ID(op.PlanID)), SubjectRef: ref},
+		Spec:   server.OperationSpec{Type: string(op.Action), PlanRef: plan, SubjectRef: ref},
 		Status: status}, nil
 }

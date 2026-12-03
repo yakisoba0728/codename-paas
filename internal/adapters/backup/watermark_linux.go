@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"syscall"
+
+	"github.com/codename-dev/codename/internal/platform/validate"
 )
 
 const maxWatermarkSize = 4 << 20
@@ -71,16 +73,18 @@ func (l *LocalWatermarks) root(key string) (*os.Root, error) {
 }
 
 func readWatermark(root *os.Root, key string) ([]byte, error) {
-	file, err := root.OpenFile(key, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, info, err := validate.OpenRegular(root, key)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
+	}
+	if errors.Is(err, os.ErrInvalid) {
+		return nil, ErrWatermark
 	}
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+	if info.Mode().Perm() != 0o600 {
 		return nil, ErrWatermark
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxWatermarkSize+1))

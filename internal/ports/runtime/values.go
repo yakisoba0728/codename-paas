@@ -88,6 +88,7 @@ type Observation struct {
 	Conditions   []work.ResourceCondition
 	ObservedAt   time.Time
 	RouteAddress *RouteAddressEvidence
+	Edge         *RouteObservation
 	Kubernetes   *KubernetesObservation
 }
 
@@ -160,6 +161,7 @@ type Receipt struct {
 	Code             string
 	Resource         ResourceRef
 	ObservedAt       time.Time
+	PublicReadyAt    time.Time
 }
 
 type RouteIntent struct {

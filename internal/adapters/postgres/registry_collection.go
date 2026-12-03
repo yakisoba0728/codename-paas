@@ -68,7 +68,7 @@ func (c RegistryCollection) WithDigest(ctx context.Context, digest work.Digest, 
 	args := sqlgen.LockRegistryDigestParams{OrgID: postgresID(c.org), RegistryID: postgresID(c.account), Digest: digest[:]}
 	var deleted bool
 	err := c.withDigestLock(ctx, args, func(q *sqlgen.Queries, state sqlgen.ReadRegistryCollectionStateRow) error {
-		deleted = state.Deleted
+		deleted = state.Deleted && !state.Known
 		if deleted {
 			return nil
 		}
@@ -90,8 +90,8 @@ func (c RegistryCollection) WithDigest(ctx context.Context, digest work.Digest, 
 		if err := affected("could not record registry collection", count, err); err != nil {
 			return err
 		}
-		return databaseError("could not remove collected artifacts",
-			q.RemoveCollectedArtifacts(ctx, sqlgen.RemoveCollectedArtifactsParams(args)))
+		count, err = q.RemoveCollectedArtifacts(ctx, sqlgen.RemoveCollectedArtifactsParams(args))
+		return affected("could not remove collected artifacts", count, err)
 	})
 }
 
@@ -105,7 +105,7 @@ func (c RegistryCollection) withDigestLock(ctx context.Context, args sqlgen.Lock
 		if err != nil {
 			return databaseError("could not verify registry references", err)
 		}
-		if !state.Deleted && (!state.Known || state.Protected) {
+		if state.Protected || (!state.Known && !state.Deleted) {
 			return errcode.RES002
 		}
 		return run(q, state)

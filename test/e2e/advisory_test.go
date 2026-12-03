@@ -30,6 +30,7 @@ import (
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/platform/requestproof"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 const (
@@ -430,9 +431,8 @@ func newManagementClient(t *testing.T, ready controlPlaneReady) *managementClien
 	// A request offered with 100-continue waits for the server's first answer before it sends its body.
 	remote := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, DisableKeepAlives: true,
 		ExpectContinueTimeout: 15 * time.Second}
-	dialer := net.Dialer{}
 	local := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return dialer.DialContext(ctx, "unix", ready.Socket)
+		return egress.DialFixtureUnix(ctx, ready.Socket)
 	}}
 	t.Cleanup(remote.CloseIdleConnections)
 	t.Cleanup(local.CloseIdleConnections)

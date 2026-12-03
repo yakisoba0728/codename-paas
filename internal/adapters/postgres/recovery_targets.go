@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -198,6 +197,9 @@ func (s *RecoveryStore) Exclude(ctx context.Context, installation work.ID, ref r
 		if state.Stage != ref.Kind.Stage() {
 			return recovery.ErrRestore
 		}
+		if err := lockRecoveryTarget(ctx, tx, installation, ref); err != nil {
+			return err
+		}
 		return excludeRecoveryTarget(ctx, tx, state, ref, reason)
 	})
 }
@@ -226,11 +228,11 @@ func excludeRecoveryTarget(ctx context.Context, tx pgx.Tx, state recovery.State,
 		return errors.Join(recovery.ErrRestore, err)
 	}
 	if ref.Kind == recovery.ProviderTarget {
-		if err := checkProviderAttemptBeforeExclusion(ctx, tx, state, ref); err != nil {
+		if err := checkProviderReissueBeforeExclusion(ctx, tx, state, ref); err != nil {
 			return err
 		}
 	}
-	if err := deactivateExcludedTarget(ctx, tx, ref); err != nil {
+	if err := deactivateExcludedTarget(ctx, tx, state, ref); err != nil {
 		return err
 	}
 	marked, err := tx.Exec(ctx, `UPDATE recovery_targets SET excluded_at=clock_timestamp(), exclusion_reason=$5
@@ -245,17 +247,22 @@ func excludeRecoveryTarget(ctx context.Context, tx pgx.Tx, state recovery.State,
 	return auditRecoveryExclusion(ctx, tx, state, ref, reason)
 }
 
-// BeginProviderMaterialAttempt holds the shared trust lock until its evidence commits.
-func checkProviderAttemptBeforeExclusion(ctx context.Context, tx pgx.Tx, state recovery.State, ref recovery.TargetRef) error {
+func lockRecoveryTarget(ctx context.Context, tx pgx.Tx, installation work.ID, ref recovery.TargetRef) error {
+	key := "codename.recovery-target:" + installation.String() + ":" + string(ref.Kind) + ":" + ref.ID.String()
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, key)
+	return databaseError("could not lock recovery target", err)
+}
+
+func checkProviderReissueBeforeExclusion(ctx context.Context, tx pgx.Tx, state recovery.State, ref recovery.TargetRef) error {
 	var pending bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM domain_events e WHERE e.org_id=$1
-		AND e.event_type=$2 AND e.payload->>'recoveryAccount'=$3 AND e.payload->>'trustGeneration'=$4
-		AND NOT EXISTS (SELECT FROM domain_events u WHERE u.org_id=e.org_id AND u.event_type=$5 AND u.source=e.source AND u.payload=e.payload)
-		AND NOT EXISTS (SELECT FROM secret_versions v WHERE v.org_id=e.org_id
-			AND v.id::text=e.payload->>'version' AND v.secret_id::text=e.payload->>'secret'))`,
-		postgresID(ref.Organization), providerAttemptType, ref.ID.String(), fmt.Sprint(state.Generation), providerUnsentType).Scan(&pending)
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM operations o JOIN change_plans p
+		ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
+		WHERE o.org_id=$1 AND o.trust_generation=$2 AND o.action='recovery-provider-reissue'
+		AND p.typed_input#>>'{providerMaterial,account}'=$3
+		AND o.phase NOT IN ('Succeeded','Failed','Cancelled','PartiallyApplied'))`,
+		postgresID(ref.Organization), state.Generation, ref.ID.String()).Scan(&pending)
 	if err != nil {
-		return databaseError("could not check outstanding provider material", err)
+		return databaseError("could not check outstanding provider recovery operation", err)
 	}
 	if pending {
 		return recovery.ErrRestore
@@ -263,12 +270,16 @@ func checkProviderAttemptBeforeExclusion(ctx context.Context, tx pgx.Tx, state r
 	return nil
 }
 
-func deactivateExcludedTarget(ctx context.Context, tx pgx.Tx, ref recovery.TargetRef) error {
+func deactivateExcludedTarget(ctx context.Context, tx pgx.Tx, state recovery.State, ref recovery.TargetRef) error {
 	org, target := postgresID(ref.Organization), postgresID(ref.ID)
 	switch ref.Kind {
 	case recovery.NodeTarget:
-		_, err := tx.Exec(ctx, `UPDATE agents SET revoked_at=coalesce(revoked_at,clock_timestamp()) WHERE org_id=$1 AND id=$2`, org, target)
-		return databaseError("could not revoke excluded node", err)
+		node := revocationTarget{"agents", "org_id=$1 AND id=$2 AND trust_generation<$3", "revoked_at"}
+		revoked, err := node.revoke(ctx, tx, nil, []any{org, target, state.Generation})
+		if err != nil || !revoked {
+			return errors.Join(recovery.ErrRestore, databaseError("could not revoke excluded node", err))
+		}
+		return nil
 	case recovery.ProviderTarget:
 		_, err := tx.Exec(ctx, `UPDATE provider_accounts SET active=false WHERE org_id=$1 AND id=$2`, org, target)
 		return databaseError("could not keep excluded provider inactive", err)

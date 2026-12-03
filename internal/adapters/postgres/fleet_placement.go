@@ -20,7 +20,7 @@ func (store *Store) ExplainFleetPlacement(ctx context.Context, query ports.Place
 	if store.role != API || query.Scope.Kind() != work.ScopeEnvironment {
 		return result, ErrTenantScope
 	}
-	err := store.inScopedTx(ctx, query.Scope, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead},
+	err := store.inScopedTx(ctx, query.Scope, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, false,
 		func(ctx context.Context, transaction ports.TenantTx) error {
 			var err error
 			result, err = transaction.(*tenantTx).explainFleetPlacement(ctx, query)
@@ -38,6 +38,11 @@ func (tx *tenantTx) explainFleetPlacement(ctx context.Context, query ports.Place
 	})
 	if err != nil {
 		return result, requiredLookupError(err)
+	}
+	if query.Server != (work.ID{}) {
+		if err := validateSpecReference(ctx, tx, "Server", query.Server); err != nil {
+			return result, err
+		}
 	}
 	result.Runtime, result.BasisGeneration = string(placement.Runtime), placement.BasisGeneration
 	rows, err := tx.queries.ReadFleetPlacementCandidates(ctx, sqlgen.ReadFleetPlacementCandidatesParams{

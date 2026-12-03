@@ -14,6 +14,8 @@ import (
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
+const connectorTokenCommand = "connector-token-file"
+
 type EdgeConnectorConfig struct {
 	Group            work.ID `json:"groupId"`
 	Server           work.ID `json:"serverId"`

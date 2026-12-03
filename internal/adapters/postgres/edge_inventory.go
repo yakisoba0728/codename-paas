@@ -6,11 +6,13 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/codename-dev/codename/internal/domain/policy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/clock"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -92,6 +94,9 @@ func (s *PlanStore) Routes(ctx context.Context, query ports.EdgeQuery) ([]ports.
 		if err != nil {
 			return nil, databaseError("could not read scoped routes", err)
 		}
+		if len(rows) == 0 && query.ID != (ports.ID{}) {
+			return pendingRoute(ctx, tx, query)
+		}
 		result := make([]ports.EdgeRoute, 0, len(rows))
 		for _, row := range rows {
 			groups := []ports.ID{row.SelectedGroupID.Bytes}
@@ -115,11 +120,39 @@ func (s *PlanStore) Routes(ctx context.Context, query ports.EdgeQuery) ([]ports.
 				TLS: tls, LastProbe: edgeTime(row.LastProbeAt), CertificateExpiry: edgeTime(row.CertificateExpiresAt),
 				PendingChange: row.PendingChange.String, PendingExposure: row.PendingExposureMode.String,
 				PendingOperation: row.PendingOperationID.Bytes, PendingTunnel: row.PendingTunnelID.Bytes,
-				Ownership: ports.PendingTXT{Value: row.OwnershipToken.String, ExpiresAt: row.OwnershipExpiresAt.Time},
 			})
 		}
 		return result, nil
 	})
+}
+
+func pendingRoute(ctx context.Context, tx *tenantTx, query ports.EdgeQuery) ([]ports.EdgeRoute, error) {
+	ref := query.Scope.Ref()
+	row, err := tx.queries.ReadPendingRoute(ctx, sqlgen.ReadPendingRouteParams{
+		OrgID: tx.org(), ProjectID: postgresID(ref.ProjectID), EnvironmentID: postgresID(ref.EnvironmentID),
+		RouteID: postgresID(query.ID), AsOf: timestamp(query.AsOf),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, databaseError("could not read the pending route", err)
+	}
+	var input routeChangeInput
+	if err := json.Unmarshal(row.TypedInput, &input); err != nil {
+		return nil, errcode.PLATFORM001
+	}
+	spec := input.Spec
+	route := ports.EdgeRoute{
+		EdgeMetadata: edgeMetadata(row.SubjectID, input.Name, 1, row.CreatedAt, timestamp(clock.Latest(row.CreatedAt.Time, row.IssuedAt.Time))),
+		Application:  spec.ApplicationRef, Service: spec.Service, Host: spec.Host, Port: spec.Port, Exposure: spec.Exposure.Mode,
+		DNS: spec.DNS.Mode, Routing: spec.Routing.Mode, Groups: spec.Routing.GroupRefs,
+		Ownership: ports.PendingTXT{Value: row.Token, ExpiresAt: row.ExpiresAt.Time},
+	}
+	if spec.Exposure.TunnelRef != nil {
+		route.Tunnel = *spec.Exposure.TunnelRef
+	}
+	return []ports.EdgeRoute{route}, nil
 }
 
 func (s *PlanStore) Tunnels(ctx context.Context, query ports.EdgeQuery) ([]ports.EdgeTunnel, error) {

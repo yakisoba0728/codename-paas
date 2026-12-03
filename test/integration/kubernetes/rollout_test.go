@@ -88,6 +88,9 @@ func testCandidateRollout(t *testing.T, limited *rest.Config, admin, kube client
 		testEndpointOwnershipFailures(t, limited, admin, kube, config, next)
 		testEndpointReconciliation(t, executor, admin, config, next)
 		testDelayedEndpointObservation(t, limited, config, next)
+		testWrongSliceServiceOwner(t, limited, admin, config, next)
+		testEmptySlicesDuringShift(t, limited, admin, config, next)
+		testRecreatedPodsDuringShift(t, limited, admin, config, next)
 		if after := captureRoute(t, limited, kube, config, initial.Resource); !reflect.DeepEqual(beforeRoute, after) {
 			t.Fatalf("rollout changed route spec: before=%v after=%v", beforeRoute, after)
 		}
@@ -288,17 +291,12 @@ func sampleTraffic(ctx context.Context, probe httpsProbe) <-chan trafficSample {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				started := time.Now()
-				identity, err := sampleRequest(ctx, probe)
 				if ctx.Err() != nil {
 					return
 				}
-				result := trafficSample{started: started, completed: time.Now(), reply: identity, err: err}
-				select {
-				case results <- result:
-				case <-ctx.Done():
-					return
-				}
+				started := time.Now()
+				identity, err := sampleRequest(context.WithoutCancel(ctx), probe)
+				results <- trafficSample{started: started, completed: time.Now(), reply: identity, err: err}
 			}
 		}
 	}()

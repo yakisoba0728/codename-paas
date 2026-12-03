@@ -15,6 +15,7 @@ type SubjectKind string
 
 const (
 	SubjectInstallation SubjectKind = "installation"
+	SubjectDestination  SubjectKind = "destination"
 	SubjectAccount      SubjectKind = "account"
 	SubjectSession      SubjectKind = "session"
 	SubjectMembership   SubjectKind = "membership"
@@ -30,6 +31,7 @@ type SubjectKey struct {
 	Kind                                   SubjectKind
 	Organization, Project, User, Agent, ID work.ID
 	Serial                                 string
+	Destination                            work.Digest
 }
 
 type subjectShape struct {
@@ -39,6 +41,7 @@ type subjectShape struct {
 
 var subjectShapes = []subjectShape{
 	{SubjectInstallation, "installation/:id"},
+	{SubjectDestination, "installation/:id/destination/:destination"},
 	{SubjectAccount, "user/:user"},
 	{SubjectSession, "user/:user/session/:id"},
 	{SubjectMembership, "org/:org/member/:user"},
@@ -73,6 +76,8 @@ func (key SubjectKey) format(path string) SubjectRef {
 			parts[index] = id.String()
 		} else if part == ":serial" {
 			parts[index] = key.Serial
+		} else if part == ":destination" {
+			parts[index] = key.Destination.String()
 		}
 	}
 	return SubjectRef(strings.Join(parts, "/"))
@@ -111,33 +116,50 @@ func ParseSubjectRef(ref string) (SubjectKey, error) {
 
 func (key *SubjectKey) parseParts(pattern, parts []string) bool {
 	for index, part := range pattern {
-		value := parts[index]
-		if id := key.idPart(part); id != nil {
-			parsed, err := work.ParseID(value)
-			if err != nil || parsed == (work.ID{}) {
-				return false
-			}
-			*id = parsed
-		} else if part == ":serial" {
-			if len(value) < 2 || len(value) > 40 {
-				return false
-			}
-			serial, err := hex.DecodeString(value)
-			if err != nil {
-				return false
-			}
-			key.Serial = hex.EncodeToString(serial)
-		} else if value != part {
+		if !key.parsePart(part, parts[index]) {
 			return false
 		}
 	}
 	return true
 }
 
+func (key *SubjectKey) parsePart(part, value string) bool {
+	if id := key.idPart(part); id != nil {
+		parsed, err := work.ParseID(value)
+		if err != nil || parsed == (work.ID{}) {
+			return false
+		}
+		*id = parsed
+		return true
+	}
+	switch part {
+	case ":serial":
+		if len(value) < 2 || len(value) > 40 {
+			return false
+		}
+		serial, err := hex.DecodeString(value)
+		if err != nil {
+			return false
+		}
+		key.Serial = hex.EncodeToString(serial)
+		return true
+	case ":destination":
+		if len(value) != hex.EncodedLen(len(key.Destination)) {
+			return false
+		}
+		_, err := hex.Decode(key.Destination[:], []byte(value))
+		return err == nil && key.Destination != (work.Digest{})
+	default:
+		return value == part
+	}
+}
+
 func (key SubjectKey) matches(event EventKind, installation work.ID) bool {
 	switch event {
 	case TrustAdvanced:
 		return key.Kind == SubjectInstallation && key.ID == installation
+	case DestinationMoved:
+		return key.Kind == SubjectDestination && key.ID == installation
 	case AccountDisabled, AccountDeleted:
 		return key.Kind == SubjectAccount
 	case SessionRevoked:

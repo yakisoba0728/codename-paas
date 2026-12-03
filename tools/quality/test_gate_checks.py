@@ -78,6 +78,25 @@ class TestExecutablePaths(unittest.TestCase):
             self.assertEqual(run_gate("executable-paths.py", directory, str(paths[-1]), str(other)).returncode, 0)
 
 
+class TestDependencies(unittest.TestCase):
+    def test_locked_module_rows_follow_go_mod(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for filename in ("go.mod", "DEPENDENCIES.md", "tools/versions.lock"):
+                target = Path(directory, filename)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((ROOT / filename).read_bytes())
+            healthy = run_gate("dependencies.py", directory)
+            self.assertEqual(healthy.returncode, 0, healthy.stderr)
+            lock = Path(directory, "tools/versions.lock")
+            original = lock.read_text()
+            row = re.search(r"^module\|([^|]+)\|([^|\n]+)$", original, re.MULTILINE)
+            self.assertIsNotNone(row)
+            lock.write_text(original.replace(row[0], f"module|{row[1]}|v0.0.1"))
+            failed = run_gate("dependencies.py", directory)
+            self.assertEqual(failed.returncode, 1, failed.stderr)
+            self.assertIn(f"{row[1]}: go.mod={row[2]}, tools/versions.lock=v0.0.1", failed.stderr)
+
+
 class TestTestCounts(unittest.TestCase):
     def test_package_with_no_passed_tests(self):
         with tempfile.TemporaryDirectory() as directory:

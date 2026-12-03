@@ -19,6 +19,7 @@ type KubernetesNode struct {
 	Labels               map[string]string
 	Ready, Unschedulable bool
 	Taints               []KubernetesNodeTaint
+	InventoryLimited     bool `json:"InventoryLimited,omitempty"`
 }
 
 type KubernetesNodeTaint struct {

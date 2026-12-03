@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 // spareBackup is the own backup credential no destination is bound to, so a new destination is refused only for
@@ -479,7 +481,9 @@ func (h *advisoryHarness) secondAPI(t *testing.T, emptyKey bool) {
 	if code == 0 || strings.Contains(string(logs.text()), `"phase":"started"`) {
 		t.Errorf("API role with an empty identity key exited %d: %s", code, logs.text())
 	}
-	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(t.Context(), "tcp", address)
+	endpoint, err := netip.ParseAddrPort(address)
+	require(t, err)
+	conn, err := egress.DialFixtureLoopback(t.Context(), endpoint)
 	if err == nil {
 		_ = conn.Close()
 		t.Errorf("API role with an empty identity key left %s listening", address)

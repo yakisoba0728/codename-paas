@@ -195,6 +195,17 @@ var Packet = net.ListenMulticastUDP
     lint_case(root / "연결_타입_메서드", {package_source: typed_dialer},
               (r"net\.Dialer.*\(forbidigo\)", r"dialer\.DialTCP.*\(forbidigo\)",
                r"net\.ListenMulticastUDP.*\(forbidigo\)"), only="forbidigo")
+    packet_listener = """package cloudflare
+import ("context"; "net")
+type packetListener interface {
+    ListenPacket(context.Context, string, string) (net.PacketConn, error)
+}
+func Open(ctx context.Context, listener packetListener) (net.PacketConn, error) {
+    return listener.ListenPacket(ctx, "udp", "127.0.0.1:0")
+}
+"""
+    lint_case(root / "패킷_리스너_인터페이스", {package_source: packet_listener},
+              (r"listener\.ListenPacket.*\(forbidigo\)",), only="forbidigo")
     approved_dialers = """package egress
 import ("context"; "net"; "crypto/tls")
 func Connect(ctx context.Context, address string) (net.Conn, error) {

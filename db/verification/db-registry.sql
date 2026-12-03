@@ -1,0 +1,1 @@
+../../test/integration/postgres/testdata/db-registry.sql

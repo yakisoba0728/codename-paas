@@ -13,35 +13,37 @@ func PostgresInstallSQL(t testing.TB, directory, database string) string {
 	return PostgresRoleSQL(t, directory, database, true)
 }
 
-// PostgresMigrationStatements splits a goose Up section the way goose runs it. A
-// transactional migration runs as one multi-statement string. A NO
-// TRANSACTION migration runs each statement on its own, because CREATE INDEX
-// CONCURRENTLY cannot run inside a transaction block; a statement ends at a
-// line ending in a semicolon outside StatementBegin and StatementEnd.
+// PostgresMigrationStatements preserves Goose transaction boundaries in fixtures.
 func PostgresMigrationStatements(up string) []string {
 	if !strings.Contains(up, "-- +goose NO TRANSACTION") {
 		return []string{up}
 	}
-	var statements []string
-	var current strings.Builder
+	var batches []string
+	var statement strings.Builder
+	flush := func() {
+		if statement.Len() != 0 {
+			batches = append(batches, statement.String())
+			statement.Reset()
+		}
+	}
 	block := false
 	for line := range strings.Lines(up) {
 		trimmed := strings.TrimSpace(line)
 		switch {
-		case strings.HasPrefix(trimmed, "-- +goose StatementBegin"):
+		case trimmed == "-- +goose StatementBegin":
+			flush()
 			block = true
-		case strings.HasPrefix(trimmed, "-- +goose StatementEnd"):
+		case trimmed == "-- +goose StatementEnd":
+			flush()
 			block = false
-			statements = append(statements, current.String())
-			current.Reset()
 		case strings.HasPrefix(trimmed, "-- +goose"):
 		default:
-			current.WriteString(line)
+			statement.WriteString(line)
 			if !block && strings.HasSuffix(trimmed, ";") {
-				statements = append(statements, current.String())
-				current.Reset()
+				flush()
 			}
 		}
 	}
-	return statements
+	flush()
+	return batches
 }

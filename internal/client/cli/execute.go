@@ -72,6 +72,8 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 		s.addConfirmationFlags(cmd)
 	}
 	switch op.ID {
+	case "releaseAgentQuarantine":
+		flags.String("incident-id", "", s.message("Required quarantine incident ID", "필수 격리 사건 ID"))
 	case "diffSpec":
 		flags.Bool("exit-code", false, s.t("ui.exit-10-when-there-are-changes"))
 	case "streamOperation":
@@ -98,11 +100,6 @@ func networkFlag(op operation) string {
 }
 
 func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string, op operation) error {
-	fromStdin, _ := cmd.Flags().GetBool("from-stdin")
-	totpStdin, _ := cmd.Flags().GetBool("totp-stdin")
-	if fromStdin && totpStdin {
-		return issue(errcode.CLI001, "arguments", "")
-	}
 	if op.ID == "streamOperation" || op.ID == "applyChangePlan" || op.Flow == "plan-apply" {
 		if err := validateWait(cmd); err != nil {
 			return err
@@ -317,6 +314,18 @@ func setRequestHeaders(cmd *cobra.Command, op operation, input *request, params 
 }
 
 func readOperationBody(cmd *cobra.Command, op operation, input *request) error {
+	if op.ID == "releaseAgentQuarantine" && cmd.Flags().Changed("incident-id") {
+		if cmd.Flags().Changed("request-file") || cmd.Flags().Changed("from-stdin") {
+			return issue(errcode.CLI001, "arguments", "")
+		}
+		incident, _ := cmd.Flags().GetString("incident-id")
+		id, err := requiredID(incident, "--incident-id")
+		if err != nil {
+			return err
+		}
+		input.body, err = json.Marshal(client.AgentQuarantineReleaseInput{IncidentId: id})
+		return err
+	}
 	if emptyHumanBody(op.ID) && !cmd.Flags().Changed("request-file") && !cmd.Flags().Changed("from-stdin") {
 		input.body = []byte("{}")
 		return nil
@@ -398,6 +407,9 @@ func readStdin(cmd *cobra.Command, maximum int64) ([]byte, error) {
 	fromStdin, _ := cmd.Flags().GetBool("from-stdin")
 	if !fromStdin {
 		return nil, issue(errcode.CLI001, "required", "--from-stdin")
+	}
+	if totpStdin, _ := cmd.Flags().GetBool("totp-stdin"); totpStdin {
+		return nil, issue(errcode.CLI001, "arguments", "")
 	}
 	value, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maximum+1))
 	if err != nil || len(value) == 0 || int64(len(value)) > maximum {

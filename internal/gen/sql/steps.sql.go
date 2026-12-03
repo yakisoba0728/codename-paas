@@ -53,6 +53,44 @@ func (q *Queries) AcquireStep(ctx context.Context, arg AcquireStepParams) (Acqui
 	return i, err
 }
 
+const clearRouteExecutorWait = `-- name: ClearRouteExecutorWait :exec
+UPDATE routes SET pending_operation_id=NULL, pending_change=NULL, pending_exposure_mode=NULL,
+    pending_tunnel_id=NULL, pending_account_id=NULL, updated_at=statement_timestamp()
+WHERE org_id=$1 AND pending_operation_id=$2
+`
+
+type ClearRouteExecutorWaitParams struct {
+	OrgID       pgtype.UUID
+	OperationID pgtype.UUID
+}
+
+func (q *Queries) ClearRouteExecutorWait(ctx context.Context, arg ClearRouteExecutorWaitParams) error {
+	_, err := q.db.Exec(ctx, clearRouteExecutorWait, arg.OrgID, arg.OperationID)
+	return err
+}
+
+const executorWaitRouteInFlight = `-- name: ExecutorWaitRouteInFlight :one
+SELECT EXISTS (
+    SELECT FROM routes r WHERE r.org_id=$1 AND r.pending_operation_id=$2 AND (
+        EXISTS (SELECT FROM signed_envelopes e WHERE e.org_id=r.org_id AND e.operation_id=r.pending_operation_id)
+        OR EXISTS (SELECT FROM operation_steps s WHERE s.org_id=r.org_id AND s.operation_id=r.pending_operation_id
+            AND (s.completed_at IS NOT NULL OR s.lease_expires_at>clock_timestamp()))
+    )
+) AS in_flight
+`
+
+type ExecutorWaitRouteInFlightParams struct {
+	OrgID       pgtype.UUID
+	OperationID pgtype.UUID
+}
+
+func (q *Queries) ExecutorWaitRouteInFlight(ctx context.Context, arg ExecutorWaitRouteInFlightParams) (bool, error) {
+	row := q.db.QueryRow(ctx, executorWaitRouteInFlight, arg.OrgID, arg.OperationID)
+	var in_flight bool
+	err := row.Scan(&in_flight)
+	return in_flight, err
+}
+
 const expiredAcknowledgements = `-- name: ExpiredAcknowledgements :many
 SELECT DISTINCT o.id, o.trust_generation::bigint AS trust_generation
 FROM operations AS o
@@ -166,6 +204,20 @@ func (q *Queries) FinishStep(ctx context.Context, arg FinishStepParams) (int64, 
 	return result.RowsAffected(), nil
 }
 
+const incrementExecutorWait = `-- name: IncrementExecutorWait :exec
+UPDATE operations SET executor_wait_count=executor_wait_count+1 WHERE org_id=$1 AND id=$2
+`
+
+type IncrementExecutorWaitParams struct {
+	OrgID       pgtype.UUID
+	OperationID pgtype.UUID
+}
+
+func (q *Queries) IncrementExecutorWait(ctx context.Context, arg IncrementExecutorWaitParams) error {
+	_, err := q.db.Exec(ctx, incrementExecutorWait, arg.OrgID, arg.OperationID)
+	return err
+}
+
 const insertWorkStep = `-- name: InsertWorkStep :exec
 INSERT INTO operation_steps (org_id, operation_id, step_no, work_digest, target_id, agent_id)
 VALUES ($1, $2, $3, $4::bytea,
@@ -251,7 +303,7 @@ const lockStepOperation = `-- name: LockStepOperation :one
 SELECT i.trust_generation::bigint AS trust_generation,
     (guard.hard_lock OR i.issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed')::boolean AS writes_locked,
     (NOT guard.hard_lock AND i.issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed')::boolean AS reports_only,
-       o.phase, o.reason, o.cancel_requested_at, o.finished_at
+       o.phase, o.reason, o.cancel_requested_at, o.finished_at, o.retry_at, o.failure_class, o.executor_wait_count
 FROM operations AS o
 JOIN organizations AS org ON org.id = o.org_id
 JOIN installations AS i ON i.id = org.installation_id
@@ -279,6 +331,9 @@ type LockStepOperationRow struct {
 	Reason            pgtype.Text
 	CancelRequestedAt pgtype.Timestamptz
 	FinishedAt        pgtype.Timestamptz
+	RetryAt           pgtype.Timestamptz
+	FailureClass      pgtype.Text
+	ExecutorWaitCount int32
 }
 
 func (q *Queries) LockStepOperation(ctx context.Context, arg LockStepOperationParams) (LockStepOperationRow, error) {
@@ -297,6 +352,9 @@ func (q *Queries) LockStepOperation(ctx context.Context, arg LockStepOperationPa
 		&i.Reason,
 		&i.CancelRequestedAt,
 		&i.FinishedAt,
+		&i.RetryAt,
+		&i.FailureClass,
+		&i.ExecutorWaitCount,
 	)
 	return i, err
 }
@@ -469,7 +527,7 @@ func (q *Queries) RenewStep(ctx context.Context, arg RenewStepParams) (pgtype.Ti
 const settleStepOperation = `-- name: SettleStepOperation :exec
 UPDATE operations
 SET phase = $1, reason = $2, retry_at = NULL,
-    failure_class = CASE WHEN failure_class = 'executor-unavailable' THEN NULL ELSE failure_class END,
+    failure_class = CASE WHEN failure_class = 'platform_executor_unavailable' THEN NULL ELSE failure_class END,
     finished_at = CASE WHEN $1::operation_phase IN ('Succeeded','Failed','Cancelled','PartiallyApplied')
                        THEN clock_timestamp() END
 WHERE org_id = $3 AND id = $4

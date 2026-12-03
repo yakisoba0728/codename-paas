@@ -52,7 +52,7 @@ func TestCTHC01(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 			defer cancel()
 			for ctx.Err() == nil {
-				result, err := l.request(ctx, candidate.Hostname)
+				result, err := l.requestTraffic(ctx, candidate.Hostname)
 				if ctx.Err() != nil {
 					break
 				}
@@ -103,7 +103,7 @@ func awaitHealth(t *testing.T, l *lab, host runtime.ApprovedHostname, body strin
 	defer ticker.Stop()
 	consecutive := 0
 	for ctx.Err() == nil {
-		result, err := l.request(ctx, host)
+		result, err := l.requestTraffic(ctx, host)
 		if err == nil && result.StatusCode == http.StatusOK && result.body == body {
 			consecutive++
 			if consecutive == streak {

@@ -101,7 +101,7 @@ func (e *Executor) fencePath(resource work.ID) string {
 }
 
 func (e *Executor) readFence(root *os.Root, id work.ID) (resourceFence, error) {
-	file, err := root.OpenFile(e.fencePath(id), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, info, err := validate.OpenRegular(root, e.fencePath(id))
 	if errors.Is(err, os.ErrNotExist) {
 		return resourceFence{}, nil
 	}
@@ -109,9 +109,8 @@ func (e *Executor) readFence(root *os.Root, id work.ID) (resourceFence, error) {
 		return resourceFence{}, errcode.WORK002
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
 	const maxFenceSize = 64 * 1024
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || !validate.OwnedByRootOrUser(info) || info.Size() > maxFenceSize {
+	if info.Mode().Perm() != 0o600 || !validate.OwnedByRootOrUser(info) || info.Size() > maxFenceSize {
 		return resourceFence{}, errcode.WORK002
 	}
 	var fence resourceFence

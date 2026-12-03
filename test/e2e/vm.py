@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from performance import nearest_rank
-from process import check, output
+from process import assert_measurement, check, output
 from revision_image import image_pins
 from runtime_observation import observe
 
@@ -42,7 +42,7 @@ def cleanup(argv, sample):
     sample["cleanup"] = "passed"
 
 
-def lab_samples(driver, result, measure, limit):
+def lab_samples(driver, result, measure, limit, *, qr=None):
     path = driver_path(driver)
     result.update(profile="fresh-reference-vm", percentile="nearest-rank", samples={}, limit_s=limit)
     failures = []
@@ -63,7 +63,10 @@ def lab_samples(driver, result, measure, limit):
         result["samples"][profile]["p90_s"] = nearest_rank(durations, 90)
         if result["samples"][profile]["p90_s"] > limit:
             failures.append(profile)
-    check(not failures, f"p90 {limit}초 초과 {failures}")
+    if qr:
+        assert_measurement(not failures, qr, f"p90 {limit}초 초과 {failures}")
+    else:
+        check(not failures, f"p90 {limit}초 초과 {failures}")
     return result
 
 
@@ -82,7 +85,7 @@ def install_samples(driver, result):
         sample["admin_session_verified"] = True
         return elapsed
 
-    return lab_samples(driver, result, install, 300)
+    return lab_samples(driver, result, install, 300, qr="QR-10")
 
 
 class HTTPSProbe:
@@ -185,7 +188,7 @@ def cp_outage(driver, result):
         check(observe(deployment) == instances, "CP 장애 시험 중 앱 인스턴스 변경")
         failures = sum(not approved(sample, deployment, instances) for sample in samples)
         result.update(duration_s=samples[-1]["elapsed_s"], availability=1 - failures / len(samples), errors=failures, limit=0.999)
-        check(result["duration_s"] >= 1800 and result["availability"] >= 0.999, "CP 장애 중 가용성 기준 미달")
+        assert_measurement(result["duration_s"] >= 1800 and result["availability"] >= 0.999, "QR-06", "CP 장애 중 가용성 기준 미달")
         call(argv, "restore-cp")
         check(admin.request(token=management["token"]).get("status") == 200 and
               approved(observer.request(), deployment, instances), "CP 복구 또는 기존 앱 HTTPS 확인 실패")

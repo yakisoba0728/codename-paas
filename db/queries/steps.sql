@@ -2,7 +2,7 @@
 SELECT i.trust_generation::bigint AS trust_generation,
     (guard.hard_lock OR i.issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed')::boolean AS writes_locked,
     (NOT guard.hard_lock AND i.issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed')::boolean AS reports_only,
-       o.phase, o.reason, o.cancel_requested_at, o.finished_at
+       o.phase, o.reason, o.cancel_requested_at, o.finished_at, o.retry_at, o.failure_class, o.executor_wait_count
 FROM operations AS o
 JOIN organizations AS org ON org.id = o.org_id
 JOIN installations AS i ON i.id = org.installation_id
@@ -60,7 +60,7 @@ WHERE org_id = sqlc.arg(org_id) AND operation_id = sqlc.arg(operation_id) AND st
 -- name: SettleStepOperation :exec
 UPDATE operations
 SET phase = sqlc.arg(phase), reason = sqlc.narg(reason), retry_at = NULL,
-    failure_class = CASE WHEN failure_class = 'executor-unavailable' THEN NULL ELSE failure_class END,
+    failure_class = CASE WHEN failure_class = 'platform_executor_unavailable' THEN NULL ELSE failure_class END,
     finished_at = CASE WHEN sqlc.arg(phase)::operation_phase IN ('Succeeded','Failed','Cancelled','PartiallyApplied')
                        THEN clock_timestamp() END
 WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(operation_id);
@@ -70,6 +70,23 @@ UPDATE operations
 SET phase=sqlc.arg(phase), failure_class=sqlc.arg(failure_class), retry_at=sqlc.narg(retry_at),
     finished_at=CASE WHEN sqlc.arg(phase)::operation_phase='Failed' THEN clock_timestamp() END
 WHERE org_id=sqlc.arg(org_id) AND id=sqlc.arg(operation_id);
+
+-- name: IncrementExecutorWait :exec
+UPDATE operations SET executor_wait_count=executor_wait_count+1 WHERE org_id=sqlc.arg(org_id) AND id=sqlc.arg(operation_id);
+
+-- name: ExecutorWaitRouteInFlight :one
+SELECT EXISTS (
+    SELECT FROM routes r WHERE r.org_id=sqlc.arg(org_id) AND r.pending_operation_id=sqlc.arg(operation_id) AND (
+        EXISTS (SELECT FROM signed_envelopes e WHERE e.org_id=r.org_id AND e.operation_id=r.pending_operation_id)
+        OR EXISTS (SELECT FROM operation_steps s WHERE s.org_id=r.org_id AND s.operation_id=r.pending_operation_id
+            AND (s.completed_at IS NOT NULL OR s.lease_expires_at>clock_timestamp()))
+    )
+) AS in_flight;
+
+-- name: ClearRouteExecutorWait :exec
+UPDATE routes SET pending_operation_id=NULL, pending_change=NULL, pending_exposure_mode=NULL,
+    pending_tunnel_id=NULL, pending_account_id=NULL, updated_at=statement_timestamp()
+WHERE org_id=sqlc.arg(org_id) AND pending_operation_id=sqlc.arg(operation_id);
 
 -- name: RecordVerifiedReceipt :execrows
 INSERT INTO work_receipts (

@@ -3,6 +3,7 @@ package ports
 import (
 	"context"
 	"net/netip"
+	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
 )
@@ -13,29 +14,59 @@ type RequestAudit struct {
 	Action       Action
 	Code         string
 	PathIDs      map[string]string
+}
+
+type AuthenticationSummary struct {
+	RequestID    RequestID
+	Organization work.ID
+	OpenedAt     time.Time
 	Listener     string
 	Reason       string
-	Source       netip.Addr
+	Sources      []netip.Addr
+	Count        uint64
 	Credential   work.ID
 }
 
 type RequestAuditor interface {
 	AppendRequestAudit(context.Context, RequestAudit) error
+	AppendAuthenticationSummaries(context.Context, []AuthenticationSummary) error
 }
 
-type auditOrganizationKey struct{}
+type RequestAuditObserver interface {
+	ObserveOrganization(work.ID)
+	ObserveSubject(SubjectID)
+	ObserveInstallationAudit()
+}
 
-// WithAuditOrganization records the organization reached by an implicit target lookup.
-func WithAuditOrganization(ctx context.Context, observe func(work.ID)) context.Context {
-	return context.WithValue(ctx, auditOrganizationKey{}, observe)
+type requestAuditObserverKey struct{}
+
+type requestAuditCallbacks struct {
+	organization func(work.ID)
+	subject      func(SubjectID)
+	installation func()
+}
+
+func (observer requestAuditCallbacks) ObserveOrganization(org work.ID)  { observer.organization(org) }
+func (observer requestAuditCallbacks) ObserveSubject(subject SubjectID) { observer.subject(subject) }
+func (observer requestAuditCallbacks) ObserveInstallationAudit()        { observer.installation() }
+
+func WithRequestAuditObserver(ctx context.Context, organization func(work.ID), subject func(SubjectID), installation func()) context.Context {
+	return context.WithValue(ctx, requestAuditObserverKey{}, requestAuditCallbacks{
+		organization: organization, subject: subject, installation: installation,
+	})
+}
+
+func RequestAuditObserverFromContext(ctx context.Context) RequestAuditObserver {
+	observer, _ := ctx.Value(requestAuditObserverKey{}).(RequestAuditObserver)
+	return observer
 }
 
 func ObserveAuditOrganization(ctx context.Context, org work.ID) {
-	if observe, ok := ctx.Value(auditOrganizationKey{}).(func(work.ID)); ok {
-		observe(org)
+	if observer := RequestAuditObserverFromContext(ctx); observer != nil {
+		observer.ObserveOrganization(org)
 	}
 }
 
 func HasRequestAudit(ctx context.Context) bool {
-	return ctx.Value(auditOrganizationKey{}) != nil
+	return RequestAuditObserverFromContext(ctx) != nil
 }

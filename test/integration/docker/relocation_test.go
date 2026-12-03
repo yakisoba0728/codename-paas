@@ -25,7 +25,7 @@ import (
 	"github.com/moby/moby/client"
 )
 
-func testControlPlaneRelocation(t *testing.T, ctx context.Context, nodes [3]node, replicas [2]runtime.ResolvedPlacement, renderer *traefik.Renderer, intent runtime.RouteIntent, path string) runtime.RouteIntent {
+func testControlPlaneRelocation(t *testing.T, ctx context.Context, host *client.Client, sourceName string, nodes [3]node, replicas [2]runtime.ResolvedPlacement, renderer *traefik.Renderer, intent runtime.RouteIntent, path string, allowed []runtime.EdgePeerRange) runtime.RouteIntent {
 	t.Helper()
 	current := replicas[1]
 	before := onlyReplica(t, nodes[1], current, true)
@@ -51,17 +51,11 @@ func testControlPlaneRelocation(t *testing.T, ctx context.Context, nodes [3]node
 		t.Fatalf("stale manual relocation result: %v", err)
 	}
 	assertUnconfirmedRetirementBlocksMove(t, ctx, snapshot, move)
-	var order []work.ActionKind
-	publish := relocationGateway(t, nodes)
-	result, err := move.Execute(ctx, snapshot, func(ctx context.Context, target runtime.TargetRef, action runtime.DockerAction) (runtime.Receipt, error) {
-		order = append(order, action.Kind())
-		return publish(ctx, target, action)
-	})
-	check(t, err)
-	if result.Outcome != runtime.OutcomeObserved || !slices.Equal(order, []work.ActionKind{work.ActionRetireRevision, work.ActionEnsureRevision}) {
-		t.Fatalf("unexpected manual relocation effects: receipt=%+v actions=%v", result, order)
-	}
-	assertRetiredUplink(t, nodes[1], current, relay.Mounts[0].Name)
+	source := snapshot.Assigned[1].HostID
+	snapshot.Members[1].Eligible = false
+	move.Move.ConfirmedLostHost = source
+	move.Approved = must(domainplacement.ResolveRelocation(request, snapshot, move.Move))
+	result := moveWithPausedSource(t, ctx, host, sourceName, nodes, snapshot, move)
 	replacement := onlyReplica(t, nodes[2], current, true)
 	if replacement.RevisionID != before.RevisionID || replacement.ImageDigest != before.ImageDigest || !replacement.Uplink.IsValid() {
 		t.Fatalf("manual relocation did not retain the approved revision: %+v", replacement)
@@ -69,7 +63,7 @@ func testControlPlaneRelocation(t *testing.T, ctx context.Context, nodes [3]node
 	intent.Resource.Generation++
 	intent.Resource.Fence++
 	intent.Backends[1] = runtime.ApprovedEndpoint{Host: replacement.Uplink.Addr().String(), Port: replacement.Uplink.Port()}
-	signed := signedEdgeRoute(t, ctx, nodes[0].target, intent)
+	signed := signedEdgeRoute(t, ctx, nodes[0].target, intent, allowed)
 	receipt := must(renderer.ApplySigned(ctx, signed))
 	if receipt.PublicReadyAt.IsZero() {
 		t.Fatal("approved relocation was not ready through the signed edge route")
@@ -83,8 +77,31 @@ func testControlPlaneRelocation(t *testing.T, ctx context.Context, nodes [3]node
 	oldEndpoint := net.JoinHostPort(before.Uplink.Addr().String(), strconv.Itoa(int(before.Uplink.Port())))
 	waitEdgeMembership(t, ctx, path, oldEndpoint, false, 15*time.Second)
 	waitEdgeMembership(t, ctx, path, replacement.Uplink.String(), true, 30*time.Second)
-	t.Log("operator-selected move retired slot 2, applied the same OCI digest on node 3, and switched the signed edge route")
+	must(host.ContainerUnpause(ctx, sourceName, client.ContainerUnpauseOptions{}))
+	must(move.RetireReturned(ctx, result, relocationGateway(t, nodes)))
+	assertRetiredUplink(t, nodes[1], current, relay.Mounts[0].Name)
+	waitEdgeMembership(t, ctx, path, oldEndpoint, false, 15*time.Second)
+	t.Log("operator-confirmed source loss allowed fenced replacement while the old node was paused; the returned source was retired")
 	return intent
+}
+
+func moveWithPausedSource(t *testing.T, ctx context.Context, host *client.Client, name string, nodes [3]node, snapshot domainplacement.Snapshot, move rollout.DockerRelocation) runtime.Receipt {
+	t.Helper()
+	must(host.ContainerPause(ctx, name, client.ContainerPauseOptions{}))
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, _ = host.ContainerUnpause(cleanup, name, client.ContainerUnpauseOptions{})
+	})
+	publish := relocationGateway(t, nodes)
+	result, err := move.Execute(ctx, snapshot, func(ctx context.Context, target runtime.TargetRef, action runtime.DockerAction) (runtime.Receipt, error) {
+		if target != nodes[2].target || action.Kind() != work.ActionEnsureRevision {
+			t.Fatal("work was sent to the paused source")
+		}
+		return publish(ctx, target, action)
+	})
+	check(t, err)
+	return result
 }
 
 func relocationSnapshot(t *testing.T, nodes [3]node) domainplacement.Snapshot {

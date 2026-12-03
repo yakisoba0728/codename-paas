@@ -2,6 +2,7 @@ package agentwire
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"math"
 	"slices"
 	"time"
@@ -42,10 +43,23 @@ func InventoryInboxFrame(serial, report []byte) ([]byte, error) {
 	return append(frame, report...), nil
 }
 
-// InventoryRejectionFrame leaves the rejected report out of the inbox while allowing the worker to audit it.
-func InventoryRejectionFrame() []byte {
-	return []byte{0, 0}
+// InventoryRejectionFrame carries authenticated gateway metadata without the rejected report.
+func InventoryRejectionFrame(rejection runtime.InventoryRejection) []byte {
+	frame := []byte{0, 0, byte(rejection.Reason)}
+	return append(frame, rejection.Agent[:]...)
 }
+
+func ReadInventoryRejectionFrame(frame []byte) (runtime.InventoryRejection, bool) {
+	var rejection runtime.InventoryRejection
+	if len(frame) != len(rejection.Agent)+3 || frame[0] != 0 || frame[1] != 0 {
+		return rejection, false
+	}
+	rejection.Agent = work.ID(frame[3:])
+	rejection.Reason = runtime.InventoryRejectionReason(frame[2])
+	return rejection, rejection.Agent != (work.ID{}) && rejection.Reason.String() != ""
+}
+
+var ErrInventoryTime = errors.New("inventory observation outside freshness window")
 
 func ReadInventoryInboxFrame(frame []byte) (serial, report []byte, inventory bool) {
 	if len(frame) == 0 || frame[0] != 0 {
@@ -99,9 +113,11 @@ func ParseInventory(report *Observation, now time.Time) (runtime.KubernetesInven
 	target, a := work.ParseID(snapshot.TargetId)
 	agentID, b := work.ParseID(proof.AgentId)
 	at := report.ObservedAt.AsTime()
-	if a != nil || b != nil || target == (work.ID{}) || agentID == (work.ID{}) ||
-		at.After(now.Add(10*time.Second)) || now.Sub(at) > runtime.KubernetesInventoryMaxAge {
+	if a != nil || b != nil || target == (work.ID{}) || agentID == (work.ID{}) {
 		return result, ErrFrame
+	}
+	if at.After(now.Add(10*time.Second)) || now.Sub(at) > runtime.KubernetesInventoryMaxAge {
+		return result, ErrInventoryTime
 	}
 	result = runtime.KubernetesInventory{Target: target, Agent: agentID, ObservedAt: at, Enrollment: int64(snapshot.EnrollmentGeneration),
 		Trust: int64(snapshot.TrustGeneration), Generation: int64(report.Sequence), Nodes: make([]runtime.KubernetesNode, 0, len(snapshot.Nodes))}
@@ -112,9 +128,6 @@ func ParseInventory(report *Observation, now time.Time) (runtime.KubernetesInven
 			return runtime.KubernetesInventory{}, ErrFrame
 		}
 		names[name] = true
-		if len(row.GetLabels()) > inventoryMaxLabels {
-			continue
-		}
 		node, err := parseInventoryNode(row)
 		if err != nil {
 			return runtime.KubernetesInventory{}, ErrFrame
@@ -130,6 +143,9 @@ func parseInventoryNode(row *agent.KubernetesNode) (runtime.KubernetesNode, erro
 	}
 	if name, err := validate.DNSName(row.Name); err != nil || name != row.Name {
 		return runtime.KubernetesNode{}, ErrFrame
+	}
+	if len(row.Labels) > inventoryMaxLabels {
+		return runtime.KubernetesNode{Name: row.Name, InventoryLimited: true}, nil
 	}
 	labels, ok := parseInventoryLabels(row.Labels)
 	if !ok {

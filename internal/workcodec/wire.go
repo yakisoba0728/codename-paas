@@ -3,24 +3,25 @@ package workcodec
 import (
 	"crypto/sha256"
 	"errors"
-	"google.golang.org/protobuf/types/known/timestamppb"
 	"time"
 
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type (
-	ProtocolProblem    = agentv1.ProtocolProblem
-	Message            = proto.Message
-	Hello              = agentv1.Hello
-	HelloResult        = agentv1.HelloResult
-	CheckpointProof    = agentv1.CheckpointProof
-	JournalProof       = agentv1.JournalProof
-	HistoryRegression  = agentv1.HistoryRegression
-	ReportProof        = agentv1.ReportProof
-	SessionLease       = agentv1.SessionLease
-	SignedEnvelope     = agentv1.SignedEnvelope
+	ProtocolProblem   = agentv1.ProtocolProblem
+	Message           = proto.Message
+	Hello             = agentv1.Hello
+	HelloResult       = agentv1.HelloResult
+	CheckpointProof   = agentv1.CheckpointProof
+	JournalProof      = agentv1.JournalProof
+	HistoryRegression = agentv1.HistoryRegression
+	ReportProof       = agentv1.ReportProof
+	SessionLease      = agentv1.SessionLease
+	SignedEnvelope    = agentv1.SignedEnvelope
+
 	Receipt            = agentv1.WorkReceipt
 	ReceiptAck         = agentv1.ReceiptAck
 	Watermark          = agentv1.ResourceWatermark

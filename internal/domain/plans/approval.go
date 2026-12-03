@@ -158,7 +158,11 @@ func (s *Service) checkApprovalItem(ctx context.Context, tx ports.TenantTx, rows
 		return errcode.AUTH002
 	}
 	if metadata.SubjectKind == model.SubjectHuman {
-		return errcode.APPROVAL001
+		if plan.Action != "planResolveHeldOperation" {
+			return errcode.APPROVAL001
+		}
+		// The applicant's scope and MFA are rechecked at apply using their own session.
+		return nil
 	}
 	if deny {
 		return nil

@@ -31,10 +31,7 @@ func TestCriticalAdvisoryStaleWork(t *testing.T) {
 			reseal(t, w)
 		}},
 		{"GHSA-87rx-r765-9c93", func(_ *testing.T, cp *workcodec.HelloResult, _ *workcodec.SignedEnvelope) { cp.PolicyGeneration++ }},
-		{"GHSA-9f4v-6m79-92m8", func(t *testing.T, _ *workcodec.HelloResult, w *workcodec.SignedEnvelope) {
-			w.ResourceGeneration = 0
-			reseal(t, w)
-		}},
+		// GHSA-9f4v-6m79-92m8 runs against the SQLite journal in internal/agent/bootstrap.
 		{"GHSA-2jv8-39rp-cqqr", func(t *testing.T, _ *workcodec.HelloResult, w *workcodec.SignedEnvelope) {
 			w.AgentId = other
 			reseal(t, w)

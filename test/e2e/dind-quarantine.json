@@ -1,0 +1,64 @@
+{
+  "profile": "dind",
+  "owner": "IR-6 C / r6/c-perf",
+  "opened_at": "2026-12-03T09:10:38+00:00",
+  "expires_at": "2026-12-10T09:10:38+00:00",
+  "automatic_extension": false,
+  "classification": "assertion_failed_cause_unconfirmed",
+  "first_failure": {
+    "candidate_sha": "11dde0360db3083467672ac9a323a596bd09e256",
+    "started_at": "2026-12-03T09:02:44.098444+00:00",
+    "dirty": false,
+    "max_load_1m": 31.66,
+    "status": "failed",
+    "qr": {
+      "QR-04": "failed",
+      "QR-05": "unmeasured"
+    },
+    "requests": 2131,
+    "errors": [
+      {
+        "started": "2026-12-03T18:03:10.480691327+09:00",
+        "finished": "2026-12-03T18:03:12.481106378+09:00",
+        "status": 0,
+        "error": "Get \"http://127.0.0.1:38359\": context deadline exceeded"
+      },
+      {
+        "started": "2026-12-03T18:03:10.530724963+09:00",
+        "finished": "2026-12-03T18:03:12.530919773+09:00",
+        "status": 0,
+        "error": "Get \"http://127.0.0.1:38359\": context deadline exceeded"
+      },
+      {
+        "started": "2026-12-03T18:03:10.58067391+09:00",
+        "finished": "2026-12-03T18:03:12.581013922+09:00",
+        "status": 0,
+        "error": "Get \"http://127.0.0.1:38359\": context deadline exceeded"
+      },
+      {
+        "started": "2026-12-03T18:03:10.631112249+09:00",
+        "finished": "2026-12-03T18:03:12.631264781+09:00",
+        "status": 0,
+        "error": "Get \"http://127.0.0.1:38359\": context deadline exceeded"
+      },
+      {
+        "started": "2026-12-03T18:03:10.68139415+09:00",
+        "finished": "2026-12-03T18:03:12.681523259+09:00",
+        "status": 0,
+        "error": "Get \"http://127.0.0.1:38359\": context deadline exceeded"
+      },
+      {
+        "started": "2026-12-03T18:03:10.730804405+09:00",
+        "finished": "2026-12-03T18:03:12.731451888+09:00",
+        "status": 0,
+        "error": "Get \"http://127.0.0.1:38359\": context deadline exceeded"
+      }
+    ],
+    "evidence": "dist/ir6c-reverify/11dde036/perf-dind-8cnfxdpx/performance.json",
+    "log_sha256": "a0a3d76f3db62ea3824a6032c493d388c5dc003380336bd6e515d0f95ca858d3"
+  },
+  "reproduction": "CODENAME_DIND_COMPARE_EXEC=1 make test-perf-dind",
+  "nightly": "make nightly-perf-dind",
+  "alternate_observation": "Traefik 랩 20 RPS 10회와 DinD 상주 릴레이의 에지·백엔드 타이밍을 별도로 관측한다.",
+  "reason": "최초 2세대 전환의 시간 초과 6건에는 Docker exec 단계와 백엔드 HTTP의 구분 자료가 없어 원인을 단정할 수 없다."
+}

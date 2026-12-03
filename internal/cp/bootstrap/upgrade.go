@@ -17,14 +17,14 @@ import (
 	local "github.com/codename-dev/codename/internal/cp/local/upgrade"
 	"github.com/codename-dev/codename/internal/platform/update"
 	"github.com/codename-dev/codename/internal/platform/work"
-	"github.com/codename-dev/codename/internal/transport/release"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
-const upgradeUsage = "usage: codename-server upgrade [--auto | --revert | --check [--sha256 DIGEST]]"
+const upgradeUsage = "usage: codename-server upgrade [--auto | --revert | --check [--sha256 DIGEST] | --reset-floor]"
 
 type upgradeArgs struct {
-	auto, revert, check bool
-	digest              string
+	auto, revert, check, resetFloor bool
+	digest                          string
 }
 
 func runUpgrade(ctx context.Context, args []string, output io.Writer) int {
@@ -52,10 +52,11 @@ func parseUpgrade(args []string) (upgradeArgs, error) {
 	flags.BoolVar(&options.revert, "revert", false, "reinstall the prior compatible release")
 	flags.BoolVar(&options.check, "check", false, "verify and report the available release")
 	flags.StringVar(&options.digest, "sha256", "", "expected binary digest for release verification")
+	flags.BoolVar(&options.resetFloor, "reset-floor", false, "forget the last verified release floor")
 	if err := flags.Parse(args); err != nil {
 		return upgradeArgs{}, err
 	}
-	if flags.NArg() != 0 || (options.auto && (options.revert || options.check)) ||
+	if flags.NArg() != 0 || (options.auto && (options.revert || options.check)) || (options.resetFloor && flags.NFlag() != 1) ||
 		(options.revert && options.check) || (!options.check && options.digest != "") {
 		return upgradeArgs{}, update.ErrPolicy
 	}
@@ -72,6 +73,9 @@ func applyHostUpgrade(ctx context.Context, options upgradeArgs) (result error) {
 		return err
 	}
 	defer unlock()
+	if options.resetFloor {
+		return update.ResetFloor(local.StatePath)
+	}
 	if options.check && options.digest == "" {
 		defer func() {
 			if result != nil {
@@ -80,11 +84,11 @@ func applyHostUpgrade(ctx context.Context, options upgradeArgs) (result error) {
 		}()
 	}
 	cfg.Repository.StateDir, cfg.Repository.Component = local.StatePath, update.Server
-	fetch, err := release.New(cfg.Repository.Repository)
+	fetch, err := egress.Downloads(egress.New(), cfg.Repository.Repository)
 	if err != nil {
 		return err
 	}
-	repo, err := update.NewRepository(cfg.Repository, fetch.GetRelease)
+	repo, err := update.NewRepository(cfg.Repository, fetch)
 	if err != nil {
 		return err
 	}
@@ -129,37 +133,16 @@ func runHostTransition(ctx context.Context, cfg local.Config, repo update.Reposi
 		return err
 	}
 	defer store.Close()
-	run := local.Coordinator{Fence: upgradeFence{store, installation}, Now: time.Now, AutoEnabled: cfg.Auto}
+	run := local.Coordinator{
+		Host: local.NewSystemHost(cfg), Fence: local.DatabaseFence{Store: store, Installation: installation},
+		Now: time.Now, AutoEnabled: cfg.Auto,
+	}
 	view, err := repo.Open(ctx)
 	if err != nil {
 		return run.Reject(ctx, "", "verification", err)
 	}
-	host, err := local.NewSystemHost(cfg)
-	if err != nil {
-		return run.Reject(ctx, view.Latest().Version, "preflight", err)
-	}
-	run.Host = host
 	if revert {
 		return run.Revert(ctx, view)
 	}
 	return run.Apply(ctx, view, auto)
-}
-
-type upgradeFence struct {
-	store        *postgres.Store
-	installation work.ID
-}
-
-func (f upgradeFence) Locked(ctx context.Context) (bool, error) {
-	return f.store.UpgradeLocked(ctx, f.installation)
-}
-func (f upgradeFence) Begin(ctx context.Context, a local.Audit, resume bool) error {
-	return f.store.SetUpgradeFence(ctx, f.installation, a.ID, a.Action, a.Version, a.Stage, resume, true, true)
-}
-func (f upgradeFence) Finish(ctx context.Context, a local.Audit, locked bool) error {
-	return f.store.SetUpgradeFence(ctx, f.installation, a.ID, a.Action, a.Version, a.Stage, true, locked, false)
-}
-
-func (f upgradeFence) Reject(ctx context.Context, a local.Audit) error {
-	return f.store.RecordUpgradeRejection(ctx, f.installation, a.ID, a.Action, a.Version, a.Stage)
 }

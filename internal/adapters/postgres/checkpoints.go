@@ -94,23 +94,30 @@ func (store *Store) SaveCheckpointLocation(ctx context.Context, installation wor
 		return recovery.ErrCheckpoint
 	}
 	return store.checkpointTx(ctx, installation, pgx.ReadWrite, func(tx pgx.Tx) error {
-		result, err := tx.Exec(ctx, `INSERT INTO recovery_checkpoint_destinations
-			(installation_id, org_id, endpoint, bucket, verified_at, credential_generation)
-			SELECT $1,$2,$3,$4,$5,$6 WHERE $7::bigint=0 OR EXISTS (
-				SELECT FROM recovery_checkpoint_destinations WHERE installation_id=$1 AND credential_generation=$7)
-			ON CONFLICT (installation_id) DO UPDATE SET org_id=excluded.org_id, endpoint=excluded.endpoint,
-				bucket=excluded.bucket, verified_at=excluded.verified_at, credential_generation=excluded.credential_generation
-			WHERE recovery_checkpoint_destinations.credential_generation=$7`,
-			postgresID(installation), postgresID(location.Organization), location.Endpoint, location.Bucket, location.VerifiedAt,
-			location.CredentialGeneration, previous)
-		if err != nil {
-			return databaseError("could not save checkpoint destination", err)
-		}
-		if result.RowsAffected() != 1 {
-			return recovery.ErrCheckpoint
+		if err := writeCheckpointLocation(ctx, tx, installation, location, previous); err != nil {
+			return err
 		}
 		return writeCheckpointAudit(ctx, tx, installation, "checkpoint-destination-set", map[string]any{"fingerprint": fingerprint})
 	})
+}
+
+func writeCheckpointLocation(ctx context.Context, tx pgx.Tx, installation work.ID, location recovery.CheckpointLocation, previous uint64) error {
+	result, err := tx.Exec(ctx, `INSERT INTO recovery_checkpoint_destinations
+		(installation_id, org_id, endpoint, bucket, verified_at, credential_generation)
+		SELECT $1,$2,$3,$4,$5,$6 WHERE $7::bigint=0 OR EXISTS (
+			SELECT FROM recovery_checkpoint_destinations WHERE installation_id=$1 AND credential_generation=$7)
+		ON CONFLICT (installation_id) DO UPDATE SET org_id=excluded.org_id, endpoint=excluded.endpoint,
+			bucket=excluded.bucket, verified_at=excluded.verified_at, credential_generation=excluded.credential_generation
+		WHERE recovery_checkpoint_destinations.credential_generation=$7`,
+		postgresID(installation), postgresID(location.Organization), location.Endpoint, location.Bucket, location.VerifiedAt,
+		location.CredentialGeneration, previous)
+	if err != nil {
+		return databaseError("could not save checkpoint destination", err)
+	}
+	if result.RowsAffected() != 1 {
+		return recovery.ErrCheckpoint
+	}
+	return nil
 }
 
 func (store *Store) ReadCheckpointHead(ctx context.Context, installation work.ID) (recovery.Head, error) {
@@ -180,12 +187,20 @@ func (store *Store) checkpointTx(ctx context.Context, installation work.ID, mode
 		(store.installation != (work.ID{}) && store.installation != installation) {
 		return recovery.ErrCheckpoint
 	}
-	return store.inTx(ctx, pgx.TxOptions{AccessMode: mode}, func(tx pgx.Tx) error {
+	bound := func(tx pgx.Tx) error {
 		if err := sqlgen.New(tx).BindInstallation(ctx, postgresID(installation)); err != nil {
 			return databaseError("could not bind checkpoint installation", err)
 		}
 		return run(tx)
-	})
+	}
+	options := pgx.TxOptions{AccessMode: mode}
+	if session, ok := ctx.Value(checkpointLockContextKey{}).(checkpointSession); ok {
+		if session.store != store || session.installation != installation {
+			return recovery.ErrCheckpoint
+		}
+		return session.transaction(ctx, options, bound)
+	}
+	return store.inTx(ctx, options, bound)
 }
 
 func writeCheckpointAudit(ctx context.Context, tx pgx.Tx, installation work.ID, action string, fields map[string]any) error {

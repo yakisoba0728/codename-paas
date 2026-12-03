@@ -36,9 +36,10 @@ type exposure struct {
 }
 
 type Routers struct {
-	management http.Handler
-	unix       http.Handler
-	webhook    http.Handler
+	management              http.Handler
+	unix                    http.Handler
+	webhook                 http.Handler
+	authenticationSummaries *authenticationSummaries
 }
 
 func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error) {
@@ -67,6 +68,10 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 	}
 	service := newStrictServer(config, deps, operations)
 	listeners := &Routers{}
+	if deps.RequestAudit != nil {
+		service.authenticationSummaries = newAuthenticationSummaries(deps.RequestAudit)
+		listeners.authenticationSummaries = service.authenticationSummaries
+	}
 	listeners.management, err = register(service, management, origin, operations)
 	if err != nil {
 		return nil, err
@@ -276,7 +281,7 @@ func (s *strictServer) boundary(origin middleware.Origin, op operation, next htt
 		if s.deps.RequestAudit != nil {
 			audit := s.newRequestAudit(op, r)
 			peer, _ := requestPeer(r)
-			ctx = ports.WithAuditOrganization(ctx, audit.observeOrganization)
+			ctx = ports.WithRequestAuditObserver(ctx, audit.ObserveOrganization, audit.ObserveSubject, audit.ObserveInstallationAudit)
 			ctx = context.WithValue(ctx, peerAddressKey{}, peer)
 			ctx = context.WithValue(ctx, requestAuditKey{}, audit)
 			w = &auditResponseWriter{ResponseWriter: w, ctx: ctx, audit: audit}

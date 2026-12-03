@@ -52,6 +52,7 @@ var (
 
 // Each management operation has an explicit expectation for its fixture request.
 var exposedExpectations = map[string][]string{
+	"E-REQ-001": {"releaseAgentQuarantine"},
 	"ok": {"exportSpec", "getAccess", "getAgent", "getApp", "getAppLogs", "getApproval", "getArtifact", "getChangePlan",
 		"getCluster", "getEnv", "getOperation", "getOrg", "getPlacementGroup", "getProject", "getRegistry", "getRevision",
 		"getServer", "getSession", "getTarget", "listAgent", "listApp", "listApproval", "listArtifact", "listAssignment",
@@ -66,7 +67,8 @@ var exposedExpectations = map[string][]string{
 		"planImportBundle", "planNotificationSet", "planNotificationTest", "planOperationCancel", "planPlacementGroupSet",
 		"planProjectCreate", "planProviderAccountConnect", "planRegistrySet", "planReleaseRollback",
 		"planResolveHeldOperation", "planSecretBind", "planSecretRevoke", "planServerAdd", "planServerEdit",
-		"planServerRemove", "planSourceConnect", "planSpecApply", "validateSpec"},
+		"planServerRemove", "planSourceConnect", "planSpecApply", "validateSpec", "planRouteSet", "planRouteDelete",
+		"planTunnelConnect", "planTunnelRotate", "planTunnelDelete"},
 	"E-RES-001": {"getAssignment", "getBackup", "getBackupDestination", "getBackupPolicy", "getBuildPool",
 		"getEnrollment", "getNotification", "getSecret", "getSource", "getTunnel", "getVolumeClaim", "verifyBackupDestination"},
 }
@@ -88,7 +90,7 @@ var readExpectations = map[string][]string{
 // IR6-B-01: REST, CLI and MCP return the same result, problem fields, audit and effect counts and event IDs on
 // the real API process.
 func TestSurfaceParity(t *testing.T) {
-	ctx, dsn := testkit.Postgres(t)
+	ctx, dsn := testkit.PostgresWithTimeout(t, 12*time.Minute)
 	admin := connect(t, ctx, dsn)
 	root, err := filepath.Abs("../../..")
 	require(t, err)
@@ -374,6 +376,11 @@ type answer struct {
 // by the first surface and returned to the second from its idempotency record.
 func compareRow(t *testing.T, id, want string, replayed bool, answers ...answer) {
 	t.Helper()
+	if id == "verifyCluster" {
+		for _, a := range answers {
+			compareClusterClock(t, a.outcome)
+		}
+	}
 	first := answers[0]
 	if first.outcome.code() != want {
 		t.Errorf("%s: 기대 %s, %s %s", id, want, first.surface, first.outcome)
@@ -398,10 +405,38 @@ func compareRow(t *testing.T, id, want string, replayed bool, answers ...answer)
 		} else if a.effect != first.effect || a.effect.Plans != 0 || a.effect.Operations != 0 {
 			t.Errorf("%s: 감사·효과 %s %+v, %s %+v", id, first.surface, first.effect, a.surface, a.effect)
 		}
+		if id == "getChangePlan" && a.outcome.OK && a.effect.Audits != 1 {
+			t.Errorf("%s: %s 계획 조회 감사 %d건, 예상 1건", id, a.surface, a.effect.Audits)
+		}
 		if a.outcome.OK && a.status != -1 && a.status != wantHTTP {
 			t.Errorf("%s: %s HTTP %d, 예상 %d", id, a.surface, a.status, wantHTTP)
 		}
 	}
+}
+
+// Each cluster verification performs a live check and returns its own observation time.
+func compareClusterClock(t *testing.T, result outcome) {
+	t.Helper()
+	if !result.OK {
+		return
+	}
+	body, _ := result.Body.(map[string]any)
+	checked, _ := body["checkedAt"].(string)
+	stamp, err := time.Parse(time.RFC3339Nano, checked)
+	require(t, err)
+	if stamp.IsZero() {
+		t.Fatal("클러스터 검증 시각이 비어 있음")
+	}
+	conditions, _ := body["conditions"].([]any)
+	if len(conditions) != 1 {
+		t.Fatalf("클러스터 검증 조건이 하나가 아님: %v", conditions)
+	}
+	condition, _ := conditions[0].(map[string]any)
+	if condition["lastTransitionTime"] != checked {
+		t.Fatalf("클러스터 검증 시각 불일치: %v, %s", condition["lastTransitionTime"], checked)
+	}
+	delete(body, "checkedAt")
+	delete(condition, "lastTransitionTime")
 }
 
 func hasItems(body any) bool {
@@ -502,8 +537,9 @@ func (s *apiFixture) cliOptions(token string, stdin *strings.Reader, stdout, std
 // operation behind (exposedExpectations). Successful writes are covered by PlanReplayAndEventIDs.
 func (s *surfaces) exposedOperations(t *testing.T) {
 	// Human commands combine HTTP calls or need a separate proof and request file.
-	special := strings.Fields("applyChangePlan streamOperation approveApproval approveApprovalBatch approveEnrollment createToken denyApproval enableAI finishLogin finishStepUp logout reauthenticate revokeToken startLogin startStepUp")
+	special := strings.Fields("applyChangePlan streamOperation approveApproval approveApprovalBatch approveEnrollment createToken denyApproval enableAI issueTailnetJoin finishLogin finishStepUp logout reauthenticate revokeToken startLogin startStepUp")
 	expected := expectedCodes(exposedExpectations)
+	until := time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)
 	observed := map[string]string{}
 	for _, id := range s.exposed {
 		op, known := s.ops[id]
@@ -516,6 +552,11 @@ func (s *surfaces) exposedOperations(t *testing.T) {
 		}
 		key := "parity-" + strings.ToLower(rand.Text())
 		body, stdin, extra := "{}", "{}", []string(nil)
+		if id == "listAudit" {
+			// Freeze the result before either surface records its own audit.
+			op.Path += "?until=" + until + "&pageSize=100&action=createToken"
+			extra = []string{"--until", until, "--page-size", "100", "--action", "createToken"}
+		}
 		if id == "planSecretSet" {
 			// The CLI takes the key from argv and the raw value from stdin, so both surfaces get one valid request.
 			body = `{"key":"PARITY_SECRET","value":"synthetic-parity","purpose":"runtime","baseGeneration":0}`
@@ -691,8 +732,8 @@ func (s *surfaces) readTools(t *testing.T) {
 		args, extra := s.toolArguments(t, op, body), []string(nil)
 		if id == "listAudit" {
 			// Reads are audited, so a fixed upper bound keeps each surface from seeing the previous surface's read.
-			op.Path += "?until=" + until + "&pageSize=100"
-			args["until"], args["pageSize"], extra = until, 100, []string{"--until", until, "--page-size", "100"}
+			op.Path += "?until=" + until + "&pageSize=100&action=createToken"
+			args["until"], args["pageSize"], args["action"], extra = until, 100, "createToken", []string{"--until", until, "--page-size", "100", "--action", "createToken"}
 		}
 		if len(observed) == 35 {
 			token = s.newReader(t, allToolsets)
@@ -770,8 +811,15 @@ func (s *surfaces) planReplay(t *testing.T) {
 	if exit != 0 || json.Unmarshal(stdout.Bytes(), &again) != nil || again.Metadata.Uid != applied.Metadata.Uid {
 		t.Fatalf("적용 재전송 작업 ID: exit %d, %s %s", exit, stdout.String(), stderr.String())
 	}
-	if first, repeated := middle.minus(before), s.effects(t).minus(middle); first != (effects{Audits: 1, Operations: 1}) || repeated != (effects{Audits: 1}) {
+	// The CLI also audits the plan read that precedes apply.
+	if first, repeated := middle.minus(before), s.effects(t).minus(middle); first != (effects{Audits: 1, Operations: 1}) || repeated != (effects{Audits: 2}) {
 		t.Errorf("적용 최초 및 재전송 감사·효과 %+v, %+v", first, repeated)
+	}
+	var appliedAudits int
+	require(t, s.admin.QueryRow(s.ctx, `SELECT count(*) FROM codename.audit_events
+WHERE org_id=$1 AND action='applyChangePlan' AND operation_id=$2`, s.orgID(), applied.Metadata.Uid).Scan(&appliedAudits))
+	if appliedAudits != 2 {
+		t.Errorf("적용 작업 %s 감사 %d건, 예상 2건", applied.Metadata.Uid, appliedAudits)
 	}
 	s.ids["operationId"] = applied.Metadata.Uid.String()
 	session := s.mcp(t, s.reader, nil)

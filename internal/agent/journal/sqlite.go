@@ -552,6 +552,9 @@ func storeApplied(ctx context.Context, tx *sql.Tx, envelope *workcodec.SignedEnv
 	input := envelope.GetInput()
 	switch {
 	case input.GetEnsureRevision() != nil:
+		if input.GetEnsureRevision().GetKubernetesStage() == workcodec.KubernetesPrepare {
+			return nil
+		}
 		revision := input.GetEnsureRevision().GetRevisionId()
 		if _, err := work.ParseID(revision); err != nil {
 			return workcodec.ErrJournalDiverged
@@ -573,6 +576,12 @@ ON CONFLICT(id) DO UPDATE SET revision=CASE WHEN revision = ? AND ordinal = ? TH
  generation=excluded.generation, operation=excluded.operation, step=excluded.step, digest=excluded.digest`,
 			envelope.ResourceId, envelope.ResourceGeneration, envelope.OperationId, envelope.Step, envelope.WorkDigest,
 			revision, ordinal, revision, ordinal)
+		return err
+	case input.GetApplyRoute() != nil:
+		_, err := tx.ExecContext(ctx, `
+INSERT INTO applied_resource (id, revision, generation, operation, step, digest) VALUES (?, '', ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET generation=excluded.generation, operation=excluded.operation, step=excluded.step, digest=excluded.digest`,
+			envelope.ResourceId, envelope.ResourceGeneration, envelope.OperationId, envelope.Step, envelope.WorkDigest)
 		return err
 	default:
 		return nil

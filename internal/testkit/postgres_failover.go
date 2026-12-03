@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -187,8 +188,10 @@ func (p *databaseProxy) bridge(ctx context.Context, incoming net.Conn, upstream 
 		delete(p.conns, incoming)
 		p.mu.Unlock()
 	}()
-	dialer := net.Dialer{Timeout: time.Second}
-	outgoing, err := dialer.DialContext(ctx, "tcp", upstream)
+	bounded, cancel := context.WithTimeout(ctx, time.Second)
+	dial := LoopbackDialer(netip.AddrFrom4([4]byte{127, 0, 0, 1}))
+	outgoing, err := dial(bounded, "tcp", upstream)
+	cancel()
 	if err != nil {
 		return
 	}

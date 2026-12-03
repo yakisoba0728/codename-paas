@@ -152,16 +152,6 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 	if !human && plan.Phase == model.PlanAwaitingApproval {
 		approvals = append(approvals, server.ApprovalRequirement{Count: 1, Kind: "person"})
 	}
-	conditions := []server.Condition{}
-	rule, _ := policy.Lookup(plan.Action)
-	if human && rule.RequiresApproval && (plan.Phase == model.PlanReady || plan.Phase == model.PlanAwaitingApproval) {
-		conditions = append(conditions, server.Condition{
-			Type: "ApplyStepUpRequired", Status: "True", Reason: "ActionMFARequired", LastTransitionTime: display.CreatedAt,
-		})
-	}
-	if plan.Phase == model.PlanStale && display.StaleReason != "" {
-		conditions = append(conditions, server.Condition{Type: "Stale", Status: "True", Reason: display.StaleReason, LastTransitionTime: display.StaleAt})
-	}
 	var ownership *server.RouteOwnershipChallenge
 	if display.OwnershipHost != "" && display.OwnershipTXT.Value != "" {
 		ownership = &server.RouteOwnershipChallenge{TxtName: "_codename-verify." + display.OwnershipHost,
@@ -173,11 +163,26 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 		Spec:     server.ChangePlanSpec{SubjectRef: server.SubjectRef{Uid: server.UID(display.Subject), Kind: server.SubjectRefKind(display.SubjectKind)}},
 		Status: &server.ChangePlanStatus{
 			Phase: server.ChangePlanStatusPhase(plan.Phase), Digest: "sha256:" + plan.Digest.String(),
-			BaseGeneration: int(plan.BaseGeneration), ExpiresAt: plan.ExpiresAt, Conditions: conditions,
+			BaseGeneration: int(plan.BaseGeneration), ExpiresAt: plan.ExpiresAt, Conditions: planConditions(plan, display, human),
 			Diff: diff, Impact: server.Impact(display.Impact), Irreversible: plan.Irreversible,
 			OwnershipChallenge: ownership, SubjectName: subjectName, Risk: server.Risk(plan.Risk), RequiredApprovals: approvals, OperationRef: optionalID(work.ID(display.Operation)),
 		},
 	}, nil
+}
+
+func planConditions(plan model.ChangePlan, display ports.PlanPresentation, human bool) []server.Condition {
+	rule, _ := policy.Lookup(plan.Action)
+	if human && rule.RequiresApproval && (plan.Phase == model.PlanReady || plan.Phase == model.PlanAwaitingApproval) {
+		return []server.Condition{{
+			Type: "ApplyStepUpRequired", Status: "True", Reason: "ActionMFARequired", LastTransitionTime: display.CreatedAt,
+		}}
+	}
+	if plan.Phase == model.PlanStale && display.StaleReason != "" {
+		return []server.Condition{{
+			Type: "Stale", Status: "True", Reason: display.StaleReason, LastTransitionTime: display.StaleAt,
+		}}
+	}
+	return []server.Condition{}
 }
 
 func reviewedValue(source, value string) *server.UntrustedBlock {

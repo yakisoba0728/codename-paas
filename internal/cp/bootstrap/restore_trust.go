@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -33,9 +34,9 @@ func isRestoreFenceFlag(value string) bool {
 }
 
 type restoreTrustOptions struct {
-	verb, recoveryKey, nodeCA, workKey string
-	reason, operatorSession            string
-	previousStopped, emergency         bool
+	verb, recoveryKey, nodeCA, workKey      string
+	reason, operatorSession, databaseLogins string
+	previousStopped, emergency              bool
 }
 
 func parseRestoreTrust(args []string) (restoreTrustOptions, error) {
@@ -49,6 +50,7 @@ func parseRestoreTrust(args []string) (restoreTrustOptions, error) {
 		flags.StringVar(&input.nodeCA, "node-ca", "", "new Ed25519 CA certificate PEM file")
 		flags.StringVar(&input.workKey, "work-key", "", "new raw Ed25519 work signing public key file")
 	} else {
+		flags.StringVar(&input.databaseLogins, "db-logins-file", "", "root-owned database login rotation configuration")
 		flags.BoolVar(&input.emergency, "break-glass", false, "revoke restored credentials after unavailable checkpoint evidence")
 		flags.StringVar(&input.reason, "reason", "", "reason for emergency recovery")
 		flags.StringVar(&input.operatorSession, "operator-session-file", "", "root-owned MFA session credential file")
@@ -57,8 +59,8 @@ func parseRestoreTrust(args []string) (restoreTrustOptions, error) {
 		(input.verb == "continue" && (!input.previousStopped || input.nodeCA == "" || input.workKey == "")) {
 		return restoreTrustOptions{}, errUsage
 	}
-	if input.emergency != (input.reason != "" && input.operatorSession != "") ||
-		(!input.emergency && (input.reason != "" || input.operatorSession != "")) {
+	if input.emergency != (input.reason != "" && input.operatorSession != "" && input.databaseLogins != "") ||
+		(!input.emergency && (input.reason != "" || input.operatorSession != "" || input.databaseLogins != "")) {
 		return restoreTrustOptions{}, errUsage
 	}
 	return input, nil
@@ -80,7 +82,7 @@ func runRestoreTrustCommand(ctx context.Context, args []string, output io.Writer
 			return recovery.ErrRestore
 		}
 		if input.emergency {
-			return runRestoreEmergency(ctx, service, install, input, key, output)
+			return runRestoreEmergency(ctx, install, input, key, output)
 		}
 		if err := input.apply(ctx, service, install, key); err != nil {
 			return err
@@ -116,27 +118,52 @@ func (input restoreTrustOptions) apply(ctx context.Context, service *postgres.Re
 		}})
 }
 
-func runRestoreEmergency(ctx context.Context, store *postgres.RecoveryStore, installation work.ID,
+func runRestoreEmergency(ctx context.Context, installation work.ID,
 	options restoreTrustOptions, key *signing.Ed25519, output io.Writer) error {
 	operator, err := authenticateEmergencyOperator(ctx, installation, options.operatorSession)
 	if err != nil {
 		return err
 	}
-	public := key.PublicKey()
-	report, err := store.BreakGlass(ctx, installation, postgres.RecoveryEmergency{
-		Session: operator, Key: public[:], Sign: key.Sign, Reason: options.reason,
-	})
+	files, err := prepareRecoveryDatabaseFiles(options.databaseLogins)
 	if err != nil {
 		return err
 	}
-	status, err := store.Status(ctx, installation)
+	dsn, err := readAPISecret(os.Getenv("CODENAME_RECOVERY_DATABASE_DSN_FILE"), 4096)
+	if err != nil || !postgres.SameRestoreDatabase(files.admin, strings.TrimSpace(string(dsn))) {
+		clear(dsn)
+		_ = os.RemoveAll(files.directory)
+		return errRecoveryDatabaseFiles
+	}
+	clear(dsn)
+	public := key.PublicKey()
+	report, err := postgres.BreakGlassAndRotate(ctx, files.admin, installation, postgres.RecoveryEmergency{
+		Session: operator, Key: public[:], Sign: key.Sign, Reason: options.reason,
+	}, files.logins)
 	if err != nil {
-		return err
+		return fmt.Errorf("database credentials at %s: %w", files.directory, err)
+	}
+	status, err := rotatedRecoveryStatus(ctx, installation, files)
+	if err != nil {
+		return fmt.Errorf("database credentials at %s: %w", files.directory, err)
 	}
 	return json.NewEncoder(output).Encode(struct {
-		Status   recovery.Status          `json:"status"`
-		Affected postgres.EmergencyReport `json:"affected"`
-	}{status, report})
+		Status              recovery.Status          `json:"status"`
+		Affected            postgres.EmergencyReport `json:"affected"`
+		DatabaseCredentials string                   `json:"databaseCredentials"`
+	}{status, report, files.directory})
+}
+
+func rotatedRecoveryStatus(ctx context.Context, installation work.ID, files recoveryDatabaseFiles) (recovery.Status, error) {
+	store, err := postgres.Open(ctx, files.recoveryDSN, postgres.Recovery, 1)
+	if err != nil {
+		return recovery.Status{}, err
+	}
+	defer store.Close()
+	service, err := postgres.NewLocalRecoveryStore(store)
+	if err != nil {
+		return recovery.Status{}, err
+	}
+	return service.Status(ctx, installation)
 }
 
 func authenticateEmergencyOperator(ctx context.Context, installation work.ID, path string) (ports.HumanSession, error) {

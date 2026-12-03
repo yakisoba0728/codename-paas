@@ -7,8 +7,7 @@ WHERE r.org_id = $1 AND r.id = $2 AND o.installation_id = $3;
 -- name: ListRegistryCollectionCandidates :many
 SELECT a.digest::bytea AS digest
 FROM artifact_submissions a
-LEFT JOIN registry_collection_claims c ON (c.org_id, c.registry_id, c.digest) = (a.org_id, a.registry_id, a.digest)
-WHERE a.org_id = $1 AND a.registry_id = $2 AND c.deleted_at IS NULL
+WHERE a.org_id = $1 AND a.registry_id = $2
 GROUP BY a.digest
 HAVING bool_and(a.created_at <= now() - interval '24 hours'
     AND (a.protected_until IS NULL OR a.protected_until <= now()))
@@ -37,12 +36,13 @@ SELECT
 
 -- name: ClaimRegistryCollection :exec
 INSERT INTO registry_collection_claims (org_id, registry_id, digest) VALUES ($1, $2, sqlc.arg(digest)::bytea)
-ON CONFLICT DO NOTHING;
+ON CONFLICT (org_id, registry_id, digest) DO UPDATE SET claimed_at = clock_timestamp(), deleted_at = NULL
+WHERE registry_collection_claims.deleted_at IS NOT NULL;
 
 -- name: CompleteRegistryCollection :execrows
 UPDATE registry_collection_claims SET deleted_at = clock_timestamp()
 WHERE org_id = $1 AND registry_id = $2 AND digest = sqlc.arg(digest)::bytea AND deleted_at IS NULL;
 
--- name: RemoveCollectedArtifacts :exec
+-- name: RemoveCollectedArtifacts :execrows
 DELETE FROM artifact_submissions
 WHERE org_id = $1 AND registry_id = $2 AND digest = sqlc.arg(digest)::bytea;

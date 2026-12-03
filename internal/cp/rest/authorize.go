@@ -129,6 +129,13 @@ func (s *strictServer) authorizePrincipal(ctx context.Context, auth Authorizatio
 	if s.deps.Identity != nil {
 		if edgeOperation(auth.Operation) || specOperation(auth.Operation) || plans.EdgeConfiguration(model.Action(auth.Operation)) || isSupplyOperation(auth.Operation) || isBackupConfiguration(auth.Operation) || isBackupRead(auth.Operation) || isReleasePolicy(auth.Policy) || isPlanPolicy(auth.Policy) || auth.Policy == "inventory:read" || model.FleetPlan(model.Action(auth.Operation)) {
 			ctx, credential, err := s.deps.Identity.authenticateCredential(ctx, auth)
+			switch auth.Operation {
+			case "verifyCluster", "verifyRoute", "verifyProviderAccount":
+				if err == nil && credential.Principal.Kind() == model.SubjectAutomation &&
+					credential.Scope.OrganizationID.String() != auth.OrganizationID {
+					err = errcode.RES001
+				}
+			}
 			return ctx, credential.Principal, hideDenied(err)
 		}
 		ctx, credential, err := s.deps.Identity.authenticateCredential(ctx, auth)

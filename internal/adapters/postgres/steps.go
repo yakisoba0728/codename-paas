@@ -7,6 +7,7 @@ import (
 	"time"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -233,7 +234,11 @@ func (store *Store) acquireStep(ctx context.Context, q *sqlgen.Queries, key port
 	if err != nil {
 		return ports.LeaseFence{}, err
 	}
-	return store.acquireLockedStep(ctx, q, key, step)
+	fence, err := store.acquireLockedStep(ctx, q, key, step)
+	if err != nil || state.Phase != sqlgen.OperationPhaseRetryWait || state.FailureClass.String != model.FailureExecutorUnavailable {
+		return fence, err
+	}
+	return fence, settleStep(ctx, q, key, sqlgen.OperationPhaseQueued, "")
 }
 
 func (store *Store) acquireLockedStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, step sqlgen.LockStepRow) (ports.LeaseFence, error) {
@@ -378,10 +383,13 @@ func settleStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, phase
 	}))
 }
 
-func (store *Store) RecordExecutorWait(ctx context.Context, notice ports.DispatchNotice, delay time.Duration) error {
+const executorWaitLimit = 8
+
+func (store *Store) RecordExecutorWait(ctx context.Context, notice ports.DispatchNotice) (time.Duration, error) {
 	key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID,
 		Step: notice.Step, TrustGeneration: notice.TrustGeneration}
-	return store.inWorkerTx(ctx, key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+	var delay time.Duration
+	err := store.inWorkerTx(ctx, key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
 		current, err := store.lockOperation(ctx, q, key)
 		if err != nil {
 			return err
@@ -389,8 +397,39 @@ func (store *Store) RecordExecutorWait(ctx context.Context, notice ports.Dispatc
 		if runnableOperation(current) != nil {
 			return nil
 		}
-		return recordEdgeExecutionStatus(ctx, q, key, "executor-unavailable", delay)
+		if current.FailureClass.String == model.FailureExecutorUnavailable && current.RetryAt.Valid {
+			if delay = time.Until(current.RetryAt.Time); delay > 0 {
+				return nil
+			}
+			delay = 0
+		}
+		if current.ExecutorWaitCount >= executorWaitLimit {
+			return finishExecutorWait(ctx, q, key)
+		}
+		delay = min(time.Minute<<min(current.ExecutorWaitCount, 4), 15*time.Minute)
+		if err := q.IncrementExecutorWait(ctx, sqlgen.IncrementExecutorWaitParams{
+			OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)),
+		}); err != nil {
+			return databaseError("could not count executor wait", err)
+		}
+		return recordEdgeExecutionStatus(ctx, q, key, model.FailureExecutorUnavailable, delay)
 	})
+	return delay, err
+}
+
+func finishExecutorWait(ctx context.Context, q *sqlgen.Queries, key ports.StepKey) error {
+	org, operation := postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID))
+	inFlight, err := q.ExecutorWaitRouteInFlight(ctx, sqlgen.ExecutorWaitRouteInFlightParams{OrgID: org, OperationID: operation})
+	if err != nil {
+		return databaseError("could not check effects of pending route work", err)
+	}
+	if inFlight {
+		return settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "result-unknown")
+	}
+	if err := q.ClearRouteExecutorWait(ctx, sqlgen.ClearRouteExecutorWaitParams{OrgID: org, OperationID: operation}); err != nil {
+		return databaseError("could not release pending route work", err)
+	}
+	return recordEdgeExecutionStatus(ctx, q, key, model.FailureExecutorUnavailable, 0)
 }
 
 func recordEdgeExecutionStatus(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, class string, delay time.Duration) error {

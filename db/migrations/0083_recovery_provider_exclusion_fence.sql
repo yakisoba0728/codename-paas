@@ -1,24 +1,22 @@
 -- +goose Up
 SET LOCAL search_path = codename, pg_catalog;
 
-GRANT SELECT (org_id, event_type, source, payload) ON domain_events TO codename_recovery;
-GRANT SELECT (org_id, id, secret_id) ON secret_versions TO codename_recovery;
+GRANT SELECT (org_id, plan_id, plan_digest, action, trust_generation, phase) ON operations TO codename_recovery;
+GRANT SELECT (org_id, id, plan_digest, action, trust_generation, typed_input) ON change_plans TO codename_recovery;
 
-CREATE POLICY recovery_material_attempt ON domain_events AS RESTRICTIVE FOR SELECT TO codename_recovery
-    USING (source = 'worker' AND event_type = 'example.codename.provider-material.attempt-started'
-        AND EXISTS (SELECT FROM recovery_targets t WHERE t.org_id = domain_events.org_id
-            AND t.target_kind = 'provider' AND t.target_id::text = domain_events.payload->>'recoveryAccount')
-        AND EXISTS (SELECT FROM recovery_states r WHERE r.stage = 'awaiting-providers'
-            AND r.trust_generation::text = domain_events.payload->>'trustGeneration'));
-
-CREATE POLICY recovery_material_received ON secret_versions AS RESTRICTIVE FOR SELECT TO codename_recovery
-    USING (EXISTS (SELECT FROM domain_events e WHERE e.org_id = secret_versions.org_id
-        AND e.payload->>'secret' = secret_versions.secret_id::text AND e.payload->>'version' = secret_versions.id::text));
+CREATE POLICY recovery_provider_operations ON operations AS RESTRICTIVE FOR SELECT TO codename_recovery
+    USING (action = 'recovery-provider-reissue' AND EXISTS (SELECT FROM recovery_states r
+        WHERE r.stage = 'awaiting-providers' AND r.trust_generation = operations.trust_generation));
+CREATE POLICY recovery_provider_plans ON change_plans AS RESTRICTIVE FOR SELECT TO codename_recovery
+    USING (action = 'recovery-provider-reissue' AND EXISTS (SELECT FROM recovery_states r
+        WHERE r.stage = 'awaiting-providers' AND r.trust_generation = change_plans.trust_generation)
+        AND EXISTS (SELECT FROM recovery_targets t WHERE t.org_id = change_plans.org_id AND t.target_kind = 'provider'
+            AND t.target_id::text = change_plans.typed_input#>>'{providerMaterial,account}'));
 
 -- +goose Down
 SET LOCAL search_path = codename, pg_catalog;
 
-DROP POLICY recovery_material_received ON secret_versions;
-DROP POLICY recovery_material_attempt ON domain_events;
-REVOKE SELECT (org_id, id, secret_id) ON secret_versions FROM codename_recovery;
-REVOKE SELECT (org_id, event_type, source, payload) ON domain_events FROM codename_recovery;
+DROP POLICY recovery_provider_plans ON change_plans;
+DROP POLICY recovery_provider_operations ON operations;
+REVOKE SELECT (org_id, id, plan_digest, action, trust_generation, typed_input) ON change_plans FROM codename_recovery;
+REVOKE SELECT (org_id, plan_id, plan_digest, action, trust_generation, phase) ON operations FROM codename_recovery;

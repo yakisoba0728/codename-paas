@@ -1,5 +1,7 @@
 """Require a review reason for candidate test weakening or fixture changes."""
 
+import csv
+import io
 import json
 import os
 from pathlib import Path
@@ -13,12 +15,13 @@ BYPASS = re.compile(
     r"\breturn\b|\.\s*(?:Exit|Goexit)\s*\(|\bfunc\s+TestMain\b"
 )
 PROTECTED_FILES = {
-    "Makefile", "tools/versions.lock", ".golangci.yml", ".go-arch-lint.yml",
+    "Makefile", "RELEASE", "tools/versions.lock", ".golangci.yml", ".go-arch-lint.yml",
     "api/generate.sh", "db/migrations/sync-blueprint", "test/integration/postgres/sqlc",
     "test/integration/runtime/conformance.go", "test/security/run",
     "internal/workcodec/signing.go", "internal/workcodec/signing_test.go",
 }
-PROTECTED_TREES = ("scripts/ci/", "tools/quality/", "tools/redocly/", ".github/")
+PROTECTED_TREES = ("scripts/ci/", "tools/quality/", "tools/redocly/", ".github/", "test/security/rc/")
+LEDGER_CASES, LEDGER_CELLS = "test/security/rc/cases.json", "test/security/rc/cells.tsv"
 
 REASON = re.compile(r"^Test change reason:[ \t]*(\S.*)$", re.IGNORECASE | re.MULTILINE)
 
@@ -50,6 +53,44 @@ def test_changes(revisions, path, *, added=False, untracked=False):
             yield f"{path}: 시험 건너뛰기 또는 조기 종료 추가"
 
 
+def revision_text(revision, path):
+    """Return path at revision, or in the working tree for None; None when it does not exist."""
+    if revision is None:
+        return Path(path).read_text() if Path(path).is_file() else None
+    shown = subprocess.run(["git", "show", f"{revision}:{path}"], capture_output=True, text=True)
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def partial_cases(text):
+    """Return the RC registry cases marked as partial observations."""
+    try:
+        return {(advisory, case["suite"], case["cell"]) for advisory, cases in json.loads(text).items()
+                for case in cases if "partial" in case}
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return set()
+
+
+def cell_suites(text):
+    """Return the suites the RC ledger assigns to each advisory cell."""
+    try:
+        return {(row["advisory_id"], row["cell"], suite) for row in csv.DictReader(io.StringIO(text), delimiter="\t")
+                for suite in row["suites"].split("·")}
+    except (AttributeError, KeyError, TypeError, ValueError, csv.Error):
+        return set()
+
+
+def ledger_weakening(revisions, path):
+    """Name removed partial observations and reduced cell assignments of the RC ledger."""
+    checks = {LEDGER_CASES: (partial_cases, "부분 관측 표시 삭제"), LEDGER_CELLS: (cell_suites, "셀 배정 축소")}
+    if path not in checks:
+        return
+    parse, label = checks[path]
+    old = revision_text(revisions[0], path)
+    new = revision_text(revisions[1] if len(revisions) > 1 else None, path)
+    if old is not None and parse(old) - parse(new or ""):
+        yield f"{path}: {label}"
+
+
 def candidates(base, head=None):
     revisions = (base, head) if head else (base,)
     changes = git("diff", "--no-renames", "--name-status", "-z", *revisions, "--")
@@ -64,6 +105,7 @@ def candidates(base, head=None):
         if (path in PROTECTED_FILES or path.startswith(PROTECTED_TREES)
                 or Path(path).parent == Path("test/contract") and path.endswith(".sh")):
             yield f"{path}: 보호된 게이트 정의 변경"
+        yield from ledger_weakening(revisions, path)
         parts = Path(path).parts
         if status.startswith("D") and {"corpus", "fixtures"}.intersection(parts):
             yield f"{path}: 코퍼스/픽스처 삭제"

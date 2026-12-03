@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/ports"
@@ -127,7 +128,7 @@ func (store *Store) FailProviderAccountCheck(ctx context.Context, lease ports.Le
 		if err := clearStepLease(ctx, q, lease, false); err != nil {
 			return err
 		}
-		return recordEdgeExecutionStatus(ctx, q, lease.Key, "provider-unavailable", 0)
+		return recordEdgeExecutionStatus(ctx, q, lease.Key, model.FailureProviderUnavailable, 0)
 	})
 }
 

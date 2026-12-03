@@ -125,16 +125,19 @@ def main(profile, namespace, edge_namespace, port, cafile):
                 if sample.get("status") == 200:
                     check(approved_response(sample, endpoints, drained), "HTTPS 응답이 EndpointSlice·드레인 관측과 불일치")
             failures = [sample for sample in requests if not approved_response(sample, endpoints, drained)]
+            starts = sorted(sample["started_s"] for sample in requests)
+            span = starts[-1] - starts[0] if len(starts) >= 2 else 0
+            observed_rps = (len(starts) - 1) / span if span > 0 else 0
             last = max((sample["finished_s"] for sample in requests if sample.get("marker") == "blue"), default=None)
             print(json.dumps({"profile": profile, "scope": "service-selector-transition", "first_https_s": first,
                               "digest": digest, "build": BUILD_ID, "selector_requested_s": published,
                               "selector_acknowledged_s": acknowledged, "last_previous_response_s": last,
                               "first_stable_target_response_s": stable, "old_pod_deleted_s": drained,
                               "convergence_upper_bound_s": max(0, last - published) if last is not None else None,
-                              "errors": len(failures), "target_rps": 20, "requests": requests,
+                              "errors": len(failures), "target_rps": 20, "observed_rps": observed_rps, "requests": requests,
                               "endpoint_instances": {marker: sorted(values) for marker, values in endpoints.items()}}))
-            check(not failures and any(sample["started_s"] >= drained for sample in requests),
-                  "k3s 전환 요청 오류 또는 드레인 뒤 표본 누락")
+            check(not failures and observed_rps >= 19.8 and any(sample["started_s"] >= drained for sample in requests),
+                  "k3s 전환 요청 오류, 20 RPS 부하 부족 또는 드레인 뒤 표본 누락")
         finally:
             output([*kube, "delete", "-f", manifest, "--ignore-not-found", "--wait=false"], timeout=15)
 

@@ -5,6 +5,7 @@ package update
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,11 +14,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/codename-dev/codename/internal/platform/validate"
+	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/theupdateframework/go-tuf/v2/metadata"
 )
 
 // Lock serializes all state changes in a private, persistent host directory.
+const (
+	readStateFileFlags   = os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	createStateFileFlags = os.O_WRONLY | os.O_CREATE | os.O_EXCL | syscall.O_NOFOLLOW
+)
+
 func Lock(directory string) (func(), error) {
 	if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory {
 		return nil, ErrPolicy
@@ -26,7 +32,7 @@ func Lock(directory string) (func(), error) {
 		return nil, err
 	}
 	info, err := os.Lstat(directory)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 || !validate.OwnedByRootOrUser(info) {
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 || !execargv.TrustedDirectory(directory) {
 		return nil, ErrPolicy
 	}
 	root, err := os.OpenRoot(directory)
@@ -52,13 +58,9 @@ func (s metadataStore) filename(role string) string {
 	return filepath.Join(string(s), hex.EncodeToString(sum[:])+".json")
 }
 
+// Load reads at most the largest metadata length that go-tuf accepts (targets).
 func (s metadataStore) Load(_ context.Context, role string) ([]byte, error) {
-	root, err := os.OpenRoot(string(s))
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = root.Close() }()
-	return root.ReadFile(filepath.Base(s.filename(role)))
+	return ReadFile(s.filename(role), 5_000_000)
 }
 
 func (s metadataStore) Persist(_ context.Context, role string, data []byte) error {
@@ -100,59 +102,50 @@ func requireLink(link *metadata.MetaFiles) error {
 	return nil
 }
 
+// D-058: root metadata is signed by two of three offline devices. A rotation
+// that lowers this policy is a separate operator procedure (reinstallation).
+const (
+	minRootThreshold = 2
+	minRootKeys      = 3
+)
+
+// separateRoles gives each key one role. Keys compare by their public key
+// bytes, as in go-tuf's VerifyDelegate, so encoding aliases count once.
 func separateRoles(root metadata.RootType) error {
-	assigned := make(map[string]string)
+	assigned := make(map[string]bool)
 	for _, name := range []string{metadata.ROOT, metadata.TARGETS, metadata.SNAPSHOT, metadata.TIMESTAMP} {
 		role, ok := root.Roles[name]
 		if !ok || role == nil || role.Threshold < 1 || role.Threshold > len(role.KeyIDs) {
 			return ErrPolicy
 		}
 		for _, id := range role.KeyIDs {
-			key := root.Keys[id]
-			if key == nil || key.Value.PublicKey == "" || assigned[key.Value.PublicKey] != "" {
+			material, err := fingerprint(root.Keys[id])
+			if err != nil || assigned[material] {
 				return ErrPolicy
 			}
-			assigned[key.Value.PublicKey] = name
+			assigned[material] = true
 		}
+	}
+	if role := root.Roles[metadata.ROOT]; role.Threshold < minRootThreshold || len(role.KeyIDs) < minRootKeys {
+		return ErrPolicy
 	}
 	return nil
 }
 
-// WriteFile atomically replaces a file and makes the rename durable.
-func WriteFile(name string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(name)
-	file, err := os.CreateTemp(dir, ".update-*")
+func fingerprint(key *metadata.Key) (string, error) {
+	if key == nil {
+		return "", ErrPolicy
+	}
+	public, err := key.ToPublicKey()
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer func() { _ = os.Remove(file.Name()) }()
-	if err := writeAndSync(file, data, mode); err != nil {
-		return err
-	}
-	if err := os.Rename(file.Name(), name); err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(dir)
+	der, err := x509.MarshalPKIXPublicKey(public)
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer func() { _ = root.Close() }()
-	parent, err := root.Open(".")
-	if err != nil {
-		return err
-	}
-	return errors.Join(parent.Sync(), parent.Close())
-}
-
-func writeAndSync(file *os.File, data []byte, mode os.FileMode) (err error) {
-	defer func() { err = errors.Join(err, file.Close()) }()
-	if _, err := file.Write(data); err != nil {
-		return err
-	}
-	if err := file.Chmod(mode); err != nil {
-		return err
-	}
-	return file.Sync()
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func verifiedTargets(ctx context.Context, store metadataStore) ([]byte, time.Time, error) {
@@ -213,28 +206,85 @@ func verifyLink(link *metadata.MetaFiles, raw []byte) error {
 	return link.VerifyLengthHashes(raw)
 }
 
+const (
+	floorFile   = "release-floor.json"
+	bindingFile = "repository-binding.json"
+)
+
+// releaseFloor is the last latest release that passed TUF and keyless
+// verification, with the root version and the targets keys that signed it.
 type releaseFloor struct {
 	Release Release           `json:"release"`
 	Digest  [sha256.Size]byte `json:"sha256"`
+	Root    int64             `json:"root"`
+	Signers []string          `json:"signers"`
 }
 
-func (s metadataStore) acceptRelease(observed releaseFloor) error {
-	name := filepath.Join(string(s), "release-floor.json")
-	previous, err := ReadFile(name, 4096)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+// observe records which targets keys of the trusted root actually signed the
+// current targets metadata. Listed but unverified signatures do not count.
+func observe(root *metadata.Metadata[metadata.RootType], targets *metadata.Metadata[metadata.TargetsType],
+	latest Release, digest [sha256.Size]byte) (releaseFloor, error) {
+	observed := releaseFloor{Release: latest, Digest: digest, Root: root.Signed.Version}
+	for _, id := range root.Signed.Roles[metadata.TARGETS].KeyIDs {
+		single := *root
+		single.Signed.Roles = map[string]*metadata.Role{metadata.TARGETS: {KeyIDs: []string{id}, Threshold: 1}}
+		if single.VerifyDelegate(metadata.TARGETS, targets) != nil {
+			continue
+		}
+		material, err := fingerprint(root.Signed.Keys[id])
+		if err != nil {
+			return releaseFloor{}, err
+		}
+		observed.Signers = append(observed.Signers, material)
 	}
-	if err == nil {
-		var floor releaseFloor
-		if json.Unmarshal(previous, &floor) != nil || !observed.follows(floor) {
-			return ErrPolicy
+	return observed, nil
+}
+
+// floor returns the stored floor while its signers still meet the targets
+// threshold of the trusted root. A rotation that revokes them (D-058 key
+// recovery) drops the floor, and the next verified release sets it again.
+func (s metadataStore) floor(root metadata.RootType) (*releaseFloor, error) {
+	raw, err := ReadFile(filepath.Join(string(s), floorFile), 16<<10)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var floor releaseFloor
+	if err := json.Unmarshal(raw, &floor); err != nil {
+		return nil, ErrPolicy
+	}
+	if !floor.trustedBy(root) {
+		return nil, s.remove(floorFile)
+	}
+	return &floor, nil
+}
+
+func (f releaseFloor) trustedBy(root metadata.RootType) bool {
+	role := root.Roles[metadata.TARGETS]
+	current := make(map[string]bool, len(role.KeyIDs))
+	for _, id := range role.KeyIDs {
+		if material, err := fingerprint(root.Keys[id]); err == nil {
+			current[material] = true
 		}
 	}
-	raw, err := json.Marshal(observed)
+	signed := 0
+	for _, signer := range f.Signers {
+		if current[signer] {
+			signed++
+			delete(current, signer)
+		}
+	}
+	return signed >= role.Threshold
+}
+
+func (s metadataStore) acceptRelease(verified releaseFloor) error {
+	raw, err := json.Marshal(verified)
 	if err != nil {
 		return err
 	}
-	return WriteFile(name, raw, 0600)
+	return WriteFile(filepath.Join(string(s), floorFile), raw, 0600)
 }
 
 func (candidate releaseFloor) follows(previous releaseFloor) bool {
@@ -247,21 +297,37 @@ func (candidate releaseFloor) follows(previous releaseFloor) bool {
 		next.PublishedAt.Equal(floor.PublishedAt) && next.ObservedSince.Equal(floor.ObservedSince))
 }
 
+// ResetFloor forgets the last verified release. The caller holds Lock.
+func ResetFloor(stateDir string) error {
+	return metadataStore(stateDir).remove(floorFile)
+}
+
+func (s metadataStore) remove(name string) error {
+	return RemoveFile(filepath.Join(string(s), name))
+}
+
+// bind ties the cache to one repository, root anchor, channel and component.
+// When the root-owned configuration changes (for example a D-058 reinstall
+// with a new root), cached metadata and the floor are discarded, not reused.
 func (s metadataStore) bind(cfg Config) error {
-	name := filepath.Join(string(s), "repository-binding.json")
 	expected, err := json.Marshal([]string{cfg.Repository, cfg.RootSHA256, cfg.Channel, cfg.Component})
 	if err != nil {
 		return err
 	}
-	old, err := ReadFile(name, 16<<10)
+	old, err := ReadFile(filepath.Join(string(s), bindingFile), 16<<10)
 	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return WriteFile(name, expected, 0600)
-	case err != nil:
-		return err
-	case string(expected) != string(old):
-		return ErrPolicy
-	default:
+	case err == nil && string(expected) == string(old):
 		return nil
+	case err != nil && !errors.Is(err, os.ErrNotExist):
+		return err
 	}
+	for _, role := range []string{metadata.ROOT, metadata.TIMESTAMP, metadata.SNAPSHOT, metadata.TARGETS} {
+		if err := s.remove(filepath.Base(s.filename(role))); err != nil {
+			return err
+		}
+	}
+	if err := s.remove(floorFile); err != nil {
+		return err
+	}
+	return WriteFile(filepath.Join(string(s), bindingFile), expected, 0600)
 }

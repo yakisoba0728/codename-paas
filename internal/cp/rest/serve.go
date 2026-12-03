@@ -17,6 +17,18 @@ func (r *Routers) Serve(ctx context.Context, management, local net.Listener, tls
 }
 
 func (r *Routers) ServeWithWebhook(ctx context.Context, management, local, hooks net.Listener, tlsConfig, hookTLS *tls.Config) error {
+	if r.authenticationSummaries != nil {
+		run, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.authenticationSummaries.run(run)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+	}
 	admin := httpServer(ctx, r.management)
 	if tlsConfig != nil {
 		admin.TLSConfig = tlsConfig.Clone()

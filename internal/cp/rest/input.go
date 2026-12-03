@@ -3,6 +3,9 @@ package rest
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -12,6 +15,36 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/validate"
 )
+
+// kin-openapi supplies date-time and int64. Register the remaining
+// syntactic formats used by the contract. Password and binary add no JSON constraints.
+var requestStringFormats = openapi3.WithStringFormatValidators(map[string]openapi3.StringFormatValidator{
+	"uri": openapi3.NewCallbackValidator(func(value string) error {
+		target, err := parseURIReference(value)
+		if err != nil || !target.IsAbs() {
+			return validate.ErrInvalid
+		}
+		return nil
+	}),
+	"uri-reference": openapi3.NewCallbackValidator(func(value string) error {
+		_, err := parseURIReference(value)
+		return err
+	}),
+	"uuid": openapi3.NewCallbackValidator(func(value string) error {
+		return validate.UUID(strings.ToLower(value))
+	}),
+	"json-pointer": openapi3.NewRegexpFormatValidator(`^(?:/(?:[^~/]|~[01])*)*$`),
+})
+
+var uriCharacters = regexp.MustCompile(`^(?:[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=-]|%[A-Fa-f0-9]{2})*$`)
+
+func parseURIReference(value string) (*url.URL, error) {
+	// url.Parse permits unescaped spaces and other characters in URL paths.
+	if !uriCharacters.MatchString(value) || strings.Count(value, "#") > 1 {
+		return nil, validate.ErrInvalid
+	}
+	return url.Parse(value)
+}
 
 func validateRequest(w http.ResponseWriter, r *http.Request, op operation) ([]byte, error) {
 	if isStreamOperation(op.id) {
@@ -43,7 +76,7 @@ func validateRequest(w http.ResponseWriter, r *http.Request, op operation) ([]by
 		return nil, errcode.REQ006
 	}
 	schema := requestBody.Value.Content["application/json"].Schema.Value
-	if err := schema.VisitJSON(value, openapi3.EnableJSONSchema2020(), openapi3.VisitAsRequest()); err != nil {
+	if err := schema.VisitJSON(value, openapi3.EnableJSONSchema2020(), openapi3.VisitAsRequest(), requestStringFormats); err != nil {
 		clear(data)
 		return nil, errcode.REQ006
 	}
@@ -60,7 +93,10 @@ func validateParameters(r *http.Request, op operation) error {
 		}
 		params[name] = value
 	}
-	input := &openapi3filter.RequestValidationInput{Request: r, PathParams: params, Route: &op.route}
+	input := &openapi3filter.RequestValidationInput{
+		Request: r, PathParams: params, Route: &op.route,
+		Options: &openapi3filter.Options{SchemaValidationOptions: []openapi3.SchemaValidationOption{requestStringFormats}},
+	}
 	for _, refs := range []openapi3.Parameters{op.route.PathItem.Parameters, op.route.Operation.Parameters} {
 		for _, ref := range refs {
 			if err := validateParameter(r, input, ref.Value); err != nil {

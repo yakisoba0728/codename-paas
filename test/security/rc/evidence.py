@@ -20,8 +20,11 @@ MODULE = "github.com/codename-dev/codename"
 BUILD_TAGS = {"e2e", "integration"}
 # Public releases of final/06-quality-release.md §1.5; the ledger starts at Alpha v0.1 (06:723).
 RELEASES = ("v0.1", "v0.2", "v0.3", "v0.4", "v0.5", "v0.6", "v0.7", "v0.8", "1.0")
+# The candidate declares its release in this file; the test-change gate protects it.
+RELEASE_FILE = "RELEASE"
 SECURITY_GATE = ("scripts/ci/check", "sec")
-OUTPUTS = ("rc-security.json", "rc-security-public.json", "rc-go-test", "rc-security-gate.log")
+# Logs are moved into place before the reports that reference them and removed after them.
+OUTPUTS = ("rc-go-test", "rc-security-gate.log", "rc-security.json", "rc-security-public.json")
 LATER = "후속 버전(미출시) 셀"
 
 
@@ -36,6 +39,14 @@ def git(*args):
 
 def candidate():
     return git("rev-parse", "HEAD"), bool(git("status", "--porcelain"))
+
+
+def candidate_release(sha):
+    """Return the release declared by the candidate commit's RELEASE file: one 06 §1.5 version on one line."""
+    shown = subprocess.run(["git", "-C", REPO, "show", f"{sha}:./{RELEASE_FILE}"], capture_output=True, text=True, check=False)
+    declared = shown.stdout.removesuffix("\n")
+    require(shown.returncode == 0 and declared in RELEASES, f"후보 커밋의 출시 버전 파일 {RELEASE_FILE} 오류")
+    return declared
 
 
 def read_json(path):
@@ -78,8 +89,23 @@ def cells(scope):
     return parsed
 
 
+def applies(suite, surface):
+    """Whether a linked suite verifies its advisory at a cell surface, by the rules in test/security/README.md."""
+    if suite.startswith("UI-"):
+        return surface in ("CP", "웹")  # 06 §11.1: web rendering, and CLI·API·MCP entry points at CP
+    if suite == "E2E-07":
+        return surface == "프리뷰"  # 06 §6.1: preview isolation, first RC v0.4
+    if suite.startswith("UP-"):
+        return surface in ("CP", "런타임")  # 06 §7.2: product release artifacts
+    if suite == "E2E-01" and surface in ("초대", "OIDC"):
+        return False  # 06 §5.2 SEC-REQ-014: E2E-25 verifies invitations and OIDC
+    if suite.startswith("CT-") and surface == "웹":
+        return False  # 06 §2.2: CT suites are runtime and CP contracts
+    return (suite, surface) not in (("CT-VOL-01", "Ingress"), ("CT-EDGE-01", "볼륨"))  # 06 §2.2
+
+
 def read_assignment(inventory):
-    """Return each advisory's (suite, cell) bindings from cells.tsv after matching its linked suites and cells."""
+    """Return each advisory's (suite, cell) bindings from cells.tsv after matching its linked suites, cells and rules."""
     assigned = {}
     for row in read_tsv("cells.tsv"):
         key = (row["advisory_id"], row["cell"])
@@ -91,6 +117,9 @@ def read_assignment(inventory):
         pairs = {(suite, cell) for cell in scope for suite in assigned.pop((row["advisory_id"], cell), [])}
         require({cell for _, cell in pairs} == set(scope) and {suite for suite, _ in pairs} == set(row["suites"].split("·")),
                 f"원장의 연결 시험군·필수 셀과 다른 셀 배정 {row['advisory_id']}")
+        for cell in scope:
+            expected = {suite for suite in row["suites"].split("·") if applies(suite, cell.split(" ", 1)[1])}
+            require({suite for suite, at in pairs if at == cell} == expected, f"배정 규칙과 다른 셀 배정 {row['advisory_id']} {cell}")
         bindings[row["advisory_id"]] = pairs
     require(not assigned, f"원장에 없는 셀 배정 {sorted(assigned)}")
     return bindings
@@ -210,7 +239,8 @@ def observe(case, run):
 
 def public(report):
     return {
-        "candidate_sha": report["candidate_sha"], "release": report["release"], "ready": report["ready"],
+        "candidate_sha": report["candidate_sha"], "release": report["release"],
+        "candidate_release": report["candidate_release"], "ready": report["ready"],
         "advisories": [{
             "id": row["advisory_id"], "class": row["boundary"], "result": row["status"],
             "tests": [{"suite": case["suite"], "cell": case["cell"], "package": case["package"], "test": case["test"],
@@ -221,8 +251,8 @@ def public(report):
 
 
 def clear(evidence):
-    """Remove the previous run's results so that a failed run leaves none behind."""
-    for name in OUTPUTS:
+    """Remove the previous run's results, reports first, so that a failed run leaves none behind."""
+    for name in reversed(OUTPUTS):
         path = evidence / name
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
@@ -230,11 +260,14 @@ def clear(evidence):
             path.unlink()
 
 
-def main(evidence, strict=False, release="v0.1"):
+def main(evidence, strict=False, release=None):
     evidence.mkdir(parents=True, exist_ok=True)
     clear(evidence)
-    require(release in RELEASES, f"지원하지 않는 출시 버전 {release}")
+    require(release is None or release in RELEASES, f"지원하지 않는 출시 버전 {release}")
     sha, dirty = candidate()
+    declared = candidate_release(sha)
+    release = release or declared
+    require(version(release) >= version(declared), f"지정한 출시 버전 {release}이 후보 출시 버전 {declared}보다 낮음")
     inventory = read_inventory()
     bindings = read_assignment(inventory)
     split = required(bindings, release)
@@ -274,7 +307,8 @@ def main(evidence, strict=False, release="v0.1"):
             row.update(cases=outcomes, unbound_cases=unbound, out_of_release=later,
                        status="unverified" if unbound or failed else "passed")
         report = {
-            "candidate_sha": sha, "dirty": dirty, "release": release, "inventory_sha256": INVENTORY_SHA,
+            "candidate_sha": sha, "dirty": dirty, "release": release, "candidate_release": declared,
+            "inventory_sha256": INVENTORY_SHA,
             "assignment_sha256": fingerprint(DIRECTORY / "cells.tsv"), "registry_sha256": fingerprint(case_file),
             "security_gate": gate,
             "candidate_digests": {" ".join([package, *tags]): run["candidate_digest"]
@@ -287,7 +321,8 @@ def main(evidence, strict=False, release="v0.1"):
         for name in OUTPUTS:
             (staging / name).rename(evidence / name)
     later = sum(len(row["out_of_release"]) for row in inventory)
-    print(f"Critical 권고 {len(inventory)}건(출시 {release}), 개별 시험 미등록 {len(missing)}건, 증거 미완료 {len(incomplete)}건, "
+    print(f"Critical 권고 {len(inventory)}건(출시 {release}, 후보 {RELEASE_FILE} {declared}), "
+          f"개별 시험 미등록 {len(missing)}건, 증거 미완료 {len(incomplete)}건, "
           f"부분 관측 시험 {partial}건, 해당 출시 범위 밖 {LATER} {later}건(둘 다 통과로 세지 않음)")
     if reasons:
         print("RC 원장 미준비 사유", *reasons, sep="\n")
@@ -298,7 +333,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
     parser.add_argument("--strict", action="store_true")
-    parser.add_argument("--release", default="v0.1")
+    parser.add_argument("--release", help="judge at a release not lower than the candidate's RELEASE file")
     args = parser.parse_args()
     try:
         sys.exit(main(args.directory.resolve(), args.strict, args.release))

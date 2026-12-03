@@ -44,6 +44,7 @@ type supplyFixture struct {
 	apiFixture
 	admin                                                             *pgx.Conn
 	backend                                                           *postgres.IdentityStore
+	stopAPI                                                           func() error
 	auth                                                              *identity.Service
 	clock                                                             *testClock
 	bearer                                                            string
@@ -143,11 +144,12 @@ VALUES ($1,'local','standard',$2)`, f.installation.String(), f.origin)
 		cancel()
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
+	f.stopAPI = func() error {
 		f.management.CloseIdleConnections()
 		cancel()
-		require(t, api.Wait())
-	})
+		return api.Wait()
+	}
+	t.Cleanup(func() { require(t, f.stopAPI()) })
 	f.useBootstrapSocket(t, socket, 5*time.Second)
 	f.waitReady(t)
 	f.bootstrap(t)
@@ -495,7 +497,7 @@ func (f *supplyFixture) checkSupplySecret(t *testing.T) {
 }
 
 // The token issuer can decide the approval requested by the token.
-func (f *supplyFixture) approveSecret(t *testing.T, plan server.ChangePlan) work.ID {
+func (f *supplyFixture) approveAISecret(t *testing.T, plan server.ChangePlan) work.ID {
 	t.Helper()
 	id, intent := f.secretApproval(t, plan)
 	proof := f.supplyStepUp(t, intent)
@@ -588,7 +590,7 @@ func (f *supplyFixture) checkAISecret(t *testing.T) {
 	id, _ := f.secretApproval(t, plan)
 	f.callHeaders(t, false, "POST", f.orgPath+"/approvals/"+id.String()+"/approve", bearer, map[string]string{},
 		map[string]string{"Idempotency-Key": rand.Text(), "If-Match": `"` + plan.Status.Digest + `"`, "Codename-Step-Up": strings.Repeat("A", 43)}, 401, nil)
-	approval := f.approveSecret(t, plan)
+	approval := f.approveAISecret(t, plan)
 	f.apply(t, plan, map[string]string{"approvalRef": approval.String()}, bearer)
 	if phase := f.approvalPhase(t, plan); phase != "Consumed" {
 		t.Fatalf("token issuer's approval phase %s", phase)

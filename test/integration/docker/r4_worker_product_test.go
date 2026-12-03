@@ -10,7 +10,6 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 
@@ -23,12 +22,7 @@ func TestR4ProductWorkerRegistersPeriodicJobs(t *testing.T) {
 	if os.Getenv("CODENAME_TEST_R4_WORKER") != "1" || os.Getenv("CODENAME_TEST_POSTGRES") != "1" {
 		t.Skip("CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1")
 	}
-	root := must(os.MkdirTemp("", "cn-r4-worker-product-"))
-	t.Cleanup(func() { check(t, os.RemoveAll(root)) })
-	check(t, os.Chmod(root, 0o755))
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", root, "../../../cmd/codename-server")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	runR2Build(t, build)
+	root := buildR2Binaries(t, "../../../cmd/codename-server")
 	f := r2Setup(t, t.Context(), root, work.Digest{0x51})
 	f.seedR4ProductRelease()
 

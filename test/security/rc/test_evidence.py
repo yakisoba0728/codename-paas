@@ -1,6 +1,8 @@
 """Run the RC ledger checker against disposable candidate repositories and forged records."""
 
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import shutil
@@ -8,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 DIRECTORY = Path(__file__).resolve().parent
@@ -81,8 +84,13 @@ class LedgerTest(unittest.TestCase):
         return subprocess.run(["git", "-C", self.repo, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
                                "-c", "commit.gpgsign=false", *args], check=True, capture_output=True, text=True).stdout.strip()
 
-    def candidate(self, cases, names=None, behavior=None, commit_tests=True, gate=0, cells=None):
+    def candidate(self, cases, names=None, behavior=None, commit_tests=True, gate=0, cells=None, release="v0.1\n"):
         (self.repo / "test/security/rc/cases.json").write_text(json.dumps(cases, ensure_ascii=False), encoding="utf-8")
+        marker = self.repo / "RELEASE"
+        if release is None:
+            marker.unlink(missing_ok=True)
+        else:
+            marker.write_text(release, encoding="utf-8")
         check = self.repo / "scripts/ci/check"
         check.write_text(GATE.format(gate), encoding="utf-8")
         check.chmod(0o755)
@@ -119,9 +127,10 @@ class LedgerTest(unittest.TestCase):
             self.assertTrue(outcome["candidate_digest"].startswith("sha256:"))
         self.assertEqual(list(report["candidate_digests"]), [PACKAGE])
         self.assertEqual(report["security_gate"]["exit_code"], 0)
+        self.assertEqual((report["release"], report["candidate_release"]), ("v0.1", "v0.1"))
         self.assertEqual(sorted(path.name for path in self.evidence.iterdir()), sorted(evidence.OUTPUTS))
         public = json.loads((self.evidence / "rc-security-public.json").read_text(encoding="utf-8"))
-        self.assertEqual(set(public), {"candidate_sha", "release", "ready", "advisories"})
+        self.assertEqual(set(public), {"candidate_sha", "release", "candidate_release", "ready", "advisories"})
         self.assertEqual({key for row in public["advisories"] for key in row}, {"id", "class", "result", "tests", "out_of_release"})
         self.assertNotIn("observations", json.dumps(public))
         later = sum(len(row["out_of_release"]) for row in report["advisories"])
@@ -197,6 +206,86 @@ class LedgerTest(unittest.TestCase):
         self.assertIsNone(report)
         self.assertEqual(list(self.evidence.iterdir()), [], "실패한 재실행 뒤 이전 결과가 남았습니다.")
 
+    def test_candidate_release_file_sets_the_required_cells(self):
+        self.candidate(registry(), release="v0.2\n")
+        result, report = self.check()
+        self.assertEqual(result.returncode, 1, "v0.2 후보를 v0.1 필수 셀로 판정했습니다.")
+        self.assertEqual((report["release"], report["candidate_release"], report["ready"]), ("v0.2", "v0.2", False))
+        self.assertTrue(any("미바인딩" in reason and "v0.2" in reason for reason in report["reasons"]))
+        self.assertIn("출시 v0.2, 후보 RELEASE v0.2", result.stdout)
+
+        result, report = self.check("--release", "v0.1")
+        self.assertEqual(result.returncode, 1, "후보 출시 버전보다 낮은 지정 버전을 받았습니다.")
+        self.assertIn("지정한 출시 버전 v0.1이 후보 출시 버전 v0.2보다 낮음", result.stderr)
+        self.assertIsNone(report)
+
+        self.candidate(registry("v0.2"), release="v0.2")
+        result, report = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((report["release"], report["ready"]), ("v0.2", True))
+
+    def test_candidate_without_a_valid_release_file_is_not_judged(self):
+        for content in (None, "", "v0.0\n", " v0.1\n", "v0.1\n\n", "v0.1\nv0.2\n"):
+            with self.subTest(release=content):
+                self.candidate(registry(), release=content)
+                result, report = self.check()
+                self.assertEqual(result.returncode, 1, "출시 버전 파일 없이 기본 출시 버전으로 판정했습니다.")
+                self.assertIn("후보 커밋의 출시 버전 파일 RELEASE 오류", result.stderr)
+                self.assertIsNone(report)
+
+    def checker(self):
+        """Load the candidate's checker in this process so that file operations can be interrupted."""
+        spec = importlib.util.spec_from_file_location("candidate_evidence", self.repo / "test/security/rc/evidence.py")
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        return checker
+
+    def interrupt(self, operation, failing, calls):
+        """Wrap a file operation whose first argument is the evidence output it changes; its failing-th call raises."""
+        def interrupted(path, *args, **kwargs):
+            if Path(path).parent == self.evidence:
+                calls.append(Path(path).name)
+                if len(calls) == failing:
+                    raise OSError("injected interruption")
+            return operation(path, *args, **kwargs)
+        return interrupted
+
+    def assert_reports_have_logs(self):
+        left = {path.name for path in self.evidence.iterdir()}
+        if left & {"rc-security.json", "rc-security-public.json"}:
+            self.assertLessEqual({"rc-go-test", "rc-security-gate.log"}, left, f"로그 없는 보고서가 남았습니다: {sorted(left)}")
+        if "rc-security-public.json" in left:
+            self.assertIn("rc-security.json", left)
+
+    def test_interrupted_finalization_leaves_no_report_without_its_logs(self):
+        self.candidate(registry())
+        checker, rename = self.checker(), Path.rename
+        for failing in range(1, len(evidence.OUTPUTS) + 1):
+            moved = []
+            move = self.interrupt(lambda target, source: rename(source, target), failing, moved)
+            with self.subTest(failing=failing):
+                with mock.patch.object(Path, "rename", lambda source, target, move=move: move(target, source)), \
+                        contextlib.redirect_stdout(io.StringIO()), \
+                        self.assertRaisesRegex(OSError, "injected interruption"):
+                    checker.main(self.evidence)
+                self.assertEqual(len(moved), failing)
+                self.assert_reports_have_logs()
+
+    def test_interrupted_cleanup_leaves_no_report_without_its_logs(self):
+        self.candidate(registry())
+        checker, unlink, rmtree = self.checker(), Path.unlink, shutil.rmtree
+        for failing in range(1, len(evidence.OUTPUTS) + 1):
+            removed = []
+            with self.subTest(failing=failing):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    checker.main(self.evidence)
+                with mock.patch.object(Path, "unlink", self.interrupt(unlink, failing, removed)), \
+                        mock.patch.object(shutil, "rmtree", self.interrupt(rmtree, failing, removed)), \
+                        contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(OSError, "injected interruption"):
+                    checker.main(self.evidence)
+                self.assertEqual(len(removed), failing)
+                self.assert_reports_have_logs()
+
     def test_release_without_required_tests_cannot_pass(self):
         with self.assertRaisesRegex(ValueError, "출시 v0.0의 필수 시험 0건"):
             evidence.required(BINDINGS, "v0.0")
@@ -242,6 +331,24 @@ class LedgerTest(unittest.TestCase):
                 result, _ = self.check()
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(reason, result.stderr)
+
+    def test_cell_assignments_follow_the_documented_rules(self):
+        cells = (DIRECTORY / "cells.tsv").read_text(encoding="utf-8")
+        for advisory, cell, before, after in (
+                ("GHSA-vx6x-6559-x35r", "v0.1 CP", "CT-POL-01·CH-03", "CT-POL-01"),
+                ("GHSA-mw6q-2hmg-mhxv", "v0.1 런타임", "CT-POL-01·CH-03", "CT-POL-01·CH-03·UI-12"),
+                ("GHSA-h67g-mpq5-6ph5", "v0.1 런타임", "E2E-06", "E2E-06·E2E-07")):
+            row = f"{advisory}\t{cell}\t{before}\n"
+            self.assertIn(row, cells)
+            removed = set(before.split("·")) - set(after.split("·"))
+            cases = registry()
+            cases[advisory] = [case for case in cases[advisory] if case["cell"] != cell or case["suite"] not in removed]
+            with self.subTest(advisory=advisory, assigned=after):
+                self.candidate(cases, cells=cells.replace(row, f"{advisory}\t{cell}\t{after}\n"))
+                result, report = self.check()
+                self.assertEqual(result.returncode, 1, "배정 규칙과 다른 셀 배정을 받았습니다.")
+                self.assertIn(f"배정 규칙과 다른 셀 배정 {advisory} {cell}", result.stderr)
+                self.assertIsNone(report)
 
     def test_cells_inherit_versions_and_release_is_cumulative(self):
         self.assertEqual(evidence.cells("v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱"), ["v0.1 CP", "v0.1 런타임", "v0.2 볼륨", "v0.2 앱"])

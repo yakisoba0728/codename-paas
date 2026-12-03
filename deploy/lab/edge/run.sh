@@ -87,9 +87,9 @@ for backend in old unready unauthorized redirect health; do
         "$busybox" nc -lk -p 8080 -e /www/respond >/dev/null
 done
 docker run -d --name "$run_id-edge" --label "$label" --network "$run_id" \
-    --publish 127.0.0.1::8000 --publish 127.0.0.1::8080 \
+    --publish 127.0.0.1::8000 \
     --mount "type=bind,src=$tmp/routes/dynamic,dst=/dynamic,readonly" \
-    "$traefik" --api.insecure=true --entrypoints.traefik.address=:8080 --entrypoints.web.address=:8000 --providers.file.directory=/dynamic \
+    "$traefik" --api.insecure=true --entrypoints.traefik.address=127.0.0.1:8080 --entrypoints.web.address=:8000 --providers.file.directory=/dynamic \
     --providers.file.watch=true >/dev/null
 
 backend_ip() {
@@ -97,8 +97,18 @@ backend_ip() {
 }
 export CN_R3C_EDGE_ROOT="$tmp/routes"
 CN_R3C_EDGE_ADDRESS=$(docker port "$run_id-edge" 8000/tcp)
-export CN_R3C_EDGE_API
-CN_R3C_EDGE_API=$(docker port "$run_id-edge" 8080/tcp)
+export CN_R3C_EDGE_CONTAINER="$run_id-edge"
+edge_ip=$(backend_ip edge)
+for ((attempt=0; attempt<20; attempt++)); do
+    if docker exec "$run_id-edge" wget -T 2 -qO- http://127.0.0.1:8080/api/http/routers >/dev/null; then break; fi
+    sleep 1
+done
+(( attempt < 20 ))
+if docker exec "$run_id-old" wget -T 2 -qO- "http://$edge_ip:8080/api/http/routers" >/dev/null; then
+    printf '%s
+' '사설망 피어에서 Traefik 관리 API에 연결됐습니다.' >&2
+    exit 1
+fi
 CN_R3C_EDGE_OLD=$(backend_ip old)
 CN_R3C_EDGE_NEW=$(backend_ip new)
 CN_R3C_EDGE_UNREADY=$(backend_ip unready)
