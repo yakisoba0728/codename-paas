@@ -13,7 +13,8 @@ import (
 
 const usage = "usage: codename-server --role api|gateway|worker|signer"
 
-const providerWorkerKeysEnv = "CODENAME_PROVIDER_WORKER_KEYS_FILE"
+// providerMaterialSocketEnv also enables the worker's provider queue.
+const providerMaterialSocketEnv = "CODENAME_PROVIDER_MATERIAL_SOCKET"
 
 var errUsage = errors.New(usage)
 var errRoot = errors.New("control plane requires a non-root user")
@@ -31,9 +32,6 @@ func RunWithOutput(ctx context.Context, args []string, stdout, output io.Writer)
 			return runSecretKeyCommand(command, parameters, output)
 		case "keys":
 			if len(parameters) > 0 {
-				if parameters[0] == "status" {
-					return runSecretKeyStatus(ctx, parameters[1:], output)
-				}
 				return runSecretKeyCommand(parameters[0], parameters[1:], output)
 			}
 		case "install":
@@ -75,7 +73,7 @@ func runRole(ctx context.Context, output io.Writer, role string) int {
 			return runRouteSignerRole(ctx, output)
 		}
 		if role == "worker" && (os.Getenv(backupProbeSocket) != "" || os.Getenv(backupExecutorSocket) != "" ||
-			os.Getenv("CODENAME_CHECKPOINT_WORKER_ONLY") == "1" || os.Getenv(providerWorkerKeysEnv) != "") {
+			os.Getenv("CODENAME_CHECKPOINT_WORKER_ONLY") == "1" || os.Getenv(providerMaterialSocketEnv) != "") {
 			return runWorkerWithProviders(ctx, output, func(ctx context.Context) int { return runWorkerRole(ctx, output) })
 		}
 		if os.Getenv("CODENAME_BOOT_SMOKE") == "1" {
@@ -92,11 +90,11 @@ func runRole(ctx context.Context, output io.Writer, role string) int {
 }
 
 func runWorkerRole(ctx context.Context, output io.Writer) int {
-	keys := &workerSecretKeys{}
-	if _, err := keys.reload(ctx); err != nil {
-		_, _ = io.WriteString(output, "worker secret key configuration is missing or invalid\n")
+	if _, err := readWorkerSecretKeys(); errors.Is(err, errSecretKeyPermissions) {
+		_, _ = io.WriteString(output, "worker secret key file ownership or mode is invalid\n")
 		return 1
 	}
+	keys := &workerSecretKeys{}
 	if os.Getenv(backupProbeSocket) != "" || os.Getenv(backupExecutorSocket) != "" {
 		return runBackupWorkerRole(ctx, output, keys)
 	}

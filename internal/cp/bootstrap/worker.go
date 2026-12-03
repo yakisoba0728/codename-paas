@@ -146,7 +146,11 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 func runWorkerServices(ctx context.Context, config WorkerConfig, deps WorkerDependencies, store *postgres.Store, run func(context.Context) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	inspection, err := configuredRegistryWorker(ctx, store, config.Installation, nil)
+	keys := &workerSecretKeys{}
+	if err := loadWorkerSecretKeys(ctx, store, config.Installation, keys); err != nil {
+		return err
+	}
+	inspection, err := configuredRegistryWorker(ctx, store, config.Installation, keys)
 	if err != nil {
 		return err
 	}

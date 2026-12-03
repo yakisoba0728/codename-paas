@@ -72,7 +72,7 @@ func runRestoreTrustCommand(ctx context.Context, args []string, output io.Writer
 		return reportCheckpointError(output, err)
 	}
 	return withLocalRestore(ctx, output, func(ctx context.Context, _ *postgres.Store, service *postgres.RecoveryStore, install work.ID) error {
-		seed, err := readKeyFile(input.recoveryKey, 0)
+		seed, err := readSecretKeyFile(input.recoveryKey, 0, protectedFileLimit)
 		if err != nil {
 			return err
 		}
@@ -96,7 +96,7 @@ func (input restoreTrustOptions) apply(ctx context.Context, service *postgres.Re
 	if input.verb == "unlock" {
 		return service.Unlock(ctx, install, public[:], key.Sign)
 	}
-	caFile, err := readKeyFile(input.nodeCA, 0)
+	caFile, err := readSecretKeyFile(input.nodeCA, 0, protectedFileLimit)
 	if err != nil {
 		return err
 	}
@@ -108,7 +108,7 @@ func (input restoreTrustOptions) apply(ctx context.Context, service *postgres.Re
 	if err != nil {
 		return recovery.ErrRestore
 	}
-	workKey, err := readKeyFile(input.workKey, 0)
+	workKey, err := readSecretKeyFile(input.workKey, 0, protectedFileLimit)
 	if err != nil || len(workKey) != ed25519.PublicKeySize {
 		return recovery.ErrRestore
 	}
@@ -167,7 +167,7 @@ func rotatedRecoveryStatus(ctx context.Context, installation work.ID, files reco
 }
 
 func authenticateEmergencyOperator(ctx context.Context, installation work.ID, path string) (ports.HumanSession, error) {
-	raw, err := readKeyFile(path, 0)
+	raw, err := readSecretKeyFile(path, 0, protectedFileLimit)
 	if err != nil {
 		return ports.HumanSession{}, recovery.ErrRestore
 	}

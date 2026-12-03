@@ -13,7 +13,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -245,11 +244,10 @@ func (c archiveCommand) createExecutor(archive *backup.Archive, tool *backup.Pos
 	}
 	runner := archiveCreation{archive: archive, dump: tool, recipient: c.recipient, private: key}
 	if c.keyAPI > 0 {
-		files := keyFiles("/etc/codename", int(c.uid), c.keyAPI)
-		runner.keys = files.backupKeys
-	} else if os.Getenv(wrappedKeysEnv) != "" || os.Getenv(recipientKeysEnv) != "" {
+		runner.keys = configuredSecretKeyFiles(secretKeyDirectory, c.keyAPI, int(c.uid)).backupKeys
+	} else if os.Getenv(wrappedKeysFile) != "" || os.Getenv(recipientsFile) != "" {
 		clear(key)
-		return nil, nil, errSecretKeyFiles
+		return nil, nil, errSecretKeyConfiguration
 	}
 	return runner.execute, func() { clear(key) }, nil
 }
@@ -273,10 +271,7 @@ func (c archiveCommand) verifyExecutor(archive *backup.Archive, tool *backup.Pos
 		recovery: recovery,
 	}
 	if c.keyTarget != "" && c.masterKit != "" && c.keyAPI > 0 {
-		files := secretKeyFiles{
-			master: filepath.Join(c.keyTarget, "secret-master-key"), wrapped: filepath.Join(c.keyTarget, "secret-wrapped-keys.json"),
-			recipients: filepath.Join(c.keyTarget, "secret-recipients.json"), workerUID: int(c.uid), apiUID: c.keyAPI,
-		}
+		files := secretKeyFilesIn(c.keyTarget, c.keyAPI, int(c.uid))
 		runner.keys = func(ctx context.Context, keys backup.KeyFiles) error {
 			return files.restoreKeys(ctx, c.masterKit, keys)
 		}

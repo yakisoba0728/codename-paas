@@ -51,7 +51,11 @@ func TestSecurity_PreDNS(t *testing.T) {
 			t.Errorf("accepted %q: %v", raw, err)
 		}
 	}
-	for _, scope := range []string{"https://example.com/api?", "https://example.com/api?q=s", "https://local/api", "https://uni_cod.example/"} {
+	for _, scope := range []string{
+		"https://example.com/api?", "https://example.com/api?q=s", "https://local/api", "https://uni_cod.example/",
+		"https://127.0.0.1./", "https://169.254.169.254./", "https://127.1/", "https://0177.0.0.1/", "https://0x7f.0.0.1/",
+		"https://127.0.0.0x1/",
+	} {
 		if _, err := ApproveDestination(scope); !errors.Is(err, ErrDestination) {
 			t.Errorf("accepted approval %q: %v", scope, err)
 		}

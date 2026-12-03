@@ -75,16 +75,28 @@ API의 공급자 접수 소켓을 켜려면 `CODENAME_PROVIDER_MATERIAL_SOCKET`�
 | `CODENAME_SECRET_RECIPIENTS_FILE` | `/etc/codename/secret-recipients.json` | API |
 
 세 파일의 모드는 `0400`이다. 설치 마스터 키와 용도별 키는 age 하이브리드 형식이다.
+소유 UID나 모드가 다르거나 일반 파일이 아니면(링크 포함) 역할이 시작하지 않는다. 파일이 없거나 형식이
+틀리면 역할은 시작하고 해당 용도의 시크릿 쓰기와 단계만 거부한다.
 감싼 키 목록은 용도를 키로 하는 JSON 객체다. 각 값은 용도별 `key_id`, `wrapped`(`KeyID`는 마스터 키 ID,
-`Data`는 base64 암호문), `active`를 담은 배열이다. 용도마다 활성 키 하나와 모든 은퇴 키를 보관한다.
+`Data`는 base64 암호문), `state`(`active`·`retired`·`compromised`)를 담은 배열이다.
+용도마다 활성 키 하나와 모든 은퇴 키를 보관한다.
 API는 공개 수신 키를 시작 시 읽고, 60초마다 파일을 다시 읽어 worker의 활성·은퇴 키 ID와 대조한다.
-은퇴 키와 일치하는 쓰기는 설치 감사에 경고를 남긴다. 불일치나 worker 미도달은 해당 용도의 쓰기를
-`E-PLATFORM-002`로 거부한다. API 역할 UID와 소켓 설정으로 `codename-server status --secret-keys`를 실행하면
-용도별 대조 결과를 확인할 수 있다.
+은퇴 키와 일치하는 쓰기는 설치 감사에 경고를 남긴다. `compromised` 키와 일치하거나, 불일치나 worker
+미도달이면 해당 용도의 쓰기를 `E-PLATFORM-002`로 거부한다. API 역할 UID와 소켓 설정으로
+`codename-server status --secret-keys`를 실행하면 용도별 대조 결과를 확인할 수 있다.
 
-회전 시 감싼 키 목록을 원자적으로 교체한다. API 역할 UID와 해당 소켓 설정으로 `codename-server install
-confirm-secret-key --purpose NAME --active-key-id SHA256 --retired-key-id SHA256`을 실행한다. 종료 코드가 0이면
-공개 수신 키 파일을 교체한다. 역할 IPC는 새 목록을 검증하고 worker 메모리에 반영한 뒤 응답한다.
+로컬 root는 `codename-server install rotate-secret-key --purpose NAME --api-uid UID --worker-uid UID`로
+용도 하나를 회전한다. 명령은 두 역할의 키 파일을 직접 대조하고 감싼 키 목록을 원자적으로 교체한다.
+API UID를 사용한 역할 IPC로 새 활성 키와 이전 은퇴 키를 확인한 뒤 공개 수신 키 파일을 교체한다.
+확인을 받지 못하면 같은 명령을 다시 실행해 보류된 회전을 완료할 수 있다.
+별도 확인 명령 `codename-server install confirm-secret-key --purpose NAME --active-key-id SHA256
+--retired-key-id SHA256`은 API UID로 실행한다. root로 실행할 때는 `--api-uid`와 `--worker-uid`도 지정한다.
+키 침해가 의심되면 회전 명령에 `--compromised`를 더한다. 이전 키는 `compromised`로 남아 새 쓰기에 쓰이지 않고,
+worker는 그 키로 기존 값을 계속 연다. 회전 명령이 출력한 `confirm-secret-key --compromised` 명령을
+성공할 때까지 다시 실행한다. API가 수신 키 파일을 다시 읽어 새 키로 전환해야 성공한다.
+그 뒤 해당 용도의 시크릿 값을 새 버전으로 회전한다.
+worker는 확인에 응답하기 전에 공개 키 ID 이력을 DB에 기록한다. 마스터 키와 감싼 키 목록은 역할 파일에 보존한다.
+
 Basic 자격은 `사용자명:비밀번호` 형식의 쓰기 전용 비밀 값으로 등록한다.
 등록한 레지스트리의 HTTPS 출처와 저장소 안에서만 자격을 사용한다.
 
@@ -92,12 +104,11 @@ Basic 자격은 `사용자명:비밀번호` 형식의 쓰기 전용 비밀 값�
 
 첫 관리자 설정 전에 로컬 root에서 `codename-server init --api-uid <uid> --worker-uid <uid>
 --recovery-kit-file <절대경로>`를 실행한다. 기본 키 디렉터리는 `/etc/codename`이며
-`--keys-dir`로 기존 root 소유 디렉터리를 지정할 수 있다. 마스터 키와 감싼 키 목록은 worker 소유
-`0400`이고 수신 키 파일은 API 소유 `0400`이다. 환경 변수
-`CODENAME_SECRET_MASTER_KEY_FILE`, `CODENAME_SECRET_WRAPPED_KEYS_FILE`,
-`CODENAME_SECRET_RECIPIENTS_FILE`에 각 파일 경로를 지정한다.
-`keys check`는 같은 UID와 디렉터리 옵션을 받는다. `keys rotate --purpose <용도>`는 새 키를 활성화하고
-이전 키를 은퇴 키로 보존한다.
+`--keys-dir`로 기존 root 소유 디렉터리를 지정할 수 있다. 명령은 위 표의 세 파일을 만들고 모든 용도에
+활성 키를 하나씩 둔다. 마스터 키 사본은 복구 키트 파일(root 소유 `0400`)에 쓴다. 복구 키트 파일의 상위
+디렉터리도 root 소유여야 한다. 세 파일이 이미 맞으면 새로 생긴 용도의 키만 더하고, 일부만 있으면 거부한다.
+`keys check`는 같은 UID와 디렉터리 옵션으로 두 역할의 파일을 대조한다. 용도 회전은 위의
+`install rotate-secret-key`를 사용한다.
 
 ### 설치 백업 생성과 검증
 

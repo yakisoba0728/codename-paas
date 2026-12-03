@@ -80,7 +80,7 @@ func readCheckpointCatalog(path string, installation work.ID) (map[work.Digest]c
 	if path == "" {
 		return catalog, nil
 	}
-	raw, err := readKeyFile(path, 0)
+	raw, err := readSecretKeyFile(path, 0, protectedFileLimit)
 	if err != nil {
 		return nil, local.ErrCheckpointCredential
 	}

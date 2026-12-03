@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
-	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/log"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -180,11 +179,7 @@ func readRouteWorkerConfig(installation work.ID, file string, relay *cpipc.Endpo
 	}
 	var recoveries *RecoveryProviderRuntime
 	if materials != nil {
-		files := keyFiles("/etc/codename", os.Geteuid(), 0)
-		recoveries = &RecoveryProviderRuntime{Egress: egress.New(), Keys: func() (*secrets.StorageKeyring, error) {
-			keys, _, err := files.workerKeys()
-			return keys, err
-		}}
+		recoveries = &RecoveryProviderRuntime{Egress: egress.New(), Keys: readWorkerSecretKeys}
 	}
 	principal, err := work.ParseID(os.Getenv("CODENAME_WORKER_PRINCIPAL_ID"))
 	if err != nil || principal == (work.ID{}) {

@@ -3,6 +3,7 @@
 package execargv
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -18,4 +19,17 @@ func configureCancel(command *exec.Cmd) {
 		}
 		return err
 	}
+}
+
+// RunAs executes an approved native program as a non-root role from an installer.
+func (executable ApprovedExecutable) RunAs(ctx context.Context, role syscall.Credential, args ...string) (Result, error) {
+	if os.Geteuid() != 0 || role.Uid == 0 || role.Gid == 0 || role.NoSetGroups {
+		return Result{}, ErrPolicy
+	}
+	for _, group := range role.Groups {
+		if group == 0 {
+			return Result{}, ErrPolicy
+		}
+	}
+	return executable.run(ctx, nil, func(cmd *exec.Cmd) { cmd.SysProcAttr.Credential = &role }, args...)
 }

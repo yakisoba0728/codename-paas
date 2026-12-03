@@ -19,7 +19,7 @@ func StartWebhookVerifier(ctx context.Context, endpoint Endpoint, verify Webhook
 	}
 	return serveWithRequestLimit(ctx, endpoint, map[string]handler{
 		webhookVerifyCall: procedure(verify),
-	}, webhookFrameLimit)
+	}, webhookFrameLimit, false)
 }
 
 func NewWebhookVerifier(endpoint Endpoint) (WebhookVerifier, error) {

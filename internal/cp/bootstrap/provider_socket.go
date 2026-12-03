@@ -19,7 +19,7 @@ func configuredProviderMaterial(store *postgres.Store, installation ports.ID, ag
 		return nil, nil
 	}
 	uid, err := strconv.ParseUint(peer, 10, 32)
-	if agreement == nil || path == "" || err != nil || uid == 0 {
+	if path == "" || err != nil || uid == 0 {
 		return nil, errAPIConfiguration
 	}
 	intake := recipientMaterialIntake{store: store, installation: installation, agreement: agreement}

@@ -1,17 +1,20 @@
 package ports
 
-import "regexp"
+import (
+	"regexp"
+	"slices"
+)
 
 var secretKeyPattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
 
+// SecretPurposes lists every purpose that has its own storage key.
+func SecretPurposes() []SecretPurpose {
+	return []SecretPurpose{"runtime", "build", "registry-pull", "registry-push", "source-key", "webhook",
+		"notification", "backup", "provider-cloudflare", "provider-tailscale", "connector", "tailnet-join"}
+}
+
 func (purpose SecretPurpose) Valid() bool {
-	switch purpose {
-	case "runtime", "build", "registry-pull", "registry-push", "source-key", "webhook",
-		"notification", "backup", "provider-cloudflare", "provider-tailscale", "connector", "tailnet-join":
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(SecretPurposes(), purpose)
 }
 
 // ResolveSecretDelivery resolves the permitted delivery mode of a metadata-only binding.
