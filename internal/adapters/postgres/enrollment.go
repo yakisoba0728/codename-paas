@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"errors"
 	"time"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
