@@ -148,7 +148,10 @@ ON CONFLICT (org_id,placement_id) DO UPDATE SET active_revision_id=excluded.acti
 	}
 	t.Log("리비전 전환: signer가 직전 SHIFT 영수증에서 기대 리비전을 정해 서명, 전환 뒤 이전 리비전 회수, 모든 서명 작업에 Completed 영수증")
 	t.Log("커넥터 세션: 첫 SHIFT 뒤 끊기지 않음, 서명된 관측이 자원당 한 행으로 기록되고 현재 리비전을 가리킴")
-	lab.assertK3sRestart(second)
+	f.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
+	api, _, _ := lab.startR4REST(work.Digest(must(hex.DecodeString(k3sImage))))
+	lab.assertK3sRestart(api, second)
+	lab.assertK3sRollback(api, first, second)
 }
 
 func (lab *k3sLab) assertK3sDrain(operation string) {
@@ -165,7 +168,27 @@ WHERE i.operation_id=$1 AND i.authorized_action='RetireRevision' AND r.step_no=3
 	}
 }
 
-func (lab *k3sLab) assertK3sRestart(release k3sRelease) {
+func (lab *k3sLab) assertK3sRollback(api r4REST, previous, current k3sRelease) {
+	lab.t.Helper()
+	path := r4RESTEnv + "/applications/" + k3sApp
+	var app server.Application
+	api.call(http.MethodGet, path, nil, "", http.StatusOK, &app)
+	rollback := api.apply(api.plan(path+"/releases/rollback/plan", r2Config{
+		"baseGeneration": app.Metadata.Generation, "placementRef": k3sPlacement, "revisionRef": previous.revision,
+	}))
+	release := k3sRelease{operation: work.ID(rollback.Metadata.Uid).String(), revision: previous.revision}
+	lab.waitSucceeded(release)
+	lab.assertServing(previous.revision)
+	lab.assertSigned(release, []k3sStage{
+		{"EnsureRevision", runtime.KubernetesPrepare, previous.revision, ""},
+		{"EnsureRevision", runtime.KubernetesShift, previous.revision, current.revision},
+		{"EnsureRevision", runtime.KubernetesShift, previous.revision, previous.revision},
+		{"RetireRevision", 0, current.revision, ""},
+	})
+	lab.assertK3sDrain(release.operation)
+}
+
+func (lab *k3sLab) assertK3sRestart(api r4REST, release k3sRelease) {
 	lab.t.Helper()
 	lab.wait("the signer has a writable connector restart lease", 30*time.Second, func() bool {
 		var valid bool
@@ -173,8 +196,6 @@ func (lab *k3sLab) assertK3sRestart(release k3sRelease) {
 FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &valid, k3sAgent)
 		return valid
 	})
-	lab.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
-	api, _, _ := lab.startR4REST(work.Digest(must(hex.DecodeString(k3sImage))))
 	path := r4RESTEnv + "/applications/" + k3sApp
 	var app server.Application
 	api.call(http.MethodGet, path, nil, "", http.StatusOK, &app)

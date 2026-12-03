@@ -79,10 +79,7 @@ JOIN placement_group_targets AS member ON (member.org_id, member.group_id, membe
   = (placement.org_id, placement.group_id, step.target_id)
 JOIN targets AS target ON (target.org_id, target.id) = (member.org_id, member.target_id)
 JOIN agents AS agent ON (agent.org_id, agent.id, agent.target_id, agent.enrollment_generation)
-  = (intent.org_id, intent.agent_id, target.id, intent.enrollment_generation)` + connectorRestartJoin + `
-JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (application.org_id, application.id)
-  AND (revision.id=restart.revision_id OR (o.action='planAppDeploy' AND (revision.id::text = p.typed_input->>'revisionRef'
-       OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci'))))
+  = (intent.org_id, intent.agent_id, target.id, intent.enrollment_generation)` + connectorRestartJoin + connectorApprovedRevisionJoin + `
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
 JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)

@@ -183,6 +183,8 @@ func TestConnectorLedger(t *testing.T) {
 			t.Fatalf("%s: worker %v, signer %v; want %v, %v", change.name, proposed, signed, change.worker, change.signer)
 		}
 	}
+	t.Run("ApprovedRollback", func(t *testing.T) { lab.checkApprovedRollback(t) })
+
 	// A target has one live connector. When it is replaced after the proposal,
 	// the signer stays bound to the revoked connector the proposal named while
 	// a new proposal addresses the replacement.
@@ -454,6 +456,46 @@ func (lab *connectorLedger) step(n work.StepNumber) ports.StepKey {
 }
 
 // probe reads the connector step the worker would propose, without recording it.
+func (lab *connectorLedger) checkApprovedRollback(t *testing.T) {
+	t.Helper()
+	prefix := "UPDATE codename.change_plans SET action='planReleaseRollback', typed_input="
+	plan := func(fields string) {
+		lab.exec(prefix + fields + " WHERE id='" + ledgerPlan + "'")
+	}
+	op := "UPDATE codename.operations SET action="
+	lab.exec(op + "'planReleaseRollback' WHERE id='" + ledgerOperation + "'")
+	defer lab.exec(op + "'planAppDeploy' WHERE id='" + ledgerOperation + "'")
+	defer lab.exec("UPDATE codename.change_plans SET action='planAppDeploy', typed_input=" +
+		"jsonb_build_object('placementRefs',jsonb_build_array('" + connectorPlacement + "'),'revisionRef','" + ledgerRevision + "') WHERE id='" + ledgerPlan + "'")
+	for _, tc := range []struct {
+		name, placement, revision string
+		allowed                   bool
+	}{
+		{"selected revision", connectorPlacement, ledgerRevision, true},
+		{"default release revision", connectorPlacement, "", true},
+		{"different placement", connectorApp, ledgerRevision, false},
+		{"different revision", connectorPlacement, connectorApp, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := "jsonb_build_object('placementRef','" + tc.placement + "')"
+			if tc.revision != "" {
+				fields += " || jsonb_build_object('revisionRef','" + tc.revision + "')"
+			}
+			plan(fields)
+			proposed, workerErr := lab.probe()
+			signerErr := lab.signable(0)
+			if tc.allowed {
+				require(t, errors.Join(workerErr, signerErr))
+				if proposed.Revision != mustID(t, ledgerRevision) {
+					t.Fatalf("worker loaded the wrong rollback revision: %s", proposed.Revision)
+				}
+			} else if !errors.Is(workerErr, errcode.WORK001) || !errors.Is(signerErr, postgres.ErrNotFound) {
+				t.Fatalf("unapproved rollback: worker=%v signer=%v", workerErr, signerErr)
+			}
+		})
+	}
+}
+
 func (lab *connectorLedger) probe() (postgres.KubernetesStep, error) {
 	return lab.returning(ports.ID{})
 }
