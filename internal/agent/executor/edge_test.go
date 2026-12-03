@@ -4,7 +4,6 @@ import (
 	"net/netip"
 	"testing"
 
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -15,9 +14,9 @@ func TestEdgeAllowsApprovedHostAfterUplinkPortChange(t *testing.T) {
 	resource := (work.ID{4}).String()
 	wire := &workcodec.SignedEnvelope{
 		ResourceId: resource, ResourceGeneration: 1, ResourceFence: 1,
-		Input: &agentv1.WorkInput{Action: &agentv1.WorkInput_ApplyRoute{ApplyRoute: &agentv1.ApplyRoute{
+		Input: &workcodec.WorkInput{Action: &workcodec.EdgeRouteInput{ApplyRoute: &workcodec.ApplyRoute{
 			RouteId: resource, Host: "app.example.test", Profile: workcodec.EdgeProfile,
-			Backends: []*agentv1.BackendEndpoint{{PrivateAddress: "10.2.0.1", Port: 34862}},
+			Backends: []*workcodec.BackendEndpoint{{PrivateAddress: "10.2.0.1", Port: 34862}},
 		}}},
 	}
 	if _, err := binder.route(wire); err != nil {

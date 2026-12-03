@@ -3,11 +3,11 @@ package workcodec
 import (
 	"crypto/sha256"
 	"errors"
-	"google.golang.org/protobuf/types/known/timestamppb"
 	"time"
 
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type (
@@ -21,6 +21,10 @@ type (
 	ReportProof        = agentv1.ReportProof
 	SessionLease       = agentv1.SessionLease
 	SignedEnvelope     = agentv1.SignedEnvelope
+	WorkInput          = agentv1.WorkInput
+	EdgeRouteInput     = agentv1.WorkInput_ApplyRoute
+	ApplyRoute         = agentv1.ApplyRoute
+	BackendEndpoint    = agentv1.BackendEndpoint
 	Receipt            = agentv1.WorkReceipt
 	ReceiptAck         = agentv1.ReceiptAck
 	Watermark          = agentv1.ResourceWatermark
