@@ -2,11 +2,9 @@ package agentwire
 
 import (
 	"context"
-	"time"
 
 	"connectrpc.com/connect"
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type (
@@ -77,5 +75,3 @@ func (h agentHandler) OpenDataStream(ctx context.Context, stream *connect.BidiSt
 	}
 	return h.data(ctx, dataServer{stream})
 }
-
-func LogTime(at time.Time) *timestamppb.Timestamp { return timestamppb.New(at) }

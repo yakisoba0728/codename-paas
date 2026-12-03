@@ -7,6 +7,7 @@ import (
 	"github.com/codename-dev/codename/internal/agent/spool"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 type LogClient interface {
@@ -88,7 +89,7 @@ func spoolMessage(scope spool.Scope, from spool.Cursor, page spool.Page) agentwi
 	}
 	entries := make([]*agentwire.LogEntry, 0, len(page.Entries))
 	for _, entry := range page.Entries {
-		item := &agentwire.LogEntry{Offset: entry.Offset, ObservedAt: agentwire.LogTime(entry.At),
+		item := &agentwire.LogEntry{Offset: entry.Offset, ObservedAt: workcodec.Timestamp(entry.At),
 			ApplicationId: scope.Application.String(), Kind: kind, SafeText: entry.Text, Truncated: entry.Truncated}
 		if scope.Service != (work.ID{}) {
 			item.ServiceId = scope.Service.String()

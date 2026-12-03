@@ -44,8 +44,7 @@ const (
 	ResultUnknown      = agentv1.ReceiptPhase_RECEIPT_PHASE_RESULT_UNKNOWN
 )
 
-func Clone[M Message](m M) M  { return proto.CloneOf(m) }
-func Equal(a, b Message) bool { return proto.Equal(a, b) }
+func Clone[M Message](m M) M { return proto.CloneOf(m) }
 
 func SetReceiptProof(receipt *Receipt, proof *ReportProof) {
 	proof.JournalCounter = receipt.ReportProof.JournalCounter
