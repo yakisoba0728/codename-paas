@@ -41,6 +41,7 @@ func TestPostgresRequestAudit(t *testing.T) {
 	t.Run("LoginAttribution", f.checkLoginAttribution)
 	t.Run("LoginParity", f.checkLoginParity)
 	t.Run("LegacyToken", f.checkLegacyAuditToken)
+	t.Run("InactiveCredentials", f.checkInactiveAuthenticationAudit)
 	t.Run("401", f.checkAuthenticationAudit)
 	t.Run("RLS", func(t *testing.T) {
 		f.checkAuditRLS(t, dsns["api"])
@@ -306,13 +307,50 @@ func (f *supplyFixture) checkLegacyAuditToken(t *testing.T) {
 	scope := model.ScopeRef{InstallationID: f.installation, OrganizationID: f.org, ProjectID: f.project}
 	bearer := f.issueSupplyCredential(t, identity.TokenSpec{Kind: identity.TokenPAT, Scope: scope, Permissions: []string{"projects:read"}},
 		map[string]any{"kind": "pat", "scopes": []string{"projects:read"}, "projectRef": f.project})
-	f.exec(t, `UPDATE codename.api_tokens SET scope_names = ARRAY['projects:read', 'audit:read']
-WHERE org_id=$1 AND project_id=$2`, f.org.String(), f.project.String())
 	var actor work.ID
-	require(t, f.admin.QueryRow(f.ctx, "SELECT id::text FROM codename.api_tokens WHERE org_id=$1 AND project_id=$2 AND scope_names @> ARRAY['audit:read']",
-		f.org.String(), f.project.String()).Scan((*stringID)(&actor)))
+	require(t, f.admin.QueryRow(f.ctx, `
+UPDATE codename.api_tokens SET scope_names = ARRAY['projects:read', 'audit:read']
+WHERE org_id=$1 AND project_id=$2 AND scope_names=ARRAY['projects:read']
+RETURNING id::text`, f.org.String(), f.project.String()).Scan((*stringID)(&actor)))
 	request := f.auditRequest(t, http.MethodGet, f.orgPath+"/audit", bearer, nil, nil, 404)
 	f.checkAuditRow(t, request, "listAudit", errcode.RES001, actor, map[string]string{"orgId": f.org.String()})
+}
+
+func (f *supplyFixture) checkInactiveAuthenticationAudit(t *testing.T) {
+	t.Helper()
+	f.clock.now = f.clock.now.Add(12 * time.Minute)
+	var challenge server.MFAChallenge
+	f.call(t, false, http.MethodPost, "/api/v1/auth/login", "",
+		map[string]string{"account": apiAccount, "password": f.password}, 200, &challenge)
+	var issued server.SessionIssued
+	f.call(t, false, http.MethodPost, "/api/v1/auth/login/verify", "",
+		map[string]string{"challengeToken": challenge.ChallengeToken, "totp": f.code(f.clock.now.Unix() / 30)}, 200, &issued)
+
+	f.clock.now = f.clock.now.Add(30 * time.Second)
+	f.call(t, false, http.MethodPost, "/api/v1/auth/login", "",
+		map[string]string{"account": apiAccount, "password": f.password}, 200, &challenge)
+	var second server.SessionIssued
+	f.call(t, false, http.MethodPost, "/api/v1/auth/login/verify", "",
+		map[string]string{"challengeToken": challenge.ChallengeToken, "totp": f.code(f.clock.now.Unix() / 30)}, 200, &second)
+	f.step = f.clock.now.Unix() / 30
+
+	f.exec(t, "UPDATE codename.users SET disabled_at=now() WHERE id=$1", f.subject.String())
+	defer f.exec(t, "UPDATE codename.users SET disabled_at=NULL WHERE id=$1", f.subject.String())
+	const path = "/api/v1/auth/session"
+	request := f.auditRequest(t, http.MethodGet, path, issued.SessionToken, nil, nil, 401)
+	var subject string
+	require(t, f.admin.QueryRow(f.ctx, `
+SELECT safe_fields->>'subjectRef' FROM codename.installation_audit
+WHERE request_id=$1 AND action='authenticationFailure' AND safe_fields->>'reason'='inactive' AND safe_fields->>'count'='1'`,
+		request).Scan(&subject))
+	if subject != f.subject.String() {
+		t.Fatal("inactive credential did not record its user")
+	}
+
+	f.exec(t, `ALTER TABLE codename.installation_audit ADD CONSTRAINT test_inactive_audit_failure
+CHECK (action <> 'authenticationFailure') NOT VALID`)
+	defer f.exec(t, "ALTER TABLE codename.installation_audit DROP CONSTRAINT test_inactive_audit_failure")
+	f.auditRequest(t, http.MethodGet, path, second.SessionToken, nil, nil, 401)
 }
 
 func (f *supplyFixture) checkAuthenticationAudit(t *testing.T) {

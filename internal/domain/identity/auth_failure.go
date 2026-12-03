@@ -21,6 +21,10 @@ func rejectedCredential(reason string) error {
 	return &AuthFailure{Reason: reason}
 }
 
+func inactiveCredential(id, org work.ID, subject model.SubjectID) error {
+	return &AuthFailure{Reason: "inactive", Credential: id, Organization: org, Subject: subject}
+}
+
 func revokedCredential(id, org work.ID, subject model.SubjectID) error {
 	return &AuthFailure{Reason: "revoked", Credential: id, Organization: org, Subject: subject}
 }

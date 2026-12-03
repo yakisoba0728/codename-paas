@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/netip"
 	"slices"
@@ -9,13 +10,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
 
 const (
 	anonymousAuditWindow  = time.Minute
-	revokedAuditWindow    = 10 * time.Minute
+	credentialAuditWindow = 10 * time.Minute
 	maxAuditSummaries     = 4096
 	anonymousAuditReserve = 16
 	auditSummaryBatchSize = 128
@@ -28,13 +30,8 @@ type authenticationSummaryKey struct {
 
 type authenticationWindow struct {
 	ports.AuthenticationSummary
-	closesAt   time.Time
-	firstWrite *authenticationWrite
-}
-
-type authenticationWrite struct {
-	done chan struct{}
-	err  error
+	closesAt     time.Time
+	firstPending bool
 }
 
 type authenticationSummaries struct {
@@ -73,61 +70,48 @@ func (s *authenticationSummaries) add(now time.Time, request ports.RequestID, ke
 	}
 }
 
-func (s *authenticationSummaries) recordRevoked(ctx context.Context, now time.Time, request ports.RequestID,
-	key authenticationSummaryKey, subject ports.SubjectID) error {
+func (s *authenticationSummaries) recordCredentialFailure(ctx context.Context, now time.Time, request ports.RequestID,
+	key authenticationSummaryKey, subject ports.SubjectID) {
+	reason := key.reason
+	key.reason = ""
 	s.mu.Lock()
 	if window := s.currentWindow(key, now); window != nil {
 		if window.Count == 0 {
 			window.RequestID = request
 		}
 		window.Count++
-		firstWrite := window.firstWrite
 		s.mu.Unlock()
-		return firstWrite.wait(ctx)
+		return
+	}
+	if len(s.active)+len(s.ready) >= maxAuditSummaries-anonymousAuditReserve {
+		s.dropped.Add(1)
+		s.mu.Unlock()
+		return
 	}
 	first := ports.AuthenticationSummary{
 		RequestID: request, Organization: key.org, Credential: key.credential,
-		Subject: subject, Reason: key.reason, OpenedAt: now, Count: 1,
+		Subject: subject, Reason: reason, OpenedAt: now, Count: 1,
 	}
-	if len(s.active)+len(s.ready) >= maxAuditSummaries-anonymousAuditReserve {
-		s.mu.Unlock()
-		return s.sink.AppendAuthenticationSummaries(ctx, []ports.AuthenticationSummary{first})
-	}
-	firstWrite := &authenticationWrite{done: make(chan struct{})}
 	window := &authenticationWindow{
-		AuthenticationSummary: first, closesAt: now.Add(revokedAuditWindow), firstWrite: firstWrite,
+		AuthenticationSummary: first, closesAt: now.Add(credentialAuditWindow), firstPending: true,
 	}
 	window.Count = 0
 	s.active[key] = window
 	s.mu.Unlock()
 
-	err := s.sink.AppendAuthenticationSummaries(ctx, []ports.AuthenticationSummary{first})
+	if err := s.sink.AppendAuthenticationSummaries(ctx, []ports.AuthenticationSummary{first}); err != nil {
+		total := s.dropped.Add(1)
+		slog.WarnContext(ctx, "first authentication failure audit could not be written",
+			"codename_authentication_audit_dropped_total", total, "error", err)
+	}
 	s.mu.Lock()
-	if err != nil {
-		delete(s.active, key)
-	}
-	window.firstWrite = nil
-	firstWrite.err = err
-	close(firstWrite.done)
+	window.firstPending = false
 	s.mu.Unlock()
-	return err
-}
-
-func (w *authenticationWrite) wait(ctx context.Context) error {
-	if w == nil {
-		return nil
-	}
-	select {
-	case <-w.done:
-		return w.err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 func (s *authenticationSummaries) currentWindow(key authenticationSummaryKey, now time.Time) *authenticationWindow {
 	window := s.active[key]
-	if window != nil && window.firstWrite == nil && !now.Before(window.closesAt) {
+	if window != nil && !window.firstPending && !now.Before(window.closesAt) {
 		s.closeWindow(key, window)
 		return nil
 	}
@@ -145,7 +129,7 @@ func (s *authenticationSummaries) take(now time.Time, drain bool) []ports.Authen
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for key, window := range s.active {
-		if window.firstWrite == nil && (drain || !now.Before(window.closesAt)) {
+		if !window.firstPending && (drain || !now.Before(window.closesAt)) {
 			s.closeWindow(key, window)
 		}
 	}
@@ -154,7 +138,7 @@ func (s *authenticationSummaries) take(now time.Time, drain bool) []ports.Authen
 	return batch
 }
 
-func (s *authenticationSummaries) flush(ctx context.Context, now time.Time, drain bool) {
+func (s *authenticationSummaries) flush(ctx context.Context, now time.Time, drain bool) (result error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	for batch := range slices.Chunk(s.take(now, drain), auditSummaryBatchSize) {
@@ -162,7 +146,8 @@ func (s *authenticationSummaries) flush(ctx context.Context, now time.Time, drai
 			for _, entry := range batch {
 				s.dropped.Add(entry.Count)
 			}
-			slog.ErrorContext(ctx, "authentication audit summaries could not be written", "error", err)
+			slog.WarnContext(ctx, "authentication audit summaries could not be written", "error", err)
+			result = errors.Join(result, err)
 		}
 	}
 	if total := s.dropped.Load(); total != s.reported {
@@ -170,6 +155,40 @@ func (s *authenticationSummaries) flush(ctx context.Context, now time.Time, drai
 			"codename_authentication_audit_dropped_total", total, "dropped", total-s.reported)
 		s.reported = total
 	}
+	return result
+}
+
+func (s *authenticationSummaries) start(ctx context.Context) (func(bool) error, error) {
+	runID, err := (id.Random{}).New()
+	if err != nil {
+		return nil, err
+	}
+	startup, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := s.sink.StartAuthenticationSummaryRun(startup, runID, time.Now().UTC().Truncate(time.Microsecond)); err != nil {
+		return nil, err
+	}
+
+	run, stop := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.run(run)
+	}()
+	return func(graceful bool) error {
+		stop()
+		<-done
+		if !graceful {
+			return nil
+		}
+		shutdown := context.WithoutCancel(ctx)
+		if err := s.flush(shutdown, time.Now(), true); err != nil {
+			return err
+		}
+		finish, cancel := context.WithTimeout(shutdown, 2*time.Second)
+		defer cancel()
+		return s.sink.EndAuthenticationSummaryRun(finish, runID)
+	}, nil
 }
 
 func (s *authenticationSummaries) run(ctx context.Context) {
@@ -178,10 +197,9 @@ func (s *authenticationSummaries) run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			s.flush(context.WithoutCancel(ctx), time.Now(), true)
 			return
 		case now := <-ticker.C:
-			s.flush(context.WithoutCancel(ctx), now, false)
+			_ = s.flush(context.WithoutCancel(ctx), now, false)
 		}
 	}
 }

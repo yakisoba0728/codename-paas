@@ -161,7 +161,9 @@ func checkInvalidLoginRole(t *testing.T, ctx context.Context, admin *pgx.Conn, d
 
 func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 	t.Helper()
-	rows, err := admin.Query(ctx, read(t, "testdata/db-registry.sql"))
+	projection := strings.Replace(read(t, "testdata/db-registry.sql"), "'audit_events','installation_audit'",
+		"'audit_events','installation_audit','authentication_summary_runs'", 1)
+	rows, err := admin.Query(ctx, projection)
 	require(t, err)
 	defer rows.Close()
 	var actual strings.Builder
@@ -172,6 +174,8 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 	}
 	require(t, rows.Err())
 	expected := read(t, "testdata/db-registry.tsv")
+	const summaryRuns = "authentication_summary_runs|4|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*\n"
+	expected = strings.Replace(expected, "backup_destinations|", summaryRuns+"backup_destinations|", 1)
 	// The transition migration extends the frozen blueprint's rights registry.
 	const head = "trigger_observation_heads|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:head_sha,lookup_started_at,transition_no;codename_backup:SELECT:*\n"
 	if !strings.Contains(expected, head) {

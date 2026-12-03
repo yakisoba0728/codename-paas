@@ -14,6 +14,7 @@ import (
 )
 
 type summaryAuditSink struct {
+	ports.RequestAuditor
 	batches [][]ports.AuthenticationSummary
 	err     error
 }
@@ -61,15 +62,14 @@ func TestRevokedAuthenticationSummaryWindows(t *testing.T) {
 		summaries := newAuthenticationSummaries(store)
 		record := func(at time.Time, request ports.RequestID) {
 			t.Helper()
-			if err := summaries.recordRevoked(t.Context(), at, request, key, subject); err != nil {
-				t.Fatal(err)
-			}
+			summaries.recordCredentialFailure(t.Context(), at, request, key, subject)
 		}
 		record(start, ports.RequestID{1})
 		if len(store.batches) != 1 || store.batches[0][0].Count != 1 || store.batches[0][0].Subject != subject {
 			t.Fatalf("first event was not written synchronously: %+v", store.batches)
 		}
 		record(start.Add(4*time.Minute), ports.RequestID{2})
+		key.reason = "inactive"
 		record(start.Add(5*time.Minute), ports.RequestID{3})
 		summaries.flush(t.Context(), start.Add(6*time.Minute), false)
 		if len(store.batches) != 1 {
@@ -91,16 +91,20 @@ func TestRevokedAuthenticationFirstWriteFailure(t *testing.T) {
 	summaries := newAuthenticationSummaries(store)
 	start := time.Unix(10000, 0)
 	key := authenticationSummaryKey{reason: "revoked", credential: work.ID{1}}
-	if err := summaries.recordRevoked(t.Context(), start, ports.RequestID{1}, key, ports.SubjectID{2}); !errors.Is(err, store.err) {
-		t.Fatalf("first write error: %v", err)
+	summaries.recordCredentialFailure(t.Context(), start, ports.RequestID{1}, key, ports.SubjectID{2})
+	if got := summaries.dropped.Load(); got != 1 {
+		t.Fatalf("first write failures counted: %d", got)
 	}
 	store.err = nil
-	if err := summaries.recordRevoked(t.Context(), start, ports.RequestID{2}, key, ports.SubjectID{2}); err != nil {
+	summaries.recordCredentialFailure(t.Context(), start, ports.RequestID{2}, key, ports.SubjectID{2})
+	if len(store.batches) != 1 {
+		t.Fatal("a second request attempted the synchronous write again")
+	}
+	if err := summaries.flush(t.Context(), start, true); err != nil {
 		t.Fatal(err)
 	}
-	summaries.flush(t.Context(), start, true)
 	if len(store.batches) != 2 || store.batches[1][0].RequestID != (ports.RequestID{2}) {
-		t.Fatalf("first event was not retried: %+v", store.batches)
+		t.Fatalf("second event was not summarized: %+v", store.batches)
 	}
 }
 
@@ -145,17 +149,15 @@ func TestAuthenticationSummaryLossCounter(t *testing.T) {
 	summaries := newAuthenticationSummaries(store)
 	for n := range maxAuditSummaries {
 		key := authenticationSummaryKey{reason: "revoked", credential: work.ID{byte(n & 255), byte(n >> 8), 1}}
-		if err := summaries.recordRevoked(t.Context(), start, ports.RequestID{1}, key, ports.SubjectID{2}); err != nil {
-			t.Fatal(err)
-		}
+		summaries.recordCredentialFailure(t.Context(), start, ports.RequestID{1}, key, ports.SubjectID{2})
 	}
-	if got := len(summaries.active); got != maxAuditSummaries-anonymousAuditReserve || len(store.batches) != maxAuditSummaries {
+	if got := len(summaries.active); got != maxAuditSummaries-anonymousAuditReserve || len(store.batches) != maxAuditSummaries-anonymousAuditReserve {
 		t.Fatalf("unexpected active windows or first writes: %d / %d", got, len(store.batches))
 	}
 	store.err = errors.New("audit unavailable")
 	summaries.add(start, ports.RequestID{2}, authenticationSummaryKey{listener: "management", reason: "missing"}, netip.Addr{})
 	summaries.flush(t.Context(), start.Add(time.Minute), false)
-	if got := summaries.reported; got != 1 {
+	if got := summaries.reported; got != anonymousAuditReserve+1 {
 		t.Fatalf("lost events reported: %d", got)
 	}
 }

@@ -21,3 +21,18 @@ FROM jsonb_to_recordset(sqlc.arg(summaries)::jsonb)
 
 -- name: TokenOrganizationInstallation :one
 SELECT installation_id FROM organizations WHERE id = $1;
+
+-- name: LockAuthenticationSummaryRun :exec
+SELECT pg_advisory_xact_lock(hashtextextended('authentication-summary/' || sqlc.arg(installation_id)::uuid::text, 0));
+
+-- name: TakeAuthenticationSummaryRun :one
+DELETE FROM authentication_summary_runs WHERE installation_id = sqlc.arg(installation_id)
+RETURNING started_at;
+
+-- name: OpenAuthenticationSummaryRun :exec
+INSERT INTO authentication_summary_runs (installation_id, run_id, started_at)
+VALUES (sqlc.arg(installation_id), sqlc.arg(run_id), sqlc.arg(started_at));
+
+-- name: CloseAuthenticationSummaryRun :execrows
+DELETE FROM authentication_summary_runs
+WHERE installation_id = sqlc.arg(installation_id) AND run_id = sqlc.arg(run_id);

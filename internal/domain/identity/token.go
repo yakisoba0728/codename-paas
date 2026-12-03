@@ -449,6 +449,9 @@ func checkToken(ctx context.Context, rows userReader, token TokenRecord, now tim
 	if err != nil {
 		return err
 	}
+	if issuer.Disabled {
+		return inactiveCredential(token.ID, token.Scope.OrganizationID, model.SubjectID(token.ID))
+	}
 	if issuer.ID != token.Issuer || !active(issuer, token.CredentialGeneration) {
 		return revokedCredential(token.ID, token.Scope.OrganizationID, model.SubjectID(token.ID))
 	}

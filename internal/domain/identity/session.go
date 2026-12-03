@@ -259,6 +259,9 @@ func checkSession(ctx context.Context, rows userReader, session Session, now tim
 	if err != nil {
 		return User{}, err
 	}
+	if user.Disabled {
+		return User{}, inactiveCredential(session.ID, work.ID{}, session.Subject)
+	}
 	if user.ID != session.Subject || !active(user, session.CredentialGeneration) {
 		return User{}, revokedCredential(session.ID, work.ID{}, session.Subject)
 	}

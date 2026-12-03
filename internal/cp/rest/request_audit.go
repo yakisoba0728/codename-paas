@@ -118,9 +118,10 @@ func (a *requestAudit) write(ctx context.Context, status int) error {
 		if failure := a.credentialFailure; failure != nil && failure.Credential != (work.ID{}) {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			defer cancel()
-			return a.summaries.recordRevoked(ctx, now, request, authenticationSummaryKey{
+			a.summaries.recordCredentialFailure(ctx, now, request, authenticationSummaryKey{
 				reason: failure.Reason, credential: failure.Credential, org: failure.Organization,
 			}, failure.Subject)
+			return nil
 		}
 		reason := a.reason
 		if reason == "" {

@@ -104,14 +104,15 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	fixture.local = &http.Client{Transport: local, Timeout: 3 * time.Second}
 	t.Cleanup(fixture.management.CloseIdleConnections)
 
-	stop := startAPIBinary(t, ctx, root, workDir, []string{
+	launch := prepareAPIBinary(t, ctx, root, workDir, []string{
 		"CODENAME_INSTALLATION_ID=" + installation.String(),
 		"CODENAME_MANAGEMENT_ADDRESS=" + address,
 		"CODENAME_BOOTSTRAP_SOCKET=" + socket,
 		"CODENAME_IDENTITY_KEY_FILE=" + keyFile,
 		"CODENAME_DATABASE_DSN_FILE=" + dsnFile,
 	})
-	defer stop()
+	stop := launch(t)
+	defer stop(false)
 
 	fixture.waitReady(t)
 	fixture.bootstrap(t)
@@ -121,8 +122,13 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 		check(&fixture, installation, otherOrg, key)
 		return
 	}
-	fixture.verifySessions(t, admin, otherOrg, dsns, installation, key)
-	stop()
+	token := fixture.verifySessions(t, admin, otherOrg, dsns, installation, key)
+	stop(false)
+	if !withBackups {
+		t.Run("AuthenticationSummaryLifecycle", func(t *testing.T) {
+			fixture.checkAuthenticationSummaryLifecycle(t, admin, installation, token, launch)
+		})
+	}
 	t.Run("Webhook", func(t *testing.T) {
 		fixture.checkWebhookProcess(t, admin, installation, root, workDir, address, socket, keyFile, dsnFile)
 	})
@@ -165,6 +171,12 @@ func provisionSetup(t *testing.T, ctx context.Context, dsn string, installation 
 
 func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, env []string) func() {
 	t.Helper()
+	stop := prepareAPIBinary(t, ctx, root, directory, env)(t)
+	return func() { stop(false) }
+}
+
+func prepareAPIBinary(t *testing.T, ctx context.Context, root, directory string, env []string) func(*testing.T) func(bool) {
+	t.Helper()
 	binary := filepath.Join(directory, "codename-server")
 	goBinary, err := exec.LookPath("go")
 	require(t, err)
@@ -179,6 +191,14 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("API binary build failed: %s", output)
 	}
+	return func(t *testing.T) func(bool) {
+		t.Helper()
+		return runAPIBinary(t, ctx, binary, env)
+	}
+}
+
+func runAPIBinary(t *testing.T, ctx context.Context, binary string, env []string) func(bool) {
+	t.Helper()
 	proc := exec.CommandContext(ctx, binary, "--role", "api")
 	for _, value := range os.Environ() {
 		if !strings.HasPrefix(value, "CODENAME_") {
@@ -190,8 +210,18 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 	proc.Stderr = &logs
 	require(t, proc.Start())
 	var once sync.Once
-	stop := func() {
+	stop := func(kill bool) {
+		t.Helper()
 		once.Do(func() {
+			if kill {
+				err := proc.Process.Kill()
+				exit := proc.Wait()
+				require(t, err)
+				if exit == nil {
+					t.Fatal("API exited without the kill signal")
+				}
+				return
+			}
 			_ = proc.Process.Signal(syscall.SIGTERM)
 			err := proc.Wait()
 			stderr := logs.String()
@@ -204,7 +234,7 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 			}
 		})
 	}
-	t.Cleanup(stop)
+	t.Cleanup(func() { stop(false) })
 	return stop
 }
 
@@ -264,7 +294,7 @@ func (f *apiFixture) bootstrap(t *testing.T) {
 		map[string]any{"account": apiAccount, "password": f.password}, 403, nil)
 }
 
-func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work.ID, dsns map[string]string, installation work.ID, key []byte) {
+func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work.ID, dsns map[string]string, installation work.ID, key []byte) server.TokenIssued {
 	t.Helper()
 	login := "/api/v1/auth/login"
 	verify := login + "/verify"
@@ -333,7 +363,7 @@ func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work
 	f.call(t, false, "POST", logout, rotated.SessionToken, map[string]string{}, 204, nil)
 	f.call(t, false, "GET", status, rotated.SessionToken, nil, 401, nil)
 	f.checkRecovery(t)
-
+	return apiToken
 }
 
 func (f *apiFixture) checkRecovery(t *testing.T) {

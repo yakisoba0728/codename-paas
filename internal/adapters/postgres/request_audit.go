@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"time"
 
@@ -112,4 +113,56 @@ func (r *identityRows) appendAuthenticationSummaries(ctx context.Context, org wo
 	}
 	return databaseError("could not append organization authentication summaries", r.q.RecordOrganizationAuthenticationSummaries(ctx,
 		sqlgen.RecordOrganizationAuthenticationSummariesParams{OrgID: orgID, Summaries: data}))
+}
+
+func (s *IdentityStore) StartAuthenticationSummaryRun(ctx context.Context, run work.ID, started time.Time) error {
+	return s.inTx(ctx, pgx.TxOptions{}, func(rows *identityRows) error {
+		installation := postgresID(s.installation)
+		if err := rows.q.LockAuthenticationSummaryRun(ctx, installation); err != nil {
+			return databaseError("could not lock authentication summary run", err)
+		}
+		previous, err := rows.q.TakeAuthenticationSummaryRun(ctx, installation)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return databaseError("could not read previous authentication summary run", err)
+		}
+		if previous.Valid {
+			fields := map[string]time.Time{"previousStartedAt": previous.Time.UTC(), "startedAt": started}
+			if err := rows.writeSummaryRunAudit(ctx, run, "authenticationSummaryLossPossible", fields); err != nil {
+				return err
+			}
+		}
+		if err := rows.q.OpenAuthenticationSummaryRun(ctx, sqlgen.OpenAuthenticationSummaryRunParams{
+			InstallationID: installation, RunID: postgresID(run), StartedAt: timestamp(started),
+		}); err != nil {
+			return databaseError("could not open authentication summary run", err)
+		}
+		return rows.writeSummaryRunAudit(ctx, run, "authenticationSummaryStarted", map[string]time.Time{"startedAt": started})
+	})
+}
+
+func (s *IdentityStore) EndAuthenticationSummaryRun(ctx context.Context, run work.ID) error {
+	return s.inTx(ctx, pgx.TxOptions{}, func(rows *identityRows) error {
+		closed, err := rows.q.CloseAuthenticationSummaryRun(ctx, sqlgen.CloseAuthenticationSummaryRunParams{
+			InstallationID: postgresID(s.installation), RunID: postgresID(run),
+		})
+		if err != nil {
+			return databaseError("could not close authentication summary run", err)
+		}
+		if closed == 0 {
+			return nil
+		}
+		return rows.writeSummaryRunAudit(ctx, run, "authenticationSummaryStopped", map[string]time.Time{})
+	})
+}
+
+func (r *identityRows) writeSummaryRunAudit(ctx context.Context, run work.ID, action string, fields map[string]time.Time) error {
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	return databaseError("could not append authentication summary lifecycle audit", r.q.WriteInstallationAudit(ctx,
+		sqlgen.WriteInstallationAuditParams{
+			InstallationID: postgresID(r.owner.installation), RequestID: postgresID(run),
+			Action: action, Decision: "allowed", SafeFields: data,
+		}))
 }
