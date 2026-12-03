@@ -7,8 +7,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/domain/releases"
 	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -36,6 +38,7 @@ type connectorLab struct {
 type connectorWork struct {
 	operation, revision, expected work.ID
 	step                          uint32
+	ordinal                       uint64
 	stage                         runtime.KubernetesRevisionStage
 	phase                         string
 	code                          string
@@ -60,6 +63,7 @@ func newConnectorLab(t *testing.T) *connectorLab {
 		Application: restartEvidenceID(13), Placement: restartEvidenceID(6), Revision: restartEvidenceID(0x72),
 		Target: restartEvidenceID(8), Agent: restartEvidenceID(9), Repository: "registry.example.com/example/app",
 		ImageDigest: work.Digest{1}, Port: 8080, Generation: 1, Enrollment: 2, Fence: 100,
+		Limits: releases.Limits{DrainTimeout: 4 * time.Second},
 		Lease: ports.LeaseFence{Key: ports.StepKey{OrganizationID: restartEvidenceID(10), TrustGeneration: 1,
 			OperationID: ports.OperationID(restartEvidenceID(0x20)), Step: 2}},
 	}}
@@ -76,7 +80,7 @@ func (lab *connectorLab) add(w connectorWork) *postgres.ConnectorIntent {
 	source := postgres.KubernetesStep{Project: lab.step.Project, Environment: lab.step.Environment, Service: lab.step.Service,
 		Revision: w.revision, Target: lab.step.Target, Agent: lab.step.Agent, Namespace: lab.step.Namespace,
 		Repository: lab.step.Repository, ImageDigest: lab.step.ImageDigest, Port: 8080, Generation: 1}
-	input, digest, err := prepareKubernetesInput(lab.installation, key, source, work.ActionEnsureRevision, w.stage, w.expected)
+	input, digest, err := prepareKubernetesInput(lab.installation, key, source, work.ActionEnsureRevision, w.stage, w.expected, w.ordinal)
 	if err != nil {
 		lab.t.Fatal(err)
 	}
@@ -427,7 +431,7 @@ func TestConnectorStageFollowsOwnCompletedWork(t *testing.T) {
 		claimed work.ID
 		same    bool
 	}{{first, true}, {work.ID{}, false}, {restartEvidenceID(0x7f), false}} {
-		raw, _, err := prepareKubernetesInput(lab.installation, lab.step.Lease.Key, source, work.ActionEnsureRevision, runtime.KubernetesShift, proposal.claimed)
+		raw, _, err := prepareKubernetesInput(lab.installation, lab.step.Lease.Key, source, work.ActionEnsureRevision, runtime.KubernetesShift, proposal.claimed, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -469,7 +473,7 @@ func TestConnectorRetirementNeedsOwnShift(t *testing.T) {
 	if err != nil || input.Action != work.ActionRetireRevision {
 		t.Fatalf("retirement after the shift: %+v, %v", input, err)
 	}
-	if want, _, _ := agentwire.PrepareKubernetesRetirement(lab.step.Service, first, connectorNamespace); !slices.Equal(want.Digest[:], input.Digest[:]) || len(raw) == 0 {
+	if want, _, _ := agentwire.PrepareKubernetesRetirement(lab.step.Service, first, connectorNamespace, 4*time.Second); !slices.Equal(want.Digest[:], input.Digest[:]) || len(raw) == 0 {
 		t.Fatal("the retirement does not name the revision the shift replaced")
 	}
 
@@ -490,4 +494,62 @@ func TestConnectorRetirementNeedsOwnShift(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConnectorRestartRequiresSignedServingRevisionAndOrdinal(t *testing.T) {
+	newLab := func(t *testing.T) *connectorLab {
+		lab := newConnectorLab(t)
+		lab.step.RestartOrdinal, lab.step.PreviousOrdinal = 2, 1
+		lab.shift(0x11, lab.step.Revision, work.ID{}, completed, "")
+		lab.add(connectorWork{operation: restartEvidenceID(0x12), stage: runtime.KubernetesRestart,
+			revision: lab.step.Revision, expected: lab.step.Revision, ordinal: 1, phase: completed})
+		return lab
+	}
+	t.Run("issued ordinal survives a selector recheck", func(t *testing.T) {
+		lab := newLab(t)
+		lab.shift(0x13, lab.step.Revision, lab.step.Revision, completed, "")
+		got, err := lab.input()
+		if err != nil || got.Stage != runtime.KubernetesRestart || got.Ordinal != 2 || got.Expected != lab.step.Revision {
+			t.Fatalf("approved restart = %+v, %v", got, err)
+		}
+	})
+	t.Run("unsettled shift", func(t *testing.T) {
+		lab := newLab(t)
+		lab.shift(0x13, restartEvidenceID(0x44), lab.step.Revision, unanswered, "")
+		if _, err := lab.input(); !errors.Is(err, errSelectionPending) {
+			t.Fatalf("restart allowed with unsettled shift: %v", err)
+		}
+	})
+	t.Run("changed prior ordinal", func(t *testing.T) {
+		lab := newLab(t)
+		lab.step.PreviousOrdinal = 0
+		if _, err := lab.input(); !errors.Is(err, trust.ErrDenied) {
+			t.Fatalf("restart allowed with an unproved ordinal: %v", err)
+		}
+	})
+	t.Run("restore after the approved restart fails", func(t *testing.T) {
+		lab := newLab(t)
+		lab.add(connectorWork{operation: work.ID(lab.step.Lease.Key.OperationID), step: 1,
+			stage: runtime.KubernetesRestart, revision: lab.step.Revision, expected: lab.step.Revision, ordinal: 2,
+			phase: rejected, code: string(errcode.RUN002)})
+		got, err := lab.input()
+		if err != nil || got.Stage != runtime.KubernetesRestart || got.Ordinal != 1 || got.Expected != lab.step.Revision {
+			t.Fatalf("approved restart restoration = %+v, %v", got, err)
+		}
+	})
+	t.Run("completed restoration consumes the approved restart", func(t *testing.T) {
+		lab := newLab(t)
+		operation := work.ID(lab.step.Lease.Key.OperationID)
+		lab.add(connectorWork{operation: operation, step: 1,
+			stage: runtime.KubernetesRestart, revision: lab.step.Revision, expected: lab.step.Revision, ordinal: 2,
+			phase: rejected, code: string(errcode.RUN002)})
+		lab.add(connectorWork{operation: operation, step: 2,
+			stage: runtime.KubernetesRestart, revision: lab.step.Revision, expected: lab.step.Revision, ordinal: 1,
+			phase: completed})
+		key := &lab.step.Lease.Key
+		key.Step = 3
+		if _, err := lab.input(); !errors.Is(err, trust.ErrDenied) {
+			t.Fatalf("a restored restart was approved again: %v", err)
+		}
+	})
 }

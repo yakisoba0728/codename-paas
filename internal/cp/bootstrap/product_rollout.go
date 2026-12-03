@@ -77,7 +77,7 @@ func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Applicat
 	}
 	// Apply publishes step 1 and source intake publishes step 2. Once the release
 	// is attached, either notice can open the rollout's first work step.
-	if token.Target.Kind == work.RuntimeDocker && token.Sequence == 1 && token.Phase == releases.Prepare && notice.Step <= 2 {
+	if token.Sequence == 1 && token.Phase == releases.Prepare && notice.Step <= 2 {
 		notice.Step = 0
 	}
 	if notice.Step >= token.Sequence {

@@ -24,39 +24,86 @@ type KubernetesStep struct {
 	Port                                                                           uint32
 	ImageDigest                                                                    work.Digest
 	Policy, Generation, Enrollment                                                 uint64
+	RestartOrdinal, PreviousOrdinal                                                uint64
+	DrainTimeout                                                                   time.Duration
 }
 
+const connectorLimitsJoin = `
+LEFT JOIN LATERAL (` + rolloutLimitColumns + `
+    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(revision.immutable_spec->'placements')='array'
+         THEN revision.immutable_spec->'placements' END) AS entry
+    WHERE entry->>'name'=placement.name::text
+    LIMIT 1
+) AS rollout ON true`
+
+func connectorDrainTimeout(seconds int32) (time.Duration, error) {
+	switch {
+	case seconds == -1:
+		return releases.DefaultDrainTimeout, nil
+	case seconds < 1 || seconds > 300:
+		return 0, errcode.REQ006
+	default:
+		return time.Duration(seconds) * time.Second, nil
+	}
+}
+
+const connectorRestartJoin = `
+LEFT JOIN approved_restart_steps AS restart
+    ON (restart.org_id, restart.plan_id, restart.plan_digest, restart.placement_id, restart.target_id)
+     = (o.org_id, p.id, p.plan_digest, placement.id, target.id)
+    AND o.action='planAppRestart'`
+
+const connectorRestartReviewJoin = `
+LEFT JOIN LATERAL (
+    SELECT "Revision" AS revision_id, "Before" AS previous_ordinal,
+           "After" AS issued_ordinal, "Interruption" <> '' AS interrupts
+    FROM jsonb_to_recordset(CASE WHEN o.action='planAppRestart' THEN p.sanitized_diff->0->'Changes' END)
+      AS review("Placement" uuid, "Target" uuid, "Revision" uuid,
+                "Before" bigint, "After" bigint, "Interruption" text)
+    WHERE ("Placement", "Target") = (placement.id, target.id)
+) AS restart ON true`
+
+const connectorReleaseApproval = `
+  AND ((o.action='planAppDeploy' AND p.typed_input->'placementRefs' ? placement.id::text AND
+    (p.typed_input ? 'revisionRef' OR (
+        p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
+        AND coalesce(p.typed_input->'oci'->>'registryRef', application.registry_id::text) = registry.id::text
+    )))
+    OR (o.action='planAppRestart' AND o.release_id IS NULL AND NOT restart.interrupts
+        AND restart.issued_ordinal=placement.issued_restart_ordinal AND EXISTS (
+            SELECT FROM agent_progress_checkpoints c
+            WHERE (c.org_id,c.agent_id,c.trust_generation,c.enrollment_generation)
+                = (o.org_id,agent.id,o.trust_generation,agent.enrollment_generation)
+                AND c.restart_capable AND c.docker_workload_lease_until > statement_timestamp()
+        ))
+  )`
+
 const kubernetesStepInput = `
-SELECT o.project_id, o.environment_id, app.id, service.id, revision.id, placement.id, target.id, agent.id,
+SELECT o.project_id, o.environment_id, application.id, service.id, revision.id, placement.id, target.id, agent.id,
        binding.namespace::text, image.repository, artifact.digest::bytea, backend.number,
-       o.policy_generation::bigint, app.generation::bigint, agent.enrollment_generation::bigint
+       o.policy_generation::bigint, application.generation::bigint, agent.enrollment_generation::bigint,
+       coalesce(restart.issued_ordinal,0)::bigint, coalesce(restart.previous_ordinal,0)::bigint, coalesce(rollout.drain,-1)
 FROM operations AS o
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
-JOIN applications AS app ON (app.org_id, app.id) = (o.org_id, o.subject_id)
-JOIN placements AS placement ON (placement.org_id, placement.application_id) = (app.org_id, app.id)
+JOIN applications AS application ON (application.org_id, application.id) = (o.org_id, o.subject_id)
+JOIN placements AS placement ON (placement.org_id, placement.application_id) = (application.org_id, application.id)
 JOIN services AS service ON (service.org_id, service.id) = (placement.org_id, placement.service_id)
 JOIN placement_group_targets AS member ON (member.org_id, member.group_id) = (placement.org_id, placement.group_id)
 JOIN targets AS target ON (target.org_id, target.id) = (member.org_id, member.target_id)
 JOIN cluster_bindings AS binding ON (binding.org_id, binding.project_id, binding.environment_id, binding.cluster_id)
     = (o.org_id, o.project_id, o.environment_id, target.cluster_id)
-JOIN agents AS agent ON (agent.org_id, agent.target_id) = (target.org_id, target.id)
-JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (app.org_id, app.id)
-    AND (revision.id::text = p.typed_input->>'revisionRef'
-         OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci'))
+JOIN agents AS agent ON (agent.org_id, agent.target_id) = (target.org_id, target.id)` + connectorRestartReviewJoin + `
+JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (application.org_id, application.id)
+    AND (revision.id=restart.revision_id OR (o.action='planAppDeploy' AND (revision.id::text = p.typed_input->>'revisionRef'
+         OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci'))))
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
-JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + revisionImageJoin + `
+JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + revisionImageJoin + connectorLimitsJoin + `
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND placement.id = $4
-  AND o.authority = 'managed' AND o.action = 'planAppDeploy' AND o.scope_kind = 'environment' AND p.phase = 'Applied'
-  AND p.typed_input->'placementRefs' ? placement.id::text` + matchesRevisionImage + `
-  AND (p.typed_input ? 'revisionRef' OR (
-    p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
-    AND coalesce(p.typed_input->'oci'->>'registryRef', app.registry_id::text) = registry.id::text
-  ))
+  AND o.authority = 'managed' AND o.scope_kind = 'environment' AND p.phase = 'Applied'` + matchesRevisionImage + `
   AND placement.desired_replicas = 1 AND member.runtime = 'kubernetes' AND target.runtime = 'kubernetes'
   AND agent.approved_at IS NOT NULL AND agent.revoked_at IS NULL AND agent.trust_generation = o.trust_generation
-  AND agent.approved_roles = ARRAY['cluster-connector']::agent_role[]
-LIMIT 2`
+  AND agent.approved_roles = ARRAY['cluster-connector']::agent_role[]` + connectorReleaseApproval + ` LIMIT 2`
 
 // PrepareKubernetesStep leases one connector step and records its signing intent.
 func (store *Store) PrepareKubernetesStep(ctx context.Context, key ports.StepKey, placement ports.ID, action work.ActionKind,
@@ -121,8 +168,8 @@ func loadKubernetesStep(ctx context.Context, tx pgx.Tx, key ports.StepKey, place
 	var step KubernetesStep
 	var project, env, app, service, revision, placement, target, agent pgtype.UUID
 	var digest []byte
-	var port int32
-	var policy, generation, enrollment int64
+	var port, drain int32
+	var policy, generation, enrollment, issued, previous int64
 	rows, err := tx.Query(ctx, kubernetesStepInput, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)),
 		signedStepGeneration(uint64(key.TrustGeneration)), postgresID(placementID))
 	if err != nil {
@@ -136,7 +183,7 @@ func loadKubernetesStep(ctx context.Context, tx pgx.Tx, key ports.StepKey, place
 		return step, errcode.WORK001
 	}
 	if err := rows.Scan(&project, &env, &app, &service, &revision, &placement, &target, &agent, &step.Namespace, &step.Repository,
-		&digest, &port, &policy, &generation, &enrollment); err != nil {
+		&digest, &port, &policy, &generation, &enrollment, &issued, &previous, &drain); err != nil {
 		return step, databaseError("could not read planned connector step", err)
 	}
 	if rows.Next() || len(digest) != len(step.ImageDigest) || port <= 0 || port > 65535 {
@@ -146,6 +193,10 @@ func loadKubernetesStep(ctx context.Context, tx pgx.Tx, key ports.StepKey, place
 	step.Revision, step.Placement, step.Target, step.Agent = revision.Bytes, placement.Bytes, target.Bytes, agent.Bytes
 	step.Port, step.ImageDigest = unsignedStepNumber(port), work.Digest(digest)
 	step.Policy, step.Generation, step.Enrollment = unsignedCounter(policy), unsignedCounter(generation), unsignedCounter(enrollment)
+	step.RestartOrdinal, step.PreviousOrdinal = unsignedCounter(issued), unsignedCounter(previous)
+	if step.DrainTimeout, err = connectorDrainTimeout(drain); err != nil {
+		return step, err
+	}
 	return step, databaseError("could not finish planned connector step", rows.Err())
 }
 
@@ -215,11 +266,43 @@ func (store *Store) SettleKubernetesCommand(ctx context.Context, scope model.Ten
 		if run == nil || run.Current == nil || run.Current.Token != token || !settlesWithoutNodeWork(run) {
 			return errcode.WORK001
 		}
+		if token.Phase == releases.Drain && run.Current.Retiring.ID != (work.ID{}) {
+			if err := db.awaitConnectorDrain(ctx, *run.Current, run.Results[len(run.Results)-1].ObservedAt); err != nil {
+				return err
+			}
+		}
 		if err := state.Record(releases.Result{Token: token, Effect: releases.Succeeded, ObservedAt: time.Now().UTC()}); err != nil {
 			return err
 		}
 		return enqueueNextRollout(ctx, db, state, key)
 	})
+}
+
+type connectorDrainPending time.Duration
+
+func (connectorDrainPending) Error() string { return "the previous connector revision is draining" }
+
+func (d connectorDrainPending) RetryAfter() time.Duration { return time.Duration(d) }
+
+func (db *tenantTx) awaitConnectorDrain(ctx context.Context, cmd releases.Command, verified time.Time) error {
+	var seconds int32
+	err := db.raw.QueryRow(ctx, `
+SELECT coalesce(rollout.drain,-1)
+FROM revisions AS revision
+JOIN placements AS placement ON (placement.org_id,placement.application_id)=(revision.org_id,revision.application_id)`+connectorLimitsJoin+`
+WHERE revision.org_id=$1 AND revision.id=$2 AND placement.id=$3`,
+		db.org(), postgresID(cmd.Desired.ID), postgresID(cmd.PlacementID)).Scan(&seconds)
+	if err != nil {
+		return databaseError("could not read connector drain approval", err)
+	}
+	timeout, err := connectorDrainTimeout(seconds)
+	if err != nil {
+		return err
+	}
+	if remaining := time.Until(verified.Add(timeout)); remaining > 0 {
+		return connectorDrainPending(remaining)
+	}
+	return nil
 }
 
 // settlesWithoutNodeWork lists the connector commands whose effect an earlier

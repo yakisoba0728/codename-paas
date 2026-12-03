@@ -67,18 +67,20 @@ const (
 )
 
 type WorkApproval struct {
-	Origin          WorkOrigin
-	SystemEvidence  SystemEvidence
-	Writer          trust.Writer
-	Operation       ports.AuthorizedOperation
-	Plan            ports.ChangePlan
-	Step            work.StepNumber
-	AssignmentGroup work.ID
-	ResourceID      work.ID
-	InputDigest     work.Digest
-	RuntimeAction   work.ActionKind
-	CredentialID    work.ID
-	RestartOrdinal  uint64
+	Origin           WorkOrigin
+	SystemEvidence   SystemEvidence
+	Writer           trust.Writer
+	Operation        ports.AuthorizedOperation
+	Plan             ports.ChangePlan
+	Step             work.StepNumber
+	AssignmentGroup  work.ID
+	ResourceID       work.ID
+	InputDigest      work.Digest
+	RuntimeAction    work.ActionKind
+	CredentialID     work.ID
+	RestartOrdinal   uint64
+	PreviousOrdinal  uint64
+	RestoringRestart bool
 }
 
 type SystemEvidence struct {
@@ -371,6 +373,9 @@ func (a WorkApproval) allowsRestart(input workcodec.SignerInput) bool {
 	}
 	switch a.RuntimeAction {
 	case work.ActionEnsureRevision:
+		if a.RestoringRestart {
+			return input.IsKubernetesRestart() && a.PreviousOrdinal < a.RestartOrdinal && input.RestartOrdinal() == a.PreviousOrdinal
+		}
 		return input.RestartOrdinal() == a.RestartOrdinal
 	case work.ActionRetireRevision:
 		return input.RetiredOrdinal() < a.RestartOrdinal

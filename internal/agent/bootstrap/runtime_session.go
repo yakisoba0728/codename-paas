@@ -77,6 +77,9 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	runner.Journal = local
 	engine := executor.Executor{Journal: local, Bind: bind, Runtime: components.Executor}
 	runner.Actions = map[work.ActionKind]workcodec.ActionRequirement{action: {Version: "0.1.0"}}
+	if config.Role == work.RoleClusterConnector {
+		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, work.CapabilityRestart)
+	}
 	if config.Role == work.RoleBuilder {
 		runner.Actions[work.ActionDeliverSecret] = workcodec.ActionRequirement{Version: "0.1.0"}
 	}

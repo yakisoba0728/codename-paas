@@ -67,6 +67,7 @@ func newConnectorEvidence(tx *postgres.SigningStepTx, step postgres.KubernetesSt
 		return nil, trust.ErrDenied
 	}
 	view.action, view.approvedInput, view.approvedBytes = input.Action, input, raw
+	view.restoringRestart = step.RestartOrdinal != 0 && input.RestartOrdinal() != step.RestartOrdinal
 	return view, nil
 }
 
@@ -124,6 +125,9 @@ type connectorStep struct {
 
 func (h connectorHistory) approvedInput() (agentwire.SignerInput, []byte, error) {
 	step := h.step
+	if step.RestartOrdinal != 0 {
+		return h.approvedRestart()
+	}
 	prepared, shifted, replaced, err := h.ownWork()
 	if err != nil {
 		return agentwire.SignerInput{}, nil, err
@@ -136,7 +140,7 @@ func (h connectorHistory) approvedInput() (agentwire.SignerInput, []byte, error)
 		if !shifted || replaced == (work.ID{}) || active != step.Revision {
 			return agentwire.SignerInput{}, nil, trust.ErrDenied
 		}
-		return agentwire.PrepareKubernetesRetirement(step.Service, replaced, step.Namespace)
+		return agentwire.PrepareKubernetesRetirement(step.Service, replaced, step.Namespace, step.Limits.DrainTimeout)
 	}
 	stage, expected := runtime.KubernetesPrepare, work.ID{}
 	if prepared {
@@ -150,6 +154,72 @@ func (h connectorHistory) approvedInput() (agentwire.SignerInput, []byte, error)
 		return agentwire.SignerInput{}, nil, trust.ErrDenied
 	}
 	return agentwire.PrepareKubernetesRevision(spec, step.Namespace)
+}
+
+func (h connectorHistory) approvedRestart() (agentwire.SignerInput, []byte, error) {
+	step := h.step
+	active, err := h.servingRevision()
+	if err != nil {
+		return agentwire.SignerInput{}, nil, err
+	}
+	if active == (work.ID{}) || active != step.Revision || step.Retire {
+		return agentwire.SignerInput{}, nil, trust.ErrDenied
+	}
+	ordinal, err := h.restartOrdinal()
+	if err != nil {
+		return agentwire.SignerInput{}, nil, err
+	}
+	spec, err := connectorRevisionSpec(step.Service, step.Revision, step.Repository, step.ImageDigest,
+		checkedEvidencePort(step.Port), runtime.KubernetesRestart, active)
+	if err != nil {
+		return agentwire.SignerInput{}, nil, err
+	}
+	spec.RestartOrdinal = ordinal
+	return agentwire.PrepareKubernetesRevision(spec, step.Namespace)
+}
+
+func (h connectorHistory) restartOrdinal() (uint64, error) {
+	step := h.step
+	next := step.RestartOrdinal
+	var previous uint64
+	var known bool
+	key := step.Lease.Key
+	err := h.each(work.ID{}, func(row postgres.ConnectorIntent, revision agentwire.ConnectorRevision) (bool, error) {
+		if revision.Revision != step.Revision || revision.Stage == runtime.KubernetesPrepare ||
+			(revision.Stage == runtime.KubernetesShift && revision.Expected == revision.Revision) {
+			return false, nil
+		}
+		sameOperation := row.Operation == work.ID(key.OperationID)
+		if sameOperation && row.Step < uint32(key.Step) && revision.Stage == runtime.KubernetesRestart &&
+			revision.Ordinal == step.PreviousOrdinal {
+			return false, trust.ErrDenied
+		}
+		report := h.report(row)
+		if report == reportSucceeded {
+			previous, known = revision.Ordinal, true
+			return true, nil
+		}
+		switch report {
+		case reportFailed, reportRejected:
+			if revision.Stage == runtime.KubernetesRestart && sameOperation &&
+				row.Step < uint32(key.Step) && revision.Ordinal == step.RestartOrdinal {
+				next = step.PreviousOrdinal
+			}
+			return false, nil
+		case reportOpen:
+			return false, errSelectionPending
+		case reportUnkeyed, reportForged, reportSucceeded:
+			return false, trust.ErrDenied
+		}
+		return false, trust.ErrDenied
+	})
+	if err != nil {
+		return 0, err
+	}
+	if !known || previous != step.PreviousOrdinal {
+		return 0, trust.ErrDenied
+	}
+	return next, nil
 }
 
 // ownWork reports what this operation already completed for the approved

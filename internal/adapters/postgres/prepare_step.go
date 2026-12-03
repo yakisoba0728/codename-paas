@@ -65,19 +65,21 @@ func (step DockerStep) action() (string, error) {
 // rolloutLimitsJoin reads the limits the API stored with the placement in the application spec.
 // A missing limit is -1 and a limit outside the schema is -2.
 const rolloutLimitsJoin = `
-LEFT JOIN LATERAL (
-    SELECT CASE WHEN NOT coalesce(entry->'rollout' ? 'minReadySeconds', false) THEN -1
-                WHEN entry->'rollout'->>'minReadySeconds' ~ '^[0-9]{1,3}$' THEN (entry->'rollout'->>'minReadySeconds')::integer
-                ELSE -2 END AS min_ready,
-           CASE WHEN NOT coalesce(entry->'rollout' ? 'drainTimeout', false) THEN -1
-                WHEN entry->'rollout'->>'drainTimeout' ~ '^[0-9]{1,3}$' THEN (entry->'rollout'->>'drainTimeout')::integer
-                ELSE -2 END AS drain
+LEFT JOIN LATERAL (` + rolloutLimitColumns + `
     FROM applications AS owner
     CROSS JOIN LATERAL jsonb_array_elements(
         CASE WHEN jsonb_typeof(owner.spec->'placements') = 'array' THEN owner.spec->'placements' END) AS entry
     WHERE (owner.org_id, owner.id) = (placement.org_id, placement.application_id) AND entry->>'name' = placement.name::text
     LIMIT 1
 ) AS rollout ON true`
+
+const rolloutLimitColumns = `
+    SELECT CASE WHEN NOT coalesce(entry->'rollout' ? 'minReadySeconds', false) THEN -1
+                WHEN entry->'rollout'->>'minReadySeconds' ~ '^[0-9]{1,3}$' THEN (entry->'rollout'->>'minReadySeconds')::integer
+                ELSE -2 END AS min_ready,
+           CASE WHEN NOT coalesce(entry->'rollout' ? 'drainTimeout', false) THEN -1
+                WHEN entry->'rollout'->>'drainTimeout' ~ '^[0-9]{1,3}$' THEN (entry->'rollout'->>'drainTimeout')::integer
+                ELSE -2 END AS drain`
 
 func rolloutLimits(minReady, drain int32) (releases.Limits, error) {
 	limits := releases.Limits{MinReady: releases.DefaultMinReady, DrainTimeout: releases.DefaultDrainTimeout}

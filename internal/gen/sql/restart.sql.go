@@ -71,16 +71,21 @@ SELECT p.id AS placement_id, p.generation::bigint, p.desired_replicas,
     p.issued_restart_ordinal::bigint, svc.name::text AS service_name, svc.availability,
     g.runtime::text, st.target_id, st.serving_revision_id, st.applied_restart_ordinal::bigint,
     st.release_id, st.observed_generation::bigint,
-    (COALESCE(t.capabilities->'rollout.restart' = 'true'::jsonb, false) OR (
-        g.runtime = 'docker' AND EXISTS (
+    ((g.runtime = 'docker' AND COALESCE(t.capabilities->'rollout.restart' = 'true'::jsonb, false))
+       OR EXISTS (
             SELECT FROM agents a
             JOIN agent_progress_checkpoints c ON (c.org_id,c.agent_id,c.enrollment_generation,c.trust_generation)
                 = (a.org_id,a.id,a.enrollment_generation,a.trust_generation)
             WHERE (a.org_id,a.target_id) = (t.org_id,t.id)
-                AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL AND a.approved_roles=ARRAY['workload']::agent_role[]
-                AND c.docker_workload_capable AND c.docker_workload_lease_until > statement_timestamp()
+                AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL
+                AND a.approved_roles=CASE g.runtime
+                    WHEN 'docker' THEN ARRAY['workload']::agent_role[]
+                    WHEN 'kubernetes' THEN ARRAY['cluster-connector']::agent_role[]
+                END
+                AND (c.restart_capable OR (g.runtime = 'docker' AND c.docker_workload_capable))
+                AND c.docker_workload_lease_until > statement_timestamp()
         )
-    ))::boolean AS restart_capable,
+    )::boolean AS restart_capable,
     (svc.spec ? 'fixedPort')::boolean AS fixed_port,
     EXISTS (SELECT FROM service_volume_mounts m WHERE (m.org_id, m.service_id) = (svc.org_id, svc.id)) AS has_volume
 FROM placements p
