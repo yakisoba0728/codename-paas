@@ -35,14 +35,7 @@ func TestCheckpointCredentialRotationAndPermission(t *testing.T) {
 	rejected := errors.New("replacement failed verification")
 	if err := set("rejected", func() error {
 		expect("original")
-		candidates, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".checkpoint-credential-*"))
-		if err != nil || len(candidates) != 1 {
-			t.Fatalf("expected exactly one staged credential: %v", err)
-		}
-		info, err := os.Stat(candidates[0])
-		if err != nil || info.Mode() != 0o600 {
-			t.Fatalf("staged credential was given worker file permissions before verification: %v", err)
-		}
+		assertStagedCredential(t, filepath.Dir(path))
 		return rejected
 	}); !errors.Is(err, rejected) {
 		t.Fatalf("invalid replacement was not refused: %v", err)
@@ -70,5 +63,17 @@ func TestCheckpointCredentialRotationAndPermission(t *testing.T) {
 	}
 	if _, err := ReadCheckpointCredential(link, uid); !errors.Is(err, ErrCheckpointCredential) {
 		t.Fatal("worker followed a credential symlink")
+	}
+}
+
+func assertStagedCredential(t *testing.T, directory string) {
+	t.Helper()
+	candidates, err := filepath.Glob(filepath.Join(directory, ".checkpoint-credential-*"))
+	if err != nil || len(candidates) != 1 {
+		t.Fatalf("expected exactly one staged credential: %v", err)
+	}
+	info, err := os.Stat(candidates[0])
+	if err != nil || info.Mode() != 0o600 {
+		t.Fatalf("staged credential was given worker file permissions before verification: %v", err)
 	}
 }
