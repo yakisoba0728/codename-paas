@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -105,6 +106,7 @@ func TestOpenRuntimeKubernetesServiceAccount(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			t.Cleanup(func() { _ = components.Close() })
 			if _, ok := components.Planner.(kubeplan.Planner); !ok {
 				t.Fatalf("Kubernetes planner = %T", components.Planner)
 			}
@@ -115,7 +117,22 @@ func TestOpenRuntimeKubernetesServiceAccount(t *testing.T) {
 			if err != nil || caps.Runtime != work.RuntimeKubernetes || caps.Version != "v1.37.2+k3s1" || len(caps.Diagnostics) == 0 {
 				t.Fatalf("Kubernetes observation-only capabilities = %+v, %v", caps, err)
 			}
+			assertProvedEvidence(t, caps)
 		})
+	}
+}
+
+// assertProvedEvidence checks that the connector proved what its ServiceAccount
+// can review and left the rest unproved.
+func assertProvedEvidence(t *testing.T, caps runtime.CapabilitySet) {
+	t.Helper()
+	var unproved []string
+	for _, diagnostic := range caps.Diagnostics {
+		unproved = append(unproved, diagnostic.Field)
+	}
+	if slices.ContainsFunc([]string{"evidence_expiry", "restricted_rbac", "cert_manager"}, func(field string) bool { return slices.Contains(unproved, field) }) ||
+		!slices.Contains(unproved, "network_policy") || !slices.Contains(unproved, "secrets_encryption") {
+		t.Fatalf("a connector that proved its RBAC and cert-manager leaves %v", unproved)
 	}
 }
 
@@ -166,6 +183,13 @@ func serviceAccountFixture(t *testing.T, deny bool) *KubernetesRuntimeConfig {
 				return
 			}
 			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"workloads","labels":{"pod-security.kubernetes.io/enforce":"restricted"}}}`)
+		case "/apis/authorization.k8s.io/v1/selfsubjectrulesreviews":
+			_, _ = io.WriteString(w, `{"status":{"incomplete":false}}`)
+		case "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
+			_, _ = io.WriteString(w, `{"status":{"allowed":false}}`)
+		case "/apis/cert-manager.io/v1":
+			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"APIResourceList","groupVersion":"cert-manager.io/v1",`+
+				`"resources":[{"name":"certificates"},{"name":"issuers"},{"name":"clusterissuers"}]}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -205,6 +229,7 @@ func TestRegistrationCannotCarryClusterEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = components.Close() })
 	caps, err := components.Executor.Capabilities(t.Context(), work.TargetRef{Kind: work.RuntimeKubernetes, TargetID: work.ID{2}, AgentID: work.ID{3}})
 	if err != nil || len(caps.Diagnostics) == 0 {
 		t.Fatalf("a registered connector is not observation-only: %+v, %v", caps, err)

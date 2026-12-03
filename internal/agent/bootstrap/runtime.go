@@ -84,15 +84,15 @@ func OpenRuntime(ctx context.Context, config RuntimeConfig) (RuntimeComponents, 
 	if config.Role == work.RoleEdge {
 		return config.openEdge(ctx)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	open, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	factories := RuntimeFactories{}
 	if config.DockerSocket != "" {
-		factories.Docker = func() (RuntimeComponents, error) { return config.openDocker(ctx) }
+		factories.Docker = func() (RuntimeComponents, error) { return config.openDocker(open) }
 	}
 	if config.Kubernetes != nil {
-		factories.Kubernetes = func() (RuntimeComponents, error) { return config.openKubernetes(ctx) }
+		factories.Kubernetes = func() (RuntimeComponents, error) { return config.openKubernetes(open, ctx) }
 	}
 	return AssembleRuntime(config.Role, config.Target.Kind, factories)
 }
@@ -134,7 +134,9 @@ func (config RuntimeConfig) openDocker(ctx context.Context) (RuntimeComponents, 
 	return components, nil
 }
 
-func (config RuntimeConfig) openKubernetes(ctx context.Context) (RuntimeComponents, error) {
+// openKubernetes opens the connector within the open deadline. The connector
+// then proves its cluster evidence for as long as the agent runs.
+func (config RuntimeConfig) openKubernetes(open, agent context.Context) (RuntimeComponents, error) {
 	routing := config.Kubernetes.Routing
 	routing.Target, routing.Installation = config.Target, config.Installation
 	if routing.Probe == nil {
@@ -147,17 +149,18 @@ func (config RuntimeConfig) openKubernetes(ctx context.Context) (RuntimeComponen
 		}
 		routing.Probe = kubernetesConnectivity{probes}
 	}
-	executor, err := kubeexec.OpenServiceAccount(ctx, config.Kubernetes.ServiceAccount, routing)
+	executor, err := kubeexec.OpenServiceAccount(open, config.Kubernetes.ServiceAccount, routing)
 	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.AGENT002, err)
 	}
-	caps, err := executor.Capabilities(ctx, config.Target)
+	caps, err := executor.Capabilities(open, config.Target)
 	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.AGENT002, err)
 	}
 	if caps.Version == "" {
 		return RuntimeComponents{}, errcode.RUN001
 	}
+	executor.ProveEvidence(agent)
 	return RuntimeComponents{Planner: kubeplan.Planner{}, Executor: executor}, nil
 }
 
@@ -216,10 +219,9 @@ func openConfiguredRuntime(ctx context.Context) (RuntimeComponents, error) {
 // RuntimeSession names the credentials and trust pins of a runtime's gateway session.
 type RuntimeSession = runtimeSessionConfig
 
-// OpenRuntimeSession opens the runtime and binds its gateway session. Cluster
-// evidence is a function a caller supplies in config: the environment
-// registration cannot carry one, so the agent binary stays observation-only
-// on a cluster nothing verified.
+// OpenRuntimeSession opens the runtime and binds its gateway session. A
+// connector proves its cluster evidence with its own ServiceAccount unless a
+// caller supplies it in config; the environment registration cannot carry it.
 func OpenRuntimeSession(ctx context.Context, config RuntimeConfig, session RuntimeSession) (RuntimeComponents, error) {
 	components, err := OpenRuntime(ctx, config)
 	if err != nil {
