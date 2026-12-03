@@ -35,14 +35,16 @@ const (
 // The client becomes ready only while it reaches the open port and not the
 // closed one, and the same server must still listen on both afterwards, so
 // only the policy can have refused the closed port.
-func (e *Executor) networkPolicyEnforced(ctx context.Context) bool {
+func (e *Executor) networkPolicyEnforced(ctx context.Context) (enforced bool) {
 	if e.config.NetworkProbeImage == "" {
 		return false
 	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), networkProbeCleanup)
 		defer cancel()
-		e.removeNetworkProbes(ctx)
+		if !e.removeNetworkProbes(ctx) {
+			enforced = false
+		}
 	}()
 	if !e.removeNetworkProbes(ctx) {
 		return false
