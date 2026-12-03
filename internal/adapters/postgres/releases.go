@@ -262,6 +262,18 @@ func planDifferences(action model.Action, data []byte) ([]ports.PlanDifferenceRe
 		}
 		return []ports.PlanDifferenceRecord{{Component: "step-risk", Change: "replace",
 			Before: string(reviewed[0].Approved.Risk), After: string(reviewed[0].Current.Risk)}}, nil
+	case IsBackupJob(action):
+		var reviewed []backupJobReview
+		if json.Unmarshal(data, &reviewed) != nil || len(reviewed) != 1 {
+			return nil, errcode.PLATFORM001
+		}
+		review := reviewed[0]
+		if action == BackupCreateAction {
+			return []ports.PlanDifferenceRecord{{Component: "backups", Reference: review.Policy, Change: "add",
+				After: review.Destination.String()}}, nil
+		}
+		return []ports.PlanDifferenceRecord{{Component: "backups", Reference: review.Backup, Change: "replace",
+			After: "sha256:" + review.Artifact.String()}}, nil
 	case IsBackupConfiguration(action):
 		var diff []ports.PlanDifferenceRecord
 		if json.Unmarshal(data, &diff) != nil {

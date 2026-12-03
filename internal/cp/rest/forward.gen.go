@@ -46,6 +46,8 @@ var exposedOperations = map[string]exposure{
 	"PlanBackupDestination":    {management, "planBackupDestination"},
 	"PlanBackupPolicySet":      {management, "planBackupPolicySet"},
 	"VerifyBackupDestination":  {management, "verifyBackupDestination"},
+	"PlanBackupCreate":         {management, "planBackupCreate"},
+	"PlanBackupVerify":         {management, "planBackupVerify"},
 	"GetOnboardingStatus":      {unix, "getOnboardingStatus"},
 	"BootstrapBegin":           {unix, "bootstrapBegin"},
 	"BootstrapComplete":        {unix, "bootstrapComplete"},
@@ -161,6 +163,12 @@ func (s *strictServer) PlanBackupPolicySet(ctx context.Context, request server.P
 }
 func (s *strictServer) VerifyBackupDestination(ctx context.Context, request server.VerifyBackupDestinationRequestObject) (server.VerifyBackupDestinationResponseObject, error) {
 	return s.verifyBackupDestination(ctx, request)
+}
+func (s *strictServer) PlanBackupCreate(ctx context.Context, request server.PlanBackupCreateRequestObject) (server.PlanBackupCreateResponseObject, error) {
+	return s.planBackupCreate(ctx, request)
+}
+func (s *strictServer) PlanBackupVerify(ctx context.Context, request server.PlanBackupVerifyRequestObject) (server.PlanBackupVerifyResponseObject, error) {
+	return s.planBackupVerify(ctx, request)
 }
 func (s *strictServer) GetOnboardingStatus(ctx context.Context, request server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
 	return s.getOnboardingStatus(ctx, request)

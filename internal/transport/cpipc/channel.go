@@ -14,6 +14,8 @@ import (
 	"runtime"
 	"sync"
 	"time"
+
+	"github.com/codename-dev/codename/internal/platform/errcode"
 )
 
 const (
@@ -213,12 +215,16 @@ func readFrame[T any](r io.Reader) (T, error) {
 }
 
 func call[I, O any](parent context.Context, endpoint Endpoint, method string, input I) (O, error) {
+	return callWithBudget[I, O](parent, endpoint, method, input, callDeadline)
+}
+
+func callWithBudget[I, O any](parent context.Context, endpoint Endpoint, method string, input I, budget time.Duration) (O, error) {
 	var zero O
 	body, err := json.Marshal(input)
 	if err != nil || len(body) > maxBody {
 		return zero, ErrDenied
 	}
-	ctx, cancel := context.WithTimeout(parent, callDeadline)
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", endpoint.Path)
 	if err != nil {
@@ -253,6 +259,10 @@ func exchange[O any](conn net.Conn, req request) (O, error) {
 	switch res.Status {
 	case "denied":
 		return zero, ErrDenied
+	case "backup-failed":
+		if req.Method == backupArchiveCall {
+			return zero, errcode.BACKUP001
+		}
 	case "":
 		out, err := decode[O](res.Body)
 		if err == nil {

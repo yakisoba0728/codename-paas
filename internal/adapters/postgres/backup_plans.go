@@ -232,13 +232,11 @@ func reviewBackupPolicy(ctx context.Context, db *tenantTx, raw json.RawMessage) 
 	if err != nil {
 		return backupConfigReview{}, lookupError(err)
 	}
-	profile, err := db.queries.BackupIsolationProfile(ctx, installation)
-	if err != nil {
-		return backupConfigReview{}, databaseError("could not read backup isolation profile", err)
-	}
-	// The deployment's separate local checkpoint verifier must supply standard-profile proof.
-	if profile != "evaluation" || len(input.Spec.Checkpoint) != 0 {
+	if len(input.Spec.Checkpoint) != 0 {
 		return backupConfigReview{}, errcode.BACKUP002
+	}
+	if err := checkBackupDestinationEvidence(ctx, db.queries, install, destination.CheckedAt); err != nil {
+		return backupConfigReview{}, err
 	}
 	return reviewPolicyChange(ctx, db, org, installation, input, destination)
 }

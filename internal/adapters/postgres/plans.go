@@ -177,6 +177,9 @@ func (r *planRows) planPresentation(ctx context.Context, plan model.ChangePlan) 
 		}
 		kindName = "Organization"
 	}
+	if r.backupJobInput != nil {
+		return r.backupJobPresentation(ctx, plan)
+	}
 	return diff, impact, kindName, nil
 }
 

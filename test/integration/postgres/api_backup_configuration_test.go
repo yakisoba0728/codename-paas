@@ -104,7 +104,7 @@ func (f *apiFixture) reviewBackupConfig(t *testing.T, path, token string, body a
 }
 
 func (f *apiFixture) approveBackupConfig(t *testing.T, ctx context.Context, auth *identity.Service, scope model.ScopeRef,
-	session ports.HumanSession, clock *testClock, token string, plan server.ChangePlan, step int64) {
+	session ports.HumanSession, clock *testClock, token string, plan server.ChangePlan, step int64) server.UID {
 	t.Helper()
 	planPath := "/api/v1/change-plans/" + plan.Metadata.Uid.String()
 	f.callHeaders(t, false, "POST", planPath+"/apply", token, map[string]string{}, applyTag(plan), 403, nil)
@@ -137,6 +137,7 @@ func (f *apiFixture) approveBackupConfig(t *testing.T, ctx context.Context, auth
 	}))
 	f.callHeaders(t, false, "POST", org+"/approvals/"+approval.String()+"/approve", token,
 		map[string]string{}, headers, 200, &server.Approval{})
+	return approval
 }
 
 func (f *apiFixture) applyBackupConfig(t *testing.T, token string, plan server.ChangePlan) {

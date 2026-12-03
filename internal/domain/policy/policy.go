@@ -59,6 +59,7 @@ const (
 
 type Rule struct {
 	CompletesOnApply bool
+	RequiresApproval bool
 	Permission       string
 	Toolsets         []string
 	Risk             model.Risk
@@ -133,19 +134,23 @@ func Evaluate(a Access, subject ports.Principal, action model.Action, resource p
 	}
 	switch a.Credential {
 	case Human:
-		if rule.CompletesOnApply && snapshot.Risk == model.RiskSensitive {
-			return Approval, nil
-		}
 		if irreversible {
 			return FreshMFA, nil
 		}
 	case AI:
-		return aiRequirement(a, rule, snapshot.Risk, irreversible)
+		requirement, err := aiRequirement(a, rule, snapshot.Risk, irreversible)
+		if err == nil && rule.RequiresApproval {
+			return Approval, nil
+		}
+		return requirement, err
 	case PAT, CI, System:
 		if irreversible || rank >= RiskRank(model.RiskSensitive) ||
 			(a.Credential == CI && (a.Target == (work.ID{}) || !ciAction(action))) {
 			return None, errcode.AUTH002
 		}
+	}
+	if rule.RequiresApproval {
+		return Approval, nil
 	}
 	return None, nil
 }

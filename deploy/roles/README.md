@@ -26,3 +26,38 @@
 API의 공급자 접수 소켓을 켜려면 `CODENAME_PROVIDER_MATERIAL_SOCKET`에 소켓 경로,
 `CODENAME_PROVIDER_MATERIAL_WORKER_UID`에 worker UID, `CODENAME_PROVIDER_MATERIAL_RECIPIENTS_FILE`에
 `connector`·`tailnet-join` 용도의 age 공개 수신 키를 담은 JSON 객체 파일 경로를 설정한다.
+
+### 설치 백업 생성과 검증
+
+설치 UUID를 사용해 기존 River 스키마와 `db/river-access.sql`을 적용합니다. worker의
+`CODENAME_BACKUP_EXECUTOR_SOCKET`에는 로컬 실행기 소켓의 기본 경로를, `CODENAME_BACKUP_KEY_FILE`에는
+봉인된 `backup` 자격 증명을 열 전용 age 키 파일을 지정합니다. `CODENAME_BACKUP_PROBE_SOCKET`을
+함께 사용하면 대상 연결 검증과 체크포인트 복제도 같은 worker에서 실행됩니다. 대상 검증을
+사용하는 API와 worker에 같은 소켓 경로를 넣고, API의 `CODENAME_BACKUP_WORKER_UID`와
+worker의 `CODENAME_BACKUP_API_UID`에 각각 상대 UID를 지정합니다.
+
+관리 API에서 계획을 만들고 MFA로 승인한 뒤 적용합니다. 작업은 로컬 실행기가 준비될 때까지
+River의 `backup` 큐에서 대기합니다. 로컬 root는 다음 명령을 한 번 실행해 해당 유형의 작업
+하나를 처리합니다. 소켓의 상위 디렉터리는 root 소유여야 하며 worker 그룹이 소켓에 접근할
+수 있도록 설정합니다.
+
+- 생성은 `codename-server backup run`을 사용합니다. `--postgres-tool`은 `pg_dump`,
+  `--dsn-file`은 전용 NOINHERIT 덤프 로그인의 비밀번호 없는 DSN 파일을 받습니다.
+  `--recipient`에는 오프라인 복구 키의 공개 age recipient를, `--signing-key-file`에는
+  전용 Ed25519 서명 키를 16진수로 넣은 파일을 지정합니다.
+- 검증은 `codename-server backup verify`를 사용합니다. `--postgres-tool`은 `pg_restore`,
+  `--dsn-file`은 기반 역할만 준비한 비어 있는 격리 DB를 받습니다. `--recovery-key-file`,
+  `--verification-key-file`, `--read-credential-file`로 각각 오프라인 age 복구 키,
+  16진수 공개 검증 키, 독립적인 S3 읽기 자격을 제공합니다. 검증이 끝난 리허설 DB는
+  로컬 운영자가 정리합니다.
+- 두 명령은 같은 `--socket` 기본 경로, `--worker-uid`, root만 읽는
+  `--backup-credential-file`, 전용 `--scratch` 디렉터리를 받습니다. 필요한 경우
+  `--passfile`로 모드 `0600`인 libpq 파일을 지정합니다. 덤프는 `codename_backup` 역할을
+  사용하며, 상시 API나 worker에는 덤프 로그인 자격과 복구 키를 설정하지 않습니다.
+
+`checkpoint destination set` 및 `verify`와 한 번 실행하는 백업 명령에 같은
+`--backup-credential-file`을 제공합니다. 이 JSON은 기존 `endpoint`, `bucket`, `region`,
+`account`, `access_key_id`, `secret_key`, `session_token`에 더해 `installation`,
+`organization`, `destination`, `credential_version`, `prefix`를 담습니다. UUID와
+자격 정보는 승인된 대상과 봉인된 자격 버전에 일치해야 합니다. 백업 worker는 실행 전에
+현재 체크포인트 자격과 승인된 백업 자격의 분리도 확인합니다.

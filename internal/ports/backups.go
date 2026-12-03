@@ -79,3 +79,22 @@ type BackupProbeResult struct {
 }
 
 type BackupDestinationVerifier func(context.Context, BackupProbe) (BackupProbeResult, error)
+
+// BackupArchiveRequest binds a local execution grant to a reviewed destination and artifact.
+type BackupArchiveRequest struct {
+	Installation, Organization, Operation, Destination, Credential ID
+	CredentialProof                                                Digest
+	Artifact, Manifest                                             Digest
+}
+
+func (r BackupArchiveRequest) Valid() bool {
+	return r.Installation != (ID{}) && r.Organization != (ID{}) && r.Operation != (ID{}) &&
+		r.Destination != (ID{}) && r.Credential != (ID{}) && r.CredentialProof != (Digest{}) &&
+		(r.Artifact == (Digest{})) == (r.Manifest == (Digest{}))
+}
+
+type BackupArchiveResult struct {
+	Artifact, Manifest Digest
+}
+
+type BackupArchiveExecutor func(context.Context, BackupArchiveRequest) (BackupArchiveResult, error)

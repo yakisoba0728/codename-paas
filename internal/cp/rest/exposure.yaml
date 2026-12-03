@@ -36,6 +36,8 @@ management:
   - planBackupDestination
   - planBackupPolicySet
   - verifyBackupDestination
+  - planBackupCreate
+  - planBackupVerify
 unix:
   - getOnboardingStatus
   - bootstrapBegin

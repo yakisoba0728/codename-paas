@@ -48,6 +48,8 @@ type tenantTx struct {
 	rollbackBase     work.Generation
 	backupConfigBase *work.Generation
 	backupConfigDiff *ports.PlanDifferenceRecord
+	backupJobInput   []byte
+	backupJobBase    work.Generation
 }
 
 var _ ports.TenantTx = (*tenantTx)(nil)

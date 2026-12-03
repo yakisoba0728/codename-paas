@@ -137,9 +137,14 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[s
 	})
 
 	f.checkReleaseProcess(t, admin, ctx, backend, auth, human, session, sessionToken, clock)
-	t.Run("BackupConfiguration", func(t *testing.T) {
-		f.checkBackupConfiguration(t, admin, ctx, auth, human.Ref(), session, clock, sessionToken, apiToken.Token)
-	})
+	if f.migratorDSN != "" {
+		t.Run("BackupConfiguration", func(t *testing.T) {
+			f.checkBackupConfiguration(t, admin, ctx, auth, human.Ref(), session, clock, sessionToken, apiToken.Token)
+		})
+		t.Run("BackupJobs", func(t *testing.T) {
+			f.checkBackupJobs(t, admin, ctx, auth, human.Ref(), session, clock, sessionToken, apiToken.Token)
+		})
+	}
 }
 
 func (f *apiFixture) checkStoreScope(t *testing.T, store *postgres.Store, backend *postgres.IdentityStore,

@@ -43,7 +43,7 @@ type apiFixture struct {
 	ctx                          context.Context
 	local, management            *http.Client
 	origin, setupToken, password string
-	workerDSN                    string
+	workerDSN, migratorDSN       string
 	subject, org                 work.ID
 	totpKey                      []byte
 	step                         int64
@@ -57,7 +57,7 @@ func newFixtureID(t *testing.T) work.ID {
 	return value
 }
 
-func testAPIProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string) {
+func testAPIProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require(t, err)
 	address := listener.Addr().String()
@@ -65,6 +65,9 @@ func testAPIProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, root str
 	fixture := apiFixture{
 		ctx: ctx, origin: "http://" + address, management: &http.Client{Timeout: 3 * time.Second}, password: rand.Text(),
 		workerDSN: dsns["worker"],
+	}
+	if withBackups {
+		fixture.migratorDSN = dsns["migrator"]
 	}
 	installation, otherOrg := newFixtureID(t), newFixtureID(t)
 	_, err = admin.Exec(ctx, `INSERT INTO codename.installations(id, access_profile, isolation_profile, management_origin)
@@ -108,7 +111,9 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 		Scan((*stringID)(&fixture.org)))
 	fixture.verifySessions(t, admin, otherOrg, dsns, installation, key)
 	stop()
-	fixture.checkWebhookProcess(t, admin, installation, root, workDir, address, socket, keyFile, dsnFile)
+	t.Run("Webhook", func(t *testing.T) {
+		fixture.checkWebhookProcess(t, admin, installation, root, workDir, address, socket, keyFile, dsnFile)
+	})
 }
 
 type stringID work.ID
@@ -296,9 +301,11 @@ func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work
 
 	t.Run("LoginAuditLockTimeout", func(t *testing.T) { f.checkAuditLockTimeout(t, admin, rotated.SessionToken) })
 	apiToken := f.issuePAT(t, admin, installation, rotated.SessionToken, tokenURL(f.org))
-	t.Run("BackupResources", func(t *testing.T) {
-		f.checkBackupResources(t, admin, installation, otherOrg, rotated.SessionToken, apiToken.Token)
-	})
+	if f.migratorDSN != "" {
+		t.Run("BackupResources", func(t *testing.T) {
+			f.checkBackupResources(t, admin, installation, otherOrg, rotated.SessionToken, apiToken.Token)
+		})
+	}
 	t.Run("OwnerLoginAfterRateLimit", func(t *testing.T) { f.checkLoginIsolation(t, admin, installation) })
 	f.verifyPlanStorage(t, admin, dsns, installation, key, rotated.SessionToken, apiToken, otherOrg)
 

@@ -3,19 +3,15 @@ package bootstrap
 import (
 	"context"
 	jsonv2 "encoding/json/v2"
-	"io"
 	"os"
 	"strconv"
-	"strings"
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
-	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
-	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 const backupProbeSocket = "CODENAME_BACKUP_PROBE_SOCKET"
@@ -41,57 +37,19 @@ func backupProbeEndpoint(uidVar string) (cpipc.Endpoint, error) {
 	return endpoint, endpoint.Validate()
 }
 
-func runBackupProbeRole(ctx context.Context, output io.Writer) int {
-	if err := serveBackupProbe(ctx); err != nil {
-		_, _ = io.WriteString(output, "backup probe worker startup or serving failed\n")
-		return 1
-	}
-	return 0
-}
-
-func serveBackupProbe(ctx context.Context) error {
-	endpoint, err := backupProbeEndpoint("CODENAME_BACKUP_API_UID")
-	if err != nil {
-		return err
-	}
-	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
-	if err != nil {
-		return err
-	}
-	raw, err := readAPISecret(os.Getenv("CODENAME_BACKUP_KEY_FILE"), 8192)
-	if err != nil {
-		return err
-	}
-	key := secretvalue.New(raw)
-	clear(raw)
-	keys, err := secrets.NewBackupKeyring(key)
-	key.Destroy()
-	if err != nil {
-		return err
-	}
-	dsn, err := readAPISecret(os.Getenv("CODENAME_DATABASE_DSN_FILE"), 4096)
-	if err != nil {
-		return err
-	}
-	store, err := postgres.OpenWorker(ctx, strings.TrimSpace(string(dsn)), installation, 4, postgres.DefaultLeaseTTL)
-	clear(dsn)
-	if err != nil {
-		return err
-	}
-	defer store.Close()
-	probe := backupProbeWorker(store, keys, egress.New())
-	rpc, err := cpipc.StartBackupProbe(ctx, endpoint, probe)
-	if err != nil {
-		return err
-	}
-	return rpc.Wait()
-}
-
 func backupProbeWorker(store *postgres.Store, keys *secrets.StorageKeyring, outbound ports.Egress) ports.BackupDestinationVerifier {
 	return func(ctx context.Context, probe ports.BackupProbe) (ports.BackupProbeResult, error) {
 		return store.ProbeBackupDestination(ctx, probe, func(ctx context.Context, grant postgres.BackupProbeGrant) error {
 			return keys.WithBackupCredential(grant.Scope, grant.Version, grant.Payload, func(value []byte) error {
-				return verifyBackupStorage(ctx, outbound, grant, value)
+				credential, err := parseBackupStorageCredential(value)
+				if err != nil {
+					return err
+				}
+				binding := archiveCredentialBinding(grant, credential)
+				if err := checkBackupSeparation(outbound, binding, grant.Checkpoint, grant.Evaluation); err != nil {
+					return err
+				}
+				return probeBackupStorage(ctx, outbound, grant, credential)
 			})
 		})
 	}
@@ -105,24 +63,48 @@ type backupStorageCredential struct {
 	SessionToken string `json:"session_token,omitempty"`
 }
 
-func verifyBackupStorage(ctx context.Context, outbound ports.Egress, grant postgres.BackupProbeGrant, value []byte) error {
+func parseBackupStorageCredential(value []byte) (backupStorageCredential, error) {
 	var credential backupStorageCredential
 	if jsonv2.Unmarshal(value, &credential, jsonv2.RejectUnknownMembers(true)) != nil || credential.SecretKey == "" {
-		return backup.ErrStorage
+		return credential, backup.ErrStorage
 	}
-	key := secretvalue.New([]byte(credential.SecretKey))
-	defer key.Destroy()
-	var token secretvalue.Value
-	if credential.SessionToken != "" {
-		token = secretvalue.New([]byte(credential.SessionToken))
-		defer token.Destroy()
-	}
-	store, err := backup.NewS3(outbound, backup.S3Config{
-		Endpoint: grant.Endpoint, Bucket: grant.Bucket, Prefix: grant.Prefix, Region: credential.Region,
-		Account: credential.Account, AccessKeyID: credential.AccessKeyID, SecretKey: key, SessionToken: token,
-	})
+	return credential, nil
+}
+
+func verifyBackupStorage(ctx context.Context, outbound ports.Egress, grant postgres.BackupProbeGrant, value []byte) error {
+	credential, err := parseBackupStorageCredential(value)
 	if err != nil {
 		return err
 	}
+	return probeBackupStorage(ctx, outbound, grant, credential)
+}
+
+func probeBackupStorage(ctx context.Context, outbound ports.Egress, grant postgres.BackupProbeGrant, credential backupStorageCredential) error {
+	store, release, err := openBackupStorage(outbound, grant.Endpoint, grant.Bucket, grant.Prefix, credential)
+	if err != nil {
+		return err
+	}
+	defer release()
 	return store.Verify(ctx)
+}
+
+func openBackupStorage(outbound ports.Egress, endpoint, bucket, prefix string, credential backupStorageCredential) (*backup.S3, func(), error) {
+	key := secretvalue.New([]byte(credential.SecretKey))
+	var token secretvalue.Value
+	if credential.SessionToken != "" {
+		token = secretvalue.New([]byte(credential.SessionToken))
+	}
+	release := func() {
+		key.Destroy()
+		token.Destroy()
+	}
+	store, err := backup.NewS3(outbound, backup.S3Config{
+		Endpoint: endpoint, Bucket: bucket, Prefix: prefix, Region: credential.Region,
+		Account: credential.Account, AccessKeyID: credential.AccessKeyID, SecretKey: key, SessionToken: token,
+	})
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return store, release, nil
 }
