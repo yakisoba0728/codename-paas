@@ -11,6 +11,10 @@ func OpenRegular(root *os.Root, name string, readFlags int) (*os.File, os.FileIn
 	if !before.Mode().IsRegular() {
 		return nil, nil, os.ErrInvalid
 	}
+	return openVerified(root, name, readFlags, before)
+}
+
+func openVerified(root *os.Root, name string, readFlags int, before os.FileInfo) (*os.File, os.FileInfo, error) {
 	file, err := root.OpenFile(name, readFlags, 0)
 	if err != nil {
 		return nil, nil, err

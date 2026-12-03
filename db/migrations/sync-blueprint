@@ -9,6 +9,23 @@ case "$mode" in
     *) printf '알 수 없는 이관 방식 %s\n' "$mode" >&2; exit 2 ;;
 esac
 
+case "${3:-postgres}" in
+    go-boundaries)
+        verify=tools/quality/testdata/blueprint
+        for fixture in go-boundaries.py go-system-uses.go; do
+            source="$blueprint/verification/$fixture"
+            target="$verify/$fixture"
+            if [[ $mode == sync ]] && ! cmp -s -- "$source" "$target"; then
+                install -D -m 0644 -- "$source" "$target"
+            fi
+            cmp -- "$source" "$target"
+        done
+        exit
+        ;;
+    postgres) ;;
+    *) printf '알 수 없는 청사진 범위 %s\n' "$3" >&2; exit 2 ;;
+esac
+
 verify=test/integration/postgres/testdata
 qa_seed="$blueprint/../../review/qa-scripts/qa4/pg/seed.sql"
 schema="$blueprint/schema"
