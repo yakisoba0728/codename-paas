@@ -167,6 +167,8 @@ SET LOCAL ROLE codename_recovery;
 SELECT set_config('app.installation_id', :'I', true);
 INSERT INTO recovery_states (installation_id,cause,stage,trust_generation,floor_generation)
     VALUES (:'I','restore','awaiting-checkpoint',1,1);
+INSERT INTO recovery_checkpoint_destinations (installation_id,endpoint,bucket,org_id,verified_at)
+    VALUES (:'I','https://checkpoint.example.test','checkpoint-fixture',:'A',now());
 UPDATE installations SET restore_locked=true;
 INSERT INTO trust_keys (installation_id,key_id,purpose,trust_generation,public_key,not_before,expires_at)
     VALUES (:'I','checkpoint-fixture','recovery',1,decode(repeat('3a',32),'hex'),now(),now()+interval '1 day');
@@ -219,13 +221,40 @@ SELECT qa4.expect_rows('DR-21 다른 설치 문맥의 조건부 전진은 효과
     $$UPDATE recovery_states SET stage='unlocked' WHERE stage='awaiting-fence' RETURNING stage$$, 0);
 COMMIT;
 
+\connect - worker_login
+BEGIN;
+SET LOCAL ROLE codename_worker;
+SELECT qa4.expect_rows('CP-4 설치 문맥 없는 worker 항목 조회 차단', 'SELECT * FROM recovery_checkpoint_entries', 0);
+SELECT set_config('app.installation_id', :'A', true);
+SELECT qa4.expect_rows('CP-5 다른 설치의 항목 조회 차단', 'SELECT * FROM recovery_checkpoint_entries', 0);
+SELECT qa4.expect_rows('CP-6 다른 설치의 복제 위치 조회 차단', 'SELECT * FROM recovery_checkpoint_destinations', 0);
+SELECT set_config('app.installation_id', :'I', true);
+SELECT qa4.expect_rows('CP-7 worker가 설치 범위의 체크포인트 항목을 읽음',
+    $$SELECT sequence,entry_digest,signature FROM recovery_checkpoint_entries WHERE sequence>2$$, 2);
+SELECT qa4.expect_rows('CP-8 worker가 검증된 복제 위치를 읽음',
+    $$SELECT endpoint,bucket FROM recovery_checkpoint_destinations WHERE verified_at IS NOT NULL$$, 1);
+SELECT qa4.expect_denied('CP-9 worker의 항목 추가 거부',
+    'INSERT INTO recovery_checkpoint_entries SELECT * FROM recovery_checkpoint_entries WHERE false');
+SELECT qa4.expect_denied('CP-10 worker의 기존 항목 수정 거부',
+    'UPDATE recovery_checkpoint_entries SET signature=signature WHERE sequence=4');
+SELECT qa4.expect_denied('CP-11 worker의 위치 검증 시각 쓰기 거부',
+    'UPDATE recovery_checkpoint_destinations SET verified_at=now()');
+ROLLBACK;
+
 \connect - api_login
 BEGIN;
 SET LOCAL ROLE codename_api;
 SELECT qa4.expect_rows('DR-6 설치 문맥 없는 복구 단계 조회', 'SELECT cause,stage,emergency FROM recovery_states', 0);
 SELECT set_config('app.installation_id', :'A', true);
 SELECT qa4.expect_rows('DR-7 다른 설치 문맥의 복구 단계 조회', 'SELECT stage FROM recovery_states', 0);
+SELECT qa4.expect_rows('CP-12 다른 설치의 DR 증거 조회 차단',
+    'SELECT installation_id,verified_at FROM recovery_checkpoint_destinations', 0);
 SELECT set_config('app.installation_id', :'I', true), set_config('app.org_id', :'A', true);
+SELECT qa4.expect_rows('CP-13 API의 설치별 DR 증거 확인',
+    'SELECT verified_at FROM recovery_checkpoint_destinations WHERE installation_id=local_installation() AND verified_at IS NOT NULL', 1);
+SELECT qa4.expect_denied('CP-14 API의 endpoint 조회 거부', 'SELECT endpoint FROM recovery_checkpoint_destinations');
+SELECT qa4.expect_denied('CP-15 API의 bucket 조회 거부', 'SELECT bucket FROM recovery_checkpoint_destinations');
+SELECT qa4.expect_denied('CP-16 API의 항목 조회 거부', 'SELECT sequence FROM recovery_checkpoint_entries');
 SELECT qa4.expect_rows('DR-8 새 연결에서 잠금·복구 단계 조회',
     $$SELECT cause,stage,emergency FROM recovery_states WHERE stage='awaiting-fence' AND cause='restore'$$, 1);
 SELECT qa4.expect_denied('DR-9 API의 체크포인트 메타데이터 조회 거부', 'SELECT checkpoint_digest FROM recovery_states');
@@ -241,6 +270,14 @@ COMMIT;
 BEGIN;
 SET LOCAL ROLE codename_signer;
 SELECT set_config('app.installation_id', :'I', true), set_config('app.org_id', :'A', true);
+SELECT qa4.expect_denied('CP-17 signer의 위치 조회 거부', 'SELECT installation_id,verified_at FROM recovery_checkpoint_destinations');
+SELECT qa4.expect_rows('CP-18 signer가 이전 체크포인트를 읽고 다음 항목을 추가함',
+    $$WITH appended AS (
+        INSERT INTO recovery_checkpoint_entries
+        SELECT installation_id,sequence+1,trust_generation,event_kind,subject_ref,now(),entry_digest,
+            sha256('next-checkpoint'::bytea),key_id,signature FROM recovery_checkpoint_entries WHERE sequence=4
+        RETURNING sequence,previous_digest
+      ) SELECT FROM appended WHERE sequence=5 AND previous_digest=(SELECT entry_digest FROM recovery_checkpoint_entries WHERE sequence=4)$$, 1);
 SELECT qa4.expect_rows('RS-8 signer의 배치 발급 순번 조회',
     format('SELECT FROM placements WHERE id=%L AND issued_restart_ordinal=2', :'RP'), 1);
 SELECT qa4.expect_denied('DR-11 signer의 복구 단계 조회 거부', 'SELECT stage FROM recovery_states');

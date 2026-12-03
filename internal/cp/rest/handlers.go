@@ -25,6 +25,7 @@ type AccessState struct {
 	Ready                 bool
 	AdminMFAConfigured    bool
 	LoginRateLimitEnabled bool
+	DREvidenceConfigured  bool
 }
 
 type Dependencies struct {
@@ -77,6 +78,7 @@ func (s *strictServer) accessStatus(state AccessState) server.AccessStatus {
 		IsolationProfile:         server.AccessStatusIsolationProfile(s.config.IsolationProfile),
 		AdminMfaConfigured:       state.AdminMFAConfigured,
 		LoginRateLimitEnabled:    state.LoginRateLimitEnabled,
+		DrEvidenceConfigured:     new(state.DREvidenceConfigured),
 	}
 }
 

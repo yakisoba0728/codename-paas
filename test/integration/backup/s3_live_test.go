@@ -5,12 +5,17 @@ package backup_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
+	"github.com/codename-dev/codename/internal/cp/worker"
+	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
 )
@@ -45,7 +50,7 @@ func (e s3LiveEgress) Do(ctx context.Context, scope ports.ApprovedDestination, i
 	}
 	defer func() { _ = res.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(res.Body, backup.ObjectSize+1))
-	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPreconditionFailed {
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPreconditionFailed && res.StatusCode != http.StatusNoContent {
 		e.t.Errorf("S3 returned HTTP %d for %s with Host %s", res.StatusCode, input.Method, req.Host)
 	}
 	return ports.BoundedResponse{Status: res.StatusCode, Body: body}, err
@@ -80,4 +85,90 @@ func TestS3LiveSigV4Authority(t *testing.T) {
 			t.Logf("SigV4 PUT/GET accepted with Host %s and dial authority %s", tc.host, tc.dial)
 		})
 	}
+}
+
+func TestS3LiveCheckpointConflict(t *testing.T) {
+	const bucket = "checkpoint-bucket"
+	ctx, endpoint, access, secret := testkit.S3(t, bucket)
+	credential := secretvalue.New([]byte(secret))
+	t.Cleanup(credential.Destroy)
+	client := &http.Client{Transport: &http.Transport{}}
+	t.Cleanup(client.CloseIdleConnections)
+	out := s3LiveEgress{t: t, client: client, fixtureURL: endpoint, wantHost: "s3.example.test", wantDial: "s3.example.test:443"}
+	store, err := backup.NewS3(out, backup.S3Config{
+		Endpoint: "https://s3.example.test", Region: "us-east-1", Bucket: bucket, Prefix: "restore", AccessKeyID: access,
+		SecretKey: credential,
+	})
+	must(t, err)
+	seeded := []byte("remote-suffix-entry")
+	must(t, store.PutCheckpoint(ctx, 9, seeded))
+	must(t, store.PutCheckpoint(ctx, 9, seeded))
+	if err := store.PutCheckpoint(ctx, 9, []byte("different-local-entry")); !errors.Is(err, backup.ErrObjectConflict) {
+		t.Fatalf("forked checkpoint was not refused: %v", err)
+	}
+	remote, err := store.GetCheckpoint(ctx, 9)
+	must(t, err)
+	if !bytes.Equal(remote, seeded) {
+		t.Fatal("conditional PUT overwrote the previously verified remote checkpoint")
+	}
+	end, err := store.CheckpointEnd(ctx)
+	must(t, err)
+	if end != 9 {
+		t.Fatalf("MinIO checkpoint end = %d, want 9", end)
+	}
+	allowed, err := store.VerifyCheckpointAccess(ctx)
+	must(t, err)
+	if !allowed {
+		t.Fatal("MinIO root credential did not report its probe-object delete privilege")
+	}
+}
+
+type checkoutCheckpointBatch struct{ batch recovery.CheckpointBatch }
+
+func (s checkoutCheckpointBatch) ReadCheckpointLocation(context.Context, work.ID) (recovery.CheckpointLocation, error) {
+	return recovery.CheckpointLocation{Endpoint: "https://s3.example.test", Bucket: "checkpoint-bucket", VerifiedAt: now}, nil
+}
+
+func (s checkoutCheckpointBatch) ReadCheckpointBatch(_ context.Context, _ work.ID, after uint64) (recovery.CheckpointBatch, error) {
+	page := s.batch
+	page.Entries = page.Entries[after:]
+	return page, nil
+}
+
+func (checkoutCheckpointBatch) AuditCheckpointReplication(context.Context, work.ID, string, uint64) error {
+	return errors.New("an audit was unexpected on successful replication")
+}
+
+func TestCheckpointWorkerLiveMinIO(t *testing.T) {
+	const bucket = "checkpoint-bucket"
+	ctx, endpoint, access, secret := testkit.S3(t, bucket)
+	credential := secretvalue.New([]byte(secret))
+	t.Cleanup(credential.Destroy)
+	client := &http.Client{Transport: &http.Transport{}}
+	t.Cleanup(client.CloseIdleConnections)
+	out := s3LiveEgress{t: t, client: client, fixtureURL: endpoint, wantHost: "s3.example.test", wantDial: "s3.example.test:443"}
+	remote, err := backup.NewS3(out, backup.S3Config{
+		Endpoint: "https://s3.example.test", Region: "us-east-1", Bucket: bucket, Prefix: "worker", AccessKeyID: access,
+		SecretKey: credential,
+	})
+	must(t, err)
+	key, sign := newSigningKey(t)
+	entry, err := recovery.SignCheckpoint(recovery.Head{}, installation, 1, recovery.TrustAdvanced,
+		recovery.SubjectRef("installation/"+installation.String()), now, sign)
+	must(t, err)
+	source := checkoutCheckpointBatch{batch: recovery.CheckpointBatch{Entries: []recovery.Checkpoint{entry}, Key: key}}
+	open := func(recovery.CheckpointLocation) (recovery.CheckpointEndpoint, func(), error) {
+		return remote, func() {}, nil
+	}
+	run := worker.CheckpointWorker{Installation: installation, Source: source, Open: open,
+		IsConflict: func(err error) bool { return errors.Is(err, backup.ErrObjectConflict) }}
+	must(t, run.ReplicateOnce(ctx, now))
+	restarted := worker.CheckpointWorker{Installation: installation, Source: source, Open: open, IsConflict: run.IsConflict}
+	must(t, restarted.ReplicateOnce(ctx, now))
+	raw, err := remote.GetCheckpoint(ctx, entry.Sequence)
+	must(t, err)
+	var uploaded recovery.Checkpoint
+	must(t, json.Unmarshal(raw, &uploaded))
+	must(t, recovery.VerifyChain(installation, recovery.Head{}, entry.Head, []recovery.Checkpoint{uploaded}, key))
+	t.Log("worker published and verified the signed checkpoint on MinIO")
 }

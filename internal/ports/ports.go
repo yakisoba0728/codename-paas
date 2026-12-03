@@ -89,6 +89,8 @@ type WorkVerifier interface {
 type NodeIssuer interface {
 	IssueApprovedIdentity(context.Context, EnrollmentRef, KeyProof) (Certificate, error)
 	Renew(context.Context, AuthenticatedAgent, SignedReport) (Certificate, error)
+	// ConfirmRenewalHello records adoption after successful hello and journal verification.
+	ConfirmRenewalHello(context.Context, AuthenticatedAgent) error
 }
 type AgentSession interface {
 	Identity() AuthenticatedAgent

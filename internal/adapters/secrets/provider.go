@@ -4,30 +4,33 @@ import (
 	"context"
 	"encoding/hex"
 
-	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 )
 
 // SealIssued transfers ownership of the value to the sealing boundary.
-func (r *StorageKeyring) SealIssued(ctx context.Context, scope model.ScopeRef, step ports.ApprovedStepRef, ref ports.SecretVersionRef, value ports.WriteOnlyValue, intake ports.ProviderMaterialIntake) (ports.SecretVersionRef, error) {
+func (r *StorageKeyring) SealIssued(ctx context.Context, approved ports.ApprovedProviderMaterial, value ports.WriteOnlyValue, intake ports.ProviderMaterialIntake) (ports.SecretVersionRef, error) {
 	defer value.Destroy()
-	if intake == nil || !validVersion(ref) || (ref.Purpose != "connector" && ref.Purpose != "tailnet-join") ||
-		scope.InstallationID == (ports.ID{}) || scope.OrganizationID == (ports.ID{}) ||
-		step.Key.OrganizationID != scope.OrganizationID || step.Fence.Key != step.Key {
+	if intake == nil {
 		return ports.SecretVersionRef{}, errcode.SECRET001
 	}
-	material, err := r.SealProviderMaterial(scope, ref, value)
+	material, err := r.sealProviderMaterial(approved, value)
 	value.Destroy()
 	if err != nil {
 		return ports.SecretVersionRef{}, errcode.SECRET001
 	}
-	return intake.AcceptIssued(ctx, step, material)
+	version, err := intake.AcceptIssued(ctx, approved.Step, material)
+	if err == nil && version != material.Version {
+		return ports.SecretVersionRef{}, errcode.SECRET001
+	}
+	return version, err
 }
 
-func (r *StorageKeyring) SealProviderMaterial(scope model.ScopeRef, ref ports.SecretVersionRef, value ports.WriteOnlyValue) (ports.SealedProviderMaterial, error) {
+func (r *StorageKeyring) sealProviderMaterial(approved ports.ApprovedProviderMaterial, value ports.WriteOnlyValue) (ports.SealedProviderMaterial, error) {
+	scope, ref, step := approved.Scope, approved.Version, approved.Step
 	if r == nil || !validVersion(ref) || (ref.Purpose != "connector" && ref.Purpose != "tailnet-join") ||
-		scope.InstallationID == (ports.ID{}) || scope.OrganizationID == (ports.ID{}) {
+		scope.InstallationID == (ports.ID{}) || scope.OrganizationID == (ports.ID{}) ||
+		step.Key.OrganizationID != scope.OrganizationID || !validStep(step) {
 		return ports.SealedProviderMaterial{}, ErrBinding
 	}
 	var payload Ciphertext
