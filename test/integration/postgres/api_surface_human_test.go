@@ -163,6 +163,12 @@ func (s *surfaces) cliSession(t *testing.T) {
 
 func (s *surfaces) cliToken(t *testing.T) {
 	const body = `{"kind":"pat","scopes":["organizations:read"]}`
+	legacy, err := identity.TokenIntent(identity.TokenSpec{
+		Kind: identity.TokenPAT, Scope: s.refAtOrg(), Permissions: []string{"organizations:read"},
+	})
+	require(t, err)
+	s.runHumanMutation(t, s.ops["createToken"], s.token,
+		[]string{"--org-id", s.orgID().String(), "--kind", "pat"}, body, s.prove(t, legacy), "E-AUTH-003")
 	result := s.runPublicMFAMutation(t, "createToken", body, "--org-id", s.orgID().String(), "--kind", "pat",
 		"--credential-file", filepath.Join(t.TempDir(), "credential"))
 	uid := result.Body.(map[string]any)["metadata"].(map[string]any)["uid"].(string)
