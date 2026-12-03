@@ -24,6 +24,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	adapter "github.com/codename-dev/codename/internal/adapters/kubernetes"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	planner "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
@@ -149,6 +150,11 @@ func fixturePlacement(target work.TargetRef) runtime.ResolvedPlacement {
 func assertObservationOnly(t *testing.T, limited *rest.Config, config adapter.Config, placement runtime.ResolvedPlacement) {
 	t.Helper()
 	config.Evidence = nil
+	assertUnverifiedTargetWritesRejected(t, limited, config, placement)
+}
+
+func assertUnverifiedTargetWritesRejected(t *testing.T, limited *rest.Config, config adapter.Config, placement runtime.ResolvedPlacement) {
+	t.Helper()
 	view, err := adapter.New(limited, config)
 	check(t, err)
 	observation, err := view.Observe(t.Context(), config.Target, placement.Resource)
@@ -160,7 +166,7 @@ func assertObservationOnly(t *testing.T, limited *rest.Config, config adapter.Co
 	plan, err := (planner.Planner{}).Plan(placement, ready)
 	check(t, err)
 	receipt, err := view.Apply(t.Context(), envelope(t, config.Target, plan.Actions[0]))
-	if !errors.Is(err, runtime.ErrObservationOnly) || receipt.Outcome != runtime.OutcomeRejected {
+	if !errors.Is(err, runtime.ErrObservationOnly) || errcode.Of(err) != errcode.RUN002 || receipt.Outcome != runtime.OutcomeRejected {
 		t.Fatalf("expected observation-only rejection, got %+v %v", receipt, err)
 	}
 	limitedAPI, err := client.NewForConfig(limited)
