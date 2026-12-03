@@ -49,6 +49,7 @@ type registrationTx struct {
 	approval       trust.Approval
 	returnApproval trust.Approval
 	node           trust.Identity
+	session        signer.ReportSession
 	challenges     map[work.ID]signer.Challenge
 	seals          map[work.Digest]bool
 }
@@ -94,6 +95,25 @@ func (t *registrationTx) ApprovedReturn(_ context.Context, ref ports.EnrollmentR
 
 func (t *registrationTx) Identity(context.Context) (trust.Writer, trust.Identity, error) {
 	return trust.Signer, t.node, nil
+}
+
+func (t *registrationTx) CurrentReportSession(context.Context) (signer.ReportSession, error) {
+	return t.session, nil
+}
+
+func (t *registrationTx) EnrollmentStatus(context.Context) (trust.Request, signer.EnrollmentStatus, error) {
+	if t.lookup.EnrollmentID != t.request.ID {
+		return trust.Request{}, signer.EnrollmentStatus{}, trust.ErrDenied
+	}
+	status := signer.EnrollmentStatus{Phase: signer.EnrollmentPending}
+	if t.node.AgentID != (work.ID{}) {
+		status = signer.EnrollmentStatus{
+			Phase: signer.EnrollmentIssued, AgentID: t.node.AgentID, Certificate: t.node.Current.Certificate,
+			EnrollmentGeneration: t.node.EnrollmentGeneration, TrustGeneration: t.node.TrustGeneration,
+			DeliveryKeyID: t.node.SealingKeyID,
+		}
+	}
+	return t.request, status, nil
 }
 
 func (t *registrationTx) Challenge(_ context.Context, id work.ID) (signer.Challenge, error) {

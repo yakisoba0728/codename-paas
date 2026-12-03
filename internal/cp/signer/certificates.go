@@ -50,27 +50,46 @@ func (r *Registry) IssueApprovedIdentity(ctx context.Context, ref ports.Enrollme
 
 func checkCSRProof(proof ports.KeyProof, identity [32]byte, expected work.Digest) error {
 	return proof.Reveal(func(der []byte) error {
-		key, digest, err := readCSR(der)
-		if err != nil || key != identity || (expected != (work.Digest{}) && digest != expected) {
-			return trust.ErrDenied
-		}
-		return nil
+		return checkCSR(der, identity, expected)
 	})
 }
 
-func (r *Registry) Renew(ctx context.Context, peer ports.AuthenticatedAgent, proof ports.KeyProof) (ports.Certificate, error) {
+func checkCSR(der []byte, identity [32]byte, expected work.Digest) error {
+	key, digest, err := readCSR(der)
+	if err != nil || key != identity || (expected != (work.Digest{}) && digest != expected) {
+		return trust.ErrDenied
+	}
+	return nil
+}
+
+func (r *Registry) Renew(ctx context.Context, peer ports.AuthenticatedAgent, input ports.SignedReport) (ports.Certificate, error) {
+	raw := ports.WirePayload(input).Bytes()
+	if len(raw) > 16<<10 {
+		return ports.Certificate{}, trust.ErrDenied
+	}
+	proof, err := workcodec.DecodeRenewalProof(raw)
+	if err != nil {
+		return ports.Certificate{}, trust.ErrDenied
+	}
 	var result ports.Certificate
-	err := r.withIdentity(ctx, peer, func(ctx context.Context, tx RegistrationTx, node trust.Identity, now time.Time) error {
+	err = r.withIdentity(ctx, peer, func(ctx context.Context, tx RegistrationTx, node trust.Identity, now time.Time) error {
 		if !node.Authorizes(peer, node.TrustGeneration, now, false) ||
-			now.Before(node.Current.IssuedAt.Add(node.Current.ExpiresAt.Sub(node.Current.IssuedAt)/2)) {
+			now.Before(node.Current.IssuedAt.Add(node.Current.ExpiresAt.Sub(node.Current.IssuedAt)/2)) ||
+			proof.EnrollmentGeneration != node.EnrollmentGeneration || proof.TrustGeneration != node.TrustGeneration {
 			return trust.ErrDenied
 		}
-		if err := checkCSRProof(proof, node.PublicKey, work.Digest{}); err != nil {
+		session, err := tx.CurrentReportSession(ctx)
+		if err != nil {
+			return err
+		}
+		if !verifyReportProof(node, session, proof.Report) {
+			return trust.ErrDenied
+		}
+		if err := checkCSR(proof.CSR, node.PublicKey, work.Digest{}); err != nil {
 			return err
 		}
 		node.Previous = node.Current
 		node.Previous.OverlapUntil = now.Add(trust.RenewalOverlap)
-		var err error
 		result, err = r.issue(ctx, tx, node, nil, work.ID{}, now)
 		return err
 	})
