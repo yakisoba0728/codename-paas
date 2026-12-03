@@ -196,6 +196,9 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 
 func buildServer(t *testing.T, ctx context.Context, root, directory string) string {
 	t.Helper()
+	if binary := os.Getenv("CN_TEST_API_BINARY"); binary != "" {
+		return binary
+	}
 	binary := filepath.Join(directory, "codename-server")
 	if output, err := execargv.BuildFixtureAPI(ctx, root, binary, os.Getenv("CN_TEST_API_COVERDIR") != ""); err != nil {
 		t.Fatalf("API binary build failed: %v: %s", err, output)

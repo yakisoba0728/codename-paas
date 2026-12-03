@@ -84,7 +84,12 @@ if [[ ${R3B_NODE_LABEL_LAB:-} == 1 ]]; then
     --kube-controller-manager-arg=max-endpoints-per-slice=1)
 fi
 net=$(docker network create --label "$label" "$name")
-id=$(docker create --privileged --cgroupns private --name "$name" --label "$label" --network "$net" -p 127.0.0.1::6443 \
+storage=()
+if [[ -n ${CODENAME_K3S_TMPFS_BYTES:-} ]]; then
+  [[ $CODENAME_K3S_TMPFS_BYTES =~ ^[1-9][0-9]*$ ]]
+  storage=(--tmpfs "/var/lib/rancher/k3s:size=$CODENAME_K3S_TMPFS_BYTES,mode=0700")
+fi
+id=$(docker create --privileged --cgroupns private --name "$name" --label "$label" --network "$net" -p 127.0.0.1::6443 "${storage[@]}" \
   "$k3s_image" server "${node_flags[@]}" \
   --disable=traefik,servicelb,gateway-api-crd,metrics-server,local-storage --disable-helm-controller \
   --node-name="$name" --tls-san="$name" --snapshotter="$snapshotter" --cluster-cidr="10.68.$subnet.0/24" \
@@ -103,7 +108,16 @@ for ((attempt=0; attempt<120; attempt++)); do
   fi
   sleep 1
 done
-(( attempt < 120 ))
+if (( attempt == 120 )); then
+  printf 'k3s API 준비 시간이 초과됐습니다. %s\n' "$listen" >&2
+  docker inspect --format '{{json .State}}' "$id" >&2 || true
+  docker exec "$id" stat -f -c '%T' /var/lib/rancher/k3s >&2 || true
+  docker logs --tail 100 "$id" >&2 || true
+  if [[ -s $KUBECONFIG ]]; then
+    kubectl --request-timeout=5s get node -o name >&2 || true
+  fi
+  exit 1
+fi
 kubectl wait "node/$name" --for=condition=Ready --timeout=90s
 if [[ "$profile" == inventory ]]; then
   docker exec "$id" cat /var/lib/rancher/k3s/server/node-token > "$tmp/node-token"

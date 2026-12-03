@@ -7,7 +7,7 @@ CI_CHECK := ./scripts/ci/check
 BLUEPRINT_DIR ?= $(abspath ../final/blueprint)
 CI_TARGETS := ci-preflight lint vet arch-lint test boot-smoke cover vuln sec build gen generate check-boundaries check-contracts check-generated \
 	test-race scan-security sync-postgres check-postgres-source gen-sql check-sql-generated test-migrations test-parity test-security \
-	test-docker test-k3s test-k3s-gateway test-k3s-ingress test-k3s-host test-providers test-regression test-e2e test-upgrade-restore ci-pr ci-round ci-nightly ci-rc ci-clean
+	test-docker test-k3s test-k3s-gateway test-k3s-ingress test-k3s-host test-providers test-regression test-e2e test-upgrade-restore ci-nightly ci-rc ci-clean
 
 export IR PROVIDER_MODE BLUEPRINT_DIR
 
@@ -42,14 +42,55 @@ test-providers: ## 로컬 공급자 계약·발급 복구·Pebble HTTP-01 발급
 test-regression: ## SEC-REQ·주입 코퍼스·합성 카나리·경쟁 회귀
 test-e2e: ## API·CLI·MCP 실제 프로세스, 지원 경계 및 부하 증거
 test-upgrade-restore: ## 업그레이드 서명·실패 잠금·호환 복귀와 UP-INV-06 DinD 리허설
-ci-pr: ## PR 공통 게이트, 참조 환경 스모크와 후보 증거
-ci-round: ## IR=0 공통 게이트와 IR=1..6 회차별 누적 통합 시험
+ci-serial: ## 비교용으로 회차 게이트를 직렬 실행
+ci-pr: ## PR 잡 정의를 GNU Make 병렬 실행
+ci-round: ## 공통 잡과 지정 회차의 통합 잡을 GNU Make 병렬 실행
+
 ci-nightly: ## 보호된 VM·실계정 공급자·장애 순환과 증거
 ci-rc: ## 서명된 후보와 실제 VM 합격 증거의 일치 검사
 ci-clean: ## RUN_ID에 결속한 시험 자원 정리와 잔여 자원 보고
 
 $(CI_TARGETS):
 	@$(CI_CHECK) "$@"
+
+ci-serial:
+	@$(CI_CHECK) ci-round
+
+.PHONY: ci-serial ci-pr ci-round ci-parallel-plan ci-parallel-result ci-k3s-profile
+ci-k3s-profile:
+	@case "$${CI_K3S_PROFILE:?}" in \
+		gateway|ingress) exec $(MAKE) --no-print-directory "test-k3s-$$CI_K3S_PROFILE" ;; \
+		host) CI_PROFILE=protected exec $(MAKE) --no-print-directory test-k3s-host ;; \
+		*) exit 2 ;; \
+	esac
+
+ifneq ($(filter ci-pr ci-round,$(or $(MAKECMDGOALS),ci-pr)),)
+CI_PARALLEL := python3 -I scripts/ci/parallel.py
+CI_PARALLEL_ROOT := $(shell umask 022 && mkdir -p dist/ci && mktemp -d dist/ci/parallel.XXXXXXXX)
+ifeq ($(strip $(CI_PARALLEL_ROOT)),)
+$(error 병렬 게이트 증거 디렉터리를 만들 수 없습니다)
+endif
+CI_PARALLEL_IR := $(or $(IR),0)
+CI_PARALLEL_PROFILE := $(or $(CI_PROFILE),$(if $(filter ci-round,$(MAKECMDGOALS)),round,pr))
+CI_PARALLEL_JOBS := $(shell $(CI_PARALLEL) list --profile "$(CI_PARALLEL_PROFILE)" --ir "$(CI_PARALLEL_IR)")
+ifeq ($(strip $(CI_PARALLEL_JOBS)),)
+$(error 실행할 CI 잡을 읽을 수 없습니다)
+endif
+CI_PARALLEL_TARGETS := $(addprefix ci-job-,$(CI_PARALLEL_JOBS))
+.PHONY: $(CI_PARALLEL_TARGETS)
+
+ci-pr ci-round: ci-parallel-result
+
+ci-parallel-plan:
+	@$(CI_PARALLEL) plan --root "$(CI_PARALLEL_ROOT)" --profile "$(CI_PARALLEL_PROFILE)" --ir "$(CI_PARALLEL_IR)" --base "$${CI_BASE:-}"
+
+$(CI_PARALLEL_TARGETS): ci-parallel-plan
+	@$(CI_PARALLEL) job --root "$(CI_PARALLEL_ROOT)" --local "$(@:ci-job-%=%)"
+
+ci-job-sbom: ci-job-build-boot
+ci-parallel-result: $(CI_PARALLEL_TARGETS)
+	@$(CI_PARALLEL) aggregate --root "$(CI_PARALLEL_ROOT)"
+endif
 
 PERF_TARGETS := test-perf-edge test-perf-dind test-perf-cp test-perf-queue test-perf-revocation test-perf-k3s-gateway test-perf-k3s-ingress nightly-perf-onboarding nightly-perf-outage
 .PHONY: $(PERF_TARGETS) test-rc-ledger

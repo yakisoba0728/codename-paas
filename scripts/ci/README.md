@@ -1,8 +1,6 @@
-# IR-0 빌드·부팅 게이트
+# CI 게이트
 
-Go 1.27.4, Bash, Python 3, Git, GCC(race 시험), flock이 필요하다. `make ci-round IR=0`은 빌드, vet, 린트, 직접 및 전이 import, 린터 부정 픽스처, race·핵심 패키지 커버리지, 실제 바이너리 부팅, 취약점 및 바이너리별 SBOM을 검사한다. 각 실행은 `dist/ci/run.*`에 증거를 남긴다.
-
-PR 공통 게이트는 `make test-parity`와 `make test-security`도 실행한다. `test-parity`는 실제 API 프로세스와 PostgreSQL에서 `TestSurfaceParity`의 하위 시험 9개(REST·CLI·MCP 결과별 패리티, 이벤트와 작업 스트림, 승인된 계획 적용, AI 쓰기 차단, 출력 정제, 로컬·공개 관리 상태)를 race 모드로 실행한다. 필수 시험 하나라도 통과 이벤트가 없거나 건너뛰면 실패하고, 판정과 커밋 SHA는 `parity.json`, Go 이벤트는 `parity.test.jsonl`에 남는다. `test-security`는 `test/security/run`의 SEC-REQ 부정 시험과 변이 하네스를 실행하고 변이별 판정, 실패한 단언, 커밋 SHA를 `mutation.json`에 남긴다. 변이의 빌드 실패·시간 초과·시험 미실행은 검출이 아니라 하네스 오류다.
+`go.mod`의 `toolchain`이 지정한 Go, Bash, Python 3, Git, GCC(race 시험), flock이 필요하다. `make ci-round IR=0`은 빌드, vet, 린트, 직접 및 전이 import, 린터 부정 픽스처, race·핵심 패키지 커버리지, 실제 바이너리 부팅, 취약점 및 바이너리별 SBOM을 검사한다. 병렬 실행의 증거는 `dist/ci/parallel.*/`에 남는다.
 
 `make build boot-smoke`는 플랫폼 역할 네 개와 에이전트의 부팅 및 종료를 검사한다. CP 역할을 실제 기동하는 경로는 비root 사용자가 필요하다. 구성 단위 시험에서 별도로 실제 UID 또는 유효 UID가 0인 경우의 기동 거부를 검사한다.
 
@@ -18,15 +16,43 @@ Push는 이벤트의 이전 커밋부터 push된 커밋까지 검사한다. 새 
 
 `*.lab.json`은 실행 시간, 핀 이미지, 필수 시험 결과 및 실행 라벨로 조회한 잔여 개수를 기록한다. Docker에서는 cgroup 익명 RSS, CPU 사용 시간·표본 간 최대 사용률, 쓰기 계층·볼륨 크기 표본의 최댓값을 보존한다. 공용 k3s에서는 시험 프로세스 자원과 임시 디스크 피크를 잰다. 세 랩의 Go 시험 이벤트와 프로세스 계측 원본도 같은 디렉터리에 남긴다. 시험 skip, 환경·계측 실패, 잔여 자원은 모두 회차 실패다.
 
-CI는 Runquill 일회용 러너에서 돈다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. 각 워크플로는 실행마다 고유한 `runquill-{run_id}-{attempt}-gates` 라벨을 쓰고, 공통 단계는 `.github/actions/ci-round`에 둔다.
+CI는 Runquill 일회용 러너에서 돈다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. `scripts/ci/runner-labs`는 필요한 경우 작업 전용 소켓으로 참조 Docker를 띄우고, 호스트 kubeconfig가 없으면 러너 안에 참조 k3s를 띄운다. 직렬 비교 게이트도 IR-0에서 Helm과 호스트 Gateway API 번들을 핀으로 검증해 준비한다. 잡마다 실행 ID·시도 번호·잡 ID가 들어간 Runquill 라벨을 쓴다.
 
-PostgreSQL 원천 비교는 기본으로 체크아웃 옆의 `../final/blueprint`와 같은 프로젝트의 `review/qa-scripts/`를 읽는다. Runquill에서 다른 위치에 설계 프로젝트를 제공하면 저장소 변수 `BLUEPRINT_DIR`에 러너의 `final/blueprint` 절대 경로를 지정한다. 원천 파일이 없거나 이관본과 다르면 게이트가 실패한다.
+도구 버전은 `tools/versions.lock`에서 선택한다. Goose, Syft, gosec, oasdiff의 Linux 릴리스는 `tools/runner-tool-releases.lock`의 SHA-256과 Go 빌드 정보를 검증한 뒤 설치한다.
+
+PostgreSQL과 API 계약 검사는 이관본을 각각 `db/migrations/blueprint.sha256`와 `api/blueprint.sha256`에 대조한다. 로컬 기본값 `BLUEPRINT_SOURCE=auto`에서는 체크아웃 옆의 `../final/blueprint`가 있거나 `BLUEPRINT_DIR`를 지정한 경우 원천도 대조한다. PostgreSQL은 같은 프로젝트의 `review/qa-scripts/`를 포함한다. 원천이 이관 시점 핀과 다르면 검사 스크립트가 재이관 필요 메시지와 종료 코드 3을 반환한다. 이관본만 핀과 다르면 종료 코드 1을 반환한다.
+
+CI는 `BLUEPRINT_SOURCE=pinned`로 실행한다. 설계 편집 중인 로컬에서도 `BLUEPRINT_SOURCE=pinned make ci-round IR=0`으로 같은 검사를 실행할 수 있다. 원천이 없는 체크아웃은 자동 모드에서도 핀을 검증한다. `make sync-postgres`와 `api/sync.sh`는 원천에서 이관본과 핀을 갱신한다.
+
+각 회차의 `phase-timings.jsonl`에는 단계 이름, 단조 시계 기준 경과 밀리초, 종료 코드가 기록된다. 독립 `make lint vet`의 계측 파일은 `CI_TIMINGS_FILE`로 지정할 수 있다. 린터 설치와 각각의 분석 시간을 따로 기록한다.
+
+## 병렬 실행과 증거
+
+`make -j4 ci-pr`과 PR·main push가 `scripts/ci/jobs.json`의 공통 잡을 실행한다. `make -j4 ci-round IR=N`은 누적 통합 잡을 추가한다. 각 로컬 실행은 일반 잡을 최대 3개, 실환경 잡을 최대 1개 동시 실행한다. `make ci-serial IR=N`과 GitHub의 Serial CI comparison 워크플로에서 직렬 결과를 비교할 수 있다.
+
+계획 잡은 Go 빌드 캐시를 복원하지 않는다. 계약 잡은 공통 집계에서 요구하는 생성물 잡과 재생성 검사를 나누어 실행한다. 계획은 기준 SHA, Go 버전, 도구 핀, 잡 목록과 단위 race 샤드를 기록한다. 두 샤드는 이전 통과 실행의 패키지별 p75 소요 시간으로 배정하고 각 패키지를 한 번씩 실행한다. 시험 수·atomic 커버리지와 PostgreSQL 및 k3s 증거는 `ci-required`에서 합친다. 실패·취소·미실행·증거 누락과 다른 시도의 증거를 허용하지 않는다. GitHub에서 재시도할 때는 모든 잡을 다시 실행한다.
+
+`ci-aggregate-<시도>` 아티팩트의 `results.json`에 개별 게이트 실행 시간이 들어 있다. 체크아웃·러너 준비·캐시·증거 업로드를 포함한 벽시계는 Actions 잡 타임라인에 있다. 각 잡의 `phase-timings.jsonl`과 랩 프로세스 증거에서 내부 병목을 구분할 수 있다.
+
+### 러너와 캐시
+
+Go 모듈과 빌드 객체는 별개 캐시다. 객체 키는 OS·아키텍처·Go·러너 이미지·컴파일러·도구 핀·잡 구성을 포함한다. Go가 자체 객체 키로 race·빌드 태그를 구분한다. golangci-lint와 Staticcheck 분석 캐시는 도구 핀과 린터 설정을 키에 포함한다. PR은 캐시를 복원한다. 기본 브랜치만 공유 캐시와 시간 이력을 갱신하며, 모듈·컴파일 객체 시드는 기본 브랜치 예약 실행에서 올린다. Nightly round gates의 `cache_only=true` 수동 실행으로 기본 브랜치와 검증용 `ci/main-ready`의 캐시를 준비할 수 있다. Linux 린터는 고정 릴리스와 SHA-256을 대조해 설치한다.
+
+Runquill 매니저의 Docker fleet에 `plain` 3슬롯과 별도 실험용 Docker 엔드포인트의 `lab` 1슬롯을 등록한 후 GitHub 저장소 변수 `CODENAME_CI_RUNQUILL_POOLS=true`를 설정한다. 초기 예산은 일반 잡당 3 vCPU·3 GiB, 실환경 잡당 5 vCPU·5 GiB다. 매니저와 저장소 한도, 실제 워커의 남은 CPU·메모리·디스크를 확인한 뒤 설정한다. 일반 풀은 `privileged: false`, 실환경 풀은 `privileged: true`를 사용한다.
+
+`scripts/ci/runner.Dockerfile`은 digest로 고정한 `RUNQUILL_BASE`와 `GO_BASE`를 받아 시스템 패키지와 Go 도구를 포함한 러너 이미지를 만든다. Go 이미지의 버전은 `go.mod`와 일치해야 한다. 보호된 커밋의 `git archive HEAD`를 빌드 컨텍스트로 사용하고 `--target cached-runner`를 지정하면 모듈·컴파일·린터 캐시를 runner 이미지에도 넣을 수 있다. 후보의 입력 핀이 이미지의 핀과 일치하면 잡마다 캐시를 전송하는 대신 이미지에 포함된 캐시를 쓴다. 이 이미지는 저장소의 비공개 CI 레지스트리에 둔다. 풀의 이미지에서 도구를 검증해 사용하며 기본 러너에는 기존 설치 경로가 적용된다. 별도 실환경 워커의 격리된 Docker 저장소나 미러에서 `scripts/ci/prepare-runner images postgres docker busybox k3s`로 핀 이미지를 준비할 수 있다. 내부 데몬과 k3s containerd의 캐시는 각각 검증한다.
+
+Gateway와 Ingress 워크플로 잡은 `make ci-k3s-profile`을 거쳐 `make test-k3s-gateway`와 `make test-k3s-ingress`를 실행한다. 두 잡은 독립 클러스터를 만들며 Gateway에 제한 자격 스모크가 포함된다. CI는 `overlayfs`를 사용한다. 외부 러너 파일시스템도 overlay인 경우에는 일회용 k3s 컨테이너의 `/var/lib/rancher/k3s`에 한도가 있는 tmpfs를 직접 붙인다. `scripts/ci/prepare-runner k3s-images <경로>`는 핀 이미지와 CoreDNS·Pause를 플랫폼별 OCI 아카이브로 만든다. GHA 캐시에서 복원한 아카이브의 SHA-256과 이미지 레퍼런스를 확인하고, 별도로 준비한 자료는 `CODENAME_K3S_IMAGE_ARCHIVE_DIR`로 전달한다.
+
+일회용 프로필의 Go 통합 시험은 클러스터를 띄우기 전에 컴파일한다. `k3s.prepare-go`는 이 준비 시간을 별도로 기록한다. 클러스터 기동과 실제 시험·정리에는 기존 프로필 시간 한도를 적용한다.
+
+IR-3 이상 보호 후보의 참조 호스트는 `CI_PROFILE=protected make test-k3s-host`가 `CODENAME_HOST_KUBECONFIG`의 클러스터를 확인한다. 호스트 잠금은 이 호출과 해당 참조 환경을 쓰는 야간 잡 안에서만 사용한다.
 
 ## 회차별 통합 시험
 
-`make ci-round IR=N`은 IR-0 공통 게이트에 IR-1부터 지정 회차까지의 통합 시험을 추가한다. `round-suites.json`은 청사진 시험 ID, 소유 경로, 필요한 실환경을 연결한다. 등록된 경로에 시험 파일이 없으면 `미구현`으로 보고하고 해당 회차를 실패시킨다. `required`의 시험과 하위 시험은 통과 이벤트가 있어야 하며, PostgreSQL 배정은 마이그레이션 외에 IR6-B-01 패리티, DB 시각 기준 승인 만료, 계획 생성자의 자기 승인 거부를 요구한다. 새 `test/integration` 패키지가 배정 없이 추가되어도 실패한다. PR은 IR-0을 유지하고 야간·RC는 빠진 시험 경로가 없는 가장 높은 연속 회차를 선택한다.
+`make ci-round IR=N`은 IR-0 공통 게이트에 IR-1부터 지정 회차까지의 통합 시험을 추가한다. `round-suites.json`은 청사진 시험 ID, 소유 경로, 필요한 실환경을 연결한다. 등록된 경로에 시험 파일이 없으면 `미구현`으로 보고하고 해당 회차를 실패시킨다. 새 `test/integration` 패키지가 배정 없이 추가되어도 실패한다. PR은 IR-0을 유지하고 야간 예약 실행은 매일 03:42 KST에 IR-6까지의 선언된 시험을 검사한다. 수동 야간 실행은 회차를 직접 선택하거나 `auto`로 시험 경로가 모두 있는 최고 연속 회차를 진단한다. RC는 필요한 회차를 직접 지정한다. RC에서 지정한 회차의 미구현 셀도 실패한다.
 
-`dist/ci/run.*/round-suites.json`에서 배정별 상태와 소요 시간을 확인한다. 각 시험의 출력, Go 이벤트, 프로세스·임시 디스크 계측은 같은 디렉터리에 둔다. PostgreSQL과 DinD는 testkit의 실행 라벨로 컨테이너 계측과 잔여 자원도 확인한다. 호스트와 일회용 k3s, Traefik은 각 픽스처의 정리 검사를 사용한다. k3s 프로필 실행에는 Helm, jq, ripgrep, curl, OpenSSL도 필요하다.
+병렬 증거의 `jobs/<잡 ID>/round-suites.json`에서 배정별 상태와 소요 시간을 확인한다. 각 시험의 출력, Go 이벤트, 프로세스·임시 디스크 계측은 같은 디렉터리에 둔다. PostgreSQL과 DinD는 testkit의 실행 라벨로 컨테이너 계측과 잔여 자원도 확인한다. 호스트와 일회용 k3s, Traefik은 각 픽스처의 정리 검사를 사용한다. k3s 프로필 실행에는 Helm, jq, ripgrep, curl, OpenSSL도 필요하다.
 
 큐의 `TestCrashedConsumerChild`는 `TestDispatcherConformance`가 직접 띄우고 종료를 관측하는 자식 프로세스 진입점이다. 독립 실행 목록에서 이 진입점 하나를 제외하며, 상위 시험과 하위 단언의 skip은 모두 실패로 처리한다.
 
