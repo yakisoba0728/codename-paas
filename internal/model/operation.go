@@ -45,12 +45,14 @@ const (
 	ReasonPrincipalRevoked   OperationReason = "principal-revoked"
 	ReasonAIDisabled         OperationReason = "ai-disabled"
 	ReasonPolicyChanged      OperationReason = "policy-changed"
+	ReasonRiskEscalated      OperationReason = "risk-escalated"
 	ReasonCPHistoryRegressed OperationReason = "cp-history-regressed"
 )
 
 type PhaseChange struct {
 	Phase  OperationPhase
 	Reason OperationReason
+	Detail string `json:",omitempty"`
 }
 
 func (p PhaseChange) Validate() error {
@@ -59,7 +61,7 @@ func (p PhaseChange) Validate() error {
 	}
 	if p.Phase == OperationHeld {
 		switch p.Reason {
-		case ReasonResultUnknown, ReasonPrincipalRevoked, ReasonAIDisabled, ReasonPolicyChanged, ReasonCPHistoryRegressed:
+		case ReasonResultUnknown, ReasonPrincipalRevoked, ReasonAIDisabled, ReasonPolicyChanged, ReasonRiskEscalated, ReasonCPHistoryRegressed:
 			return nil
 		default:
 			return errors.New("held operation requires a registered reason")

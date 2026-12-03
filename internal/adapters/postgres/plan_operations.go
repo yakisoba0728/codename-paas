@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
@@ -90,6 +91,38 @@ func (tx *tenantTx) managedAuthority(ctx context.Context, subject model.Subject)
 	return
 }
 
-func (*tenantTx) SetPhase(context.Context, ports.OperationID, ports.LeaseFence, ports.PhaseChange) error {
-	return ErrRowsUnavailable
+func (tx *tenantTx) SetPhase(ctx context.Context, id ports.OperationID, fence ports.LeaseFence, change ports.PhaseChange) error {
+	if tx.store == nil || tx.store.role != Worker {
+		return ErrRowsUnavailable
+	}
+	key := fence.Key
+	if id != key.OperationID || tx.session.scope.Ref().InstallationID != tx.store.installation {
+		return ErrTenantScope
+	}
+	if change.Phase != model.OperationHeld || change.Validate() != nil {
+		return errcode.REQ006
+	}
+	if err := tx.bindStep(ctx, key); err != nil {
+		return err
+	}
+	step, err := tx.store.lockStep(ctx, tx.queries, key)
+	if err != nil {
+		return err
+	}
+	if !sameLease(step, fence) {
+		return ErrFenceLost
+	}
+	if err := settleStep(ctx, tx.queries, key, sqlgen.OperationPhaseHeld, string(change.Reason)); err != nil {
+		return err
+	}
+	if change.Reason != model.ReasonRiskEscalated {
+		return nil
+	}
+	// Keep the hold and its diagnostic in the same transaction.
+	fields, _ := json.Marshal(map[string]string{"detail": change.Detail})
+	return databaseError("could not append risk escalation audit", tx.queries.WriteTenantAudit(ctx, sqlgen.WriteTenantAuditParams{
+		OrgID: tx.org(), OperationID: postgresID(work.ID(id)),
+		RequestID: postgresID(work.ID(tx.session.TraceID())), Action: "operation.risk-escalated",
+		Result: "denied", SafeFields: fields,
+	}))
 }

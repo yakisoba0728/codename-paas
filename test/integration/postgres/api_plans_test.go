@@ -17,6 +17,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/audit"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
@@ -31,7 +32,7 @@ import (
 type actionRegistry struct{}
 
 func (actionRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
-	if action != "planProjectCreate" && action != "planServerRemove" {
+	if action != "planProjectCreate" && action != "planServerRemove" && action != deploy.Action {
 		return nil, false
 	}
 	return func(context.Context, ports.TenantTx, model.ChangePlan) error {
@@ -43,10 +44,10 @@ type testClock struct{ now time.Time }
 
 func (c *testClock) Now() time.Time { return c.now }
 
-func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsn string, installation work.ID, keyData []byte,
+func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[string]string, installation work.ID, keyData []byte,
 	sessionToken string, apiToken server.TokenIssued, otherOrg work.ID) {
 	t.Helper()
-	store, err := postgres.Open(f.ctx, dsn, postgres.API, 4)
+	store, err := postgres.Open(f.ctx, dsns["api"], postgres.API, 4)
 	require(t, err)
 	defer store.Close()
 	key := secretvalue.New(keyData)
@@ -105,6 +106,9 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsn string
 	t.Log("revoke issued credential")
 	f.checkCredentialRevocation(t, ctx, backend, auth, human, session, clock, ai)
 	f.checkConfirmation(t, admin, ctx, backend, auth, human, session, clock, operation)
+	t.Run("HeldRetry", func(t *testing.T) {
+		f.checkHeldRetry(t, admin, ctx, backend, auth, human, session, clock, key, dsns["worker"], sessionToken)
+	})
 
 }
 

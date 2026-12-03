@@ -39,7 +39,7 @@ func (s *strictServer) getOperation(ctx context.Context, request server.GetOpera
 	if err != nil {
 		return nil, err
 	}
-	body, err := operationResponse(view)
+	body, err := operationResponse(view, ports.RequestIDFromContext(ctx))
 	return server.GetOperation200JSONResponse{Body: body}, err
 }
 
@@ -75,7 +75,7 @@ func (h *IdentityHandlers) readCredential(ctx context.Context, token secretvalue
 	return credential, nil
 }
 
-func operationResponse(view OperationView) (server.Operation, error) {
+func operationResponse(view OperationView, requestID model.RequestID) (server.Operation, error) {
 	op := view.Operation
 	if op.Generation > math.MaxInt64 {
 		return server.Operation{}, errcode.PLATFORM001
@@ -89,6 +89,23 @@ func operationResponse(view OperationView) (server.Operation, error) {
 	if op.Status.Reason != "" {
 		reason := server.OperationStatusReason(op.Status.Reason)
 		status.Reason = &reason
+	}
+	if op.Status.Reason == model.ReasonRiskEscalated {
+		problem, err := errcode.ToProblem(errcode.PLAN003, work.ID(requestID).String())
+		if err != nil {
+			return server.Operation{}, err
+		}
+		title := "승인 뒤 위험 상향"
+		detail := op.Status.Detail
+		if detail == "" {
+			detail = title
+		}
+		operationID := server.UID(op.ID)
+		status.Problem = &server.Problem{
+			Type: problem.Type, Code: string(problem.Code), Status: problem.Status,
+			Title: title, Detail: detail, Retryable: problem.Retryable, Instance: problem.Instance,
+			RequestId: server.UID(requestID), OperationRef: &operationID,
+		}
 	}
 	return server.Operation{ApiVersion: "codename.example/v1alpha1", Kind: "Operation",
 		Metadata: server.ScopedMetadata{Uid: server.UID(op.ID), Name: work.ID(op.ID).String(),

@@ -294,6 +294,8 @@ func (deploymentRows) LockStep(_ context.Context, tx ports.TenantTx, fence ports
 	t := tx.(transaction)
 	return deploy.StepBoundary{
 		Operation: t.operations[fence.Key.OperationID], Approved: t.approvedStep, Current: t.liveStep,
+		AcceptedPolicyGeneration: t.meta[t.operations[fence.Key.OperationID].PlanID].PolicyGeneration,
+		CurrentPolicyGeneration:  t.policyGeneration,
 	}, nil
 }
 
@@ -308,20 +310,19 @@ func (deploymentRows) ResolveHeld(_ context.Context, tx ports.TenantTx, resource
 	return deploy.HeldSnapshot{
 		Operation:      t.operations[model.OperationID(resource.Resource.ID)],
 		EffectEvidence: t.heldEvidence, CurrentReview: digest,
+		Approved: t.approvedStep, Current: review.Steps[0],
 	}, err
 }
 
-func (deploymentRows) AcceptResolution(_ context.Context, tx ports.TenantTx, _ model.ChangePlan, snapshot deploy.HeldSnapshot, _ deploy.ResolveRequest) error {
+func (deploymentRows) AcceptResolution(_ context.Context, tx ports.TenantTx, _ model.ChangePlan, snapshot deploy.HeldSnapshot, request deploy.ResolveRequest) error {
 	t := tx.(transaction)
 	op := snapshot.Operation
 	op.Status = model.PhaseChange{Phase: model.OperationQueued}
 	op.Generation++
 	t.operations[op.ID] = op
-	review, err := deploy.Analyze(deploy.Vector{}, deploy.Vector{}, []deploy.Step{t.liveStep})
-	if err != nil {
-		return err
+	if request.Resolution == deploy.Retry {
+		t.approvedStep = snapshot.Current
 	}
-	t.approvedStep = review.Steps[0]
 	return nil
 }
 

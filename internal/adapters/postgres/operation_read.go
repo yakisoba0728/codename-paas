@@ -39,7 +39,7 @@ func (s *IdentityStore) ReadOperation(ctx context.Context, principal ports.Princ
 		}
 		result = ports.Operation{ID: model.OperationID(row.ID.Bytes), Scope: scope, PlanID: model.PlanID(row.PlanID.Bytes),
 			Action: model.Action(row.Action), Generation: 1, Status: model.PhaseChange{
-				Phase: model.OperationPhase(row.Phase), Reason: model.OperationReason(row.Reason),
+				Phase: model.OperationPhase(row.Phase), Reason: model.OperationReason(row.Reason), Detail: row.ReasonDetail,
 			}}
 		detail = OperationDetail{Subject: row.SubjectID.Bytes, SubjectKind: row.SubjectKind, CreatedAt: row.CreatedAt.Time,
 			UpdatedAt: maxTime(row.CreatedAt.Time, row.FinishedAt.Time), Release: row.ReleaseID.Bytes}

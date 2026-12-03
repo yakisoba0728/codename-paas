@@ -9746,6 +9746,7 @@ components:
           - ai-disabled
           - policy-changed
           - cp-history-regressed
+          - risk-escalated
         problem:
           $ref: '#/components/schemas/Problem'
       allOf:
