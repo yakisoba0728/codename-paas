@@ -25,6 +25,23 @@ management:
   - getApproval
   - approveApproval
   - denyApproval
+  - getBuildPool
+  - listBuildPool
+  - getArtifact
+  - listArtifact
+  - getRegistry
+  - listRegistry
+  - getSource
+  - listSource
+  - getSecret
+  - listSecrets
+  - planBuildPoolSet
+  - planArtifactSubmit
+  - planRegistrySet
+  - planSourceConnect
+  - planSecretSet
+  - planSecretBind
+  - planSecretRevoke
 unix:
   - getOnboardingStatus
   - bootstrapBegin

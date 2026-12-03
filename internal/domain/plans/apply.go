@@ -171,7 +171,11 @@ func (s *Service) loadApplication(ctx context.Context, tx ports.TenantTx, rows R
 	if plan.Digest != input.match {
 		return errcode.PLAN001
 	}
-	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, input.request.Scope.Subject(), plan.Action, metadata.Resource, metadata.Input)
+	typedInput := metadata.Input
+	if plan.Phase == model.PlanApplied && ports.IsSupplyPlan(plan.Action) {
+		typedInput = nil
+	}
+	boundary, requirement, handlerOK, err := s.authorize(ctx, rows, input.request.Scope.Subject(), plan.Action, metadata.Resource, typedInput)
 	if err != nil {
 		return err
 	}
@@ -318,13 +322,13 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 	if err != nil {
 		return ApplyResult{}, err
 	}
-	outboxID, err := s.newID()
-	if err != nil {
-		return ApplyResult{}, err
+	phase := model.OperationQueued
+	if ports.IsSupplyPlan(input.plan.Action) {
+		phase = model.OperationSucceeded
 	}
 	op := model.Operation{
 		ID: model.OperationID(id), Scope: input.plan.Scope, PlanID: input.plan.ID, Action: input.plan.Action,
-		Status: model.PhaseChange{Phase: model.OperationQueued}, Generation: 1,
+		Status: model.PhaseChange{Phase: phase}, Generation: 1,
 	}
 	if err := s.writeOperation(ctx, tx, rows, input, op); err != nil {
 		return ApplyResult{}, err
@@ -332,12 +336,18 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 	if err := handler(ctx, tx, input.plan); err != nil {
 		return ApplyResult{}, err
 	}
-	notice := ports.DispatchNotice{
-		DispatchRef: ports.DispatchRef{OrganizationID: op.Scope.OrganizationID, OutboxID: outboxID},
-		OperationID: op.ID, Step: 1, TrustGeneration: input.meta.TrustGeneration,
-	}
-	if err := tx.Outbox().InsertNotice(ctx, notice); err != nil {
-		return ApplyResult{}, err
+	if phase == model.OperationQueued {
+		outboxID, err := s.newID()
+		if err != nil {
+			return ApplyResult{}, err
+		}
+		notice := ports.DispatchNotice{
+			DispatchRef: ports.DispatchRef{OrganizationID: op.Scope.OrganizationID, OutboxID: outboxID},
+			OperationID: op.ID, Step: 1, TrustGeneration: input.meta.TrustGeneration,
+		}
+		if err := tx.Outbox().InsertNotice(ctx, notice); err != nil {
+			return ApplyResult{}, err
+		}
 	}
 	return ApplyResult{Plan: input.plan, Operation: op}, rows.PutIdempotency(ctx, input.ref, IdempotencyRecord{
 		Digest: input.hash, PlanID: op.PlanID, OperationID: op.ID, ExpiresAt: input.now.Add(idempotencyTTL),

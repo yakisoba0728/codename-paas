@@ -293,7 +293,16 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	if err != nil {
 		return err
 	}
+	stageMAC, err := deriveAPIKey(key, "secret-stage-mac")
+	if err != nil {
+		return err
+	}
 	key.Destroy()
+	stageSecret, err := configuredSupplySealer(store, stageMAC)
+	clear(stageMAC[:])
+	if err != nil {
+		return err
+	}
 	planSecret := secretvalue.New(planKey[:])
 	clear(planKey[:])
 	defer planSecret.Destroy()
@@ -335,6 +344,7 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	server, err := StartReleaseAPI(ctx, config, deps, ReleaseDependencies{
 		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret,
 		StepUp: identityService, Confirmation: identityService.ConsumeConfirmationInTx,
+		SecretStage:     stageSecret,
 		GitHubIntake:    cpipc.Endpoint{Path: env.webhookSocket, PeerUID: env.webhookUID},
 		GitHubPrincipal: model.SubjectID(env.installation),
 	})

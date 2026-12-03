@@ -26,6 +26,7 @@ type PlanEvaluator func(context.Context, ports.TenantTx, model.Action, ports.Sco
 
 type PlanEvaluation struct {
 	SubjectName  string
+	SupplyDiff   *ports.PlanDifferenceRecord
 	Resource     ports.ScopedResource
 	Risk         model.Risk
 	Irreversible bool
@@ -111,31 +112,15 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 		return errcode.REQ006
 	}
 	inputDigest := sha256.Sum256(meta.Input)
-	diff, impact, kindName := []byte("[]"), "instant", "resource"
-	if len(r.stagedReview.Review.Steps) != 0 {
-		var err error
-		diff, err = json.Marshal([]storedDeployment{r.stagedReview})
-		if err != nil {
-			return err
-		}
-		impact, kindName = "rolling", "Application"
-		if plan.Risk == model.RiskDestructive {
-			impact = "data"
-		}
-	}
-	if r.stagedHeld != nil {
-		var err error
-		diff, err = json.Marshal([]deploymentHold{*r.stagedHeld})
-		if err != nil {
-			return err
-		}
-		kindName = "Operation"
+	diff, impact, kindName, err := r.planReview(plan)
+	if err != nil {
+		return err
 	}
 	if r.rollbackBase != 0 && r.rollbackBase != plan.BaseGeneration {
 		return errcode.PLAN003
 	}
 	planID := postgresID(work.ID(plan.ID))
-	err := r.queries.InsertChangePlan(ctx, sqlgen.InsertChangePlanParams{
+	err = r.queries.InsertChangePlan(ctx, sqlgen.InsertChangePlanParams{
 		OrgID: r.org(), ID: planID, ProjectID: postgresID(plan.Scope.ProjectID), EnvironmentID: postgresID(plan.Scope.EnvironmentID),
 		ActorID: postgresID(work.ID(plan.Subject)), ActorKind: actor, Action: string(plan.Action), SubjectKind: kindName, SanitizedDiff: diff, Impact: impact,
 		SubjectID: postgresID(meta.Resource.Resource.ID), InputDigest: inputDigest[:], DiffDigest: meta.DiffDigest[:],
@@ -384,4 +369,36 @@ func (s *PlanStore) InTenantTx(ctx context.Context, scope ports.TenantScope, mod
 
 func (*PlanStore) InInstallTx(context.Context, ports.InstallAction, ports.TxMode, func(context.Context, ports.InstallTx) error) error {
 	return ErrRowsUnavailable
+}
+
+func (r *planRows) planReview(plan model.ChangePlan) ([]byte, string, string, error) {
+	diff, impact, kindName := []byte("[]"), "instant", "resource"
+	if len(r.stagedReview.Review.Steps) != 0 {
+		var err error
+		diff, err = json.Marshal([]storedDeployment{r.stagedReview})
+		if err != nil {
+			return nil, "", "", err
+		}
+		impact, kindName = "rolling", "Application"
+		if plan.Risk == model.RiskDestructive {
+			impact = "data"
+		}
+	}
+	if r.supplyDiff != nil {
+		var err error
+		diff, err = json.Marshal([]ports.PlanDifferenceRecord{*r.supplyDiff})
+		if err != nil {
+			return nil, "", "", err
+		}
+		kindName = supplySubjectKind(plan.Action)
+	}
+	if r.stagedHeld != nil {
+		var err error
+		diff, err = json.Marshal([]deploymentHold{*r.stagedHeld})
+		if err != nil {
+			return nil, "", "", err
+		}
+		kindName = "Operation"
+	}
+	return diff, impact, kindName, nil
 }

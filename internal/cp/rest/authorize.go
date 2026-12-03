@@ -88,7 +88,7 @@ func (s *strictServer) authorize(listener surface) server.StrictMiddlewareFunc {
 
 func (s *strictServer) authorizePrincipal(ctx context.Context, auth Authorization) (context.Context, ports.Principal, error) {
 	if s.deps.Identity != nil {
-		if isReleasePolicy(auth.Policy) || isPlanPolicy(auth.Policy) {
+		if isSupplyOperation(auth.Operation) || isReleasePolicy(auth.Policy) || isPlanPolicy(auth.Policy) {
 			ctx, credential, err := s.deps.Identity.authenticateCredential(ctx, auth)
 			return ctx, credential.Principal, hideDenied(err)
 		}

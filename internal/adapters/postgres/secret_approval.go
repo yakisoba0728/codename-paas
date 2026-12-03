@@ -13,10 +13,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 )
 
-type SecretPromotionBinding struct {
-	Stage   ports.StagedValueRef
-	Version ports.SecretVersionRef
-}
+type SecretPromotionBinding = ports.SecretPromotionBinding
 
 // ConsumeSecretApproval promotes the staged value inside the caller's apply transaction.
 // The caller must propagate any later apply error so this change rolls back with it.

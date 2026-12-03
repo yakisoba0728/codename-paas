@@ -33,6 +33,8 @@ type ReleaseDependencies struct {
 	Held            deploy.HeldRows
 	GitHubIntake    cpipc.Endpoint
 	GitHubPrincipal ports.SubjectID
+	SecretStage     func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error
+	InspectRegistry func(context.Context, postgres.ArtifactRegistry, work.Digest) ([]string, error)
 }
 
 func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies, releases ReleaseDependencies) (*API, error) {
@@ -40,7 +42,7 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 		return nil, errcode.REQ006
 	}
 	deployments := postgres.DeploymentStore{}
-	backing := postgres.NewPlanStore(releases.Identity, postgres.PlanEvaluator(deployments.Evaluate))
+	backing := postgres.NewPlanStore(releases.Identity, supplyEvaluator(deployments.Evaluate))
 	held := releases.Held
 	if held == nil {
 		held = postgres.DeploymentHolds{}
@@ -58,6 +60,7 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	}
 	ops := &release.PlanOperations{Service: planner, Reader: release.PlanReader(releases.Store), Installation: releases.Installation}
 	deps.PlanOperations = ops
+	deps.Supply = supplyDependencies(backing, releases)
 	if config.WebhookAddress != "" {
 		deps.ReceiveWebhook = func(ctx context.Context, delivery ports.GitHubDelivery) (bool, error) {
 			return releases.Store.ReceiveGitHub(ctx, releases.Installation, delivery)
@@ -110,6 +113,9 @@ func startReleaseWebhookAPI(ctx context.Context, config APIConfig, deps APIDepen
 type rollbackRegistry struct{ deployment postgres.DeploymentStore }
 
 func (r rollbackRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
+	if ports.IsSupplyPlan(action) {
+		return postgres.ApplySupplyPlan, true
+	}
 	if action == postgres.RollbackAction {
 		return r.deployment.ApplyRollback, true
 	}

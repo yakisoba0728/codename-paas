@@ -68,6 +68,7 @@ func (r *planRows) Boundary(ctx context.Context, principal ports.Principal, acti
 		return plans.Boundary{}, err
 	}
 	r.planSubjectName = value.SubjectName
+	r.supplyDiff = value.SupplyDiff
 	boundary.Resource, boundary.Policy.Risk = value.Resource, value.Risk
 	boundary.Irreversible, boundary.Changes, boundary.DiffDigest = value.Irreversible, value.Changes, value.DiffDigest
 	return boundary, nil

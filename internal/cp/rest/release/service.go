@@ -3,14 +3,13 @@ package release
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"strconv"
 	"time"
 
+	"github.com/codename-dev/codename/internal/cp/rest/pagination"
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
@@ -100,19 +99,11 @@ func (s *Service) query(ctx context.Context, actor ports.Principal, app Applicat
 	return query, err
 }
 
-const cursorSize = 8 + 8 + len(work.ID{}) + sha256.Size
+const cursorSize = 8 + 8 + len(work.ID{})
 
-func (s *Service) cursorMAC(action model.Action, query ports.ReleaseQuery, data []byte) []byte {
-	mac := hmac.New(sha256.New, s.cursorKey[:])
-	_, _ = mac.Write([]byte("codename/release-history/v1/" + action))
-	ref := query.Scope.Ref()
-	for _, id := range []work.ID{ref.InstallationID, ref.OrganizationID, ref.ProjectID, ref.EnvironmentID,
-		query.Application, work.ID(query.Scope.Subject().ID())} {
-		_, _ = mac.Write(id[:])
-	}
-	_, _ = mac.Write([]byte{byte(query.Scope.Subject().Kind())})
-	_, _ = mac.Write(data)
-	return mac.Sum(nil)
+func (s *Service) cursorBinding(action model.Action, query ports.ReleaseQuery) pagination.Binding {
+	return pagination.Binding{Key: s.cursorKey, Domain: "codename/release-history/v1/" + string(action),
+		Scope: query.Scope, Filter: query.Application}
 }
 
 func (s *Service) encodeCursor(action model.Action, query ports.ReleaseQuery, id work.ID, created time.Time) *string {
@@ -120,17 +111,12 @@ func (s *Service) encodeCursor(action model.Action, query ports.ReleaseQuery, id
 	data = binary.BigEndian.AppendUint64(data, uint64(query.AsOf.UnixMicro()))
 	data = binary.BigEndian.AppendUint64(data, uint64(created.UnixMicro()))
 	data = append(data, id[:]...)
-	data = append(data, s.cursorMAC(action, query, data)...)
-	return new(base64.RawURLEncoding.EncodeToString(data))
+	return s.cursorBinding(action, query).Encode(data)
 }
 
 func (s *Service) decodeCursor(action model.Action, query *ports.ReleaseQuery, token string) error {
-	data, err := base64.RawURLEncoding.Strict().DecodeString(token)
-	if err != nil || len(data) != cursorSize {
-		return errcode.REQ001
-	}
-	payload, signature := data[:cursorSize-sha256.Size], data[cursorSize-sha256.Size:]
-	if !hmac.Equal(signature, s.cursorMAC(action, *query, payload)) {
+	data, ok := s.cursorBinding(action, *query).Decode(token, cursorSize)
+	if !ok {
 		return errcode.REQ001
 	}
 	asOf := time.UnixMicro(int64(binary.BigEndian.Uint64(data[:8]))).UTC()

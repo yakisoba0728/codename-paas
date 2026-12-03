@@ -42,6 +42,7 @@ type tenantTx struct {
 	store            *Store
 	pendingPlan      model.ChangePlan
 	planSubjectName  string
+	supplyDiff       *ports.PlanDifferenceRecord
 	stagedReview     storedDeployment
 	stagedHeld       *deploymentHold
 	deploymentIntent deploymentIntent

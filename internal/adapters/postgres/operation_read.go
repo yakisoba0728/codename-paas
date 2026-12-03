@@ -41,7 +41,7 @@ func (s *IdentityStore) ReadOperation(ctx context.Context, principal ports.Princ
 			Action: model.Action(row.Action), Generation: 1, Status: model.PhaseChange{
 				Phase: model.OperationPhase(row.Phase), Reason: model.OperationReason(row.Reason), Detail: row.ReasonDetail,
 			}}
-		detail = OperationDetail{Subject: row.SubjectID.Bytes, SubjectKind: row.SubjectKind, CreatedAt: row.CreatedAt.Time,
+		detail = OperationDetail{Subject: presentedSupplySubject(model.Action(row.Action), row.SubjectID.Bytes, scope.OrganizationID), SubjectKind: row.SubjectKind, CreatedAt: row.CreatedAt.Time,
 			UpdatedAt: maxTime(row.CreatedAt.Time, row.FinishedAt.Time), Release: row.ReleaseID.Bytes}
 		return nil
 	})
