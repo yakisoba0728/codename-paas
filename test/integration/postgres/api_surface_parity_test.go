@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -113,6 +114,7 @@ func TestSurfaceParity(t *testing.T) {
 		h.environments(t)
 		h.applications(t)
 		s := newSurfaces(t, h, root)
+		s.installation, s.apiDSN, s.key = installation, dsns["api"], key
 		t.Run("ExposedOperations", s.exposedOperations)
 		t.Run("MCPReadTools", s.readTools)
 		t.Run("ManagementAccess", func(t *testing.T) { s.accessParity(t, false) })
@@ -121,6 +123,8 @@ func TestSurfaceParity(t *testing.T) {
 		t.Run("ApprovedPlanApply", s.approvedPlanApply)
 		t.Run("AIWriteGate", s.aiWriteGate)
 		t.Run("ReadOutputSafety", s.readOutputSafety)
+		// Last: it switches the installation's access profile for a second API process.
+		t.Run("PublicProfile", s.publicProfile)
 	})
 }
 
@@ -136,11 +140,14 @@ type surfaceOp struct {
 
 type surfaces struct {
 	*hierarchyFixture
-	spec    []byte
-	ops     map[string]surfaceOp
-	exposed []string
-	ids     map[string]string
-	reader  string
+	spec         []byte
+	ops          map[string]surfaceOp
+	exposed      []string
+	ids          map[string]string
+	reader       string
+	root, apiDSN string
+	installation work.ID
+	key          []byte
 }
 
 func newSurfaces(t *testing.T, h *hierarchyFixture, root string) *surfaces {
@@ -149,7 +156,7 @@ func newSurfaces(t *testing.T, h *hierarchyFixture, root string) *surfaces {
 	require(t, err)
 	spec, err := json.Marshal(doc)
 	require(t, err)
-	s := &surfaces{hierarchyFixture: h, spec: spec, ops: map[string]surfaceOp{}, ids: map[string]string{}}
+	s := &surfaces{hierarchyFixture: h, spec: spec, ops: map[string]surfaceOp{}, ids: map[string]string{}, root: root}
 	var document struct {
 		Paths map[string]map[string]json.RawMessage
 	}
@@ -983,5 +990,63 @@ FROM codename.services WHERE org_id=$4 AND application_id=$5 ORDER BY id LIMIT 1
 	if result := session.call("app_logs", map[string]any{"orgId": s.orgID().String(), "projectId": s.ref.ProjectID.String(),
 		"environmentId": s.ref.EnvironmentID.String(), "appId": s.app.String(), "scope": "installation"}); result.code() != "E-MCP-001" {
 		t.Fatalf("서버 파생 범위 입력 수락: %s", result)
+	}
+}
+
+// SEC-REQ-028: with the installation switched to the public profile, a second API process reports public
+// exposure on getAccess, the CLI status, the local Unix status, the login challenge and token issuance.
+// Alpha ships no `codename-server status` command, so the Unix endpoint is the local check, and token
+// issuance has no CLI channel yet (pendingHumanCLI), so its warning is checked on REST.
+func (s *surfaces) publicProfile(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require(t, err)
+	address := listener.Addr().String()
+	require(t, listener.Close())
+	directory := t.TempDir()
+	require(t, os.Chmod(directory, 0o700))
+	socket, keyFile, dsnFile := filepath.Join(directory, "bootstrap.sock"), filepath.Join(directory, "key"), filepath.Join(directory, "dsn")
+	require(t, os.WriteFile(keyFile, s.key, 0o600))
+	require(t, os.WriteFile(dsnFile, []byte(s.apiDSN), 0o600))
+	var profile, origin string
+	require(t, s.admin.QueryRow(s.ctx, "SELECT access_profile::text, management_origin FROM codename.installations WHERE id=$1",
+		s.installation.String()).Scan(&profile, &origin))
+	_, err = s.admin.Exec(s.ctx, "UPDATE codename.installations SET access_profile='public', management_origin=$2 WHERE id=$1",
+		s.installation.String(), "https://"+address)
+	require(t, err)
+	defer func() {
+		_, err := s.admin.Exec(s.ctx, "UPDATE codename.installations SET access_profile=$2, management_origin=$3 WHERE id=$1",
+			s.installation.String(), profile, origin)
+		require(t, err)
+	}()
+	stop := startAPIBinary(t, s.ctx, s.root, directory, []string{
+		"CODENAME_INSTALLATION_ID=" + s.installation.String(), "CODENAME_MANAGEMENT_ADDRESS=" + address,
+		"CODENAME_BOOTSTRAP_SOCKET=" + socket, "CODENAME_IDENTITY_KEY_FILE=" + keyFile, "CODENAME_DATABASE_DSN_FILE=" + dsnFile,
+		"CODENAME_MANAGEMENT_TLS_TERMINATION=edge",
+	})
+	defer stop()
+	api := *s.apiFixture
+	management := &http.Transport{DisableKeepAlives: true}
+	defer management.CloseIdleConnections()
+	dialer := net.Dialer{}
+	api.origin, api.management = "http://"+address, &http.Client{Transport: management, Timeout: 5 * time.Second}
+	api.local = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", socket)
+		}}}
+	api.waitReady(t)
+	h := *s.hierarchyFixture
+	h.apiFixture = &api
+	defer func() { s.nextStep = h.nextStep }()
+	public := *s
+	public.hierarchyFixture = &h
+	public.accessParity(t, true)
+	spec := identity.TokenSpec{Kind: identity.TokenPAT, Scope: s.refAtOrg(), Permissions: []string{"organizations:read"}}
+	intent, err := identity.TokenIntent(spec)
+	require(t, err)
+	var issued server.TokenIssued
+	public.callHeaders(t, false, "POST", s.org+"/tokens", s.token, map[string]any{"kind": "pat", "scopes": spec.Permissions},
+		map[string]string{"Idempotency-Key": rand.Text(), "Codename-Step-Up": public.prove(t, intent)}, 201, &issued)
+	if !issued.PublicExposure {
+		t.Fatal("공개 프로필의 토큰 발급 응답에 공개 경고가 없음")
 	}
 }
