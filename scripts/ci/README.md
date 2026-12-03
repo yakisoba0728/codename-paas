@@ -2,7 +2,7 @@
 
 `go.mod`의 `toolchain`이 지정한 Go, Bash, Python 3, Git, GCC(race 시험), flock이 필요하다. `make ci-round IR=0`은 빌드, vet, 린트, 직접 및 전이 import, 린터 부정 픽스처, race·핵심 패키지 커버리지, 실제 바이너리 부팅, 취약점 및 바이너리별 SBOM을 검사한다. 병렬 실행의 증거는 `dist/ci/parallel.*/`에 남는다.
 
-PR 공통 게이트는 `make test-parity`와 `make test-security`도 실행한다. `test-parity`는 실제 API 프로세스와 PostgreSQL에서 `TestSurfaceParity`의 필수 시험 15개(REST·CLI·MCP 결과별 패리티, 이벤트와 작업 스트림, 승인된 계획 적용, AI 쓰기 차단, 출력 정제, 로컬·공개 관리 상태)를 race 모드로 실행한다. 필수 시험 하나라도 통과 이벤트가 없거나 건너뛰면 실패하고, 판정과 커밋 SHA는 `parity.json`, Go 이벤트는 `parity.test.jsonl`에 남는다. `test-security`는 `test/security/run`의 SEC-REQ 부정 시험과 변이 하네스를 실행하고 변이별 판정, 실패한 단언, 커밋 SHA를 `mutation.json`에 남긴다. 변이의 빌드 실패·시간 초과·시험 미실행은 검출이 아니라 하네스 오류다.
+PR 공통 게이트는 `make test-parity`와 `make test-security`도 실행한다. `test-parity`는 실제 API 프로세스와 PostgreSQL에서 `TestSurfaceParity`와 그 하위 시험 전부(REST·CLI·MCP 결과별 패리티, 이벤트와 작업 스트림, 승인된 계획 적용, AI 쓰기 차단과 속도·동시 작업 상한, 출력 정제, 로컬·공개 관리 상태)를 race 모드로 실행한다. 필수 시험 하나라도 통과 이벤트가 없거나 건너뛰면 실패한다. 무시 파일로 숨은 Go·SQL·YAML 원본이 있거나 실행 중에 추적 파일이 다시 쓰여도 실패하고, 판정과 커밋 SHA는 `parity.json`, Go 이벤트는 `parity.test.jsonl`에 남는다. `test-security`는 `test/security/run`의 SEC-REQ 부정 시험과 변이 하네스를 실행하고 변이별 판정, 실패한 단언, 커밋 SHA를 `mutation.json`에 남긴다. 변이의 빌드 실패·시간 초과·시험 미실행은 검출이 아니라 하네스 오류다.
 
 `make build boot-smoke`는 플랫폼 역할 네 개와 에이전트의 부팅 및 종료를 검사한다. CP 역할을 실제 기동하는 경로는 비root 사용자가 필요하다. 구성 단위 시험에서 별도로 실제 UID 또는 유효 UID가 0인 경우의 기동 거부를 검사한다.
 
