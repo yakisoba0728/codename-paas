@@ -17,6 +17,7 @@ BEGIN
 END;
 $$;
 -- +goose StatementEnd
+REVOKE ALL ON FUNCTION enforce_enrollment_consumption() FROM PUBLIC;
 CREATE TRIGGER enforce_enrollment_consumption
     BEFORE UPDATE OF consumed_at ON enrollments
     FOR EACH ROW EXECUTE FUNCTION enforce_enrollment_consumption();
