@@ -277,6 +277,10 @@ func (lab dockerRun) dindNode(index int, archive, tag, socketDir string) (DinDNo
 	}
 	const archivePath = "/run/codename-busybox.tar"
 	command := []string{"dockerd", "--host=unix:///var/run/docker.sock"}
+	if os.Getenv("CODENAME_CI_DIND_NATIVE") == "1" {
+		// The volume backing this daemon may already sit on an overlay filesystem.
+		command = append(command, "--storage-driver=native", "--feature=containerd-snapshotter=true")
+	}
 	mounts := []mount.Mount{
 		{Type: mount.TypeVolume, Source: volumeName, Target: "/var/lib/docker"},
 		{Type: mount.TypeBind, Source: archive, Target: archivePath, ReadOnly: true},

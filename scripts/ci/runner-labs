@@ -140,7 +140,7 @@ if [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
     "${sudo_cmd[@]}" install -m 0600 -o "$(id -u)" -- "$config" "$kubeconfig"
     installed_config=1
 fi
-export KUBECONFIG=$kubeconfig K3S_SNAPSHOTTER=native
+export KUBECONFIG=$kubeconfig K3S_SNAPSHOTTER=native CODENAME_CI_DIND_NATIVE=1
 kubectl wait node --all --for=condition=Ready --timeout=90s
 python3 -I scripts/ci/live-labs.py --preflight docker k3s
 
