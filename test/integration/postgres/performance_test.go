@@ -80,24 +80,7 @@ func TestPerformanceOnboarding(t *testing.T) {
 	t.Logf("PERF_CP_BUILD CGO_ENABLED=0 GOFLAGS=%q coverage=false gctrace=1", os.Getenv("GOFLAGS"))
 	audit := &cpAudit{}
 	var cold, used cpWindow
-	defer func() {
-		for _, entry := range []struct {
-			name   string
-			window *cpWindow
-		}{{"COLD", &cold}, {"USED", &used}} {
-			if !entry.window.begin.IsZero() {
-				if entry.window.end.IsZero() {
-					entry.window.end = time.Now()
-				}
-				t.Logf("PERF_CP_%s_END ended_at=%s", entry.name, entry.window.end.UTC().Format(time.RFC3339Nano))
-			}
-		}
-		for _, event := range audit.violations(cold, used) {
-			raw, err := json.Marshal(event)
-			require(t, err)
-			t.Errorf("PERF_CP_INVALID %s", raw)
-		}
-	}()
+	defer recordCPAudit(t, audit, &cold, &used)
 
 	ctx, dsn, dbPID := testkit.PostgresWithPID(t, 285*time.Second)
 	admin := connectTraced(t, ctx, dsn, audit)
@@ -170,6 +153,26 @@ func TestPerformanceOnboarding(t *testing.T) {
 			t.Fatalf("QR-11 %s: %s", reason, strings.Join(failures, ", "))
 		}
 	})
+}
+
+func recordCPAudit(t *testing.T, audit *cpAudit, cold, used *cpWindow) {
+	t.Helper()
+	for _, entry := range []struct {
+		name   string
+		window *cpWindow
+	}{{"COLD", cold}, {"USED", used}} {
+		if !entry.window.begin.IsZero() {
+			if entry.window.end.IsZero() {
+				entry.window.end = time.Now()
+			}
+			t.Logf("PERF_CP_%s_END ended_at=%s", entry.name, entry.window.end.UTC().Format(time.RFC3339Nano))
+		}
+	}
+	for _, event := range audit.violations(*cold, *used) {
+		raw, err := json.Marshal(event)
+		require(t, err)
+		t.Errorf("PERF_CP_INVALID %s", raw)
+	}
 }
 
 func loginForCPMeasurement(t *testing.T, f *apiFixture) time.Time {
