@@ -27,7 +27,6 @@ REVIEW_SOURCE = "deployment-review"
 AI_SCOPES = ["operations:read", "releases:read", "releases:write"]
 STALE_MATCH = '"sha256:' + "0" * 64 + '"'
 Reply = namedtuple("Reply", "status body request_id retry_after", defaults=(None,))
-SURFACES = ("rest", "cli", "mcp")
 
 
 def key():
@@ -40,8 +39,31 @@ def allowed(action):
 
 
 def refused(action, code):
-    """Plan-service denials are written to installation_audit with the problem code."""
+    """A refusal decided inside the caller's organization, plan-service denials included, is written to that
+    organization's audit_events with the problem code (D-061)."""
+    return ("events", action, "denied", code)
+
+
+def outside(action, code):
+    """A request about another organization is audited in installation_audit only (D-061)."""
     return ("installation", action, "denied", code)
+
+
+# Fields a denied organization audit row may hold (B.13.3): the problem code, the operationId and the received path IDs
+# describe the request; subjectRef, the revoked credential and the summary count describe the requester.
+REQUEST_FIELDS = {"code", "operationId", "pathIds", "subjectRef", "credentialRef", "count"}
+
+
+def ordered(rows):
+    """Audit row tuples in a stable order; the code is None on allowed rows."""
+    return sorted(map(list, rows), key=lambda row: [value or "" for value in row])
+
+
+def request_digest(body):
+    """The step-up digest of a JSON request body: SHA-256 over its RFC 8785 form, which for the ASCII keys, strings and
+    integers sent here is the sorted compact encoding."""
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
 
 
 REVIEWED = allowed("getChangePlan")
@@ -210,13 +232,22 @@ class MCPSession:
         check(bool(result.get("isError")) == error, f"MCP {name}: isError={result.get('isError')} ({result})")
         return result["structuredContent"]
 
+    def disabled(self, name, arguments):
+        """D-063 4: until SEC-REQ-030 passes the alpha registers read tools only, so a write tool called by name is refused
+        as invalid input before any REST request; the caller checks that the API saw nothing."""
+        reply = self.rpc("tools/call", name=name, arguments=arguments)
+        error = reply.get("error") or {}
+        check("result" not in reply and error.get("code") == -32602 and error.get("message") == "E-MCP-001",
+              f"MCP {name}: 쓰기 도구가 비활성 거부(-32602 E-MCP-001)되지 않음 {reply}")
+        return {"rpcCode": error["code"], "code": error["message"]}
+
     def tools(self):
-        names, cursor = [], ""
+        listed, cursor = [], ""
         while True:
             page = self.rpc("tools/list", cursor=cursor)["result"]
-            names.extend(tool["name"] for tool in page["tools"])
+            listed.extend(page["tools"])
             if not page.get("nextCursor"):
-                return names
+                return listed
             check(page["nextCursor"] != cursor, "MCP 도구 목록 커서 정체")
             cursor = page["nextCursor"]
 
@@ -251,14 +282,21 @@ def same(rest, cli, mcp, tool):
 
 
 def problem(code, status, rest, cli, mcp, *, local_cli=False):
+    """The same problem on every surface. mcp is the MCPSession.disabled result where the alpha's MCP has no such write
+    tool (D-063 4): that refusal never reaches the server, so it carries no request ID."""
     check(rest.status == status and rest.body["code"] == code and rest.body.get("requestId") == rest.request_id,
           f"REST 문제 {rest.status}/{rest.body.get('code')}, 예상 {status}/{code}")
     check(cli["code"] == code and cli["status"] == status, f"CLI 문제 {cli.get('status')}/{cli.get('code')}")
-    check(mcp["code"] == code and mcp["status"] == status, f"MCP 문제 {mcp.get('status')}/{mcp.get('code')}")
-    ids = [rest.request_id, mcp["requestId"]] + ([] if local_cli else [cli["requestId"]])
+    ids = [rest.request_id] + ([] if local_cli else [cli["requestId"]])
+    if "rpcCode" in mcp:
+        reported = {"code": code, "status": status, "mcp": mcp["code"]}
+    else:
+        check(mcp["code"] == code and mcp["status"] == status, f"MCP 문제 {mcp.get('status')}/{mcp.get('code')}")
+        ids.append(mcp["requestId"])
+        reported = {"code": code, "status": status}
     check(local_cli == ("requestId" not in cli), "CLI 로컬 선거부와 서버 요청 ID 구분 실패")
     check(len({str(uuid.UUID(value)) for value in ids}) == len(ids), "요청 추적 ID 재사용")
-    return {"code": code, "status": status, "requestIds": ids}
+    return dict(reported, requestIds=ids)
 
 
 def plan_shape(plan):
@@ -284,8 +322,10 @@ class Journey:
         self.cli_env = {"LANG": "C.UTF-8", "HOME": str(home), "XDG_CONFIG_HOME": str(home), "CODENAME_SERVER": ready["origin"],
                         "CODENAME_CA_FILE": ready["ca"], "CODENAME_NONINTERACTIVE": "1"}
         self.cli = CLI(bin_dir / "codename", self.cli_env, self.scanner)
-        self.audit_mark = self.setup_mark = 0
-        self.report = {"audit": {}}
+        self.audit_mark = self.setup_mark = self.elsewhere_mark = 0
+        # Audit expectations and B.13.3 attribution are checked after the last stage, so one run shows every surface.
+        self.audit_mismatches, self.attribution = [], []
+        self.report = {"audit": {}, "mcpWriteRefused": Counter()}
 
     # 공통 표면 호출
 
@@ -298,7 +338,9 @@ class Journey:
         return self.expect(self.rest.call(method, path, self.human, body, headers), status, f"{method} {path}").body
 
     def app_path(self, name):
-        app = self.apps[name]
+        return self.app_route(self.apps[name])
+
+    def app_route(self, app):
         return (f"/api/v1/organizations/{self.org}/projects/{app['project']}/environments/{app['environment']}"
                 f"/applications/{app['id']}")
 
@@ -313,31 +355,55 @@ class Journey:
     def mcp(self, token):
         return MCPSession(self.bin_dir / "codename", dict(self.cli_env, CODENAME_TOKEN=token), self.scanner)
 
-    def audit_since(self):
-        """Return tenant and installation audit rows added since the previous call as (table, action, result, code)."""
-        reply = self.fixture.ask("audit", after=self.audit_mark, afterInstallation=self.setup_mark)
-        if reply["events"]:
-            self.audit_mark = reply["events"][-1]["id"]
-        if reply["installation"]:
-            self.setup_mark = reply["installation"][-1]["id"]
-        return [(table, event["action"], event["result"], json.loads(event["fields"]).get("code"))
-                for table in ("events", "installation") for event in reply[table]]
+    def audit_rows(self):
+        """Return the audit rows added since the previous call as (table, row).
 
-    def audited(self, label, surfaces, expect=None):
+        The tables are the seeded organization's audit_events ("events"), installation_audit ("installation") and the
+        audit_events of every other organization ("elsewhere"), which no request of this journey may write.
+        """
+        reply = self.fixture.ask("audit", after=self.audit_mark, afterInstallation=self.setup_mark,
+                                 afterElsewhere=self.elsewhere_mark)
+        for table, mark in (("events", "audit_mark"), ("installation", "setup_mark"), ("elsewhere", "elsewhere_mark")):
+            if reply[table]:
+                setattr(self, mark, reply[table][-1]["id"])
+        return [(table, row) for table in ("events", "installation", "elsewhere") for row in reply[table]]
+
+    @staticmethod
+    def shape(table, row):
+        return table, row["action"], row["result"], json.loads(row["fields"]).get("code")
+
+    def audited(self, label, surfaces, expect=None, actor=None):
         """Run one action per surface and require the exact audit rows each surface added.
 
-        expect is one row list for every surface or a per-surface map; None records the rows as evidence only.
+        expect is one row list for every surface or a per-surface map; None records the rows as evidence only. actor is
+        the subject every added row has to name (B.13.3: the user ID, or the token ID for a token request). The rows
+        of the last call are kept in last_rows.
         """
-        self.audit_since()
-        results, rows = {}, {}
+        self.audit_rows()
+        results, self.last_rows = {}, {}
         for surface, run in surfaces.items():
             results[surface] = run()
-            rows[surface] = Counter(self.audit_since())
-        self.report["audit"][label] = {surface: sorted(map(list, counter.elements())) for surface, counter in rows.items()}
+            self.last_rows[surface] = self.audit_rows()
+        shapes = {surface: [self.shape(table, row) for table, row in added] for surface, added in self.last_rows.items()}
+        self.report["audit"][label] = {surface: ordered(rows) for surface, rows in shapes.items()}
         for surface in surfaces if expect is not None else ():
             wanted = Counter(expect[surface] if isinstance(expect, dict) else expect)
-            check(rows[surface] == wanted, f"{label}: {surface} 감사 기록 불일치 {sorted(rows[surface].elements())}")
+            if Counter(shapes[surface]) != wanted:
+                self.audit_mismatches.append(f"{label}/{surface} {ordered(shapes[surface])}, 예상 {ordered(wanted.elements())}")
+        for surface, added in self.last_rows.items() if actor else ():
+            for table, row in added:
+                self.attribute(f"{label}/{surface}", table, row, actor)
         return results
+
+    def attribute(self, where, table, row, actor):
+        """B.13.3: every audit row names the request's subject, and a denied organization row carries nothing of the
+        target beyond the problem code and the received path IDs."""
+        fields = json.loads(row["fields"])
+        if row["actor"] != actor:
+            self.attribution.append(f"{where} {table} {row['action']}/{row['result']}: 주체 {row['actor'] or '없음'}, 예상 {actor}")
+        extra = set(fields) - REQUEST_FIELDS
+        if table == "events" and row["result"] == "denied" and extra:
+            self.attribution.append(f"{where} {row['action']}: 거부 행의 대상 쪽 필드 {sorted(extra)}")
 
     def operations(self, actor):
         return self.fixture.ask("operations").get(actor, 0)
@@ -374,6 +440,9 @@ class Journey:
         seeded = self.fixture.ask("seed", subject=self.subject, chaos=chaos)
         self.ids, self.apps, self.org = seeded["ids"], seeded["apps"], seeded["ids"]["org"]
         self.cli_env["CODENAME_ORG"] = self.org
+        # Rows from here on come from authenticated requests, so each has to name its requester (B.13.3).
+        self.audit_rows()
+        self.journey_start = {"events": self.audit_mark, "installation": self.setup_mark}
 
     def step_up(self, operation, digest, *, project=None, environment=None, target=None):
         totp = self.totp.code()
@@ -389,9 +458,7 @@ class Journey:
     def issue_ai_token(self):
         body = {"kind": "ai", "projectRef": self.ids["project"], "scopes": AI_SCOPES, "toolsets": ["deploy", "read"],
                 "risk": "change", "ipAllowlist": ["127.0.0.0/8"], "ttlSeconds": 3600}
-        digest = self.fixture.ask("tokenIntent", project=self.ids["project"], scopes=AI_SCOPES, toolsets=body["toolsets"],
-                                  risk="change", ips=body["ipAllowlist"], ttlSeconds=3600)["digest"]
-        proof = self.step_up("createToken", digest, project=self.ids["project"])
+        proof = self.step_up("createToken", request_digest(body), project=self.ids["project"])
         issued = self.human_call("POST", f"/api/v1/organizations/{self.org}/tokens", body,
                                  {"Idempotency-Key": key(), "Codename-Step-Up": proof}, status=201)
         check(issued["token"].startswith("cdn_ai_"), "AI 토큰 형식 불일치")
@@ -400,7 +467,7 @@ class Journey:
 
     # 단계 A: 조회 패리티와 범위 밖 거부
 
-    def reads(self, token, mcp):
+    def reads(self, token, token_id, mcp):
         app, revision = "deploy-rest", self.apps["deploy-rest"]["revision"]
         for tool, path, args in (("revision_list", "/revisions", ["revision", "list"]),
                                  ("revision_show", "/revisions/" + revision, ["revision", "show", revision]),
@@ -410,45 +477,144 @@ class Journey:
             same(rest, self.cli.run(token, [*args, *self.cli_scope(app)]), mcp.tool(tool, self.mcp_scope(app, **extra)), tool)
             if tool == "revision_list":
                 check([item["metadata"]["uid"] for item in rest["items"]] == [revision], "시드 리비전 목록 불일치")
-        # Scope and credential refusals outside the plan service add no audit rows; they are kept as evidence only.
+        # An out-of-scope target in the caller's organization is refused inside it: one organization row (D-061).
         denied = self.audited("scope-denied", {
             "rest": lambda: self.rest.call("GET", self.app_path("outside") + "/revisions", token),
             "cli": lambda: self.cli.run(token, ["revision", "list", *self.cli_scope("outside")], expected=4),
             "mcp": lambda: mcp.tool("revision_list", self.mcp_scope("outside"), error=True),
-        })
+        }, [refused("listRevision", "E-RES-001")], actor=token_id)
         return problem("E-RES-001", 404, denied["rest"], denied["cli"], denied["mcp"])
+
+    # 단계 A2: 감사 기록 위치(D-061)
+
+    def audit_placement(self, token, token_id):
+        """Where a refused read is audited, and that the audit row does not tell whether the target exists.
+
+        On an organization path the 404 row is the same for an existing target outside the token's scope and a missing
+        one (B.13.2: the sameness is asserted on organization paths only). A request naming another organization, existing
+        or not, is audited in installation_audit only, with the requester.
+        """
+        missing_app = dict(self.apps["outside"], id=str(uuid.uuid4()))
+        apps = {"existing": self.apps["outside"], "missing": missing_app}
+        hidden = self.audited("hidden-app", {
+            name: (lambda app=app: self.rest.call("GET", self.app_route(app) + "/revisions", token)) for name, app in apps.items()
+        }, [refused("listRevision", "E-RES-001")], actor=token_id)
+        app_rows = dict(self.last_rows)
+        organizations = {"existing": self.ids["other"], "missing": str(uuid.uuid4())}
+        foreign = self.audited("other-organization", {
+            name: (lambda org=org: self.rest.call("GET", f"/api/v1/organizations/{org}", self.human))
+            for name, org in organizations.items()
+        }, [outside("getOrg", "E-RES-001")], actor=self.subject)
+        for name, reply in [*hidden.items(), *foreign.items()]:
+            check(reply.status == 404 and reply.body.get("code") == "E-RES-001", f"{name} 대상 응답 {reply.status}")
+        received = {name: {"orgId": self.org, "projectId": app["project"], "environmentId": app["environment"],
+                           "appId": app["id"]} for name, app in apps.items()}
+        self.same_rows("hidden-app", app_rows, received, "appId")
+        return {"hiddenApp": {name: reply.status for name, reply in hidden.items()},
+                "otherOrganization": {name: reply.status for name, reply in foreign.items()}}
+
+    def same_rows(self, label, rows, received, varying):
+        """The existing and the missing target leave the same row apart from the received path ID that names them."""
+        def normalized(name):
+            if len(rows[name]) != 1:
+                self.audit_mismatches.append(f"{label}/{name}: 감사 행 {len(rows[name])}개")
+                return None
+            table, row = rows[name][0]
+            fields = json.loads(row["fields"])
+            if fields.get("pathIds") != received[name]:
+                self.audit_mismatches.append(f"{label}/{name}: 받은 경로 ID와 다름 {fields.get('pathIds')}")
+            fields["pathIds"] = {key: value for key, value in (fields.get("pathIds") or {}).items() if key != varying}
+            return table, row["action"], row["result"], row["actor"], fields
+        existing, missing = normalized("existing"), normalized("missing")
+        if existing != missing:
+            self.audit_mismatches.append(f"{label}: 있는 대상과 없는 대상의 감사 행이 다름 {existing} / {missing}")
+
+    # 단계 A3: 신원 없는 401의 요약과 경계 있는 토큰의 audit:read (D-061)
+
+    def audit_access(self):
+        """A 401 without an identity leaves no row per request: one installation summary row per listener and reason
+        counts them. A token with a project boundary cannot hold audit:read; an organization-wide one can."""
+        path = f"/api/v1/organizations/{self.org}"
+        unknown = "cdn_pat_" + secrets.token_urlsafe(32)
+        self.scanner.add(unknown)
+        flood = {"missing": {}, "malformed": {"Authorization": "Basic " + base64.b64encode(b"probe:probe").decode()},
+                 "unknown": {"Authorization": "Bearer " + unknown}}
+        attempts = self.audited("unauthenticated-flood", {
+            reason: (lambda headers=headers: [self.rest.call("GET", path, "", None, headers) for _ in range(3)])
+            for reason, headers in flood.items()
+        }, [("installation", "authenticationFailure", "denied", "E-AUTH-001")])
+        for reason, rows in self.last_rows.items():
+            for _, row in rows:
+                fields = json.loads(row["fields"])
+                summary = (fields.get("reason"), fields.get("listener"), fields.get("count"), row["actor"])
+                if summary != (reason, "management", 3, ""):
+                    self.audit_mismatches.append(f"unauthenticated-flood/{reason}: 요약 {summary}, 예상 {(reason, 'management', 3, '')}")
+        for reason, replies in attempts.items():
+            check(all(reply.status == 401 and reply.body.get("code") == "E-AUTH-001" for reply in replies),
+                  f"신원 없는 요청({reason}) 응답 {[reply.status for reply in replies]}")
+        bodies = {"bounded": {"kind": "pat", "projectRef": self.ids["project"], "scopes": ["audit:read"], "ttlSeconds": 3600},
+                  "organization": {"kind": "pat", "scopes": ["audit:read"], "ttlSeconds": 3600}}
+        proofs = {name: self.step_up("createToken", request_digest(body), project=body.get("projectRef"))
+                  for name, body in bodies.items()}
+        issued = self.audited("audit-read-issuance", {
+            name: (lambda name=name, body=body: self.rest.call("POST", f"/api/v1/organizations/{self.org}/tokens", self.human, body,
+                                                                {"Idempotency-Key": key(), "Codename-Step-Up": proofs[name]}))
+            for name, body in bodies.items()
+        }, {"bounded": [refused("createToken", "E-REQ-006")], "organization": [allowed("createToken")]}, actor=self.subject)
+        check(issued["bounded"].status == 422 and issued["bounded"].body.get("code") == "E-REQ-006",
+              f"프로젝트 경계 토큰의 audit:read 발급 응답 {issued['bounded'].status}")
+        wide = self.expect(issued["organization"], 201, "조직 전체 토큰의 audit:read 발급").body
+        check(wide["token"].startswith("cdn_pat_"), "PAT 형식 불일치")
+        self.scanner.add(wide["token"])
+        return {"unauthenticated": {reason: [reply.status for reply in replies] for reason, replies in attempts.items()},
+                "auditRead": {name: reply.status for name, reply in issued.items()}}
 
     # 단계 B: 보호 환경 배포 계획과 멱등 재생
 
-    def deploy_plans(self, token, mcp):
+    def write_refused(self, mcp, name, arguments):
+        """Call a write tool the alpha's MCP does not register (D-063 4); the stage's audit expectation for it is no row."""
+        refusal = mcp.disabled(name, arguments)
+        self.report["mcpWriteRefused"][name] += 1
+        return refusal
+
+    def deploy_plans(self, token, actor, mcp):
+        """REST and the CLI plan the deploys of their apps. The alpha's MCP has no app_deploy (D-063 4), so the third
+        plan, the one the human denies, is planned through REST after the MCP attempt left no trace."""
         body = lambda name: {"baseGeneration": 1, "revisionRef": self.apps[name]["revision"]}
-        keys = {surface: key() for surface in ("rest", "cli", "mcp")}
+        keys = {name: key() for name in ("rest", "cli", "mcp", "denied")}
         create = {
             "rest": lambda: self.expect(self.rest.call("POST", self.app_path("deploy-rest") + "/releases/plan", token,
                                                        body("deploy-rest"), {"Idempotency-Key": keys["rest"]}), 201, "REST 배포 계획").body,
             "cli": lambda: self.cli.run(token, ["app", "deploy", *self.cli_scope("deploy-cli"), "--from-stdin",
                                                 "--idempotency-key", keys["cli"]], stdin=json.dumps(body("deploy-cli"))),
-            "mcp": lambda: mcp.tool("app_deploy", self.mcp_scope("deploy-mcp", **{"Idempotency-Key": keys["mcp"],
-                                                                                  "body": body("deploy-mcp")})),
+            "mcp": lambda: self.write_refused(mcp, "app_deploy", self.mcp_scope("deploy-mcp", **{"Idempotency-Key": keys["mcp"],
+                                                                                                 "body": body("deploy-mcp")})),
+            "denied": lambda: self.expect(self.rest.call("POST", self.app_path("deploy-mcp") + "/releases/plan", token,
+                                                         body("deploy-mcp"), {"Idempotency-Key": keys["denied"]}), 201,
+                                          "REST 배포 계획(거부 대상)").body,
         }
-        plans = self.audited("deploy-plan", create, [allowed("planAppDeploy")])
-        replays = self.audited("deploy-plan-replay", create, [allowed("planAppDeploy")])
-        for surface, plan in plans.items():
-            check(replays[surface]["metadata"]["uid"] == plan["metadata"]["uid"], f"{surface} 계획 멱등 재생이 다른 계획을 반환")
+        planned = [allowed("planAppDeploy")]
+        expect = {"rest": planned, "cli": planned, "mcp": [], "denied": planned}
+        plans = self.audited("deploy-plan", create, expect, actor=actor)
+        replays = self.audited("deploy-plan-replay", create, expect, actor=actor)
+        del plans["mcp"]
+        for name, plan in plans.items():
+            check(replays[name]["metadata"]["uid"] == plan["metadata"]["uid"], f"{name} 계획 멱등 재생이 다른 계획을 반환")
             check(plan["status"]["phase"] == "AwaitingApproval" and plan["status"]["risk"] == "change"
                   and plan["status"]["requiredApprovals"] == [{"count": 1, "kind": "person"}],
-                  f"{surface} 보호 환경 change 계획이 사람 승인을 요구하지 않음")
-        check(plan_shape(plans["rest"]) == plan_shape(plans["cli"]) == plan_shape(plans["mcp"]), "세 표면의 배포 계획 구조 불일치")
-        # Only held-resolution plans carry untrusted review text; any block present must keep the surface label.
-        check(sources(plans["rest"]) | sources(plans["cli"]) <= {REVIEW_SOURCE} and sources(plans["mcp"]) <= {"app_deploy"},
-              f"계획 비신뢰 블록 출처 레이블 불일치: {[sorted(sources(plans[name])) for name in SURFACES]}")
+                  f"{name} 보호 환경 change 계획이 사람 승인을 요구하지 않음")
+        check(plan_shape(plans["rest"]) == plan_shape(plans["cli"]) == plan_shape(plans["denied"]), "REST·CLI 배포 계획 구조 불일치")
+        # Only held-resolution plans carry untrusted review text; any block present must keep its label.
+        check(set().union(*map(sources, plans.values())) <= {REVIEW_SOURCE},
+              f"계획 비신뢰 블록 출처 레이블 불일치: {[sorted(sources(plan)) for plan in plans.values()]}")
         plan_id = plans["rest"]["metadata"]["uid"]
         same(self.expect(self.rest.call("GET", "/api/v1/change-plans/" + plan_id, token), 200, "계획 조회").body,
              self.cli.run(token, ["plan", "show", plan_id]), mcp.tool("plan_show", {"planId": plan_id}), "plan_show")
         return plans
 
-    def refuse_all(self, label, token, mcp, plan, code, status, *, cli_exit, match=None, local_cli=False):
-        """Review and apply one plan through every surface with identical inputs and require the same refusal."""
+    def refuse_all(self, label, token, actor, mcp, plan, code, status, *, cli_exit, match=None, local_cli=False):
+        """Review and apply one plan through every surface with identical inputs and require the same refusal. The alpha's
+        MCP reviews the plan but has no plan_apply (D-063 4)."""
         plan_id = plan["metadata"]["uid"]
         match = match or '"' + plan["status"]["digest"] + '"'
 
@@ -459,7 +625,7 @@ class Journey:
 
         def mcp_apply():
             mcp.tool("plan_show", {"planId": plan_id})
-            return mcp.tool("plan_apply", {"planId": plan_id, "If-Match": match, "Idempotency-Key": key()}, error=True)
+            return self.write_refused(mcp, "plan_apply", {"planId": plan_id, "If-Match": match, "Idempotency-Key": key()})
 
         server = [REVIEWED, refused("applyChangePlan", code)]
         # A CLI that rejects the reviewed digest locally never reaches the apply endpoint.
@@ -468,15 +634,16 @@ class Journey:
             "cli": lambda: self.cli.run(token, ["plan", "apply", plan_id, "--if-match", match, "--yes", "--no-wait"],
                                         expected=cli_exit),
             "mcp": mcp_apply,
-        }, {"rest": server, "cli": [REVIEWED] if local_cli else server, "mcp": server})
+        }, {"rest": server, "cli": [REVIEWED] if local_cli else server, "mcp": [REVIEWED]}, actor=actor)
         return problem(code, status, result["rest"], result["cli"], result["mcp"], local_cli=local_cli)
 
     # 단계 C: 승인 없는 적용과 오래된 If-Match
 
     def refused_applies(self, token, actor, mcp, plan):
         before = self.operations(actor)
-        report = {"withoutApproval": self.refuse_all("apply-without-approval", token, mcp, plan, "E-APPROVAL-001", 403, cli_exit=7),
-                  "staleIfMatch": self.refuse_all("apply-stale-if-match", token, mcp, plan, "E-PLAN-001", 412, cli_exit=5,
+        report = {"withoutApproval": self.refuse_all("apply-without-approval", token, actor, mcp, plan, "E-APPROVAL-001", 403,
+                                                     cli_exit=7),
+                  "staleIfMatch": self.refuse_all("apply-stale-if-match", token, actor, mcp, plan, "E-PLAN-001", 412, cli_exit=5,
                                                   match=STALE_MATCH, local_cli=True)}
         check(self.operations(actor) == before, "거부된 적용이 작업을 만듦")
         return report
@@ -492,12 +659,17 @@ class Journey:
                                   "Codename-Step-Up": "A" * 43})
         check(refused.status == 401 and refused.body.get("code") == "E-AUTH-001",
               f"AI 자격의 사람 승인이 사람 세션 요구로 거부되지 않음 (HTTP {refused.status})")
-        names = mcp.tools()
-        check({"app_deploy", "plan_apply", "plan_show", "release_rollback"} <= set(names)
-              and not [name for name in names if "approval" in name or "token" in name], "MCP 사람 전용 도구 노출")
-        for surface, deny in (("rest", False), ("cli", False), ("mcp", True)):
-            self.decide(plans[surface], approvals[surface], deny)
-        return approvals, {"aiApproveStatus": refused.status, "aiApproveCode": refused.body.get("code"), "mcpTools": len(names)}
+        tools = mcp.tools()
+        names = {tool["name"] for tool in tools}
+        # D-063 4 ("쓰기 도구 비활성 확인"): the alpha lists read tools only, so P-9 stays "미통과(읽기 전용)".
+        writes = sorted(tool["name"] for tool in tools if not (tool.get("annotations") or {}).get("readOnlyHint"))
+        check("plan_show" in names and not writes and not names & {"app_deploy", "plan_apply", "release_rollback"},
+              f"알파 MCP 도구 목록에 쓰기 도구 {writes or sorted(names & {'app_deploy', 'plan_apply', 'release_rollback'})}")
+        check(not [name for name in names if "approval" in name or "token" in name], "MCP 사람 전용 도구 노출")
+        for name, deny in (("rest", False), ("cli", False), ("denied", True)):
+            self.decide(plans[name], approvals[name], deny)
+        return approvals, {"aiApproveStatus": refused.status, "aiApproveCode": refused.body.get("code"), "mcpTools": len(names),
+                           "mcpWriteTools": writes}
 
     def decide(self, plan, approval, deny):
         digest = plan["status"]["digest"]
@@ -522,13 +694,13 @@ class Journey:
                                                  '"' + plans["cli"]["status"]["digest"] + '"', "--approval-ref", approvals["cli"],
                                                  "--yes", "--no-wait", "--idempotency-key", cli_key])
         expect = {"rest": [allowed("applyChangePlan")], "cli": [REVIEWED, allowed("applyChangePlan")]}
-        first = self.audited("approved-apply", {"rest": rest_apply, "cli": cli_apply}, expect)
-        replay = self.audited("approved-apply-replay", {"rest": rest_apply, "cli": cli_apply}, expect)
+        first = self.audited("approved-apply", {"rest": rest_apply, "cli": cli_apply}, expect, actor=actor)
+        replay = self.audited("approved-apply-replay", {"rest": rest_apply, "cli": cli_apply}, expect, actor=actor)
         operation = self.expect(first["rest"], 202, "REST 승인 적용").body
         check(self.expect(replay["rest"], 202, "REST 적용 재생").body["metadata"]["uid"] == operation["metadata"]["uid"]
               and replay["cli"]["metadata"]["uid"] == first["cli"]["metadata"]["uid"], "적용 재생이 다른 작업을 반환")
         check(self.operations(actor) == before + 2, "승인된 두 적용의 작업 수 불일치")
-        denied = self.refuse_all("apply-denied-plan", token, mcp, plans["mcp"], "E-PLAN-007", 403, cli_exit=3)
+        denied = self.refuse_all("apply-denied-plan", token, actor, mcp, plans["denied"], "E-PLAN-007", 403, cli_exit=3)
         check(self.operations(actor) == before + 2, "거부된 계획 적용이 작업을 만듦")
         op = operation["metadata"]["uid"]
         same(self.expect(self.rest.call("GET", "/api/v1/operations/" + op, token), 200, "작업 조회").body,
@@ -542,31 +714,43 @@ class Journey:
     # 단계 F: 비보호 환경 되돌리기와 AI 동시 작업 상한
 
     def rollbacks(self, token, actor, mcp):
+        """Three rollbacks fill the AI token's active operations. The alpha's MCP has neither release_rollback nor
+        plan_apply (D-063 4), so the third rollback is planned and applied through REST after each MCP attempt."""
         body = lambda name: {"baseGeneration": 1, "placementRef": self.apps[name]["placement"]}
-        keys = {surface: key() for surface in SURFACES}
+        keys = {name: key() for name in ("rest", "cli", "mcp", "third")}
         plans = self.audited("rollback-plan", {
             "rest": lambda: self.expect(self.rest.call("POST", self.app_path("rollback-rest") + "/releases/rollback/plan", token,
                                                        body("rollback-rest"), {"Idempotency-Key": keys["rest"]}),
                                         201, "REST 되돌리기 계획").body,
             "cli": lambda: self.cli.run(token, ["release", "rollback", *self.cli_scope("rollback-cli"), "--from-stdin",
                                                 "--idempotency-key", keys["cli"]], stdin=json.dumps(body("rollback-cli"))),
-            "mcp": lambda: mcp.tool("release_rollback", self.mcp_scope("rollback-mcp", **{"Idempotency-Key": keys["mcp"],
-                                                                                          "body": body("rollback-mcp")})),
-        }, [allowed("planReleaseRollback")])
-        for surface, plan in plans.items():
+            "mcp": lambda: self.write_refused(mcp, "release_rollback", self.mcp_scope("rollback-mcp", **{
+                "Idempotency-Key": keys["mcp"], "body": body("rollback-mcp")})),
+            "third": lambda: self.expect(self.rest.call("POST", self.app_path("rollback-mcp") + "/releases/rollback/plan", token,
+                                                        body("rollback-mcp"), {"Idempotency-Key": keys["third"]}),
+                                         201, "REST 되돌리기 계획(세 번째)").body,
+        }, {"rest": [allowed("planReleaseRollback")], "cli": [allowed("planReleaseRollback")], "mcp": [],
+            "third": [allowed("planReleaseRollback")]}, actor=actor)
+        del plans["mcp"]
+        for name, plan in plans.items():
             check(plan["status"]["phase"] == "Ready" and plan["status"]["requiredApprovals"] == [],
-                  f"{surface} 비보호 환경 되돌리기가 승인 대기로 남음")
-        check(plan_shape(plans["rest"]) == plan_shape(plans["cli"]) == plan_shape(plans["mcp"]), "되돌리기 계획 구조 불일치")
+                  f"{name} 비보호 환경 되돌리기가 승인 대기로 남음")
+        check(plan_shape(plans["rest"]) == plan_shape(plans["cli"]) == plan_shape(plans["third"]), "되돌리기 계획 구조 불일치")
         before = self.operations(actor)
-        match = lambda surface: '"' + plans[surface]["status"]["digest"] + '"'
-        uid = lambda surface: plans[surface]["metadata"]["uid"]
+        match = lambda name: '"' + plans[name]["status"]["digest"] + '"'
+        uid = lambda name: plans[name]["metadata"]["uid"]
         applied = self.audited("rollback-apply", {
             "rest": lambda: self.rest.call("POST", f"/api/v1/change-plans/{uid('rest')}/apply", token, {},
                                            {"If-Match": match("rest"), "Idempotency-Key": key()}),
             "cli": lambda: self.cli.run(token, ["plan", "apply", uid("cli"), "--if-match", match("cli"), "--yes", "--no-wait"]),
-            "mcp": lambda: mcp.tool("plan_apply", {"planId": uid("mcp"), "If-Match": match("mcp"), "Idempotency-Key": key()}),
-        }, {"rest": [allowed("applyChangePlan")], "cli": [REVIEWED, allowed("applyChangePlan")], "mcp": [allowed("applyChangePlan")]})
-        operations = [self.expect(applied["rest"], 202, "REST 되돌리기 적용").body, applied["cli"], applied["mcp"]]
+            "mcp": lambda: self.write_refused(mcp, "plan_apply", {"planId": uid("third"), "If-Match": match("third"),
+                                                                  "Idempotency-Key": key()}),
+            "third": lambda: self.rest.call("POST", f"/api/v1/change-plans/{uid('third')}/apply", token, {},
+                                            {"If-Match": match("third"), "Idempotency-Key": key()}),
+        }, {"rest": [allowed("applyChangePlan")], "cli": [REVIEWED, allowed("applyChangePlan")], "mcp": [],
+            "third": [allowed("applyChangePlan")]}, actor=actor)
+        operations = [self.expect(applied["rest"], 202, "REST 되돌리기 적용").body, applied["cli"],
+                      self.expect(applied["third"], 202, "REST 되돌리기 적용(세 번째)").body]
         check(self.operations(actor) == before + 3, "되돌리기 적용 작업 수 불일치")
         for name, operation in zip(("rollback-rest", "rollback-cli", "rollback-mcp"), operations):
             release = self.expect(self.rest.call("GET", self.app_path(name) + "/releases/" + operation["metadata"]["uid"], token),
@@ -579,14 +763,15 @@ class Journey:
              mcp.tool("release_show", self.mcp_scope("rollback-mcp", releaseId=op)), "release_show")
         spare = self.expect(self.rest.call("POST", self.app_path("rollback-spare") + "/releases/rollback/plan", token,
                                            body("rollback-spare"), {"Idempotency-Key": key()}), 201, "여분 계획").body
-        limited = self.refuse_all("apply-active-limit", token, mcp, spare, "E-AI-003", 429, cli_exit=1)
+        limited = self.refuse_all("apply-active-limit", token, actor, mcp, spare, "E-AI-003", 429, cli_exit=1)
         check(self.operations(actor) == before + 3, "상한 초과 적용이 작업을 만듦")
         return spare, {"operations": [item["metadata"]["uid"] for item in operations], "activeLimit": limited}
 
     # 단계 G: 조직 AI 쓰기 중지(킬 스위치)의 REST 경계
 
     def organization_generation(self):
-        """disableAI and enableAI compare against the organization policy generation getOrg exposes as rv-N."""
+        """disableAI and enableAI compare against the organization policy generation getOrg exposes as rv-N. Switching AI
+        writes leaves it unchanged (D-048 보강)."""
         version = self.human_call("GET", f"/api/v1/organizations/{self.org}")["metadata"]["resourceVersion"]
         check(version.startswith("rv-"), f"조직 resourceVersion 형식 불일치 {version}")
         return int(version.removeprefix("rv-"))
@@ -604,30 +789,49 @@ class Journey:
         same(rest, self.cli.run(token, ["operation", "list"]), mcp.tool("operation_list", {}), "operation_list")
         return {item["metadata"]["uid"]: (item["status"]["phase"], item["status"].get("reason")) for item in rest["items"]}
 
-    def kill_switch(self, deploy_token, deploy_mcp, rollback_token, rollback_actor, rollback_mcp, spare, ai_operations):
-        """Disable and re-enable organization AI writes through REST and observe every surface in between."""
+    def human_plan(self):
+        """A deploy plan the human makes before the switch, read back as the human sees it."""
+        body = {"baseGeneration": 1, "revisionRef": self.apps["deploy-mcp"]["revision"]}
+        created = self.audited("kill-switch-human-plan", {
+            "rest": lambda: self.human_call("POST", self.app_path("deploy-mcp") + "/releases/plan", body,
+                                            {"Idempotency-Key": key()}, status=201)},
+            [allowed("planAppDeploy")], actor=self.subject)["rest"]
+        return self.human_call("GET", "/api/v1/change-plans/" + created["metadata"]["uid"])
+
+    def kill_switch(self, deploy_token, deploy_actor, deploy_mcp, rollback_token, rollback_actor, rollback_mcp, spare,
+                    ai_operations):
+        """Disable and re-enable organization AI writes through REST and observe every surface in between.
+
+        D-048 보강/정정: the switch stops AI writes only. The policy generation stays, reads keep working, the AI plans not
+        yet applied become Stale(ai-disabled) and stay closed after re-enabling, and a human plan does not change.
+        Requests that overlap the switch are the REST unit's interleaving tests."""
         plan_id, match = spare["metadata"]["uid"], '"' + spare["status"]["digest"] + '"'
         before = self.operations(rollback_actor)
         queued = self.operation_list(deploy_token, deploy_mcp)
         check(all(queued.get(uid) == ("Queued", None) for uid in ai_operations), f"중지 전 AI 작업 상태 불일치 {queued}")
+        human_plan = self.human_plan()
         base = self.organization_generation()
-        # The switch is a human-session action: AI tokens get the hidden-resource answer before any side effect.
+        # The switch is a human-session action: AI tokens get the hidden-resource answer before any side effect, and the
+        # refusal is audited in their own organization.
         ai_attempts = self.audited("kill-switch-ai-caller", {
             "disable": lambda: self.switch_ai("disable", base, key(), deploy_token),
             "enable": lambda: self.switch_ai("enable", base, key(), deploy_token, "A" * 43),
-        }, [])
+        }, {"disable": [refused("disableAI", "E-RES-001")], "enable": [refused("enableAI", "E-RES-001")]}, actor=deploy_actor)
         for action, reply in ai_attempts.items():
             check(reply.status == 404 and reply.body.get("code") == "E-RES-001", f"AI 토큰 {action}AI 응답 {reply.status}")
         disable_key = key()
         disabled = self.audited("kill-switch-disable", {"rest": lambda: self.switch_ai("disable", base, disable_key)},
-                                [allowed("disableAI")])["rest"]
-        check(self.expect(disabled, 200, "AI 쓰기 중지").body == {"disabled": True, "policyGeneration": base + 1},
+                                [allowed("disableAI")], actor=self.subject)["rest"]
+        check(self.expect(disabled, 200, "AI 쓰기 중지").body == {"disabled": True, "policyGeneration": base},
               f"AI 쓰기 중지 응답 불일치 {disabled.body}")
+        # A replay is a request of its own and is audited with its own request ID.
         replayed = self.audited("kill-switch-disable-replay", {"rest": lambda: self.switch_ai("disable", base, disable_key)},
-                                [])["rest"]
+                                [allowed("disableAI")], actor=self.subject)["rest"]
         check(self.expect(replayed, 200, "AI 쓰기 중지 재생").body == disabled.body, "중지 재생이 다른 세대를 반환")
-        stale = self.audited("kill-switch-stale-base", {"rest": lambda: self.switch_ai("disable", base, key())}, [])["rest"]
-        check(stale.status == 409 and stale.body.get("code") == "E-PLAN-003", f"낡은 세대 중지 응답 {stale.status}")
+        other = self.audited("kill-switch-other-base", {"rest": lambda: self.switch_ai("disable", base + 1, key())},
+                             [refused("disableAI", "E-PLAN-003")], actor=self.subject)["rest"]
+        check(other.status == 409 and other.body.get("code") == "E-PLAN-003", f"다른 세대 중지 응답 {other.status}")
+        check(self.organization_generation() == base, "AI 쓰기 중지가 정책 세대를 바꿈")
         cancelled = self.operation_list(deploy_token, deploy_mcp)
         check(all(cancelled.get(uid) == ("Cancelled", "ai-disabled") for uid in ai_operations),
               f"중지가 대기 중 AI 작업을 취소하지 않음 {cancelled}")
@@ -637,57 +841,98 @@ class Journey:
                                            {"Idempotency-Key": key()}),
             "cli": lambda: self.cli.run(deploy_token, ["app", "deploy", *self.cli_scope("deploy-mcp"), "--from-stdin"],
                                         stdin=json.dumps(body), expected=3),
-            "mcp": lambda: deploy_mcp.tool("app_deploy", self.mcp_scope("deploy-mcp", **{"Idempotency-Key": key(), "body": body}),
-                                           error=True),
-        }, [refused("planAppDeploy", "E-AI-001")])
+            "mcp": lambda: self.write_refused(deploy_mcp, "app_deploy",
+                                              self.mcp_scope("deploy-mcp", **{"Idempotency-Key": key(), "body": body})),
+        }, {"rest": [refused("planAppDeploy", "E-AI-001")], "cli": [refused("planAppDeploy", "E-AI-001")], "mcp": []},
+            actor=deploy_actor)
+        # Reading a plan stays allowed while AI writes are disabled, and every surface shows the AI plan closed.
         reviewed = self.audited("kill-switch-review", {
-            "rest": lambda: self.rest.call("GET", "/api/v1/change-plans/" + plan_id, rollback_token),
-            "cli": lambda: self.cli.run(rollback_token, ["plan", "show", plan_id], expected=3),
-            "mcp": lambda: rollback_mcp.tool("plan_show", {"planId": plan_id}, error=True),
-        }, [refused("getChangePlan", "E-AI-001")])
-        # Change plans re-authorize their original write action, so the CLI's own review read is what the switch refuses.
+            "rest": lambda: self.expect(self.rest.call("GET", "/api/v1/change-plans/" + plan_id, rollback_token), 200,
+                                        "중지 중 계획 조회").body,
+            "cli": lambda: self.cli.run(rollback_token, ["plan", "show", plan_id]),
+            "mcp": lambda: rollback_mcp.tool("plan_show", {"planId": plan_id}),
+        }, [REVIEWED], actor=rollback_actor)
+        same(reviewed["rest"], reviewed["cli"], reviewed["mcp"], "plan_show")
+        closed = reviewed["rest"]
+        stale = [(item["status"], item["reason"]) for item in closed["status"]["conditions"] if item["type"] == "Stale"]
+        check(closed["status"]["phase"] == "Stale" and stale == [("True", "ai-disabled")],
+              f"중지가 AI 계획을 Stale(ai-disabled)로 닫지 않음: {closed['status']['phase']} {closed['status']['conditions']}")
+        # Authorization refuses the AI write before the plan's state is checked, and the CLI reaches it after its review.
         applied = self.audited("kill-switch-apply", {
             "rest": lambda: self.rest.call("POST", f"/api/v1/change-plans/{plan_id}/apply", rollback_token, {},
                                            {"If-Match": match, "Idempotency-Key": key()}),
             "cli": lambda: self.cli.run(rollback_token, ["plan", "apply", plan_id, "--if-match", match, "--yes", "--no-wait"],
                                         expected=3),
-            "mcp": lambda: rollback_mcp.tool("plan_apply", {"planId": plan_id, "If-Match": match, "Idempotency-Key": key()},
-                                             error=True),
-        }, {"rest": [refused("applyChangePlan", "E-AI-001")], "cli": [refused("getChangePlan", "E-AI-001")],
-            "mcp": [refused("applyChangePlan", "E-AI-001")]})
+            "mcp": lambda: self.write_refused(rollback_mcp, "plan_apply",
+                                              {"planId": plan_id, "If-Match": match, "Idempotency-Key": key()}),
+        }, {"rest": [refused("applyChangePlan", "E-AI-001")], "cli": [REVIEWED, refused("applyChangePlan", "E-AI-001")],
+            "mcp": []}, actor=rollback_actor)
         read = self.expect(self.rest.call("GET", self.app_path("deploy-mcp") + "/revisions", deploy_token), 200, "중지 중 조회")
         same(read.body, self.cli.run(deploy_token, ["revision", "list", *self.cli_scope("deploy-mcp")]),
              deploy_mcp.tool("revision_list", self.mcp_scope("deploy-mcp")), "revision_list")
         check(self.operations(rollback_actor) == before, "AI 쓰기 중지 중 작업이 생김")
         # Re-enabling needs a step-up proof bound to the organization and the exact request body.
         unproven = self.audited("kill-switch-enable-unproven", {
-            "rest": lambda: self.switch_ai("enable", base + 1, key(), proof="A" * 43)})["rest"]
+            "rest": lambda: self.switch_ai("enable", base, key(), proof="A" * 43)},
+            [refused("enableAI", "E-AUTH-003")], actor=self.subject)["rest"]
         check(unproven.status == 403 and unproven.body.get("code") == "E-AUTH-003", f"증거 없는 재개 응답 {unproven.status}")
-        body_digest = "sha256:" + hashlib.sha256(json.dumps({"baseGeneration": base + 1}, separators=(",", ":")).encode()).hexdigest()
-        proof = self.step_up("enableAI", body_digest, target=self.org)
-        enabled = self.audited("kill-switch-enable", {"rest": lambda: self.switch_ai("enable", base + 1, key(), proof=proof)},
-                               [allowed("enableAI")])["rest"]
-        check(self.expect(enabled, 200, "AI 쓰기 재개").body == {"disabled": False, "policyGeneration": base + 2},
+        proof = self.step_up("enableAI", request_digest({"baseGeneration": base}), target=self.org)
+        enabled = self.audited("kill-switch-enable", {"rest": lambda: self.switch_ai("enable", base, key(), proof=proof)},
+                               [allowed("enableAI")], actor=self.subject)["rest"]
+        check(self.expect(enabled, 200, "AI 쓰기 재개").body == {"disabled": False, "policyGeneration": base},
               f"AI 쓰기 재개 응답 불일치 {enabled.body}")
-        self.expect(self.rest.call("GET", "/api/v1/change-plans/" + plan_id, rollback_token), 200, "재개 뒤 계획 조회")
+        check(self.organization_generation() == base, "AI 쓰기 재개가 정책 세대를 바꿈")
         check(self.operation_list(deploy_token, deploy_mcp) == cancelled, "재개가 취소된 작업을 되살림")
+        # Re-enabling does not reopen the closed plan: its apply is refused as stale on every surface.
+        reapplied = self.audited("kill-switch-closed-apply", {
+            "rest": lambda: self.rest.call("POST", f"/api/v1/change-plans/{plan_id}/apply", rollback_token, {},
+                                           {"If-Match": match, "Idempotency-Key": key()}),
+            "cli": lambda: self.cli.run(rollback_token, ["plan", "apply", plan_id, "--if-match", match, "--yes", "--no-wait"],
+                                        expected=5),
+            "mcp": lambda: self.write_refused(rollback_mcp, "plan_apply",
+                                              {"planId": plan_id, "If-Match": match, "Idempotency-Key": key()}),
+        }, {"rest": [refused("applyChangePlan", "E-PLAN-003")], "cli": [REVIEWED, refused("applyChangePlan", "E-PLAN-003")],
+            "mcp": []}, actor=rollback_actor)
+        check(self.expect(self.rest.call("GET", "/api/v1/change-plans/" + plan_id, rollback_token), 200,
+                          "재개 뒤 계획 조회").body == closed, "재개가 닫힌 AI 계획을 바꿈")
+        check(self.operations(rollback_actor) == before, "닫힌 AI 계획 적용이 작업을 만듦")
+        check(self.human_call("GET", "/api/v1/change-plans/" + human_plan["metadata"]["uid"]) == human_plan,
+              "킬 스위치가 사람의 계획을 바꿈")
         return {"aiCaller": {action: reply.status for action, reply in ai_attempts.items()},
-                "switch": {"disable": disabled.request_id, "enable": enabled.request_id, "stale": stale.body["code"],
-                           "unproven": unproven.body["code"]},
+                "switch": {"disable": disabled.request_id, "enable": enabled.request_id, "policyGeneration": base,
+                           "otherBase": other.body["code"], "unproven": unproven.body["code"]},
                 "cancelled": sorted(ai_operations),
-                "audit": self.audit_parity(deploy_token, deploy_mcp, {"disableAI": disabled, "enableAI": enabled}),
+                "audit": self.audit_parity(deploy_token, deploy_mcp, {"disableAI": disabled, "enableAI": enabled},
+                                           {deploy_actor, rollback_actor}),
                 "plan": problem("E-AI-001", 403, planned["rest"], planned["cli"], planned["mcp"]),
-                "review": problem("E-AI-001", 403, reviewed["rest"], reviewed["cli"], reviewed["mcp"]),
-                "apply": problem("E-AI-001", 403, applied["rest"], applied["cli"], applied["mcp"])}
+                "review": {"phase": closed["status"]["phase"], "reason": stale[0][1]},
+                "apply": problem("E-AI-001", 403, applied["rest"], applied["cli"], applied["mcp"]),
+                "closedApply": problem("E-PLAN-003", 409, reapplied["rest"], reapplied["cli"], reapplied["mcp"]),
+                "humanPlan": human_plan["status"]["phase"]}
 
-    def audit_parity(self, ai_token, ai_mcp, switched):
-        """The human audit view lists each switch once on REST and CLI; AI callers get the hidden-resource answer."""
+    def audit_parity(self, ai_token, ai_mcp, switched, tokens):
+        """The human audit view lists each switch on REST and CLI with its requester, and the refusals decided in the
+        organization: the plan-service and AI-policy denials of change-plan applies (D-061) with the token that asked
+        (B.13.3). AI callers get the hidden-resource answer."""
         path = f"/api/v1/organizations/{self.org}/audit?action="
         for action, reply in switched.items():
             rest = self.human_call("GET", path + action)
             equivalent(rest, self.cli.run(self.human, ["audit", "list", "--org-id", self.org, "--action", action]), None, "cli")
-            check([(item["action"], item["result"], item["requestId"], item.get("actorRef")) for item in rest["items"]]
-                  == [(action, "allowed", reply.request_id, self.subject)], f"{action} 감사 목록 불일치 {rest['items']}")
+            check([(item["action"], item["result"], item.get("actorRef")) for item in rest["items"]
+                   if item["requestId"] == reply.request_id] == [(action, "allowed", self.subject)],
+                  f"{action} 감사 목록 불일치 {rest['items']}")
+        applies = self.human_call("GET", path + "applyChangePlan")["items"]
+        denied = [item for item in applies if item["result"] == "denied"]
+        codes = Counter(item.get("code") for item in denied)
+        # REST and the CLI reach the apply endpoint for each refusal, except that the CLI refuses a stale If-Match itself.
+        # E-AI-001 is the apply during the switch and E-PLAN-003 the apply of the plan it closed, after re-enabling. The
+        # alpha's MCP has no plan_apply (D-063 4).
+        wanted = Counter({"E-APPROVAL-001": 2, "E-PLAN-001": 1, "E-PLAN-007": 2, "E-AI-003": 2, "E-AI-001": 2, "E-PLAN-003": 2})
+        if codes != wanted:
+            self.audit_mismatches.append(f"listAudit applyChangePlan 거부 코드 {dict(codes)}, 예상 {dict(wanted)}")
+        for item in denied:
+            if item.get("actorRef") not in tokens:
+                self.attribution.append(f"listAudit applyChangePlan {item.get('code')}: actorRef {item.get('actorRef') or '없음'}")
         hidden = self.rest.call("GET", path + "disableAI", ai_token)
         listed = ai_mcp.tool("audit_list", {"orgId": self.org, "action": "disableAI"}, error=True)
         check(hidden.status == 404 and hidden.body.get("code") == "E-RES-001" and listed["code"] == "E-RES-001",
@@ -702,11 +947,20 @@ class Journey:
         revoked = self.human_call("POST", f"/api/v1/organizations/{self.org}/tokens/{token_id}/revoke", {},
                                   {"Idempotency-Key": key(), "Codename-Step-Up": proof})
         check(revoked["uid"] == token_id and revoked.get("revokedAt"), "토큰 폐기 응답 불일치")
+        # The revoked organization token's 401s are summarized in one organization row per ten minutes; later ones count
+        # in it instead of adding rows, and the row names that token (B.13.3).
         denied = self.audited("revoked-token", {
             "rest": lambda: self.rest.call("GET", self.app_path("rollback-mcp") + "/revisions", token),
             "cli": lambda: self.cli.run(token, ["revision", "list", *self.cli_scope("rollback-mcp")], expected=3),
             "mcp": lambda: mcp.tool("revision_list", self.mcp_scope("rollback-mcp"), error=True),
-        })
+        }, {"rest": [("events", "authenticationFailure", "denied", "E-AUTH-001")], "cli": [], "mcp": []}, actor=token_id)
+        summary = self.human_call("GET", f"/api/v1/organizations/{self.org}/audit?action=authenticationFailure")["items"]
+        counted = [(item["result"], item.get("code"), item.get("count")) for item in summary]
+        if counted != [("denied", "E-AUTH-001", 3)]:
+            self.audit_mismatches.append(f"폐기 토큰 요약 행 {counted}, 예상 [('denied', 'E-AUTH-001', 3)]")
+        for item in summary:
+            if item.get("actorRef") != token_id:
+                self.attribution.append(f"listAudit authenticationFailure: actorRef {item.get('actorRef') or '없음'}, 예상 {token_id}")
         self.expect(self.rest.call("GET", self.app_path("rollback-mcp") + "/revisions", survivor), 200, "남은 토큰 조회")
         path = f"/api/v1/organizations/{self.org}/tokens?kind=ai"
         tokens = self.human_call("GET", path)
@@ -716,7 +970,7 @@ class Journey:
         hidden = self.rest.call("GET", path, survivor)
         check(hidden.status == 404 and hidden.body.get("code") == "E-RES-001", f"AI 토큰의 토큰 목록 응답 {hidden.status}")
         return dict(problem("E-AUTH-001", 401, denied["rest"], denied["cli"], denied["mcp"]),
-                    listed={"revoked": token_id, "active": survivor_id, "aiStatus": hidden.status})
+                    listed={"revoked": token_id, "active": survivor_id, "aiStatus": hidden.status}, summary=counted)
 
     def run(self):
         started = time.monotonic()
@@ -724,26 +978,55 @@ class Journey:
         deploy_token, deploy_id = self.issue_ai_token()
         deploy_mcp = self.mcp(deploy_token)
         report = self.report
-        report["scopeDenied"] = self.reads(deploy_token, deploy_mcp)
-        plans = self.deploy_plans(deploy_token, deploy_mcp)
+        report["scopeDenied"] = self.reads(deploy_token, deploy_id, deploy_mcp)
+        report["auditPlacement"] = self.audit_placement(deploy_token, deploy_id)
+        report["auditAccess"] = self.audit_access()
+        plans = self.deploy_plans(deploy_token, deploy_id, deploy_mcp)
         report["refused"] = self.refused_applies(deploy_token, deploy_id, deploy_mcp, plans["rest"])
         approvals, report["humanOnly"] = self.approvals(plans, deploy_token, deploy_mcp)
         report["approved"] = self.approved_applies(deploy_token, deploy_id, deploy_mcp, plans, approvals)
         rollback_token, rollback_id = self.issue_ai_token()
         rollback_mcp = self.mcp(rollback_token)
         spare, report["rollback"] = self.rollbacks(rollback_token, rollback_id, rollback_mcp)
-        report["killSwitch"] = self.kill_switch(deploy_token, deploy_mcp, rollback_token, rollback_id, rollback_mcp, spare,
-                                                report["approved"]["operations"] + report["rollback"]["operations"])
+        report["killSwitch"] = self.kill_switch(deploy_token, deploy_id, deploy_mcp, rollback_token, rollback_id, rollback_mcp,
+                                                spare, report["approved"]["operations"] + report["rollback"]["operations"])
         report["revoked"] = self.revocation(rollback_token, rollback_id, rollback_mcp, deploy_token, deploy_id)
         rollback_mcp.close()
         deploy_mcp.close()
         audit = self.fixture.ask("audit", after=0)
         self.scanner.clean(json.dumps(audit), "감사 기록")
         report["auditEvents"] = {"tenant": len(audit["events"]), "installation": len(audit["installation"])}
+        self.sweep(audit)
         report["totpSteps"] = len(self.totp.steps)
         report["cliRuns"] = self.cli.runs
         report["elapsed_s"] = round(time.monotonic() - started, 1)
         return report
+
+
+    def sweep(self, audit):
+        """After the journey: no other organization's audit gained a row, and every row written after the bootstrap,
+        when each request has a session or token, names its requester (B.13.3). Rows missing one are grouped by shape;
+        the stage checks already name the expected subject where a stage made them."""
+        for row in audit["elsewhere"]:
+            self.audit_mismatches.append(f"다른 조직 감사에 행 {self.shape('elsewhere', row)}")
+        missing = Counter(self.shape(table, row) for table in ("events", "installation") for row in audit[table]
+                          if row["id"] > self.journey_start[table] and not row["actor"] and not self.anonymous(table, row))
+        for shape, count in sorted(missing.items(), key=lambda item: [value or "" for value in item[0]]):
+            self.attribution.append(f"주체 없는 감사 행 {list(shape)} {count}건")
+
+    @staticmethod
+    def anonymous(table, row):
+        """The summary of 401s without an identity is the one audit row with no requester (D-061 AUD-005 정정)."""
+        fields = json.loads(row["fields"])
+        return table == "installation" and row["action"] == "authenticationFailure" and "credentialRef" not in fields
+
+    def verdict(self):
+        """Fail on the audit findings collected over the journey, after the processes stopped cleanly."""
+        check(not self.audit_mismatches, f"감사 기록 불일치 {len(self.audit_mismatches)}건: " + "; ".join(self.audit_mismatches))
+        check(not self.attribution, f"감사 행 주체 불일치 {len(self.attribution)}건(B.13.3): " + "; ".join(self.attribution))
+
+    def audit_evidence(self):
+        return {"stages": self.report["audit"], "mismatches": self.audit_mismatches, "attribution": self.attribution}
 
 
 class Fixture:
@@ -792,13 +1075,17 @@ def journey(bin_dir, scratch, env, evidence):
             logs = Drain(api.stderr, api_started)
             check(logs.event.wait(60) and api.poll() is None, "API 프로세스가 시작 단계에 도달하지 못함")
             run = Journey(bin_dir, home, ready, fixture)
-            report = run.run()
+            try:
+                report = run.run()
+            finally:
+                (evidence / "e2e-25-audit.json").write_text(json.dumps(run.audit_evidence(), ensure_ascii=False, indent=1))
             code = stop(api, 95)
             text = logs.text()
             (evidence / "e2e-25-api.log").write_bytes(text)
             check(code == 0 and b'"phase":"stopped"' in text, f"API 정상 종료 실패 (종료 코드 {code})")
             run.scanner.clean(text, "API 로그")
             api = None
+            run.verdict()
         finally:
             if api is not None:
                 stop(api, 95)

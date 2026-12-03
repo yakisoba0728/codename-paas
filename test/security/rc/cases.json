@@ -1924,6 +1924,19 @@
       "test": "TestCriticalAdvisoryDockerPlacement/CT-VOL-01/GHSA-cj2c-9jx8-j427"
     }
   ],
+  "GHSA-h52r-jxv9-9vhf": [
+    {
+      "suite": "UI-12",
+      "cell": "v0.1 CP",
+      "required_scope": "v0.1 CP · v0.2 웹",
+      "package": "github.com/codename-dev/codename/test/e2e",
+      "test": "TestCriticalAdvisories/UI-12/GHSA-h52r-jxv9-9vhf/v0.1_CP",
+      "tags": [
+        "e2e",
+        "integration"
+      ]
+    }
+  ],
   "GHSA-h5xw-7xvp-xrxr": [
     {
       "suite": "CT-POL-01",

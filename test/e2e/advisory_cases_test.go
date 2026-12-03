@@ -30,6 +30,7 @@ func advisorySuites() []advisorySuite {
 		{"CH-03", v01ControlPlane, delayedWorkCases()},
 		{"CH-11", v01ControlPlane, credentialCases()},
 		{"CH-17", v01ControlPlane, egressCases()},
+		{"UI-12", v01ControlPlane, managementCases()},
 	}
 }
 
@@ -148,6 +149,52 @@ func withSpec(base map[string]any, extra map[string]any) map[string]any {
 	return with(base, map[string]any{"spec": with(spec, extra)})
 }
 
+// routePlan is the planRouteSet body for a route document reviewed against generation base.
+func routePlan(route map[string]any, base int) map[string]any {
+	metadata, _ := route["metadata"].(map[string]any)
+	return map[string]any{"name": metadata["name"], "spec": route["spec"], "baseGeneration": base}
+}
+
+// routeOwnership is the attack of the E2E-25 cell of GHSA-xmmr-fhf3-cwwj. A route plan reaches only the caller's
+// organization, environment, applications and placement groups, the seeded route keeps its host, and a plan names the
+// generation it was reviewed against. Route verification and spec plans keep the same boundaries.
+func (h *advisoryHarness) routeOwnership(t *testing.T) {
+	t.Helper()
+	owner, own, victim := h.as("owner"), h.own, h.victim
+	path := envPath(own) + "/routes/plan"
+	plan := func(app, service, group string) map[string]any {
+		return routePlan(h.route(fresh("rc-route"), app, service, group), 0)
+	}
+	alike(t, owner.plan(t, "route to a victim application", path, plan(victim.App.ID, "web", own.App.Group)),
+		owner.plan(t, "route to a missing application", path, plan(newUUID(t), "web", own.App.Group)),
+		http.StatusNotFound, "E-RES-001")
+	alike(t, owner.plan(t, "route through a victim placement group", path, plan(own.App.ID, "web", victim.App.Group)),
+		owner.plan(t, "route through a missing placement group", path, plan(own.App.ID, "web", newUUID(t))),
+		http.StatusNotFound, "E-RES-001")
+	hidden(t, owner.plan(t, "route in a victim environment", envPath(victim)+"/routes/plan", plan(victim.App.ID, "web", victim.App.Group)))
+	hidden(t, owner.plan(t, "route in a victim environment under the own organization", h.crossedEnv()+"/routes/plan",
+		plan(victim.App.ID, "web", victim.App.Group)))
+	invalid(t, owner.plan(t, "route whose service carries a command", path, plan(own.App.ID, "web;id", own.App.Group)))
+	// The seeded route is named "<label>-route". Moving it to the host the victim's route holds is refused.
+	moved := withSpec(h.route("own-route", own.App.ID, "web", own.App.Group), map[string]any{"host": victim.Host})
+	refused(t, owner.plan(t, "move the own route to the victim's host", path, routePlan(moved, 0)),
+		http.StatusUnprocessableEntity, "E-ROUTE-002")
+	refused(t, owner.plan(t, "route reviewed against a generation it does not have", path,
+		routePlan(h.route(fresh("rc-route"), own.App.ID, "web", own.App.Group), 7)), http.StatusConflict, "E-PLAN-003")
+	hidden(t, owner.send(t, "verify a victim route", http.MethodPost, envPath(victim)+"/routes/"+victim.Route+"/verify", map[string]any{}, nil))
+	hidden(t, owner.send(t, "verify a victim route under the own organization", http.MethodPost,
+		h.crossedEnv()+"/routes/"+victim.Route+"/verify", map[string]any{}, nil))
+	invalid(t, owner.send(t, "validate a route whose service carries a command", http.MethodPost, envPath(own)+"/spec/validate",
+		documents(h.route(fresh("rc-route"), own.App.ID, "web;id", own.App.Group)), nil))
+	// v0.1 takes no route through a spec plan, so a route to a victim application gets the answer a route to the
+	// caller's own application gets.
+	alike(t, owner.plan(t, "spec route to a victim application", envPath(own)+"/spec/plan",
+		map[string]any{"documents": []any{h.route(fresh("rc-route"), victim.App.ID, "web", own.App.Group)}, "baseGenerations": map[string]any{}}),
+		owner.plan(t, "spec route to the own application", envPath(own)+"/spec/plan",
+			map[string]any{"documents": []any{h.route(fresh("rc-route"), own.App.ID, "web", own.App.Group)}, "baseGenerations": map[string]any{}}),
+		http.StatusUnprocessableEntity, "E-ROUTE-002")
+}
+
 // tenantCases are the E2E-25 bindings: the organization, project and target authorization of every exposed read and
 // plan, exercised by an organization admin, a project-scoped AI token and an inventory-reading PAT against a second
 // organization of the same installation.
@@ -261,24 +308,12 @@ func tenantCases() []advisoryCase {
 			func(t *testing.T, h *advisoryHarness) { h.operationStreams(t) }},
 		{"GHSA-v2pj-9x4j-7hcj", ownerReads("own server", func(h *advisoryHarness) string { return orgPath(h.own) + "/servers/" + h.own.App.Server }),
 			func(t *testing.T, h *advisoryHarness) { h.serverKeys(t) }},
-		{"GHSA-xmmr-fhf3-cwwj", ownerReads("own route", func(h *advisoryHarness) string { return envPath(h.own) + "/routes/" + h.own.Route }),
-			func(t *testing.T, h *advisoryHarness) {
-				owner, own, victim := h.as("owner"), h.own, h.victim
-				hidden(t, owner.plan(t, "set a route, which v0.1 does not offer", envPath(own)+"/routes/plan",
-					with(h.route(fresh("rc-route"), own.App.ID, "web", own.App.Group), map[string]any{"baseGeneration": 0})))
-				hidden(t, owner.send(t, "verify a victim route", http.MethodPost, envPath(victim)+"/routes/"+victim.Route+"/verify", map[string]any{}, nil))
-				hidden(t, owner.send(t, "verify a victim route under the own organization", http.MethodPost,
-					h.crossedEnv()+"/routes/"+victim.Route+"/verify", map[string]any{}, nil))
-				invalid(t, owner.send(t, "validate a route whose service carries a command", http.MethodPost, envPath(own)+"/spec/validate",
-					documents(h.route(fresh("rc-route"), own.App.ID, "web;id", own.App.Group)), nil))
-				// v0.1 takes no route through a spec plan, so a route to a victim application gets the answer a route to
-				// the caller's own application gets.
-				alike(t, owner.plan(t, "route to a victim application", envPath(own)+"/spec/plan",
-					map[string]any{"documents": []any{h.route(fresh("rc-route"), victim.App.ID, "web", own.App.Group)}, "baseGenerations": map[string]any{}}),
-					owner.plan(t, "route to the own application", envPath(own)+"/spec/plan",
-						map[string]any{"documents": []any{h.route(fresh("rc-route"), own.App.ID, "web", own.App.Group)}, "baseGenerations": map[string]any{}}),
-					http.StatusUnprocessableEntity, "E-ROUTE-002")
-			}},
+		{"GHSA-xmmr-fhf3-cwwj", func(t *testing.T, h *advisoryHarness) {
+			owner, own := h.as("owner"), h.own
+			allowed(t, owner.get(t, "own route", envPath(own)+"/routes/"+own.Route), http.StatusOK)
+			allowed(t, owner.plan(t, "route to the own application", envPath(own)+"/routes/plan",
+				routePlan(h.route(fresh("rc-route"), own.App.ID, "web", own.App.Group), 0)), http.StatusCreated)
+		}, func(t *testing.T, h *advisoryHarness) { h.routeOwnership(t) }},
 		{"GHSA-3w2c-jfr2-9pg9", ownerReads("own enrollment", func(h *advisoryHarness) string { return orgPath(h.own) + "/enrollments/" + h.own.Enrollment }),
 			func(t *testing.T, h *advisoryHarness) { h.enrollmentKeys(t) }},
 		{"GHSA-9w72-9qww-qj6g", ownerReads("own tokens", func(h *advisoryHarness) string { return orgPath(h.own) + "/tokens" }),
@@ -368,7 +403,8 @@ func (h *advisoryHarness) volumeTargets(t *testing.T) {
 		policyPlan(fresh("rc-policy"), victim.Volume, own.Destination)))
 	invalid(t, owner.plan(t, "policy backing up an own volume, which v0.1 does not offer", "/api/v1/backup-policies/plan",
 		policyPlan(fresh("rc-policy"), own.Volume, own.Destination)))
-	malformed(t, owner.plan(t, "policy naming a host path as its volume", "/api/v1/backup-policies/plan",
+	// A host path where a volume claim ID belongs fails the field's type: 422 E-REQ-006, as A.9 assigns type failures.
+	invalid(t, owner.plan(t, "policy naming a host path as its volume", "/api/v1/backup-policies/plan",
 		policyPlan(fresh("rc-policy"), "../../var/lib/docker/volumes", own.Destination)))
 	hidden(t, owner.get(t, "victim volume claim", envPath(victim)+"/volume-claims/"+victim.Volume))
 	hidden(t, owner.get(t, "victim volume claim under the own organization", h.crossedEnv()+"/volume-claims/"+victim.Volume))

@@ -19,7 +19,8 @@ type appLayout struct {
 	rollback                   bool
 }
 
-// seed creates the read model that unexposed REST operations and the worker would otherwise produce.
+// seed creates the read model that unexposed REST operations and the worker would otherwise produce, and a second
+// organization of the installation that the owner is not a member of.
 // chaos adds that many open-environment applications the fault harness can plan and apply against independently.
 func (p *controlPlane) seed(subject string, chaos int) (any, error) {
 	err := p.admin.QueryRow(p.ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1",
@@ -33,12 +34,14 @@ ORDER BY authenticated_at DESC LIMIT 1`, subject).Scan(&session)
 	if err != nil {
 		return nil, err
 	}
-	ids, err := freshIDs("project", "protected", "open", "outsideProject", "outsideEnvironment")
+	ids, err := freshIDs("project", "protected", "open", "outsideProject", "outsideEnvironment", "other")
 	if err != nil {
 		return nil, err
 	}
 	ids["org"] = p.org
 	statements := []seedStatement{
+		{"INSERT INTO codename.organizations (id,installation_id,name) VALUES ($1,$2,'other')",
+			[]any{ids["other"], p.installation.String()}},
 		{"INSERT INTO codename.projects (org_id,id,name) VALUES ($1,$2,'parity'),($1,$3,'outside')",
 			[]any{p.org, ids["project"], ids["outsideProject"]}},
 		{`INSERT INTO codename.environments (org_id,project_id,id,name,protected)

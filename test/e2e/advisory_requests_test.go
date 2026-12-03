@@ -260,10 +260,20 @@ func (h *advisoryHarness) sweepHidden(t *testing.T, who actor) {
 	}
 }
 
-// deliver posts a GitHub delivery to the webhook listener, signed with a key the attacker chose.
+// attackerHookKey is a webhook secret the attacker chose; no hook holds it.
+const attackerHookKey = "rc-attacker-webhook-secret"
+
+// deliver posts a GitHub delivery to the webhook listener signed with the own hook's secret, which the worker-side
+// verifier holds, so each request shape reaches the check it is about.
 func (h *advisoryHarness) deliver(t *testing.T, label, hook, event string, body []byte, headers map[string]string) apiReply {
 	t.Helper()
-	mac := hmac.New(sha256.New, []byte("rc-attacker-webhook-secret"))
+	return h.deliverSigned(t, label, hook, event, body, h.hookKey, headers)
+}
+
+// deliverSigned posts a GitHub delivery signed with key.
+func (h *advisoryHarness) deliverSigned(t *testing.T, label, hook, event string, body []byte, key string, headers map[string]string) apiReply {
+	t.Helper()
+	mac := hmac.New(sha256.New, []byte(key))
 	mac.Write(body)
 	sent := map[string]string{"X-GitHub-Event": event, "X-GitHub-Delivery": newUUID(t), "X-Hub-Signature-256": "sha256=" +
 		hex.EncodeToString(mac.Sum(nil))}

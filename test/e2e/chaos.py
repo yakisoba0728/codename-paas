@@ -7,6 +7,7 @@ and agent loops are not running, so what needs them is reported as blocked by th
 """
 
 import contextlib
+from collections import Counter
 from datetime import datetime
 import hashlib
 import hmac
@@ -23,7 +24,7 @@ import uuid
 from faults import (GATE_LABEL, RUN_LABEL, ApiProcess, Cleanup, DisposableNetwork, FakeClock, FaultProxy, Netem,
                     PostgresContainer, TlsTerminator, docker, pinned_image, wait_for_socket)
 from parity import Drain, Fixture, Journey, api_started, key, stop
-from process import check
+from process import Wire, check
 
 PLAN_TTL = 15 * 60
 AI_TOKEN_TTL = 3600  # parity.Journey.issue_ai_token
@@ -305,19 +306,20 @@ def postgres_faults(bin_dir, box, env, evidence, gate):
 
 
 class Webhooks:
-    """The public GitHub receiver over loopback HTTP, signed with a key the worker would verify."""
+    """The public GitHub receiver over loopback HTTP, signed with the hook's secret, which the worker-side verifier holds."""
 
     def __init__(self, port, hook):
         self.port, self.hook = port, hook
-        self.secret = secrets.token_bytes(32)
+        self.secret = secrets.token_hex(32).encode()
 
     def body(self, sha):
         return json.dumps({"ref": "refs/heads/main", "after": sha, "repository": {"id": 13},
                            "installation": {"id": 12}}).encode()
 
-    def post(self, delivery, body, *, event="push", signature=None, content_type="application/json", hook=None):
+    def post(self, delivery, body, *, event="push", signature=None, content_type="application/json", hook=None, key=None):
+        mac = hmac.new(key or self.secret, body, hashlib.sha256).hexdigest()
         headers = {"Content-Type": content_type, "X-GitHub-Event": event, "X-GitHub-Delivery": delivery,
-                   "X-Hub-Signature-256": signature or "sha256=" + hmac.new(self.secret, body, hashlib.sha256).hexdigest()}
+                   "X-Hub-Signature-256": signature or "sha256=" + mac}
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
         try:
             connection.request("POST", f"/api/v1/hooks/github/{hook or self.hook}", body=body, headers=headers)
@@ -372,6 +374,65 @@ class IntakePeer:
         return outcomes
 
 
+class VerifyPeer:
+    """The worker side of webhook signature verification at receipt.
+
+    TestGitHubVerifyPeer from the e2e test binary serves the product's VerifyIngress on the verification socket as the
+    worker UID, holding the hook's secret version from its first input line, and answers only the API's UID. It runs in
+    the pinned PostgreSQL image, which has the C library and gosu. The harness creates the socket directory with mode 2750
+    while it owns it; root in the container hands it to the worker UID and the API's group, so the API reaches the socket
+    through the group as it reaches a production worker's. Closing the input stops the peer, which then reports what it
+    verified.
+    """
+
+    def __init__(self, test_binary, directory, uid, gate, log):
+        directory.mkdir(mode=0o750)
+        directory.chmod(0o2750)
+        self.directory, self.socket, self.gate, self.log = directory, directory / "github-verify.sock", gate, log
+        self.name = "cn-r6c-verify-" + secrets.token_hex(6)
+        self.argv = ["docker", "run", "--rm", "-i", "--pull=never", "--name", self.name, "--label", f"{GATE_LABEL}={gate}",
+                     "--label", f"{RUN_LABEL}={self.name}", "--network", "none", "--cap-drop", "ALL", "--cap-add", "CHOWN",
+                     "--cap-add", "SETUID", "--cap-add", "SETGID", "--security-opt", "no-new-privileges",
+                     "--env", f"CN_E2E_VERIFY_API_UID={os.geteuid()}", "--volume", f"{directory}:/verify",
+                     "--volume", f"{test_binary}:/probe:ro", "--entrypoint", "/bin/sh", pinned_image("postgres"), "-ec",
+                     'chown "$1:$2" /verify && exec gosu "$1:$2" /probe -test.run \'^TestGitHubVerifyPeer$\' -test.timeout=30m',
+                     "verify-peer", str(uid), str(os.getegid())]
+        self.process = None
+
+    def start(self, bindings, timeout=120):
+        """Hand the peer its secret bindings and wait for its ready line."""
+        with self.log.open("ab") as log:
+            self.process = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
+        self.wire = Wire(self.process.stdout)
+        self.process.stdin.write(json.dumps(bindings).encode() + b"\n")
+        self.process.stdin.flush()
+        line = self.wire.line(timeout=timeout)
+        check(json.loads(line) == {"ready": True}, f"검증 피어 준비 줄이 아님 {line[:80]!r}")
+
+    def stop(self):
+        """Close the input; the peer stops serving, removes its socket and prints its counts."""
+        self.process.stdin.close()
+        self.process.stdin = None
+        counts = json.loads(self.wire.line(timeout=60))
+        code = self.process.wait(timeout=60)
+        check(code == 0, f"검증 피어 종료 코드 {code}")
+        self.process = None
+        return counts
+
+    def abort(self):
+        """After a failure: remove the container and take the socket directory back from the worker UID."""
+        if self.process is None:
+            return
+        docker("rm", "--force", self.name)
+        self.process.wait(timeout=60)
+        self.process = None
+        name = "cn-r6c-chown-" + secrets.token_hex(6)
+        docker("run", "--rm", "--name", name, "--label", f"{GATE_LABEL}={self.gate}", "--label", f"{RUN_LABEL}={name}",
+               "--network", "none", "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_READ_SEARCH",
+               "--security-opt", "no-new-privileges", "--volume", f"{self.directory}:/verify", pinned_image("busybox"),
+               "chown", "-R", f"{os.geteuid()}:{os.getegid()}", "/verify")
+
+
 def free_port():
     with socket.create_server(("127.0.0.1", 0)) as probe:
         return probe.getsockname()[1]
@@ -383,11 +444,15 @@ class GitHubBoundary:
     def __init__(self, run, fixture, api, webhooks, peer, source):
         self.run, self.fixture, self.api, self.webhooks, self.peer, self.source = run, fixture, api, webhooks, peer, source
         self.steps = {}
+        # Signature checks the worker-side verifier must have answered: every delivery that passes the request checks
+        # and names a known hook is verified at receipt, duplicates included.
+        self.verified = Counter(valid=0, invalid=0, failed=0)
 
     def github(self):
         return self.fixture.ask("github")
 
     def delivered(self, delivery, sha, deduplicated, what):
+        self.verified["valid"] += 1
         status, body = self.webhooks.post(delivery, self.webhooks.body(sha))
         check(status == 202 and body == {"deduplicated": deduplicated, "deliveryId": delivery},
               f"{what}: 수신 응답 {status} {body}")
@@ -407,9 +472,16 @@ class GitHubBoundary:
             thread.start()
         for thread in threads:
             thread.join(60)
-        fresh = [reply for status, reply in statuses if status == 202 and not reply["deduplicated"]]
-        check(len(statuses) == 8 and all(status == 202 for status, _ in statuses) and len(fresh) == 1,
-              f"동시 중복 웹훅 8건 중 새 수신이 하나가 아님 {statuses}")
+        # The receiver serves four deliveries at a time and refuses the others at once with 429 E-AUTH-004 (R4V-004), so
+        # how many are served depends on timing; a refused one reaches neither verification nor storage. Of those served,
+        # exactly one stores the delivery and the rest are told it is a duplicate.
+        served = [reply for status, reply in statuses if status == 202]
+        limited = [reply for status, reply in statuses if status == 429 and reply and reply.get("code") == "E-AUTH-004"]
+        fresh = {"deduplicated": False, "deliveryId": burst}
+        check(len(served) + len(limited) == 8 and served.count(fresh) == 1
+              and all(reply in (fresh, {"deduplicated": True, "deliveryId": burst}) for reply in served),
+              f"동시 중복 웹훅 8건: 202와 429 E-AUTH-004만 오고 새 수신은 하나여야 함 {statuses}")
+        self.verified["valid"] += len(served)
         later, earlier = str(uuid.uuid4()), str(uuid.uuid4())
         self.delivered(later, "c" * 40, False, "나중 웹훅 선도착")
         self.delivered(earlier, "a" * 40, False, "이전 웹훅 후도착")
@@ -418,14 +490,16 @@ class GitHubBoundary:
               f"수신 기록 수 불일치 {state['deliveries']}")
         check(state["transitions"] == [] and state["triggered"] == 0 and state["processed"] == 0,
               "API 수신만으로 전이·작업·처리 표시가 생김")
-        self.steps["receipt"] = {"deliveries": len(state["deliveries"]), "burst": len(statuses)}
+        self.steps["receipt"] = {"deliveries": len(state["deliveries"]), "burst": len(statuses), "burstServed": len(served)}
         return first
 
     def rejected(self):
-        """Malformed deliveries are refused before anything is stored."""
+        """Malformed deliveries, and a well-formed one signed with a key the attacker chose, are refused before anything is
+        stored."""
         before = self.github()["deliveries"]
         body = self.webhooks.body("d" * 40)
         cases = {
+            "forged-signature": (dict(key=b"attacker-chosen-webhook-secret"), 403, "E-AUTH-002"),
             "unsupported-event": (dict(event="issues"), 400, "E-REQ-001"),
             "malformed-signature": (dict(signature="sha256=" + "Z" * 64), 400, "E-REQ-001"),
             "unknown-hook": (dict(hook=str(uuid.uuid4())), 404, "E-RES-001"),
@@ -436,6 +510,7 @@ class GitHubBoundary:
             got, reply = self.webhooks.post(str(uuid.uuid4()), body, **options)
             check(got == status and reply.get("code") == code, f"{label}: {got} {reply}")
             outcomes[label] = code
+        self.verified["invalid"] += 1
         got, reply = self.webhooks.oversized(str(uuid.uuid4()))
         check(got == 413 and reply.get("code") == "E-REQ-003", f"1MiB 초과 본문 {got} {reply}")
         outcomes["oversize"] = "E-REQ-003"
@@ -553,17 +628,28 @@ def github_intake(bin_dir, box, env, evidence, gate):
         sockets.chmod(0o2750)
         worker = 21001 if os.geteuid() != 21001 else 21002
         port = free_port()
+        webhooks = Webhooks(port, source["hook"])
+        run.scanner.add(webhooks.secret.decode())
+        verifier = VerifyPeer(bin_dir / "e2e.test", box / "verify", worker, gate, evidence / "chaos-github-verify.log")
+        cleanup.defer(verifier.abort)
+        verifier.start([{"organization": source["org"], "version": source["hookVersion"], "key": webhooks.secret.decode()}])
         api.env.update(CODENAME_WEBHOOK_ADDRESS=f"127.0.0.1:{port}", CODENAME_GITHUB_WORKER_UID=str(worker),
-                       CODENAME_GITHUB_INTAKE_SOCKET=str(sockets / "github-intake.sock"))
+                       CODENAME_GITHUB_INTAKE_SOCKET=str(sockets / "github-intake.sock"),
+                       CODENAME_GITHUB_VERIFY_SOCKET=str(verifier.socket))
         api.start()
-        boundary = GitHubBoundary(run, fixture, api, Webhooks(port, source["hook"]),
-                                  IntakePeer(bin_dir / "e2e.test", shared, worker, gate), source)
+        boundary = GitHubBoundary(run, fixture, api, webhooks, IntakePeer(bin_dir / "e2e.test", shared, worker, gate), source)
+        # Every API process starts its own webhook limiter, and one peer gets a burst of 16 refilled at one per second
+        # (R4V-004). Receipt sends at most 12 deliveries; the crash restarts the API, and the 7 deliveries after it fit
+        # the new process's burst, so no reply depends on how fast tokens come back.
         first = boundary.receipt()
-        boundary.rejected()
         boundary.crash(first)
+        boundary.rejected()
         fence = boundary.transitions()
         api.stop()
-    return {"steps": boundary.steps, "fence": fence, "peerRuns": boundary.peer.runs,
+        counts = verifier.stop()
+        run.scanner.clean((evidence / "chaos-github-verify.log").read_bytes(), "검증 피어 로그")
+        check(counts == dict(boundary.verified), f"검증 피어 판정 수 {counts}, 예상 {dict(boundary.verified)}")
+    return {"steps": boundary.steps, "fence": fence, "peerRuns": boundary.peer.runs, "verifier": counts,
             "elapsed_s": round(time.monotonic() - started, 1)}
 
 

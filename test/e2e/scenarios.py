@@ -14,21 +14,23 @@ CURRENT = "v0.1"
 RELEASES = ("v0.1", "v0.2", "v0.3", "v0.4", "v0.5", "v0.6", "v0.7", "v0.8", "1.0")
 
 # Units that are not REST operations. REST operation IDs are listed separately and compared with exposure.yaml.
-ROLES = ("worker 작업 실행 루프와 gateway·signer 실행 루프 미배선(internal/cp/bootstrap/bootstrap.go:40-51: worker 역할은 "
-         "백업 프로브·실행기, 체크포인트 복제, 레지스트리 검사만 연결하고 RunWorker internal/cp/bootstrap/worker.go:50은 호출되지 않음)")
-WORKER_GITHUB = ("worker GitHub 공급 루프 미배선(configureGitHubSupply internal/cp/bootstrap/github_poll.go:22는 RunWorker에서만 호출): "
-                 "서명 검증·실시간 head 조회·처리 표시·7일 보존 정리")
+ROLES = ("e2e 하네스가 worker·gateway·signer 운영 역할을 띄우지 않음(제품 배선은 있음: internal/cp/bootstrap/product.go:50 "
+         "runProductRole이 RunWorker internal/cp/bootstrap/worker.go:75, runGateway product.go:126, runSigner product.go:175를 연다. "
+         "run.py는 API 역할과 chaos-backup의 백업 worker만 실행)")
+WORKER_GITHUB = ("worker GitHub 공급 루프 하네스 미구성(운영 worker가 configureGitHubSupply internal/cp/bootstrap/supply_worker.go:31을 "
+                 "호출하지만 e2e는 worker를 띄우지 않고, 접수 서명 검증과 head 수용 IPC만 시험 피어가 맡음): "
+                 "실시간 head 조회·처리 표시·7일 보존 정리")
 PROCESS_CLOCK = ("프로세스 시계 주입 훅 없음(internal/platform/clock는 Real만): 계획 만료 시각은 검토 다이제스트에 결속되어"
                  "(internal/domain/plans/service.go:247) DB에서 옮기면 변조(E-PLATFORM-001)로 거부되므로, FakeClock은 토큰처럼"
                  " 결속되지 않은 저장 시각만 옮김")
 BACKUP_JOB = ("백업 작업 경로 하네스 미구성: 부분 업로드·복원 후보 제외 단언에는 worker 백업 큐(CODENAME_BACKUP_EXECUTOR_SOCKET,"
               " internal/cp/bootstrap/backup_job_worker.go:238)와 루트 실행기(codename-server backup run, euid 0,"
               " internal/cp/bootstrap/backup_archive.go:113)를 함께 띄워야 함")
-AGENT = "에이전트 세션 루프 미배선(internal/agent/bootstrap/bootstrap.go:37)"
+AGENT = "e2e 하네스에 에이전트 세션 없음(제품 진입점 internal/agent/bootstrap/bootstrap.go:23 Run의 gateway 세션 경로를 띄우지 않음)"
 VM = "참조 VM 하네스"
 CLI_HUMAN = "CLI approval approve·deny, token create·revoke, ai disable·enable 미연결(CLI001, internal/client/cli/command.go:220-223)"
-MCP_APPROVED = ("MCP plan_apply 승인 적용 결함: 서버가 계획에 결속된 승인을 찾지 않고 approvalRef를 요구"
-                "(internal/domain/plans/apply.go:299-310, final/12-impl-blueprint.md:1892)")
+MCP_READ_ONLY = ("MCP 쓰기 도구 비활성: D-063 4 대체 게이트로 SEC-REQ-030 통과 전 알파는 읽기 도구만 등록하고 "
+                 "P-9(AI plan → apply)는 미통과(읽기 전용)로 기록(internal/client/mcp/catalog.go:159, docs/mcp.md)")
 
 Scenario = namedtuple("Scenario", "name first checks journey rest units remaining toggles")
 
@@ -105,8 +107,8 @@ SCENARIOS = {
                        toggles=("CODENAME_E2E_VM", "CODENAME_E2E_CLOUDFLARE", "CODENAME_E2E_TAILSCALE")),
     "E2E-25": scenario("REST·CLI·MCP 패리티", checks=("management", "identity", "api-process", "plans", "mcp-contract", "e2e-25"),
                        journey="e2e-25", rest=("disableAI", "enableAI", "listAudit", "listTokens", "listOperations"),
-                       units=(CLI_HUMAN, MCP_APPROVED, ROLES),
-                       remaining="CLI의 사람 승인·토큰·킬 스위치 명령, MCP 승인 적용, 킬 스위치 60초 뒤 worker·signer 새 효과 0, "
+                       units=(CLI_HUMAN, MCP_READ_ONLY, ROLES),
+                       remaining="CLI의 사람 승인·토큰·킬 스위치 명령, MCP 쓰기 도구의 계획·승인 적용(베타), 킬 스위치 60초 뒤 worker·signer 새 효과 0, "
                                  "시작된 AI 작업의 Cancelling 정리(worker), 보류 해소 계획의 비신뢰 출력 재표기"),
     "E2E-26": scenario("named volume 정지 백업·복원", first="v0.2"),
     "E2E-27": scenario("릴리스 명령 실행 ID", first="v0.3"),
@@ -185,7 +187,7 @@ CHAOS = {
                    ("internal/domain/supply/webhook_test.go:97 TestGitHubPushReplay",
                     "test/integration/postgres/api_webhooks_test.go:32 checkWebhookProcess"),
                    rest=("receiveGitHubWebhook", "planSourceConnect"), units=(WORKER_GITHUB,), injection=("chaos-github",),
-                   harness=(KILL, "IntakePeer(worker UID IPC)")),
+                   harness=(KILL, "IntakePeer(worker UID IPC)", "VerifyPeer(worker UID 서명 검증)")),
     "CH-13": chaos("ACME 발급·갱신·DNS 검증 오류", "PR·야간", rest=("planRouteSet",), units=(AGENT, "ACME 스텁 또는 DNS 계정")),
     "CH-14": chaos("업그레이드 중단·헬스 실패", "야간·RC", units=("업그레이드 도구(test-upgrade-restore unavailable)", ROLES, VM)),
     "CH-15": chaos("빌더 메모리·저장소 부족", "야간·RC", (),
@@ -216,6 +218,7 @@ CHAOS = {
     "CH-23": chaos("접수 전후 만료·철회·킬 스위치·위험 상향", "IR-2·4·5 지원 단계·알파 RC", ("plans", "e2e-25"),
                    ("test/integration/plans/held_test.go:15 TestIR4C01EscalationHoldsUntilFreshHumanMFA",
                     "test/integration/plans/deploy_test.go:167 TestIR4C01ConfirmationRejectsExpiryAndRollsBackConsumption",
+                    "test/integration/postgres/api_surface_ai_test.go:126 aiKillSwitchRace",
                     "test/e2e/parity.py kill_switch"),
                    rest=("disableAI", "enableAI"), units=(ROLES, AGENT, "공급자 목"), injection=("e2e-25", "chaos-postgres"),
                    harness=(CLOCK,)),
