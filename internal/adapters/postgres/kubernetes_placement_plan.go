@@ -120,13 +120,23 @@ func (tx *tenantTx) reviewStoredKubernetesPlacement(ctx context.Context, spec []
 	return tx.checkKubernetesPlan(ctx, group, specScheduling{})
 }
 
+// requiredLabels reads a placement's scheduling.require: an object of label
+// values, or nothing.
+func requiredLabels(require []byte) (map[string]string, error) {
+	var labels map[string]string
+	if len(require) != 0 && (json.Unmarshal(require, &labels) != nil || labels == nil) {
+		return nil, errcode.RUN001
+	}
+	return labels, nil
+}
+
 func (tx *tenantTx) checkKubernetesPlan(ctx context.Context, group work.ID, scheduling specScheduling) error {
 	if scheduling.ServerRef != (work.ID{}) || scheduling.Spread != nil || scheduling.MaxPerServer != nil {
 		return errcode.RUN001
 	}
-	var labels map[string]string
-	if len(scheduling.Require) != 0 && (json.Unmarshal(scheduling.Require, &labels) != nil || labels == nil) {
-		return errcode.RUN001
+	labels, err := requiredLabels(scheduling.Require)
+	if err != nil {
+		return err
 	}
 	byTarget, err := tx.readKubernetesNodes(ctx, group)
 	if err != nil {

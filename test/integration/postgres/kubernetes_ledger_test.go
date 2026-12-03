@@ -13,6 +13,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -84,7 +86,7 @@ func TestConnectorLedger(t *testing.T) {
 		Target: target, Agent: agent, Namespace: "ledger-workload", Repository: "docker.io/traefik/whoami", Port: 80,
 		ImageDigest: lab.image, Policy: 1, Generation: 1, Enrollment: 2, DrainTimeout: 4 * time.Second,
 	}
-	if step, err := lab.probe(); err != nil || step != want {
+	if step, err := lab.probe(); err != nil || !reflect.DeepEqual(step, want) {
 		t.Fatalf("worker reading = %+v, %v; want %+v", step, err, want)
 	}
 	if _, err := lab.propose(0, work.ActionApplyRoute, []byte("route")); !errors.Is(err, errcode.WORK001) {
@@ -195,6 +197,35 @@ func TestConnectorLedger(t *testing.T) {
 		t.Fatalf("a replaced connector: worker %+v, %v; signer %v", replacement, proposed, signed)
 	}
 	require(t, lab.signable(0))
+
+	// The labels a placement requires come from the revision the API approved,
+	// in key order, to the worker and the signer alike. A require that is not
+	// an object of label values stops both.
+	scheduling := func(value string) {
+		lab.exec(`UPDATE codename.revisions SET immutable_spec = jsonb_set(immutable_spec, '{placements,0,scheduling}', $1::jsonb)
+WHERE id = $2`, value, ledgerRevision)
+	}
+	scheduling(`{"require":{"kubernetes.io/os":"linux","example.test/zone":"edge"}}`)
+	labels := []runtime.KubernetesNodeLabel{{Key: "example.test/zone", Value: "edge"}, {Key: "kubernetes.io/os", Value: "linux"}}
+	labelled, err := lab.probe()
+	var approved postgres.KubernetesStepEvidence
+	lab.sign(0, func(tx *postgres.SigningStepTx) error {
+		var err error
+		approved, err = tx.KubernetesEvidence(lab.ctx)
+		return err
+	})
+	if err != nil || !slices.Equal(labelled.RequiredNodeLabels, labels) || !slices.Equal(approved.RequiredNodeLabels, labels) {
+		t.Fatalf("required node labels: worker %+v, %v; signer %+v", labelled.RequiredNodeLabels, err, approved.RequiredNodeLabels)
+	}
+	for _, malformed := range []string{`{"require":"kubernetes.io/os=linux"}`, `{"require":{"kubernetes.io/os":1}}`, `{"require":null}`} {
+		scheduling(malformed)
+		_, proposed := lab.probe()
+		signed := lab.signable(0)
+		if !errors.Is(proposed, errcode.RUN001) || !errors.Is(signed, errcode.RUN001) {
+			t.Fatalf("scheduling %s: worker %v, signer %v", malformed, proposed, signed)
+		}
+	}
+	lab.exec(`UPDATE codename.revisions SET immutable_spec = immutable_spec #- '{placements,0,scheduling}' WHERE id = $1`, ledgerRevision)
 
 	history := func(before uint64, operation ports.ID) []postgres.ConnectorIntent {
 		var rows []postgres.ConnectorIntent

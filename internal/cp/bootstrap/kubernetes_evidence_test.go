@@ -602,6 +602,81 @@ func TestConnectorStageFollowsOwnCompletedWork(t *testing.T) {
 	}
 }
 
+// The signer takes the node labels a placement requires from the revision the
+// API approved and signs them into every revision stage. A proposal that drops
+// or alters one is not the input it signs.
+func TestConnectorSignsTheApprovedNodeLabels(t *testing.T) {
+	labels := []runtime.KubernetesNodeLabel{{Key: "example.test/zone", Value: "edge"}, {Key: "kubernetes.io/os", Value: "linux"}}
+	altered := slices.Clone(labels)
+	altered[0].Value = "core"
+	for name, approve := range map[string]func(*connectorLab){
+		"candidate": func(*connectorLab) {},
+		"shift": func(lab *connectorLab) {
+			lab.add(connectorWork{operation: work.ID(lab.step.Lease.Key.OperationID), stage: runtime.KubernetesPrepare,
+				revision: lab.step.Revision, phase: completed})
+		},
+		"restart": func(lab *connectorLab) {
+			lab.step.RestartOrdinal, lab.step.PreviousOrdinal = 2, 1
+			lab.shift(0x11, lab.step.Revision, work.ID{}, completed, "")
+			lab.add(connectorWork{operation: restartEvidenceID(0x12), stage: runtime.KubernetesRestart,
+				revision: lab.step.Revision, expected: lab.step.Revision, ordinal: 1, phase: completed})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lab := newConnectorLab(t)
+			lab.step.RequiredNodeLabels = labels
+			approve(lab)
+			_, approved, err := lab.history().approvedInput()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if signed := signedNodeLabels(t, approved); !slices.Equal(signed, labels) {
+				t.Fatalf("signed node labels = %+v, want %+v", signed, labels)
+			}
+			for kind, proposed := range map[string][]runtime.KubernetesNodeLabel{
+				"approved": labels, "none": nil, "one dropped": labels[1:], "altered": altered,
+			} {
+				if slices.Equal(lab.proposal(approved, proposed), approved) != (kind == "approved") {
+					t.Fatalf("the %s labels matched the signer's input: %t", kind, kind != "approved")
+				}
+			}
+		})
+	}
+}
+
+// signedNodeLabels reads the node labels a signed revision input carries.
+func signedNodeLabels(t *testing.T, raw []byte) []runtime.KubernetesNodeLabel {
+	t.Helper()
+	message, err := agentwire.DecodeEnvelopeInput(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var labels []runtime.KubernetesNodeLabel
+	for _, label := range message.GetEnsureRevision().GetSettings().GetRequiredNodeLabels() {
+		labels = append(labels, runtime.KubernetesNodeLabel{Key: label.GetKey(), Value: label.GetValue()})
+	}
+	return labels
+}
+
+// proposal is the worker's input for the stage of the approved one, made
+// with the given node labels.
+func (lab *connectorLab) proposal(approved []byte, labels []runtime.KubernetesNodeLabel) []byte {
+	lab.t.Helper()
+	revision, err := agentwire.ReadConnectorRevision(approved)
+	if err != nil {
+		lab.t.Fatal(err)
+	}
+	source := postgres.KubernetesStep{Project: lab.step.Project, Environment: lab.step.Environment, Service: lab.step.Service,
+		Revision: lab.step.Revision, Target: lab.step.Target, Agent: lab.step.Agent, Namespace: lab.step.Namespace,
+		Repository: lab.step.Repository, ImageDigest: lab.step.ImageDigest, Port: 8080, Generation: 1, RequiredNodeLabels: labels}
+	raw, _, err := prepareKubernetesInput(lab.installation, lab.step.Lease.Key, source, work.ActionEnsureRevision,
+		revision.Stage, revision.Expected, revision.Ordinal)
+	if err != nil {
+		lab.t.Fatal(err)
+	}
+	return raw
+}
+
 func TestConnectorRetirementNeedsOwnShift(t *testing.T) {
 	first, second := restartEvidenceID(0x70), restartEvidenceID(0x72)
 	operation := restartEvidenceID(0x20)
