@@ -156,11 +156,13 @@ message KubernetesInventory {
 }
 
 message KubernetesNode {
+  reserved 5;
+  reserved "allocatable";
+
   string name = 1;
   repeated InventoryValue labels = 2;
   bool ready = 3;
   repeated KubernetesNodeTaint taints = 4;
-  repeated InventoryValue allocatable = 5;
   bool unschedulable = 6;
 }
 

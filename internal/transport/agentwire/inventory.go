@@ -68,7 +68,7 @@ func InventoryObservation(h *Hello, at time.Time, nodes []runtime.KubernetesNode
 	}}
 	for _, node := range nodes {
 		row := &agent.KubernetesNode{Name: node.Name, Ready: node.Ready, Unschedulable: node.Unschedulable,
-			Labels: inventoryValues(node.Labels), Allocatable: inventoryValues(node.Allocatable)}
+			Labels: inventoryValues(node.Labels)}
 		for _, taint := range node.Taints {
 			row.Taints = append(row.Taints, &agent.KubernetesNodeTaint{Key: taint.Key, Effect: taint.Effect})
 		}
@@ -130,13 +130,12 @@ func parseInventoryNode(row *agent.KubernetesNode) (runtime.KubernetesNode, erro
 	if name, err := validate.DNSName(row.Name); err != nil || name != row.Name {
 		return runtime.KubernetesNode{}, ErrFrame
 	}
-	labels, ok := parseInventoryValues(row.Labels, inventoryMaxLabels)
-	resources, valid := parseInventoryValues(row.Allocatable, 128)
-	if !ok || !valid {
+	labels, ok := parseInventoryLabels(row.Labels)
+	if !ok {
 		return runtime.KubernetesNode{}, ErrFrame
 	}
 	node := runtime.KubernetesNode{Name: row.Name, Ready: row.Ready, Unschedulable: row.Unschedulable,
-		Labels: labels, Allocatable: resources, Taints: make([]runtime.KubernetesNodeTaint, 0, len(row.Taints))}
+		Labels: labels, Taints: make([]runtime.KubernetesNodeTaint, 0, len(row.Taints))}
 	for _, t := range row.Taints {
 		if t == nil || t.Key == "" || validate.Text(t.Key, 317) != nil ||
 			(t.Effect != "NoSchedule" && t.Effect != "NoExecute" && t.Effect != "PreferNoSchedule") {
@@ -147,10 +146,7 @@ func parseInventoryNode(row *agent.KubernetesNode) (runtime.KubernetesNode, erro
 	return node, nil
 }
 
-func parseInventoryValues(items []*agent.InventoryValue, limit int) (map[string]string, bool) {
-	if len(items) > limit {
-		return nil, false
-	}
+func parseInventoryLabels(items []*agent.InventoryValue) (map[string]string, bool) {
 	result := make(map[string]string, len(items))
 	for _, item := range items {
 		if item == nil || item.Key == "" || validate.Text(item.Key, 317) != nil || validate.Text(item.Value, 128) != nil {

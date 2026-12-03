@@ -16,7 +16,7 @@ type KubernetesInventoryReader interface {
 
 type KubernetesNode struct {
 	Name                 string
-	Labels, Allocatable  map[string]string
+	Labels               map[string]string
 	Ready, Unschedulable bool
 	Taints               []KubernetesNodeTaint
 }

@@ -45,7 +45,7 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 	observed := time.Now().UTC().Add(-time.Second).Truncate(time.Microsecond)
 	report := agentwire.InventoryObservation(hello, observed, []runtime.KubernetesNode{
 		{Name: "unlabeled", Ready: true},
-		{Name: "labelled", Ready: true, Labels: map[string]string{"zone": "east"}, Allocatable: map[string]string{"cpu": "4"}},
+		{Name: "labelled", Ready: true, Labels: map[string]string{"zone": "east"}},
 	})
 	report.Sequence, report.ObservedGeneration = 7, 7
 	report.ReportProof = &agentv1.ReportProof{SessionId: newFixtureID(t).String(), AgentId: hello.AgentId,
@@ -94,11 +94,12 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 
 	var savedGeneration int64
 	var savedTime time.Time
-	var capacity string
-	require(t, f.admin.QueryRow(f.ctx, `SELECT generation,observed_at,nodes->0->'Allocatable'->>'cpu'
-		FROM codename.kubernetes_node_inventory WHERE org_id=$1`, org).Scan(&savedGeneration, &savedTime, &capacity))
-	if savedGeneration != 7 || !savedTime.Equal(observed) || capacity != "4" {
-		t.Fatalf("stored inventory generation=%d observed_at=%v cpu=%s", savedGeneration, savedTime, capacity)
+	var zone string
+	var hasCapacity bool
+	require(t, f.admin.QueryRow(f.ctx, `SELECT generation,observed_at,nodes->0->'Labels'->>'zone', nodes->0 ? 'Allocatable'
+		FROM codename.kubernetes_node_inventory WHERE org_id=$1`, org).Scan(&savedGeneration, &savedTime, &zone, &hasCapacity))
+	if savedGeneration != 7 || !savedTime.Equal(observed) || zone != "east" || hasCapacity {
+		t.Fatalf("stored inventory generation=%d observed_at=%v zone=%s allocatable=%v", savedGeneration, savedTime, zone, hasCapacity)
 	}
 	var result server.PlacementExplanation
 	f.call(t, false, "POST", path, f.human, input, 200, &result)
