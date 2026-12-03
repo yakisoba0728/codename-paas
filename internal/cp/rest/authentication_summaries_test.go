@@ -28,20 +28,27 @@ func (s *summaryAuditSink) AppendAuthenticationSummaries(_ context.Context, entr
 	return s.err
 }
 
+func flushAuthenticationSummaries(t *testing.T, summaries *authenticationSummaries, at time.Time, drain bool) {
+	t.Helper()
+	if err := summaries.flush(t.Context(), at, drain); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAuthenticationSummaryWindows(t *testing.T) {
 	start := time.Unix(10000, 0)
 	key := authenticationSummaryKey{listener: "management", reason: "missing"}
 	store := &summaryAuditSink{}
 	summaries := newAuthenticationSummaries(store)
 	summaries.add(start, ports.RequestID{1}, key, netip.Addr{})
-	summaries.flush(t.Context(), start.Add(30*time.Second), false)
+	flushAuthenticationSummaries(t, summaries, start.Add(30*time.Second), false)
 	if len(store.batches) != 0 {
 		t.Fatal("summary flushed before its window ended")
 	}
 	summaries.add(start.Add(30*time.Second), ports.RequestID{2}, key, netip.Addr{})
 	summaries.add(start.Add(time.Minute), ports.RequestID{3}, key, netip.Addr{})
-	summaries.flush(t.Context(), start.Add(time.Minute), false)
-	summaries.flush(t.Context(), start.Add(time.Minute), true)
+	flushAuthenticationSummaries(t, summaries, start.Add(time.Minute), false)
+	flushAuthenticationSummaries(t, summaries, start.Add(time.Minute), true)
 	if len(store.batches) != 2 || len(store.batches[0]) != 1 || len(store.batches[1]) != 1 {
 		t.Fatalf("unexpected summary batches: %+v", store.batches)
 	}
@@ -71,12 +78,12 @@ func TestRevokedAuthenticationSummaryWindows(t *testing.T) {
 		record(start.Add(4*time.Minute), ports.RequestID{2})
 		key.reason = "inactive"
 		record(start.Add(5*time.Minute), ports.RequestID{3})
-		summaries.flush(t.Context(), start.Add(6*time.Minute), false)
+		flushAuthenticationSummaries(t, summaries, start.Add(6*time.Minute), false)
 		if len(store.batches) != 1 {
 			t.Fatal("summary flushed before its window ended")
 		}
 		record(start.Add(10*time.Minute), ports.RequestID{4})
-		summaries.flush(t.Context(), start.Add(10*time.Minute), true)
+		flushAuthenticationSummaries(t, summaries, start.Add(10*time.Minute), true)
 		if len(store.batches) != 3 || len(store.batches[2]) != 1 {
 			t.Fatalf("unexpected summary batches: %+v", store.batches)
 		}
@@ -124,7 +131,7 @@ func TestAuthenticationSummaryConcurrentSources(t *testing.T) {
 	}
 	// A different reason is written in the same batch.
 	summaries.add(start, ports.RequestID{2}, authenticationSummaryKey{listener: "management", reason: "expired"}, first)
-	summaries.flush(t.Context(), start.Add(time.Minute), false)
+	flushAuthenticationSummaries(t, summaries, start.Add(time.Minute), false)
 	if len(store.batches) != 1 || len(store.batches[0]) != 2 {
 		t.Fatalf("unexpected summary batches: %+v", store.batches)
 	}
@@ -156,7 +163,9 @@ func TestAuthenticationSummaryLossCounter(t *testing.T) {
 	}
 	store.err = errors.New("audit unavailable")
 	summaries.add(start, ports.RequestID{2}, authenticationSummaryKey{listener: "management", reason: "missing"}, netip.Addr{})
-	summaries.flush(t.Context(), start.Add(time.Minute), false)
+	if err := summaries.flush(t.Context(), start.Add(time.Minute), false); !errors.Is(err, store.err) {
+		t.Fatalf("flush error: %v", err)
+	}
 	if got := summaries.reported; got != anonymousAuditReserve+1 {
 		t.Fatalf("lost events reported: %d", got)
 	}
