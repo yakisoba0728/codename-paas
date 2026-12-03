@@ -13,6 +13,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
 type routeExecutionInput struct {
@@ -60,7 +61,7 @@ func (s EdgeConfiguration) manualRouteExecution(ctx context.Context, db *tenantT
 		return nil, nil
 	}
 	row := state.subject
-	binding := ports.RouteWorkInput{Route: target, Host: row.Host, Group: row.SelectedGroupID.Bytes, Profile: "edge"}
+	binding := runtime.RouteWorkInput{Route: target, Host: row.Host, Group: row.SelectedGroupID.Bytes, Profile: "edge"}
 	if action == "planRouteDelete" {
 		if row.ExposureMode != "edge" || row.DnsMode != "manual" {
 			return nil, nil
@@ -87,7 +88,7 @@ func (s EdgeConfiguration) manualRouteExecution(ctx context.Context, db *tenantT
 	return &routeExecutionInput{Generation: work.Generation(row.Generation + 1), CanonicalInput: payload}, nil
 }
 
-func routeExecutionBackends(ctx context.Context, db *tenantTx, input routeChangeInput, state routePlanState) ([]ports.RouteWorkBackend, error) {
+func routeExecutionBackends(ctx context.Context, db *tenantTx, input routeChangeInput, state routePlanState) ([]runtime.RouteWorkBackend, error) {
 	rows, err := db.queries.ReadRouteExecutionBackends(ctx, sqlgen.ReadRouteExecutionBackendsParams{
 		OrgID: db.org(), GroupID: postgresID(input.Spec.Routing.GroupRefs[0]), ServiceID: state.service, PortName: input.Spec.Port,
 	})
@@ -97,13 +98,13 @@ func routeExecutionBackends(ctx context.Context, db *tenantTx, input routeChange
 	if len(rows) > 32 {
 		return nil, errcode.ROUTE002
 	}
-	backends := make([]ports.RouteWorkBackend, 0, len(rows))
+	backends := make([]runtime.RouteWorkBackend, 0, len(rows))
 	for _, row := range rows {
 		addr, err := netip.ParseAddr(row.Address)
 		if err != nil || !validate.PrivateBackendIP(addr) || row.Port < 1 || row.Port > 65535 {
 			return nil, errcode.ROUTE002
 		}
-		backends = append(backends, ports.RouteWorkBackend{
+		backends = append(backends, runtime.RouteWorkBackend{
 			Server: row.ID.Bytes, Address: netip.AddrPortFrom(addr, uint16(row.Port)),
 		})
 	}

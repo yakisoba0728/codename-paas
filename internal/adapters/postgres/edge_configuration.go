@@ -17,12 +17,13 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
 type EdgeConfiguration struct {
 	Plans     *PlanStore
 	RouteTXT  ports.VerifyRouteTXT
-	RouteWork ports.RouteWorkEncoder
+	RouteWork runtime.RouteWorkEncoder
 }
 
 type configurationReview struct {

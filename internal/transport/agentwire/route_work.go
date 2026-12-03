@@ -3,11 +3,11 @@ package agentwire
 import (
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/errcode"
-	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
-func EncodeRouteWork(input ports.RouteWorkInput) ([]byte, error) {
+func EncodeRouteWork(input runtime.RouteWorkInput) ([]byte, error) {
 	profile := map[string]agentv1.RouteProfile{
 		"edge": agentv1.RouteProfile_ROUTE_PROFILE_EDGE, "tunnel": agentv1.RouteProfile_ROUTE_PROFILE_TUNNEL,
 	}[input.Profile]
