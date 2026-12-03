@@ -128,6 +128,15 @@ func TestR2ProductProcesses(t *testing.T) {
 
 func buildR2(t *testing.T) string {
 	t.Helper()
+	root := buildR2Binaries(t, "../../../cmd/codename-server", "../../../cmd/codename-agent")
+	probe := exec.CommandContext(t.Context(), "go", "test", "-c", "-o", filepath.Join(root, "signer-probe.test"), "../../../internal/transport/cpipc")
+	probe.Env = append(os.Environ(), "CGO_ENABLED=0")
+	runR2Build(t, probe)
+	return root
+}
+
+func buildR2Binaries(t *testing.T, packages ...string) string {
+	t.Helper()
 	root := must(os.MkdirTemp("", "cn-r2i-product-"))
 	t.Cleanup(func() { check(t, os.RemoveAll(root)) })
 	check(t, os.Chmod(root, 0o755))
@@ -138,12 +147,9 @@ func buildR2(t *testing.T) string {
 			module + "internal/cp/gateway", module + "internal/cp/signer", module + "internal/cp/worker", module + "internal/transport/cpipc"}
 		buildArgs = append(buildArgs, "-cover", "-covermode=atomic", "-coverpkg="+strings.Join(covered, ","))
 	}
-	build := exec.CommandContext(t.Context(), "go", append(buildArgs, "../../../cmd/codename-server", "../../../cmd/codename-agent")...)
+	build := exec.CommandContext(t.Context(), "go", append(buildArgs, packages...)...)
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	runR2Build(t, build)
-	probe := exec.CommandContext(t.Context(), "go", "test", "-c", "-o", filepath.Join(root, "signer-probe.test"), "../../../internal/transport/cpipc")
-	probe.Env = append(os.Environ(), "CGO_ENABLED=0")
-	runR2Build(t, probe)
 	return root
 }
 
