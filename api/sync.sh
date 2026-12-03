@@ -14,10 +14,7 @@ cd "$(dirname "$0")/.."
 fixtures=test/contract/testdata
 vectors=verification/agent-preimages.json
 if [ "$mode" = check ]; then
-    cmp "$source/openapi.yaml" api/openapi/openapi.yaml
-    diff -r "$source/proto" api/proto
-    cmp "$source/$vectors" "$fixtures/agent-preimages.json"
-    exit
+    exec ./api/blueprint-pins check "$source"
 fi
 
 stage=$(mktemp -d)
@@ -50,5 +47,6 @@ if ! diff -qr "$stage/proto" api/proto >/dev/null 2>&1; then
     rm -rf api/proto
     mv "$stage/proto" api/proto
 fi
+./api/blueprint-pins write
 ./api/generate.sh
-./test/contract/check.sh "$source"
+BLUEPRINT_SOURCE=auto ./test/contract/check.sh "$source"

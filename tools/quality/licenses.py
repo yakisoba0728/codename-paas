@@ -11,10 +11,24 @@ import sys
 MODULE = "github.com/codename-dev/codename"
 ALLOWED = {"Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT"}
 STD_LIB = {"stdlib", "go.stdlib"}
+ROOT_LICENSE_FILES = {"github.com/aws/aws-sdk-go-v2": "LICENSE.txt"}
 
 
 # Syft treats the OpenAPI License type as a license document and hashes the YAML notice, whose MIT and Apache-2.0 terms are both allowed.
 REVIEWED_FILES = {
+    # The pinned AWS modules carry copyright notices and a repository license scan workflow.
+    (
+        "github.com/aws/aws-sdk-go-v2", "v1.49.0", "NOTICE.txt",
+        "sha256:a6e830174d62dafad3a718384772ea1f4c0e27989f050932dc442a5e3ddad080",
+    ): "Apache-2.0",
+    (
+        "github.com/aws/aws-sdk-go-v2", "v1.49.0", ".github/workflows/license-check.yml",
+        "sha256:f19d6aac3a063b4ea43196472248ff68e277b7c2a9e0a193799134677d496cda",
+    ): "Apache-2.0",
+    (
+        "github.com/aws/smithy-go", "v1.28.11", "NOTICE",
+        "sha256:d4290ed64c2edd0fce1d84e3f9dfb2881240fe534def76b8cd29ed6af683e287",
+    ): "Apache-2.0",
     (
         "github.com/getkin/kin-openapi", "v0.153.0", "openapi3/license.go",
         "sha256:f03c4ca07f75350cd046bb70344cf31e9ebff3e22bda9be4be92fcd6491715f8",
@@ -102,8 +116,9 @@ def reviewed_file(item, entry):
         return False
     relative = urls[0][len(base):]
     expected = REVIEWED_FILES.get((name, version, relative, entry["value"]))
+    licensed_file = base + ROOT_LICENSE_FILES.get(name, "LICENSE")
     return expected is not None and any(
-        other.get("spdxExpression") == expected and base + "LICENSE" in other.get("urls", [])
+        other.get("spdxExpression") == expected and licensed_file in other.get("urls", [])
         for other in item["licenses"]
     )
 

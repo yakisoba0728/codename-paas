@@ -1,0 +1,119 @@
+name: Set up Go for CI
+description: Install the pinned Go toolchain and restore module, build and analyzer caches.
+
+inputs:
+  cache-slot:
+    description: Build configuration used to select cached Go objects.
+    default: round
+  restore-cache:
+    description: Restore the Go module, build and analyzer caches.
+    default: 'true'
+  restore-build-cache:
+    description: Restore compiled Go objects and the legacy combined cache.
+    default: 'true'
+
+outputs:
+  modules:
+    description: Go module cache path.
+    value: ${{ steps.paths.outputs.modules }}
+  modules-key:
+    description: Go module cache key.
+    value: ${{ steps.paths.outputs.modules-key }}
+  build:
+    description: Go build cache path.
+    value: ${{ steps.paths.outputs.build }}
+  build-key:
+    description: Go build cache key.
+    value: ${{ steps.paths.outputs.build-key }}
+  lint:
+    description: Golangci-lint cache path.
+    value: ${{ steps.paths.outputs.lint }}
+  static:
+    description: Staticcheck cache path.
+    value: ${{ steps.paths.outputs.static }}
+  lint-key:
+    description: Analyzer cache key.
+    value: ${{ steps.paths.outputs.lint-key }}
+
+runs:
+  using: composite
+  steps:
+    - id: go
+      shell: bash
+      run: |
+        version=$(scripts/ci/go-toolchain)
+        printf 'version=%s\n' "${version#go}" >> "$GITHUB_OUTPUT"
+        if [[ $(go env GOVERSION 2>/dev/null || true) == "$version" ]]; then
+          printf 'ready=true\n' >> "$GITHUB_OUTPUT"
+        fi
+    - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+      if: steps.go.outputs.ready != 'true'
+      with:
+        go-version: ${{ steps.go.outputs.version }}
+        cache: false
+    - id: paths
+      shell: bash
+      env:
+        LOCKS: ${{ hashFiles('tools/versions.lock', 'go.sum') }}
+        ANALYZERS: ${{ hashFiles('tools/versions.lock', '.golangci.yml', 'go.sum') }}
+        SLOT: ${{ inputs.cache-slot }}
+      run: |
+        version=$(go env GOVERSION)
+        image=${ImageOS:-local}
+        compiler=$(printf '%s\n' "$(go env CC CGO_ENABLED)" "$(cc -dumpfullversion 2>/dev/null || true)" | sha256sum)
+        compiler=${compiler%% *}
+        modules="codename-mod-v1-$RUNNER_OS-$RUNNER_ARCH-$version-"
+        build="codename-build-v1-$RUNNER_OS-$RUNNER_ARCH-$image-$version-$compiler-$LOCKS-"
+        lint="codename-lint-v2-$RUNNER_OS-$RUNNER_ARCH-$version-$ANALYZERS-"
+        lint_cache="${GOLANGCI_LINT_CACHE:-$HOME/.cache/golangci-lint}"
+        static_cache="${STATICCHECK_CACHE:-$HOME/.cache/staticcheck}"
+        {
+          printf 'modules=%s\n' "$(go env GOMODCACHE)"
+          printf 'build=%s\n' "$(go env GOCACHE)"
+          printf 'lint=%s\nstatic=%s\n' "$lint_cache" "$static_cache"
+          printf 'modules-key=%s%s\nmodules-prefix=%s\n' "$modules" "$LOCKS" "$modules"
+          printf 'build-key=%s%s-%s\nbuild-prefix=%s\n' "$build" "$SLOT" "$GITHUB_SHA" "$build"
+          printf 'lint-key=%s%s\nlint-prefix=%s\n' "$lint" "$GITHUB_SHA" "$lint"
+          printf 'setup-go-prefix=setup-go-%s-%s-%s-go-%s-\n' "$RUNNER_OS" "${RUNNER_ARCH,,}" "$image" "${version#go}"
+          printf 'legacy-prefix=codename-go-v1-%s-%s-%s-%s-\n' "$RUNNER_OS" "$RUNNER_ARCH" "$image" "${version#go}"
+        } >> "$GITHUB_OUTPUT"
+        printf 'GOLANGCI_LINT_CACHE=%s\nSTATICCHECK_CACHE=%s\n' "$lint_cache" "$static_cache" >> "$GITHUB_ENV"
+        cache_root=/opt/codename-ci/cache
+        if [[ $(go env GOMODCACHE) == "$cache_root/modules" && $(go env GOCACHE) == "$cache_root/build" &&
+              $lint_cache == "$cache_root/golangci" && $static_cache == "$cache_root/staticcheck" &&
+              -s $cache_root/inputs.sha256 ]] && sha256sum --check --status "$cache_root/inputs.sha256"; then
+          printf 'prepared=true\n' >> "$GITHUB_OUTPUT"
+        fi
+    - id: modules
+      if: inputs.restore-cache == 'true' && steps.paths.outputs.prepared != 'true'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ steps.paths.outputs.modules }}
+        key: ${{ steps.paths.outputs.modules-key }}
+        restore-keys: ${{ steps.paths.outputs.modules-prefix }}
+    - id: objects
+      if: inputs.restore-cache == 'true' && inputs.restore-build-cache == 'true' && steps.paths.outputs.prepared != 'true'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ steps.paths.outputs.build }}
+        key: ${{ steps.paths.outputs.build-key }}
+        restore-keys: ${{ steps.paths.outputs.build-prefix }}
+    - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      if: inputs.restore-cache == 'true' && inputs.restore-build-cache == 'true' && steps.paths.outputs.prepared != 'true' && steps.modules.outputs.cache-matched-key == '' && steps.objects.outputs.cache-matched-key == ''
+      with:
+        path: |
+          ${{ steps.paths.outputs.modules }}
+          ${{ steps.paths.outputs.build }}
+        key: ${{ steps.paths.outputs.legacy-prefix }}${{ hashFiles('go.sum') }}-${{ github.sha }}-${{ inputs.cache-slot }}
+        restore-keys: |
+          ${{ steps.paths.outputs.legacy-prefix }}${{ hashFiles('go.sum') }}-
+          ${{ steps.paths.outputs.setup-go-prefix }}${{ hashFiles('go.sum') }}
+    - id: lint
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      if: inputs.restore-cache == 'true' && steps.paths.outputs.prepared != 'true' && (inputs.cache-slot == 'lint' || inputs.cache-slot == 'round')
+      with:
+        path: |
+          ${{ steps.paths.outputs.lint }}
+          ${{ steps.paths.outputs.static }}
+        key: ${{ steps.paths.outputs.lint-key }}
+        restore-keys: ${{ steps.paths.outputs.lint-prefix }}
