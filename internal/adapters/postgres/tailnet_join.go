@@ -76,7 +76,7 @@ func (s *IdentityStore) AdmitTailnetJoin(ctx context.Context, scope ports.Tenant
 		switch {
 		case row.ClaimedAt.Valid || row.AdmissionID.Valid:
 			return errcode.PLAN002
-		case !row.ExpiresAt.Valid:
+		case row.Phase != sqlgen.OperationPhaseSucceeded || !row.ExpiresAt.Valid:
 			return errcode.RES002
 		case !row.ExpiresAt.Time.After(time.Now()):
 			return errcode.PLAN002
@@ -141,8 +141,21 @@ type TailnetWork struct {
 	Payload         ports.StorageCiphertext
 }
 
-func (store *Store) TailnetWorkStep(ctx context.Context, key ports.StepKey) (TunnelWorkNotice, error) {
-	var notice TunnelWorkNotice
+const tailnetAttemptWindow = 11 * time.Minute
+
+type TailnetWorkNotice struct {
+	Digest          ports.Digest
+	Found, Complete bool
+	RetryAfter      time.Duration
+}
+
+type TailnetRetry time.Duration
+
+func (TailnetRetry) Error() string                   { return errcode.PROVIDER002.Error() }
+func (retry TailnetRetry) RetryAfter() time.Duration { return time.Duration(retry) }
+
+func (store *Store) TailnetWorkStep(ctx context.Context, key ports.StepKey) (TailnetWorkNotice, error) {
+	var notice TailnetWorkNotice
 	err := store.inWorkerTx(ctx, key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
 		row, err := q.LoadTailnetWork(ctx, loadTailnetWorkParams(key))
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -151,8 +164,17 @@ func (store *Store) TailnetWorkStep(ctx context.Context, key ports.StepKey) (Tun
 		if err != nil {
 			return databaseError("could not identify approved tailnet work", err)
 		}
+		if key.Step != 1 {
+			return errcode.WORK003
+		}
 		notice.Found = true
-		notice.Complete = row.FinishedAt.Valid || row.Phase == sqlgen.OperationPhaseHeld
+		notice.Complete = row.FinishedAt.Valid
+		if row.Phase == sqlgen.OperationPhaseHeld {
+			notice.Complete, notice.RetryAfter, err = store.resumeTailnetWork(ctx, q, key, row)
+			if err != nil {
+				return err
+			}
+		}
 		hash := sha256.New()
 		_, _ = hash.Write([]byte("codename/provider-tailnet-work/v1"))
 		_, _ = hash.Write(row.OPlanDigest)
@@ -163,6 +185,30 @@ func (store *Store) TailnetWorkStep(ctx context.Context, key ports.StepKey) (Tun
 	return notice, err
 }
 
+func tailnetAttemptWait(row sqlgen.LoadTailnetWorkRow) time.Duration {
+	if row.Recorded || !row.AttemptStartedAt.Valid {
+		return 0
+	}
+	return max(row.AttemptStartedAt.Time.Add(tailnetAttemptWindow).Sub(row.DatabaseNow.Time), 0)
+}
+
+func (store *Store) resumeTailnetWork(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, row sqlgen.LoadTailnetWorkRow) (bool, time.Duration, error) {
+	if row.Reason.String != "result-unknown" || !row.AttemptStartedAt.Valid {
+		return true, 0, nil
+	}
+	if wait := tailnetAttemptWait(row); wait > 0 {
+		return false, wait, nil
+	}
+	if _, err := store.lockOperation(ctx, q, key); err != nil {
+		return false, 0, err
+	}
+	count, err := q.ResumeTailnetProviderWork(ctx, sqlgen.ResumeTailnetProviderWorkParams{
+		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(work.ID(key.OperationID)),
+		TrustGeneration: signedStepGeneration(uint64(key.TrustGeneration)), InstallationID: postgresID(store.installation),
+	})
+	return count == 0, 0, databaseError("could not resume expired tailnet provider attempt", err)
+}
+
 func loadTailnetWorkParams(key ports.StepKey) sqlgen.LoadTailnetWorkParams {
 	return sqlgen.LoadTailnetWorkParams{OrgID: postgresID(key.OrganizationID), OperationID: postgresID(work.ID(key.OperationID))}
 }
@@ -170,6 +216,7 @@ func loadTailnetWorkParams(key ports.StepKey) sqlgen.LoadTailnetWorkParams {
 func (store *Store) BeginTailnetWork(ctx context.Context, lease ports.LeaseFence) (TailnetWork, bool, error) {
 	var result TailnetWork
 	var ready bool
+	var retry time.Duration
 	key := lease.Key
 	err := store.inWorkerTx(ctx, key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
 		step, err := store.lockStep(ctx, q, key)
@@ -186,17 +233,23 @@ func (store *Store) BeginTailnetWork(ctx context.Context, lease ports.LeaseFence
 		if !row.Authorized {
 			return settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "policy-changed")
 		}
-		if err := q.BindIdentitySubject(ctx, row.PrincipalUserID); err != nil {
-			return databaseError("could not bind tailnet work principal", err)
-		}
-		active, err := q.NotificationTestPrincipalActive(ctx, sqlgen.NotificationTestPrincipalActiveParams{
-			ID: row.PrincipalUserID, OrgID: postgresID(key.OrganizationID),
-		})
+		active, err := tailnetWorkPrincipal(ctx, q, key, row)
 		if err != nil {
-			return databaseError("could not verify tailnet work principal", err)
+			return err
 		}
 		if !active {
 			return settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "principal-revoked")
+		}
+		retry = tailnetAttemptWait(row)
+		if retry > 0 {
+			return store.completeLocalStep(ctx, q, lease, ports.StepReceipt{
+				WorkDigest: lease.WorkDigest, Result: runtime.Receipt{Outcome: runtime.OutcomeUnknown},
+			})
+		}
+		if !row.Recorded {
+			if err := markProviderAttempt(ctx, q, key); err != nil {
+				return err
+			}
 		}
 		result = TailnetWork{Server: row.ServerID.Bytes, Account: row.AccountID.Bytes, Tailnet: row.ProviderAccountID,
 			Credential: ports.SecretVersionRef{SecretID: row.SecretID.Bytes, VersionID: row.CredentialVersionID.Bytes, Purpose: "provider-tailscale"},
@@ -204,7 +257,39 @@ func (store *Store) BeginTailnetWork(ctx context.Context, lease ports.LeaseFence
 		ready = true
 		return nil
 	})
+	if err == nil && retry > 0 {
+		err = TailnetRetry(retry)
+	}
 	return result, ready, err
+}
+
+func tailnetWorkPrincipal(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, row sqlgen.LoadTailnetWorkRow) (bool, error) {
+	if err := q.BindIdentitySubject(ctx, row.PrincipalUserID); err != nil {
+		return false, databaseError("could not bind tailnet work principal", err)
+	}
+	active, err := q.NotificationTestPrincipalActive(ctx, sqlgen.NotificationTestPrincipalActiveParams{
+		ID: row.PrincipalUserID, OrgID: postgresID(key.OrganizationID),
+	})
+	return active, databaseError("could not verify tailnet work principal", err)
+}
+
+func markProviderAttempt(ctx context.Context, q *sqlgen.Queries, key ports.StepKey) error {
+	params := stepParams(key)
+	_, err := q.BeginProviderAttempt(ctx, sqlgen.BeginProviderAttemptParams(params))
+	return databaseError("could not mark fenced provider attempt", err)
+}
+
+func (store *Store) ClearTailnetAttempt(ctx context.Context, lease ports.LeaseFence) error {
+	return store.inWorkerTx(ctx, lease.Key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		step, err := store.lockStep(ctx, q, lease.Key)
+		if err != nil {
+			return err
+		}
+		if !sameLease(step, lease) {
+			return ErrFenceLost
+		}
+		return requireWrite(q.ClearProviderAttempt(ctx, sqlgen.ClearProviderAttemptParams(stepParams(lease.Key))))
+	})
 }
 
 func (store *Store) CompleteTailnetWork(ctx context.Context, lease ports.LeaseFence, outcome runtime.Outcome) error {

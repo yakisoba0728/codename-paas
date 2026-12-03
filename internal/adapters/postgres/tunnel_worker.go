@@ -47,6 +47,9 @@ func (store *Store) TunnelWorkStep(ctx context.Context, key ports.StepKey) (Tunn
 		if err != nil {
 			return databaseError("could not find approved tunnel work", err)
 		}
+		if key.Step != 1 {
+			return errcode.WORK003
+		}
 		notice = TunnelWorkNotice{Action: model.Action(row.Action), Found: true,
 			Complete:          row.FinishedAt.Valid || row.OperationPhase == sqlgen.OperationPhaseHeld,
 			ReconcileComplete: row.OperationPhase == sqlgen.OperationPhaseSucceeded,
@@ -78,13 +81,17 @@ func (store *Store) BeginTunnelWork(ctx context.Context, lease ports.LeaseFence)
 		if err != nil {
 			return err
 		}
+		attempt, err := q.ReadProviderAttempt(ctx, sqlgen.ReadProviderAttemptParams(stepParams(key)))
+		if err != nil {
+			return databaseError("could not read fenced provider attempt", err)
+		}
 		switch {
 		case !active:
 			return settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "principal-revoked")
 		case !row.PolicyCurrent || !row.AccountCurrent || row.CurrentGeneration != row.WTunnelGeneration ||
 			(row.Action == "planTunnelDelete" && row.HasRoutes):
 			return settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "policy-changed")
-		case row.Action == "planTunnelConnect" && !row.RemoteID.Valid && lease.Attempt != 1:
+		case row.Action == "planTunnelConnect" && !row.RemoteID.Valid && attempt.Valid:
 			// A POST may have succeeded before the owned remote ID was persisted.
 			// A matching name is not sufficient evidence to adopt it.
 			return settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "result-unknown")
@@ -92,6 +99,9 @@ func (store *Store) BeginTunnelWork(ctx context.Context, lease ports.LeaseFence)
 		if err := requireWrite(q.StartTunnelWork(ctx, sqlgen.StartTunnelWorkParams{
 			OrgID: postgresID(key.OrganizationID), ID: row.TunnelID, Generation: row.WTunnelGeneration, Phase: tunnelStartingPhase(row.Action),
 		})); err != nil {
+			return err
+		}
+		if err := markProviderAttempt(ctx, q, key); err != nil {
 			return err
 		}
 		output, err = tunnelWorkValue(key, row)

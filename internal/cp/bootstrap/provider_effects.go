@@ -59,8 +59,8 @@ func (m IssuedMaterial) Tailnet(client *tailscale.Client, node ports.ID, tags po
 		if err != nil || approved.Recorded {
 			return err
 		}
-		// A previous attempt may have minted a key that the provider cannot return again.
-		if step.Fence.Attempt != 1 {
+		// A retry must have a fresh attempt committed after the earlier key expired.
+		if step.Fence.Attempt != 1 && approved.ProviderAttempt != step.Fence.Attempt {
 			return cpipc.UnconfirmedAcceptance{}
 		}
 		ref := ports.EnrollmentRef{OperationID: step.Key.OperationID, NodeID: node}

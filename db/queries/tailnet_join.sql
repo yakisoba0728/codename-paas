@@ -34,7 +34,7 @@ WITH claim AS (
       AND i.id=sqlc.arg(installation_id) AND m.claimed_at IS NULL AND m.expires_at>clock_timestamp() AND ad.expires_at>clock_timestamp()
       AND i.trust_generation=o.trust_generation AND z.policy_generation=o.policy_generation AND NOT i.restore_locked
       AND NOT i.upgrade_failed_locked AND NOT i.issuance_locked AND a.active AND s.decommissioned_at IS NULL AND s.network_provider='tailscale'
-      AND o.actor_id=ad.actor_id AND o.cancel_requested_at IS NULL AND o.phase NOT IN ('Held','Cancelling','Cancelled','Failed','PartiallyApplied')
+      AND o.actor_id=ad.actor_id AND o.cancel_requested_at IS NULL AND o.phase='Succeeded'
       AND member.role='admin' AND member.revoked_at IS NULL
     FOR UPDATE OF m
 ), taken AS (
@@ -60,7 +60,8 @@ WHERE o.org_id=sqlc.arg(org_id) AND o.id=sqlc.arg(operation_id) AND o.action='pl
     AND o.scope_kind='organization' AND s.network_provider='tailscale' AND s.generation=1;
 
 -- name: LoadTailnetWork :one
-SELECT o.plan_digest::bytea,o.finished_at,o.phase,w.server_id,w.account_id,w.material,a.provider_account_id,
+SELECT o.plan_digest::bytea,o.finished_at,o.phase,o.reason,w.server_id,w.account_id,w.material,a.provider_account_id,
+    clock_timestamp()::timestamptz AS database_now,step.provider_attempt_started_at AS attempt_started_at,(issued.operation_id IS NOT NULL)::boolean AS recorded,
     a.credential_version_id,v.secret_id,d.key_id,d.ciphertext,auth.principal_user_id,
     (o.policy_generation=z.policy_generation AND NOT i.issuance_locked AND auth.principal_user_id=o.actor_id
         AND a.active AND a.generation=w.account_generation AND s.generation=w.server_generation
@@ -76,6 +77,8 @@ JOIN installations i ON i.id=z.installation_id
 JOIN provider_accounts a ON (a.org_id,a.id)=(w.org_id,w.account_id)
 JOIN servers s ON (s.org_id,s.id)=(w.org_id,w.server_id)
 LEFT JOIN operation_authorizations auth ON (auth.org_id,auth.operation_id)=(o.org_id,o.id)
+LEFT JOIN operation_steps step ON (step.org_id,step.operation_id)=(o.org_id,o.id) AND step.step_no=1
+LEFT JOIN tailnet_join_material issued ON (issued.org_id,issued.operation_id)=(o.org_id,o.id)
 LEFT JOIN secret_versions v ON (v.org_id,v.id)=(a.org_id,a.credential_version_id) AND v.revoked_at IS NULL
 LEFT JOIN secret_refs r ON (r.org_id,r.id)=(v.org_id,v.secret_id) AND r.archived_at IS NULL AND NOT r.needs_review
 LEFT JOIN secret_payloads d ON (d.org_id,d.version_id,d.purpose)=(v.org_id,v.id,v.purpose)

@@ -137,12 +137,14 @@ func serveCall(parent context.Context, conn *net.UnixConn, handlers map[string]h
 	if err != nil {
 		return
 	}
+	defer clear(in.Body)
 	h, allowed := handlers[in.Method]
 	if !allowed {
 		_ = writeFrame(conn, reply{Status: "denied"})
 		return
 	}
 	out, err := h(ctx, in.Body)
+	defer clear(out)
 	switch {
 	case errors.Is(err, ErrDenied):
 		_ = writeFrame(conn, reply{Status: "denied"})
@@ -182,13 +184,16 @@ func decode[T any](data []byte) (T, error) {
 
 func writeFrame(w io.Writer, frame any) error {
 	encoded, err := json.Marshal(frame)
+	defer clear(encoded)
 	size := len(encoded)
 	if err != nil || size == 0 || size > maxBody {
 		return ErrDenied
 	}
-	buf := make([]byte, 4, 4+size)
-	binary.BigEndian.PutUint32(buf, uint32(size))
-	n, err := w.Write(append(buf, encoded...))
+	buf := make([]byte, 4+size)
+	defer clear(buf)
+	binary.BigEndian.PutUint32(buf[:4], uint32(size))
+	copy(buf[4:], encoded)
+	n, err := w.Write(buf)
 	if err == nil && n != 4+size {
 		return io.ErrShortWrite
 	}
@@ -206,6 +211,7 @@ func readFrame[T any](r io.Reader) (T, error) {
 		return zero, ErrDenied
 	}
 	body := make([]byte, size)
+	defer clear(body)
 	if _, err := io.ReadFull(r, body); err != nil {
 		return zero, err
 	}
@@ -215,6 +221,7 @@ func readFrame[T any](r io.Reader) (T, error) {
 func call[I, O any](parent context.Context, endpoint Endpoint, method string, input I) (O, error) {
 	var zero O
 	body, err := json.Marshal(input)
+	defer clear(body)
 	if err != nil || len(body) > maxBody {
 		return zero, ErrDenied
 	}
@@ -250,6 +257,7 @@ func exchange[O any](conn net.Conn, req request) (O, error) {
 	if err != nil {
 		return zero, ErrUnavailable
 	}
+	defer clear(res.Body)
 	switch res.Status {
 	case "denied":
 		return zero, ErrDenied

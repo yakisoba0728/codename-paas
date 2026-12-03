@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/netip"
@@ -17,8 +18,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/adapters/queue"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/cp/rest"
@@ -58,6 +61,7 @@ type edgeProviderFixture struct {
 	group        work.ID
 	node         work.ID
 	recording    *edgeProviderRecording
+	river        *queue.River
 }
 
 func TestPostgresEdgeProviderWork(t *testing.T) {
@@ -70,11 +74,32 @@ func TestPostgresEdgeProviderWork(t *testing.T) {
 		"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version", "up")
 	checkRegistry(t, ctx, admin)
 	f := newEdgeProviderFixture(t, ctx, admin, roles)
+	f.river = setUpEdgeRiver(t, f, roles["migrator"])
 	t.Run("Route", f.checkRoutePlans)
 	t.Run("Tunnel", f.checkTunnelWork)
 	t.Run("Tailnet", f.checkTailnetWork)
 	t.Run("SpecInventory", f.checkSpecInventoryChange)
 	t.Run("SpecRoutes", f.checkSpecRouteChanges)
+}
+
+func setUpEdgeRiver(t *testing.T, f *edgeProviderFixture, dsn string) *queue.River {
+	t.Helper()
+	config, err := pgxpool.ParseConfig(dsn)
+	require(t, err)
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "SET ROLE codename_migrator")
+		return err
+	}
+	migrator, err := pgxpool.NewWithConfig(f.ctx, config)
+	require(t, err)
+	defer migrator.Close()
+	require(t, queue.Migrate(f.ctx, migrator))
+	policy := strings.ReplaceAll(read(t, "../../../db/river-access.sql"), `:'INSTALLATION_ID'`, "'"+f.install.String()+"'")
+	_, err = migrator.Exec(f.ctx, policy)
+	require(t, err)
+	river, err := queue.NewRiver(f.worker.QueuePool(), f.worker.DispatchBinder, queue.RiverConfig{})
+	require(t, err)
+	return river
 }
 
 func newEdgeProviderFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, roles map[string]string) *edgeProviderFixture {
@@ -253,6 +278,20 @@ func (f *edgeProviderFixture) notice(t *testing.T, op model.OperationID) ports.D
 		OperationID: op, TrustGeneration: work.Generation(trust), Step: 1}
 }
 
+func (f *edgeProviderFixture) publishNotice(t *testing.T, notice ports.DispatchNotice) {
+	t.Helper()
+	require(t, f.river.Dispatch(f.ctx, notice.DispatchRef))
+	require(t, f.river.Dispatch(f.ctx, notice.DispatchRef))
+	var scheduled int
+	require(t, f.admin.QueryRow(f.ctx, `SELECT count(*) FROM codename_queue.river_job
+		WHERE kind='operation.step' AND args->>'org_id'=$1 AND args->>'outbox_id'=$2
+		  AND args->>'operation_id'=$3 AND args->>'step_no'=$4 AND state='available'`,
+		notice.OrganizationID.String(), notice.OutboxID.String(), work.ID(notice.OperationID).String(), "1").Scan(&scheduled))
+	if scheduled != 1 {
+		t.Fatalf("River stored %d jobs for the approved operation step", scheduled)
+	}
+}
+
 func (f *edgeProviderFixture) routeFixture(t *testing.T, name string) (string, work.ID) {
 	t.Helper()
 	project, env, app, service := newFixtureID(t), newFixtureID(t), newFixtureID(t), newFixtureID(t)
@@ -296,13 +335,13 @@ func (f *edgeProviderFixture) checkRoutePlans(t *testing.T) {
 	f.apply(t, first, 422)
 	f.recording.routeProof = true
 	op := f.apply(t, first, 202)
-	f.notice(t, model.OperationID(op.Metadata.Uid))
+	f.publishNotice(t, f.notice(t, model.OperationID(op.Metadata.Uid)))
 	var route server.Route
 	resource := path + "/" + first.Spec.SubjectRef.Uid.String()
 	f.call(t, false, "GET", resource, f.token, nil, 200, &route)
 	remove := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 1}, 201)
 	deleted := f.apply(t, remove, 202)
-	f.notice(t, model.OperationID(deleted.Metadata.Uid))
+	f.publishNotice(t, f.notice(t, model.OperationID(deleted.Metadata.Uid)))
 	var pending string
 	require(t, f.admin.QueryRow(f.ctx, "SELECT pending_change FROM codename.routes WHERE org_id=$1 AND id=$2",
 		org, first.Spec.SubjectRef.Uid.String()).Scan(&pending))
@@ -378,10 +417,22 @@ func (f *edgeProviderFixture) checkTailnetWork(t *testing.T) {
 		TailnetWorkerDependencies: bootstrap.TailnetWorkerDependencies{Keys: f.storage, Egress: f.recording,
 			Materials: postgres.ProviderIntake{Store: f.apiStore, Installation: f.install, ActiveKey: f.storage.CheckIssuedKey}}}
 	n := f.notice(t, op)
-	require(t, worker.Handle(f.ctx, n))
-	require(t, worker.Handle(f.ctx, n))
+	f.recording.loseTailnetCreate = true
+	held := worker.Handle(f.ctx, n)
+	assertTailnetWait(t, held)
+	if phase := f.operationState(t, op); phase != "Held/result-unknown" {
+		t.Fatalf("lost key response left operation in %s", phase)
+	}
+	assertTailnetWait(t, worker.Handle(f.ctx, n))
 	if f.recording.tailscaleCreate != 1 {
-		t.Fatalf("worker did not issue exactly one tailnet key (operation %s, calls %v)", f.operationState(t, op), f.recording.calls)
+		t.Fatal("worker reissued an uncertain key while it could still be valid")
+	}
+	f.exec(t, "UPDATE codename.operation_steps SET provider_attempt_started_at=clock_timestamp()-interval '12 minutes' WHERE org_id=$1 AND operation_id=$2",
+		f.org.String(), work.ID(op).String())
+	require(t, worker.Handle(f.ctx, n))
+	require(t, worker.Handle(f.ctx, n))
+	if f.recording.tailscaleCreate != 2 {
+		t.Fatalf("worker did not issue one replacement after expiry (operation %s, calls %v)", f.operationState(t, op), f.recording.calls)
 	}
 	intent := plans.TailnetJoinIntent(f.actor.Ref(), node, op)
 	var challenge server.StepUpChallenge
@@ -412,6 +463,14 @@ func (f *edgeProviderFixture) checkTailnetWork(t *testing.T) {
 		OR EXISTS(SELECT FROM codename.secret_payloads WHERE position(convert_to($1,'UTF8') IN ciphertext)>0)`, fakeJoinKey).Scan(&leaked))
 	if leaked {
 		t.Fatal("a raw join credential was stored outside the sealing boundary")
+	}
+}
+
+func assertTailnetWait(t *testing.T, err error) {
+	t.Helper()
+	var delay interface{ RetryAfter() time.Duration }
+	if !errors.As(err, &delay) || delay.RetryAfter() < 10*time.Minute {
+		t.Fatalf("expected the tailnet lifetime and skew delay, got %v", err)
 	}
 }
 
@@ -520,7 +579,7 @@ type edgeProviderRecording struct {
 	routeProof                                    bool
 	txt                                           string
 	cfCreate, cfRotate, cfDelete, tailscaleCreate int
-	deleted, connected                            bool
+	deleted, connected, loseTailnetCreate         bool
 }
 
 func (r *edgeProviderRecording) Do(_ context.Context, dest ports.ApprovedDestination, request ports.BoundedRequest) (ports.BoundedResponse, error) {
@@ -610,6 +669,10 @@ func (r *edgeProviderRecording) tailscale(method, path string, body []byte) (por
 	}
 	if method == "POST" && path == "/api/v2/tailnet/recorded.example.test/keys" {
 		r.tailscaleCreate++
+		if r.loseTailnetCreate {
+			r.loseTailnetCreate = false
+			return ports.BoundedResponse{}, errors.New("recorded provider disconnected after accepting the request")
+		}
 		var request struct {
 			Expiry int `json:"expirySeconds"`
 		}

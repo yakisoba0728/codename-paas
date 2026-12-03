@@ -27,6 +27,8 @@ type ProviderMaterialBinding struct {
 	Generation work.Generation        `json:"generation"`
 	Previous   ports.ID               `json:"previous"`
 	ExpiresAt  time.Time              `json:"expiresAt"`
+	attempt    uint32
+	fenced     bool
 }
 
 type ProviderIntake struct {
@@ -51,7 +53,7 @@ func (i ProviderIntake) AcceptIssued(ctx context.Context, step ports.ApprovedSte
 		if err != nil {
 			return err
 		}
-		if payload.Version != approved.Version {
+		if payload.Version != approved.Version || (approved.fenced && approved.attempt != step.Fence.Attempt) {
 			return errcode.SECRET001
 		}
 		return tx.recordMaterial(ctx, step.Key, approved, payload, i.ActiveKey)
@@ -88,7 +90,7 @@ func (store *Store) ReadProviderMaterialApproval(ctx context.Context, installati
 	}
 	return ports.ApprovedProviderMaterial{
 		Scope: scope.Ref(), Step: step, Version: binding.Version, Account: ports.ProviderAccountRef(binding.Account),
-		Target: binding.Target, Previous: binding.Previous, ExpiresAt: binding.ExpiresAt, Recorded: recorded,
+		Target: binding.Target, Previous: binding.Previous, ExpiresAt: binding.ExpiresAt, Recorded: recorded, ProviderAttempt: binding.attempt,
 	}, nil
 }
 
@@ -125,25 +127,33 @@ func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedSte
 		query += " FOR UPDATE OF o"
 	}
 	err := tx.raw.QueryRow(ctx, query, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)),
-		install, signedStepGeneration(uint64(key.TrustGeneration))).Scan(&action, &input)
+		install, signedStepGeneration(uint64(key.TrustGeneration))).Scan(&action, &input, &binding.fenced)
 	if err != nil {
 		return binding, materialRowError(err)
 	}
-	var live bool
+	var started pgtype.Timestamptz
+	var startedAttempt pgtype.Int4
 	err = tx.raw.QueryRow(ctx, providerLeaseSQL, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)),
 		signedStepNumber(uint32(key.Step)), postgresID(key.HolderID), signedStepGeneration(uint64(fence.Token)),
-		signedStepNumber(fence.Attempt), fence.ExpiresAt, fence.WorkDigest[:]).Scan(&live)
+		signedStepNumber(fence.Attempt), fence.ExpiresAt, fence.WorkDigest[:]).Scan(&started, &startedAttempt)
 	if err != nil {
 		return binding, materialRowError(err)
 	}
-	if !live || json.Unmarshal(input, &binding) != nil || !binding.matches(key, action) {
+	if json.Unmarshal(input, &binding) != nil || !binding.matches(key, action) {
 		return binding, errcode.SECRET001
+	}
+	if started.Valid && startedAttempt.Valid {
+		binding.attempt = uint32(startedAttempt.Int32)
+		if binding.Version.Purpose == "tailnet-join" {
+			binding.ExpiresAt = started.Time.Add(10 * time.Minute)
+		}
 	}
 	return binding, nil
 }
 
 const providerPlanSQL = `
-SELECT o.action, coalesce(w.material,tw.material,p.typed_input -> 'providerMaterial')
+SELECT o.action, coalesce(w.material,tw.material,p.typed_input -> 'providerMaterial'),
+       w.material IS NOT NULL OR tw.material IS NOT NULL
 FROM operations o
 JOIN change_plans p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
 LEFT JOIN provider_tunnel_work w ON (w.org_id,w.operation_id)=(o.org_id,o.id)
@@ -167,13 +177,12 @@ WHERE o.org_id = $1 AND o.id = $2 AND i.id = $3
   AND (w.material IS NOT NULL OR tw.material IS NOT NULL OR p.typed_input ? 'providerMaterial')`
 
 const providerLeaseSQL = `
-SELECT EXISTS (
-  SELECT FROM operation_steps
-  WHERE org_id = $1 AND operation_id = $2 AND step_no = $3
-    AND lease_holder = $4 AND lease_fence = $5 AND attempt = $6
-    AND lease_expires_at = $7 AND lease_expires_at > clock_timestamp()
-    AND completed_at IS NULL AND work_digest = $8 AND target_id IS NULL AND agent_id IS NULL
-)`
+SELECT provider_attempt_started_at,provider_attempt
+FROM operation_steps
+WHERE org_id = $1 AND operation_id = $2 AND step_no = $3
+  AND lease_holder = $4 AND lease_fence = $5 AND attempt = $6
+  AND lease_expires_at = $7 AND lease_expires_at > clock_timestamp()
+  AND completed_at IS NULL AND work_digest = $8 AND target_id IS NULL AND agent_id IS NULL`
 
 func (b ProviderMaterialBinding) matches(key ports.StepKey, action string) bool {
 	if b.Step != key.Step || b.Account == (ports.ID{}) || b.Target == (ports.ID{}) ||

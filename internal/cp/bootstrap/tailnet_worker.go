@@ -13,6 +13,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
 type TailnetWorkerDependencies struct {
@@ -45,6 +46,9 @@ func (w TailnetWorker) Handle(ctx context.Context, notice ports.DispatchNotice) 
 	if state.Complete {
 		return nil
 	}
+	if state.RetryAfter > 0 {
+		return postgres.TailnetRetry(state.RetryAfter)
+	}
 	if w.Keys == nil || w.Materials == nil || w.Egress == nil {
 		return errcode.SECRET001
 	}
@@ -75,9 +79,18 @@ func (w TailnetWorker) issue(ctx context.Context, lease ports.LeaseFence) error 
 	err = errors.Join(err, effectErr)
 	outcome, retry := tunnelOutcome(err)
 	if retry {
+		if clearErr := w.Store.ClearTailnetAttempt(bounded, lease); clearErr != nil {
+			return clearErr
+		}
 		return err
 	}
-	return w.Store.CompleteTailnetWork(bounded, lease, outcome)
+	if err := w.Store.CompleteTailnetWork(bounded, lease, outcome); err != nil {
+		return err
+	}
+	if outcome == runtime.OutcomeUnknown {
+		return postgres.TailnetRetry(11 * time.Minute)
+	}
+	return nil
 }
 
 func (w TailnetWorker) issueWithCredential(ctx context.Context, step ports.ApprovedStepRef,
