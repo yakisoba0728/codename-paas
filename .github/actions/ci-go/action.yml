@@ -30,7 +30,7 @@ runs:
         mkdir -p -- "$lint_cache"
         printf 'lint=%s\n' "$lint_cache" >> "$GITHUB_OUTPUT"
         printf 'GOLANGCI_LINT_CACHE=%s\n' "$lint_cache" >> "$GITHUB_ENV"
-    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+    - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: |
           ${{ steps.cache-paths.outputs.modules }}
@@ -41,7 +41,8 @@ runs:
           codename-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-paths.outputs.image }}-${{ steps.go.outputs.version }}-${{ hashFiles('go.sum') }}-
           codename-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-paths.outputs.image }}-${{ steps.go.outputs.version }}-
           ${{ steps.cache-paths.outputs.legacy-prefix }}${{ steps.go.outputs.version }}-${{ hashFiles('go.sum') }}
-    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+          ${{ steps.cache-paths.outputs.legacy-prefix }}${{ steps.go.outputs.version }}-
+    - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ steps.cache-paths.outputs.lint }}
         key: codename-lint-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}-${{ hashFiles('tools/versions.lock', '.golangci.yml', 'go.sum') }}-${{ github.sha }}-${{ inputs.cache-slot }}
