@@ -18,6 +18,8 @@ Push는 이벤트의 이전 커밋부터 push된 커밋까지 검사한다. 새 
 
 CI는 Runquill 일회용 러너에서 돈다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. `scripts/ci/runner-labs`는 필요한 경우 작업 전용 소켓으로 참조 Docker를 띄우고, 호스트 kubeconfig가 없으면 러너 안에 참조 k3s를 띄운다. 직렬 비교 게이트도 IR-0에서 Helm과 호스트 Gateway API 번들을 핀으로 검증해 준비한다. 잡마다 실행 ID·시도 번호·잡 ID가 들어간 Runquill 라벨을 쓴다.
 
+도구 버전은 `tools/versions.lock`에서 선택한다. Goose, Syft, gosec, oasdiff의 Linux 릴리스는 `tools/runner-tool-releases.lock`의 SHA-256과 Go 빌드 정보를 검증한 뒤 설치한다.
+
 PostgreSQL과 API 계약 검사는 이관본을 각각 `db/migrations/blueprint.sha256`와 `api/blueprint.sha256`에 대조한다. 로컬 기본값 `BLUEPRINT_SOURCE=auto`에서는 체크아웃 옆의 `../final/blueprint`가 있거나 `BLUEPRINT_DIR`를 지정한 경우 원천도 대조한다. PostgreSQL은 같은 프로젝트의 `review/qa-scripts/`를 포함한다. 원천이 이관 시점 핀과 다르면 검사 스크립트가 재이관 필요 메시지와 종료 코드 3을 반환한다. 이관본만 핀과 다르면 종료 코드 1을 반환한다.
 
 CI는 `BLUEPRINT_SOURCE=pinned`로 실행한다. 설계 편집 중인 로컬에서도 `BLUEPRINT_SOURCE=pinned make ci-round IR=0`으로 같은 검사를 실행할 수 있다. 원천이 없는 체크아웃은 자동 모드에서도 핀을 검증한다. `make sync-postgres`와 `api/sync.sh`는 원천에서 이관본과 핀을 갱신한다.

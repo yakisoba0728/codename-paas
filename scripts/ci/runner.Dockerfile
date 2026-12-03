@@ -12,7 +12,7 @@ RUN apt-get update -qq \
 COPY --from=go /usr/local/go /opt/codename-ci/go
 ENV PATH="/opt/codename-ci/go/bin:${PATH}"
 COPY --chown=1001:1001 go.mod go.sum /opt/codename-ci/source/
-COPY --chown=1001:1001 tools/versions.lock /opt/codename-ci/source/tools/
+COPY --chown=1001:1001 tools/versions.lock tools/runner-tool-releases.lock /opt/codename-ci/source/tools/
 COPY --chown=1001:1001 scripts/ci/go-toolchain scripts/ci/install-tool scripts/ci/prepare-runner /opt/codename-ci/source/scripts/ci/
 RUN chown runner:runner /opt/codename-ci/source \
     && runuser -u runner -- /opt/codename-ci/source/scripts/ci/prepare-runner tools \

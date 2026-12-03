@@ -21,7 +21,9 @@ host_os=$(go env GOHOSTOS)
 host_arch=$(go env GOHOSTARCH)
 platform="$host_os-$host_arch"
 release=$(awk -F '|' -v name="$name" -v version="$version" -v platform="$platform" \
-    '$1 == "tool-release" && $2 == name && $3 == version && $4 == platform {print $5 "|" $6 "|" $7}' "$lock")
+    '$1 == "tool-release" && $2 == name && $3 == version && $4 == platform {
+        print $5 "|" $6 "|" $7; found++
+    } END { exit found > 1 }' "$lock" tools/runner-tool-releases.lock)
 IFS='|' read -r url digest archive_member <<< "$release"
 
 target="$PWD/bin/tools/$compiler/$platform/$name/$version"
@@ -39,9 +41,13 @@ if [[ ! -x "$target/$name" ]]; then
     staging=$(mktemp -d "$target/.install.XXXXXXXX")
     trap 'rm -rf -- "$staging"' EXIT
     if [[ -n $release ]]; then
-        curl --fail --silent --show-error --location --retry 3 "$url" -o "$staging/archive.tgz"
-        printf '%s  %s\n' "$digest" "$staging/archive.tgz" | sha256sum --check >&2
-        tar -xOzf "$staging/archive.tgz" "$archive_member" > "$staging/$name"
+        curl --fail --silent --show-error --location --retry 3 "$url" -o "$staging/release"
+        printf '%s  %s\n' "$digest" "$staging/release" | sha256sum --check >&2
+        if [[ $archive_member == - ]]; then
+            mv -- "$staging/release" "$staging/$name"
+        else
+            tar -xOzf "$staging/release" "$archive_member" > "$staging/$name"
+        fi
         go version -m "$staging/$name" | awk -v package="$package" -v version="$version" \
             -v series="${compiler%.*}." '
             NR == 1 { compatible = index($NF, series) == 1 }
