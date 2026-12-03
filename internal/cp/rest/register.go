@@ -223,7 +223,7 @@ func register(service *strictServer, listener surface, origin middleware.Origin,
 	mux.NotFound(notFound)
 	mux.MethodNotAllowed(notFound)
 
-	strict := server.NewStrictHandlerWithOptions(service, []server.StrictMiddlewareFunc{service.authorize(listener)}, server.StrictHTTPServerOptions{
+	strict := server.NewStrictHandlerWithOptions(server.StrictServerInterface(service), []server.StrictMiddlewareFunc{service.authorize(listener)}, server.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc:  badRequest,
 		ResponseErrorHandlerFunc: writeProblem,
 	})
@@ -262,7 +262,7 @@ func (s *strictServer) boundary(origin middleware.Origin, op operation, next htt
 		if s.deps.RequestAudit != nil {
 			audit := s.newRequestAudit(op, r)
 			peer, _ := requestPeer(r)
-			ctx = ports.WithRequestAuditObserver(ctx, audit)
+			ctx = ports.WithRequestAuditObserver(ctx, ports.RequestAuditObserver(audit))
 			ctx = context.WithValue(ctx, peerAddressKey{}, peer)
 			ctx = context.WithValue(ctx, requestAuditKey{}, audit)
 			w = &auditResponseWriter{ResponseWriter: w, ctx: ctx, audit: audit}

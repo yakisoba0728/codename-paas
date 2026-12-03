@@ -437,11 +437,11 @@ func checkToken(ctx context.Context, rows userReader, token TokenRecord, now tim
 	case !token.ExpiresAt.After(now):
 		return rejectedCredential("expired")
 	case token.Revoked:
-		return revokedCredential(token.ID, token.Scope.OrganizationID)
+		return revokedCredential(token.ID, token.Scope.OrganizationID, model.SubjectID(token.ID))
 	}
 	if err := checkTrust(ctx, rows, token.TrustGeneration); err != nil {
 		if errcode.Of(err) == errcode.AUTH001 {
-			return revokedCredential(token.ID, token.Scope.OrganizationID)
+			return revokedCredential(token.ID, token.Scope.OrganizationID, model.SubjectID(token.ID))
 		}
 		return err
 	}
@@ -450,7 +450,7 @@ func checkToken(ctx context.Context, rows userReader, token TokenRecord, now tim
 		return err
 	}
 	if issuer.ID != token.Issuer || !active(issuer, token.CredentialGeneration) {
-		return revokedCredential(token.ID, token.Scope.OrganizationID)
+		return revokedCredential(token.ID, token.Scope.OrganizationID, model.SubjectID(token.ID))
 	}
 	return nil
 }

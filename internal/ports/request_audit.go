@@ -25,6 +25,7 @@ type AuthenticationSummary struct {
 	Sources      []netip.Addr
 	Count        uint64
 	Credential   work.ID
+	Subject      SubjectID
 }
 
 type RequestAuditor interface {

@@ -28,7 +28,13 @@ type authenticationSummaryKey struct {
 
 type authenticationWindow struct {
 	ports.AuthenticationSummary
-	closesAt time.Time
+	closesAt   time.Time
+	firstWrite *authenticationWrite
+}
+
+type authenticationWrite struct {
+	done chan struct{}
+	err  error
 }
 
 type authenticationSummaries struct {
@@ -45,46 +51,102 @@ func newAuthenticationSummaries(sink ports.RequestAuditor) *authenticationSummar
 }
 
 func (s *authenticationSummaries) add(now time.Time, request ports.RequestID, key authenticationSummaryKey, source netip.Addr) {
-	duration, limit := anonymousAuditWindow, maxAuditSummaries
-	if key.credential != (work.ID{}) {
-		duration, limit = revokedAuditWindow, maxAuditSummaries-anonymousAuditReserve
-		key.listener = ""
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	window := s.active[key]
-	if window != nil && !now.Before(window.closesAt) {
-		s.ready = append(s.ready, window.AuthenticationSummary)
-		delete(s.active, key)
-		window = nil
-	}
+	window := s.currentWindow(key, now)
 	if window == nil {
-		if len(s.active)+len(s.ready) >= limit {
+		if len(s.active)+len(s.ready) >= maxAuditSummaries {
 			s.dropped.Add(1)
 			return
 		}
 		window = &authenticationWindow{
 			AuthenticationSummary: ports.AuthenticationSummary{
-				RequestID: request, Organization: key.org, OpenedAt: now,
-				Listener: key.listener, Reason: key.reason, Credential: key.credential,
+				RequestID: request, OpenedAt: now, Listener: key.listener, Reason: key.reason,
 			},
-			closesAt: now.Add(duration),
+			closesAt: now.Add(anonymousAuditWindow),
 		}
 		s.active[key] = window
 	}
 	window.Count++
-	if key.credential == (work.ID{}) && source.IsValid() && len(window.Sources) < 5 && !slices.Contains(window.Sources, source) {
+	if source.IsValid() && len(window.Sources) < 5 && !slices.Contains(window.Sources, source) {
 		window.Sources = append(window.Sources, source)
 	}
+}
+
+func (s *authenticationSummaries) recordRevoked(ctx context.Context, now time.Time, request ports.RequestID,
+	key authenticationSummaryKey, subject ports.SubjectID) error {
+	s.mu.Lock()
+	if window := s.currentWindow(key, now); window != nil {
+		if window.Count == 0 {
+			window.RequestID = request
+		}
+		window.Count++
+		firstWrite := window.firstWrite
+		s.mu.Unlock()
+		return firstWrite.wait(ctx)
+	}
+	first := ports.AuthenticationSummary{
+		RequestID: request, Organization: key.org, Credential: key.credential,
+		Subject: subject, Reason: key.reason, OpenedAt: now, Count: 1,
+	}
+	if len(s.active)+len(s.ready) >= maxAuditSummaries-anonymousAuditReserve {
+		s.mu.Unlock()
+		return s.sink.AppendAuthenticationSummaries(ctx, []ports.AuthenticationSummary{first})
+	}
+	firstWrite := &authenticationWrite{done: make(chan struct{})}
+	window := &authenticationWindow{
+		AuthenticationSummary: first, closesAt: now.Add(revokedAuditWindow), firstWrite: firstWrite,
+	}
+	window.Count = 0
+	s.active[key] = window
+	s.mu.Unlock()
+
+	err := s.sink.AppendAuthenticationSummaries(ctx, []ports.AuthenticationSummary{first})
+	s.mu.Lock()
+	if err != nil {
+		delete(s.active, key)
+	}
+	window.firstWrite = nil
+	firstWrite.err = err
+	close(firstWrite.done)
+	s.mu.Unlock()
+	return err
+}
+
+func (w *authenticationWrite) wait(ctx context.Context) error {
+	if w == nil {
+		return nil
+	}
+	select {
+	case <-w.done:
+		return w.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *authenticationSummaries) currentWindow(key authenticationSummaryKey, now time.Time) *authenticationWindow {
+	window := s.active[key]
+	if window != nil && window.firstWrite == nil && !now.Before(window.closesAt) {
+		s.closeWindow(key, window)
+		return nil
+	}
+	return window
+}
+
+func (s *authenticationSummaries) closeWindow(key authenticationSummaryKey, window *authenticationWindow) {
+	if window.Count != 0 {
+		s.ready = append(s.ready, window.AuthenticationSummary)
+	}
+	delete(s.active, key)
 }
 
 func (s *authenticationSummaries) take(now time.Time, drain bool) []ports.AuthenticationSummary {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for key, window := range s.active {
-		if drain || !now.Before(window.closesAt) {
-			s.ready = append(s.ready, window.AuthenticationSummary)
-			delete(s.active, key)
+		if window.firstWrite == nil && (drain || !now.Before(window.closesAt)) {
+			s.closeWindow(key, window)
 		}
 	}
 	batch := s.ready

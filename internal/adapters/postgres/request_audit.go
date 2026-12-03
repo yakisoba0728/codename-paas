@@ -40,9 +40,6 @@ func (s *IdentityStore) AppendRequestAudit(ctx context.Context, entry ports.Requ
 		if err := rows.q.BindIdentityOrganization(ctx, org); err != nil {
 			return databaseError("could not bind audit organization", err)
 		}
-		if entry.Code != "" {
-			entry.Subject = ports.SubjectID{}
-		}
 		return databaseError("could not append organization request audit", rows.q.RecordOrganizationRequestAudit(ctx,
 			sqlgen.RecordOrganizationRequestAuditParams{
 				OrgID: org, RequestID: request, SubjectActor: postgresID(work.ID(entry.Subject)),
@@ -58,9 +55,10 @@ type requestAuditFields struct {
 }
 
 type authenticationSummaryRow struct {
-	RequestID  string         `json:"request_id"`
-	OccurredAt time.Time      `json:"occurred_at"`
-	SafeFields map[string]any `json:"safe_fields"`
+	RequestID    string         `json:"request_id"`
+	OccurredAt   time.Time      `json:"occurred_at"`
+	SafeFields   map[string]any `json:"safe_fields"`
+	SubjectActor string         `json:"subject_actor,omitempty"`
 }
 
 func (s *IdentityStore) AppendAuthenticationSummaries(ctx context.Context, entries []ports.AuthenticationSummary) error {
@@ -77,12 +75,17 @@ func (s *IdentityStore) AppendAuthenticationSummaries(ctx context.Context, entri
 			fields["reason"] = entry.Reason
 			fields["summaryKey"] = entry.Credential.String()
 			fields["credentialRef"] = entry.Credential.String()
+			fields["subjectRef"] = work.ID(entry.Subject).String()
 		default:
 			fields["credentialRef"] = entry.Credential.String()
 		}
-		groups[entry.Organization] = append(groups[entry.Organization], authenticationSummaryRow{
+		row := authenticationSummaryRow{
 			RequestID: work.ID(entry.RequestID).String(), OccurredAt: entry.OpenedAt, SafeFields: fields,
-		})
+		}
+		if entry.Subject != (ports.SubjectID{}) {
+			row.SubjectActor = work.ID(entry.Subject).String()
+		}
+		groups[entry.Organization] = append(groups[entry.Organization], row)
 	}
 	return s.inTx(ctx, pgx.TxOptions{}, func(rows *identityRows) error {
 		for org, batch := range groups {

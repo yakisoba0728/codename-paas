@@ -59,12 +59,8 @@ func (s *IdentityStore) AppendInTx(ctx context.Context, transaction ports.Tenant
 		record.SubjectID != tx.session.PrincipalID() || record.RequestID != tx.session.TraceID() {
 		return ErrTenantScope
 	}
-	subject := record.SubjectID
-	if record.Code != "" {
-		subject = ports.SubjectID{}
-	}
 	return databaseError("could not append tenant audit", tx.queries.WriteTenantAudit(ctx, sqlgen.WriteTenantAuditParams{
-		OrgID: postgresID(tx.session.scope.Ref().OrganizationID), SubjectActor: postgresID(work.ID(subject)),
+		OrgID: postgresID(tx.session.scope.Ref().OrganizationID), SubjectActor: postgresID(work.ID(record.SubjectID)),
 		OperationID: postgresID(work.ID(record.OperationID)), RequestID: postgresID(work.ID(record.RequestID)),
 		Action: string(record.Action), Result: auditResult(record.Code), SafeFields: auditFields(ports.SubjectID{}, record.Code),
 	}))

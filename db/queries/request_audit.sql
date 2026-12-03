@@ -13,10 +13,11 @@ FROM jsonb_to_recordset(sqlc.arg(summaries)::jsonb)
     AS summary(request_id uuid, safe_fields jsonb, occurred_at timestamptz);
 
 -- name: RecordOrganizationAuthenticationSummaries :exec
-INSERT INTO audit_events (org_id, public_id, request_id, action, result, safe_fields, occurred_at)
-SELECT sqlc.arg(org_id), gen_random_uuid(), summary.request_id, 'authenticationFailure', 'denied', summary.safe_fields, summary.occurred_at
+INSERT INTO audit_events (org_id, public_id, subject_actor, request_id, action, result, safe_fields, occurred_at)
+SELECT sqlc.arg(org_id), gen_random_uuid(), summary.subject_actor, summary.request_id, 'authenticationFailure', 'denied',
+    summary.safe_fields, summary.occurred_at
 FROM jsonb_to_recordset(sqlc.arg(summaries)::jsonb)
-    AS summary(request_id uuid, safe_fields jsonb, occurred_at timestamptz);
+    AS summary(request_id uuid, safe_fields jsonb, occurred_at timestamptz, subject_actor uuid);
 
 -- name: TokenOrganizationInstallation :one
 SELECT installation_id FROM organizations WHERE id = $1;
