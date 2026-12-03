@@ -166,7 +166,7 @@ WITH refused AS (
       AND NOT EXISTS (SELECT FROM operation_steps s WHERE (s.org_id,s.operation_id)=(o.org_id,o.id))
     RETURNING org_id, release_id
 )
-UPDATE releases r SET phase='Failed' FROM refused
+UPDATE releases r SET phase='Degraded' FROM refused
 WHERE (r.org_id,r.id)=(refused.org_id,refused.release_id)`,
 			db.org(), postgresID(work.ID(op)), model.FailureResourceUnavailable)
 		return databaseError("could not record Docker placement refusal", err)
