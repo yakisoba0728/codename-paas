@@ -19,6 +19,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func (f *apiFixture) checkReleaseProcess(t *testing.T, admin *pgx.Conn, ctx context.Context, backend *postgres.IdentityStore,
@@ -112,7 +113,7 @@ func (f *apiFixture) checkMixedProjection(t *testing.T, admin *pgx.Conn, ref mod
 	require(t, err)
 	scope, err := model.NewTenantScope(actor, work.ScopeEnvironment, ref)
 	require(t, err)
-	targets, err := admin.Query(f.ctx, `SELECT p.id::text, g.runtime::text, t.id::text, a.id::text, COALESCE(t.server_id,t.cluster_id)::text
+	targets, err := admin.Query(f.ctx, `SELECT p.id::text, g.runtime::text, t.id::text, a.id::text, t.server_id
 FROM codename.placements p JOIN codename.placement_groups g ON p.org_id=g.org_id AND p.group_id=g.id
 JOIN codename.placement_group_targets m ON g.org_id=m.org_id AND g.id=m.group_id
 JOIN codename.targets t ON m.org_id=t.org_id AND m.target_id=t.id
@@ -122,16 +123,17 @@ WHERE p.org_id=$1 AND p.application_id=$2 ORDER BY g.runtime`, ref.OrganizationI
 	defer targets.Close()
 	plan := releases.Plan{OperationID: operation, Generation: 2, Fence: 2}
 	for targets.Next() {
-		var placement, id, agent, host work.ID
+		var placement, id, agent work.ID
 		var kind string
-		require(t, targets.Scan((*stringID)(&placement), &kind, (*stringID)(&id), (*stringID)(&agent), (*stringID)(&host)))
+		var host pgtype.UUID
+		require(t, targets.Scan((*stringID)(&placement), &kind, (*stringID)(&id), (*stringID)(&agent), &host))
 		runtime := work.RuntimeDocker
 		if kind == "kubernetes" {
 			runtime = work.RuntimeKubernetes
 		}
 		plan.Deployments = append(plan.Deployments, releases.Deployment{PlacementID: placement,
 			Revision: releases.Revision{ID: revision, Digest: work.Digest{1}}, Targets: []releases.Target{{
-				Ref: work.TargetRef{Kind: runtime, TargetID: id, AgentID: agent}, ResourceID: newFixtureID(t), HostID: host,
+				Ref: work.TargetRef{Kind: runtime, TargetID: id, AgentID: agent}, ResourceID: newFixtureID(t), HostID: host.Bytes,
 			}},
 		})
 	}
