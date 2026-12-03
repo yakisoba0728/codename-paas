@@ -1,0 +1,105 @@
+{{- $name := printf "%s-%s-workload" .Release.Namespace .Release.Name -}}
+{{- $account := required "workloadServiceAccount is required" .Values.workloadServiceAccount -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $account | quote }}
+automountServiceAccountToken: false
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments"]
+  matchConditions:
+    - name: connector
+      expression: 'request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}"'
+  variables:
+    - name: pod
+      expression: object.spec.template.spec
+  validations:
+    - expression: 'has(variables.pod.serviceAccountName) && variables.pod.serviceAccountName == "{{ $account }}"'
+      message: 지정된 워크로드 ServiceAccount가 필요합니다.
+      reason: Forbidden
+    - expression: 'has(variables.pod.automountServiceAccountToken) && !variables.pod.automountServiceAccountToken'
+      message: 워크로드는 ServiceAccount 토큰을 자동 마운트할 수 없습니다.
+      reason: Forbidden
+    - expression: '!has(variables.pod.volumes) || size(variables.pod.volumes) == 0'
+      message: 알파 Kubernetes 워크로드는 볼륨을 사용할 수 없습니다.
+      reason: Forbidden
+    - expression: '!has(variables.pod.initContainers) || size(variables.pod.initContainers) == 0'
+      message: 워크로드는 initContainers를 지정할 수 없습니다.
+      reason: Forbidden
+    - expression: 'size(variables.pod.containers) == 1'
+      message: 서명 계획의 단일 앱 컨테이너가 필요합니다.
+      reason: Forbidden
+    - expression: 'variables.pod.containers.all(c, !has(c.envFrom) || size(c.envFrom) == 0)'
+      message: 워크로드는 envFrom을 사용할 수 없습니다.
+      reason: Forbidden
+    - expression: 'variables.pod.containers.all(c, !has(c.env) || c.env.all(e, !has(e.valueFrom)))'
+      message: 워크로드는 valueFrom을 사용할 수 없습니다.
+      reason: Forbidden
+    - expression: '!has(variables.pod.nodeName) || variables.pod.nodeName == ""'
+      message: 워크로드는 nodeName을 지정할 수 없습니다.
+      reason: Forbidden
+    - expression: '!has(variables.pod.tolerations) || size(variables.pod.tolerations) == 0'
+      message: 워크로드는 tolerations를 지정할 수 없습니다.
+      reason: Forbidden
+    - expression: '!has(variables.pod.imagePullSecrets) || size(variables.pod.imagePullSecrets) == 0'
+      message: 워크로드는 imagePullSecrets를 지정할 수 없습니다.
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+spec:
+  policyName: {{ $name }}
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+---
+{{- $service := printf "%s-%s-service" .Release.Namespace .Release.Name }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $service }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["services"]
+  matchConditions:
+    - name: connector
+      expression: 'request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}"'
+  validations:
+    - expression: 'object.spec.type == "ClusterIP"'
+      message: Service는 ClusterIP 유형만 사용할 수 있습니다.
+      reason: Forbidden
+    - expression: '!has(object.spec.externalIPs) || size(object.spec.externalIPs) == 0'
+      message: Service는 externalIPs를 지정할 수 없습니다.
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $service }}
+spec:
+  policyName: {{ $service }}
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}

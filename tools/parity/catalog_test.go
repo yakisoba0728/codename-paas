@@ -40,7 +40,7 @@ func TestInvalidSpecMappings(t *testing.T) {
 	}
 }
 
-func TestCompareReportsBothDirectionsAndMappingDifferences(t *testing.T) {
+func TestIR0A01CompareReportsBothDirectionsAndMappingDifferences(t *testing.T) {
 	spec, err := ReadOpenAPI(strings.NewReader(fixture))
 	if err != nil {
 		t.Fatal(err)

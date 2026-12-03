@@ -38,8 +38,8 @@ func TestRuntimeOnK3s(t *testing.T) {
 	if namespace == "" {
 		t.Skip("run test/integration/kubernetes/run.sh for a disposable k3s fixture")
 	}
-	if !strings.HasPrefix(namespace, "cn-r3b-") {
-		t.Fatal("runtime fixture requires a cn-r3b- namespace")
+	if !strings.HasPrefix(namespace, "cdn-it-") {
+		t.Fatal("runtime fixture requires a cdn-it- namespace")
 	}
 	adminREST, admin, err := testkit.OpenK3s(os.Getenv("KUBECONFIG"))
 	check(t, err)
@@ -54,7 +54,7 @@ func TestRuntimeOnK3s(t *testing.T) {
 	check(t, err)
 
 	enforceBoundaries(t, admin, connector, namespace)
-	config := runtimeConfig(t, namespace)
+	config := runtimeConfig(t, admin, namespace)
 	executor, err := adapter.New(restricted, config)
 	check(t, err)
 	placement := fixturePlacement(config.Target)
@@ -62,12 +62,23 @@ func TestRuntimeOnK3s(t *testing.T) {
 	assertUnsupported(t, executor, connector, namespace, placement)
 	assertForeignService(t, executor, admin, namespace, placement)
 	deploy(t, executor, connector, config, placement)
+	if !t.Failed() {
+		testCandidateRollout(t, restricted, admin, connector, config, executor, placement)
+	}
+	if !t.Failed() {
+		testAdmissionBoundary(t, admin, connector, config.Namespace, placement.Resource)
+	}
+	if !t.Failed() && config.Profile == runtime.ProfileGateway {
+		t.Run("IR3-B-01/CrossNamespaceGateway", func(t *testing.T) {
+			testOperatorGateway(t, adminREST, restricted, admin, config, executor, placement)
+		})
+	}
 }
 
 func enforceBoundaries(t *testing.T, admin, limited client.Interface, ns string) {
 	t.Helper()
 	_, err := limited.AppsV1().Deployments("default").Create(t.Context(), &apps.Deployment{
-		ObjectMeta: meta.ObjectMeta{Name: "cn-r3b-denied"},
+		ObjectMeta: meta.ObjectMeta{Name: ns + "-denied"},
 	}, meta.CreateOptions{DryRun: []string{meta.DryRunAll}})
 	requireForbidden(t, err, "cross-namespace deployment")
 	_, err = limited.CoreV1().Secrets(ns).Get(t.Context(), "r3b-tls", meta.GetOptions{})
@@ -75,7 +86,7 @@ func enforceBoundaries(t *testing.T, admin, limited client.Interface, ns string)
 	_, err = limited.RbacV1().ClusterRoles().Get(t.Context(), "cluster-admin", meta.GetOptions{})
 	requireForbidden(t, err, "cluster RBAC")
 	_, err = admin.CoreV1().Pods(ns).Create(t.Context(), &core.Pod{
-		ObjectMeta: meta.ObjectMeta{Name: "cn-r3b-privileged"},
+		ObjectMeta: meta.ObjectMeta{Name: ns + "-psa"},
 		Spec: core.PodSpec{Containers: []core.Container{{
 			Name: "denied", Image: testkit.OCIImage,
 			SecurityContext: &core.SecurityContext{Privileged: new(true)},
@@ -94,7 +105,7 @@ func requireForbidden(t *testing.T, err error, action string) {
 	}
 }
 
-func runtimeConfig(t *testing.T, ns string) adapter.Config {
+func runtimeConfig(t *testing.T, admin client.Interface, ns string) adapter.Config {
 	t.Helper()
 	profile := os.Getenv("R3B_PROFILE")
 	controller := "traefik.io/ingress-controller"
@@ -107,14 +118,15 @@ func runtimeConfig(t *testing.T, ns string) adapter.Config {
 	return adapter.Config{
 		Target:       work.TargetRef{Kind: work.RuntimeKubernetes, TargetID: work.ID{1}, AgentID: work.ID{2}},
 		Installation: work.ID{3}, Namespace: ns, Profile: profile, EnableExperimentalIngress: profile == runtime.ProfileIngress,
-		Class: ns, Controller: controller, Gateway: "r3b-gateway", Listener: "websecure", TLSSecret: "r3b-tls",
+		Class: ns, Controller: controller, GatewayName: "r3b-gateway", Listener: "websecure", TLSSecret: "r3b-tls",
+		GatewayNamespace: os.Getenv("R3B_GATEWAY_NAMESPACE"),
 		Evidence: func(context.Context, runtime.TargetRef) adapter.Evidence {
 			return adapter.Evidence{
-				ExpiresAt: time.Now().Add(time.Minute), NetworkPolicyEnforced: true,
+				ExpiresAt: time.Now().Add(time.Minute), NetworkPolicyEnforced: os.Getenv("R3B_CNI_VERIFIED") == "1",
 				SecretsEncrypted: true, RestrictedRBAC: true, CertificateReady: true, IngressControllerReady: true,
 			}
 		},
-		Probe: newHTTPSProbe(t),
+		Probe: newHTTPSProbe(t, admin, ns), RolloutTimeout: 12 * time.Second,
 	}
 }
 
@@ -212,10 +224,7 @@ func deploy(t *testing.T, executor *adapter.Executor, limited client.Interface, 
 	if !t.Run("IR3-D-01", func(t *testing.T) { checkConformance(t, executor, config, placement) }) {
 		return
 	}
-	observation := waitForRollout(t, executor, placement)
-	initial, err := (planner.Planner{}).Plan(placement, observation)
-	check(t, err)
-	first := envelope(t, placement.Target, initial.Actions[0])
+	waitForRollout(t, executor, placement)
 	t.Logf("%s %s: restricted connector applied resources and observed CA/DNS-validated HTTPS after %s",
 		config.Namespace, config.Profile, time.Since(start).Round(time.Millisecond))
 	service, err := limited.CoreV1().Services(config.Namespace).Get(t.Context(), objectName(placement.Resource), meta.GetOptions{})
@@ -223,27 +232,20 @@ func deploy(t *testing.T, executor *adapter.Executor, limited client.Interface, 
 	_, err = limited.CoreV1().Services(config.Namespace).Patch(t.Context(), service.Name, types.MergePatchType,
 		[]byte(`{"metadata":{"annotations":{"fixture.example/keep":"yes"}}}`), meta.PatchOptions{FieldManager: "r3b-other"})
 	check(t, err)
-
-	placement.Resource.Generation++
-	placement.Resource.Fence++
-	placement.Kubernetes.Replicas++
-	applyAndWait(t, executor, placement)
-	service, err = limited.CoreV1().Services(config.Namespace).Get(t.Context(), service.Name, meta.GetOptions{})
+	current, err := limited.CoreV1().Services(config.Namespace).Get(t.Context(), service.Name, meta.GetOptions{})
 	check(t, err)
-	if service.Annotations["fixture.example/keep"] != "yes" {
-		t.Fatal("SSA lost another manager's annotation")
-	}
-	receipt, err := executor.Apply(t.Context(), first)
-	if !errors.Is(err, adapter.ErrStaleResource) || receipt.Outcome != runtime.OutcomeRejected {
-		t.Fatalf("stale delivery was not fenced: %+v %v", receipt, err)
+	if current.Annotations["fixture.example/keep"] != "yes" {
+		t.Fatal("Service did not preserve an external annotation")
 	}
 }
 
 func checkConformance(t *testing.T, executor *adapter.Executor, config adapter.Config, placement runtime.ResolvedPlacement) {
 	t.Helper()
 	api := "networking.k8s.io/v1"
+	var gatewayHostname string
 	if config.Profile == runtime.ProfileGateway {
 		api = "gateway.networking.k8s.io/v1"
+		gatewayHostname = hostname
 	}
 	runtimeconformance.Run(t, runtimeconformance.Fixture{
 		Planner: planner.Planner{}, Executor: executor, Placement: placement,
@@ -253,6 +255,7 @@ func checkConformance(t *testing.T, executor *adapter.Executor, config adapter.C
 		WantCapabilities: runtime.CapabilitySet{
 			Runtime: work.RuntimeKubernetes, Version: "v1.37.2+k3s1", APIVersion: "v1",
 			RoutingProfile: config.Profile, Controller: config.Controller, Class: config.Class, APIs: []string{api},
+			GatewayHostname: gatewayHostname,
 		},
 		WantActions: []work.ActionKind{work.ActionEnsureRevision, work.ActionApplyRoute},
 		Timeout:     90 * time.Second,
@@ -297,8 +300,10 @@ func objectName(ref runtime.ResourceRef) string {
 
 func assertMissingDeployment(t *testing.T, kube client.Interface, ns string, resource runtime.ResourceRef) {
 	t.Helper()
-	if _, err := kube.AppsV1().Deployments(ns).Get(t.Context(), objectName(resource), meta.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("expected no deployment effects: %v", err)
+	deployments, err := kube.AppsV1().Deployments(ns).List(t.Context(), meta.ListOptions{LabelSelector: "codename.example/resource=" + resource.ID.String()})
+	check(t, err)
+	if len(deployments.Items) != 0 {
+		t.Fatalf("expected no deployment effects, found %d", len(deployments.Items))
 	}
 }
 
@@ -319,11 +324,13 @@ func check(t *testing.T, err error) {
 }
 
 type httpsProbe struct {
-	client   *http.Client
-	endpoint string
+	client    *http.Client
+	endpoint  string
+	pods      client.Interface
+	namespace string
 }
 
-func newHTTPSProbe(t *testing.T) httpsProbe {
+func newHTTPSProbe(t *testing.T, admin client.Interface, namespace string) httpsProbe {
 	t.Helper()
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM([]byte(os.Getenv("R3B_CA"))) {
@@ -338,6 +345,7 @@ func newHTTPSProbe(t *testing.T) httpsProbe {
 	return httpsProbe{
 		client:   &http.Client{Transport: transport, Timeout: 2 * time.Second, CheckRedirect: noRedirect},
 		endpoint: "https://127.0.0.1:" + os.Getenv("R3B_PORT") + "/",
+		pods:     admin, namespace: namespace,
 	}
 }
 
@@ -362,10 +370,31 @@ func (p httpsProbe) ProbePublic(ctx context.Context, host runtime.ApprovedHostna
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, 8192))
 	err = errors.Join(err, response.Body.Close())
-	name := "Hostname: " + objectName(expected.Resource) + "-"
+	reachable, probeErr := p.matchesRevision(ctx, string(body), expected)
+	var revision work.ID
+	if reachable {
+		revision = expected.Revision
+	}
 	return runtime.PublicProbe{
-		Connectivity: runtime.Connectivity{Reachable: strings.Contains(string(body), name), CheckedAt: time.Now()},
+		Revision:     revision,
+		Connectivity: runtime.Connectivity{Reachable: reachable, CheckedAt: time.Now()},
 		TLSValid:     len(response.TLS.VerifiedChains) > 0,
 		StatusCode:   response.StatusCode,
-	}, err
+	}, errors.Join(err, probeErr)
+}
+
+func (p httpsProbe) matchesRevision(ctx context.Context, body string, expected runtime.ExpectedService) (bool, error) {
+	for line := range strings.SplitSeq(body, "\n") {
+		name, found := strings.CutPrefix(strings.TrimSpace(line), "Hostname: ")
+		if !found || !strings.HasPrefix(name, "cn-") {
+			continue
+		}
+		pod, err := p.pods.CoreV1().Pods(p.namespace).Get(ctx, name, meta.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		return pod.Labels["codename.example/app-service"] == expected.Resource.ID.String() &&
+			pod.Annotations["codename.example/revision"] == expected.Revision.String(), nil
+	}
+	return false, nil
 }

@@ -2,3 +2,4 @@ apiVersion: v2
 name: codename-kubernetes-connector
 type: application
 version: 0.1.0
+kubeVersion: ">=1.30.0"
