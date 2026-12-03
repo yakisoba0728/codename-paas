@@ -21,7 +21,26 @@ var (
 // CheckExternalInstallation proves the installer can create a backup role on the
 // selected primary. The probe is rolled back before the connection is closed.
 func CheckExternalInstallation(ctx context.Context, dsn string) error {
-	return checkExternalDatabase(ctx, dsn, probeBackupRole)
+	return CheckExternalInstallationLogins(ctx, dsn, nil)
+}
+
+func CheckExternalInstallationLogins(ctx context.Context, dsn string, expected map[string]string) error {
+	return checkExternalDatabase(ctx, dsn, func(ctx context.Context, conn *pgx.Conn) error {
+		if err := probeBackupRole(ctx, conn); err != nil {
+			return err
+		}
+		var provisioned bool
+		if err := conn.QueryRow(ctx, "SELECT to_regrole('codename_migrator') IS NOT NULL").Scan(&provisioned); err != nil {
+			return databaseError("could not verify database provisioning", err)
+		}
+		if !provisioned && expected == nil {
+			return nil
+		}
+		if err := checkPreparedDatabaseConnect(ctx, conn); err != nil {
+			return err
+		}
+		return checkDatabaseMemberships(ctx, conn, expected)
+	})
 }
 
 func CheckExternalRestore(ctx context.Context, dsn string) error {
@@ -84,7 +103,10 @@ func checkPreparedRestore(ctx context.Context, conn *pgx.Conn) error {
 		return ErrRestoreRole
 	}
 	_, err = conn.Exec(ctx, "RESET ROLE")
-	return databaseError("could not reset restore role", err)
+	if err != nil {
+		return databaseError("could not reset restore role", err)
+	}
+	return checkDatabaseMemberships(ctx, conn, nil)
 }
 
 func checkExternalDatabase(ctx context.Context, dsn string, check func(context.Context, *pgx.Conn) error) error {
@@ -99,8 +121,15 @@ func checkExternalDatabase(ctx context.Context, dsn string, check func(context.C
 		defer cancel()
 		_ = conn.Close(cleanup)
 	}()
+	if err := checkWritableDatabase(ctx, conn); err != nil {
+		return err
+	}
+	return check(ctx, conn)
+}
+
+func checkWritableDatabase(ctx context.Context, conn *pgx.Conn) error {
 	var writable bool
-	err = conn.QueryRow(ctx, `SELECT current_setting('server_version_num')::int / 10000 = 18
+	err := conn.QueryRow(ctx, `SELECT current_setting('server_version_num')::int / 10000 = 18
 		AND NOT pg_is_in_recovery() AND current_setting('transaction_read_only') = 'off'`).Scan(&writable)
 	if err != nil {
 		return databaseError("installation database server check failed", err)
@@ -108,7 +137,7 @@ func checkExternalDatabase(ctx context.Context, dsn string, check func(context.C
 	if !writable {
 		return ErrExternalPrimary
 	}
-	return check(ctx, conn)
+	return nil
 }
 
 func probeBackupRole(ctx context.Context, conn *pgx.Conn) error {

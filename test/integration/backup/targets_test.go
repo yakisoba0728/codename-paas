@@ -107,7 +107,8 @@ func targetRoleDSN(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn strin
 	password := rand.Text()
 	login := "fixture_" + string(role)
 	_, err := admin.Exec(ctx, "CREATE ROLE "+login+" LOGIN NOINHERIT PASSWORD '"+password+"'; GRANT "+
-		string(role)+" TO "+login+" WITH INHERIT FALSE, SET TRUE")
+		string(role)+" TO "+login+" WITH INHERIT FALSE, SET TRUE; GRANT CONNECT ON DATABASE "+
+		pgx.Identifier{admin.Config().Database}.Sanitize()+" TO "+login)
 	must(t, err)
 	target, err := url.Parse(dsn)
 	must(t, err)

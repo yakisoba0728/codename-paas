@@ -133,10 +133,7 @@ func (s *RecoveryStore) lock(ctx context.Context, installation work.ID, run func
 		return recovery.ErrRestore
 	}
 	return s.store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		if err := sqlgen.New(tx).BindInstallation(ctx, postgresID(installation)); err != nil {
-			return databaseError("could not bind recovery installation", err)
-		}
-		if err := lockInstallationTrust(ctx, tx, installation); err != nil {
+		if err := bindRecoveryTransaction(ctx, tx, installation); err != nil {
 			return err
 		}
 		return run(tx)

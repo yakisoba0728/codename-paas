@@ -10,9 +10,12 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 )
 
-const installUsage = "usage: codename-server install preflight [--external-dsn-file /absolute/path] [--restore-dsn-file /absolute/path [--dba-prepared]]"
+const installUsage = "usage: codename-server install preflight [--external-dsn-file /absolute/path [--db-logins-file /absolute/path]] [--restore-dsn-file /absolute/path [--dba-prepared]]"
 
 func runInstall(ctx context.Context, args []string, output io.Writer) int {
+	if len(args) > 0 && args[0] == "rotate-db-logins" {
+		return runDatabaseLoginRotation(ctx, args[1:], output)
+	}
 	if len(args) == 0 || args[0] != "preflight" {
 		_, _ = fmt.Fprintln(output, installUsage)
 		return 2
@@ -21,13 +24,28 @@ func runInstall(ctx context.Context, args []string, output io.Writer) int {
 	flags.SetOutput(io.Discard)
 	dsnPath := flags.String("external-dsn-file", "", "private external PostgreSQL DSN file")
 	restorePath := flags.String("restore-dsn-file", "", "private restore PostgreSQL DSN file")
+	inventory := flags.String("db-logins-file", "", "expected database login inventory")
 	prepared := flags.Bool("dba-prepared", false, "verify privileges already prepared by the DBA")
-	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || (*dsnPath == "" && *restorePath == "") || (*prepared && *restorePath == "") {
+	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || (*dsnPath == "" && *restorePath == "") || (*prepared && *restorePath == "") || (*inventory != "" && *dsnPath == "") {
 		_, _ = fmt.Fprintln(output, installUsage)
 		return 2
 	}
 	if *dsnPath != "" {
-		if code := databasePreflight(ctx, *dsnPath, postgres.CheckExternalInstallation, output); code != 0 {
+		check := postgres.CheckExternalInstallation
+		if *inventory != "" {
+			config, err := readRecoveryDatabaseConfig(*inventory)
+			if err != nil {
+				return reportCheckpointError(output, err)
+			}
+			expected := make(map[string]string, len(config.Roles))
+			for role, entry := range config.Roles {
+				expected["codename_"+role] = entry.Login
+			}
+			check = func(ctx context.Context, dsn string) error {
+				return postgres.CheckExternalInstallationLogins(ctx, dsn, expected)
+			}
+		}
+		if code := databasePreflight(ctx, *dsnPath, check, output); code != 0 {
 			return code
 		}
 	}

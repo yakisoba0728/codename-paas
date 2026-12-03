@@ -125,7 +125,8 @@ func recoveryLogin(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn strin
 	t.Helper()
 	password := rand.Text()
 	_, err := admin.Exec(ctx, "CREATE ROLE restore_qatest LOGIN NOINHERIT PASSWORD '"+password+"'; "+
-		"GRANT codename_recovery TO restore_qatest WITH INHERIT FALSE, SET TRUE")
+		"GRANT codename_recovery TO restore_qatest WITH INHERIT FALSE, SET TRUE; GRANT CONNECT ON DATABASE "+
+		pgx.Identifier{admin.Config().Database}.Sanitize()+" TO restore_qatest")
 	must(t, err)
 	login, err := url.Parse(dsn)
 	must(t, err)

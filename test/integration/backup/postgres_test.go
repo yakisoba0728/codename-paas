@@ -55,18 +55,27 @@ func TestPostgresBackupRestore(t *testing.T) {
 
 	_, err = conn.Exec(ctx, "UPDATE codename_queue.fixture_history SET generation = 4, accepted = 23")
 	must(t, err)
-	_, err = conn.Exec(ctx, "CREATE DATABASE restored TEMPLATE template0")
+	_, err = conn.Exec(ctx, "CREATE ROLE restore_owner LOGIN NOINHERIT PASSWORD 'fixture-only'; "+
+		"GRANT codename_migrator TO restore_owner WITH INHERIT FALSE, SET TRUE")
+	must(t, err)
+	_, err = conn.Exec(ctx, "CREATE DATABASE restored OWNER restore_owner TEMPLATE template0")
 	must(t, err)
 	targetURL, err := url.Parse(dsn)
 	must(t, err)
 	targetURL.Path = "/restored"
-	target := postgresTool(t, dir, targetURL.String())
+	ownerURL := *targetURL
+	ownerURL.User = url.UserPassword("restore_owner", "fixture-only")
+	target := postgresTool(t, dir, ownerURL.String())
 	recovered, err := pgx.Connect(ctx, targetURL.String())
 	must(t, err)
 	t.Cleanup(func() { _ = recovered.Close(t.Context()) })
 	_, err = recovered.Exec(ctx, testkit.PostgresRoleSQL(t, "../../../db", "restored", false))
 	must(t, err)
-	must(t, archive.Restore(ctx, m, installation, key, identity, checkpointCredentialFreeRestore{target, credentialCanary}))
+	must(t, postgres.CheckExternalRestore(ctx, ownerURL.String()))
+	ownerDSN, ownerPass := postgresToolConnection(t, dir, ownerURL.String())
+	must(t, postgres.OnEmptyBackupTarget(ctx, ownerDSN, ownerPass, func(ctx context.Context) error {
+		return archive.Restore(ctx, m, installation, key, identity, checkpointCredentialFreeRestore{target, credentialCanary})
+	}))
 	if got := tableCounts(t, ctx, recovered); !maps.Equal(counts, got) {
 		t.Fatalf("restored table counts differ: %v != %v", got, counts)
 	}
@@ -188,7 +197,8 @@ func lockRestoredDatabase(t *testing.T, ctx context.Context, admin *pgx.Conn, ta
 	t.Helper()
 	password := rand.Text()
 	_, err := admin.Exec(ctx, "CREATE ROLE restore_tool_login LOGIN NOINHERIT PASSWORD '"+password+"'; "+
-		"GRANT codename_recovery TO restore_tool_login WITH INHERIT FALSE, SET TRUE")
+		"GRANT codename_recovery TO restore_tool_login WITH INHERIT FALSE, SET TRUE; GRANT CONNECT ON DATABASE "+
+		pgx.Identifier{admin.Config().Database}.Sanitize()+" TO restore_tool_login")
 	must(t, err)
 	dsn := *target
 	dsn.User = url.UserPassword("restore_tool_login", password)

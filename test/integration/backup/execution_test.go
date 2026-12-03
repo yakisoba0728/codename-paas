@@ -242,6 +242,7 @@ func TestRecoveryEmergencyCLI(t *testing.T) {
 	applyRecoveryMigration(t, ctx, admin, "identity_generations")
 	installRecoveryTargetsSchema(t, ctx, admin)
 	applyRecoveryMigration(t, ctx, admin, "recovery_emergency_revocation")
+	applyRecoveryMigration(t, ctx, admin, "recovery_revocations_write_once")
 	seedRecoveryTargets(t, ctx, admin)
 	recoveryDSN := targetRoleDSN(t, ctx, admin, dsn, postgres.Recovery)
 	apiDSN := targetRoleDSN(t, ctx, admin, dsn, postgres.API)
@@ -266,7 +267,9 @@ func TestRecoveryEmergencyCLI(t *testing.T) {
 	cli.run(t, ctx, 1, "continue", "--recovery-kit", "/tmp/restore-kit")
 	cli.stage(t, ctx, recovery.CheckpointUnavailable, "status")
 	args := []string{"unlock", "--break-glass", "--recovery-key", "/tmp/recovery-key",
-		"--reason", "checkpoint storage lost", "--operator-session-file", "/tmp/operator-session"}
+		"--reason", "checkpoint storage lost", "--operator-session-file", "/tmp/operator-session",
+		"--db-logins-file", "/tmp/database-logins"}
+	prepareEmergencyDatabaseLogins(t, ctx, cli, dsn)
 	must(t, stale.Token.Reveal(func(raw []byte) error { cli.file(t, ctx, "/tmp/operator-session", raw); return nil }))
 	cli.run(t, ctx, 1, args...)
 	fresh := owner.loginAt(t, ctx, time.Now())
@@ -274,6 +277,7 @@ func TestRecoveryEmergencyCLI(t *testing.T) {
 	must(t, fresh.Token.Reveal(func(raw []byte) error { cli.file(t, ctx, "/tmp/operator-session", raw); return nil }))
 	data := cli.run(t, ctx, 0, args...)
 	assertEmergencyEffects(t, ctx, admin, data, other, fresh.Session)
+	reopenEmergencyDatabaseLogins(t, ctx, cli, data, dsn, &owner)
 	fence := []string{"continue", "--previous-cp-stopped", "--recovery-key", "/tmp/recovery-key",
 		"--node-ca", "/tmp/node-ca", "--work-key", "/tmp/work-key"}
 	cli.stage(t, ctx, recovery.AwaitingAdministrator, fence...)

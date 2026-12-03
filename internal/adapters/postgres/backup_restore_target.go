@@ -53,6 +53,9 @@ func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
 		defer cancel()
 		_ = conn.Close(cleanup)
 	}()
+	if err := checkWritableDatabase(ctx, conn); err != nil {
+		return err
+	}
 	if prepare {
 		if err := checkRestorePreparation(ctx, conn); err != nil {
 			return err
