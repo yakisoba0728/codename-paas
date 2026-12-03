@@ -14,11 +14,13 @@ type testJournal struct {
 	receipt   *workcodec.Receipt
 	err       error
 	fresh     bool
+	accepted  int
 	finished  *workcodec.Receipt
 	finishErr error
 }
 
 func (j *testJournal) Accept(context.Context, *workcodec.SignedEnvelope, string) (*workcodec.Receipt, bool, error) {
+	j.accepted++
 	return j.receipt, j.fresh, j.err
 }
 func (j *testJournal) Finish(_ context.Context, _ *workcodec.SignedEnvelope, r *workcodec.Receipt, _ string) error {

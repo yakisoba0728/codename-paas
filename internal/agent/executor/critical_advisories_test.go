@@ -30,7 +30,10 @@ func TestCriticalAdvisoryStaleWork(t *testing.T) {
 			reseal(t, w)
 		}},
 		{"GHSA-87rx-r765-9c93", func(_ *testing.T, cp *workcodec.HelloResult, _ *workcodec.SignedEnvelope) { cp.PolicyGeneration++ }},
-		{"GHSA-9f4v-6m79-92m8", func(_ *testing.T, _ *workcodec.HelloResult, w *workcodec.SignedEnvelope) { w.ResourceGeneration++ }},
+		{"GHSA-9f4v-6m79-92m8", func(t *testing.T, _ *workcodec.HelloResult, w *workcodec.SignedEnvelope) {
+			w.ResourceGeneration = 0
+			reseal(t, w)
+		}},
 		{"GHSA-2jv8-39rp-cqqr", func(t *testing.T, _ *workcodec.HelloResult, w *workcodec.SignedEnvelope) {
 			w.AgentId = other
 			reseal(t, w)
@@ -53,15 +56,15 @@ func TestCriticalAdvisoryStaleWork(t *testing.T) {
 					func(*workcodec.Receipt) error { return nil })
 				return binds, r, j, err
 			}
-			if binds, r, j, err := run(false); err != nil || binds != 1 || r.calls != 1 || j.finished == nil ||
+			if binds, r, j, err := run(false); err != nil || binds != 1 || r.calls != 1 || j.accepted != 1 || j.finished == nil ||
 				j.finished.ReceiptPhase != workcodec.Completed {
-				t.Fatalf("current work: %v, binds %d, runtime calls %d", err, binds, r.calls)
+				t.Fatalf("current work: %v, binds %d, runtime calls %d, journal accepts %d", err, binds, r.calls, j.accepted)
 			}
 			binds, r, j, err := run(true)
-			if !errors.Is(err, workcodec.ErrWorkDenied) || binds != 0 || r.calls != 0 || j.finished != nil {
-				t.Fatalf("stale work: %v, binds %d, runtime calls %d, journal %v", err, binds, r.calls, j.finished)
+			if !errors.Is(err, workcodec.ErrWorkDenied) || binds != 0 || r.calls != 0 || j.accepted != 0 || j.finished != nil {
+				t.Fatalf("stale work: %v, binds %d, runtime calls %d, journal accepts %d, finish %v", err, binds, r.calls, j.accepted, j.finished)
 			}
-			t.Logf("stale work denied with %q; bind, journal and runtime calls 0", err)
+			t.Logf("work with a valid digest denied with %q; bind, journal accept, journal finish and runtime calls 0", err)
 		})
 	}
 }
