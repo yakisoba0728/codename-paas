@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"math"
@@ -40,6 +39,7 @@ type agentAuthorityTx struct {
 	key       postgres.WorkSigningKeyRow
 	tx        *postgres.AgentTx
 	now       time.Time
+	cert      sessionCertificate
 }
 
 func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req cpipc.AgentRequest) ([]byte, error) {
@@ -80,9 +80,11 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 }
 
 func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, req cpipc.AgentRequest) ([]byte, error) {
-	if verb != cpipc.AgentAck && verb != cpipc.AgentWork && !a.matchesCertificate(req.Fingerprint) {
-		return nil, cpipc.ErrDenied
+	cert, err := a.sessionCertificate(ctx, verb, req.Fingerprint)
+	if err != nil {
+		return nil, err
 	}
+	a.cert = cert
 	switch verb {
 	case cpipc.AgentAuthenticate:
 		if sha256.Sum256(req.Frame) != req.Fingerprint || pki.VerifyPeer(a.authority.nodeCA, req.Frame, ports.PeerIdentity{
@@ -95,14 +97,7 @@ func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, re
 		if err != nil {
 			return nil, err
 		}
-		previous, err := a.tx.PreviousCertificate(ctx, a.row)
-		if err != nil {
-			return nil, err
-		}
-		var replaces work.Digest
-		if certs, err := x509.ParseCertificates(previous); err == nil && len(certs) > 0 {
-			replaces = sha256.Sum256(certs[0].Raw)
-		}
+		replaces := a.cert.replaces
 		return append(replaces[:], data...), nil
 	case cpipc.AgentCheck:
 		return nil, nil
@@ -121,11 +116,6 @@ func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, re
 	default:
 		return nil, cpipc.ErrDenied
 	}
-}
-
-func (a agentAuthorityTx) matchesCertificate(fingerprint work.Digest) bool {
-	certs, err := x509.ParseCertificates(a.row.Certificate)
-	return err == nil && len(certs) != 0 && fingerprint == sha256.Sum256(certs[0].Raw)
 }
 
 func (a agentAuthorityTx) identity() *agentwire.Hello {
@@ -210,6 +200,9 @@ func (a agentAuthorityTx) confirm(ctx context.Context, req cpipc.AgentRequest) (
 		if err := a.tx.SaveCheckpoint(ctx, a.row, state); err != nil {
 			return nil, err
 		}
+		if err := a.activateRenewal(ctx, req.Session); err != nil {
+			return nil, err
+		}
 	}
 	switch cp.ObservationMode {
 	case agentwire.Normal:
@@ -250,7 +243,7 @@ func (a agentAuthorityTx) sameBinding(agent, sessionID string, trust, enrollment
 }
 
 func (a agentAuthorityTx) expiry(ttl time.Duration) time.Time {
-	return minTime(a.now.Add(ttl), a.key.Expires, a.row.ExpiresAt)
+	return minTime(a.now.Add(ttl), a.key.Expires, a.cert.expires)
 }
 
 func minTime(first time.Time, others ...time.Time) time.Time {
@@ -400,26 +393,25 @@ func (a agentAuthorityTx) regression(ctx context.Context, req cpipc.AgentRequest
 	if err != nil || proof.Regression == nil {
 		return nil, cpipc.ErrDenied
 	}
-	checkpoint, err := agentwire.DecodeHelloCheckpoint(req.Checkpoint)
-	floor := proof.Regression.Previous
-	if err != nil || proof.Regression.HelloSigningDigest != sha256.Sum256(checkpoint.Evidence.Input) ||
-		floor.AgentID != a.scope.Agent || uint64(floor.TrustGeneration) != a.row.Trust ||
-		uint64(floor.EnrollmentGeneration) != a.row.Enrollment || floor.KeyID != a.key.ID ||
-		!ed25519.Verify(a.key.Public[:], floor.Evidence.Input, floor.Evidence.Signature) ||
-		proof.Regression.LastReceiptSequence != floor.LastReceiptSequence ||
-		!slices.Equal(proof.Regression.Watermarks, floor.Watermarks) {
-		return nil, cpipc.ErrDenied
+	node, err := a.trustIdentity()
+	if err != nil {
+		return nil, err
 	}
-	regressed := checkpoint.LastReceiptSequence < floor.LastReceiptSequence
-	latest := make(map[work.ID]work.Generation, len(checkpoint.Watermarks))
-	for _, mark := range checkpoint.Watermarks {
-		latest[mark.ResourceID] = mark.Generation
+	journal := signer.JournalAuthority{
+		Identity:     node,
+		Installation: trust.InstallState{Writer: trust.Signer, Generation: node.TrustGeneration},
+		Session: signer.ReportSession{
+			Ref:       ports.AgentSessionRef{SessionID: req.Session},
+			Challenge: ports.SessionChallenge(work.SessionChallenge(req.Session)),
+		},
+		Hello: ports.SignedCheckpoint(ports.NewWirePayload(req.Checkpoint)),
+		Key: signer.KeyRecord{
+			Writer: trust.Signer, ID: a.key.ID, InstallationID: a.scope.Installation,
+			Generation: node.TrustGeneration, Public: a.key.Public, NotBefore: a.key.NotBefore, ExpiresAt: a.key.Expires,
+		},
 	}
-	for _, mark := range floor.Watermarks {
-		regressed = regressed || latest[mark.ResourceID] < mark.Generation
-	}
-	if !regressed {
-		return nil, cpipc.ErrDenied
+	if _, err := journal.VerifyRegression(proof.Regression, a.now); err != nil {
+		return nil, err
 	}
 	if err := a.tx.HoldInstallation(ctx); err != nil {
 		return nil, err

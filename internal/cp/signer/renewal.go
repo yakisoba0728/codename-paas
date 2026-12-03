@@ -45,15 +45,15 @@ func (r *Registry) Renew(ctx context.Context, peer ports.AuthenticatedAgent, inp
 }
 
 // RenewCertificate checks the same evidence for the signer transaction serving the operating stream.
-func RenewCertificate(ca Authority, peer ports.AuthenticatedAgent, input ports.SignedReport, node trust.Identity, session ReportSession, now time.Time) (trust.Certificate, error) {
+func RenewCertificate(ca Authority, peer ports.AuthenticatedAgent, input ports.SignedReport, node trust.Identity, session ReportSession, now time.Time) (trust.Certificate, RenewalEvent, error) {
 	proof, err := decodeRenewalProof(input)
 	if ca == nil || err != nil || !renewalMatches(node, peer, proof, now) {
-		return trust.Certificate{}, trust.ErrDenied
+		return trust.Certificate{}, 0, trust.ErrDenied
 	}
 	if err := verifyRenewalEvidence(node, session, proof); err != nil {
-		return trust.Certificate{}, err
+		return trust.Certificate{}, 0, err
 	}
-	return issueCertificate(ca, node, now)
+	return pendingRenewal(ca, node, now)
 }
 
 func decodeRenewalProof(input ports.SignedReport) (workcodec.RenewalProof, error) {
@@ -82,22 +82,25 @@ func verifyRenewalEvidence(node trust.Identity, session ReportSession, proof wor
 }
 
 func (r *Registry) renew(ctx context.Context, tx RegistrationTx, node trust.Identity, now time.Time) (ports.Certificate, error) {
-	var err error
-	event := RenewalReclaimed
+	pending, event, err := pendingRenewal(r.ca, node, now)
+	if err != nil {
+		return ports.Certificate{}, err
+	}
+	node.Pending = pending
+	return pending.Certificate, tx.RecordRenewal(ctx, node, event)
+}
+
+func pendingRenewal(ca Authority, node trust.Identity, now time.Time) (trust.Certificate, RenewalEvent, error) {
 	pending := node.Pending
 	if pending.Revoked || (pending.Fingerprint != (work.Digest{}) &&
 		(pending.EnrollmentGeneration != node.EnrollmentGeneration || pending.TrustGeneration != node.TrustGeneration)) {
-		return ports.Certificate{}, trust.ErrDenied
+		return trust.Certificate{}, 0, trust.ErrDenied
 	}
-	if pending.Fingerprint == (work.Digest{}) || !now.Before(pending.ExpiresAt) {
-		pending, err = issueCertificate(r.ca, node, now)
-		if err != nil {
-			return ports.Certificate{}, err
-		}
-		node.Pending, event = pending, RenewalIssued
+	if pending.Fingerprint != (work.Digest{}) && now.Before(pending.ExpiresAt) {
+		return pending, RenewalReclaimed, nil
 	}
-	result := pending.Certificate
-	return result, tx.RecordRenewal(ctx, node, event)
+	pending, err := issueCertificate(ca, node, now)
+	return pending, RenewalIssued, err
 }
 
 // ConfirmRenewalHello runs after the signer has verified the candidate's session hello and journal proof.

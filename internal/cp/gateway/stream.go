@@ -54,8 +54,9 @@ func (g *Gateway) connect(parent context.Context, wire agentwire.AgentReceiver) 
 	if err != nil {
 		return err
 	}
-	g.activate(conn)
-	if mode != agentwire.Normal {
+	if mode == agentwire.Normal {
+		g.activate(conn)
+	} else {
 		code := "observe-only"
 		if mode == agentwire.Diverged {
 			code = "journal-diverged"

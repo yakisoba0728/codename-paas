@@ -32,7 +32,7 @@ type Peer struct {
 	Fingerprint [32]byte
 	ExpiresAt   time.Time
 	remote      netip.Addr
-	// Replaces identifies the old certificate only after a successful, approved renewal.
+	// Replaces identifies the old certificate when the signer authorizes a renewal handoff.
 	Replaces [32]byte
 }
 

@@ -30,7 +30,7 @@ type AgentIdentityRow struct {
 	KeyFingerprint, SealID    work.Digest
 	Trust, Enrollment, Policy uint64
 	Serial                    []byte
-	ExpiresAt                 time.Time
+	IssuedAt, ExpiresAt       time.Time
 }
 
 type AgentCheckpointRow struct {
@@ -40,9 +40,9 @@ type AgentCheckpointRow struct {
 }
 
 type WorkSigningKeyRow struct {
-	ID      string
-	Public  [32]byte
-	Expires time.Time
+	ID                 string
+	Public             [32]byte
+	NotBefore, Expires time.Time
 }
 
 type ReceiptWatermarkRow struct {
@@ -77,11 +77,19 @@ func (store *Store) InAgentTx(ctx context.Context, scope AgentScope, exclusiveTr
 const liveAgentIdentity = `
 SELECT a.target_id, a.approved_roles::text[], c.certificate_chain_der, a.public_key_fingerprint::bytea,
        a.trust_generation::bigint, a.enrollment_generation::bigint, o.policy_generation::bigint,
-       c.serial, c.expires_at, seal.key_id::bytea
+       c.serial, c.issued_at, c.expires_at, seal.key_id::bytea
 FROM agents AS a
 JOIN organizations AS o ON o.id = a.org_id
 JOIN installations AS i ON i.id = $3
-JOIN agent_certificates AS c ON (c.org_id, c.agent_id) = (a.org_id, a.id)
+JOIN LATERAL (
+    SELECT cert.serial, cert.certificate_chain_der, cert.issued_at, cert.expires_at, cert.revoked_at
+    FROM agent_certificates AS cert
+    WHERE (cert.org_id,cert.agent_id,cert.trust_generation,cert.enrollment_generation)
+        = (a.org_id,a.id,a.trust_generation,a.enrollment_generation)
+      AND cert.activated_at IS NOT NULL
+    ORDER BY cert.activated_at DESC, cert.issued_at DESC, cert.serial DESC
+    LIMIT 1
+) AS c ON true
 JOIN agent_sealing_keys AS seal ON (seal.org_id, seal.agent_id, seal.enrollment_generation) = (a.org_id, a.id, a.enrollment_generation)
   AND seal.revoked_at IS NULL AND seal.retired_at IS NULL
 JOIN targets AS t ON (t.org_id, t.id) = (a.org_id, a.target_id)
@@ -90,9 +98,7 @@ WHERE a.org_id = $1 AND a.id = $2 AND a.approved_at IS NOT NULL AND a.revoked_at
   AND a.trust_generation = i.trust_generation
   AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked)
   AND t.runtime = 'docker' AND s.decommissioned_at IS NULL
-  AND c.trust_generation = a.trust_generation AND c.enrollment_generation = a.enrollment_generation
-  AND c.revoked_at IS NULL AND c.issued_at <= statement_timestamp() AND c.expires_at > statement_timestamp()
-ORDER BY c.issued_at DESC, c.serial DESC LIMIT 1`
+  AND c.revoked_at IS NULL AND c.issued_at <= statement_timestamp()`
 
 func (tx *AgentTx) Identity(ctx context.Context) (AgentIdentityRow, error) {
 	var result AgentIdentityRow
@@ -100,7 +106,7 @@ func (tx *AgentTx) Identity(ctx context.Context) (AgentIdentityRow, error) {
 	var trust, enrollment, policy int64
 	var fingerprint, seal []byte
 	err := tx.tx.QueryRow(ctx, liveAgentIdentity, postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(tx.scope.Installation)).
-		Scan(&target, &result.RoleNames, &result.Certificate, &fingerprint, &trust, &enrollment, &policy, &result.Serial, &result.ExpiresAt, &seal)
+		Scan(&target, &result.RoleNames, &result.Certificate, &fingerprint, &trust, &enrollment, &policy, &result.Serial, &result.IssuedAt, &result.ExpiresAt, &seal)
 	if err != nil {
 		return result, rowError("could not read agent identity", err)
 	}
@@ -117,10 +123,10 @@ func (tx *AgentTx) SigningKey(ctx context.Context, id string, generation uint64)
 	var result WorkSigningKeyRow
 	var public []byte
 	err := tx.tx.QueryRow(ctx, `
-SELECT public_key, expires_at FROM trust_keys
+SELECT public_key, not_before, expires_at FROM trust_keys
 WHERE installation_id = $1 AND key_id = $2 AND trust_generation = $3 AND purpose = 'work-signing'
   AND revoked_at IS NULL AND not_before <= statement_timestamp() AND expires_at > statement_timestamp()`,
-		postgresID(tx.scope.Installation), id, signedStepGeneration(generation)).Scan(&public, &result.Expires)
+		postgresID(tx.scope.Installation), id, signedStepGeneration(generation)).Scan(&public, &result.NotBefore, &result.Expires)
 	if err != nil {
 		return result, rowError("could not read active signing key", err)
 	}
@@ -284,30 +290,4 @@ ORDER BY signed.signed_at, intent.operation_id, intent.step_no LIMIT 1`, postgre
 	return &SigningStepTx{tx: tx.tx, installation: tx.scope.Installation, key: ports.StepKey{
 		OrganizationID: tx.scope.Org, OperationID: operation.Bytes, Step: work.StepNumber(unsignedStepNumber(step)), TrustGeneration: work.Generation(identity.Trust),
 	}}, nil
-}
-
-func (tx *AgentTx) InsertCertificate(ctx context.Context, identity AgentIdentityRow, der, serial []byte, issued, expires time.Time) error {
-	_, err := tx.tx.Exec(ctx, `
-INSERT INTO agent_certificates (org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, postgresID(tx.scope.Org), postgresID(tx.scope.Agent), serial, signedStepGeneration(identity.Trust),
-		signedStepGeneration(identity.Enrollment), der, issued, expires)
-	return databaseError("could not persist renewed agent certificate", err)
-}
-
-func (tx *AgentTx) PreviousCertificate(ctx context.Context, identity AgentIdentityRow) ([]byte, error) {
-	var der []byte
-	err := tx.tx.QueryRow(ctx, `
-SELECT previous.certificate_chain_der
-FROM agent_certificates AS previous JOIN agent_certificates AS current
-  ON (current.org_id, current.agent_id) = (previous.org_id, previous.agent_id)
-WHERE current.org_id = $1 AND current.agent_id = $2 AND current.serial = $3
-  AND current.issued_at > statement_timestamp() - interval '30 seconds'
-  AND previous.issued_at < current.issued_at AND previous.expires_at > statement_timestamp()
-  AND previous.revoked_at IS NULL AND (previous.trust_generation, previous.enrollment_generation)
-    = (current.trust_generation, current.enrollment_generation)
-ORDER BY previous.issued_at DESC, previous.serial DESC LIMIT 1`, postgresID(tx.scope.Org), postgresID(tx.scope.Agent), identity.Serial).Scan(&der)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	return der, databaseError("could not read previous agent certificate", err)
 }

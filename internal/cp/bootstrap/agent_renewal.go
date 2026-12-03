@@ -2,9 +2,12 @@ package bootstrap
 
 import (
 	"context"
-	"encoding/hex"
-
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
+	"time"
+
+	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/signer"
 	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -13,46 +16,130 @@ import (
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
-func (a agentAuthorityTx) renew(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
+type sessionCertificate struct {
+	pending  postgres.AgentCertificateRow
+	replaces work.Digest
+	expires  time.Time
+}
+
+func (a agentAuthorityTx) sessionCertificate(ctx context.Context, verb cpipc.SessionVerb, fingerprint work.Digest) (sessionCertificate, error) {
+	current, err := a.nodeCertificate(postgres.AgentCertificateRow{
+		Chain: a.row.Certificate, IssuedAt: a.row.IssuedAt, ExpiresAt: a.row.ExpiresAt,
+	})
+	if err != nil {
+		return sessionCertificate{}, err
+	}
+	if a.now.Before(current.ExpiresAt) &&
+		(fingerprint == current.Fingerprint || verb == cpipc.AgentAck || verb == cpipc.AgentWork) {
+		return sessionCertificate{expires: current.ExpiresAt}, nil
+	}
+	switch verb {
+	case cpipc.AgentAuthenticate, cpipc.AgentCheck, cpipc.AgentCheckpoint, cpipc.AgentConfirm:
+		candidate, err := a.tx.PendingCertificate(ctx, a.row)
+		if err != nil {
+			return sessionCertificate{}, err
+		}
+		pending, err := a.nodeCertificate(candidate)
+		if err != nil {
+			return sessionCertificate{}, err
+		}
+		if !pending.Revoked && fingerprint != (work.Digest{}) && fingerprint == pending.Fingerprint &&
+			!a.now.Before(pending.IssuedAt) && a.now.Before(pending.ExpiresAt) {
+			return sessionCertificate{pending: candidate, replaces: current.Fingerprint, expires: pending.ExpiresAt}, nil
+		}
+	case cpipc.AgentLease:
+		previous, err := a.tx.OverlappingCertificate(ctx, a.row)
+		if err != nil {
+			return sessionCertificate{}, err
+		}
+		cert, err := a.nodeCertificate(previous)
+		if err != nil {
+			return sessionCertificate{}, err
+		}
+		if fingerprint != (work.Digest{}) && fingerprint == cert.Fingerprint && a.now.Before(cert.ExpiresAt) {
+			return sessionCertificate{expires: cert.ExpiresAt}, nil
+		}
+	}
+	return sessionCertificate{}, cpipc.ErrDenied
+}
+
+func (a agentAuthorityTx) nodeCertificate(row postgres.AgentCertificateRow) (trust.Certificate, error) {
+	if len(row.Chain) == 0 {
+		return trust.Certificate{}, nil
+	}
+	certs, err := x509.ParseCertificates(row.Chain)
+	if err != nil || len(certs) == 0 {
+		return trust.Certificate{}, cpipc.ErrDenied
+	}
+	return trust.Certificate{
+		Certificate: ports.Certificate{ChainDER: row.Chain, ExpiresAt: row.ExpiresAt},
+		IssuedAt:    row.IssuedAt, Fingerprint: sha256.Sum256(certs[0].Raw), Revoked: row.Revoked,
+		TrustGeneration: work.Generation(a.row.Trust), EnrollmentGeneration: work.Generation(a.row.Enrollment),
+	}, nil
+}
+
+func (a agentAuthorityTx) trustIdentity() (trust.Identity, error) {
+	current, err := a.nodeCertificate(postgres.AgentCertificateRow{
+		Chain: a.row.Certificate, IssuedAt: a.row.IssuedAt, ExpiresAt: a.row.ExpiresAt,
+	})
+	if err != nil {
+		return trust.Identity{}, err
+	}
+	return trust.Identity{
+		Target:  trust.Target{InstallationID: a.scope.Installation, OrganizationID: a.scope.Org, TargetID: a.row.Target, Kind: trust.Server},
+		AgentID: a.scope.Agent, Roles: []work.AgentRole{work.RoleWorkload},
+		EnrollmentGeneration: work.Generation(a.row.Enrollment), TrustGeneration: work.Generation(a.row.Trust),
+		PublicKey: a.row.PublicKey, SealingKeyID: a.row.SealID, Current: current,
+	}, nil
+}
+
+func (a agentAuthorityTx) authenticatedPeer(fingerprint work.Digest, node trust.Identity) ports.AuthenticatedAgent {
+	return ports.AuthenticatedAgent{
+		Peer: ports.PeerIdentity{
+			InstallationID: a.scope.Installation, OrganizationID: a.scope.Org, AgentID: a.scope.Agent,
+			TargetID: a.row.Target, CertificateDigest: fingerprint,
+		},
+		EnrollmentGeneration: node.EnrollmentGeneration, Roles: node.Roles,
+	}
+}
+
+func (a agentAuthorityTx) renewalIdentity(ctx context.Context, req cpipc.AgentRequest) (trust.Identity, error) {
 	message := new(agentwire.CertificateRenewal)
-	if agentwire.Decode(req.Frame, message) != nil || !a.verifyReport(message, message.ReportProof, req.Session) {
-		return nil, cpipc.ErrDenied
+	if agentwire.Decode(req.Frame, message) != nil || message.ReportProof == nil {
+		return trust.Identity{}, cpipc.ErrDenied
 	}
 	state, err := a.tx.Checkpoint(ctx, a.row)
 	if err != nil {
-		return nil, err
+		return trust.Identity{}, err
 	}
 	if state.Session != req.Session || state.Counter != message.ReportProof.JournalCounter {
-		return nil, cpipc.ErrDenied
+		return trust.Identity{}, cpipc.ErrDenied
 	}
-	certs, err := x509.ParseCertificates(a.row.Certificate)
-	if err != nil || len(certs) == 0 {
-		return nil, cpipc.ErrDenied
+	node, err := a.trustIdentity()
+	if err != nil {
+		return trust.Identity{}, err
 	}
-	trustGeneration, enrollment := work.Generation(a.row.Trust), work.Generation(a.row.Enrollment)
-	roles := []work.AgentRole{work.RoleWorkload}
-	peer := ports.AuthenticatedAgent{
-		Peer: ports.PeerIdentity{
-			InstallationID: a.scope.Installation, OrganizationID: a.scope.Org, AgentID: a.scope.Agent,
-			TargetID: a.row.Target, CertificateDigest: req.Fingerprint,
-		}, EnrollmentGeneration: enrollment, Roles: roles,
+	candidate, err := a.tx.PendingCertificate(ctx, a.row)
+	if err != nil {
+		return trust.Identity{}, err
 	}
-	node := trust.Identity{
-		Target:  trust.Target{InstallationID: a.scope.Installation, OrganizationID: a.scope.Org, TargetID: a.row.Target, Kind: trust.Server},
-		AgentID: a.scope.Agent, Roles: roles, EnrollmentGeneration: enrollment, TrustGeneration: trustGeneration,
-		PublicKey: a.row.PublicKey, SealingKeyID: a.row.SealID,
-		Current: trust.Certificate{
-			Certificate: ports.Certificate{ExpiresAt: a.row.ExpiresAt}, IssuedAt: certs[0].NotBefore,
-			Fingerprint: req.Fingerprint, TrustGeneration: trustGeneration, EnrollmentGeneration: enrollment,
-		},
+	node.Pending, err = a.nodeCertificate(candidate)
+	return node, err
+}
+
+func (a agentAuthorityTx) renew(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
+	node, err := a.renewalIdentity(ctx, req)
+	if err != nil {
+		return nil, err
 	}
 	binding := signer.ReportSession{
 		Writer: trust.Signer, TargetID: a.row.Target, KeyID: hex.EncodeToString(a.row.KeyFingerprint[:]),
 		Challenge: ports.SessionChallenge(work.SessionChallenge(req.Session)),
 		Ref: ports.AgentSessionRef{AgentID: a.scope.Agent, SessionID: req.Session,
-			TrustGeneration: trustGeneration, EnrollmentGeneration: enrollment},
+			TrustGeneration: node.TrustGeneration, EnrollmentGeneration: node.EnrollmentGeneration},
 	}
-	result, err := signer.RenewCertificate(a.authority.issuer, peer, ports.SignedReport(ports.NewWirePayload(req.Frame)), node, binding, a.now)
+	result, event, err := signer.RenewCertificate(a.authority.issuer, a.authenticatedPeer(req.Fingerprint, node),
+		ports.SignedReport(ports.NewWirePayload(req.Frame)), node, binding, a.now)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +147,14 @@ func (a agentAuthorityTx) renew(ctx context.Context, req cpipc.AgentRequest) ([]
 	if err != nil || len(chain) == 0 {
 		return nil, cpipc.ErrUnavailable
 	}
-	if err := a.tx.InsertCertificate(ctx, a.row, result.ChainDER, chain[0].SerialNumber.Bytes(), result.IssuedAt, result.ExpiresAt); err != nil {
+	action := "reclaimed"
+	if event == signer.RenewalIssued {
+		action = "issued"
+		if err := a.tx.InsertPendingCertificate(ctx, a.row, result.ChainDER, chain[0].SerialNumber.Bytes(), result.IssuedAt, result.ExpiresAt); err != nil {
+			return nil, err
+		}
+	}
+	if err := a.tx.AuditRenewal(ctx, req.Session, action); err != nil {
 		return nil, err
 	}
 	der := make([][]byte, len(chain))
@@ -71,4 +165,14 @@ func (a agentAuthorityTx) renew(ctx context.Context, req cpipc.AgentRequest) ([]
 		CertificateChainDer: der, ExpiresAt: agentwire.Timestamp(result.ExpiresAt),
 		EnrollmentGeneration: a.row.Enrollment, TrustGeneration: a.row.Trust,
 	})
+}
+
+func (a agentAuthorityTx) activateRenewal(ctx context.Context, session work.ID) error {
+	if len(a.cert.pending.Serial) == 0 {
+		return nil
+	}
+	if err := a.tx.ActivateCertificate(ctx, a.row, a.cert.pending, a.now); err != nil {
+		return err
+	}
+	return a.tx.AuditRenewal(ctx, session, "activated")
 }

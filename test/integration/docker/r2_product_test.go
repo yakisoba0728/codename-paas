@@ -111,9 +111,11 @@ func TestR2ProductProcesses(t *testing.T) {
 		t.Fatalf("unexpected DinD workload count %d", len(effects.Items))
 	}
 	f.wait("certificate renewal", func() bool {
-		var certificates int
-		f.query("SELECT count(*) FROM agent_certificates WHERE agent_id='"+r2Agent+"'", &certificates)
-		return certificates == 2
+		var activated bool
+		f.query(`SELECT count(*) FILTER (WHERE safe_fields->>'event'='issued')=1
+          AND count(*) FILTER (WHERE safe_fields->>'event'='activated')=1
+          FROM audit_events WHERE action='agent.certificate.renewal'`, &activated)
+		return activated
 	})
 	t.Log("기존 노드 키·세대를 유지한 실제 인증서 갱신, 새 인증서로 재연결")
 	t.Log("실제 codename-agent mTLS -> DinD 실행 -> SQLite Accepted/Completed -> gateway 수신함 -> worker 완료 -> signer ACK 2건")

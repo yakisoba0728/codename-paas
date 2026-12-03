@@ -25,6 +25,7 @@ JOIN agent_progress_checkpoints AS p ON (p.org_id, p.agent_id) = (i.org_id, i.ag
 JOIN organizations AS o ON o.id = i.org_id
 JOIN installations AS installation ON installation.id = o.installation_id
 JOIN agent_certificates AS c ON (c.org_id, c.agent_id) = (i.org_id, i.agent_id)
+    AND c.activated_at IS NOT NULL
 WHERE i.org_id = $1 AND i.operation_id = $2 AND i.step_no = $3 AND i.sequence_no = $4
   AND i.agent_id = $5 AND i.target_id = $6 AND i.work_digest = $7
   AND i.trust_generation = $8 AND i.enrollment_generation = $9 AND i.attempt = $10
