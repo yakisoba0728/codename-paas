@@ -1,0 +1,182 @@
+package bootstrap
+
+import (
+	"context"
+	"crypto/ed25519"
+	"math"
+	"time"
+
+	"github.com/codename-dev/codename/internal/cp/gateway"
+	"github.com/codename-dev/codename/internal/platform/redact"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
+)
+
+type LogScope struct {
+	Application, Service, Operation ports.ID
+	KeyID                           string
+	NodeKey                         ed25519.PublicKey
+	Challenge                       ports.SessionChallenge
+	ExpiresAt                       time.Time
+	Kind                            agentwire.LogStreamKind
+}
+
+// LogGrantResolver validates an unexpired grant against the current operations
+// session, revocation state and authorized log source on every page.
+type LogGrantResolver func(context.Context, cpipc.LogRequest) (LogScope, error)
+
+type logRelay struct{ submit cpipc.LogHandler }
+
+func NewLogRelay(endpoint cpipc.Endpoint) (gateway.LogAuthority, error) {
+	submit, err := cpipc.NewLogClient(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return logRelay{submit}, nil
+}
+
+func (r logRelay) OpenLogs(_ context.Context, peer gateway.Peer, hello *agentwire.DataStreamHello) (gateway.LogCommit, error) {
+	request, err := logRequest(peer, hello)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, frame agentwire.Message) (*agentwire.LogAck, error) {
+		page := request
+		_, page.Gap = frame.(*agentwire.LogGap)
+		var err error
+		page.Frame, err = agentwire.Encode(frame)
+		if err != nil {
+			return nil, agentwire.Denied()
+		}
+		next, err := r.submit(ctx, page)
+		if err != nil {
+			return nil, err
+		}
+		return &agentwire.LogAck{Cursor: &agentwire.SpoolCursor{
+			SpoolEpoch: page.Epoch.String(), NextOffset: next,
+		}}, nil
+	}, nil
+}
+
+func logRequest(peer gateway.Peer, hello *agentwire.DataStreamHello) (cpipc.LogRequest, error) {
+	if peer.Identity == nil || hello == nil || hello.Cursor == nil || len(hello.Grant) == 0 {
+		return cpipc.LogRequest{}, agentwire.Denied()
+	}
+	h := peer.Identity
+	installation, a := work.ParseID(h.InstallationId)
+	org, b := work.ParseID(h.OrgId)
+	agent, c := work.ParseID(h.AgentId)
+	session, d := work.ParseID(hello.SessionId)
+	epoch, e := work.ParseID(hello.Cursor.SpoolEpoch)
+	if a != nil || b != nil || c != nil || d != nil || e != nil {
+		return cpipc.LogRequest{}, agentwire.Denied()
+	}
+	return cpipc.LogRequest{Installation: installation, Organization: org, Epoch: epoch, Grant: hello.Grant,
+		Session: ports.AgentSessionRef{SessionID: session, AgentID: agent,
+			EnrollmentGeneration: work.Generation(h.EnrollmentGeneration), TrustGeneration: work.Generation(h.TrustGeneration)}}, nil
+}
+
+type logStore interface {
+	CommitLogPage(context.Context, ports.LogPage) error
+}
+
+func workerLogHandler(installation ports.ID, grants LogGrantResolver, store logStore) cpipc.LogHandler {
+	return func(ctx context.Context, request cpipc.LogRequest) (uint64, error) {
+		if request.Installation != installation || request.Epoch == (ports.ID{}) || len(request.Grant) == 0 {
+			return 0, cpipc.ErrDenied
+		}
+		scope, err := grants(ctx, request)
+		if err != nil || !scope.ExpiresAt.After(time.Now()) || scope.Application == (ports.ID{}) {
+			return 0, cpipc.ErrDenied
+		}
+		var message agentwire.Message = new(agentwire.LogBatch)
+		if request.Gap {
+			message = new(agentwire.LogGap)
+		}
+		if err := agentwire.Decode(request.Frame, message); err != nil {
+			return 0, cpipc.ErrDenied
+		}
+		if err := agentwire.VerifyLogSignature(message, scope.NodeKey, request.Session.AgentID.String(),
+			request.Session.SessionID.String(), scope.KeyID, scope.Challenge[:]); err != nil {
+			return 0, cpipc.ErrDenied
+		}
+		page, err := verifiedLogPage(request, scope, message)
+		if err != nil {
+			return 0, err
+		}
+		if err := store.CommitLogPage(ctx, page); err != nil {
+			return 0, err
+		}
+		return uint64(page.End), nil
+	}
+}
+
+func verifiedLogPage(request cpipc.LogRequest, source LogScope, frame agentwire.Message) (ports.LogPage, error) {
+	page := ports.LogPage{
+		Organization: request.Organization, Agent: request.Session.AgentID, Epoch: request.Epoch,
+		TrustGeneration: request.Session.TrustGeneration,
+	}
+	switch message := frame.(type) {
+	case *agentwire.LogBatch:
+		if err := parseLogBatch(&page, message, source); err != nil {
+			return ports.LogPage{}, err
+		}
+	case *agentwire.LogGap:
+		if message.SpoolEpoch != page.Epoch.String() || message.EndOffset > math.MaxInt64 || message.StartOffset >= message.EndOffset {
+			return ports.LogPage{}, cpipc.ErrDenied
+		}
+		page.Start, page.End = int64(message.StartOffset), int64(message.EndOffset)
+		switch message.Reason {
+		case agentwire.LogCapacity:
+			page.GapReason = "spool-limit"
+		case agentwire.LogRetention:
+			page.GapReason = "retention"
+		case agentwire.LogStorage:
+			page.GapReason = "storage-failure"
+		default:
+			return ports.LogPage{}, cpipc.ErrDenied
+		}
+	default:
+		return ports.LogPage{}, cpipc.ErrDenied
+	}
+	return page, nil
+}
+
+func parseLogBatch(page *ports.LogPage, batch *agentwire.LogBatch, source LogScope) error {
+	count := len(batch.Entries)
+	if batch.Cursor == nil || batch.Cursor.SpoolEpoch != page.Epoch.String() ||
+		count == 0 || count > ports.MaxLogPageEntries || batch.Cursor.NextOffset > math.MaxInt64-uint64(count) {
+		return cpipc.ErrDenied
+	}
+	var kind string
+	switch source.Kind {
+	case agentwire.LogBuild:
+		kind = "build"
+	case agentwire.LogRuntime:
+		kind = "runtime"
+	default:
+		return cpipc.ErrDenied
+	}
+	page.Start, page.End = int64(batch.Cursor.NextOffset), int64(batch.Cursor.NextOffset)+int64(count)
+	for i, entry := range batch.Entries {
+		if entry == nil || entry.Offset != batch.Cursor.NextOffset+uint64(i) || entry.Kind != source.Kind ||
+			entry.ApplicationId != source.Application.String() || entry.ServiceId != optionalLogID(source.Service) ||
+			entry.OperationId != optionalLogID(source.Operation) || entry.ObservedAt.CheckValid() != nil {
+			return cpipc.ErrDenied
+		}
+		page.Entries = append(page.Entries, ports.LogLine{
+			Application: source.Application, Service: source.Service, Operation: source.Operation, Kind: kind,
+			ObservedAt: entry.ObservedAt.AsTime(), SafeText: (redact.Redactor{}).Text(entry.SafeText, ports.MaxLogTextBytes),
+		})
+	}
+	return nil
+}
+
+func optionalLogID(id ports.ID) string {
+	if id == (ports.ID{}) {
+		return ""
+	}
+	return id.String()
+}

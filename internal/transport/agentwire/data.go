@@ -25,6 +25,7 @@ const (
 	LogBuild     = agentv1.LogStreamKind_LOG_STREAM_KIND_BUILD
 	LogCapacity  = agentv1.LogGapReason_LOG_GAP_REASON_SPOOL_LIMIT
 	LogRetention = agentv1.LogGapReason_LOG_GAP_REASON_RETENTION
+	LogStorage   = agentv1.LogGapReason_LOG_GAP_REASON_STORAGE_FAILURE
 )
 
 type dataServer struct {

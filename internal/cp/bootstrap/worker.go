@@ -27,10 +27,12 @@ type WorkerConfig struct {
 	Signer           cpipc.Endpoint
 	ProviderMaterial *cpipc.Endpoint
 	GitHubIntake     cpipc.Endpoint
+	LogIntake        *cpipc.Endpoint
 }
 
 type WorkerDependencies struct {
 	Verifier        operations.ReceiptVerifier
+	LogGrants       LogGrantResolver
 	Dispatch        func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
 	ResolveProvider func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake) (providers.Effect, error)
 	GitHub          *supply.Webhooks
@@ -101,7 +103,33 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 			return ctx.Err()
 		},
 	}
-	return loop.Run(ctx)
+	if config.LogIntake == nil {
+		if deps.LogGrants != nil {
+			return cpipc.ErrConfig
+		}
+		return loop.Run(ctx)
+	}
+	if deps.LogGrants == nil {
+		return cpipc.ErrConfig
+	}
+	return runWithLogIntake(ctx, config, deps.LogGrants, store, loop.Run)
+}
+
+func runWithLogIntake(ctx context.Context, config WorkerConfig, grants LogGrantResolver, store *postgres.Store, run func(context.Context) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	server, err := cpipc.StartLogIntake(ctx, *config.LogIntake, workerLogHandler(config.Installation, grants, store))
+	if err != nil {
+		return err
+	}
+	intake := make(chan error, 1)
+	go func() {
+		intake <- server.Wait()
+		cancel()
+	}()
+	err = run(ctx)
+	cancel()
+	return errors.Join(err, <-intake)
 }
 
 func providerDispatch(config WorkerConfig, deps WorkerDependencies, leases ports.StepLeases, next ports.DispatchHandler) (ports.DispatchHandler, error) {

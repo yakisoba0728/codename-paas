@@ -43,7 +43,7 @@ func (r LogReplay) Send(ctx context.Context, hello *agentwire.DataStreamHello, e
 		return err
 	}
 	for range 64 {
-		page, err := r.Source.Read(cursor, spool.MaxBatch)
+		page, err := r.Source.Read(cursor, spool.MaxBatch/2)
 		if err != nil || page.Next == cursor {
 			return err
 		}

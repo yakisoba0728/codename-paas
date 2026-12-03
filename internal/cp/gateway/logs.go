@@ -38,7 +38,12 @@ func (g *Gateway) openLogs(ctx context.Context, wire agentwire.AgentReceiver) er
 	if err != nil || commit == nil {
 		return agentwire.Denied()
 	}
-	return relayLogs(ctx, s, commit)
+	return relayLogs(ctx, s, func(ctx context.Context, message agentwire.Message) (*agentwire.LogAck, error) {
+		if err := g.check(ctx, peer); err != nil {
+			return nil, err
+		}
+		return commit(ctx, message)
+	})
 }
 
 func receiveLogFrame(s stream) (agentwire.Message, error) {
