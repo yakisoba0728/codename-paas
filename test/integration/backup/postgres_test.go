@@ -207,7 +207,7 @@ func assertBackupAccess(t *testing.T, ctx context.Context, dsn string) {
 	t.Helper()
 	session, err := pgx.Connect(ctx, dsn)
 	must(t, err)
-	t.Cleanup(func() { _ = session.Close(t.Context()) })
+	defer func() { _ = session.Close(ctx) }()
 	_, err = session.Exec(ctx, "SET ROLE codename_backup")
 	must(t, err)
 	var orgs, projects int

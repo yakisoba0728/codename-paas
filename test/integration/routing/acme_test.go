@@ -43,7 +43,7 @@ func TestPebbleHTTP01Renewal(t *testing.T) {
 	network := l.network("acme", true)
 	dns, issuer := l.startACMEAuthorities(network)
 	application := l.startACMEApplication(network)
-	edge, renderer, probe, storage := l.startACMEEdge(network, issuer)
+	edge, renderer, probe, storageDir := l.startACMEEdge(network, issuer)
 	tunnel := l.startACMETunnel(network, l.ip(edge))
 	dns.addAddress(acmeHost, l.ip(tunnel))
 
@@ -65,7 +65,7 @@ func TestPebbleHTTP01Renewal(t *testing.T) {
 	renewed := waitForRenewal(t, probe, before)
 	checkWebSocket(t, socket)
 	t.Log("발급 직후 열린 WSS 연결에서 DNS 장애 중과 갱신 후 모두 pong을 확인했습니다.")
-	l.assertACMELogsRedacted(edge, storage)
+	l.assertACMELogsRedacted(edge, storageDir)
 	t.Logf("DNS 복구 후 HTTP-01 갱신 확인, 일련번호=%x 만료=%s", renewed.SerialNumber, renewed.NotAfter.Format(time.RFC3339))
 }
 
@@ -190,7 +190,7 @@ func (l *lab) startACMEEdge(network string, issuer *x509.CertPool) (testcontaine
 	}, traefik.Options{EntryPoint: "public", ACMEResolver: "pebble", ProbeTimeout: 45 * time.Second})
 	check(l.t, err)
 	l.t.Cleanup(func() { check(l.t, renderer.Close()) })
-	return edge, renderer, probe, filepath.Join(root, "acme.json")
+	return edge, renderer, probe, root
 }
 
 func (l *lab) startACMETunnel(network, edgeIP string) testcontainers.Container {
@@ -300,9 +300,12 @@ func edgeLogs(ctx context.Context, edge testcontainers.Container) ([]byte, error
 	return data, errors.Join(err, logs.Close())
 }
 
-func (l *lab) assertACMELogsRedacted(edge testcontainers.Container, storage string) {
+func (l *lab) assertACMELogsRedacted(edge testcontainers.Container, storageDir string) {
 	l.t.Helper()
-	data, err := os.ReadFile(storage)
+	root, err := os.OpenRoot(storageDir)
+	check(l.t, err)
+	defer func() { check(l.t, root.Close()) }()
+	data, err := root.ReadFile("acme.json")
 	check(l.t, err)
 	defer clear(data)
 	var config map[string]struct {
