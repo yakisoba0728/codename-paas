@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
-	"go.yaml.in/yaml/v3"
 
 	"github.com/codename-dev/codename/internal/client/cli"
 	localmcp "github.com/codename-dev/codename/internal/client/mcp"
@@ -42,7 +41,9 @@ var pendingHumanCLI = []string{
 
 var (
 	pathParameter = regexp.MustCompile(`\{(\w+)\}`)
-	readGrants    = []string{"organizations:read", "projects:read", "environments:read", "applications:read",
+	// The exposure manifest is a flat list per listener; the integration boundary keeps YAML parsers out.
+	managementList = regexp.MustCompile(`(?m)^management:\n((?:  - \w+\n)+)(?:[a-z]|\z)`)
+	readGrants     = []string{"organizations:read", "projects:read", "environments:read", "applications:read",
 		"inventory:read", "releases:read", "logs:read", "operations:read", "events:read", "audit:read", "routes:read",
 		"providers:read", "secrets:read-metadata", "backups:read", "sources:read", "registries:read", "notifications:read"}
 	allToolsets = []string{"read", "deploy", "config", "routes", "servers", "backups"}
@@ -123,11 +124,15 @@ func newSurfaces(t *testing.T, h *hierarchyFixture, root string) *surfaces {
 		op.Command = entry.Command
 		s.ops[entry.ID] = op
 	}
-	var exposure struct{ Management []string }
 	data, err := os.ReadFile(filepath.Join(root, "internal/cp/rest/exposure.yaml"))
 	require(t, err)
-	require(t, yaml.Unmarshal(data, &exposure))
-	s.exposed = exposure.Management
+	block := managementList.FindSubmatch(data)
+	if block == nil {
+		t.Fatal("exposure.yaml의 management 목록을 읽을 수 없음")
+	}
+	for _, id := range regexp.MustCompile(`\w+`).FindAll(block[1], -1) {
+		s.exposed = append(s.exposed, string(id))
+	}
 	org := h.orgID()
 	s.ids["orgId"], s.ids["projectId"], s.ids["environmentId"], s.ids["appId"] =
 		org.String(), h.ref.ProjectID.String(), h.ref.EnvironmentID.String(), h.app.String()
