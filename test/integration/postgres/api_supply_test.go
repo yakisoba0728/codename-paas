@@ -149,16 +149,7 @@ VALUES ($1,'local','standard',$2)`, f.installation.String(), f.origin)
 		cancel()
 		require(t, api.Wait())
 	})
-	setup := secretvalue.New([]byte(f.setupToken))
-	t.Cleanup(setup.Destroy)
-	local, closeLocal, err := restclient.New(restclient.Options{Server: "unix://" + socket, Credential: setup})
-	require(t, err)
-	t.Cleanup(closeLocal)
-	transport, ok := local.ClientInterface.(*client.Client)
-	if !ok {
-		t.Fatal("bootstrap client did not expose the generated transport")
-	}
-	f.local = &http.Client{Transport: supplyBootstrapTransport{transport.Client}, Timeout: 5 * time.Second}
+	f.useBootstrapSocket(t, socket, 5*time.Second)
 	f.waitReady(t)
 	f.bootstrap(t)
 	f.clock.now = time.Unix(f.step*30, 0)
@@ -175,6 +166,20 @@ VALUES ($1,'local','standard',$2)`, f.installation.String(), f.origin)
 	f.clock.now = time.Unix(f.step*30, 0)
 	f.approver.login(t, &f.apiFixture, f.step)
 	return f
+}
+
+func (f *apiFixture) useBootstrapSocket(t *testing.T, socket string, timeout time.Duration) {
+	t.Helper()
+	setup := secretvalue.New([]byte(f.setupToken))
+	t.Cleanup(setup.Destroy)
+	local, closeLocal, err := restclient.New(restclient.Options{Server: "unix://" + socket, Credential: setup})
+	require(t, err)
+	t.Cleanup(closeLocal)
+	transport, ok := local.ClientInterface.(*client.Client)
+	if !ok {
+		t.Fatal("bootstrap client did not expose the generated transport")
+	}
+	f.local = &http.Client{Transport: supplyBootstrapTransport{transport.Client}, Timeout: timeout}
 }
 
 type supplyBootstrapTransport struct{ client.HttpRequestDoer }
