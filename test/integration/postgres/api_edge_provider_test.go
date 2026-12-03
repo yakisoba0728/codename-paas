@@ -397,6 +397,7 @@ type accountVerificationCase struct {
 	phase, condition, reason string
 	spec                     server.ProviderAccountSpec
 	loseActivationResponse   bool
+	exhaustRetries           bool
 }
 
 func (f *edgeProviderFixture) checkProviderAccountWork(t *testing.T) {
@@ -404,7 +405,9 @@ func (f *edgeProviderFixture) checkProviderAccountWork(t *testing.T) {
 	for _, check := range []accountVerificationCase{
 		{name: "verified", phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: cloud, loseActivationResponse: true},
 		{name: "rejected", response: 403, phase: "Failed", condition: "False", reason: "ScopeUnverified", spec: cloud},
-		{name: "unknown", response: 503, phase: "Held", condition: "Unknown", reason: "ResultUnknown", spec: cloud},
+		{name: "unavailable", response: 503, phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: cloud},
+		{name: "rate-limited", response: 429, phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: cloud},
+		{name: "retry-exhausted", response: 503, phase: "Failed", condition: "False", reason: "ScopeUnverified", spec: cloud, exhaustRetries: true},
 		{name: "tailscale", phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: server.ProviderAccountSpec{
 			Type: "tailscale", AccountId: "recorded.example.test", CredentialRef: f.providerCredential(t, f.tailAccount),
 			AllowedTags: new([]server.ProviderAccountSpecAllowedTags{"tag:codename-server"}),
@@ -461,6 +464,22 @@ func (f *edgeProviderFixture) verifyNewAccount(t *testing.T, check accountVerifi
 	if op.Status.Phase != "Queued" || account.Status.Phase != "Pending" {
 		t.Fatalf("account should await provider verification, operation %s account %s", op.Status.Phase, account.Status.Phase)
 	}
+	if check.response == 503 || check.response == 429 {
+		err := worker.Handle(f.ctx, n)
+		var delayed interface{ RetryAfter() time.Duration }
+		if !errors.As(err, &delayed) || delayed.RetryAfter() != 7*time.Second {
+			t.Fatalf("transient verification must be retried, got %v", err)
+		}
+		if check.exhaustRetries {
+			for range 3 {
+				if err := worker.Handle(f.ctx, n); !errors.As(err, &delayed) {
+					t.Fatalf("account check exhausted its retry budget too early: %v", err)
+				}
+			}
+		} else {
+			f.recording.accountReply = 0
+		}
+	}
 	require(t, worker.Handle(f.ctx, n))
 	calls := len(f.recording.calls)
 	require(t, worker.Handle(f.ctx, n))
@@ -474,13 +493,8 @@ func (f *edgeProviderFixture) verifyNewAccount(t *testing.T, check accountVerifi
 	if len(verification.Conditions) != 1 || string(verification.Conditions[0].Status) != check.condition || verification.Conditions[0].Reason != check.reason {
 		t.Fatalf("expected %s provider scope condition, got %+v", check.name, verification.Conditions)
 	}
-	if check.phase == "Held" {
-		var reason string
-		require(t, f.admin.QueryRow(f.ctx, "SELECT reason FROM codename.operations WHERE org_id=$1 AND id=$2",
-			f.org.String(), work.ID(opID).String()).Scan(&reason))
-		if reason != "result-unknown" {
-			t.Fatalf("incorrect hold reason %s", reason)
-		}
+	if check.exhaustRetries && state != "Failed/provider-unavailable" {
+		t.Fatalf("retry budget exhausted with incorrect operation state: %s", state)
 	}
 }
 
@@ -765,7 +779,7 @@ func (r *edgeProviderRecording) cloudflare(method, path string, body []byte) (po
 	switch {
 	case path == accountPath+"/tokens/verify":
 		if r.accountReply != 0 {
-			return ports.BoundedResponse{Status: r.accountReply}, nil
+			return ports.BoundedResponse{Status: r.accountReply, Header: map[string][]string{"Retry-After": {"7"}}}, nil
 		}
 		return cfReply(map[string]any{"id": fakeCFTokenID, "status": "active"})
 	case path == accountPath+"/tokens/"+fakeCFTokenID:

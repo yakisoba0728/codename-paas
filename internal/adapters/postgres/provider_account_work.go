@@ -113,6 +113,19 @@ func (store *Store) fencedProviderAccount(ctx context.Context, q *sqlgen.Queries
 	return row, databaseError("could not read fenced account verification", err)
 }
 
+// FailProviderAccountCheck settles unavailable read-only verification without marking the account as verified or rejected.
+func (store *Store) FailProviderAccountCheck(ctx context.Context, lease ports.LeaseFence) error {
+	return store.inWorkerTx(ctx, lease.Key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		if _, err := store.fencedProviderAccount(ctx, q, lease); err != nil {
+			return err
+		}
+		if err := clearStepLease(ctx, q, lease, false); err != nil {
+			return err
+		}
+		return settleStep(ctx, q, lease.Key, sqlgen.OperationPhaseFailed, "provider-unavailable")
+	})
+}
+
 // CompleteProviderAccount accounts for the outcome committed by the API even if its IPC response was lost.
 func (store *Store) CompleteProviderAccount(ctx context.Context, lease ports.LeaseFence) error {
 	return store.inWorkerTx(ctx, lease.Key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {

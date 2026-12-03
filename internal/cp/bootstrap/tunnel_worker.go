@@ -123,7 +123,7 @@ func tunnelOutcome(err error) (runtime.Outcome, bool) {
 	if unknownProviderOutcome(err) {
 		return runtime.OutcomeUnknown, false
 	}
-	if retryableProviderCheck(err) {
+	if retryableProviderFailure(err) {
 		return 0, true
 	}
 	return runtime.OutcomeRejected, false
@@ -134,7 +134,7 @@ func unknownProviderOutcome(err error) bool {
 	return errors.As(err, &unknown) && unknown.OutcomeUnknown()
 }
 
-func retryableProviderCheck(err error) bool {
+func retryableProviderFailure(err error) bool {
 	var retry interface{ Retryable() bool }
 	return errors.As(err, &retry) && retry.Retryable()
 }
