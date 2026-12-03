@@ -83,10 +83,7 @@ func TestPlacementProfiles(t *testing.T) {
 			}
 			diagnostics := p.Validate(placement, capabilities)
 			if tt.wantErr != nil {
-				assertRejected(t, result, diagnostics, tt.code)
-				if tt.field != "" && diagnostics[0].Field != tt.field {
-					t.Fatalf("diagnostic field = %q, want %q", diagnostics[0].Field, tt.field)
-				}
+				assertRejected(t, result, diagnostics, tt.code, tt.field)
 				return
 			}
 			if len(diagnostics) != 0 {
@@ -101,13 +98,16 @@ func TestPlacementProfiles(t *testing.T) {
 	}
 }
 
-func assertRejected(t *testing.T, result runtime.RuntimePlan, diagnostics runtime.Diagnostics, code string) {
+func assertRejected(t *testing.T, result runtime.RuntimePlan, diagnostics runtime.Diagnostics, code, field string) {
 	t.Helper()
 	if !reflect.DeepEqual(result, runtime.RuntimePlan{}) {
 		t.Fatalf("rejection produced effects: %+v", result)
 	}
 	if code != "" && (len(diagnostics) != 1 || diagnostics[0].Code != code) {
 		t.Fatalf("diagnostics = %+v, want %s", diagnostics, code)
+	}
+	if field != "" && (len(diagnostics) != 1 || diagnostics[0].Field != field) {
+		t.Fatalf("diagnostics = %+v, want field %q", diagnostics, field)
 	}
 }
 
