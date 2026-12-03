@@ -104,7 +104,7 @@ message EnsureRevision {
   repeated VolumeMount volumes = 9;
   repeated ServicePort ports = 10;
   KubernetesRevisionStage kubernetes_stage = 11;
-  // SHIFT compares this revision with the current stable Service selector.
+  // SHIFT는 현재 안정 Service 선택자와 이 리비전을 대조한다.
   string expected_active_revision_id = 12;
 }
 

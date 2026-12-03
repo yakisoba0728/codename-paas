@@ -964,7 +964,7 @@ type EnsureRevision struct {
 	Volumes         []*VolumeMount          `protobuf:"bytes,9,rep,name=volumes,proto3" json:"volumes,omitempty"`
 	Ports           []*ServicePort          `protobuf:"bytes,10,rep,name=ports,proto3" json:"ports,omitempty"`
 	KubernetesStage KubernetesRevisionStage `protobuf:"varint,11,opt,name=kubernetes_stage,json=kubernetesStage,proto3,enum=codename.agent.v1.KubernetesRevisionStage" json:"kubernetes_stage,omitempty"`
-	// SHIFT compares this revision with the current stable Service selector.
+	// SHIFT는 현재 안정 Service 선택자와 이 리비전을 대조한다.
 	ExpectedActiveRevisionId string `protobuf:"bytes,12,opt,name=expected_active_revision_id,json=expectedActiveRevisionId,proto3" json:"expected_active_revision_id,omitempty"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
