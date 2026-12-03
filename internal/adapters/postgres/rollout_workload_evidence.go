@@ -23,6 +23,7 @@ import (
 const rolloutWorkloadAuthority = `
 SELECT i.target_id, o.subject_id, o.project_id, o.environment_id, c.certificate_chain_der, a.public_key_fingerprint::bytea
 FROM step_signing_intents i
+JOIN signed_envelopes signed USING (org_id,operation_id,step_no,sequence_no)
 JOIN operations o ON (o.org_id, o.id) = (i.org_id, i.operation_id)
 JOIN organizations org ON org.id = o.org_id
 JOIN installations install ON install.id = org.installation_id
@@ -32,16 +33,18 @@ JOIN targets t ON (t.org_id, t.id) = (i.org_id, i.target_id)
 JOIN agent_progress_checkpoints p ON (p.org_id, p.agent_id) = (i.org_id, i.agent_id)
 JOIN agent_certificates c ON (c.org_id, c.agent_id) = (i.org_id, i.agent_id)
     AND c.enrollment_generation = i.enrollment_generation AND c.trust_generation = i.trust_generation
-JOIN resource_fences f ON (f.org_id, f.target_id, f.resource_id) = (i.org_id, i.target_id, i.resource_id)
+LEFT JOIN resource_fences f ON (f.org_id, f.target_id, f.resource_id) = (i.org_id, i.target_id, i.resource_id)
     AND f.resource_generation = i.resource_generation AND f.fence_token = i.resource_fence AND f.work_digest = i.work_digest
 WHERE i.org_id=$1 AND i.operation_id=$2 AND i.step_no=$3 AND i.agent_id=$4 AND i.resource_id=$5
-    AND i.resource_generation=$6 AND i.work_digest=$7 AND i.authorized_action='EnsureRevision' AND i.role='workload'
+    AND i.resource_generation=$6 AND i.work_digest=$7 AND i.authorized_action='EnsureRevision'
+    AND (($11::boolean AND t.runtime='kubernetes' AND i.role='cluster-connector')
+         OR (NOT $11::boolean AND t.runtime='docker' AND i.role='workload' AND f.target_id IS NOT NULL))
     AND r.phase='Completed' AND r.result_code IS NULL AND r.report_counter <= $8
     AND p.active_session_id=$9 AND p.counter >= $8
     AND (p.enrollment_generation,p.trust_generation) = (i.enrollment_generation,i.trust_generation)
     AND (a.enrollment_generation,a.trust_generation) = (i.enrollment_generation,i.trust_generation)
-    AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL AND a.approved_roles @> ARRAY['workload']::agent_role[]
-    AND t.runtime='docker' AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback') AND o.scope_kind='environment'
+    AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL AND i.role=ANY(a.approved_roles)
+    AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback') AND o.scope_kind='environment'
     AND o.finished_at IS NULL AND o.cancel_requested_at IS NULL AND o.phase IN ('Prepare','Verify','Shift')
     AND c.activated_at IS NOT NULL AND c.revoked_at IS NULL AND c.issued_at <= statement_timestamp()
     AND c.expires_at > statement_timestamp() AND install.id=$10 AND install.trust_generation=i.trust_generation
@@ -82,7 +85,7 @@ func (tx *tenantTx) workloadEvidenceAuthority(ctx context.Context, ref model.Sco
 	var der, fingerprint []byte
 	err := tx.raw.QueryRow(ctx, rolloutWorkloadAuthority, tx.org(), postgresID(proof.Operation), signedStepNumber(uint32(proof.Step)),
 		postgresID(proof.Agent), postgresID(proof.Resource), signedStepGeneration(uint64(proof.Generation)),
-		proof.WorkDigest[:], signedStepGeneration(proof.Counter), postgresID(proof.Session), postgresID(tx.store.installation)).
+		proof.WorkDigest[:], signedStepGeneration(proof.Counter), postgresID(proof.Session), postgresID(tx.store.installation), proof.Connector).
 		Scan(&target, &app, &project, &environment, &der, &fingerprint)
 	ref.ProjectID, ref.EnvironmentID = project.Bytes, environment.Bytes
 	position := rolloutPosition(ref, app.Bytes)
@@ -110,9 +113,13 @@ func matchesRolloutWorkloadEvidence(run *releases.Run, proof runtime.WorkloadEvi
 	if phase := cmd.Token.Phase; phase != releases.Verify && phase != releases.Shift && phase != releases.Drain {
 		return false
 	}
+	kind := work.RuntimeDocker
+	if proof.Connector {
+		kind = work.RuntimeKubernetes
+	}
 	prepared, found := lastPrepared(run, cmd.Token.Target)
 	return found && cmd.Token.OperationID == proof.Operation && cmd.Token.Target.TargetID == target &&
-		cmd.Token.Target.AgentID == proof.Agent && cmd.Token.Target.Kind == work.RuntimeDocker &&
+		cmd.Token.Target.AgentID == proof.Agent && cmd.Token.Target.Kind == kind &&
 		cmd.Desired.ID == proof.Revision && cmd.Desired.Digest == proof.ImageDigest && cmd.Ordinal == proof.RestartOrdinal &&
 		work.StepNumber(prepared.Token.Sequence-1) == proof.Step && !proof.ObservedAt.Before(prepared.ObservedAt)
 }

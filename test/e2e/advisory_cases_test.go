@@ -334,20 +334,24 @@ func tenantCases() []advisoryCase {
 		}},
 		{"GHSA-725v-f5gh-22q9", ownerPlans("own placement group", func(h *advisoryHarness) string { return orgPath(h.own) + "/placement-groups/plan" }, ownGroup),
 			func(t *testing.T, h *advisoryHarness) { h.foreignRelations(t) }},
-		{"GHSA-ggrr-wrvr-x83v", ownerReads("export the own environment", func(h *advisoryHarness) string { return envPath(h.own) + "/spec/export" }),
-			func(t *testing.T, h *advisoryHarness) {
-				owner, own, victim := h.as("owner"), h.own, h.victim
-				app := h.application(fresh("rc-app"), nil)
-				hidden(t, owner.get(t, "export the victim environment", envPath(victim)+"/spec/export"))
-				hidden(t, owner.get(t, "export the victim environment under the own organization", h.crossedEnv()+"/spec/export"))
-				hidden(t, owner.send(t, "diff against the victim environment", http.MethodPost, envPath(victim)+"/spec/diff", documents(app), nil))
-				hidden(t, owner.plan(t, "apply into the victim environment", envPath(victim)+"/spec/plan",
-					map[string]any{"documents": []any{app}, "baseGenerations": map[string]any{}}))
-				hidden(t, owner.plan(t, "import mapped onto a victim placement group", envPath(own)+"/imports/bundle/plan",
-					map[string]any{"bundle": map[string]any{"documents": []any{app}, "requiredSecretKeys": []string{}},
-						"baseGenerations": map[string]any{}, "referenceMap": []any{map[string]any{"kind": "PlacementGroup",
-							"exportedRef": own.App.Group, "targetRef": victim.App.Group}}}))
-			}},
+		{"GHSA-ggrr-wrvr-x83v", func(t *testing.T, h *advisoryHarness) {
+			owner, own := h.as("owner"), h.own
+			allowed(t, owner.get(t, "export the own environment", envPath(own)+"/spec/export"), http.StatusOK)
+			name := fresh("rc-app")
+			allowed(t, owner.plan(t, "import mapped onto the own placement group", envPath(own)+"/imports/bundle/plan",
+				mappedApplicationBundle(h.bundleApplication(name), name, own.App.Group, own.App.Group)), http.StatusCreated)
+		}, func(t *testing.T, h *advisoryHarness) {
+			owner, own, victim := h.as("owner"), h.own, h.victim
+			name := fresh("rc-app")
+			app := h.bundleApplication(name)
+			hidden(t, owner.get(t, "export the victim environment", envPath(victim)+"/spec/export"))
+			hidden(t, owner.get(t, "export the victim environment under the own organization", h.crossedEnv()+"/spec/export"))
+			hidden(t, owner.send(t, "diff against the victim environment", http.MethodPost, envPath(victim)+"/spec/diff", documents(app), nil))
+			hidden(t, owner.plan(t, "apply into the victim environment", envPath(victim)+"/spec/plan",
+				map[string]any{"documents": []any{app}, "baseGenerations": map[string]any{}}))
+			hidden(t, owner.plan(t, "import mapped onto a victim placement group", envPath(own)+"/imports/bundle/plan",
+				mappedApplicationBundle(app, name, own.App.Group, victim.App.Group)))
+		}},
 		{"GHSA-j395-3pqh-9r5g", func(t *testing.T, h *advisoryHarness) {
 			allowed(t, h.as("owner").send(t, "explain an own placement", http.MethodPost, envPath(h.own)+"/placement/explain",
 				explain(h.own.App.ID, h.own.App.Group), nil), http.StatusOK)
@@ -364,6 +368,18 @@ func tenantCases() []advisoryCase {
 			func(t *testing.T, h *advisoryHarness) { h.forwardedAuthority(t) }},
 		{"GHSA-7h26-hg47-p9hx", ownerPlansSource(), func(t *testing.T, h *advisoryHarness) { h.sourceCredentials(t) }},
 	}
+}
+
+func (h *advisoryHarness) bundleApplication(name string) map[string]any {
+	return h.application(name, func(spec map[string]any) {
+		spec["source"] = map[string]any{"image": h.own.ApplicationImage}
+	})
+}
+
+func mappedApplicationBundle(app map[string]any, name, exported, target string) map[string]any {
+	return map[string]any{"bundle": map[string]any{"documents": []any{app}, "requiredSecretKeys": []string{}},
+		"baseGenerations": map[string]int{"Application/" + name: 0}, "referenceMap": []any{map[string]any{
+			"kind": "PlacementGroup", "exportedRef": exported, "targetRef": target}}}
 }
 
 // backupObjects pages backups only inside the caller's organization and refuses forged page positions.

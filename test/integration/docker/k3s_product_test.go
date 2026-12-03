@@ -98,6 +98,7 @@ func TestK3sProductRollout(t *testing.T) {
 
 	f.publishOperationStep(first.operation, first.outbox, 0)
 	lab.waitSucceeded(first)
+	lab.assertK3sReadiness(first.operation, 10)
 	lab.assertServing(first.revision)
 	lab.waitObserved(first.revision)
 	sessions := lab.ended.Load()
@@ -112,7 +113,7 @@ func TestK3sProductRollout(t *testing.T) {
 	// The accepted application policy can differ from the retained revision snapshot.
 	lab.sql(`UPDATE applications SET (spec,spec_digest)=
     (SELECT spec,sha256(convert_to(spec::text,'UTF8'))
-     FROM (SELECT jsonb_set(applications.spec,'{placements,0,rollout,drainTimeout}','6') AS spec) AS updated)
+     FROM (SELECT jsonb_set(applications.spec,'{placements,0,rollout}','{"minReadySeconds":12,"drainTimeout":6}') AS spec) AS updated)
 WHERE id=$1`, k3sApp)
 	// The signer derives the serving revision from node receipts. Rows the worker can write must not move it.
 	f.sql(`INSERT INTO release_placement_states (org_id,project_id,environment_id,application_id,placement_id,active_revision_id,last_healthy_revision_id)
@@ -121,6 +122,7 @@ ON CONFLICT (org_id,placement_id) DO UPDATE SET active_revision_id=excluded.acti
 		k3sPlacement, second.revision)
 	f.publishOperationStep(second.operation, second.outbox, 0)
 	lab.waitSucceeded(second)
+	lab.assertK3sReadiness(second.operation, 12)
 	lab.assertServing(second.revision)
 	lab.waitObserved(second.revision)
 	lab.assertSigned(second, []k3sStage{
@@ -152,6 +154,18 @@ ON CONFLICT (org_id,placement_id) DO UPDATE SET active_revision_id=excluded.acti
 	api, _, _ := lab.startR4REST(work.Digest(must(hex.DecodeString(k3sImage))))
 	lab.assertK3sRestart(api, second)
 	lab.assertK3sRollback(api, first, second)
+}
+
+func (lab *k3sLab) assertK3sReadiness(operation string, seconds int) {
+	lab.t.Helper()
+	var witnessed bool
+	lab.query(`SELECT coalesce(max(e.observed_at)-min(e.observed_at)>=$2::integer * interval '1 second',false)
+FROM rollout_workload_evidence e
+JOIN step_signing_intents shift USING (org_id,operation_id)
+WHERE e.operation_id=$1 AND e.step_no=0 AND shift.step_no=2 AND e.observed_at <= shift.issued_at`, &witnessed, operation, seconds)
+	if !witnessed {
+		lab.t.Fatal("connector SHIFT did not wait for the default signed readiness window")
+	}
 }
 
 func (lab *k3sLab) assertK3sDrain(operation string) {

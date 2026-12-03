@@ -27,8 +27,10 @@ func (s runtimeReportSource) start(ctx context.Context) <-chan *workcodec.Observ
 		defer close(reports)
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
+		var previous map[work.Digest]work.Digest
 		for ctx.Err() == nil {
 			s.collect(ctx, reports)
+			previous = s.collectCandidates(ctx, reports, previous)
 			select {
 			case <-ctx.Done():
 				return
@@ -62,4 +64,43 @@ func (s runtimeReportSource) collect(ctx context.Context, reports chan<- *workco
 		case reports <- report:
 		}
 	}
+}
+
+func (s runtimeReportSource) collectCandidates(ctx context.Context, reports chan<- *workcodec.Observation,
+	previous map[work.Digest]work.Digest) map[work.Digest]work.Digest {
+	journal, canRead := s.journal.(interface {
+		CandidateWork(context.Context) ([]runtime.CandidateWork, error)
+	})
+	executor, canObserve := s.executor.(interface {
+		ObserveCandidate(context.Context, runtime.ResourceRef) (runtime.CandidateObservation, error)
+	})
+	if !canRead || !canObserve || s.target.Kind != work.RuntimeKubernetes {
+		return nil
+	}
+	candidates, err := journal.CandidateWork(ctx)
+	if err != nil {
+		return nil
+	}
+	current := make(map[work.Digest]work.Digest, len(candidates))
+	for _, candidate := range candidates {
+		probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+		seen, err := executor.ObserveCandidate(probe, candidate.Resource)
+		cancel()
+		if err != nil || seen.Revision == (work.ID{}) {
+			continue
+		}
+		digest := candidate.Applied.WorkDigest
+		current[digest] = seen.Instance
+		// A new Pod or Ready transition breaks the sampled interval even
+		// if the workload has regained Ready by the next poll.
+		if last, found := previous[digest]; found && seen.Instance != last {
+			seen.Ready = false
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case reports <- agentwire.CandidateObservation(candidate, seen):
+		}
+	}
+	return current
 }

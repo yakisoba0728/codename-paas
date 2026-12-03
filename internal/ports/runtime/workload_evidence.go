@@ -15,6 +15,21 @@ type WorkloadEvidence struct {
 	Generation                                    work.Generation
 	Sequence, Counter, RestartOrdinal             uint64
 	ObservedAt                                    time.Time
+	Ready, Connector                              bool
 	// Uplink is the private data-path endpoint the node probed for readiness.
 	Uplink netip.AddrPort
+}
+
+// CandidateWork names the settled work that prepared a candidate.
+type CandidateWork struct {
+	Resource work.ResourceRef
+	Applied  AppliedResource
+}
+
+// CandidateObservation reports the readiness of one prepared Deployment.
+type CandidateObservation struct {
+	Revision        ID
+	Image, Instance Digest
+	Ready           bool
+	ObservedAt      time.Time
 }
