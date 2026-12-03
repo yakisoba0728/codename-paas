@@ -111,6 +111,7 @@ def plan(args):
             for role in ("plain", "lab"):
                 rows = [
                     {"id": job["id"], "lab": job.get("lab", ""), "node": job.get("node", False)}
+                    | ({"timeout": job.get("timeout", 20)} if role == "lab" else {})
                     for job in definitions_for_run if job["class"] == role and not job.get("after")
                     and job["id"] != "build-boot"
                 ]
@@ -152,6 +153,8 @@ def perform(root, evidence, description, reference):
                     *reference["shards"][description["shard"]], env=env, stdout=events)
     elif profile := description.get("k3s"):
         command("make", "--no-print-directory", "ci-k3s-profile", env=env | {"CI_K3S_PROFILE": profile})
+    elif "product" in description:
+        command(sys.executable, "-I", "scripts/ci/round-suites.py", "--product", evidence, description["id"], env=env)
     elif suite := description.get("suite"):
         if suite == K3S:
             command("make", "--no-print-directory", "ci-k3s-profile", env=env | {"CI_K3S_PROFILE": "host"})

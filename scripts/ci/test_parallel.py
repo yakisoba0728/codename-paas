@@ -48,6 +48,23 @@ class ParallelTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "산출물 누락"):
                 CI["aggregate"](args)
 
+    def test_presubmit_includes_isolated_product_jobs(self):
+        jobs = {job["id"]: job for job in CI["definitions"]("pr", 0) if "product" in job}
+        expected = {
+            "product-enrollment": "docker", "product-docker": "docker",
+            "product-k3s": "isolated", "product-runbuild": "docker", "product-runtime-e2e": "docker",
+        }
+        self.assertEqual({name: job["lab"] for name, job in jobs.items()}, expected)
+        self.assertEqual(jobs["product-k3s"]["product"]["env"]["CODENAME_TEST_CONNECTOR_FIRST_RELEASE"], "0")
+        e2e = jobs["product-runtime-e2e"]
+        self.assertIn("TestCriticalAdvisories", e2e["product"]["cp_required"])
+        self.assertIn("product-runtime-e2e-cp.test.jsonl", e2e["files"])
+        self.assertIn("product-runtime-e2e-cp.lab.json", e2e["files"])
+        for name, job in jobs.items():
+            self.assertEqual(job["class"], "lab")
+            self.assertIn(f"{name}.test.jsonl", job["files"])
+            self.assertIn(f"{name}.lab.json", job["files"])
+
     def test_atomic_coverage_replaces_postgres_unit_blocks(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

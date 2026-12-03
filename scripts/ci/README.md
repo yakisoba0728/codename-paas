@@ -10,7 +10,7 @@ PR 공통 게이트는 `make test-parity`와 `make test-security`도 실행한�
 
 Push는 이벤트의 이전 커밋부터 push된 커밋까지 검사한다. 새 브랜치의 첫 push는 `main`과의 병합 기준을 쓴다. 보호 대상 변경에는 범위 안의 일반 커밋이나 병합 커밋 메시지 끝에 빈 줄을 두고 `Test-Change-Reason: 사유` 트레일러를 넣는다.
 
-`integ/wave2` 통합 후보를 `ci/wave2-ready`에 push하면 PR과 같은 14개 IR-0 게이트와 최종 집계를 실행한다. 같은 후보를 수동으로 확인할 때는 Presubmit CI 워크플로에서 `ci/wave2-ready`를 선택한다.
+`integ/wave2` 통합 후보를 `ci/wave2-ready`에 push하면 PR과 같은 IR-0 게이트와 최종 집계를 실행한다. 같은 후보를 수동으로 확인할 때는 Presubmit CI 워크플로에서 `ci/wave2-ready`를 선택한다.
 
 린트는 전체 Go 시험 파일에서 `TestMain`이 마지막 문장에서 `os.Exit(m.Run())`으로 시험 상태를 전달하는지 검사한다. 단위 시험 커버리지 게이트는 `unit.test.jsonl`에 기록된 최상위 시험 통과 수를 `tools/quality/test-counts.json`과 대조한다. 시험 이동이나 삭제로 최소값을 낮출 때는 변경 사유와 함께 기준 파일을 검토한다.
 
@@ -37,6 +37,20 @@ CI는 `BLUEPRINT_SOURCE=pinned`로 실행한다. 설계 편집 중인 로컬에�
 계획 잡은 Go 빌드 캐시를 복원하지 않는다. 계약 잡은 공통 집계에서 요구하는 생성물 잡과 재생성 검사를 나누어 실행한다. 계획은 기준 SHA, Go 버전, 도구 핀, 잡 목록과 단위 race 샤드를 기록한다. 두 샤드는 이전 통과 실행의 패키지별 p75 소요 시간으로 배정하고 각 패키지를 한 번씩 실행한다. 시험 수·atomic 커버리지와 PostgreSQL 및 k3s 증거는 `ci-required`에서 합친다. 실패·취소·미실행·증거 누락과 다른 시도의 증거를 허용하지 않는다. GitHub에서 재시도할 때는 모든 잡을 다시 실행한다.
 
 `ci-aggregate-<시도>` 아티팩트의 `results.json`에 개별 게이트 실행 시간이 들어 있다. 체크아웃·러너 준비·캐시·증거 업로드를 포함한 벽시계는 Actions 잡 타임라인에 있다. 각 잡의 `phase-timings.jsonl`과 랩 프로세스 증거에서 내부 병목을 구분할 수 있다.
+
+### 제품 종단 시험
+
+제품 잡 다섯 개는 PR·병합 후보의 참조 스모크에 속한다. 기존 실환경 잡과 같은 대기열에서 한 번에 하나씩 실행하고, `ci-required`는 잡마다 실제 통과 이벤트와 증거 파일을 요구한다. 잡별 시간 한도는 `jobs.json`에 둔다.
+
+| 잡 | 시험 | 잡 시간 한도 |
+|---|---|---:|
+| `product-enrollment` | REST 승인부터 에이전트 인증서 발급까지 | 20분 |
+| `product-docker` | 실제 DinD의 배포 수명 주기·재시작·첫 배포와 worker 영수증 | 25분 |
+| `product-k3s` | 일회용 Gateway에서 롤아웃 및 커넥터 등록 | 25분 |
+| `product-runbuild` | 전용 DinD 안의 rootless BuildKit·Distribution과 서명 영수증 | 20분 |
+| `product-runtime-e2e` | 출시 스택·노드 등록 및 RC 원장의 런타임·CP 셀 | 25분 |
+
+k3s 잡은 실행별 kubeconfig를 쓰고 Secrets 저장 시 암호화 활성화를 확인한다. 등록한 커넥터의 첫 배포를 필수로 검증하려면 제품의 클러스터 증거 공급원이 준비된 뒤 `jobs.json`의 `CODENAME_TEST_CONNECTOR_FIRST_RELEASE`를 `1`로 바꾼다. RunBuild 잡은 고정 digest 이미지를 네트워크 연결이 없는 DinD에 적재한 뒤 실행한다. E2E 잡은 핀된 Goose로 출시 설치 명령을 실행하고, 런타임 셀은 `integration`, CP 셀은 `e2e,integration` 태그로 따로 실행하고 양쪽 모두 RC 원장에 연결된 하위 시험의 통과를 확인한다. 전체 회차와 실제 VM 시험은 기존 보호 게이트에서 실행한다.
 
 ### 러너와 캐시
 
