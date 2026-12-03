@@ -51,7 +51,7 @@ mfa_consumptions|5|codename_api:INSERT:*;codename_backup:SELECT:*;codename_signe
 notification_channels|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_worker:SELECT:*
 notification_deliveries|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
 observation_stream_entries|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:DELETE:*;codename_worker:INSERT:*;codename_worker:SELECT:*
-operation_authorizations|조직|codename_api:INSERT:*;codename_api:SELECT:authority,operation_id,org_id,principal_session_id,principal_token_id,principal_user_id;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:*
+operation_authorizations|조직|codename_api:INSERT:*;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:*
 operation_index|5|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*
 operation_steps|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:attempt,completed_at,lease_expires_at,lease_fence,lease_holder,provider_attempt,provider_attempt_started_at,tailnet_issue_started_at
 operations|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:cancel_requested_at,release_id;codename_backup:SELECT:*;codename_signer:SELECT:action,actor_id,authority,authority_ref,cancel_requested_at,confirmed_revision_ref,environment_id,id,org_id,phase,plan_digest,plan_id,policy_generation,project_id,release_id,schedule_ref,scope_kind,subject_id,subject_kind,trigger_ref,trust_generation;codename_worker:SELECT:*;codename_worker:UPDATE:failure_class,finished_at,phase,reason,retry_at
@@ -121,4 +121,4 @@ users|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codena
 verified_builder_evidence|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:INSERT:*;codename_signer:SELECT:*
 volume_claims|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:access_mode,environment_id,generation,id,name,org_id,project_id,server_id,size_bytes;codename_worker:SELECT:*
 webhook_deliveries|조직|codename_api:INSERT:delivery_id,event_type,org_id,raw_body,signature_header,source_id;codename_backup:SELECT:*;codename_worker:DELETE:*;codename_worker:SELECT:*;codename_worker:UPDATE:processed_at,verified
-work_receipts|조직|codename_api:SELECT:operation_id,org_id,phase,sequence_no,step_no,target_id;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*
+work_receipts|조직|codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*

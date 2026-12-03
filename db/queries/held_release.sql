@@ -2,16 +2,12 @@
 SELECT op.id, op.plan_id, op.subject_id, op.project_id, op.environment_id,
     op.policy_generation::bigint AS accepted_policy, env.policy_generation::bigint AS current_policy,
     op.phase, op.reason, op.action, op.release_id, org.ai_write_disabled, plan.actor_kind, plan.sanitized_diff, plan.typed_input,
-    EXISTS (SELECT FROM operation_authorizations a
-        LEFT JOIN users u ON u.id = a.principal_user_id
-        LEFT JOIN memberships m ON m.org_id = a.org_id AND m.user_id = a.principal_user_id
-        LEFT JOIN human_sessions s ON s.id = a.principal_session_id
-        LEFT JOIN api_tokens token ON token.org_id = a.org_id AND token.id = a.principal_token_id
-        WHERE a.org_id = op.org_id AND a.operation_id = op.id AND a.authority = 'managed' AND
-        (u.id IS NULL OR u.disabled_at IS NOT NULL OR m.user_id IS NULL OR m.revoked_at IS NOT NULL OR
-         (a.principal_session_id IS NOT NULL AND s.id IS NULL) OR (a.principal_token_id IS NOT NULL AND token.id IS NULL) OR
-         s.revoked_at IS NOT NULL OR token.revoked_at IS NOT NULL OR
-         coalesce(s.credential_generation, token.credential_generation, u.credential_generation) <> u.credential_generation)) AS principal_revoked,
+    (op.authority = 'managed' AND (
+        u.id IS NULL OR u.disabled_at IS NOT NULL OR m.user_id IS NULL OR m.revoked_at IS NOT NULL OR
+        CASE WHEN plan.actor_kind = 'human' THEN s.id IS NULL ELSE token.id IS NULL END OR
+        s.revoked_at IS NOT NULL OR token.revoked_at IS NOT NULL OR
+        coalesce(s.credential_generation, token.credential_generation, u.credential_generation) <> u.credential_generation
+    ))::boolean AS principal_revoked,
     EXISTS (SELECT FROM approvals a WHERE (a.org_id, a.plan_id, a.plan_digest) = (plan.org_id, plan.id, plan.plan_digest)
         AND a.phase = 'Consumed') AS approval_consumed,
     (plan.phase = 'Applied' AND plan.plan_digest = op.plan_digest)::boolean AS applied_review
@@ -19,6 +15,11 @@ FROM operations op
 JOIN change_plans plan ON plan.org_id = op.org_id AND plan.id = op.plan_id
 JOIN environments env ON env.org_id = op.org_id AND env.project_id = op.project_id AND env.id = op.environment_id
 JOIN organizations org ON org.id = op.org_id
+LEFT JOIN human_sessions s ON plan.actor_kind = 'human' AND s.id = op.authority_ref AND s.user_id = op.actor_id
+LEFT JOIN api_tokens token ON plan.actor_kind <> 'human' AND (token.org_id, token.id) = (op.org_id, op.authority_ref)
+    AND token.id = op.actor_id
+LEFT JOIN users u ON u.id = CASE WHEN plan.actor_kind = 'human' THEN op.actor_id ELSE token.issued_by END
+LEFT JOIN memberships m ON (m.org_id, m.user_id) = (op.org_id, u.id)
 WHERE op.org_id = $1 AND op.id = $2 AND org.installation_id = $3
   AND op.project_id = $4 AND op.environment_id = $5 AND
     (op.action IN ('planResolveHeldOperation', 'planAppDeploy', 'planAppRestart') OR
@@ -65,7 +66,10 @@ SELECT subject_id FROM operations
 WHERE org_id = $1 AND id = $2 AND action = 'planAppDeploy' AND release_id IS NOT NULL;
 
 -- name: ReadDeploymentPrincipal :one
-SELECT a.principal_user_id
-FROM operation_authorizations a
-JOIN operations op ON (op.org_id, op.id) = (a.org_id, a.operation_id)
+SELECT CASE WHEN op.authority <> 'managed' THEN NULL
+    WHEN plan.actor_kind = 'human' THEN op.actor_id ELSE token.issued_by END::uuid AS principal_user_id
+FROM operations op
+JOIN change_plans plan ON (plan.org_id, plan.id) = (op.org_id, op.plan_id)
+LEFT JOIN api_tokens token ON plan.actor_kind <> 'human' AND (token.org_id, token.id) = (op.org_id, op.authority_ref)
+    AND token.id = op.actor_id
 WHERE op.org_id = $1 AND op.id = $2 AND op.project_id = $3 AND op.environment_id = $4;

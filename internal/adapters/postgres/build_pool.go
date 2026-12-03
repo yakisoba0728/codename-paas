@@ -25,9 +25,10 @@ func (s *Store) WithBuildPoolSlot(ctx context.Context, job ports.SupplyJob, run 
 	if capacity < 1 || capacity > 32 {
 		return errcode.REQ006
 	}
+	poolCapacity := int32(capacity)
 	return s.inWorkerTx(ctx, org, func(_ pgx.Tx, q *sqlgen.Queries) error {
 		_, err := q.TakeBuildPoolSlot(ctx, sqlgen.TakeBuildPoolSlotParams{
-			Pool: org.String() + "/" + source.Pool.String(), Capacity: int32(capacity),
+			Pool: org.String() + "/" + source.Pool.String(), Capacity: poolCapacity,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrBuildPoolBusy

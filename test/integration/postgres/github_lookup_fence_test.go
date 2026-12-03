@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestGitHubLookupFencePostgres(t *testing.T) {
@@ -49,6 +51,9 @@ func TestGitHubLookupFencePostgres(t *testing.T) {
 	seed(`INSERT INTO codename.source_connections(org_id,id,name,github_app_id,github_installation_id,repository_id,
 approved_branch,private_key_version_id,webhook_secret_version_id) VALUES ($1,$2,'lookup','1','2','3','main',$3,$4)`,
 		org.String(), source.String(), sourceKey.String(), webhookKey.String())
+	t.Run("CanonicalLookupChecks", func(t *testing.T) {
+		checkLookupFenceConstraints(t, ctx, admin, org, source)
+	})
 	actor, err := model.NewSubject(model.SubjectID(newFixtureID(t)), model.SubjectSystem)
 	require(t, err)
 	key := ports.GitHubLookupKey{Organization: org, Source: ports.SourceConnectionRef(source), Ref: "refs/heads/main"}
@@ -66,6 +71,24 @@ FROM codename.trigger_observations WHERE org_id=$1 AND source_id=$2`, org.String
 	t.Run("LegacyCatalogAndDownAfterRepeatedSHA", func(t *testing.T) {
 		checkLegacyFenceCatalog(t, ctx, admin, env, migrations, org, source)
 	})
+}
+
+func checkLookupFenceConstraints(t *testing.T, ctx context.Context, db *pgx.Conn, org, source work.ID) {
+	t.Helper()
+	for _, input := range []struct {
+		name, columns, values string
+	}{
+		{"trigger_observation_heads_source_ref_check", "source_ref", "repeat('a', 256)"},
+		{"trigger_head_etag_observed", "source_ref, accepted_etag", "'refs/heads/main', 'etag'"},
+		{"trigger_head_fence_active", "source_ref, lookup_expires_at", "'refs/heads/main', now()"},
+	} {
+		_, err := db.Exec(ctx, "INSERT INTO codename.trigger_observation_heads (org_id, source_id, "+input.columns+
+			") VALUES ($1, $2, "+input.values+")", org.String(), source.String())
+		var constraint *pgconn.PgError
+		if !errors.As(err, &constraint) || constraint.Code != "23514" || constraint.ConstraintName != input.name {
+			t.Fatalf("constraint %s: %v", input.name, err)
+		}
+	}
 }
 
 func checkLegacyFenceCatalog(t *testing.T, ctx context.Context, db *pgx.Conn, env, migrations string, org, source work.ID) {
