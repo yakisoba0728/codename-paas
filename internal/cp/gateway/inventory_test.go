@@ -307,22 +307,7 @@ func TestInventoryTrackingCapacityIsolatesOrganizations(t *testing.T) {
 		}
 	}
 	for _, org := range []string{"org-b", "org-a"} {
-		t.Run(org, func(t *testing.T) {
-			f := newInventoryFixture(t)
-			f.session.hello.OrgId = org
-			report := f.report(now, []runtime.KubernetesNode{{Name: org}})
-			if err := signInventoryFixture(report, f.key); err != nil {
-				t.Fatal(err)
-			}
-			f.stream.AgentReceiver = &inventoryReceiver{reports: []*agentwire.Observation{report}}
-			if err := g.relay(t.Context(), f.stream, f.session); err != nil {
-				t.Fatal(err)
-			}
-			nodes := g.Inbox.(*inventoryTestInbox).nodes
-			if !slices.Contains(nodes, org) {
-				t.Fatalf("inventory from %s did not reach the inbox", org)
-			}
-		})
+		t.Run(org, func(t *testing.T) { checkInventoryCapacityRelay(t, &g, org, now) })
 	}
 	if len(g.inventoryLimits.organizations["org-a"].agents) != inventoryTrackedAgents ||
 		len(g.inventoryLimits.organizations["org-b"].agents) != 1 {
@@ -338,6 +323,24 @@ func TestInventoryTrackingCapacityIsolatesOrganizations(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "tracking capacity reached") || strings.Contains(logs.String(), "rate exceeded") {
 		t.Fatalf("unexpected capacity logs: %s", logs)
+	}
+}
+
+func checkInventoryCapacityRelay(t *testing.T, g *Gateway, org string, now time.Time) {
+	t.Helper()
+	f := newInventoryFixture(t)
+	f.session.hello.OrgId = org
+	report := f.report(now, []runtime.KubernetesNode{{Name: org}})
+	if err := signInventoryFixture(report, f.key); err != nil {
+		t.Fatal(err)
+	}
+	f.stream.AgentReceiver = &inventoryReceiver{reports: []*agentwire.Observation{report}}
+	if err := g.relay(t.Context(), f.stream, f.session); err != nil {
+		t.Fatal(err)
+	}
+	nodes := g.Inbox.(*inventoryTestInbox).nodes
+	if !slices.Contains(nodes, org) {
+		t.Fatalf("inventory from %s did not reach the inbox", org)
 	}
 }
 

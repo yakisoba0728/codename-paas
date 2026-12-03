@@ -57,7 +57,7 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 	report.ReportProof = &agentv1.ReportProof{SessionId: newFixtureID(t).String(), AgentId: hello.AgentId,
 		KeyId: "test-key", ReportSequence: 7, SessionChallenge: make([]byte, 32)}
 
-	auditHour := observed.Truncate(time.Hour)
+	auditHour := observed.Truncate(time.Hour).Add(-time.Hour)
 	receivedAt := auditHour
 	process := func(t *testing.T, frame []byte, want error) {
 		t.Helper()

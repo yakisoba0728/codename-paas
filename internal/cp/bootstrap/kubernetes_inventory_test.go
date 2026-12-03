@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -20,7 +20,7 @@ func (inventoryFixtureTx) RecordKubernetesInventory(context.Context, runtime.Kub
 
 func TestMalformedInventoryFramesAreRejected(t *testing.T) {
 	agent := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
-	noProof, err := agentwire.Encode(&agentwire.Observation{KubernetesInventory: &agentv1.KubernetesInventory{TargetId: "0190d2a4-5b8c-7d6e-8f00-000000000001"}})
+	noProof, err := agentwire.Encode(agentwire.InventoryObservation(&agentwire.Hello{TargetId: "0190d2a4-5b8c-7d6e-8f00-000000000001"}, time.Now(), nil))
 	if err != nil {
 		t.Fatal(err)
 	}
