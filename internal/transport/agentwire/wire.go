@@ -97,14 +97,22 @@ func wrap(frame, payload workcodec.Message) error {
 type agentHandler struct {
 	agentv1connect.UnimplementedAgentServiceHandler
 	connect func(context.Context, AgentReceiver) error
+	data    func(context.Context, AgentReceiver) error
 }
 
 func (h agentHandler) Connect(ctx context.Context, stream *connect.BidiStream[agentv1.AgentMessage, agentv1.ControlMessage]) error {
+	if h.connect == nil {
+		return h.UnimplementedAgentServiceHandler.Connect(ctx, stream)
+	}
 	return h.connect(ctx, serverStream{stream})
 }
 
 func AgentHandler(handle func(context.Context, AgentReceiver) error) (string, http.Handler) {
-	var handler agentv1connect.AgentServiceHandler = agentHandler{connect: handle}
+	return AgentHandlerWithData(handle, nil)
+}
+
+func AgentHandlerWithData(handle, data func(context.Context, AgentReceiver) error) (string, http.Handler) {
+	var handler agentv1connect.AgentServiceHandler = agentHandler{connect: handle, data: data}
 	path, mux := agentv1connect.NewAgentServiceHandler(handler,
 		connect.WithCodec(canonicalProto{}), connect.WithReadMaxBytes(frameBytes), connect.WithSendMaxBytes(frameBytes))
 	return path, connectProtoOnly("application/connect+proto", mux)

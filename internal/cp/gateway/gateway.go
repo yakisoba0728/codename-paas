@@ -67,6 +67,7 @@ type Gateway struct {
 	Authority     Authority
 	Inbox         ReceiptInbox
 	Relay         Relay
+	Logs          LogAuthority
 	Renewal       Renewal
 	Compatibility agentwire.Compatibility
 	Actions       map[work.ActionKind]agentwire.ActionRequirement
@@ -86,7 +87,7 @@ func (g *Gateway) Operations(certificate tls.Certificate, clientCA *x509.CertPoo
 	if clientCA == nil || g.Authority == nil || g.Inbox == nil || g.Relay == nil {
 		return nil, errors.New("incomplete gateway configuration")
 	}
-	path, handler := agentwire.AgentHandler(g.connect)
+	path, handler := agentwire.AgentHandlerWithData(g.connect, g.openLogs)
 	mux := http.NewServeMux()
 	mux.Handle(path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || r.TLS.Version != tls.VersionTLS13 || r.ProtoMajor != 2 || len(r.TLS.VerifiedChains) == 0 {
