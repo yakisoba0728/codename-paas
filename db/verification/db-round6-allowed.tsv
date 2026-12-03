@@ -1,0 +1,11 @@
+# 검사	차이 방향	근거	카탈로그 또는 ACL 전체 행
+# 아래 이름의 이관은 기준 커밋에는 있으나 이 대조의 수용 목록 밖이다.
+# B.13.3 8·9 이외의 제품 동작: hierarchy_actions, observation_stream, cooperative_cancellation,
+# scale_release_placement_read, fleet_inventory, backup_resource_timestamps, backup_destination_probe_fence,
+# backup_archive_location, supply_configuration, provider_requested_scope, registry_collection,
+# supply_receipt_references, kubernetes_node_inventory, request_audit, recovery_node_approval,
+# tailnet_issue_attempt, tunnel_connector_signing.
+# B.13.6 23의 rate_buckets DELETE와 change_plans 열 이름 및 scoped_lookup의 signer 교정은
+# 기준 커밋·수용 목록에서 일치하면 허용 행을 두지 않는다.
+db-upgrade-catalog	fresh	B.13.6 32 조직과 등록 ID 결속	policy|enrollment_token_index.enrollment_id_lookup|["PERMISSIVE", ["codename_signer"], "SELECT", "(((org_id)::text = current_setting('app.org_id'::text, true)) AND ((enrollment_id)::text = current_setting('app.lookup_enrollment'::text, true)))", null]
+db-upgrade-catalog	upgrade	B.13.6 32 구현 이관의 조직 조건 교정	policy|enrollment_token_index.enrollment_id_lookup|["PERMISSIVE", ["codename_signer"], "SELECT", "((enrollment_id)::text = current_setting('app.lookup_enrollment'::text, true))", null]

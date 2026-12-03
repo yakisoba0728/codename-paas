@@ -2,10 +2,17 @@
 set -euo pipefail
 cd "$(dirname -- "$0")/../.."
 
-mode=${1:?sync 또는 check를 지정하세요.}
-blueprint=${2:?청사진 final/blueprint 경로를 지정하세요.}
+mode=${1:?sync, check 또는 equivalence를 지정하세요.}
+default_blueprint="$(dirname -- "$PWD")/final/blueprint"
+blueprint=${2:-${BLUEPRINT_DIR:-$default_blueprint}}
+manifest=db/migrations/blueprint.sha256
 case "$mode" in
     sync|check) ;;
+    equivalence)
+        ref=${3:-$(git rev-parse HEAD)}
+        exec "$blueprint/verification/recheck-postgres.sh" --round6 "$ref" \
+            "$PWD/db/verification/db-round6-migrations.tsv" "$PWD/db/verification/db-round6-allowed.tsv"
+        ;;
     *) printf '알 수 없는 이관 방식 %s\n' "$mode" >&2; exit 2 ;;
 esac
 
@@ -31,27 +38,18 @@ qa_seed="$blueprint/../../review/qa-scripts/qa4/pg/seed.sql"
 schema="$blueprint/schema"
 sources=()
 targets=()
-if [[ ! -r "$schema/roles.sql" ]]; then
-    printf '청사진 역할 원천을 읽을 수 없습니다. %s\n' "$schema/roles.sql" >&2
-    exit 1
-fi
-# Older snapshots published all three setup steps in roles.sql.
-if grep -Fq ':"DBNAME"' "$schema/roles.sql"; then
-    cmp -- <(sed '/^--/d; /^[[:space:]]*$/d' "$schema/roles.sql") \
-        <(cat db/{roles,database-access,new-install-schemas}.sql | sed '/^--/d; /^[[:space:]]*$/d')
-else
-    sources+=("$schema/roles.sql")
-    targets+=(db/roles.sql)
-fi
-sources+=("$schema/database-access.sql" "$schema/new-install-schemas.sql")
-targets+=(db/database-access.sql db/new-install-schemas.sql)
-sources+=("$schema/0001_init.sql" "$qa_seed")
-# The blueprint is a complete fresh schema. Keep the applied migration chain separate.
-targets+=(db/schema/0001_init.sql "$verify/seed.sql")
 sha256sum -c --status <<< '9cd3f5983a9c287e7b83040d9cb186f4b637e53fd15a320cefc0256c7e7d3f8c  db/migrations/0001_init.sql' || {
     printf '적용된 0001_init.sql을 변경했습니다. 기존 이관은 보존하고 가산 이관을 추가하세요.\n' >&2
     exit 1
 }
+if [[ $mode == check && ( ${BLUEPRINT_SOURCE:-auto} == pinned ||
+    ( $# == 1 && ! -d "$blueprint" ) ) ]]; then
+    sha256sum --check --strict "$manifest"
+    exit
+fi
+
+sources+=("$schema/roles.sql" "$schema/database-access.sql" "$schema/new-install-schemas.sql" "$qa_seed")
+targets+=(db/roles.sql db/database-access.sql db/new-install-schemas.sql "$verify/seed.sql")
 for fixture in seed2.sql seed3.sql seed4.sql; do
     sources+=("$blueprint/../../review/qa-scripts/qa4-r3/pg/$fixture")
     targets+=("$verify/$fixture")
@@ -71,6 +69,8 @@ for source in "${sources[@]}"; do
     fi
 done
 
+# 0001 is checked by the Round 6 catalog and ACL comparison:
+# db/migrations/sync-blueprint equivalence FINAL_BLUEPRINT [IMPLEMENTATION_COMMIT]
 for i in "${!sources[@]}"; do
     if [[ $mode == sync ]] && ! cmp -s -- "${sources[i]}" "${targets[i]}"; then
         mkdir -p -- "$(dirname -- "${targets[i]}")"
@@ -78,3 +78,8 @@ for i in "${!sources[@]}"; do
     fi
     cmp -- "${sources[i]}" "${targets[i]}"
 done
+
+if [[ $mode == sync ]]; then
+    sha256sum -- "${targets[@]}" > "$manifest"
+fi
+sha256sum --check --strict "$manifest"

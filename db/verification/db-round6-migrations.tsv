@@ -1,0 +1,40 @@
+# 기준 커밋은 동등성 명령의 통합 SHA 인자로 지정한다.
+# 원천|이관 이름|수용 근거
+base|init|B.6.12 초기 정본·누적 이관
+base|identity_generations|B.6.12 초기 정본·누적 이관
+base|plan_resource_fence|B.6.12 초기 정본·누적 이관
+base|provider_ciphertext_digest|B.6.12 초기 정본·누적 이관
+base|restart_ordinals|B.6.12 초기 정본·누적 이관
+base|trigger_transitions|B.6.12 초기 정본·누적 이관
+base|edge_metadata|B.13.6 1
+base|agent_certificate_activation|B.13.3 9
+base|agent_replacement_approvals|B.13.3 9
+base|agent_registration|B.13.3 9
+base|mfa_consumption_intent|B.13.3 9
+base|github_lookup_fences|B.6.12 123 · D-051 정정
+base|recovery_revocation_permissions|B.6.12 QA 5차 복구 권한·단계
+base|checkpoint_replication_permissions|B.6.12 QA 5차 복구 권한·단계
+base|checkpoint_credential_generation|B.6.12 QA 5차 복구 권한·단계
+base|recovery_execution_read|B.6.12 QA 5차 복구 권한·단계
+base|recovery_targets|B.6.12 146
+base|tunnel_work|B.13.3 8
+base|tailnet_claim|B.13.3 8
+base|spec_inventory_retirement|B.13.3 8
+base|spec_route_work|B.13.3 8
+base|provider_attempts|B.13.3 8
+base|provider_account_verification|B.13.3 8
+base|plan_stale_reason|B.13.3 R6ABF-002
+base|audit_operation_index|B.6.12 147
+base|domain_event_source_index|B.6.12 147
+base|webhook_pending_index|B.6.12 147
+base|revision_history_index|B.6.12 147
+base|release_history_keyset_index|B.6.12 147
+base|release_history_retire|B.6.12 147
+base|domain_event_scope_statistics|B.6.12 147
+base|river_job_state_indexes|B.6.12 147
+base|recovery_provider_exclusion_fence|B.13.5 8
+base|recovery_emergency_revocation|B.13.5 8
+base|agent_identity_quarantine|B.6.12 149
+base|checkpoint_destination_moved|B.13.5 9
+base|recovery_revocations_write_once|B.6.12 146
+base|recovery_provider_shutdown|B.13.5 공급자 자격 일회 폐기 및 B.13.6 공급자 계정 끄기 제한
