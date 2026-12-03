@@ -300,7 +300,7 @@ func (s *Service) consumeEvidence(ctx context.Context, tx ports.TenantTx, rows R
 			}
 			return s.confirm(ctx, tx, input.plan, input.meta.PolicyGeneration, input.meta.ChangeCount, *input.request.Confirmation)
 		}
-		return consumeApproval(ctx, rows, input.plan, input.request.ApprovalID, input.now)
+		return consumeApproval(ctx, rows, input.plan, input.request.ApprovalID, s.clock)
 	case policy.None:
 		if input.request.Confirmation != nil || input.request.ApprovalID != (work.ID{}) {
 			return errcode.REQ006
@@ -323,10 +323,13 @@ func (s *Service) consumeFreshApplyEvidence(ctx context.Context, tx ports.Tenant
 	if err != nil || input.requirement == policy.FreshMFA {
 		return err
 	}
-	return consumeApproval(ctx, rows, input.plan, input.request.ApprovalID, input.now)
+	return consumeApproval(ctx, rows, input.plan, input.request.ApprovalID, s.clock)
 }
 
-func consumeApproval(ctx context.Context, rows Rows, plan model.ChangePlan, id work.ID, now time.Time) error {
+// MCP omits approvalRef (D-046), so the plan's own approval is bound; a supplied ref must still name it.
+// Expiry is read only once the approval row is locked, since the apply may have waited on rate and approval
+// locks; the store compares it again with database time at the transition itself.
+func consumeApproval(ctx context.Context, rows Rows, plan model.ChangePlan, id work.ID, clock interface{ Now() time.Time }) error {
 	approval, err := rows.ApprovalForPlan(ctx, plan.ID)
 	if err != nil {
 		return err
@@ -334,9 +337,10 @@ func consumeApproval(ctx context.Context, rows Rows, plan model.ChangePlan, id w
 	if id == (work.ID{}) {
 		id = approval.ID
 	}
+	now := clock.Now()
 	if approval.ID != id || id == (work.ID{}) || approval.PlanID != plan.ID || approval.Digest != plan.Digest ||
 		approval.Receipt.ChallengeID == (model.ChallengeID{}) || approval.Decider == (model.SubjectID{}) || approval.Denied ||
-		approval.Consumed || !approval.ExpiresAt.After(now) || plan.Phase != model.PlanReady {
+		approval.Consumed || !approval.ExpiresAt.After(now) || !plan.ExpiresAt.After(now) || plan.Phase != model.PlanReady {
 		return errcode.APPROVAL001
 	}
 	return rows.ConsumeApproval(ctx, id, plan.ID)

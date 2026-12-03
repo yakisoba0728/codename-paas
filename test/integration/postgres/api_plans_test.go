@@ -129,6 +129,9 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[s
 	t.Log("approve plan batch using a bound proof")
 	f.checkApprovalStepUp(t, ctx, backend, auth, service, human, session, clock, items, sessionToken)
 	f.checkApprovedApply(t, ctx, service, aiScope, items[0])
+	t.Run("ApprovalDatabaseExpiry", func(t *testing.T) {
+		f.checkApprovalDatabaseExpiry(t, ctx, admin, backend, planStore, service, aiScope, items[1], clock)
+	})
 	f.checkHumanApply(t, ctx, service, planStore, human)
 	t.Log("revoke issued credential")
 	f.checkCredentialRevocation(t, ctx, auth, human, session, clock, ai, sessionToken)
