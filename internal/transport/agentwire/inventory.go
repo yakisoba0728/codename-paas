@@ -32,11 +32,12 @@ func InventorySigningInput(report *Observation) ([]byte, error) {
 
 // Inventory frames in the shared inbox use tag zero, an invalid protobuf field tag.
 func InventoryInboxFrame(serial, report []byte) ([]byte, error) {
-	if len(serial) == 0 || len(serial) > inventorySerialBytes || len(report) == 0 || len(report)+len(serial)+2 > inventoryInboxBytes {
+	size := len(serial)
+	if size <= 0 || size > inventorySerialBytes || len(report) == 0 || len(report)+size+2 > inventoryInboxBytes {
 		return nil, ErrFrame
 	}
-	frame := make([]byte, 0, len(report)+len(serial)+2)
-	frame = append(frame, 0, byte(len(serial)))
+	frame := make([]byte, 0, len(report)+size+2)
+	frame = append(frame, 0, byte(size))
 	frame = append(frame, serial...)
 	return append(frame, report...), nil
 }
