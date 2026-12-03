@@ -3,9 +3,11 @@ package gateway
 import (
 	"context"
 	"log/slog"
+	"math"
 	"sync"
 	"time"
 
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
@@ -31,64 +33,101 @@ func (b *inventoryBucket) allow(now time.Time) bool {
 }
 
 type inventorySession struct {
-	bucket  inventoryBucket
-	strikes int
+	bucket   inventoryBucket
+	fallback inventoryAgent
+	strikes  int
+}
+
+type inventoryAuditWindowState struct {
+	until      time.Time
+	suppressed uint32
 }
 
 type inventoryAgent struct {
-	bucket               inventoryBucket
-	auditAfter, loggedAt time.Time
-	dropped              int
+	bucket   inventoryBucket
+	audits   [runtime.InventoryInboxLimit]inventoryAuditWindowState
+	loggedAt time.Time
+	dropped  int
 }
 
-type inventoryKey struct{ org, agent string }
+func (a *inventoryAgent) idle(now time.Time) bool {
+	if now.Before(a.bucket.next.Add(inventoryDropWindow)) || now.Before(a.loggedAt.Add(inventoryDropWindow)) {
+		return false
+	}
+	for _, window := range a.audits {
+		if now.Before(window.until.Add(inventoryAuditWindow)) {
+			return false
+		}
+	}
+	return true
+}
+
+type inventoryOrganization struct {
+	agents         map[string]*inventoryAgent
+	capacityLogged time.Time
+}
 
 type inventoryLimits struct {
-	mu       sync.Mutex
-	agents   map[inventoryKey]*inventoryAgent
-	pruneAt  time.Time
-	overflow inventoryAgent
+	mu            sync.Mutex
+	organizations map[string]*inventoryOrganization
+	pruneAt       time.Time
 }
 
-func (l *inventoryLimits) agent(scope Scope, now time.Time) *inventoryAgent {
-	if !now.Before(l.pruneAt) {
-		for key, agent := range l.agents {
-			if !now.Before(agent.auditAfter) && !now.Before(agent.bucket.next.Add(inventoryDropWindow)) &&
-				!now.Before(agent.loggedAt.Add(inventoryDropWindow)) {
-				delete(l.agents, key)
+func (l *inventoryLimits) prune(now time.Time) {
+	for orgID, org := range l.organizations {
+		for id, agent := range org.agents {
+			if agent.idle(now) {
+				delete(org.agents, id)
 			}
 		}
-		l.pruneAt = now.Add(inventoryDropWindow)
-	}
-	key := inventoryKey{scope.Organization, scope.Agent}
-	agent := l.agents[key]
-	if agent == nil && len(l.agents) < inventoryTrackedAgents {
-		if l.agents == nil {
-			l.agents = make(map[inventoryKey]*inventoryAgent)
+		if len(org.agents) == 0 {
+			delete(l.organizations, orgID)
 		}
-		agent = new(inventoryAgent)
-		l.agents[key] = agent
 	}
-	return agent
+	l.pruneAt = now.Add(inventoryDropWindow)
 }
 
-func (l *inventoryLimits) admit(scope Scope, session *inventorySession, now time.Time) (allowed bool, dropped int) {
+func (l *inventoryLimits) agent(scope Scope, now time.Time) (*inventoryOrganization, *inventoryAgent) {
+	if !now.Before(l.pruneAt) {
+		l.prune(now)
+	}
+	org := l.organizations[scope.Organization]
+	if org == nil {
+		if l.organizations == nil {
+			l.organizations = make(map[string]*inventoryOrganization)
+		}
+		org = &inventoryOrganization{agents: make(map[string]*inventoryAgent)}
+		l.organizations[scope.Organization] = org
+	}
+	agent := org.agents[scope.Agent]
+	if agent == nil && len(org.agents) < inventoryTrackedAgents {
+		agent = new(inventoryAgent)
+		org.agents[scope.Agent] = agent
+	}
+	return org, agent
+}
+
+func (l *inventoryLimits) admit(scope Scope, session *inventorySession, now time.Time) (allowed bool, dropped int, capacity bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	agent := l.agent(scope, now)
-	if agent != nil && session.bucket.allow(now) && agent.bucket.allow(now) {
+	org, agent := l.agent(scope, now)
+	tracked := agent != nil
+	if !tracked {
+		agent = &session.fallback
+		if !now.Before(org.capacityLogged.Add(inventoryDropWindow)) {
+			org.capacityLogged, capacity = now, true
+		}
+	}
+	if session.bucket.allow(now) && (!tracked || agent.bucket.allow(now)) {
 		session.strikes = 0
-		return true, agent.flushDrops(now)
+		return true, agent.flushDrops(now), capacity
 	}
 	session.strikes++
-	if agent == nil {
-		agent = &l.overflow
-	}
 	agent.dropped++
 	if session.strikes == inventoryStrikeLimit || !agent.loggedAt.IsZero() {
-		return false, agent.flushDrops(now)
+		return false, agent.flushDrops(now), capacity
 	}
-	return false, 0
+	return false, 0, capacity
 }
 
 func (a *inventoryAgent) flushDrops(now time.Time) int {
@@ -100,20 +139,32 @@ func (a *inventoryAgent) flushDrops(now time.Time) int {
 	return dropped
 }
 
-func (l *inventoryLimits) audit(scope Scope, now time.Time) bool {
+func (l *inventoryLimits) audit(scope Scope, session *inventorySession, reason runtime.InventoryRejectionReason, now time.Time) (bool, uint32) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	agent := l.agent(scope, now)
-	if agent == nil || now.Before(agent.auditAfter) {
-		return false
+	_, agent := l.agent(scope, now)
+	if agent == nil {
+		agent = &session.fallback
 	}
-	agent.auditAfter = now.Add(inventoryAuditWindow)
-	return true
+	window := &agent.audits[reason-1]
+	if now.Before(window.until) {
+		if window.suppressed < math.MaxUint32 {
+			window.suppressed++
+		}
+		return false, 0
+	}
+	suppressed := window.suppressed
+	*window = inventoryAuditWindowState{until: now.Add(inventoryAuditWindow)}
+	return true, suppressed
 }
 
 func (g *Gateway) admitInventory(ctx context.Context, l live, state *inventorySession) (bool, error) {
 	scope := l.scope()
-	allowed, dropped := g.inventoryLimits.admit(scope, state, time.Now())
+	allowed, dropped, capacity := g.inventoryLimits.admit(scope, state, time.Now())
+	if capacity {
+		slog.WarnContext(ctx, "Kubernetes inventory agent tracking capacity reached",
+			"organization_id", scope.Organization, "agent_limit", inventoryTrackedAgents)
+	}
 	logInventoryDrops(ctx, scope, dropped)
 	if state.strikes >= inventoryStrikeLimit {
 		return false, agentwire.Denied()
@@ -125,13 +176,14 @@ func (g *Gateway) flushInventoryDrops(ctx context.Context, l live, session *inve
 	if session.strikes == 0 {
 		return
 	}
-	scope := l.scope()
+	scope, now := l.scope(), time.Now()
 	g.inventoryLimits.mu.Lock()
-	agent := g.inventoryLimits.agents[inventoryKey{scope.Organization, scope.Agent}]
-	if agent == nil {
-		agent = &g.inventoryLimits.overflow
+	dropped := session.fallback.flushDrops(now)
+	if org := g.inventoryLimits.organizations[scope.Organization]; org != nil {
+		if agent := org.agents[scope.Agent]; agent != nil {
+			dropped += agent.flushDrops(now)
+		}
 	}
-	dropped := agent.flushDrops(time.Now())
 	g.inventoryLimits.mu.Unlock()
 	logInventoryDrops(ctx, scope, dropped)
 }

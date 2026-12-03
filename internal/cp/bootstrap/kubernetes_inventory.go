@@ -28,19 +28,15 @@ func ProcessKubernetesInventoryFrame(ctx context.Context, tx ports.TenantTx, fra
 		if rejection, ok := agentwire.ReadInventoryRejectionFrame(frame); ok {
 			return true, rejection
 		}
-		return true, nil
-	}
-	rows, ok := tx.(inventoryRows)
-	if !ok {
-		return true, errcode.PLATFORM001
+		return true, runtime.InventoryRejection{Reason: runtime.InventoryMalformedFrame}
 	}
 	report := new(agentwire.Observation)
 	if err := agentwire.Decode(payload, report); err != nil {
-		return true, nil
+		return true, runtime.InventoryRejection{Reason: runtime.InventoryMalformedFrame}
 	}
 	agent, err := work.ParseID(report.GetReportProof().GetAgentId())
 	if err != nil || agent == (work.ID{}) {
-		return true, nil
+		return true, runtime.InventoryRejection{Reason: runtime.InventoryMalformedFrame}
 	}
 	snapshot, err := agentwire.ParseInventory(report, time.Now())
 	if err != nil {
@@ -50,6 +46,10 @@ func ProcessKubernetesInventoryFrame(ctx context.Context, tx ports.TenantTx, fra
 		}
 		return true, runtime.InventoryRejection{Agent: agent, Reason: reason}
 	}
+	rows, ok := tx.(inventoryRows)
+	if !ok {
+		return true, errcode.PLATFORM001
+	}
 	err = rows.RecordKubernetesInventory(ctx, snapshot, serial, payload, func(chain []byte) bool {
 		certificates, err := x509.ParseCertificates(chain)
 		if err != nil || len(certificates) == 0 {
@@ -58,8 +58,5 @@ func ProcessKubernetesInventoryFrame(ctx context.Context, tx ports.TenantTx, fra
 		key, ok := certificates[0].PublicKey.(ed25519.PublicKey)
 		return ok && agentwire.VerifyInventorySignature(report, key) == nil
 	})
-	if errors.Is(err, errcode.AGENT003) {
-		err = runtime.InventoryRejection{Agent: snapshot.Agent, Reason: runtime.InventoryWorkerAuthority}
-	}
 	return true, err
 }

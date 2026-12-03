@@ -90,8 +90,13 @@ func finishInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbo
 func auditRejectedInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbox pgtype.UUID, processErr error) error {
 	var inventory runtime.InventoryRejection
 	if errors.As(processErr, &inventory) {
+		source := "worker"
+		if inventory.Gateway {
+			source = "gateway"
+		}
 		return databaseError("could not audit rejected inventory", q.AuditRejectedInventory(ctx, sqlgen.AuditRejectedInventoryParams{
 			OrgID: postgresID(org), InboxID: inbox, AgentID: postgresID(inventory.Agent), Reason: inventory.Reason.String(),
+			Source: source, Suppressed: int64(inventory.Suppressed),
 		}))
 	}
 	if !errors.Is(processErr, errcode.AGENT003) {

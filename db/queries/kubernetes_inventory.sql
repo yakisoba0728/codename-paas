@@ -1,17 +1,24 @@
 -- name: VerifyKubernetesInventoryAuthority :one
-SELECT c.certificate_chain_der
+SELECT c.certificate_chain_der,
+       (CASE
+         WHEN a.target_id <> sqlc.arg(target_id) THEN 'worker-target'
+         WHEN a.enrollment_generation <> sqlc.arg(enrollment_generation)::bigint
+           OR a.trust_generation <> sqlc.arg(trust_generation)::bigint
+           OR a.trust_generation <> i.trust_generation THEN 'worker-generation'
+         WHEN c.serial IS NULL OR c.revoked_at IS NOT NULL
+           OR c.expires_at <= statement_timestamp() OR c.issued_at > statement_timestamp() THEN 'worker-certificate'
+         ELSE ''
+       END)::text AS rejection
 FROM agents a
 JOIN targets t ON t.org_id = a.org_id AND t.id = a.target_id
 JOIN organizations o ON o.id = a.org_id
 JOIN installations i ON i.id = o.installation_id
-JOIN agent_certificates c ON c.org_id = a.org_id AND c.agent_id = a.id
+LEFT JOIN agent_certificates c ON c.org_id = a.org_id AND c.agent_id = a.id
     AND c.enrollment_generation = a.enrollment_generation AND c.trust_generation = a.trust_generation
-WHERE a.org_id = sqlc.arg(org_id) AND a.id = sqlc.arg(agent_id) AND a.target_id = sqlc.arg(target_id)
+    AND c.serial = sqlc.arg(certificate_serial)
+WHERE a.org_id = sqlc.arg(org_id) AND a.id = sqlc.arg(agent_id)
     AND t.runtime = 'kubernetes' AND a.approved_roles @> ARRAY['cluster-connector']::agent_role[]
-    AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL
-    AND a.enrollment_generation = sqlc.arg(enrollment_generation)::bigint
-    AND a.trust_generation = sqlc.arg(trust_generation)::bigint AND a.trust_generation = i.trust_generation
-    AND c.serial = sqlc.arg(certificate_serial) AND c.revoked_at IS NULL AND c.expires_at > statement_timestamp() AND c.issued_at <= statement_timestamp();
+    AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL;
 
 -- name: SaveKubernetesInventory :exec
 INSERT INTO kubernetes_node_inventory

@@ -104,40 +104,52 @@ func (q *Queries) SaveKubernetesInventory(ctx context.Context, arg SaveKubernete
 }
 
 const verifyKubernetesInventoryAuthority = `-- name: VerifyKubernetesInventoryAuthority :one
-SELECT c.certificate_chain_der
+SELECT c.certificate_chain_der,
+       (CASE
+         WHEN a.target_id <> $1 THEN 'worker-target'
+         WHEN a.enrollment_generation <> $2::bigint
+           OR a.trust_generation <> $3::bigint
+           OR a.trust_generation <> i.trust_generation THEN 'worker-generation'
+         WHEN c.serial IS NULL OR c.revoked_at IS NOT NULL
+           OR c.expires_at <= statement_timestamp() OR c.issued_at > statement_timestamp() THEN 'worker-certificate'
+         ELSE ''
+       END)::text AS rejection
 FROM agents a
 JOIN targets t ON t.org_id = a.org_id AND t.id = a.target_id
 JOIN organizations o ON o.id = a.org_id
 JOIN installations i ON i.id = o.installation_id
-JOIN agent_certificates c ON c.org_id = a.org_id AND c.agent_id = a.id
+LEFT JOIN agent_certificates c ON c.org_id = a.org_id AND c.agent_id = a.id
     AND c.enrollment_generation = a.enrollment_generation AND c.trust_generation = a.trust_generation
-WHERE a.org_id = $1 AND a.id = $2 AND a.target_id = $3
+    AND c.serial = $4
+WHERE a.org_id = $5 AND a.id = $6
     AND t.runtime = 'kubernetes' AND a.approved_roles @> ARRAY['cluster-connector']::agent_role[]
     AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL
-    AND a.enrollment_generation = $4::bigint
-    AND a.trust_generation = $5::bigint AND a.trust_generation = i.trust_generation
-    AND c.serial = $6 AND c.revoked_at IS NULL AND c.expires_at > statement_timestamp() AND c.issued_at <= statement_timestamp()
 `
 
 type VerifyKubernetesInventoryAuthorityParams struct {
-	OrgID                pgtype.UUID
-	AgentID              pgtype.UUID
 	TargetID             pgtype.UUID
 	EnrollmentGeneration int64
 	TrustGeneration      int64
 	CertificateSerial    []byte
+	OrgID                pgtype.UUID
+	AgentID              pgtype.UUID
 }
 
-func (q *Queries) VerifyKubernetesInventoryAuthority(ctx context.Context, arg VerifyKubernetesInventoryAuthorityParams) ([]byte, error) {
+type VerifyKubernetesInventoryAuthorityRow struct {
+	CertificateChainDer []byte
+	Rejection           string
+}
+
+func (q *Queries) VerifyKubernetesInventoryAuthority(ctx context.Context, arg VerifyKubernetesInventoryAuthorityParams) (VerifyKubernetesInventoryAuthorityRow, error) {
 	row := q.db.QueryRow(ctx, verifyKubernetesInventoryAuthority,
-		arg.OrgID,
-		arg.AgentID,
 		arg.TargetID,
 		arg.EnrollmentGeneration,
 		arg.TrustGeneration,
 		arg.CertificateSerial,
+		arg.OrgID,
+		arg.AgentID,
 	)
-	var certificate_chain_der []byte
-	err := row.Scan(&certificate_chain_der)
-	return certificate_chain_der, err
+	var i VerifyKubernetesInventoryAuthorityRow
+	err := row.Scan(&i.CertificateChainDer, &i.Rejection)
+	return i, err
 }

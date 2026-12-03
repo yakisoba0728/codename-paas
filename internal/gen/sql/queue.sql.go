@@ -14,27 +14,36 @@ import (
 const auditRejectedInventory = `-- name: AuditRejectedInventory :exec
 INSERT INTO audit_events (org_id, public_id, subject_actor, request_id, action, result, safe_fields)
 SELECT inbox.org_id,
-       left(encode(sha256(convert_to(concat('agent.inventory:', a.id, ':',
-            to_char(inbox.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24')), 'UTF8')), 'hex'), 32)::uuid,
-       a.id, inbox.id, 'agent.inventory', 'denied',
-       jsonb_build_object('code', 'E-AGENT-003', 'reason', $1::text)
+       CASE WHEN $1::uuid IS NULL THEN inbox.id ELSE
+         left(encode(sha256(convert_to(concat('agent.inventory:', $1::uuid, ':',
+              $2::text, ':', $3::text, ':',
+              to_char(inbox.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24')), 'UTF8')), 'hex'), 32)::uuid
+       END,
+       $1::uuid, inbox.id, 'agent.inventory', 'denied',
+       jsonb_build_object('code', 'E-AGENT-003', 'reason', $3::text,
+         'source', $2::text, 'count', 1 + $4::bigint,
+         'suppressed', $4::bigint,
+         'agent_registered', EXISTS (SELECT FROM agents a WHERE a.org_id = inbox.org_id AND a.id = $1::uuid))
 FROM receipt_inbox inbox
-JOIN agents a ON a.org_id = inbox.org_id AND a.id = $2
-WHERE inbox.org_id = $3 AND inbox.id = $4
+WHERE inbox.org_id = $5 AND inbox.id = $6
 ON CONFLICT DO NOTHING
 `
 
 type AuditRejectedInventoryParams struct {
-	Reason  string
-	AgentID pgtype.UUID
-	OrgID   pgtype.UUID
-	InboxID pgtype.UUID
+	AgentID    pgtype.UUID
+	Source     string
+	Reason     string
+	Suppressed int64
+	OrgID      pgtype.UUID
+	InboxID    pgtype.UUID
 }
 
 func (q *Queries) AuditRejectedInventory(ctx context.Context, arg AuditRejectedInventoryParams) error {
 	_, err := q.db.Exec(ctx, auditRejectedInventory,
-		arg.Reason,
 		arg.AgentID,
+		arg.Source,
+		arg.Reason,
+		arg.Suppressed,
 		arg.OrgID,
 		arg.InboxID,
 	)

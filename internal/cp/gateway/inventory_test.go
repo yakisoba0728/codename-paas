@@ -47,7 +47,7 @@ func newInventoryFixture(t *testing.T) inventoryFixture {
 		t.Fatal(err)
 	}
 	return inventoryFixture{
-		session: live{hello: hello, peer: Peer{Identity: hello, ExpiresAt: time.Now().Add(time.Minute)}, checkpoint: cp},
+		session: live{hello: hello, peer: Peer{Identity: hello, ExpiresAt: time.Now().Add(time.Minute)}, checkpoint: cp, inventory: new(inventorySession)},
 		stream: stream{transport: peerTransport{cert: &x509.Certificate{PublicKey: public, SerialNumber: big.NewInt(17)},
 			stopRead: func() error { return nil }}},
 		key: private,
@@ -220,8 +220,9 @@ func TestGatewayAuditsSkewedInventoryAtMostHourly(t *testing.T) {
 		now := start.Add(elapsed)
 		if elapsed%time.Hour == 0 {
 			state = new(inventorySession)
+			f.session.inventory = state
 		}
-		if allowed, _ := g.inventoryLimits.admit(scope, state, now); !allowed {
+		if allowed, _, _ := g.inventoryLimits.admit(scope, state, now); !allowed {
 			t.Fatalf("normal reporting interval rate limited at %v", elapsed)
 		}
 		report := f.report(now.Add(61*time.Second), nil)
@@ -232,7 +233,8 @@ func TestGatewayAuditsSkewedInventoryAtMostHourly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if inbox.rejections != 24 || strings.Count(logs.String(), "\n") != 24 {
+	if inbox.rejections != 24 || inbox.suppressed != 23*239 ||
+		strings.Count(logs.String(), "suppressed_reports=239") != 23 || strings.Count(logs.String(), "\n") != 24 {
 		t.Fatalf("day of skewed inventory: rejection records=%d, log lines=%d", inbox.rejections, strings.Count(logs.String(), "\n"))
 	}
 }
@@ -242,12 +244,12 @@ func TestInventoryRateBudgetSurvivesReconnect(t *testing.T) {
 	scope := Scope{Organization: "org", Agent: "agent"}
 	now := time.Now()
 	for i := range 3 {
-		allowed, _ := limits.admit(scope, new(inventorySession), now)
+		allowed, _, _ := limits.admit(scope, new(inventorySession), now)
 		if allowed != (i < 2) {
 			t.Fatalf("session %d admitted=%v", i, allowed)
 		}
 	}
-	if allowed, _ := limits.admit(scope, new(inventorySession), now.Add(5*time.Second)); !allowed {
+	if allowed, _, _ := limits.admit(scope, new(inventorySession), now.Add(5*time.Second)); !allowed {
 		t.Fatal("agent token did not refill")
 	}
 }
@@ -255,6 +257,7 @@ func TestInventoryRateBudgetSurvivesReconnect(t *testing.T) {
 type inventoryTestInbox struct {
 	nodes      []string
 	rejections int
+	suppressed uint32
 }
 
 func (i *inventoryTestInbox) Insert(_ context.Context, _ Scope, frame []byte) error {
@@ -268,6 +271,7 @@ func (i *inventoryTestInbox) Insert(_ context.Context, _ Scope, frame []byte) er
 			return agentwire.ErrFrame
 		}
 		i.rejections++
+		i.suppressed += rejection.Suppressed
 		return nil
 	}
 	observation := new(agentwire.Observation)
@@ -290,4 +294,72 @@ func signInventoryFixture(report *agentwire.Observation, key ed25519.PrivateKey)
 		report.ReportProof.Signature = ed25519.Sign(key, input)
 	}
 	return err
+}
+
+func TestInventoryTrackingCapacityIsolatesOrganizations(t *testing.T) {
+	logs := captureInventoryLogs(t)
+	g := Gateway{Authority: inventoryAuthority{}, Inbox: new(inventoryTestInbox)}
+	now := time.Now()
+	for i := range inventoryTrackedAgents {
+		scope := Scope{Organization: "org-a", Agent: fmt.Sprintf("agent-%d", i)}
+		if allowed, _, _ := g.inventoryLimits.admit(scope, new(inventorySession), now); !allowed {
+			t.Fatalf("could not fill organization A at entry %d", i)
+		}
+	}
+	for _, org := range []string{"org-b", "org-a"} {
+		t.Run(org, func(t *testing.T) {
+			f := newInventoryFixture(t)
+			f.session.hello.OrgId = org
+			report := f.report(now, []runtime.KubernetesNode{{Name: org}})
+			if err := signInventoryFixture(report, f.key); err != nil {
+				t.Fatal(err)
+			}
+			f.stream.AgentReceiver = &inventoryReceiver{reports: []*agentwire.Observation{report}}
+			if err := g.relay(t.Context(), f.stream, f.session); err != nil {
+				t.Fatal(err)
+			}
+			nodes := g.Inbox.(*inventoryTestInbox).nodes
+			if !slices.Contains(nodes, org) {
+				t.Fatalf("inventory from %s did not reach the inbox", org)
+			}
+		})
+	}
+	if len(g.inventoryLimits.organizations["org-a"].agents) != inventoryTrackedAgents ||
+		len(g.inventoryLimits.organizations["org-b"].agents) != 1 {
+		t.Fatal("organization capacity and tracking isolation were not preserved")
+	}
+	scope := Scope{Organization: "org-a", Agent: "00000000-0000-4000-8000-000000000001"}
+	state := new(inventorySession)
+	for n := 1; n <= inventoryStrikeLimit; n++ {
+		allowed, _, _ := g.inventoryLimits.admit(scope, state, now.Add(time.Duration(n)*15*time.Second))
+		if !allowed || state.strikes != 0 {
+			t.Fatal("tracking saturation penalized a connector at its normal reporting interval")
+		}
+	}
+	if !strings.Contains(logs.String(), "tracking capacity reached") || strings.Contains(logs.String(), "rate exceeded") {
+		t.Fatalf("unexpected capacity logs: %s", logs)
+	}
+}
+
+func TestInventoryRejectionAuditWindowsSeparateReasons(t *testing.T) {
+	f := newInventoryFixture(t)
+	var reasons []runtime.InventoryRejectionReason
+	g := Gateway{Authority: inventoryAuthority{}, Inbox: inventoryInbox(func(_ context.Context, _ Scope, frame []byte) error {
+		rejection, ok := agentwire.ReadInventoryRejectionFrame(frame)
+		if !ok {
+			return agentwire.ErrFrame
+		}
+		reasons = append(reasons, rejection.Reason)
+		return nil
+	})}
+	now := time.Now()
+	for i, reason := range []runtime.InventoryRejectionReason{runtime.InventoryObservationTime, runtime.InventoryInvalidObservation, runtime.InventoryObservationTime} {
+		if err := g.rejectInventory(t.Context(), f.session.peer, f.session.scope(), f.session.inventory, reason, now.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []runtime.InventoryRejectionReason{runtime.InventoryObservationTime, runtime.InventoryInvalidObservation}
+	if !slices.Equal(reasons, want) {
+		t.Fatalf("audited reasons = %v, want %v", reasons, want)
+	}
 }
