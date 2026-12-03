@@ -1,0 +1,285 @@
+package postgres
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"testing"
+	"time"
+
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/jackc/pgx/v5"
+)
+
+func openWorkFixture(t *testing.T) (context.Context, *Store) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+	s, err := OpenWorker(ctx, fixtureDSN(t, Worker), scopeA.Ref().InstallationID, 2, time.Minute)
+	requireOK(t, err)
+	t.Cleanup(s.Close)
+	return ctx, s
+}
+
+func operationFixture(t *testing.T, id byte) ports.DispatchNotice {
+	t.Helper()
+	ctx, api := openFixture(t, API)
+	org := scopeA.Ref().OrganizationID
+	idOf := func(prefix byte) ports.ID { return ports.ID{0: prefix, 6: 0x40, 8: 0x80, 15: id} }
+	n := ports.DispatchNotice{
+		DispatchRef: ports.DispatchRef{OrganizationID: org, OutboxID: idOf(0x51)},
+		OperationID: ports.OperationID(idOf(0x52)), TrustGeneration: 1,
+	}
+	requireOK(t, api.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, scoped ports.TenantTx) error {
+		q := scoped.(*tenantTx).queries
+		// Both rows and the outbox share the API transaction exercised by apply.
+		params := sqlgen.InsertStepNoticeParams{
+			OrgID: postgresID(org), OutboxID: postgresID(n.OutboxID), OperationID: postgresID(ports.ID(n.OperationID)), TrustGeneration: 1,
+		}
+		if count, err := q.InsertStepNotice(ctx, params); err != nil || count != 0 {
+			return errors.New("notice exists before authoritative operation")
+		}
+		return nil
+	}))
+	requireOK(t, api.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		orgID, actor := postgresID(org), mustID(subjectA)
+		q := sqlgen.New(tx)
+		if err := q.SetTenantScope(ctx, sqlgen.SetTenantScopeParams{OrgID: orgID, SubjectID: actor}); err != nil {
+			return err
+		}
+		planID := postgresID(idOf(0x53))
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO change_plans (org_id,id,actor_id,actor_kind,action,subject_kind,subject_id,input_digest,
+				diff_digest,plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,
+				risk_level,impact,change_count,phase,expires_at)
+			SELECT $1,$2,$3,'human','work-fixture','organization',$1,d,d,d,'{}','[]',1,1,1,
+				'change','instant',1,'Applied',clock_timestamp()+interval '2 minutes'
+			FROM (SELECT sha256('fixture'::bytea) AS d) digest`, orgID, planID, actor); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO operations (org_id,id,plan_id,plan_digest,actor_id,subject_kind,subject_id,action,scope_kind,
+				authority,authority_ref,trust_generation,policy_generation)
+			VALUES ($1,$2,$3,sha256('fixture'::bytea),$4,'organization',$1,'work-fixture',
+				'organization','managed',$4,1,1)`, orgID, postgresID(ports.ID(n.OperationID)), planID, actor); err != nil {
+			return err
+		}
+		rows := tenantTx{queries: q, store: api, session: session{scopeA}}
+		return rows.Outbox().InsertNotice(ctx, n)
+	}))
+	return n
+}
+
+func fixtureStepKey(n ports.DispatchNotice) ports.StepKey {
+	return ports.StepKey{
+		OrganizationID: n.OrganizationID, OperationID: n.OperationID, Step: n.Step,
+		TrustGeneration: n.TrustGeneration, HolderID: ports.ID{6: 0x40, 8: 0x80, 15: 0xf1},
+	}
+}
+
+func insertFixtureStep(t *testing.T, ctx context.Context, worker *Store, n ports.DispatchNotice, node bool) {
+	t.Helper()
+	var target, agent any
+	if node {
+		target, agent = mustID("00000000-0000-4000-8000-0000000000a5"), mustID("00000000-0000-4000-8000-0000000000a6")
+	}
+	requireOK(t, worker.inWorkerTx(ctx, n.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
+		_, err := tx.Exec(ctx, `INSERT INTO operation_steps (org_id,operation_id,step_no,work_digest,target_id,agent_id)
+			VALUES ($1,$2,0,sha256('step'::bytea),$3,$4)`, postgresID(n.OrganizationID), postgresID(ports.ID(n.OperationID)), target, agent)
+		return err
+	}))
+}
+
+func wantError(t *testing.T, err, want error) {
+	t.Helper()
+	if !errors.Is(err, want) {
+		t.Fatalf("error = %v, want %v", err, want)
+	}
+}
+
+func TestWorkStorePublishesAndFences(t *testing.T) {
+	ctx, store := openWorkFixture(t)
+	n := operationFixture(t, 1)
+	key := fixtureStepKey(n)
+	_, err := store.Acquire(ctx, key)
+	wantError(t, err, errcode.RES001)
+	insertFixtureStep(t, ctx, store, n, false)
+	_, err = OpenWorker(ctx, "", ports.ID{}, 1, DefaultLeaseTTL)
+	wantError(t, err, ErrPoolConfiguration)
+	_, _, err = store.NextDispatchBatch(ctx, 0)
+	wantError(t, err, ErrTenantScope)
+	org, batch, err := store.NextDispatchBatch(ctx, time.Second)
+	requireOK(t, err)
+	if org != n.OrganizationID || len(batch) != 1 || batch[0] != n.DispatchRef {
+		t.Fatal("apply transaction did not leave a due notice")
+	}
+
+	var enqueueErr error
+	binder := store.DispatchBinder(func(ctx context.Context, tx pgx.Tx, notice ports.DispatchNotice) error {
+		if enqueueErr != nil {
+			return enqueueErr
+		}
+		_, err := tx.Exec(ctx, "SELECT $1::uuid", postgresID(notice.OutboxID))
+		return err
+	})
+	wantError(t, binder.WithDispatchTx(ctx, n.DispatchRef, nil), ErrTxCallback)
+	bind := func(ctx context.Context, tx ports.DispatchTx) error {
+		if err := tx.MarkPublished(ctx); !errors.Is(err, errDispatchOrder) {
+			return errors.New("mark accepted before enqueue")
+		}
+		notice, err := tx.LockPending(ctx)
+		if err != nil {
+			return err
+		}
+		if notice == (ports.DispatchNotice{}) {
+			return nil
+		}
+		if duplicate, err := tx.LockPending(ctx); err != nil || duplicate != notice {
+			return errors.New("repeated lock changed notice")
+		}
+		if err := tx.Enqueue(ctx, ports.DispatchNotice{}); !errors.Is(err, errDispatchOrder) {
+			return errors.New("unlocked notice accepted")
+		}
+		if err := tx.Enqueue(ctx, notice); err != nil {
+			return err
+		}
+		return tx.MarkPublished(ctx)
+	}
+	enqueueErr = errcode.PLATFORM002
+	wantError(t, binder.WithDispatchTx(ctx, n.DispatchRef, bind), enqueueErr)
+	enqueueErr = nil
+	requireOK(t, binder.WithDispatchTx(ctx, n.DispatchRef, bind))
+	requireOK(t, binder.WithDispatchTx(ctx, n.DispatchRef, bind))
+
+	requireOK(t, store.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		fence, err := tx.StepLeases().Acquire(ctx, key)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.StepLeases().Acquire(ctx, key); !errors.Is(err, ErrLeaseBusy) {
+			return errors.New("concurrent acquisition was accepted")
+		}
+		renewed, err := tx.StepLeases().Renew(ctx, fence)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.StepLeases().Renew(ctx, fence); !errors.Is(err, ErrFenceLost) {
+			return errors.New("old expiration renewed")
+		}
+		receipt := ports.StepReceipt{WorkDigest: renewed.WorkDigest, Result: runtime.Receipt{Outcome: runtime.OutcomeObserved}}
+		return tx.StepLeases().Complete(ctx, renewed, receipt)
+	}))
+	_, err = store.Acquire(ctx, key)
+	wantError(t, err, ErrAlreadyDone)
+	key.TrustGeneration++
+	_, err = store.Acquire(ctx, key)
+	wantError(t, err, errcode.AGENT003)
+}
+
+func signFixtureStep(t *testing.T, ctx context.Context, worker *Store, fence ports.LeaseFence, signedAt time.Time) {
+	t.Helper()
+	agent, target, resource := mustID("00000000-0000-4000-8000-0000000000a6"), mustID("00000000-0000-4000-8000-0000000000a5"), mustID("00000000-0000-4000-8000-0000000000a8")
+	org, op := postgresID(fence.Key.OrganizationID), postgresID(ports.ID(fence.Key.OperationID))
+	requireOK(t, worker.inWorkerTx(ctx, fence.Key.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
+		_, err := tx.Exec(ctx, `INSERT INTO step_signing_intents (org_id,operation_id,step_no,sequence_no,attempt,target_id,
+			agent_id,role,resource_id,resource_generation,resource_fence,work_digest,nonce,authorized_action,
+			canonical_input,issued_at,expires_at,policy_generation,enrollment_generation,trust_generation,lease_fence)
+			VALUES ($1,$2,0,1,$3,$4,$5,'workload',$6,1,1,$7,sha256($2::uuid::text::bytea),
+			'EnsureRevision','{}',now(),now()+interval '30 seconds',1,1,1,$8)`,
+			org, op, int32(fence.Attempt), target, agent, resource, fence.WorkDigest[:], int64(fence.Token))
+		return err
+	}))
+	_, signer := openFixture(t, Signer)
+	requireOK(t, signer.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := sqlgen.New(tx).SetTenantScope(ctx, sqlgen.SetTenantScopeParams{OrgID: org}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO signed_envelopes (org_id,operation_id,step_no,sequence_no,key_id,signature,signed_at)
+			VALUES ($1,$2,0,1,'fixture-signing',decode(repeat('de',64),'hex'),$3)`, org, op, signedAt)
+		return err
+	}))
+}
+
+func TestWorkStoreInboxAndAcknowledgementDeadline(t *testing.T) {
+	ctx, store := openWorkFixture(t)
+	_, gateway := openFixture(t, Gateway)
+	n := operationFixture(t, 2)
+	key := fixtureStepKey(n)
+	insertFixtureStep(t, ctx, store, n, true)
+	fence, err := store.Acquire(ctx, key)
+	requireOK(t, err)
+	signFixtureStep(t, ctx, store, fence, time.Now())
+	expectUnknown := false
+	complete := func(ctx context.Context, tx ports.TenantTx, frame []byte) error {
+		if expectUnknown {
+			return errcode.AGENT003
+		}
+		report := ports.VerifiedReport{Session: ports.AgentSessionRef{
+			AgentID: workID("00000000-0000-4000-8000-0000000000a6"), SessionID: workID("00000000-0000-4000-8000-0000000000c2"),
+			TrustGeneration: 1, EnrollmentGeneration: 1,
+		}, Sequence: 1, Digest: sha256.Sum256(frame)}
+		receipt := ports.StepReceipt{WorkDigest: fence.WorkDigest, Result: runtime.Receipt{Outcome: runtime.OutcomeObserved}}
+		receipt.Result.Resource.ID = workID("00000000-0000-4000-8000-0000000000a8")
+		receipt.Result.Resource.Generation, receipt.Result.Resource.Fence = 1, 1
+		return tx.(*tenantTx).RecordNodeReceipt(ctx, fence, receipt, report, workID("00000000-0000-4000-8000-0000000000a5"),
+			"Completed", 1, 7, "fixture-key", frame, make([]byte, 64))
+	}
+	wantError(t, gateway.InsertReceipt(ctx, n.OrganizationID, nil), ErrTenantScope)
+	_, err = gateway.WithReceipt(ctx, scopeA, complete)
+	wantError(t, err, ErrTenantScope)
+	_, err = store.WithReceipt(ctx, scopeA, nil)
+	wantError(t, err, ErrTxCallback)
+	if ok, err := store.WithReceipt(ctx, scopeA, complete); ok || err != nil {
+		t.Fatalf("empty inbox ok=%v err=%v", ok, err)
+	}
+	requireOK(t, gateway.InsertReceipt(ctx, n.OrganizationID, []byte("fixture report")))
+	_, err = store.WithReceipt(ctx, scopeA, func(context.Context, ports.TenantTx, []byte) error { return errcode.PLATFORM002 })
+	wantError(t, err, errcode.PLATFORM002)
+	processed, err := store.WithReceipt(ctx, scopeA, complete)
+	requireOK(t, err)
+	if !processed {
+		t.Fatal("verified frame disappeared")
+	}
+	_, err = store.Acquire(ctx, key)
+	wantError(t, err, ErrAlreadyDone)
+	for _, invalid := range []bool{false, true} {
+		expectUnknown = invalid
+		requireOK(t, gateway.InsertReceipt(ctx, n.OrganizationID, []byte("fixture report")))
+		processed, err := store.WithReceipt(ctx, scopeA, complete)
+		requireOK(t, err)
+		if !processed {
+			t.Fatal("duplicate or rejected frame was not handled")
+		}
+	}
+
+	n = operationFixture(t, 3)
+	insertFixtureStep(t, ctx, store, n, true)
+	fence, err = store.Acquire(ctx, fixtureStepKey(n))
+	requireOK(t, err)
+	signFixtureStep(t, ctx, store, fence, time.Now().Add(-time.Minute-time.Second))
+	_, _, err = store.NextDispatchBatch(ctx, time.Second)
+	requireOK(t, err)
+	_, err = store.Acquire(ctx, fixtureStepKey(n))
+	wantError(t, err, errcode.WORK002)
+}
+
+func TestWorkStoreUnknownEffect(t *testing.T) {
+	ctx, store := openWorkFixture(t)
+	n := operationFixture(t, 4)
+	insertFixtureStep(t, ctx, store, n, false)
+	key := fixtureStepKey(n)
+	fence, err := store.Acquire(ctx, key)
+	requireOK(t, err)
+	fence, err = store.Renew(ctx, fence)
+	requireOK(t, err)
+	receipt := ports.StepReceipt{WorkDigest: fence.WorkDigest, Result: runtime.Receipt{Outcome: runtime.OutcomeUnknown}}
+	wrong := receipt
+	wrong.WorkDigest[0] ^= 1
+	wantError(t, store.Complete(ctx, fence, wrong), ErrFenceLost)
+	requireOK(t, store.Complete(ctx, fence, receipt))
+	_, err = store.Acquire(ctx, key)
+	wantError(t, err, errcode.WORK002)
+}

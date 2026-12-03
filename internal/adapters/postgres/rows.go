@@ -19,8 +19,8 @@ func (*tenantTx) Workloads() ports.WorkloadRows       { return unavailableRows{}
 func (*tenantTx) Routes() ports.RouteRows             { return unavailableRows{} }
 func (*tenantTx) Observations() ports.ObservationRows { return unavailableRows{} }
 func (*tenantTx) Secrets() ports.SecretMetadataRows   { return unavailableRows{} }
-func (*tenantTx) Outbox() ports.OutboxRows            { return unavailableRows{} }
-func (*tenantTx) StepLeases() ports.StepLeases        { return unavailableRows{} }
+func (tx *tenantTx) Outbox() ports.OutboxRows         { return tx }
+func (tx *tenantTx) StepLeases() ports.StepLeases     { return tx }
 
 type unavailableRows struct{}
 
@@ -57,16 +57,4 @@ func (unavailableRows) Observation(context.Context, ports.ID) (runtime.Observati
 }
 func (unavailableRows) SecretVersion(context.Context, ports.ID) (ports.SecretVersionRef, error) {
 	return ports.SecretVersionRef{}, ErrRowsUnavailable
-}
-func (unavailableRows) InsertNotice(context.Context, ports.DispatchNotice) error {
-	return ErrRowsUnavailable
-}
-func (unavailableRows) Acquire(context.Context, ports.StepKey) (ports.LeaseFence, error) {
-	return ports.LeaseFence{}, ErrRowsUnavailable
-}
-func (unavailableRows) Renew(context.Context, ports.LeaseFence) (ports.LeaseFence, error) {
-	return ports.LeaseFence{}, ErrRowsUnavailable
-}
-func (unavailableRows) Complete(context.Context, ports.LeaseFence, ports.StepReceipt) error {
-	return ErrRowsUnavailable
 }

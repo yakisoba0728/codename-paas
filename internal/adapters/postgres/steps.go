@@ -1,0 +1,254 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"math"
+	"time"
+
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+var ErrFenceLost = errors.New("work lease no longer matches")
+
+type completedStep struct{}
+
+func (completedStep) Error() string          { return "work step already completed" }
+func (completedStep) DeliveryComplete() bool { return true }
+
+var ErrAlreadyDone = completedStep{}
+
+type leaseDelay string
+
+func (err leaseDelay) Error() string         { return string(err) }
+func (leaseDelay) RetryAfter() time.Duration { return time.Second }
+
+const (
+	ErrLeaseBusy    leaseDelay = "work step has an active lease"
+	ErrWritesLocked leaseDelay = "installation writes are locked"
+)
+
+var _ ports.StepLeases = (*Store)(nil)
+
+func (store *Store) Acquire(ctx context.Context, key ports.StepKey) (ports.LeaseFence, error) {
+	var fence ports.LeaseFence
+	var held bool
+	err := store.inWorkerTx(ctx, key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		value, err := store.acquireStep(ctx, q, key)
+		fence = value
+		if errors.Is(err, errcode.WORK002) {
+			held = true
+			return nil
+		}
+		return err
+	})
+	if err == nil && held {
+		err = errcode.WORK002
+	}
+	return fence, err
+}
+
+func (store *Store) Renew(ctx context.Context, fence ports.LeaseFence) (ports.LeaseFence, error) {
+	var renewed ports.LeaseFence
+	err := store.inWorkerTx(ctx, fence.Key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		var err error
+		renewed, err = store.renewStep(ctx, q, fence)
+		return err
+	})
+	return renewed, err
+}
+
+func (store *Store) Complete(ctx context.Context, fence ports.LeaseFence, receipt ports.StepReceipt) error {
+	return store.inWorkerTx(ctx, fence.Key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		return store.completeLocalStep(ctx, q, fence, receipt)
+	})
+}
+
+func (tx *tenantTx) bindStep(ctx context.Context, key ports.StepKey) error {
+	if tx.store == nil {
+		return ErrRowsUnavailable
+	}
+	if tx.store.QueuePool() == nil || key.OrganizationID != tx.session.Scope().Ref().OrganizationID {
+		return ErrTenantScope
+	}
+	return databaseError("could not bind step installation", tx.queries.BindInstallation(ctx, postgresID(tx.store.installation)))
+}
+
+func (tx *tenantTx) Acquire(ctx context.Context, key ports.StepKey) (ports.LeaseFence, error) {
+	if err := tx.bindStep(ctx, key); err != nil {
+		return ports.LeaseFence{}, err
+	}
+	return tx.store.acquireStep(ctx, tx.queries, key)
+}
+
+func (tx *tenantTx) Renew(ctx context.Context, fence ports.LeaseFence) (ports.LeaseFence, error) {
+	if err := tx.bindStep(ctx, fence.Key); err != nil {
+		return ports.LeaseFence{}, err
+	}
+	return tx.store.renewStep(ctx, tx.queries, fence)
+}
+
+func (tx *tenantTx) Complete(ctx context.Context, fence ports.LeaseFence, receipt ports.StepReceipt) error {
+	if err := tx.bindStep(ctx, fence.Key); err != nil {
+		return err
+	}
+	return tx.store.completeLocalStep(ctx, tx.queries, fence, receipt)
+}
+
+func (store *Store) lockStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey) (sqlgen.LockStepRow, error) {
+	var step sqlgen.LockStepRow
+	if key.OrganizationID == (ports.ID{}) || key.OperationID == (ports.OperationID{}) ||
+		key.TrustGeneration == 0 || key.TrustGeneration > math.MaxInt64 || key.Step > math.MaxInt32 {
+		return step, errcode.REQ006
+	}
+	install := postgresID(store.installation)
+	if err := q.ShareTrustLock(ctx, install); err != nil {
+		return step, databaseError("could not lock installation trust", err)
+	}
+	org, operation := postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID))
+	state, err := q.LockStepOperation(ctx, sqlgen.LockStepOperationParams{
+		OrgID: org, OperationID: operation, InstallationID: install, TrustGeneration: int64(key.TrustGeneration),
+	})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return step, errcode.AGENT003
+	case err != nil:
+		return step, databaseError("could not lock operation", err)
+	case state.TrustGeneration != int64(key.TrustGeneration):
+		return step, errcode.AGENT003
+	case state.WritesLocked:
+		return step, ErrWritesLocked
+	}
+	step, err = q.LockStep(ctx, sqlgen.LockStepParams{OrgID: org, OperationID: operation, StepNo: int32(key.Step)})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return step, errcode.RES001
+	case err != nil:
+		return step, databaseError("could not lock work step", err)
+	case step.CompletedAt.Valid:
+		return step, ErrAlreadyDone
+	case state.CancelRequestedAt.Valid || state.FinishedAt.Valid || state.Phase == sqlgen.OperationPhaseCancelling:
+		return step, errcode.WORK003
+	case state.Phase == sqlgen.OperationPhaseHeld:
+		return step, errcode.WORK002
+	default:
+		return step, nil
+	}
+}
+
+func (store *Store) acquireStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey) (ports.LeaseFence, error) {
+	if key.HolderID == (ports.ID{}) {
+		return ports.LeaseFence{}, errcode.REQ006
+	}
+	step, err := store.lockStep(ctx, q, key)
+	if err != nil {
+		return ports.LeaseFence{}, err
+	}
+	if step.LeaseLive {
+		return ports.LeaseFence{}, ErrLeaseBusy
+	}
+	// A previously issued intent may already have caused an effect even if its
+	// receipt was lost. A new lease cannot authorize a reissue in that case.
+	if step.IntentExists {
+		if err := settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "result-unknown"); err != nil {
+			return ports.LeaseFence{}, err
+		}
+		return ports.LeaseFence{}, errcode.WORK002
+	}
+	row, err := q.AcquireStep(ctx, sqlgen.AcquireStepParams{
+		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)),
+		StepNo: int32(key.Step), HolderID: postgresID(key.HolderID), TtlMicros: float64(store.leaseTTL.Microseconds()),
+	})
+	if err != nil {
+		return ports.LeaseFence{}, databaseError("could not acquire work step", err)
+	}
+	return ports.LeaseFence{
+		Key: key, Token: work.ResourceFence(row.LeaseFence), Attempt: uint32(row.Attempt),
+		ExpiresAt: row.LeaseExpiresAt.Time, WorkDigest: ports.Digest(row.WorkDigest),
+	}, nil
+}
+
+func sameLease(step sqlgen.LockStepRow, fence ports.LeaseFence) bool {
+	return step.LeaseLive && fence.Token > 0 && fence.Token <= math.MaxInt64 &&
+		fence.Attempt > 0 && fence.Attempt <= math.MaxInt32 &&
+		step.LeaseHolder == postgresID(fence.Key.HolderID) && step.LeaseFence == int64(fence.Token) &&
+		step.Attempt == int32(fence.Attempt) && step.LeaseExpiresAt.Time.Equal(fence.ExpiresAt) &&
+		ports.Digest(step.WorkDigest) == fence.WorkDigest
+}
+
+func (store *Store) renewStep(ctx context.Context, q *sqlgen.Queries, fence ports.LeaseFence) (ports.LeaseFence, error) {
+	key := fence.Key
+	step, err := store.lockStep(ctx, q, key)
+	if err != nil {
+		return ports.LeaseFence{}, err
+	}
+	if !sameLease(step, fence) {
+		return ports.LeaseFence{}, ErrFenceLost
+	}
+	expiry, err := q.RenewStep(ctx, sqlgen.RenewStepParams{
+		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)),
+		StepNo: int32(key.Step), HolderID: postgresID(key.HolderID), Fence: int64(fence.Token),
+		Attempt: int32(fence.Attempt), Digest: fence.WorkDigest[:], ExpiresAt: pgtype.Timestamptz{Time: fence.ExpiresAt, Valid: true},
+		TtlMicros: float64(store.leaseTTL.Microseconds()),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ports.LeaseFence{}, ErrFenceLost
+	}
+	if err != nil {
+		return ports.LeaseFence{}, databaseError("could not renew work step", err)
+	}
+	fence.ExpiresAt = expiry.Time
+	return fence, nil
+}
+
+func (store *Store) completeLocalStep(ctx context.Context, q *sqlgen.Queries, fence ports.LeaseFence, receipt ports.StepReceipt) error {
+	step, err := store.lockStep(ctx, q, fence.Key)
+	if err != nil {
+		return err
+	}
+	if step.AgentID.Valid || !sameLease(step, fence) || receipt.WorkDigest != fence.WorkDigest {
+		return ErrFenceLost
+	}
+	return finishStep(ctx, q, fence, receipt)
+}
+
+func finishStep(ctx context.Context, q *sqlgen.Queries, fence ports.LeaseFence, receipt ports.StepReceipt) error {
+	key := fence.Key
+	outcome := receipt.Result.Outcome
+	switch outcome {
+	case runtime.OutcomeObserved, runtime.OutcomeUnknown, runtime.OutcomeRejected:
+	default:
+		return errcode.REQ006
+	}
+	count, err := q.FinishStep(ctx, sqlgen.FinishStepParams{
+		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)),
+		StepNo: int32(key.Step), HolderID: postgresID(key.HolderID), Fence: int64(fence.Token), Attempt: int32(fence.Attempt),
+		Digest: fence.WorkDigest[:], ExpiresAt: pgtype.Timestamptz{Time: fence.ExpiresAt, Valid: true},
+		Finished: outcome == runtime.OutcomeObserved,
+	})
+	switch {
+	case err != nil:
+		return databaseError("could not record work result", err)
+	case count != 1:
+		return ErrFenceLost
+	case outcome == runtime.OutcomeUnknown:
+		return settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "result-unknown")
+	case outcome == runtime.OutcomeRejected:
+		return settleStep(ctx, q, key, sqlgen.OperationPhaseFailed, "")
+	default:
+		return nil
+	}
+}
+
+func settleStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, phase sqlgen.OperationPhase, reason string) error {
+	return databaseError("could not settle work operation", q.SettleStepOperation(ctx, sqlgen.SettleStepOperationParams{
+		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)),
+		Phase: phase, Reason: pgtype.Text{String: reason, Valid: reason != ""},
+	}))
+}

@@ -3,3 +3,63 @@
 //   sqlc v1.31.1
 
 package sqlgen
+
+import (
+	"database/sql/driver"
+	"fmt"
+)
+
+type OperationPhase string
+
+const (
+	OperationPhaseQueued           OperationPhase = "Queued"
+	OperationPhaseResolve          OperationPhase = "Resolve"
+	OperationPhaseBuild            OperationPhase = "Build"
+	OperationPhasePublish          OperationPhase = "Publish"
+	OperationPhasePrepare          OperationPhase = "Prepare"
+	OperationPhaseVerify           OperationPhase = "Verify"
+	OperationPhaseShift            OperationPhase = "Shift"
+	OperationPhaseDrain            OperationPhase = "Drain"
+	OperationPhaseRetryWait        OperationPhase = "RetryWait"
+	OperationPhaseCancelling       OperationPhase = "Cancelling"
+	OperationPhaseSucceeded        OperationPhase = "Succeeded"
+	OperationPhaseFailed           OperationPhase = "Failed"
+	OperationPhaseCancelled        OperationPhase = "Cancelled"
+	OperationPhaseHeld             OperationPhase = "Held"
+	OperationPhasePartiallyApplied OperationPhase = "PartiallyApplied"
+)
+
+func (e *OperationPhase) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = OperationPhase(s)
+	case string:
+		*e = OperationPhase(s)
+	default:
+		return fmt.Errorf("unsupported scan type for OperationPhase: %T", src)
+	}
+	return nil
+}
+
+type NullOperationPhase struct {
+	OperationPhase OperationPhase
+	Valid          bool // Valid is true if OperationPhase is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullOperationPhase) Scan(value interface{}) error {
+	if value == nil {
+		ns.OperationPhase, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.OperationPhase.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullOperationPhase) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.OperationPhase), nil
+}

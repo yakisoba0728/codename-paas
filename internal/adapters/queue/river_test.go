@@ -1,0 +1,160 @@
+package queue
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+)
+
+type testBinder struct{ tx *testDispatchTx }
+
+func (b testBinder) WithDispatchTx(ctx context.Context, _ ports.DispatchRef, run func(context.Context, ports.DispatchTx) error) error {
+	return run(ctx, b.tx)
+}
+
+type testDispatchTx struct {
+	notice    ports.DispatchNotice
+	lockErr   error
+	insertErr error
+	published bool
+}
+
+func (tx *testDispatchTx) LockPending(context.Context) (ports.DispatchNotice, error) {
+	return tx.notice, tx.lockErr
+}
+func (tx *testDispatchTx) Enqueue(context.Context, ports.DispatchNotice) error {
+	return tx.insertErr
+}
+func (tx *testDispatchTx) MarkPublished(context.Context) error {
+	tx.published = true
+	return nil
+}
+
+func TestPublisherOrdersWrites(t *testing.T) {
+	errFixture := errors.New("delivery failed")
+	notice := ports.DispatchNotice{DispatchRef: ports.DispatchRef{OutboxID: ports.ID{1}}}
+	for _, tc := range []struct {
+		tx   testDispatchTx
+		want error
+		done bool
+	}{
+		{testDispatchTx{}, nil, false},
+		{testDispatchTx{lockErr: errFixture}, errFixture, false},
+		{testDispatchTx{notice: notice, insertErr: errFixture}, errFixture, false},
+		{testDispatchTx{notice: notice}, nil, true},
+	} {
+		err := Publish(t.Context(), testBinder{&tc.tx}, notice.DispatchRef)
+		if !errors.Is(err, tc.want) || tc.tx.published != tc.done {
+			t.Fatalf("dispatch error=%v published=%v", err, tc.tx.published)
+		}
+	}
+}
+
+type deliveryDone struct{}
+
+func (deliveryDone) Error() string          { return "already done" }
+func (deliveryDone) DeliveryComplete() bool { return true }
+
+type delayDelivery struct{}
+
+func (delayDelivery) Error() string             { return "try later" }
+func (delayDelivery) RetryAfter() time.Duration { return time.Second }
+
+func TestRiverDeliveryDisposition(t *testing.T) {
+	for _, tc := range []struct {
+		input error
+		want  error
+	}{
+		{nil, nil}, {deliveryDone{}, nil}, {errcode.WORK002, nil},
+		{delayDelivery{}, &river.JobSnoozeError{}}, {errcode.WORK003, &river.JobCancelError{}},
+		{errcode.AGENT003, &river.JobCancelError{}}, {errcode.RES001, &river.JobCancelError{}},
+		{errors.New("private details"), errcode.PLATFORM001},
+	} {
+		args := stepDelivery{OrgID: ports.ID{1}, OutboxID: ports.ID{2}, OperationID: ports.ID{3}, Step: 4, Generation: 5}
+		w := stepWorker{handle: func(_ context.Context, n ports.DispatchNotice) error {
+			if n.OrganizationID != args.OrgID || n.OutboxID != args.OutboxID ||
+				ports.ID(n.OperationID) != args.OperationID || n.Step != args.Step || n.TrustGeneration != args.Generation {
+				t.Fatal("dispatch notice lost its scope")
+			}
+			return tc.input
+		}}
+		err := w.Work(t.Context(), &river.Job[stepDelivery]{Args: args})
+		switch want := tc.want.(type) {
+		case *river.JobSnoozeError:
+			if !errors.As(err, &want) || want.Duration != time.Second {
+				t.Fatalf("expected one-second snooze: %v", err)
+			}
+		case *river.JobCancelError:
+			if !errors.As(err, &want) {
+				t.Fatalf("expected queued cancellation: %v", err)
+			}
+		default:
+			if !errors.Is(err, want) {
+				t.Fatalf("work error=%v want=%v", err, want)
+			}
+		}
+	}
+}
+
+type canceledTx struct{ pgx.Tx }
+
+func (canceledTx) Conn() *pgx.Conn { return nil }
+func (canceledTx) QueryRow(context.Context, string, ...any) pgx.Row {
+	return canceledRow{}
+}
+
+type canceledRow struct{}
+
+func (canceledRow) Scan(...any) error { return context.Canceled }
+
+func TestRiverUsesSuppliedTransaction(t *testing.T) {
+	cfg, err := pgxpool.ParseConfig("postgres://fixture@127.0.0.1:1/fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	ref := ports.DispatchRef{OrganizationID: ports.ID{1}, OutboxID: ports.ID{2}}
+	binder := testBinder{tx: &testDispatchTx{}}
+	newBinder := func(func(context.Context, pgx.Tx, ports.DispatchNotice) error) ports.TxBinder { return binder }
+	r, err := NewRiver(pool, newBinder, RiverConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.config.JobTimeout != 22*time.Minute || r.config.RescueStuckJobsAfter != 23*time.Minute {
+		t.Fatal("unexpected production delivery budgets")
+	}
+	if err := r.Dispatch(t.Context(), ref); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Enqueue(t.Context(), canceledTx{}, ports.DispatchNotice{DispatchRef: ref}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("insert did not use supplied transaction: %v", err)
+	}
+	if _, err := NewRiver(pool, newBinder, RiverConfig{JobTimeout: time.Minute, RescueStuckJobsAfter: time.Second}); !errors.Is(err, errcode.REQ006) {
+		t.Fatal("unsafe rescue duration accepted")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := r.Consume(ctx, nil); !errors.Is(err, errcode.REQ006) {
+		t.Fatalf("missing consumer accepted: %v", err)
+	}
+	if err := r.Consume(ctx, func(context.Context, ports.DispatchNotice) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(ctx, nil); !errors.Is(err, errcode.REQ006) {
+		t.Fatalf("missing migrator accepted: %v", err)
+	}
+	if err := Migrate(ctx, pool); err == nil {
+		t.Fatal("cancelled migration succeeded")
+	}
+}
