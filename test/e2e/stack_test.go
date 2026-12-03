@@ -241,7 +241,7 @@ func (s *fullStack) database(adminDSN string) {
 		`chmod 0400 /etc/codename/database-admin.dsn /etc/codename/install-database.json; ` +
 		`cp /goose /usr/local/libexec/codename/goose; chown 0:0 "$2"; chmod 0711 "$2"; ` +
 		`/codename-server install database --installation "$1" --db-logins-file /etc/codename/install-database.json`
-	printed := s.docker("run", "--rm", "--network", "host", "--user", "0:0", "-v", input+":/in:ro",
+	printed := s.dockerStdout("run", "--rm", "--network", "host", "--user", "0:0", "-v", input+":/in:ro",
 		"-v", goose+":/goose:ro", "-v", filepath.Join(s.dir, "db")+":"+databaseDirectory,
 		"-v", s.binary("codename-server")+":/codename-server:ro", "--entrypoint", "/bin/sh", testkit.OCIImage, "-ec", script,
 		"install-database", s.installation.String(), databaseDirectory)
@@ -280,7 +280,7 @@ func (s *fullStack) initialize() string {
 		`--recovery-dsn-file "$6" --identity-key-file /etc/codename/identity.key ` +
 		`--work-key-id "$3" --work-public-key-file /etc/codename/work.pub --work-key-expires-at "$4"; ` +
 		`cp /etc/codename/setup-token /out/setup-token; chown "$5" /out/setup-token`
-	printed := s.docker("run", "--rm", "--network", "host", "--user", "0:0", "-v", input+":/in:ro", "-v", output+":/out",
+	printed := s.dockerStdout("run", "--rm", "--network", "host", "--user", "0:0", "-v", input+":/in:ro", "-v", output+":/out",
 		"-v", filepath.Join(s.dir, "db")+":"+databaseDirectory+":ro",
 		"-v", s.binary("codename-server")+":/codename-server:ro", "--entrypoint", "/bin/sh", testkit.OCIImage, "-ec", script, "init",
 		s.installation.String(), s.origin(), stackSigningKey, time.Now().Add(24*time.Hour).UTC().Format(time.RFC3339),
@@ -466,6 +466,16 @@ func (s *fullStack) docker(args ...string) []byte {
 	out, err := execargv.RunProductFixtureDocker(s.ctx, args...)
 	if err != nil {
 		s.t.Fatalf("docker %s: %v: %s", args[0], err, out)
+	}
+	return out
+}
+
+func (s *fullStack) dockerStdout(args ...string) []byte {
+	s.t.Helper()
+	var diagnostics bytes.Buffer
+	out, err := execargv.RunProductFixtureDockerStdout(s.ctx, &diagnostics, args...)
+	if err != nil {
+		s.t.Fatalf("docker %s: %v: %s%s", args[0], err, out, diagnostics.Bytes())
 	}
 	return out
 }

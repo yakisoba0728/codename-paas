@@ -158,14 +158,28 @@ func RunProductFixtureGo(ctx context.Context, args ...string) ([]byte, error) {
 
 // RunProductFixtureDocker runs an operation on the product test's own role containers.
 func RunProductFixtureDocker(ctx context.Context, args ...string) ([]byte, error) {
-	if len(args) < 2 || !slices.Contains([]string{"exec", "logs", "rm", "run", "stop"}, args[0]) {
-		return nil, ErrArgs
-	}
-	command, err := fixtureCommand(ctx, "docker", args)
+	command, err := productFixtureDockerCommand(ctx, args)
 	if err != nil {
 		return nil, err
 	}
 	return command.CombinedOutput()
+}
+
+// RunProductFixtureDockerStdout returns the container's stdout with diagnostics routed separately.
+func RunProductFixtureDockerStdout(ctx context.Context, stderr io.Writer, args ...string) ([]byte, error) {
+	command, err := productFixtureDockerCommand(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+	command.Stderr = stderr
+	return command.Output()
+}
+
+func productFixtureDockerCommand(ctx context.Context, args []string) (*exec.Cmd, error) {
+	if len(args) < 2 || !slices.Contains([]string{"exec", "logs", "rm", "run", "stop"}, args[0]) {
+		return nil, ErrArgs
+	}
+	return fixtureCommand(ctx, "docker", args)
 }
 
 // StartProductFixtureAgent starts the built agent for the product lifecycle tests.
