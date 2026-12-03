@@ -17,10 +17,13 @@ metadata:
 rules:
   - apiGroups: ["apps"]
     resources: ["deployments"]
-    verbs: ["get", "create", "patch"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["list"]
   - apiGroups: [""]
     resources: ["services"]
-    verbs: ["get", "create", "patch"]
+    verbs: ["get", "create", "update", "patch"]
   {{- if eq $profile "gateway" }}
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["httproutes"]

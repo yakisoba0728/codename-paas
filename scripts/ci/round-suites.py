@@ -251,7 +251,9 @@ def run_suite(evidence, name, suite):
     if runner == "k3s":
         results = [
             execute(evidence, f"{name}-{profile}", [f"./{path}/run.sh", profile], go_package(path),
-                    profile_labs, required, extra_env=env, profiles=expected_profiles)
+                    profile_labs, required, extra_env=env | ({
+                        "R3B_COVERPROFILE": str((evidence / "k3s-runtime-coverage.out").resolve())
+                    } if profile == "host" else {}), profiles=expected_profiles)
             for profile, profile_labs, expected_profiles in (
                 ("host", ("k3s",), ("gateway",)),
                 ("isolated", ("isolated-k3s",), ("ingress", "gateway")),

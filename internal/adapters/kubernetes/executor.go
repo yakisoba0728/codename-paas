@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -51,6 +52,7 @@ type Config struct {
 	TLSSecret                 string
 	Evidence                  func(context.Context, runtime.TargetRef) Evidence
 	Probe                     runtime.DataPlaneProbe
+	RolloutTimeout            time.Duration
 }
 
 // Evidence comes from the verifier for the configured target and certificate.
@@ -64,9 +66,10 @@ type Evidence struct {
 }
 
 type Executor struct {
-	config  Config
-	kube    kubernetes.Interface
-	gateway gatewayclient.GatewayV1Interface
+	config    Config
+	lifecycle sync.Mutex
+	kube      kubernetes.Interface
+	gateway   gatewayclient.GatewayV1Interface
 }
 
 var _ runtime.RuntimeExecutor = (*Executor)(nil)
@@ -122,7 +125,7 @@ func New(clientConfig *rest.Config, config Config) (*Executor, error) {
 }
 
 func (c Config) valid() bool {
-	if c.Target.Kind != work.RuntimeKubernetes || c.Target.TargetID == (work.ID{}) ||
+	if c.RolloutTimeout < 0 || c.RolloutTimeout > time.Minute || c.Target.Kind != work.RuntimeKubernetes || c.Target.TargetID == (work.ID{}) ||
 		c.Target.AgentID == (work.ID{}) || c.Installation == (work.ID{}) ||
 		len(validation.IsDNS1123Label(c.Namespace)) > 0 || len(validation.IsDNS1123Subdomain(c.WorkloadServiceAccount)) > 0 ||
 		c.Controller == "" ||
@@ -146,6 +149,8 @@ func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope)
 	if envelope.Target() != e.config.Target || envelope.Key().InstallationID != e.config.Installation {
 		return reject(runtime.ResourceRef{}, errcode.AGENT003)
 	}
+	e.lifecycle.Lock()
+	defer e.lifecycle.Unlock()
 	switch action := envelope.Action().(type) {
 	case runtime.KubernetesRevision:
 		if !action.Valid() {
@@ -153,6 +158,13 @@ func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope)
 		}
 		return e.applyVerified(ctx, action.Ref, "", func(ctx context.Context) error {
 			return e.applyRevision(ctx, action)
+		})
+	case runtime.KubernetesRetirement:
+		if !action.Valid() {
+			return reject(action.Ref, errcode.RUN002)
+		}
+		return e.applyVerified(ctx, action.Ref, "", func(ctx context.Context) error {
+			return e.retireRevision(ctx, action)
 		})
 	case runtime.KubernetesRoute:
 		if action.Profile != e.config.Profile {

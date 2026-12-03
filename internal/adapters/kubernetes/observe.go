@@ -6,6 +6,7 @@ import (
 	"time"
 
 	apps "k8s.io/api/apps/v1"
+	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gateway "sigs.k8s.io/gateway-api/apis/v1"
@@ -28,13 +29,13 @@ func (e *Executor) Observe(ctx context.Context, target runtime.TargetRef, ref ru
 		return observation, err
 	}
 	stamp := e.metadata(ref)
-	deployment, err := e.kube.AppsV1().Deployments(e.config.Namespace).Get(ctx, stamp.Name, meta.GetOptions{})
-	if apierrors.IsNotFound(err) {
+	backend, deployment, err := e.activeRevision(ctx, stamp)
+	if err != nil {
+		return observation, err
+	}
+	if deployment == nil {
 		observation.Conditions = append(observation.Conditions, work.ResourceMissing)
 		return observation, nil
-	}
-	if err != nil {
-		return observation, errcode.New(errcode.RUN002, err)
 	}
 	observation.Resource, err = ownedStamp(deployment, &stamp)
 	if err != nil || deployment.DeletionTimestamp != nil {
@@ -48,26 +49,71 @@ func (e *Executor) Observe(ctx context.Context, target runtime.TargetRef, ref ru
 		observation.Kubernetes.WeakHealthCheck = containers[0].ReadinessProbe.TCPSocket != nil
 	}
 	if !deploymentReady(deployment) {
-		return observation, err
+		return observation, nil
 	}
 	observation.Conditions = append(observation.Conditions, work.ResourceReady)
-	if len(capabilities.Diagnostics) == 0 {
-		err = e.observeRoute(ctx, e.metadata(observation.Resource), gw, &observation)
+	if backend == nil {
+		observation.Ready = len(portsForDeployment(deployment)) == 0 && len(capabilities.Diagnostics) == 0
+		return observation, nil
 	}
-	return observation, err
+	observation.Kubernetes.ServicePorts = observedServicePorts(backend.Spec.Ports)
+	if len(capabilities.Diagnostics) == 0 && backend.Annotations[switchKey] == "" {
+		backendStamp, err := ownedStamp(backend, &stamp)
+		if err != nil {
+			return observation, err
+		}
+		err = e.observeRoute(ctx, e.metadata(backendStamp), gw, &observation)
+		return observation, err
+	}
+	return observation, nil
+}
+
+func observedServicePorts(ports []core.ServicePort) []runtime.KubernetesPort {
+	var result []runtime.KubernetesPort
+	for _, port := range ports {
+		if port.Port > 0 && port.Port <= 65535 {
+			result = append(result, runtime.KubernetesPort{Name: port.Name, Port: uint16(port.Port)})
+		}
+	}
+	return result
+}
+
+func (e *Executor) activeRevision(ctx context.Context, stamp meta.ObjectMeta) (*core.Service, *apps.Deployment, error) {
+	backend, err := e.kube.CoreV1().Services(e.config.Namespace).Get(ctx, stamp.Name, meta.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		deployment, err := e.activeWorker(ctx, stamp)
+		return nil, deployment, err
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	ref, err := ownedStamp(backend, &stamp)
+	if err != nil {
+		return nil, nil, err
+	}
+	revisionLabel := backend.Spec.Selector[revisionKey]
+	if revisionLabel == "" {
+		deployment, found, err := readOwned(ctx, e.kube.AppsV1().Deployments(e.config.Namespace), e.metadata(ref))
+		if !found || err != nil {
+			return backend, nil, err
+		}
+		return backend, deployment, nil
+	}
+	id, err := work.ParseID(revisionLabel)
+	if err != nil {
+		return nil, nil, ErrForeignResource
+	}
+	deployment, err := e.revisionDeployment(ctx, e.metadata(ref), id)
+	return backend, deployment, err
 }
 
 func deploymentReady(deployment *apps.Deployment) bool {
 	status, replicas := deployment.Status, deployment.Spec.Replicas
 	return replicas != nil && *replicas > 0 && status.ObservedGeneration == deployment.Generation &&
-		status.Replicas == *replicas && status.UpdatedReplicas == *replicas && status.AvailableReplicas == *replicas
+		status.Replicas == *replicas && status.ReadyReplicas == *replicas && status.UpdatedReplicas == *replicas && status.AvailableReplicas == *replicas
 }
 
 func (e *Executor) observeRoute(ctx context.Context, stamp meta.ObjectMeta, gw *gateway.Gateway, observation *runtime.Observation) error {
-	backend, exists, err := readOwned(ctx, e.kube.CoreV1().Services(e.config.Namespace), stamp)
-	if err != nil || !exists || !matchesStamp(backend, stamp) {
-		return err
-	}
 	host, addresses, err := e.routeStatus(ctx, stamp, gw)
 	if err != nil || !runtime.ValidKubernetesHostname(host) {
 		return err
@@ -93,14 +139,14 @@ func (e *Executor) observeRoute(ctx context.Context, stamp meta.ObjectMeta, gw *
 func (e *Executor) routeStatus(ctx context.Context, stamp meta.ObjectMeta, gw *gateway.Gateway) (runtime.ApprovedHostname, *runtime.RouteAddressEvidence, error) {
 	if e.config.Profile == runtime.ProfileIngress {
 		ingress, exists, err := readOwned(ctx, e.kube.NetworkingV1().Ingresses(e.config.Namespace), stamp)
-		if err != nil || !exists || !matchesStamp(ingress, stamp) || len(ingress.Spec.Rules) != 1 ||
+		if err != nil || !exists || len(ingress.Spec.Rules) != 1 ||
 			ingress.Spec.IngressClassName == nil || *ingress.Spec.IngressClassName != e.config.Class {
 			return "", nil, err
 		}
 		return runtime.ApprovedHostname(ingress.Spec.Rules[0].Host), ingressAddresses(ingress), nil
 	}
 	route, exists, err := readOwned(ctx, e.gateway.HTTPRoutes(e.config.Namespace), stamp)
-	if err != nil || !exists || !matchesStamp(route, stamp) || len(route.Spec.Hostnames) != 1 || !e.routeAccepted(route) {
+	if err != nil || !exists || len(route.Spec.Hostnames) != 1 || !e.routeAccepted(route) {
 		return "", nil, err
 	}
 	return runtime.ApprovedHostname(route.Spec.Hostnames[0]), gatewayAddresses(gw), nil

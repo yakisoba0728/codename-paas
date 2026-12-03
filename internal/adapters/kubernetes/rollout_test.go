@@ -1,0 +1,178 @@
+package kubernetes
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"reflect"
+	"testing"
+	"time"
+
+	apps "k8s.io/api/apps/v1"
+	core "k8s.io/api/core/v1"
+	discovery "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports/runtime"
+)
+
+func TestStablePortsAndDrainJournal(t *testing.T) {
+	executor, _ := fixtureExecutor(t, runtime.ProfileGateway)
+	prior := guardedRevision()
+	revision := prior
+	revision.RevisionID, revision.Ref.Generation, revision.Ref.Fence = work.ID{10}, 2, 2
+	revision.Port = 0
+	revision.Ports = []runtime.KubernetesPort{{Name: "http", Port: 8888}, {Name: "metrics", Port: 9000}}
+	previous := executor.deployment(executor.metadata(prior.Ref), prior)
+	candidate := executor.deployment(executor.metadata(revision.Ref), revision)
+	active := service(executor.metadata(prior.Ref), previous, portsForDeployment(previous))
+	active.UID = "fixture-service"
+	executor.kube = fake.NewSimpleClientset(active, previous, candidate)
+	action := runtime.KubernetesRoute{Ref: revision.Ref, RevisionID: revision.RevisionID, PortName: "http"}
+	selected, err := executor.selectCandidate(t.Context(), active, candidate, action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selected.Spec.Selector[revisionKey] != revision.RevisionID.String() || selected.Spec.Ports[0].Port != int32(prior.Port) ||
+		selected.Spec.Ports[0].TargetPort.StrVal != "http" || selected.Spec.Ports[1].Port != 9000 {
+		t.Fatalf("unexpected stable selector or ports: %+v", selected.Spec)
+	}
+	if err := executor.commitSwitch(t.Context(), selected); err != nil {
+		t.Fatal(err)
+	}
+	retire := runtime.KubernetesRetirement{Ref: revision.Ref, RevisionID: prior.RevisionID, DrainTimeout: time.Hour}
+	if err := executor.retireRevision(t.Context(), retire); !errors.Is(err, errcode.RUN002) {
+		t.Fatalf("retirement before deadline: %v", err)
+	}
+	retire.DrainTimeout = 0
+	if err := executor.retireRevision(t.Context(), retire); err != nil {
+		t.Fatal(err)
+	}
+	if err := executor.retireRevision(t.Context(), retire); err != nil {
+		t.Fatalf("repeat retirement: %v", err)
+	}
+	if _, err := executor.kube.AppsV1().Deployments(executor.config.Namespace).Get(t.Context(), previous.Name, meta.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("old revision still exists: %v", err)
+	}
+	retire.RevisionID = revision.RevisionID
+	if err := executor.retireRevision(t.Context(), retire); !errors.Is(err, errcode.RUN002) {
+		t.Fatalf("active revision retirement: %v", err)
+	}
+}
+
+func TestSelectCandidatePreservesLegacyAndRejectsRemovedRoutePort(t *testing.T) {
+	executor, _ := fixtureExecutor(t, runtime.ProfileGateway)
+	prior := guardedRevision()
+	stamp := executor.metadata(prior.Ref)
+	legacy := executor.deployment(stamp, prior)
+	legacy.Name = stamp.Name
+	legacy.Labels = maps.Clone(stamp.Labels)
+	active := service(stamp, legacy, portsForDeployment(legacy))
+	active.Spec.Selector = stamp.Labels
+	executor.kube = fake.NewSimpleClientset(active, legacy)
+	next := prior
+	next.RevisionID = work.ID{10}
+	next.Port = 0
+	next.Ports = []runtime.KubernetesPort{{Name: "admin", Port: 9000}}
+	candidate := executor.deployment(executor.metadata(next.Ref), next)
+	if candidate.Spec.Selector.MatchLabels[domain+"resource"] != "" {
+		t.Fatal("legacy Service selector would route to the candidate")
+	}
+	_, err := executor.selectCandidate(t.Context(), active, candidate, runtime.KubernetesRoute{
+		Ref: next.Ref, PortName: "http", RevisionID: next.RevisionID,
+	})
+	if !errors.Is(err, errcode.REQ006) || !reflect.DeepEqual(active.Spec.Selector, stamp.Labels) {
+		t.Fatalf("old route port removal: %v", err)
+	}
+}
+
+func TestEndpointSlicesOnlyStableServiceOwnedReadyPods(t *testing.T) {
+	config := fixtureConfig(runtime.ProfileGateway)
+	deployment := "fixture-candidate"
+	service := &core.Service{ObjectMeta: meta.ObjectMeta{Name: "fixture", Namespace: config.Namespace, UID: "fixture-service"}}
+	for _, sample := range []struct {
+		name    string
+		mutate  func(*discovery.EndpointSlice)
+		want    bool
+		wantErr error
+	}{
+		{name: "all ready", mutate: func(*discovery.EndpointSlice) {}, want: true},
+		{name: "other revision", mutate: func(slice *discovery.EndpointSlice) { slice.Endpoints[0].TargetRef.Name = "earlier-pod" }},
+		{name: "not ready", mutate: func(slice *discovery.EndpointSlice) { slice.Endpoints[0].Conditions.Ready = new(false) }},
+		{name: "foreign slice", mutate: func(slice *discovery.EndpointSlice) { slice.OwnerReferences = nil }, wantErr: ErrForeignResource},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			slice := &discovery.EndpointSlice{
+				ObjectMeta: meta.ObjectMeta{Name: "fixture", Namespace: config.Namespace,
+					Labels:          map[string]string{discovery.LabelServiceName: service.Name},
+					OwnerReferences: []meta.OwnerReference{{Kind: "Service", UID: service.UID}},
+				},
+				Endpoints: []discovery.Endpoint{{
+					TargetRef:  &core.ObjectReference{Kind: "Pod", Namespace: config.Namespace, Name: deployment + "-pod"},
+					Conditions: discovery.EndpointConditions{Ready: new(true)},
+				}},
+			}
+			sample.mutate(slice)
+			executor := &Executor{config: config, kube: fake.NewSimpleClientset(slice)}
+			ready, err := executor.endpointsReady(t.Context(), service, deployment, 1)
+			if ready != sample.want || !errors.Is(err, sample.wantErr) {
+				t.Fatalf("endpoint readiness = %t, %v", ready, err)
+			}
+		})
+	}
+}
+
+func TestWorkerRevisionWaitsForReadySuccessor(t *testing.T) {
+	executor := &Executor{config: fixtureConfig(runtime.ProfileGateway)}
+	previous := guardedRevision()
+	previous.Port = 0
+	next := previous
+	next.RevisionID, next.Ref.Generation, next.Ref.Fence = work.ID{10}, 2, 2
+	old := executor.deployment(executor.metadata(previous.Ref), previous)
+	candidate := executor.deployment(executor.metadata(next.Ref), next)
+	old.Status = apps.DeploymentStatus{Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}
+	executor.kube = fake.NewSimpleClientset(old, candidate)
+	action := runtime.KubernetesRetirement{Ref: next.Ref, RevisionID: previous.RevisionID}
+	if err := executor.retireRevision(t.Context(), action); !errors.Is(err, errcode.RUN002) {
+		t.Fatalf("unready worker allowed retirement: %v", err)
+	}
+	candidate.Status = old.Status
+	candidate.Status.Conditions = []apps.DeploymentCondition{{Type: apps.DeploymentAvailable, Status: core.ConditionTrue, LastTransitionTime: meta.Now()}}
+	deployments := executor.kube.AppsV1().Deployments(executor.config.Namespace)
+	if _, err := deployments.UpdateStatus(context.Background(), candidate, meta.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := executor.retireRevision(t.Context(), action); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPendingSwitchFencesCandidatesAndAllowsReplay(t *testing.T) {
+	executor, _ := fixtureExecutor(t, runtime.ProfileGateway)
+	revision := guardedRevision()
+	deployment := executor.deployment(executor.metadata(revision.Ref), revision)
+	active := service(executor.metadata(revision.Ref), deployment, portsForDeployment(deployment))
+	active.Annotations[switchKey] = "{}"
+	executor.kube = fake.NewSimpleClientset(active, deployment)
+	if err := executor.applyRevision(t.Context(), revision); err != nil {
+		t.Fatalf("pending candidate replay: %v", err)
+	}
+	newer := revision
+	newer.RevisionID, newer.Ref.Generation, newer.Ref.Fence = work.ID{10}, 2, 2
+	if err := executor.applyRevision(t.Context(), newer); !errors.Is(err, errcode.WORK002) {
+		t.Fatalf("concurrent candidate was not fenced: %v", err)
+	}
+	delete(active.Annotations, switchKey)
+	before := maps.Clone(active.Spec.Selector)
+	stamp := executor.metadata(newer.Ref)
+	if err := executor.stampActiveRevision(t.Context(), active, stamp, revision.RevisionID); err != nil {
+		t.Fatal(err)
+	}
+	if !matchesStamp(active, stamp) || !maps.Equal(active.Spec.Selector, before) {
+		t.Fatal("refreshing the active revision changed its selector")
+	}
+}

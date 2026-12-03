@@ -24,7 +24,6 @@ import (
 	"k8s.io/client-go/rest"
 
 	adapter "github.com/codename-dev/codename/internal/adapters/kubernetes"
-	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	planner "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
@@ -63,6 +62,9 @@ func TestRuntimeOnK3s(t *testing.T) {
 	assertUnsupported(t, executor, connector, namespace, placement)
 	assertForeignService(t, executor, admin, namespace, placement)
 	deploy(t, executor, connector, config, placement)
+	if !t.Failed() {
+		testCandidateRollout(t, restricted, connector, config, executor, placement)
+	}
 	if !t.Failed() {
 		testAdmissionBoundary(t, connector, config.Namespace, placement.Resource)
 	}
@@ -124,7 +126,7 @@ func runtimeConfig(t *testing.T, admin client.Interface, ns string) adapter.Conf
 				SecretsEncrypted: true, RestrictedRBAC: true, CertificateReady: true, IngressControllerReady: true,
 			}
 		},
-		Probe: newHTTPSProbe(t, admin, ns),
+		Probe: newHTTPSProbe(t, admin, ns), RolloutTimeout: 12 * time.Second,
 	}
 }
 
@@ -222,10 +224,7 @@ func deploy(t *testing.T, executor *adapter.Executor, limited client.Interface, 
 	if !t.Run("IR3-D-01", func(t *testing.T) { checkConformance(t, executor, config, placement) }) {
 		return
 	}
-	observation := waitForRollout(t, executor, placement)
-	initial, err := (planner.Planner{}).Plan(placement, observation)
-	check(t, err)
-	first := envelope(t, placement.Target, initial.Actions[0])
+	waitForRollout(t, executor, placement)
 	t.Logf("%s %s: restricted connector applied resources and observed CA/DNS-validated HTTPS after %s",
 		config.Namespace, config.Profile, time.Since(start).Round(time.Millisecond))
 	service, err := limited.CoreV1().Services(config.Namespace).Get(t.Context(), objectName(placement.Resource), meta.GetOptions{})
@@ -233,20 +232,10 @@ func deploy(t *testing.T, executor *adapter.Executor, limited client.Interface, 
 	_, err = limited.CoreV1().Services(config.Namespace).Patch(t.Context(), service.Name, types.MergePatchType,
 		[]byte(`{"metadata":{"annotations":{"fixture.example/keep":"yes"}}}`), meta.PatchOptions{FieldManager: "r3b-other"})
 	check(t, err)
-
-	placement.Resource.Generation++
-	placement.Resource.Fence++
-	placement.Kubernetes.Replicas++
-	placement.RevisionID = work.ID{9}
-	applyAndWait(t, executor, placement)
-	service, err = limited.CoreV1().Services(config.Namespace).Get(t.Context(), service.Name, meta.GetOptions{})
+	current, err := limited.CoreV1().Services(config.Namespace).Get(t.Context(), service.Name, meta.GetOptions{})
 	check(t, err)
-	if service.Annotations["fixture.example/keep"] != "yes" {
-		t.Fatal("SSA lost another manager's annotation")
-	}
-	receipt, err := executor.Apply(t.Context(), first)
-	if !errors.Is(err, adapter.ErrStaleResource) || receipt.Outcome != runtime.OutcomeRejected {
-		t.Fatalf("stale delivery was not fenced: %+v %v", receipt, err)
+	if current.Annotations["fixture.example/keep"] != "yes" {
+		t.Fatal("Service did not preserve an external annotation")
 	}
 }
 
@@ -268,9 +257,8 @@ func checkConformance(t *testing.T, executor *adapter.Executor, config adapter.C
 			RoutingProfile: config.Profile, Controller: config.Controller, Class: config.Class, APIs: []string{api},
 			GatewayHostname: gatewayHostname,
 		},
-		WantActions:       []work.ActionKind{work.ActionEnsureRevision, work.ActionApplyRoute},
-		Timeout:           90 * time.Second,
-		WrongEnvelopeCode: errcode.AGENT003,
+		WantActions: []work.ActionKind{work.ActionEnsureRevision, work.ActionApplyRoute},
+		Timeout:     90 * time.Second,
 	})
 }
 
@@ -312,8 +300,10 @@ func objectName(ref runtime.ResourceRef) string {
 
 func assertMissingDeployment(t *testing.T, kube client.Interface, ns string, resource runtime.ResourceRef) {
 	t.Helper()
-	if _, err := kube.AppsV1().Deployments(ns).Get(t.Context(), objectName(resource), meta.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("expected no deployment effects: %v", err)
+	deployments, err := kube.AppsV1().Deployments(ns).List(t.Context(), meta.ListOptions{LabelSelector: "codename.example/resource=" + resource.ID.String()})
+	check(t, err)
+	if len(deployments.Items) != 0 {
+		t.Fatalf("expected no deployment effects, found %d", len(deployments.Items))
 	}
 }
 
@@ -391,14 +381,15 @@ func (p httpsProbe) ProbePublic(ctx context.Context, host runtime.ApprovedHostna
 func (p httpsProbe) matchesRevision(ctx context.Context, body string, expected runtime.ExpectedService) (bool, error) {
 	for line := range strings.SplitSeq(body, "\n") {
 		name, found := strings.CutPrefix(strings.TrimSpace(line), "Hostname: ")
-		if !found || !strings.HasPrefix(name, objectName(expected.Resource)+"-") {
+		if !found || !strings.HasPrefix(name, "cn-") {
 			continue
 		}
 		pod, err := p.pods.CoreV1().Pods(p.namespace).Get(ctx, name, meta.GetOptions{})
 		if err != nil {
 			return false, err
 		}
-		return pod.Annotations["codename.example/revision"] == expected.RevisionID.String(), nil
+		return pod.Labels["codename.example/app-service"] == expected.Resource.ID.String() &&
+			pod.Annotations["codename.example/revision"] == expected.RevisionID.String(), nil
 	}
 	return false, nil
 }

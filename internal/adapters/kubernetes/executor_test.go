@@ -44,11 +44,11 @@ func TestConnectorRollout(t *testing.T) {
 			checkApply(t, executor, revision)
 			checkApply(t, executor, route)
 			checkApply(t, executor, revision)
-			if posts, patches := server.counts(); posts != 3 || patches != 5 {
+			if posts, patches := server.counts(); posts != 3 || patches != 3 {
 				t.Fatalf("expected race-safe create and repeated apply: %d POST, %d PATCH", posts, patches)
 			}
 			name := "/" + executor.metadata(ref).Name
-			server.setStatus(t, appPath+name, `{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"availableReplicas":1}`)
+			server.setStatus(t, appPath+"/"+revisionDeploymentName(ref.ID, revision.RevisionID), `{"observedGeneration":1,"replicas":1,"readyReplicas":1,"updatedReplicas":1,"availableReplicas":1}`)
 			if profile == runtime.ProfileGateway {
 				exerciseRouteStatus(t, executor, server, routePath+name, ref)
 			}
@@ -301,6 +301,16 @@ func (a *apiFixture) ServeHTTP(response http.ResponseWriter, request *http.Reque
 	response.Header().Set("Content-Type", "application/json")
 	switch request.Method {
 	case http.MethodGet:
+		if request.URL.Path == appPath {
+			var items []json.RawMessage
+			for path, body := range a.objects {
+				if body != "" && strings.HasPrefix(path, appPath+"/") {
+					items = append(items, json.RawMessage(body))
+				}
+			}
+			_ = json.NewEncoder(response).Encode(map[string]any{"apiVersion": "apps/v1", "kind": "DeploymentList", "items": items})
+			return
+		}
 		if body := a.objects[request.URL.Path]; body != "" {
 			_, _ = io.WriteString(response, body)
 		} else {
@@ -366,7 +376,7 @@ func validPatch(request *http.Request, body map[string]json.RawMessage, metadata
 
 func expectedManager(request *http.Request) bool {
 	want := manager
-	if request.Method == http.MethodPost {
+	if request.Method == http.MethodPost && request.URL.Path != svcPath {
 		want = bootstrapManager
 	}
 	return request.URL.Query().Get("fieldManager") == want

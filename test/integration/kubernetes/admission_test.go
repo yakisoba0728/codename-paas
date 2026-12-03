@@ -17,9 +17,15 @@ func testAdmissionBoundary(t *testing.T, connector client.Interface, namespace s
 	t.Helper()
 	t.Run("WorkloadAdmission", func(t *testing.T) {
 		deployments := connector.AppsV1().Deployments(namespace)
-		created, err := deployments.Get(t.Context(), objectName(ref), meta.GetOptions{})
+		current := readService(t, connector, namespace, ref)
+		items, err := deployments.List(t.Context(), meta.ListOptions{
+			LabelSelector: "codename.example/revision=" + current.Spec.Selector["codename.example/revision"],
+		})
 		check(t, err)
-		fixture := created.DeepCopy()
+		if len(items.Items) != 1 {
+			t.Fatalf("expected one selected revision, got %d", len(items.Items))
+		}
+		fixture := items.Items[0].DeepCopy()
 		fixture.ObjectMeta = meta.ObjectMeta{Name: namespace + "-policy-check"}
 		dryRun := meta.CreateOptions{DryRun: []string{meta.DryRunAll}}
 		_, err = deployments.Create(t.Context(), fixture, dryRun)

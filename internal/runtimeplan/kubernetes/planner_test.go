@@ -131,3 +131,22 @@ func placementFixture(profile string) (runtime.ResolvedPlacement, runtime.Observ
 	}}
 	return placement, observation
 }
+
+func TestNamedServicePortKeptAcrossRevisions(t *testing.T) {
+	placement, observation := placementFixture(runtime.ProfileGateway)
+	placement.Kubernetes.Port = 0
+	placement.Kubernetes.Ports = []runtime.KubernetesPort{{Name: "app", Port: 8081}}
+	placement.Kubernetes.RoutePort = "app"
+	observation.Kubernetes.ServicePorts = []runtime.KubernetesPort{{Name: "app", Port: 80}}
+	result, err := (Planner{}).Plan(placement, observation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if route := result.Actions[1].(runtime.KubernetesRoute); route.PortName != "app" || route.Port != 80 {
+		t.Fatalf("route moved from its stable named port: %+v", route)
+	}
+	placement.Kubernetes.Ports = []runtime.KubernetesPort{{Name: "metrics", Port: 8082}}
+	if _, err := (Planner{}).Plan(placement, observation); !errors.Is(err, errcode.REQ006) {
+		t.Fatalf("routed name removal: %v", err)
+	}
+}

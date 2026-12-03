@@ -3,6 +3,7 @@ package kubernetes
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -33,6 +34,16 @@ func (Planner) Plan(placement runtime.ResolvedPlacement, observation runtime.Obs
 		return runtime.RuntimePlan{}, fmt.Errorf("%w: %w: target observation required", errcode.RUN002, runtime.ErrObservationOnly)
 	}
 	result, diagnostics := plan(placement, capabilities)
+	if observation.Kubernetes != nil && len(result.Actions) == 2 {
+		route := result.Actions[1].(runtime.KubernetesRoute)
+		for _, port := range observation.Kubernetes.ServicePorts {
+			if port.Name == route.PortName {
+				route.Port = port.Port
+				result.Actions[1] = route
+				break
+			}
+		}
+	}
 	if len(diagnostics) == 0 {
 		return result, nil
 	}
@@ -57,10 +68,21 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet)
 	}
 	revision := runtime.KubernetesRevision{
 		Ref: placement.Resource, RevisionID: placement.RevisionID, Repository: settings.Repository,
-		Digest: placement.ImageDigest, Replicas: settings.Replicas, Port: settings.Port, Readiness: settings.Readiness,
+		Digest: placement.ImageDigest, Replicas: settings.Replicas, Port: settings.Port, Readiness: settings.Readiness, Ports: slices.Clone(settings.Ports),
+	}
+	portName, port := settings.RoutePort, settings.Port
+	if portName == "" {
+		portName = "http"
+	}
+	for _, named := range settings.Ports {
+		if named.Name == portName {
+			port = named.Port
+			break
+		}
 	}
 	route := runtime.KubernetesRoute{
-		Ref: placement.Resource, Hostname: settings.Hostname, Profile: capability.RoutingProfile, Port: settings.Port,
+		Ref: placement.Resource, RevisionID: placement.RevisionID, Hostname: settings.Hostname,
+		Profile: capability.RoutingProfile, Port: port, PortName: portName,
 	}
 	switch {
 	case capability.Unsupported || capability.Runtime != work.RuntimeKubernetes || placement.Target.Kind != work.RuntimeKubernetes:
@@ -71,14 +93,18 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet)
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN002), Field: capability.Diagnostics[0].Field}}
 	case !revision.Valid() || placement.Target.TargetID == (work.ID{}) || placement.Target.AgentID == (work.ID{}):
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.REQ006), Field: "placement"}}
-	case !route.Valid():
+	case settings.Hostname != "" && port == 0:
+		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.REQ006), Field: "route_port"}}
+	case settings.Hostname != "" && !route.Valid():
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.REQ006), Field: "hostname"}}
-	case !capability.AllowsKubernetesHostname(route.Hostname):
+	case settings.Hostname != "" && !capability.AllowsKubernetesHostname(route.Hostname):
 		return runtime.RuntimePlan{}, runtime.Diagnostics{{Code: string(errcode.RUN002), Field: "gateway_hostname"}}
 	}
-	return runtime.RuntimePlan{
-		Resource: placement.Resource, Target: placement.Target, Actions: []work.TypedAction{revision, route},
-	}, nil
+	actions := []work.TypedAction{revision}
+	if settings.Hostname != "" {
+		actions = append(actions, route)
+	}
+	return runtime.RuntimePlan{Resource: placement.Resource, Target: placement.Target, Actions: actions}, nil
 }
 
 func requiresExclusivePlacement(settings *runtime.KubernetesPlacement) bool {
