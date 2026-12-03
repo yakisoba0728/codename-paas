@@ -149,3 +149,27 @@ func (d DNS) replaceRouteRecords(ctx context.Context, host ports.Hostname, befor
 	}
 	return &Failure{unknown: true, code: errcode.DNS001}
 }
+
+// OwnedRouteRecords captures the provider's current TTL together with the
+// records used for conditional replacement and restoration.
+func (d DNS) OwnedRouteRecords(ctx context.Context, account ports.ProviderAccountRef, zone ports.ZoneRef, host ports.Hostname, marker string) ([]RouteRecord, error) {
+	if !d.ownedMarker(marker) {
+		return nil, errcode.DNS001
+	}
+	if err := d.CheckHostScope(ctx, account, zone, host); err != nil {
+		return nil, err
+	}
+	records, err := d.queryRouteRecords(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]RouteRecord, 0, len(records))
+	for _, record := range records {
+		expected := record.state(zone).Record
+		if expected.OwnerMarker != marker || !validContent(expected, record.Proxied) || record.TTL == 0 || record.TTL > 86400 {
+			return nil, errcode.DNS001
+		}
+		result = append(result, RouteRecord{Intent: ports.OwnedRecordIntent{Record: expected, Proxy: record.Proxied}, TTL: record.TTL})
+	}
+	return result, nil
+}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/cloudflare"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 const routeList = dnsPath + "?name.exact=" + appHost + "&per_page=100"
@@ -64,5 +65,23 @@ func TestRouteDNSBatch(t *testing.T) {
 	}
 	if err := dns.ReplaceRouteRecords(t.Context(), zone, []cloudflare.RouteRecord{edge}, []cloudflare.RouteRecord{edge}); !errors.Is(err, errcode.REQ006) {
 		t.Fatalf("invalid transition: %v", err)
+	}
+}
+
+func TestOwnedRouteRecordsObserveTTL(t *testing.T) {
+	intent := dnsIntent("1.1.1.1")
+	old := wireRecord(intent)
+	old["ttl"] = 60
+	dns := newCloudflare(t, dnsCalls(cf("GET", routeList, []jsonObject{old}))).DNS()
+	records, err := dns.OwnedRouteRecords(t.Context(), account, zone, appHost, ownerMarker)
+	if err != nil || len(records) != 1 || records[0].TTL != 60 || records[0].Intent != intent {
+		t.Fatalf("observed route records: %v, %v", records, err)
+	}
+	dns = newCloudflare(t, nil).DNS()
+	if _, err := dns.OwnedRouteRecords(t.Context(), account, zone, appHost, "foreign"); !errors.Is(err, errcode.DNS001) {
+		t.Fatalf("foreign owner accepted: %v", err)
+	}
+	if err := dns.CheckHostScope(t.Context(), ports.ProviderAccountRef{}, zone, appHost); !errors.Is(err, errcode.PROVIDER001) {
+		t.Fatalf("foreign account accepted: %v", err)
 	}
 }

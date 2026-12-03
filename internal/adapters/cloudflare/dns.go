@@ -256,3 +256,11 @@ func validContent(record ports.ExpectedRecord, proxy bool) bool {
 		return false
 	}
 }
+
+// CheckHostScope proves that the approved account can manage this hostname.
+func (d DNS) CheckHostScope(ctx context.Context, account ports.ProviderAccountRef, zone ports.ZoneRef, host ports.Hostname) error {
+	if account != d.client.scope.Account {
+		return errcode.PROVIDER001
+	}
+	return d.authorize(ctx, zone, host)
+}
