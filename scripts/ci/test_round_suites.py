@@ -1,11 +1,13 @@
-"""Check that the IR-6 E2E evidence must be the ledger judged at the candidate release."""
+"""Check lab events and candidate release evidence."""
 
+from contextlib import contextmanager
 import importlib.util
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("round_suites", Path(__file__).resolve().with_name("round-suites.py"))
@@ -40,6 +42,36 @@ class E2EEvidenceTest(unittest.TestCase):
         (root / "RELEASE").unlink()
         with self.assertRaises(OSError):
             round_suites.candidate_release(root)
+
+
+class LabFailureEvidenceTest(unittest.TestCase):
+    def test_events_survive_a_failed_temporary_directory_cleanup(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        scratch = root / "scratch"
+        scratch.mkdir()
+        package = "example/lab"
+        events = [
+            {"Action": "start", "Package": package},
+            {"Action": "pass", "Package": package, "Test": "TestRegistration"},
+        ]
+
+        @contextmanager
+        def scratch_with_failed_cleanup(*args, **kwargs):
+            try:
+                yield str(scratch)
+            finally:
+                raise PermissionError("owned socket prevented cleanup")
+
+        raw = "\n".join(json.dumps(event) for event in events)
+        command = [sys.executable, "-c", f"print({raw!r}); raise SystemExit(124)"]
+        with patch.object(round_suites.tempfile, "TemporaryDirectory", scratch_with_failed_cleanup):
+            self.assertFalse(round_suites.execute(root, "proof", command, package,
+                                                  required=("TestRegistration", "TestRollout")))
+        report = json.loads((root / "proof.lab.json").read_text())
+        self.assertEqual(report["exit_code"], 124)
+        self.assertIn("owned socket prevented cleanup", report["error"])
+        self.assertIn("TestRollout", report["test_error"])
+        self.assertEqual([json.loads(line) for line in (root / "proof.test.jsonl").read_text().splitlines()], events)
 
 
 if __name__ == "__main__":
