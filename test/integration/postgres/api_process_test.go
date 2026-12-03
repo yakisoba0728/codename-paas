@@ -62,8 +62,10 @@ func testAPIProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, root str
 	require(t, err)
 	address := listener.Addr().String()
 	require(t, listener.Close())
+	management := &http.Transport{DisableKeepAlives: true}
+	defer management.CloseIdleConnections()
 	fixture := apiFixture{
-		ctx: ctx, origin: "http://" + address, management: &http.Client{Timeout: 3 * time.Second}, password: rand.Text(),
+		ctx: ctx, origin: "http://" + address, management: &http.Client{Transport: management, Timeout: 3 * time.Second}, password: rand.Text(),
 		workerDSN: dsns["worker"],
 	}
 	installation, otherOrg := newFixtureID(t), newFixtureID(t)
@@ -86,7 +88,7 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	require(t, os.WriteFile(dsnFile, []byte(dsns["api"]), 0o600))
 
 	dialer := net.Dialer{}
-	local := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	local := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return dialer.DialContext(ctx, "unix", socket)
 	}}
 	defer local.CloseIdleConnections()
@@ -177,7 +179,7 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 		once.Do(func() {
 			_ = proc.Process.Signal(syscall.SIGTERM)
 			if err := proc.Wait(); err != nil {
-				t.Errorf("API process failed: %v", err)
+				t.Errorf("API process failed: %v\n%s", err, logs.String())
 			}
 			if !strings.Contains(logs.String(), `"phase":"started"`) || !strings.Contains(logs.String(), `"phase":"stopped"`) {
 				t.Error("API process did not record its lifecycle")
