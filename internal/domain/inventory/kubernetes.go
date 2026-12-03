@@ -8,6 +8,9 @@ import (
 
 // KubernetesNodeReasons evaluates the constraints reported by the connector.
 func KubernetesNodeReasons(node runtime.KubernetesNode, labels map[string]string) []string {
+	if node.InventoryLimited {
+		return []string{"inventory-limit"}
+	}
 	reasons := make([]string, 0, 4)
 	if !node.Ready {
 		reasons = append(reasons, "node-not-ready")

@@ -139,7 +139,7 @@ func TestGatewayKeepsSessionAfterInventoryRejection(t *testing.T) {
 	}{
 		{"fast clock", 11 * time.Second, nil, nil, 1},
 		{"slow clock", -2*time.Minute - time.Second, nil, nil, 1},
-		{"label limit", 0, []runtime.KubernetesNode{{Name: "too-many-labels", Labels: manyLabels}, {Name: "within-limit", Ready: true}}, []string{"within-limit"}, 0},
+		{"label limit", 0, []runtime.KubernetesNode{{Name: "too-many-labels", Labels: manyLabels}, {Name: "within-limit", Ready: true}}, []string{"too-many-labels", "within-limit"}, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

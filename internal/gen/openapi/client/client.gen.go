@@ -3999,7 +3999,7 @@ type PlacementExplain struct {
 
 // PlacementExplanation defines model for PlacementExplanation.
 type PlacementExplanation struct {
-	// Available 적격 슬롯 수.
+	// Available 적격 슬롯 수. K는 렌더한 제약을 만족하는 관측 노드 수로, delegation.eligibleNodeCount와 같다.
 	Available         int                          `json:"available"`
 	BasisGeneration   Generation                   `json:"basisGeneration"`
 	Candidates        []PlacementCandidate         `json:"candidates"`

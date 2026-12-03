@@ -128,9 +128,6 @@ func ParseInventory(report *Observation, now time.Time) (runtime.KubernetesInven
 			return runtime.KubernetesInventory{}, ErrFrame
 		}
 		names[name] = true
-		if len(row.GetLabels()) > inventoryMaxLabels {
-			continue
-		}
 		node, err := parseInventoryNode(row)
 		if err != nil {
 			return runtime.KubernetesInventory{}, ErrFrame
@@ -146,6 +143,9 @@ func parseInventoryNode(row *agent.KubernetesNode) (runtime.KubernetesNode, erro
 	}
 	if name, err := validate.DNSName(row.Name); err != nil || name != row.Name {
 		return runtime.KubernetesNode{}, ErrFrame
+	}
+	if len(row.Labels) > inventoryMaxLabels {
+		return runtime.KubernetesNode{Name: row.Name, InventoryLimited: true}, nil
 	}
 	labels, ok := parseInventoryLabels(row.Labels)
 	if !ok {

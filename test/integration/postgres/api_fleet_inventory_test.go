@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"math/big"
 	"slices"
 	"testing"
@@ -43,9 +44,14 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 	require(t, err)
 
 	observed := time.Now().UTC().Add(-time.Second).Truncate(time.Microsecond)
+	manyLabels := make(map[string]string, 257)
+	for i := range 257 {
+		manyLabels[fmt.Sprintf("feature.node.kubernetes.io/f%03d", i)] = "true"
+	}
 	report := agentwire.InventoryObservation(hello, observed, []runtime.KubernetesNode{
 		{Name: "unlabeled", Ready: true},
 		{Name: "labelled", Ready: true, Labels: map[string]string{"zone": "east"}},
+		{Name: "over-label-limit", Ready: true, Labels: manyLabels},
 	})
 	report.Sequence, report.ObservedGeneration = 7, 7
 	report.ReportProof = &agentv1.ReportProof{SessionId: newFixtureID(t).String(), AgentId: hello.AgentId,
@@ -108,8 +114,9 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 		t.Fatalf("expected one eligible node: available=%d delegation=%+v", result.Available, result.Delegation)
 	}
 	nodes := *result.Delegation.Nodes
-	if len(nodes) != 2 || nodes[0].Name != "labelled" || !nodes[0].Eligible ||
-		nodes[1].Name != "unlabeled" || nodes[1].Eligible || !slices.Equal(nodes[1].Reasons, []string{"labels-mismatch"}) {
+	if len(nodes) != 3 || nodes[0].Name != "labelled" || !nodes[0].Eligible ||
+		nodes[1].Name != "over-label-limit" || nodes[1].Eligible || !slices.Equal(nodes[1].Reasons, []string{"inventory-limit"}) ||
+		nodes[2].Name != "unlabeled" || nodes[2].Eligible || !slices.Equal(nodes[2].Reasons, []string{"labels-mismatch"}) {
 		t.Fatalf("unexpected node verdicts: %+v", nodes)
 	}
 
