@@ -1,5 +1,8 @@
 version: 3
 workdir: .
+# The external cross-layer test needs the TUF package's test-only signing fixture.
+excludeFiles:
+  - '/internal/platform/update/signed_transition_test\.go$'
 allow:
   depOnAnyVendor: false
   ignoreNotFoundComponents: true
