@@ -21,6 +21,7 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/client"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -41,7 +42,7 @@ func (f *apiFixture) checkPersistedHeldResolution(t *testing.T, admin *pgx.Conn,
 	ref := scope.Ref()
 	_, err := admin.Exec(f.ctx, "UPDATE codename.services SET availability='stateful' WHERE org_id=$1 AND application_id=$2", f.org.String(), app.String())
 	require(t, err)
-	worker, err := postgres.OpenWorker(f.ctx, f.workerDSN, ref.InstallationID, 4, postgres.DefaultLeaseTTL)
+	worker, err := postgres.OpenWorker(f.ctx, f.workerDSN, ref.InstallationID, 4, time.Second)
 	require(t, err)
 	defer worker.Close()
 	system, err := model.NewSubject(model.SubjectID(newFixtureID(t)), model.SubjectSystem)
@@ -67,7 +68,7 @@ func (f *apiFixture) checkPersistedHeldResolution(t *testing.T, admin *pgx.Conn,
 	notice := func(op model.OperationID) ports.DispatchNotice {
 		return ports.DispatchNotice{DispatchRef: ports.DispatchRef{OrganizationID: ref.OrganizationID}, OperationID: op, Step: 1, TrustGeneration: 1}
 	}
-	require(t, dispatch(ctx, notice(originalID)))
+	require(t, dispatch(f.ctx, notice(originalID)))
 	if executed != 0 {
 		t.Fatal("a deployment effect went ahead before its increased risk was reviewed")
 	}
@@ -81,8 +82,12 @@ func (f *apiFixture) checkPersistedHeldResolution(t *testing.T, admin *pgx.Conn,
 	f.callHeaders(t, false, "POST", operationPath+"/resolve-held/plan", token,
 		map[string]any{"baseGeneration": 1, "resolution": "retry", "reason": "reviewed stateful change"},
 		map[string]string{"Idempotency-Key": rand.Text()}, 201, &resolution)
-	if resolution.Status == nil || resolution.Status.Risk != server.RiskDestructive {
+	if resolution.Status == nil || resolution.Status.Risk != server.RiskDestructive || len(resolution.Status.Diff) != 1 {
 		t.Fatal("retry did not carry the worker's higher risk")
+	}
+	change := resolution.Status.Diff[0]
+	if change.Before == nil || change.After == nil || change.Before.Text != "change" || change.After.Text != "destructive" {
+		t.Fatal("retry did not preserve both review grades")
 	}
 	planID := model.PlanID(resolution.Metadata.Uid)
 	planPath := "/api/v1/change-plans/" + work.ID(planID).String() + "/apply"
@@ -91,11 +96,29 @@ func (f *apiFixture) checkPersistedHeldResolution(t *testing.T, admin *pgx.Conn,
 	proof := f.proveHeldResolution(t, ctx, backend, auth, scope, session, clock, planID)
 	defer proof.Destroy()
 	retry := f.applyHeldWithCLI(t, token, work.ID(originalID), resolution, proof)
-	require(t, dispatch(ctx, notice(model.OperationID(retry.Metadata.Uid))))
+	retryNotice := notice(model.OperationID(retry.Metadata.Uid))
+	for _, availability := range []string{"replicated", "stateful"} {
+		_, err := admin.Exec(f.ctx, "UPDATE codename.services SET availability=$1 WHERE org_id=$2 AND application_id=$3", availability, f.org.String(), app.String())
+		require(t, err)
+		if availability == "replicated" {
+			expectCode(t, dispatch(ctx, retryNotice), errcode.PLAN003)
+			if executed != 0 {
+				t.Fatal("changed effect ran with the original risk review")
+			}
+			var expiry time.Time
+			require(t, admin.QueryRow(ctx, "SELECT lease_expires_at FROM codename.operation_steps WHERE org_id=$1 AND operation_id=$2 AND step_no=1",
+				f.org.String(), work.ID(retry.Metadata.Uid).String()).Scan(&expiry))
+			if delay := time.Until(expiry) + 20*time.Millisecond; delay > 0 {
+				time.Sleep(delay)
+			}
+		}
+	}
+	require(t, dispatch(ctx, retryNotice))
+	expectCode(t, dispatch(ctx, retryNotice), errcode.WORK002)
 	if executed != 1 {
 		t.Fatalf("approved retry reached the effect %d times", executed)
 	}
-	t.Log("worker and API: persisted risk escalation, destructive MFA proof and one approved retry effect verified")
+	t.Log("worker, REST and CLI: persisted risk escalation, destructive MFA, stale effect rejection and one approved retry verified")
 }
 
 func (f *apiFixture) applyHeldWithCLI(t *testing.T, token string, original work.ID, resolution server.ChangePlan, proof ports.StepUpToken) server.Operation {
