@@ -66,7 +66,8 @@ var exposedExpectations = map[string][]string{
 		"planImportBundle", "planNotificationSet", "planNotificationTest", "planOperationCancel", "planPlacementGroupSet",
 		"planProjectCreate", "planProviderAccountConnect", "planRegistrySet", "planReleaseRollback",
 		"planResolveHeldOperation", "planSecretBind", "planSecretRevoke", "planServerAdd", "planServerEdit",
-		"planServerRemove", "planSourceConnect", "planSpecApply", "validateSpec"},
+		"planServerRemove", "planSourceConnect", "planSpecApply", "validateSpec", "planRouteSet", "planRouteDelete",
+		"planTunnelConnect", "planTunnelRotate", "planTunnelDelete"},
 	"E-RES-001": {"getAssignment", "getBackup", "getBackupDestination", "getBackupPolicy", "getBuildPool",
 		"getEnrollment", "getNotification", "getSecret", "getSource", "getTunnel", "getVolumeClaim", "verifyBackupDestination"},
 }
@@ -88,7 +89,7 @@ var readExpectations = map[string][]string{
 // IR6-B-01: REST, CLI and MCP return the same result, problem fields, audit and effect counts and event IDs on
 // the real API process.
 func TestSurfaceParity(t *testing.T) {
-	ctx, dsn := testkit.Postgres(t)
+	ctx, dsn := testkit.PostgresWithTimeout(t, 12*time.Minute)
 	admin := connect(t, ctx, dsn)
 	root, err := filepath.Abs("../../..")
 	require(t, err)
@@ -504,6 +505,7 @@ func (s *surfaces) exposedOperations(t *testing.T) {
 	// Human commands combine HTTP calls or need a separate proof and request file.
 	special := strings.Fields("applyChangePlan streamOperation approveApproval approveApprovalBatch approveEnrollment createToken denyApproval enableAI finishLogin finishStepUp logout reauthenticate revokeToken startLogin startStepUp")
 	expected := expectedCodes(exposedExpectations)
+	until := time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)
 	observed := map[string]string{}
 	for _, id := range s.exposed {
 		op, known := s.ops[id]
@@ -516,6 +518,11 @@ func (s *surfaces) exposedOperations(t *testing.T) {
 		}
 		key := "parity-" + strings.ToLower(rand.Text())
 		body, stdin, extra := "{}", "{}", []string(nil)
+		if id == "listAudit" {
+			// Freeze the result before either surface records its own audit.
+			op.Path += "?until=" + until + "&pageSize=100"
+			extra = []string{"--until", until, "--page-size", "100"}
+		}
 		if id == "planSecretSet" {
 			// The CLI takes the key from argv and the raw value from stdin, so both surfaces get one valid request.
 			body = `{"key":"PARITY_SECRET","value":"synthetic-parity","purpose":"runtime","baseGeneration":0}`

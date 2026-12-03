@@ -28,7 +28,7 @@ func (s *surfaces) managementAccess(t *testing.T, public bool) {
 		t.Fatalf("관리 상태: REST %s (HTTP %d), CLI %s (종료 %d)", rest, status, cliResult, exit)
 	}
 	var local struct {
-		Access map[string]any
+		Access json.RawMessage
 		Phase  string
 	}
 	s.call(t, true, "GET", "/api/v1/bootstrap/status", "", nil, 200, &local)
@@ -40,14 +40,15 @@ func (s *surfaces) managementAccess(t *testing.T, public bool) {
 	host.Access = nil
 	host.Phase = ""
 	require(t, json.Unmarshal(output.Bytes(), &host))
-	if host.Phase != local.Phase || !reflect.DeepEqual(host.Access, local.Access) {
+	localAccess, _ := decodeJSON(t, local.Access).(map[string]any)
+	if host.Phase != local.Phase || !reflect.DeepEqual(decodeJSON(t, host.Access), localAccess) {
 		t.Fatalf("서버 CLI 상태 %v, Unix 상태 %v", host.Access, local.Access)
 	}
 	remote, _ := rest.Body.(map[string]any)
 	printed, _ := cliResult.Body.(map[string]any)
 	for _, key := range keys {
-		if remote[key] == nil || !reflect.DeepEqual(remote[key], printed[key]) || !reflect.DeepEqual(remote[key], local.Access[key]) {
-			t.Errorf("관리 상태 %s: REST %v, CLI %v, 로컬 %v", key, remote[key], printed[key], local.Access[key])
+		if remote[key] == nil || !reflect.DeepEqual(remote[key], printed[key]) || !reflect.DeepEqual(remote[key], localAccess[key]) {
+			t.Errorf("관리 상태 %s: REST %v, CLI %v, 로컬 %v", key, remote[key], printed[key], localAccess[key])
 		}
 	}
 	var challenge map[string]any
