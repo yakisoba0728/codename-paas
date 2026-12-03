@@ -14,11 +14,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/json"
 	"encoding/pem"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +26,6 @@ import (
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
-	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/workcodec"
 	"github.com/jackc/pgx/v5"
@@ -43,23 +40,12 @@ func TestR2RegistrationProcesses(t *testing.T) {
 	if os.Getenv("CODENAME_TEST_R2_PRODUCT") != "1" {
 		t.Skip("CODENAME_TEST_R2_PRODUCT=1")
 	}
-	root := buildR2(t)
-	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r2i-", UnixSocket: true})
-	f := r2Setup(t, ctx, root, work.Digest{1})
-	f.expireCertificate()
+	f := r2Setup(t, t.Context(), buildR2(t), work.Digest{1})
 	f.startRoles()
 	t.Run("EnrollmentPoll", func(t *testing.T) {
 		fixture := *f
 		fixture.t = t
 		fixture.assertRegistrationPoll()
-	})
-	t.Run("ExpiredReturn", func(t *testing.T) {
-		fixture := *f
-		fixture.t = t
-		fixture.mkdir("return", 0o700)
-		daemon := newNode(t, ctx, labs[0], 0)
-		socket := strings.TrimPrefix(daemon.engine.DaemonHost(), "unix://")
-		fixture.assertExpiredReturn(socket)
 	})
 }
 
@@ -75,18 +61,55 @@ func (f *r2Fixture) expireCertificate() {
 
 func (f *r2Fixture) replaceCertificate(issued, expires time.Duration) {
 	f.t.Helper()
-	current := f.certificate()
+	f.replacePeerCertificate(f.seededPeer(), issued, expires)
+}
+
+// replacePeerCertificate reissues the node's certificate for another validity window, in its file and as the agent's
+// certificate at its enrollment generation.
+func (f *r2Fixture) replacePeerCertificate(peer r2Peer, issued, expires time.Duration) {
+	f.t.Helper()
+	leaf, chain := f.issuePeerCertificate(peer, issued, expires)
+	f.sql(`UPDATE agent_certificates SET serial=$2,certificate_chain_der=$3,issued_at=$4,expires_at=$5,activated_at=$4
+WHERE agent_id=$1 AND enrollment_generation=$6`, peer.agent, leaf.SerialNumber.Bytes(), chain, leaf.NotBefore, leaf.NotAfter,
+		peer.enrollment)
+}
+
+// renewPeerCertificate gives the node a renewed certificate for another validity window, in its file and as the agent's
+// newest activated certificate at its enrollment generation. The certificates it held stay, as a renewal leaves them.
+func (f *r2Fixture) renewPeerCertificate(peer r2Peer, issued, expires time.Duration) {
+	f.t.Helper()
+	leaf, chain := f.issuePeerCertificate(peer, issued, expires)
+	f.sql(`INSERT INTO agent_certificates (org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,
+    issued_at,expires_at,activated_at)
+VALUES ($1,$2,$3,1,$4,$5,$6,$7,statement_timestamp())`, r2Org, peer.agent, leaf.SerialNumber.Bytes(), peer.enrollment, chain,
+		leaf.NotBefore, leaf.NotAfter)
+}
+
+// issuePeerCertificate issues the node a certificate for its key with the test authority and writes it to its file.
+func (f *r2Fixture) issuePeerCertificate(peer r2Peer, issued, expires time.Duration) (*x509.Certificate, []byte) {
+	f.t.Helper()
+	current := must(tls.LoadX509KeyPair(peer.certificate, peer.key))
 	now := time.Now().UTC().Truncate(time.Second)
 	seed := must(os.ReadFile(filepath.Join(f.root, "private", "node-ca.seed")))
 	ca := must(pki.New(current.Certificate[1], ed25519.NewKeyFromSeed(seed)))
 	cert, _, err := ca.Issue(ports.PeerIdentity{InstallationID: r2ID(r2Installation), OrganizationID: r2ID(r2Org),
-		AgentID: r2ID(r2Agent), TargetID: r2ID(r2Target)}, 2, 1,
-		[32]byte(f.nodeKey.Public().(ed25519.PublicKey)), now.Add(issued), now.Add(expires))
+		AgentID: r2ID(peer.agent), TargetID: r2ID(r2Target)}, work.Generation(peer.enrollment), 1,
+		[32]byte(current.Leaf.PublicKey.(ed25519.PublicKey)), now.Add(issued), now.Add(expires))
 	check(f.t, err)
 	leaf := must(x509.ParseCertificates(cert.ChainDER))[0]
-	f.write("node.pem", append(r2PEM("CERTIFICATE", leaf.Raw), r2PEM("CERTIFICATE", current.Certificate[1])...), 0o600)
-	f.sql(`UPDATE agent_certificates SET serial=$2,certificate_chain_der=$3,issued_at=$4,expires_at=$5,activated_at=$4
-WHERE agent_id=$1`, r2Agent, leaf.SerialNumber.Bytes(), cert.ChainDER, leaf.NotBefore, leaf.NotAfter)
+	check(f.t, os.WriteFile(peer.certificate, append(r2PEM("CERTIFICATE", leaf.Raw), r2PEM("CERTIFICATE", current.Certificate[1])...), 0o600))
+	return leaf, cert.ChainDER
+}
+
+// r2Peer is a node that the test speaks for: its agent, certificate and key files, journal and enrollment generation.
+type r2Peer struct {
+	agent, certificate, key, journal string
+	enrollment                       uint64
+}
+
+func (f *r2Fixture) seededPeer() r2Peer {
+	return r2Peer{agent: r2Agent, certificate: filepath.Join(f.root, "node.pem"), key: filepath.Join(f.root, "node.key"),
+		journal: filepath.Join(f.root, "journal.db"), enrollment: 2}
 }
 
 func (f *r2Fixture) identity() trust.Identity {
@@ -129,59 +152,32 @@ VALUES ($1,$2,'bound-intent',$3,$4,$5,sha256($1::uuid::text::bytea),$4)`, challe
 	return challenge, at
 }
 
-func (f *r2Fixture) approveReplacement(slot work.ID, purpose string, node trust.Identity, newKey, csr, intent work.Digest) {
+// approveReplacement records an approval the way the api role does, with the MFA consumption bound to intent. A return
+// approval names the agent's return request, which the same proof approves, and lives as long as that request.
+func (f *r2Fixture) approveReplacement(slot work.ID, purpose string, node trust.Identity, newKey, csr, intent work.Digest, request work.ID) {
 	f.t.Helper()
 	f.apiEvidence(func(conn *pgx.Conn) {
 		action := "approveApproval"
 		var csrEvidence []byte
+		var enrollment *string
 		if purpose == "return" {
-			action = "approveEnrollment"
-			csrEvidence = csr[:]
+			action, csrEvidence, enrollment = "approveEnrollment", csr[:], new(request.String())
 		}
 		mfa, at := f.seedMFA(conn, action, intent)
+		expires := at.Add(time.Minute)
+		if enrollment != nil {
+			f.approveRequest(conn, request, csr, mfa, at)
+			check(f.t, conn.QueryRow(f.ctx, "SELECT expires_at FROM enrollments WHERE org_id=$1 AND id=$2", r2Org, request.String()).Scan(&expires))
+		}
 		_, err := conn.Exec(f.ctx, `
 INSERT INTO agent_replacement_approvals (org_id,id,agent_id,purpose,enrollment_generation,trust_generation,
-    previous_certificate,previous_key_id,new_key_id,csr_digest,intent_digest,approver_id,approver_session_id,mfa_challenge_id,expires_at)
-VALUES ($1,$2,$3,$4,2,1,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+    previous_certificate,previous_key_id,new_key_id,csr_digest,intent_digest,approver_id,approver_session_id,mfa_challenge_id,expires_at,
+    enrollment_id)
+VALUES ($1,$2,$3,$4,2,1,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
 			r2Org, slot.String(), r2Agent, purpose, node.Current.Fingerprint[:], node.SealingKeyID[:],
-			newKey[:], csrEvidence, intent[:], r2Approver, r2HumanSession, mfa.String(), at.Add(time.Minute))
+			newKey[:], csrEvidence, intent[:], r2Approver, r2HumanSession, mfa.String(), expires, enrollment)
 		check(f.t, err)
 	})
-}
-
-func (f *r2Fixture) assertExpiredReturn(socket string) {
-	f.t.Helper()
-	node := f.identity()
-	stop := f.startAgentWithReturn(socket, true)
-	defer stop()
-	path := filepath.Join(f.root, "return", "return-request.json")
-	f.wait("expired agent stages a return request", func() bool { _, err := os.Stat(path); return err == nil })
-	var request struct {
-		CSRDigest, KeyID string
-	}
-	check(f.t, json.Unmarshal([]byte(f.source(path)), &request))
-	csrDigest := work.Digest(must(hex.DecodeString(request.CSRDigest)))
-	keyID := work.Digest(must(hex.DecodeString(request.KeyID)))
-	var before, certificates int
-	f.query("SELECT count(*) FROM agent_certificates WHERE agent_id=$1", &before, r2Agent)
-	var denied bool
-	f.query("SELECT enrollment_generation=2 FROM agents WHERE id=$1", &denied, r2Agent)
-	if !denied || before != 1 {
-		f.t.Fatal("unapproved expired agent obtained a new identity")
-	}
-	slot := must((id.Random{}).New())
-	f.approveReplacement(slot, "return", node, keyID, csrDigest, trust.ReturnApprovalDigest(slot, node, keyID, csrDigest))
-	f.wait("expired node reconnects on the next generation", func() bool {
-		var accepted bool
-		f.query(`SELECT EXISTS (SELECT FROM agent_progress_checkpoints WHERE agent_id=$1 AND enrollment_generation=3)`, &accepted, r2Agent)
-		return accepted
-	})
-	f.query("SELECT count(*) FROM agent_certificates WHERE agent_id=$1", &certificates, r2Agent)
-	f.assertReplacement(slot, 3, keyID)
-	if certificates != 2 {
-		f.t.Fatalf("expired return issued %d certificates", certificates-before)
-	}
-	f.t.Log("실제 만료 에이전트의 7444 RETURN, 새 MFA 승인 소비 1건, 봉인 키 교체와 등록 세대 3의 mTLS 재연결")
 }
 
 func (f *r2Fixture) assertReplacement(slot work.ID, generation uint64, seal work.Digest) {
@@ -191,9 +187,9 @@ func (f *r2Fixture) assertReplacement(slot work.ID, generation uint64, seal work
  SELECT FROM agent_sealing_keys sk
  JOIN agent_return_challenges ch ON (ch.org_id,ch.agent_id,ch.completed_key_id)=(sk.org_id,sk.agent_id,sk.key_id)
  JOIN agent_replacement_approvals ap ON (ap.org_id,ap.id)=(ch.org_id,ch.approval_id)
- WHERE ap.id=$1 AND sk.agent_id=$2 AND sk.enrollment_generation=$3 AND sk.key_id=$4 AND sk.retired_at IS NULL
+ WHERE ap.id=$1 AND sk.agent_id=ap.agent_id AND sk.enrollment_generation=$2 AND sk.key_id=$3 AND sk.retired_at IS NULL
  AND ch.consumed_at IS NOT NULL AND ap.consumed_at IS NOT NULL
-)`, &complete, slot.String(), r2Agent, generation, seal[:])
+)`, &complete, slot.String(), generation, seal[:])
 	if !complete {
 		f.t.Fatal("replacement result and consumed approval differ")
 	}
@@ -205,7 +201,7 @@ func (f *r2Fixture) assertSealRotation() {
 	key := must(ecdh.X25519().GenerateKey(rand.Reader))
 	digest := sha256.Sum256(key.PublicKey().Bytes())
 	slot := must((id.Random{}).New())
-	f.approveReplacement(slot, "rotate", node, digest, work.Digest{}, trust.RotationIntent(slot, node, digest).Digest)
+	f.approveReplacement(slot, "rotate", node, digest, work.Digest{}, trust.RotationIntent(slot, node, digest).Digest, work.ID{})
 	ctx, cancel := context.WithTimeout(f.ctx, 12*time.Second)
 	defer cancel()
 	wire, _, _ := f.authenticatedStream(ctx)
@@ -234,16 +230,23 @@ func (f *r2Fixture) assertSealRotation() {
 
 func (f *r2Fixture) authenticatedStream(ctx context.Context) (agentwire.Stream, *agentwire.HelloResult, workcodec.JournalHead) {
 	f.t.Helper()
-	wire, head := f.openHelloWithHead(ctx)
+	return f.authenticatedPeerStream(ctx, f.seededPeer())
+}
+
+// authenticatedPeerStream opens a session of the node and proves its journal, as the agent does after Hello.
+func (f *r2Fixture) authenticatedPeerStream(ctx context.Context, peer r2Peer) (agentwire.Stream, *agentwire.HelloResult, workcodec.JournalHead) {
+	f.t.Helper()
+	wire, head := f.openPeerHello(ctx, peer)
 	cp, ok := must(wire.Receive()).(*agentwire.HelloResult)
 	if !ok {
 		f.t.Fatal("expected signer checkpoint")
 	}
-	digest := sha256.Sum256(f.nodeKey.Public().(ed25519.PublicKey))
+	key := must(tls.LoadX509KeyPair(peer.certificate, peer.key)).PrivateKey.(ed25519.PrivateKey)
+	digest := sha256.Sum256(key.Public().(ed25519.PublicKey))
 	proof := &agentwire.JournalProof{JournalInstance: head.Instance, JournalDigest: head.Digest[:], SessionChallenge: cp.SessionChallenge,
-		ReportProof: &agentwire.ReportProof{AgentId: r2Agent, SessionId: cp.SessionId, SessionChallenge: cp.SessionChallenge,
+		ReportProof: &agentwire.ReportProof{AgentId: peer.agent, SessionId: cp.SessionId, SessionChallenge: cp.SessionChallenge,
 			JournalCounter: head.Counter, KeyId: hex.EncodeToString(digest[:])}}
-	proof.ReportProof.Signature = ed25519.Sign(f.nodeKey, must(agentwire.SigningInput(proof)))
+	proof.ReportProof.Signature = ed25519.Sign(key, must(agentwire.SigningInput(proof)))
 	check(f.t, wire.Send(proof))
 	return wire, cp, head
 }
@@ -256,19 +259,24 @@ func (f *r2Fixture) openHello(ctx context.Context) agentwire.Stream {
 
 func (f *r2Fixture) openHelloWithHead(ctx context.Context) (agentwire.Stream, workcodec.JournalHead) {
 	f.t.Helper()
-	j := must(journal.Open(ctx, filepath.Join(f.root, "journal.db"), r2Agent))
+	return f.openPeerHello(ctx, f.seededPeer())
+}
+
+func (f *r2Fixture) openPeerHello(ctx context.Context, peer r2Peer) (agentwire.Stream, workcodec.JournalHead) {
+	f.t.Helper()
+	j := must(journal.Open(ctx, peer.journal, peer.agent))
 	head := must(j.Snapshot(ctx))
 	check(f.t, j.Close())
-	cert := f.certificate()
+	cert := must(tls.LoadX509KeyPair(peer.certificate, peer.key))
 	root := must(x509.ParseCertificate(cert.Certificate[1]))
 	pipe := must(agentwire.NewClient("https://"+f.gateway, root, f.caDigest, cert))
 	f.t.Cleanup(pipe.CloseIdleConnections)
 	wire := pipe.Open(ctx)
 	nonce := make([]byte, 32)
 	rand.Read(nonce)
-	hello := &agentwire.Hello{InstallationId: r2Installation, OrgId: r2Org, AgentId: r2Agent, TargetId: r2Target,
+	hello := &agentwire.Hello{InstallationId: r2Installation, OrgId: r2Org, AgentId: peer.agent, TargetId: r2Target,
 		TargetKind: agentwire.ServerTarget, Roles: []agentwire.AgentRole{agentwire.WorkloadRole}, AgentVersion: "0.1.0",
-		TrustGeneration: 1, EnrollmentGeneration: 2, ClientNonce: nonce, JournalInstance: head.Instance, JournalDigest: head.Digest[:],
+		TrustGeneration: 1, EnrollmentGeneration: peer.enrollment, ClientNonce: nonce, JournalInstance: head.Instance, JournalDigest: head.Digest[:],
 		ProtocolVersion: 1, MinProtocolVersion: 1, JournalSchemaVersion: 1, Capabilities: agentwire.DockerCompatibility().Capabilities}
 	check(f.t, wire.Send(hello))
 	return wire, head
@@ -357,14 +365,20 @@ func (f *r2Fixture) writeEnrollmentApproval(registration work.ID, csr, intent wo
 	f.t.Helper()
 	f.apiEvidence(func(conn *pgx.Conn) {
 		mfa, at := f.seedMFA(conn, "approveEnrollment", intent)
-		_, err := conn.Exec(f.ctx, `
+		f.approveRequest(conn, registration, csr, mfa, at)
+	})
+}
+
+// approveRequest records the decision on an enrollment that the consumed proof mfa approved.
+func (f *r2Fixture) approveRequest(conn *pgx.Conn, registration work.ID, csr work.Digest, mfa work.ID, at time.Time) {
+	f.t.Helper()
+	_, err := conn.Exec(f.ctx, `
 INSERT INTO enrollment_decisions (org_id,enrollment_id,approver_id,mfa_at,mfa_challenge_id,csr_fingerprint)
 VALUES ($1,$2,$3,$4,$5,$6)`, r2Org, registration.String(), r2Approver, at, mfa.String(), csr[:])
-		check(f.t, err)
-		_, err = conn.Exec(f.ctx, "UPDATE enrollments SET phase='Approved',request_approved_at=$3,request_approved_by=$4 WHERE org_id=$1 AND id=$2",
-			r2Org, registration.String(), at, r2Approver)
-		check(f.t, err)
-	})
+	check(f.t, err)
+	_, err = conn.Exec(f.ctx, "UPDATE enrollments SET phase='Approved',request_approved_at=$3,request_approved_by=$4 WHERE org_id=$1 AND id=$2",
+		r2Org, registration.String(), at, r2Approver)
+	check(f.t, err)
 }
 
 func TestR2SignerEnrollmentIndex(t *testing.T) {

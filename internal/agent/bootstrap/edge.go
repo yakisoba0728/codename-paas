@@ -101,11 +101,8 @@ func (config RuntimeConfig) openEdge(ctx context.Context) (RuntimeComponents, er
 	renderer, err := traefik.New(ctx, edge.Directory, routeProbe(management, listener, request), traefik.Options{
 		Target: config.Target, Installation: config.Installation,
 		BackendProbe: edgeBackendProbe(probes, slices.Clone(edge.Peers), slices.Clone(edge.PeerRanges)),
-		PublicProbe: func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
-			status, err := probe.PublicHTTPS(ctx, string(host), "/")
-			return traefik.ProbeResponse{StatusCode: status}, err
-		},
-		EntryPoint: edge.EntryPoint, ReservedHosts: edge.ReservedHosts,
+		PublicProbe:  edgePublicProbe,
+		EntryPoint:   edge.EntryPoint, ReservedHosts: edge.ReservedHosts,
 		ACMEResolver: edge.ACMEResolver, ProbeTimeout: probeTimeout,
 	})
 	if err != nil {
@@ -125,7 +122,7 @@ func (config RuntimeConfig) openEdgeExecution(ctx context.Context, renderer *tra
 	}
 	var connector *traefik.Renderer
 	if edge.Tunnel != nil {
-		connector, err = config.openTunnelRenderer(ctx, probeTimeout)
+		connector, err = config.openTunnelRenderer(ctx, probes, probeTimeout)
 		if err != nil {
 			_ = components.Close()
 			return RuntimeComponents{}, errcode.New(errcode.RUN002, err)
@@ -138,8 +135,11 @@ func (config RuntimeConfig) openEdgeExecution(ctx context.Context, renderer *tra
 			_ = components.Close()
 			return RuntimeComponents{}, errcode.New(errcode.AGENT002, err)
 		}
-		if edge.ACMEResolver != "" {
-			routes := executor.EdgeRoutes{Renderer: renderer, Target: config.Target}
+		if edge.ACMEResolver != "" || connector != nil {
+			routes := executor.EdgeRoutes{Target: config.Target}
+			if edge.ACMEResolver != "" {
+				routes.Renderer = renderer
+			}
 			if connector != nil {
 				routes.Tunnel = connector
 			}
@@ -149,7 +149,7 @@ func (config RuntimeConfig) openEdgeExecution(ctx context.Context, renderer *tra
 	return components, nil
 }
 
-func (config RuntimeConfig) openTunnelRenderer(ctx context.Context, timeout time.Duration) (*traefik.Renderer, error) {
+func (config RuntimeConfig) openTunnelRenderer(ctx context.Context, probes runtime.DataPlaneProbe, timeout time.Duration) (*traefik.Renderer, error) {
 	edge := config.Edge
 	tunnel := edge.Tunnel
 	listener, err := loopbackEndpoint(tunnel.Listener)
@@ -168,7 +168,14 @@ func (config RuntimeConfig) openTunnelRenderer(ctx context.Context, timeout time
 	return traefik.New(ctx, tunnel.Directory, routeProbe(management, listener, probe.LocalRoute), traefik.Options{
 		Target: config.Target, Installation: config.Installation, EntryPoint: tunnel.EntryPoint,
 		ReservedHosts: edge.ReservedHosts, ProbeTimeout: timeout,
+		BackendProbe: edgeBackendProbe(probes, slices.Clone(edge.Peers), slices.Clone(edge.PeerRanges)),
+		PublicProbe:  edgePublicProbe, ConfirmRolloutPublic: true,
 	})
+}
+
+func edgePublicProbe(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
+	status, err := probe.PublicHTTPS(ctx, string(host), "/")
+	return traefik.ProbeResponse{StatusCode: status}, err
 }
 
 func publicHTTPS(ctx context.Context, host runtime.ApprovedHostname, expect runtime.ExpectedService) (runtime.PublicProbe, error) {

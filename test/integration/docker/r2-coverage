@@ -1,20 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source scripts/ci/phase-time
 
 evidence=$(realpath -e -- "$1")
 coverage="$evidence/r2-process"
 mkdir -p "$coverage"
 chmod 0770 "$coverage"
 
-CN_TEST_R2_COVERAGE_DIR="$coverage" CODENAME_TEST_R2_PRODUCT=1 CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1 \
-    CODENAME_TEST_DIND=1 TESTCONTAINERS_RYUK_DISABLED=true \
-    go test -tags integration -count=1 -v -run '^Test(R2(ProductProcesses|RegistrationProcesses|WorkerRecoversAfterPostgresOutage|ProductRetriesExpiredUnsignedStep|ProductIssuesStageOne|LockedSessionReportsWithoutLeaseRenewal|IdentityQuarantineSurvivesGatewayRestart|GatewayRejectsPublicTLSKey|SignerEnrollmentIndex|AgentEnrollmentCommand)|R4Product(RecordsVerifiedPrepareReceipt|BindsRestartOrdinalToNodeReceipt))$' ./test/integration/docker \
-    | tee "$evidence/r2-process.log"
+product_coverage() {
+    CN_TEST_R2_COVERAGE_DIR="$coverage" CODENAME_TEST_R2_PRODUCT=1 CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1 \
+        CODENAME_TEST_DIND=1 TESTCONTAINERS_RYUK_DISABLED=true \
+        go test -tags integration -count=1 -v -run "$1" ./test/integration/docker |
+        tee -a "$evidence/r2-process.log"
+}
+
+: >"$evidence/r2-process.log"
+phase_time r2.coverage.product product_coverage \
+    '^Test(R2(ProductProcesses|RegistrationProcesses|WorkerRecoversAfterPostgresOutage|ProductRetriesExpiredUnsignedStep|ProductIssuesStageOne|LockedSessionReportsWithoutLeaseRenewal|IdentityQuarantineSurvivesGatewayRestart|GatewayRejectsPublicTLSKey|SignerEnrollmentIndex|AgentEnrollmentCommand)|R4Product(RecordsVerifiedPrepareReceipt|BindsRestartOrdinalToNodeReceipt))$'
+phase_time r2.coverage.return-and-route product_coverage '^Test(R2ReturnApprovalOverREST|R4ProductDockerLifecycle)$'
 
 go tool covdata textfmt -i="$coverage" -o="$evidence/r2-product-coverage.out"
 test -s "$evidence/r2-product-coverage.out"
 
-go test -race -tags integration -count=1 -covermode=atomic \
+phase_time r2.coverage.roles go test -race -tags integration -count=1 -covermode=atomic \
     -coverpkg=./internal/cp/gateway,./internal/cp/signer,./internal/cp/worker,./internal/transport/cpipc \
     -coverprofile="$evidence/r2-roles-coverage.out" \
     ./internal/cp/gateway ./internal/cp/signer ./internal/cp/worker ./internal/transport/cpipc \
@@ -23,5 +31,7 @@ go test -race -tags integration -count=1 -covermode=atomic \
 awk 'FNR > 1 { statements[$1] = $2; hits[$1] += $3 }
      END { print "mode: atomic"; for (block in statements) print block, statements[block], hits[block] }' \
     "$evidence/r2-product-coverage.out" "$evidence/r2-roles-coverage.out" >"$evidence/postgres-r2-coverage.out"
-python3 -I tools/quality/check-coverage.py "$evidence/postgres-r2-coverage.out" \
-    internal/cp/gateway internal/cp/signer | tee "$evidence/r2-roles-coverage.txt"
+if [[ ${2:-} != --collect ]]; then
+    python3 -I tools/quality/check-coverage.py "$evidence/postgres-r2-coverage.out" \
+        internal/cp/gateway internal/cp/signer | tee "$evidence/r2-roles-coverage.txt"
+fi

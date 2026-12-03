@@ -35,6 +35,7 @@ func TestConnectorCommandsSettleOnlyAfterTheWorkThatEstablishedThem(t *testing.T
 	}{
 		"verify after the candidate was prepared":      {run(done(cluster, 1, releases.Prepare), next(cluster, 2, releases.Verify)), true},
 		"drain after the selector serves the revision": {run(done(cluster, 4, releases.VerifyServing), next(cluster, 5, releases.Drain)), true},
+		"drain after the selector went back":           {run(done(cluster, 5, releases.RestoreSelector), next(cluster, 6, releases.Drain)), true},
 		"retire when no earlier revision served":       {run(done(cluster, 5, releases.Drain), next(cluster, 6, releases.Retire)), true},
 		"retire of an earlier revision":                {run(done(cluster, 5, releases.Drain), retiring), false},
 		"verify after a failed prepare":                {run(failed, next(cluster, 2, releases.Verify)), false},

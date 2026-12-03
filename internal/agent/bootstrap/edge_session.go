@@ -84,8 +84,12 @@ func runEdgeSession(ctx context.Context, args []string, path string, components 
 	if len(logs.replays) != 0 {
 		edgeSession.ReplayLogs = logs.replay
 	}
+	reports := runtimeReportSource{components.Journal, components.Executor, edge.Target}
 	for ctx.Err() == nil {
-		_ = edgeSession.Run(ctx)
+		run, cancel := context.WithCancel(ctx)
+		edgeSession.Reports = reports.start(run)
+		_ = edgeSession.Run(run)
+		cancel()
 		t := time.NewTimer(time.Second)
 		select {
 		case <-ctx.Done():

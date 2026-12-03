@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -68,7 +69,8 @@ func checkKubernetesBinding(t *testing.T, stage runtime.KubernetesRevisionStage,
 	}
 	spec := envelope.Action().(runtime.KubernetesRevision).Spec()
 	if spec.Stage != stage || spec.Ref.ID != runtimeFixtureResource || len(spec.Ports) != 1 || spec.Ports[0].Port != 8080 ||
-		spec.Readiness.Path != "/ready" || (spec.ExpectedActiveRevisionID != (work.ID{})) != (stage == runtime.KubernetesShift) {
+		spec.Readiness.Path != "/ready" || (spec.ExpectedActiveRevisionID != (work.ID{})) != (stage == runtime.KubernetesShift) ||
+		!slices.Equal(spec.RequiredNodeLabels, []runtime.KubernetesNodeLabel{{Key: "example.test/zone", Value: "edge"}}) {
 		t.Fatalf("incorrect Kubernetes projection: %+v", spec)
 	}
 }
@@ -79,7 +81,8 @@ func clusterRevisionFixture(t *testing.T) (KubernetesRevisionBinder, *workcodec.
 		wireBytes(1, []byte("registry.example/app")), wireBytes(2, bytes.Repeat([]byte{1}, 32)),
 	}, nil)
 	readiness := bytes.Join([][]byte{wireBytes(1, []byte("/ready")), wireNumber(3, 3), wireNumber(4, 1)}, nil)
-	settings := bytes.Join([][]byte{wireBytes(6, readiness), wireBytes(9, []byte("fixture"))}, nil)
+	label := bytes.Join([][]byte{wireBytes(1, []byte("example.test/zone")), wireBytes(2, []byte("edge"))}, nil)
+	settings := bytes.Join([][]byte{wireBytes(6, readiness), wireBytes(9, []byte("fixture")), wireBytes(11, label)}, nil)
 	port := bytes.Join([][]byte{wireBytes(1, []byte("http")), wireNumber(2, 8080), wireBytes(3, []byte("TCP"))}, nil)
 	ensure := bytes.Join([][]byte{
 		wireBytes(2, []byte(runtimeFixtureResource.String())), wireBytes(3, []byte((work.ID{13}).String())),
@@ -114,6 +117,25 @@ func TestSignedEdgeRouteBinding(t *testing.T) {
 		t.Fatalf("incorrect route projection: %+v", intent)
 	}
 	checkEdgeDenials(t, binder, wire)
+
+	wire.Scope = workcodec.EnvironmentWorkScope
+	wire.ProjectId = "00000000-0000-4000-8000-000000000014"
+	wire.EnvironmentId = "00000000-0000-4000-8000-000000000015"
+	wire.Input.GetApplyRoute().GroupId = (work.ID{15}).String()
+	wire.Input.GetApplyRoute().Profile = workcodec.TunnelProfile
+	digestFixture(t, wire)
+	envelope, err = binder.BindExposure(t.Context(), wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	action, ok := envelope.Action().(work.EdgeRouteAction)
+	if !ok || action.Profile != "tunnel" || action.Intent.Hostname != "app.example.test" {
+		t.Fatalf("signed tunnel profile was lost: %+v", envelope.Action())
+	}
+	binder.Peers = binder.Peers[:1]
+	if _, err := binder.BindExposure(t.Context(), wire); !errors.Is(err, workcodec.ErrWorkDenied) {
+		t.Fatalf("tunnel route used an unapproved health port: %v", err)
+	}
 }
 
 func checkEdgeDenials(t *testing.T, binder EdgeRouteBinder, source *workcodec.SignedEnvelope) {

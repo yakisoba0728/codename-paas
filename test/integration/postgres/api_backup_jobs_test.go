@@ -48,6 +48,12 @@ func (f *apiFixture) checkBackupJobs(t *testing.T, admin *pgx.Conn, ctx context.
 	}()
 	provisionBackupRiver(t, ctx, f.migratorDSN, scope.InstallationID)
 	policy, destination := seedBackupJobPolicy(t, ctx, admin, scope)
+	checkpointGeneration := int64(2)
+	seedBackupCheckpoint(t, ctx, admin, scope.InstallationID, scope.OrganizationID, checkpointGeneration)
+	t.Cleanup(func() {
+		_, err := admin.Exec(ctx, "DELETE FROM codename.recovery_checkpoint_destinations WHERE installation_id=$1", scope.InstallationID)
+		require(t, err)
+	})
 	store, err := postgres.OpenWorker(ctx, f.workerDSN, scope.InstallationID, 4, postgres.DefaultLeaseTTL)
 	require(t, err)
 	defer store.Close()
@@ -58,7 +64,7 @@ func (f *apiFixture) checkBackupJobs(t *testing.T, admin *pgx.Conn, ctx context.
 	done := make(chan error, 1)
 	completed := make(chan work.ID, 4)
 	go func() {
-		done <- dispatcher.Consume(jobCtx, consumeBackupFixture(store, scope, destination, completed))
+		done <- dispatcher.Consume(jobCtx, consumeBackupFixture(store, scope, destination, uint64(checkpointGeneration), completed))
 	}()
 	defer func() {
 		stop()
@@ -120,7 +126,7 @@ func (f *apiFixture) checkBackupJobs(t *testing.T, admin *pgx.Conn, ctx context.
 	})
 }
 
-func consumeBackupFixture(store *postgres.Store, scope model.ScopeRef, destination work.ID, completed chan<- work.ID) ports.DispatchHandler {
+func consumeBackupFixture(store *postgres.Store, scope model.ScopeRef, destination work.ID, checkpointGeneration uint64, completed chan<- work.ID) ports.DispatchHandler {
 	return func(ctx context.Context, notice ports.DispatchNotice) error {
 		job, found, err := store.FindBackupJob(ctx, notice, scope.InstallationID)
 		if err != nil {
@@ -132,6 +138,10 @@ func consumeBackupFixture(store *postgres.Store, scope model.ScopeRef, destinati
 		fence, grant, err := store.StartBackupJob(ctx, job)
 		if err != nil {
 			return err
+		}
+		if grant.Checkpoint.CredentialGeneration != checkpointGeneration || grant.Checkpoint.Organization != scope.OrganizationID ||
+			grant.Checkpoint.VerifiedAt.IsZero() {
+			return errors.New("worker loaded a different checkpoint credential generation")
 		}
 		input := job.ArchiveRequest(grant, work.Digest{1})
 		if grant.Destination != destination || grant.Scope.OrganizationID != scope.OrganizationID || !input.Valid() {

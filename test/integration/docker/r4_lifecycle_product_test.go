@@ -30,6 +30,73 @@ const (
 // The product roles and a real Docker agent run a first deployment, a second deployment
 // rollback and restart through Prepare, Verify, Shift and Drain.
 func TestR4ProductDockerLifecycle(t *testing.T) {
+	f, edge, engine, first, second := startR4DockerRollout(t, false)
+
+	api, intake, key := f.startR4REST(first, second)
+	const minReadySeconds = 6
+	app := api.declareApplication("r4-docker-lifecycle", minReadySeconds)
+	appID := work.ID(app.Metadata.Uid).String()
+	appPath := r4RESTEnv + "/applications/" + appID
+	f.seedR4EdgeRoute(appID, r4EdgeRoute, r4EdgeHost)
+	f.seedR4EdgeRoute(appID, r4AliasRoute, r4AliasHost)
+	var placement string
+	f.query("SELECT id::text FROM placements WHERE application_id=$1", &placement, appID)
+	var slots int
+	f.query("SELECT count(*) FROM assignments WHERE application_id=$1", &slots, appID)
+	if slots != 0 {
+		t.Fatalf("an undeployed application has %d reserved slots", slots)
+	}
+	firstOp, firstRev := api.deploy(app, intake, key, first)
+	firstDeploy := work.ID(firstOp.Metadata.Uid).String()
+	f.waitR4Rollout(firstDeploy)
+	f.assertR4ReadinessWindow(appID, firstDeploy, minReadySeconds)
+	f.assertR4Serving(engine, appID, placement, firstDeploy, firstRev.String(), first)
+	f.assertR4Shifts(edge, firstDeploy, 2)
+	edgeSession := f.assertR4RouteObservation(edge, firstDeploy, r4EdgeRoute, 2)
+	if retired := f.r4Retirements(firstDeploy); len(retired) != 0 {
+		t.Fatalf("a first deployment has nothing to retire: %v", retired)
+	}
+
+	f.assertR4IsolatedWorkerCannotShift(firstDeploy)
+
+	api.call(http.MethodGet, appPath, nil, "", http.StatusOK, &app)
+	secondOp, secondRev := api.deploy(app, intake, key, second)
+	secondDeploy := work.ID(secondOp.Metadata.Uid).String()
+	f.waitR4Rollout(secondDeploy)
+	f.assertR4Serving(engine, appID, placement, secondDeploy, secondRev.String(), second)
+	f.assertR4Shifts(edge, secondDeploy, 3)
+	f.assertR4Retired(secondDeploy, firstRev.String())
+
+	api.call(http.MethodGet, appPath, nil, "", http.StatusOK, &app)
+	rollback := api.apply(api.plan(appPath+"/releases/rollback/plan", r2Config{
+		"baseGeneration": app.Metadata.Generation, "placementRef": placement, "revisionRef": firstRev.String(),
+	}))
+	rollbackID := work.ID(rollback.Metadata.Uid).String()
+	f.waitR4Rollout(rollbackID)
+	f.assertR4Serving(engine, appID, placement, rollbackID, firstRev.String(), first)
+	f.assertR4Shifts(edge, rollbackID, 4)
+	if current := f.assertR4RouteObservation(edge, rollbackID, r4AliasRoute, 4); current != edgeSession {
+		t.Fatal("the dedicated edge session reconnected between signed observations")
+	}
+	f.assertR4Retired(rollbackID, secondRev.String())
+
+	f.assertR4RESTRestart(api, edge, engine, appPath, placement, rollbackID, firstRev, first)
+	f.query("SELECT count(*) FROM assignments WHERE application_id=$1 AND retired_at IS NULL", &slots, appID)
+	if slots != 1 {
+		t.Fatalf("the four lifecycle operations left %d active slots", slots)
+	}
+
+	stage := filepath.Join(f.root, "r4-edge", "stage")
+	check(t, os.Rename(stage, stage+"-unavailable"))
+	api.call(http.MethodGet, appPath, nil, "", http.StatusOK, &app)
+	held := api.apply(api.plan(appPath+"/releases/rollback/plan", r2Config{
+		"baseGeneration": app.Metadata.Generation, "placementRef": placement, "revisionRef": secondRev.String(),
+	}))
+	f.assertR4UnknownShift(edge, work.ID(held.Metadata.Uid).String(), placement, firstRev.String())
+}
+
+func startR4DockerRollout(t *testing.T, configuredEdge bool) (*r2Fixture, r4Edge, *client.Client, work.Digest, work.Digest) {
+	t.Helper()
 	if os.Getenv("CODENAME_TEST_R4_WORKER") != "1" || os.Getenv("CODENAME_TEST_POSTGRES") != "1" {
 		t.Skip("CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1")
 	}
@@ -59,8 +126,8 @@ func TestR4ProductDockerLifecycle(t *testing.T) {
 	f := r2Setup(t, ctx, root, first)
 	f.sql("UPDATE environments SET protected=false WHERE id='00000000-0000-4000-8000-0000000000a3'")
 	f.removeSeedR4Slot()
-	edge := f.startR4Edge(labs[0])
 	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, nil)
+	edge := f.startR4Edge(labs[0], configuredEdge)
 	f.startR2Agent(r2Config{
 		"role": "workload", "runtime": "docker", "installationId": r2Installation, "targetId": r2Target, "agentId": r2Agent,
 		"dockerSocket": strings.TrimPrefix(nodes[0].engine.DaemonHost(), "unix://"),
@@ -74,62 +141,40 @@ FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &leased, r2Agent)
 		return leased
 	})
 
+	return f, edge, engine, first, second
+}
+
+func TestR4ProductDockerDisconnectedTunnelShift(t *testing.T) {
+	f, edge, engine, first, second := startR4DockerRollout(t, true)
 	api, intake, key := f.startR4REST(first, second)
-	const minReadySeconds = 6
-	app := api.declareApplication("r4-docker-lifecycle", minReadySeconds)
+	app := api.declareApplication("r4-docker-tunnel", 0)
 	appID := work.ID(app.Metadata.Uid).String()
-	appPath := r4RESTEnv + "/applications/" + appID
 	f.seedR4EdgeRoute(appID, r4EdgeRoute, r4EdgeHost)
-	var placement string
-	f.query("SELECT id::text FROM placements WHERE application_id=$1", &placement, appID)
-	var slots int
-	f.query("SELECT count(*) FROM assignments WHERE application_id=$1", &slots, appID)
-	if slots != 0 {
-		t.Fatalf("an undeployed application has %d reserved slots", slots)
-	}
 	firstOp, firstRev := api.deploy(app, intake, key, first)
-	firstDeploy := work.ID(firstOp.Metadata.Uid).String()
-	f.waitR4Rollout(firstDeploy)
-	f.assertR4ReadinessWindow(appID, firstDeploy, minReadySeconds)
-	f.assertR4Serving(engine, appID, placement, firstDeploy, firstRev.String(), first)
-	f.assertR4Shift(edge, firstDeploy, 2)
-	if retired := f.r4Retirements(firstDeploy); len(retired) != 0 {
-		t.Fatalf("a first deployment has nothing to retire: %v", retired)
+	firstOperation := work.ID(firstOp.Metadata.Uid).String()
+	f.waitR4Rollout(firstOperation)
+	session := f.assertR4RouteObservation(edge, firstOperation, r4EdgeRoute, 2)
+
+	f.seedR4EdgeRoute(appID, r4TunnelRoute, r4TunnelHost)
+	f.seedR4Tunnel(r4TunnelRoute)
+	// The provider observation may still report Connected when public DNS or
+	// connector transport has become unavailable.
+	f.connectR4Tunnel(r4TunnelRoute)
+	api.call(http.MethodGet, r4RESTEnv+"/applications/"+appID, nil, "", http.StatusOK, &app)
+	secondOp, _ := api.deploy(app, intake, key, second)
+	secondOperation := work.ID(secondOp.Metadata.Uid).String()
+	f.assertR4DisconnectedTunnel(edge, secondOperation, appID, firstRev)
+	if next := f.assertR4RouteObservation(edge, secondOperation, r4EdgeRoute, 3); next != session {
+		t.Fatal("the edge reconnected between signed observations")
 	}
-
-	f.assertR4IsolatedWorkerCannotShift(firstDeploy)
-
-	api.call(http.MethodGet, appPath, nil, "", http.StatusOK, &app)
-	secondOp, secondRev := api.deploy(app, intake, key, second)
-	secondDeploy := work.ID(secondOp.Metadata.Uid).String()
-	f.waitR4Rollout(secondDeploy)
-	f.assertR4Serving(engine, appID, placement, secondDeploy, secondRev.String(), second)
-	f.assertR4Shift(edge, secondDeploy, 3)
-	f.assertR4Retired(secondDeploy, firstRev.String())
-
-	api.call(http.MethodGet, appPath, nil, "", http.StatusOK, &app)
-	rollback := api.apply(api.plan(appPath+"/releases/rollback/plan", r2Config{
-		"baseGeneration": app.Metadata.Generation, "placementRef": placement, "revisionRef": firstRev.String(),
-	}))
-	rollbackID := work.ID(rollback.Metadata.Uid).String()
-	f.waitR4Rollout(rollbackID)
-	f.assertR4Serving(engine, appID, placement, rollbackID, firstRev.String(), first)
-	f.assertR4Shift(edge, rollbackID, 4)
-	f.assertR4Retired(rollbackID, secondRev.String())
-
-	f.assertR4RESTRestart(api, edge, engine, appPath, placement, rollbackID, firstRev, first)
-	f.query("SELECT count(*) FROM assignments WHERE application_id=$1 AND retired_at IS NULL", &slots, appID)
-	if slots != 1 {
-		t.Fatalf("the four lifecycle operations left %d active slots", slots)
+	var runningOld bool
+	for _, item := range r4WorkloadContainers(t, engine) {
+		runningOld = runningOld || item.State == container.StateRunning &&
+			item.Labels["codename.example/revision"] == firstRev.String()
 	}
-
-	stage := filepath.Join(f.root, "r4-edge", "stage")
-	check(t, os.Rename(stage, stage+"-unavailable"))
-	api.call(http.MethodGet, appPath, nil, "", http.StatusOK, &app)
-	held := api.apply(api.plan(appPath+"/releases/rollback/plan", r2Config{
-		"baseGeneration": app.Metadata.Generation, "placementRef": placement, "revisionRef": secondRev.String(),
-	}))
-	f.assertR4UnknownShift(edge, work.ID(held.Metadata.Uid).String(), placement, firstRev.String())
+	if !runningOld || len(f.r4Retirements(secondOperation)) != 0 {
+		t.Fatal("the disconnected tunnel let the previous workload retire")
+	}
 }
 
 func (f *r2Fixture) assertR4ReadinessWindow(app, operation string, seconds int) {
@@ -163,7 +208,7 @@ func (f *r2Fixture) assertR4RESTRestart(api r4REST, edge r4Edge, engine *client.
 	}))
 	operation := work.ID(restart.Metadata.Uid).String()
 	f.waitR4Rollout(operation)
-	f.assertR4Shift(edge, operation, 5)
+	f.assertR4Shifts(edge, operation, 5)
 	running := r4WorkloadContainers(f.t, engine)
 	if len(running) != 1 || running[0].Labels["codename.example/instance"] != "1" ||
 		running[0].Labels["codename.example/revision"] != revision.String() ||
@@ -189,7 +234,7 @@ WHERE (org_id,id)=(SELECT org_id,server_id FROM targets WHERE id=$1)`, r2Target,
 	key := ports.StepKey{OrganizationID: r2ID(r2Org), OperationID: ports.OperationID(r2ID(operation)),
 		Step: work.StepNumber(postgres.StageShift), TrustGeneration: 1}
 	source, err := store.DockerStepSource(f.ctx, key)
-	if err != nil || !source.HasShift || source.Routes != 1 {
+	if err != nil || !source.HasShift || source.Routes != 2 {
 		f.t.Fatalf("the prepared shift was not eligible before isolation: %+v %v", source, err)
 	}
 	setIsolation(true)

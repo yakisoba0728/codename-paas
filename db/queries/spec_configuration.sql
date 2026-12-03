@@ -41,8 +41,7 @@ VALUES (sqlc.arg(org_id),sqlc.arg(project_id),sqlc.arg(environment_id),sqlc.arg(
         sqlc.narg(registry_id),sqlc.narg(source_id))
 ON CONFLICT (org_id,project_id,environment_id,name) DO UPDATE SET
     spec=excluded.spec,spec_digest=excluded.spec_digest,
-    registry_id=CASE WHEN sqlc.arg(binds_source)::boolean THEN excluded.registry_id ELSE applications.registry_id END,
-    source_id=CASE WHEN sqlc.arg(binds_source)::boolean THEN excluded.source_id ELSE applications.source_id END,
+    registry_id=excluded.registry_id,source_id=excluded.source_id,
     generation=applications.generation+1,resource_version=applications.resource_version+1,updated_at=statement_timestamp()
 WHERE applications.generation=sqlc.arg(base_generation)::bigint AND applications.archived_at IS NULL;
 

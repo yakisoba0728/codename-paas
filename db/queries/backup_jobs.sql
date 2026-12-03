@@ -82,4 +82,5 @@ FROM backup_destinations WHERE org_id = $1 AND installation_id = $2 AND id = $3;
 SELECT principal_user_id FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND authority = 'managed';
 
 -- name: ReadBackupCheckpointLocation :one
-SELECT org_id, endpoint, bucket, verified_at FROM recovery_checkpoint_destinations WHERE installation_id = $1;
+SELECT org_id, endpoint, bucket, verified_at, credential_generation::bigint AS credential_generation
+FROM recovery_checkpoint_destinations WHERE installation_id = $1;

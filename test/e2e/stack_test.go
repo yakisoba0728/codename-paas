@@ -97,7 +97,7 @@ type fullStack struct {
 	// databases the local root prepares name it.
 	server url.URL
 	api    *managementClient
-	owner   ownerAccount
+	owner  ownerAccount
 	// org is the organization the owner's bootstrap created.
 	org string
 	// nodeCA is the DER node CA and workKey the work signing public key, which a node pins at enrollment.
@@ -364,12 +364,13 @@ func (s *fullStack) initialize() string {
 // master key's recovery kit copy into a root-only directory. Each role later mounts the files its shipped unit names.
 // The same root prepares what the checkpoint and backup commands use: the checkpoint credential directory with the
 // owner and mode the checkpoint command gives it, created now because the worker mounts it when it starts, and the
-// executor socket directory, root's with the worker's group, as the backup documentation asks.
+// executor socket directory, root's with the worker's group, as the backup documentation asks. The key setup reports
+// its outcome on its standard error, which the script hands to the output the fixture reads.
 func (s *fullStack) secretKeys() {
 	s.t.Helper()
 	const script = `umask 077; chown 0:0 /etc/codename /recovery; chmod 0755 /etc/codename; chmod 0700 /recovery; ` +
 		`mkdir -m 0755 /etc/codename/checkpoint-credential.d; chown 0 /executor; chmod 2750 /executor; ` +
-		`/codename-server init --api-uid "$1" --worker-uid "$2" --recovery-kit-file /recovery/master.age`
+		`/codename-server init --api-uid "$1" --worker-uid "$2" --recovery-kit-file /recovery/master.age 2>&1`
 	printed := s.rootCommand("the key setup", "--rm", "--network", "none", "--user", "0:0", "-v", filepath.Join(s.dir, "etc")+":"+keysDirectory,
 		"-v", filepath.Join(s.dir, "recovery")+":/recovery", "-v", filepath.Join(s.dir, "run/backup")+":/executor",
 		"-v", s.binary("codename-server")+":/codename-server:ro", "--entrypoint", "/bin/sh", testkit.OCIImage, "-ec", script, "keys",
@@ -381,9 +382,13 @@ func (s *fullStack) secretKeys() {
 // material and database passwords the run does not list, so neither its failure nor what it printed is shown.
 func (s *fullStack) rootCommand(what string, args ...string) []byte {
 	s.t.Helper()
-	out, err := execargv.RunProductFixtureDocker(s.ctx, append(append([]string{"run"}, labelOptions(s.labels)...), args...)...)
+	// What the command printed is its standard output alone: the engine's diagnostics, an image pull's progress among
+	// them, go apart, and a failure counts them with the output without showing either.
+	var diagnostics bytes.Buffer
+	out, err := execargv.RunProductFixtureDockerStdout(s.ctx, &diagnostics,
+		append(append([]string{"run"}, labelOptions(s.labels)...), args...)...)
 	if err != nil {
-		s.t.Fatalf("%s failed: %v; its output: %s", what, err, withheld(out))
+		s.t.Fatalf("%s failed: %v; its output: %s; its diagnostics: %s", what, err, withheld(out), withheld(diagnostics.Bytes()))
 	}
 	return out
 }

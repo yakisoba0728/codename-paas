@@ -68,14 +68,20 @@ func (s *surfaces) newEnrollmentSession(t *testing.T) string {
 	return login.SessionToken
 }
 
-func (s *surfaces) checkEnrollmentToken(t *testing.T, signerDSN string) {
+func (s *surfaces) seedWorkloadTarget(t *testing.T, name string) (work.ID, work.ID) {
+	t.Helper()
 	serverID, target := newFixtureID(t), newFixtureID(t)
 	_, err := s.admin.Exec(s.ctx, `INSERT INTO codename.servers(org_id,id,name,roles,network_provider)
-VALUES($1,$2,'enrollment-token-fixture','{workload}','byo')`, s.orgID(), serverID)
+VALUES($1,$2,$3,'{workload}','byo')`, s.orgID(), serverID, name)
 	require(t, err)
 	_, err = s.admin.Exec(s.ctx, `INSERT INTO codename.targets(org_id,id,runtime,server_id)
 VALUES($1,$2,'docker',$3)`, s.orgID(), target, serverID)
 	require(t, err)
+	return serverID, target
+}
+
+func (s *surfaces) checkEnrollmentToken(t *testing.T, signerDSN string) {
+	serverID, target := s.seedWorkloadTarget(t, "enrollment-token-fixture")
 	path := s.org + "/tokens"
 	input := server.EnrollmentTokenInput{Kind: "enrollment", Roles: []server.AgentRole{"workload"},
 		TargetRef: server.TargetRef{Kind: "Server", Uid: server.UID(serverID)}}

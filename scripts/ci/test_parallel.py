@@ -78,6 +78,57 @@ class ParallelTest(unittest.TestCase):
                 "mode: atomic", f"{postgres} 2 3", f"{shared} 1 7",
             ])
 
+    def test_postgres_shards_enforce_the_combined_coverage(self):
+        expected = {
+            "postgres": ("adapter", "api", "integration"),
+            "postgres-labs": ("backup", "queue", "restore", "routing"),
+            "postgres-r2": ("r2",),
+        }
+        jobs = [job for job in CI["definitions"]("pr", 0) if job["id"] in expected]
+        self.assertEqual({job["id"] for job in jobs}, set(expected))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            destination = root / "aggregate"
+            destination.mkdir()
+            results = {}
+            for job in jobs:
+                name = job["id"]
+                files = {file for file in job["files"] if file.endswith("-coverage.out")}
+                self.assertEqual(files, {f"postgres-{part}-coverage.out" for part in expected[name]})
+                results[name] = root / name
+                results[name].mkdir()
+                for file in files:
+                    (results[name] / file).write_text("mode: atomic\n")
+
+            src = CI["MODULE"] + "/internal/adapters/postgres/receipt.go"
+            gateway = CI["MODULE"] + "/internal/cp/gateway/gateway.go"
+            signer = CI["MODULE"] + "/internal/cp/signer/edge.go"
+            adapter = results["postgres"] / "postgres-adapter-coverage.out"
+            backup = results["postgres-labs"] / "postgres-backup-coverage.out"
+            routing = results["postgres-labs"] / "postgres-routing-coverage.out"
+            r2 = results["postgres-r2"] / "postgres-r2-coverage.out"
+            adapter.write_text(f"mode: atomic\n{src}:1.1,2.1 3 1\n{src}:3.1,4.1 1 0\n")
+            backup.write_text(f"mode: atomic\n{src}:5.1,6.1 1 0\n")
+            route_profile = f"mode: atomic\n{gateway}:1.1,2.1 1 1\n{signer}:1.1,2.1 1 1\n"
+            routing.write_text(route_profile)
+            r2.write_text(f"mode: atomic\n{src}:3.1,4.1 1 1\n")
+            reference = {"jobs": jobs}
+            coverage = CI["verify_postgres_coverage"](reference, results, destination)
+            self.assertEqual(coverage.read_text().splitlines(), [
+                "mode: atomic", f"{src}:1.1,2.1 3 1", f"{src}:3.1,4.1 1 1", f"{src}:5.1,6.1 1 0",
+                f"{gateway}:1.1,2.1 1 1", f"{signer}:1.1,2.1 1 1",
+            ])
+            routing.write_text(f"mode: atomic\n{gateway}:1.1,2.1 1 1\n")
+            with self.assertRaises(subprocess.CalledProcessError):
+                CI["verify_postgres_coverage"](reference, results, destination)
+            routing.write_text(route_profile)
+            r2.write_text(f"mode: atomic\n{src}:3.1,4.1 1 0\n")
+            with self.assertRaises(subprocess.CalledProcessError):
+                CI["verify_postgres_coverage"](reference, results, destination)
+            backup.unlink()
+            with self.assertRaises(FileNotFoundError):
+                CI["verify_postgres_coverage"](reference, results, destination)
+
 
 if __name__ == "__main__":
     unittest.main()

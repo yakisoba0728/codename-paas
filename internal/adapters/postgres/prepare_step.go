@@ -25,12 +25,13 @@ type DockerStep struct {
 	ImageDigest                                                                                work.Digest
 	Policy, Generation, Enrollment, RestartOrdinal                                             uint64
 	// Stage is the lifecycle stage of the step. Lifecycle is unset for a deployment without a release.
-	Stage     RolloutStage
-	Lifecycle bool
-	Limits    releases.Limits
-	Routes    uint32
-	Shift     DockerRouteShift
-	HasShift  bool
+	Stage       RolloutStage
+	LogicalStep work.StepNumber
+	Lifecycle   bool
+	Limits      releases.Limits
+	Routes      uint32
+	Shift       DockerRouteShift
+	HasShift    bool
 }
 
 // RolloutStage is the position of a step within the four stages one target runs.
@@ -129,7 +130,7 @@ const matchesRevisionImage = `
     WHERE starts_with(declared.reference, image.repository)
   )`
 
-const dockerStepInput = `
+var dockerStepInput = `
 SELECT o.project_id, o.environment_id, app.id, service.id, revision.id, placement.id, assignment.id, target.id, agent.id,
        target.server_id, assignment.slot, backend.number, image.repository, artifact.digest::bytea,
        o.policy_generation::bigint, app.generation::bigint, agent.enrollment_generation::bigint,
@@ -137,14 +138,11 @@ SELECT o.project_id, o.environment_id, app.id, service.id, revision.id, placemen
        CASE WHEN o.action = 'planAppRestart' THEN placement.issued_restart_ordinal ELSE 0 END::bigint,
        stage.lifecycle, stage.phase, coalesce(rollout.min_ready, -1), coalesce(rollout.drain, -1),
        routed.count, approved_shift.route_id IS NOT NULL, shift.id, shift.selected_group_id, shift.target, shift.agent,
-       shift.route_generation, shift.enrollment_generation, shift.host
+       shift.route_generation, shift.enrollment_generation, shift.host, approved_shift.profile,
+       coalesce(approved_shift.extra_step_no,approved_shift.logical_step_no,(stage.logical_step / 4) * 4 + 2),stage.logical_step
 FROM operations AS o
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
-CROSS JOIN LATERAL (
-    SELECT lifecycle, CASE WHEN lifecycle THEN $4::integer / 4 ELSE $4::integer END AS target_index,
-           CASE WHEN lifecycle THEN $4::integer % 4 ELSE 0 END AS phase
-    FROM (SELECT o.release_id IS NOT NULL OR o.action = 'planAppRestart' AS lifecycle) AS kind
-) AS stage
+` + dockerStageSQL("$4") + `
 LEFT JOIN LATERAL (
     SELECT change
     FROM jsonb_array_elements(CASE WHEN o.action = 'planAppRestart' THEN p.sanitized_diff->0->'Changes' END)
@@ -277,9 +275,8 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 	var slot, port int32
 	var policy, generation, enrollment, ordinal int64
 	var stage, minReady, drain, routes int32
-	var route, group, edgeTarget, edgeAgent pgtype.UUID
-	var routeGeneration, edgeEnrollment pgtype.Int8
-	var host pgtype.Text
+	var shift dockerRouteShiftFields
+	var logicalStep int32
 	rows, err := tx.Query(ctx, dockerStepInput, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), signedStepGeneration(uint64(key.TrustGeneration)), signedStepNumber(uint32(key.Step)))
 	if err != nil {
 		return input, databaseError("could not load planned worker step", err)
@@ -293,7 +290,8 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 	}
 	if err := rows.Scan(&project, &env, &app, &service, &revision, &placement, &assignment, &target, &agent, &server, &slot, &port, &input.Repository,
 		&digest, &policy, &generation, &enrollment, &resource, &ordinal, &input.Lifecycle, &stage, &minReady, &drain, &routes,
-		&input.HasShift, &route, &group, &edgeTarget, &edgeAgent, &routeGeneration, &edgeEnrollment, &host); err != nil {
+		&input.HasShift, &shift.ID, &shift.Group, &shift.Target, &shift.Agent, &shift.Generation, &shift.Enrollment, &shift.Host, &shift.Profile,
+		&shift.Step, &logicalStep); err != nil {
 		return input, databaseError("could not read planned worker step", err)
 	}
 	if rows.Next() || len(digest) != 32 || port <= 0 || port > 65535 {
@@ -304,8 +302,8 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 	input.Slot, input.Port, input.ImageDigest = unsignedStepNumber(slot), unsignedStepNumber(port), work.Digest(digest)
 	input.Resource, input.Server, input.RestartOrdinal = resource.Bytes, server.Bytes, unsignedCounter(ordinal)
 	input.Policy, input.Generation, input.Enrollment = unsignedCounter(policy), unsignedCounter(generation), unsignedCounter(enrollment)
-	input.Shift = DockerRouteShift{ID: route.Bytes, Group: group.Bytes, Target: edgeTarget.Bytes, Agent: edgeAgent.Bytes,
-		Generation: unsignedCounter(routeGeneration.Int64), Enrollment: unsignedCounter(edgeEnrollment.Int64), Host: host.String}
+	input.Shift = shift.shift()
+	input.LogicalStep = work.StepNumber(unsignedStepNumber(logicalStep))
 	input.Stage, input.Routes = RolloutStage(unsignedStepNumber(stage)), unsignedStepNumber(routes)
 	if input.Limits, err = rolloutLimits(minReady, drain); err != nil {
 		return input, err

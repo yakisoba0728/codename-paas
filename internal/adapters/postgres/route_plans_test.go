@@ -149,13 +149,13 @@ func routePlanSession(t *testing.T, ctx context.Context, api *Store, scope ports
 func seedRoutePlanInventory(t *testing.T, ctx context.Context, api *Store, scope ports.TenantScope) (work.ID, work.ID) {
 	t.Helper()
 	ref := scope.Ref()
-	ids := make([]work.ID, 4)
+	ids := make([]work.ID, 6)
 	for i := range ids {
 		var err error
 		ids[i], err = (id.Random{}).New()
 		requireOK(t, err)
 	}
-	group, service, app, placement := ids[0], ids[1], ids[2], ids[3]
+	group, service, app, placement, edge, target := ids[0], ids[1], ids[2], ids[3], ids[4], ids[5]
 	requirePlanSQL(t, api.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
 		db := tx.(*tenantTx)
 		p, e := postgresID(ref.ProjectID), postgresID(ref.EnvironmentID)
@@ -163,7 +163,10 @@ func seedRoutePlanInventory(t *testing.T, ctx context.Context, api *Store, scope
 			query string
 			args  []any
 		}{
-			{"INSERT INTO placement_groups(org_id,id,name,runtime) VALUES($1,$2,'rest-route-plan-test','docker')", []any{db.org(), postgresID(group)}},
+			{"INSERT INTO servers(org_id,id,name,roles,network_provider) VALUES($1,$2,'rest-route-plan-edge','{edge}','byo')", []any{db.org(), postgresID(edge)}},
+			{"INSERT INTO targets(org_id,id,runtime,server_id) VALUES($1,$2,'docker',$3)", []any{db.org(), postgresID(target), postgresID(edge)}},
+			{"INSERT INTO placement_groups(org_id,id,name,runtime,edge_server_id) VALUES($1,$2,'rest-route-plan-test','docker',$3)", []any{db.org(), postgresID(group), postgresID(edge)}},
+			{"INSERT INTO placement_group_targets(org_id,group_id,target_id,runtime) VALUES($1,$2,$3,'docker')", []any{db.org(), postgresID(group), postgresID(target)}},
 			{"INSERT INTO placement_group_grants VALUES($1,$2,$3,$4)", []any{db.org(), p, e, postgresID(group)}},
 			{"INSERT INTO applications(org_id,project_id,environment_id,id,name,spec_digest,spec) VALUES($1,$2,$3,$4,'rest-route-plan-test',sha256('{}'::bytea),'{}')", []any{db.org(), p, e, postgresID(app)}},
 			{`INSERT INTO services(org_id,project_id,environment_id,application_id,id,name,availability,spec)

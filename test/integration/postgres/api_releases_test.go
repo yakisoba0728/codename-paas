@@ -357,25 +357,37 @@ func (f *apiFixture) checkKubernetesDeploymentPlanLabels(t *testing.T, admin *pg
 			WHERE (i.org_id,i.target_id)=(m.org_id,m.target_id) AND p.org_id=$1 AND p.id=$2`, org.String(), placement.String())
 		require(t, err)
 	}()
-	var original []byte
-	require(t, admin.QueryRow(f.ctx, `SELECT spec FROM codename.applications WHERE org_id=$1 AND id=$2`, org.String(), app.String()).Scan(&original))
-	defer func() {
-		_, err := admin.Exec(f.ctx, `UPDATE codename.applications SET spec=$3 WHERE org_id=$1 AND id=$2`, org.String(), app.String(), original)
+	var current, frozen []byte
+	require(t, admin.QueryRow(f.ctx, `SELECT a.spec, r.immutable_spec FROM codename.applications a
+		JOIN codename.revisions r ON (r.org_id, r.application_id) = (a.org_id, a.id) WHERE a.org_id=$1 AND a.id=$2 AND r.id=$3`,
+		org.String(), app.String(), revision.String()).Scan(&current, &frozen))
+	specs := func(application, revised []byte) {
+		_, err := admin.Exec(f.ctx, `UPDATE codename.applications SET spec=$3 WHERE org_id=$1 AND id=$2`, org.String(), app.String(), application)
 		require(t, err)
-	}()
+		_, err = admin.Exec(f.ctx, `UPDATE codename.revisions SET immutable_spec=$3 WHERE org_id=$1 AND id=$2`, org.String(), revision.String(), revised)
+		require(t, err)
+	}
+	defer specs(current, frozen)
+	placed := func(labels string) []byte {
+		if labels == "" {
+			return []byte(`{}`)
+		}
+		return []byte(`{"placements":[{"name":"k3s","scheduling":{"require":` + labels + `}}]}`)
+	}
+	// The plan checks the labels of the revision it deploys, which the connector
+	// signs, not those of the application's current specification.
 	for _, tc := range []struct {
-		name, labels string
-		code         errcode.Code
+		name, revised, current string
+		code                   errcode.Code
 	}{
-		{"no_matching_labels", `{"zone":"west"}`, errcode.RUN002},
-		{"unsupported_stored_operator", `{"zone":{"operator":"In","values":["east"]}}`, errcode.RUN001},
-		{"labels_match_cordoned_node", `{"zone":"east"}`, ""},
+		{"changed_label_matches_no_node", `{"zone":"west"}`, `{"zone":"east"}`, errcode.RUN002},
+		{"added_label_matches_no_node", `{"zone":"east","tier":"edge"}`, `{"zone":"east"}`, errcode.RUN002},
+		{"unsupported_stored_operator", `{"zone":{"operator":"In","values":["east"]}}`, `{"zone":"east"}`, errcode.RUN001},
+		{"changed_label_matches_cordoned_node", `{"zone":"east"}`, `{"zone":"west"}`, ""},
+		{"unlabelled_previous_revision", "", `{"zone":"west"}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := admin.Exec(f.ctx, `UPDATE codename.applications SET spec=jsonb_build_object(
-				'placements',jsonb_build_array(jsonb_build_object('name','k3s','scheduling',jsonb_build_object('require',$3::jsonb))))
-				WHERE org_id=$1 AND id=$2`, org.String(), app.String(), tc.labels)
-			require(t, err)
+			specs(placed(tc.current), placed(tc.revised))
 			input := map[string]any{"baseGeneration": 1, "revisionRef": revision, "placementRefs": []work.ID{placement}}
 			headers := map[string]string{"Idempotency-Key": rand.Text()}
 			if tc.code == "" {

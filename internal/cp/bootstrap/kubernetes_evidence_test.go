@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"errors"
@@ -33,13 +34,16 @@ type connectorLab struct {
 	observations []postgres.SignedObservation
 	observedAt   time.Time
 	session      work.ID
+	floor        uint64
 	unread       error
 	unsessioned  error
 	unreadable   map[connectorSigner]error
+	placed       map[work.ID]postgres.PlacedRevision
 }
 
 type connectorWork struct {
 	operation, revision, expected work.ID
+	agent                         work.ID
 	step                          uint32
 	ordinal                       uint64
 	stage                         runtime.KubernetesRevisionStage
@@ -76,25 +80,28 @@ func newConnectorLab(t *testing.T) *connectorLab {
 }
 
 // add signs one work at the next fence and stores the node report for it.
-// A zero phase leaves the work unanswered.
+// A zero phase leaves the work unanswered; a zero agent is the step's.
 func (lab *connectorLab) add(w connectorWork) *postgres.ConnectorIntent {
 	lab.t.Helper()
 	fence := uint64(len(lab.rows) + 1)
+	if w.agent == (work.ID{}) {
+		w.agent = lab.step.Agent
+	}
 	key := ports.StepKey{OrganizationID: lab.step.Lease.Key.OrganizationID, OperationID: ports.OperationID(w.operation), Step: work.StepNumber(w.step)}
 	source := postgres.KubernetesStep{Project: lab.step.Project, Environment: lab.step.Environment, Service: lab.step.Service,
-		Revision: w.revision, Target: lab.step.Target, Agent: lab.step.Agent, Namespace: lab.step.Namespace,
+		Revision: w.revision, Target: lab.step.Target, Agent: w.agent, Namespace: lab.step.Namespace,
 		Repository: lab.step.Repository, ImageDigest: lab.step.ImageDigest, Port: 8080, Generation: 1}
 	input, digest, err := prepareKubernetesInput(lab.installation, key, source, work.ActionEnsureRevision, w.stage, w.expected, w.ordinal)
 	if err != nil {
 		lab.t.Fatal(err)
 	}
-	row := postgres.ConnectorIntent{Operation: w.operation, Agent: lab.step.Agent, Step: w.step, Fence: fence, Trust: 1, Enrollment: 2, Input: input}
+	row := postgres.ConnectorIntent{Operation: w.operation, Agent: w.agent, Step: w.step, Fence: fence, Trust: 1, Enrollment: 2, Input: input}
 	if w.phase != unanswered {
 		receipt := &agentwire.Receipt{
 			OperationId: w.operation.String(), Step: w.step, Sequence: 1, Attempt: 1, LeaseFence: 1, ReceiptPhase: agentwire.Rejected, Code: w.code,
-			WorkDigest: digest[:], ResourceGeneration: 1, ResourceFence: fence, AgentId: lab.step.Agent.String(), TargetId: lab.step.Target.String(),
+			WorkDigest: digest[:], ResourceGeneration: 1, ResourceFence: fence, AgentId: w.agent.String(), TargetId: lab.step.Target.String(),
 			TrustGeneration: 1, EnrollmentGeneration: 2,
-			ReportProof: &agentwire.ReportProof{AgentId: lab.step.Agent.String(), SessionId: restartEvidenceID(12).String(),
+			ReportProof: &agentwire.ReportProof{AgentId: w.agent.String(), SessionId: restartEvidenceID(12).String(),
 				KeyId: "node-key", JournalCounter: fence, ReportSequence: fence},
 		}
 		if w.phase == completed {
@@ -114,6 +121,17 @@ func (lab *connectorLab) add(w connectorWork) *postgres.ConnectorIntent {
 func (lab *connectorLab) shift(operation byte, revision, expected work.ID, phase, code string) *postgres.ConnectorIntent {
 	return lab.add(connectorWork{operation: restartEvidenceID(operation), step: 2, stage: runtime.KubernetesShift,
 		revision: revision, expected: expected, phase: phase, code: code})
+}
+
+// former stores an attempt of a shift the target's former connector identity
+// was signed, whose reports the key the signer certified for that identity
+// verifies. The ledger binds every attempt of a step to the one agent of its
+// step row, so a retry of that shift is another attempt of the former identity.
+func (lab *connectorLab) former(revision work.ID, phase string) *postgres.ConnectorIntent {
+	agent := restartEvidenceID(0x98)
+	lab.keys[connectorSigner{agent: agent, trust: 1, enrollment: 2}] = lab.keys[connectorSigner{agent: lab.step.Agent, trust: 1, enrollment: 2}]
+	return lab.add(connectorWork{operation: restartEvidenceID(0x11), step: 2, stage: runtime.KubernetesShift, revision: revision,
+		phase: phase, agent: agent})
 }
 
 func (lab *connectorLab) ConnectorIntents(_ context.Context, step postgres.KubernetesStepEvidence, operation ports.ID, before uint64, limit int32) ([]postgres.ConnectorIntent, error) {
@@ -136,14 +154,23 @@ func (lab *connectorLab) ConnectorObservations(_ context.Context, _ postgres.Kub
 }
 
 // ActiveSession answers for the step's identity only.
-func (lab *connectorLab) ActiveSession(_ context.Context, agent ports.ID, trustGeneration, enrollment uint64) (ports.ID, error) {
+func (lab *connectorLab) ActiveSession(_ context.Context, agent ports.ID, trustGeneration, enrollment uint64) (ports.ID, uint64, error) {
 	if lab.unsessioned != nil {
-		return ports.ID{}, lab.unsessioned
+		return ports.ID{}, 0, lab.unsessioned
 	}
 	if (connectorSigner{agent: agent, trust: trustGeneration, enrollment: enrollment}) != (connectorSigner{agent: lab.step.Agent, trust: 1, enrollment: lab.step.Enrollment}) {
-		return ports.ID{}, postgres.ErrNotFound
+		return ports.ID{}, 0, postgres.ErrNotFound
 	}
-	return lab.session, nil
+	return lab.session, lab.floor, nil
+}
+
+// PlacedRevision answers the revisions the API approved for the placement.
+func (lab *connectorLab) PlacedRevision(_ context.Context, _ postgres.KubernetesStepEvidence, revision ports.ID) (postgres.PlacedRevision, error) {
+	placed, approved := lab.placed[revision]
+	if !approved {
+		return postgres.PlacedRevision{}, postgres.ErrNotFound
+	}
+	return placed, nil
 }
 
 // observe stores a connector report of the admitted session naming the
@@ -174,6 +201,13 @@ func (lab *connectorLab) history() connectorHistory {
 }
 
 func (lab *connectorLab) active() (work.ID, error) { return lab.history().activeRevision() }
+
+// sameHold reports whether err refuses the work as want does: denied, and held
+// with want's code or with none.
+func sameHold(err, want error) bool {
+	return errors.Is(err, want) && errors.Is(err, trust.ErrDenied) &&
+		errors.Is(err, errcode.WORK002) == errors.Is(want, errcode.WORK002) && errors.Is(err, errcode.RUN002) == errors.Is(want, errcode.RUN002)
+}
 
 // input returns the stage and expected revision the signer would sign now.
 func (lab *connectorLab) input() (agentwire.ConnectorRevision, error) {
@@ -242,11 +276,28 @@ func TestConnectorExpectedRevisionComesFromNodeReports(t *testing.T) {
 		{name: "a candidate is not a selection", build: func(lab *connectorLab) {
 			lab.add(connectorWork{operation: restartEvidenceID(0x11), step: 0, stage: runtime.KubernetesPrepare, revision: first, phase: completed})
 		}},
-		{name: "a report under an unrecorded enrollment is no evidence", err: errcode.RUN002, build: func(lab *connectorLab) {
+		{name: "a stored report no certified key verifies holds", err: errcode.WORK002, build: func(lab *connectorLab) {
 			lab.shift(0x11, first, work.ID{}, completed, "").Enrollment = 1
 		}},
-		{name: "a report from another agent is no evidence", err: errcode.RUN002, build: func(lab *connectorLab) {
+		{name: "a stored report of an identity without certified keys holds", err: errcode.WORK002, build: func(lab *connectorLab) {
 			lab.shift(0x11, first, work.ID{}, completed, "").Agent = restartEvidenceID(0x99)
+		}},
+		{name: "a verified report of the former connector names nothing", err: errcode.RUN002, build: func(lab *connectorLab) {
+			lab.former(first, completed)
+		}},
+		{name: "a forged report of the former connector is refused", err: trust.ErrDenied, build: func(lab *connectorLab) {
+			lab.former(first, completed).Signature[0] ^= 1
+		}},
+		{name: "a report of the former connector stored with another phase is refused", err: trust.ErrDenied, build: func(lab *connectorLab) {
+			lab.former(first, completed).Phase = rejected
+		}},
+		{name: "a retry in flight after the former connector rejected it holds", err: errcode.WORK002, build: func(lab *connectorLab) {
+			lab.former(first, rejected)
+			lab.former(first, unanswered)
+		}},
+		{name: "a retry in flight after the former connector completed it holds", err: errcode.WORK002, build: func(lab *connectorLab) {
+			lab.former(first, completed)
+			lab.former(first, unanswered)
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -256,7 +307,7 @@ func TestConnectorExpectedRevisionComesFromNodeReports(t *testing.T) {
 			if test.err == nil && (err != nil || active != test.want) {
 				t.Fatalf("serving revision = %s, %v; want %s", active, err, test.want)
 			}
-			if test.err != nil && (!errors.Is(err, test.err) || !errors.Is(err, trust.ErrDenied) || active != (work.ID{})) {
+			if test.err != nil && (!sameHold(err, test.err) || active != (work.ID{})) {
 				t.Fatalf("serving revision = %s, %v; want a hold with %s", active, err, test.err)
 			}
 		})
@@ -273,15 +324,20 @@ func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unrecorded := func(lab *connectorLab) { lab.shift(0x11, first, work.ID{}, completed, "").Enrollment = 1 }
+	replaced := func(lab *connectorLab) { lab.former(first, completed) }
 	observed := func(edit ...func(*agentwire.Observation)) func(*connectorLab) {
 		return func(lab *connectorLab) {
-			unrecorded(lab)
+			replaced(lab)
 			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second, edit...)
 		}
 	}
 	earlier := restartEvidenceID(0x13)
 	earlierChallenge := work.SessionChallenge(earlier)
+	proof := func(sequence, counter uint64) func(*agentwire.Observation) {
+		return func(report *agentwire.Observation) {
+			report.Sequence, report.ReportProof.ReportSequence, report.ReportProof.JournalCounter = sequence, sequence, counter
+		}
+	}
 	for _, test := range []struct {
 		name  string
 		build func(*connectorLab)
@@ -289,26 +345,26 @@ func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 		err   error
 	}{
 		{name: "the observation decides when reports cannot", want: second, build: observed()},
-		{name: "no observation", err: errcode.RUN002, build: unrecorded},
+		{name: "no observation", err: errcode.RUN002, build: replaced},
 		{name: "an observation signed by another key", err: errcode.RUN002, build: func(lab *connectorLab) {
-			unrecorded(lab)
+			replaced(lab)
 			lab.observe(stranger, lab.step.Agent, lab.step.Service, second)
 		}},
 		{name: "an observation altered after signing", err: errcode.RUN002, build: func(lab *connectorLab) {
-			unrecorded(lab)
+			replaced(lab)
 			stored := lab.observe(lab.private, lab.step.Agent, lab.step.Service, first)
 			stored.SigningBytes = []byte(strings.Replace(string(stored.SigningBytes), first.String(), second.String(), 1))
 		}},
 		{name: "an observation claimed by another agent", err: errcode.RUN002, build: func(lab *connectorLab) {
-			unrecorded(lab)
+			replaced(lab)
 			lab.observe(lab.private, restartEvidenceID(0x99), lab.step.Service, second)
 		}},
 		{name: "an observation of another Service", err: errcode.RUN002, build: func(lab *connectorLab) {
-			unrecorded(lab)
+			replaced(lab)
 			lab.observe(lab.private, lab.step.Agent, restartEvidenceID(0x55), second)
 		}},
 		{name: "an observation without a serving revision", err: errcode.RUN002, build: func(lab *connectorLab) {
-			unrecorded(lab)
+			replaced(lab)
 			lab.observe(lab.private, lab.step.Agent, lab.step.Service, work.ID{})
 		}},
 		{name: "a stale observation", err: errcode.RUN002, build: func(lab *connectorLab) {
@@ -339,18 +395,18 @@ func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 			lab.unsessioned = postgres.ErrNotFound
 		}},
 		{name: "more stored reports than the signer reads", err: errcode.RUN002, build: func(lab *connectorLab) {
-			unrecorded(lab)
+			replaced(lab)
 			for range connectorObservationMax + 1 {
 				lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
 			}
 		}},
 		{name: "the latest signed report decides", want: first, build: func(lab *connectorLab) {
-			unrecorded(lab)
+			replaced(lab)
 			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
 			lab.observe(lab.private, lab.step.Agent, lab.step.Service, first)
 		}},
 		{name: "the latest signed report decides whatever the stored order", want: first, build: func(lab *connectorLab) {
-			unrecorded(lab)
+			replaced(lab)
 			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
 			lab.observe(lab.private, lab.step.Agent, lab.step.Service, first)
 			slices.Reverse(lab.observations)
@@ -367,6 +423,44 @@ func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 			lab.shift(0x11, first, work.ID{}, unanswered, "")
 			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
 		}},
+		{name: "an unanswered shift of the former connector holds despite the observation", err: errcode.WORK002, build: func(lab *connectorLab) {
+			lab.former(first, unanswered)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
+		}},
+		{name: "a retry in flight after the former connector rejected it holds despite the observation", err: errcode.WORK002, build: func(lab *connectorLab) {
+			lab.former(first, rejected)
+			lab.former(first, unanswered)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
+		}},
+		{name: "reports of the latest sequence naming different revisions hold", err: errcode.RUN002, build: func(lab *connectorLab) {
+			observed(proof(2, 2))(lab)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, first, proof(2, 2))
+		}},
+		{name: "a report of a later journal entry at an earlier sequence holds", err: errcode.RUN002, build: func(lab *connectorLab) {
+			observed(proof(1, 3))(lab)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, first, proof(2, 2))
+		}},
+		{name: "reports of the latest sequence at different journal entries hold", err: errcode.RUN002, build: func(lab *connectorLab) {
+			observed(proof(2, 3))(lab)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second, proof(2, 2))
+		}},
+		{name: "the latest report stored twice decides", want: second, build: func(lab *connectorLab) {
+			observed(proof(2, 2))(lab)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, first, proof(1, 1))
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second, proof(2, 2))
+		}},
+		{name: "a stored report no certified key verifies holds despite the observation", err: errcode.WORK002, build: func(lab *connectorLab) {
+			lab.shift(0x11, first, work.ID{}, completed, "").Enrollment = 1
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
+		}},
+		{name: "an observation from before the last acknowledged journal entry", err: errcode.RUN002, build: func(lab *connectorLab) {
+			lab.floor = 2
+			observed()(lab)
+		}},
+		{name: "an observation at the last acknowledged journal entry decides", want: second, build: func(lab *connectorLab) {
+			lab.floor = 1
+			observed()(lab)
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lab := newConnectorLab(t)
@@ -375,7 +469,7 @@ func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 			if test.err == nil && (err != nil || serving != test.want) {
 				t.Fatalf("serving revision = %s, %v; want %s", serving, err, test.want)
 			}
-			if test.err != nil && (!errors.Is(err, test.err) || !errors.Is(err, trust.ErrDenied) || serving != (work.ID{})) {
+			if test.err != nil && (!sameHold(err, test.err) || serving != (work.ID{})) {
 				t.Fatalf("serving revision = %s, %v; want a hold with %s", serving, err, test.err)
 			}
 		})
@@ -391,7 +485,7 @@ func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 		},
 	} {
 		lab := newConnectorLab(t)
-		unrecorded(lab)
+		replaced(lab)
 		lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
 		fail(lab)
 		if serving, err := lab.history().servingRevision(); !errors.Is(err, down) || errors.Is(err, errcode.RUN002) || serving != (work.ID{}) {
@@ -401,7 +495,7 @@ func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 
 	// The signed shift input carries the observed revision as the expected one.
 	lab := newConnectorLab(t)
-	unrecorded(lab)
+	replaced(lab)
 	lab.add(connectorWork{operation: restartEvidenceID(0x20), step: 0, stage: runtime.KubernetesPrepare, revision: lab.step.Revision, phase: completed})
 	lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
 	if got, err := lab.input(); err != nil || got.Stage != runtime.KubernetesShift || got.Expected != second {
@@ -521,6 +615,81 @@ func TestConnectorStageFollowsOwnCompletedWork(t *testing.T) {
 	}
 }
 
+// The signer takes the node labels a placement requires from the revision the
+// API approved and signs them into every revision stage. A proposal that drops
+// or alters one is not the input it signs.
+func TestConnectorSignsTheApprovedNodeLabels(t *testing.T) {
+	labels := []runtime.KubernetesNodeLabel{{Key: "example.test/zone", Value: "edge"}, {Key: "kubernetes.io/os", Value: "linux"}}
+	altered := slices.Clone(labels)
+	altered[0].Value = "core"
+	for name, approve := range map[string]func(*connectorLab){
+		"candidate": func(*connectorLab) {},
+		"shift": func(lab *connectorLab) {
+			lab.add(connectorWork{operation: work.ID(lab.step.Lease.Key.OperationID), stage: runtime.KubernetesPrepare,
+				revision: lab.step.Revision, phase: completed})
+		},
+		"restart": func(lab *connectorLab) {
+			lab.step.RestartOrdinal, lab.step.PreviousOrdinal = 2, 1
+			lab.shift(0x11, lab.step.Revision, work.ID{}, completed, "")
+			lab.add(connectorWork{operation: restartEvidenceID(0x12), stage: runtime.KubernetesRestart,
+				revision: lab.step.Revision, expected: lab.step.Revision, ordinal: 1, phase: completed})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lab := newConnectorLab(t)
+			lab.step.RequiredNodeLabels = labels
+			approve(lab)
+			_, approved, err := lab.history().approvedInput()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if signed := signedNodeLabels(t, approved); !slices.Equal(signed, labels) {
+				t.Fatalf("signed node labels = %+v, want %+v", signed, labels)
+			}
+			for kind, proposed := range map[string][]runtime.KubernetesNodeLabel{
+				"approved": labels, "none": nil, "one dropped": labels[1:], "altered": altered,
+			} {
+				if slices.Equal(lab.proposal(approved, proposed), approved) != (kind == "approved") {
+					t.Fatalf("the %s labels matched the signer's input: %t", kind, kind != "approved")
+				}
+			}
+		})
+	}
+}
+
+// signedNodeLabels reads the node labels a signed revision input carries.
+func signedNodeLabels(t *testing.T, raw []byte) []runtime.KubernetesNodeLabel {
+	t.Helper()
+	message, err := agentwire.DecodeEnvelopeInput(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var labels []runtime.KubernetesNodeLabel
+	for _, label := range message.GetEnsureRevision().GetSettings().GetRequiredNodeLabels() {
+		labels = append(labels, runtime.KubernetesNodeLabel{Key: label.GetKey(), Value: label.GetValue()})
+	}
+	return labels
+}
+
+// proposal is the worker's input for the stage of the approved one, made
+// with the given node labels.
+func (lab *connectorLab) proposal(approved []byte, labels []runtime.KubernetesNodeLabel) []byte {
+	lab.t.Helper()
+	revision, err := agentwire.ReadConnectorRevision(approved)
+	if err != nil {
+		lab.t.Fatal(err)
+	}
+	source := postgres.KubernetesStep{Project: lab.step.Project, Environment: lab.step.Environment, Service: lab.step.Service,
+		Revision: lab.step.Revision, Target: lab.step.Target, Agent: lab.step.Agent, Namespace: lab.step.Namespace,
+		Repository: lab.step.Repository, ImageDigest: lab.step.ImageDigest, Port: 8080, Generation: 1, RequiredNodeLabels: labels}
+	raw, _, err := prepareKubernetesInput(lab.installation, lab.step.Lease.Key, source, work.ActionEnsureRevision,
+		revision.Stage, revision.Expected, revision.Ordinal)
+	if err != nil {
+		lab.t.Fatal(err)
+	}
+	return raw
+}
+
 func TestConnectorRetirementNeedsOwnShift(t *testing.T) {
 	first, second := restartEvidenceID(0x70), restartEvidenceID(0x72)
 	operation := restartEvidenceID(0x20)
@@ -547,20 +716,138 @@ func TestConnectorRetirementNeedsOwnShift(t *testing.T) {
 		t.Fatal("the retirement does not name the revision the shift replaced")
 	}
 
+	// After a failed check only the selector's return to the replaced revision
+	// lets the approved one retire.
+	unchecked := verified
+	unchecked.phase, unchecked.code = rejected, string(errcode.RUN002)
+	restored := connectorWork{operation: operation, step: 4, stage: runtime.KubernetesShift, revision: first, expected: second, phase: completed}
+	input, _, err = build(t, bound, prepared, shifted, unchecked, restored).history().approvedInput()
+	want, _, _ := agentwire.PrepareKubernetesRetirement(lab.step.Service, second, connectorNamespace, 4*time.Second)
+	if err != nil || input.Digest != want.Digest {
+		t.Fatalf("retirement after the selector went back: %+v, %v", input, err)
+	}
+
 	failed := shifted
 	failed.phase, failed.code = rejected, string(errcode.RUN002)
 	firstBinding := shifted
 	firstBinding.expected = work.ID{}
+	unrestored := restored
+	unrestored.phase, unrestored.code = rejected, string(errcode.RUN002)
 	for name, works := range map[string][]connectorWork{
 		"no shift by this operation": {bound, prepared},
 		"the shift failed":           {bound, prepared, failed},
 		"nothing was replaced":       {prepared, firstBinding},
 		"the selector moved on": {bound, prepared, shifted,
 			{operation: restartEvidenceID(0x30), step: 2, stage: runtime.KubernetesShift, revision: first, expected: second, phase: completed}},
+		"a failed check before the selector went back": {bound, prepared, shifted, unchecked},
+		"another operation returned the selector": {bound, prepared, shifted, unchecked,
+			{operation: restartEvidenceID(0x30), step: 2, stage: runtime.KubernetesShift, revision: first, expected: second, phase: completed}},
+		"a failed return of the selector":                 {bound, prepared, shifted, unchecked, unrestored},
+		"a return of the selector without a failed check": {bound, prepared, shifted, verified, restored},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, _, err := build(t, works...).history().approvedInput(); !errors.Is(err, trust.ErrDenied) {
 				t.Fatalf("retirement was approved: %v", err)
+			}
+		})
+	}
+}
+
+// A failed check of this operation's shift returns the selector to the
+// revision the shift replaced, described as the API approved that revision,
+// while the selector still holds the approved one. An unsettled or unproved
+// history signs no return.
+func TestConnectorRestorationReturnsToTheReplacedRevision(t *testing.T) {
+	first, second := restartEvidenceID(0x70), restartEvidenceID(0x72)
+	operation := restartEvidenceID(0x20)
+	previous := postgres.PlacedRevision{ID: first, Repository: "registry.example.com/example/previous", ImageDigest: work.Digest{2},
+		Port: 8081, RequiredNodeLabels: []runtime.KubernetesNodeLabel{{Key: "example.test/zone", Value: "edge"}}}
+	build := func(t *testing.T, works ...connectorWork) *connectorLab {
+		lab := newConnectorLab(t)
+		lab.step.Lease.Key.Step = 4
+		lab.placed = map[work.ID]postgres.PlacedRevision{first: previous}
+		for _, w := range works {
+			lab.add(w)
+		}
+		return lab
+	}
+	bound := connectorWork{operation: restartEvidenceID(0x11), step: 2, stage: runtime.KubernetesShift, revision: first, phase: completed}
+	prepared := connectorWork{operation: operation, step: 0, stage: runtime.KubernetesPrepare, revision: second, phase: completed}
+	shifted := connectorWork{operation: operation, step: 2, stage: runtime.KubernetesShift, revision: second, expected: first, phase: completed}
+	unchecked := connectorWork{operation: operation, step: 3, stage: runtime.KubernetesShift, revision: second, expected: second,
+		phase: rejected, code: string(errcode.RUN002)}
+
+	lab := build(t, bound, prepared, shifted, unchecked)
+	_, approved, err := lab.history().approvedInput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := agentwire.ReadConnectorRevision(approved); err != nil || got.Stage != runtime.KubernetesShift ||
+		got.Revision != first || got.Expected != second {
+		t.Fatalf("return of the selector = %+v, %v", got, err)
+	}
+	if signed := signedNodeLabels(t, approved); !slices.Equal(signed, previous.RequiredNodeLabels) {
+		t.Fatalf("the return signed the node labels %+v", signed)
+	}
+	// The worker proposes the same input from the revision it returns to, and
+	// only from that one.
+	source := postgres.KubernetesStep{Project: lab.step.Project, Environment: lab.step.Environment, Service: lab.step.Service,
+		Revision: first, Target: lab.step.Target, Agent: lab.step.Agent, Namespace: lab.step.Namespace,
+		Repository: previous.Repository, ImageDigest: previous.ImageDigest, Port: previous.Port, Generation: 1,
+		RequiredNodeLabels: previous.RequiredNodeLabels}
+	approvedSource := source
+	approvedSource.Repository, approvedSource.ImageDigest, approvedSource.Port, approvedSource.RequiredNodeLabels =
+		lab.step.Repository, lab.step.ImageDigest, 8080, nil
+	for name, proposal := range map[string]postgres.KubernetesStep{"returned": source, "described as the approved": approvedSource} {
+		raw, _, err := prepareKubernetesInput(lab.installation, lab.step.Lease.Key, proposal, work.ActionEnsureRevision,
+			runtime.KubernetesShift, second, 0)
+		if err != nil || slices.Equal(raw, approved) != (name == "returned") {
+			t.Fatalf("the %s revision proposed the signer's input: %t, %v", name, name != "returned", err)
+		}
+	}
+
+	checked := unchecked
+	checked.phase, checked.code = completed, ""
+	if got, err := build(t, bound, prepared, shifted, checked).input(); err != nil || got.Revision != second || got.Expected != second {
+		t.Fatalf("after a check that succeeded: %+v, %v", got, err)
+	}
+	retry := build(t, bound, prepared, shifted, unchecked)
+	retry.step.Lease.Key.Step = work.StepNumber(unchecked.step)
+	if got, err := retry.input(); err != nil || got.Revision != second || got.Expected != second {
+		t.Fatalf("a retry of the refused check: %+v, %v", got, err)
+	}
+	open := unchecked
+	open.phase, open.code = unanswered, ""
+	unshifted := shifted
+	unshifted.phase = unanswered
+	firstBinding := shifted
+	firstBinding.expected = work.ID{}
+	moved := connectorWork{operation: restartEvidenceID(0x30), step: 2, stage: runtime.KubernetesShift,
+		revision: restartEvidenceID(0x74), expected: second, phase: completed}
+	returned := connectorWork{operation: operation, step: 4, stage: runtime.KubernetesShift, revision: first, expected: second, phase: completed}
+	unplaced := bound
+	unplaced.revision = restartEvidenceID(0x76)
+	fromUnplaced := shifted
+	fromUnplaced.expected = unplaced.revision
+	for name, test := range map[string]struct {
+		works []connectorWork
+		step  work.StepNumber
+		want  error
+	}{
+		"an unanswered check":               {works: []connectorWork{bound, prepared, shifted, open}, want: errSelectionPending},
+		"an unanswered shift":               {works: []connectorWork{bound, prepared, unshifted, unchecked}, want: errSelectionPending},
+		"no shift by this operation":        {works: []connectorWork{bound, prepared, unchecked}, want: trust.ErrDenied},
+		"a first binding":                   {works: []connectorWork{prepared, firstBinding, unchecked}, want: trust.ErrDenied},
+		"a revision the API never approved": {works: []connectorWork{unplaced, prepared, fromUnplaced, unchecked}, want: trust.ErrDenied},
+		"the selector moved on":             {works: []connectorWork{bound, prepared, shifted, unchecked, moved}, want: trust.ErrDenied},
+		"the selector already went back": {works: []connectorWork{bound, prepared, shifted, unchecked, returned}, step: 5,
+			want: trust.ErrDenied},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lab := build(t, test.works...)
+			lab.step.Lease.Key.Step = cmp.Or(test.step, lab.step.Lease.Key.Step)
+			if _, err := lab.input(); !errors.Is(err, test.want) {
+				t.Fatalf("return of the selector = %v, want %v", err, test.want)
 			}
 		})
 	}

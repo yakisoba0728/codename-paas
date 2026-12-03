@@ -75,7 +75,7 @@ func (a Approval) Allows(req Request, ref ports.EnrollmentRef, now time.Time) bo
 func (a Approval) AllowsReturn(ref ports.EnrollmentRef, scope EnrollmentScope, agent work.ID, generation work.Generation, fingerprint, seal work.Digest, now time.Time) bool {
 	return a.Writer == API && !a.Revoked && a.Approver.Valid() && a.Approver.Kind() == model.SubjectHuman &&
 		!a.MFAConsumedAt.IsZero() && !now.Before(a.MFAConsumedAt) &&
-		a.MFAChallengeID != (ports.ChallengeID{}) && a.OperationID != (ports.OperationID{}) &&
+		a.MFAChallengeID != (ports.ChallengeID{}) && a.OperationID != (ports.OperationID{}) && a.EnrollmentID != (work.ID{}) &&
 		a.OperationID == ref.OperationID && a.AgentID == agent && a.AgentID == ref.NodeID &&
 		a.Scope.Matches(scope) && a.EnrollmentGeneration == generation && a.CertificateFingerprint == fingerprint &&
 		a.SealingKeyID == seal && a.CSRDigest != (work.Digest{})

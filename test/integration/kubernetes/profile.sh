@@ -254,8 +254,10 @@ if [[ -n ${R3B_TEST_RUN:-} ]]; then
   test_flags=(-run "$R3B_TEST_RUN")
 fi
 target=./test/integration/kubernetes
+tags=integration
+if [[ -n ${R3B_INVENTORY_NODE:-} ]]; then tags+=,k3s_inventory; fi
 if [[ ${CODENAME_TEST_MIXED:-} == 1 ]]; then target=./test/integration/mixed; fi
 # The product rollout drives the control-plane roles of the Docker product fixture against this namespace.
 if [[ ${CODENAME_TEST_K3S_PRODUCT:-} == 1 ]]; then target=./test/integration/docker; fi
 R3B_CNI_VERIFIED=1 R3B_PROFILE="$profile" R3B_NAMESPACE="$ns" R3B_GATEWAY_NAMESPACE="$edge_ns" R3B_CONNECTOR="$connector" R3B_PORT="$port" \
-  R3B_HTTP_PORT="$http_port" R3B_ALTERNATE_PORT="$alternate_port" R3B_CA="$(cat "$tmp/ca.pem")" go test -tags=integration -p 4 -count=1 -v "${test_flags[@]}" "${coverage_flags[@]}" "$target"
+  R3B_HTTP_PORT="$http_port" R3B_ALTERNATE_PORT="$alternate_port" R3B_CA="$(cat "$tmp/ca.pem")" go test -tags="$tags" -p 4 -count=1 -v "${test_flags[@]}" "${coverage_flags[@]}" "$target"

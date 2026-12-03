@@ -20,6 +20,16 @@ k3s_id=
 kubectl_source_id=
 kubeconfig=/etc/rancher/k3s/k3s.yaml
 installed_config=
+unmount_job_namespaces() {
+    local namespace
+    local -a mounts
+    mapfile -t mounts < <(awk -v root="$tmp/exec/netns" \
+        '$5 == root || index($5, root "/") == 1 { print $5 }' /proc/self/mountinfo | LC_ALL=C sort -r)
+    for namespace in "${mounts[@]}"; do
+        "${sudo_cmd[@]}" umount -- "$namespace" || return 1
+    done
+}
+
 cleanup() {
     local rc=$?
     trap - EXIT
@@ -43,7 +53,12 @@ cleanup() {
         fi
     fi
     if [[ -n $bridge ]]; then "${sudo_cmd[@]}" ip link delete "$bridge" || rc=1; fi
-    "${sudo_cmd[@]}" rm -rf -- "$tmp" || rc=1
+    # Docker can leave its default network namespace mounted after shutdown.
+    if [[ -n $dockerd_launcher ]] && ! unmount_job_namespaces; then
+        rc=1
+    else
+        "${sudo_cmd[@]}" rm -rf -- "$tmp" || rc=1
+    fi
     exit "$rc"
 }
 trap cleanup EXIT

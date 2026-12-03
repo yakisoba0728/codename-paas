@@ -143,7 +143,8 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[s
 	heldExecution := f.checkReleaseProcess(t, admin, ctx, backend, auth, human, session, sessionToken, clock)
 	t.Run("Fleet", func(t *testing.T) {
 		fleetFixture{apiFixture: f, admin: admin, ctx: ctx, backend: backend, auth: auth, scope: human,
-			session: session, clock: clock, human: sessionToken, pat: apiToken.Token, otherOrg: otherOrg, gatewayDSN: dsns["gateway"]}.run(t)
+			session: session, clock: clock, human: sessionToken, pat: apiToken.Token, otherOrg: otherOrg, gatewayDSN: dsns["gateway"],
+			signerDSN: dsns["signer"]}.run(t)
 	})
 	approver := addPlanApprover(t, f, admin, installation, keyData)
 	approver.login(t, f, time.Now().Unix()/30)

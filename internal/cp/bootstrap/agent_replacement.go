@@ -49,13 +49,16 @@ func (r agentReplacementTx) ApprovedRotation(ctx context.Context, slot work.ID) 
 	}, nil
 }
 
+// ApprovedReturn accepts the approval of the agent's return request only when its consumed step-up
+// proof binds the approveEnrollment intent recomputed from the row: the request, organization, CSR
+// and the quarantine incident that the proof released.
 func (r agentReplacementTx) ApprovedReturn(ctx context.Context, ref ports.EnrollmentRef) (trust.Approval, error) {
 	row, err := r.tx.ReplacementApproval(ctx, work.ID(ref.OperationID), replaceReturn)
 	if err != nil {
 		return trust.Approval{}, err
 	}
-	if row.OldKey != r.node.SealingKeyID ||
-		row.Intent != trust.ReturnApprovalDigest(work.ID(ref.OperationID), r.node, row.NewKey, row.CSR) {
+	if row.Request == (work.ID{}) || row.OldKey != r.node.SealingKeyID ||
+		row.Intent != trust.EnrollmentApprovalDigest(row.Request, r.scope.Org, row.CSR, row.Incident) {
 		return trust.Approval{}, trust.ErrDenied
 	}
 	subject, err := model.NewSubject(model.SubjectID(row.Approver), model.SubjectHuman)
@@ -63,11 +66,17 @@ func (r agentReplacementTx) ApprovedReturn(ctx context.Context, ref ports.Enroll
 		return trust.Approval{}, err
 	}
 	return trust.Approval{
-		Writer: trust.API, OperationID: ref.OperationID, AgentID: r.node.AgentID, Scope: r.scopeFor(row.Trust),
-		Approver: subject, MFAChallengeID: ports.ChallengeID(row.MFA), MFAConsumedAt: row.ConsumedMFA,
+		Writer: trust.API, EnrollmentID: row.Request, OperationID: ref.OperationID, AgentID: r.node.AgentID,
+		Scope: r.scopeFor(row.Trust), Approver: subject, MFAChallengeID: ports.ChallengeID(row.MFA), MFAConsumedAt: row.ConsumedMFA,
 		EnrollmentGeneration: work.Generation(row.Enrollment), CertificateFingerprint: row.Certificate,
 		SealingKeyID: row.NewKey, CSRDigest: row.CSR,
 	}, nil
+}
+
+func (r agentReplacementTx) RecordReturnRequest(ctx context.Context, record signer.ReturnRequestRecord) (work.ID, error) {
+	return r.tx.RecordReturnRequest(ctx, r.row, postgres.ReturnRequestRow{
+		CSR: record.CSR, CSRDigest: record.CSRDigest, SealKey: record.Seal.PublicKey, Lifetime: trust.ReturnRequestLifetime,
+	})
 }
 
 func (r agentReplacementTx) SealingKeyUsed(ctx context.Context, key work.Digest) (bool, error) {

@@ -32,11 +32,15 @@ func (d productReleaseDispatch) submitKubernetes(ctx context.Context, app rollou
 	if action == 0 {
 		return errcode.WORK001
 	}
+	selected, restored := connectorSelection(cmd), work.ID{}
+	if selected != cmd.Desired {
+		restored = selected.ID
+	}
 	var binding releases.ReceiptBinding
-	fence, err := d.store.PrepareKubernetesStep(ctx, key, cmd.PlacementID, action, func(step postgres.KubernetesStep) ([]byte, work.Digest, error) {
+	fence, err := d.store.PrepareKubernetesStep(ctx, key, cmd.PlacementID, restored, action, func(step postgres.KubernetesStep) ([]byte, work.Digest, error) {
 		if step.Application != app.ID || step.Project != scope.ProjectID || step.Environment != scope.EnvironmentID ||
 			step.Target != token.Target.TargetID || step.Agent != token.Target.AgentID ||
-			step.Revision != cmd.Desired.ID || step.ImageDigest != cmd.Desired.Digest || !approvedConnectorOrdinal(cmd, step) {
+			step.Revision != selected.ID || step.ImageDigest != selected.Digest || !approvedConnectorOrdinal(cmd, step) {
 			return nil, work.Digest{}, errcode.WORK001
 		}
 		raw, digest, err := prepareKubernetesInput(scope.InstallationID, key, step, action, stage, revision, cmd.Ordinal)
@@ -53,7 +57,7 @@ func (d productReleaseDispatch) submitKubernetes(ctx context.Context, app rollou
 	if binding.Digest != fence.WorkDigest {
 		return errcode.WORK001
 	}
-	if err := d.store.BindRolloutReceipt(ctx, app.Scope, app.ID, token, binding); err != nil {
+	if err := d.store.BindRolloutReceipt(ctx, app.Scope, app.ID, cmd, binding); err != nil {
 		return err
 	}
 	_, err = d.signer.SignApprovedStep(ctx, ports.ApprovedStepRef{Key: key, Fence: fence})
@@ -72,13 +76,22 @@ func connectorCommand(cmd releases.Command) (work.ActionKind, runtime.Kubernetes
 		return work.ActionEnsureRevision, runtime.KubernetesPrepare, work.ID{}
 	case releases.Shift:
 		return work.ActionEnsureRevision, runtime.KubernetesShift, cmd.Previous.ID
-	case releases.VerifyServing:
+	case releases.VerifyServing, releases.RestoreSelector:
 		return work.ActionEnsureRevision, runtime.KubernetesShift, cmd.Desired.ID
 	case releases.Retire:
 		return work.ActionRetireRevision, 0, cmd.Retiring.ID
-	case releases.Verify, releases.Drain, releases.RestoreSelector, releases.Restore:
+	case releases.Verify, releases.Drain, releases.Restore:
 	}
 	return 0, 0, work.ID{}
+}
+
+// connectorSelection is the revision a connector work describes: the approved
+// one, or for a restoration the one the shift replaced.
+func connectorSelection(cmd releases.Command) releases.Revision {
+	if cmd.Token.Phase == releases.RestoreSelector {
+		return cmd.Previous
+	}
+	return cmd.Desired
 }
 
 func approvedConnectorOrdinal(cmd releases.Command, step postgres.KubernetesStep) bool {
@@ -103,7 +116,7 @@ func prepareKubernetesInput(installation work.ID, key ports.StepKey, s postgres.
 		input, raw, err = agentwire.PrepareKubernetesRetirement(s.Service, revision, s.Namespace, s.DrainTimeout)
 	} else {
 		var spec runtime.KubernetesRevisionSpec
-		if spec, err = connectorRevisionSpec(s.Service, s.Revision, s.Repository, s.ImageDigest, s.Port, stage, revision); err == nil {
+		if spec, err = connectorRevisionSpec(s.Service, s.Revision, s.Repository, s.ImageDigest, s.Port, s.RequiredNodeLabels, stage, revision); err == nil {
 			if stage == runtime.KubernetesRestart {
 				spec.RestartOrdinal = ordinal
 			}

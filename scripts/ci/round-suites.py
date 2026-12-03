@@ -38,7 +38,7 @@ IMAGES = {
     "docker": ("traefik", "busybox"),
     "uid-probe": ("postgres",),
     "buildkit": ("buildkit", "busybox", "docker", "registry"),
-    "runbuild-dind": ("docker", "buildkit", "registry", "postgres"),
+    "runbuild-dind": ("docker", "buildkit", "registry", "postgres", "k3s"),
 }
 GO_TEST = ("go", "test", "-tags=integration", "-race", "-count=1", "-timeout=7m", "-json")
 ERRORS = (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError)
@@ -169,16 +169,16 @@ def execute(evidence, name, command, package, labs=(), required=(), container_co
             if not proc.returncode:
                 report.update(json.loads(usage.read_text().splitlines()[-1]))
             report["exit_code"] = proc.returncode
-        if proc.returncode:
-            # Keep Go events even when a fixture or assertion fails.
+            if proc.returncode:
+                # Save Go events before temporary-directory cleanup can fail.
+                if package is not None:
+                    try:
+                        passed_tests(log, events, package, required, profiles, profile_required, isolated_gateway)
+                    except RuntimeError as err:
+                        report["test_error"] = str(err)
+                raise RuntimeError(f"시험 종료 코드 {proc.returncode} ({log})")
             if package is not None:
-                try:
-                    passed_tests(log, events, package, required, profiles, profile_required, isolated_gateway)
-                except RuntimeError as err:
-                    report["test_error"] = str(err)
-            raise RuntimeError(f"시험 종료 코드 {proc.returncode} ({log})")
-        if package is not None:
-            report["passed_tests"] = passed_tests(log, events, package, required, profiles, profile_required, isolated_gateway)
+                report["passed_tests"] = passed_tests(log, events, package, required, profiles, profile_required, isolated_gateway)
         if profiles:
             report["profiles"] = list(profiles)
         if verify_evidence is not None:
@@ -356,13 +356,16 @@ def run_product(evidence, name):
     runner = suite.get("runner")
     with tempfile.TemporaryDirectory(prefix="cn-product-") as scratch:
         if runner == "k3s":
-            # Warm the race test and the shipped static role before starting the cluster's budget.
-            subprocess.run(["go", "test", "-tags=integration", "-race", "-p=2", "-c",
-                            "-o", Path(scratch) / "docker.test", f"./{path}"], check=True)
+            # Match profile.sh and the subprocess builds made by the product fixtures.
+            compile_started = time.monotonic()
             subprocess.run(["go", "test", "-tags=integration", "-p=2", "-c",
-                            "-o", Path(scratch) / "testkit.test", "./internal/testkit"], check=True)
-            subprocess.run(["go", "build", "-p=2", "-o", Path(scratch) / "codename-server", "./cmd/codename-server"],
-                           env=os.environ | {"CGO_ENABLED": "0"}, check=True)
+                            "-o", scratch, f"./{path}", "./internal/testkit"], check=True)
+            static_env = os.environ | {"CGO_ENABLED": "0"}
+            subprocess.run(["go", "build", "-p=2", "-o", scratch, "./cmd/codename-server", "./cmd/codename-agent"],
+                           env=static_env, check=True)
+            subprocess.run(["go", "test", "-p=2", "-c", "-o", Path(scratch) / "signer-probe.test", "./internal/transport/cpipc"],
+                           env=static_env, check=True)
+            print(f"{name}: 사전 컴파일 {time.monotonic() - compile_started:.3f}초", flush=True)
             command = ["./test/integration/kubernetes/run.sh", "isolated", "gateway"]
             profiles = ("gateway",)
             flags = [os.environ.get("GOFLAGS", ""), "-json"]

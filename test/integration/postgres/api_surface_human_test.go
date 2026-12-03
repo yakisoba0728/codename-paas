@@ -269,10 +269,11 @@ func (s *surfaces) humanDecisions(t *testing.T) {
 func (s *surfaces) cliEnrollmentApproval(t *testing.T) {
 	t.Helper()
 	enrollment := newFixtureID(t)
+	_, target := s.seedWorkloadTarget(t, "enrollment-approval-fixture")
 	_, err := s.admin.Exec(s.ctx, `INSERT INTO codename.enrollments(org_id,id,target_id,requested_roles,token_mac,consumed_at,csr_fingerprint,csr_der,
 delivery_public_key,trust_generation,expires_at,phase)
-SELECT org_id,$2,id,'{workload}',sha256('surface-enrollment'),now(),sha256('surface-csr'),'surface-csr'::bytea,
-sha256('surface-delivery'),1,now()+interval '1 hour','Pending' FROM codename.targets WHERE org_id=$1 ORDER BY id LIMIT 1`, s.orgID(), enrollment)
+VALUES($1,$2,$3,'{workload}',sha256('surface-enrollment'),now(),sha256('surface-csr'),'surface-csr'::bytea,
+sha256('surface-delivery'),1,now()+interval '1 hour','Pending')`, s.orgID(), enrollment, target)
 	require(t, err)
 	fingerprint := work.Digest(sha256.Sum256([]byte("surface-csr")))
 	body, err := plans.CanonicalInput(server.EnrollmentApprovalInput{BaseGeneration: 1, Fingerprint: "sha256:" + fingerprint.String()})

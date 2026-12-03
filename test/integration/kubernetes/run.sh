@@ -103,7 +103,7 @@ listen=$(docker port "$id" 6443/tcp)
 printf '일회용 k3s 프로필=%s 실행=%s 네트워크=%s API=%s snapshotter=%s\n' \
   "$profile" "$name" "$net" "$listen" "$snapshotter"
 export KUBECONFIG="$tmp/kubeconfig" R3B_DISPOSABLE_PROFILE=1
-unset R3B_HOST_PROFILE R3B_SHARED_CERT_MANAGER
+unset R3B_HOST_PROFILE R3B_SHARED_CERT_MANAGER R3B_INVENTORY_NODE R3B_INVENTORY_AGENT
 for ((attempt=0; attempt<120; attempt++)); do
   if docker exec "$id" cat /etc/rancher/k3s/k3s.yaml > "$tmp/server-config" 2>/dev/null; then
     sed "s|https://127.0.0.1:6443|https://$listen|" "$tmp/server-config" > "$KUBECONFIG"
@@ -122,19 +122,25 @@ if (( attempt == 120 )); then
   exit 1
 fi
 kubectl wait "node/$name" --for=condition=Ready --timeout=90s
-if [[ "$profile" == inventory ]]; then
+start_agent() {
+  local node_name=$1
+  shift
   docker exec "$id" cat /var/lib/rancher/k3s/server/node-token > "$tmp/node-token"
-  agent=$(docker create --privileged --cgroupns private --name "$name-agent" --label "$label" --network "$net" \
+  agent=$(docker create --privileged --cgroupns private --name "$node_name" --label "$label" --network "$net" "${storage[@]}" \
     --mount "type=bind,src=$tmp/node-token,dst=/run/k3s-token,readonly" -e K3S_TOKEN_FILE=/run/k3s-token \
-    "$k3s_image" agent --server="https://$name:6443" --node-name="$name-agent" --snapshotter="$snapshotter")
+    "$k3s_image" agent --server="https://$name:6443" --node-name="$node_name" --snapshotter="$snapshotter" "$@")
   volumes+=" $(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' "$agent")"
   docker start "$agent" >/dev/null
+}
+if [[ "$profile" == inventory ]]; then
+  start_agent "$name-agent"
   kubectl wait "node/$name-agent" --for=create --timeout=75s
   kubectl wait "node/$name-agent" --for=condition=Ready --timeout=75s
   kubectl label "node/$name" codename.example/placement-inventory=east
   (
     cd ../../..
-    R3B_INVENTORY_NODE="$name" go test -tags=integration -p 4 -count=1 -timeout=30s -v \
+    R3B_INVENTORY_NODE="$name" R3B_INVENTORY_AGENT="$name-agent" \
+      go test -tags=integration,k3s_inventory -p 4 -count=1 -timeout=30s -v \
       -run '^TestNodeInventoryOnK3s$' ./test/integration/kubernetes
   )
   exit
@@ -179,25 +185,28 @@ if (( attempt == 30 )); then
 fi
 export R3B_ENCRYPTION_VERIFIED=1
 if [[ ${R3B_NODE_LABEL_LAB:-} == 1 ]]; then
-  K3S_TOKEN=$(docker exec "$id" cat /var/lib/rancher/k3s/server/node-token)
-  export K3S_TOKEN
-  agent=$(docker create --privileged --cgroupns private --name "$R3B_MATCH_NODE" --label "$label" --network "$net" --env K3S_TOKEN \
-    "$k3s_image" agent --server "https://$name:6443" --node-name "$R3B_MATCH_NODE" \
-    --snapshotter="$snapshotter" --node-label codename.example/test-placement=workload)
-  unset K3S_TOKEN
-  volumes+=" $(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' "$agent")"
-  docker start "$agent" >/dev/null
+  start_agent "$R3B_MATCH_NODE" --node-label codename.example/test-placement=workload
   for ((attempt=0; attempt<90; attempt++)); do
     if kubectl get node "$R3B_MATCH_NODE" -o name 2>/dev/null; then break; fi
     sleep 1
   done
-  (( attempt < 90 ))
+  if (( attempt == 90 )); then
+    printf 'k3s 에이전트 노드 등록 시간이 초과됐습니다. %s\n' "$R3B_MATCH_NODE" >&2
+    docker inspect --format 'running={{.State.Running}} oom={{.State.OOMKilled}} exit={{.State.ExitCode}}' "$agent" >&2 || true
+    docker exec "$agent" stat -f -c '%T' /var/lib/rancher/k3s >&2 || true
+    exit 1
+  fi
   kubectl wait "node/$R3B_MATCH_NODE" --for=condition=Ready --timeout=90s
   for ((attempt=0; attempt<30; attempt++)); do
     if docker exec "$agent" test -s /run/flannel/subnet.env; then break; fi
     sleep 1
   done
-  (( attempt < 30 ))
+  if (( attempt == 30 )); then
+    printf 'k3s 에이전트 Flannel 준비 시간이 초과됐습니다. %s\n' "$R3B_MATCH_NODE" >&2
+    exit 1
+  fi
+  kubectl label "node/$name" codename.example/placement-inventory=east
+  export R3B_INVENTORY_NODE="$name" R3B_INVENTORY_AGENT="$R3B_MATCH_NODE"
 fi
 if [[ -n ${R3B_REVISION_FIXTURE_ARCHIVE:-} ]]; then
   read -r build fixture_tag digest < <(awk -F '|' '$1 == "fixture-image" && $2 == "codename-revision-fixture-v1" {print $2, $3, $4}' ../../../tools/versions.lock)

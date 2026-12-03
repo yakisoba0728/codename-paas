@@ -35,6 +35,34 @@ func (b EdgeRouteBinder) Bind(ctx context.Context, wire *workcodec.SignedEnvelop
 	return runtime.BindVerifiedEnvelope(key, b.Target, action, work.Digest(wire.WorkDigest))
 }
 
+// BindExposure binds the signed edge or tunnel profile used by EdgeRoutes.
+func (b EdgeRouteBinder) BindExposure(ctx context.Context, wire *workcodec.SignedEnvelope) (runtime.VerifiedEnvelope, error) {
+	if b.Target.Kind != work.RuntimeDocker || wire.GetScope() != workcodec.EnvironmentWorkScope {
+		return runtime.VerifiedEnvelope{}, workcodec.ErrWorkDenied
+	}
+	key, err := verifyRuntimeWork(ctx, wire, b.Target, b.Installation, workcodec.ServerTarget, workcodec.EdgeRole, b.Verify)
+	if err != nil {
+		return runtime.VerifiedEnvelope{}, err
+	}
+	id, err := work.ParseID(wire.ResourceId)
+	if err != nil {
+		return runtime.VerifiedEnvelope{}, workcodec.ErrWorkDenied
+	}
+	ref := runtime.ResourceRef{ID: id, Generation: work.Generation(wire.ResourceGeneration), Fence: work.ResourceFence(wire.ResourceFence)}
+	action, err := workcodec.DecodeEdgeRoute(wire.Input, ref)
+	if err != nil {
+		return runtime.VerifiedEnvelope{}, err
+	}
+	for _, endpoint := range action.Intent.Backends {
+		ip, err := netip.ParseAddr(endpoint.Host)
+		if err != nil || !runtime.EdgePeerAllowed(b.Peers, b.PeerRanges, netip.AddrPortFrom(ip, endpoint.Port)) ||
+			(endpoint.Health.Port != 0 && !runtime.EdgePeerAllowed(b.Peers, b.PeerRanges, netip.AddrPortFrom(ip, endpoint.Health.Port))) {
+			return runtime.VerifiedEnvelope{}, workcodec.ErrWorkDenied
+		}
+	}
+	return work.BindVerifiedEnvelope(key, b.Target, action, work.Digest(wire.WorkDigest))
+}
+
 func (b EdgeRouteBinder) route(wire *workcodec.SignedEnvelope) (runtime.EdgeRoute, error) {
 	input := wire.Input.GetApplyRoute()
 	if input == nil || input.GetRouteId() != wire.ResourceId || !validate.ApplicationHostname(input.GetHost()) ||

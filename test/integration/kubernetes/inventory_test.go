@@ -1,4 +1,4 @@
-//go:build integration
+//go:build integration && k3s_inventory
 
 package kubernetes_test
 
@@ -17,11 +17,9 @@ import (
 
 func TestNodeInventoryOnK3s(t *testing.T) {
 	name := os.Getenv("R3B_INVENTORY_NODE")
-	if name == "" {
-		t.Skip("run run.sh isolated inventory")
-	}
-	if !strings.HasPrefix(name, "cdn-it-") || os.Getenv("R3B_DISPOSABLE_PROFILE") != "1" {
-		t.Fatal("inventory requires a disposable fixture")
+	agent := os.Getenv("R3B_INVENTORY_AGENT")
+	if !strings.HasPrefix(name, "cdn-it-") || !strings.HasPrefix(agent, name+"-") || os.Getenv("R3B_DISPOSABLE_PROFILE") != "1" {
+		t.Fatal("inventory requires a two-node disposable fixture")
 	}
 	config, _, err := testkit.OpenK3s(os.Getenv("KUBECONFIG"))
 	check(t, err)
@@ -38,6 +36,7 @@ func TestNodeInventoryOnK3s(t *testing.T) {
 	}
 	required := map[string]string{"codename.example/placement-inventory": "east"}
 	var eligible []string
+	var foundAgent bool
 	for _, node := range nodes {
 		if !node.Ready {
 			t.Fatalf("missing node status: %+v", node)
@@ -46,9 +45,15 @@ func TestNodeInventoryOnK3s(t *testing.T) {
 		if len(reasons) == 0 {
 			eligible = append(eligible, node.Name)
 		}
-		if node.Name == name+"-agent" && !slices.Contains(reasons, "labels-mismatch") {
-			t.Fatalf("unlabeled node did not report labels-mismatch: %v", reasons)
+		if node.Name == agent {
+			foundAgent = true
+			if !slices.Contains(reasons, "labels-mismatch") {
+				t.Fatalf("unlabeled node did not report labels-mismatch: %v", reasons)
+			}
 		}
+	}
+	if !foundAgent {
+		t.Fatalf("inventory did not include agent node %s", agent)
 	}
 	if !slices.Equal(eligible, []string{name}) {
 		t.Fatalf("eligible nodes = %v, want [%s]", eligible, name)

@@ -68,7 +68,7 @@ func (s workEvidenceStore) approvedEffect(ctx context.Context, tx *postgres.Sign
 		if len(evidence.Signature) != 0 {
 			return retiredInstance{}, evidence.Input, nil
 		}
-		route, err := s.shifting(ctx, tx, evidence, nodeKey)
+		route, err := s.shifting(ctx, tx, evidence)
 		return retiredInstance{}, route, err
 	case postgres.StageDrain:
 		if len(evidence.Signature) != 0 {
@@ -100,34 +100,29 @@ func (s workEvidenceStore) approveRestart(ctx context.Context, tx *postgres.Sign
 	if !ok || !ensuresRevision(prepared, evidence, evidence.PreviousOrdinal) {
 		return trust.ErrDenied
 	}
-	if !evidence.HasShift && evidence.Routes == 0 {
-		return nil
-	}
-	if evidence.Shift.ID == (work.ID{}) {
-		return trust.ErrDenied
-	}
-	edge, err := tx.Agent(evidence.Shift.Agent).Identity(ctx)
+	shifts, err := approvedRouteSet(ctx, tx, evidence)
 	if err != nil {
 		return err
 	}
-	done, err := s.checkedRouteShift(ctx, tx, evidence, edge.PublicKey, false)
-	if err != nil || done.Operation != prepared.Operation {
-		return trust.ErrDenied
+	for _, shift := range shifts {
+		evidence.Shift = shift
+		done, err := s.checkedRouteOnItsEdge(ctx, tx, evidence, false)
+		if err != nil || done.Operation != prepared.Operation {
+			return trust.ErrDenied
+		}
 	}
 	return nil
 }
 
 func (s workEvidenceStore) retiring(ctx context.Context, tx *postgres.SigningStepTx, evidence postgres.ManagedStepEvidence,
 	publicKey [32]byte) (retiredInstance, error) {
-	if evidence.HasShift || evidence.Routes != 0 {
-		if evidence.Shift.ID == (work.ID{}) {
-			return retiredInstance{}, trust.ErrDenied
-		}
-		edge, err := tx.Agent(evidence.Shift.Agent).Identity(ctx)
-		if err != nil {
-			return retiredInstance{}, err
-		}
-		if _, err := s.checkedRouteShift(ctx, tx, evidence, edge.PublicKey, true); err != nil {
+	shifts, err := approvedRouteSet(ctx, tx, evidence)
+	if err != nil {
+		return retiredInstance{}, err
+	}
+	for _, shift := range shifts {
+		evidence.Shift = shift
+		if _, err := s.checkedRouteOnItsEdge(ctx, tx, evidence, true); err != nil {
 			return retiredInstance{}, err
 		}
 	}

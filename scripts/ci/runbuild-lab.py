@@ -1,13 +1,11 @@
 """Run the product BuildKit suite on a private, offline Docker daemon."""
 
-import io
-import json
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import signal
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 
@@ -21,49 +19,53 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
 
-def load_image(container, reference):
-    if subprocess.run([*DOCKER, "image", "inspect", reference], stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL).returncode:
-        run(*DOCKER, "pull", reference)
-    repository, digest = reference.split("@")
-    repository = repository.rsplit(":", 1)[0]
-    with subprocess.Popen([*DOCKER, "save", reference], stdout=subprocess.PIPE) as saved, \
-         subprocess.Popen([*DOCKER, "exec", "-i", container, "docker", "load"], stdin=subprocess.PIPE) as loaded:
+@contextmanager
+def oci_source(reference, label):
+    socket = "/run/cn-runbuild-oci/containerd.sock"
+    container = run(*DOCKER, "create", "--label", f"codename.example/ir0-gate={label}",
+                    "--entrypoint", "/bin/containerd", reference,
+                    "--root", "/var/lib/cn-runbuild-oci", "--state", "/run/cn-runbuild-oci", "--address", socket,
+                    stdout=subprocess.PIPE, text=True).stdout.strip()
+    ctr = [*DOCKER, "exec", container, "/bin/ctr", "--address", socket]
+    try:
+        run(*DOCKER, "start", container)
+        for _ in range(30):
+            if subprocess.run([*ctr, "version"], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=5).returncode == 0:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("BuildKit OCI 원본 저장소가 준비되지 않았습니다.")
+        yield ctr
+    finally:
+        run(*DOCKER, "rm", "-fv", container)
+
+
+def load_image(source, container, reference, platform):
+    repository = reference.split("@")[0].rsplit(":", 1)[0]
+    tag = f"{repository}:cn-runbuild-fixture"
+    run(*source, "content", "fetch", "--platform", platform, "--skip-metadata", reference)
+    run(*source, "images", "tag", reference, tag)
+    # Export the pinned OCI index directly, since Docker's vfs store reconstructs the archive.
+    export = [*source, "images", "export", "--platform", platform, "--skip-manifest-json", "/dev/stdout", tag]
+    with subprocess.Popen(export, stdout=subprocess.PIPE) as archive:
         try:
-            with tarfile.open(fileobj=saved.stdout, mode="r|*") as archive, \
-                 tarfile.open(fileobj=loaded.stdin, mode="w|") as destination:
-                for member in archive:
-                    data = archive.extractfile(member) if member.isfile() else None
-                    if member.name == "index.json":
-                        # Docker omits the name when saving a digest. Restore the name without changing its content.
-                        index = json.load(data)
-                        matches = [image for image in index["manifests"] if image["digest"] == digest]
-                        if len(matches) != 1:
-                            raise RuntimeError(f"BuildKit 픽스처 이미지 digest 불일치: {reference}")
-                        index["manifests"] = matches
-                        matches[0].setdefault("annotations", {}).update({
-                            "io.containerd.image.name": f"{repository}:cn-runbuild-fixture",
-                            "org.opencontainers.image.ref.name": "cn-runbuild-fixture",
-                        })
-                        encoded = json.dumps(index).encode()
-                        member.size = len(encoded)
-                        data = io.BytesIO(encoded)
-                    destination.addfile(member, data)
-            loaded.stdin.close()
-            if saved.wait() or loaded.wait():
-                raise RuntimeError(f"BuildKit 픽스처 이미지 적재 실패: {reference}")
-        except BaseException:
-            saved.kill()
-            loaded.kill()
-            raise
+            loaded = subprocess.run([*DOCKER, "exec", "-i", container, "docker", "load"], stdin=archive.stdout)
+        finally:
+            archive.stdout.close()
+        if archive.wait() or loaded.returncode:
+            raise RuntimeError(f"BuildKit 픽스처 이미지 적재 실패: {reference}")
     run(*DOCKER, "exec", container, "docker", "image", "inspect", reference, "--format={{.Id}}")
 
 
 def build_and_test(path, package, selection):
     lock = pins()
     images = ["@".join(lock["image", name][:2]) for name in ("docker", "buildkit", "registry", "postgres")]
+    source_image = "@".join(lock["image", "k3s"][:2])
     label = os.environ["CODENAME_IR0_GATE_ID"]
     name = f"{label}-runbuild"
+    platform = run(*DOCKER, "version", "--format={{.Server.Os}}/{{.Server.Arch}}",
+                   stdout=subprocess.PIPE, text=True).stdout.strip()
     with tempfile.TemporaryDirectory(prefix="runbuild-") as directory:
         binary = Path(directory) / "supply.test"
         run("go", "test", "-tags=integration", "-p=2", "-c", "-o", binary, f"./{path}",
@@ -84,8 +86,9 @@ def build_and_test(path, package, selection):
                 run(*DOCKER, "logs", "--tail=60", container)
                 raise RuntimeError("BuildKit의 DinD 데몬이 준비되지 않았습니다.")
             run(*node, "cp", "/usr/local/bin/docker", "/usr/bin/docker")
-            for image in images:
-                load_image(container, image)
+            with oci_source(source_image, label) as source:
+                for image in images:
+                    load_image(source, container, image, platform)
             with subprocess.Popen(
                 [*DOCKER, "exec", "--workdir", f"/repo/{path}", "--env=CODENAME_TEST_POSTGRES=1",
                  "--env=CODENAME_TEST_BUILDKIT=1", "--env=TESTCONTAINERS_RYUK_DISABLED=true",

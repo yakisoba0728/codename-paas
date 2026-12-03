@@ -9,6 +9,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -18,8 +19,9 @@ import (
 // signed is decided from node receipts, not from these rows.
 type KubernetesStepEvidence struct {
 	ManagedStepEvidence
-	Namespace string
-	Retire    bool
+	Namespace          string
+	Retire             bool
+	RequiredNodeLabels []runtime.KubernetesNodeLabel
 }
 
 // IntentRole reports which agent role the leased step addresses.
@@ -45,6 +47,7 @@ SELECT o.project_id, o.environment_id, p.id, u.id, h.id, placement.group_id, app
        intent.enrollment_generation::bigint, intent.nonce, intent.issued_at, intent.expires_at, signed.signature, signed.key_id, o.phase::text, o.action,
        binding.namespace::text, intent.authorized_action = 'RetireRevision',
        coalesce(restart.issued_ordinal,0)::bigint, coalesce(restart.previous_ordinal,0)::bigint, coalesce(rollout.drain,-1),
+       rollout.require,
        NOT EXISTS (
            SELECT FROM signed_envelopes AS previous
            JOIN step_signing_intents AS prior USING (org_id, operation_id, step_no, sequence_no)
@@ -86,7 +89,7 @@ JOIN cluster_bindings AS binding ON (binding.org_id, binding.project_id, binding
   = (o.org_id, o.project_id, o.environment_id, target.cluster_id)
 JOIN resource_fences AS fence ON (fence.org_id, fence.target_id, fence.resource_id)
   = (o.org_id, member.target_id, intent.resource_id)
-LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no) = (intent.org_id, intent.operation_id, intent.step_no, intent.sequence_no)` + revisionImageJoin + connectorLimitsJoin + `
+LEFT JOIN signed_envelopes AS signed ON (signed.org_id, signed.operation_id, signed.step_no, signed.sequence_no) = (intent.org_id, intent.operation_id, intent.step_no, intent.sequence_no)` + revisionImageJoin + connectorPlacementJoin + `
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_generation = o.trust_generation
   AND NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked)
   AND o.phase IN ('Queued', 'Prepare', 'Verify', 'Shift', 'Drain')
@@ -124,7 +127,7 @@ func (tx *SigningStepTx) KubernetesEvidence(ctx context.Context) (KubernetesStep
 func (tx *SigningStepTx) kubernetesEvidence(ctx context.Context) (KubernetesStepEvidence, error) {
 	var e KubernetesStepEvidence
 	var project, env, plan, principal, credential, group, app, resource, placement, service, revision, holder, target, agent pgtype.UUID
-	var planDigest, imageDigest, nonce, digest []byte
+	var planDigest, imageDigest, nonce, digest, require []byte
 	var policy, generation, lease, fence, enrollment, issued, previous int64
 	var attempt, drain int32
 	var signedKey pgtype.Text
@@ -148,7 +151,7 @@ func (tx *SigningStepTx) kubernetesEvidence(ctx context.Context) (KubernetesStep
 		&planDigest, &imageDigest, &resource, &e.Repository, &e.Port, &policy, &generation, &e.CredentialExpires,
 		&holder, &lease, &attempt, &expires, &digest, &target, &agent, &e.Input, &fence, &enrollment, &nonce,
 		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.Action, &e.Namespace, &e.Retire,
-		&issued, &previous, &drain, &e.UnsignedPredecessors)
+		&issued, &previous, &drain, &require, &e.UnsignedPredecessors)
 	if err != nil {
 		return e, err
 	}
@@ -164,10 +167,21 @@ func (tx *SigningStepTx) kubernetesEvidence(ctx context.Context) (KubernetesStep
 	if e.Limits.DrainTimeout, err = connectorDrainTimeout(drain); err != nil {
 		return e, err
 	}
+	if e.RequiredNodeLabels, err = connectorNodeLabels(require); err != nil {
+		return e, err
+	}
 	e.Lease = ports.LeaseFence{Key: tx.key, Token: work.ResourceFence(unsignedCounter(lease)), Attempt: unsignedStepNumber(attempt), ExpiresAt: expires, WorkDigest: work.Digest(digest)}
 	e.Lease.Key.HolderID = holder.Bytes
 	e.SigningKeyID = signedKey.String
 	return e, rows.Err()
+}
+
+// PlacedRevision reads what a revision of the step's service declares for the
+// step's placement. The signer asks only for the revision a verified node
+// report names.
+func (tx *SigningStepTx) PlacedRevision(ctx context.Context, step KubernetesStepEvidence, revision ports.ID) (PlacedRevision, error) {
+	placed, err := loadPlacedRevision(ctx, tx.tx, tx.key.OrganizationID, step.Placement, step.Service, revision)
+	return placed, rowError("could not read the restored connector revision", err)
 }
 
 func (tx *SigningStepTx) bindApprover(ctx context.Context) error {
@@ -256,14 +270,16 @@ LIMIT $5`, postgresID(tx.key.OrganizationID), postgresID(step.Target), postgresI
 }
 
 // ActiveSession reads the session the signer last admitted for an agent in
-// one trust and enrollment generation.
-func (tx *SigningStepTx) ActiveSession(ctx context.Context, agent ports.ID, trust, enrollment uint64) (ports.ID, error) {
+// one trust and enrollment generation, and the journal counter of the last
+// node report the signer acknowledged in that generation.
+func (tx *SigningStepTx) ActiveSession(ctx context.Context, agent ports.ID, trust, enrollment uint64) (ports.ID, uint64, error) {
 	var session pgtype.UUID
+	var counter int64
 	err := tx.tx.QueryRow(ctx, `
-SELECT active_session_id FROM agent_progress_checkpoints
+SELECT active_session_id, counter::bigint FROM agent_progress_checkpoints
 WHERE (org_id, agent_id, trust_generation, enrollment_generation) = ($1,$2,$3,$4)`, postgresID(tx.key.OrganizationID),
-		postgresID(agent), signedStepGeneration(trust), signedStepGeneration(enrollment)).Scan(&session)
-	return session.Bytes, rowError("could not read the agent's active session", err)
+		postgresID(agent), signedStepGeneration(trust), signedStepGeneration(enrollment)).Scan(&session, &counter)
+	return session.Bytes, unsignedCounter(counter), rowError("could not read the agent's active session", err)
 }
 
 // CertifiedKeys lists the identity keys this signer certified for an agent in

@@ -175,7 +175,29 @@ func routePlanService(ctx context.Context, db *tenantTx, input routeChangeInput)
 	if err != nil {
 		return service, errorsOrNotFoundCode(err, "could not associate route with service port")
 	}
+	if spec.Exposure.Mode == "edge" || spec.Exposure.Mode == "tunnel" {
+		if err := db.requireRouteEdges(ctx, groups); err != nil {
+			return service, err
+		}
+	}
 	return service, nil
+}
+
+func (db *tenantTx) requireRouteEdges(ctx context.Context, groups []pgtype.UUID) error {
+	var missing bool
+	err := db.raw.QueryRow(ctx, `
+SELECT EXISTS (
+    SELECT FROM placement_groups g
+    WHERE g.org_id=$1 AND g.id=ANY($2::uuid[]) AND g.runtime='docker'
+      AND NOT EXISTS (SELECT `+dockerGroupEdgeTargets+`)
+)`, db.org(), groups).Scan(&missing)
+	if err != nil {
+		return databaseError("could not check route groups' edge servers", err)
+	}
+	if missing {
+		return errcode.RUN002
+	}
+	return nil
 }
 
 func routeProviderRefs(ctx context.Context, db *tenantTx, input routeChangeInput, row sqlgen.RoutePlanSubjectRow) (tunnel, account pgtype.UUID, err error) {

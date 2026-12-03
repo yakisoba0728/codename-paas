@@ -108,7 +108,7 @@ func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Applicat
 	case postgres.StageVerify:
 		return d.verify(ctx, app, cmd, key, step)
 	case postgres.StageShift:
-		if step.Routes != 0 || step.HasShift {
+		if step.Routes != 0 || step.HasShift || cmd.RouteShiftIndex != 0 {
 			return d.shift(ctx, app, cmd, key, step)
 		}
 		return d.settle(ctx, app, cmd, key, releases.Succeeded)
@@ -151,7 +151,7 @@ func (d productReleaseDispatch) issue(ctx context.Context, app rollout.Applicati
 	if binding.Digest != fence.WorkDigest {
 		return errcode.WORK001
 	}
-	if err := d.store.BindRolloutReceipt(ctx, app.Scope, app.ID, cmd.Token, binding); err != nil {
+	if err := d.store.BindRolloutReceipt(ctx, app.Scope, app.ID, cmd, binding); err != nil {
 		return err
 	}
 	return d.issuer.IssueDeploymentStep(ctx, ApprovedDeploymentStep{
@@ -199,5 +199,5 @@ func (d productReleaseDispatch) ready(ctx context.Context, installation work.ID,
 
 func (d productReleaseDispatch) settle(ctx context.Context, app rollout.Application, cmd releases.Command, key ports.StepKey,
 	effect releases.Effect) error {
-	return d.store.SettleRollout(ctx, app.Scope, app.ID, key, releases.Result{Token: cmd.Token, Effect: effect, ObservedAt: time.Now().UTC()})
+	return d.store.SettleRollout(ctx, app.Scope, app.ID, key, cmd.RouteShiftIndex, releases.Result{Token: cmd.Token, Effect: effect, ObservedAt: time.Now().UTC()})
 }

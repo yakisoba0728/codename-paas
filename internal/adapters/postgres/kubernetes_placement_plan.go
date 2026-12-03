@@ -59,7 +59,7 @@ func (tx *tenantTx) reviewSpecificationPlacement(ctx context.Context, placement 
 	return nil
 }
 
-func (tx *tenantTx) reviewRolloutPlacements(ctx context.Context, app pgtype.UUID, spec []byte,
+func (tx *tenantTx) reviewRolloutPlacements(ctx context.Context, app pgtype.UUID, spec []byte, revision work.ID,
 	placements []sqlgen.ReadDeployPlacementsRow, wanted int, scale *int32) error {
 	if err := applyScaleReview(placements, wanted, scale); err != nil {
 		return err
@@ -68,10 +68,13 @@ func (tx *tenantTx) reviewRolloutPlacements(ctx context.Context, app pgtype.UUID
 		// The hierarchy plan already checked the selected placement's labels.
 		return nil
 	}
-	return tx.reviewKubernetesDeployPlacements(ctx, app, spec, placements)
+	return tx.reviewKubernetesDeployPlacements(ctx, app, spec, revision, placements)
 }
 
-func (tx *tenantTx) reviewKubernetesDeployPlacements(ctx context.Context, app pgtype.UUID, spec []byte,
+// reviewKubernetesDeployPlacements checks the scheduling the connector will
+// sign: that of the deployed revision, or for a source deployment the current
+// specification its new revision freezes.
+func (tx *tenantTx) reviewKubernetesDeployPlacements(ctx context.Context, app pgtype.UUID, spec []byte, revision work.ID,
 	placements []sqlgen.ReadDeployPlacementsRow) error {
 	var ids []pgtype.UUID
 	byID := make(map[pgtype.UUID]sqlgen.ReadDeployPlacementsRow)
@@ -83,6 +86,18 @@ func (tx *tenantTx) reviewKubernetesDeployPlacements(ctx context.Context, app pg
 	}
 	if len(ids) == 0 {
 		return nil
+	}
+	if revision != (work.ID{}) {
+		stored, err := tx.queries.ReadDeployRevisionSpec(ctx, sqlgen.ReadDeployRevisionSpecParams{
+			OrgID: tx.org(), ApplicationID: app, ID: postgresID(revision),
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errcode.RUN002
+		}
+		if err != nil {
+			return databaseError("could not read the deployed revision specification", err)
+		}
+		spec = stored
 	}
 	rows, err := tx.queries.ReadKubernetesPlanPlacements(ctx, sqlgen.ReadKubernetesPlanPlacementsParams{
 		OrgID: tx.org(), ApplicationID: app, Ids: ids,
@@ -120,13 +135,23 @@ func (tx *tenantTx) reviewStoredKubernetesPlacement(ctx context.Context, spec []
 	return tx.checkKubernetesPlan(ctx, group, specScheduling{})
 }
 
+// requiredLabels reads a placement's scheduling.require: an object of label
+// values, or nothing.
+func requiredLabels(require []byte) (map[string]string, error) {
+	var labels map[string]string
+	if len(require) != 0 && (json.Unmarshal(require, &labels) != nil || labels == nil) {
+		return nil, errcode.RUN001
+	}
+	return labels, nil
+}
+
 func (tx *tenantTx) checkKubernetesPlan(ctx context.Context, group work.ID, scheduling specScheduling) error {
 	if scheduling.ServerRef != (work.ID{}) || scheduling.Spread != nil || scheduling.MaxPerServer != nil {
 		return errcode.RUN001
 	}
-	var labels map[string]string
-	if len(scheduling.Require) != 0 && (json.Unmarshal(scheduling.Require, &labels) != nil || labels == nil) {
-		return errcode.RUN001
+	labels, err := requiredLabels(scheduling.Require)
+	if err != nil {
+		return err
 	}
 	byTarget, err := tx.readKubernetesNodes(ctx, group)
 	if err != nil {
