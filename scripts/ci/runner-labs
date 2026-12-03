@@ -106,7 +106,7 @@ fi
 if [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
     k3s_image=$(awk -F '|' '$1=="image" && $2=="k3s" {print $3 "@" $4}' tools/versions.lock)
     k3s_id=$(docker create --privileged --name "cn-runquill-k3s-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-        -p 127.0.0.1::6443 "$k3s_image" server \
+        -p 127.0.0.1::6443 "$k3s_image" server --snapshotter=native \
         --disable=traefik,servicelb,gateway-api-crd,metrics-server,local-storage --disable-helm-controller)
     docker cp -L "$k3s_id:/bin/k3s" "$tmp/bin/kubectl"
     docker start "$k3s_id" >/dev/null
@@ -130,7 +130,7 @@ if [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
     "${sudo_cmd[@]}" install -m 0600 -o "$(id -u)" -- "$config" "$kubeconfig"
     installed_config=1
 fi
-export KUBECONFIG=$kubeconfig
+export KUBECONFIG=$kubeconfig K3S_SNAPSHOTTER=native
 kubectl wait node --all --for=condition=Ready --timeout=90s
 python3 -I scripts/ci/live-labs.py --preflight docker k3s
 
