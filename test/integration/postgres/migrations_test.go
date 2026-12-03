@@ -42,9 +42,9 @@ func TestPostgresMigrations(t *testing.T) {
 	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE; DROP SCHEMA qa4 CASCADE")
 	runBoundaries(t, ctx, admin, dsns)
 	runLifecycle(t, ctx, admin, dsns)
-	t.Run("RestartOrdinals", func(t *testing.T) { testRestartOrdinals(t, ctx, admin, dsns) })
 	runSQLFixture(t, ctx, admin, dsns, "db-round4.sql")
 	runSQLFixture(t, ctx, admin, dsns, "db-backup-acl.sql")
+	t.Run("RestartOrdinals", func(t *testing.T) { testRestartOrdinals(t, ctx, admin, dsns) })
 }
 
 func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN string) map[string]string {

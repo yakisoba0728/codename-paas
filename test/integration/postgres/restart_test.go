@@ -27,7 +27,7 @@ func testRestartOrdinals(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn
 	require(t, err)
 	observed := postgres.RestartObservation{Application: fixtureID(0xa8), Placement: fixtureID(0xc8),
 		Release: fixtureID(0xcd), Target: fixtureID(0xa5), Revision: fixtureID(0xcc), Generation: 2,
-		Ordinal: 2, ObservedAt: time.Now()}
+		ObservedAt: time.Now()}
 	_, err = admin.Exec(ctx, `
 		INSERT INTO codename.release_target_states
 		  (org_id, project_id, environment_id, application_id, release_id, placement_id, target_id,
@@ -36,6 +36,10 @@ func testRestartOrdinals(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn
 		ref.OrganizationID.String(), ref.ProjectID.String(), ref.EnvironmentID.String(), observed.Application.String(),
 		observed.Release.String(), observed.Placement.String(), observed.Target.String(), observed.Revision.String())
 	require(t, err)
+
+	var issued uint64
+	require(t, admin.QueryRow(ctx, `SELECT issued_restart_ordinal FROM codename.placements WHERE org_id=$1 AND id=$2`,
+		ref.OrganizationID.String(), observed.Placement.String()).Scan(&issued))
 
 	api, err := postgres.Open(ctx, dsns["api"], postgres.API, 1)
 	require(t, err)
@@ -49,11 +53,11 @@ func testRestartOrdinals(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn
 			return err
 		})
 	}
-	require(t, issue(0, 1))
-	if err := issue(0, 1); !errors.Is(err, errcode.PLAN003) {
+	require(t, issue(issued, issued+1))
+	if err := issue(issued, issued+1); !errors.Is(err, errcode.PLAN003) {
 		t.Fatalf("발급한 순번의 재사용 거부 실패: %v", err)
 	}
-	require(t, issue(1, 2))
+	require(t, issue(issued+1, issued+2))
 
 	worker, err := postgres.OpenWorker(ctx, dsns["worker"], ref.InstallationID, 1, time.Minute)
 	require(t, err)
@@ -65,15 +69,15 @@ func testRestartOrdinals(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn
 			return worker.RecordRestartOrdinal(ctx, tx, report)
 		})
 	}
-	if err := record(1); !errors.Is(err, postgres.ErrNotFound) {
+	if err := record(issued + 1); !errors.Is(err, postgres.ErrNotFound) {
 		t.Fatalf("폐기한 순번의 적용 거부 실패: %v", err)
 	}
-	require(t, record(2))
-	var ordinal int64
+	require(t, record(issued+2))
+	var ordinal uint64
 	require(t, admin.QueryRow(ctx, `SELECT applied_restart_ordinal FROM codename.release_target_states
 		WHERE org_id=$1 AND release_id=$2 AND placement_id=$3 AND target_id=$4`,
 		ref.OrganizationID.String(), observed.Release.String(), observed.Placement.String(), observed.Target.String()).Scan(&ordinal))
-	if ordinal != 2 {
+	if ordinal != issued+2 {
 		t.Fatalf("DB에 기록된 적용 순번 = %d", ordinal)
 	}
 }
