@@ -316,8 +316,8 @@ func (q *Queries) InsertFleetCluster(ctx context.Context, arg InsertFleetCluster
 }
 
 const insertFleetClusterBinding = `-- name: InsertFleetClusterBinding :exec
-INSERT INTO cluster_bindings (org_id, project_id, environment_id, cluster_id, namespace, gateway_namespace, gateway_name)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO cluster_bindings (org_id, project_id, environment_id, cluster_id, namespace, gateway_namespace, gateway_name, gateway_listener)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 `
 
 type InsertFleetClusterBindingParams struct {
@@ -328,6 +328,7 @@ type InsertFleetClusterBindingParams struct {
 	Namespace        interface{}
 	GatewayNamespace interface{}
 	GatewayName      interface{}
+	GatewayListener  interface{}
 }
 
 func (q *Queries) InsertFleetClusterBinding(ctx context.Context, arg InsertFleetClusterBindingParams) error {
@@ -339,6 +340,7 @@ func (q *Queries) InsertFleetClusterBinding(ctx context.Context, arg InsertFleet
 		arg.Namespace,
 		arg.GatewayNamespace,
 		arg.GatewayName,
+		arg.GatewayListener,
 	)
 	return err
 }

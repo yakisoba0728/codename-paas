@@ -100,6 +100,9 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	}
 	deps.Fleet = &rest.Fleet{Reader: releases.Store, Subjects: releases.Store, Placement: releases.Store, Enrollment: releases.Identity, Quarantine: releases.Identity, Authorizer: policy.New(policy.Source(backing)), Generation: releases.Store.FleetPolicyGeneration,
 		Installation: releases.Installation, CursorKey: releases.CursorKey, Now: now.Now}
+	if deps.ResolveCluster == nil {
+		deps.ResolveCluster = resolveClusterVerification(releases.Store, releases.Installation)
+	}
 	ops := &release.PlanOperations{Service: planner, Reader: release.PlanReader(releases.Store), Installation: releases.Installation}
 	deps.PlanOperations = ops
 	deps.Hierarchy = releases.Identity

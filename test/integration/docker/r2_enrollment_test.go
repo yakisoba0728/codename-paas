@@ -283,10 +283,15 @@ func (n *r2EnrollingNode) assertNotEnrolled() {
 
 func (n *r2EnrollingNode) assertEnrolled(agent work.ID) tls.Certificate {
 	n.f.t.Helper()
+	return n.assertEnrolledOnTarget(agent, r2Target)
+}
+
+func (n *r2EnrollingNode) assertEnrolledOnTarget(agent work.ID, target string) tls.Certificate {
+	n.f.t.Helper()
 	var session map[string]any
 	check(n.f.t, json.Unmarshal([]byte(n.f.source(filepath.Join(n.dir, "session.json"))), &session))
 	pair := must(tls.LoadX509KeyPair(filepath.Join(n.dir, "node.pem"), filepath.Join(n.dir, "node.key")))
-	uri := fmt.Sprintf("urn:codename:node:%s:%s:%s:%s:1:1", r2Installation, r2Org, agent, r2Target)
+	uri := fmt.Sprintf("urn:codename:node:%s:%s:%s:%s:1:1", r2Installation, r2Org, agent, target)
 	if session["AgentID"] != agent.String() || session["EnrollmentGeneration"] != float64(1) || len(pair.Certificate) != 2 ||
 		sha256.Sum256(pair.Certificate[1]) != n.f.caDigest || len(pair.Leaf.URIs) != 1 || pair.Leaf.URIs[0].String() != uri {
 		n.f.t.Fatalf("enrolled identity is incomplete: %v", session)

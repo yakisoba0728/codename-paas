@@ -16,6 +16,7 @@ import (
 	"github.com/codename-dev/codename/internal/agent/session"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
@@ -79,6 +80,7 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	runner.Actions = map[work.ActionKind]workcodec.ActionRequirement{action: {Version: "0.1.0"}}
 	if config.Role == work.RoleClusterConnector {
 		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, work.CapabilityRestart)
+		configureClusterVerification(&runner, config, components.Executor, s.Organization)
 	}
 	if config.Role == work.RoleBuilder {
 		runner.Actions[work.ActionDeliverSecret] = workcodec.ActionRequirement{Version: "0.1.0"}
@@ -97,6 +99,28 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 		components.session.reports = runtimeReportSource{local, components.Executor, config.Target}
 	}
 	return components, nil
+}
+
+func configureClusterVerification(runner *session.Session, config RuntimeConfig, executor runtime.RuntimeExecutor, org work.ID) {
+	routing := config.Kubernetes.Routing
+	if routing.Profile != runtime.ProfileGateway {
+		return
+	}
+	binding := agentwire.GatewayBindingCapability(org, config.Target.TargetID, routing.Namespace, routing.GatewayNamespace,
+		routing.GatewayName, routing.Listener)
+	if binding == "" {
+		return
+	}
+	runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, binding)
+	if verifier, ok := executor.(runtime.ClusterVerifier); ok {
+		runner.VerifyCluster = func(ctx context.Context) error {
+			capabilities, err := verifier.VerifyCluster(ctx, config.Target)
+			if err == nil && len(capabilities.Diagnostics) != 0 {
+				return errcode.RUN002
+			}
+			return err
+		}
+	}
 }
 
 type configuredSession struct {

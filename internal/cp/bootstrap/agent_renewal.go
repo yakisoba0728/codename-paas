@@ -59,7 +59,7 @@ func (a agentAuthorityTx) sessionCertificate(ctx context.Context, verb cpipc.Ses
 		if fingerprint != (work.Digest{}) && fingerprint == cert.Fingerprint && a.now.Before(cert.ExpiresAt) {
 			return sessionCertificate{expires: cert.ExpiresAt}, nil
 		}
-	case cpipc.AgentAck, cpipc.AgentRenew, cpipc.AgentWork, cpipc.AgentRotationBegin, cpipc.AgentRotationFinish:
+	case cpipc.AgentAck, cpipc.AgentRenew, cpipc.AgentWork, cpipc.AgentRotationBegin, cpipc.AgentRotationFinish, cpipc.AgentClusterVerification:
 	}
 	return sessionCertificate{}, cpipc.ErrDenied
 }

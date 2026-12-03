@@ -3,15 +3,21 @@
 package docker_test
 
 import (
+	"context"
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
@@ -19,6 +25,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
 func TestK3sConnectorEnrollmentProduct(t *testing.T) {
@@ -35,6 +42,10 @@ func TestK3sConnectorEnrollmentProduct(t *testing.T) {
 	human.decideConnector(enrolled, first, http.StatusOK, "")
 	if code := first.exit(); code != 0 {
 		t.Fatalf("connector enrollment returned %d: %s", code, first.output())
+	}
+	f.assertMismatchedGatewayBinding(node, enrolled, target, namespace, gateway)
+	if status, body := human.verifyCluster(cluster); status != http.StatusUnprocessableEntity || !strings.Contains(string(body), "E-RUN-002") {
+		t.Fatalf("verifyCluster for a refused Gateway binding returned %d: %s", status, body)
 	}
 	stop := f.serveEnrolledConnector(node, target, namespace, gateway)
 	defer stop()
@@ -64,6 +75,72 @@ WHERE a.id=$1 AND a.target_id=$2 AND a.approved_roles=ARRAY['cluster-connector']
 		}
 		f.deployUsingEnrolledConnector(t, namespace, gateway, target, enrolled)
 	})
+}
+
+func (a *r2RESTApprover) verifyCluster(cluster work.ID) (int, []byte) {
+	path := "/api/v1/organizations/" + r2Org + "/clusters/" + cluster.String() + "/verify"
+	return a.send(a.sessions[0], http.MethodPost, path, r2Config{}, nil)
+}
+
+func (a *r2RESTApprover) waitClusterVerified(cluster work.ID) {
+	a.f.t.Helper()
+	var status int
+	var response []byte
+	a.f.wait("the release API accepts signed cluster verification", func() bool {
+		status, response = a.verifyCluster(cluster)
+		if status == http.StatusUnprocessableEntity {
+			return false
+		}
+		if status != http.StatusOK {
+			a.f.t.Fatalf("verifyCluster returned %d: %s", status, response)
+		}
+		return true
+	})
+	var result server.VerifyCluster200JSONResponse
+	check(a.f.t, json.Unmarshal(response, &result))
+	if result.CheckedAt.IsZero() || len(result.Conditions) != 1 ||
+		result.Conditions[0].Type != "ClusterVerified" || result.Conditions[0].Status != "True" {
+		a.f.t.Fatalf("verifyCluster response: %s", response)
+	}
+}
+
+func (f *r2Fixture) assertMismatchedGatewayBinding(node *r2EnrollingNode, agent, target work.ID, namespace, gateway string) {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	defer cancel()
+	pair := node.assertEnrolledOnTarget(agent, target.String())
+	root := must(x509.ParseCertificate(pair.Certificate[len(pair.Certificate)-1]))
+	client := must(agentwire.NewClient("https://"+f.gateway, root, f.caDigest, pair))
+	defer client.CloseIdleConnections()
+	stream := client.Open(ctx)
+	defer func() { _ = stream.CloseRequest(); _ = stream.CloseResponse() }()
+	mismatched := agentwire.GatewayBindingCapability(r2ID(r2Org), target, namespace, gateway, "r3b-gateway", "webalternate")
+	hello := &agentwire.Hello{AgentId: agent.String(), OrgId: r2Org, TargetId: target.String(), InstallationId: r2Installation,
+		TargetKind: agentwire.ClusterTarget, Roles: []agentwire.AgentRole{agentwire.ClusterConnector},
+		EnrollmentGeneration: 1, TrustGeneration: 1, JournalSchemaVersion: 1, JournalInstance: agent.String(), JournalDigest: make([]byte, 32),
+		AgentVersion: "0.1.0", ProtocolVersion: 1, MinProtocolVersion: 1, ClientNonce: make([]byte, 32),
+		Capabilities: []string{mismatched, work.CapabilityRestart}}
+	rand.Read(hello.ClientNonce)
+	check(f.t, stream.Send(hello))
+	reply, ok := must(stream.Receive()).(*agentwire.HelloResult)
+	if !ok || reply.ObservationMode != agentwire.ObserveOnly || slices.Contains(reply.Capabilities, mismatched) {
+		f.t.Fatalf("signer authorized a different Gateway listener: %v", reply)
+	}
+	signingKey := ed25519.NewKeyFromSeed(f.signSeed[:]).Public().(ed25519.PublicKey)
+	if !ed25519.Verify(signingKey, must(agentwire.SigningInput(reply)), reply.GetCheckpointProof().GetSignature()) {
+		f.t.Fatal("the listener refusal was not signed by the product signer")
+	}
+	private := pair.PrivateKey.(ed25519.PrivateKey)
+	fingerprint := sha256.Sum256(private.Public().(ed25519.PublicKey))
+	proof := &agentwire.JournalProof{JournalInstance: hello.JournalInstance, JournalDigest: hello.JournalDigest,
+		SessionChallenge: reply.SessionChallenge, ReportProof: &agentwire.ReportProof{SessionId: reply.SessionId,
+			AgentId: agent.String(), SessionChallenge: reply.SessionChallenge, KeyId: hex.EncodeToString(fingerprint[:])}}
+	proof.ReportProof.Signature = ed25519.Sign(private, must(agentwire.SigningInput(proof)))
+	check(f.t, stream.Send(proof))
+	problem, ok := must(stream.Receive()).(*agentwire.ProtocolProblem)
+	if !ok || problem.GetCode() != "observe-only" {
+		f.t.Fatalf("gateway did not enforce the signed observe-only result: %v", problem)
+	}
 }
 
 func (f *r2Fixture) startConnectorEnrollmentRoles() {

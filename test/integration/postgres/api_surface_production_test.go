@@ -238,9 +238,9 @@ func (s *surfaces) productionUnavailableVerifier(t *testing.T) {
 	t.Helper()
 	cluster := s.ops["verifyCluster"]
 	got, status := s.rest(t, cluster, s.token, "{}", "")
-	// Cluster checks run under the connector identity; the API holds no verifier until results reach it.
-	if status != 503 || got.code() != "E-PLATFORM-002" {
-		t.Fatalf("미구성 커넥터 검증 HTTP %d: %s", status, got)
+	// The cluster has no connector verification for its current session.
+	if status != 422 || got.code() != "E-RUN-002" {
+		t.Fatalf("커넥터 검사 증거 없는 클러스터 검증 HTTP %d: %s", status, got)
 	}
 	provider := s.ops["verifyProviderAccount"]
 	got, status = s.rest(t, provider, s.token, "{}", "")

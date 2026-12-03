@@ -36,13 +36,13 @@ type fleetReview struct {
 }
 
 type fleetPlanInput struct {
-	Name                                     string
-	BaseGeneration                           int64
-	ProviderAccountRef                       work.ID
-	ProjectRef, EnvironmentRef               work.ID
-	Namespace, GatewayName, GatewayNamespace string
-	Labels                                   map[string]string
-	Spec                                     struct {
+	Name                                                      string
+	BaseGeneration                                            int64
+	ProviderAccountRef                                        work.ID
+	ProjectRef, EnvironmentRef                                work.ID
+	Namespace, GatewayName, GatewayNamespace, GatewayListener string
+	Labels                                                    map[string]string
+	Spec                                                      struct {
 		Network struct {
 			Provider       string
 			PrivateAddress *netip.Addr
@@ -344,7 +344,7 @@ func fleetName(value string) bool {
 
 func (tx *tenantTx) reviewFleetCluster(ctx context.Context, id pgtype.UUID, body fleetPlanInput, review *fleetReview) error {
 	if body.Spec.Runtime != sqlgen.RuntimeKindKubernetes || (body.Spec.Distribution != "k3s" && body.Spec.Distribution != "kubernetes") ||
-		!fleetName(body.Namespace) || !fleetName(body.GatewayNamespace) || !fleetName(body.GatewayName) ||
+		!fleetName(body.Namespace) || !fleetName(body.GatewayNamespace) || !fleetName(body.GatewayName) || !fleetName(body.GatewayListener) ||
 		body.ProjectRef == (work.ID{}) || body.EnvironmentRef == (work.ID{}) {
 		return errcode.REQ006
 	}
@@ -377,13 +377,14 @@ func (tx *tenantTx) reviewFleetCluster(ctx context.Context, id pgtype.UUID, body
 	review.field("namespace", "", body.Namespace)
 	review.field("gateway/name", "", body.GatewayName)
 	review.field("gateway/namespace", "", body.GatewayNamespace)
+	review.field("gateway/listener", "", body.GatewayListener)
 	review.apply = func(ctx context.Context) error {
 		if err := tx.applyFleetCluster(ctx, id, body, row.Generation); err != nil {
 			return err
 		}
 		return tx.queries.InsertFleetClusterBinding(ctx, sqlgen.InsertFleetClusterBindingParams{
 			OrgID: tx.org(), ClusterID: id, ProjectID: postgresID(body.ProjectRef), EnvironmentID: postgresID(body.EnvironmentRef),
-			Namespace: body.Namespace, GatewayNamespace: body.GatewayNamespace, GatewayName: body.GatewayName,
+			Namespace: body.Namespace, GatewayNamespace: body.GatewayNamespace, GatewayName: body.GatewayName, GatewayListener: body.GatewayListener,
 		})
 	}
 	return nil

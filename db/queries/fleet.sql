@@ -201,8 +201,8 @@ INSERT INTO targets (org_id, id, runtime, cluster_id) VALUES ($1, $2, 'kubernete
 UPDATE clusters SET generation = generation + 1, updated_at = clock_timestamp() WHERE org_id = $1 AND id = $2;
 
 -- name: InsertFleetClusterBinding :exec
-INSERT INTO cluster_bindings (org_id, project_id, environment_id, cluster_id, namespace, gateway_namespace, gateway_name)
-VALUES ($1, $2, $3, $4, $5, $6, $7);
+INSERT INTO cluster_bindings (org_id, project_id, environment_id, cluster_id, namespace, gateway_namespace, gateway_name, gateway_listener)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
 
 -- name: InsertFleetGroup :exec
 INSERT INTO placement_groups (org_id, id, name, runtime, region, edge_server_id)

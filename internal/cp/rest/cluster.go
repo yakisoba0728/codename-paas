@@ -22,6 +22,7 @@ type ClusterBinding struct {
 	ClusterID      work.ID
 	Target         runtime.TargetRef
 	Verifier       runtime.ClusterVerifier
+	CheckedAt      time.Time
 }
 
 func (s *strictServer) verifyCluster(ctx context.Context, request server.VerifyClusterRequestObject) (server.VerifyClusterResponseObject, error) {
@@ -33,6 +34,15 @@ func (s *strictServer) verifyCluster(ctx context.Context, request server.VerifyC
 	cluster, clusterErr := work.ParseID(request.ClusterId.String())
 	if orgErr != nil || clusterErr != nil {
 		return nil, errcode.RES001
+	}
+	if fleet := s.deps.Fleet; fleet != nil {
+		scope, err := fleet.scope(ctx, request.OrgId, server.UID{}, server.UID{})
+		if err != nil {
+			return nil, err
+		}
+		if err := fleet.authorizeRead(ctx, "verifyCluster", scope, cluster); err != nil {
+			return nil, err
+		}
 	}
 	binding, err := s.deps.ResolveCluster(ctx, Principal(ctx), organization, cluster)
 	if err != nil {
@@ -52,9 +62,12 @@ func (s *strictServer) verifyCluster(ctx context.Context, request server.VerifyC
 	if err != nil || len(capabilities.Diagnostics) != 0 {
 		return nil, errcode.RUN002
 	}
-	now := time.Now().UTC()
+	checkedAt := binding.CheckedAt
+	if checkedAt.IsZero() {
+		checkedAt = time.Now().UTC()
+	}
 	return server.VerifyCluster200JSONResponse{
-		CheckedAt:  now,
-		Conditions: []server.Condition{{Type: "ClusterVerified", Status: "True", Reason: "ChecksPassed", LastTransitionTime: now}},
+		CheckedAt:  checkedAt,
+		Conditions: []server.Condition{{Type: "ClusterVerified", Status: "True", Reason: "ChecksPassed", LastTransitionTime: checkedAt}},
 	}, nil
 }

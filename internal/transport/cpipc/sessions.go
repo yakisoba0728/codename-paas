@@ -9,21 +9,22 @@ import (
 type SessionVerb string
 
 const (
-	AgentAuthenticate   SessionVerb = "/v1/agent/authenticate"
-	AgentCheckpoint     SessionVerb = "/v1/agent/checkpoint"
-	AgentConfirm        SessionVerb = "/v1/agent/confirm"
-	AgentCheck          SessionVerb = "/v1/agent/check"
-	AgentCheckWork      SessionVerb = "/v1/agent/check-work"
-	AgentLease          SessionVerb = "/v1/agent/lease"
-	AgentAck            SessionVerb = "/v1/agent/ack"
-	AgentRotationBegin  SessionVerb = "/v1/agent/rotation/begin"
-	AgentRotationFinish SessionVerb = "/v1/agent/rotation/finish"
-	AgentRenew          SessionVerb = "/v1/agent/renew"
-	AgentWork           SessionVerb = "/v1/agent/work"
+	AgentAuthenticate        SessionVerb = "/v1/agent/authenticate"
+	AgentCheckpoint          SessionVerb = "/v1/agent/checkpoint"
+	AgentConfirm             SessionVerb = "/v1/agent/confirm"
+	AgentCheck               SessionVerb = "/v1/agent/check"
+	AgentCheckWork           SessionVerb = "/v1/agent/check-work"
+	AgentLease               SessionVerb = "/v1/agent/lease"
+	AgentClusterVerification SessionVerb = "/v1/agent/cluster-verification"
+	AgentAck                 SessionVerb = "/v1/agent/ack"
+	AgentRotationBegin       SessionVerb = "/v1/agent/rotation/begin"
+	AgentRotationFinish      SessionVerb = "/v1/agent/rotation/finish"
+	AgentRenew               SessionVerb = "/v1/agent/renew"
+	AgentWork                SessionVerb = "/v1/agent/work"
 )
 
 var sessionVerbs = [...]SessionVerb{
-	AgentAuthenticate, AgentCheckpoint, AgentConfirm, AgentCheck, AgentCheckWork, AgentLease, AgentAck, AgentRenew, AgentWork, AgentRotationBegin, AgentRotationFinish,
+	AgentAuthenticate, AgentCheckpoint, AgentConfirm, AgentCheck, AgentCheckWork, AgentLease, AgentAck, AgentRenew, AgentWork, AgentRotationBegin, AgentRotationFinish, AgentClusterVerification,
 }
 
 type AgentRequest struct {
