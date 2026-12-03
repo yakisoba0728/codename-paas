@@ -20,10 +20,10 @@ import (
 type OperationReader func(context.Context, ports.Principal, model.ScopeRef, work.ID, work.ID) (OperationView, error)
 
 type OperationView struct {
-	Operation            ports.Operation
-	Subject, Release     work.ID
-	SubjectKind          string
-	CreatedAt, UpdatedAt time.Time
+	Operation                     ports.Operation
+	Subject, Release, Application work.ID
+	SubjectKind                   string
+	CreatedAt, UpdatedAt          time.Time
 }
 
 func (s *strictServer) getOperation(ctx context.Context, request server.GetOperationRequestObject) (server.GetOperationResponseObject, error) {

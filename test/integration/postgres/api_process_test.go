@@ -40,17 +40,16 @@ import (
 const apiAccount = "administrator@example.test"
 
 type apiFixture struct {
-	directory, socket, keyFile, dsnFile string
-	key                                 []byte
-	apiPID                              int
-	ctx                                 context.Context
-	local, management                   *http.Client
-	origin, setupToken, password        string
-	workerDSN                           string
-	subject, org                        work.ID
-	totpKey                             []byte
-	step                                int64
-	recoveryCode                        string
+	binary                       string
+	apiPID                       int
+	ctx                          context.Context
+	local, management            *http.Client
+	origin, setupToken, password string
+	workerDSN, migratorDSN       string
+	subject, org                 work.ID
+	totpKey                      []byte
+	step                         int64
+	recoveryCode                 string
 }
 
 func newFixtureID(t *testing.T) work.ID {
@@ -60,25 +59,25 @@ func newFixtureID(t *testing.T) work.ID {
 	return value
 }
 
-func testAPIProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string) {
-	t.Helper()
-	fixture, installation, otherOrg, stop := bootstrappedAPI(t, ctx, admin, root, dsns)
-	defer stop()
-	fixture.verifySessions(t, admin, otherOrg, dsns, installation, fixture.key)
-	stop()
-	fixture.checkWebhookProcess(t, admin, installation, root, fixture.directory,
-		strings.TrimPrefix(fixture.origin, "http://"), fixture.socket, fixture.keyFile, fixture.dsnFile)
+func testAPIProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool) {
+	testAPIProcessWith(t, ctx, admin, root, dsns, withBackups, nil)
 }
 
-func bootstrappedAPI(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string) (*apiFixture, work.ID, work.ID, func()) {
+func testAPIProcessWith(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool,
+	check func(*apiFixture, work.ID, work.ID, []byte)) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require(t, err)
 	address := listener.Addr().String()
 	require(t, listener.Close())
+	management := &http.Transport{DisableKeepAlives: true}
+	defer management.CloseIdleConnections()
 	fixture := apiFixture{
-		ctx: ctx, origin: "http://" + address, management: &http.Client{Timeout: 3 * time.Second}, password: rand.Text(),
+		ctx: ctx, origin: "http://" + address, management: &http.Client{Transport: management, Timeout: 5 * time.Second}, password: rand.Text(),
 		workerDSN: dsns["worker"],
+	}
+	if withBackups {
+		fixture.migratorDSN = dsns["migrator"]
 	}
 	installation, otherOrg := newFixtureID(t), newFixtureID(t)
 	_, err = admin.Exec(ctx, `INSERT INTO codename.installations(id, access_profile, isolation_profile, management_origin)
@@ -90,7 +89,7 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 
 	key := make([]byte, 32)
 	rand.Read(key)
-	t.Cleanup(func() { clear(key) })
+	defer clear(key)
 	fixture.setupToken = provisionSetup(t, ctx, dsns["recovery"], installation, key)
 	workDir := t.TempDir()
 	socket := filepath.Join(workDir, "bootstrap.sock")
@@ -100,29 +99,37 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	require(t, os.WriteFile(dsnFile, []byte(dsns["api"]), 0o600))
 
 	dialer := net.Dialer{}
-	local := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	local := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return dialer.DialContext(ctx, "unix", socket)
 	}}
-	t.Cleanup(local.CloseIdleConnections)
+	defer local.CloseIdleConnections()
 	fixture.local = &http.Client{Transport: local, Timeout: 3 * time.Second}
 	t.Cleanup(fixture.management.CloseIdleConnections)
 
-	fixture.directory, fixture.socket, fixture.keyFile, fixture.dsnFile = workDir, socket, keyFile, dsnFile
-	fixture.key = key
-	proc, stop := startRoleBinary(t, ctx, buildServer(t, ctx, root, workDir), "api", []string{
+	fixture.binary = buildServer(t, ctx, root, workDir)
+	proc, stop := startRoleBinary(t, ctx, fixture.binary, "api", []string{
 		"CODENAME_INSTALLATION_ID=" + installation.String(),
 		"CODENAME_MANAGEMENT_ADDRESS=" + address,
 		"CODENAME_BOOTSTRAP_SOCKET=" + socket,
 		"CODENAME_IDENTITY_KEY_FILE=" + keyFile,
 		"CODENAME_DATABASE_DSN_FILE=" + dsnFile,
 	})
+	defer stop()
 	fixture.apiPID = proc.Pid
 
 	fixture.waitReady(t)
 	fixture.bootstrap(t)
 	require(t, admin.QueryRow(ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1", installation.String()).
 		Scan((*stringID)(&fixture.org)))
-	return &fixture, installation, otherOrg, stop
+	if check != nil {
+		check(&fixture, installation, otherOrg, key)
+		return
+	}
+	fixture.verifySessions(t, admin, otherOrg, dsns, installation, key)
+	stop()
+	t.Run("Webhook", func(t *testing.T) {
+		fixture.checkWebhookProcess(t, admin, installation, root, workDir, address, socket, keyFile, dsnFile)
+	})
 }
 
 type stringID work.ID
@@ -323,8 +330,17 @@ func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work
 
 	t.Run("LoginAuditLockTimeout", func(t *testing.T) { f.checkAuditLockTimeout(t, admin, rotated.SessionToken) })
 	apiToken := f.issuePAT(t, admin, installation, rotated.SessionToken, tokenURL(f.org))
+	if f.migratorDSN != "" {
+		t.Run("BackupResources", func(t *testing.T) {
+			f.checkBackupResources(t, admin, installation, otherOrg, rotated.SessionToken, apiToken.Token)
+		})
+	}
 	t.Run("OwnerLoginAfterRateLimit", func(t *testing.T) { f.checkLoginIsolation(t, admin, installation) })
 	f.verifyPlanStorage(t, admin, dsns, installation, key, rotated.SessionToken, apiToken, otherOrg)
+
+	t.Run("EdgeInventory", func(t *testing.T) {
+		f.checkEdgeInventory(t, admin, installation, otherOrg, rotated.SessionToken, apiToken.Token)
+	})
 
 	logout := "/api/v1/auth/logout"
 	execute(t, f.ctx, admin, "ALTER TABLE codename.installation_audit ADD CONSTRAINT test_audit_failure CHECK (action <> 'logout')")

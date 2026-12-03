@@ -215,7 +215,8 @@ func (l *live) handle(ctx context.Context, frame workcodec.Message) error {
 func (l *live) execute(ctx context.Context, w *workcodec.SignedEnvelope) error {
 	received := time.Now()
 	action, err := workcodec.InputAction(w.Input)
-	if !l.writable || err != nil || !l.Actions[action].Allows(l.hello.AgentVersion, l.cp.Capabilities) {
+	if !l.writable || err != nil || !l.Actions[action].Allows(l.hello.AgentVersion, l.cp.Capabilities) ||
+		!workcodec.AllowsRestartInput(w, l.cp.Capabilities) {
 		return nil
 	}
 	if err := l.time.validWork(w, received, received); err != nil {

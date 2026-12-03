@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
 )
 
@@ -25,8 +26,13 @@ func TestPerformanceOnboarding(t *testing.T) {
 	migration := migrationEnv(t, dsns["migrator"], "codename_migrator")
 	require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", migration,
 		"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version", "up"))
-	f, installation, _, stopAPI := bootstrappedAPI(t, ctx, admin, root, dsns)
-	defer stopAPI()
+	testAPIProcessWith(t, ctx, admin, root, dsns, false, func(f *apiFixture, installation, _ work.ID, _ []byte) {
+		measureOnboarding(t, f, dsns["worker"], installation, started)
+	})
+}
+
+func measureOnboarding(t *testing.T, f *apiFixture, dsn string, installation work.ID, started time.Time) {
+	t.Helper()
 	var challenge server.MFAChallenge
 	f.call(t, false, "POST", "/api/v1/auth/login", "", map[string]string{"account": apiAccount, "password": f.password}, 200, &challenge)
 	var session server.SessionIssued
@@ -36,16 +42,15 @@ func TestPerformanceOnboarding(t *testing.T) {
 	f.call(t, false, "GET", "/api/v1/access", session.SessionToken, nil, 200, &server.AccessStatus{})
 	t.Logf("PERF_ONBOARDING_SECONDS %.6f", time.Since(started).Seconds())
 
-	workerDSN := filepath.Join(f.directory, "worker-dsn")
-	require(t, os.WriteFile(workerDSN, []byte(dsns["worker"]), 0o600))
-	binary := filepath.Join(f.directory, "codename-server")
+	workerDSN := filepath.Join(filepath.Dir(f.binary), "worker-dsn")
+	require(t, os.WriteFile(workerDSN, []byte(dsn), 0o600))
 	pids := map[string]int{"api": f.apiPID}
 	for _, role := range []string{"worker", "gateway", "signer"} {
 		var env []string
 		if role == "worker" {
 			env = []string{"CODENAME_INSTALLATION_ID=" + installation.String(), "CODENAME_DATABASE_DSN_FILE=" + workerDSN}
 		}
-		process, stop := startRoleBinary(t, ctx, binary, role, env)
+		process, stop := startRoleBinary(t, f.ctx, f.binary, role, env)
 		defer stop()
 		pids[role] = process.Pid
 	}

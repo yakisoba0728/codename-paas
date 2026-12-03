@@ -7,7 +7,7 @@ CI_CHECK := ./scripts/ci/check
 BLUEPRINT_DIR ?= $(abspath ../final/blueprint)
 CI_TARGETS := ci-preflight lint vet arch-lint test boot-smoke cover vuln sec build gen generate check-boundaries check-contracts check-generated \
 	test-race scan-security sync-postgres check-postgres-source gen-sql check-sql-generated test-migrations \
-	test-docker test-k3s test-providers test-regression test-e2e test-upgrade-restore ci-pr ci-round ci-nightly ci-rc ci-clean
+	test-docker test-k3s test-k3s-gateway test-k3s-ingress test-k3s-host test-providers test-regression test-e2e test-upgrade-restore ci-pr ci-round ci-nightly ci-rc ci-clean
 
 export IR PROVIDER_MODE BLUEPRINT_DIR
 
@@ -32,7 +32,10 @@ test-race: ## 전체 경합 시험 및 핵심 패키지별 statement 커버리�
 scan-security: ## govulncheck·gosec와 배포 SBOM 허용 라이선스
 test-migrations: ## 실제 PostgreSQL 빈 설치, 직전 데이터 승격, 왕복, 중단과 재개
 test-docker: ## PostgreSQL·DinD 스모크, Docker 적합성과 에지 랩
-test-k3s: ## 제한 자격 스모크와 호스트 Gateway·일회용 Ingress·일회용 Gateway 적합성
+test-k3s: ## 일회용 Gateway·Ingress 적합성
+test-k3s-gateway: ## 독립 일회용 k3s의 제한 자격·Gateway 적합성
+test-k3s-ingress: ## 독립 일회용 k3s의 Ingress 적합성
+test-k3s-host: ## 보호 후보의 실제 호스트 제한 자격·Gateway 적합성
 test-providers: ## PROVIDER_MODE=mock이 기본. live는 보호된 야간/RC 시험 전용
 test-regression: ## SEC-REQ·주입 코퍼스·합성 카나리·경쟁 회귀
 test-e2e: ## API·CLI·MCP 실제 프로세스, 지원 경계 및 부하 증거

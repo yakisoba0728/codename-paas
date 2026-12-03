@@ -121,9 +121,22 @@ func (fixture *githubFixture) handler(t *testing.T, w http.ResponseWriter, r *ht
 func TestGitHubPollAndCommitVerification(t *testing.T) {
 	t.Parallel()
 	fixture := new(githubFixture)
+	var repositoryChecked, lookupArrived time.Time
 	client := github.New(bindMock(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == branchPath {
+			lookupArrived = time.Now()
+		}
 		fixture.handler(t, w, r)
+		if r.URL.Path == "/installation/repositories" {
+			repositoryChecked = time.Now()
+		}
 	})))
+	checkLookupStart := func(started time.Time) {
+		t.Helper()
+		if started.Before(repositoryChecked) || started.After(lookupArrived) {
+			t.Fatalf("head lookup started at %v, outside [%v, %v]", started, repositoryChecked, lookupArrived)
+		}
+	}
 	source := github.Source{Branch: "release/v1", InstallationID: 12, RepositoryID: 34}
 	jwt := secretvalue.New([]byte("jwt.fixture"))
 	t.Cleanup(jwt.Destroy)
@@ -136,6 +149,7 @@ func TestGitHubPollAndCommitVerification(t *testing.T) {
 	if err != nil || poll.Commit != tip || poll.ETag != expectedTag || poll.NotModified {
 		t.Fatalf("poll: %+v, %v", poll, err)
 	}
+	checkLookupStart(poll.LookupStartedAt)
 	head, err := client.Head(ctx, source, jwt)
 	if err != nil || head != tip {
 		t.Fatalf("unconditional head: %s, %v", head, err)
@@ -144,6 +158,7 @@ func TestGitHubPollAndCommitVerification(t *testing.T) {
 	if err != nil || !unchanged.NotModified || unchanged.Commit != "" || unchanged.ETag != poll.ETag {
 		t.Fatalf("conditional poll: %+v, %v", unchanged, err)
 	}
+	checkLookupStart(unchanged.LookupStartedAt)
 	for _, sha := range []string{tip, ancestor} {
 		if err := client.VerifyCommit(ctx, source, jwt, sha); err != nil {
 			t.Fatalf("approved commit %s: %v", sha, err)
@@ -290,5 +305,51 @@ func TestBoundEgressRejectsScopeEscape(t *testing.T) {
 	if _, _, _, err := call(t.Context(), "https://api.github.com/repos/acme/demo", http.MethodGet,
 		"https://api.github.com/repos/acme/other", nil, nil); !errors.Is(err, egress.ErrDestination) {
 		t.Fatalf("scope escape: %v", err)
+	}
+}
+
+func TestOCIRegistryVerifiesPlatformEvidence(t *testing.T) {
+	t.Parallel()
+	const config = `{"os":"linux","architecture":"arm64"}`
+	configDigest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(config)))
+	manifestBody := fmt.Sprintf(`{"schemaVersion":2,"config":{"digest":%q},"layers":[]}`, configDigest)
+	idxBody := fmt.Sprintf(`{"schemaVersion":2,"manifests":[{"digest":%q,"platform":{"os":"linux","architecture":"amd64"}}]}`,
+		fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(manifestBody))))
+	for _, fixture := range []struct {
+		name, mediaType, body, blob, want string
+	}{
+		{"manifest", "application/vnd.oci.image.manifest.v1+json", manifestBody, config, "linux/arm64"},
+		{"index", "application/vnd.oci.image.index.v1+json", idxBody, "", "linux/amd64"},
+		{"substituted config", "application/vnd.oci.image.manifest.v1+json", manifestBody, `{"os":"linux","architecture":"amd64"}`, ""},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			digest := sha256.Sum256([]byte(fixture.body))
+			manifestPath := fmt.Sprintf("/v2/library/example/manifests/sha256:%x", digest)
+			mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case manifestPath:
+					w.Header().Set("Content-Type", fixture.mediaType)
+					_, _ = fmt.Fprint(w, fixture.body)
+				case "/v2/library/example/blobs/" + configDigest:
+					_, _ = fmt.Fprint(w, fixture.blob)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			client, err := registry.New("https://registry.example", "library/example", bindMock(mux))
+			if err != nil {
+				t.Fatal(err)
+			}
+			platforms, err := client.Platforms(t.Context(), digest, secretvalue.Value{})
+			if fixture.want == "" {
+				if !errors.Is(err, registry.ErrManifest) {
+					t.Fatalf("substituted config was not rejected: %v", err)
+				}
+				return
+			}
+			if err != nil || len(platforms) != 1 || platforms[0] != fixture.want {
+				t.Fatalf("platforms = %v, error = %v", platforms, err)
+			}
+		})
 	}
 }

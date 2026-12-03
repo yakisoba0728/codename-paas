@@ -4,6 +4,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/validate"
@@ -33,6 +34,10 @@ type DockerPlacement struct {
 	Port           uint16
 	Replicas       uint32
 	Volumes        []DockerVolume
+	Availability   string
+	FixedPort      uint16
+	Readiness      BackendHealth
+	DrainTimeout   time.Duration
 }
 
 type DockerVolume struct {
@@ -42,13 +47,14 @@ type DockerVolume struct {
 }
 
 type DockerReplica struct {
-	Resource    ResourceRef
-	RevisionID  ID
-	ImageDigest Digest
-	SpecDigest  Digest
-	Running     bool
-	Address     string
-	Port        uint16
+	Resource       ResourceRef
+	RevisionID     ID
+	ImageDigest    Digest
+	SpecDigest     Digest
+	RestartOrdinal uint64
+	Running        bool
+	Address        string
+	Port           uint16
 }
 
 type DockerAction struct {
@@ -82,6 +88,10 @@ func validDockerScope(input ResolvedPlacement) bool {
 	spec := input.Docker
 	return input.Target.Kind == work.RuntimeDocker && input.ValidRuntimePlacement() && spec.InstallationID != (ID{}) &&
 		spec.OrganizationID != (ID{}) && spec.EnvironmentID != (ID{}) && input.ApplicationID != (ID{})
+}
+
+func (p DockerPlacement) StopBeforeStart() bool {
+	return p.Availability == "singleton" || p.Availability == "stateful" || p.FixedPort != 0 || len(p.Volumes) != 0
 }
 
 func validDockerWorkload(input ResolvedPlacement) bool {

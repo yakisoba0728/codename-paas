@@ -82,7 +82,8 @@ func newWorkApproval(scope model.ScopeRef, subject ports.Principal) signer.WorkA
 	return signer.WorkApproval{
 		Writer: trust.API, Origin: signer.Managed, AssignmentGroup: identifier(14), ResourceID: identifier(15), CredentialID: identifier(16), Step: 2,
 		Operation: ports.AuthorizedOperation{
-			Operation:     ports.Operation{ID: ports.OperationID(identifier(20)), Scope: scope, Action: "apply", PlanID: planID},
+			Operation: ports.Operation{ID: ports.OperationID(identifier(20)), Scope: scope, Action: "apply", PlanID: planID,
+				Status: model.PhaseChange{Phase: model.OperationQueued}},
 			Authorization: ports.OperationAuthorization{Subject: subject, Scope: scope, Action: "apply", PolicyGeneration: 2, PlanDigest: digest},
 		},
 		Plan: ports.ChangePlan{ID: planID, Action: "apply", Scope: scope, Digest: digest, Subject: subject.ID(), Phase: model.PlanApplied},
@@ -170,6 +171,14 @@ func (f *workFixture) sign(t *testing.T) *agentv1.SignedEnvelope {
 		t.Fatal("invalid envelope signature")
 	}
 	return &envelope
+}
+
+func TestSignerRejectsNewEffectsDuringCancellation(t *testing.T) {
+	fixture := newWorkFixture(t)
+	fixture.store.auth.Approval.Operation.Operation.Status.Phase = model.OperationCancelling
+	if _, err := fixture.service.SignApprovedStep(t.Context(), fixture.ref); !errors.Is(err, trust.ErrDenied) {
+		t.Fatalf("취소 중 서명 거부 오류: %v", err)
+	}
 }
 
 func TestSignerPublicationReplayAndHistoryHold(t *testing.T) {
