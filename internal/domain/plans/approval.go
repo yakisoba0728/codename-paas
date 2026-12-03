@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 
-	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -158,7 +157,7 @@ func (s *Service) checkApprovalItem(ctx context.Context, tx ports.TenantTx, rows
 	if !deny && plan.Subject == decider.Subject().ID() {
 		return errcode.AUTH002
 	}
-	if metadata.SubjectKind == model.SubjectHuman && plan.Action != deploy.ResolveHeldAction {
+	if metadata.SubjectKind == model.SubjectHuman && plan.Action != "planResolveHeldOperation" {
 		return errcode.APPROVAL001
 	}
 	if deny {
