@@ -126,8 +126,8 @@ class Suite:
             api_denied = output([server, "--role", "api"], env=env, expected=2)
             check(api_denied.stderr.strip() == b"api configuration is missing or invalid",
                   "설정 없는 API 역할의 실행 거부 누락")
-            worker_denied = output([server, "--role", "worker"], env=env, expected=1)
-            check(worker_denied.stderr.strip() == b"checkpoint worker startup or serving failed",
+            worker_denied = output([server, "--role", "worker"], env=env, expected=2)
+            check(worker_denied.stderr.strip() == b"control plane role configuration is incomplete",
                   "설정 없는 worker 역할의 실행 거부 누락")
             samples = {role: [lifecycle(server, ["--role", role], role, env) for _ in range(10)]
                        for role in ("gateway", "signer")}

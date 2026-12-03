@@ -13,30 +13,35 @@ import (
 const installUsage = "usage: codename-server install preflight [--external-dsn-file /absolute/path [--db-logins-file /absolute/path]] [--restore-dsn-file /absolute/path [--dba-prepared]]\n" + rotateKeyConfirmUsage + "\n" + rotateKeyUsage
 
 func runInstall(ctx context.Context, args []string, output io.Writer) int {
-	if len(args) > 0 {
-		switch args[0] {
-		case "confirm-secret-key":
-			return runConfirmSecretKey(ctx, args[1:], output)
-		case "rotate-secret-key":
-			return runRotateSecretKey(ctx, args[1:], output)
-		case readWorkerKeyIDs, reloadWorkerKeyIDs:
-			return runWorkerKeyIDs(ctx, args[0], args[1:], output)
-		}
-	}
-	if len(args) > 0 && args[0] == "rotate-db-logins" {
-		return runDatabaseLoginRotation(ctx, args[1:], output)
-	}
-	if len(args) == 0 || args[0] != "preflight" {
+	if len(args) == 0 {
 		_, _ = fmt.Fprintln(output, installUsage)
 		return 2
 	}
+	switch args[0] {
+	case "preflight":
+		return runInstallPreflight(ctx, args[1:], output)
+	case "confirm-secret-key":
+		return runConfirmSecretKey(ctx, args[1:], output)
+	case "rotate-secret-key":
+		return runRotateSecretKey(ctx, args[1:], output)
+	case readWorkerKeyIDs, reloadWorkerKeyIDs:
+		return runWorkerKeyIDs(ctx, args[0], args[1:], output)
+	case "rotate-db-logins":
+		return runDatabaseLoginRotation(ctx, args[1:], output)
+	default:
+		_, _ = fmt.Fprintln(output, installUsage)
+		return 2
+	}
+}
+
+func runInstallPreflight(ctx context.Context, args []string, output io.Writer) int {
 	flags := flag.NewFlagSet("install preflight", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	dsnPath := flags.String("external-dsn-file", "", "private external PostgreSQL DSN file")
 	restorePath := flags.String("restore-dsn-file", "", "private restore PostgreSQL DSN file")
 	inventory := flags.String("db-logins-file", "", "expected database login inventory")
 	prepared := flags.Bool("dba-prepared", false, "verify privileges already prepared by the DBA")
-	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || (*dsnPath == "" && *restorePath == "") || (*prepared && *restorePath == "") || (*inventory != "" && *dsnPath == "") {
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || (*dsnPath == "" && *restorePath == "") || (*prepared && *restorePath == "") || (*inventory != "" && *dsnPath == "") {
 		_, _ = fmt.Fprintln(output, installUsage)
 		return 2
 	}
