@@ -24,6 +24,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -183,15 +184,20 @@ FROM codename.operations o WHERE o.org_id=$1 AND o.id=$2`, h.orgID(), plan.Opera
 
 func (h *hierarchyFixture) migrateScaleQueue(t *testing.T) {
 	t.Helper()
-	config, err := pgxpool.ParseConfig(h.admin.Config().ConnString())
+	migrateFixtureQueue(t, h.ctx, h.admin, h.ref.InstallationID)
+}
+
+func migrateFixtureQueue(t *testing.T, ctx context.Context, admin *pgx.Conn, installation work.ID) {
+	t.Helper()
+	config, err := pgxpool.ParseConfig(admin.Config().ConnString())
 	require(t, err)
 	config.ConnConfig.RuntimeParams["role"] = "codename_migrator"
-	pool, err := pgxpool.NewWithConfig(h.ctx, config)
+	pool, err := pgxpool.NewWithConfig(ctx, config)
 	require(t, err)
 	defer pool.Close()
-	require(t, queue.Migrate(h.ctx, pool))
-	acl := strings.ReplaceAll(read(t, "../../../db/river-access.sql"), ":'INSTALLATION_ID'", fmt.Sprintf("'%s'", h.ref.InstallationID))
-	_, err = pool.Exec(h.ctx, acl)
+	require(t, queue.Migrate(ctx, pool))
+	acl := strings.ReplaceAll(read(t, "../../../db/river-access.sql"), ":'INSTALLATION_ID'", fmt.Sprintf("'%s'", installation))
+	_, err = pool.Exec(ctx, acl)
 	require(t, err)
 }
 

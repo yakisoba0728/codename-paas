@@ -812,6 +812,7 @@ deps:
     - github
     - registry
     - egress
+    - data-probe
     - gen-server
     - gen-client
     - gen-agent-types

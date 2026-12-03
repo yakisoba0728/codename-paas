@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -75,6 +76,12 @@ func loopbackAddress(t *testing.T, ctx context.Context) string {
 func testAPIProcessWith(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool,
 	check func(*apiFixture, work.ID, work.ID, []byte)) {
 	t.Helper()
+	testAPIProcessWithHooks(t, ctx, admin, root, dsns, withBackups, nil, check)
+}
+
+func testAPIProcessWithHooks(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool,
+	beforeBootstrap func(*apiFixture, work.ID), check func(*apiFixture, work.ID, work.ID, []byte)) {
+	t.Helper()
 	address := loopbackAddress(t, ctx)
 	management := &http.Transport{DisableKeepAlives: true}
 	defer management.CloseIdleConnections()
@@ -120,6 +127,9 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	fixture.apiPID = proc.Pid
 
 	fixture.waitReady(t)
+	if beforeBootstrap != nil {
+		beforeBootstrap(&fixture, installation)
+	}
 	fixture.bootstrap(t)
 	require(t, admin.QueryRow(ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1", installation.String()).
 		Scan((*stringID)(&fixture.org)))
@@ -200,8 +210,18 @@ func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env
 	if coverdir := os.Getenv("CN_TEST_API_COVERDIR"); coverdir != "" {
 		env = append(env, "GOCOVERDIR="+coverdir)
 	}
+	expectLifecycle := role != "worker" && !slices.ContainsFunc(env, func(variable string) bool {
+		return strings.HasPrefix(variable, "CODENAME_ROLE_CONFIG=")
+	})
 	var logs bytes.Buffer
-	proc, wait, err := execargv.StartFixtureRole(ctx, binary, role, env, &logs)
+	var stderr io.Writer = &logs
+	if traceDir := os.Getenv("CN_TEST_CP_TRACE_DIR"); traceDir != "" {
+		trace, err := os.Create(filepath.Join(traceDir, role+".log"))
+		require(t, err)
+		t.Cleanup(func() { require(t, trace.Close()) })
+		stderr = io.MultiWriter(&logs, trace)
+	}
+	proc, wait, err := execargv.StartFixtureRole(ctx, binary, role, env, stderr)
 	require(t, err)
 	var once sync.Once
 	stop := func() {
@@ -213,7 +233,7 @@ func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env
 			if err != nil {
 				t.Errorf("API process failed: %v\nstderr tail:\n%s", err, tail)
 			}
-			if role != "worker" && (!strings.Contains(stderr, `"phase":"started"`) || !strings.Contains(stderr, `"phase":"stopped"`)) {
+			if expectLifecycle && (!strings.Contains(stderr, `"phase":"started"`) || !strings.Contains(stderr, `"phase":"stopped"`)) {
 				t.Errorf("API process did not record its lifecycle\nstderr tail:\n%s", tail)
 			}
 		})
