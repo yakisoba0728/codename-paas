@@ -136,9 +136,6 @@ func testRecreatedPodsDuringShift(t *testing.T, limited *rest.Config, admin clie
 		candidate := nextPlacement(current, work.ID{21})
 		candidate.Resource.Generation += 8
 		candidate.Resource.Fence += 8
-		settings := *candidate.Kubernetes
-		settings.Replicas = 2
-		candidate.Kubernetes = &settings
 		var stale *discovery.EndpointSlice
 		read := &interleavedSlice{}
 		public := config.Probe
@@ -156,8 +153,14 @@ func testRecreatedPodsDuringShift(t *testing.T, limited *rest.Config, admin clie
 		executor, err := adapter.New(sliceReadConfig(limited, read), config)
 		check(t, err)
 		plan := stage(t, executor, config, candidate)
+		deployment := candidateDeploymentName(t, admin, config.Namespace, candidate.RevisionID)
+		scaleFixture(t, admin, config.Namespace, deployment, 2)
 		waitForCandidatePods(t, admin, config.Namespace, candidate.RevisionID)
-		applyAction(t, executor, config, plan.Actions[1])
+		shift := plan.Actions[1].(runtime.KubernetesRevision).Spec()
+		receipt, err := executor.Apply(t.Context(), signedRevision(t, config, shift))
+		if err != nil || receipt.Outcome != runtime.OutcomeObserved {
+			t.Fatalf("signed SHIFT did not converge: %+v %v", receipt, err)
+		}
 		if calls < 3 || !read.used {
 			t.Fatalf("SHIFT did not re-observe replacement and interleaved shards: probes=%d mixed=%t", calls, read.used)
 		}
