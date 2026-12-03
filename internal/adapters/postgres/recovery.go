@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"time"
 
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
@@ -13,6 +15,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type RecoveryStore struct {
@@ -157,57 +160,87 @@ func (tx *recoveryTx) ReapplyDenial(ctx context.Context, entry recovery.Checkpoi
 	if !replaying || entry.Installation != tx.current.Installation {
 		return recovery.ErrRestore
 	}
-	statement, args := recoveryRevocation(entry, subject)
-	if statement == "" {
+	target, args := recoveryRevocation(entry, subject)
+	if target.table == "" {
 		return tx.Effects.ReapplyDenial(ctx, entry, subject)
 	}
+	q := sqlgen.New(tx.tx)
 	if subject.Organization != (work.ID{}) {
-		if err := sqlgen.New(tx.tx).BindIdentityOrganization(ctx, postgresID(subject.Organization)); err != nil {
+		if err := q.BindIdentityOrganization(ctx, postgresID(subject.Organization)); err != nil {
 			return databaseError("could not bind revocation organization", err)
 		}
 	}
-	change, err := tx.tx.Exec(ctx, statement, args...)
+	if subject.Kind == recovery.SubjectSession {
+		if err := q.BindIdentitySubject(ctx, postgresID(subject.User)); err != nil {
+			return databaseError("could not bind revocation subject", err)
+		}
+	}
+	revoked, err := target.reapply(ctx, tx.tx, entry.At, postgresID(entry.Installation), args)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return writeCheckpointAudit(ctx, tx.tx, entry.Installation, "checkpoint-revocation-subject-missing",
+			map[string]any{"sequence": entry.Sequence, "subject": entry.Subject})
+	}
 	if err != nil {
 		return databaseError("could not reapply revocation", err)
 	}
-	if change.RowsAffected() == 0 {
-		return writeCheckpointAudit(ctx, tx.tx, entry.Installation, "checkpoint-revocation-subject-missing",
-			map[string]any{"sequence": entry.Sequence, "subject": entry.Subject})
+	if !revoked {
+		return recovery.ErrRestore
 	}
 	return nil
 }
 
-func recoveryRevocation(entry recovery.Checkpoint, subject recovery.SubjectKey) (string, []any) {
+type revocationTarget struct {
+	table, predicate, column string
+}
+
+func (target revocationTarget) reapply(ctx context.Context, tx pgx.Tx, at time.Time, installation pgtype.UUID, args []any) (bool, error) {
+	isRevoked := target.column + " IS NOT NULL"
+	var err error
+	if target.table == "provider_accounts" {
+		_, err = tx.Exec(ctx, markRevokedProviderSQL, append([]any{installation}, args...)...)
+		isRevoked = "NOT active"
+	} else {
+		// The table, predicate and column come from the fixed statements below.
+		statement := fmt.Sprintf("UPDATE %s SET %s=$%d WHERE %s AND %s IS NULL",
+			target.table, target.column, len(args)+1, target.predicate, target.column)
+		_, err = tx.Exec(ctx, statement, append(args, at)...)
+	}
+	if err != nil {
+		return false, err
+	}
+	var revoked bool
+	err = tx.QueryRow(ctx, "SELECT "+isRevoked+" FROM "+target.table+" WHERE "+target.predicate, args...).Scan(&revoked)
+	return revoked, err
+}
+
+func recoveryRevocation(entry recovery.Checkpoint, subject recovery.SubjectKey) (revocationTarget, []any) {
+	org, user := postgresID(subject.Organization), postgresID(subject.User)
 	switch subject.Kind {
 	case recovery.SubjectAccount:
-		return `UPDATE users SET disabled_at=COALESCE(disabled_at,$3) WHERE installation_id=$1 AND id=$2`,
-			[]any{postgresID(entry.Installation), postgresID(subject.User), entry.At}
+		return revocationTarget{"users", "installation_id=$1 AND id=$2", "disabled_at"},
+			[]any{postgresID(entry.Installation), user}
 	case recovery.SubjectMembership:
-		return `UPDATE memberships SET revoked_at=COALESCE(revoked_at,$3) WHERE org_id=$1 AND user_id=$2`,
-			[]any{postgresID(subject.Organization), postgresID(subject.User), entry.At}
+		return revocationTarget{"memberships", "org_id=$1 AND user_id=$2", "revoked_at"}, []any{org, user}
 	case recovery.SubjectProjectGrant:
-		return `UPDATE project_grants SET revoked_at=COALESCE(revoked_at,$4) WHERE org_id=$1 AND project_id=$2 AND user_id=$3`,
-			[]any{postgresID(subject.Organization), postgresID(subject.Project), postgresID(subject.User), entry.At}
+		return revocationTarget{"project_grants", "org_id=$1 AND project_id=$2 AND user_id=$3", "revoked_at"},
+			[]any{org, postgresID(subject.Project), user}
 	case recovery.SubjectSession:
-		return `UPDATE human_sessions SET revoked_at=COALESCE(revoked_at,$4) WHERE id=$1 AND user_id=$2 AND EXISTS (
-			SELECT FROM users u WHERE u.id=$2 AND u.installation_id=$3)`,
-			[]any{postgresID(subject.ID), postgresID(subject.User), postgresID(entry.Installation), entry.At}
+		return revocationTarget{"human_sessions", `id=$1 AND user_id=$2 AND EXISTS (
+			SELECT FROM users u WHERE u.id=$2 AND u.installation_id=$3)`, "revoked_at"},
+			[]any{postgresID(subject.ID), user, postgresID(entry.Installation)}
 	case recovery.SubjectToken:
-		return `UPDATE api_tokens SET revoked_at=COALESCE(revoked_at,$3) WHERE org_id=$1 AND id=$2`,
-			[]any{postgresID(subject.Organization), postgresID(subject.ID), entry.At}
+		return revocationTarget{"api_tokens", "org_id=$1 AND id=$2", "revoked_at"}, []any{org, postgresID(subject.ID)}
 	case recovery.SubjectNode:
-		return `UPDATE agents SET revoked_at=COALESCE(revoked_at,$3) WHERE org_id=$1 AND id=$2`,
-			[]any{postgresID(subject.Organization), postgresID(subject.Agent), entry.At}
+		return revocationTarget{"agents", "org_id=$1 AND id=$2", "revoked_at"}, []any{org, postgresID(subject.Agent)}
 	case recovery.SubjectCertificate:
 		serial, _ := hex.DecodeString(subject.Serial) // Verified in the canonical subject parser.
-		return `UPDATE agent_certificates SET revoked_at=COALESCE(revoked_at,$4) WHERE org_id=$1 AND agent_id=$2 AND serial=$3`,
-			[]any{postgresID(subject.Organization), postgresID(subject.Agent), serial, entry.At}
+		return revocationTarget{"agent_certificates", "org_id=$1 AND agent_id=$2 AND serial=$3", "revoked_at"},
+			[]any{org, postgresID(subject.Agent), serial}
 	case recovery.SubjectProvider:
-		return markRevokedProviderSQL, []any{postgresID(entry.Installation), postgresID(subject.Organization), postgresID(subject.ID)}
-	case recovery.SubjectInstallation:
-		return "", nil
+		return revocationTarget{"provider_accounts", "org_id=$1 AND id=$2", ""},
+			[]any{org, postgresID(subject.ID)}
 	default:
-		return "", nil
+		return revocationTarget{}, nil
 	}
 }
 

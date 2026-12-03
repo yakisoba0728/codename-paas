@@ -29,6 +29,8 @@ func TestCheckpointRecoveryRevocationPermissions(t *testing.T) {
 	installBackupSchema(t, ctx, admin)
 	checkAdditiveCheckpointPrivileges(t, ctx, admin)
 	installRecoveryTargetsSchema(t, ctx, admin)
+	applyRecoveryMigration(t, ctx, admin, "recovery_revocations_write_once")
+	checkWriteOnceRevocationPolicies(t, ctx, admin)
 
 	const user = "00000000-0000-4000-8000-000000000031"
 	const org = "00000000-0000-4000-8000-00000000000a"
@@ -60,6 +62,8 @@ func TestCheckpointRecoveryRevocationPermissions(t *testing.T) {
 	must(t, persist.LockRestored(ctx, recovery.History{Installation: installation, Generation: 2}, 2))
 	service, err := recovery.New(persist, revocationAuthority{})
 	must(t, err)
+	_, err = admin.Exec(ctx, "UPDATE codename.users SET disabled_at='2000-01-01 UTC' WHERE id=$1", user)
+	must(t, err)
 	entries := signedRevocations(t, private, "user/"+user, "org/"+org+"/member/"+user,
 		"org/"+org+"/project/"+project+"/grant/"+user, "user/00000000-0000-4000-8000-000000000032")
 	expect := entries[len(entries)-1].Head
@@ -68,7 +72,7 @@ func TestCheckpointRecoveryRevocationPermissions(t *testing.T) {
 
 	var disabled, revoked, grantRevoked, otherKept, missingAudited bool
 	must(t, admin.QueryRow(ctx, `SELECT
-		(SELECT disabled_at IS NOT NULL FROM codename.users WHERE id=$1),
+		(SELECT disabled_at = '2000-01-01 UTC' FROM codename.users WHERE id=$1),
 		(SELECT revoked_at IS NOT NULL FROM codename.memberships WHERE org_id=$2 AND user_id=$1),
 		(SELECT revoked_at IS NOT NULL FROM codename.project_grants WHERE org_id=$2 AND user_id=$1),
 		(SELECT revoked_at IS NULL FROM codename.project_grants WHERE org_id=$3 AND user_id=$1),
@@ -153,8 +157,7 @@ func checkRecoveryDenials(t *testing.T, ctx context.Context, login, org, otherOr
 	must(t, err)
 	defer func() { _ = conn.Close(ctx) }()
 	for _, statement := range []string{
-		"UPDATE codename.users SET disabled_at=NULL", "UPDATE codename.memberships SET revoked_at=NULL",
-		"UPDATE codename.project_grants SET revoked_at=NULL", "SELECT password_phc FROM codename.users",
+		"SELECT password_phc FROM codename.users",
 		"SELECT mfa_ciphertext FROM codename.users", "SELECT access FROM codename.project_grants",
 		"INSERT INTO codename.users DEFAULT VALUES", "DELETE FROM codename.memberships",
 	} {
@@ -172,11 +175,45 @@ func checkRecoveryDenials(t *testing.T, ctx context.Context, login, org, otherOr
 	tx, err := conn.Begin(ctx)
 	must(t, err)
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = tx.Exec(ctx, "SET LOCAL ROLE codename_recovery; SET LOCAL app.org_id='"+org+"'")
+	_, err = tx.Exec(ctx, "SET LOCAL ROLE codename_recovery; SET LOCAL app.installation_id='"+installation.String()+"'; SET LOCAL app.org_id='"+org+"'")
 	must(t, err)
+	for _, statement := range []string{
+		"UPDATE codename.users SET disabled_at=NULL",
+		"UPDATE codename.memberships SET revoked_at=clock_timestamp() WHERE org_id=$1",
+		"UPDATE codename.project_grants SET revoked_at=NULL WHERE org_id=$1",
+	} {
+		var args []any
+		if strings.Contains(statement, "$1") {
+			args = append(args, org)
+		}
+		result, err := tx.Exec(ctx, statement, args...)
+		must(t, err)
+		if result.RowsAffected() != 0 {
+			t.Fatalf("revoked row changed: %s", statement)
+		}
+	}
 	result, err := tx.Exec(ctx, "UPDATE codename.project_grants SET revoked_at=now() WHERE org_id=$1", otherOrg)
 	must(t, err)
 	if result.RowsAffected() != 0 {
 		t.Fatal("organization scope permitted a cross-organization update")
+	}
+}
+
+func checkWriteOnceRevocationPolicies(t *testing.T, ctx context.Context, admin *pgx.Conn) {
+	t.Helper()
+	for _, table := range []string{"users", "memberships", "project_grants", "api_tokens", "agents",
+		"agent_certificates", "confirmation_tokens", "enrollments", "human_sessions", "agent_sealing_keys"} {
+		column := "revoked_at"
+		if table == "users" {
+			column = "disabled_at"
+		}
+		var found bool
+		must(t, admin.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_policies WHERE schemaname='codename'
+			AND tablename=$1 AND permissive='RESTRICTIVE' AND cmd='UPDATE'
+			AND roles=ARRAY['codename_recovery']::name[] AND qual=$2 AND with_check=$3)`,
+			table, "("+column+" IS NULL)", "("+column+" IS NOT NULL)").Scan(&found))
+		if !found {
+			t.Errorf("missing write-once revocation policy for %s.%s", table, column)
+		}
 	}
 }
