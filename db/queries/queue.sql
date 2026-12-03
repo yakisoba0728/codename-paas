@@ -1,0 +1,71 @@
+-- name: BindWorkerScope :exec
+SELECT set_config('app.org_id', sqlc.arg(org_id)::uuid::text, true),
+       set_config('app.installation_id', sqlc.arg(installation_id)::uuid::text, true);
+
+-- name: BindInstallation :exec
+SELECT set_config('app.installation_id', sqlc.arg(installation_id)::uuid::text, true);
+
+-- name: ShareTrustLock :exec
+SELECT pg_advisory_xact_lock_shared(hashtextextended('codename.trust:' || sqlc.arg(installation_id)::uuid::text, 0));
+
+-- name: InsertStepNotice :execrows
+INSERT INTO outbox (org_id, id, operation_id, event_kind, dedup_key, payload, trust_generation)
+SELECT o.org_id, sqlc.arg(outbox_id), o.id, 'operation.step',
+       o.id::text || '/' || sqlc.arg(step_no)::integer::text,
+       jsonb_build_object('step_no', sqlc.arg(step_no)::integer), o.trust_generation
+FROM operations AS o
+WHERE o.org_id = sqlc.arg(org_id) AND o.id = sqlc.arg(operation_id)
+    AND o.trust_generation = sqlc.arg(trust_generation)::bigint;
+
+-- name: BindTenantInstallation :exec
+SELECT set_config('app.installation_id', installation_id::text, true)
+FROM organizations WHERE id = sqlc.arg(org_id);
+
+-- name: ScheduleDispatchOrg :exec
+INSERT INTO dispatch_organizations (org_id, installation_id, next_check_at)
+SELECT id, installation_id, clock_timestamp() FROM organizations WHERE id = sqlc.arg(org_id)
+ON CONFLICT (org_id) DO UPDATE SET next_check_at = LEAST(dispatch_organizations.next_check_at, excluded.next_check_at);
+
+-- name: LockPendingNotice :one
+SELECT operation_id, (payload->>'step_no')::integer AS step_no, trust_generation::bigint
+FROM outbox
+WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(outbox_id) AND event_kind = 'operation.step'
+    AND published_at IS NULL AND visible_at <= clock_timestamp()
+FOR UPDATE;
+
+-- name: PublishNotice :execrows
+UPDATE outbox SET published_at = clock_timestamp()
+WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(outbox_id) AND published_at IS NULL;
+
+-- name: TakeDispatchOrg :one
+WITH due AS (
+    SELECT org_id FROM dispatch_organizations
+    WHERE next_check_at <= clock_timestamp()
+    ORDER BY next_check_at, org_id LIMIT 1 FOR UPDATE SKIP LOCKED
+)
+UPDATE dispatch_organizations AS d
+SET next_check_at = clock_timestamp() + interval '1 second' * sqlc.arg(delay_seconds)::double precision
+FROM due WHERE d.org_id = due.org_id
+RETURNING d.org_id;
+
+-- name: PendingStepNotices :many
+SELECT id FROM outbox
+WHERE org_id = sqlc.arg(org_id) AND event_kind = 'operation.step'
+    AND published_at IS NULL AND visible_at <= clock_timestamp()
+ORDER BY visible_at, id LIMIT 64;
+
+-- name: InsertReceiptFrame :exec
+INSERT INTO receipt_inbox (org_id, frame) VALUES (sqlc.arg(org_id), sqlc.arg(frame));
+
+-- name: LockReceiptFrame :one
+SELECT id, frame FROM receipt_inbox
+WHERE org_id = sqlc.arg(org_id) AND processed_at IS NULL
+ORDER BY received_at, id LIMIT 1 FOR UPDATE SKIP LOCKED;
+
+-- name: MarkReceiptProcessed :execrows
+UPDATE receipt_inbox SET processed_at = GREATEST(clock_timestamp(), received_at)
+WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(inbox_id) AND processed_at IS NULL;
+
+-- name: AuditRejectedReceipt :exec
+INSERT INTO audit_events (org_id, public_id, request_id, action, result, safe_fields)
+VALUES (sqlc.arg(org_id), gen_random_uuid(), sqlc.arg(inbox_id), 'agent.receipt', 'denied', '{"code":"E-AGENT-003"}');

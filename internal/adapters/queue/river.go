@@ -1,0 +1,173 @@
+package queue
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivermigrate"
+	"github.com/riverqueue/river/rivertype"
+)
+
+const (
+	schema        = "codename_queue"
+	maxAttempts   = 25
+	defaultJobTTL = 22 * time.Minute
+	defaultRescue = 23 * time.Minute
+)
+
+type RiverConfig struct {
+	JobTimeout           time.Duration
+	RescueStuckJobsAfter time.Duration
+	PollInterval         time.Duration
+	Concurrency          int
+	Logger               *slog.Logger
+}
+
+type River struct {
+	config    RiverConfig
+	driver    *riverpgxv5.Driver
+	publisher *river.Client[pgx.Tx]
+	binder    ports.TxBinder
+}
+
+var _ ports.Dispatcher = (*River)(nil)
+
+type BinderFactory func(func(context.Context, pgx.Tx, ports.DispatchNotice) error) ports.TxBinder
+
+func NewRiver(pool *pgxpool.Pool, bind BinderFactory, config RiverConfig) (*River, error) {
+	if config.JobTimeout == 0 {
+		config.JobTimeout = defaultJobTTL
+	}
+	if config.RescueStuckJobsAfter == 0 {
+		config.RescueStuckJobsAfter = defaultRescue
+	}
+	if config.Concurrency == 0 {
+		config.Concurrency = 1
+	}
+	// LISTEN holds one pool connection while transactions and jobs still need another.
+	if pool == nil || pool.Config().MaxConns < 2 || bind == nil || config.JobTimeout <= 0 || config.RescueStuckJobsAfter <= config.JobTimeout ||
+		config.PollInterval < 0 || config.Concurrency < 1 {
+		return nil, errcode.REQ006
+	}
+	driver := riverpgxv5.New(pool)
+	publisher, err := river.NewClient(driver, &river.Config{
+		Schema: schema, SkipUnknownJobCheck: true, Logger: config.Logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	r := &River{config: config, driver: driver, publisher: publisher}
+	r.binder = bind(r.Enqueue)
+	if r.binder == nil {
+		return nil, errcode.REQ006
+	}
+	return r, nil
+}
+
+type stepDelivery struct {
+	OrgID       ports.ID        `json:"org_id" river:"unique"`
+	OutboxID    ports.ID        `json:"outbox_id" river:"unique"`
+	OperationID ports.ID        `json:"operation_id"`
+	Step        work.StepNumber `json:"step_no"`
+	Generation  work.Generation `json:"trust_generation"`
+}
+
+func (stepDelivery) Kind() string { return "operation.step" }
+
+func (job stepDelivery) notice() ports.DispatchNotice {
+	return ports.DispatchNotice{
+		DispatchRef: ports.DispatchRef{OrganizationID: job.OrgID, OutboxID: job.OutboxID},
+		OperationID: ports.OperationID(job.OperationID), Step: job.Step, TrustGeneration: job.Generation,
+	}
+}
+
+func (r *River) Enqueue(ctx context.Context, tx pgx.Tx, n ports.DispatchNotice) error {
+	_, err := r.publisher.InsertTx(ctx, tx, stepDelivery{
+		OrgID: n.OrganizationID, OutboxID: n.OutboxID, OperationID: ports.ID(n.OperationID),
+		Step: n.Step, Generation: n.TrustGeneration,
+	}, &river.InsertOpts{MaxAttempts: maxAttempts, UniqueOpts: river.UniqueOpts{
+		ByArgs:  true,
+		ByState: append(rivertype.UniqueOptsByStateDefault(), rivertype.JobStateCancelled, rivertype.JobStateDiscarded),
+	}})
+	return err
+}
+
+func (r *River) Dispatch(ctx context.Context, ref ports.DispatchRef) error {
+	return Publish(ctx, r.binder, ref)
+}
+
+func (r *River) Consume(ctx context.Context, handler ports.DispatchHandler) error {
+	if handler == nil {
+		return errcode.REQ006
+	}
+	workers := river.NewWorkers()
+	river.AddWorker(workers, stepWorker{handle: handler})
+	client, err := river.NewClient(r.driver, &river.Config{
+		Schema: schema, Logger: r.config.Logger, Workers: workers,
+		Queues:     map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: r.config.Concurrency}},
+		JobTimeout: r.config.JobTimeout, RescueStuckJobsAfter: r.config.RescueStuckJobsAfter,
+		FetchPollInterval: r.config.PollInterval,
+	})
+	if err != nil {
+		return err
+	}
+	if err := client.Start(ctx); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+	select {
+	case <-client.Stopped():
+		return nil
+	case <-ctx.Done():
+	}
+	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return client.StopAndCancel(stop)
+}
+
+type stepWorker struct {
+	river.WorkerDefaults[stepDelivery]
+	handle ports.DispatchHandler
+}
+
+func (w stepWorker) Work(ctx context.Context, job *river.Job[stepDelivery]) error {
+	err := w.handle(ctx, job.Args.notice())
+	var done interface{ DeliveryComplete() bool }
+	var delay interface{ RetryAfter() time.Duration }
+	switch {
+	case err == nil, errors.Is(err, errcode.WORK002), errors.As(err, &done) && done.DeliveryComplete():
+		return nil
+	case errors.As(err, &delay):
+		return river.JobSnooze(delay.RetryAfter())
+	case errors.Is(err, errcode.WORK003), errors.Is(err, errcode.AGENT003), errors.Is(err, errcode.RES001):
+		return river.JobCancel(errcode.Of(err))
+	default:
+		// River stores handler errors in job records. Keep private causes in the caller.
+		return errcode.Of(err)
+	}
+}
+
+// Migrate installs River through the dedicated migrator pool. The installer
+// applies db/river-access.sql with its fixed installation ID before workers start.
+func Migrate(ctx context.Context, migratorPool *pgxpool.Pool) error {
+	if migratorPool == nil {
+		return errcode.REQ006
+	}
+	migrator, err := rivermigrate.New(riverpgxv5.New(migratorPool), &rivermigrate.Config{Schema: schema})
+	if err != nil {
+		return err
+	}
+	_, err = migrator.Migrate(ctx, rivermigrate.DirectionUp, nil)
+	return err
+}

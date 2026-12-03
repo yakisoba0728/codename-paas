@@ -34,6 +34,7 @@ func (s session) TraceID() ports.RequestID { return s.trace }
 type tenantTx struct {
 	session session
 	queries *sqlgen.Queries
+	store   *Store
 }
 
 var _ ports.TenantTx = (*tenantTx)(nil)
@@ -60,7 +61,7 @@ func (store *Store) InTenantTx(ctx context.Context, scope ports.TenantScope, mod
 		if err := queries.SetTenantScope(ctx, binding); err != nil {
 			return databaseError("could not bind tenant scope", err)
 		}
-		return fn(ctx, &tenantTx{session: session{scope: scope, trace: ports.RequestIDFromContext(ctx)}, queries: queries})
+		return fn(ctx, &tenantTx{session: session{scope: scope, trace: ports.RequestIDFromContext(ctx)}, queries: queries, store: store})
 	})
 }
 

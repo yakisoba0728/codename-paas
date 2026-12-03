@@ -1,0 +1,156 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"math"
+
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+func (store *Store) InsertReceipt(ctx context.Context, org ports.ID, frame []byte) error {
+	if store.role != Gateway || org == (ports.ID{}) || len(frame) == 0 || len(frame) > 262144 {
+		return ErrTenantScope
+	}
+	return store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		q := sqlgen.New(tx)
+		if err := q.SetTenantScope(ctx, sqlgen.SetTenantScopeParams{OrgID: postgresID(org)}); err != nil {
+			return databaseError("could not bind receipt organization", err)
+		}
+		return databaseError("could not insert receipt frame", q.InsertReceiptFrame(ctx, sqlgen.InsertReceiptFrameParams{
+			OrgID: postgresID(org), Frame: frame,
+		}))
+	})
+}
+
+func (store *Store) WithReceipt(ctx context.Context, scope ports.TenantScope, process func(context.Context, ports.TenantTx, []byte) error) (bool, error) {
+	if process == nil {
+		return false, ErrTxCallback
+	}
+	if store.QueuePool() == nil || scope.Ref().InstallationID != store.installation {
+		return false, ErrTenantScope
+	}
+	org := scope.Ref().OrganizationID
+	var processed bool
+	err := store.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, scoped ports.TenantTx) error {
+		tx := scoped.(*tenantTx)
+		q := tx.queries
+		if err := q.BindInstallation(ctx, postgresID(store.installation)); err != nil {
+			return databaseError("could not bind receipt installation", err)
+		}
+		row, err := q.LockReceiptFrame(ctx, postgresID(org))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return databaseError("could not lock receipt frame", err)
+		}
+		err = finishInboxFrame(ctx, q, org, row.ID, process(ctx, tx, row.Frame))
+		processed = err == nil
+		return err
+	})
+	return processed && err == nil, err
+}
+
+func finishInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbox pgtype.UUID, processErr error) error {
+	if processErr != nil {
+		if !errors.Is(processErr, errcode.AGENT003) {
+			return processErr
+		}
+		if err := q.AuditRejectedReceipt(ctx, sqlgen.AuditRejectedReceiptParams{OrgID: postgresID(org), InboxID: inbox}); err != nil {
+			return databaseError("could not audit rejected receipt", err)
+		}
+	}
+	count, err := q.MarkReceiptProcessed(ctx, sqlgen.MarkReceiptProcessedParams{OrgID: postgresID(org), InboxID: inbox})
+	if err != nil {
+		return databaseError("could not mark receipt processed", err)
+	}
+	if count != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RecordNodeReceipt consumes evidence returned by the worker verifier and checks it
+// against the live operation, assigned signed intent, and session in the same transaction.
+func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFence, receipt ports.StepReceipt,
+	report ports.VerifiedReport, targetID ports.ID, phase string, envelopeSequence, counter uint64, keyID string, signingBytes, signature []byte) error {
+	key := fence.Key
+	org := tx.session.Scope().Ref().OrganizationID
+	if org != key.OrganizationID || report.Session.TrustGeneration != key.TrustGeneration ||
+		report.Session.EnrollmentGeneration == 0 || report.Session.EnrollmentGeneration > math.MaxInt64 ||
+		report.Sequence == 0 || targetID == (ports.ID{}) || envelopeSequence == 0 || envelopeSequence > math.MaxInt64 || counter == 0 || counter > math.MaxInt64 || report.Digest == (ports.Digest{}) ||
+		receipt.WorkDigest != fence.WorkDigest || receipt.Result.Resource.Generation > math.MaxInt64 ||
+		receipt.Result.Resource.Fence > math.MaxInt64 || len(signature) != 64 ||
+		len(signingBytes) == 0 || len(signingBytes) > 262144 || keyID == "" ||
+		!receiptMatchesOutcome(phase, receipt.Result.Outcome) {
+		return errcode.AGENT003
+	}
+	step, err := tx.store.lockStep(ctx, tx.queries, key)
+	if err != nil && !errors.Is(err, ErrAlreadyDone) && !errors.Is(err, errcode.WORK002) && !errors.Is(err, errcode.WORK003) {
+		return err
+	}
+	committed, lookupErr := tx.queries.FindCommittedReceipt(ctx, sqlgen.FindCommittedReceiptParams{
+		OrgID: postgresID(org), OperationID: postgresID(ports.ID(key.OperationID)),
+		StepNo: signedStepNumber(uint32(key.Step)), EnvelopeSequence: int64(envelopeSequence), Phase: phase,
+	})
+	switch {
+	case lookupErr == nil:
+		if ports.Digest(committed) == report.Digest {
+			return nil
+		}
+		return errcode.AGENT003
+	case !errors.Is(lookupErr, pgx.ErrNoRows):
+		return databaseError("could not check committed receipt", lookupErr)
+	case err != nil:
+		return errcode.AGENT003
+	}
+	// A report binds the lease token and attempt. The holder and renewable
+	// expiration are database state and are not part of the node's report.
+	fence.Key.HolderID, fence.ExpiresAt = step.LeaseHolder.Bytes, step.LeaseExpiresAt.Time
+	if !step.AgentID.Valid || step.AgentID.Bytes != report.Session.AgentID ||
+		step.TargetID != postgresID(targetID) || !sameLease(step, fence) {
+		return errcode.AGENT003
+	}
+	count, err := tx.queries.RecordVerifiedReceipt(ctx, sqlgen.RecordVerifiedReceiptParams{
+		OrgID: postgresID(org), OperationID: postgresID(ports.ID(key.OperationID)), StepNo: signedStepNumber(uint32(key.Step)),
+		Attempt: signedStepNumber(fence.Attempt), Fence: signedStepGeneration(uint64(fence.Token)), Digest: fence.WorkDigest[:],
+		TrustGeneration: signedStepGeneration(uint64(key.TrustGeneration)), AgentID: step.AgentID,
+		EnrollmentGeneration: int64(report.Session.EnrollmentGeneration), SessionID: postgresID(report.Session.SessionID),
+		TargetID: postgresID(targetID), EnvelopeSequence: int64(envelopeSequence),
+		ResourceID: postgresID(receipt.Result.Resource.ID), ResourceFence: int64(receipt.Result.Resource.Fence),
+		Phase: phase, ObservedGeneration: int64(receipt.Result.Resource.Generation),
+		ResultCode:    pgtype.Text{String: receipt.Result.Code, Valid: receipt.Result.Code != ""},
+		ReportCounter: int64(counter), ContentDigest: report.Digest[:], SigningBytes: signingBytes, KeyID: keyID, Signature: signature,
+	})
+	if err != nil {
+		return databaseError("could not persist verified receipt", err)
+	}
+	if count == 0 {
+		return errcode.AGENT003
+	}
+	if phase == "Accepted" {
+		return nil
+	}
+	return finishStep(ctx, tx.queries, fence, receipt)
+}
+
+func receiptMatchesOutcome(phase string, outcome runtime.Outcome) bool {
+	switch phase {
+	case "Accepted":
+		return outcome == 0
+	case "Completed":
+		return outcome == runtime.OutcomeObserved
+	case "Rejected":
+		return outcome == runtime.OutcomeRejected
+	case "ResultUnknown":
+		return outcome == runtime.OutcomeUnknown
+	default:
+		return false
+	}
+}

@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
+
+	"github.com/codename-dev/codename/internal/ports"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -27,11 +30,18 @@ var (
 
 // Store is bound to one runtime database login and base role for its lifetime.
 type Store struct {
-	pool *pgxpool.Pool
+	pool         *pgxpool.Pool
+	role         Role
+	installation ports.ID
+	leaseTTL     time.Duration
 }
 
 // Open verifies a dedicated PostgreSQL 18 login before returning a role-bound pool.
 func Open(ctx context.Context, dsn string, role Role, maxConns int32) (*Store, error) {
+	return open(ctx, dsn, role, maxConns, ports.ID{}, 0)
+}
+
+func open(ctx context.Context, dsn string, role Role, maxConns int32, installation ports.ID, leaseTTL time.Duration) (*Store, error) {
 	if !role.valid() || maxConns < 1 || strings.TrimSpace(dsn) == "" {
 		return nil, ErrPoolConfiguration
 	}
@@ -44,6 +54,9 @@ func Open(ctx context.Context, dsn string, role Role, maxConns int32) (*Store, e
 	config.MaxConns = maxConns
 	// Drop caller-controlled startup options, including inherited role and app.* settings.
 	config.ConnConfig.RuntimeParams = map[string]string{"search_path": "pg_catalog,codename,pg_temp"}
+	if installation != (ports.ID{}) {
+		config.ConnConfig.RuntimeParams["app.queue_installation_id"] = installation.String()
+	}
 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		return connectRole(ctx, conn, role)
 	}
@@ -58,7 +71,7 @@ func Open(ctx context.Context, dsn string, role Role, maxConns int32) (*Store, e
 		}
 		return nil, ErrRoleConnection
 	}
-	return &Store{pool: pool}, nil
+	return &Store{pool: pool, role: role, installation: installation, leaseTTL: leaseTTL}, nil
 }
 
 // Close waits for outstanding transactions and closes their pool.
