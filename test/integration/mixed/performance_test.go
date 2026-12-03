@@ -32,24 +32,26 @@ func TestSyntheticScale(t *testing.T) {
 
 func runSynthetic(t *testing.T, nodes int, sample byte) []time.Duration {
 	t.Helper()
-	deployment := releases.Deployment{PlacementID: work.ID{10},
-		Revision: releases.Revision{ID: work.ID{20, sample}, Digest: work.Digest{31, sample}}}
+	deployments := make([]releases.Deployment, 0, nodes)
+	revision := releases.Revision{ID: work.ID{20, sample}, Digest: work.Digest{31, sample}}
 	for index := 1; index <= nodes; index++ {
 		id := work.ID{1}
 		binary.BigEndian.PutUint32(id[12:], uint32(index))
-		resource, agent, host := id, id, id
-		resource[0], agent[0], host[0] = 2, 3, 4
+		resource, agent, host, placement := id, id, id, id
+		resource[0], agent[0], host[0], placement[0] = 2, 3, 4, 5
 		kind := work.RuntimeDocker
 		if index%2 == 0 {
 			kind = work.RuntimeKubernetes
+			host = work.ID{}
 		}
-		deployment.Targets = append(deployment.Targets, releases.Target{
-			Ref: work.TargetRef{Kind: kind, TargetID: id, AgentID: agent}, ResourceID: resource, HostID: host,
-		})
+		target := releases.Target{Ref: work.TargetRef{Kind: kind, TargetID: id, AgentID: agent},
+			ResourceID: resource, HostID: host}
+		deployments = append(deployments, releases.Deployment{PlacementID: placement, Revision: revision,
+			Targets: []releases.Target{target}})
 	}
 	op := work.ID{sample}
 	var state releases.State
-	require(t, state.Start(releases.Plan{OperationID: op, Generation: 1, Fence: 1, Deployments: []releases.Deployment{deployment}}))
+	require(t, state.Start(releases.Plan{OperationID: op, Generation: 1, Fence: 1, Deployments: deployments}))
 	timings := make([]time.Duration, 0, nodes*4)
 	for {
 		started := time.Now()
