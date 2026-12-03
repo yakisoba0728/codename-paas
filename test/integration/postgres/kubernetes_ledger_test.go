@@ -382,7 +382,9 @@ WHERE id = '00000000-0000-4000-8000-0000000001c7'`, previousArtifact, previousIm
 		var counter uint64
 		err := lab.signer.InSigningStep(lab.ctx, lab.installation, lab.step(1), func(tx *postgres.SigningStepTx) error {
 			var err error
-			active, counter, err = tx.ActiveSession(lab.ctx, agent, 1, enrollment)
+			candidate := evidence
+			candidate.Enrollment = enrollment
+			active, counter, _, err = tx.ObservationFloor(lab.ctx, candidate)
 			return err
 		})
 		return active, counter, err

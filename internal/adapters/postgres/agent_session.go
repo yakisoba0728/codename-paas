@@ -193,6 +193,8 @@ ON CONFLICT (org_id, agent_id) DO UPDATE SET
   enrollment_generation = excluded.enrollment_generation, trust_generation = excluded.trust_generation,
   journal_instance = excluded.journal_instance, counter = excluded.counter, journal_digest = excluded.journal_digest,
   active_session_id = excluded.active_session_id, observed_at = excluded.observed_at,
+  observation_heartbeat_sequence = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
+      THEN agent_progress_checkpoints.observation_heartbeat_sequence ELSE 0 END,
   docker_workload_capable = agent_progress_checkpoints.docker_workload_capable
       AND agent_progress_checkpoints.active_session_id IS NOT DISTINCT FROM excluded.active_session_id,
   restart_capable = agent_progress_checkpoints.restart_capable

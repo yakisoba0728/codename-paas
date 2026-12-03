@@ -1292,6 +1292,59 @@ func (x *ResourceWatermark) GetMaxGeneration() uint64 {
 	return 0
 }
 
+// 이 세션에서 자원별로 마지막에 보낸 Observation의 보고 순번이다. signer가 관측의 신선도 하한으로 기록한다.
+type ObservationWatermark struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ResourceId    string                 `protobuf:"bytes,1,opt,name=resource_id,json=resourceId,proto3" json:"resource_id,omitempty"`
+	Sequence      uint64                 `protobuf:"varint,2,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ObservationWatermark) Reset() {
+	*x = ObservationWatermark{}
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ObservationWatermark) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ObservationWatermark) ProtoMessage() {}
+
+func (x *ObservationWatermark) ProtoReflect() protoreflect.Message {
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ObservationWatermark.ProtoReflect.Descriptor instead.
+func (*ObservationWatermark) Descriptor() ([]byte, []int) {
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *ObservationWatermark) GetResourceId() string {
+	if x != nil {
+		return x.ResourceId
+	}
+	return ""
+}
+
+func (x *ObservationWatermark) GetSequence() uint64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
 type TrustTransition struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
 	InstallationId      string                 `protobuf:"bytes,1,opt,name=installation_id,json=installationId,proto3" json:"installation_id,omitempty"`
@@ -1306,7 +1359,7 @@ type TrustTransition struct {
 
 func (x *TrustTransition) Reset() {
 	*x = TrustTransition{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[7]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1318,7 +1371,7 @@ func (x *TrustTransition) String() string {
 func (*TrustTransition) ProtoMessage() {}
 
 func (x *TrustTransition) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[7]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1331,7 +1384,7 @@ func (x *TrustTransition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrustTransition.ProtoReflect.Descriptor instead.
 func (*TrustTransition) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{7}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *TrustTransition) GetInstallationId() string {
@@ -1388,7 +1441,7 @@ type CheckpointProof struct {
 
 func (x *CheckpointProof) Reset() {
 	*x = CheckpointProof{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[8]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1400,7 +1453,7 @@ func (x *CheckpointProof) String() string {
 func (*CheckpointProof) ProtoMessage() {}
 
 func (x *CheckpointProof) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[8]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1413,7 +1466,7 @@ func (x *CheckpointProof) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckpointProof.ProtoReflect.Descriptor instead.
 func (*CheckpointProof) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{8}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *CheckpointProof) GetClientNonce() []byte {
@@ -1453,13 +1506,15 @@ type Heartbeat struct {
 	EnrollmentGeneration uint64                 `protobuf:"varint,5,opt,name=enrollment_generation,json=enrollmentGeneration,proto3" json:"enrollment_generation,omitempty"`
 	Writable             bool                   `protobuf:"varint,6,opt,name=writable,proto3" json:"writable,omitempty"`
 	ReportProof          *ReportProof           `protobuf:"bytes,7,opt,name=report_proof,json=reportProof,proto3" json:"report_proof,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// 이 세션에서 관측을 보낸 자원마다 하나, resource_id 오름차순이고 순번은 0보다 크고 sequence보다 작다.
+	ObservationWatermarks []*ObservationWatermark `protobuf:"bytes,8,rep,name=observation_watermarks,json=observationWatermarks,proto3" json:"observation_watermarks,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *Heartbeat) Reset() {
 	*x = Heartbeat{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[9]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1471,7 +1526,7 @@ func (x *Heartbeat) String() string {
 func (*Heartbeat) ProtoMessage() {}
 
 func (x *Heartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[9]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1484,7 +1539,7 @@ func (x *Heartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Heartbeat.ProtoReflect.Descriptor instead.
 func (*Heartbeat) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{9}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Heartbeat) GetSessionId() string {
@@ -1536,6 +1591,13 @@ func (x *Heartbeat) GetReportProof() *ReportProof {
 	return nil
 }
 
+func (x *Heartbeat) GetObservationWatermarks() []*ObservationWatermark {
+	if x != nil {
+		return x.ObservationWatermarks
+	}
+	return nil
+}
+
 type Observation struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
 	Sequence            uint64                 `protobuf:"varint,1,opt,name=sequence,proto3" json:"sequence,omitempty"`
@@ -1551,7 +1613,7 @@ type Observation struct {
 
 func (x *Observation) Reset() {
 	*x = Observation{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[10]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1563,7 +1625,7 @@ func (x *Observation) String() string {
 func (*Observation) ProtoMessage() {}
 
 func (x *Observation) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[10]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1576,7 +1638,7 @@ func (x *Observation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Observation.ProtoReflect.Descriptor instead.
 func (*Observation) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{10}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Observation) GetSequence() uint64 {
@@ -1640,7 +1702,7 @@ type KubernetesInventory struct {
 
 func (x *KubernetesInventory) Reset() {
 	*x = KubernetesInventory{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[11]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1652,7 +1714,7 @@ func (x *KubernetesInventory) String() string {
 func (*KubernetesInventory) ProtoMessage() {}
 
 func (x *KubernetesInventory) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[11]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1665,7 +1727,7 @@ func (x *KubernetesInventory) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KubernetesInventory.ProtoReflect.Descriptor instead.
 func (*KubernetesInventory) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{11}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *KubernetesInventory) GetTargetId() string {
@@ -1709,7 +1771,7 @@ type KubernetesNode struct {
 
 func (x *KubernetesNode) Reset() {
 	*x = KubernetesNode{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[12]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1721,7 +1783,7 @@ func (x *KubernetesNode) String() string {
 func (*KubernetesNode) ProtoMessage() {}
 
 func (x *KubernetesNode) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[12]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1734,7 +1796,7 @@ func (x *KubernetesNode) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KubernetesNode.ProtoReflect.Descriptor instead.
 func (*KubernetesNode) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{12}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *KubernetesNode) GetName() string {
@@ -1782,7 +1844,7 @@ type InventoryValue struct {
 
 func (x *InventoryValue) Reset() {
 	*x = InventoryValue{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[13]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1794,7 +1856,7 @@ func (x *InventoryValue) String() string {
 func (*InventoryValue) ProtoMessage() {}
 
 func (x *InventoryValue) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[13]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1807,7 +1869,7 @@ func (x *InventoryValue) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InventoryValue.ProtoReflect.Descriptor instead.
 func (*InventoryValue) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{13}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *InventoryValue) GetKey() string {
@@ -1834,7 +1896,7 @@ type KubernetesNodeTaint struct {
 
 func (x *KubernetesNodeTaint) Reset() {
 	*x = KubernetesNodeTaint{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[14]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1846,7 +1908,7 @@ func (x *KubernetesNodeTaint) String() string {
 func (*KubernetesNodeTaint) ProtoMessage() {}
 
 func (x *KubernetesNodeTaint) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[14]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1859,7 +1921,7 @@ func (x *KubernetesNodeTaint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KubernetesNodeTaint.ProtoReflect.Descriptor instead.
 func (*KubernetesNodeTaint) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{14}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *KubernetesNodeTaint) GetKey() string {
@@ -1913,7 +1975,7 @@ type ResourceObservation struct {
 
 func (x *ResourceObservation) Reset() {
 	*x = ResourceObservation{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[15]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1925,7 +1987,7 @@ func (x *ResourceObservation) String() string {
 func (*ResourceObservation) ProtoMessage() {}
 
 func (x *ResourceObservation) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[15]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1938,7 +2000,7 @@ func (x *ResourceObservation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResourceObservation.ProtoReflect.Descriptor instead.
 func (*ResourceObservation) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{15}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ResourceObservation) GetResourceId() string {
@@ -2144,7 +2206,7 @@ type RouteAddressEvidence struct {
 
 func (x *RouteAddressEvidence) Reset() {
 	*x = RouteAddressEvidence{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[16]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2156,7 +2218,7 @@ func (x *RouteAddressEvidence) String() string {
 func (*RouteAddressEvidence) ProtoMessage() {}
 
 func (x *RouteAddressEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[16]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2169,7 +2231,7 @@ func (x *RouteAddressEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RouteAddressEvidence.ProtoReflect.Descriptor instead.
 func (*RouteAddressEvidence) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{16}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *RouteAddressEvidence) GetSourceProfile() RouteProfile {
@@ -2226,7 +2288,7 @@ type CertificateRenewal struct {
 
 func (x *CertificateRenewal) Reset() {
 	*x = CertificateRenewal{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[17]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2238,7 +2300,7 @@ func (x *CertificateRenewal) String() string {
 func (*CertificateRenewal) ProtoMessage() {}
 
 func (x *CertificateRenewal) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[17]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2251,7 +2313,7 @@ func (x *CertificateRenewal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CertificateRenewal.ProtoReflect.Descriptor instead.
 func (*CertificateRenewal) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{17}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *CertificateRenewal) GetCsrDer() []byte {
@@ -2294,7 +2356,7 @@ type CertificateResult struct {
 
 func (x *CertificateResult) Reset() {
 	*x = CertificateResult{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[18]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2306,7 +2368,7 @@ func (x *CertificateResult) String() string {
 func (*CertificateResult) ProtoMessage() {}
 
 func (x *CertificateResult) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[18]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2319,7 +2381,7 @@ func (x *CertificateResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CertificateResult.ProtoReflect.Descriptor instead.
 func (*CertificateResult) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{18}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *CertificateResult) GetCertificateChainDer() [][]byte {
@@ -2368,7 +2430,7 @@ type SessionLease struct {
 
 func (x *SessionLease) Reset() {
 	*x = SessionLease{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[19]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2380,7 +2442,7 @@ func (x *SessionLease) String() string {
 func (*SessionLease) ProtoMessage() {}
 
 func (x *SessionLease) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[19]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2393,7 +2455,7 @@ func (x *SessionLease) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionLease.ProtoReflect.Descriptor instead.
 func (*SessionLease) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{19}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *SessionLease) GetSessionId() string {
@@ -2494,7 +2556,7 @@ type WorkReceipt struct {
 
 func (x *WorkReceipt) Reset() {
 	*x = WorkReceipt{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[20]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2506,7 +2568,7 @@ func (x *WorkReceipt) String() string {
 func (*WorkReceipt) ProtoMessage() {}
 
 func (x *WorkReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[20]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2519,7 +2581,7 @@ func (x *WorkReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkReceipt.ProtoReflect.Descriptor instead.
 func (*WorkReceipt) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{20}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *WorkReceipt) GetOperationId() string {
@@ -2665,7 +2727,7 @@ type TunnelConnectorObservation struct {
 
 func (x *TunnelConnectorObservation) Reset() {
 	*x = TunnelConnectorObservation{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[21]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2677,7 +2739,7 @@ func (x *TunnelConnectorObservation) String() string {
 func (*TunnelConnectorObservation) ProtoMessage() {}
 
 func (x *TunnelConnectorObservation) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[21]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2690,7 +2752,7 @@ func (x *TunnelConnectorObservation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TunnelConnectorObservation.ProtoReflect.Descriptor instead.
 func (*TunnelConnectorObservation) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{21}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *TunnelConnectorObservation) GetConnectorId() string {
@@ -2721,7 +2783,7 @@ type VerifiedGitBuild struct {
 
 func (x *VerifiedGitBuild) Reset() {
 	*x = VerifiedGitBuild{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[22]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2733,7 +2795,7 @@ func (x *VerifiedGitBuild) String() string {
 func (*VerifiedGitBuild) ProtoMessage() {}
 
 func (x *VerifiedGitBuild) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[22]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2746,7 +2808,7 @@ func (x *VerifiedGitBuild) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifiedGitBuild.ProtoReflect.Descriptor instead.
 func (*VerifiedGitBuild) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{22}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *VerifiedGitBuild) GetSourceId() string {
@@ -2805,7 +2867,7 @@ type JournalProof struct {
 
 func (x *JournalProof) Reset() {
 	*x = JournalProof{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[23]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2817,7 +2879,7 @@ func (x *JournalProof) String() string {
 func (*JournalProof) ProtoMessage() {}
 
 func (x *JournalProof) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[23]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2830,7 +2892,7 @@ func (x *JournalProof) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JournalProof.ProtoReflect.Descriptor instead.
 func (*JournalProof) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{23}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *JournalProof) GetJournalInstance() string {
@@ -2892,7 +2954,7 @@ type HistoryRegression struct {
 
 func (x *HistoryRegression) Reset() {
 	*x = HistoryRegression{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[24]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2904,7 +2966,7 @@ func (x *HistoryRegression) String() string {
 func (*HistoryRegression) ProtoMessage() {}
 
 func (x *HistoryRegression) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[24]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2917,7 +2979,7 @@ func (x *HistoryRegression) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HistoryRegression.ProtoReflect.Descriptor instead.
 func (*HistoryRegression) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{24}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *HistoryRegression) GetHelloSigningDigest() []byte {
@@ -3012,7 +3074,7 @@ type ReportProof struct {
 
 func (x *ReportProof) Reset() {
 	*x = ReportProof{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[25]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3024,7 +3086,7 @@ func (x *ReportProof) String() string {
 func (*ReportProof) ProtoMessage() {}
 
 func (x *ReportProof) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[25]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3037,7 +3099,7 @@ func (x *ReportProof) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportProof.ProtoReflect.Descriptor instead.
 func (*ReportProof) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{25}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ReportProof) GetSessionId() string {
@@ -3111,7 +3173,7 @@ type ReceiptAck struct {
 
 func (x *ReceiptAck) Reset() {
 	*x = ReceiptAck{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[26]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3123,7 +3185,7 @@ func (x *ReceiptAck) String() string {
 func (*ReceiptAck) ProtoMessage() {}
 
 func (x *ReceiptAck) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[26]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3136,7 +3198,7 @@ func (x *ReceiptAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReceiptAck.ProtoReflect.Descriptor instead.
 func (*ReceiptAck) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{26}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ReceiptAck) GetOperationId() string {
@@ -3249,7 +3311,7 @@ type ProtocolProblem struct {
 
 func (x *ProtocolProblem) Reset() {
 	*x = ProtocolProblem{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[27]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3261,7 +3323,7 @@ func (x *ProtocolProblem) String() string {
 func (*ProtocolProblem) ProtoMessage() {}
 
 func (x *ProtocolProblem) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[27]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3274,7 +3336,7 @@ func (x *ProtocolProblem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProtocolProblem.ProtoReflect.Descriptor instead.
 func (*ProtocolProblem) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{27}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ProtocolProblem) GetCode() string {
@@ -3324,7 +3386,7 @@ type DataStreamGrant struct {
 
 func (x *DataStreamGrant) Reset() {
 	*x = DataStreamGrant{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[28]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3336,7 +3398,7 @@ func (x *DataStreamGrant) String() string {
 func (*DataStreamGrant) ProtoMessage() {}
 
 func (x *DataStreamGrant) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[28]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3349,7 +3411,7 @@ func (x *DataStreamGrant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DataStreamGrant.ProtoReflect.Descriptor instead.
 func (*DataStreamGrant) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{28}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *DataStreamGrant) GetGrant() []byte {
@@ -3450,7 +3512,7 @@ type ScheduleLease struct {
 
 func (x *ScheduleLease) Reset() {
 	*x = ScheduleLease{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[29]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3462,7 +3524,7 @@ func (x *ScheduleLease) String() string {
 func (*ScheduleLease) ProtoMessage() {}
 
 func (x *ScheduleLease) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[29]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3475,7 +3537,7 @@ func (x *ScheduleLease) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScheduleLease.ProtoReflect.Descriptor instead.
 func (*ScheduleLease) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{29}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ScheduleLease) GetInstallationId() string {
@@ -3573,7 +3635,7 @@ type DataStreamHello struct {
 
 func (x *DataStreamHello) Reset() {
 	*x = DataStreamHello{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[30]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3585,7 +3647,7 @@ func (x *DataStreamHello) String() string {
 func (*DataStreamHello) ProtoMessage() {}
 
 func (x *DataStreamHello) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[30]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3598,7 +3660,7 @@ func (x *DataStreamHello) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DataStreamHello.ProtoReflect.Descriptor instead.
 func (*DataStreamHello) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{30}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *DataStreamHello) GetGrant() []byte {
@@ -3632,7 +3694,7 @@ type SpoolCursor struct {
 
 func (x *SpoolCursor) Reset() {
 	*x = SpoolCursor{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[31]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3644,7 +3706,7 @@ func (x *SpoolCursor) String() string {
 func (*SpoolCursor) ProtoMessage() {}
 
 func (x *SpoolCursor) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[31]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3657,7 +3719,7 @@ func (x *SpoolCursor) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SpoolCursor.ProtoReflect.Descriptor instead.
 func (*SpoolCursor) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{31}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *SpoolCursor) GetSpoolEpoch() string {
@@ -3685,7 +3747,7 @@ type LogBatch struct {
 
 func (x *LogBatch) Reset() {
 	*x = LogBatch{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[32]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3697,7 +3759,7 @@ func (x *LogBatch) String() string {
 func (*LogBatch) ProtoMessage() {}
 
 func (x *LogBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[32]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3710,7 +3772,7 @@ func (x *LogBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogBatch.ProtoReflect.Descriptor instead.
 func (*LogBatch) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{32}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *LogBatch) GetCursor() *SpoolCursor {
@@ -3750,7 +3812,7 @@ type LogEntry struct {
 
 func (x *LogEntry) Reset() {
 	*x = LogEntry{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[33]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3762,7 +3824,7 @@ func (x *LogEntry) String() string {
 func (*LogEntry) ProtoMessage() {}
 
 func (x *LogEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[33]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3775,7 +3837,7 @@ func (x *LogEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogEntry.ProtoReflect.Descriptor instead.
 func (*LogEntry) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{33}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *LogEntry) GetOffset() uint64 {
@@ -3843,7 +3905,7 @@ type LogAck struct {
 
 func (x *LogAck) Reset() {
 	*x = LogAck{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[34]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3855,7 +3917,7 @@ func (x *LogAck) String() string {
 func (*LogAck) ProtoMessage() {}
 
 func (x *LogAck) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[34]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3868,7 +3930,7 @@ func (x *LogAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogAck.ProtoReflect.Descriptor instead.
 func (*LogAck) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{34}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *LogAck) GetCursor() *SpoolCursor {
@@ -3891,7 +3953,7 @@ type LogGap struct {
 
 func (x *LogGap) Reset() {
 	*x = LogGap{}
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[35]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3903,7 +3965,7 @@ func (x *LogGap) String() string {
 func (*LogGap) ProtoMessage() {}
 
 func (x *LogGap) ProtoReflect() protoreflect.Message {
-	mi := &file_codename_agent_v1_agent_proto_msgTypes[35]
+	mi := &file_codename_agent_v1_agent_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3916,7 +3978,7 @@ func (x *LogGap) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogGap.ProtoReflect.Descriptor instead.
 func (*LogGap) Descriptor() ([]byte, []int) {
-	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{35}
+	return file_codename_agent_v1_agent_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *LogGap) GetSpoolEpoch() string {
@@ -4040,7 +4102,11 @@ const file_codename_agent_v1_agent_proto_rawDesc = "" +
 	"\x11ResourceWatermark\x12\x1f\n" +
 	"\vresource_id\x18\x01 \x01(\tR\n" +
 	"resourceId\x12%\n" +
-	"\x0emax_generation\x18\x02 \x01(\x04R\rmaxGeneration\"\xff\x01\n" +
+	"\x0emax_generation\x18\x02 \x01(\x04R\rmaxGeneration\"S\n" +
+	"\x14ObservationWatermark\x12\x1f\n" +
+	"\vresource_id\x18\x01 \x01(\tR\n" +
+	"resourceId\x12\x1a\n" +
+	"\bsequence\x18\x02 \x01(\x04R\bsequence\"\xff\x01\n" +
 	"\x0fTrustTransition\x12'\n" +
 	"\x0finstallation_id\x18\x01 \x01(\tR\x0einstallationId\x12/\n" +
 	"\x13previous_generation\x18\x02 \x01(\x04R\x12previousGeneration\x12)\n" +
@@ -4053,7 +4119,7 @@ const file_codename_agent_v1_agent_proto_rawDesc = "" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x129\n" +
 	"\n" +
 	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x1c\n" +
-	"\tsignature\x18\x04 \x01(\fR\tsignature\"\xba\x02\n" +
+	"\tsignature\x18\x04 \x01(\fR\tsignature\"\x9a\x03\n" +
 	"\tHeartbeat\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1a\n" +
@@ -4062,7 +4128,8 @@ const file_codename_agent_v1_agent_proto_rawDesc = "" +
 	"\x10trust_generation\x18\x04 \x01(\x04R\x0ftrustGeneration\x123\n" +
 	"\x15enrollment_generation\x18\x05 \x01(\x04R\x14enrollmentGeneration\x12\x1a\n" +
 	"\bwritable\x18\x06 \x01(\bR\bwritable\x12A\n" +
-	"\freport_proof\x18\a \x01(\v2\x1e.codename.agent.v1.ReportProofR\vreportProof\"\x9f\x03\n" +
+	"\freport_proof\x18\a \x01(\v2\x1e.codename.agent.v1.ReportProofR\vreportProof\x12^\n" +
+	"\x16observation_watermarks\x18\b \x03(\v2'.codename.agent.v1.ObservationWatermarkR\x15observationWatermarks\"\x9f\x03\n" +
 	"\vObservation\x12\x1a\n" +
 	"\bsequence\x18\x01 \x01(\x04R\bsequence\x12;\n" +
 	"\vobserved_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
@@ -4355,7 +4422,7 @@ func file_codename_agent_v1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_codename_agent_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_codename_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
+var file_codename_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 37)
 var file_codename_agent_v1_agent_proto_goTypes = []any{
 	(ObservationMode)(0),               // 0: codename.agent.v1.ObservationMode
 	(ResourceCondition)(0),             // 1: codename.agent.v1.ResourceCondition
@@ -4369,132 +4436,134 @@ var file_codename_agent_v1_agent_proto_goTypes = []any{
 	(*Hello)(nil),                      // 9: codename.agent.v1.Hello
 	(*HelloResult)(nil),                // 10: codename.agent.v1.HelloResult
 	(*ResourceWatermark)(nil),          // 11: codename.agent.v1.ResourceWatermark
-	(*TrustTransition)(nil),            // 12: codename.agent.v1.TrustTransition
-	(*CheckpointProof)(nil),            // 13: codename.agent.v1.CheckpointProof
-	(*Heartbeat)(nil),                  // 14: codename.agent.v1.Heartbeat
-	(*Observation)(nil),                // 15: codename.agent.v1.Observation
-	(*KubernetesInventory)(nil),        // 16: codename.agent.v1.KubernetesInventory
-	(*KubernetesNode)(nil),             // 17: codename.agent.v1.KubernetesNode
-	(*InventoryValue)(nil),             // 18: codename.agent.v1.InventoryValue
-	(*KubernetesNodeTaint)(nil),        // 19: codename.agent.v1.KubernetesNodeTaint
-	(*ResourceObservation)(nil),        // 20: codename.agent.v1.ResourceObservation
-	(*RouteAddressEvidence)(nil),       // 21: codename.agent.v1.RouteAddressEvidence
-	(*CertificateRenewal)(nil),         // 22: codename.agent.v1.CertificateRenewal
-	(*CertificateResult)(nil),          // 23: codename.agent.v1.CertificateResult
-	(*SessionLease)(nil),               // 24: codename.agent.v1.SessionLease
-	(*WorkReceipt)(nil),                // 25: codename.agent.v1.WorkReceipt
-	(*TunnelConnectorObservation)(nil), // 26: codename.agent.v1.TunnelConnectorObservation
-	(*VerifiedGitBuild)(nil),           // 27: codename.agent.v1.VerifiedGitBuild
-	(*JournalProof)(nil),               // 28: codename.agent.v1.JournalProof
-	(*HistoryRegression)(nil),          // 29: codename.agent.v1.HistoryRegression
-	(*ReportProof)(nil),                // 30: codename.agent.v1.ReportProof
-	(*ReceiptAck)(nil),                 // 31: codename.agent.v1.ReceiptAck
-	(*ProtocolProblem)(nil),            // 32: codename.agent.v1.ProtocolProblem
-	(*DataStreamGrant)(nil),            // 33: codename.agent.v1.DataStreamGrant
-	(*ScheduleLease)(nil),              // 34: codename.agent.v1.ScheduleLease
-	(*DataStreamHello)(nil),            // 35: codename.agent.v1.DataStreamHello
-	(*SpoolCursor)(nil),                // 36: codename.agent.v1.SpoolCursor
-	(*LogBatch)(nil),                   // 37: codename.agent.v1.LogBatch
-	(*LogEntry)(nil),                   // 38: codename.agent.v1.LogEntry
-	(*LogAck)(nil),                     // 39: codename.agent.v1.LogAck
-	(*LogGap)(nil),                     // 40: codename.agent.v1.LogGap
-	(*SealingKeyRotationRequest)(nil),  // 41: codename.agent.v1.SealingKeyRotationRequest
-	(*SealingKeyRotation)(nil),         // 42: codename.agent.v1.SealingKeyRotation
-	(*SignedEnvelope)(nil),             // 43: codename.agent.v1.SignedEnvelope
-	(*SealingKeyChallenge)(nil),        // 44: codename.agent.v1.SealingKeyChallenge
-	(*SealingKeyRotationResult)(nil),   // 45: codename.agent.v1.SealingKeyRotationResult
-	(TargetKind)(0),                    // 46: codename.agent.v1.TargetKind
-	(AgentRole)(0),                     // 47: codename.agent.v1.AgentRole
-	(*timestamppb.Timestamp)(nil),      // 48: google.protobuf.Timestamp
-	(RouteProfile)(0),                  // 49: codename.agent.v1.RouteProfile
+	(*ObservationWatermark)(nil),       // 12: codename.agent.v1.ObservationWatermark
+	(*TrustTransition)(nil),            // 13: codename.agent.v1.TrustTransition
+	(*CheckpointProof)(nil),            // 14: codename.agent.v1.CheckpointProof
+	(*Heartbeat)(nil),                  // 15: codename.agent.v1.Heartbeat
+	(*Observation)(nil),                // 16: codename.agent.v1.Observation
+	(*KubernetesInventory)(nil),        // 17: codename.agent.v1.KubernetesInventory
+	(*KubernetesNode)(nil),             // 18: codename.agent.v1.KubernetesNode
+	(*InventoryValue)(nil),             // 19: codename.agent.v1.InventoryValue
+	(*KubernetesNodeTaint)(nil),        // 20: codename.agent.v1.KubernetesNodeTaint
+	(*ResourceObservation)(nil),        // 21: codename.agent.v1.ResourceObservation
+	(*RouteAddressEvidence)(nil),       // 22: codename.agent.v1.RouteAddressEvidence
+	(*CertificateRenewal)(nil),         // 23: codename.agent.v1.CertificateRenewal
+	(*CertificateResult)(nil),          // 24: codename.agent.v1.CertificateResult
+	(*SessionLease)(nil),               // 25: codename.agent.v1.SessionLease
+	(*WorkReceipt)(nil),                // 26: codename.agent.v1.WorkReceipt
+	(*TunnelConnectorObservation)(nil), // 27: codename.agent.v1.TunnelConnectorObservation
+	(*VerifiedGitBuild)(nil),           // 28: codename.agent.v1.VerifiedGitBuild
+	(*JournalProof)(nil),               // 29: codename.agent.v1.JournalProof
+	(*HistoryRegression)(nil),          // 30: codename.agent.v1.HistoryRegression
+	(*ReportProof)(nil),                // 31: codename.agent.v1.ReportProof
+	(*ReceiptAck)(nil),                 // 32: codename.agent.v1.ReceiptAck
+	(*ProtocolProblem)(nil),            // 33: codename.agent.v1.ProtocolProblem
+	(*DataStreamGrant)(nil),            // 34: codename.agent.v1.DataStreamGrant
+	(*ScheduleLease)(nil),              // 35: codename.agent.v1.ScheduleLease
+	(*DataStreamHello)(nil),            // 36: codename.agent.v1.DataStreamHello
+	(*SpoolCursor)(nil),                // 37: codename.agent.v1.SpoolCursor
+	(*LogBatch)(nil),                   // 38: codename.agent.v1.LogBatch
+	(*LogEntry)(nil),                   // 39: codename.agent.v1.LogEntry
+	(*LogAck)(nil),                     // 40: codename.agent.v1.LogAck
+	(*LogGap)(nil),                     // 41: codename.agent.v1.LogGap
+	(*SealingKeyRotationRequest)(nil),  // 42: codename.agent.v1.SealingKeyRotationRequest
+	(*SealingKeyRotation)(nil),         // 43: codename.agent.v1.SealingKeyRotation
+	(*SignedEnvelope)(nil),             // 44: codename.agent.v1.SignedEnvelope
+	(*SealingKeyChallenge)(nil),        // 45: codename.agent.v1.SealingKeyChallenge
+	(*SealingKeyRotationResult)(nil),   // 46: codename.agent.v1.SealingKeyRotationResult
+	(TargetKind)(0),                    // 47: codename.agent.v1.TargetKind
+	(AgentRole)(0),                     // 48: codename.agent.v1.AgentRole
+	(*timestamppb.Timestamp)(nil),      // 49: google.protobuf.Timestamp
+	(RouteProfile)(0),                  // 50: codename.agent.v1.RouteProfile
 }
 var file_codename_agent_v1_agent_proto_depIdxs = []int32{
 	9,  // 0: codename.agent.v1.AgentMessage.hello:type_name -> codename.agent.v1.Hello
-	14, // 1: codename.agent.v1.AgentMessage.heartbeat:type_name -> codename.agent.v1.Heartbeat
-	15, // 2: codename.agent.v1.AgentMessage.observation:type_name -> codename.agent.v1.Observation
-	22, // 3: codename.agent.v1.AgentMessage.certificate_renewal:type_name -> codename.agent.v1.CertificateRenewal
-	25, // 4: codename.agent.v1.AgentMessage.receipt:type_name -> codename.agent.v1.WorkReceipt
-	37, // 5: codename.agent.v1.AgentMessage.log_batch:type_name -> codename.agent.v1.LogBatch
-	40, // 6: codename.agent.v1.AgentMessage.log_gap:type_name -> codename.agent.v1.LogGap
-	28, // 7: codename.agent.v1.AgentMessage.journal_proof:type_name -> codename.agent.v1.JournalProof
-	41, // 8: codename.agent.v1.AgentMessage.sealing_key_begin:type_name -> codename.agent.v1.SealingKeyRotationRequest
-	42, // 9: codename.agent.v1.AgentMessage.sealing_key_rotation:type_name -> codename.agent.v1.SealingKeyRotation
+	15, // 1: codename.agent.v1.AgentMessage.heartbeat:type_name -> codename.agent.v1.Heartbeat
+	16, // 2: codename.agent.v1.AgentMessage.observation:type_name -> codename.agent.v1.Observation
+	23, // 3: codename.agent.v1.AgentMessage.certificate_renewal:type_name -> codename.agent.v1.CertificateRenewal
+	26, // 4: codename.agent.v1.AgentMessage.receipt:type_name -> codename.agent.v1.WorkReceipt
+	38, // 5: codename.agent.v1.AgentMessage.log_batch:type_name -> codename.agent.v1.LogBatch
+	41, // 6: codename.agent.v1.AgentMessage.log_gap:type_name -> codename.agent.v1.LogGap
+	29, // 7: codename.agent.v1.AgentMessage.journal_proof:type_name -> codename.agent.v1.JournalProof
+	42, // 8: codename.agent.v1.AgentMessage.sealing_key_begin:type_name -> codename.agent.v1.SealingKeyRotationRequest
+	43, // 9: codename.agent.v1.AgentMessage.sealing_key_rotation:type_name -> codename.agent.v1.SealingKeyRotation
 	10, // 10: codename.agent.v1.ControlMessage.hello_result:type_name -> codename.agent.v1.HelloResult
-	43, // 11: codename.agent.v1.ControlMessage.envelope:type_name -> codename.agent.v1.SignedEnvelope
-	23, // 12: codename.agent.v1.ControlMessage.certificate_result:type_name -> codename.agent.v1.CertificateResult
-	39, // 13: codename.agent.v1.ControlMessage.log_ack:type_name -> codename.agent.v1.LogAck
-	31, // 14: codename.agent.v1.ControlMessage.receipt_ack:type_name -> codename.agent.v1.ReceiptAck
-	32, // 15: codename.agent.v1.ControlMessage.problem:type_name -> codename.agent.v1.ProtocolProblem
-	33, // 16: codename.agent.v1.ControlMessage.data_stream_grant:type_name -> codename.agent.v1.DataStreamGrant
-	24, // 17: codename.agent.v1.ControlMessage.session_lease:type_name -> codename.agent.v1.SessionLease
-	44, // 18: codename.agent.v1.ControlMessage.sealing_key_challenge:type_name -> codename.agent.v1.SealingKeyChallenge
-	45, // 19: codename.agent.v1.ControlMessage.sealing_key_rotation_result:type_name -> codename.agent.v1.SealingKeyRotationResult
-	35, // 20: codename.agent.v1.AgentDataMessage.hello:type_name -> codename.agent.v1.DataStreamHello
-	37, // 21: codename.agent.v1.AgentDataMessage.log_batch:type_name -> codename.agent.v1.LogBatch
-	40, // 22: codename.agent.v1.AgentDataMessage.log_gap:type_name -> codename.agent.v1.LogGap
-	39, // 23: codename.agent.v1.ControlDataMessage.log_ack:type_name -> codename.agent.v1.LogAck
-	32, // 24: codename.agent.v1.ControlDataMessage.problem:type_name -> codename.agent.v1.ProtocolProblem
-	46, // 25: codename.agent.v1.Hello.target_kind:type_name -> codename.agent.v1.TargetKind
-	47, // 26: codename.agent.v1.Hello.roles:type_name -> codename.agent.v1.AgentRole
-	48, // 27: codename.agent.v1.HelloResult.server_time:type_name -> google.protobuf.Timestamp
+	44, // 11: codename.agent.v1.ControlMessage.envelope:type_name -> codename.agent.v1.SignedEnvelope
+	24, // 12: codename.agent.v1.ControlMessage.certificate_result:type_name -> codename.agent.v1.CertificateResult
+	40, // 13: codename.agent.v1.ControlMessage.log_ack:type_name -> codename.agent.v1.LogAck
+	32, // 14: codename.agent.v1.ControlMessage.receipt_ack:type_name -> codename.agent.v1.ReceiptAck
+	33, // 15: codename.agent.v1.ControlMessage.problem:type_name -> codename.agent.v1.ProtocolProblem
+	34, // 16: codename.agent.v1.ControlMessage.data_stream_grant:type_name -> codename.agent.v1.DataStreamGrant
+	25, // 17: codename.agent.v1.ControlMessage.session_lease:type_name -> codename.agent.v1.SessionLease
+	45, // 18: codename.agent.v1.ControlMessage.sealing_key_challenge:type_name -> codename.agent.v1.SealingKeyChallenge
+	46, // 19: codename.agent.v1.ControlMessage.sealing_key_rotation_result:type_name -> codename.agent.v1.SealingKeyRotationResult
+	36, // 20: codename.agent.v1.AgentDataMessage.hello:type_name -> codename.agent.v1.DataStreamHello
+	38, // 21: codename.agent.v1.AgentDataMessage.log_batch:type_name -> codename.agent.v1.LogBatch
+	41, // 22: codename.agent.v1.AgentDataMessage.log_gap:type_name -> codename.agent.v1.LogGap
+	40, // 23: codename.agent.v1.ControlDataMessage.log_ack:type_name -> codename.agent.v1.LogAck
+	33, // 24: codename.agent.v1.ControlDataMessage.problem:type_name -> codename.agent.v1.ProtocolProblem
+	47, // 25: codename.agent.v1.Hello.target_kind:type_name -> codename.agent.v1.TargetKind
+	48, // 26: codename.agent.v1.Hello.roles:type_name -> codename.agent.v1.AgentRole
+	49, // 27: codename.agent.v1.HelloResult.server_time:type_name -> google.protobuf.Timestamp
 	0,  // 28: codename.agent.v1.HelloResult.observation_mode:type_name -> codename.agent.v1.ObservationMode
-	13, // 29: codename.agent.v1.HelloResult.checkpoint_proof:type_name -> codename.agent.v1.CheckpointProof
+	14, // 29: codename.agent.v1.HelloResult.checkpoint_proof:type_name -> codename.agent.v1.CheckpointProof
 	11, // 30: codename.agent.v1.HelloResult.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
-	12, // 31: codename.agent.v1.HelloResult.trust_transition:type_name -> codename.agent.v1.TrustTransition
-	48, // 32: codename.agent.v1.CheckpointProof.expires_at:type_name -> google.protobuf.Timestamp
-	48, // 33: codename.agent.v1.Heartbeat.sent_at:type_name -> google.protobuf.Timestamp
-	30, // 34: codename.agent.v1.Heartbeat.report_proof:type_name -> codename.agent.v1.ReportProof
-	48, // 35: codename.agent.v1.Observation.observed_at:type_name -> google.protobuf.Timestamp
-	20, // 36: codename.agent.v1.Observation.resources:type_name -> codename.agent.v1.ResourceObservation
-	30, // 37: codename.agent.v1.Observation.report_proof:type_name -> codename.agent.v1.ReportProof
-	16, // 38: codename.agent.v1.Observation.kubernetes_inventory:type_name -> codename.agent.v1.KubernetesInventory
-	17, // 39: codename.agent.v1.KubernetesInventory.nodes:type_name -> codename.agent.v1.KubernetesNode
-	18, // 40: codename.agent.v1.KubernetesNode.labels:type_name -> codename.agent.v1.InventoryValue
-	19, // 41: codename.agent.v1.KubernetesNode.taints:type_name -> codename.agent.v1.KubernetesNodeTaint
-	1,  // 42: codename.agent.v1.ResourceObservation.conditions:type_name -> codename.agent.v1.ResourceCondition
-	21, // 43: codename.agent.v1.ResourceObservation.route_address_evidence:type_name -> codename.agent.v1.RouteAddressEvidence
-	48, // 44: codename.agent.v1.ResourceObservation.public_ready_at:type_name -> google.protobuf.Timestamp
-	49, // 45: codename.agent.v1.RouteAddressEvidence.source_profile:type_name -> codename.agent.v1.RouteProfile
-	30, // 46: codename.agent.v1.CertificateRenewal.report_proof:type_name -> codename.agent.v1.ReportProof
-	48, // 47: codename.agent.v1.CertificateResult.expires_at:type_name -> google.protobuf.Timestamp
-	48, // 48: codename.agent.v1.SessionLease.issued_at:type_name -> google.protobuf.Timestamp
-	48, // 49: codename.agent.v1.SessionLease.expires_at:type_name -> google.protobuf.Timestamp
-	2,  // 50: codename.agent.v1.WorkReceipt.receipt_phase:type_name -> codename.agent.v1.ReceiptPhase
-	30, // 51: codename.agent.v1.WorkReceipt.report_proof:type_name -> codename.agent.v1.ReportProof
-	27, // 52: codename.agent.v1.WorkReceipt.verified_git_build:type_name -> codename.agent.v1.VerifiedGitBuild
-	26, // 53: codename.agent.v1.WorkReceipt.tunnel_connectors:type_name -> codename.agent.v1.TunnelConnectorObservation
-	48, // 54: codename.agent.v1.VerifiedGitBuild.verified_at:type_name -> google.protobuf.Timestamp
-	30, // 55: codename.agent.v1.JournalProof.report_proof:type_name -> codename.agent.v1.ReportProof
-	29, // 56: codename.agent.v1.JournalProof.history_regression:type_name -> codename.agent.v1.HistoryRegression
-	11, // 57: codename.agent.v1.HistoryRegression.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
-	10, // 58: codename.agent.v1.HistoryRegression.previous_checkpoint:type_name -> codename.agent.v1.HelloResult
-	31, // 59: codename.agent.v1.HistoryRegression.previous_ack:type_name -> codename.agent.v1.ReceiptAck
-	43, // 60: codename.agent.v1.HistoryRegression.previous_envelope:type_name -> codename.agent.v1.SignedEnvelope
-	2,  // 61: codename.agent.v1.ReceiptAck.receipt_phase:type_name -> codename.agent.v1.ReceiptPhase
-	11, // 62: codename.agent.v1.ReceiptAck.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
-	48, // 63: codename.agent.v1.DataStreamGrant.expires_at:type_name -> google.protobuf.Timestamp
-	36, // 64: codename.agent.v1.DataStreamGrant.cursor:type_name -> codename.agent.v1.SpoolCursor
-	48, // 65: codename.agent.v1.DataStreamGrant.issued_at:type_name -> google.protobuf.Timestamp
-	48, // 66: codename.agent.v1.ScheduleLease.issued_at:type_name -> google.protobuf.Timestamp
-	48, // 67: codename.agent.v1.ScheduleLease.expires_at:type_name -> google.protobuf.Timestamp
-	36, // 68: codename.agent.v1.DataStreamHello.cursor:type_name -> codename.agent.v1.SpoolCursor
-	36, // 69: codename.agent.v1.LogBatch.cursor:type_name -> codename.agent.v1.SpoolCursor
-	38, // 70: codename.agent.v1.LogBatch.entries:type_name -> codename.agent.v1.LogEntry
-	30, // 71: codename.agent.v1.LogBatch.report_proof:type_name -> codename.agent.v1.ReportProof
-	48, // 72: codename.agent.v1.LogEntry.observed_at:type_name -> google.protobuf.Timestamp
-	3,  // 73: codename.agent.v1.LogEntry.kind:type_name -> codename.agent.v1.LogStreamKind
-	36, // 74: codename.agent.v1.LogAck.cursor:type_name -> codename.agent.v1.SpoolCursor
-	4,  // 75: codename.agent.v1.LogGap.reason:type_name -> codename.agent.v1.LogGapReason
-	30, // 76: codename.agent.v1.LogGap.report_proof:type_name -> codename.agent.v1.ReportProof
-	5,  // 77: codename.agent.v1.AgentService.Connect:input_type -> codename.agent.v1.AgentMessage
-	7,  // 78: codename.agent.v1.AgentService.OpenDataStream:input_type -> codename.agent.v1.AgentDataMessage
-	6,  // 79: codename.agent.v1.AgentService.Connect:output_type -> codename.agent.v1.ControlMessage
-	8,  // 80: codename.agent.v1.AgentService.OpenDataStream:output_type -> codename.agent.v1.ControlDataMessage
-	79, // [79:81] is the sub-list for method output_type
-	77, // [77:79] is the sub-list for method input_type
-	77, // [77:77] is the sub-list for extension type_name
-	77, // [77:77] is the sub-list for extension extendee
-	0,  // [0:77] is the sub-list for field type_name
+	13, // 31: codename.agent.v1.HelloResult.trust_transition:type_name -> codename.agent.v1.TrustTransition
+	49, // 32: codename.agent.v1.CheckpointProof.expires_at:type_name -> google.protobuf.Timestamp
+	49, // 33: codename.agent.v1.Heartbeat.sent_at:type_name -> google.protobuf.Timestamp
+	31, // 34: codename.agent.v1.Heartbeat.report_proof:type_name -> codename.agent.v1.ReportProof
+	12, // 35: codename.agent.v1.Heartbeat.observation_watermarks:type_name -> codename.agent.v1.ObservationWatermark
+	49, // 36: codename.agent.v1.Observation.observed_at:type_name -> google.protobuf.Timestamp
+	21, // 37: codename.agent.v1.Observation.resources:type_name -> codename.agent.v1.ResourceObservation
+	31, // 38: codename.agent.v1.Observation.report_proof:type_name -> codename.agent.v1.ReportProof
+	17, // 39: codename.agent.v1.Observation.kubernetes_inventory:type_name -> codename.agent.v1.KubernetesInventory
+	18, // 40: codename.agent.v1.KubernetesInventory.nodes:type_name -> codename.agent.v1.KubernetesNode
+	19, // 41: codename.agent.v1.KubernetesNode.labels:type_name -> codename.agent.v1.InventoryValue
+	20, // 42: codename.agent.v1.KubernetesNode.taints:type_name -> codename.agent.v1.KubernetesNodeTaint
+	1,  // 43: codename.agent.v1.ResourceObservation.conditions:type_name -> codename.agent.v1.ResourceCondition
+	22, // 44: codename.agent.v1.ResourceObservation.route_address_evidence:type_name -> codename.agent.v1.RouteAddressEvidence
+	49, // 45: codename.agent.v1.ResourceObservation.public_ready_at:type_name -> google.protobuf.Timestamp
+	50, // 46: codename.agent.v1.RouteAddressEvidence.source_profile:type_name -> codename.agent.v1.RouteProfile
+	31, // 47: codename.agent.v1.CertificateRenewal.report_proof:type_name -> codename.agent.v1.ReportProof
+	49, // 48: codename.agent.v1.CertificateResult.expires_at:type_name -> google.protobuf.Timestamp
+	49, // 49: codename.agent.v1.SessionLease.issued_at:type_name -> google.protobuf.Timestamp
+	49, // 50: codename.agent.v1.SessionLease.expires_at:type_name -> google.protobuf.Timestamp
+	2,  // 51: codename.agent.v1.WorkReceipt.receipt_phase:type_name -> codename.agent.v1.ReceiptPhase
+	31, // 52: codename.agent.v1.WorkReceipt.report_proof:type_name -> codename.agent.v1.ReportProof
+	28, // 53: codename.agent.v1.WorkReceipt.verified_git_build:type_name -> codename.agent.v1.VerifiedGitBuild
+	27, // 54: codename.agent.v1.WorkReceipt.tunnel_connectors:type_name -> codename.agent.v1.TunnelConnectorObservation
+	49, // 55: codename.agent.v1.VerifiedGitBuild.verified_at:type_name -> google.protobuf.Timestamp
+	31, // 56: codename.agent.v1.JournalProof.report_proof:type_name -> codename.agent.v1.ReportProof
+	30, // 57: codename.agent.v1.JournalProof.history_regression:type_name -> codename.agent.v1.HistoryRegression
+	11, // 58: codename.agent.v1.HistoryRegression.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
+	10, // 59: codename.agent.v1.HistoryRegression.previous_checkpoint:type_name -> codename.agent.v1.HelloResult
+	32, // 60: codename.agent.v1.HistoryRegression.previous_ack:type_name -> codename.agent.v1.ReceiptAck
+	44, // 61: codename.agent.v1.HistoryRegression.previous_envelope:type_name -> codename.agent.v1.SignedEnvelope
+	2,  // 62: codename.agent.v1.ReceiptAck.receipt_phase:type_name -> codename.agent.v1.ReceiptPhase
+	11, // 63: codename.agent.v1.ReceiptAck.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
+	49, // 64: codename.agent.v1.DataStreamGrant.expires_at:type_name -> google.protobuf.Timestamp
+	37, // 65: codename.agent.v1.DataStreamGrant.cursor:type_name -> codename.agent.v1.SpoolCursor
+	49, // 66: codename.agent.v1.DataStreamGrant.issued_at:type_name -> google.protobuf.Timestamp
+	49, // 67: codename.agent.v1.ScheduleLease.issued_at:type_name -> google.protobuf.Timestamp
+	49, // 68: codename.agent.v1.ScheduleLease.expires_at:type_name -> google.protobuf.Timestamp
+	37, // 69: codename.agent.v1.DataStreamHello.cursor:type_name -> codename.agent.v1.SpoolCursor
+	37, // 70: codename.agent.v1.LogBatch.cursor:type_name -> codename.agent.v1.SpoolCursor
+	39, // 71: codename.agent.v1.LogBatch.entries:type_name -> codename.agent.v1.LogEntry
+	31, // 72: codename.agent.v1.LogBatch.report_proof:type_name -> codename.agent.v1.ReportProof
+	49, // 73: codename.agent.v1.LogEntry.observed_at:type_name -> google.protobuf.Timestamp
+	3,  // 74: codename.agent.v1.LogEntry.kind:type_name -> codename.agent.v1.LogStreamKind
+	37, // 75: codename.agent.v1.LogAck.cursor:type_name -> codename.agent.v1.SpoolCursor
+	4,  // 76: codename.agent.v1.LogGap.reason:type_name -> codename.agent.v1.LogGapReason
+	31, // 77: codename.agent.v1.LogGap.report_proof:type_name -> codename.agent.v1.ReportProof
+	5,  // 78: codename.agent.v1.AgentService.Connect:input_type -> codename.agent.v1.AgentMessage
+	7,  // 79: codename.agent.v1.AgentService.OpenDataStream:input_type -> codename.agent.v1.AgentDataMessage
+	6,  // 80: codename.agent.v1.AgentService.Connect:output_type -> codename.agent.v1.ControlMessage
+	8,  // 81: codename.agent.v1.AgentService.OpenDataStream:output_type -> codename.agent.v1.ControlDataMessage
+	80, // [80:82] is the sub-list for method output_type
+	78, // [78:80] is the sub-list for method input_type
+	78, // [78:78] is the sub-list for extension type_name
+	78, // [78:78] is the sub-list for extension extendee
+	0,  // [0:78] is the sub-list for field type_name
 }
 
 func init() { file_codename_agent_v1_agent_proto_init() }
@@ -4537,20 +4606,20 @@ func file_codename_agent_v1_agent_proto_init() {
 		(*ControlDataMessage_LogAck)(nil),
 		(*ControlDataMessage_Problem)(nil),
 	}
-	file_codename_agent_v1_agent_proto_msgTypes[15].OneofWrappers = []any{}
-	file_codename_agent_v1_agent_proto_msgTypes[24].OneofWrappers = []any{
+	file_codename_agent_v1_agent_proto_msgTypes[16].OneofWrappers = []any{}
+	file_codename_agent_v1_agent_proto_msgTypes[25].OneofWrappers = []any{
 		(*HistoryRegression_PreviousCheckpoint)(nil),
 		(*HistoryRegression_PreviousAck)(nil),
 		(*HistoryRegression_PreviousEnvelope)(nil),
 	}
-	file_codename_agent_v1_agent_proto_msgTypes[27].OneofWrappers = []any{}
+	file_codename_agent_v1_agent_proto_msgTypes[28].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_codename_agent_v1_agent_proto_rawDesc), len(file_codename_agent_v1_agent_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   36,
+			NumMessages:   37,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

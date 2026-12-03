@@ -10,6 +10,7 @@ import (
 )
 
 var setKeys = map[protoreflect.FullName][]protoreflect.Name{
+	"codename.agent.v1.Heartbeat.observation_watermarks":        {"resource_id"},
 	"codename.agent.v1.Hello.capabilities":                      {},
 	"codename.agent.v1.Hello.roles":                             {},
 	"codename.agent.v1.HelloResult.capabilities":                {},

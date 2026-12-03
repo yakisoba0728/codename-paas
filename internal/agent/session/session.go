@@ -104,18 +104,19 @@ func (s Session) Run(parent context.Context) error {
 
 type live struct {
 	Session
-	stream     agentwire.Stream
-	hello      *workcodec.Hello
-	head       workcodec.JournalHead
-	cp         *workcodec.HelloResult
-	writable   bool
-	time       timeAnchor
-	leaseUntil time.Time
-	sequence   atomic.Uint64
-	logReplay  <-chan struct{}
-	frames     <-chan workcodec.Message
-	pending    []workcodec.Message
-	reconciled map[string]uint64
+	stream       agentwire.Stream
+	hello        *workcodec.Hello
+	head         workcodec.JournalHead
+	cp           *workcodec.HelloResult
+	writable     bool
+	time         timeAnchor
+	leaseUntil   time.Time
+	sequence     atomic.Uint64
+	logReplay    <-chan struct{}
+	frames       <-chan workcodec.Message
+	pending      []workcodec.Message
+	reconciled   map[string]uint64
+	observations map[string]uint64
 }
 
 func receive(ctx context.Context, cancel context.CancelFunc, stream agentwire.Stream) (<-chan workcodec.Message, <-chan struct{}) {

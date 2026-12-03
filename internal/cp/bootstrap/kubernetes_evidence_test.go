@@ -36,6 +36,7 @@ type connectorLab struct {
 	observedAt   time.Time
 	session      work.ID
 	floor        uint64
+	watermark    uint64
 	unread       error
 	unsessioned  error
 	unreadable   map[connectorSigner]error
@@ -65,7 +66,7 @@ func newConnectorLab(t *testing.T) *connectorLab {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lab := &connectorLab{t: t, installation: restartEvidenceID(1), private: private, session: restartEvidenceID(12),
+	lab := &connectorLab{t: t, installation: restartEvidenceID(1), private: private, session: restartEvidenceID(12), watermark: 1,
 		keys: map[connectorSigner][][ed25519.PublicKeySize]byte{}}
 	lab.step = postgres.KubernetesStepEvidence{Namespace: connectorNamespace, ManagedStepEvidence: postgres.ManagedStepEvidence{
 		Project: restartEvidenceID(2), Environment: restartEvidenceID(3), Resource: restartEvidenceID(5), Service: restartEvidenceID(5),
@@ -158,15 +159,15 @@ func (lab *connectorLab) ConnectorObservations(_ context.Context, _ postgres.Kub
 	return lab.observations[:min(len(lab.observations), int(limit))], lab.unread
 }
 
-// ActiveSession answers for the step's identity only.
-func (lab *connectorLab) ActiveSession(_ context.Context, agent ports.ID, trustGeneration, enrollment uint64) (ports.ID, uint64, error) {
+func (lab *connectorLab) ObservationFloor(_ context.Context, step postgres.KubernetesStepEvidence) (ports.ID, uint64, uint64, error) {
 	if lab.unsessioned != nil {
-		return ports.ID{}, 0, lab.unsessioned
+		return ports.ID{}, 0, 0, lab.unsessioned
 	}
-	if (connectorSigner{agent: agent, trust: trustGeneration, enrollment: enrollment}) != (connectorSigner{agent: lab.step.Agent, trust: 1, enrollment: lab.step.Enrollment}) {
-		return ports.ID{}, 0, postgres.ErrNotFound
+	if step.Agent != lab.step.Agent || step.Service != lab.step.Service || step.Enrollment != lab.step.Enrollment ||
+		step.Lease.Key.TrustGeneration != lab.step.Lease.Key.TrustGeneration {
+		return ports.ID{}, 0, 0, postgres.ErrNotFound
 	}
-	return lab.session, lab.floor, nil
+	return lab.session, lab.floor, lab.watermark, nil
 }
 
 // PlacedRevision answers the revisions the API approved for the placement.
@@ -351,6 +352,14 @@ func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 	}{
 		{name: "the observation decides when reports cannot", want: second, build: observed()},
 		{name: "no observation", err: errcode.RUN002, build: replaced},
+		{name: "no floor in the most recent heartbeat", err: errcode.RUN002, build: func(lab *connectorLab) {
+			lab.watermark = 0
+			observed()(lab)
+		}},
+		{name: "a newer observation is missing from storage", err: errcode.RUN002, build: func(lab *connectorLab) {
+			lab.watermark = 3
+			observed(proof(2, 2))(lab)
+		}},
 		{name: "an observation signed by another key", err: errcode.RUN002, build: func(lab *connectorLab) {
 			replaced(lab)
 			lab.observe(stranger, lab.step.Agent, lab.step.Service, second)

@@ -262,6 +262,13 @@ func (s *GatewaySessionSigner) lease(ctx context.Context, tx *postgres.GatewaySe
 	frame := &agentwire.SessionLease{AgentId: p.offer.AgentId, SessionId: p.offer.SessionId, Sequence: beat.Sequence,
 		TrustGeneration: p.offer.TrustGeneration, EnrollmentGeneration: p.offer.EnrollmentGeneration, PolicyGeneration: p.offer.PolicyGeneration,
 		IssuedAt: agentwire.Timestamp(now), ExpiresAt: agentwire.Timestamp(until), KeyId: key}
+	marks, err := heartbeatObservationWatermarks(beat)
+	if err != nil {
+		return cpipc.GatewaySessionResult{}, errcode.AGENT003
+	}
+	if err := tx.RecordObservationWatermarks(ctx, beat.Sequence, marks); err != nil {
+		return cpipc.GatewaySessionResult{}, err
+	}
 	frame.Signature, err = s.sign(frame)
 	p.sequence, p.until = beat.Sequence, until
 	return gatewayFrame(frame, err)

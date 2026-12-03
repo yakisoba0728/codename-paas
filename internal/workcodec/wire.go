@@ -23,16 +23,17 @@ type (
 	SessionLease      = agentv1.SessionLease
 	SignedEnvelope    = agentv1.SignedEnvelope
 
-	Receipt            = agentv1.WorkReceipt
-	ReceiptAck         = agentv1.ReceiptAck
-	Watermark          = agentv1.ResourceWatermark
-	Heartbeat          = agentv1.Heartbeat
-	Observation        = agentv1.Observation
-	CertificateRenewal = agentv1.CertificateRenewal
-	CertificateResult  = agentv1.CertificateResult
-	TargetKind         = agentv1.TargetKind
-	AgentRole          = agentv1.AgentRole
-	ObservationMode    = agentv1.ObservationMode
+	Receipt              = agentv1.WorkReceipt
+	ReceiptAck           = agentv1.ReceiptAck
+	Watermark            = agentv1.ResourceWatermark
+	Heartbeat            = agentv1.Heartbeat
+	ObservationWatermark = agentv1.ObservationWatermark
+	Observation          = agentv1.Observation
+	CertificateRenewal   = agentv1.CertificateRenewal
+	CertificateResult    = agentv1.CertificateResult
+	TargetKind           = agentv1.TargetKind
+	AgentRole            = agentv1.AgentRole
+	ObservationMode      = agentv1.ObservationMode
 )
 
 const (
@@ -57,6 +58,7 @@ const (
 	Rejected                   = agentv1.ReceiptPhase_RECEIPT_PHASE_REJECTED
 	ResultUnknown              = agentv1.ReceiptPhase_RECEIPT_PHASE_RESULT_UNKNOWN
 	ResultUnknownCode          = string(errcode.WORK002)
+	ObservationWatermarkLimit  = 4096
 )
 
 func ValidResultUnknown(r *Receipt) bool {

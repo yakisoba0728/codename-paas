@@ -101,7 +101,7 @@ type connectorLedger interface {
 	ConnectorIntents(ctx context.Context, step postgres.KubernetesStepEvidence, operation ports.ID, before uint64, limit int32) ([]postgres.ConnectorIntent, error)
 	CertifiedKeys(ctx context.Context, agent ports.ID, trust, enrollment uint64) ([][ed25519.PublicKeySize]byte, error)
 	ConnectorObservations(ctx context.Context, step postgres.KubernetesStepEvidence, limit int32) ([]postgres.SignedObservation, error)
-	ActiveSession(ctx context.Context, agent ports.ID, trust, enrollment uint64) (ports.ID, uint64, error)
+	ObservationFloor(ctx context.Context, step postgres.KubernetesStepEvidence) (ports.ID, uint64, uint64, error)
 	PlacedRevision(ctx context.Context, step postgres.KubernetesStepEvidence, revision ports.ID) (postgres.PlacedRevision, error)
 	ReadinessReports(ctx context.Context, prepared work.StepNumber, target ports.ID) ([]postgres.ReadinessReport, error)
 }
@@ -180,7 +180,10 @@ func (h connectorHistory) checkCandidateReadiness(prepared postgres.ConnectorInt
 	if prepared.Trust != trustGeneration || prepared.Enrollment != step.Enrollment || prepared.Agent != step.Agent {
 		return errConnectorReadiness
 	}
-	session, _, err := h.ledger.ActiveSession(h.ctx, step.Agent, trustGeneration, step.Enrollment)
+	session, _, floor, err := h.ledger.ObservationFloor(h.ctx, step)
+	if errors.Is(err, postgres.ErrNotFound) || err == nil && floor == 0 {
+		return errConnectorReadiness
+	}
 	if err != nil {
 		return err
 	}
@@ -191,7 +194,7 @@ func (h connectorHistory) checkCandidateReadiness(prepared postgres.ConnectorInt
 	want := readyCandidate{
 		Operation: prepared.Operation, Agent: step.Agent, Resource: step.Service, Revision: step.Revision,
 		Prepared: work.StepNumber(prepared.Step), WorkDigest: work.Digest(receipt.WorkDigest), ImageDigest: step.ImageDigest,
-		Generation: work.Generation(step.Generation), Connector: true, Session: session,
+		Generation: work.Generation(step.Generation), Connector: true, Session: session, ObservationFloor: floor,
 	}
 	reports, err := h.ledger.ReadinessReports(h.ctx, want.Prepared, step.Target)
 	if err != nil {
@@ -460,8 +463,8 @@ func (h connectorHistory) observedRevision() (work.ID, error) {
 	if err != nil {
 		return work.ID{}, err
 	}
-	session, floor, err := h.ledger.ActiveSession(h.ctx, step.Agent, trustGeneration, step.Enrollment)
-	if errors.Is(err, postgres.ErrNotFound) {
+	session, journal, floor, err := h.ledger.ObservationFloor(h.ctx, step)
+	if errors.Is(err, postgres.ErrNotFound) || err == nil && floor == 0 {
 		return work.ID{}, errSelectionUnknown
 	}
 	if err != nil {
@@ -470,7 +473,7 @@ func (h connectorHistory) observedRevision() (work.ID, error) {
 	var reports []runtime.ResourceReport
 	now := time.Now()
 	for _, row := range stored {
-		if seen, ok := h.sessionObservation(row, keys, session, floor, now); ok {
+		if seen, ok := h.sessionObservation(row, keys, session, journal, now); ok {
 			reports = append(reports, seen)
 		}
 	}
@@ -478,7 +481,7 @@ func (h connectorHistory) observedRevision() (work.ID, error) {
 		return work.ID{}, errSelectionUnknown
 	}
 	latest := slices.MaxFunc(reports, func(a, b runtime.ResourceReport) int { return cmp.Compare(a.Sequence, b.Sequence) })
-	if latest.Revision == (work.ID{}) || slices.ContainsFunc(reports, func(other runtime.ResourceReport) bool {
+	if latest.Sequence < floor || latest.Revision == (work.ID{}) || slices.ContainsFunc(reports, func(other runtime.ResourceReport) bool {
 		return other.Counter > latest.Counter ||
 			other.Sequence == latest.Sequence && (other.Counter != latest.Counter || other.Revision != latest.Revision)
 	}) {

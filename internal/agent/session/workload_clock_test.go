@@ -49,6 +49,7 @@ func TestWorkloadObservationSignsSessionTimeAndPreservesAge(t *testing.T) {
 				return
 			}
 			report := receiveTest(t, pipe.out).(*workcodec.Observation)
+			assertObservationWatermark(t, &l, report)
 			if _, err := agentwire.VerifiedReportInput(report, pub); err != nil {
 				t.Fatal(err)
 			}
@@ -61,6 +62,27 @@ func TestWorkloadObservationSignsSessionTimeAndPreservesAge(t *testing.T) {
 				t.Fatalf("validation of %v old sample: %v", tc.age, err)
 			}
 		})
+	}
+}
+
+func assertObservationWatermark(t *testing.T, session *live, report *workcodec.Observation) {
+	t.Helper()
+	marks := session.observationWatermarks()
+	if len(marks) != 1 || marks[0].ResourceId != report.Resources[0].ResourceId || marks[0].Sequence != report.Sequence {
+		t.Fatalf("signed observation was not reflected in the heartbeat: %v", marks)
+	}
+}
+
+func TestObservationWatermarksKeepTheNewestResources(t *testing.T) {
+	var session live
+	for i := 0; i <= workcodec.ObservationWatermarkLimit; i++ {
+		resource := work.ID{byte(i >> 8), byte(i), 1}
+		session.recordObservation(resource.String(), uint64(i+1))
+	}
+	marks := session.observationWatermarks()
+	if len(marks) != workcodec.ObservationWatermarkLimit || marks[0].Sequence != 2 ||
+		marks[len(marks)-1].Sequence != workcodec.ObservationWatermarkLimit+1 {
+		t.Fatalf("unexpected watermark range: %d entries", len(marks))
 	}
 }
 

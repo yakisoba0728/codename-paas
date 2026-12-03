@@ -279,19 +279,6 @@ LIMIT $5`, postgresID(tx.key.OrganizationID), postgresID(step.Target), postgresI
 	return stored, databaseError("could not finish connector observations", rows.Err())
 }
 
-// ActiveSession reads the session the signer last admitted for an agent in
-// one trust and enrollment generation, and the journal counter of the last
-// node report the signer acknowledged in that generation.
-func (tx *SigningStepTx) ActiveSession(ctx context.Context, agent ports.ID, trust, enrollment uint64) (ports.ID, uint64, error) {
-	var session pgtype.UUID
-	var counter int64
-	err := tx.tx.QueryRow(ctx, `
-SELECT active_session_id, counter::bigint FROM agent_progress_checkpoints
-WHERE (org_id, agent_id, trust_generation, enrollment_generation) = ($1,$2,$3,$4)`, postgresID(tx.key.OrganizationID),
-		postgresID(agent), signedStepGeneration(trust), signedStepGeneration(enrollment)).Scan(&session, &counter)
-	return session.Bytes, unsignedCounter(counter), rowError("could not read the agent's active session", err)
-}
-
 // CertifiedKeys lists the identity keys this signer certified for an agent in
 // one enrollment. A revoked certificate no longer vouches for its reports.
 func (tx *SigningStepTx) CertifiedKeys(ctx context.Context, agent ports.ID, trust, enrollment uint64) ([][ed25519.PublicKeySize]byte, error) {
