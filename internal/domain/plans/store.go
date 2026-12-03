@@ -97,5 +97,5 @@ type Approval struct {
 
 // TransactionRegistry identifies handlers whose only effects commit with apply.
 type TransactionRegistry interface {
-	CompletesInTransaction(model.Action) bool
+	CompletesInTransaction(ports.TenantTx, model.Action) bool
 }

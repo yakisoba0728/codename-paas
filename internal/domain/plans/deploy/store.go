@@ -167,9 +167,9 @@ type registry struct {
 	base ports.PlanRegistry
 }
 
-func (r registry) CompletesInTransaction(action model.Action) bool {
+func (r registry) CompletesInTransaction(tx ports.TenantTx, action model.Action) bool {
 	base, ok := r.base.(plans.TransactionRegistry)
-	return ok && base.CompletesInTransaction(action)
+	return ok && base.CompletesInTransaction(tx, action)
 }
 
 func (r registry) Lookup(action model.Action) (ports.PlanHandler, bool) {

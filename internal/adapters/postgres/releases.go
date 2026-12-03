@@ -255,6 +255,12 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 func planDifferences(action model.Action, data []byte) ([]ports.PlanDifferenceRecord, error) {
 	switch {
 	case hierarchySubject(action) != "":
+		if action == "planAppScale" {
+			var live []storedDeployment
+			if json.Unmarshal(data, &live) == nil && len(live) == 1 && len(live[0].Differences) != 0 {
+				return live[0].Differences, nil
+			}
+		}
 		var differences []ports.PlanDifferenceRecord
 		if err := json.Unmarshal(data, &differences); err != nil {
 			return nil, errcode.PLATFORM001

@@ -14,6 +14,7 @@ import (
 
 const (
 	Action            model.Action = "planAppDeploy"
+	ScaleAction       model.Action = "planAppScale"
 	ResolveHeldAction model.Action = "planResolveHeldOperation"
 )
 

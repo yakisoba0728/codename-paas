@@ -328,7 +328,7 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 		ID: model.OperationID(id), Scope: input.plan.Scope, PlanID: input.plan.ID, Action: input.plan.Action,
 		Status: model.PhaseChange{Phase: model.OperationQueued}, Generation: 1,
 	}
-	if registry, ok := s.registry.(TransactionRegistry); ok && registry.CompletesInTransaction(op.Action) {
+	if registry, ok := s.registry.(TransactionRegistry); ok && registry.CompletesInTransaction(tx, op.Action) {
 		op.Status.Phase = model.OperationSucceeded
 	}
 	if err := s.writeOperation(ctx, tx, rows, input, op); err != nil {

@@ -50,7 +50,7 @@ func CheckStep(ctx context.Context, tx ports.TenantTx, rows StepRows, fence port
 	}
 	op := boundary.Operation
 	if op.ID != fence.Key.OperationID || op.ID == (model.OperationID{}) ||
-		op.Scope != tx.Session().Scope().Ref() || op.Action != Action {
+		op.Scope != tx.Session().Scope().Ref() || op.Action != Action && op.Action != ScaleAction {
 		return false, errcode.RES001
 	}
 	switch op.Status.Phase {
