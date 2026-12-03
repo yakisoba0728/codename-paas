@@ -37,7 +37,8 @@ runs:
         if [[ "$CI_E2E" == true && "$CI_IR" != 6 ]]; then
           targets+=(test-e2e)
         fi
-        scripts/ci/runner-labs "$CI_IR" make IR="$CI_IR" "${targets[@]}"
+        # 공통 race 커버리지는 IR-0에서도 Helm과 Gateway API를 사용하는 k3s 시험을 실행한다.
+        scripts/ci/runner-labs 3 make IR="$CI_IR" "${targets[@]}"
       env:
         CI_IR: ${{ steps.round.outputs.ir }}
         CI_BASE: ${{ inputs.base }}

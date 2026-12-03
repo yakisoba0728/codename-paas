@@ -16,7 +16,7 @@ Push는 이벤트의 이전 커밋부터 push된 커밋까지 검사한다. 새 
 
 `*.lab.json`은 실행 시간, 핀 이미지, 필수 시험 결과 및 실행 라벨로 조회한 잔여 개수를 기록한다. Docker에서는 cgroup 익명 RSS, CPU 사용 시간·표본 간 최대 사용률, 쓰기 계층·볼륨 크기 표본의 최댓값을 보존한다. 공용 k3s에서는 시험 프로세스 자원과 임시 디스크 피크를 잰다. 세 랩의 Go 시험 이벤트와 프로세스 계측 원본도 같은 디렉터리에 남긴다. 시험 skip, 환경·계측 실패, 잔여 자원은 모두 회차 실패다.
 
-CI는 Runquill 일회용 러너에서 돈다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. `scripts/ci/runner-labs`는 필요한 경우 작업 전용 소켓으로 참조 Docker를 띄우고, 호스트 kubeconfig가 없으면 러너 안에 참조 k3s를 띄운다. IR-3부터는 Helm과 호스트 Gateway API 번들도 핀으로 검증해 준비한다. 잡마다 실행 ID·시도 번호·잡 ID가 들어간 Runquill 라벨을 쓴다.
+CI는 Runquill 일회용 러너에서 돈다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. `scripts/ci/runner-labs`는 필요한 경우 작업 전용 소켓으로 참조 Docker를 띄우고, 호스트 kubeconfig가 없으면 러너 안에 참조 k3s를 띄운다. 직렬 비교 게이트도 IR-0에서 Helm과 호스트 Gateway API 번들을 핀으로 검증해 준비한다. 잡마다 실행 ID·시도 번호·잡 ID가 들어간 Runquill 라벨을 쓴다.
 
 PostgreSQL과 API 계약 검사는 이관본을 각각 `db/migrations/blueprint.sha256`와 `api/blueprint.sha256`에 대조한다. 로컬 기본값 `BLUEPRINT_SOURCE=auto`에서는 체크아웃 옆의 `../final/blueprint`가 있거나 `BLUEPRINT_DIR`를 지정한 경우 원천도 대조한다. PostgreSQL은 같은 프로젝트의 `review/qa-scripts/`를 포함한다. 원천이 이관 시점 핀과 다르면 검사 스크립트가 재이관 필요 메시지와 종료 코드 3을 반환한다. 이관본만 핀과 다르면 종료 코드 1을 반환한다.
 
