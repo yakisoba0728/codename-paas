@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -114,7 +115,9 @@ func (f *apiFixture) checkPersistedHeldResolution(t *testing.T, admin *pgx.Conn,
 		}
 	}
 	require(t, dispatch(ctx, retryNotice))
-	expectCode(t, dispatch(ctx, retryNotice), errcode.WORK002)
+	if err := dispatch(ctx, retryNotice); !errors.Is(err, postgres.ErrAlreadyDone) {
+		t.Fatalf("completed retry delivery = %v", err)
+	}
 	if executed != 1 {
 		t.Fatalf("approved retry reached the effect %d times", executed)
 	}

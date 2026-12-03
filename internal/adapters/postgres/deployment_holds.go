@@ -92,7 +92,7 @@ func (store *Store) CheckDeploymentEffect(ctx context.Context, scope model.Tenan
 		db := tx.(*tenantTx)
 		check := deploymentCheck{stage: stage, evaluate: evaluate}
 		var err error
-		allowed, err = deploy.CheckStep(ctx, tx, &check, fence)
+		allowed, err = deploy.CheckStep(ctx, tx, deploy.StepRows(&check), fence)
 		if err != nil || allowed || check.boundary.Operation.Status.Phase == model.OperationHeld {
 			return err
 		}

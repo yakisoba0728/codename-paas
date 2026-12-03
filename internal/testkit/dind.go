@@ -96,8 +96,6 @@ func (node DinDNode) LoadPinnedImage(ctx context.Context, reference string) erro
 }
 
 func nameArchiveImage(data []byte, reference string) ([]byte, error) {
-	repo, digest, _ := strings.Cut(reference, "@")
-	const tag = "cn-dind-fixture"
 	archive := tar.NewReader(bytes.NewReader(data))
 	var result bytes.Buffer
 	out := tar.NewWriter(&result)
@@ -119,26 +117,7 @@ func nameArchiveImage(data []byte, reference string) ([]byte, error) {
 			}
 			continue
 		}
-		var index struct {
-			SchemaVersion int    `json:"schemaVersion"`
-			MediaType     string `json:"mediaType"`
-			Manifests     []struct {
-				MediaType   string            `json:"mediaType"`
-				Digest      string            `json:"digest"`
-				Size        int64             `json:"size"`
-				Annotations map[string]string `json:"annotations"`
-			} `json:"manifests"`
-		}
-		if err := json.NewDecoder(archive).Decode(&index); err != nil || len(index.Manifests) != 1 || index.Manifests[0].Digest != digest {
-			return nil, errors.New("OCI archive index does not name the requested digest")
-		}
-		manifest := &index.Manifests[0]
-		if manifest.Annotations == nil {
-			manifest.Annotations = make(map[string]string)
-		}
-		manifest.Annotations["io.containerd.image.name"] = repo + ":" + tag
-		manifest.Annotations["org.opencontainers.image.ref.name"] = tag
-		imageIndex, err := json.Marshal(index)
+		imageIndex, err := nameImageIndex(archive, reference)
 		if err != nil {
 			return nil, err
 		}
@@ -150,6 +129,31 @@ func nameArchiveImage(data []byte, reference string) ([]byte, error) {
 			return nil, err
 		}
 	}
+}
+
+func nameImageIndex(archive io.Reader, reference string) ([]byte, error) {
+	repo, digest, _ := strings.Cut(reference, "@")
+	const tag = "cn-dind-fixture"
+	var index struct {
+		SchemaVersion int    `json:"schemaVersion"`
+		MediaType     string `json:"mediaType"`
+		Manifests     []struct {
+			MediaType   string            `json:"mediaType"`
+			Digest      string            `json:"digest"`
+			Size        int64             `json:"size"`
+			Annotations map[string]string `json:"annotations"`
+		} `json:"manifests"`
+	}
+	if err := json.NewDecoder(archive).Decode(&index); err != nil || len(index.Manifests) != 1 || index.Manifests[0].Digest != digest {
+		return nil, errors.New("OCI archive index does not name the requested digest")
+	}
+	manifest := &index.Manifests[0]
+	if manifest.Annotations == nil {
+		manifest.Annotations = make(map[string]string)
+	}
+	manifest.Annotations["io.containerd.image.name"] = repo + ":" + tag
+	manifest.Annotations["org.opencontainers.image.ref.name"] = tag
+	return json.Marshal(index)
 }
 
 var pinnedOCI = regexp.MustCompile(`^[a-z0-9./_-]+@sha256:[a-f0-9]{64}$`)
