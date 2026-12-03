@@ -36,20 +36,20 @@ type AgentRequest struct {
 }
 
 func StartAgentGateway(ctx context.Context, endpoint Endpoint, handle func(context.Context, SessionVerb, AgentRequest) ([]byte, error),
-	intake EnrollmentHandlers, audit func(context.Context, EnrollmentAttempt) error, quarantine ports.IdentityQuarantineIngress) (*Server, error) {
-	if handle == nil || intake.Enroll == nil || intake.Return == nil || audit == nil || quarantine == nil {
+	intake EnrollmentHandlers, audit func(context.Context, EnrollmentAttempt) error, quarantine QuarantineHandlers) (*Server, error) {
+	if handle == nil || intake.Enroll == nil || intake.Return == nil || audit == nil || quarantine.Active == nil || quarantine.Record == nil {
 		return nil, ErrConfig
 	}
 	handlers := agentSessionHandlers(handle)
 	handlers[quarantineActive] = procedure(func(ctx context.Context, ref ports.IdentityQuarantineRef) (*ports.IdentityQuarantine, error) {
-		record, active, err := quarantine.ActiveQuarantine(ctx, ref)
+		record, active, err := quarantine.Active(ctx, ref)
 		if err != nil || !active {
 			return nil, err
 		}
 		return &record, nil
 	})
 	handlers[quarantineRecord] = procedure(func(ctx context.Context, record ports.IdentityQuarantine) (bool, error) {
-		err := quarantine.RecordQuarantine(ctx, record)
+		err := quarantine.Record(ctx, record)
 		return err == nil, err
 	})
 	handlers[enroll], handlers[rejoin] = procedure(intake.Enroll), procedure(intake.Return)
@@ -81,6 +81,11 @@ func NewSessionClient(endpoint Endpoint) (*SessionClient, error) {
 
 func (c *SessionClient) Call(ctx context.Context, verb SessionVerb, request AgentRequest) ([]byte, error) {
 	return call[AgentRequest, []byte](ctx, c.endpoint, string(verb), request)
+}
+
+type QuarantineHandlers struct {
+	Active func(context.Context, ports.IdentityQuarantineRef) (ports.IdentityQuarantine, bool, error)
+	Record func(context.Context, ports.IdentityQuarantine) error
 }
 
 const (

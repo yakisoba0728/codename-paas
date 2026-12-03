@@ -460,7 +460,7 @@ func (q *Queries) InsertFleetServerTarget(ctx context.Context, arg InsertFleetSe
 
 const lockFleetEnrollment = `-- name: LockFleetEnrollment :one
 SELECT generation::bigint, phase, csr_fingerprint::bytea AS fingerprint,
-       trust_generation::bigint, expires_at, revoked_at,
+       trust_generation::bigint, expires_at, revoked_at, agent_id,
        coalesce(consumed_at IS NOT NULL AND csr_fingerprint = sha256(csr_der)
                 AND delivery_public_key IS NOT NULL, false)::boolean AS submitted
 FROM enrollments WHERE org_id = $1 AND id = $2 FOR UPDATE
@@ -478,6 +478,7 @@ type LockFleetEnrollmentRow struct {
 	TrustGeneration int64
 	ExpiresAt       pgtype.Timestamptz
 	RevokedAt       pgtype.Timestamptz
+	AgentID         pgtype.UUID
 	Submitted       bool
 }
 
@@ -491,6 +492,7 @@ func (q *Queries) LockFleetEnrollment(ctx context.Context, arg LockFleetEnrollme
 		&i.TrustGeneration,
 		&i.ExpiresAt,
 		&i.RevokedAt,
+		&i.AgentID,
 		&i.Submitted,
 	)
 	return i, err
@@ -501,8 +503,14 @@ SELECT a.id, a.enrollment_generation::bigint AS generation, a.public_key_fingerp
        t.server_id, t.cluster_id,
        (SELECT max(c.expires_at)::timestamptz FROM agent_certificates c
         WHERE c.org_id = a.org_id AND c.agent_id = a.id AND c.enrollment_generation = a.enrollment_generation
-          AND c.revoked_at IS NULL)::timestamptz AS certificate_expires_at
+          AND c.revoked_at IS NULL)::timestamptz AS certificate_expires_at,
+       jsonb_build_object('id', quarantine.id, 'detectedAt', quarantine.detected_at,
+           'previousFingerprint', encode(quarantine.previous_fingerprint, 'hex'), 'previousAddress', host(quarantine.previous_address),
+           'newFingerprint', encode(quarantine.new_fingerprint, 'hex'), 'newAddress', host(quarantine.new_address)) AS quarantine
 FROM agents a JOIN targets t ON t.org_id = a.org_id AND t.id = a.target_id
+LEFT JOIN agent_identity_quarantines AS quarantine
+    ON (quarantine.org_id, quarantine.agent_id, quarantine.trust_generation, quarantine.enrollment_generation)
+       = (a.org_id, a.id, a.trust_generation, a.enrollment_generation) AND quarantine.released_at IS NULL
 WHERE a.org_id = $1
   AND ($2::uuid IS NULL OR a.id = $2)
   AND ($3::uuid IS NULL OR a.id > $3)
@@ -528,6 +536,7 @@ type ReadFleetAgentsRow struct {
 	ServerID             pgtype.UUID
 	ClusterID            pgtype.UUID
 	CertificateExpiresAt pgtype.Timestamptz
+	Quarantine           []byte
 }
 
 func (q *Queries) ReadFleetAgents(ctx context.Context, arg ReadFleetAgentsParams) ([]ReadFleetAgentsRow, error) {
@@ -555,6 +564,7 @@ func (q *Queries) ReadFleetAgents(ctx context.Context, arg ReadFleetAgentsParams
 			&i.ServerID,
 			&i.ClusterID,
 			&i.CertificateExpiresAt,
+			&i.Quarantine,
 		); err != nil {
 			return nil, err
 		}
@@ -714,8 +724,15 @@ SELECT e.id, e.generation::bigint AS generation, e.csr_fingerprint::bytea AS fin
        CASE WHEN e.phase = 'Pending' AND e.expires_at <= now() THEN 'Expired'
             WHEN e.revoked_at IS NOT NULL THEN 'Denied'
             ELSE e.phase END::text AS phase,
-       t.server_id, t.cluster_id
+       t.server_id, t.cluster_id,
+       jsonb_build_object('id', quarantine.id, 'detectedAt', quarantine.detected_at,
+           'previousFingerprint', encode(quarantine.previous_fingerprint, 'hex'), 'previousAddress', host(quarantine.previous_address),
+           'newFingerprint', encode(quarantine.new_fingerprint, 'hex'), 'newAddress', host(quarantine.new_address)) AS quarantine
 FROM enrollments e JOIN targets t ON t.org_id = e.org_id AND t.id = e.target_id
+LEFT JOIN agents a ON (a.org_id, a.id, a.trust_generation) = (e.org_id, e.agent_id, e.trust_generation)
+LEFT JOIN agent_identity_quarantines AS quarantine
+    ON (quarantine.org_id, quarantine.agent_id, quarantine.trust_generation, quarantine.enrollment_generation)
+        = (a.org_id, a.id, a.trust_generation, a.enrollment_generation) AND quarantine.released_at IS NULL
 WHERE e.org_id = $1 AND e.csr_fingerprint IS NOT NULL
   AND ($2::uuid IS NULL OR e.id = $2)
   AND ($3::uuid IS NULL OR e.id > $3)
@@ -737,6 +754,7 @@ type ReadFleetEnrollmentsRow struct {
 	Phase       string
 	ServerID    pgtype.UUID
 	ClusterID   pgtype.UUID
+	Quarantine  []byte
 }
 
 func (q *Queries) ReadFleetEnrollments(ctx context.Context, arg ReadFleetEnrollmentsParams) ([]ReadFleetEnrollmentsRow, error) {
@@ -761,6 +779,7 @@ func (q *Queries) ReadFleetEnrollments(ctx context.Context, arg ReadFleetEnrollm
 			&i.Phase,
 			&i.ServerID,
 			&i.ClusterID,
+			&i.Quarantine,
 		); err != nil {
 			return nil, err
 		}

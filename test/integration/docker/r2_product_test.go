@@ -353,11 +353,13 @@ func (f *r2Fixture) rejectRevokedApprover() {
 	const membership = " WHERE org_id='" + r2Org + "' AND user_id='00000000-0000-4000-8000-0000000000a1'"
 	f.sql("UPDATE memberships SET revoked_at=now()" + membership)
 	f.publish()
-	f.wait("signer independently denies revoked approval", func() bool {
-		var retried bool
-		f.query("SELECT EXISTS (SELECT FROM codename_queue.river_job WHERE cardinality(errors) > 0)", &retried)
-		return retried
+	f.wait("worker prepares the unsigned proposal", func() bool {
+		var prepared bool
+		f.query("SELECT EXISTS (SELECT FROM step_signing_intents)", &prepared)
+		return prepared
 	})
+	f.writeProductSignerReference()
+	f.probeProductSigner("deny")
 	var signatures int
 	f.query("SELECT count(*) FROM signed_envelopes", &signatures)
 	if signatures != 0 {
@@ -750,7 +752,7 @@ func r2PEM(kind string, der []byte) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der})
 }
 
-func (f *r2Fixture) checkProductSignerHolds() {
+func (f *r2Fixture) writeProductSignerReference() {
 	f.t.Helper()
 	var holder, operation string
 	var token, sequence int64
@@ -768,6 +770,10 @@ FROM operation_steps WHERE step_no=0`).Scan(&holder, &operation, &token, &sequen
 		Key: key, Token: work.ResourceFence(token), Attempt: 1, ExpiresAt: expires, WorkDigest: work.Digest(digest),
 	}}
 	f.write("reference.json", must(json.Marshal(ref)), 0o444)
+}
+
+func (f *r2Fixture) checkProductSignerHolds() {
+	f.t.Helper()
 	for _, lock := range []string{
 		"UPDATE installations SET restore_locked=true",
 		"UPDATE installations SET issuance_locked=true,issuance_lock_reason='cp-history-regressed'",

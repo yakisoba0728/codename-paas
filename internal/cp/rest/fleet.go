@@ -20,6 +20,7 @@ import (
 type Fleet struct {
 	Reader       ports.FleetReader
 	Enrollment   ports.EnrollmentApprover
+	Quarantine   ports.AgentQuarantineReleaser
 	Subjects     ports.FleetPlanSubjects
 	Placement    ports.FleetPlacementReader
 	Authorizer   ports.Authorizer
@@ -202,7 +203,7 @@ func fleetPolicy(action, policy string) bool {
 	case "listServer", "getServer", "listCluster", "getCluster", "listAgent", "getAgent",
 		"listTarget", "getTarget", "explainPlacement", "listPlacementGroup", "getPlacementGroup", "listAssignment", "getAssignment":
 		return policy == "inventory:read"
-	case "approveEnrollment":
+	case "approveEnrollment", "releaseAgentQuarantine":
 		return policy == "human-fresh-mfa"
 	case "listEnrollment", "getEnrollment":
 		return policy == "human-mfa"

@@ -7,7 +7,7 @@ import (
 )
 
 type EnrollmentDecision struct {
-	ID             work.ID
+	ID, Incident   work.ID
 	BaseGeneration int64
 	Fingerprint    work.Digest
 	RequestDigest  work.Digest
@@ -18,4 +18,16 @@ type EnrollmentDecision struct {
 
 type EnrollmentApprover interface {
 	ApproveEnrollment(context.Context, TenantScope, StepUpAuthenticator, EnrollmentDecision) (FleetEnrollment, error)
+}
+
+type AgentQuarantineDecision struct {
+	Agent, Incident work.ID
+	RequestDigest   work.Digest
+	IdempotencyKey  string
+	Session         HumanSession
+	Proof           StepUpToken
+}
+
+type AgentQuarantineReleaser interface {
+	ReleaseAgentQuarantine(context.Context, TenantScope, StepUpAuthenticator, AgentQuarantineDecision) error
 }
