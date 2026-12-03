@@ -236,9 +236,12 @@ func (e *Executor) ObserveCandidate(ctx context.Context, ref runtime.ResourceRef
 		if !found || err != nil || len(raw) != len(work.Digest{}) {
 			return runtime.CandidateObservation{}, ErrForeignResource
 		}
-		seen = runtime.CandidateObservation{Revision: revision, Image: work.Digest(raw),
-			Instance: sha256.Sum256([]byte(string(item.UID) + "/" + strconv.FormatInt(item.Generation, 10))),
-			Ready:    item.DeletionTimestamp == nil && deploymentReady(item), ObservedAt: time.Now()}
+		instance, ready, err := e.candidateReady(ctx, item)
+		if err != nil {
+			return runtime.CandidateObservation{}, err
+		}
+		seen = runtime.CandidateObservation{Revision: revision, Image: work.Digest(raw), Instance: instance,
+			Ready: ready, ObservedAt: time.Now()}
 	}
 	return seen, nil
 }
