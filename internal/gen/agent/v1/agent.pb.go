@@ -1897,12 +1897,16 @@ type ResourceObservation struct {
 	PlacementId     string  `protobuf:"bytes,16,opt,name=placement_id,json=placementId,proto3" json:"placement_id,omitempty"`
 	Slot            uint32  `protobuf:"varint,17,opt,name=slot,proto3" json:"slot,omitempty"`
 	// 세대와 applied_*는 저널의 마지막 성공 단계에서 가져온다.
-	ResourceGeneration   uint64                `protobuf:"varint,18,opt,name=resource_generation,json=resourceGeneration,proto3" json:"resource_generation,omitempty"`
-	AppliedWorkDigest    []byte                `protobuf:"bytes,19,opt,name=applied_work_digest,json=appliedWorkDigest,proto3" json:"applied_work_digest,omitempty"`
-	Conditions           []ResourceCondition   `protobuf:"varint,20,rep,packed,name=conditions,proto3,enum=codename.agent.v1.ResourceCondition" json:"conditions,omitempty"`
-	AppliedOperationId   string                `protobuf:"bytes,21,opt,name=applied_operation_id,json=appliedOperationId,proto3" json:"applied_operation_id,omitempty"`
-	AppliedStep          *uint32               `protobuf:"varint,22,opt,name=applied_step,json=appliedStep,proto3,oneof" json:"applied_step,omitempty"`
-	RouteAddressEvidence *RouteAddressEvidence `protobuf:"bytes,23,opt,name=route_address_evidence,json=routeAddressEvidence,proto3" json:"route_address_evidence,omitempty"`
+	ResourceGeneration   uint64                 `protobuf:"varint,18,opt,name=resource_generation,json=resourceGeneration,proto3" json:"resource_generation,omitempty"`
+	AppliedWorkDigest    []byte                 `protobuf:"bytes,19,opt,name=applied_work_digest,json=appliedWorkDigest,proto3" json:"applied_work_digest,omitempty"`
+	Conditions           []ResourceCondition    `protobuf:"varint,20,rep,packed,name=conditions,proto3,enum=codename.agent.v1.ResourceCondition" json:"conditions,omitempty"`
+	AppliedOperationId   string                 `protobuf:"bytes,21,opt,name=applied_operation_id,json=appliedOperationId,proto3" json:"applied_operation_id,omitempty"`
+	AppliedStep          *uint32                `protobuf:"varint,22,opt,name=applied_step,json=appliedStep,proto3,oneof" json:"applied_step,omitempty"`
+	RouteAddressEvidence *RouteAddressEvidence  `protobuf:"bytes,23,opt,name=route_address_evidence,json=routeAddressEvidence,proto3" json:"route_address_evidence,omitempty"`
+	PrivateUplink        string                 `protobuf:"bytes,24,opt,name=private_uplink,json=privateUplink,proto3" json:"private_uplink,omitempty"`
+	PublicReadyAt        *timestamppb.Timestamp `protobuf:"bytes,25,opt,name=public_ready_at,json=publicReadyAt,proto3" json:"public_ready_at,omitempty"`
+	ReadyEdgeBackends    []string               `protobuf:"bytes,26,rep,name=ready_edge_backends,json=readyEdgeBackends,proto3" json:"ready_edge_backends,omitempty"`
+	RestartOrdinal       *uint64                `protobuf:"varint,27,opt,name=restart_ordinal,json=restartOrdinal,proto3,oneof" json:"restart_ordinal,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -2096,6 +2100,34 @@ func (x *ResourceObservation) GetRouteAddressEvidence() *RouteAddressEvidence {
 		return x.RouteAddressEvidence
 	}
 	return nil
+}
+
+func (x *ResourceObservation) GetPrivateUplink() string {
+	if x != nil {
+		return x.PrivateUplink
+	}
+	return ""
+}
+
+func (x *ResourceObservation) GetPublicReadyAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.PublicReadyAt
+	}
+	return nil
+}
+
+func (x *ResourceObservation) GetReadyEdgeBackends() []string {
+	if x != nil {
+		return x.ReadyEdgeBackends
+	}
+	return nil
+}
+
+func (x *ResourceObservation) GetRestartOrdinal() uint64 {
+	if x != nil && x.RestartOrdinal != nil {
+		return *x.RestartOrdinal
+	}
+	return 0
 }
 
 type RouteAddressEvidence struct {
@@ -2456,6 +2488,7 @@ type WorkReceipt struct {
 	Attempt          uint32                        `protobuf:"varint,17,opt,name=attempt,proto3" json:"attempt,omitempty"`
 	VerifiedGitBuild *VerifiedGitBuild             `protobuf:"bytes,18,opt,name=verified_git_build,json=verifiedGitBuild,proto3" json:"verified_git_build,omitempty"`
 	TunnelConnectors []*TunnelConnectorObservation `protobuf:"bytes,19,rep,name=tunnel_connectors,json=tunnelConnectors,proto3" json:"tunnel_connectors,omitempty"`
+	PublicReadyAt    *timestamppb.Timestamp        `protobuf:"bytes,20,opt,name=public_ready_at,json=publicReadyAt,proto3" json:"public_ready_at,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -2619,6 +2652,13 @@ func (x *WorkReceipt) GetVerifiedGitBuild() *VerifiedGitBuild {
 func (x *WorkReceipt) GetTunnelConnectors() []*TunnelConnectorObservation {
 	if x != nil {
 		return x.TunnelConnectors
+	}
+	return nil
+}
+
+func (x *WorkReceipt) GetPublicReadyAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.PublicReadyAt
 	}
 	return nil
 }
@@ -4056,7 +4096,7 @@ const file_codename_agent_v1_agent_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value\"?\n" +
 	"\x13KubernetesNodeTaint\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x16\n" +
-	"\x06effect\x18\x02 \x01(\tR\x06effect\"\xfe\a\n" +
+	"\x06effect\x18\x02 \x01(\tR\x06effect\"\xdb\t\n" +
 	"\x13ResourceObservation\x12\x1f\n" +
 	"\vresource_id\x18\x01 \x01(\tR\n" +
 	"resourceId\x12%\n" +
@@ -4088,10 +4128,15 @@ const file_codename_agent_v1_agent_proto_rawDesc = "" +
 	"conditions\x120\n" +
 	"\x14applied_operation_id\x18\x15 \x01(\tR\x12appliedOperationId\x12&\n" +
 	"\fapplied_step\x18\x16 \x01(\rH\x02R\vappliedStep\x88\x01\x01\x12]\n" +
-	"\x16route_address_evidence\x18\x17 \x01(\v2'.codename.agent.v1.RouteAddressEvidenceR\x14routeAddressEvidenceB\x11\n" +
+	"\x16route_address_evidence\x18\x17 \x01(\v2'.codename.agent.v1.RouteAddressEvidenceR\x14routeAddressEvidence\x12%\n" +
+	"\x0eprivate_uplink\x18\x18 \x01(\tR\rprivateUplink\x12B\n" +
+	"\x0fpublic_ready_at\x18\x19 \x01(\v2\x1a.google.protobuf.TimestampR\rpublicReadyAt\x12.\n" +
+	"\x13ready_edge_backends\x18\x1a \x03(\tR\x11readyEdgeBackends\x12,\n" +
+	"\x0frestart_ordinal\x18\x1b \x01(\x04H\x03R\x0erestartOrdinal\x88\x01\x01B\x11\n" +
 	"\x0f_last_exit_codeB\x13\n" +
 	"\x11_route_generationB\x0f\n" +
-	"\r_applied_step\"\x83\x02\n" +
+	"\r_applied_stepB\x12\n" +
+	"\x10_restart_ordinal\"\x83\x02\n" +
 	"\x14RouteAddressEvidence\x12F\n" +
 	"\x0esource_profile\x18\x01 \x01(\x0e2\x1f.codename.agent.v1.RouteProfileR\rsourceProfile\x12\x1c\n" +
 	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12\x12\n" +
@@ -4124,7 +4169,7 @@ const file_codename_agent_v1_agent_proto_rawDesc = "" +
 	"expires_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x15\n" +
 	"\x06key_id\x18\t \x01(\tR\x05keyId\x12\x1c\n" +
 	"\tsignature\x18\n" +
-	" \x01(\fR\tsignature\"\xcc\x06\n" +
+	" \x01(\fR\tsignature\"\x90\a\n" +
 	"\vWorkReceipt\x12!\n" +
 	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12\x12\n" +
 	"\x04step\x18\x02 \x01(\rR\x04step\x12\x1a\n" +
@@ -4147,7 +4192,8 @@ const file_codename_agent_v1_agent_proto_rawDesc = "" +
 	"\x0eresource_fence\x18\x10 \x01(\x04R\rresourceFence\x12\x18\n" +
 	"\aattempt\x18\x11 \x01(\rR\aattempt\x12Q\n" +
 	"\x12verified_git_build\x18\x12 \x01(\v2#.codename.agent.v1.VerifiedGitBuildR\x10verifiedGitBuild\x12Z\n" +
-	"\x11tunnel_connectors\x18\x13 \x03(\v2-.codename.agent.v1.TunnelConnectorObservationR\x10tunnelConnectors\"Y\n" +
+	"\x11tunnel_connectors\x18\x13 \x03(\v2-.codename.agent.v1.TunnelConnectorObservationR\x10tunnelConnectors\x12B\n" +
+	"\x0fpublic_ready_at\x18\x14 \x01(\v2\x1a.google.protobuf.TimestampR\rpublicReadyAt\"Y\n" +
 	"\x1aTunnelConnectorObservation\x12!\n" +
 	"\fconnector_id\x18\x01 \x01(\tR\vconnectorId\x12\x18\n" +
 	"\acurrent\x18\x02 \x01(\bR\acurrent\"\x80\x02\n" +
@@ -4416,47 +4462,49 @@ var file_codename_agent_v1_agent_proto_depIdxs = []int32{
 	19, // 41: codename.agent.v1.KubernetesNode.taints:type_name -> codename.agent.v1.KubernetesNodeTaint
 	1,  // 42: codename.agent.v1.ResourceObservation.conditions:type_name -> codename.agent.v1.ResourceCondition
 	21, // 43: codename.agent.v1.ResourceObservation.route_address_evidence:type_name -> codename.agent.v1.RouteAddressEvidence
-	49, // 44: codename.agent.v1.RouteAddressEvidence.source_profile:type_name -> codename.agent.v1.RouteProfile
-	30, // 45: codename.agent.v1.CertificateRenewal.report_proof:type_name -> codename.agent.v1.ReportProof
-	48, // 46: codename.agent.v1.CertificateResult.expires_at:type_name -> google.protobuf.Timestamp
-	48, // 47: codename.agent.v1.SessionLease.issued_at:type_name -> google.protobuf.Timestamp
-	48, // 48: codename.agent.v1.SessionLease.expires_at:type_name -> google.protobuf.Timestamp
-	2,  // 49: codename.agent.v1.WorkReceipt.receipt_phase:type_name -> codename.agent.v1.ReceiptPhase
-	30, // 50: codename.agent.v1.WorkReceipt.report_proof:type_name -> codename.agent.v1.ReportProof
-	27, // 51: codename.agent.v1.WorkReceipt.verified_git_build:type_name -> codename.agent.v1.VerifiedGitBuild
-	26, // 52: codename.agent.v1.WorkReceipt.tunnel_connectors:type_name -> codename.agent.v1.TunnelConnectorObservation
-	48, // 53: codename.agent.v1.VerifiedGitBuild.verified_at:type_name -> google.protobuf.Timestamp
-	30, // 54: codename.agent.v1.JournalProof.report_proof:type_name -> codename.agent.v1.ReportProof
-	29, // 55: codename.agent.v1.JournalProof.history_regression:type_name -> codename.agent.v1.HistoryRegression
-	11, // 56: codename.agent.v1.HistoryRegression.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
-	10, // 57: codename.agent.v1.HistoryRegression.previous_checkpoint:type_name -> codename.agent.v1.HelloResult
-	31, // 58: codename.agent.v1.HistoryRegression.previous_ack:type_name -> codename.agent.v1.ReceiptAck
-	43, // 59: codename.agent.v1.HistoryRegression.previous_envelope:type_name -> codename.agent.v1.SignedEnvelope
-	2,  // 60: codename.agent.v1.ReceiptAck.receipt_phase:type_name -> codename.agent.v1.ReceiptPhase
-	11, // 61: codename.agent.v1.ReceiptAck.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
-	48, // 62: codename.agent.v1.DataStreamGrant.expires_at:type_name -> google.protobuf.Timestamp
-	36, // 63: codename.agent.v1.DataStreamGrant.cursor:type_name -> codename.agent.v1.SpoolCursor
-	48, // 64: codename.agent.v1.DataStreamGrant.issued_at:type_name -> google.protobuf.Timestamp
-	48, // 65: codename.agent.v1.ScheduleLease.issued_at:type_name -> google.protobuf.Timestamp
-	48, // 66: codename.agent.v1.ScheduleLease.expires_at:type_name -> google.protobuf.Timestamp
-	36, // 67: codename.agent.v1.DataStreamHello.cursor:type_name -> codename.agent.v1.SpoolCursor
-	36, // 68: codename.agent.v1.LogBatch.cursor:type_name -> codename.agent.v1.SpoolCursor
-	38, // 69: codename.agent.v1.LogBatch.entries:type_name -> codename.agent.v1.LogEntry
-	30, // 70: codename.agent.v1.LogBatch.report_proof:type_name -> codename.agent.v1.ReportProof
-	48, // 71: codename.agent.v1.LogEntry.observed_at:type_name -> google.protobuf.Timestamp
-	3,  // 72: codename.agent.v1.LogEntry.kind:type_name -> codename.agent.v1.LogStreamKind
-	36, // 73: codename.agent.v1.LogAck.cursor:type_name -> codename.agent.v1.SpoolCursor
-	4,  // 74: codename.agent.v1.LogGap.reason:type_name -> codename.agent.v1.LogGapReason
-	30, // 75: codename.agent.v1.LogGap.report_proof:type_name -> codename.agent.v1.ReportProof
-	5,  // 76: codename.agent.v1.AgentService.Connect:input_type -> codename.agent.v1.AgentMessage
-	7,  // 77: codename.agent.v1.AgentService.OpenDataStream:input_type -> codename.agent.v1.AgentDataMessage
-	6,  // 78: codename.agent.v1.AgentService.Connect:output_type -> codename.agent.v1.ControlMessage
-	8,  // 79: codename.agent.v1.AgentService.OpenDataStream:output_type -> codename.agent.v1.ControlDataMessage
-	78, // [78:80] is the sub-list for method output_type
-	76, // [76:78] is the sub-list for method input_type
-	76, // [76:76] is the sub-list for extension type_name
-	76, // [76:76] is the sub-list for extension extendee
-	0,  // [0:76] is the sub-list for field type_name
+	48, // 44: codename.agent.v1.ResourceObservation.public_ready_at:type_name -> google.protobuf.Timestamp
+	49, // 45: codename.agent.v1.RouteAddressEvidence.source_profile:type_name -> codename.agent.v1.RouteProfile
+	30, // 46: codename.agent.v1.CertificateRenewal.report_proof:type_name -> codename.agent.v1.ReportProof
+	48, // 47: codename.agent.v1.CertificateResult.expires_at:type_name -> google.protobuf.Timestamp
+	48, // 48: codename.agent.v1.SessionLease.issued_at:type_name -> google.protobuf.Timestamp
+	48, // 49: codename.agent.v1.SessionLease.expires_at:type_name -> google.protobuf.Timestamp
+	2,  // 50: codename.agent.v1.WorkReceipt.receipt_phase:type_name -> codename.agent.v1.ReceiptPhase
+	30, // 51: codename.agent.v1.WorkReceipt.report_proof:type_name -> codename.agent.v1.ReportProof
+	27, // 52: codename.agent.v1.WorkReceipt.verified_git_build:type_name -> codename.agent.v1.VerifiedGitBuild
+	26, // 53: codename.agent.v1.WorkReceipt.tunnel_connectors:type_name -> codename.agent.v1.TunnelConnectorObservation
+	48, // 54: codename.agent.v1.WorkReceipt.public_ready_at:type_name -> google.protobuf.Timestamp
+	48, // 55: codename.agent.v1.VerifiedGitBuild.verified_at:type_name -> google.protobuf.Timestamp
+	30, // 56: codename.agent.v1.JournalProof.report_proof:type_name -> codename.agent.v1.ReportProof
+	29, // 57: codename.agent.v1.JournalProof.history_regression:type_name -> codename.agent.v1.HistoryRegression
+	11, // 58: codename.agent.v1.HistoryRegression.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
+	10, // 59: codename.agent.v1.HistoryRegression.previous_checkpoint:type_name -> codename.agent.v1.HelloResult
+	31, // 60: codename.agent.v1.HistoryRegression.previous_ack:type_name -> codename.agent.v1.ReceiptAck
+	43, // 61: codename.agent.v1.HistoryRegression.previous_envelope:type_name -> codename.agent.v1.SignedEnvelope
+	2,  // 62: codename.agent.v1.ReceiptAck.receipt_phase:type_name -> codename.agent.v1.ReceiptPhase
+	11, // 63: codename.agent.v1.ReceiptAck.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
+	48, // 64: codename.agent.v1.DataStreamGrant.expires_at:type_name -> google.protobuf.Timestamp
+	36, // 65: codename.agent.v1.DataStreamGrant.cursor:type_name -> codename.agent.v1.SpoolCursor
+	48, // 66: codename.agent.v1.DataStreamGrant.issued_at:type_name -> google.protobuf.Timestamp
+	48, // 67: codename.agent.v1.ScheduleLease.issued_at:type_name -> google.protobuf.Timestamp
+	48, // 68: codename.agent.v1.ScheduleLease.expires_at:type_name -> google.protobuf.Timestamp
+	36, // 69: codename.agent.v1.DataStreamHello.cursor:type_name -> codename.agent.v1.SpoolCursor
+	36, // 70: codename.agent.v1.LogBatch.cursor:type_name -> codename.agent.v1.SpoolCursor
+	38, // 71: codename.agent.v1.LogBatch.entries:type_name -> codename.agent.v1.LogEntry
+	30, // 72: codename.agent.v1.LogBatch.report_proof:type_name -> codename.agent.v1.ReportProof
+	48, // 73: codename.agent.v1.LogEntry.observed_at:type_name -> google.protobuf.Timestamp
+	3,  // 74: codename.agent.v1.LogEntry.kind:type_name -> codename.agent.v1.LogStreamKind
+	36, // 75: codename.agent.v1.LogAck.cursor:type_name -> codename.agent.v1.SpoolCursor
+	4,  // 76: codename.agent.v1.LogGap.reason:type_name -> codename.agent.v1.LogGapReason
+	30, // 77: codename.agent.v1.LogGap.report_proof:type_name -> codename.agent.v1.ReportProof
+	5,  // 78: codename.agent.v1.AgentService.Connect:input_type -> codename.agent.v1.AgentMessage
+	7,  // 79: codename.agent.v1.AgentService.OpenDataStream:input_type -> codename.agent.v1.AgentDataMessage
+	6,  // 80: codename.agent.v1.AgentService.Connect:output_type -> codename.agent.v1.ControlMessage
+	8,  // 81: codename.agent.v1.AgentService.OpenDataStream:output_type -> codename.agent.v1.ControlDataMessage
+	80, // [80:82] is the sub-list for method output_type
+	78, // [78:80] is the sub-list for method input_type
+	78, // [78:78] is the sub-list for extension type_name
+	78, // [78:78] is the sub-list for extension extendee
+	0,  // [0:78] is the sub-list for field type_name
 }
 
 func init() { file_codename_agent_v1_agent_proto_init() }

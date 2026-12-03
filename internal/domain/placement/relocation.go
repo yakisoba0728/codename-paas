@@ -10,17 +10,20 @@ import (
 type Relocation struct {
 	Slot        uint32
 	Destination work.TargetRef
+	// ConfirmedLostHost is the source host recorded in the reviewed operator approval.
+	ConfirmedLostHost work.ID
 }
 
 type RelocationPlan struct {
-	PlacementID work.ID
-	Generation  work.Generation
-	Previous    Slot
-	Replacement Slot
+	PlacementID       work.ID
+	Generation        work.Generation
+	Previous          Slot
+	Replacement       Slot
+	ConfirmedLostHost work.ID
 }
 
 // ResolveRelocation previews an operator-selected move of one stateless Docker
-// replica. Its caller must confirm retirement before creating the replacement.
+// replica, including a source loss explicitly recorded in the approval.
 func ResolveRelocation(request Request, snapshot Snapshot, move Relocation) (RelocationPlan, error) {
 	if request.Runtime != work.RuntimeDocker || move.Destination.Kind != work.RuntimeDocker {
 		return RelocationPlan{}, errcode.RUN001
@@ -59,8 +62,13 @@ func ResolveRelocation(request Request, snapshot Snapshot, move Relocation) (Rel
 		previous.Target.TargetID == move.Destination.TargetID {
 		return RelocationPlan{}, errcode.RES002
 	}
+	if move.ConfirmedLostHost != (work.ID{}) &&
+		(move.ConfirmedLostHost != previous.HostID || members[previous.Target.TargetID].Eligible) {
+		return RelocationPlan{}, errcode.RES002
+	}
 	return RelocationPlan{
-		PlacementID: request.PlacementID, Generation: snapshot.Generation, Previous: previous,
+		ConfirmedLostHost: move.ConfirmedLostHost,
+		PlacementID:       request.PlacementID, Generation: snapshot.Generation, Previous: previous,
 		Replacement: Slot{Allocated: request.Demand, Number: move.Slot, HostID: destination.Target.NodeID, Target: move.Destination},
 	}, nil
 }

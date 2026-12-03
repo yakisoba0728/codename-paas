@@ -25,7 +25,7 @@ type ClusterBinding struct {
 
 func (s *strictServer) verifyCluster(ctx context.Context, request server.VerifyClusterRequestObject) (server.VerifyClusterResponseObject, error) {
 	if s.deps.ResolveCluster == nil {
-		return nil, errcode.RES001
+		return nil, errcode.RUN002
 	}
 	organization, orgErr := work.ParseID(request.OrgId.String())
 	cluster, clusterErr := work.ParseID(request.ClusterId.String())

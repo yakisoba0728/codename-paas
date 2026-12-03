@@ -2,74 +2,114 @@ package kubernetes
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
 const endpointsController = "endpointslice-controller.k8s.io"
 
-func (e *Executor) publicServing(ctx context.Context, service *core.Service, deployment *apps.Deployment, host runtime.ApprovedHostname, expect runtime.ExpectedService) (bool, error) {
-	if e.config.Probe == nil || deployment.Annotations[revisionKey] != expect.Revision.String() {
-		return false, nil
-	}
-	ready, err := e.endpointsReady(ctx, service, deployment)
-	if err != nil || !ready {
-		return false, err
-	}
-	result, err := e.config.Probe.ProbePublic(ctx, host, expect)
-	if err != nil || !result.Reachable || !result.TLSValid || result.StatusCode < 200 || result.StatusCode >= 500 {
-		// In-flight Gateway reconciliation can temporarily fail the network probe.
-		return false, nil
-	}
-	return e.endpointsReady(ctx, service, deployment)
+type servingTarget struct {
+	Name       string    `json:"name"`
+	UID        types.UID `json:"uid"`
+	Generation int64     `json:"generation"`
+	Replicas   int32     `json:"replicas"`
 }
 
-func (e *Executor) endpointsReady(ctx context.Context, service *core.Service, deployment *apps.Deployment) (bool, error) {
-	current, err := e.kube.CoreV1().Services(service.Namespace).Get(ctx, service.Name, meta.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return false, nil
-	}
-	if err != nil {
+func deploymentTarget(deployment *apps.Deployment, replicas int32) servingTarget {
+	return servingTarget{Name: deployment.Name, UID: deployment.UID, Generation: deployment.Generation, Replicas: replicas}
+}
+
+func (target servingTarget) valid() bool {
+	return target.Name != "" && target.UID != "" && target.Generation > 0 && target.Replicas > 0
+}
+
+func (e *Executor) serving(ctx context.Context, service *core.Service, target servingTarget, host runtime.ApprovedHostname, expect runtime.ExpectedService) (bool, error) {
+	before, err := e.servingPods(ctx, service, target, expect.Revision)
+	if err != nil || len(before) == 0 {
 		return false, err
 	}
-	if current.UID == "" || current.UID != service.UID || current.ResourceVersion != service.ResourceVersion ||
-		!maps.Equal(current.Spec.Selector, service.Spec.Selector) || len(service.Spec.Selector) == 0 ||
-		!labels.SelectorFromSet(service.Spec.Selector).Matches(labels.Set(deployment.Spec.Template.Labels)) ||
-		deployment.UID == "" || deployment.Spec.Replicas == nil || *deployment.Spec.Replicas <= 0 {
-		return false, nil
+	if host != "" {
+		if e.config.Probe == nil {
+			return false, nil
+		}
+		result, err := e.config.Probe.ProbePublic(ctx, host, expect)
+		if err != nil || !result.Reachable || !result.TLSValid || result.StatusCode < 200 || result.StatusCode >= 500 {
+			return false, nil
+		}
 	}
-	pods, err := e.readyDeploymentPods(ctx, deployment)
-	if err != nil || len(pods) != int(*deployment.Spec.Replicas) {
+	after, err := e.servingPods(ctx, service, target, expect.Revision)
+	if err != nil || len(before) != len(after) {
 		return false, err
 	}
-	slicesForService, err := e.kube.DiscoveryV1().EndpointSlices(service.Namespace).List(ctx, meta.ListOptions{
+	for uid := range before {
+		if after[uid] == nil {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (e *Executor) servingPods(ctx context.Context, service *core.Service, target servingTarget, revision runtime.ID) (map[types.UID]*core.Pod, error) {
+	if !target.valid() || service.UID == "" || len(service.Spec.Selector) == 0 || len(service.Spec.Ports) == 0 {
+		return nil, nil
+	}
+	pods, err := e.readyDeploymentPods(ctx, service.Namespace, target)
+	if err != nil || len(pods) < int(target.Replicas) {
+		return nil, err
+	}
+	parts, err := e.kube.DiscoveryV1().EndpointSlices(service.Namespace).List(ctx, meta.ListOptions{
 		LabelSelector: labels.SelectorFromSet(labels.Set{discovery.LabelServiceName: service.Name}).String(),
 	})
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return matchingReadyEndpoints(service, slicesForService.Items, pods)
+	deployment, err := e.kube.AppsV1().Deployments(service.Namespace).Get(ctx, target.Name, meta.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if deployment.UID != target.UID || deployment.Generation != target.Generation || deployment.DeletionTimestamp != nil ||
+		deployment.Annotations[revisionKey] != revision.String() || !deploymentReady(deployment) ||
+		!labels.SelectorFromSet(service.Spec.Selector).Matches(labels.Set(deployment.Spec.Template.Labels)) {
+		return nil, nil
+	}
+	if ready, err := matchingReadyEndpoints(service, portsForDeployment(deployment), parts.Items, pods); err != nil || !ready {
+		return nil, err
+	}
+	current, err := e.kube.CoreV1().Services(service.Namespace).Get(ctx, service.Name, meta.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil || current.UID != service.UID || current.ResourceVersion != service.ResourceVersion ||
+		!maps.Equal(current.Spec.Selector, service.Spec.Selector) || !apiequality.Semantic.DeepEqual(current.Spec.Ports, service.Spec.Ports) {
+		return nil, err
+	}
+	return pods, nil
 }
 
-func (e *Executor) readyDeploymentPods(ctx context.Context, deployment *apps.Deployment) (map[types.UID]*core.Pod, error) {
-	namespace := deployment.Namespace
+func (e *Executor) readyDeploymentPods(ctx context.Context, namespace string, target servingTarget) (map[types.UID]*core.Pod, error) {
 	sets, err := e.kube.AppsV1().ReplicaSets(namespace).List(ctx, meta.ListOptions{})
 	if err != nil {
 		return nil, err
 	}
 	controllers := make(map[types.UID]string)
 	for _, set := range sets.Items {
-		if set.DeletionTimestamp == nil && controlledBy(&set, apps.SchemeGroupVersion.String(), "Deployment", deployment.Name, deployment.UID) {
+		if set.DeletionTimestamp == nil && controlledBy(&set, apps.SchemeGroupVersion.String(), "Deployment", target.Name, target.UID) {
 			controllers[set.UID] = set.Name
 		}
 	}
@@ -100,24 +140,61 @@ func readyPod(pod *core.Pod) bool {
 	})
 }
 
-func matchingReadyEndpoints(service *core.Service, slices []discovery.EndpointSlice, pods map[types.UID]*core.Pod) (bool, error) {
+func matchingReadyEndpoints(service *core.Service, deploymentPorts []core.ServicePort, parts []discovery.EndpointSlice, pods map[types.UID]*core.Pod) (bool, error) {
 	observed := make(map[types.UID]bool)
-	for _, slice := range slices {
-		if slice.Labels[discovery.LabelManagedBy] != endpointsController ||
-			!controlledBy(&slice, "v1", "Service", service.Name, service.UID) {
+	for _, part := range parts {
+		if part.Labels[discovery.LabelServiceName] != service.Name || part.Labels[discovery.LabelManagedBy] != endpointsController ||
+			!controlledBy(&part, "v1", "Service", service.Name, service.UID) {
 			return false, ErrForeignResource
 		}
-		for _, endpoint := range slice.Endpoints {
+		hasReady := false
+		for _, endpoint := range part.Endpoints {
 			if endpoint.Conditions.Ready == nil || !*endpoint.Conditions.Ready {
 				continue
 			}
 			if !matchesEndpointPod(service.Namespace, endpoint, pods) {
 				return false, nil
 			}
+			hasReady = true
 			observed[endpoint.TargetRef.UID] = true
 		}
+		if hasReady && !sliceServesPorts(part.Ports, service.Spec.Ports, deploymentPorts) {
+			return false, nil
+		}
 	}
-	return len(observed) == len(pods), nil
+	return len(observed) > 0 && len(observed) == len(pods), nil
+}
+
+func sliceServesPorts(actual []discovery.EndpointPort, expected, deploymentPorts []core.ServicePort) bool {
+	return len(actual) == len(expected) && !slices.ContainsFunc(expected, func(port core.ServicePort) bool {
+		return !slices.ContainsFunc(actual, func(endpoint discovery.EndpointPort) bool {
+			return endpoint.Name != nil && *endpoint.Name == port.Name && endpoint.Port != nil &&
+				*endpoint.Port == endpointTargetPort(port, deploymentPorts) && *endpoint.Port > 0
+		})
+	})
+}
+
+func endpointTargetPort(port core.ServicePort, deploymentPorts []core.ServicePort) int32 {
+	if port.TargetPort.Type != intstr.String {
+		if port.TargetPort.IntVal == 0 {
+			return port.Port
+		}
+		return port.TargetPort.IntVal
+	}
+	for _, candidate := range deploymentPorts {
+		if candidate.Name == port.TargetPort.StrVal {
+			return candidate.Port
+		}
+	}
+	return 0
+}
+
+func retryServing(ready bool, err error) (bool, error) {
+	// Old ownership evidence can outlive the selector update.
+	if errors.Is(err, ErrForeignResource) {
+		return false, nil
+	}
+	return ready, err
 }
 
 func matchesEndpointPod(namespace string, endpoint discovery.Endpoint, pods map[types.UID]*core.Pod) bool {

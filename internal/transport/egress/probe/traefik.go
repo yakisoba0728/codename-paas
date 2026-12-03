@@ -56,3 +56,20 @@ func TraefikRevision(data io.Reader, host string) (string, error) {
 	}
 	return match, nil
 }
+
+// TraefikRoute observes reachability within a stable File provider revision.
+func TraefikRoute(read func() (string, error), request func() (int, error)) (int, string, error) {
+	before, err := read()
+	if err != nil {
+		return 0, "", err
+	}
+	status, err := request()
+	if err != nil {
+		return 0, "", err
+	}
+	after, err := read()
+	if before != after {
+		return status, "", err
+	}
+	return status, after, err
+}

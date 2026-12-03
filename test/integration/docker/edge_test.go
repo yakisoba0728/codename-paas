@@ -29,7 +29,6 @@ import (
 	"github.com/codename-dev/codename/internal/workcodec"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
-	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 )
 
@@ -66,10 +65,10 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 		})
 	}
 
-	root, edgeIP, management := startFixtureEdge(t, ctx, host, edgeName, uplink.ID)
-	replicas, backends := configureFixtureUplinks(t, ctx, host, &nodes, labs, edgeIP, edgeName, uplink.ID, digest)
+	root, edgeIP := startFixtureEdge(t, ctx, host, edgeName, uplink.ID)
+	replicas, backends, allowed := configureFixtureUplinks(t, ctx, host, &nodes, labs, edgeIP, edgeName, uplink.ID, digest)
 	intent.Backends = backends
-	request := fixtureRouteProbe(t, net.JoinHostPort(edgeIP.String(), "8000"), management)
+	request := fixtureRouteProbe(t, host, edgeName, net.JoinHostPort(edgeIP.String(), "8000"))
 	target := nodes[0].target
 	publicUnavailable := false
 	public := func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
@@ -81,42 +80,44 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 	}
 	renderer := must(traefik.New(ctx, root, request, traefik.Options{EntryPoint: "web", Target: target, Installation: installationID, PublicProbe: public}))
 	t.Cleanup(func() { check(t, renderer.Close()) })
-	signed := signedEdgeRoute(t, ctx, target, intent)
+	signed := signedEdgeRoute(t, ctx, target, intent, allowed)
 	if receipt := must(renderer.ApplySigned(ctx, signed)); receipt.PublicReadyAt.IsZero() {
 		t.Fatal("signed route has no matching revision evidence")
 	}
-	assertUnapprovedUplinkPeer(t, ctx, host, uplink.ID, edgeName, backends[0])
+	assertUnapprovedUplinkPeer(t, ctx, host, uplink.ID, edgeName, edgeIP, backends[0])
 	publicUnavailable = true
 	if receipt := must(renderer.ApplySigned(ctx, signed)); !receipt.PublicReadyAt.IsZero() {
 		t.Fatal("failed public reachability marked ready")
 	}
 	publicUnavailable = false
+	intent = testRelayReallocation(t, nodes[0], replicas[0], renderer, intent, allowed)
 	path := filepath.Join(root, "dynamic", "route-"+intent.Resource.ID.String()+".yml")
 	second := net.JoinHostPort(intent.Backends[1].Host, strconv.Itoa(int(intent.Backends[1].Port)))
 	waitEdgeMembership(t, ctx, path, second, true, 15*time.Second)
 
 	exerciseUplinkOutages(t, ctx, host, nodes, labs, replicas, request, intent.Hostname, path, second)
-	intent = testControlPlaneRelocation(t, ctx, nodes, replicas, renderer, intent, path)
-	testRestartThroughUplink(t, nodes[0], replicas[0], renderer, request, intent, path)
+	intent = testControlPlaneRelocation(t, ctx, host, labs[1].Name, nodes, replicas, renderer, intent, path, allowed)
+	testRestartThroughUplink(t, nodes[0], replicas[0], renderer, request, intent, path, allowed)
+	t.Run("stateful production readiness", func(t *testing.T) {
+		testStatefulProductionReadiness(t, nodes[0], digest)
+	})
 }
 
-func startFixtureEdge(t *testing.T, ctx context.Context, host *client.Client, edgeName, networkID string) (string, netip.Addr, netip.AddrPort) {
+func startFixtureEdge(t *testing.T, ctx context.Context, host *client.Client, edgeName, networkID string) (string, netip.Addr) {
 	t.Helper()
 	if _, err := host.ImageInspect(ctx, edgeImage); err != nil {
 		check(t, must(host.ImagePull(ctx, edgeImage, client.ImagePullOptions{})).Wait(ctx))
 	}
 	root := filepath.Join(t.TempDir(), "routes")
 	check(t, os.MkdirAll(filepath.Join(root, "dynamic"), 0o755))
-	port, _ := network.PortFrom(8080, network.TCP)
 	edge := must(host.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: edgeName, Image: edgeImage,
-		Config: &container.Config{ExposedPorts: network.PortSet{port: {}}, Cmd: []string{
-			"--api.insecure=true", "--entrypoints.traefik.address=:8080", "--entrypoints.web.address=:8000", "--providers.file.directory=/dynamic", "--providers.file.watch=true",
+		Config: &container.Config{Cmd: []string{
+			"--api.insecure=true", "--entrypoints.traefik.address=127.0.0.1:8080", "--entrypoints.web.address=:8000", "--providers.file.directory=/dynamic", "--providers.file.watch=true",
 		}},
 		HostConfig: &container.HostConfig{
-			NetworkMode:  "bridge",
-			PortBindings: network.PortMap{port: {{HostIP: netip.MustParseAddr("127.0.0.1")}}},
-			Mounts:       []mount.Mount{{Type: mount.TypeBind, Source: filepath.Join(root, "dynamic"), Target: "/dynamic", ReadOnly: true}},
+			NetworkMode: "bridge",
+			Mounts:      []mount.Mount{{Type: mount.TypeBind, Source: filepath.Join(root, "dynamic"), Target: "/dynamic", ReadOnly: true}},
 		},
 	}))
 	t.Cleanup(func() {
@@ -128,15 +129,10 @@ func startFixtureEdge(t *testing.T, ctx context.Context, host *client.Client, ed
 	must(host.NetworkConnect(ctx, networkID, client.NetworkConnectOptions{Container: edge.ID}))
 	must(host.ContainerStart(ctx, edge.ID, client.ContainerStartOptions{}))
 	item := must(host.ContainerInspect(ctx, edge.ID, client.ContainerInspectOptions{}))
-	bindings := item.Container.NetworkSettings.Ports[port]
-	if len(bindings) != 1 || !bindings[0].HostIP.IsLoopback() {
-		t.Fatalf("fixture Traefik status port is not loopback: %v", bindings)
-	}
-	management := bindings[0]
-	return root, item.Container.NetworkSettings.Networks[edgeName].IPAddress, must(netip.ParseAddrPort(net.JoinHostPort(management.HostIP.String(), management.HostPort)))
+	return root, item.Container.NetworkSettings.Networks[edgeName].IPAddress
 }
 
-func configureFixtureUplinks(t *testing.T, ctx context.Context, host *client.Client, nodes *[3]node, labs []testkit.DinDNode, edgeIP netip.Addr, edgeName, networkID string, digest work.Digest) ([2]runtime.ResolvedPlacement, []runtime.ApprovedEndpoint) {
+func configureFixtureUplinks(t *testing.T, ctx context.Context, host *client.Client, nodes *[3]node, labs []testkit.DinDNode, edgeIP netip.Addr, edgeName, networkID string, digest work.Digest) ([2]runtime.ResolvedPlacement, []runtime.ApprovedEndpoint, []runtime.EdgePeerRange) {
 	t.Helper()
 	netConfig := must(host.NetworkInspect(ctx, networkID, client.NetworkInspectOptions{})).Network.IPAM.Config
 	if len(netConfig) == 0 || !netConfig[0].Gateway.IsValid() {
@@ -145,15 +141,16 @@ func configureFixtureUplinks(t *testing.T, ctx context.Context, host *client.Cli
 	peers := []netip.Addr{edgeIP, netConfig[0].Gateway}
 	var replicas [2]runtime.ResolvedPlacement
 	var backends []runtime.ApprovedEndpoint
+	var allowed []runtime.EdgePeerRange
 	executable := os.Getenv("CN_TEST_UPLINK_AGENT")
 	if !filepath.IsAbs(executable) {
 		t.Fatal("CN_TEST_UPLINK_AGENT must name the compiled workload agent")
 	}
 	for i := range nodes {
 		private := must(host.ContainerInspect(ctx, labs[i].Name, client.ContainerInspectOptions{})).Container.NetworkSettings.Networks[edgeName].IPAddress
+		allowed = append(allowed, runtime.EdgePeerRange{Address: private, First: 32768, Last: 65535})
 		nodes[i].executor = must(dockerexec.New(nodes[i].engine, installationID, nodes[i].target, dockerexec.Options{
-			Uplink:    &dockerexec.UplinkOptions{Address: private, Peers: peers, Image: fixtureRepo + "@sha256:" + digest.String(), Executable: executable},
-			Readiness: fixtureWorkloadReadiness(nodes[i].engine),
+			Uplink: &dockerexec.UplinkOptions{Address: private, Peers: peers, Image: fixtureRepo + "@sha256:" + digest.String(), Executable: executable},
 		}))
 		if i >= len(replicas) {
 			continue
@@ -169,38 +166,63 @@ func configureFixtureUplinks(t *testing.T, ctx context.Context, host *client.Cli
 		if !replica.Uplink.IsValid() || replica.Uplink.Addr() != private {
 			t.Fatalf("missing provisioned private uplink: %+v", replica)
 		}
+		waitProductionReady(t, ctx, nodes[i], input)
 		backends = append(backends, runtime.ApprovedEndpoint{Host: private.String(), Port: replica.Uplink.Port()})
 	}
-	return replicas, backends
+	return replicas, backends, allowed
 }
 
-func fixtureRouteProbe(t *testing.T, address string, management netip.AddrPort) traefik.Probe {
+func waitProductionReady(t *testing.T, ctx context.Context, n node, input runtime.ResolvedPlacement) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	for {
+		if state, err := n.executor.Observe(ctx, n.target, input.Resource); err == nil && state.Ready {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("production readiness was not observed for %v", input.Resource)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func fixtureRouteProbe(t *testing.T, engine *client.Client, edge, address string) traefik.Probe {
 	t.Helper()
 	transport := &http.Transport{DisableKeepAlives: true}
 	client := &http.Client{Transport: transport, Timeout: time.Second}
 	return func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/", nil)
-		if err != nil {
-			return traefik.ProbeResponse{}, err
-		}
-		req.Host = string(host)
-		response, err := client.Do(req)
-		if err != nil {
-			return traefik.ProbeResponse{}, err
-		}
-		body, readErr := io.ReadAll(io.LimitReader(response.Body, 1024))
-		closeErr := response.Body.Close()
-		if response.StatusCode == 200 && string(body) != fixtureBody {
-			return traefik.ProbeResponse{}, fmt.Errorf("unexpected backend body %q", body)
-		}
-		if readErr != nil || closeErr != nil {
-			return traefik.ProbeResponse{}, fmt.Errorf("incomplete reply: %w", errors.Join(readErr, closeErr))
-		}
-		if response.Header.Get("X-Codename-Route-Revision") != "" {
-			return traefik.ProbeResponse{}, errors.New("public route injected a revision header")
-		}
-		revision, err := probe.LocalTraefikRevision(ctx, management, string(host))
-		return traefik.ProbeResponse{StatusCode: response.StatusCode, Revision: revision}, err
+		status, revision, err := probe.TraefikRoute(func() (string, error) {
+			state, err := testkit.DockerExecOutput(ctx, engine, edge, "wget", "-qO-", "http://127.0.0.1:8080/api/http/routers")
+			if err != nil {
+				return "", err
+			}
+			return probe.TraefikRevision(bytes.NewReader(state), string(host))
+		}, func() (int, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/", nil)
+			if err != nil {
+				return 0, err
+			}
+			req.Host = string(host)
+			response, err := client.Do(req)
+			if err != nil {
+				return 0, err
+			}
+			body, readErr := io.ReadAll(io.LimitReader(response.Body, 1024))
+			closeErr := response.Body.Close()
+			if response.StatusCode == 200 && string(body) != fixtureBody {
+				return 0, fmt.Errorf("unexpected backend body %q", body)
+			}
+			if readErr != nil || closeErr != nil {
+				return 0, fmt.Errorf("incomplete reply: %w", errors.Join(readErr, closeErr))
+			}
+			if response.Header.Get("X-Codename-Route-Revision") != "" {
+				return 0, errors.New("public route injected a revision header")
+			}
+			return response.StatusCode, nil
+		})
+		return traefik.ProbeResponse{StatusCode: status, Revision: revision}, err
 	}
 }
 
@@ -237,7 +259,30 @@ func exerciseUplinkOutages(t *testing.T, ctx context.Context, host *client.Clien
 	waitEdgeMembership(t, ctx, path, second, true, 30*time.Second)
 }
 
-func testRestartThroughUplink(t *testing.T, n node, old runtime.ResolvedPlacement, renderer *traefik.Renderer, request traefik.Probe, intent runtime.RouteIntent, path string) {
+func testRelayReallocation(t *testing.T, n node, placement runtime.ResolvedPlacement, renderer *traefik.Renderer, intent runtime.RouteIntent, allowed []runtime.EdgePeerRange) runtime.RouteIntent {
+	t.Helper()
+	t.Run("relay restart with unchanged peer policy", func(t *testing.T) {
+		before := onlyReplica(t, n, placement, true)
+		relay := must(n.engine.ContainerInspect(n.ctx, name(placement)+"-uplink", client.ContainerInspectOptions{})).Container
+		must(n.engine.ContainerStop(n.ctx, relay.ID, client.ContainerStopOptions{Timeout: new(0)}))
+		must(n.engine.ContainerStart(n.ctx, relay.ID, client.ContainerStartOptions{}))
+		after := onlyReplica(t, n, placement, true)
+		if !after.Uplink.IsValid() || before.Uplink == after.Uplink {
+			t.Fatalf("fixture did not change the allocated port: %s -> %s", before.Uplink, after.Uplink)
+		}
+		intent.Resource.Generation++
+		intent.Resource.Fence++
+		intent.Backends[0] = runtime.ApprovedEndpoint{Host: after.Uplink.Addr().String(), Port: after.Uplink.Port()}
+		receipt := must(renderer.ApplySigned(n.ctx, signedEdgeRoute(t, n.ctx, n.target, intent, allowed)))
+		if receipt.PublicReadyAt.IsZero() {
+			t.Fatal("the restarted relay route failed with the original peer policy")
+		}
+		t.Logf("같은 피어 정책으로 업링크 포트 %d -> %d 경로 승인", before.Uplink.Port(), after.Uplink.Port())
+	})
+	return intent
+}
+
+func testRestartThroughUplink(t *testing.T, n node, old runtime.ResolvedPlacement, renderer *traefik.Renderer, request traefik.Probe, intent runtime.RouteIntent, path string, allowed []runtime.EdgePeerRange) {
 	t.Helper()
 	t.Run("CT-LC-06 probe through restart", func(t *testing.T) {
 		ctx := requireContinuousProbes(t, n.ctx, request, intent.Hostname)
@@ -257,7 +302,7 @@ func testRestartThroughUplink(t *testing.T, n node, old runtime.ResolvedPlacemen
 		updated.Resource.Fence++
 		updated.Backends = append([]runtime.ApprovedEndpoint(nil), intent.Backends...)
 		updated.Backends[0] = runtime.ApprovedEndpoint{Host: candidate.Addr().String(), Port: candidate.Port()}
-		must(renderer.ApplySigned(ctx, signedEdgeRoute(t, ctx, n.target, updated)))
+		must(renderer.ApplySigned(ctx, signedEdgeRoute(t, ctx, n.target, updated, allowed)))
 		waitEdgeMembership(t, ctx, path, candidate.String(), true, 15*time.Second)
 		old.Resource = next.Resource
 		retire := *old.Docker
@@ -349,7 +394,7 @@ func waitEdgeMembership(t *testing.T, ctx context.Context, path, endpoint string
 	}
 }
 
-func assertUnapprovedUplinkPeer(t *testing.T, ctx context.Context, host *client.Client, networkID, prefix string, endpoint runtime.ApprovedEndpoint) {
+func assertUnapprovedUplinkPeer(t *testing.T, ctx context.Context, host *client.Client, networkID, prefix string, edgeIP netip.Addr, endpoint runtime.ApprovedEndpoint) {
 	t.Helper()
 	peer := must(host.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: prefix + "-unapproved", Image: testkit.OCIImage,
@@ -368,15 +413,19 @@ func assertUnapprovedUplinkPeer(t *testing.T, ctx context.Context, host *client.
 	if code == 0 || bytes.Contains([]byte(body), []byte(fixtureBody)) {
 		t.Fatalf("unapproved peer reached the workload uplink: exit=%d body=%q", code, body)
 	}
+	if _, err := testkit.DockerExecOutput(ctx, host, peer.ID, "wget", "-T", "2", "-qO-",
+		"http://"+net.JoinHostPort(edgeIP.String(), "8080")+"/api/http/routers"); err == nil {
+		t.Fatal("data-network peer reached Traefik's local management API")
+	}
 	t.Log("allowlisted Traefik reached the workload; another peer on the same private network was denied")
 }
 
-func signedEdgeRoute(t *testing.T, ctx context.Context, target runtime.TargetRef, intent runtime.RouteIntent) runtime.VerifiedEnvelope {
+func signedEdgeRoute(t *testing.T, ctx context.Context, target runtime.TargetRef, intent runtime.RouteIntent, allowed []runtime.EdgePeerRange) runtime.VerifiedEnvelope {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(nil)
 	check(t, err)
 	binder := nodeexec.EdgeRouteBinder{
-		Target: target, Installation: installationID,
+		Target: target, Installation: installationID, PeerRanges: allowed,
 		Verify: func(_ context.Context, keyID string, message, signature []byte) error {
 			if keyID != "fixture" || !ed25519.Verify(public, message, signature) {
 				return workcodec.ErrWorkDenied
@@ -386,7 +435,6 @@ func signedEdgeRoute(t *testing.T, ctx context.Context, target runtime.TargetRef
 	}
 	route := &agentv1.ApplyRoute{RouteId: intent.Resource.ID.String(), Host: string(intent.Hostname), Profile: workcodec.EdgeProfile}
 	for i, endpoint := range intent.Backends {
-		binder.Peers = append(binder.Peers, netip.AddrPortFrom(must(netip.ParseAddr(endpoint.Host)), endpoint.Port))
 		route.Backends = append(route.Backends, &agentv1.BackendEndpoint{
 			Uid: (work.ID{byte(i + 1)}).String(), PrivateAddress: endpoint.Host, Port: uint32(endpoint.Port),
 		})
@@ -407,7 +455,7 @@ func signedEdgeRoute(t *testing.T, ctx context.Context, target runtime.TargetRef
 	wire.Signature = ed25519.Sign(private, must(workcodec.SigningInput(wire)))
 
 	denied := binder
-	denied.Peers = denied.Peers[:1]
+	denied.PeerRanges = denied.PeerRanges[:1]
 	if _, err := denied.Bind(ctx, wire); !errors.Is(err, workcodec.ErrWorkDenied) {
 		t.Fatal("approved signature bypassed the peer allowlist")
 	}

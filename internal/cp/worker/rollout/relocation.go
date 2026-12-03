@@ -20,7 +20,7 @@ type DockerRelocation struct {
 }
 
 // Execute checks the reviewed destination against current placement state. The
-// replacement is dispatched only after receipt of the previous replica's retirement.
+// reviewed loss of the source allows replacement to proceed while it is offline.
 func (move DockerRelocation) Execute(ctx context.Context, snapshot placement.Snapshot, dispatch DockerRelocationDispatch) (runtime.Receipt, error) {
 	current, err := placement.ResolveRelocation(move.Placement, snapshot, move.Move)
 	if err != nil {
@@ -36,10 +36,27 @@ func (move DockerRelocation) Execute(ctx context.Context, snapshot placement.Sna
 	if dispatch == nil {
 		return runtime.Receipt{}, errcode.RUN002
 	}
-	if _, err := dispatchRelocation(ctx, dispatch, current.Previous.Target, retire); err != nil {
-		return runtime.Receipt{}, err
+	if current.ConfirmedLostHost == (runtime.ID{}) {
+		if _, err := dispatchRelocation(ctx, dispatch, current.Previous.Target, retire); err != nil {
+			return runtime.Receipt{}, err
+		}
 	}
 	return dispatchRelocation(ctx, dispatch, current.Replacement.Target, ensure)
+}
+
+// RetireReturned fences a recovered source after the approved replacement has been observed.
+func (move DockerRelocation) RetireReturned(ctx context.Context, replacement runtime.Receipt, dispatch DockerRelocationDispatch) (runtime.Receipt, error) {
+	source := move.Approved.Previous
+	if move.Approved.ConfirmedLostHost == (runtime.ID{}) || move.Approved.ConfirmedLostHost != source.HostID ||
+		move.Move.ConfirmedLostHost != source.HostID || source.Target != move.Current.Target || dispatch == nil ||
+		replacement.Outcome != runtime.OutcomeObserved || replacement.Resource != move.Resource || replacement.ObservedAt.IsZero() {
+		return runtime.Receipt{}, errcode.WORK002
+	}
+	retire, _, err := move.actions(move.Approved)
+	if err != nil {
+		return runtime.Receipt{}, err
+	}
+	return dispatchRelocation(ctx, dispatch, source.Target, retire)
 }
 
 func (move DockerRelocation) actions(plan placement.RelocationPlan) (runtime.DockerAction, runtime.DockerAction, error) {

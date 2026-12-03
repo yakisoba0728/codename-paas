@@ -4,7 +4,6 @@ import (
 	"context"
 	"math"
 	"net/netip"
-	"slices"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/validate"
@@ -17,6 +16,7 @@ type EdgeRouteBinder struct {
 	Target       runtime.TargetRef
 	Installation work.ID
 	Peers        []netip.AddrPort
+	PeerRanges   []runtime.EdgePeerRange
 	Verify       func(context.Context, string, []byte, []byte) error
 }
 
@@ -53,7 +53,7 @@ func (b EdgeRouteBinder) route(wire *workcodec.SignedEnvelope) (runtime.EdgeRout
 		ip, err := netip.ParseAddr(endpoint.GetPrivateAddress())
 		port, valid := boundedUint16(endpoint.GetPort())
 		if err != nil || !validate.PrivateBackendIP(ip) || !valid || port == 0 ||
-			!slices.Contains(b.Peers, netip.AddrPortFrom(ip, port)) {
+			!runtime.EdgePeerAllowed(b.Peers, b.PeerRanges, netip.AddrPortFrom(ip, port)) {
 			return runtime.EdgeRoute{}, workcodec.ErrWorkDenied
 		}
 		backend := runtime.ApprovedEndpoint{Host: ip.String(), Port: port}
@@ -62,7 +62,7 @@ func (b EdgeRouteBinder) route(wire *workcodec.SignedEnvelope) (runtime.EdgeRout
 			successMin, validMin := boundedUint16(health.GetHttpSuccessMin())
 			successMax, validMax := boundedUint16(health.GetHttpSuccessMax())
 			if health.GetKind() != workcodec.HTTPProbe || !validPort || !validMin || !validMax ||
-				!allowedProbePort(b.Peers, ip, probePort) {
+				(probePort != 0 && !runtime.EdgePeerAllowed(b.Peers, b.PeerRanges, netip.AddrPortFrom(ip, probePort))) {
 				return runtime.EdgeRoute{}, workcodec.ErrWorkDenied
 			}
 			backend.Health = runtime.BackendHealth{
@@ -75,10 +75,6 @@ func (b EdgeRouteBinder) route(wire *workcodec.SignedEnvelope) (runtime.EdgeRout
 		intent.Backends = append(intent.Backends, backend)
 	}
 	return runtime.NewEdgeRoute(intent)
-}
-
-func allowedProbePort(peers []netip.AddrPort, ip netip.Addr, port uint16) bool {
-	return port == 0 || slices.Contains(peers, netip.AddrPortFrom(ip, port))
 }
 
 func boundedUint16(value uint32) (uint16, bool) {

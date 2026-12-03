@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"time"
 
@@ -27,9 +28,11 @@ const (
 )
 
 type previousService struct {
-	Selector map[string]string  `json:"selector"`
-	Ports    []core.ServicePort `json:"ports"`
-	Revision string             `json:"revision"`
+	Selector  map[string]string  `json:"selector"`
+	Ports     []core.ServicePort `json:"ports"`
+	Revision  string             `json:"revision"`
+	Candidate servingTarget      `json:"candidate"`
+	VerifyBy  time.Time          `json:"verify_by"`
 }
 
 // shiftRevision changes only the Service. An existing published route must
@@ -56,7 +59,7 @@ func (e *Executor) shiftRevision(ctx context.Context, stamp meta.ObjectMeta, act
 		if active.Annotations[selectionFromKey] != prior {
 			return ErrStaleResource
 		}
-		return nil
+		return e.verifySelectedRevision(ctx, active, stamp, action)
 	}
 	previous, err := e.previousService(ctx, active, action.Ref)
 	if pending {
@@ -69,7 +72,7 @@ func (e *Executor) shiftRevision(ctx context.Context, stamp meta.ObjectMeta, act
 		return ErrStaleResource
 	}
 	if !pending && previous.Revision == revision {
-		if _, err := e.waitCandidate(ctx, stamp, action.Ref, action.RevisionID); err != nil {
+		if err := e.verifySelectedRevision(ctx, active, stamp, action); err != nil {
 			return err
 		}
 		active.Annotations[selectionFromKey] = previous.Revision
@@ -80,7 +83,7 @@ func (e *Executor) shiftRevision(ctx context.Context, stamp meta.ObjectMeta, act
 		return err
 	}
 	route.Ref, route.RevisionID = action.Ref, action.RevisionID
-	return e.switchRevision(ctx, active, stamp, route)
+	return e.switchRevision(ctx, active, stamp, route, action.Replicas)
 }
 
 func (e *Executor) bindFirstRevision(ctx context.Context, stamp meta.ObjectMeta, action runtime.KubernetesRevisionSpec) error {
@@ -95,8 +98,44 @@ func (e *Executor) bindFirstRevision(ctx context.Context, stamp meta.ObjectMeta,
 	if len(ports) == 0 || !e.allowedCandidate(candidate, stamp, action.Ref.ID, action.RevisionID) {
 		return errcode.RUN002
 	}
-	_, err = e.kube.CoreV1().Services(e.config.Namespace).Create(ctx, service(stamp, candidate, ports), meta.CreateOptions{FieldManager: manager})
-	return err
+	target := deploymentTarget(candidate, action.Replicas)
+	if !target.valid() {
+		return errcode.RUN002
+	}
+	services := e.kube.CoreV1().Services(e.config.Namespace)
+	active, err := services.Create(ctx, service(stamp, candidate, ports), meta.CreateOptions{FieldManager: manager})
+	if err != nil {
+		return err
+	}
+	route := runtime.KubernetesRouteSpec{Ref: action.Ref, RevisionID: action.RevisionID}
+	if err := e.waitServing(ctx, active, route, target); err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.rolloutTimeout())
+		defer cancel()
+		remove := services.Delete(cleanup, active.Name, meta.DeleteOptions{Preconditions: &meta.Preconditions{
+			UID: &active.UID, ResourceVersion: &active.ResourceVersion,
+		}})
+		if remove != nil && !apierrors.IsNotFound(remove) {
+			return errcode.New(errcode.WORK002, errors.Join(err, remove))
+		}
+		return errcode.New(errcode.RUN002, err)
+	}
+	return nil
+}
+
+func (e *Executor) verifySelectedRevision(ctx context.Context, active *core.Service, stamp meta.ObjectMeta, action runtime.KubernetesRevisionSpec) error {
+	candidate, err := e.waitCandidate(ctx, stamp, action.Ref, action.RevisionID)
+	if err != nil {
+		return err
+	}
+	route, err := e.stableRoute(ctx, stamp, active.Spec.Ports)
+	if err != nil {
+		return err
+	}
+	route.Ref, route.RevisionID = action.Ref, action.RevisionID
+	if err := e.waitServing(ctx, active, route, deploymentTarget(candidate, action.Replicas)); err != nil {
+		return errcode.New(errcode.WORK002, err)
+	}
+	return nil
 }
 
 func (e *Executor) stableRoute(ctx context.Context, stamp meta.ObjectMeta, ports []core.ServicePort) (runtime.KubernetesRouteSpec, error) {
@@ -153,7 +192,7 @@ func (e *Executor) stableIngressBackend(ctx context.Context, stamp meta.ObjectMe
 	return runtime.ApprovedHostname(rule.Host), rule.HTTP.Paths[0].Backend.Service.Port.Number, nil
 }
 
-func (e *Executor) switchRevision(ctx context.Context, active *core.Service, stamp meta.ObjectMeta, action runtime.KubernetesRouteSpec) error {
+func (e *Executor) switchRevision(ctx context.Context, active *core.Service, stamp meta.ObjectMeta, action runtime.KubernetesRouteSpec, replicas int32) error {
 	revision := action.RevisionID.String()
 	if active.Annotations[failedSwitchKey] == revision && active.Annotations[switchKey] != "" {
 		return e.finishRollback(ctx, active, stamp, action)
@@ -167,12 +206,12 @@ func (e *Executor) switchRevision(ctx context.Context, active *core.Service, sta
 	if action.Hostname != "" && e.config.Probe == nil {
 		return errcode.RUN002
 	}
-	candidate, err := e.waitCandidate(ctx, stamp, action.Ref, action.RevisionID)
-	if err != nil {
-		return err
-	}
 	if active.Annotations[switchKey] == "" {
-		active, err = e.selectCandidate(ctx, active, candidate, action)
+		candidate, err := e.waitCandidate(ctx, stamp, action.Ref, action.RevisionID)
+		if err != nil {
+			return err
+		}
+		active, err = e.selectCandidate(ctx, active, candidate, action, replicas)
 		if err != nil {
 			return err
 		}
@@ -180,9 +219,17 @@ func (e *Executor) switchRevision(ctx context.Context, active *core.Service, sta
 	if active.Spec.Selector[revisionKey] != revision {
 		return errcode.WORK002
 	}
-	if err := e.waitServing(ctx, active, action, candidate); err != nil {
+	var previous previousService
+	if err := decodeAnnotation(active, switchKey, &previous); err != nil {
+		return errcode.New(errcode.WORK002, err)
+	}
+	verify, cancel := context.WithDeadline(ctx, previous.VerifyBy)
+	defer cancel()
+	if !previous.Candidate.valid() || previous.Candidate.Replicas != replicas ||
+		e.waitServing(verify, active, action, previous.Candidate) != nil || verify.Err() != nil {
 		return e.rollbackSwitch(active, stamp, action, ctx)
 	}
+
 	return e.commitSwitch(ctx, active)
 }
 
@@ -233,7 +280,7 @@ func (e *Executor) waitCandidate(ctx context.Context, stamp meta.ObjectMeta, ref
 	return candidate, nil
 }
 
-func (e *Executor) selectCandidate(ctx context.Context, active *core.Service, candidate *apps.Deployment, action runtime.KubernetesRouteSpec) (*core.Service, error) {
+func (e *Executor) selectCandidate(ctx context.Context, active *core.Service, candidate *apps.Deployment, action runtime.KubernetesRouteSpec, replicas int32) (*core.Service, error) {
 	next := active.DeepCopy()
 	stamp := e.metadata(action.Ref)
 	if !e.allowedCandidate(candidate, stamp, action.Ref.ID, action.RevisionID) {
@@ -265,6 +312,8 @@ func (e *Executor) selectCandidate(ctx context.Context, active *core.Service, ca
 			return nil, err
 		}
 	}
+	previous.Candidate = deploymentTarget(candidate, replicas)
+	previous.VerifyBy = time.Now().Add(e.rolloutTimeout()).UTC()
 	if err := encodeAnnotation(next, switchKey, previous); err != nil {
 		return nil, err
 	}
@@ -351,16 +400,16 @@ func (e *Executor) finishRollback(ctx context.Context, restored *core.Service, s
 		return errcode.New(errcode.WORK002, err)
 	}
 	deployment, err := e.revisionDeployment(ctx, stamp, prior)
-	if err != nil || deployment == nil || !deploymentReady(deployment) {
+	if err != nil || deployment == nil || deployment.Spec.Replicas == nil {
 		return errcode.New(errcode.WORK002, err)
 	}
 	restore := action
 	restore.RevisionID = prior
-	if err := e.waitServing(ctx, restored, restore, deployment); err != nil {
-		return errcode.New(errcode.WORK002, err)
+	if err := e.waitServing(ctx, restored, restore, deploymentTarget(deployment, *deployment.Spec.Replicas)); err != nil {
+		return errcode.New(errcode.WORK002, fmt.Errorf("verify restored Service: %w", err))
 	}
 	if err := e.deleteRevision(ctx, stamp, action.RevisionID); err != nil {
-		return errcode.New(errcode.WORK002, err)
+		return errcode.New(errcode.WORK002, fmt.Errorf("retire failed candidate: %w", err))
 	}
 	delete(restored.Annotations, switchKey)
 	if _, err := e.updateService(ctx, restored); err != nil {
@@ -388,23 +437,29 @@ func (e *Executor) updateService(ctx context.Context, service *core.Service) (*c
 	return e.kube.CoreV1().Services(e.config.Namespace).Update(ctx, service, meta.UpdateOptions{FieldManager: manager})
 }
 
-func (e *Executor) waitServing(ctx context.Context, service *core.Service, action runtime.KubernetesRouteSpec, deployment *apps.Deployment) error {
+func (e *Executor) waitServing(ctx context.Context, service *core.Service, action runtime.KubernetesRouteSpec, target servingTarget) error {
+	expected := runtime.ExpectedService{Resource: action.Ref, Revision: action.RevisionID, Path: "/"}
 	return e.waitRollout(ctx, func(ctx context.Context) (bool, error) {
-		if action.Hostname == "" {
-			return e.endpointsReady(ctx, service, deployment)
-		}
-		capability, gw, err := e.capabilities(ctx, e.config.Target, false)
-		if err != nil || len(capability.Diagnostics) != 0 || !capability.AllowsKubernetesHostname(action.Hostname) {
+		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		host, _, err := e.routeStatus(ctx, e.metadata(action.Ref), gw, service)
-		if err != nil || host != action.Hostname {
-			return false, err
+		if action.Hostname != "" {
+			routed, err := e.currentRoute(ctx, service, action)
+			if err != nil || !routed {
+				return false, err
+			}
 		}
-		return e.publicServing(ctx, service, deployment, host, runtime.ExpectedService{
-			Resource: action.Ref, Revision: action.RevisionID, Path: "/",
-		})
+		return retryServing(e.serving(ctx, service, target, action.Hostname, expected))
 	})
+}
+
+func (e *Executor) currentRoute(ctx context.Context, service *core.Service, action runtime.KubernetesRouteSpec) (bool, error) {
+	capability, gw, err := e.capabilities(ctx, e.config.Target, false)
+	if err != nil || len(capability.Diagnostics) != 0 || !capability.AllowsKubernetesHostname(action.Hostname) {
+		return false, err
+	}
+	host, _, err := e.routeStatus(ctx, e.metadata(action.Ref), gw, service)
+	return host == action.Hostname, err
 }
 
 func (e *Executor) rolloutTimeout() time.Duration {

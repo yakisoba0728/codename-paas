@@ -31,7 +31,7 @@ func KubernetesRevisionInput(action runtime.KubernetesRevision, namespace string
 	}
 	if spec.Readiness != (runtime.KubernetesReadiness{}) {
 		interval, timeout := spec.Readiness.IntervalSeconds, spec.Readiness.TimeoutSeconds
-		if interval < 1 || timeout < 1 {
+		if interval < 1 || interval > 300 || timeout < 1 || timeout > 60 {
 			return nil, errcode.REQ006
 		}
 		settings.Readiness = &agentv1.ProbeSpec{HttpPath: spec.Readiness.Path,

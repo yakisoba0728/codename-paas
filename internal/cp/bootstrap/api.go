@@ -354,6 +354,10 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		GitHubPrincipal: model.SubjectID(env.installation), SupplyIntake: env.supplyIntake,
 		WebhookStore: webhookStore, WebhookVerify: webhookVerify,
 	}
+	deps.ResolveCluster, err = configuredClusterResolver(os.Getenv("CODENAME_API_CLUSTER_REGISTRY_FILE"), env.installation, store)
+	if err != nil {
+		return err
+	}
 	releaseDeps.InspectPrivateRegistry = privateRegistry
 	releaseDeps.TailnetRedeemer, err = configuredTailnetClaims()
 	if err != nil {

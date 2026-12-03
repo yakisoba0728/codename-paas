@@ -9,7 +9,6 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports/runtime"
-	"github.com/codename-dev/codename/internal/transport/egress/probe"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
@@ -175,7 +174,7 @@ func (e *Executor) waitReady(ctx context.Context, input runtime.ResolvedPlacemen
 		if err != nil {
 			return err
 		}
-		if e.probeRevision(ctx, replica, input.Docker.Readiness) {
+		if e.probeRevision(ctx, item, replica, input.Docker.Readiness) {
 			return nil
 		}
 		select {
@@ -186,34 +185,14 @@ func (e *Executor) waitReady(ctx context.Context, input runtime.ResolvedPlacemen
 	}
 }
 
-func (e *Executor) probeRevision(ctx context.Context, replica runtime.DockerReplica, health runtime.BackendHealth) bool {
+func (e *Executor) probeRevision(ctx context.Context, item container.InspectResponse, replica runtime.DockerReplica, health runtime.BackendHealth) bool {
 	if e.readiness != nil {
 		return e.ready(ctx, replica)
 	}
-	address, err := netip.ParseAddr(replica.Address)
-	if err != nil {
-		return false
+	if e.uplink == nil {
+		return item.State.Health != nil && item.State.Health.Status == container.Healthy
 	}
-	if health.Port != 0 {
-		replica.Port = health.Port
-	}
-	if health.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, health.Timeout)
-		defer cancel()
-	}
-	endpoint := netip.AddrPortFrom(address, replica.Port)
-	if health.Kind == runtime.ProbeTCP {
-		return probe.PrivateTCP(ctx, endpoint) == nil
-	}
-	if health.Path == "" {
-		health.Path = "/"
-	}
-	if health.SuccessMin == 0 {
-		health.SuccessMin, health.SuccessMax = 200, 499
-	}
-	status, err := probe.PrivateHTTP(ctx, endpoint, health.Path)
-	return err == nil && status >= int(health.SuccessMin) && status <= int(health.SuccessMax)
+	return e.probeThroughUplink(ctx, item, replica, health)
 }
 
 func (e *Executor) restoreRevision(ctx context.Context, input runtime.ResolvedPlacement, candidate string, writers []string, verify bool) error {

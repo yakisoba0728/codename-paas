@@ -129,10 +129,7 @@ func testEndpointOwnershipFailures(t *testing.T, limited *rest.Config, admin, co
 		}
 		waitSelectorSwitch(t, selectedAt)
 		assertRestoredSelection(t, connector, config.Namespace, current)
-		receipt, err = executor.Apply(t.Context(), shift)
-		if !errors.Is(err, errcode.RUN002) || receipt.Outcome != runtime.OutcomeRejected {
-			t.Fatalf("removing foreign EndpointSlice did not recover the restored revision: %+v %v", receipt, err)
-		}
+		confirmRestoredShift(t, executor, shift, admin, current, config.Namespace)
 		waitForRollout(t, executor, current)
 	})
 }

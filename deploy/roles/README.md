@@ -190,3 +190,9 @@ worker의 `CODENAME_LOG_SOURCES_FILE`에는 같은 소스의 `organization`, `ag
 조직 관리자는 에이전트 조회에 표시되는 두 연결의 주소와 인증서 지문을 확인한다.
 유효 인증서 노드는 `releaseAgentQuarantine`에 확인한 `incidentId`와 이 요청에 결속한 사람 MFA 증명을 보낸다.
 만료 복귀 요청은 `approveEnrollment`에 해당 등록 항목의 `incidentId`를 함께 보내면 승인 거래에서 격리도 해제한다.
+
+### 런타임 피어와 클러스터 검증
+
+에지 구성의 `peers`는 고정 IP와 포트 쌍을 허용합니다. Docker가 포트를 할당하는 업링크에는 `peerRanges`에 피어의 사설 IP와 허용 포트 범위(`address`, `first`, `last`)를 지정합니다. 에지는 서명에 포함된 백엔드만 이 범위 안에서 사용합니다. 에지 에이전트와 같은 네트워크 네임스페이스의 Traefik에는 `--api.insecure=true --entrypoints.traefik.address=127.0.0.1:8080`을 적용하고 관리 포트는 게시하지 않습니다.
+
+API의 `CODENAME_API_CLUSTER_REGISTRY_FILE`은 권한 0600인 JSON 배열입니다. 등록마다 `Organization`, `Cluster`, `Target`, `Connector`, 제한된 서비스 계정의 `Account`, 승인된 `Routing`과 만료 시각을 담은 `Evidence`를 설정합니다. `Account`는 CA와 토큰의 파일 경로를 사용합니다. API는 요청 조직의 등록과 현재 커넥터 자격을 대조한 뒤 능력을 검사합니다. 등록한 클러스터의 검증 구성이 없거나 검사에 실패하면 `E-RUN-002`를 반환합니다.

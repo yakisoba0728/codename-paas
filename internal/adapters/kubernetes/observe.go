@@ -133,7 +133,7 @@ func (e *Executor) observeRoute(ctx context.Context, stamp meta.ObjectMeta, gw *
 	if e.config.Probe == nil {
 		return nil
 	}
-	ready, err := e.publicServing(ctx, backend, deployment, host, runtime.ExpectedService{Resource: observation.Resource, Revision: observation.RevisionID, Path: "/"})
+	ready, err := e.serving(ctx, backend, deploymentTarget(deployment, *deployment.Spec.Replicas), host, runtime.ExpectedService{Resource: observation.Resource, Revision: observation.RevisionID, Path: "/"})
 	observation.ObservedAt = time.Now().UTC()
 	if ready {
 		observation.Ready = true
