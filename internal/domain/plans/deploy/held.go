@@ -63,7 +63,7 @@ func CheckStep(ctx context.Context, tx ports.TenantTx, rows StepRows, fence port
 	default:
 		return false, errcode.PLAN003
 	}
-	current := rate(boundary.Current, publicRoutesChanged(boundary.Base, boundary.Desired))
+	current := Reassess(boundary.Current, boundary.Base, boundary.Desired)
 	if current.Risk == "" || current.EffectDigest == (work.Digest{}) {
 		return false, errcode.REQ006
 	}
@@ -79,6 +79,10 @@ func CheckStep(ctx context.Context, tx ports.TenantTx, rows StepRows, fence port
 		change.Detail = escalationDetail(boundary.Approved, current)
 	}
 	return false, tx.Operations().SetPhase(ctx, op.ID, fence, change)
+}
+
+func Reassess(step Step, base, desired Vector) RatedStep {
+	return rate(step, publicRoutesChanged(base, desired))
 }
 
 func stepHoldReason(boundary StepBoundary, current RatedStep) model.OperationReason {

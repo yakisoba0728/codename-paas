@@ -123,6 +123,14 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 			impact = "data"
 		}
 	}
+	if r.stagedHeld != nil {
+		var err error
+		diff, err = json.Marshal([]deploymentHold{*r.stagedHeld})
+		if err != nil {
+			return err
+		}
+		kindName = "Operation"
+	}
 	if r.rollbackBase != 0 && r.rollbackBase != plan.BaseGeneration {
 		return errcode.PLAN003
 	}

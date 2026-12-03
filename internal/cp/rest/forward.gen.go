@@ -9,34 +9,35 @@ import (
 )
 
 var exposedOperations = map[string]exposure{
-	"GetAccess":             {management, "getAccess"},
-	"StartLogin":            {management, "startLogin"},
-	"FinishLogin":           {management, "finishLogin"},
-	"Reauthenticate":        {management, "reauthenticate"},
-	"Logout":                {management, "logout"},
-	"GetSession":            {management, "getSession"},
-	"GetOperation":          {management, "getOperation"},
-	"StartStepUp":           {management, "startStepUp"},
-	"FinishStepUp":          {management, "finishStepUp"},
-	"CreateToken":           {management, "createToken"},
-	"RevokeToken":           {management, "revokeToken"},
-	"VerifyRoute":           {management, "verifyRoute"},
-	"VerifyProviderAccount": {management, "verifyProviderAccount"},
-	"ListRelease":           {management, "listRelease"},
-	"GetRelease":            {management, "getRelease"},
-	"ListRevision":          {management, "listRevision"},
-	"GetRevision":           {management, "getRevision"},
-	"PlanAppDeploy":         {management, "planAppDeploy"},
-	"PlanReleaseRollback":   {management, "planReleaseRollback"},
-	"GetChangePlan":         {management, "getChangePlan"},
-	"ApplyChangePlan":       {management, "applyChangePlan"},
-	"ListApproval":          {management, "listApproval"},
-	"GetApproval":           {management, "getApproval"},
-	"ApproveApproval":       {management, "approveApproval"},
-	"DenyApproval":          {management, "denyApproval"},
-	"GetOnboardingStatus":   {unix, "getOnboardingStatus"},
-	"BootstrapBegin":        {unix, "bootstrapBegin"},
-	"BootstrapComplete":     {unix, "bootstrapComplete"},
+	"GetAccess":                {management, "getAccess"},
+	"StartLogin":               {management, "startLogin"},
+	"FinishLogin":              {management, "finishLogin"},
+	"Reauthenticate":           {management, "reauthenticate"},
+	"Logout":                   {management, "logout"},
+	"GetSession":               {management, "getSession"},
+	"GetOperation":             {management, "getOperation"},
+	"StartStepUp":              {management, "startStepUp"},
+	"FinishStepUp":             {management, "finishStepUp"},
+	"CreateToken":              {management, "createToken"},
+	"RevokeToken":              {management, "revokeToken"},
+	"VerifyRoute":              {management, "verifyRoute"},
+	"VerifyProviderAccount":    {management, "verifyProviderAccount"},
+	"ListRelease":              {management, "listRelease"},
+	"GetRelease":               {management, "getRelease"},
+	"ListRevision":             {management, "listRevision"},
+	"GetRevision":              {management, "getRevision"},
+	"PlanAppDeploy":            {management, "planAppDeploy"},
+	"PlanReleaseRollback":      {management, "planReleaseRollback"},
+	"PlanResolveHeldOperation": {management, "planResolveHeldOperation"},
+	"GetChangePlan":            {management, "getChangePlan"},
+	"ApplyChangePlan":          {management, "applyChangePlan"},
+	"ListApproval":             {management, "listApproval"},
+	"GetApproval":              {management, "getApproval"},
+	"ApproveApproval":          {management, "approveApproval"},
+	"DenyApproval":             {management, "denyApproval"},
+	"GetOnboardingStatus":      {unix, "getOnboardingStatus"},
+	"BootstrapBegin":           {unix, "bootstrapBegin"},
+	"BootstrapComplete":        {unix, "bootstrapComplete"},
 }
 
 func (s *strictServer) GetAccess(ctx context.Context, request server.GetAccessRequestObject) (server.GetAccessResponseObject, error) {
@@ -95,6 +96,9 @@ func (s *strictServer) PlanAppDeploy(ctx context.Context, request server.PlanApp
 }
 func (s *strictServer) PlanReleaseRollback(ctx context.Context, request server.PlanReleaseRollbackRequestObject) (server.PlanReleaseRollbackResponseObject, error) {
 	return s.planReleaseRollback(ctx, request)
+}
+func (s *strictServer) PlanResolveHeldOperation(ctx context.Context, request server.PlanResolveHeldOperationRequestObject) (server.PlanResolveHeldOperationResponseObject, error) {
+	return s.planResolveHeldOperation(ctx, request)
 }
 func (s *strictServer) GetChangePlan(ctx context.Context, request server.GetChangePlanRequestObject) (server.GetChangePlanResponseObject, error) {
 	return s.getChangePlan(ctx, request)

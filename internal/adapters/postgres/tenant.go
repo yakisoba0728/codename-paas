@@ -43,6 +43,7 @@ type tenantTx struct {
 	pendingPlan      model.ChangePlan
 	planSubjectName  string
 	stagedReview     storedDeployment
+	stagedHeld       *deploymentHold
 	deploymentIntent deploymentIntent
 	rollbackBase     work.Generation
 }

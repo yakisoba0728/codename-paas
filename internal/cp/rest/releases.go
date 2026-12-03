@@ -66,3 +66,7 @@ func (s *strictServer) denyApproval(ctx context.Context, req server.DenyApproval
 	})
 	return server.DenyApproval200JSONResponse(decision), err
 }
+
+func (s *strictServer) planResolveHeldOperation(ctx context.Context, req server.PlanResolveHeldOperationRequestObject) (server.PlanResolveHeldOperationResponseObject, error) {
+	return s.deps.PlanOperations.PlanHeldResolution(ctx, Principal(ctx), req)
+}

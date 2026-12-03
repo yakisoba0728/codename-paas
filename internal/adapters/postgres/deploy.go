@@ -308,6 +308,11 @@ func (s *Store) ReleasePolicyGeneration(ctx context.Context, scope ports.TenantS
 
 func (s DeploymentStore) Evaluate(ctx context.Context, tx ports.TenantTx, action model.Action,
 	resource ports.ScopedResource, input json.RawMessage) (PlanEvaluation, error) {
+	if action == deploy.ResolveHeldAction {
+		op, err := tx.Operations().Get(ctx, model.OperationID(resource.Resource.ID))
+		resource.Resource.Generation = op.Generation
+		return PlanEvaluation{Resource: resource, SubjectName: work.ID(op.ID).String(), Risk: model.RiskSensitive}, err
+	}
 	if action != deploy.Action && action != RollbackAction {
 		return PlanEvaluation{}, errcode.AUTH002
 	}

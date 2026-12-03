@@ -18,6 +18,7 @@ management:
   - getRevision
   - planAppDeploy
   - planReleaseRollback
+  - planResolveHeldOperation
   - getChangePlan
   - applyChangePlan
   - listApproval

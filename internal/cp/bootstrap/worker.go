@@ -35,6 +35,7 @@ type WorkerDependencies struct {
 	ResolveProvider func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake) (providers.Effect, error)
 	GitHub          *supply.Webhooks
 	RegistryGC      *rollout.ImageGC
+	Deployments     DeploymentResolver
 }
 
 func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies) error {
@@ -77,6 +78,9 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	handle, err := providerDispatch(config, deps, store, deps.Dispatch(store, signer))
 	if err != nil {
 		return err
+	}
+	if deps.Deployments != nil {
+		handle = DeploymentDispatch(store, principal, signer, deps.Deployments, handle)
 	}
 	processor := operations.ReceiptProcessor{Inbox: store, Verifier: deps.Verifier}
 	loop := worker.Worker{

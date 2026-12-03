@@ -132,3 +132,19 @@ func scopedMetadata(scope model.ScopeRef, id work.ID, created time.Time, version
 		Generation: 1, CreatedAt: created, UpdatedAt: created, ResourceVersion: version,
 	}
 }
+
+func (s PlanOperations) PlanHeldResolution(ctx context.Context, actor ports.Principal,
+	req server.PlanResolveHeldOperationRequestObject) (server.PlanResolveHeldOperationResponseObject, error) {
+	id := model.OperationID(req.OperationId)
+	operation, err := s.Reader.ReleaseOperation(ctx, s.Installation, actor, id)
+	if err != nil {
+		return nil, err
+	}
+	body, err := s.PlanRelease(ctx, plans.CreateRequest{
+		Scope: operation.Scope, RequestID: ports.RequestIDFromContext(ctx), Action: "planResolveHeldOperation",
+		Target: work.ID(id), Input: req.Body, IdempotencyKey: req.Params.IdempotencyKey,
+	})
+	return server.PlanResolveHeldOperation201JSONResponse{PlanCreatedJSONResponse: server.PlanCreatedJSONResponse{
+		Body: body, Headers: server.PlanCreatedResponseHeaders{Location: new("/api/v1/change-plans/" + work.ID(body.Metadata.Uid).String())},
+	}}, err
+}

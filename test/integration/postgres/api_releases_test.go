@@ -33,11 +33,11 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 	scope, err := model.NewTenantScope(human.Subject(), work.ScopeEnvironment, ref)
 	require(t, err)
 	revision := seedReleaseProcess(t, ctx, admin, ref, app, session)
-	clock.now = time.Unix((f.step+10)*30, 0)
+	clock.now = time.Unix((f.step+12)*30, 0)
 	ai := f.issueScopedToken(t, ctx, backend, auth, scope, session, identity.TokenSpec{
 		Kind: identity.TokenAI, Scope: ref, Permissions: []string{"releases:write"}, Toolsets: []string{"deploy"},
 		Risk: model.RiskChange, IPs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
-	}, f.step+10)
+	}, f.step+12)
 	defer ai.Value.Destroy()
 	var aiToken string
 	require(t, ai.Value.Reveal(func(raw []byte) error { aiToken = string(raw); return nil }))
@@ -76,8 +76,8 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 	}
 	intent, err := plans.ApprovalIntent(ref, []plans.ApprovalItem{{ID: approval, PlanID: planID, Digest: digest}}, false)
 	require(t, err)
-	clock.now = time.Unix((f.step+11)*30, 0)
-	proof := f.proveIntent(t, ctx, auth, session, intent, f.step+11)
+	clock.now = time.Unix((f.step+13)*30, 0)
+	proof := f.proveIntent(t, ctx, auth, session, intent, f.step+13)
 	defer proof.Destroy()
 	approvalHeaders := map[string]string{"If-Match": plans.ETag(digest), "Idempotency-Key": rand.Text()}
 	require(t, proof.Reveal(func(raw []byte) error {
@@ -101,6 +101,7 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 	f.call(t, false, "GET", application+"/releases", humanToken, nil, 200, &server.ReleasePage{})
 	f.checkMixedProjection(t, admin, ref, app, revision, work.ID(first.Metadata.Uid), application, humanToken)
 	f.checkReleaseRollback(t, admin, ref, app, revision, application, humanToken)
+	f.checkPersistedHeldResolution(t, admin, ctx, backend, auth, scope, session, clock, app, revision, application, humanToken)
 	t.Log("HTTP process: deployment plan, If-Match, human approval, apply replay, mixed release history and placement rollback verified")
 }
 
