@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"flag"
 	"fmt"
 	"go/ast"
 	"go/format"
@@ -33,12 +34,14 @@ type operation struct {
 }
 
 func main() {
-	if err := generate(os.DirFS("../../..")); err != nil {
+	output := flag.String("output", "catalog.gen.go", "generated Go file")
+	flag.Parse()
+	if err := generate(os.DirFS("../../.."), *output); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func generate(repo fs.FS) error {
+func generate(repo fs.FS, output string) error {
 	operations, err := readOperations(repo)
 	if err != nil {
 		return err
@@ -74,7 +77,7 @@ func generate(repo fs.FS) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile("catalog.gen.go", formatted, 0o644)
+	return os.WriteFile(output, formatted, 0o644)
 }
 
 func readOperations(repo fs.FS) ([]operation, error) {

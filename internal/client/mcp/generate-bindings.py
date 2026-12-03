@@ -1,5 +1,6 @@
 """Generate typed dispatch from the REST client and the OpenAPI parity catalog."""
 
+import argparse
 import json
 from pathlib import Path
 import re
@@ -71,6 +72,9 @@ def binding(operation, signatures):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=Path(__file__).with_name("bindings.gen.go"))
+    args = parser.parse_args()
     signatures = dict(METHOD.findall(CLIENT.read_text()))
     operations = json.loads(CATALOG.read_text())
     source = HEADER + "".join(
@@ -79,7 +83,7 @@ def main():
         if operation["mcp"]["exposure"] == "tool"
     ) + "}\n"
     generated = subprocess.run(["gofmt"], input=source, text=True, capture_output=True, check=True)
-    Path(__file__).with_name("bindings.gen.go").write_text(generated.stdout)
+    args.output.write_text(generated.stdout)
 
 
 if __name__ == "__main__":
