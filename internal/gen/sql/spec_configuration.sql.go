@@ -33,6 +33,33 @@ func (q *Queries) GrantSpecPlacementGroup(ctx context.Context, arg GrantSpecPlac
 	return err
 }
 
+const readSpecPlacementGroupRuntime = `-- name: ReadSpecPlacementGroupRuntime :one
+SELECT g.runtime::text
+FROM placement_groups g
+JOIN placement_group_grants grant_scope ON grant_scope.org_id = g.org_id AND grant_scope.group_id = g.id
+WHERE g.org_id = $1 AND g.id = $2
+    AND grant_scope.project_id = $3 AND grant_scope.environment_id = $4
+`
+
+type ReadSpecPlacementGroupRuntimeParams struct {
+	OrgID         pgtype.UUID
+	GroupID       pgtype.UUID
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+}
+
+func (q *Queries) ReadSpecPlacementGroupRuntime(ctx context.Context, arg ReadSpecPlacementGroupRuntimeParams) (string, error) {
+	row := q.db.QueryRow(ctx, readSpecPlacementGroupRuntime,
+		arg.OrgID,
+		arg.GroupID,
+		arg.ProjectID,
+		arg.EnvironmentID,
+	)
+	var g_runtime string
+	err := row.Scan(&g_runtime)
+	return g_runtime, err
+}
+
 const setSpecApplication = `-- name: SetSpecApplication :execrows
 INSERT INTO applications (org_id,project_id,environment_id,id,name,spec,spec_digest)
 VALUES ($1,$2,$3,$4,$5::text::dns_label,

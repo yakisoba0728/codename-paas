@@ -28,7 +28,7 @@ type specPlacement struct {
 	Name, Service string
 	GroupRef      work.ID
 	Replicas      int32
-	Scheduling    struct{ ServerRef work.ID }
+	Scheduling    specScheduling
 }
 
 type specApplication struct {
@@ -263,13 +263,8 @@ func validateSpecApplication(ctx context.Context, tx *tenantTx, doc plans.Specif
 		return err
 	}
 	for _, placement := range app.Placements {
-		if err := validateSpecReference(ctx, tx, "PlacementGroup", placement.GroupRef); err != nil {
+		if err := tx.reviewSpecificationPlacement(ctx, placement); err != nil {
 			return err
-		}
-		if placement.Scheduling.ServerRef != (work.ID{}) {
-			if err := validateSpecReference(ctx, tx, "Server", placement.Scheduling.ServerRef); err != nil {
-				return err
-			}
 		}
 	}
 	return verifyApplicationStorage(ctx, tx, app)

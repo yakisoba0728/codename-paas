@@ -16,6 +16,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/releases"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
@@ -53,6 +54,9 @@ WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
 		f.callHeaders(t, false, "POST", application+"/releases/plan", humanToken, input,
 			map[string]string{"Idempotency-Key": rand.Text()}, 422, nil)
 	}
+	t.Run("KubernetesDeploymentPlanNodeLabels", func(t *testing.T) {
+		f.checkKubernetesDeploymentPlanLabels(t, admin, ref.OrganizationID, app, revision, application, humanToken)
+	})
 	f.checkRegisteredImagePlan(t, admin, ref, app, application, humanToken)
 	f.checkObservedGitPlan(t, admin, ref, app, revision, application, humanToken)
 	var plan server.ChangePlan
@@ -287,6 +291,57 @@ RETURNING placement_id::text`
 	}
 }
 
+func (f *apiFixture) checkKubernetesDeploymentPlanLabels(t *testing.T, admin *pgx.Conn, org, app, revision work.ID, application, bearer string) {
+	t.Helper()
+	var placement work.ID
+	require(t, admin.QueryRow(f.ctx, `SELECT id::text FROM codename.placements WHERE org_id=$1 AND application_id=$2 AND name='k3s'`,
+		org.String(), app.String()).Scan((*stringID)(&placement)))
+	_, err := admin.Exec(f.ctx, `UPDATE codename.kubernetes_node_inventory i
+		SET nodes=jsonb_set(nodes,'{0,Unschedulable}','true')
+		FROM codename.placement_group_targets m JOIN codename.placements p ON p.org_id=m.org_id AND p.group_id=m.group_id
+		WHERE (i.org_id,i.target_id)=(m.org_id,m.target_id) AND p.org_id=$1 AND p.id=$2`, org.String(), placement.String())
+	require(t, err)
+	defer func() {
+		_, err := admin.Exec(f.ctx, `UPDATE codename.kubernetes_node_inventory i
+			SET nodes=nodes #- '{0,Unschedulable}'
+			FROM codename.placement_group_targets m JOIN codename.placements p ON p.org_id=m.org_id AND p.group_id=m.group_id
+			WHERE (i.org_id,i.target_id)=(m.org_id,m.target_id) AND p.org_id=$1 AND p.id=$2`, org.String(), placement.String())
+		require(t, err)
+	}()
+	var original []byte
+	require(t, admin.QueryRow(f.ctx, `SELECT spec FROM codename.applications WHERE org_id=$1 AND id=$2`, org.String(), app.String()).Scan(&original))
+	defer func() {
+		_, err := admin.Exec(f.ctx, `UPDATE codename.applications SET spec=$3 WHERE org_id=$1 AND id=$2`, org.String(), app.String(), original)
+		require(t, err)
+	}()
+	for _, tc := range []struct {
+		name, labels string
+		code         errcode.Code
+	}{
+		{"no_matching_labels", `{"zone":"west"}`, errcode.RUN002},
+		{"unsupported_stored_operator", `{"zone":{"operator":"In","values":["east"]}}`, errcode.RUN001},
+		{"labels_match_cordoned_node", `{"zone":"east"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := admin.Exec(f.ctx, `UPDATE codename.applications SET spec=jsonb_build_object(
+				'placements',jsonb_build_array(jsonb_build_object('name','k3s','scheduling',jsonb_build_object('require',$3::jsonb))))
+				WHERE org_id=$1 AND id=$2`, org.String(), app.String(), tc.labels)
+			require(t, err)
+			input := map[string]any{"baseGeneration": 1, "revisionRef": revision, "placementRefs": []work.ID{placement}}
+			headers := map[string]string{"Idempotency-Key": rand.Text()}
+			if tc.code == "" {
+				f.callHeaders(t, false, "POST", application+"/releases/plan", bearer, input, headers, 201, &server.ChangePlan{})
+				return
+			}
+			var problem errcode.Problem
+			f.callHeaders(t, false, "POST", application+"/releases/plan", bearer, input, headers, 422, &problem)
+			if problem.Code != tc.code {
+				t.Fatalf("error code = %s, want %s", problem.Code, tc.code)
+			}
+		})
+	}
+}
+
 func seedReleaseProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, ref model.ScopeRef, app work.ID, session ports.HumanSession) work.ID {
 	t.Helper()
 	org, project, env, application := ref.OrganizationID.String(), ref.ProjectID.String(), ref.EnvironmentID.String(), app.String()
@@ -294,6 +349,7 @@ func seedReleaseProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, ref 
 	registry, artifact, service := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String()
 	host, target, group, placement := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String()
 	cluster, kTarget, kGroup, kPlacement := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String()
+	kAgent := newFixtureID(t).String()
 	actor := work.ID(session.Subject).String()
 	for _, item := range []struct {
 		query string
@@ -321,7 +377,11 @@ VALUES ($1,$2,$3,'{workload}',sha256('agent-fingerprint'),sha256('agent-public-k
 		{"INSERT INTO codename.clusters (org_id,id,name,distribution) VALUES ($1,$2,'rest-deploy-k','k3s')", []any{org, cluster}},
 		{"INSERT INTO codename.targets (org_id,id,runtime,cluster_id) VALUES ($1,$2,'kubernetes',$3)", []any{org, kTarget, cluster}},
 		{`INSERT INTO codename.agents (org_id,id,target_id,approved_roles,public_key_fingerprint,delivery_public_key,enrollment_generation,trust_generation,approved_at)
-VALUES ($1,$2,$3,'{workload}',sha256('k-agent-fingerprint'),sha256('k-agent-public-key'),1,1,now())`, []any{org, newFixtureID(t).String(), kTarget}},
+VALUES ($1,$2,$3,'{cluster-connector}',sha256('k-agent-fingerprint'),sha256('k-agent-public-key'),1,1,now())`, []any{org, kAgent, kTarget}},
+		{`INSERT INTO codename.agent_certificates(org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at)
+VALUES($1,$2,'k-cert'::bytea,1,1,'k-chain'::bytea,now()-interval '1 min',now()+interval '1 hour')`, []any{org, kAgent}},
+		{`INSERT INTO codename.kubernetes_node_inventory(org_id,target_id,agent_id,enrollment_generation,trust_generation,certificate_serial,generation,observed_at,nodes,signed_report)
+VALUES($1,$2,$3,1,1,'k-cert'::bytea,1,now(),'[{"Name":"k-node","Ready":true,"Labels":{"zone":"east"}}]','report'::bytea)`, []any{org, kTarget, kAgent}},
 		{"INSERT INTO codename.placement_groups (org_id,id,name,runtime) VALUES ($1,$2,'rest-deploy-k','kubernetes')", []any{org, kGroup}},
 		{"INSERT INTO codename.placement_group_grants (org_id,project_id,environment_id,group_id) VALUES ($1,$2,$3,$4)", []any{org, project, env, kGroup}},
 		{"INSERT INTO codename.placement_group_targets (org_id,group_id,target_id,runtime) VALUES ($1,$2,$3,'kubernetes')", []any{org, kGroup, kTarget}},

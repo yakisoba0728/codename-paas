@@ -89,8 +89,14 @@ VALUES ($1,$2,$3,$4,$5,$6,$6,$7::bigint,$7::bigint,'Ready')`, h.orgID(), h.ref.P
 VALUES ($1,$2,$3,$4,$5,$6,$6)`, h.orgID(), h.ref.ProjectID, h.ref.EnvironmentID, h.app, placement, revision)
 	require(t, err)
 	_, err = h.admin.Exec(h.ctx, `UPDATE codename.applications a SET spec = jsonb_set(a.spec, '{placements}',
-    a.spec->'placements' || jsonb_build_object('name', p.name::text, 'service', 'deploy-web', 'groupRef', p.group_id, 'replicas', 1))
+    a.spec->'placements' || jsonb_build_object('name', p.name::text, 'service', 'deploy-web', 'groupRef', p.group_id,
+       'replicas', 1, 'scheduling', '{"require":{"zone":"east"}}'::jsonb))
 FROM codename.placements p WHERE a.org_id = $1 AND a.id = $2 AND p.org_id = a.org_id AND p.id = $3`, h.orgID(), h.app, placement)
+	require(t, err)
+	_, err = h.admin.Exec(h.ctx, `UPDATE codename.kubernetes_node_inventory i
+		SET observed_at=now(), nodes=jsonb_set(nodes,'{0,Unschedulable}','true')
+		FROM codename.placement_group_targets m JOIN codename.placements p ON p.org_id=m.org_id AND p.group_id=m.group_id
+		WHERE (i.org_id,i.target_id)=(m.org_id,m.target_id) AND p.org_id=$1 AND p.id=$2`, h.orgID(), placement)
 	require(t, err)
 	return placement, revision, base
 }

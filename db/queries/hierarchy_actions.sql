@@ -32,8 +32,11 @@ UPDATE applications SET archived_at = clock_timestamp(), generation = generation
 WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(app_id) AND generation = sqlc.arg(generation)::bigint AND archived_at IS NULL;
 
 -- name: ReadHierarchyScalePlacement :one
-SELECT name::text AS name, generation::bigint AS generation, desired_replicas
-FROM placements WHERE org_id = sqlc.arg(org_id) AND application_id = sqlc.arg(app_id) AND id = sqlc.arg(placement_id);
+SELECT p.name::text AS name, p.generation::bigint AS generation, p.desired_replicas, p.group_id,
+    p.server_pin, g.runtime::text
+FROM placements p
+JOIN placement_groups g ON g.org_id = p.org_id AND g.id = p.group_id
+WHERE p.org_id = sqlc.arg(org_id) AND p.application_id = sqlc.arg(app_id) AND p.id = sqlc.arg(placement_id);
 
 -- name: UpdateHierarchyScalePlacement :execrows
 UPDATE placements

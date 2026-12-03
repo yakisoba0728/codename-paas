@@ -88,3 +88,10 @@ ON CONFLICT (org_id,group_id,target_id) DO UPDATE SET runtime=excluded.runtime;
 INSERT INTO service_volume_mounts (org_id,project_id,environment_id,application_id,service_id,claim_id,mount_path,read_only)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 ON CONFLICT (org_id,service_id,mount_path) DO UPDATE SET claim_id=excluded.claim_id, read_only=excluded.read_only;
+
+-- name: ReadSpecPlacementGroupRuntime :one
+SELECT g.runtime::text
+FROM placement_groups g
+JOIN placement_group_grants grant_scope ON grant_scope.org_id = g.org_id AND grant_scope.group_id = g.id
+WHERE g.org_id = sqlc.arg(org_id) AND g.id = sqlc.arg(group_id)
+    AND grant_scope.project_id = sqlc.arg(project_id) AND grant_scope.environment_id = sqlc.arg(environment_id);

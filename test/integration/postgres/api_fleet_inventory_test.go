@@ -115,7 +115,7 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 	var zone string
 	var hasCapacity bool
 	require(t, f.admin.QueryRow(f.ctx, `SELECT generation,observed_at,nodes->0->'Labels'->>'zone', nodes->0 ? 'Allocatable'
-		FROM codename.kubernetes_node_inventory WHERE org_id=$1`, org).Scan(&savedGeneration, &savedTime, &zone, &hasCapacity))
+		FROM codename.kubernetes_node_inventory WHERE org_id=$1 AND target_id=$2`, org, hello.TargetId).Scan(&savedGeneration, &savedTime, &zone, &hasCapacity))
 	if savedGeneration != 7 || !savedTime.Equal(observed) || zone != "east" || hasCapacity {
 		t.Fatalf("stored inventory generation=%d observed_at=%v zone=%s allocatable=%v", savedGeneration, savedTime, zone, hasCapacity)
 	}
@@ -135,7 +135,7 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 	report.ObservedAt = workcodec.Timestamp(observed.Add(-time.Second))
 	resign(t, report)
 	process(t, fleetInventoryFrame(t, serial, report), nil)
-	require(t, f.admin.QueryRow(f.ctx, `SELECT observed_at FROM codename.kubernetes_node_inventory WHERE org_id=$1`, org).Scan(&savedTime))
+	require(t, f.admin.QueryRow(f.ctx, `SELECT observed_at FROM codename.kubernetes_node_inventory WHERE org_id=$1 AND target_id=$2`, org, hello.TargetId).Scan(&savedTime))
 	if !savedTime.Equal(observed) {
 		t.Fatal("late observation replaced the latest snapshot")
 	}
@@ -143,8 +143,10 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 		fresh := workcodec.Clone(report)
 		fresh.ObservedAt = workcodec.Timestamp(observed.Add(time.Second))
 		var otherTarget string
-		require(t, f.admin.QueryRow(f.ctx, `SELECT id::text FROM codename.targets
-			WHERE org_id=$1 AND id::text <> $2 ORDER BY id LIMIT 1`, org, hello.TargetId).Scan(&otherTarget))
+		require(t, f.admin.QueryRow(f.ctx, `SELECT t.id::text FROM codename.targets t
+			WHERE t.org_id=$1 AND t.id::text <> $2 AND NOT EXISTS (
+				SELECT FROM codename.kubernetes_node_inventory i WHERE i.org_id=t.org_id AND i.target_id=t.id
+			) ORDER BY t.id LIMIT 1`, org, hello.TargetId).Scan(&otherTarget))
 		misbound := workcodec.Clone(fresh)
 		misbound.KubernetesInventory.TargetId = otherTarget
 		resign(t, misbound)
@@ -189,7 +191,7 @@ func (f fleetFixture) checkFleetNodeInventory(t *testing.T, cluster work.ID, pat
 	})
 	_, err = f.admin.Exec(f.ctx, `UPDATE codename.agents SET last_seen_at=now() WHERE org_id=$1 AND id=$2`, org, hello.AgentId)
 	require(t, err)
-	_, err = f.admin.Exec(f.ctx, `UPDATE codename.kubernetes_node_inventory SET observed_at=now()-interval '3 minutes' WHERE org_id=$1`, org)
+	_, err = f.admin.Exec(f.ctx, `UPDATE codename.kubernetes_node_inventory SET observed_at=now()-interval '3 minutes' WHERE org_id=$1 AND target_id=$2`, org, hello.TargetId)
 	require(t, err)
 	result = server.PlacementExplanation{}
 	f.call(t, false, "POST", path, f.human, input, 200, &result)
