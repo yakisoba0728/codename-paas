@@ -28,7 +28,7 @@ CI는 `BLUEPRINT_SOURCE=pinned`로 실행한다. 설계 편집 중인 로컬에�
 
 `make -j4 ci-pr`과 PR·main push가 `scripts/ci/jobs.json`의 공통 잡을 실행한다. `make -j4 ci-round IR=N`은 누적 통합 잡을 추가한다. 각 로컬 실행은 일반 잡을 최대 3개, 실환경 잡을 최대 1개 동시 실행한다. `make ci-serial IR=N`과 GitHub의 Serial CI comparison 워크플로에서 직렬 결과를 비교할 수 있다.
 
-계획은 기준 SHA, Go 버전, 도구 핀, 잡 목록과 단위 race 샤드를 기록한다. 두 샤드는 이전 통과 실행의 패키지별 p75 소요 시간으로 배정하고 각 패키지를 한 번씩 실행한다. 시험 수·atomic 커버리지와 PostgreSQL 및 k3s 증거는 `ci-required`에서 합친다. 실패·취소·미실행·증거 누락과 다른 시도의 증거를 허용하지 않는다. GitHub에서 재시도할 때는 모든 잡을 다시 실행한다.
+계획 잡은 Go 빌드 캐시를 복원하지 않는다. 계약 잡은 공통 집계에서 요구하는 생성물 잡과 재생성 검사를 나누어 실행한다. 계획은 기준 SHA, Go 버전, 도구 핀, 잡 목록과 단위 race 샤드를 기록한다. 두 샤드는 이전 통과 실행의 패키지별 p75 소요 시간으로 배정하고 각 패키지를 한 번씩 실행한다. 시험 수·atomic 커버리지와 PostgreSQL 및 k3s 증거는 `ci-required`에서 합친다. 실패·취소·미실행·증거 누락과 다른 시도의 증거를 허용하지 않는다. GitHub에서 재시도할 때는 모든 잡을 다시 실행한다.
 
 `ci-aggregate-<시도>` 아티팩트의 `results.json`에 개별 게이트 실행 시간이 들어 있다. 체크아웃·러너 준비·캐시·증거 업로드를 포함한 벽시계는 Actions 잡 타임라인에 있다. 각 잡의 `phase-timings.jsonl`과 랩 프로세스 증거에서 내부 병목을 구분할 수 있다.
 

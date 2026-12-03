@@ -255,6 +255,7 @@ dispatch() {
         gen|generate) api/generate.sh ;;
         check-generated) api/generate.sh --check ;;
         check-contracts) test/contract/check.sh ;;
+        check-contracts-only) test/contract/check.sh --contracts-only ;;
         sync-postgres)
             db/migrations/sync-blueprint sync
             run gen-sql

@@ -1,7 +1,12 @@
 #!/bin/sh
 set -eu
+check_generated=true
+if [ "${1:-}" = --contracts-only ]; then
+    shift
+    check_generated=false
+fi
 if [ "$#" -gt 1 ]; then
-    echo '사용법: test/contract/check.sh [/경로/final/blueprint]' >&2
+    echo '사용법: test/contract/check.sh [--contracts-only] [/경로/final/blueprint]' >&2
     exit 2
 fi
 source=${1:-${BLUEPRINT_DIR:-}}
@@ -37,5 +42,7 @@ if [ -n "$source" ]; then
     fi
 fi
 sh test/contract/compatibility.sh
-./api/generate.sh --check
+if [ "$check_generated" = true ]; then
+    ./api/generate.sh --check
+fi
 go test ./test/contract ./internal/workcodec ./internal/model ./internal/ports/... ./internal/platform/secretvalue ./internal/platform/work ./tools/parity/...

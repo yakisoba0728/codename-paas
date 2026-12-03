@@ -3,7 +3,7 @@
   {"id":"vet","class":"plain","gates":["vet"]},
   {"id":"build-boot","class":"plain","gates":["build","boot-smoke"],"files":["binaries.sha256"]},
   {"id":"generated","class":"plain","gates":["check-generated","check-postgres-source","check-sql-generated"]},
-  {"id":"contracts-boundaries","class":"plain","node":true,"gates":["check-contracts","arch-lint","test-regression"]},
+  {"id":"contracts-boundaries","class":"plain","node":true,"gates":["check-contracts-only","arch-lint","test-regression"]},
   {"id":"unit-race-0","class":"plain","shard":0,"files":["unit.test.jsonl","unit-coverage.out"]},
   {"id":"unit-race-1","class":"plain","shard":1,"files":["unit.test.jsonl","unit-coverage.out"]},
   {"id":"postgres","class":"lab","lab":"docker","gates":["test-migrations","test-postgres-smoke"],"files":["postgres-coverage.out","postgres.lab.json"]},
