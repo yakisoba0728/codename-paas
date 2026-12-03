@@ -150,16 +150,21 @@ func r2Setup(t *testing.T, ctx context.Context, image work.Digest) *r2Fixture {
 		u.User = url.UserPassword("cn_r2i_"+role, password)
 		f.dsns[role] = u.String()
 	}
-	migration := strings.SplitN(f.source("../../../db/migrations/0001_init.sql"), "-- +goose Down", 2)[0]
 	cfg := must(pgxpool.ParseConfig(f.dsns["migrator"]))
 	cfg.ConnConfig.RuntimeParams["role"] = "codename_migrator"
 	pool := must(pgxpool.NewWithConfig(ctx, cfg))
 	defer pool.Close()
-	_, err := pool.Exec(ctx, migration)
-	check(t, err)
+	for _, path := range must(filepath.Glob("../../../db/migrations/*.sql")) {
+		up, _, ok := strings.Cut(f.source(path), "-- +goose Down")
+		if !ok {
+			t.Fatalf("migration has no Down boundary: %s", path)
+		}
+		_, err := pool.Exec(ctx, up)
+		check(t, err)
+	}
 	check(t, queue.Migrate(ctx, pool))
 	acl := strings.ReplaceAll(f.source("../../../db/river-access.sql"), `:'INSTALLATION_ID'`, "'"+r2Installation+"'")
-	_, err = pool.Exec(ctx, acl)
+	_, err := pool.Exec(ctx, acl)
 	check(t, err)
 	seed := f.source("../postgres/testdata/seed.sql")
 	after := strings.SplitN(strings.SplitN(seed, "\n\\set d32 ", 2)[1], "\n", 2)[1]
