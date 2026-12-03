@@ -5,9 +5,8 @@
 -- 이 이관은 goose만으로 올라오는 기존 River 설치에서 같은 인덱스를 보장한다. River 표가 없으면(새 설치) 아무것도 하지 않는다.
 -- DO 블록 안에서는 CONCURRENTLY를 쓸 수 없으므로 없거나 INVALID인 인덱스만 별도 트랜잭션에서 만들고 잠금 대기는 lock_timeout으로 제한한다.
 -- 유효한 인덱스는 카탈로그만 확인한다. 표 잠금을 요청하면 열린 River 쓰기 뒤에 줄을 서서 이후 쓰기를 모두 멈추기 때문이다.
--- queue.Migrate는 실행 내내 advisory 잠금 codename/queue/migrate를 쥐고 동시 생성 중인 INVALID 인덱스를 만든다.
--- 그 잠금이 잡혀 있으면 그 인덱스를 지우거나 그 생성 뒤에서 기다리지 않고 바로 실패한다. 기다리는 문장의 스냅숏은
--- 동시 생성이 끝나기 전에 기다리는 대상이 되어 서로 기다리게 된다. queue.Migrate가 끝난 뒤 goose를 다시 실행한다.
+-- queue.Migrate는 실행 내내 advisory 잠금 codename/queue/migrate를 쥐고 인덱스를 동시 생성한다. 블록도 그 잠금을 먼저 시도해, 잡혀 있으면
+-- 생성 중인 인덱스를 지우거나 그 생성 뒤에서 기다리지 않고 바로 실패한다. 기다리면 서로 멈추는 이유는 audit_operation_index 이관에 적었다.
 -- +goose StatementBegin
 DO $$
 BEGIN
