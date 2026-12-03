@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -21,19 +19,11 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
-	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestPostgresRequestAudit(t *testing.T) {
-	ctx, dsn := testkit.Postgres(t)
-	admin := connect(t, ctx, dsn)
-	dsns := provision(t, ctx, admin, dsn)
-	envfile := migrationEnv(t, dsns["migrator"], "codename_migrator")
-	migrations, err := filepath.Abs("../../../db/migrations")
-	require(t, err)
-	require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", envfile, "-dir", migrations,
-		"-table", "codename_migrations.goose_db_version", "-timeout", "30s", "up"))
+	ctx, admin, dsns := migratedFixture(t)
 	f := startSupplyFixture(t, ctx, admin, dsns, nil)
 	t.Run("Placement", f.checkRequestPlacement)
 	t.Run("AIPolicy", f.checkAIPolicyAudit)

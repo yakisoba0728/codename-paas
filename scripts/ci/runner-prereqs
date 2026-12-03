@@ -41,7 +41,7 @@ if ((${#missing[@]} != 0)); then
 fi
 python3 -I -c 'import yaml'
 
-if [[ $profile == postgres-labs ]]; then
+if [[ $profile == postgres-labs || $profile == postgres-backup ]]; then
     bin=/usr/lib/postgresql/18/bin
     if [[ ! -x $bin/pg_dump || ! -x $bin/pg_restore ]]; then
         . /etc/os-release

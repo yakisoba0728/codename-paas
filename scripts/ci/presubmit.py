@@ -43,7 +43,7 @@ def select_gates(paths):
         )) for path in paths),
         "postgres": bool(paths & common) or any(path.startswith((
             "db/", "internal/adapters/postgres/", "internal/testkit/", "test/integration/postgres/",
-            "scripts/ci/live-labs.py", "scripts/ci/runner-labs",
+            "scripts/ci/live-labs.py", "scripts/ci/runner-labs", "scripts/ci/postgres-template",
         )) for path in paths),
     }
 

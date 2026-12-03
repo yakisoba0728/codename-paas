@@ -18,9 +18,9 @@ runs:
         CI_JOB: ${{ inputs.job }}
       run: |
         scripts/ci/runner-prereqs "$CI_JOB"
-        cpu=$(cat /sys/fs/cgroup/cpu.max)
-        memory=$(cat /sys/fs/cgroup/memory.max)
-        printf 'cpu.max %s\nmemory.max %s\n' "$cpu" "$memory"
+        printf 'vCPUs %s\n' "$(nproc)"
+        free -m
+        df -h .
     - id: go
       uses: ./.github/actions/ci-go
       with:

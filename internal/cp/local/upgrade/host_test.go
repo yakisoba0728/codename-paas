@@ -1058,6 +1058,7 @@ func TestUPF11SigkillRecovery(t *testing.T) {
 		{"during-rollback-health", "", "health " + priorVersion, "health " + nextVersion, "interrupted", priorVersion, false, []string{started, "#1:rolled_back@rollback"}},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
 			if strings.HasPrefix(scenario.hookKill, "hangup:") && hangupUnavailable() {
 				t.Skip("SIGHUP is ignored or cannot be sent here, so a closed terminal would not stop the tool")
 			}

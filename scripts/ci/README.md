@@ -31,7 +31,7 @@ Presubmit의 Go 잡은 변경된 파일을 현재 Go 패키지에 대응시켜 �
 
 `*.lab.json`은 실행 시간, 핀 이미지, 필수 시험 결과 및 실행 라벨로 조회한 잔여 개수를 기록한다. Docker에서는 cgroup 익명 RSS, CPU 사용 시간·표본 간 최대 사용률, 쓰기 계층·볼륨 크기 표본의 최댓값을 보존한다. 공용 k3s에서는 시험 프로세스 자원과 임시 디스크 피크를 잰다. 세 랩의 Go 시험 이벤트와 프로세스 계측 원본도 같은 디렉터리에 남긴다. 시험 skip, 환경·계측 실패, 잔여 자원은 모두 회차 실패다.
 
-CI는 Runquill 일회용 러너에서 돈다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. `scripts/ci/runner-labs`는 필요한 경우 작업 전용 소켓으로 참조 Docker를 띄우고, 호스트 kubeconfig가 없으면 러너 안에 참조 k3s를 띄운다. 직렬 비교 게이트도 IR-0에서 Helm과 호스트 Gateway API 번들을 핀으로 검증해 준비한다. 잡마다 실행 ID·시도 번호·잡 ID가 들어간 Runquill 라벨을 쓴다.
+원격 CI는 잡마다 새 GitHub-hosted Ubuntu 24.04 VM을 사용한다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. `scripts/ci/runner-labs`는 필요한 경우 작업 전용 소켓으로 참조 Docker를 띄우고, 호스트 kubeconfig가 없으면 러너 안에 참조 k3s를 띄운다. 직렬 비교 게이트도 IR-0에서 Helm과 호스트 Gateway API 번들을 핀으로 검증해 준비한다. CI는 읽기 전용 토큰으로 체크아웃하고 자격 증명을 파일에 남기지 않는다.
 
 도구 버전은 `tools/versions.lock`에서 선택한다. Goose, Syft, gosec, oasdiff의 Linux 릴리스는 `tools/runner-tool-releases.lock`의 SHA-256과 Go 빌드 정보를 검증한 뒤 설치한다.
 
@@ -45,15 +45,15 @@ CI는 `BLUEPRINT_SOURCE=pinned`로 실행한다. 설계 편집 중인 로컬에�
 
 `make -j4 ci-pr`은 `scripts/ci/jobs.json`의 IR-0 공통 잡을 실행한다. 통합 배치에서는 govulncheck와 SBOM을 야간·RC에 실행한다. `make -j4 ci-round IR=N`은 누적 통합 잡을 추가한다. 각 로컬 실행은 일반 잡을 최대 3개, 실환경 잡을 최대 1개 동시 실행한다. `make ci-serial IR=N`과 GitHub의 Serial CI comparison 워크플로에서 직렬 결과를 비교할 수 있다.
 
-계획 잡은 Go 빌드 캐시를 복원하지 않는다. 계약 잡은 공통 집계에서 요구하는 생성물 잡과 재생성 검사를 나누어 실행한다. 계획은 기준 SHA, Go 버전, 도구 핀, 잡 목록과 단위 race 샤드를 기록한다. 두 샤드는 이전 통과 실행의 패키지별 p75 소요 시간으로 배정하고 각 패키지를 한 번씩 실행한다. 시험 수·atomic 커버리지와 PostgreSQL 및 k3s 증거는 `ci-required`에서 합친다. 실패·취소·미실행·증거 누락과 다른 시도의 증거를 허용하지 않는다. GitHub에서 재시도할 때는 모든 잡을 다시 실행한다.
+계획 잡은 Go 빌드 캐시를 복원하지 않는다. 계약 잡은 공통 집계에서 요구하는 생성물 잡과 재생성 검사를 나누어 실행한다. 계획은 기준 SHA, Go 버전, 도구 핀, 잡 목록과 단위 race 샤드를 기록한다. 네 샤드는 이전 통과 실행의 패키지별 p75 소요 시간으로 배정하고 각 패키지를 한 번씩 실행한다. 시험 수·atomic 커버리지와 PostgreSQL 및 k3s 증거는 `ci-required`에서 합친다. 실패·취소·미실행·증거 누락과 다른 시도의 증거를 허용하지 않는다. GitHub에서 재시도할 때는 모든 잡을 다시 실행한다.
 
 `ci-aggregate-<시도>` 아티팩트의 `results.json`에 개별 게이트 실행 시간이 들어 있다. 체크아웃·러너 준비·캐시·증거 업로드를 포함한 벽시계는 Actions 잡 타임라인에 있다. 각 잡의 `phase-timings.jsonl`과 랩 프로세스 증거에서 내부 병목을 구분할 수 있다.
 
-PostgreSQL 실환경 프로필은 `postgres`(스키마·출시 API), `postgres-labs`(백업·복구·라우팅·큐), `postgres-r2`(역할·출시 프로세스)에서 따로 보존한다. 라우팅 시험은 에지 전용 gateway·signer 경로도 계측한다. `ci-required`는 등록된 모든 PostgreSQL atomic 프로필을 합쳐 기존 80% 기준을 적용하고 PostgreSQL 어댑터·gateway·signer의 증거가 모두 있는지 확인한다. `make test-migrations`는 직렬로 같은 시험과 기준을 적용한다.
+PostgreSQL 실환경 프로필은 `postgres`(스키마·출시 API), `postgres-backup`, `postgres-routing`, `postgres-queue`와 `postgres-r2`(역할·출시 프로세스)에서 따로 보존한다. RunBuild 및 CP 제품 검사도 같은 집계에 PostgreSQL 프로필을 제공한다. 라우팅 시험은 에지 전용 gateway·signer 경로도 계측한다. `ci-required`는 등록된 모든 PostgreSQL atomic 프로필을 합쳐 기존 80% 기준을 적용하고 PostgreSQL 어댑터·gateway·signer의 증거가 모두 있는지 확인한다. `make test-migrations`는 직렬로 같은 시험과 기준을 적용한다.
 
 ### 제품 종단 시험
 
-제품 잡 다섯 개는 통합 배치·야간·RC의 참조 스모크다. 기존 실환경 잡과 같은 대기열에서 한 번에 하나씩 실행하고, `ci-required`는 잡마다 실제 통과 이벤트와 증거 파일을 요구한다. 잡별 시간 한도는 `jobs.json`에 둔다.
+제품 잡 여섯 개는 통합 배치·야간·RC의 참조 스모크다. 잡마다 일회용 VM과 실험 환경을 사용하며, `ci-required`는 잡마다 실제 통과 이벤트와 증거 파일을 요구한다. 잡별 시간 한도는 `jobs.json`에 둔다.
 
 | 잡 | 시험 | 잡 시간 한도 |
 |---|---|---:|
@@ -61,17 +61,16 @@ PostgreSQL 실환경 프로필은 `postgres`(스키마·출시 API), `postgres-l
 | `product-docker` | 실제 DinD의 배포 수명 주기·재시작·첫 배포와 worker 영수증 | 25분 |
 | `product-k3s` | 일회용 Gateway에서 롤아웃 및 커넥터 등록 | 25분 |
 | `product-runbuild` | 전용 DinD 안의 rootless BuildKit·Distribution과 서명 영수증 | 20분 |
-| `product-runtime-e2e` | 출시 스택·노드 등록 및 RC 원장의 런타임·CP 셀 | 25분 |
+| `product-runtime-e2e` | 출시 스택·노드 등록 및 RC 원장의 런타임 셀 | 25분 |
+| `product-cp-e2e` | RC 원장의 control-plane 셀과 PostgreSQL 프로필 | 25분 |
 
 k3s 잡은 실행별 kubeconfig를 쓰고 Secrets 저장 시 암호화 활성화를 확인한다. 등록한 커넥터의 첫 배포를 필수로 검증하려면 제품의 클러스터 증거 공급원이 준비된 뒤 `jobs.json`의 `CODENAME_TEST_CONNECTOR_FIRST_RELEASE`를 `1`로 바꾼다. RunBuild 잡은 고정 digest 이미지를 네트워크 연결이 없는 DinD에 적재한 뒤 실행한다. E2E 잡은 핀된 Goose로 출시 설치 명령을 실행하고, 런타임 셀은 `integration`, CP 셀은 `e2e,integration` 태그로 따로 실행하고 양쪽 모두 RC 원장에 연결된 하위 시험의 통과를 확인한다. 전체 회차와 실제 VM 시험은 기존 보호 게이트에서 실행한다.
 
 ### 러너와 캐시
 
-Go 모듈과 빌드 객체는 별개 캐시다. 객체 키는 OS·아키텍처·Go·러너 이미지·컴파일러·도구 핀·잡 구성을 포함한다. Go가 자체 객체 키로 race·빌드 태그를 구분한다. golangci-lint와 Staticcheck 분석 캐시는 도구 핀과 린터 설정을 키에 포함한다. PR은 캐시를 복원한다. 기본 브랜치만 공유 캐시와 시간 이력을 갱신하며, 모듈·컴파일 객체 시드는 기본 브랜치 예약 실행에서 올린다. Full CI gates의 `cache_only=true` 수동 실행으로 기본 브랜치와 검증용 `ci/main-ready`의 캐시를 준비할 수 있다. Linux 린터는 고정 릴리스와 SHA-256을 대조해 설치한다.
+Go 모듈과 빌드 객체는 별개 캐시다. 객체 키는 OS·아키텍처·Go·러너 이미지·컴파일러·도구 핀·잡 구성을 포함한다. Go가 자체 객체 키로 race·빌드 태그를 구분한다. golangci-lint와 Staticcheck 분석 캐시는 도구 핀과 린터 설정을 키에 포함한다. PR은 캐시를 복원한다. 기본 브랜치만 공유 캐시와 시간 이력을 갱신하며, 모듈·컴파일 객체 시드는 기본 브랜치 예약 실행에서 올린다. Full CI gates의 `cache_only=true` 수동 실행으로 기본 브랜치의 캐시를 준비할 수 있다. 이전 러너의 캐시와 GitHub-hosted 캐시는 키를 분리한다. Linux 린터는 고정 릴리스와 SHA-256을 대조해 설치한다.
 
-Runquill 매니저의 Docker fleet에 `plain` 3슬롯과 별도 실험용 Docker 엔드포인트의 `lab` 1슬롯을 등록한 후 GitHub 저장소 변수 `CODENAME_CI_RUNQUILL_POOLS=true`를 설정한다. 초기 예산은 일반 잡당 3 vCPU·3 GiB, 실환경 잡당 5 vCPU·5 GiB다. 매니저와 저장소 한도, 실제 워커의 남은 CPU·메모리·디스크를 확인한 뒤 설정한다. 일반 풀은 `privileged: false`, 실환경 풀은 `privileged: true`를 사용한다.
-
-`scripts/ci/runner.Dockerfile`은 digest로 고정한 `RUNQUILL_BASE`와 `GO_BASE`를 받아 시스템 패키지와 Go 도구를 포함한 러너 이미지를 만든다. Go 이미지의 버전은 `go.mod`와 일치해야 한다. 보호된 커밋의 `git archive HEAD`를 빌드 컨텍스트로 사용하고 `--target cached-runner`를 지정하면 모듈·컴파일·린터 캐시를 runner 이미지에도 넣을 수 있다. 후보의 입력 핀이 이미지의 핀과 일치하면 잡마다 캐시를 전송하는 대신 이미지에 포함된 캐시를 쓴다. 이 이미지는 저장소의 비공개 CI 레지스트리에 둔다. 풀의 이미지에서 도구를 검증해 사용하며 기본 러너에는 기존 설치 경로가 적용된다. 별도 실환경 워커의 격리된 Docker 저장소나 미러에서 `scripts/ci/prepare-runner images postgres docker busybox k3s`로 핀 이미지를 준비할 수 있다. 내부 데몬과 k3s containerd의 캐시는 각각 검증한다.
+GitHub-hosted 런타임은 공개 저장소 표준 x64 Linux VM을 사용하며 현재 GitHub 문서상 4 vCPU·16 GB RAM이다. 비공개 저장소의 표준 러너는 같은 라벨에 다른 자원·과금 정책이 적용된다. 일반·실환경 잡은 GitHub의 동시 실행 한도 내에서 각자 실행된다. Docker가 핀 버전과 다르면 러너 VM에서 별도의 socket·storage를 가진 핀 데몬을 띄우고 종료 후 정리한다. 호스트 k3s 검증에 필요한 핀 k3s도 일회용 VM에서 준비한다. [GitHub-hosted 러너 사양](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
 Gateway와 Ingress 워크플로 잡은 `make ci-k3s-profile`을 거쳐 `make test-k3s-gateway`와 `make test-k3s-ingress`를 실행한다. 두 잡은 독립 클러스터를 만들며 Gateway에 제한 자격 스모크가 포함된다. CI는 `overlayfs`를 사용한다. 외부 러너 파일시스템도 overlay인 경우에는 일회용 k3s 컨테이너의 `/var/lib/rancher/k3s`에 한도가 있는 tmpfs를 직접 붙인다. `scripts/ci/prepare-runner k3s-images <경로>`는 핀 이미지와 CoreDNS·Pause를 플랫폼별 OCI 아카이브로 만든다. GHA 캐시에서 복원한 아카이브의 SHA-256과 이미지 레퍼런스를 확인하고, 별도로 준비한 자료는 `CODENAME_K3S_IMAGE_ARCHIVE_DIR`로 전달한다.
 

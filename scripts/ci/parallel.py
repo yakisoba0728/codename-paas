@@ -70,9 +70,9 @@ def definitions(profile, round_number):
     return jobs
 
 
-def shard_packages(packages, history):
-    groups = [[], []]
-    totals = [0, 0]
+def shard_packages(packages, history, count=2):
+    groups = [[] for _ in range(count)]
+    totals = [0] * count
     weights = {}
     for package in packages:
         samples = sorted(history.get(package, []))
@@ -96,9 +96,9 @@ def plan(args):
     os.environ.update(GOWORK="off", GOTOOLCHAIN="local")
     packages = output("go", "list", "-mod=readonly", "./...").splitlines()
     previous = read(args.history) if args.history and args.history.is_file() else read(TIMES)
-    shards = shard_packages(packages, previous)
+    shards = shard_packages(packages, previous, sum("shard" in job for job in definitions_for_run))
     if not all(shards):
-        raise RuntimeError("두 race 샤드에 배정할 Go 패키지가 필요합니다.")
+        raise RuntimeError("모든 race 샤드에 배정할 Go 패키지가 필요합니다.")
     value = {
         "commit": output("git", "rev-parse", "HEAD"),
         "toolchain": output("scripts/ci/go-toolchain"),
