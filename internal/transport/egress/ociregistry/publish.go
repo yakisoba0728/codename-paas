@@ -1,4 +1,4 @@
-package registry
+package ociregistry
 
 import (
 	"context"
@@ -62,7 +62,7 @@ type manifestBlob struct {
 }
 
 func (client *Client) publishBlob(ctx context.Context, blob manifestBlob, open OCIContent, credential secretvalue.Value) error {
-	if !validDigest(blob.Digest) || blob.Size < 0 || blob.Size > 1<<30 {
+	if !ValidDigest(blob.Digest) || blob.Size < 0 || blob.Size > 1<<30 {
 		return ErrManifest
 	}
 	blobs := strings.TrimSuffix(client.scope, "/manifests") + "/blobs/"

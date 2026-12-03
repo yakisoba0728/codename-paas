@@ -30,6 +30,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/egress/githubread"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
@@ -111,10 +112,11 @@ func TestAgentRepositoryTokenBuildPublishesReceiptDigest(t *testing.T) {
 		}})
 	requireNoError(t, err)
 	commit := strings.Repeat("a", 40)
-	githubClient := newBuildGitHub(t, commit)
+	githubTransport := buildGitHubTransport(t, commit)
+	githubClient := github.New(githubTransport)
 	source, jwt := github.Source{InstallationID: 12, RepositoryID: 34, Branch: "main"}, secretvalue.New([]byte("jwt.fixture"))
 	defer jwt.Destroy()
-	build := buildagent.Build{Source: source, Commit: commit, Context: "service", Repository: server.URL + "/fixture/gc",
+	build := buildagent.Build{RepositoryID: source.RepositoryID, Branch: source.Branch, Commit: commit, Context: "service", Repository: server.URL + "/fixture/gc",
 		Request: buildkit.Request{Trusted: true, Dockerfile: "Containerfile", Target: "fixture", CacheScope: fixtureCacheScope()}}
 	if err := githubClient.WithBuildReadToken(ctx, source, "https://github.com/example/other", commit, jwt, func(secretvalue.Value) error {
 		t.Fatal("a repository claim mismatch reached the build")
@@ -126,7 +128,7 @@ func TestAgentRepositoryTokenBuildPublishesReceiptDigest(t *testing.T) {
 	requireNoError(t, githubClient.WithBuildReadToken(ctx, source, "https://github.com/example/approved", commit, jwt, func(token secretvalue.Value) error {
 		build.SourceToken = token
 		var err error
-		digest, err = build.Run(ctx, githubClient, host, distributionTransport(t, server))
+		digest, err = build.Run(ctx, githubread.New(githubTransport), host, distributionTransport(t, server))
 		return err
 	}))
 	image, err := distributionClient(t, server).Resolve(ctx, "sha256:"+digest.String(), secretvalue.Value{})
@@ -170,6 +172,11 @@ func checkDistributionOCIProof(t *testing.T, ctx context.Context, client *regist
 
 func newBuildGitHub(t *testing.T, commit string) *github.Client {
 	t.Helper()
+	return github.New(buildGitHubTransport(t, commit))
+}
+
+func buildGitHubTransport(t *testing.T, commit string) githubread.Call {
+	t.Helper()
 	tree := strings.Repeat("b", 40)
 	files := map[string][]byte{"Containerfile": []byte("FROM scratch AS fixture\nCOPY asset.txt /asset.txt\n"), "asset.txt": []byte("approved build output")}
 	content := make(map[string][]byte, len(files))
@@ -182,7 +189,7 @@ func newBuildGitHub(t *testing.T, commit string) *github.Client {
 		content[sha] = data
 		entries = append(entries, map[string]any{"path": "service/" + name, "type": "blob", "mode": "100644", "sha": sha, "size": len(data)})
 	}
-	return github.New(bindMock(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	return bindMock(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		key := req.URL.Path
 		want := "Bearer install.fixture"
 		if key == "/app/installations/12/access_tokens" {
@@ -217,7 +224,7 @@ func newBuildGitHub(t *testing.T, commit string) *github.Client {
 				w.WriteHeader(http.StatusNotFound)
 			}
 		}
-	})))
+	}))
 }
 
 func writeGitFixture(t *testing.T, w http.ResponseWriter, body any) {

@@ -30,6 +30,11 @@ func TestBuilderReceiptRequiresMatchingSignedEnvelope(t *testing.T) {
 	if _, err := matchVerifiedBuild(input, receipt, intent.Issued, now); !errors.Is(err, cpipc.ErrDenied) {
 		t.Fatalf("다른 커밋의 증거를 거부하지 않음: %v", err)
 	}
+	withoutPolicy := intent
+	withoutPolicy.Policy = 0
+	if _, _, err := authority.verifySignedBuilderEnvelope(row, withoutPolicy); !errors.Is(err, cpipc.ErrDenied) {
+		t.Fatalf("정책 세대가 없는 작업을 거부하지 않음: %v", err)
+	}
 	intent.Signature[0] ^= 1
 	if _, _, err := authority.verifySignedBuilderEnvelope(row, intent); !errors.Is(err, cpipc.ErrDenied) {
 		t.Fatalf("바뀐 서명을 거부하지 않음: %v", err)

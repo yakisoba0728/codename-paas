@@ -14,13 +14,14 @@ type SignedBuildIntent struct {
 	Input, Signature     []byte
 	KeyID                string
 	Issued, Expires      time.Time
-	Policy               int64
+	Policy               work.Generation
 }
 
 func (tx *AgentTx) SignedBuildIntent(ctx context.Context, receipt CommittedNodeReceipt) (SignedBuildIntent, error) {
 	var result SignedBuildIntent
 	var project, environment pgtype.UUID
 	var nonce []byte
+	var policy int64
 	err := tx.tx.QueryRow(ctx, `
 SELECT o.project_id, o.environment_id, i.nonce, i.canonical_input, i.issued_at, i.expires_at, i.policy_generation::bigint,
        s.key_id, s.signature
@@ -32,7 +33,7 @@ WHERE i.org_id=$1 AND i.operation_id=$2 AND i.step_no=$3 AND i.sequence_no=$4
   AND o.scope_kind='environment' AND o.action='planAppDeploy'`,
 		postgresID(tx.scope.Org), postgresID(receipt.Operation), signedStepNumber(receipt.Step), signedStepGeneration(receipt.Sequence),
 		postgresID(tx.scope.Agent)).Scan(&project, &environment, &nonce, &result.Input,
-		&result.Issued, &result.Expires, &result.Policy, &result.KeyID, &result.Signature)
+		&result.Issued, &result.Expires, &policy, &result.KeyID, &result.Signature)
 	if err != nil {
 		return result, rowError("could not read signed build intent", err)
 	}
@@ -40,6 +41,7 @@ WHERE i.org_id=$1 AND i.operation_id=$2 AND i.step_no=$3 AND i.sequence_no=$4
 		return result, ErrTenantScope
 	}
 	result.Project, result.Environment = project.Bytes, environment.Bytes
+	result.Policy = work.Generation(unsignedCounter(policy))
 	copy(result.Nonce[:], nonce)
 	return result, nil
 }
@@ -58,7 +60,7 @@ func (tx *AgentTx) PendingBuilderWork(ctx context.Context, identity AgentIdentit
 	var intent SignedBuildIntent
 	var operation, resource, project, environment pgtype.UUID
 	var step, attempt int32
-	var sequence, generation, leaseFence, resourceFence int64
+	var sequence, generation, leaseFence, resourceFence, policy int64
 	var digest, nonce []byte
 	err := tx.tx.QueryRow(ctx, `
 SELECT i.operation_id, i.step_no, i.sequence_no::bigint, i.resource_id, i.resource_generation::bigint,
@@ -97,7 +99,7 @@ ORDER BY s.signed_at, i.operation_id, i.step_no LIMIT 1`,
 		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(identity.Target), signedStepGeneration(identity.Trust),
 		signedStepGeneration(identity.Enrollment)).Scan(&operation, &step, &sequence, &resource, &generation,
 		&attempt, &leaseFence, &resourceFence, &digest, &project, &environment, &nonce, &intent.Input,
-		&intent.Issued, &intent.Expires, &intent.Policy, &intent.KeyID, &intent.Signature)
+		&intent.Issued, &intent.Expires, &policy, &intent.KeyID, &intent.Signature)
 	if err != nil {
 		return receipt, intent, rowError("could not read pending builder work", err)
 	}
@@ -109,6 +111,7 @@ ORDER BY s.signed_at, i.operation_id, i.step_no LIMIT 1`,
 	receipt.LeaseFence, receipt.ResourceFence = unsignedCounter(leaseFence), unsignedCounter(resourceFence)
 	receipt.Step, receipt.Attempt = unsignedStepNumber(step), unsignedStepNumber(attempt)
 	intent.Project, intent.Environment = project.Bytes, environment.Bytes
+	intent.Policy = work.Generation(unsignedCounter(policy))
 	copy(intent.Nonce[:], nonce)
 	return receipt, intent, nil
 }

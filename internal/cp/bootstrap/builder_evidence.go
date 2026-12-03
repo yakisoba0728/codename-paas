@@ -49,7 +49,7 @@ func (a agentAuthorityTx) recordVerifiedBuild(ctx context.Context, row postgres.
 func (a agentAuthorityTx) verifySignedBuilderEnvelope(row postgres.CommittedNodeReceipt,
 	intent postgres.SignedBuildIntent) (agentwire.SignerEnvelope, agentwire.SignerInput, error) {
 	input, err := agentwire.DecodeSignerInput(intent.Input)
-	if err != nil || intent.Policy <= 0 || intent.KeyID != a.key.ID ||
+	if err != nil || intent.Policy == 0 || intent.KeyID != a.key.ID ||
 		intent.Issued.Before(a.key.NotBefore) || intent.Expires.After(a.key.Expires) {
 		return agentwire.SignerEnvelope{}, agentwire.SignerInput{}, cpipc.ErrDenied
 	}
@@ -74,7 +74,7 @@ func (a agentAuthorityTx) buildReceiptEnvelope(row postgres.CommittedNodeReceipt
 				Step: work.StepNumber(row.Step), Sequence: row.Sequence, Attempt: row.Attempt, LeaseFence: work.ResourceFence(row.LeaseFence),
 				TrustGeneration: work.Generation(a.row.Trust), EnrollmentGeneration: work.Generation(a.row.Enrollment),
 				ResourceGeneration: work.Generation(row.Generation), ResourceFence: work.ResourceFence(row.ResourceFence)},
-			InputDigest: input.Digest, KeyID: intent.KeyID, PolicyGeneration: work.Generation(intent.Policy), ExpiresAt: intent.Expires,
+			InputDigest: input.Digest, KeyID: intent.KeyID, PolicyGeneration: intent.Policy, ExpiresAt: intent.Expires,
 		},
 	})
 }

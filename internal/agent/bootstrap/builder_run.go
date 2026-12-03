@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/buildkit"
-	"github.com/codename-dev/codename/internal/adapters/github"
 	"github.com/codename-dev/codename/internal/agent/secretfiles"
 	buildagent "github.com/codename-dev/codename/internal/builder/agent"
 	"github.com/codename-dev/codename/internal/platform/config"
@@ -18,6 +17,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/transport/egress"
+	"github.com/codename-dev/codename/internal/transport/egress/githubread"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
@@ -39,13 +39,13 @@ func bindBuilderMaterial(s runtimeSessionConfig, cfg RuntimeConfig, components *
 		return errcode.AGENT001
 	}
 	vault := &buildMaterialVault{node: node, sets: make(map[buildMaterialScope]map[string]*heldBuildMaterial)}
-	effect := agentBuildEffect{github: github.New(egress.Scoped(egress.New(), false)), host: components.builder, vault: vault}
+	effect := agentBuildEffect{github: githubread.New(egress.Scoped(egress.New(), false)), host: components.builder, vault: vault}
 	components.Executor = builderWork{build: effect.execute, admit: func(context.Context) error { return nil }, vault: vault}
 	return nil
 }
 
 type agentBuildEffect struct {
-	github *github.Client
+	github *githubread.Reader
 	host   *buildkit.Builder
 	vault  *buildMaterialVault
 }
@@ -78,7 +78,7 @@ func (e agentBuildEffect) execute(ctx context.Context, envelope runtime.Verified
 func (e agentBuildEffect) revokeSource(ctx context.Context, token secretvalue.Value) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := e.github.RevokeBuildReadToken(ctx, token); err != nil {
+	if err := e.github.Revoke(ctx, token); err != nil {
 		slog.Warn("could not revoke build source token")
 	}
 }
@@ -103,7 +103,7 @@ func approvedAgentBuild(action workcodec.BuildAction, key work.WorkKey,
 		args[arg.GetKey()] = arg.GetValue()
 	}
 	return buildagent.Build{
-		Source: github.Source{RepositoryID: repository, Branch: branch}, Commit: input.GetSourceCommit(), Context: input.GetContextRelativePath(),
+		RepositoryID: repository, Branch: branch, Commit: input.GetSourceCommit(), Context: input.GetContextRelativePath(),
 		Request: buildkit.Request{Trusted: true, Dockerfile: input.GetDockerfileRelativePath(), Target: input.GetStageTarget(),
 			Arguments: args, Secrets: secrets, CacheScope: buildkit.CacheScope{Installation: key.InstallationID, Organization: key.OrganizationID,
 				Project: scope.Project, Environment: scope.Environment, TrustGeneration: scope.Trust}},

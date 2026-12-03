@@ -2,19 +2,17 @@ package registry
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"slices"
-	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/transport/egress/ociregistry"
 )
 
 // Platforms verifies the pinned manifest and reports the supported Linux architectures it advertises.
 func (client *Client) Platforms(ctx context.Context, digest work.Digest, credential secretvalue.Value) ([]string, error) {
-	ref := digestText(digest)
-	_, manifest, err := client.readManifest(ctx, ref, ref, credential)
+	manifest, err := client.ReadPinnedManifest(ctx, digest, credential)
 	if err != nil {
 		return nil, err
 	}
@@ -30,7 +28,7 @@ func (client *Client) Platforms(ctx context.Context, digest work.Digest, credent
 	}
 	platforms := make([]string, 0, 2)
 	for _, child := range descriptor.Manifests {
-		if value := child.Platform.supported(); value != "" && validDigest(child.Digest) && !slices.Contains(platforms, value) {
+		if value := child.Platform.supported(); value != "" && ociregistry.ValidDigest(child.Digest) && !slices.Contains(platforms, value) {
 			platforms = append(platforms, value)
 		}
 	}
@@ -62,19 +60,12 @@ func (p imagePlatform) supported() string {
 }
 
 func (client *Client) configPlatform(ctx context.Context, digest string, credential secretvalue.Value) (string, error) {
-	if !validDigest(digest) {
-		return "", ErrManifest
-	}
-	address := strings.TrimSuffix(client.scope, "/manifests") + "/blobs/" + digest
-	config, err := client.sendRequest(ctx, "GET", address, "application/octet-stream, application/vnd.oci.image.config.v1+json", credential)
+	config, err := client.ReadConfig(ctx, digest, credential)
 	if err != nil {
 		return "", err
 	}
-	if config.status != 200 || len(config.body) > 1<<20 || digestText(sha256.Sum256(config.body)) != digest {
-		return "", ErrManifest
-	}
 	var platform imagePlatform
-	if json.Unmarshal(config.body, &platform) != nil {
+	if json.Unmarshal(config, &platform) != nil {
 		return "", ErrManifest
 	}
 	return platform.supported(), nil
