@@ -27,12 +27,18 @@ func (f *apiFixture) checkAuditLockTimeout(t *testing.T, admin *pgx.Conn, sessio
 
 	ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
 	defer cancel()
+	// The context gives the application time to return its lock timeout response.
+	probe := *f
+	client := *f.management
+	client.Timeout = 0
+	probe.management = &client
+
 	results := make(chan apiResult, 9)
 	body := map[string]string{"account": "locked-audit@example.test", "password": rand.Text()}
 	// Each request uses a separate identifier so the per-account quota stays out of this check.
 	for i := range cap(results) {
 		input := map[string]string{"account": fmt.Sprintf("%d-%s", i, body["account"]), "password": body["password"]}
-		go func() { results <- f.send(ctx, false, "POST", "/api/v1/auth/login", "", input, nil) }()
+		go func() { results <- probe.send(ctx, false, "POST", "/api/v1/auth/login", "", input, nil) }()
 	}
 	for range cap(results) {
 		result := <-results
