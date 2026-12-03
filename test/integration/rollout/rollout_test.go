@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -114,6 +115,7 @@ func TestDinDRollout(t *testing.T) {
 	drive(t, ctx, &state, &proxy, nodes, rollback)
 	assertServing(t, ctx, &proxy, stable)
 	elapsed := time.Since(started)
+	checkSameRevision(t, ctx, &state, &proxy, nodes, stable)
 	stopLoad()
 	if elapsed > time.Minute {
 		t.Fatalf("이전 digest 안정 응답까지의 시간이 60초를 초과함: %s", elapsed)
@@ -122,6 +124,32 @@ func TestDinDRollout(t *testing.T) {
 		t.Fatalf("롤백/응답 실패: 상태=%v 요청=%d 오류=%d", state.Run.Status, stats.requests.Load(), stats.failed.Load())
 	}
 	t.Logf("정상 교체 10회, 20 RPS 프로브 %d건 오류 0, 롤백 %s", stats.requests.Load(), elapsed)
+}
+
+func checkSameRevision(t *testing.T, ctx context.Context, state *releases.State, proxy *edge, nodes []node, revision releases.Revision) {
+	t.Helper()
+	inspect := func(n node) (string, map[string]string) {
+		name := "cn-app-" + n.target.ResourceID.String() + "-" + revision.ID.String()
+		container := must(n.engine.ContainerInspect(ctx, name, client.ContainerInspectOptions{})).Container
+		return container.ID, container.Config.Labels
+	}
+	ids := make([]string, len(nodes))
+	labels := make([]map[string]string, len(nodes))
+	for i, n := range nodes {
+		ids[i], labels[i] = inspect(n)
+	}
+	same := releasePlan(nodes, 14, revision)
+	drive(t, ctx, state, proxy, nodes, same)
+	for i, n := range nodes {
+		id, current := inspect(n)
+		if id != ids[i] || !maps.Equal(current, labels[i]) {
+			t.Fatal("같은 리비전 재적용에서 컨테이너 또는 생성 라벨이 바뀜")
+		}
+	}
+	if state.Run.Plan.Generation != 14 || state.Run.Plan.Fence != 14 || state.Run.Status != releases.Successful {
+		t.Fatal("같은 리비전 재적용의 세대·펜스가 기록되지 않음")
+	}
+	t.Log("같은 리비전 재적용: 컨테이너·라벨 유지와 새 세대·펜스 영수증 확인")
 }
 
 func releasePlan(nodes []node, number byte, desired releases.Revision) releases.Plan {
@@ -210,8 +238,8 @@ func find(t *testing.T, ctx context.Context, n node, cmd releases.Command) endpo
 	observed := must(n.executor.Observe(ctx, n.target.Ref, cmd.Token.Resource))
 	for _, item := range observed.Docker {
 		if item.Running && item.RevisionID == cmd.Desired.ID && item.ImageDigest == cmd.Desired.Digest {
-			if cmd.Previous != cmd.Desired && item.Resource != cmd.Token.Resource {
-				t.Fatalf("관측된 리비전의 세대·펜스 불일치: %+v", item)
+			if item.Resource.Fence != 0 || (cmd.Previous != cmd.Desired && item.Resource.Generation != cmd.Token.Resource.Generation) {
+				t.Fatalf("관측된 리비전의 생성 세대 또는 기록 위치 불일치: %+v", item)
 			}
 			return endpoint{node: n, replica: item}
 		}

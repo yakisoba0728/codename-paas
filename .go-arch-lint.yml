@@ -569,6 +569,9 @@ deps:
     - yaml
   postgres:
     mayDependOn:
+    - domain-releases
+    - domain-placement
+    - domain-inventory
     - ports
     - runtime-ports
     - model
@@ -578,6 +581,7 @@ deps:
     - domain-plans
     - domain-policy
     - domain-audit
+    - domain-recovery
     canUse:
     - pgx
   queue:
@@ -707,6 +711,8 @@ deps:
     - runtime-ports
   integration:
     mayDependOn:
+    - cp-ipc
+    - cp-worker
     - runtime-conformance
     - exec
     - fixtures

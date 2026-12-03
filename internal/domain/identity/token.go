@@ -317,30 +317,48 @@ func (s *Service) tokenIssuer(ctx context.Context, tx ports.TenantTx, session po
 	return rows, grant, user, trust, err
 }
 
+type RevokedToken struct {
+	ID        work.ID
+	Kind      TokenKind
+	Scope     model.ScopeRef
+	ExpiresAt time.Time
+	RevokedAt time.Time
+}
+
 func (s *Service) RevokeTokenInTx(ctx context.Context, tx ports.TenantTx, session ports.HumanSession, id work.ID, proof ports.StepUpToken) error {
+	_, err := s.RevokeTokenWithMetadataInTx(ctx, tx, session, id, proof)
+	return err
+}
+
+func (s *Service) RevokeTokenWithMetadataInTx(ctx context.Context, tx ports.TenantTx, session ports.HumanSession, id work.ID, proof ports.StepUpToken) (RevokedToken, error) {
 	scope := tx.Session().Scope().Ref()
 	intent, err := RevokeTokenIntent(scope, id)
 	if err != nil {
-		return err
+		return RevokedToken{}, err
 	}
 	rows, _, _, _, err := s.tokenIssuer(ctx, tx, session, scope)
 	if err != nil {
-		return err
+		return RevokedToken{}, err
 	}
 	token, err := rows.TokenForRevoke(ctx, id)
 	if err != nil {
-		return err
+		return RevokedToken{}, err
 	}
-	if token.ID != id || token.Scope != scope || token.Revoked {
-		return errcode.RES001
+	if token.ID != id || !policy.Contains(scope, token.Scope) || token.Revoked {
+		return RevokedToken{}, errcode.RES001
 	}
 	if _, err := s.ConsumeInTx(ctx, tx, session, intent, proof); err != nil {
-		return err
+		return RevokedToken{}, err
 	}
-	if err := rows.RevokeToken(ctx, id, s.clock.Now()); err != nil {
-		return err
+	now := s.clock.Now()
+	if err := rows.RevokeToken(ctx, id, now); err != nil {
+		return RevokedToken{}, err
 	}
-	return tokenAudit(ctx, tx, rows, "revokeToken")
+	if err := tokenAudit(ctx, tx, rows, "revokeToken"); err != nil {
+		return RevokedToken{}, err
+	}
+	return RevokedToken{ID: token.ID, Kind: token.Kind, Scope: token.Scope,
+		ExpiresAt: token.ExpiresAt, RevokedAt: now}, nil
 }
 
 type AuthenticatedToken struct {

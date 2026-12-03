@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codename-dev/codename/internal/domain/audit"
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	"github.com/codename-dev/codename/internal/domain/policy"
@@ -83,7 +82,7 @@ func (r *repository) tenant(ctx context.Context, scope model.TenantScope, _ port
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	copy := r.state.clone()
-	if err := run(ctx, transaction{state: &copy, scope: scope, trace: audit.RequestID(ctx)}); err != nil {
+	if err := run(ctx, transaction{state: &copy, scope: scope, trace: ports.RequestIDFromContext(ctx)}); err != nil {
 		return err
 	}
 	r.state = copy

@@ -5,11 +5,13 @@ import (
 	"errors"
 	"time"
 
-	"github.com/codename-dev/codename/internal/domain/audit"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -34,12 +36,16 @@ func (s session) PrincipalID() ports.SubjectID { return s.scope.Subject().ID() }
 func (s session) TraceID() ports.RequestID { return s.trace }
 
 type tenantTx struct {
-	session         session
-	queries         *sqlgen.Queries
-	raw             pgx.Tx
-	store           *Store
-	pendingPlan     model.ChangePlan
-	planSubjectName string
+	session          session
+	queries          *sqlgen.Queries
+	raw              pgx.Tx
+	store            *Store
+	pendingPlan      model.ChangePlan
+	planSubjectName  string
+	stagedReview     storedDeployment
+	stagedHeld       *deploymentHold
+	deploymentIntent deploymentIntent
+	rollbackBase     work.Generation
 }
 
 var _ ports.TenantTx = (*tenantTx)(nil)
@@ -53,6 +59,10 @@ func (store *Store) InTenantTx(ctx context.Context, scope ports.TenantScope, mod
 	if err != nil {
 		return err
 	}
+	return store.inScopedTx(ctx, scope, options, fn)
+}
+
+func (store *Store) inScopedTx(ctx context.Context, scope ports.TenantScope, options pgx.TxOptions, fn func(context.Context, ports.TenantTx) error) error {
 	if fn == nil {
 		return ErrTxCallback
 	}
@@ -69,16 +79,13 @@ func (store *Store) InTenantTx(ctx context.Context, scope ports.TenantScope, mod
 		if err := queries.BindIdentityInstallation(ctx, postgresID(scope.Ref().InstallationID)); err != nil {
 			return databaseError("could not bind installation scope", err)
 		}
-		if store.role == API && mode == ports.ReadWrite {
+		if store.role == API && options.AccessMode == pgx.ReadWrite {
 			// Serialize organization mutations before taking identity or resource row locks.
 			if err := queries.LockPlanKey(ctx, "api-tenant/"+scope.Ref().OrganizationID.String()); err != nil {
 				return databaseError("could not lock tenant mutations", err)
 			}
 		}
 		trace := ports.RequestIDFromContext(ctx)
-		if trace == (ports.RequestID{}) {
-			trace = audit.RequestID(ctx)
-		}
 		bound := &tenantTx{session: session{scope: scope, trace: trace}, queries: queries, raw: tx, store: store}
 		if err := fn(ctx, bound); err != nil {
 			return err
@@ -187,5 +194,11 @@ func databaseError(operation string, cause error) error {
 	if cause == nil {
 		return nil
 	}
-	return &operationError{operation: operation, cause: cause}
+	err := &operationError{operation: operation, cause: cause}
+	var pgErr *pgconn.PgError
+	if errors.Is(cause, context.DeadlineExceeded) ||
+		(errors.As(cause, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014")) {
+		return errors.Join(errcode.PLATFORM002, err)
+	}
+	return err
 }

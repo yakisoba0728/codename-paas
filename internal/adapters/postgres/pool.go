@@ -53,12 +53,42 @@ func open(ctx context.Context, dsn string, role Role, maxConns int32, installati
 	config.MinIdleConns = 0
 	config.MaxConns = maxConns
 	// Drop caller-controlled startup options, including inherited role and app.* settings.
-	config.ConnConfig.RuntimeParams = map[string]string{"search_path": "pg_catalog,codename,pg_temp"}
+	settings := map[string]string{"search_path": "pg_catalog,codename,pg_temp"}
+	if role == API {
+		settings["statement_timeout"] = "3s"
+		settings["lock_timeout"] = "1s"
+		settings["idle_in_transaction_session_timeout"] = "15s"
+	}
+	queueInstallation := ""
 	if installation != (ports.ID{}) {
-		config.ConnConfig.RuntimeParams["app.queue_installation_id"] = installation.String()
+		queueInstallation = installation.String()
+		settings["app.queue_installation_id"] = queueInstallation
+	}
+	config.ConnConfig.RuntimeParams = settings
+	names := make([]string, 0, len(settings)+len(scopeSettings))
+	values := make([]string, 0, cap(names))
+	for name, value := range settings {
+		names, values = append(names, name), append(values, value)
+	}
+	for _, name := range scopeSettings {
+		names, values = append(names, name), append(values, "")
+	}
+	if queueInstallation == "" {
+		names, values = append(names, "app.queue_installation_id"), append(values, "")
 	}
 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
-		return connectRole(ctx, conn, role)
+		if err := connectRole(ctx, conn, role); err != nil {
+			return err
+		}
+		if !cleanSession(ctx, conn, role, names, values) {
+			return ErrRoleConnection
+		}
+		return nil
+	}
+	config.AfterRelease = func(conn *pgx.Conn) bool {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		return cleanSession(ctx, conn, role, names, values)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -119,4 +149,22 @@ func connectRole(ctx context.Context, conn *pgx.Conn, role Role) error {
 		return databaseError(ErrRoleConnection.Error(), err)
 	}
 	return nil
+}
+
+// Scope settings are transaction-local. PostgreSQL can leave an empty placeholder
+// after their first use, which is equivalent to an unset scope.
+var scopeSettings = [...]string{
+	"app.account_name", "app.challenge_id", "app.installation_id", "app.lookup_id",
+	"app.lookup_mac", "app.org_id", "app.session_id", "app.stage_plan_id", "app.subject_id",
+}
+
+func cleanSession(ctx context.Context, conn *pgx.Conn, role Role, names, values []string) bool {
+	const check = `
+SELECT current_user = $1 AND session_user = $2 AND NOT EXISTS (
+    SELECT FROM ROWS FROM (pg_catalog.unnest($3::text[]), pg_catalog.unnest($4::text[])) AS settings(name, value)
+    WHERE coalesce(pg_catalog.current_setting(name, true), '') <> value
+)`
+	var clean bool
+	err := conn.QueryRow(ctx, check, string(role), conn.Config().User, names, values).Scan(&clean)
+	return err == nil && clean
 }

@@ -1,13 +1,13 @@
 package rest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 	"time"
 
-	"github.com/codename-dev/codename/internal/domain/audit"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -21,8 +21,10 @@ func requestMetadata(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-		ctx := ports.WithRequestID(r.Context(), ports.RequestID(requestID))
-		next.ServeHTTP(w, r.WithContext(audit.WithRequestID(ctx, ports.RequestID(requestID))))
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
+		ctx = ports.WithRequestID(ctx, ports.RequestID(requestID))
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -32,6 +34,9 @@ func badRequest(w http.ResponseWriter, r *http.Request, _ error) {
 
 func writeProblem(w http.ResponseWriter, r *http.Request, err error) {
 	requestID := work.ID(ports.RequestIDFromContext(r.Context()))
+	if errors.Is(r.Context().Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		err = errcode.New(errcode.PLATFORM002, err)
+	}
 	problem, _ := errcode.ToProblem(err, requestID.String())
 	if problem.Status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", "Bearer")

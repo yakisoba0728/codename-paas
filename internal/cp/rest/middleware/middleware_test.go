@@ -66,6 +66,7 @@ func TestReadJSON(t *testing.T) {
 		code              errcode.Code
 	}{
 		{"accepted", `{"account":"ok"}`, "application/json; charset=utf-8", false, ""},
+		{"maximum size", "{}" + strings.Repeat(" ", (1<<20)-2), "application/json", true, ""},
 		{"missing", "", "application/json", false, errcode.REQ001},
 		{"size header", strings.Repeat(" ", maxJSONBody+1), "application/json", false, errcode.REQ003},
 		{"size stream", strings.Repeat(" ", maxJSONBody+1), "application/json", true, errcode.REQ003},
@@ -102,7 +103,7 @@ func TestReadJSON(t *testing.T) {
 }
 
 func TestCheckAccept(t *testing.T) {
-	for _, accept := range []string{"", "application/*", "*/*,text/plain", "application/json; q=0.25"} {
+	for _, accept := range []string{"", "application/*", "*/*,text/plain", "application/json; q=0.25", "application/json; charset=UTF-8; q=0.5"} {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 		if accept != "" {
 			r.Header.Set("Accept", accept)

@@ -89,7 +89,7 @@ func (h *IdentityHandlers) createToken(ctx context.Context, request server.Creat
 	defer proof.Destroy()
 	var issued identity.IssuedToken
 	err = h.backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
-		if err := h.backend.CheckTokenReplay(ctx, tx, request.Params.IdempotencyKey, intent.Digest); err != nil {
+		if err := h.backend.CheckTokenReplay(ctx, tx, string(intent.Action), request.Params.IdempotencyKey, intent.Digest); err != nil {
 			return err
 		}
 		var err error
@@ -97,7 +97,7 @@ func (h *IdentityHandlers) createToken(ctx context.Context, request server.Creat
 		if err != nil {
 			return err
 		}
-		return h.backend.RecordTokenReplay(ctx, tx, request.Params.IdempotencyKey, intent.Digest, issued.ID)
+		return h.backend.RecordTokenReplay(ctx, tx, string(intent.Action), request.Params.IdempotencyKey, intent.Digest, issued.ID)
 	})
 	if err != nil {
 		issued.Value.Destroy()
@@ -120,4 +120,41 @@ func optionalUID(value work.ID) *server.UID {
 	}
 	uid := server.UID(value)
 	return &uid
+}
+
+func (s *strictServer) revokeToken(ctx context.Context, request server.RevokeTokenRequestObject) (server.RevokeTokenResponseObject, error) {
+	h := s.deps.Identity
+	if h == nil {
+		return nil, errcode.RES001
+	}
+	ref := model.ScopeRef{InstallationID: h.operator.InstallationID(), OrganizationID: work.ID(request.OrgId)}
+	scope, err := tenantScope(Principal(ctx), ref)
+	if err != nil {
+		return nil, err
+	}
+	intent, err := identity.RevokeTokenIntent(ref, work.ID(request.TokenId))
+	if err != nil {
+		return nil, err
+	}
+	proof := secretvalue.New([]byte(stepUpPrefix + request.Params.CodenameStepUp))
+	defer proof.Destroy()
+	var revoked identity.RevokedToken
+	err = h.backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		if err := h.backend.CheckTokenReplay(ctx, tx, string(intent.Action), request.Params.IdempotencyKey, intent.Digest); err != nil {
+			return err
+		}
+		var err error
+		revoked, err = h.service.RevokeTokenWithMetadataInTx(ctx, tx, authSession(ctx).session, work.ID(request.TokenId), proof)
+		if err != nil {
+			return err
+		}
+		return h.backend.RecordTokenReplay(ctx, tx, string(intent.Action), request.Params.IdempotencyKey, intent.Digest, revoked.ID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return server.RevokeToken200JSONResponse{
+		Uid: server.UID(revoked.ID), Kind: server.TokenMetadataKind(revoked.Kind), ExpiresAt: revoked.ExpiresAt, RevokedAt: &revoked.RevokedAt,
+		ProjectRef: optionalUID(revoked.Scope.ProjectID), EnvironmentRef: optionalUID(revoked.Scope.EnvironmentID),
+	}, nil
 }

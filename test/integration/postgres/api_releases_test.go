@@ -1,0 +1,248 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"crypto/rand"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/domain/identity"
+	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/domain/releases"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+func (f *apiFixture) checkReleaseProcess(t *testing.T, admin *pgx.Conn, ctx context.Context, backend *postgres.IdentityStore,
+	auth *identity.Service, human model.TenantScope, session ports.HumanSession, humanToken string, clock *testClock) {
+	t.Helper()
+	ref := human.Ref()
+	var app work.ID
+	require(t, admin.QueryRow(ctx, `SELECT project_id::text, environment_id::text, id::text FROM codename.applications
+WHERE org_id=$1 AND name='scoped-ci'`, ref.OrganizationID.String()).Scan(
+		(*stringID)(&ref.ProjectID), (*stringID)(&ref.EnvironmentID), (*stringID)(&app)))
+	scope, err := model.NewTenantScope(human.Subject(), work.ScopeEnvironment, ref)
+	require(t, err)
+	revision := seedReleaseProcess(t, ctx, admin, ref, app, session)
+	clock.now = time.Unix((f.step+12)*30, 0)
+	ai := f.issueScopedToken(t, ctx, backend, auth, scope, session, identity.TokenSpec{
+		Kind: identity.TokenAI, Scope: ref, Permissions: []string{"releases:write"}, Toolsets: []string{"deploy"},
+		Risk: model.RiskChange, IPs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+	}, f.step+12)
+	defer ai.Value.Destroy()
+	var aiToken string
+	require(t, ai.Value.Reveal(func(raw []byte) error { aiToken = string(raw); return nil }))
+	org := "/api/v1/organizations/" + ref.OrganizationID.String()
+	application := org + "/projects/" + ref.ProjectID.String() + "/environments/" + ref.EnvironmentID.String() + "/applications/" + app.String()
+	f.call(t, false, "GET", application+"/revisions", humanToken, nil, 200, &server.RevisionPage{})
+	f.call(t, false, "GET", application+"/revisions/"+revision.String(), humanToken, nil, 200, &server.Revision{})
+	f.call(t, false, "GET", application+"/revisions/"+newFixtureID(t).String(), humanToken, nil, 404, nil)
+	for _, input := range []map[string]any{
+		{"baseGeneration": 1, "revisionRef": newFixtureID(t).String()},
+		{"baseGeneration": 1, "revisionRef": revision.String(), "placementRefs": []string{newFixtureID(t).String()}},
+	} {
+		f.callHeaders(t, false, "POST", application+"/releases/plan", humanToken, input,
+			map[string]string{"Idempotency-Key": rand.Text()}, 422, nil)
+	}
+	var plan server.ChangePlan
+	f.callHeaders(t, false, "POST", application+"/releases/plan", aiToken,
+		map[string]any{"baseGeneration": 1, "revisionRef": revision.String()}, map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)
+	if plan.Status == nil || plan.Status.Phase != server.ChangePlanStatusPhaseAwaitingApproval {
+		t.Fatal("protected deployment was not waiting for approval")
+	}
+	planID := model.PlanID(plan.Metadata.Uid)
+	planPath := "/api/v1/change-plans/" + work.ID(planID).String()
+	f.call(t, false, "GET", planPath, aiToken, nil, 200, &server.ChangePlan{})
+	headers := map[string]string{"If-Match": plans.ETag(work.Digest{1}), "Idempotency-Key": rand.Text()}
+	f.callHeaders(t, false, "POST", planPath+"/apply", aiToken, map[string]string{}, headers, 412, nil)
+	digest, err := plans.ParseIfMatch(`"` + string(plan.Status.Digest) + `"`)
+	require(t, err)
+	headers["If-Match"] = plans.ETag(digest)
+	f.callHeaders(t, false, "POST", planPath+"/apply", aiToken, map[string]string{}, headers, 403, nil)
+
+	var page server.ApprovalPage
+	f.call(t, false, "GET", org+"/approvals", humanToken, nil, 200, &page)
+	var approval work.ID
+	for _, item := range page.Items {
+		if model.PlanID(item.Spec.PlanRef) == planID {
+			approval = work.ID(item.Metadata.Uid)
+			break
+		}
+	}
+	if approval == (work.ID{}) {
+		t.Fatal("deployment approval was not listed")
+	}
+	intent, err := plans.ApprovalIntent(ref, []plans.ApprovalItem{{ID: approval, PlanID: planID, Digest: digest}}, false)
+	require(t, err)
+	clock.now = time.Unix((f.step+13)*30, 0)
+	proof := f.proveIntent(t, ctx, auth, session, intent, f.step+13)
+	defer proof.Destroy()
+	approvalHeaders := map[string]string{"If-Match": plans.ETag(digest), "Idempotency-Key": rand.Text()}
+	require(t, proof.Reveal(func(raw []byte) error {
+		approvalHeaders["Codename-Step-Up"] = strings.TrimPrefix(string(raw), "cdn_step_")
+		return nil
+	}))
+	f.callHeaders(t, false, "POST", org+"/approvals/"+approval.String()+"/approve", humanToken,
+		map[string]string{}, approvalHeaders, 200, &server.Approval{})
+	apply := map[string]string{"approvalRef": approval.String()}
+	var first, replay server.Operation
+	f.callHeaders(t, false, "POST", planPath+"/apply", aiToken, apply, headers, 202, &first)
+	f.callHeaders(t, false, "POST", planPath+"/apply", aiToken, apply, headers, 202, &replay)
+	if first.Metadata.Uid != replay.Metadata.Uid {
+		t.Fatal("conditional apply replay changed the operation")
+	}
+	var release server.Release
+	f.call(t, false, "GET", application+"/releases/"+work.ID(first.Metadata.Uid).String(), humanToken, nil, 200, &release)
+	f.call(t, false, "GET", application+"/releases/"+newFixtureID(t).String(), humanToken, nil, 404, nil)
+	if work.ID(release.Spec.RevisionRef) != revision || len(release.Spec.PlacementRefs) != 2 {
+		t.Fatal("queued release did not preserve the common revision and both placements")
+	}
+	f.call(t, false, "GET", application+"/releases", humanToken, nil, 200, &server.ReleasePage{})
+	f.checkMixedProjection(t, admin, ref, app, revision, work.ID(first.Metadata.Uid), application, humanToken)
+	f.checkReleaseRollback(t, admin, ref, app, revision, application, humanToken)
+	f.checkPersistedHeldResolution(t, admin, ctx, backend, auth, scope, session, clock, app, revision, application, humanToken)
+	t.Log("HTTP process: deployment plan, If-Match, human approval, apply replay, mixed release history and placement rollback verified")
+}
+
+func (f *apiFixture) checkMixedProjection(t *testing.T, admin *pgx.Conn, ref model.ScopeRef, app, revision, operation work.ID, application, bearer string) {
+	t.Helper()
+	store, err := postgres.OpenWorker(f.ctx, f.workerDSN, ref.InstallationID, 3, postgres.DefaultLeaseTTL)
+	require(t, err)
+	defer store.Close()
+	actor, err := model.NewSubject(model.SubjectID(newFixtureID(t)), model.SubjectSystem)
+	require(t, err)
+	scope, err := model.NewTenantScope(actor, work.ScopeEnvironment, ref)
+	require(t, err)
+	targets, err := admin.Query(f.ctx, `SELECT p.id::text, g.runtime::text, t.id::text, a.id::text, t.server_id
+FROM codename.placements p JOIN codename.placement_groups g ON p.org_id=g.org_id AND p.group_id=g.id
+JOIN codename.placement_group_targets m ON g.org_id=m.org_id AND g.id=m.group_id
+JOIN codename.targets t ON m.org_id=t.org_id AND m.target_id=t.id
+JOIN codename.agents a ON t.org_id=a.org_id AND t.id=a.target_id
+WHERE p.org_id=$1 AND p.application_id=$2 ORDER BY g.runtime`, ref.OrganizationID.String(), app.String())
+	require(t, err)
+	defer targets.Close()
+	plan := releases.Plan{OperationID: operation, Generation: 2, Fence: 2}
+	for targets.Next() {
+		var placement, id, agent work.ID
+		var kind string
+		var host pgtype.UUID
+		require(t, targets.Scan((*stringID)(&placement), &kind, (*stringID)(&id), (*stringID)(&agent), &host))
+		runtime := work.RuntimeDocker
+		if kind == "kubernetes" {
+			runtime = work.RuntimeKubernetes
+		}
+		plan.Deployments = append(plan.Deployments, releases.Deployment{PlacementID: placement,
+			Revision: releases.Revision{ID: revision, Digest: work.Digest{1}}, Targets: []releases.Target{{
+				Ref: work.TargetRef{Kind: runtime, TargetID: id, AgentID: agent}, ResourceID: newFixtureID(t), HostID: host.Bytes,
+			}},
+		})
+	}
+	require(t, targets.Err())
+	require(t, store.UpdateRollout(f.ctx, scope, app, func(state *releases.State) error { return state.Start(plan) }))
+	for i := range 5 {
+		var command releases.Command
+		require(t, store.UpdateRollout(f.ctx, scope, app, func(state *releases.State) error {
+			var err error
+			command, _, err = state.Next(operation)
+			return err
+		}))
+		effect := releases.Succeeded
+		if i == 4 {
+			effect = releases.Failed
+		}
+		require(t, store.UpdateRollout(f.ctx, scope, app, func(state *releases.State) error {
+			return state.Record(releases.Result{Token: command.Token, Effect: effect, ObservedAt: time.Now()})
+		}))
+	}
+	var observed server.Release
+	f.call(t, false, "GET", application+"/releases/"+operation.String(), bearer, nil, 200, &observed)
+	if observed.Status == nil || observed.Status.Phase != server.ReleaseStatusPhaseMixed ||
+		observed.Status.Targets == nil || len(*observed.Status.Targets) != 2 {
+		t.Fatal("mixed release did not expose both observed target outcomes")
+	}
+}
+
+func (f *apiFixture) checkReleaseRollback(t *testing.T, admin *pgx.Conn, ref model.ScopeRef, app, revision work.ID, application, token string) {
+	t.Helper()
+	query := `INSERT INTO codename.release_placement_states (org_id,project_id,environment_id,application_id,placement_id,last_healthy_revision_id)
+SELECT org_id,project_id,environment_id,application_id,id,$3 FROM codename.placements
+WHERE org_id=$1 AND application_id=$2 AND name='default'
+ON CONFLICT (org_id,placement_id) DO UPDATE SET last_healthy_revision_id=EXCLUDED.last_healthy_revision_id
+RETURNING placement_id::text`
+	var placement work.ID
+	require(t, admin.QueryRow(f.ctx, query, ref.OrganizationID.String(), app.String(), revision.String()).Scan((*stringID)(&placement)))
+	path := application + "/releases/rollback/plan"
+	input := map[string]any{"baseGeneration": 2, "placementRef": newFixtureID(t).String()}
+	f.callHeaders(t, false, "POST", path, token, input, map[string]string{"Idempotency-Key": rand.Text()}, 404, nil)
+	input["placementRef"] = placement.String()
+	input["revisionRef"] = newFixtureID(t).String()
+	f.callHeaders(t, false, "POST", path, token, input, map[string]string{"Idempotency-Key": rand.Text()}, 422, nil)
+	delete(input, "revisionRef")
+	var plan server.ChangePlan
+	f.callHeaders(t, false, "POST", path, token, input, map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)
+	var op server.Operation
+	planPath := "/api/v1/change-plans/" + work.ID(plan.Metadata.Uid).String()
+	f.callHeaders(t, false, "POST", planPath+"/apply", token, map[string]string{}, map[string]string{
+		"Idempotency-Key": rand.Text(), "If-Match": `"` + string(plan.Status.Digest) + `"`,
+	}, 202, &op)
+	var release server.Release
+	f.call(t, false, "GET", application+"/releases/"+work.ID(op.Metadata.Uid).String(), token, nil, 200, &release)
+	if work.ID(release.Spec.RevisionRef) != revision || len(release.Spec.PlacementRefs) != 1 || work.ID(release.Spec.PlacementRefs[0]) != placement {
+		t.Fatal("rollback did not select the last healthy revision for the requested placement")
+	}
+}
+
+func seedReleaseProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, ref model.ScopeRef, app work.ID, session ports.HumanSession) work.ID {
+	t.Helper()
+	org, project, env, application := ref.OrganizationID.String(), ref.ProjectID.String(), ref.EnvironmentID.String(), app.String()
+	plan, operation, revision := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t)
+	registry, artifact, service := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String()
+	host, target, group, placement := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String()
+	cluster, kTarget, kGroup, kPlacement := newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String(), newFixtureID(t).String()
+	actor := work.ID(session.Subject).String()
+	for _, item := range []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO codename.change_plans (org_id,project_id,environment_id,id,actor_id,actor_kind,action,subject_kind,subject_id,input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,trust_generation,risk_level,impact,change_count,phase,expires_at)
+VALUES ($1,$2,$3,$4,$5,'human','planAppDeploy','Application',$6,sha256('origin'),sha256('origin'),sha256('origin'),'{}','[]',1,1,1,'change','rolling',1,'Applied', now()+interval '1 hour')`, []any{org, project, env, plan, actor, application}},
+		{`INSERT INTO codename.operations (org_id,project_id,environment_id,id,plan_id,plan_digest,actor_id,subject_kind,subject_id,action,scope_kind,authority,authority_ref,trust_generation,policy_generation,phase)
+VALUES ($1,$2,$3,$4,$5,sha256('origin'),$6,'Application',$7,'planAppDeploy','environment','managed',$6,1,1,'Queued')`, []any{org, project, env, operation, plan, actor, application}},
+		{`INSERT INTO codename.operation_authorizations (org_id,operation_id,policy_generation,subject_id,authorized_by,plan_digest,authority,principal_user_id,principal_session_id)
+VALUES ($1,$2,1,$3,$4,sha256('origin'),'managed',$4,$5)`, []any{org, operation, application, actor, session.ID.String()}},
+		{"INSERT INTO codename.registry_accounts (org_id,id,name,origin,repository) VALUES ($1,$2,'rest-deploy','https://registry.example.test','demo')", []any{org, registry}},
+		{"INSERT INTO codename.artifact_submissions (org_id,project_id,environment_id,application_id,id,registry_id,digest,platforms) VALUES ($1,$2,$3,$4,$5,$6,sha256('revision'),ARRAY['linux/amd64'])", []any{org, project, env, application, artifact, registry}},
+		{"INSERT INTO codename.revisions (org_id,project_id,environment_id,application_id,id,spec_digest,immutable_spec,origin_operation_id,origin_plan_id) VALUES ($1,$2,$3,$4,$5,sha256('revision'),'{}',$6,$7)", []any{org, project, env, application, revision.String(), operation, plan}},
+		{"INSERT INTO codename.revision_artifacts (org_id,project_id,environment_id,application_id,revision_id,artifact_id) VALUES ($1,$2,$3,$4,$5,$6)", []any{org, project, env, application, revision.String(), artifact}},
+		{"INSERT INTO codename.services (org_id,project_id,environment_id,application_id,id,name,availability,spec) VALUES ($1,$2,$3,$4,$5,'deploy-web','replicated','{}')", []any{org, project, env, application, service}},
+		{"INSERT INTO codename.servers (org_id,id,name,roles,network_provider) VALUES ($1,$2,'rest-deploy','{workload}','byo')", []any{org, host}},
+		{"INSERT INTO codename.targets (org_id,id,runtime,server_id) VALUES ($1,$2,'docker',$3)", []any{org, target, host}},
+		{`INSERT INTO codename.agents (org_id,id,target_id,approved_roles,public_key_fingerprint,delivery_public_key,enrollment_generation,trust_generation,approved_at)
+VALUES ($1,$2,$3,'{workload}',sha256('agent-fingerprint'),sha256('agent-public-key'),1,1,now())`, []any{org, newFixtureID(t).String(), target}},
+		{"INSERT INTO codename.placement_groups (org_id,id,name,runtime) VALUES ($1,$2,'rest-deploy','docker')", []any{org, group}},
+		{"INSERT INTO codename.placement_group_grants (org_id,project_id,environment_id,group_id) VALUES ($1,$2,$3,$4)", []any{org, project, env, group}},
+		{"INSERT INTO codename.placement_group_targets (org_id,group_id,target_id,runtime) VALUES ($1,$2,$3,'docker')", []any{org, group, target}},
+		{"INSERT INTO codename.placements (org_id,project_id,environment_id,application_id,id,service_id,group_id,name,desired_replicas) VALUES ($1,$2,$3,$4,$5,$6,$7,'default',1)", []any{org, project, env, application, placement, service, group}},
+		{"INSERT INTO codename.clusters (org_id,id,name,distribution) VALUES ($1,$2,'rest-deploy-k','k3s')", []any{org, cluster}},
+		{"INSERT INTO codename.targets (org_id,id,runtime,cluster_id) VALUES ($1,$2,'kubernetes',$3)", []any{org, kTarget, cluster}},
+		{`INSERT INTO codename.agents (org_id,id,target_id,approved_roles,public_key_fingerprint,delivery_public_key,enrollment_generation,trust_generation,approved_at)
+VALUES ($1,$2,$3,'{workload}',sha256('k-agent-fingerprint'),sha256('k-agent-public-key'),1,1,now())`, []any{org, newFixtureID(t).String(), kTarget}},
+		{"INSERT INTO codename.placement_groups (org_id,id,name,runtime) VALUES ($1,$2,'rest-deploy-k','kubernetes')", []any{org, kGroup}},
+		{"INSERT INTO codename.placement_group_grants (org_id,project_id,environment_id,group_id) VALUES ($1,$2,$3,$4)", []any{org, project, env, kGroup}},
+		{"INSERT INTO codename.placement_group_targets (org_id,group_id,target_id,runtime) VALUES ($1,$2,$3,'kubernetes')", []any{org, kGroup, kTarget}},
+		{"INSERT INTO codename.placements (org_id,project_id,environment_id,application_id,id,service_id,group_id,name,desired_replicas) VALUES ($1,$2,$3,$4,$5,$6,$7,'k3s',1)", []any{org, project, env, application, kPlacement, service, kGroup}},
+	} {
+		_, err := admin.Exec(ctx, item.query, item.args...)
+		require(t, err)
+	}
+	return revision
+}

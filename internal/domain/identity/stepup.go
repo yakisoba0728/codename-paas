@@ -39,9 +39,6 @@ func (s *Service) Begin(ctx context.Context, session ports.HumanSession, intent 
 	if err != nil {
 		return challenge, s.reject(ctx, action, session.Subject, err)
 	}
-	if err := s.limit(session.Subject[:]); err != nil {
-		return challenge, s.reject(ctx, action, session.Subject, err)
-	}
 	id, err := s.newID()
 	if err != nil {
 		return challenge, err
@@ -50,6 +47,9 @@ func (s *Service) Begin(ctx context.Context, session ports.HumanSession, intent 
 		now := s.clock.Now()
 		if _, err := liveSession(ctx, rows, session, now); err != nil {
 			return session.Subject, err
+		}
+		if !s.allowSubject(&s.sessionAttempts, session.ID[:]) {
+			return session.Subject, errcode.AUTH004
 		}
 		challenge = ports.StepUpChallenge{ID: model.ChallengeID(id), ExpiresAt: minTime(now.Add(challengeTTL), session.ExpiresAt)}
 		return session.Subject, rows.InsertStepUp(ctx, StepUp{ID: challenge.ID, SessionID: session.ID, Binding: binding, ExpiresAt: challenge.ExpiresAt})
@@ -108,9 +108,6 @@ func minTime(left, right time.Time) time.Time {
 
 func (s *Service) Verify(ctx context.Context, session ports.HumanSession, id model.ChallengeID, evidence ports.MFAEvidence) (ports.StepUpToken, error) {
 	const action = "finishStepUp"
-	if err := s.limit(session.Subject[:]); err != nil {
-		return ports.StepUpToken{}, s.reject(ctx, action, session.Subject, err)
-	}
 	token, mac := s.credential(stepUpPrefix)
 	err := s.mutate(ctx, action, session.Subject, func(ctx context.Context, rows Rows) (model.SubjectID, error) {
 		return session.Subject, s.verifyStepUp(ctx, rows, session, id, evidence, mac)
@@ -127,6 +124,9 @@ func (s *Service) verifyStepUp(ctx context.Context, rows Rows, session ports.Hum
 	user, err := liveSession(ctx, rows, session, now)
 	if err != nil {
 		return err
+	}
+	if !s.allowSubject(&s.sessionAttempts, session.ID[:]) {
+		return errcode.AUTH004
 	}
 	challenge, err := rows.StepUp(ctx, id)
 	if err != nil {
