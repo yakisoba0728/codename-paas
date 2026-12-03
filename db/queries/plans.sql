@@ -127,7 +127,7 @@ SELECT org_id FROM operation_index WHERE id = $1;
 
 -- name: ReadOperationDetail :one
 SELECT o.id,o.plan_id,o.project_id,o.environment_id,o.action,o.phase,coalesce(o.reason,'')::text AS reason,
-       o.subject_id,o.subject_kind,o.created_at,o.finished_at,o.release_id,
+       o.subject_id,o.subject_kind,o.created_at,o.finished_at,o.release_id,o.failure_class,
        CASE WHEN o.subject_kind = 'Application' THEN o.subject_id
             WHEN parent.subject_kind = 'Application' THEN parent.subject_id
             ELSE NULL::uuid END::uuid AS application_id,

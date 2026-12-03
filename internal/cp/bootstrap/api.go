@@ -347,7 +347,7 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	deps.ReadOperation = func(ctx context.Context, principal ports.Principal, scope model.ScopeRef, application, operation work.ID) (rest.OperationView, error) {
 		value, detail, err := backend.ReadOperation(ctx, principal, scope, application, operation)
 		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind, Application: detail.Application,
-			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
+			Release: detail.Release, FailureClass: detail.FailureClass, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
 	}
 	releaseDeps := ReleaseDependencies{
 		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret,

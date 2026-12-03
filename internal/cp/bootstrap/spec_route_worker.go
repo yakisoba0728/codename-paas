@@ -2,7 +2,6 @@ package bootstrap
 
 import (
 	"context"
-	"time"
 
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -33,4 +32,4 @@ func specRouteDispatch(source specRouteSource, execute ports.SpecRouteExecutor, 
 type edgeWorkerPending struct{}
 
 func (edgeWorkerPending) Error() string             { return "edge worker awaits its configured executor" }
-func (edgeWorkerPending) RetryAfter() time.Duration { return time.Minute }
+func (edgeWorkerPending) ExecutorUnavailable() bool { return true }

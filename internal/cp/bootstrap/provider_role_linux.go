@@ -99,7 +99,7 @@ func runProviderQueue(ctx context.Context, store *postgres.Store, installation, 
 	if err != nil {
 		return err
 	}
-	river, err := queue.NewRiver(store.QueuePool(), store.DispatchBinder, queue.RiverConfig{ProvidersOnly: true})
+	river, err := queue.NewRiver(store.QueuePool(), store.DispatchBinder, queue.RiverConfig{ProvidersOnly: true, RecordExecutorWait: store.RecordExecutorWait})
 	if err != nil {
 		return err
 	}

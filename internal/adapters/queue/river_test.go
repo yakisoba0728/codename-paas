@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
 )
 
 type testBinder struct{ tx *testDispatchTx }
@@ -101,6 +102,48 @@ func TestRiverDeliveryDisposition(t *testing.T) {
 		default:
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("work error=%v want=%v", err, tc.want)
+			}
+		}
+	}
+}
+
+type fixtureExecutorUnavailable struct{}
+
+func (fixtureExecutorUnavailable) Error() string             { return "executor unavailable" }
+func (fixtureExecutorUnavailable) ExecutorUnavailable() bool { return true }
+
+func TestExecutorWaitRecordsBackoffAndStops(t *testing.T) {
+	args := stepDelivery{OrgID: ports.ID{1}, OperationID: ports.ID{2}, Step: 1, Generation: 3}
+	for _, test := range []struct {
+		metadata string
+		want     time.Duration
+	}{
+		{`{}`, time.Minute},
+		{`{"snoozes":2}`, 4 * time.Minute},
+		{`{"snoozes":7}`, 15 * time.Minute},
+		{`{"snoozes":8}`, 0},
+	} {
+		job := &river.Job[stepDelivery]{Args: args, JobRow: &rivertype.JobRow{Metadata: []byte(test.metadata)}}
+		recorded := false
+		w := stepWorker{
+			handle: func(context.Context, ports.DispatchNotice) error { return fixtureExecutorUnavailable{} },
+			recordExecutorWait: func(_ context.Context, notice ports.DispatchNotice, delay time.Duration) error {
+				recorded = notice == args.notice() && delay == test.want
+				return nil
+			},
+		}
+		err := w.Work(t.Context(), job)
+		if !recorded {
+			t.Fatalf("wait state was not recorded for %s", test.metadata)
+		}
+		if test.want == 0 {
+			if err != nil {
+				t.Fatalf("exhausted executor wait returned %v", err)
+			}
+		} else {
+			var snooze *river.JobSnoozeError
+			if !errors.As(err, &snooze) || snooze.Duration != test.want {
+				t.Fatalf("executor wait %s returned %v", test.metadata, err)
 			}
 		}
 	}

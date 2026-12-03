@@ -72,7 +72,7 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		return err
 	}
 	defer store.Close()
-	riverConfig := queue.RiverConfig{IncludeProviders: deps.ProviderAccounts != nil || deps.Tunnels != nil || deps.Tailnet != nil}
+	riverConfig := queue.RiverConfig{RecordExecutorWait: store.RecordExecutorWait, IncludeProviders: deps.ProviderAccounts != nil || deps.Tunnels != nil || deps.Tailnet != nil}
 	if err := configureGitHubSupply(&riverConfig, store, config.GitHubIntake, deps.GitHub, deps.GitHubPolling); err != nil {
 		return err
 	}

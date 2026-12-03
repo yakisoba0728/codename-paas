@@ -407,7 +407,7 @@ func (f *edgeProviderFixture) checkProviderAccountWork(t *testing.T) {
 		{name: "rejected", response: 403, phase: "Failed", condition: "False", reason: "ScopeUnverified", spec: cloud},
 		{name: "unavailable", response: 503, phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: cloud},
 		{name: "rate-limited", response: 429, phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: cloud},
-		{name: "retry-exhausted", response: 503, phase: "Failed", condition: "False", reason: "ScopeUnverified", spec: cloud, exhaustRetries: true},
+		{name: "retry-exhausted", response: 503, phase: "Failed", condition: "Unknown", reason: "ScopePending", spec: cloud, exhaustRetries: true},
 		{name: "tailscale", phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: server.ProviderAccountSpec{
 			Type: "tailscale", AccountId: "recorded.example.test", CredentialRef: f.providerCredential(t, f.tailAccount),
 			AllowedTags: new([]server.ProviderAccountSpecAllowedTags{"tag:codename-server"}),
@@ -493,8 +493,12 @@ func (f *edgeProviderFixture) verifyNewAccount(t *testing.T, check accountVerifi
 	if len(verification.Conditions) != 1 || string(verification.Conditions[0].Status) != check.condition || verification.Conditions[0].Reason != check.reason {
 		t.Fatalf("expected %s provider scope condition, got %+v", check.name, verification.Conditions)
 	}
-	if check.exhaustRetries && state != "Failed/provider-unavailable" {
-		t.Fatalf("retry budget exhausted with incorrect operation state: %s", state)
+	if check.exhaustRetries {
+		var result server.Operation
+		f.call(t, false, "GET", "/api/v1/operations/"+op.Metadata.Uid.String(), f.token, nil, 200, &result)
+		if len(result.Status.Conditions) != 1 || result.Status.Conditions[0].Reason != "ProviderUnavailable" {
+			t.Fatalf("retry budget exhausted with incorrect operation status: %+v", result.Status)
+		}
 	}
 }
 

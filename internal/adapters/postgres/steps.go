@@ -345,6 +345,34 @@ func settleStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, phase
 	}))
 }
 
+func (store *Store) RecordExecutorWait(ctx context.Context, notice ports.DispatchNotice, delay time.Duration) error {
+	key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID,
+		Step: notice.Step, TrustGeneration: notice.TrustGeneration}
+	return store.inWorkerTx(ctx, key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		current, err := store.lockOperation(ctx, q, key)
+		if err != nil {
+			return err
+		}
+		if runnableOperation(current) != nil {
+			return nil
+		}
+		return recordEdgeExecutionStatus(ctx, q, key, "executor-unavailable", delay)
+	})
+}
+
+func recordEdgeExecutionStatus(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, class string, delay time.Duration) error {
+	phase := sqlgen.OperationPhaseFailed
+	var retry pgtype.Timestamptz
+	if delay > 0 {
+		phase = sqlgen.OperationPhaseRetryWait
+		retry = timestamp(time.Now().Add(delay))
+	}
+	return databaseError("could not record edge execution status", q.RecordEdgeExecutionStatus(ctx, sqlgen.RecordEdgeExecutionStatusParams{
+		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)), Phase: phase,
+		FailureClass: pgtype.Text{String: class, Valid: true}, RetryAt: retry,
+	}))
+}
+
 // Negative values never match the PostgreSQL constraints on steps and fences.
 func signedStepNumber(number uint32) int32 {
 	if number > math.MaxInt32 {

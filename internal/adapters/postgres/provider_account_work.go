@@ -122,7 +122,7 @@ func (store *Store) FailProviderAccountCheck(ctx context.Context, lease ports.Le
 		if err := clearStepLease(ctx, q, lease, false); err != nil {
 			return err
 		}
-		return settleStep(ctx, q, lease.Key, sqlgen.OperationPhaseFailed, "provider-unavailable")
+		return recordEdgeExecutionStatus(ctx, q, lease.Key, "provider-unavailable", 0)
 	})
 }
 
