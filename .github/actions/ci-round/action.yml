@@ -9,6 +9,10 @@ inputs:
     description: Base commit for change-scoped checks.
     default: ''
 
+  e2e:
+    description: Run the tagged live E2E suite after the round gates.
+    default: 'false'
+
 runs:
   using: composite
   steps:
@@ -32,6 +36,9 @@ runs:
         CI_IR: ${{ steps.round.outputs.ir }}
         CI_BASE: ${{ inputs.base }}
         BLUEPRINT_DIR: ${{ vars.BLUEPRINT_DIR }}
+    - shell: bash
+      if: inputs.e2e == 'true' && steps.round.outputs.ir != '6'
+      run: make test-e2e
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       if: always()
       with:
