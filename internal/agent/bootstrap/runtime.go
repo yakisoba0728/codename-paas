@@ -207,16 +207,38 @@ func openConfiguredRuntime(ctx context.Context) (RuntimeComponents, error) {
 	if config.Role == work.RoleBuilder && (registration.Session == nil || os.Getenv(sessionConfigEnv) != "" || os.Getenv(edgeSessionConfigEnv) != "") {
 		return RuntimeComponents{}, errcode.AGENT001
 	}
+	if registration.Session == nil {
+		return OpenRuntime(ctx, config)
+	}
+	return OpenRuntimeSession(ctx, config, *registration.Session)
+}
+
+// RuntimeSession names the credentials and trust pins of a runtime's gateway session.
+type RuntimeSession = runtimeSessionConfig
+
+// OpenRuntimeSession opens the runtime and binds its gateway session. Cluster
+// evidence is a function a caller supplies in config: the environment
+// registration cannot carry one, so the agent binary stays observation-only
+// on a cluster nothing verified.
+func OpenRuntimeSession(ctx context.Context, config RuntimeConfig, session RuntimeSession) (RuntimeComponents, error) {
 	components, err := OpenRuntime(ctx, config)
-	if err != nil || registration.Session == nil {
+	if err != nil {
 		return components, err
 	}
-	components, err = registration.Session.bind(ctx, config, components)
+	bound, err := session.bind(ctx, config, components)
 	if err != nil {
 		_ = components.Close()
 		return RuntimeComponents{}, err
 	}
-	return components, nil
+	return bound, nil
+}
+
+// Serve runs the bound gateway session until it ends.
+func (c RuntimeComponents) Serve(ctx context.Context, gateway string) error {
+	if c.session == nil {
+		return errcode.AGENT001
+	}
+	return c.session.run(ctx, gateway)
 }
 
 type RuntimeFactory func() (RuntimeComponents, error)

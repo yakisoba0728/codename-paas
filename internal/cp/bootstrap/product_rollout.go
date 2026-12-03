@@ -17,13 +17,14 @@ import (
 type productReleaseDispatch struct {
 	store  *postgres.Store
 	issuer DeploymentIssuer
+	signer cpipc.StepSigner
 	holder work.ID
 }
 
 func productReleaseHandlers(store *postgres.Store, signer cpipc.StepSigner, principal ports.Principal, config WorkerConfig) (
 	func(context.Context, rollout.Worker, ports.DispatchNotice) (bool, error), rollout.Dispatch,
 ) {
-	dispatch := productReleaseDispatch{store: store, issuer: NewDeploymentIssuer(store, signer, config.Installation), holder: ports.ID(config.Principal)}
+	dispatch := productReleaseDispatch{store: store, issuer: NewDeploymentIssuer(store, signer, config.Installation), signer: signer, holder: ports.ID(config.Principal)}
 	return func(ctx context.Context, worker rollout.Worker, notice ports.DispatchNotice) (bool, error) {
 		ref, appID, err := store.ProductRolloutApplication(ctx, notice)
 		if err != nil || appID == (work.ID{}) {
@@ -50,6 +51,9 @@ func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Applicat
 	token, scope := cmd.Token, app.Scope.Ref()
 	if !ok || notice.OrganizationID != scope.OrganizationID || work.ID(notice.OperationID) != token.OperationID {
 		return errcode.WORK001
+	}
+	if token.Target.Kind == work.RuntimeKubernetes {
+		return d.submitKubernetes(ctx, app, cmd, notice)
 	}
 	if token.Phase == releases.Verify && token.Sequence == 2 && notice.Step == 1 && token.Target.Kind == work.RuntimeDocker {
 		// Verification waits for a signed workload observation.

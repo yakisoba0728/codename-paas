@@ -5,6 +5,11 @@ import (
 	"testing"
 	"time"
 
+	core "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	kuberuntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
+
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -79,6 +84,32 @@ func TestFirstBindingResumesOrReplacesUnconfirmedBinding(t *testing.T) {
 			if bound.UID != stableServiceUID || bound.Spec.Selector[revisionKey] != shift.RevisionID.String() ||
 				bound.Annotations[initialBindingKey] != "" || c.exists(abandoned) != (shift.RevisionID == crashed.RevisionID) {
 				t.Fatalf("unconfirmed first binding was not resolved: %+v", bound)
+			}
+		})
+	}
+}
+
+// A first binding that fails reports a rejection only once the Service is
+// parked and the candidate is gone. Otherwise its effect is unknown.
+func TestFirstBindingThatCannotParkIsUnknown(t *testing.T) {
+	for name, fail := range map[string]struct{ verb, resource string }{
+		"the Service stays bound": {"update", "services"},
+		"the candidate remains":   {"delete", "deployments"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newShiftCluster(t, 300*time.Millisecond)
+			first := guardedRevision()
+			first.Stage = runtime.KubernetesShift
+			c.addRevision(first)
+			c.withheld[first.RevisionID.String()] = true
+			c.client.PrependReactor(fail.verb, fail.resource, func(action k8stesting.Action) (bool, kuberuntime.Object, error) {
+				if update, ok := action.(k8stesting.UpdateAction); ok && update.GetObject().(*core.Service).Spec.Selector[revisionKey] != unboundRevision {
+					return false, nil, nil
+				}
+				return true, nil, apierrors.NewServiceUnavailable("the API server went away")
+			})
+			if err := c.executor.applyRevision(t.Context(), first); errcode.Of(err) != errcode.WORK002 {
+				t.Fatalf("a first binding left in place was reported as settled: %v", err)
 			}
 		})
 	}

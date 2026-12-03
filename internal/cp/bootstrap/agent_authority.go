@@ -59,7 +59,8 @@ func (a agentAuthority) handle(ctx context.Context, verb cpipc.SessionVerb, req 
 		if err != nil {
 			return err
 		}
-		if !slices.Equal(identity.RoleNames, []string{"workload"}) && !slices.Equal(identity.RoleNames, []string{"edge"}) {
+		if !slices.Equal(identity.RoleNames, []string{"workload"}) && !slices.Equal(identity.RoleNames, []string{"edge"}) &&
+			!slices.Equal(identity.RoleNames, []string{connectorRole}) {
 			return cpipc.ErrDenied
 		}
 		key, err := tx.SigningKey(ctx, a.keyID, identity.Trust)
@@ -133,14 +134,21 @@ func (a agentAuthorityTx) handle(ctx context.Context, verb cpipc.SessionVerb, re
 
 func (a agentAuthorityTx) isEdge() bool { return slices.Equal(a.row.RoleNames, []string{"edge"}) }
 
+func (a agentAuthorityTx) isConnector() bool {
+	return slices.Equal(a.row.RoleNames, []string{connectorRole})
+}
+
 func (a agentAuthorityTx) identity() *agentwire.Hello {
-	role := agentwire.WorkloadRole
-	if a.isEdge() {
+	role, kind := agentwire.WorkloadRole, agentwire.ServerTarget
+	switch {
+	case a.isEdge():
 		role = agentwire.EdgeRole
+	case a.isConnector():
+		role, kind = agentwire.ClusterConnector, agentwire.ClusterTarget
 	}
 	return &agentwire.Hello{
 		InstallationId: a.scope.Installation.String(), OrgId: a.scope.Org.String(), AgentId: a.scope.Agent.String(),
-		TargetId: a.row.Target.String(), TargetKind: agentwire.ServerTarget, Roles: []agentwire.AgentRole{role},
+		TargetId: a.row.Target.String(), TargetKind: kind, Roles: []agentwire.AgentRole{role},
 		TrustGeneration: a.row.Trust, EnrollmentGeneration: a.row.Enrollment,
 	}
 }
@@ -154,8 +162,11 @@ func (a agentAuthorityTx) checkpoint(ctx context.Context, req cpipc.AgentRequest
 		return nil, cpipc.ErrDenied
 	}
 	compatibility := agentwire.DockerCompatibility()
-	if a.isEdge() {
+	switch {
+	case a.isEdge():
 		compatibility.Capabilities = edgeCapabilities(nil)
+	case a.isConnector():
+		compatibility.Capabilities = []string{agentwire.KubernetesInventoryCapability}
 	}
 	version, capabilities, compatible := compatibility.Negotiate(h)
 	if version != req.Protocol || !slices.Equal(capabilities, req.Capabilities) {
@@ -458,6 +469,9 @@ func (a agentAuthorityTx) work(ctx context.Context, session work.ID) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
+	if a.isConnector() {
+		return a.connectorWork(ctx, step)
+	}
 	evidence, err := step.Evidence(ctx)
 	if err != nil {
 		return nil, err
@@ -466,6 +480,24 @@ func (a agentAuthorityTx) work(ctx context.Context, session work.ID) ([]byte, er
 		return nil, cpipc.ErrDenied
 	}
 	view, err := newWorkEvidence(step, evidence, a.row, a.key, a.scope.Installation)
+	if err != nil {
+		return nil, err
+	}
+	return view.restore(a.now)
+}
+
+// connectorWork restores the envelope this signer already signed for the
+// connector. The stored input is accepted only under that signature.
+func (a agentAuthorityTx) connectorWork(ctx context.Context, step *postgres.SigningStepTx) ([]byte, error) {
+	evidence, err := step.KubernetesEvidence(ctx)
+	if err != nil {
+		return nil, err
+	}
+	input, err := agentwire.DecodeSignerInput(evidence.Input)
+	if err != nil || evidence.Agent != a.scope.Agent {
+		return nil, cpipc.ErrDenied
+	}
+	view, err := newConnectorEvidence(step, evidence, a.row, a.key, a.scope.Installation, input, evidence.Input)
 	if err != nil {
 		return nil, err
 	}

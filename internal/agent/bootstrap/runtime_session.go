@@ -70,7 +70,7 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	runner.Journal = local
 	engine := executor.Executor{Journal: local, Bind: bind, Runtime: components.Executor}
 	runner.Actions = map[work.ActionKind]workcodec.ActionRequirement{action: {Version: "0.1.0"}}
-	if config.Role == work.RoleWorkload {
+	if config.Role == work.RoleWorkload || config.Role == work.RoleClusterConnector {
 		runner.Actions[work.ActionRetireRevision] = workcodec.ActionRequirement{Version: "0.1.0"}
 	}
 	if components.connector != nil {

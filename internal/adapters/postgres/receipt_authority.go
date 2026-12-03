@@ -102,19 +102,24 @@ func (tx *tenantTx) ReceiptAuthority(ctx context.Context, org ports.ID, attempt 
 }
 
 func certifiedIdentityKey(der, fingerprint []byte) ([ed25519.PublicKeySize]byte, work.Digest, error) {
+	key, err := leafIdentityKey(der)
+	digest := sha256.Sum256(key[:])
+	if err != nil || len(fingerprint) != len(digest) || digest != work.Digest(fingerprint) {
+		return [ed25519.PublicKeySize]byte{}, work.Digest{}, errcode.AGENT003
+	}
+	return key, digest, nil
+}
+
+func leafIdentityKey(der []byte) ([ed25519.PublicKeySize]byte, error) {
 	certs, err := x509.ParseCertificates(der)
 	if err != nil || len(certs) == 0 {
-		return [ed25519.PublicKeySize]byte{}, work.Digest{}, errcode.AGENT003
+		return [ed25519.PublicKeySize]byte{}, errcode.AGENT003
 	}
 	key, ok := certs[0].PublicKey.(ed25519.PublicKey)
 	if !ok || len(key) != ed25519.PublicKeySize {
-		return [ed25519.PublicKeySize]byte{}, work.Digest{}, errcode.AGENT003
+		return [ed25519.PublicKeySize]byte{}, errcode.AGENT003
 	}
-	digest := sha256.Sum256(key)
-	if len(fingerprint) != len(digest) || digest != work.Digest(fingerprint) {
-		return [ed25519.PublicKeySize]byte{}, work.Digest{}, errcode.AGENT003
-	}
-	return [ed25519.PublicKeySize]byte(key), digest, nil
+	return [ed25519.PublicKeySize]byte(key), nil
 }
 
 func lockAgentReceipts(ctx context.Context, tx pgx.Tx, org, agent ports.ID) error {
