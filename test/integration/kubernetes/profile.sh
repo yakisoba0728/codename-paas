@@ -4,6 +4,10 @@ umask 077
 cd -- "$(dirname -- "$0")/../../.."
 fixtures=deploy/helm/kubernetes
 profile=${1:?gateway or ingress}
+if [[ ${CN_PERF_K3S:-} == 1 && ${R3B_DISPOSABLE_PROFILE:-} != 1 ]]; then
+  printf '성능 픽스처는 일회용 k3s 프로필에서만 실행합니다.\n' >&2
+  exit 2
+fi
 : "${KUBECONFIG:?explicit test kubeconfig required}"
 run_id=${CODENAME_INTEGRATION_RUN_ID:-$(openssl rand -hex 6)}
 [[ "$run_id" =~ ^[a-z0-9]{6,16}$ ]]
@@ -26,7 +30,7 @@ inventory() {
   if [[ -n "$(kubectl get crd gatewayclasses.gateway.networking.k8s.io --ignore-not-found -o name)" ]]; then
     kubectl get gatewayclass "$ns" --ignore-not-found -o name
   fi
-  if [[ -z "${R3B_SHARED_CERT_MANAGER:-}" && ${CN_PERF_K3S:-} != 1 ]]; then
+  if [[ -z "${R3B_SHARED_CERT_MANAGER:-}" ]]; then
     kubectl get crd,mutatingwebhookconfigurations,validatingwebhookconfigurations -o json |
       jq -r --arg release "$ns-cert" --arg namespace "$edge_ns" '
         .items[]
