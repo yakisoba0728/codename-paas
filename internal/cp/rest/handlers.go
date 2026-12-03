@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/codename-dev/codename/internal/cp/rest/release"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
@@ -26,6 +27,9 @@ type AccessState struct {
 }
 
 type Dependencies struct {
+	ReceiveWebhook        ReceiveWebhook
+	Releases              *release.Service
+	PlanOperations        *release.PlanOperations
 	ReadOperation         OperationReader
 	Identity              *IdentityHandlers
 	ReadAccess            func(context.Context) (AccessState, error)

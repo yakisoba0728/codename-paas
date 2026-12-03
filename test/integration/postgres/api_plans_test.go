@@ -136,6 +136,7 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[s
 		f.checkHeldRetry(t, admin, ctx, backend, auth, human, session, clock, key, dsns["worker"], sessionToken)
 	})
 
+	f.checkReleaseProcess(t, admin, ctx, backend, auth, human, session, sessionToken, clock)
 }
 
 func (f *apiFixture) checkStoreScope(t *testing.T, store *postgres.Store, backend *postgres.IdentityStore,

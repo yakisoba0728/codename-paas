@@ -43,6 +43,7 @@ type apiFixture struct {
 	ctx                          context.Context
 	local, management            *http.Client
 	origin, setupToken, password string
+	workerDSN                    string
 	subject, org                 work.ID
 	totpKey                      []byte
 	step                         int64
@@ -63,6 +64,7 @@ func testAPIProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, root str
 	require(t, listener.Close())
 	fixture := apiFixture{
 		ctx: ctx, origin: "http://" + address, management: &http.Client{Timeout: 3 * time.Second}, password: rand.Text(),
+		workerDSN: dsns["worker"],
 	}
 	installation, otherOrg := newFixtureID(t), newFixtureID(t)
 	_, err = admin.Exec(ctx, `INSERT INTO codename.installations(id, access_profile, isolation_profile, management_origin)
@@ -105,6 +107,8 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	require(t, admin.QueryRow(ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1", installation.String()).
 		Scan((*stringID)(&fixture.org)))
 	fixture.verifySessions(t, admin, otherOrg, dsns, installation, key)
+	stop()
+	fixture.checkWebhookProcess(t, admin, installation, root, workDir, address, socket, keyFile, dsnFile)
 }
 
 type stringID work.ID

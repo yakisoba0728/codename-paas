@@ -1,0 +1,158 @@
+package release
+
+import (
+	"context"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+)
+
+type PlanReader interface {
+	ReleaseOperation(context.Context, ports.ID, ports.Principal, ports.OperationID) (ports.ReleaseOperation, error)
+	ReleaseApprovals(context.Context, ports.ReleaseQuery) ([]ports.ReleaseApprovalRecord, error)
+	PlanScope(context.Context, work.ID, ports.Principal, model.PlanID) (ports.TenantScope, error)
+	PlanDisplay(context.Context, ports.TenantScope, model.ChangePlan) (ports.PlanPresentation, error)
+}
+
+type PlanOperations struct {
+	Service      *plans.Service
+	Reader       PlanReader
+	Installation work.ID
+}
+
+func (s PlanOperations) PlanRelease(ctx context.Context, request plans.CreateRequest) (server.ChangePlan, error) {
+	plan, err := s.Service.Create(ctx, request)
+	if err != nil {
+		return server.ChangePlan{}, err
+	}
+	return s.view(ctx, request.Scope, plan)
+}
+
+func (s PlanOperations) Get(ctx context.Context, actor ports.Principal, req server.GetChangePlanRequestObject) (server.GetChangePlanResponseObject, error) {
+	id := model.PlanID(req.PlanId)
+	scope, err := s.Reader.PlanScope(ctx, s.Installation, actor, id)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := s.Service.Get(ctx, scope, ports.RequestIDFromContext(ctx), id)
+	if err != nil {
+		return nil, err
+	}
+	body, err := s.view(ctx, scope, plan)
+	return server.GetChangePlan200JSONResponse{Body: body, Headers: server.GetChangePlan200ResponseHeaders{
+		ETag: new(plans.ETag(plan.Digest)),
+	}}, err
+}
+
+func (s PlanOperations) Apply(ctx context.Context, actor ports.Principal, session ports.HumanSession,
+	req server.ApplyChangePlanRequestObject) (server.ApplyChangePlanResponseObject, error) {
+	id := model.PlanID(req.PlanId)
+	scope, err := s.Reader.PlanScope(ctx, s.Installation, actor, id)
+	if err != nil {
+		return nil, err
+	}
+	request := plans.ApplyRequest{
+		Scope: scope, RequestID: ports.RequestIDFromContext(ctx), PlanID: id,
+		IfMatch: req.Params.IfMatch, IdempotencyKey: req.Params.IdempotencyKey, Session: session,
+	}
+	if req.Body.ApprovalRef != nil {
+		request.ApprovalID = work.ID(*req.Body.ApprovalRef)
+	}
+	if req.Params.CodenameStepUp != nil {
+		request.StepUp = secretvalue.New([]byte(*req.Params.CodenameStepUp))
+		defer request.StepUp.Destroy()
+	}
+	if req.Params.CodenameConfirmation != nil {
+		value := secretvalue.New([]byte(*req.Params.CodenameConfirmation))
+		defer value.Destroy()
+		request.Confirmation = &value
+	}
+	result, err := s.Service.Apply(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	op := result.Operation
+	record, err := s.Reader.ReleaseOperation(ctx, s.Installation, actor, op.ID)
+	if err != nil {
+		return nil, errcode.New(errcode.PLATFORM002, err)
+	}
+	body, err := operationView(record)
+	if err != nil {
+		return nil, err
+	}
+	return server.ApplyChangePlan202JSONResponse{OperationAcceptedJSONResponse: server.OperationAcceptedJSONResponse{
+		Body: body, Headers: server.OperationAcceptedResponseHeaders{Location: new("/api/v1/operations/" + work.ID(op.ID).String())},
+	}}, nil
+}
+
+func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan model.ChangePlan) (server.ChangePlan, error) {
+	display, err := s.Reader.PlanDisplay(ctx, scope, plan)
+	if err != nil {
+		return server.ChangePlan{}, err
+	}
+	if plan.BaseGeneration > math.MaxInt {
+		return server.ChangePlan{}, errcode.PLATFORM001
+	}
+	diff := make([]server.PlanDifference, 0, len(display.Differences))
+	for _, value := range display.Differences {
+		path := "/" + value.Component
+		if value.Reference != (work.ID{}) {
+			path += "/" + value.Reference.String()
+		}
+		diff = append(diff, server.PlanDifference{Path: path, Change: server.PlanDifferenceChange(value.Change),
+			Before: reviewedStepRisk(value.Before), After: reviewedStepRisk(value.After)})
+	}
+	approvals := []server.ApprovalRequirement{}
+	if plan.Phase == model.PlanAwaitingApproval {
+		approvals = append(approvals, server.ApprovalRequirement{Count: 1, Kind: "person"})
+	}
+	return server.ChangePlan{
+		ApiVersion: server.CodenameExamplev1alpha1, Kind: "ChangePlan",
+		Metadata: scopedMetadata(plan.Scope, work.ID(plan.ID), display.CreatedAt, strings.Trim(plans.ETag(plan.Digest), "\"")),
+		Spec:     server.ChangePlanSpec{SubjectRef: server.SubjectRef{Uid: server.UID(display.Subject), Kind: server.SubjectRefKind(display.SubjectKind)}},
+		Status: &server.ChangePlanStatus{
+			Phase: server.ChangePlanStatusPhase(plan.Phase), Digest: "sha256:" + plan.Digest.String(),
+			BaseGeneration: int(plan.BaseGeneration), ExpiresAt: plan.ExpiresAt, Conditions: []server.Condition{},
+			Diff: diff, Impact: server.Impact(display.Impact), Irreversible: plan.Irreversible,
+			Risk: server.Risk(plan.Risk), RequiredApprovals: approvals, OperationRef: optionalID(work.ID(display.Operation)),
+		},
+	}, nil
+}
+
+func reviewedStepRisk(risk string) *server.UntrustedBlock {
+	if risk == "" {
+		return nil
+	}
+	return &server.UntrustedBlock{Source: "deployment-review", Text: risk, Untrusted: true}
+}
+
+func scopedMetadata(scope model.ScopeRef, id work.ID, created time.Time, version string) server.ScopedMetadata {
+	return server.ScopedMetadata{Uid: server.UID(id), Name: id.String(),
+		Org: optionalID(scope.OrganizationID), Project: optionalID(scope.ProjectID), Environment: optionalID(scope.EnvironmentID),
+		Generation: 1, CreatedAt: created, UpdatedAt: created, ResourceVersion: version,
+	}
+}
+
+func (s PlanOperations) PlanHeldResolution(ctx context.Context, actor ports.Principal,
+	req server.PlanResolveHeldOperationRequestObject) (server.PlanResolveHeldOperationResponseObject, error) {
+	id := model.OperationID(req.OperationId)
+	operation, err := s.Reader.ReleaseOperation(ctx, s.Installation, actor, id)
+	if err != nil {
+		return nil, err
+	}
+	body, err := s.PlanRelease(ctx, plans.CreateRequest{
+		Scope: operation.Scope, RequestID: ports.RequestIDFromContext(ctx), Action: "planResolveHeldOperation",
+		Target: work.ID(id), Input: req.Body, IdempotencyKey: req.Params.IdempotencyKey,
+	})
+	return server.PlanResolveHeldOperation201JSONResponse{PlanCreatedJSONResponse: server.PlanCreatedJSONResponse{
+		Body: body, Headers: server.PlanCreatedResponseHeaders{Location: new("/api/v1/change-plans/" + work.ID(body.Metadata.Uid).String())},
+	}}, err
+}

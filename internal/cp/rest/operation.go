@@ -44,8 +44,20 @@ func (s *strictServer) getOperation(ctx context.Context, request server.GetOpera
 }
 
 func (h *IdentityHandlers) readCredential(ctx context.Context, token secretvalue.Value) (identity.AuthenticatedToken, error) {
+	_, credential, err := h.authenticateCredential(ctx, Authorization{Bearer: token})
+	if err != nil || credential.Principal.Kind() == model.SubjectHuman {
+		return credential, err
+	}
+	if !slices.Contains(credential.Permissions, "operations:read") ||
+		(credential.Principal.Kind() == model.SubjectAutomation && credential.Kind == identity.TokenAI && !slices.Contains(credential.Toolsets, "read")) {
+		return identity.AuthenticatedToken{}, errcode.RES001
+	}
+	return credential, nil
+}
+
+func (h *IdentityHandlers) authenticateCredential(ctx context.Context, auth Authorization) (context.Context, identity.AuthenticatedToken, error) {
 	var kind identity.TokenKind
-	err := token.Reveal(func(raw []byte) error {
+	err := auth.Bearer.Reveal(func(raw []byte) error {
 		switch {
 		case bytes.HasPrefix(raw, []byte("cdn_pat_")):
 			kind = identity.TokenPAT
@@ -57,22 +69,15 @@ func (h *IdentityHandlers) readCredential(ctx context.Context, token secretvalue
 		return nil
 	})
 	if err != nil {
-		return identity.AuthenticatedToken{}, errcode.AUTH001
+		return ctx, identity.AuthenticatedToken{}, errcode.AUTH001
 	}
 	if kind == "" {
-		_, principal, err := h.authorize(ctx, Authorization{Bearer: token})
-		return identity.AuthenticatedToken{Principal: principal}, err
+		ctx, principal, err := h.authorize(ctx, auth)
+		return ctx, identity.AuthenticatedToken{Principal: principal}, err
 	}
 	peer, _ := netip.ParseAddr(PeerAddress(ctx))
-	credential, err := h.service.AuthenticateToken(ctx, kind, token, peer)
-	if err != nil {
-		return identity.AuthenticatedToken{}, err
-	}
-	if !slices.Contains(credential.Permissions, "operations:read") ||
-		(kind == identity.TokenAI && !slices.Contains(credential.Toolsets, "read")) {
-		return identity.AuthenticatedToken{}, errcode.RES001
-	}
-	return credential, nil
+	credential, err := h.service.AuthenticateToken(ctx, kind, auth.Bearer, peer)
+	return ctx, credential, err
 }
 
 func operationResponse(view OperationView, requestID model.RequestID) (server.Operation, error) {

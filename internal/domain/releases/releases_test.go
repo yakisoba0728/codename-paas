@@ -54,8 +54,13 @@ func step(t *testing.T, state *State, expected Phase, effect Effect) Command {
 
 func complete(t *testing.T, state *State) Command {
 	t.Helper()
-	for _, phase := range []Phase{Prepare, Verify, Shift} {
-		step(t, state, phase, Succeeded)
+	step(t, state, Prepare, Succeeded)
+	step(t, state, Verify, Succeeded)
+	shift := step(t, state, Shift, Succeeded)
+	if shift.Token.Target.Kind == work.RuntimeKubernetes {
+		step(t, state, VerifyServing, Succeeded)
+		step(t, state, Drain, Succeeded)
+		return step(t, state, Retire, Succeeded)
 	}
 	return step(t, state, Drain, Succeeded)
 }
@@ -208,4 +213,62 @@ func singleWriterPlan(number byte, revision Revision) Plan {
 	p.Deployments[0].Targets = p.Deployments[0].Targets[:1]
 	p.Deployments[0].Targets[0].Exclusive = true
 	return p
+}
+
+func TestKubernetesRestoresSelectorBeforeRetiringFailedCandidate(t *testing.T) {
+	var state State
+	initial, candidate := revision(1), revision(2)
+	create := plan(1, initial)
+	create.Deployments = create.Deployments[1:]
+	start(t, &state, create)
+	complete(t, &state)
+	upgrade := plan(2, candidate)
+	upgrade.Deployments = upgrade.Deployments[1:]
+	start(t, &state, upgrade)
+	step(t, &state, Prepare, Succeeded)
+	step(t, &state, Verify, Succeeded)
+	step(t, &state, Shift, Succeeded)
+	step(t, &state, VerifyServing, Failed)
+
+	restore, ok, err := state.Next(upgrade.OperationID)
+	if err != nil || !ok || restore.Token.Phase != RestoreSelector || restore.Previous != initial {
+		t.Fatalf("selector 복구 단계 불일치: %+v, %v, %v", restore, ok, err)
+	}
+	now := time.Now()
+	if err := state.Record(Result{Token: restore.Token, Effect: Failed, ObservedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if _, next, _ := state.Next(upgrade.OperationID); next || state.Run.Status != EffectUnknown {
+		t.Fatal("복원 불명 상태에서 은퇴가 허용됨")
+	}
+	if err := state.Record(Result{Token: restore.Token, Effect: Succeeded, ObservedAt: now.Add(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	drain := step(t, &state, Drain, Succeeded)
+	retire := step(t, &state, Retire, Succeeded)
+	if drain.Retiring != candidate || retire.Retiring != candidate || state.Run.Status != Unsuccessful ||
+		state.Placements[retire.PlacementID].Targets[retire.Token.Target.TargetID].Serving != initial {
+		t.Fatalf("실패한 후보 은퇴 후 상태: %+v", state.Run)
+	}
+}
+
+func TestDockerReapplyRequiresNewReceiptFenceWithoutChangingRevision(t *testing.T) {
+	var state State
+	image := revision(1)
+	start(t, &state, singleWriterPlan(1, image))
+	prior := complete(t, &state)
+	start(t, &state, singleWriterPlan(2, image))
+	command, ok, err := state.Next(state.Run.Plan.OperationID)
+	if err != nil || !ok || command.Previous != command.Desired || command.Token.Resource.Fence <= prior.Token.Resource.Fence {
+		t.Fatalf("같은 리비전 재적용 토큰: %+v, %v", command, err)
+	}
+	stale := command.Token
+	stale.Resource = prior.Token.Resource
+	if err := state.Record(Result{Token: stale, Effect: Succeeded, ObservedAt: time.Now()}); !errors.Is(err, errcode.WORK001) {
+		t.Fatalf("이전 fence의 영수증 허용: %v", err)
+	}
+	last := complete(t, &state)
+	if last.Retiring != (Revision{}) || state.Run.Status != Successful {
+		t.Fatalf("같은 리비전 재적용 결과: %+v", state.Run)
+	}
 }

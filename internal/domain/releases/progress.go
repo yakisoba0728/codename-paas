@@ -32,9 +32,7 @@ func (s *State) Next(operation work.ID) (Command, bool, error) {
 			return Command{}, false, errcode.WORK001
 		}
 		sequence = last.Sequence + 1
-		if last.Phase != Drain {
-			phase = last.Phase + 1
-		}
+		phase = r.nextPhase(last, target.Ref.Kind)
 	}
 	previous := prior.Serving
 	if phase != Prepare {
@@ -46,11 +44,44 @@ func (s *State) Next(operation work.ID) (Command, bool, error) {
 			Target: target.Ref, Resource: ref, Phase: phase},
 		PlacementID: deployment.PlacementID, Desired: deployment.Revision, Previous: previous, Exclusive: target.Exclusive,
 	}
-	r.Current = &command
 	if phase == Prepare {
 		r.Previous = previous
 	}
+	if phase == Drain || phase == Retire {
+		command.Retiring = previous
+		if r.Restoring {
+			command.Retiring = deployment.Revision
+		}
+		if !r.Restoring && command.Retiring == command.Desired {
+			command.Retiring = Revision{}
+		}
+	}
+	r.Current = &command
 	return command, true, nil
+}
+
+func (r *Run) nextPhase(last Token, kind work.RuntimeKind) Phase {
+	if last.Phase == Retire || (last.Phase == Drain && last.Target.Kind != work.RuntimeKubernetes) {
+		return Prepare
+	}
+	if kind != work.RuntimeKubernetes {
+		return last.Phase + 1
+	}
+	switch last.Phase {
+	case Shift:
+		return VerifyServing
+	case VerifyServing:
+		if r.Restoring {
+			return RestoreSelector
+		}
+		return Drain
+	case RestoreSelector:
+		return Drain
+	case Drain:
+		return Retire
+	case Prepare, Verify, Retire:
+	}
+	return last.Phase + 1
 }
 
 func (s *State) Record(result Result) error {
@@ -87,7 +118,7 @@ func (s *State) recordCurrent(result Result) {
 	r.Progress[index].Phase = result.Token.Phase
 	r.Progress[index].Effect = result.Effect
 	r.Progress[index].ObservedAt = result.ObservedAt
-	if result.Effect == Unknown {
+	if result.Effect == Unknown || (result.Token.Phase == RestoreSelector && result.Effect == Failed) {
 		r.Status, r.UncertainAt = EffectUnknown, result.ObservedAt
 		return
 	}
@@ -95,10 +126,11 @@ func (s *State) recordCurrent(result Result) {
 	r.Results = append(r.Results, result)
 	r.Current, r.UncertainAt = nil, time.Time{}
 	if result.Effect == Failed {
-		s.retainFailedCandidate(command, result.PreviousStopped)
-		r.Status = Unsuccessful
-		if r.Shifted > 0 {
-			r.Status = PartiallyApplied
+		if result.Token.Phase == VerifyServing {
+			r.Restoring, r.Status = true, Pending
+		} else {
+			s.retainFailedCandidate(command, result.PreviousStopped)
+			r.fail()
 		}
 		return
 	}
@@ -124,17 +156,43 @@ func (s *State) advance(command Command) {
 				target.Serving = Revision{}
 			}
 		})
-	case Verify:
+	case Verify, VerifyServing:
 	case Shift:
 		s.updateTarget(command, func(target *TargetState) {
 			retain(target, target.Serving)
 			target.Serving = command.Desired
 		})
 		s.Run.Shifted++
+	case RestoreSelector:
+		s.updateTarget(command, func(target *TargetState) {
+			retain(target, target.Serving)
+			target.Serving = command.Previous
+		})
+		s.Run.Shifted--
 	case Drain:
-		s.updateTarget(command, func(target *TargetState) { target.Retained = nil })
-		s.completeTarget(command)
+		if command.Token.Target.Kind != work.RuntimeKubernetes {
+			s.finishTarget(command)
+		}
+	case Retire:
+		s.finishTarget(command)
 	}
+}
+
+func (r *Run) fail() {
+	r.Status = Unsuccessful
+	if r.Shifted > 0 {
+		r.Status = PartiallyApplied
+	}
+}
+
+func (s *State) finishTarget(command Command) {
+	s.updateTarget(command, func(target *TargetState) { target.Retained = nil })
+	if s.Run.Restoring {
+		s.Run.Progress[s.Run.progressIndex()].Effect = Failed
+		s.Run.fail()
+		return
+	}
+	s.completeTarget(command)
 }
 
 func (s *State) retainFailedCandidate(command Command, previousStopped bool) {

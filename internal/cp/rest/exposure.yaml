@@ -12,6 +12,19 @@ management:
   - revokeToken
   - verifyRoute
   - verifyProviderAccount
+  - listRelease
+  - getRelease
+  - listRevision
+  - getRevision
+  - planAppDeploy
+  - planReleaseRollback
+  - planResolveHeldOperation
+  - getChangePlan
+  - applyChangePlan
+  - listApproval
+  - getApproval
+  - approveApproval
+  - denyApproval
 unix:
   - getOnboardingStatus
   - bootstrapBegin
