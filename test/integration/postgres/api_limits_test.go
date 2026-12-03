@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -138,14 +139,55 @@ WHERE installation_id=$1 AND action='startLogin' AND safe_fields->>'code'=$2`, i
 		}
 	}
 
+	f.call(t, false, "POST", login, "", map[string]string{"account": apiAccount, "password": f.password}, 200, &server.MFAChallenge{})
+
+	// Enough new sources to fill the account limiter table leave the owner able to log in from a source it has not used.
+	f.floodOwnerLogins(t, 2200)
+	owner := *f
+	owner.management = &http.Client{Transport: loopbackPeer("127.0.0.3")}
 	var challenge server.MFAChallenge
-	f.call(t, false, "POST", login, "", map[string]string{"account": apiAccount, "password": f.password}, 200, &challenge)
+	owner.call(t, false, "POST", login, "", map[string]string{"account": apiAccount, "password": f.password}, 200, &challenge)
 	// Token issuance used the previous available TOTP step.
 	if delay := time.Until(time.Unix((f.step+2)*30, 0)); delay > 0 {
 		time.Sleep(delay + 100*time.Millisecond)
 	}
-	f.call(t, false, "POST", login+"/verify", "", map[string]string{
+	owner.call(t, false, "POST", login+"/verify", "", map[string]string{
 		"challengeToken": challenge.ChallengeToken, "totp": f.code(f.step + 3),
 	}, 200, &server.SessionIssued{})
 	f.step++
+}
+
+// floodOwnerLogins sends one wrong owner password from each of n new loopback sources. Each source adds two keys to
+// the server's account limiter, so 2200 sources more than fill its 4096 keys.
+func (f *apiFixture) floodOwnerLogins(t *testing.T, n int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(f.ctx, time.Minute)
+	defer cancel()
+	sources := make(chan string)
+	results := make(chan apiResult, n)
+	var workers sync.WaitGroup
+	started := time.Now()
+	for range 128 {
+		workers.Go(func() {
+			for source := range sources {
+				result, _ := f.timedLogin(ctx, loopbackPeer(source), map[string]string{"account": apiAccount, "password": rand.Text()})
+				results <- result
+			}
+		})
+	}
+	for i := range n {
+		sources <- fmt.Sprintf("127.1.%d.%d", i/250, i%250+1)
+	}
+	close(sources)
+	workers.Wait()
+	close(results)
+	statuses := map[int]int{}
+	for result := range results {
+		require(t, result.err)
+		if result.status != http.StatusUnauthorized && result.status != http.StatusTooManyRequests {
+			t.Fatalf("flooded owner login returned HTTP %d", result.status)
+		}
+		statuses[result.status]++
+	}
+	t.Logf("%d wrong owner passwords from new sources in %s: HTTP status counts %v", n, time.Since(started).Round(time.Millisecond), statuses)
 }
