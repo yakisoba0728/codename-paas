@@ -177,7 +177,8 @@ func (f *r2Fixture) enrollingNode(name string) *r2EnrollingNode {
 type r2EnrollmentRun struct {
 	node    *r2EnrollingNode
 	process *os.Process
-	done    chan error
+	done    chan struct{}
+	err     error
 	log     string
 }
 
@@ -191,10 +192,11 @@ func (n *r2EnrollingNode) enroll(token []byte) *r2EnrollmentRun {
 	process, wait, err := execargv.StartProductFixtureEnrollment(n.f.ctx, filepath.Join(n.f.root, "codename-agent"),
 		[]string{"CODENAME_AGENT_SESSION_CONFIG=" + filepath.Join(n.dir, "session.json")}, input, log)
 	check(n.f.t, err)
-	run := &r2EnrollmentRun{node: n, process: process, done: make(chan error, 1), log: log.Name()}
+	run := &r2EnrollmentRun{node: n, process: process, done: make(chan struct{}), log: log.Name()}
 	go func() {
-		run.done <- wait()
+		run.err = wait()
 		_ = log.Close()
+		close(run.done)
 	}()
 	n.f.t.Cleanup(func() { _ = process.Kill() })
 	n.runs = append(n.runs, run)
@@ -208,8 +210,16 @@ const r2EnrollmentPatience = 90 * time.Second
 
 func (r *r2EnrollmentRun) waitFor(text string) {
 	r.node.f.t.Helper()
-	for deadline := time.Now().Add(r2EnrollmentPatience); !strings.Contains(r.output(), text); time.Sleep(100 * time.Millisecond) {
-		if time.Now().After(deadline) || r.node.f.ctx.Err() != nil {
+	deadline := time.After(r2EnrollmentPatience)
+	for !strings.Contains(r.output(), text) {
+		select {
+		case <-time.After(100 * time.Millisecond):
+			continue
+		case <-r.done:
+		case <-deadline:
+		case <-r.node.f.ctx.Done():
+		}
+		if !strings.Contains(r.output(), text) {
 			r.node.f.t.Fatalf("enrollment output lacks %q: %s", text, r.output())
 		}
 	}
@@ -218,19 +228,18 @@ func (r *r2EnrollmentRun) waitFor(text string) {
 func (r *r2EnrollmentRun) exit() int {
 	r.node.f.t.Helper()
 	select {
-	case err := <-r.done:
-		var exited interface{ ExitCode() int }
-		switch {
-		case err == nil:
-			return 0
-		case errors.As(err, &exited):
-			return exited.ExitCode()
-		}
-		r.node.f.t.Fatal(err)
+	case <-r.done:
 	case <-time.After(r2EnrollmentPatience):
 		r.node.f.t.Fatalf("the enrollment command did not finish: %s", r.output())
 	}
-	return -1
+	var exited interface{ ExitCode() int }
+	if r.err != nil && !errors.As(r.err, &exited) {
+		r.node.f.t.Fatal(r.err)
+	}
+	if r.err == nil {
+		return 0
+	}
+	return exited.ExitCode()
 }
 
 func (r *r2EnrollmentRun) interrupt() int {
