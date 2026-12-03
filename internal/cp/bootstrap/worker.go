@@ -67,6 +67,7 @@ type WorkerDependencies struct {
 	Signer                 cpipc.StepSigner
 	EdgeRoutes             EdgeWorkPublisher
 	FinalizeRoute          RouteFinalizer
+	ReleaseRouteWait       RouteWaitReleaser
 	RouteNetwork           RouteNetworkRuntime
 	productGitHub          *productGitHubConfig
 	productRollouts        bool
@@ -193,11 +194,15 @@ func configureRouteWorker(config WorkerConfig, deps *WorkerDependencies) error {
 	if config.RouteCompletion == nil {
 		return nil
 	}
-	if deps.FinalizeRoute != nil {
+	if deps.FinalizeRoute != nil || deps.ReleaseRouteWait != nil {
 		return cpipc.ErrConfig
 	}
 	finalize, err := cpipc.NewRouteCompletionClient(*config.RouteCompletion)
+	if err != nil {
+		return err
+	}
 	deps.FinalizeRoute = finalize
+	deps.ReleaseRouteWait, err = cpipc.NewRouteWaitReleaseClient(*config.RouteCompletion)
 	return err
 }
 
