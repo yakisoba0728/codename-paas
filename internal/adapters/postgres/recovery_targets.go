@@ -274,9 +274,9 @@ func deactivateExcludedTarget(ctx context.Context, tx pgx.Tx, state recovery.Sta
 	org, target := postgresID(ref.Organization), postgresID(ref.ID)
 	switch ref.Kind {
 	case recovery.NodeTarget:
-		changed, err := tx.Exec(ctx, `UPDATE agents SET revoked_at=clock_timestamp()
-			WHERE org_id=$1 AND id=$2 AND revoked_at IS NULL AND trust_generation<$3`, org, target, state.Generation)
-		if err != nil || changed.RowsAffected() != 1 {
+		node := revocationTarget{"agents", "org_id=$1 AND id=$2 AND trust_generation<$3", "revoked_at"}
+		revoked, err := node.revoke(ctx, tx, nil, []any{org, target, state.Generation})
+		if err != nil || !revoked {
 			return errors.Join(recovery.ErrRestore, databaseError("could not revoke excluded node", err))
 		}
 		return nil

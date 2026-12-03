@@ -204,22 +204,28 @@ type revocationTarget struct {
 }
 
 func (target revocationTarget) reapply(ctx context.Context, tx pgx.Tx, at time.Time, installation pgtype.UUID, args []any) (bool, error) {
-	isRevoked := target.column + " IS NOT NULL"
-	var err error
-	if target.table == "provider_accounts" {
-		_, err = tx.Exec(ctx, markRevokedProviderSQL, append([]any{installation}, args...)...)
-		isRevoked = "NOT active"
-	} else {
-		// The table, predicate and column come from the fixed statements below.
-		statement := fmt.Sprintf("UPDATE %s SET %s=$%d WHERE %s AND %s IS NULL",
-			target.table, target.column, len(args)+1, target.predicate, target.column)
-		_, err = tx.Exec(ctx, statement, append(args, at)...)
+	if target.table != "provider_accounts" {
+		return target.revoke(ctx, tx, &at, args)
 	}
-	if err != nil {
+	if _, err := tx.Exec(ctx, markRevokedProviderSQL, append([]any{installation}, args...)...); err != nil {
 		return false, err
 	}
+	return target.readDenial(ctx, tx, "NOT active", args)
+}
+
+func (target revocationTarget) revoke(ctx context.Context, tx pgx.Tx, at *time.Time, args []any) (bool, error) {
+	// The table, predicate and column come from fixed SQL fragments.
+	statement := fmt.Sprintf("UPDATE %s SET %s=COALESCE($%d,clock_timestamp()) WHERE %s AND %s IS NULL",
+		target.table, target.column, len(args)+1, target.predicate, target.column)
+	if _, err := tx.Exec(ctx, statement, append(args, at)...); err != nil {
+		return false, err
+	}
+	return target.readDenial(ctx, tx, target.column+" IS NOT NULL", args)
+}
+
+func (target revocationTarget) readDenial(ctx context.Context, tx pgx.Tx, condition string, args []any) (bool, error) {
 	var revoked bool
-	err = tx.QueryRow(ctx, "SELECT "+isRevoked+" FROM "+target.table+" WHERE "+target.predicate, args...).Scan(&revoked)
+	err := tx.QueryRow(ctx, "SELECT "+condition+" FROM "+target.table+" WHERE "+target.predicate, args...).Scan(&revoked)
 	return revoked, err
 }
 
