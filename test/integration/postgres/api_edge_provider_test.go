@@ -38,6 +38,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -87,7 +88,7 @@ func TestPostgresEdgeProviderWork(t *testing.T) {
 	f.river = setUpEdgeRiver(t, f, roles["migrator"])
 	t.Run("Route", f.checkRoutePlans)
 	t.Run("Account", f.checkProviderAccountWork)
-	t.Run("Tunnel", func(t *testing.T) { f.checkTunnelWork(t, roles["signer"]) })
+	t.Run("Tunnel", func(t *testing.T) { f.checkTunnelWork(t, roles) })
 	t.Run("Tailnet", f.checkTailnetWork)
 	t.Run("SpecInventory", f.checkSpecInventoryChange)
 	t.Run("SpecRoutes", f.checkSpecRouteChanges)
@@ -667,10 +668,10 @@ func (f *edgeProviderFixture) verifyNewAccount(t *testing.T, check accountVerifi
 	}
 }
 
-func (f *edgeProviderFixture) checkTunnelWork(t *testing.T, signerDSN string) {
-	signing := f.connectorSigning(t, signerDSN)
+func (f *edgeProviderFixture) checkTunnelWork(t *testing.T, roles map[string]string) {
+	signing := f.connectorSigning(t, roles)
 	f.recording.onConnector = func(step ports.ApprovedStepRef) {
-		signing.signApproved(t, step)
+		signing.signApproved(t, step, runtime.OutcomeObserved)
 		f.recording.onConnector = nil
 	}
 	intake := postgres.ProviderIntake{Store: f.apiStore, Installation: f.install, ActiveKey: f.storage.CheckIssuedKey}
@@ -811,7 +812,7 @@ func (f *edgeProviderFixture) checkLostRotationWait(t *testing.T, signing *conne
 	// The operator returns the held rotation to the queue once an executor is back.
 	f.exec(t, "UPDATE codename.operations SET phase='Queued',reason=NULL,failure_class=NULL,executor_wait_count=0 WHERE org_id=$1 AND id=$2", org, id)
 	f.recording.onConnector = func(step ports.ApprovedStepRef) {
-		signing.signApproved(t, step)
+		signing.signApproved(t, step, runtime.OutcomeRejected)
 		f.recording.onConnector = nil
 	}
 	require(t, worker.Handle(f.ctx, n))

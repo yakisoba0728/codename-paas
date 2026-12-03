@@ -3,6 +3,8 @@
 package postgres_test
 
 import (
+	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -14,6 +16,7 @@ import (
 	"github.com/codename-dev/codename/internal/cp/signer"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
@@ -28,14 +31,18 @@ func (k connectorSigningKey) Sign(body []byte) ([]byte, error) {
 type connectorSigningFixture struct {
 	*edgeProviderFixture
 	signer         bootstrap.EdgeSigner
+	gateway        *postgres.Store
 	agent, session work.ID
 }
 
-func (f *edgeProviderFixture) connectorSigning(t *testing.T, dsn string) *connectorSigningFixture {
+func (f *edgeProviderFixture) connectorSigning(t *testing.T, roles map[string]string) *connectorSigningFixture {
 	t.Helper()
-	store, err := postgres.Open(f.ctx, dsn, postgres.Signer, 2)
+	store, err := postgres.Open(f.ctx, roles["signer"], postgres.Signer, 2)
 	require(t, err)
 	t.Cleanup(store.Close)
+	gateway, err := postgres.Open(f.ctx, roles["gateway"], postgres.Gateway, 2)
+	require(t, err)
+	t.Cleanup(gateway.Close)
 	public, key, err := ed25519.GenerateKey(rand.Reader)
 	require(t, err)
 	delivery := sha256.Sum256(public)
@@ -55,12 +62,18 @@ certificate_chain_der,issued_at,expires_at,activated_at) VALUES ($1,$2,'\x01',1,
 	f.exec(t, `INSERT INTO codename.agent_progress_checkpoints(org_id,agent_id,enrollment_generation,trust_generation,
 journal_instance,counter,journal_digest,active_session_id,observed_at) VALUES ($1,$2,1,1,$3,0,sha256(''::bytea),$4,clock_timestamp())`,
 		f.org.String(), agent.String(), newFixtureID(t).String(), session.String())
-	return &connectorSigningFixture{f, bootstrap.EdgeSigner{Store: store, Installation: f.install, Key: connectorSigningKey{key}}, agent, session}
+	return &connectorSigningFixture{f, bootstrap.EdgeSigner{Store: store, Installation: f.install, Key: connectorSigningKey{key}}, gateway, agent, session}
 }
 
 // proposeStep prepares the connector delivery the worker's own view of the
 // tunnel yields and asks the signer for it.
 func (f *connectorSigningFixture) proposeStep(t *testing.T, parent ports.ApprovedStepRef) (ports.SignedEnvelope, error) {
+	t.Helper()
+	_, signed, err := f.proposeDelivery(t, parent)
+	return signed, err
+}
+
+func (f *connectorSigningFixture) proposeDelivery(t *testing.T, parent ports.ApprovedStepRef) (ports.LeaseFence, ports.SignedEnvelope, error) {
 	t.Helper()
 	c, err := f.worker.TunnelConnectorClaim(f.ctx, parent.Fence, 2)
 	require(t, err)
@@ -74,14 +87,64 @@ func (f *connectorSigningFixture) proposeStep(t *testing.T, parent ports.Approve
 	lease, err := f.worker.Acquire(f.ctx, key)
 	require(t, err)
 	require(t, f.worker.PrepareTunnelConnector(f.ctx, lease, c, raw))
-	return f.signer.SignTunnelConnector(f.ctx, ports.ApprovedStepRef{Key: key, Fence: lease})
+	signed, err := f.signer.SignTunnelConnector(f.ctx, ports.ApprovedStepRef{Key: key, Fence: lease})
+	return lease, signed, err
 }
 
-func (f *connectorSigningFixture) signApproved(t *testing.T, parent ports.ApprovedStepRef) {
+// signApproved signs the operation's connector delivery and commits the edge's
+// report of it, which the parent step and the audit log must then show.
+func (f *connectorSigningFixture) signApproved(t *testing.T, parent ports.ApprovedStepRef, outcome runtime.Outcome) {
 	t.Helper()
-	signed, err := f.proposeStep(t, parent)
+	lease, signed, err := f.proposeDelivery(t, parent)
 	require(t, err)
-	f.checkSignature(t, ports.WirePayload(signed).Bytes(), work.ID{})
+	raw := ports.WirePayload(signed).Bytes()
+	f.checkSignature(t, raw, work.ID{})
+	wire := new(workcodec.SignedEnvelope)
+	require(t, workcodec.Decode(raw, wire))
+	if body, _, err := f.worker.TunnelConnectorReceipt(f.ctx, parent.Fence, 2); err != nil || body != nil {
+		t.Fatalf("보고 전의 커넥터 단계에 수신 기록이 있습니다: %v", err)
+	}
+	phase, result := "Completed", "allowed/observed"
+	if outcome == runtime.OutcomeRejected {
+		phase, result = "Rejected", "denied/rejected"
+	}
+	report := []byte("connector report " + phase)
+	require(t, f.gateway.InsertReceipt(f.ctx, f.org, report))
+	var session work.ID
+	require(t, f.admin.QueryRow(f.ctx, "SELECT active_session_id::text FROM codename.agent_progress_checkpoints WHERE org_id=$1 AND agent_id=$2",
+		f.org.String(), f.agent.String()).Scan((*stringID)(&session)))
+	receipt := ports.StepReceipt{WorkDigest: lease.WorkDigest, Result: runtime.Receipt{Outcome: outcome, Resource: work.ResourceRef{
+		ID: f.tunnel(t), Generation: work.Generation(wire.ResourceGeneration), Fence: work.ResourceFence(wire.ResourceFence)}}}
+	signature := bytes.Repeat([]byte{7}, 64)
+	processed, err := f.worker.WithReceipt(f.ctx, f.actor, func(ctx context.Context, tx ports.TenantTx, frame []byte) error {
+		return tx.(interface {
+			RecordNodeReceipt(context.Context, ports.LeaseFence, ports.StepReceipt, ports.VerifiedReport, ports.ID, string, uint64, uint64, string, []byte, []byte) error
+		}).RecordNodeReceipt(ctx, lease, receipt, ports.VerifiedReport{Session: ports.AgentSessionRef{SessionID: session, AgentID: f.agent,
+			EnrollmentGeneration: 1, TrustGeneration: 1}, Sequence: 1, Digest: sha256.Sum256(frame)},
+			f.target, phase, uint64(lease.Attempt), 1, "connector-fixture", frame, signature)
+	})
+	if err != nil || !processed {
+		t.Fatalf("커넥터 단계의 보고를 기록하지 못했습니다: %v", err)
+	}
+	body, stored, err := f.worker.TunnelConnectorReceipt(f.ctx, parent.Fence, 2)
+	if err != nil || !bytes.Equal(body, report) || !bytes.Equal(stored, signature) {
+		t.Fatalf("부모 단계가 커넥터 단계의 서명된 보고를 읽지 못했습니다: %v", err)
+	}
+	var audited string
+	require(t, f.admin.QueryRow(f.ctx, `SELECT string_agg(result||'/'||(safe_fields->>'outcome')||'/'||(safe_fields->>'step'),',')
+		FROM codename.audit_events WHERE org_id=$1 AND operation_id=$2 AND action='tunnel.connector-result'`,
+		f.org.String(), work.ID(parent.Key.OperationID).String()).Scan(&audited))
+	if audited != result+"/2" {
+		t.Fatalf("커넥터 단계 결과의 감사 기록: %q", audited)
+	}
+}
+
+func (f *connectorSigningFixture) tunnel(t *testing.T) work.ID {
+	t.Helper()
+	var tunnel work.ID
+	require(t, f.admin.QueryRow(f.ctx, "SELECT id::text FROM codename.tunnels WHERE org_id=$1 AND group_id=$2",
+		f.org.String(), f.group.String()).Scan((*stringID)(&tunnel)))
+	return tunnel
 }
 
 // refuseForgedStep covers RESTC-001 for operation deliveries: a remote tunnel
