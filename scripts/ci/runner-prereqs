@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runquill 러너 이미지는 최소 구성이라 게이트가 쓰는 시스템 도구를 작업마다 확인해 채운다.
+# 러너에서 게이트에 필요한 시스템 도구를 확인한다.
 set -euo pipefail
 
 umask 022

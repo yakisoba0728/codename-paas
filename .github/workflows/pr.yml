@@ -23,12 +23,13 @@ env:
   GOTOOLCHAIN: local
   GOWORK: 'off'
   GOFLAGS: '-mod=readonly -p=2'
-  GOMAXPROCS: '3'
+  GOMAXPROCS: '4'
   BLUEPRINT_SOURCE: pinned
+  CI_GO_PARALLELISM: '3'
 
 jobs:
   test-changes:
-    runs-on: ${{ format('runquill-{0}-{1}-{2}changes', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       api: ${{ steps.changes.outputs.api }}
@@ -51,7 +52,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [0, 1]
-    runs-on: ${{ format('runquill-{0}-{1}-{2}go-{3}', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '', matrix.shard) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -89,7 +90,7 @@ jobs:
       fail-fast: false
       matrix:
         check: ${{ fromJSON(needs.test-changes.outputs.api) }}
-    runs-on: ${{ format('runquill-{0}-{1}-{2}{3}', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '', matrix.check) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -117,7 +118,7 @@ jobs:
   postgres-smoke:
     needs: test-changes
     if: needs.test-changes.outputs.postgres == 'true'
-    runs-on: ${{ format('runquill-{0}-{1}-{2}postgres-smoke', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__lab__' || '') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -141,7 +142,7 @@ jobs:
   presubmit-required:
     needs: [test-changes, go, api, postgres-smoke]
     if: always()
-    runs-on: ${{ format('runquill-{0}-{1}-{2}presubmit-required', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
       - env:

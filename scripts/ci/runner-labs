@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runquill의 일회용 러너에서 참조 버전의 실습 환경을 준비한다.
+# GitHub-hosted 일회용 VM에 핀된 실습 환경을 준비한다.
 set -euo pipefail
 umask 022
 
@@ -7,8 +7,8 @@ ir=${1:?회차를 지정하세요.}
 shift
 lab_scope=${CI_LAB_SCOPE:-reference}
 case "$lab_scope" in docker|isolated|host|reference) ;; *) exit 2 ;; esac
-[[ ${RUNNER_ENVIRONMENT:-} == self-hosted && ${GITHUB_ACTIONS:-} == true ]]
-tmp=$(mktemp -d /tmp/cn-runquill.XXXXXXXX)
+[[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_ACTIONS:-} == true ]]
+tmp=$(mktemp -d /tmp/cn-ci.XXXXXXXX)
 mkdir "$tmp/bin"
 export PATH="$tmp/bin:$PATH"
 sudo_cmd=()
@@ -35,7 +35,7 @@ cleanup() {
     trap - EXIT
     set +e
     if [[ -r /sys/fs/cgroup/memory.events ]]; then
-        printf 'Runquill cgroup 메모리 이벤트\n'
+        printf 'CI cgroup 메모리 이벤트\n'
         cat /sys/fs/cgroup/memory.events
     fi
     if [[ -n $kubectl_source_id ]]; then docker rm -fv "$kubectl_source_id" >/dev/null || rc=1; fi
@@ -71,37 +71,13 @@ download() {
     printf '%s  %s\n' "$hash" "$destination" | sha256sum --check
 }
 
-# Docker needs domain controllers for its nested containers and their resource evidence.
-# The privileged Runquill container starts with its processes at its private cgroup root.
-"${sudo_cmd[@]}" bash -euo pipefail <<'CGROUP'
-    cd /sys/fs/cgroup
-    if [[ ! -f /.dockerenv || ! -f cgroup.type || $(cat /proc/1/cgroup) != "0::/" ||
-          $(cat cgroup.type) != domain ]]; then
-        printf '실습에는 Docker 러너의 전용 cgroup v2 계층이 필요합니다.\n' >&2
-        exit 1
-    fi
-    mkdir cn-runquill-infra
-    for ((attempt=0; attempt<20; attempt++)); do
-        mapfile -t pids < cgroup.procs
-        for pid in "${pids[@]}"; do
-            if (( pid > 0 )); then
-                { printf "%s\n" "$pid" > cn-runquill-infra/cgroup.procs; } 2>/dev/null || :
-            fi
-        done
-        if { printf "+cpu +cpuset +io +memory +pids\n" > cgroup.subtree_control; } 2>/dev/null; then
-            exit 0
-        fi
-        sleep .1
-    done
-    printf '실습용 cgroup 컨트롤러를 활성화하지 못했습니다.\n' >&2
-    cat cgroup.type cgroup.controllers cgroup.subtree_control cgroup.procs >&2
-    exit 1
-CGROUP
-printf 'Runquill cgroup 메모리 제한 (bytes) %s\n' "$(cat /sys/fs/cgroup/memory.max)"
+[[ -r /sys/fs/cgroup/cgroup.controllers ]]
+printf 'CI VM 메모리 정보\n'
+free -m
 
 docker_version=$(awk -F '|' '$1=="reference" && $2=="docker" {print $3}' tools/versions.lock)
 actual=$(docker version --format '{{.Server.Version}}')
-printf 'Runquill Docker %s, 실습 참조 버전 %s\n' "$actual" "$docker_version"
+printf 'CI Docker %s, 실습 참조 버전 %s\n' "$actual" "$docker_version"
 if [[ $lab_scope == isolated && $(stat -f -c %T "$tmp") == overlayfs ]]; then
     memory_limit=$(cat /sys/fs/cgroup/memory.max)
     volume_bytes=$((2 * 1024 * 1024 * 1024))
@@ -112,19 +88,20 @@ if [[ $lab_scope == isolated && $(stat -f -c %T "$tmp") == overlayfs ]]; then
     printf '일회용 k3s 데이터 tmpfs 한도 %s bytes\n' "$volume_bytes"
 fi
 if [[ $actual != "$docker_version" ]]; then
-    # Runquill의 데몬은 유지하고 실습용 소켓과 데이터 디렉터리를 따로 사용한다.
+    # 기본 데몬과 별도의 소켓·데이터·containerd를 사용한다.
     arch=$(uname -m)
     hash=$(awk -F '|' -v arch="$arch" '$1=="runner-download" && $2=="docker-" arch {print $4}' tools/versions.lock)
     download "https://download.docker.com/linux/static/stable/$arch/docker-$docker_version.tgz" "$hash" "$tmp/docker.tgz"
     tar -xzf "$tmp/docker.tgz" --strip-components=1 -C "$tmp/bin"
     dockerd="$tmp/bin/dockerd"
-    "${sudo_cmd[@]}" ip link add cn-runquill0 type bridge
-    bridge=cn-runquill0
+    "${sudo_cmd[@]}" ip link add cn-ci0 type bridge
+    bridge=cn-ci0
     "${sudo_cmd[@]}" ip addr add 172.30.0.1/24 dev "$bridge"
     "${sudo_cmd[@]}" ip link set "$bridge" up
     "${sudo_cmd[@]}" env PATH="$PATH" "$dockerd" \
         --host="unix://$tmp/docker.sock" --pidfile="$tmp/dockerd.pid" \
-        --exec-root="$tmp/exec" --data-root="$tmp/data" --storage-driver=vfs \
+        --exec-root="$tmp/exec" --data-root="$tmp/data" --storage-driver=overlay2 \
+        --group="$(id -gn)" --exec-opt native.cgroupdriver=cgroupfs \
         --bridge="$bridge" --default-address-pool=base=10.128.0.0/9,size=24 \
         > "$tmp/dockerd.log" 2>&1 &
     dockerd_launcher=$!
@@ -169,7 +146,7 @@ elif [[ $lab_scope == host ]]; then
     fi
     export CODENAME_HOST_KUBECONFIG=$kubeconfig
 elif [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
-    k3s_id=$(docker create --privileged --name "cn-runquill-k3s-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+    k3s_id=$(docker create --privileged --name "cn-ci-k3s-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
         -p 127.0.0.1::6443 "$k3s_image" server --snapshotter=native \
         --disable=traefik,servicelb,gateway-api-crd,metrics-server,local-storage --disable-helm-controller)
     docker cp -L "$k3s_id:/bin/k3s" "$tmp/bin/kubectl"

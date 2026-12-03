@@ -7,7 +7,7 @@ FROM ${RUNQUILL_BASE} AS prepared
 USER root
 RUN apt-get update -qq \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-        make gcc libc6-dev python3 git util-linux iproute2 procps time curl openssl jq ripgrep \
+        make gcc libc6-dev python3 python3-yaml git util-linux iproute2 procps time curl openssl jq ripgrep \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=go /usr/local/go /opt/codename-ci/go
 ENV PATH="/opt/codename-ci/go/bin:${PATH}"
