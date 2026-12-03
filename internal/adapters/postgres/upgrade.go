@@ -2,12 +2,15 @@ package postgres
 
 import (
 	"context"
+	"errors"
+	"strconv"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var ErrUpgradeFence = ports.ErrUpgradeFence
@@ -21,8 +24,10 @@ func (s *Store) UpgradeLocked(ctx context.Context, installation work.ID) (locked
 }
 
 // SetUpgradeFence commits the write hold and its matching audit event together.
+// Before COMMIT it hands the transaction's ID to record, and a record that
+// fails rolls the change back (D-058, R6DRO-001).
 func (s *Store) SetUpgradeFence(ctx context.Context, installation, attempt work.ID,
-	action, version, stage string, expected, next, beginning bool) error {
+	action, version, stage string, expected, next, beginning bool, record func(uint64) error) error {
 	if attempt == (work.ID{}) {
 		return ErrUpgradeFence
 	}
@@ -38,8 +43,38 @@ func (s *Store) SetUpgradeFence(ctx context.Context, installation, attempt work.
 		if result.RowsAffected() != 1 {
 			return ErrUpgradeFence
 		}
-		return insertUpgradeAudit(ctx, tx, installation, attempt, action, version, stage)
+		if err := insertUpgradeAudit(ctx, tx, installation, attempt, action, version, stage); err != nil {
+			return err
+		}
+		var id string
+		if err := tx.QueryRow(ctx, "SELECT pg_current_xact_id()::text").Scan(&id); err != nil {
+			return databaseError("could not read the upgrade fence transaction", err)
+		}
+		xact, err := strconv.ParseUint(id, 10, 64)
+		if err != nil {
+			return databaseError("could not read the upgrade fence transaction", err)
+		}
+		return record(xact)
 	})
+}
+
+// UpgradeTransaction returns pg_xact_status for a recorded fence transaction,
+// or "" when PostgreSQL no longer keeps it. An ID that this cluster has not
+// assigned yet never committed in its history, so it reads as aborted.
+func (s *Store) UpgradeTransaction(ctx context.Context, xact uint64) (string, error) {
+	if s.role != Recovery {
+		return "", ErrUpgradeFence
+	}
+	var status *string
+	err := s.pool.QueryRow(ctx, "SELECT pg_xact_status($1::text::xid8)", strconv.FormatUint(xact, 10)).Scan(&status)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "22023" {
+		return "aborted", nil
+	}
+	if err != nil || status == nil {
+		return "", databaseError("could not read the upgrade fence transaction", err)
+	}
+	return *status, nil
 }
 
 // RecordUpgradeRejection records a failure before the host holds installation writes.

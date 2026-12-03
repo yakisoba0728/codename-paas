@@ -142,6 +142,14 @@ func fakeCandidate(root string, args []string) int {
 	return 0
 }
 
+// cancelOnNotice interrupts a waiting manual run once it announces the wait.
+type cancelOnNotice context.CancelFunc
+
+func (c cancelOnNotice) Write(p []byte) (int, error) {
+	c()
+	return len(p), nil
+}
+
 // recordProgress notes whether the API would show the run as live at step.
 func recordProgress(root, step string) int {
 	live := "none"
@@ -205,11 +213,15 @@ type fenceRecord struct {
 	Locked, Restoring bool
 	Installations     []work.ID
 	Events            []Audit
+	// Xacts is each fence transaction's status; a killed run's open
+	// transaction reads as aborted, as after PostgreSQL drops its connection.
+	Xacts map[uint64]TransactionStatus
 }
 
 // fileFence keeps the SetUpgradeFence contract in a file: the hold changes
-// only from the expected value, and a beginning attempt also needs the
-// installation to be free of restore and history locks.
+// only from the expected value, a beginning attempt also needs the
+// installation to be free of restore and history locks, and the change
+// commits only after record.
 type fileFence struct{ path, kill string }
 
 func (f fileFence) load() (fenceRecord, error) {
@@ -237,7 +249,8 @@ func (f fileFence) UpgradeLocked(context.Context, work.ID) (bool, error) {
 	return record.Locked, err
 }
 
-func (f fileFence) SetUpgradeFence(_ context.Context, installation, attempt work.ID, action, version, stage string, expected, next, beginning bool) error {
+func (f fileFence) SetUpgradeFence(_ context.Context, installation, attempt work.ID, action, version, stage string, expected, next, beginning bool,
+	durable func(uint64) error) error {
 	record, err := f.load()
 	if err != nil {
 		return err
@@ -245,18 +258,40 @@ func (f fileFence) SetUpgradeFence(_ context.Context, installation, attempt work
 	if record.Locked != expected || (beginning && record.Restoring) {
 		return ports.ErrUpgradeFence
 	}
-	record.Locked = next
-	record.Installations = append(record.Installations, installation)
-	record.Events = append(record.Events, Audit{ID: attempt, Action: action, Version: version, Stage: stage})
+	if record.Xacts == nil {
+		record.Xacts = map[uint64]TransactionStatus{}
+	}
+	xact := uint64(len(record.Xacts) + 1)
+	record.Xacts[xact] = TransactionAborted
 	if err := f.store(record); err != nil {
 		return err
 	}
+	point := "finish"
 	if beginning {
-		die(f.kill, "begin")
-	} else {
-		die(f.kill, "finish")
+		point = "begin"
 	}
+	if err := durable(xact); err != nil {
+		return err
+	}
+	die(f.kill, point+"-record")
+	record.Locked = next
+	record.Installations = append(record.Installations, installation)
+	record.Events = append(record.Events, Audit{ID: attempt, Action: action, Version: version, Stage: stage})
+	record.Xacts[xact] = TransactionCommitted
+	if err := f.store(record); err != nil {
+		return err
+	}
+	die(f.kill, point)
 	return nil
+}
+
+func (f fileFence) UpgradeTransaction(_ context.Context, xact uint64) (string, error) {
+	record, err := f.load()
+	status, ok := record.Xacts[xact]
+	if !ok {
+		status = TransactionAborted
+	}
+	return string(status), err
 }
 
 func (f fileFence) RecordUpgradeRejection(_ context.Context, installation, attempt work.ID, action, version, stage string) error {
@@ -547,9 +582,9 @@ func TestUPF11CandidateExpand(t *testing.T) {
 		}
 	})
 	t.Run("manual-cancelled", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		if _, err := expand(t, ctx, map[string]string{"busy": "1"}, io.Discard, time.Hour); !errors.Is(err, ports.ErrMigrationBusy) || !errors.Is(err, context.DeadlineExceeded) {
+		if _, err := expand(t, ctx, map[string]string{"busy": "1"}, cancelOnNotice(cancel), time.Hour); !errors.Is(err, ports.ErrMigrationBusy) || !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancelled manual run: %v", err)
 		}
 	})
@@ -828,28 +863,51 @@ func TestUPF11ProgressRuns(t *testing.T) {
 	}
 }
 
+// R6DRO-001: each fence change hands its transaction to the attempt record
+// before it commits, and a record that fails rolls the change back.
 func TestUPF11DatabaseFence(t *testing.T) {
 	store := fileFence{path: filepath.Join(privateDir(t), "fence.json")}
 	fence := DatabaseFence{Store: store, Installation: fixtureInstallation}
 	ctx := t.Context()
+	var xacts []uint64
+	durable := func(xact uint64) error {
+		xacts = append(xacts, xact)
+		return nil
+	}
 	event := Audit{ID: work.ID{3}, Action: Started, Version: nextVersion, Stage: "backup"}
-	if err := fence.Begin(ctx, event, false); err != nil {
+	revert := Audit{ID: work.ID{4}, Action: Started, Version: priorVersion, Stage: "revert"}
+	if err := fence.Begin(ctx, event, false, durable); err != nil {
 		t.Fatal(err)
 	}
-	if err := fence.Begin(ctx, event, false); !errors.Is(err, ports.ErrUpgradeFence) {
+	if err := fence.Begin(ctx, revert, false, durable); !errors.Is(err, ports.ErrUpgradeFence) {
 		t.Fatalf("second begin on a held installation: %v", err)
 	}
-	if err := fence.Finish(ctx, event, true); err != nil {
+	if err := fence.Finish(ctx, event, true, durable); err != nil {
 		t.Fatal(err)
 	}
 	if locked, err := fence.Locked(ctx); err != nil || !locked {
 		t.Fatalf("failed attempt released the hold: %v %v", locked, err)
 	}
-	if err := fence.Finish(ctx, event, false); err != nil {
+	if err := fence.Begin(ctx, revert, true, func(uint64) error { return errInjected }); !errors.Is(err, errInjected) {
+		t.Fatalf("begin without a durable record: %v", err)
+	}
+	if err := fence.Begin(ctx, revert, true, durable); err != nil {
 		t.Fatal(err)
 	}
-	if err := fence.Finish(ctx, event, false); !errors.Is(err, ports.ErrUpgradeFence) {
+	if err := fence.Finish(ctx, revert, false, durable); err != nil {
+		t.Fatal(err)
+	}
+	if err := fence.Finish(ctx, revert, false, durable); !errors.Is(err, ports.ErrUpgradeFence) {
 		t.Fatalf("finish without a hold: %v", err)
+	}
+	for xact := range uint64(6) {
+		want := TransactionCommitted
+		if xact == 2 || xact == 5 {
+			want = TransactionAborted
+		}
+		if status, err := fence.Transaction(ctx, xact+1); err != nil || status != want || (want == TransactionCommitted) != slices.Contains(xacts, xact+1) {
+			t.Fatalf("transaction %d: %q %v; recorded %v", xact+1, status, err, xacts)
+		}
 	}
 	if err := fence.Reject(ctx, event); err != nil {
 		t.Fatal(err)
@@ -862,13 +920,13 @@ func TestUPF11DatabaseFence(t *testing.T) {
 	if err := store.store(record); err != nil {
 		t.Fatal(err)
 	}
-	if err := fence.Begin(ctx, event, true); !errors.Is(err, ports.ErrUpgradeFence) {
+	if err := fence.Begin(ctx, event, true, durable); !errors.Is(err, ports.ErrUpgradeFence) {
 		t.Fatalf("begin under a restore lock: %v", err)
 	}
-	if err := fence.Finish(ctx, event, false); err != nil {
+	if err := fence.Finish(ctx, event, false, durable); err != nil {
 		t.Fatalf("finish under a restore lock: %v", err)
 	}
-	if record, err = store.load(); err != nil || len(record.Events) != 5 || slices.ContainsFunc(record.Installations, func(id work.ID) bool { return id != fixtureInstallation }) {
+	if record, err := store.load(); err != nil || len(record.Events) != 6 || slices.ContainsFunc(record.Installations, func(id work.ID) bool { return id != fixtureInstallation }) {
 		t.Fatalf("fence record: %+v %v", record, err)
 	}
 }
@@ -943,8 +1001,10 @@ func prefixed(items []string, prefix string) int {
 
 // R6DV-004 and R6DV-006: a real process is killed at every window of the
 // transition, and the next run closes the attempt through the production
-// host and fence adapters. R6DRO-003: the candidate's executor dies with the
-// tool, whether it is killed or its terminal hangs up.
+// host and fence adapters. R6DRO-001: a fence transaction killed after its
+// durable record and before COMMIT is committed again, and one killed after
+// COMMIT is not. R6DRO-003: the candidate's executor dies with the tool,
+// whether it is killed or its terminal hangs up.
 func TestUPF11SigkillRecovery(t *testing.T) {
 	exe := testExecutable(t)
 	until := time.Now().Add(72 * time.Hour)
@@ -952,13 +1012,17 @@ func TestUPF11SigkillRecovery(t *testing.T) {
 	for _, scenario := range []sigkill{
 		{"during-preflight", "", "preflight " + nextVersion, "", "ok", nextVersion, false, []string{started, "#1:succeeded@health"}},
 		{"after-attempt-saved", "save:begin", "", "", "interrupted", priorVersion, false, nil},
+		{"before-fence-begin-commit", "begin-record", "", "", "interrupted", priorVersion, false, nil},
 		{"after-fence-begin", "begin", "", "", "interrupted", priorVersion, false, []string{started, "#1:failed@begin"}},
 		{"during-backup", "", "backup " + nextVersion, "", "interrupted", priorVersion, false, []string{started, "#1:failed@backup"}},
 		{"during-expand", "", "expand " + nextVersion, "", "interrupted+locked", priorVersion, true, []string{started, "#1:failed@expand"}},
 		{"hangup-during-expand", "", "hangup:expand " + nextVersion, "", "interrupted+locked", priorVersion, true, []string{started, "#1:failed@expand"}},
+		{"before-locked-finish-commit", "finish-record", "", "expand " + nextVersion, "interrupted+locked", priorVersion, true, []string{started, "#1:failed@expand"}},
+		{"after-locked-finish", "finish", "", "expand " + nextVersion, "interrupted+locked", priorVersion, true, []string{started, "#1:failed@expand"}},
 		{"after-activate", "activate", "", "", "interrupted", priorVersion, false, []string{started, "#1:rolled_back@activate"}},
 		{"during-health", "", "health " + nextVersion, "", "interrupted", priorVersion, false, []string{started, "#1:rolled_back@activate"}},
 		{"outcome-before-fence", "save:outcome", "", "", "interrupted", nextVersion, false, []string{started, "#1:succeeded@health"}},
+		{"before-fence-finish-commit", "finish-record", "", "", "interrupted", nextVersion, false, []string{started, "#1:succeeded@health"}},
 		{"after-fence-finish", "finish", "", "", "interrupted", nextVersion, false, []string{started, "#1:succeeded@health"}},
 		{"during-rollback-health", "", "health " + priorVersion, "health " + nextVersion, "interrupted", priorVersion, false, []string{started, "#1:rolled_back@rollback"}},
 	} {
