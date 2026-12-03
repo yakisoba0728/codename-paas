@@ -258,7 +258,7 @@ func checkWarnings(t *testing.T, c *client.ClientWithResponses, f *fixture) {
 	// Exercise the token union and operation-bound headers on the generated client.
 	confirm := `{"kind":"confirmation","environmentRef":"` + organizationID + `","risk":"sensitive","maxChanges":1}`
 	issued, err := c.CreateTokenWithBodyWithResponse(ctx, fixtureID, &client.CreateTokenParams{
-		IdempotencyKey: "stable_request_001", CodenameStepUp: "cdn_step_" + strings.Repeat("d", 43),
+		IdempotencyKey: "stable_request_001", CodenameStepUp: strings.Repeat("d", 43),
 	}, "application/json", strings.NewReader(confirm), edit("Authorization", "Bearer session"))
 	if err != nil || issued.JSON201 == nil || issued.JSON201.PublicExposure != f.public ||
 		issued.HTTPResponse.Header.Get("Cache-Control") != "no-store" {

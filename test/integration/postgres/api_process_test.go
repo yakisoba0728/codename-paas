@@ -268,10 +268,10 @@ func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work
 	if loginWins != 1 {
 		t.Fatal("concurrent TOTP submission did not have one successful login")
 	}
-	var rotated server.SessionIssued
+	var rotated server.SessionRotated
 	f.call(t, false, "POST", "/api/v1/auth/reauth", original.SessionToken,
 		map[string]string{"password": f.password, "totp": f.code(f.step + 1)}, 200, &rotated)
-	if rotated.SessionToken == "" || rotated.SessionToken == original.SessionToken || work.ID(rotated.Session.SubjectRef) != f.subject {
+	if rotated.SessionToken == "" || rotated.SessionToken == original.SessionToken || work.ID(rotated.SubjectRef) != f.subject {
 		t.Fatal("reauthentication did not rotate the session")
 	}
 	f.call(t, false, "GET", status, original.SessionToken, nil, 401, nil)
@@ -281,7 +281,7 @@ func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work
 
 	tokenURL := func(org work.ID) string { return "/api/v1/organizations/" + org.String() + "/tokens" }
 	input := map[string]any{"kind": "pat", "scopes": []string{"organizations:read"}}
-	headers := map[string]string{"Idempotency-Key": rand.Text(), "Codename-Step-Up": "cdn_step_" + strings.Repeat("A", 43)}
+	headers := map[string]string{"Idempotency-Key": rand.Text(), "Codename-Step-Up": strings.Repeat("A", 43)}
 	f.callHeaders(t, false, "POST", tokenURL(f.org), rotated.SessionToken, input, headers, 403, nil)
 	f.callHeaders(t, false, "POST", tokenURL(otherOrg), rotated.SessionToken, input, headers, 404, nil)
 

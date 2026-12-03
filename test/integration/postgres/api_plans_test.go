@@ -78,9 +78,11 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsn string
 	require(t, err)
 	ctx := backend.WithSession(audit.WithRequestID(f.ctx, model.RequestID(newFixtureID(t))), session)
 
+	t.Log("plan create and apply with a PAT")
 	operation := f.checkPlanReplay(t, admin, service, ctx, scope)
 	f.checkOperationLookup(t, admin, operation, apiToken.Token, sessionToken, otherOrg)
 	clock.now = time.Unix((f.step+3)*30, 0)
+	t.Log("issue AI credential under step-up")
 	ai := f.issueScopedToken(t, ctx, backend, auth, human, session, identity.TokenSpec{
 		Kind: identity.TokenAI, Scope: human.Ref(), Permissions: []string{"projects:write"}, Toolsets: []string{"config"}, Risk: model.RiskChange,
 		IPs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
@@ -92,8 +94,11 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsn string
 	expectCode(t, err, errcode.AUTH001)
 	aiScope, err := model.NewTenantScope(aiCredential.Principal, work.ScopeOrganization, aiCredential.Scope)
 	require(t, err)
+	t.Log("reserve three approval slots")
 	items := f.checkApprovalSlots(t, ctx, backend, service, aiScope)
+	t.Log("approve plan batch using a bound proof")
 	f.checkApprovalStepUp(t, ctx, backend, auth, service, human, session, clock, items, sessionToken)
+	t.Log("revoke issued credential")
 	f.checkCredentialRevocation(t, ctx, backend, auth, human, session, clock, ai)
 }
 
@@ -125,8 +130,9 @@ func (f *apiFixture) checkPlanReplay(t *testing.T, admin *pgx.Conn, service *pla
 		}()
 	}
 	first, second := <-results, <-results
-	require(t, first.err)
-	require(t, second.err)
+	if first.err != nil || second.err != nil {
+		t.Fatalf("concurrent create: %v / %v", first.err, second.err)
+	}
 	plan := first.plan
 	if plan.ID != second.plan.ID || plan.Phase != model.PlanReady {
 		t.Fatal("concurrent create returned different or unready plans")

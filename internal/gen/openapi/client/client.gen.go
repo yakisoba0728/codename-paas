@@ -4658,6 +4658,15 @@ type SessionIssued struct {
 	SessionToken   string        `json:"sessionToken"`
 }
 
+// SessionRotated defines model for SessionRotated.
+type SessionRotated struct {
+	ExpiresAt      Timestamp `json:"expiresAt"`
+	MfaVerified    bool      `json:"mfaVerified"`
+	PublicExposure bool      `json:"publicExposure"`
+	SessionToken   string    `json:"sessionToken"`
+	SubjectRef     UID       `json:"subjectRef"`
+}
+
 // SessionStatus defines model for SessionStatus.
 type SessionStatus struct {
 	ExpiresAt   Timestamp `json:"expiresAt"`
@@ -24854,7 +24863,7 @@ type ReauthenticateResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *SessionIssued
+	JSON200 *SessionRotated
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -24882,7 +24891,7 @@ type ReauthenticateResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ReauthenticateResponse) GetJSON200() *SessionIssued {
+func (r ReauthenticateResponse) GetJSON200() *SessionRotated {
 	return r.JSON200
 }
 
@@ -43281,7 +43290,7 @@ func ParseReauthenticateResponse(rsp *http.Response) (*ReauthenticateResponse, e
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest SessionIssued
+		var dest SessionRotated
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

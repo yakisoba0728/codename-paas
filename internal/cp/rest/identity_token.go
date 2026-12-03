@@ -10,9 +10,12 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
+
+const stepUpPrefix = "cdn_step_"
 
 type tokenInput struct {
 	Kind              identity.TokenKind `json:"kind"`
@@ -82,7 +85,7 @@ func (h *IdentityHandlers) createToken(ctx context.Context, request server.Creat
 	if err != nil {
 		return server.TokenIssued{}, err
 	}
-	proof := secretString(&request.Params.CodenameStepUp)
+	proof := secretvalue.New([]byte(stepUpPrefix + request.Params.CodenameStepUp))
 	defer proof.Destroy()
 	var issued identity.IssuedToken
 	err = h.backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {

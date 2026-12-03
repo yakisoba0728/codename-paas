@@ -6423,7 +6423,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SessionIssued'
+                $ref: '#/components/schemas/SessionRotated'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -7466,7 +7466,7 @@ components:
       required: false
       schema:
         type: string
-        pattern: ^cdn_step_[A-Za-z0-9_-]{43}$
+        pattern: ^[A-Za-z0-9_-]{43}$
         writeOnly: true
     StepUpRequired:
       name: Codename-Step-Up
@@ -7475,7 +7475,7 @@ components:
       required: true
       schema:
         type: string
-        pattern: ^cdn_step_[A-Za-z0-9_-]{43}$
+        pattern: ^[A-Za-z0-9_-]{43}$
         writeOnly: true
     AcceptLanguage:
       name: Accept-Language
@@ -11945,7 +11945,7 @@ components:
         proof:
           type: string
           format: password
-          pattern: ^cdn_step_[A-Za-z0-9_-]{43}$
+          pattern: ^[A-Za-z0-9_-]{43}$
         expiresAt:
           $ref: '#/components/schemas/Timestamp'
     SessionStatus:
@@ -11961,6 +11961,29 @@ components:
         expiresAt:
           $ref: '#/components/schemas/Timestamp'
         mfaVerified:
+          type: boolean
+    SessionRotated:
+      type: object
+      additionalProperties: false
+      required:
+      - subjectRef
+      - expiresAt
+      - mfaVerified
+      - sessionToken
+      - publicExposure
+      properties:
+        subjectRef:
+          $ref: '#/components/schemas/UID'
+        expiresAt:
+          $ref: '#/components/schemas/Timestamp'
+        mfaVerified:
+          type: boolean
+        sessionToken:
+          type: string
+          format: password
+          minLength: 43
+          maxLength: 128
+        publicExposure:
           type: boolean
     SessionIssued:
       type: object

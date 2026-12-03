@@ -3,6 +3,7 @@ package rest
 import (
 	"context"
 	"encoding/hex"
+	"strings"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/identity"
@@ -148,9 +149,14 @@ func (s *strictServer) reauthenticate(ctx context.Context, request server.Reauth
 	defer password.Destroy()
 	defer evidence.Destroy()
 	session, err := s.deps.Identity.service.Reauthenticate(ctx, auth.session, auth.token, password, evidence)
-	body, err := sessionResponse(session, err)
-	body.PublicExposure = s.config.AccessProfile == "public"
-	return server.Reauthenticate200JSONResponse{Body: body}, err
+	if err != nil {
+		return nil, err
+	}
+	token, err := revealOnce(session.Token)
+	return server.Reauthenticate200JSONResponse{Body: server.SessionRotated{
+		SubjectRef: server.UID(session.Session.Subject), ExpiresAt: session.Session.ExpiresAt, MfaVerified: true,
+		SessionToken: token, PublicExposure: s.config.AccessProfile == "public",
+	}}, err
 }
 
 func (s *strictServer) logout(ctx context.Context, _ server.LogoutRequestObject) (server.LogoutResponseObject, error) {
@@ -236,7 +242,16 @@ func (s *strictServer) finishStepUp(ctx context.Context, request server.FinishSt
 		return nil, err
 	}
 	value, err := revealOnce(proof)
-	return server.FinishStepUp200JSONResponse{Body: server.StepUpProofIssued{Proof: value, ExpiresAt: time.UnixMicro(expires).UTC()}}, err
+	if err != nil {
+		return nil, err
+	}
+	proofValue, ok := strings.CutPrefix(value, stepUpPrefix)
+	if !ok {
+		return nil, errcode.PLATFORM001
+	}
+	return server.FinishStepUp200JSONResponse{Body: server.StepUpProofIssued{
+		Proof: proofValue, ExpiresAt: time.UnixMicro(expires).UTC(),
+	}}, nil
 }
 
 func requestDigest(value string) (work.Digest, error) {
