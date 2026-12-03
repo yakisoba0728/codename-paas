@@ -167,25 +167,45 @@ func TestGatewayKeepsSessionAfterInventoryRejection(t *testing.T) {
 }
 
 func TestGatewayInventoryRejectionFlood(t *testing.T) {
-	f := newInventoryFixture(t)
-	report := f.report(time.Now().Add(time.Hour), nil)
-	if err := signInventoryFixture(report, f.key); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name    string
+		reports int
+		dropped int
+	}{
+		{"overflow then EOF", 3, 1},
+		{"close after repeated overflow", 5000, inventoryStrikeLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newInventoryFixture(t)
+			report := f.report(time.Now().Add(time.Hour), nil)
+			if err := signInventoryFixture(report, f.key); err != nil {
+				t.Fatal(err)
+			}
+			receiver := &inventoryReceiver{reports: slices.Repeat([]*agentwire.Observation{report}, tc.reports)}
+			f.stream.AgentReceiver = receiver
+			logs := captureInventoryLogs(t)
+			inbox := new(inventoryTestInbox)
+			g := Gateway{Authority: inventoryAuthority{}, Inbox: inbox}
+			err := g.relay(t.Context(), f.stream, f.session)
+			wantClose := tc.dropped == inventoryStrikeLimit
+			if wantClose && (err == nil || err.Error() != agentwire.Denied().Error()) || !wantClose && err != nil {
+				t.Fatalf("stream returned %v, want rate disconnect=%v", err, wantClose)
+			}
+			if remaining := tc.reports - 2 - tc.dropped; len(receiver.reports) < remaining-1 || inbox.rejections != 1 ||
+				strings.Count(logs.String(), "\n") != 2 || !strings.Contains(logs.String(), fmt.Sprintf("dropped_reports=%d", tc.dropped)) {
+				t.Fatalf("remaining=%d rejection records=%d logs=%s", len(receiver.reports), inbox.rejections, logs)
+			}
+		})
 	}
-	receiver := &inventoryReceiver{reports: slices.Repeat([]*agentwire.Observation{report}, 5000)}
-	f.stream.AgentReceiver = receiver
-	var logs bytes.Buffer
+}
+
+func captureInventoryLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	logs := new(bytes.Buffer)
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	inbox := new(inventoryTestInbox)
-	g := Gateway{Authority: inventoryAuthority{}, Inbox: inbox}
-	err := g.relay(t.Context(), f.stream, f.session)
-	if err == nil || err.Error() != agentwire.Denied().Error() || len(receiver.reports) == 0 ||
-		inbox.rejections != 1 || strings.Count(logs.String(), "\n") > 2 {
-		t.Fatalf("flood: err=%v remaining=%d rejection records=%d log lines=%d",
-			err, len(receiver.reports), inbox.rejections, strings.Count(logs.String(), "\n"))
-	}
+	return logs
 }
 
 func TestGatewayAuditsSkewedInventoryAtMostHourly(t *testing.T) {
@@ -193,10 +213,7 @@ func TestGatewayAuditsSkewedInventoryAtMostHourly(t *testing.T) {
 	start := time.Now()
 	inbox := new(inventoryTestInbox)
 	g := Gateway{Authority: inventoryAuthority{}, Inbox: inbox}
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	logs := captureInventoryLogs(t)
 	scope := f.session.scope()
 	state := new(inventorySession)
 	for elapsed := time.Duration(0); elapsed < 24*time.Hour; elapsed += 15 * time.Second {

@@ -114,11 +114,26 @@ func (l *inventoryLimits) audit(scope Scope, now time.Time) bool {
 func (g *Gateway) admitInventory(ctx context.Context, l live, state *inventorySession) (bool, error) {
 	scope := l.scope()
 	allowed, dropped := g.inventoryLimits.admit(scope, state, time.Now())
-	if dropped != 0 {
-		slog.WarnContext(ctx, "Kubernetes inventory rate exceeded", "agent_id", scope.Agent, "dropped_reports", dropped)
-	}
+	logInventoryDrops(ctx, scope, dropped)
 	if state.strikes >= inventoryStrikeLimit {
 		return false, agentwire.Denied()
 	}
 	return allowed, nil
+}
+
+func (g *Gateway) flushInventoryDrops(ctx context.Context, scope Scope, now time.Time) {
+	g.inventoryLimits.mu.Lock()
+	agent := g.inventoryLimits.agents[inventoryKey{scope.Organization, scope.Agent}]
+	if agent == nil {
+		agent = &g.inventoryLimits.overflow
+	}
+	dropped := agent.flushDrops(now)
+	g.inventoryLimits.mu.Unlock()
+	logInventoryDrops(ctx, scope, dropped)
+}
+
+func logInventoryDrops(ctx context.Context, scope Scope, dropped int) {
+	if dropped != 0 {
+		slog.WarnContext(ctx, "Kubernetes inventory rate exceeded", "agent_id", scope.Agent, "dropped_reports", dropped)
+	}
 }
