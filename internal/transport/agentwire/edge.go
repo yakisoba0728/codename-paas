@@ -36,7 +36,3 @@ func EncodeTunnelConnector(tunnel, group, remote, secret, version, session work.
 func TunnelTokenBinding(key work.WorkKey, agent, secret, version work.ID, enrollment work.Generation, deliveryKey work.Digest) ([]byte, error) {
 	return workcodec.TunnelTokenBinding(key, agent, secret, version, enrollment, deliveryKey)
 }
-
-func DecodeCommittedReceipt(body, signature []byte) (*Receipt, error) {
-	return workcodec.DecodeCommittedReceipt(body, signature)
-}

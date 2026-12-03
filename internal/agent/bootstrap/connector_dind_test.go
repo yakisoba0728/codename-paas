@@ -73,7 +73,7 @@ func TestDinDSignedTunnelConnector(t *testing.T) {
 	agent = f.agent(config)
 	local, err := journal.Open(ctx, filepath.Join(t.TempDir(), "journal.db"), f.binding.Agent.String())
 	checkConnectorFixture(t, err)
-	defer local.Close()
+	t.Cleanup(func() { checkConnectorFixture(t, local.Close()) })
 	checkConnectorFixture(t, agent.reconnect(local, f.verify)(ctx, restore))
 	second := inspectTestConnector(t, ctx, engine, name)
 	if first.Container.ID != second.Container.ID || first.Container.State.StartedAt == second.Container.State.StartedAt {
@@ -178,7 +178,7 @@ func (f connectorFixture) agent(config docker.CloudflaredConfig) edgeConnector {
 	return edgeConnector{target: work.TargetRef{Kind: work.RuntimeDocker, AgentID: b.Agent, TargetID: b.Target},
 		installation: b.Installation, group: b.Group, key: f.delivery,
 		apply: func(ctx context.Context, verified runtime.VerifiedEnvelope, action workcodec.TunnelConnectorAction, token secretvalue.Value) ([]runtime.TunnelConnectorObservation, error) {
-			return applyEdgeConnector(ctx, config, verified, action, token, func(context.Context, netip.AddrPort) (string, error) {
+			return applyEdgeConnector(ctx, config, b.Target, verified, action, token, func(context.Context, netip.AddrPort) (string, error) {
 				return work.ID{12}.String(), nil
 			})
 		}}

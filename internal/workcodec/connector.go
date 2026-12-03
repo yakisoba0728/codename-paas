@@ -5,6 +5,7 @@ import (
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"strings"
 )
 
 const (
@@ -64,8 +65,9 @@ func decodeTunnelConnector(input *agentv1.WorkInput, resource work.ResourceRef) 
 	}
 	ensure := input.GetEnsureTunnelConnector()
 	image, token := ensure.GetImage(), ensure.GetConnectorToken()
+	repository, digest, _ := strings.Cut(work.TunnelConnectorImage, "@sha256:")
 	if !runtime.ValidResource(resource) || ensure.GetTunnelId() != resource.ID.String() ||
-		image.GetRepository() != work.TunnelConnectorRepository || hex.EncodeToString(image.GetDigest()) != work.TunnelConnectorDigest ||
+		image.GetRepository() != repository || hex.EncodeToString(image.GetDigest()) != digest ||
 		image.GetCredentialVersionId() != "" || token.GetPurpose() != "connector" || token.GetKey() != "token" ||
 		token.GetDelivery() != agentv1.SecretDeliveryMode_SECRET_DELIVERY_MODE_FILE ||
 		len(ensure.GetSealedValue()) == 0 || len(ensure.GetSealedValue()) > 8192 || len(ensure.GetDeliveryKeyId()) != 32 {
@@ -113,14 +115,15 @@ func EncodeTunnelConnector(tunnel, group, remote, secret, version, session work.
 			TunnelId: tunnel.String(), GroupId: group.String(), KeepVersionId: optionalSignerID(version),
 		}}
 	} else {
-		digest, err := hex.DecodeString(work.TunnelConnectorDigest)
+		repository, pin, _ := strings.Cut(work.TunnelConnectorImage, "@sha256:")
+		digest, err := hex.DecodeString(pin)
 		if err != nil {
 			return nil, err
 		}
 		input.Action = &agentv1.WorkInput_EnsureTunnelConnector{EnsureTunnelConnector: &agentv1.EnsureTunnelConnector{
 			TunnelId: tunnel.String(), GroupId: group.String(), RemoteTunnelId: remote.String(), SecretId: secret.String(),
 			DeliveryKeyId: deliveryKey[:], SealedValue: sealed, ReconnectSessionId: optionalSignerID(session),
-			Image: &agentv1.ImageReference{Repository: work.TunnelConnectorRepository, Digest: digest},
+			Image: &agentv1.ImageReference{Repository: repository, Digest: digest},
 			ConnectorToken: &agentv1.SecretVersionRef{VersionId: version.String(), Purpose: "connector", Key: "token",
 				Delivery: agentv1.SecretDeliveryMode_SECRET_DELIVERY_MODE_FILE},
 		}}

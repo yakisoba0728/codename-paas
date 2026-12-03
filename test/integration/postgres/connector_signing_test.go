@@ -49,7 +49,7 @@ enrollment_generation,trust_generation,approved_at) VALUES($1,$2,$3,ARRAY['edge'
 	f.exec(t, `INSERT INTO codename.agent_sealing_keys(org_id,agent_id,enrollment_generation,key_id,public_key)
 VALUES ($1,$2,1,sha256($3),$3)`, f.org.String(), agent.String(), delivery[:])
 	f.exec(t, `INSERT INTO codename.agent_certificates(org_id,agent_id,serial,trust_generation,enrollment_generation,
-certificate_chain_der,issued_at,expires_at) VALUES ($1,$2,'\x01',1,1,'\x01',clock_timestamp()-interval '1 hour',clock_timestamp()+interval '1 hour')`,
+certificate_chain_der,issued_at,expires_at,activated_at) VALUES ($1,$2,'\x01',1,1,'\x01',clock_timestamp()-interval '1 hour',clock_timestamp()+interval '1 hour',clock_timestamp())`,
 		f.org.String(), agent.String())
 	f.exec(t, `INSERT INTO codename.agent_progress_checkpoints(org_id,agent_id,enrollment_generation,trust_generation,
 journal_instance,counter,journal_digest,active_session_id,observed_at) VALUES ($1,$2,1,1,$3,0,sha256(''::bytea),$4,clock_timestamp())`,

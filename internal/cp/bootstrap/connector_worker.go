@@ -100,27 +100,32 @@ func (r signedConnectors) run(ctx context.Context, parent ports.ApprovedStepRef,
 
 func (r signedConnectors) input(ctx context.Context, parent ports.ApprovedStepRef, tunnel postgres.TunnelWork,
 	claim postgres.TunnelConnectorClaim) ([]byte, error) {
-	var sealed []byte
-	if !claim.Retire {
-		version, payload, err := r.store.TunnelConnectorCredential(ctx, parent.Fence, tunnel)
-		if err != nil || version.VersionID != claim.Version || version.SecretID != claim.Secret {
-			return nil, errors.Join(err, errcode.TUN001)
-		}
-		key := work.WorkKey{InstallationID: claim.Installation, OrganizationID: claim.Organization,
-			OperationID: claim.Operation, TargetID: claim.Target, Step: claim.Step}
-		header, err := agentwire.TunnelTokenBinding(key, claim.Agent, claim.Secret, claim.Version, claim.Enrollment, claim.DeliveryKey)
-		if err != nil {
-			return nil, err
-		}
-		sealed, err = r.keys.SealConnectorForEdge(model.ScopeRef{
-			InstallationID: claim.Installation, OrganizationID: claim.Organization,
-		}, version, payload, claim.PublicKey, header)
-		if err != nil {
-			return nil, err
-		}
+	if claim.Retire {
+		return agentwire.EncodeTunnelConnector(claim.Tunnel, claim.Group, work.ID{}, work.ID{}, claim.Version,
+			work.ID{}, work.Digest{}, nil, true)
 	}
-	return agentwire.EncodeTunnelConnector(claim.Tunnel, claim.Group, claim.Remote, claim.Secret, claim.Version, claim.Session,
-		claim.DeliveryKey, sealed, claim.Retire)
+	version, payload, err := r.store.TunnelConnectorCredential(ctx, parent.Fence, tunnel)
+	if err != nil || version.VersionID != claim.Version || version.SecretID != claim.Secret {
+		return nil, errors.Join(err, errcode.TUN001)
+	}
+	return r.sealedInput(claim, payload)
+}
+
+func (r signedConnectors) sealedInput(claim postgres.TunnelConnectorClaim, payload ports.StorageCiphertext) ([]byte, error) {
+	key := work.WorkKey{InstallationID: claim.Installation, OrganizationID: claim.Organization,
+		OperationID: claim.Operation, TargetID: claim.Target, Step: claim.Step}
+	header, err := agentwire.TunnelTokenBinding(key, claim.Agent, claim.Secret, claim.Version, claim.Enrollment, claim.DeliveryKey)
+	if err != nil {
+		return nil, err
+	}
+	version := ports.SecretVersionRef{SecretID: claim.Secret, VersionID: claim.Version, Purpose: "connector"}
+	scope := model.ScopeRef{InstallationID: claim.Installation, OrganizationID: claim.Organization}
+	sealed, err := r.keys.SealConnectorForEdge(scope, version, payload, claim.PublicKey, header)
+	if err != nil {
+		return nil, err
+	}
+	return agentwire.EncodeTunnelConnector(claim.Tunnel, claim.Group, claim.Remote, claim.Secret, claim.Version,
+		claim.Session, claim.DeliveryKey, sealed, false)
 }
 
 func (r signedConnectors) deliver(ctx context.Context, parent ports.ApprovedStepRef, number work.StepNumber,

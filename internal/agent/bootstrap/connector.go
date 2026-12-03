@@ -16,6 +16,7 @@ import (
 
 type EdgeConnectorConfig struct {
 	Group            work.ID `json:"groupId"`
+	Server           work.ID `json:"serverId"`
 	Network          string  `json:"network"`
 	TokenDirectory   string  `json:"tokenDirectory"`
 	SealingKeyFile   string  `json:"sealingKeyFile"`

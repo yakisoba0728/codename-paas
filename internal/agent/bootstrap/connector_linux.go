@@ -26,7 +26,7 @@ func (runtimeConfig RuntimeConfig) openEdgeConnector() (*edgeConnector, error) {
 	if connector == nil {
 		return nil, nil
 	}
-	if connector.Group == (work.ID{}) || os.Geteuid() == 0 {
+	if connector.Group == (work.ID{}) || connector.Server == (work.ID{}) || os.Geteuid() == 0 {
 		return nil, errcode.REQ006
 	}
 	public, err := hex.DecodeString(connector.SealingPublicKey)
@@ -45,11 +45,11 @@ func (runtimeConfig RuntimeConfig) openEdgeConnector() (*edgeConnector, error) {
 	engine := docker.CloudflaredConfig{Socket: runtimeConfig.DockerSocket, Network: connector.Network, TokenDirectory: connector.TokenDirectory}
 	return &edgeConnector{target: runtimeConfig.Target, installation: runtimeConfig.Installation, group: connector.Group, key: key,
 		apply: func(ctx context.Context, verified runtime.VerifiedEnvelope, action workcodec.TunnelConnectorAction, token secretvalue.Value) ([]runtime.TunnelConnectorObservation, error) {
-			return applyEdgeConnector(ctx, engine, verified, action, token, probe.CloudflaredConnectorID)
+			return applyEdgeConnector(ctx, engine, connector.Server, verified, action, token, probe.CloudflaredConnectorID)
 		}}, nil
 }
 
-func applyEdgeConnector(ctx context.Context, config docker.CloudflaredConfig, verified runtime.VerifiedEnvelope,
+func applyEdgeConnector(ctx context.Context, config docker.CloudflaredConfig, server work.ID, verified runtime.VerifiedEnvelope,
 	action workcodec.TunnelConnectorAction, token secretvalue.Value, ready func(context.Context, netip.AddrPort) (string, error)) ([]runtime.TunnelConnectorObservation, error) {
 	engine, err := docker.OpenCloudflared(config, ready)
 	if err != nil {
@@ -61,7 +61,7 @@ func applyEdgeConnector(ctx context.Context, config docker.CloudflaredConfig, ve
 	}
 	key := verified.Key()
 	scope := docker.CloudflaredScope{
-		Installation: key.InstallationID, Organization: key.OrganizationID, Server: key.TargetID,
+		Installation: key.InstallationID, Organization: key.OrganizationID, Server: server,
 		Group: action.Group, Tunnel: action.Resource().ID,
 	}
 	if action.Kind() == work.ActionRetireTunnelConnector {

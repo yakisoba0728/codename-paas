@@ -33,7 +33,7 @@ JOIN agent_sealing_keys k ON (k.org_id,k.agent_id,k.enrollment_generation)=(a.or
 JOIN LATERAL (
     SELECT expires_at FROM agent_certificates
     WHERE org_id=a.org_id AND agent_id=a.id AND enrollment_generation=a.enrollment_generation
-      AND trust_generation=a.trust_generation AND revoked_at IS NULL
+      AND trust_generation=a.trust_generation AND activated_at IS NOT NULL AND revoked_at IS NULL
       AND issued_at<=clock_timestamp() AND expires_at>clock_timestamp()
     ORDER BY expires_at DESC LIMIT 1
 ) c ON true

@@ -6,10 +6,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
-	"github.com/codename-dev/codename/internal/ports"
-	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
 
@@ -39,19 +36,7 @@ func (r signedConnectors) reconnect(ctx context.Context) error {
 	if err != nil || claim.Session == (work.ID{}) || claim.Server != r.edge.Server {
 		return err
 	}
-	key := work.WorkKey{InstallationID: claim.Installation, OrganizationID: claim.Organization,
-		OperationID: claim.Operation, TargetID: claim.Target, Step: claim.Step}
-	header, err := agentwire.TunnelTokenBinding(key, claim.Agent, claim.Secret, claim.Version, claim.Enrollment, claim.DeliveryKey)
-	if err != nil {
-		return err
-	}
-	sealed, err := r.keys.SealConnectorForEdge(model.ScopeRef{InstallationID: claim.Installation, OrganizationID: claim.Organization},
-		ports.SecretVersionRef{SecretID: claim.Secret, VersionID: claim.Version, Purpose: "connector"}, payload, claim.PublicKey, header)
-	if err != nil {
-		return err
-	}
-	raw, err := agentwire.EncodeTunnelConnector(claim.Tunnel, claim.Group, claim.Remote, claim.Secret, claim.Version,
-		claim.Session, claim.DeliveryKey, sealed, false)
+	raw, err := r.sealedInput(claim, payload)
 	if err != nil {
 		return err
 	}

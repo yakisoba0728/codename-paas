@@ -17,7 +17,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 )
 
-const rootlessDinDImage = "docker.io/library/docker:29.10.1-dind-rootless@sha256:a35dc0ba082450cbb4d372f2decb416eb71676b4788fbebdb10d1cd70fb9edae"
+const rootlessDinDImage = "docker.io/library/docker:29.10.1-dind-rootless@sha256:5e9c9ba41ba85de700f2b27e8fca05e85c05c68a5412ac7fd790b07fe039262f"
 
 func RootlessDinD(t *testing.T, sharedDirectory string) (context.Context, string, *client.Client) {
 	t.Helper()
