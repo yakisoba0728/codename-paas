@@ -91,6 +91,11 @@ spec        {"subjectRef":{"kind":"Application","uid":"00000000-0000-4000-8000-0
 status      {"baseGeneration":7,"conditions":[],"diff":[],"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expiresAt":"2026-12-03T00:15:00Z","impact":"rolling","irreversible":false,"observedGeneration":1,"phase":"Ready","requiredApprovals":[],"risk":"change"}
 $ codename plan apply 00000000-0000-4000-8000-000000000041 --if-match '"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' --yes --no-wait 2>&1
 변경 계획 검토 00000000-0000-4000-8000-000000000041 sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+관리 출처 https://manage.codename.example
+조직 00000000-0000-4000-8000-000000000001
+프로젝트 00000000-0000-4000-8000-000000000002
+환경 00000000-0000-4000-8000-000000000003
+대상 Application 00000000-0000-4000-8000-000000000042
 필드          값
 apiVersion  codename.example/v1alpha1
 kind        Operation
@@ -155,7 +160,11 @@ MCP 도구의 같은 오류는 [MCP 오류 대응](mcp.md#오류-대응)을 본�
 
 ```console
 $ codename plan show 00000000-0000-4000-8000-000000000049 2>&1; echo $?
-E-RES-001  존재하지 않거나 숨겨진 자원  https://docs.codename.example/problems/E-RES-001
+E-RES-001 존재하지 않거나 숨겨진 자원
+원인 존재하지 않거나 숨겨진 자원
+영향 명령이 완료되지 않았습니다
+해결 다시 시도하기 전에 이 코드의 복구 절차를 확인하세요
+자세히 https://docs.codename.example/problems/E-RES-001
 요청 00000000-0000-4000-8000-000000000005
 4
 ```

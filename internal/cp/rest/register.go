@@ -245,7 +245,7 @@ func register(service *strictServer, listener surface, origin middleware.Origin,
 		if len(wrapped) != 0 {
 			return fmt.Errorf("generated route %s has unexpected middleware", op.route.Operation.OperationID)
 		}
-		if op.id == "getAccess" && claimAvailable {
+		if op.id == "getAccess" && claimAvailable && service.deps.Edge != nil && service.deps.Edge.TailnetClaim != nil {
 			delegate := handler
 			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Codename-Tailnet-Join", "1")
