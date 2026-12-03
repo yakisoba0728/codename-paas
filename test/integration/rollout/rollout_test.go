@@ -5,6 +5,7 @@ package rollout_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -58,11 +59,15 @@ func (e *edge) shift(index int, candidate endpoint) {
 
 func (e *edge) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	e.mu.RLock()
-	defer e.mu.RUnlock()
 	backend := e.backends[e.sequence.Add(1)%uint64(len(e.backends))]
+	e.mu.RUnlock()
 	body, err := backend.get(request.Context(), "/")
 	if err != nil {
 		http.Error(writer, "backend unavailable", http.StatusBadGateway)
+		return
+	}
+	if body != revisionBody(backend.replica.RevisionID) {
+		http.Error(writer, "unexpected backend revision", http.StatusBadGateway)
 		return
 	}
 	_, _ = io.WriteString(writer, body)
@@ -123,7 +128,17 @@ func TestDinDRollout(t *testing.T) {
 	if state.Run.Status != releases.Successful || state.Mixed() || stats.requests.Load() < 20 || stats.failed.Load() != 0 {
 		t.Fatalf("롤백/응답 실패: 상태=%v 요청=%d 오류=%d", state.Run.Status, stats.requests.Load(), stats.failed.Load())
 	}
-	t.Logf("정상 교체 10회, 20 RPS 프로브 %d건 오류 0, 롤백 %s", stats.requests.Load(), elapsed)
+	observed := float64(len(stats.samples)-1) / stats.lastStart.Sub(stats.firstStart).Seconds()
+	if observed < 19.8 {
+		t.Fatalf("요청 부하 부족: %.2f RPS", observed)
+	}
+	t.Logf("PERF_DIND 정상 교체 10회, %.2f RPS 프로브 %d건 오류 0, 런타임 롤백 구성요소 %s",
+		observed, stats.requests.Load(), elapsed)
+	for _, sample := range stats.samples {
+		raw, err := json.Marshal(sample)
+		check(t, err)
+		t.Logf("DIND_REQUEST %s", raw)
+	}
 }
 
 func checkSameRevision(t *testing.T, ctx context.Context, state *releases.State, proxy *edge, nodes []node, revision releases.Revision) {
@@ -193,6 +208,8 @@ func runPhase(t *testing.T, ctx context.Context, proxy *edge, n node, index int,
 		proxy.shift(index, find(t, ctx, n, cmd))
 	case releases.Drain:
 		retireOtherRevisions(t, ctx, n, cmd)
+		t.Logf("PERF_DIND_DRAIN generation=%d target=%s observed_at=%s",
+			cmd.Token.Resource.Generation, cmd.Token.Target.TargetID, time.Now().UTC().Format(time.RFC3339Nano))
 	}
 	return releases.Succeeded
 }
@@ -315,8 +332,31 @@ func assertServing(t *testing.T, ctx context.Context, proxy *edge, revisions ...
 }
 
 type loadStats struct {
-	requests atomic.Uint64
-	failed   atomic.Uint64
+	requests              atomic.Uint64
+	failed                atomic.Uint64
+	mu                    sync.Mutex
+	firstStart, lastStart time.Time
+	samples               []requestSample
+}
+
+type requestSample struct {
+	Started  time.Time `json:"started"`
+	Finished time.Time `json:"finished"`
+	Status   int       `json:"status"`
+	Revision string    `json:"revision,omitempty"`
+	Error    string    `json:"error,omitempty"`
+}
+
+func (s *loadStats) record(sample requestSample) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.samples = append(s.samples, sample)
+	if s.firstStart.IsZero() || sample.Started.Before(s.firstStart) {
+		s.firstStart = sample.Started
+	}
+	if sample.Started.After(s.lastStart) {
+		s.lastStart = sample.Started
+	}
 }
 
 func beginLoad(ctx context.Context, client *http.Client, url string) (func(), *loadStats) {
@@ -338,9 +378,11 @@ func beginLoad(ctx context.Context, client *http.Client, url string) (func(), *l
 			case <-ticker.C:
 				group.Go(func() {
 					stats.requests.Add(1)
-					if err := request(ctx, client, url); err != nil {
+					sample := request(ctx, client, url)
+					if sample.Error != "" {
 						stats.failed.Add(1)
 					}
+					stats.record(sample)
 				})
 			}
 		}
@@ -348,24 +390,29 @@ func beginLoad(ctx context.Context, client *http.Client, url string) (func(), *l
 	return sync.OnceFunc(func() { close(stop); <-done }), &stats
 }
 
-func request(ctx context.Context, client *http.Client, url string) error {
+func request(ctx context.Context, client *http.Client, url string) (sample requestSample) {
+	sample.Started = time.Now()
+	defer func() { sample.Finished = time.Now() }()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return err
+		sample.Error = err.Error()
+		return sample
 	}
 	response, err := client.Do(req)
 	if err != nil {
-		return err
+		sample.Error = err.Error()
+		return sample
 	}
 	defer func() { _ = response.Body.Close() }()
+	sample.Status = response.StatusCode
 	body, err := io.ReadAll(io.LimitReader(response.Body, 128))
+	sample.Revision = strings.TrimSpace(string(body))
 	if err != nil {
-		return err
+		sample.Error = err.Error()
+	} else if sample.Status != http.StatusOK {
+		sample.Error = response.Status
 	}
-	if response.StatusCode != http.StatusOK || (string(body) != "cn-r4b-1\n" && string(body) != "cn-r4b-2\n" && string(body) != "cn-r4b-3\n") {
-		return fmt.Errorf("운영 경로 응답 %d: %q", response.StatusCode, body)
-	}
-	return nil
+	return sample
 }

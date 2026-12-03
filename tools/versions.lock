@@ -45,4 +45,4 @@ artifact|cert-manager|v1.21.3||sha256:c04a51295adda2b1a775146751f973e787190778c7
 artifact|gateway-api-host|v1.6.3||sha256:356c2b8e286a964dc20995435659ad1095386329974793af10bbfe3eff977fe5
 
 # Reproducible local OCI image, keyed by the build ID returned by the fixture.
-fixture-image|codename-revision-fixture-v1|example.invalid/codename-revision-fixture:fixture|sha256:40fde32ec84992f3fc236181f84383fc2ca9710a74e2b9bcb56e8acc28825bdb|linux/amd64
+fixture-image|codename-revision-fixture-v2|example.invalid/codename-revision-fixture:fixture|sha256:4519164aa9240d1c7f34cebbb348772133b31f7f74e41803bb51730eea3b7245|linux/amd64

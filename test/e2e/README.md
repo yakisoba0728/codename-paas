@@ -40,3 +40,9 @@ VM 설치 드라이버는 격리 인프라 러너 관리자가 제공하는 실�
 표지가 없는 평가자 앱은 `fixture: false`와 `active_revision`을 반환한다. `active_revision`은 제품에서 확인한 뒤 기록한다.
 `stop-cp`와 `verify-cp-stopped`는 관리 연결과 신규 쓰기의 중단을 별도로 관측해 `management_unavailable`과 `new_writes_unavailable`을 반환한다.
 게이트 JSON과 원시 이벤트는 `CI_EVIDENCE_ROOT`의 실행별 디렉터리에 보존한다.
+
+에지 성능 프로필은 새 Docker 컨테이너의 readiness, Traefik 전환, 이전 컨테이너의 정상 종료를 차례로 관측한다. 제품 REST 작업 접수 및 디스패치가 필요한 출시 QR-04·05는 별도로 판정한다. `route_restore_p95_s`는 Traefik 구성요소 복귀 시간이다. k3s 성능 프로필은 일회용 클러스터 준비 시간과 Service 선택자 변경부터 연속 정상 응답 및 이전 Pod 삭제까지를 따로 기록한다.
+
+VM 관리 상태 관측에는 신뢰 가능한 `url`, 선택적 `ca_file`, 실험용 `token`을 받는다. 설치 드라이버는 `session_probe`와 외부 관측기의 `public_management_probes`를 반환한다. 장애 준비에는 `management_probe`와 시험 전용 쓰기 요청의 `write_probe`가 필요하며, 후자는 `body`를 추가로 제공한다. `restore-cp` 이후 관리 세션과 앱 HTTPS를 다시 검사한다. 고정 OS와 일회용 인스턴스의 시초 상태는 실험 제공자의 별도 증거가 필요하다.
+
+성능 게이트는 실행 시작과 종료의 후보 SHA와 작업 트리를 대조하며 샘플링 중 1분 부하가 48을 넘은 결과를 거부한다. 공유 Docker 데몬에는 잠금 파일과 일치하는 픽스처 이미지를 캐시한다.

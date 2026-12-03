@@ -281,7 +281,7 @@ RETURNING placement_id::text`
 	f.applyReleaseRollback(t, path, input, token, application, revision, placement)
 }
 
-func (f *apiFixture) applyReleaseRollback(t *testing.T, path string, input map[string]any, token, application string, revision, placement work.ID) {
+func (f *apiFixture) applyReleaseRollback(t *testing.T, path string, input map[string]any, token, application string, revision, placement work.ID) time.Duration {
 	t.Helper()
 	var plan server.ChangePlan
 	f.callHeaders(t, false, "POST", path, token, input, map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)
@@ -290,11 +290,13 @@ func (f *apiFixture) applyReleaseRollback(t *testing.T, path string, input map[s
 	f.callHeaders(t, false, "POST", planPath+"/apply", token, map[string]string{}, map[string]string{
 		"Idempotency-Key": rand.Text(), "If-Match": `"` + string(plan.Status.Digest) + `"`,
 	}, 202, &op)
+	accepted := time.Now()
 	var release server.Release
 	f.call(t, false, "GET", application+"/releases/"+work.ID(op.Metadata.Uid).String(), token, nil, 200, &release)
 	if work.ID(release.Spec.RevisionRef) != revision || len(release.Spec.PlacementRefs) != 1 || work.ID(release.Spec.PlacementRefs[0]) != placement {
 		t.Fatal("rollback did not select the last healthy revision for the requested placement")
 	}
+	return time.Since(accepted)
 }
 
 // measureRollbackAcceptance times the product HTTP plan, apply and readback.
@@ -305,17 +307,18 @@ func (f *apiFixture) measureRollbackAcceptance(t *testing.T, admin *pgx.Conn, re
 	require(t, admin.QueryRow(f.ctx, "SELECT id::text FROM codename.placements WHERE org_id=$1 AND application_id=$2 AND name='default'",
 		ref.OrganizationID.String(), app.String()).Scan((*stringID)(&placement)))
 	samples := make([]time.Duration, 0, 10)
+	readback := make([]time.Duration, 0, 10)
 	for range 10 {
 		var generation int64
 		require(t, admin.QueryRow(f.ctx, "SELECT generation FROM codename.applications WHERE org_id=$1 AND id=$2",
 			ref.OrganizationID.String(), app.String()).Scan(&generation))
 		start := time.Now()
-		f.applyReleaseRollback(t, application+"/releases/rollback/plan", map[string]any{
+		readback = append(readback, f.applyReleaseRollback(t, application+"/releases/rollback/plan", map[string]any{
 			"baseGeneration": generation, "placementRef": placement.String(),
-		}, token, application, revision, placement)
+		}, token, application, revision, placement))
 		samples = append(samples, time.Since(start))
 	}
-	t.Logf("PERF_ROLLBACK_ACCEPTANCE samples=%v", samples)
+	t.Logf("PERF_ROLLBACK_ACCEPTANCE samples=%v accepted_to_readback=%v", samples, readback)
 	slices.Sort(samples)
 	t.Logf("PERF_ROLLBACK_ACCEPTANCE n=%d p95=%s", len(samples), samples[(len(samples)*95+99)/100-1])
 }

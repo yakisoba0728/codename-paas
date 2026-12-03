@@ -9,6 +9,7 @@ import shutil
 import signal
 import sys
 import tempfile
+import threading
 
 from performance import run as edge_load
 from process import check, output
@@ -33,8 +34,11 @@ def measure(profile, suite, result):
               "에지 시험 빌드 실패")
         edge_load(suite.binaries, suite.box("edge"), suite.env, result)
     elif profile == "dind":
-        result.update(suite.go("dind", ("TestDinDRollout",), "./test/integration/rollout"))
+        result["scope"] = "dind-runtime-conformance"
+        result.update(go_report(suite, "dind", ("TestDinDRollout",), "./test/integration/rollout"))
     elif profile == "cp":
+        result["scope"] = "diagnostic-role-processes"
+        result["qr11_evidence"] = False
         goose = output(["./scripts/ci/install-tool", "goose"], timeout=120).stdout.decode().strip()
         installed = suite.scratch / "goose"
         shutil.copyfile(goose, installed)
@@ -42,8 +46,12 @@ def measure(profile, suite, result):
         suite.env["CN_TEST_GOOSE"] = str(installed)
         result.update(go_report(suite, "rss", ("TestPerformanceOnboarding",), "./test/integration/postgres"))
     elif profile == "queue":
+        result["scope"] = "dispatcher-conformance"
+        result["qr02_evidence"] = False
         result.update(go_report(suite, "queue", ("TestDispatcherConformance",), "./test/integration/queue"))
     elif profile == "revocation":
+        result["scope"] = "agent-stream-revocation"
+        result["qr14_evidence"] = False
         result.update(go_report(suite, "revocation", ("TestRevocationAfterAcceptance", "TestIdleRevocationClosesStream"),
                                 "./test/integration/agent"))
     elif profile in ("k3s-gateway", "k3s-ingress"):
@@ -70,6 +78,25 @@ def measure(profile, suite, result):
         raise ValueError(f"지원하지 않는 프로필 {profile}")
 
 
+def checkout():
+    head = output(["git", "rev-parse", "HEAD"]).stdout.decode().strip()
+    dirty = bool(output(["git", "status", "--porcelain"]).stdout)
+    flags = output(["git", "ls-files", "-v", "-z"]).stdout.split(b"\0")
+    hidden = any(line.startswith(b"S ") or line[:1].islower() for line in flags)
+    return head, dirty or hidden
+
+
+def load_sample():
+    return {"utc": datetime.now(timezone.utc).isoformat(),
+            "uptime_s": float(Path("/proc/uptime").read_text().split()[0]),
+            "load": [float(value) for value in Path("/proc/loadavg").read_text().split()[:3]]}
+
+
+def record_load(stopped, samples):
+    while not stopped.wait(1):
+        samples.append(load_sample())
+
+
 def main(profile):
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, interrupt)
@@ -77,22 +104,38 @@ def main(profile):
     root.mkdir(exist_ok=True, parents=True)
     evidence = Path(tempfile.mkdtemp(prefix=f"perf-{profile}-", dir=root))
     print(f"게이트 증거 {evidence}", flush=True)
+    sha, dirty = checkout()
+    host = [load_sample()]
+    stopped = threading.Event()
+    observer = threading.Thread(target=record_load, args=(stopped, host), daemon=True)
     report = {
-        "candidate_sha": output(["git", "rev-parse", "HEAD"]).stdout.decode().strip(),
-        "dirty": bool(output(["git", "status", "--porcelain"]).stdout),
+        "candidate_sha": sha, "dirty": dirty, "host_samples": host,
         "started_at": datetime.now(timezone.utc).isoformat(),
         "status": "failed",
         "observations": {},
     }
     try:
+        check(not dirty, "변경되거나 숨겨진 추적 파일이 있는 작업 트리")
+        check(host[0]["load"][0] <= 48, "실행 시작 시 1분 부하 48 초과")
+        observer.start()
         with tempfile.TemporaryDirectory(prefix="cn-r6c-perf-", dir="/tmp") as scratch:
             suite = Suite(evidence, Path(scratch))
             measure(profile, suite, report["observations"])
+        stopped.set()
+        observer.join()
+        host.append(load_sample())
+        final_sha, final_dirty = checkout()
+        report.update(final_sha=final_sha, final_dirty=final_dirty)
+        check(final_sha == sha and not final_dirty, "실행 중 후보 SHA 또는 작업 트리 변경")
+        check(all(sample["load"][0] <= 48 for sample in host), "측정 중 1분 부하 48 초과")
         report["status"] = "passed"
     except Exception as error:
         report["error"] = str(error)
         print(report["error"], file=sys.stderr)
     finally:
+        stopped.set()
+        if observer.is_alive():
+            observer.join()
         write(evidence / "performance.json", report)
     return int(report["status"] != "passed")
 

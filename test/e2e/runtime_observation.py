@@ -2,6 +2,7 @@
 
 import json
 
+from docker_cli import docker
 from process import check, output
 
 
@@ -59,7 +60,6 @@ def observe(deployment):
         return endpoint_instances(service, slices, pods, replicas, target, deployment["digest"])
 
     check(deployment["runtime"] == "docker", "지원하지 않는 런타임")
-    from performance import docker
     ids = deployment["container_ids"]
     check(ids and all(len(item) == 64 and item.isalnum() for item in ids), "시험 컨테이너 ID 형식 오류")
     live = json.loads(docker("inspect", "--type", "container", *ids))

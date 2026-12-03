@@ -9,7 +9,7 @@ import subprocess
 import tarfile
 
 HERE = Path(__file__).resolve().parent
-BUILD_ID = "codename-revision-fixture-v1"
+BUILD_ID = "codename-revision-fixture-v2"
 REPO = "example.invalid/codename-revision-fixture"
 
 
@@ -26,10 +26,14 @@ def canonical(value):
     return json.dumps(value, separators=(",", ":"), sort_keys=True).encode()
 
 
-def image_pins():
+def locked_images(kind):
     lock = HERE.parents[1] / "tools" / "versions.lock"
-    return {parts[1]: parts[3] for line in lock.read_text().splitlines()
-            if (parts := line.split("|"))[0] == "fixture-image"}
+    return {parts[1]: (parts[2], parts[3]) for line in lock.read_text().splitlines()
+            if (parts := line.split("|"))[0] == kind}
+
+
+def image_pins():
+    return {name: digest for name, (_, digest) in locked_images("fixture-image").items()}
 
 
 def build(directory, check_pin=True):
