@@ -5,7 +5,6 @@ package postgres_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -150,16 +149,12 @@ func (s *surfaces) verificationCases(t *testing.T, failing *atomic.Bool) {
 
 func (s *surfaces) compareDeletePlan(t *testing.T) {
 	t.Helper()
-	app := newFixtureID(t)
-	var generation int
-	require(t, s.admin.QueryRow(s.ctx, `INSERT INTO codename.applications
-(org_id,project_id,environment_id,id,name,spec_digest,spec) VALUES($1,$2,$3,$4,'parity-unused-app',sha256('{}'),'{}')
-RETURNING generation`, s.orgID(), s.ref.ProjectID, s.ref.EnvironmentID, app).Scan(&generation))
+	app := s.seedUnusedApplication(t, "parity-unused-app")
 	original := s.ids["appId"]
 	s.ids["appId"] = app.String()
 	defer func() { s.ids["appId"] = original }()
 	op := s.ops["planAppDelete"]
-	body := fmt.Sprintf(`{"baseGeneration":%d}`, generation)
+	body := `{"baseGeneration":1}`
 	key := newPlanKey()["Idempotency-Key"]
 	before := s.effects(t)
 	rest, status := s.rest(t, op, s.token, body, key)
@@ -174,6 +169,16 @@ RETURNING generation`, s.orgID(), s.ref.ProjectID, s.ref.EnvironmentID, app).Sca
 	if plan.Spec.SubjectRef.Uid != server.UID(app) || plan.Status == nil || plan.Status.Risk != "destructive" {
 		t.Errorf("앱 삭제 계획의 대상과 위험이 예상과 다름: %v, %+v", plan.Spec.SubjectRef, plan.Status)
 	}
+}
+
+func (s *surfaces) seedUnusedApplication(t *testing.T, name string) work.ID {
+	t.Helper()
+	app := newFixtureID(t)
+	_, err := s.admin.Exec(s.ctx, `INSERT INTO codename.applications
+(org_id,project_id,environment_id,id,name,spec_digest,spec) VALUES($1,$2,$3,$4,$5,sha256('{}'),'{}')`,
+		s.orgID(), s.ref.ProjectID, s.ref.EnvironmentID, app, name)
+	require(t, err)
+	return app
 }
 
 func (s *surfaces) compareVerificationTarget(t *testing.T, token string, session *mcpSession, op surfaceOp, body, param, replacement string) {
