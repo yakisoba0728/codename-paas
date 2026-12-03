@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/log"
@@ -34,6 +35,13 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 	}
 	defer func() { _ = runtime.Close() }()
 
+	if file := os.Getenv(edgeSessionConfigEnv); file != "" {
+		if err := runEdgeSession(ctx, args, file, runtime); err != nil {
+			_, _ = fmt.Fprintln(output, "edge session startup or serving failed")
+			return 1
+		}
+		return 0
+	}
 	log.WaitForShutdown(ctx, output, "agent")
 	return 0
 }
