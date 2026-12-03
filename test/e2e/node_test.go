@@ -23,6 +23,7 @@ import (
 
 	"github.com/moby/moby/client"
 
+	"github.com/codename-dev/codename/internal/adapters/buildkit"
 	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/execargv"
@@ -97,10 +98,12 @@ func parseID(t *testing.T, value string) work.ID {
 }
 
 // addServer registers a Docker server over REST and returns its UID and the UID of the target its enrollments name.
-func (s *fullStack) addServer(t *testing.T, name string) (registered, target work.ID) {
+func (s *fullStack) addServer(t *testing.T, name, role string) (registered, target work.ID) {
 	t.Helper()
 	org := "/api/v1/organizations/" + s.org
-	decode(t, s.apply(t, s.plan(t, org+"/servers/plan", newServerPlan(name))), http.StatusAccepted, "apply the server plan", nil)
+	plan := newServerPlan(name)
+	plan["spec"].(map[string]any)["roles"] = []string{role}
+	decode(t, s.apply(t, s.plan(t, org+"/servers/plan", plan)), http.StatusAccepted, "apply the server plan", nil)
 	for _, item := range s.listed(t, org+"/servers") {
 		if item.Metadata.Name == name {
 			registered = parseID(t, item.Metadata.UID)
@@ -140,18 +143,18 @@ func (s *fullStack) canary(secret []byte) {
 // the fingerprint of the node CA, as the API returns them with the token.
 type enrollmentGrant struct {
 	enrollment work.ID
+	role       string
 	token      []byte
 	address    string
 	// ca is the hex SHA-256 of the node CA's DER, without the algorithm prefix.
 	ca string
 }
 
-// grantEnrollment issues a one-time workload enrollment token for a server with the owner's step-up, as an installer
-// is handed one.
-func (s *fullStack) grantEnrollment(t *testing.T, registered work.ID) enrollmentGrant {
+// grantEnrollment issues a one-time enrollment token for a server role with the owner's step-up.
+func (s *fullStack) grantEnrollment(t *testing.T, registered work.ID, role string) enrollmentGrant {
 	t.Helper()
 	body := map[string]any{"kind": "enrollment", "targetRef": map[string]string{"kind": "Server", "uid": registered.String()},
-		"roles": []string{"workload"}}
+		"roles": []string{role}}
 	proof := s.stepUp(t, "createToken", work.ID{}, requestDigest(t, body))
 	var issued struct {
 		Token         string `json:"token"`
@@ -169,7 +172,7 @@ func (s *fullStack) grantEnrollment(t *testing.T, registered work.ID) enrollment
 		issued.EnrollmentURL != "https://"+s.enrollment() || issued.CAFingerprint != "sha256:"+s.nodeCAFingerprint().String() {
 		t.Fatalf("enrollment token metadata: kind %q, address %q, CA %q", issued.Metadata.Kind, issued.EnrollmentURL, issued.CAFingerprint)
 	}
-	return enrollmentGrant{enrollment: parseID(t, issued.Metadata.UID), token: []byte(issued.Token), address: issued.EnrollmentURL,
+	return enrollmentGrant{enrollment: parseID(t, issued.Metadata.UID), role: role, token: []byte(issued.Token), address: issued.EnrollmentURL,
 		ca: strings.TrimPrefix(issued.CAFingerprint, "sha256:")}
 }
 
@@ -181,7 +184,7 @@ func (s *fullStack) layoutNode(t *testing.T, name string, daemon testkit.DinDNod
 	dir := filepath.Join(s.dir, "nodes", name)
 	require(t, os.MkdirAll(filepath.Join(dir, "state"), 0o700))
 	require(t, os.WriteFile(filepath.Join(dir, "ca.pem"), pemBlock("CERTIFICATE", s.nodeCA), 0o644))
-	session := map[string]any{"InstallationID": s.installation.String(), "OrganizationID": org, "TargetID": target.String(),
+	session := map[string]any{"Role": grant.role, "InstallationID": s.installation.String(), "OrganizationID": org, "TargetID": target.String(),
 		"Certificate": filepath.Join(dir, "node.pem"), "Identity": filepath.Join(dir, "node.key"), "CA": filepath.Join(dir, "ca.pem"),
 		"CAFingerprint": grant.ca, "Journal": filepath.Join(dir, "journal.db"), "TrustGeneration": 1,
 		"SigningKeyID": stackSigningKey, "SigningPublicKey": hex.EncodeToString(s.workKey),
@@ -244,8 +247,15 @@ func (n *stackNode) approve(t *testing.T, fingerprint work.Digest) {
 // approves it and starts its session.
 func (s *fullStack) enrollNode(t *testing.T, name string, daemon testkit.DinDNode) *stackNode {
 	t.Helper()
-	registered, target := s.addServer(t, name)
-	grant := s.grantEnrollment(t, registered)
+	node := s.registerNode(t, name, daemon, "workload")
+	node.connect(t)
+	return node
+}
+
+func (s *fullStack) registerNode(t *testing.T, name string, daemon testkit.DinDNode, role string) *stackNode {
+	t.Helper()
+	registered, target := s.addServer(t, name, role)
+	grant := s.grantEnrollment(t, registered, role)
 	node := s.layoutNode(t, name, daemon, s.org, registered, target, grant)
 	run := node.enroll(t, grant.token)
 	run.waitFor(t, "is waiting for approval")
@@ -254,7 +264,6 @@ func (s *fullStack) enrollNode(t *testing.T, name string, daemon testkit.DinDNod
 	if code := run.exit(t); code != 0 || !bytes.Contains(run.text(), []byte("enrolled as agent "+node.agent.String())) {
 		t.Fatalf("approved enrollment: exit %d: %s", code, run.text())
 	}
-	node.connect(t)
 	return node
 }
 
@@ -280,10 +289,16 @@ func (n *stackNode) connect(t *testing.T) {
 	require(t, err)
 	socket := strings.TrimPrefix(engine.DaemonHost(), "unix://")
 	require(t, engine.Close())
-	runtime, err := json.Marshal(map[string]string{"role": "workload", "runtime": "docker", "installationId": s.installation.String(),
-		"targetId": n.target.String(), "agentId": n.agent.String(), "dockerSocket": socket})
+	n.startSession(t, map[string]any{"role": "workload", "runtime": "docker", "installationId": s.installation.String(),
+		"targetId": n.target.String(), "agentId": n.agent.String(), "dockerSocket": socket}, n.sessionEnvironment())
+}
+
+func (n *stackNode) startSession(t *testing.T, config map[string]any, env []string) {
+	t.Helper()
+	s := n.s
+	runtime, err := json.Marshal(config)
 	require(t, err)
-	env := append(n.sessionEnvironment(), "CODENAME_AGENT_RUNTIME_CONFIG_JSON="+string(runtime))
+	env = append(env, "CODENAME_AGENT_RUNTIME_CONFIG_JSON="+string(runtime))
 	n.session = s.startAgent(t, n.name+" session", func(output io.Writer) (*os.Process, func() error, error) {
 		return execargv.StartProductFixtureAgent(s.ctx, s.binary("codename-agent"), "https://"+s.gateway(), env, output)
 	})
@@ -562,4 +577,30 @@ func TestStackEnrollsANode(t *testing.T) {
 	}
 	t.Logf("node %s: server %s, target %s, agent %s; engine holds %d objects", node.name, node.server, node.target, node.agent,
 		len(node.engineState(t)))
+}
+
+func TestStackEnrollsABuilder(t *testing.T) {
+	s := startFullStack(t)
+	_, daemons := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-e2e-build-", UnixSocket: true, Standalone: true})
+	daemon := daemons[0]
+	require(t, daemon.LoadPinnedImage(t.Context(), buildkit.NetworkImage))
+	node := s.registerNode(t, "builder-a", daemon, "builder")
+	engine, err := daemon.NewClient()
+	require(t, err)
+	socket := strings.TrimPrefix(engine.DaemonHost(), "unix://")
+	require(t, engine.Close())
+	artifacts := filepath.Join(node.dir, "artifacts")
+	require(t, os.Mkdir(artifacts, 0o700))
+	node.startSession(t, map[string]any{
+		"role": "builder", "runtime": "docker", "installationId": s.installation.String(),
+		"targetId": node.target.String(), "dockerSocket": socket, "enrollmentFile": filepath.Join(node.dir, "session.json"),
+		"builder": map[string]any{"dockerPath": "/usr/bin/docker", "artifactDir": artifacts,
+			"egress": map[string]any{"dns": "1.1.1.1", "protected": []string{"127.0.0.0/8", "203.0.113.0/24"}}},
+	}, nil)
+	var roles []string
+	require(t, s.admin.QueryRow(s.ctx, `SELECT approved_roles::text[] FROM codename.agents WHERE org_id=$1 AND id=$2`,
+		s.org, node.agent.String()).Scan(&roles))
+	if !slices.Equal(roles, []string{"builder"}) {
+		t.Fatalf("the enrolled agent has roles %v", roles)
+	}
 }

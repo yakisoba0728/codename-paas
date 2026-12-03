@@ -36,6 +36,8 @@ type DinDOptions struct {
 	Prefix      string
 	UnixSocket  bool
 	RelayBinary string
+	// Standalone starts a single daemon with no outer network for socket-only tests.
+	Standalone bool
 }
 
 // DinDNode exposes the CLI and, when requested, the SDK for its private daemon.
@@ -57,6 +59,12 @@ func (node DinDNode) NewClient() (*client.Client, error) {
 
 // LoadPinnedImage transfers the OCI archive without granting the nested daemon egress.
 func (node DinDNode) LoadPinnedImage(ctx context.Context, reference string) error {
+	limit := int64(maxArchive)
+	if reference == dindImage {
+		// The builder firewall helper uses the full DinD image.
+		reference = strings.Replace(reference, ":29.10.1-dind@", "@", 1)
+		limit = 512 << 20
+	}
 	if !pinnedOCI.MatchString(reference) {
 		return errors.New("DinD fixture image must be pinned by digest")
 	}
@@ -69,11 +77,11 @@ func (node DinDNode) LoadPinnedImage(ctx context.Context, reference string) erro
 	if err != nil {
 		return err
 	}
-	data, err := io.ReadAll(io.LimitReader(archive, maxArchive+1))
+	data, err := io.ReadAll(io.LimitReader(archive, limit+1))
 	if err = errors.Join(err, archive.Close()); err != nil {
 		return err
 	}
-	if len(data) > maxArchive {
+	if int64(len(data)) > limit {
 		return errors.New("OCI fixture exceeded archive budget")
 	}
 	data, err = nameArchiveImage(data, reference)
@@ -246,8 +254,12 @@ func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinD
 	if err := lab.saveBusybox(archive); err != nil {
 		t.Fatal(err)
 	}
-	nodes := make([]DinDNode, 0, 3)
-	for i := range 3 {
+	count := 3
+	if options.Standalone {
+		count = 1
+	}
+	nodes := make([]DinDNode, 0, count)
+	for i := range count {
 		var socketDir string
 		if options.UnixSocket {
 			socketDir = filepath.Join(root, strconv.Itoa(i))
@@ -255,7 +267,7 @@ func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinD
 				t.Fatal(err)
 			}
 		}
-		node, err := lab.dindNode(i, archive, socketDir, options.RelayBinary)
+		node, err := lab.dindNode(i, archive, socketDir, options)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -264,13 +276,17 @@ func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinD
 	return run.ctx, nodes
 }
 
-func (lab dockerRun) dindNode(index int, archive, socketDir, relay string) (DinDNode, error) {
+func (lab dockerRun) dindNode(index int, archive, socketDir string, options DinDOptions) (DinDNode, error) {
 	name := fmt.Sprintf("%s-node-%d", lab.name, index)
-	networkName := name + "-net"
-	if _, err := lab.client.NetworkCreate(lab.ctx, networkName, client.NetworkCreateOptions{
-		Driver: "bridge", Internal: true, Labels: lab.labels(),
-	}); err != nil {
-		return DinDNode{}, err
+	var networks []string
+	if !options.Standalone {
+		networkName := name + "-net"
+		if _, err := lab.client.NetworkCreate(lab.ctx, networkName, client.NetworkCreateOptions{
+			Driver: "bridge", Internal: true, Labels: lab.labels(),
+		}); err != nil {
+			return DinDNode{}, err
+		}
+		networks = []string{networkName}
 	}
 	volumeName, err := lab.volume(name + "-data")
 	if err != nil {
@@ -294,7 +310,7 @@ func (lab dockerRun) dindNode(index int, archive, socketDir, relay string) (DinD
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: socketDir, Target: target})
 		socket = filepath.Join(socketDir, socketName)
 	}
-	if relay != "" {
+	if relay := options.RelayBinary; relay != "" {
 		if socketDir == "" {
 			return DinDNode{}, errors.New("DinD relay requires the fixture Unix socket mount")
 		}
@@ -304,10 +320,13 @@ func (lab dockerRun) dindNode(index int, archive, socketDir, relay string) (DinD
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: relay, Target: "/run/codename-dind-relay", ReadOnly: true})
 	}
 	node, err := lab.start(testcontainers.ContainerRequest{
-		Name: name, Image: dindImage, Networks: []string{networkName},
+		Name: name, Image: dindImage, Networks: networks,
 		Cmd: command, Env: map[string]string{"DOCKER_TLS_CERTDIR": ""},
 		HostConfigModifier: func(config *container.HostConfig) {
 			config.Privileged = true
+			if options.Standalone {
+				config.NetworkMode = "none"
+			}
 			config.Mounts = mounts
 		},
 	})
@@ -332,7 +351,7 @@ func (lab dockerRun) dindNode(index int, archive, socketDir, relay string) (DinD
 	}
 
 	dind.ImageID = imageID
-	if relay != "" {
+	if options.RelayBinary != "" {
 		dind.RelaySocket = filepath.Join(socketDir, "relay", "relay.sock")
 	}
 	return dind, nil

@@ -40,9 +40,8 @@ type returnedCredential struct {
 	SealingKey, Certificate []byte
 }
 
-// returnedSession applies the newest committed return: its enrollment generation, the
-// certificate issued for it and the sealing key that it registered, which is nil
-// before any return. The caller clears the key.
+// returnedSession applies the latest committed return and reads the current sealing key.
+// The caller clears the key, which is nil for legacy sessions without enrollment state.
 func (c sessionConfig) returnedSession() (sessionConfig, []byte, error) {
 	if c.ReturnDirectory == "" {
 		return c, nil, nil
@@ -53,9 +52,13 @@ func (c sessionConfig) returnedSession() (sessionConfig, []byte, error) {
 	path := filepath.Join(c.ReturnDirectory, "current.json")
 	var committed returnedCredential
 	found, err := readReturnState(path, &committed)
-	if err != nil || !found {
+	if err != nil {
 		clear(committed.SealingKey)
 		return c, nil, err
+	}
+	if !found {
+		seal, err := c.enrolledSealingKey()
+		return c, seal, err
 	}
 	if committed.EnrollmentGeneration <= c.EnrollmentGeneration || len(committed.SealingKey) != 32 || len(committed.Certificate) == 0 {
 		clear(committed.SealingKey)
@@ -72,12 +75,48 @@ func (c sessionConfig) returnedSession() (sessionConfig, []byte, error) {
 		clear(committed.SealingKey)
 		return c, nil, err
 	}
+	if err := c.forgetEnrolledSealingKey(); err != nil {
+		clear(committed.SealingKey)
+		return c, nil, err
+	}
 	return c, committed.SealingKey, nil
+}
+
+func (c sessionConfig) enrolledSealingKey() ([]byte, error) {
+	var enrolled enrollmentState
+	found, err := readReturnState(filepath.Join(c.ReturnDirectory, enrollmentStateFile), &enrolled)
+	clear(enrolled.CSR)
+	if err != nil || !found {
+		clear(enrolled.SealingKey)
+		return nil, err
+	}
+	// The enrollment issues the first enrollment generation for the key that it staged.
+	if c.EnrollmentGeneration != 1 || len(enrolled.SealingKey) != 32 {
+		clear(enrolled.SealingKey)
+		return nil, session.ErrAuthority
+	}
+	return enrolled.SealingKey, nil
+}
+
+// forgetEnrolledSealingKey retires the initial sealing key after a committed return (D-069).
+func (c sessionConfig) forgetEnrolledSealingKey() error {
+	err := os.Remove(filepath.Join(c.ReturnDirectory, enrollmentStateFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	dir, err := os.Open(c.ReturnDirectory)
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }
 
 // nodeCredentials is what one session of the node uses: its configuration with the
 // newest committed return applied, that configuration's certificate and identity key,
-// and the sealing key that the return registered (nil before any return).
+// and the node's current sealing key (nil for a node without enrollment state).
 type nodeCredentials struct {
 	config      sessionConfig
 	certificate tls.Certificate

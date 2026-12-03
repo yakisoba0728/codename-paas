@@ -4,15 +4,12 @@ package bootstrap
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"net/netip"
 	"os"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/docker"
-	"github.com/codename-dev/codename/internal/agent/secretfiles"
-	"github.com/codename-dev/codename/internal/platform/config"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -29,21 +26,9 @@ func (runtimeConfig RuntimeConfig) openEdgeConnector() (*edgeConnector, error) {
 	if connector.Group == (work.ID{}) || connector.Server == (work.ID{}) || os.Geteuid() == 0 {
 		return nil, errcode.REQ006
 	}
-	public, err := hex.DecodeString(connector.SealingPublicKey)
-	if err != nil || len(public) != 32 {
-		return nil, errcode.REQ006
-	}
-	raw, err := config.ReadPrivate(connector.SealingKeyFile)
-	if err != nil {
-		return nil, errcode.REQ006
-	}
-	defer clear(raw)
-	key, err := secretfiles.ParseConnectorKey([32]byte(public), raw)
-	if err != nil {
-		return nil, errcode.REQ006
-	}
 	engine := docker.CloudflaredConfig{Socket: runtimeConfig.DockerSocket, Network: connector.Network, TokenDirectory: connector.TokenDirectory}
-	return &edgeConnector{target: runtimeConfig.Target, installation: runtimeConfig.Installation, group: connector.Group, key: key,
+	return &edgeConnector{target: runtimeConfig.Target, installation: runtimeConfig.Installation, group: connector.Group,
+		provisioned: sealingKeyFile{file: connector.SealingKeyFile, public: connector.SealingPublicKey},
 		apply: func(ctx context.Context, verified runtime.VerifiedEnvelope, action workcodec.TunnelConnectorAction, token secretvalue.Value) ([]runtime.TunnelConnectorObservation, error) {
 			return applyEdgeConnector(ctx, engine, connector.Server, verified, action, token, probe.CloudflaredConnectorID, stageConnectorToken)
 		}}, nil

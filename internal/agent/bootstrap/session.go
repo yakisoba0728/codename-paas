@@ -53,7 +53,7 @@ func runConfiguredSession(ctx context.Context, gateway, path string, runtime run
 		return errcode.AGENT001
 	}
 	var cfg sessionConfig
-	if json.Unmarshal(raw, &cfg, json.RejectUnknownMembers(true)) != nil || !cfg.valid() || cfg.Role == clusterConnector || runtime == nil {
+	if json.Unmarshal(raw, &cfg, json.RejectUnknownMembers(true)) != nil || !cfg.valid() || !cfg.workloadRole() || runtime == nil {
 		return errcode.AGENT001
 	}
 	source, err := cfg.LogSpool.open()

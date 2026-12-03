@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdh"
 	"crypto/ed25519"
@@ -55,6 +56,8 @@ type enrollmentAuthority struct {
 	tamper  func(*agentwire.EnrollmentResult, *enrollmentAuthority)
 	expires time.Time
 	waiting chan struct{}
+	// role is the one agent role of the server that the token names, the workload agent when unset.
+	role agentwire.AgentRole
 
 	ephemeral              *ecdh.PrivateKey
 	challenge              *agentwire.SealingKeyChallenge
@@ -111,7 +114,7 @@ func (a *enrollmentAuthority) accept(request *agentwire.EnrollmentRequest) (*age
 	if a.used || a.challenge == nil || !bytes.Equal(request.EnrollmentToken, a.token) || !bytes.Equal(request.CsrDer, a.csr) ||
 		request.SealingChallengeId != a.challenge.ChallengeId || request.InstallationId != enrollInstallation ||
 		request.OrgId != enrollOrganization || request.TargetId != enrollTarget || request.TrustGeneration != 1 ||
-		request.TargetKind != agentwire.ServerTarget || len(request.Roles) != 1 || request.Roles[0] != agentwire.WorkloadRole ||
+		request.TargetKind != agentwire.ServerTarget || len(request.Roles) != 1 || request.Roles[0] != cmp.Or(a.role, agentwire.WorkloadRole) ||
 		len(request.DeliveryPublicKey) != 32 {
 		return nil, errors.New("denied")
 	}

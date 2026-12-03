@@ -135,9 +135,10 @@ func (b *edgeBinding) close() {
 }
 
 // bind binds the edge session to the node's newest credentials and keeps the binding while
-// they stay the same. Once the certificate expired, the node proves its return and waits
-// until a person approves it; the returned certificate, enrollment generation and sealing
-// key then bind the next session (D-028 5항, D-069).
+// they stay the same. Its tunnel connector opens tokens with the node's current sealing key.
+// Once the certificate expired, the node proves its return and waits until a person
+// approves it; the returned certificate, enrollment generation and sealing key then bind
+// the next session (D-028 5항, D-069).
 func (c edgeSessionRegistration) bind(ctx context.Context, gateway string, components RuntimeComponents, bound *edgeBinding) (*edgeBinding, error) {
 	node, err := c.returnSession().credentials(ctx)
 	if err != nil {
@@ -147,8 +148,8 @@ func (c edgeSessionRegistration) bind(ctx context.Context, gateway string, compo
 	if bound != nil && bound.generation == node.config.EnrollmentGeneration {
 		return bound, nil
 	}
-	if node.sealingKey != nil && components.connector != nil {
-		if components.connector, err = components.connector.withReturnedKey(node.sealingKey); err != nil {
+	if components.connector != nil {
+		if components.connector, err = components.connector.withSealingKey(node.sealingKey); err != nil {
 			return nil, err
 		}
 	}

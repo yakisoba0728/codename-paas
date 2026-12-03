@@ -67,7 +67,7 @@ func TestExpiredClusterConnectorReturnsWithItsEnrolledIdentity(t *testing.T) {
 	f.write(filepath.Join("state", "session.json"), raw, 0o600)
 	registration := runtimeRegistration{Role: clusterConnector, Runtime: "kubernetes", InstallationID: enrollID(enrollInstallation),
 		TargetID: enrollID(enrollTarget), EnrollmentFile: f.path(filepath.Join("state", "session.json"))}
-	if err := registration.loadConnectorEnrollment(); err != nil {
+	if err := registration.loadEnrollment(); err != nil {
 		t.Fatal(err)
 	}
 	config := RuntimeConfig{Role: work.RoleClusterConnector, Installation: registration.InstallationID, JournalPath: registration.JournalPath,
@@ -154,9 +154,11 @@ func TestExpiredEdgeReturnsToTheSealingKeyItRegistered(t *testing.T) {
 	if !registration.valid() || incomplete.valid() {
 		t.Fatal("an edge return needs both its enrollment address and its return directory")
 	}
+	f.write("sealing.key", []byte(provisionedSealingKey), 0o600)
 	provisioned := connectorKeyFor(t, nil)
-	components := RuntimeComponents{connector: &edgeConnector{installation: registration.Installation, group: work.ID{10}, key: provisioned,
-		target: work.TargetRef{Kind: work.RuntimeDocker, TargetID: registration.Target, AgentID: agent}}}
+	components := RuntimeComponents{connector: &edgeConnector{installation: registration.Installation, group: work.ID{10},
+		provisioned: sealingKeyFile{file: f.path("sealing.key"), public: provisionedSealingPublic},
+		target:      work.TargetRef{Kind: work.RuntimeDocker, TargetID: registration.Target, AgentID: agent}}}
 	if _, err := registration.bind(t.Context(), f.address, components, nil); !errors.Is(err, errReturnPending) {
 		t.Fatalf("an unapproved return bound a session: %v", err)
 	}
@@ -198,9 +200,11 @@ func TestExpiredEdgeRuntimeSessionReturnsToTheSealingKeyItRegistered(t *testing.
 	target := work.TargetRef{Kind: work.RuntimeDocker, TargetID: enrollID(enrollTarget), AgentID: agent}
 	config := RuntimeConfig{Role: work.RoleEdge, Installation: enrollID(enrollInstallation), JournalPath: f.path("journal.db"), Target: target,
 		Edge: &EdgeRuntimeConfig{Peers: []netip.AddrPort{netip.MustParseAddrPort("10.0.0.2:8080")}}}
+	f.write("sealing.key", []byte(provisionedSealingKey), 0o600)
 	provisioned := connectorKeyFor(t, nil)
 	components, err := f.runtimeSession().bind(t.Context(), config, RuntimeComponents{Executor: struct{ runtime.RuntimeExecutor }{},
-		connector: &edgeConnector{installation: config.Installation, group: work.ID{10}, key: provisioned, target: target}})
+		connector: &edgeConnector{installation: config.Installation, group: work.ID{10}, target: target,
+			provisioned: sealingKeyFile{file: f.path("sealing.key"), public: provisionedSealingPublic}}})
 	if err != nil {
 		t.Fatal(err)
 	}
