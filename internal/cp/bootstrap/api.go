@@ -320,11 +320,7 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	planSecret := secretvalue.New(planKey[:])
 	clear(planKey[:])
 	defer planSecret.Destroy()
-	subject, err := model.NewSubject(model.SubjectID(env.installation), model.SubjectHuman)
-	if err != nil {
-		return err
-	}
-	operator, err := model.NewInstallAction(env.installation, subject, model.InstallBootstrap)
+	operator, err := bootstrapActor(env.installation)
 	if err != nil {
 		return err
 	}
@@ -438,13 +434,25 @@ func (env apiEnvironment) configureManagementTLS(config *APIConfig) error {
 	return nil
 }
 
+func bootstrapActor(installation work.ID) (model.InstallAction, error) {
+	subject, err := model.NewSubject(model.SubjectID(installation), model.SubjectHuman)
+	if err != nil {
+		return model.InstallAction{}, err
+	}
+	return model.NewInstallAction(installation, subject, model.InstallBootstrap)
+}
+
 func openAPIIdentity(store *postgres.Store, installation work.ID, keyFile string) (*postgres.IdentityStore, *identity.Service, secretvalue.Value, error) {
 	keyData, err := readAPISecret(keyFile, 32)
 	if err != nil {
 		return nil, nil, secretvalue.Value{}, err
 	}
+	defer clear(keyData)
+	return newAPIIdentity(store, installation, keyData)
+}
+
+func newAPIIdentity(store *postgres.Store, installation work.ID, keyData []byte) (*postgres.IdentityStore, *identity.Service, secretvalue.Value, error) {
 	key := secretvalue.New(keyData)
-	clear(keyData)
 	backend, err := postgres.NewIdentityStore(store, installation, key)
 	if err != nil {
 		key.Destroy()
