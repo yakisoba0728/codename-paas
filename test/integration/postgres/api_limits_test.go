@@ -32,9 +32,10 @@ func (f *apiFixture) checkAuditLockTimeout(t *testing.T, admin *pgx.Conn, sessio
 	require(t, result.err)
 	var problem server.Problem
 	require(t, json.Unmarshal(result.body, &problem))
-	// The audit INSERT waited for the 1s lock_timeout before the server answered.
+	// The audit INSERT waited for the 1s lock_timeout, and that database bound, not the 15s request
+	// deadline, ended the wait.
 	if result.status != http.StatusServiceUnavailable || problem.Code != string(errcode.PLATFORM002) ||
-		!problem.Retryable || result.headers.Get("Retry-After") == "" || elapsed < time.Second {
+		!problem.Retryable || result.headers.Get("Retry-After") == "" || elapsed < time.Second || elapsed >= 10*time.Second {
 		t.Fatalf("blocked audit returned HTTP %d, code %s after %s", result.status, problem.Code, elapsed)
 	}
 	var waiters int
