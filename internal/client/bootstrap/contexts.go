@@ -15,6 +15,7 @@ import (
 	"github.com/codename-dev/codename/internal/client/cli"
 	"github.com/codename-dev/codename/internal/client/rest"
 	"github.com/codename-dev/codename/internal/platform/id"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/validate"
 )
 

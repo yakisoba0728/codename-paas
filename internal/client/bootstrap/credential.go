@@ -85,3 +85,12 @@ func (credentials credentialStore) forgetSession(entry contextEntry) error {
 	}
 	return nil
 }
+
+func (credentials credentialStore) put(entry contextEntry, value secretvalue.Value) error {
+	if credentials.set == nil {
+		return errCredential
+	}
+	return value.Reveal(func(raw []byte) error {
+		return credentials.set(credentialService, entry.account(), string(raw))
+	})
+}
