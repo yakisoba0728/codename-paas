@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -40,7 +41,14 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 		return nil, errcode.REQ006
 	}
 	deployments := postgres.DeploymentStore{}
-	backing := postgres.NewPlanStore(releases.Identity, postgres.PlanEvaluator(deployments.Evaluate))
+	hierarchy := postgres.HierarchyActions{}
+	backing := postgres.NewPlanStore(releases.Identity, func(ctx context.Context, tx ports.TenantTx, action model.Action,
+		resource ports.ScopedResource, input json.RawMessage) (postgres.PlanEvaluation, error) {
+		if _, ok := hierarchy.Lookup(action); ok {
+			return hierarchy.Evaluate(ctx, tx, action, resource, input)
+		}
+		return deployments.Evaluate(ctx, tx, action, resource, input)
+	})
 	held := releases.Held
 	if held == nil {
 		held = postgres.DeploymentHolds{}
@@ -51,13 +59,19 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 		return known
 	})
 	now := clock.Real{}
-	planner, err := plans.New(plans.Repository(releases.Identity), stores, stores.Registry(rollbackRegistry{deployments}), log, now, id.Random{},
+	planner, err := plans.New(plans.Repository(releases.Identity), stores, stores.Registry(rollbackRegistry{deployment: deployments, HierarchyActions: hierarchy}), log, now, id.Random{},
 		releases.StepUp, releases.Confirmation, releases.PlanKey)
 	if err != nil {
 		return nil, err
 	}
 	ops := &release.PlanOperations{Service: planner, Reader: release.PlanReader(releases.Store), Installation: releases.Installation}
 	deps.PlanOperations = ops
+	deps.Hierarchy = releases.Identity
+	deps.OrganizationAI = releases.Identity
+	deps.StreamSource = releases.Identity
+	deps.History = releases.Identity
+	deps.HierarchyInstallation = releases.Installation
+	deps.HierarchyCursorKey = releases.CursorKey
 	if config.WebhookAddress != "" {
 		deps.ReceiveWebhook = func(ctx context.Context, delivery ports.GitHubDelivery) (bool, error) {
 			return releases.Store.ReceiveGitHub(ctx, releases.Installation, delivery)
@@ -107,13 +121,16 @@ func startReleaseWebhookAPI(ctx context.Context, config APIConfig, deps APIDepen
 	return all, nil
 }
 
-type rollbackRegistry struct{ deployment postgres.DeploymentStore }
+type rollbackRegistry struct {
+	deployment postgres.DeploymentStore
+	postgres.HierarchyActions
+}
 
 func (r rollbackRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
 	if action == postgres.RollbackAction {
 		return r.deployment.ApplyRollback, true
 	}
-	return nil, false
+	return r.HierarchyActions.Lookup(action)
 }
 
 type rolloutStore struct{ store *postgres.Store }

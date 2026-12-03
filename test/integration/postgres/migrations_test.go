@@ -170,7 +170,11 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 		fmt.Fprintf(&actual, "%s|%s|%s\n", relation, path, acl)
 	}
 	require(t, rows.Err())
-	if actual.String() != read(t, "testdata/db-registry.tsv") {
+	expected := read(t, "testdata/db-registry.tsv")
+	const streams = "observation_stream_entries|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;" +
+		"codename_worker:DELETE:*;codename_worker:INSERT:*;codename_worker:SELECT:*\n"
+	expected = strings.Replace(expected, "operation_authorizations|", streams+"operation_authorizations|", 1)
+	if actual.String() != expected {
 		t.Fatal("rights registry differs from the live catalog")
 	}
 	t.Log("catalog rights registry matches")

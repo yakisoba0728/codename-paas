@@ -25,12 +25,14 @@ type PlanStore struct {
 type PlanEvaluator func(context.Context, ports.TenantTx, model.Action, ports.ScopedResource, json.RawMessage) (PlanEvaluation, error)
 
 type PlanEvaluation struct {
-	SubjectName  string
-	Resource     ports.ScopedResource
-	Risk         model.Risk
-	Irreversible bool
-	Changes      []plans.ChangeUnit
-	DiffDigest   work.Digest
+	SubjectName     string
+	RequireFreshMFA bool
+	Application     work.ID
+	Resource        ports.ScopedResource
+	Risk            model.Risk
+	Irreversible    bool
+	Changes         []plans.ChangeUnit
+	DiffDigest      work.Digest
 }
 
 func NewPlanStore(identity *IdentityStore, evaluate PlanEvaluator) *PlanStore {
@@ -111,31 +113,12 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 		return errcode.REQ006
 	}
 	inputDigest := sha256.Sum256(meta.Input)
-	diff, impact, kindName := []byte("[]"), "instant", "resource"
-	if len(r.stagedReview.Review.Steps) != 0 {
-		var err error
-		diff, err = json.Marshal([]storedDeployment{r.stagedReview})
-		if err != nil {
-			return err
-		}
-		impact, kindName = "rolling", "Application"
-		if plan.Risk == model.RiskDestructive {
-			impact = "data"
-		}
-	}
-	if r.stagedHeld != nil {
-		var err error
-		diff, err = json.Marshal([]deploymentHold{*r.stagedHeld})
-		if err != nil {
-			return err
-		}
-		kindName = "Operation"
-	}
-	if r.rollbackBase != 0 && r.rollbackBase != plan.BaseGeneration {
-		return errcode.PLAN003
+	diff, kindName, impact, err := r.planPresentation(plan)
+	if err != nil {
+		return err
 	}
 	planID := postgresID(work.ID(plan.ID))
-	err := r.queries.InsertChangePlan(ctx, sqlgen.InsertChangePlanParams{
+	err = r.queries.InsertChangePlan(ctx, sqlgen.InsertChangePlanParams{
 		OrgID: r.org(), ID: planID, ProjectID: postgresID(plan.Scope.ProjectID), EnvironmentID: postgresID(plan.Scope.EnvironmentID),
 		ActorID: postgresID(work.ID(plan.Subject)), ActorKind: actor, Action: string(plan.Action), SubjectKind: kindName, SanitizedDiff: diff, Impact: impact,
 		SubjectID: postgresID(meta.Resource.Resource.ID), InputDigest: inputDigest[:], DiffDigest: meta.DiffDigest[:],
@@ -156,6 +139,28 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 	}
 	r.pendingPlan = model.ChangePlan{}
 	return nil
+}
+
+func (r *planRows) planPresentation(plan model.ChangePlan) ([]byte, string, string, error) {
+	if r.rollbackBase != 0 && r.rollbackBase != plan.BaseGeneration {
+		return nil, "", "", errcode.PLAN003
+	}
+	switch {
+	case r.hierarchyReview != nil:
+		return r.hierarchyReview.presentation(plan)
+	case r.stagedHeld != nil:
+		data, err := json.Marshal([]deploymentHold{*r.stagedHeld})
+		return data, "Operation", "instant", err
+	case len(r.stagedReview.Review.Steps) != 0:
+		data, err := json.Marshal([]storedDeployment{r.stagedReview})
+		impact := "rolling"
+		if plan.Risk == model.RiskDestructive {
+			impact = "data"
+		}
+		return data, "Application", impact, err
+	default:
+		return []byte("[]"), "resource", "instant", nil
+	}
 }
 
 func planActor(credential policy.Credential) (string, policy.Credential, model.SubjectKind) {

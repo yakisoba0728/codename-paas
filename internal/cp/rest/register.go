@@ -57,7 +57,8 @@ func New(ctx context.Context, config Config, deps Dependencies) (*Routers, error
 		return nil, err
 	}
 	for key, op := range operations {
-		if (isReleasePolicy(op.policy) && deps.Releases == nil) || (isPlanPolicy(op.policy) && deps.PlanOperations == nil) ||
+		if (isHierarchyOperation(op.id, op.policy) && (deps.Identity == nil || deps.Hierarchy == nil)) ||
+			(isReleasePolicy(op.policy) && deps.Releases == nil) || (isPlanPolicy(op.policy) && deps.PlanOperations == nil) ||
 			(isApprovalOperation(op.id) && (deps.Releases == nil || deps.PlanOperations == nil || deps.Identity == nil)) {
 			delete(operations, key)
 		}
@@ -127,7 +128,7 @@ func checkExposure(entry exposure, strict reflect.Type, contract *openapi3.Opera
 		if contract.Servers == nil && (policy == "human" || policy == "human-fresh-mfa" ||
 			policy == "credentials" || policy == "login-proof" ||
 			policy == "human-mfa" || isReleasePolicy(policy) || isPlanPolicy(policy) ||
-			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy)) {
+			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy) || isHierarchyOperation(entry.id, policy)) {
 			return nil
 		}
 	case webhook:
@@ -187,6 +188,9 @@ func boundary(origin middleware.Origin, op operation, next http.Handler) http.Ha
 		if err := origin.Check(r); err != nil {
 			writeProblem(w, r, err)
 			return
+		}
+		if isStreamOperation(op.id) {
+			w.Header().Add("Vary", "Accept")
 		}
 		data, err := validateRequest(w, r, op)
 		if err != nil {

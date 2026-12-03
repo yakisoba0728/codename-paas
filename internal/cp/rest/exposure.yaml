@@ -25,6 +25,28 @@ management:
   - getApproval
   - approveApproval
   - denyApproval
+  - getOrg
+  - listOrg
+  - getProject
+  - listProject
+  - getEnv
+  - listEnv
+  - getApp
+  - listApp
+  - listOperations
+  - listEvents
+  - listAudit
+  - listTokens
+  - getAppLogs
+  - streamOperation
+  - planProjectCreate
+  - planEnvironmentCreate
+  - planEnvironmentAIPolicy
+  - planAppDelete
+  - planAppScale
+  - planOperationCancel
+  - enableAI
+  - disableAI
 unix:
   - getOnboardingStatus
   - bootstrapBegin

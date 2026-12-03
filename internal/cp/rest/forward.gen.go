@@ -35,6 +35,28 @@ var exposedOperations = map[string]exposure{
 	"GetApproval":              {management, "getApproval"},
 	"ApproveApproval":          {management, "approveApproval"},
 	"DenyApproval":             {management, "denyApproval"},
+	"GetOrg":                   {management, "getOrg"},
+	"ListOrg":                  {management, "listOrg"},
+	"GetProject":               {management, "getProject"},
+	"ListProject":              {management, "listProject"},
+	"GetEnv":                   {management, "getEnv"},
+	"ListEnv":                  {management, "listEnv"},
+	"GetApp":                   {management, "getApp"},
+	"ListApp":                  {management, "listApp"},
+	"ListOperations":           {management, "listOperations"},
+	"ListEvents":               {management, "listEvents"},
+	"ListAudit":                {management, "listAudit"},
+	"ListTokens":               {management, "listTokens"},
+	"GetAppLogs":               {management, "getAppLogs"},
+	"StreamOperation":          {management, "streamOperation"},
+	"PlanProjectCreate":        {management, "planProjectCreate"},
+	"PlanEnvironmentCreate":    {management, "planEnvironmentCreate"},
+	"PlanEnvironmentAIPolicy":  {management, "planEnvironmentAIPolicy"},
+	"PlanAppDelete":            {management, "planAppDelete"},
+	"PlanAppScale":             {management, "planAppScale"},
+	"PlanOperationCancel":      {management, "planOperationCancel"},
+	"EnableAI":                 {management, "enableAI"},
+	"DisableAI":                {management, "disableAI"},
 	"GetOnboardingStatus":      {unix, "getOnboardingStatus"},
 	"BootstrapBegin":           {unix, "bootstrapBegin"},
 	"BootstrapComplete":        {unix, "bootstrapComplete"},
@@ -117,6 +139,72 @@ func (s *strictServer) ApproveApproval(ctx context.Context, request server.Appro
 }
 func (s *strictServer) DenyApproval(ctx context.Context, request server.DenyApprovalRequestObject) (server.DenyApprovalResponseObject, error) {
 	return s.denyApproval(ctx, request)
+}
+func (s *strictServer) GetOrg(ctx context.Context, request server.GetOrgRequestObject) (server.GetOrgResponseObject, error) {
+	return s.getOrg(ctx, request)
+}
+func (s *strictServer) ListOrg(ctx context.Context, request server.ListOrgRequestObject) (server.ListOrgResponseObject, error) {
+	return s.listOrg(ctx, request)
+}
+func (s *strictServer) GetProject(ctx context.Context, request server.GetProjectRequestObject) (server.GetProjectResponseObject, error) {
+	return s.getProject(ctx, request)
+}
+func (s *strictServer) ListProject(ctx context.Context, request server.ListProjectRequestObject) (server.ListProjectResponseObject, error) {
+	return s.listProject(ctx, request)
+}
+func (s *strictServer) GetEnv(ctx context.Context, request server.GetEnvRequestObject) (server.GetEnvResponseObject, error) {
+	return s.getEnv(ctx, request)
+}
+func (s *strictServer) ListEnv(ctx context.Context, request server.ListEnvRequestObject) (server.ListEnvResponseObject, error) {
+	return s.listEnv(ctx, request)
+}
+func (s *strictServer) GetApp(ctx context.Context, request server.GetAppRequestObject) (server.GetAppResponseObject, error) {
+	return s.getApp(ctx, request)
+}
+func (s *strictServer) ListApp(ctx context.Context, request server.ListAppRequestObject) (server.ListAppResponseObject, error) {
+	return s.listApp(ctx, request)
+}
+func (s *strictServer) ListOperations(ctx context.Context, request server.ListOperationsRequestObject) (server.ListOperationsResponseObject, error) {
+	return s.listOperations(ctx, request)
+}
+func (s *strictServer) ListEvents(ctx context.Context, request server.ListEventsRequestObject) (server.ListEventsResponseObject, error) {
+	return s.listEvents(ctx, request)
+}
+func (s *strictServer) ListAudit(ctx context.Context, request server.ListAuditRequestObject) (server.ListAuditResponseObject, error) {
+	return s.listAudit(ctx, request)
+}
+func (s *strictServer) ListTokens(ctx context.Context, request server.ListTokensRequestObject) (server.ListTokensResponseObject, error) {
+	return s.listTokens(ctx, request)
+}
+func (s *strictServer) GetAppLogs(ctx context.Context, request server.GetAppLogsRequestObject) (server.GetAppLogsResponseObject, error) {
+	return s.getAppLogs(ctx, request)
+}
+func (s *strictServer) StreamOperation(ctx context.Context, request server.StreamOperationRequestObject) (server.StreamOperationResponseObject, error) {
+	return s.streamOperation(ctx, request)
+}
+func (s *strictServer) PlanProjectCreate(ctx context.Context, request server.PlanProjectCreateRequestObject) (server.PlanProjectCreateResponseObject, error) {
+	return s.planProjectCreate(ctx, request)
+}
+func (s *strictServer) PlanEnvironmentCreate(ctx context.Context, request server.PlanEnvironmentCreateRequestObject) (server.PlanEnvironmentCreateResponseObject, error) {
+	return s.planEnvironmentCreate(ctx, request)
+}
+func (s *strictServer) PlanEnvironmentAIPolicy(ctx context.Context, request server.PlanEnvironmentAIPolicyRequestObject) (server.PlanEnvironmentAIPolicyResponseObject, error) {
+	return s.planEnvironmentAIPolicy(ctx, request)
+}
+func (s *strictServer) PlanAppDelete(ctx context.Context, request server.PlanAppDeleteRequestObject) (server.PlanAppDeleteResponseObject, error) {
+	return s.planAppDelete(ctx, request)
+}
+func (s *strictServer) PlanAppScale(ctx context.Context, request server.PlanAppScaleRequestObject) (server.PlanAppScaleResponseObject, error) {
+	return s.planAppScale(ctx, request)
+}
+func (s *strictServer) PlanOperationCancel(ctx context.Context, request server.PlanOperationCancelRequestObject) (server.PlanOperationCancelResponseObject, error) {
+	return s.planOperationCancel(ctx, request)
+}
+func (s *strictServer) EnableAI(ctx context.Context, request server.EnableAIRequestObject) (server.EnableAIResponseObject, error) {
+	return s.enableAI(ctx, request)
+}
+func (s *strictServer) DisableAI(ctx context.Context, request server.DisableAIRequestObject) (server.DisableAIResponseObject, error) {
+	return s.disableAI(ctx, request)
 }
 func (s *strictServer) GetOnboardingStatus(ctx context.Context, request server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
 	return s.getOnboardingStatus(ctx, request)

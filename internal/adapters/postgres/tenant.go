@@ -46,6 +46,7 @@ type tenantTx struct {
 	stagedHeld       *deploymentHold
 	deploymentIntent deploymentIntent
 	rollbackBase     work.Generation
+	hierarchyReview  *hierarchyReview
 }
 
 var _ ports.TenantTx = (*tenantTx)(nil)

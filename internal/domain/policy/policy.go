@@ -36,6 +36,8 @@ type Access struct {
 	Revoked                bool
 	AIWriteDisabled        bool
 	AllowUnprotectedChange bool
+	// Nil leaves the decision to callers that do not load persisted policy.
+	ConfirmationRisks []model.Risk
 }
 
 type Source interface {
@@ -192,7 +194,7 @@ func aiRequirement(a Access, rule Rule, risk model.Risk, irreversible bool) (Req
 		}
 		return Approval, nil
 	case model.RiskSensitive, model.RiskDestructive:
-		if irreversible {
+		if irreversible || a.ConfirmationRisks != nil && !slices.Contains(a.ConfirmationRisks, risk) {
 			return Approval, nil
 		}
 		return ApprovalOrConfirmation, nil

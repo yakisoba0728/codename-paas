@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
-	"strconv"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
@@ -23,7 +22,7 @@ type PolicyGeneration func(context.Context, ports.TenantScope) (work.Generation,
 
 // Planner owns transactional authorization, review, idempotency and audit.
 type Planner interface {
-	PlanRelease(context.Context, plans.CreateRequest) (server.ChangePlan, error)
+	PlanResponse(context.Context, plans.CreateRequest) (server.PlanCreatedJSONResponse, error)
 }
 
 type Service struct {
@@ -152,16 +151,10 @@ func (s *Service) plan(ctx context.Context, actor ports.Principal, app Applicati
 	if err != nil {
 		return server.PlanCreatedJSONResponse{}, err
 	}
-	plan, err := s.planner.PlanRelease(ctx, plans.CreateRequest{
+	return s.planner.PlanResponse(ctx, plans.CreateRequest{
 		Scope: scope, RequestID: ports.RequestIDFromContext(ctx), Action: action,
 		Target: work.ID(app.ID), Input: body, IdempotencyKey: key,
 	})
-	if err != nil {
-		return server.PlanCreatedJSONResponse{}, err
-	}
-	return server.PlanCreatedJSONResponse{Body: plan, Headers: server.PlanCreatedResponseHeaders{
-		ETag: new(strconv.Quote(plan.Status.Digest)), Location: new("/api/v1/change-plans/" + plan.Metadata.Uid.String()),
-	}}, nil
 }
 
 func version(body any) (string, error) {
