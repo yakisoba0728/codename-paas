@@ -376,6 +376,11 @@ type answer struct {
 // by the first surface and returned to the second from its idempotency record.
 func compareRow(t *testing.T, id, want string, replayed bool, answers ...answer) {
 	t.Helper()
+	if id == "verifyCluster" {
+		for _, a := range answers {
+			compareClusterClock(t, a.outcome)
+		}
+	}
 	first := answers[0]
 	if first.outcome.code() != want {
 		t.Errorf("%s: 기대 %s, %s %s", id, want, first.surface, first.outcome)
@@ -407,6 +412,31 @@ func compareRow(t *testing.T, id, want string, replayed bool, answers ...answer)
 			t.Errorf("%s: %s HTTP %d, 예상 %d", id, a.surface, a.status, wantHTTP)
 		}
 	}
+}
+
+// Each cluster verification performs a live check and returns its own observation time.
+func compareClusterClock(t *testing.T, result outcome) {
+	t.Helper()
+	if !result.OK {
+		return
+	}
+	body, _ := result.Body.(map[string]any)
+	checked, _ := body["checkedAt"].(string)
+	stamp, err := time.Parse(time.RFC3339Nano, checked)
+	require(t, err)
+	if stamp.IsZero() {
+		t.Fatal("클러스터 검증 시각이 비어 있음")
+	}
+	conditions, _ := body["conditions"].([]any)
+	if len(conditions) != 1 {
+		t.Fatalf("클러스터 검증 조건이 하나가 아님: %v", conditions)
+	}
+	condition, _ := conditions[0].(map[string]any)
+	if condition["lastTransitionTime"] != checked {
+		t.Fatalf("클러스터 검증 시각 불일치: %v, %s", condition["lastTransitionTime"], checked)
+	}
+	delete(body, "checkedAt")
+	delete(condition, "lastTransitionTime")
 }
 
 func hasItems(body any) bool {
@@ -524,8 +554,8 @@ func (s *surfaces) exposedOperations(t *testing.T) {
 		body, stdin, extra := "{}", "{}", []string(nil)
 		if id == "listAudit" {
 			// Freeze the result before either surface records its own audit.
-			op.Path += "?until=" + until + "&pageSize=100"
-			extra = []string{"--until", until, "--page-size", "100"}
+			op.Path += "?until=" + until + "&pageSize=100&action=createToken"
+			extra = []string{"--until", until, "--page-size", "100", "--action", "createToken"}
 		}
 		if id == "planSecretSet" {
 			// The CLI takes the key from argv and the raw value from stdin, so both surfaces get one valid request.
@@ -702,8 +732,8 @@ func (s *surfaces) readTools(t *testing.T) {
 		args, extra := s.toolArguments(t, op, body), []string(nil)
 		if id == "listAudit" {
 			// Reads are audited, so a fixed upper bound keeps each surface from seeing the previous surface's read.
-			op.Path += "?until=" + until + "&pageSize=100"
-			args["until"], args["pageSize"], extra = until, 100, []string{"--until", until, "--page-size", "100"}
+			op.Path += "?until=" + until + "&pageSize=100&action=createToken"
+			args["until"], args["pageSize"], args["action"], extra = until, 100, "createToken", []string{"--until", until, "--page-size", "100", "--action", "createToken"}
 		}
 		if len(observed) == 35 {
 			token = s.newReader(t, allToolsets)

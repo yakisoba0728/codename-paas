@@ -90,8 +90,9 @@ func (s *surfaces) withVerificationFixture(t *testing.T, run func(*atomic.Bool))
 			Type: "Verified", Status: server.ConditionStatus(status), Reason: reason, LastTransitionTime: checkedAt,
 		}}}
 	}
+	registeredCluster := s.ids["clusterId"]
 	deps.ResolveCluster = func(_ context.Context, _ ports.Principal, org, cluster work.ID) (rest.ClusterBinding, error) {
-		if org != s.orgID() || cluster.String() != s.ids["clusterId"] {
+		if org != s.orgID() || cluster.String() != registeredCluster {
 			return rest.ClusterBinding{}, errcode.RES001
 		}
 		return rest.ClusterBinding{
