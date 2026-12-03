@@ -175,7 +175,7 @@ func testCoordinator() (Coordinator, releaseStub, *trial, *time.Time) {
 func killed(run func() error) (err error, crashed bool) {
 	defer func() {
 		if r := recover(); r != nil {
-			if r != errCrash {
+			if err, ok := r.(error); !ok || !errors.Is(err, errCrash) {
 				panic(r)
 			}
 			crashed = true
@@ -493,17 +493,7 @@ func TestUPF11RejectionsFoldRepeats(t *testing.T) {
 // R6DV-004: every crash window is closed by the next run under the crashed
 // attempt's identity, and only a crash after the schema may change keeps the lock.
 func TestUPF11RecoversInterruptedAttempts(t *testing.T) {
-	for _, scenario := range []struct {
-		name      string
-		failure   string
-		crash     func(string, Journal) bool
-		late      bool
-		trail     []string
-		locked    bool
-		active    string
-		current   string
-		recovered error
-	}{
+	for _, scenario := range []interruption{
 		{"after-attempt-saved", "", func(p string, j Journal) bool { return p == "save" && j.Attempt.Stage == stageBegin },
 			false, nil, false, priorVersion, priorVersion, ErrInterrupted},
 		{"after-fence-begin", "", func(p string, _ Journal) bool { return p == "begin" },
@@ -525,30 +515,46 @@ func TestUPF11RecoversInterruptedAttempts(t *testing.T) {
 		{"after-fence-finish", "", func(p string, _ Journal) bool { return p == "finish" },
 			true, []string{"#1:started@backup", "#1:succeeded@health"}, false, nextVersion, nextVersion, ErrInterrupted},
 	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			run, release, state, now := testCoordinator()
-			state.failure, state.crash = scenario.failure, scenario.crash
-			if _, crashed := killed(func() error { return run.Apply(t.Context(), release, false) }); !crashed {
-				t.Fatal("the crash point was not reached")
-			}
-			if scenario.late {
-				*now = release.release.CompatibleUntil
-			}
-			if err := run.Apply(t.Context(), release, false); !errors.Is(err, scenario.recovered) {
-				t.Fatalf("recovery: %v", err)
-			}
-			if j := state.journal(); j.Attempt.ID != (work.ID{}) || j.Current != scenario.current ||
-				!reflect.DeepEqual(state.trail(), scenario.trail) || state.locked != scenario.locked || state.active != scenario.active {
-				t.Fatalf("after recovery: %v locked=%v active=%s journal=%+v", state.trail(), state.locked, state.active, j)
-			}
-			if count(state.steps, "backup") > 1 || count(state.steps, "expand") > 1 {
-				t.Fatalf("recovery repeated a schema step: %v", state.steps)
-			}
-			events := len(state.events)
-			if err := run.Apply(t.Context(), release, false); errors.Is(err, ErrInterrupted) || len(state.events) < events {
-				t.Fatalf("recovery was not settled: %v", err)
-			}
-		})
+		t.Run(scenario.name, scenario.check)
+	}
+}
+
+// interruption crashes an Apply where crash matches; late moves the clock past
+// the compatibility window before the next run recovers.
+type interruption struct {
+	name      string
+	failure   string
+	crash     func(string, Journal) bool
+	late      bool
+	trail     []string
+	locked    bool
+	active    string
+	current   string
+	recovered error
+}
+
+func (scenario interruption) check(t *testing.T) {
+	run, release, state, now := testCoordinator()
+	state.failure, state.crash = scenario.failure, scenario.crash
+	if _, crashed := killed(func() error { return run.Apply(t.Context(), release, false) }); !crashed {
+		t.Fatal("the crash point was not reached")
+	}
+	if scenario.late {
+		*now = release.release.CompatibleUntil
+	}
+	if err := run.Apply(t.Context(), release, false); !errors.Is(err, scenario.recovered) {
+		t.Fatalf("recovery: %v", err)
+	}
+	if j := state.journal(); j.Attempt.ID != (work.ID{}) || j.Current != scenario.current ||
+		!reflect.DeepEqual(state.trail(), scenario.trail) || state.locked != scenario.locked || state.active != scenario.active {
+		t.Fatalf("after recovery: %v locked=%v active=%s journal=%+v", state.trail(), state.locked, state.active, j)
+	}
+	if count(state.steps, "backup") > 1 || count(state.steps, "expand") > 1 {
+		t.Fatalf("recovery repeated a schema step: %v", state.steps)
+	}
+	events := len(state.events)
+	if err := run.Apply(t.Context(), release, false); errors.Is(err, ErrInterrupted) || len(state.events) < events {
+		t.Fatalf("recovery was not settled: %v", err)
 	}
 }
 
@@ -602,43 +608,47 @@ func TestUPF11CrashDuringBackup(t *testing.T) {
 }
 
 func TestUPF11RecoversInterruptedRevert(t *testing.T) {
-	t.Run("after-activate", func(t *testing.T) {
-		run, release, state, _ := testCoordinator()
-		if err := run.Apply(t.Context(), release, false); err != nil {
-			t.Fatal(err)
-		}
-		state.crash = func(p string, j Journal) bool { return p == "activate" && j.Attempt.Revert }
-		if _, crashed := killed(func() error { return run.Revert(t.Context(), release) }); !crashed {
-			t.Fatal("the crash point was not reached")
-		}
-		if err := run.Revert(t.Context(), release); !errors.Is(err, ErrInterrupted) || state.locked || state.active != priorVersion ||
-			!reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:succeeded@health", "#2:started@revert", "#2:rolled_back@revert"}) {
-			t.Fatalf("revert recovery: %v %v", err, state.trail())
-		}
-		if j := state.journal(); j.Current != priorVersion || j.Held != (Target{nextVersion, digest(nextVersion)}) || j.Prior != (Target{}) {
-			t.Fatalf("journal after revert recovery: %+v", j)
-		}
-	})
-	t.Run("resumed-from-lock", func(t *testing.T) {
-		run, release, state, _ := testCoordinator()
-		state.failure = "expand"
-		if err := run.Apply(t.Context(), release, false); !errors.Is(err, errInjected) {
-			t.Fatal(err)
-		}
-		state.crash = func(p string, j Journal) bool {
-			return p == "save" && j.Attempt.Revert && j.Attempt.Stage == stageBegin
-		}
-		if _, crashed := killed(func() error { return run.Revert(t.Context(), release) }); !crashed {
-			t.Fatal("the crash point was not reached")
-		}
-		if err := run.Revert(t.Context(), release); !errors.Is(err, ErrLocked) || !state.locked {
-			t.Fatalf("closing a resumed revert: %v", err)
-		}
-		if err := run.Revert(t.Context(), release); err != nil || state.locked ||
-			!reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:failed@expand", "#2:failed@begin", "#3:started@revert", "#3:rolled_back@revert"}) {
-			t.Fatalf("revert after recovery: %v %v", err, state.trail())
-		}
-	})
+	t.Run("after-activate", revertCrashAfterActivate)
+	t.Run("resumed-from-lock", revertCrashResumedFromLock)
+}
+
+func revertCrashAfterActivate(t *testing.T) {
+	run, release, state, _ := testCoordinator()
+	if err := run.Apply(t.Context(), release, false); err != nil {
+		t.Fatal(err)
+	}
+	state.crash = func(p string, j Journal) bool { return p == "activate" && j.Attempt.Revert }
+	if _, crashed := killed(func() error { return run.Revert(t.Context(), release) }); !crashed {
+		t.Fatal("the crash point was not reached")
+	}
+	if err := run.Revert(t.Context(), release); !errors.Is(err, ErrInterrupted) || state.locked || state.active != priorVersion ||
+		!reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:succeeded@health", "#2:started@revert", "#2:rolled_back@revert"}) {
+		t.Fatalf("revert recovery: %v %v", err, state.trail())
+	}
+	if j := state.journal(); j.Current != priorVersion || j.Held != (Target{nextVersion, digest(nextVersion)}) || j.Prior != (Target{}) {
+		t.Fatalf("journal after revert recovery: %+v", j)
+	}
+}
+
+func revertCrashResumedFromLock(t *testing.T) {
+	run, release, state, _ := testCoordinator()
+	state.failure = "expand"
+	if err := run.Apply(t.Context(), release, false); !errors.Is(err, errInjected) {
+		t.Fatal(err)
+	}
+	state.crash = func(p string, j Journal) bool {
+		return p == "save" && j.Attempt.Revert && j.Attempt.Stage == stageBegin
+	}
+	if _, crashed := killed(func() error { return run.Revert(t.Context(), release) }); !crashed {
+		t.Fatal("the crash point was not reached")
+	}
+	if err := run.Revert(t.Context(), release); !errors.Is(err, ErrLocked) || !state.locked {
+		t.Fatalf("closing a resumed revert: %v", err)
+	}
+	if err := run.Revert(t.Context(), release); err != nil || state.locked ||
+		!reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:failed@expand", "#2:failed@begin", "#3:started@revert", "#3:rolled_back@revert"}) {
+		t.Fatalf("revert after recovery: %v %v", err, state.trail())
+	}
 }
 
 func count(steps []string, name string) int {

@@ -80,14 +80,8 @@ func (store *Store) inScopedTx(ctx context.Context, scope ports.TenantScope, opt
 			return databaseError("could not bind installation scope", err)
 		}
 		if store.role == API && options.AccessMode == pgx.ReadWrite {
-			if !revocation {
-				if err := requireUpgradeWrites(ctx, queries, scope.Ref().InstallationID); err != nil {
-					return err
-				}
-			}
-			// Serialize organization mutations before taking identity or resource row locks.
-			if err := queries.LockPlanKey(ctx, "api-tenant/"+scope.Ref().OrganizationID.String()); err != nil {
-				return databaseError("could not lock tenant mutations", err)
+			if err := lockTenantWrites(ctx, queries, scope.Ref(), revocation); err != nil {
+				return err
 			}
 		}
 		trace := ports.RequestIDFromContext(ctx)
@@ -100,6 +94,20 @@ func (store *Store) inScopedTx(ctx context.Context, scope ports.TenantScope, opt
 		}
 		return nil
 	})
+}
+
+// lockTenantWrites checks the upgrade write hold, which a revocation skips, and
+// serializes organization mutations before identity or resource row locks.
+func lockTenantWrites(ctx context.Context, queries *sqlgen.Queries, ref model.ScopeRef, revocation bool) error {
+	if !revocation {
+		if err := requireUpgradeWrites(ctx, queries, ref.InstallationID); err != nil {
+			return err
+		}
+	}
+	if err := queries.LockPlanKey(ctx, "api-tenant/"+ref.OrganizationID.String()); err != nil {
+		return databaseError("could not lock tenant mutations", err)
+	}
+	return nil
 }
 
 func (store *Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) error) (result error) {

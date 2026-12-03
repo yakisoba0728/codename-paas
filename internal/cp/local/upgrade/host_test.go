@@ -9,9 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -27,7 +25,7 @@ import (
 
 // The test binary doubles as the approved hook, the systemctl and cosign
 // stand-ins and a coordinator process that is killed with SIGKILL at a chosen point.
-const driverEnv = "CODENAME_UPGRADE_DRIVER"
+const driverArg = "--upgrade-driver"
 
 var fixtureInstallation = work.ID{0x01}
 
@@ -48,14 +46,19 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(appendLine(root, "restart.log", "restart"))
 	}
-	if dir := os.Getenv(driverEnv); dir != "" {
-		os.Exit(drive(dir))
+	if len(os.Args) == 6 && os.Args[1] == driverArg {
+		os.Exit(drive(os.Args[2], os.Args[3], os.Args[4], os.Args[5]))
 	}
 	os.Exit(m.Run())
 }
 
-func appendLine(root, name, line string) int {
-	file, err := os.OpenFile(filepath.Join(root, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+func appendLine(dir, name, line string) int {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return 3
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.OpenFile(name, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 3
 	}
@@ -81,14 +84,24 @@ func fakeHook(root string, args []string) int {
 		}
 	}
 	step := strings.Join(args[:2], " ")
-	if kill, _ := os.ReadFile(filepath.Join(root, "kill")); string(kill) == step {
+	if kill, _ := readIn(root, "kill"); string(kill) == step {
 		_ = syscall.Kill(os.Getppid(), syscall.SIGKILL)
 		time.Sleep(100 * time.Millisecond)
 	}
-	if fail, _ := os.ReadFile(filepath.Join(root, "fail")); string(fail) == step {
+	if fail, _ := readIn(root, "fail"); string(fail) == step {
 		return 1
 	}
 	return 0
+}
+
+// readIn reads name without leaving dir.
+func readIn(dir, name string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.ReadFile(name)
 }
 
 func die(kill, point string) {
@@ -216,19 +229,18 @@ func fixtureHost(dir string) SystemHost {
 	return newSystemHost(cfg, hostPaths{binary: filepath.Join(dir, "bin", "codename-server"), state: filepath.Join(dir, "state"), systemctl: filepath.Join(dir, "tools", "systemctl")})
 }
 
-func drive(dir string) int {
-	until, err := time.Parse(time.RFC3339Nano, os.Getenv("CODENAME_UPGRADE_UNTIL"))
+func drive(dir, mode, kill, deadline string) int {
+	until, err := time.Parse(time.RFC3339Nano, deadline)
 	if err != nil {
 		return 2
 	}
-	kill := os.Getenv("CODENAME_UPGRADE_KILL")
 	run := Coordinator{
 		Host:  killingHost{SystemHost: fixtureHost(dir), kill: kill},
 		Fence: DatabaseFence{Store: fileFence{path: filepath.Join(dir, "fence.json"), kill: kill}, Installation: fixtureInstallation},
 		Now:   time.Now,
 	}
 	view := binaryView{update.Release{Version: nextVersion, MinSafeVersion: priorVersion, PublishedAt: until.Add(-120 * time.Hour), CompatibleUntil: until}}
-	if os.Getenv("CODENAME_UPGRADE_MODE") == "revert" {
+	if mode == "revert" {
 		err = run.Revert(context.Background(), view)
 	} else {
 		err = run.Apply(context.Background(), view, false)
@@ -273,20 +285,15 @@ func testExecutable(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in, err := os.Open(exe)
+	binary, err := readIn(filepath.Dir(exe), filepath.Base(exe))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = in.Close() }()
 	copied := filepath.Join(privateDir(t), "upgrade.test")
-	out, err := os.OpenFile(copied, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o700)
-	if err != nil {
+	if err := os.WriteFile(copied, binary, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		t.Fatal(err)
-	}
-	if err := errors.Join(out.Chmod(0o755), out.Close()); err != nil {
+	if err := os.Chmod(copied, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return copied
@@ -312,9 +319,9 @@ func fixture(t *testing.T, exe string) string {
 	return dir
 }
 
-func lines(t *testing.T, path string) []string {
+func lines(t *testing.T, dir, name string) []string {
 	t.Helper()
-	raw, err := os.ReadFile(path)
+	raw, err := readIn(dir, name)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -342,10 +349,10 @@ func TestUPF11SystemHost(t *testing.T) {
 	sum := sha256.Sum256(candidate)
 	want := []string{"preflight " + nextVersion, "health " + nextVersion,
 		"expand " + nextVersion + " " + filepath.Join(dir, "state", "candidate") + " " + hex.EncodeToString(sum[:])}
-	if got := lines(t, filepath.Join(dir, "hook.log")); !reflect.DeepEqual(got, want) {
+	if got := lines(t, dir, "hook.log"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("hook argv\n got %q\nwant %q", got, want)
 	}
-	if got := lines(t, filepath.Join(dir, "restart.log")); !reflect.DeepEqual(got, []string{"restart"}) {
+	if got := lines(t, dir, "restart.log"); !reflect.DeepEqual(got, []string{"restart"}) {
 		t.Fatalf("server restarts: %q", got)
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "state", "candidate")); !errors.Is(err, os.ErrNotExist) {
@@ -449,16 +456,16 @@ func TestUPF11DatabaseFence(t *testing.T) {
 }
 
 type observed struct {
-	binary, outcome string
-	locked, open    bool
-	trail, hooks    []string
-	restarts        int
-	temps           []string
+	binary       string
+	locked, open bool
+	trail, hooks []string
+	restarts     int
+	temps        []string
 }
 
 func inspect(t *testing.T, dir string) observed {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(dir, "bin", "codename-server"))
+	raw, err := readIn(dir, filepath.Join("bin", "codename-server"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +479,7 @@ func inspect(t *testing.T, dir string) observed {
 	}
 	state := observed{
 		binary: strings.TrimPrefix(string(raw), "\x7fELF codename-server "), locked: record.Locked, open: j.Attempt != (Attempt{}),
-		trail: trailOf(record.Events), hooks: lines(t, filepath.Join(dir, "hook.log")), restarts: len(lines(t, filepath.Join(dir, "restart.log"))),
+		trail: trailOf(record.Events), hooks: lines(t, dir, "hook.log"), restarts: len(lines(t, dir, "restart.log")),
 	}
 	for _, sub := range []string{"bin", "state", "."} {
 		matches, _ := filepath.Glob(filepath.Join(dir, sub, ".update-*"))
@@ -481,26 +488,27 @@ func inspect(t *testing.T, dir string) observed {
 	return state
 }
 
-func runDriver(t *testing.T, dir, mode, kill string, until time.Time) string {
+func runDriver(t *testing.T, exe, dir, mode, kill string, until time.Time) string {
 	t.Helper()
-	exe, err := os.Executable()
+	args := []string{driverArg, dir, mode, kill, until.Format(time.RFC3339Nano)}
+	driver, err := execargv.Approve(execargv.Policy{
+		Path: exe, Directory: dir, Timeout: time.Minute, MaxOutput: 64 << 10,
+		AllowArgs: func(v []string) bool { return slices.Equal(v, args) },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command(exe, "-test.run=^$")
-	command.Env = append(os.Environ(), driverEnv+"="+dir, "CODENAME_UPGRADE_MODE="+mode, "CODENAME_UPGRADE_KILL="+kill,
-		"CODENAME_UPGRADE_UNTIL="+until.Format(time.RFC3339Nano))
-	out, err := command.Output()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() && status.Signal() == syscall.SIGKILL {
+	result, err := driver.Run(t.Context(), nil, args...)
+	var exited interface{ Sys() any }
+	if errors.As(err, &exited) {
+		if status, ok := exited.Sys().(syscall.WaitStatus); ok && status.Signaled() && status.Signal() == syscall.SIGKILL {
 			return "killed"
 		}
 	}
 	if err != nil {
-		t.Fatalf("driver: %v %s", err, out)
+		t.Fatalf("driver: %v", err)
 	}
-	return string(out)
+	return string(result.Stdout)
 }
 
 func prefixed(items []string, prefix string) int {
@@ -520,12 +528,7 @@ func TestUPF11SigkillRecovery(t *testing.T) {
 	exe := testExecutable(t)
 	until := time.Now().Add(72 * time.Hour)
 	started := "#1:started@backup"
-	for _, scenario := range []struct {
-		name, kill, hookKill, fail string
-		recovered, binary          string
-		locked                     bool
-		trail                      []string
-	}{
+	for _, scenario := range []sigkill{
 		{"during-preflight", "", "preflight " + nextVersion, "", "ok", nextVersion, false, []string{started, "#1:succeeded@health"}},
 		{"after-attempt-saved", "save:begin", "", "", "interrupted", priorVersion, false, nil},
 		{"after-fence-begin", "begin", "", "", "interrupted", priorVersion, false, []string{started, "#1:failed@begin"}},
@@ -537,39 +540,50 @@ func TestUPF11SigkillRecovery(t *testing.T) {
 		{"after-fence-finish", "finish", "", "", "interrupted", nextVersion, false, []string{started, "#1:succeeded@health"}},
 		{"during-rollback-health", "", "health " + priorVersion, "health " + nextVersion, "interrupted", priorVersion, false, []string{started, "#1:rolled_back@rollback"}},
 	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			dir := fixture(t, exe)
-			for name, content := range map[string]string{"kill": scenario.hookKill, "fail": scenario.fail} {
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if crash := runDriver(t, dir, "apply", scenario.kill, until); crash != "killed" {
-				t.Fatalf("the crash point was not reached: %s", crash)
-			}
-			for _, name := range []string{"kill", "fail"} {
-				if err := os.Remove(filepath.Join(dir, name)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			recovered := runDriver(t, dir, "apply", "", until)
-			state := inspect(t, dir)
-			if recovered != scenario.recovered || state.binary != scenario.binary || state.locked != scenario.locked || state.open ||
-				!reflect.DeepEqual(state.trail, scenario.trail) || len(state.temps) != 0 ||
-				prefixed(state.hooks, "backup ") > 1 || prefixed(state.hooks, "expand ") > 1 {
-				t.Fatalf("recovery %s: %+v", recovered, state)
-			}
-			if scenario.locked {
-				if revert := runDriver(t, dir, "revert", "", until); revert != "ok" {
-					t.Fatalf("revert of a partial expand: %s", revert)
-				}
-			}
-			if final := runDriver(t, dir, "apply", "", until); final != "ok" {
-				t.Fatalf("upgrade after recovery: %s", final)
-			}
-			if state := inspect(t, dir); state.binary != nextVersion || state.locked || state.open || len(state.temps) != 0 {
-				t.Fatalf("installation did not converge: %+v", state)
-			}
-		})
+		t.Run(scenario.name, func(t *testing.T) { scenario.check(t, exe, until) })
+	}
+}
+
+// sigkill kills the driver at its own kill point or from the hook step hookKill;
+// the hook step fail exits with an error.
+type sigkill struct {
+	name, kill, hookKill, fail string
+	recovered, binary          string
+	locked                     bool
+	trail                      []string
+}
+
+func (scenario sigkill) check(t *testing.T, exe string, until time.Time) {
+	dir := fixture(t, exe)
+	for name, content := range map[string]string{"kill": scenario.hookKill, "fail": scenario.fail} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if crash := runDriver(t, exe, dir, "apply", scenario.kill, until); crash != "killed" {
+		t.Fatalf("the crash point was not reached: %s", crash)
+	}
+	for _, name := range []string{"kill", "fail"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recovered := runDriver(t, exe, dir, "apply", "", until)
+	state := inspect(t, dir)
+	if recovered != scenario.recovered || state.binary != scenario.binary || state.locked != scenario.locked || state.open ||
+		!reflect.DeepEqual(state.trail, scenario.trail) || len(state.temps) != 0 ||
+		prefixed(state.hooks, "backup ") > 1 || prefixed(state.hooks, "expand ") > 1 {
+		t.Fatalf("recovery %s: %+v", recovered, state)
+	}
+	if scenario.locked {
+		if revert := runDriver(t, exe, dir, "revert", "", until); revert != "ok" {
+			t.Fatalf("revert of a partial expand: %s", revert)
+		}
+	}
+	if final := runDriver(t, exe, dir, "apply", "", until); final != "ok" {
+		t.Fatalf("upgrade after recovery: %s", final)
+	}
+	if state := inspect(t, dir); state.binary != nextVersion || state.locked || state.open || len(state.temps) != 0 {
+		t.Fatalf("installation did not converge: %+v", state)
 	}
 }

@@ -63,7 +63,7 @@ func TestUPF11WriteHoldAllowlist(t *testing.T) {
 			}
 			user.LastTOTPStep, user.CredentialGeneration, user.Disabled = user.LastTOTPStep+1, user.CredentialGeneration+1, true
 			if err := r.UpdateUser(ctx, user); err != nil {
-				return fmt.Errorf("narrowing update: %v", err)
+				return fmt.Errorf("narrowing update: %w", err)
 			}
 			user.PasswordPHC += "-changed"
 			return r.UpdateUser(ctx, user)
@@ -107,13 +107,7 @@ func TestUPF11WriteHoldAllowlist(t *testing.T) {
 	for name, write := range writes {
 		probe := func(rows *identityRows) error { return errors.Join(write.call(rows), errRollback) }
 		if write.tenant {
-			err = api.InTenantTx(ctx, scopeA, ports.Revocation, func(_ context.Context, tx ports.TenantTx) error {
-				rows, err := identities[API].InTenant(tx)
-				if err != nil {
-					return err
-				}
-				return probe(rows.(*identityRows))
-			})
+			err = inRevocationTx(ctx, api, identities[API], probe)
 		} else {
 			err = identities[write.role].inTx(ctx, pgx.TxOptions{}, probe)
 		}
@@ -126,4 +120,14 @@ func TestUPF11WriteHoldAllowlist(t *testing.T) {
 	if !errors.Is(err, ErrUpgradeFence) || called {
 		t.Fatalf("tenant write under the upgrade hold: %v", err)
 	}
+}
+
+func inRevocationTx(ctx context.Context, api *Store, identities *IdentityStore, fn func(*identityRows) error) error {
+	return api.InTenantTx(ctx, scopeA, ports.Revocation, func(_ context.Context, tx ports.TenantTx) error {
+		rows, err := identities.InTenant(tx)
+		if err != nil {
+			return err
+		}
+		return fn(rows.(*identityRows))
+	})
 }

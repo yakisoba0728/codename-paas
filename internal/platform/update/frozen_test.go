@@ -38,26 +38,7 @@ func TestFreezeReleaseFixture(t *testing.T) {
 		doc := metadata.Targets(f.expiry)
 		doc.Signed.Version = int64(generation + 1)
 		for _, arch := range []string{"amd64", "arm64"} {
-			for i, release := range releases {
-				release.Arch = arch
-				custom, err := json.Marshal(release)
-				if err != nil {
-					t.Fatal(err)
-				}
-				prefix := path.Join(release.Channel, release.OS, arch, release.Component)
-				binary := []byte("\x7fELF codename-server " + release.Version + " frozen\n")
-				sum := sha256.Sum256(binary)
-				for suffix, data := range map[string][]byte{release.Version: binary, release.Version + ".sigstore.json": []byte(hex.EncodeToString(sum[:]))} {
-					name := path.Join(prefix, suffix)
-					doc.Signed.Targets[name] = &metadata.TargetFiles{Path: name, Length: int64(len(data)), Hashes: digestFor(data), Custom: new(json.RawMessage(custom))}
-					files["targets/"+name] = data
-				}
-				if i == len(releases)-1 {
-					latest := *doc.Signed.Targets[path.Join(prefix, release.Version)]
-					latest.Path = path.Join(prefix, "latest")
-					doc.Signed.Targets[latest.Path] = &latest
-				}
-			}
+			frozenTargets(t, doc, files, releases, arch)
 		}
 		f.publish(t, int64(generation+1), signed(t, doc, f.target[0]))
 		for _, role := range []string{metadata.TIMESTAMP, metadata.SNAPSHOT, metadata.TARGETS} {
@@ -71,6 +52,32 @@ func TestFreezeReleaseFixture(t *testing.T) {
 		}
 		if err := os.WriteFile(target, raw, 0o644); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// frozenTargets signs every release for arch into doc and files and points
+// latest at the newest one.
+func frozenTargets(t *testing.T, doc *metadata.Metadata[metadata.TargetsType], files map[string][]byte, releases []Release, arch string) {
+	t.Helper()
+	for i, release := range releases {
+		release.Arch = arch
+		custom, err := json.Marshal(release)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prefix := path.Join(release.Channel, release.OS, arch, release.Component)
+		binary := []byte("\x7fELF codename-server " + release.Version + " frozen\n")
+		sum := sha256.Sum256(binary)
+		for suffix, data := range map[string][]byte{release.Version: binary, release.Version + ".sigstore.json": []byte(hex.EncodeToString(sum[:]))} {
+			name := path.Join(prefix, suffix)
+			doc.Signed.Targets[name] = &metadata.TargetFiles{Path: name, Length: int64(len(data)), Hashes: digestFor(data), Custom: new(json.RawMessage(custom))}
+			files["targets/"+name] = data
+		}
+		if i == len(releases)-1 {
+			latest := *doc.Signed.Targets[path.Join(prefix, release.Version)]
+			latest.Path = path.Join(prefix, "latest")
+			doc.Signed.Targets[latest.Path] = &latest
 		}
 	}
 }

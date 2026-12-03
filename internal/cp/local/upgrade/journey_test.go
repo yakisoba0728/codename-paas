@@ -41,7 +41,7 @@ func fakeCosign(root string, args []string) int {
 
 func frozenDigest(t *testing.T, version string) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(frozenRelease, "targets", "stable", "linux", runtime.GOARCH, update.Server, version))
+	raw, err := readIn(frozenRelease, filepath.Join("targets", "stable", "linux", runtime.GOARCH, update.Server, version))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func frozenDigest(t *testing.T, version string) string {
 // and serves the metadata generation that *generation names.
 func frozenRepository(t *testing.T, dir string, generation *string) update.Repository {
 	t.Helper()
-	anchor, err := os.ReadFile(filepath.Join(frozenRelease, "root.json"))
+	anchor, err := readIn(frozenRelease, "root.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func frozenRepository(t *testing.T, dir string, generation *string) update.Repos
 		if role, ok := strings.CutPrefix(name, "metadata/"); ok {
 			name = *generation + "/" + role
 		}
-		data, err := os.ReadFile(filepath.Join(frozenRelease, filepath.FromSlash(name)))
+		data, err := readIn(frozenRelease, filepath.FromSlash(name))
 		if errors.Is(err, os.ErrNotExist) {
 			return 404, nil, nil
 		}
@@ -161,7 +161,7 @@ func TestE2E18FrozenReleaseJourney(t *testing.T) {
 			t.Fatalf("%s: %v %v\n%+v\nheld %+v", step.name, err, loadErr, after, j.Held)
 		}
 	}
-	verified := lines(t, filepath.Join(dir, "cosign.log"))
+	verified := lines(t, dir, "cosign.log")
 	want := []string{prior, next, prior, next, prior, next}
 	if !reflect.DeepEqual(verified, want) {
 		t.Fatalf("keyless verifications\n got %q\nwant %q", verified, want)

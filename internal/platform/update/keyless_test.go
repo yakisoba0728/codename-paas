@@ -5,7 +5,6 @@ package update
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,20 +45,20 @@ func fakeCosign(dir string, args []string) int {
 // execargv accepts whatever the caller's umask is.
 func installExecutable(t *testing.T, from, name string) string {
 	t.Helper()
-	in, err := os.Open(from)
+	root, err := os.OpenRoot(filepath.Dir(from))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = in.Close() }()
+	defer func() { _ = root.Close() }()
+	binary, err := root.ReadFile(filepath.Base(from))
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(privateDir(t), name)
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o700)
-	if err != nil {
+	if err := os.WriteFile(path, binary, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		t.Fatal(err)
-	}
-	if err := errors.Join(out.Chmod(0o755), out.Close()); err != nil {
+	if err := os.Chmod(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -145,7 +144,7 @@ func TestUPF09RealCosign(t *testing.T) {
 	if err := check(policy, artifact); err != nil {
 		t.Fatalf("valid public bundle rejected: %v", err)
 	}
-	raw, err := os.ReadFile(artifact)
+	raw, err := os.ReadFile("testdata/sigstore/cosign_checksums.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
