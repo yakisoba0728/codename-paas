@@ -37,11 +37,12 @@ type TunnelConnectorRuntime interface {
 }
 
 type TunnelWorkerDependencies struct {
-	Keys       *secrets.StorageKeyring
-	Connectors TunnelConnectorRuntime
-	Egress     ports.Egress
-	Materials  ports.ProviderMaterialIntake
-	Finalizer  ports.ProviderTunnelFinalizer
+	currentKeys func() *secrets.StorageKeyring
+	Keys        *secrets.StorageKeyring
+	Connectors  TunnelConnectorRuntime
+	Egress      ports.Egress
+	Materials   ports.ProviderMaterialIntake
+	Finalizer   ports.ProviderTunnelFinalizer
 }
 
 type TunnelWorker struct {
@@ -53,6 +54,9 @@ type TunnelWorker struct {
 }
 
 func (w TunnelWorker) Handle(ctx context.Context, notice ports.DispatchNotice) error {
+	if w.currentKeys != nil {
+		w.Keys = w.currentKeys()
+	}
 	key := ports.StepKey{OrganizationID: notice.OrganizationID, OperationID: notice.OperationID,
 		Step: notice.Step, TrustGeneration: notice.TrustGeneration, HolderID: w.Holder}
 	state, err := w.Store.TunnelWorkStep(ctx, key)

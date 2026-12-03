@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -101,13 +102,10 @@ func TestRolesContinueWithMissingOrMalformedSecretKeys(t *testing.T) {
 		if !errors.Is(err, errcode.PLATFORM002) || len(store.sealed.Payload.Data) != 0 {
 			t.Errorf("secret write without usable recipients returned %v", err)
 		}
-		for _, socket := range []string{"", filepath.Join(dir, "backup.sock")} {
-			t.Setenv(backupExecutorSocket, socket)
-			var output bytes.Buffer
-			runWorkerRole(t.Context(), &output)
-			if !bytes.Contains(output.Bytes(), []byte("startup or serving failed")) {
-				t.Error("worker stopped before processing its database configuration")
-			}
+		var output bytes.Buffer
+		runWorkerRole(t.Context(), &output, filepath.Join(dir, "missing-server.json"))
+		if output.String() != errProductConfig.Error()+"\n" {
+			t.Error("worker stopped before processing its role configuration")
 		}
 	}
 }
@@ -250,7 +248,7 @@ func TestInsecureRoleKeyFilesPreventStartup(t *testing.T) {
 				t.Setenv(wrappedKeysFile, "")
 				t.Setenv(insecure, path)
 				var output bytes.Buffer
-				if code := runWorkerRole(t.Context(), &output); code != 1 ||
+				if code := runWorkerRole(t.Context(), &output, workerRoleConfig(t)); code != 1 ||
 					output.String() != "worker secret key file ownership or mode is invalid\n" {
 					t.Fatalf("worker started with insecure %s: %s", insecure, output.String())
 				}
@@ -271,4 +269,14 @@ func TestSecretKeyFileRejectsReplacementBetweenStatAndOpen(t *testing.T) {
 	if sameSecretKeyFile(before, opened, masterKeyLimit) {
 		t.Fatal("accepted a replacement file with the same owner and mode")
 	}
+}
+
+func workerRoleConfig(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	dsn := filepath.Join(dir, "dsn")
+	writeKeyTest(t, dsn, []byte("postgres://localhost/test"), 0o600)
+	path := filepath.Join(dir, "server.json")
+	writeKeyTest(t, path, []byte(fmt.Sprintf(`{"Installation":"00000000-0000-4000-8000-000000000001","DatabaseDSNFile":%q}`, dsn)), 0o600)
+	return path
 }

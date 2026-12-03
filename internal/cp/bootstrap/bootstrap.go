@@ -75,16 +75,14 @@ func runRole(ctx context.Context, output io.Writer, role string) int {
 		if role == "gateway" && os.Getenv(gatewaySignerSocketEnv) != "" {
 			return runGatewayRole(ctx, output)
 		}
-		if role == "worker" && (os.Getenv(backupProbeSocket) != "" || os.Getenv(backupExecutorSocket) != "" ||
-			os.Getenv("CODENAME_CHECKPOINT_WORKER_ONLY") == "1" || os.Getenv(providerMaterialSocketEnv) != "" ||
-			os.Getenv(edgeCheckSocket) != "") {
-			return runWorkerWithProviders(ctx, output, func(ctx context.Context) int { return runWorkerRole(ctx, output) })
-		}
 		if os.Getenv("CODENAME_BOOT_SMOKE") == "1" {
 			log.WaitForShutdown(ctx, output, role)
 			return 0
 		}
 		path = "/etc/codename/" + role + "/server.json"
+	}
+	if role == "worker" {
+		return runWorkerRole(ctx, output, path)
 	}
 	if err := runProductRole(ctx, role, path); err != nil && ctx.Err() == nil {
 		_, _ = fmt.Fprintln(output, err)
@@ -93,16 +91,17 @@ func runRole(ctx context.Context, output io.Writer, role string) int {
 	return 0
 }
 
-func runWorkerRole(ctx context.Context, output io.Writer) int {
-	if _, err := readWorkerSecretKeys(); errors.Is(err, errSecretKeyPermissions) {
-		_, _ = io.WriteString(output, "worker secret key file ownership or mode is invalid\n")
+func runWorkerRole(ctx context.Context, output io.Writer, path string) int {
+	err := runProductRole(ctx, "worker", path)
+	if ctx.Err() != nil || err == nil {
+		return 0
+	}
+	if errors.Is(err, errSecretKeyPermissions) {
+		_, _ = fmt.Fprintln(output, "worker secret key file ownership or mode is invalid")
 		return 1
 	}
-	keys := &workerSecretKeys{}
-	if os.Getenv(backupProbeSocket) != "" || os.Getenv(backupExecutorSocket) != "" {
-		return runBackupWorkerRole(ctx, output, keys)
-	}
-	return runCheckpointWorkerRole(ctx, output, keys)
+	_, _ = fmt.Fprintln(output, err)
+	return 2
 }
 
 func configuration(args []string, uid, effectiveUID int) (string, error) {
