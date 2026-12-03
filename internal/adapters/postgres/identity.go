@@ -86,7 +86,12 @@ func (s *IdentityStore) InIdentityTx(ctx context.Context, installation work.ID, 
 	if installation != s.installation || fn == nil {
 		return ErrTenantScope
 	}
-	return s.inTx(ctx, pgx.TxOptions{}, func(rows *identityRows) error { return fn(ctx, rows) })
+	return s.inTx(ctx, pgx.TxOptions{}, func(rows *identityRows) error {
+		if err := rows.q.ShareTrustLock(ctx, postgresID(installation)); err != nil {
+			return databaseError("could not lock identity trust", err)
+		}
+		return fn(ctx, rows)
+	})
 }
 
 func (s *IdentityStore) InTenant(transaction ports.TenantTx) (identity.TenantRows, error) {
@@ -313,6 +318,8 @@ func (r *identityRows) InsertLoginChallenge(ctx context.Context, challenge ident
 		nonce := make([]byte, r.owner.setup.NonceSize())
 		rand.Read(nonce)
 		packet = r.owner.setup.Seal(nonce, nonce, data, challengeID[:])
+	} else if err := r.checkRecoveryLogin(ctx, challenge.UserID, challenge.TrustGeneration); err != nil {
+		return err
 	}
 	if err := r.q.BindIdentityChallenge(ctx, postgresID(challengeID)); err != nil {
 		return lookupError(err)
