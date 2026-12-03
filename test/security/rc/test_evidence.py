@@ -2,6 +2,7 @@
 
 import contextlib
 import csv
+import hashlib
 import importlib.util
 import io
 import json
@@ -258,6 +259,25 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, "작업 트리의 출시 버전 파일로 판정했습니다.")
         self.assertEqual((report["release"], report["candidate_release"], report["dirty"], report["ready"]),
                          ("v0.2", "v0.2", True, False))
+
+    def test_ledger_inputs_are_read_from_the_candidate_commit(self):
+        cases = registry()
+        advisory, rows = next(iter(cases.items()))
+        self.candidate(dict(cases, **{advisory: [dict(rows[0], partial="success response not observed"), *rows[1:]]}))
+        ledger = self.repo / "test/security/rc"
+        committed = [hashlib.sha256((ledger / name).read_bytes()).hexdigest() for name in ("cells.tsv", "cases.json")]
+        # Working-tree edits that a checker reading paths would see: the partial mark drops, the inventory no longer
+        # matches its pinned digest and the cell assignment is empty.
+        (ledger / "cases.json").write_text(json.dumps(cases, ensure_ascii=False), encoding="utf-8")
+        with (ledger / "advisories.tsv").open("a", encoding="utf-8") as inventory:
+            inventory.write("\n")
+        (ledger / "cells.tsv").write_text("", encoding="utf-8")
+        result, report = self.check()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIsNotNone(report, f"작업 트리의 원장 입력으로 판정했습니다: {result.stderr}")
+        self.assertEqual([report["assignment_sha256"], report["registry_sha256"], report["dirty"], report["ready"]],
+                         [*committed, True, False])
+        self.assertEqual(self.results(report)[rows[0]["test"]]["status"], "partial", "작업 트리의 등록부로 판정했습니다.")
 
     def test_candidate_without_a_valid_release_file_is_not_judged(self):
         for content in (None, "", "v0.0\n", " v0.1\n", "v0.1\n\n", "v0.1\nv0.2\n"):
