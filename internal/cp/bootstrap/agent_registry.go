@@ -157,7 +157,8 @@ func (r registryTx) ApprovedRequest(ctx context.Context) (trust.Approval, trust.
 	if err != nil {
 		return trust.Approval{}, trust.Request{}, err
 	}
-	if row.Intent != trust.EnrollmentApprovalDigest(r.row.ID, r.scope(), row.CSR) {
+	// Only a first enrollment reaches this point (r.row.Agent is zero), so no quarantine incident can be part of the intent.
+	if row.Intent != trust.EnrollmentApprovalDigest(r.row.ID, r.row.Org, request.CSRDigest, work.ID{}) {
 		return trust.Approval{}, trust.Request{}, trust.ErrDenied
 	}
 	approver, err := model.NewSubject(model.SubjectID(row.Approver), model.SubjectHuman)

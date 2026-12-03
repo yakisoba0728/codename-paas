@@ -27,10 +27,10 @@ func (s *IdentityStore) ApproveEnrollment(ctx context.Context, scope ports.Tenan
 		return result, errcode.AUTH002
 	}
 	if stepUp == nil || input.ID == (work.ID{}) || input.BaseGeneration < 1 ||
-		input.Fingerprint == (work.Digest{}) || input.RequestDigest == (work.Digest{}) {
+		input.Fingerprint == (work.Digest{}) || input.RequestDigest == (work.Digest{}) || input.Intent == (work.Digest{}) {
 		return result, errcode.REQ006
 	}
-	intent := ports.ActionIntent{Action: enrollmentApproval, Digest: input.RequestDigest,
+	intent := ports.ActionIntent{Action: enrollmentApproval, Digest: input.Intent,
 		Resource: ports.ScopedResource{Scope: scope.Ref(), Resource: work.ResourceRef{ID: input.ID}}}
 	replayDigest := scopedEnrollmentDigest(input.ID, input.RequestDigest)
 	err := s.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {

@@ -21,6 +21,7 @@ import (
 	"github.com/codename-dev/codename/internal/client/cli"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
@@ -276,7 +277,7 @@ sha256('surface-delivery'),1,now()+interval '1 hour','Pending' FROM codename.tar
 	fingerprint := work.Digest(sha256.Sum256([]byte("surface-csr")))
 	body, err := plans.CanonicalInput(server.EnrollmentApprovalInput{BaseGeneration: 1, Fingerprint: "sha256:" + fingerprint.String()})
 	require(t, err)
-	intent := ports.ActionIntent{Action: "approveEnrollment", Digest: sha256.Sum256(body),
+	intent := ports.ActionIntent{Action: "approveEnrollment", Digest: trust.EnrollmentApprovalDigest(enrollment, s.orgID(), fingerprint, work.ID{}),
 		Resource: ports.ScopedResource{Scope: s.refAtOrg(), Resource: work.ResourceRef{ID: enrollment}}}
 	result := s.runHumanMutation(t, s.ops["approveEnrollment"], s.token,
 		[]string{"--org-id", s.orgID().String(), enrollment.String()}, string(body), s.prove(t, intent), "ok")
