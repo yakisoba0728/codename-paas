@@ -151,7 +151,7 @@ VALUES ($1,'local','standard',$2)`, ready.Installation, ready.Origin)
 	_, err = rand.Read(key)
 	require(t, err)
 	ready.SetupToken = issueSetupToken(t, ctx, dsns["recovery"], plane.installation, key)
-	ready.Env = writeAPIFiles(t, dir, key, dsns["api"])
+	ready.Env = writeAPIFiles(t, dir, key, dsns["api"], net.IPv4(127, 0, 0, 1))
 	clear(key)
 	ready.Env["CODENAME_INSTALLATION_ID"] = ready.Installation
 	ready.Env["CODENAME_MANAGEMENT_ADDRESS"] = address
@@ -326,8 +326,9 @@ func issueSetupToken(t *testing.T, ctx context.Context, dsn string, installation
 	return token
 }
 
-// writeAPIFiles stores the identity key, the scoped DSN and a loopback certificate the CLI trusts as its CA.
-func writeAPIFiles(t *testing.T, dir string, key []byte, dsn string) map[string]string {
+// writeAPIFiles stores the identity key, the scoped DSN and a certificate for the management address that the CLI
+// trusts as its CA.
+func writeAPIFiles(t *testing.T, dir string, key []byte, dsn string, address net.IP) map[string]string {
 	t.Helper()
 	signer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require(t, err)
@@ -335,11 +336,11 @@ func writeAPIFiles(t *testing.T, dir string, key []byte, dsn string) map[string]
 	require(t, err)
 	now := time.Now()
 	template := x509.Certificate{
-		SerialNumber: serial, Subject: pkix.Name{CommonName: "127.0.0.1"},
+		SerialNumber: serial, Subject: pkix.Name{CommonName: address.String()},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
 		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true,
-		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		IPAddresses: []net.IP{address},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &signer.PublicKey, signer)
 	require(t, err)

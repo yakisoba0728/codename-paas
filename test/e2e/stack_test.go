@@ -1,0 +1,549 @@
+//go:build linux && e2e && integration
+
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"math/big"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/codename-dev/codename/internal/adapters/pki"
+	"github.com/codename-dev/codename/internal/adapters/queue"
+	"github.com/codename-dev/codename/internal/platform/execargv"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/codename-dev/codename/internal/transport/egress"
+)
+
+const (
+	module = "github.com/codename-dev/codename/"
+	// stackAccount is the installation owner the fixture approves.
+	stackAccount = "e2e-owner@example.test"
+	// stackSigningKey names the work signing key in the installation's trust keys.
+	stackSigningKey = "work-e2e"
+
+	// The API runs as the test's own user: the bootstrap socket sits in an API-only directory, which the local
+	// operator reaches as the API user on an installed host. The other roles each get a user of their own.
+	workerUID  = 21001
+	gatewayUID = 21002
+	signerUID  = 21004
+
+	// The enrollment URL the API hands out is fixed to this port, so each stack takes a loopback address of its own.
+	managementPort = "8443"
+	gatewayPort    = "7443"
+	enrollmentPort = "7444"
+
+	readyTimeout = 90 * time.Second
+)
+
+// fullStack is one installation: PostgreSQL, the four control-plane roles from the shipped codename-server binary, and
+// its owner. Requests go through the management API; admin only observes and prepares what the installer owns.
+type fullStack struct {
+	t   *testing.T
+	ctx context.Context
+
+	// dir holds the binaries (bin/), each role's files and the role sockets (run/).
+	dir          string
+	installation work.ID
+	// address carries every listener of this installation.
+	address net.IP
+	admin   *pgx.Conn
+	dsns    map[string]string
+	api     *managementClient
+	owner   ownerAccount
+	// org is the organization the owner's bootstrap created.
+	org string
+	// nodeCA is the DER node CA and workKey the work signing public key, which a node pins at enrollment.
+	nodeCA  []byte
+	workKey ed25519.PublicKey
+
+	prefix   string
+	commands map[string][]string
+	apiEnv   map[string]string
+}
+
+// startFullStack builds the shipped binaries, prepares PostgreSQL and the installation, starts signer, worker, gateway and API
+// and approves the owner. It skips where the PostgreSQL fixture is not enabled.
+func startFullStack(t *testing.T) *fullStack {
+	t.Helper()
+	_, adminDSN := testkit.Postgres(t)
+	if os.Geteuid() == 0 {
+		t.Fatal("the stack needs a non-root user: control-plane roles refuse to run as root")
+	}
+	s := &fullStack{t: t, ctx: t.Context(), installation: newWorkID(t), prefix: "cn-e2e-" + strings.ToLower(rand.Text()[:10]),
+		commands: map[string][]string{}}
+	s.dir = s.directory()
+	s.address = s.reserveAddress()
+	s.build()
+	token := s.database(adminDSN)
+	s.trust()
+	s.startSigner()
+	s.startWorker()
+	s.startGateway()
+	s.startAPI()
+	s.owner = s.api.approveOwner(t, token, stackAccount)
+	require(t, s.admin.QueryRow(s.ctx, "SELECT id::text FROM codename.organizations WHERE installation_id=$1",
+		s.installation.String()).Scan(&s.org))
+	return s
+}
+
+// Origin is the management origin of the installation.
+func (s *fullStack) origin() string {
+	return "https://" + net.JoinHostPort(s.address.String(), managementPort)
+}
+
+// Gateway is the address nodes hold their session with and Enrollment the one they enroll at.
+func (s *fullStack) gateway() string    { return net.JoinHostPort(s.address.String(), gatewayPort) }
+func (s *fullStack) enrollment() string { return net.JoinHostPort(s.address.String(), enrollmentPort) }
+
+// Binary is the path of a shipped binary: codename-server, codename-agent or codename.
+func (s *fullStack) binary(name string) string { return filepath.Join(s.dir, "bin", name) }
+
+func (s *fullStack) directory() string {
+	s.t.Helper()
+	dir, err := os.MkdirTemp("", "cn-e2e-")
+	require(s.t, err)
+	s.t.Cleanup(func() {
+		// Role users own the files and sockets they were handed; take them back before removing the tree.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if out, err := execargv.RunProductFixtureDocker(ctx, "run", "--rm", "--network", "none", "-v", dir+":/lab",
+			"--entrypoint", "/bin/chown", testkit.OCIImage, "-R", strconv.Itoa(os.Geteuid()), "/lab"); err != nil {
+			s.t.Errorf("reclaim %s: %v: %s", dir, err, out)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			s.t.Errorf("remove %s: %v", dir, err)
+		}
+	})
+	require(s.t, os.Chmod(dir, 0o755))
+	for _, sub := range []string{"bin", "run", "signer", "worker", "gateway"} {
+		require(s.t, os.Mkdir(filepath.Join(dir, sub), 0o755))
+	}
+	for _, sub := range []string{"api", "api/bootstrap"} {
+		require(s.t, os.Mkdir(filepath.Join(dir, sub), 0o700))
+	}
+	// As the shipped tmpfiles do, each socket directory hands its group to the sockets created in it.
+	for _, sub := range []string{"run/sign", "run/session", "run/enrollment-lookup"} {
+		path := filepath.Join(dir, sub)
+		require(s.t, os.Mkdir(path, 0o750))
+		require(s.t, os.Chmod(path, os.ModeSetgid|0o750))
+	}
+	if socket := filepath.Join(dir, "api/bootstrap/local.sock"); len(socket) > 100 {
+		s.t.Fatalf("the bootstrap socket path %q does not fit a Unix socket address; set a shorter TMPDIR", socket)
+	}
+	return dir
+}
+
+// reserveAddress picks a loopback address whose three ports are free. Every address of 127.0.0.0/8 is local, and no
+// other stack on the host picks the same one while this one holds its listeners.
+func (s *fullStack) reserveAddress() net.IP {
+	s.t.Helper()
+	for range 20 {
+		var octets [3]byte
+		_, _ = rand.Read(octets[:])
+		address := net.IPv4(127, 16+octets[0]%200, octets[1], 2+octets[2]%250)
+		free := true
+		for _, port := range []string{managementPort, gatewayPort, enrollmentPort} {
+			listener, err := (&net.ListenConfig{}).Listen(s.ctx, "tcp4", net.JoinHostPort(address.String(), port))
+			if err != nil {
+				free = false
+				break
+			}
+			require(s.t, listener.Close())
+		}
+		if free {
+			return address
+		}
+	}
+	s.t.Fatal("no loopback address with free control-plane ports")
+	return nil
+}
+
+func (s *fullStack) build() {
+	s.t.Helper()
+	for _, name := range []string{"codename-server", "codename-agent", "codename"} {
+		out, err := execargv.RunProductFixtureGo(s.ctx, "build", "-o", s.binary(name), module+"cmd/"+name)
+		if err != nil {
+			s.t.Fatalf("build %s: %v: %s", name, err, out)
+		}
+	}
+}
+
+// database prepares what the installer owns: the role logins, the schema, the queue, the installation row and the
+// setup token. It returns the setup token.
+func (s *fullStack) database(adminDSN string) string {
+	s.t.Helper()
+	admin, err := pgx.Connect(s.ctx, adminDSN)
+	require(s.t, err)
+	s.t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	s.admin = admin
+	root := repositoryRoot(s.t)
+	s.dsns = provisionRoles(s.t, s.ctx, admin, adminDSN, root)
+	applyMigrations(s.t, s.ctx, s.dsns["migrator"], root)
+	migrateQueue(s.t, s.ctx, s.dsns["migrator"], root, s.installation)
+	_, err = admin.Exec(s.ctx, `INSERT INTO codename.installations(id, access_profile, isolation_profile, management_origin, issuance_locked)
+VALUES ($1,'local','standard',$2,false)`, s.installation.String(), s.origin())
+	require(s.t, err)
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	defer clear(key)
+	token := issueSetupToken(s.t, s.ctx, s.dsns["recovery"], s.installation, key)
+	s.apiEnv = writeAPIFiles(s.t, filepath.Join(s.dir, "api"), key, s.dsns["api"], s.address)
+	return token
+}
+
+// migrateQueue installs the River schema and its per-installation access as codename_migrator, which the worker,
+// gateway and signer roles need before they start.
+func migrateQueue(t *testing.T, ctx context.Context, dsn string, root *os.Root, installation work.ID) {
+	t.Helper()
+	config, err := pgxpool.ParseConfig(dsn)
+	require(t, err)
+	config.ConnConfig.RuntimeParams["role"] = "codename_migrator"
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	require(t, err)
+	defer pool.Close()
+	require(t, queue.Migrate(ctx, pool))
+	access, err := root.ReadFile("db/river-access.sql")
+	require(t, err)
+	_, err = pool.Exec(ctx, strings.ReplaceAll(string(access), `:'INSTALLATION_ID'`, "'"+installation.String()+"'"))
+	require(t, err)
+}
+
+func (s *fullStack) write(name string, data []byte, mode os.FileMode) {
+	s.t.Helper()
+	require(s.t, os.WriteFile(filepath.Join(s.dir, name), data, mode))
+}
+
+func pemBlock(kind string, der []byte) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der})
+}
+
+// trust creates the node CA, the gateway's server certificate, the work signing key and the enrollment token key, and
+// registers the work signing key as the installation's trust key.
+func (s *fullStack) trust() {
+	s.t.Helper()
+	now := time.Now().UTC().Truncate(time.Second)
+	rootDER, rootKey, err := pki.CreateRoot(now.Add(-time.Hour), 72*time.Hour)
+	require(s.t, err)
+	s.nodeCA = rootDER
+	root, err := x509.ParseCertificate(rootDER)
+	require(s.t, err)
+	s.write("ca.pem", pemBlock("CERTIFICATE", rootDER), 0o644)
+	s.write("api/node-ca.pem", pemBlock("CERTIFICATE", rootDER), 0o600)
+
+	serverPublic, serverKey, err := ed25519.GenerateKey(rand.Reader)
+	require(s.t, err)
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	require(s.t, err)
+	template := &x509.Certificate{SerialNumber: serial, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(24 * time.Hour),
+		IPAddresses: []net.IP{s.address}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		KeyUsage: x509.KeyUsageDigitalSignature}
+	certificate, err := x509.CreateCertificate(rand.Reader, template, root, serverPublic, rootKey)
+	require(s.t, err)
+	s.write("gateway/tls.crt", pemBlock("CERTIFICATE", certificate), 0o644)
+	private, err := x509.MarshalPKCS8PrivateKey(serverKey)
+	require(s.t, err)
+	s.write("gateway/tls.key", pemBlock("PRIVATE KEY", private), 0o400)
+
+	var seed, tokenKey [32]byte
+	_, _ = rand.Read(seed[:])
+	_, _ = rand.Read(tokenKey[:])
+	s.write("signer/work.seed", seed[:], 0o400)
+	s.write("signer/node-ca.seed", rootKey.Seed(), 0o400)
+	s.write("signer/enrollment-token.key", tokenKey[:], 0o400)
+	s.write("api/enrollment-token.key", tokenKey[:], 0o400)
+	s.workKey = ed25519.NewKeyFromSeed(seed[:]).Public().(ed25519.PublicKey)
+	clear(seed[:])
+	clear(tokenKey[:])
+	_, err = s.admin.Exec(s.ctx, `INSERT INTO codename.trust_keys
+(installation_id, key_id, purpose, trust_generation, public_key, not_before, expires_at)
+VALUES ($1,$2,'work-signing',1,$3,now()-interval '1 minute',now()+interval '24 hours')`,
+		s.installation.String(), stackSigningKey, []byte(s.workKey))
+	require(s.t, err)
+}
+
+// NodeCAFingerprint is the SHA-256 of the node CA a node pins.
+func (s *fullStack) nodeCAFingerprint() work.Digest { return sha256.Sum256(s.nodeCA) }
+
+type endpoint struct {
+	Path    string
+	PeerUID int
+}
+
+const (
+	workSocket    = "/run/codename/sign/work.sock"
+	sessionSocket = "/run/codename/session/agent.sock"
+	lookupSocket  = "/run/codename/enrollment-lookup/lookup.sock"
+)
+
+func (s *fullStack) startSigner() {
+	s.t.Helper()
+	s.own(signerUID, "run/sign", "run/session")
+	s.startConfigured("signer", signerUID, map[string]any{
+		"SigningSeed": "/etc/codename/signer/work.seed", "NodeCAKey": "/etc/codename/signer/node-ca.seed",
+		"SigningKeyID": stackSigningKey, "NodeCA": "/etc/codename/ca.pem",
+		"EnrollmentTokenKey":     "/etc/codename/signer/enrollment-token.key",
+		"EnrollmentLookupSocket": endpoint{lookupSocket, os.Geteuid()},
+		"WorkerSocket":           endpoint{workSocket, workerUID}, "GatewaySocket": endpoint{sessionSocket, gatewayUID},
+	}, "-v", s.dir+"/run/sign:/run/codename/sign", "-v", s.dir+"/run/session:/run/codename/session",
+		"-v", s.dir+"/run/enrollment-lookup:/run/codename/enrollment-lookup:ro")
+	s.wait("the signer's work and session sockets", "signer", func() bool {
+		_, work := os.Stat(filepath.Join(s.dir, "run/sign/work.sock"))
+		_, session := os.Stat(filepath.Join(s.dir, "run/session/agent.sock"))
+		return work == nil && session == nil
+	})
+}
+
+func (s *fullStack) startWorker() {
+	s.t.Helper()
+	s.startConfigured("worker", workerUID, map[string]any{
+		"WorkerPrincipal": newWorkID(s.t).String(), "WorkerSocket": endpoint{workSocket, signerUID}, "ReleaseRollouts": true,
+	}, "-v", s.dir+"/run/sign:/run/codename/sign:ro")
+	s.wait("the worker's database sessions", "worker", func() bool { return s.sessions("worker_login") > 0 })
+}
+
+func (s *fullStack) startGateway() {
+	s.t.Helper()
+	s.startConfigured("gateway", gatewayUID, map[string]any{
+		"Listen": s.gateway(), "EnrollmentListen": s.enrollment(), "NodeCA": "/etc/codename/ca.pem",
+		"TLSKey": "/etc/codename/gateway/tls.key", "TLSCertificate": "/etc/codename/gateway/tls.crt",
+		"GatewaySocket": endpoint{sessionSocket, signerUID},
+	}, "-v", s.dir+"/run/session:/run/codename/session:ro")
+	for _, address := range []string{s.gateway(), s.enrollment()} {
+		s.wait("the gateway listener "+address, "gateway", func() bool { return listening(s.ctx, address) })
+	}
+}
+
+func listening(ctx context.Context, address string) bool {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	conn, err := egress.DialFixtureLoopback(ctx, netip.MustParseAddrPort(address))
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+func (s *fullStack) sessions(login string) int {
+	s.t.Helper()
+	var count int
+	require(s.t, s.admin.QueryRow(s.ctx, "SELECT count(*) FROM pg_stat_activity WHERE usename=$1", login).Scan(&count))
+	return count
+}
+
+// startAPI starts the API role from its environment, the way the shipped unit reads /etc/codename/api/environment.
+func (s *fullStack) startAPI() {
+	s.t.Helper()
+	api := filepath.Join(s.dir, "api")
+	env := s.apiEnv
+	env["CODENAME_INSTALLATION_ID"] = s.installation.String()
+	env["CODENAME_MANAGEMENT_ADDRESS"] = net.JoinHostPort(s.address.String(), managementPort)
+	env["CODENAME_BOOTSTRAP_SOCKET"] = filepath.Join(api, "bootstrap/local.sock")
+	env["CODENAME_ENROLLMENT_LOOKUP_SOCKET"] = lookupSocket
+	env["CODENAME_ENROLLMENT_LOOKUP_SIGNER_UID"] = strconv.Itoa(signerUID)
+	env["CODENAME_ENROLLMENT_URL"] = "https://" + s.enrollment()
+	env["CODENAME_ENROLLMENT_TOKEN_KEY_FILE"] = filepath.Join(api, "enrollment-token.key")
+	env["CODENAME_ENROLLMENT_CA_FILE"] = filepath.Join(api, "node-ca.pem")
+	// The API's files keep their host paths, so the environment written for them holds inside the container too.
+	options := []string{"-v", api + ":" + api, "-v", s.dir + "/run/enrollment-lookup:/run/codename/enrollment-lookup"}
+	for name, value := range env {
+		options = append(options, "-e", name+"="+value)
+	}
+	s.runRole("api", os.Geteuid(), options...)
+	socket := env["CODENAME_BOOTSTRAP_SOCKET"]
+	s.api = newManagementClient(s.t, controlPlaneReady{Origin: s.origin(), CA: filepath.Join(api, "ca.pem"), Socket: socket})
+	s.wait("the bootstrap socket and the management listener", "api", func() bool {
+		_, err := os.Stat(socket)
+		return err == nil && listening(s.ctx, net.JoinHostPort(s.address.String(), managementPort))
+	})
+	decode(s.t, s.api.bootstrap(s.t, http.MethodGet, "/api/v1/bootstrap/status", "", nil), http.StatusOK, "bootstrap status", nil)
+	decode(s.t, s.api.call(s.t, http.MethodGet, "/api/v1/access", "", nil, nil), http.StatusUnauthorized, "access without a session", nil)
+}
+
+// own hands paths under Dir, with what they hold, to a role user. The role containers run without privileges, so a
+// short-lived one does it.
+func (s *fullStack) own(uid int, paths ...string) {
+	s.t.Helper()
+	args := []string{"run", "--rm", "--network", "none", "-v", s.dir + ":/lab", "--entrypoint", "/bin/chown", testkit.OCIImage,
+		"-R", strconv.Itoa(uid)}
+	for _, path := range paths {
+		args = append(args, "/lab/"+path)
+	}
+	s.docker(args...)
+}
+
+func (s *fullStack) docker(args ...string) []byte {
+	s.t.Helper()
+	out, err := execargv.RunProductFixtureDocker(s.ctx, args...)
+	if err != nil {
+		s.t.Fatalf("docker %s: %v: %s", args[0], err, out)
+	}
+	return out
+}
+
+// startConfigured writes a role's server.json and DSN where the shipped role reads them by default and hands the
+// role its directory, as the shipped tmpfiles do for /etc/codename/<role>.
+func (s *fullStack) startConfigured(role string, uid int, config map[string]any, options ...string) {
+	s.t.Helper()
+	config["Installation"], config["DatabaseDSNFile"] = s.installation.String(), "/etc/codename/"+role+"/database.dsn"
+	encoded, err := json.Marshal(config)
+	require(s.t, err)
+	s.write(role+"/server.json", encoded, 0o400)
+	s.write(role+"/database.dsn", []byte(s.dsns[role]), 0o400)
+	require(s.t, os.Chmod(filepath.Join(s.dir, role), 0o700))
+	s.own(uid, role)
+	s.runRole(role, uid, append([]string{"-v", s.dir + "/" + role + ":/etc/codename/" + role + ":ro",
+		"-v", s.dir + "/ca.pem:/etc/codename/ca.pem:ro"}, options...)...)
+}
+
+func (s *fullStack) container(role string) string { return s.prefix + "-" + role }
+
+func (s *fullStack) runRole(role string, uid int, options ...string) {
+	s.t.Helper()
+	args := []string{"run", "-d", "--name", s.container(role), "--network", "host", "--cap-drop", "ALL",
+		"--security-opt", "no-new-privileges", "--user", fmt.Sprintf("%d:%d", uid, uid), "--group-add", strconv.Itoa(os.Getegid()),
+		"-v", s.binary("codename-server") + ":/codename-server:ro"}
+	args = append(args, options...)
+	s.commands[role] = append(args, "--entrypoint", "/codename-server", testkit.OCIImage, "--role", role)
+	s.t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if s.t.Failed() {
+			out, _ := execargv.RunProductFixtureDocker(ctx, "logs", "--tail", "200", s.container(role))
+			s.t.Logf("%s role log:\n%s", role, out)
+		}
+		_, _ = execargv.RunProductFixtureDocker(ctx, "stop", "--timeout", "5", s.container(role))
+		_, _ = execargv.RunProductFixtureDocker(ctx, "rm", "-f", s.container(role))
+	})
+	s.docker(s.commands[role]...)
+}
+
+// stopRole stops a role the way its unit does, with SIGTERM, and removes its container.
+func (s *fullStack) stopRole(role string) {
+	s.t.Helper()
+	s.docker("stop", "--timeout", "10", s.container(role))
+	s.docker("rm", s.container(role))
+}
+
+// restartRole starts a stopped role again with the files and arguments of its first start.
+func (s *fullStack) restartRole(role string) {
+	s.t.Helper()
+	s.docker(s.commands[role]...)
+}
+
+// Running reports whether a role's process is alive.
+func (s *fullStack) running(role string) bool {
+	_, err := execargv.RunProductFixtureDocker(s.ctx, "exec", s.container(role), "/bin/true")
+	return err == nil
+}
+
+// Logs returns everything a role wrote.
+func (s *fullStack) logs(role string) []byte {
+	s.t.Helper()
+	return s.docker("logs", s.container(role))
+}
+
+// Wait polls a condition until it holds. It fails at once when the named role's process is gone and after the ready
+// timeout otherwise; role may be empty when the condition depends on no single role.
+func (s *fullStack) wait(what, role string, done func() bool) {
+	s.t.Helper()
+	deadline := time.NewTimer(readyTimeout)
+	defer deadline.Stop()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for polls := 1; !done(); polls++ {
+		if role != "" && polls%10 == 0 && !s.running(role) {
+			s.t.Fatalf("waiting for %s: the %s role stopped: %s", what, role, s.logs(role))
+		}
+		select {
+		case <-tick.C:
+		case <-deadline.C:
+			s.t.Fatalf("waiting for %s: not reached in %s", what, readyTimeout)
+		case <-s.ctx.Done():
+			s.t.Fatalf("waiting for %s: %v", what, s.ctx.Err())
+		}
+	}
+}
+
+// Plan asks for a change plan as the owner and requires that it was created.
+func (s *fullStack) plan(t *testing.T, path string, body any) apiReply {
+	t.Helper()
+	reply := s.api.call(t, http.MethodPost, path, s.owner.session, body, idempotent())
+	decode(t, reply, http.StatusCreated, "plan", nil)
+	return reply
+}
+
+// Apply applies a plan once as the owner, bound to the digest the plan reply carried.
+func (s *fullStack) apply(t *testing.T, plan apiReply) apiReply {
+	t.Helper()
+	var created struct {
+		Metadata struct {
+			UID string `json:"uid"`
+		} `json:"metadata"`
+	}
+	decode(t, plan, http.StatusCreated, "plan", &created)
+	headers := idempotent()
+	headers["If-Match"] = plan.etag
+	return s.api.call(t, http.MethodPost, "/api/v1/change-plans/"+created.Metadata.UID+"/apply", s.owner.session, map[string]any{}, headers)
+}
+
+// TestStackServesTheOwner checks the fixture the runtime suites share: the four roles run from the shipped binary
+// under their own database logins, and the owner the local operator approved changes the installation over REST.
+func TestStackServesTheOwner(t *testing.T) {
+	s := startFullStack(t)
+	roles := []string{"signer", "worker", "gateway", "api"}
+	for _, role := range roles {
+		if !s.running(role) {
+			t.Errorf("the %s role is not running", role)
+		}
+		if s.sessions(role+"_login") == 0 {
+			t.Errorf("the %s role holds no session of its own database login", role)
+		}
+	}
+	projects := "/api/v1/organizations/" + s.org + "/projects"
+	decode(t, s.apply(t, s.plan(t, projects+"/plan", map[string]any{"name": "stack-smoke", "baseGeneration": 0})),
+		http.StatusAccepted, "apply the project plan", nil)
+	var listed struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+		} `json:"items"`
+	}
+	decode(t, s.api.call(t, http.MethodGet, projects, s.owner.session, nil, nil), http.StatusOK, "list projects", &listed)
+	found := false
+	for _, item := range listed.Items {
+		found = found || item.Metadata.Name == "stack-smoke"
+	}
+	if !found {
+		t.Errorf("the applied project is not listed: %+v", listed.Items)
+	}
+	for _, role := range roles {
+		logs := s.logs(role)
+		for _, secret := range s.owner.secrets() {
+			if bytes.Contains(logs, secret) {
+				t.Errorf("the %s role logged an owner credential", role)
+			}
+		}
+	}
+}

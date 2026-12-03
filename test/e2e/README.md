@@ -50,6 +50,18 @@ AI 쓰기 중지(`disableAI`·`enableAI`)는 사람 세션의 REST 요청이고,
 
 `python3 -E -B test/e2e/run.py <증거 디렉터리> e2e-25`처럼 두 번째 인수에 쉼표로 구분한 점검 이름을 주면 그 점검과 정리 점검만 실행한다. k3s 점검을 고르지 않으면 정리 점검은 k3s 네임스페이스를 조회하지 않는다.
 
+## 전체 스택 픽스처
+
+`stack_test.go`의 `startFullStack(t)`는 설치 하나를 출시 바이너리로 띄운다. 런타임 셀을 다루는 시험은 이 픽스처 위에서 제품 REST로 요청한다. 통합 시험 패키지끼리는 서로 가져올 수 없으므로 픽스처와 그것을 쓰는 시험은 이 패키지에 둔다.
+
+- `codename-server`, `codename-agent`, `codename`을 빌드하고, `codename-server`를 signer·worker·gateway·api 네 역할의 컨테이너로 실행한다(호스트 네트워크, 권한 없음). signer·worker·gateway는 서로 다른 UID로 돌고 `/etc/codename/<역할>/server.json`을 기본 경로에서 읽는다. API는 시험을 실행한 사용자의 UID로 돌아, 시험이 로컬 운영자처럼 API 전용 디렉터리의 초기화 소켓에 접근한다.
+- 설치마다 루프백 주소 하나를 골라 관리 `:8443`, 노드 세션 `:7443`, 등록 `:7444` 리스너를 연다. 등록 주소의 포트가 고정이라 주소로 설치를 구분한다.
+- 설치 프로그램 몫은 픽스처가 준비한다. 역할별 DB 로그인, 마이그레이션, River 스키마, 설치 행, 작업 서명 신뢰 키, 설정 토큰이다. 그 뒤의 변경은 소유자 세션의 계획·적용 요청(`plan`, `apply`)으로만 한다. `admin` 연결은 관측에만 쓴다.
+- 준비는 조건을 기다린다. signer는 두 소켓, worker는 자기 DB 로그인의 세션, gateway는 두 리스너, API는 초기화 소켓과 관리 리스너다. 기다리는 동안 역할 프로세스가 끝나면 그 로그와 함께 바로 실패한다.
+- `stopRole`·`restartRole`로 역할을 내렸다 올리고, `logs`로 역할 로그를 읽어 자격 노출을 확인한다. 끝나면 컨테이너와 임시 디렉터리를 지운다.
+
+`TestStackServesTheOwner`는 네 역할이 각자 DB 로그인으로 도는지, 소유자가 REST로 프로젝트를 만들 수 있는지, 역할 로그에 소유자 자격이 없는지 확인한다. `run.py`의 `full-stack` 점검이 이 시험을 실행한다.
+
 ## RC 권고 바인딩
 
 `TestCriticalAdvisories`(`advisory_*_test.go`)는 RC 보안 원장(`test/security/rc`)이 E2E·CH 시나리오에 건 Critical 권고의 v0.1 CP 셀을 하위 시험 하나씩으로 재현한다. 하위 시험 경로 `TestCriticalAdvisories/<시나리오>/<권고>/v0.1_CP`가 `cases.json`의 `test` 값이다.

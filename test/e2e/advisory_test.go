@@ -549,45 +549,65 @@ func decode(t *testing.T, reply apiReply, status int, what string, into any) {
 	}
 }
 
-// bootstrapOwner runs local approval over the bootstrap socket and logs in with MFA, as the CLI does.
-func (h *advisoryHarness) bootstrapOwner(t *testing.T) {
+// ownerAccount is the installation owner the local operator approved, with every secret the API issued on the way.
+type ownerAccount struct {
+	password, totpSecret, challengeToken, session string
+	recoveryCodes                                 []string
+	totp                                          *authenticator
+}
+
+// secrets lists the owner's credentials for canary checks.
+func (o ownerAccount) secrets() [][]byte {
+	secrets := [][]byte{[]byte(o.password), []byte(o.totpSecret), []byte(o.challengeToken), []byte(o.session)}
+	for _, code := range o.recoveryCodes {
+		secrets = append(secrets, []byte(code))
+	}
+	return secrets
+}
+
+// approveOwner runs local approval over the bootstrap socket and logs in with MFA, as the CLI does.
+func (c *managementClient) approveOwner(t *testing.T, setupToken, account string) ownerAccount {
 	t.Helper()
-	password := rand.Text()
-	h.secrets = append(h.secrets, []byte(password))
-	decode(t, h.api.bootstrap(t, http.MethodGet, "/api/v1/bootstrap/status", "", nil), 200, "bootstrap status", nil)
+	owner := ownerAccount{password: rand.Text()}
+	decode(t, c.bootstrap(t, http.MethodGet, "/api/v1/bootstrap/status", "", nil), 200, "bootstrap status", nil)
 	var challenge struct {
 		ChallengeID string `json:"challengeId"`
 		TotpURI     string `json:"totpURI"`
 	}
-	decode(t, h.api.bootstrap(t, http.MethodPost, "/api/v1/bootstrap/begin", h.ready.SetupToken,
-		map[string]string{"account": advisoryAccount, "password": password}), 200, "bootstrap begin", &challenge)
+	decode(t, c.bootstrap(t, http.MethodPost, "/api/v1/bootstrap/begin", setupToken,
+		map[string]string{"account": account, "password": owner.password}), 200, "bootstrap begin", &challenge)
 	uri, err := url.Parse(challenge.TotpURI)
 	require(t, err)
-	secret := uri.Query().Get("secret")
-	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
+	owner.totpSecret = uri.Query().Get("secret")
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(owner.totpSecret)
 	require(t, err)
-	h.secrets = append(h.secrets, []byte(secret))
-	h.totp = &authenticator{key: key}
+	owner.totp = &authenticator{key: key}
 	var result struct {
 		RecoveryCodes []string `json:"recoveryCodes"`
 	}
-	decode(t, h.api.bootstrap(t, http.MethodPost, "/api/v1/bootstrap/complete", h.ready.SetupToken,
-		map[string]string{"challengeId": challenge.ChallengeID, "totp": h.totp.code(t)}), 200, "bootstrap complete", &result)
-	for _, code := range result.RecoveryCodes {
-		h.secrets = append(h.secrets, []byte(code))
-	}
+	decode(t, c.bootstrap(t, http.MethodPost, "/api/v1/bootstrap/complete", setupToken,
+		map[string]string{"challengeId": challenge.ChallengeID, "totp": owner.totp.code(t)}), 200, "bootstrap complete", &result)
+	owner.recoveryCodes = result.RecoveryCodes
 	var login struct {
 		ChallengeToken string `json:"challengeToken"`
 	}
-	decode(t, h.api.call(t, http.MethodPost, "/api/v1/auth/login", "", map[string]string{"account": advisoryAccount, "password": password}, nil),
+	decode(t, c.call(t, http.MethodPost, "/api/v1/auth/login", "", map[string]string{"account": account, "password": owner.password}, nil),
 		200, "login", &login)
+	owner.challengeToken = login.ChallengeToken
 	var session struct {
 		SessionToken string `json:"sessionToken"`
 	}
-	decode(t, h.api.call(t, http.MethodPost, "/api/v1/auth/login/verify", "",
-		map[string]string{"challengeToken": login.ChallengeToken, "totp": h.totp.code(t)}, nil), 200, "login MFA", &session)
-	h.owner = session.SessionToken
-	h.secrets = append(h.secrets, []byte(login.ChallengeToken), []byte(session.SessionToken))
+	decode(t, c.call(t, http.MethodPost, "/api/v1/auth/login/verify", "",
+		map[string]string{"challengeToken": login.ChallengeToken, "totp": owner.totp.code(t)}, nil), 200, "login MFA", &session)
+	owner.session = session.SessionToken
+	return owner
+}
+
+func (h *advisoryHarness) bootstrapOwner(t *testing.T) {
+	t.Helper()
+	account := h.api.approveOwner(t, h.ready.SetupToken, advisoryAccount)
+	h.totp, h.owner = account.totp, account.session
+	h.secrets = append(h.secrets, account.secrets()...)
 }
 
 // issueToken issues a token with the owner's step-up proof bound to the exact request body.
@@ -622,24 +642,32 @@ func requestDigest(t *testing.T, body any) work.Digest {
 	return digest
 }
 
-// stepUp returns a one-use proof for an operation with the given request digest.
+// stepUp returns the owner's one-use proof for an operation in the own organization.
 func (h *advisoryHarness) stepUp(t *testing.T, operation string, project work.ID, digest work.Digest) string {
 	t.Helper()
+	proof := h.api.stepUp(t, h.owner, h.totp, operation, h.own.Org, project, digest)
+	h.secrets = append(h.secrets, []byte(proof))
+	return proof
+}
+
+// stepUp returns a session's one-use proof for an operation with the given request digest.
+func (c *managementClient) stepUp(t *testing.T, session string, totp *authenticator, operation, org string, project work.ID,
+	digest work.Digest) string {
+	t.Helper()
 	// The code comes first: waiting for the next TOTP window must not age the challenge.
-	code := h.totp.code(t)
-	request := map[string]string{"operation": operation, "orgRef": h.own.Org, "requestDigest": "sha256:" + digest.String()}
+	code := totp.code(t)
+	request := map[string]string{"operation": operation, "orgRef": org, "requestDigest": "sha256:" + digest.String()}
 	if project != (work.ID{}) {
 		request["projectRef"] = project.String()
 	}
 	var challenge struct {
 		ChallengeID string `json:"challengeId"`
 	}
-	decode(t, h.api.call(t, http.MethodPost, "/api/v1/auth/step-up/challenge", h.owner, request, nil), 200, "step-up challenge", &challenge)
+	decode(t, c.call(t, http.MethodPost, "/api/v1/auth/step-up/challenge", session, request, nil), 200, "step-up challenge", &challenge)
 	var proof struct {
 		Proof string `json:"proof"`
 	}
-	decode(t, h.api.call(t, http.MethodPost, "/api/v1/auth/step-up/verify", h.owner,
+	decode(t, c.call(t, http.MethodPost, "/api/v1/auth/step-up/verify", session,
 		map[string]string{"challengeId": challenge.ChallengeID, "totp": code}, nil), 200, "step-up verify", &proof)
-	h.secrets = append(h.secrets, []byte(proof.Proof))
 	return proof.Proof
 }
