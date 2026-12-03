@@ -1,6 +1,8 @@
 """Exercise performance verdicts with synthetic request and Git observations."""
 
 import subprocess
+import tempfile
+from pathlib import Path
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -10,6 +12,7 @@ from k3s_revision import approved_response
 from performance import check_rollout, cleanup_docker, nearest_rank, unexpected_responses
 from revision_image import BUILD_ID
 from run import journeys
+from run_performance import PROFILES, failed_assertions, preserve_first_failure, qualify
 
 
 class PerformanceTest(unittest.TestCase):
@@ -64,6 +67,41 @@ class PerformanceTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "컨테이너"):
                 cleanup_docker("run")
             self.assertTrue(any(call.args[0:3] == ("network", "rm", "net-id") for call in cli.call_args_list))
+
+    def test_first_assertion_failure_survives_a_passing_attempt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            first = {"candidate_sha": "candidate", "started_at": "first", "status": "failed",
+                     "classification": "assertion", "qr": {"QR-04": "failed"},
+                     "failed_assertions": {"QR-04": "rollout_response_assertion"}}
+            preserve_first_failure(root, "dind", root / "first", first)
+            retry = {"candidate_sha": "candidate", "started_at": "retry", "status": "passed",
+                     "classification": "completed", "qr": {"QR-04": "component"}}
+            preserve_first_failure(root, "dind", root / "retry", retry)
+            self.assertEqual(retry["status"], "failed")
+            self.assertEqual(retry["qr"], {"QR-04": "failed"})
+            self.assertEqual(retry["investigation_attempt"]["qr"], {"QR-04": "component"})
+            self.assertEqual(retry["first_failure"]["evidence"], "first/performance.json")
+
+    def test_admission_failure_and_rss_failure_have_distinct_qr_states(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "fixture.log"
+            verdicts = PROFILES["cp"]
+            report = {"status": "failed", "qr": {"QR-11": "unmeasured"}, "observations": {}}
+            qualify(report, verdicts, RuntimeError("PostgreSQL setup failed"), None)
+            self.assertEqual(report["classification"], "infrastructure")
+            self.assertEqual(report["qr"], {"QR-11": "unmeasured"})
+            log.write_text('{"Output":"PERF_QR_FAILURE QR-11 rss_lower_bound_exceeded"}')
+            report["observations"]["failed_qr"] = failed_assertions(log)
+            qualify(report, verdicts, RuntimeError("RSS threshold exceeded"), None)
+            self.assertEqual(report["classification"], "assertion")
+            self.assertEqual(report["qr"], {"QR-11": "failed"})
+            self.assertTrue(report["observations"]["lower_bound_exceeded"])
+
+    def test_diagnostic_profiles_never_grant_release(self):
+        for verdicts in PROFILES.values():
+            self.assertNotIn("release", verdicts.values())
+
 
     def test_upgrade_journey_is_unmeasured(self):
         record = journeys({})["E2E-18"]

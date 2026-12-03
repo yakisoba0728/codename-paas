@@ -220,11 +220,15 @@ class Suite:
         return {"scope": "existing-host-preflight", "samples_s": samples, "p90_s": nearest_rank(samples, 90),
                 "log": log.name}
 
-    def residue(self):
+    def docker_residue(self):
         label = f"codename.example/ir0-gate={self.run_id}"
-        left = {kind: len(docker(*args, "--filter", f"label={label}").splitlines())
+        return {kind: len(docker(*args, "--filter", f"label={label}").splitlines())
                 for kind, args in {"containers": ("ps", "-aq"), "networks": ("network", "ls", "-q"),
                                    "volumes": ("volume", "ls", "-q")}.items()}
+
+    def residue(self):
+        label = f"codename.example/ir0-gate={self.run_id}"
+        left = self.docker_residue()
         if not self.only or self.only & K3S_CHECKS:
             namespaces = output(["kubectl", "--kubeconfig", self.env["KUBECONFIG"], "--request-timeout=10s",
                                  "get", "ns", "-l", label, "-o", "name"], timeout=15).stdout

@@ -216,7 +216,10 @@ func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env
 	var logs bytes.Buffer
 	var stderr io.Writer = &logs
 	if traceDir := os.Getenv("CN_TEST_CP_TRACE_DIR"); traceDir != "" {
-		trace, err := os.Create(filepath.Join(traceDir, role+".log"))
+		root, err := os.OpenRoot(traceDir)
+		require(t, err)
+		t.Cleanup(func() { require(t, root.Close()) })
+		trace, err := root.OpenFile(role+".log", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		require(t, err)
 		t.Cleanup(func() { require(t, trace.Close()) })
 		stderr = io.MultiWriter(&logs, trace)
