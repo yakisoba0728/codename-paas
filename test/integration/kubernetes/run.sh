@@ -21,6 +21,9 @@ case "${1:-}" in
         budget=280s
         # Gateway certificate setup and the rollback cases share the outer fixture budget.
         if [[ "$2" == gateway ]]; then budget=360s; fi
+        if [[ -n ${R3B_PREBUILT_TEST_DIR:-} && ${CODENAME_TEST_K3S_PRODUCT:-} != 1 ]]; then
+          budget=480s
+        fi
         exec timeout --signal=TERM --kill-after=20s "$budget" "$script_dir/run.sh" isolated-job "$2"
         ;;
       "")

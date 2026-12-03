@@ -80,9 +80,15 @@ def execute(lab, evidence, gate, lock, report):
         with (events.open("w") as log, tempfile.TemporaryDirectory(prefix=gate + "-", dir="/tmp") as build,
               tempfile.TemporaryDirectory(prefix=gate + "-", dir="/tmp") as scratch):
             env["TMPDIR"] = scratch
+            sample_dir = Path(scratch) / "dind-samples"
+            if lab == "dind":
+                sample_dir.mkdir()
+                env["CODENAME_CI_DIND_SAMPLE_DIR"] = str(sample_dir)
             binary = Path(build) / "lab.test"
+            compile_started = time.monotonic()
             subprocess.run(["go", "test", "-tags=integration", "-c", "-o", binary, "./internal/testkit"],
                            check=True, timeout=420)
+            report["compile_seconds"] = round(time.monotonic() - compile_started, 3)
             k3s_pid = None
             if lab == "k3s":
                 k3s_pid = int(os.environ.get("CODENAME_CI_K3S_PID") or output("pgrep", "-xo", "k3s-server"))
@@ -96,6 +102,7 @@ def execute(lab, evidence, gate, lock, report):
                 binary, "-test.v=test2json", "-test.count=1", "-test.timeout=7m",
                 "-test.run", "^(" + "|".join(required) + ")$",
             ]
+            test_started = time.monotonic()
             with subprocess.Popen(command, stdout=log, env=env, cwd="internal/testkit",
                                   start_new_session=True) as proc:
                 try:
@@ -106,6 +113,10 @@ def execute(lab, evidence, gate, lock, report):
                         if lab != "k3s":
                             try:
                                 sample_docker(label, (lab,), peers, previous)
+                                if lab == "dind":
+                                    for node, peak in peers.items():
+                                        if complete_sample(peak):
+                                            (sample_dir / node).touch(exist_ok=True)
                             except (OSError, subprocess.SubprocessError, ValueError, KeyError) as err:
                                 # Let the test's cleanup finish even when metrics collection fails.
                                 report["sampling_error"] = str(err)
@@ -117,6 +128,7 @@ def execute(lab, evidence, gate, lock, report):
                             proc.wait(timeout=100)
                         except subprocess.TimeoutExpired:
                             os.killpg(proc.pid, signal.SIGKILL)
+            report["test_seconds"] = round(time.monotonic() - test_started, 3)
             if proc.returncode:
                 raise RuntimeError(f"{lab}: 시험 종료 코드 {proc.returncode}")
             if k3s_pid:
@@ -129,7 +141,7 @@ def execute(lab, evidence, gate, lock, report):
             raise RuntimeError(f"{lab}: {report['sampling_error']}")
         if lab != "k3s" and len(peers) != {"postgres": 1, "dind": 6}[lab]:
             raise RuntimeError(f"{lab}: 컨테이너 자원 계측 누락")
-        if any(not peak["anonymous_rss_bytes"] or not peak["cpu_usec"] or not peak["volume_bytes"] for peak in peers.values()):
+        if any(not complete_sample(peak) for peak in peers.values()):
             raise RuntimeError(f"{lab}: 컨테이너 자원 계측값 없음")
         report["passed_tests"] = list(required)
     finally:
@@ -138,6 +150,10 @@ def execute(lab, evidence, gate, lock, report):
         report["remaining"] = residue(lab, label)
         if any(report["remaining"].values()):
             raise RuntimeError(f"{lab}: 시험 자원 잔여 {report['remaining']}")
+
+
+def complete_sample(peak):
+    return all(peak[key] > 0 for key in ("anonymous_rss_bytes", "cpu_usec", "volume_bytes"))
 
 
 def main(evidence, labs):

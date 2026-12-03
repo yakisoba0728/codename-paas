@@ -53,6 +53,24 @@ runs:
       with:
         go-version: ${{ steps.go.outputs.version }}
         cache: false
+    - name: Prepare the Go executable for isolated fixtures
+      shell: bash
+      run: |
+        binary=$(realpath -e "$(command -v go)")
+        read -r owner mode < <(stat -c '%u %a' "$binary")
+        if python3 -I tools/quality/executable-paths.py "$(dirname -- "$binary")" &&
+           [[ $owner == 0 || $owner == "$(id -u)" ]] && (( (8#$mode & 8#6022) == 0 )); then
+          exit 0
+        fi
+        source=$(go env GOROOT)
+        target="$HOME/.codename-ci/go/$(go env GOVERSION)"
+        install -d -m 0755 "$target"
+        cp -a --no-preserve=ownership -- "$source/." "$target/"
+        chmod -R go-w -- "$target"
+        chmod 0755 "$target/bin/go"
+        python3 -I tools/quality/executable-paths.py "$target/bin"
+        printf '%s\n' "$target/bin" >> "$GITHUB_PATH"
+        printf 'GOROOT=%s\n' "$target" >> "$GITHUB_ENV"
     - id: paths
       shell: bash
       env:
