@@ -1,6 +1,6 @@
 # IR-0 빌드·부팅 게이트
 
-Go 1.27.4, Bash, Python 3, Git, GCC(race 시험), flock이 필요하다. `make ci-round IR=0`은 빌드, vet, 린트, 직접 및 전이 import, 린터 부정 픽스처, race·핵심 패키지 커버리지, 실제 바이너리 부팅, 취약점 및 바이너리별 SBOM을 검사한다. 각 실행은 `dist/ci/run.*`에 증거를 남긴다.
+`go.mod`의 `toolchain`이 지정한 Go, Bash, Python 3, Git, GCC(race 시험), flock이 필요하다. `make ci-round IR=0`은 빌드, vet, 린트, 직접 및 전이 import, 린터 부정 픽스처, race·핵심 패키지 커버리지, 실제 바이너리 부팅, 취약점 및 바이너리별 SBOM을 검사한다. 각 실행은 `dist/ci/run.*`에 증거를 남긴다.
 
 `make build boot-smoke`는 플랫폼 역할 네 개와 에이전트의 부팅 및 종료를 검사한다. CP 역할을 실제 기동하는 경로는 비root 사용자가 필요하다. 구성 단위 시험에서 별도로 실제 UID 또는 유효 UID가 0인 경우의 기동 거부를 검사한다.
 
@@ -16,13 +16,19 @@ Push는 이벤트의 이전 커밋부터 push된 커밋까지 검사한다. 새 
 
 `*.lab.json`은 실행 시간, 핀 이미지, 필수 시험 결과 및 실행 라벨로 조회한 잔여 개수를 기록한다. Docker에서는 cgroup 익명 RSS, CPU 사용 시간·표본 간 최대 사용률, 쓰기 계층·볼륨 크기 표본의 최댓값을 보존한다. 공용 k3s에서는 시험 프로세스 자원과 임시 디스크 피크를 잰다. 세 랩의 Go 시험 이벤트와 프로세스 계측 원본도 같은 디렉터리에 남긴다. 시험 skip, 환경·계측 실패, 잔여 자원은 모두 회차 실패다.
 
-CI는 Runquill 일회용 러너에서 돈다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. 각 워크플로는 실행마다 고유한 `runquill-{run_id}-{attempt}-gates` 라벨을 쓰고, 공통 단계는 `.github/actions/ci-round`에 둔다.
+CI는 Runquill 일회용 러너에서 돈다. 러너 이미지에 없는 시스템 도구는 `scripts/ci/runner-prereqs`가 작업 시작 때 채운다. `scripts/ci/runner-labs`는 필요한 경우 작업 전용 소켓으로 참조 Docker를 띄우고, 호스트 kubeconfig가 없으면 러너 안에 참조 k3s를 띄운다. 공통 race 커버리지가 쓰는 Helm과 호스트 Gateway API 번들도 핀으로 검증해 준비한다. 각 워크플로는 실행마다 고유한 `runquill-{run_id}-{attempt}-gates` 라벨을 쓰고, 공통 단계는 `.github/actions/ci-round`에 둔다.
 
-PostgreSQL 원천 비교는 기본으로 체크아웃 옆의 `../final/blueprint`와 같은 프로젝트의 `review/qa-scripts/`를 읽는다. Runquill에서 다른 위치에 설계 프로젝트를 제공하면 저장소 변수 `BLUEPRINT_DIR`에 러너의 `final/blueprint` 절대 경로를 지정한다. 원천 파일이 없거나 이관본과 다르면 게이트가 실패한다.
+PostgreSQL과 API 계약 검사는 이관본을 각각 `db/migrations/blueprint.sha256`와 `api/blueprint.sha256`에 대조한다. 로컬 기본값 `BLUEPRINT_SOURCE=auto`에서는 체크아웃 옆의 `../final/blueprint`가 있거나 `BLUEPRINT_DIR`를 지정한 경우 원천도 대조한다. PostgreSQL은 같은 프로젝트의 `review/qa-scripts/`를 포함한다. 원천이 이관 시점 핀과 다르면 검사 스크립트가 재이관 필요 메시지와 종료 코드 3을 반환한다. 이관본만 핀과 다르면 종료 코드 1을 반환한다.
+
+CI는 `BLUEPRINT_SOURCE=pinned`로 실행한다. 설계 편집 중인 로컬에서도 `BLUEPRINT_SOURCE=pinned make ci-round IR=0`으로 같은 검사를 실행할 수 있다. 원천이 없는 체크아웃은 자동 모드에서도 핀을 검증한다. `make sync-postgres`와 `api/sync.sh`는 원천에서 이관본과 핀을 갱신한다.
+
+각 회차의 `phase-timings.jsonl`에는 단계 이름, 단조 시계 기준 경과 밀리초, 종료 코드가 기록된다. 독립 `make lint vet`의 계측 파일은 `CI_TIMINGS_FILE`로 지정할 수 있다. 린터 설치와 각각의 분석 시간을 따로 기록한다.
+
+`.github/actions/ci-go`는 러너 이미지·아키텍처·Go 버전으로 모듈과 빌드 캐시를 묶고, 커밋과 잡 이름으로 저장 키를 구분한다. 일치하는 의존성 캐시를 우선 복원하고, 같은 툴체인의 이전 캐시도 재사용할 수 있다. golangci-lint 분석 캐시는 도구 핀, 린터 설정, `go.sum`으로 별도 키를 만든다. Linux 린터는 기존 도구 버전의 릴리스와 SHA-256을 대조해 설치한다.
 
 ## 회차별 통합 시험
 
-`make ci-round IR=N`은 IR-0 공통 게이트에 IR-1부터 지정 회차까지의 통합 시험을 추가한다. `round-suites.json`은 청사진 시험 ID, 소유 경로, 필요한 실환경을 연결한다. 등록된 경로에 시험 파일이 없으면 `미구현`으로 보고하고 해당 회차를 실패시킨다. 새 `test/integration` 패키지가 배정 없이 추가되어도 실패한다. PR은 IR-0을 유지하고 야간·RC는 빠진 시험 경로가 없는 가장 높은 연속 회차를 선택한다.
+`make ci-round IR=N`은 IR-0 공통 게이트에 IR-1부터 지정 회차까지의 통합 시험을 추가한다. `round-suites.json`은 청사진 시험 ID, 소유 경로, 필요한 실환경을 연결한다. 등록된 경로에 시험 파일이 없으면 `미구현`으로 보고하고 해당 회차를 실패시킨다. 새 `test/integration` 패키지가 배정 없이 추가되어도 실패한다. PR은 IR-0을 유지하고 야간·RC는 기본으로 시험 경로가 모두 있는 가장 높은 연속 회차를 선택한다. 야간 워크플로를 수동 실행할 때는 해당 회차를 직접 지정할 수 있다.
 
 `dist/ci/run.*/round-suites.json`에서 배정별 상태와 소요 시간을 확인한다. 각 시험의 출력, Go 이벤트, 프로세스·임시 디스크 계측은 같은 디렉터리에 둔다. PostgreSQL과 DinD는 testkit의 실행 라벨로 컨테이너 계측과 잔여 자원도 확인한다. 호스트와 일회용 k3s, Traefik은 각 픽스처의 정리 검사를 사용한다. k3s 프로필 실행에는 Helm, jq, ripgrep, curl, OpenSSL도 필요하다.
 

@@ -8,11 +8,12 @@ export PYTHONUTF8=1
 binaries=(codename-server codename-agent codename)
 quality=tools/quality
 install_tool=./scripts/ci/install-tool
+source ./scripts/ci/phase-time
 
 preflight() {
     local required
     python3 -I "$quality/executable-paths.py" . dist/ci
-    required=$(awk -F '|' '$1 == "toolchain" && $2 == "go" { print $3 }' tools/versions.lock)
+    required=$(scripts/ci/go-toolchain)
     if [[ $(go env GOVERSION) != "$required" ]]; then
         printf 'CI에는 %s가 필요합니다.\n' "$required" >&2
         return 2
@@ -43,13 +44,20 @@ go_sources() {
 
 lint() {
     local lint_tool staticcheck
-    lint_tool=$("$install_tool" golangci-lint)
-    staticcheck=$("$install_tool" staticcheck)
+    local -a lint_env=() lint_flags=()
+    if [[ -n ${CI_TIMINGS_FILE:-} ]]; then
+        lint_flags=(--verbose)
+    fi
+    if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == self-hosted ]]; then
+        lint_env=(env GOGC=40 GOMAXPROCS=2)
+    fi
+    lint_tool=$(phase_time lint.install-golangci "$install_tool" golangci-lint)
+    staticcheck=$(phase_time lint.install-staticcheck "$install_tool" staticcheck)
 
     # golangci-lint run은 v2의 gofmt 포맷터 차이도 검사한다.
     "$lint_tool" config verify --config .golangci.yml
-    "$lint_tool" run --config .golangci.yml ./...
-    "$staticcheck" ./...
+    phase_time lint.golangci "${lint_env[@]}" "$lint_tool" run "${lint_flags[@]}" --config .golangci.yml ./...
+    phase_time lint.staticcheck "${lint_env[@]}" "$staticcheck" ./...
     python3 -I "$quality/check-suppressions.py" .
 
 
@@ -138,12 +146,27 @@ coverage() {
     python3 -I "$quality/check-coverage.py" "$profile"
 }
 
-vuln() {
-    local scanner
+vuln() (
+    local scanner source scratch
     scanner=$("$install_tool" govulncheck)
+    source=${GOVULNDB:-https://vuln.go.dev}
     date -u '+권고 DB 조회 시작 %Y-%m-%dT%H:%M:%SZ'
-    "$scanner" -format text -show=version,verbose ./... | tee "$evidence/govulncheck.txt"
-}
+    if [[ ${source%/} == https://vuln.go.dev ]]; then
+        scratch=$(mktemp -d /tmp/cn-vulndb.XXXXXXXX)
+        trap 'rm -rf -- "$scratch"' EXIT
+        phase_time vuln.db-fetch curl --fail --silent --show-error --location \
+            --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 35 \
+            --retry 2 --retry-max-time 90 -o "$scratch/vulndb.zip" https://vuln.go.dev/vulndb.zip
+        sha256sum -- "$scratch/vulndb.zip"
+        python3 -I -m zipfile -e "$scratch/vulndb.zip" "$scratch/db"
+        test -s "$scratch/db/index/db.json"
+        test -s "$scratch/db/index/modules.json"
+        test -s "$scratch/db/index/vulns.json"
+        source="file://$scratch/db"
+    fi
+    timeout --kill-after=10s 8m "$scanner" -db "$source" -format text -show=version,verbose ./... |
+        tee "$evidence/govulncheck.txt"
+)
 
 sec() {
     local scanner
@@ -188,6 +211,10 @@ k3s_profile() {
 
 run() {
     printf '\n[%s]\n' "$1"
+    phase_time "$1" dispatch "$@"
+}
+
+dispatch() {
     case "$1" in
         ci-preflight) preflight ;;
         vet) go vet ./... ;;
@@ -223,10 +250,10 @@ run() {
         check-generated) api/generate.sh --check ;;
         check-contracts) test/contract/check.sh ;;
         sync-postgres)
-            db/migrations/sync-blueprint sync "${BLUEPRINT_DIR:-$PWD/../final/blueprint}"
+            db/migrations/sync-blueprint sync
             run gen-sql
             ;;
-        check-postgres-source) db/migrations/sync-blueprint check "${BLUEPRINT_DIR:-$PWD/../final/blueprint}" ;;
+        check-postgres-source) db/migrations/sync-blueprint check ;;
         gen-sql) test/integration/postgres/sqlc generate ;;
         check-sql-generated) test/integration/postgres/sqlc check ;;
         test-migrations) test_migrations ;;
@@ -283,6 +310,7 @@ case "$target" in
         evidence_root=${CI_EVIDENCE_ROOT:-dist/ci}
         mkdir -p "$evidence_root"
         evidence=$(mktemp -d "$evidence_root/run.XXXXXXXX")
+        export CI_TIMINGS_FILE=${CI_TIMINGS_FILE:-"$(realpath -- "$evidence")/phase-timings.jsonl"}
         printf '게이트 증거 %s\n' "$evidence"
         run "$target" 2>&1 | tee "$evidence/run.log"
         ;;

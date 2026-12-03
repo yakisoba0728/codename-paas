@@ -16,11 +16,10 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+    - uses: ./.github/actions/ci-go
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
       with:
-        go-version-file: go.mod
-    - shell: bash
-      run: scripts/ci/runner-prereqs
+        node-version: '26.13.1'
     - id: round
       shell: bash
       run: |
@@ -31,14 +30,20 @@ runs:
       env:
         CI_IR: ${{ inputs.ir }}
     - shell: bash
-      run: make ci-round IR="$CI_IR"
+      run: scripts/ci/runner-prereqs
+    - shell: bash
+      run: |
+        targets=(ci-round)
+        if [[ "$CI_E2E" == true && "$CI_IR" != 6 ]]; then
+          targets+=(test-e2e)
+        fi
+        # 공통 race 커버리지는 IR-0에서도 Helm과 Gateway API를 사용하는 k3s 시험을 실행한다.
+        scripts/ci/runner-labs 3 make IR="$CI_IR" "${targets[@]}"
       env:
         CI_IR: ${{ steps.round.outputs.ir }}
         CI_BASE: ${{ inputs.base }}
-        BLUEPRINT_DIR: ${{ vars.BLUEPRINT_DIR }}
-    - shell: bash
-      if: inputs.e2e == 'true' && steps.round.outputs.ir != '6'
-      run: make test-e2e
+        BLUEPRINT_SOURCE: pinned
+        CI_E2E: ${{ inputs.e2e }}
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       if: always()
       with:

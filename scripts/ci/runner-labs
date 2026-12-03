@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# Runquill의 일회용 러너에서 참조 버전의 실습 환경을 준비한다.
+set -euo pipefail
+umask 022
+
+ir=${1:?회차를 지정하세요.}
+shift
+[[ ${RUNNER_ENVIRONMENT:-} == self-hosted && ${GITHUB_ACTIONS:-} == true ]]
+tmp=$(mktemp -d /tmp/cn-runquill.XXXXXXXX)
+mkdir "$tmp/bin"
+export PATH="$tmp/bin:$PATH"
+sudo_cmd=()
+if (( EUID != 0 )); then sudo_cmd=(sudo -n); fi
+dockerd_launcher=
+bridge=
+socket_bound=
+k3s_id=
+kubeconfig=/etc/rancher/k3s/k3s.yaml
+installed_config=
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    set +e
+    if [[ -r /sys/fs/cgroup/memory.events ]]; then
+        printf 'Runquill cgroup 메모리 이벤트\n'
+        cat /sys/fs/cgroup/memory.events
+    fi
+    if [[ -n $k3s_id ]]; then docker rm -fv "$k3s_id" >/dev/null || rc=1; fi
+    if [[ -n $installed_config ]]; then "${sudo_cmd[@]}" rm -f -- "$kubeconfig" || rc=1; fi
+    if [[ -n $socket_bound ]]; then
+        "${sudo_cmd[@]}" umount /var/run/docker.sock || rc=1
+    fi
+    if [[ -n $dockerd_launcher ]] && kill -0 "$dockerd_launcher" 2>/dev/null; then
+        if dockerd_pid=$("${sudo_cmd[@]}" cat -- "$tmp/dockerd.pid"); then
+            "${sudo_cmd[@]}" kill -TERM "$dockerd_pid" || rc=1
+            wait "$dockerd_launcher" || rc=1
+        else
+            rc=1
+        fi
+    fi
+    if mountpoint -q "$tmp/data"; then
+        "${sudo_cmd[@]}" umount --recursive "$tmp/data" || rc=1
+    fi
+    if [[ -n $bridge ]]; then "${sudo_cmd[@]}" ip link delete "$bridge" || rc=1; fi
+    "${sudo_cmd[@]}" rm -rf -- "$tmp" || rc=1
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+download() {
+    local url=$1 hash=$2 destination=$3
+    curl --fail --silent --show-error --location --retry 3 "$url" -o "$destination"
+    printf '%s  %s\n' "$hash" "$destination" | sha256sum --check
+}
+
+# Docker needs domain controllers for its nested containers and their resource evidence.
+# The privileged Runquill container starts with its processes at its private cgroup root.
+"${sudo_cmd[@]}" bash -euo pipefail <<'CGROUP'
+    cd /sys/fs/cgroup
+    if [[ ! -f /.dockerenv || ! -f cgroup.type || $(cat /proc/1/cgroup) != "0::/" ||
+          $(cat cgroup.type) != domain ]]; then
+        printf '실습에는 Docker 러너의 전용 cgroup v2 계층이 필요합니다.\n' >&2
+        exit 1
+    fi
+    mkdir cn-runquill-infra
+    for ((attempt=0; attempt<20; attempt++)); do
+        mapfile -t pids < cgroup.procs
+        for pid in "${pids[@]}"; do
+            if (( pid > 0 )); then
+                { printf "%s\n" "$pid" > cn-runquill-infra/cgroup.procs; } 2>/dev/null || :
+            fi
+        done
+        if { printf "+cpu +cpuset +io +memory +pids\n" > cgroup.subtree_control; } 2>/dev/null; then
+            exit 0
+        fi
+        sleep .1
+    done
+    printf '실습용 cgroup 컨트롤러를 활성화하지 못했습니다.\n' >&2
+    cat cgroup.type cgroup.controllers cgroup.subtree_control cgroup.procs >&2
+    exit 1
+CGROUP
+printf 'Runquill cgroup 메모리 제한 (bytes) %s\n' "$(cat /sys/fs/cgroup/memory.max)"
+
+docker_version=$(awk -F '|' '$1=="reference" && $2=="docker" {print $3}' tools/versions.lock)
+actual=$(docker version --format '{{.Server.Version}}')
+printf 'Runquill Docker %s, 실습 참조 버전 %s\n' "$actual" "$docker_version"
+if [[ $actual != "$docker_version" ]]; then
+    # Runquill의 데몬은 유지하고 실습용 소켓과 데이터 디렉터리를 따로 사용한다.
+    arch=$(uname -m)
+    hash=$(awk -F '|' -v arch="$arch" '$1=="runner-download" && $2=="docker-" arch {print $4}' tools/versions.lock)
+    download "https://download.docker.com/linux/static/stable/$arch/docker-$docker_version.tgz" "$hash" "$tmp/docker.tgz"
+    tar -xzf "$tmp/docker.tgz" --strip-components=1 -C "$tmp/bin"
+    "${sudo_cmd[@]}" ip link add cn-runquill0 type bridge
+    bridge=cn-runquill0
+    "${sudo_cmd[@]}" ip addr add 172.30.0.1/24 dev "$bridge"
+    "${sudo_cmd[@]}" ip link set "$bridge" up
+    "${sudo_cmd[@]}" env PATH="$PATH" "$tmp/bin/dockerd" \
+        --host="unix://$tmp/docker.sock" --pidfile="$tmp/dockerd.pid" \
+        --exec-root="$tmp/exec" --data-root="$tmp/data" --storage-driver=vfs \
+        --bridge="$bridge" --default-address-pool=base=10.128.0.0/9,size=24 \
+        > "$tmp/dockerd.log" 2>&1 &
+    dockerd_launcher=$!
+    for ((attempt=0; attempt<60; attempt++)); do
+        if timeout 2s docker --host="unix://$tmp/docker.sock" info >/dev/null 2>&1; then break; fi
+        if ! kill -0 "$dockerd_launcher" 2>/dev/null; then break; fi
+        sleep 1
+    done
+    if ! timeout 2s docker --host="unix://$tmp/docker.sock" info >/dev/null; then
+        tail -80 "$tmp/dockerd.log" >&2
+        exit 1
+    fi
+    "${sudo_cmd[@]}" mount --bind "$tmp/docker.sock" /var/run/docker.sock
+    socket_bound=1
+fi
+
+if [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
+    k3s_image=$(awk -F '|' '$1=="image" && $2=="k3s" {print $3 "@" $4}' tools/versions.lock)
+    k3s_id=$(docker create --privileged --name "cn-runquill-k3s-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+        -p 127.0.0.1::6443 "$k3s_image" server --snapshotter=native \
+        --disable=traefik,servicelb,gateway-api-crd,metrics-server,local-storage --disable-helm-controller)
+    docker cp -L "$k3s_id:/bin/k3s" "$tmp/bin/kubectl"
+    docker start "$k3s_id" >/dev/null
+    CODENAME_CI_K3S_PID=$(docker inspect --format '{{.State.Pid}}' "$k3s_id")
+    export CODENAME_CI_K3S_PID
+    listen=$(docker port "$k3s_id" 6443/tcp)
+    config="$tmp/kubeconfig"
+    for ((attempt=0; attempt<120; attempt++)); do
+        if [[ $(docker inspect --format '{{.State.Running}}' "$k3s_id") != true ]]; then
+            break
+        fi
+        if docker exec "$k3s_id" cat "$kubeconfig" > "$config" 2>/dev/null; then
+            sed -i "s|https://127.0.0.1:6443|https://$listen|" "$config"
+            if nodes=$(kubectl --kubeconfig="$config" --request-timeout=3s get nodes -o name 2>/dev/null) &&
+                [[ -n $nodes ]]; then break; fi
+        fi
+        sleep 1
+    done
+    if (( attempt == 120 )) || [[ -z ${nodes:-} ]]; then
+        docker logs --tail 80 "$k3s_id" >&2
+        exit 1
+    fi
+    "${sudo_cmd[@]}" install -d "$(dirname -- "$kubeconfig")"
+    "${sudo_cmd[@]}" install -m 0600 -o "$(id -u)" -- "$config" "$kubeconfig"
+    installed_config=1
+fi
+export KUBECONFIG=$kubeconfig K3S_SNAPSHOTTER=native CODENAME_CI_DIND_NATIVE=1
+kubectl wait node --all --for=condition=Ready --timeout=90s
+python3 -I scripts/ci/live-labs.py --preflight docker k3s
+
+if (( ir >= 3 )); then
+    case $(uname -m) in
+        x86_64) arch=amd64 ;;
+        aarch64) arch=arm64 ;;
+        *) printf '지원하지 않는 러너 아키텍처입니다.\n' >&2; exit 2 ;;
+    esac
+    IFS='|' read -r helm_version hash < <(awk -F '|' -v arch="$arch" \
+        '$1=="runner-download" && $2=="helm-" arch {print $3 "|" $4}' tools/versions.lock)
+    download "https://get.helm.sh/helm-$helm_version-linux-$arch.tar.gz" "$hash" "$tmp/helm.tgz"
+    tar -xzf "$tmp/helm.tgz" --strip-components=1 -C "$tmp/bin" "linux-$arch/helm"
+    helm version --short
+    jq --version
+    rg --version
+    curl --version
+    openssl version
+    if [[ -n $k3s_id ]]; then
+        IFS='|' read -r gateway_version hash < <(awk -F '|' \
+            '$1=="artifact" && $2=="gateway-api-host" {print $3 "|" $5}' tools/versions.lock)
+        download "https://github.com/kubernetes-sigs/gateway-api/releases/download/$gateway_version/standard-install.yaml" \
+            "${hash#sha256:}" "$tmp/gateway.yaml"
+        resources=$(kubectl create -f "$tmp/gateway.yaml" -o name)
+        printf '%s\n' "$resources"
+        mapfile -t crds < <(rg '^customresourcedefinition\.' <<< "$resources")
+        (( ${#crds[@]} > 0 ))
+        kubectl wait --for=condition=Established --timeout=90s "${crds[@]}"
+    fi
+fi
+
+"$@"

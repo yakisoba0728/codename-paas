@@ -2,6 +2,12 @@ name: Nightly round gates
 
 on:
   workflow_dispatch:
+    inputs:
+      ir:
+        description: Implementation round or auto for the highest complete round.
+        default: auto
+        type: choice
+        options: [auto, '0', '1', '2', '3', '4', '5', '6']
 
 permissions:
   contents: read
@@ -9,7 +15,7 @@ permissions:
 jobs:
   gates:
     runs-on: ${{ format('runquill-{0}-{1}-gates', github.run_id, github.run_attempt) }}
-    timeout-minutes: 35
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -17,6 +23,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/ci-round
         with:
-          ir: auto
+          ir: ${{ inputs.ir }}
           base: ''
-          e2e: 'true'
+          e2e: ${{ inputs.ir == 'auto' }}
