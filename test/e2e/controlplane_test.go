@@ -239,10 +239,20 @@ func applyMigrations(t *testing.T, ctx context.Context, dsn string, root *os.Roo
 	for _, file := range files {
 		source, err := root.ReadFile(file)
 		require(t, err)
-		up, found := strings.CutPrefix(string(source), "-- +goose Up\n")
+		body, untransacted := strings.CutPrefix(string(source), "-- +goose NO TRANSACTION\n")
+		up, found := strings.CutPrefix(body, "-- +goose Up\n")
 		up, _, down := strings.Cut(up, "\n-- +goose Down")
 		if !found || !down {
 			t.Fatalf("%s has no goose Up/Down sections", filepath.Base(file))
+		}
+		if untransacted {
+			// As goose does, each statement runs on its own outside a transaction (CREATE INDEX CONCURRENTLY).
+			for _, statement := range gooseStatements(up) {
+				if _, err := conn.PgConn().Exec(ctx, statement).ReadAll(); err != nil {
+					t.Fatalf("%s: %v", filepath.Base(file), err)
+				}
+			}
+			continue
 		}
 		tx, err := conn.Begin(ctx)
 		require(t, err)
@@ -252,6 +262,43 @@ func applyMigrations(t *testing.T, ctx context.Context, dsn string, root *os.Roo
 		}
 		require(t, tx.Commit(ctx))
 	}
+}
+
+// gooseStatements splits a migration section the way goose does: a StatementBegin/StatementEnd block is one statement
+// and elsewhere a statement ends at a line ending in a semicolon. Comment-only lines never end a statement.
+func gooseStatements(section string) []string {
+	var statements []string
+	var current strings.Builder
+	flush := func() {
+		statement := current.String()
+		current.Reset()
+		for line := range strings.Lines(statement) {
+			if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "--") {
+				statements = append(statements, statement)
+				return
+			}
+		}
+	}
+	block := false
+	for line := range strings.Lines(section) {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(trimmed, "-- +goose StatementBegin"):
+			flush()
+			block = true
+		case strings.HasPrefix(trimmed, "-- +goose StatementEnd"):
+			flush()
+			block = false
+		case strings.HasPrefix(trimmed, "-- +goose"):
+		default:
+			current.WriteString(line)
+			if !block && !strings.HasPrefix(trimmed, "--") && strings.HasSuffix(trimmed, ";") {
+				flush()
+			}
+		}
+	}
+	flush()
+	return statements
 }
 
 func execSQL(t *testing.T, ctx context.Context, conn *pgx.Conn, sql string) {
