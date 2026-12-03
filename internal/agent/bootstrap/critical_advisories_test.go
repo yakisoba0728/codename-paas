@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/agent/executor"
 	"github.com/codename-dev/codename/internal/agent/journal"
@@ -95,7 +96,7 @@ func (f *generationFixture) run(w *workcodec.SignedEnvelope) (effects, *workcode
 	hello := &workcodec.Hello{InstallationId: advisoryNode, OrgId: advisoryNode, AgentId: advisoryNode, TargetId: advisoryNode,
 		TargetKind: 1, Roles: []workcodec.AgentRole{2}, EnrollmentGeneration: 1, TrustGeneration: 1}
 	checkpoint := &workcodec.HelloResult{ProtocolVersion: 1, PolicyGeneration: 1}
-	err := f.executor.Run(f.t.Context(), w, hello, checkpoint, "key", func(context.Context) error { return nil },
+	err := f.executor.Run(f.t.Context(), w, hello, checkpoint, "key", func(context.Context) (time.Time, error) { return time.Now().Add(30 * time.Second), nil },
 		func(receipt *workcodec.Receipt) error { f.published = receipt; return nil })
 	after := f.effects()
 	return effects{after.binds - before.binds, after.accepts - before.accepts, after.finishes - before.finishes,
