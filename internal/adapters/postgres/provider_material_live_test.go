@@ -16,7 +16,11 @@ func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 	_, worker := openWorkFixture(t)
 	_, recovery := openFixture(t, Recovery)
 	setFixtureIssuance(t, ctx, recovery, false)
-	t.Cleanup(func() { setFixtureIssuance(t, ctx, recovery, true) })
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		setFixtureIssuance(t, cleanup, recovery, true)
+	})
 
 	notice := ports.DispatchNotice{
 		DispatchRef: ports.DispatchRef{OrganizationID: scopeA.Ref().OrganizationID},
