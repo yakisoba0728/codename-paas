@@ -118,9 +118,11 @@ test_migrations() (
 # the verdict to the commit.
 parity_tests=(TestSurfaceParity TestSurfaceParity/ExposedOperations TestSurfaceParity/MCPReadTools
     TestSurfaceParity/VerificationCases TestSurfaceParity/EnrollmentToken TestSurfaceParity/ProductionVerification
-    TestSurfaceParity/HumanCommands TestSurfaceParity/AIKillSwitchRace
+    TestSurfaceParity/HumanCommands TestSurfaceParity/MCPToolsets TestSurfaceParity/ManagementStatus
+    TestSurfaceParity/AIRateLimits TestSurfaceParity/AIApplyLimit TestSurfaceParity/AIKillSwitchRace
     TestSurfaceParity/ManagementAccess TestSurfaceParity/PlanReplayAndEventIDs TestSurfaceParity/OperationStream
     TestSurfaceParity/ApprovedPlanApply TestSurfaceParity/AIWriteGate TestSurfaceParity/ReadOutputSafety
+    TestSurfaceParity/AIExecutionAfterDisable TestSurfaceParity/LogLimits TestSurfaceParity/DestructiveConfirmation
     TestSurfaceParity/PublicProfile)
 
 test_parity() (
