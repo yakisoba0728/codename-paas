@@ -86,7 +86,10 @@ func (m IssuedMaterial) issueTailnet(ctx context.Context, client *tailscale.Clie
 	if err != nil {
 		if failure, ok := errors.AsType[*tailscale.Failure](err); ok {
 			// A joined error can include failure to revoke an already minted key.
-			_, joined := errors.AsType[interface{ Unwrap() []error }](err)
+			_, joined := errors.AsType[interface {
+				error
+				Unwrap() []error
+			}](err)
 			return tailnetIssueFailure(ctx, attempt, err, failure.OutcomeUnknown() || joined)
 		}
 		return err
