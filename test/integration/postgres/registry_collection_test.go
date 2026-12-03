@@ -48,6 +48,22 @@ VALUES ($1,$2,$3,$4,gen_random_uuid(),$5,$6,ARRAY['linux/amd64'],now()-interval 
 	seed(insert, org.String(), project.String(), env.String(), app.String(), registry.String(), remove[:], nil)
 	seed(insert, org.String(), project.String(), env.String(), app.String(), registry.String(), protect[:], time.Now().Add(time.Hour))
 
+	t.Run("WorkerCannotDeleteLiveArtifacts", func(t *testing.T) {
+		conn := connect(t, ctx, dsns["worker"])
+		tx, err := conn.Begin(ctx)
+		require(t, err)
+		defer func() { _ = tx.Rollback(ctx) }()
+		_, err = tx.Exec(ctx, "SET LOCAL ROLE codename_worker")
+		require(t, err)
+		_, err = tx.Exec(ctx, "SELECT set_config('app.org_id',$1,true)", org.String())
+		require(t, err)
+		deleted, err := tx.Exec(ctx, "DELETE FROM codename.artifact_submissions WHERE org_id=$1", org.String())
+		require(t, err)
+		if deleted.RowsAffected() != 0 {
+			t.Fatalf("worker deleted %d artifacts outside a completed collection", deleted.RowsAffected())
+		}
+	})
+
 	worker, err := postgres.OpenWorker(ctx, dsns["worker"], installation, 4, time.Minute)
 	require(t, err)
 	defer worker.Close()
