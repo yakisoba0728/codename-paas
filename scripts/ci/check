@@ -73,16 +73,17 @@ regression() {
 }
 
 test_migrations() (
-    local goose adapter profile
-    python3 -I "$quality/executable-paths.py" . "$evidence"
+    local goose work adapter profile
     goose=$("$install_tool" goose)
-    adapter="$PWD/$evidence/postgres.test"
+    work=$(mktemp -d /tmp/cn-db-test.XXXXXXXX)
+    trap 'rm -rf -- "$work"' EXIT
+    python3 -I "$quality/executable-paths.py" "$work"
+    adapter="$work/postgres.test"
     profile="$PWD/$evidence/postgres-coverage.out"
-    trap 'rm -f -- "$adapter" "$evidence/goose"' EXIT
     go test -race -covermode=atomic -c -o "$adapter" ./internal/adapters/postgres
     chmod 0700 "$adapter"
-    install -m 0700 "$goose" "$evidence/goose"
-    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CN_TEST_GOOSE="$PWD/$evidence/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" \
+    install -m 0700 "$goose" "$work/goose"
+    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" \
         CN_TEST_PG_COVERPROFILE="$profile" \
         go test -tags integration -race -count=1 -v -run '^TestPostgresMigrations$' ./test/integration/postgres
     python3 -I "$quality/check-coverage.py" "$profile"
@@ -188,7 +189,7 @@ round_zero() {
     if [[ -n ${CI_BASE:-} ]]; then
         python3 -I "$quality/test-changes.py" "$CI_BASE"
     fi
-    for gate in ci-preflight vet lint build check-generated check-contracts check-sql-generated arch-lint test-regression test-migrations test-race boot-smoke test-docker test-k3s vuln sec; do
+    for gate in ci-preflight vet lint build check-generated check-contracts check-postgres-source check-sql-generated arch-lint test-regression test-migrations test-race boot-smoke test-docker test-k3s vuln sec; do
         run "$gate"
     done
     run sbom

@@ -43,7 +43,7 @@ BEGIN
     END LOOP;
     IF has_any_column_privilege('codename_signer','codename.secret_payloads','SELECT')
         OR has_any_column_privilege('codename_signer','codename.approvals','UPDATE')
-        OR has_table_privilege('codename_worker','codename.receipt_inbox','DELETE')
+        OR NOT has_table_privilege('codename_worker','codename.receipt_inbox','DELETE')
         OR NOT has_column_privilege('codename_worker','codename.receipt_inbox','processed_at','UPDATE')
         OR has_column_privilege('codename_worker','codename.receipt_inbox','frame','UPDATE')
         OR has_column_privilege('codename_worker','codename.api_tokens','ip_allowlist','SELECT')
@@ -228,11 +228,13 @@ BEGIN
     UPDATE codename.receipt_inbox SET processed_at=now() WHERE frame='\x01';
     GET DIAGNOSTICS frames = ROW_COUNT;
     IF frames <> 0 THEN RAISE EXCEPTION '수신함 처리 표시 재기록'; END IF;
+    DELETE FROM codename.receipt_inbox WHERE frame='\x01';
+    GET DIAGNOSTICS frames = ROW_COUNT;
+    IF frames <> 0 THEN RAISE EXCEPTION '최근 처리한 수신함 행 삭제'; END IF;
     RAISE NOTICE 'worker 수신함 읽기·처리 표시 성공';
 END
 $receipt$;
 SELECT qa4.expect_denied('worker 수신함 원문 수정', 'UPDATE codename.receipt_inbox SET frame=DEFAULT WHERE false');
-SELECT qa4.expect_denied('worker 수신함 삭제', 'DELETE FROM codename.receipt_inbox WHERE false');
 COMMIT;
 
 \connect - api_login
