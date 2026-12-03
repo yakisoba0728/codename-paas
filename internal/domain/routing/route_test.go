@@ -145,6 +145,7 @@ func testKubernetesTLS(t *testing.T, now time.Time) {
 			t.Fatalf("Kubernetes 동작=%+v, 오류=%v", action, err)
 		}
 	}
+	testGatewayCertificateNamespace(t, spec, auth, now)
 	verified := auth.backend.TLS
 	for _, tls := range []KubernetesTLS{
 		{}, {Host: spec.Host, Namespace: "other", Issuer: verified.Issuer, Secret: verified.Secret, ExpiresAt: verified.ExpiresAt},
@@ -155,5 +156,19 @@ func testKubernetesTLS(t *testing.T, now time.Time) {
 		if _, err := Authorize(t.Context(), auth, spec, now); !errors.Is(err, errcode.ROUTE002) {
 			t.Errorf("검증되지 않은 Kubernetes 인증서 수락: %v", err)
 		}
+	}
+}
+
+func testGatewayCertificateNamespace(t *testing.T, spec RouteSpec, auth authorityStub, now time.Time) {
+	t.Helper()
+	auth.backend.TLS.Namespace = "infrastructure"
+	auth.backend.GatewayNamespace = "infrastructure"
+	auth.backend.Capabilities.RoutingProfile = runtime.ProfileGateway
+	if _, err := Authorize(t.Context(), auth, spec, now); err != nil {
+		t.Fatalf("운영자 Gateway 인증서 거부: %v", err)
+	}
+	auth.backend.Capabilities.RoutingProfile = runtime.ProfileIngress
+	if _, err := Authorize(t.Context(), auth, spec, now); !errors.Is(err, errcode.ROUTE002) {
+		t.Fatalf("타 네임스페이스 Ingress 인증서 수락: %v", err)
 	}
 }

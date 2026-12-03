@@ -65,14 +65,15 @@ type HostClaim struct {
 // generation. It is resolved from authorized inventory, never from URLs in a request.
 type BackendBinding struct {
 	Scope
-	Resource     runtime.ResourceRef
-	Service      string
-	Port         string
-	Path         IngressPath
-	ServicePort  uint16
-	Endpoints    []runtime.ApprovedEndpoint
-	Capabilities runtime.CapabilitySet
-	TLS          KubernetesTLS
+	Resource         runtime.ResourceRef
+	Service          string
+	Port             string
+	Path             IngressPath
+	ServicePort      uint16
+	Endpoints        []runtime.ApprovedEndpoint
+	Capabilities     runtime.CapabilitySet
+	GatewayNamespace string
+	TLS              KubernetesTLS
 }
 
 type KubernetesTLS struct {
@@ -183,7 +184,7 @@ func certificateOwner(spec RouteSpec, backend BackendBinding, now time.Time) (Ce
 		}
 		action := kubernetesAction(spec, backend)
 		tls := backend.TLS
-		if !action.Valid() || !validLabel(spec.Namespace) || tls.Namespace != spec.Namespace ||
+		if !action.Valid() || !validLabel(spec.Namespace) || !backend.matchesTLSNamespace(spec.Namespace) ||
 			tls.Host != spec.Host || tls.Issuer == "" || tls.Secret == "" || !tls.ExpiresAt.After(now) {
 			return "", errcode.ROUTE002
 		}
@@ -192,6 +193,14 @@ func certificateOwner(spec RouteSpec, backend BackendBinding, now time.Time) (Ce
 		return "", runtime.ErrUnsupported
 	}
 	return "", runtime.ErrUnsupported
+}
+
+func (b BackendBinding) matchesTLSNamespace(applicationNamespace string) bool {
+	expected := applicationNamespace
+	if b.Capabilities.RoutingProfile == runtime.ProfileGateway && b.GatewayNamespace != "" {
+		expected = b.GatewayNamespace
+	}
+	return validLabel(expected) && b.TLS.Namespace == expected
 }
 
 func kubernetesAction(spec RouteSpec, backend BackendBinding) runtime.KubernetesRoute {
