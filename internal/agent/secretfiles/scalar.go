@@ -33,15 +33,15 @@ func ageIdentity(data []byte) []byte {
 		bits += 8
 		for bits >= 5 {
 			bits -= 5
-			groups = append(groups, byte(acc>>bits)&31)
+			groups = append(groups, byte((acc>>bits)&31))
 		}
 	}
 	if bits > 0 {
-		groups = append(groups, byte(acc<<(5-bits))&31)
+		groups = append(groups, byte((acc<<(5-bits))&31))
 	}
 	checksum := bech32Checksum(hrp, groups)
 	for i := range 6 {
-		groups = append(groups, byte(checksum>>(5*(5-i)))&31)
+		groups = append(groups, byte((checksum>>(5*(5-i)))&31))
 	}
 	encoded := make([]byte, 0, len(hrp)+1+len(groups))
 	for i := range len(hrp) {
