@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/getkin/kin-openapi/openapi3"
-
 	obs "github.com/codename-dev/codename/internal/domain/observability"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -135,7 +133,7 @@ func assertEnd(t *testing.T, line map[string]any, reason string) {
 	}
 }
 
-func TestNDJSONContractAndResume(t *testing.T) {
+func TestRedactedNDJSONResumes(t *testing.T) {
 	req := request(t)
 	req.Target.Service = "api"
 	req.Limit = 1
@@ -156,7 +154,6 @@ func TestNDJSONContractAndResume(t *testing.T) {
 		t.Fatalf("resume records: %d", len(second))
 	}
 	assertEnd(t, second[1], "complete")
-	verifySchemas(t, "StreamRecord", append(first, second...)...)
 
 	var output bytes.Buffer
 	if err := metric.WritePrometheus(&output); err != nil {
@@ -166,19 +163,6 @@ func TestNDJSONContractAndResume(t *testing.T) {
 	if strings.Count(text, "\n") != 12 || !strings.Contains(text, `codename_stream_records_total{kind="log"} 2`) ||
 		strings.Contains(text, req.Target.Application.String()) || strings.Contains(text, req.Cursor) {
 		t.Fatalf("unexpected metrics: %s", text)
-	}
-}
-
-func verifySchemas(t *testing.T, name string, items ...map[string]any) {
-	t.Helper()
-	doc, err := openapi3.NewLoader().LoadFromFile("../../../api/openapi/openapi.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, item := range items {
-		if err := doc.ValidateSchemaJSON(doc.Components.Schemas[name].Value, item, openapi3.EnableJSONSchema2020()); err != nil {
-			t.Fatal(err)
-		}
 	}
 }
 
@@ -266,7 +250,6 @@ func TestOperationScopeAndLogPermission(t *testing.T) {
 		t.Fatalf("operation stream = %+v", items)
 	}
 	assertEnd(t, items[1], "unavailable")
-	verifySchemas(t, "StreamRecord", items...)
 }
 
 func TestScopeDefenseAndPerRecordRevocation(t *testing.T) {

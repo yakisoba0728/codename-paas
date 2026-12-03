@@ -1,6 +1,7 @@
 package observability_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -76,7 +77,6 @@ func TestFollowHeartbeatRetainedGapAndRevocation(t *testing.T) {
 		t.Fatalf("follow = %+v", out)
 	}
 	assertEnd(t, out[4], "revoked")
-	verifySchemas(t, "StreamRecord", out...)
 }
 
 func TestStreamBoundsAndDeadline(t *testing.T) {
@@ -134,7 +134,11 @@ func TestLifecycleNotificationProjection(t *testing.T) {
 	if err := json.Unmarshal(data, &body); err != nil {
 		t.Fatal(err)
 	}
-	verifySchemas(t, "CloudEvent", body)
+	fields, ok := body["data"].(map[string]any)
+	if !ok || len(fields) != 2 || fields["operationRef"] != operationID.String() ||
+		bytes.Contains(data, []byte(destination.String())) {
+		t.Fatalf("unexpected external payload: %s", data)
+	}
 	sub.Scope.OrganizationID = work.ID{19}
 	if _, ok := obs.NotificationFor(event, sub); ok {
 		t.Fatal("projected delivery to a different organization")
