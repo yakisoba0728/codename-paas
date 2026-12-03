@@ -1,5 +1,4 @@
 # kind | name | install path or version/reference | version or index digest | platform digest
-toolchain|go|go1.27.4
 tool|golangci-lint|github.com/golangci/golangci-lint/v2/cmd/golangci-lint|v2.15.0
 tool|go-arch-lint|github.com/fe3dback/go-arch-lint|v1.19.3
 tool|staticcheck|honnef.co/go/tools/cmd/staticcheck|v0.8.2
@@ -43,3 +42,11 @@ artifact|cert-manager-helm|v1.21.3|sha256:e482675aec32862d323a9218293ff7de811923
 artifact|gateway-api|v1.7.0||sha256:4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1
 artifact|cert-manager|v1.21.3||sha256:c04a51295adda2b1a775146751f973e787190778c7f35180861d9678876e5c74
 artifact|gateway-api-host|v1.6.3||sha256:356c2b8e286a964dc20995435659ad1095386329974793af10bbfe3eff977fe5
+runner-download|docker-x86_64||061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962
+runner-download|docker-aarch64||a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e
+runner-download|helm-amd64|v4.3.2|d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+runner-download|helm-arm64|v4.3.2|df31cb61680ef728f82c770e5280dd565617bee6b039d37e85c677288be4bbb0
+tool-release|golangci-lint|v2.15.0|linux-amd64|https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz|9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea|golangci-lint-2.15.0-linux-amd64/golangci-lint
+tool-release|golangci-lint|v2.15.0|linux-arm64|https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-arm64.tar.gz|b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998|golangci-lint-2.15.0-linux-arm64/golangci-lint
+tool-release|staticcheck|v0.8.2|linux-amd64|https://github.com/dominikh/go-tools/releases/download/2026.2.2/staticcheck_linux_amd64.tar.gz|14c081e0f0d05b5a4d4c53fd3d357d4a5af9d20501465fefc9024ee828d3aa5c|staticcheck/staticcheck
+tool-release|staticcheck|v0.8.2|linux-arm64|https://github.com/dominikh/go-tools/releases/download/2026.2.2/staticcheck_linux_arm64.tar.gz|ccbdaaf81c37eb246a6063f811ee3b89e02ff042cb068cd1ca73a7377e2f7045|staticcheck/staticcheck

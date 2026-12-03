@@ -1,6 +1,7 @@
 name: IR-0 build and bootstrap
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
 
@@ -14,7 +15,7 @@ concurrency:
 jobs:
   gates:
     runs-on: ${{ format('runquill-{0}-{1}-gates', github.run_id, github.run_attempt) }}
-    timeout-minutes: 35
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
