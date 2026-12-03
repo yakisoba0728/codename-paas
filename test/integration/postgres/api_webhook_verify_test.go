@@ -42,7 +42,7 @@ func startWebhookVerifyPeer(t *testing.T, workerUID int, org, version work.ID, k
 	t.Cleanup(func() {
 		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		require(t, exec.CommandContext(stop, "docker", "stop", container).Run())
+		require(t, exec.CommandContext(stop, "docker", "stop", "--signal=SIGTERM", container).Run())
 	})
 	path := filepath.Join(directory, "github-verify.sock")
 	for {
@@ -68,7 +68,7 @@ func TestGitHubWebhookVerifyPeer(t *testing.T) {
 	}()
 	peer, err := strconv.ParseUint(value, 10, 32)
 	require(t, err)
-	ctx, cancel := signal.NotifyContext(t.Context(), syscall.SIGTERM)
+	ctx, cancel := signal.NotifyContext(t.Context(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 	webhooks := supply.Webhooks{Secret: func(_ context.Context, org, version ports.ID) (secretvalue.Value, error) {
 		if org.String() != os.Getenv("CN_R4D_VERIFY_ORG") || version.String() != os.Getenv("CN_R4D_VERIFY_VERSION") {
