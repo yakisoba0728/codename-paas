@@ -29,7 +29,7 @@ func (g *Gateway) openLogs(ctx context.Context, wire agentwire.AgentReceiver) er
 	s := stream{wire, transport}
 	message, err := receiveLogFrame(s)
 	hello, ok := message.(*agentwire.DataStreamHello)
-	if err != nil || !ok || len(hello.Grant) == 0 || hello.SessionId == "" || hello.Cursor == nil {
+	if err != nil || !ok || len(hello.Grant) == 0 || hello.SessionId == "" || hello.Cursor == nil || !g.logSessionActive(peer, hello.SessionId) {
 		return agentwire.Denied()
 	}
 	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
@@ -39,6 +39,9 @@ func (g *Gateway) openLogs(ctx context.Context, wire agentwire.AgentReceiver) er
 		return agentwire.Denied()
 	}
 	return relayLogs(ctx, s, func(ctx context.Context, message agentwire.Message) (*agentwire.LogAck, error) {
+		if !g.logSessionActive(peer, hello.SessionId) {
+			return nil, agentwire.Denied()
+		}
 		if err := g.check(ctx, peer); err != nil {
 			return nil, err
 		}
@@ -77,4 +80,20 @@ func relayLogs(ctx context.Context, s stream, commit LogCommit) error {
 			return err
 		}
 	}
+}
+
+func (g *Gateway) bindLogSession(conn *connection, session string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if conn != nil && conn.ctx.Err() == nil && g.active[conn.peer.Identity.AgentId] == conn {
+		conn.logSession = session
+	}
+}
+
+func (g *Gateway) logSessionActive(peer Peer, session string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	conn := g.active[peer.Identity.AgentId]
+	return conn != nil && conn.ctx.Err() == nil && conn.logSession == session &&
+		conn.peer.Fingerprint == peer.Fingerprint && sameIdentity(conn.peer.Identity, peer.Identity)
 }

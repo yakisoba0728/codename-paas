@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codename-dev/codename/internal/agent/spool"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/cp/gateway"
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
@@ -252,7 +253,9 @@ func (c *routeControl) sign(msg agentwire.Message) ([]byte, error) {
 	return ed25519.Sign(c.keys.work, body), nil
 }
 
-func (l *lab) startEdgeAgent(address, listener, storage, tunnelListener, tunnelStorage string, keys routePKI, issuer []byte) {
+const edgeLogEpoch = "00000000-0000-4000-8000-0000000000e6"
+
+func (l *lab) startEdgeAgent(address, listener, storage, tunnelListener, tunnelStorage string, keys routePKI, issuer []byte) string {
 	t := l.t
 	t.Helper()
 	dir := t.TempDir()
@@ -261,6 +264,8 @@ func (l *lab) startEdgeAgent(address, listener, storage, tunnelListener, tunnelS
 		t.Fatal("라우트 시험에서 빌드한 에이전트 바이너리가 필요합니다.")
 	}
 	runtime := writeRouteAgentConfig(t, dir, listener, storage, tunnelListener, tunnelStorage)
+	logDirectory := filepath.Join(dir, "logs")
+
 	registration := writeRouteAgentSession(t, dir, keys, issuer)
 	agent := l.container("route-agent", "", testkit.OCIImage, []string{"--gateway", "https://" + address}, func(r *testcontainers.ContainerRequest) {
 		r.Networks = nil
@@ -288,6 +293,7 @@ func (l *lab) startEdgeAgent(address, listener, storage, tunnelListener, tunnelS
 			t.Logf("에이전트 로그: %s", raw)
 		}
 	})
+	return logDirectory
 }
 
 func writeRouteAgentConfig(t *testing.T, dir, listener, storage, tunnelListener, tunnelStorage string) string {
@@ -317,6 +323,9 @@ func writeRouteAgentSession(t *testing.T, dir string, keys routePKI, issuer []by
 		"enrollmentGeneration": 1, "trustGeneration": 1, "agentVersion": "0.3.0", "nodeKeyId": nodeKey, "workKeyId": edgeKey,
 		"workPublicKey": hex.EncodeToString(keys.work.Public().(ed25519.PublicKey)), "gatewayCAFingerprint": hex.EncodeToString(fingerprint[:]),
 		"certificateFile": filepath.Join(dir, "node.pem"), "privateKeyFile": filepath.Join(dir, "key.pem"), "gatewayCAFile": filepath.Join(dir, "root.pem"),
+		"logSources": []map[string]any{{"epoch": edgeLogEpoch, "application": edgeApp, "service": edgeService, "kind": "runtime",
+			"directory": filepath.Join(dir, "logs"), "maxBytes": spool.MinBytes,
+			"localSocket": filepath.Join(dir, "logs", "input.sock")}},
 	})
 	check(t, err)
 	writeConfig(t, dir, "session.json", string(data))

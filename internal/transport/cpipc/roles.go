@@ -17,13 +17,21 @@ type StepSigner interface {
 }
 
 func StartSigner(ctx context.Context, endpoint Endpoint, sign func(context.Context, ports.ApprovedStepRef) (ports.SignedEnvelope, error)) (*Server, error) {
+	return StartSignerWithLogGrants(ctx, endpoint, sign, nil)
+}
+
+func StartSignerWithLogGrants(ctx context.Context, endpoint Endpoint, sign func(context.Context, ports.ApprovedStepRef) (ports.SignedEnvelope, error), logs LogGrantSigner) (*Server, error) {
 	if sign == nil {
 		return nil, ErrConfig
 	}
-	return serve(ctx, endpoint, map[string]handler{signStep: procedure(func(ctx context.Context, ref ports.ApprovedStepRef) ([]byte, error) {
+	handlers := map[string]handler{signStep: procedure(func(ctx context.Context, ref ports.ApprovedStepRef) ([]byte, error) {
 		envelope, err := sign(ctx, ref)
 		return ports.WirePayload(envelope).Bytes(), err
-	})})
+	})}
+	if logs != nil {
+		handlers[signLogGrant] = procedure(logs)
+	}
+	return serve(ctx, endpoint, handlers)
 }
 
 type SignerClient struct{ endpoint Endpoint }

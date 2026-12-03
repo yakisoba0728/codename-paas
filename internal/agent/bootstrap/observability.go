@@ -131,6 +131,17 @@ func (r LogReplay) ReplayGrant(ctx context.Context, grant *agentwire.DataStreamG
 	if grant == nil || grant.ApplicationId != scope.Application.String() || grant.OperationId != operation {
 		return agentwire.ErrFrame
 	}
+	epoch, err := work.ParseID(grant.Cursor.GetSpoolEpoch())
+	if err != nil {
+		return err
+	}
+	if err := r.Source.Ack(spool.Cursor{Epoch: epoch, NextOffset: grant.Cursor.NextOffset}); err != nil {
+		return err
+	}
 	r.Sign = sign
-	return r.Send(ctx, &agentwire.DataStreamHello{Grant: grant.Grant, SessionId: grant.SessionId, Cursor: grant.Cursor}, expires)
+	body, err := agentwire.Encode(grant)
+	if err != nil {
+		return err
+	}
+	return r.Send(ctx, &agentwire.DataStreamHello{Grant: body, SessionId: grant.SessionId, Cursor: grant.Cursor}, expires)
 }

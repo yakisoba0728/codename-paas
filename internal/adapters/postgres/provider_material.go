@@ -30,6 +30,7 @@ type ProviderMaterialBinding struct {
 	ExpiresAt  time.Time              `json:"expiresAt"`
 	attempt    uint32
 	fenced     bool
+	recovery   bool
 }
 
 type ProviderIntake struct {
@@ -168,6 +169,7 @@ func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedSte
 		}
 	}
 	if action == string(recovery.ReissueProvider) {
+		binding.recovery = true
 		job := recoveryProviderJob(install.Bytes, key.TrustGeneration, key.OrganizationID, binding.Account)
 		if err := checkRecoveryJob(ctx, tx.raw, job); err != nil {
 			return binding, errors.Join(errcode.SECRET001, err)
@@ -260,7 +262,20 @@ func (tx *tenantTx) recordMaterial(ctx context.Context, key ports.StepKey, b Pro
 	if err := tx.insertMaterial(ctx, org, secret, version, b.Version.Purpose, payload, fingerprint); err != nil {
 		return err
 	}
-	return tx.attachMaterial(ctx, key, b, org, version)
+	if b.recovery {
+		var locked ports.ID
+		err := tx.raw.QueryRow(ctx, `SELECT id FROM provider_accounts WHERE org_id=$1 AND id=$2 FOR UPDATE`, org, postgresID(b.Account)).Scan(&locked)
+		if err != nil {
+			return materialWriteResult(err)
+		}
+	}
+	if err := tx.attachMaterial(ctx, key, b, org, version); err != nil {
+		return err
+	}
+	if b.recovery {
+		return tx.activateRecoveredProvider(ctx, key, b)
+	}
+	return nil
 }
 
 const lockMaterialRefSQL = `
@@ -297,13 +312,13 @@ func (tx *tenantTx) attachMaterial(ctx context.Context, key ports.StepKey, b Pro
 	account, target := postgresID(b.Account), postgresID(b.Target)
 	generation := signedStepGeneration(uint64(b.Generation))
 	if b.Version.Purpose == "connector" {
-		result, err := tx.raw.Exec(ctx, attachConnectorSQL, org, target, account, generation, version, postgresID(b.Previous))
+		result, err := tx.raw.Exec(ctx, attachConnectorSQL, org, target, account, generation, version, postgresID(b.Previous), b.recovery)
 		if err != nil || result.RowsAffected() != 1 {
 			return materialWriteResult(err)
 		}
 		return nil
 	}
-	result, err := tx.raw.Exec(ctx, attachJoinSQL, org, target, account, postgresID(ports.ID(key.OperationID)), version, b.ExpiresAt, generation)
+	result, err := tx.raw.Exec(ctx, attachJoinSQL, org, target, account, postgresID(ports.ID(key.OperationID)), version, b.ExpiresAt, generation, b.recovery)
 	if err != nil || result.RowsAffected() != 1 {
 		return materialWriteResult(err)
 	}
@@ -313,15 +328,17 @@ func (tx *tenantTx) attachMaterial(ctx context.Context, key ports.StepKey, b Pro
 const attachConnectorSQL = `
 UPDATE tunnels SET connector_version_id = $5
 WHERE org_id = $1 AND id = $2 AND account_id = $3 AND generation = $4
-  AND connector_version_id IS NOT DISTINCT FROM $6::uuid AND phase IN ('Pending','Provisioning','Rotating')
-  AND EXISTS (SELECT FROM provider_accounts WHERE org_id = $1 AND id = $3 AND provider_type = 'cloudflare' AND active)`
+  AND connector_version_id IS NOT DISTINCT FROM $6::uuid
+  AND (phase IN ('Pending','Provisioning','Rotating') OR ($7 AND phase IN ('Connected','Disconnected')))
+  AND EXISTS (SELECT FROM provider_accounts WHERE org_id = $1 AND id = $3 AND provider_type = 'cloudflare' AND (active OR $7))`
 
 const attachJoinSQL = `
 INSERT INTO tailnet_join_material (org_id, id, server_id, account_id, operation_id, token_version_id, expires_at)
 SELECT $1, $5, $2, $3, $4, $5, $6
 FROM servers s JOIN provider_accounts a ON a.org_id = s.org_id
 WHERE s.org_id = $1 AND s.id = $2 AND s.generation = $7 AND s.network_provider = 'tailscale'
-  AND s.decommissioned_at IS NULL AND a.id = $3 AND a.provider_type = 'tailscale' AND a.active`
+  AND s.decommissioned_at IS NULL AND a.id = $3 AND a.provider_type = 'tailscale'
+  AND (a.active OR ($8 AND s.provider_account_id=a.id))`
 
 func materialWriteResult(err error) error {
 	if err == nil {
@@ -362,4 +379,22 @@ func (i ProviderIntake) FinalizeTunnel(ctx context.Context, organization ports.I
 		})
 		return databaseError("could not finalize deleted tunnel", err)
 	})
+}
+
+func (tx *tenantTx) activateRecoveredProvider(ctx context.Context, key ports.StepKey, binding ProviderMaterialBinding) error {
+	_, err := tx.raw.Exec(ctx, `UPDATE provider_accounts a SET active=true,scope_verified_at=clock_timestamp()
+		FROM recovery_targets target
+		WHERE a.org_id=$1 AND a.id=$2 AND (target.org_id,target.target_id)=(a.org_id,a.id)
+		AND target.installation_id=$3 AND target.target_kind='provider' AND target.excluded_at IS NULL
+		AND NOT EXISTS (SELECT FROM tunnels t WHERE t.org_id=a.org_id AND t.account_id=a.id
+			AND t.phase IN ('Connected','Disconnected','Rotating','Provisioning') AND NOT EXISTS (
+				SELECT FROM secret_versions v WHERE v.org_id=t.org_id AND v.id=t.connector_version_id
+				AND v.created_at>=target.marked_at AND v.revoked_at IS NULL))
+		AND NOT EXISTS (SELECT FROM servers s WHERE s.org_id=a.org_id AND s.provider_account_id=a.id
+			AND s.network_provider='tailscale' AND s.decommissioned_at IS NULL AND NOT EXISTS (
+				SELECT FROM tailnet_join_material m JOIN operations o ON (o.org_id,o.id)=(m.org_id,m.operation_id)
+				WHERE m.org_id=s.org_id AND m.server_id=s.id AND m.account_id=a.id AND o.trust_generation=$4
+				AND o.action='recovery-provider-reissue'))`, postgresID(key.OrganizationID), postgresID(binding.Account),
+		postgresID(tx.session.scope.Ref().InstallationID), key.TrustGeneration)
+	return databaseError("could not activate the fully revalidated provider", err)
 }

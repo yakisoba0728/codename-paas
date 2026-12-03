@@ -102,6 +102,14 @@ func (tx *tenantTx) Complete(ctx context.Context, fence ports.LeaseFence, receip
 }
 
 func (store *Store) lockOperation(ctx context.Context, q *sqlgen.Queries, key ports.StepKey) (sqlgen.LockStepOperationRow, error) {
+	state, err := store.loadStepOperation(ctx, q, key)
+	if err == nil && state.WritesLocked {
+		return state, ErrWritesLocked
+	}
+	return state, err
+}
+
+func (store *Store) loadStepOperation(ctx context.Context, q *sqlgen.Queries, key ports.StepKey) (sqlgen.LockStepOperationRow, error) {
 	var state sqlgen.LockStepOperationRow
 	if key.OrganizationID == (ports.ID{}) || key.OperationID == (ports.OperationID{}) ||
 		key.TrustGeneration == 0 || key.TrustGeneration > math.MaxInt64 || key.Step > math.MaxInt32 {
@@ -121,8 +129,6 @@ func (store *Store) lockOperation(ctx context.Context, q *sqlgen.Queries, key po
 		return state, databaseError("could not lock operation", err)
 	case state.TrustGeneration != int64(key.TrustGeneration):
 		return state, errcode.AGENT003
-	case state.WritesLocked:
-		return state, ErrWritesLocked
 	}
 	return state, nil
 }
@@ -154,6 +160,10 @@ func (store *Store) lockStepMode(ctx context.Context, q *sqlgen.Queries, key por
 	if err != nil {
 		return sqlgen.LockStepRow{}, false, err
 	}
+	return lockStepInOperation(ctx, q, key, state, receipt)
+}
+
+func lockStepInOperation(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, state sqlgen.LockStepOperationRow, receipt bool) (sqlgen.LockStepRow, bool, error) {
 	step, err := q.LockStep(ctx, stepParams(key))
 	cancelling := state.Phase == sqlgen.OperationPhaseCancelling && state.CancelRequestedAt.Valid && !state.FinishedAt.Valid
 	switch {
@@ -209,6 +219,13 @@ func (store *Store) acquireStep(ctx context.Context, q *sqlgen.Queries, key port
 	step, err := store.lockStep(ctx, q, key)
 	if err != nil {
 		return ports.LeaseFence{}, err
+	}
+	return store.acquireLockedStep(ctx, q, key, step)
+}
+
+func (store *Store) acquireLockedStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, step sqlgen.LockStepRow) (ports.LeaseFence, error) {
+	if key.HolderID == (ports.ID{}) {
+		return ports.LeaseFence{}, errcode.REQ006
 	}
 	if step.LeaseLive {
 		return ports.LeaseFence{}, ErrLeaseBusy
@@ -275,6 +292,10 @@ func (store *Store) completeLocalStep(ctx context.Context, q *sqlgen.Queries, fe
 	if err != nil {
 		return err
 	}
+	return finishLocalStep(ctx, q, fence, receipt, step, cancelling)
+}
+
+func finishLocalStep(ctx context.Context, q *sqlgen.Queries, fence ports.LeaseFence, receipt ports.StepReceipt, step sqlgen.LockStepRow, cancelling bool) error {
 	if step.AgentID.Valid || !sameLease(step, fence) || receipt.WorkDigest != fence.WorkDigest {
 		if cancelling {
 			return errcode.WORK003

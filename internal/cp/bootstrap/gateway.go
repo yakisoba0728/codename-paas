@@ -28,6 +28,7 @@ type GatewayConfig struct {
 	Compatibility agentwire.Compatibility
 	Actions       map[work.ActionKind]agentwire.ActionRequirement
 	EdgeSocket    *cpipc.Endpoint
+	LogSocket     *cpipc.Endpoint
 }
 
 type GatewayDependencies struct {
@@ -46,6 +47,20 @@ type Gateway struct {
 }
 
 func StartGateway(ctx context.Context, config GatewayConfig, deps GatewayDependencies) (*Gateway, error) {
+	if config.LogSocket != nil {
+		if deps.Logs != nil || deps.LogGrants != nil {
+			return nil, cpipc.ErrConfig
+		}
+		commit, err := cpipc.NewLogClient(*config.LogSocket)
+		if err != nil {
+			return nil, err
+		}
+		grantPull, err := cpipc.NewLogGrantPull(*config.LogSocket)
+		if err != nil {
+			return nil, err
+		}
+		deps.Logs, deps.LogGrants = GatewayLogHandlers(commit, grantPull)
+	}
 	if config.EdgeSocket == nil {
 		return startGateway(ctx, config, deps)
 	}

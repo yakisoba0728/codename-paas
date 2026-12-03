@@ -1,9 +1,9 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/subtle"
 	"math"
 	"time"
 
@@ -122,12 +122,17 @@ func validLogGrant(scope LogScope, request cpipc.LogRequest, now time.Time) bool
 		grant.ApplicationId != scope.Application.String() || scope.Application == (ports.ID{}) ||
 		grant.OperationId != optionalLogID(scope.Operation) || grant.StreamId == "" || grant.KeyId == "" ||
 		grant.IssuedAt.CheckValid() != nil || grant.ExpiresAt.CheckValid() != nil ||
-		subtle.ConstantTimeCompare(grant.Grant, request.Grant) != 1 {
+		!logGrantMatches(grant, request.Grant) {
 		return false
 	}
 	start, end := grant.IssuedAt.AsTime(), grant.ExpiresAt.AsTime()
 	return !start.After(now) && end.After(now) && end.Sub(start) <= time.Minute &&
 		agentwire.VerifyLogGrantSignature(grant, scope.GrantKey) == nil
+}
+
+func logGrantMatches(grant *agentwire.DataStreamGrant, supplied []byte) bool {
+	encoded, err := agentwire.Encode(grant)
+	return err == nil && bytes.Equal(encoded, supplied)
 }
 
 func verifiedLogPage(request cpipc.LogRequest, source LogScope, frame agentwire.Message) (ports.LogPage, error) {

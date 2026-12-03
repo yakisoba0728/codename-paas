@@ -77,3 +77,13 @@ func (r *StorageKeyring) WithProviderVersion(scope model.ScopeRef, ref ports.Sec
 	defer value.Destroy()
 	return safeSink(func() error { return use(value) })
 }
+
+// WithRecoveryProviderCredential opens only the current approved account credential.
+func (r *StorageKeyring) WithRecoveryProviderCredential(scope model.ScopeRef, ref ports.SecretVersionRef,
+	payload ports.StorageCiphertext, use func(secretvalue.Value) error) error {
+	if scope.ProjectID != (ports.ID{}) || scope.EnvironmentID != (ports.ID{}) ||
+		(ref.Purpose != "provider-cloudflare" && ref.Purpose != "provider-tailscale") {
+		return errcode.SECRET001
+	}
+	return r.WithProviderVersion(scope, ref, payload, use)
+}

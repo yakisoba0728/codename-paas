@@ -24,19 +24,21 @@ import (
 )
 
 type WorkerConfig struct {
-	DatabaseDSN      string
-	Installation     ports.ID
-	Principal        ports.SubjectID
-	LeaseTTL         time.Duration
-	ScanInterval     time.Duration
-	Signer           cpipc.Endpoint
-	ProviderMaterial *cpipc.Endpoint
-	GitHubIntake     cpipc.Endpoint
-	WebhookVerifier  *cpipc.Endpoint
-	LogIntake        *cpipc.Endpoint
-	EdgeRelay        *cpipc.Endpoint
-	RouteCompletion  *cpipc.Endpoint
-	TailnetClaim     *cpipc.Endpoint
+	DatabaseDSN       string
+	Installation      ports.ID
+	Principal         ports.SubjectID
+	LeaseTTL          time.Duration
+	ScanInterval      time.Duration
+	Signer            cpipc.Endpoint
+	ProviderMaterial  *cpipc.Endpoint
+	GitHubIntake      cpipc.Endpoint
+	WebhookVerifier   *cpipc.Endpoint
+	LogIntake         *cpipc.Endpoint
+	EdgeRelay         *cpipc.Endpoint
+	RouteCompletion   *cpipc.Endpoint
+	TailnetClaim      *cpipc.Endpoint
+	RecoveryProviders *RecoveryProviderRuntime
+	LogSources        []ports.LogSource
 }
 
 type WorkerDependencies struct {
@@ -48,6 +50,8 @@ type WorkerDependencies struct {
 	Tailnet                *TailnetWorkerDependencies
 	Verifier               operations.ReceiptVerifier
 	LogGrants              LogGrantResolver
+	LogSessions            EdgeReportSessions
+	LogSigner              cpipc.LogGrantSigner
 	Dispatch               func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
 	ResolveProvider        func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
 	GitHub                 *supply.Webhooks
@@ -123,19 +127,19 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	}
 	return runWithWebhookVerifier(ctx, config.WebhookVerifier, deps.GitHub, func(ctx context.Context) error {
 		return runWithTailnetClaims(ctx, config.TailnetClaim, tailnet, func(ctx context.Context) error {
-			return runWorkerServices(ctx, config, deps.LogGrants, store, loop.Run)
+			return runWorkerServices(ctx, config, deps, store, loop.Run)
 		})
 	})
 }
 
-func runWorkerServices(ctx context.Context, config WorkerConfig, grants LogGrantResolver, store *postgres.Store, run func(context.Context) error) error {
+func runWorkerServices(ctx context.Context, config WorkerConfig, deps WorkerDependencies, store *postgres.Store, run func(context.Context) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	inspection, err := configuredRegistryWorker(ctx, store, config.Installation, nil)
 	if err != nil {
 		return err
 	}
-	withLogs := func() error { return runWithLogIntake(ctx, config, grants, store, run) }
+	withLogs := func() error { return runWithLogIntake(ctx, config, deps, store, run) }
 	if inspection == nil {
 		return withLogs()
 	}
@@ -210,19 +214,30 @@ func configureEdgeRelay(endpoint cpipc.Endpoint, deps *WorkerDependencies) error
 	return nil
 }
 
-func runWithLogIntake(ctx context.Context, config WorkerConfig, grants LogGrantResolver, store *postgres.Store, run func(context.Context) error) error {
+func runWithLogIntake(ctx context.Context, config WorkerConfig, deps WorkerDependencies, store *postgres.Store, run func(context.Context) error) error {
 	if config.LogIntake == nil {
-		if grants != nil {
+		if deps.LogGrants != nil || len(config.LogSources) > 0 {
 			return cpipc.ErrConfig
 		}
 		return run(ctx)
 	}
-	if grants == nil {
-		return cpipc.ErrConfig
+	var commit cpipc.LogHandler
+	var pull cpipc.LogGrantPull
+	if len(config.LogSources) > 0 {
+		transfer, err := configureLogTransfer(config, deps, store)
+		if err != nil {
+			return err
+		}
+		commit, pull, err = WorkerLogHandlers(store, config.Installation, config.LogSources, transfer.sessions, transfer.sign)
+		if err != nil {
+			return err
+		}
+	} else if deps.LogGrants != nil {
+		commit = workerLogHandler(config.Installation, deps.LogGrants, store)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	server, err := cpipc.StartLogIntake(ctx, *config.LogIntake, workerLogHandler(config.Installation, grants, store))
+	server, err := cpipc.StartLogIntakeWithGrants(ctx, *config.LogIntake, commit, pull)
 	if err != nil {
 		return err
 	}
@@ -237,6 +252,9 @@ func runWithLogIntake(ctx context.Context, config WorkerConfig, grants LogGrantR
 }
 
 func providerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgres.Store, next ports.DispatchHandler) (ports.DispatchHandler, error) {
+	if config.RecoveryProviders != nil {
+		deps.ResolveProvider = config.RecoveryProviders.resolve(store, config, deps.ResolveProvider)
+	}
 	if deps.ResolveProvider == nil && (config.ProviderMaterial == nil || deps.Tunnels != nil || deps.Tailnet != nil || deps.ProviderAccounts != nil) {
 		return next, nil
 	}
@@ -250,7 +268,7 @@ func providerDispatch(config WorkerConfig, deps WorkerDependencies, store *postg
 	approval := func(ctx context.Context, step ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
 		return store.BeginProviderMaterialAttempt(ctx, config.Installation, step)
 	}
-	dispatch := providers.Dispatch{Holder: ports.ID(config.Principal), Leases: store, Acquire: store.AcquireProviderStep, HoldRetry: store.HoldProviderRetry, Next: next,
+	dispatch := providers.Dispatch{Holder: ports.ID(config.Principal), Leases: store, Acquire: store.AcquireProviderStep, Complete: store.CompleteProviderStep, HoldRetry: store.HoldProviderRetry, Next: next,
 		Resolve: func(ctx context.Context, notice ports.DispatchNotice) (providers.Effect, error) {
 			return deps.ResolveProvider(ctx, notice, intake, approval)
 		},
