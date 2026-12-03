@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -67,7 +68,7 @@ FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &leased, r2Agent)
 	})
 
 	api, intake, key := f.startR4REST(image)
-	app := api.declareApplication("r4-rest-first")
+	app := api.declareApplication("r4-rest-first", 0)
 	var assigned int
 	f.query("SELECT count(*) FROM assignments WHERE application_id=$1", &assigned, app.Metadata.Uid)
 	if assigned != 0 {
@@ -86,8 +87,61 @@ WHERE r.id=$1`, &specMatch, revision.String())
 		!strings.Contains(workloads[0].Image, image.String()) || workloads[0].State != container.StateRunning {
 		t.Fatalf("first REST deployment: assignments=%d specMatch=%t workloads=%v", assigned, specMatch, workloads)
 	}
+	api.assertUnsupportedShifts(image)
 	stop()
 	api.assertNoReachableSlot(intake, key, image)
+}
+
+func (a r4REST) assertUnsupportedShifts(image work.Digest) {
+	f := a.f
+	f.t.Helper()
+	app := a.declareApplication("r4-rest-routes", 0)
+	appID := work.ID(app.Metadata.Uid).String()
+	path := r4RESTEnv + "/applications/" + appID
+	digest := "sha256:" + image.String()
+	a.apply(a.plan(path+"/artifacts/plan", r2Config{
+		"baseGeneration": app.Metadata.Generation, "digest": digest, "registryRef": "00000000-0000-4000-8000-0000000000e1",
+	}))
+	request := r2Config{"baseGeneration": app.Metadata.Generation, "oci": r2Config{"digest": digest}}
+	f.sql("INSERT INTO servers (org_id,id,name,roles,network_provider) VALUES ($1,$2,'r4-edge','{edge}','byo')", r2Org, r4EdgeServer)
+	f.sql("UPDATE placement_groups SET edge_server_id=$1 WHERE name='group-a'", r4EdgeServer)
+	f.seedR4EdgeRoute(appID, r4EdgeRoute, r4EdgeHost)
+	a.plan(path+"/releases/plan", request)
+	reject := func(reason string) {
+		f.t.Helper()
+		var problem server.Problem
+		a.call(http.MethodPost, path+"/releases/plan", request, "", http.StatusUnprocessableEntity, &problem)
+		if problem.Code != "E-RUN-002" {
+			f.t.Fatalf("%s planning produced problem %s", reason, problem.Code)
+		}
+	}
+	const second = "00000000-0000-4000-8000-000000000085"
+	f.seedR4EdgeRoute(appID, second, "r4-second.example.test")
+	reject("multiple routes on one placement")
+	f.sql(`WITH reservation AS (DELETE FROM host_reservations WHERE route_id=$1)
+DELETE FROM routes WHERE id=$1`, second)
+	f.sql(`WITH credential AS (
+    INSERT INTO secret_refs(org_id,id,secret_key,delivery_mode) VALUES ($1,gen_random_uuid(),'R4_PROVIDER','file')
+    RETURNING org_id,id
+), version AS (
+    INSERT INTO secret_versions(org_id,secret_id,id,version_no,purpose)
+    SELECT org_id,id,gen_random_uuid(),1,'provider-cloudflare' FROM credential RETURNING org_id,id
+), account AS (
+    INSERT INTO provider_accounts(org_id,id,name,provider_type,provider_account_id,credential_version_id)
+    SELECT org_id,gen_random_uuid(),'r4-fixture','cloudflare','fixture',id FROM version RETURNING org_id,id
+), tunnel AS (
+    INSERT INTO tunnels(org_id,id,group_id,account_id,phase)
+    SELECT r.org_id,gen_random_uuid(),r.selected_group_id,a.id,'Pending'
+    FROM routes r JOIN account a USING (org_id) WHERE r.id=$2 RETURNING org_id,id,account_id
+)
+UPDATE routes r SET exposure_mode='tunnel', tunnel_id=t.id, account_id=t.account_id
+FROM tunnel t WHERE r.org_id=t.org_id AND r.id=$2`, r2Org, r4EdgeRoute)
+	reject("tunnel exposure")
+	var unchanged bool
+	f.query("SELECT route_generation=1 AND observed_generation=0 FROM routes WHERE id=$1", &unchanged, r4EdgeRoute)
+	if !unchanged {
+		f.t.Fatal("rejected plans changed the route")
+	}
 }
 
 func (f *r2Fixture) removeSeedR4Slot() {
@@ -107,7 +161,7 @@ func (a r4REST) assertNoReachableSlot(intake postgres.SupplyIntake, key ed25519.
 		f.query("SELECT docker_workload_lease_until<=statement_timestamp() FROM agent_progress_checkpoints WHERE agent_id=$1", &expired, r2Agent)
 		return expired
 	})
-	app := a.declareApplication("r4-rest-offline")
+	app := a.declareApplication("r4-rest-offline", 0)
 	op, _ := a.deploy(app, intake, key, image)
 	operation := work.ID(op.Metadata.Uid).String()
 	f.wait("deployment explicitly fails for lack of a live slot", func() bool {
@@ -133,7 +187,7 @@ type r4REST struct {
 	client          *http.Client
 }
 
-func (f *r2Fixture) startR4REST(image work.Digest) (r4REST, postgres.SupplyIntake, ed25519.PrivateKey) {
+func (f *r2Fixture) startR4REST(images ...work.Digest) (r4REST, postgres.SupplyIntake, ed25519.PrivateKey) {
 	f.t.Helper()
 	installation := r2ID(r2Installation)
 	store := must(postgres.Open(f.ctx, f.dsns["api"], postgres.API, 3))
@@ -166,7 +220,7 @@ func (f *r2Fixture) startR4REST(image work.Digest) (r4REST, postgres.SupplyIntak
 		GitHubIntake:    cpipc.Endpoint{Path: filepath.Join(directory, "supply.sock"), PeerUID: uint32(os.Geteuid()) + 1},
 		GitHubPrincipal: model.SubjectID(installation), SupplyIntake: &bootstrap.SupplyIntakeConfig{OCIVerifier: verifier},
 		InspectRegistry: func(_ context.Context, account postgres.ArtifactRegistry, digest work.Digest) ([]string, error) {
-			if account.Origin != "https://example.invalid" || digest != image {
+			if account.Origin != "https://example.invalid" || !slices.Contains(images, digest) {
 				f.t.Error("artifact inspection escaped the fixture registry or digest")
 			}
 			return []string{"linux/amd64"}, nil
@@ -200,7 +254,7 @@ func (f *r2Fixture) seedR4RESTSession(key []byte, installation work.ID) string {
 	return "cdn_session_" + base64.RawURLEncoding.EncodeToString(raw[:])
 }
 
-func (a r4REST) declareApplication(name string) server.Application {
+func (a r4REST) declareApplication(name string, minReady int) server.Application {
 	t := a.f.t
 	t.Helper()
 	spec := r2Config{
@@ -209,7 +263,7 @@ func (a r4REST) declareApplication(name string) server.Application {
 			"ports": []r2Config{{"name": "http", "port": 8080, "protocol": "http"}}}},
 		"placements": []r2Config{{"name": "primary", "service": "web", "replicas": 1,
 			"groupRef": "00000000-0000-4000-8000-0000000000e3",
-			"rollout":  r2Config{"minReadySeconds": 0, "drainTimeout": 5}}},
+			"rollout":  r2Config{"minReadySeconds": minReady, "drainTimeout": r4DrainSeconds}}},
 	}
 	body := r2Config{"documents": []r2Config{{"apiVersion": "codename.example/v1alpha1", "kind": "Application",
 		"metadata": r2Config{"name": name}, "spec": spec}}}

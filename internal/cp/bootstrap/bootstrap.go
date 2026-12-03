@@ -35,7 +35,7 @@ func RunWithOutput(ctx context.Context, args []string, stdout, output io.Writer)
 				return runSecretKeyCommand(parameters[0], parameters[1:], output)
 			}
 		case "install":
-			return runInstall(ctx, parameters, output)
+			return runInstall(ctx, parameters, stdout, output)
 		case "status":
 			if len(parameters) > 0 && parameters[0] == "--secret-keys" {
 				return runSecretKeyStatus(ctx, parameters, output)

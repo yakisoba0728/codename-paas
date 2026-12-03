@@ -23,6 +23,8 @@ type PlanPresentation struct {
 	Approval      ID
 	Operation     OperationID
 	Release       ID
+	// FreshMFA is whether applying the plan asks its author, when a person, to prove fresh MFA.
+	FreshMFA bool
 }
 
 type ReleaseApprovalRecord struct {

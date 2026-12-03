@@ -158,10 +158,25 @@ func syncCredentialDirectory(path string) error {
 }
 
 func stageDatabaseLogin(root *os.Root, role string, uid int, server *url.URL, login postgres.LoginReplacement) (string, error) {
+	address, err := databaseLoginURL(server, login)
+	if err != nil {
+		return "", err
+	}
+	if role == "backup" {
+		address.User = url.User(login.Login)
+		if err := writeDatabaseCredential(root, "backup.passfile", uid, databaseBackupPassfile(address, login)); err != nil {
+			return "", err
+		}
+	}
+	connection := address.String()
+	return connection, writeDatabaseCredential(root, role+".dsn", uid, connection)
+}
+
+func databaseLoginURL(server *url.URL, login postgres.LoginReplacement) (url.URL, error) {
 	address := *server
 	query, err := url.ParseQuery(address.RawQuery)
 	if err != nil {
-		return "", err
+		return url.URL{}, err
 	}
 	for key := range query {
 		switch key {
@@ -175,23 +190,19 @@ func stageDatabaseLogin(root *os.Root, role string, uid int, server *url.URL, lo
 	}
 	address.RawQuery = query.Encode()
 	address.User = url.UserPassword(login.Login, login.Password)
-	if role == "backup" {
-		address.User = url.User(login.Login)
-		host, port := address.Hostname(), address.Port()
-		if host == "" {
-			host = "*"
-		}
-		if port == "" {
-			port = "5432"
-		}
-		escape := strings.NewReplacer(`\`, `\\`, ":", `\:`)
-		pass := strings.Join([]string{escape.Replace(host), port, escape.Replace(address.Path[1:]), login.Login, login.Password}, ":")
-		if err := writeDatabaseCredential(root, "backup.passfile", uid, pass); err != nil {
-			return "", err
-		}
+	return address, nil
+}
+
+func databaseBackupPassfile(address url.URL, login postgres.LoginReplacement) string {
+	host, port := address.Hostname(), address.Port()
+	if host == "" {
+		host = "*"
 	}
-	connection := address.String()
-	return connection, writeDatabaseCredential(root, role+".dsn", uid, connection)
+	if port == "" {
+		port = "5432"
+	}
+	escape := strings.NewReplacer(`\`, `\\`, ":", `\:`)
+	return strings.Join([]string{escape.Replace(host), port, escape.Replace(address.Path[1:]), login.Login, login.Password}, ":")
 }
 
 func writeDatabaseCredential(root *os.Root, path string, uid int, value string) error {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/netip"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/identity"
@@ -189,17 +190,19 @@ func TestSessionMFABudgets(t *testing.T) {
 }
 
 func TestOwnerCanLogInFromUnthrottledSource(t *testing.T) {
-	f := newFixture(t)
-	f.finish(t, f.begin(t))
-	bad := secret(t, "invalid")
-	other := netip.MustParseAddr("192.0.2.1")
-	for range 8 {
-		_, err := f.svc.BeginLoginFrom(f.ctx, "owner", bad, other)
-		check(t, err, errcode.AUTH001)
-	}
-	owner := netip.MustParseAddr("192.0.2.2")
-	challenge := must(f.svc.BeginLoginFrom(f.ctx, "owner", f.password, owner))(t)
-	defer challenge.Token.Destroy()
-	session := must(f.svc.FinishLogin(f.ctx, challenge.Token, identity.TOTP, f.code(t)))(t)
-	session.Token.Destroy()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.finish(t, f.begin(t))
+		bad := secret(t, "invalid")
+		other := netip.MustParseAddr("192.0.2.1")
+		for range 8 {
+			_, err := f.svc.BeginLoginFrom(f.ctx, "owner", bad, other)
+			check(t, err, errcode.AUTH001)
+		}
+		owner := netip.MustParseAddr("192.0.2.2")
+		challenge := must(f.svc.BeginLoginFrom(f.ctx, "owner", f.password, owner))(t)
+		defer challenge.Token.Destroy()
+		session := must(f.svc.FinishLogin(f.ctx, challenge.Token, identity.TOTP, f.code(t)))(t)
+		session.Token.Destroy()
+	})
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/queue"
 	local "github.com/codename-dev/codename/internal/cp/local/upgrade"
 	"github.com/codename-dev/codename/internal/platform/update"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
 
@@ -75,6 +76,10 @@ func expandRelease(ctx context.Context) error {
 // migrations, runs queue.Migrate and then goose over the embedded SQL, and
 // checks that every migration is recorded once.
 func ExpandSchema(ctx context.Context, dsn, goose string) error {
+	return expandSchema(ctx, dsn, goose, work.ID{})
+}
+
+func expandSchema(ctx context.Context, dsn, goose string, installation work.ID) error {
 	gooseDSN, err := local.GooseDSN(dsn, string(postgres.Migrator))
 	if err != nil {
 		return err
@@ -93,6 +98,11 @@ func ExpandSchema(ctx context.Context, dsn, goose string) error {
 	}
 	if err := queue.Migrate(ctx, lock.Pool()); err != nil {
 		return err
+	}
+	if installation != (work.ID{}) {
+		if err := lock.InstallQueueAccess(ctx, installation); err != nil {
+			return err
+		}
 	}
 	if err := local.ApplyMigrations(ctx, goose, gooseDSN, migrations.Files); err != nil {
 		return err

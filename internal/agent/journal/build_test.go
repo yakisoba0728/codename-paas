@@ -22,6 +22,11 @@ func TestBuilderJournalRecoversInterruptedAttemptAndAcceptsRetry(t *testing.T) {
 	if !fresh {
 		t.Fatal("빌드 시도 수락 실패")
 	}
+	pending, fresh, err := j.Accept(ctx, build, "key")
+	check(t, err)
+	if fresh || pending.ReceiptPhase != workcodec.Accepted || pending.ReportProof.JournalCounter != 1 {
+		t.Fatalf("복구 전에 빌드 수락과 순번을 보존하지 않음: %v", pending)
+	}
 	check(t, j.Close())
 
 	j, err = Open(ctx, path, agentID)

@@ -90,19 +90,19 @@ func (b builderWork) Apply(ctx context.Context, envelope runtime.VerifiedEnvelop
 	}
 	resource := action.Resource()
 	if err := b.admit(ctx); err != nil {
-		return buildFailure(resource, err)
+		return buildFailure(resource, err), nil
 	}
 	if b.build == nil {
 		return runtime.Receipt{Resource: resource, Outcome: runtime.OutcomeRejected, Code: string(errcode.RUN001)}, nil
 	}
 	result, err := b.build(ctx, envelope)
 	if err != nil {
-		return buildFailure(resource, err)
+		return buildFailure(resource, err), nil
 	}
 	return result, nil
 }
 
-func buildFailure(resource work.ResourceRef, err error) (runtime.Receipt, error) {
+func buildFailure(resource work.ResourceRef, err error) runtime.Receipt {
 	result := runtime.Receipt{Resource: resource, Code: string(errcode.RUN002)}
 	switch {
 	case errors.Is(err, buildkit.ErrBuildInterrupted):
@@ -113,7 +113,7 @@ func buildFailure(resource work.ResourceRef, err error) (runtime.Receipt, error)
 		slog.Warn("build failed", "requirement", "F-BLD-007", "cause", err)
 		result.Outcome, result.Code = runtime.OutcomeObserved, string(errcode.RUN001)
 	default:
-		return runtime.Receipt{}, err
+		result.Outcome, result.Code = runtime.OutcomeObserved, string(errcode.PLATFORM001)
 	}
-	return result, nil
+	return result
 }

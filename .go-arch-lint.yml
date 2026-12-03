@@ -101,7 +101,9 @@ components:
   request-proof:
     in: internal/platform/requestproof
   migrations:
-    in: db/migrations
+    in:
+    - db
+    - db/migrations
   exec:
     in: internal/platform/execargv
   postgres:
@@ -627,6 +629,7 @@ deps:
     - yaml
   postgres:
     mayDependOn:
+    - migrations
     - domain-observability
     - domain-secrets
     - domain-supply

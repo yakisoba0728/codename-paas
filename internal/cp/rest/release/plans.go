@@ -8,7 +8,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
-	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -171,8 +170,7 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 }
 
 func planConditions(plan model.ChangePlan, display ports.PlanPresentation, human bool) []server.Condition {
-	rule, _ := policy.Lookup(plan.Action)
-	if human && rule.RequiresApproval && (plan.Phase == model.PlanReady || plan.Phase == model.PlanAwaitingApproval) {
+	if human && display.FreshMFA && (plan.Phase == model.PlanReady || plan.Phase == model.PlanAwaitingApproval) {
 		return []server.Condition{{
 			Type: "ApplyStepUpRequired", Status: "True", Reason: "ActionMFARequired", LastTransitionTime: display.CreatedAt,
 		}}

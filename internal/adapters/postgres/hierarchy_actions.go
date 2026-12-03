@@ -70,6 +70,12 @@ func hierarchySubject(action model.Action) string {
 	}
 }
 
+// hierarchyFreshMFA reports whether applying a hierarchy plan asks its author for fresh MFA beyond the action's
+// rule: creating an environment without protection does.
+func hierarchyFreshMFA(action model.Action, input hierarchyInput) bool {
+	return action == "planEnvironmentCreate" && input.Protected != nil && !*input.Protected
+}
+
 func (HierarchyActions) Evaluate(ctx context.Context, transaction ports.TenantTx, action model.Action,
 	resource ports.ScopedResource, raw json.RawMessage) (PlanEvaluation, error) {
 	tx, err := hierarchyTx(transaction, resource.Scope)
@@ -170,7 +176,7 @@ func reviewHierarchy(ctx context.Context, tx *tenantTx, action model.Action, inp
 			OrgID: tx.org(), ProjectID: postgresID(ref.ProjectID), Name: input.Name,
 		})
 		fingerprint.Generation = work.Generation(unsignedCounter(generation))
-		evaluation.RequireFreshMFA = input.Protected != nil && !*input.Protected
+		evaluation.RequireFreshMFA = hierarchyFreshMFA(action, input)
 		if ref.ProjectID != target || ref.EnvironmentID != (work.ID{}) {
 			return errcode.RES001
 		}

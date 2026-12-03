@@ -56,6 +56,10 @@ func projectEdgeReceipt(receipt *agentwire.Receipt, proof agentwire.WorkReceiptP
 	if err != nil {
 		return operations.VerifiedReceipt{}, errcode.AGENT003
 	}
+	code := receipt.Code
+	if outcome == runtime.OutcomeUnknown {
+		code = agentwire.ResultUnknownCode
+	}
 	return operations.VerifiedReceipt{
 		Fence: ports.LeaseFence{
 			Key: ports.StepKey{OrganizationID: org, OperationID: ports.OperationID(proof.OperationID),
@@ -63,8 +67,8 @@ func projectEdgeReceipt(receipt *agentwire.Receipt, proof agentwire.WorkReceiptP
 			Token: proof.LeaseFence, WorkDigest: proof.WorkDigest, Attempt: proof.Attempt,
 		},
 		Receipt: ports.StepReceipt{WorkDigest: proof.WorkDigest, Result: runtime.Receipt{
-			Outcome: outcome, Code: receipt.Code, Resource: work.ResourceRef{ID: resource,
-				Generation: work.Generation(receipt.ObservedGeneration), Fence: proof.ResourceFence},
+			Outcome: outcome, Code: code, Resource: work.ResourceRef{ID: resource,
+				Generation: proof.ResourceGeneration, Fence: proof.ResourceFence},
 		}},
 		Report: ports.VerifiedReport{Session: ref, Sequence: proof.Report.Sequence, Digest: digest},
 		Phase:  phase, TargetID: proof.TargetID, EnvelopeSequence: proof.Sequence,
@@ -93,7 +97,7 @@ func edgeReceiptPhase(r *agentwire.Receipt) (string, runtime.Outcome, error) {
 			return "Rejected", runtime.OutcomeRejected, nil
 		}
 	case agentwire.ResultUnknown:
-		if r.ObservedGeneration == 0 && (r.Code == string(errcode.WORK002) || r.Code == "result-unknown") {
+		if agentwire.ValidResultUnknown(r) {
 			return "ResultUnknown", runtime.OutcomeUnknown, nil
 		}
 	}

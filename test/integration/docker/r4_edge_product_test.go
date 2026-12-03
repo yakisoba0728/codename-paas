@@ -147,6 +147,10 @@ VALUES ($1,$2,$3,'{edge}',sha256($4),$4,2,1,now())`, r2Org, r4EdgeAgent, r4EdgeT
 	f.sql("UPDATE placement_groups SET edge_server_id=$1 WHERE name='group-a'", r4EdgeServer)
 	f.sql(`INSERT INTO placement_group_targets(org_id,group_id,target_id,runtime)
 SELECT org_id,id,$1,'docker' FROM placement_groups WHERE name='group-a'`, r4EdgeTarget)
+}
+
+func (f *r2Fixture) seedR4EdgeRoute(application, route, host string) {
+	f.t.Helper()
 	f.sql(`WITH reserved AS (
     INSERT INTO host_reservations(host, installation_id, org_id, route_id, reservation_kind, reservation_generation)
     VALUES ($1,$2,$3,$4,'route',1)
@@ -154,7 +158,7 @@ SELECT org_id,id,$1,'docker' FROM placement_groups WHERE name='group-a'`, r4Edge
 INSERT INTO routes(org_id,project_id,environment_id,application_id,service_id,id,host,port_name,
     exposure_mode,dns_mode,routing_mode,selected_group_id)
 SELECT org_id,project_id,environment_id,application_id,service_id,$4,$1,'http','edge','manual','single',group_id
-FROM placements WHERE application_id=$5`, r4EdgeHost, r2Installation, r2Org, r4EdgeRoute, r2App)
+FROM placements WHERE application_id=$5`, host, r2Installation, r2Org, route, application)
 }
 
 func (f *r2Fixture) approveR4Shift(operation string) {
@@ -189,5 +193,38 @@ WHERE r.operation_id=$1 AND r.step_no=2 AND r.phase='Completed' AND r.result_cod
 	}
 	if status, _, err := probe.LocalTLSRoute(f.ctx, edge.listener, r4EdgeHost, ""); err != nil || status != 200 {
 		f.t.Fatalf("the confirmed edge route did not serve the fixture: status=%d err=%v", status, err)
+	}
+}
+
+func (f *r2Fixture) assertR4UnknownShift(edge r4Edge, operation, placement, serving string) {
+	f.t.Helper()
+	f.waitWithin(80*time.Second, "an unconfirmed edge Shift is held", func() bool {
+		var state string
+		f.query("SELECT phase::text || ':' || coalesce(reason,'') FROM operations WHERE id=$1", &state, operation)
+		return state == "Held:result-unknown"
+	})
+	var signed, signature []byte
+	var observed uint64
+	var code string
+	check(f.t, f.admin.QueryRow(f.ctx, `
+SELECT report_signing_bytes,report_signature,observed_generation,result_code
+FROM codename.work_receipts WHERE operation_id=$1 AND step_no=2 AND phase='ResultUnknown'
+`, operation).Scan(&signed, &signature, &observed, &code))
+	receipt := must(agentwire.DecodeCommittedReceipt(signed, signature))
+	if !ed25519.Verify(edge.key, signed, signature) || !agentwire.ValidResultUnknown(receipt) ||
+		receipt.Code != agentwire.ResultUnknownCode || code != receipt.Code || observed != 0 {
+		f.t.Fatalf("incorrect result-unknown receipt: phase=%v signed=%s persisted=%s generation=%d",
+			receipt.ReceiptPhase, receipt.Code, code, observed)
+	}
+	var active string
+	f.query("SELECT active_revision_id::text FROM release_placement_states WHERE placement_id=$1", &active, placement)
+	f.query("SELECT observed_generation FROM routes WHERE id=$1", &observed, r4EdgeRoute)
+	var retired bool
+	f.query("SELECT EXISTS (SELECT FROM step_signing_intents WHERE operation_id=$1 AND authorized_action='RetireRevision')", &retired, operation)
+	if active != serving || observed != 5 || retired {
+		f.t.Fatalf("unconfirmed Shift altered serving state: revision=%s observed=%d retirement=%t", active, observed, retired)
+	}
+	if status, _, err := probe.LocalTLSRoute(f.ctx, edge.listener, r4EdgeHost, ""); err != nil || status != 200 {
+		f.t.Fatalf("the last confirmed route did not survive: status=%d err=%v", status, err)
 	}
 }
