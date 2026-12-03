@@ -169,7 +169,6 @@ SELECT DISTINCT ON (node.id) node.id,host(node.private_address)::text AS address
        (port.value->>'port')::int AS port
 FROM placements p
 JOIN assignments a ON (a.org_id,a.placement_id)=(p.org_id,p.id) AND a.retired_at IS NULL
-JOIN runtime_reservations reserve ON (reserve.org_id,reserve.id)=(a.org_id,a.reservation_id) AND reserve.released_at IS NULL
 JOIN servers node ON (node.org_id,node.id)=(a.org_id,a.server_id)
 JOIN services s ON (s.org_id,s.id)=(p.org_id,p.service_id)
 JOIN LATERAL jsonb_array_elements(s.spec->'ports') AS port(value)

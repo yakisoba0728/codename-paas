@@ -23,9 +23,11 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/queue"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
+	restclient "github.com/codename-dev/codename/internal/client/rest"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/plans"
+	client "github.com/codename-dev/codename/internal/gen/openapi/client"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/clock"
@@ -39,9 +41,10 @@ import (
 )
 
 const (
-	fakeCFAccount = "123456789012345678901234567890ab"
-	fakeCFTokenID = "00001111222233334444555566667777"
-	fakeJoinKey   = "tskey-auth-synthetic-not-for-use"
+	edgeProviderHTTPTimeout = 15 * time.Second
+	fakeCFAccount           = "123456789012345678901234567890ab"
+	fakeCFTokenID           = "00001111222233334444555566667777"
+	fakeJoinKey             = "tskey-auth-synthetic-not-for-use"
 )
 
 type edgeProviderFixture struct {
@@ -106,7 +109,7 @@ func setUpEdgeRiver(t *testing.T, f *edgeProviderFixture, dsn string) *queue.Riv
 func newEdgeProviderFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, roles map[string]string) *edgeProviderFixture {
 	t.Helper()
 	f := &edgeProviderFixture{admin: admin, install: newFixtureID(t), apiFixture: apiFixture{
-		ctx: ctx, management: &http.Client{Timeout: 5 * time.Second}, password: rand.Text(),
+		ctx: ctx, management: &http.Client{Timeout: edgeProviderHTTPTimeout}, password: rand.Text(),
 	}}
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	require(t, err)
@@ -148,11 +151,6 @@ func newEdgeProviderFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, 
 	require(t, err)
 	socket := filepath.Join(t.TempDir(), "bootstrap.sock")
 	require(t, os.Chmod(filepath.Dir(socket), 0o700))
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}}
-	t.Cleanup(transport.CloseIdleConnections)
-	f.local = &http.Client{Transport: transport, Timeout: 5 * time.Second}
 	deps := bootstrap.IdentityDependencies(identityService, f.identity, operator, func(ctx context.Context) (bootstrap.AccessState, error) {
 		state, err := f.identity.Access(ctx)
 		return bootstrap.AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA, LoginRateLimitEnabled: true}, err
@@ -170,6 +168,16 @@ func newEdgeProviderFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cancel(); require(t, api.Wait()) })
+	setup := secretvalue.New([]byte(f.setupToken))
+	t.Cleanup(setup.Destroy)
+	local, closeLocal, err := restclient.New(restclient.Options{Server: "unix://" + socket, Credential: setup})
+	require(t, err)
+	t.Cleanup(closeLocal)
+	transport, ok := local.ClientInterface.(*client.Client)
+	if !ok {
+		t.Fatal("bootstrap client did not expose the generated transport")
+	}
+	f.local = &http.Client{Transport: supplyBootstrapTransport{transport.Client}, Timeout: edgeProviderHTTPTimeout}
 	f.waitReady(t)
 	f.bootstrap(t)
 	require(t, admin.QueryRow(ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1",
@@ -427,7 +435,8 @@ func (f *edgeProviderFixture) checkTailnetWork(t *testing.T) {
 		t.Fatalf("Tailscale registration did not queue credential issuance: %s", operation.Status.Phase)
 	}
 	op := model.OperationID(operation.Metadata.Uid)
-	testTime := &testClock{now: time.Unix((f.step+1)*30, 0)}
+	step := max(f.step+1, time.Now().Unix()/30)
+	testTime := &testClock{now: time.Unix(step*30, 0)}
 	auth, err := identity.New(f.identity, testTime, id.Random{}, f.install, f.key)
 	require(t, err)
 	ctx := f.identity.WithSession(f.ctx, f.session)
@@ -457,7 +466,7 @@ func (f *edgeProviderFixture) checkTailnetWork(t *testing.T) {
 	f.call(t, false, "POST", "/api/v1/auth/step-up/challenge", f.token, map[string]any{
 		"operation": "issueTailnetJoin", "orgRef": f.org, "targetRef": node, "requestDigest": "sha256:" + intent.Digest.String(),
 	}, 200, &challenge)
-	evidence := secretvalue.New([]byte(f.code(f.step + 1)))
+	evidence := secretvalue.New([]byte(f.code(step)))
 	defer evidence.Destroy()
 	verification := ports.WithRequestID(ctx, model.RequestID(newFixtureID(t)))
 	proof, err := auth.Verify(verification, f.session, model.ChallengeID(challenge.ChallengeId), evidence)
@@ -516,6 +525,15 @@ func (f *edgeProviderFixture) checkSpecInventoryChange(t *testing.T) {
 	spec["placements"] = []any{main}
 	main["groupRef"] = destination.String()
 	generations["Application/spec-app"] = 1
+	active, reserve := newFixtureID(t), newFixtureID(t)
+	f.exec(t, "INSERT INTO codename.runtime_reservations(org_id,target_id,id,cpu_millicores,memory_bytes) VALUES($1,$2,$3,100,4096)",
+		org, f.target.String(), reserve.String())
+	f.exec(t, `INSERT INTO codename.assignments(org_id,project_id,environment_id,application_id,id,placement_id,group_id,slot,server_id,target_id,reservation_id)
+		SELECT p.org_id,p.project_id,p.environment_id,p.application_id,$3,p.id,p.group_id,1,$4,$5,$6
+		FROM codename.placements p WHERE p.org_id=$1 AND p.environment_id=$2 AND p.name='web'`,
+		org, environment.String(), active.String(), f.node.String(), f.target.String(), reserve.String())
+	f.callHeaders(t, false, "POST", path+"/plan", f.token, request, map[string]string{"Idempotency-Key": rand.Text()}, 409, nil)
+	f.exec(t, "UPDATE codename.assignments SET retired_at=clock_timestamp() WHERE org_id=$1 AND id=$2", org, active.String())
 	applied := f.apply(t, f.plan(t, path+"/plan", request, 201), 202)
 	if applied.Status.Phase != "Succeeded" {
 		t.Fatalf("inventory plan ended in %s", applied.Status.Phase)

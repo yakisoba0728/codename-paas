@@ -72,7 +72,7 @@ func (s EdgeConfiguration) manualRouteExecution(ctx context.Context, db *tenantT
 		}
 		binding.Host, binding.Group = input.Spec.Host, input.Spec.Routing.GroupRefs[0]
 		backends, err := routeExecutionBackends(ctx, db, input, state)
-		if err != nil {
+		if err != nil || len(backends) == 0 {
 			return nil, err
 		}
 		binding.Backends = backends
@@ -94,7 +94,7 @@ func routeExecutionBackends(ctx context.Context, db *tenantTx, input routeChange
 	if err != nil {
 		return nil, databaseError("could not read approved private route backends", err)
 	}
-	if len(rows) == 0 || len(rows) > 32 {
+	if len(rows) > 32 {
 		return nil, errcode.ROUTE002
 	}
 	backends := make([]ports.RouteWorkBackend, 0, len(rows))

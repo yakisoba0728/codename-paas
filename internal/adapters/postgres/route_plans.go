@@ -231,6 +231,9 @@ func routeChallengeInTx(ctx context.Context, db *tenantTx, host string, issue bo
 	newRow, err := db.queries.RotateRoutePlanChallenge(ctx, sqlgen.RotateRoutePlanChallengeParams{
 		OrgID: db.org(), Host: host, Token: rand.Text(),
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return routeChallengeInTx(ctx, db, host, false)
+	}
 	return ports.PendingTXT{Value: newRow.Token, ExpiresAt: newRow.ExpiresAt.Time}, databaseError("could not issue pending route proof", err)
 }
 
@@ -257,6 +260,13 @@ func (s EdgeConfiguration) applyRouteSet(ctx context.Context, tx ports.TenantTx,
 	state, err := reviewRouteSet(ctx, db, target, input, false)
 	if err != nil {
 		return err
+	}
+	execution, err := s.manualRouteExecution(ctx, db, "planRouteSet", target, input, state)
+	if err != nil {
+		return err
+	}
+	if !validRouteExecution(meta.Input, execution) {
+		return errcode.PLAN003
 	}
 	if state.subject.Generation == 0 {
 		return s.createApprovedRoute(ctx, db, target, input, state)

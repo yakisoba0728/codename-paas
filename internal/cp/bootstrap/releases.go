@@ -24,6 +24,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 	"github.com/codename-dev/codename/internal/transport/egress"
 )
@@ -56,7 +57,7 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 		if err != nil {
 			return nil, err
 		}
-		observe := routing.ObserveTXT(egress.AuthoritativeTXT{Recursive: resolver}, resolver)
+		observe := routing.ObserveTXT(routing.TXTLookup(egress.AuthoritativeTXT{Recursive: resolver}), routing.TXTLookup(resolver))
 		releases.RouteTXT = func(ctx context.Context, claim ports.HostClaim, token ports.PendingTXT, now time.Time) error {
 			return routing.VerifyPendingHost(ctx, claim, token, observe, now)
 		}
@@ -64,7 +65,7 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	hierarchy := postgres.HierarchyActions{}
 	fleet := postgres.FleetPlans{}
 	registry := &releasePlanRegistry{deployment: deployments, fleet: fleet, HierarchyActions: hierarchy,
-		edge: postgres.EdgeConfiguration{RouteTXT: releases.RouteTXT, RouteWork: encodeRouteWork}}
+		edge: postgres.EdgeConfiguration{RouteTXT: releases.RouteTXT, RouteWork: agentwire.EncodeRouteWork}}
 	backing := postgres.NewPlanStore(releases.Identity, supplyEvaluator(registry.evaluate))
 	registry.backup.Plans = backing
 	registry.edge.Plans = backing
@@ -83,7 +84,7 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	if err != nil {
 		return nil, err
 	}
-	deps.Fleet = &rest.Fleet{Reader: releases.Store, Subjects: releases.Store, Placement: releases.Store, Enrollment: releases.Identity, Authorizer: policy.New(backing), Generation: releases.Store.FleetPolicyGeneration,
+	deps.Fleet = &rest.Fleet{Reader: releases.Store, Subjects: releases.Store, Placement: releases.Store, Enrollment: releases.Identity, Authorizer: policy.New(policy.Source(backing)), Generation: releases.Store.FleetPolicyGeneration,
 		Installation: releases.Installation, CursorKey: releases.CursorKey, Now: now.Now}
 	ops := &release.PlanOperations{Service: planner, Reader: release.PlanReader(releases.Store), Installation: releases.Installation}
 	deps.PlanOperations = ops

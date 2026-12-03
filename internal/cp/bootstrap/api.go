@@ -57,7 +57,7 @@ type OperationView = rest.OperationView
 
 func IdentityDependencies(service *identity.Service, backend *postgres.IdentityStore, operator model.InstallAction,
 	readAccess func(context.Context) (AccessState, error)) APIDependencies {
-	return rest.IdentityDependencies(service, backend, operator, readAccess)
+	return rest.IdentityDependencies(service, rest.IdentityBackend(backend), operator, readAccess)
 }
 
 type API struct {

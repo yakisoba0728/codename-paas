@@ -1,4 +1,4 @@
-package bootstrap
+package agentwire
 
 import (
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
@@ -7,7 +7,7 @@ import (
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
-func encodeRouteWork(input ports.RouteWorkInput) ([]byte, error) {
+func EncodeRouteWork(input ports.RouteWorkInput) ([]byte, error) {
 	profile := map[string]agentv1.RouteProfile{
 		"edge": agentv1.RouteProfile_ROUTE_PROFILE_EDGE, "tunnel": agentv1.RouteProfile_ROUTE_PROFILE_TUNNEL,
 	}[input.Profile]
