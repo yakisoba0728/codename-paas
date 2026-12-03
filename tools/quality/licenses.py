@@ -35,6 +35,11 @@ REVIEWED_FILES = {
         "k8s.io/kube-openapi", "v0.0.0-20260721132016-d427ff9ee9ad", "pkg/validation/spec/license_test.go",
         "sha256:99b8cc6bf35926b4cdf033e003e52957baac91c9fd45358d816f6b8b977e1ccb",
     ): "Apache-2.0",
+    # PostgreSQL NoticeResponse protocol message, not a license notice.
+    (
+        "github.com/jackc/pgx/v5", "v5.13.0", "pgproto3/notice_response.go",
+        "sha256:4b9071daf5f9975eb936c370200709bb7433862c5d4a32d21db65620133f4a8e",
+    ): "MIT",
     # CNCF CLA section 7 contributor notice for the Apache-2.0 module.
     (
         "sigs.k8s.io/randfill", "v1.0.0", "NOTICE",
@@ -42,6 +47,22 @@ REVIEWED_FILES = {
     ): "Apache-2.0",
 }
 
+
+# D-009 and D-045 allow MPL-2.0 only for unmodified River files; the go.sum hash proves the module is the pinned original.
+UNMODIFIED_MPL = {
+    ("github.com/riverqueue/river", "v0.51.2"): "h1:lCFmF8zlKftfjDEW6zCtcRamXmCgOFk6XjeJ82gAEh8=",
+    ("github.com/riverqueue/river/riverdriver", "v0.51.2"): "h1:hIDg+sRD7h3Xcjy2ozlbDBnjsyLVDbLnB2cWgTR1SoU=",
+    ("github.com/riverqueue/river/riverdriver/riverpgxv5", "v0.51.2"): "h1:vLucKpDFLu/w6m8/jQl4NV4bxu1U8iiM835pfPooJ+U=",
+    ("github.com/riverqueue/river/rivershared", "v0.51.2"): "h1:d4MU7Az6iMQb9ADhgi9GEoO1ThB7Ou1Oe2EtvRaRIoA=",
+    ("github.com/riverqueue/river/rivertype", "v0.51.2"): "h1:2GIvVH6cRJcXtIlba8bHmZDvlcydtND0PZQBHCRyEsw=",
+}
+
+
+def allowed_for(item):
+    digest = UNMODIFIED_MPL.get((item["name"], item.get("version")))
+    if item["type"] == "go-module" and digest and item.get("metadata", {}).get("h1Digest") == digest:
+        return ALLOWED | {"MPL-2.0"}
+    return ALLOWED
 
 def reviewed_file(item, entry):
     spdx = entry.get("spdxExpression")
@@ -102,7 +123,7 @@ def check(path):
             token for expression in licenses for token in re.findall(r"[\w.+-]+", expression)
             if token not in {"AND", "OR"}
         }
-        if identifiers and identifiers <= ALLOWED:
+        if identifiers and identifiers <= allowed_for(item):
             continue
         print(f"{path.name}: {name}@{item['version']} 라이선스 확인 필요 ({', '.join(licenses) or '미확인'})", file=sys.stderr)
         failed = True

@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from licenses import MODULE, REVIEWED_FILES, check
+from licenses import MODULE, REVIEWED_FILES, UNMODIFIED_MPL, check
 
 
 class LicenseTests(unittest.TestCase):
@@ -61,3 +61,22 @@ class LicenseTests(unittest.TestCase):
         self.assertFalse(run(name, "LICENSE.docs"))
         self.assertTrue(run(name, "doc/LICENSE"))
         self.assertTrue(run("example.com/other", "LICENSE.docs"))
+
+    def test_mpl_requires_pinned_unmodified_module(self):
+        def run(name, version, digest):
+            item = {
+                "type": "go-module", "name": name, "version": version, "metadata": {"h1Digest": digest},
+                "licenses": [{"urls": [], "value": "MPL-2.0", "spdxExpression": "MPL-2.0"}],
+            }
+            with TemporaryDirectory() as directory:
+                file = Path(directory) / "sbom.json"
+                file.write_text(json.dumps({"artifacts": [{"name": MODULE, "type": "go-module"}, item]}))
+                with redirect_stderr(io.StringIO()):
+                    return check(file)
+
+        for (name, version), digest in UNMODIFIED_MPL.items():
+            with self.subTest(module=name):
+                self.assertFalse(run(name, version, digest))
+                self.assertTrue(run(name, version, "h1:" + "A" * 43 + "="))
+                self.assertTrue(run(name, "v0.52.0", digest))
+        self.assertTrue(run("example.com/other", "v1.0.0", "h1:x"))
