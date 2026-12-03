@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"encoding/pem"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	kubeexec "github.com/codename-dev/codename/internal/adapters/kubernetes"
@@ -18,6 +20,32 @@ import (
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	kubeplan "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
 )
+
+func TestRunConfiguredRuntime(t *testing.T) {
+	const registration = `"installationId":"01000000-0000-0000-0000-000000000000",` +
+		`"targetId":"02000000-0000-0000-0000-000000000000","agentId":"03000000-0000-0000-0000-000000000000"`
+	for _, test := range []struct {
+		name string
+		raw  string
+		want int
+		log  string
+	}{
+		{"absent backend", `{"role":"workload","runtime":"docker",` + registration + `}`, 2, string(errcode.RUN001)},
+		{"null registration", `null`, 2, string(errcode.AGENT001)},
+		{"swarm starts without backend", `{"role":"cluster-connector","runtime":"swarm",` + registration + `}`, 0, "bootstrap started"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv(runtimeConfigEnv, test.raw)
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			var output bytes.Buffer
+			code := Run(ctx, []string{"--gateway", "https://gateway.example"}, &output)
+			if code != test.want || !strings.Contains(output.String(), test.log) {
+				t.Fatalf("agent startup = %d, %q; want %d and %q", code, output.String(), test.want, test.log)
+			}
+		})
+	}
+}
 
 func TestOpenRuntimeUnavailable(t *testing.T) {
 	config := registeredRuntime(work.RoleWorkload, work.RuntimeDocker)

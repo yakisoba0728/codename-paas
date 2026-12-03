@@ -27,6 +27,13 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 		return 2
 	}
 
+	runtime, err := openConfiguredRuntime(ctx)
+	if err != nil {
+		_, _ = fmt.Fprintln(output, err)
+		return 2
+	}
+	defer func() { _ = runtime.Close() }()
+
 	log.WaitForShutdown(ctx, output, "agent")
 	return 0
 }
