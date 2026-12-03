@@ -11,42 +11,32 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const admitGitHubHead = `-- name: AdmitGitHubHead :execrows
-INSERT INTO trigger_observations (org_id, id, source_id, delivery_id, source_ref, observed_sha, observed_at)
-SELECT s.org_id, $1::uuid, s.id, $2::uuid,
-    $3::text, $4::text, clock_timestamp()
-FROM source_connections s JOIN organizations o ON o.id = s.org_id
-WHERE s.org_id = $5 AND s.id = $6
-    AND o.installation_id = $7
-    AND (CASE WHEN left(s.approved_branch, 11) = 'refs/heads/' THEN s.approved_branch
-        ELSE 'refs/heads/' || s.approved_branch END) = $3
-ON CONFLICT DO NOTHING
+const admitGitHubHead = `-- name: AdmitGitHubHead :exec
+INSERT INTO trigger_observations (org_id, id, source_id, delivery_id, source_ref, observed_sha, observed_at, transition_no)
+VALUES ($1, $2, $3, $6::uuid, $4, $5, clock_timestamp(), $7::bigint)
 `
 
 type AdmitGitHubHeadParams struct {
-	ObservationID  pgtype.UUID
-	DeliveryID     pgtype.UUID
-	SourceRef      string
-	ObservedSha    string
-	OrgID          pgtype.UUID
-	SourceID       pgtype.UUID
-	InstallationID pgtype.UUID
+	OrgID        pgtype.UUID
+	ID           pgtype.UUID
+	SourceID     pgtype.UUID
+	SourceRef    string
+	ObservedSha  string
+	DeliveryID   pgtype.UUID
+	TransitionNo int64
 }
 
-func (q *Queries) AdmitGitHubHead(ctx context.Context, arg AdmitGitHubHeadParams) (int64, error) {
-	result, err := q.db.Exec(ctx, admitGitHubHead,
-		arg.ObservationID,
-		arg.DeliveryID,
+func (q *Queries) AdmitGitHubHead(ctx context.Context, arg AdmitGitHubHeadParams) error {
+	_, err := q.db.Exec(ctx, admitGitHubHead,
+		arg.OrgID,
+		arg.ID,
+		arg.SourceID,
 		arg.SourceRef,
 		arg.ObservedSha,
-		arg.OrgID,
-		arg.SourceID,
-		arg.InstallationID,
+		arg.DeliveryID,
+		arg.TransitionNo,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	return err
 }
 
 const confirmWebhookOrganization = `-- name: ConfirmWebhookOrganization :one
@@ -259,6 +249,30 @@ func (q *Queries) LockGitHubDelivery(ctx context.Context, orgID pgtype.UUID) (Lo
 	return i, err
 }
 
+const lockGitHubHead = `-- name: LockGitHubHead :one
+SELECT head_sha, transition_no::bigint, lookup_started_at
+FROM trigger_heads WHERE org_id = $1 AND source_id = $2 AND source_ref = $3 FOR UPDATE
+`
+
+type LockGitHubHeadParams struct {
+	OrgID     pgtype.UUID
+	SourceID  pgtype.UUID
+	SourceRef string
+}
+
+type LockGitHubHeadRow struct {
+	HeadSha         string
+	TransitionNo    int64
+	LookupStartedAt pgtype.Timestamptz
+}
+
+func (q *Queries) LockGitHubHead(ctx context.Context, arg LockGitHubHeadParams) (LockGitHubHeadRow, error) {
+	row := q.db.QueryRow(ctx, lockGitHubHead, arg.OrgID, arg.SourceID, arg.SourceRef)
+	var i LockGitHubHeadRow
+	err := row.Scan(&i.HeadSha, &i.TransitionNo, &i.LookupStartedAt)
+	return i, err
+}
+
 const lockGitHubSource = `-- name: LockGitHubSource :exec
 SELECT pg_advisory_xact_lock(hashtextextended('codename/github/' || $1::text, 0))
 `
@@ -335,6 +349,47 @@ func (q *Queries) ReadTriggeredApps(ctx context.Context, arg ReadTriggeredAppsPa
 		return nil, err
 	}
 	return items, nil
+}
+
+const saveGitHubHead = `-- name: SaveGitHubHead :execrows
+INSERT INTO trigger_heads (org_id, source_id, source_ref, head_sha, transition_no, lookup_started_at)
+SELECT s.org_id, s.id, $1::text, $2::text,
+    $3::bigint, $4::timestamptz
+FROM source_connections s JOIN organizations o ON o.id = s.org_id
+WHERE s.org_id = $5 AND s.id = $6
+    AND o.installation_id = $7
+    AND (CASE WHEN left(s.approved_branch, 11) = 'refs/heads/' THEN s.approved_branch
+        ELSE 'refs/heads/' || s.approved_branch END) = $1
+ON CONFLICT (org_id, source_id, source_ref) DO UPDATE
+SET head_sha = excluded.head_sha, transition_no = excluded.transition_no,
+    lookup_started_at = excluded.lookup_started_at
+WHERE trigger_heads.lookup_started_at < excluded.lookup_started_at
+`
+
+type SaveGitHubHeadParams struct {
+	SourceRef       string
+	HeadSha         string
+	TransitionNo    int64
+	LookupStartedAt pgtype.Timestamptz
+	OrgID           pgtype.UUID
+	SourceID        pgtype.UUID
+	InstallationID  pgtype.UUID
+}
+
+func (q *Queries) SaveGitHubHead(ctx context.Context, arg SaveGitHubHeadParams) (int64, error) {
+	result, err := q.db.Exec(ctx, saveGitHubHead,
+		arg.SourceRef,
+		arg.HeadSha,
+		arg.TransitionNo,
+		arg.LookupStartedAt,
+		arg.OrgID,
+		arg.SourceID,
+		arg.InstallationID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setGitHubDeliveryProcessed = `-- name: SetGitHubDeliveryProcessed :execrows

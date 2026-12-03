@@ -168,7 +168,11 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 		fmt.Fprintf(&actual, "%s|%s|%s\n", relation, path, acl)
 	}
 	require(t, rows.Err())
-	if actual.String() != read(t, "testdata/db-registry.tsv") {
+	expected := read(t, "testdata/db-registry.tsv")
+	// The transition migration extends the frozen blueprint's rights registry.
+	const head = "trigger_heads|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:head_sha,lookup_started_at,transition_no;codename_backup:SELECT:*\n"
+	expected = strings.Replace(expected, "trigger_observations|", head+"trigger_observations|", 1)
+	if actual.String() != expected {
 		t.Fatal("rights registry differs from the live catalog")
 	}
 	t.Log("catalog rights registry matches")
