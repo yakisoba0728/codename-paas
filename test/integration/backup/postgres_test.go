@@ -135,10 +135,7 @@ func installBackupSchema(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 	if version != 180007 {
 		t.Fatalf("PostgreSQL version = %d, want 180007", version)
 	}
-	database := pgx.Identifier{conn.Config().Database}.Sanitize()
-	roles, err := os.ReadFile("../../../db/roles.sql")
-	must(t, err)
-	_, err = conn.Exec(ctx, strings.ReplaceAll(string(roles), `:"DBNAME"`, database))
+	_, err := conn.Exec(ctx, testkit.PostgresInstallSQL(t, "../../../db", conn.Config().Database))
 	must(t, err)
 	migration, err := os.ReadFile("../../../db/migrations/0001_init.sql")
 	must(t, err)

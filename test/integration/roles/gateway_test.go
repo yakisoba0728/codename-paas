@@ -28,7 +28,7 @@ const (
 func TestGatewayDatabaseBoundary(t *testing.T) {
 	ctx, dsn := testkit.Postgres(t)
 	admin := connect(t, ctx, dsn)
-	exec(t, ctx, admin, strings.ReplaceAll(source(t, "../../../db/roles.sql"), `:"DBNAME"`, "codename_test"))
+	exec(t, ctx, admin, testkit.PostgresInstallSQL(t, "../../../db", admin.Config().Database))
 	exec(t, ctx, admin, "REVOKE CONNECT,TEMP ON DATABASE codename_test FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC")
 	createRole := func(role string) string {
 		t.Helper()

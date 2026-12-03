@@ -82,7 +82,7 @@ type pagePosition struct {
 }
 
 type pageRequest struct {
-	limit   int
+	limit   int32
 	after   pagePosition
 	binding []byte
 }
@@ -96,7 +96,10 @@ func (s *strictServer) page(ctx context.Context, action string, filter any, size
 	}
 	page := pageRequest{limit: 50, binding: binding}
 	if size != nil {
-		page.limit = *size
+		if *size < 1 || *size > 100 {
+			return pageRequest{}, errcode.REQ001
+		}
+		page.limit = int32(*size)
 	}
 	if token == nil {
 		return page, nil
@@ -148,7 +151,7 @@ func (s *strictServer) readHierarchy(ctx context.Context, action model.Action, i
 	if err != nil {
 		return nil, nil, err
 	}
-	input.Limit, input.After = int32(page.limit+1), page.after.ID
+	input.Limit, input.After = page.limit+1, page.after.ID
 	var records []ports.HierarchyRecord
 	if input.Scope.OrganizationID != (work.ID{}) {
 		ref := input.Scope
@@ -165,7 +168,7 @@ func (s *strictServer) readHierarchy(ctx context.Context, action model.Action, i
 	} else {
 		records, err = s.readOrganizations(ctx, input)
 	}
-	if err != nil || len(records) <= page.limit {
+	if err != nil || len(records) <= int(page.limit) {
 		return records, nil, err
 	}
 	return records[:page.limit], s.nextPage(page, pagePosition{ID: records[page.limit-1].ID}), nil
