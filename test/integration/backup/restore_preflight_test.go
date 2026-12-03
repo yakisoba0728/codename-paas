@@ -51,6 +51,12 @@ func TestRestorePreflightStopsBeforeArchiveTool(t *testing.T) {
 	_, err = admin.Exec(ctx, "GRANT codename_migrator TO delegated WITH SET TRUE")
 	must(t, err)
 	must(t, postgres.CheckPreparedExternalRestore(ctx, login.String()))
+	_, err = admin.Exec(ctx, "CREATE ROLE second_migrator LOGIN NOINHERIT; "+
+		"GRANT codename_migrator TO second_migrator WITH INHERIT FALSE, SET TRUE")
+	must(t, err)
+	checkLoginError(t, postgres.CheckPreparedExternalRestore(ctx, login.String()), "SET-only memberships")
+	_, err = admin.Exec(ctx, "DROP ROLE second_migrator")
+	must(t, err)
 
 	// The DBA-prepared path uses the restore connection's effective grants.
 	target, passfile := restoreToolConnection(t, dsn)

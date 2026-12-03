@@ -115,9 +115,10 @@ const archiveCatalog = `
 			ARRAY(SELECT a::text FROM unnest(defaclacl) a ORDER BY a::text COLLATE "C"))::text
 			FROM pg_default_acl JOIN schemas ON schemas.oid=defaclnamespace
 		UNION ALL
-		-- pg_restore can rebuild a different expression tree for an equivalent policy predicate.
+		-- pg_restore can nest an equivalent predicate differently. The pretty form prints both trees alike.
 		SELECT json_build_array('policy', nspname, relname, polname, polcmd, polpermissive, ARRAY(
-			SELECT pg_get_userbyid(actor)::text FROM unnest(polroles) actor ORDER BY pg_get_userbyid(actor)::text COLLATE "C"))::text
+			SELECT pg_get_userbyid(actor)::text FROM unnest(polroles) actor ORDER BY pg_get_userbyid(actor)::text COLLATE "C"),
+			pg_get_expr(polqual, polrelid, true), pg_get_expr(polwithcheck, polrelid, true))::text
 			FROM pg_policy JOIN relations ON relations.oid=polrelid
 	) SELECT entry FROM entries ORDER BY entry COLLATE "C"`
 
