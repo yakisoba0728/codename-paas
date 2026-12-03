@@ -1,6 +1,7 @@
 package pki_test
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -168,34 +169,26 @@ func TestExpiredReturnRequiresApprovedNewKey(t *testing.T) {
 		t.Fatal("return did not rotate seal and enrollment generation")
 	}
 	requireDenied(t, f.registry.AuthorizePeer(t.Context(), expired))
-	_, err = f.registry.Return(t.Context(), request)
-	requireDenied(t, err)
-}
-
-func TestAuthenticatedSealRotationRejectsOldKeysAndChallenges(t *testing.T) {
-	f := newRegistryFixture(t)
-	_, peer := f.issue(t)
-	generation := f.input.Scope.TrustGeneration
-	first, err := f.registry.BeginRotation(t.Context(), peer, generation)
+	f.clock.Advance(2 * trust.ChallengeLifetime)
+	replay, err := f.registry.Return(t.Context(), request)
 	requireNoError(t, err)
-	second, err := f.registry.BeginRotation(t.Context(), peer, generation)
-	requireNoError(t, err)
-	mode := agentv1.SealingBindingMode_SEALING_BINDING_MODE_ROTATE
-	rotation := proveSeal(t, f.binding(first, mode), f.identity, newSeal(t))
-	firstID := first.ID
-	key, err := f.registry.RotateSeal(t.Context(), peer, generation, firstID, rotation)
-	requireNoError(t, err)
-	if key != rotation.KeyID || key != f.store.state.node.SealingKeyID {
-		t.Fatal("rotation did not install the verified key")
+	if !bytes.Equal(replay.ChainDER, cert.ChainDER) || !replay.ExpiresAt.Equal(cert.ExpiresAt) || f.ca.issues.Load() != 2 {
+		t.Fatal("return retry must recover the original certificate")
 	}
-	secondID := second.ID
-	stale := proveSeal(t, f.binding(second, mode), f.identity, newSeal(t))
-	_, err = f.registry.RotateSeal(t.Context(), peer, generation, secondID, stale)
+	other := request
+	other.Seal = proveSeal(t, binding, f.identity, newSeal(t))
+	_, err = f.registry.Return(t.Context(), other)
 	requireDenied(t, err)
-	fresh, err := f.registry.BeginRotation(t.Context(), peer, generation)
-	requireNoError(t, err)
-	freshID := fresh.ID
-	old := proveSeal(t, f.binding(fresh, mode), f.identity, f.seal)
-	_, err = f.registry.RotateSeal(t.Context(), peer, generation, freshID, old)
+	other = request
+	other.ChallengeID = identifier(99)
+	_, err = f.registry.Return(t.Context(), other)
+	requireDenied(t, err)
+	other = request
+	other.Peer.Peer.CertificateDigest[0] ^= 1
+	_, err = f.registry.Return(t.Context(), other)
+	requireDenied(t, err)
+
+	rotate(t, f, newSeal(t))
+	_, err = f.registry.Return(t.Context(), request)
 	requireDenied(t, err)
 }

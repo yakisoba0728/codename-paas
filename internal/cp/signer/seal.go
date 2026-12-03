@@ -12,6 +12,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
@@ -27,6 +28,17 @@ type Challenge struct {
 	Nonce                                          [32]byte
 	ExpiresAt                                      time.Time
 	Consumed                                       bool
+	RotationSlot                                   work.ID
+	RotationMFA                                    ports.ChallengeID
+	Replacement                                    ReplacementResult
+}
+
+type ReplacementResult struct {
+	ChallengeID    work.ID
+	KeyID          work.Digest
+	ReturnApproval ports.EnrollmentRef
+	CSRDigest      work.Digest
+	Certificate    ports.Certificate
 }
 
 type SealProof struct {
@@ -85,15 +97,33 @@ func (c Challenge) matches(expected Challenge) bool {
 }
 
 func (r *Registry) verifySeal(ctx context.Context, tx RegistrationTx, expected Challenge, id work.ID, proof SealProof, now time.Time) (trust.Seal, error) {
-	if id == (work.ID{}) || len(proof.Possession) != sha256.Size || len(proof.IdentitySignature) != ed25519.SignatureSize ||
-		proof.KeyID != sha256.Sum256(proof.PublicKey[:]) {
-		return trust.Seal{}, trust.ErrDenied
-	}
-	challenge, err := tx.Challenge(ctx, id)
+	challenge, err := readChallenge(ctx, tx, id)
 	if err != nil {
 		return trust.Seal{}, err
 	}
-	if challenge.ID != id || challenge.Consumed || !now.Before(challenge.ExpiresAt) || !challenge.matches(expected) {
+	if challenge.Consumed || !now.Before(challenge.ExpiresAt) || !challenge.matches(expected) {
+		return trust.Seal{}, trust.ErrDenied
+	}
+	return r.verifySealProof(challenge, proof)
+}
+
+func readChallenge(ctx context.Context, tx RegistrationTx, id work.ID) (Challenge, error) {
+	if id == (work.ID{}) {
+		return Challenge{}, trust.ErrDenied
+	}
+	challenge, err := tx.Challenge(ctx, id)
+	if err != nil {
+		return Challenge{}, err
+	}
+	if challenge.ID != id {
+		return Challenge{}, trust.ErrDenied
+	}
+	return challenge, nil
+}
+
+func (r *Registry) verifySealProof(challenge Challenge, proof SealProof) (trust.Seal, error) {
+	if len(proof.Possession) != sha256.Size || len(proof.IdentitySignature) != ed25519.SignatureSize ||
+		proof.KeyID != sha256.Sum256(proof.PublicKey[:]) {
 		return trust.Seal{}, trust.ErrDenied
 	}
 	key, err := r.ephemeral(challenge)
@@ -101,7 +131,7 @@ func (r *Registry) verifySeal(ctx context.Context, tx RegistrationTx, expected C
 		return trust.Seal{}, err
 	}
 	body, err := workcodec.SealBindingSigningInput(sealingBinding(challenge, key.PublicKey(), proof))
-	if err != nil || !ed25519.Verify(ed25519.PublicKey(expected.IdentityKey[:]), body, proof.IdentitySignature) {
+	if err != nil || !ed25519.Verify(ed25519.PublicKey(challenge.IdentityKey[:]), body, proof.IdentitySignature) {
 		return trust.Seal{}, trust.ErrDenied
 	}
 	public, err := ecdh.X25519().NewPublicKey(proof.PublicKey[:])

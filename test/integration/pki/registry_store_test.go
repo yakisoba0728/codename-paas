@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"sync"
 	"testing"
 
@@ -41,17 +42,18 @@ type registrationStore struct {
 }
 
 type registrationTx struct {
-	lookup         signer.RegistrationLookup
-	state          trust.InstallState
-	mac            work.Digest
-	token          trust.Token
-	request        trust.Request
-	approval       trust.Approval
-	returnApproval trust.Approval
-	node           trust.Identity
-	session        signer.ReportSession
-	challenges     map[work.ID]signer.Challenge
-	seals          map[work.Digest]bool
+	lookup           signer.RegistrationLookup
+	state            trust.InstallState
+	mac              work.Digest
+	token            trust.Token
+	request          trust.Request
+	approval         trust.Approval
+	returnApproval   trust.Approval
+	rotationApproval trust.RotationApproval
+	node             trust.Identity
+	session          signer.ReportSession
+	challenges       map[work.ID]signer.Challenge
+	seals            map[work.Digest]bool
 }
 
 func (s *registrationStore) InRegistration(ctx context.Context, lookup signer.RegistrationLookup, run func(context.Context, signer.RegistrationTx) error) error {
@@ -91,6 +93,13 @@ func (t *registrationTx) ApprovedReturn(_ context.Context, ref ports.EnrollmentR
 		return trust.Approval{}, trust.ErrDenied
 	}
 	return t.returnApproval, nil
+}
+
+func (t *registrationTx) ApprovedRotation(_ context.Context, slot work.ID) (trust.RotationApproval, error) {
+	if t.rotationApproval.SlotID != slot {
+		return trust.RotationApproval{}, trust.ErrDenied
+	}
+	return t.rotationApproval, nil
 }
 
 func (t *registrationTx) Identity(context.Context) (trust.Writer, trust.Identity, error) {
@@ -141,15 +150,15 @@ func (t *registrationTx) AcceptEnrollment(ctx context.Context, request trust.Req
 	return nil
 }
 
-func (t *registrationTx) SaveIdentity(ctx context.Context, node trust.Identity, seal *trust.Seal, challenge work.ID) error {
+func (t *registrationTx) SaveIdentity(ctx context.Context, node trust.Identity, seal *trust.Seal, result *signer.ReplacementResult) error {
 	if t.lookup.Approval.NodeID != (work.ID{}) {
 		if t.node.AgentID != (work.ID{}) {
 			return trust.ErrDenied
 		}
 		t.approval.Revoked = true
 	}
-	if challenge != (work.ID{}) {
-		if err := t.consumeChallenge(ctx, challenge); err != nil {
+	if result != nil {
+		if err := t.finishReplacement(ctx, *result); err != nil {
 			return err
 		}
 	}
@@ -160,6 +169,29 @@ func (t *registrationTx) SaveIdentity(ctx context.Context, node trust.Identity, 
 		t.seals[seal.ID] = true
 	}
 	t.node = node
+	return nil
+}
+
+func (t *registrationTx) finishReplacement(ctx context.Context, result signer.ReplacementResult) error {
+	if err := t.consumeChallenge(ctx, result.ChallengeID); err != nil {
+		return err
+	}
+	challenge := t.challenges[result.ChallengeID]
+	if challenge.RotationSlot != (work.ID{}) {
+		if t.rotationApproval.SlotID != challenge.RotationSlot || t.rotationApproval.Consumed ||
+			t.rotationApproval.MFA.ChallengeID != challenge.RotationMFA {
+			return trust.ErrDenied
+		}
+		t.rotationApproval.Consumed = true
+	} else {
+		if t.returnApproval.Revoked || t.returnApproval.OperationID != result.ReturnApproval.OperationID {
+			return trust.ErrDenied
+		}
+		t.returnApproval.Revoked = true
+	}
+	result.Certificate.ChainDER = slices.Clone(result.Certificate.ChainDER)
+	challenge.Replacement = result
+	t.challenges[challenge.ID] = challenge
 	return nil
 }
 

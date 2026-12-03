@@ -45,6 +45,9 @@ type RegistrationTx interface {
 	// ApprovedRequest joins the API approval to consumed MFA and the signer-verified request.
 	ApprovedRequest(context.Context) (trust.Approval, trust.Request, error)
 	ApprovedReturn(context.Context, ports.EnrollmentRef) (trust.Approval, error)
+	// ApprovedRotation joins the scoped R1-B approval slot to the human principal
+	// and consumed, action-bound step-up proof in the locked transaction.
+	ApprovedRotation(context.Context, work.ID) (trust.RotationApproval, error)
 	SealingKeyUsed(context.Context, work.Digest) (bool, error)
 	Identity(context.Context) (trust.Writer, trust.Identity, error)
 	// CurrentReportSession returns the active signer-owned session for the locked identity.
@@ -55,10 +58,11 @@ type RegistrationTx interface {
 	PutChallenge(context.Context, Challenge) error
 	// AcceptEnrollment consumes the token and challenge and records the verified request.
 	AcceptEnrollment(context.Context, trust.Request, work.ID) error
-	// SaveIdentity inserts only if the agent is absent for first issuance. For an
-	// existing agent it retires the previous seal and consumes the challenge.
-	// An issuance approval or accepted return approval is consumed in the same commit.
-	SaveIdentity(context.Context, trust.Identity, *trust.Seal, work.ID) error
+	// SaveIdentity inserts only if the agent is absent for first issuance. It
+	// consumes any issuance approval. For a replacement it atomically retires
+	// the old seal, consumes the challenge and bound approval, and records the
+	// replacement result with the consumed challenge for authenticated retries.
+	SaveIdentity(context.Context, trust.Identity, *trust.Seal, *ReplacementResult) error
 }
 
 type EnrollmentLocator interface {
