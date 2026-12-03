@@ -15,7 +15,6 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -28,33 +27,62 @@ const (
 	argon2PHC      = "$argon2id$v=19$m=65536,t=3,p=1$"
 	passwordMemory = 64 * 1024
 	passwordRounds = 3
-	passwordIdle   = 500 * time.Millisecond
+	passwordIdle   = time.Second
 	totpKeySize    = 20
 	totpPeriod     = 30
 	secretSize     = 32
 )
 
-var (
-	derivations atomic.Int32
-	idleRelease = sync.OnceValue(func() *time.Timer {
-		return time.AfterFunc(passwordIdle, func() {
-			if derivations.Load() == 0 {
-				debug.FreeOSMemory()
-			}
-		})
-	})
-)
+// The next derivation faults returned memory back in, so passwordIdle outlasts the gaps within a burst
+// of derivations and still leaves a margin before QR-11 samples, two seconds after the last request.
+var passwordArea = &workArea{idle: passwordIdle, release: debug.FreeOSMemory}
 
-// passwordKey runs Argon2id. The Go runtime keeps its passwordMemory work area resident, so it is
-// returned to the operating system once no derivation has run for passwordIdle.
-func passwordKey(password, salt []byte) []byte {
-	derivations.Add(1)
-	defer func() {
-		if derivations.Add(-1) == 0 {
-			idleRelease().Reset(passwordIdle)
-		}
-	}()
+// workArea runs Argon2id derivations. The Go runtime keeps their passwordMemory work areas resident,
+// so release runs once idle has passed since the last derivation finished with none started since.
+// It runs under mu, so a derivation that arrives meanwhile waits for it instead of overlapping it.
+type workArea struct {
+	idle    time.Duration
+	release func()
+
+	mu     sync.Mutex
+	active int
+	epoch  uint64
+	timer  *time.Timer
+}
+
+func (w *workArea) derive(password, salt []byte) []byte {
+	w.begin()
+	defer w.finish()
 	return argon2.IDKey(password, salt, passwordRounds, passwordMemory, 1, 32)
+}
+
+func (w *workArea) begin() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.active++
+	w.epoch++
+}
+
+func (w *workArea) finish() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.active--; w.active > 0 {
+		return
+	}
+	if w.timer != nil {
+		w.timer.Stop()
+	}
+	epoch := w.epoch
+	w.timer = time.AfterFunc(w.idle, func() { w.expire(epoch) })
+}
+
+// expire ignores a timer that fires late for an idle period a later derivation already ended.
+func (w *workArea) expire(epoch uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.active == 0 && w.epoch == epoch {
+		w.release()
+	}
 }
 
 func passwordHash(password secretvalue.Value) (string, error) {
@@ -65,7 +93,7 @@ func passwordHash(password secretvalue.Value) (string, error) {
 		if len(data) < 12 || len(data) > 1024 {
 			return errcode.REQ006
 		}
-		key := passwordKey(data, salt[:])
+		key := passwordArea.derive(data, salt[:])
 		defer clear(key)
 		phc = argon2PHC + base64.RawStdEncoding.EncodeToString(salt[:]) + "$" + base64.RawStdEncoding.EncodeToString(key)
 		return nil
@@ -95,7 +123,7 @@ func verifyPassword(password secretvalue.Value, phc string) bool {
 		if len(data) < 12 || len(data) > 1024 {
 			return errcode.AUTH001
 		}
-		actual := passwordKey(data, salt)
+		actual := passwordArea.derive(data, salt)
 		defer clear(actual)
 		if subtle.ConstantTimeCompare(actual, expected) != 1 {
 			return errcode.AUTH001

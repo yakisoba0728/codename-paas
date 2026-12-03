@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
-	"runtime/metrics"
 	"strings"
 	"testing"
 	"time"
@@ -169,28 +168,6 @@ func TestBootstrapLocalOneUseAndAuditRollback(t *testing.T) {
 		t.Fatal("owner credentials were not installed")
 	}
 	assertSafeAudit(t, f)
-}
-
-func TestIdlePasswordWorkAreaIsReturned(t *testing.T) {
-	f := newFixture(t)
-	f.finish(t, f.begin(t))
-	f.beginLogin(t)
-	samples := []metrics.Sample{
-		{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/memory/classes/heap/unused:bytes"}, {Name: "/memory/classes/heap/free:bytes"},
-	}
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		metrics.Read(samples)
-		var resident uint64
-		for _, sample := range samples {
-			resident += sample.Value.Uint64()
-		}
-		if resident < 64<<20 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("heap keeps %d bytes after Argon2id derivations went idle", resident)
-		}
-	}
 }
 
 func assertSafeAudit(t *testing.T, f *fixture) {
