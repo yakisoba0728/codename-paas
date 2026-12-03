@@ -9,6 +9,50 @@ import (
 	"fmt"
 )
 
+type AgentRole string
+
+const (
+	AgentRoleWorkload         AgentRole = "workload"
+	AgentRoleEdge             AgentRole = "edge"
+	AgentRoleBuilder          AgentRole = "builder"
+	AgentRoleClusterConnector AgentRole = "cluster-connector"
+)
+
+func (e *AgentRole) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = AgentRole(s)
+	case string:
+		*e = AgentRole(s)
+	default:
+		return fmt.Errorf("unsupported scan type for AgentRole: %T", src)
+	}
+	return nil
+}
+
+type NullAgentRole struct {
+	AgentRole AgentRole
+	Valid     bool // Valid is true if AgentRole is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullAgentRole) Scan(value interface{}) error {
+	if value == nil {
+		ns.AgentRole, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.AgentRole.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullAgentRole) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.AgentRole), nil
+}
+
 type ApprovalPhase string
 
 const (
@@ -200,4 +244,46 @@ func (ns NullRisk) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.Risk), nil
+}
+
+type RuntimeKind string
+
+const (
+	RuntimeKindDocker     RuntimeKind = "docker"
+	RuntimeKindKubernetes RuntimeKind = "kubernetes"
+)
+
+func (e *RuntimeKind) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = RuntimeKind(s)
+	case string:
+		*e = RuntimeKind(s)
+	default:
+		return fmt.Errorf("unsupported scan type for RuntimeKind: %T", src)
+	}
+	return nil
+}
+
+type NullRuntimeKind struct {
+	RuntimeKind RuntimeKind
+	Valid       bool // Valid is true if RuntimeKind is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullRuntimeKind) Scan(value interface{}) error {
+	if value == nil {
+		ns.RuntimeKind, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.RuntimeKind.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullRuntimeKind) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.RuntimeKind), nil
 }

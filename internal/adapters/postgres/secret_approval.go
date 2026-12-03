@@ -13,10 +13,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 )
 
-type SecretPromotionBinding struct {
-	Stage   ports.StagedValueRef
-	Version ports.SecretVersionRef
-}
+type SecretPromotionBinding = ports.SecretPromotionBinding
 
 // ConsumeSecretApproval promotes the staged value inside the caller's apply transaction.
 // The caller must propagate any later apply error so this change rolls back with it.
@@ -92,7 +89,7 @@ func (tx *tenantTx) promoteApprovedStage(ctx context.Context, planID pgtype.UUID
 		return materialWriteResult(err)
 	}
 	version := postgresID(binding.Version.VersionID)
-	if err := tx.insertMaterial(ctx, org, secret, version, binding.Version.Purpose, payload); err != nil {
+	if err := tx.insertMaterial(ctx, org, secret, version, binding.Version.Purpose, payload, nil); err != nil {
 		return err
 	}
 	result, err := tx.raw.Exec(ctx, clearStageSQL, org, planID, stageID)

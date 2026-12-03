@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
 )
@@ -11,6 +12,22 @@ import (
 type CheckpointReplica interface {
 	PutCheckpoint(context.Context, uint64, []byte) error
 	GetCheckpoint(context.Context, uint64) ([]byte, error)
+}
+
+type CheckpointEndpoint interface {
+	CheckpointReplica
+	CheckpointEnd(context.Context) (uint64, error)
+}
+
+type CheckpointLocation struct {
+	Organization     work.ID
+	Endpoint, Bucket string
+	VerifiedAt       time.Time
+}
+
+type CheckpointBatch struct {
+	Entries []Checkpoint
+	Key     ed25519.PublicKey
 }
 
 // Replicate validates the batch before publishing it. Returning the last

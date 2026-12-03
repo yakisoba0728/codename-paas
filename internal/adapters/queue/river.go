@@ -25,6 +25,7 @@ const (
 )
 
 type RiverConfig struct {
+	BackupOnly            bool
 	JobTimeout            time.Duration
 	RescueStuckJobsAfter  time.Duration
 	PollInterval          time.Duration
@@ -32,6 +33,7 @@ type RiverConfig struct {
 	Logger                *slog.Logger
 	RetainWebhooks        func(context.Context) error
 	ProcessWebhooks       func(context.Context) error
+	PollGitHub            func(context.Context) error
 	CollectRegistryImages func(context.Context) error
 }
 
@@ -93,11 +95,17 @@ func (job stepDelivery) notice() ports.DispatchNotice {
 	}
 }
 
+const backupQueue = "backup"
+
 func (r *River) Enqueue(ctx context.Context, tx pgx.Tx, n ports.DispatchNotice) error {
+	queue := river.QueueDefault
+	if n.BackupJob {
+		queue = backupQueue
+	}
 	_, err := r.publisher.InsertTx(ctx, tx, stepDelivery{
 		OrgID: n.OrganizationID, OutboxID: n.OutboxID, OperationID: ports.ID(n.OperationID),
 		Step: n.Step, Generation: n.TrustGeneration,
-	}, &river.InsertOpts{MaxAttempts: maxAttempts, UniqueOpts: river.UniqueOpts{
+	}, &river.InsertOpts{Queue: queue, MaxAttempts: maxAttempts, UniqueOpts: river.UniqueOpts{
 		ByArgs:  true,
 		ByState: append(rivertype.UniqueOptsByStateDefault(), rivertype.JobStateCancelled, rivertype.JobStateDiscarded),
 	}})
@@ -112,27 +120,7 @@ func (r *River) Consume(ctx context.Context, handler ports.DispatchHandler) erro
 	if handler == nil {
 		return errcode.REQ006
 	}
-	workers := river.NewWorkers()
-	river.AddWorker(workers, stepWorker{handle: handler})
-	var periodic []*river.PeriodicJob
-	if r.config.RetainWebhooks != nil {
-		river.AddWorker(workers, periodicWorker[webhookRetention]{run: r.config.RetainWebhooks})
-		periodic = append(periodic, periodicInterval(time.Hour, webhookRetention{}))
-	}
-	if r.config.ProcessWebhooks != nil {
-		river.AddWorker(workers, periodicWorker[webhookProcess]{run: r.config.ProcessWebhooks})
-		periodic = append(periodic, periodicInterval(5*time.Second, webhookProcess{}))
-	}
-	if r.config.CollectRegistryImages != nil {
-		river.AddWorker(workers, periodicWorker[registryCollection]{run: r.config.CollectRegistryImages})
-		periodic = append(periodic, periodicInterval(24*time.Hour, registryCollection{}))
-	}
-	client, err := river.NewClient(r.driver, &river.Config{
-		Schema: schema, Logger: r.config.Logger, Workers: workers, PeriodicJobs: periodic,
-		Queues:     map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: r.config.Concurrency}},
-		JobTimeout: r.config.JobTimeout, RescueStuckJobsAfter: r.config.RescueStuckJobsAfter,
-		FetchPollInterval: r.config.PollInterval,
-	})
+	client, err := river.NewClient(r.driver, r.consumerConfig(handler))
 	if err != nil {
 		return err
 	}
@@ -150,6 +138,38 @@ func (r *River) Consume(ctx context.Context, handler ports.DispatchHandler) erro
 	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	return client.StopAndCancel(stop)
+}
+
+func (r *River) consumerConfig(handler ports.DispatchHandler) *river.Config {
+	workers := river.NewWorkers()
+	river.AddWorker(workers, stepWorker{handle: handler})
+	var periodic []*river.PeriodicJob
+	if r.config.RetainWebhooks != nil {
+		river.AddWorker(workers, periodicWorker[webhookRetention]{run: r.config.RetainWebhooks})
+		periodic = append(periodic, periodicInterval(time.Hour, webhookRetention{}))
+	}
+	if r.config.ProcessWebhooks != nil {
+		river.AddWorker(workers, periodicWorker[webhookProcess]{run: r.config.ProcessWebhooks})
+		periodic = append(periodic, periodicInterval(5*time.Second, webhookProcess{}))
+	}
+	if r.config.PollGitHub != nil {
+		river.AddWorker(workers, periodicWorker[gitHubPoll]{run: r.config.PollGitHub})
+		periodic = append(periodic, periodicInterval(time.Minute, gitHubPoll{}))
+	}
+	if r.config.CollectRegistryImages != nil {
+		river.AddWorker(workers, periodicWorker[registryCollection]{run: r.config.CollectRegistryImages})
+		periodic = append(periodic, periodicInterval(24*time.Hour, registryCollection{}))
+	}
+	queue := river.QueueDefault
+	if r.config.BackupOnly {
+		queue = backupQueue
+	}
+	return &river.Config{
+		Schema: schema, Logger: r.config.Logger, Workers: workers, PeriodicJobs: periodic,
+		Queues:     map[string]river.QueueConfig{queue: {MaxWorkers: r.config.Concurrency}},
+		JobTimeout: r.config.JobTimeout, RescueStuckJobsAfter: r.config.RescueStuckJobsAfter,
+		FetchPollInterval: r.config.PollInterval,
+	}
 }
 
 type stepWorker struct {
@@ -181,6 +201,10 @@ func (webhookRetention) Kind() string { return "webhook.retention" }
 type webhookProcess struct{}
 
 func (webhookProcess) Kind() string { return "webhook.process" }
+
+type gitHubPoll struct{}
+
+func (gitHubPoll) Kind() string { return "github.poll" }
 
 type registryCollection struct{}
 

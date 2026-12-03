@@ -78,7 +78,9 @@ var exposedOperations = map[string]exposure{
 			}
 			method := strings.ToUpper(operation[:1]) + operation[1:]
 			fmt.Fprintf(source, "%q: {%s, %q},\n", method, group.name, operation)
-			fmt.Fprintf(&methods, "func (s *strictServer) %[1]s(ctx context.Context, request server.%[1]sRequestObject) (server.%[1]sResponseObject, error) {\nreturn s.%[2]s(ctx, request)\n}\n", method, operation)
+			if group.name != "webhook" {
+				fmt.Fprintf(&methods, "func (s *strictServer) %[1]s(ctx context.Context, request server.%[1]sRequestObject) (server.%[1]sResponseObject, error) {\nreturn s.%[2]s(ctx, request)\n}\n", method, operation)
+			}
 		}
 	}
 	source.WriteString("}\n")

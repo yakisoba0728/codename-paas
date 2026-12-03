@@ -2,18 +2,21 @@ package docker
 
 import (
 	"context"
+	"net/netip"
 	"slices"
 	"strconv"
 	"time"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/transport/egress/probe"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 )
 
-func (e *Executor) ensureRevision(ctx context.Context, input runtime.ResolvedPlacement) error {
+func (e *Executor) ensureRevision(ctx context.Context, input runtime.ResolvedPlacement, applied runtime.AppliedResource) error {
 	current, err := e.targetContainer(ctx, input)
 	if err != nil {
 		return err
@@ -25,6 +28,17 @@ func (e *Executor) ensureRevision(ctx context.Context, input runtime.ResolvedPla
 	writers, err := e.volumeWriters(ctx, input, current.ID)
 	if err != nil {
 		return err
+	}
+	replacing := input.RestartOrdinal != 0 && applied.RevisionID == input.RevisionID &&
+		applied.RestartOrdinal != input.RestartOrdinal
+	if input.RestartOrdinal != 0 && applied.RevisionID != input.RevisionID {
+		return conflict()
+	}
+	if replacing && input.Docker.StopBeforeStart() {
+		writers, err = e.restartWriters(ctx, input, applied.RestartOrdinal, writers)
+		if err != nil {
+			return err
+		}
 	}
 	imageID, err := e.resolveImage(ctx, imageReference(input))
 	if err != nil {
@@ -42,7 +56,19 @@ func (e *Executor) ensureRevision(ctx context.Context, input runtime.ResolvedPla
 			return err
 		}
 	}
-	return e.cutover(ctx, input, current, netID, imageID, writers)
+	return e.cutover(ctx, input, current, netID, imageID, writers, replacing)
+}
+
+func (e *Executor) restartWriters(ctx context.Context, input runtime.ResolvedPlacement, ordinal uint64, writers []string) ([]string, error) {
+	input.RestartOrdinal = ordinal
+	prior, err := e.targetContainer(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	if prior.ID == "" || (len(writers) > 0 && writers[0] != prior.ID) {
+		return nil, conflict()
+	}
+	return []string{prior.ID}, nil
 }
 
 func (e *Executor) targetContainer(ctx context.Context, input runtime.ResolvedPlacement) (container.InspectResponse, error) {
@@ -66,7 +92,8 @@ func (e *Executor) inspectOwnedContainer(ctx context.Context, input runtime.Reso
 	if err != nil {
 		return item, err
 	}
-	if !labelsMatch(item.Config.Labels, resourceLabels(input)) ||
+	ordinal, validOrdinal := instanceOrdinal(item.Config.Labels)
+	if !validOrdinal || ordinal != input.RestartOrdinal || !labelsMatch(item.Config.Labels, resourceLabels(input)) ||
 		item.Config.Labels[revisionLabel] != input.RevisionID.String() ||
 		item.Name != "/"+containerName(input) {
 		return container.InspectResponse{}, conflict()
@@ -74,7 +101,7 @@ func (e *Executor) inspectOwnedContainer(ctx context.Context, input runtime.Reso
 	return item, nil
 }
 
-func (e *Executor) cutover(ctx context.Context, input runtime.ResolvedPlacement, current container.InspectResponse, netID, imageID string, writers []string) error {
+func (e *Executor) cutover(ctx context.Context, input runtime.ResolvedPlacement, current container.InspectResponse, netID, imageID string, writers []string, replacing bool) error {
 	if current.ID == "" {
 		var err error
 		current, err = e.create(ctx, input, netID, imageID)
@@ -87,13 +114,20 @@ func (e *Executor) cutover(ctx context.Context, input runtime.ResolvedPlacement,
 			return err
 		}
 	}
-	if err := e.startRevision(ctx, input, current, netID, imageID); err != nil {
-		if len(writers) == 1 {
-			e.restoreWriter(ctx, current.ID, writers[0])
-		}
-		return err
+	err := e.startRevision(ctx, input, current, netID, imageID)
+	if err == nil {
+		return nil
 	}
-	return nil
+	if replacing {
+		if cleanup := e.restoreRevision(ctx, current.ID, writers, true); cleanup != nil {
+			return cleanup
+		}
+		return errcode.RUN002
+	}
+	if len(writers) == 1 {
+		_ = e.restoreRevision(ctx, current.ID, writers, false)
+	}
+	return err
 }
 
 func (e *Executor) startRevision(ctx context.Context, input runtime.ResolvedPlacement, current container.InspectResponse, netID, imageID string) error {
@@ -109,20 +143,96 @@ func (e *Executor) startRevision(ctx context.Context, input runtime.ResolvedPlac
 	if observed.State.Status != container.StateRunning || !matchesContainer(observed, input, netID, imageID) {
 		return unknown(ctx)
 	}
-	return nil
+	if input.RestartOrdinal == 0 {
+		return nil
+	}
+	return e.waitReady(ctx, input, current.ID, netID, imageID)
 }
 
-func (e *Executor) restoreWriter(ctx context.Context, candidate, prior string) {
+func (e *Executor) waitReady(ctx context.Context, input runtime.ResolvedPlacement, id, netID, imageID string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	interval := input.Docker.Readiness.Interval
+	if interval <= 0 {
+		interval = 250 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		item, err := e.inspectOwnedContainer(ctx, input, id)
+		if err != nil {
+			return err
+		}
+		if !item.State.Running || !matchesContainer(item, input, netID, imageID) {
+			return errcode.RUN002
+		}
+		replica, err := observedReplica(input.Resource.ID, item)
+		if err != nil {
+			return err
+		}
+		if e.probeRevision(ctx, replica, input.Docker.Readiness) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return errcode.RUN002
+		case <-ticker.C:
+		}
+	}
+}
+
+func (e *Executor) probeRevision(ctx context.Context, replica runtime.DockerReplica, health runtime.BackendHealth) bool {
+	if e.readiness != nil {
+		return e.ready(ctx, replica)
+	}
+	address, err := netip.ParseAddr(replica.Address)
+	if err != nil {
+		return false
+	}
+	if health.Port != 0 {
+		replica.Port = health.Port
+	}
+	if health.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, health.Timeout)
+		defer cancel()
+	}
+	endpoint := netip.AddrPortFrom(address, replica.Port)
+	if health.Kind == runtime.ProbeTCP {
+		return probe.PrivateTCP(ctx, endpoint) == nil
+	}
+	if health.Path == "" {
+		health.Path = "/"
+	}
+	if health.SuccessMin == 0 {
+		health.SuccessMin, health.SuccessMax = 200, 499
+	}
+	status, err := probe.PrivateHTTP(ctx, endpoint, health.Path)
+	return err == nil && status >= int(health.SuccessMin) && status <= int(health.SuccessMax)
+}
+
+func (e *Executor) restoreRevision(ctx context.Context, candidate string, writers []string, verify bool) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	defer cancel()
 	if err := e.stop(ctx, candidate); err != nil {
-		return
+		return err
 	}
 	// Removing the candidate also fences a delayed Start by its old container ID.
 	if _, err := e.engine.ContainerRemove(ctx, candidate, client.ContainerRemoveOptions{}); err != nil {
-		return
+		return unknown(ctx)
 	}
-	_, _ = e.engine.ContainerStart(ctx, prior, client.ContainerStartOptions{})
+	for _, prior := range writers {
+		if _, err := e.engine.ContainerStart(ctx, prior, client.ContainerStartOptions{}); err != nil {
+			return unknown(ctx)
+		}
+		if verify {
+			item, err := e.inspectContainer(ctx, prior)
+			if err != nil || !item.State.Running {
+				return unknown(ctx)
+			}
+		}
+	}
+	return nil
 }
 
 func (e *Executor) create(ctx context.Context, input runtime.ResolvedPlacement, netID, imageID string) (container.InspectResponse, error) {
@@ -131,6 +241,10 @@ func (e *Executor) create(ctx context.Context, input runtime.ResolvedPlacement, 
 		mounts = append(mounts, mount.Mount{Type: mount.TypeVolume, Source: volumeName(v.ClaimID), Target: v.MountPath})
 	}
 	port, _ := network.PortFrom(input.Docker.Port, network.TCP)
+	var portBindings network.PortMap
+	if input.Docker.FixedPort != 0 {
+		portBindings = network.PortMap{port: {{HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: strconv.Itoa(int(input.Docker.FixedPort))}}}
+	}
 	result, err := e.engine.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: containerName(input), Image: imageID,
 		Config: &container.Config{
@@ -139,7 +253,7 @@ func (e *Executor) create(ctx context.Context, input runtime.ResolvedPlacement, 
 		},
 		HostConfig: &container.HostConfig{
 			NetworkMode: container.NetworkMode(netID), ReadonlyRootfs: true, CapDrop: []string{"ALL"},
-			SecurityOpt: []string{"no-new-privileges=true"}, Mounts: mounts,
+			SecurityOpt: []string{"no-new-privileges=true"}, Mounts: mounts, PortBindings: portBindings,
 			RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyDisabled},
 		},
 		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
@@ -228,7 +342,7 @@ func (e *Executor) retire(ctx context.Context, input runtime.ResolvedPlacement) 
 		return err
 	}
 	if item.ID != "" {
-		if err := e.stop(ctx, item.ID); err != nil {
+		if err := e.stopWithTimeout(ctx, item.ID, input.Docker.DrainTimeout); err != nil {
 			return err
 		}
 		_, err = e.engine.ContainerRemove(ctx, item.ID, client.ContainerRemoveOptions{})
@@ -240,7 +354,15 @@ func (e *Executor) retire(ctx context.Context, input runtime.ResolvedPlacement) 
 }
 
 func (e *Executor) stop(ctx context.Context, id string) error {
-	_, err := e.engine.ContainerStop(ctx, id, client.ContainerStopOptions{Timeout: new(3)})
+	return e.stopWithTimeout(ctx, id, 0)
+}
+
+func (e *Executor) stopWithTimeout(ctx context.Context, id string, timeout time.Duration) error {
+	seconds := 3
+	if timeout > 0 {
+		seconds = int(timeout / time.Second)
+	}
+	_, err := e.engine.ContainerStop(ctx, id, client.ContainerStopOptions{Timeout: &seconds})
 	if err := removal(ctx, err); err != nil {
 		return err
 	}

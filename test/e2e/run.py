@@ -1,5 +1,6 @@
 """Run tagged E2E fixtures and retain versioned, sanitized evidence."""
 
+from contextlib import nullcontext
 from hashlib import file_digest
 import json
 import os
@@ -18,6 +19,10 @@ from process import Wire, check, lifecycle, output, process
 from scenarios import CHAOS, CURRENT, RELEASES, SCENARIOS
 from surfaces import compare
 from vm import install_samples
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "ci"))
+from host_k3s_lock import host_lock
+from lab_resources import KUBECONFIG
 
 
 def write(path, value):
@@ -51,7 +56,7 @@ class Suite:
         self.binaries = scratch / "bin"
         self.binaries.mkdir()
         self.run_id = "cn-r6c-" + uuid.uuid4().hex
-        self.env = dict(os.environ, CODENAME_IR0_GATE_ID=self.run_id, TESTCONTAINERS_RYUK_DISABLED="true", KUBECONFIG="/etc/rancher/k3s/k3s.yaml",
+        self.env = dict(os.environ, CODENAME_IR0_GATE_ID=self.run_id, TESTCONTAINERS_RYUK_DISABLED="true", KUBECONFIG=KUBECONFIG,
                         CODENAME_TEST_POSTGRES="1", CODENAME_TEST_DIND="1", CODENAME_TEST_K3S="1")
         self.results = {}
         self.artifacts = {}
@@ -71,7 +76,9 @@ class Suite:
         log = self.evidence / f"{name}.test.jsonl"
         pattern = "^(" + "|".join(tests) + ")$"
         argv = ["go", "test", "-tags=integration,e2e", "-json", "-count=1", "-timeout=5m", "-run", pattern, *packages]
-        code = command(argv, self.env, log)
+        shared = host_lock(self.run_id) if name == "k3s-namespace" else nullcontext()
+        with shared:
+            code = command(argv, self.env, log)
         passed, skipped = set(), set()
         for line in log.read_text().splitlines():
             if not line.startswith("{"):

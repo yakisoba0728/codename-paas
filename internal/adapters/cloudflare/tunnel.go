@@ -16,8 +16,9 @@ import (
 )
 
 type IngressRoute struct {
-	Host   ports.Hostname
-	Target netip.AddrPort
+	Host         ports.Hostname
+	Target       netip.AddrPort
+	HTTP01Target netip.AddrPort
 }
 
 type TunnelBinding struct {
@@ -55,10 +56,13 @@ func (c *Client) Tunnel(binding TunnelBinding, rotation Rotation) (*Tunnel, erro
 
 func validRoute(route IngressRoute) bool {
 	host, err := validate.DNSName(string(route.Host))
-	ip := route.Target.Addr()
-	port := route.Target.Port()
-	return err == nil && host == string(route.Host) && ip.IsPrivate() && !ip.Is4In6() && ip.Zone() == "" &&
-		port != 0 && port != 7443 && port != 7444
+	return err == nil && host == string(route.Host) && validIngressTarget(route.Target) &&
+		(route.HTTP01Target == (netip.AddrPort{}) || validIngressTarget(route.HTTP01Target))
+}
+
+func validIngressTarget(target netip.AddrPort) bool {
+	ip, port := target.Addr(), target.Port()
+	return ip.IsPrivate() && !ip.Is4In6() && ip.Zone() == "" && port != 0 && port != 7443 && port != 7444
 }
 
 func (t *Tunnel) path() string { return t.client.accountPath() + "/cfd_tunnel" }

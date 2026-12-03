@@ -73,10 +73,15 @@ type httpConfig struct {
 }
 
 type router struct {
-	EntryPoints []string `json:"entryPoints"`
-	Rule        string   `json:"rule"`
-	Service     string   `json:"service"`
-	Middlewares []string `json:"middlewares"`
+	EntryPoints []string   `json:"entryPoints"`
+	Rule        string     `json:"rule"`
+	Service     string     `json:"service"`
+	Middlewares []string   `json:"middlewares"`
+	TLS         *routerTLS `json:"tls,omitempty"`
+}
+
+type routerTLS struct {
+	CertResolver string `json:"certResolver"`
 }
 
 type service struct {
@@ -115,11 +120,15 @@ func (r *Renderer) render(intent runtime.RouteIntent) (routeConfig, error) {
 	}
 	name := routeName(intent.Resource)
 	// Rule syntax is interpolated only after the hostname has passed the DNS label check.
+	route := router{
+		EntryPoints: []string{r.entryPoint}, Rule: "Host(`" + string(intent.Hostname) + "`)",
+		Service: name, Middlewares: []string{name},
+	}
+	if r.acmeResolver != "" {
+		route.TLS = &routerTLS{CertResolver: r.acmeResolver}
+	}
 	config := document{HTTP: httpConfig{
-		Routers: map[string]router{name: {
-			EntryPoints: []string{r.entryPoint}, Rule: "Host(`" + string(intent.Hostname) + "`)",
-			Service: name, Middlewares: []string{name},
-		}},
+		Routers:     map[string]router{name: route},
 		Services:    map[string]service{name: {LoadBalancer: balancer}},
 		Middlewares: map[string]middleware{name: {Headers: responseHeaders{CustomResponseHeaders: map[string]string{RevisionHeader: revision}}}},
 	}}

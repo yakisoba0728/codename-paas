@@ -1,0 +1,191 @@
+//go:build linux
+
+package bootstrap
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	local "github.com/codename-dev/codename/internal/cp/local/recovery"
+	"github.com/codename-dev/codename/internal/domain/recovery"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+)
+
+type checkpointCommandStore struct {
+	location recovery.CheckpointLocation
+	audits   []string
+	batch    recovery.CheckpointBatch
+	saveErr  error
+}
+
+func (s *checkpointCommandStore) ReadCheckpointLocation(context.Context, work.ID) (recovery.CheckpointLocation, error) {
+	return s.location, nil
+}
+
+func (*checkpointCommandStore) ReadCheckpointHead(context.Context, work.ID) (recovery.Head, error) {
+	return recovery.Head{}, nil
+}
+
+func (s *checkpointCommandStore) SaveCheckpointLocation(_ context.Context, _ work.ID, location recovery.CheckpointLocation, fingerprint string) error {
+	if s.saveErr != nil {
+		return s.saveErr
+	}
+	s.location = location
+	s.audits = append(s.audits, fingerprint)
+	return nil
+}
+
+func (s *checkpointCommandStore) ReadCheckpointBatch(_ context.Context, _ work.ID, after uint64) (recovery.CheckpointBatch, error) {
+	batch := s.batch
+	batch.Entries = batch.Entries[after:]
+	return batch, nil
+}
+
+type checkpointCommandEgress struct {
+	objects map[string][]byte
+	access  []string
+}
+
+func (f *checkpointCommandEgress) Do(_ context.Context, scope ports.ApprovedDestination, request ports.BoundedRequest) (ports.BoundedResponse, error) {
+	url, err := scope.ResolveURL(request.URL)
+	if err != nil {
+		return ports.BoundedResponse{}, err
+	}
+	access, _, _ := strings.Cut(url.Query().Get("X-Amz-Credential"), "/")
+	f.access = append(f.access, access)
+	if access == "rejected" {
+		return ports.BoundedResponse{Status: http.StatusForbidden}, nil
+	}
+	switch {
+	case url.Query().Get("list-type") == "2":
+		return ports.BoundedResponse{Status: http.StatusOK, Body: []byte("<ListBucketResult/>")}, nil
+	case request.Method == http.MethodPut:
+		if _, exists := f.objects[url.Path]; exists && access != "nonconditional" {
+			return ports.BoundedResponse{Status: http.StatusPreconditionFailed}, nil
+		}
+		f.objects[url.Path] = bytes.Clone(request.Body)
+	case request.Method == http.MethodDelete:
+		delete(f.objects, url.Path)
+		return ports.BoundedResponse{Status: http.StatusNoContent}, nil
+	}
+	return ports.BoundedResponse{Status: http.StatusOK, Body: bytes.Clone(f.objects[url.Path])}, nil
+}
+
+func TestCheckpointCredentialCommandVerifiesBeforeRotation(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires a non-root worker fixture UID")
+	}
+	dir := t.TempDir()
+	// The credential directory must reject group and other writes regardless of umask.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	backupPath := filepath.Join(dir, "backup")
+	backup := `{"endpoint":"https://s3.example.test","bucket":"database-backup","region":"us-east-1","access_key_id":"backup-id","secret_key":"backup-only"}`
+	if err := os.WriteFile(backupPath, []byte(backup), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	store := &checkpointCommandStore{}
+	network := &checkpointCommandEgress{objects: map[string][]byte{}}
+	r := checkpointLocal{Store: store, Installation: work.ID{1}, Path: filepath.Join(dir, "checkpoints"),
+		WorkerUID: os.Geteuid(), Egress: network}
+	cmd := checkpointCommand{backupFile: backupPath, organization: work.ID{2}.String(), endpoint: "https://s3.example.test", bucket: "checkpoints"}
+	apply := func(access, secret string) error {
+		return r.set(t.Context(), cmd, strings.NewReader(`{"region":"us-east-1","access_key_id":"`+access+`","secret_key":"`+secret+`"}`))
+	}
+	if err := apply("first-key", "first-secret"); err != nil {
+		t.Fatal(err)
+	}
+	verified := store.location.VerifiedAt
+	for _, access := range []string{"rejected", "backup-id", "nonconditional"} {
+		if err := apply(access, "replacement-secret"); err == nil || store.location.VerifiedAt != verified || len(store.audits) != 1 {
+			t.Fatal("an unverified credential changed checkpoint configuration")
+		}
+	}
+	store.saveErr = errors.New("database is unavailable")
+	if err := apply("valid-key", "replacement-secret"); !errors.Is(err, store.saveErr) {
+		t.Fatalf("credential rotation accepted an unsuccessful database update: %v", err)
+	}
+	store.saveErr = nil
+	if store.location.VerifiedAt != verified || len(store.audits) != 1 {
+		t.Fatal("an unsuccessful rotation changed the destination")
+	}
+	checkpointCheckInvalidPrior(t, r, apply)
+	checkpointVerifyAndKey(t, r, cmd, network, "first-key")
+	if err := apply("second-key", "second-secret"); err != nil {
+		t.Fatal(err)
+	}
+	checkpointVerifyAndKey(t, r, cmd, network, "second-key")
+	if len(store.audits) != 2 || len(store.audits[1]) != 16 {
+		t.Fatal("credential rotation did not audit only a fingerprint")
+	}
+	checkpointExportWithoutCredential(t, r, store)
+	if err := os.Remove(r.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.verify(t.Context(), cmd, &bytes.Buffer{}); !errors.Is(err, local.ErrCheckpointCredential) {
+		t.Fatal("fresh restore did not refuse to verify without its host credential")
+	}
+}
+
+func checkpointCheckInvalidPrior(t *testing.T, r checkpointLocal, apply func(string, string) error) {
+	t.Helper()
+	if err := os.Chmod(r.Path, 0o440); err != nil {
+		t.Fatal(err)
+	}
+	if err := apply("valid-key", "replacement-secret"); !errors.Is(err, local.ErrCheckpointCredential) {
+		t.Fatalf("rotation accepted an invalid previous file: %v", err)
+	}
+	info, err := os.Stat(r.Path)
+	if err != nil || info.Mode() != 0o440 {
+		t.Fatalf("rotation replaced the invalid previous file: %v", err)
+	}
+	if err := os.Chmod(r.Path, 0o400); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkpointExportWithoutCredential(t *testing.T, r checkpointLocal, store *checkpointCommandStore) {
+	t.Helper()
+	key, signer, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(signer)
+	entry, err := recovery.SignCheckpoint(recovery.Head{}, r.Installation, 1, recovery.TrustAdvanced,
+		recovery.SubjectRef("installation/"+r.Installation.String()), time.Now(), func(raw []byte) ([]byte, error) {
+			return ed25519.Sign(signer, raw), nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.batch = recovery.CheckpointBatch{Key: key, Entries: []recovery.Checkpoint{entry}}
+	var exported bytes.Buffer
+	if err := exportCheckpoints(t.Context(), store, r.Installation, &exported); err != nil ||
+		!strings.Contains(exported.String(), "trust-advanced") ||
+		strings.Contains(exported.String(), "second-secret") || strings.Contains(exported.String(), "second-key") {
+		t.Fatal("export size or credential boundary differs from the checkpoint log")
+	}
+}
+
+func checkpointVerifyAndKey(t *testing.T, r checkpointLocal, cmd checkpointCommand, network *checkpointCommandEgress, key string) {
+	t.Helper()
+	var output bytes.Buffer
+	network.access = nil
+	if err := r.verify(t.Context(), cmd, &output); err != nil {
+		t.Fatal(err)
+	}
+	if len(network.access) == 0 || network.access[0] != key ||
+		!strings.Contains(output.String(), "database=0 remote=0") || !strings.Contains(output.String(), "delete objects") {
+		t.Fatal("verification did not use the expected current credential or report its authority")
+	}
+}

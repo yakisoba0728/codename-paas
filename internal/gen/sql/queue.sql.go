@@ -127,11 +127,13 @@ func (q *Queries) InsertStepNotice(ctx context.Context, arg InsertStepNoticePara
 }
 
 const lockPendingNotice = `-- name: LockPendingNotice :one
-SELECT operation_id, (payload->>'step_no')::integer AS step_no, trust_generation::bigint
-FROM outbox
-WHERE org_id = $1 AND id = $2 AND event_kind = 'operation.step'
-    AND published_at IS NULL AND visible_at <= clock_timestamp()
-FOR UPDATE
+SELECT pending.operation_id, (pending.payload->>'step_no')::integer AS step_no, pending.trust_generation::bigint AS trust_generation,
+       EXISTS (SELECT FROM operations o WHERE o.org_id = pending.org_id AND o.id = pending.operation_id
+           AND o.action IN ('planBackupCreate', 'planBackupVerify'))::boolean AS backup_job
+FROM outbox pending
+WHERE pending.org_id = $1 AND pending.id = $2 AND pending.event_kind = 'operation.step'
+    AND pending.published_at IS NULL AND pending.visible_at <= clock_timestamp()
+FOR UPDATE OF pending
 `
 
 type LockPendingNoticeParams struct {
@@ -143,12 +145,18 @@ type LockPendingNoticeRow struct {
 	OperationID     pgtype.UUID
 	StepNo          int32
 	TrustGeneration int64
+	BackupJob       bool
 }
 
 func (q *Queries) LockPendingNotice(ctx context.Context, arg LockPendingNoticeParams) (LockPendingNoticeRow, error) {
 	row := q.db.QueryRow(ctx, lockPendingNotice, arg.OrgID, arg.OutboxID)
 	var i LockPendingNoticeRow
-	err := row.Scan(&i.OperationID, &i.StepNo, &i.TrustGeneration)
+	err := row.Scan(
+		&i.OperationID,
+		&i.StepNo,
+		&i.TrustGeneration,
+		&i.BackupJob,
+	)
 	return i, err
 }
 

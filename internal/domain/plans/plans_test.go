@@ -456,6 +456,37 @@ func TestBatchApprovalRejectsPartialTransition(t *testing.T) {
 	}
 }
 
+func TestSingleItemBatchApprovalBindsActionAndReplay(t *testing.T) {
+	f := newFixture(t)
+	owner := scopeFor(t, 1, model.SubjectAutomation)
+	plan := f.create(t, createRequest(owner, 1, "first-key-123456789"))
+	approval := f.repo.state.approvals[plan.ID]
+	approver := scopeFor(t, 2, model.SubjectHuman)
+	items := []plans.ApprovalItem{{ID: approval.ID, PlanID: plan.ID, Digest: plan.Digest}}
+
+	single, err := plans.ApprovalIntent(approver.Ref(), items, false)
+	requireError(t, err, nil)
+	batch, err := plans.ApprovalBatchIntent(approver.Ref(), items)
+	requireError(t, err, nil)
+	if single.Action != "approveApproval" || single.Resource.Resource.ID != approval.ID ||
+		batch.Action != "approveApprovalBatch" || batch.Resource.Resource.ID != (work.ID{}) {
+		t.Fatal("single and batch intents lost their action or resource binding")
+	}
+
+	request := plans.ApprovalRequest{
+		Scope: approver, RequestID: requestID, Session: ports.HumanSession{Subject: approver.Subject().ID()},
+		Items: items, Batch: true, IdempotencyKey: "batch-approval-key-1234",
+	}
+	requireError(t, f.service.DecideApproval(t.Context(), request), nil)
+	audits := len(f.repo.state.audit)
+	requireError(t, f.service.DecideApproval(t.Context(), request), nil)
+	if len(f.repo.state.audit) != audits || f.repo.state.plans[plan.ID].Phase != model.PlanReady {
+		t.Fatal("batch replay changed the plan or appended a second audit")
+	}
+	request.Items[0].Digest = work.Digest{9}
+	requireError(t, f.service.DecideApproval(t.Context(), request), errcode.PLAN004)
+}
+
 func TestAuthorizedDenialIsTerminal(t *testing.T) {
 	f := newFixture(t)
 	owner := scopeFor(t, 1, model.SubjectAutomation)
@@ -490,4 +521,45 @@ func TestIrreversibleHumanApplyConsumesFreshProof(t *testing.T) {
 	if !f.repo.state.proofUsed {
 		t.Fatal("irreversible change was accepted without consuming an action-bound proof")
 	}
+}
+
+func TestBatchApprovalIdempotency(t *testing.T) {
+	f := newFixture(t)
+	owner := scopeFor(t, 1, model.SubjectAutomation)
+	first := f.create(t, createRequest(owner, 1, "first-key-123456789"))
+	second := f.create(t, createRequest(owner, 2, "second-key-12345678"))
+	approver := scopeFor(t, 2, model.SubjectHuman)
+	request := plans.ApprovalRequest{
+		Scope: approver, RequestID: requestID, Session: ports.HumanSession{Subject: approver.Subject().ID()},
+		Items: []plans.ApprovalItem{
+			{ID: f.repo.state.approvals[first.ID].ID, PlanID: first.ID, Digest: first.Digest},
+			{ID: f.repo.state.approvals[second.ID].ID, PlanID: second.ID, Digest: second.Digest},
+		},
+		IdempotencyKey: "short",
+	}
+	requireError(t, f.service.DecideApproval(t.Context(), request), errcode.REQ001)
+	if f.repo.state.proofUsed || len(f.repo.state.slots) != 2 {
+		t.Fatal("invalid idempotency key consumed proof or released pending slots")
+	}
+
+	request.IdempotencyKey = "approval-key-12345678"
+	requireError(t, f.service.DecideApproval(t.Context(), request), nil)
+	state := f.repo.state
+	if !state.proofUsed || len(state.slots) != 0 ||
+		state.plans[first.ID].Phase != model.PlanReady || state.plans[second.ID].Phase != model.PlanReady {
+		t.Fatal("initial approval did not consume proof and transition both plans")
+	}
+
+	request.Items[0], request.Items[1] = request.Items[1], request.Items[0]
+	requireError(t, f.service.DecideApproval(t.Context(), request), nil)
+	if len(f.repo.state.keys) != len(state.keys) || len(f.repo.state.audit) != len(state.audit) ||
+		!maps.Equal(f.repo.state.approvals, state.approvals) {
+		t.Fatal("reordered replay changed persisted approvals, audit or idempotency state")
+	}
+
+	request.Items[0].Digest = work.Digest{9}
+	requireError(t, f.service.DecideApproval(t.Context(), request), errcode.PLAN004)
+	request.Items[0].Digest = second.Digest
+	f.clock.Advance(24 * time.Hour)
+	requireError(t, f.service.DecideApproval(t.Context(), request), errcode.APPROVAL001)
 }

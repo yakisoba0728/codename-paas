@@ -29,6 +29,7 @@ type GatewayDependencies struct {
 	Relay     gateway.Relay
 	Renewal   gateway.Renewal
 	Logs      gateway.LogAuthority
+	LogGrants func(context.Context, gateway.Scope) <-chan *agentwire.DataStreamGrant
 }
 
 type Gateway struct {
@@ -51,7 +52,7 @@ func StartGateway(ctx context.Context, config GatewayConfig, deps GatewayDepende
 		return nil, err
 	}
 	service := gateway.Gateway{
-		Authority: deps.Authority, Relay: deps.Relay, Renewal: deps.Renewal, Logs: deps.Logs,
+		Authority: deps.Authority, Relay: deps.Relay, Renewal: deps.Renewal, Logs: deps.Logs, LogGrants: deps.LogGrants,
 		Inbox: gatewayInbox{store, config.Installation}, Compatibility: config.Compatibility, Actions: config.Actions,
 	}
 	server, err := service.Operations(config.TLS, config.ClientCA)

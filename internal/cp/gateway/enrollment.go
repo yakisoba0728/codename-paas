@@ -22,24 +22,44 @@ type EnrollmentEvent struct {
 
 type EnrollmentAudit func(context.Context, EnrollmentEvent) error
 
+const (
+	enrollmentAttemptsPerPrefix = 12
+	enrollmentPrefixesPerWindow = 4096
+)
+
 type attempts struct {
-	mu    sync.Mutex
-	end   time.Time
-	count map[netip.Addr]uint8
+	mu       sync.Mutex
+	end      time.Time
+	count    map[netip.Addr]uint8
+	overflow bool
 }
 
-func (a *attempts) allow(ip netip.Addr, now time.Time) bool {
+func (a *attempts) admit(ip netip.Addr, now time.Time) (admitted, audit bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !now.Before(a.end) {
-		a.end, a.count = now.Add(time.Minute), make(map[netip.Addr]uint8)
+		a.end, a.count, a.overflow = now.Add(time.Minute), make(map[netip.Addr]uint8), false
 	}
 	count := a.count[ip]
-	if !ip.IsValid() || count >= 12 || (count == 0 && len(a.count) >= 4096) {
-		return false
+	if !ip.IsValid() || (count == 0 && len(a.count) >= enrollmentPrefixesPerWindow) {
+		audit = !a.overflow
+		a.overflow = true
+		return false, audit
 	}
-	a.count[ip]++
-	return true
+	if count <= enrollmentAttemptsPerPrefix {
+		a.count[ip]++
+	}
+	return count < enrollmentAttemptsPerPrefix, count <= enrollmentAttemptsPerPrefix
+}
+
+func enrollmentAddress(remote string) netip.Addr {
+	host, _, _ := net.SplitHostPort(remote)
+	ip, _ := netip.ParseAddr(host)
+	ip = ip.Unmap()
+	if ip.Is6() {
+		return netip.PrefixFrom(ip, 64).Masked().Addr()
+	}
+	return ip
 }
 
 func Enrollment(certificate tls.Certificate, intake agentwire.EnrollmentIntake, audit EnrollmentAudit) (*http.Server, error) {
@@ -54,10 +74,8 @@ func Enrollment(certificate tls.Certificate, intake agentwire.EnrollmentIntake, 
 		TLSConfig: agentwire.ServerTLS(certificate, nil), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			host, _, _ := net.SplitHostPort(r.RemoteAddr)
-			ip, _ := netip.ParseAddr(host)
-			ip = ip.Unmap()
-			admitted := limit.allow(ip, time.Now())
+			ip := enrollmentAddress(r.RemoteAddr)
+			admitted, record := limit.admit(ip, time.Now())
 			procedure := "unknown"
 			switch r.URL.Path {
 			case path + "Enroll":
@@ -67,9 +85,11 @@ func Enrollment(certificate tls.Certificate, intake agentwire.EnrollmentIntake, 
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), checkTimeout)
 			defer cancel()
-			if err := audit(ctx, EnrollmentEvent{ip, procedure, admitted}); err != nil {
-				http.Error(w, "enrollment unavailable", http.StatusServiceUnavailable)
-				return
+			if record {
+				if err := audit(ctx, EnrollmentEvent{ip, procedure, admitted}); err != nil {
+					http.Error(w, "enrollment unavailable", http.StatusServiceUnavailable)
+					return
+				}
 			}
 			if !admitted {
 				http.Error(w, "enrollment rate limited", http.StatusTooManyRequests)

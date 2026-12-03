@@ -71,6 +71,7 @@ func (e *Executor) capabilities(ctx context.Context, target runtime.TargetRef, v
 	if verifyAdmission && supported && len(c.Diagnostics) == 0 {
 		e.checkAdmission(ctx, &c)
 	}
+	c.Restart = len(c.Diagnostics) == 0
 	return c, gw, ctx.Err()
 }
 

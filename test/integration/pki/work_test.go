@@ -82,7 +82,8 @@ func newWorkApproval(scope model.ScopeRef, subject ports.Principal) signer.WorkA
 	return signer.WorkApproval{
 		Writer: trust.API, Origin: signer.Managed, AssignmentGroup: identifier(14), ResourceID: identifier(15), CredentialID: identifier(16), Step: 2,
 		Operation: ports.AuthorizedOperation{
-			Operation:     ports.Operation{ID: ports.OperationID(identifier(20)), Scope: scope, Action: "apply", PlanID: planID},
+			Operation: ports.Operation{ID: ports.OperationID(identifier(20)), Scope: scope, Action: "apply", PlanID: planID,
+				Status: model.PhaseChange{Phase: model.OperationQueued}},
 			Authorization: ports.OperationAuthorization{Subject: subject, Scope: scope, Action: "apply", PolicyGeneration: 2, PlanDigest: digest},
 		},
 		Plan: ports.ChangePlan{ID: planID, Action: "apply", Scope: scope, Digest: digest, Subject: subject.ID(), Phase: model.PlanApplied},
@@ -140,6 +141,7 @@ func TestSignerRecomputesApprovalAndTarget(t *testing.T) {
 		{"stale trust", func(f *workFixture) { f.store.auth.Installation.Generation++ }},
 		{"stale enrollment", func(f *workFixture) { f.store.proposal.EnrollmentGeneration++ }},
 		{"old certificate", func(f *workFixture) { f.store.proposal.CertificateFingerprint[0] ^= 1 }},
+		{"revoked signer key", func(f *workFixture) { f.store.auth.Key.Revoked = true }},
 		{"old signer key", func(f *workFixture) { f.store.auth.Key.Public[0] ^= 1 }},
 		{"revoked node", func(f *workFixture) { f.store.auth.Bindings[0].Node.Revoked = true }},
 	}
@@ -169,6 +171,14 @@ func (f *workFixture) sign(t *testing.T) *agentv1.SignedEnvelope {
 		t.Fatal("invalid envelope signature")
 	}
 	return &envelope
+}
+
+func TestSignerRejectsNewEffectsDuringCancellation(t *testing.T) {
+	fixture := newWorkFixture(t)
+	fixture.store.auth.Approval.Operation.Operation.Status.Phase = model.OperationCancelling
+	if _, err := fixture.service.SignApprovedStep(t.Context(), fixture.ref); !errors.Is(err, trust.ErrDenied) {
+		t.Fatalf("취소 중 서명 거부 오류: %v", err)
+	}
 }
 
 func TestSignerPublicationReplayAndHistoryHold(t *testing.T) {
@@ -226,6 +236,20 @@ func TestSignerRetriesOnlyWithVerifiedNodeReceipt(t *testing.T) {
 	_, err = f.service.SignApprovedStep(t.Context(), f.ref)
 	requireDenied(t, err)
 	f.store.attempts.ReportSession = session
+	accepted := workcodec.Clone(receipt)
+	accepted.ReceiptPhase = agentv1.ReceiptPhase_RECEIPT_PHASE_ACCEPTED
+	f.store.attempts.Receipt = signedReceipt(t, accepted, f.identity)
+	_, err = f.service.SignApprovedStep(t.Context(), f.ref)
+	requireDenied(t, err)
+
+	f.store.attempts.Receipt = signedReceipt(t, receipt, f.identity)
+	f.store.proposal.Lease.Token--
+	f.ref.Fence = f.store.proposal.Lease
+	_, err = f.service.SignApprovedStep(t.Context(), f.ref)
+	requireDenied(t, err)
+	f.store.proposal.Lease.Token++
+	f.ref.Fence = f.store.proposal.Lease
+
 	second := f.sign(t)
 	if second.Attempt != 2 || !bytes.Equal(second.WorkDigest, first.WorkDigest) || f.key.calls != 2 {
 		t.Fatal("retry violated its signed intent")
