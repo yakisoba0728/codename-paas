@@ -48,7 +48,6 @@ runner-download|docker-x86_64||061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661
 runner-download|docker-aarch64||a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e
 runner-download|helm-amd64|v4.3.2|d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
 runner-download|helm-arm64|v4.3.2|df31cb61680ef728f82c770e5280dd565617bee6b039d37e85c677288be4bbb0
-runner-download|host-gateway-api|v1.6.3|356c2b8e286a964dc20995435659ad1095386329974793af10bbfe3eff977fe5
 tool-release|golangci-lint|v2.15.0|linux-amd64|https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz|9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea|golangci-lint-2.15.0-linux-amd64/golangci-lint
 tool-release|golangci-lint|v2.15.0|linux-arm64|https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-arm64.tar.gz|b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998|golangci-lint-2.15.0-linux-arm64/golangci-lint
 tool-release|staticcheck|v0.8.2|linux-amd64|https://github.com/dominikh/go-tools/releases/download/2026.2.2/staticcheck_linux_amd64.tar.gz|14c081e0f0d05b5a4d4c53fd3d357d4a5af9d20501465fefc9024ee828d3aa5c|staticcheck/staticcheck

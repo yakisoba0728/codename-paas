@@ -200,9 +200,9 @@ if (( ir >= 3 )); then
     openssl version
     if [[ -n $k3s_id ]]; then
         IFS='|' read -r gateway_version hash < <(awk -F '|' \
-            '$1=="runner-download" && $2=="host-gateway-api" {print $3 "|" $4}' tools/versions.lock)
+            '$1=="artifact" && $2=="gateway-api-host" {print $3 "|" $5}' tools/versions.lock)
         download "https://github.com/kubernetes-sigs/gateway-api/releases/download/$gateway_version/standard-install.yaml" \
-            "$hash" "$tmp/gateway.yaml"
+            "${hash#sha256:}" "$tmp/gateway.yaml"
         resources=$(kubectl create -f "$tmp/gateway.yaml" -o name)
         printf '%s\n' "$resources"
         mapfile -t crds < <(rg '^customresourcedefinition\.' <<< "$resources")
