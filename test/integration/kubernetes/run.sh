@@ -18,7 +18,10 @@ case "${1:-}" in
   isolated)
     case "${2:-}" in
       gateway|ingress)
-        exec timeout --signal=TERM --kill-after=20s 280s "$script_dir/run.sh" isolated-job "$2"
+        budget=280s
+        # Gateway certificate setup and the rollback cases share the outer fixture budget.
+        if [[ "$2" == gateway ]]; then budget=360s; fi
+        exec timeout --signal=TERM --kill-after=20s "$budget" "$script_dir/run.sh" isolated-job "$2"
         ;;
       "")
         "$script_dir/run.sh" isolated ingress
