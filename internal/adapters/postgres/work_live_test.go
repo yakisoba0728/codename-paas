@@ -24,7 +24,7 @@ func openWorkFixture(t *testing.T) (context.Context, *Store) {
 	return ctx, s
 }
 
-func operationFixture(t *testing.T, id byte) ports.DispatchNotice {
+func operationFixture(t *testing.T, id byte, rollback bool) ports.DispatchNotice {
 	t.Helper()
 	ctx, api := openFixture(t, API)
 	org := scopeA.Ref().OrganizationID
@@ -33,18 +33,8 @@ func operationFixture(t *testing.T, id byte) ports.DispatchNotice {
 		DispatchRef: ports.DispatchRef{OrganizationID: org, OutboxID: idOf(0x51)},
 		OperationID: ports.OperationID(idOf(0x52)), TrustGeneration: 1,
 	}
-	requireOK(t, api.InTenantTx(ctx, scopeA, ports.ReadWrite, func(ctx context.Context, scoped ports.TenantTx) error {
-		q := scoped.(*tenantTx).queries
-		// Both rows and the outbox share the API transaction exercised by apply.
-		params := sqlgen.InsertStepNoticeParams{
-			OrgID: postgresID(org), OutboxID: postgresID(n.OutboxID), OperationID: postgresID(ports.ID(n.OperationID)), TrustGeneration: 1,
-		}
-		if count, err := q.InsertStepNotice(ctx, params); err != nil || count != 0 {
-			return errors.New("notice exists before authoritative operation")
-		}
-		return nil
-	}))
-	requireOK(t, api.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	abort := errors.New("fixture aborts the operation and outbox transaction")
+	err := api.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		orgID, actor := postgresID(org), mustID(subjectA)
 		q := sqlgen.New(tx)
 		if err := q.SetTenantScope(ctx, sqlgen.SetTenantScopeParams{OrgID: orgID, SubjectID: actor}); err != nil {
@@ -68,8 +58,19 @@ func operationFixture(t *testing.T, id byte) ports.DispatchNotice {
 			return err
 		}
 		rows := tenantTx{queries: q, store: api, session: session{scopeA}}
-		return rows.Outbox().InsertNotice(ctx, n)
-	}))
+		if err := rows.Outbox().InsertNotice(ctx, n); err != nil {
+			return err
+		}
+		if rollback {
+			return abort
+		}
+		return nil
+	})
+	if rollback {
+		wantError(t, err, abort)
+		return n
+	}
+	requireOK(t, err)
 	return n
 }
 
@@ -82,15 +83,19 @@ func fixtureStepKey(n ports.DispatchNotice) ports.StepKey {
 
 func insertFixtureStep(t *testing.T, ctx context.Context, worker *Store, n ports.DispatchNotice, node bool) {
 	t.Helper()
-	var target, agent any
+	var target, agent ports.ID
 	if node {
-		target, agent = mustID("00000000-0000-4000-8000-0000000000a5"), mustID("00000000-0000-4000-8000-0000000000a6")
+		target, agent = workID("00000000-0000-4000-8000-0000000000a5"), workID("00000000-0000-4000-8000-0000000000a6")
 	}
-	requireOK(t, worker.inWorkerTx(ctx, n.OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
-		_, err := tx.Exec(ctx, `INSERT INTO operation_steps (org_id,operation_id,step_no,work_digest,target_id,agent_id)
-			VALUES ($1,$2,0,sha256('step'::bytea),$3,$4)`, postgresID(n.OrganizationID), postgresID(ports.ID(n.OperationID)), target, agent)
-		return err
-	}))
+	key := fixtureStepKey(n)
+	digest := sha256.Sum256([]byte("step"))
+	for range 2 {
+		requireOK(t, worker.EnsureStep(ctx, key, digest, target, agent))
+	}
+	changed := digest
+	changed[0] ^= 1
+	wantError(t, worker.EnsureStep(ctx, key, changed, target, agent), errcode.WORK001)
+	wantError(t, worker.EnsureStep(ctx, key, ports.Digest{}, target, agent), errcode.REQ006)
 }
 
 func wantError(t *testing.T, err, want error) {
@@ -102,16 +107,25 @@ func wantError(t *testing.T, err, want error) {
 
 func TestWorkStorePublishesAndFences(t *testing.T) {
 	ctx, store := openWorkFixture(t)
-	n := operationFixture(t, 1)
+	rolledBack := operationFixture(t, 1, true)
+	_, err := store.Acquire(ctx, fixtureStepKey(rolledBack))
+	wantError(t, err, errcode.AGENT003)
+	org, batch, err := store.NextDispatchBatch(ctx, time.Second)
+	requireOK(t, err)
+	if org != (ports.ID{}) || batch != nil {
+		t.Fatal("rolled-back transaction scheduled delivery")
+	}
+
+	n := operationFixture(t, 1, false)
 	key := fixtureStepKey(n)
-	_, err := store.Acquire(ctx, key)
+	_, err = store.Acquire(ctx, key)
 	wantError(t, err, errcode.RES001)
 	insertFixtureStep(t, ctx, store, n, false)
 	_, err = OpenWorker(ctx, "", ports.ID{}, 1, DefaultLeaseTTL)
 	wantError(t, err, ErrPoolConfiguration)
 	_, _, err = store.NextDispatchBatch(ctx, 0)
 	wantError(t, err, ErrTenantScope)
-	org, batch, err := store.NextDispatchBatch(ctx, time.Second)
+	org, batch, err = store.NextDispatchBatch(ctx, time.Second)
 	requireOK(t, err)
 	if org != n.OrganizationID || len(batch) != 1 || batch[0] != n.DispatchRef {
 		t.Fatal("apply transaction did not leave a due notice")
@@ -206,7 +220,7 @@ func signFixtureStep(t *testing.T, ctx context.Context, worker *Store, fence por
 func TestWorkStoreInboxAndAcknowledgementDeadline(t *testing.T) {
 	ctx, store := openWorkFixture(t)
 	_, gateway := openFixture(t, Gateway)
-	n := operationFixture(t, 2)
+	n := operationFixture(t, 2, false)
 	key := fixtureStepKey(n)
 	insertFixtureStep(t, ctx, store, n, true)
 	fence, err := store.Acquire(ctx, key)
@@ -255,7 +269,7 @@ func TestWorkStoreInboxAndAcknowledgementDeadline(t *testing.T) {
 		}
 	}
 
-	n = operationFixture(t, 3)
+	n = operationFixture(t, 3, false)
 	insertFixtureStep(t, ctx, store, n, true)
 	fence, err = store.Acquire(ctx, fixtureStepKey(n))
 	requireOK(t, err)
@@ -268,7 +282,7 @@ func TestWorkStoreInboxAndAcknowledgementDeadline(t *testing.T) {
 
 func TestWorkStoreUnknownEffect(t *testing.T) {
 	ctx, store := openWorkFixture(t)
-	n := operationFixture(t, 4)
+	n := operationFixture(t, 4, false)
 	insertFixtureStep(t, ctx, store, n, false)
 	key := fixtureStepKey(n)
 	fence, err := store.Acquire(ctx, key)

@@ -166,6 +166,34 @@ func (q *Queries) FinishStep(ctx context.Context, arg FinishStepParams) (int64, 
 	return result.RowsAffected(), nil
 }
 
+const insertWorkStep = `-- name: InsertWorkStep :exec
+INSERT INTO operation_steps (org_id, operation_id, step_no, work_digest, target_id, agent_id)
+VALUES ($1, $2, $3, $4::bytea,
+    $5, $6)
+ON CONFLICT (org_id, operation_id, step_no) DO NOTHING
+`
+
+type InsertWorkStepParams struct {
+	OrgID       pgtype.UUID
+	OperationID pgtype.UUID
+	StepNo      int32
+	Digest      []byte
+	TargetID    pgtype.UUID
+	AgentID     pgtype.UUID
+}
+
+func (q *Queries) InsertWorkStep(ctx context.Context, arg InsertWorkStepParams) error {
+	_, err := q.db.Exec(ctx, insertWorkStep,
+		arg.OrgID,
+		arg.OperationID,
+		arg.StepNo,
+		arg.Digest,
+		arg.TargetID,
+		arg.AgentID,
+	)
+	return err
+}
+
 const lockStep = `-- name: LockStep :one
 SELECT attempt, lease_holder, lease_fence::bigint, lease_expires_at, work_digest::bytea, completed_at, agent_id, target_id,
        coalesce(lease_expires_at > clock_timestamp(), false)::boolean AS lease_live,

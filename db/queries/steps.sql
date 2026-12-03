@@ -97,3 +97,9 @@ WHERE o.org_id = sqlc.arg(org_id) AND (sqlc.narg(operation_id)::uuid IS NULL OR 
     AND NOT EXISTS (SELECT FROM work_receipts AS r
         WHERE (r.org_id, r.operation_id, r.step_no, r.sequence_no) = (e.org_id, e.operation_id, e.step_no, e.sequence_no))
 ORDER BY o.id LIMIT 16;
+
+-- name: InsertWorkStep :exec
+INSERT INTO operation_steps (org_id, operation_id, step_no, work_digest, target_id, agent_id)
+VALUES (sqlc.arg(org_id), sqlc.arg(operation_id), sqlc.arg(step_no), sqlc.arg(digest)::bytea,
+    sqlc.narg(target_id), sqlc.narg(agent_id))
+ON CONFLICT (org_id, operation_id, step_no) DO NOTHING;

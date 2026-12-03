@@ -101,31 +101,55 @@ func (tx *tenantTx) Complete(ctx context.Context, fence ports.LeaseFence, receip
 	return tx.store.completeLocalStep(ctx, tx.queries, fence, receipt)
 }
 
-func (store *Store) lockStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey) (sqlgen.LockStepRow, error) {
-	var step sqlgen.LockStepRow
+func (store *Store) lockOperation(ctx context.Context, q *sqlgen.Queries, key ports.StepKey) (sqlgen.LockStepOperationRow, error) {
+	var state sqlgen.LockStepOperationRow
 	if key.OrganizationID == (ports.ID{}) || key.OperationID == (ports.OperationID{}) ||
 		key.TrustGeneration == 0 || key.TrustGeneration > math.MaxInt64 || key.Step > math.MaxInt32 {
-		return step, errcode.REQ006
+		return state, errcode.REQ006
 	}
 	install := postgresID(store.installation)
 	if err := q.ShareTrustLock(ctx, install); err != nil {
-		return step, databaseError("could not lock installation trust", err)
+		return state, databaseError("could not lock installation trust", err)
 	}
-	org, operation := postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID))
 	state, err := q.LockStepOperation(ctx, sqlgen.LockStepOperationParams{
-		OrgID: org, OperationID: operation, InstallationID: install, TrustGeneration: int64(key.TrustGeneration),
+		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)), InstallationID: install, TrustGeneration: int64(key.TrustGeneration),
 	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return step, errcode.AGENT003
+		return state, errcode.AGENT003
 	case err != nil:
-		return step, databaseError("could not lock operation", err)
+		return state, databaseError("could not lock operation", err)
 	case state.TrustGeneration != int64(key.TrustGeneration):
-		return step, errcode.AGENT003
+		return state, errcode.AGENT003
 	case state.WritesLocked:
-		return step, ErrWritesLocked
+		return state, ErrWritesLocked
 	}
-	step, err = q.LockStep(ctx, sqlgen.LockStepParams{OrgID: org, OperationID: operation, StepNo: int32(key.Step)})
+	return state, nil
+}
+
+func runnableOperation(state sqlgen.LockStepOperationRow) error {
+	switch {
+	case state.CancelRequestedAt.Valid || state.FinishedAt.Valid || state.Phase == sqlgen.OperationPhaseCancelling:
+		return errcode.WORK003
+	case state.Phase == sqlgen.OperationPhaseHeld:
+		return errcode.WORK002
+	default:
+		return nil
+	}
+}
+
+func stepParams(key ports.StepKey) sqlgen.LockStepParams {
+	return sqlgen.LockStepParams{
+		OrgID: postgresID(key.OrganizationID), OperationID: postgresID(ports.ID(key.OperationID)), StepNo: int32(key.Step),
+	}
+}
+
+func (store *Store) lockStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey) (sqlgen.LockStepRow, error) {
+	state, err := store.lockOperation(ctx, q, key)
+	if err != nil {
+		return sqlgen.LockStepRow{}, err
+	}
+	step, err := q.LockStep(ctx, stepParams(key))
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return step, errcode.RES001
@@ -133,13 +157,41 @@ func (store *Store) lockStep(ctx context.Context, q *sqlgen.Queries, key ports.S
 		return step, databaseError("could not lock work step", err)
 	case step.CompletedAt.Valid:
 		return step, ErrAlreadyDone
-	case state.CancelRequestedAt.Valid || state.FinishedAt.Valid || state.Phase == sqlgen.OperationPhaseCancelling:
-		return step, errcode.WORK003
-	case state.Phase == sqlgen.OperationPhaseHeld:
-		return step, errcode.WORK002
 	default:
-		return step, nil
+		return step, runnableOperation(state)
 	}
+}
+
+// EnsureStep materializes the approved immutable input before the first lease.
+func (store *Store) EnsureStep(ctx context.Context, key ports.StepKey, digest ports.Digest, target, agent ports.ID) error {
+	if digest == (ports.Digest{}) || agent != (ports.ID{}) && target == (ports.ID{}) {
+		return errcode.REQ006
+	}
+	return store.inWorkerTx(ctx, key.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
+		state, err := store.lockOperation(ctx, q, key)
+		if err != nil {
+			return err
+		}
+		if err := runnableOperation(state); err != nil {
+			return err
+		}
+		params := stepParams(key)
+		targetID, agentID := postgresID(target), postgresID(agent)
+		if err := q.InsertWorkStep(ctx, sqlgen.InsertWorkStepParams{
+			OrgID: params.OrgID, OperationID: params.OperationID, StepNo: params.StepNo,
+			Digest: digest[:], TargetID: targetID, AgentID: agentID,
+		}); err != nil {
+			return databaseError("could not record work step", err)
+		}
+		step, err := q.LockStep(ctx, params)
+		if err != nil {
+			return databaseError("could not read work step for comparison", err)
+		}
+		if ports.Digest(step.WorkDigest) != digest || step.TargetID != targetID || step.AgentID != agentID {
+			return errcode.WORK001
+		}
+		return nil
+	})
 }
 
 func (store *Store) acquireStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey) (ports.LeaseFence, error) {
