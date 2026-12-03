@@ -78,8 +78,7 @@ func (e Executor) execute(ctx context.Context, v runtime.VerifiedEnvelope, w *wo
 	if check != nil {
 		result.ReceiptPhase, result.Code = workcodec.Rejected, "execution-not-authorized"
 	}
-	kind := v.Action().Kind()
-	if kind == work.ActionEnsureTunnelConnector || kind == work.ActionRetireTunnelConnector {
+	if w.GetInput().GetEnsureTunnelConnector() != nil || w.GetInput().GetRetireTunnelConnector() != nil {
 		switch result.ReceiptPhase {
 		case workcodec.Rejected:
 			result.Code = string(errcode.AGENT003)
