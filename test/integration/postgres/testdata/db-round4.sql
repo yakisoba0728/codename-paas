@@ -116,7 +116,9 @@ SELECT qa4.expect_rows('RS-7 worker의 리비전 결속 적용 순번 저장',
       SELECT FROM applied WHERE applied_restart_ordinal=2$sql$, :'RR', :'RE', :'RP', :'T'), 1);
 SELECT qa4.expect_denied('EDGE-5 worker는 전환 마무리 불가', $$UPDATE routes SET exposure_mode='tunnel'$$);
 SELECT qa4.expect_denied('TXT-9 worker는 대기 토큰 읽기 불가', 'SELECT token FROM route_dns_challenges');
-SELECT qa4.expect_denied('DR-1 worker는 복구 단계 읽기 불가', 'SELECT stage FROM recovery_states');
+SELECT set_config('app.installation_id', '', true);
+SELECT qa4.expect_rows('DR-1 worker의 설치 문맥 없는 복구 단계 조회', 'SELECT stage FROM recovery_states', 0);
+SELECT qa4.expect_denied('DR-1a worker의 복구 증거 열 조회 거부', 'SELECT checkpoint_digest FROM recovery_states');
 SELECT qa4.expect_denied('DR-16 worker의 조건부 단계 전진 거부',
     $$UPDATE recovery_states SET stage='unlocked' WHERE stage='awaiting-fence' RETURNING stage$$);
 SELECT qa4.expect_rows('HLD-1 승인 뒤 위험 상향 보류 기록',
@@ -229,6 +231,8 @@ SELECT set_config('app.installation_id', :'A', true);
 SELECT qa4.expect_rows('CP-5 다른 설치의 항목 조회 차단', 'SELECT * FROM recovery_checkpoint_entries', 0);
 SELECT qa4.expect_rows('CP-6 다른 설치의 복제 위치 조회 차단', 'SELECT * FROM recovery_checkpoint_destinations', 0);
 SELECT set_config('app.installation_id', :'I', true);
+SELECT qa4.expect_rows('DR-1b worker의 설치별 복구 단계 조회',
+    $$SELECT installation_id,cause,stage,trust_generation FROM recovery_states WHERE stage='awaiting-fence'$$, 1);
 SELECT qa4.expect_rows('CP-7 worker가 설치 범위의 체크포인트 항목을 읽음',
     $$SELECT sequence,entry_digest,signature FROM recovery_checkpoint_entries WHERE sequence>2$$, 2);
 SELECT qa4.expect_rows('CP-8 worker가 검증된 복제 위치를 읽음',

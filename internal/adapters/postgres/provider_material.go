@@ -103,7 +103,7 @@ func (store *Store) readProviderMaterial(ctx context.Context, installation ports
 		if !begin || result.Recorded {
 			return nil
 		}
-		return tx.beginMaterialAttempt(ctx, &result)
+		return tx.beginMaterialAttempt(ctx, &result, binding.recovery)
 	})
 	if err != nil {
 		return ports.ApprovedProviderMaterial{}, err

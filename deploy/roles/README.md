@@ -101,13 +101,15 @@ worker는 체크포인트 위치 행의 세대에 해당하는 `/etc/codename/ch
 --storage-file <백업 읽기 구성> --dsn-file <격리 DB DSN> --postgres-tool <pg_restore> --scratch <디렉터리>`를
 실행합니다. `CODENAME_INSTALLATION_ID`와 `CODENAME_RECOVERY_DATABASE_DSN_FILE`도 설정합니다.
 복원 DSN과 복구 역할 DSN은 같은 격리 DB를 지정합니다. 복구 키트 JSON에는 `backup_identity`,
-`backup_verify_key`(Ed25519 공개 키의 소문자 16진수), `master_key_file`, `trust_floor`를 둡니다.
+`backup_verify_key`, `checkpoint_verify_key`, `master_key_file`, `trust_floor`를 둡니다.
+두 검증 키는 Ed25519 공개 키를 소문자 16진수로 기록합니다.
 설치 키가 포함된 아카이브는 `--keys-dir`, `--key-api-uid`, `--worker-uid`를 요구합니다.
 복원 키트와 백업 읽기 구성 파일은 root 소유 `0400`입니다.
 
-`codename-server restore status`로 대상과 전진 가능 여부를 확인합니다. 체크포인트 재적용 때는
-`CODENAME_RESTORE_CHECKPOINT_EVIDENCE_FILE`에 독립적으로 보존한 `installation`, `head`,
-`verify_key` JSON 파일 경로를 넣고 `codename-server restore continue`를 실행합니다.
+`codename-server restore status`로 대상과 전진 가능 여부를 확인합니다. 새 호스트에서는 먼저
+`codename-server checkpoint destination set`으로 체크포인트 자격을 등록합니다.
+`codename-server restore continue --recovery-kit <file> --checkpoint-head <순번:세대:digest>`로
+체크포인트를 재적용합니다. 끝 항목의 순번·세대·digest는 독립적으로 보존한 값을 입력합니다.
 노드·공급자 단계에서 `codename-server restore exclude <대상 참조> --reason <사유>`를 실행할 수
 있습니다. 각 단계에서 대기 대상이 사라지면 `codename-server restore continue`로 한 단계 전진합니다.
 
@@ -116,6 +118,20 @@ worker는 체크포인트 위치 행의 세대에 해당하는 `/etc/codename/ch
 전환합니다. 세 파일은 root 소유 `0400`입니다. 서명한 전이와 체크포인트를 함께 커밋합니다.
 `awaiting-unlock`에서는 새 세대 관리자 MFA 세션을 확인한 뒤 `codename-server restore unlock
 --recovery-key <Ed25519 seed>`를 실행합니다.
+
+체크포인트를 읽거나 검증할 수 없으면 복구가 `checkpoint-unavailable`에 머뭅니다. 독립적으로
+보존한 끝 항목이 없으면 `restore continue --recovery-kit <file>`로 이 상태를 기록합니다.
+설치 소유 조직 관리자가 이 단계에서 다시 로그인하고 MFA를 완료한 후, 세션 자격을 root 소유
+`0400` 파일에 두고 실행합니다.
+
+```text
+codename-server restore unlock --break-glass --recovery-key <file>   --operator-session-file <file> --reason <사유>
+```
+
+로컬 명령은 API 역할의 `CODENAME_DATABASE_DSN_FILE`과 `CODENAME_IDENTITY_KEY_FILE`로 그 세션을 확인합니다.
+복원된 세션·API·CI·AI·확인 토큰과 공급자 인증 자격은 폐기합니다. 복구 운영자를 제외한 계정은
+비활성화합니다. 영향받은 식별자를 출력하고 설치 감사에 남깁니다. 이어서 신뢰 펜싱, 관리자 MFA,
+노드·공급자 정리와 최종 잠금 해제를 진행합니다.
 
 ### 에이전트 로그 스풀
 

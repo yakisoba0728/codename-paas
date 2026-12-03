@@ -19,7 +19,7 @@ import (
 
 const providerAttemptType = "example.codename.provider-material.attempt-started"
 
-func (tx *tenantTx) beginMaterialAttempt(ctx context.Context, material *ports.ApprovedProviderMaterial) error {
+func (tx *tenantTx) beginMaterialAttempt(ctx context.Context, material *ports.ApprovedProviderMaterial, recovering bool) error {
 	key, fence := material.Step.Key, material.Step.Fence
 	step, err := tx.queries.LockStep(ctx, stepParams(key))
 	if err != nil || step.TargetID.Valid || step.AgentID.Valid || !sameLease(step, fence) {
@@ -42,15 +42,26 @@ func (tx *tenantTx) beginMaterialAttempt(ctx context.Context, material *ports.Ap
 	if !now.Before(material.ExpiresAt) {
 		return errcode.SECRET001
 	}
+	return tx.recordMaterialAttempt(ctx, material, now, recovering)
+}
+
+func (tx *tenantTx) recordMaterialAttempt(ctx context.Context, material *ports.ApprovedProviderMaterial, now time.Time, recovering bool) error {
+	key, fence := material.Step.Key, material.Step.Fence
+	var account *string
+	if recovering {
+		reference := work.ID(material.Account).String()
+		account = &reference
+	}
 	eventID, err := (id.Random{}).New()
 	if err != nil {
 		return err
 	}
 	_, err = tx.raw.Exec(ctx, `INSERT INTO domain_events (org_id,id,event_type,source,occurred_at,payload)
 		VALUES ($1,$2,$3,'worker',$4,jsonb_build_object('operation',$5::text,'trustGeneration',$6::text,
-			'step',$7::text,'version',$8::text,'attempt',$9::integer))`, tx.org(), postgresID(eventID),
+			'step',$7::text,'version',$8::text,'attempt',$9::integer) ||
+		jsonb_strip_nulls(jsonb_build_object('recoveryAccount',$10::text,'secret',$11::text)))`, tx.org(), postgresID(eventID),
 		providerAttemptType, now, work.ID(key.OperationID).String(), strconv.FormatUint(uint64(key.TrustGeneration), 10), strconv.FormatUint(uint64(key.Step), 10),
-		material.Version.VersionID.String(), signedStepNumber(fence.Attempt))
+		material.Version.VersionID.String(), signedStepNumber(fence.Attempt), account, material.Version.SecretID.String())
 	if err != nil {
 		return databaseError("could not record provider material attempt start", err)
 	}

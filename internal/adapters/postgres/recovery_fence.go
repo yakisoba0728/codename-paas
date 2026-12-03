@@ -33,7 +33,7 @@ func (s *RecoveryStore) Fence(ctx context.Context, installation work.ID, keys Re
 		if err != nil {
 			return err
 		}
-		if !keys.PreviousCPStopped || state.Stage != recovery.AwaitingFence || state.Floor >= math.MaxInt64 || state.Emergency {
+		if !keys.PreviousCPStopped || state.Stage != recovery.AwaitingFence || state.Floor >= math.MaxInt64 {
 			return recovery.ErrRestore
 		}
 		return installRecoveryFence(ctx, tx, state, keys)

@@ -171,7 +171,7 @@ SELECT (i.restore_locked OR i.issuance_lock_reason IS NOT DISTINCT FROM 'cp-hist
     OR EXISTS (SELECT FROM recovery_states WHERE stage<>'unlocked'))::boolean AS recovery_locked,
     (NOT i.upgrade_failed_locked AND i.trust_generation=sqlc.arg(generation)::bigint
         AND EXISTS (SELECT FROM recovery_states WHERE trust_generation=i.trust_generation
-            AND stage IN ('awaiting-administrator','awaiting-nodes','awaiting-providers','awaiting-unlock')))::boolean AS administrator_window
+            AND stage IN ('checkpoint-unavailable','awaiting-administrator','awaiting-nodes','awaiting-providers','awaiting-unlock')))::boolean AS administrator_window
 FROM installations i WHERE i.id = sqlc.arg(installation_id);
 
 -- name: RecoveryLoginAdministrator :one

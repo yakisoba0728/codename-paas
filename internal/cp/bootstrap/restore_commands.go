@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -23,16 +25,21 @@ import (
 
 const restoreTrustUsage = "usage: codename-server restore continue --previous-cp-stopped --recovery-key <file> --node-ca <file> --work-key <file>"
 
-const restoreUsage = "usage: codename-server restore status|continue|exclude <target> --reason <reason>|unlock --recovery-key <file> | restore --from <archive digest> --recovery-kit <file>"
+const restoreUsage = "usage: codename-server restore status|continue [--recovery-kit <file> --checkpoint-head <sequence:generation:digest>]|exclude <target> --reason <reason>|unlock --recovery-key <file> | restore --from <archive digest> --recovery-kit <file>"
 
 type restoreCommand struct {
 	verb, reason string
 	ref          recovery.TargetRef
+	replay       restoreReplayOptions
 }
 
 func parseRestoreCommand(args []string) (restoreCommand, error) {
-	if len(args) == 1 && (args[0] == "status" || args[0] == "continue") {
+	if len(args) == 1 && args[0] == "status" {
 		return restoreCommand{verb: args[0]}, nil
+	}
+	if len(args) > 0 && args[0] == "continue" {
+		replay, err := parseRestoreReplay(args[1:])
+		return restoreCommand{verb: args[0], replay: replay}, err
 	}
 	if len(args) != 4 || args[0] != "exclude" || args[2] != "--reason" {
 		return restoreCommand{}, errUsage
@@ -55,7 +62,7 @@ func runRestoreCommand(ctx context.Context, args []string, output io.Writer) int
 		_, _ = fmt.Fprintln(output, restoreUsage)
 		return 2
 	}
-	if args[0] == "unlock" || (args[0] == "continue" && len(args) > 1) {
+	if args[0] == "unlock" || (args[0] == "continue" && slices.ContainsFunc(args[1:], isRestoreFenceFlag)) {
 		return runRestoreTrustCommand(ctx, args, output)
 	}
 	if strings.HasPrefix(args[0], "--") {
@@ -73,7 +80,7 @@ func runRestoreCommand(ctx context.Context, args []string, output io.Writer) int
 		case "status":
 			return writeRestoreStatus(output, service, ctx, id)
 		case "continue":
-			return continueLocalRestore(ctx, store, service, id, output)
+			return continueLocalRestore(ctx, store, service, id, cmd.replay, output)
 		default:
 			return errUsage
 		}
@@ -110,16 +117,20 @@ func writeRestoreStatus(output io.Writer, store *postgres.RecoveryStore, ctx con
 	return json.NewEncoder(output).Encode(status)
 }
 
-func continueLocalRestore(ctx context.Context, store *postgres.Store, service *postgres.RecoveryStore, id work.ID, output io.Writer) error {
+func continueLocalRestore(ctx context.Context, store *postgres.Store, service *postgres.RecoveryStore, id work.ID,
+	options restoreReplayOptions, output io.Writer) error {
 	status, err := service.Status(ctx, id)
 	if err != nil {
 		return err
 	}
 	if status.Stage == recovery.AwaitingCheckpoint || status.Stage == recovery.CheckpointUnavailable {
-		if err := replayLocalCheckpoints(ctx, store, service, id); err != nil {
+		if err := replayLocalCheckpoints(ctx, store, service, id, options); err != nil {
 			return err
 		}
 		return writeRestoreStatus(output, service, ctx, id)
+	}
+	if options.kit != "" {
+		return recovery.ErrRestore
 	}
 	status, err = service.Continue(ctx, id)
 	if status.Stage != "" {
@@ -128,34 +139,94 @@ func continueLocalRestore(ctx context.Context, store *postgres.Store, service *p
 	return err
 }
 
-type replayEvidence struct {
-	Installation work.ID       `json:"installation"`
-	Head         recovery.Head `json:"head"`
-	VerifyKey    string        `json:"verify_key"`
+type restoreReplayOptions struct {
+	kit         string
+	head        recovery.Head
+	expectedSet bool
 }
 
-func replayLocalCheckpoints(ctx context.Context, store *postgres.Store, service *postgres.RecoveryStore, id work.ID) error {
-	raw, err := readKeyFile(os.Getenv("CODENAME_RESTORE_CHECKPOINT_EVIDENCE_FILE"), 0)
+func parseRestoreReplay(args []string) (restoreReplayOptions, error) {
+	var options restoreReplayOptions
+	if len(args) == 0 {
+		return options, nil
+	}
+	var head string
+	flags := flag.NewFlagSet("restore continue", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.StringVar(&options.kit, "recovery-kit", "", "root-owned recovery kit JSON")
+	flags.StringVar(&head, "checkpoint-head", "", "independently preserved sequence:generation:digest")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || options.kit == "" {
+		return restoreReplayOptions{}, errUsage
+	}
+	if head != "" {
+		var err error
+		options.head, err = parseCheckpointHead(head)
+		if err != nil {
+			return restoreReplayOptions{}, err
+		}
+		options.expectedSet = true
+	}
+	return options, nil
+}
+
+func parseCheckpointHead(value string) (recovery.Head, error) {
+	var head recovery.Head
+	sequence, rest, _ := strings.Cut(value, ":")
+	generation, digest, _ := strings.Cut(rest, ":")
+	seq, seqErr := strconv.ParseUint(sequence, 10, 63)
+	gen, genErr := strconv.ParseUint(generation, 10, 63)
+	if len(digest) != hex.EncodedLen(len(head.Digest)) {
+		return recovery.Head{}, errUsage
+	}
+	size, digestErr := hex.Decode(head.Digest[:], []byte(digest))
+	if seqErr != nil || genErr != nil || digestErr != nil || size != len(head.Digest) ||
+		seq == 0 || gen == 0 || head.Digest == (work.Digest{}) || digest != head.Digest.String() {
+		return recovery.Head{}, errUsage
+	}
+	head.Sequence, head.Generation = seq, work.Generation(gen)
+	return head, nil
+}
+
+func replayLocalCheckpoints(ctx context.Context, store *postgres.Store, service *postgres.RecoveryStore, id work.ID, options restoreReplayOptions) error {
+	if options.kit == "" {
+		return errUsage
+	}
+	public, err := readCheckpointKitKey(options.kit)
 	if err != nil {
-		return recovery.ErrCheckpoint
+		return err
 	}
-	var evidence replayEvidence
-	if json.Unmarshal(raw, &evidence) != nil || evidence.Installation != id {
-		return recovery.ErrCheckpoint
-	}
-	public, err := hex.DecodeString(evidence.VerifyKey)
-	if err != nil || len(public) != ed25519.PublicKeySize {
-		return recovery.ErrCheckpoint
+	if !options.expectedSet {
+		return service.Replay(ctx, id, recovery.Head{}, nil, nil)
 	}
 	base, err := store.ReadCheckpointHead(ctx, id)
 	if err != nil {
 		return err
 	}
-	entries, err := readLocalCheckpointSuffix(ctx, store, id, base, evidence.Head, public)
+	entries, err := readLocalCheckpointSuffix(ctx, store, id, base, options.head, public)
 	if err != nil {
+		if errors.Is(err, local.ErrCheckpointCredential) || errors.Is(err, recovery.ErrCheckpoint) {
+			return errors.Join(err, service.Replay(ctx, id, recovery.Head{}, nil, nil))
+		}
 		return err
 	}
-	return service.Replay(ctx, id, evidence.Head, entries, public)
+	return service.Replay(ctx, id, options.head, entries, public)
+}
+
+func readCheckpointKitKey(path string) (ed25519.PublicKey, error) {
+	raw, err := readKeyFile(path, 0)
+	if err != nil {
+		return nil, recovery.ErrCheckpoint
+	}
+	defer clear(raw)
+	var kit restoreKit
+	if json.Unmarshal(raw, &kit) != nil {
+		return nil, recovery.ErrCheckpoint
+	}
+	public, err := hex.DecodeString(kit.CheckpointVerifyKey)
+	if err != nil || len(public) != ed25519.PublicKeySize {
+		return nil, recovery.ErrCheckpoint
+	}
+	return public, nil
 }
 
 func readLocalCheckpointSuffix(ctx context.Context, store *postgres.Store, id work.ID, base, head recovery.Head, key ed25519.PublicKey) ([]recovery.Checkpoint, error) {

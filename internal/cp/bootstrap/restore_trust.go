@@ -6,22 +6,36 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"flag"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/signing"
 	"github.com/codename-dev/codename/internal/domain/recovery"
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
-	"github.com/codename-dev/codename/internal/workcodec"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
+
+func isRestoreFenceFlag(value string) bool {
+	name, _, _ := strings.Cut(value, "=")
+	switch name {
+	case "--recovery-key", "--previous-cp-stopped", "--node-ca", "--work-key":
+		return true
+	default:
+		return false
+	}
+}
 
 type restoreTrustOptions struct {
 	verb, recoveryKey, nodeCA, workKey string
-	previousStopped                    bool
+	reason, operatorSession            string
+	previousStopped, emergency         bool
 }
 
 func parseRestoreTrust(args []string) (restoreTrustOptions, error) {
@@ -34,9 +48,17 @@ func parseRestoreTrust(args []string) (restoreTrustOptions, error) {
 		flags.BoolVar(&input.previousStopped, "previous-cp-stopped", false, "confirm that the previous control plane has stopped")
 		flags.StringVar(&input.nodeCA, "node-ca", "", "new Ed25519 CA certificate PEM file")
 		flags.StringVar(&input.workKey, "work-key", "", "new raw Ed25519 work signing public key file")
+	} else {
+		flags.BoolVar(&input.emergency, "break-glass", false, "revoke restored credentials after unavailable checkpoint evidence")
+		flags.StringVar(&input.reason, "reason", "", "reason for emergency recovery")
+		flags.StringVar(&input.operatorSession, "operator-session-file", "", "root-owned MFA session credential file")
 	}
 	if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || input.recoveryKey == "" ||
 		(input.verb == "continue" && (!input.previousStopped || input.nodeCA == "" || input.workKey == "")) {
+		return restoreTrustOptions{}, errUsage
+	}
+	if input.emergency != (input.reason != "" && input.operatorSession != "") ||
+		(!input.emergency && (input.reason != "" || input.operatorSession != "")) {
 		return restoreTrustOptions{}, errUsage
 	}
 	return input, nil
@@ -56,6 +78,9 @@ func runRestoreTrustCommand(ctx context.Context, args []string, output io.Writer
 		key, err := signing.NewEd25519(seed)
 		if err != nil {
 			return recovery.ErrRestore
+		}
+		if input.emergency {
+			return runRestoreEmergency(ctx, service, install, input, key, output)
 		}
 		if err := input.apply(ctx, service, install, key); err != nil {
 			return err
@@ -87,20 +112,50 @@ func (input restoreTrustOptions) apply(ctx context.Context, service *postgres.Re
 	}
 	return service.Fence(ctx, install, postgres.RecoveryFence{PreviousCPStopped: input.previousStopped, NodeCA: ca, WorkKey: workKey, Key: public[:], Sign: key.Sign,
 		Proof: func(keyID string, old, next work.Generation, manifest work.Digest) ([]byte, error) {
-			return encodeRecoveryTransition(install, key, keyID, old, next, manifest)
+			return agentwire.EncodeTrustTransition(install, old, next, manifest, keyID, key.Sign)
 		}})
 }
 
-func encodeRecoveryTransition(install work.ID, key *signing.Ed25519, keyID string, old, next work.Generation, manifest work.Digest) ([]byte, error) {
-	transition := &agentv1.TrustTransition{InstallationId: install.String(), PreviousGeneration: uint64(old),
-		TrustGeneration: uint64(next), TrustManifestDigest: manifest[:], KeyId: keyID}
-	body, err := workcodec.SigningInput(transition)
+func runRestoreEmergency(ctx context.Context, store *postgres.RecoveryStore, installation work.ID,
+	options restoreTrustOptions, key *signing.Ed25519, output io.Writer) error {
+	operator, err := authenticateEmergencyOperator(ctx, installation, options.operatorSession)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	transition.Signature, err = key.Sign(body)
+	public := key.PublicKey()
+	report, err := store.BreakGlass(ctx, installation, postgres.RecoveryEmergency{
+		Session: operator, Key: public[:], Sign: key.Sign, Reason: options.reason,
+	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return workcodec.Canonical(transition)
+	status, err := store.Status(ctx, installation)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(output).Encode(struct {
+		Status   recovery.Status          `json:"status"`
+		Affected postgres.EmergencyReport `json:"affected"`
+	}{status, report})
+}
+
+func authenticateEmergencyOperator(ctx context.Context, installation work.ID, path string) (ports.HumanSession, error) {
+	raw, err := readKeyFile(path, 0)
+	if err != nil {
+		return ports.HumanSession{}, recovery.ErrRestore
+	}
+	defer clear(raw)
+	store, err := openCheckpointDB(ctx, os.Getenv("CODENAME_DATABASE_DSN_FILE"), postgres.API)
+	if err != nil {
+		return ports.HumanSession{}, err
+	}
+	defer store.Close()
+	_, identity, key, err := openAPIIdentity(store, installation, os.Getenv("CODENAME_IDENTITY_KEY_FILE"))
+	if err != nil {
+		return ports.HumanSession{}, err
+	}
+	defer key.Destroy()
+	sessionToken := secretvalue.New(raw)
+	defer sessionToken.Destroy()
+	return identity.AuthenticateSession(ctx, sessionToken)
 }

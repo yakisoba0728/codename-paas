@@ -23,26 +23,33 @@ const postgresImage = "docker.io/library/postgres:18.7@sha256:64c8b0d31e4ab6ea66
 // Postgres starts the pinned bundle and returns a short-lived loopback DSN.
 func Postgres(t testing.TB) (context.Context, string) {
 	t.Helper()
+	ctx, dsn, _ := PostgresContainer(t)
+	return ctx, dsn
+}
+
+// PostgresContainer also provides the isolated container for tests that run local root commands.
+func PostgresContainer(t testing.TB) (context.Context, string, testcontainers.Container) {
+	t.Helper()
 	run := newLiveRun(t, "CODENAME_TEST_POSTGRES")
 	lab, err := newDockerRun(run)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dsn, err := lab.postgres()
+	dsn, node, err := lab.postgres()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return run.ctx, dsn
+	return run.ctx, dsn, node
 }
 
-func (lab dockerRun) postgres() (string, error) {
+func (lab dockerRun) postgres() (string, testcontainers.Container, error) {
 	port, err := network.ParsePort("5432/tcp")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	volume, err := lab.volume(lab.name + "-postgres-data")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	password := rand.Text()
 	node, err := lab.start(testcontainers.ContainerRequest{
@@ -55,15 +62,15 @@ func (lab dockerRun) postgres() (string, error) {
 		},
 	})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	ports, err := node.Ports(lab.ctx)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	bindings := ports[port]
 	if len(bindings) != 1 || bindings[0].HostIP.String() != "127.0.0.1" || bindings[0].HostPort == "" {
-		return "", errors.New("PostgreSQL must have a loopback port binding")
+		return "", nil, errors.New("PostgreSQL must have a loopback port binding")
 	}
 	dsn := (&url.URL{
 		Scheme: "postgres", Host: net.JoinHostPort("127.0.0.1", bindings[0].HostPort),
@@ -77,5 +84,5 @@ func (lab dockerRun) postgres() (string, error) {
 		}
 		return connection.Close(ctx)
 	})
-	return dsn, err
+	return dsn, node, err
 }

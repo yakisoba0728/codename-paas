@@ -271,21 +271,11 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	}
 	defer store.Close()
 
-	keyData, err := readAPISecret(env.identityFile, 32)
+	backend, identityService, key, err := openAPIIdentity(store, env.installation, env.identityFile)
 	if err != nil {
 		return err
 	}
-	key := secretvalue.New(keyData)
-	clear(keyData)
 	defer key.Destroy()
-	backend, err := postgres.NewIdentityStore(store, env.installation, key)
-	if err != nil {
-		return err
-	}
-	identityService, err := identity.New(identity.Store(backend), clock.Real{}, id.Random{}, env.installation, key)
-	if err != nil {
-		return err
-	}
 	planKey, err := deriveAPIKey(key, "change-plan")
 	if err != nil {
 		return err
@@ -365,6 +355,26 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	}
 	logger.Write(ctx, slog.LevelInfo, "bootstrap stopped", log.Fields{Component: "api", Phase: "stopped"})
 	return nil
+}
+
+func openAPIIdentity(store *postgres.Store, installation work.ID, keyFile string) (*postgres.IdentityStore, *identity.Service, secretvalue.Value, error) {
+	keyData, err := readAPISecret(keyFile, 32)
+	if err != nil {
+		return nil, nil, secretvalue.Value{}, err
+	}
+	key := secretvalue.New(keyData)
+	clear(keyData)
+	backend, err := postgres.NewIdentityStore(store, installation, key)
+	if err != nil {
+		key.Destroy()
+		return nil, nil, secretvalue.Value{}, err
+	}
+	service, err := identity.New(identity.Store(backend), clock.Real{}, id.Random{}, installation, key)
+	if err != nil {
+		key.Destroy()
+		return nil, nil, secretvalue.Value{}, err
+	}
+	return backend, service, key, nil
 }
 
 // IdentityAPIDependencies wires the installation and operation stores into the API.
