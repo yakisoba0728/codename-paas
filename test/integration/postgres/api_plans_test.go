@@ -103,7 +103,7 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsn string
 	f.checkHumanApply(t, ctx, service, planStore, human)
 	t.Log("revoke issued credential")
 	f.checkCredentialRevocation(t, ctx, backend, auth, human, session, clock, ai)
-	f.checkConfirmation(t, admin, ctx, backend, auth, human, session, clock)
+	f.checkConfirmation(t, admin, ctx, backend, auth, human, session, clock, operation)
 
 }
 
@@ -362,7 +362,7 @@ func (f *apiFixture) checkHumanApply(t *testing.T, ctx context.Context, service 
 }
 
 func (f *apiFixture) checkConfirmation(t *testing.T, admin *pgx.Conn, ctx context.Context, backend *postgres.IdentityStore,
-	auth *identity.Service, human model.TenantScope, session ports.HumanSession, clock *testClock) {
+	auth *identity.Service, human model.TenantScope, session ports.HumanSession, clock *testClock, operation model.Operation) {
 	t.Helper()
 	ref := human.Ref()
 	ref.ProjectID, ref.EnvironmentID = newFixtureID(t), newFixtureID(t)
@@ -413,6 +413,89 @@ decode(repeat('22',32),'hex'),decode(repeat('44',32),'hex'),'{}','[]',1,1,1,'sen
 	if wins != 1 {
 		t.Fatal("one-time confirmation did not have exactly one consumer")
 	}
+	f.checkDestructiveConfirmation(t, admin, ctx, backend, auth, scope, session, clock, plan.ID)
+	f.checkScopedCI(t, admin, ctx, backend, auth, scope, session, clock, operation)
+
+}
+
+func (f *apiFixture) checkDestructiveConfirmation(t *testing.T, admin *pgx.Conn, ctx context.Context,
+	backend *postgres.IdentityStore, auth *identity.Service, scope model.TenantScope, session ports.HumanSession,
+	clock *testClock, planID model.PlanID) {
+	t.Helper()
+	_, err := admin.Exec(ctx, "UPDATE codename.change_plans SET risk_level='destructive' WHERE id=$1", work.ID(planID).String())
+	require(t, err)
+	digest := work.Digest{}
+	for i := range digest {
+		digest[i] = 0x44
+	}
+	resolved, err := backend.ResolvePlanDigest(ctx, scope, digest)
+	require(t, err)
+	if resolved != planID {
+		t.Fatal("confirmation plan was not resolved by scoped digest")
+	}
+	_, err = backend.ResolvePlanDigest(ctx, scope, sha256.Sum256([]byte("unknown-plan")))
+	expectCode(t, err, errcode.RES001)
+	clock.now = time.Unix((f.step+7)*30, 0)
+	token := f.issueScopedToken(t, ctx, backend, auth, scope, session, identity.TokenSpec{
+		Kind: identity.TokenConfirmation, Scope: scope.Ref(), Risk: model.RiskDestructive, PlanID: planID, PlanDigest: digest,
+	}, f.step+7)
+	defer token.Value.Destroy()
+	clock.now = time.Unix((f.step+8)*30, 0)
+	intent, err := identity.RevokeTokenIntent(scope.Ref(), token.ID)
+	require(t, err)
+	proof := f.proveIntent(t, ctx, auth, session, intent, f.step+8)
+	defer proof.Destroy()
+	ctx = ports.WithRequestID(ctx, model.RequestID(newFixtureID(t)))
+	require(t, backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		return auth.RevokeTokenInTx(ctx, tx, session, token.ID, proof)
+	}))
+	err = backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		plan := model.ChangePlan{ID: planID, Scope: scope.Ref(), Risk: model.RiskDestructive, Digest: digest}
+		return auth.ConsumeConfirmationInTx(ctx, tx, plan, 1, 1, token.Value)
+	})
+	expectCode(t, err, errcode.AUTH001)
+}
+
+func (f *apiFixture) checkScopedCI(t *testing.T, admin *pgx.Conn, ctx context.Context, backend *postgres.IdentityStore,
+	auth *identity.Service, scope model.TenantScope, session ports.HumanSession, clock *testClock, operation model.Operation) {
+	t.Helper()
+	ref, application := scope.Ref(), newFixtureID(t)
+	spec := identity.TokenSpec{Kind: identity.TokenCI, Scope: ref, Application: application, Permissions: []string{"operations:read"}}
+	clock.now = time.Unix((f.step+9)*30, 0)
+	intent, err := identity.TokenIntent(spec)
+	require(t, err)
+	proof := f.proveIntent(t, ctx, auth, session, intent, f.step+9)
+	defer proof.Destroy()
+	ctx = ports.WithRequestID(ctx, model.RequestID(newFixtureID(t)))
+	var token identity.IssuedToken
+	issue := func() error {
+		return backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+			var err error
+			token, err = auth.IssueTokenInTx(ctx, tx, session, spec, proof)
+			return err
+		})
+	}
+	expectCode(t, issue(), errcode.RES001)
+	_, err = admin.Exec(ctx, `INSERT INTO codename.applications (org_id,project_id,environment_id,id,name,spec_digest,spec)
+VALUES($1,$2,$3,$4,'scoped-ci',decode(repeat('55',32),'hex'),'{}')`, ref.OrganizationID.String(),
+		ref.ProjectID.String(), ref.EnvironmentID.String(), application.String())
+	require(t, err)
+	require(t, issue())
+	defer token.Value.Destroy()
+	var bearer string
+	require(t, token.Value.Reveal(func(data []byte) error { bearer = string(data); return nil }))
+	f.call(t, false, "GET", "/api/v1/operations/"+work.ID(operation.ID).String(), bearer, nil, 404, nil)
+	planStore := postgres.NewPlanStore(backend, evaluateProjectPlan)
+	access, err := planStore.Access(ctx, scope.Subject(), ports.ScopedResource{Scope: ref})
+	require(t, err)
+	if access.Generation != 1 {
+		t.Fatal("environment policy generation was not loaded")
+	}
+	ref.EnvironmentID = work.ID{}
+	_, err = planStore.Access(ctx, scope.Subject(), ports.ScopedResource{Scope: ref})
+	require(t, err)
+	_, err = backend.ResolveEnvironment(ctx, ref.OrganizationID, newFixtureID(t), scope.Subject())
+	expectCode(t, err, errcode.RES001)
 }
 
 func expectCode(t *testing.T, err error, code errcode.Code) {
