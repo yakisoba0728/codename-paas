@@ -90,6 +90,7 @@ func (s *Service) apply(ctx context.Context, tx ports.TenantTx, rows Rows, reque
 	if err := s.loadApplication(ctx, tx, rows, &input); err != nil {
 		return ApplyResult{}, err
 	}
+	input.now = s.clock.Now()
 	if record.ExpiresAt.After(input.now) {
 		return replay(ctx, tx, input, record)
 	}
@@ -262,7 +263,11 @@ func (s *Service) consumeEvidence(ctx context.Context, tx ports.TenantTx, rows R
 		}
 	}
 	if input.plan.Irreversible && input.meta.Credential != policy.Human {
-		return errcode.AUTH002
+		evidence, ok := rows.(EvidencePolicy)
+		if !ok || !evidence.AllowApprovedIrreversible(input.plan.Action) ||
+			input.meta.Credential != policy.AI || input.requirement != policy.Approval {
+			return errcode.AUTH002
+		}
 	}
 	switch input.requirement {
 	case policy.FreshMFA:
