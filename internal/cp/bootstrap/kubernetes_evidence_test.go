@@ -30,8 +30,11 @@ type connectorLab struct {
 	private      ed25519.PrivateKey
 	rows         []postgres.ConnectorIntent
 	keys         map[connectorSigner][][ed25519.PublicKeySize]byte
-	observation  *postgres.SignedObservation
+	observations []postgres.SignedObservation
+	observedAt   time.Time
+	session      work.ID
 	unread       error
+	unsessioned  error
 	unreadable   map[connectorSigner]error
 }
 
@@ -57,7 +60,8 @@ func newConnectorLab(t *testing.T) *connectorLab {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lab := &connectorLab{t: t, installation: restartEvidenceID(1), private: private, keys: map[connectorSigner][][ed25519.PublicKeySize]byte{}}
+	lab := &connectorLab{t: t, installation: restartEvidenceID(1), private: private, session: restartEvidenceID(12),
+		keys: map[connectorSigner][][ed25519.PublicKeySize]byte{}}
 	lab.step = postgres.KubernetesStepEvidence{Namespace: connectorNamespace, ManagedStepEvidence: postgres.ManagedStepEvidence{
 		Project: restartEvidenceID(2), Environment: restartEvidenceID(3), Resource: restartEvidenceID(5), Service: restartEvidenceID(5),
 		Application: restartEvidenceID(13), Placement: restartEvidenceID(6), Revision: restartEvidenceID(0x72),
@@ -127,27 +131,41 @@ func (lab *connectorLab) CertifiedKeys(_ context.Context, agent ports.ID, trustG
 	return lab.keys[signer], lab.unreadable[signer]
 }
 
-func (lab *connectorLab) ConnectorObservation(context.Context, postgres.KubernetesStepEvidence) (postgres.SignedObservation, error) {
-	switch {
-	case lab.unread != nil:
-		return postgres.SignedObservation{}, lab.unread
-	case lab.observation == nil:
-		return postgres.SignedObservation{}, postgres.ErrNotFound
-	}
-	return *lab.observation, nil
+func (lab *connectorLab) ConnectorObservations(_ context.Context, _ postgres.KubernetesStepEvidence, limit int32) ([]postgres.SignedObservation, error) {
+	return lab.observations[:min(len(lab.observations), int(limit))], lab.unread
 }
 
-// observe stores a connector report naming the revision a Service selects, signed with key.
-func (lab *connectorLab) observe(key ed25519.PrivateKey, agent, resource, revision work.ID) *postgres.SignedObservation {
+// ActiveSession answers for the step's identity only.
+func (lab *connectorLab) ActiveSession(_ context.Context, agent ports.ID, trustGeneration, enrollment uint64) (ports.ID, error) {
+	if lab.unsessioned != nil {
+		return ports.ID{}, lab.unsessioned
+	}
+	if (connectorSigner{agent: agent, trust: trustGeneration, enrollment: enrollment}) != (connectorSigner{agent: lab.step.Agent, trust: 1, enrollment: lab.step.Enrollment}) {
+		return ports.ID{}, postgres.ErrNotFound
+	}
+	return lab.session, nil
+}
+
+// observe stores a connector report of the admitted session naming the
+// revision a Service selects, signed with key after edit changes it. The
+// report is made at observedAt, or now when it is zero.
+func (lab *connectorLab) observe(key ed25519.PrivateKey, agent, resource, revision work.ID, edit ...func(*agentwire.Observation)) *postgres.SignedObservation {
 	lab.t.Helper()
-	report := agentwire.RuntimeObservation(runtime.ResourceRef{ID: resource}, runtime.Observation{RevisionID: revision}, runtime.AppliedResource{})
-	report.Sequence, report.ReportProof = 1, &agentwire.ReportProof{AgentId: agent.String(), SessionId: restartEvidenceID(12).String(), KeyId: "node-key"}
+	sequence := uint64(len(lab.observations) + 1)
+	report := agentwire.RuntimeObservation(runtime.ResourceRef{ID: resource, Generation: 1}, runtime.Observation{RevisionID: revision, ObservedAt: lab.observedAt},
+		runtime.AppliedResource{})
+	challenge := work.SessionChallenge(lab.session)
+	report.Sequence, report.ReportProof = sequence, &agentwire.ReportProof{AgentId: agent.String(), SessionId: lab.session.String(),
+		KeyId: "node-key", JournalCounter: sequence, ReportSequence: sequence, SessionChallenge: challenge[:]}
+	for _, change := range edit {
+		change(report)
+	}
 	raw, err := agentwire.SigningInput(report)
 	if err != nil {
 		lab.t.Fatal(err)
 	}
-	lab.observation = &postgres.SignedObservation{SigningBytes: raw, Signature: ed25519.Sign(key, raw)}
-	return lab.observation
+	lab.observations = append(lab.observations, postgres.SignedObservation{SigningBytes: raw, Signature: ed25519.Sign(key, raw)})
+	return &lab.observations[len(lab.observations)-1]
 }
 
 func (lab *connectorLab) history() connectorHistory {
@@ -246,7 +264,9 @@ func TestConnectorExpectedRevisionComesFromNodeReports(t *testing.T) {
 }
 
 // Without verifiable reports the connector identity's latest signed
-// observation names the serving revision. Reports and holds still win.
+// observation names the serving revision: a complete, fresh report of the
+// session the signer admitted, of no later generation than the step. Reports
+// and holds still win.
 func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 	first, second := restartEvidenceID(0x70), restartEvidenceID(0x71)
 	_, stranger, err := ed25519.GenerateKey(nil)
@@ -254,16 +274,21 @@ func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	unrecorded := func(lab *connectorLab) { lab.shift(0x11, first, work.ID{}, completed, "").Enrollment = 1 }
+	observed := func(edit ...func(*agentwire.Observation)) func(*connectorLab) {
+		return func(lab *connectorLab) {
+			unrecorded(lab)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second, edit...)
+		}
+	}
+	earlier := restartEvidenceID(0x13)
+	earlierChallenge := work.SessionChallenge(earlier)
 	for _, test := range []struct {
 		name  string
 		build func(*connectorLab)
 		want  work.ID
 		err   error
 	}{
-		{name: "the observation decides when reports cannot", want: second, build: func(lab *connectorLab) {
-			unrecorded(lab)
-			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
-		}},
+		{name: "the observation decides when reports cannot", want: second, build: observed()},
 		{name: "no observation", err: errcode.RUN002, build: unrecorded},
 		{name: "an observation signed by another key", err: errcode.RUN002, build: func(lab *connectorLab) {
 			unrecorded(lab)
@@ -285,6 +310,50 @@ func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 		{name: "an observation without a serving revision", err: errcode.RUN002, build: func(lab *connectorLab) {
 			unrecorded(lab)
 			lab.observe(lab.private, lab.step.Agent, lab.step.Service, work.ID{})
+		}},
+		{name: "a stale observation", err: errcode.RUN002, build: func(lab *connectorLab) {
+			lab.observedAt = time.Now().Add(-runtime.KubernetesInventoryMaxAge - time.Second)
+			observed()(lab)
+		}},
+		{name: "an observation from the future", err: errcode.RUN002, build: func(lab *connectorLab) {
+			lab.observedAt = time.Now().Add(time.Minute)
+			observed()(lab)
+		}},
+		{name: "an observation of an earlier session", err: errcode.RUN002, build: observed(func(report *agentwire.Observation) {
+			report.ReportProof.SessionId, report.ReportProof.SessionChallenge = earlier.String(), earlierChallenge[:]
+		})},
+		{name: "an observation bound to another session's challenge", err: errcode.RUN002, build: observed(func(report *agentwire.Observation) {
+			report.ReportProof.SessionChallenge = earlierChallenge[:]
+		})},
+		{name: "an observation without its journal counter", err: errcode.RUN002, build: observed(func(report *agentwire.Observation) {
+			report.ReportProof.JournalCounter = 0
+		})},
+		{name: "an observation without a resource generation", err: errcode.RUN002, build: observed(func(report *agentwire.Observation) {
+			report.ObservedGeneration, report.Resources[0].ResourceGeneration = 0, 0
+		})},
+		{name: "an observation of a later generation than the step", err: errcode.RUN002, build: observed(func(report *agentwire.Observation) {
+			report.ObservedGeneration, report.Resources[0].ResourceGeneration = 2, 2
+		})},
+		{name: "an identity without an admitted session", err: errcode.RUN002, build: func(lab *connectorLab) {
+			observed()(lab)
+			lab.unsessioned = postgres.ErrNotFound
+		}},
+		{name: "more stored reports than the signer reads", err: errcode.RUN002, build: func(lab *connectorLab) {
+			unrecorded(lab)
+			for range connectorObservationMax + 1 {
+				lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
+			}
+		}},
+		{name: "the latest signed report decides", want: first, build: func(lab *connectorLab) {
+			unrecorded(lab)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, first)
+		}},
+		{name: "the latest signed report decides whatever the stored order", want: first, build: func(lab *connectorLab) {
+			unrecorded(lab)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, second)
+			lab.observe(lab.private, lab.step.Agent, lab.step.Service, first)
+			slices.Reverse(lab.observations)
 		}},
 		{name: "a verified report outranks the observation", want: first, build: func(lab *connectorLab) {
 			lab.shift(0x11, first, work.ID{}, completed, "")
@@ -316,6 +385,7 @@ func TestConnectorServingRevisionFallsBackToItsSignedObservation(t *testing.T) {
 	down := errors.New("ledger unavailable")
 	for name, fail := range map[string]func(*connectorLab){
 		"observation": func(lab *connectorLab) { lab.unread = down },
+		"session":     func(lab *connectorLab) { lab.unsessioned = down },
 		"keys": func(lab *connectorLab) {
 			lab.unreadable = map[connectorSigner]error{{agent: lab.step.Agent, trust: 1, enrollment: lab.step.Enrollment}: down}
 		},
