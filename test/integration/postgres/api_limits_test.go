@@ -39,10 +39,18 @@ func (f *apiFixture) checkAuditLockTimeout(t *testing.T, admin *pgx.Conn, sessio
 		require(t, result.err)
 		var problem server.Problem
 		require(t, json.Unmarshal(result.body, &problem))
-		if result.status != http.StatusServiceUnavailable || problem.Code != string(errcode.PLATFORM002) ||
-			!problem.Retryable || result.headers.Get("Retry-After") == "" {
-			t.Fatalf("blocked audit returned HTTP %d, code %s", result.status, problem.Code)
+		if result.status != http.StatusUnauthorized || problem.Code != string(errcode.AUTH001) {
+			t.Fatalf("anonymous login with blocked audit returned HTTP %d, code %s", result.status, problem.Code)
 		}
+	}
+	known := f.send(ctx, false, "POST", "/api/v1/auth/login", "",
+		map[string]string{"account": apiAccount, "password": body["password"]}, nil)
+	require(t, known.err)
+	var problem server.Problem
+	require(t, json.Unmarshal(known.body, &problem))
+	if known.status != http.StatusServiceUnavailable || problem.Code != string(errcode.PLATFORM002) ||
+		!problem.Retryable || known.headers.Get("Retry-After") == "" {
+		t.Fatalf("attributed login with blocked audit returned HTTP %d, code %s", known.status, problem.Code)
 	}
 	// These reads must finish while the audit lock is still held.
 	f.call(t, true, "GET", "/api/v1/bootstrap/status", "", nil, 200, &server.OnboardingStatus{})
