@@ -86,9 +86,10 @@ func (s *Service) loginAllowed(account string, source netip.Addr) bool {
 }
 
 func (s *Service) accountLoginAllowed(account string, source netip.Addr) bool {
+	peer := []byte(source.Unmap().WithZone("").String())
 	return s.accountAttempts.allow(s.clock.Now(),
-		attemptRule{s.mac("attempt-account", []byte(account)), accountAttempts},
-		attemptRule{s.mac("attempt-account-source", []byte(source.Unmap().WithZone("").String())), sourceAttempts},
+		attemptRule{s.mac("attempt-account-peer", []byte(account), peer), accountAttempts},
+		attemptRule{s.mac("attempt-account-source", peer), sourceAttempts},
 	)
 }
 

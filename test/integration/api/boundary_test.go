@@ -67,6 +67,20 @@ func TestR1VRejectsBeforeEffects(t *testing.T) {
 	}
 }
 
+func TestOrganizationHandlerDenialIsHidden(t *testing.T) {
+	f := &fixture{denyToken: true}
+	c := start(t, f)
+	response := sendR1V(t, c.management, rejectedRequest{
+		method: "POST", path: "/api/v1/organizations/" + organizationID + "/tokens", body: r1vConfirm,
+		headers: []string{"Authorization", "Bearer session", "Codename-Step-Up", strings.Repeat("s", 43), "Idempotency-Key", "valid-idempotency-key-0001"},
+	})
+	defer func() { _ = response.Body.Close() }()
+	assertProblem(t, response, errcode.RES001)
+	if f.calls.Load() != 1 {
+		t.Fatal("request did not reach the organization handler")
+	}
+}
+
 // 흔한 JSON 클라이언트 Accept 값.
 func TestR1VAcceptCharsetParameter(t *testing.T) {
 	f := &fixture{}

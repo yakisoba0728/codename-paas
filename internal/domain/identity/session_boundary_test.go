@@ -7,6 +7,7 @@ import (
 	"crypto/sha1"
 	"encoding/binary"
 	"fmt"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -124,4 +125,81 @@ func r1vCodeAt(t *testing.T, f *fixture, when time.Time) secretvalue.Value {
 	digest := h.Sum(nil)
 	offset := digest[19] & 0x0f
 	return secret(t, fmt.Sprintf("%06d", (binary.BigEndian.Uint32(digest[offset:])&0x7fffffff)%1_000_000))
+}
+
+func TestLoginFactorBudgetFollowsUserAcrossChallenges(t *testing.T) {
+	f := newFixture(t)
+	f.finish(t, f.begin(t))
+	first, second := f.beginLogin(t), f.beginLogin(t)
+	bad := secret(t, "invalid")
+	for range 8 {
+		_, err := f.svc.FinishLogin(f.ctx, first, identity.TOTP, bad)
+		check(t, err, errcode.AUTH003)
+	}
+	_, err := f.svc.FinishLogin(f.ctx, second, identity.TOTP, f.code(t))
+	check(t, err, errcode.AUTH004)
+	f.clock.Advance(time.Minute)
+	session := must(f.svc.FinishLogin(f.ctx, second, identity.TOTP, f.code(t)))(t)
+	session.Token.Destroy()
+}
+
+func TestSessionMFABudgets(t *testing.T) {
+	f := newFixture(t)
+	f.finish(t, f.begin(t))
+	first, second := f.login(t), f.login(t)
+	scope := f.tenantScope(t, model.SubjectHuman, f.subject)
+	intent := ports.ActionIntent{
+		Action: "enableAI", Resource: ports.ScopedResource{Scope: scope.Ref()}, Digest: work.Digest{1},
+	}
+	bad := secret(t, "invalid")
+	t.Run("step-up start", func(t *testing.T) {
+		for range 8 {
+			_, err := f.svc.Begin(f.ctx, first.Session, intent, nil)
+			check(t, err, nil)
+		}
+		_, err := f.svc.Begin(f.ctx, first.Session, intent, nil)
+		check(t, err, errcode.AUTH004)
+		_, err = f.svc.Begin(f.ctx, second.Session, intent, nil)
+		check(t, err, nil)
+	})
+	f.clock.Advance(time.Minute)
+	t.Run("step-up verify", func(t *testing.T) {
+		challenge := must(f.svc.Begin(f.ctx, first.Session, intent, nil))(t)
+		secondChallenge := must(f.svc.Begin(f.ctx, second.Session, intent, nil))(t)
+		for range 7 {
+			_, err := f.svc.Verify(f.ctx, first.Session, challenge.ID, bad)
+			check(t, err, errcode.AUTH003)
+		}
+		_, err := f.svc.Verify(f.ctx, first.Session, challenge.ID, f.code(t))
+		check(t, err, errcode.AUTH004)
+		proof := must(f.svc.Verify(f.ctx, second.Session, secondChallenge.ID, f.code(t)))(t)
+		proof.Destroy()
+	})
+	f.clock.Advance(time.Minute)
+	t.Run("reauthentication", func(t *testing.T) {
+		for range 8 {
+			_, err := f.svc.Reauthenticate(f.ctx, first.Session, first.Token, bad, bad)
+			check(t, err, errcode.AUTH001)
+		}
+		_, err := f.svc.Reauthenticate(f.ctx, first.Session, first.Token, f.password, f.code(t))
+		check(t, err, errcode.AUTH004)
+		rotated := must(f.svc.Reauthenticate(f.ctx, second.Session, second.Token, f.password, f.code(t)))(t)
+		rotated.Token.Destroy()
+	})
+}
+
+func TestOwnerCanLogInFromUnthrottledSource(t *testing.T) {
+	f := newFixture(t)
+	f.finish(t, f.begin(t))
+	bad := secret(t, "invalid")
+	other := netip.MustParseAddr("192.0.2.1")
+	for range 8 {
+		_, err := f.svc.BeginLoginFrom(f.ctx, "owner", bad, other)
+		check(t, err, errcode.AUTH001)
+	}
+	owner := netip.MustParseAddr("192.0.2.2")
+	challenge := must(f.svc.BeginLoginFrom(f.ctx, "owner", f.password, owner))(t)
+	defer challenge.Token.Destroy()
+	session := must(f.svc.FinishLogin(f.ctx, challenge.Token, identity.TOTP, f.code(t)))(t)
+	session.Token.Destroy()
 }

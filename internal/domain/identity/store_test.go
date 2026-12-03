@@ -232,9 +232,9 @@ func (r *rows) TokenForRevoke(_ context.Context, id work.ID) (identity.TokenReco
 	return r.tokens[id], nil
 }
 
-func (r *rows) RevokeToken(_ context.Context, id work.ID, _ time.Time) error {
+func (r *rows) RevokeToken(_ context.Context, id work.ID, now time.Time) error {
 	token := r.tokens[id]
-	token.Revoked = true
+	token.RevokedAt = now
 	r.tokens[id] = token
 	return nil
 }

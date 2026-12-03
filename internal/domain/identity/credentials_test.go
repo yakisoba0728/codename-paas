@@ -94,18 +94,27 @@ func TestTokenRevocationRequiresBoundMFAAndAudits(t *testing.T) {
 	issued := f.issue(t, human, scope, spec)
 	intent := must(identity.RevokeTokenIntent(scope.Ref(), issued.ID))(t)
 	proof := f.proof(t, human, intent)
-	revoke := func(id work.ID) error {
+	revoke := func(id work.ID, proof ports.StepUpToken) error {
 		return f.store.commit(func(rows *rows) error {
 			return f.svc.RevokeTokenInTx(f.ctx, tenant{scope: scope, rows: rows}, human, id, proof)
 		})
 	}
-	check(t, revoke(work.ID{9}), errcode.RES001)
+	check(t, revoke(work.ID{9}, proof), errcode.RES001)
+	record := f.store.rows.tokens[issued.ID]
+	outside := record
+	outside.Scope.OrganizationID = work.ID{9}
+	f.store.rows.tokens[issued.ID] = outside
+	check(t, revoke(issued.ID, proof), errcode.RES001)
+	f.store.rows.tokens[issued.ID] = record
+
+	otherIntent := must(identity.TokenIntent(spec))(t)
+	check(t, revoke(issued.ID, f.proof(t, human, otherIntent)), errcode.AUTH003)
 	f.store.rows.failAudit = true
-	check(t, revoke(issued.ID), errAudit)
+	check(t, revoke(issued.ID, proof), errAudit)
 	f.store.rows.failAudit = false
 	_, err := f.svc.AuthenticateToken(f.ctx, identity.TokenPAT, issued.Value, netip.Addr{})
 	check(t, err, nil)
-	check(t, revoke(issued.ID), nil)
+	check(t, revoke(issued.ID, proof), nil)
 	_, err = f.svc.AuthenticateToken(f.ctx, identity.TokenPAT, issued.Value, netip.Addr{})
 	check(t, err, errcode.AUTH001)
 	if len(f.store.rows.tokenAudit) != 2 {

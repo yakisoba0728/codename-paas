@@ -19,7 +19,7 @@ import (
 
 type IdentityBackend interface {
 	WithSession(context.Context, ports.HumanSession) context.Context
-	CheckTokenReplay(context.Context, ports.TenantTx, string, string, work.Digest) error
+	FindTokenReplay(context.Context, ports.TenantTx, string, string, work.Digest) (work.ID, error)
 	RecordTokenReplay(context.Context, ports.TenantTx, string, string, work.Digest, work.ID) error
 	AuthorizeOrganization(context.Context, work.ID, model.SubjectID) error
 	ResolveEnvironment(context.Context, work.ID, work.ID, ports.Principal) (work.ID, error)

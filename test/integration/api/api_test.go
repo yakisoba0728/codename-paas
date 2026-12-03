@@ -40,9 +40,10 @@ const (
 var fixtureID = server.UID{6: 0x40, 8: 0x80, 15: 0x42}
 
 type fixture struct {
-	ready  atomic.Bool
-	calls  atomic.Int64
-	public bool
+	ready     atomic.Bool
+	calls     atomic.Int64
+	public    bool
+	denyToken bool
 }
 
 func (f *fixture) dependencies() bootstrap.APIDependencies {
@@ -64,6 +65,9 @@ func (f *fixture) dependencies() bootstrap.APIDependencies {
 		},
 		CreateToken: func(context.Context, server.CreateTokenRequestObject) (server.TokenIssued, error) {
 			f.calls.Add(1)
+			if f.denyToken {
+				return server.TokenIssued{}, errcode.AUTH002
+			}
 			return server.TokenIssued{
 				Token: "cdn_cf_" + strings.Repeat("c", 43), PublicExposure: !f.public,
 				Metadata: server.TokenMetadata{Uid: fixtureID, Kind: "confirmation", ExpiresAt: time.Now().UTC().Add(time.Minute)},

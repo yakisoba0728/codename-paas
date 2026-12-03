@@ -4,7 +4,6 @@ package postgres_test
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -25,25 +24,27 @@ func (f *apiFixture) checkAuditLockTimeout(t *testing.T, admin *pgx.Conn, sessio
 	_, err = tx.Exec(f.ctx, "LOCK TABLE codename.installation_audit IN SHARE MODE")
 	require(t, err)
 
-	ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
 	defer cancel()
-	results := make(chan apiResult, 9)
-	body := map[string]string{"account": "locked-audit@example.test", "password": rand.Text()}
-	// Each request uses a separate identifier so the per-account quota stays out of this check.
-	for i := range cap(results) {
-		input := map[string]string{"account": fmt.Sprintf("%d-%s", i, body["account"]), "password": body["password"]}
-		go func() { results <- f.send(ctx, false, "POST", "/api/v1/auth/login", "", input, nil) }()
+	fixture := *f
+	fixture.management = &http.Client{Transport: f.management.Transport}
+	result := fixture.send(ctx, false, "POST", "/api/v1/auth/login", "", map[string]string{
+		"account": "invalid account", "password": "test",
+	}, nil)
+	require(t, result.err)
+	var problem server.Problem
+	require(t, json.Unmarshal(result.body, &problem))
+	if result.status != http.StatusServiceUnavailable || problem.Code != string(errcode.PLATFORM002) ||
+		!problem.Retryable || result.headers.Get("Retry-After") == "" {
+		t.Fatalf("blocked audit returned HTTP %d, code %s", result.status, problem.Code)
 	}
-	for range cap(results) {
-		result := <-results
-		require(t, result.err)
-		var problem server.Problem
-		require(t, json.Unmarshal(result.body, &problem))
-		if result.status != http.StatusServiceUnavailable || problem.Code != string(errcode.PLATFORM002) ||
-			!problem.Retryable || result.headers.Get("Retry-After") == "" {
-			t.Fatalf("blocked audit returned HTTP %d, code %s", result.status, problem.Code)
-		}
+	var waiters int
+	require(t, tx.QueryRow(f.ctx, `SELECT count(*) FROM pg_catalog.pg_locks
+WHERE relation = 'codename.installation_audit'::regclass AND NOT granted`).Scan(&waiters))
+	if waiters != 0 {
+		t.Fatalf("%d sessions still waiting on the audit lock", waiters)
 	}
+
 	// These reads must finish while the audit lock is still held.
 	f.call(t, true, "GET", "/api/v1/bootstrap/status", "", nil, 200, &server.OnboardingStatus{})
 	f.call(t, false, "GET", "/api/v1/auth/session", session, nil, 200, &server.SessionStatus{})
@@ -60,22 +61,37 @@ WHERE installation_id=$1 AND action='startLogin' AND safe_fields->>'code'=$2`, i
 		return n
 	}
 	before := count(string(errcode.AUTH004))
-	var throttled int
-	for i := range 144 {
+	for i := range 33 {
 		result := f.send(f.ctx, false, "POST", login, "", map[string]string{
-			"account": fmt.Sprintf("absent-%d@example.test", i%16), "password": f.password,
+			"account": fmt.Sprintf("absent-%d@example.test", i), "password": f.password,
 		}, nil)
 		require(t, result.err)
-		switch result.status {
-		case 401:
-		case 429:
-			throttled++
-		default:
-			t.Fatalf("fixture login returned %d", result.status)
+		if result.status == 429 {
+			break
+		}
+		if result.status != 401 || i == 32 {
+			t.Fatalf("fixture login returned %d on attempt %d", result.status, i+1)
 		}
 	}
-	if delta := count(string(errcode.AUTH004)) - before; throttled < 100 || delta != 1 {
-		t.Fatalf("throttled requests = %d, sampled audit rows = %d", throttled, delta)
+	ctx, cancel := context.WithTimeout(f.ctx, 4*time.Second)
+	defer cancel()
+	results := make(chan apiResult, 8)
+	for i := range cap(results) {
+		go func() {
+			results <- f.send(ctx, false, "POST", login, "", map[string]string{
+				"account": fmt.Sprintf("throttled-%d@example.test", i), "password": f.password,
+			}, nil)
+		}()
+	}
+	for range cap(results) {
+		result := <-results
+		require(t, result.err)
+		if result.status != 429 {
+			t.Fatalf("login above source quota returned %d", result.status)
+		}
+	}
+	if delta := count(string(errcode.AUTH004)) - before; delta != 1 {
+		t.Fatalf("sampled audit rows = %d", delta)
 	}
 
 	var challenge server.MFAChallenge

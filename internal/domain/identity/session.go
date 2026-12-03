@@ -60,21 +60,42 @@ func (s *Service) authenticatePassword(ctx context.Context, account string, pass
 		return User{}, s.reject(ctx, action, user.ID, errcode.AUTH001)
 	}
 	registered := user.ID != (model.SubjectID{}) && !user.Disabled
-	if (registered && !s.accountLoginAllowed(account, source)) || (!registered && !allowed) {
-		return User{}, s.sampleThrottle(ctx, action, model.SubjectID{}, errcode.AUTH004)
+	accountAllowed := registered && s.accountLoginAllowed(account, source)
+	if !allowed || (registered && !accountAllowed) {
+		return s.authenticateThrottled(ctx, user, password, accountAllowed)
 	}
 	slots := s.loginWork
 	if registered {
-		// Known accounts have reserved password capacity when unrelated login traffic is limited.
 		slots = s.accountWork
 	}
 	if err := s.checkPassword(ctx, slots, user, password); err != nil {
-		if !allowed && errcode.Of(err) == errcode.AUTH001 {
-			return User{}, s.sampleThrottle(ctx, action, model.SubjectID{}, errcode.AUTH004)
-		}
 		return User{}, s.reject(ctx, action, user.ID, err)
 	}
 	return user, nil
+}
+
+const throttledLoginDelay = time.Second
+
+func (s *Service) authenticateThrottled(ctx context.Context, user User, password secretvalue.Value, accountAllowed bool) (User, error) {
+	deadline, cancel := context.WithTimeout(ctx, throttledLoginDelay)
+	defer cancel()
+	if accountAllowed {
+		// Reserve password work for known accounts while releasing all quota denials on the same deadline.
+		verified := make(chan error, 1)
+		go func() { verified <- s.checkPassword(deadline, s.accountWork, user, password) }()
+		select {
+		case err := <-verified:
+			if err == nil && deadline.Err() == nil {
+				return user, nil
+			}
+		case <-deadline.Done():
+		}
+	}
+	<-deadline.Done()
+	if err := ctx.Err(); err != nil {
+		return User{}, errcode.New(errcode.PLATFORM002, err)
+	}
+	return User{}, s.sampleThrottle(ctx, "startLogin", model.SubjectID{}, errcode.AUTH004)
 }
 
 func (s *Service) checkPassword(ctx context.Context, slots chan struct{}, user User, password secretvalue.Value) error {

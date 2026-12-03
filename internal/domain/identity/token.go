@@ -57,7 +57,7 @@ type TokenRecord struct {
 	CredentialGeneration work.Generation
 	TrustGeneration      work.Generation
 	PolicyGeneration     work.Generation
-	Revoked              bool
+	RevokedAt            time.Time
 }
 
 type IssuedToken struct {
@@ -326,11 +326,12 @@ type RevokedToken struct {
 }
 
 func (s *Service) RevokeTokenInTx(ctx context.Context, tx ports.TenantTx, session ports.HumanSession, id work.ID, proof ports.StepUpToken) error {
-	_, err := s.RevokeTokenWithMetadataInTx(ctx, tx, session, id, proof)
+	_, err := s.RevokeTokenWithMetadataInTx(ctx, tx, session, id, proof, nil)
 	return err
 }
 
-func (s *Service) RevokeTokenWithMetadataInTx(ctx context.Context, tx ports.TenantTx, session ports.HumanSession, id work.ID, proof ports.StepUpToken) (RevokedToken, error) {
+func (s *Service) RevokeTokenWithMetadataInTx(ctx context.Context, tx ports.TenantTx, session ports.HumanSession, id work.ID, proof ports.StepUpToken,
+	findReplay func(context.Context) (work.ID, error)) (RevokedToken, error) {
 	scope := tx.Session().Scope().Ref()
 	intent, err := RevokeTokenIntent(scope, id)
 	if err != nil {
@@ -340,25 +341,44 @@ func (s *Service) RevokeTokenWithMetadataInTx(ctx context.Context, tx ports.Tena
 	if err != nil {
 		return RevokedToken{}, err
 	}
+	var replayID work.ID
+	if findReplay != nil {
+		replayID, err = findReplay(ctx)
+		if err != nil {
+			return RevokedToken{}, err
+		}
+		if replayID != (work.ID{}) && replayID != id {
+			return RevokedToken{}, errcode.PLATFORM001
+		}
+	}
 	token, err := rows.TokenForRevoke(ctx, id)
 	if err != nil {
 		return RevokedToken{}, err
 	}
-	if token.ID != id || !policy.Contains(scope, token.Scope) || token.Revoked {
+	if token.ID != id || !policy.Contains(scope, token.Scope) {
+		return RevokedToken{}, errcode.RES001
+	}
+	result := RevokedToken{ID: token.ID, Kind: token.Kind, Scope: token.Scope, ExpiresAt: token.ExpiresAt, RevokedAt: token.RevokedAt}
+	if replayID != (work.ID{}) {
+		if result.RevokedAt.IsZero() {
+			return RevokedToken{}, errcode.PLATFORM001
+		}
+		return result, nil
+	}
+	if !result.RevokedAt.IsZero() {
 		return RevokedToken{}, errcode.RES001
 	}
 	if _, err := s.ConsumeInTx(ctx, tx, session, intent, proof); err != nil {
 		return RevokedToken{}, err
 	}
-	now := s.clock.Now()
-	if err := rows.RevokeToken(ctx, id, now); err != nil {
+	result.RevokedAt = s.clock.Now().Truncate(time.Microsecond)
+	if err := rows.RevokeToken(ctx, id, result.RevokedAt); err != nil {
 		return RevokedToken{}, err
 	}
 	if err := tokenAudit(ctx, tx, rows, "revokeToken"); err != nil {
 		return RevokedToken{}, err
 	}
-	return RevokedToken{ID: token.ID, Kind: token.Kind, Scope: token.Scope,
-		ExpiresAt: token.ExpiresAt, RevokedAt: now}, nil
+	return result, nil
 }
 
 type AuthenticatedToken struct {
@@ -418,7 +438,7 @@ func allowedIP(allowlist []netip.Prefix, peer netip.Addr) bool {
 }
 
 func checkToken(ctx context.Context, rows userReader, token TokenRecord, now time.Time) error {
-	if token.ID == (work.ID{}) || token.Revoked || !token.ExpiresAt.After(now) {
+	if token.ID == (work.ID{}) || !token.RevokedAt.IsZero() || !token.ExpiresAt.After(now) {
 		return errcode.AUTH001
 	}
 	if err := checkTrust(ctx, rows, token.TrustGeneration); err != nil {

@@ -4,8 +4,10 @@ package bootstrap
 
 import (
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -95,5 +97,53 @@ func TestListenPreservesLiveSocketAndSymlink(t *testing.T) {
 		if err != nil || !os.SameFile(before, after) {
 			t.Fatalf("existing socket path changed: %v", err)
 		}
+	}
+}
+
+func TestRemoveStaleSocketChecksOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stale.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.SetUnlinkOnClose(false)
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if removeStaleSocket(path, os.Geteuid()+1) {
+		t.Fatal("removed a socket owned by a different UID")
+	}
+	if !removeStaleSocket(path, os.Geteuid()) {
+		t.Fatal("did not remove the operator's stale socket")
+	}
+}
+
+func TestOperatorListenerRejectsDifferentPeerUID(t *testing.T) {
+	raw, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(t.TempDir(), "peer.sock"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	l := &operatorListener{UnixListener: raw, uid: os.Geteuid() + 1}
+	go func() {
+		if conn, err := l.Accept(); err == nil {
+			defer func() { _ = conn.Close() }()
+			_, _ = conn.Write([]byte("accepted"))
+		}
+	}()
+	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	if err := syscall.Connect(fd, &syscall.SockaddrUnix{Name: raw.Addr().String()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 5}); err != nil {
+		t.Fatal(err)
+	}
+	var buf [8]byte
+	if n, err := syscall.Read(fd, buf[:]); n != 0 || err != nil {
+		t.Fatalf("different peer UID got %d bytes, %v", n, err)
 	}
 }
