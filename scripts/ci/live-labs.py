@@ -73,9 +73,10 @@ def sample_docker(label, lab, peers, previous):
             mount = {"postgres": "/var/lib/postgresql", "dind": "/var/lib/docker"}[lab]
             usage = subprocess.run([*DOCKER, "exec", container, "du", "-sk", mount],
                                    capture_output=True, text=True, timeout=15)
-            if not usage.stdout:
+            size, _, _ = usage.stdout.partition("\t")
+            if not size.isdecimal():
                 continue
-            volume = int(usage.stdout.split()[0]) * 1024
+            volume = int(size) * 1024
         except (FileNotFoundError, subprocess.CalledProcessError):
             # A resource can exit between listing, inspecting and reading its cgroup.
             continue
@@ -135,7 +136,7 @@ def execute(lab, evidence, gate, lock, report):
     report["test_temp_disk_sampled_peak_bytes"] = 0
     try:
         report["runtime_version"] = preflight(lab, lock)
-        with events.open("w") as log, tempfile.TemporaryDirectory(prefix=gate + "-") as scratch:
+        with events.open("w") as log, tempfile.TemporaryDirectory(prefix="cn-r0-", dir="/tmp") as scratch:
             env["TMPDIR"] = scratch
             command = [
                 "/usr/bin/time", "-o", str(usage), "-f",
