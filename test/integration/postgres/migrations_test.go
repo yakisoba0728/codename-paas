@@ -32,6 +32,9 @@ func TestPostgresMigrations(t *testing.T) {
 	require(t, err)
 	dsns := provision(t, ctx, admin, adminDSN)
 	checkRoundTrip(t, ctx, admin, root, dsns)
+	if !t.Run("InventoryBackfill", func(t *testing.T) { checkInventoryBackfill(t, ctx, admin, root, dsns["migrator"]) }) {
+		return
+	}
 	checkInvalidLoginRole(t, ctx, admin, dsns["api"])
 	t.Run("APIProcess", func(t *testing.T) { testAPIProcess(t, ctx, admin, root, dsns, false) })
 	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE")
