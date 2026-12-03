@@ -185,7 +185,7 @@ jobs:
       !cancelled() && (
         (github.ref == 'refs/heads/main' && github.event_name == 'schedule' && needs.plan.result == 'success') ||
         (inputs.cache-only && github.event_name == 'workflow_dispatch' &&
-         (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/parallel'))
+         (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/parallel-warm-verify'))
       )
     needs: [plan, ci-required]
     runs-on: ${{ format('runquill-{0}-{1}-{2}prepare-cache', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '') }}
