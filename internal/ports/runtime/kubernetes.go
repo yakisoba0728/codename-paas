@@ -48,6 +48,10 @@ type KubernetesNodeRequirement struct {
 	Operator string
 }
 
+type KubernetesEnvironment struct {
+	Key, Value string
+}
+
 type KubernetesPlacement struct {
 	Repository             string
 	Port                   uint16
@@ -59,6 +63,7 @@ type KubernetesPlacement struct {
 	ExclusiveVolume        bool
 	SingleWriter           bool
 	Readiness              KubernetesReadiness
+	Environment            []KubernetesEnvironment
 	NodeRequirements       []KubernetesNodeRequirement
 	ExpectedActiveRevision ID
 }
@@ -105,6 +110,7 @@ type KubernetesRevisionSpec struct {
 	Replicas                 int32
 	Readiness                KubernetesReadiness
 	Ports                    []KubernetesPort
+	Environment              []KubernetesEnvironment
 	RequiredNodeLabels       []KubernetesNodeLabel
 	RestartOrdinal           uint64
 }
@@ -119,6 +125,7 @@ func NewKubernetesRevision(spec KubernetesRevisionSpec) (KubernetesRevision, err
 	}
 	spec.Ports = slices.Clone(spec.Ports)
 	spec.RequiredNodeLabels = slices.Clone(spec.RequiredNodeLabels)
+	spec.Environment = slices.Clone(spec.Environment)
 	return KubernetesRevision{spec: spec}, nil
 }
 
@@ -135,6 +142,7 @@ func (a KubernetesRevision) Spec() KubernetesRevisionSpec {
 	spec := a.spec
 	spec.Ports = slices.Clone(spec.Ports)
 	spec.RequiredNodeLabels = slices.Clone(spec.RequiredNodeLabels)
+	spec.Environment = slices.Clone(spec.Environment)
 	return spec
 }
 
@@ -144,7 +152,7 @@ func (a KubernetesRevisionSpec) valid() bool {
 	}
 	return ValidResource(a.Ref) && a.RevisionID != (ID{}) && a.Digest != (Digest{}) &&
 		validate.OCIRepository(a.Repository) && a.Replicas > 0 && validKubernetesPorts(a.Ports, a.Port) && a.Readiness.valid() &&
-		validKubernetesNodeLabels(a.RequiredNodeLabels) &&
+		validKubernetesNodeLabels(a.RequiredNodeLabels) && validKubernetesEnvironment(a.Environment) &&
 		(a.Readiness == (KubernetesReadiness{}) || len(a.Ports) != 0 || a.Port != 0)
 }
 
@@ -170,6 +178,22 @@ func validKubernetesNodeLabels(labels []KubernetesNodeLabel) bool {
 			return false
 		}
 		seen[label.Key] = true
+	}
+	return true
+}
+
+var environmentName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,127}$`)
+
+func validKubernetesEnvironment(environment []KubernetesEnvironment) bool {
+	if len(environment) > 64 {
+		return false
+	}
+	seen := make(map[string]bool, len(environment))
+	for _, entry := range environment {
+		if seen[entry.Key] || !environmentName.MatchString(entry.Key) || len(entry.Value) > 4096 || strings.ContainsRune(entry.Value, 0) {
+			return false
+		}
+		seen[entry.Key] = true
 	}
 	return true
 }

@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"context"
 	"maps"
+	"slices"
 	"strconv"
 
 	apps "k8s.io/api/apps/v1"
@@ -68,6 +69,10 @@ func (e *Executor) validRestart(backend *core.Service, current, desired *apps.De
 		current.Annotations[revisionKey] != action.ExpectedActiveRevisionID.String() ||
 		current.Spec.Replicas == nil || *current.Spec.Replicas != action.Replicas ||
 		!e.allowedPod(&current.Spec.Template.Spec) || !e.allowedPod(&desired.Spec.Template.Spec) ||
+		!maps.Equal(current.Spec.Template.Spec.NodeSelector, desired.Spec.Template.Spec.NodeSelector) ||
+		!slices.EqualFunc(current.Spec.Template.Spec.Containers[0].Env, desired.Spec.Template.Spec.Containers[0].Env, func(a, b core.EnvVar) bool {
+			return a.Name == b.Name && a.Value == b.Value
+		}) ||
 		current.Spec.Template.Spec.Containers[0].Image != desired.Spec.Template.Spec.Containers[0].Image {
 		return false
 	}

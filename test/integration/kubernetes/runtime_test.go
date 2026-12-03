@@ -64,6 +64,7 @@ func TestRuntimeOnK3s(t *testing.T) {
 	check(t, err)
 	placement := fixturePlacement(config.Target)
 	configureNodeRequirements(&placement)
+	configureReferenceFixture(t, &placement)
 	assertObservationOnly(t, restricted, config, placement)
 	assertUnsupported(t, executor, connector, namespace, placement)
 	assertForeignService(t, executor, admin, namespace, placement)

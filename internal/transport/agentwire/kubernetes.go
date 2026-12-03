@@ -24,6 +24,9 @@ func KubernetesRevisionInput(action runtime.KubernetesRevision, namespace string
 	for _, label := range spec.RequiredNodeLabels {
 		settings.RequiredNodeLabels = append(settings.RequiredNodeLabels, &agentv1.NodeLabel{Key: label.Key, Value: label.Value})
 	}
+	for _, entry := range spec.Environment {
+		settings.Environment = append(settings.Environment, &agentv1.EnvironmentEntry{Key: entry.Key, Value: entry.Value})
+	}
 	if spec.Readiness != (runtime.KubernetesReadiness{}) {
 		settings.Readiness = &agentv1.ProbeSpec{HttpPath: spec.Readiness.Path,
 			IntervalSeconds: uint32(spec.Readiness.IntervalSeconds), TimeoutSeconds: uint32(spec.Readiness.TimeoutSeconds)}

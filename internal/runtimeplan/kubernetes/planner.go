@@ -69,7 +69,7 @@ func plan(placement runtime.ResolvedPlacement, capability runtime.CapabilitySet,
 		Stage: runtime.KubernetesPrepare,
 		Ref:   placement.Resource, RevisionID: placement.RevisionID, Repository: settings.Repository,
 		Digest: placement.ImageDigest, Replicas: settings.Replicas, Port: settings.Port, Readiness: settings.Readiness, Ports: settings.Ports,
-		RequiredNodeLabels: nodeLabels, RestartOrdinal: placement.RestartOrdinal,
+		RequiredNodeLabels: nodeLabels, RestartOrdinal: placement.RestartOrdinal, Environment: settings.Environment,
 	}
 	if settings.ExpectedActiveRevision != (runtime.ID{}) {
 		if !capability.Restart {

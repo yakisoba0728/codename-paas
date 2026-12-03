@@ -72,7 +72,7 @@ k3s_image=docker.io/rancher/k3s@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a
 node_flags=()
 if [[ ${R3B_NODE_LABEL_LAB:-} == 1 ]]; then
   export R3B_MATCH_NODE="$name-worker" R3B_OTHER_NODE="$name"
-  node_flags=(--node-label codename.example/test-placement=other)
+  node_flags=(--node-label codename.example/test-placement=other --kube-controller-manager-arg=node-cidr-mask-size-ipv4=25)
 fi
 net=$(docker network create --label "$label" "$name")
 id=$(docker create --privileged --cgroupns private --name "$name" --label "$label" --network "$net" -p 127.0.0.1::6443 \
@@ -140,6 +140,24 @@ if [[ ${R3B_NODE_LABEL_LAB:-} == 1 ]]; then
   done
   (( attempt < 90 ))
   kubectl wait "node/$R3B_MATCH_NODE" --for=condition=Ready --timeout=90s
+  for ((attempt=0; attempt<30; attempt++)); do
+    if docker exec "$agent" test -s /run/flannel/subnet.env; then break; fi
+    sleep 1
+  done
+  (( attempt < 30 ))
+fi
+if [[ -n ${R3B_REVISION_FIXTURE_ARCHIVE:-} ]]; then
+  read -r build fixture_tag digest < <(awk -F '|' '$1 == "fixture-image" && $2 == "codename-revision-fixture-v1" {print $2, $3, $4}' ../../../tools/versions.lock)
+  [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+  for node in "$id" ${agent:+"$agent"}; do
+    containerd=(docker exec "$node" /bin/ctr --address /run/k3s/containerd/containerd.sock --namespace k8s.io images)
+    docker exec -i "$node" /bin/ctr --address /run/k3s/containerd/containerd.sock --namespace k8s.io \
+      images import --local --platform linux/amd64 --snapshotter "$snapshotter" - < "$R3B_REVISION_FIXTURE_ARCHIVE"
+    observed=$("${containerd[@]}" list | awk -v image="$fixture_tag" '$1 == image {print $3}')
+    [[ "$observed" == "$digest" ]]
+    "${containerd[@]}" tag "$fixture_tag" "${fixture_tag%:*}@$digest"
+  done
+  export R3B_RUNTIME_FIXTURE="$build ${fixture_tag%:*} $digest"
 fi
 if [[ "$profile" == ingress ]]; then
   ./profile.sh ingress

@@ -119,3 +119,18 @@ func TestKubernetesServiceHardening(t *testing.T) {
 		})
 	}
 }
+
+func TestRevisionRendersRequiredLabelsAndLiteralEnvironment(t *testing.T) {
+	executor, _ := fixtureExecutor(t, runtime.ProfileGateway)
+	revision := guardedRevision()
+	revision.RequiredNodeLabels = []runtime.KubernetesNodeLabel{{Key: "example.test/zone", Value: "edge"}}
+	revision.Environment = []runtime.KubernetesEnvironment{{Key: "FIXTURE_MARKER", Value: "sample"}}
+	deployment := executor.deployment(executor.metadata(revision.Ref), revision)
+	pod := deployment.Spec.Template.Spec
+	if len(pod.NodeSelector) != 1 || pod.NodeSelector["example.test/zone"] != "edge" {
+		t.Fatalf("unexpected required node labels: %+v", pod.NodeSelector)
+	}
+	if env := pod.Containers[0].Env; len(env) != 1 || env[0].Name != "FIXTURE_MARKER" || env[0].Value != "sample" || env[0].ValueFrom != nil {
+		t.Fatalf("unexpected literal application environment: %+v", env)
+	}
+}

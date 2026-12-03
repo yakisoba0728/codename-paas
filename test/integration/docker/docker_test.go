@@ -105,8 +105,9 @@ func checkConformance(t *testing.T, n node, in runtime.ResolvedPlacement) {
 		WantCapabilities: runtime.CapabilitySet{
 			Runtime: work.RuntimeDocker, Version: "29.10.1", APIVersion: "1.57", Restart: true,
 		},
-		WantActions: []work.ActionKind{work.ActionEnsureRevision},
-		Timeout:     15 * time.Second,
+		WantActions:  []work.ActionKind{work.ActionEnsureRevision},
+		RequireReady: true,
+		Timeout:      15 * time.Second,
 	})
 }
 

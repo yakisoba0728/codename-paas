@@ -279,13 +279,16 @@ def run_suite(evidence, name, suite):
         for profile in (selected,) if selected else ("gateway", "ingress"):
             host = profile == "host"
             args = ["host"] if host else ["isolated", profile]
+            required_by_profile = dict(suite.get("profile_required", {}))
+            if profile == "gateway":
+                extra = suite.get("isolated_profile_required", {}).get(profile, [])
+                required_by_profile[profile] = required_by_profile.get(profile, []) + extra
             results.append(execute(
                 evidence, f"{name}-{profile}", [f"./{path}/run.sh", *args], go_package(path),
                 ("k3s",) if host else ("isolated-k3s",), required,
                 extra_env=env | {"R3B_COVERPROFILE": str((evidence / f"k3s-runtime-{profile}-coverage.out").resolve())}
                 | ({"R3B_NODE_LABEL_LAB": "1"} if profile == "gateway" else {}),
-                profile_required=(suite.get("profile_required", {}) | suite.get("isolated_profile_required", {}))
-                if profile == "gateway" else suite.get("profile_required"),
+                profile_required=required_by_profile,
                 profiles=("gateway" if host else profile,), profile_manages_lock=True,
             ))
         return all(results)

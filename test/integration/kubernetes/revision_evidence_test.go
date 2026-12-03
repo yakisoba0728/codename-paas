@@ -81,7 +81,8 @@ func testEndpointOwnershipFailures(t *testing.T, limited *rest.Config, admin, co
 	check(t, err)
 	t.Run("SameLabelForeignPod", func(t *testing.T) {
 		candidate := nextPlacement(current, work.ID{16})
-		candidate.Resource.Generation, candidate.Resource.Fence = 4, 4
+		candidate.Resource.Generation++
+		candidate.Resource.Fence++
 		plan := stage(t, executor, config, candidate)
 		foreign := createExternalReplicaSet(t, admin, config.Namespace, candidate)
 		seen := watchEndpoint(t, admin, config.Namespace, objectName(candidate.Resource), foreign.UID)
@@ -100,7 +101,8 @@ func testEndpointOwnershipFailures(t *testing.T, limited *rest.Config, admin, co
 	})
 	t.Run("NonControllerEndpointSlice", func(t *testing.T) {
 		candidate := nextPlacement(current, work.ID{17})
-		candidate.Resource.Generation, candidate.Resource.Fence = 5, 5
+		candidate.Resource.Generation += 2
+		candidate.Resource.Fence += 2
 		plan := stage(t, executor, config, candidate)
 		service := readService(t, connector, config.Namespace, current.Resource)
 		collection := admin.DiscoveryV1().EndpointSlices(config.Namespace)

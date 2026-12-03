@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -29,7 +30,6 @@ import (
 	planner "github.com/codename-dev/codename/internal/runtimeplan/kubernetes"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/workcodec"
-	core "k8s.io/api/core/v1"
 )
 
 const revisionLabel = "codename.example/revision"
@@ -51,7 +51,9 @@ func testCandidateRollout(t *testing.T, limited *rest.Config, admin, kube client
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		traffic := sampleTraffic(ctx, config.Probe.(httpsProbe))
-		count := waitForTraffic(t, traffic, 20, time.Time{})
+		beforeInstances := selectedInstances(t, admin, config.Namespace, initial)
+		samples := waitForTraffic(t, traffic, 20, time.Time{})
+		selectedAt := observeSelectorSwitch(t, admin, config.Namespace, before, next.RevisionID)
 		shift := plan.Actions[1].(runtime.KubernetesRevision).Spec()
 		wrong := shift
 		wrong.ExpectedActiveRevisionID = work.ID{99}
@@ -67,13 +69,8 @@ func testCandidateRollout(t *testing.T, limited *rest.Config, admin, kube client
 			t.Fatalf("signed SHIFT: %+v %v", receipt, err)
 		}
 		waitForRollout(t, executor, next)
-		count += waitForTraffic(t, traffic, 20, time.Now())
-		cancel()
-		for sample := range traffic {
-			check(t, sample.err)
-			count++
-		}
-		t.Logf("20 RPS 전환 시험: 응답 %d건, 오류 0건", count)
+		samples = append(samples, waitForTraffic(t, traffic, 20, time.Now())...)
+		afterInstances := selectedInstances(t, admin, config.Namespace, next)
 		selected := readService(t, kube, config.Namespace, initial.Resource)
 		if selected.UID != before.UID || selected.Spec.Selector[revisionLabel] != next.RevisionID.String() ||
 			!reflect.DeepEqual(selected.Spec.Ports, before.Spec.Ports) || selected.Annotations["fixture.example/keep"] != "yes" {
@@ -81,6 +78,11 @@ func testCandidateRollout(t *testing.T, limited *rest.Config, admin, kube client
 		}
 		oldSecret := createRevisionSecret(t, admin, config.Namespace, initial.RevisionID)
 		assertRetirement(t, kube, config, executor, initial, next)
+		cancel()
+		for sample := range traffic {
+			samples = append(samples, sample)
+		}
+		checkTransitionTraffic(t, samples, selectedAt, beforeInstances, afterInstances)
 		waitRevisionSecretDeleted(t, admin, config.Namespace, oldSecret)
 		assertSelectorRollback(t, limited, admin, kube, config, next)
 		testEndpointOwnershipFailures(t, limited, admin, kube, config, next)
@@ -109,6 +111,11 @@ func nextPlacement(in runtime.ResolvedPlacement, revision work.ID) runtime.Resol
 	in.Resource.Generation++
 	in.Resource.Fence++
 	in.RevisionID = revision
+	if len(in.Kubernetes.Environment) != 0 {
+		settings := *in.Kubernetes
+		settings.Environment = []runtime.KubernetesEnvironment{{Key: referenceMarkerKey, Value: fmt.Sprintf("rollout-%d", in.Resource.Generation)}}
+		in.Kubernetes = &settings
+	}
 	return in
 }
 
@@ -179,8 +186,9 @@ func assertSelectorRollback(t *testing.T, limited *rest.Config, admin, kube clie
 	t.Helper()
 	failure := nextPlacement(current, work.ID{10})
 	settings := *failure.Kubernetes
+	appPort := settings.Port
 	settings.Port = 0
-	settings.Ports = []runtime.KubernetesPort{{Name: "http", Port: 80}, {Name: "metrics", Port: 9090}}
+	settings.Ports = []runtime.KubernetesPort{{Name: "http", Port: appPort}, {Name: "metrics", Port: 9090}}
 	failure.Kubernetes = &settings
 	before := readService(t, kube, config.Namespace, current.Resource)
 	config.Probe = rejectRevisionProbe{DataPlaneProbe: config.Probe, rejected: failure.RevisionID}
@@ -262,8 +270,9 @@ func (p rejectRevisionProbe) ProbePublic(ctx context.Context, host runtime.Appro
 }
 
 type trafficSample struct {
-	started time.Time
-	err     error
+	started, completed time.Time
+	reply              fixtureIdentity
+	err                error
 }
 
 func sampleTraffic(ctx context.Context, probe httpsProbe) <-chan trafficSample {
@@ -278,36 +287,41 @@ func sampleTraffic(ctx context.Context, probe httpsProbe) <-chan trafficSample {
 				return
 			case <-ticker.C:
 				started := time.Now()
-				results <- trafficSample{started: started, err: sampleRequest(probe)}
+				identity, err := sampleRequest(probe)
+				result := trafficSample{started: started, completed: time.Now(), reply: identity, err: err}
+				select {
+				case results <- result:
+				case <-ctx.Done():
+					return
+				}
 			}
 		}
 	}()
 	return results
 }
 
-func sampleRequest(probe httpsProbe) error {
-	// Use the same request deadline as the verified rollout probe.
+func sampleRequest(probe httpsProbe) (fixtureIdentity, error) {
 	req, err := http.NewRequest(http.MethodGet, probe.endpoint, nil)
 	if err != nil {
-		return err
+		return fixtureIdentity{}, err
 	}
 	req.Host = hostname
 	response, err := probe.client.Do(req)
 	if err != nil {
-		return err
+		return fixtureIdentity{}, err
 	}
-	_, err = io.Copy(io.Discard, response.Body)
+	body, err := io.ReadAll(io.LimitReader(response.Body, 8192))
 	if response.StatusCode != http.StatusOK {
 		err = errors.Join(err, errors.New(response.Status))
 	}
-	return errors.Join(err, response.Body.Close())
+	return responseIdentity(response, body), errors.Join(err, response.Body.Close())
 }
 
-func waitForTraffic(t *testing.T, traffic <-chan trafficSample, count int, since time.Time) int {
+func waitForTraffic(t *testing.T, traffic <-chan trafficSample, count int, since time.Time) []trafficSample {
 	t.Helper()
 	timeout := time.NewTimer(5 * time.Second)
 	defer timeout.Stop()
-	total := 0
+	var samples []trafficSample
 	for count > 0 {
 		select {
 		case sample, ok := <-traffic:
@@ -315,7 +329,7 @@ func waitForTraffic(t *testing.T, traffic <-chan trafficSample, count int, since
 				t.Fatal("traffic sampler stopped before collecting enough responses")
 			}
 			check(t, sample.err)
-			total++
+			samples = append(samples, sample)
 			if !sample.started.Before(since) {
 				count--
 			}
@@ -323,7 +337,7 @@ func waitForTraffic(t *testing.T, traffic <-chan trafficSample, count int, since
 			t.Fatal("traffic sampler did not collect enough successful responses")
 		}
 	}
-	return total
+	return samples
 }
 
 func signedRevision(t *testing.T, config adapter.Config, spec runtime.KubernetesRevisionSpec) runtime.VerifiedEnvelope {

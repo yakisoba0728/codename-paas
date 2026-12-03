@@ -78,6 +78,9 @@ func (b KubernetesRevisionBinder) revision(wire *workcodec.SignedEnvelope) (runt
 	for _, label := range settings.GetRequiredNodeLabels() {
 		spec.RequiredNodeLabels = append(spec.RequiredNodeLabels, runtime.KubernetesNodeLabel{Key: label.GetKey(), Value: label.GetValue()})
 	}
+	for _, entry := range settings.GetEnvironment() {
+		spec.Environment = append(spec.Environment, runtime.KubernetesEnvironment{Key: entry.GetKey(), Value: entry.GetValue()})
+	}
 	if probe := settings.GetReadiness(); probe != nil {
 		interval, timeout := probe.GetIntervalSeconds(), probe.GetTimeoutSeconds()
 		if probe.GetPort() != 0 || interval > 300 || timeout > 60 {
@@ -94,6 +97,6 @@ func unsupportedKubernetesSettings(wire *workcodec.SignedEnvelope) bool {
 	settings := wire.Input.GetEnsureRevision().GetSettings()
 	return settings.GetCpuRequestMillis() != 0 || settings.GetCpuLimitMillis() != 0 ||
 		settings.GetMemoryRequestBytes() != 0 || settings.GetMemoryLimitBytes() != 0 ||
-		len(settings.GetEnvironment()) != 0 || settings.GetLiveness() != nil || settings.GetStartup() != nil ||
+		settings.GetLiveness() != nil || settings.GetStartup() != nil ||
 		settings.GetAvailability() != "" && settings.GetAvailability() != "stateless"
 }

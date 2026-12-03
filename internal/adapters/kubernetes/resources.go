@@ -260,6 +260,10 @@ func (e *Executor) deployment(stamp meta.ObjectMeta, action runtime.KubernetesRe
 	stamp.Labels = maps.Clone(stamp.Labels)
 	stamp.Labels[revisionKey] = action.RevisionID.String()
 	podLabels := revisionPodLabels(action.Ref.ID, action.RevisionID, stamp.Labels)
+	var environment []core.EnvVar
+	for _, entry := range action.Environment {
+		environment = append(environment, core.EnvVar{Name: entry.Key, Value: entry.Value})
+	}
 	var selector map[string]string
 	if len(action.RequiredNodeLabels) != 0 {
 		selector = make(map[string]string, len(action.RequiredNodeLabels))
@@ -300,7 +304,7 @@ func (e *Executor) deployment(stamp meta.ObjectMeta, action runtime.KubernetesRe
 					},
 					Containers: []core.Container{{
 						Name: "app", Image: action.Repository + "@sha256:" + action.Digest.String(),
-						Ports: ports,
+						Ports: ports, Env: environment,
 						SecurityContext: &core.SecurityContext{
 							AllowPrivilegeEscalation: new(false), ReadOnlyRootFilesystem: new(true), Capabilities: &core.Capabilities{Drop: []core.Capability{"ALL"}},
 						},
