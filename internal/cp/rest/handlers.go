@@ -8,6 +8,7 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
 
@@ -28,20 +29,32 @@ type AccessState struct {
 }
 
 type Dependencies struct {
-	ReceiveWebhook        ReceiveWebhook
-	Releases              *release.Service
-	PlanOperations        *release.PlanOperations
-	ReadOperation         OperationReader
-	Identity              *IdentityHandlers
-	ReadAccess            func(context.Context) (AccessState, error)
-	Authorize             func(context.Context, Authorization) (ports.Principal, error)
-	StartLogin            func(context.Context, server.LoginInput) (server.MFAChallenge, error)
-	FinishLogin           func(context.Context, server.MFAInput) (server.SessionIssued, error)
-	CreateToken           func(context.Context, server.CreateTokenRequestObject) (server.TokenIssued, error)
-	BootstrapBegin        func(context.Context, secretvalue.Value, server.BootstrapBegin) (server.BootstrapChallenge, error)
-	BootstrapComplete     func(context.Context, secretvalue.Value, server.BootstrapComplete) (server.BootstrapResult, error)
-	VerifyRoute           func(context.Context, ports.Principal, server.VerifyRouteRequestObject) (server.Verification, error)
-	VerifyProviderAccount func(context.Context, ports.Principal, server.VerifyProviderAccountRequestObject) (server.Verification, error)
+	Fleet                     *Fleet
+	ReceiveWebhook            ReceiveWebhook
+	Releases                  *release.Service
+	PlanOperations            *release.PlanOperations
+	ReadOperation             OperationReader
+	PlanAppRestart            RestartPlanner
+	Hierarchy                 ports.HierarchyReader
+	OrganizationAI            ports.OrganizationAIWriter
+	StreamSource              StreamSource
+	History                   ports.HistoryReader
+	HierarchyInstallation     work.ID
+	HierarchyCursorKey        work.Digest
+	Identity                  *IdentityHandlers
+	ReadAccess                func(context.Context) (AccessState, error)
+	Authorize                 func(context.Context, Authorization) (ports.Principal, error)
+	StartLogin                func(context.Context, server.LoginInput) (server.MFAChallenge, error)
+	FinishLogin               func(context.Context, server.MFAInput) (server.SessionIssued, error)
+	CreateToken               func(context.Context, server.CreateTokenRequestObject) (server.TokenIssued, error)
+	BootstrapBegin            func(context.Context, secretvalue.Value, server.BootstrapBegin) (server.BootstrapChallenge, error)
+	BootstrapComplete         func(context.Context, secretvalue.Value, server.BootstrapComplete) (server.BootstrapResult, error)
+	VerifyRoute               func(context.Context, ports.Principal, server.VerifyRouteRequestObject) (server.Verification, error)
+	VerifyProviderAccount     func(context.Context, ports.Principal, server.VerifyProviderAccountRequestObject) (server.Verification, error)
+	BackupResources           *BackupResources
+	BackupDestinationVerifier ports.BackupDestinationVerifier
+	Supply                    *SupplyDependencies
+	Edge                      *EdgeServices
 }
 
 func (d Dependencies) validate() error {

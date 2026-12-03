@@ -6,8 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/codename-dev/codename/internal/domain/observability"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -21,7 +23,13 @@ func requestMetadata(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		budget := requestTimeout
+		if r.Method == http.MethodGet &&
+			(strings.HasSuffix(r.URL.Path, "/stream") || strings.HasSuffix(r.URL.Path, "/logs") &&
+				preferredStreamType(r.Header.Values("Accept"), true) == observability.NDJSONContentType) {
+			budget = observability.MaxDuration + requestTimeout
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), budget)
 		defer cancel()
 		ctx = ports.WithRequestID(ctx, ports.RequestID(requestID))
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -54,5 +62,9 @@ func writeProblem(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(problem.Status)
+	var expired *observability.ExpiredCursor
+	if errors.As(err, &expired) && problem.Status == http.StatusGone {
+		problem.FirstAvailableCursor = expired.FirstAvailable
+	}
 	_ = json.NewEncoder(w).Encode(problem)
 }

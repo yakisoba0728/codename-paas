@@ -14,6 +14,7 @@ import (
 
 const (
 	Action            model.Action = "planAppDeploy"
+	ScaleAction       model.Action = "planAppScale"
 	ResolveHeldAction model.Action = "planResolveHeldOperation"
 )
 
@@ -43,6 +44,7 @@ const (
 	Verify         Stage = "Verify"
 	Shift          Stage = "Shift"
 	Drain          Stage = "Drain"
+	Restart        Stage = "Restart"
 )
 
 type Step struct {
@@ -52,6 +54,7 @@ type Step struct {
 	Irreversible          bool
 	ChangesPublicExposure bool
 	MayLoseData           bool
+	Interrupts            bool `json:",omitempty"`
 }
 
 type RatedStep struct {
@@ -133,6 +136,11 @@ func classify(step Step) model.Risk {
 	switch step.Stage {
 	case Resolve, Verify:
 		risk = model.RiskSafe
+	case Restart:
+		risk = model.RiskSafe
+		if step.Interrupts {
+			risk = model.RiskChange
+		}
 	case Build, Publish, Prepare, Shift, Drain:
 		risk = model.RiskChange
 	case ReleaseCommand:

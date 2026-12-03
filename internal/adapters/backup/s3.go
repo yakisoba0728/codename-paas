@@ -7,7 +7,6 @@ import (
 	"errors"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -25,7 +24,6 @@ var (
 	ErrObjectMissing  = errors.New("backup object is missing")
 	ErrObjectConflict = errors.New("another immutable object occupies the key")
 	errDeleteDenied   = errors.New("backup object deletion denied")
-	bucketName        = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
 	keyPart           = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 )
 
@@ -42,37 +40,16 @@ type S3 struct {
 }
 
 func NewS3(outbound ports.Egress, config S3Config) (*S3, error) {
-	if outbound == nil || !bucketName.MatchString(config.Bucket) || !keyPart.MatchString(config.Region) ||
-		!keyPart.MatchString(config.AccessKeyID) || !objectPath(config.Prefix) {
+	if outbound == nil || !keyPart.MatchString(config.Region) || !keyPart.MatchString(config.AccessKeyID) {
 		return nil, ErrStorage
 	}
-	origin, err := ports.ApproveDestination(config.Endpoint)
-	if err != nil {
-		return nil, ErrStorage
-	}
-	endpoint, err := origin.ResolveURL(config.Endpoint)
+	endpoint, scope, err := ports.BackupStorageScope(config.Endpoint, config.Bucket, config.Prefix)
 	if err != nil {
 		return nil, ErrStorage
 	}
 	// Presign with the same authority egress will put on the wire.
-	config.Endpoint = strings.TrimSuffix(endpoint.String(), "/")
-	scope, err := ports.ApproveDestination(config.Endpoint + "/" + config.Bucket + "/" + config.Prefix)
-	if err != nil {
-		return nil, ErrStorage
-	}
+	config.Endpoint = endpoint
 	return &S3{config: config, egress: outbound, scope: scope}, nil
-}
-
-func objectPath(path string) bool {
-	if len(path) > 512 {
-		return false
-	}
-	for part := range strings.SplitSeq(path, "/") {
-		if !keyPart.MatchString(part) {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *S3) SeparateFrom(other *S3) bool {
@@ -128,10 +105,14 @@ func (s *S3) verifyProbe(ctx context.Context) (string, error) {
 }
 
 func (s *S3) request(ctx context.Context, method, key string, body []byte) ([]byte, error) {
-	if !objectPath(key) {
+	if !ports.BackupObjectPath(key) {
 		return nil, ErrStorage
 	}
-	signed, err := s.presign(ctx, method, s.config.Prefix+"/"+key)
+	object := key
+	if s.config.Prefix != "" {
+		object = s.config.Prefix + "/" + key
+	}
+	signed, err := s.presign(ctx, method, object)
 	if err != nil || (method == "PUT" && signed.SignedHeader.Get("If-None-Match") != "*") {
 		return nil, ErrStorage
 	}
