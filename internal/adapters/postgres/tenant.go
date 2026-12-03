@@ -34,10 +34,11 @@ func (s session) PrincipalID() ports.SubjectID { return s.scope.Subject().ID() }
 func (s session) TraceID() ports.RequestID { return s.trace }
 
 type tenantTx struct {
-	session     session
-	queries     *sqlgen.Queries
-	store       *Store
-	pendingPlan model.ChangePlan
+	session         session
+	queries         *sqlgen.Queries
+	store           *Store
+	pendingPlan     model.ChangePlan
+	planSubjectName string
 }
 
 var _ ports.TenantTx = (*tenantTx)(nil)

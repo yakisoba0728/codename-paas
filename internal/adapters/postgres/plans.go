@@ -25,6 +25,7 @@ type PlanStore struct {
 type PlanEvaluator func(context.Context, ports.TenantTx, model.Action, ports.ScopedResource, json.RawMessage) (PlanEvaluation, error)
 
 type PlanEvaluation struct {
+	SubjectName  string
 	Resource     ports.ScopedResource
 	Risk         model.Risk
 	Irreversible bool
@@ -105,7 +106,8 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 		kind != meta.SubjectKind || kind != r.session.scope.Subject().Kind() {
 		return ErrTenantScope
 	}
-	if meta.ChangeCount < 0 || meta.ChangeCount > 500 {
+	if meta.ChangeCount < 0 || meta.ChangeCount > 500 ||
+		(plan.Risk == model.RiskDestructive && r.planSubjectName == "") {
 		return errcode.REQ006
 	}
 	inputDigest := sha256.Sum256(meta.Input)
@@ -118,6 +120,7 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 		BasePolicyGeneration: signedStepGeneration(uint64(meta.PolicyGeneration)), TrustGeneration: signedStepGeneration(uint64(meta.TrustGeneration)),
 		RiskLevel: sqlgen.Risk(plan.Risk), Irreversible: plan.Irreversible, ChangeCount: int32(meta.ChangeCount),
 		Phase: sqlgen.PlanPhase(plan.Phase), ExpiresAt: timestamp(plan.ExpiresAt), ResourceFence: signedStepGeneration(uint64(meta.Resource.Resource.Fence)),
+		SubjectName: pgtype.Text{String: r.planSubjectName, Valid: r.planSubjectName != ""},
 	})
 	if err != nil {
 		return databaseError("could not insert plan and metadata", err)

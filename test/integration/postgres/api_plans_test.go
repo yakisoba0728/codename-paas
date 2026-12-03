@@ -31,7 +31,7 @@ import (
 type actionRegistry struct{}
 
 func (actionRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
-	if action != "planProjectCreate" {
+	if action != "planProjectCreate" && action != "planServerRemove" {
 		return nil, false
 	}
 	return func(context.Context, ports.TenantTx, model.ChangePlan) error {
@@ -152,12 +152,16 @@ func (f *apiFixture) checkStoreScope(t *testing.T, store *postgres.Store, backen
 
 func evaluateProjectPlan(_ context.Context, _ ports.TenantTx, action model.Action, resource ports.ScopedResource, input json.RawMessage) (postgres.PlanEvaluation, error) {
 	var body struct{ Name string }
-	if action != "planProjectCreate" || json.Unmarshal(input, &body) != nil || body.Name == "" {
+	if json.Unmarshal(input, &body) != nil || body.Name == "" {
 		return postgres.PlanEvaluation{}, errcode.REQ006
 	}
+	rule, ok := policy.Lookup(action)
+	if !ok {
+		return postgres.PlanEvaluation{}, errcode.AUTH002
+	}
 	resource.Resource.Generation = 1
-	return postgres.PlanEvaluation{Resource: resource, Risk: model.RiskChange, DiffDigest: sha256.Sum256([]byte(body.Name)),
-		Changes: []plans.ChangeUnit{{Target: resource.Resource.ID, Transition: action}}}, nil
+	return postgres.PlanEvaluation{Resource: resource, Risk: rule.Risk, SubjectName: body.Name,
+		DiffDigest: sha256.Sum256([]byte(body.Name)), Changes: []plans.ChangeUnit{{Target: resource.Resource.ID, Transition: action}}}, nil
 }
 
 func (f *apiFixture) checkPlanReplay(t *testing.T, admin *pgx.Conn, service *plans.Service, ctx context.Context, scope model.TenantScope) model.Operation {
@@ -402,6 +406,14 @@ func (f *apiFixture) checkHumanApply(t *testing.T, ctx context.Context, service 
 	if result.Operation.PlanID != plan.ID {
 		t.Fatal("managed human operation did not retain the accepted plan")
 	}
+	destructive, err := service.Create(ctx, plans.CreateRequest{Scope: human, RequestID: model.RequestID(newFixtureID(t)),
+		Target: newFixtureID(t), Action: "planServerRemove", Input: map[string]string{"name": "preview-server"},
+		IdempotencyKey: rand.Text()})
+	require(t, err)
+	if destructive.Risk != model.RiskDestructive {
+		t.Fatal("destructive plan risk did not persist")
+	}
+
 }
 
 func (f *apiFixture) checkConfirmation(t *testing.T, admin *pgx.Conn, ctx context.Context, backend *postgres.IdentityStore,
@@ -465,7 +477,7 @@ func (f *apiFixture) checkDestructiveConfirmation(t *testing.T, admin *pgx.Conn,
 	backend *postgres.IdentityStore, auth *identity.Service, scope model.TenantScope, session ports.HumanSession,
 	clock *testClock, planID model.PlanID) {
 	t.Helper()
-	_, err := admin.Exec(ctx, "UPDATE codename.change_plans SET risk_level='destructive' WHERE id=$1", work.ID(planID).String())
+	_, err := admin.Exec(ctx, "UPDATE codename.change_plans SET risk_level='destructive',subject_name='confirm-env' WHERE id=$1", work.ID(planID).String())
 	require(t, err)
 	digest := work.Digest{}
 	for i := range digest {
