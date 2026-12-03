@@ -7,6 +7,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/queue"
+	"github.com/codename-dev/codename/internal/adapters/registry"
 	"github.com/codename-dev/codename/internal/cp/worker"
 	"github.com/codename-dev/codename/internal/cp/worker/providers"
 	"github.com/codename-dev/codename/internal/cp/worker/rollout"
@@ -35,6 +36,7 @@ type WorkerDependencies struct {
 	ResolveProvider func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake) (providers.Effect, error)
 	GitHub          *supply.Webhooks
 	RegistryGC      *rollout.ImageGC
+	RegistryDeleter *registry.Deleter
 	Deployments     DeploymentResolver
 }
 
@@ -68,9 +70,7 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 			return store.ProcessGitHubBatches(ctx, postgres.VerifyGitHubDelivery(hooks.Verify))
 		}
 	}
-	if deps.RegistryGC != nil {
-		riverConfig.CollectRegistryImages = deps.RegistryGC.Run
-	}
+	riverConfig.CollectRegistryImages = registryCollection(deps.RegistryGC, deps.RegistryDeleter)
 	dispatcher, err := queue.NewRiver(store.QueuePool(), store.DispatchBinder, riverConfig)
 	if err != nil {
 		return err
@@ -121,4 +121,15 @@ func providerDispatch(config WorkerConfig, deps WorkerDependencies, leases ports
 		},
 	}
 	return dispatch.Handle, nil
+}
+
+func registryCollection(gc *rollout.ImageGC, deleter *registry.Deleter) func(context.Context) error {
+	if gc == nil {
+		return nil
+	}
+	collector := *gc
+	if deleter != nil {
+		collector.Registry = *deleter
+	}
+	return collector.Run
 }
