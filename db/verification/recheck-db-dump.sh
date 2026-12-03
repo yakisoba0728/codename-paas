@@ -4,11 +4,14 @@ set -euo pipefail
 verification=$(cd -- "$(dirname -- "$0")" && pwd)
 schema=$(dirname -- "$verification")/schema
 container=${1:?검증용 PostgreSQL 컨테이너}
+case "$container" in cn-bp7-*) ;; *) exit 2 ;; esac
+cold="$container-cold"
 bundle=codename_qa_restore
 external=codename_qa_external
 artifact=$(docker exec "$container" mktemp /tmp/codename-qa-dump.XXXXXX)
 created=()
 cleanup() {
+    if [[ -n ${cold_id:-} ]]; then docker stop "$cold_id" >/dev/null 2>&1 || true; fi
     for database in "${created[@]}"; do
         docker exec "$container" dropdb -U postgres "$database"
     done
@@ -72,6 +75,23 @@ done
 docker exec "$container" pg_restore -U postgres --role=codename_migrator -d "$bundle" \
     --single-transaction --exit-on-error "$artifact"
 
+# 기반 역할이 없는 별도 클러스터에서 CREATEROLE만 가진 DB 소유자를 검사한다.
+cold_id=$(docker run -d --rm --network none --name "$cold" -e POSTGRES_HOST_AUTH_METHOD=trust \
+    postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328)
+for ((i=0; i<45; i++)); do
+    if docker exec "$cold_id" pg_isready -q -h 127.0.0.1 -U postgres; then break; fi
+    sleep 1
+done
+docker exec "$cold_id" psql -X -U postgres -v ON_ERROR_STOP=1 -c 'CREATE ROLE cold_owner LOGIN CREATEROLE NOBYPASSRLS'
+docker exec "$cold_id" createdb -U postgres -O cold_owner codename
+if detail=$(docker exec -i "$cold_id" psql -X -U cold_owner -d codename -v ON_ERROR_STOP=1 -v VERBOSITY=verbose < "$schema/roles.sql" 2>&1); then
+    echo '냉시작 준비 자격이 거부되지 않았습니다.' >&2
+    exit 1
+fi
+[[ $detail == *42501*'DBA must prepare'* ]]
+[[ $(docker exec "$cold_id" psql -XAt -U postgres -c "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'codename_%'") == 0 ]]
+echo '냉시작: CREATEROLE만 가진 DB 소유자 거부, DBA 안내'
+echo '기반 역할 사전 준비: 비슈퍼유저 DB 소유자 복원'
 admin -d postgres -q <<'SQL'
 CREATE ROLE external_restore_login LOGIN NOINHERIT NOSUPERUSER;
 CREATE ROLE create_only_login LOGIN NOINHERIT NOSUPERUSER;
@@ -175,13 +195,34 @@ BEGIN;
 REVOKE codename_recovery FROM old_recovery_login;
 REVOKE CONNECT ON DATABASE :"DBNAME" FROM old_recovery_login;
 ALTER ROLE old_recovery_login NOLOGIN;
+COMMIT;
+REVOKE CONNECT ON DATABASE :"DBNAME" FROM external_restore_login;
+GRANT CONNECT ON DATABASE :"DBNAME" TO recovery_login;
+SQL
+if detail=$(external_db api_login -qc 'SET ROLE codename_api' 2>&1); then
+    echo '복구 잠금 전에 API 로그인이 접속했습니다.' >&2
+    exit 1
+fi
+[[ $detail == *'permission denied for database'* ]]
+external_db recovery_login -q <<'SQL'
+BEGIN;
+SET LOCAL ROLE codename_recovery;
+SET LOCAL app.installation_id = '00000000-0000-4000-8000-000000000001';
 UPDATE codename.installations SET restore_locked = true;
 INSERT INTO codename.recovery_states (installation_id, cause, stage, trust_generation, floor_generation)
 SELECT id, 'restore', 'awaiting-checkpoint', trust_generation, trust_generation FROM codename.installations
 ON CONFLICT (installation_id) DO UPDATE SET cause = EXCLUDED.cause, stage = EXCLUDED.stage;
 COMMIT;
-GRANT CONNECT ON DATABASE :"DBNAME" TO recovery_login;
 SQL
+[[ $(external_db recovery_login -Atqc "SET ROLE codename_recovery;
+    SET app.installation_id='00000000-0000-4000-8000-000000000001';
+    SELECT restore_locked AND EXISTS (SELECT FROM codename.recovery_states WHERE stage='awaiting-checkpoint')
+    FROM codename.installations") == t ]]
+admin -d "$external" -v DBNAME="$external" -q <<'SQL'
+GRANT CONNECT ON DATABASE :"DBNAME" TO migrator_login, api_login, worker_login, signer_login, gateway_login, backup_login;
+SQL
+external_db api_login -qc 'SET ROLE codename_api'
+echo '복구 로그인 CONNECT → 잠금·초기 단계 커밋 및 확인 → 다른 로그인 CONNECT'
 if detail=$(external_db old_recovery_login -qc 'SET ROLE codename_recovery' 2>&1); then
     echo '구 복구 로그인으로 복원 DB에 접속했습니다.' >&2
     exit 1

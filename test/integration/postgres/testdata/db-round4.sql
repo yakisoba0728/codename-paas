@@ -135,25 +135,71 @@ INSERT INTO codename.confirmation_tokens (org_id,id,project_id,environment_id,is
     max_changes,trust_generation,policy_generation,expires_at)
     VALUES (:'A',:'CT',:'P',:'E',:'U',sha256('acl-test'::bytea),'sensitive',1,1,1,now()+interval '1 hour');
 
+INSERT INTO codename.human_sessions
+    (id,user_id,session_mac,credential_generation,trust_generation,authenticated_at,recent_mfa_at,last_seen_at,expires_at)
+VALUES ('00000000-0000-4000-8000-0000000000f7',:'U',sha256('round4-active-session'::bytea),1,1,
+    now(),now(),now(),now()+interval '1 hour');
+SELECT revoked_at::text AS saved_session_revoked FROM codename.human_sessions
+WHERE id='00000000-0000-4000-8000-0000000000f1' \gset
+
 \connect - recovery_login
 BEGIN;
 SET LOCAL ROLE codename_recovery;
 SELECT set_config('app.installation_id', :'I', true), set_config('app.org_id', :'A', true);
-SELECT qa4.expect_rows('조건부 갱신 ' || relation,
-    format('UPDATE %I SET %I = %I WHERE %s RETURNING %I', relation, field, field, predicate, field), 1)
-FROM (VALUES
+WITH fixtures(relation, field, predicate) AS (VALUES
     ('agent_certificates','revoked_at',format('agent_id=%L AND serial=%L AND revoked_at IS NULL', :'N','\x00fa')),
     ('agent_sealing_keys','revoked_at',format('agent_id=%L AND enrollment_generation=1 AND revoked_at IS NULL', :'N')),
     ('agents','revoked_at',format('id=%L AND revoked_at IS NULL', :'N')),
     ('api_tokens','revoked_at',$$id='00000000-0000-4000-8000-0000000000f5' AND revoked_at IS NULL$$),
     ('confirmation_tokens','revoked_at',format('id=%L AND revoked_at IS NULL', :'CT')),
     ('enrollments','revoked_at',$$id='00000000-0000-4000-8000-0000000000a7' AND revoked_at IS NULL$$),
-    ('human_sessions','revoked_at',format($sql$user_id=%L AND id='00000000-0000-4000-8000-0000000000f1'
-        AND revoked_at IS NOT NULL$sql$, :'U')),
+    ('human_sessions','revoked_at',$$id='00000000-0000-4000-8000-0000000000f7' AND revoked_at IS NULL$$)
+)
+SELECT qa4.expect_denied('미폐기 NULL 거부 ' || relation,
+    format('UPDATE %I SET revoked_at = revoked_at WHERE %s', relation, predicate))
+FROM fixtures;
+WITH fixtures(relation, field, predicate) AS (VALUES
+    ('agent_certificates','revoked_at',format('agent_id=%L AND serial=%L AND revoked_at IS NULL', :'N','\x00fa')),
+    ('agent_sealing_keys','revoked_at',format('agent_id=%L AND enrollment_generation=1 AND revoked_at IS NULL', :'N')),
+    ('agents','revoked_at',format('id=%L AND revoked_at IS NULL', :'N')),
+    ('api_tokens','revoked_at',$$id='00000000-0000-4000-8000-0000000000f5' AND revoked_at IS NULL$$),
+    ('confirmation_tokens','revoked_at',format('id=%L AND revoked_at IS NULL', :'CT')),
+    ('enrollments','revoked_at',$$id='00000000-0000-4000-8000-0000000000a7' AND revoked_at IS NULL$$),
+    ('human_sessions','revoked_at',$$id='00000000-0000-4000-8000-0000000000f7' AND revoked_at IS NULL$$)
+)
+SELECT qa4.expect_rows('미폐기 실제 시각 기록 ' || relation,
+    format('UPDATE %I SET revoked_at=now() WHERE %s RETURNING revoked_at', relation, predicate), 1)
+FROM fixtures;
+SELECT qa4.expect_rows('이미 폐기한 세션 갱신 차단',
+    format('UPDATE human_sessions SET revoked_at=%s WHERE id=%L RETURNING revoked_at',
+           value, '00000000-0000-4000-8000-0000000000f1'), 0)
+FROM (VALUES ('NULL'), ('now()'), ('revoked_at')) AS choices(value);
+SELECT qa4.expect_rows('기존 폐기 세션의 시각 보존',
+    format('SELECT revoked_at FROM human_sessions WHERE id=%L AND revoked_at=%L',
+           '00000000-0000-4000-8000-0000000000f1', :'saved_session_revoked'), 1);
+SELECT qa4.expect_rows('조건부 갱신 ' || relation,
+    format('UPDATE %I SET %I = %I WHERE %s RETURNING %I', relation, field, field, predicate, field), 1)
+FROM (VALUES
     ('provider_accounts','active',$$id='00000000-0000-4000-8000-0000000000d6' AND NOT active$$),
     ('secret_refs','needs_review',$$id='00000000-0000-4000-8000-0000000000d1' AND NOT needs_review$$),
     ('tunnels','phase',$$id='00000000-0000-4000-8000-0000000000d5' AND phase='Pending'$$)
 ) AS fixtures(relation, field, predicate);
+
+SELECT qa4.expect_rows('비상 해제 전 공급자 자격 폐기 거부',
+    $$UPDATE secret_versions SET revoked_at=now() WHERE id='00000000-0000-4000-8000-0000000000d8'$$, 0);
+INSERT INTO recovery_states (installation_id,cause,stage,trust_generation,floor_generation)
+VALUES (:'I','restore','checkpoint-unavailable',1,1);
+SELECT qa4.expect_rows('공급자 계정이 가리키지 않는 자격 폐기 거부',
+    $$UPDATE secret_versions SET revoked_at=now() WHERE id='00000000-0000-4000-8000-0000000000d9'$$, 0);
+SELECT qa4.expect_denied('공급자 자격 미폐기 NULL 유지 거부',
+    $$UPDATE secret_versions SET revoked_at=revoked_at WHERE id='00000000-0000-4000-8000-0000000000d8'$$);
+SELECT qa4.expect_rows('공급자 자격 폐기 기록',
+    $$UPDATE secret_versions SET revoked_at=now() WHERE id='00000000-0000-4000-8000-0000000000d8'$$, 1);
+SELECT qa4.expect_rows('공급자 자격 폐기 덮어쓰기 차단',
+    format('UPDATE secret_versions SET revoked_at=%s WHERE id=%L', value,'00000000-0000-4000-8000-0000000000d8'), 0)
+FROM (VALUES ('NULL'), ('now()+interval ''1 hour'''), ('revoked_at')) AS choices(value);
+SELECT qa4.expect_rows('공급자 자격 최초 폐기 시각 보존',
+    $$SELECT revoked_at FROM secret_versions WHERE id='00000000-0000-4000-8000-0000000000d8' AND revoked_at=now()$$, 1);
 SELECT qa4.expect_denied('WR-5 복구 도구의 확인 토큰 MAC 조회 거부', 'SELECT token_mac FROM confirmation_tokens');
 SELECT qa4.expect_denied('WR-6 복구 도구의 세션 MAC 조회 거부', 'SELECT session_mac FROM human_sessions');
 SELECT set_config('app.org_id', :'B', true);
@@ -374,3 +420,44 @@ SELECT qa4.expect_denied('BP4-003 기존 로그 삭제 거부',
     'DELETE FROM recovery_checkpoint_entries WHERE sequence=6');
 ROLLBACK;
 \connect - postgres
+
+\connect - postgres
+BEGIN;
+INSERT INTO codename.enrollments (org_id,id,target_id,requested_roles,token_mac,trust_generation,expires_at,phase)
+SELECT :'B', id, '00000000-0000-4000-8000-0000000000b5', requested_roles,
+    sha256('round4-enrollment-b'::bytea),trust_generation,expires_at,phase
+FROM codename.enrollments WHERE org_id=:'A' AND id='00000000-0000-4000-8000-0000000000a7';
+INSERT INTO codename.enrollment_token_index (token_mac,org_id,enrollment_id)
+SELECT token_mac,org_id,id FROM codename.enrollments WHERE id='00000000-0000-4000-8000-0000000000a7'
+ON CONFLICT (org_id,enrollment_id) DO NOTHING;
+SET LOCAL ROLE codename_signer;
+SELECT set_config('app.lookup_enrollment','00000000-0000-4000-8000-0000000000a7',true);
+SELECT qa4.expect_rows('등록 색인 조직 누락 0행','SELECT FROM codename.enrollment_token_index',0);
+SELECT set_config('app.org_id',:'A',true);
+SELECT qa4.expect_rows('등록 색인 조직 A 한 행','SELECT FROM codename.enrollment_token_index',1);
+SELECT set_config('app.org_id',:'B',true);
+SELECT qa4.expect_rows('등록 색인 조직 B 한 행','SELECT FROM codename.enrollment_token_index',1);
+ROLLBACK;
+
+BEGIN;
+UPDATE codename.recovery_states SET stage='awaiting-providers', trust_generation=1 WHERE installation_id=:'I';
+INSERT INTO codename.recovery_targets (installation_id,target_kind,org_id,target_id)
+VALUES (:'I','provider',:'A','00000000-0000-4000-8000-0000000000d6');
+UPDATE codename.change_plans SET action='recovery-provider-reissue',trust_generation=1,
+  typed_input='{"providerMaterial":{"account":"00000000-0000-4000-8000-0000000000d6"}}'
+WHERE org_id=:'A' AND id=(SELECT plan_id FROM codename.operations WHERE org_id=:'A' AND id=:'O');
+UPDATE codename.operations SET action='recovery-provider-reissue',trust_generation=1 WHERE org_id=:'A' AND id=:'O';
+SET LOCAL ROLE codename_recovery;
+SELECT set_config('app.installation_id',:'I',true),set_config('app.org_id',:'A',true);
+SELECT qa4.expect_rows('복구 공급자 판정 작업 읽기','SELECT action FROM codename.operations',1);
+SELECT qa4.expect_rows('복구 공급자 판정 계획 읽기','SELECT typed_input FROM codename.change_plans',1);
+RESET ROLE;
+UPDATE codename.change_plans SET typed_input='{"providerMaterial":{"account":"00000000-0000-4000-8000-0000000000e5"}}'
+WHERE org_id=:'A' AND id=(SELECT plan_id FROM codename.operations WHERE org_id=:'A' AND id=:'O');
+SET LOCAL ROLE codename_recovery;
+SELECT qa4.expect_rows('복구 공급자 계획 대상 범위 밖','SELECT typed_input FROM codename.change_plans',0);
+UPDATE codename.recovery_states SET trust_generation=2 WHERE installation_id=:'I';
+SELECT qa4.expect_rows('복구 공급자 작업 세대 범위 밖','SELECT action FROM codename.operations',0);
+UPDATE codename.recovery_states SET trust_generation=1,stage='awaiting-nodes' WHERE installation_id=:'I';
+SELECT qa4.expect_rows('복구 공급자 작업 단계 범위 밖','SELECT action FROM codename.operations',0);
+ROLLBACK;
