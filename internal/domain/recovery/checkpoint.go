@@ -108,8 +108,7 @@ func VerifyChain(installation work.ID, base, expected Head, entries []Checkpoint
 		return ErrCheckpoint
 	}
 	for _, entry := range entries {
-		if !entry.follows(installation, base) || entry.digest() != entry.Digest ||
-			!ed25519.Verify(key, entry.signingInput(), entry.Signature) {
+		if !entry.verify(installation, base, key) {
 			return ErrCheckpoint
 		}
 		base = entry.Head
@@ -118,4 +117,9 @@ func VerifyChain(installation work.ID, base, expected Head, entries []Checkpoint
 		return ErrCheckpoint
 	}
 	return nil
+}
+
+func (c Checkpoint) verify(installation work.ID, base Head, key ed25519.PublicKey) bool {
+	return c.follows(installation, base) && c.digest() == c.Digest &&
+		ed25519.Verify(key, c.signingInput(), c.Signature)
 }

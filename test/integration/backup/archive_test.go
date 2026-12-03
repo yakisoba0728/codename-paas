@@ -100,6 +100,10 @@ func TestArchiveVerifiesBeforeRestore(t *testing.T) {
 			t.Fatalf("restore error %v, want %v", err, want)
 		}
 	}
+	_, wrongIdentity, err := backup.GenerateRecoveryKey()
+	must(t, err)
+	t.Cleanup(wrongIdentity.Destroy)
+	requireError(t, archive.Restore(ctx, m, installation, key, wrongIdentity, reject), backup.ErrIntegrity)
 	tampered := m
 	tampered.CreatedAt = m.CreatedAt.Add(time.Minute)
 	check(tampered, installation, backup.ErrManifest)

@@ -46,6 +46,7 @@ type FenceRequest struct {
 
 type LocalAuthority interface {
 	// Authorize checks the local root peer and consumes the appropriate operator proof.
+	// Emergency authorization also verifies operator MFA and recovery key possession.
 	Authorize(context.Context, work.ID, Stage) (work.ID, error)
 	// SignTransition provisions fresh CA and work keys and returns the canonical
 	// recovery-signed TrustTransition binding them to the requested generation.

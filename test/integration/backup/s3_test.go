@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/backup"
+	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -104,15 +105,19 @@ func TestS3ScopedImmutableObjects(t *testing.T) {
 	must(t, err)
 	ctx := t.Context()
 	must(t, client.Verify(ctx))
-	entry := []byte("signed checkpoint")
-	must(t, client.PutCheckpoint(ctx, 1, entry))
-	must(t, client.PutCheckpoint(ctx, 1, entry))
+	key, sign := newSigningKey(t)
+	genesis, err := recovery.SignCheckpoint(recovery.Head{}, installation, 2, recovery.TrustAdvanced, installation, now, sign)
+	must(t, err)
+	for range 2 {
+		_, err = recovery.Replicate(ctx, client, installation, recovery.Head{}, genesis.Head, []recovery.Checkpoint{genesis}, key)
+		must(t, err)
+	}
 	if err := client.PutCheckpoint(ctx, 1, []byte("replacement")); err == nil {
 		t.Fatal("checkpoint overwrite succeeded")
 	}
-	got, err := client.GetCheckpoint(ctx, 1)
+	got, err := recovery.ReadSuffix(ctx, client, installation, recovery.Head{}, genesis.Head, key)
 	must(t, err)
-	if !bytes.Equal(got, entry) {
+	if len(got) != 1 || got[0].Head != genesis.Head {
 		t.Fatal("stored checkpoint differs")
 	}
 	if _, err := client.Get(ctx, "../outside"); err == nil {
