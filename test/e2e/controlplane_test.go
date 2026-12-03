@@ -327,7 +327,7 @@ func issueSetupToken(t *testing.T, ctx context.Context, dsn string, installation
 }
 
 // writeAPIFiles stores the identity key, the scoped DSN and a certificate for the management address that the CLI
-// trusts as its CA.
+// trusts as its CA. With an empty DSN it leaves the DSN file to the caller.
 func writeAPIFiles(t *testing.T, dir string, key []byte, dsn string, address net.IP) map[string]string {
 	t.Helper()
 	signer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -348,20 +348,24 @@ func writeAPIFiles(t *testing.T, dir string, key []byte, dsn string, address net
 	require(t, err)
 	certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	files := map[string][]byte{
-		"identity.key": key, "database.dsn": []byte(dsn), "tls.crt": certificate, "ca.pem": certificate,
+		"identity.key": key, "tls.crt": certificate, "ca.pem": certificate,
 		"tls.key": pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private}),
+	}
+	env := map[string]string{
+		"CODENAME_IDENTITY_KEY_FILE":          filepath.Join(dir, "identity.key"),
+		"CODENAME_MANAGEMENT_CERT_FILE":       filepath.Join(dir, "tls.crt"),
+		"CODENAME_MANAGEMENT_KEY_FILE":        filepath.Join(dir, "tls.key"),
+		"CODENAME_MANAGEMENT_TLS_TERMINATION": "local",
+	}
+	if dsn != "" {
+		files["database.dsn"] = []byte(dsn)
+		env["CODENAME_DATABASE_DSN_FILE"] = filepath.Join(dir, "database.dsn")
 	}
 	for name, data := range files {
 		require(t, os.WriteFile(filepath.Join(dir, name), data, 0o600))
 	}
 	clear(private)
-	return map[string]string{
-		"CODENAME_IDENTITY_KEY_FILE":          filepath.Join(dir, "identity.key"),
-		"CODENAME_DATABASE_DSN_FILE":          filepath.Join(dir, "database.dsn"),
-		"CODENAME_MANAGEMENT_CERT_FILE":       filepath.Join(dir, "tls.crt"),
-		"CODENAME_MANAGEMENT_KEY_FILE":        filepath.Join(dir, "tls.key"),
-		"CODENAME_MANAGEMENT_TLS_TERMINATION": "local",
-	}
+	return env
 }
 
 func (p *controlPlane) handle(raw []byte) any {

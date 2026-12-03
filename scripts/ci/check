@@ -290,14 +290,20 @@ unavailable() {
     return 2
 }
 
-test_e2e() {
-    local result=0
+# The full-stack fixture prepares its database with the shipped `install database`, which runs the pinned goose.
+test_e2e() (
+    local goose work result=0
+    goose=$("$install_tool" goose)
+    work=$(mktemp -d /tmp/cn-e2e-tools.XXXXXXXX)
+    trap 'rm -rf -- "$work"' EXIT
+    install -m 0700 "$goose" "$work/goose"
+    export CN_TEST_GOOSE="$work/goose"
     python3 -E -B test/e2e/run.py "$evidence" || result=$?
     if [[ -f "$evidence/e2e-results.json" ]]; then
         python3 -I test/security/rc/evidence.py "$evidence" || result=$?
     fi
     return "$result"
-}
+)
 
 k3s_profile() {
     local profile=${1:-}

@@ -25,10 +25,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/codename-dev/codename/internal/adapters/pki"
-	"github.com/codename-dev/codename/internal/adapters/queue"
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
@@ -53,6 +51,11 @@ const (
 	gatewayPort    = "7443"
 	enrollmentPort = "7444"
 
+	// databaseDirectory is where the installation's database preparation leaves the role credentials, as the install
+	// documentation places it. Every role container sees the stack's db/ there; each role reads its own
+	// initial/<role>.dsn.
+	databaseDirectory = "/etc/codename/db"
+
 	readyTimeout = 90 * time.Second
 )
 
@@ -62,13 +65,13 @@ type fullStack struct {
 	t   *testing.T
 	ctx context.Context
 
-	// dir holds the binaries (bin/), each role's files and the role sockets (run/).
+	// dir holds the binaries (bin/), each role's files, the role sockets (run/) and the database credentials the
+	// installation's database preparation created (db/, root's).
 	dir          string
 	installation work.ID
 	// address carries every listener of this installation.
 	address net.IP
 	admin   *pgx.Conn
-	dsns    map[string]string
 	api     *managementClient
 	owner   ownerAccount
 	// org is the organization the owner's bootstrap created.
@@ -151,6 +154,8 @@ func (s *fullStack) directory() string {
 	for _, sub := range []string{"bin", "run", "signer", "worker", "gateway"} {
 		require(s.t, os.Mkdir(filepath.Join(dir, sub), 0o755))
 	}
+	// The database preparation takes this directory over as root; every role passes through it to its credential.
+	require(s.t, os.Mkdir(filepath.Join(dir, "db"), 0o711))
 	for _, sub := range []string{"api", "api/bootstrap"} {
 		require(s.t, os.Mkdir(filepath.Join(dir, sub), 0o700))
 	}
@@ -201,29 +206,64 @@ func (s *fullStack) build() {
 	}
 }
 
-// database prepares what the installer owns before initialization: the role logins, the schema, the queue and the
-// API's files with its identity key.
+// database runs the shipped database preparation as the installation host's root, as the install documentation
+// describes: codename-server install database creates the base roles, one login per role, the River schema with this
+// installation's access policy and the schema through the pinned goose, and prints the directory that holds each
+// role's DSN. Its inputs, the administrator's DSN and the login configuration, are root-owned 0400 files. The goose
+// it runs is CN_TEST_GOOSE's, copied to the default tool path as root's. Afterwards the fixture writes the API's other
+// files with its identity key.
 func (s *fullStack) database(adminDSN string) {
 	s.t.Helper()
 	admin, err := pgx.Connect(s.ctx, adminDSN)
 	require(s.t, err)
 	s.t.Cleanup(func() { _ = admin.Close(context.Background()) })
 	s.admin = admin
-	root := repositoryRoot(s.t)
-	s.dsns = provisionRoles(s.t, s.ctx, admin, adminDSN, root)
-	applyMigrations(s.t, s.ctx, s.dsns["migrator"], root)
-	migrateQueue(s.t, s.ctx, s.dsns["migrator"], root, s.installation)
+	goose := os.Getenv("CN_TEST_GOOSE")
+	if info, err := os.Stat(goose); goose == "" || err != nil || !info.Mode().IsRegular() {
+		s.t.Fatal("CN_TEST_GOOSE must name the pinned goose (scripts/ci/install-tool goose): the installation's " +
+			"database preparation runs it")
+	}
+	roles := map[string]map[string]int{}
+	for role, uid := range map[string]int{"api": os.Geteuid(), "worker": workerUID, "gateway": gatewayUID,
+		"signer": signerUID, "recovery": 0, "backup": 0, "migrator": 0} {
+		roles[role] = map[string]int{"uid": uid}
+	}
+	logins, err := json.Marshal(map[string]any{"dsn_file": "/etc/codename/database-admin.dsn",
+		"directory": databaseDirectory, "roles": roles})
+	require(s.t, err)
+	input := filepath.Join(s.dir, "install", "database")
+	require(s.t, os.MkdirAll(input, 0o700))
+	for name, data := range map[string][]byte{"database-admin.dsn": []byte(adminDSN), "install-database.json": logins} {
+		require(s.t, os.WriteFile(filepath.Join(input, name), data, 0o600))
+	}
+	const script = `umask 077; mkdir -p /etc/codename /usr/local/libexec/codename; ` +
+		`cp /in/database-admin.dsn /in/install-database.json /etc/codename/; ` +
+		`chmod 0400 /etc/codename/database-admin.dsn /etc/codename/install-database.json; ` +
+		`cp /goose /usr/local/libexec/codename/goose; chown 0:0 "$2"; chmod 0711 "$2"; ` +
+		`/codename-server install database --installation "$1" --db-logins-file /etc/codename/install-database.json`
+	printed := s.docker("run", "--rm", "--network", "host", "--user", "0:0", "-v", input+":/in:ro",
+		"-v", goose+":/goose:ro", "-v", filepath.Join(s.dir, "db")+":"+databaseDirectory,
+		"-v", s.binary("codename-server")+":/codename-server:ro", "--entrypoint", "/bin/sh", testkit.OCIImage, "-ec", script,
+		"install-database", s.installation.String(), databaseDirectory)
+	if string(printed) != databaseDirectory+"/initial\n" {
+		s.t.Fatalf("database preparation printed %q, want only the credential directory", printed)
+	}
+	require(s.t, os.RemoveAll(input))
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	defer clear(key)
-	s.apiEnv = writeAPIFiles(s.t, filepath.Join(s.dir, "api"), key, s.dsns["api"], s.address)
+	s.apiEnv = writeAPIFiles(s.t, filepath.Join(s.dir, "api"), key, "", s.address)
+	s.apiEnv["CODENAME_DATABASE_DSN_FILE"] = roleDSNFile("api")
 }
+
+// roleDSNFile is the path, inside every role container, of the DSN the database preparation created for a role.
+func roleDSNFile(role string) string { return databaseDirectory + "/initial/" + role + ".dsn" }
 
 // initialize runs the shipped install initialization as the installation host's root, as the install documentation
 // describes: codename-server init --access creates the installation with its first work signing key in one transaction
-// and writes the setup token to a root-only file. The fixture first copies its inputs, the recovery login's DSN, the
-// API's identity key and the raw work signing public key, into root-owned 0600 files, and afterwards hands the token
-// file to the test's user to read. It returns the setup token.
+// and writes the setup token to a root-only file. It reads the recovery login's DSN where the database preparation
+// left it. The fixture first copies its other inputs, the API's identity key and the raw work signing public key, into
+// root-owned 0600 files, and afterwards hands the token file to the test's user to read. It returns the setup token.
 func (s *fullStack) initialize() string {
 	s.t.Helper()
 	input, output := filepath.Join(s.dir, "install", "in"), filepath.Join(s.dir, "install", "out")
@@ -232,18 +272,19 @@ func (s *fullStack) initialize() string {
 	identity, err := os.ReadFile(filepath.Join(s.dir, "api", "identity.key"))
 	require(s.t, err)
 	defer clear(identity)
-	for name, data := range map[string][]byte{"recovery.dsn": []byte(s.dsns["recovery"]), "identity.key": identity, "work.pub": s.workKey} {
+	for name, data := range map[string][]byte{"identity.key": identity, "work.pub": s.workKey} {
 		require(s.t, os.WriteFile(filepath.Join(input, name), data, 0o600))
 	}
-	const script = `umask 077; mkdir /etc/codename; cp /in/recovery.dsn /in/identity.key /in/work.pub /etc/codename/; ` +
+	const script = `umask 077; mkdir -p /etc/codename; cp /in/identity.key /in/work.pub /etc/codename/; ` +
 		`/codename-server init --access local --installation "$1" --management-origin "$2" ` +
-		`--recovery-dsn-file /etc/codename/recovery.dsn --identity-key-file /etc/codename/identity.key ` +
+		`--recovery-dsn-file "$6" --identity-key-file /etc/codename/identity.key ` +
 		`--work-key-id "$3" --work-public-key-file /etc/codename/work.pub --work-key-expires-at "$4"; ` +
 		`cp /etc/codename/setup-token /out/setup-token; chown "$5" /out/setup-token`
 	printed := s.docker("run", "--rm", "--network", "host", "--user", "0:0", "-v", input+":/in:ro", "-v", output+":/out",
+		"-v", filepath.Join(s.dir, "db")+":"+databaseDirectory+":ro",
 		"-v", s.binary("codename-server")+":/codename-server:ro", "--entrypoint", "/bin/sh", testkit.OCIImage, "-ec", script, "init",
 		s.installation.String(), s.origin(), stackSigningKey, time.Now().Add(24*time.Hour).UTC().Format(time.RFC3339),
-		fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid()))
+		fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid()), roleDSNFile("recovery"))
 	if string(printed) != "/etc/codename/setup-token\n" {
 		s.t.Fatalf("install initialization printed %q, want only the token file's path", printed)
 	}
@@ -252,23 +293,6 @@ func (s *fullStack) initialize() string {
 	require(s.t, err)
 	require(s.t, os.Remove(filepath.Join(output, "setup-token")))
 	return string(token)
-}
-
-// migrateQueue installs the River schema and its per-installation access as codename_migrator, which the worker,
-// gateway and signer roles need before they start.
-func migrateQueue(t *testing.T, ctx context.Context, dsn string, root *os.Root, installation work.ID) {
-	t.Helper()
-	config, err := pgxpool.ParseConfig(dsn)
-	require(t, err)
-	config.ConnConfig.RuntimeParams["role"] = "codename_migrator"
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	require(t, err)
-	defer pool.Close()
-	require(t, queue.Migrate(ctx, pool))
-	access, err := root.ReadFile("db/river-access.sql")
-	require(t, err)
-	_, err = pool.Exec(ctx, strings.ReplaceAll(string(access), `:'INSTALLATION_ID'`, "'"+installation.String()+"'"))
-	require(t, err)
 }
 
 func (s *fullStack) write(name string, data []byte, mode os.FileMode) {
@@ -357,7 +381,7 @@ func (s *fullStack) startWorker() {
 	s.startConfigured("worker", workerUID, map[string]any{
 		"WorkerPrincipal": newWorkID(s.t).String(), "WorkerSocket": endpoint{workSocket, signerUID}, "ReleaseRollouts": true,
 	}, "-v", s.dir+"/run/sign:/run/codename/sign:ro")
-	s.wait("the worker's database sessions", "worker", func() bool { return s.sessions("worker_login") > 0 })
+	s.wait("the worker's database sessions", "worker", func() bool { return s.sessions("worker") > 0 })
 }
 
 func (s *fullStack) startGateway() {
@@ -383,10 +407,14 @@ func listening(ctx context.Context, address string) bool {
 	return true
 }
 
-func (s *fullStack) sessions(login string) int {
+// sessions counts the database sessions of a role's logins: those the database preparation created as members of
+// codename_<role>, named cn_<role>_<suffix>.
+func (s *fullStack) sessions(role string) int {
 	s.t.Helper()
 	var count int
-	require(s.t, s.admin.QueryRow(s.ctx, "SELECT count(*) FROM pg_stat_activity WHERE usename=$1", login).Scan(&count))
+	require(s.t, s.admin.QueryRow(s.ctx, `SELECT count(*) FROM pg_stat_activity a
+JOIN pg_auth_members m ON m.member=a.usesysid
+WHERE m.roleid=to_regrole($1) AND starts_with(a.usename::text, $2)`, "codename_"+role, "cn_"+role+"_").Scan(&count))
 	return count
 }
 
@@ -403,8 +431,10 @@ func (s *fullStack) startAPI() {
 	env["CODENAME_ENROLLMENT_URL"] = "https://" + s.enrollment()
 	env["CODENAME_ENROLLMENT_TOKEN_KEY_FILE"] = filepath.Join(api, "enrollment-token.key")
 	env["CODENAME_ENROLLMENT_CA_FILE"] = filepath.Join(api, "node-ca.pem")
-	// The API's files keep their host paths, so the environment written for them holds inside the container too.
-	options := []string{"-v", api + ":" + api, "-v", s.dir + "/run/enrollment-lookup:/run/codename/enrollment-lookup"}
+	// The API's files keep their host paths, so the environment written for them holds inside the container too. Its
+	// DSN is the one the database preparation left for it.
+	options := []string{"-v", api + ":" + api, "-v", s.dir + "/run/enrollment-lookup:/run/codename/enrollment-lookup",
+		"-v", s.dir + "/db:" + databaseDirectory + ":ro"}
 	for name, value := range env {
 		options = append(options, "-e", name+"="+value)
 	}
@@ -440,19 +470,19 @@ func (s *fullStack) docker(args ...string) []byte {
 	return out
 }
 
-// startConfigured writes a role's server.json and DSN where the shipped role reads them by default and hands the
-// role its directory, as the shipped tmpfiles do for /etc/codename/<role>.
+// startConfigured writes a role's server.json where the shipped role reads it by default and hands the role its
+// directory, as the shipped tmpfiles do for /etc/codename/<role>. The role's DSN is the one the database preparation
+// left for it.
 func (s *fullStack) startConfigured(role string, uid int, config map[string]any, options ...string) {
 	s.t.Helper()
-	config["Installation"], config["DatabaseDSNFile"] = s.installation.String(), "/etc/codename/"+role+"/database.dsn"
+	config["Installation"], config["DatabaseDSNFile"] = s.installation.String(), roleDSNFile(role)
 	encoded, err := json.Marshal(config)
 	require(s.t, err)
 	s.write(role+"/server.json", encoded, 0o400)
-	s.write(role+"/database.dsn", []byte(s.dsns[role]), 0o400)
 	require(s.t, os.Chmod(filepath.Join(s.dir, role), 0o700))
 	s.own(uid, role)
 	s.runRole(role, uid, append([]string{"-v", s.dir + "/" + role + ":/etc/codename/" + role + ":ro",
-		"-v", s.dir + "/ca.pem:/etc/codename/ca.pem:ro"}, options...)...)
+		"-v", s.dir + "/ca.pem:/etc/codename/ca.pem:ro", "-v", s.dir + "/db:" + databaseDirectory + ":ro"}, options...)...)
 }
 
 func (s *fullStack) container(role string) string { return s.prefix + "-" + role }
@@ -547,7 +577,8 @@ func (s *fullStack) apply(t *testing.T, plan apiReply) apiReply {
 }
 
 // TestStackServesTheOwner checks the fixture the runtime suites share: the four roles run from the shipped binary
-// under their own database logins, and the owner the local operator approved changes the installation over REST.
+// under the database logins the installation's database preparation created for each, and the owner the local
+// operator approved changes the installation over REST.
 func TestStackServesTheOwner(t *testing.T) {
 	s := startFullStack(t)
 	roles := []string{"signer", "worker", "gateway", "api"}
@@ -555,8 +586,8 @@ func TestStackServesTheOwner(t *testing.T) {
 		if !s.running(role) {
 			t.Errorf("the %s role is not running", role)
 		}
-		if s.sessions(role+"_login") == 0 {
-			t.Errorf("the %s role holds no session of its own database login", role)
+		if s.sessions(role) == 0 {
+			t.Errorf("the %s role holds no session of the database login prepared for it", role)
 		}
 	}
 	projects := "/api/v1/organizations/" + s.org + "/projects"
