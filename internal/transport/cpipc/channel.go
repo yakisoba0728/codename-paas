@@ -43,15 +43,14 @@ func (e Endpoint) Validate() error {
 	return nil
 }
 
-func (e Endpoint) listen() (*net.UnixListener, error) {
+func (e Endpoint) listen(ctx context.Context) (*net.UnixListener, error) {
 	if err := e.Validate(); err != nil {
 		return nil, err
 	}
 	if !ownedSocketDirectory(filepath.Dir(e.Path)) {
 		return nil, ErrConfig
 	}
-	// Never unlink an existing entry on bind failure.
-	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: e.Path, Net: "unix"})
+	l, err := bindSocket(ctx, e.Path)
 	if err != nil {
 		return nil, ErrUnavailable
 	}
@@ -85,16 +84,20 @@ type reply struct {
 type handler func(context.Context, json.RawMessage) (json.RawMessage, error)
 
 func serve(ctx context.Context, e Endpoint, handlers map[string]handler) (*Server, error) {
-	listener, err := e.listen()
+	return serveWithAdmission(ctx, e, handlers, false)
+}
+
+func serveWithAdmission(ctx context.Context, e Endpoint, handlers map[string]handler, releaseAfterRead bool) (*Server, error) {
+	listener, err := e.listen(ctx)
 	if err != nil {
 		return nil, err
 	}
 	s := &Server{done: make(chan struct{})}
-	go s.run(ctx, listener, e.PeerUID, handlers)
+	go s.run(ctx, listener, e.PeerUID, handlers, releaseAfterRead)
 	return s, nil
 }
 
-func (s *Server) run(ctx context.Context, l *net.UnixListener, uid uint32, handlers map[string]handler) {
+func (s *Server) run(ctx context.Context, l *net.UnixListener, uid uint32, handlers map[string]handler, releaseAfterRead bool) {
 	defer close(s.done)
 	defer func() { _ = l.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
@@ -117,8 +120,13 @@ func (s *Server) run(ctx context.Context, l *net.UnixListener, uid uint32, handl
 		select {
 		case limit <- struct{}{}:
 			active.Go(func() {
-				defer func() { <-limit }()
-				serveCall(ctx, conn, handlers)
+				release := sync.OnceFunc(func() { <-limit })
+				defer release()
+				serveCall(ctx, conn, handlers, func() {
+					if releaseAfterRead {
+						release()
+					}
+				})
 			})
 		default:
 			_ = conn.Close()
@@ -126,7 +134,7 @@ func (s *Server) run(ctx context.Context, l *net.UnixListener, uid uint32, handl
 	}
 }
 
-func serveCall(parent context.Context, conn *net.UnixConn, handlers map[string]handler) {
+func serveCall(parent context.Context, conn *net.UnixConn, handlers map[string]handler, readDone func()) {
 	defer func() { _ = conn.Close() }()
 	ctx, cancel := context.WithTimeout(parent, callDeadline)
 	defer cancel()
@@ -136,6 +144,7 @@ func serveCall(parent context.Context, conn *net.UnixConn, handlers map[string]h
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	in, err := readFrame[request](conn)
+	readDone()
 	if err != nil {
 		return
 	}
