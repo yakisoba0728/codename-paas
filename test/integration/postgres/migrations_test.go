@@ -21,7 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-var roles = []string{"migrator", "api", "worker", "gateway", "signer", "recovery"}
+var roles = []string{"migrator", "api", "worker", "gateway", "signer", "recovery", "backup"}
 
 func TestPostgresMigrations(t *testing.T) {
 	ctx, adminDSN := testkit.Postgres(t)
@@ -36,6 +36,8 @@ func TestPostgresMigrations(t *testing.T) {
 	checkRegistry(t, ctx, admin)
 	checkAdapter(t, ctx, dsns)
 	runLifecycle(t, ctx, admin, dsns)
+	runSQLFixture(t, ctx, admin, dsns, "db-round4.sql")
+	runSQLFixture(t, ctx, admin, dsns, "db-backup-acl.sql")
 }
 
 func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN string) map[string]string {
@@ -119,7 +121,9 @@ func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string) {
 	t.Helper()
 	roleDSNs := make(map[string]string, len(dsns))
 	for _, role := range roles[1:] {
-		roleDSNs["codename_"+role] = dsns[role]
+		if role != "backup" {
+			roleDSNs["codename_"+role] = dsns[role]
+		}
 	}
 	data, err := json.Marshal(roleDSNs)
 	require(t, err)
