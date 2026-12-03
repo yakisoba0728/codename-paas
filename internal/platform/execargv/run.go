@@ -171,7 +171,11 @@ type Result struct {
 
 // Run executes one argv within the approved process and output budgets.
 func (executable ApprovedExecutable) Run(ctx context.Context, stdin []byte, args ...string) (Result, error) {
-	_, wait, err := executable.Start(ctx, stdin, nil, args...)
+	return executable.run(ctx, stdin, nil, args...)
+}
+
+func (executable ApprovedExecutable) run(ctx context.Context, stdin []byte, configure func(*exec.Cmd), args ...string) (Result, error) {
+	_, wait, err := executable.start(ctx, stdin, nil, configure, args...)
 	if err != nil {
 		return Result{}, err
 	}
@@ -185,6 +189,12 @@ func (executable ApprovedExecutable) Run(ctx context.Context, stdin []byte, args
 // Start runs an approved argv and permits the caller to signal readiness or
 // graceful shutdown. The caller must call wait once, even after cancellation.
 func (executable ApprovedExecutable) Start(ctx context.Context, stdin []byte, stderr io.Writer, args ...string) (
+	process *os.Process, wait func() (Result, error), err error,
+) {
+	return executable.start(ctx, stdin, stderr, nil, args...)
+}
+
+func (executable ApprovedExecutable) start(ctx context.Context, stdin []byte, stderr io.Writer, configure func(*exec.Cmd), args ...string) (
 	process *os.Process, wait func() (Result, error), err error,
 ) {
 	if executable.program == nil {
@@ -212,6 +222,9 @@ func (executable ApprovedExecutable) Start(ctx context.Context, stdin []byte, st
 	command.Stdin = bytes.NewReader(stdin)
 	command.WaitDelay = 250 * time.Millisecond
 	configureCancel(command)
+	if configure != nil {
+		configure(command)
+	}
 	output := capture{remaining: executable.policy.MaxOutput, cancel: cancel}
 	command.Stdout = output.writer(&output.stdout)
 	command.Stderr = output.writer(&output.stderr)

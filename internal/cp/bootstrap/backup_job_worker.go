@@ -206,6 +206,9 @@ func serveBackupWorker(ctx context.Context, output io.Writer, keys *workerSecret
 
 func runBackupWorkerServices(ctx context.Context, output io.Writer, store *postgres.Store, installation work.ID,
 	keys *workerSecretKeys) error {
+	if err := loadWorkerSecretKeys(ctx, store, installation, keys); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	outbound := egress.New()

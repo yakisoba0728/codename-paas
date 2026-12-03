@@ -198,6 +198,9 @@ func (tx *tenantTx) planRegistry(ctx context.Context, id pgtype.UUID, input port
 	if _, err := validate.RegistryRepository(input.Origin, input.Repository); err != nil {
 		return nil, errcode.REQ006
 	}
+	if _, err := ports.ApproveDestination(input.Origin); err != nil {
+		return nil, errcode.REQ006
+	}
 	pull, err := tx.supplyCredential(ctx, input.PullCredentialRef, "registry-pull")
 	if err != nil {
 		return nil, err

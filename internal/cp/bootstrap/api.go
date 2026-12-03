@@ -268,8 +268,8 @@ func runAPI(ctx context.Context, output io.Writer) int {
 		return 2
 	}
 	if err := env.serve(ctx, output); err != nil {
-		if errors.Is(err, errSecretKeyConfiguration) {
-			_, _ = fmt.Fprintln(output, "api secret key configuration is missing or invalid")
+		if errors.Is(err, errSecretKeyPermissions) {
+			_, _ = fmt.Fprintln(output, "api secret key file ownership or mode is invalid")
 		} else {
 			_, _ = fmt.Fprintln(output, "api startup or serving failed")
 		}
@@ -315,10 +315,7 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		return err
 	}
 	key.Destroy()
-	var stageSecret func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error
-	if agreement != nil {
-		stageSecret = supplySealer(store, stageMAC, agreement)
-	}
+	stageSecret := supplySealer(store, stageMAC, agreement)
 	clear(stageMAC[:])
 	planSecret := secretvalue.New(planKey[:])
 	clear(planKey[:])
@@ -405,10 +402,8 @@ func serveReleaseWithRouteCompletion(ctx context.Context, config APIConfig, deps
 		return errors.Join(err, waitAPIWithRouteCompletion(cancel, server, routeIPC))
 	}
 	logger := log.New(output, slog.LevelInfo, redact.Redactor{})
-	if agreement != nil {
-		stopKeyMonitor := startRecipientMonitor(run, agreement, backend, logger)
-		defer stopKeyMonitor()
-	}
+	stopKeyMonitor := startRecipientMonitor(run, agreement, backend, logger)
+	defer stopKeyMonitor()
 	logger.Write(ctx, slog.LevelInfo, "bootstrap started", log.Fields{Component: "api", Phase: "started"})
 	if err := serveAPI(run, cancel, func(context.Context) error {
 		return waitAPIWithRouteCompletion(cancel, server, routeIPC)

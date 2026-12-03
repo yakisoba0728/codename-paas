@@ -98,7 +98,7 @@ func (s restoreStart) inputs() (restoreArchiveInputs, error) {
 	if err != nil || n != len(input.artifact) || input.artifact.String() != digest {
 		return input, errUsage
 	}
-	raw, err := readKeyFile(s.kit, 0)
+	raw, err := readSecretKeyFile(s.kit, 0, protectedFileLimit)
 	if err != nil {
 		return input, errcode.BACKUP001
 	}
@@ -154,13 +154,10 @@ func (s restoreStart) restoreDatabase(ctx context.Context, installation work.ID,
 	if manifest.KeyFiles == nil {
 		return archive.Restore(ctx, manifest, installation, input.public, recoveryKey, tool)
 	}
-	if !filepath.IsAbs(s.keyDir) || s.apiUID <= 0 || s.workerUID <= 0 || s.apiUID == s.workerUID || input.kit.MasterKeyFile == "" {
-		return errSecretKeyFiles
+	if !filepath.IsAbs(s.keyDir) || !validRoleOwners(s.apiUID, s.workerUID) || input.kit.MasterKeyFile == "" {
+		return errSecretKeyConfiguration
 	}
-	files := secretKeyFiles{
-		master: filepath.Join(s.keyDir, "secret-master-key"), wrapped: filepath.Join(s.keyDir, "secret-wrapped-keys.json"),
-		recipients: filepath.Join(s.keyDir, "secret-recipients.json"), workerUID: s.workerUID, apiUID: s.apiUID,
-	}
+	files := secretKeyFilesIn(s.keyDir, s.apiUID, s.workerUID)
 	return archive.RestoreWithKeyFiles(ctx, manifest, installation, input.public, recoveryKey, tool,
 		func(ctx context.Context, keys backup.KeyFiles) error {
 			return files.restoreKeys(ctx, input.kit.MasterKeyFile, keys)
@@ -169,7 +166,7 @@ func (s restoreStart) restoreDatabase(ctx context.Context, installation work.ID,
 
 func (s restoreStart) openArchive(installation work.ID) (*backup.Archive, work.ID, func(), error) {
 	var credential backupArchiveCredential
-	raw, err := readKeyFile(s.storage, 0)
+	raw, err := readSecretKeyFile(s.storage, 0, protectedFileLimit)
 	if err != nil {
 		return nil, work.ID{}, nil, errcode.BACKUP001
 	}

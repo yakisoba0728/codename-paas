@@ -128,7 +128,8 @@ def main():
         elif role == "api":
             api_requires_configuration(command)
         elif role == "worker":
-            check(command, 1, "worker secret key configuration is missing or invalid")
+            # Missing key files do not stop the worker, so without configuration it stops at its role configuration.
+            check(command, 2, "control plane role configuration is incomplete")
         else:
             wait_for_shutdown(command, role, signal.SIGTERM)
     wait_for_shutdown([agent, "--gateway", "https://gateway.example:7443"], "agent", signal.SIGINT)

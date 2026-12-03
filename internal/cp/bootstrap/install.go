@@ -10,21 +10,28 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 )
 
-const installUsage = "usage: codename-server install preflight [--external-dsn-file /absolute/path [--db-logins-file /absolute/path]] [--restore-dsn-file /absolute/path [--dba-prepared]]\n" + rotateKeyConfirmUsage
+const installUsage = "usage: codename-server install preflight [--external-dsn-file /absolute/path [--db-logins-file /absolute/path]] [--restore-dsn-file /absolute/path [--dba-prepared]]\n" + rotateKeyConfirmUsage + "\n" + rotateKeyUsage
 
 func runInstall(ctx context.Context, args []string, output io.Writer) int {
-	if len(args) != 0 {
-		switch args[0] {
-		case "confirm-secret-key":
-			return runConfirmSecretKey(ctx, args[1:], output)
-		case "rotate-db-logins":
-			return runDatabaseLoginRotation(ctx, args[1:], output)
-		case "preflight":
-			return runInstallPreflight(ctx, args[1:], output)
-		}
+	if len(args) == 0 {
+		_, _ = fmt.Fprintln(output, installUsage)
+		return 2
 	}
-	_, _ = fmt.Fprintln(output, installUsage)
-	return 2
+	switch args[0] {
+	case "preflight":
+		return runInstallPreflight(ctx, args[1:], output)
+	case "confirm-secret-key":
+		return runConfirmSecretKey(ctx, args[1:], output)
+	case "rotate-secret-key":
+		return runRotateSecretKey(ctx, args[1:], output)
+	case readWorkerKeyIDs, reloadWorkerKeyIDs:
+		return runWorkerKeyIDs(ctx, args[0], args[1:], output)
+	case "rotate-db-logins":
+		return runDatabaseLoginRotation(ctx, args[1:], output)
+	default:
+		_, _ = fmt.Fprintln(output, installUsage)
+		return 2
+	}
 }
 
 func runInstallPreflight(ctx context.Context, args []string, output io.Writer) int {

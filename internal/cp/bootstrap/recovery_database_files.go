@@ -44,7 +44,7 @@ func prepareRecoveryDatabaseFiles(path string) (recoveryDatabaseFiles, error) {
 	if err != nil {
 		return recoveryDatabaseFiles{}, err
 	}
-	dsn, err := readKeyFile(config.DSNFile, 0)
+	dsn, err := readSecretKeyFile(config.DSNFile, 0, protectedFileLimit)
 	if err != nil {
 		return recoveryDatabaseFiles{}, errRecoveryDatabaseFiles
 	}
@@ -61,7 +61,7 @@ func prepareRecoveryDatabaseFiles(path string) (recoveryDatabaseFiles, error) {
 
 func readRecoveryDatabaseConfig(path string) (recoveryDatabaseConfig, error) {
 	var config recoveryDatabaseConfig
-	raw, err := readKeyFile(path, 0)
+	raw, err := readSecretKeyFile(path, 0, protectedFileLimit)
 	if err != nil {
 		return recoveryDatabaseConfig{}, errRecoveryDatabaseFiles
 	}

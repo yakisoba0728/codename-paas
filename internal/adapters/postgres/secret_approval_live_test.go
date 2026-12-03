@@ -10,6 +10,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestSecretApprovalCompetesAndRollsBack(t *testing.T) {
@@ -135,6 +136,25 @@ func testStageReplay(t *testing.T, ctx context.Context, store *Store, plan ports
 	requireOK(t, save(ports.Digest{1}))
 	requireOK(t, save(ports.Digest{1}))
 	wantError(t, save(ports.Digest{2}), errcode.SECRET001)
+	assertRetiredSealAudit(t, ctx)
+
+}
+
+func assertRetiredSealAudit(t *testing.T, ctx context.Context) {
+	t.Helper()
+	admin, err := pgx.Connect(ctx, fixtureDSN(t, "test_admin"))
+	requireOK(t, err)
+	defer func() { _ = admin.Close(ctx) }()
+	var warnings, total int
+	err = admin.QueryRow(ctx, `SELECT count(*) FILTER (WHERE decision = 'warning'
+		AND safe_fields = '{"purpose":"runtime","reason":"retired"}'::jsonb), count(*)
+		FROM codename.installation_audit
+		WHERE installation_id = $1 AND request_id = $2 AND action = 'secret.sealed-with-retired-key'`,
+		postgresID(scopeA.Ref().InstallationID), postgresID(materialTestID(93))).Scan(&warnings, &total)
+	requireOK(t, err)
+	if warnings != 2 || total != warnings {
+		t.Fatalf("retired seal audit = %d warnings in %d rows, want two committed attempts", warnings, total)
+	}
 }
 
 func testStageUnavailable(t *testing.T, ctx context.Context, store *Store, plan ports.PlanRef) {

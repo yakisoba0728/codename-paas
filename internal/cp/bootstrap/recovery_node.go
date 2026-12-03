@@ -45,7 +45,7 @@ func (s RecoveryNodeSigner) Issue(ctx context.Context, request ports.RecoveryNod
 func configuredRecoveryNodeSigner(installation work.ID, store *postgres.Store) (RecoveryNodeSigner, error) {
 	var result RecoveryNodeSigner
 	uid := os.Geteuid()
-	ca, err := readKeyFile(os.Getenv("CODENAME_RECOVERY_NODE_CA_FILE"), uid)
+	ca, err := readSecretKeyFile(os.Getenv("CODENAME_RECOVERY_NODE_CA_FILE"), uid, protectedFileLimit)
 	if err != nil {
 		return result, err
 	}
@@ -53,7 +53,7 @@ func configuredRecoveryNodeSigner(installation work.ID, store *postgres.Store) (
 	if certificate == nil || certificate.Type != "CERTIFICATE" || strings.TrimSpace(string(tail)) != "" {
 		return result, cpipc.ErrConfig
 	}
-	seed, err := readKeyFile(os.Getenv("CODENAME_RECOVERY_NODE_CA_SEED_FILE"), uid)
+	seed, err := readSecretKeyFile(os.Getenv("CODENAME_RECOVERY_NODE_CA_SEED_FILE"), uid, protectedFileLimit)
 	if err != nil || len(seed) != ed25519.SeedSize {
 		clear(seed)
 		return result, cpipc.ErrConfig

@@ -70,6 +70,7 @@ func TestPostgresSupplyREST(t *testing.T) {
 	f := startSupplyFixture(t, ctx, admin, dsns, private)
 	t.Run("BuildPool", f.checkSupplyPool)
 	t.Run("Registry", f.checkSupplyRegistry)
+	t.Run("RegistryOrigins", f.checkRegistryOriginBoundary)
 	t.Run("Source", f.checkSupplySource)
 	t.Run("Artifact", f.checkSupplyArtifact)
 	t.Run("Secret", f.checkSupplySecret)
@@ -203,8 +204,8 @@ func fixtureSupplySealer(t *testing.T, store *postgres.Store, key secretvalue.Va
 	pullID, err := secrets.StorageKeyID(pull)
 	require(t, err)
 	worker, err := secrets.UnlockStorageManifest(private, []secrets.WrappedStorageKey{
-		{Purpose: "runtime", KeyID: runtimeID, Wrapped: runtime, Active: true},
-		{Purpose: "registry-pull", KeyID: pullID, Wrapped: wrapped, Active: true},
+		{Purpose: "runtime", KeyID: runtimeID, Wrapped: runtime, State: secrets.StorageKeyActive},
+		{Purpose: "registry-pull", KeyID: pullID, Wrapped: wrapped, State: secrets.StorageKeyActive},
 	})
 	require(t, err)
 	return func(ctx context.Context, tx ports.TenantTx, plan ports.PlanRef, value ports.WriteOnlyValue) error {
@@ -332,6 +333,41 @@ func (f *supplyFixture) checkSupplyCLI(t *testing.T) {
 		!strings.Contains(stdout.String(), "supply-pool") {
 		t.Fatal("generated build-pool CLI did not read the running API")
 	}
+}
+
+func (f *supplyFixture) checkRegistryOriginBoundary(t *testing.T) {
+	before := f.planRows(t)
+	for _, origin := range []string{
+		"https://169.254.169.254", "https://127.0.0.1:5000", "https://[::1]", "https://10.0.0.1",
+		"https://127.0.0.1", "https://0.0.0.0", "https://[::]", "https://172.16.0.1", "https://192.168.1.1",
+		"https://100.64.0.1", "https://100.100.100.200", "https://169.254.1.1", "https://[fe80::1]", "https://[fd00::1]",
+		"https://[::ffff:127.0.0.1]", "https://[::ffff:a9fe:a9fe]", "https://2130706433", "https://0177.0.0.1",
+		"https://0x7f.0.0.1", "https://0x7f000001", "https://127.1", "https://127.0.0.1.", "https://169.254.169.254.",
+		"https://localhost",
+	} {
+		t.Run(origin, func(t *testing.T) {
+			var failure server.Problem
+			f.callHeaders(t, false, "POST", f.orgPath+"/registries/plan", f.bearer, server.RegistryPlan{
+				Name: "blocked-origin", Origin: origin, Repository: "fixture/app",
+			}, map[string]string{"Idempotency-Key": rand.Text()}, 422, &failure)
+			if failure.Code != "E-REQ-006" {
+				t.Fatalf("registry origin error = %s, want E-REQ-006", failure.Code)
+			}
+		})
+	}
+	if after := f.planRows(t); after != before {
+		t.Fatalf("refused registry origins changed change_plans, idempotency_keys and plan_index rows from %v to %v", before, after)
+	}
+	f.plan(t, f.orgPath+"/registries/plan", server.RegistryPlan{Name: "public-origin", Origin: "https://8.8.8.8", Repository: "fixture/app"})
+}
+
+// planRows counts the rows that a registry plan request adds.
+func (f *supplyFixture) planRows(t *testing.T) [3]int64 {
+	t.Helper()
+	var rows [3]int64
+	require(t, f.admin.QueryRow(f.ctx, `SELECT (SELECT count(*) FROM codename.change_plans),
+		(SELECT count(*) FROM codename.idempotency_keys), (SELECT count(*) FROM codename.plan_index)`).Scan(&rows[0], &rows[1], &rows[2]))
+	return rows
 }
 
 func (f *supplyFixture) checkSupplyRegistry(t *testing.T) {

@@ -60,6 +60,8 @@ linters:
             - "!${config-path}/internal/cp/bootstrap/secret_key_files.go"
             - "!${config-path}/internal/cp/bootstrap/secret_keys_unix.go"
             - "!${config-path}/internal/cp/bootstrap/secret_keys_test.go"
+            - "!${config-path}/internal/cp/bootstrap/{recovery_database_files,rotate_secret_key_linux}.go"
+            - "!${config-path}/internal/cp/local/roleexec/roleexec_unix.go"
             - "!${config-path}/internal/platform/{config/flags_unix.go,execargv/process_unix.go,validate/owner_unix.go}"
             - "!${config-path}/internal/platform/update/store.go"
             - "!${config-path}/internal/testkit/live.go"
@@ -161,9 +163,17 @@ linters:
         path: '^internal/cp/local/(bootstrap/socket_linux|recovery/checkpoint_credential)\.go$'
         text: '원시 파일 호출은 지정 파일 경계'
       - linters: [forbidigo]
-        path: '^internal/platform/update/store\.go$'
+        path: '^internal/(platform/update/store|cp/bootstrap/rotate_secret_key_linux)\.go$'
         text: '원시 파일 호출은 지정 파일 경계'
         source: 'syscall\.Flock\(int\(lock\.Fd\(\)\), syscall\.LOCK_EX\|syscall\.LOCK_NB\)'
+      - linters: [forbidigo]
+        path: '^internal/transport/cpipc/socket_linux\.go$'
+        text: '원시 파일 호출은 지정 파일 경계'
+        source: 'syscall\.Flock\(int\(dir\.Fd\(\)\), syscall\.LOCK_EX\|syscall\.LOCK_NB\)'
+      - linters: [forbidigo]
+        path: '^internal/cp/bootstrap/secret_keys_test\.go$'
+        text: '원시 파일 호출은 지정 파일 경계'
+        source: 'syscall\.Mkfifo\(path, 0o400\)'
 formatters:
   enable:
     - gofmt

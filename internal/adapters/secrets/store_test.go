@@ -191,8 +191,8 @@ func TestStorageKeyRotationPreservesPurposeBoundVersions(t *testing.T) {
 	old := checked(NewPublicKeyring(map[ports.SecretPurpose]string{"runtime": oldRecipient}))
 	next := checked(NewPublicKeyring(map[ports.SecretPurpose]string{"runtime": nextRecipient}))
 	worker := checked(UnlockStorageManifest(master, []WrappedStorageKey{
-		{Purpose: "runtime", KeyID: checked(StorageKeyID(oldRecipient)), Wrapped: oldKey},
-		{Purpose: "runtime", KeyID: checked(StorageKeyID(nextRecipient)), Wrapped: nextKey, Active: true},
+		{Purpose: "runtime", KeyID: checked(StorageKeyID(oldRecipient)), Wrapped: oldKey, State: StorageKeyRetired},
+		{Purpose: "runtime", KeyID: checked(StorageKeyID(nextRecipient)), Wrapped: nextKey, State: StorageKeyActive},
 	}))
 	payload := checked(encryptStorage(old, "runtime", []byte("context"), []byte("value")))
 	rotated := checked(encryptStorage(next, "runtime", []byte("context"), []byte("value")))

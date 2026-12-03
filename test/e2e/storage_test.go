@@ -162,7 +162,7 @@ func sealUnderStorageKey(masterRecipient string, intent ports.SecretStageIntent,
 		return ports.SealedSecretStage{}, nil, err
 	}
 	manifest, err := json.Marshal(map[ports.SecretPurpose][]secrets.WrappedStorageKey{
-		purpose: {{KeyID: keyID, Wrapped: wrapped, Active: true}},
+		purpose: {{KeyID: keyID, Wrapped: wrapped, State: secrets.StorageKeyActive}},
 	})
 	if err != nil {
 		return ports.SealedSecretStage{}, nil, err

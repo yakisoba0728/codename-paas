@@ -164,7 +164,7 @@ func (r checkpointLocal) moveCheckpointDestination(ctx context.Context, store *p
 func (r checkpointLocal) openCheckpointTransfer(ctx context.Context, command checkpointCommand, previous, destination recovery.CheckpointLocation,
 	credential checkpointCredentialFile, from, to work.Digest,
 ) (checkpointTransfer, func(), error) {
-	seed, err := readKeyFile(command.moveKey, 0)
+	seed, err := readSecretKeyFile(command.moveKey, 0, protectedFileLimit)
 	if err != nil {
 		return checkpointTransfer{}, nil, recovery.ErrCheckpoint
 	}
@@ -233,7 +233,7 @@ func (r checkpointLocal) configureForcedTransfer(command checkpointCommand, sour
 }
 
 func forcedArchiveOptions(command checkpointCommand) (archiveCommand, error) {
-	raw, err := readKeyFile(command.backupRunOptions, 0)
+	raw, err := readSecretKeyFile(command.backupRunOptions, 0, protectedFileLimit)
 	if err != nil {
 		return archiveCommand{}, err
 	}

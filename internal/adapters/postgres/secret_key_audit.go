@@ -27,7 +27,10 @@ func (store *Store) RecordRetiredSecretUse(ctx context.Context, transaction port
 
 func writeSecretKeyAudit(ctx context.Context, q *sqlgen.Queries, installation, request work.ID, purpose ports.SecretPurpose, action, reason string) error {
 	decision := "denied"
-	if reason == "retired" {
+	switch reason {
+	case "active":
+		decision = "allowed"
+	case "retired":
 		decision = "warning"
 	}
 	fields, _ := json.Marshal(map[string]string{"purpose": string(purpose), "reason": reason})

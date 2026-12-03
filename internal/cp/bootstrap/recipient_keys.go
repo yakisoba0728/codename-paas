@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"slices"
@@ -25,21 +26,38 @@ type recipientState string
 const (
 	recipientActive      recipientState = "active"
 	recipientRetired     recipientState = "retired"
+	recipientCompromised recipientState = "compromised"
 	recipientMismatch    recipientState = "mismatch"
 	recipientUnavailable recipientState = "worker-unavailable"
 	recipientInvalid     recipientState = "recipients-invalid"
 )
 
 type recipientSnapshot struct {
-	keys   *secrets.StorageKeyring
-	states map[ports.SecretPurpose]recipientState
+	checked bool
+	keys    *secrets.StorageKeyring
+	states  map[ports.SecretPurpose]recipientState
+}
+
+// sealing returns the key IDs that writes seal with under this snapshot.
+func (s recipientSnapshot) sealing() map[ports.SecretPurpose]string {
+	sealing := make(map[ports.SecretPurpose]string)
+	if s.keys == nil {
+		return sealing
+	}
+	active := s.keys.ActiveKeyIDs()
+	for purpose, state := range s.states {
+		if state == recipientActive || state == recipientRetired {
+			sealing[purpose] = active[purpose]
+		}
+	}
+	return sealing
 }
 
 type recipientAgreement struct {
 	mu       sync.Mutex
 	clock    clock.Clock
 	read     func() (*secrets.StorageKeyring, error)
-	worker   cpipc.SecretKeyReader
+	worker   cpipc.SecretKeyComparer
 	changed  chan struct{}
 	expires  time.Time
 	snapshot recipientSnapshot
@@ -47,15 +65,8 @@ type recipientAgreement struct {
 
 func configuredRecipientAgreement() (*recipientAgreement, cpipc.RegistryInspector, error) {
 	path := os.Getenv(recipientsFile)
-	if path == "" {
-		inspect, reader, err := configuredRegistryInspector()
-		if inspect != nil || reader != nil {
-			return nil, nil, errSecretKeyConfiguration
-		}
-		return nil, nil, err
-	}
-	read := func() (*secrets.StorageKeyring, error) { return readPublicRecipients(path) }
-	if _, err := read(); err != nil {
+	read := func() (*secrets.StorageKeyring, error) { return readPublicRecipients(path, true) }
+	if _, err := read(); errors.Is(err, errSecretKeyPermissions) {
 		return nil, nil, err
 	}
 	inspect, worker, err := configuredRegistryInspector()
@@ -65,47 +76,57 @@ func configuredRecipientAgreement() (*recipientAgreement, cpipc.RegistryInspecto
 	return &recipientAgreement{clock: clock.Real{}, read: read, worker: worker, changed: make(chan struct{}, 1)}, inspect, nil
 }
 
-func (a *recipientAgreement) current(ctx context.Context) recipientSnapshot {
+func (a *recipientAgreement) current(ctx context.Context, notify bool) recipientSnapshot {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.clock.Now().Before(a.expires) {
 		return a.snapshot
 	}
-	a.snapshot = a.compare(ctx)
-	if ctx.Err() == nil {
+	snapshot := a.compare(ctx)
+	if ctx.Err() != nil {
+		return snapshot
+	}
+	a.snapshot = snapshot
+	if snapshot.checked {
 		a.expires = a.clock.Now().Add(recipientCheckInterval)
+	}
+	if notify {
 		select {
 		case a.changed <- struct{}{}:
 		default:
 		}
 	}
-	return a.snapshot
+	return snapshot
 }
 
+// compare classifies every purpose against a fresh worker read. It reports the
+// key IDs of the snapshot in use, so the worker learns that the API adopted a
+// key only after the API has replaced its previous snapshot.
 func (a *recipientAgreement) compare(ctx context.Context) recipientSnapshot {
+	states := make(map[ports.SecretPurpose]recipientState)
+	for _, purpose := range ports.SecretPurposes() {
+		states[purpose] = recipientInvalid
+	}
 	keys, err := a.read()
 	if err != nil {
-		states := make(map[ports.SecretPurpose]recipientState, len(a.snapshot.states))
-		for purpose := range a.snapshot.states {
-			states[purpose] = recipientInvalid
-		}
 		return recipientSnapshot{states: states}
 	}
 	var remote map[ports.SecretPurpose]ports.SecretKeyIDs
 	if a.worker != nil {
-		remote, err = a.worker(ctx)
+		remote, err = a.worker(ctx, a.snapshot.sealing())
 	}
-	states := make(map[ports.SecretPurpose]recipientState)
 	for purpose, id := range keys.ActiveKeyIDs() {
 		states[purpose] = classifyRecipient(id, remote[purpose], err != nil || a.worker == nil)
 	}
-	return recipientSnapshot{keys: keys, states: states}
+	return recipientSnapshot{checked: err == nil && a.worker != nil, keys: keys, states: states}
 }
 
 func classifyRecipient(id string, remote ports.SecretKeyIDs, unavailable bool) recipientState {
 	switch {
 	case unavailable:
 		return recipientUnavailable
+	case slices.Contains(remote.Compromised, id):
+		return recipientCompromised
 	case id == remote.Active:
 		return recipientActive
 	case slices.Contains(remote.Retired, id):
@@ -116,7 +137,7 @@ func classifyRecipient(id string, remote ports.SecretKeyIDs, unavailable bool) r
 }
 
 func (a *recipientAgreement) forPurpose(ctx context.Context, purpose ports.SecretPurpose) (*secrets.StorageKeyring, recipientState, error) {
-	current := a.current(ctx)
+	current := a.current(ctx, true)
 	state := current.states[purpose]
 	if state != recipientActive && state != recipientRetired {
 		return nil, state, errcode.PLATFORM002
@@ -127,11 +148,13 @@ func (a *recipientAgreement) forPurpose(ctx context.Context, purpose ports.Secre
 func (a *recipientAgreement) monitor(ctx context.Context, report func(context.Context, ports.SecretPurpose, recipientState) error) {
 	known := make(map[ports.SecretPurpose]recipientState)
 	for ctx.Err() == nil {
-		for purpose, state := range a.current(ctx).states {
-			if known[purpose] == state {
+		for purpose, state := range a.current(ctx, false).states {
+			previous, seen := known[purpose]
+			if previous == state {
 				continue
 			}
-			if state == recipientActive || report(ctx, purpose, state) == nil {
+			// A purpose that starts active needs no row. Any other first state and every later change are audited once.
+			if (!seen && state == recipientActive) || report(ctx, purpose, state) == nil {
 				known[purpose] = state
 			}
 		}

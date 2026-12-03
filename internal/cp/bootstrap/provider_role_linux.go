@@ -3,7 +3,6 @@
 package bootstrap
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,7 +19,6 @@ import (
 	"github.com/codename-dev/codename/internal/cp/worker"
 	"github.com/codename-dev/codename/internal/domain/operations"
 	"github.com/codename-dev/codename/internal/model"
-	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
@@ -28,8 +26,7 @@ import (
 )
 
 func runWorkerWithProviders(ctx context.Context, output io.Writer, primary func(context.Context) int) int {
-	keysPath := os.Getenv(providerWorkerKeysEnv)
-	if keysPath == "" {
+	if os.Getenv(providerMaterialSocketEnv) == "" {
 		return primary(ctx)
 	}
 	run, cancel := context.WithCancel(ctx)
@@ -39,7 +36,7 @@ func runWorkerWithProviders(ctx context.Context, output io.Writer, primary func(
 		done <- primary(run)
 		cancel()
 	}()
-	err := serveProviderWorker(run, keysPath)
+	err := serveProviderWorker(run)
 	cancel()
 	status := <-done
 	if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
@@ -49,7 +46,7 @@ func runWorkerWithProviders(ctx context.Context, output io.Writer, primary func(
 	return status
 }
 
-func serveProviderWorker(ctx context.Context, keysPath string) error {
+func serveProviderWorker(ctx context.Context) error {
 	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
 	if err != nil {
 		return cpipc.ErrConfig
@@ -69,15 +66,15 @@ func serveProviderWorker(ctx context.Context, keysPath string) error {
 		return err
 	}
 	defer store.Close()
-	return runProviderQueue(ctx, store, installation, holder, keysPath)
+	return runProviderQueue(ctx, store, installation, holder)
 }
 
-func runProviderQueue(ctx context.Context, store *postgres.Store, installation, holder ports.ID, keysPath string) error {
-	keys, err := readProviderWorkerKeys(keysPath)
+func runProviderQueue(ctx context.Context, store *postgres.Store, installation, holder ports.ID) error {
+	keys, err := readWorkerSecretKeys()
 	if err != nil {
 		return err
 	}
-	endpoint, err := workerProviderEndpoint("CODENAME_PROVIDER_MATERIAL_SOCKET", "CODENAME_PROVIDER_MATERIAL_API_UID")
+	endpoint, err := workerProviderEndpoint(providerMaterialSocketEnv, "CODENAME_PROVIDER_MATERIAL_API_UID")
 	if err != nil || endpoint == nil {
 		return cpipc.ErrConfig
 	}
@@ -143,40 +140,6 @@ func workerProviderEndpoint(pathEnv, peerEnv string) (*cpipc.Endpoint, error) {
 		return nil, cpipc.ErrConfig
 	}
 	return &endpoint, nil
-}
-
-func readProviderWorkerKeys(path string) (*secrets.StorageKeyring, error) {
-	var config struct {
-		Active  map[ports.SecretPurpose]string
-		Wrapped map[ports.SecretPurpose][]secrets.Ciphertext
-	}
-	raw, err := readAPISecret(path, 128<<10)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(raw)
-	if json.Unmarshal(raw, &config) != nil || len(config.Wrapped) == 0 {
-		return nil, cpipc.ErrConfig
-	}
-	for purpose := range config.Wrapped {
-		switch purpose {
-		case "provider-cloudflare", "provider-tailscale", "connector", "tailnet-join":
-		default:
-			return nil, cpipc.ErrConfig
-		}
-	}
-	public, err := secrets.NewPublicKeyring(config.Active)
-	if err != nil {
-		return nil, err
-	}
-	masterBytes, err := readAPISecret(os.Getenv("CODENAME_SECRET_MASTER_KEY_FILE"), 16<<10)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(masterBytes)
-	master := secretvalue.New(bytes.TrimSpace(masterBytes))
-	defer master.Destroy()
-	return public.Unlock(master, config.Wrapped)
 }
 
 func configuredSignedConnectors(store *postgres.Store, keys *secrets.StorageKeyring) (*signedConnectors, error) {

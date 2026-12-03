@@ -75,7 +75,12 @@ func inspectPublicRegistry(ctx context.Context, source postgres.ArtifactRegistry
 	return platforms, nil
 }
 
-func supplySealer(store *postgres.Store, mac work.Digest, agreement *recipientAgreement) func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error {
+type supplySecretStore interface {
+	StageSecretValue(context.Context, ports.TenantTx, ports.PlanRef, func(ports.SecretStageIntent) (ports.SealedSecretStage, error)) (ports.StagedValueRef, error)
+	RecordRetiredSecretUse(context.Context, ports.TenantTx, ports.SecretPurpose) error
+}
+
+func supplySealer(store supplySecretStore, mac work.Digest, agreement *recipientAgreement) func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error {
 	return func(ctx context.Context, tx ports.TenantTx, plan ports.PlanRef, value ports.WriteOnlyValue) error {
 		key := secretvalue.New(mac[:])
 		defer key.Destroy()

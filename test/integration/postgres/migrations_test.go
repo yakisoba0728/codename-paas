@@ -39,7 +39,8 @@ func TestPostgresMigrations(t *testing.T) {
 		t.FailNow()
 	}
 	checkInvalidLoginRole(t, ctx, admin, dsns["api"])
-	t.Run("APIProcess", func(t *testing.T) { testAPIProcess(t, ctx, admin, root, dsns, false) })
+	t.Run("APIProcessWithoutSecretFiles", func(t *testing.T) { testAPIProcess(t, ctx, admin, root, dsns, false) })
+	t.Run("WorkerProcessWithoutSecretFiles", func(t *testing.T) { testWorkerWithoutSecretFiles(t, ctx, admin, root, dsns) })
 	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE")
 	runBoundaries(t, ctx, admin, dsns)
 	checkRegistry(t, ctx, admin)

@@ -199,7 +199,7 @@ func parseCheckpointHead(value string) (recovery.Head, error) {
 }
 
 func readCheckpointKitKey(path string) (ed25519.PublicKey, error) {
-	raw, err := readKeyFile(path, 0)
+	raw, err := readSecretKeyFile(path, 0, protectedFileLimit)
 	if err != nil {
 		return nil, recovery.ErrCheckpoint
 	}

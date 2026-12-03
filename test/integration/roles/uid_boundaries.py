@@ -68,7 +68,14 @@ def main():
                          "--entrypoint", "/usr/bin/test", IMAGE, "-r", "/keys/work.seed", check=False)
             if result.returncode != (0 if uid == signer_uid else 1):
                 raise RuntimeError(f"키 파일 읽기 권한 판정 불일치 (UID {uid})")
-        print("서명·레지스트리 IPC 양방향 UID 검사와 키 파일 4역할 접근 판정 통과")
+        rotation = root / "rotation.test"
+        run("go", "test", "-c", "-o", rotation, "./internal/cp/bootstrap")
+        rotation.chmod(0o755)
+        run(*base, "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--user", "0:0",
+            "-v", f"{root}:/fixture:ro", "--entrypoint", "/fixture/rotation.test", IMAGE,
+            "-test.run=^(TestRootRotationResumesAfterWorkerFailure|TestRootKeyFilesInitializeBackupAndRestore|TestInsecureRoleKeyFilesPreventStartup)$",
+            "-test.v", "-test.timeout=45s")
+        print("서명·레지스트리 IPC 양방향 UID 검사, 키 파일 4역할 접근 판정, 키 파일 초기화·백업·복원, 타 소유 키 파일 기동 거부 통과")
 
 
 if __name__ == "__main__":
