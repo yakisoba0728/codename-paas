@@ -13,6 +13,7 @@ import (
 )
 
 func TestServeDockerRuntime(t *testing.T) {
+	fixtureDir(t)
 	ctx := fixtureContext(t)
 	_, nodes := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r6c-", UnixSocket: true})
 	engine, err := nodes[0].NewClient()

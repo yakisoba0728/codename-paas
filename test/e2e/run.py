@@ -1,5 +1,6 @@
 """Run tagged E2E fixtures and retain versioned, sanitized evidence."""
 
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from performance import docker, nearest_rank, run as edge_load
 from process import Wire, check, lifecycle, output, process
 from scenarios import SCENARIOS
 from surfaces import compare
+from vm import install_samples
 
 
 def write(path, value):
@@ -46,11 +48,15 @@ class Suite:
         self.env = dict(os.environ, CODENAME_IR0_GATE_ID=self.run_id, TESTCONTAINERS_RYUK_DISABLED="true", KUBECONFIG="/etc/rancher/k3s/k3s.yaml",
                         CODENAME_TEST_POSTGRES="1", CODENAME_TEST_DIND="1", CODENAME_TEST_K3S="1")
         self.results = {}
+        self.artifacts = {}
 
     def build(self):
         log = self.evidence / "e2e-build.log"
         check(command(["go", "build", "-trimpath", "-p", "8", "-o", str(self.binaries) + "/", "./cmd/..."],
                       dict(self.env, CGO_ENABLED="0"), log) == 0, f"바이너리 빌드 실패 ({log.name})")
+        for binary in ("codename-server", "codename-agent", "codename"):
+            with (self.binaries / binary).open("rb") as stream:
+                self.artifacts[binary] = "sha256:" + file_digest(stream, "sha256").hexdigest()
         log = self.evidence / "e2e-fixture-build.log"
         check(command(["go", "test", "-tags=integration,e2e", "-c", "-o", self.binaries / "e2e.test", "./test/e2e"],
                       self.env, log) == 0, f"시험 픽스처 빌드 실패 ({log.name})")
@@ -113,7 +119,8 @@ class Suite:
         return report["summary"]
 
     def runtime_probe(self):
-        with process([self.binaries / "e2e.test", "-test.run=^TestServeDockerRuntime$"], env=self.env,
+        with process([self.binaries / "e2e.test", "-test.run=^TestServeDockerRuntime$"],
+                     env=dict(self.env, CN_E2E_FIXTURE=str(self.box("runtime"))),
                      graceful=signal.SIGTERM) as fixture:
             registration = json.loads(Wire(fixture.stdout).line(timeout=180))
             agent = self.binaries / "codename-agent"
@@ -126,6 +133,26 @@ class Suite:
                             expected=2)
             check(b"E-AGENT-002" in denied.stderr, "유실된 DinD 소켓에 대한 에이전트 부팅 거부 누락")
         return {"docker": "probed", "missing_socket": "rejected", "startup_s": elapsed}
+
+    def vm_install(self):
+        report = {}
+        try:
+            return install_samples(os.environ["CODENAME_E2E_VM_INSTALL_DRIVER"], report)
+        finally:
+            write(self.evidence / "vm-install.json", report)
+
+    def k3s_routes(self):
+        log = self.evidence / "k3s-routes.log"
+        code = command(["test/integration/kubernetes/run.sh", "isolated"], self.env, log, timeout=1000)
+        check(not code and log.read_text().count("--- PASS: TestRuntimeOnK3s") == 2, "k3s Ingress·Gateway 중 필수 시험 미통과")
+        return {"log": log.name}
+
+    def optional(self, name, condition, reason, run):
+        if condition:
+            self.observe(name, run)
+        else:
+            self.results[name] = {"status": "skipped", "reason": reason}
+            print(f"{name}: skip ({reason})", flush=True)
 
     def routing(self):
         log = self.evidence / "routing.log"
@@ -167,6 +194,18 @@ class Suite:
         self.observe("routing", self.routing)
         for name, tests, packages in COMPONENTS:
             self.observe(name, lambda: self.go(name, tests, *packages))
+        self.optional("docker-postgres-restore",
+                      all(os.access(f"/usr/lib/postgresql/18/bin/{tool}", os.X_OK) for tool in ("pg_dump", "pg_restore")),
+                      "PostgreSQL 18 pg_dump·pg_restore가 필요",
+                      lambda: self.go("docker-postgres-restore", ("TestE2E08DockerPostgresRestore",), "./test/e2e"))
+        self.optional("backup-postgres",
+                      all(os.access(f"/usr/lib/postgresql/18/bin/{tool}", os.X_OK) for tool in ("pg_dump", "pg_restore")),
+                      "PostgreSQL 18 pg_dump·pg_restore가 필요",
+                      lambda: self.go("backup-postgres", ("TestPostgresBackupRestore",), "./test/integration/backup"))
+        self.optional("k3s-routes", os.getenv("CODENAME_E2E_K3S_ROUTES") == "1",
+                      "격리 k3s Ingress·Gateway 시험은 CODENAME_E2E_K3S_ROUTES=1 필요", self.k3s_routes)
+        self.optional("vm-install", os.getenv("CODENAME_E2E_VM") == "1" and bool(os.getenv("CODENAME_E2E_VM_INSTALL_DRIVER")),
+                      "CODENAME_E2E_VM=1 및 참조 VM 설치 드라이버가 필요", self.vm_install)
         self.observe("cleanup", self.residue)
 
 
@@ -188,17 +227,32 @@ COMPONENTS = (
     ("rollout", ("TestDinDRollout",), ("./test/integration/rollout",)),
     ("queue", ("TestDispatcherConformance",), ("./test/integration/queue",)),
     ("supply", ("TestGitHubPollAndCommitVerification", "TestOCIRegistryPinsManifest"), ("./test/integration/supply",)),
+    ("backup-recovery", ("TestArchiveVerifiesBeforeRestore", "TestRecoveryFencesOldGenerationAfterCheckpointReplay",
+                         "TestBreakGlassRequiresMFAAndReissuance", "TestCheckpointReplicaRejectsTamperAndMissingSuffix"),
+     ("./internal/adapters/backup", "./internal/domain/recovery")),
+    ("providers-contract", ("TestCloudflareDNSLifecycle", "TestCloudflareTunnelLifecycle",
+                            "TestCloudflareRotationRejectsStaleToken", "TestTailscaleKeyLifecycle"),
+     ("./internal/adapters/cloudflare", "./internal/adapters/tailscale")),
     ("secrets", ("TestIR5A01StageBinding", "TestIR5A01NodeDelivery", "TestIR5A01ProviderCredential"), ("./test/integration/secrets",)),
     ("observability", ("TestOperationStreamRecordsMatchOpenAPI",), ("./test/integration/observability",)),
     ("mcp-contract", ("TestStdioResponses", "TestStdioPlanThenApply", "TestSecurity_PromptInjectionAndStepUp"), ("./test/contract/mcp",)),
 )
 
 
+def journey_status(results, parts, dependency):
+    statuses = {results.get(part, {}).get("status") for part in parts}
+    if "failed" in statuses:
+        return "failed"
+    if not dependency and statuses == {"passed"}:
+        return "passed"
+    return "skipped"
+
+
 def journeys(results):
     return {
         key: {
             "journey": name,
-            "status": "failed" if any(results.get(part, {}).get("status") == "failed" for part in parts) else "skipped",
+            "status": journey_status(results, parts, reason),
             "checks": list(parts),
             "dependency": reason,
             "missing_opt_ins": [toggle for toggle in toggles if os.getenv(toggle) != "1"],
@@ -223,13 +277,14 @@ def main(evidence):
         finally:
             records = journeys(suite.results)
             write(evidence / "e2e-results.json", {
-                "candidate_sha": sha, "dirty": dirty, "run_id": suite.run_id, "checks": suite.results, "scenarios": records,
-                "vm_install_p90": {"status": "unmeasured", "reason": records["E2E-01"]["dependency"]},
+                "candidate_sha": sha, "dirty": dirty, "run_id": suite.run_id,
+                "binary_digests": suite.artifacts, "checks": suite.results, "scenarios": records,
+                "vm_install_p90": suite.results.get("vm-install", {"status": "unrun"}),
             })
             for key, record in records.items():
                 parts = ", ".join(f'{part}={suite.results.get(part, {}).get("status", "unrun")}' for part in record["checks"])
                 gates = ", ".join(record["missing_opt_ins"])
-                print(f'{key} {record["status"]} {record["dependency"]}' + (f" | {parts}" if parts else "")
+                print(f'{key} {record["status"]} {record["dependency"] or record["journey"]}' + (f" | {parts}" if parts else "")
                       + (f" | 미설정 {gates}" if gates else ""), flush=True)
     return int(any(item["status"] == "failed" for item in suite.results.values()))
 

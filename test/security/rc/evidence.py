@@ -32,6 +32,7 @@ def main(evidence):
     report = {
         "candidate_sha": result["candidate_sha"],
         "dirty": result["dirty"],
+        "binary_digests": result["binary_digests"],
         "inventory_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
         "ready": False,
         "unrun": len(rows),

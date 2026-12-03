@@ -32,7 +32,7 @@ func fixtureDir(t *testing.T) string {
 	t.Helper()
 	path := os.Getenv("CN_E2E_FIXTURE")
 	if path == "" {
-		t.Fatal("CN_E2E_FIXTURE is required")
+		t.Skip("start process fixtures via make test-e2e")
 	}
 	return path
 }

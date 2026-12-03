@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from http.client import HTTPConnection, HTTPException
 import json
 import os
@@ -25,7 +26,10 @@ exec cat /fixture/response
 
 
 def docker(*args):
-    return output([*DOCKER, *args], timeout=90).stdout.decode().strip()
+    env = {key: value for key, value in os.environ.items() if key not in (
+        "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH",
+    )}
+    return output([*DOCKER, *args], env=env, timeout=90).stdout.decode().strip()
 
 
 def publish_response(directory, status, body):
@@ -177,9 +181,11 @@ def health_failure(root, port, backends, epoch, data):
         sample = request(port, epoch, due)
         due += PERIOD
         data["probes"].append(sample)
-        if sample.get("status") == 200 and sample.get("backend") == "green":
+        if (sample.get("status") == 200 and sample.get("backend") == "green"
+                and sample.get("revision") == data["expected_revision"]):
             streak.append(sample)
         else:
+            data["last_unstable_s"] = sample["started_s"] - data["injected_s"]
             streak.clear()
         if len(streak) == STABLE_SAMPLES:
             elapsed = streak[0]["started_s"] - data["injected_s"]
@@ -191,6 +197,7 @@ def health_failure(root, port, backends, epoch, data):
 
 
 def exercise(child, wire, root, port, backends, report):
+    report["started_at"] = datetime.now(timezone.utc).isoformat()
     epoch = time.monotonic()
     routes, samples, health = report["routes"], report["requests"], report["health"]
     blue, green = (backends[name][0] for name in ("blue", "green"))
@@ -224,6 +231,7 @@ def exercise(child, wire, root, port, backends, report):
     check(rejected.get("rejected") is True, "500 후보가 제한 시간 내 거부되지 않음")
     restored = request(port, epoch)
     report["restored_route"] = restored
+    report["candidate_rejection_and_restore_s"] = restored["finished_s"] - rejected["requested_s"]
     check(restored.get("status") == 200 and restored.get("revision") == routes[-1]["revision"],
           "후보 실패 뒤 이전 라우트 복원 불일치")
     publish_response(root / "green", "200 OK", "green")
@@ -231,6 +239,7 @@ def exercise(child, wire, root, port, backends, report):
     require_route(routes[-1], 13)
     before = [request(port, epoch) for _ in range(8)]
     health["before"] = before
+    health["expected_revision"] = routes[-1]["revision"]
     check({sample.get("backend") for sample in before if sample.get("status") == 200} == {"blue", "green"},
           "장애 주입 전 두 백엔드 분산을 관측하지 못함")
     health_failure(root, port, backends, epoch, health)
