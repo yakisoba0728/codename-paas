@@ -102,6 +102,13 @@ if [[ -n ${CODENAME_K3S_IMAGE_ARCHIVE_DIR:-} ]]; then
     docker exec -i "$id" /bin/ctr --address /run/k3s/containerd/containerd.sock --namespace k8s.io \
       images import "${import_flags[@]}" - < "$archive"
   done
+  if [[ ${CN_PERF_K3S:-} == 1 ]]; then
+    repo=${CN_PERF_K3S_IMAGE:?}
+    digest=${CN_PERF_K3S_DIGEST:?}
+    [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+    docker exec "$id" /bin/ctr --address /run/k3s/containerd/containerd.sock --namespace k8s.io \
+      images tag "$repo:fixture" "$repo@$digest"
+  fi
 fi
 kubectl wait -n kube-system deployment/coredns --for=create --timeout=90s
 if ! kubectl rollout status -n kube-system deployment/coredns --timeout=90s; then
@@ -123,12 +130,14 @@ if [[ "$profile" == ingress ]]; then
   ./profile.sh ingress
   exit
 fi
-(
-  cd ../../..
-  CODENAME_TEST_K3S=1 CODENAME_K3S_FIXTURE_CONFIG="$KUBECONFIG" \
-    go test -tags=integration -p 4 -race -count=1 -timeout=90s -v \
-      -run '^TestK3s_NamespaceBoundary$' ./internal/testkit
-)
+if [[ ${CN_PERF_K3S:-} != 1 ]]; then
+  (
+    cd ../../..
+    CODENAME_TEST_K3S=1 CODENAME_K3S_FIXTURE_CONFIG="$KUBECONFIG" \
+      go test -tags=integration -p 4 -race -count=1 -timeout=90s -v \
+        -run '^TestK3s_NamespaceBoundary$' ./internal/testkit
+  )
+fi
 IFS='|' read -r _ _ R3B_GATEWAY_VERSION _ gateway_digest < <(
   awk -F '|' '$1 == "artifact" && $2 == "gateway-api" { print }' ../../../tools/versions.lock
 )

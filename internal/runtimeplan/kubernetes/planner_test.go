@@ -17,6 +17,7 @@ func TestPlacementProfiles(t *testing.T) {
 		configure func(*runtime.ResolvedPlacement, *runtime.Observation)
 		wantErr   error
 		code      string
+		field     string
 	}{
 		{name: "gateway", profile: runtime.ProfileGateway},
 		{name: "ingress", profile: runtime.ProfileIngress},
@@ -30,6 +31,16 @@ func TestPlacementProfiles(t *testing.T) {
 			p.Kubernetes.SingleWriter = true
 			*o = runtime.Observation{}
 		}, wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001)},
+		{name: "fixed exclusive volume on ingress", profile: runtime.ProfileIngress,
+			configure: func(p *runtime.ResolvedPlacement, _ *runtime.Observation) {
+				p.Kubernetes.FixedNode = "node"
+				p.Kubernetes.ExclusiveVolume = true
+				p.Kubernetes.SingleWriter = true
+				p.Kubernetes.Replicas = 1
+			}, wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001), field: "F-PLC-009"},
+		{name: "unsupported runtime capability", configure: func(_ *runtime.ResolvedPlacement, o *runtime.Observation) {
+			o.Kubernetes.Capabilities.Unsupported = true
+		}, wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001), field: "runtime"},
 		{name: "unknown profile", profile: "unknown", wantErr: runtime.ErrUnsupported, code: string(errcode.RUN001)},
 		{name: "unverified", configure: func(_ *runtime.ResolvedPlacement, o *runtime.Observation) {
 			o.Kubernetes.Capabilities.Diagnostics = runtime.Diagnostics{{Code: "unverified", Field: "psa"}}
@@ -72,7 +83,7 @@ func TestPlacementProfiles(t *testing.T) {
 			}
 			diagnostics := p.Validate(placement, capabilities)
 			if tt.wantErr != nil {
-				assertRejected(t, result, diagnostics, tt.code)
+				assertRejected(t, result, diagnostics, tt.code, tt.field)
 				return
 			}
 			if len(diagnostics) != 0 {
@@ -87,13 +98,16 @@ func TestPlacementProfiles(t *testing.T) {
 	}
 }
 
-func assertRejected(t *testing.T, result runtime.RuntimePlan, diagnostics runtime.Diagnostics, code string) {
+func assertRejected(t *testing.T, result runtime.RuntimePlan, diagnostics runtime.Diagnostics, code, field string) {
 	t.Helper()
 	if !reflect.DeepEqual(result, runtime.RuntimePlan{}) {
 		t.Fatalf("rejection produced effects: %+v", result)
 	}
 	if code != "" && (len(diagnostics) != 1 || diagnostics[0].Code != code) {
 		t.Fatalf("diagnostics = %+v, want %s", diagnostics, code)
+	}
+	if field != "" && (len(diagnostics) != 1 || diagnostics[0].Field != field) {
+		t.Fatalf("diagnostics = %+v, want field %q", diagnostics, field)
 	}
 }
 

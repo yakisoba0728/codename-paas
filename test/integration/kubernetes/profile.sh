@@ -4,6 +4,10 @@ umask 077
 cd -- "$(dirname -- "$0")/../../.."
 fixtures=deploy/helm/kubernetes
 profile=${1:?gateway or ingress}
+if [[ ${CN_PERF_K3S:-} == 1 && ${R3B_DISPOSABLE_PROFILE:-} != 1 ]]; then
+  printf '성능 픽스처는 일회용 k3s 프로필에서만 실행합니다.\n' >&2
+  exit 2
+fi
 : "${KUBECONFIG:?explicit test kubeconfig required}"
 run_id=${CODENAME_INTEGRATION_RUN_ID:-$(openssl rand -hex 6)}
 [[ "$run_id" =~ ^[a-z0-9]{6,16}$ ]]
@@ -174,7 +178,7 @@ printf 'CNI NetworkPolicy 적용 전후 차단 및 연결 복구 확인\n'
 openssl req -x509 -newkey rsa:2048 -noenc -sha256 -days 1 -subj /CN=R3B-Fixture-CA \
   -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
   -keyout "$tmp/ca.key" -out "$tmp/ca.pem" 2>/dev/null
-if [[ ${CODENAME_TEST_MIXED:-} == 1 ]]; then
+if [[ ${CODENAME_TEST_MIXED:-} == 1 || ${CN_PERF_K3S:-} == 1 ]]; then
   openssl req -new -newkey rsa:2048 -noenc -subj /CN=route.r3b.test \
     -keyout "$tmp/route.key" -out "$tmp/route.csr" 2>/dev/null
   printf 'subjectAltName=DNS:route.r3b.test\nextendedKeyUsage=serverAuth\n' > "$tmp/route.ext"
@@ -224,6 +228,10 @@ for ((attempt=0; attempt<100; attempt++)); do
   sleep .05
 done
 [[ -n "$port" ]]
+if [[ ${CN_PERF_K3S:-} == 1 ]]; then
+  python3 -E -B test/e2e/k3s_revision.py "$profile" "$ns" "$edge_ns" "$port" "$tmp/ca.pem"
+  exit
+fi
 coverage_flags=()
 if [[ -n ${R3B_COVERPROFILE:-} ]]; then
   coverage_flags=(-coverpkg=./internal/adapters/kubernetes -coverprofile="$R3B_COVERPROFILE")
