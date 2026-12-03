@@ -125,11 +125,12 @@ if [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
         fi
         if docker exec "$k3s_id" cat "$kubeconfig" > "$config" 2>/dev/null; then
             sed -i "s|https://127.0.0.1:6443|https://$listen|" "$config"
-            if kubectl --kubeconfig="$config" --request-timeout=3s get --raw=/readyz >/dev/null 2>&1; then break; fi
+            if nodes=$(kubectl --kubeconfig="$config" --request-timeout=3s get nodes -o name 2>/dev/null) &&
+                [[ -n $nodes ]]; then break; fi
         fi
         sleep 1
     done
-    if (( attempt == 120 )) || ! kubectl --kubeconfig="$config" --request-timeout=3s get --raw=/readyz >/dev/null; then
+    if (( attempt == 120 )) || [[ -z ${nodes:-} ]]; then
         docker logs --tail 80 "$k3s_id" >&2
         exit 1
     fi
