@@ -8,11 +8,9 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"syscall"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
-	local "github.com/codename-dev/codename/internal/cp/local/recovery"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
@@ -27,7 +25,7 @@ func newRestoreCLI(t *testing.T, ctx context.Context, node testcontainers.Contai
 	fixture := restoreCLI{container: node}
 	executable, err := os.Executable()
 	must(t, err)
-	must(t, node.CopyFileToContainer(ctx, executable, "/tmp/restore.test", 0o755))
+	must(t, node.CopyFileToContainer(ctx, executable, "/tmp/restore.test", 0o700))
 	fixture.database(t, ctx, "/tmp/recovery-dsn", dsn)
 	return fixture
 }
@@ -83,10 +81,14 @@ func TestRestoreCLIProcess(t *testing.T) {
 	t.Fatal("missing restore command")
 }
 
-const checkpointUIDFixture = "/tmp/checkpoint-access-fixture"
-
 func checkCheckpointCredentialUIDs(t *testing.T, ctx context.Context, cli restoreCLI) {
 	t.Helper()
+	executable := os.Getenv("CN_TEST_CHECKPOINT_CREDENTIAL_BINARY")
+	if executable == "" {
+		t.Skip("CN_TEST_CHECKPOINT_CREDENTIAL_BINARY is required for the cross-UID fixture")
+	}
+	const binary = "/tmp/checkpoint-permissions.test"
+	must(t, cli.container.CopyFileToContainer(ctx, executable, binary, 0o755))
 	for _, check := range []struct {
 		stage, user string
 	}{
@@ -94,7 +96,7 @@ func checkCheckpointCredentialUIDs(t *testing.T, ctx context.Context, cli restor
 		{"read", "65534:65534"},
 		{"deny", "65533:65533"},
 	} {
-		command := []string{"/tmp/restore.test", "-test.run=^TestCheckpointCredentialProcess$"}
+		command := []string{binary, "-test.run=^TestCheckpointCredentialProcess$"}
 		code, out, err := cli.container.Exec(ctx, command, tcexec.WithUser(check.user), tcexec.Multiplexed(),
 			tcexec.WithEnv([]string{"CODENAME_CHECKPOINT_UID_FIXTURE=" + check.stage}))
 		must(t, err)
@@ -102,31 +104,6 @@ func checkCheckpointCredentialUIDs(t *testing.T, ctx context.Context, cli restor
 			data, err := io.ReadAll(out)
 			must(t, err)
 			t.Fatalf("credential access as UID %s failed: %s", check.user, data)
-		}
-	}
-}
-
-func TestCheckpointCredentialProcess(t *testing.T) {
-	const workerUID = 65534
-	path := local.CheckpointCredentialPath(checkpointUIDFixture, 2)
-	switch os.Getenv("CODENAME_CHECKPOINT_UID_FIXTURE") {
-	case "create":
-		must(t, local.PrepareCheckpointDirectory(checkpointUIDFixture))
-		must(t, local.ReplaceCheckpointCredential(path, workerUID, []byte("fixture"), func() error { return nil }))
-		info, err := os.Stat(path)
-		must(t, err)
-		if info.Mode() != 0o400 || info.Sys().(*syscall.Stat_t).Uid != workerUID {
-			t.Fatal("credential was created with unsafe permissions or owner")
-		}
-	case "read":
-		raw, err := local.ReadCheckpointCredential(path, workerUID)
-		must(t, err)
-		if string(raw) != "fixture" {
-			t.Fatal("worker did not read the current credential")
-		}
-	case "deny":
-		if _, err := local.ReadCheckpointCredential(path, workerUID); err == nil {
-			t.Fatal("another UID read the worker credential")
 		}
 	}
 }

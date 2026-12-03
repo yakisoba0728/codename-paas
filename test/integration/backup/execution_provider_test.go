@@ -244,8 +244,8 @@ type reportingProviderIntake struct {
 
 func (r reportingProviderIntake) AcceptIssued(ctx context.Context, step ports.ApprovedStepRef, material ports.SealedProviderMaterial) (ports.SecretVersionRef, error) {
 	if err := r.tryExclude(ctx); !errors.Is(err, recovery.ErrRestore) {
-		r.t.Error("provider exclusion was not refused between the remote response and ciphertext acceptance")
-		return ports.SecretVersionRef{}, fmt.Errorf("unexpected exclusion result: %v", err)
+		r.t.Errorf("provider exclusion was not refused between the remote response and ciphertext acceptance: %v", err)
+		return ports.SecretVersionRef{}, recovery.ErrRestore
 	}
 	version, err := r.next.AcceptIssued(ctx, step, material)
 	var pg *pgconn.PgError
