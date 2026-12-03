@@ -71,7 +71,7 @@ var exposedExpectations = map[string][]string{
 		"planRouteSet", "planRouteDelete", "planTunnelConnect", "planTunnelRotate", "planTunnelDelete"},
 	"E-RES-001": {"getAssignment", "getBackup", "getBackupDestination", "getBackupPolicy", "getBuildPool",
 		"getEnrollment", "getNotification", "getProviderAccount", "getRelease", "getRoute", "getSecret", "getSource",
-		"getTunnel", "getVolumeClaim", "verifyBackupDestination", "verifyProviderAccount", "verifyRoute"},
+		"getTunnel", "getVolumeClaim", "verifyBackupDestination", "verifyCluster", "verifyProviderAccount", "verifyRoute"},
 	"E-PLATFORM-002": {"planSecretSet"},
 }
 
