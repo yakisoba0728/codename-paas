@@ -61,11 +61,12 @@ func (redactor Redactor) Text(value string, maxBytes int) string {
 	return value[:maxBytes]
 }
 
-// replace skips the copy ReplaceAllString makes even when nothing matches. MatchString allocates nothing, and for
-// a pattern with a literal prefix it rejects most lines with a substring search. Without such a prefix the check
-// costs a full scan, so header and credential call ReplaceAllString directly.
+// replace skips the copy ReplaceAllString makes even when nothing matches. Every match starts with the pattern's
+// literal prefix, so a line without it is returned as is. A line with it is scanned only once: confirming a match
+// first would scan an unclosed PEM header to the end of the line twice. header and credential have no literal
+// prefix, so Text calls ReplaceAllString for them directly.
 func replace(pattern *regexp.Regexp, value, with string) string {
-	if !pattern.MatchString(value) {
+	if prefix, _ := pattern.LiteralPrefix(); !strings.Contains(value, prefix) {
 		return value
 	}
 	return pattern.ReplaceAllString(value, with)

@@ -53,9 +53,10 @@ type Session struct {
 	Sign          func(context.Context, []byte) ([]byte, error)
 	Verify        Verify
 	// Reports supplies observations whose proof is filled with the current stream binding.
-	Reports    <-chan *workcodec.Observation
-	Renewals   <-chan Renewal
-	ReplayLogs LogReplay
+	Reports            <-chan *workcodec.Observation
+	Renewals           <-chan Renewal
+	ReplayLogs         LogReplay
+	ReconnectConnector func(context.Context, *workcodec.SignedEnvelope) error
 }
 
 func (s Session) Run(parent context.Context) error {
@@ -110,6 +111,7 @@ type live struct {
 	logReplay  <-chan struct{}
 	frames     <-chan workcodec.Message
 	pending    []workcodec.Message
+	reconciled map[string]uint64
 }
 
 func receive(ctx context.Context, cancel context.CancelFunc, stream agentwire.Stream) (<-chan workcodec.Message, <-chan struct{}) {
@@ -240,7 +242,7 @@ func (l *live) execute(ctx context.Context, w *workcodec.SignedEnvelope) error {
 	if err := l.verify(ctx, w, w.KeyId, w.Signature); err != nil {
 		return nil
 	}
-	err = l.Executor.Run(ctx, w, l.hello, l.cp, l.KeyID, func(ctx context.Context) (time.Time, error) {
+	current := func(ctx context.Context) (time.Time, error) {
 		if err := l.lease(ctx); err != nil {
 			return time.Time{}, err
 		}
@@ -252,7 +254,11 @@ func (l *live) execute(ctx context.Context, w *workcodec.SignedEnvelope) error {
 		workLeft := w.ExpiresAt.AsTime().Sub(latest)
 		workWindowLeft := received.Add(w.ExpiresAt.AsTime().Sub(w.IssuedAt.AsTime())).Sub(now)
 		return now.Add(min(workLeft, workWindowLeft, l.leaseUntil.Sub(now))), nil
-	}, func(r *workcodec.Receipt) error { return l.publish(ctx, r) })
+	}
+	if sessionID := w.GetInput().GetEnsureTunnelConnector().GetReconnectSessionId(); sessionID != "" {
+		return l.reconcileConnector(ctx, w, sessionID, current)
+	}
+	err = l.Executor.Run(ctx, w, l.hello, l.cp, l.KeyID, current, func(r *workcodec.Receipt) error { return l.publish(ctx, r) })
 	if errors.Is(err, workcodec.ErrWorkFenced) || errors.Is(err, workcodec.ErrWorkDenied) {
 		return nil
 	}

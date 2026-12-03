@@ -1,0 +1,28 @@
+--- a/analyzer.go
++++ b/analyzer.go
+@@ -414,2 +414 @@
+-	basePackage, err := buildD.ImportDir(pkgPath, build.ImportComment)
+-	if err != nil {
++	if _, err := buildD.ImportDir(pkgPath, build.ImportComment); err != nil {
+@@ -417,17 +415,0 @@
+-	}
+-
+-	var packageFiles []string
+-	for _, filename := range basePackage.GoFiles {
+-		packageFiles = append(packageFiles, filepath.Join(abspath, filename))
+-	}
+-	for _, filename := range basePackage.CgoFiles {
+-		packageFiles = append(packageFiles, filepath.Join(abspath, filename))
+-	}
+-
+-	if gosec.tests {
+-		testsFiles := make([]string, 0)
+-		testsFiles = append(testsFiles, basePackage.TestGoFiles...)
+-		testsFiles = append(testsFiles, basePackage.XTestGoFiles...)
+-		for _, filename := range testsFiles {
+-			packageFiles = append(packageFiles, filepath.Join(abspath, filename))
+-		}
+@@ -446 +428,2 @@
+-	pkgs, err := packages.Load(conf, packageFiles...)
++	// Loading by directory keeps the module package identity and its compiler metadata.
++	pkgs, err := packages.Load(conf, abspath)

@@ -157,7 +157,7 @@ func (c edgeSessionRegistration) session(client *agentwire.Client, key ed25519.P
 		Bind: func(_ context.Context, w *workcodec.SignedEnvelope) (runtime.VerifiedEnvelope, error) {
 			return workcodec.BindEdgeRoute(w)
 		}}
-	return session.Session{
+	runner := session.Session{
 		Client: client, Journal: components.Journal, Executor: engine,
 		Identity: workcodec.EdgeHello(c.Installation, c.Organization, c.Agent, c.Target, c.Enrollment, c.Trust),
 		Compatibility: agentwire.Compatibility{Version: c.Version, MinProtocol: 1, Protocol: 1, JournalSchema: 1,
@@ -173,5 +173,12 @@ func (c edgeSessionRegistration) session(client *agentwire.Client, key ed25519.P
 			}
 			return nil
 		},
-	}, nil
+	}
+	if components.connector != nil {
+		bindConnectorWork(&engine, components.connector, runner.Verify)
+		advertiseConnector(runner.Actions, &runner.Compatibility)
+		runner.ReconnectConnector = components.connector.reconnect(components.Journal, runner.Verify)
+		runner.Executor = engine
+	}
+	return runner, nil
 }

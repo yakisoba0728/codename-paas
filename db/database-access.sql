@@ -1,5 +1,21 @@
--- ② 설치·복원 대상 DB의 권한 준비. DB 소유자 또는 해당 권한을 위임받은 자격으로 실행한다.
--- 로그인별 CONNECT와 pg_hba 범위는 설치 관리자가 제한한다.
+-- ② 설치·복원 대상 DB의 권한 준비. 대상 DB에 소유자 또는 superuser로 연결한다.
+-- 복원에서는 잠금과 초기 단계를 저장한 뒤 새 로그인에만 CONNECT를 부여한다.
+SELECT current_database() = :'DBNAME' AND (role.rolsuper OR db.datdba = role.oid) AS codename_can_prepare
+FROM pg_database AS db CROSS JOIN pg_roles AS role
+WHERE db.datname = current_database() AND role.rolname = current_user
+\gset
+\if :codename_can_prepare
+BEGIN;
 REVOKE TEMPORARY ON DATABASE :"DBNAME" FROM PUBLIC;
+REVOKE CONNECT ON DATABASE :"DBNAME" FROM PUBLIC;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT CREATE ON DATABASE :"DBNAME" TO codename_migrator;
+COMMIT;
+\else
+DO $access$
+BEGIN
+    RAISE EXCEPTION 'target database owner or superuser required to prepare database privileges'
+        USING ERRCODE = 'insufficient_privilege';
+END
+$access$;
+\endif

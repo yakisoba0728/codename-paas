@@ -87,3 +87,23 @@ func (r *StorageKeyring) WithRecoveryProviderCredential(scope model.ScopeRef, re
 	}
 	return r.WithProviderVersion(scope, ref, payload, use)
 }
+
+func (r *StorageKeyring) SealConnectorForEdge(scope model.ScopeRef, version ports.SecretVersionRef,
+	payload ports.StorageCiphertext, public [32]byte, header []byte) ([]byte, error) {
+	if version.Purpose != "connector" || len(header) == 0 || len(header) > 1024 {
+		return nil, ErrBinding
+	}
+	recipient, err := x25519Recipient(public)
+	if err != nil {
+		return nil, err
+	}
+	var sealed []byte
+	err = r.WithProviderVersion(scope, version, payload, func(token secretvalue.Value) error {
+		return token.Reveal(func(raw []byte) error {
+			var err error
+			sealed, err = seal(recipient, header, raw)
+			return err
+		})
+	})
+	return sealed, err
+}

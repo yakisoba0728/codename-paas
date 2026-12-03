@@ -610,3 +610,9 @@ func (j *Journal) LastApplied(ctx context.Context, resource work.ID) (runtime.Ap
 	copy(applied.WorkDigest[:], digest)
 	return applied, nil
 }
+
+func (j *Journal) CheckConnectorFence(ctx context.Context, envelope *workcodec.SignedEnvelope) error {
+	return j.transaction(ctx, func(tx *sql.Tx) error {
+		return checkResource(ctx, tx, envelope)
+	})
+}

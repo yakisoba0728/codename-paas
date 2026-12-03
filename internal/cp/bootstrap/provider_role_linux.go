@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -17,6 +18,8 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/queue"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/cp/worker"
+	"github.com/codename-dev/codename/internal/domain/operations"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -82,7 +85,16 @@ func runProviderQueue(ctx context.Context, store *postgres.Store, installation, 
 	if err != nil {
 		return err
 	}
+	connector, err := configuredSignedConnectors(store, keys)
+	if err != nil {
+		return err
+	}
 	tunnels := TunnelWorker{Store: store, Installation: installation, Holder: holder}
+	if connector != nil {
+		tunnels.TunnelWorkerDependencies = TunnelWorkerDependencies{
+			Keys: keys, Egress: egress.New(), Connectors: connector, Materials: intake, Finalizer: intake,
+		}
+	}
 	outbound := egress.New()
 	accounts := ProviderAccountWorker{Store: store, Installation: installation, Holder: holder,
 		Keys: keys, Egress: outbound, Activate: intake.ActivateProviderAccount, Next: tunnels.Handle}
@@ -96,8 +108,28 @@ func runProviderQueue(ctx context.Context, store *postgres.Store, installation, 
 	if err != nil {
 		return err
 	}
-	loop := worker.Worker{Dispatcher: river, Outbox: store, Handle: tailnet.Handle, Interval: 250 * time.Millisecond}
-	return runWithTailnetClaims(ctx, claims, &tailnet, loop.Run)
+	loop := worker.Worker{Dispatcher: river, Outbox: store, Handle: tailnet.Handle, Interval: 250 * time.Millisecond,
+		Retryable: postgres.RetryableScanError}
+	if connector != nil {
+		principal, err := model.NewSubject(ports.SubjectID(holder), model.SubjectSystem)
+		if err != nil {
+			return err
+		}
+		processor := operations.ReceiptProcessor{Inbox: store, VerifyInTx: verifyNodeReceipt}
+		loop.ProcessReceipts = func(ctx context.Context, org ports.ID) error {
+			scope, err := model.NewTenantScope(principal, work.ScopeOrganization, model.ScopeRef{InstallationID: installation, OrganizationID: org})
+			if err != nil {
+				return err
+			}
+			return drainReceiptInbox(ctx, processor, scope)
+		}
+		slog.InfoContext(ctx, "signed edge connector dispatch enabled")
+	}
+	run := loop.Run
+	if connector != nil {
+		run = func(ctx context.Context) error { return connector.reconcile(ctx, loop.Run) }
+	}
+	return runWithTailnetClaims(ctx, claims, &tailnet, run)
 }
 
 func workerProviderEndpoint(pathEnv, peerEnv string) (*cpipc.Endpoint, error) {
@@ -145,4 +177,37 @@ func readProviderWorkerKeys(path string) (*secrets.StorageKeyring, error) {
 	master := secretvalue.New(bytes.TrimSpace(masterBytes))
 	defer master.Destroy()
 	return public.Unlock(master, config.Wrapped)
+}
+
+func configuredSignedConnectors(store *postgres.Store, keys *secrets.StorageKeyring) (*signedConnectors, error) {
+	path := os.Getenv("CODENAME_TUNNEL_CONNECTOR_EDGE_FILE")
+	if path == "" {
+		return nil, nil
+	}
+	body, err := readAPISecret(path, 4096)
+	if err != nil {
+		return nil, err
+	}
+	var edge connectorEdge
+	if json.Unmarshal(body, &edge) != nil || edge.Organization == (work.ID{}) || edge.Group == (work.ID{}) ||
+		edge.Server == (work.ID{}) || !edge.Origin.IsGlobalUnicast() || edge.Origin.IsPrivate() {
+		return nil, cpipc.ErrConfig
+	}
+	signer, err := workerProviderEndpoint(edgeSignerSocketEnv, "CODENAME_EDGE_SIGNER_UID")
+	if err != nil || signer == nil {
+		return nil, cpipc.ErrConfig
+	}
+	relay, err := workerProviderEndpoint(edgeWorkSocketEnv, "CODENAME_EDGE_WORK_GATEWAY_UID")
+	if err != nil || relay == nil {
+		return nil, cpipc.ErrConfig
+	}
+	client, err := cpipc.NewSignerClient(*signer)
+	if err != nil {
+		return nil, err
+	}
+	publish, err := cpipc.NewEdgeWorkClient(*relay)
+	if err != nil {
+		return nil, err
+	}
+	return &signedConnectors{store: store, keys: keys, signer: client, publish: publish, edge: edge}, nil
 }

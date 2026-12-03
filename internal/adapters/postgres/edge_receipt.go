@@ -78,12 +78,19 @@ func (tx *tenantTx) observeApprovedEdge(ctx context.Context, key ports.StepKey, 
 
 func (tx *tenantTx) finishRoutePathReceipt(ctx context.Context, fence ports.LeaseFence, receipt ports.StepReceipt) (bool, error) {
 	key := fence.Key
-	var edge bool
-	err := tx.raw.QueryRow(ctx, `SELECT EXISTS(SELECT FROM step_signing_intents WHERE org_id=$1 AND operation_id=$2
-		AND step_no=$3 AND attempt=$4 AND authorized_action='ApplyRoute')`, tx.org(), postgresID(work.ID(key.OperationID)),
-		signedStepNumber(uint32(key.Step)), signedStepNumber(fence.Attempt)).Scan(&edge)
-	if err != nil || !edge {
-		return edge, databaseError("could not classify route path receipt", err)
+	var action string
+	err := tx.raw.QueryRow(ctx, `SELECT authorized_action FROM step_signing_intents WHERE org_id=$1 AND operation_id=$2
+		AND step_no=$3 AND attempt=$4 AND authorized_action IN ('ApplyRoute','EnsureTunnelConnector','RetireTunnelConnector')`, tx.org(), postgresID(work.ID(key.OperationID)),
+		signedStepNumber(uint32(key.Step)), signedStepNumber(fence.Attempt)).Scan(&action)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, databaseError("could not classify edge child receipt", err)
+	}
+	event := "route.path-result"
+	if action != "ApplyRoute" {
+		event = "tunnel.connector-result"
 	}
 	result := receipt.Result
 	// The parent owns compensation and outcome. Preserve the signed child report first.
@@ -92,10 +99,10 @@ func (tx *tenantTx) finishRoutePathReceipt(ctx context.Context, fence ports.Leas
 		return true, err
 	}
 	_, err = tx.raw.Exec(ctx, `INSERT INTO audit_events (org_id,public_id,operation_id,request_id,action,result,safe_fields)
-		VALUES ($1,gen_random_uuid(),$2,$2,'route.path-result',$3,jsonb_build_object('step',$4::integer,'outcome',$5::text))`,
+		VALUES ($1,gen_random_uuid(),$2,$2,$6,$3,jsonb_build_object('step',$4::integer,'outcome',$5::text))`,
 		tx.org(), postgresID(work.ID(key.OperationID)), auditResultForRoute(result.Outcome),
-		signedStepNumber(uint32(key.Step)), edgeOutcome(result.Outcome))
-	return true, databaseError("could not append route path audit", err)
+		signedStepNumber(uint32(key.Step)), edgeOutcome(result.Outcome), event)
+	return true, databaseError("could not append edge child audit", err)
 }
 
 func (store *Store) RoutePathOutcome(ctx context.Context, parent ports.ApprovedStepRef, step work.StepNumber) (runtime.Outcome, error) {

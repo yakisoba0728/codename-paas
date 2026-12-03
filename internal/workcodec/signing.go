@@ -92,6 +92,11 @@ func WorkKeyInput(envelope *agentv1.SignedEnvelope) ([]byte, error) {
 		delivery := input.GetDeliverSecret()
 		delivery.SealedValue, delivery.DeliveryKeyId = nil, nil
 	}
+	if input.GetEnsureTunnelConnector() != nil {
+		input = proto.CloneOf(input)
+		connector := input.GetEnsureTunnelConnector()
+		connector.SealedValue, connector.DeliveryKeyId = nil, nil
+	}
 	digest, err := InputDigest(input)
 	if err != nil {
 		return nil, err

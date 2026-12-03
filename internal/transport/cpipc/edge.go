@@ -13,15 +13,18 @@ const (
 
 func StartEdgeWorkRelay(ctx context.Context, endpoint Endpoint, publish func(context.Context, ports.SignedEnvelope) error,
 	session func(context.Context, ports.RouteReportSessionRequest) (ports.RouteReportSession, error)) (*Server, error) {
-	if publish == nil || session == nil {
+	if publish == nil {
 		return nil, ErrConfig
 	}
-	return serve(ctx, endpoint, map[string]handler{
+	handlers := map[string]handler{
 		edgeWork: procedure(func(ctx context.Context, body []byte) (bool, error) {
 			return true, publish(ctx, ports.SignedEnvelope(ports.NewWirePayload(body)))
 		}),
-		edgeSession: procedure(session),
-	})
+	}
+	if session != nil {
+		handlers[edgeSession] = procedure(session)
+	}
+	return serve(ctx, endpoint, handlers)
 }
 
 func NewEdgeWorkClient(endpoint Endpoint) (func(context.Context, ports.SignedEnvelope) error, error) {

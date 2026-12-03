@@ -17,6 +17,7 @@ import (
 )
 
 type EdgeRuntimeConfig struct {
+	Connector           *EdgeConnectorConfig       `json:"connector,omitempty"`
 	TraefikAPI          string                     `json:"traefikApi"`
 	Peers               []netip.AddrPort           `json:"peers"`
 	Directory           string                     `json:"directory"`
@@ -96,6 +97,10 @@ func (config RuntimeConfig) openEdgeExecution(ctx context.Context, renderer *tra
 	edge := config.Edge
 	var err error
 	components := RuntimeComponents{Executor: edgeRuntime{renderer: renderer}, Routes: renderer, Probes: probes}
+	components.connector, err = config.openEdgeConnector()
+	if err != nil {
+		return RuntimeComponents{}, err
+	}
 	var connector *traefik.Renderer
 	if edge.Tunnel != nil {
 		connector, err = config.openTunnelRenderer(ctx, probeTimeout)

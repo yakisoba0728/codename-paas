@@ -25,6 +25,7 @@ import (
 
 type RuntimeComponents struct {
 	session      *configuredSession
+	connector    *edgeConnector
 	Planner      runtime.RuntimePlanner
 	Executor     runtime.RuntimeExecutor
 	Journal      *journal.Journal

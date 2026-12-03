@@ -51,10 +51,44 @@ func PostgresRoleSQL(t testing.TB, dbDir, database string, newInstall bool) stri
 		if err != nil {
 			t.Fatal(err)
 		}
-		sql.Write(raw)
+		source := string(raw)
+		if path == "database-access.sql" {
+			source = postgresAccessSQL(t, source, database)
+		}
+		sql.WriteString(source)
 		sql.WriteByte('\n')
 	}
 	return strings.ReplaceAll(sql.String(), `:"DBNAME"`, pgx.Identifier{database}.Sanitize())
+}
+
+// postgresAccessSQL translates the blueprint's psql conditional for the pgx fixtures.
+func postgresAccessSQL(t testing.TB, source, database string) string {
+	t.Helper()
+	guard, rest, found := strings.Cut(source, "\n\\gset\n\\if :codename_can_prepare\n")
+	if !found {
+		if strings.Contains(source, "\n\\") {
+			t.Fatal("unexpected database-access psql directives")
+		}
+		return source
+	}
+	body, denied, found := strings.Cut(rest, "\n\\else\n")
+	denied, tail, ended := strings.Cut(denied, "\n\\endif")
+	if !found || !ended || strings.TrimSpace(tail) != "" {
+		t.Fatal("unexpected database-access conditional")
+	}
+	guard = strings.ReplaceAll(guard, `:'DBNAME'`, "'"+strings.ReplaceAll(database, "'", "''")+"'")
+	guard = strings.Replace(guard, " AS codename_can_prepare", " INTO can_prepare", 1)
+	body = strings.TrimSuffix(strings.TrimPrefix(body, "BEGIN;\n"), "\nCOMMIT;")
+	failure, end, found := strings.Cut(denied, "BEGIN\n")
+	if !found || strings.TrimSpace(failure) != "DO $access$" {
+		t.Fatal("unexpected database-access refusal")
+	}
+	end, _, found = strings.Cut(end, "\nEND")
+	if !found {
+		t.Fatal("missing database-access refusal")
+	}
+	return "DO $fixture$ DECLARE can_prepare boolean; BEGIN\n" + guard +
+		";\nIF can_prepare IS DISTINCT FROM true THEN\n" + end + "\nEND IF; END $fixture$;\n" + body
 }
 
 // PostgresMigrationUp locates one migration by its stable name across branch renumbering.

@@ -18,6 +18,11 @@ if [[ $(go env GOVERSION) != "$compiler" ]]; then
 fi
 
 target="$PWD/bin/tools/$compiler/$(go env GOHOSTOS)-$(go env GOHOSTARCH)/$name/$version"
+if [[ $name == gosec ]]; then
+    loader_patch="$PWD/tools/quality/gosec-package-loading.patch"
+    read -r loader_hash _ < <(sha256sum "$loader_patch")
+    target="$target/$loader_hash"
+fi
 mkdir -p "$target"
 exec 9>"$target/install.lock"
 flock 9
@@ -25,7 +30,19 @@ flock 9
 if [[ ! -x "$target/$name" ]]; then
     staging=$(mktemp -d "$target/.install.XXXXXXXX")
     trap 'rm -rf -- "$staging"' EXIT
-    GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH)         GOBIN="$staging" GOFLAGS=-trimpath GOSUMDB=sum.golang.org GONOSUMDB=         go install "$package@$version" >&2
+    if [[ $name == gosec ]]; then
+        module="${package%/cmd/gosec}"
+        source=$(GOSUMDB=sum.golang.org GONOSUMDB= go mod download -json "$module@$version" |
+            python3 -I -c 'import json, sys; print(json.load(sys.stdin)["Dir"])')
+        mkdir -p "$staging/source"
+        cp -R -- "$source/." "$staging/source/"
+        chmod -R u+w "$staging/source"
+        patch --directory "$staging/source" --strip=1 --fuzz=0 --input "$loader_patch" >&2
+        GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) \
+            go -C "$staging/source" build -mod=readonly -trimpath -o "$staging/$name" ./cmd/gosec >&2
+    else
+        GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH)         GOBIN="$staging" GOFLAGS=-trimpath GOSUMDB=sum.golang.org GONOSUMDB=         go install "$package@$version" >&2
+    fi
     mv -- "$staging/$name" "$target/$name"
 fi
 printf '%s\n' "$target/$name"

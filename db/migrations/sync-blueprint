@@ -9,6 +9,23 @@ case "$mode" in
     *) printf '알 수 없는 이관 방식 %s\n' "$mode" >&2; exit 2 ;;
 esac
 
+case "${3:-postgres}" in
+    go-boundaries)
+        verify=tools/quality/testdata/blueprint
+        for fixture in go-boundaries.py go-system-uses.go; do
+            source="$blueprint/verification/$fixture"
+            target="$verify/$fixture"
+            if [[ $mode == sync ]] && ! cmp -s -- "$source" "$target"; then
+                install -D -m 0644 -- "$source" "$target"
+            fi
+            cmp -- "$source" "$target"
+        done
+        exit
+        ;;
+    postgres) ;;
+    *) printf '알 수 없는 청사진 범위 %s\n' "$3" >&2; exit 2 ;;
+esac
+
 verify=test/integration/postgres/testdata
 qa_seed="$blueprint/../../review/qa-scripts/qa4/pg/seed.sql"
 schema="$blueprint/schema"
@@ -29,7 +46,8 @@ fi
 sources+=("$schema/database-access.sql" "$schema/new-install-schemas.sql")
 targets+=(db/database-access.sql db/new-install-schemas.sql)
 sources+=("$schema/0001_init.sql" "$qa_seed")
-targets+=(db/migrations/0001_init.sql "$verify/seed.sql")
+# Keep the current design available for comparison with the append-only migration history.
+targets+=(db/blueprint/0001_init.sql "$verify/seed.sql")
 for fixture in seed2.sql seed3.sql seed4.sql; do
     sources+=("$blueprint/../../review/qa-scripts/qa4-r3/pg/$fixture")
     targets+=("$verify/$fixture")
@@ -53,10 +71,6 @@ done
 
 for i in "${!sources[@]}"; do
     if [[ $mode == sync ]] && ! cmp -s -- "${sources[i]}" "${targets[i]}"; then
-        if [[ ${targets[i]} == db/migrations/0001_init.sql ]]; then
-            printf '기존 이관은 가산 이관으로 갱신하세요. %s\n' "${targets[i]}" >&2
-            exit 1
-        fi
         mkdir -p -- "$(dirname -- "${targets[i]}")"
         cp -- "${sources[i]}" "${targets[i]}"
     fi

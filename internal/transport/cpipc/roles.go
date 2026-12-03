@@ -7,9 +7,11 @@ import (
 )
 
 const (
-	signStep = "/v1/steps/sign"
-	enroll   = "/v1/agents/enroll"
-	rejoin   = "/v1/agents/return"
+	signStep               = "/v1/steps/sign"
+	signConnector          = "/v1/steps/sign-connector"
+	signConnectorReconnect = "/v1/steps/sign-connector-reconnect"
+	enroll                 = "/v1/agents/enroll"
+	rejoin                 = "/v1/agents/return"
 )
 
 type StepSigner interface {
@@ -21,6 +23,11 @@ func StartSigner(ctx context.Context, endpoint Endpoint, sign func(context.Conte
 }
 
 func StartSignerWithLogGrants(ctx context.Context, endpoint Endpoint, sign func(context.Context, ports.ApprovedStepRef) (ports.SignedEnvelope, error), logs LogGrantSigner) (*Server, error) {
+	return StartWorkSigner(ctx, endpoint, sign, logs, ConnectorSigning{})
+}
+
+func StartWorkSigner(ctx context.Context, endpoint Endpoint, sign func(context.Context, ports.ApprovedStepRef) (ports.SignedEnvelope, error),
+	logs LogGrantSigner, connector ConnectorSigning) (*Server, error) {
 	if sign == nil {
 		return nil, ErrConfig
 	}
@@ -31,7 +38,26 @@ func StartSignerWithLogGrants(ctx context.Context, endpoint Endpoint, sign func(
 	if logs != nil {
 		handlers[signLogGrant] = procedure(logs)
 	}
+	if connector.Sign != nil {
+		handlers[signConnector] = procedure(func(ctx context.Context, ref ports.ApprovedStepRef) ([]byte, error) {
+			envelope, err := connector.Sign(ctx, ref)
+			return ports.WirePayload(envelope).Bytes(), err
+		})
+	}
+	if connector.Reconnect != nil {
+		handlers[signConnectorReconnect] = procedure(connector.Reconnect)
+	}
 	return serve(ctx, endpoint, handlers)
+}
+
+type ConnectorReconnect struct {
+	Organization, Group, Tunnel ports.ID
+	Input                       []byte
+}
+
+type ConnectorSigning struct {
+	Sign      func(context.Context, ports.ApprovedStepRef) (ports.SignedEnvelope, error)
+	Reconnect func(context.Context, ConnectorReconnect) ([]byte, error)
 }
 
 type SignerClient struct{ endpoint Endpoint }
@@ -44,7 +70,23 @@ func NewSignerClient(endpoint Endpoint) (*SignerClient, error) {
 }
 
 func (s *SignerClient) SignApprovedStep(ctx context.Context, ref ports.ApprovedStepRef) (ports.SignedEnvelope, error) {
-	body, err := call[ports.ApprovedStepRef, []byte](ctx, s.endpoint, signStep, ref)
+	return s.sign(ctx, signStep, ref)
+}
+
+func (s *SignerClient) SignTunnelConnector(ctx context.Context, ref ports.ApprovedStepRef) (ports.SignedEnvelope, error) {
+	return s.sign(ctx, signConnector, ref)
+}
+
+func (s *SignerClient) SignConnectorReconnect(ctx context.Context, request ConnectorReconnect) (ports.SignedEnvelope, error) {
+	body, err := call[ConnectorReconnect, []byte](ctx, s.endpoint, signConnectorReconnect, request)
+	if err == nil && len(body) == 0 {
+		err = ErrUnavailable
+	}
+	return ports.SignedEnvelope(ports.NewWirePayload(body)), err
+}
+
+func (s *SignerClient) sign(ctx context.Context, path string, ref ports.ApprovedStepRef) (ports.SignedEnvelope, error) {
+	body, err := call[ports.ApprovedStepRef, []byte](ctx, s.endpoint, path, ref)
 	if err == nil && len(body) == 0 {
 		err = ErrUnavailable
 	}

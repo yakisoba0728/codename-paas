@@ -48,6 +48,8 @@ const (
 	fakeCFTokenID           = "00001111222233334444555566667777"
 	fakeCFZoneID            = "11111111111111111111111111111111"
 	fakeJoinKey             = "tskey-auth-synthetic-not-for-use"
+	fakeTailnetAccessToken  = "synthetic-access"
+	fakeTailnetClientSecret = "recorded-secret"
 )
 
 type edgeProviderFixture struct {
@@ -84,7 +86,7 @@ func TestPostgresEdgeProviderWork(t *testing.T) {
 	f.river = setUpEdgeRiver(t, f, roles["migrator"])
 	t.Run("Route", f.checkRoutePlans)
 	t.Run("Account", f.checkProviderAccountWork)
-	t.Run("Tunnel", f.checkTunnelWork)
+	t.Run("Tunnel", func(t *testing.T) { f.checkTunnelWork(t, roles["signer"]) })
 	t.Run("Tailnet", f.checkTailnetWork)
 	t.Run("SpecInventory", f.checkSpecInventoryChange)
 	t.Run("SpecRoutes", f.checkSpecRouteChanges)
@@ -202,7 +204,7 @@ func newEdgeProviderFixture(t *testing.T, ctx context.Context, admin *pgx.Conn, 
 	f.actor, err = model.NewTenantScope(subject, work.ScopeOrganization, model.ScopeRef{InstallationID: f.install, OrganizationID: f.org})
 	require(t, err)
 	f.cloudAccount = f.seedProvider(t, "cloudflare", fakeCFAccount, "recorded-cloudflare-token")
-	f.tailAccount = f.seedProvider(t, "tailscale", "recorded.example.test", `{"clientId":"recorded-client","clientSecret":"recorded-secret"}`)
+	f.tailAccount = f.seedProvider(t, "tailscale", "recorded.example.test", `{"clientId":"recorded-client","clientSecret":"`+fakeTailnetClientSecret+`"}`)
 	f.exec(t, "INSERT INTO codename.provider_tailnet_tags(org_id,account_id,tag) VALUES($1,$2,'tag:codename-server')", f.org.String(), f.tailAccount.String())
 	f.node, f.group, f.target = newFixtureID(t), newFixtureID(t), newFixtureID(t)
 	f.exec(t, "INSERT INTO codename.servers(org_id,id,name,roles,network_provider,private_address) VALUES($1,$2,'test-docker-edge','{edge,workload}','byo','10.0.0.42')",
@@ -529,7 +531,12 @@ func (f *edgeProviderFixture) verifyNewAccount(t *testing.T, check accountVerifi
 	}
 }
 
-func (f *edgeProviderFixture) checkTunnelWork(t *testing.T) {
+func (f *edgeProviderFixture) checkTunnelWork(t *testing.T, signerDSN string) {
+	signing := f.connectorSigning(t, signerDSN)
+	f.recording.onConnector = func(step ports.ApprovedStepRef) {
+		signing.signApproved(t, step)
+		f.recording.onConnector = nil
+	}
 	intake := postgres.ProviderIntake{Store: f.apiStore, Installation: f.install, ActiveKey: f.storage.CheckIssuedKey}
 	worker := bootstrap.TunnelWorker{Store: f.worker, Installation: f.install, Holder: newFixtureID(t), TunnelWorkerDependencies: bootstrap.TunnelWorkerDependencies{
 		Keys: f.storage, Egress: f.recording, Materials: intake, Finalizer: intake, Connectors: f.recording,
@@ -547,6 +554,7 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T) {
 	if tunnel.Status.Phase != "Connected" || f.recording.cfCreate != 1 {
 		t.Fatalf("approved tunnel did not connect exactly once (tunnel %s, operation %s, calls %v)", tunnel.Status.Phase, f.operationState(t, model.OperationID(op.Metadata.Uid)), f.recording.calls)
 	}
+	signing.signReconnect(t)
 	rotate := f.plan(t, resource+"/rotate/plan", map[string]any{"baseGeneration": 1, "compromised": true}, 201)
 	rotated := f.apply(t, rotate, 202)
 	n = f.notice(t, model.OperationID(rotated.Metadata.Uid))
@@ -603,6 +611,28 @@ func (i *rotationIntake) AcceptIssued(ctx context.Context, step ports.ApprovedSt
 	return ref, err
 }
 
+func (f *edgeProviderFixture) tailnetWorkMaterial(t *testing.T, operation model.OperationID, node work.ID) []byte {
+	t.Helper()
+	var material []byte
+	err := f.admin.QueryRow(f.ctx, `SELECT material FROM codename.provider_tailnet_work
+WHERE org_id=$1 AND operation_id=$2`, f.org.String(), work.ID(operation).String()).Scan(&material)
+	require(t, err)
+	for _, secret := range []string{fakeJoinKey, fakeTailnetAccessToken, fakeTailnetClientSecret} {
+		if bytes.Contains(material, []byte(secret)) {
+			t.Fatal("tailnet 작업 재료에 비밀 원문이 저장됨")
+		}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(material))
+	decoder.DisallowUnknownFields()
+	var binding postgres.ProviderMaterialBinding
+	require(t, decoder.Decode(&binding))
+	if binding.Target != node || binding.Account != f.tailAccount || binding.Version.Purpose != "tailnet-join" ||
+		binding.Version.SecretID == (work.ID{}) || binding.Version.VersionID == (work.ID{}) {
+		t.Fatal("tailnet 작업 재료에 승인된 시크릿 참조가 없음")
+	}
+	return material
+}
+
 func (f *edgeProviderFixture) checkTailnetWork(t *testing.T) {
 	plan := f.plan(t, f.orgPath()+"/servers/plan", server.ServerPlan{Name: "joined-node",
 		ProviderAccountRef: new(server.UID(f.tailAccount)), Spec: server.ServerSpec{
@@ -614,6 +644,7 @@ func (f *edgeProviderFixture) checkTailnetWork(t *testing.T) {
 		t.Fatalf("Tailscale registration did not queue credential issuance: %s", operation.Status.Phase)
 	}
 	op := model.OperationID(operation.Metadata.Uid)
+	material := f.tailnetWorkMaterial(t, op, node)
 	step := max(f.step+1, time.Now().Unix()/30)
 	testTime := &testClock{now: time.Unix(step*30, 0)}
 	auth, err := identity.New(f.identity, testTime, id.Random{}, f.install, f.key)
@@ -637,6 +668,9 @@ func (f *edgeProviderFixture) checkTailnetWork(t *testing.T) {
 		f.org.String(), work.ID(op).String())
 	require(t, worker.Handle(f.ctx, n))
 	require(t, worker.Handle(f.ctx, n))
+	if issued := f.tailnetWorkMaterial(t, op, node); !bytes.Equal(material, issued) {
+		t.Fatal("가입 키 발급 후 작업 재료 참조가 변경됨")
+	}
 	if f.recording.tailscaleCreate != 2 {
 		t.Fatalf("worker did not issue one replacement after expiry (operation %s, calls %v)", f.operationState(t, op), f.recording.calls)
 	}
@@ -796,6 +830,7 @@ func (f *edgeProviderFixture) operationState(t *testing.T, operation model.Opera
 }
 
 type edgeProviderRecording struct {
+	onConnector                                   func(ports.ApprovedStepRef)
 	calls                                         []string
 	fixture                                       *edgeProviderFixture
 	remote, connectorID                           string
@@ -906,7 +941,7 @@ func edgeReply(value any) (ports.BoundedResponse, error) {
 
 func (r *edgeProviderRecording) tailscale(method, path string, body []byte) (ports.BoundedResponse, error) {
 	if path == "/api/v2/oauth/token" {
-		return edgeReply(map[string]string{"access_token": "synthetic-access", "scope": "auth_keys", "token_type": "Bearer"})
+		return edgeReply(map[string]string{"access_token": fakeTailnetAccessToken, "scope": "auth_keys", "token_type": "Bearer"})
 	}
 	if method == "GET" && path == "/api/v2/tailnet/recorded.example.test/keys" {
 		return edgeReply(map[string]any{"keys": []any{}})
@@ -956,6 +991,9 @@ func (r *edgeProviderRecording) Ensure(ctx context.Context, step ports.ApprovedS
 	})
 	if err != nil {
 		return bootstrap.TunnelConnectorState{}, err
+	}
+	if r.onConnector != nil {
+		r.onConnector(step)
 	}
 	r.connected = true
 	return bootstrap.TunnelConnectorState{Current: []bootstrap.TunnelConnector{{ID: r.connectorID, Origin: r.origin}}}, nil
