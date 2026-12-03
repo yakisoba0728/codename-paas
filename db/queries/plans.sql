@@ -158,7 +158,7 @@ WHERE p.org_id = $1 AND p.id = $2 AND p.actor_id = $3 AND p.plan_digest = sqlc.a
 SELECT sanitized_diff FROM change_plans WHERE org_id = $1 AND id = $2;
 
 -- name: ReadReleaseApproval :many
--- The admin gate has no approval columns, so it runs once instead of once per approval row.
+-- The admin gate does not depend on the approval and plan rows it authorizes.
 SELECT a.id, a.plan_id, a.plan_digest::bytea, a.phase::text,
     a.decided_by, a.decided_at, a.expires_at, p.created_at, p.project_id, p.environment_id
 FROM approvals a

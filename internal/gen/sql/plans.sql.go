@@ -859,7 +859,7 @@ type ReadReleaseApprovalRow struct {
 	EnvironmentID pgtype.UUID
 }
 
-// The admin gate has no approval columns, so it runs once instead of once per approval row.
+// The admin gate does not depend on the approval and plan rows it authorizes.
 func (q *Queries) ReadReleaseApproval(ctx context.Context, arg ReadReleaseApprovalParams) ([]ReadReleaseApprovalRow, error) {
 	rows, err := q.db.Query(ctx, readReleaseApproval,
 		arg.ActorID,
