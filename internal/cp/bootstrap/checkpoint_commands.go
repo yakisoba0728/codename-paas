@@ -1,0 +1,282 @@
+//go:build linux
+
+package bootstrap
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/user"
+	"strconv"
+	"time"
+
+	"github.com/codename-dev/codename/internal/adapters/backup"
+	"github.com/codename-dev/codename/internal/adapters/postgres"
+	local "github.com/codename-dev/codename/internal/cp/local/recovery"
+	"github.com/codename-dev/codename/internal/domain/recovery"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/egress"
+)
+
+const checkpointUsage = "usage: codename-server checkpoint destination set|verify [flags] | checkpoint export"
+
+type checkpointCommand struct {
+	verb, backupFile, endpoint, bucket, organization string
+}
+
+func runCheckpointCommand(ctx context.Context, args []string, input io.Reader, output io.Writer) int {
+	command, err := parseCheckpointCommand(args)
+	if err != nil || os.Geteuid() != 0 {
+		_, _ = fmt.Fprintln(output, checkpointUsage)
+		return 2
+	}
+	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
+	if err != nil {
+		return reportCheckpointError(output, errAPIConfiguration)
+	}
+	store, err := openCheckpointDB(ctx, os.Getenv("CODENAME_RECOVERY_DATABASE_DSN_FILE"), postgres.Recovery)
+	if err != nil {
+		return reportCheckpointError(output, err)
+	}
+	defer store.Close()
+	if command.verb == "export" {
+		if err := exportCheckpoints(ctx, store, installation, output); err != nil {
+			return reportCheckpointError(output, err)
+		}
+		return 0
+	}
+	uid, err := checkpointWorkerUID()
+	if err != nil {
+		return reportCheckpointError(output, err)
+	}
+	run := checkpointLocal{
+		Store: store, Installation: installation, Path: local.CheckpointCredentialPath, WorkerUID: uid, Egress: egress.New(),
+	}
+	if command.verb == "set" {
+		err = run.set(ctx, command, input)
+	} else {
+		err = run.verify(ctx, command, output)
+	}
+	if err != nil {
+		return reportCheckpointError(output, err)
+	}
+	return 0
+}
+
+func parseCheckpointCommand(args []string) (checkpointCommand, error) {
+	if len(args) == 1 && args[0] == "export" {
+		return checkpointCommand{verb: "export"}, nil
+	}
+	if len(args) < 2 || args[0] != "destination" || (args[1] != "set" && args[1] != "verify") {
+		return checkpointCommand{}, errUsage
+	}
+	command := checkpointCommand{verb: args[1]}
+	flags := flag.NewFlagSet("checkpoint destination", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.StringVar(&command.backupFile, "backup-credential-file", "", "path to the CP backup credential JSON")
+	if command.verb == "set" {
+		flags.StringVar(&command.endpoint, "endpoint", "", "checkpoint object storage origin")
+		flags.StringVar(&command.bucket, "bucket", "", "checkpoint bucket")
+		flags.StringVar(&command.organization, "organization", "", "installation owner organization")
+	}
+	if err := flags.Parse(args[2:]); err != nil || flags.NArg() != 0 || command.backupFile == "" {
+		return checkpointCommand{}, errUsage
+	}
+	return command, nil
+}
+
+func checkpointWorkerUID() (int, error) {
+	account, err := user.Lookup("codename-worker")
+	if err != nil {
+		return 0, local.ErrCheckpointCredential
+	}
+	uid, err := strconv.Atoi(account.Uid)
+	if err != nil || uid <= 0 {
+		return 0, local.ErrCheckpointCredential
+	}
+	return uid, nil
+}
+
+func reportCheckpointError(output io.Writer, err error) int {
+	_, _ = fmt.Fprintln(output, err)
+	return 1
+}
+
+type checkpointLocalStore interface {
+	ReadCheckpointLocation(context.Context, work.ID) (recovery.CheckpointLocation, error)
+	ReadCheckpointHead(context.Context, work.ID) (recovery.Head, error)
+	SaveCheckpointLocation(context.Context, work.ID, recovery.CheckpointLocation, string) error
+}
+
+type checkpointLocal struct {
+	Store        checkpointLocalStore
+	Installation work.ID
+	Path         string
+	WorkerUID    int
+	Egress       ports.Egress
+}
+
+func (r checkpointLocal) set(ctx context.Context, command checkpointCommand, input io.Reader) error {
+	unlock, err := local.LockCheckpointCredential(r.Path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	credential, err := r.readCandidate(command, input)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(credential)
+	if err != nil {
+		return local.ErrCheckpointCredential
+	}
+	defer clear(raw)
+	previous, _ := local.ReadCheckpointCredential(r.Path, r.WorkerUID)
+	defer clear(previous)
+	if err := local.ReplaceCheckpointCredential(r.Path, r.WorkerUID, raw, func() error {
+		store, closeKeys, err := openCheckpointRemote(r.Egress, credential)
+		if err != nil {
+			return err
+		}
+		defer closeKeys()
+		if err := r.ensureCheckpointSeparate(store, command.backupFile); err != nil {
+			return err
+		}
+		return store.Verify(ctx)
+	}); err != nil {
+		return err
+	}
+	location := recovery.CheckpointLocation{
+		Organization: credential.Organization, Endpoint: credential.Endpoint, Bucket: credential.Bucket, VerifiedAt: time.Now().UTC(),
+	}
+	fingerprint := sha256.Sum256(raw)
+	if err := r.Store.SaveCheckpointLocation(ctx, r.Installation, location, hex.EncodeToString(fingerprint[:8])); err != nil {
+		return errors.Join(err, r.restoreCredential(previous))
+	}
+	return nil
+}
+
+func (r checkpointLocal) restoreCredential(previous []byte) error {
+	if len(previous) == 0 {
+		return os.Remove(r.Path)
+	}
+	return local.ReplaceCheckpointCredential(r.Path, r.WorkerUID, previous, func() error { return nil })
+}
+
+func (r checkpointLocal) readCandidate(command checkpointCommand, input io.Reader) (checkpointCredentialFile, error) {
+	org, err := work.ParseID(command.organization)
+	if err != nil {
+		return checkpointCredentialFile{}, local.ErrCheckpointCredential
+	}
+	credential := checkpointCredentialFile{
+		Installation: r.Installation, Organization: org, Endpoint: command.endpoint, Bucket: command.bucket,
+	}
+	raw, err := io.ReadAll(io.LimitReader(input, local.MaxCheckpointCredential+1))
+	defer clear(raw)
+	if err != nil || len(raw) > local.MaxCheckpointCredential || json.Unmarshal(raw, &credential.checkpointCredentials) != nil {
+		return checkpointCredentialFile{}, local.ErrCheckpointCredential
+	}
+	return credential, nil
+}
+
+func (r checkpointLocal) ensureCheckpointSeparate(checkpoint *backup.S3, backupFile string) error {
+	raw, err := readAPISecret(backupFile, local.MaxCheckpointCredential)
+	if err != nil {
+		return local.ErrCheckpointCredential
+	}
+	defer clear(raw)
+	var credential checkpointCredentialFile
+	if json.Unmarshal(raw, &credential) != nil {
+		return local.ErrCheckpointCredential
+	}
+	credential.Installation = r.Installation
+	backupStore, release, err := openCheckpointRemote(r.Egress, credential)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if !checkpoint.SeparateFrom(backupStore) {
+		return errcode.RECOVERY002
+	}
+	return nil
+}
+
+func (r checkpointLocal) verify(ctx context.Context, command checkpointCommand, output io.Writer) error {
+	location, err := r.Store.ReadCheckpointLocation(ctx, r.Installation)
+	if err != nil || location.VerifiedAt.IsZero() {
+		return errors.Join(local.ErrCheckpointCredential, err)
+	}
+	remote, release, err := checkpointRemoteFromFile(r.Path, r.WorkerUID, r.Installation, r.Egress, location)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := r.ensureCheckpointSeparate(remote, command.backupFile); err != nil {
+		return err
+	}
+	allowed, err := remote.VerifyCheckpointAccess(ctx)
+	if err != nil {
+		return err
+	}
+	if allowed {
+		_, _ = fmt.Fprintln(output, "warning: checkpoint credentials can delete objects")
+	}
+	return r.verifyEnd(ctx, remote, output)
+}
+
+func (r checkpointLocal) verifyEnd(ctx context.Context, remote *backup.S3, output io.Writer) error {
+	head, err := r.Store.ReadCheckpointHead(ctx, r.Installation)
+	if err != nil {
+		return err
+	}
+	end, err := remote.CheckpointEnd(ctx)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(output, "checkpoint database=%d remote=%d\n", head.Sequence, end)
+	if head.Sequence != end {
+		return recovery.ErrCheckpoint
+	}
+	if end == 0 {
+		return nil
+	}
+	raw, err := remote.GetCheckpoint(ctx, end)
+	var entry recovery.Checkpoint
+	if err != nil || json.Unmarshal(raw, &entry) != nil || entry.Installation != r.Installation || entry.Head != head {
+		return recovery.ErrCheckpoint
+	}
+	return nil
+}
+
+type checkpointExportSource interface {
+	ReadCheckpointBatch(context.Context, work.ID, uint64) (recovery.CheckpointBatch, error)
+}
+
+func exportCheckpoints(ctx context.Context, store checkpointExportSource, installation work.ID, output io.Writer) error {
+	encoder := json.NewEncoder(output)
+	var base recovery.Head
+	for {
+		batch, err := store.ReadCheckpointBatch(ctx, installation, base.Sequence)
+		if err != nil || len(batch.Entries) == 0 {
+			return err
+		}
+		head := batch.Entries[len(batch.Entries)-1].Head
+		if err := recovery.VerifyChain(installation, base, head, batch.Entries, batch.Key); err != nil {
+			return err
+		}
+		for _, entry := range batch.Entries {
+			if err := encoder.Encode(entry); err != nil {
+				return err
+			}
+		}
+		base = head
+	}
+}

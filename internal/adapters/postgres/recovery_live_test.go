@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/recovery"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/jackc/pgx/v5"
 )
@@ -122,6 +123,7 @@ func TestRecoveryStateSurvivesReconnect(t *testing.T) {
 	if subject != string(denial.Subject) {
 		t.Fatal("the restored journal lost the denial reapplied after backup")
 	}
+	checkCheckpointRoleAccess(t, ctx, admin, store, installation, denial.Head)
 	store.store.Close()
 	_, conn := openFixture(t, Recovery)
 	store, err = NewRecoveryStore(conn, func(pgx.Tx) recovery.Effects { return recoveryFixtureEffects{} })
@@ -152,6 +154,58 @@ func TestRecoveryStateSurvivesReconnect(t *testing.T) {
 		t.Fatal("recovery lock survived the committed unlock")
 	}
 	t.Log("restore lock, checkpoint state and unlock persisted across a new recovery login")
+}
+
+func checkCheckpointRoleAccess(t *testing.T, ctx context.Context, admin *pgx.Conn, store *RecoveryStore, installation work.ID, expected recovery.Head) {
+	t.Helper()
+	_, api := openFixture(t, API)
+	_, worker := openFixture(t, Worker)
+	_, signer := openFixture(t, Signer)
+	identityKey := secretvalue.New(make([]byte, 32))
+	defer identityKey.Destroy()
+	identityStore, err := NewIdentityStore(api, installation, identityKey)
+	requireOK(t, err)
+	access, err := identityStore.Access(ctx)
+	requireOK(t, err)
+	if access.DREvidenceConfigured {
+		t.Fatal("API reported checkpoint evidence before the destination was verified")
+	}
+	location := recovery.CheckpointLocation{Organization: scopeA.Ref().OrganizationID, Endpoint: "https://checkpoint.example.test",
+		Bucket: "checkpoint", VerifiedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	wantError(t, worker.SaveCheckpointLocation(ctx, installation, location, "aabbccddeeff0011"), recovery.ErrCheckpoint)
+	requireOK(t, store.store.SaveCheckpointLocation(ctx, installation, location, "aabbccddeeff0011"))
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, err := admin.Exec(cleanup, "DELETE FROM codename.recovery_checkpoint_destinations WHERE installation_id=$1", postgresID(installation))
+		requireOK(t, err)
+		_, err = admin.Exec(cleanup, "DELETE FROM codename.installation_audit WHERE action LIKE 'checkpoint-%' AND installation_id=$1", postgresID(installation))
+		requireOK(t, err)
+	})
+	access, err = identityStore.Access(ctx)
+	requireOK(t, err)
+	if !access.DREvidenceConfigured {
+		t.Fatal("API did not report the verified checkpoint destination")
+	}
+	got, err := worker.ReadCheckpointLocation(ctx, installation)
+	requireOK(t, err)
+	if got != location {
+		t.Fatal("worker did not read the verified destination")
+	}
+	_, err = signer.ReadCheckpointLocation(ctx, installation)
+	wantError(t, err, recovery.ErrCheckpoint)
+	head, err := worker.ReadCheckpointHead(ctx, installation)
+	requireOK(t, err)
+	if head != expected {
+		t.Fatal("worker did not see the replayed checkpoint head")
+	}
+	batch, err := worker.ReadCheckpointBatch(ctx, installation, 1)
+	requireOK(t, err)
+	if len(batch.Entries) != 1 || batch.Entries[0].Head != expected || len(batch.Key) != ed25519.PublicKeySize {
+		t.Fatal("worker did not see the complete replayed suffix")
+	}
+	requireOK(t, worker.AuditCheckpointReplication(ctx, installation, "checkpoint-replication-delayed", expected.Sequence))
+	wantError(t, signer.AuditCheckpointReplication(ctx, installation, "checkpoint-replication-delayed", expected.Sequence), recovery.ErrCheckpoint)
 }
 
 func TestRecoveryHistoryHoldPersistsAndAudits(t *testing.T) {

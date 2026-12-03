@@ -24,6 +24,7 @@ var (
 	ErrStorage        = errors.New("backup storage request failed")
 	ErrObjectMissing  = errors.New("backup object is missing")
 	ErrObjectConflict = errors.New("another immutable object occupies the key")
+	errDeleteDenied   = errors.New("backup object deletion denied")
 	bucketName        = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
 	keyPart           = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 )
@@ -110,15 +111,20 @@ func (s *S3) GetCheckpoint(ctx context.Context, sequence uint64) ([]byte, error)
 
 // Verify checks the configured role's write and read access inside its approved prefix.
 func (s *S3) Verify(ctx context.Context) error {
+	_, err := s.verifyProbe(ctx)
+	return err
+}
+
+func (s *S3) verifyProbe(ctx context.Context) (string, error) {
 	key, challenge := "probes/"+rand.Text(), []byte(rand.Text())
 	if err := s.Put(ctx, key, challenge); err != nil {
-		return err
+		return "", err
 	}
 	stored, err := s.Get(ctx, key)
 	if err != nil || !bytes.Equal(challenge, stored) {
-		return ErrStorage
+		return "", ErrStorage
 	}
-	return nil
+	return key, nil
 }
 
 func (s *S3) request(ctx context.Context, method, key string, body []byte) ([]byte, error) {
@@ -151,6 +157,10 @@ func (s *S3) request(ctx context.Context, method, key string, body []byte) ([]by
 		return nil, nil
 	case method == "GET" && response.Status == 404:
 		return nil, ErrObjectMissing
+	case method == "DELETE" && response.Status == 204:
+		return nil, nil
+	case method == "DELETE" && response.Status == 403:
+		return nil, errDeleteDenied
 	default:
 		return nil, ErrStorage
 	}
@@ -168,19 +178,28 @@ func (s *S3) presign(ctx context.Context, method, key string) (*v4.PresignedHTTP
 				return err
 			}
 		}
+		credentials := aws.Credentials{AccessKeyID: s.config.AccessKeyID, SecretAccessKey: string(secret), SessionToken: token}
+		if method == "LIST" {
+			var err error
+			result, err = s.presignCheckpointList(ctx, credentials, key)
+			return err
+		}
 		client := s3.New(s3.Options{
 			Region: s.config.Region, BaseEndpoint: aws.String(s.config.Endpoint), UsePathStyle: true,
 			Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
-				return aws.Credentials{AccessKeyID: s.config.AccessKeyID, SecretAccessKey: string(secret), SessionToken: token}, nil
+				return credentials, nil
 			}),
 			RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		})
 		presigner := s3.NewPresignClient(client, func(options *s3.PresignOptions) { options.Expires = time.Minute })
 		bucket, object := aws.String(s.config.Bucket), aws.String(key)
 		var err error
-		if method == "PUT" {
+		switch method {
+		case "PUT":
 			result, err = presigner.PresignPutObject(ctx, &s3.PutObjectInput{Bucket: bucket, Key: object, IfNoneMatch: aws.String("*")})
-		} else {
+		case "DELETE":
+			result, err = presigner.PresignDeleteObject(ctx, &s3.DeleteObjectInput{Bucket: bucket, Key: object})
+		default:
 			result, err = presigner.PresignGetObject(ctx, &s3.GetObjectInput{Bucket: bucket, Key: object})
 		}
 		return err

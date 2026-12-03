@@ -1,0 +1,63 @@
+//go:build linux
+
+package recovery
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestCheckpointCredentialRotationAndPermission(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "checkpoint-credential")
+	uid := os.Geteuid()
+	if uid == 0 {
+		t.Skip("requires a non-root worker fixture UID")
+	}
+	set := func(value string, verify func() error) error {
+		return ReplaceCheckpointCredential(path, uid, []byte(value), verify)
+	}
+	expect := func(value string) {
+		t.Helper()
+		got, err := ReadCheckpointCredential(path, uid)
+		if err != nil || string(got) != value {
+			t.Fatal("worker read an unexpected checkpoint credential")
+		}
+	}
+	ok := func() error { return nil }
+	if _, err := ReadCheckpointCredential(path, uid); !errors.Is(err, ErrCheckpointCredential) {
+		t.Fatal("a new host accepted a missing credential")
+	}
+	if err := set("original", ok); err != nil {
+		t.Fatal(err)
+	}
+	rejected := errors.New("replacement failed verification")
+	if err := set("rejected", func() error { expect("original"); return rejected }); !errors.Is(err, rejected) {
+		t.Fatalf("invalid replacement was not refused: %v", err)
+	}
+	expect("original")
+	if err := set("replacement", ok); err != nil {
+		t.Fatal(err)
+	}
+	expect("replacement")
+	if _, err := ReadCheckpointCredential(path, uid+1); !errors.Is(err, ErrCheckpointCredential) {
+		t.Fatal("a different role read the worker credential")
+	}
+	if err := os.Chmod(path, 0o440); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadCheckpointCredential(path, uid); !errors.Is(err, ErrCheckpointCredential) {
+		t.Fatal("credential with group read permission was accepted")
+	}
+	if err := os.Chmod(path, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(filepath.Dir(path), "other")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadCheckpointCredential(link, uid); !errors.Is(err, ErrCheckpointCredential) {
+		t.Fatal("worker followed a credential symlink")
+	}
+}
