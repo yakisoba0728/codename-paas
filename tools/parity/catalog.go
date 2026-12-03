@@ -126,6 +126,7 @@ func (op Operation) validate() error {
 }
 
 func (c CLI) validate() error {
+	c = normalizeCLI(c)
 	if strings.TrimSpace(c.Command) == "" {
 		if strings.TrimSpace(c.ExcludedReason) == "" || len(c.Aliases) != 0 || c.Transport != "" {
 			return errors.New("CLI command or exclusive exclusion reason required")

@@ -98,6 +98,8 @@ func TestLanguageSelection(t *testing.T) {
 		{"flag", map[string]string{"CODENAME_LANG": "en", "LANG": "en_US"}, []string{"--lang=ko"}, "ko"},
 		{"flag with value", map[string]string{"CODENAME_LANG": "ko", "LANG": "ko_KR"}, []string{"--lang", "en"}, "en"},
 		{"default", nil, nil, "en"},
+		{"environment locale", map[string]string{"CODENAME_LANG": "ko_KR.UTF-8"}, nil, "ko"},
+		{"uppercase environment", map[string]string{"CODENAME_LANG": "KO"}, nil, "ko"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			options := cli.Options{Getenv: func(key string) string { return tc.env[key] }}
@@ -281,8 +283,14 @@ func TestIntegratedRESTCommandMappings(t *testing.T) {
 			t.Errorf("provider webhook is not excluded: %+v", catalog[id])
 		}
 	}
+	assertHiddenManagementCommands(t, catalog, exposed.Management)
+}
+
+func assertHiddenManagementCommands(t *testing.T, catalog map[string]cli.Operation, exposed []string) {
+	t.Helper()
+	root := cli.New(t.Context(), cli.Options{})
 	for id, op := range catalog {
-		if slices.Contains(exposed.Management, id) || op.Transport != "" || op.Command == "" || strings.Contains(op.Command, " --") {
+		if slices.Contains(exposed, id) || op.Transport != "" || op.Command == "" || strings.Contains(op.Command, " --") {
 			continue
 		}
 		cmd, _, err := root.Find(strings.Fields(op.Command))

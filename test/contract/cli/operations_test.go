@@ -279,3 +279,23 @@ func TestAIPlanDoesNotApplyEvenWithYes(t *testing.T) {
 		t.Fatalf("missing plan-only result: %+v", got)
 	}
 }
+
+func TestReviewShowsScopeAndSanitizesTerminalOutput(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != planPath {
+			t.Errorf("unexpected write or route: %s", r.URL.Path)
+		}
+		respond(w, 200, `{"metadata":{"uid":"`+appID+`","org":"`+orgID+`","project":"`+projectID+`","environment":"`+envID+`"},"spec":{"subjectRef":{"kind":"Application","uid":"`+appID+`"}},"status":{"risk":"change","irreversible":true,"digest":"`+digest+`","diff":[{"change":"modify","path":"/spec/\u001b[2Ksafe"}]}}`)
+	}, map[string]string{"CODENAME_ORG": orgID})
+	got := invoke(t, options, "plan", "apply", appID, "--yes", "--no-wait", "--if-match", `"`+digest+`"`)
+	requireStatus(t, got, 2)
+	for _, part := range []string{orgID, projectID, envID, options.Getenv("CODENAME_SERVER"), "Application"} {
+		if !strings.Contains(got.errout, part) {
+			t.Errorf("review omitted %s", part)
+		}
+	}
+	if strings.ContainsRune(got.errout, '\x1b') {
+		t.Fatal("review emitted an escape character")
+	}
+}
