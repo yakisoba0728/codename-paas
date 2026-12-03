@@ -229,6 +229,8 @@ func TestSecurity_RequestBounds(t *testing.T) {
 		{Method: http.MethodGet, Header: http.Header{"hOsT": {"override.example"}}},
 		{Method: http.MethodGet, Header: http.Header{"X-Test": {"a\r\nAuthorization: b"}}},
 		{Method: http.MethodGet, Header: http.Header{"X-Test": {strings.Repeat("x", maxHeaders+1)}}},
+		{Method: http.MethodGet, Limit: -1},
+		{Method: http.MethodGet, Limit: maxDownload + 1},
 	} {
 		request.URL = "https://example.com/"
 		_, err := New().Do(t.Context(), destination, request)

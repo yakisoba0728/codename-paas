@@ -21,5 +21,6 @@
   {"ir": 5, "ids": ["E2E-13", "E2E-19", "CH-26", "IR5-E-01"], "path": "test/integration/backup", "labs": ["postgres"]},
   {"ir": 6, "ids": ["E2E-01", "E2E-25", "QR-15"], "path": "test/contract/cli", "labs": []},
   {"ir": 6, "ids": ["E2E-25", "IR6-B-01"], "path": "test/contract/mcp", "labs": []},
+  {"ir": 6, "ids": ["E2E-18", "QR-08"], "path": "internal/cp/local/upgrade", "labs": [], "required": ["TestE2E18FrozenReleaseJourney", "TestUPF11SigkillRecovery"]},
   {"ir": 6, "ids": ["QR-02", "QR-04", "QR-05", "QR-06", "QR-07", "QR-08", "QR-10", "QR-12", "QR-14", "E2E-24", "E2E-25"], "path": "test/e2e", "labs": ["postgres", "dind", "k3s"], "runner": "e2e"}
 ]

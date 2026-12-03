@@ -12564,9 +12564,11 @@ components:
         availableVersion:
           type: string
           maxLength: 100
+          readOnly: true
         minSafeVersion:
           type: string
           maxLength: 100
+          readOnly: true
         tailnetJoinAvailable:
           type: boolean
           readOnly: true

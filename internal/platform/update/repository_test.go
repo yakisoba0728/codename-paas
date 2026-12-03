@@ -155,7 +155,7 @@ func (f fixture) publish(t *testing.T, version int64, targets []byte) {
 func (f fixture) repository(t *testing.T, verifier SignatureVerifier) Repository {
 	t.Helper()
 	root := f.rootDoc(t, 1, f.root, f.target, f.root[:2]...)
-	dir := t.TempDir()
+	dir := privateDir(t)
 	state := filepath.Join(dir, "state")
 	unlock, err := Lock(state)
 	if err != nil {
@@ -238,11 +238,12 @@ func TestUPF09PinsAndSignatures(t *testing.T) {
 	if _, err := view.Download(t.Context(), f.release.Version, &pin); !errors.Is(err, keylessDenied) {
 		t.Fatalf("valid pins must reach keyless verification: %v", err)
 	}
+	binary := pin.BinarySHA256
 	pin.BinarySHA256 = digestFor([]byte("spoofed"))["sha256"]
 	if _, err := view.Download(t.Context(), f.release.Version, &pin); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("incorrect binary pin: %v", err)
 	}
-	pin.BinarySHA256, pin.TargetsSHA256 = pin.TargetsSHA256, pin.BinarySHA256
+	pin.BinarySHA256, pin.TargetsSHA256 = binary, pin.BinarySHA256
 	if _, err := view.Download(t.Context(), f.release.Version, &pin); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("incorrect metadata pin: %v", err)
 	}

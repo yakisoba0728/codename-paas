@@ -9,13 +9,13 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
-	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/outbound"
 )
 
 // DNSResolver uses an installation-approved resolver or authoritative server.
 // The query name can never select the socket destination.
 func DNSResolver(server netip.Addr) (*net.Resolver, error) {
-	if !ports.PublicEgressIP(server) || server.Is4In6() || server.Zone() != "" {
+	if !outbound.PublicEgressIP(server) || server.Is4In6() || server.Zone() != "" {
 		return nil, errcode.REQ006
 	}
 	address := netip.AddrPortFrom(server, 53).String()

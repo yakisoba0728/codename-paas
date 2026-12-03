@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -243,6 +244,9 @@ func userFromRow(row sqlgen.LockIdentityUserRow) identity.User {
 }
 
 func (r *identityRows) CreateOwner(ctx context.Context, user identity.User, codes []work.Digest) error {
+	if err := requireUpgradeWrites(ctx, r.q, r.owner.installation); err != nil {
+		return err
+	}
 	organization, err := (id.Random{}).New()
 	if err != nil {
 		return err
@@ -281,6 +285,15 @@ func (r *identityRows) insertOwner(ctx context.Context, org, subject, installati
 }
 
 func (r *identityRows) UpdateUser(ctx context.Context, user identity.User) error {
+	if err := requireUpgradeWrites(ctx, r.q, r.owner.installation); err != nil {
+		if !errors.Is(err, ErrUpgradeFence) {
+			return err
+		}
+		current, lookup := r.User(ctx, user.ID)
+		if lookup != nil || !narrows(current, user) {
+			return errors.Join(err, lookup)
+		}
+	}
 	return requireWrite(r.q.UpdateIdentityUser(ctx, sqlgen.UpdateIdentityUserParams{
 		ID: postgresID(work.ID(user.ID)), InstallationID: postgresID(r.owner.installation),
 		AccountName: user.Account, PasswordPhc: user.PasswordPHC, MfaCiphertext: user.TOTPCiphertext,
@@ -288,9 +301,20 @@ func (r *identityRows) UpdateUser(ctx context.Context, user identity.User) error
 	}))
 }
 
+// narrows reports whether next only records a used TOTP step, revokes earlier
+// credentials or disables the account, which the upgrade write hold allows.
+func narrows(current, next identity.User) bool {
+	return next.ID == current.ID && next.Account == current.Account && next.PasswordPHC == current.PasswordPHC &&
+		bytes.Equal(next.TOTPCiphertext, current.TOTPCiphertext) && (next.Disabled || !current.Disabled) &&
+		next.CredentialGeneration >= current.CredentialGeneration && next.LastTOTPStep >= current.LastTOTPStep
+}
+
 func (r *identityRows) ReplaceBootstrapToken(ctx context.Context, token identity.BootstrapToken) error {
 	if r.owner.store.role != Recovery {
 		return errcode.AUTH002
+	}
+	if err := requireUpgradeWrites(ctx, r.q, r.owner.installation); err != nil {
+		return err
 	}
 	installation := postgresID(r.owner.installation)
 	if err := r.q.RevokeBootstrapTokens(ctx, installation); err != nil {
@@ -302,6 +326,9 @@ func (r *identityRows) ReplaceBootstrapToken(ctx context.Context, token identity
 }
 
 func (r *identityRows) ConsumeBootstrapToken(ctx context.Context, mac work.Digest, now time.Time) (bool, error) {
+	if err := requireUpgradeWrites(ctx, r.q, r.owner.installation); err != nil {
+		return false, err
+	}
 	count, err := r.q.ConsumeBootstrapToken(ctx, sqlgen.ConsumeBootstrapTokenParams{
 		InstallationID: postgresID(r.owner.installation), TokenMac: mac[:], At: timestamp(now),
 	})
@@ -399,6 +426,9 @@ func (r *identityRows) DeleteLoginChallenge(ctx context.Context, id model.Challe
 }
 
 func (r *identityRows) ConsumeRecoveryCode(ctx context.Context, subject model.SubjectID, mac work.Digest, now time.Time) (bool, error) {
+	if err := requireUpgradeWrites(ctx, r.q, r.owner.installation); err != nil {
+		return false, err
+	}
 	count, err := r.q.ConsumeRecoveryCode(ctx, sqlgen.ConsumeRecoveryCodeParams{
 		UserID: postgresID(work.ID(subject)), CodeMac: mac[:], ConsumedAt: timestamp(now),
 	})

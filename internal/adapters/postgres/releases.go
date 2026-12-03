@@ -33,7 +33,7 @@ func (store *Store) readReleaseHistory(ctx context.Context, query ports.ReleaseQ
 		BeforeID: postgresID(query.Before), PageLimit: query.Limit,
 	}
 	options := pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}
-	return store.inScopedTx(ctx, query.Scope, options, func(ctx context.Context, txn ports.TenantTx) error {
+	return store.inScopedTx(ctx, query.Scope, options, false, func(ctx context.Context, txn ports.TenantTx) error {
 		queries := txn.(*tenantTx).queries
 		exists, err := queries.ReleaseApplicationExists(ctx, sqlgen.ReleaseApplicationExistsParams{
 			OrgID: params.OrgID, ProjectID: params.ProjectID, EnvironmentID: params.EnvironmentID, ID: params.ApplicationID,

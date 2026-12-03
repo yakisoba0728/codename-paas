@@ -41,6 +41,9 @@ type TxMode uint8
 const (
 	ReadOnly TxMode = iota + 1
 	ReadWrite
+	// Revocation writes only narrow access, so it stays open while a failed
+	// upgrade holds installation writes.
+	Revocation
 )
 
 type DispatchRef struct {

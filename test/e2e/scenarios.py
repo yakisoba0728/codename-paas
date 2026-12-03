@@ -82,7 +82,7 @@ SCENARIOS = {
                        remaining="제거 범위와 재설치 증거"),
     "E2E-17": scenario("로컬 진단", checks=("boot", "management"), units=("IR-6 A·D 진단 명령과 정제된 운영 번들",),
                        remaining="오류 코드·복구 안내·정제 번들의 일치"),
-    "E2E-18": scenario("공개판 업그레이드·복귀", checks=("upgrade-rehearsal", "upgrade-queue-dind"), units=("IR-6 D 서명된 이전 공개판·후보와 업그레이드 도구", VM),
+    "E2E-18": scenario("공개판 업그레이드·복귀", checks=("upgrade-rehearsal", "upgrade-frozen-journey", "upgrade-queue-dind"), units=("IR-6 D 서명된 이전 공개판·후보와 업그레이드 도구", VM),
                        remaining="QR-08, §7 불변식과 에이전트 버전 조합", toggles=("CODENAME_E2E_VM",)),
     "E2E-19": scenario("오래된 백업으로 DR", checks=("backup-postgres", "backup-recovery"),
                        rest=("planBackupCreate", "planBackupVerify", "listBackup", "listTokens"),

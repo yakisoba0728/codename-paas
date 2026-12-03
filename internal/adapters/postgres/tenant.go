@@ -69,10 +69,10 @@ func (store *Store) InTenantTx(ctx context.Context, scope ports.TenantScope, mod
 	if err != nil {
 		return err
 	}
-	return store.inScopedTx(ctx, scope, options, fn)
+	return store.inScopedTx(ctx, scope, options, mode == ports.Revocation, fn)
 }
 
-func (store *Store) inScopedTx(ctx context.Context, scope ports.TenantScope, options pgx.TxOptions, fn func(context.Context, ports.TenantTx) error) error {
+func (store *Store) inScopedTx(ctx context.Context, scope ports.TenantScope, options pgx.TxOptions, revocation bool, fn func(context.Context, ports.TenantTx) error) error {
 	if fn == nil {
 		return ErrTxCallback
 	}
@@ -88,12 +88,8 @@ func (store *Store) inScopedTx(ctx context.Context, scope ports.TenantScope, opt
 			return databaseError("could not bind tenant scope", err)
 		}
 		if store.role == API && options.AccessMode == pgx.ReadWrite {
-			if err := requireUpgradeWrites(ctx, queries, scope.Ref().InstallationID); err != nil {
+			if err := lockTenantWrites(ctx, queries, scope.Ref(), revocation); err != nil {
 				return err
-			}
-			// Serialize organization mutations before taking identity or resource row locks.
-			if err := queries.LockPlanKey(ctx, "api-tenant/"+scope.Ref().OrganizationID.String()); err != nil {
-				return databaseError("could not lock tenant mutations", err)
 			}
 		}
 		trace := ports.RequestIDFromContext(ctx)
@@ -106,6 +102,20 @@ func (store *Store) inScopedTx(ctx context.Context, scope ports.TenantScope, opt
 		}
 		return nil
 	})
+}
+
+// lockTenantWrites checks the upgrade write hold, which a revocation skips, and
+// serializes organization mutations before identity or resource row locks.
+func lockTenantWrites(ctx context.Context, queries *sqlgen.Queries, ref model.ScopeRef, revocation bool) error {
+	if !revocation {
+		if err := requireUpgradeWrites(ctx, queries, ref.InstallationID); err != nil {
+			return err
+		}
+	}
+	if err := queries.LockPlanKey(ctx, "api-tenant/"+ref.OrganizationID.String()); err != nil {
+		return databaseError("could not lock tenant mutations", err)
+	}
+	return nil
 }
 
 func (store *Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) error) (result error) {
@@ -171,7 +181,7 @@ func transactionOptions(mode ports.TxMode) (pgx.TxOptions, error) {
 	switch mode {
 	case ports.ReadOnly:
 		return pgx.TxOptions{AccessMode: pgx.ReadOnly}, nil
-	case ports.ReadWrite:
+	case ports.ReadWrite, ports.Revocation:
 		return pgx.TxOptions{AccessMode: pgx.ReadWrite, IsoLevel: pgx.ReadCommitted}, nil
 	default:
 		return pgx.TxOptions{}, ErrTxMode

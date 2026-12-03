@@ -5,6 +5,7 @@ package upgrade
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -42,44 +43,74 @@ func ReadConfig(path string) (Config, error) {
 }
 
 type SystemHost struct {
-	binary, journal, initial string
-	hook                     execargv.ApprovedExecutable
-	restart                  execargv.ApprovedExecutable
+	binary, journal, candidate, initial string
+	hook, restart                       execargv.Policy
 }
 
 var serverUnits = []string{"restart", "codename-server@api.service", "codename-server@gateway.service", "codename-server@worker.service", "codename-server@signer.service"}
 
-func NewSystemHost(cfg Config) (SystemHost, error) {
-	hook, err := execargv.Approve(execargv.Policy{
-		Path: cfg.Hook, Directory: "/", Timeout: 30 * time.Minute, MaxOutput: 1 << 20,
-		AllowArgs: func(args []string) bool {
-			return len(args) == 2 && update.ValidVersion(args[1]) && slices.Contains([]string{"preflight", "backup", "expand", "health"}, args[0])
-		},
-	})
-	if err != nil {
-		return SystemHost{}, err
-	}
-	restart, err := execargv.Approve(execargv.Policy{
-		Path: "/usr/bin/systemctl", Directory: "/", Timeout: time.Minute, MaxOutput: 1 << 20,
-		AllowArgs: func(args []string) bool { return slices.Equal(args, serverUnits) },
-	})
-	if err != nil {
-		return SystemHost{}, err
-	}
+type hostPaths struct{ binary, state, systemctl string }
+
+// NewSystemHost approves the hook and systemctl on every use, so that a
+// missing or replaced hook becomes an audited preflight refusal.
+func NewSystemHost(cfg Config) SystemHost {
+	return newSystemHost(cfg, hostPaths{binary: "/usr/local/bin/codename-server", state: StatePath, systemctl: "/usr/bin/systemctl"})
+}
+
+func newSystemHost(cfg Config, paths hostPaths) SystemHost {
+	candidate := filepath.Join(paths.state, "candidate")
 	return SystemHost{
-		binary: "/usr/local/bin/codename-server", journal: filepath.Join(StatePath, "transition.json"),
-		initial: cfg.InstalledVersion, hook: hook, restart: restart,
-	}, nil
+		binary: paths.binary, journal: filepath.Join(paths.state, "transition.json"), candidate: candidate, initial: cfg.InstalledVersion,
+		hook: execargv.Policy{
+			Path: cfg.Hook, Directory: "/", Timeout: 30 * time.Minute, MaxOutput: 1 << 20,
+			AllowArgs: func(args []string) bool { return hookArgs(args, candidate) },
+		},
+		restart: execargv.Policy{
+			Path: paths.systemctl, Directory: "/", Timeout: time.Minute, MaxOutput: 1 << 20,
+			AllowArgs: func(args []string) bool { return slices.Equal(args, serverUnits) },
+		},
+	}
+}
+
+// hookArgs admits "<step> <version>" and "expand <version> <candidate> <sha256>".
+func hookArgs(args []string, candidate string) bool {
+	switch len(args) {
+	case 2:
+		return slices.Contains([]string{"preflight", "backup", "health"}, args[0]) && update.ValidVersion(args[1])
+	case 4:
+		digest, err := hex.DecodeString(args[3])
+		return args[0] == "expand" && update.ValidVersion(args[1]) && args[2] == candidate && err == nil && len(digest) == sha256.Size
+	}
+	return false
+}
+
+func invoke(ctx context.Context, policy execargv.Policy, args ...string) error {
+	executable, err := execargv.Approve(policy)
+	if err != nil {
+		return err
+	}
+	_, err = executable.Run(ctx, nil, args...)
+	return err
 }
 
 func (h SystemHost) Step(ctx context.Context, step, version string) error {
 	if step == "health" {
-		if _, err := h.restart.Run(ctx, nil, serverUnits...); err != nil {
+		if err := invoke(ctx, h.restart, serverUnits...); err != nil {
 			return err
 		}
 	}
-	_, err := h.hook.Run(ctx, nil, step, version)
-	return err
+	return invoke(ctx, h.hook, step, version)
+}
+
+// Expand stages the verified candidate in the private state directory and
+// gives the hook its path and digest, so that expand DDL comes from it.
+func (h SystemHost) Expand(ctx context.Context, version string, binary []byte) error {
+	if err := update.WriteFile(h.candidate, binary, 0o500); err != nil {
+		return err
+	}
+	defer func() { _ = update.RemoveFile(h.candidate) }()
+	digest := sha256.Sum256(binary)
+	return invoke(ctx, h.hook, "expand", version, h.candidate, hex.EncodeToString(digest[:]))
 }
 
 func (h SystemHost) ActiveDigest() ([sha256.Size]byte, error) {
@@ -92,7 +123,7 @@ func (h SystemHost) Activate(binary []byte) error {
 }
 
 func (h SystemHost) Load() (Journal, error) {
-	raw, err := update.ReadFile(h.journal, 4096)
+	raw, err := update.ReadFile(h.journal, 64<<10)
 	if errors.Is(err, os.ErrNotExist) {
 		return Journal{Current: h.initial}, nil
 	}

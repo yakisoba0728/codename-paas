@@ -313,9 +313,11 @@ run() {
             ;;
         test-e2e) test_e2e ;;
         test-upgrade-restore)
-            go test -count=1 -v -run '^(TestUPF09|TestUPF10|TestUPF11)' ./internal/platform/update ./internal/agent/executor ./internal/cp/local/upgrade
+            cosign=$("$install_tool" cosign)
+            CODENAME_TEST_COSIGN=$cosign \
+                go test -count=1 -v -run '^(TestUPF09|TestUPF10|TestUPF11)' ./internal/platform/update ./internal/agent/executor ./internal/cp/local/upgrade
             CODENAME_TEST_POSTGRES=1 CODENAME_TEST_DIND=1 TESTCONTAINERS_RYUK_DISABLED=true \
-                go test -tags integration -count=1 -v -run '^TestUPINV06UpgradeRetainsAcceptedWork$' ./test/integration/queue
+                go test -tags integration -count=1 -v -run '^TestUPINV06' ./test/integration/queue
             ;;
         test-providers) test_providers ;;
         ci-nightly|ci-rc|ci-clean)

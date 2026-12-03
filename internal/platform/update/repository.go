@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path"
@@ -30,7 +31,13 @@ const (
 	maxBundle   = 1 << 20
 )
 
-var ErrPolicy = errors.New("release update policy rejected the candidate")
+var (
+	ErrPolicy = errors.New("release update policy rejected the candidate")
+	// ErrRegressed is a signed latest release behind the last verified one.
+	ErrRegressed = fmt.Errorf("%w: the signed latest release regressed", ErrPolicy)
+	// ErrUnavailable marks repository transport failures, not verification results.
+	ErrUnavailable = errors.New("release repository is unavailable")
+)
 
 type Fetch func(context.Context, string, int64) (int, []byte, error)
 
@@ -80,11 +87,14 @@ type Pin struct {
 type View struct {
 	update        *updater.Updater
 	repo          Repository
+	store         metadataStore
 	top           map[string]*metadata.TargetFiles
 	prefix        string
 	targetsSHA256 [sha256.Size]byte
 	latest        Release
 	expiresAt     time.Time
+	observed      releaseFloor
+	floor         *releaseFloor
 }
 
 // Open refreshes TUF using the persistent local cache. The caller holds Lock.
@@ -127,7 +137,7 @@ func (r Repository) refresh(ctx context.Context, client *updater.Updater, store 
 		return nil, err
 	}
 	v := &View{
-		update: client, repo: r, top: client.GetTopLevelTargets(),
+		update: client, repo: r, store: store, top: client.GetTopLevelTargets(),
 		prefix:        path.Join(r.policy.Channel, runtime.GOOS, runtime.GOARCH, r.policy.Component),
 		targetsSHA256: sha256.Sum256(raw), expiresAt: expiresAt,
 	}
@@ -139,10 +149,21 @@ func (r Repository) refresh(ctx context.Context, client *updater.Updater, store 
 	if err != nil {
 		return nil, err
 	}
-	if err := store.acceptRelease(releaseFloor{v.latest, digest}); err != nil {
+	trusted := client.GetTrustedMetadataSet()
+	if v.observed, err = observe(trusted.Root, trusted.Targets[metadata.TARGETS], v.latest, digest); err != nil {
 		return nil, err
 	}
-	return v, nil
+	v.floor, err = store.floor(trusted.Root.Signed)
+	return v, err
+}
+
+// Regression reports a signed latest release behind the last fully verified
+// one. It stops new application but not checks or reverts (06 §9.4).
+func (v *View) Regression() error {
+	if v.floor == nil || v.observed.follows(*v.floor) {
+		return nil
+	}
+	return fmt.Errorf("%w: verified %s, signed latest %s", ErrRegressed, v.floor.Release.Version, v.latest.Version)
 }
 
 func (c Config) anchor() ([]byte, error) {
@@ -227,6 +248,12 @@ func (v *View) versionTarget(version string) (*metadata.TargetFiles, error) {
 // Download verifies both offline TUF authority and CI keyless signing before
 // returning executable bytes. An agent-signed work request also pins both digests.
 func (v *View) Download(ctx context.Context, version string, pin *Pin) ([]byte, error) {
+	latest := version == v.latest.Version
+	if latest {
+		if err := v.Regression(); err != nil {
+			return nil, err
+		}
+	}
 	digest, err := v.Digest(version)
 	if err != nil {
 		return nil, err
@@ -240,7 +267,15 @@ func (v *View) Download(ctx context.Context, version string, pin *Pin) ([]byte, 
 	if !boundedTarget(bundle, maxBundle) {
 		return nil, ErrPolicy
 	}
-	return v.download(ctx, v.top[name], bundle)
+	artifact, err := v.download(ctx, v.top[name], bundle)
+	if err == nil && latest {
+		// Only a release that passed both TUF and keyless verification moves the floor.
+		err = v.store.acceptRelease(v.observed)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return artifact, nil
 }
 
 func equalDigest(raw []byte, expected [sha256.Size]byte) bool {
@@ -278,7 +313,7 @@ func (f releaseFetcher) DownloadFile(string, int64, time.Duration) ([]byte, erro
 func (f releaseFetcher) DownloadFileContext(ctx context.Context, raw string, limit int64) ([]byte, error) {
 	status, payload, err := f.fetch(ctx, raw, limit)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(ErrUnavailable, err)
 	}
 	if status != 200 {
 		return nil, &metadata.ErrDownloadHTTP{StatusCode: status, URL: raw}
@@ -287,4 +322,11 @@ func (f releaseFetcher) DownloadFileContext(ctx context.Context, raw string, lim
 		return nil, ErrPolicy
 	}
 	return payload, nil
+}
+
+// Unavailable reports a failure to reach the repository rather than a
+// verification result.
+func Unavailable(err error) bool {
+	var status *metadata.ErrDownloadHTTP
+	return errors.Is(err, ErrUnavailable) || errors.As(err, &status)
 }
