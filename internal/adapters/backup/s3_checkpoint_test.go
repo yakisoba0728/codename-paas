@@ -70,14 +70,16 @@ func TestCheckpointEndUsesNumericTailAndScopedPagination(t *testing.T) {
 
 func TestCheckpointAccessChecksDeleteOnProbeOnly(t *testing.T) {
 	for _, test := range []struct {
-		name      string
-		status    int
-		allowed   bool
-		wantError error
+		name               string
+		status             int
+		allowed            bool
+		ignoresConditional bool
+		wantError          error
 	}{
-		{"delete allowed", 204, true, nil},
-		{"delete denied", 403, false, nil},
-		{"unexpected response", 405, false, ErrStorage},
+		{"delete allowed", 204, true, false, nil},
+		{"delete denied", 403, false, false, nil},
+		{"unexpected response", 405, false, false, ErrStorage},
+		{"conditional writes ignored", 204, false, true, ErrStorage},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var stored []byte
@@ -87,6 +89,9 @@ func TestCheckpointAccessChecksDeleteOnProbeOnly(t *testing.T) {
 				must(t, err)
 				switch request.Method {
 				case "PUT":
+					if target.Path == probe && !test.ignoresConditional {
+						return ports.BoundedResponse{Status: 412}, nil
+					}
 					probe = target.Path
 					stored = bytes.Clone(request.Body)
 				case "DELETE":

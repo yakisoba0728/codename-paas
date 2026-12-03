@@ -16,8 +16,24 @@ import (
 	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
-func (s *S3) VerifyCheckpointAccess(ctx context.Context) (deleteAllowed bool, err error) {
+func (s *S3) VerifyCheckpointWrites(ctx context.Context) error {
+	_, err := s.verifyCheckpointProbe(ctx)
+	return err
+}
+
+func (s *S3) verifyCheckpointProbe(ctx context.Context) (string, error) {
 	key, err := s.verifyProbe(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := s.Put(ctx, key, []byte("checkpoint overwrite probe")); !errors.Is(err, ErrObjectConflict) {
+		return "", ErrStorage
+	}
+	return key, nil
+}
+
+func (s *S3) VerifyCheckpointAccess(ctx context.Context) (deleteAllowed bool, err error) {
+	key, err := s.verifyCheckpointProbe(ctx)
 	if err != nil {
 		return false, err
 	}

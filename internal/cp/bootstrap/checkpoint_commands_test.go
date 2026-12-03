@@ -24,6 +24,7 @@ type checkpointCommandStore struct {
 	location recovery.CheckpointLocation
 	audits   []string
 	batch    recovery.CheckpointBatch
+	saveErr  error
 }
 
 func (s *checkpointCommandStore) ReadCheckpointLocation(context.Context, work.ID) (recovery.CheckpointLocation, error) {
@@ -35,6 +36,9 @@ func (*checkpointCommandStore) ReadCheckpointHead(context.Context, work.ID) (rec
 }
 
 func (s *checkpointCommandStore) SaveCheckpointLocation(_ context.Context, _ work.ID, location recovery.CheckpointLocation, fingerprint string) error {
+	if s.saveErr != nil {
+		return s.saveErr
+	}
 	s.location = location
 	s.audits = append(s.audits, fingerprint)
 	return nil
@@ -65,6 +69,9 @@ func (f *checkpointCommandEgress) Do(_ context.Context, scope ports.ApprovedDest
 	case url.Query().Get("list-type") == "2":
 		return ports.BoundedResponse{Status: http.StatusOK, Body: []byte("<ListBucketResult/>")}, nil
 	case request.Method == http.MethodPut:
+		if _, exists := f.objects[url.Path]; exists && access != "nonconditional" {
+			return ports.BoundedResponse{Status: http.StatusPreconditionFailed}, nil
+		}
 		f.objects[url.Path] = bytes.Clone(request.Body)
 	case request.Method == http.MethodDelete:
 		delete(f.objects, url.Path)
@@ -95,11 +102,20 @@ func TestCheckpointCredentialCommandVerifiesBeforeRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	verified := store.location.VerifiedAt
-	for _, access := range []string{"rejected", "backup-id"} {
+	for _, access := range []string{"rejected", "backup-id", "nonconditional"} {
 		if err := apply(access, "replacement-secret"); err == nil || store.location.VerifiedAt != verified || len(store.audits) != 1 {
 			t.Fatal("an unverified credential changed checkpoint configuration")
 		}
 	}
+	store.saveErr = errors.New("database is unavailable")
+	if err := apply("valid-key", "replacement-secret"); !errors.Is(err, store.saveErr) {
+		t.Fatalf("credential rotation accepted an unsuccessful database update: %v", err)
+	}
+	store.saveErr = nil
+	if store.location.VerifiedAt != verified || len(store.audits) != 1 {
+		t.Fatal("an unsuccessful rotation changed the destination")
+	}
+	checkpointCheckInvalidPrior(t, r, apply)
 	checkpointVerifyAndKey(t, r, cmd, network, "first-key")
 	if err := apply("second-key", "second-secret"); err != nil {
 		t.Fatal(err)
@@ -114,6 +130,23 @@ func TestCheckpointCredentialCommandVerifiesBeforeRotation(t *testing.T) {
 	}
 	if err := r.verify(t.Context(), cmd, &bytes.Buffer{}); !errors.Is(err, local.ErrCheckpointCredential) {
 		t.Fatal("fresh restore did not refuse to verify without its host credential")
+	}
+}
+
+func checkpointCheckInvalidPrior(t *testing.T, r checkpointLocal, apply func(string, string) error) {
+	t.Helper()
+	if err := os.Chmod(r.Path, 0o440); err != nil {
+		t.Fatal(err)
+	}
+	if err := apply("valid-key", "replacement-secret"); !errors.Is(err, local.ErrCheckpointCredential) {
+		t.Fatalf("rotation accepted an invalid previous file: %v", err)
+	}
+	info, err := os.Stat(r.Path)
+	if err != nil || info.Mode() != 0o440 {
+		t.Fatalf("rotation replaced the invalid previous file: %v", err)
+	}
+	if err := os.Chmod(r.Path, 0o400); err != nil {
+		t.Fatal(err)
 	}
 }
 

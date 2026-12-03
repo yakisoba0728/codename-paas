@@ -141,7 +141,10 @@ func (r checkpointLocal) set(ctx context.Context, command checkpointCommand, inp
 		return local.ErrCheckpointCredential
 	}
 	defer clear(raw)
-	previous, _ := local.ReadCheckpointCredential(r.Path, r.WorkerUID)
+	previous, err := local.ReadCheckpointCredential(r.Path, r.WorkerUID)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	defer clear(previous)
 	if err := local.ReplaceCheckpointCredential(r.Path, r.WorkerUID, raw, func() error {
 		store, closeKeys, err := openCheckpointRemote(r.Egress, credential)
@@ -152,7 +155,7 @@ func (r checkpointLocal) set(ctx context.Context, command checkpointCommand, inp
 		if err := r.ensureCheckpointSeparate(store, command.backupFile); err != nil {
 			return err
 		}
-		return store.Verify(ctx)
+		return store.VerifyCheckpointWrites(ctx)
 	}); err != nil {
 		return err
 	}

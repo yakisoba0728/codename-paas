@@ -26,14 +26,25 @@ func TestCheckpointCredentialRotationAndPermission(t *testing.T) {
 		}
 	}
 	ok := func() error { return nil }
-	if _, err := ReadCheckpointCredential(path, uid); !errors.Is(err, ErrCheckpointCredential) {
-		t.Fatal("a new host accepted a missing credential")
+	if _, err := ReadCheckpointCredential(path, uid); !errors.Is(err, ErrCheckpointCredential) || !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a new host must report a missing credential")
 	}
 	if err := set("original", ok); err != nil {
 		t.Fatal(err)
 	}
 	rejected := errors.New("replacement failed verification")
-	if err := set("rejected", func() error { expect("original"); return rejected }); !errors.Is(err, rejected) {
+	if err := set("rejected", func() error {
+		expect("original")
+		candidates, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".checkpoint-credential-*"))
+		if err != nil || len(candidates) != 1 {
+			t.Fatalf("expected exactly one staged credential: %v", err)
+		}
+		info, err := os.Stat(candidates[0])
+		if err != nil || info.Mode() != 0o600 {
+			t.Fatalf("staged credential was given worker file permissions before verification: %v", err)
+		}
+		return rejected
+	}); !errors.Is(err, rejected) {
 		t.Fatalf("invalid replacement was not refused: %v", err)
 	}
 	expect("original")

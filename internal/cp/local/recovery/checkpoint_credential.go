@@ -45,6 +45,9 @@ func ReadCheckpointCredential(path string, owner int) ([]byte, error) {
 	}
 	defer func() { _ = root.Close() }()
 	file, err := root.OpenFile(filepath.Base(path), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.Join(ErrCheckpointCredential, os.ErrNotExist)
+	}
 	if err != nil {
 		return nil, ErrCheckpointCredential
 	}
@@ -77,11 +80,17 @@ func ReplaceCheckpointCredential(path string, owner int, raw []byte, verify func
 	if err != nil {
 		return ErrCheckpointCredential
 	}
-	defer func() { _ = root.Remove(candidate) }()
-	if err := writeCheckpointCredential(file, raw, owner); err != nil {
-		return err
+	defer func() {
+		_ = file.Close()
+		_ = root.Remove(candidate)
+	}()
+	if _, err := file.Write(raw); err != nil {
+		return ErrCheckpointCredential
 	}
 	if err := verify(); err != nil {
+		return err
+	}
+	if err := secureCheckpointCredential(file, owner); err != nil {
 		return err
 	}
 	if err := root.Rename(candidate, filepath.Base(path)); err != nil {
@@ -90,11 +99,8 @@ func ReplaceCheckpointCredential(path string, owner int, raw []byte, verify func
 	return nil
 }
 
-func writeCheckpointCredential(file *os.File, raw []byte, owner int) error {
-	_, err := file.Write(raw)
-	if err == nil {
-		err = file.Chmod(0o400)
-	}
+func secureCheckpointCredential(file *os.File, owner int) error {
+	err := file.Chmod(0o400)
 	if err == nil {
 		err = file.Chown(owner, -1)
 	}
