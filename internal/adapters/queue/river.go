@@ -239,8 +239,9 @@ func periodicInterval(period time.Duration, args river.JobArgs) *river.PeriodicJ
 	}, &river.PeriodicJobOpts{RunOnStart: true})
 }
 
-// Migrate installs River through the dedicated migrator pool. The installer
-// applies db/river-access.sql with its fixed installation ID before workers start.
+// Migrate installs River through the dedicated migrator pool and then ensures
+// the state indexes. The installer applies db/river-access.sql with its fixed
+// installation ID before workers start.
 func Migrate(ctx context.Context, migratorPool *pgxpool.Pool) error {
 	if migratorPool == nil {
 		return errcode.REQ006
@@ -249,6 +250,48 @@ func Migrate(ctx context.Context, migratorPool *pgxpool.Pool) error {
 	if err != nil {
 		return err
 	}
-	_, err = migrator.Migrate(ctx, rivermigrate.DirectionUp, nil)
-	return err
+	if _, err := migrator.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
+		return err
+	}
+	return ensureStateIndexes(ctx, migratorPool)
+}
+
+// stateIndexes keep River's state predicates indexable under the queue RLS
+// policy. queue_delivery is a security barrier and River's enum comparisons
+// are not leakproof, so they cannot become conditions of River's own indexes;
+// a partial index on a fixed state is chosen by predicate proof instead. The
+// goose migration river_job_state_indexes builds the same definitions for
+// installations upgraded with goose alone.
+var stateIndexes = [...]struct{ name, definition string }{
+	{"codename_river_job_available", "(queue, priority, scheduled_at, id) WHERE state = 'available'"},
+	{"codename_river_job_scheduled", "(priority, scheduled_at, id) WHERE state IN ('retryable', 'scheduled')"},
+	{"codename_river_job_running", "(id) WHERE state = 'running'"},
+}
+
+// ensureStateIndexes builds each state index concurrently, outside any
+// transaction, so River writers keep running. A failed concurrent build
+// leaves an invalid index under the same name: that index is dropped
+// concurrently and built again, while a valid index is kept.
+func ensureStateIndexes(ctx context.Context, pool *pgxpool.Pool) error {
+	for _, index := range stateIndexes {
+		qualified := schema + "." + index.name
+		var valid bool
+		err := pool.QueryRow(ctx, "SELECT indisvalid FROM pg_catalog.pg_index WHERE indexrelid = pg_catalog.to_regclass($1)",
+			qualified).Scan(&valid)
+		switch {
+		case err == nil && valid:
+			continue
+		case err == nil:
+			if _, err := pool.Exec(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+qualified); err != nil {
+				return err
+			}
+		case !errors.Is(err, pgx.ErrNoRows):
+			return err
+		}
+		if _, err := pool.Exec(ctx, "CREATE INDEX CONCURRENTLY IF NOT EXISTS "+index.name+" ON "+schema+".river_job "+
+			index.definition); err != nil {
+			return err
+		}
+	}
+	return nil
 }

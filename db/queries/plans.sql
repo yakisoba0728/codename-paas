@@ -174,15 +174,19 @@ WHERE p.org_id = $1 AND p.id = $2 AND p.actor_id = $3 AND p.plan_digest = sqlc.a
 SELECT sanitized_diff FROM change_plans WHERE org_id = $1 AND id = $2;
 
 -- name: ReadReleaseApproval :many
+-- The admin gate does not depend on the approval and plan rows it authorizes.
 SELECT a.id, a.plan_id, a.plan_digest::bytea, a.phase::text,
     a.decided_by, a.decided_at, a.expires_at, p.created_at, p.project_id, p.environment_id
 FROM approvals a
 JOIN change_plans p ON p.org_id = a.org_id AND p.id = a.plan_id
-JOIN organizations o ON o.id = a.org_id
-JOIN memberships m ON m.org_id = a.org_id AND m.user_id = sqlc.arg(actor_id)::uuid
-JOIN users u ON u.id = m.user_id
-WHERE a.org_id = sqlc.arg(org_id) AND o.installation_id = sqlc.arg(installation_id)
-    AND m.role = 'admin' AND m.revoked_at IS NULL AND u.disabled_at IS NULL
+WHERE EXISTS (
+        SELECT FROM memberships m
+        JOIN organizations o ON o.id = m.org_id
+        JOIN users u ON u.id = m.user_id
+        WHERE m.user_id = sqlc.arg(actor_id)::uuid AND m.org_id = sqlc.arg(org_id)
+            AND o.installation_id = sqlc.arg(installation_id)
+            AND m.role = 'admin' AND m.revoked_at IS NULL AND u.disabled_at IS NULL)
+    AND a.org_id = sqlc.arg(org_id)
     AND (sqlc.narg(id)::uuid IS NULL OR a.id = sqlc.narg(id))
     AND p.created_at <= sqlc.arg(as_of)
     AND (sqlc.narg(before_time)::timestamptz IS NULL OR

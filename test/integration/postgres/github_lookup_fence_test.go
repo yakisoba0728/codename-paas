@@ -84,13 +84,13 @@ UNION ALL SELECT polname || ':' || polroles::text FROM pg_policy WHERE polrelid=
 		return result
 	}
 	fresh := catalog()
-	migrate("down-to", "8")
+	migrate("down-to", "57")
 	_, err := db.Exec(ctx, `ALTER TABLE codename.trigger_observations RENAME CONSTRAINT
 trigger_observations_org_id_source_id_source_ref_transition_key TO trigger_observation_transition;
 ALTER TABLE codename.trigger_observation_heads ADD CHECK (length(source_ref) BETWEEN 1 AND 255);
 ALTER POLICY tenant_scope ON codename.trigger_observation_heads TO codename_api`)
 	require(t, err)
-	migrate("up-to", "9")
+	migrate("up-to", "58")
 	if got := catalog(); got != fresh {
 		t.Fatalf("legacy transition catalog differs after reconciliation: %s / %s", got, fresh)
 	}

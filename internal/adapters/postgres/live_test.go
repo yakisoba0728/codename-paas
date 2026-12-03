@@ -227,7 +227,8 @@ func idleBackend(t *testing.T, ctx context.Context, store *Store) uint32 {
 	err := store.pool.QueryRow(ctx, `
 		SELECT pg_backend_pid(),
 			nullif(current_setting('app.org_id', true), '') IS NULL
-			AND nullif(current_setting('app.subject_id', true), '') IS NULL,
+			AND nullif(current_setting('app.subject_id', true), '') IS NULL
+			AND nullif(current_setting('app.installation_id', true), '') IS NULL,
 			(SELECT count(*) FROM projects)
 	`).Scan(&pid, &clear, &visible)
 	requireOK(t, err)

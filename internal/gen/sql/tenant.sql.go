@@ -11,6 +11,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const bindTenantScope = `-- name: BindTenantScope :exec
+SELECT pg_catalog.set_config('app.org_id', $1::uuid::text, true),
+       pg_catalog.set_config('app.subject_id', $2::uuid::text, true),
+       pg_catalog.set_config('app.installation_id', $3::uuid::text, true)
+`
+
+type BindTenantScopeParams struct {
+	OrgID          pgtype.UUID
+	SubjectID      pgtype.UUID
+	InstallationID pgtype.UUID
+}
+
+// Binds the tenant and installation context in one round trip at the start of every scoped transaction.
+func (q *Queries) BindTenantScope(ctx context.Context, arg BindTenantScopeParams) error {
+	_, err := q.db.Exec(ctx, bindTenantScope, arg.OrgID, arg.SubjectID, arg.InstallationID)
+	return err
+}
+
 const getOrganizationName = `-- name: GetOrganizationName :one
 SELECT name::text
 FROM organizations
