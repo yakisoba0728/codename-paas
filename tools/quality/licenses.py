@@ -28,6 +28,8 @@ REVIEWED_FILES = {
         "github.com/opencontainers/go-digest", "v1.0.0", "LICENSE.docs",
         "sha256:a1d1adec3ba691ef6e377a78bbe9e9e2501f2f4a1723d08857da1ac6564e4fed",
     ): "Apache-2.0",
+    # Syft classifies the same documentation-only file when its license database recognizes it.
+    ("github.com/opencontainers/go-digest", "v1.0.0", "LICENSE.docs", "CC-BY-SA-4.0"): "Apache-2.0",
     # A test file named after the OpenAPI License object, not a license grant.
     (
         "k8s.io/kube-openapi", "v0.0.0-20260721132016-d427ff9ee9ad", "pkg/validation/spec/license_test.go",
@@ -42,7 +44,8 @@ REVIEWED_FILES = {
 
 
 def reviewed_file(item, entry):
-    if item["type"] != "go-module" or entry.get("spdxExpression"):
+    spdx = entry.get("spdxExpression")
+    if item["type"] != "go-module" or (spdx and spdx != entry["value"]):
         return False
     name, version = item["name"], item["version"]
     base = f"file://$GOPATH/pkg/mod/{name}@{version}/"

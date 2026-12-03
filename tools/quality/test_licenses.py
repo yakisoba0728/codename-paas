@@ -38,3 +38,26 @@ class LicenseTests(unittest.TestCase):
                 self.assertTrue(self.result(name, version, path, digest, "GPL-3.0-only"))
                 self.assertFalse(self.result(name, version, path, digest, license_id, license_paths=("sub/LICENSE", "LICENSE")))
                 self.assertTrue(self.result(name, version, path, digest, license_id, license_paths=("sub/LICENSE",)))
+
+    def test_classified_documentation_license_is_file_scoped(self):
+        name, version = "github.com/opencontainers/go-digest", "v1.0.0"
+        base = f"file://$GOPATH/pkg/mod/{name}@{version}/"
+
+        def run(module, path):
+            entries = [
+                {"urls": [base + "LICENSE"], "value": "Apache-2.0", "spdxExpression": "Apache-2.0"},
+                {"urls": [base + path], "value": "CC-BY-SA-4.0", "spdxExpression": "CC-BY-SA-4.0"},
+            ]
+            artifacts = [
+                {"name": MODULE, "type": "go-module"},
+                {"type": "go-module", "name": module, "version": version, "licenses": entries},
+            ]
+            with TemporaryDirectory() as directory:
+                file = Path(directory) / "sbom.json"
+                file.write_text(json.dumps({"artifacts": artifacts}))
+                with redirect_stderr(io.StringIO()):
+                    return check(file)
+
+        self.assertFalse(run(name, "LICENSE.docs"))
+        self.assertTrue(run(name, "doc/LICENSE"))
+        self.assertTrue(run("example.com/other", "LICENSE.docs"))
