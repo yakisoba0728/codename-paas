@@ -217,6 +217,7 @@ type apiEnvironment struct {
 	address, socket, termination  string
 	certificate, privateKey       string
 	webhookAddress, webhookSocket string
+	webhookVerifySocket           string
 	webhookUID                    uint32
 	supplyIntake                  *SupplyIntakeConfig
 }
@@ -229,6 +230,7 @@ func readAPIEnvironment() (apiEnvironment, error) {
 		socket: os.Getenv("CODENAME_BOOTSTRAP_SOCKET"), termination: os.Getenv("CODENAME_MANAGEMENT_TLS_TERMINATION"),
 		certificate: os.Getenv("CODENAME_MANAGEMENT_CERT_FILE"), privateKey: os.Getenv("CODENAME_MANAGEMENT_KEY_FILE"),
 		webhookAddress: os.Getenv("CODENAME_WEBHOOK_ADDRESS"), webhookSocket: os.Getenv("CODENAME_GITHUB_INTAKE_SOCKET"),
+		webhookVerifySocket: os.Getenv("CODENAME_GITHUB_VERIFY_SOCKET"),
 	}
 	if env.termination == "" {
 		env.termination = "local"
@@ -237,15 +239,24 @@ func readAPIEnvironment() (apiEnvironment, error) {
 		return env, errAPIConfiguration
 	}
 	workerUID := os.Getenv("CODENAME_GITHUB_WORKER_UID")
-	if env.webhookAddress != "" || env.webhookSocket != "" || workerUID != "" {
-		uid, err := strconv.ParseUint(workerUID, 10, 32)
-		if err != nil || uid == 0 || env.webhookSocket == "" {
-			return env, errAPIConfiguration
-		}
-		env.webhookUID = uint32(uid)
+	if err := env.verifyWebhookEnvironment(workerUID); err != nil {
+		return env, err
 	}
 	env.supplyIntake, err = configuredSupplyIntake(os.Getenv("CODENAME_SUPPLY_INTAKE"), os.Getenv("CODENAME_OCI_TRUST_KEYS_FILE"))
 	return env, err
+}
+
+func (env *apiEnvironment) verifyWebhookEnvironment(workerUID string) error {
+	if env.webhookAddress == "" && env.webhookSocket == "" && workerUID == "" && env.webhookVerifySocket == "" {
+		return nil
+	}
+	uid, err := strconv.ParseUint(workerUID, 10, 32)
+	if err != nil || uid == 0 || env.webhookSocket == "" ||
+		(env.webhookAddress != "" && (env.webhookVerifySocket == "" || env.webhookVerifySocket == env.webhookSocket)) {
+		return errAPIConfiguration
+	}
+	env.webhookUID = uint32(uid)
+	return nil
 }
 
 func runAPI(ctx context.Context, output io.Writer) int {
@@ -266,12 +277,15 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	store, err := postgres.Open(ctx, strings.TrimSpace(string(database)), postgres.API, 8)
+	store, webhookStore, webhookVerify, err := env.openStores(ctx, strings.TrimSpace(string(database)))
 	clear(database)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
+	if webhookStore != nil {
+		defer webhookStore.Close()
+	}
 
 	keyData, err := readAPISecret(env.identityFile, 32)
 	if err != nil {
@@ -351,6 +365,7 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		SecretStage:     stageSecret,
 		GitHubIntake:    cpipc.Endpoint{Path: env.webhookSocket, PeerUID: env.webhookUID},
 		GitHubPrincipal: model.SubjectID(env.installation), SupplyIntake: env.supplyIntake,
+		WebhookStore: webhookStore, WebhookVerify: webhookVerify,
 	}
 	if err := configureReleaseAPI(&deps, &releaseDeps); err != nil {
 		return err

@@ -128,6 +128,10 @@ func validSignature(receipt WebhookReceipt, secret secretvalue.Value) bool {
 }
 
 func VerifyGitHubPing(receipt WebhookReceipt, secret secretvalue.Value) bool {
-	return receipt.Event == "ping" && len(receipt.Body) > 0 && len(receipt.Body) <= MaxWebhookBytes &&
+	return receipt.Event == "ping" && VerifyGitHubSignature(receipt, secret)
+}
+
+func VerifyGitHubSignature(receipt WebhookReceipt, secret secretvalue.Value) bool {
+	return (receipt.Event == "push" || receipt.Event == "ping") && len(receipt.Body) > 0 && len(receipt.Body) <= MaxWebhookBytes &&
 		deliveryID.MatchString(receipt.ID) && validSignature(receipt, secret)
 }

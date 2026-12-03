@@ -12,6 +12,11 @@ type GitHubDelivery struct {
 	Body               []byte
 }
 
+type GitHubVerification struct {
+	Organization, Secret ID
+	Delivery             GitHubDelivery
+}
+
 type QueuedGitHubDelivery struct {
 	ID, Organization, Source, Secret ID
 	Repository, Installation         int64

@@ -17,6 +17,23 @@ type Webhooks struct {
 	Lookup GitHubLookup
 }
 
+// VerifyIngress checks the signed bytes before the API persists them.
+func (w Webhooks) VerifyIngress(ctx context.Context, request ports.GitHubVerification) (bool, error) {
+	if w.Secret == nil || request.Organization == (ports.ID{}) || request.Secret == (ports.ID{}) {
+		return false, errcode.REQ006
+	}
+	key, err := w.Secret(ctx, request.Organization, request.Secret)
+	if err != nil {
+		return false, err
+	}
+	defer key.Destroy()
+	defer clear(request.Delivery.Body)
+	return domain.VerifyGitHubSignature(domain.WebhookReceipt{
+		ID: request.Delivery.DeliveryID.String(), Event: request.Delivery.Event,
+		Signature: request.Delivery.Signature, Body: request.Delivery.Body,
+	}, key), nil
+}
+
 func (w Webhooks) Verify(ctx context.Context, item ports.QueuedGitHubDelivery, duplicate func(context.Context) (bool, error)) (bool, error) {
 	if w.Secret == nil || duplicate == nil {
 		return false, errcode.REQ006

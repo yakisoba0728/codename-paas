@@ -30,6 +30,7 @@ type WorkerConfig struct {
 	Signer           cpipc.Endpoint
 	ProviderMaterial *cpipc.Endpoint
 	GitHubIntake     cpipc.Endpoint
+	WebhookVerifier  *cpipc.Endpoint
 	LogIntake        *cpipc.Endpoint
 }
 
@@ -102,7 +103,9 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 			return ctx.Err()
 		},
 	}
-	return runWithLogIntake(ctx, config, deps.LogGrants, store, loop.Run)
+	return runWithWebhookVerifier(ctx, config.WebhookVerifier, deps.GitHub, func(ctx context.Context) error {
+		return runWithLogIntake(ctx, config, deps.LogGrants, store, loop.Run)
+	})
 }
 
 func runWithLogIntake(ctx context.Context, config WorkerConfig, grants LogGrantResolver, store *postgres.Store, run func(context.Context) error) error {

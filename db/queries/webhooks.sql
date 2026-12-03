@@ -1,6 +1,10 @@
 -- name: ReadGitHubHook :one
 SELECT org_id, source_id FROM source_hook_index WHERE hook_id = $1;
 
+-- name: ReadGitHubWebhookSecret :one
+SELECT webhook_secret_version_id FROM source_connections
+WHERE org_id = $1 AND id = $2;
+
 -- name: InsertGitHubDelivery :execrows
 INSERT INTO webhook_deliveries (org_id, source_id, delivery_id, event_type, raw_body, signature_header)
 SELECT o.id, sqlc.arg(source_id)::uuid, sqlc.arg(delivery_id)::uuid,

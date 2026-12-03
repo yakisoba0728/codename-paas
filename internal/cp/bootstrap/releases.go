@@ -40,6 +40,8 @@ type ReleaseDependencies struct {
 	GitHubIntake           cpipc.Endpoint
 	SupplyIntake           *SupplyIntakeConfig
 	GitHubPrincipal        ports.SubjectID
+	WebhookStore           *postgres.Store
+	WebhookVerify          postgres.GitHubIngressVerifier
 	SecretStage            func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error
 	InspectRegistry        func(context.Context, postgres.ArtifactRegistry, work.Digest) ([]string, error)
 	InspectPrivateRegistry cpipc.RegistryInspector
@@ -89,10 +91,8 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	}
 	deps.Supply = supplyDependencies(backing, releases)
 	deps.Edge = &rest.EdgeServices{Inventory: backing, Specs: backing, ConfigurationTarget: backing.ConfigurationTarget, Installation: releases.Installation, CursorKey: releases.CursorKey, Clock: now}
-	if config.WebhookAddress != "" {
-		deps.ReceiveWebhook = func(ctx context.Context, delivery ports.GitHubDelivery) (bool, error) {
-			return releases.Store.ReceiveGitHub(ctx, releases.Installation, delivery)
-		}
+	if err := releases.configureWebhook(config, &deps); err != nil {
+		return nil, err
 	}
 	deps.Releases, err = release.New(ports.ReleaseReader(releases.Store), policy.New(policy.Source(backing)), releases.Store.ReleasePolicyGeneration,
 		ops, releases.Installation, releases.CursorKey, now.Now)

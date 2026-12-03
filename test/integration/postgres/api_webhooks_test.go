@@ -50,11 +50,14 @@ func (f *apiFixture) checkWebhookProcess(t *testing.T, admin *pgx.Conn, installa
 	if os.Geteuid() == workerUID {
 		workerUID++
 	}
+	key := rand.Text()
+	verifier := startWebhookVerifyPeer(t, workerUID, f.org, version, key)
 	stop := startAPIBinary(t, f.ctx, root, directory, []string{
 		"CODENAME_INSTALLATION_ID=" + installation.String(), "CODENAME_MANAGEMENT_ADDRESS=" + management,
 		"CODENAME_BOOTSTRAP_SOCKET=" + bootstrap, "CODENAME_IDENTITY_KEY_FILE=" + keyFile, "CODENAME_DATABASE_DSN_FILE=" + dsnFile,
 		"CODENAME_MANAGEMENT_TLS_TERMINATION=edge", "CODENAME_WEBHOOK_ADDRESS=" + address,
 		"CODENAME_GITHUB_INTAKE_SOCKET=" + socket, "CODENAME_GITHUB_WORKER_UID=" + strconv.Itoa(workerUID),
+		"CODENAME_GITHUB_VERIFY_SOCKET=" + verifier,
 	})
 	defer stop()
 	f.waitReady(t)
@@ -62,7 +65,6 @@ func (f *apiFixture) checkWebhookProcess(t *testing.T, admin *pgx.Conn, installa
 	require(t, err)
 	defer store.Close()
 
-	key := rand.Text()
 	var headReads int
 	fakeHead := strings.Repeat("2", 40)
 	intake := webhookProcessPeer{shared: shared, uid: workerUID}
@@ -86,6 +88,14 @@ func (f *apiFixture) checkWebhookProcess(t *testing.T, admin *pgx.Conn, installa
 	body := `{"ref":"refs/heads/main","after":"` + strings.Repeat("1", 40) + `","repository":{"id":13},"installation":{"id":12}}`
 	path := "http://" + address + "/api/v1/hooks/github/" + hook.String()
 	delivery := newFixtureID(t)
+	forged := newFixtureID(t)
+	f.sendWebhookStatus(t, path, "wrong-signing-key", strings.Repeat("a", 1<<20), forged, http.StatusForbidden)
+	var stored bool
+	require(t, admin.QueryRow(f.ctx, "SELECT EXISTS (SELECT FROM codename.webhook_deliveries WHERE org_id=$1 AND delivery_id=$2)",
+		f.org.String(), forged.String()).Scan(&stored))
+	if stored {
+		t.Fatal("forged 1 MiB webhook was inserted")
+	}
 	f.sendWebhookProcess(t, path, key, body, delivery)
 	require(t, store.ProcessGitHubBatches(f.ctx, postgres.VerifyGitHubDelivery(worker.Verify)))
 	f.sendWebhookProcess(t, path, key, body, delivery)
@@ -227,6 +237,11 @@ func TestGitHubWebhookPeer(t *testing.T) {
 
 func (f *apiFixture) sendWebhookProcess(t *testing.T, path, key, body string, delivery work.ID) {
 	t.Helper()
+	f.sendWebhookStatus(t, path, key, body, delivery, http.StatusAccepted)
+}
+
+func (f *apiFixture) sendWebhookStatus(t *testing.T, path, key, body string, delivery work.ID, status int) {
+	t.Helper()
 	mac := hmac.New(sha256.New, []byte(key))
 	mac.Write([]byte(body))
 	request, err := http.NewRequestWithContext(f.ctx, http.MethodPost, path, strings.NewReader(body))
@@ -238,8 +253,8 @@ func (f *apiFixture) sendWebhookProcess(t *testing.T, path, key, body string, de
 	response, err := f.management.Do(request)
 	require(t, err)
 	require(t, response.Body.Close())
-	if response.StatusCode != http.StatusAccepted {
-		t.Fatalf("public webhook listener returned HTTP %d", response.StatusCode)
+	if response.StatusCode != status {
+		t.Fatalf("public webhook listener returned HTTP %d, want %d", response.StatusCode, status)
 	}
 }
 

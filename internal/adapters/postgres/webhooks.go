@@ -12,9 +12,11 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-func (s *Store) ReceiveGitHub(ctx context.Context, install ports.ID, delivery ports.GitHubDelivery) (bool, error) {
+type GitHubIngressVerifier func(context.Context, ports.GitHubVerification) (bool, error)
+
+func (s *Store) ReceiveGitHub(ctx context.Context, install ports.ID, delivery ports.GitHubDelivery, verify GitHubIngressVerifier) (bool, error) {
 	if s.role != API || install == (ports.ID{}) || delivery.HookID == (ports.ID{}) ||
-		delivery.DeliveryID == (ports.ID{}) || len(delivery.Body) == 0 || len(delivery.Body) > 1<<20 {
+		delivery.DeliveryID == (ports.ID{}) || len(delivery.Body) == 0 || len(delivery.Body) > 1<<20 || verify == nil {
 		return false, errcode.REQ001
 	}
 	var added bool
@@ -42,6 +44,20 @@ func (s *Store) ReceiveGitHub(ctx context.Context, install ports.ID, delivery po
 		}
 		if !bound {
 			return errcode.RES001
+		}
+		secret, err := q.ReadGitHubWebhookSecret(ctx, sqlgen.ReadGitHubWebhookSecretParams{OrgID: row.OrgID, ID: row.SourceID})
+		if err != nil {
+			return lookupError(err)
+		}
+		if !secret.Valid {
+			return errcode.RES001
+		}
+		valid, err := verify(ctx, ports.GitHubVerification{Organization: row.OrgID.Bytes, Secret: secret.Bytes, Delivery: delivery})
+		if err != nil {
+			return err
+		}
+		if !valid {
+			return errcode.AUTH002
 		}
 		count, err := q.InsertGitHubDelivery(ctx, sqlgen.InsertGitHubDeliveryParams{
 			OrgID: row.OrgID, InstallationID: postgresID(install), SourceID: row.SourceID,

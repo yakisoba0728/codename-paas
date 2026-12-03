@@ -85,16 +85,20 @@ type reply struct {
 type handler func(context.Context, json.RawMessage) (json.RawMessage, error)
 
 func serve(ctx context.Context, e Endpoint, handlers map[string]handler) (*Server, error) {
+	return serveWithRequestLimit(ctx, e, handlers, maxBody)
+}
+
+func serveWithRequestLimit(ctx context.Context, e Endpoint, handlers map[string]handler, limit uint32) (*Server, error) {
 	listener, err := e.listen()
 	if err != nil {
 		return nil, err
 	}
 	s := &Server{done: make(chan struct{})}
-	go s.run(ctx, listener, e.PeerUID, handlers)
+	go s.run(ctx, listener, e.PeerUID, handlers, limit)
 	return s, nil
 }
 
-func (s *Server) run(ctx context.Context, l *net.UnixListener, uid uint32, handlers map[string]handler) {
+func (s *Server) run(ctx context.Context, l *net.UnixListener, uid uint32, handlers map[string]handler, requestLimit uint32) {
 	defer close(s.done)
 	defer func() { _ = l.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
@@ -118,7 +122,7 @@ func (s *Server) run(ctx context.Context, l *net.UnixListener, uid uint32, handl
 		case limit <- struct{}{}:
 			active.Go(func() {
 				defer func() { <-limit }()
-				serveCall(ctx, conn, handlers)
+				serveCallWithRequestLimit(ctx, conn, handlers, requestLimit)
 			})
 		default:
 			_ = conn.Close()
@@ -126,7 +130,7 @@ func (s *Server) run(ctx context.Context, l *net.UnixListener, uid uint32, handl
 	}
 }
 
-func serveCall(parent context.Context, conn *net.UnixConn, handlers map[string]handler) {
+func serveCallWithRequestLimit(parent context.Context, conn *net.UnixConn, handlers map[string]handler, limit uint32) {
 	defer func() { _ = conn.Close() }()
 	ctx, cancel := context.WithTimeout(parent, callDeadline)
 	defer cancel()
@@ -135,7 +139,7 @@ func serveCall(parent context.Context, conn *net.UnixConn, handlers map[string]h
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	in, err := readFrame[request](conn)
+	in, err := readLimitedFrame[request](conn, limit)
 	if err != nil {
 		return
 	}
@@ -183,9 +187,13 @@ func decode[T any](data []byte) (T, error) {
 }
 
 func writeFrame(w io.Writer, frame any) error {
+	return writeLimitedFrame(w, frame, maxBody)
+}
+
+func writeLimitedFrame(w io.Writer, frame any, limit uint32) error {
 	encoded, err := json.Marshal(frame)
 	size := len(encoded)
-	if err != nil || size == 0 || size > maxBody {
+	if err != nil || size == 0 || size > int(limit) {
 		return ErrDenied
 	}
 	buf := make([]byte, 4, 4+size)
@@ -198,13 +206,17 @@ func writeFrame(w io.Writer, frame any) error {
 }
 
 func readFrame[T any](r io.Reader) (T, error) {
+	return readLimitedFrame[T](r, maxBody)
+}
+
+func readLimitedFrame[T any](r io.Reader, limit uint32) (T, error) {
 	var zero T
 	var header [4]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
 		return zero, err
 	}
 	size := binary.BigEndian.Uint32(header[:])
-	if size == 0 || size > maxBody {
+	if size == 0 || size > limit {
 		return zero, ErrDenied
 	}
 	body := make([]byte, size)
@@ -219,9 +231,13 @@ func call[I, O any](parent context.Context, endpoint Endpoint, method string, in
 }
 
 func callWithBudget[I, O any](parent context.Context, endpoint Endpoint, method string, input I, budget time.Duration) (O, error) {
+	return callWithRequestLimit[I, O](parent, endpoint, method, input, budget, maxBody)
+}
+
+func callWithRequestLimit[I, O any](parent context.Context, endpoint Endpoint, method string, input I, budget time.Duration, limit uint32) (O, error) {
 	var zero O
 	body, err := json.Marshal(input)
-	if err != nil || len(body) > maxBody {
+	if err != nil || len(body) > int(limit) {
 		return zero, ErrDenied
 	}
 	ctx, cancel := context.WithTimeout(parent, budget)
@@ -239,7 +255,7 @@ func callWithBudget[I, O any](parent context.Context, endpoint Endpoint, method 
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	return exchange[O](conn, request{Method: method, Body: body})
+	return exchangeWithRequestLimit[O](conn, request{Method: method, Body: body}, limit)
 }
 
 func bindDeadline(ctx context.Context, conn net.Conn) error {
@@ -247,9 +263,9 @@ func bindDeadline(ctx context.Context, conn net.Conn) error {
 	return conn.SetDeadline(deadline)
 }
 
-func exchange[O any](conn net.Conn, req request) (O, error) {
+func exchangeWithRequestLimit[O any](conn net.Conn, req request, limit uint32) (O, error) {
 	var zero O
-	if err := writeFrame(conn, req); err != nil {
+	if err := writeLimitedFrame(conn, req, limit); err != nil {
 		return zero, ErrUnavailable
 	}
 	res, err := readFrame[reply](conn)

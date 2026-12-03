@@ -34,8 +34,14 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 	delivery := ports.GitHubDelivery{HookID: hook, DeliveryID: head.Delivery, Event: "push",
 		Body: []byte(`{"fixture":true}`), Signature: "sha256=" + strings.Repeat("1", 64)}
 	checkWebhookRejectedRoles(t, ctx, api, worker, ref, delivery)
+	forged := delivery
+	forged.Body = make([]byte, 1<<20)
+	_, err := api.ReceiveGitHub(ctx, ref.InstallationID, forged, func(_ context.Context, input ports.GitHubVerification) (bool, error) {
+		return input.Organization == ref.OrganizationID && len(input.Delivery.Body) < 1<<20, nil
+	})
+	wantError(t, err, errcode.AUTH002)
 	for _, want := range []bool{true, false} {
-		added, err := api.ReceiveGitHub(ctx, ref.InstallationID, delivery)
+		added, err := api.ReceiveGitHub(ctx, ref.InstallationID, delivery, acceptWebhookFixture)
 		requirePlanSQL(t, err)
 		if added != want {
 			t.Fatalf("원문 접수 중복 결과: %v", added)
@@ -82,7 +88,7 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 		t.Fatal("같은 head가 새 빌드 작업을 만듦")
 	}
 	delivery.DeliveryID = head.Delivery
-	_, err = api.ReceiveGitHub(ctx, ref.InstallationID, delivery)
+	_, err = api.ReceiveGitHub(ctx, ref.InstallationID, delivery, acceptWebhookFixture)
 	requirePlanSQL(t, err)
 	_, err = worker.ProcessGitHubDelivery(ctx, ref.OrganizationID, func(ctx context.Context, _ ports.QueuedGitHubDelivery,
 		duplicate func(context.Context) (bool, error)) (bool, error) {
@@ -97,6 +103,8 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 	checkGitHubTransitions(t, ctx, api, ref, system, head, ids, accept)
 	checkWebhookAccepted(t, ctx, worker, ref.OrganizationID, work.ID(system.ID()), 3)
 }
+
+func acceptWebhookFixture(context.Context, ports.GitHubVerification) (bool, error) { return true, nil }
 
 type interruptedIDs struct {
 	remaining int
@@ -127,13 +135,13 @@ func checkWebhookIntakeRollback(t *testing.T, ctx context.Context, api *Store, r
 
 func checkWebhookRejectedRoles(t *testing.T, ctx context.Context, api, worker *Store, ref model.ScopeRef, delivery ports.GitHubDelivery) {
 	t.Helper()
-	_, err := worker.ReceiveGitHub(ctx, ref.InstallationID, delivery)
+	_, err := worker.ReceiveGitHub(ctx, ref.InstallationID, delivery, acceptWebhookFixture)
 	wantError(t, err, errcode.REQ001)
-	_, err = api.ReceiveGitHub(ctx, work.ID{101}, delivery)
+	_, err = api.ReceiveGitHub(ctx, work.ID{101}, delivery, acceptWebhookFixture)
 	wantError(t, err, errcode.RES001)
 	missing := delivery
 	missing.HookID = work.ID{102}
-	_, err = api.ReceiveGitHub(ctx, ref.InstallationID, missing)
+	_, err = api.ReceiveGitHub(ctx, ref.InstallationID, missing, acceptWebhookFixture)
 	wantError(t, err, errcode.RES001)
 	wantError(t, worker.ProcessGitHubBatches(ctx, nil), ErrTenantScope)
 }

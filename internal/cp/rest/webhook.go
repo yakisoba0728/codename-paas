@@ -29,7 +29,7 @@ func webhookRouter(receive ReceiveWebhook) http.Handler {
 	router.NotFound(notFound)
 	router.MethodNotAllowed(notFound)
 	if receive != nil {
-		router.Post(webhookPath, rawWebhook(receive))
+		router.Post(webhookPath, newWebhookLimiter().serve(rawWebhook(receive)))
 	}
 	return router
 }

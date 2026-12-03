@@ -421,6 +421,23 @@ func (q *Queries) ReadGitHubHook(ctx context.Context, hookID pgtype.UUID) (ReadG
 	return i, err
 }
 
+const readGitHubWebhookSecret = `-- name: ReadGitHubWebhookSecret :one
+SELECT webhook_secret_version_id FROM source_connections
+WHERE org_id = $1 AND id = $2
+`
+
+type ReadGitHubWebhookSecretParams struct {
+	OrgID pgtype.UUID
+	ID    pgtype.UUID
+}
+
+func (q *Queries) ReadGitHubWebhookSecret(ctx context.Context, arg ReadGitHubWebhookSecretParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, readGitHubWebhookSecret, arg.OrgID, arg.ID)
+	var webhook_secret_version_id pgtype.UUID
+	err := row.Scan(&webhook_secret_version_id)
+	return webhook_secret_version_id, err
+}
+
 const readTriggeredApps = `-- name: ReadTriggeredApps :many
 SELECT app.id, app.project_id, app.environment_id, app.generation::bigint AS generation,
     environment.policy_generation::bigint AS policy_generation, installation.trust_generation::bigint AS trust_generation
