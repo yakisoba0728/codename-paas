@@ -618,7 +618,7 @@ func (q *Queries) PlanParentScope(ctx context.Context, arg PlanParentScopeParams
 }
 
 const planPresentation = `-- name: PlanPresentation :one
-SELECT p.subject_id, p.subject_kind, coalesce(p.subject_name::text, '')::text AS subject_name, p.phase_reason, p.phase_changed_at, p.created_at, p.impact, p.sanitized_diff, o.id AS operation_id,
+SELECT p.subject_id, p.subject_kind, coalesce(p.subject_name::text, '')::text AS subject_name, p.stale_reason, p.stale_at, p.created_at, p.impact, p.sanitized_diff, o.id AS operation_id,
     o.release_id, a.id AS approval_id
 FROM change_plans p
 LEFT JOIN operations o ON o.org_id = p.org_id AND o.plan_id = p.id
@@ -634,17 +634,17 @@ type PlanPresentationParams struct {
 }
 
 type PlanPresentationRow struct {
-	SubjectID      pgtype.UUID
-	SubjectKind    string
-	SubjectName    string
-	PhaseReason    pgtype.Text
-	PhaseChangedAt pgtype.Timestamptz
-	CreatedAt      pgtype.Timestamptz
-	Impact         string
-	SanitizedDiff  []byte
-	OperationID    pgtype.UUID
-	ReleaseID      pgtype.UUID
-	ApprovalID     pgtype.UUID
+	SubjectID     pgtype.UUID
+	SubjectKind   string
+	SubjectName   string
+	StaleReason   pgtype.Text
+	StaleAt       pgtype.Timestamptz
+	CreatedAt     pgtype.Timestamptz
+	Impact        string
+	SanitizedDiff []byte
+	OperationID   pgtype.UUID
+	ReleaseID     pgtype.UUID
+	ApprovalID    pgtype.UUID
 }
 
 func (q *Queries) PlanPresentation(ctx context.Context, arg PlanPresentationParams) (PlanPresentationRow, error) {
@@ -659,8 +659,8 @@ func (q *Queries) PlanPresentation(ctx context.Context, arg PlanPresentationPara
 		&i.SubjectID,
 		&i.SubjectKind,
 		&i.SubjectName,
-		&i.PhaseReason,
-		&i.PhaseChangedAt,
+		&i.StaleReason,
+		&i.StaleAt,
 		&i.CreatedAt,
 		&i.Impact,
 		&i.SanitizedDiff,

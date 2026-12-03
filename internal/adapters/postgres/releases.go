@@ -247,7 +247,7 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 		}
 		output = ports.PlanPresentation{
 			Subject: row.SubjectID.Bytes, SubjectKind: row.SubjectKind, SubjectName: row.SubjectName,
-			StaleReason: row.PhaseReason.String, StaleAt: row.PhaseChangedAt.Time, CreatedAt: row.CreatedAt.Time, Impact: row.Impact,
+			StaleReason: row.StaleReason.String, StaleAt: row.StaleAt.Time, CreatedAt: row.CreatedAt.Time, Impact: row.Impact,
 			Operation: row.OperationID.Bytes, Release: row.ReleaseID.Bytes, Approval: row.ApprovalID.Bytes,
 		}
 		output.Subject = presentedSupplySubject(plan.Action, output.Subject, plan.Scope.OrganizationID)

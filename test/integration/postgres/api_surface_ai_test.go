@@ -179,8 +179,12 @@ EXECUTE FUNCTION codename.pause_ai_transaction()`)
 	for id, owner := range map[string]string{plan.Metadata.Uid.String(): writer, raced.Metadata.Uid.String(): racer} {
 		var read server.ChangePlan
 		s.call(t, false, "GET", "/api/v1/change-plans/"+id, owner, nil, 200, &read)
-		if read.Status.Phase != "Stale" || !slices.ContainsFunc(read.Status.Conditions, func(condition server.Condition) bool {
-			return condition.Reason == "ai-disabled"
+		var reason string
+		var staleAt time.Time
+		require(t, s.admin.QueryRow(s.ctx, "SELECT stale_reason,stale_at FROM codename.change_plans WHERE org_id=$1 AND id=$2",
+			s.orgID(), id).Scan(&reason, &staleAt))
+		if read.Status.Phase != "Stale" || reason != "ai-disabled" || !slices.ContainsFunc(read.Status.Conditions, func(condition server.Condition) bool {
+			return condition.Reason == reason && condition.LastTransitionTime.Equal(staleAt)
 		}) {
 			t.Fatalf("중지 중 계획 상태 %s", read.Status.Phase)
 		}
