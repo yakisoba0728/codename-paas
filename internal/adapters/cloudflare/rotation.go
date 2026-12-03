@@ -14,7 +14,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 )
 
-// Rotation carries the same new tunnel secret across retries of an approved step.
+// Rotation carries a fresh tunnel secret for one approved rotation attempt.
 type Rotation struct {
 	Step     ports.ApprovedStepRef
 	Previous ports.SecretVersionRef

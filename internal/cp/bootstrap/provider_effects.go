@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"time"
 
@@ -95,7 +96,7 @@ func (m IssuedMaterial) Tailnet(client *tailscale.Client, node ports.ID, tags po
 	}
 }
 
-func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.ID, binding cloudflare.TunnelBinding, secret secretvalue.Value) providers.Effect {
+func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.ID, binding cloudflare.TunnelBinding) providers.Effect {
 	return func(ctx context.Context, step ports.ApprovedStepRef) error {
 		if client == nil || binding.Ref == "" {
 			return errcode.SECRET001
@@ -104,13 +105,8 @@ func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.
 		if err != nil || approved.Recorded {
 			return err
 		}
-		if approved.Reissued {
-			tunnel, err := client.Tunnel(binding, cloudflare.Rotation{})
-			if err != nil {
-				return err
-			}
-			return providerCallResult(approved, m.connectorToken(ctx, tunnel, binding.Ref, approved))
-		}
+		secret := rotationSecret()
+		defer secret.Destroy()
 		previous := approved.Version
 		previous.VersionID = approved.Previous
 		tunnel, err := client.Tunnel(binding, cloudflare.Rotation{
@@ -144,4 +140,10 @@ func providerCallResult(approved ports.ApprovedProviderMaterial, err error) erro
 		return err
 	}
 	return ports.ProviderMaterialRetry{At: at}
+}
+func rotationSecret() secretvalue.Value {
+	var raw [32]byte
+	defer clear(raw[:])
+	rand.Read(raw[:])
+	return secretvalue.New(raw[:])
 }

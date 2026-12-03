@@ -2,8 +2,6 @@ package bootstrap
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"errors"
 	"net/netip"
 	"time"
@@ -38,12 +36,11 @@ type TunnelConnectorRuntime interface {
 }
 
 type TunnelWorkerDependencies struct {
-	Keys        *secrets.StorageKeyring
-	RotationKey ports.WriteOnlyValue
-	Connectors  TunnelConnectorRuntime
-	Egress      ports.Egress
-	Materials   ports.ProviderMaterialIntake
-	Finalizer   ports.ProviderTunnelFinalizer
+	Keys       *secrets.StorageKeyring
+	Connectors TunnelConnectorRuntime
+	Egress     ports.Egress
+	Materials  ports.ProviderMaterialIntake
+	Finalizer  ports.ProviderTunnelFinalizer
 }
 
 type TunnelWorker struct {
@@ -123,15 +120,23 @@ func tunnelOutcome(err error) (runtime.Outcome, bool) {
 	if err == nil {
 		return runtime.OutcomeObserved, false
 	}
-	var unknown interface{ OutcomeUnknown() bool }
-	if errors.As(err, &unknown) && unknown.OutcomeUnknown() {
+	if unknownProviderOutcome(err) {
 		return runtime.OutcomeUnknown, false
 	}
-	var retry interface{ Retryable() bool }
-	if errors.As(err, &retry) && retry.Retryable() {
+	if retryableProviderFailure(err) {
 		return 0, true
 	}
 	return runtime.OutcomeRejected, false
+}
+
+func unknownProviderOutcome(err error) bool {
+	var unknown interface{ OutcomeUnknown() bool }
+	return errors.As(err, &unknown) && unknown.OutcomeUnknown()
+}
+
+func retryableProviderFailure(err error) bool {
+	var retry interface{ Retryable() bool }
+	return errors.As(err, &retry) && retry.Retryable()
 }
 
 func (w TunnelWorker) act(ctx context.Context, step ports.ApprovedStepRef, work postgres.TunnelWork, token secretvalue.Value) (int32, error) {
@@ -207,12 +212,13 @@ func workIDFromRemote(remote ports.ProviderTunnelRef) (ports.ID, error) {
 
 func (w TunnelWorker) rotate(ctx context.Context, step ports.ApprovedStepRef, work postgres.TunnelWork, client *cloudflare.Client,
 	tunnel *cloudflare.Tunnel, binding cloudflare.TunnelBinding, issued IssuedMaterial) (int32, error) {
-	secret, err := w.rotationSecret(step.Key.OperationID)
-	if err != nil {
-		return 0, err
-	}
-	defer secret.Destroy()
-	if err := issued.RotateConnector(client, work.Tunnel, binding, secret)(ctx, step); err != nil {
+	if err := issued.RotateConnector(client, work.Tunnel, binding)(ctx, step); err != nil {
+		if step.Fence.Attempt < 5 && unknownProviderOutcome(err) {
+			if releaseErr := w.Store.ReleaseLocalStep(ctx, step.Fence); releaseErr != nil {
+				return 0, releaseErr
+			}
+			return 0, pendingTunnel{}
+		}
 		return 0, err
 	}
 	if work.Compromised && !work.ConnectionsRetired {
@@ -227,26 +233,6 @@ func (w TunnelWorker) rotate(ctx context.Context, step ports.ApprovedStepRef, wo
 		}
 	}
 	return w.observeConnectors(ctx, step, work, tunnel, binding)
-}
-
-func (w TunnelWorker) rotationSecret(operation ports.OperationID) (secretvalue.Value, error) {
-	var value secretvalue.Value
-	if w.RotationKey == (ports.WriteOnlyValue{}) {
-		return value, errcode.SECRET001
-	}
-	err := w.RotationKey.Reveal(func(raw []byte) error {
-		if len(raw) < 32 {
-			return errcode.SECRET001
-		}
-		h := hmac.New(sha256.New, raw)
-		_, _ = h.Write([]byte("codename/cloudflare-rotation/v1"))
-		_, _ = h.Write(operation[:])
-		digest := h.Sum(nil)
-		defer clear(digest)
-		value = secretvalue.New(digest)
-		return nil
-	})
-	return value, err
 }
 
 func (w TunnelWorker) observeConnectors(ctx context.Context, step ports.ApprovedStepRef, work postgres.TunnelWork,

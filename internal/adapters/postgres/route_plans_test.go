@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
@@ -141,12 +142,25 @@ func seedRoutePlanInventory(t *testing.T, ctx context.Context, api *Store, scope
 
 func assertRouteNotice(t *testing.T, ctx context.Context, worker *Store, scope ports.TenantScope, route work.ID, op model.OperationID, change string) {
 	t.Helper()
-	requirePlanSQL(t, worker.inWorkerTx(ctx, scope.Ref().OrganizationID, func(tx pgx.Tx, _ *sqlgen.Queries) error {
+	org := scope.Ref().OrganizationID
+	var outbox pgtype.UUID
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if !outbox.Valid {
+			return
+		}
+		requirePlanSQL(t, worker.inWorkerTx(ctx, org, func(_ pgx.Tx, queries *sqlgen.Queries) error {
+			_, err := queries.PublishNotice(ctx, sqlgen.PublishNoticeParams{OrgID: postgresID(org), OutboxID: outbox})
+			return err
+		}))
+	})
+	requirePlanSQL(t, worker.inWorkerTx(ctx, org, func(tx pgx.Tx, _ *sqlgen.Queries) error {
 		var notice, pending string
-		err := tx.QueryRow(ctx, `SELECT outbox.event_kind, coalesce(r.pending_change,'') FROM outbox
+		err := tx.QueryRow(ctx, `SELECT outbox.id, outbox.event_kind, coalesce(r.pending_change,'') FROM outbox
 			JOIN routes r ON r.org_id=outbox.org_id
 			WHERE outbox.org_id=$1 AND outbox.operation_id=$2 AND r.id=$3 AND outbox.payload='{"step_no":1}'`,
-			postgresID(scope.Ref().OrganizationID), postgresID(work.ID(op)), postgresID(route)).Scan(&notice, &pending)
+			postgresID(scope.Ref().OrganizationID), postgresID(work.ID(op)), postgresID(route)).Scan(&outbox, &notice, &pending)
 		if err == nil && (notice != "operation.step" || pending != change) {
 			t.Fatalf("unexpected route dispatch: %s, %s", notice, pending)
 		}

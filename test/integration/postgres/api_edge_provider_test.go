@@ -3,6 +3,7 @@
 package postgres_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -396,6 +397,7 @@ type accountVerificationCase struct {
 	phase, condition, reason string
 	spec                     server.ProviderAccountSpec
 	loseActivationResponse   bool
+	exhaustRetries           bool
 }
 
 func (f *edgeProviderFixture) checkProviderAccountWork(t *testing.T) {
@@ -403,7 +405,9 @@ func (f *edgeProviderFixture) checkProviderAccountWork(t *testing.T) {
 	for _, check := range []accountVerificationCase{
 		{name: "verified", phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: cloud, loseActivationResponse: true},
 		{name: "rejected", response: 403, phase: "Failed", condition: "False", reason: "ScopeUnverified", spec: cloud},
-		{name: "unknown", response: 503, phase: "Held", condition: "Unknown", reason: "ResultUnknown", spec: cloud},
+		{name: "unavailable", response: 503, phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: cloud},
+		{name: "rate-limited", response: 429, phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: cloud},
+		{name: "retry-exhausted", response: 503, phase: "Failed", condition: "False", reason: "ScopeUnverified", spec: cloud, exhaustRetries: true},
 		{name: "tailscale", phase: "Succeeded", condition: "True", reason: "ScopeVerified", spec: server.ProviderAccountSpec{
 			Type: "tailscale", AccountId: "recorded.example.test", CredentialRef: f.providerCredential(t, f.tailAccount),
 			AllowedTags: new([]server.ProviderAccountSpecAllowedTags{"tag:codename-server"}),
@@ -460,6 +464,22 @@ func (f *edgeProviderFixture) verifyNewAccount(t *testing.T, check accountVerifi
 	if op.Status.Phase != "Queued" || account.Status.Phase != "Pending" {
 		t.Fatalf("account should await provider verification, operation %s account %s", op.Status.Phase, account.Status.Phase)
 	}
+	if check.response == 503 || check.response == 429 {
+		err := worker.Handle(f.ctx, n)
+		var delayed interface{ RetryAfter() time.Duration }
+		if !errors.As(err, &delayed) || delayed.RetryAfter() != 7*time.Second {
+			t.Fatalf("transient verification must be retried, got %v", err)
+		}
+		if check.exhaustRetries {
+			for range 3 {
+				if err := worker.Handle(f.ctx, n); !errors.As(err, &delayed) {
+					t.Fatalf("account check exhausted its retry budget too early: %v", err)
+				}
+			}
+		} else {
+			f.recording.accountReply = 0
+		}
+	}
 	require(t, worker.Handle(f.ctx, n))
 	calls := len(f.recording.calls)
 	require(t, worker.Handle(f.ctx, n))
@@ -473,20 +493,15 @@ func (f *edgeProviderFixture) verifyNewAccount(t *testing.T, check accountVerifi
 	if len(verification.Conditions) != 1 || string(verification.Conditions[0].Status) != check.condition || verification.Conditions[0].Reason != check.reason {
 		t.Fatalf("expected %s provider scope condition, got %+v", check.name, verification.Conditions)
 	}
-	if check.phase == "Held" {
-		var reason string
-		require(t, f.admin.QueryRow(f.ctx, "SELECT reason FROM codename.operations WHERE org_id=$1 AND id=$2",
-			f.org.String(), work.ID(opID).String()).Scan(&reason))
-		if reason != "result-unknown" {
-			t.Fatalf("incorrect hold reason %s", reason)
-		}
+	if check.exhaustRetries && state != "Failed/provider-unavailable" {
+		t.Fatalf("retry budget exhausted with incorrect operation state: %s", state)
 	}
 }
 
 func (f *edgeProviderFixture) checkTunnelWork(t *testing.T) {
 	intake := postgres.ProviderIntake{Store: f.apiStore, Installation: f.install, ActiveKey: f.storage.CheckIssuedKey}
 	worker := bootstrap.TunnelWorker{Store: f.worker, Installation: f.install, Holder: newFixtureID(t), TunnelWorkerDependencies: bootstrap.TunnelWorkerDependencies{
-		Keys: f.storage, RotationKey: f.key, Egress: f.recording, Materials: intake, Finalizer: intake, Connectors: f.recording,
+		Keys: f.storage, Egress: f.recording, Materials: intake, Finalizer: intake, Connectors: f.recording,
 	}}
 	path := f.orgPath() + "/tunnels"
 	connect := f.plan(t, path+"/connect/plan", map[string]any{"name": "simulated-tunnel", "baseGeneration": 0,
@@ -503,9 +518,21 @@ func (f *edgeProviderFixture) checkTunnelWork(t *testing.T) {
 	}
 	rotate := f.plan(t, resource+"/rotate/plan", map[string]any{"baseGeneration": 1, "compromised": true}, 201)
 	rotated := f.apply(t, rotate, 202)
-	require(t, worker.Handle(f.ctx, f.notice(t, model.OperationID(rotated.Metadata.Uid))))
+	n = f.notice(t, model.OperationID(rotated.Metadata.Uid))
+	f.recording.loseRotationToken = true
+	var delayed interface{ RetryAfter() time.Duration }
+	if err := worker.Handle(f.ctx, n); !errors.As(err, &delayed) || f.recording.cfRotate != 1 {
+		t.Fatalf("lost rotation issuance must be retried: %v", err)
+	}
+	lost := f.recording.secret
+	defer clear(lost)
+	require(t, worker.Handle(f.ctx, n))
+	require(t, worker.Handle(f.ctx, n))
+	if bytes.Equal(lost, f.recording.secret) {
+		t.Fatal("replacement rotation left the lost token valid")
+	}
 	f.call(t, false, "GET", resource, f.token, nil, 200, &tunnel)
-	if tunnel.Status.Phase != "Connected" || tunnel.Metadata.Generation != 2 || f.recording.cfRotate != 1 {
+	if tunnel.Status.Phase != "Connected" || tunnel.Metadata.Generation != 2 || f.recording.cfRotate != 2 {
 		t.Fatal("tunnel rotation was not reconciled")
 	}
 	remove := f.plan(t, resource+"/delete/plan", map[string]int{"baseGeneration": 2}, 201)
@@ -722,7 +749,7 @@ type edgeProviderRecording struct {
 	cfCreate, cfRotate, cfDelete, tailscaleCreate int
 	deleted, connected, loseTailnetCreate         bool
 	accountReply                                  int
-	verifyZone                                    bool
+	verifyZone, loseRotationToken                 bool
 }
 
 func (r *edgeProviderRecording) Do(_ context.Context, dest ports.ApprovedDestination, request ports.BoundedRequest) (ports.BoundedResponse, error) {
@@ -752,7 +779,7 @@ func (r *edgeProviderRecording) cloudflare(method, path string, body []byte) (po
 	switch {
 	case path == accountPath+"/tokens/verify":
 		if r.accountReply != 0 {
-			return ports.BoundedResponse{Status: r.accountReply}, nil
+			return ports.BoundedResponse{Status: r.accountReply, Header: map[string][]string{"Retry-After": {"7"}}}, nil
 		}
 		return cfReply(map[string]any{"id": fakeCFTokenID, "status": "active"})
 	case path == accountPath+"/tokens/"+fakeCFTokenID:
@@ -787,6 +814,10 @@ func (r *edgeProviderRecording) cloudflare(method, path string, body []byte) (po
 		r.cfDelete++
 		return cfReply(remote)
 	case path == tunnels+"/"+r.remote+"/token":
+		if r.loseRotationToken {
+			r.loseRotationToken = false
+			return ports.BoundedResponse{Status: 503}, nil
+		}
 		claims, _ := json.Marshal(map[string]any{"a": fakeCFAccount, "t": r.remote, "s": r.secret})
 		return cfReply(base64.StdEncoding.EncodeToString(claims))
 	case path == tunnels+"/"+r.remote+"/connections" && method == "DELETE":

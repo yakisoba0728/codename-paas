@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/cloudflare"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -63,9 +64,9 @@ func (w ProviderAccountWorker) verify(ctx context.Context, lease ports.LeaseFenc
 	}
 	if task.Outcome == "" {
 		step := ports.ApprovedStepRef{Key: lease.Key, Fence: lease}
-		evidence := w.check(ctx, step, task)
-		if ctx.Err() != nil {
-			return edgeWorkerPending{}
+		evidence, checkErr := w.check(ctx, step, task)
+		if checkErr != nil {
+			return w.retryCheck(ctx, lease, checkErr)
 		}
 		if err := w.Activate(ctx, step, evidence); err != nil {
 			// The commit may have succeeded before the response was lost.
@@ -79,7 +80,7 @@ func (w ProviderAccountWorker) verify(ctx context.Context, lease ports.LeaseFenc
 	return w.Store.CompleteProviderAccount(ctx, lease)
 }
 
-func (w ProviderAccountWorker) check(ctx context.Context, step ports.ApprovedStepRef, task postgres.ProviderAccountWork) ports.ProviderAccountEvidence {
+func (w ProviderAccountWorker) check(ctx context.Context, step ports.ApprovedStepRef, task postgres.ProviderAccountWork) (ports.ProviderAccountEvidence, error) {
 	var zones map[string]string
 	var checkErr error
 	scope := model.ScopeRef{InstallationID: w.Installation, OrganizationID: step.Key.OrganizationID}
@@ -89,12 +90,34 @@ func (w ProviderAccountWorker) check(ctx context.Context, step ports.ApprovedSte
 	})
 	switch {
 	case keyErr != nil, errors.Is(checkErr, errcode.PROVIDER001), errors.Is(checkErr, errcode.REQ006), errors.Is(checkErr, errcode.SECRET001):
-		return ports.ProviderAccountEvidence{Outcome: ports.ProviderAccountRejected}
+		return ports.ProviderAccountEvidence{Outcome: ports.ProviderAccountRejected}, nil
 	case checkErr != nil:
-		return ports.ProviderAccountEvidence{Outcome: ports.ProviderAccountUnknown}
+		return ports.ProviderAccountEvidence{}, checkErr
 	default:
-		return ports.ProviderAccountEvidence{Outcome: ports.ProviderAccountVerified, Zones: zones}
+		return ports.ProviderAccountEvidence{Outcome: ports.ProviderAccountVerified, Zones: zones}, nil
 	}
+}
+
+const maxAccountCheckAttempts = 5
+
+type accountCheckDelay time.Duration
+
+func (accountCheckDelay) Error() string               { return errcode.PROVIDER002.Error() }
+func (d accountCheckDelay) RetryAfter() time.Duration { return time.Duration(d) }
+
+func (w ProviderAccountWorker) retryCheck(ctx context.Context, lease ports.LeaseFence, checkErr error) error {
+	delay := time.Second << min(lease.Attempt-1, maxAccountCheckAttempts-1)
+	var retryAfter interface{ RetryAfter() time.Duration }
+	if errors.As(checkErr, &retryAfter) {
+		delay = max(delay, retryAfter.RetryAfter())
+	}
+	if !retryableProviderFailure(checkErr) || lease.Attempt >= maxAccountCheckAttempts || delay > 15*time.Minute {
+		return w.Store.FailProviderAccountCheck(ctx, lease)
+	}
+	if err := w.Store.ReleaseLocalStep(ctx, lease); err != nil {
+		return err
+	}
+	return accountCheckDelay(delay)
 }
 
 func (w ProviderAccountWorker) checkWithCredential(ctx context.Context, task postgres.ProviderAccountWork, value secretvalue.Value) (map[string]string, error) {

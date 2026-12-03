@@ -191,16 +191,17 @@ func (f *apiFixture) checkEdgeConfigurationPlans(t *testing.T, credential work.I
 	t.Helper()
 	for _, change := range []struct {
 		name, path, resource string
+		phase                string
 		input, invalid       map[string]any
 	}{
-		{"notification", "/notifications/plan", "/notifications", map[string]any{
+		{"notification", "/notifications/plan", "/notifications", "Succeeded", map[string]any{
 			"name": "new-notification", "endpoint": "https://webhook.example.test/events",
 			"eventTypes": []string{"example.codename.operation.succeeded"}, "baseGeneration": 0,
 		}, map[string]any{
 			"name": "new-notification", "endpoint": "https://webhook.example.test/events",
 			"eventTypes": []string{"example.codename.operation.succeeded", "example.codename.operation.succeeded"}, "baseGeneration": 0,
 		}},
-		{"provider", "/provider-accounts/connect/plan", "/provider-accounts", map[string]any{
+		{"provider", "/provider-accounts/connect/plan", "/provider-accounts", "Queued", map[string]any{
 			"name": "new-provider", "baseGeneration": 0, "spec": map[string]any{
 				"accountId": "recorded-account", "type": "cloudflare", "credentialRef": credential.String(), "zoneRefs": []string{"recorded-zone"},
 			},
@@ -228,7 +229,7 @@ func (f *apiFixture) checkEdgeConfigurationPlans(t *testing.T, credential work.I
 			applyHeaders["If-Match"] = `"` + plan.Status.Digest + `"`
 			var op, repeated server.Operation
 			f.callHeaders(t, false, "POST", path+"/apply", human, map[string]any{}, applyHeaders, 202, &op)
-			if op.Status.Phase != "Succeeded" || op.Spec.SubjectRef.Uid != plan.Spec.SubjectRef.Uid {
+			if string(op.Status.Phase) != change.phase || op.Spec.SubjectRef.Uid != plan.Spec.SubjectRef.Uid {
 				t.Fatalf("unexpected configuration operation: %+v", op)
 			}
 			f.call(t, false, "GET", target, human, nil, 200, nil)

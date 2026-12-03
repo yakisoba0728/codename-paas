@@ -117,14 +117,6 @@ func localTunnelWorker(ctx context.Context, store *postgres.Store, installation,
 	if err != nil {
 		return TunnelWorker{}, nil, err
 	}
-	raw, err := readAPISecret(os.Getenv("CODENAME_TUNNEL_ROTATION_KEY_FILE"), 32)
-	if err != nil {
-		return TunnelWorker{}, nil, err
-	}
-	defer clear(raw)
-	if len(raw) != 32 {
-		return TunnelWorker{}, nil, cpipc.ErrConfig
-	}
 	agent, err := openCloudflaredAgent()
 	if err != nil {
 		return TunnelWorker{}, nil, err
@@ -135,10 +127,9 @@ func localTunnelWorker(ctx context.Context, store *postgres.Store, installation,
 	if _, err := agent.Run(check, runtime.request(agentwire.CloudflaredCheck, postgres.TunnelWork{})); err != nil {
 		return TunnelWorker{}, nil, err
 	}
-	rotation := secretvalue.New(raw)
-	tunnels.TunnelWorkerDependencies = TunnelWorkerDependencies{Keys: keys, RotationKey: rotation, Egress: egress.New(),
+	tunnels.TunnelWorkerDependencies = TunnelWorkerDependencies{Keys: keys, Egress: egress.New(),
 		Connectors: runtime, Materials: intake, Finalizer: intake}
-	return tunnels, rotation.Destroy, nil
+	return tunnels, func() {}, nil
 }
 
 func openCloudflaredAgent() (cloudflared.Agent, error) {
