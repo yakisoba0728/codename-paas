@@ -34,7 +34,7 @@ func TestPostgresMigrations(t *testing.T) {
 	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE")
 	runBoundaries(t, ctx, admin, dsns)
 	checkRegistry(t, ctx, admin)
-	checkAdapter(t, ctx, dsns)
+	checkAdapter(t, ctx, dsns, adminDSN)
 	runLifecycle(t, ctx, admin, dsns)
 	runSQLFixture(t, ctx, admin, dsns, "db-round4.sql")
 	runSQLFixture(t, ctx, admin, dsns, "db-backup-acl.sql")
@@ -117,9 +117,9 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 	t.Log("catalog rights registry matches")
 }
 
-func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string) {
+func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adminDSN string) {
 	t.Helper()
-	roleDSNs := make(map[string]string, len(dsns))
+	roleDSNs := map[string]string{"test_admin": adminDSN}
 	for _, role := range roles[1:] {
 		if role != "backup" {
 			roleDSNs["codename_"+role] = dsns[role]
