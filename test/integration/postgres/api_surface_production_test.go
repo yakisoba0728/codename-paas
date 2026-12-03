@@ -169,11 +169,22 @@ func (s *surfaces) productionTailnetClaim(t *testing.T) {
 	proof := secretvalue.New([]byte("cdn_step_" + s.prove(t, intent)))
 	defer proof.Destroy()
 	ctx := s.backend.WithSession(ports.WithRequestID(s.ctx, model.RequestID(newFixtureID(t))), s.session)
+	if _, err := s.backend.AdmitTailnetJoin(ctx, scope, s.session, node, operation, proof, s.auth); !errors.Is(err, errcode.RES001) {
+		t.Fatalf("발급이 잠긴 설치에서 가입 수령을 허용함: %v", err)
+	}
+	_, err = s.admin.Exec(s.ctx, "UPDATE codename.installations SET issuance_locked=false WHERE id=$1", s.installation)
+	require(t, err)
+	t.Cleanup(func() {
+		_, err := s.admin.Exec(s.ctx, "UPDATE codename.installations SET issuance_locked=true WHERE id=$1", s.installation)
+		require(t, err)
+	})
 	if _, err := s.backend.AdmitTailnetJoin(ctx, scope, s.session, newFixtureID(t), operation, proof, s.auth); !errors.Is(err, errcode.RES001) {
 		t.Fatalf("다른 서버의 승인 증명을 받음: %v", err)
 	}
 	admission, err := s.backend.AdmitTailnetJoin(ctx, scope, s.session, node, operation, proof, s.auth)
-	require(t, err)
+	if err != nil {
+		s.describeTailnetFixture(t, node, operation, err)
+	}
 	if _, err := s.backend.AdmitTailnetJoin(ctx, scope, s.session, node, operation, proof, s.auth); !errors.Is(err, errcode.PLAN002) {
 		t.Fatalf("가입 수령 승인을 재사용함: %v", err)
 	}
@@ -181,7 +192,7 @@ func (s *surfaces) productionTailnetClaim(t *testing.T) {
 	require(t, err)
 	defer value.Destroy()
 	require(t, value.Reveal(func(raw []byte) error {
-		if string(raw) != "test-only-tailnet-key" || !expiry.After(time.Now()) {
+		if string(raw) != "tskey-test-only-tailnet" || !expiry.After(time.Now()) {
 			return errors.New("가입 자격 또는 만료가 일치하지 않음")
 		}
 		return nil
@@ -206,7 +217,7 @@ VALUES($1,$2,'tailnet-claim-fixture','tailscale','example.test',$3,true,now())`,
 	op := s.apply(t, plan, s.token, "", nil, 202)
 	var node work.ID
 	require(t, s.admin.QueryRow(s.ctx, "SELECT id::text FROM codename.servers WHERE org_id=$1 AND name=$2", s.orgID(), body.Name).Scan((*stringID)(&node)))
-	version := s.seedProviderVersion(t, keys, "tailnet-join", "test-only-tailnet-key")
+	version := s.seedProviderVersion(t, keys, "tailnet-join", "tskey-test-only-tailnet")
 	_, err = s.admin.Exec(s.ctx, `INSERT INTO codename.tailnet_join_material
 (org_id,id,server_id,account_id,operation_id,token_version_id,expires_at)
 VALUES($1,$2,$3,$4,$5,$6,now() + interval '2 minutes')`,
@@ -232,4 +243,25 @@ func (s *surfaces) productionUnavailableVerifier(t *testing.T) {
 	if access.TailnetJoinAvailable == nil || *access.TailnetJoinAvailable {
 		t.Fatal("연결되지 않은 워커의 Tailnet 가입을 공표함")
 	}
+}
+
+func (s *surfaces) describeTailnetFixture(t *testing.T, node work.ID, op model.OperationID, err error) {
+	t.Helper()
+	var state []byte
+	queryErr := s.admin.QueryRow(s.ctx, `
+SELECT jsonb_build_object('operationPhase', o.phase, 'operationScope', o.scope_kind, 'matchedSubject', o.subject_id=$3,
+    'matchedActor', o.actor_id=$4, 'action', o.action, 'actorKind', p.actor_kind, 'authority',o.authority,
+    'planPhase', p.phase, 'network', s.network_provider, 'inputNetwork', p.typed_input #>> '{spec,network,provider}',
+    'matchingAccount',s.provider_account_id::text=p.typed_input ->> 'providerAccountRef',
+    'policy',z.policy_generation=o.policy_generation, 'trust',i.trust_generation=o.trust_generation,
+    'issuanceLock',i.issuance_locked, 'restoreLock',i.restore_locked, 'upgradeLock',i.upgrade_failed_locked,
+    'member',member.role, 'revoked',member.revoked_at IS NOT NULL)
+FROM codename.operations o
+JOIN codename.change_plans p ON (p.org_id,p.id)=(o.org_id,o.plan_id)
+JOIN codename.organizations z ON z.id=o.org_id
+JOIN codename.installations i ON i.id=z.installation_id
+JOIN codename.servers s ON (s.org_id,s.id)=(o.org_id,$3)
+LEFT JOIN codename.memberships member ON (member.org_id,member.user_id)=(o.org_id,o.actor_id)
+WHERE (o.org_id,o.id)=($1,$2)`, s.orgID(), work.ID(op), node, s.subject).Scan(&state)
+	t.Fatalf("가입 수령 승인: %v, 픽스처 상태 %s (%v)", err, state, queryErr)
 }

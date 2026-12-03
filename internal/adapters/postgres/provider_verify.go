@@ -37,7 +37,10 @@ JOIN secret_payloads p ON (p.org_id,p.version_id,p.purpose)=(v.org_id,v.id,v.pur
 WHERE (a.org_id,a.id)=($2,$3)`, postgresID(installation), postgresID(org), postgresID(account)).
 			Scan(&material.Provider, &material.Account, &material.Zones, &material.Tags, &material.Version.SecretID,
 				&material.Version.VersionID, &material.Version.Purpose, &material.Payload.KeyID, &material.Payload.Data)
-		return errorsOrNotFoundCode(err, "could not read scoped provider verification material")
+		if err != nil {
+			return errorsOrNotFoundCode(err, "could not read scoped provider verification material")
+		}
+		return nil
 	})
 	return material, err
 }
