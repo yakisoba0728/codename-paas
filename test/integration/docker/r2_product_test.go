@@ -494,8 +494,14 @@ func (f *r2Fixture) assertHistoryFailover(socket string, stopAgent func(), stale
 		f.query("SELECT issuance_locked AND issuance_lock_reason='cp-history-regressed' FROM installations", &held)
 		return held
 	})
+	var audited bool
+	f.query(`SELECT count(*)=1 FROM installation_audit WHERE action='hold-history-regression' AND decision='allowed'
+        AND safe_fields->>'source'='agent-hello' AND safe_fields->>'evidenceDigest' ~ '^[0-9a-f]{64}$'`, &audited)
+	if !audited {
+		f.t.Fatal("history regression was locked without its audit evidence")
+	}
 	f.assertSignerCannotClearHold()
-	f.t.Log("CH-26 확인된 ACK 이전 물리 복제본 승격, 동일 DSN에서 실제 에이전트가 역행 감지, signer 잠금 및 해제 거부 확인")
+	f.t.Log("CH-26 확인된 ACK 이전 물리 복제본 승격, 동일 DSN에서 실제 에이전트가 역행 감지, signer 잠금·감사 및 해제 거부 확인")
 }
 
 func (f *r2Fixture) switchDatabase(standby testkit.PostgresStandby) {

@@ -191,14 +191,6 @@ func (store *Store) HoldHistoryRegression(ctx context.Context, evidence recovery
 		change != (model.PhaseChange{Phase: model.OperationHeld, Reason: model.ReasonCPHistoryRegressed}) {
 		return recovery.ErrHistory
 	}
-	request, err := (id.Random{}).New()
-	if err != nil {
-		return err
-	}
-	fields, err := json.Marshal(map[string]string{"source": string(evidence.Source), "evidenceDigest": evidence.EvidenceDigest.String()})
-	if err != nil {
-		return err
-	}
 	return store.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		q := sqlgen.New(tx)
 		installation := postgresID(evidence.Installation)
@@ -216,9 +208,21 @@ func (store *Store) HoldHistoryRegression(ctx context.Context, evidence recovery
 		if locked.RowsAffected() != 1 {
 			return recovery.ErrHistory
 		}
-		return databaseError("could not audit history regression", q.WriteInstallationAudit(ctx, sqlgen.WriteInstallationAuditParams{
-			InstallationID: installation, RequestID: postgresID(request), Action: "hold-history-regression",
-			Decision: "allowed", SafeFields: fields,
-		}))
+		return auditHistoryRegression(ctx, q, evidence)
 	})
+}
+
+func auditHistoryRegression(ctx context.Context, q *sqlgen.Queries, evidence recovery.Regression) error {
+	request, err := (id.Random{}).New()
+	if err != nil {
+		return err
+	}
+	fields, err := json.Marshal(map[string]string{"source": string(evidence.Source), "evidenceDigest": evidence.EvidenceDigest.String()})
+	if err != nil {
+		return err
+	}
+	return databaseError("could not audit history regression", q.WriteInstallationAudit(ctx, sqlgen.WriteInstallationAuditParams{
+		InstallationID: postgresID(evidence.Installation), RequestID: postgresID(request), Action: "hold-history-regression",
+		Decision: "allowed", SafeFields: fields,
+	}))
 }

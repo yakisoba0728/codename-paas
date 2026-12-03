@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/codename-dev/codename/internal/domain/recovery"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -174,14 +175,21 @@ ON CONFLICT (org_id, agent_id) DO UPDATE SET
 	return databaseError("could not save agent checkpoint", err)
 }
 
-func (tx *AgentTx) HoldInstallation(ctx context.Context) error {
+func (tx *AgentTx) HoldInstallation(ctx context.Context, digest work.Digest) error {
+	evidence := recovery.Regression{Installation: tx.scope.Installation, Source: recovery.AgentHello, EvidenceDigest: digest}
+	if !evidence.Valid() {
+		return recovery.ErrHistory
+	}
 	tag, err := tx.tx.Exec(ctx, `
 UPDATE installations SET issuance_locked = true, issuance_lock_reason = 'cp-history-regressed'
 WHERE id = $1 AND NOT issuance_locked`, postgresID(tx.scope.Installation))
 	if err == nil && tag.RowsAffected() != 1 {
 		return ErrNotFound
 	}
-	return databaseError("could not hold regressed installation", err)
+	if err != nil {
+		return databaseError("could not hold regressed installation", err)
+	}
+	return auditHistoryRegression(ctx, sqlgen.New(tx.tx), evidence)
 }
 
 type CommittedNodeReceipt struct {

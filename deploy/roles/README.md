@@ -43,7 +43,7 @@ API 서비스는 `/etc/codename/api/environment`에 `CODENAME_INSTALLATION_ID`, 
 `SigningKeyID`, `SigningPublicKey`가 들어간다. 지문과 공개 키는 소문자 16진수 형식이다.
 
 승인된 OCI 리비전과 단일 Docker 배치의 `EnsureRevision`은 River에서 worker로 들어온다.
-`bootstrap.DeploymentIssuer.IssueDeploymentStep`은 R4에서 승인하고 임대한 `ApprovedDeploymentStep`을 받아 PostgreSQL에 의도를 기록하고 `ports.WorkSigner.SignApprovedStep`을 호출한다. signer는 독립 근거를 다시 계산한 후 봉투를 기록한다. gateway 전달과 worker 영수증 검증은 그 봉투와 수신함을 사용한다.
+`bootstrap.DeploymentIssuer.IssueDeploymentStep`은 R4에서 승인하고 임대한 `ApprovedDeploymentStep`을 받아 PostgreSQL에 의도를 기록하고 `cpipc.StepSigner.SignApprovedStep`을 호출한다. 이 IPC 메서드는 signer의 `ports.WorkSigner.SignApprovedStep`에 연결된다. signer는 독립 근거를 다시 계산한 후 봉투를 기록한다. gateway 전달과 worker 영수증 검증은 그 봉투와 수신함을 사용한다.
 
 만료 복귀를 켜려면 에이전트 세션에 `EnrollmentAddress`와 소유자 전용 `ReturnDirectory`를 설정한다. 에이전트는 복귀 키와 CSR을 먼저 보존하며 `return-request.json`에 운영자 확인용 지문을 기록한다. 승인이 소비되면 새 등록 세대 인증서로 연결을 다시 맺는다. 승인 거래를 호출하는 관리 경로는 해당 역할의 승인 인터페이스에서 구성한다.
 

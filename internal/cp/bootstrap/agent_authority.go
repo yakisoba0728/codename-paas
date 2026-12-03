@@ -415,10 +415,11 @@ func (a agentAuthorityTx) regression(ctx context.Context, req cpipc.AgentRequest
 			Generation: node.TrustGeneration, Public: a.key.Public, NotBefore: a.key.NotBefore, ExpiresAt: a.key.Expires,
 		},
 	}
-	if _, err := journal.VerifyRegression(proof.Regression, a.now); err != nil {
+	digest, err := journal.VerifyRegression(proof.Regression, a.now)
+	if err != nil {
 		return nil, err
 	}
-	if err := a.tx.HoldInstallation(ctx); err != nil {
+	if err := a.tx.HoldInstallation(ctx, digest); err != nil {
 		return nil, err
 	}
 	return []byte{byte(agentwire.Diverged)}, nil
