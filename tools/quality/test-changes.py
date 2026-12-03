@@ -8,8 +8,16 @@ import subprocess
 import sys
 
 
-BYPASS = re.compile(r"\.Skip(?:f|Now)?\s*\(|\btesting\s*\.\s*Short\s*\(|\breturn\b")
-PROTECTED_FILES = {"Makefile", "tools/versions.lock", ".golangci.yml", ".go-arch-lint.yml"}
+BYPASS = re.compile(
+    r"\.\s*Skip(?:f|Now)?\s*\(|\btesting\s*\.\s*Short\s*\(|"
+    r"\breturn\b|\.\s*(?:Exit|Goexit)\s*\(|\bfunc\s+TestMain\b"
+)
+PROTECTED_FILES = {
+    "Makefile", "tools/versions.lock", ".golangci.yml", ".go-arch-lint.yml",
+    "api/generate.sh", "db/migrations/sync-blueprint", "test/integration/postgres/sqlc",
+    "test/integration/runtime/conformance.go", "test/security/run",
+    "internal/workcodec/signing.go", "internal/workcodec/signing_test.go",
+}
 PROTECTED_TREES = ("scripts/ci/", "tools/quality/", "tools/redocly/", ".github/")
 
 REASON = re.compile(r"^Test change reason:[ \t]*(\S.*)$", re.IGNORECASE | re.MULTILINE)
@@ -19,16 +27,20 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True)
 
 
-def test_changes(base, path):
-    diff = git("diff", "--no-ext-diff", "--no-color", "--unified=0", base, "--", path)
-    in_hunk = False
-    for line in diff.splitlines():
+def test_changes(revisions, path, *, added=False, untracked=False):
+    if untracked:
+        lines = ("+" + line for line in Path(path).read_text().splitlines())
+    else:
+        diff = git("diff", "--no-ext-diff", "--no-color", "--unified=0", *revisions, "--", path)
+        lines = diff.splitlines()
+    in_hunk = untracked
+    for line in lines:
         if line.startswith("@@ "):
             in_hunk = True
         if not in_hunk or line[:1] not in ("+", "-"):
             continue
         content = line[1:].strip()
-        if content.startswith(("//go:build", "// +build")):
+        if not added and content.startswith(("//go:build", "// +build")):
             yield f"{path}: 시험 빌드 태그 변경"
         if not content or content.startswith("//") or content in {"{", "}", ")", "},", "),"}:
             continue
@@ -38,12 +50,17 @@ def test_changes(base, path):
             yield f"{path}: 시험 건너뛰기 또는 조기 종료 추가"
 
 
-def candidates(base):
-    changes = git("diff", "--no-renames", "--name-status", "-z", base, "--")
+def candidates(base, head=None):
+    revisions = (base, head) if head else (base,)
+    changes = git("diff", "--no-renames", "--name-status", "-z", *revisions, "--")
     entries = iter(changes.rstrip("\0").split("\0") if changes else [])
-    for status, path in zip(entries, entries, strict=True):
-        if path.endswith("_test.go") and not status.startswith("A"):
-            yield from test_changes(base, path)
+    tracked = list(zip(entries, entries, strict=True))
+    untracked = set()
+    if not head:
+        untracked = set(git("ls-files", "--others", "--exclude-standard", "-z").split("\0")) - {""}
+    for status, path in tracked + [("A", path) for path in sorted(untracked)]:
+        if path.endswith("_test.go"):
+            yield from test_changes(revisions, path, added=status == "A", untracked=path in untracked)
         if (path in PROTECTED_FILES or path.startswith(PROTECTED_TREES)
                 or Path(path).parent == Path("test/contract") and path.endswith(".sh")):
             yield f"{path}: 보호된 게이트 정의 변경"
@@ -55,27 +72,45 @@ def candidates(base):
             yield f"{path}: 기존 골든 파일 변경"
 
 
-def has_reason():
+def main_base(base, head):
+    if base and base != "0" * 40:
+        return base
+    ref = "refs/remotes/origin/main"
+    if subprocess.run(["git", "show-ref", "--verify", "--quiet", ref]).returncode != 0:
+        ref = "refs/heads/main"
+    return git("merge-base", ref, head).strip()
+
+
+def has_reason(base, head):
     if os.environ.get("CI_TEST_CHANGE_REASON", "").strip():
         return True
     event = os.environ.get("GITHUB_EVENT_PATH")
-    if not event:
-        return False
-    body = json.loads(Path(event).read_text()).get("pull_request", {}).get("body") or ""
-    return bool(REASON.search(body))
+    if event:
+        body = json.loads(Path(event).read_text()).get("pull_request", {}).get("body") or ""
+        if REASON.search(body):
+            return True
+    trailers = git("log", "--format=%(trailers:key=Test-Change-Reason,valueonly,unfold=true)", f"{base}..{head}")
+    return bool(trailers.strip())
 
 
-def main(base):
-    changes = list(dict.fromkeys(candidates(base)))
+def main(base=None):
+    push = os.environ.get("GITHUB_EVENT_NAME") == "push"
+    head = os.environ["GITHUB_SHA"] if push else "HEAD"
+    if push and not base:
+        event = Path(os.environ["GITHUB_EVENT_PATH"])
+        base = json.loads(event.read_text())["before"]
+    base = main_base(base, head)
+    changes = list(dict.fromkeys(candidates(base, head if push else None)))
     if not changes:
         return 0
     for change in changes:
         print(change)
-    if has_reason():
+    if has_reason(base, head):
         return 0
-    print("PR 본문에 Test change reason: 줄로 변경 사유를 적어야 합니다.", file=sys.stderr)
+    print("PR 본문에 Test change reason: 줄을 적거나 커밋 끝에 Test-Change-Reason: 트레일러를 추가하세요. "
+          "로컬에서는 CI_TEST_CHANGE_REASON을 사용할 수 있습니다.", file=sys.stderr)
     return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(*sys.argv[1:]))

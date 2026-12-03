@@ -3,7 +3,6 @@ name: IR-0 build and bootstrap
 on:
   pull_request:
   push:
-    branches: [main]
 
 permissions:
   contents: read
@@ -21,7 +20,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        run: |
+          scripts/ci/runner-prereqs
+          python3 -I tools/quality/test-changes.py
       - uses: ./.github/actions/ci-round
+        if: github.event_name != 'push' || github.ref == 'refs/heads/main'
         with:
           ir: '0'
-          base: ${{ github.event.pull_request.base.sha }}
+          base: ${{ github.event.pull_request.base.sha || github.event.before }}
