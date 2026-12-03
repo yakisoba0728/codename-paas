@@ -10,6 +10,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 func guardedRevision() runtime.KubernetesRevision {
@@ -92,26 +93,28 @@ func TestKubernetesWorkloadHardening(t *testing.T) {
 		app.ReadinessProbe.TCPSocket == nil || app.ReadinessProbe.HTTPGet != nil {
 		t.Fatalf("unexpected baseline pod hardening: %+v", spec)
 	}
-	for _, invalid := range []struct {
-		name   string
-		change func(*core.PodSpec)
-	}{
-		{"unsigned volume", func(p *core.PodSpec) { p.Volumes = []core.Volume{{Name: "unexpected"}} }},
-		{"unsigned environment source", func(p *core.PodSpec) { p.Containers[0].EnvFrom = []core.EnvFromSource{{}} }},
-		{"unsigned value source", func(p *core.PodSpec) {
-			p.Containers[0].Env = []core.EnvVar{{Name: "TEST", ValueFrom: &core.EnvVarSource{}}}
-		}},
-		{"different account", func(p *core.PodSpec) { p.ServiceAccountName = "unapproved" }},
-		{"unspecified automount", func(p *core.PodSpec) { p.AutomountServiceAccountToken = nil }},
-		{"nodeName", func(p *core.PodSpec) { p.NodeName = "fixture-node" }},
-		{"tolerations", func(p *core.PodSpec) { p.Tolerations = []core.Toleration{{Key: "fixture"}} }},
-		{"imagePullSecrets", func(p *core.PodSpec) { p.ImagePullSecrets = []core.LocalObjectReference{{Name: "fixture"}} }},
-	} {
-		t.Run(invalid.name, func(t *testing.T) {
+	for _, invalid := range testkit.KubernetesDeploymentAdmissionCases() {
+		t.Run(invalid.Name, func(t *testing.T) {
 			candidate := spec.DeepCopy()
-			invalid.change(candidate)
+			invalid.Change(candidate)
 			if executor.allowedPod(candidate) {
 				t.Fatal("unsigned pod field was accepted")
+			}
+		})
+	}
+}
+
+func TestKubernetesServiceHardening(t *testing.T) {
+	spec := core.ServiceSpec{Type: core.ServiceTypeClusterIP}
+	if !allowedService(&spec) {
+		t.Fatal("ClusterIP service was rejected")
+	}
+	for _, invalid := range testkit.KubernetesServiceAdmissionCases() {
+		t.Run(invalid.Name, func(t *testing.T) {
+			candidate := spec.DeepCopy()
+			invalid.Change(candidate)
+			if allowedService(candidate) {
+				t.Fatal("service boundary accepted a forbidden specification")
 			}
 		})
 	}

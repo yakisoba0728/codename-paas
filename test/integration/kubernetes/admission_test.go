@@ -22,6 +22,7 @@ import (
 	"k8s.io/client-go/util/retry"
 
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 type admissionCase struct {
@@ -79,50 +80,10 @@ func addDeploymentAdmissionCases(t *testing.T, connector client.Interface, ns st
 
 	var cases []admissionCase
 	policy := ns + "-" + os.Getenv("R3B_CONNECTOR") + "-workload"
-	for _, sample := range []struct {
-		name, message string
-		change        func(*core.PodSpec)
-	}{
-		{"UnsignedVolume", "볼륨", func(p *core.PodSpec) {
-			p.Volumes = []core.Volume{{Name: "extra", VolumeSource: core.VolumeSource{EmptyDir: &core.EmptyDirVolumeSource{}}}}
-		}},
-		{"UnspecifiedAccount", "ServiceAccount가 필요", func(p *core.PodSpec) {
-			p.ServiceAccountName, p.DeprecatedServiceAccount = "", ""
-		}},
-		{"UnspecifiedAutomount", "자동 마운트", func(p *core.PodSpec) { p.AutomountServiceAccountToken = nil }},
-		{"ExtraContainer", "단일 앱 컨테이너", func(p *core.PodSpec) {
-			container := p.Containers[0].DeepCopy()
-			container.Name, container.Ports = "extra", nil
-			container.ReadinessProbe = nil
-			p.Containers = append(p.Containers, *container)
-		}},
-		{"InitContainer", "initContainers", func(p *core.PodSpec) {
-			container := p.Containers[0].DeepCopy()
-			container.Name, container.Ports = "extra", nil
-			container.ReadinessProbe = nil
-			p.InitContainers = []core.Container{*container}
-		}},
-		{"UnsignedConfigSource", "envFrom", func(p *core.PodSpec) {
-			p.Containers[0].EnvFrom = []core.EnvFromSource{{ConfigMapRef: &core.ConfigMapEnvSource{
-				LocalObjectReference: core.LocalObjectReference{Name: "fixture-config"},
-			}}}
-		}},
-		{"UnsignedValueSource", "valueFrom", func(p *core.PodSpec) {
-			p.Containers[0].Env = []core.EnvVar{{Name: "FIXTURE", ValueFrom: &core.EnvVarSource{
-				FieldRef: &core.ObjectFieldSelector{FieldPath: "metadata.name"},
-			}}}
-		}},
-		{"NodeName", "nodeName", func(p *core.PodSpec) { p.NodeName = "fixture-node" }},
-		{"Tolerations", "tolerations", func(p *core.PodSpec) {
-			p.Tolerations = []core.Toleration{{Key: "fixture", Operator: core.TolerationOpExists}}
-		}},
-		{"ImagePullSecrets", "imagePullSecrets", func(p *core.PodSpec) {
-			p.ImagePullSecrets = []core.LocalObjectReference{{Name: "fixture"}}
-		}},
-	} {
-		cases = append(cases, admissionCase{name: sample.name, rule: policy, message: sample.message, dryRun: func(ctx context.Context) error {
+	for _, sample := range testkit.KubernetesDeploymentAdmissionCases() {
+		cases = append(cases, admissionCase{name: sample.Name, rule: policy, message: sample.Message, dryRun: func(ctx context.Context) error {
 			candidate := fixture.DeepCopy()
-			sample.change(&candidate.Spec.Template.Spec)
+			sample.Change(&candidate.Spec.Template.Spec)
 			_, err := deployments.Create(ctx, candidate, create)
 			return err
 		}})
@@ -152,20 +113,10 @@ func addServiceAdmissionCases(t *testing.T, connector client.Interface, ns strin
 
 	policy := ns + "-" + os.Getenv("R3B_CONNECTOR") + "-service"
 	var cases []admissionCase
-	for _, sample := range []struct {
-		name, message string
-		change        func(*core.ServiceSpec)
-	}{
-		{"ExternalIPs", "externalIPs", func(s *core.ServiceSpec) { s.ExternalIPs = []string{"192.0.2.1"} }},
-		{"ExternalName", "ClusterIP 유형", func(s *core.ServiceSpec) {
-			s.Type, s.ExternalName, s.Selector = core.ServiceTypeExternalName, "fixture.example.invalid", nil
-		}},
-		{"NodePort", "ClusterIP 유형", func(s *core.ServiceSpec) { s.Type = core.ServiceTypeNodePort }},
-		{"LoadBalancer", "ClusterIP 유형", func(s *core.ServiceSpec) { s.Type = core.ServiceTypeLoadBalancer }},
-	} {
-		cases = append(cases, admissionCase{name: sample.name, rule: policy, message: sample.message, dryRun: func(ctx context.Context) error {
+	for _, sample := range testkit.KubernetesServiceAdmissionCases() {
+		cases = append(cases, admissionCase{name: sample.Name, rule: policy, message: sample.Message, dryRun: func(ctx context.Context) error {
 			candidate := fixture.DeepCopy()
-			sample.change(&candidate.Spec)
+			sample.Change(&candidate.Spec)
 			_, err := services.Create(ctx, candidate, create)
 			return err
 		}})
