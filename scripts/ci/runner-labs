@@ -42,12 +42,6 @@ cleanup() {
             rc=1
         fi
     fi
-    if mountpoint -q "$tmp/data/volumes"; then
-        "${sudo_cmd[@]}" umount --recursive "$tmp/data/volumes" || rc=1
-    fi
-    if mountpoint -q "$tmp/data"; then
-        "${sudo_cmd[@]}" umount --recursive "$tmp/data" || rc=1
-    fi
     if [[ -n $bridge ]]; then "${sudo_cmd[@]}" ip link delete "$bridge" || rc=1; fi
     "${sudo_cmd[@]}" rm -rf -- "$tmp" || rc=1
     exit "$rc"
@@ -93,32 +87,22 @@ printf 'Runquill cgroup 메모리 제한 (bytes) %s\n' "$(cat /sys/fs/cgroup/mem
 docker_version=$(awk -F '|' '$1=="reference" && $2=="docker" {print $3}' tools/versions.lock)
 actual=$(docker version --format '{{.Server.Version}}')
 printf 'Runquill Docker %s, 실습 참조 버전 %s\n' "$actual" "$docker_version"
-volume_tmpfs=
 if [[ $lab_scope == isolated && $(stat -f -c %T "$tmp") == overlayfs ]]; then
-    volume_tmpfs=1
+    memory_limit=$(cat /sys/fs/cgroup/memory.max)
+    volume_bytes=$((2 * 1024 * 1024 * 1024))
+    if [[ $memory_limit =~ ^[0-9]+$ ]] && (( memory_limit / 2 < volume_bytes )); then
+        volume_bytes=$((memory_limit / 2))
+    fi
+    export CODENAME_K3S_TMPFS_BYTES=$volume_bytes
+    printf '일회용 k3s 데이터 tmpfs 한도 %s bytes\n' "$volume_bytes"
 fi
-if [[ $actual != "$docker_version" || -n $volume_tmpfs ]]; then
+if [[ $actual != "$docker_version" ]]; then
     # Runquill의 데몬은 유지하고 실습용 소켓과 데이터 디렉터리를 따로 사용한다.
-    dockerd=$(command -v dockerd || true)
-    if [[ $actual != "$docker_version" || -z $dockerd ]]; then
-        arch=$(uname -m)
-        hash=$(awk -F '|' -v arch="$arch" '$1=="runner-download" && $2=="docker-" arch {print $4}' tools/versions.lock)
-        download "https://download.docker.com/linux/static/stable/$arch/docker-$docker_version.tgz" "$hash" "$tmp/docker.tgz"
-        tar -xzf "$tmp/docker.tgz" --strip-components=1 -C "$tmp/bin"
-        dockerd="$tmp/bin/dockerd"
-    fi
-    if [[ -n $volume_tmpfs ]]; then
-        # containerd overlay upperdirs live in the job daemon's k3s volumes.
-        memory_limit=$(cat /sys/fs/cgroup/memory.max)
-        volume_bytes=$((2 * 1024 * 1024 * 1024))
-        if [[ $memory_limit =~ ^[0-9]+$ ]] && (( memory_limit / 2 < volume_bytes )); then
-            volume_bytes=$((memory_limit / 2))
-        fi
-        mkdir -p "$tmp/data/volumes"
-        "${sudo_cmd[@]}" mount -t tmpfs -o "size=$volume_bytes,mode=0700" tmpfs "$tmp/data/volumes"
-        export CODENAME_K3S_TMPFS_BYTES=$volume_bytes
-        printf '일회용 k3s Docker 볼륨 tmpfs 한도 %s bytes\n' "$volume_bytes"
-    fi
+    arch=$(uname -m)
+    hash=$(awk -F '|' -v arch="$arch" '$1=="runner-download" && $2=="docker-" arch {print $4}' tools/versions.lock)
+    download "https://download.docker.com/linux/static/stable/$arch/docker-$docker_version.tgz" "$hash" "$tmp/docker.tgz"
+    tar -xzf "$tmp/docker.tgz" --strip-components=1 -C "$tmp/bin"
+    dockerd="$tmp/bin/dockerd"
     "${sudo_cmd[@]}" ip link add cn-runquill0 type bridge
     bridge=cn-runquill0
     "${sudo_cmd[@]}" ip addr add 172.30.0.1/24 dev "$bridge"
