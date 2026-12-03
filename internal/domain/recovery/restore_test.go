@@ -19,6 +19,7 @@ var operator = work.ID{9, 8, 7}
 type recoveryStore struct {
 	state                      recovery.State
 	events                     []recovery.EventKind
+	checkpoints                []recovery.Checkpoint
 	subjects                   []recovery.SubjectKey
 	proof                      []byte
 	nodesReady, providersReady bool
@@ -29,6 +30,7 @@ type recoveryStore struct {
 func (r *recoveryStore) InRecovery(ctx context.Context, _ work.ID, run func(context.Context, recovery.Tx, recovery.State) error) error {
 	tx := *r
 	tx.events = slices.Clone(tx.events)
+	tx.checkpoints = slices.Clone(tx.checkpoints)
 	tx.subjects = slices.Clone(tx.subjects)
 	if err := run(ctx, &tx, r.state); err != nil {
 		return err
@@ -40,6 +42,10 @@ func (r *recoveryStore) InRecovery(ctx context.Context, _ work.ID, run func(cont
 func (r *recoveryStore) ReapplyDenial(_ context.Context, entry recovery.Checkpoint, subject recovery.SubjectKey) error {
 	r.events = append(r.events, entry.Kind)
 	r.subjects = append(r.subjects, subject)
+	return nil
+}
+func (r *recoveryStore) AppendCheckpointSuffix(_ context.Context, entries []recovery.Checkpoint, _ ed25519.PublicKey) error {
+	r.checkpoints = append(r.checkpoints, entries...)
 	return nil
 }
 func (r *recoveryStore) PrepareEmergency(_ context.Context, _ work.ID, reason string) error {
@@ -125,6 +131,9 @@ func TestRecoveryFencesOldGenerationAfterCheckpointReplay(t *testing.T) {
 	must(t, service.Replay(ctx, installation, event.Head, []recovery.Checkpoint{event}, key))
 	if !slices.Equal(store.events, []recovery.EventKind{recovery.ProviderRevoked}) {
 		t.Fatalf("replayed events = %v", store.events)
+	}
+	if len(store.checkpoints) != 1 || store.checkpoints[0].Head != event.Head {
+		t.Fatal("the replayed event was not appended before fencing")
 	}
 	requireError(t, service.Fence(ctx, installation, false), recovery.ErrRestore)
 	completeRecovery(t, service, store, key)

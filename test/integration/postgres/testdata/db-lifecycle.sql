@@ -17,6 +17,7 @@ $assert$;
 \set I '00000000-0000-4000-8000-000000000001'
 \set P '00000000-0000-4000-8000-0000000000a9'
 \set O '00000000-0000-4000-8000-0000000000fe'
+\set SOURCE '00000000-0000-4000-8000-0000000000e2'
 
 \connect - api_login
 BEGIN;
@@ -250,9 +251,11 @@ SET LOCAL ROLE codename_api;
 SELECT set_config('app.org_id', :'A', true);
 SELECT qa4.expect_denied('W-1 API 웹훅 검증 기록 거부', 'UPDATE webhook_deliveries SET verified=true');
 SELECT qa4.expect_denied('W-2 API 웹훅 정리 거부', 'DELETE FROM webhook_deliveries');
-INSERT INTO trigger_observations (org_id,id,source_id,delivery_id,source_ref,observed_sha,observed_at)
-    VALUES (:'A','00000000-0000-4000-8000-000000000055','00000000-0000-4000-8000-0000000000e2',
-        '00000000-0000-4000-8000-000000000051','refs/heads/main',repeat('a',40),now());
+INSERT INTO trigger_observations (org_id,id,source_id,delivery_id,source_ref,transition_no,observed_sha,observed_at)
+    VALUES (:'A','00000000-0000-4000-8000-000000000055',:'SOURCE',
+        '00000000-0000-4000-8000-000000000051','refs/heads/main',1,repeat('a',40),now());
+INSERT INTO trigger_observation_heads (org_id,source_id,source_ref,head_sha,transition_no,lookup_started_at)
+    VALUES (:'A',:'SOURCE','refs/heads/main',repeat('a',40),1,'2026-12-03 00:00:01Z');
 INSERT INTO webhook_deliveries (org_id,source_id,delivery_id,event_type,raw_body,signature_header)
     VALUES
         (:'A','00000000-0000-4000-8000-0000000000e2','00000000-0000-4000-8000-000000000052','push','\x43','sha256='||repeat('1',64)),
@@ -275,6 +278,11 @@ SELECT qa4.expect_denied('W-5 다른 전달 ID와 같은 검증 본문 중복 �
 SELECT qa4.expect_rows('W-6 오래된 처리 웹훅만 정리', 'DELETE FROM webhook_deliveries', 1);
 SELECT qa4.expect_rows('W-7 검증 기록은 한 번만 기록',
     $$UPDATE webhook_deliveries SET processed_at=now(),verified=false WHERE processed_at IS NOT NULL$$, 0);
+SELECT qa4.expect_denied('TRG-1 worker의 head INSERT 거부',
+    $$INSERT INTO trigger_observation_heads (org_id) SELECT NULL WHERE false$$);
+SELECT qa4.expect_denied('TRG-2 worker의 head UPDATE 거부',
+    $$UPDATE trigger_observation_heads SET lookup_started_at=now()$$);
+SELECT qa4.expect_denied('TRG-3 worker의 head DELETE 거부', $$DELETE FROM trigger_observation_heads$$);
 COMMIT;
 
 \connect - api_login
@@ -283,9 +291,58 @@ SET LOCAL ROLE codename_api;
 SELECT set_config('app.org_id', :'A', true);
 SELECT qa4.expect_rows('W-8 원문 삭제 뒤 승인 참조·SHA 보존',
     $$SELECT id FROM trigger_observations WHERE source_ref='refs/heads/main' AND observed_sha=repeat('a',40)$$, 1);
-SELECT qa4.expect_denied('W-9 보존 이후 같은 소스·참조·SHA의 새 접수 거부',
-    format($sql$INSERT INTO trigger_observations (org_id,id,source_id,source_ref,observed_sha,observed_at)
-        VALUES (%L,'00000000-0000-4000-8000-000000000056','00000000-0000-4000-8000-0000000000e2',
-            'refs/heads/main',repeat('a',40),now())$sql$, :'A'), '23505');
-ROLLBACK;
+SELECT qa4.expect_rows('TRG-4 API가 소스·참조 head를 잠글 수 있음',
+    $$SELECT FROM trigger_observation_heads WHERE source_ref='refs/heads/main' AND transition_no=1 FOR UPDATE$$, 1);
+SELECT qa4.expect_denied('W-9 같은 소스·참조·전이 번호의 중복 접수 거부',
+    format($sql$INSERT INTO trigger_observations (org_id,id,source_id,source_ref,transition_no,observed_sha,observed_at)
+        VALUES (%L,gen_random_uuid(),%L,'refs/heads/main',1,repeat('b',40),now())$sql$, :'A', :'SOURCE'), '23505');
+SELECT qa4.expect_denied('TRG-5 전이 번호 0 거부',
+    format($sql$INSERT INTO trigger_observations (org_id,id,source_id,source_ref,transition_no,observed_sha,observed_at)
+        VALUES (%L,gen_random_uuid(),%L,'refs/heads/main',0,repeat('a',40),now())$sql$, :'A', :'SOURCE'), '23514');
+SELECT qa4.expect_denied('TRG-6 존재하지 않는 관측 전이로 head 결속 거부',
+    $$UPDATE trigger_observation_heads SET transition_no=2 WHERE transition_no=1$$, '23503');
+INSERT INTO trigger_observations (org_id,id,source_id,source_ref,transition_no,observed_sha,observed_at)
+    VALUES (:'A',gen_random_uuid(),:'SOURCE','refs/heads/main',2,repeat('b',40),now());
+SELECT qa4.expect_rows('TRG-7 다른 SHA를 전이 2로 기록',
+    $$UPDATE trigger_observation_heads SET head_sha=repeat('b',40),transition_no=2,lookup_started_at='2026-12-03 00:00:03Z'
+      WHERE lookup_started_at<'2026-12-03 00:00:03Z' AND transition_no=1 RETURNING transition_no$$, 1);
+SELECT qa4.expect_rows('TRG-8 같은 SHA를 재관측하면 시각만 전진',
+    $$UPDATE trigger_observation_heads SET lookup_started_at='2026-12-03 00:00:05Z'
+      WHERE lookup_started_at<'2026-12-03 00:00:05Z' AND head_sha=repeat('b',40) AND transition_no=2 RETURNING transition_no$$, 1);
+SELECT qa4.expect_rows('TRG-9 먼저 시작한 조회가 더 새 head를 덮지 못함',
+    $$UPDATE trigger_observation_heads SET head_sha=repeat('a',40),transition_no=3,lookup_started_at='2026-12-03 00:00:04Z'
+      WHERE lookup_started_at<'2026-12-03 00:00:04Z' RETURNING transition_no$$, 0);
+INSERT INTO trigger_observations (org_id,id,source_id,source_ref,transition_no,observed_sha,observed_at)
+    VALUES (:'A',gen_random_uuid(),:'SOURCE','refs/heads/main',3,repeat('a',40),now());
+SELECT qa4.expect_rows('TRG-10 첫 SHA로 돌아와도 새 전이 3을 기록',
+    $$UPDATE trigger_observation_heads SET head_sha=repeat('a',40),transition_no=3,lookup_started_at='2026-12-03 00:00:06Z'
+      WHERE lookup_started_at<'2026-12-03 00:00:06Z' AND transition_no=2 RETURNING transition_no$$, 1);
+SELECT qa4.expect_rows('TRG-11 A→B→A의 세 번 관측을 보존',
+    $$SELECT FROM (SELECT array_agg(left(observed_sha,1) ORDER BY transition_no) AS heads
+        FROM trigger_observations WHERE source_ref='refs/heads/main') AS trace WHERE heads=ARRAY['a','b','a']$$, 1);
+INSERT INTO change_plans (org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,
+    input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,
+    trust_generation,risk_level,impact,change_count,phase,expires_at)
+SELECT prior.org_id,obs.id,prior.project_id,prior.environment_id,obs.source_id,'trigger','planAppDeploy',prior.subject_kind,prior.subject_id,
+    prior.input_digest,prior.diff_digest,sha256(uuid_send(obs.id)),prior.typed_input,prior.sanitized_diff,prior.base_generation,
+    prior.base_policy_generation,prior.trust_generation,prior.risk_level,prior.impact,prior.change_count,prior.phase,now()+interval '1 hour'
+FROM operations AS seed JOIN change_plans AS prior ON prior.org_id=seed.org_id AND prior.id=seed.plan_id
+JOIN trigger_observations AS obs ON obs.org_id=prior.org_id WHERE seed.id=:'O' AND obs.source_id=:'SOURCE';
+INSERT INTO operations (org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,
+    action,scope_kind,authority,authority_ref,trigger_ref,trust_generation,policy_generation)
+SELECT plan.org_id,gen_random_uuid(),plan.project_id,plan.environment_id,plan.id,plan.plan_digest,plan.actor_id,plan.subject_kind,
+    plan.subject_id,plan.action,'environment','github-trigger',obs.id,obs.id,plan.trust_generation,plan.base_policy_generation
+FROM trigger_observations AS obs JOIN change_plans AS plan ON plan.org_id=obs.org_id AND plan.id=obs.id
+WHERE obs.source_id=:'SOURCE';
+SELECT qa4.expect_rows('TRG-12 같은 대상에 전이마다 Operation 하나',
+    $$SELECT FROM operations AS op JOIN trigger_observations AS obs ON obs.org_id=op.org_id AND obs.id=op.trigger_ref
+        WHERE op.authority='github-trigger' AND obs.source_ref='refs/heads/main'$$, 3);
+SELECT set_config('app.org_id', :'B', true);
+SELECT qa4.expect_rows('TRG-13 다른 조직의 head 조회 차단', $$SELECT FROM trigger_observation_heads$$, 0);
+SELECT qa4.expect_rows('TRG-14 다른 조직의 head 갱신 차단',
+    $$UPDATE trigger_observation_heads SET lookup_started_at=now() RETURNING transition_no$$, 0);
+SELECT qa4.expect_denied('TRG-15 다른 조직으로 head 삽입 거부',
+    format($sql$INSERT INTO trigger_observation_heads (org_id,source_id,source_ref,head_sha,transition_no,lookup_started_at)
+        VALUES (%L,%L,'refs/heads/main',repeat('a',40),1,now())$sql$, :'A', :'SOURCE'));
+COMMIT;
 \connect - postgres

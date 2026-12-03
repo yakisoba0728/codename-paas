@@ -1,6 +1,12 @@
 -- name: BindIdentityInstallation :exec
 SELECT set_config('app.installation_id', sqlc.arg(installation_id)::uuid::text, true);
 
+-- name: CheckpointEvidenceConfigured :one
+SELECT EXISTS (
+    SELECT FROM recovery_checkpoint_destinations
+    WHERE installation_id = sqlc.arg(installation_id) AND verified_at IS NOT NULL
+);
+
 -- name: BindIdentitySubject :exec
 SELECT set_config('app.subject_id', sqlc.arg(subject_id)::uuid::text, true);
 

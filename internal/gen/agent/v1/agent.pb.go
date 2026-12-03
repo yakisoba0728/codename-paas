@@ -2532,6 +2532,7 @@ type HistoryRegression struct {
 	//
 	//	*HistoryRegression_PreviousCheckpoint
 	//	*HistoryRegression_PreviousAck
+	//	*HistoryRegression_PreviousEnvelope
 	CommittedEvidence isHistoryRegression_CommittedEvidence `protobuf_oneof:"committed_evidence"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
@@ -2613,6 +2614,15 @@ func (x *HistoryRegression) GetPreviousAck() *ReceiptAck {
 	return nil
 }
 
+func (x *HistoryRegression) GetPreviousEnvelope() *SignedEnvelope {
+	if x != nil {
+		if x, ok := x.CommittedEvidence.(*HistoryRegression_PreviousEnvelope); ok {
+			return x.PreviousEnvelope
+		}
+	}
+	return nil
+}
+
 type isHistoryRegression_CommittedEvidence interface {
 	isHistoryRegression_CommittedEvidence()
 }
@@ -2625,9 +2635,15 @@ type HistoryRegression_PreviousAck struct {
 	PreviousAck *ReceiptAck `protobuf:"bytes,5,opt,name=previous_ack,json=previousAck,proto3,oneof"`
 }
 
+type HistoryRegression_PreviousEnvelope struct {
+	PreviousEnvelope *SignedEnvelope `protobuf:"bytes,6,opt,name=previous_envelope,json=previousEnvelope,proto3,oneof"`
+}
+
 func (*HistoryRegression_PreviousCheckpoint) isHistoryRegression_CommittedEvidence() {}
 
 func (*HistoryRegression_PreviousAck) isHistoryRegression_CommittedEvidence() {}
+
+func (*HistoryRegression_PreviousEnvelope) isHistoryRegression_CommittedEvidence() {}
 
 type ReportProof struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
@@ -3807,13 +3823,14 @@ const file_codename_agent_v1_agent_proto_rawDesc = "" +
 	"\x17previous_journal_digest\x18\x03 \x01(\fR\x15previousJournalDigest\x12+\n" +
 	"\x11session_challenge\x18\x04 \x01(\fR\x10sessionChallenge\x12A\n" +
 	"\freport_proof\x18\x05 \x01(\v2\x1e.codename.agent.v1.ReportProofR\vreportProof\x12S\n" +
-	"\x12history_regression\x18\x06 \x01(\v2$.codename.agent.v1.HistoryRegressionR\x11historyRegression\"\xfd\x02\n" +
+	"\x12history_regression\x18\x06 \x01(\v2$.codename.agent.v1.HistoryRegressionR\x11historyRegression\"\xcf\x03\n" +
 	"\x11HistoryRegression\x120\n" +
 	"\x14hello_signing_digest\x18\x01 \x01(\fR\x12helloSigningDigest\x122\n" +
 	"\x15last_receipt_sequence\x18\x02 \x01(\x04R\x13lastReceiptSequence\x12U\n" +
 	"\x13resource_watermarks\x18\x03 \x03(\v2$.codename.agent.v1.ResourceWatermarkR\x12resourceWatermarks\x12Q\n" +
 	"\x13previous_checkpoint\x18\x04 \x01(\v2\x1e.codename.agent.v1.HelloResultH\x00R\x12previousCheckpoint\x12B\n" +
-	"\fprevious_ack\x18\x05 \x01(\v2\x1d.codename.agent.v1.ReceiptAckH\x00R\vpreviousAckB\x14\n" +
+	"\fprevious_ack\x18\x05 \x01(\v2\x1d.codename.agent.v1.ReceiptAckH\x00R\vpreviousAck\x12P\n" +
+	"\x11previous_envelope\x18\x06 \x01(\v2!.codename.agent.v1.SignedEnvelopeH\x00R\x10previousEnvelopeB\x14\n" +
 	"\x12committed_evidence\"\xfb\x01\n" +
 	"\vReportProof\x12\x1d\n" +
 	"\n" +
@@ -4062,31 +4079,32 @@ var file_codename_agent_v1_agent_proto_depIdxs = []int32{
 	11, // 51: codename.agent.v1.HistoryRegression.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
 	10, // 52: codename.agent.v1.HistoryRegression.previous_checkpoint:type_name -> codename.agent.v1.HelloResult
 	26, // 53: codename.agent.v1.HistoryRegression.previous_ack:type_name -> codename.agent.v1.ReceiptAck
-	2,  // 54: codename.agent.v1.ReceiptAck.receipt_phase:type_name -> codename.agent.v1.ReceiptPhase
-	11, // 55: codename.agent.v1.ReceiptAck.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
-	43, // 56: codename.agent.v1.DataStreamGrant.expires_at:type_name -> google.protobuf.Timestamp
-	31, // 57: codename.agent.v1.DataStreamGrant.cursor:type_name -> codename.agent.v1.SpoolCursor
-	43, // 58: codename.agent.v1.DataStreamGrant.issued_at:type_name -> google.protobuf.Timestamp
-	43, // 59: codename.agent.v1.ScheduleLease.issued_at:type_name -> google.protobuf.Timestamp
-	43, // 60: codename.agent.v1.ScheduleLease.expires_at:type_name -> google.protobuf.Timestamp
-	31, // 61: codename.agent.v1.DataStreamHello.cursor:type_name -> codename.agent.v1.SpoolCursor
-	31, // 62: codename.agent.v1.LogBatch.cursor:type_name -> codename.agent.v1.SpoolCursor
-	33, // 63: codename.agent.v1.LogBatch.entries:type_name -> codename.agent.v1.LogEntry
-	25, // 64: codename.agent.v1.LogBatch.report_proof:type_name -> codename.agent.v1.ReportProof
-	43, // 65: codename.agent.v1.LogEntry.observed_at:type_name -> google.protobuf.Timestamp
-	3,  // 66: codename.agent.v1.LogEntry.kind:type_name -> codename.agent.v1.LogStreamKind
-	31, // 67: codename.agent.v1.LogAck.cursor:type_name -> codename.agent.v1.SpoolCursor
-	4,  // 68: codename.agent.v1.LogGap.reason:type_name -> codename.agent.v1.LogGapReason
-	25, // 69: codename.agent.v1.LogGap.report_proof:type_name -> codename.agent.v1.ReportProof
-	5,  // 70: codename.agent.v1.AgentService.Connect:input_type -> codename.agent.v1.AgentMessage
-	7,  // 71: codename.agent.v1.AgentService.OpenDataStream:input_type -> codename.agent.v1.AgentDataMessage
-	6,  // 72: codename.agent.v1.AgentService.Connect:output_type -> codename.agent.v1.ControlMessage
-	8,  // 73: codename.agent.v1.AgentService.OpenDataStream:output_type -> codename.agent.v1.ControlDataMessage
-	72, // [72:74] is the sub-list for method output_type
-	70, // [70:72] is the sub-list for method input_type
-	70, // [70:70] is the sub-list for extension type_name
-	70, // [70:70] is the sub-list for extension extendee
-	0,  // [0:70] is the sub-list for field type_name
+	38, // 54: codename.agent.v1.HistoryRegression.previous_envelope:type_name -> codename.agent.v1.SignedEnvelope
+	2,  // 55: codename.agent.v1.ReceiptAck.receipt_phase:type_name -> codename.agent.v1.ReceiptPhase
+	11, // 56: codename.agent.v1.ReceiptAck.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
+	43, // 57: codename.agent.v1.DataStreamGrant.expires_at:type_name -> google.protobuf.Timestamp
+	31, // 58: codename.agent.v1.DataStreamGrant.cursor:type_name -> codename.agent.v1.SpoolCursor
+	43, // 59: codename.agent.v1.DataStreamGrant.issued_at:type_name -> google.protobuf.Timestamp
+	43, // 60: codename.agent.v1.ScheduleLease.issued_at:type_name -> google.protobuf.Timestamp
+	43, // 61: codename.agent.v1.ScheduleLease.expires_at:type_name -> google.protobuf.Timestamp
+	31, // 62: codename.agent.v1.DataStreamHello.cursor:type_name -> codename.agent.v1.SpoolCursor
+	31, // 63: codename.agent.v1.LogBatch.cursor:type_name -> codename.agent.v1.SpoolCursor
+	33, // 64: codename.agent.v1.LogBatch.entries:type_name -> codename.agent.v1.LogEntry
+	25, // 65: codename.agent.v1.LogBatch.report_proof:type_name -> codename.agent.v1.ReportProof
+	43, // 66: codename.agent.v1.LogEntry.observed_at:type_name -> google.protobuf.Timestamp
+	3,  // 67: codename.agent.v1.LogEntry.kind:type_name -> codename.agent.v1.LogStreamKind
+	31, // 68: codename.agent.v1.LogAck.cursor:type_name -> codename.agent.v1.SpoolCursor
+	4,  // 69: codename.agent.v1.LogGap.reason:type_name -> codename.agent.v1.LogGapReason
+	25, // 70: codename.agent.v1.LogGap.report_proof:type_name -> codename.agent.v1.ReportProof
+	5,  // 71: codename.agent.v1.AgentService.Connect:input_type -> codename.agent.v1.AgentMessage
+	7,  // 72: codename.agent.v1.AgentService.OpenDataStream:input_type -> codename.agent.v1.AgentDataMessage
+	6,  // 73: codename.agent.v1.AgentService.Connect:output_type -> codename.agent.v1.ControlMessage
+	8,  // 74: codename.agent.v1.AgentService.OpenDataStream:output_type -> codename.agent.v1.ControlDataMessage
+	73, // [73:75] is the sub-list for method output_type
+	71, // [71:73] is the sub-list for method input_type
+	71, // [71:71] is the sub-list for extension type_name
+	71, // [71:71] is the sub-list for extension extendee
+	0,  // [0:71] is the sub-list for field type_name
 }
 
 func init() { file_codename_agent_v1_agent_proto_init() }
@@ -4133,6 +4151,7 @@ func file_codename_agent_v1_agent_proto_init() {
 	file_codename_agent_v1_agent_proto_msgTypes[19].OneofWrappers = []any{
 		(*HistoryRegression_PreviousCheckpoint)(nil),
 		(*HistoryRegression_PreviousAck)(nil),
+		(*HistoryRegression_PreviousEnvelope)(nil),
 	}
 	file_codename_agent_v1_agent_proto_msgTypes[22].OneofWrappers = []any{}
 	type x struct{}

@@ -28,13 +28,15 @@ type WorkerConfig struct {
 	Signer           cpipc.Endpoint
 	ProviderMaterial *cpipc.Endpoint
 	GitHubIntake     cpipc.Endpoint
+	LogIntake        *cpipc.Endpoint
 }
 
 type WorkerDependencies struct {
 	NotificationCredential NotificationCredential
 	Verifier               operations.ReceiptVerifier
+	LogGrants              LogGrantResolver
 	Dispatch               func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
-	ResolveProvider        func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake) (providers.Effect, error)
+	ResolveProvider        func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
 	GitHub                 *supply.Webhooks
 	RegistryGC             *rollout.ImageGC
 	Deployments            DeploymentResolver
@@ -105,10 +107,36 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 			return ctx.Err()
 		},
 	}
-	return loop.Run(ctx)
+	return runWithLogIntake(ctx, config, deps.LogGrants, store, loop.Run)
 }
 
-func providerDispatch(config WorkerConfig, deps WorkerDependencies, leases ports.StepLeases, next ports.DispatchHandler) (ports.DispatchHandler, error) {
+func runWithLogIntake(ctx context.Context, config WorkerConfig, grants LogGrantResolver, store *postgres.Store, run func(context.Context) error) error {
+	if config.LogIntake == nil {
+		if grants != nil {
+			return cpipc.ErrConfig
+		}
+		return run(ctx)
+	}
+	if grants == nil {
+		return cpipc.ErrConfig
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	server, err := cpipc.StartLogIntake(ctx, *config.LogIntake, workerLogHandler(config.Installation, grants, store))
+	if err != nil {
+		return err
+	}
+	intake := make(chan error, 1)
+	go func() {
+		intake <- server.Wait()
+		cancel()
+	}()
+	err = run(ctx)
+	cancel()
+	return errors.Join(err, <-intake)
+}
+
+func providerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgres.Store, next ports.DispatchHandler) (ports.DispatchHandler, error) {
 	if deps.ResolveProvider == nil && config.ProviderMaterial == nil {
 		return next, nil
 	}
@@ -119,9 +147,12 @@ func providerDispatch(config WorkerConfig, deps WorkerDependencies, leases ports
 	if err != nil {
 		return nil, err
 	}
-	dispatch := providers.Dispatch{Holder: ports.ID(config.Principal), Leases: leases, Next: next,
+	approval := func(ctx context.Context, step ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
+		return store.ReadProviderMaterialApproval(ctx, config.Installation, step)
+	}
+	dispatch := providers.Dispatch{Holder: ports.ID(config.Principal), Leases: store, Next: next,
 		Resolve: func(ctx context.Context, notice ports.DispatchNotice) (providers.Effect, error) {
-			return deps.ResolveProvider(ctx, notice, intake)
+			return deps.ResolveProvider(ctx, notice, intake, approval)
 		},
 	}
 	return dispatch.Handle, nil
