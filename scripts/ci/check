@@ -52,6 +52,8 @@ lint() {
     fi
     if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == self-hosted ]]; then
         lint_env=(env GOGC=40 GOMAXPROCS=2)
+        # A cold Runquill analysis reached zero issues after 8m30s in run 47099458312.
+        lint_flags+=(--timeout=12m)
     fi
     lint_tool=$(phase_time lint.install-golangci "$install_tool" golangci-lint)
     staticcheck=$(phase_time lint.install-staticcheck "$install_tool" staticcheck)
