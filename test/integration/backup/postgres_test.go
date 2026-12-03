@@ -3,7 +3,9 @@
 package backup_test
 
 import (
+	"context"
 	"errors"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestPostgresBackupRestore(t *testing.T) {
@@ -24,10 +27,14 @@ func TestPostgresBackupRestore(t *testing.T) {
 	conn, err := pgx.Connect(ctx, dsn)
 	must(t, err)
 	t.Cleanup(func() { _ = conn.Close(t.Context()) })
-	_, err = conn.Exec(ctx, "CREATE TABLE history (generation int, accepted int); INSERT INTO history VALUES (2, 10)")
-	must(t, err)
+	installBackupSchema(t, ctx, conn)
+	dumpDSN := testkit.BackupLogin(t, ctx, conn, dsn)
+	assertBackupAccess(t, ctx, dumpDSN)
+	checkBackupACL(t, ctx, conn)
+	counts := tableCounts(t, ctx, conn)
+
 	dir := privateDir(t)
-	source, targetDSN := toolsFor(t, dir, dsn)
+	source := postgresTool(t, dir, dumpDSN)
 	archiveObjects := memoryObjects{}
 	archive, err := backup.NewArchive(archiveObjects, dir, 16*backup.ObjectSize)
 	must(t, err)
@@ -38,17 +45,27 @@ func TestPostgresBackupRestore(t *testing.T) {
 	m, err := archive.Create(ctx, source, installation, now, recipient, sign)
 	must(t, err)
 
-	_, err = conn.Exec(ctx, "UPDATE history SET generation = 4, accepted = 23")
+	_, err = conn.Exec(ctx, "UPDATE codename_queue.fixture_history SET generation = 4, accepted = 23")
 	must(t, err)
 	_, err = conn.Exec(ctx, "CREATE DATABASE restored TEMPLATE template0")
 	must(t, err)
-	target, targetConn := targetDSN()
-	must(t, archive.Restore(ctx, m, installation, key, identity, target))
-	recovered, err := pgx.Connect(ctx, targetConn)
+	targetURL, err := url.Parse(dsn)
+	must(t, err)
+	targetURL.Path = "/restored"
+	target := postgresTool(t, dir, targetURL.String())
+	recovered, err := pgx.Connect(ctx, targetURL.String())
 	must(t, err)
 	t.Cleanup(func() { _ = recovered.Close(t.Context()) })
+	_, err = recovered.Exec(ctx, "REVOKE TEMPORARY ON DATABASE restored FROM PUBLIC; REVOKE ALL ON SCHEMA public FROM PUBLIC")
+	must(t, err)
+	must(t, archive.Restore(ctx, m, installation, key, identity, target))
+	if got := tableCounts(t, ctx, recovered); !maps.Equal(counts, got) {
+		t.Fatalf("restored table counts differ: %v != %v", got, counts)
+	}
+	checkBackupACL(t, ctx, recovered)
+	t.Logf("restored %d tables with identical row counts and backup ACL", len(counts))
 	var generation, accepted int
-	must(t, recovered.QueryRow(ctx, "SELECT generation, accepted FROM history").Scan(&generation, &accepted))
+	must(t, recovered.QueryRow(ctx, "SELECT generation, accepted FROM codename_queue.fixture_history").Scan(&generation, &accepted))
 	if generation != 2 || accepted != 10 {
 		t.Fatalf("restored history = %d/%d", generation, accepted)
 	}
@@ -73,7 +90,7 @@ func TestPostgresBackupRestore(t *testing.T) {
 	requireError(t, archive.Restore(ctx, m, installation, key, identity, target), backup.ErrIntegrity)
 }
 
-func toolsFor(t *testing.T, dir, dsn string) (*backup.Postgres, func() (*backup.Postgres, string)) {
+func postgresTool(t *testing.T, dir, dsn string) *backup.Postgres {
 	t.Helper()
 	const bin = "/usr/lib/postgresql/18/bin"
 	local, err := url.Parse(dsn)
@@ -81,20 +98,117 @@ func toolsFor(t *testing.T, dir, dsn string) (*backup.Postgres, func() (*backup.
 	password, _ := local.User.Password()
 	user := local.User.Username()
 	local.User = url.User(user)
-	passfile := filepath.Join(dir, "passfile")
-	must(t, os.WriteFile(passfile, []byte(strings.Join([]string{local.Hostname(), local.Port(), "*", user, password}, ":")+"\n"), 0o600))
-	newTool := func() *backup.Postgres {
-		t.Helper()
-		p, err := backup.NewPostgres(bin+"/pg_dump", bin+"/pg_restore", dir, local.String(), passfile, 30*time.Second)
-		must(t, err)
-		return p
+	passfile := filepath.Join(dir, user+".passfile")
+	must(t, os.WriteFile(passfile, []byte(strings.Join([]string{local.Hostname(), local.Port(), local.Path[1:], user, password}, ":")+"\n"), 0o600))
+	p, err := backup.NewPostgres(bin+"/pg_dump", bin+"/pg_restore", dir, local.String(), passfile, 30*time.Second)
+	must(t, err)
+	return p
+}
+
+func installBackupSchema(t *testing.T, ctx context.Context, conn *pgx.Conn) {
+	t.Helper()
+	var version int
+	must(t, conn.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&version))
+	if version != 180007 {
+		t.Fatalf("PostgreSQL version = %d, want 180007", version)
 	}
-	return newTool(), func() (*backup.Postgres, string) {
-		local.Path = "/restored"
-		p := newTool()
-		local.User = url.UserPassword(user, password)
-		return p, local.String()
+	database := pgx.Identifier{conn.Config().Database}.Sanitize()
+	roles, err := os.ReadFile("../../../db/roles.sql")
+	must(t, err)
+	_, err = conn.Exec(ctx, strings.ReplaceAll(string(roles), `:"DBNAME"`, database))
+	must(t, err)
+	migration, err := os.ReadFile("../../../db/migrations/0001_init.sql")
+	must(t, err)
+	up, _, ok := strings.Cut(string(migration), "-- +goose Down")
+	if !ok {
+		t.Fatal("migration is missing its Up/Down boundary")
 	}
+	_, err = conn.Exec(ctx, "BEGIN; SET LOCAL ROLE codename_migrator; "+up+"\nCOMMIT;")
+	must(t, err)
+	_, err = conn.Exec(ctx, `
+		INSERT INTO codename.installations (id, access_profile, isolation_profile, management_origin)
+		VALUES ('00000000-0000-4000-8000-000000000001', 'local', 'standard', 'https://admin.example.test');
+		INSERT INTO codename.organizations (id, installation_id, name) VALUES
+			('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-000000000001', 'org-a'),
+			('00000000-0000-4000-8000-00000000000b', '00000000-0000-4000-8000-000000000001', 'org-b');
+		INSERT INTO codename.projects (org_id, id, name)
+			SELECT id, '00000000-0000-4000-8000-000000000011', 'backup-test'
+			FROM codename.organizations;
+		BEGIN;
+		SET LOCAL ROLE codename_migrator;
+		CREATE TABLE codename_queue.fixture_history (generation int, accepted int);
+		INSERT INTO codename_queue.fixture_history VALUES (2, 10);
+		ALTER TABLE codename_queue.fixture_history ENABLE ROW LEVEL SECURITY;
+		ALTER TABLE codename_queue.fixture_history FORCE ROW LEVEL SECURITY;
+		CREATE TABLE codename_migrations.fixture_version (version int);
+		INSERT INTO codename_migrations.fixture_version VALUES (1);
+		COMMIT;`)
+	must(t, err)
+}
+
+func assertBackupAccess(t *testing.T, ctx context.Context, dsn string) {
+	t.Helper()
+	session, err := pgx.Connect(ctx, dsn)
+	must(t, err)
+	t.Cleanup(func() { _ = session.Close(t.Context()) })
+	_, err = session.Exec(ctx, "SET ROLE codename_backup")
+	must(t, err)
+	var orgs, projects int
+	must(t, session.QueryRow(ctx, `SELECT (SELECT count(*) FROM codename.organizations),
+		(SELECT count(*) FROM codename.projects)`).Scan(&orgs, &projects))
+	if orgs != 2 || projects != 2 {
+		t.Fatalf("backup role saw %d organizations and %d projects", orgs, projects)
+	}
+	for _, statement := range []string{
+		"INSERT INTO codename.organizations DEFAULT VALUES",
+		"UPDATE codename.organizations SET name = name",
+		"DELETE FROM codename.organizations",
+		"TRUNCATE codename.projects",
+		"CREATE TABLE codename.forbidden (id integer)",
+		"CREATE TABLE public.forbidden (id integer)",
+		"CREATE TEMP TABLE forbidden (id integer)",
+		"SELECT nextval('codename.audit_events_id_seq')",
+		"SET ROLE codename_migrator",
+	} {
+		_, err := session.Exec(ctx, statement)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Fatalf("%s: want 42501, got %v", statement, err)
+		}
+		t.Logf("%s rejected with 42501", statement)
+	}
+}
+
+func checkBackupACL(t *testing.T, ctx context.Context, conn *pgx.Conn) {
+	t.Helper()
+	sql, err := os.ReadFile("../postgres/testdata/db-backup-acl.sql")
+	must(t, err)
+	_, err = conn.Exec(ctx, string(sql))
+	must(t, err)
+	var unprotected int
+	must(t, conn.QueryRow(ctx, `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+		WHERE n.nspname IN ('codename','codename_queue') AND c.relkind IN ('r','p')
+			AND NOT (c.relrowsecurity AND c.relforcerowsecurity)`).Scan(&unprotected))
+	if unprotected != 0 {
+		t.Fatalf("found %d Codename tables without FORCE RLS", unprotected)
+	}
+}
+
+func tableCounts(t *testing.T, ctx context.Context, conn *pgx.Conn) map[string]int64 {
+	t.Helper()
+	rows, err := conn.Query(ctx, `SELECT schemaname, tablename FROM pg_tables
+		WHERE schemaname IN ('codename', 'codename_queue', 'codename_migrations')`)
+	must(t, err)
+	tables, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Schema, Table string }])
+	must(t, err)
+	counts := make(map[string]int64, len(tables))
+	for _, table := range tables {
+		name := pgx.Identifier{table.Schema, table.Table}.Sanitize()
+		var count int64
+		must(t, conn.QueryRow(ctx, "SELECT count(*) FROM "+name).Scan(&count))
+		counts[name] = count
+	}
+	return counts
 }
 
 func history(generation work.Generation, accepted uint64) recovery.History {

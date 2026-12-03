@@ -35,7 +35,7 @@ func NewPostgres(dump, restore, dir, dsn, passfile string, timeout time.Duration
 
 func postgresConnection(dsn, passfile string) (string, error) {
 	connection, err := url.Parse(dsn)
-	if err != nil || (connection.Scheme != "postgres" && connection.Scheme != "postgresql") || connection.Hostname() == "" ||
+	if err != nil || (connection.Scheme != "postgres" && connection.Scheme != "postgresql") ||
 		connection.User == nil || connection.User.Username() == "" || len(connection.Path) < 2 || connection.Fragment != "" || connection.RawPath != "" ||
 		strings.ContainsAny(connection.Host, ",%") || strings.Contains(connection.Path[1:], "/") {
 		return "", ErrPostgres
@@ -53,6 +53,11 @@ func postgresConnection(dsn, passfile string) (string, error) {
 	}
 	for key, values := range query {
 		switch key {
+		case "host":
+			if len(values) != 1 || connection.Host != "" ||
+				!filepath.IsAbs(values[0]) || filepath.Clean(values[0]) != values[0] || strings.Contains(values[0], ",") {
+				return "", ErrPostgres
+			}
 		case "sslmode", "sslrootcert", "sslcert", "sslkey", "connect_timeout":
 			if len(values) != 1 || values[0] == "" {
 				return "", ErrPostgres
@@ -60,6 +65,9 @@ func postgresConnection(dsn, passfile string) (string, error) {
 		default:
 			return "", ErrPostgres
 		}
+	}
+	if connection.Hostname() == "" && query.Get("host") == "" {
+		return "", ErrPostgres
 	}
 	if query.Get("sslmode") == "" {
 		query.Set("sslmode", "verify-full")
@@ -200,7 +208,8 @@ func waitForRestoreReader(ctx context.Context, root *os.Root, exited <-chan stru
 
 func (p *Postgres) executable(dir, fifo string, dump bool) (execargv.ApprovedExecutable, []string, error) {
 	program := p.dump
-	args := []string{"--no-password", "--dbname=" + p.connection, "--format=custom", "--no-sync", "--file=" + fifo}
+	args := []string{"--no-password", "--dbname=" + p.connection, "--role=codename_backup", "--format=custom", "--no-sync",
+		"--schema=codename", "--schema=codename_queue", "--schema=codename_migrations", "--file=" + fifo}
 	if !dump {
 		program = p.restore
 		args = []string{"--no-password", "--dbname=" + p.connection, "--single-transaction", "--exit-on-error", "--format=custom", fifo}
