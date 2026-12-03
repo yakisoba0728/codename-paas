@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	runPrefix = "cn-r0b2-"
-	runLabel  = "codename.example/test-run"
-	gateLabel = "codename.example/ir0-gate"
+	runPrefix   = "cn-r0b2-"
+	runLabel    = "codename.example/test-run"
+	gateLabel   = "codename.example/ir0-gate"
+	liveTimeout = 3 * time.Minute
 )
 
 // TerminationSignal requests graceful shutdown of a fixture process.
@@ -33,12 +34,17 @@ type liveRun struct {
 
 func newLiveRun(t testing.TB, toggle string) liveRun {
 	t.Helper()
+	return newLiveRunWithTimeout(t, toggle, liveTimeout)
+}
+
+func newLiveRunWithTimeout(t testing.TB, toggle string, timeout time.Duration) liveRun {
+	t.Helper()
 	if os.Getenv(toggle) != "1" {
 		t.Skipf("%s=1", toggle)
 	}
 	signalCtx, release := signal.NotifyContext(t.Context(), os.Interrupt, TerminationSignal)
 	t.Cleanup(release)
-	ctx, cancel := context.WithTimeout(signalCtx, 3*time.Minute)
+	ctx, cancel := context.WithTimeout(signalCtx, timeout)
 	t.Cleanup(cancel)
 	return liveRun{name: runPrefix + strings.ToLower(rand.Text()), ctx: ctx, t: t}
 }

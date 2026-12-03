@@ -67,7 +67,8 @@ var exposedExpectations = map[string][]string{
 		"planImportBundle", "planNotificationSet", "planNotificationTest", "planOperationCancel", "planPlacementGroupSet",
 		"planProjectCreate", "planProviderAccountConnect", "planRegistrySet", "planReleaseRollback",
 		"planResolveHeldOperation", "planSecretBind", "planSecretRevoke", "planServerAdd", "planServerEdit",
-		"planServerRemove", "planSourceConnect", "planSpecApply", "validateSpec"},
+		"planServerRemove", "planSourceConnect", "planSpecApply", "validateSpec",
+		"planRouteSet", "planRouteDelete", "planTunnelConnect", "planTunnelRotate", "planTunnelDelete"},
 	"E-RES-001": {"getAssignment", "getBackup", "getBackupDestination", "getBackupPolicy", "getBuildPool",
 		"getEnrollment", "getNotification", "getProviderAccount", "getRelease", "getRoute", "getSecret", "getSource",
 		"getTunnel", "getVolumeClaim", "verifyBackupDestination", "verifyProviderAccount", "verifyRoute"},
@@ -95,7 +96,7 @@ var readExpectations = map[string][]string{
 // IR6-B-01: REST, CLI and MCP return the same result, problem fields, audit and effect counts and event IDs on
 // the real API process.
 func TestSurfaceParity(t *testing.T) {
-	ctx, dsn := testkit.Postgres(t)
+	ctx, dsn := testkit.PostgresWithTimeout(t, 8*time.Minute)
 	admin := connect(t, ctx, dsn)
 	root, err := filepath.Abs("../../..")
 	require(t, err)
@@ -111,6 +112,7 @@ func TestSurfaceParity(t *testing.T) {
 		s := newSurfaces(t, h, root)
 		s.installation, s.apiDSN, s.key = installation, dsns["api"], key
 		t.Run("ExposedOperations", s.exposedOperations)
+		t.Run("TailnetJoinUnavailable", s.tailnetJoinUnavailable)
 		t.Run("HumanCommands", s.humanCommands)
 		t.Run("MCPReadTools", s.readTools)
 		t.Run("MCPToolsets", s.mcpToolsets)
@@ -491,8 +493,9 @@ func (s *apiFixture) cliOptions(token string, stdin *strings.Reader, stdout, std
 // operation behind (exposedExpectations). Successful writes are covered by PlanReplayAndEventIDs.
 func (s *surfaces) exposedOperations(t *testing.T) {
 	// Human commands combine HTTP calls or need a separate proof and request file.
-	special := strings.Fields("applyChangePlan streamOperation approveApproval approveApprovalBatch approveEnrollment createToken denyApproval enableAI finishLogin finishStepUp logout reauthenticate revokeToken startLogin startStepUp")
+	special := strings.Fields("applyChangePlan streamOperation approveApproval approveApprovalBatch approveEnrollment createToken denyApproval enableAI finishLogin finishStepUp logout reauthenticate revokeToken startLogin startStepUp issueTailnetJoin")
 	expected := expectedCodes(exposedExpectations)
+	until := time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)
 	observed := map[string]string{}
 	for _, id := range s.exposed {
 		op, known := s.ops[id]
@@ -505,6 +508,10 @@ func (s *surfaces) exposedOperations(t *testing.T) {
 		}
 		key := "parity-" + strings.ToLower(rand.Text())
 		body, stdin, extra := "{}", "{}", []string(nil)
+		if id == "listAudit" {
+			op.Path += "?until=" + until + "&pageSize=100&action=createToken"
+			extra = []string{"--until", until, "--page-size", "100", "--action", "createToken"}
+		}
 		if id == "planSecretSet" {
 			// The CLI takes the key from argv and the raw value from stdin, so both surfaces get one valid request.
 			body = `{"key":"PARITY_SECRET","value":"synthetic-parity","purpose":"build","baseGeneration":0}`
@@ -526,6 +533,27 @@ func (s *surfaces) exposedOperations(t *testing.T) {
 	}
 	if want := len(s.exposed) - len(special); len(observed) != want {
 		t.Fatalf("REST·CLI 대조 %d건, 예상 %d건", len(observed), want)
+	}
+}
+
+func (s *surfaces) tailnetJoinUnavailable(t *testing.T) {
+	op := s.ops["issueTailnetJoin"]
+	before := s.effects(t)
+	body := fmt.Sprintf(`{"operationRef":%q}`, s.id(t, "operationId"))
+	rest, status := s.rest(t, op, s.token, body, strings.ToLower(rand.Text()))
+	if rest.code() != "E-RES-001" || !registered(rest, status, -1) || s.effects(t) != before {
+		t.Fatalf("비활성 Tailnet 가입 요청: REST %s (HTTP %d)", rest, status)
+	}
+
+	var output, diagnostics bytes.Buffer
+	options := s.cliOptions(s.token, strings.NewReader(""), &output, &diagnostics)
+	args := []string{"server", "add", "--network", "tailscale", "--org-id", s.orgID().String(),
+		"--server-id", s.id(t, "serverId"), "--join-operation", s.id(t, "operationId"), "-o", "json"}
+	exit := cli.Run(s.ctx, args, options)
+	result := decodeOutcome(t, exit == 0, output.Bytes())
+	change := s.effects(t).minus(before)
+	if result.code() != "E-CLI-001" || !registered(result, -1, exit) || change.Plans != 0 || change.Operations != 0 {
+		t.Fatalf("비활성 Tailnet 가입 요청: CLI %s (종료 %d), 효과 %+v", result, exit, change)
 	}
 }
 
@@ -680,8 +708,9 @@ func (s *surfaces) readTools(t *testing.T) {
 		args, extra := s.toolArguments(t, op, body), []string(nil)
 		if id == "listAudit" {
 			// Reads are audited, so a fixed upper bound keeps each surface from seeing the previous surface's read.
-			op.Path += "?until=" + until + "&pageSize=100"
-			args["until"], args["pageSize"], extra = until, 100, []string{"--until", until, "--page-size", "100"}
+			op.Path += "?until=" + until + "&pageSize=100&action=createToken"
+			args["until"], args["pageSize"], args["action"] = until, 100, "createToken"
+			extra = []string{"--until", until, "--page-size", "100", "--action", "createToken"}
 		}
 		if len(observed) == 35 {
 			token = s.newReader(t, allToolsets)
