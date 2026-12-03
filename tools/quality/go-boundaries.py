@@ -182,10 +182,10 @@ func Start(path string, args []string) (int, uintptr, error) { return syscall.St
         r"plainDialer\.DialContext.*\(forbidigo\)", r"secureDialer\.DialContext.*\(forbidigo\)",
     ))
     typed_dialer = """package cloudflare
-import ("context"; "net")
+import ("context"; "net"; "net/netip")
 type embedded struct { net.Dialer }
-func Connect(ctx context.Context, dialer *net.Dialer, address *net.TCPAddr) (net.Conn, error) {
-    return dialer.DialTCP(ctx, "tcp", nil, address)
+func Connect(ctx context.Context, dialer *net.Dialer, address netip.AddrPort) (net.Conn, error) {
+    return dialer.DialTCP(ctx, "tcp", netip.AddrPort{}, address)
 }
 var Packet = net.ListenMulticastUDP
 """
