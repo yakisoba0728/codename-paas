@@ -37,7 +37,11 @@ const (
 	revisionKey = "codename.example/revision"
 )
 
-var install = work.ID{64}
+var (
+	install   = work.ID{64}
+	dockerApp = work.ID{33}
+	dockerEnv = work.ID{35}
+)
 
 type mixedFixture struct {
 	ctx              context.Context
@@ -50,6 +54,7 @@ type mixedFixture struct {
 	namespace        string
 	proxyMu          sync.RWMutex
 	address          string
+	probeConnected   bool
 }
 
 func TestRealMixedRelease(t *testing.T) {
@@ -96,7 +101,7 @@ func prepareMixed(t *testing.T, namespace string) *mixedFixture {
 	engine, err := lab.NewClient()
 	require(t, err)
 	t.Cleanup(func() { require(t, engine.Close()) })
-	_, err = lab.Docker(ctx, "container", "run", "-d", "--network", "host", "--name", "cn-r4d-probe", lab.ImageID, "sleep", "600")
+	_, err = lab.Docker(ctx, "container", "run", "-d", "--network", "none", "--name", "cn-r4d-probe", lab.ImageID, "sleep", "600")
 	require(t, err)
 	config, admin, err := testkit.OpenK3s(os.Getenv("KUBECONFIG"))
 	require(t, err)
@@ -152,13 +157,25 @@ func (f *mixedFixture) dockerPhase(t *testing.T, c releases.Command) {
 	switch c.Token.Phase {
 	case releases.Prepare:
 		f.applyDocker(t, c, c.Desired, runtime.DockerEnsure)
+		if !f.probeConnected {
+			network := "cn-net-" + dockerEnv.String() + "-" + dockerApp.String()
+			_, err := f.lab.Docker(f.ctx, "network", "connect", network, "cn-r4d-probe")
+			require(t, err)
+			f.probeConnected = true
+		}
 	case releases.Verify, releases.Shift:
 		observation, err := f.d.Observe(f.ctx, c.Token.Target, c.Token.Resource)
 		require(t, err)
 		for _, replica := range observation.Docker {
 			if replica.Running && replica.RevisionID == c.Desired.ID {
 				address := net.JoinHostPort(replica.Address, "80")
-				require(t, wait.PollUntilContextTimeout(f.ctx, 50*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) { return f.dockerHTTP(ctx, address) == nil, nil }))
+				var probeErr error
+				if err := wait.PollUntilContextTimeout(f.ctx, 50*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) {
+					probeErr = f.dockerHTTP(ctx, address)
+					return probeErr == nil, nil
+				}); err != nil {
+					t.Fatalf("Docker phase %v at %s: %v (last probe: %v)", c.Token.Phase, address, err, probeErr)
+				}
 				if c.Token.Phase == releases.Shift {
 					f.proxyMu.Lock()
 					f.address = address
@@ -177,9 +194,9 @@ func (f *mixedFixture) dockerPhase(t *testing.T, c releases.Command) {
 
 func (f *mixedFixture) applyDocker(t *testing.T, c releases.Command, revision releases.Revision, action runtime.DockerOperation) {
 	t.Helper()
-	step, err := runtime.NewDockerAction(runtime.ResolvedPlacement{Target: c.Token.Target, Resource: c.Token.Resource, ApplicationID: work.ID{33},
+	step, err := runtime.NewDockerAction(runtime.ResolvedPlacement{Target: c.Token.Target, Resource: c.Token.Resource, ApplicationID: dockerApp,
 		RevisionID: revision.ID, ImageDigest: revision.Digest, Docker: &runtime.DockerPlacement{
-			InstallationID: install, OrganizationID: work.ID{34}, EnvironmentID: work.ID{35}, Operation: action, Repository: repository, Port: 80, Replicas: 1,
+			InstallationID: install, OrganizationID: work.ID{34}, EnvironmentID: dockerEnv, Operation: action, Repository: repository, Port: 80, Replicas: 1,
 		}})
 	require(t, err)
 	envelope := bind(t, c, step)
@@ -197,17 +214,23 @@ func (f *mixedFixture) kubernetesPhase(t *testing.T, c releases.Command) release
 	case releases.Prepare:
 		effect = runtime.KubernetesRevision{Ref: c.Token.Resource, RevisionID: c.Desired.ID, Repository: repository, Digest: c.Desired.Digest, Port: 80, Replicas: 1}
 	case releases.Verify:
-		require(t, wait.PollUntilContextTimeout(f.ctx, 100*time.Millisecond, 20*time.Second, true, func(ctx context.Context) (bool, error) {
+		if err := wait.PollUntilContextTimeout(f.ctx, 100*time.Millisecond, 20*time.Second, true, func(ctx context.Context) (bool, error) {
 			rows, err := f.kube.AppsV1().Deployments(f.namespace).List(ctx, meta.ListOptions{LabelSelector: revisionKey + "=" + c.Desired.ID.String()})
 			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status.AvailableReplicas == 1, err
-		}))
+		}); err != nil {
+			t.Fatalf("Kubernetes candidate %v did not become available: %v", c.Desired.ID, err)
+		}
 	case releases.Shift:
 		effect = runtime.KubernetesRoute{Ref: c.Token.Resource, RevisionID: c.Desired.ID, Hostname: hostname, Profile: runtime.ProfileGateway, Port: 80}
 	case releases.VerifyServing:
-		require(t, wait.PollUntilContextTimeout(f.ctx, 100*time.Millisecond, 20*time.Second, true, func(ctx context.Context) (bool, error) {
-			observation, err := f.k.Observe(ctx, c.Token.Target, c.Token.Resource)
-			return err == nil && observation.Ready && observation.RevisionID == c.Desired.ID, nil
-		}))
+		var observation runtime.Observation
+		var probeErr error
+		if err := wait.PollUntilContextTimeout(f.ctx, 100*time.Millisecond, 20*time.Second, true, func(ctx context.Context) (bool, error) {
+			observation, probeErr = f.k.Observe(ctx, c.Token.Target, c.Token.Resource)
+			return probeErr == nil && observation.Ready && observation.RevisionID == c.Desired.ID, nil
+		}); err != nil {
+			t.Fatalf("Kubernetes revision %v did not serve: %v (last observation: %+v, error: %v)", c.Desired.ID, err, observation, probeErr)
+		}
 	case releases.Retire:
 		if c.Retiring.ID != (work.ID{}) {
 			effect = runtime.KubernetesRetirement{Ref: c.Token.Resource, RevisionID: c.Retiring.ID}
@@ -220,9 +243,8 @@ func (f *mixedFixture) kubernetesPhase(t *testing.T, c releases.Command) release
 	if receipt.Outcome == runtime.OutcomeRejected && c.Token.Phase == releases.Shift && c.Desired.ID[0] == byte(f.probe.rejected.Load()) {
 		return releases.Failed
 	}
-	require(t, err)
-	if receipt.Outcome != runtime.OutcomeObserved {
-		t.Fatalf("Kubernetes receipt = %+v", receipt)
+	if err != nil || receipt.Outcome != runtime.OutcomeObserved {
+		t.Fatalf("Kubernetes phase %v, revision %v: receipt %+v, error %v", c.Token.Phase, c.Desired.ID, receipt, err)
 	}
 	return releases.Succeeded
 }
