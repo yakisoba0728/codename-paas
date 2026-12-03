@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -55,7 +56,7 @@ func NewIdentityStore(store *Store, installation work.ID, key secretvalue.Value)
 		mac.Write([]byte("codename/postgres/decision/v1"))
 		mac.Write(installation[:])
 		mac.Sum(replayKey[:0])
-		setup, err = cipher.NewGCMWithRandomNonce(block)
+		setup, err = cipher.NewGCM(block)
 		return err
 	})
 	if err != nil {
@@ -172,7 +173,7 @@ func (s *IdentityStore) AuthorizeOrganization(ctx context.Context, organization 
 
 func (r *identityRows) TrustGeneration(ctx context.Context) (work.Generation, error) {
 	value, err := r.q.LockTrustGeneration(ctx, postgresID(r.owner.installation))
-	return work.Generation(value), lookupError(err)
+	return work.Generation(unsignedCounter(value)), lookupError(err)
 }
 
 func (r *identityRows) HasOwner(ctx context.Context) (bool, error) {
@@ -216,7 +217,7 @@ func (r *identityRows) User(ctx context.Context, subject model.SubjectID) (ident
 func userFromRow(row sqlgen.LockIdentityUserRow) identity.User {
 	return identity.User{ID: model.SubjectID(row.ID.Bytes), Account: row.AccountName,
 		PasswordPHC: row.PasswordPhc, TOTPCiphertext: row.MfaCiphertext, Disabled: row.DisabledAt.Valid,
-		CredentialGeneration: work.Generation(row.CredentialGeneration), LastTOTPStep: uint64(row.LastTotpStep)}
+		CredentialGeneration: work.Generation(unsignedCounter(row.CredentialGeneration)), LastTOTPStep: unsignedCounter(row.LastTotpStep)}
 }
 
 func (r *identityRows) CreateOwner(ctx context.Context, user identity.User, codes []work.Digest) error {
@@ -245,7 +246,7 @@ func (r *identityRows) insertOwner(ctx context.Context, org, subject, installati
 	}
 	if err := r.q.InsertIdentityUser(ctx, sqlgen.InsertIdentityUserParams{ID: subject, InstallationID: installation,
 		AccountName: user.Account, PasswordPhc: user.PasswordPHC, MfaCiphertext: user.TOTPCiphertext,
-		CredentialGeneration: int64(user.CredentialGeneration), LastTotpStep: int64(user.LastTOTPStep)}); err != nil {
+		CredentialGeneration: signedStepGeneration(uint64(user.CredentialGeneration)), LastTotpStep: signedStepGeneration(uint64(user.LastTOTPStep))}); err != nil {
 		return err
 	}
 	if err := r.q.InsertOwnerOrganization(ctx, sqlgen.InsertOwnerOrganizationParams{ID: org, InstallationID: installation}); err != nil {
@@ -261,7 +262,7 @@ func (r *identityRows) UpdateUser(ctx context.Context, user identity.User) error
 	return requireWrite(r.q.UpdateIdentityUser(ctx, sqlgen.UpdateIdentityUserParams{
 		ID: postgresID(work.ID(user.ID)), InstallationID: postgresID(r.owner.installation),
 		AccountName: user.Account, PasswordPhc: user.PasswordPHC, MfaCiphertext: user.TOTPCiphertext,
-		CredentialGeneration: int64(user.CredentialGeneration), LastTotpStep: int64(user.LastTOTPStep), Disabled: user.Disabled,
+		CredentialGeneration: signedStepGeneration(uint64(user.CredentialGeneration)), LastTotpStep: signedStepGeneration(uint64(user.LastTOTPStep)), Disabled: user.Disabled,
 	}))
 }
 
@@ -293,7 +294,7 @@ func (r *identityRows) InsertLoginChallenge(ctx context.Context, challenge ident
 	purpose := "login"
 	var packet []byte
 	var tokenMAC any
-	var generation any = int64(challenge.Generation)
+	var generation any = signedStepGeneration(uint64(challenge.Generation))
 	if challenge.SetupUser.ID != (model.SubjectID{}) {
 		if len(r.bootstrapMAC) == 0 {
 			return errcode.AUTH001
@@ -304,7 +305,9 @@ func (r *identityRows) InsertLoginChallenge(ctx context.Context, challenge ident
 			return err
 		}
 		defer clear(data)
-		packet = r.owner.setup.Seal(nil, nil, data, challengeID[:])
+		nonce := make([]byte, r.owner.setup.NonceSize())
+		rand.Read(nonce)
+		packet = r.owner.setup.Seal(nonce, nonce, data, challengeID[:])
 	}
 	if err := r.q.BindIdentityChallenge(ctx, postgresID(challengeID)); err != nil {
 		return lookupError(err)
@@ -312,7 +315,7 @@ func (r *identityRows) InsertLoginChallenge(ctx context.Context, challenge ident
 	return databaseError("could not insert MFA challenge", r.q.InsertIdentityChallenge(ctx, sqlgen.InsertIdentityChallengeParams{
 		ID: postgresID(challengeID), InstallationID: postgresID(r.owner.installation), UserID: postgresID(work.ID(challenge.UserID)),
 		Purpose: purpose, ChallengeMac: challenge.MAC[:], PendingCiphertext: packet, ExpiresAt: timestamp(challenge.ExpiresAt),
-		CredentialGeneration: generation, TrustGeneration: int64(challenge.TrustGeneration), BootstrapTokenMac: tokenMAC,
+		CredentialGeneration: generation, TrustGeneration: signedStepGeneration(uint64(challenge.TrustGeneration)), BootstrapTokenMac: tokenMAC,
 	}))
 }
 
@@ -325,7 +328,12 @@ func (r *identityRows) SetupChallenge(ctx context.Context, id model.ChallengeID)
 	if err != nil {
 		return identity.LoginChallenge{}, lookupError(err)
 	}
-	data, err := r.owner.setup.Open(nil, nil, row.PendingCiphertext, id[:])
+	nonceSize := r.owner.setup.NonceSize()
+	if len(row.PendingCiphertext) < nonceSize {
+		return identity.LoginChallenge{}, errcode.PLATFORM001
+	}
+	nonce, packet := row.PendingCiphertext[:nonceSize], row.PendingCiphertext[nonceSize:]
+	data, err := r.owner.setup.Open(nil, nonce, packet, id[:])
 	if err != nil {
 		return identity.LoginChallenge{}, databaseError("could not open bootstrap challenge", err)
 	}
@@ -354,7 +362,7 @@ func (r *identityRows) LoginChallenge(ctx context.Context, mac work.Digest) (ide
 func challengeFromRow(row sqlgen.LockLoginChallengeRow) identity.LoginChallenge {
 	return identity.LoginChallenge{ID: model.ChallengeID(row.ID.Bytes), UserID: model.SubjectID(row.UserID.Bytes),
 		MAC: digestValue(row.ChallengeMac), ExpiresAt: row.ExpiresAt.Time,
-		Generation: work.Generation(row.CredentialGeneration), TrustGeneration: work.Generation(row.TrustGeneration)}
+		Generation: work.Generation(unsignedCounter(row.CredentialGeneration)), TrustGeneration: work.Generation(unsignedCounter(row.TrustGeneration))}
 }
 
 func (r *identityRows) DeleteLoginChallenge(ctx context.Context, id model.ChallengeID) error {
@@ -401,4 +409,11 @@ func (r *identityRows) AppendIdentityEvent(ctx context.Context, event audit.Iden
 		return ErrTenantScope
 	}
 	return writeInstallationAudit(ctx, r.q, event)
+}
+
+func unsignedCounter(value int64) uint64 {
+	if value < 0 {
+		return 0
+	}
+	return uint64(value)
 }

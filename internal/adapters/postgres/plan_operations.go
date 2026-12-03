@@ -39,7 +39,7 @@ func (tx *tenantTx) InsertAuthorized(ctx context.Context, input ports.Authorized
 		return err
 	}
 	if !row.ID.Valid || row.ActorID.Bytes != work.ID(authorization.Subject.ID()) || row.Action != string(op.Action) ||
-		work.Generation(row.PBasePolicyGeneration) != authorization.PolicyGeneration ||
+		work.Generation(unsignedCounter(row.PBasePolicyGeneration)) != authorization.PolicyGeneration ||
 		authorization.PlanDigest != digestValue(row.PPlanDigest) || tx.scopeFor(row.ProjectID, row.EnvironmentID) != op.Scope {
 		return errcode.RES001
 	}

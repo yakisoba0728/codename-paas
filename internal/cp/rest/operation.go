@@ -3,6 +3,7 @@ package rest
 import (
 	"bytes"
 	"context"
+	"math"
 	"net/netip"
 	"slices"
 	"time"
@@ -38,7 +39,8 @@ func (s *strictServer) getOperation(ctx context.Context, request server.GetOpera
 	if err != nil {
 		return nil, err
 	}
-	return server.GetOperation200JSONResponse{Body: operationResponse(view)}, nil
+	body, err := operationResponse(view)
+	return server.GetOperation200JSONResponse{Body: body}, err
 }
 
 func (h *IdentityHandlers) readCredential(ctx context.Context, token secretvalue.Value) (identity.AuthenticatedToken, error) {
@@ -73,8 +75,11 @@ func (h *IdentityHandlers) readCredential(ctx context.Context, token secretvalue
 	return credential, nil
 }
 
-func operationResponse(view OperationView) server.Operation {
+func operationResponse(view OperationView) (server.Operation, error) {
 	op := view.Operation
+	if op.Generation > math.MaxInt64 {
+		return server.Operation{}, errcode.PLATFORM001
+	}
 	ref := server.SubjectRef{Kind: server.SubjectRefKind(view.SubjectKind), Uid: server.UID(view.Subject)}
 	if ref.Kind == "resource" {
 		ref = server.SubjectRef{Kind: "Operation", Uid: server.UID(op.ID)}
@@ -91,5 +96,5 @@ func operationResponse(view OperationView) server.Operation {
 			Environment: optionalUID(op.Scope.EnvironmentID), Generation: server.Generation(op.Generation), ResourceVersion: "rv-1",
 			CreatedAt: view.CreatedAt, UpdatedAt: view.UpdatedAt},
 		Spec:   server.OperationSpec{Type: string(op.Action), PlanRef: optionalUID(work.ID(op.PlanID)), SubjectRef: ref},
-		Status: status}
+		Status: status}, nil
 }

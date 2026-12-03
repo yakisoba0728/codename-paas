@@ -69,7 +69,7 @@ func (tx *tenantTx) scopeFor(project, environment pgtype.UUID) model.ScopeRef {
 func (tx *tenantTx) planValue(row sqlgen.LockChangePlanRow) model.ChangePlan {
 	return model.ChangePlan{ID: model.PlanID(row.ID.Bytes), Scope: tx.scopeFor(row.ProjectID, row.EnvironmentID),
 		Subject: model.SubjectID(row.ActorID.Bytes), Action: model.Action(row.Action), Phase: model.PlanPhase(row.Phase),
-		Digest: digestValue(row.PPlanDigest), BaseGeneration: work.Generation(row.PBaseGeneration), Risk: model.Risk(row.RiskLevel),
+		Digest: digestValue(row.PPlanDigest), BaseGeneration: work.Generation(unsignedCounter(row.PBaseGeneration)), Risk: model.Risk(row.RiskLevel),
 		Irreversible: row.Irreversible, ExpiresAt: row.ExpiresAt.Time.UTC()}
 }
 
@@ -105,16 +105,19 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 		kind != meta.SubjectKind || kind != r.session.scope.Subject().Kind() {
 		return ErrTenantScope
 	}
+	if meta.ChangeCount < 0 || meta.ChangeCount > 500 {
+		return errcode.REQ006
+	}
 	inputDigest := sha256.Sum256(meta.Input)
 	planID := postgresID(work.ID(plan.ID))
 	err := r.queries.InsertChangePlan(ctx, sqlgen.InsertChangePlanParams{
 		OrgID: r.org(), ID: planID, ProjectID: postgresID(plan.Scope.ProjectID), EnvironmentID: postgresID(plan.Scope.EnvironmentID),
 		ActorID: postgresID(work.ID(plan.Subject)), ActorKind: actor, Action: string(plan.Action), SubjectKind: "resource",
 		SubjectID: postgresID(meta.Resource.Resource.ID), InputDigest: inputDigest[:], DiffDigest: meta.DiffDigest[:],
-		PlanDigest: plan.Digest[:], TypedInput: meta.Input, BaseGeneration: int64(plan.BaseGeneration),
-		BasePolicyGeneration: int64(meta.PolicyGeneration), TrustGeneration: int64(meta.TrustGeneration),
+		PlanDigest: plan.Digest[:], TypedInput: meta.Input, BaseGeneration: signedStepGeneration(uint64(plan.BaseGeneration)),
+		BasePolicyGeneration: signedStepGeneration(uint64(meta.PolicyGeneration)), TrustGeneration: signedStepGeneration(uint64(meta.TrustGeneration)),
 		RiskLevel: sqlgen.Risk(plan.Risk), Irreversible: plan.Irreversible, ChangeCount: int32(meta.ChangeCount),
-		Phase: sqlgen.PlanPhase(plan.Phase), ExpiresAt: timestamp(plan.ExpiresAt), ResourceFence: int64(meta.Resource.Resource.Fence),
+		Phase: sqlgen.PlanPhase(plan.Phase), ExpiresAt: timestamp(plan.ExpiresAt), ResourceFence: signedStepGeneration(uint64(meta.Resource.Resource.Fence)),
 	})
 	if err != nil {
 		return databaseError("could not insert plan and metadata", err)
@@ -171,9 +174,9 @@ func (r *planRows) Metadata(ctx context.Context, id model.PlanID) (plans.Metadat
 	}
 	_, credential, kind := planActor(credentialKind(row.ActorKind))
 	return plans.Metadata{SubjectKind: kind, Credential: credential, Resource: ports.ScopedResource{
-		Scope: ref, Resource: work.ResourceRef{ID: row.SubjectID.Bytes, Generation: work.Generation(row.PBaseGeneration),
-			Fence: work.ResourceFence(row.PResourceFence)},
-	}, PolicyGeneration: work.Generation(row.PBasePolicyGeneration), TrustGeneration: work.Generation(row.PTrustGeneration),
+		Scope: ref, Resource: work.ResourceRef{ID: row.SubjectID.Bytes, Generation: work.Generation(unsignedCounter(row.PBaseGeneration)),
+			Fence: work.ResourceFence(unsignedCounter(row.PResourceFence))},
+	}, PolicyGeneration: work.Generation(unsignedCounter(row.PBasePolicyGeneration)), TrustGeneration: work.Generation(unsignedCounter(row.PTrustGeneration)),
 		ChangeCount: int(row.ChangeCount), Input: row.TypedInput, DiffDigest: digestValue(row.PDiffDigest)}, nil
 }
 

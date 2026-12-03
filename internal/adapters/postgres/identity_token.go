@@ -57,7 +57,7 @@ func (r *identityRows) TokenGrant(ctx context.Context, subject model.SubjectID, 
 	}
 	return identity.TokenGrant{Scope: scope, Permissions: permissions, MaxRisk: model.RiskDestructive,
 		Toolsets:         []string{"read", "deploy", "config", "routes", "servers", "backups"},
-		PolicyGeneration: work.Generation(generation), CanIssue: true}, nil
+		PolicyGeneration: work.Generation(unsignedCounter(generation)), CanIssue: true}, nil
 }
 
 func tokenScope(scope model.ScopeRef) sqlgen.LockTokenScopeParams {
@@ -82,7 +82,7 @@ func (r *identityRows) TokenByMAC(ctx context.Context, mac work.Digest) (identit
 	return identity.TokenRecord{ID: row.ID.Bytes, Issuer: model.SubjectID(row.IssuedBy.Bytes), MAC: mac,
 		TokenSpec: identity.TokenSpec{Kind: identity.TokenKind(row.Kind), Scope: scope, Application: row.ApplicationID.Bytes,
 			Permissions: row.ScopeNames, Risk: model.Risk(row.MaxRisk), Toolsets: row.Toolsets, IPs: row.IpAllowlist},
-		CredentialGeneration: work.Generation(row.TCredentialGeneration), TrustGeneration: work.Generation(row.TTrustGeneration),
+		CredentialGeneration: work.Generation(unsignedCounter(row.TCredentialGeneration)), TrustGeneration: work.Generation(unsignedCounter(row.TTrustGeneration)),
 		ExpiresAt: row.ExpiresAt.Time, Revoked: row.RevokedAt.Valid}, nil
 }
 
@@ -109,6 +109,9 @@ func (r *identityRows) InsertToken(ctx context.Context, token identity.TokenReco
 	scope := tokenScope(token.Scope)
 	tokenID, issuer := postgresID(token.ID), postgresID(work.ID(token.Issuer))
 	if token.Kind == identity.TokenConfirmation {
+		if token.MaxChanges < 0 || token.MaxChanges > 100 {
+			return errcode.REQ006
+		}
 		var digest any
 		if token.PlanID != (model.PlanID{}) {
 			digest = token.PlanDigest[:]
@@ -117,8 +120,8 @@ func (r *identityRows) InsertToken(ctx context.Context, token identity.TokenReco
 			OrgID: scope.OrgID, ID: tokenID, ProjectID: scope.ProjectID, EnvironmentID: scope.EnvironmentID,
 			IssuedBy: issuer, TokenMac: token.MAC[:], RiskLevel: sqlgen.Risk(token.Risk),
 			MaxChanges: pgtype.Int4{Int32: int32(token.MaxChanges), Valid: token.MaxChanges > 0},
-			PlanID:     postgresID(work.ID(token.PlanID)), PlanDigest: digest, TrustGeneration: int64(token.TrustGeneration),
-			PolicyGeneration: int64(token.PolicyGeneration), CredentialGeneration: int64(token.CredentialGeneration),
+			PlanID:     postgresID(work.ID(token.PlanID)), PlanDigest: digest, TrustGeneration: signedStepGeneration(uint64(token.TrustGeneration)),
+			PolicyGeneration: signedStepGeneration(uint64(token.PolicyGeneration)), CredentialGeneration: signedStepGeneration(uint64(token.CredentialGeneration)),
 			ExpiresAt: timestamp(token.ExpiresAt),
 		}))
 	}
@@ -136,8 +139,8 @@ func (r *identityRows) InsertToken(ctx context.Context, token identity.TokenReco
 		OrgID: scope.OrgID, ID: tokenID, ProjectID: scope.ProjectID, EnvironmentID: scope.EnvironmentID,
 		ApplicationID: application, IssuedBy: issuer, Kind: string(token.Kind), ScopeNames: token.Permissions,
 		MaxRisk: sqlgen.NullRisk{Risk: sqlgen.Risk(token.Risk), Valid: token.Risk != ""}, Toolsets: token.Toolsets,
-		IpAllowlist: token.IPs, CredentialGeneration: int64(token.CredentialGeneration),
-		TrustGeneration: int64(token.TrustGeneration), ExpiresAt: timestamp(token.ExpiresAt),
+		IpAllowlist: token.IPs, CredentialGeneration: signedStepGeneration(uint64(token.CredentialGeneration)),
+		TrustGeneration: signedStepGeneration(uint64(token.TrustGeneration)), ExpiresAt: timestamp(token.ExpiresAt),
 	}); err != nil {
 		return databaseError("could not insert API credential", err)
 	}
@@ -187,8 +190,8 @@ func (r *identityRows) ConfirmationByMAC(ctx context.Context, mac work.Digest) (
 	return identity.TokenRecord{ID: row.ID.Bytes, Issuer: model.SubjectID(row.IssuedBy.Bytes), MAC: mac,
 		TokenSpec: identity.TokenSpec{Kind: identity.TokenConfirmation, Scope: scope, Risk: model.Risk(row.RiskLevel),
 			MaxChanges: int(row.MaxChanges.Int32), PlanID: model.PlanID(row.PlanID.Bytes), PlanDigest: digestValue(row.PlanDigest)},
-		ExpiresAt: row.ExpiresAt.Time, Revoked: row.RevokedAt.Valid, CredentialGeneration: work.Generation(row.CredentialGeneration),
-		TrustGeneration: work.Generation(row.TrustGeneration), PolicyGeneration: work.Generation(row.PolicyGeneration)}, nil
+		ExpiresAt: row.ExpiresAt.Time, Revoked: row.RevokedAt.Valid, CredentialGeneration: work.Generation(unsignedCounter(row.CredentialGeneration)),
+		TrustGeneration: work.Generation(unsignedCounter(row.TrustGeneration)), PolicyGeneration: work.Generation(unsignedCounter(row.PolicyGeneration))}, nil
 }
 
 func (r *identityRows) ConsumeConfirmation(ctx context.Context, id work.ID, plan model.PlanID, now time.Time) (bool, error) {

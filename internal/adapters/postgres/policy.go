@@ -86,7 +86,7 @@ func (r *planRows) access(ctx context.Context, principal ports.Principal, resour
 	if err != nil {
 		return policy.Access{}, 0, err
 	}
-	access := policy.Access{Subject: principal, Scope: ref, Generation: work.Generation(boundary.OPolicyGeneration),
+	access := policy.Access{Subject: principal, Scope: ref, Generation: work.Generation(unsignedCounter(boundary.OPolicyGeneration)),
 		AIWriteDisabled: boundary.AiWriteDisabled}
 	if ref.EnvironmentID != (work.ID{}) {
 		env, err := r.queries.ReadPlanEnvironment(ctx, sqlgen.ReadPlanEnvironmentParams{
@@ -95,7 +95,7 @@ func (r *planRows) access(ctx context.Context, principal ports.Principal, resour
 		if err != nil {
 			return policy.Access{}, 0, errorsOrNotFound(lookupError(err))
 		}
-		access.Generation = work.Generation(env.PolicyGeneration)
+		access.Generation = work.Generation(unsignedCounter(env.PolicyGeneration))
 		access.AllowUnprotectedChange = !env.Protected
 	}
 	switch principal.Kind() {
@@ -171,7 +171,7 @@ func (r *planRows) tokenAccess(ctx context.Context, rows *identityRows, access *
 		return err
 	}
 	if token.RevokedAt.Valid || !token.ExpiresAt.Time.After(time.Now()) ||
-		work.Generation(token.TTrustGeneration) != trust || work.Generation(token.TCredentialGeneration) != issuer.CredentialGeneration ||
+		work.Generation(unsignedCounter(token.TTrustGeneration)) != trust || work.Generation(unsignedCounter(token.TCredentialGeneration)) != issuer.CredentialGeneration ||
 		issuer.Disabled || issuer.ID != model.SubjectID(token.IssuedBy.Bytes) {
 		return errcode.AUTH001
 	}

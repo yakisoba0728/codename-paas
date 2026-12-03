@@ -62,8 +62,8 @@ func (r *identityRows) lockSession(ctx context.Context, session, user pgtype.UUI
 	}
 	return identity.Session{
 		HumanSession: ports.HumanSession{ID: row.ID.Bytes, Subject: model.SubjectID(row.UserID.Bytes), ExpiresAt: row.ExpiresAt.Time},
-		MAC:          digestValue(row.SessionMac), CredentialGeneration: work.Generation(row.CredentialGeneration),
-		TrustGeneration: work.Generation(row.TrustGeneration), AuthenticatedAt: row.AuthenticatedAt.Time,
+		MAC:          digestValue(row.SessionMac), CredentialGeneration: work.Generation(unsignedCounter(row.CredentialGeneration)),
+		TrustGeneration: work.Generation(unsignedCounter(row.TrustGeneration)), AuthenticatedAt: row.AuthenticatedAt.Time,
 		RecentMFAAt: row.RecentMfaAt.Time, LastSeenAt: row.LastSeenAt.Time, Revoked: row.RevokedAt.Valid,
 	}, nil
 }
@@ -71,7 +71,7 @@ func (r *identityRows) lockSession(ctx context.Context, session, user pgtype.UUI
 func (r *identityRows) InsertSession(ctx context.Context, session identity.Session) error {
 	return databaseError("could not insert session", r.q.InsertHumanSession(ctx, sqlgen.InsertHumanSessionParams{
 		ID: postgresID(session.ID), UserID: postgresID(work.ID(session.Subject)), SessionMac: session.MAC[:],
-		CredentialGeneration: int64(session.CredentialGeneration), TrustGeneration: int64(session.TrustGeneration),
+		CredentialGeneration: signedStepGeneration(uint64(session.CredentialGeneration)), TrustGeneration: signedStepGeneration(uint64(session.TrustGeneration)),
 		AuthenticatedAt: timestamp(session.AuthenticatedAt), RecentMfaAt: timestamp(session.RecentMFAAt),
 		LastSeenAt: timestamp(session.LastSeenAt), ExpiresAt: timestamp(session.ExpiresAt),
 	}))
