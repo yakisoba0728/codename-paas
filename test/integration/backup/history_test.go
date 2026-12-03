@@ -1,0 +1,66 @@
+//go:build linux
+
+package backup_test
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/codename-dev/codename/internal/adapters/backup"
+	"github.com/codename-dev/codename/internal/domain/recovery"
+	"github.com/codename-dev/codename/internal/domain/trust"
+	"github.com/codename-dev/codename/internal/platform/work"
+)
+
+var organization = work.ID{4, 5, 6}
+
+func history(generation work.Generation, accepted uint64, head recovery.Head) recovery.History {
+	return recovery.History{
+		Installation: installation, Generation: generation, Checkpoint: head,
+		Organizations: map[work.ID]recovery.OrganizationFloor{organization: {Accepted: accepted}},
+	}
+}
+
+func TestHistoryUsesOnlyCommittedFloors(t *testing.T) {
+	dir := privateDir(t)
+	files, err := backup.NewLocalWatermarks(dir)
+	must(t, err)
+	_, sign := newSigningKey(t)
+	witness, err := recovery.SignCheckpoint(recovery.Head{}, installation, 2, recovery.TrustAdvanced, installation, now, sign)
+	must(t, err)
+	ctx := t.Context()
+	cases := []struct {
+		name    string
+		current recovery.History
+		witness recovery.Head
+		want    recovery.HistorySource
+	}{
+		{"commit-preserving reconnect", history(2, 13, witness.Head), witness.Head, ""},
+		{"bundle restart or unacknowledged local events", history(2, 12, witness.Head), witness.Head, ""},
+		{"accepted operation lost", history(2, 11, witness.Head), witness.Head, recovery.LocalWatermark},
+		{"previous database generation", history(1, 12, recovery.Head{}), witness.Head, recovery.LocalWatermark},
+	}
+	must(t, recovery.RecordCommitted(ctx, files, "api", history(2, 12, witness.Head)))
+	must(t, recovery.RecordCommitted(ctx, files, "api", history(2, 11, witness.Head)))
+	reopened, err := backup.NewLocalWatermarks(dir)
+	must(t, err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkHistory(t, reopened, "api", tc.current, tc.witness, tc.want)
+		})
+	}
+	checkHistory(t, reopened, "signer", history(2, 13, recovery.Head{}), witness.Head, recovery.IndependentCheckpoint)
+}
+
+func checkHistory(t *testing.T, files recovery.WatermarkFiles, role string, current recovery.History, witness recovery.Head,
+	want recovery.HistorySource) {
+	t.Helper()
+	evidence, err := recovery.CheckHistory(t.Context(), files, role, current, witness)
+	if want == "" {
+		must(t, err)
+		return
+	}
+	if !errors.Is(err, trust.ErrHistoryRegressed) || evidence.Source != want {
+		t.Fatalf("history result %v, %v; want %s", evidence, err, want)
+	}
+}

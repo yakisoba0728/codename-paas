@@ -1,0 +1,121 @@
+package recovery
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"math"
+	"time"
+
+	"github.com/codename-dev/codename/internal/platform/work"
+)
+
+var ErrCheckpoint = errors.New("recovery checkpoint chain could not be verified")
+
+const checkpointPurpose = "codename/recovery-checkpoint/1\x00"
+
+type EventKind string
+
+const (
+	TokenRevoked       EventKind = "token-revoked"
+	SessionRevoked     EventKind = "session-revoked"
+	CertificateRevoked EventKind = "certificate-revoked"
+	ProviderRevoked    EventKind = "provider-revoked"
+	AccountDisabled    EventKind = "account-disabled"
+	AccountDeleted     EventKind = "account-deleted"
+	RoleRemoved        EventKind = "role-removed"
+	TrustAdvanced      EventKind = "trust-advanced"
+)
+
+type Head struct {
+	Sequence   uint64
+	Generation work.Generation
+	Digest     work.Digest
+}
+
+func (h Head) valid() bool {
+	if h.Sequence == 0 {
+		return h == (Head{})
+	}
+	return h.Sequence <= math.MaxInt64 && h.Generation > 0 && h.Generation <= math.MaxInt64 && h.Digest != (work.Digest{})
+}
+
+type Checkpoint struct {
+	Installation work.ID
+	Head
+	Kind      EventKind
+	Subject   work.ID
+	At        time.Time
+	Previous  work.Digest
+	Signature []byte
+}
+
+func (c Checkpoint) digest() work.Digest {
+	buf := append([]byte{}, c.Installation[:]...)
+	buf = binary.BigEndian.AppendUint64(buf, c.Sequence)
+	buf = binary.BigEndian.AppendUint64(buf, uint64(c.Generation))
+	buf = append(buf, byte(len(c.Kind)))
+	buf = append(buf, c.Kind...)
+	buf = append(buf, c.Subject[:]...)
+	buf = binary.BigEndian.AppendUint64(buf, uint64(c.At.UnixMicro()))
+	buf = append(buf, c.Previous[:]...)
+	return sha256.Sum256(buf)
+}
+
+func (c Checkpoint) follows(installation work.ID, previous Head) bool {
+	if c.Installation != installation || installation == (work.ID{}) || c.Subject == (work.ID{}) ||
+		c.At.IsZero() || c.At.Year() < 1 || c.At.Year() > 9999 || c.At.Nanosecond()%1000 != 0 ||
+		c.Sequence == 0 || !c.valid() || !previous.valid() ||
+		c.Sequence != previous.Sequence+1 || c.Previous != previous.Digest || c.Generation < previous.Generation {
+		return false
+	}
+	switch c.Kind {
+	case TrustAdvanced:
+		return c.Subject == installation && c.Generation > previous.Generation
+	case TokenRevoked, SessionRevoked, CertificateRevoked, ProviderRevoked, AccountDisabled, AccountDeleted, RoleRemoved:
+		return previous.Sequence == 0 || c.Generation == previous.Generation
+	default:
+		return false
+	}
+}
+
+func SignCheckpoint(previous Head, installation work.ID, generation work.Generation, kind EventKind, subject work.ID,
+	at time.Time, sign func([]byte) ([]byte, error)) (Checkpoint, error) {
+	entry := Checkpoint{
+		Installation: installation, Head: Head{Sequence: previous.Sequence + 1, Generation: generation},
+		Kind: kind, Subject: subject, At: at.UTC().Truncate(time.Microsecond), Previous: previous.Digest,
+	}
+	entry.Digest = entry.digest()
+	if sign == nil || !entry.follows(installation, previous) {
+		return Checkpoint{}, ErrCheckpoint
+	}
+	signature, err := sign(entry.signingInput())
+	if err != nil || len(signature) != ed25519.SignatureSize {
+		return Checkpoint{}, ErrCheckpoint
+	}
+	entry.Signature = signature
+	return entry, nil
+}
+
+func (c Checkpoint) signingInput() []byte {
+	return append([]byte(checkpointPurpose), c.Digest[:]...)
+}
+
+// VerifyChain compares the complete suffix to a head obtained independently of the backup.
+func VerifyChain(installation work.ID, base, expected Head, entries []Checkpoint, key ed25519.PublicKey) error {
+	if installation == (work.ID{}) || len(key) != ed25519.PublicKeySize || !base.valid() || !expected.valid() || expected.Sequence == 0 {
+		return ErrCheckpoint
+	}
+	for _, entry := range entries {
+		if !entry.follows(installation, base) || entry.digest() != entry.Digest ||
+			!ed25519.Verify(key, entry.signingInput(), entry.Signature) {
+			return ErrCheckpoint
+		}
+		base = entry.Head
+	}
+	if base != expected {
+		return ErrCheckpoint
+	}
+	return nil
+}
