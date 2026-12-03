@@ -145,6 +145,27 @@ func (e AccessStatusManagementTlsTermination) Valid() bool {
 	}
 }
 
+// Defines values for AccessStatusWriteLockReason.
+const (
+	AccessStatusWriteLockReasonCpHistoryRegressed AccessStatusWriteLockReason = "cp-history-regressed"
+	AccessStatusWriteLockReasonRestore            AccessStatusWriteLockReason = "restore"
+	AccessStatusWriteLockReasonUpgradeFailed      AccessStatusWriteLockReason = "upgrade-failed"
+)
+
+// Valid indicates whether the value is a known member of the AccessStatusWriteLockReason enum.
+func (e AccessStatusWriteLockReason) Valid() bool {
+	switch e {
+	case AccessStatusWriteLockReasonCpHistoryRegressed:
+		return true
+	case AccessStatusWriteLockReasonRestore:
+		return true
+	case AccessStatusWriteLockReasonUpgradeFailed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentKind.
 const (
 	AgentKindAgent AgentKind = "Agent"
@@ -1212,28 +1233,28 @@ func (e OperationPhase) Valid() bool {
 
 // Defines values for OperationStatusReason.
 const (
-	AiDisabled         OperationStatusReason = "ai-disabled"
-	CpHistoryRegressed OperationStatusReason = "cp-history-regressed"
-	PolicyChanged      OperationStatusReason = "policy-changed"
-	PrincipalRevoked   OperationStatusReason = "principal-revoked"
-	ResultUnknown      OperationStatusReason = "result-unknown"
-	RiskEscalated      OperationStatusReason = "risk-escalated"
+	OperationStatusReasonAiDisabled         OperationStatusReason = "ai-disabled"
+	OperationStatusReasonCpHistoryRegressed OperationStatusReason = "cp-history-regressed"
+	OperationStatusReasonPolicyChanged      OperationStatusReason = "policy-changed"
+	OperationStatusReasonPrincipalRevoked   OperationStatusReason = "principal-revoked"
+	OperationStatusReasonResultUnknown      OperationStatusReason = "result-unknown"
+	OperationStatusReasonRiskEscalated      OperationStatusReason = "risk-escalated"
 )
 
 // Valid indicates whether the value is a known member of the OperationStatusReason enum.
 func (e OperationStatusReason) Valid() bool {
 	switch e {
-	case AiDisabled:
+	case OperationStatusReasonAiDisabled:
 		return true
-	case CpHistoryRegressed:
+	case OperationStatusReasonCpHistoryRegressed:
 		return true
-	case PolicyChanged:
+	case OperationStatusReasonPolicyChanged:
 		return true
-	case PrincipalRevoked:
+	case OperationStatusReasonPrincipalRevoked:
 		return true
-	case ResultUnknown:
+	case OperationStatusReasonResultUnknown:
 		return true
-	case RiskEscalated:
+	case OperationStatusReasonRiskEscalated:
 		return true
 	default:
 		return false
@@ -1468,6 +1489,60 @@ func (e ProviderAccountStatusPhase) Valid() bool {
 	case ProviderAccountStatusPhasePending:
 		return true
 	case ProviderAccountStatusPhaseReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RecoveryStatusCause.
+const (
+	RecoveryStatusCauseCpHistoryRegressed RecoveryStatusCause = "cp-history-regressed"
+	RecoveryStatusCauseRestore            RecoveryStatusCause = "restore"
+)
+
+// Valid indicates whether the value is a known member of the RecoveryStatusCause enum.
+func (e RecoveryStatusCause) Valid() bool {
+	switch e {
+	case RecoveryStatusCauseCpHistoryRegressed:
+		return true
+	case RecoveryStatusCauseRestore:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RecoveryStatusStage.
+const (
+	AwaitingAdministrator RecoveryStatusStage = "awaiting-administrator"
+	AwaitingCheckpoint    RecoveryStatusStage = "awaiting-checkpoint"
+	AwaitingFence         RecoveryStatusStage = "awaiting-fence"
+	AwaitingNodes         RecoveryStatusStage = "awaiting-nodes"
+	AwaitingProviders     RecoveryStatusStage = "awaiting-providers"
+	AwaitingUnlock        RecoveryStatusStage = "awaiting-unlock"
+	CheckpointUnavailable RecoveryStatusStage = "checkpoint-unavailable"
+	Unlocked              RecoveryStatusStage = "unlocked"
+)
+
+// Valid indicates whether the value is a known member of the RecoveryStatusStage enum.
+func (e RecoveryStatusStage) Valid() bool {
+	switch e {
+	case AwaitingAdministrator:
+		return true
+	case AwaitingCheckpoint:
+		return true
+	case AwaitingFence:
+		return true
+	case AwaitingNodes:
+		return true
+	case AwaitingProviders:
+		return true
+	case AwaitingUnlock:
+		return true
+	case CheckpointUnavailable:
+		return true
+	case Unlocked:
 		return true
 	default:
 		return false
@@ -1750,6 +1825,27 @@ func (e RouteRoutingMode) Valid() bool {
 	case RouteRoutingModeManual:
 		return true
 	case RouteRoutingModeSingle:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RouteStatusPendingChange.
+const (
+	Delete         RouteStatusPendingChange = "delete"
+	DnsChange      RouteStatusPendingChange = "dns-change"
+	ExposureChange RouteStatusPendingChange = "exposure-change"
+)
+
+// Valid indicates whether the value is a known member of the RouteStatusPendingChange enum.
+func (e RouteStatusPendingChange) Valid() bool {
+	switch e {
+	case Delete:
+		return true
+	case DnsChange:
+		return true
+	case ExposureChange:
 		return true
 	default:
 		return false
@@ -2338,6 +2434,7 @@ func (e TunnelKind) Valid() bool {
 // Defines values for TunnelStatusPhase.
 const (
 	TunnelStatusPhaseConnected    TunnelStatusPhase = "Connected"
+	TunnelStatusPhaseDeleted      TunnelStatusPhase = "Deleted"
 	TunnelStatusPhaseDeleting     TunnelStatusPhase = "Deleting"
 	TunnelStatusPhaseDisconnected TunnelStatusPhase = "Disconnected"
 	TunnelStatusPhaseFailed       TunnelStatusPhase = "Failed"
@@ -2350,6 +2447,8 @@ const (
 func (e TunnelStatusPhase) Valid() bool {
 	switch e {
 	case TunnelStatusPhaseConnected:
+		return true
+	case TunnelStatusPhaseDeleted:
 		return true
 	case TunnelStatusPhaseDeleting:
 		return true
@@ -2719,8 +2818,12 @@ type AccessStatus struct {
 	ManagementTlsTermination AccessStatusManagementTlsTermination `json:"managementTlsTermination"`
 	OpenTailnetAccepted      *bool                                `json:"openTailnetAccepted,omitempty"`
 	PublicExposure           bool                                 `json:"publicExposure"`
-	RestoreLocked            *bool                                `json:"restoreLocked,omitempty"`
-	UpgradeFailureLocked     *bool                                `json:"upgradeFailureLocked,omitempty"`
+
+	// Recovery 기록된 설치 복구의 원인·단계·비상 여부.
+	Recovery             *RecoveryStatus              `json:"recovery,omitempty"`
+	RestoreLocked        *bool                        `json:"restoreLocked,omitempty"`
+	UpgradeFailureLocked *bool                        `json:"upgradeFailureLocked,omitempty"`
+	WriteLockReason      *AccessStatusWriteLockReason `json:"writeLockReason,omitempty"`
 }
 
 // AccessStatusAccessProfile defines model for AccessStatus.AccessProfile.
@@ -2731,6 +2834,9 @@ type AccessStatusIsolationProfile string
 
 // AccessStatusManagementTlsTermination defines model for AccessStatus.ManagementTlsTermination.
 type AccessStatusManagementTlsTermination string
+
+// AccessStatusWriteLockReason defines model for AccessStatus.WriteLockReason.
+type AccessStatusWriteLockReason string
 
 // Agent defines model for Agent.
 type Agent struct {
@@ -3282,18 +3388,24 @@ type ChangePlanSpec struct {
 
 // ChangePlanStatus defines model for ChangePlanStatus.
 type ChangePlanStatus struct {
-	BaseGeneration     int                   `json:"baseGeneration"`
-	Conditions         []Condition           `json:"conditions"`
-	Diff               []PlanDifference      `json:"diff"`
-	Digest             Digest                `json:"digest"`
-	ExpiresAt          Timestamp             `json:"expiresAt"`
-	Impact             Impact                `json:"impact"`
-	Irreversible       bool                  `json:"irreversible"`
-	ObservedGeneration int                   `json:"observedGeneration"`
-	OperationRef       *UID                  `json:"operationRef,omitempty"`
-	Phase              ChangePlanStatusPhase `json:"phase"`
-	RequiredApprovals  []ApprovalRequirement `json:"requiredApprovals"`
-	Risk               Risk                  `json:"risk"`
+	BaseGeneration     int              `json:"baseGeneration"`
+	Conditions         []Condition      `json:"conditions"`
+	Diff               []PlanDifference `json:"diff"`
+	Digest             Digest           `json:"digest"`
+	ExpiresAt          Timestamp        `json:"expiresAt"`
+	Impact             Impact           `json:"impact"`
+	Irreversible       bool             `json:"irreversible"`
+	ObservedGeneration int              `json:"observedGeneration"`
+	OperationRef       *UID             `json:"operationRef,omitempty"`
+
+	// OwnershipChallenge 수동 DNS 호스트의 첫 결속에만 사용하는 7일 대기 TXT. 이름을 예약하지 않는다.
+	OwnershipChallenge *RouteOwnershipChallenge `json:"ownershipChallenge,omitempty"`
+	Phase              ChangePlanStatusPhase    `json:"phase"`
+	RequiredApprovals  []ApprovalRequirement    `json:"requiredApprovals"`
+	Risk               Risk                     `json:"risk"`
+
+	// SubjectName 파괴적 계획의 대상 이름 스냅숏. 계획 digest에 결속되며 CLI의 --confirm 비교에 쓴다.
+	SubjectName *Name `json:"subjectName,omitempty"`
 }
 
 // ChangePlanStatusPhase defines model for ChangePlanStatus.Phase.
@@ -4037,17 +4149,20 @@ type ProbeHTTP struct {
 
 // Problem defines model for Problem.
 type Problem struct {
-	Code         string        `json:"code"`
-	Detail       string        `json:"detail"`
-	Errors       *[]FieldIssue `json:"errors,omitempty"`
-	Instance     string        `json:"instance"`
-	OperationRef *UID          `json:"operationRef,omitempty"`
-	Remedies     *[]Remedy     `json:"remedies,omitempty"`
-	RequestId    UID           `json:"requestId"`
-	Retryable    bool          `json:"retryable"`
-	Status       int           `json:"status"`
-	Title        string        `json:"title"`
-	Type         string        `json:"type"`
+	Code   string        `json:"code"`
+	Detail string        `json:"detail"`
+	Errors *[]FieldIssue `json:"errors,omitempty"`
+
+	// FirstAvailableCursor E-STREAM-001의 최초 가용 위치. 보존 레코드가 없으면 스트림의 현재 끝이다.
+	FirstAvailableCursor *Cursor   `json:"firstAvailableCursor,omitempty"`
+	Instance             string    `json:"instance"`
+	OperationRef         *UID      `json:"operationRef,omitempty"`
+	Remedies             *[]Remedy `json:"remedies,omitempty"`
+	RequestId            UID       `json:"requestId"`
+	Retryable            bool      `json:"retryable"`
+	Status               int       `json:"status"`
+	Title                string    `json:"title"`
+	Type                 string    `json:"type"`
 }
 
 // ProgressRecord defines model for ProgressRecord.
@@ -4175,6 +4290,19 @@ type RecoveryCheckpointConfig struct {
 	DestinationRef UID `json:"destinationRef"`
 }
 
+// RecoveryStatus defines model for RecoveryStatus.
+type RecoveryStatus struct {
+	Cause     RecoveryStatusCause `json:"cause"`
+	Emergency bool                `json:"emergency"`
+	Stage     RecoveryStatusStage `json:"stage"`
+}
+
+// RecoveryStatusCause defines model for RecoveryStatus.Cause.
+type RecoveryStatusCause string
+
+// RecoveryStatusStage defines model for RecoveryStatus.Stage.
+type RecoveryStatusStage string
+
 // RegistryImage 정규 OCI 참조. 실행 직전 승인된 digest로 고정한다.
 type RegistryImage = string
 
@@ -4300,7 +4428,7 @@ type ResourceQuantity struct {
 	Memory *string `json:"memory,omitempty"`
 }
 
-// RestartPlan defines model for RestartPlan.
+// RestartPlan 서비스와 배치를 생략하면 복제본이 있는 모든 배치의 활성 리비전을 선택한다. 계획에는 대상별 교체 방식·중단 이유·여분 자원·순번 변화를 표시한다. 무중단은 safe, 중단이 있으면 change다.
 type RestartPlan struct {
 	BaseGeneration Generation `json:"baseGeneration"`
 	PlacementRef   *UID       `json:"placementRef,omitempty"`
@@ -4402,6 +4530,13 @@ type RouteExposure struct {
 // RouteExposureMode defines model for RouteExposure.Mode.
 type RouteExposureMode string
 
+// RouteOwnershipChallenge defines model for RouteOwnershipChallenge.
+type RouteOwnershipChallenge struct {
+	ExpiresAt Timestamp `json:"expiresAt"`
+	TxtName   string    `json:"txtName"`
+	TxtValue  string    `json:"txtValue"`
+}
+
 // RoutePage defines model for RoutePage.
 type RoutePage struct {
 	Items         []Route `json:"items"`
@@ -4437,15 +4572,26 @@ type RouteSpec struct {
 
 // RouteStatus defines model for RouteStatus.
 type RouteStatus struct {
-	CertificateExpiresAt *Timestamp                 `json:"certificateExpiresAt,omitempty"`
-	Conditions           []Condition                `json:"conditions"`
-	DnsRecords           *[]DNSRecordObservation    `json:"dnsRecords,omitempty"`
-	LastProbeAt          *Timestamp                 `json:"lastProbeAt,omitempty"`
-	ObservedGeneration   int                        `json:"observedGeneration"`
-	Phase                CommonPhase                `json:"phase"`
-	RouteGeneration      *int                       `json:"routeGeneration,omitempty"`
-	TlsTermination       *RouteStatusTlsTermination `json:"tlsTermination,omitempty"`
+	CertificateExpiresAt *Timestamp              `json:"certificateExpiresAt,omitempty"`
+	Conditions           []Condition             `json:"conditions"`
+	DnsRecords           *[]DNSRecordObservation `json:"dnsRecords,omitempty"`
+	LastProbeAt          *Timestamp              `json:"lastProbeAt,omitempty"`
+	ObservedGeneration   int                     `json:"observedGeneration"`
+
+	// OwnershipChallenge 해당 라우트의 첫 수동 DNS 호스트 결속을 기다리는 경우에만 있다.
+	OwnershipChallenge *RouteOwnershipChallenge  `json:"ownershipChallenge,omitempty"`
+	PendingChange      *RouteStatusPendingChange `json:"pendingChange,omitempty"`
+
+	// PendingExposure 승인 Operation에서 준비하는 새 경로. 전환이 끝날 때까지 spec.exposure는 이전 경로다.
+	PendingExposure     *RouteExposure             `json:"pendingExposure,omitempty"`
+	PendingOperationRef *UID                       `json:"pendingOperationRef,omitempty"`
+	Phase               CommonPhase                `json:"phase"`
+	RouteGeneration     *int                       `json:"routeGeneration,omitempty"`
+	TlsTermination      *RouteStatusTlsTermination `json:"tlsTermination,omitempty"`
 }
+
+// RouteStatusPendingChange defines model for RouteStatus.PendingChange.
+type RouteStatusPendingChange string
 
 // RouteStatusTlsTermination defines model for RouteStatus.TlsTermination.
 type RouteStatusTlsTermination string
@@ -4511,7 +4657,9 @@ type ScopedSecretValuePlan struct {
 	Key            string                       `json:"key"`
 	ProjectRef     *UID                         `json:"projectRef,omitempty"`
 	Purpose        ScopedSecretValuePlanPurpose `json:"purpose"`
-	Value          *string                      `json:"value,omitempty"`
+
+	// Value 길이 0은 E-REQ-006이다. 빈 환경 값은 일반 EnvValue로 지정하고 시크릿은 참조를 제거하거나 planSecretRevoke로 폐기한다.
+	Value *string `json:"value,omitempty"`
 }
 
 // ScopedSecretValuePlanPurpose defines model for ScopedSecretValuePlan.Purpose.
@@ -4914,6 +5062,7 @@ type TunnelSpec struct {
 type TunnelStatus struct {
 	Conditions         []Condition       `json:"conditions"`
 	ConnectorCount     *int              `json:"connectorCount,omitempty"`
+	DeleteOperationRef *UID              `json:"deleteOperationRef,omitempty"`
 	LastCheckedAt      *Timestamp        `json:"lastCheckedAt,omitempty"`
 	ObservedGeneration int               `json:"observedGeneration"`
 	Phase              TunnelStatusPhase `json:"phase"`
@@ -4991,7 +5140,9 @@ type VolumeClaimStatus struct {
 
 // VolumeMount defines model for VolumeMount.
 type VolumeMount struct {
-	ClaimRef  UID    `json:"claimRef"`
+	ClaimRef UID `json:"claimRef"`
+
+	// MountPath 정규 절대 경로인 관리 볼륨 마운트. 시스템·진입 래퍼·중첩 경로는 서버 및 노드 검증에서 거부한다.
 	MountPath string `json:"mountPath"`
 	ReadOnly  *bool  `json:"readOnly,omitempty"`
 }
@@ -8645,7 +8796,7 @@ type ClientInterface interface {
 
 	// ReceiveGitHubWebhookWithBody public 전용 리스너에서 GitHub 사건 원문과 서명 헤더를 접수한다.
 	//
-	// 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이 최종 근거다.
+	// 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인 참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -8654,7 +8805,7 @@ type ClientInterface interface {
 
 	// ReceiveGitHubWebhook public 전용 리스너에서 GitHub 사건 원문과 서명 헤더를 접수한다.
 	//
-	// 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이 최종 근거다.
+	// 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인 참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -8687,7 +8838,7 @@ type ClientInterface interface {
 
 	// PlanResolveHeldOperationWithBody Held 작업의 재시도·건너뛰기·되돌리기를 계획한다.
 	//
-	// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
+	// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은 공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -8696,7 +8847,7 @@ type ClientInterface interface {
 
 	// PlanResolveHeldOperation Held 작업의 재시도·건너뛰기·되돌리기를 계획한다.
 	//
-	// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
+	// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은 공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -9037,14 +9188,14 @@ type ClientInterface interface {
 	// Corresponds with POST /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/artifacts/plan (the `PlanArtifactSubmit` operationId).
 	PlanArtifactSubmit(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, appId AppId, params *PlanArtifactSubmitParams, body PlanArtifactSubmitJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// PlanAppDeleteWithBody 앱과 소유 라우트 삭제의 영향과 보존할 상태를 계획한다.
+	// PlanAppDeleteWithBody 앱 보관과 소유 라우트 회수의 영향을 계획한다. 승인된 소유 DNS를 정리한 뒤 라우트·호스트 예약을 해제한다. 이름·볼륨·이력은 보존한다.
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/delete/plan (the `PlanAppDelete` operationId).
 	PlanAppDeleteWithBody(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, appId AppId, params *PlanAppDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// PlanAppDelete 앱과 소유 라우트 삭제의 영향과 보존할 상태를 계획한다.
+	// PlanAppDelete 앱 보관과 소유 라우트 회수의 영향을 계획한다. 승인된 소유 DNS를 정리한 뒤 라우트·호스트 예약을 해제한다. 이름·볼륨·이력은 보존한다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -9094,14 +9245,18 @@ type ClientInterface interface {
 	// Corresponds with GET /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/releases/{releaseId} (the `GetRelease` operationId).
 	GetRelease(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, appId AppId, releaseId ReleaseId, params *GetReleaseParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// PlanAppRestartWithBody 현재 Revision의 재시작을 계획한다.
+	// PlanAppRestartWithBody 현재 리비전의 인스턴스 교체를 계획한다.
+	//
+	// 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은 change다.
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/restart/plan (the `PlanAppRestart` operationId).
 	PlanAppRestartWithBody(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, appId AppId, params *PlanAppRestartParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// PlanAppRestart 현재 Revision의 재시작을 계획한다.
+	// PlanAppRestart 현재 리비전의 인스턴스 교체를 계획한다.
+	//
+	// 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은 change다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -9185,14 +9340,14 @@ type ClientInterface interface {
 	// Corresponds with GET /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/routes (the `ListRoute` operationId).
 	ListRoute(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, params *ListRouteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// PlanRouteSetWithBody 호스트·TLS 종단·노출 방식·DNS 레코드 변경을 계획한다.
+	// PlanRouteSetWithBody 호스트·TLS 종단·노출 방식·DNS 변경을 계획한다. 첫 수동 DNS 결속은 TXT 이름·값·만료를 반환한다. Docker 에지와 터널 사이의 전환은 새 경로 준비, DNS 교체·검증, 이전 경로 철거 순서로 적용한다.
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/routes/plan (the `PlanRouteSet` operationId).
 	PlanRouteSetWithBody(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, params *PlanRouteSetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// PlanRouteSet 호스트·TLS 종단·노출 방식·DNS 레코드 변경을 계획한다.
+	// PlanRouteSet 호스트·TLS 종단·노출 방식·DNS 변경을 계획한다. 첫 수동 DNS 결속은 TXT 이름·값·만료를 반환한다. Docker 에지와 터널 사이의 전환은 새 경로 준비, DNS 교체·검증, 이전 경로 철거 순서로 적용한다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -9204,14 +9359,14 @@ type ClientInterface interface {
 	// Corresponds with GET /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/routes/{routeId} (the `GetRoute` operationId).
 	GetRoute(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, routeId RouteId, params *GetRouteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// PlanRouteDeleteWithBody 라우트와 소유 DNS 레코드의 정리를 계획한다.
+	// PlanRouteDeleteWithBody 라우트의 삭제 의사를 먼저 기록한다. 승인된 원격 소유 레코드와 진입점을 정리한 뒤 같은 Operation으로 라우트와 호스트 예약을 해제한다.
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/routes/{routeId}/delete/plan (the `PlanRouteDelete` operationId).
 	PlanRouteDeleteWithBody(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, routeId RouteId, params *PlanRouteDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// PlanRouteDelete 라우트와 소유 DNS 레코드의 정리를 계획한다.
+	// PlanRouteDelete 라우트의 삭제 의사를 먼저 기록한다. 승인된 원격 소유 레코드와 진입점을 정리한 뒤 같은 Operation으로 라우트와 호스트 예약을 해제한다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -9568,14 +9723,14 @@ type ClientInterface interface {
 	// Corresponds with GET /api/v1/organizations/{orgId}/tunnels/{tunnelId} (the `GetTunnel` operationId).
 	GetTunnel(ctx context.Context, orgId OrgId, tunnelId TunnelId, params *GetTunnelParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// PlanTunnelDeleteWithBody 터널과 소유 DNS 항목의 정리를 계획한다.
+	// PlanTunnelDeleteWithBody 터널 삭제 의사를 기록하고 승인된 라우트와 소유 커넥터를 정리한다. 같은 Operation의 마무리 후 해당 배치 그룹에 새 터널을 만들 수 있다.
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/tunnels/{tunnelId}/delete/plan (the `PlanTunnelDelete` operationId).
 	PlanTunnelDeleteWithBody(ctx context.Context, orgId OrgId, tunnelId TunnelId, params *PlanTunnelDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// PlanTunnelDelete 터널과 소유 DNS 항목의 정리를 계획한다.
+	// PlanTunnelDelete 터널 삭제 의사를 기록하고 승인된 라우트와 소유 커넥터를 정리한다. 같은 Operation의 마무리 후 해당 배치 그룹에 새 터널을 만들 수 있다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -10282,7 +10437,7 @@ func (c *Client) ListEvents(ctx context.Context, params *ListEventsParams, reqEd
 
 // ReceiveGitHubWebhookWithBody public 전용 리스너에서 GitHub 사건 원문과 서명 헤더를 접수한다.
 //
-// 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이 최종 근거다.
+// 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인 참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -10301,7 +10456,7 @@ func (c *Client) ReceiveGitHubWebhookWithBody(ctx context.Context, hookId HookId
 
 // ReceiveGitHubWebhook public 전용 리스너에서 GitHub 사건 원문과 서명 헤더를 접수한다.
 //
-// 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이 최종 근거다.
+// 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인 참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -10384,7 +10539,7 @@ func (c *Client) PlanOperationCancel(ctx context.Context, operationId OperationI
 
 // PlanResolveHeldOperationWithBody Held 작업의 재시도·건너뛰기·되돌리기를 계획한다.
 //
-// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
+// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은 공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -10403,7 +10558,7 @@ func (c *Client) PlanResolveHeldOperationWithBody(ctx context.Context, operation
 
 // PlanResolveHeldOperation Held 작업의 재시도·건너뛰기·되돌리기를 계획한다.
 //
-// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
+// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은 공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -11294,7 +11449,7 @@ func (c *Client) PlanArtifactSubmit(ctx context.Context, orgId OrgId, projectId 
 	return c.Client.Do(req)
 }
 
-// PlanAppDeleteWithBody 앱과 소유 라우트 삭제의 영향과 보존할 상태를 계획한다.
+// PlanAppDeleteWithBody 앱 보관과 소유 라우트 회수의 영향을 계획한다. 승인된 소유 DNS를 정리한 뒤 라우트·호스트 예약을 해제한다. 이름·볼륨·이력은 보존한다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -11311,7 +11466,7 @@ func (c *Client) PlanAppDeleteWithBody(ctx context.Context, orgId OrgId, project
 	return c.Client.Do(req)
 }
 
-// PlanAppDelete 앱과 소유 라우트 삭제의 영향과 보존할 상태를 계획한다.
+// PlanAppDelete 앱 보관과 소유 라우트 회수의 영향을 계획한다. 승인된 소유 DNS를 정리한 뒤 라우트·호스트 예약을 해제한다. 이름·볼륨·이력은 보존한다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -11441,7 +11596,9 @@ func (c *Client) GetRelease(ctx context.Context, orgId OrgId, projectId ProjectI
 	return c.Client.Do(req)
 }
 
-// PlanAppRestartWithBody 현재 Revision의 재시작을 계획한다.
+// PlanAppRestartWithBody 현재 리비전의 인스턴스 교체를 계획한다.
+//
+// 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은 change다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -11458,7 +11615,9 @@ func (c *Client) PlanAppRestartWithBody(ctx context.Context, orgId OrgId, projec
 	return c.Client.Do(req)
 }
 
-// PlanAppRestart 현재 Revision의 재시작을 계획한다.
+// PlanAppRestart 현재 리비전의 인스턴스 교체를 계획한다.
+//
+// 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은 change다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -11682,7 +11841,7 @@ func (c *Client) ListRoute(ctx context.Context, orgId OrgId, projectId ProjectId
 	return c.Client.Do(req)
 }
 
-// PlanRouteSetWithBody 호스트·TLS 종단·노출 방식·DNS 레코드 변경을 계획한다.
+// PlanRouteSetWithBody 호스트·TLS 종단·노출 방식·DNS 변경을 계획한다. 첫 수동 DNS 결속은 TXT 이름·값·만료를 반환한다. Docker 에지와 터널 사이의 전환은 새 경로 준비, DNS 교체·검증, 이전 경로 철거 순서로 적용한다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -11699,7 +11858,7 @@ func (c *Client) PlanRouteSetWithBody(ctx context.Context, orgId OrgId, projectI
 	return c.Client.Do(req)
 }
 
-// PlanRouteSet 호스트·TLS 종단·노출 방식·DNS 레코드 변경을 계획한다.
+// PlanRouteSet 호스트·TLS 종단·노출 방식·DNS 변경을 계획한다. 첫 수동 DNS 결속은 TXT 이름·값·만료를 반환한다. Docker 에지와 터널 사이의 전환은 새 경로 준비, DNS 교체·검증, 이전 경로 철거 순서로 적용한다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -11731,7 +11890,7 @@ func (c *Client) GetRoute(ctx context.Context, orgId OrgId, projectId ProjectId,
 	return c.Client.Do(req)
 }
 
-// PlanRouteDeleteWithBody 라우트와 소유 DNS 레코드의 정리를 계획한다.
+// PlanRouteDeleteWithBody 라우트의 삭제 의사를 먼저 기록한다. 승인된 원격 소유 레코드와 진입점을 정리한 뒤 같은 Operation으로 라우트와 호스트 예약을 해제한다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -11748,7 +11907,7 @@ func (c *Client) PlanRouteDeleteWithBody(ctx context.Context, orgId OrgId, proje
 	return c.Client.Do(req)
 }
 
-// PlanRouteDelete 라우트와 소유 DNS 레코드의 정리를 계획한다.
+// PlanRouteDelete 라우트의 삭제 의사를 먼저 기록한다. 승인된 원격 소유 레코드와 진입점을 정리한 뒤 같은 Operation으로 라우트와 호스트 예약을 해제한다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -12655,7 +12814,7 @@ func (c *Client) GetTunnel(ctx context.Context, orgId OrgId, tunnelId TunnelId, 
 	return c.Client.Do(req)
 }
 
-// PlanTunnelDeleteWithBody 터널과 소유 DNS 항목의 정리를 계획한다.
+// PlanTunnelDeleteWithBody 터널 삭제 의사를 기록하고 승인된 라우트와 소유 커넥터를 정리한다. 같은 Operation의 마무리 후 해당 배치 그룹에 새 터널을 만들 수 있다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -12672,7 +12831,7 @@ func (c *Client) PlanTunnelDeleteWithBody(ctx context.Context, orgId OrgId, tunn
 	return c.Client.Do(req)
 }
 
-// PlanTunnelDelete 터널과 소유 DNS 항목의 정리를 계획한다.
+// PlanTunnelDelete 터널 삭제 의사를 기록하고 승인된 라우트와 소유 커넥터를 정리한다. 같은 Operation의 마무리 후 해당 배치 그룹에 새 터널을 만들 수 있다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -23189,7 +23348,7 @@ type ClientWithResponsesInterface interface {
 
 	// ReceiveGitHubWebhookWithBodyWithResponse public 전용 리스너에서 GitHub 사건 원문과 서명 헤더를 접수한다.
 	//
-	// 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이 최종 근거다.
+	// 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인 참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -23198,7 +23357,7 @@ type ClientWithResponsesInterface interface {
 
 	// ReceiveGitHubWebhookWithResponse public 전용 리스너에서 GitHub 사건 원문과 서명 헤더를 접수한다.
 	//
-	// 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이 최종 근거다.
+	// 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인 참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -23235,7 +23394,7 @@ type ClientWithResponsesInterface interface {
 
 	// PlanResolveHeldOperationWithBodyWithResponse Held 작업의 재시도·건너뛰기·되돌리기를 계획한다.
 	//
-	// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
+	// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은 공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -23244,7 +23403,7 @@ type ClientWithResponsesInterface interface {
 
 	// PlanResolveHeldOperationWithResponse Held 작업의 재시도·건너뛰기·되돌리기를 계획한다.
 	//
-	// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
+	// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은 공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -23633,14 +23792,14 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/artifacts/plan (the `PlanArtifactSubmit` operationId).
 	PlanArtifactSubmitWithResponse(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, appId AppId, params *PlanArtifactSubmitParams, body PlanArtifactSubmitJSONRequestBody, reqEditors ...RequestEditorFn) (*PlanArtifactSubmitResponse, error)
 
-	// PlanAppDeleteWithBodyWithResponse 앱과 소유 라우트 삭제의 영향과 보존할 상태를 계획한다.
+	// PlanAppDeleteWithBodyWithResponse 앱 보관과 소유 라우트 회수의 영향을 계획한다. 승인된 소유 DNS를 정리한 뒤 라우트·호스트 예약을 해제한다. 이름·볼륨·이력은 보존한다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/delete/plan (the `PlanAppDelete` operationId).
 	PlanAppDeleteWithBodyWithResponse(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, appId AppId, params *PlanAppDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanAppDeleteResponse, error)
 
-	// PlanAppDeleteWithResponse 앱과 소유 라우트 삭제의 영향과 보존할 상태를 계획한다.
+	// PlanAppDeleteWithResponse 앱 보관과 소유 라우트 회수의 영향을 계획한다. 승인된 소유 DNS를 정리한 뒤 라우트·호스트 예약을 해제한다. 이름·볼륨·이력은 보존한다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -23696,14 +23855,18 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/releases/{releaseId} (the `GetRelease` operationId).
 	GetReleaseWithResponse(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, appId AppId, releaseId ReleaseId, params *GetReleaseParams, reqEditors ...RequestEditorFn) (*GetReleaseResponse, error)
 
-	// PlanAppRestartWithBodyWithResponse 현재 Revision의 재시작을 계획한다.
+	// PlanAppRestartWithBodyWithResponse 현재 리비전의 인스턴스 교체를 계획한다.
+	//
+	// 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은 change다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/applications/{appId}/restart/plan (the `PlanAppRestart` operationId).
 	PlanAppRestartWithBodyWithResponse(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, appId AppId, params *PlanAppRestartParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanAppRestartResponse, error)
 
-	// PlanAppRestartWithResponse 현재 Revision의 재시작을 계획한다.
+	// PlanAppRestartWithResponse 현재 리비전의 인스턴스 교체를 계획한다.
+	//
+	// 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은 change다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -23801,14 +23964,14 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/routes (the `ListRoute` operationId).
 	ListRouteWithResponse(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, params *ListRouteParams, reqEditors ...RequestEditorFn) (*ListRouteResponse, error)
 
-	// PlanRouteSetWithBodyWithResponse 호스트·TLS 종단·노출 방식·DNS 레코드 변경을 계획한다.
+	// PlanRouteSetWithBodyWithResponse 호스트·TLS 종단·노출 방식·DNS 변경을 계획한다. 첫 수동 DNS 결속은 TXT 이름·값·만료를 반환한다. Docker 에지와 터널 사이의 전환은 새 경로 준비, DNS 교체·검증, 이전 경로 철거 순서로 적용한다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/routes/plan (the `PlanRouteSet` operationId).
 	PlanRouteSetWithBodyWithResponse(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, params *PlanRouteSetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanRouteSetResponse, error)
 
-	// PlanRouteSetWithResponse 호스트·TLS 종단·노출 방식·DNS 레코드 변경을 계획한다.
+	// PlanRouteSetWithResponse 호스트·TLS 종단·노출 방식·DNS 변경을 계획한다. 첫 수동 DNS 결속은 TXT 이름·값·만료를 반환한다. Docker 에지와 터널 사이의 전환은 새 경로 준비, DNS 교체·검증, 이전 경로 철거 순서로 적용한다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -23822,14 +23985,14 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/routes/{routeId} (the `GetRoute` operationId).
 	GetRouteWithResponse(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, routeId RouteId, params *GetRouteParams, reqEditors ...RequestEditorFn) (*GetRouteResponse, error)
 
-	// PlanRouteDeleteWithBodyWithResponse 라우트와 소유 DNS 레코드의 정리를 계획한다.
+	// PlanRouteDeleteWithBodyWithResponse 라우트의 삭제 의사를 먼저 기록한다. 승인된 원격 소유 레코드와 진입점을 정리한 뒤 같은 Operation으로 라우트와 호스트 예약을 해제한다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/projects/{projectId}/environments/{environmentId}/routes/{routeId}/delete/plan (the `PlanRouteDelete` operationId).
 	PlanRouteDeleteWithBodyWithResponse(ctx context.Context, orgId OrgId, projectId ProjectId, environmentId EnvironmentId, routeId RouteId, params *PlanRouteDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanRouteDeleteResponse, error)
 
-	// PlanRouteDeleteWithResponse 라우트와 소유 DNS 레코드의 정리를 계획한다.
+	// PlanRouteDeleteWithResponse 라우트의 삭제 의사를 먼저 기록한다. 승인된 원격 소유 레코드와 진입점을 정리한 뒤 같은 Operation으로 라우트와 호스트 예약을 해제한다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -24222,14 +24385,14 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /api/v1/organizations/{orgId}/tunnels/{tunnelId} (the `GetTunnel` operationId).
 	GetTunnelWithResponse(ctx context.Context, orgId OrgId, tunnelId TunnelId, params *GetTunnelParams, reqEditors ...RequestEditorFn) (*GetTunnelResponse, error)
 
-	// PlanTunnelDeleteWithBodyWithResponse 터널과 소유 DNS 항목의 정리를 계획한다.
+	// PlanTunnelDeleteWithBodyWithResponse 터널 삭제 의사를 기록하고 승인된 라우트와 소유 커넥터를 정리한다. 같은 Operation의 마무리 후 해당 배치 그룹에 새 터널을 만들 수 있다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/organizations/{orgId}/tunnels/{tunnelId}/delete/plan (the `PlanTunnelDelete` operationId).
 	PlanTunnelDeleteWithBodyWithResponse(ctx context.Context, orgId OrgId, tunnelId TunnelId, params *PlanTunnelDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PlanTunnelDeleteResponse, error)
 
-	// PlanTunnelDeleteWithResponse 터널과 소유 DNS 항목의 정리를 계획한다.
+	// PlanTunnelDeleteWithResponse 터널 삭제 의사를 기록하고 승인된 라우트와 소유 커넥터를 정리한다. 같은 Operation의 마무리 후 해당 배치 그룹에 새 터널을 만들 수 있다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -40749,7 +40912,7 @@ func (c *ClientWithResponses) ListEventsWithResponse(ctx context.Context, params
 
 // ReceiveGitHubWebhookWithBodyWithResponse public 전용 리스너에서 GitHub 사건 원문과 서명 헤더를 접수한다.
 //
-// 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이 최종 근거다.
+// 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인 참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -40764,7 +40927,7 @@ func (c *ClientWithResponses) ReceiveGitHubWebhookWithBodyWithResponse(ctx conte
 
 // ReceiveGitHubWebhookWithResponse public 전용 리스너에서 GitHub 사건 원문과 서명 헤더를 접수한다.
 //
-// 202는 영속 접수를 표시한다. worker가 원문 HMAC과 등록 저장소를 확인한다. push의 후보 SHA는 힌트다. 빌더가 승인 참조를 공급자에서 직접 확인한 서명 영수증이 최종 근거다.
+// 202는 영속 접수를 표시한다. worker가 원문 HMAC·등록 저장소를 확인하고 본문 digest와 전달 ID로 중복을 제거한다. 수신 시각에 따른 창은 쓰지 않는다. 승인 참조의 실제 head를 다시 확인하고 빌더의 공급자 확인 서명 영수증을 최종 근거로 쓴다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -40831,7 +40994,7 @@ func (c *ClientWithResponses) PlanOperationCancelWithResponse(ctx context.Contex
 
 // PlanResolveHeldOperationWithBodyWithResponse Held 작업의 재시도·건너뛰기·되돌리기를 계획한다.
 //
-// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
+// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은 공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -40846,7 +41009,7 @@ func (c *ClientWithResponses) PlanResolveHeldOperationWithBodyWithResponse(ctx c
 
 // PlanResolveHeldOperationWithResponse Held 작업의 재시도·건너뛰기·되돌리기를 계획한다.
 //
-// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 적용은 공통 change-plans 경로를 사용한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
+// 현재 세대·효과 증거·중복 방지 전제를 확인한다. 재시도 계획의 등급은 sensitive와 다시 매긴 단계 등급 중 높은 쪽이다. 건너뛰기와 되돌리기는 sensitive다. 적용은 공통 change-plans 경로에서 MFA를 확인한다. cp-history-regressed 잠금 해제는 D-057 호스트 절차만 사용한다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -41565,7 +41728,7 @@ func (c *ClientWithResponses) PlanArtifactSubmitWithResponse(ctx context.Context
 	return ParsePlanArtifactSubmitResponse(rsp)
 }
 
-// PlanAppDeleteWithBodyWithResponse 앱과 소유 라우트 삭제의 영향과 보존할 상태를 계획한다.
+// PlanAppDeleteWithBodyWithResponse 앱 보관과 소유 라우트 회수의 영향을 계획한다. 승인된 소유 DNS를 정리한 뒤 라우트·호스트 예약을 해제한다. 이름·볼륨·이력은 보존한다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -41578,7 +41741,7 @@ func (c *ClientWithResponses) PlanAppDeleteWithBodyWithResponse(ctx context.Cont
 	return ParsePlanAppDeleteResponse(rsp)
 }
 
-// PlanAppDeleteWithResponse 앱과 소유 라우트 삭제의 영향과 보존할 상태를 계획한다.
+// PlanAppDeleteWithResponse 앱 보관과 소유 라우트 회수의 영향을 계획한다. 승인된 소유 DNS를 정리한 뒤 라우트·호스트 예약을 해제한다. 이름·볼륨·이력은 보존한다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -41682,7 +41845,9 @@ func (c *ClientWithResponses) GetReleaseWithResponse(ctx context.Context, orgId 
 	return ParseGetReleaseResponse(rsp)
 }
 
-// PlanAppRestartWithBodyWithResponse 현재 Revision의 재시작을 계획한다.
+// PlanAppRestartWithBodyWithResponse 현재 리비전의 인스턴스 교체를 계획한다.
+//
+// 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은 change다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -41695,7 +41860,9 @@ func (c *ClientWithResponses) PlanAppRestartWithBodyWithResponse(ctx context.Con
 	return ParsePlanAppRestartResponse(rsp)
 }
 
-// PlanAppRestartWithResponse 현재 Revision의 재시작을 계획한다.
+// PlanAppRestartWithResponse 현재 리비전의 인스턴스 교체를 계획한다.
+//
+// 적용 결과는 배치별 활성 리비전의 재시작 Operation이다. 새 Revision·Release와 빌드·릴리스 명령 없이 교체한다. safe는 위험 하한이며 중단이 있으면 계획은 change다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -41877,7 +42044,7 @@ func (c *ClientWithResponses) ListRouteWithResponse(ctx context.Context, orgId O
 	return ParseListRouteResponse(rsp)
 }
 
-// PlanRouteSetWithBodyWithResponse 호스트·TLS 종단·노출 방식·DNS 레코드 변경을 계획한다.
+// PlanRouteSetWithBodyWithResponse 호스트·TLS 종단·노출 방식·DNS 변경을 계획한다. 첫 수동 DNS 결속은 TXT 이름·값·만료를 반환한다. Docker 에지와 터널 사이의 전환은 새 경로 준비, DNS 교체·검증, 이전 경로 철거 순서로 적용한다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -41890,7 +42057,7 @@ func (c *ClientWithResponses) PlanRouteSetWithBodyWithResponse(ctx context.Conte
 	return ParsePlanRouteSetResponse(rsp)
 }
 
-// PlanRouteSetWithResponse 호스트·TLS 종단·노출 방식·DNS 레코드 변경을 계획한다.
+// PlanRouteSetWithResponse 호스트·TLS 종단·노출 방식·DNS 변경을 계획한다. 첫 수동 DNS 결속은 TXT 이름·값·만료를 반환한다. Docker 에지와 터널 사이의 전환은 새 경로 준비, DNS 교체·검증, 이전 경로 철거 순서로 적용한다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -41916,7 +42083,7 @@ func (c *ClientWithResponses) GetRouteWithResponse(ctx context.Context, orgId Or
 	return ParseGetRouteResponse(rsp)
 }
 
-// PlanRouteDeleteWithBodyWithResponse 라우트와 소유 DNS 레코드의 정리를 계획한다.
+// PlanRouteDeleteWithBodyWithResponse 라우트의 삭제 의사를 먼저 기록한다. 승인된 원격 소유 레코드와 진입점을 정리한 뒤 같은 Operation으로 라우트와 호스트 예약을 해제한다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -41929,7 +42096,7 @@ func (c *ClientWithResponses) PlanRouteDeleteWithBodyWithResponse(ctx context.Co
 	return ParsePlanRouteDeleteResponse(rsp)
 }
 
-// PlanRouteDeleteWithResponse 라우트와 소유 DNS 레코드의 정리를 계획한다.
+// PlanRouteDeleteWithResponse 라우트의 삭제 의사를 먼저 기록한다. 승인된 원격 소유 레코드와 진입점을 정리한 뒤 같은 Operation으로 라우트와 호스트 예약을 해제한다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -42652,7 +42819,7 @@ func (c *ClientWithResponses) GetTunnelWithResponse(ctx context.Context, orgId O
 	return ParseGetTunnelResponse(rsp)
 }
 
-// PlanTunnelDeleteWithBodyWithResponse 터널과 소유 DNS 항목의 정리를 계획한다.
+// PlanTunnelDeleteWithBodyWithResponse 터널 삭제 의사를 기록하고 승인된 라우트와 소유 커넥터를 정리한다. 같은 Operation의 마무리 후 해당 배치 그룹에 새 터널을 만들 수 있다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -42665,7 +42832,7 @@ func (c *ClientWithResponses) PlanTunnelDeleteWithBodyWithResponse(ctx context.C
 	return ParsePlanTunnelDeleteResponse(rsp)
 }
 
-// PlanTunnelDeleteWithResponse 터널과 소유 DNS 항목의 정리를 계획한다.
+// PlanTunnelDeleteWithResponse 터널 삭제 의사를 기록하고 승인된 라우트와 소유 커넥터를 정리한다. 같은 Operation의 마무리 후 해당 배치 그룹에 새 터널을 만들 수 있다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
