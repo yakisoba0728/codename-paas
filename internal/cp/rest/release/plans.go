@@ -107,7 +107,8 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 		if value.Reference != (work.ID{}) {
 			path += "/" + value.Reference.String()
 		}
-		diff = append(diff, server.PlanDifference{Path: path, Change: server.PlanDifferenceChange(value.Change)})
+		diff = append(diff, server.PlanDifference{Path: path, Change: server.PlanDifferenceChange(value.Change),
+			Before: reviewedStepRisk(value.Before), After: reviewedStepRisk(value.After)})
 	}
 	approvals := []server.ApprovalRequirement{}
 	if plan.Phase == model.PlanAwaitingApproval {
@@ -124,6 +125,13 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 			Risk: server.Risk(plan.Risk), RequiredApprovals: approvals, OperationRef: optionalID(work.ID(display.Operation)),
 		},
 	}, nil
+}
+
+func reviewedStepRisk(risk string) *server.UntrustedBlock {
+	if risk == "" {
+		return nil
+	}
+	return &server.UntrustedBlock{Source: "deployment-review", Text: risk, Untrusted: true}
 }
 
 func scopedMetadata(scope model.ScopeRef, id work.ID, created time.Time, version string) server.ScopedMetadata {

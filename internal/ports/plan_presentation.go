@@ -3,9 +3,10 @@ package ports
 import "time"
 
 type PlanDifferenceRecord struct {
-	Component string
-	Reference ID
-	Change    string
+	Component     string
+	Reference     ID
+	Change        string
+	Before, After string
 }
 
 type PlanPresentation struct {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -245,6 +246,15 @@ func (store *Store) PlanDisplay(ctx context.Context, scope ports.TenantScope, pl
 		output = ports.PlanPresentation{
 			Subject: row.SubjectID.Bytes, SubjectKind: row.SubjectKind, CreatedAt: row.CreatedAt.Time, Impact: row.Impact,
 			Operation: row.OperationID.Bytes, Release: row.ReleaseID.Bytes, Approval: row.ApprovalID.Bytes,
+		}
+		if plan.Action == deploy.ResolveHeldAction {
+			var reviewed []deploymentHold
+			if json.Unmarshal(row.SanitizedDiff, &reviewed) != nil || len(reviewed) != 1 {
+				return errcode.PLATFORM001
+			}
+			output.Differences = []ports.PlanDifferenceRecord{{Component: "step-risk", Change: "replace",
+				Before: string(reviewed[0].Approved.Risk), After: string(reviewed[0].Current.Risk)}}
+			return nil
 		}
 		var review []storedDeployment
 		if err := json.Unmarshal(row.SanitizedDiff, &review); err != nil {

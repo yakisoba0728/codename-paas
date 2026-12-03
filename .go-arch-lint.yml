@@ -709,6 +709,8 @@ deps:
     - runtime-ports
   integration:
     mayDependOn:
+    - cp-ipc
+    - cp-worker
     - runtime-conformance
     - exec
     - fixtures
