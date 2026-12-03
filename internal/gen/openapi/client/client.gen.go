@@ -5221,6 +5221,24 @@ type PreconditionRequired = Problem
 // RateLimited defines model for RateLimited.
 type RateLimited = Problem
 
+// StreamCursorGone defines model for StreamCursorGone.
+type StreamCursorGone struct {
+	Code   any           `json:"code"`
+	Detail string        `json:"detail"`
+	Errors *[]FieldIssue `json:"errors,omitempty"`
+
+	// FirstAvailableCursor E-STREAM-001의 최초 가용 위치. 보존 레코드가 없으면 스트림의 현재 끝이다.
+	FirstAvailableCursor Cursor    `json:"firstAvailableCursor"`
+	Instance             string    `json:"instance"`
+	OperationRef         *UID      `json:"operationRef,omitempty"`
+	Remedies             *[]Remedy `json:"remedies,omitempty"`
+	RequestId            UID       `json:"requestId"`
+	Retryable            bool      `json:"retryable"`
+	Status               any       `json:"status"`
+	Title                string    `json:"title"`
+	Type                 string    `json:"type"`
+}
+
 // TooLarge defines model for TooLarge.
 type TooLarge = Problem
 
@@ -28164,7 +28182,7 @@ type StreamOperationResponse struct {
 	// ApplicationproblemJSON406 the response for an HTTP 406 `application/problem+json` response
 	ApplicationproblemJSON406 *NotAcceptable
 	// ApplicationproblemJSON410 the response for an HTTP 410 `application/problem+json` response
-	ApplicationproblemJSON410 *Gone
+	ApplicationproblemJSON410 *StreamCursorGone
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
 	ApplicationproblemJSON429 *RateLimited
 	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
@@ -28203,7 +28221,7 @@ func (r StreamOperationResponse) GetApplicationproblemJSON406() *NotAcceptable {
 }
 
 // GetApplicationproblemJSON410 returns the response for an HTTP 410 `application/problem+json` response
-func (r StreamOperationResponse) GetApplicationproblemJSON410() *Gone {
+func (r StreamOperationResponse) GetApplicationproblemJSON410() *StreamCursorGone {
 	return r.ApplicationproblemJSON410
 }
 
@@ -33053,7 +33071,7 @@ type GetAppLogsResponse struct {
 	// ApplicationproblemJSON406 the response for an HTTP 406 `application/problem+json` response
 	ApplicationproblemJSON406 *NotAcceptable
 	// ApplicationproblemJSON410 the response for an HTTP 410 `application/problem+json` response
-	ApplicationproblemJSON410 *Gone
+	ApplicationproblemJSON410 *StreamCursorGone
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
 	ApplicationproblemJSON429 *RateLimited
 	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
@@ -33097,7 +33115,7 @@ func (r GetAppLogsResponse) GetApplicationproblemJSON406() *NotAcceptable {
 }
 
 // GetApplicationproblemJSON410 returns the response for an HTTP 410 `application/problem+json` response
-func (r GetAppLogsResponse) GetApplicationproblemJSON410() *Gone {
+func (r GetAppLogsResponse) GetApplicationproblemJSON410() *StreamCursorGone {
 	return r.ApplicationproblemJSON410
 }
 
@@ -46619,7 +46637,7 @@ func ParseStreamOperationResponse(rsp *http.Response) (*StreamOperationResponse,
 		response.ApplicationproblemJSON406 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 410:
-		var dest Gone
+		var dest StreamCursorGone
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -51456,7 +51474,7 @@ func ParseGetAppLogsResponse(rsp *http.Response) (*GetAppLogsResponse, error) {
 		response.ApplicationproblemJSON406 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 410:
-		var dest Gone
+		var dest StreamCursorGone
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
