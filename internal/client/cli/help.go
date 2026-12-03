@@ -13,6 +13,9 @@ func (s *session) commandHelp(cmd *cobra.Command, group []operation) {
 	var description, examples []string
 	for _, op := range group {
 		description = append(description, s.t("help.operation")+" "+op.ID)
+		if op.ID == "startLogin" {
+			examples = append(examples, "  "+cmd.CommandPath()+" --context team --ssh ops@server.example --from-stdin < login.json")
+		}
 		if len(op.Then) > 0 {
 			description = append(description, s.t("help.follows")+" "+strings.Join(op.Then, ", "))
 		}
@@ -25,7 +28,7 @@ func (s *session) commandHelp(cmd *cobra.Command, group []operation) {
 func exampleCommand(path string, op operation) string {
 	_, variant, _ := strings.Cut(op.Command, " --")
 	if variant != "" {
-		path += " --" + variant + " --dry-run --from-stdin < request.json"
+		path += " --" + variant + " --yes --join-key-file join.key --from-stdin < request.json"
 	}
 	for _, flag := range op.paths {
 		path += " --" + flag + " " + exampleID

@@ -548,6 +548,8 @@ deps:
   rest-client:
     mayDependOn:
     - gen-client
+    canUse:
+    - crypto
   agent-wire:
     mayDependOn:
     - gen-agent-types

@@ -51,11 +51,18 @@ type Options struct {
 	NewClient      func(context.Context, Connection) (client.ClientInterface, error)
 	CanPrompt      bool
 	ConfirmChange  func(context.Context) (bool, error)
+	ReadJoinTOTP   func(context.Context) (string, error)
 }
 
 type Connection struct {
 	Origin, Organization, Language, Accept string
 	Credential                             secretvalue.Value
+	SSH                                    SSHConnection
+}
+
+type SSHConnection struct {
+	Endpoint, IdentityPath, Fingerprint string
+	NonInteractive                      bool
 }
 
 type session struct {
@@ -81,6 +88,8 @@ type request struct {
 	ids          []client.UID
 	planKey      string
 	stepUp       string
+	tailnet      bool
+	join         *tailnetClaim
 	params, body []byte
 }
 

@@ -11,11 +11,22 @@ import (
 )
 
 func stepUpFromFile(cmd *cobra.Command) (string, error) {
-	path, _ := cmd.Flags().GetString("step-up-file")
-	if path == "" {
-		return "", issue(errcode.CLI001, "required", "--step-up-file")
+	proof, err := privateInput(cmd, "step-up-file", 45)
+	if err != nil {
+		return "", err
 	}
-	invalid := issue(errcode.CLI001, "invalid", "--step-up-file")
+	if !stepUpPattern.MatchString(proof) {
+		return "", issue(errcode.CLI001, "invalid", "--step-up-file")
+	}
+	return proof, nil
+}
+
+func privateInput(cmd *cobra.Command, flag string, limit int64) (string, error) {
+	path, _ := cmd.Flags().GetString(flag)
+	if path == "" {
+		return "", issue(errcode.CLI001, "required", "--"+flag)
+	}
+	invalid := issue(errcode.CLI001, "invalid", "--"+flag)
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || !validate.OwnedByRootOrUser(info) {
 		return "", invalid
@@ -29,13 +40,13 @@ func stepUpFromFile(cmd *cobra.Command) (string, error) {
 	if err != nil || !os.SameFile(info, opened) || opened.Mode().Perm()&0o077 != 0 {
 		return "", invalid
 	}
-	data, err := io.ReadAll(io.LimitReader(file, 46))
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	defer clear(data)
-	proof := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
-	if err != nil || !stepUpPattern.MatchString(proof) {
+	value := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
+	if err != nil || int64(len(data)) > limit {
 		return "", invalid
 	}
-	return proof, nil
+	return value, nil
 }
 
 type secretOutput struct {

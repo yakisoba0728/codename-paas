@@ -5,8 +5,21 @@ import "strings"
 type translation struct{ en, ko string }
 
 var messages = map[string]translation{
+	"join.key-file":   {"Write the one-time Tailnet key to a new private file", "일회 Tailnet 가입 키를 새 보호 파일에 기록"},
+	"join.totp-file":  {"Read a fresh TOTP from a private file after registration succeeds", "등록 완료 후 보호 파일에서 새 TOTP 읽기"},
+	"join.operation":  {"Resume Tailnet key delivery for a completed registration operation", "완료된 등록 작업의 Tailnet 가입 키 수령 재개"},
+	"join.mfa-prompt": {"Enter a fresh TOTP for Tailnet key delivery", "Tailnet 가입 키 수령에 사용할 새 TOTP를 입력하세요"},
+	"join.server":     {"Server ID of the completed registration", "등록을 완료한 서버 ID"},
+	"join.pending":    {"Server registration has not finished", "서버 등록이 아직 완료되지 않았습니다"},
+
+	"ssh.endpoint":    {"Operator SSH endpoint (user@host[:port])", "운영자 SSH 주소 (user@host[:port])"},
+	"ssh.identity":    {"Private SSH key file (default: SSH agent)", "SSH 개인 키 파일 (기본값: SSH 에이전트)"},
+	"ssh.fingerprint": {"Verified SHA256 fingerprint of the SSH host key", "검증한 SSH 호스트 키의 SHA256 지문"},
+	"ssh.host-key":    {"SSH host key verification failed. Check the saved host key or provide a verified --ssh-fingerprint.", "SSH 호스트 키 검증에 실패했습니다. 저장된 호스트 키를 확인하거나 검증한 --ssh-fingerprint를 지정하세요."},
+	"ssh.options":     {"Check the SSH address, fingerprint, and identity or SSH agent settings.", "SSH 주소와 지문, 개인 키 또는 SSH 에이전트 설정을 확인하세요."},
+	"ssh.confirm":     {"Compare the SSH host fingerprint with a trusted source and enter the exact fingerprint", "신뢰할 수 있는 출처와 SSH 호스트 지문을 대조하고 지문 전체를 입력하세요"},
+
 	"ui.network-provider": {"Network provider (byo or tailscale)", "네트워크 공급자 (byo 또는 tailscale)"},
-	"network-follow-up":   {"Tailnet enrollment is unavailable; use --dry-run to review the plan", "Tailnet 등록은 아직 지원되지 않습니다. --dry-run으로 계획을 검토하세요"},
 
 	"ui.token-kind":            {"Kind of token to issue", "발급할 토큰 종류"},
 	"ui.write-credential-file": {"Write issued credential once to a new private file", "발급 자격을 새 보호 파일에 한 번 기록"},

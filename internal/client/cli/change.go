@@ -132,10 +132,10 @@ func (s *session) apply(ctx context.Context, cmd *cobra.Command, api client.Clie
 	if err := s.confirmPlan(ctx, cmd, plan); err != nil {
 		return err
 	}
-	return s.submitApply(ctx, cmd, api, link, id, match, key, body, guard)
+	return s.submitApply(ctx, cmd, api, link, id, match, key, body, guard, nil)
 }
 
-func (s *session) completePlan(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, link Connection, data []byte, planKey string, guard protector) error {
+func (s *session) completePlan(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, link Connection, data []byte, input request, guard protector) error {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	if dryRun || len(guard) > 0 && strings.HasPrefix(guard[0], "cdn_ai_") {
 		return s.show(data, guard)
@@ -153,8 +153,20 @@ func (s *session) completePlan(ctx context.Context, cmd *cobra.Command, api clie
 		return err
 	}
 	// A retry of a plan request uses the same key for its distinct apply request.
-	key := sha256.Sum256([]byte("codename-cli-apply:" + planKey))
-	return s.submitApply(ctx, cmd, api, link, plan.Metadata.Uid, planMatch(plan), hex.EncodeToString(key[:]), body, guard)
+	key := sha256.Sum256([]byte("codename-cli-apply:" + input.planKey))
+	var follow operationFollowUp
+	if input.tailnet && waitsForApply(cmd) {
+		claim, err := s.prepareTailnet(cmd, link, plan)
+		if err != nil {
+			return err
+		}
+		defer claim.output.close()
+		follow = func(ctx context.Context, id client.UID, data []byte) error {
+			claim.operation = id
+			return s.claimTailnet(ctx, cmd, api, claim, data, guard)
+		}
+	}
+	return s.submitApply(ctx, cmd, api, link, plan.Metadata.Uid, planMatch(plan), hex.EncodeToString(key[:]), body, guard, follow)
 }
 
 func (s *session) printReview(plan client.ChangePlan) {
@@ -169,7 +181,13 @@ func (s *session) printReview(plan client.ChangePlan) {
 	}
 }
 
-func (s *session) submitApply(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, link Connection, id client.UID, match, key string, body client.ApplyInput, guard protector) error {
+func waitsForApply(cmd *cobra.Command) bool {
+	wait, _ := cmd.Flags().GetBool("wait")
+	noWait, _ := cmd.Flags().GetBool("no-wait")
+	return wait && !noWait
+}
+
+func (s *session) submitApply(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, link Connection, id client.UID, match, key string, body client.ApplyInput, guard protector, follow operationFollowUp) error {
 	params := &client.ApplyChangePlanParams{IfMatch: match, IdempotencyKey: key, AcceptLanguage: &s.language}
 	proof, err := applyProof(cmd)
 	if err != nil {
@@ -187,16 +205,14 @@ func (s *session) submitApply(ctx context.Context, cmd *cobra.Command, api clien
 	if err != nil {
 		return err
 	}
-	wait, _ := cmd.Flags().GetBool("wait")
-	noWait, _ := cmd.Flags().GetBool("no-wait")
-	if noWait || !wait {
+	if !waitsForApply(cmd) {
 		return s.show(data, guard)
 	}
 	var accepted client.Operation
 	if json.Unmarshal(data, &accepted) != nil || !nonzeroID(accepted.Metadata.Uid) {
 		return issue(errcode.PLATFORM001, "response", "")
 	}
-	return s.followAccepted(ctx, cmd, api, link, accepted.Metadata.Uid, guard)
+	return s.followAccepted(ctx, cmd, api, link, accepted.Metadata.Uid, guard, follow)
 }
 
 func applyProof(cmd *cobra.Command) (string, error) {
@@ -330,5 +346,5 @@ func (s *session) setSecret(ctx context.Context, cmd *cobra.Command, api client.
 	if err != nil {
 		return err
 	}
-	return s.completePlan(ctx, cmd, api, link, data, key, guard)
+	return s.completePlan(ctx, cmd, api, link, data, request{planKey: key}, guard)
 }

@@ -73,6 +73,10 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 	case "createToken":
 		flags.String("kind", "", s.t("ui.token-kind"))
 		flags.String("credential-file", "", s.t("ui.write-credential-file"))
+	case "startLogin":
+		s.addSSHFlags(cmd)
+	case "planServerAdd":
+		s.addTailnetFlags(cmd)
 	case "reauthenticate":
 		flags.String("proof-file", "", s.t("ui.write-proof-file"))
 	}
@@ -121,7 +125,7 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 	}
 	api, err := s.NewClient(ctx, link)
 	if err != nil || api == nil {
-		return issue(errcode.PLATFORM001, "connection", "")
+		return cliConnectionError(err)
 	}
 	if op.ID == "reauthenticate" && cmd.Flags().Changed("proof-file") {
 		return s.actionProof(ctx, cmd, api, input.body, guard)
@@ -137,7 +141,7 @@ func (s *session) operationConnection(ctx context.Context, cmd *cobra.Command, o
 		return Connection{}, issue(errcode.CLI001, "session-context", "--context")
 	}
 	if op.ID == "startLogin" {
-		return s.target(saved, scopes, accept)
+		return s.loginConnection(cmd, saved, scopes, accept)
 	}
 	return s.connect(ctx, saved, scopes, accept)
 }
@@ -217,6 +221,9 @@ func (s *session) input(cmd *cobra.Command, args []string, op operation, scopes 
 	}
 	if op.ID == "planSecretSet" {
 		return s.secretRequest(cmd, args, scopes)
+	}
+	if op.ID == "planServerAdd" && cmd.Flags().Changed("join-operation") {
+		return tailnetResumeInput(cmd, args, scopes)
 	}
 	input, err := pathInputs(cmd, args, op.paths, scopes)
 	if err != nil {
@@ -298,10 +305,7 @@ func serverNetworkInput(cmd *cobra.Command, op operation, input *request) error 
 		clear(input.body)
 		input.body = updated
 	}
-	dryRun, _ := cmd.Flags().GetBool("dry-run")
-	if body.Spec.Network.Provider == client.PrivateNetworkProviderTailscale && len(op.Then) > 0 && !dryRun {
-		return issue(errcode.CLI001, "network-follow-up", "--"+flag)
-	}
+	input.tailnet = body.Spec.Network.Provider == client.PrivateNetworkProviderTailscale && slices.Contains(op.Then, "issueTailnetJoin")
 	return nil
 }
 
@@ -377,6 +381,9 @@ func (s *session) invoke(ctx context.Context, cmd *cobra.Command, op operation, 
 	if op.ID == "createToken" {
 		return s.createToken(ctx, cmd, op, api, input, guard)
 	}
+	if input.join != nil {
+		return s.resumeTailnet(ctx, cmd, api, *input.join, guard)
+	}
 	if input.stepUp != "" {
 		guard = append(guard, input.stepUp)
 	}
@@ -393,7 +400,7 @@ func (s *session) invoke(ctx context.Context, cmd *cobra.Command, op operation, 
 		return err
 	}
 	if op.Flow == "plan-apply" {
-		return s.completePlan(ctx, cmd, api, link, data, input.planKey, guard)
+		return s.completePlan(ctx, cmd, api, link, data, input, guard)
 	}
 	if err := s.show(data, guard); err != nil {
 		return err

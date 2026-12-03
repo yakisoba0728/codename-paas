@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/codename-dev/codename/internal/client/cli"
+	"github.com/codename-dev/codename/internal/gen/openapi/client"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 )
 
@@ -39,7 +40,18 @@ func TestLoginAliasStoresSessionWithoutDisclosingCredentials(t *testing.T) {
 			return nil
 		})
 	}
-	for _, args := range [][]string{{"auth", "login"}, {"login"}} {
+	directClient := options.NewClient
+	var sshObserved bool
+	options.NewClient = func(ctx context.Context, link cli.Connection) (client.ClientInterface, error) {
+		if link.SSH.Endpoint == "operator@ssh.example:2222" && link.SSH.NonInteractive && link.Origin == options.Getenv("CODENAME_SERVER") {
+			sshObserved = true
+		}
+		return directClient(ctx, link)
+	}
+	for _, args := range [][]string{
+		{"auth", "login"},
+		{"login", "--ssh", "operator@ssh.example:2222", "--non-interactive"},
+	} {
 		options.Stdin = strings.NewReader(`{"account":"owner","password":"` + password + `","totp":"123456"}`)
 		got := invoke(t, options, append(args, "--from-stdin", "--lang=ko", "-o", "json")...)
 		requireStatus(t, got, 0)
@@ -47,6 +59,9 @@ func TestLoginAliasStoresSessionWithoutDisclosingCredentials(t *testing.T) {
 			!strings.Contains(got.errout, "경고") || !strings.Contains(got.out, orgID) {
 			t.Errorf("unexpected login result: %+v", got)
 		}
+	}
+	if !sshObserved {
+		t.Error("login alias did not retain the management origin and SSH flags")
 	}
 	if calls.Load() != 4 || saveCount != 2 {
 		t.Fatalf("login requests = %d, saved sessions = %d", calls.Load(), saveCount)

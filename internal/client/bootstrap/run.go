@@ -105,6 +105,7 @@ func (options Options) cli(ctx context.Context, args []string, store *contextSto
 		Getenv: options.Getenv, Contexts: store,
 		CanPrompt:     terminal(options.Stdin) && terminal(options.Stdout),
 		ConfirmChange: options.confirmChange,
+		ReadJoinTOTP:  options.joinTOTPPrompt(),
 		LoadCredential: func(ctx context.Context, ref string) (secretvalue.Value, error) {
 			if ref != store.selected.CredentialRef {
 				return secretvalue.Value{}, errCredential
@@ -117,7 +118,7 @@ func (options Options) cli(ctx context.Context, args []string, store *contextSto
 			}
 			return credentials.store(ctx, store.selected, token)
 		},
-		NewClient: func(_ context.Context, connection cli.Connection) (rest.API, error) {
+		NewClient: func(ctx context.Context, connection cli.Connection) (rest.API, error) {
 			origin, err := rest.Origin(connection.Origin)
 			if err != nil {
 				return nil, err
@@ -126,7 +127,7 @@ func (options Options) cli(ctx context.Context, args []string, store *contextSto
 			if err != nil {
 				return nil, err
 			}
-			api, closeIdle, err := rest.New(rest.Options{
+			api, closeIdle, err := options.managementClient(ctx, connection.SSH, rest.Options{
 				Server: origin, CAPEM: ca, Credential: connection.Credential,
 				Language: connection.Language, Accept: connection.Accept,
 			})

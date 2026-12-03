@@ -252,7 +252,7 @@ var credentialText = regexp.MustCompile(`(?i)\b(?:cdn_(?:ai|cf|ci|en|et|pat|st|s
 var credentialFields = map[string]bool{
 	"token": true, "accesstoken": true, "refreshtoken": true, "sessiontoken": true,
 	"challengetoken": true, "password": true, "recoverycodes": true, "proof": true,
-	"authorization": true, "cookie": true, "apikey": true, "clientsecret": true,
+	"authorization": true, "cookie": true, "apikey": true, "clientsecret": true, "authkey": true,
 	"joinmaterial": true, "privatekey": true,
 }
 
