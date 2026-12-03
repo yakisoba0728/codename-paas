@@ -65,8 +65,8 @@ provider_tailnet_tags|조직|codename_api:INSERT:*;codename_api:SELECT:*;codenam
 provider_zones|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_worker:SELECT:*
 rate_buckets|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*
 receipt_inbox|조직|codename_backup:SELECT:*;codename_gateway:INSERT:frame,org_id;codename_signer:SELECT:*;codename_worker:DELETE:*;codename_worker:SELECT:*;codename_worker:UPDATE:processed_at
-recovery_checkpoint_destinations|3|codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_recovery:UPDATE:*;codename_signer:SELECT:*;codename_worker:SELECT:*
-recovery_checkpoint_entries|3|codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_signer:INSERT:*;codename_signer:SELECT:*
+recovery_checkpoint_destinations|3|codename_api:SELECT:installation_id,verified_at;codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_recovery:UPDATE:*;codename_worker:SELECT:*
+recovery_checkpoint_entries|3|codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_signer:INSERT:*;codename_signer:SELECT:*;codename_worker:SELECT:*
 recovery_codes|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*
 recovery_states|3|codename_api:SELECT:cause,emergency,stage;codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_recovery:UPDATE:cause,checkpoint_digest,checkpoint_generation,checkpoint_sequence,emergency,floor_generation,stage,trust_generation,updated_at
 registry_accounts|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:generation,id,org_id,origin,pull_version_id,push_version_id,repository;codename_worker:SELECT:*
@@ -100,7 +100,8 @@ step_signing_intents|조직|codename_backup:SELECT:*;codename_signer:SELECT:*;co
 step_up_challenges|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*
 tailnet_join_material|조직|codename_api:INSERT:account_id,expires_at,id,operation_id,org_id,server_id,token_version_id;codename_backup:SELECT:*;codename_worker:SELECT:*;codename_worker:UPDATE:claimed_at
 targets|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:capabilities,cluster_id,generation,id,org_id,runtime,server_id;codename_worker:SELECT:*
-trigger_observations|조직|codename_api:INSERT:*;codename_api:SELECT:id,observed_sha,org_id,source_id,source_ref;codename_backup:SELECT:*;codename_signer:SELECT:*
+trigger_observation_heads|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:head_sha,lookup_started_at,transition_no;codename_backup:SELECT:*
+trigger_observations|조직|codename_api:INSERT:*;codename_api:SELECT:id,observed_sha,org_id,source_id,source_ref,transition_no;codename_backup:SELECT:*;codename_signer:SELECT:*
 trust_checkpoints|3|codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:*
 trust_keys|3|codename_backup:SELECT:*;codename_recovery:INSERT:*;codename_recovery:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:*
 tunnels|조직|codename_api:DELETE:*;codename_api:INSERT:account_id,connector_purpose,generation,group_id,id,org_id,phase,provider_type,runtime;codename_api:SELECT:*;codename_api:UPDATE:account_id,connector_purpose,connector_version_id,delete_operation_id,generation,group_id,provider_type,runtime;codename_backup:SELECT:*;codename_recovery:SELECT:id,org_id,phase;codename_recovery:UPDATE:phase;codename_signer:SELECT:account_id,connector_purpose,connector_version_id,delete_operation_id,generation,group_id,id,org_id,provider_type,runtime;codename_worker:SELECT:*;codename_worker:UPDATE:connector_count,last_checked_at,observed_generation,phase,remote_id

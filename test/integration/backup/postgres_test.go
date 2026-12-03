@@ -3,9 +3,11 @@
 package backup_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
+	"io"
 	"maps"
 	"net/url"
 	"os"
@@ -37,6 +39,8 @@ func TestPostgresBackupRestore(t *testing.T) {
 	counts := tableCounts(t, ctx, conn)
 
 	dir := privateDir(t)
+	credentialCanary := []byte(rand.Text())
+	must(t, os.WriteFile(filepath.Join(dir, "checkpoint-credential"), credentialCanary, 0o400))
 	source := postgresTool(t, dir, dumpDSN)
 	archiveObjects := memoryObjects{}
 	archive, err := backup.NewArchive(archiveObjects, dir, 16*backup.ObjectSize)
@@ -61,7 +65,7 @@ func TestPostgresBackupRestore(t *testing.T) {
 	t.Cleanup(func() { _ = recovered.Close(t.Context()) })
 	_, err = recovered.Exec(ctx, "REVOKE TEMPORARY ON DATABASE restored FROM PUBLIC; REVOKE ALL ON SCHEMA public FROM PUBLIC")
 	must(t, err)
-	must(t, archive.Restore(ctx, m, installation, key, identity, target))
+	must(t, archive.Restore(ctx, m, installation, key, identity, checkpointCredentialFreeRestore{target, credentialCanary}))
 	if got := tableCounts(t, ctx, recovered); !maps.Equal(counts, got) {
 		t.Fatalf("restored table counts differ: %v != %v", got, counts)
 	}
@@ -90,6 +94,23 @@ func TestPostgresBackupRestore(t *testing.T) {
 	object := objects["archives/"+m.Digest.String()+"/0"]
 	object[len(object)-1] ^= 1
 	requireError(t, archive.Restore(ctx, m, installation, key, identity, target), backup.ErrIntegrity)
+}
+
+type checkpointCredentialFreeRestore struct {
+	target backup.RestoreTarget
+	canary []byte
+}
+
+func (r checkpointCredentialFreeRestore) Restore(ctx context.Context, dump io.Reader) error {
+	body, err := io.ReadAll(dump)
+	if err != nil {
+		return err
+	}
+	defer clear(body)
+	if bytes.Contains(body, r.canary) {
+		return errors.New("backup archive contains host checkpoint credentials")
+	}
+	return r.target.Restore(ctx, bytes.NewReader(body))
 }
 
 func postgresTool(t *testing.T, dir, dsn string) *backup.Postgres {
@@ -186,7 +207,7 @@ func assertBackupAccess(t *testing.T, ctx context.Context, dsn string) {
 	t.Helper()
 	session, err := pgx.Connect(ctx, dsn)
 	must(t, err)
-	t.Cleanup(func() { _ = session.Close(t.Context()) })
+	defer func() { _ = session.Close(ctx) }()
 	_, err = session.Exec(ctx, "SET ROLE codename_backup")
 	must(t, err)
 	var orgs, projects int
