@@ -104,7 +104,7 @@ case "$profile" in
     ;;
   *) exit 2 ;;
 esac
-if [[ "$KUBECONFIG" == /etc/rancher/k3s/k3s.yaml && -z "${R3B_SHARED_CERT_MANAGER:-}" ]]; then
+if [[ "$KUBECONFIG" == /etc/rancher/k3s/k3s.yaml && -z "${R3B_HOST_PROFILE:-}" ]]; then
   printf '호스트 프로필은 run.sh host로 실행해야 합니다.\n' >&2
   exit 1
 fi
@@ -132,6 +132,8 @@ uid=$(create_namespace "$ns")
 if [[ "$edge_ns" != "$ns" ]]; then edge_uid=$(create_namespace "$edge_ns"); fi
 printf '프로필=%s 네임스페이스=%s 운영자_네임스페이스=%s Gateway_API=%s\n' "$profile" "$ns" "$edge_ns" "${bundle:-없음}"
 
+# The ServiceAccount controller runs asynchronously after Namespace creation.
+k wait --for=create serviceaccount/default --timeout=30s
 k create -f "$fixtures/netcheck.yaml"
 k wait --for=condition=Ready pod/r3b-netclient pod/r3b-netcheck --timeout=90s
 k exec r3b-netcheck -- touch /tmp/ready
@@ -155,19 +157,33 @@ done
 (( attempt < 20 ))
 printf 'CNI NetworkPolicy 적용 전후 차단 및 연결 복구 확인\n'
 
-if [[ -z "${R3B_SHARED_CERT_MANAGER:-}" ]]; then
-  cert="$ns-cert"
-  python3 -I scripts/ci/k3s-prerequisites.py cert "$cert" "$edge_ns"
-fi
 openssl req -x509 -newkey rsa:2048 -noenc -sha256 -days 1 -subj /CN=R3B-Fixture-CA \
   -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
   -keyout "$tmp/ca.key" -out "$tmp/ca.pem" 2>/dev/null
-operator create secret tls r3b-ca --cert="$tmp/ca.pem" --key="$tmp/ca.key"
-operator create -f "$fixtures/tls.yaml"
-operator wait certificate/r3b-tls --for=condition=Ready --timeout=90s
+if [[ ${CODENAME_TEST_MIXED:-} == 1 ]]; then
+  openssl req -new -newkey rsa:2048 -noenc -subj /CN=route.r3b.test \
+    -keyout "$tmp/route.key" -out "$tmp/route.csr" 2>/dev/null
+  printf 'subjectAltName=DNS:route.r3b.test\nextendedKeyUsage=serverAuth\n' > "$tmp/route.ext"
+  openssl x509 -req -sha256 -days 1 -in "$tmp/route.csr" -CA "$tmp/ca.pem" -CAkey "$tmp/ca.key" \
+    -CAcreateserial -extfile "$tmp/route.ext" -out "$tmp/route.pem" 2>/dev/null
+  operator create secret tls r3b-tls --cert="$tmp/route.pem" --key="$tmp/route.key"
+else
+  if [[ -z "${R3B_SHARED_CERT_MANAGER:-}" ]]; then
+    cert="$ns-cert"
+    python3 -I scripts/ci/k3s-prerequisites.py cert "$cert" "$edge_ns"
+  fi
+  operator create secret tls r3b-ca --cert="$tmp/ca.pem" --key="$tmp/ca.key"
+  operator create -f "$fixtures/tls.yaml"
+  operator wait certificate/r3b-tls --for=condition=Ready --timeout=90s
+fi
 
 edge="$ns-edge"
+edge_service=r3b-edge
 flags=(--set-string image.digest=sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17)
+if [[ ${CODENAME_TEST_MIXED:-} == 1 ]]; then
+  edge_service="$edge"
+  flags+=(--set-string "fullnameOverride=$edge_service")
+fi
 if [[ "$profile" == gateway ]]; then
   flags+=(--set-string "gatewayClass.name=$ns" --set "providers.kubernetesGateway.namespaces={$ns,$edge_ns}"
     --set-string "gateway.listeners.websecure.namespacePolicy.from=Selector"
@@ -184,7 +200,7 @@ if [[ "$profile" == gateway ]]; then
 fi
 connector="$ns-runtime"
 helm install "$connector" "$fixtures/connector" -n "$ns" --set-string "profile=$profile,className=$ns,gatewayName=r3b-gateway,gatewayNamespace=$edge_ns"
-kubectl -n "$edge_ns" port-forward --address 127.0.0.1 svc/r3b-edge :443 > "$tmp/forward" 2>&1 &
+kubectl -n "$edge_ns" port-forward --address 127.0.0.1 "svc/$edge_service" :443 > "$tmp/forward" 2>&1 &
 forward=$!
 port=
 for ((attempt=0; attempt<100; attempt++)); do
@@ -198,5 +214,7 @@ coverage_flags=()
 if [[ -n ${R3B_COVERPROFILE:-} ]]; then
   coverage_flags=(-coverpkg=./internal/adapters/kubernetes -coverprofile="$R3B_COVERPROFILE")
 fi
+target=./test/integration/kubernetes
+if [[ ${CODENAME_TEST_MIXED:-} == 1 ]]; then target=./test/integration/mixed; fi
 R3B_CNI_VERIFIED=1 R3B_PROFILE="$profile" R3B_NAMESPACE="$ns" R3B_GATEWAY_NAMESPACE="$edge_ns" R3B_CONNECTOR="$connector" R3B_PORT="$port" \
-  R3B_CA="$(cat "$tmp/ca.pem")" go test -tags=integration -p 4 -race -count=1 -v "${coverage_flags[@]}" ./test/integration/kubernetes
+  R3B_CA="$(cat "$tmp/ca.pem")" go test -tags=integration -p 4 -race -count=1 -v "${coverage_flags[@]}" "$target"

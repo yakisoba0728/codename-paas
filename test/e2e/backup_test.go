@@ -48,9 +48,19 @@ func TestE2E08DockerPostgresRestore(t *testing.T) {
 	source, target := openDB(t, ctx, sourceDSN), openDB(t, ctx, targetDSN)
 
 	original := rand.Text()
-	_, err := source.Exec(ctx, "CREATE TABLE readings (id int PRIMARY KEY, value text NOT NULL)")
+	_, err := source.Exec(ctx, `CREATE ROLE codename_backup NOLOGIN NOINHERIT BYPASSRLS;
+		CREATE SCHEMA codename; CREATE SCHEMA codename_queue; CREATE SCHEMA codename_migrations;
+		CREATE TABLE codename.readings (id int PRIMARY KEY, value text NOT NULL);
+		ALTER TABLE codename.readings ENABLE ROW LEVEL SECURITY;
+		ALTER TABLE codename.readings FORCE ROW LEVEL SECURITY;
+		GRANT USAGE ON SCHEMA codename, codename_queue, codename_migrations TO codename_backup;
+		GRANT SELECT ON codename.readings TO codename_backup`)
 	require(t, err)
-	_, err = source.Exec(ctx, "INSERT INTO readings VALUES (1, $1)", original)
+	_, err = target.Exec(ctx, "CREATE ROLE codename_backup NOLOGIN NOINHERIT BYPASSRLS")
+	require(t, err)
+	dumpDSN := testkit.BackupLogin(t, ctx, source, sourceDSN)
+	require(t, err)
+	_, err = source.Exec(ctx, "INSERT INTO codename.readings VALUES (1, $1)", original)
 	require(t, err)
 
 	dir := t.TempDir()
@@ -64,7 +74,7 @@ func TestE2E08DockerPostgresRestore(t *testing.T) {
 	require(t, err)
 	defer clear(private)
 	install := work.ID{6, 8}
-	manifest, err := archive.Create(ctx, postgresTool(t, sourceDSN), install, time.Now(), recipient,
+	manifest, err := archive.Create(ctx, postgresTool(t, dumpDSN), install, time.Now(), recipient,
 		func(input []byte) ([]byte, error) { return ed25519.Sign(private, input), nil })
 	require(t, err)
 	verified, err := archive.LoadManifest(ctx, manifest.Digest, install, public, recovery)
@@ -73,7 +83,7 @@ func TestE2E08DockerPostgresRestore(t *testing.T) {
 	verifiedAt := time.Now().UTC()
 
 	later := rand.Text()
-	_, err = source.Exec(ctx, "UPDATE readings SET value = $1 WHERE id = 1", later)
+	_, err = source.Exec(ctx, "UPDATE codename.readings SET value = $1 WHERE id = 1", later)
 	require(t, err)
 	require(t, archive.Restore(ctx, verified, install, public, recovery, postgresTool(t, targetDSN)))
 	requireRead(t, ctx, openDB(t, ctx, sourceDSN), later)
@@ -98,10 +108,10 @@ func openDB(t *testing.T, ctx context.Context, dsn string) *pgx.Conn {
 
 func requireRead(t *testing.T, ctx context.Context, conn *pgx.Conn, want string) {
 	t.Helper()
-	_, err := conn.Exec(ctx, "CREATE ROLE e2e_reader NOLOGIN; GRANT SELECT ON readings TO e2e_reader; SET ROLE e2e_reader")
+	_, err := conn.Exec(ctx, "CREATE ROLE e2e_reader NOLOGIN; GRANT USAGE ON SCHEMA codename TO e2e_reader; GRANT SELECT ON codename.readings TO e2e_reader; CREATE POLICY fixture_reader ON codename.readings FOR SELECT TO e2e_reader USING (true); SET ROLE e2e_reader")
 	require(t, err)
 	var got string
-	err = conn.QueryRow(ctx, "SELECT value FROM readings WHERE id = 1").Scan(&got)
+	err = conn.QueryRow(ctx, "SELECT value FROM codename.readings WHERE id = 1").Scan(&got)
 	if err != nil || got != want {
 		t.Fatal("application reader data differs from expected snapshot")
 	}

@@ -199,7 +199,10 @@ func TestGCChecksRolloutAndRuntimeReferences(t *testing.T) {
 		t.Fatal("보호 이미지 삭제")
 	}
 	unused := work.Digest{12}
-	if err := DeleteUnusedImage(t.Context(), fixture, fixture, unused); err != nil || len(fixture.deletes) != 1 || fixture.deletes[0] != unused {
+	collection := ImageGC{Store: fixture, Registry: fixture, Candidates: func(context.Context) ([]work.Digest, error) {
+		return []work.Digest{plan.Deployments[0].Revision.Digest, {11}, unused}, nil
+	}}
+	if err := collection.Run(t.Context()); err != nil || len(fixture.deletes) != 1 || fixture.deletes[0] != unused {
 		t.Fatalf("미사용 이미지 삭제 결과: %v, %v", fixture.deletes, err)
 	}
 }

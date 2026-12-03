@@ -2,6 +2,8 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -43,6 +46,8 @@ type APIConfig struct {
 	TLSTermination    string
 	TLS               *tls.Config
 	ProviderMaterial  *ProviderMaterialSocket
+	WebhookAddress    string
+	WebhookTLS        *tls.Config
 }
 
 type APIDependencies = rest.Dependencies
@@ -51,6 +56,7 @@ type Authorization = rest.Authorization
 
 type API struct {
 	ManagementAddress string
+	WebhookAddress    string
 	done              chan struct{}
 	err               error
 }
@@ -88,22 +94,47 @@ func StartAPI(ctx context.Context, config APIConfig, deps APIDependencies) (*API
 		_ = tcp.Close()
 		return nil, err
 	}
+	var hooks net.Listener
+	if config.WebhookAddress != "" {
+		if deps.ReceiveWebhook == nil {
+			_ = tcp.Close()
+			_ = socket.Close()
+			return nil, errors.New("public webhook listener requires an API receipt store")
+		}
+		hooks, err = (&net.ListenConfig{}).Listen(ctx, "tcp", config.WebhookAddress)
+		if err != nil {
+			_ = tcp.Close()
+			_ = socket.Close()
+			return nil, err
+		}
+	}
 	run, cancel := context.WithCancel(ctx)
 	material, err := config.providerMaterial(run)
 	if err != nil {
 		cancel()
 		_ = tcp.Close()
 		_ = socket.Close()
+		if hooks != nil {
+			_ = hooks.Close()
+		}
 		return nil, err
 	}
 	api := &API{ManagementAddress: address.String(), done: make(chan struct{})}
+	if hooks != nil {
+		api.WebhookAddress = hooks.Addr().String()
+	}
 	go func() {
 		defer close(api.done)
 		defer func() {
 			_ = tcp.Close()
 			_ = socket.Close()
 		}()
-		serve := func(ctx context.Context) error { return routers.Serve(ctx, tcp, socket, config.TLS) }
+		if hooks != nil {
+			defer func() { _ = hooks.Close() }()
+		}
+		serve := func(ctx context.Context) error {
+			return routers.ServeWithWebhook(ctx, tcp, socket, hooks, config.TLS, config.WebhookTLS)
+		}
 		api.err = serveAPI(run, cancel, serve, material)
 	}()
 	return api, nil
@@ -135,6 +166,13 @@ func (config APIConfig) validate() error {
 	case "public":
 	default:
 		return errors.New("invalid access profile")
+	}
+	if config.WebhookAddress != "" {
+		address, err := netip.ParseAddrPort(config.WebhookAddress)
+		if err != nil || config.AccessProfile != "public" || config.ManagementAddress == config.WebhookAddress ||
+			(config.WebhookTLS == nil && !address.Addr().Unmap().IsLoopback()) {
+			return errors.New("webhook listener requires a separate public HTTPS entry or loopback behind TLS")
+		}
 	}
 	return config.validateTLS(addr)
 }
@@ -174,10 +212,12 @@ func checkPublicReady(ctx context.Context, read func(context.Context) (AccessSta
 var errAPIConfiguration = errors.New("api configuration is missing or invalid")
 
 type apiEnvironment struct {
-	installation                 work.ID
-	databaseFile, identityFile   string
-	address, socket, termination string
-	certificate, privateKey      string
+	installation                  work.ID
+	databaseFile, identityFile    string
+	address, socket, termination  string
+	certificate, privateKey       string
+	webhookAddress, webhookSocket string
+	webhookUID                    uint32
 }
 
 func readAPIEnvironment() (apiEnvironment, error) {
@@ -187,12 +227,20 @@ func readAPIEnvironment() (apiEnvironment, error) {
 		identityFile: os.Getenv("CODENAME_IDENTITY_KEY_FILE"), address: os.Getenv("CODENAME_MANAGEMENT_ADDRESS"),
 		socket: os.Getenv("CODENAME_BOOTSTRAP_SOCKET"), termination: os.Getenv("CODENAME_MANAGEMENT_TLS_TERMINATION"),
 		certificate: os.Getenv("CODENAME_MANAGEMENT_CERT_FILE"), privateKey: os.Getenv("CODENAME_MANAGEMENT_KEY_FILE"),
+		webhookAddress: os.Getenv("CODENAME_WEBHOOK_ADDRESS"), webhookSocket: os.Getenv("CODENAME_GITHUB_INTAKE_SOCKET"),
 	}
 	if env.termination == "" {
 		env.termination = "local"
 	}
 	if err != nil || env.databaseFile == "" || env.identityFile == "" || env.address == "" || env.socket == "" {
 		return env, errAPIConfiguration
+	}
+	if env.webhookAddress != "" {
+		uid, err := strconv.ParseUint(os.Getenv("CODENAME_GITHUB_WORKER_UID"), 10, 32)
+		if err != nil || uid == 0 || env.webhookSocket == "" {
+			return env, errAPIConfiguration
+		}
+		env.webhookUID = uint32(uid)
 	}
 	return env, nil
 }
@@ -237,7 +285,18 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	if err != nil {
 		return err
 	}
+	planKey, err := deriveAPIKey(key, "change-plan")
+	if err != nil {
+		return err
+	}
+	pagination, err := deriveAPIKey(key, "release-cursor")
+	if err != nil {
+		return err
+	}
 	key.Destroy()
+	planSecret := secretvalue.New(planKey[:])
+	clear(planKey[:])
+	defer planSecret.Destroy()
 	subject, err := model.NewSubject(model.SubjectID(env.installation), model.SubjectHuman)
 	if err != nil {
 		return err
@@ -252,7 +311,7 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	}
 	config := APIConfig{ManagementAddress: env.address, ManagementOrigin: state.Origin,
 		BootstrapSocket: env.socket, AccessProfile: state.Profile, IsolationProfile: state.Isolation,
-		TLSTermination: env.termination}
+		TLSTermination: env.termination, WebhookAddress: env.webhookAddress}
 	config.ProviderMaterial, err = configuredProviderMaterial(store, env.installation)
 	if err != nil {
 		return err
@@ -266,14 +325,19 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	}
 	deps := rest.IdentityDependencies(identityService, rest.IdentityBackend(backend), operator, func(ctx context.Context) (AccessState, error) {
 		state, err := backend.Access(ctx)
-		return AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA, LoginRateLimitEnabled: true}, err
+		return AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA, LoginRateLimitEnabled: identityService.LoginRateLimitEnabled()}, err
 	})
 	deps.ReadOperation = func(ctx context.Context, principal ports.Principal, scope model.ScopeRef, application, operation work.ID) (rest.OperationView, error) {
 		value, detail, err := backend.ReadOperation(ctx, principal, scope, application, operation)
 		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind,
 			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
 	}
-	server, err := StartAPI(ctx, config, deps)
+	server, err := StartReleaseAPI(ctx, config, deps, ReleaseDependencies{
+		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret,
+		StepUp: identityService, Confirmation: identityService.ConsumeConfirmationInTx,
+		GitHubIntake:    cpipc.Endpoint{Path: env.webhookSocket, PeerUID: env.webhookUID},
+		GitHubPrincipal: model.SubjectID(env.installation),
+	})
 	if err != nil {
 		return err
 	}
@@ -333,4 +397,15 @@ func serveAPI(ctx context.Context, cancel context.CancelFunc, rest func(context.
 	err := rest(ctx)
 	cancel()
 	return errors.Join(err, <-done)
+}
+
+func deriveAPIKey(key secretvalue.Value, purpose string) (work.Digest, error) {
+	var derived work.Digest
+	err := key.Reveal(func(raw []byte) error {
+		mac := hmac.New(sha256.New, raw)
+		_, _ = mac.Write([]byte("codename/api-key/v1/" + purpose))
+		copy(derived[:], mac.Sum(nil))
+		return nil
+	})
+	return derived, err
 }

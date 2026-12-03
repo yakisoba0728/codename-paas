@@ -51,7 +51,7 @@ volumes=$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{println 
 docker start "$id" >/dev/null
 listen=$(docker port "$id" 6443/tcp)
 export KUBECONFIG="$tmp/kubeconfig"
-unset R3B_SHARED_CERT_MANAGER
+unset R3B_HOST_PROFILE R3B_SHARED_CERT_MANAGER
 for ((attempt=0; attempt<120; attempt++)); do
   if docker exec "$id" cat /etc/rancher/k3s/k3s.yaml > "$tmp/server-config" 2>/dev/null; then
     sed "s|https://127.0.0.1:6443|https://$listen|" "$tmp/server-config" > "$KUBECONFIG"

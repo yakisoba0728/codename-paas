@@ -50,6 +50,9 @@ func TestRuntimeOnK3s(t *testing.T) {
 	}
 	restricted, err := testkit.K3sServiceAccount(t.Context(), admin, adminREST, namespace, os.Getenv("R3B_CONNECTOR"))
 	check(t, err)
+	// The rollout deadline measures k3s reconciliation, including the real
+	// capability checks, without queuing those reads behind the default 5 QPS.
+	restricted.QPS, restricted.Burst = 50, 100
 	connector, err := client.NewForConfig(restricted)
 	check(t, err)
 
@@ -257,8 +260,9 @@ func checkConformance(t *testing.T, executor *adapter.Executor, config adapter.C
 			RoutingProfile: config.Profile, Controller: config.Controller, Class: config.Class, APIs: []string{api},
 			GatewayHostname: gatewayHostname,
 		},
-		WantActions: []work.ActionKind{work.ActionEnsureRevision, work.ActionApplyRoute},
-		Timeout:     90 * time.Second,
+		WantActions:  []work.ActionKind{work.ActionEnsureRevision, work.ActionApplyRoute},
+		RequireReady: true,
+		Timeout:      90 * time.Second,
 	})
 }
 
@@ -366,6 +370,13 @@ func (p httpsProbe) ProbePublic(ctx context.Context, host runtime.ApprovedHostna
 	req.Host = hostname
 	response, err := p.client.Do(req)
 	if err != nil {
+		var mismatch x509.HostnameError
+		// The Ingress can exist before Traefik has loaded its TLS configuration.
+		// Until then the generated fallback certificate indicates an unready route.
+		if errors.As(err, &mismatch) && len(mismatch.Certificate.DNSNames) == 1 &&
+			strings.HasSuffix(mismatch.Certificate.DNSNames[0], ".traefik.default") {
+			return runtime.PublicProbe{}, nil
+		}
 		return runtime.PublicProbe{}, err
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, 8192))

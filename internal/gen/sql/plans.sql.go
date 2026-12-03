@@ -301,7 +301,7 @@ const insertChangePlan = `-- name: InsertChangePlan :exec
 INSERT INTO change_plans (org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,
    input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,
    trust_generation,risk_level,impact,irreversible,change_count,phase,expires_at,resource_fence,subject_name)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'[]',$14,$15,$16,$17,'instant',$18,$19,$20,$21,$22,$23)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$24::jsonb,$14,$15,$16,$17,$25::text,$18,$19,$20,$21,$22,$23)
 `
 
 type InsertChangePlanParams struct {
@@ -328,6 +328,8 @@ type InsertChangePlanParams struct {
 	ExpiresAt            pgtype.Timestamptz
 	ResourceFence        interface{}
 	SubjectName          interface{}
+	SanitizedDiff        []byte
+	Impact               string
 }
 
 func (q *Queries) InsertChangePlan(ctx context.Context, arg InsertChangePlanParams) error {
@@ -355,6 +357,8 @@ func (q *Queries) InsertChangePlan(ctx context.Context, arg InsertChangePlanPara
 		arg.ExpiresAt,
 		arg.ResourceFence,
 		arg.SubjectName,
+		arg.SanitizedDiff,
+		arg.Impact,
 	)
 	return err
 }
@@ -495,6 +499,87 @@ func (q *Queries) LockPlanToken(ctx context.Context, arg LockPlanTokenParams) (L
 		&i.TTrustGeneration,
 		&i.ExpiresAt,
 		&i.RevokedAt,
+	)
+	return i, err
+}
+
+const planOrganization = `-- name: PlanOrganization :one
+SELECT org_id FROM plan_index WHERE id = $1
+`
+
+func (q *Queries) PlanOrganization(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, planOrganization, id)
+	var org_id pgtype.UUID
+	err := row.Scan(&org_id)
+	return org_id, err
+}
+
+const planParentScope = `-- name: PlanParentScope :one
+SELECT project_id, environment_id FROM change_plans WHERE org_id = $1 AND id = $2 AND actor_id = $3
+`
+
+type PlanParentScopeParams struct {
+	OrgID   pgtype.UUID
+	ID      pgtype.UUID
+	ActorID pgtype.UUID
+}
+
+type PlanParentScopeRow struct {
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+}
+
+func (q *Queries) PlanParentScope(ctx context.Context, arg PlanParentScopeParams) (PlanParentScopeRow, error) {
+	row := q.db.QueryRow(ctx, planParentScope, arg.OrgID, arg.ID, arg.ActorID)
+	var i PlanParentScopeRow
+	err := row.Scan(&i.ProjectID, &i.EnvironmentID)
+	return i, err
+}
+
+const planPresentation = `-- name: PlanPresentation :one
+SELECT p.subject_id, p.subject_kind, p.created_at, p.impact, p.sanitized_diff, o.id AS operation_id,
+    o.release_id, a.id AS approval_id
+FROM change_plans p
+LEFT JOIN operations o ON o.org_id = p.org_id AND o.plan_id = p.id
+LEFT JOIN approvals a ON a.org_id = p.org_id AND a.plan_id = p.id
+WHERE p.org_id = $1 AND p.id = $2 AND p.actor_id = $3 AND p.plan_digest = $4::bytea
+`
+
+type PlanPresentationParams struct {
+	OrgID   pgtype.UUID
+	ID      pgtype.UUID
+	ActorID pgtype.UUID
+	Digest  []byte
+}
+
+type PlanPresentationRow struct {
+	SubjectID     pgtype.UUID
+	SubjectKind   string
+	CreatedAt     pgtype.Timestamptz
+	Impact        string
+	SanitizedDiff []byte
+	OperationID   pgtype.UUID
+	ReleaseID     pgtype.UUID
+	ApprovalID    pgtype.UUID
+}
+
+func (q *Queries) PlanPresentation(ctx context.Context, arg PlanPresentationParams) (PlanPresentationRow, error) {
+	row := q.db.QueryRow(ctx, planPresentation,
+		arg.OrgID,
+		arg.ID,
+		arg.ActorID,
+		arg.Digest,
+	)
+	var i PlanPresentationRow
+	err := row.Scan(
+		&i.SubjectID,
+		&i.SubjectKind,
+		&i.CreatedAt,
+		&i.Impact,
+		&i.SanitizedDiff,
+		&i.OperationID,
+		&i.ReleaseID,
+		&i.ApprovalID,
 	)
 	return i, err
 }
@@ -693,6 +778,103 @@ func (q *Queries) ReadPlanIdempotency(ctx context.Context, arg ReadPlanIdempoten
 		&i.ExpiresAt,
 	)
 	return i, err
+}
+
+const readReleaseApproval = `-- name: ReadReleaseApproval :many
+SELECT a.id, a.plan_id, a.plan_digest::bytea, a.phase::text,
+    a.decided_by, a.decided_at, a.expires_at, p.created_at, p.project_id, p.environment_id
+FROM approvals a
+JOIN change_plans p ON p.org_id = a.org_id AND p.id = a.plan_id
+JOIN organizations o ON o.id = a.org_id
+JOIN memberships m ON m.org_id = a.org_id AND m.user_id = $1::uuid
+JOIN users u ON u.id = m.user_id
+WHERE a.org_id = $2 AND o.installation_id = $3
+    AND m.role = 'admin' AND m.revoked_at IS NULL AND u.disabled_at IS NULL
+    AND ($4::uuid IS NULL OR a.id = $4)
+    AND p.created_at <= $5
+    AND ($6::timestamptz IS NULL OR
+        (p.created_at, a.id) < ($6, $7::uuid))
+ORDER BY p.created_at DESC, a.id DESC LIMIT $8
+`
+
+type ReadReleaseApprovalParams struct {
+	ActorID        pgtype.UUID
+	OrgID          pgtype.UUID
+	InstallationID pgtype.UUID
+	ID             pgtype.UUID
+	AsOf           pgtype.Timestamptz
+	BeforeTime     pgtype.Timestamptz
+	BeforeID       pgtype.UUID
+	PageLimit      int32
+}
+
+type ReadReleaseApprovalRow struct {
+	ID            pgtype.UUID
+	PlanID        pgtype.UUID
+	APlanDigest   []byte
+	APhase        string
+	DecidedBy     pgtype.UUID
+	DecidedAt     pgtype.Timestamptz
+	ExpiresAt     pgtype.Timestamptz
+	CreatedAt     pgtype.Timestamptz
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+}
+
+func (q *Queries) ReadReleaseApproval(ctx context.Context, arg ReadReleaseApprovalParams) ([]ReadReleaseApprovalRow, error) {
+	rows, err := q.db.Query(ctx, readReleaseApproval,
+		arg.ActorID,
+		arg.OrgID,
+		arg.InstallationID,
+		arg.ID,
+		arg.AsOf,
+		arg.BeforeTime,
+		arg.BeforeID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadReleaseApprovalRow
+	for rows.Next() {
+		var i ReadReleaseApprovalRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PlanID,
+			&i.APlanDigest,
+			&i.APhase,
+			&i.DecidedBy,
+			&i.DecidedAt,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.ProjectID,
+			&i.EnvironmentID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const readStoredReleaseReview = `-- name: ReadStoredReleaseReview :one
+SELECT sanitized_diff FROM change_plans WHERE org_id = $1 AND id = $2
+`
+
+type ReadStoredReleaseReviewParams struct {
+	OrgID pgtype.UUID
+	ID    pgtype.UUID
+}
+
+func (q *Queries) ReadStoredReleaseReview(ctx context.Context, arg ReadStoredReleaseReviewParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, readStoredReleaseReview, arg.OrgID, arg.ID)
+	var sanitized_diff []byte
+	err := row.Scan(&sanitized_diff)
+	return sanitized_diff, err
 }
 
 const recordOperationAcceptance = `-- name: RecordOperationAcceptance :execrows

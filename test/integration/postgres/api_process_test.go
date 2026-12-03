@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
-	"github.com/codename-dev/codename/internal/domain/audit"
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
@@ -34,6 +33,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -43,6 +43,7 @@ type apiFixture struct {
 	ctx                          context.Context
 	local, management            *http.Client
 	origin, setupToken, password string
+	workerDSN                    string
 	subject, org                 work.ID
 	totpKey                      []byte
 	step                         int64
@@ -63,6 +64,7 @@ func testAPIProcess(t *testing.T, ctx context.Context, admin *pgx.Conn, root str
 	require(t, listener.Close())
 	fixture := apiFixture{
 		ctx: ctx, origin: "http://" + address, management: &http.Client{Timeout: 3 * time.Second}, password: rand.Text(),
+		workerDSN: dsns["worker"],
 	}
 	installation, otherOrg := newFixtureID(t), newFixtureID(t)
 	_, err = admin.Exec(ctx, `INSERT INTO codename.installations(id, access_profile, isolation_profile, management_origin)
@@ -105,6 +107,8 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	require(t, admin.QueryRow(ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1", installation.String()).
 		Scan((*stringID)(&fixture.org)))
 	fixture.verifySessions(t, admin, otherOrg, dsns, installation, key)
+	stop()
+	fixture.checkWebhookProcess(t, admin, installation, root, workDir, address, socket, keyFile, dsnFile)
 }
 
 type stringID work.ID
@@ -134,7 +138,7 @@ func provisionSetup(t *testing.T, ctx context.Context, dsn string, installation 
 	require(t, err)
 	operator, err := model.NewInstallAction(installation, subject, model.InstallBootstrap)
 	require(t, err)
-	value, err := service.IssueBootstrapToken(audit.WithRequestID(ctx, model.RequestID(newFixtureID(t))), operator)
+	value, err := service.IssueBootstrapToken(ports.WithRequestID(ctx, model.RequestID(newFixtureID(t))), operator)
 	require(t, err)
 	defer value.Destroy()
 	var token string
@@ -287,7 +291,9 @@ func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work
 	f.callHeaders(t, false, "POST", tokenURL(f.org), rotated.SessionToken, input, headers, 403, nil)
 	f.callHeaders(t, false, "POST", tokenURL(otherOrg), rotated.SessionToken, input, headers, 404, nil)
 
+	t.Run("LoginAuditLockTimeout", func(t *testing.T) { f.checkAuditLockTimeout(t, admin, rotated.SessionToken) })
 	apiToken := f.issuePAT(t, admin, installation, rotated.SessionToken, tokenURL(f.org))
+	t.Run("OwnerLoginAfterRateLimit", func(t *testing.T) { f.checkLoginIsolation(t, admin, installation) })
 	f.verifyPlanStorage(t, admin, dsns, installation, key, rotated.SessionToken, apiToken, otherOrg)
 
 	logout := "/api/v1/auth/logout"

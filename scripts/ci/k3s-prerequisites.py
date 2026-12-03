@@ -129,6 +129,7 @@ def host_run(lock, run_id, argv):
     os.environ["KUBECONFIG"] = KUBECONFIG
     os.environ.pop("R3B_ENCRYPTION_VERIFIED", None)
     version, _, _ = lock["artifact", "gateway-api-host"]
+    needs_cert = os.environ.get("CODENAME_TEST_MIXED") != "1"
 
     def current_crds():
         return {crd["metadata"]["name"]: crd for crd in resource("crd")}
@@ -144,7 +145,7 @@ def host_run(lock, run_id, argv):
 
     def ready():
         crds = current_crds()
-        return has_gateway_bundle(crds, current_policies()) and cert_ready(lock, crds)
+        return has_gateway_bundle(crds, current_policies()) and (not needs_cert or cert_ready(lock, crds))
 
     def install(fd):
         preflight("k3s", lock)
@@ -155,13 +156,14 @@ def host_run(lock, run_id, argv):
             if charts or any(item["metadata"].get("labels", {}).get(GATEWAY_OWNER) != "true" for item in bundle):
                 raise RuntimeError(f"운영자가 관리하는 Gateway API CRD에 고정된 {version} 번들이 필요합니다.")
             gateway_install(lock, fd)
-        if not cert_ready(lock, crds):
+        if needs_cert and not cert_ready(lock, crds):
             print(f"호스트 cert-manager 공유 사전 요건 설치 또는 갱신 (RUN_ID={run_id})", flush=True)
             cert_install(lock, CERT, CERT, shared=True, fd=fd)
 
     with prepared_host(run_id, ready, install) as fd:
         print(f"호스트 k3s 공유 잠금 획득 (RUN_ID={run_id})", flush=True)
-        env = dict(os.environ, R3B_GATEWAY_VERSION=version, R3B_SHARED_CERT_MANAGER=CERT)
+        env = dict(os.environ, R3B_GATEWAY_VERSION=version, R3B_HOST_PROFILE="1",
+                   R3B_SHARED_CERT_MANAGER=CERT if needs_cert else "")
         # Let the profile run its cleanup on interruption while the lock is still held.
         with subprocess.Popen(argv, env=env, pass_fds=(fd,)) as profile:
             try:

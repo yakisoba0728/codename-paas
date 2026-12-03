@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"regexp"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/client"
@@ -16,6 +18,7 @@ import (
 var (
 	keyPattern    = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
 	digestPattern = regexp.MustCompile(`^"sha256:[a-f0-9]{64}"$`)
+	stepUpPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 	secretKey     = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
 )
 
@@ -41,6 +44,7 @@ func (s *session) addApplyFlags(cmd *cobra.Command) {
 	flags.String("confirm", "", s.message("Exact name of the reviewed destructive target", "검토한 파괴 대상의 정확한 이름"))
 	flags.Bool("wait", true, s.message("Wait for the operation", "작업 완료 대기"))
 	flags.Bool("no-wait", false, s.message("Return after acceptance", "접수 후 종료"))
+	flags.Bool("step-up-stdin", false, s.message("Read a one-time step-up proof from stdin", "표준 입력에서 일회 MFA 증거 읽기"))
 	flags.Duration("timeout", waitLimit, s.message("Maximum wait duration", "최대 대기 시간"))
 }
 
@@ -97,6 +101,14 @@ func (s *session) apply(ctx context.Context, cmd *cobra.Command, api client.Clie
 		return err
 	}
 	params := &client.ApplyChangePlanParams{IfMatch: match, IdempotencyKey: key, AcceptLanguage: &s.language}
+	proof, err := stepUpFromStdin(cmd)
+	if err != nil {
+		return err
+	}
+	if proof != "" {
+		params.CodenameStepUp = &proof
+		guard = append(guard, proof)
+	}
 	response, err := api.ApplyChangePlan(ctx, id, params, body)
 	if err != nil {
 		return executionError(err)
@@ -115,6 +127,20 @@ func (s *session) apply(ctx context.Context, cmd *cobra.Command, api client.Clie
 		return issue(errcode.PLATFORM001, "response", "")
 	}
 	return s.followAccepted(ctx, cmd, api, link, accepted.Metadata.Uid, guard)
+}
+
+func stepUpFromStdin(cmd *cobra.Command) (string, error) {
+	selected, _ := cmd.Flags().GetBool("step-up-stdin")
+	if !selected {
+		return "", nil
+	}
+	data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 46))
+	defer clear(data)
+	proof := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
+	if err != nil || !stepUpPattern.MatchString(proof) {
+		return "", issue(errcode.CLI001, "invalid", "--step-up-stdin")
+	}
+	return proof, nil
 }
 
 func (s *session) reviewPlan(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, id client.UID, match, organization string, guard protector) error {
@@ -136,20 +162,20 @@ func (s *session) reviewPlan(ctx context.Context, cmd *cobra.Command, api client
 	if match != "\""+string(plan.Status.Digest)+"\"" {
 		return issue(errcode.PLAN001, "", "")
 	}
-	return s.confirmPlan(ctx, cmd, api, plan)
+	return s.confirmPlan(ctx, cmd, api, plan, guard)
 }
 
 func (s *session) canConfirm() bool {
 	return s.CanPrompt && s.ConfirmChange != nil && !s.nonInteractive && s.Getenv("CODENAME_NONINTERACTIVE") != "1"
 }
 
-func (s *session) confirmPlan(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, plan client.ChangePlan) error {
+func (s *session) confirmPlan(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, plan client.ChangePlan, guard protector) error {
 	confirm, _ := cmd.Flags().GetString("confirm")
 	if plan.Status.Irreversible || plan.Status.Risk == client.RiskDestructive || confirm != "" {
-		if s.ResolveTargetName == nil || confirm == "" {
+		if confirm == "" {
 			return issue(errcode.CLI001, "confirmation", "")
 		}
-		name, err := s.ResolveTargetName(ctx, api, plan)
+		name, err := s.confirmationTarget(ctx, api, plan, guard)
 		if err != nil || name != confirm {
 			return issue(errcode.CLI001, "confirmation", "")
 		}
@@ -165,6 +191,28 @@ func (s *session) confirmPlan(ctx context.Context, cmd *cobra.Command, api clien
 		}
 	}
 	return issue(errcode.CLI001, "required", "--yes")
+}
+
+func (s *session) confirmationTarget(ctx context.Context, api client.ClientInterface, plan client.ChangePlan, guard protector) (string, error) {
+	if s.ResolveTargetName != nil {
+		return s.ResolveTargetName(ctx, api, plan)
+	}
+	if plan.Spec.SubjectRef.Kind != "Operation" {
+		return "", issue(errcode.CLI001, "confirmation", "")
+	}
+	response, err := api.GetOperation(ctx, plan.Spec.SubjectRef.Uid, &client.GetOperationParams{AcceptLanguage: &s.language})
+	if err != nil {
+		return "", executionError(err)
+	}
+	data, err := readJSON(reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, guard)
+	if err != nil {
+		return "", err
+	}
+	var operation client.Operation
+	if json.Unmarshal(data, &operation) != nil || operation.Metadata.Uid != plan.Spec.SubjectRef.Uid || operation.Metadata.Name == "" {
+		return "", issue(errcode.PLATFORM001, "response", "")
+	}
+	return operation.Metadata.Name, nil
 }
 
 func (s *session) addSecretFlags(cmd *cobra.Command) {

@@ -93,7 +93,7 @@ def passed_tests(log, events, package, required, profiles=()):
 
 
 def execute(evidence, name, command, package, labs=(), required=(), container_count=None, extra_env=None,
-            verify_evidence=None, profiles=()):
+            verify_evidence=None, profiles=(), profile_manages_lock=False):
     lock = pins()
     gate = "cn-ci-" + uuid.uuid4().hex
     report = {"run": gate, "labs": list(labs), "status": "failed"}
@@ -125,7 +125,7 @@ def execute(evidence, name, command, package, labs=(), required=(), container_co
                 runtime_versions[runtime] = preflight(runtime, lock)
         # Go appends test names to TMPDIR, including for Unix sockets with a 108-byte path limit.
         # The dedicated profile launcher takes its own lock and may provision prerequisites.
-        shared = host_lock(gate) if "k3s" in labs and not profiles and verify_evidence is None else nullcontext()
+        shared = host_lock(gate) if "k3s" in labs and not profile_manages_lock and verify_evidence is None else nullcontext()
         with shared, log.open("w") as output_log, tempfile.TemporaryDirectory(prefix="cn-ci-", dir="/tmp") as scratch:
             env["TMPDIR"] = scratch
             timed = [
@@ -251,12 +251,15 @@ def run_suite(evidence, name, suite):
         return e2e_suite(evidence, name, suite)
     flags = os.environ.get("GOFLAGS", "") + " -json"
     env = {"GOFLAGS": flags.strip()}
+    if runner == "mixed":
+        return execute(evidence, name, ["./test/integration/kubernetes/run.sh", "host"], go_package(path), labs,
+                       required, extra_env=env | {"CODENAME_TEST_MIXED": "1"}, profile_manages_lock=True)
     if runner == "k3s":
         results = [
             execute(evidence, f"{name}-{profile}", [f"./{path}/run.sh", profile], go_package(path),
                     profile_labs, required, extra_env=env | ({
                         "R3B_COVERPROFILE": str((evidence / "k3s-runtime-coverage.out").resolve())
-                    } if profile == "host" else {}), profiles=expected_profiles)
+                    } if profile == "host" else {}), profiles=expected_profiles, profile_manages_lock=True)
             for profile, profile_labs, expected_profiles in (
                 ("host", ("k3s",), ("gateway",)),
                 ("isolated", ("isolated-k3s",), ("ingress", "gateway")),

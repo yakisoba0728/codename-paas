@@ -17,8 +17,20 @@ func Listen(path string) (net.Listener, error) {
 		return nil, err
 	}
 
-	// An existing entry can belong to a live process or an operator. Leave it in place.
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	// Serialize the check and bind with other servers using this directory.
+	fd, err := syscall.Open(filepath.Dir(path), syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return nil, err
+	}
+	address := &net.UnixAddr{Name: path, Net: "unix"}
+	listener, err := net.ListenUnix("unix", address)
+	if errors.Is(err, syscall.EADDRINUSE) && removeStaleSocket(path, uid) {
+		listener, err = net.ListenUnix("unix", address)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -27,6 +39,27 @@ func Listen(path string) (net.Listener, error) {
 		return nil, err
 	}
 	return &operatorListener{UnixListener: listener, uid: uid}, nil
+}
+
+func removeStaleSocket(path string, uid int) bool {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSocket == 0 {
+		return false
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int64(owner.Uid) != int64(uid) {
+		return false
+	}
+	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	if err := syscall.Connect(fd, &syscall.SockaddrUnix{Name: path}); !errors.Is(err, syscall.ECONNREFUSED) {
+		return false
+	}
+	current, err := os.Lstat(path)
+	return err == nil && os.SameFile(info, current) && os.Remove(path) == nil
 }
 
 func socketDirectory(path string, uid int) error {

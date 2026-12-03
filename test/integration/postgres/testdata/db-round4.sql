@@ -1,0 +1,266 @@
+-- 3차 수명주기 픽스처로 라우트·복구·보류·재시작 계약을 검증한다.
+\set A '00000000-0000-4000-8000-00000000000a'
+\set B '00000000-0000-4000-8000-00000000000b'
+\set P '00000000-0000-4000-8000-0000000000a2'
+\set E '00000000-0000-4000-8000-0000000000a3'
+\set I '00000000-0000-4000-8000-000000000001'
+\set O '00000000-0000-4000-8000-0000000000fe'
+\set K '00000000-0000-4000-8000-0000000000ac'
+\set U '00000000-0000-4000-8000-0000000000a1'
+\set N '00000000-0000-4000-8000-0000000000a6'
+\set CT '00000000-0000-4000-8000-0000000000f6'
+\set APP '00000000-0000-4000-8000-0000000000a8'
+\set T '00000000-0000-4000-8000-0000000000a5'
+\set RP '00000000-0000-4000-8000-0000000000c8'
+\set RR '00000000-0000-4000-8000-0000000000cc'
+\set RE '00000000-0000-4000-8000-0000000000cd'
+
+\connect - api_login
+BEGIN;
+SET LOCAL ROLE codename_api;
+SELECT set_config('app.org_id', :'A', true);
+INSERT INTO clusters (org_id,id,name,distribution) VALUES (:'A',:'K','acl-cluster','k3s');
+INSERT INTO cluster_bindings (org_id,project_id,environment_id,cluster_id,namespace,gateway_namespace,gateway_name)
+    VALUES (:'A',:'P',:'E',:'K','acl-app','acl-gateway','edge');
+INSERT INTO cluster_namespace_reservations (cluster_identity,namespace,org_id,cluster_id,environment_id)
+    VALUES (sha256('acl-cluster'::bytea),'acl-app',:'A',:'K',:'E');
+SELECT qa4.expect_rows('WR-1 API 네임스페이스 예약 조건부 갱신과 RETURNING',
+    $$WITH changed AS (UPDATE cluster_namespace_reservations SET namespace='acl-app'
+        WHERE namespace='acl-app' RETURNING cluster_identity,namespace)
+      SELECT FROM changed WHERE namespace='acl-app' AND cluster_identity=sha256('acl-cluster'::bytea)$$, 1);
+SELECT qa4.expect_rows('WR-2 API 네임스페이스 예약 충돌 분기의 조건부 갱신',
+    format($sql$WITH changed AS (
+        INSERT INTO cluster_namespace_reservations (cluster_identity,namespace,org_id,cluster_id,environment_id)
+        VALUES (sha256('acl-cluster'::bytea),'acl-app',%L,%L,%L)
+        ON CONFLICT (cluster_identity,namespace) DO UPDATE SET environment_id=excluded.environment_id
+        WHERE cluster_namespace_reservations.org_id=excluded.org_id RETURNING namespace
+      ) SELECT FROM changed WHERE namespace='acl-app'$sql$, :'A', :'K', :'E'), 1);
+SELECT set_config('app.org_id', :'B', true);
+SELECT qa4.expect_rows('WR-3 다른 조직의 네임스페이스 예약 조회 차단',
+    $$SELECT FROM cluster_namespace_reservations WHERE namespace='acl-app'$$, 0);
+SELECT qa4.expect_rows('WR-4 다른 조직의 네임스페이스 예약 갱신 차단',
+    $$UPDATE cluster_namespace_reservations SET namespace='acl-app' WHERE namespace='acl-app' RETURNING namespace$$, 0);
+ROLLBACK;
+
+\connect - api_login
+BEGIN;
+SET LOCAL ROLE codename_api;
+SELECT set_config('app.org_id', :'A', true);
+SELECT qa4.expect_rows('RS-1 API가 기존 배치의 0에서 순번을 발급',
+    format($sql$WITH issued AS (UPDATE placements SET issued_restart_ordinal=issued_restart_ordinal+1
+        WHERE id=%L AND issued_restart_ordinal=0 RETURNING issued_restart_ordinal)
+      SELECT FROM issued WHERE issued_restart_ordinal=1$sql$, :'RP'), 1);
+SELECT qa4.expect_rows('RS-2 이전 기준을 가진 요청의 순번 발급은 0행',
+    format('UPDATE placements SET issued_restart_ordinal=1 WHERE id=%L AND issued_restart_ordinal=0', :'RP'), 0);
+SELECT qa4.expect_rows('RS-3 미적용 발급 순번을 재사용하지 않음',
+    format($sql$WITH issued AS (UPDATE placements SET issued_restart_ordinal=issued_restart_ordinal+1
+        WHERE id=%L AND issued_restart_ordinal=1 RETURNING issued_restart_ordinal)
+      SELECT FROM issued WHERE issued_restart_ordinal=2$sql$, :'RP'), 1);
+SELECT qa4.expect_denied('RS-9 API는 대상의 적용 순번을 기록하지 못함',
+    $$UPDATE release_target_states SET applied_restart_ordinal=2 WHERE applied_restart_ordinal=0$$);
+INSERT INTO route_dns_challenges (org_id,host,token,expires_at)
+    VALUES (:'A','pending.example.test',repeat('A',26),now()+interval '168 hours');
+SELECT qa4.expect_rows('TXT-1 대기 증명으로 호스트를 점유하지 않음',
+    $$SELECT FROM host_reservations WHERE host='pending.example.test'$$, 0);
+SELECT qa4.expect_rows('TXT-2 유효한 토큰 교체 거부',
+    $$UPDATE route_dns_challenges SET token=repeat('B',26),issued_at=now(),expires_at=now()+interval '168 hours'$$, 0);
+SELECT qa4.expect_rows('TXT-3 같은 조직·호스트의 유효 토큰 유지',
+    $$SELECT FROM route_dns_challenges WHERE host='pending.example.test' AND token=repeat('A',26)$$, 1);
+SELECT qa4.expect_denied('TXT-4 대문자 base32 형식 검증',
+    format($sql$INSERT INTO route_dns_challenges (org_id,host,token,expires_at)
+        VALUES (%L,'bad.example.test',repeat('a',26),now()+interval '168 hours')$sql$, :'A'), '23514');
+SELECT qa4.expect_denied('TXT-5 검증 이름 전체 길이 제한',
+    format($sql$INSERT INTO route_dns_challenges (org_id,host,token,expires_at)
+        VALUES (%L,repeat(repeat('a',63)||'.',3)||repeat('b',50),repeat('A',26),now()+interval '168 hours')$sql$, :'A'), '23514');
+SELECT set_config('app.org_id', :'B', true);
+SELECT qa4.expect_rows('TXT-6 다른 조직의 대기 토큰 비가시',
+    $$SELECT FROM route_dns_challenges WHERE host='pending.example.test'$$, 0);
+INSERT INTO route_dns_challenges (org_id,host,token,expires_at)
+    VALUES (:'B','pending.example.test',repeat('B',26),now()+interval '168 hours');
+SELECT set_config('app.org_id', :'A', true);
+SELECT qa4.expect_rows('TXT-7 결속 거래의 토큰 1회 소비', $$DELETE FROM route_dns_challenges
+    WHERE host='pending.example.test' AND token=repeat('A',26) AND expires_at>now()$$, 1);
+SELECT qa4.expect_rows('TXT-8 다른 조직 토큰은 소비 불가',
+    $$DELETE FROM route_dns_challenges WHERE host='pending.example.test'$$, 0);
+UPDATE routes SET dns_mode='managed',account_id='00000000-0000-4000-8000-0000000000d6' WHERE host='dns.example.test';
+SELECT qa4.expect_denied('EDGE-1 관리 DNS 계정을 함께 바꾸는 전환 거부',
+    $$UPDATE routes SET pending_change='exposure-change',pending_operation_id='00000000-0000-4000-8000-0000000000fe',
+      pending_exposure_mode='tunnel',pending_tunnel_id='00000000-0000-4000-8000-0000000000d5',
+      pending_account_id='00000000-0000-4000-8000-0000000000e5' WHERE host='dns.example.test'$$, '23514');
+SELECT qa4.expect_rows('EDGE-2 같은 계정의 새 경로 기록',
+    $$UPDATE routes SET pending_change='exposure-change',pending_operation_id='00000000-0000-4000-8000-0000000000fe',
+      pending_exposure_mode='tunnel',pending_tunnel_id='00000000-0000-4000-8000-0000000000d5',
+      pending_account_id=account_id,route_generation=route_generation+1 WHERE host='dns.example.test'$$, 1);
+SELECT qa4.expect_rows('EDGE-3 새 경로 준비 동안 원래 경로 유지',
+    $$SELECT FROM routes WHERE host='dns.example.test' AND exposure_mode='edge' AND pending_exposure_mode='tunnel'$$, 1);
+SELECT qa4.expect_rows('EDGE-4 전환 중 호스트 예약 유지',
+    $$SELECT FROM host_reservations WHERE host='dns.example.test'$$, 1);
+COMMIT;
+
+\connect - worker_login
+BEGIN;
+SET LOCAL ROLE codename_worker;
+SELECT set_config('app.org_id', :'A', true);
+SELECT qa4.expect_denied('RS-4 worker의 배치 순번 발급 거부',
+    format('UPDATE placements SET issued_restart_ordinal=3 WHERE id=%L', :'RP'));
+INSERT INTO release_target_states (org_id,project_id,environment_id,application_id,release_id,placement_id,target_id,
+    phase,observed_generation,observed_at) VALUES (:'A',:'P',:'E',:'APP',:'RE',:'RP',:'T','Pending',1,now());
+SELECT qa4.expect_rows('RS-5 새 대상의 적용 순번은 0',
+    format('SELECT FROM release_target_states WHERE release_id=%L AND applied_restart_ordinal=0', :'RE'), 1);
+SELECT qa4.expect_denied('RS-6 리비전 없는 적용 순번은 0만 허용',
+    format('UPDATE release_target_states SET applied_restart_ordinal=2 WHERE release_id=%L', :'RE'), '23514');
+SELECT qa4.expect_rows('RS-7 worker의 리비전 결속 적용 순번 저장',
+    format($sql$WITH applied AS (UPDATE release_target_states
+        SET serving_revision_id=%L,applied_restart_ordinal=2,phase='Ready'
+        WHERE release_id=%L AND placement_id=%L AND target_id=%L RETURNING applied_restart_ordinal)
+      SELECT FROM applied WHERE applied_restart_ordinal=2$sql$, :'RR', :'RE', :'RP', :'T'), 1);
+SELECT qa4.expect_denied('EDGE-5 worker는 전환 마무리 불가', $$UPDATE routes SET exposure_mode='tunnel'$$);
+SELECT qa4.expect_denied('TXT-9 worker는 대기 토큰 읽기 불가', 'SELECT token FROM route_dns_challenges');
+SELECT qa4.expect_denied('DR-1 worker는 복구 단계 읽기 불가', 'SELECT stage FROM recovery_states');
+SELECT qa4.expect_denied('DR-16 worker의 조건부 단계 전진 거부',
+    $$UPDATE recovery_states SET stage='unlocked' WHERE stage='awaiting-fence' RETURNING stage$$);
+SELECT qa4.expect_rows('HLD-1 승인 뒤 위험 상향 보류 기록',
+    format($sql$UPDATE operations SET phase='Held',reason='risk-escalated',finished_at=NULL WHERE id=%L$sql$, :'O'), 1);
+SELECT qa4.expect_denied('HLD-2 취소에는 위험 상향 사유를 기록할 수 없음',
+    format($sql$UPDATE operations SET phase='Cancelled',finished_at=now() WHERE id=%L$sql$, :'O'), '23514');
+SELECT qa4.expect_denied('HLD-3 보류에는 사유가 필요함',
+    format($sql$UPDATE operations SET reason=NULL WHERE id=%L$sql$, :'O'), '23514');
+ROLLBACK;
+
+\connect - postgres
+INSERT INTO codename.agent_certificates (org_id,agent_id,serial,trust_generation,enrollment_generation,
+    certificate_chain_der,issued_at,expires_at)
+    VALUES (:'A',:'N','\x00fa',1,1,'\x00',now(),now()+interval '1 day');
+INSERT INTO codename.confirmation_tokens (org_id,id,project_id,environment_id,issued_by,token_mac,risk_level,
+    max_changes,trust_generation,policy_generation,expires_at)
+    VALUES (:'A',:'CT',:'P',:'E',:'U',sha256('acl-test'::bytea),'sensitive',1,1,1,now()+interval '1 hour');
+
+\connect - recovery_login
+BEGIN;
+SET LOCAL ROLE codename_recovery;
+SELECT set_config('app.installation_id', :'I', true), set_config('app.org_id', :'A', true);
+SELECT qa4.expect_rows('조건부 갱신 ' || relation,
+    format('UPDATE %I SET %I = %I WHERE %s RETURNING %I', relation, field, field, predicate, field), 1)
+FROM (VALUES
+    ('agent_certificates','revoked_at',format('agent_id=%L AND serial=%L AND revoked_at IS NULL', :'N','\x00fa')),
+    ('agent_sealing_keys','revoked_at',format('agent_id=%L AND enrollment_generation=1 AND revoked_at IS NULL', :'N')),
+    ('agents','revoked_at',format('id=%L AND revoked_at IS NULL', :'N')),
+    ('api_tokens','revoked_at',$$id='00000000-0000-4000-8000-0000000000f5' AND revoked_at IS NULL$$),
+    ('confirmation_tokens','revoked_at',format('id=%L AND revoked_at IS NULL', :'CT')),
+    ('enrollments','revoked_at',$$id='00000000-0000-4000-8000-0000000000a7' AND revoked_at IS NULL$$),
+    ('human_sessions','revoked_at',format($sql$user_id=%L AND id='00000000-0000-4000-8000-0000000000f1'
+        AND revoked_at IS NOT NULL$sql$, :'U')),
+    ('provider_accounts','active',$$id='00000000-0000-4000-8000-0000000000d6' AND NOT active$$),
+    ('secret_refs','needs_review',$$id='00000000-0000-4000-8000-0000000000d1' AND NOT needs_review$$),
+    ('tunnels','phase',$$id='00000000-0000-4000-8000-0000000000d5' AND phase='Pending'$$)
+) AS fixtures(relation, field, predicate);
+SELECT qa4.expect_denied('WR-5 복구 도구의 확인 토큰 MAC 조회 거부', 'SELECT token_mac FROM confirmation_tokens');
+SELECT qa4.expect_denied('WR-6 복구 도구의 세션 MAC 조회 거부', 'SELECT session_mac FROM human_sessions');
+SELECT set_config('app.org_id', :'B', true);
+SELECT qa4.expect_rows('WR-7 다른 조직의 폐기 갱신 차단',
+    format($sql$UPDATE agents SET revoked_at=now() WHERE id=%L AND revoked_at IS NULL RETURNING revoked_at$sql$, :'N'), 0);
+ROLLBACK;
+
+\connect - recovery_login
+BEGIN;
+SET LOCAL ROLE codename_recovery;
+SELECT set_config('app.installation_id', :'I', true);
+INSERT INTO recovery_states (installation_id,cause,stage,trust_generation,floor_generation)
+    VALUES (:'I','restore','awaiting-checkpoint',1,1);
+UPDATE installations SET restore_locked=true;
+INSERT INTO trust_keys (installation_id,key_id,purpose,trust_generation,public_key,not_before,expires_at)
+    VALUES (:'I','checkpoint-fixture','recovery',1,decode(repeat('3a',32),'hex'),now(),now()+interval '1 day');
+INSERT INTO recovery_checkpoint_entries (installation_id,sequence,trust_generation,event_kind,subject_ref,occurred_at,
+    previous_digest,entry_digest,key_id,signature)
+SELECT :'I',sequence,1,event,subject,now(),decode(repeat('00',32),'hex'),sha256(subject::bytea),
+    'checkpoint-fixture',decode(repeat('3a',64),'hex')
+FROM (VALUES
+    (1,'session-revoked','user/'||:'A'||'/session/'||:'B'),
+    (2,'certificate-revoked','org/'||:'A'||'/node/'||:'B'||'/cert/00fa'),
+    (3,'role-removed','org/'||:'A'||'/project/'||:'B'||'/grant/'||:'I'),
+    (4,'trust-advanced','installation/'||:'I')
+) AS fixture(sequence,event,subject);
+SELECT qa4.expect_rows('DR-2 복구 도구가 설치 행의 모든 복구 자료를 잠그고 읽음',
+    $$SELECT * FROM recovery_states WHERE installation_id=local_installation() AND stage='awaiting-checkpoint' FOR UPDATE$$, 1);
+SELECT qa4.expect_denied('DR-3 복구 단계 삭제 불가', 'DELETE FROM recovery_states');
+SELECT qa4.expect_denied('DR-4 존재하지 않는 설치 범위에 상태 기록 불가',
+    format($sql$INSERT INTO recovery_states (installation_id,cause,stage,trust_generation,floor_generation)
+        VALUES (%L,'restore','awaiting-checkpoint',1,1)$sql$, :'A'));
+SELECT qa4.expect_denied('CP-1 사건·참조 종류 불일치',
+    format($sql$INSERT INTO recovery_checkpoint_entries
+      SELECT installation_id,10,trust_generation,event_kind,%L,occurred_at,previous_digest,entry_digest,key_id,signature
+      FROM recovery_checkpoint_entries WHERE sequence=1$sql$, 'org/'||:'A'||'/token/'||:'B'), '23514');
+SELECT qa4.expect_denied('CP-2 비정규 일련번호',
+    $$INSERT INTO recovery_checkpoint_entries
+      SELECT installation_id,10,trust_generation,event_kind,regexp_replace(subject_ref,'00fa$','0FA'),occurred_at,
+       previous_digest,entry_digest,key_id,signature FROM recovery_checkpoint_entries WHERE sequence=2$$, '23514');
+SELECT qa4.expect_denied('CP-3 참조한 설치와 증거의 설치 불일치',
+    format($sql$INSERT INTO recovery_checkpoint_entries
+      SELECT installation_id,10,trust_generation,event_kind,%L,occurred_at,previous_digest,entry_digest,key_id,signature
+      FROM recovery_checkpoint_entries WHERE sequence=4$sql$, 'installation/'||:'A'), '23514');
+SELECT qa4.expect_rows('DR-5 기대 단계 조건으로 전진하고 결과를 반환',
+    $$WITH advanced AS (UPDATE recovery_states SET stage='awaiting-fence',updated_at=now()
+        WHERE installation_id=local_installation() AND stage='awaiting-checkpoint' RETURNING stage,checkpoint_digest)
+      SELECT FROM advanced WHERE stage='awaiting-fence' AND checkpoint_digest IS NULL$$, 1);
+SELECT qa4.expect_rows('DR-17 지난 단계에서 재시도한 갱신은 효과 0',
+    $$UPDATE recovery_states SET stage='awaiting-fence' WHERE stage='awaiting-checkpoint' RETURNING stage$$, 0);
+SELECT qa4.expect_rows('DR-18 복구 행 재기록의 충돌 분기와 RETURNING',
+    format($sql$WITH updated AS (
+        INSERT INTO recovery_states (installation_id,cause,stage,trust_generation,floor_generation)
+        VALUES (%L,'restore','awaiting-fence',1,1)
+        ON CONFLICT (installation_id) DO UPDATE SET updated_at=now()
+        WHERE recovery_states.stage=excluded.stage RETURNING stage
+      ) SELECT FROM updated WHERE stage='awaiting-fence'$sql$, :'I'), 1);
+SELECT set_config('app.installation_id', '', true);
+SELECT qa4.expect_rows('DR-19 문맥 없는 복구 도구의 조회 차단', 'SELECT * FROM recovery_states', 0);
+SELECT set_config('app.installation_id', :'A', true);
+SELECT qa4.expect_rows('DR-20 다른 설치 문맥의 복구 도구 조회 차단', 'SELECT * FROM recovery_states', 0);
+SELECT qa4.expect_rows('DR-21 다른 설치 문맥의 조건부 전진은 효과 0',
+    $$UPDATE recovery_states SET stage='unlocked' WHERE stage='awaiting-fence' RETURNING stage$$, 0);
+COMMIT;
+
+\connect - api_login
+BEGIN;
+SET LOCAL ROLE codename_api;
+SELECT qa4.expect_rows('DR-6 설치 문맥 없는 복구 단계 조회', 'SELECT cause,stage,emergency FROM recovery_states', 0);
+SELECT set_config('app.installation_id', :'A', true);
+SELECT qa4.expect_rows('DR-7 다른 설치 문맥의 복구 단계 조회', 'SELECT stage FROM recovery_states', 0);
+SELECT set_config('app.installation_id', :'I', true), set_config('app.org_id', :'A', true);
+SELECT qa4.expect_rows('DR-8 새 연결에서 잠금·복구 단계 조회',
+    $$SELECT cause,stage,emergency FROM recovery_states WHERE stage='awaiting-fence' AND cause='restore'$$, 1);
+SELECT qa4.expect_denied('DR-9 API의 체크포인트 메타데이터 조회 거부', 'SELECT checkpoint_digest FROM recovery_states');
+SELECT qa4.expect_denied('DR-10 API의 조건부 복구 단계 전진 거부',
+    $$UPDATE recovery_states SET stage='unlocked' WHERE stage='awaiting-fence' RETURNING stage$$);
+SELECT qa4.expect_rows('EDGE-6 승인 Operation의 전환 마무리',
+    $$UPDATE routes SET exposure_mode=pending_exposure_mode,tunnel_id=pending_tunnel_id,account_id=pending_account_id,
+      pending_exposure_mode=NULL,pending_tunnel_id=NULL,pending_account_id=NULL,pending_change=NULL,pending_operation_id=NULL
+      WHERE host='dns.example.test' AND pending_operation_id='00000000-0000-4000-8000-0000000000fe'$$, 1);
+COMMIT;
+
+\connect - signer_login
+BEGIN;
+SET LOCAL ROLE codename_signer;
+SELECT set_config('app.installation_id', :'I', true), set_config('app.org_id', :'A', true);
+SELECT qa4.expect_rows('RS-8 signer의 배치 발급 순번 조회',
+    format('SELECT FROM placements WHERE id=%L AND issued_restart_ordinal=2', :'RP'), 1);
+SELECT qa4.expect_denied('DR-11 signer의 복구 단계 조회 거부', 'SELECT stage FROM recovery_states');
+SELECT qa4.expect_rows('DR-12 같은 설치의 이력 역행 잠금 기록',
+    $$UPDATE installations SET issuance_locked=true,issuance_lock_reason='cp-history-regressed'$$, 1);
+SELECT qa4.expect_denied('DR-13 signer의 잠금 사유만 삭제 거부', 'UPDATE installations SET issuance_lock_reason=NULL');
+COMMIT;
+
+\connect - recovery_login
+BEGIN;
+SET LOCAL ROLE codename_recovery;
+SELECT set_config('app.installation_id', :'I', true);
+UPDATE installations SET restore_locked=false;
+SELECT qa4.expect_rows('DR-14 단독 이력 역행 사유도 쓰기 보류',
+    $$SELECT FROM installations WHERE NOT restore_locked AND NOT upgrade_failed_locked
+      AND (restore_locked OR upgrade_failed_locked OR issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed')$$, 1);
+UPDATE recovery_states SET stage='unlocked',updated_at=now();
+UPDATE installations SET issuance_locked=false,issuance_lock_reason=NULL;
+SELECT qa4.expect_rows('DR-15 로컬 해제 뒤 쓰기 보류 해제',
+    $$SELECT FROM installations WHERE NOT
+      (restore_locked OR upgrade_failed_locked OR issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed')$$, 1);
+COMMIT;
+\connect - postgres

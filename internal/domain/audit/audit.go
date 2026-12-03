@@ -65,7 +65,7 @@ type IdentityEvent struct {
 }
 
 func NewIdentityEvent(ctx context.Context, installation work.ID, subject model.SubjectID, action model.Action, code errcode.Code) (IdentityEvent, error) {
-	request := RequestID(ctx)
+	request := ports.RequestIDFromContext(ctx)
 	if installation == (work.ID{}) || request == (model.RequestID{}) {
 		return IdentityEvent{}, errcode.REQ006
 	}
@@ -81,15 +81,4 @@ func NewIdentityEvent(ctx context.Context, installation work.ID, subject model.S
 		}
 	}
 	return IdentityEvent{InstallationID: installation, RequestID: request, SubjectID: subject, Action: action, Code: string(code)}, nil
-}
-
-type requestKey struct{}
-
-func WithRequestID(ctx context.Context, request model.RequestID) context.Context {
-	return context.WithValue(ctx, requestKey{}, request)
-}
-
-func RequestID(ctx context.Context) model.RequestID {
-	request, _ := ctx.Value(requestKey{}).(model.RequestID)
-	return request
 }

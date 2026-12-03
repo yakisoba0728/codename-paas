@@ -63,6 +63,9 @@ const (
 	Verify
 	Shift
 	Drain
+	VerifyServing
+	RestoreSelector
+	Retire
 )
 
 type Effect uint8
@@ -95,6 +98,7 @@ type Command struct {
 	Token       Token
 	PlacementID work.ID
 	Desired     Revision
+	Retiring    Revision
 	Previous    Revision
 	Exclusive   bool
 }
@@ -125,6 +129,7 @@ type Run struct {
 	Shifted        int
 	Previous       Revision
 	UncertainAt    time.Time
+	Restoring      bool
 }
 
 func (s *State) Start(plan Plan) error {

@@ -1,0 +1,113 @@
+package postgres
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"time"
+
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+)
+
+func (s *Store) GitHubBuildIntake(ids ports.IDSource) AdmitGitHubWork {
+	return func(ctx context.Context, txn ports.TenantTx, head ports.GitHubHeadObservation, observationID ports.ID) error {
+		tx, ok := txn.(*tenantTx)
+		if !ok || tx.store != s || s.role != API || ids == nil || tx.session.scope.Ref().OrganizationID != head.Organization {
+			return ErrTenantScope
+		}
+		installation := postgresID(tx.session.scope.Ref().InstallationID)
+		if err := tx.queries.BindInstallation(ctx, installation); err != nil {
+			return databaseError("could not bind build intake installation", err)
+		}
+		if err := tx.queries.ShareTrustLock(ctx, installation); err != nil {
+			return databaseError("could not lock build intake trust", err)
+		}
+		return tx.enqueueTriggeredApps(ctx, ids, head, observationID)
+	}
+}
+
+func (tx *tenantTx) enqueueTriggeredApps(ctx context.Context, ids ports.IDSource, head ports.GitHubHeadObservation,
+	observationID ports.ID) error {
+	org := postgresID(head.Organization)
+	apps, err := tx.queries.ReadTriggeredApps(ctx, sqlgen.ReadTriggeredAppsParams{
+		OrgID: org, SourceID: postgresID(ports.ID(head.Revision.Source)),
+	})
+	if err != nil {
+		return databaseError("could not read registered applications for GitHub head", err)
+	}
+	if len(apps) == 0 || len(apps) > 100 {
+		return errcode.RUN002
+	}
+	for _, app := range apps {
+		if err := tx.enqueueTriggeredBuild(ctx, ids, head, observationID, app); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (tx *tenantTx) enqueueTriggeredBuild(ctx context.Context, ids ports.IDSource, head ports.GitHubHeadObservation,
+	observationID ports.ID, app sqlgen.ReadTriggeredAppsRow) error {
+	if app.TrustGeneration <= 0 || app.Generation <= 0 || app.PolicyGeneration <= 0 {
+		return errcode.PLATFORM001
+	}
+	planID, err := ids.New()
+	if err != nil {
+		return err
+	}
+	operation, err := ids.New()
+	if err != nil {
+		return err
+	}
+	outbox, err := ids.New()
+	if err != nil {
+		return err
+	}
+	input, err := json.Marshal(struct {
+		Head ports.SourceRevision `json:"head"`
+		App  work.ID              `json:"application"`
+	}{Head: head.Revision, App: app.ID.Bytes})
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(input)
+	actor, org := postgresID(work.ID(tx.session.PrincipalID())), postgresID(head.Organization)
+	if err := tx.queries.BindObjectIndex(ctx, postgresID(planID)); err != nil {
+		return err
+	}
+	err = tx.queries.InsertChangePlan(ctx, sqlgen.InsertChangePlanParams{
+		OrgID: org, ID: postgresID(planID), ProjectID: app.ProjectID, EnvironmentID: app.EnvironmentID,
+		ActorID: actor, ActorKind: "trigger", Action: "planAppDeploy", SubjectKind: "Application", SubjectID: app.ID,
+		TypedInput: input, SanitizedDiff: []byte("[]"), InputDigest: digest[:], DiffDigest: digest[:], PlanDigest: digest[:],
+		BaseGeneration: app.Generation, BasePolicyGeneration: app.PolicyGeneration, TrustGeneration: app.TrustGeneration,
+		Impact: "rebuild", RiskLevel: "change", Phase: "Applied", ChangeCount: 1,
+		ResourceFence: int64(0),
+		ExpiresAt:     timestamp(time.Now().Add(15 * time.Minute)),
+	})
+	if err != nil {
+		return databaseError("could not write approved GitHub build plan", err)
+	}
+	if err := tx.queries.IndexPlan(ctx, sqlgen.IndexPlanParams{ID: postgresID(planID), OrgID: org}); err != nil {
+		return err
+	}
+	if err := tx.queries.BindObjectIndex(ctx, postgresID(operation)); err != nil {
+		return err
+	}
+	count, err := tx.queries.InsertTriggeredOperation(ctx, sqlgen.InsertTriggeredOperationParams{
+		OrgID: org, ID: postgresID(planID), OperationID: postgresID(operation), ObservationID: postgresID(observationID),
+	})
+	if err := affected("could not accept GitHub build operation", count, err); err != nil {
+		return err
+	}
+	if err := tx.InsertNotice(ctx, ports.DispatchNotice{
+		DispatchRef: ports.DispatchRef{OrganizationID: head.Organization, OutboxID: outbox},
+		OperationID: ports.OperationID(operation), Step: 1, TrustGeneration: work.Generation(app.TrustGeneration),
+	}); err != nil {
+		return err
+	}
+	count, err = tx.queries.RecordOperationAcceptance(ctx, sqlgen.RecordOperationAcceptanceParams{ID: org, ID_2: postgresID(operation)})
+	return affected("could not record GitHub build acceptance", count, err)
+}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/cipher"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -33,15 +32,22 @@ const (
 )
 
 type Service struct {
-	store        Store
-	clock        interface{ Now() time.Time }
-	ids          ports.IDSource
-	installation work.ID
-	macKey       work.Digest
-	sealer       cipher.AEAD
-	dummyPHC     string
-	budget       attempts
-	passwordWork chan struct{}
+	store             Store
+	clock             interface{ Now() time.Time }
+	ids               ports.IDSource
+	installation      work.ID
+	macKey            work.Digest
+	sealer            cipher.AEAD
+	dummyPHC          string
+	loginAttempts     attempts
+	accountAttempts   attempts
+	challengeAttempts attempts
+	sessionAttempts   attempts
+	bootstrapAttempts attempts
+	throttleAudit     attempts
+	loginWork         chan struct{}
+	accountWork       chan struct{}
+	passwordWork      chan struct{}
 }
 
 func New(store Store, clock interface{ Now() time.Time }, ids ports.IDSource, installation work.ID, key secretvalue.Value) (*Service, error) {
@@ -49,7 +55,8 @@ func New(store Store, clock interface{ Now() time.Time }, ids ports.IDSource, in
 		return nil, errcode.REQ006
 	}
 	service := &Service{
-		store: store, clock: clock, ids: ids, installation: installation, passwordWork: make(chan struct{}, 2),
+		store: store, clock: clock, ids: ids, installation: installation,
+		loginWork: make(chan struct{}, 2), accountWork: make(chan struct{}, 1), passwordWork: make(chan struct{}, 1),
 	}
 	err := key.Reveal(func(data []byte) error {
 		if len(data) != secretSize || subtleZero(data) {
@@ -96,47 +103,6 @@ func (s *Service) newID() (work.ID, error) {
 	return id, nil
 }
 
-type attempts struct {
-	mu         sync.Mutex
-	window     int64
-	total      int
-	perSubject map[work.Digest]int
-}
-
-func (a *attempts) allow(now time.Time, key work.Digest) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	minute := now.Unix() / 60
-	if a.perSubject == nil || minute > a.window {
-		a.window = minute
-		a.total = 0
-		a.perSubject = make(map[work.Digest]int)
-	}
-	if a.total >= 120 || a.perSubject[key] >= 8 {
-		return false
-	}
-	a.total++
-	a.perSubject[key]++
-	return true
-}
-
-func (s *Service) limit(key []byte) error {
-	if !s.budget.allow(s.clock.Now(), s.mac("attempt", key)) {
-		return errcode.AUTH004
-	}
-	return nil
-}
-
-func (s *Service) withPassword(fn func() error) error {
-	select {
-	case s.passwordWork <- struct{}{}:
-		defer func() { <-s.passwordWork }()
-		return fn()
-	default:
-		return errcode.AUTH004
-	}
-}
-
 func (s *Service) record(ctx context.Context, rows Rows, subject model.SubjectID, action model.Action, code errcode.Code) error {
 	event, err := audit.NewIdentityEvent(ctx, s.installation, subject, action, code)
 	if err != nil {
@@ -154,16 +120,25 @@ func (s *Service) mutate(ctx context.Context, action model.Action, subject model
 		return s.record(txCtx, rows, who, action, "")
 	})
 	if code := errcode.Of(err); err != nil && code != errcode.PLATFORM001 && code != errcode.PLATFORM002 {
+		if code == errcode.AUTH004 {
+			return s.sampleThrottle(ctx, action, subject, err)
+		}
 		return s.reject(ctx, action, subject, err)
 	}
 	return err
 }
 
 func (s *Service) reject(ctx context.Context, action model.Action, subject model.SubjectID, denial error) error {
+	if errcode.Of(denial) == errcode.PLATFORM002 {
+		return denial
+	}
 	err := s.store.InIdentityTx(ctx, s.installation, func(txCtx context.Context, rows Rows) error {
 		return s.record(txCtx, rows, subject, action, errcode.Of(denial))
 	})
 	if err != nil {
+		if errcode.Of(err) == errcode.PLATFORM002 {
+			return err
+		}
 		return errcode.New(errcode.PLATFORM001, err)
 	}
 	return denial

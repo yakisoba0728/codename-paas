@@ -147,7 +147,7 @@ type SignerHold interface {
 
 // HoldDetected is the signer entry point. Agent evidence must come from the existing Journal authority.
 func HoldDetected(ctx context.Context, signer SignerHold, evidence Regression) error {
-	if evidence.Installation == (work.ID{}) || !evidence.valid() {
+	if !evidence.Valid() {
 		return ErrHistory
 	}
 	return signer.HoldHistoryRegression(ctx, evidence, model.PhaseChange{
@@ -155,7 +155,10 @@ func HoldDetected(ctx context.Context, signer SignerHold, evidence Regression) e
 	})
 }
 
-func (r Regression) valid() bool {
+func (r Regression) Valid() bool {
+	if r.Installation == (work.ID{}) {
+		return false
+	}
 	switch r.Source {
 	case LocalWatermark:
 		return true
