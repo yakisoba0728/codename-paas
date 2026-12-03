@@ -188,6 +188,7 @@ type runtimeRegistration struct {
 	Edge           *EdgeRuntimeConfig       `json:"edge"`
 	Kubernetes     *KubernetesRuntimeConfig `json:"kubernetes"`
 	Session        *runtimeSessionConfig    `json:"session"`
+	EnrollmentFile string                   `json:"enrollmentFile"`
 	Builder        *BuilderRuntimeConfig    `json:"builder"`
 }
 
@@ -198,7 +199,15 @@ func openConfiguredRuntime(ctx context.Context) (RuntimeComponents, error) {
 	}
 	var registration *runtimeRegistration
 	if err := json.Unmarshal([]byte(raw), &registration, json.RejectUnknownMembers(true)); err != nil || registration == nil ||
-		registration.InstallationID == (work.ID{}) || registration.TargetID == (work.ID{}) || registration.AgentID == (work.ID{}) {
+		registration.InstallationID == (work.ID{}) || registration.TargetID == (work.ID{}) {
+		return RuntimeComponents{}, errcode.AGENT001
+	}
+	if registration.EnrollmentFile != "" {
+		if err := registration.loadConnectorEnrollment(); err != nil {
+			return RuntimeComponents{}, err
+		}
+	}
+	if registration.AgentID == (work.ID{}) {
 		return RuntimeComponents{}, errcode.AGENT001
 	}
 	role := map[string]work.AgentRole{"workload": work.RoleWorkload, "cluster-connector": work.RoleClusterConnector, "edge": work.RoleEdge, "builder": work.RoleBuilder}

@@ -17,7 +17,7 @@ type AgentEnrollmentRow struct {
 	Roles                  []string
 	Trust                  uint64
 	IssuedAt, ExpiresAt    time.Time
-	Phase                  string
+	Phase, Runtime         string
 	Used, Revoked          bool
 	CSR, SealKey           []byte
 	CSRDigest              work.Digest
@@ -87,15 +87,17 @@ func (t *EnrollmentTx) Read(ctx context.Context) (AgentEnrollmentRow, error) {
 	var issued pgtype.Timestamptz
 	var digest []byte
 	err := t.agent.tx.QueryRow(ctx, `
-SELECT e.target_id,e.agent_id,e.requested_roles::text[],e.trust_generation::bigint,e.phase,e.issued_at,e.expires_at,
+SELECT e.target_id,e.agent_id,e.requested_roles::text[],e.trust_generation::bigint,e.phase,t.runtime::text,e.issued_at,e.expires_at,
     e.consumed_at IS NOT NULL,e.revoked_at IS NOT NULL,e.csr_der,e.csr_fingerprint::bytea,e.delivery_public_key
 FROM enrollments e
 JOIN organizations o ON o.id=e.org_id AND o.installation_id=$3
 JOIN targets t ON (t.org_id,t.id)=(e.org_id,e.target_id)
-JOIN servers s ON (s.org_id,s.id)=(t.org_id,t.server_id)
-WHERE e.org_id=$1 AND e.id=$2 AND t.runtime='docker' AND s.decommissioned_at IS NULL
+LEFT JOIN servers s ON (s.org_id,s.id)=(t.org_id,t.server_id)
+WHERE e.org_id=$1 AND e.id=$2 AND (
+    (t.runtime='docker' AND s.decommissioned_at IS NULL AND e.requested_roles=ARRAY['workload']::agent_role[])
+ OR (t.runtime='kubernetes' AND e.requested_roles=ARRAY['cluster-connector']::agent_role[]))
 FOR UPDATE OF e`, postgresID(t.agent.scope.Org), postgresID(t.id), postgresID(t.agent.scope.Installation)).
-		Scan(&target, &agent, &row.Roles, &trust, &row.Phase, &issued, &row.ExpiresAt, &row.Used, &row.Revoked, &row.CSR, &digest, &row.SealKey)
+		Scan(&target, &agent, &row.Roles, &trust, &row.Phase, &row.Runtime, &issued, &row.ExpiresAt, &row.Used, &row.Revoked, &row.CSR, &digest, &row.SealKey)
 	if err != nil {
 		return row, rowError("could not read registration", err)
 	}
@@ -216,8 +218,8 @@ func (t *EnrollmentTx) Issue(ctx context.Context, enrollment AgentEnrollmentRow,
 	org, agent := postgresID(t.agent.scope.Org), postgresID(t.id)
 	_, err := t.agent.tx.Exec(ctx, `
 INSERT INTO agents (org_id,id,target_id,approved_roles,public_key_fingerprint,delivery_public_key,enrollment_generation,trust_generation,approved_at)
-VALUES ($1,$2,$3,ARRAY['workload']::agent_role[],$4,$5,1,$6,statement_timestamp())`, org, agent,
-		postgresID(enrollment.Target), public, key, signedStepGeneration(enrollment.Trust))
+VALUES ($1,$2,$3,$7::text[]::agent_role[],$4,$5,1,$6,statement_timestamp())`, org, agent,
+		postgresID(enrollment.Target), public, key, signedStepGeneration(enrollment.Trust), enrollment.Roles)
 	if err != nil {
 		return databaseError("could not persist first enrolled identity", err)
 	}
