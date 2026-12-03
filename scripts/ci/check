@@ -92,22 +92,25 @@ regression() {
 }
 
 test_migrations() (
-    local goose work adapter profile integration process coverdir
+    local goose work adapter api profile integration process coverdir
     goose=$("$install_tool" goose)
     work=$(mktemp -d /tmp/cn-db-test.XXXXXXXX)
     trap 'rm -rf -- "$work"' EXIT
     python3 -I "$quality/executable-paths.py" "$work"
     adapter="$work/postgres.test"
+    api="$work/codename-server"
     evidence=$(realpath -- "$evidence")
     profile="$evidence/postgres-coverage.out"
     integration="$evidence/postgres-integration-coverage.out"
     process="$evidence/postgres-api-coverage.out"
     coverdir="$evidence/postgres-api-covdata"
     mkdir -p "$coverdir"
-    go test -race -covermode=atomic -c -o "$adapter" ./internal/adapters/postgres
-    chmod 0700 "$adapter"
+    phase_time test-migrations.build-adapter go test -race -covermode=atomic -c -o "$adapter" ./internal/adapters/postgres
+    phase_time test-migrations.build-api go build -cover -covermode=atomic \
+        -coverpkg=./cmd/codename-server,./internal/adapters/postgres -o "$api" ./cmd/codename-server
+    chmod 0700 "$adapter" "$api"
     install -m 0700 "$goose" "$work/goose"
-    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" \
+    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" CN_TEST_API_BINARY="$api" \
         CN_TEST_PG_COVERPROFILE="$evidence/postgres-adapter-coverage.out" CN_TEST_API_COVERDIR="$coverdir" \
         go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
             -coverprofile="$integration" -v -run '^TestPostgresMigrations$' ./test/integration/postgres
