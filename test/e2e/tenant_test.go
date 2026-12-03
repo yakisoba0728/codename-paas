@@ -39,6 +39,9 @@ type tenantSeed struct {
 }
 
 // appSpec is a stored Application declaration the export contract accepts.
+// serviceSpec gives the seeded web service the HTTP port named "http" that a route plan binds to.
+const serviceSpec = `{"ports":[{"name":"http","port":8080,"protocol":"http"}]}`
+
 func appSpec(group string) string {
 	return `{"source":{"git":{"url":"https://github.com/example/rc.git","ref":"main"}},` +
 		`"services":{"web":{"type":"web","availability":"replicated"}},` +
@@ -132,7 +135,8 @@ VALUES ($1,$2,sha256(convert_to($3,'UTF8')),1,1,now(),now(),now(),now()+interval
 		statements = append(append(statements, rows...),
 			seedStatement{"INSERT INTO codename.plan_index (id,org_id) VALUES ($1,$2)", []any{app.Plan, o}},
 			seedStatement{"INSERT INTO codename.operation_index (id,org_id) VALUES ($1,$2)", []any{app.Operation, o}},
-			seedStatement{"UPDATE codename.applications SET spec=$3::jsonb WHERE org_id=$1 AND id=$2", []any{o, app.ID, appSpec(app.Group)}})
+			seedStatement{"UPDATE codename.applications SET spec=$3::jsonb WHERE org_id=$1 AND id=$2", []any{o, app.ID, appSpec(app.Group)}},
+			seedStatement{"UPDATE codename.services SET spec=$3::jsonb WHERE org_id=$1 AND id=$2", []any{o, app.Service, serviceSpec}})
 	}
 	statements = append(statements, servedStatements(o, seed.Served, ids["release"])...)
 	app := seed.App
@@ -227,8 +231,9 @@ func (p *controlPlane) execute(statements []seedStatement) error {
 }
 
 // tenantSnapshot is what an attack must leave untouched: every row of the victim organization, the row count of each
-// table of the attacking organization (audit rows excepted, since refusals are audited there), and the installation's
-// owner, users and memberships.
+// table of the attacking organization, and the installation's owner, users and memberships. Two tables of the attacking
+// organization are left out of the counts: audit_events, since refusals are audited there, and rate_buckets, since the
+// AI request meters count every AI request, refused ones included.
 type tenantSnapshot struct {
 	victim       map[string]string
 	own          map[string]int64
@@ -258,7 +263,7 @@ func (p *controlPlane) snapshot(tables []string, victim, own string) (tenantSnap
 			return state, fmt.Errorf("%s: %w", table, err)
 		}
 		state.victim[table] = digest
-		if table != "audit_events" {
+		if table != "audit_events" && table != "rate_buckets" {
 			state.own[table] = count
 		}
 	}
@@ -267,6 +272,13 @@ func (p *controlPlane) snapshot(tables []string, victim, own string) (tenantSnap
 (SELECT string_agg(concat_ws(',',u.id,u.account_name,u.credential_generation,u.disabled_at), ',' ORDER BY u.id) FROM codename.users u),
 (SELECT string_agg(row_to_json(m)::text, ',' ORDER BY m.org_id, m.user_id) FROM codename.memberships m)))`).Scan(&state.installation)
 	return state, err
+}
+
+// resetMeters empties the request buckets of org. The subtests share one AI token, and its per-minute meters count
+// refused requests too, so each subtest starts with the full allowance instead of what earlier subtests left.
+func (p *controlPlane) resetMeters(org string) error {
+	_, err := p.admin.Exec(p.ctx, "DELETE FROM codename.rate_buckets WHERE org_id=$1", org)
+	return err
 }
 
 // changes names what differs between two snapshots.

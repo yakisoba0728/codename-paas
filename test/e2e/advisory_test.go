@@ -18,7 +18,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -29,8 +28,7 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
-	"github.com/codename-dev/codename/internal/domain/identity"
-	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/requestproof"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
@@ -38,7 +36,8 @@ const (
 	advisoryAccount = "rc-owner@example.test"
 	totpPeriod      = 30
 	tokenTTL        = 3600
-	// intakeWorker is the UID the GitHub intake socket admits; no peer connects in these cases.
+	// intakeWorker is the worker UID of the GitHub sockets: the intake socket admits it (no intake peer connects in
+	// these cases) and the webhook verification peer runs as it.
 	intakeWorker = 21001
 )
 
@@ -86,6 +85,7 @@ type advisoryHarness struct {
 	ready       controlPlaneReady
 	api         *managementClient
 	webhook     string
+	hookKey     string
 	logs        *apiLogs
 	totp        *authenticator
 	subject     string
@@ -119,13 +119,9 @@ func newAdvisoryHarness(t *testing.T) *advisoryHarness {
 	require(t, err)
 	env := h.webhookEnvironment(t, dir)
 	runAPIRole(t, env, h.logs)
-	h.ai = h.issueToken(t, identity.TokenSpec{Kind: identity.TokenAI, Scope: h.scope(h.own.Project), Permissions: aiScopes,
-		Toolsets: aiToolsets, Risk: model.Risk("change"), IPs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
-		TTL: tokenTTL * time.Second}, map[string]any{"kind": "ai", "projectRef": h.own.Project, "scopes": aiScopes,
+	h.ai = h.issueToken(t, map[string]any{"kind": "ai", "projectRef": h.own.Project, "scopes": aiScopes,
 		"toolsets": aiToolsets, "risk": "change", "ipAllowlist": []string{"127.0.0.0/8"}, "ttlSeconds": tokenTTL})
-	h.reader = h.issueToken(t, identity.TokenSpec{Kind: identity.TokenPAT, Scope: h.scope(""),
-		Permissions: []string{"inventory:read"}, TTL: tokenTTL * time.Second},
-		map[string]any{"kind": "pat", "scopes": []string{"inventory:read"}, "ttlSeconds": tokenTTL})
+	h.reader = h.issueToken(t, patBody())
 	h.tables, err = plane.orgTables()
 	require(t, err)
 	if path := os.Getenv("CN_RC_OBSERVATIONS"); path != "" {
@@ -146,19 +142,17 @@ func (h *advisoryHarness) webhookEnvironment(t *testing.T, dir string) map[strin
 	address := reserved.Addr().String()
 	require(t, reserved.Close())
 	h.webhook = "http://" + address
+	// The worker verifies each delivery at receipt with the hook's secret; the peer holds the own organization's.
+	h.hookKey = rand.Text()
+	h.secrets = append(h.secrets, []byte(h.hookKey))
+	verify := startVerifyPeer(t, filepath.Join(dir, "verify"), intakeWorker,
+		[]verifyBinding{{Organization: h.own.Org, Version: h.own.Versions["webhook"], Key: h.hookKey}})
 	env := map[string]string{"CODENAME_WEBHOOK_ADDRESS": address, "CODENAME_GITHUB_WORKER_UID": strconv.Itoa(intakeWorker),
-		"CODENAME_GITHUB_INTAKE_SOCKET": filepath.Join(sockets, "github-intake.sock")}
+		"CODENAME_GITHUB_INTAKE_SOCKET": filepath.Join(sockets, "github-intake.sock"), "CODENAME_GITHUB_VERIFY_SOCKET": verify}
 	for name, value := range h.ready.Env {
 		env[name] = value
 	}
 	return env
-}
-
-func (h *advisoryHarness) scope(project string) model.ScopeRef {
-	ref := model.ScopeRef{InstallationID: h.plane.installation}
-	ref.OrganizationID, _ = work.ParseID(h.own.Org)
-	ref.ProjectID, _ = work.ParseID(project)
-	return ref
 }
 
 // seed creates the attacking organization's resources under the owner and the victim organization.
@@ -210,6 +204,7 @@ func (h *advisoryHarness) run(t *testing.T, advisory advisoryCase) {
 		}
 		h.record = nil
 	}()
+	require(t, h.plane.resetMeters(h.own.Org))
 	if advisory.control != nil {
 		advisory.control(t, h)
 	}
@@ -421,6 +416,7 @@ type apiReply struct {
 	code         string
 	requestID    string
 	etag         string
+	header       http.Header
 }
 
 func newManagementClient(t *testing.T, ready controlPlaneReady) *managementClient {
@@ -477,6 +473,11 @@ func (c *managementClient) send(t *testing.T, client *http.Client, base, method,
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	for name, value := range headers {
+		if strings.EqualFold(name, "Host") {
+			// The client sends Host from this field only; the connection and TLS name still follow base.
+			request.Host = value
+			continue
+		}
 		request.Header.Set(name, value)
 	}
 	response, err := client.Do(request)
@@ -485,7 +486,7 @@ func (c *managementClient) send(t *testing.T, client *http.Client, base, method,
 	data, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
 	require(t, err)
 	reply := apiReply{method: method, path: path, status: response.StatusCode, body: data, requestID: response.Header.Get("X-Request-Id"),
-		etag: response.Header.Get("ETag")}
+		etag: response.Header.Get("ETag"), header: response.Header}
 	if response.StatusCode >= 400 {
 		var problem struct {
 			Code      string `json:"code"`
@@ -589,21 +590,36 @@ func (h *advisoryHarness) bootstrapOwner(t *testing.T) {
 	h.secrets = append(h.secrets, []byte(login.ChallengeToken), []byte(session.SessionToken))
 }
 
-// issueToken issues a token with the owner's step-up proof bound to the exact token intent.
-func (h *advisoryHarness) issueToken(t *testing.T, spec identity.TokenSpec, body map[string]any) string {
+// issueToken issues a token with the owner's step-up proof bound to the exact request body.
+func (h *advisoryHarness) issueToken(t *testing.T, body map[string]any) string {
 	t.Helper()
-	intent, err := identity.TokenIntent(spec)
-	require(t, err)
-	proof := h.stepUp(t, "createToken", spec.Scope.ProjectID, intent.Digest)
+	var project work.ID
+	if ref, ok := body["projectRef"].(string); ok {
+		var err error
+		project, err = work.ParseID(ref)
+		require(t, err)
+	}
+	proof := h.stepUp(t, "createToken", project, requestDigest(t, body))
 	var issued struct {
 		Token string `json:"token"`
 	}
 	headers := idempotent()
 	headers["Codename-Step-Up"] = proof
 	decode(t, h.api.call(t, http.MethodPost, "/api/v1/organizations/"+h.own.Org+"/tokens", h.owner, body, headers), 201,
-		"token "+string(spec.Kind), &issued)
+		fmt.Sprintf("token %v", body["kind"]), &issued)
 	h.secrets = append(h.secrets, []byte(issued.Token))
 	return issued.Token
+}
+
+// requestDigest is the step-up digest of a JSON request body: SHA-256 over its RFC 8785 canonical form, which the API
+// and the CLI compute for createToken.
+func requestDigest(t *testing.T, body any) work.Digest {
+	t.Helper()
+	encoded, err := json.Marshal(body)
+	require(t, err)
+	digest, err := requestproof.Digest(encoded)
+	require(t, err)
+	return digest
 }
 
 // stepUp returns a one-use proof for an operation with the given request digest.

@@ -15,7 +15,6 @@ import (
 	"io/fs"
 	"math/big"
 	"net"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -63,30 +62,26 @@ type controlPlane struct {
 }
 
 type planeCommand struct {
-	Op          string   `json:"op"`
-	Subject     string   `json:"subject"`
-	Project     string   `json:"project"`
-	Environment string   `json:"environment"`
-	Scopes      []string `json:"scopes"`
-	Toolsets    []string `json:"toolsets"`
-	Risk        string   `json:"risk"`
-	IPs         []string `json:"ips"`
-	TTL         int      `json:"ttlSeconds"`
-	Approval    string   `json:"approval"`
-	Plan        string   `json:"plan"`
-	Digest      string   `json:"digest"`
-	Deny        bool     `json:"deny"`
-	Token       string   `json:"token"`
-	After       int64    `json:"after"`
-	AfterSetup  int64    `json:"afterInstallation"`
-	Chaos       int      `json:"chaos"`
-	Address     string   `json:"address"`
-	Limit       int      `json:"limit"`
-	Hold        bool     `json:"hold"`
-	Table       string   `json:"table"`
-	ID          string   `json:"id"`
-	Seconds     int64    `json:"seconds"`
-	Directory   string   `json:"directory"`
+	Op          string `json:"op"`
+	Subject     string `json:"subject"`
+	Project     string `json:"project"`
+	Environment string `json:"environment"`
+	Approval    string `json:"approval"`
+	Plan        string `json:"plan"`
+	Digest      string `json:"digest"`
+	Deny        bool   `json:"deny"`
+	Token       string `json:"token"`
+	After       int64  `json:"after"`
+	AfterSetup  int64  `json:"afterInstallation"`
+	AfterOther  int64  `json:"afterElsewhere"`
+	Chaos       int    `json:"chaos"`
+	Address     string `json:"address"`
+	Limit       int    `json:"limit"`
+	Hold        bool   `json:"hold"`
+	Table       string `json:"table"`
+	ID          string `json:"id"`
+	Seconds     int64  `json:"seconds"`
+	Directory   string `json:"directory"`
 }
 
 type seededApp struct {
@@ -106,6 +101,7 @@ type seededApp struct {
 }
 
 type auditRow struct {
+	Org       string `json:"org,omitempty"`
 	ID        int64  `json:"id"`
 	Action    string `json:"action"`
 	Result    string `json:"result"`
@@ -383,8 +379,6 @@ func (p *controlPlane) dispatch(command planeCommand) (any, error) {
 	switch command.Op {
 	case "seed":
 		return p.seed(command.Subject, command.Chaos)
-	case "tokenIntent":
-		return p.tokenIntent(command)
 	case "approvalIntent":
 		return p.approvalIntent(command)
 	case "revokeIntent":
@@ -396,7 +390,7 @@ func (p *controlPlane) dispatch(command planeCommand) (any, error) {
 	case "operations":
 		return p.operations()
 	case "audit":
-		return p.audit(command.After, command.AfterSetup)
+		return p.audit(command.After, command.AfterSetup, command.AfterOther)
 	default:
 		return p.fault(command)
 	}
@@ -415,20 +409,6 @@ func digestReply(intent ports.ActionIntent, err error) (any, error) {
 		return nil, err
 	}
 	return map[string]string{"digest": "sha256:" + intent.Digest.String()}, nil
-}
-
-func (p *controlPlane) tokenIntent(command planeCommand) (any, error) {
-	spec := identity.TokenSpec{Kind: identity.TokenAI, Scope: p.scope(command.Project, command.Environment),
-		Permissions: command.Scopes, Toolsets: command.Toolsets, Risk: model.Risk(command.Risk),
-		TTL: time.Duration(command.TTL) * time.Second}
-	for _, value := range command.IPs {
-		prefix, err := netip.ParsePrefix(value)
-		if err != nil {
-			return nil, err
-		}
-		spec.IPs = append(spec.IPs, prefix)
-	}
-	return digestReply(identity.TokenIntent(spec))
 }
 
 func (p *controlPlane) approvalIntent(command planeCommand) (any, error) {
@@ -466,18 +446,25 @@ func (p *controlPlane) operations() (any, error) {
 	return counts, rows.Err()
 }
 
-// audit returns tenant audit rows and the installation rows where plan denials are recorded.
-func (p *controlPlane) audit(after, afterInstallation int64) (any, error) {
-	tenant, err := p.auditRows(`SELECT id, action, result, request_id::text, COALESCE(subject_actor::text,''),
+// audit returns the audit rows added after the given ids: the seeded organization's, the installation's, and those of
+// every other organization (elsewhere), which a request about another organization must not add.
+func (p *controlPlane) audit(after, afterInstallation, afterElsewhere int64) (any, error) {
+	tenant, err := p.auditRows(`SELECT org_id::text, id, action, result, request_id::text, COALESCE(subject_actor::text,''),
 COALESCE(operation_id::text,''), COALESCE(plan_id::text,''), safe_fields::text
 FROM codename.audit_events WHERE org_id=$1 AND id>$2 ORDER BY id`, p.org, after)
 	if err != nil {
 		return nil, err
 	}
-	installation, err := p.auditRows(`SELECT id, action, decision, request_id::text, COALESCE(safe_fields->>'subjectRef',''), '', '',
+	elsewhere, err := p.auditRows(`SELECT org_id::text, id, action, result, request_id::text, COALESCE(subject_actor::text,''),
+COALESCE(operation_id::text,''), COALESCE(plan_id::text,''), safe_fields::text
+FROM codename.audit_events WHERE org_id<>$1 AND id>$2 ORDER BY id`, p.org, afterElsewhere)
+	if err != nil {
+		return nil, err
+	}
+	installation, err := p.auditRows(`SELECT '', id, action, decision, request_id::text, COALESCE(safe_fields->>'subjectRef',''), '', '',
 safe_fields::text FROM codename.installation_audit WHERE installation_id=$1 AND id>$2 ORDER BY id`, p.installation.String(),
 		afterInstallation)
-	return map[string]any{"events": tenant, "installation": installation}, err
+	return map[string]any{"events": tenant, "installation": installation, "elsewhere": elsewhere}, err
 }
 
 func (p *controlPlane) auditRows(query string, args ...any) ([]auditRow, error) {
@@ -487,7 +474,8 @@ func (p *controlPlane) auditRows(query string, args ...any) ([]auditRow, error) 
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (auditRow, error) {
 		var item auditRow
-		err := row.Scan(&item.ID, &item.Action, &item.Result, &item.RequestID, &item.Actor, &item.Operation, &item.Plan, &item.Fields)
+		err := row.Scan(&item.Org, &item.ID, &item.Action, &item.Result, &item.RequestID, &item.Actor, &item.Operation, &item.Plan,
+			&item.Fields)
 		return item, err
 	})
 }

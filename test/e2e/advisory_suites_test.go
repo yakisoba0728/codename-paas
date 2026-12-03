@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
-	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -243,7 +242,8 @@ func (h *advisoryHarness) policySchedules(t *testing.T) {
 }
 
 // sourceCases are the E2E-03 bindings: Git sources take typed branches and SHAs, and the webhook receiver resolves
-// deliveries by hook ID only.
+// deliveries by hook ID only. The receiver gives one peer a burst of 16 deliveries per API process (R4V-004); these
+// cases send 10 that reach the limiter, one at a time.
 func sourceCases() []advisoryCase {
 	return []advisoryCase{
 		{"GHSA-3frc-cfh9-ch2c", ownerPlansSource(), func(t *testing.T, h *advisoryHarness) { h.branchInputs(t) }},
@@ -264,6 +264,8 @@ func sourceCases() []advisoryCase {
 			hidden(t, h.deliver(t, "deliver to an unknown hook", newUUID(t), "push", []byte(`{"ref":"refs/heads/main"}`), nil))
 			malformed(t, h.deliver(t, "deliver with a malformed signature", h.own.Hook, "push", []byte(`{"ref":"refs/heads/main"}`),
 				map[string]string{"X-Hub-Signature-256": "sha1=" + strings.Repeat("a", 40)}))
+			refused(t, h.deliverSigned(t, "deliver signed with a key the attacker chose", h.own.Hook, "push",
+				[]byte(`{"ref":"refs/heads/main"}`), attackerHookKey, nil), http.StatusForbidden, "E-AUTH-002")
 			hidden(t, h.as("ai").plan(t, "AI connects a source", orgPath(h.own)+"/sources/github/plan", ownSource(h, "main")))
 			hidden(t, h.as("ai").get(t, "AI reads a source", orgPath(h.own)+"/sources/"+h.own.Source))
 		}},
@@ -274,6 +276,8 @@ func sourceCases() []advisoryCase {
 			hidden(t, h.deliver(t, "deliver by application name", "own-app", "push", push, nil))
 			hidden(t, h.deliver(t, "deliver to an unknown hook", newUUID(t), "push", push, nil))
 			malformed(t, h.deliver(t, "deliver an unsupported event", h.own.Hook, "pull_request", push, nil))
+			refused(t, h.deliverSigned(t, "push signed with a key the attacker chose", h.own.Hook, "push", push, attackerHookKey, nil),
+				http.StatusForbidden, "E-AUTH-002")
 			refused(t, h.deliver(t, "deliver plain text", h.own.Hook, "push", push, map[string]string{"Content-Type": "text/plain"}),
 				http.StatusUnsupportedMediaType, "E-REQ-004")
 			// The receiver refuses by the declared length before reading, so the body is offered with 100-continue and
@@ -688,10 +692,7 @@ func (h *advisoryHarness) revokedAuthority(t *testing.T) {
 // tokenProof is a valid step-up proof for issuing the PAT patBody describes.
 func (h *advisoryHarness) tokenProof(t *testing.T) string {
 	t.Helper()
-	intent, err := identity.TokenIntent(identity.TokenSpec{Kind: identity.TokenPAT, Scope: h.scope(""),
-		Permissions: []string{"inventory:read"}, TTL: tokenTTL * time.Second})
-	require(t, err)
-	return h.stepUp(t, "createToken", work.ID{}, intent.Digest)
+	return h.stepUp(t, "createToken", work.ID{}, requestDigest(t, patBody()))
 }
 
 // credentialCases are the CH-11 bindings: sources and registries take typed identifiers and only their
