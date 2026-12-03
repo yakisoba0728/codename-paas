@@ -13,8 +13,9 @@ import (
 const maxRouteRecords = 16
 
 type RouteRecord struct {
-	Intent ports.OwnedRecordIntent
-	TTL    uint32
+	Intent    ports.OwnedRecordIntent
+	TTL       uint32
+	RemoteRef ports.ProviderRecordRef
 }
 
 type batchRecord struct {
@@ -53,7 +54,7 @@ func (d DNS) ReplaceRouteRecords(ctx context.Context, zone ports.ZoneRef, previo
 	if matchesRouteRecords(current, after) {
 		return nil
 	}
-	if !matchesRouteRecords(current, before) {
+	if !matchesApprovedRouteRecords(current, before) {
 		return &Failure{unknown: true, code: errcode.DNS001}
 	}
 	return d.replaceRouteRecords(ctx, host, current, after)
@@ -74,10 +75,12 @@ func (d DNS) routeRecords(zone ports.ZoneRef, input []RouteRecord) ([]batchRecor
 	for _, item := range input {
 		rec, err := d.desiredRecord(zone, item.Intent)
 		if err != nil || rec.Name != string(first.Host) || rec.Comment != first.OwnerMarker ||
-			item.TTL == 0 || item.TTL > 86400 || (rec.Type == "CNAME" && len(input) != 1) || seen[rec.Content] {
+			item.TTL == 0 || item.TTL > 86400 || (rec.Type == "CNAME" && len(input) != 1) || seen[rec.Content] ||
+			(item.RemoteRef != "" && !hexID(string(item.RemoteRef))) {
 			return nil, errcode.REQ006
 		}
 		seen[rec.Content] = true
+		rec.ID = string(item.RemoteRef)
 		records = append(records, batchRecord{record: rec, TTL: item.TTL})
 	}
 	return records, nil
@@ -127,8 +130,78 @@ func matchesRouteRecords(current, expected []batchRecord) bool {
 	return true
 }
 
+func matchesApprovedRouteRecords(current, expected []batchRecord) bool {
+	if !matchesRouteRecords(current, expected) {
+		return false
+	}
+	ids := make(map[string]batchRecord, len(current))
+	for _, rec := range current {
+		ids[rec.ID] = rec
+	}
+	for _, rec := range expected {
+		if rec.ID != "" && ids[rec.ID] != rec {
+			return false
+		}
+	}
+	return true
+}
+
+// DeleteRouteRecords removes only the complete approved owned RRset.
+func (d DNS) DeleteRouteRecords(ctx context.Context, zone ports.ZoneRef, expected []RouteRecord) error {
+	want, err := d.routeRecords(zone, expected)
+	if err != nil {
+		return err
+	}
+	for _, rec := range want {
+		if rec.ID == "" {
+			return errcode.DNS001
+		}
+	}
+	host := ports.Hostname(want[0].Name)
+	if err := d.authorize(ctx, zone, host); err != nil {
+		return err
+	}
+	current, err := d.queryRouteRecords(ctx, host)
+	if err != nil || len(current) == 0 {
+		return err
+	}
+	if !matchesApprovedRouteRecords(current, want) {
+		return &Failure{unknown: true, code: errcode.DNS001}
+	}
+	return d.replaceRouteRecords(ctx, host, current, nil)
+}
+
+// ObserveRouteRecords returns provider IDs only after proving the whole owned set matches.
+func (d DNS) ObserveRouteRecords(ctx context.Context, zone ports.ZoneRef, expected []RouteRecord) ([]RouteRecord, error) {
+	want, err := d.routeRecords(zone, expected)
+	if err != nil {
+		return nil, err
+	}
+	host := ports.Hostname(want[0].Name)
+	if err := d.authorize(ctx, zone, host); err != nil {
+		return nil, err
+	}
+	current, err := d.queryRouteRecords(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	if !matchesRouteRecords(current, want) {
+		return nil, errcode.DNS001
+	}
+	out := make([]RouteRecord, 0, len(current))
+	for _, rec := range current {
+		out = append(out, RouteRecord{Intent: ports.OwnedRecordIntent{Record: rec.state(zone).Record, Proxy: rec.Proxied},
+			TTL: rec.TTL, RemoteRef: ports.ProviderRecordRef(rec.ID)})
+	}
+	return out, nil
+}
+
 func (d DNS) replaceRouteRecords(ctx context.Context, host ports.Hostname, before, after []batchRecord) error {
-	batch := dnsBatch{Create: after, Delete: make([]batchDelete, 0, len(before))}
+	batch := dnsBatch{Create: make([]batchRecord, 0, len(after)), Delete: make([]batchDelete, 0, len(before))}
+	for _, rec := range after {
+		rec.ID = ""
+		batch.Create = append(batch.Create, rec)
+	}
 	for _, rec := range before {
 		batch.Delete = append(batch.Delete, batchDelete{ID: rec.ID})
 	}
@@ -169,7 +242,7 @@ func (d DNS) OwnedRouteRecords(ctx context.Context, account ports.ProviderAccoun
 		if expected.OwnerMarker != marker || !validContent(expected, record.Proxied) || record.TTL == 0 || record.TTL > 86400 {
 			return nil, errcode.DNS001
 		}
-		result = append(result, RouteRecord{Intent: ports.OwnedRecordIntent{Record: expected, Proxy: record.Proxied}, TTL: record.TTL})
+		result = append(result, RouteRecord{Intent: ports.OwnedRecordIntent{Record: expected, Proxy: record.Proxied}, TTL: record.TTL, RemoteRef: ports.ProviderRecordRef(record.ID)})
 	}
 	return result, nil
 }

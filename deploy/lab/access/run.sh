@@ -50,4 +50,7 @@ EXT
 openssl x509 -req -days 1 -in "$tmp/server.csr" -CA "$tmp/ca.pem" -CAkey "$tmp/ca.key"     -extfile "$tmp/server.ext" -out "$tmp/server.pem"
 rm -f -- "$tmp/ca.key" "$tmp/server.csr" "$tmp/server.ext" "$tmp/ca.srl"
 
+export CN_R5B_AGENT_BINARY="$tmp/codename-agent"
+CGO_ENABLED=0 go build -o "$CN_R5B_AGENT_BINARY" ./cmd/codename-agent
+
 go test -tags=integration -race -count=1 -timeout=6m -v "$@" ./test/integration/routing
