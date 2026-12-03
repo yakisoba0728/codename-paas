@@ -79,7 +79,7 @@ func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Applicat
 	if err != nil {
 		return err
 	}
-	if !step.Lifecycle || !approvedCandidate(app, cmd, step) || int(step.Stage) >= len(stagePhases) || stagePhases[step.Stage] != token.Phase {
+	if !step.Lifecycle || !approvedCandidate(app, cmd, step) || step.Stage >= postgres.RolloutStage(len(stagePhases)) || stagePhases[step.Stage] != token.Phase {
 		return errcode.WORK001
 	}
 	switch step.Stage {
@@ -103,7 +103,6 @@ func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Applicat
 	default:
 		return errcode.WORK001
 	}
-	return errcode.WORK001
 }
 
 func approvedCandidate(app rollout.Application, cmd releases.Command, step postgres.DockerStep) bool {
