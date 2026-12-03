@@ -51,7 +51,7 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 			AgentId: config.Target.AgentID.String(), TargetId: config.Target.TargetID.String(),
 			EnrollmentGeneration: s.EnrollmentGeneration, TrustGeneration: s.TrustGeneration,
 		},
-		Compatibility: workcodec.Compatibility{Version: s.Version, Protocol: 1, MinProtocol: 1, JournalSchema: 1},
+		Compatibility: workcodec.Compatibility{Version: s.Version, Protocol: 1, MinProtocol: 1, JournalSchema: journal.SchemaVersion},
 		KeyID:         s.KeyID, Sign: pins.sign, Verify: pins.verify,
 	}
 	bind, action := sessionAction(config, runner.Identity, pins.verify)
