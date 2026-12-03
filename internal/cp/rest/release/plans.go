@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -147,10 +148,17 @@ func (s PlanOperations) view(ctx context.Context, scope ports.TenantScope, plan 
 			Before: reviewedValue(blockSource, value.Before), After: reviewedValue(blockSource, value.After)})
 	}
 	approvals := []server.ApprovalRequirement{}
-	if plan.Phase == model.PlanAwaitingApproval {
+	human := scope.Subject().Kind() == model.SubjectHuman
+	if !human && plan.Phase == model.PlanAwaitingApproval {
 		approvals = append(approvals, server.ApprovalRequirement{Count: 1, Kind: "person"})
 	}
 	conditions := []server.Condition{}
+	rule, _ := policy.Lookup(plan.Action)
+	if human && rule.RequiresApproval && (plan.Phase == model.PlanReady || plan.Phase == model.PlanAwaitingApproval) {
+		conditions = append(conditions, server.Condition{
+			Type: "ApplyStepUpRequired", Status: "True", Reason: "ActionMFARequired", LastTransitionTime: display.CreatedAt,
+		})
+	}
 	if plan.Phase == model.PlanStale && display.StaleReason != "" {
 		conditions = append(conditions, server.Condition{Type: "Stale", Status: "True", Reason: display.StaleReason, LastTransitionTime: display.StaleAt})
 	}

@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,10 +50,7 @@ var (
 	allToolsets = []string{"read", "deploy", "config", "routes", "servers", "backups"}
 )
 
-// exposedExpectations is every management-exposed operation's answer to its fixture request, by result. Reads
-// of the seeded hierarchy succeed; reads of resources the fixture never creates are not found, and so are the
-// verify routes without a wired verifier. Each generic `{}` write fails validation, and the valid secret plan
-// finds no secret stage in this API process. A new exposure needs an explicit row here.
+// Each management operation has an explicit expectation for its fixture request.
 var exposedExpectations = map[string][]string{
 	"ok": {"exportSpec", "getAccess", "getAgent", "getApp", "getAppLogs", "getApproval", "getArtifact", "getChangePlan",
 		"getCluster", "getEnv", "getOperation", "getOrg", "getPlacementGroup", "getProject", "getRegistry", "getRevision",
@@ -60,7 +58,8 @@ var exposedExpectations = map[string][]string{
 		"listAudit", "listBackup", "listBackupDestination", "listBackupPolicy", "listBuildPool", "listCluster",
 		"listEnrollment", "listEnv", "listEvents", "listNotification", "listOperations", "listOrg", "listPlacementGroup",
 		"listProject", "listProviderAccount", "listRegistry", "listRelease", "listRevision", "listRoute", "listSecrets",
-		"listServer", "listSource", "listTarget", "listTokens", "listTunnel", "listVolumeClaim"},
+		"listServer", "listSource", "listTarget", "listTokens", "listTunnel", "listVolumeClaim",
+		"getRelease", "getRoute", "getProviderAccount", "verifyCluster", "verifyRoute", "verifyProviderAccount", "planSecretSet"},
 	"E-REQ-006": {"diffSpec", "disableAI", "explainPlacement", "planAppDelete", "planAppDeploy", "planAppRestart",
 		"planAppScale", "planArtifactSubmit", "planBackupCreate", "planBackupDestination", "planBackupPolicySet",
 		"planBackupVerify", "planBuildPoolSet", "planClusterConnect", "planEnvironmentAIPolicy", "planEnvironmentCreate",
@@ -69,15 +68,10 @@ var exposedExpectations = map[string][]string{
 		"planResolveHeldOperation", "planSecretBind", "planSecretRevoke", "planServerAdd", "planServerEdit",
 		"planServerRemove", "planSourceConnect", "planSpecApply", "validateSpec"},
 	"E-RES-001": {"getAssignment", "getBackup", "getBackupDestination", "getBackupPolicy", "getBuildPool",
-		"getEnrollment", "getNotification", "getProviderAccount", "getRelease", "getRoute", "getSecret", "getSource",
-		"getTunnel", "getVolumeClaim", "verifyBackupDestination", "verifyProviderAccount", "verifyRoute"},
-	"E-PLATFORM-002": {"planSecretSet"},
+		"getEnrollment", "getNotification", "getSecret", "getSource", "getTunnel", "getVolumeClaim", "verifyBackupDestination"},
 }
 
-// readExpectations is every MCP read tool's answer to the AI read credential, by result. The human's plan is
-// hidden from it, verifyRoute and verifyProviderAccount authenticate only humans, verifyCluster is not served
-// on the management listener, and the other misses are resources the fixture never creates. A new read tool
-// needs an explicit row here.
+// The AI reader can see the seeded resources and never sees the human's plan.
 var readExpectations = map[string][]string{
 	"ok": {"diffSpec", "explainPlacement", "exportSpec", "getAgent", "getApp", "getAppLogs", "getArtifact", "getCluster",
 		"getEnv", "getOperation", "getOrg", "getPlacementGroup", "getProject", "getRegistry", "getRevision", "getServer",
@@ -85,11 +79,10 @@ var readExpectations = map[string][]string{
 		"listBackupDestination", "listBackupPolicy", "listBuildPool", "listCluster", "listEnv", "listEvents",
 		"listNotification", "listOperations", "listOrg", "listPlacementGroup", "listProject", "listProviderAccount",
 		"listRegistry", "listRelease", "listRevision", "listRoute", "listSecrets", "listServer", "listSource",
-		"listTarget", "listTunnel", "listVolumeClaim", "validateSpec"},
+		"listTarget", "listTunnel", "listVolumeClaim", "validateSpec",
+		"getRelease", "getRoute", "getProviderAccount", "verifyCluster", "verifyRoute", "verifyProviderAccount"},
 	"E-RES-001": {"getAssignment", "getBackup", "getBackupDestination", "getBackupPolicy", "getBuildPool",
-		"getChangePlan", "getNotification", "getProviderAccount", "getRelease", "getRoute", "getSecret", "getSource",
-		"getTunnel", "getVolumeClaim", "verifyBackupDestination", "verifyCluster"},
-	"E-AUTH-001": {"verifyProviderAccount", "verifyRoute"},
+		"getChangePlan", "getNotification", "getSecret", "getSource", "getTunnel", "getVolumeClaim", "verifyBackupDestination"},
 }
 
 // IR6-B-01: REST, CLI and MCP return the same result, problem fields, audit and effect counts and event IDs on
@@ -110,9 +103,13 @@ func TestSurfaceParity(t *testing.T) {
 		h.applications(t)
 		s := newSurfaces(t, h, root)
 		s.installation, s.apiDSN, s.key = installation, dsns["api"], key
-		t.Run("ExposedOperations", s.exposedOperations)
+		s.seedVerificationResources(t)
+		s.withVerificationFixture(t, func(failing *atomic.Bool) {
+			t.Run("ExposedOperations", s.exposedOperations)
+			t.Run("MCPReadTools", s.readTools)
+			t.Run("VerificationCases", func(t *testing.T) { s.verificationCases(t, failing) })
+		})
 		t.Run("HumanCommands", s.humanCommands)
-		t.Run("MCPReadTools", s.readTools)
 		t.Run("MCPToolsets", s.mcpToolsets)
 		t.Run("ManagementAccess", func(t *testing.T) { s.managementAccess(t, false) })
 		t.Run("PlanReplayAndEventIDs", s.planReplay)
@@ -197,7 +194,7 @@ func newSurfaces(t *testing.T, h *hierarchyFixture, root string) *surfaces {
 	s.ids["orgId"], s.ids["projectId"], s.ids["environmentId"], s.ids["appId"] =
 		org.String(), h.ref.ProjectID.String(), h.ref.EnvironmentID.String(), h.app.String()
 	for param, table := range map[string]string{"operationId": "operation_index", "approvalId": "approvals",
-		"tokenId": "api_tokens", "releaseId": "releases", "agentId": "agents"} {
+		"tokenId": "api_tokens", "agentId": "agents"} {
 		var value string
 		require(t, h.admin.QueryRow(h.ctx, "SELECT coalesce((SELECT id::text FROM codename."+table+
 			" WHERE org_id=$1 ORDER BY id LIMIT 1), '')", org).Scan(&value))
@@ -324,7 +321,11 @@ func decodeOutcome(t *testing.T, ok bool, body []byte) outcome {
 	problem.Type, _ = fields["type"].(string)
 	problem.Code, _ = fields["code"].(string)
 	problem.Status, _ = fields["status"].(json.Number)
-	problem.Retryable, _ = fields["retryable"].(bool)
+	retryable, present := fields["retryable"].(bool)
+	if !present {
+		t.Fatalf("Problem %q의 retryable이 없거나 boolean이 아님: %v", problem.Code, fields["retryable"])
+	}
+	problem.Retryable = retryable
 	return outcome{Problem: problem}
 }
 
@@ -377,19 +378,29 @@ func compareRow(t *testing.T, id, want string, replayed bool, answers ...answer)
 	if first.outcome.code() != want {
 		t.Errorf("%s: 기대 %s, %s %s", id, want, first.surface, first.outcome)
 	}
-	for _, a := range answers {
+	for i, a := range answers {
 		if !registered(a.outcome, a.status, a.exit) {
 			t.Errorf("%s: %s 응답이 오류 등록부와 다름: %s (HTTP %d, 종료 %d)", id, a.surface, a.outcome, a.status, a.exit)
 		}
 		if !reflect.DeepEqual(a.outcome, first.outcome) {
 			t.Errorf("%s: %s %s, %s %s", id, first.surface, first.outcome, a.surface, a.outcome)
 		}
-		if a.effect.Operations != 0 || !replayed && (a.effect != first.effect || a.effect.Plans != 0) {
+		wantHTTP := http.StatusOK
+		if replayed {
+			wantHTTP = http.StatusCreated
+			expected := effects{Audits: 1}
+			if i == 0 {
+				expected.Plans = 1
+			}
+			if a.effect != expected {
+				t.Errorf("%s: %s 계획 생성·감사 결과 %+v, 예상 %+v", id, a.surface, a.effect, expected)
+			}
+		} else if a.effect != first.effect || a.effect.Plans != 0 || a.effect.Operations != 0 {
 			t.Errorf("%s: 감사·효과 %s %+v, %s %+v", id, first.surface, first.effect, a.surface, a.effect)
 		}
-	}
-	if replayed && (first.effect.Plans != 1 || answers[1].effect.Plans != 0) {
-		t.Errorf("%s: 같은 키 재전송이 계획을 다시 만듦: %s %+v, %s %+v", id, first.surface, first.effect, answers[1].surface, answers[1].effect)
+		if a.outcome.OK && a.status != -1 && a.status != wantHTTP {
+			t.Errorf("%s: %s HTTP %d, 예상 %d", id, a.surface, a.status, wantHTTP)
+		}
 	}
 }
 
@@ -507,8 +518,8 @@ func (s *surfaces) exposedOperations(t *testing.T) {
 		body, stdin, extra := "{}", "{}", []string(nil)
 		if id == "planSecretSet" {
 			// The CLI takes the key from argv and the raw value from stdin, so both surfaces get one valid request.
-			body = `{"key":"PARITY_SECRET","value":"synthetic-parity","purpose":"build","baseGeneration":0}`
-			stdin, extra = "synthetic-parity", []string{"PARITY_SECRET", "--purpose", "build", "--base-generation", "0"}
+			body = `{"key":"PARITY_SECRET","value":"synthetic-parity","purpose":"runtime","baseGeneration":0}`
+			stdin, extra = "synthetic-parity", []string{"PARITY_SECRET", "--purpose", "runtime", "--base-generation", "0"}
 		}
 		before := s.effects(t)
 		cliResult, exit, _ := s.cli(t, op, s.token, stdin, key, extra...)
@@ -694,7 +705,7 @@ func (s *surfaces) readTools(t *testing.T) {
 		afterCLI := s.effects(t)
 		mcpResult := session.call(op.MCP.Name, args)
 		afterMCP := s.effects(t)
-		compareReadSurfaces(t, id, expected[id], slices.Contains(s.exposed, id),
+		compareRow(t, id, expected[id], false,
 			answer{"REST", restResult, status, -1, afterREST.minus(before)}, answer{"CLI", cliResult, -1, exit, afterCLI.minus(afterREST)},
 			answer{"MCP", mcpResult, -1, -1, afterMCP.minus(afterCLI)})
 		if id == "listAudit" && !hasItems(restResult.Body) {
@@ -710,18 +721,6 @@ func (s *surfaces) readTools(t *testing.T) {
 	if len(observed) != len(registered) {
 		t.Fatalf("세 표면 대조 %d건, 등록 도구 %d건", len(observed), len(registered))
 	}
-}
-
-func compareReadSurfaces(t *testing.T, id, want string, exposed bool, rest, cli, mcp answer) {
-	t.Helper()
-	if exposed {
-		compareRow(t, id, want, false, rest, cli, mcp)
-		return
-	}
-	if cli.outcome.code() != "E-CLI-001" || !registered(cli.outcome, -1, cli.exit) || cli.effect != (effects{}) {
-		t.Fatalf("%s: 미노출 CLI 동작이 네트워크를 호출했거나 잘못된 응답을 반환함: %s", id, cli.outcome)
-	}
-	compareRow(t, id, want, false, rest, mcp)
 }
 
 func (s *surfaces) readBody(t *testing.T, id string) string {
@@ -744,8 +743,13 @@ func (s *surfaces) planReplay(t *testing.T) {
 	op := s.ops["planProjectCreate"]
 	key := "parity-" + strings.ToLower(rand.Text())
 	body := `{"name":"parity-project","baseGeneration":0}`
-	rest, _ := s.rest(t, op, s.token, body, key)
-	replay, _, _ := s.cli(t, op, s.token, body, key)
+	before := s.effects(t)
+	rest, status := s.rest(t, op, s.token, body, key)
+	middle := s.effects(t)
+	replay, exit, _ := s.cli(t, op, s.token, body, key)
+	compareRow(t, "planProjectCreate", "ok", true,
+		answer{"REST", rest, status, -1, middle.minus(before)},
+		answer{"CLI", replay, -1, exit, s.effects(t).minus(middle)})
 	if !rest.OK || !reflect.DeepEqual(rest, replay) {
 		t.Fatalf("계획 재전송: REST %s, CLI %s", rest, replay)
 	}
@@ -756,13 +760,18 @@ func (s *surfaces) planReplay(t *testing.T) {
 	match := `"` + string(plan.Status.Digest) + `"`
 	headers := map[string]string{"If-Match": match, "Idempotency-Key": key}
 	var applied client.Operation
+	before = s.effects(t)
 	s.callHeaders(t, false, "POST", "/api/v1/change-plans/"+plan.Metadata.Uid.String()+"/apply", s.token, map[string]any{}, headers, 202, &applied)
+	middle = s.effects(t)
 	var stdout, stderr bytes.Buffer
-	exit := cli.Run(s.ctx, []string{"plan", "apply", plan.Metadata.Uid.String(), "--if-match", match, "--yes",
+	exit = cli.Run(s.ctx, []string{"plan", "apply", plan.Metadata.Uid.String(), "--if-match", match, "--yes",
 		"--no-wait", "--idempotency-key", key, "-o", "json"}, s.cliOptions(s.token, strings.NewReader(""), &stdout, &stderr))
 	var again client.Operation
 	if exit != 0 || json.Unmarshal(stdout.Bytes(), &again) != nil || again.Metadata.Uid != applied.Metadata.Uid {
 		t.Fatalf("적용 재전송 작업 ID: exit %d, %s %s", exit, stdout.String(), stderr.String())
+	}
+	if first, repeated := middle.minus(before), s.effects(t).minus(middle); first != (effects{Audits: 1, Operations: 1}) || repeated != (effects{Audits: 1}) {
+		t.Errorf("적용 최초 및 재전송 감사·효과 %+v, %+v", first, repeated)
 	}
 	s.ids["operationId"] = applied.Metadata.Uid.String()
 	session := s.mcp(t, s.reader, nil)

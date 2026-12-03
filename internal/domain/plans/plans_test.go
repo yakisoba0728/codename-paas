@@ -460,24 +460,25 @@ func TestApplyWithoutRefBindsPlanApproval(t *testing.T) {
 	requireError(t, err, errcode.PLAN005)
 }
 
-// R6AB-001: the human who created a plan never approves it, alone or in a batch and even with a fresh
-// proof; the approval stays pending until another human decides it.
+// R6AB-001 compares requester and approver identities even when their credential kinds differ.
 func TestApprovalRejectsPlanCreator(t *testing.T) {
 	for _, test := range []struct {
 		action model.Action
 		batch  bool
 	}{{ports.PlanSecretSet, false}, {"planBackupCreate", false}, {"planBackupCreate", true}} {
 		f := newFixture(t)
-		owner := scopeFor(t, 1, model.SubjectHuman)
+		f.repo.state.tools = []string{"config", "backups"}
+		owner := scopeFor(t, 1, model.SubjectAutomation)
+		decider := scopeFor(t, 1, model.SubjectHuman)
 		request := createRequest(owner, 1, "creator-key-123456789")
 		request.Action = test.action
 		plan := f.create(t, request)
 		if plan.Phase != model.PlanAwaitingApproval {
-			t.Fatalf("%s: human plan skipped approval", test.action)
+			t.Fatalf("%s: automation plan skipped approval", test.action)
 		}
 		pending, audits := f.repo.state.approvals[plan.ID], len(f.repo.state.audit)
-		self := plans.ApprovalRequest{Scope: owner, RequestID: requestID, Batch: test.batch,
-			Session: ports.HumanSession{Subject: owner.Subject().ID()},
+		self := plans.ApprovalRequest{Scope: decider, RequestID: requestID, Batch: test.batch,
+			Session: ports.HumanSession{Subject: decider.Subject().ID()},
 			Items:   []plans.ApprovalItem{{ID: pending.ID, PlanID: plan.ID, Digest: plan.Digest}}}
 		requireError(t, f.service.DecideApproval(t.Context(), self), errcode.AUTH002)
 		if f.repo.state.approvals[plan.ID] != pending || f.repo.state.plans[plan.ID].Phase != model.PlanAwaitingApproval ||
@@ -492,6 +493,27 @@ func TestApprovalRejectsPlanCreator(t *testing.T) {
 		if _, err := f.service.Apply(t.Context(), apply); err != nil || !f.repo.state.approvals[plan.ID].Consumed {
 			t.Fatalf("%s: another human's approval did not apply: %v", test.action, err)
 		}
+	}
+}
+
+func TestLegacyHumanApprovalIsRejected(t *testing.T) {
+	f := newFixture(t)
+	owner := scopeFor(t, 1, model.SubjectHuman)
+	request := createRequest(owner, 1, "legacy-plan-12345678")
+	request.Action = "planBackupCreate"
+	plan := f.create(t, request)
+	plan.Phase = model.PlanAwaitingApproval
+	f.repo.state.plans[plan.ID] = plan
+	pending := plans.Approval{ID: work.ID{10}, PlanID: plan.ID, Digest: plan.Digest, ExpiresAt: plan.ExpiresAt}
+	f.repo.state.approvals[plan.ID] = pending
+	approver := scopeFor(t, 3, model.SubjectHuman)
+	decision := plans.ApprovalRequest{Scope: approver, RequestID: requestID,
+		Session: ports.HumanSession{Subject: approver.Subject().ID()},
+		Items:   []plans.ApprovalItem{{ID: pending.ID, PlanID: plan.ID, Digest: plan.Digest}},
+	}
+	for _, deny := range []bool{false, true} {
+		decision.Deny = deny
+		requireError(t, f.service.DecideApproval(t.Context(), decision), errcode.APPROVAL001)
 	}
 }
 

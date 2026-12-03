@@ -153,21 +153,19 @@ func (s *Service) checkApprovalItem(ctx context.Context, tx ports.TenantTx, rows
 	if err := s.checkPending(plan, approval, item, batch); err != nil {
 		return err
 	}
+	// The plan's own subject never approves it, even with a fresh MFA proof.
+	if !deny && plan.Subject == decider.Subject().ID() {
+		return errcode.AUTH002
+	}
+	if metadata.SubjectKind == model.SubjectHuman {
+		return errcode.APPROVAL001
+	}
 	if deny {
 		return nil
-	}
-	// The plan's own subject never approves it, even with a fresh MFA proof.
-	if plan.Subject == decider.Subject().ID() {
-		return errcode.AUTH002
 	}
 	subject, err := model.NewSubject(plan.Subject, metadata.SubjectKind)
 	if err != nil {
 		return errcode.PLATFORM001
-	}
-	// Human access is bound to that human's own session, so another human's plan is re-evaluated under
-	// the approver's authority; the creator's is evaluated again when they apply.
-	if subject.Kind() == model.SubjectHuman {
-		subject = decider.Subject()
 	}
 	boundary, _, handlerOK, err := s.authorize(ctx, rows, subject, plan.Action, metadata.Resource, metadata.Input)
 	if err != nil {

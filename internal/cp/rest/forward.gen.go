@@ -64,6 +64,7 @@ var exposedOperations = map[string]exposure{
 	"ListServer":                 {management, "listServer"},
 	"GetCluster":                 {management, "getCluster"},
 	"ListCluster":                {management, "listCluster"},
+	"VerifyCluster":              {management, "verifyCluster"},
 	"GetTarget":                  {management, "getTarget"},
 	"ListTarget":                 {management, "listTarget"},
 	"GetAgent":                   {management, "getAgent"},
@@ -304,6 +305,9 @@ func (s *strictServer) GetCluster(ctx context.Context, request server.GetCluster
 }
 func (s *strictServer) ListCluster(ctx context.Context, request server.ListClusterRequestObject) (server.ListClusterResponseObject, error) {
 	return s.listCluster(ctx, request)
+}
+func (s *strictServer) VerifyCluster(ctx context.Context, request server.VerifyClusterRequestObject) (server.VerifyClusterResponseObject, error) {
+	return s.verifyCluster(ctx, request)
 }
 func (s *strictServer) GetTarget(ctx context.Context, request server.GetTargetRequestObject) (server.GetTargetResponseObject, error) {
 	return s.getTarget(ctx, request)

@@ -11,9 +11,9 @@ import argparse
 import json
 import os
 import pathlib
-import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -72,11 +72,11 @@ MUTANTS = [
      [(MCP, "TestTextBudgetKeepsSourceLabels", "→ mcp"),
       (CONTRACT_MCP, "TestSecurity_UntrustedSourceLabels", "→ mcp")]),
     ("R6AB-001 계획 생성자의 자기 승인 거부", APPROVAL,
-     [("\tif plan.Subject == decider.Subject().ID() {\n\t\treturn errcode.AUTH002\n\t}\n", "")],
+     [("\tif !deny && plan.Subject == decider.Subject().ID() {\n\t\treturn errcode.AUTH002\n\t}\n", "")],
      [(PLANS, "TestApprovalRejectsPlanCreator", "error = <nil>, want E-AUTH-002")]),
-    ("R6AB-001 사람 계획을 승인자 권한으로 재평가", APPROVAL,
-     [("\tif subject.Kind() == model.SubjectHuman {\n\t\tsubject = decider.Subject()\n\t}\n", "")],
-     [(PLANS, "TestApprovalRejectsPlanCreator", "error = E-AUTH-002, want E-AUTH-003")]),
+    ("D-049 이전 사람 계획은 승인과 거절 대상에서 제외", APPROVAL,
+     [("\tif metadata.SubjectKind == model.SubjectHuman {\n\t\treturn errcode.APPROVAL001\n\t}\n", "")],
+     [(PLANS, "TestLegacyHumanApprovalIsRejected", "error = E-AUTH-002, want E-APPROVAL-001")]),
     ("R6AB-002 잠금 뒤 시각으로 만료 판단", APPLY,
      [("\tnow := clock.Now()\n", ""),
       ("\tapproval, err := rows.ApprovalForPlan(ctx, plan.ID)\n",
@@ -206,7 +206,7 @@ def revision():
     try:
         commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True,
                                 check=True).stdout.strip()
-        dirty = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True,
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, capture_output=True, text=True,
                                check=True).stdout.strip() != ""
     except (OSError, subprocess.CalledProcessError):
         return None, None
@@ -223,7 +223,14 @@ def write_report(path, report):
 def run(report):
     with tempfile.TemporaryDirectory(prefix="cn-mutation-") as scratch:
         copy = pathlib.Path(scratch) / "repo"
-        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", "bin", "dist"), symlinks=True)
+        try:
+            with tempfile.TemporaryFile() as stream:
+                subprocess.run(["git", "archive", report["commit"]], cwd=ROOT, stdout=stream, check=True)
+                stream.seek(0)
+                with tarfile.open(fileobj=stream) as committed:
+                    committed.extractall(copy, filter="data")
+        except (OSError, subprocess.CalledProcessError, tarfile.TarError) as error:
+            raise HarnessError(f"기준 커밋의 시험 소스를 펼칠 수 없음: {error}") from error
         everything = sorted({suite for *_, suites in MUTANTS for suite in suites})
         baseline = run_suites(copy, everything)
         report["baseline"] = [f"{package} {test}" for package, test in sorted(baseline)]
@@ -248,19 +255,26 @@ def main():
     arguments = parser.parse_args()
     commit, dirty = revision()
     report = {"commit": commit, "dirty": dirty, "status": "error", "baseline": [], "mutants": []}
+    print(json.dumps({"action": "checkout", "commit": commit, "dirty": dirty}), flush=True)
     try:
+        if not commit or dirty is not False:
+            raise HarnessError("변이 시험을 시작하려면 깨끗한 커밋이 필요함")
         run(report)
     except HarnessError as error:
         report["error"] = str(error)
-        print(f"하네스 오류: {error}", file=sys.stderr)
+    end_commit, end_dirty = revision()
+    report["endCommit"], report["endDirty"] = end_commit, end_dirty
+    if end_commit != commit or end_dirty is not False:
+        report.setdefault("error", "변이 시험 시작과 판정의 깨끗한 커밋이 일치하지 않음")
+    detected = sum(mutant["status"] == "검출" for mutant in report["mutants"])
+    report["detected"], report["total"] = detected, len(MUTANTS)
+    if "error" not in report:
+        report["status"] = "passed" if detected == len(MUTANTS) else "failed"
+    write_report(arguments.report, report)
+    if "error" in report:
+        print(f"하네스 오류: {report['error']}", file=sys.stderr)
         return 2
-    finally:
-        detected = sum(mutant["status"] == "검출" for mutant in report["mutants"])
-        report["detected"], report["total"] = detected, len(MUTANTS)
-        if "error" not in report:
-            report["status"] = "passed" if detected == len(MUTANTS) else "failed"
-        write_report(arguments.report, report)
-    print(f"변이 {len(MUTANTS)}건 중 {report['detected']}건 검출 (커밋 {commit}{', 작업 트리 변경 있음' if dirty else ''})")
+    print(f"변이 {len(MUTANTS)}건 중 {detected}건 검출 (커밋 {commit})")
     return 0 if report["status"] == "passed" else 1
 
 

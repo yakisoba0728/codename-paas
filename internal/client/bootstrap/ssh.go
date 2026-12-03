@@ -13,6 +13,12 @@ import (
 )
 
 func (options Options) managementClient(ctx context.Context, ssh cli.SSHConnection, clientOptions rest.Options) (*rest.Client, func(), error) {
+	return options.managementClientWithSSH(ctx, ssh, clientOptions, terminal(options.Stdout), rest.NewOverSSH)
+}
+
+func (options Options) managementClientWithSSH(ctx context.Context, ssh cli.SSHConnection, clientOptions rest.Options, terminalOutput bool,
+	connect func(context.Context, rest.Options, rest.SSHOptions) (*rest.Client, func(), error),
+) (*rest.Client, func(), error) {
 	if ssh.Endpoint == "" {
 		return rest.New(clientOptions)
 	}
@@ -20,10 +26,10 @@ func (options Options) managementClient(ctx context.Context, ssh cli.SSHConnecti
 		Endpoint: ssh.Endpoint, IdentityPath: ssh.IdentityPath, AgentSocket: options.Getenv("SSH_AUTH_SOCK"),
 		KnownHostDir: options.ConfigDir, Fingerprint: ssh.Fingerprint, RemotePort: ssh.RemotePort,
 	}
-	if canConfirmSSH(ssh, terminal(options.Stdout)) {
+	if canConfirmSSH(ssh, terminalOutput) {
 		settings.ConfirmHost = options.confirmSSHHost
 	}
-	return rest.NewOverSSH(ctx, clientOptions, settings)
+	return connect(ctx, clientOptions, settings)
 }
 
 func (options Options) confirmSSHHost(ctx context.Context, address, fingerprint string) bool {

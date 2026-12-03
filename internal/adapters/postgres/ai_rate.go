@@ -17,7 +17,7 @@ func (s *IdentityStore) CountAIRequest(ctx context.Context, scope model.TenantSc
 	err := s.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
 		rows := tx.(*tenantTx)
 		principal := postgresID(work.ID(scope.Subject().ID()))
-		count, err := rows.queries.CountAIRequest(ctx, sqlgen.CountAIRequestParams{
+		_, err := rows.queries.CountAIRequest(ctx, sqlgen.CountAIRequestParams{
 			OrgID: rows.org(), PrincipalID: principal, Purpose: purpose, RequestLimit: limit,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -26,15 +26,7 @@ func (s *IdentityStore) CountAIRequest(ctx context.Context, scope model.TenantSc
 				Action: action, Code: string(errcode.AI003), RequestID: tx.Session().TraceID(), SubjectID: scope.Subject().ID(),
 			})
 		}
-		if err != nil {
-			return lookupError(err)
-		}
-		if count == 1 {
-			return lookupError(rows.queries.PruneAIRequestBuckets(ctx, sqlgen.PruneAIRequestBucketsParams{
-				OrgID: rows.org(), PrincipalID: principal, Purpose: purpose,
-			}))
-		}
-		return nil
+		return lookupError(err)
 	})
 	if err == nil && limited {
 		return errcode.AI003

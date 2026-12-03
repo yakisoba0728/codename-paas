@@ -215,12 +215,6 @@ func (s *Service) authorize(ctx context.Context, rows Rows, principal ports.Prin
 		return Boundary{}, policy.None, handlerOK, errcode.RES001
 	}
 	requirement, err := policy.Evaluate(boundary.Access, principal, action, boundary.Resource, boundary.Policy, boundary.Irreversible)
-	if err == nil && action == ports.PlanSecretSet {
-		if boundary.Access.Credential != policy.Human && boundary.Access.Credential != policy.AI {
-			return Boundary{}, policy.None, handlerOK, errcode.AUTH002
-		}
-		requirement = policy.Approval
-	}
 	evidence, hasEvidencePolicy := rows.(EvidencePolicy)
 	if err == nil && (boundary.RequireFreshMFA || hasEvidencePolicy && evidence.RequireApplyMFA(action)) {
 		if boundary.Access.Credential != policy.Human {

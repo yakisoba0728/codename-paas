@@ -149,11 +149,13 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[s
 	approver.login(t, f, time.Now().Unix()/30)
 	approver.bind(t, f.ctx, backend, auth)
 	if f.migratorDSN != "" {
+		owner := &planApprover{session: session, ctx: ctx, totpKey: f.totpKey, lastStep: f.step}
+		prove := func(t *testing.T, intent ports.ActionIntent) string { return owner.prove(t, auth, clock, intent) }
 		t.Run("BackupConfiguration", func(t *testing.T) {
-			f.checkBackupConfiguration(t, admin, ctx, auth, human.Ref(), approver, clock, sessionToken, apiToken.Token)
+			f.checkBackupConfiguration(t, admin, ctx, human.Ref(), sessionToken, apiToken.Token, prove)
 		})
 		t.Run("BackupJobs", func(t *testing.T) {
-			f.checkBackupJobs(t, admin, ctx, auth, human.Ref(), approver, clock, sessionToken, apiToken.Token)
+			f.checkBackupJobs(t, admin, ctx, human.Ref(), sessionToken, apiToken.Token, prove)
 		})
 	}
 	t.Run("EdgeApproval", func(t *testing.T) {

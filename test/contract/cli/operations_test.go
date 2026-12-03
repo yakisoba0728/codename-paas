@@ -3,6 +3,7 @@ package cli_test
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/codename-dev/codename/internal/client/cli"
 	"io"
 	"net/http"
 	"strings"
@@ -333,5 +334,29 @@ func TestReviewShowsScopeAndSanitizesTerminalOutput(t *testing.T) {
 	}
 	if strings.ContainsRune(got.errout, '\x1b') {
 		t.Fatal("review emitted an escape character")
+	}
+}
+
+func TestServerRemoveReviewUsesOnlyOrganizationPlanScope(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/" + orgID + "/servers/" + appID + "/remove/plan":
+			respond(w, 201, `{"metadata":{"uid":"`+appID+`","org":"`+orgID+`"},"spec":{"subjectRef":{"kind":"Server","uid":"`+appID+`"}},"status":{"risk":"destructive","irreversible":true,"subjectName":"node-1","digest":"`+digest+`"}}`)
+		case planPath + "/apply":
+			respond(w, 202, operationJSON("Queued"))
+		default:
+			t.Errorf("unexpected URL: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}, map[string]string{})
+	options.Contexts = &fakeContexts{active: "team", contexts: map[string]cli.SavedContext{
+		"team": {Name: "team", Server: options.Getenv("CODENAME_SERVER"), Organization: orgID, Project: projectID, Environment: envID},
+	}}
+	options.Stdin = strings.NewReader(`{"baseGeneration":1}`)
+	got := invoke(t, options, "server", "remove", appID, "--from-stdin", "--no-wait", "--confirm", "node-1", "--lang=en")
+	requireStatus(t, got, 0)
+	if !strings.Contains(got.errout, "Organization "+orgID) || strings.Contains(got.errout, projectID) || strings.Contains(got.errout, envID) {
+		t.Fatalf("review showed a scope outside the plan: %q", got.errout)
 	}
 }
