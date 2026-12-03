@@ -1,11 +1,5 @@
 name: Serial CI comparison
 on:
-  workflow_call:
-    inputs:
-      ir:
-        description: Implementation round or auto for the highest complete round.
-        default: '0'
-        type: string
   workflow_dispatch:
     inputs:
       ir:

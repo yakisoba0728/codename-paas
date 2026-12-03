@@ -48,6 +48,12 @@ class ParallelTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "산출물 누락"):
                 CI["aggregate"](args)
 
+    def test_batch_preserves_all_lab_and_coverage_jobs(self):
+        full = CI["definitions"]("pr", 0)
+        self.assertEqual(CI["definitions"]("batch", 0),
+                         [job for job in full if job["id"] not in {"vuln", "sbom"}])
+        self.assertEqual(CI["definitions"]("nightly", 0), full)
+
     def test_presubmit_includes_isolated_product_jobs(self):
         jobs = {job["id"]: job for job in CI["definitions"]("pr", 0) if "product" in job}
         expected = {

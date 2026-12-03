@@ -48,7 +48,9 @@ def digest(path):
 
 def definitions(profile, round_number):
     jobs = read(MANIFEST)
-    if profile != "pr" and round_number:
+    if profile == "batch":
+        jobs = [job for job in jobs if job["id"] not in ("vuln", "sbom")]
+    if profile not in ("pr", "batch") and round_number:
         for suite in read(SUITES):
             if suite["ir"] > round_number:
                 continue
@@ -334,7 +336,7 @@ def main():
         sub.add_argument("--root", type=Path, default=Path("dist/parallel"))
         if name in ("plan", "list"):
             sub.add_argument("--ir", type=int, required=True, choices=range(7))
-            sub.add_argument("--profile", choices=("pr", "round", "nightly", "rc"), required=True)
+            sub.add_argument("--profile", choices=("pr", "batch", "round", "nightly", "rc"), required=True)
         if name == "plan":
             sub.add_argument("--base", default="")
             sub.add_argument("--history", type=Path)

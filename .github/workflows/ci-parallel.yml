@@ -1,20 +1,35 @@
-name: Parallel CI
+name: Full CI gates
+run-name: ${{ inputs.cache_only && 'Prepare CI caches' || github.event_name == 'push' && 'Integration batch' || inputs.profile || 'Nightly round gates' }}
+
 on:
-  workflow_call:
+  push:
+    branches: [ci/wave2-ready, ci/main-ready]
+  schedule:
+    - cron: '42 18 * * *'
+  workflow_dispatch:
     inputs:
       profile:
-        required: true
-        type: string
+        description: Integration batch, nightly, or release candidate.
+        default: batch
+        type: choice
+        options: [batch, nightly, rc]
       ir:
-        required: true
-        type: string
-      base:
-        required: false
-        type: string
-        default: ''
-      cache-only:
-        type: boolean
+        description: Implementation round for nightly or RC.
+        default: '6'
+        type: choice
+        options: ['0', '1', '2', '3', '4', '5', '6', auto]
+      cache_only:
+        description: Populate trusted Go and lint caches.
         default: false
+        type: boolean
+      base:
+        description: Base commit SHA for contract checks.
+        default: ''
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.profile || 'auto' }}-${{ inputs.cache_only || false }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 permissions:
   contents: read
@@ -24,10 +39,11 @@ env:
   GOWORK: 'off'
   GOMAXPROCS: ${{ vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && '3' || '2' }}
   BLUEPRINT_SOURCE: pinned
+  CI_PROFILE: ${{ github.event_name == 'push' && 'batch' || inputs.profile || 'nightly' }}
 
 jobs:
   plan:
-    if: ${{ !inputs.cache-only }}
+    if: ${{ !inputs.cache_only }}
     runs-on: ${{ format('runquill-{0}-{1}-{2}plan', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '') }}
     timeout-minutes: 10
     outputs:
@@ -42,7 +58,7 @@ jobs:
       - uses: ./.github/actions/ci-go
         with:
           cache-slot: plan
-          restore-cache: 'false'
+          restore-build-cache: 'false'
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: dist/ci-parallel/history/package-times.json
@@ -50,12 +66,20 @@ jobs:
           restore-keys: codename-ci-times-v1-
       - id: plan
         env:
-          CI_PROFILE: ${{ inputs.profile }}
-          CI_IR: ${{ inputs.ir }}
-          CI_BASE: ${{ inputs.base }}
+          CI_IR: ${{ github.event_name == 'schedule' && '6' || inputs.ir || '0' }}
+          CI_BASE: ${{ github.event.before || inputs.base || '' }}
           CI_FORCED_PUSH: ${{ github.event.forced }}
         run: |
-          if [[ "$CI_IR" == auto ]]; then
+          if [[ -n "$CI_BASE" && ! "$CI_BASE" =~ ^[0-9a-f]{40}$ ]]; then
+            printf '%s\n' '검사 기준은 40자리 커밋 SHA여야 합니다.' >&2
+            exit 2
+          fi
+          if [[ "$CI_PROFILE" == batch ]]; then
+            CI_IR=0
+          elif [[ "$CI_PROFILE" == rc && ( "$CI_IR" == auto || "$CI_IR" == 0 ) ]]; then
+            printf '%s\n' 'RC 회차는 1~6이어야 합니다.' >&2
+            exit 2
+          elif [[ "$CI_IR" == auto ]]; then
             CI_IR=$(python3 -I scripts/ci/round-suites.py --highest)
           fi
           if [[ "$CI_FORCED_PUSH" == true && -n "$CI_BASE" ]] && ! git cat-file -e "${CI_BASE}^{commit}" 2>/dev/null; then
@@ -128,6 +152,7 @@ jobs:
           job: build-boot
 
   sbom:
+    if: github.event_name != 'push' && inputs.profile != 'batch'
     needs: [plan, build-boot]
     runs-on: ${{ format('runquill-{0}-{1}-{2}sbom', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '') }}
     timeout-minutes: 15
@@ -140,7 +165,7 @@ jobs:
           job: sbom
 
   ci-required:
-    if: always() && !inputs.cache-only
+    if: always() && !inputs.cache_only
     needs: [plan, plain, lab, build-boot, sbom]
     runs-on: ${{ format('runquill-{0}-{1}-{2}ci-required', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '') }}
     timeout-minutes: 10
@@ -169,7 +194,8 @@ jobs:
           set -e
           python3 -c 'import json, os, sys
           jobs = json.loads(os.environ["NEEDS"])
-          failed = {name: value["result"] for name, value in jobs.items() if value["result"] != "success"}
+          failed = {name: value["result"] for name, value in jobs.items() if value["result"] != "success"
+                    and not (name == "sbom" and os.environ["CI_PROFILE"] == "batch" and value["result"] == "skipped")}
           print(failed)
           sys.exit(bool(failed))'
           exit "$aggregate_status"
@@ -190,7 +216,7 @@ jobs:
     if: |
       !cancelled() && (
         (github.ref == 'refs/heads/main' && github.event_name == 'schedule' && needs.plan.result == 'success') ||
-        (inputs.cache-only && github.event_name == 'workflow_dispatch' &&
+        (inputs.cache_only && github.event_name == 'workflow_dispatch' &&
          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/main-ready'))
       )
     needs: [plan, ci-required]
