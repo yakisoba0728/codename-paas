@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/codename-dev/codename/internal/domain/audit"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -21,7 +22,7 @@ func requestMetadata(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 		ctx := ports.WithRequestID(r.Context(), ports.RequestID(requestID))
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r.WithContext(audit.WithRequestID(ctx, ports.RequestID(requestID))))
 	})
 }
 

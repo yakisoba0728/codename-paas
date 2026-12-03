@@ -6416,14 +6416,14 @@ paths:
               $ref: '#/components/schemas/ReauthInput'
       responses:
         '200':
-          description: 요청을 처리했다.
+          description: 이전 세션을 회수하고 새 세션 자격을 한 번 반환한다.
           headers:
             Cache-Control:
               $ref: '#/components/headers/NoStore'
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SessionStatus'
+                $ref: '#/components/schemas/SessionIssued'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -7466,7 +7466,7 @@ components:
       required: false
       schema:
         type: string
-        pattern: ^[A-Za-z0-9_-]{43}$
+        pattern: ^cdn_step_[A-Za-z0-9_-]{43}$
         writeOnly: true
     StepUpRequired:
       name: Codename-Step-Up
@@ -7475,7 +7475,7 @@ components:
       required: true
       schema:
         type: string
-        pattern: ^[A-Za-z0-9_-]{43}$
+        pattern: ^cdn_step_[A-Za-z0-9_-]{43}$
         writeOnly: true
     AcceptLanguage:
       name: Accept-Language
@@ -11858,12 +11858,34 @@ components:
       additionalProperties: false
       required:
       - operation
-      - requestDigest
+      oneOf:
+      - required: [requestDigest]
+        not:
+          anyOf:
+          - properties:
+              approvalBatch: {}
+            required: [approvalBatch]
+          - properties:
+              operation:
+                enum: [approveApprovalBatch]
+      - required: [orgRef, approvalBatch]
+        properties:
+          operation:
+            enum: [approveApprovalBatch]
+        not:
+          anyOf:
+          - properties:
+              requestDigest: {}
+            required: [requestDigest]
+          - properties:
+              targetRef: {}
+            required: [targetRef]
       properties:
         operation:
           type: string
           enum:
           - approveApproval
+          - approveApprovalBatch
           - denyApproval
           - createToken
           - enableAI
@@ -11875,6 +11897,18 @@ components:
           $ref: '#/components/schemas/UID'
         orgRef:
           $ref: '#/components/schemas/UID'
+        projectRef:
+          $ref: '#/components/schemas/UID'
+        environmentRef:
+          $ref: '#/components/schemas/UID'
+        approvalBatch:
+          description: 승인 ID 순으로 정렬한 계획 digest 목록을 서버가 검증하고 전체에 MFA를 결속한다.
+          type: array
+          minItems: 1
+          maxItems: 10
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/ApprovalBatchItem'
         requestDigest:
           $ref: '#/components/schemas/Digest'
     StepUpChallenge:
@@ -11911,7 +11945,7 @@ components:
         proof:
           type: string
           format: password
-          pattern: ^[A-Za-z0-9_-]{43}$
+          pattern: ^cdn_step_[A-Za-z0-9_-]{43}$
         expiresAt:
           $ref: '#/components/schemas/Timestamp'
     SessionStatus:

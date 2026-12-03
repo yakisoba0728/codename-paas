@@ -2040,14 +2040,15 @@ func (e ServicePortProtocol) Valid() bool {
 
 // Defines values for StepUpIntentOperation.
 const (
-	ApplyChangePlan   StepUpIntentOperation = "applyChangePlan"
-	ApproveApproval   StepUpIntentOperation = "approveApproval"
-	ApproveEnrollment StepUpIntentOperation = "approveEnrollment"
-	CreateToken       StepUpIntentOperation = "createToken"
-	DenyApproval      StepUpIntentOperation = "denyApproval"
-	EnableAI          StepUpIntentOperation = "enableAI"
-	IssueTailnetJoin  StepUpIntentOperation = "issueTailnetJoin"
-	RevokeToken       StepUpIntentOperation = "revokeToken"
+	ApplyChangePlan      StepUpIntentOperation = "applyChangePlan"
+	ApproveApproval      StepUpIntentOperation = "approveApproval"
+	ApproveApprovalBatch StepUpIntentOperation = "approveApprovalBatch"
+	ApproveEnrollment    StepUpIntentOperation = "approveEnrollment"
+	CreateToken          StepUpIntentOperation = "createToken"
+	DenyApproval         StepUpIntentOperation = "denyApproval"
+	EnableAI             StepUpIntentOperation = "enableAI"
+	IssueTailnetJoin     StepUpIntentOperation = "issueTailnetJoin"
+	RevokeToken          StepUpIntentOperation = "revokeToken"
 )
 
 // Valid indicates whether the value is a known member of the StepUpIntentOperation enum.
@@ -2056,6 +2057,8 @@ func (e StepUpIntentOperation) Valid() bool {
 	case ApplyChangePlan:
 		return true
 	case ApproveApproval:
+		return true
+	case ApproveApprovalBatch:
 		return true
 	case ApproveEnrollment:
 		return true
@@ -4693,14 +4696,27 @@ type StepUpChallenge struct {
 
 // StepUpIntent defines model for StepUpIntent.
 type StepUpIntent struct {
-	Operation     StepUpIntentOperation `json:"operation"`
-	OrgRef        *UID                  `json:"orgRef,omitempty"`
-	RequestDigest Digest                `json:"requestDigest"`
-	TargetRef     *UID                  `json:"targetRef,omitempty"`
+	// ApprovalBatch 승인 ID 순으로 정렬한 계획 digest 목록을 서버가 검증하고 전체에 MFA를 결속한다.
+	ApprovalBatch  *[]ApprovalBatchItem  `json:"approvalBatch,omitempty"`
+	EnvironmentRef *UID                  `json:"environmentRef,omitempty"`
+	Operation      StepUpIntentOperation `json:"operation"`
+	OrgRef         *UID                  `json:"orgRef,omitempty"`
+	ProjectRef     *UID                  `json:"projectRef,omitempty"`
+	RequestDigest  *Digest               `json:"requestDigest,omitempty"`
+	TargetRef      *UID                  `json:"targetRef,omitempty"`
+	union          json.RawMessage
 }
 
 // StepUpIntentOperation defines model for StepUpIntent.Operation.
 type StepUpIntentOperation string
+
+// StepUpIntent0 defines model for StepUpIntent.0.
+type StepUpIntent0 = any
+
+// StepUpIntent1 defines model for StepUpIntent.1.
+type StepUpIntent1 struct {
+	Operation any `json:"operation,omitempty"`
+}
 
 // StepUpProofInput defines model for StepUpProofInput.
 type StepUpProofInput struct {
@@ -7601,6 +7617,223 @@ func (t *MFAInput) UnmarshalJSON(b []byte) error {
 		err = runtime.JSONUnmarshal(raw, &t.Totp)
 		if err != nil {
 			return fmt.Errorf("error reading 'totp': %w", err)
+		}
+	}
+
+	return err
+}
+
+// adoptUnion reconciles StepUpIntent's own fields with the union data b that From*
+// or Merge* just put in place of previous.
+// A property that MarshalJSON always writes, and that is unset or still holds the
+// value previous had for it, takes b's value; one the caller has set to something else
+// keeps it. Otherwise a zero value, or an earlier variant's value, would overwrite b's
+// when marshaling.
+func (t *StepUpIntent) adoptUnion(previous, b json.RawMessage) {
+	object := make(map[string]json.RawMessage)
+	if runtime.JSONUnmarshal(b, &object) != nil {
+		return
+	}
+	held := make(map[string]json.RawMessage)
+	_ = runtime.JSONUnmarshal(previous, &held)
+	if raw, found := object["operation"]; found {
+		var old, next StepUpIntentOperation
+		unchanged := runtime.JSONUnmarshal(held["operation"], &old) == nil && reflect.DeepEqual(old, t.Operation)
+		current := reflect.ValueOf(t.Operation)
+		if (unchanged || !current.IsValid() || current.IsZero()) && runtime.JSONUnmarshal(raw, &next) == nil {
+			t.Operation = next
+		}
+	}
+}
+
+// AsStepUpIntent0 returns the union data inside the StepUpIntent as a StepUpIntent0
+func (t StepUpIntent) AsStepUpIntent0() (StepUpIntent0, error) {
+	var body StepUpIntent0
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromStepUpIntent0 overwrites any union data inside the StepUpIntent as the provided StepUpIntent0
+func (t *StepUpIntent) FromStepUpIntent0(v StepUpIntent0) error {
+	b, err := runtime.JSONMarshal(v)
+	previous := t.union
+	t.union = b
+	if err == nil {
+		t.adoptUnion(previous, b)
+	}
+	return err
+}
+
+// MergeStepUpIntent0 performs a merge with any union data inside the StepUpIntent, using the provided StepUpIntent0
+func (t *StepUpIntent) MergeStepUpIntent0(v StepUpIntent0) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	previous := t.union
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	if err == nil {
+		t.adoptUnion(previous, b)
+	}
+	return err
+}
+
+// AsStepUpIntent1 returns the union data inside the StepUpIntent as a StepUpIntent1
+func (t StepUpIntent) AsStepUpIntent1() (StepUpIntent1, error) {
+	var body StepUpIntent1
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromStepUpIntent1 overwrites any union data inside the StepUpIntent as the provided StepUpIntent1
+func (t *StepUpIntent) FromStepUpIntent1(v StepUpIntent1) error {
+	b, err := runtime.JSONMarshal(v)
+	previous := t.union
+	t.union = b
+	if err == nil {
+		t.adoptUnion(previous, b)
+	}
+	return err
+}
+
+// MergeStepUpIntent1 performs a merge with any union data inside the StepUpIntent, using the provided StepUpIntent1
+func (t *StepUpIntent) MergeStepUpIntent1(v StepUpIntent1) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	previous := t.union
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	if err == nil {
+		t.adoptUnion(previous, b)
+	}
+	return err
+}
+
+func (t StepUpIntent) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	object := make(map[string]json.RawMessage)
+	if t.union != nil {
+		err = runtime.JSONUnmarshal(b, &object)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if t.ApprovalBatch != nil {
+		object["approvalBatch"], err = runtime.JSONMarshal(t.ApprovalBatch)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'approvalBatch': %w", err)
+		}
+	}
+
+	if t.EnvironmentRef != nil {
+		object["environmentRef"], err = runtime.JSONMarshal(t.EnvironmentRef)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'environmentRef': %w", err)
+		}
+	}
+
+	object["operation"], err = runtime.JSONMarshal(t.Operation)
+	if err != nil {
+		return nil, fmt.Errorf("error marshaling 'operation': %w", err)
+	}
+
+	if t.OrgRef != nil {
+		object["orgRef"], err = runtime.JSONMarshal(t.OrgRef)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'orgRef': %w", err)
+		}
+	}
+
+	if t.ProjectRef != nil {
+		object["projectRef"], err = runtime.JSONMarshal(t.ProjectRef)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'projectRef': %w", err)
+		}
+	}
+
+	if t.RequestDigest != nil {
+		object["requestDigest"], err = runtime.JSONMarshal(t.RequestDigest)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'requestDigest': %w", err)
+		}
+	}
+
+	if t.TargetRef != nil {
+		object["targetRef"], err = runtime.JSONMarshal(t.TargetRef)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'targetRef': %w", err)
+		}
+	}
+	b, err = runtime.JSONMarshal(object)
+	return b, err
+}
+
+func (t *StepUpIntent) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	if err != nil {
+		return err
+	}
+	object := make(map[string]json.RawMessage)
+	err = runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["approvalBatch"]; found {
+		err = runtime.JSONUnmarshal(raw, &t.ApprovalBatch)
+		if err != nil {
+			return fmt.Errorf("error reading 'approvalBatch': %w", err)
+		}
+	}
+
+	if raw, found := object["environmentRef"]; found {
+		err = runtime.JSONUnmarshal(raw, &t.EnvironmentRef)
+		if err != nil {
+			return fmt.Errorf("error reading 'environmentRef': %w", err)
+		}
+	}
+
+	if raw, found := object["operation"]; found {
+		err = runtime.JSONUnmarshal(raw, &t.Operation)
+		if err != nil {
+			return fmt.Errorf("error reading 'operation': %w", err)
+		}
+	}
+
+	if raw, found := object["orgRef"]; found {
+		err = runtime.JSONUnmarshal(raw, &t.OrgRef)
+		if err != nil {
+			return fmt.Errorf("error reading 'orgRef': %w", err)
+		}
+	}
+
+	if raw, found := object["projectRef"]; found {
+		err = runtime.JSONUnmarshal(raw, &t.ProjectRef)
+		if err != nil {
+			return fmt.Errorf("error reading 'projectRef': %w", err)
+		}
+	}
+
+	if raw, found := object["requestDigest"]; found {
+		err = runtime.JSONUnmarshal(raw, &t.RequestDigest)
+		if err != nil {
+			return fmt.Errorf("error reading 'requestDigest': %w", err)
+		}
+	}
+
+	if raw, found := object["targetRef"]; found {
+		err = runtime.JSONUnmarshal(raw, &t.TargetRef)
+		if err != nil {
+			return fmt.Errorf("error reading 'targetRef': %w", err)
 		}
 	}
 
@@ -24621,7 +24854,7 @@ type ReauthenticateResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *SessionStatus
+	JSON200 *SessionIssued
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -24649,7 +24882,7 @@ type ReauthenticateResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ReauthenticateResponse) GetJSON200() *SessionStatus {
+func (r ReauthenticateResponse) GetJSON200() *SessionIssued {
 	return r.JSON200
 }
 
@@ -43048,7 +43281,7 @@ func ParseReauthenticateResponse(rsp *http.Response) (*ReauthenticateResponse, e
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest SessionStatus
+		var dest SessionIssued
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

@@ -64,7 +64,7 @@ func (s *strictServer) authorize(listener surface) server.StrictMiddlewareFunc {
 				return next(context.WithValue(ctx, setupKey{}, token), w, r, request)
 			}
 			auth := Authorization{op.id, op.policy, chi.URLParam(r, "orgId"), token}
-			principal, err := s.authorizeHuman(ctx, auth)
+			ctx, principal, err := s.authorizeHuman(ctx, auth)
 			if err != nil {
 				return nil, err
 			}
@@ -77,15 +77,19 @@ func (s *strictServer) authorize(listener surface) server.StrictMiddlewareFunc {
 	}
 }
 
-func (s *strictServer) authorizeHuman(ctx context.Context, auth Authorization) (ports.Principal, error) {
+func (s *strictServer) authorizeHuman(ctx context.Context, auth Authorization) (context.Context, ports.Principal, error) {
+	if s.deps.Identity != nil {
+		ctx, principal, err := s.deps.Identity.authorize(ctx, auth)
+		return ctx, principal, hideDenied(err)
+	}
 	principal, err := s.deps.Authorize(ctx, auth)
 	if err != nil {
-		return ports.Principal{}, hideDenied(err)
+		return ctx, ports.Principal{}, hideDenied(err)
 	}
 	if !principal.Valid() || principal.Kind() != model.SubjectHuman {
-		return ports.Principal{}, errcode.AUTH001
+		return ctx, ports.Principal{}, errcode.AUTH001
 	}
-	return principal, nil
+	return ctx, principal, nil
 }
 
 func hideDenied(err error) error {
