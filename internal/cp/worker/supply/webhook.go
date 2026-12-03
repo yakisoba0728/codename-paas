@@ -44,7 +44,7 @@ func (w Webhooks) Verify(ctx context.Context, item ports.QueuedGitHubDelivery, d
 		Source: ports.SourceConnectionRef(item.Source), RepositoryID: item.Repository, InstallationID: item.Installation,
 		Ref: ports.ApprovedGitRef(branch),
 	}
-	err = domain.AcceptGitHubPush(ctx, webhookDuplicate{duplicate}, hook, receipt, key, w.Head, func(ctx context.Context, revision ports.SourceRevision) error {
+	err = domain.AcceptGitHubPush(ctx, domain.PushInbox(webhookDuplicate{duplicate}), hook, receipt, key, w.Head, func(ctx context.Context, revision ports.SourceRevision) error {
 		return w.Admit(ctx, ports.GitHubHeadObservation{Organization: item.Organization, Delivery: item.Delivery.DeliveryID, Revision: revision})
 	})
 	if errors.Is(err, domain.ErrDelivery) || errors.Is(err, domain.ErrReplay) {

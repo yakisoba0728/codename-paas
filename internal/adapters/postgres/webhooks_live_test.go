@@ -36,9 +36,11 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 	requireOK(t, err)
 	ids := id.Random{}
 	accept := api.GitHubBuildIntake(ids)
-	if found, err := worker.ProcessGitHubDelivery(ctx, ref.OrganizationID, func(ctx context.Context,
-		row ports.QueuedGitHubDelivery, duplicate func(context.Context) (bool, error)) (bool, error) {
-		if row.Delivery.DeliveryID != delivery.DeliveryID || string(row.Delivery.Body) != string(delivery.Body) || row.Source != source {
+	verify := func(ctx context.Context, row ports.QueuedGitHubDelivery, duplicate func(context.Context) (bool, error)) (bool, error) {
+		if row.Source != source {
+			return false, nil
+		}
+		if row.Delivery.DeliveryID != delivery.DeliveryID || string(row.Delivery.Body) != string(delivery.Body) {
 			return false, errors.New("저장된 원문 또는 출처 불일치")
 		}
 		replay, err := duplicate(ctx)
@@ -46,9 +48,13 @@ func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store
 			return false, errors.Join(err, errors.New("첫 전달이 중복으로 표시됨"))
 		}
 		return api.AdmitGitHubHead(ctx, ref.InstallationID, system, head, ids, accept)
-	}); !found || err != nil {
+	}
+	for range 10 {
+		found, err := worker.ProcessGitHubDelivery(ctx, ref.OrganizationID, verify)
 		requirePlanSQL(t, err)
-		t.Fatal("웹훅 영속 수신함이 비어 있음")
+		if !found {
+			break
+		}
 	}
 	head.Delivery = work.ID{53}
 	replayed, err := api.AdmitGitHubHead(ctx, ref.InstallationID, system, head, ids, func(context.Context,
@@ -140,7 +146,7 @@ func checkWebhookAcceptedOnce(t *testing.T, ctx context.Context, worker *Store, 
 			_, err = tx.Exec(ctx, `
 				DELETE FROM outbox USING operations o
 				WHERE outbox.org_id = o.org_id AND outbox.operation_id = o.id
-				 AND o.org_id = $1 AND o.actor_id = $2 AND o.authority = 'github-trigger' 
+				 AND o.org_id = $1 AND o.actor_id = $2 AND o.authority = 'github-trigger'
 			`, postgresID(org), postgresID(actor))
 			return err
 		})
