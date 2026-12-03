@@ -154,7 +154,7 @@ func (f fixture) publish(t *testing.T, version int64, targets []byte) {
 func (f fixture) repository(t *testing.T, verifier SignatureVerifier) Repository {
 	t.Helper()
 	root := f.rootDoc(t, 1, f.root, f.target, f.root[:2]...)
-	dir := t.TempDir()
+	dir := privateDir(t)
 	state := filepath.Join(dir, "state")
 	unlock, err := Lock(state)
 	if err != nil {

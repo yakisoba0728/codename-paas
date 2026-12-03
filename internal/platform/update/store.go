@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/codename-dev/codename/internal/platform/validate"
+	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/theupdateframework/go-tuf/v2/metadata"
 )
 
@@ -26,7 +26,7 @@ func Lock(directory string) (func(), error) {
 		return nil, err
 	}
 	info, err := os.Lstat(directory)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 || !validate.OwnedByRootOrUser(info) {
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 || !execargv.TrustedDirectory(directory) {
 		return nil, ErrPolicy
 	}
 	root, err := os.OpenRoot(directory)
@@ -52,8 +52,9 @@ func (s metadataStore) filename(role string) string {
 	return filepath.Join(string(s), hex.EncodeToString(sum[:])+".json")
 }
 
+// Load reads at most the largest metadata length that go-tuf accepts (targets).
 func (s metadataStore) Load(_ context.Context, role string) ([]byte, error) {
-	return os.ReadFile(s.filename(role)) // #nosec G304 -- Private state directory and a hashed role name.
+	return ReadFile(s.filename(role), 5_000_000)
 }
 
 func (s metadataStore) Persist(_ context.Context, role string, data []byte) error {
@@ -111,38 +112,6 @@ func separateRoles(root metadata.RootType) error {
 		}
 	}
 	return nil
-}
-
-// WriteFile atomically replaces a file and makes the rename durable.
-func WriteFile(name string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(name)
-	file, err := os.CreateTemp(dir, ".update-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(file.Name()) }()
-	if err := writeAndSync(file, data, mode); err != nil {
-		return err
-	}
-	if err := os.Rename(file.Name(), name); err != nil {
-		return err
-	}
-	parent, err := os.Open(dir) // #nosec G304 -- Sync the directory containing the locally configured file.
-	if err != nil {
-		return err
-	}
-	return errors.Join(parent.Sync(), parent.Close())
-}
-
-func writeAndSync(file *os.File, data []byte, mode os.FileMode) (err error) {
-	defer func() { err = errors.Join(err, file.Close()) }()
-	if _, err := file.Write(data); err != nil {
-		return err
-	}
-	if err := file.Chmod(mode); err != nil {
-		return err
-	}
-	return file.Sync()
 }
 
 func verifiedTargets(ctx context.Context, store metadataStore) ([]byte, time.Time, error) {

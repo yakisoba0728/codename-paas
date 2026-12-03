@@ -56,11 +56,11 @@ func Approve(policy Policy) (ApprovedExecutable, error) {
 		return ApprovedExecutable{}, ErrPolicy
 	}
 	program, err := os.Lstat(path)
-	if err != nil || !trustedDirectory(filepath.Dir(path)) || !nativeExecutable(path, program) {
+	if err != nil || !TrustedDirectory(filepath.Dir(path)) || !nativeExecutable(path, program) {
 		return ApprovedExecutable{}, ErrPolicy
 	}
 	directory, err := filepath.EvalSymlinks(policy.Directory)
-	if err != nil || !validEnv(policy.Env) || !trustedDirectory(directory) {
+	if err != nil || !validEnv(policy.Env) || !TrustedDirectory(directory) {
 		return ApprovedExecutable{}, ErrPolicy
 	}
 	workingDir, err := os.Lstat(directory)
@@ -76,8 +76,9 @@ func absolute(path string) bool {
 	return filepath.IsAbs(path) && filepath.Clean(path) == path && validate.Text(path, 4096) == nil
 }
 
-// A sticky ancestor such as /tmp protects the next trusted directory entry.
-func trustedDirectory(path string) bool {
+// TrustedDirectory reports whether only root or the current user can replace
+// entries on the path. A sticky ancestor such as /tmp protects the next entry.
+func TrustedDirectory(path string) bool {
 	for directory := path; ; directory = filepath.Dir(directory) {
 		info, err := os.Lstat(directory)
 		if err != nil || !info.IsDir() || !validate.OwnedByRootOrUser(info) {
@@ -211,7 +212,7 @@ func (executable ApprovedExecutable) unchanged() bool {
 	}
 	directory, err := os.Lstat(executable.policy.Directory)
 	return err == nil && os.SameFile(directory, executable.directory) &&
-		trustedDirectory(executable.policy.Directory) && trustedDirectory(filepath.Dir(executable.path))
+		TrustedDirectory(executable.policy.Directory) && TrustedDirectory(filepath.Dir(executable.path))
 }
 
 type failure struct{ error }

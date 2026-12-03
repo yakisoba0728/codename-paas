@@ -4,14 +4,11 @@ package update
 
 import (
 	"context"
-	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/execargv"
-	"github.com/codename-dev/codename/internal/platform/validate"
 )
 
 type SignatureVerifier func(context.Context, string, string) error
@@ -42,23 +39,4 @@ func (p KeylessPolicy) verifier() (SignatureVerifier, error) {
 		_, err := cmd.Run(ctx, nil, append(slices.Clone(fixed), bundle, binary)...)
 		return err
 	}, nil
-}
-
-// ReadFile reads a bounded local installation file with safe ownership and mode.
-func ReadFile(name string, limit int64) ([]byte, error) {
-	file, err := os.Open(name) // #nosec G304 -- Paths are supplied by trusted local configuration.
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || !validate.OwnedByRootOrUser(info) ||
-		info.Mode().Perm()&0o022 != 0 || info.Size() > limit {
-		return nil, ErrPolicy
-	}
-	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if int64(len(raw)) > limit {
-		return nil, ErrPolicy
-	}
-	return raw, err
 }
