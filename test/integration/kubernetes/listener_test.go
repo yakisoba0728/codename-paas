@@ -23,8 +23,15 @@ import (
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
-func testSingleListener(t *testing.T, admin gatewayclient.Interface, restricted *rest.Config, config adapter.Config, placement runtime.ResolvedPlacement) {
+func testSingleListener(t *testing.T, admin gatewayclient.Interface, restricted *rest.Config, config adapter.Config, executor *adapter.Executor, placement runtime.ResolvedPlacement) {
 	t.Helper()
+	// The preceding rollout can change the revision serving the stable Service.
+	observed, err := executor.Observe(t.Context(), config.Target, placement.Resource)
+	check(t, err)
+	if !observed.Ready || observed.RevisionID == (runtime.ID{}) {
+		t.Fatalf("approved route is not serving a revision: %+v", observed)
+	}
+	placement.Resource, placement.RevisionID = observed.Resource, observed.RevisionID
 	routes := admin.GatewayV1().HTTPRoutes(config.Namespace)
 	name := objectName(placement.Resource)
 	approved := gateway.SectionName(config.GatewayListener)

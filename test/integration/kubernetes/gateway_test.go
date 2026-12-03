@@ -54,7 +54,7 @@ func testOperatorGateway(t *testing.T, adminREST, restricted *rest.Config, admin
 	}
 
 	if !t.Run("QA13-002/MultiListener", func(t *testing.T) {
-		testSingleListener(t, adminGateway, restricted, config, placement)
+		testSingleListener(t, adminGateway, restricted, config, executor, placement)
 	}) {
 		return
 	}
