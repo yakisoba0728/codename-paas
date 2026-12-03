@@ -1,0 +1,106 @@
+package secrets
+
+import (
+	"fmt"
+
+	"filippo.io/age"
+	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/ports"
+)
+
+// StorageKeyring separates active public recipients from identities opened by a worker.
+// Its configuration is immutable after construction.
+type StorageKeyring struct {
+	active map[ports.SecretPurpose]*age.HybridRecipient
+	read   map[ports.SecretPurpose]map[string]*age.HybridIdentity
+}
+
+func (*StorageKeyring) Format(state fmt.State, _ rune) { _, _ = state.Write([]byte("[REDACTED]")) }
+
+// GenerateMasterKey returns a public recipient and a write-only private key for
+// installation bootstrap to persist in its protected key store.
+func GenerateMasterKey() (string, secretvalue.Value, error) {
+	master, err := age.GenerateHybridIdentity()
+	if err != nil {
+		return "", secretvalue.Value{}, ErrSeal
+	}
+	raw := []byte(master.String())
+	defer clear(raw)
+	return master.Recipient().String(), secretvalue.New(raw), nil
+}
+
+// GenerateStorageKey returns a public recipient and an identity already sealed
+// to the installation master and purpose. It never exports an unwrapped key.
+func GenerateStorageKey(masterRecipient string, purpose ports.SecretPurpose) (string, Ciphertext, error) {
+	recipient, err := age.ParseHybridRecipient(masterRecipient)
+	if err != nil || purpose == "" {
+		return "", Ciphertext{}, ErrBinding
+	}
+	identity, err := age.GenerateHybridIdentity()
+	if err != nil {
+		return "", Ciphertext{}, ErrSeal
+	}
+	raw := []byte(identity.String())
+	defer clear(raw)
+	value := secretvalue.New(raw)
+	defer value.Destroy()
+	wrapped, err := wrapStorageKey(recipient, purpose, value)
+	if err != nil {
+		return "", Ciphertext{}, err
+	}
+	return identity.Recipient().String(), wrapped, nil
+}
+
+func NewPublicKeyring(active map[ports.SecretPurpose]string) (*StorageKeyring, error) {
+	ring := &StorageKeyring{active: make(map[ports.SecretPurpose]*age.HybridRecipient, len(active))}
+	for purpose, encoded := range active {
+		recipient, err := age.ParseHybridRecipient(encoded)
+		if err != nil || purpose == "" {
+			return nil, ErrBinding
+		}
+		ring.active[purpose] = recipient
+	}
+	return ring, nil
+}
+
+// Unlock returns a separate worker keyring. Wrapped identities may include retired
+// storage keys for reading existing versions. Each is bound to its configured purpose.
+func (r *StorageKeyring) Unlock(masterKey secretvalue.Value, wrapped map[ports.SecretPurpose][]Ciphertext) (*StorageKeyring, error) {
+	var master *age.HybridIdentity
+	if err := masterKey.Reveal(func(raw []byte) error {
+		var err error
+		master, err = age.ParseHybridIdentity(string(raw))
+		return err
+	}); err != nil {
+		return nil, ErrBinding
+	}
+	unlocked := &StorageKeyring{active: r.active, read: make(map[ports.SecretPurpose]map[string]*age.HybridIdentity, len(wrapped))}
+	for purpose, purposeKeys := range wrapped {
+		identities := make(map[string]*age.HybridIdentity, len(purposeKeys))
+		for _, ciphertext := range purposeKeys {
+			identity, err := unlockStorageKey(master, purpose, ciphertext)
+			if err != nil {
+				return nil, err
+			}
+			identities[keyID(identity.Recipient())] = identity
+		}
+		unlocked.read[purpose] = identities
+	}
+	return unlocked, nil
+}
+
+func (r *StorageKeyring) recipient(purpose ports.SecretPurpose) (string, *age.HybridRecipient, error) {
+	recipient := r.active[purpose]
+	if recipient == nil {
+		return "", nil, ErrBinding
+	}
+	return keyID(recipient), recipient, nil
+}
+
+func (r *StorageKeyring) identity(purpose ports.SecretPurpose, id string) (*age.HybridIdentity, error) {
+	identity := r.read[purpose][id]
+	if identity == nil {
+		return nil, ErrBinding
+	}
+	return identity, nil
+}
