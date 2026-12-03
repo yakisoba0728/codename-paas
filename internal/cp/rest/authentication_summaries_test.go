@@ -154,19 +154,29 @@ func TestAuthenticationSummaryLossCounter(t *testing.T) {
 	start := time.Unix(10000, 0)
 	store := &summaryAuditSink{}
 	summaries := newAuthenticationSummaries(store)
-	for n := range maxAuditSummaries {
+	const limit = maxAuditSummaries - anonymousAuditReserve
+	for n := range limit {
 		key := authenticationSummaryKey{reason: "revoked", credential: work.ID{byte(n & 255), byte(n >> 8), 1}}
 		summaries.recordCredentialFailure(t.Context(), start, ports.RequestID{1}, key, ports.SubjectID{2})
 	}
-	if got := len(summaries.active); got != maxAuditSummaries-anonymousAuditReserve || len(store.batches) != maxAuditSummaries-anonymousAuditReserve {
+	if got := len(summaries.active); got != limit || len(store.batches) != limit {
 		t.Fatalf("unexpected active windows or first writes: %d / %d", got, len(store.batches))
 	}
+	t.Run("RepeatedOverflow", func(t *testing.T) {
+		key := authenticationSummaryKey{reason: "revoked", credential: work.ID{1, 0, 2}}
+		for range 100 {
+			summaries.recordCredentialFailure(t.Context(), start, ports.RequestID{2}, key, ports.SubjectID{2})
+		}
+		if writes, dropped := len(store.batches)-limit, summaries.dropped.Load(); writes != 0 || dropped != 100 {
+			t.Fatalf("overflow credential triggered %d writes and %d dropped events", writes, dropped)
+		}
+	})
 	store.err = errors.New("audit unavailable")
 	summaries.add(start, ports.RequestID{2}, authenticationSummaryKey{listener: "management", reason: "missing"}, netip.Addr{})
 	if err := summaries.flush(t.Context(), start.Add(time.Minute), false); !errors.Is(err, store.err) {
 		t.Fatalf("flush error: %v", err)
 	}
-	if got := summaries.reported; got != anonymousAuditReserve+1 {
+	if got := summaries.reported; got != 101 {
 		t.Fatalf("lost events reported: %d", got)
 	}
 }

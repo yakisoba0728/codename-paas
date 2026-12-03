@@ -3,10 +3,13 @@
 package postgres_test
 
 import (
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/jackc/pgx/v5"
 )
@@ -16,14 +19,14 @@ type authenticationRun struct {
 }
 
 func (f *apiFixture) checkAuthenticationSummaryLifecycle(t *testing.T, admin *pgx.Conn, installation work.ID,
-	token server.TokenIssued, launch func(*testing.T) func(bool)) {
+	token server.TokenIssued, launch func(*testing.T) func(bool) string) {
 	t.Helper()
 	install := installation.String()
 	tokenID := work.ID(token.Metadata.Uid).String()
 	_, err := admin.Exec(f.ctx, "UPDATE codename.api_tokens SET revoked_at=now() WHERE org_id=$1 AND id=$2", f.org.String(), tokenID)
 	require(t, err)
 	path := "/api/v1/organizations/" + f.org.String() + "/audit"
-	start := func(t *testing.T) (authenticationRun, func(bool)) {
+	start := func(t *testing.T) (authenticationRun, func(bool) string) {
 		t.Helper()
 		f.management.CloseIdleConnections()
 		stop := launch(t)
@@ -35,6 +38,33 @@ WHERE installation_id=$1 AND action='authenticationSummaryStarted' ORDER BY id D
 		return run, stop
 	}
 
+	t.Run("RevokedAuditLockKeeps401", func(t *testing.T) {
+		_, stop := start(t)
+		tx, err := admin.Begin(f.ctx)
+		require(t, err)
+		defer func() { _ = tx.Rollback(f.ctx) }()
+		_, err = tx.Exec(f.ctx, "LOCK TABLE codename.audit_events IN ACCESS EXCLUSIVE MODE")
+		require(t, err)
+
+		result := f.send(f.ctx, false, http.MethodGet, path, token.Token, nil, nil)
+		require(t, result.err)
+		var problem server.Problem
+		require(t, json.Unmarshal(result.body, &problem))
+		if result.status != http.StatusUnauthorized || problem.Code != string(errcode.AUTH001) ||
+			len(result.headers.Values("Retry-After")) != 0 {
+			t.Fatalf("locked audit returned HTTP %d, code %s, Retry-After %q",
+				result.status, problem.Code, result.headers.Values("Retry-After"))
+		}
+
+		require(t, tx.Rollback(f.ctx))
+		for line := range strings.SplitSeq(stop(false), "\n") {
+			if strings.Contains(line, "first authentication failure audit could not be written") &&
+				strings.Contains(line, " codename_authentication_audit_dropped_total=1 ") {
+				return
+			}
+		}
+		t.Fatal("locked audit failure did not increment the drop counter")
+	})
 	t.Run("RevokedFirstSurvivesSIGKILL", func(t *testing.T) {
 		stopped, kill := start(t)
 		result := f.send(f.ctx, false, http.MethodGet, path, token.Token, nil, nil)

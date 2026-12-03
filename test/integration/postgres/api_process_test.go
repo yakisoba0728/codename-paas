@@ -175,7 +175,7 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 	return func() { stop(false) }
 }
 
-func prepareAPIBinary(t *testing.T, ctx context.Context, root, directory string, env []string) func(*testing.T) func(bool) {
+func prepareAPIBinary(t *testing.T, ctx context.Context, root, directory string, env []string) func(*testing.T) func(bool) string {
 	t.Helper()
 	binary := filepath.Join(directory, "codename-server")
 	goBinary, err := exec.LookPath("go")
@@ -191,13 +191,13 @@ func prepareAPIBinary(t *testing.T, ctx context.Context, root, directory string,
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("API binary build failed: %s", output)
 	}
-	return func(t *testing.T) func(bool) {
+	return func(t *testing.T) func(bool) string {
 		t.Helper()
 		return runAPIBinary(t, ctx, binary, env)
 	}
 }
 
-func runAPIBinary(t *testing.T, ctx context.Context, binary string, env []string) func(bool) {
+func runAPIBinary(t *testing.T, ctx context.Context, binary string, env []string) func(bool) string {
 	t.Helper()
 	proc := exec.CommandContext(ctx, binary, "--role", "api")
 	for _, value := range os.Environ() {
@@ -210,7 +210,7 @@ func runAPIBinary(t *testing.T, ctx context.Context, binary string, env []string
 	proc.Stderr = &logs
 	require(t, proc.Start())
 	var once sync.Once
-	stop := func(kill bool) {
+	stop := func(kill bool) string {
 		t.Helper()
 		once.Do(func() {
 			if kill {
@@ -233,6 +233,7 @@ func runAPIBinary(t *testing.T, ctx context.Context, binary string, env []string
 				t.Errorf("API process did not record its lifecycle\nstderr tail:\n%s", tail)
 			}
 		})
+		return logs.String()
 	}
 	t.Cleanup(func() { stop(false) })
 	return stop
