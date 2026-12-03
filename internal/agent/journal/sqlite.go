@@ -253,8 +253,10 @@ func existing(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, k
 	}
 	switch result.ReceiptPhase {
 	case workcodec.Accepted:
-		result.ReceiptPhase, result.Code = workcodec.ResultUnknown, string(errcode.WORK002)
-		err = updateResult(ctx, tx, result, keyID)
+		if !workcodec.IsRunBuild(work) {
+			result.ReceiptPhase, result.Code = workcodec.ResultUnknown, workcodec.ResultUnknownCode
+			err = updateResult(ctx, tx, result, keyID)
+		}
 	case workcodec.Rejected:
 	case workcodec.Completed:
 		if work.ResourceFence > e.resourceFence || work.LeaseFence > e.leaseFence || work.Attempt > e.attempt {

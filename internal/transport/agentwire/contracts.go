@@ -57,6 +57,7 @@ const (
 	Completed          = workcodec.Completed
 	Rejected           = workcodec.Rejected
 	ResultUnknown      = workcodec.ResultUnknown
+	ResultUnknownCode  = workcodec.ResultUnknownCode
 	UnspecifiedReceipt = workcodec.UnspecifiedReceipt
 )
 
@@ -65,6 +66,7 @@ var DockerActions = workcodec.DockerActions
 var Timestamp = workcodec.Timestamp
 var SigningInput = workcodec.SigningInput
 var ReceiptDigest = workcodec.ReceiptDigest
+var ValidResultUnknown = workcodec.ValidResultUnknown
 var DecodeJournalReport = workcodec.DecodeJournalReport
 var DecodeHelloCheckpoint = workcodec.DecodeHelloCheckpoint
 var DecodeCommittedReceipt = workcodec.DecodeCommittedReceipt

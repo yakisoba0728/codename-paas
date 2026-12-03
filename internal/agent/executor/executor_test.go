@@ -72,7 +72,9 @@ func TestExecutionBoundary(t *testing.T) {
 		{name: "revocation", recheckErr: errDenied, mode: rejected},
 		{name: "lease expired before runtime", expired: true, mode: rejected},
 		{name: "durability", finishErr: errDenied, calls: 1, mode: func(r *workcodec.Receipt) bool { return r.ReceiptPhase == workcodec.Completed }},
-		{name: "unknown", runtimeErr: errDenied, calls: 1, mode: func(r *workcodec.Receipt) bool { return r.ReceiptPhase == workcodec.ResultUnknown }},
+		{name: "unknown", runtimeErr: errDenied, calls: 1, mode: func(r *workcodec.Receipt) bool {
+			return workcodec.ValidResultUnknown(r) && r.Code == workcodec.ResultUnknownCode
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, cp, w := fixtureEnvelope(t)

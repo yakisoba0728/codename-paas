@@ -68,6 +68,7 @@ func TestBuilderMapsAdmissionAndExecutionReceipts(t *testing.T) {
 		{"verification interrupted", nil, errors.Join(buildkit.ErrBuildInterrupted, buildkit.ErrIsolationHeld),
 			runtime.OutcomeObserved, errcode.RUN002},
 		{"buildkitd exited", nil, buildkit.ErrBuild, runtime.OutcomeObserved, errcode.RUN001},
+		{"unclassified failure", nil, errors.New("fixture build error"), runtime.OutcomeObserved, errcode.PLATFORM001},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			runner := builderWork{
