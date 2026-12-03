@@ -10,11 +10,12 @@ export PYTHONUTF8=1
 binaries=(codename-server codename-agent codename)
 quality=tools/quality
 install_tool=./scripts/ci/install-tool
+source ./scripts/ci/phase-time
 
 preflight() {
     local required
     python3 -I "$quality/executable-paths.py" . dist/ci
-    required=$(awk -F '|' '$1 == "toolchain" && $2 == "go" { print $3 }' tools/versions.lock)
+    required=$(scripts/ci/go-toolchain)
     if [[ $(go env GOVERSION) != "$required" ]]; then
         printf 'CI에는 %s가 필요합니다.\n' "$required" >&2
         return 2
@@ -45,13 +46,20 @@ go_sources() {
 
 lint() {
     local lint_tool staticcheck
-    lint_tool=$("$install_tool" golangci-lint)
-    staticcheck=$("$install_tool" staticcheck)
+    local -a lint_env=() lint_flags=()
+    if [[ -n ${CI_TIMINGS_FILE:-} ]]; then
+        lint_flags=(--verbose)
+    fi
+    if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == self-hosted ]]; then
+        lint_env=(env GOGC=40 GOMAXPROCS=2)
+    fi
+    lint_tool=$(phase_time lint.install-golangci "$install_tool" golangci-lint)
+    staticcheck=$(phase_time lint.install-staticcheck "$install_tool" staticcheck)
 
     # golangci-lint run은 v2의 gofmt 포맷터 차이도 검사한다.
     "$lint_tool" config verify --config .golangci.yml
-    "$lint_tool" run --config .golangci.yml ./...
-    "$staticcheck" ./...
+    phase_time lint.golangci "${lint_env[@]}" "$lint_tool" run "${lint_flags[@]}" --config .golangci.yml ./...
+    phase_time lint.staticcheck "${lint_env[@]}" "$staticcheck" ./...
     python3 -I "$quality/check-suppressions.py" .
 
 
@@ -80,26 +88,32 @@ regression() {
     python3 -I "$quality/test_test_changes.py"
     python3 -I "$quality/test_gate_checks.py"
     python3 -I scripts/ci/test_host_k3s_lock.py
+    python3 -I scripts/ci/test_parallel.py
+    python3 -IB -m unittest discover -s "$quality" -p test_licenses.py
     python3 -I "$quality/go-boundaries.py" "$arch" "$lint_tool"
 }
 
 test_migrations() (
-    local goose work adapter profile integration process coverdir backupdir backup_process backup_dirs
+    local goose work adapter api profile integration process coverdir backupdir backup_process backup_dirs
     goose=$("$install_tool" goose)
     work=$(mktemp -d /tmp/cn-db-test.XXXXXXXX)
     trap 'rm -rf -- "$work"' EXIT
     python3 -I "$quality/executable-paths.py" "$work"
     adapter="$work/postgres.test"
-    profile="$PWD/$evidence/postgres-coverage.out"
-    integration="$PWD/$evidence/postgres-integration-coverage.out"
-    process="$PWD/$evidence/postgres-api-coverage.out"
-    coverdir="$PWD/$evidence/postgres-api-covdata"
+    api="$work/codename-server"
+    evidence=$(realpath -- "$evidence")
+    profile="$evidence/postgres-coverage.out"
+    integration="$evidence/postgres-integration-coverage.out"
+    process="$evidence/postgres-api-coverage.out"
+    coverdir="$evidence/postgres-api-covdata"
     mkdir -p "$coverdir"
-    go test -race -covermode=atomic -c -o "$adapter" ./internal/adapters/postgres
-    chmod 0700 "$adapter"
+    phase_time test-migrations.build-adapter go test -race -covermode=atomic -c -o "$adapter" ./internal/adapters/postgres
+    phase_time test-migrations.build-api go build -cover -covermode=atomic \
+        -coverpkg=./cmd/codename-server,./internal/adapters/postgres -o "$api" ./cmd/codename-server
+    chmod 0700 "$adapter" "$api"
     install -m 0700 "$goose" "$work/goose"
-    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CODENAME_TEST_PRIVATE_REGISTRY=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" \
-        CN_TEST_PG_COVERPROFILE="$PWD/$evidence/postgres-adapter-coverage.out" CN_TEST_API_COVERDIR="$coverdir" \
+    TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CODENAME_TEST_PRIVATE_REGISTRY=1 CN_TEST_GOOSE="$work/goose" CN_TEST_PG_ADAPTER_BINARY="$adapter" CN_TEST_API_BINARY="$api" \
+        CN_TEST_PG_COVERPROFILE="$evidence/postgres-adapter-coverage.out" CN_TEST_API_COVERDIR="$coverdir" \
         go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
             -coverprofile="$integration" -v -skip '^TestGitHubWebhookPeer$' ./test/integration/postgres
     go tool covdata textfmt -i="$coverdir" -o="$process"
@@ -107,23 +121,23 @@ test_migrations() (
 
     # Retain coverage from the privileged restore CLI and from the PostgreSQL storage used by
     # the MinIO and route labs. The gate checks the same complete adapter package.
-    backupdir="$PWD/$evidence/postgres-restore-covdata"
-    backup_process="$PWD/$evidence/postgres-restore-coverage.out"
+    backupdir="$evidence/postgres-restore-covdata"
+    backup_process="$evidence/postgres-restore-coverage.out"
     mkdir -p "$backupdir"
     go test -race -c -o "$work/checkpoint.test" ./internal/cp/local/recovery
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 CODENAME_TEST_S3=1 \
         CN_TEST_CHECKPOINT_CREDENTIAL_BINARY="$work/checkpoint.test" CN_TEST_BACKUP_COVERDIR="$backupdir" \
         go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
-            -coverprofile="$PWD/$evidence/postgres-backup-coverage.out" -v ./test/integration/backup
+            -coverprofile="$evidence/postgres-backup-coverage.out" -v ./test/integration/backup
     backup_dirs=$(printf '%s,' "$backupdir"/restore-*)
     go tool covdata textfmt -i="${backup_dirs%,}" -o="$backup_process"
     test -s "$backup_process"
     CODENAME_TEST_POSTGRES=1 CODENAME_TEST_DIND=1 deploy/lab/access/run.sh \
         -covermode=atomic -coverpkg=./internal/adapters/postgres \
-        -coverprofile="$PWD/$evidence/postgres-routing-coverage.out"
+        -coverprofile="$evidence/postgres-routing-coverage.out"
     TESTCONTAINERS_RYUK_DISABLED=true CODENAME_TEST_POSTGRES=1 \
         go test -tags integration -race -count=1 -covermode=atomic -coverpkg=./internal/adapters/postgres \
-            -coverprofile="$PWD/$evidence/postgres-queue-coverage.out" -v ./test/integration/queue
+            -coverprofile="$evidence/postgres-queue-coverage.out" -v ./test/integration/queue
     awk 'FNR > 1 { statements[$1] = $2; hits[$1] += $3 }
          END { print "mode: atomic"; for (block in statements) print block, statements[block], hits[block] }' \
         "$evidence/postgres-adapter-coverage.out" "$integration" "$process" "$backup_process" \
@@ -162,12 +176,27 @@ coverage() {
     python3 -I "$quality/check-coverage.py" "$profile"
 }
 
-vuln() {
-    local scanner
+vuln() (
+    local scanner source scratch
     scanner=$("$install_tool" govulncheck)
+    source=${GOVULNDB:-https://vuln.go.dev}
     date -u '+권고 DB 조회 시작 %Y-%m-%dT%H:%M:%SZ'
-    "$scanner" -format text -show=version,verbose ./... | tee "$evidence/govulncheck.txt"
-}
+    if [[ ${source%/} == https://vuln.go.dev ]]; then
+        scratch=$(mktemp -d /tmp/cn-vulndb.XXXXXXXX)
+        trap 'rm -rf -- "$scratch"' EXIT
+        phase_time vuln.db-fetch curl --fail --silent --show-error --location \
+            --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 35 \
+            --retry 2 --retry-max-time 90 -o "$scratch/vulndb.zip" https://vuln.go.dev/vulndb.zip
+        sha256sum -- "$scratch/vulndb.zip"
+        python3 -I -m zipfile -e "$scratch/vulndb.zip" "$scratch/db"
+        test -s "$scratch/db/index/db.json"
+        test -s "$scratch/db/index/modules.json"
+        test -s "$scratch/db/index/vulns.json"
+        source="file://$scratch/db"
+    fi
+    timeout --kill-after=10s 8m "$scanner" -db "$source" -format text -show=version,verbose ./... |
+        tee "$evidence/govulncheck.txt"
+)
 
 sec() {
     local scanner
@@ -181,13 +210,14 @@ sbom() {
     local scanner binary
     local -a reports=()
     scanner=$("$install_tool" syft)
+    phase_time sbom.modules go mod download
     export SYFT_CHECK_FOR_APP_UPDATE=false
     export SYFT_GOLANG_SEARCH_LOCAL_MOD_CACHE_LICENSES=true
     export SYFT_GOLANG_LOCAL_MOD_CACHE_DIR
     SYFT_GOLANG_LOCAL_MOD_CACHE_DIR=$(go env GOMODCACHE)
     for binary in "${binaries[@]}"; do
         reports+=("$evidence/$binary.sbom.json")
-        "$scanner" scan "file:bin/$binary" --quiet -o "syft-json=${reports[-1]}"
+        "$scanner" scan "file:${CI_BIN_DIR:-bin}/$binary" --quiet -o "syft-json=${reports[-1]}"
     done
     python3 -I "$quality/licenses.py" "${reports[@]}"
 }
@@ -207,11 +237,19 @@ test_e2e() {
 }
 
 k3s_profile() {
-    CN_CI_K3S_PROFILE=${1:-} python3 -I scripts/ci/round-suites.py "$evidence" 3 test/integration/kubernetes
+    local profile=${1:-}
+    if [[ $profile != host ]]; then
+        phase_time k3s.prepare-go scripts/ci/prepare-runner k3s-go "${profile:-gateway}"
+    fi
+    CN_CI_K3S_PROFILE=$profile python3 -I scripts/ci/round-suites.py "$evidence" 3 test/integration/kubernetes
 }
 
 run() {
     printf '\n[%s]\n' "$1"
+    phase_time "$1" dispatch "$@"
+}
+
+dispatch() {
     case "$1" in
         ci-preflight) preflight ;;
         vet) go vet ./... ;;
@@ -246,14 +284,17 @@ run() {
         gen|generate) api/generate.sh ;;
         check-generated) api/generate.sh --check ;;
         check-contracts) test/contract/check.sh ;;
+        check-contracts-only) test/contract/check.sh --contracts-only ;;
         sync-postgres)
-            db/migrations/sync-blueprint sync "${BLUEPRINT_DIR:-$PWD/../final/blueprint}"
+            db/migrations/sync-blueprint sync
             run gen-sql
             ;;
-        check-postgres-source) db/migrations/sync-blueprint check "${BLUEPRINT_DIR:-$PWD/../final/blueprint}" ;;
+        check-postgres-source) db/migrations/sync-blueprint check ;;
         gen-sql) test/integration/postgres/sqlc generate ;;
         check-sql-generated) test/integration/postgres/sqlc check ;;
         test-migrations) test_migrations ;;
+        test-postgres-smoke) python3 -I scripts/ci/live-labs.py "$evidence" postgres ;;
+        test-dind-smoke) python3 -I scripts/ci/live-labs.py "$evidence" dind ;;
         test-docker-smoke) python3 -I scripts/ci/live-labs.py "$evidence" postgres dind ;;
         test-k3s-smoke)
             [[ ${CI_PROFILE:-pr} == protected ]] || { printf '호스트 k3s는 CI_PROFILE=protected에서 실행하세요.\n' >&2; return 2; }
@@ -301,12 +342,22 @@ round_integration() {
     return "$result"
 }
 
+if [[ -n ${CI_JOB_EVIDENCE_DIR:-} ]]; then
+    evidence=$(realpath -e -- "$CI_JOB_EVIDENCE_DIR")
+    export CI_TIMINGS_FILE="$evidence/phase-timings.jsonl"
+    for gate in "$@"; do
+        run "$gate"
+    done 2>&1 | tee "$evidence/run.log"
+    exit
+fi
+
 target=${1:?게이트 이름을 지정하세요.}
 case "$target" in
     ci-pr|ci-round|cover|test-race|test-migrations|test-docker|test-k3s|test-k3s-gateway|test-k3s-ingress|test-k3s-host|test-e2e|vuln|scan-security)
         evidence_root=${CI_EVIDENCE_ROOT:-dist/ci}
         mkdir -p "$evidence_root"
         evidence=$(mktemp -d "$evidence_root/run.XXXXXXXX")
+        export CI_TIMINGS_FILE=${CI_TIMINGS_FILE:-"$(realpath -- "$evidence")/phase-timings.jsonl"}
         printf '게이트 증거 %s\n' "$evidence"
         run "$target" 2>&1 | tee "$evidence/run.log"
         ;;
