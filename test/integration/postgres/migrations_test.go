@@ -38,6 +38,9 @@ func TestPostgresMigrations(t *testing.T) {
 	runBoundaries(t, ctx, admin, dsns)
 	checkRegistry(t, ctx, admin)
 	checkAdapter(t, ctx, dsns)
+	// Lifecycle assertions expect the blueprint's fixture counts after adapter writes.
+	execute(t, ctx, admin, "TRUNCATE codename.installations CASCADE; DROP SCHEMA qa4 CASCADE")
+	runBoundaries(t, ctx, admin, dsns)
 	runLifecycle(t, ctx, admin, dsns)
 }
 

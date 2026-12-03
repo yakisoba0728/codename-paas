@@ -114,6 +114,8 @@ VALUES ($1,$2,1,$3,$4,sha256('origin'),'managed',$4,$5)`, []any{org, operation, 
 		{"INSERT INTO codename.services (org_id,project_id,environment_id,application_id,id,name,availability,spec) VALUES ($1,$2,$3,$4,$5,'deploy-web','replicated','{}')", []any{org, project, env, application, service}},
 		{"INSERT INTO codename.servers (org_id,id,name,roles,network_provider) VALUES ($1,$2,'rest-deploy','{workload}','byo')", []any{org, host}},
 		{"INSERT INTO codename.targets (org_id,id,runtime,server_id) VALUES ($1,$2,'docker',$3)", []any{org, target, host}},
+		{`INSERT INTO codename.agents (org_id,id,target_id,approved_roles,public_key_fingerprint,delivery_public_key,enrollment_generation,trust_generation,approved_at)
+VALUES ($1,$2,$3,'{workload}',sha256('agent-fingerprint'),sha256('agent-public-key'),1,1,now())`, []any{org, newFixtureID(t).String(), target}},
 		{"INSERT INTO codename.placement_groups (org_id,id,name,runtime) VALUES ($1,$2,'rest-deploy','docker')", []any{org, group}},
 		{"INSERT INTO codename.placement_group_grants (org_id,project_id,environment_id,group_id) VALUES ($1,$2,$3,$4)", []any{org, project, env, group}},
 		{"INSERT INTO codename.placement_group_targets (org_id,group_id,target_id,runtime) VALUES ($1,$2,$3,'docker')", []any{org, group, target}},
