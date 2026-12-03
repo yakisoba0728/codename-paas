@@ -118,7 +118,7 @@ func optionalID(value work.ID) *work.ID {
 	return &value
 }
 
-func matchesFilter(f Filter, item Item) bool {
+func (f Filter) matches(item Item) bool {
 	t, row := f.Target, item.target
 	return row.Scope == t.Scope &&
 		(t.Application == (work.ID{}) || row.Application == t.Application) &&
@@ -126,10 +126,10 @@ func matchesFilter(f Filter, item Item) bool {
 		(t.Release == (work.ID{}) || row.Release == t.Release) &&
 		(t.Service == "" || row.Service == t.Service) &&
 		!item.at.Before(f.From) && (f.Until.IsZero() || item.at.Before(f.Until)) &&
-		allowsRecord(f, item.body.Kind)
+		f.allows(item.body.Kind)
 }
 
-func allowsRecord(f Filter, kind string) bool {
+func (f Filter) allows(kind string) bool {
 	switch kind {
 	case "log":
 		return f.IncludeLogs

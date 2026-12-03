@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
-	"github.com/codename-dev/codename/internal/platform/validate"
 )
 
 const (
@@ -19,12 +18,13 @@ const (
 )
 
 var (
-	ErrInput    = errors.New("invalid approved GitHub source or credential")
-	ErrResponse = errors.New("invalid GitHub API response")
-	ErrCommit   = errors.New("commit is outside the approved branch")
-	repoSegment = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}$`)
-	commitSHA   = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	tokenText   = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	ErrInput      = errors.New("invalid approved GitHub source or credential")
+	ErrResponse   = errors.New("invalid GitHub API response")
+	ErrCommit     = errors.New("commit is outside the approved branch")
+	repoSegment   = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}$`)
+	branchSegment = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	commitSHA     = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	tokenText     = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 )
 
 type scopedCall func(context.Context, string, string, string, map[string][]string, []byte) (int, map[string][]string, []byte, error)
@@ -67,7 +67,7 @@ type PollResult struct {
 }
 
 func (source Source) valid() bool {
-	return source.InstallationID > 0 && source.RepositoryID > 0 && validate.GitBranch(source.Branch)
+	return source.InstallationID > 0 && source.RepositoryID > 0 && ValidBranch(source.Branch)
 }
 
 func (repo Repository) endpoint() string {
@@ -76,6 +76,19 @@ func (repo Repository) endpoint() string {
 
 func validRepoSegment(segment string) bool {
 	return repoSegment.MatchString(segment) && segment != "." && segment != ".."
+}
+
+// ValidBranch reports whether branch is an approved Git branch name.
+func ValidBranch(branch string) bool {
+	if len(branch) > 255 || branch == "@" || strings.Contains(branch, "..") || strings.HasSuffix(branch, ".") {
+		return false
+	}
+	for _, segment := range strings.Split(branch, "/") {
+		if !branchSegment.MatchString(segment) || strings.HasPrefix(segment, ".") || strings.HasSuffix(segment, ".lock") {
+			return false
+		}
+	}
+	return true
 }
 
 func validCommit(value string) bool {
@@ -109,7 +122,7 @@ func (c *Client) repository(ctx context.Context, repositoryID int64, token secre
 	}
 	repo := accessible.Repositories[0]
 	owner, name, _ := strings.Cut(repo.FullName, "/")
-	if repo.ID != repositoryID || !validRepoSegment(owner) || !validRepoSegment(name) || !validate.GitBranch(repo.DefaultBranch) {
+	if repo.ID != repositoryID || !validRepoSegment(owner) || !validRepoSegment(name) || !ValidBranch(repo.DefaultBranch) {
 		return Repository{}, ErrResponse
 	}
 	return repo, nil

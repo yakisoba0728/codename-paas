@@ -83,7 +83,7 @@ func (s *strictServer) openStream(ctx context.Context, target observability.Targ
 	}
 	access := streamPolicy{server: s, header: r.Header}
 	key := sha256.Sum256(append([]byte("codename/observation-stream/v1/"), s.deps.HierarchyCursorKey[:]...))
-	service, err := observability.NewService(observability.Source(s.deps.StreamSource), observability.Authorizer(access), clock.Real{}, key, nil)
+	service, err := observability.NewService(s.deps.StreamSource, access, clock.Real{}, key, nil)
 	if err != nil {
 		return nil, err
 	}
