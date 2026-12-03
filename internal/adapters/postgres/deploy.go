@@ -36,12 +36,11 @@ type storedDeployment struct {
 }
 
 func deployTx(tx ports.TenantTx, ref model.ScopeRef) (*tenantTx, error) {
-	value, ok := tx.(*tenantTx)
-	if !ok || value.store == nil || value.store.role != API || ref != value.session.scope.Ref() ||
-		value.session.scope.Kind() != work.ScopeEnvironment {
+	db, err := apiTenantTx(tx, ref)
+	if err != nil || db.session.scope.Kind() != work.ScopeEnvironment {
 		return nil, ErrTenantScope
 	}
-	return value, nil
+	return db, nil
 }
 
 func (DeploymentStore) ResolveDeployment(ctx context.Context, tx ports.TenantTx, resource ports.ScopedResource, input deploy.Request) (deploy.Snapshot, error) {

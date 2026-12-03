@@ -155,6 +155,9 @@ func (r *planRows) planPresentation(ctx context.Context, plan model.ChangePlan) 
 		}
 		diff, err := json.Marshal([]deploy.RestartReview{r.restartReview})
 		return diff, "Application", impact, err
+	case r.configurationReview != nil:
+		data, kind, err := r.configurationReview.presentation(plan)
+		return data, kind, "instant", err
 	case r.backupConfigBase != nil && r.backupConfigDiff != nil:
 		if err := checkBackupWritable(ctx, r.queries, plan.Scope.InstallationID); err != nil {
 			return nil, "", "", err

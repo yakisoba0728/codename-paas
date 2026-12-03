@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/domain/policy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
@@ -138,7 +139,7 @@ func (tx *tenantTx) SetPhase(ctx context.Context, id ports.OperationID, fence po
 
 func acceptedPlanPhase(op model.Operation) bool {
 	rule, _ := policy.Lookup(op.Action)
-	if rule.CompletesOnApply || ports.IsSupplyPlan(op.Action) {
+	if rule.CompletesOnApply || ports.IsSupplyPlan(op.Action) || plans.LocalConfiguration(op.Action) {
 		return op.Status.Phase == model.OperationSucceeded
 	}
 	return op.Status.Phase == model.OperationQueued ||

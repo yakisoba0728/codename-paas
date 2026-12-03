@@ -144,6 +144,9 @@ func (f *apiFixture) verifyPlanStorage(t *testing.T, admin *pgx.Conn, dsns map[s
 	t.Run("BackupConfiguration", func(t *testing.T) {
 		f.checkBackupConfiguration(t, admin, ctx, auth, human.Ref(), session, clock, sessionToken, apiToken.Token)
 	})
+	t.Run("EdgeApproval", func(t *testing.T) {
+		f.checkNotificationApproval(t, ctx, backend, auth, human, session, sessionToken, clock)
+	})
 }
 
 func (f *apiFixture) checkStoreScope(t *testing.T, store *postgres.Store, backend *postgres.IdentityStore,

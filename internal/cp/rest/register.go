@@ -12,6 +12,8 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/codename-dev/codename/internal/cp/rest/middleware"
+	"github.com/codename-dev/codename/internal/domain/plans"
+	"github.com/codename-dev/codename/internal/domain/policy"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -90,6 +92,12 @@ func (d Dependencies) exposes(op operation) bool {
 		return d.BackupResources != nil
 	case isBackupConfiguration(op.id):
 		return d.PlanOperations != nil && d.BackupResources != nil
+	case edgeOperation(op.id):
+		return d.Edge != nil && d.Edge.Inventory != nil
+	case specOperation(op.id):
+		return d.Edge != nil && d.Edge.Specs != nil
+	case plans.EdgeConfiguration(model.Action(op.id)):
+		return d.Edge != nil && d.Edge.ConfigurationTarget != nil && d.PlanOperations != nil
 	case isSupplyOperation(op.id):
 		return !missingSupply(op.id, d)
 	case fleetPolicy(op.id, op.policy):
@@ -171,7 +179,7 @@ func checkExposure(entry exposure, strict reflect.Type, contract *openapi3.Opera
 		if contract.Servers == nil && (policy == "human" || policy == "human-fresh-mfa" ||
 			policy == "credentials" || policy == "login-proof" ||
 			policy == "human-mfa" || backupExposurePolicy(entry.id, policy) || isReleasePolicy(policy) || isPlanPolicy(policy) || fleetPolicy(entry.id, policy) ||
-			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy) || isHierarchyOperation(entry.id, policy) || supplyPolicy(entry.id, policy)) {
+			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy) || isHierarchyOperation(entry.id, policy) || supplyPolicy(entry.id, policy) || edgeExposurePolicy(entry.id, policy)) {
 			return nil
 		}
 	case webhook:
@@ -186,6 +194,14 @@ func checkExposure(entry exposure, strict reflect.Type, contract *openapi3.Opera
 func backupExposurePolicy(action, permission string) bool {
 	return (isBackupConfiguration(action) && permission == "backups:write") ||
 		(isBackupRead(action) && (permission == "backups:read" || permission == "applications:read"))
+}
+
+func edgeExposurePolicy(action, permission string) bool {
+	if !edgeOperation(action) && !specOperation(action) && !plans.EdgeConfiguration(model.Action(action)) {
+		return false
+	}
+	rule, ok := policy.Lookup(model.Action(action))
+	return ok && rule.Permission == permission
 }
 
 func verificationPolicy(operation, policy string) bool {

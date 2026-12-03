@@ -50,6 +50,7 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	registry := &releasePlanRegistry{deployment: deployments, fleet: fleet, HierarchyActions: hierarchy}
 	backing := postgres.NewPlanStore(releases.Identity, supplyEvaluator(registry.evaluate))
 	registry.backup.Plans = backing
+	registry.edge.Plans = backing
 	held := releases.Held
 	if held == nil {
 		held = postgres.DeploymentHolds{}
@@ -79,6 +80,7 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 		Reader: postgres.BackupStore{Plans: backing}, Installation: releases.Installation, CursorKey: releases.CursorKey,
 	}
 	deps.Supply = supplyDependencies(backing, releases)
+	deps.Edge = &rest.EdgeServices{Inventory: backing, Specs: backing, ConfigurationTarget: backing.ConfigurationTarget, Installation: releases.Installation, CursorKey: releases.CursorKey, Clock: now}
 	if config.WebhookAddress != "" {
 		deps.ReceiveWebhook = func(ctx context.Context, delivery ports.GitHubDelivery) (bool, error) {
 			return releases.Store.ReceiveGitHub(ctx, releases.Installation, delivery)
@@ -133,12 +135,15 @@ type releasePlanRegistry struct {
 	deployment postgres.DeploymentStore
 	fleet      postgres.FleetPlans
 	backup     postgres.BackupConfiguration
+	edge       postgres.EdgeConfiguration
 	postgres.HierarchyActions
 }
 
 func (r *releasePlanRegistry) evaluate(ctx context.Context, tx ports.TenantTx, action model.Action,
 	resource ports.ScopedResource, input json.RawMessage) (postgres.PlanEvaluation, error) {
 	switch {
+	case plans.EdgeConfiguration(action):
+		return r.edge.Evaluate(ctx, tx, action, resource, input)
 	case postgres.IsBackupConfiguration(action):
 		return r.backup.Evaluate(ctx, tx, action, resource, input)
 	case model.FleetPlan(action):
@@ -151,7 +156,7 @@ func (r *releasePlanRegistry) evaluate(ctx context.Context, tx ports.TenantTx, a
 }
 
 func (r *releasePlanRegistry) CompletesInTransaction(action model.Action) bool {
-	return model.FleetPlan(action) || ports.IsSupplyPlan(action) || r.HierarchyActions.CompletesInTransaction(action)
+	return plans.LocalConfiguration(action) || model.FleetPlan(action) || ports.IsSupplyPlan(action) || r.HierarchyActions.CompletesInTransaction(action)
 }
 
 func (r *releasePlanRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
@@ -166,6 +171,9 @@ func (r *releasePlanRegistry) Lookup(action model.Action) (ports.PlanHandler, bo
 	}
 	if action == postgres.RollbackAction {
 		return r.deployment.ApplyRollback, true
+	}
+	if handler, ok := r.edge.Lookup(action); ok {
+		return handler, true
 	}
 	return r.HierarchyActions.Lookup(action)
 }

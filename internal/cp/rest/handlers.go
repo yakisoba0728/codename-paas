@@ -54,6 +54,7 @@ type Dependencies struct {
 	BackupResources           *BackupResources
 	BackupDestinationVerifier ports.BackupDestinationVerifier
 	Supply                    *SupplyDependencies
+	Edge                      *EdgeServices
 }
 
 func (d Dependencies) validate() error {

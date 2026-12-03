@@ -9,109 +9,125 @@ import (
 )
 
 var exposedOperations = map[string]exposure{
-	"GetAccess":                {management, "getAccess"},
-	"StartLogin":               {management, "startLogin"},
-	"FinishLogin":              {management, "finishLogin"},
-	"Reauthenticate":           {management, "reauthenticate"},
-	"Logout":                   {management, "logout"},
-	"GetSession":               {management, "getSession"},
-	"GetOperation":             {management, "getOperation"},
-	"StartStepUp":              {management, "startStepUp"},
-	"FinishStepUp":             {management, "finishStepUp"},
-	"CreateToken":              {management, "createToken"},
-	"RevokeToken":              {management, "revokeToken"},
-	"VerifyRoute":              {management, "verifyRoute"},
-	"VerifyProviderAccount":    {management, "verifyProviderAccount"},
-	"ListRelease":              {management, "listRelease"},
-	"GetRelease":               {management, "getRelease"},
-	"ListRevision":             {management, "listRevision"},
-	"GetRevision":              {management, "getRevision"},
-	"PlanAppRestart":           {management, "planAppRestart"},
-	"PlanAppDeploy":            {management, "planAppDeploy"},
-	"PlanReleaseRollback":      {management, "planReleaseRollback"},
-	"PlanResolveHeldOperation": {management, "planResolveHeldOperation"},
-	"GetChangePlan":            {management, "getChangePlan"},
-	"ApplyChangePlan":          {management, "applyChangePlan"},
-	"ListApproval":             {management, "listApproval"},
-	"GetApproval":              {management, "getApproval"},
-	"ApproveApproval":          {management, "approveApproval"},
-	"ApproveApprovalBatch":     {management, "approveApprovalBatch"},
-	"DenyApproval":             {management, "denyApproval"},
-	"GetOrg":                   {management, "getOrg"},
-	"ListOrg":                  {management, "listOrg"},
-	"GetProject":               {management, "getProject"},
-	"ListProject":              {management, "listProject"},
-	"GetEnv":                   {management, "getEnv"},
-	"ListEnv":                  {management, "listEnv"},
-	"GetApp":                   {management, "getApp"},
-	"ListApp":                  {management, "listApp"},
-	"ListOperations":           {management, "listOperations"},
-	"ListEvents":               {management, "listEvents"},
-	"ListAudit":                {management, "listAudit"},
-	"ListTokens":               {management, "listTokens"},
-	"GetAppLogs":               {management, "getAppLogs"},
-	"StreamOperation":          {management, "streamOperation"},
-	"PlanProjectCreate":        {management, "planProjectCreate"},
-	"PlanEnvironmentCreate":    {management, "planEnvironmentCreate"},
-	"PlanEnvironmentAIPolicy":  {management, "planEnvironmentAIPolicy"},
-	"PlanAppDelete":            {management, "planAppDelete"},
-	"PlanAppScale":             {management, "planAppScale"},
-	"PlanOperationCancel":      {management, "planOperationCancel"},
-	"EnableAI":                 {management, "enableAI"},
-	"DisableAI":                {management, "disableAI"},
-	"GetServer":                {management, "getServer"},
-	"ListServer":               {management, "listServer"},
-	"GetCluster":               {management, "getCluster"},
-	"ListCluster":              {management, "listCluster"},
-	"GetTarget":                {management, "getTarget"},
-	"ListTarget":               {management, "listTarget"},
-	"GetAgent":                 {management, "getAgent"},
-	"ListAgent":                {management, "listAgent"},
-	"GetAssignment":            {management, "getAssignment"},
-	"ListAssignment":           {management, "listAssignment"},
-	"GetEnrollment":            {management, "getEnrollment"},
-	"ListEnrollment":           {management, "listEnrollment"},
-	"GetPlacementGroup":        {management, "getPlacementGroup"},
-	"ListPlacementGroup":       {management, "listPlacementGroup"},
-	"ApproveEnrollment":        {management, "approveEnrollment"},
-	"PlanServerAdd":            {management, "planServerAdd"},
-	"PlanServerEdit":           {management, "planServerEdit"},
-	"PlanServerRemove":         {management, "planServerRemove"},
-	"PlanClusterConnect":       {management, "planClusterConnect"},
-	"PlanPlacementGroupSet":    {management, "planPlacementGroupSet"},
-	"ExplainPlacement":         {management, "explainPlacement"},
-	"GetBackup":                {management, "getBackup"},
-	"ListBackup":               {management, "listBackup"},
-	"GetBackupDestination":     {management, "getBackupDestination"},
-	"ListBackupDestination":    {management, "listBackupDestination"},
-	"GetBackupPolicy":          {management, "getBackupPolicy"},
-	"ListBackupPolicy":         {management, "listBackupPolicy"},
-	"GetVolumeClaim":           {management, "getVolumeClaim"},
-	"ListVolumeClaim":          {management, "listVolumeClaim"},
-	"PlanBackupDestination":    {management, "planBackupDestination"},
-	"PlanBackupPolicySet":      {management, "planBackupPolicySet"},
-	"VerifyBackupDestination":  {management, "verifyBackupDestination"},
-	"GetBuildPool":             {management, "getBuildPool"},
-	"ListBuildPool":            {management, "listBuildPool"},
-	"GetArtifact":              {management, "getArtifact"},
-	"ListArtifact":             {management, "listArtifact"},
-	"GetRegistry":              {management, "getRegistry"},
-	"ListRegistry":             {management, "listRegistry"},
-	"GetSource":                {management, "getSource"},
-	"ListSource":               {management, "listSource"},
-	"GetSecret":                {management, "getSecret"},
-	"ListSecrets":              {management, "listSecrets"},
-	"PlanBuildPoolSet":         {management, "planBuildPoolSet"},
-	"PlanArtifactSubmit":       {management, "planArtifactSubmit"},
-	"PlanRegistrySet":          {management, "planRegistrySet"},
-	"PlanSourceConnect":        {management, "planSourceConnect"},
-	"PlanSecretSet":            {management, "planSecretSet"},
-	"PlanSecretBind":           {management, "planSecretBind"},
-	"PlanSecretRevoke":         {management, "planSecretRevoke"},
-	"GetOnboardingStatus":      {unix, "getOnboardingStatus"},
-	"BootstrapBegin":           {unix, "bootstrapBegin"},
-	"BootstrapComplete":        {unix, "bootstrapComplete"},
-	"ReceiveGitHubWebhook":     {webhook, "receiveGitHubWebhook"},
+	"GetAccess":                  {management, "getAccess"},
+	"StartLogin":                 {management, "startLogin"},
+	"FinishLogin":                {management, "finishLogin"},
+	"Reauthenticate":             {management, "reauthenticate"},
+	"Logout":                     {management, "logout"},
+	"GetSession":                 {management, "getSession"},
+	"GetOperation":               {management, "getOperation"},
+	"StartStepUp":                {management, "startStepUp"},
+	"FinishStepUp":               {management, "finishStepUp"},
+	"CreateToken":                {management, "createToken"},
+	"RevokeToken":                {management, "revokeToken"},
+	"VerifyRoute":                {management, "verifyRoute"},
+	"VerifyProviderAccount":      {management, "verifyProviderAccount"},
+	"ListRelease":                {management, "listRelease"},
+	"GetRelease":                 {management, "getRelease"},
+	"ListRevision":               {management, "listRevision"},
+	"GetRevision":                {management, "getRevision"},
+	"PlanAppRestart":             {management, "planAppRestart"},
+	"PlanAppDeploy":              {management, "planAppDeploy"},
+	"PlanReleaseRollback":        {management, "planReleaseRollback"},
+	"PlanResolveHeldOperation":   {management, "planResolveHeldOperation"},
+	"GetChangePlan":              {management, "getChangePlan"},
+	"ApplyChangePlan":            {management, "applyChangePlan"},
+	"ListApproval":               {management, "listApproval"},
+	"GetApproval":                {management, "getApproval"},
+	"ApproveApproval":            {management, "approveApproval"},
+	"ApproveApprovalBatch":       {management, "approveApprovalBatch"},
+	"DenyApproval":               {management, "denyApproval"},
+	"GetOrg":                     {management, "getOrg"},
+	"ListOrg":                    {management, "listOrg"},
+	"GetProject":                 {management, "getProject"},
+	"ListProject":                {management, "listProject"},
+	"GetEnv":                     {management, "getEnv"},
+	"ListEnv":                    {management, "listEnv"},
+	"GetApp":                     {management, "getApp"},
+	"ListApp":                    {management, "listApp"},
+	"ListOperations":             {management, "listOperations"},
+	"ListEvents":                 {management, "listEvents"},
+	"ListAudit":                  {management, "listAudit"},
+	"ListTokens":                 {management, "listTokens"},
+	"GetAppLogs":                 {management, "getAppLogs"},
+	"StreamOperation":            {management, "streamOperation"},
+	"PlanProjectCreate":          {management, "planProjectCreate"},
+	"PlanEnvironmentCreate":      {management, "planEnvironmentCreate"},
+	"PlanEnvironmentAIPolicy":    {management, "planEnvironmentAIPolicy"},
+	"PlanAppDelete":              {management, "planAppDelete"},
+	"PlanAppScale":               {management, "planAppScale"},
+	"PlanOperationCancel":        {management, "planOperationCancel"},
+	"EnableAI":                   {management, "enableAI"},
+	"DisableAI":                  {management, "disableAI"},
+	"GetServer":                  {management, "getServer"},
+	"ListServer":                 {management, "listServer"},
+	"GetCluster":                 {management, "getCluster"},
+	"ListCluster":                {management, "listCluster"},
+	"GetTarget":                  {management, "getTarget"},
+	"ListTarget":                 {management, "listTarget"},
+	"GetAgent":                   {management, "getAgent"},
+	"ListAgent":                  {management, "listAgent"},
+	"GetAssignment":              {management, "getAssignment"},
+	"ListAssignment":             {management, "listAssignment"},
+	"GetEnrollment":              {management, "getEnrollment"},
+	"ListEnrollment":             {management, "listEnrollment"},
+	"GetPlacementGroup":          {management, "getPlacementGroup"},
+	"ListPlacementGroup":         {management, "listPlacementGroup"},
+	"ApproveEnrollment":          {management, "approveEnrollment"},
+	"PlanServerAdd":              {management, "planServerAdd"},
+	"PlanServerEdit":             {management, "planServerEdit"},
+	"PlanServerRemove":           {management, "planServerRemove"},
+	"PlanClusterConnect":         {management, "planClusterConnect"},
+	"PlanPlacementGroupSet":      {management, "planPlacementGroupSet"},
+	"ExplainPlacement":           {management, "explainPlacement"},
+	"GetBackup":                  {management, "getBackup"},
+	"ListBackup":                 {management, "listBackup"},
+	"GetBackupDestination":       {management, "getBackupDestination"},
+	"ListBackupDestination":      {management, "listBackupDestination"},
+	"GetBackupPolicy":            {management, "getBackupPolicy"},
+	"ListBackupPolicy":           {management, "listBackupPolicy"},
+	"GetVolumeClaim":             {management, "getVolumeClaim"},
+	"ListVolumeClaim":            {management, "listVolumeClaim"},
+	"PlanBackupDestination":      {management, "planBackupDestination"},
+	"PlanBackupPolicySet":        {management, "planBackupPolicySet"},
+	"VerifyBackupDestination":    {management, "verifyBackupDestination"},
+	"GetBuildPool":               {management, "getBuildPool"},
+	"ListBuildPool":              {management, "listBuildPool"},
+	"GetArtifact":                {management, "getArtifact"},
+	"ListArtifact":               {management, "listArtifact"},
+	"GetRegistry":                {management, "getRegistry"},
+	"ListRegistry":               {management, "listRegistry"},
+	"GetSource":                  {management, "getSource"},
+	"ListSource":                 {management, "listSource"},
+	"GetSecret":                  {management, "getSecret"},
+	"ListSecrets":                {management, "listSecrets"},
+	"PlanBuildPoolSet":           {management, "planBuildPoolSet"},
+	"PlanArtifactSubmit":         {management, "planArtifactSubmit"},
+	"PlanRegistrySet":            {management, "planRegistrySet"},
+	"PlanSourceConnect":          {management, "planSourceConnect"},
+	"PlanSecretSet":              {management, "planSecretSet"},
+	"PlanSecretBind":             {management, "planSecretBind"},
+	"PlanSecretRevoke":           {management, "planSecretRevoke"},
+	"GetRoute":                   {management, "getRoute"},
+	"ListRoute":                  {management, "listRoute"},
+	"GetTunnel":                  {management, "getTunnel"},
+	"ListTunnel":                 {management, "listTunnel"},
+	"GetProviderAccount":         {management, "getProviderAccount"},
+	"ListProviderAccount":        {management, "listProviderAccount"},
+	"GetNotification":            {management, "getNotification"},
+	"ListNotification":           {management, "listNotification"},
+	"ValidateSpec":               {management, "validateSpec"},
+	"DiffSpec":                   {management, "diffSpec"},
+	"ExportSpec":                 {management, "exportSpec"},
+	"PlanNotificationSet":        {management, "planNotificationSet"},
+	"PlanProviderAccountConnect": {management, "planProviderAccountConnect"},
+	"PlanSpecApply":              {management, "planSpecApply"},
+	"PlanImportBundle":           {management, "planImportBundle"},
+	"PlanNotificationTest":       {management, "planNotificationTest"},
+	"GetOnboardingStatus":        {unix, "getOnboardingStatus"},
+	"BootstrapBegin":             {unix, "bootstrapBegin"},
+	"BootstrapComplete":          {unix, "bootstrapComplete"},
+	"ReceiveGitHubWebhook":       {webhook, "receiveGitHubWebhook"},
 }
 
 func (s *strictServer) GetAccess(ctx context.Context, request server.GetAccessRequestObject) (server.GetAccessResponseObject, error) {
@@ -410,6 +426,54 @@ func (s *strictServer) PlanSecretBind(ctx context.Context, request server.PlanSe
 }
 func (s *strictServer) PlanSecretRevoke(ctx context.Context, request server.PlanSecretRevokeRequestObject) (server.PlanSecretRevokeResponseObject, error) {
 	return s.planSecretRevoke(ctx, request)
+}
+func (s *strictServer) GetRoute(ctx context.Context, request server.GetRouteRequestObject) (server.GetRouteResponseObject, error) {
+	return s.getRoute(ctx, request)
+}
+func (s *strictServer) ListRoute(ctx context.Context, request server.ListRouteRequestObject) (server.ListRouteResponseObject, error) {
+	return s.listRoute(ctx, request)
+}
+func (s *strictServer) GetTunnel(ctx context.Context, request server.GetTunnelRequestObject) (server.GetTunnelResponseObject, error) {
+	return s.getTunnel(ctx, request)
+}
+func (s *strictServer) ListTunnel(ctx context.Context, request server.ListTunnelRequestObject) (server.ListTunnelResponseObject, error) {
+	return s.listTunnel(ctx, request)
+}
+func (s *strictServer) GetProviderAccount(ctx context.Context, request server.GetProviderAccountRequestObject) (server.GetProviderAccountResponseObject, error) {
+	return s.getProviderAccount(ctx, request)
+}
+func (s *strictServer) ListProviderAccount(ctx context.Context, request server.ListProviderAccountRequestObject) (server.ListProviderAccountResponseObject, error) {
+	return s.listProviderAccount(ctx, request)
+}
+func (s *strictServer) GetNotification(ctx context.Context, request server.GetNotificationRequestObject) (server.GetNotificationResponseObject, error) {
+	return s.getNotification(ctx, request)
+}
+func (s *strictServer) ListNotification(ctx context.Context, request server.ListNotificationRequestObject) (server.ListNotificationResponseObject, error) {
+	return s.listNotification(ctx, request)
+}
+func (s *strictServer) ValidateSpec(ctx context.Context, request server.ValidateSpecRequestObject) (server.ValidateSpecResponseObject, error) {
+	return s.validateSpec(ctx, request)
+}
+func (s *strictServer) DiffSpec(ctx context.Context, request server.DiffSpecRequestObject) (server.DiffSpecResponseObject, error) {
+	return s.diffSpec(ctx, request)
+}
+func (s *strictServer) ExportSpec(ctx context.Context, request server.ExportSpecRequestObject) (server.ExportSpecResponseObject, error) {
+	return s.exportSpec(ctx, request)
+}
+func (s *strictServer) PlanNotificationSet(ctx context.Context, request server.PlanNotificationSetRequestObject) (server.PlanNotificationSetResponseObject, error) {
+	return s.planNotificationSet(ctx, request)
+}
+func (s *strictServer) PlanProviderAccountConnect(ctx context.Context, request server.PlanProviderAccountConnectRequestObject) (server.PlanProviderAccountConnectResponseObject, error) {
+	return s.planProviderAccountConnect(ctx, request)
+}
+func (s *strictServer) PlanSpecApply(ctx context.Context, request server.PlanSpecApplyRequestObject) (server.PlanSpecApplyResponseObject, error) {
+	return s.planSpecApply(ctx, request)
+}
+func (s *strictServer) PlanImportBundle(ctx context.Context, request server.PlanImportBundleRequestObject) (server.PlanImportBundleResponseObject, error) {
+	return s.planImportBundle(ctx, request)
+}
+func (s *strictServer) PlanNotificationTest(ctx context.Context, request server.PlanNotificationTestRequestObject) (server.PlanNotificationTestResponseObject, error) {
+	return s.planNotificationTest(ctx, request)
 }
 func (s *strictServer) GetOnboardingStatus(ctx context.Context, request server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
 	return s.getOnboardingStatus(ctx, request)

@@ -101,7 +101,9 @@ WHERE o.org_id = $1 AND o.id = $2 AND tenant.installation_id = $3
         'planEnvironmentCreate', 'planEnvironmentAIPolicy', 'planAppDelete', 'planAppScale', 'planOperationCancel',
         'planServerAdd', 'planServerEdit', 'planServerRemove', 'planClusterConnect', 'planPlacementGroupSet',
         'planBackupDestination', 'planBackupPolicySet',
-        'planBuildPoolSet', 'planRegistrySet', 'planSourceConnect', 'planArtifactSubmit', 'planSecretSet', 'planSecretBind', 'planSecretRevoke'));
+        'planBuildPoolSet', 'planRegistrySet', 'planSourceConnect', 'planArtifactSubmit', 'planSecretSet', 'planSecretBind', 'planSecretRevoke')
+        OR (o.actor_id = sqlc.arg(actor_id) AND o.action IN ('planNotificationSet', 'planProviderAccountConnect',
+            'planSpecApply', 'planImportBundle', 'planNotificationTest')));
 
 -- name: SyncRolloutOperation :execrows
 UPDATE operations SET phase = sqlc.arg(phase)::text::operation_phase, reason = sqlc.narg(reason),

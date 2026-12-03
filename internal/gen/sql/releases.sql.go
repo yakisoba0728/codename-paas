@@ -53,13 +53,16 @@ WHERE o.org_id = $1 AND o.id = $2 AND tenant.installation_id = $3
         'planEnvironmentCreate', 'planEnvironmentAIPolicy', 'planAppDelete', 'planAppScale', 'planOperationCancel',
         'planServerAdd', 'planServerEdit', 'planServerRemove', 'planClusterConnect', 'planPlacementGroupSet',
         'planBackupDestination', 'planBackupPolicySet',
-        'planBuildPoolSet', 'planRegistrySet', 'planSourceConnect', 'planArtifactSubmit', 'planSecretSet', 'planSecretBind', 'planSecretRevoke'))
+        'planBuildPoolSet', 'planRegistrySet', 'planSourceConnect', 'planArtifactSubmit', 'planSecretSet', 'planSecretBind', 'planSecretRevoke')
+        OR (o.actor_id = $4 AND o.action IN ('planNotificationSet', 'planProviderAccountConnect',
+            'planSpecApply', 'planImportBundle', 'planNotificationTest')))
 `
 
 type ReadReleaseOperationParams struct {
 	OrgID          pgtype.UUID
 	ID             pgtype.UUID
 	InstallationID pgtype.UUID
+	ActorID        pgtype.UUID
 }
 
 type ReadReleaseOperationRow struct {
@@ -78,7 +81,12 @@ type ReadReleaseOperationRow struct {
 }
 
 func (q *Queries) ReadReleaseOperation(ctx context.Context, arg ReadReleaseOperationParams) (ReadReleaseOperationRow, error) {
-	row := q.db.QueryRow(ctx, readReleaseOperation, arg.OrgID, arg.ID, arg.InstallationID)
+	row := q.db.QueryRow(ctx, readReleaseOperation,
+		arg.OrgID,
+		arg.ID,
+		arg.InstallationID,
+		arg.ActorID,
+	)
 	var i ReadReleaseOperationRow
 	err := row.Scan(
 		&i.ProjectID,

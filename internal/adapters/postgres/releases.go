@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 
+	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/domain/plans/deploy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
@@ -146,7 +147,7 @@ func (s *Store) ReleaseOperation(ctx context.Context, installation ports.ID, act
 			return databaseError("could not bind release operation scope", err)
 		}
 		row, err := q.ReadReleaseOperation(ctx, sqlgen.ReadReleaseOperationParams{
-			OrgID: org, ID: target, InstallationID: postgresID(installation),
+			OrgID: org, ID: target, InstallationID: postgresID(installation), ActorID: postgresID(work.ID(actor.ID())),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errcode.RES001
@@ -263,7 +264,7 @@ func presentPlanDiff(action model.Action, raw []byte) ([]ports.PlanDifferenceRec
 			return nil, errcode.PLATFORM001
 		}
 		return differences, nil
-	case hierarchySubject(action) != "" || model.FleetPlan(action) || IsBackupConfiguration(action):
+	case hierarchySubject(action) != "" || model.FleetPlan(action) || IsBackupConfiguration(action) || plans.EdgeConfiguration(action):
 		var differences []ports.PlanDifferenceRecord
 		if err := json.Unmarshal(raw, &differences); err != nil {
 			return nil, errcode.PLATFORM001

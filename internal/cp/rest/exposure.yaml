@@ -98,6 +98,22 @@ management:
   - planSecretSet
   - planSecretBind
   - planSecretRevoke
+  - getRoute
+  - listRoute
+  - getTunnel
+  - listTunnel
+  - getProviderAccount
+  - listProviderAccount
+  - getNotification
+  - listNotification
+  - validateSpec
+  - diffSpec
+  - exportSpec
+  - planNotificationSet
+  - planProviderAccountConnect
+  - planSpecApply
+  - planImportBundle
+  - planNotificationTest
 unix:
   - getOnboardingStatus
   - bootstrapBegin
