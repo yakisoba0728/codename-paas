@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from performance import PERIOD, STABLE_SAMPLES, request, traffic
-from process import check, output
+from process import MeasurementFailure, assert_measurement, check, output
 from revision_image import BUILD_ID, REPO, image_pins
 from runtime_observation import observe
 
@@ -26,7 +26,7 @@ def wait_https(port, context, epoch, allowed, target, samples, limit):
         probe = request(port, epoch, due, tls=context, host=HOST)
         samples.append(probe)
         if probe.get("status") == 200:
-            check(probe.get("build") == BUILD_ID and probe.get("marker") in allowed,
+            assert_measurement(probe.get("build") == BUILD_ID and probe.get("marker") in allowed, "QR-04",
                   "HTTPS 응답에 승인되지 않은 픽스처가 관측됨")
         if probe.get("status") == 200 and probe.get("marker") == target:
             streak.append(probe)
@@ -35,7 +35,7 @@ def wait_https(port, context, epoch, allowed, target, samples, limit):
         else:
             streak.clear()
         due = max(due + PERIOD, time.monotonic())
-    raise RuntimeError("k3s 픽스처 연속 정상 응답 시간 초과")
+    raise MeasurementFailure("QR-04", "k3s 픽스처 연속 정상 응답 시간 초과")
 
 
 def approved_response(sample, endpoints, drained):
@@ -121,9 +121,8 @@ def main(profile, namespace, edge_namespace, port, cafile):
                 drained = time.monotonic() - started
                 wait_https(int(port), context, started, {"green"}, "green", post, 15)
             endpoints = {"blue": before, "green": after}
-            for sample in initial + transition + post:
-                if sample.get("status") == 200:
-                    check(approved_response(sample, endpoints, drained), "HTTPS 응답이 EndpointSlice·드레인 관측과 불일치")
+            mismatches = [sample for sample in initial + transition + post
+                          if sample.get("status") == 200 and not approved_response(sample, endpoints, drained)]
             failures = [sample for sample in requests if not approved_response(sample, endpoints, drained)]
             starts = sorted(sample["started_s"] for sample in requests)
             span = starts[-1] - starts[0] if len(starts) >= 2 else 0
@@ -135,12 +134,20 @@ def main(profile, namespace, edge_namespace, port, cafile):
                               "first_stable_target_response_s": stable, "old_pod_deleted_s": drained,
                               "convergence_upper_bound_s": max(0, last - published) if last is not None else None,
                               "errors": len(failures), "target_rps": 20, "observed_rps": observed_rps, "requests": requests,
+                              "endpoint_mismatches": mismatches,
                               "endpoint_instances": {marker: sorted(values) for marker, values in endpoints.items()}}))
-            check(not failures and observed_rps >= 19.8 and any(sample["started_s"] >= drained for sample in requests),
+            assert_measurement(not mismatches, "QR-04", "HTTPS 응답이 EndpointSlice·드레인 관측과 불일치")
+            assert_measurement(not failures and observed_rps >= 19.8 and any(sample["started_s"] >= drained for sample in requests), "QR-04",
                   "k3s 전환 요청 오류, 20 RPS 부하 부족 또는 드레인 뒤 표본 누락")
+        except MeasurementFailure as failure:
+            print(f"PERF_K3S_ASSERTION {failure}", flush=True)
+            raise
         finally:
             output([*kube, "delete", "-f", manifest, "--ignore-not-found", "--wait=false"], timeout=15)
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    try:
+        main(*sys.argv[1:])
+    except MeasurementFailure:
+        sys.exit(1)

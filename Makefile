@@ -94,9 +94,15 @@ ci-parallel-result: $(CI_PARALLEL_TARGETS)
 endif
 
 PERF_TARGETS := test-perf-edge test-perf-dind test-perf-cp test-perf-queue test-perf-revocation test-perf-k3s-gateway test-perf-k3s-ingress test-perf-mixed nightly-perf-dind nightly-perf-onboarding nightly-perf-outage
-.PHONY: $(PERF_TARGETS) test-rc-ledger
+.PHONY: $(PERF_TARGETS) ci-performance ci-performance-nightly test-rc-ledger
 $(PERF_TARGETS):
 	@umask 022 && python3 -E -B test/e2e/run_performance.py $(patsubst test-perf-%,%,$(patsubst nightly-perf-%,%,$@))
+
+ci-performance: ## CI에서 PERF_PROFILE 한 건을 이전 실행 원장과 함께 판정
+	@umask 022 && python3 -E -B test/e2e/run_performance.py --ci "$(PERF_PROFILE)"
+
+ci-performance-nightly: ## 격리 기간에도 DinD 야간 실행과 증거 보존
+	@umask 022 && python3 -E -B test/e2e/run_performance.py --ci dind
 
 test-rc-ledger:
 	@umask 022 && python3 -I test/security/rc/evidence.py "$(if $(RC_EVIDENCE_DIR),$(RC_EVIDENCE_DIR),dist/ci/rc-ledger)" $(if $(RC_STRICT),--strict) $(if $(RC_RELEASE),--release $(RC_RELEASE))

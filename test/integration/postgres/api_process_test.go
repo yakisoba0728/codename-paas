@@ -79,7 +79,7 @@ func testAPIProcessWith(t *testing.T, ctx context.Context, admin *pgx.Conn, root
 }
 
 func testAPIProcessWithHooks(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool,
-	beforeBootstrap func(*apiFixture, work.ID), check func(*apiFixture, work.ID, work.ID, []byte)) {
+	beforeBootstrap func(*apiFixture, work.ID) bool, check func(*apiFixture, work.ID, work.ID, []byte)) {
 	t.Helper()
 	address := loopbackAddress(t, ctx)
 	management := &http.Transport{DisableKeepAlives: true}
@@ -126,12 +126,12 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	fixture.apiPID = proc.Pid
 
 	fixture.waitReady(t)
-	if beforeBootstrap != nil {
-		beforeBootstrap(&fixture, installation)
-	}
+	adminClosed := beforeBootstrap != nil && beforeBootstrap(&fixture, installation)
 	fixture.bootstrap(t)
-	require(t, admin.QueryRow(ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1", installation.String()).
-		Scan((*stringID)(&fixture.org)))
+	if !adminClosed {
+		require(t, admin.QueryRow(ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1", installation.String()).
+			Scan((*stringID)(&fixture.org)))
+	}
 	if check != nil {
 		check(&fixture, installation, otherOrg, key)
 		return
@@ -207,7 +207,10 @@ func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env
 	})
 	var logs bytes.Buffer
 	var stderr io.Writer = &logs
-	if traceDir := os.Getenv("CN_TEST_CP_TRACE_DIR"); traceDir != "" {
+	traceDir := os.Getenv("CN_TEST_CP_TRACE_DIR")
+	if traceDir != "" {
+		// The measurement runner traces its own scavenger. The roles only emit gctrace.
+		env = append(env, "GODEBUG=gctrace=1")
 		root, err := os.OpenRoot(traceDir)
 		require(t, err)
 		t.Cleanup(func() { require(t, root.Close()) })
@@ -216,7 +219,7 @@ func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env
 		t.Cleanup(func() { require(t, trace.Close()) })
 		stderr = io.MultiWriter(&logs, &cpTraceWriter{file: trace})
 	}
-	proc, wait, err := execargv.StartFixtureRole(ctx, binary, role, env, stderr)
+	proc, wait, err := execargv.StartFixtureRole(ctx, binary, role, env, stderr, traceDir != "")
 	require(t, err)
 	var once sync.Once
 	stop := func() {

@@ -17,7 +17,7 @@ import uuid
 
 from candidate import checkout, load_sample
 from docker_cli import docker
-from process import Wire, assert_measurement, check, output, process
+from process import MeasurementFailure, Wire, assert_measurement, check, output, process
 from revision_image import BUILD_ID, REPO, build, locked_images
 
 HOST = "edge.e2e.example.test"
@@ -26,7 +26,7 @@ STABLE_SAMPLES = 20
 
 
 @contextmanager
-def edge_lab(root):
+def edge_lab(root, report):
     prefix = "cn-r6c-" + uuid.uuid4().hex[:16]
     label = "codename.example/test-run=" + prefix
     images = {name: f"{ref}@{digest}" for name, (ref, digest) in locked_images("image").items()}
@@ -54,6 +54,9 @@ def edge_lab(root):
         yield local_port(proxy, 8000), local_port(proxy, 8080), ssl.create_default_context(cafile=cert), backends, {
             "run": prefix, "traefik": images["traefik"], "fixture": image, "builds": {BUILD_ID: digest},
         }
+    except MeasurementFailure as failure:
+        report.setdefault("failed_qr", {})[failure.qr] = str(failure)
+        raise
     finally:
         cleanup_docker(label)
 
@@ -84,16 +87,16 @@ def await_ready(backend, epoch):
 def stop_backend(backend, epoch):
     docker("stop", "-t", "4", backend["container_id"])
     state = json.loads(docker("inspect", "--format", "{{json .State}}", backend["container_id"]))
-    check(not state["Running"] and state["ExitCode"] == 0, "드레인 뒤 정상 종료를 관측하지 못함")
+    assert_measurement(not state["Running"] and state["ExitCode"] == 0, "QR-04", "드레인 뒤 정상 종료를 관측하지 못함")
     return {"observed_s": time.monotonic() - epoch, "docker_finished_at": state["FinishedAt"]}
 
 
 def observe_docker(backends, network):
     observed = json.loads(docker("inspect", *(item["container"] for item in backends.values())))
     for item, live in zip(backends.values(), observed, strict=True):
-        check(live["State"]["Running"] and live["Name"] == "/" + item["container"]
+        assert_measurement(live["State"]["Running"] and live["Name"] == "/" + item["container"]
               and live["Config"]["Image"] == REPO + "@" + item["digest"],
-              "실제 Docker 컨테이너와 승인 배포 불일치")
+              "QR-04", "실제 Docker 컨테이너와 승인 배포 불일치")
         item["instance"] = live["Config"]["Hostname"]
         item["address"] = live["NetworkSettings"]["Networks"][network]["IPAddress"]
         item["container_id"] = live["Id"]
@@ -204,8 +207,8 @@ def apply(child, wire, generation, backends, epoch):
     return result
 
 
-def require_route(result, generation):
-    check(result["generation"] == generation and not result.get("error") and result["revision"],
+def require_route(result, generation, qr="QR-04"):
+    assert_measurement(result["generation"] == generation and not result.get("error") and result["revision"], qr,
           f"라우트 세대 {generation} 적용·관측 불일치")
 
 
@@ -221,7 +224,7 @@ def route_servers(port):
         with_connection.close()
 
 
-def stable_response(port, tls, epoch, start, backend, samples, limit=30):
+def stable_response(port, tls, epoch, start, backend, samples, limit=30, qr="QR-04"):
     due = time.monotonic()
     streak = []
     while due - epoch - start <= limit:
@@ -235,7 +238,7 @@ def stable_response(port, tls, epoch, start, backend, samples, limit=30):
         else:
             streak.clear()
         due = max(time.monotonic(), due + PERIOD)
-    raise RuntimeError(f"{limit}초 안에 정상 연속 응답을 관측하지 못함")
+    assert_measurement(False, qr, f"{limit}초 안에 정상 연속 응답을 관측하지 못함")
 
 
 def health_failure(root, port, admin, tls, backends, epoch, data):
@@ -250,12 +253,12 @@ def health_failure(root, port, admin, tls, backends, epoch, data):
         if len(seen) < 2:
             time.sleep(PERIOD)
     data["before_servers"] = sorted(route_servers(admin))
-    check(len(seen) == 2, "장애 주입 전 두 백엔드 분산을 관측하지 못함")
+    assert_measurement(len(seen) == 2, "QR-07", "장애 주입 전 두 백엔드 분산을 관측하지 못함")
     data["injected_s"] = time.monotonic() - epoch
     injected_wall = time.time_ns()
     (root / "blue" / "unhealthy").touch()
     data["first_origin_probe"] = request(blue["port"], epoch, path="/ready")
-    check(data["first_origin_probe"].get("status") == 500, "원본에서 500 상태가 관측되지 않음")
+    assert_measurement(data["first_origin_probe"].get("status") == 500, "QR-07", "원본에서 500 상태가 관측되지 않음")
     start = data["injected_s"]
     due = time.monotonic()
     streak = []
@@ -272,7 +275,7 @@ def health_failure(root, port, admin, tls, backends, epoch, data):
         if len(streak) >= STABLE_SAMPLES and "exclusion_observed_s" in data:
             events = [json.loads(line) for line in (root / "health.jsonl").read_text().splitlines() if line]
             observed = [event for event in events if event["host"] == blue["address"] and event["wall_ns"] >= injected_wall]
-            check(observed, "제품 헬스 프로브의 첫 실패 이벤트 누락")
+            assert_measurement(observed, "QR-07", "제품 헬스 프로브의 첫 실패 이벤트 누락")
             data["first_health_failure_s"] = (observed[0]["wall_ns"] - injected_wall) / 1_000_000_000
             data["stable_s"] = streak[0]["finished_s"] - start
             data["stable_confirmed_s"] = streak[-1]["finished_s"] - start
@@ -280,7 +283,7 @@ def health_failure(root, port, admin, tls, backends, epoch, data):
                   "헬스 실패 제외 또는 안정 응답 제한 초과")
             return
         due = max(time.monotonic(), due + PERIOD)
-    raise RuntimeError("정상 연속 응답과 백엔드 제외를 30초 안에 관측하지 못함")
+    assert_measurement(False, "QR-07", "정상 연속 응답과 백엔드 제외를 30초 안에 관측하지 못함")
 
 
 def check_rollout(errors, actual_rps, route_count):
@@ -314,7 +317,7 @@ def exercise(child, wire, root, port, admin, tls, backends, epoch, report):
     require_route(routes[-1], 1)
     first = request(port, epoch, tls=tls)
     report["first_lab_https"] = first
-    check(matches(first, backends["blue"]), "첫 HTTPS에서 승인 배포를 확인하지 못함")
+    assert_measurement(matches(first, backends["blue"]), "QR-04", "첫 HTTPS에서 승인 배포를 확인하지 못함")
 
     old = backends["blue"]
     lab = report["lab"]
@@ -358,27 +361,27 @@ def exercise(child, wire, root, port, admin, tls, backends, epoch, report):
     (root / "green" / "unhealthy").touch()
     rejected = apply(child, wire, 13, [green], epoch)
     report["rejected_candidate"] = rejected
-    check(rejected.get("rejected") is True and matches(request(port, epoch, tls=tls), backends["blue"]),
+    assert_measurement(rejected.get("rejected") is True and matches(request(port, epoch, tls=tls), backends["blue"]), "QR-05",
           "비정상 후보 거부 후 이전 라우트 복원 실패")
     (root / "green" / "unhealthy").unlink()
 
     rollbacks = report["route_restore_samples"]
     for generation in range(14, 34, 2):
         current = apply(child, wire, generation, [green], epoch)
-        require_route(current, generation)
-        check(matches(request(port, epoch, tls=tls), backends["green"]), "롤백 직전 목표 응답 불일치")
+        require_route(current, generation, "QR-05")
+        assert_measurement(matches(request(port, epoch, tls=tls), backends["green"]), "QR-05", "롤백 직전 목표 응답 불일치")
         result = apply(child, wire, generation + 1, [blue], epoch)
-        require_route(result, generation + 1)
+        require_route(result, generation + 1, "QR-05")
         result["probes"] = []
         rollbacks.append(result)
         result["stable_s"], result["stable_confirmed_s"] = stable_response(
-            port, tls, epoch, result["requested_s"], backends["blue"], result["probes"], limit=60,
+            port, tls, epoch, result["requested_s"], backends["blue"], result["probes"], limit=60, qr="QR-05",
         )
 
     report["route_restore_p95_s"] = nearest_rank([item["stable_s"] for item in rollbacks], 95)
     assert_measurement(report["route_restore_p95_s"] <= 60, "QR-05", "라우트 복귀 구성요소 p95 60초 초과")
     routes.append(apply(child, wire, 34, [blue, green], epoch))
-    require_route(routes[-1], 34)
+    require_route(routes[-1], 34, "QR-07")
     health_failure(root, port, admin, tls, backends, epoch, health)
 
 
@@ -393,7 +396,7 @@ def run(bin_dir, scratch, env, report):
                    "percentile": "nearest-rank",
                    "health": {"probes": [], "stable_samples": STABLE_SAMPLES, "probe_interval_s": PERIOD},
                    "host": {"logical_cpus": os.cpu_count(), "memory_bytes": os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")}})
-    with edge_lab(scratch) as (port, admin, tls, backends, lab):
+    with edge_lab(scratch, report) as (port, admin, tls, backends, lab):
         report.update(lab=lab, deployments=backends)
         fixture = dict(env, CN_E2E_FIXTURE=str(scratch), CN_E2E_EDGE=f"127.0.0.1:{port}",
                        CN_E2E_EDGE_ADMIN=f"127.0.0.1:{admin}")

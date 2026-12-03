@@ -5,6 +5,8 @@ package postgres_test
 import (
 	"context"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,6 +35,10 @@ type cpEvent struct {
 
 type cpWindow struct{ begin, end time.Time }
 
+func (window cpWindow) contains(at time.Time) bool {
+	return !at.Before(window.begin) && !at.After(window.end)
+}
+
 type cpAudit struct {
 	mu     sync.Mutex
 	events []cpEvent
@@ -44,13 +50,20 @@ func (a *cpAudit) record(kind cpActivity, at time.Time) {
 	a.events = append(a.events, cpEvent{kind, at})
 }
 
+// runControl is the harness boundary for actions that can disturb an idle
+// sample, including hooks and any explicit GC or OS-memory-return operation.
+func (a *cpAudit) runControl(activity cpActivity, run func()) {
+	a.record(activity, time.Now())
+	run()
+}
+
 func (a *cpAudit) violations(windows ...cpWindow) []cpEvent {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var violations []cpEvent
 	for _, event := range a.events {
 		for _, window := range windows {
-			if !event.At.Before(window.begin) && !event.At.After(window.end) {
+			if window.contains(event.At) {
 				violations = append(violations, event)
 				break
 			}
@@ -79,7 +92,17 @@ type cpAuditedTransport struct {
 }
 
 func (transport cpAuditedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	transport.audit.record(cpRequest, time.Now())
+	at := time.Now()
+	transport.audit.record(cpRequest, at)
+	if strings.HasPrefix(req.URL.Path, "/debug/pprof/") {
+		transport.audit.record(cpProfiler, at)
+		profile := strings.TrimPrefix(req.URL.Path, "/debug/pprof/")
+		if profile == "heap" {
+			if gc, _ := strconv.Atoi(req.URL.Query().Get("gc")); gc > 0 {
+				transport.audit.record(cpForcedGC, at)
+			}
+		}
+	}
 	return transport.RoundTripper.RoundTrip(req)
 }
 

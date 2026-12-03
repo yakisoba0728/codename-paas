@@ -37,7 +37,8 @@ func BuildFixtureAPI(ctx context.Context, root, binary string, coverage bool) ([
 }
 
 // StartFixtureRole starts the built server in a control plane role for lifecycle tests.
-func StartFixtureRole(ctx context.Context, binary, role string, env []string, stderr io.Writer) (*os.Process, func() error, error) {
+// A measured role keeps the installed roles' Go runtime defaults.
+func StartFixtureRole(ctx context.Context, binary, role string, env []string, stderr io.Writer, measured bool) (*os.Process, func() error, error) {
 	if !filepath.IsAbs(binary) || filepath.Base(binary) != "codename-server" ||
 		!slices.Contains([]string{"api", "worker", "gateway", "signer"}, role) {
 		return nil, nil, ErrPolicy
@@ -46,17 +47,26 @@ func StartFixtureRole(ctx context.Context, binary, role string, env []string, st
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, value := range os.Environ() {
-		if !strings.HasPrefix(value, "CODENAME_") {
-			command.Env = append(command.Env, value)
-		}
-	}
-	command.Env = append(command.Env, env...)
+	command.Env = fixtureRoleEnv(os.Environ(), env, measured)
 	command.Stderr = stderr
 	if err := command.Start(); err != nil {
 		return nil, nil, err
 	}
 	return command.Process, command.Wait, nil
+}
+
+// The harness's CPU and GC settings may constrain the compiler and test
+// runner, but not a measured role.
+func fixtureRoleEnv(base, overrides []string, measured bool) []string {
+	env := slices.DeleteFunc(slices.Clone(base), func(entry string) bool { return strings.HasPrefix(entry, "CODENAME_") })
+	env = append(env, overrides...)
+	if !measured {
+		return env
+	}
+	return slices.DeleteFunc(env, func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return name == "GOGC" || name == "GOMEMLIMIT" || name == "GOMAXPROCS"
+	})
 }
 
 const webhookPeerImage = "docker.io/library/postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
