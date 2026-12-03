@@ -90,6 +90,10 @@ func checkClusterContract(t *testing.T, operations map[routeKey]operation, subje
 			}, nil
 		},
 	}}
+	verifyRoute := routeKey{http.MethodPost, "/api/v1/organizations/{orgId}/clusters/{clusterId}/verify"}
+	if !service.deps.exposes(operations[verifyRoute]) {
+		t.Fatal("the cluster resolver must expose verification without fleet inventory")
+	}
 	router, err := register(service, management, middleware.UnixOrigin(), operations)
 	if err != nil {
 		t.Fatal(err)

@@ -122,6 +122,8 @@ func (d Dependencies) exposes(op operation) bool {
 		return d.Edge != nil && d.Edge.ConfigurationTarget != nil && d.PlanOperations != nil
 	case isSupplyOperation(op.id):
 		return !missingSupply(op.id, d)
+	case op.id == "verifyCluster" && d.ResolveCluster != nil:
+		return true
 	case fleetPolicy(op.id, op.policy):
 		return d.exposesFleet(op.id)
 	case isApprovalOperation(op.id):
