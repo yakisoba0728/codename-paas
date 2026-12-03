@@ -7,6 +7,9 @@ import (
 	"errors"
 	"time"
 
+	"github.com/codename-dev/codename/internal/domain/recovery"
+	"github.com/jackc/pgx/v5/pgtype"
+
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -36,6 +39,13 @@ func (s *IdentityStore) ApproveEnrollment(ctx context.Context, scope ports.Tenan
 			return err
 		}
 		bound := rows.(*planRows)
+		install := postgresID(scope.Ref().InstallationID)
+		if err := bound.queries.BindInstallation(ctx, install); err != nil {
+			return err
+		}
+		if err := bound.queries.ShareTrustLock(ctx, install); err != nil {
+			return err
+		}
 		access, trust, err := bound.access(ctx, scope.Subject(), intent.Resource)
 		if err != nil {
 			return err
@@ -89,6 +99,9 @@ func (s *IdentityStore) approveEnrollmentOnce(ctx context.Context, tx ports.Tena
 func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.TenantTx, rows *planRows, stepUp ports.StepUpAuthenticator,
 	intent ports.ActionIntent, input ports.EnrollmentDecision, trust work.Generation) error {
 	target := postgresID(input.ID)
+	if err := checkRecoveryEnrollmentApproval(ctx, rows.tenantTx, input.ID, trust); err != nil {
+		return err
+	}
 	row, err := rows.queries.LockFleetEnrollment(ctx, sqlgen.LockFleetEnrollmentParams{OrgID: rows.org(), ID: target})
 	if err != nil {
 		return fleetLookupError(err)
@@ -128,4 +141,29 @@ func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.T
 	}
 	return s.AppendInTx(ctx, tx, ports.AuditRecord{Action: enrollmentApproval,
 		SubjectID: input.Session.Subject, RequestID: tx.Session().TraceID()})
+}
+
+func checkRecoveryEnrollmentApproval(ctx context.Context, tx *tenantTx, enrollment work.ID, generation work.Generation) error {
+	install := tx.session.scope.Ref().InstallationID
+	var locked bool
+	var agent pgtype.UUID
+	err := tx.raw.QueryRow(ctx, `SELECT (i.restore_locked OR i.upgrade_failed_locked OR
+		i.issuance_lock_reason IS NOT DISTINCT FROM 'cp-history-regressed' OR EXISTS (SELECT FROM recovery_states WHERE stage<>'unlocked')),
+		e.agent_id FROM installations i CROSS JOIN enrollments e WHERE i.id=$1 AND e.org_id=$2 AND e.id=$3`,
+		postgresID(install), tx.org(), postgresID(enrollment)).Scan(&locked, &agent)
+	if err != nil {
+		return fleetLookupError(err)
+	}
+	if !locked {
+		return nil
+	}
+	if !agent.Valid {
+		return errcode.AGENT003
+	}
+	job := recovery.Job{Kind: recovery.ReapproveNode, Installation: install, Generation: generation,
+		Target: recovery.TargetRef{Kind: recovery.NodeTarget, Organization: tx.session.scope.Ref().OrganizationID, ID: agent.Bytes}}
+	if err := checkRecoveryJob(ctx, tx.raw, job); err != nil {
+		return errors.Join(errcode.AGENT003, err)
+	}
+	return nil
 }

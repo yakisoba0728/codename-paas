@@ -63,7 +63,7 @@ func (g *Gateway) connect(parent context.Context, wire agentwire.AgentReceiver) 
 			return err
 		}
 	}
-	active := live{peer: peer, checkpoint: checkpoint, hello: hello, mode: mode}
+	active := live{peer: peer, checkpoint: checkpoint, hello: hello, mode: mode, connection: conn}
 	return g.relay(ctx, s, active)
 }
 
@@ -152,6 +152,7 @@ func (g *Gateway) check(ctx context.Context, peer Peer) error {
 }
 
 type live struct {
+	connection *connection
 	peer       Peer
 	hello      *agentwire.Hello
 	checkpoint *agentwire.HelloResult
@@ -234,6 +235,7 @@ func (g *Gateway) relayInput(ctx context.Context, s stream, l live, state *relay
 		state.started = true
 		state.work = g.Relay.Work(ctx, l.scope())
 		if g.Logs != nil && g.LogGrants != nil {
+			g.bindLogSession(l.connection, l.checkpoint.SessionId)
 			state.logs = g.LogGrants(ctx, l.scope())
 		}
 	}

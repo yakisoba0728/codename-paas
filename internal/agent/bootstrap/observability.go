@@ -7,6 +7,7 @@ import (
 	"github.com/codename-dev/codename/internal/agent/spool"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 type LogClient interface {
@@ -88,7 +89,7 @@ func spoolMessage(scope spool.Scope, from spool.Cursor, page spool.Page) agentwi
 	}
 	entries := make([]*agentwire.LogEntry, 0, len(page.Entries))
 	for _, entry := range page.Entries {
-		item := &agentwire.LogEntry{Offset: entry.Offset, ObservedAt: agentwire.LogTime(entry.At),
+		item := &agentwire.LogEntry{Offset: entry.Offset, ObservedAt: workcodec.Timestamp(entry.At),
 			ApplicationId: scope.Application.String(), Kind: kind, SafeText: entry.Text, Truncated: entry.Truncated}
 		if scope.Service != (work.ID{}) {
 			item.ServiceId = scope.Service.String()
@@ -116,6 +117,17 @@ func (r LogReplay) ReplayGrant(ctx context.Context, grant *agentwire.DataStreamG
 	if grant == nil || grant.ApplicationId != scope.Application.String() || grant.OperationId != operation {
 		return agentwire.ErrFrame
 	}
+	epoch, err := work.ParseID(grant.Cursor.GetSpoolEpoch())
+	if err != nil {
+		return err
+	}
+	if err := r.Source.Ack(spool.Cursor{Epoch: epoch, NextOffset: grant.Cursor.NextOffset}); err != nil {
+		return err
+	}
 	r.Sign = sign
-	return r.Send(ctx, &agentwire.DataStreamHello{Grant: grant.Grant, SessionId: grant.SessionId, Cursor: grant.Cursor}, expires)
+	body, err := agentwire.Encode(grant)
+	if err != nil {
+		return err
+	}
+	return r.Send(ctx, &agentwire.DataStreamHello{Grant: body, SessionId: grant.SessionId, Cursor: grant.Cursor}, expires)
 }

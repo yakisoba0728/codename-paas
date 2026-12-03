@@ -56,6 +56,18 @@ func (s snapshot) cursor(position uint64) Cursor {
 // Open requires a private directory dedicated to this source. The budget
 // includes both the current snapshot and the staging file during a commit.
 func Open(directory string, scope Scope, maxBytes int, redactor redact.Redactor) (*Spool, error) {
+	return open(directory, scope, maxBytes, redactor, work.ID{})
+}
+
+// OpenEpoch uses the source's provisioned epoch and refuses an existing spool from another source.
+func OpenEpoch(directory string, scope Scope, maxBytes int, redactor redact.Redactor, epoch work.ID) (*Spool, error) {
+	if epoch == (work.ID{}) {
+		return nil, ErrConfig
+	}
+	return open(directory, scope, maxBytes, redactor, epoch)
+}
+
+func open(directory string, scope Scope, maxBytes int, redactor redact.Redactor, epoch work.ID) (*Spool, error) {
 	if !filepath.IsAbs(directory) || !scope.valid() || maxBytes < MinBytes || maxBytes > MaxBytes {
 		return nil, ErrConfig
 	}
@@ -67,7 +79,7 @@ func Open(directory string, scope Scope, maxBytes int, redactor redact.Redactor)
 	if err := syncParent(directory); err != nil {
 		return nil, errors.Join(ErrStorage, err, s.Close())
 	}
-	if err := s.restore(scope); err != nil {
+	if err := s.restore(scope, epoch); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
 	return s, nil
@@ -118,14 +130,14 @@ func lockDirectory(dir *os.File) error {
 	return nil
 }
 
-func (s *Spool) restore(scope Scope) error {
+func (s *Spool) restore(scope Scope, epoch work.ID) error {
 	if err := s.root.Remove(stageFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return errors.Join(ErrStorage, err)
 	}
 	saved, err := s.load()
 	switch {
 	case err == nil:
-		if saved.header.Scope != scope {
+		if saved.header.Scope != scope || (epoch != (work.ID{}) && saved.header.Epoch != epoch) {
 			return ErrConfig
 		}
 		s.current = saved
@@ -133,9 +145,11 @@ func (s *Spool) restore(scope Scope) error {
 	case !errors.Is(err, fs.ErrNotExist):
 		return errors.Join(ErrStorage, err)
 	}
-	epoch, err := (id.Random{}).New()
-	if err != nil {
-		return errors.Join(ErrStorage, err)
+	if epoch == (work.ID{}) {
+		epoch, err = (id.Random{}).New()
+		if err != nil {
+			return errors.Join(ErrStorage, err)
+		}
 	}
 	return s.commit(snapshot{header: header{Format: [len(format)]byte([]byte(format)), Scope: scope, Epoch: epoch}})
 }

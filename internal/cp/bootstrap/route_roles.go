@@ -4,6 +4,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"os"
@@ -12,11 +13,13 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/log"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
 const (
@@ -42,38 +45,86 @@ func routeRoleEndpoint(pathEnv, uidEnv string) (*cpipc.Endpoint, error) {
 }
 
 func runRouteSignerRole(ctx context.Context, output io.Writer) int {
-	endpoint, err := routeRoleEndpoint(edgeSignerSocketEnv, "CODENAME_EDGE_SIGNER_WORKER_UID")
-	if err == nil && endpoint == nil {
+	endpoints, err := readSignerEndpoints()
+	if err == nil && endpoints.edge == nil && endpoints.recovery == nil {
 		log.WaitForShutdown(ctx, output, "signer")
 		return 0
 	}
-	if err != nil || serveRouteSigner(ctx, *endpoint) != nil {
+	if err != nil || serveRouteSigner(ctx, endpoints) != nil {
 		_, _ = io.WriteString(output, "signer startup or serving failed\n")
 		return 1
 	}
 	return 0
 }
 
-func serveRouteSigner(ctx context.Context, endpoint cpipc.Endpoint) error {
+type configuredSignerSockets struct{ edge, recovery *cpipc.Endpoint }
+
+func readSignerEndpoints() (configuredSignerSockets, error) {
+	edge, err := routeRoleEndpoint(edgeSignerSocketEnv, "CODENAME_EDGE_SIGNER_WORKER_UID")
+	if err != nil {
+		return configuredSignerSockets{}, err
+	}
+	recovery, err := routeRoleEndpoint("CODENAME_RECOVERY_NODE_SIGNER_SOCKET", "CODENAME_RECOVERY_NODE_GATEWAY_UID")
+	return configuredSignerSockets{edge: edge, recovery: recovery}, err
+}
+
+func serveRouteSigner(ctx context.Context, sockets configuredSignerSockets) error {
 	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
 	if err != nil || installation == (work.ID{}) {
 		return cpipc.ErrConfig
-	}
-	key, err := readSigningKey(os.Getenv("CODENAME_WORK_SIGNING_SEED_FILE"))
-	if err != nil {
-		return err
 	}
 	store, err := openCheckpointDB(ctx, os.Getenv("CODENAME_DATABASE_DSN_FILE"), postgres.Signer)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
-	signer := EdgeSigner{Store: store, Installation: installation, Key: key}
-	server, err := cpipc.StartSigner(ctx, endpoint, signer.SignApprovedStep)
-	if err != nil {
-		return err
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var servers []*cpipc.Server
+	if sockets.edge != nil {
+		server, err := startEdgeSignerRole(run, *sockets.edge, store, installation)
+		if err != nil {
+			return err
+		}
+		servers = append(servers, server)
 	}
-	return server.Wait()
+	if sockets.recovery != nil {
+		server, err := startRecoveryNodeRole(run, *sockets.recovery, store, installation)
+		if err != nil {
+			cancel()
+			for _, started := range servers {
+				err = errors.Join(err, started.Wait())
+			}
+			return err
+		}
+		servers = append(servers, server)
+	}
+	errs := make(chan error, len(servers))
+	for _, server := range servers {
+		go func() { errs <- server.Wait() }()
+	}
+	for range servers {
+		err = errors.Join(err, <-errs)
+		cancel()
+	}
+	return err
+}
+
+func startEdgeSignerRole(ctx context.Context, endpoint cpipc.Endpoint, store *postgres.Store, installation work.ID) (*cpipc.Server, error) {
+	key, err := readSigningKey(os.Getenv("CODENAME_WORK_SIGNING_SEED_FILE"))
+	if err != nil {
+		return nil, err
+	}
+	signer := EdgeSigner{Store: store, Installation: installation, Key: key}
+	return cpipc.StartSignerWithLogGrants(ctx, endpoint, signer.SignApprovedStep, signer.SignLogGrant)
+}
+
+func startRecoveryNodeRole(ctx context.Context, endpoint cpipc.Endpoint, store *postgres.Store, installation work.ID) (*cpipc.Server, error) {
+	signer, err := configuredRecoveryNodeSigner(installation, store)
+	if err != nil {
+		return nil, err
+	}
+	return cpipc.StartRecoveryNodeSigner(ctx, endpoint, signer.Issue)
 }
 
 func runConfiguredWorker(ctx context.Context, installation work.ID, file string, checkpoint func(context.Context) error) error {
@@ -107,6 +158,26 @@ func readRouteWorkerConfig(installation work.ID, file string, relay *cpipc.Endpo
 	if err != nil {
 		return WorkerConfig{}, err
 	}
+	logIntake, err := routeRoleEndpoint("CODENAME_LOG_INTAKE_SOCKET", "CODENAME_LOG_GATEWAY_UID")
+	if err != nil {
+		return WorkerConfig{}, err
+	}
+	sources, err := readConfiguredLogSources(os.Getenv("CODENAME_LOG_SOURCES_FILE"), logIntake)
+	if err != nil {
+		return WorkerConfig{}, err
+	}
+	materials, err := routeRoleEndpoint("CODENAME_PROVIDER_MATERIAL_SOCKET", "CODENAME_PROVIDER_MATERIAL_API_UID")
+	if err != nil {
+		return WorkerConfig{}, err
+	}
+	var recoveries *RecoveryProviderRuntime
+	if materials != nil {
+		files := keyFiles("/etc/codename", os.Geteuid(), 0)
+		recoveries = &RecoveryProviderRuntime{Egress: egress.New(), Keys: func() (*secrets.StorageKeyring, error) {
+			keys, _, err := files.workerKeys()
+			return keys, err
+		}}
+	}
 	principal, err := work.ParseID(os.Getenv("CODENAME_WORKER_PRINCIPAL_ID"))
 	if err != nil || principal == (work.ID{}) {
 		return WorkerConfig{}, cpipc.ErrConfig
@@ -119,6 +190,7 @@ func readRouteWorkerConfig(installation work.ID, file string, relay *cpipc.Endpo
 	return WorkerConfig{
 		DatabaseDSN: strings.TrimSpace(string(raw)), Installation: installation, Principal: ports.SubjectID(principal),
 		Signer: *signer, EdgeRelay: relay, RouteCompletion: complete, ScanInterval: 250 * time.Millisecond,
+		LogIntake: logIntake, LogSources: sources, ProviderMaterial: materials, RecoveryProviders: recoveries,
 		LeaseTTL: 3 * time.Minute,
 	}, nil
 }
@@ -135,4 +207,22 @@ func openAPIRouteCompletion(ctx context.Context, store *postgres.Store, installa
 		}
 		return err
 	})
+}
+
+func readConfiguredLogSources(file string, intake *cpipc.Endpoint) ([]ports.LogSource, error) {
+	if file == "" && intake == nil {
+		return nil, nil
+	}
+	if file == "" || intake == nil {
+		return nil, cpipc.ErrConfig
+	}
+	body, err := readAPISecret(file, 128*1024)
+	if err != nil {
+		return nil, err
+	}
+	var sources []ports.LogSource
+	if json.Unmarshal(body, &sources, json.RejectUnknownMembers(true)) != nil || !validLogSources(sources) {
+		return nil, cpipc.ErrConfig
+	}
+	return sources, nil
 }

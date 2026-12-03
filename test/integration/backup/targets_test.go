@@ -88,7 +88,12 @@ func openTargetRole(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn stri
 	target, err := url.Parse(dsn)
 	must(t, err)
 	target.User = url.UserPassword(login, password)
-	store, err := postgres.Open(ctx, target.String(), role, 2)
+	var store *postgres.Store
+	if role == postgres.Worker {
+		store, err = postgres.OpenWorker(ctx, target.String(), installation, 2, time.Minute)
+	} else {
+		store, err = postgres.Open(ctx, target.String(), role, 2)
+	}
 	must(t, err)
 	t.Cleanup(store.Close)
 	return store

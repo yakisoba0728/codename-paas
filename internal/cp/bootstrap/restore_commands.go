@@ -21,7 +21,7 @@ import (
 	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
-const restoreUsage = "usage: codename-server restore status|continue|exclude <target> --reason <reason> | restore --from <archive digest> --recovery-kit <file>"
+const restoreUsage = "usage: codename-server restore status|continue|exclude <target> --reason <reason>|unlock --recovery-key <file> | restore --from <archive digest> --recovery-kit <file>"
 
 type restoreCommand struct {
 	verb, reason string
@@ -52,6 +52,9 @@ func runRestoreCommand(ctx context.Context, args []string, output io.Writer) int
 	if len(args) == 0 {
 		_, _ = fmt.Fprintln(output, restoreUsage)
 		return 2
+	}
+	if args[0] == "unlock" || (args[0] == "continue" && len(args) > 1) {
+		return runRestoreTrustCommand(ctx, args, output)
 	}
 	if strings.HasPrefix(args[0], "--") {
 		return runRestoreStart(ctx, args, output)

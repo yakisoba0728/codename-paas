@@ -6,6 +6,9 @@ import (
 	"strconv"
 	"time"
 
+	"encoding/json"
+	"github.com/codename-dev/codename/internal/domain/recovery"
+
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
@@ -90,13 +93,13 @@ func providerRetryAt(purpose ports.SecretPurpose, started time.Time) time.Time {
 
 func (store *Store) HoldProviderRetry(ctx context.Context, fence ports.LeaseFence, retry ports.ProviderMaterialRetry) error {
 	return store.inWorkerTx(ctx, fence.Key.OrganizationID, func(tx pgx.Tx, q *sqlgen.Queries) error {
-		if err := store.completeLocalStep(ctx, q, fence, ports.StepReceipt{
+		if err := store.completeProviderStep(ctx, tx, q, fence, ports.StepReceipt{
 			WorkDigest: fence.WorkDigest, Result: runtime.Receipt{Outcome: runtime.OutcomeUnknown},
 		}); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `UPDATE operations SET retry_at=$3 WHERE org_id=$1 AND id=$2 AND phase='Held'
-			AND reason='result-unknown' AND action IN ('planServerAdd','planTunnelConnect','planTunnelRotate')`,
+			AND reason='result-unknown' AND action IN ('planServerAdd','planTunnelConnect','planTunnelRotate','recovery-provider-reissue')`,
 			postgresID(fence.Key.OrganizationID), postgresID(work.ID(fence.Key.OperationID)), retry.At)
 		return databaseError("could not schedule provider retry", err)
 	})
@@ -105,7 +108,7 @@ func (store *Store) HoldProviderRetry(ctx context.Context, fence ports.LeaseFenc
 func (store *Store) AcquireProviderStep(ctx context.Context, key ports.StepKey) (ports.LeaseFence, error) {
 	var fence ports.LeaseFence
 	err := store.inWorkerTx(ctx, key.OrganizationID, func(tx pgx.Tx, q *sqlgen.Queries) error {
-		state, err := store.lockOperation(ctx, q, key)
+		state, _, err := store.lockProviderOperation(ctx, tx, q, key)
 		if err != nil {
 			return err
 		}
@@ -113,8 +116,13 @@ func (store *Store) AcquireProviderStep(ctx context.Context, key ports.StepKey) 
 			if err := resumeProviderStep(ctx, tx, key); err != nil {
 				return err
 			}
+			state.Phase = sqlgen.OperationPhaseQueued
 		}
-		fence, err = store.acquireStep(ctx, q, key)
+		step, _, err := lockStepInOperation(ctx, q, key, state, false)
+		if err != nil {
+			return err
+		}
+		fence, err = store.acquireLockedStep(ctx, q, key, step)
 		return err
 	})
 	return fence, err
@@ -125,7 +133,7 @@ func resumeProviderStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) error
 	var retryAt time.Time
 	var ready bool
 	err := tx.QueryRow(ctx, `SELECT retry_at, retry_at<=clock_timestamp() FROM operations
-		WHERE org_id=$1 AND id=$2 AND action IN ('planServerAdd','planTunnelConnect','planTunnelRotate')
+		WHERE org_id=$1 AND id=$2 AND action IN ('planServerAdd','planTunnelConnect','planTunnelRotate','recovery-provider-reissue')
 		AND phase='Held' AND reason='result-unknown' AND retry_at IS NOT NULL AND cancel_requested_at IS NULL`,
 		org, operation).Scan(&retryAt, &ready)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -139,4 +147,65 @@ func resumeProviderStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) error
 	}
 	_, err = tx.Exec(ctx, `UPDATE operations SET phase='Queued', reason=NULL, retry_at=NULL WHERE org_id=$1 AND id=$2`, org, operation)
 	return databaseError("could not resume approved provider operation", err)
+}
+
+func (store *Store) lockProviderOperation(ctx context.Context, tx pgx.Tx, q *sqlgen.Queries,
+	key ports.StepKey) (sqlgen.LockStepOperationRow, bool, error) {
+	state, err := store.loadStepOperation(ctx, q, key)
+	if err != nil || !state.WritesLocked {
+		return state, false, err
+	}
+	var action string
+	var input []byte
+	err = tx.QueryRow(ctx, recoveryProviderLeaseSQL, postgresID(key.OrganizationID), postgresID(work.ID(key.OperationID)),
+		postgresID(store.installation), key.TrustGeneration).Scan(&action, &input)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return state, false, ErrWritesLocked
+	}
+	if err != nil {
+		return state, false, databaseError("could not load recovery provider lease", err)
+	}
+	var binding ProviderMaterialBinding
+	if action != string(recovery.ReissueProvider) || json.Unmarshal(input, &binding) != nil || !binding.matches(key, action) {
+		return state, false, ErrWritesLocked
+	}
+	job := recoveryProviderJob(store.installation, key.TrustGeneration, key.OrganizationID, binding.Account)
+	if err := checkRecoveryJob(ctx, tx, job); err != nil {
+		return state, false, err
+	}
+	return state, true, nil
+}
+
+const recoveryProviderLeaseSQL = `SELECT o.action,p.typed_input->'providerMaterial' FROM operations o
+JOIN change_plans p ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)
+JOIN organizations org ON org.id=o.org_id
+WHERE o.org_id=$1 AND o.id=$2 AND org.installation_id=$3 AND o.trust_generation=$4
+  AND o.action='recovery-provider-reissue' AND p.action=o.action AND p.phase='Applied'
+  AND p.trust_generation=o.trust_generation AND o.policy_generation=org.policy_generation
+  AND o.scope_kind='organization' AND o.authority='managed' AND p.actor_kind='human' AND p.actor_id=o.actor_id
+  AND EXISTS (SELECT FROM memberships m WHERE m.org_id=o.org_id AND m.user_id=o.actor_id AND m.revoked_at IS NULL AND m.role='admin')`
+
+func (store *Store) CompleteProviderStep(ctx context.Context, fence ports.LeaseFence, receipt ports.StepReceipt) error {
+	return store.inWorkerTx(ctx, fence.Key.OrganizationID, func(tx pgx.Tx, q *sqlgen.Queries) error {
+		return store.completeProviderStep(ctx, tx, q, fence, receipt)
+	})
+}
+
+func (store *Store) completeProviderStep(ctx context.Context, tx pgx.Tx, q *sqlgen.Queries, fence ports.LeaseFence,
+	receipt ports.StepReceipt) error {
+	state, recoveryJob, err := store.lockProviderOperation(ctx, tx, q, fence.Key)
+	if err != nil {
+		return err
+	}
+	step, cancelling, err := lockStepInOperation(ctx, q, fence.Key, state, true)
+	if err != nil {
+		return err
+	}
+	if err := finishLocalStep(ctx, q, fence, receipt, step, cancelling); err != nil {
+		return err
+	}
+	if recoveryJob && !cancelling && receipt.Result.Outcome == runtime.OutcomeObserved {
+		return settleStep(ctx, q, fence.Key, sqlgen.OperationPhaseSucceeded, "")
+	}
+	return nil
 }
