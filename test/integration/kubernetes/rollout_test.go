@@ -164,6 +164,7 @@ func assertSelectorRollback(t *testing.T, limited *rest.Config, admin, kube clie
 	failure.Kubernetes = &settings
 	before := readService(t, kube, config.Namespace, current.Resource)
 	config.Probe = rejectRevisionProbe{DataPlaneProbe: config.Probe, rejected: failure.RevisionID}
+	config.RolloutTimeout = 20 * time.Second
 	executor, err := adapter.New(limited, config)
 	check(t, err)
 	plan := stage(t, executor, config, failure)

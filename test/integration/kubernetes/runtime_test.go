@@ -126,7 +126,7 @@ func runtimeConfig(t *testing.T, admin client.Interface, ns string) adapter.Conf
 				SecretsEncrypted: true, RestrictedRBAC: true, CertificateReady: true, IngressControllerReady: true,
 			}
 		},
-		Probe: newHTTPSProbe(t, admin, ns), RolloutTimeout: 12 * time.Second,
+		Probe: newHTTPSProbe(t, admin, ns),
 	}
 }
 
