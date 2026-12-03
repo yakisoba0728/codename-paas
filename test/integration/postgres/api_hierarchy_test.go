@@ -410,12 +410,21 @@ VALUES ($1,$2,$3,2,3,'spool-limit',clock_timestamp())`, h.orgID(), agent, epoch)
 	}
 	_, err = h.admin.Exec(h.ctx, "DELETE FROM codename.logs WHERE org_id=$1 AND application_id=$2", h.orgID(), h.app)
 	require(t, err)
-	var expired server.Problem
-	h.call(t, false, "GET", logs+"?cursor="+page.Items[0].Cursor, h.token, nil, 410, &expired)
-	if expired.FirstAvailableCursor == nil {
-		t.Fatal("expired cursor did not include the first retained position")
-	}
+	h.assertExpiredStreamCursor(t, logs+"?cursor="+page.Items[0].Cursor, "application/json")
+}
 
+func (h *hierarchyFixture) assertExpiredStreamCursor(t *testing.T, path, accept string) {
+	t.Helper()
+	result := h.send(h.ctx, false, "GET", path, h.token, nil, map[string]string{"Accept": accept})
+	require(t, result.err)
+	if result.status != 410 || result.headers.Get("Content-Type") != "application/problem+json" {
+		t.Fatalf("expired cursor returned HTTP %d, content type %q", result.status, result.headers.Get("Content-Type"))
+	}
+	var expired server.StreamCursorGone
+	require(t, json.Unmarshal(result.body, &expired))
+	if expired.Code != "E-STREAM-001" || expired.Status != float64(410) || expired.FirstAvailableCursor == "" {
+		t.Fatal("expired cursor did not match the StreamCursorGone response")
+	}
 }
 
 func (h *hierarchyFixture) operations(t *testing.T) {
@@ -466,6 +475,7 @@ func (h *hierarchyFixture) operations(t *testing.T) {
 		!bytes.Contains(response.body, []byte(`"reason":"complete"`)) {
 		t.Fatalf("operation stream returned %d: %s", response.status, response.body)
 	}
+	h.checkExpiredOperationCursor(t, path, operation, response.body)
 
 	deletePath := h.application + "/delete/plan"
 	base.BaseGeneration = 2
@@ -476,6 +486,22 @@ func (h *hierarchyFixture) operations(t *testing.T) {
 	h.apply(t, deletion, h.token, "", nil, 403)
 	h.apply(t, deletion, h.token, h.applyProof(t, deletion, h.ref, app), nil, 202)
 	h.call(t, false, "GET", h.application, h.token, nil, 404, nil)
+}
+
+func (h *hierarchyFixture) checkExpiredOperationCursor(t *testing.T, path string, operation work.ID, stream []byte) {
+	t.Helper()
+	first, _, _ := bytes.Cut(stream, []byte("\n"))
+	var progress struct {
+		Cursor string `json:"cursor"`
+	}
+	require(t, json.Unmarshal(first, &progress))
+	if progress.Cursor == "" {
+		t.Fatal("operation progress omitted a resumable cursor")
+	}
+	_, err := h.admin.Exec(h.ctx, "DELETE FROM codename.observation_stream_entries WHERE org_id=$1 AND operation_id=$2",
+		h.orgID(), operation)
+	require(t, err)
+	h.assertExpiredStreamCursor(t, path+"/stream?includeLogs=true&cursor="+progress.Cursor, "application/x-ndjson")
 }
 
 func (h *hierarchyFixture) checkStreamRevocation(t *testing.T, path string) {

@@ -2738,7 +2738,7 @@ paths:
         '406':
           $ref: '#/components/responses/NotAcceptable'
         '410':
-          $ref: '#/components/responses/Gone'
+          $ref: '#/components/responses/StreamCursorGone'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -3185,7 +3185,7 @@ paths:
         '406':
           $ref: '#/components/responses/NotAcceptable'
         '410':
-          $ref: '#/components/responses/Gone'
+          $ref: '#/components/responses/StreamCursorGone'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -7556,6 +7556,22 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+    StreamCursorGone:
+      description: 로그·진행 스트림 커서가 보존 범위 밖
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+            - $ref: '#/components/schemas/Problem'
+            - properties:
+                code:
+                  const: E-STREAM-001
+                status:
+                  const: 410
+              required:
+              - code
+              - status
+              - firstAvailableCursor
     PreconditionFailed:
       description: 현재 검토용 digest와 If-Match가 다르다.
       content:
