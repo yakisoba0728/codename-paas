@@ -23,26 +23,32 @@ const postgresImage = "docker.io/library/postgres:18.7@sha256:64c8b0d31e4ab6ea66
 // Postgres starts the pinned bundle and returns a short-lived loopback DSN.
 func Postgres(t testing.TB) (context.Context, string) {
 	t.Helper()
+	ctx, dsn, _ := PostgresContainer(t)
+	return ctx, dsn
+}
+
+// PostgresContainer also provides the isolated container for tests that run local root commands.
+func PostgresContainer(t testing.TB) (context.Context, string, testcontainers.Container) {
+	t.Helper()
 	run := newLiveRun(t, "CODENAME_TEST_POSTGRES")
 	lab, err := newDockerRun(run)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dsn, err := lab.postgres()
+	dsn, node, err := lab.postgres()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return run.ctx, dsn
+	return run.ctx, dsn, node
 }
 
-func (lab dockerRun) postgres() (string, error) {
-	password := rand.Text()
-	_, dsn, err := lab.postgresContainer("postgres", "", password, nil, nil)
+func (lab dockerRun) postgres() (string, testcontainers.Container, error) {
+	node, dsn, err := lab.postgresContainer("postgres", "", rand.Text(), nil, nil)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	err = lab.waitPostgres(dsn)
-	return dsn, err
+	return dsn, node, err
 }
 
 func (lab dockerRun) postgresContainer(name, networkName, password string, env map[string]string, entrypoint []string) (testcontainers.Container, string, error) {

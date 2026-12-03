@@ -45,17 +45,8 @@ func (s *IdentityStore) ApproveEnrollment(ctx context.Context, scope ports.Tenan
 		if err := s.approveEnrollmentOnce(ctx, tx, bound, stepUp, intent, input, trust, replayDigest); err != nil {
 			return err
 		}
-		values, err := bound.queries.ReadFleetEnrollments(ctx, sqlgen.ReadFleetEnrollmentsParams{
-			OrgID: bound.org(), ID: postgresID(input.ID), PageLimit: 1,
-		})
-		if err != nil {
-			return databaseError("could not read approved enrollment", err)
-		}
-		if len(values) != 1 {
-			return errcode.RES001
-		}
-		result = fleetEnrollment(values[0])
-		return nil
+		result, err = readApprovedFleetEnrollment(ctx, bound, input.ID)
+		return err
 	})
 	code := errcode.Of(err)
 	if err != nil && code != errcode.PLATFORM001 && code != errcode.PLATFORM002 {
@@ -87,6 +78,19 @@ func (bound *planRows) enrollmentApprovalAccess(ctx context.Context, scope ports
 		return 0, errcode.AUTH003
 	}
 	return trust, nil
+}
+
+func readApprovedFleetEnrollment(ctx context.Context, rows *planRows, enrollment work.ID) (ports.FleetEnrollment, error) {
+	values, err := rows.queries.ReadFleetEnrollments(ctx, sqlgen.ReadFleetEnrollmentsParams{
+		OrgID: rows.org(), ID: postgresID(enrollment), PageLimit: 1,
+	})
+	if err != nil {
+		return ports.FleetEnrollment{}, databaseError("could not read approved enrollment", err)
+	}
+	if len(values) != 1 {
+		return ports.FleetEnrollment{}, errcode.RES001
+	}
+	return fleetEnrollment(values[0]), nil
 }
 
 func (s *IdentityStore) approveEnrollmentOnce(ctx context.Context, tx ports.TenantTx, rows *planRows, stepUp ports.StepUpAuthenticator,

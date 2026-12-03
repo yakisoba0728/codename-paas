@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -224,6 +225,11 @@ func excludeRecoveryTarget(ctx context.Context, tx pgx.Tx, state recovery.State,
 	if err != nil || completed {
 		return errors.Join(recovery.ErrRestore, err)
 	}
+	if ref.Kind == recovery.ProviderTarget {
+		if err := checkProviderAttemptBeforeExclusion(ctx, tx, state, ref); err != nil {
+			return err
+		}
+	}
 	if err := deactivateExcludedTarget(ctx, tx, ref); err != nil {
 		return err
 	}
@@ -237,6 +243,23 @@ func excludeRecoveryTarget(ctx context.Context, tx pgx.Tx, state recovery.State,
 		return recovery.ErrRestore
 	}
 	return auditRecoveryExclusion(ctx, tx, state, ref, reason)
+}
+
+// BeginProviderMaterialAttempt holds the shared trust lock until its evidence commits.
+func checkProviderAttemptBeforeExclusion(ctx context.Context, tx pgx.Tx, state recovery.State, ref recovery.TargetRef) error {
+	var pending bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM domain_events e WHERE e.org_id=$1
+		AND e.event_type=$2 AND e.payload->>'recoveryAccount'=$3 AND e.payload->>'trustGeneration'=$4
+		AND NOT EXISTS (SELECT FROM secret_versions v WHERE v.org_id=e.org_id
+			AND v.id::text=e.payload->>'version' AND v.secret_id::text=e.payload->>'secret'))`,
+		postgresID(ref.Organization), providerAttemptType, ref.ID.String(), fmt.Sprint(state.Generation)).Scan(&pending)
+	if err != nil {
+		return databaseError("could not check outstanding provider material", err)
+	}
+	if pending {
+		return recovery.ErrRestore
+	}
+	return nil
 }
 
 func deactivateExcludedTarget(ctx context.Context, tx pgx.Tx, ref recovery.TargetRef) error {

@@ -49,3 +49,26 @@ func TestRestoreFenceRequiresAnExplicitPreviousStop(t *testing.T) {
 		t.Fatal("unlock did not require a recovery key")
 	}
 }
+
+func TestBreakGlassRequiresReasonAndMFASession(t *testing.T) {
+	args := []string{"unlock", "--break-glass", "--recovery-key", "/keys/recovery"}
+	if _, err := parseRestoreTrust(args); err == nil {
+		t.Fatal("emergency authorization accepted no reason or operator MFA")
+	}
+	args = append(args, "--reason", "checkpoint storage lost")
+	if _, err := parseRestoreTrust(args); err == nil {
+		t.Fatal("emergency authorization accepted no operator MFA evidence")
+	}
+	args = append(args, "--operator-session-file", "/keys/operator-session")
+	if _, err := parseRestoreTrust(args); err != nil {
+		t.Fatalf("emergency authorization rejected both required fields: %v", err)
+	}
+}
+
+func TestCheckpointReplayUsesRecoveryKit(t *testing.T) {
+	const digest = "1234567800000000000000000000000000000000000000000000000000000000"
+	args := []string{"continue", "--recovery-kit", "/keys/kit", "--checkpoint-head", "12:3:" + digest}
+	if _, err := parseRestoreCommand(args); err != nil {
+		t.Fatalf("checkpoint replay rejected the recovery kit and independent head: %v", err)
+	}
+}

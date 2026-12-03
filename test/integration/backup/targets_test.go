@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"net/url"
 	"slices"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const restoreOrg = "00000000-0000-4000-8000-00000000000a"
@@ -55,18 +57,21 @@ func TestRecoveryTargetsExclusion(t *testing.T) {
 		}) {
 		t.Fatalf("replayed recovery target inventory = %+v", status)
 	}
-	signer := openTargetRole(t, ctx, admin, dsn, postgres.Signer)
-	api := openTargetRole(t, ctx, admin, dsn, postgres.API)
+	signerDSN := targetRoleDSN(t, ctx, admin, dsn, postgres.Signer)
+	apiDSN := targetRoleDSN(t, ctx, admin, dsn, postgres.API)
+	signer := openTargetStore(t, ctx, signerDSN, postgres.Signer)
+	api := openTargetStore(t, ctx, apiDSN, postgres.API)
 	worker := openTargetRole(t, ctx, admin, dsn, postgres.Worker)
 	checkAdministratorRecovery(t, ctx, admin, api, service)
 	checkNodeExclusion(t, ctx, admin, service, signer, api, node, other)
 	checkProviderExclusion(t, ctx, admin, service, worker, api, account, revalidated)
 	checkExclusionAudits(t, ctx, admin)
+	checkExcludedTargetPolicies(t, ctx, signerDSN, apiDSN, node, account)
 }
 
 func installRecoveryTargetsSchema(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 	t.Helper()
-	for _, migration := range []string{"recovery_revocation_permissions", "recovery_execution_read", "recovery_targets"} {
+	for _, migration := range []string{"recovery_revocation_permissions", "recovery_execution_read", "recovery_targets", "recovery_provider_exclusion_fence"} {
 		applyRecoveryMigration(t, ctx, conn, migration)
 	}
 }
@@ -80,7 +85,11 @@ func targetRef(t *testing.T, ref string) recovery.TargetRef {
 
 func openTargetRole(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn string, role postgres.Role) *postgres.Store {
 	t.Helper()
-	login := targetRoleDSN(t, ctx, admin, dsn, role)
+	return openTargetStore(t, ctx, targetRoleDSN(t, ctx, admin, dsn, role), role)
+}
+
+func openTargetStore(t *testing.T, ctx context.Context, login string, role postgres.Role) *postgres.Store {
+	t.Helper()
 	var err error
 	var store *postgres.Store
 	if role == postgres.Worker {
@@ -284,5 +293,48 @@ func checkExclusionAudits(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 		(SELECT count(*) FROM codename.installation_audit WHERE action='restore.continue')`).Scan(&installs, &orgs, &advances))
 	if installs != 2 || orgs != 2 || advances != 4 {
 		t.Fatalf("restore audit rows: install=%d organization=%d advance=%d", installs, orgs, advances)
+	}
+}
+
+func checkExcludedTargetPolicies(t *testing.T, ctx context.Context, signerDSN, apiDSN string, node, provider recovery.TargetRef) {
+	t.Helper()
+	for _, test := range []struct {
+		name, dsn, role, statement string
+		target                     recovery.TargetRef
+		code                       string
+	}{
+		{"signer cannot reapprove an excluded agent", signerDSN, "codename_signer",
+			"UPDATE codename.agents SET trust_generation=3 WHERE org_id=$1 AND id=$2", node, ""},
+		{"signer cannot issue an excluded agent certificate", signerDSN, "codename_signer",
+			`INSERT INTO codename.agent_certificates(org_id,agent_id,serial,trust_generation,enrollment_generation,
+				certificate_chain_der,issued_at,expires_at) VALUES($1,$2,'\x42',3,1,'\x42',now(),now()+interval '1 day')`, node, "42501"},
+		{"api cannot activate an excluded provider", apiDSN, "codename_api",
+			"UPDATE codename.provider_accounts SET active=true WHERE org_id=$1 AND id=$2", provider, "42501"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			login, err := pgx.Connect(ctx, test.dsn)
+			must(t, err)
+			defer func() { _ = login.Close(ctx) }()
+			tx, err := login.Begin(ctx)
+			must(t, err)
+			defer func() { _ = tx.Rollback(ctx) }()
+			_, err = tx.Exec(ctx, "SET LOCAL ROLE "+test.role)
+			must(t, err)
+			_, err = tx.Exec(ctx, `SELECT set_config('app.installation_id',$1,true),set_config('app.org_id',$2,true)`,
+				installation.String(), test.target.Organization.String())
+			must(t, err)
+			result, err := tx.Exec(ctx, test.statement, test.target.Organization, test.target.ID)
+			if test.code == "" {
+				must(t, err)
+				if result.RowsAffected() != 0 {
+					t.Fatal("the excluded agent was changed")
+				}
+				return
+			}
+			var failure *pgconn.PgError
+			if !errors.As(err, &failure) || failure.Code != test.code {
+				t.Fatalf("expected SQLSTATE %s, got %v", test.code, err)
+			}
+		})
 	}
 }

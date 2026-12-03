@@ -19,6 +19,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
 	"github.com/codename-dev/codename/internal/domain/operations"
+	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
@@ -33,7 +34,7 @@ import (
 const recoveryCFAccount = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 const recoveryCFToken = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-func runRecoveredProvider(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn, workerDSN string, api *postgres.Store, fixture recoveryProviderFixture) {
+func runRecoveredProvider(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn, workerDSN string, api *postgres.Store, fixture recoveryProviderFixture, tryExclude func(context.Context) error) {
 	t.Helper()
 	keys := seedRecoveryProviderCredential(t, ctx, admin, fixture)
 	prepareRecoveryProviderQueue(t, ctx, admin, dsn, fixture)
@@ -41,7 +42,7 @@ func runRecoveredProvider(t *testing.T, ctx context.Context, admin *pgx.Conn, ds
 	must(t, err)
 	t.Cleanup(func() { _ = providerDB.Close(ctx) })
 	provider := &recoveryCloudflare{fixture: fixture, evidence: providerDB}
-	intake := reportingProviderIntake{t: t, next: postgres.ProviderIntake{Store: api, Installation: installation, ActiveKey: keys.CheckIssuedKey}}
+	intake := reportingProviderIntake{t: t, tryExclude: tryExclude, next: postgres.ProviderIntake{Store: api, Installation: installation, ActiveKey: keys.CheckIssuedKey}}
 	worker, err := postgres.OpenWorker(ctx, workerDSN, installation, 2, time.Minute)
 	must(t, err)
 	_, err = worker.Acquire(ctx, fixture.step)
@@ -236,11 +237,16 @@ func (m *recoveryCloudflare) Do(ctx context.Context, _ ports.ApprovedDestination
 }
 
 type reportingProviderIntake struct {
-	t    *testing.T
-	next postgres.ProviderIntake
+	t          *testing.T
+	next       postgres.ProviderIntake
+	tryExclude func(context.Context) error
 }
 
 func (r reportingProviderIntake) AcceptIssued(ctx context.Context, step ports.ApprovedStepRef, material ports.SealedProviderMaterial) (ports.SecretVersionRef, error) {
+	if err := r.tryExclude(ctx); !errors.Is(err, recovery.ErrRestore) {
+		r.t.Error("provider exclusion was not refused between the remote response and ciphertext acceptance")
+		return ports.SecretVersionRef{}, fmt.Errorf("unexpected exclusion result: %v", err)
+	}
 	version, err := r.next.AcceptIssued(ctx, step, material)
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) {

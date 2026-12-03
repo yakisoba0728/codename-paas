@@ -31,7 +31,7 @@ func TestExternalBackupRolePreflight(t *testing.T) {
 		exit               int
 	}{
 		{"cannot-create-bypassrls", restricted.String(), "cannot create the BYPASSRLS backup role", 1},
-		{"can-create-bypassrls", adminDSN, "backup role preflight passed", 0},
+		{"can-create-bypassrls", adminDSN, "external PostgreSQL 18 role preflight passed", 0},
 	} {
 		t.Run(item.name, func(t *testing.T) {
 			must(t, os.WriteFile(path, []byte(item.dsn), 0o600))

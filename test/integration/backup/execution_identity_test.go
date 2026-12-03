@@ -41,6 +41,7 @@ type recoveryAdministrator struct {
 	clock    *recoveryAdminClock
 	password secretvalue.Value
 	totp     []byte
+	key      [32]byte
 	admin    *pgx.Conn
 }
 
@@ -50,7 +51,7 @@ func bootstrapRecoveryAdministrator(t *testing.T, ctx context.Context, admin *pg
 	_, err := rand.Read(random[:])
 	must(t, err)
 	key := secretvalue.New(random[:])
-	clear(random[:])
+	t.Cleanup(func() { clear(random[:]) })
 	defer key.Destroy()
 	backend, err := postgres.NewIdentityStore(api, installation, key)
 	must(t, err)
@@ -92,12 +93,19 @@ func bootstrapRecoveryAdministrator(t *testing.T, ctx context.Context, admin *pg
 	}
 	_, err = admin.Exec(ctx, `INSERT INTO codename.memberships(org_id,user_id,role) VALUES ($1,$2,'admin')`, restoreOrg, work.ID(result.Subject))
 	must(t, err)
-	return recoveryAdministrator{backend: backend, auth: auth, clock: timer, password: password, totp: totp, admin: admin}
+	return recoveryAdministrator{backend: backend, auth: auth, clock: timer, password: password, totp: totp, key: random, admin: admin}
 }
 
 func (a recoveryAdministrator) login(t *testing.T, ctx context.Context) ports.HumanSession {
 	t.Helper()
-	a.clock.current = time.Now().UTC().Truncate(time.Microsecond)
+	issued := a.loginAt(t, ctx, time.Now())
+	defer issued.Token.Destroy()
+	return issued.Session
+}
+
+func (a recoveryAdministrator) loginAt(t *testing.T, ctx context.Context, at time.Time) identity.IssuedSession {
+	t.Helper()
+	a.clock.current = at.UTC().Truncate(time.Microsecond)
 	challenge, err := a.auth.BeginLogin(ctx, recoveryAdminAccount, a.password)
 	must(t, err)
 	defer challenge.Token.Destroy()
@@ -105,8 +113,7 @@ func (a recoveryAdministrator) login(t *testing.T, ctx context.Context) ports.Hu
 	defer evidence.Destroy()
 	issued, err := a.auth.FinishLogin(ctx, challenge.Token, identity.TOTP, evidence)
 	must(t, err)
-	defer issued.Token.Destroy()
-	return issued.Session
+	return issued
 }
 
 func (a recoveryAdministrator) approveNode(t *testing.T, ctx context.Context, session ports.HumanSession, request ports.RecoveryNodeRequest) {

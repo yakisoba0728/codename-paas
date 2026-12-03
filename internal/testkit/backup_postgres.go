@@ -40,9 +40,14 @@ func PostgresRoleSQL(t testing.TB, dbDir, database string, newInstall bool) stri
 	if newInstall {
 		paths = append(paths, "new-install-schemas.sql")
 	}
+	root, err := os.OpenRoot(dbDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
 	var sql strings.Builder
 	for _, path := range paths {
-		raw, err := os.ReadFile(filepath.Join(dbDir, path))
+		raw, err := root.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -29,7 +29,7 @@ confirmation_tokens|5|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:U
 decision_replays|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*
 dispatch_organizations|2|codename_api:INSERT:installation_id,next_check_at,org_id;codename_api:SELECT:next_check_at,org_id;codename_api:UPDATE:next_check_at;codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
 dns_records|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:DELETE:*;codename_worker:INSERT:*;codename_worker:SELECT:*;codename_worker:UPDATE:*
-domain_events|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:INSERT:*;codename_worker:SELECT:*
+domain_events|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_recovery:SELECT:event_type,org_id,payload,source;codename_worker:INSERT:*;codename_worker:SELECT:*
 enrollment_decisions|조직|codename_api:INSERT:*;codename_backup:SELECT:*;codename_signer:SELECT:*
 enrollment_token_index|5|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_signer:SELECT:*
 enrollments|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:generation,phase,request_approved_at,request_approved_by;codename_backup:SELECT:*;codename_recovery:SELECT:id,org_id,revoked_at;codename_recovery:UPDATE:revoked_at;codename_signer:SELECT:agent_id,consumed_at,csr_der,csr_fingerprint,delivery_public_key,expires_at,generation,id,issued_at,org_id,phase,request_approved_at,request_approved_by,requested_roles,revoked_at,target_id,trust_generation;codename_signer:UPDATE:agent_id,consumed_at,csr_der,csr_fingerprint,delivery_public_key,poll_challenge_mac;codename_worker:SELECT:agent_id,expires_at,generation,id,org_id,phase,requested_roles,revoked_at,target_id,trust_generation
@@ -65,7 +65,7 @@ plan_index|5|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;c
 project_grants|조직|codename_api:SELECT:*;codename_backup:SELECT:*;codename_recovery:SELECT:org_id,project_id,revoked_at,user_id;codename_recovery:UPDATE:revoked_at;codename_worker:SELECT:*
 projects|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_worker:SELECT:*
 provider_account_work|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:outcome;codename_backup:SELECT:*;codename_worker:SELECT:*
-provider_accounts|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_recovery:SELECT:active,id,org_id;codename_recovery:UPDATE:active;codename_worker:SELECT:*
+provider_accounts|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_recovery:SELECT:active,credential_version_id,id,org_id;codename_recovery:UPDATE:active;codename_worker:SELECT:*
 provider_tailnet_tags|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_worker:SELECT:*
 provider_tailnet_work|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:SELECT:*
 provider_tunnel_work|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_backup:SELECT:*;codename_worker:SELECT:*;codename_worker:UPDATE:connections_retired
@@ -97,7 +97,7 @@ runtime_reservations|조직|codename_api:SELECT:cpu_millicores,id,memory_bytes,o
 scheduled_actions|조직|codename_api:INSERT:*;codename_backup:SELECT:*;codename_signer:SELECT:*;codename_worker:SELECT:*
 secret_payloads|조직|codename_api:INSERT:*;codename_backup:SELECT:*;codename_worker:SELECT:*
 secret_refs|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_recovery:SELECT:id,needs_review,org_id;codename_recovery:UPDATE:needs_review;codename_signer:SELECT:archived_at,delivery_mode,environment_id,generation,id,needs_review,org_id,project_id,secret_key;codename_worker:SELECT:*
-secret_versions|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:id,org_id,purpose,revoked_at,secret_id,version_no;codename_worker:SELECT:*
+secret_versions|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_recovery:SELECT:id,org_id,revoked_at,secret_id;codename_recovery:UPDATE:revoked_at;codename_signer:SELECT:id,org_id,purpose,revoked_at,secret_id,version_no;codename_worker:SELECT:*
 servers|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:decommissioned_at,generation,id,network_provider,org_id,roles;codename_worker:SELECT:*;codename_worker:UPDATE:isolation_degraded
 service_volume_mounts|조직|codename_api:DELETE:*;codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:application_id,claim_id,environment_id,mount_path,org_id,project_id,read_only,service_id;codename_worker:SELECT:*
 services|조직|codename_api:INSERT:*;codename_api:SELECT:*;codename_api:UPDATE:*;codename_backup:SELECT:*;codename_signer:SELECT:application_id,availability,environment_id,id,name,org_id,project_id,spec;codename_worker:SELECT:*

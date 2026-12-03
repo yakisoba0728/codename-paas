@@ -23,10 +23,11 @@ import (
 )
 
 type restoreKit struct {
-	BackupIdentity  string          `json:"backup_identity"`
-	BackupVerifyKey string          `json:"backup_verify_key"`
-	MasterKeyFile   string          `json:"master_key_file"`
-	TrustFloor      work.Generation `json:"trust_floor"`
+	BackupIdentity      string          `json:"backup_identity"`
+	BackupVerifyKey     string          `json:"backup_verify_key"`
+	CheckpointVerifyKey string          `json:"checkpoint_verify_key"`
+	MasterKeyFile       string          `json:"master_key_file"`
+	TrustFloor          work.Generation `json:"trust_floor"`
 }
 
 type restoreArchiveInputs struct {

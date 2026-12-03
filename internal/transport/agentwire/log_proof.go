@@ -3,6 +3,7 @@ package agentwire
 import (
 	"crypto/ed25519"
 	"crypto/subtle"
+	"time"
 
 	"github.com/codename-dev/codename/internal/workcodec"
 )
@@ -48,4 +49,18 @@ func VerifyLogGrantSignature(grant *DataStreamGrant, key ed25519.PublicKey) erro
 		return ErrFrame
 	}
 	return nil
+}
+
+func SignLogGrant(grant *DataStreamGrant, issuedAt, expiresAt time.Time, sign func([]byte) ([]byte, error)) ([]byte, error) {
+	grant.IssuedAt = workcodec.Timestamp(issuedAt)
+	grant.ExpiresAt = workcodec.Timestamp(expiresAt)
+	input, err := workcodec.SigningInput(grant)
+	if err != nil {
+		return nil, err
+	}
+	grant.Grant, err = sign(input)
+	if err != nil {
+		return nil, err
+	}
+	return Encode(grant)
 }

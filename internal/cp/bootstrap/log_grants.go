@@ -119,18 +119,9 @@ func (s EdgeSigner) SignLogGrant(ctx context.Context, request ports.LogGrantSign
 		ref := request.Session.Session
 		grant := &agentwire.DataStreamGrant{SessionId: ref.SessionID.String(), AgentId: ref.AgentID.String(),
 			TrustGeneration: uint64(ref.TrustGeneration), StreamId: request.Stream.String(), ApplicationId: request.Source.Application.String(),
-			OperationId: optionalLogID(request.Source.Operation), KeyId: name, IssuedAt: agentwire.Timestamp(request.IssuedAt),
-			ExpiresAt: agentwire.Timestamp(request.ExpiresAt), Cursor: &agentwire.SpoolCursor{
+			OperationId: optionalLogID(request.Source.Operation), KeyId: name, Cursor: &agentwire.SpoolCursor{
 				SpoolEpoch: request.Source.Epoch.String(), NextOffset: request.NextOffset}}
-		preimage, err := agentwire.SigningInput(grant)
-		if err != nil {
-			return nil, err
-		}
-		grant.Grant, err = s.Key.Sign(preimage)
-		if err != nil {
-			return nil, err
-		}
-		return agentwire.Encode(grant)
+		return agentwire.SignLogGrant(grant, request.IssuedAt, request.ExpiresAt, s.Key.Sign)
 	})
 	if errors.Is(err, errcode.AGENT003) {
 		return nil, errors.Join(cpipc.ErrDenied, err)

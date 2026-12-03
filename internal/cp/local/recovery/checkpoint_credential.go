@@ -32,12 +32,17 @@ func PrepareCheckpointDirectory(path string) error {
 	}
 	defer func() { _ = parent.Close() }()
 	name := filepath.Base(path) + ".d"
-	if err := parent.Mkdir(name, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+	created := parent.Mkdir(name, 0o700)
+	if created != nil && !errors.Is(created, os.ErrExist) {
 		return ErrCheckpointCredential
 	}
 	info, err := parent.Lstat(name)
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 || !fileOwner(info, os.Geteuid()) {
 		return ErrCheckpointCredential
+	}
+	// Opening the directory requires read access. The worker's 0400 file protects the credential.
+	if os.Geteuid() == 0 && info.Mode().Perm()&0o055 != 0o055 {
+		return parent.Chmod(name, 0o755)
 	}
 	return nil
 }
@@ -103,6 +108,9 @@ func ReadCheckpointCredential(path string, owner int) ([]byte, error) {
 		return nil, ErrCheckpointCredential
 	}
 	root, err := checkpointDirectory(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.Join(ErrCheckpointCredential, os.ErrNotExist)
+	}
 	if err != nil {
 		return nil, ErrCheckpointCredential
 	}

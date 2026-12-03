@@ -83,6 +83,37 @@ func (f *checkpointCommandEgress) Do(_ context.Context, scope ports.ApprovedDest
 	return ports.BoundedResponse{Status: http.StatusOK, Body: bytes.Clone(f.objects[url.Path])}, nil
 }
 
+func TestFreshHostCheckpointSetNeedsGenerationDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires a non-root fixture UID")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	backupPath := filepath.Join(dir, "backup")
+	backup := `{"endpoint":"https://s3.example.test","bucket":"database-backup","region":"us-east-1","access_key_id":"backup-id","secret_key":"backup-only"}`
+	if err := os.WriteFile(backupPath, []byte(backup), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	org := work.ID{2}
+	store := &checkpointCommandStore{location: recovery.CheckpointLocation{
+		Organization: org, Endpoint: "https://s3.example.test", Bucket: "checkpoints", CredentialGeneration: 1,
+	}}
+	network := &checkpointCommandEgress{objects: map[string][]byte{}}
+	command := checkpointCommand{backupFile: backupPath, organization: org.String(), endpoint: store.location.Endpoint, bucket: store.location.Bucket}
+	localSet := checkpointLocal{Store: store, Installation: work.ID{1}, Path: filepath.Join(dir, "checkpoint-credential"),
+		WorkerUID: os.Geteuid(), Egress: network}
+	input := strings.NewReader(`{"region":"us-east-1","access_key_id":"restored-id","secret_key":"restored-only"}`)
+	if err := localSet.set(t.Context(), command, input); err != nil {
+		t.Fatalf("fresh host set failed after %d storage requests: %v", len(network.access), err)
+	}
+	if store.location.CredentialGeneration != 2 || len(network.access) == 0 {
+		t.Fatal("fresh host did not verify and commit its next credential generation")
+	}
+	checkpointVerifyAndKey(t, localSet, command, network, "restored-id")
+}
+
 func TestCheckpointCredentialCommandVerifiesBeforeRotation(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("requires a non-root worker fixture UID")
