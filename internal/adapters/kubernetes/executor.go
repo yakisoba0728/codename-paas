@@ -5,9 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
@@ -64,6 +67,32 @@ type Executor struct {
 }
 
 var _ runtime.RuntimeExecutor = (*Executor)(nil)
+
+type ServiceAccount struct {
+	Server    string `json:"server"`
+	CAFile    string `json:"caFile"`
+	TokenFile string `json:"tokenFile"`
+}
+
+func OpenServiceAccount(ctx context.Context, account ServiceAccount, config Config) (*Executor, error) {
+	server, err := url.Parse(account.Server)
+	if err != nil || server.Scheme != "https" || server.Hostname() == "" || server.User != nil ||
+		(server.Path != "" && server.Path != "/") || server.RawQuery != "" || server.ForceQuery || server.Fragment != "" ||
+		!filepath.IsAbs(account.CAFile) || !filepath.IsAbs(account.TokenFile) {
+		return nil, errors.New("invalid Kubernetes service account configuration")
+	}
+	executor, err := New(&rest.Config{
+		Host: server.String(), BearerTokenFile: account.TokenFile,
+		TLSClientConfig: rest.TLSClientConfig{CAFile: account.CAFile},
+	}, config)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := executor.kube.CoreV1().Namespaces().Get(ctx, config.Namespace, meta.GetOptions{}); err != nil {
+		return nil, err
+	}
+	return executor, nil
+}
 
 func New(clientConfig *rest.Config, config Config) (*Executor, error) {
 	if clientConfig == nil || !config.valid() {

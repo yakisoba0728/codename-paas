@@ -5,13 +5,16 @@ package docker_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
-	adapter "github.com/codename-dev/codename/internal/adapters/docker"
+	"github.com/codename-dev/codename/internal/agent/bootstrap"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	planner "github.com/codename-dev/codename/internal/runtimeplan/docker"
 	"github.com/codename-dev/codename/internal/testkit"
+	runtimeconformance "github.com/codename-dev/codename/test/integration/runtime"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
@@ -21,12 +24,13 @@ const fixtureBody = "cn-r3a-ready\n"
 type node struct {
 	ctx      context.Context
 	engine   *client.Client
-	executor *adapter.Executor
+	executor runtime.RuntimeExecutor
+	planner  runtime.RuntimePlanner
 	target   work.TargetRef
 }
 
 func TestDinD(t *testing.T) {
-	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r3a-", UnixSocket: true})
+	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r3i-", UnixSocket: true})
 	var nodes [3]node
 	for i, lab := range labs {
 		nodes[i] = newNode(t, ctx, lab, byte(i))
@@ -34,6 +38,9 @@ func TestDinD(t *testing.T) {
 	digest := loadFixture(t, ctx, nodes, labs[0].ImageID)
 	image := fixtureRepo + "@sha256:" + digest.String()
 	repo := fixtureRepo
+	t.Run("IR3-D-01", func(t *testing.T) {
+		checkConformance(t, nodes[0], placement(nodes[0], 50, repo, digest))
+	})
 	t.Run("same OCI digest and isolated networks", func(t *testing.T) {
 		testPlacement(t, nodes, image, repo, digest)
 	})
@@ -50,13 +57,34 @@ func newNode(t *testing.T, ctx context.Context, lab testkit.DinDNode, index byte
 	engine := must(lab.NewClient())
 	t.Cleanup(func() { check(t, engine.Close()) })
 	target := work.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{10, index}, AgentID: work.ID{11, index}}
-	executor := must(adapter.New(engine, work.ID{1}, target))
-	caps := must(executor.Capabilities(ctx, target))
+	components, err := bootstrap.OpenRuntime(ctx, bootstrap.RuntimeConfig{
+		Role: work.RoleWorkload, Target: target, Installation: work.ID{1},
+		DockerSocket: strings.TrimPrefix(engine.DaemonHost(), "unix://"), Kubernetes: &bootstrap.KubernetesRuntimeConfig{},
+	})
+	check(t, err)
+	t.Cleanup(func() { check(t, components.Close()) })
+	caps := must(components.Executor.Capabilities(ctx, target))
 	if caps.Version != "29.10.1" || caps.APIVersion != "1.57" || len(caps.Diagnostics) != 0 {
 		t.Fatalf("Docker 능력 협상 실패: %+v", caps)
 	}
 	t.Logf("node=%s engine=%s api=%s", lab.Name, caps.Version, caps.APIVersion)
-	return node{ctx: ctx, engine: engine, executor: executor, target: target}
+	return node{ctx: ctx, engine: engine, executor: components.Executor, planner: components.Planner, target: target}
+}
+
+func checkConformance(t *testing.T, n node, in runtime.ResolvedPlacement) {
+	t.Helper()
+	runtimeconformance.Run(t, runtimeconformance.Fixture{
+		Planner: n.planner, Executor: n.executor, Placement: in,
+		WorkKey: work.WorkKey{
+			InstallationID: in.Docker.InstallationID, OrganizationID: in.Docker.OrganizationID,
+			OperationID: work.ID{9}, TargetID: in.Target.TargetID,
+		},
+		WantCapabilities: runtime.CapabilitySet{
+			Runtime: work.RuntimeDocker, Version: "29.10.1", APIVersion: "1.57",
+		},
+		WantActions: []work.ActionKind{work.ActionEnsureRevision},
+		Timeout:     15 * time.Second,
+	})
 }
 
 func placement(n node, resource byte, repo string, digest work.Digest) runtime.ResolvedPlacement {
