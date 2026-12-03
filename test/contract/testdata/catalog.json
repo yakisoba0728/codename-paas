@@ -12,6 +12,7 @@
       "F-MCP-004"
     ],
     "cli": {
+      "flow": "direct",
       "command": "plan apply"
     },
     "mcp": {
@@ -38,6 +39,7 @@
       "F-MCP-004"
     ],
     "cli": {
+      "flow": "direct",
       "command": "approval approve"
     },
     "mcp": {
@@ -56,6 +58,7 @@
       "F-DEP-012"
     ],
     "cli": {
+      "flow": "direct",
       "command": "approval approve-batch"
     },
     "mcp": {
@@ -75,6 +78,7 @@
       "F-SEC-002"
     ],
     "cli": {
+      "flow": "direct",
       "command": "enrollment approve"
     },
     "mcp": {
@@ -95,6 +99,10 @@
       "F-IAM-004"
     ],
     "cli": {
+      "flow": "direct",
+      "then": [
+        "bootstrapComplete"
+      ],
       "command": "codename-server init",
       "transport": "unix"
     },
@@ -116,6 +124,7 @@
       "F-IAM-004"
     ],
     "cli": {
+      "flow": "direct",
       "command": "codename-server init",
       "transport": "unix"
     },
@@ -137,6 +146,7 @@
       "F-SRV-001"
     ],
     "cli": {
+      "flow": "direct",
       "command": "token create"
     },
     "mcp": {
@@ -156,6 +166,7 @@
       "F-MCP-004"
     ],
     "cli": {
+      "flow": "direct",
       "command": "approval deny"
     },
     "mcp": {
@@ -175,6 +186,7 @@
       "F-ENV-005"
     ],
     "cli": {
+      "flow": "read",
       "command": "spec diff"
     },
     "mcp": {
@@ -197,6 +209,7 @@
       "F-MCP-004"
     ],
     "cli": {
+      "flow": "direct",
       "command": "ai disable"
     },
     "mcp": {
@@ -215,6 +228,7 @@
       "F-MCP-004"
     ],
     "cli": {
+      "flow": "direct",
       "command": "ai enable"
     },
     "mcp": {
@@ -234,6 +248,7 @@
       "F-PLC-003"
     ],
     "cli": {
+      "flow": "read",
       "command": "placement explain"
     },
     "mcp": {
@@ -256,6 +271,7 @@
       "F-MIG-008"
     ],
     "cli": {
+      "flow": "read",
       "command": "spec export",
       "aliases": [
         "export"
@@ -283,6 +299,7 @@
       "F-IAM-012"
     ],
     "cli": {
+      "flow": "direct",
       "command": "auth login"
     },
     "mcp": {
@@ -304,6 +321,7 @@
       "F-SEC-015"
     ],
     "cli": {
+      "flow": "direct",
       "command": "auth reauth"
     },
     "mcp": {
@@ -324,6 +342,7 @@
       "F-SEC-014"
     ],
     "cli": {
+      "flow": "read",
       "command": "status"
     },
     "mcp": {
@@ -343,6 +362,7 @@
       "F-SRV-004"
     ],
     "cli": {
+      "flow": "read",
       "command": "agent show"
     },
     "mcp": {
@@ -370,6 +390,7 @@
       "F-K8S-005"
     ],
     "cli": {
+      "flow": "read",
       "command": "app status"
     },
     "mcp": {
@@ -393,6 +414,7 @@
       "F-MCP-002"
     ],
     "cli": {
+      "flow": "stream",
       "command": "app logs",
       "aliases": [
         "logs"
@@ -418,6 +440,7 @@
       "F-MCP-004"
     ],
     "cli": {
+      "flow": "read",
       "command": "approval show"
     },
     "mcp": {
@@ -437,6 +460,7 @@
       "F-REG-004"
     ],
     "cli": {
+      "flow": "read",
       "command": "artifact show"
     },
     "mcp": {
@@ -459,6 +483,7 @@
       "F-PLC-009"
     ],
     "cli": {
+      "flow": "read",
       "command": "assignment show"
     },
     "mcp": {
@@ -481,6 +506,7 @@
       "F-BAK-011"
     ],
     "cli": {
+      "flow": "read",
       "command": "backup show"
     },
     "mcp": {
@@ -503,6 +529,7 @@
       "F-BAK-004"
     ],
     "cli": {
+      "flow": "read",
       "command": "backup-destination show"
     },
     "mcp": {
@@ -526,6 +553,7 @@
       "F-BAK-011"
     ],
     "cli": {
+      "flow": "read",
       "command": "backup-policy show"
     },
     "mcp": {
@@ -549,6 +577,7 @@
       "F-BLD-006"
     ],
     "cli": {
+      "flow": "read",
       "command": "build-pool show"
     },
     "mcp": {
@@ -572,6 +601,7 @@
       "F-UX-006"
     ],
     "cli": {
+      "flow": "read",
       "command": "plan show"
     },
     "mcp": {
@@ -601,6 +631,7 @@
       "F-K8S-016"
     ],
     "cli": {
+      "flow": "read",
       "command": "cluster show"
     },
     "mcp": {
@@ -623,6 +654,7 @@
       "F-SEC-002"
     ],
     "cli": {
+      "flow": "read",
       "command": "enrollment show"
     },
     "mcp": {
@@ -642,6 +674,7 @@
       "F-MCP-004"
     ],
     "cli": {
+      "flow": "read",
       "command": "env show"
     },
     "mcp": {
@@ -664,6 +697,7 @@
       "F-OBS-005"
     ],
     "cli": {
+      "flow": "read",
       "command": "notification show"
     },
     "mcp": {
@@ -687,6 +721,7 @@
       "F-ONB-003"
     ],
     "cli": {
+      "flow": "read",
       "command": "codename-server status",
       "transport": "unix"
     },
@@ -706,6 +741,7 @@
       "F-DEP-022"
     ],
     "cli": {
+      "flow": "read",
       "command": "operation show"
     },
     "mcp": {
@@ -727,6 +763,7 @@
       "F-APP-001"
     ],
     "cli": {
+      "flow": "read",
       "command": "org show"
     },
     "mcp": {
@@ -749,6 +786,7 @@
       "F-PLC-002"
     ],
     "cli": {
+      "flow": "read",
       "command": "placement-group show"
     },
     "mcp": {
@@ -770,6 +808,7 @@
       "F-APP-001"
     ],
     "cli": {
+      "flow": "read",
       "command": "project show"
     },
     "mcp": {
@@ -793,6 +832,7 @@
       "F-RTE-004"
     ],
     "cli": {
+      "flow": "read",
       "command": "provider-account show"
     },
     "mcp": {
@@ -815,6 +855,7 @@
       "F-REG-003"
     ],
     "cli": {
+      "flow": "read",
       "command": "registry show"
     },
     "mcp": {
@@ -838,6 +879,7 @@
       "F-DEP-018"
     ],
     "cli": {
+      "flow": "read",
       "command": "release show"
     },
     "mcp": {
@@ -860,6 +902,7 @@
       "F-ENV-005"
     ],
     "cli": {
+      "flow": "read",
       "command": "revision show"
     },
     "mcp": {
@@ -883,6 +926,7 @@
       "F-RTE-025"
     ],
     "cli": {
+      "flow": "read",
       "command": "route show"
     },
     "mcp": {
@@ -905,6 +949,7 @@
       "F-ENV-003"
     ],
     "cli": {
+      "flow": "read",
       "command": "secret show"
     },
     "mcp": {
@@ -930,6 +975,7 @@
       "F-OBS-002"
     ],
     "cli": {
+      "flow": "read",
       "command": "server show"
     },
     "mcp": {
@@ -951,6 +997,7 @@
       "F-IAM-008"
     ],
     "cli": {
+      "flow": "read",
       "command": "auth status"
     },
     "mcp": {
@@ -970,6 +1017,7 @@
       "F-SRC-010"
     ],
     "cli": {
+      "flow": "read",
       "command": "source show"
     },
     "mcp": {
@@ -993,6 +1041,7 @@
       "F-K8S-002"
     ],
     "cli": {
+      "flow": "read",
       "command": "target show"
     },
     "mcp": {
@@ -1014,6 +1063,7 @@
       "F-TUN-001"
     ],
     "cli": {
+      "flow": "read",
       "command": "tunnel show"
     },
     "mcp": {
@@ -1036,6 +1086,7 @@
       "F-APP-006"
     ],
     "cli": {
+      "flow": "read",
       "command": "volume-claim show"
     },
     "mcp": {
@@ -1058,6 +1109,7 @@
       "F-TUN-002"
     ],
     "cli": {
+      "flow": "direct",
       "command": "server add --network tailscale"
     },
     "mcp": {
@@ -1077,6 +1129,7 @@
       "F-SRV-004"
     ],
     "cli": {
+      "flow": "read",
       "command": "agent list"
     },
     "mcp": {
@@ -1104,6 +1157,7 @@
       "F-K8S-005"
     ],
     "cli": {
+      "flow": "read",
       "command": "app list"
     },
     "mcp": {
@@ -1126,6 +1180,7 @@
       "F-MCP-004"
     ],
     "cli": {
+      "flow": "read",
       "command": "approval list"
     },
     "mcp": {
@@ -1145,6 +1200,7 @@
       "F-REG-004"
     ],
     "cli": {
+      "flow": "read",
       "command": "artifact list"
     },
     "mcp": {
@@ -1167,6 +1223,7 @@
       "F-PLC-009"
     ],
     "cli": {
+      "flow": "read",
       "command": "assignment list"
     },
     "mcp": {
@@ -1188,6 +1245,7 @@
       "F-IAM-009"
     ],
     "cli": {
+      "flow": "read",
       "command": "audit list"
     },
     "mcp": {
@@ -1210,6 +1268,7 @@
       "F-BAK-011"
     ],
     "cli": {
+      "flow": "read",
       "command": "backup list"
     },
     "mcp": {
@@ -1232,6 +1291,7 @@
       "F-BAK-004"
     ],
     "cli": {
+      "flow": "read",
       "command": "backup-destination list"
     },
     "mcp": {
@@ -1255,6 +1315,7 @@
       "F-BAK-011"
     ],
     "cli": {
+      "flow": "read",
       "command": "backup-policy list"
     },
     "mcp": {
@@ -1278,6 +1339,7 @@
       "F-BLD-006"
     ],
     "cli": {
+      "flow": "read",
       "command": "build-pool list"
     },
     "mcp": {
@@ -1302,6 +1364,7 @@
       "F-K8S-016"
     ],
     "cli": {
+      "flow": "read",
       "command": "cluster list"
     },
     "mcp": {
@@ -1324,6 +1387,7 @@
       "F-SEC-002"
     ],
     "cli": {
+      "flow": "read",
       "command": "enrollment list"
     },
     "mcp": {
@@ -1343,6 +1407,7 @@
       "F-MCP-004"
     ],
     "cli": {
+      "flow": "read",
       "command": "env list"
     },
     "mcp": {
@@ -1364,6 +1429,7 @@
       "F-OBS-010"
     ],
     "cli": {
+      "flow": "read",
       "command": "event list"
     },
     "mcp": {
@@ -1386,6 +1452,7 @@
       "F-OBS-005"
     ],
     "cli": {
+      "flow": "read",
       "command": "notification list"
     },
     "mcp": {
@@ -1409,6 +1476,7 @@
       "F-DEP-018"
     ],
     "cli": {
+      "flow": "read",
       "command": "operation list"
     },
     "mcp": {
@@ -1430,6 +1498,7 @@
       "F-APP-001"
     ],
     "cli": {
+      "flow": "read",
       "command": "org list"
     },
     "mcp": {
@@ -1452,6 +1521,7 @@
       "F-PLC-002"
     ],
     "cli": {
+      "flow": "read",
       "command": "placement-group list"
     },
     "mcp": {
@@ -1473,6 +1543,7 @@
       "F-APP-001"
     ],
     "cli": {
+      "flow": "read",
       "command": "project list"
     },
     "mcp": {
@@ -1496,6 +1567,7 @@
       "F-RTE-004"
     ],
     "cli": {
+      "flow": "read",
       "command": "provider-account list"
     },
     "mcp": {
@@ -1518,6 +1590,7 @@
       "F-REG-003"
     ],
     "cli": {
+      "flow": "read",
       "command": "registry list"
     },
     "mcp": {
@@ -1541,6 +1614,7 @@
       "F-DEP-018"
     ],
     "cli": {
+      "flow": "read",
       "command": "release list"
     },
     "mcp": {
@@ -1563,6 +1637,7 @@
       "F-ENV-005"
     ],
     "cli": {
+      "flow": "read",
       "command": "revision list"
     },
     "mcp": {
@@ -1586,6 +1661,7 @@
       "F-RTE-025"
     ],
     "cli": {
+      "flow": "read",
       "command": "route list"
     },
     "mcp": {
@@ -1608,6 +1684,7 @@
       "F-ENV-003"
     ],
     "cli": {
+      "flow": "read",
       "command": "secret list"
     },
     "mcp": {
@@ -1633,6 +1710,7 @@
       "F-OBS-002"
     ],
     "cli": {
+      "flow": "read",
       "command": "server list"
     },
     "mcp": {
@@ -1655,6 +1733,7 @@
       "F-SRC-010"
     ],
     "cli": {
+      "flow": "read",
       "command": "source list"
     },
     "mcp": {
@@ -1678,6 +1757,7 @@
       "F-K8S-002"
     ],
     "cli": {
+      "flow": "read",
       "command": "target list"
     },
     "mcp": {
@@ -1699,6 +1779,7 @@
       "F-IAM-007"
     ],
     "cli": {
+      "flow": "read",
       "command": "token list"
     },
     "mcp": {
@@ -1717,6 +1798,7 @@
       "F-TUN-001"
     ],
     "cli": {
+      "flow": "read",
       "command": "tunnel list"
     },
     "mcp": {
@@ -1739,6 +1821,7 @@
       "F-APP-006"
     ],
     "cli": {
+      "flow": "read",
       "command": "volume-claim list"
     },
     "mcp": {
@@ -1763,6 +1846,7 @@
       "F-IAM-012"
     ],
     "cli": {
+      "flow": "direct",
       "command": "auth logout"
     },
     "mcp": {
@@ -1781,6 +1865,7 @@
       "F-APP-013"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "app delete"
     },
     "mcp": {
@@ -1815,6 +1900,7 @@
       "F-DEP-022"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "app deploy",
       "aliases": [
         "deploy"
@@ -1839,6 +1925,7 @@
       "F-DEP-008"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "app restart"
     },
     "mcp": {
@@ -1862,6 +1949,7 @@
       "F-SCL-007"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "app scale"
     },
     "mcp": {
@@ -1884,6 +1972,7 @@
       "F-REG-003"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "artifact submit"
     },
     "mcp": {
@@ -1906,6 +1995,7 @@
       "F-BAK-011"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "backup create"
     },
     "mcp": {
@@ -1927,6 +2017,7 @@
       "F-BAK-004"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "backup-destination set"
     },
     "mcp": {
@@ -1949,6 +2040,7 @@
       "F-BAK-011"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "backup-policy set"
     },
     "mcp": {
@@ -1971,6 +2063,7 @@
       "F-BAK-011"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "backup verify"
     },
     "mcp": {
@@ -1993,6 +2086,7 @@
       "F-BLD-006"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "build-pool set"
     },
     "mcp": {
@@ -2015,6 +2109,7 @@
       "F-K8S-016"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "cluster connect"
     },
     "mcp": {
@@ -2036,6 +2131,7 @@
       "F-MCP-004"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "env ai-policy"
     },
     "mcp": {
@@ -2054,6 +2150,7 @@
       "F-APP-001"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "env create"
     },
     "mcp": {
@@ -2075,6 +2172,7 @@
       "F-MIG-008"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "import bundle",
       "aliases": [
         "import"
@@ -2100,6 +2198,7 @@
       "F-OBS-005"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "notification set"
     },
     "mcp": {
@@ -2122,6 +2221,7 @@
       "F-OBS-005"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "notification test"
     },
     "mcp": {
@@ -2143,6 +2243,7 @@
       "F-DEP-022"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "operation cancel"
     },
     "mcp": {
@@ -2166,6 +2267,7 @@
       "F-PLC-002"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "placement-group set"
     },
     "mcp": {
@@ -2187,6 +2289,7 @@
       "F-APP-001"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "project create"
     },
     "mcp": {
@@ -2210,6 +2313,7 @@
       "F-RTE-004"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "provider-account connect"
     },
     "mcp": {
@@ -2232,6 +2336,7 @@
       "F-SRC-007"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "registry set"
     },
     "mcp": {
@@ -2254,6 +2359,7 @@
       "F-ENV-005"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "release rollback",
       "aliases": [
         "rollback"
@@ -2278,6 +2384,7 @@
       "F-DEP-022"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "operation resolve-held"
     },
     "mcp": {
@@ -2297,6 +2404,7 @@
       "F-RTE-004"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "route delete"
     },
     "mcp": {
@@ -2326,6 +2434,7 @@
       "F-RTE-026"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "route set"
     },
     "mcp": {
@@ -2348,6 +2457,7 @@
       "F-ENV-011"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "secret bind"
     },
     "mcp": {
@@ -2369,6 +2479,7 @@
       "F-ENV-003"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "secret revoke"
     },
     "mcp": {
@@ -2391,6 +2502,10 @@
       "F-MCP-004"
     ],
     "cli": {
+      "flow": "plan-apply",
+      "flags": {
+        "body.value": "--from-stdin"
+      },
       "command": "secret set"
     },
     "mcp": {
@@ -2415,6 +2530,13 @@
       "F-NET-003"
     ],
     "cli": {
+      "flow": "plan-apply",
+      "then": [
+        "issueTailnetJoin"
+      ],
+      "flags": {
+        "body.spec.network.provider": "--network"
+      },
       "command": "server add"
     },
     "mcp": {
@@ -2437,6 +2559,10 @@
       "F-NET-003"
     ],
     "cli": {
+      "flow": "plan-apply",
+      "flags": {
+        "body.spec.network.provider": "--network"
+      },
       "command": "server edit"
     },
     "mcp": {
@@ -2458,6 +2584,7 @@
       "F-SRV-011"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "server remove"
     },
     "mcp": {
@@ -2480,6 +2607,7 @@
       "F-SRC-010"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "source connect"
     },
     "mcp": {
@@ -2508,6 +2636,7 @@
       "F-ENV-011"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "spec apply"
     },
     "mcp": {
@@ -2529,6 +2658,7 @@
       "F-TUN-001"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "tunnel connect"
     },
     "mcp": {
@@ -2551,6 +2681,7 @@
       "F-RTE-004"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "tunnel delete"
     },
     "mcp": {
@@ -2572,6 +2703,7 @@
       "F-TUN-001"
     ],
     "cli": {
+      "flow": "plan-apply",
       "command": "tunnel rotate"
     },
     "mcp": {
@@ -2595,6 +2727,7 @@
       "F-IAM-012"
     ],
     "cli": {
+      "flow": "direct",
       "command": "auth reauth"
     },
     "mcp": {
@@ -2615,6 +2748,7 @@
       "F-SEC-018"
     ],
     "cli": {
+      "flow": "direct",
       "excludedReason": "외부 공급자가 전송하는 서명 웹훅"
     },
     "mcp": {
@@ -2634,6 +2768,7 @@
       "F-MCP-004"
     ],
     "cli": {
+      "flow": "direct",
       "command": "token revoke"
     },
     "mcp": {
@@ -2654,6 +2789,10 @@
       "F-IAM-012"
     ],
     "cli": {
+      "flow": "direct",
+      "then": [
+        "finishLogin"
+      ],
       "command": "auth login",
       "aliases": [
         "login"
@@ -2678,6 +2817,10 @@
       "F-SEC-015"
     ],
     "cli": {
+      "flow": "direct",
+      "then": [
+        "finishStepUp"
+      ],
       "command": "auth reauth"
     },
     "mcp": {
@@ -2697,6 +2840,7 @@
       "F-UX-007"
     ],
     "cli": {
+      "flow": "stream",
       "command": "operation wait"
     },
     "mcp": {
@@ -2715,6 +2859,7 @@
       "F-API-003"
     ],
     "cli": {
+      "flow": "read",
       "command": "spec validate"
     },
     "mcp": {
@@ -2737,6 +2882,7 @@
       "F-BAK-004"
     ],
     "cli": {
+      "flow": "read",
       "command": "backup-destination verify"
     },
     "mcp": {
@@ -2759,6 +2905,7 @@
       "F-K8S-016"
     ],
     "cli": {
+      "flow": "read",
       "command": "cluster verify"
     },
     "mcp": {
@@ -2783,6 +2930,7 @@
       "F-RTE-004"
     ],
     "cli": {
+      "flow": "read",
       "command": "provider-account verify"
     },
     "mcp": {
@@ -2807,6 +2955,7 @@
       "F-RTE-026"
     ],
     "cli": {
+      "flow": "read",
       "command": "route verify"
     },
     "mcp": {

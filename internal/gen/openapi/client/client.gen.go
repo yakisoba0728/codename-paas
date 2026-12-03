@@ -3361,7 +3361,7 @@ type ChangePlanStatus struct {
 	RequiredApprovals  []ApprovalRequirement `json:"requiredApprovals"`
 	Risk               Risk                  `json:"risk"`
 
-	// SubjectName 계획 시점의 정규 대상 이름. 파괴적 계획에는 필수다.
+	// SubjectName 파괴적 계획의 대상 이름 스냅숏. 계획 digest에 결속되며 CLI의 --confirm 비교에 쓴다.
 	SubjectName *Name `json:"subjectName,omitempty"`
 }
 

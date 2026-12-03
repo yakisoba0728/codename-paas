@@ -14,13 +14,14 @@ import (
 )
 
 type SavedContext struct {
-	Name          string `json:"name"`
-	Server        string `json:"server"`
-	Organization  string `json:"organization,omitempty"`
-	Project       string `json:"project,omitempty"`
-	Environment   string `json:"environment,omitempty"`
-	Output        string `json:"output,omitempty"`
-	CredentialRef string `json:"-"`
+	SSH           SSHConnection `json:"-"`
+	Name          string        `json:"name"`
+	Server        string        `json:"server"`
+	Organization  string        `json:"organization,omitempty"`
+	Project       string        `json:"project,omitempty"`
+	Environment   string        `json:"environment,omitempty"`
+	Output        string        `json:"output,omitempty"`
+	CredentialRef string        `json:"-"`
 }
 
 type ContextStore interface {
@@ -55,7 +56,7 @@ func (s *session) selected(ctx context.Context) (SavedContext, error) {
 	return saved, nil
 }
 
-func (s *session) connect(ctx context.Context, saved SavedContext, scopes map[string]string, accept string, anonymous bool) (Connection, error) {
+func (s *session) target(saved SavedContext, scopes map[string]string, accept string) (Connection, error) {
 	serverEnv := s.Getenv("CODENAME_SERVER")
 	server, ok := origin(first(s.server, serverEnv, saved.Server))
 	if !ok {
@@ -67,14 +68,21 @@ func (s *session) connect(ctx context.Context, saved SavedContext, scopes map[st
 			return Connection{}, issue(errcode.CLI001, "conflict", "")
 		}
 	}
-	link := Connection{Origin: server, Organization: scopes["org-id"], Language: s.language, Accept: accept}
-	if anonymous {
-		return link, nil
+	ssh := saved.SSH
+	ssh.NonInteractive = s.nonInteractive || s.Getenv("CODENAME_NONINTERACTIVE") == "1"
+	link := Connection{SSH: ssh, Origin: server, Organization: scopes["org-id"], Project: scopes["project-id"], Environment: scopes["environment-id"], Language: s.language, Accept: accept}
+	return link, nil
+}
+
+func (s *session) connect(ctx context.Context, saved SavedContext, scopes map[string]string, accept string) (Connection, error) {
+	link, err := s.target(saved, scopes, accept)
+	if err != nil {
+		return Connection{}, err
 	}
 	token := s.Getenv("CODENAME_TOKEN")
 	if token != "" {
-		bound, _ := origin(serverEnv)
-		if bound != server || disagrees(s.Getenv("CODENAME_ORG"), link.Organization) {
+		bound, _ := origin(s.Getenv("CODENAME_SERVER"))
+		if bound != link.Origin || disagrees(s.Getenv("CODENAME_ORG"), link.Organization) {
 			return Connection{}, issue(errcode.CLI001, "conflict", "")
 		}
 		link.Credential = secretvalue.New([]byte(token))

@@ -10,13 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/codename-dev/codename/internal/adapters/github"
-	"github.com/codename-dev/codename/internal/adapters/registry"
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/domain/policy"
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -112,7 +111,7 @@ func decodeSupply[T any](raw json.RawMessage, build func(T) (supplyEffect, error
 
 func setSupplyTarget(review *PlanEvaluation, name string, generation int64) {
 	review.SubjectName = name
-	review.Resource.Resource.Generation = work.Generation(generation)
+	review.Resource.Resource.Generation = work.Generation(unsignedCounter(generation))
 }
 
 func supplyFingerprint(review *PlanEvaluation, value any) error {
@@ -196,7 +195,7 @@ func (tx *tenantTx) supplyCredential(ctx context.Context, ref *work.ID, purpose 
 }
 
 func (tx *tenantTx) planRegistry(ctx context.Context, id pgtype.UUID, input ports.SupplyRegistryPlan, review *PlanEvaluation) (supplyEffect, error) {
-	if _, err := registry.New(input.Origin, input.Repository, nil); err != nil {
+	if _, err := validate.RegistryReference(input.Origin, input.Repository); err != nil {
 		return nil, errcode.REQ006
 	}
 	pull, err := tx.supplyCredential(ctx, input.PullCredentialRef, "registry-pull")
@@ -227,7 +226,7 @@ func (tx *tenantTx) planRegistry(ctx context.Context, id pgtype.UUID, input port
 }
 
 func (tx *tenantTx) planSource(ctx context.Context, id pgtype.UUID, input ports.SupplySourcePlan, review *PlanEvaluation) (supplyEffect, error) {
-	if !github.ValidBranch(input.ApprovedBranch) {
+	if !validate.GitBranch(input.ApprovedBranch) {
 		return nil, errcode.REQ006
 	}
 	key, err := tx.supplyCredential(ctx, &input.PrivateKeyRef, "source-key")

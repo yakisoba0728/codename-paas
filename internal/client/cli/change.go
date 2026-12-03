@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -38,15 +39,21 @@ func idempotencyKey(cmd *cobra.Command) (string, error) {
 
 func (s *session) addApplyFlags(cmd *cobra.Command) {
 	flags := cmd.Flags()
-	flags.String("plan-id", "", s.message("Required plan ID", "필수 계획 ID"))
-	flags.String("if-match", "", s.message("Strong digest of the reviewed plan", "검토한 계획의 강한 digest"))
-	flags.String("approval-ref", "", s.message("Approved request ID", "승인 요청 ID"))
-	flags.Bool("yes", false, s.message("Confirm a reviewed change", "검토한 변경 확인"))
-	flags.String("confirm", "", s.message("Exact name of the reviewed destructive target", "검토한 파괴 대상의 정확한 이름"))
-	flags.Bool("wait", true, s.message("Wait for the operation", "작업 완료 대기"))
-	flags.Bool("no-wait", false, s.message("Return after acceptance", "접수 후 종료"))
-	flags.Bool("step-up-stdin", false, s.message("Read a one-time step-up proof from stdin", "표준 입력에서 일회 MFA 증거 읽기"))
-	flags.Duration("timeout", waitLimit, s.message("Maximum wait duration", "최대 대기 시간"))
+	flags.String("plan-id", "", s.t("ui.required-plan-id"))
+	flags.String("if-match", "", s.t("ui.strong-digest-of-the-reviewed-plan"))
+	s.addConfirmationFlags(cmd)
+}
+
+func (s *session) addConfirmationFlags(cmd *cobra.Command) {
+	flags := cmd.Flags()
+	flags.String("approval-ref", "", s.t("ui.approved-request-id"))
+	flags.Bool("yes", false, s.t("ui.confirm-a-reviewed-change"))
+	flags.String("confirm", "", s.t("ui.exact-name-of-the-reviewed-destructive-target"))
+	flags.Bool("wait", true, s.t("ui.wait-for-the-operation"))
+	flags.Bool("no-wait", false, s.t("ui.return-after-acceptance"))
+	flags.Bool("step-up-stdin", false, s.t("ui.read-a-one-time-step-up-proof-from-stdin"))
+	flags.String("step-up-file", "", s.t("ui.read-a-one-time-step-up-proof-from-a-private-file"))
+	flags.Duration("timeout", waitLimit, s.t("ui.maximum-wait-duration"))
 }
 
 func (s *session) applyRequest(cmd *cobra.Command, args []string) (request, error) {
@@ -60,22 +67,27 @@ func (s *session) applyRequest(cmd *cobra.Command, args []string) (request, erro
 	}
 	yes, _ := cmd.Flags().GetBool("yes")
 	confirm, _ := cmd.Flags().GetString("confirm")
-	if !yes && confirm == "" && !s.promptEnabled() {
+	if !yes && confirm == "" && !s.canConfirm() {
 		return request{}, issue(errcode.CLI001, "required", "--yes / --confirm")
 	}
-	if err := validateWait(cmd); err != nil {
+	body, err := approvalInput(cmd)
+	if err != nil {
 		return request{}, err
 	}
+	input.body, err = json.Marshal(body)
+	return input, err
+}
+
+func approvalInput(cmd *cobra.Command) (client.ApplyInput, error) {
 	body := client.ApplyInput{}
 	if approval, _ := cmd.Flags().GetString("approval-ref"); approval != "" {
 		id, err := requiredID(approval, "--approval-ref")
 		if err != nil {
-			return request{}, err
+			return client.ApplyInput{}, err
 		}
 		body.ApprovalRef = &id
 	}
-	input.body, err = json.Marshal(body)
-	return input, err
+	return body, nil
 }
 
 func validateWait(cmd *cobra.Command) error {
@@ -98,11 +110,105 @@ func (s *session) apply(ctx context.Context, cmd *cobra.Command, api client.Clie
 	if err != nil {
 		return err
 	}
-	if err := s.reviewPlan(ctx, cmd, api, id, match, link.Organization, guard); err != nil {
+	response, err := api.GetChangePlan(ctx, id, &client.GetChangePlanParams{AcceptLanguage: &s.language})
+	if err != nil {
+		return executionError(err)
+	}
+	data, err := readJSON(reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, guard)
+	if err != nil {
 		return err
 	}
+	plan, err := reviewedPlan(data, link.Organization)
+	if err != nil {
+		return err
+	}
+	if plan.Metadata.Uid != id {
+		return issue(errcode.PLATFORM001, "response", "")
+	}
+	if match != planMatch(plan) {
+		return issue(errcode.PLAN001, "", "")
+	}
+	s.printReview(plan, link)
+	if err := s.confirmPlan(ctx, cmd, plan); err != nil {
+		return err
+	}
+	return s.submitApply(ctx, cmd, api, link, id, match, key, body, guard, nil)
+}
+
+func aiCredential(guard protector) bool {
+	return len(guard) > 0 && strings.HasPrefix(guard[0], "cdn_ai_")
+}
+
+func (s *session) completePlan(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, link Connection, data []byte, input request, guard protector) error {
+	dryRun, _ := cmd.Flags().GetBool("dry-run")
+	if dryRun || aiCredential(guard) {
+		return s.show(data, guard)
+	}
+	plan, err := reviewedPlan(data, link.Organization)
+	if err != nil {
+		return err
+	}
+	s.printReview(plan, link)
+	if err := s.confirmPlan(ctx, cmd, plan); err != nil {
+		return err
+	}
+	body, err := approvalInput(cmd)
+	if err != nil {
+		return err
+	}
+	// A retry of a plan request uses the same key for its distinct apply request.
+	key := sha256.Sum256([]byte("codename-cli-apply:" + input.planKey))
+	var follow operationFollowUp
+	if input.tailnet && waitsForApply(cmd) {
+		claim, err := s.prepareTailnet(cmd, link, plan)
+		if err != nil {
+			return err
+		}
+		defer claim.output.close()
+		follow = func(ctx context.Context, id client.UID, data []byte) error {
+			claim.operation = id
+			return s.claimTailnet(ctx, cmd, api, claim, data, guard)
+		}
+	}
+	return s.submitApply(ctx, cmd, api, link, plan.Metadata.Uid, planMatch(plan), hex.EncodeToString(key[:]), body, guard, follow)
+}
+
+func (s *session) printReview(plan client.ChangePlan, link Connection) {
+	if s.output == "table" || s.canConfirm() {
+		_, _ = fmt.Fprintln(s.Stderr, s.t("ui.review-plan"), plan.Metadata.Uid, plan.Status.Digest)
+		_, _ = fmt.Fprintln(s.Stderr, s.t("review.origin"), link.Origin)
+		_, _ = fmt.Fprintln(s.Stderr, s.t("review.org"), reviewScope(plan.Metadata.Org, link.Organization))
+		_, _ = fmt.Fprintln(s.Stderr, s.t("review.project"), reviewScope(plan.Metadata.Project, link.Project))
+		_, _ = fmt.Fprintln(s.Stderr, s.t("review.environment"), reviewScope(plan.Metadata.Environment, link.Environment))
+		_, _ = fmt.Fprintln(s.Stderr, s.t("ui.plan-target"), cell(string(plan.Spec.SubjectRef.Kind)), plan.Spec.SubjectRef.Uid)
+		if plan.Status.SubjectName != nil {
+			_, _ = fmt.Fprintln(s.Stderr, s.t("review.name"), cell(*plan.Status.SubjectName))
+		}
+		for _, change := range plan.Status.Diff {
+			_, _ = fmt.Fprintln(s.Stderr, cell(string(change.Change)), cell(change.Path))
+		}
+	}
+}
+
+func reviewScope(id *client.UID, fallback string) string {
+	if id != nil {
+		return id.String()
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return "–"
+}
+
+func waitsForApply(cmd *cobra.Command) bool {
+	wait, _ := cmd.Flags().GetBool("wait")
+	noWait, _ := cmd.Flags().GetBool("no-wait")
+	return wait && !noWait
+}
+
+func (s *session) submitApply(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, link Connection, id client.UID, match, key string, body client.ApplyInput, guard protector, follow operationFollowUp) error {
 	params := &client.ApplyChangePlanParams{IfMatch: match, IdempotencyKey: key, AcceptLanguage: &s.language}
-	proof, err := stepUpFromStdin(cmd)
+	proof, err := applyProof(cmd)
 	if err != nil {
 		return err
 	}
@@ -118,16 +224,24 @@ func (s *session) apply(ctx context.Context, cmd *cobra.Command, api client.Clie
 	if err != nil {
 		return err
 	}
-	wait, _ := cmd.Flags().GetBool("wait")
-	noWait, _ := cmd.Flags().GetBool("no-wait")
-	if noWait || !wait {
+	if !waitsForApply(cmd) {
 		return s.show(data, guard)
 	}
 	var accepted client.Operation
 	if json.Unmarshal(data, &accepted) != nil || !nonzeroID(accepted.Metadata.Uid) {
 		return issue(errcode.PLATFORM001, "response", "")
 	}
-	return s.followAccepted(ctx, cmd, api, link, accepted.Metadata.Uid, guard)
+	return s.followAccepted(ctx, cmd, api, link, accepted.Metadata.Uid, guard, follow)
+}
+
+func applyProof(cmd *cobra.Command) (string, error) {
+	if cmd.Flags().Changed("step-up-file") {
+		if cmd.Flags().Changed("step-up-stdin") {
+			return "", issue(errcode.CLI001, "invalid", "--step-up-file / --step-up-stdin")
+		}
+		return stepUpFromFile(cmd)
+	}
+	return stepUpFromStdin(cmd)
 }
 
 func stepUpFromStdin(cmd *cobra.Command) (string, error) {
@@ -144,76 +258,51 @@ func stepUpFromStdin(cmd *cobra.Command) (string, error) {
 	return proof, nil
 }
 
-func (s *session) reviewPlan(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, id client.UID, match, organization string, guard protector) error {
-	response, err := api.GetChangePlan(ctx, id, &client.GetChangePlanParams{AcceptLanguage: &s.language})
-	if err != nil {
-		return executionError(err)
-	}
-	data, err := readJSON(reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, guard)
-	if err != nil {
-		return err
-	}
+func reviewedPlan(data []byte, organization string) (client.ChangePlan, error) {
 	var plan client.ChangePlan
-	if json.Unmarshal(data, &plan) != nil || plan.Status == nil || plan.Metadata.Uid != id || !plan.Status.Risk.Valid() {
-		return issue(errcode.PLATFORM001, "response", "")
+	if json.Unmarshal(data, &plan) != nil || plan.Status == nil || !nonzeroID(plan.Metadata.Uid) ||
+		!plan.Status.Risk.Valid() || !digestPattern.MatchString(planMatch(plan)) {
+		return client.ChangePlan{}, issue(errcode.PLATFORM001, "response", "")
 	}
 	if plan.Metadata.Org != nil && disagrees(organization, plan.Metadata.Org.String()) {
-		return issue(errcode.CLI001, "conflict", "")
+		return client.ChangePlan{}, issue(errcode.CLI001, "conflict", "")
 	}
-	if match != "\""+string(plan.Status.Digest)+"\"" {
-		return issue(errcode.PLAN001, "", "")
-	}
-	return s.confirmPlan(ctx, cmd, plan, guard)
+	return plan, nil
 }
 
-func (s *session) confirmPlan(ctx context.Context, cmd *cobra.Command, plan client.ChangePlan, guard protector) error {
-	if plan.Status.Irreversible || plan.Status.Risk == client.RiskDestructive || cmd.Flags().Changed("confirm") {
-		return s.confirmName(cmd, plan.Status.SubjectName, guard)
+func planMatch(plan client.ChangePlan) string { return `"` + string(plan.Status.Digest) + `"` }
+
+func (s *session) canConfirm() bool {
+	return s.CanPrompt && s.ConfirmChange != nil && !s.nonInteractive && s.Getenv("CODENAME_NONINTERACTIVE") != "1"
+}
+
+var reviewedName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func (s *session) confirmPlan(ctx context.Context, cmd *cobra.Command, plan client.ChangePlan) error {
+	confirm, _ := cmd.Flags().GetString("confirm")
+	if plan.Status.Irreversible || plan.Status.Risk == client.RiskDestructive || confirm != "" {
+		if !reviewedName.MatchString(confirm) || plan.Status.SubjectName == nil || *plan.Status.SubjectName != confirm {
+			return issue(errcode.CLI001, "confirmation", "--confirm")
+		}
+		return nil
 	}
 	if yes, _ := cmd.Flags().GetBool("yes"); yes {
 		return nil
 	}
-	if s.promptEnabled() {
-		if s.ConfirmChange != nil {
-			confirmed, err := s.ConfirmChange(ctx, plan)
-			if err == nil && confirmed {
-				return nil
-			}
-		} else if s.ReadConfirmation != nil {
-			answer, err := s.ReadConfirmation(s.message("Apply the reviewed plan? [y/N]", "검토한 계획을 적용하시겠습니까? [y/N]"))
-			if err == nil && strings.EqualFold(answer, "y") {
-				return nil
-			}
+	if s.canConfirm() {
+		confirmed, err := s.ConfirmChange(ctx)
+		if err == nil && confirmed {
+			return nil
 		}
 	}
 	return issue(errcode.CLI001, "required", "--yes")
 }
 
-func (s *session) confirmName(cmd *cobra.Command, name *string, guard protector) error {
-	rejected := issue(errcode.CLI001, "confirmation", "")
-	if name == nil || *name == "" || !guard.safeText(*name) {
-		return rejected
-	}
-	confirm, _ := cmd.Flags().GetString("confirm")
-	if !cmd.Flags().Changed("confirm") && s.promptEnabled() && s.ReadConfirmation != nil {
-		prompt := fmt.Sprintf(s.message("Type %q to confirm the change", "변경을 확인하려면 %q을(를) 입력하세요"), *name)
-		var err error
-		confirm, err = s.ReadConfirmation(prompt)
-		if err != nil {
-			return rejected
-		}
-	}
-	if confirm != *name {
-		return rejected
-	}
-	return nil
-}
-
 func (s *session) addSecretFlags(cmd *cobra.Command) {
 	flags := cmd.Flags()
-	flags.String("org-id", "", s.message("Organization ID", "조직 ID"))
-	flags.String("purpose", "", s.message("Registered secret purpose", "등록된 시크릿 용도"))
-	flags.Int("base-generation", -1, s.message("Expected resource generation", "기대 리소스 세대"))
+	flags.String("org-id", "", s.t("ui.organization-id"))
+	flags.String("purpose", "", s.t("ui.registered-secret-purpose"))
+	flags.Int("base-generation", -1, s.t("ui.expected-resource-generation"))
 }
 
 func (s *session) secretRequest(cmd *cobra.Command, args []string, scopes map[string]string) (request, error) {
@@ -257,7 +346,7 @@ func optionalID(text string) *client.UID {
 	return &id
 }
 
-func (s *session) setSecret(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, input request, guard protector) error {
+func (s *session) setSecret(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, link Connection, input request, guard protector) error {
 	key, err := idempotencyKey(cmd)
 	if err != nil {
 		return err
@@ -278,9 +367,5 @@ func (s *session) setSecret(ctx context.Context, cmd *cobra.Command, api client.
 	if err != nil {
 		return err
 	}
-	return s.show(data, guard)
-}
-
-func (s *session) promptEnabled() bool {
-	return s.CanPrompt && !s.nonInteractive && s.Getenv("CODENAME_NONINTERACTIVE") != "1"
+	return s.completePlan(ctx, cmd, api, link, data, request{planKey: key}, guard)
 }

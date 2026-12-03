@@ -14,27 +14,18 @@ import (
 func TestDestructiveConfirmationUsesPlanName(t *testing.T) {
 	var output bytes.Buffer
 	s := &session{Options: Options{CanPrompt: true, Getenv: func(string) string { return "" }, Stdout: &output}}
-	s.ReadConfirmation = func(prompt string) (string, error) {
-		if !strings.Contains(prompt, "example-app") {
-			t.Fatalf("confirmation prompt %q", prompt)
-		}
-		return "example-app", nil
-	}
 	root := New(t.Context(), Options{})
 	cmd, _, err := root.Find([]string{"plan", "apply"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	plan := client.ChangePlan{Status: &client.ChangePlanStatus{Risk: client.RiskDestructive, SubjectName: new("example-app")}}
-	if err := s.confirmPlan(t.Context(), cmd, plan, nil); err != nil {
-		t.Fatal(err)
-	}
 	s.nonInteractive = true
 	for _, value := range []string{"other-app", "example-app"} {
 		if err := cmd.Flags().Set("confirm", value); err != nil {
 			t.Fatal(err)
 		}
-		err := s.confirmPlan(t.Context(), cmd, plan, nil)
+		err := s.confirmPlan(t.Context(), cmd, plan)
 		if (value == "example-app") != (err == nil) {
 			t.Fatalf("confirmation %q: %v", value, err)
 		}

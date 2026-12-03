@@ -115,7 +115,9 @@ func (s *session) wait(parent context.Context, cmd *cobra.Command, streamAPI cli
 	return s.waitForOperation(ctx, api, streamAPI, input.ids[0], streamParams, guard)
 }
 
-func (s *session) followAccepted(parent context.Context, cmd *cobra.Command, api client.ClientInterface, link Connection, id client.UID, guard protector) error {
+type operationFollowUp func(context.Context, client.UID, []byte) error
+
+func (s *session) followAccepted(parent context.Context, cmd *cobra.Command, api client.ClientInterface, link Connection, id client.UID, guard protector, follow operationFollowUp) error {
 	ctx, cancel := waitContext(parent, cmd)
 	defer cancel()
 	link.Accept = ndjsonType
@@ -126,6 +128,11 @@ func (s *session) followAccepted(parent context.Context, cmd *cobra.Command, api
 	data, err := s.track(ctx, api, streamAPI, id, client.StreamOperationParams{AcceptLanguage: &s.language}, guard, false)
 	if err != nil {
 		return err
+	}
+	if follow != nil {
+		if err := follow(parent, id, data); err != nil {
+			return operationError(err, id)
+		}
 	}
 	return s.show(data, guard)
 }

@@ -278,6 +278,10 @@ func exchange[O any](conn net.Conn, req request) (O, error) {
 	switch res.Status {
 	case "denied":
 		return zero, ErrDenied
+	case "backup-unverified":
+		if req.Method == backupArchiveCall {
+			return zero, errcode.WORK002
+		}
 	case "backup-failed":
 		if req.Method == backupArchiveCall {
 			return zero, errcode.BACKUP001

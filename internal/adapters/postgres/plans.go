@@ -254,7 +254,14 @@ func (r *planRows) Metadata(ctx context.Context, id model.PlanID) (plans.Metadat
 		Scope: ref, Resource: work.ResourceRef{ID: row.SubjectID.Bytes, Generation: work.Generation(unsignedCounter(row.PBaseGeneration)),
 			Fence: work.ResourceFence(unsignedCounter(row.PResourceFence))},
 	}, PolicyGeneration: work.Generation(unsignedCounter(row.PBasePolicyGeneration)), TrustGeneration: work.Generation(unsignedCounter(row.PTrustGeneration)),
-		ChangeCount: int(row.ChangeCount), Input: row.TypedInput, DiffDigest: digestValue(row.PDiffDigest)}, nil
+		SubjectName: storedPlanSubject(row.RiskLevel, row.SubjectName), ChangeCount: int(row.ChangeCount), Input: row.TypedInput, DiffDigest: digestValue(row.PDiffDigest)}, nil
+}
+
+func storedPlanSubject(risk sqlgen.Risk, name string) string {
+	if model.Risk(risk) == model.RiskDestructive {
+		return name
+	}
+	return ""
 }
 
 func (r *planRows) SetPhase(ctx context.Context, id model.PlanID, phase model.PlanPhase) error {

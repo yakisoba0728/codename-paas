@@ -226,6 +226,9 @@ func (s *Service) prepare(boundary Boundary, principal ports.Principal, action m
 		PolicyGeneration: boundary.Policy.Generation, TrustGeneration: boundary.TrustGeneration,
 		ChangeCount: count, Input: input, DiffDigest: boundary.DiffDigest,
 	}
+	if plan.Risk == model.RiskDestructive {
+		metadata.SubjectName = boundary.SubjectName
+	}
 	plan.Digest, err = reviewDigest(plan, metadata)
 	return plan, metadata, err
 }

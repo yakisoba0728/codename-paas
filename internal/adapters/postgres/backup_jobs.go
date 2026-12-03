@@ -311,14 +311,21 @@ func recordBackupVerification(ctx context.Context, q *sqlgen.Queries, org, insta
 	params := sqlgen.RecordBackupVerificationParams{OrgID: org, BackupID: id, OperationID: postgresID(work.ID(job.key.OperationID))}
 	phase := "Verified"
 	if failure != nil {
-		phase = "VerifyFailed"
-		params.ResultCode = pgtype.Text{String: string(errcode.BACKUP001), Valid: true}
+		params.ResultCode = pgtype.Text{String: string(backupFailureCode(failure)), Valid: true}
+		if errors.Is(failure, errcode.BACKUP001) {
+			phase = "VerifyFailed"
+		} else {
+			phase = ""
+		}
 	} else {
 		params.ObservedDigest = job.review.Artifact[:]
 	}
 	count, err := q.RecordBackupVerification(ctx, params)
 	if err := affected("could not record backup verification", count, err); err != nil {
 		return err
+	}
+	if phase == "" {
+		return nil
 	}
 	count, err = q.FinishBackupVerification(ctx, sqlgen.FinishBackupVerificationParams{
 		OrgID: org, InstallationID: install, ID: id, Phase: phase, ArtifactDigest: job.review.Artifact[:],
@@ -340,7 +347,8 @@ func holdBackupJob(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, re
 func settleBackupJob(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, failure error) error {
 	phase, result, fields := sqlgen.OperationPhaseSucceeded, "completed", []byte(`{}`)
 	if failure != nil {
-		phase, result, fields = sqlgen.OperationPhaseFailed, "failed", []byte(`{"code":"E-BACKUP-001"}`)
+		phase, result = sqlgen.OperationPhaseFailed, "failed"
+		fields, _ = json.Marshal(map[string]errcode.Code{"code": backupFailureCode(failure)})
 	}
 	if err := settleStep(ctx, q, key, phase, ""); err != nil {
 		return err
@@ -352,4 +360,11 @@ func backupJobAudit(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, r
 	return databaseError("could not audit backup work", q.WriteBackupJobAudit(ctx, sqlgen.WriteBackupJobAuditParams{
 		OrgID: postgresID(key.OrganizationID), ID: postgresID(work.ID(key.OperationID)), Result: result, SafeFields: fields,
 	}))
+}
+
+func backupFailureCode(err error) errcode.Code {
+	if errors.Is(err, errcode.BACKUP001) {
+		return errcode.BACKUP001
+	}
+	return errcode.WORK002
 }

@@ -101,15 +101,9 @@ func (s *surfaces) destructiveConfirmation(t *testing.T) {
 	if exit := cli.Run(s.ctx, append(slices.Clone(args), "--confirm", "wrong"), options); exit != 2 {
 		t.Fatalf("파괴적 계획 이름 불일치 종료 %d", exit)
 	}
-	options.CanPrompt = true
-	prompted := false
-	options.ReadConfirmation = func(prompt string) (string, error) {
-		prompted = strings.Contains(prompt, "rest-app")
-		return "rest-app", nil
-	}
 	stdout.Reset()
-	if exit := cli.Run(s.ctx, args, options); exit != 0 || !prompted {
-		t.Fatalf("파괴적 계획 확인 뒤 적용 종료 %d, 프롬프트 %v", exit, prompted)
+	if exit := cli.Run(s.ctx, append(slices.Clone(args), "--confirm", "rest-app"), options); exit != 0 {
+		t.Fatalf("파괴적 계획 이름 확인 뒤 종료 %d", exit)
 	}
 	stdout.Reset()
 	if exit := cli.Run(s.ctx, []string{"status", "-o", "yaml"}, options); exit != 0 ||

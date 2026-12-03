@@ -199,7 +199,7 @@ func backupPolicyView(ref model.ScopeRef, row ports.BackupPolicyRecord) (server.
 	if row.Evaluation {
 		body.Status.Conditions = append(body.Status.Conditions, server.Condition{
 			Type: "RecoveryEvidence", Status: server.ConditionStatusFalse, Reason: "CheckpointUnconfigured",
-			Message: new("DR 증거 미설정"), LastTransitionTime: row.Updated.UTC(),
+			LastTransitionTime: row.Updated.UTC(),
 		})
 	}
 	tag, err := representation.Version(body)

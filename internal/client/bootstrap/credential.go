@@ -56,6 +56,18 @@ func (credentials credentialStore) save(ctx context.Context, entry contextEntry,
 	return nil
 }
 
+func (credentials credentialStore) store(ctx context.Context, entry contextEntry, token secretvalue.Value) error {
+	if ctx.Err() != nil || credentials.set == nil {
+		return errCredential
+	}
+	return token.Reveal(func(raw []byte) error {
+		if credentials.set(credentialService, entry.account(), string(raw)) != nil {
+			return errCredential
+		}
+		return nil
+	})
+}
+
 func credentialBound(entry contextEntry, getenv func(string) string) bool {
 	server, err := rest.Origin(getenv("CODENAME_SERVER"))
 	return err == nil && server == entry.Server && strings.EqualFold(getenv("CODENAME_ORG"), entry.Organization)

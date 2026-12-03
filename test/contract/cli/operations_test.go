@@ -146,38 +146,156 @@ func TestStreamRevocationAndTruncation(t *testing.T) {
 	}
 }
 
-func TestRequestBodyIsForwardedVerbatim(t *testing.T) {
-	const input = `{"unknownField":true}`
-	var received atomic.Value
-	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		received.Store(string(body))
-		respond(w, 422, `{"type":"about:blank","title":"invalid","status":422,"code":"E-REQ-006","requestId":"`+requestID+`","retryable":false}`)
-	}, map[string]string{})
-	options.Stdin = strings.NewReader(input)
-	got := invoke(t, options, "app", "delete", "--org-id", orgID, "--project-id", projectID, "--environment-id", envID,
-		"--app-id", appID, "--from-stdin", "-o", "json")
-	if got.status == 0 || received.Load() != input {
-		t.Fatalf("stdin 본문이 그대로 전달되지 않음: %q, %+v", received.Load(), got)
+func TestDestructiveConfirmationUsesReviewedName(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name, subject string
+		flags         []string
+		writes        int32
+	}{
+		{"missing", "test-app", nil, 0},
+		{"yes is insufficient", "test-app", []string{"--yes"}, 0},
+		{"case mismatch", "test-app", []string{"--confirm", "Test-app"}, 0},
+		{"missing reviewed name", "", []string{"--confirm", "test-app"}, 0},
+		{"exact name", "test-app", []string{"--confirm", "test-app"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes atomic.Int32
+			options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
+				respondDestructiveReview(t, w, r, tc.subject, digest, &writes)
+			}, map[string]string{"CODENAME_NONINTERACTIVE": "1"})
+			args := []string{"plan", "apply", appID, "--if-match", `"` + digest + `"`, "--no-wait", "-o", "json"}
+			got := invoke(t, options, append(args, tc.flags...)...)
+			if tc.writes == 0 {
+				requireStatus(t, got, 2)
+				if !strings.Contains(got.out, "E-CLI-001") {
+					t.Fatalf("invalid confirmation response: %+v", got)
+				}
+			} else {
+				requireStatus(t, got, 0)
+			}
+			if writes.Load() != tc.writes {
+				t.Fatalf("apply requests = %d, want %d", writes.Load(), tc.writes)
+			}
+		})
 	}
 }
 
-func TestAIDisableKillSwitch(t *testing.T) {
-	const input, output = `{"baseGeneration":3}`, `{"disabled":true,"policyGeneration":4}`
+func respondDestructiveReview(t *testing.T, w http.ResponseWriter, r *http.Request, subject, digest string, writes *atomic.Int32) {
+	t.Helper()
+	switch r.URL.Path {
+	case planPath:
+		status := `"risk":"destructive","digest":"` + digest + `"`
+		if subject != "" {
+			status += `,"subjectName":"` + subject + `"`
+		}
+		respond(w, 200, `{"metadata":{"uid":"`+appID+`"},"spec":{"subjectRef":{"kind":"Operation","uid":"`+appID+`"}},"status":{`+status+`}}`)
+	case planPath + "/apply":
+		writes.Add(1)
+		if r.Method != "POST" || r.Header.Get("If-Match") != `"`+digest+`"` {
+			t.Error("apply did not carry the reviewed plan digest")
+		}
+		respond(w, 202, operationJSON("Queued"))
+	default:
+		t.Errorf("unexpected request: %s", r.URL.Path)
+		w.WriteHeader(500)
+	}
+}
+
+func TestDestructivePlanCommandOrdersRequests(t *testing.T) {
+	const deletePost = "/api/v1/organizations/" + orgID + "/projects/" + projectID + "/environments/" + envID + "/applications/" + appID + "/delete/plan"
+	digest := "sha256:" + strings.Repeat("b", 64)
+	var planRequests, applyRequests atomic.Int32
+	var applyKey atomic.Value
+	plan := `{"metadata":{"uid":"` + appID + `"},"status":{"digest":"` + digest + `","risk":"destructive","subjectName":"my-app","diff":[]}}`
+	env := map[string]string{"CODENAME_ORG": orgID, "CODENAME_PROJECT": projectID, "CODENAME_ENVIRONMENT": envID}
+	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case deletePost:
+			planRequests.Add(1)
+			if r.Method != "POST" || r.Header.Get("Idempotency-Key") != "same-plan-request" {
+				t.Error("plan request missing idempotency key")
+			}
+			respond(w, 201, plan)
+		case planPath + "/apply":
+			applyRequests.Add(1)
+			checkInlineApply(t, r, digest, &applyKey)
+			respond(w, 202, operationJSON("Queued"))
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			w.WriteHeader(500)
+		}
+	}, env)
+	args := []string{"app", "delete", appID, "--idempotency-key", "same-plan-request", "--from-stdin", "--no-wait", "-o", "json"}
+	run := func(extra ...string) result {
+		options.Stdin = strings.NewReader(`{"baseGeneration":1}`)
+		return invoke(t, options, append(args, extra...)...)
+	}
+	dryRun := run("--dry-run")
+	requireStatus(t, dryRun, 0)
+	if !jsonEqual(dryRun.out, plan) || applyRequests.Load() != 0 {
+		t.Fatalf("dry run result: %+v", dryRun)
+	}
+	requireStatus(t, run("--confirm", "wrong"), 2)
+	if applyRequests.Load() != 0 {
+		t.Fatal("mismatched target invoked apply")
+	}
+	for range 2 {
+		got := run("--confirm", "my-app")
+		requireStatus(t, got, 0)
+		if got.errout != "" || !jsonEqual(got.out, operationJSON("Queued")) {
+			t.Fatalf("stdout did not contain a single acceptance: %+v", got)
+		}
+	}
+	if planRequests.Load() != 4 || applyRequests.Load() != 2 {
+		t.Fatalf("plan calls=%d, apply calls=%d", planRequests.Load(), applyRequests.Load())
+	}
+}
+
+func checkInlineApply(t *testing.T, r *http.Request, digest string, applyKey *atomic.Value) {
+	t.Helper()
+	key := r.Header.Get("Idempotency-Key")
+	if r.Method != "POST" || r.Header.Get("If-Match") != `"`+digest+`"` || key == "" || key == "same-plan-request" {
+		t.Error("apply request missing digest or distinct idempotency key")
+	}
+	if previous := applyKey.Swap(key); previous != nil && previous != key {
+		t.Error("apply changed its idempotency key on retry")
+	}
+}
+
+func TestAIPlanDoesNotApplyEvenWithYes(t *testing.T) {
 	var calls atomic.Int32
 	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		if r.Method != "POST" || r.URL.Path != "/api/v1/organizations/"+orgID+"/ai/disable" || string(body) != input ||
-			r.Header.Get("Idempotency-Key") != "synthetic-kill-switch" || r.Header.Get("Codename-Step-Up") != "" {
-			t.Errorf("킬 스위치 요청: %s %s %q", r.Method, r.URL.Path, body)
+		if calls.Add(1) != 1 || !strings.HasSuffix(r.URL.Path, "/servers/plan") {
+			t.Errorf("unexpected AI request: %s", r.URL.Path)
 		}
-		calls.Add(1)
-		respond(w, 200, output)
-	}, map[string]string{})
-	options.Stdin = strings.NewReader(input)
-	got := invoke(t, options, "ai", "disable", "--org-id", orgID, "--from-stdin", "--idempotency-key", "synthetic-kill-switch", "-o", "json")
+		digest := "sha256:" + strings.Repeat("a", 64)
+		respond(w, 201, `{"metadata":{"uid":"`+appID+`"},"status":{"risk":"change","digest":"`+digest+`"}}`)
+	}, map[string]string{"CODENAME_ORG": orgID, "CODENAME_TOKEN": "cdn_ai_synthetic-test"})
+	options.Stdin = strings.NewReader(`{"name":"test-server","spec":{"network":{"provider":"byo"}}}`)
+	got := invoke(t, options, "server", "add", "--yes", "--no-wait", "--from-stdin", "-o", "json")
 	requireStatus(t, got, 0)
-	if !jsonEqual(got.out, output) || calls.Load() != 1 {
-		t.Fatalf("킬 스위치 결과: %+v", got)
+	if calls.Load() != 1 || !strings.Contains(got.out, "sha256:") {
+		t.Fatalf("missing plan-only result: %+v", got)
+	}
+}
+
+func TestReviewShowsScopeAndSanitizesTerminalOutput(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != planPath {
+			t.Errorf("unexpected write or route: %s", r.URL.Path)
+		}
+		respond(w, 200, `{"metadata":{"uid":"`+appID+`","org":"`+orgID+`","project":"`+projectID+`","environment":"`+envID+`"},"spec":{"subjectRef":{"kind":"Application","uid":"`+appID+`"}},"status":{"risk":"change","irreversible":true,"digest":"`+digest+`","diff":[{"change":"modify","path":"/spec/\u001b[2Ksafe"}]}}`)
+	}, map[string]string{"CODENAME_ORG": orgID})
+	got := invoke(t, options, "plan", "apply", appID, "--yes", "--no-wait", "--if-match", `"`+digest+`"`)
+	requireStatus(t, got, 2)
+	for _, part := range []string{orgID, projectID, envID, options.Getenv("CODENAME_SERVER"), "Application"} {
+		if !strings.Contains(got.errout, part) {
+			t.Errorf("review omitted %s", part)
+		}
+	}
+	if strings.ContainsRune(got.errout, '\x1b') {
+		t.Fatal("review emitted an escape character")
 	}
 }

@@ -25,6 +25,9 @@ type Operation struct {
 	Aliases        []string
 	Transport      string
 	ExcludedReason string
+	Flow           string
+	Then           []string
+	Flags          map[string]string
 }
 
 func Catalog() []Operation {
@@ -32,29 +35,37 @@ func Catalog() []Operation {
 	for i, op := range operations {
 		catalog[i] = op.Operation
 		catalog[i].Aliases = slices.Clone(op.Aliases)
+		catalog[i].Then = slices.Clone(op.Then)
+		catalog[i].Flags = maps.Clone(op.Flags)
 	}
 	return catalog
 }
 
 type Options struct {
-	Stdin            io.Reader
-	Stdout, Stderr   io.Writer
-	Getenv           func(string) string
-	Contexts         ContextStore
-	LoadCredential   func(context.Context, string) (secretvalue.Value, error)
-	NewClient        func(context.Context, Connection) (client.ClientInterface, error)
-	CanPrompt        bool
-	ReadSecret       func(string) ([]byte, error)
-	ReadConfirmation func(string) (string, error)
-	SaveSession      func(context.Context, SavedContext, Connection, secretvalue.Value) error
-	ClearSession     func(context.Context, SavedContext) error
-	SaveToken        func(context.Context, Connection, string, secretvalue.Value) error
-	ConfirmChange    func(context.Context, client.ChangePlan) (bool, error)
+	Stdin          io.Reader
+	Stdout, Stderr io.Writer
+	Getenv         func(string) string
+	Contexts       ContextStore
+	LoadCredential func(context.Context, string) (secretvalue.Value, error)
+	SaveSession    func(context.Context, SavedContext, secretvalue.Value) error
+	NewClient      func(context.Context, Connection) (client.ClientInterface, error)
+	CanPrompt      bool
+	ConfirmChange  func(context.Context) (bool, error)
+	ReadJoinTOTP   func(context.Context) (string, error)
 }
 
 type Connection struct {
-	Origin, Organization, Language, Accept string
-	Credential                             secretvalue.Value
+	Origin, Organization, Project, Environment, Language, Accept string
+	Credential                                                   secretvalue.Value
+	SSH                                                          SSHConnection
+}
+
+type SSHConnection struct {
+	Endpoint       string `json:"endpoint"`
+	IdentityPath   string `json:"identityPath,omitempty"`
+	RemotePort     string `json:"remotePort,omitempty"`
+	Fingerprint    string `json:"-"`
+	NonInteractive bool   `json:"-"`
 }
 
 type session struct {
@@ -63,24 +74,28 @@ type session struct {
 	output, language                           string
 	nonInteractive                             bool
 	streamStarted                              bool
+	explicitLanguage                           bool
 }
 
 type operation struct {
+	exposed bool
 	Operation
-	paths      []string
-	query      []queryFlag
-	body       bool
-	plan       bool
-	idempotent bool
-	call       func(context.Context, client.ClientInterface, request) (reply, error)
+	paths   []string
+	headers []string
+	query   []queryFlag
+	body    bool
+	call    func(context.Context, client.ClientInterface, request) (reply, error)
 }
 
 type queryFlag struct{ flag, wire, kind string }
 
 type request struct {
 	ids          []client.UID
+	planKey      string
+	stepUp       string
+	tailnet      bool
+	join         *tailnetClaim
 	params, body []byte
-	proof        string
 }
 
 type reply struct {
@@ -90,14 +105,23 @@ type reply struct {
 }
 
 func New(ctx context.Context, options Options) *cobra.Command {
-	root, _ := newCommand(ctx, options)
+	root, _ := newCommand(ctx, nil, options)
 	return root
 }
 
 func Run(ctx context.Context, args []string, options Options) int {
-	root, state := newCommand(ctx, options)
+	root, state := newCommand(ctx, args, options)
 	// Cobra treats nil arguments as an instruction to read process arguments.
 	root.SetArgs(append([]string{}, args...))
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg == "--lang" || strings.HasPrefix(arg, "--lang=") {
+			state.explicitLanguage = true
+			break
+		}
+	}
 	err := root.ExecuteContext(ctx)
 	var exit exitStatus
 	if errors.As(err, &exit) {
@@ -109,7 +133,7 @@ func Run(ctx context.Context, args []string, options Options) int {
 	return 0
 }
 
-func newCommand(ctx context.Context, options Options) (*cobra.Command, *session) {
+func newCommand(ctx context.Context, args []string, options Options) (*cobra.Command, *session) {
 	if options.Getenv == nil {
 		options.Getenv = os.Getenv
 	}
@@ -122,20 +146,10 @@ func newCommand(ctx context.Context, options Options) (*cobra.Command, *session)
 	if options.Stderr == nil {
 		options.Stderr = io.Discard
 	}
-	language := options.Getenv("LC_ALL")
-	if language == "" {
-		language = options.Getenv("LC_MESSAGES")
-	}
-	if language == "" {
-		language = options.Getenv("LANG")
-	}
-	state := &session{Options: options, language: "en"}
-	if strings.HasPrefix(strings.ToLower(language), "ko") {
-		state.language = "ko"
-	}
+	state := &session{Options: options, language: Language(args, options.Getenv)}
 	root := &cobra.Command{
 		Use:               "codename",
-		Short:             state.message("Codename management CLI", "Codename 관리 CLI"),
+		Short:             state.t("ui.codename-management-cli"),
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 		Args:              noArgs,
@@ -147,23 +161,23 @@ func newCommand(ctx context.Context, options Options) (*cobra.Command, *session)
 	root.SetOut(options.Stdout)
 	root.SetErr(options.Stderr)
 	root.SetHelpCommand(&cobra.Command{Use: "help", Hidden: true})
+	root.PersistentFlags().BoolP("help", "h", false, state.t("help.help"))
 	state.setHelp(root)
 	flags := root.PersistentFlags()
-	flags.StringVar(&state.context, "context", "", state.message("Saved context", "저장 컨텍스트"))
-	flags.StringVar(&state.server, "server", "", state.message("Management HTTPS origin", "관리 HTTPS 출처"))
-	flags.StringVar(&state.org, "org", "", state.message("Organization ID", "조직 ID"))
-	flags.StringVar(&state.project, "project", "", state.message("Project ID", "프로젝트 ID"))
-	flags.StringVar(&state.environment, "environment", "", state.message("Environment ID", "환경 ID"))
-	flags.StringVarP(&state.output, "output", "o", "", state.message("Output format: table, json, yaml, ndjson", "출력 형식: table, json, yaml, ndjson"))
-	flags.StringVar(&state.language, "lang", state.language, state.message("Message language: en, ko", "메시지 언어: en, ko"))
-	flags.BoolVar(&state.nonInteractive, "non-interactive", false, state.message("Disable prompts", "프롬프트 사용 안 함"))
+	flags.StringVar(&state.context, "context", "", state.t("ui.saved-context"))
+	flags.StringVar(&state.server, "server", "", state.t("ui.management-https-origin"))
+	flags.StringVar(&state.org, "org", "", state.t("ui.organization-id"))
+	flags.StringVar(&state.project, "project", "", state.t("ui.project-id"))
+	flags.StringVar(&state.environment, "environment", "", state.t("ui.environment-id"))
+	flags.StringVarP(&state.output, "output", "o", "", state.t("ui.output-format-table-json-yaml-ndjson"))
+	flags.StringVar(&state.language, "lang", state.language, state.t("ui.message-language-en-ko"))
+	flags.BoolVar(&state.nonInteractive, "non-interactive", false, state.t("ui.disable-prompts"))
 
 	groups := groupOperations()
 	for _, name := range slices.Sorted(maps.Keys(groups)) {
 		state.bind(ctx, ensureCommand(root, name), groups[name])
 	}
 	state.addContexts(ctx, root)
-	state.addHumanCommands(ctx, root)
 	return root, state
 }
 
@@ -214,24 +228,19 @@ func ensureCommand(root *cobra.Command, path string) *cobra.Command {
 func (s *session) bind(ctx context.Context, cmd *cobra.Command, group []operation) {
 	ids := make([]string, 0, len(group))
 	var primary operation
-	variant, selector := operation{}, ""
+
 	for _, op := range group {
 		ids = append(ids, op.ID)
-		if _, option, ok := strings.Cut(op.Command, " --"); ok {
-			selector, _, _ = strings.Cut(option, " ")
-			variant = op
-		} else if op.call != nil || op.ID == "applyChangePlan" || op.ID == "planSecretSet" {
+		if op.exposed && !strings.Contains(op.Command, " --") && (op.call != nil || specialCommand(op.ID)) {
 			primary = op
 		}
 	}
 	cmd.Annotations = map[string]string{operationIDs: strings.Join(ids, ",")}
+	s.commandHelp(cmd, group)
 	if primary.ID == "" {
 		cmd.Hidden = true
 		cmd.RunE = func(*cobra.Command, []string) error { return issue(errcode.CLI001, "unavailable", "") }
 		return
-	}
-	if variant.ID != "" {
-		cmd.Flags().String(selector, "", s.message("Select an operation variant", "작업 변형 선택"))
 	}
 	s.addOperationFlags(cmd, primary)
 	cmd.Args = func(_ *cobra.Command, args []string) error {
@@ -241,10 +250,16 @@ func (s *session) bind(ctx context.Context, cmd *cobra.Command, group []operatio
 		return nil
 	}
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if selector != "" && cmd.Flags().Changed(selector) {
-			return issue(errcode.CLI001, "unavailable", "")
-		}
 		return s.execute(ctx, cmd, args, primary)
+	}
+}
+
+func specialCommand(id string) bool {
+	switch id {
+	case "applyChangePlan", "planSecretSet", "startLogin", "reauthenticate":
+		return true
+	default:
+		return false
 	}
 }
 

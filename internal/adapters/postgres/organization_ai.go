@@ -30,7 +30,7 @@ func (s *IdentityStore) SetOrganizationAI(ctx context.Context, change ports.Orga
 		}
 		previous, found, err := readAIReplay(ctx, bound, replay, change.Intent.Digest)
 		if err != nil || found {
-			generation = work.Generation(previous)
+			generation = work.Generation(unsignedCounter(previous))
 			return err
 		}
 		if verify != nil {
@@ -39,7 +39,7 @@ func (s *IdentityStore) SetOrganizationAI(ctx context.Context, change ports.Orga
 			}
 		}
 		value, err := applyOrganizationAI(ctx, bound, replay, change)
-		generation = work.Generation(value)
+		generation = work.Generation(unsignedCounter(value))
 		if err != nil {
 			return err
 		}
@@ -65,7 +65,7 @@ func readAIReplay(ctx context.Context, tx *tenantTx, replay sqlgen.FindDecisionR
 
 func applyOrganizationAI(ctx context.Context, tx *tenantTx, replay sqlgen.FindDecisionReplayParams, change ports.OrganizationAIChange) (int64, error) {
 	value, err := tx.queries.SetOrganizationAI(ctx, sqlgen.SetOrganizationAIParams{
-		OrgID: replay.OrgID, Disabled: change.Disabled, BaseGeneration: int64(change.BaseGeneration),
+		OrgID: replay.OrgID, Disabled: change.Disabled, BaseGeneration: signedStepGeneration(uint64(change.BaseGeneration)),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, errcode.PLAN003
