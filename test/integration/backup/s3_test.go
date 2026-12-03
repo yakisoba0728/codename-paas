@@ -26,7 +26,7 @@ func (e s3MockEgress) Do(ctx context.Context, scope ports.ApprovedDestination, i
 	if err != nil {
 		return ports.BoundedResponse{}, err
 	}
-	if !input.DisableRedirects || url.Host != "s3.example.test:8443" {
+	if input.FollowRedirects || url.Host != "s3.example.test:8443" {
 		e.t.Error("S3 request escaped the authorized origin")
 	}
 	request, err := http.NewRequestWithContext(ctx, input.Method, e.server.URL+url.RequestURI(), bytes.NewReader(input.Body))

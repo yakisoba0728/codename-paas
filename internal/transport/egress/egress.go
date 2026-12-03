@@ -65,7 +65,7 @@ func (client *Client) Do(ctx context.Context, destination ApprovedDestination, i
 		ResponseHeaderTimeout: callTimeout,
 	}
 	httpClient := &http.Client{Transport: transport, CheckRedirect: redirectPolicy(destination)}
-	if input.DisableRedirects {
+	if !input.FollowRedirects {
 		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}

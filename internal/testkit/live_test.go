@@ -4,6 +4,7 @@ package testkit_test
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 
@@ -76,32 +77,37 @@ func mustDocker(t *testing.T, ctx context.Context, node testkit.DinDNode, args .
 func TestK3s_NamespaceBoundary(t *testing.T) {
 	ctx, namespace := testkit.K3s(t)
 	configMaps := namespace.Client.ConfigMaps(namespace.Name)
-	_, err := configMaps.Create(ctx, &core.ConfigMap{
+	created, err := configMaps.Create(ctx, &core.ConfigMap{
 		ObjectMeta: meta.ObjectMeta{Name: "probe"}, Data: map[string]string{"value": "ok"},
 	}, meta.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	result, err := configMaps.Get(ctx, "probe", meta.GetOptions{})
-	if err != nil || result.Data["value"] != "ok" {
+	if err != nil || result.UID == "" || result.UID != created.UID || result.Data["value"] != "ok" {
 		t.Fatalf("config map round trip failed: %v", err)
 	}
-	for _, check := range []func() error{
-		func() error {
+	for _, check := range []struct {
+		name string
+		run  func() error
+	}{
+		{"cross-namespace-configmaps", func() error {
 			_, err := namespace.Client.ConfigMaps("kube-system").List(ctx, meta.ListOptions{})
 			return err
-		},
-		func() error {
+		}},
+		{"secrets", func() error {
 			_, err := namespace.Client.Secrets(namespace.Name).List(ctx, meta.ListOptions{})
 			return err
-		},
-		func() error {
+		}},
+		{"namespaces", func() error {
 			_, err := namespace.Client.Namespaces().List(ctx, meta.ListOptions{})
 			return err
-		},
+		}},
 	} {
-		if err := check(); !apierrors.IsForbidden(err) {
-			t.Fatalf("limited kubeconfig must receive forbidden, got %v", err)
+		if err := check.run(); !apierrors.IsForbidden(err) {
+			t.Fatalf("limited kubeconfig must receive forbidden for %s, got %v", check.name, err)
 		}
+		t.Logf("IR0_K3S_FORBIDDEN %s", check.name)
 	}
+	t.Logf("IR0_K3S_ROUND_TRIP %s %s %s %s", os.Getenv("CODENAME_IR0_GATE_ID"), namespace.Name, namespace.UID, result.UID)
 }

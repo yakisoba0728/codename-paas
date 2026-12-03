@@ -33,7 +33,7 @@ type exchange struct {
 type localEgress struct{ server *httptest.Server }
 
 func (l localEgress) Do(ctx context.Context, _ egress.ApprovedDestination, input egress.BoundedRequest) (egress.BoundedResponse, error) {
-	if !input.DisableRedirects {
+	if input.FollowRedirects {
 		return egress.BoundedResponse{}, errors.New("provider request must disable redirects")
 	}
 	target, err := url.Parse(input.URL)

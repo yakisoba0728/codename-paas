@@ -39,6 +39,7 @@ func TestOpenAPI(t *testing.T) {
 	records := 0
 	for _, path := range doc.Paths.Map() {
 		for _, op := range path.Operations() {
+			checkOperationSchemas(t, op)
 			for _, response := range op.Responses.Map() {
 				media := response.Value.Content["application/x-ndjson"]
 				if media == nil {
@@ -175,7 +176,7 @@ func TestUnexposedStrictResponse(t *testing.T) {
 	}
 }
 
-//go:embed testdata/*.json
+//go:embed testdata/*.json testdata/architecture-error-codes.txt
 var fixtures embed.FS
 
 func openFile(t *testing.T, path string) io.Reader {

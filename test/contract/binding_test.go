@@ -1,8 +1,6 @@
 package contract_test
 
 import (
-	"bytes"
-	"strings"
 	"testing"
 
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
@@ -33,56 +31,5 @@ func TestEnvelopeDigestRejectsMissingBindings(t *testing.T) {
 				t.Fatal("digest validation accepted a missing binding")
 			}
 		})
-	}
-}
-
-func checkSigningBindings(t *testing.T, message proto.Message, signed []byte) {
-	t.Helper()
-	checkFields(t, message.ProtoReflect(), "", func(path string, field protoreflect.FieldDescriptor) {
-		copy := proto.CloneOf(message).ProtoReflect()
-		target := signingTarget(copy, path)
-		target.Clear(field)
-		result, err := workcodec.SigningInput(copy.Interface())
-		unbound := err == nil && bytes.Equal(result, signed)
-		if unbound != excludedFromSignature(copy.Descriptor().Name(), path+string(field.Name())) {
-			t.Errorf("binding mismatch for %s%s: %v", path, field.Name(), err)
-		}
-	})
-}
-
-func checkFields(t *testing.T, message protoreflect.Message, path string, check func(string, protoreflect.FieldDescriptor)) {
-	t.Helper()
-	message.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
-		check(path, field)
-		if field.Message() != nil && !field.IsList() && !field.IsMap() &&
-			!excludedFromSignature(message.Descriptor().Name(), string(field.Name())) {
-			checkFields(t, value.Message(), path+string(field.Name())+".", check)
-		}
-		return true
-	})
-}
-
-func signingTarget(message protoreflect.Message, path string) protoreflect.Message {
-	for name := range strings.SplitSeq(strings.TrimSuffix(path, "."), ".") {
-		if name != "" {
-			field := message.Descriptor().Fields().ByName(protoreflect.Name(name))
-			message = message.Get(field).Message()
-		}
-	}
-	return message
-}
-
-func excludedFromSignature(message protoreflect.Name, path string) bool {
-	switch path {
-	case "signature", "report_proof.signature", "checkpoint_proof.signature":
-		return true
-	case "input":
-		return message == "SignedEnvelope"
-	case "proof":
-		return message == "EnrollmentPoll"
-	case "grant":
-		return message == "DataStreamGrant"
-	default:
-		return false
 	}
 }

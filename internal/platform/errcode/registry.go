@@ -46,7 +46,9 @@ const (
 	PROVIDER002 Code = "E-PROVIDER-002"
 	SECRET001   Code = "E-SECRET-001"
 	BACKUP001   Code = "E-BACKUP-001"
+	BACKUP002   Code = "E-BACKUP-002"
 	RECOVERY001 Code = "E-RECOVERY-001"
+	RECOVERY002 Code = "E-RECOVERY-002"
 	STREAM001   Code = "E-STREAM-001"
 	STREAM002   Code = "E-STREAM-002"
 	PLATFORM001 Code = "E-PLATFORM-001"
@@ -101,7 +103,9 @@ var registry = map[Code]Entry{
 	PROVIDER002: {Title: "시간 초과·공급자 가용성·API 실패", HTTPStatus: 502, CLIExit: 1, Retryable: false},
 	SECRET001:   {Title: "값·버전·목적·대상 또는 단계 인증 불충족", HTTPStatus: 422, CLIExit: 1, Retryable: false},
 	BACKUP001:   {Title: "백업 출처·데이터셋·digest 무결성 불충족", HTTPStatus: 422, CLIExit: 1, Retryable: false},
+	BACKUP002:   {Title: "검증한 별도 체크포인트 위치 필요", HTTPStatus: 422, CLIExit: 1, Retryable: false},
 	RECOVERY001: {Title: "최신 증거·기존 CP 펜싱 미완료", HTTPStatus: 0, CLIExit: 1, Retryable: false},
+	RECOVERY002: {Title: "체크포인트와 DB 백업 자격 일치", HTTPStatus: 0, CLIExit: 1, Retryable: false},
 	STREAM001:   {Title: "커서가 보존 범위 밖", HTTPStatus: 410, CLIExit: 5, Retryable: false},
 	STREAM002:   {Title: "열린 스트림의 권한 철회", HTTPStatus: 0, CLIExit: 3, Retryable: false},
 	PLATFORM001: {Title: "일반 내부 실패", HTTPStatus: 500, CLIExit: 9, Retryable: false},

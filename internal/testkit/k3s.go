@@ -28,6 +28,7 @@ const hostKubeconfig = "/etc/rancher/k3s/k3s.yaml"
 // Namespace gives tests a namespace name and a client limited to its ConfigMaps.
 type Namespace struct {
 	Name   string
+	UID    types.UID
 	Client coreclient.CoreV1Interface
 }
 
@@ -73,7 +74,7 @@ func (run liveRun) namespace(admin *kubernetes.Clientset, config *rest.Config) (
 		return Namespace{}, err
 	}
 	client, err := coreclient.NewForConfig(limited)
-	return Namespace{Name: run.name, Client: client}, err
+	return Namespace{Name: created.Name, UID: created.UID, Client: client}, err
 }
 
 // OpenK3s loads explicit fixture credentials with certificate verification.

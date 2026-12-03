@@ -42,7 +42,11 @@ func run(specPath, catalogPath, blueprintPath, architecturePath, prdPath string,
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(spec)
 	}
-	if err := validateArchitecture(spec, architecturePath, prdPath); err != nil {
+	remainingPath := blueprintPath
+	if remainingPath == "" {
+		remainingPath = "test/contract/testdata/remaining-contracts.md"
+	}
+	if err := validateArchitecture(spec, architecturePath, prdPath, remainingPath); err != nil {
 		return err
 	}
 	catalogFile, err := openInput(catalogPath)
@@ -79,7 +83,7 @@ func validateBlueprint(catalog Catalog, path string) error {
 	return checkBlueprint(catalog, file)
 }
 
-func validateArchitecture(catalog Catalog, architecturePath, prdPath string) error {
+func validateArchitecture(catalog Catalog, architecturePath, prdPath, remainingPath string) error {
 	architecture, err := openInput(architecturePath)
 	if err != nil {
 		return err
@@ -90,5 +94,10 @@ func validateArchitecture(catalog Catalog, architecturePath, prdPath string) err
 		return err
 	}
 	defer func() { _ = prd.Close() }()
-	return checkArchitecture(catalog, architecture, prd)
+	remaining, err := openInput(remainingPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = remaining.Close() }()
+	return checkArchitecture(catalog, architecture, prd, remaining)
 }

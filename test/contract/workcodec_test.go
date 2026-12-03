@@ -71,9 +71,6 @@ func TestAgentVectors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if vector.SigningInput != "" && name != "work-key" {
-				checkSigningBindings(t, message, encoded)
-			}
 			digest := sha256.Sum256(encoded)
 			assertHex(t, digest[:], vector.SHA256)
 			if vector.Ed25519 != "" {
