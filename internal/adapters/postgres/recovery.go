@@ -150,6 +150,9 @@ func recoveryRevocation(entry recovery.Checkpoint, subject recovery.SubjectKey) 
 	case recovery.SubjectProjectGrant:
 		return `UPDATE project_grants SET revoked_at=COALESCE(revoked_at,$4) WHERE org_id=$1 AND project_id=$2 AND user_id=$3`,
 			[]any{postgresID(subject.Organization), postgresID(subject.Project), postgresID(subject.User), entry.At}
+	case recovery.SubjectInstallation, recovery.SubjectSession, recovery.SubjectToken, recovery.SubjectNode,
+		recovery.SubjectCertificate, recovery.SubjectProvider:
+		return "", nil
 	default:
 		return "", nil
 	}

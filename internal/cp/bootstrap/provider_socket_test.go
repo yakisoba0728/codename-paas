@@ -5,10 +5,11 @@ import (
 	"testing"
 
 	"github.com/codename-dev/codename/internal/adapters/secrets"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 func TestProviderRecipientsArePurposeLimited(t *testing.T) {
-	recipient, identity, err := secrets.GenerateMasterKey()
+	master, identity, err := secrets.GenerateMasterKey()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,6 +23,10 @@ func TestProviderRecipientsArePurposeLimited(t *testing.T) {
 		{"provider-cloudflare", false},
 		{"runtime", false},
 	} {
+		recipient, _, err := secrets.GenerateStorageKey(master, ports.SecretPurpose(test.purpose))
+		if err != nil {
+			t.Fatal(err)
+		}
 		data, err := json.Marshal(map[string]string{test.purpose: recipient})
 		if err != nil {
 			t.Fatal(err)

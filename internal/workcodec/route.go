@@ -52,7 +52,7 @@ func BindEdgeRoute(envelope *SignedEnvelope) (runtime.VerifiedEnvelope, error) {
 		return runtime.VerifiedEnvelope{}, ErrWorkDenied
 	}
 	target := work.TargetRef{Kind: work.RuntimeDocker, TargetID: key.TargetID, AgentID: agent}
-	return runtime.BindVerifiedEnvelope(key, target, action, work.Digest(envelope.WorkDigest))
+	return runtime.BindVerifiedEnvelope(key, target, work.TypedAction(action), work.Digest(envelope.WorkDigest))
 }
 
 func edgeRouteIDs(envelope *SignedEnvelope) (work.WorkKey, work.ID, work.ResourceRef, error) {

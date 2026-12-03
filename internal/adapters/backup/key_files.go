@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"io"
+	"strconv"
 
 	"filippo.io/age"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -27,7 +28,43 @@ func (files KeyFiles) valid() bool {
 		len(files.Recipients) > 0 && len(files.Recipients) <= maxKeyFile && json.Valid(files.Recipients)
 }
 
-func keyFilesPath(digest work.Digest) string { return "archives/" + digest.String() + "/key-files" }
+type KeyFileManifest struct {
+	Digest work.Digest
+	Size   int
+}
+
+func keyFilesPath(digest work.Digest, part int) string {
+	return "archives/" + digest.String() + "/key-files/" + strconv.Itoa(part)
+}
+
+func (a *Archive) putKeyFiles(ctx context.Context, m Manifest, raw []byte) error {
+	for index, offset := 0, 0; offset < len(raw); index++ {
+		end := min(offset+ObjectSize, len(raw))
+		if err := a.objects.Put(ctx, keyFilesPath(m.Digest, index), raw[offset:end]); err != nil {
+			return err
+		}
+		offset = end
+	}
+	return nil
+}
+
+func (a *Archive) downloadKeyFiles(ctx context.Context, m Manifest) ([]byte, error) {
+	if m.KeyFiles.Size <= 0 || m.KeyFiles.Size > 6*maxKeyFile {
+		return nil, ErrIntegrity
+	}
+	raw := make([]byte, 0, m.KeyFiles.Size)
+	for index := 0; len(raw) < m.KeyFiles.Size; index++ {
+		part, err := a.objects.Get(ctx, keyFilesPath(m.Digest, index))
+		if err != nil || len(part) != min(ObjectSize, m.KeyFiles.Size-len(raw)) {
+			return nil, ErrIntegrity
+		}
+		raw = append(raw, part...)
+	}
+	if work.Digest(sha256.Sum256(raw)) != m.KeyFiles.Digest {
+		return nil, ErrIntegrity
+	}
+	return raw, nil
+}
 
 func sealKeyFiles(ctx context.Context, source KeyFileSource, recipient age.Recipient) ([]byte, error) {
 	files, err := source(ctx)
@@ -56,8 +93,8 @@ func (a *Archive) openKeyFiles(ctx context.Context, m Manifest, identity age.Ide
 	if m.KeyFiles == nil {
 		return files, nil
 	}
-	raw, err := a.objects.Get(ctx, keyFilesPath(m.Digest))
-	if err != nil || work.Digest(sha256.Sum256(raw)) != *m.KeyFiles {
+	raw, err := a.downloadKeyFiles(ctx, m)
+	if err != nil {
 		return files, ErrIntegrity
 	}
 	reader, err := age.Decrypt(bytes.NewReader(raw), identity)

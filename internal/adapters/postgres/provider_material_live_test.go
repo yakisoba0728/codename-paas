@@ -31,7 +31,7 @@ func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 	binding := ProviderMaterialBinding{
 		Step: key.Step, Account: materialTestID(4), Target: materialTestID(5), Generation: 1,
 		Version:   ports.SecretVersionRef{SecretID: materialTestID(6), VersionID: materialTestID(7), Purpose: "tailnet-join"},
-		ExpiresAt: time.Now().Add(time.Minute),
+		ExpiresAt: time.Now().Add(25 * time.Minute),
 	}
 	seedProviderMaterial(t, ctx, api, key, binding)
 	digest := ports.Digest{1}
@@ -46,6 +46,7 @@ func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 		approved.Account != ports.ProviderAccountRef(binding.Account) || approved.Recorded {
 		t.Fatal("worker did not resolve the immutable provider material input")
 	}
+	step = checkIssuedAttemptReplay(t, ctx, worker, step, binding)
 	payload := ports.SealedProviderMaterial{Version: approved.Version, Sealed: ports.SealedValue{
 		KeyID: ports.Digest{2}, Ciphertext: make([]byte, 40),
 	}}
@@ -109,6 +110,42 @@ func TestProviderMaterialAcceptanceUsesApprovedStep(t *testing.T) {
 		}
 		return nil
 	}))
+}
+
+func checkIssuedAttemptReplay(t *testing.T, ctx context.Context, worker *Store, step ports.ApprovedStepRef, binding ProviderMaterialBinding) ports.ApprovedStepRef {
+	t.Helper()
+	installation := scopeA.Ref().InstallationID
+	first, err := worker.BeginProviderMaterialAttempt(ctx, installation, step)
+	requireOK(t, err)
+	if first.AttemptStartedAt.IsZero() || first.Reissued {
+		t.Fatal("provider attempt did not commit its start time")
+	}
+	_, err = worker.BeginProviderMaterialAttempt(ctx, installation, step)
+	var retry ports.ProviderMaterialRetry
+	if !errors.As(err, &retry) || !retry.At.Equal(first.AttemptStartedAt.Add(11*time.Minute)) {
+		t.Fatalf("tailnet join retry ignored the provider lifetime: %v", err)
+	}
+	requireOK(t, worker.HoldProviderRetry(ctx, step.Fence, retry))
+	_, err = worker.AcquireProviderStep(ctx, step.Key)
+	if !errors.As(err, &retry) {
+		t.Fatalf("provider step resumed during the hold: %v", err)
+	}
+	admin, err := pgx.Connect(ctx, fixtureDSN(t, "test_admin"))
+	requireOK(t, err)
+	defer func() { _ = admin.Close(ctx) }()
+	_, err = admin.Exec(ctx, `UPDATE codename.domain_events SET occurred_at=occurred_at-interval '12 minutes'
+		WHERE event_type=$1 AND payload->>'version'=$2`, providerAttemptType, binding.Version.VersionID.String())
+	requireOK(t, err)
+	_, err = admin.Exec(ctx, `UPDATE codename.operations SET retry_at=retry_at-interval '12 minutes' WHERE id=$1`, postgresID(ports.ID(step.Key.OperationID)))
+	requireOK(t, err)
+	step.Fence, err = worker.AcquireProviderStep(ctx, step.Key)
+	requireOK(t, err)
+	reissued, err := worker.BeginProviderMaterialAttempt(ctx, installation, step)
+	requireOK(t, err)
+	if !reissued.Reissued || reissued.Version != binding.Version || !reissued.AttemptStartedAt.After(first.AttemptStartedAt) {
+		t.Fatal("the resumed provider attempt switched versions or failed to record its own start")
+	}
+	return step
 }
 
 func materialTestID(last byte) ports.ID {

@@ -371,6 +371,7 @@ deps:
     - registry
     - backup
     - egress
+    - data-probe
     - domain-audit
     - domain-policy
     - domain-identity
@@ -581,6 +582,8 @@ deps:
     - domain-policy
     - domain-audit
     - domain-recovery
+    - domain-secrets
+    - domain-observability
     canUse:
     - pgx
   queue:
@@ -713,6 +716,7 @@ deps:
   integration:
     mayDependOn:
     - cp-ipc
+    - cp-rest
     - cp-worker
     - runtime-conformance
     - exec
@@ -778,6 +782,7 @@ deps:
     - node-secrets
     canUse:
     - testcontainers
+    - crypto
     - docker-sdk
     - kube-sdk
     - pgx
@@ -912,6 +917,7 @@ deps:
   workcodec:
     mayDependOn:
     - gen-agent-types
+    - runtime-ports
     canUse:
     - protobuf
   runtime-planners:

@@ -41,6 +41,13 @@ func (r *testRuntime) Apply(context.Context, runtime.VerifiedEnvelope) (runtime.
 
 var errDenied = errors.New("fixture authorization denied")
 
+func fixtureDeadline(expired bool) time.Time {
+	if expired {
+		return time.Now().Add(-time.Millisecond)
+	}
+	return time.Now().Add(time.Second)
+}
+
 func TestExecutionBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                              string
@@ -76,10 +83,7 @@ func TestExecutionBoundary(t *testing.T) {
 				return runtime.VerifiedEnvelope{}, tc.bindErr
 			}}
 			err := e.Run(t.Context(), w, h, cp, "key", func(context.Context) (time.Time, error) {
-				if tc.expired {
-					return time.Now().Add(-time.Millisecond), nil
-				}
-				return time.Now().Add(time.Second), tc.recheckErr
+				return fixtureDeadline(tc.expired), tc.recheckErr
 			},
 				func(*workcodec.Receipt) error { return tc.publishErr })
 			if r.calls != tc.calls {

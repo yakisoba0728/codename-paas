@@ -34,7 +34,7 @@ type Manifest struct {
 	Size            int64
 	Digest          work.Digest
 	Signature       []byte
-	KeyFiles        *work.Digest `json:",omitempty"`
+	KeyFiles        *KeyFileManifest `json:",omitempty"`
 }
 
 func (m Manifest) signingInput() []byte {
@@ -91,6 +91,15 @@ func (a *Archive) CreateWithKeyFiles(ctx context.Context, source DumpSource, ins
 	return a.create(ctx, source, installation, nil, at, recipientKey, sign, keys)
 }
 
+// CreateForOrganizationWithKeyFiles includes installation key metadata in the organization's CP backup.
+func (a *Archive) CreateForOrganizationWithKeyFiles(ctx context.Context, source DumpSource, installation, organization work.ID, at time.Time,
+	recipientKey string, sign func([]byte) ([]byte, error), keys KeyFileSource) (Manifest, error) {
+	if organization == (work.ID{}) || keys == nil {
+		return Manifest{}, ErrManifest
+	}
+	return a.create(ctx, source, installation, &organization, at, recipientKey, sign, keys)
+}
+
 func (a *Archive) create(ctx context.Context, source DumpSource, installation work.ID, organization *work.ID, at time.Time,
 	recipientKey string, sign func([]byte) ([]byte, error), keys KeyFileSource) (Manifest, error) {
 	m := Manifest{Installation: installation, Organization: organization, CreatedAt: at.UTC()}
@@ -116,8 +125,7 @@ func (a *Archive) create(ctx context.Context, source DumpSource, installation wo
 		if err != nil {
 			return Manifest{}, err
 		}
-		digest := work.Digest(sha256.Sum256(keyMember))
-		m.KeyFiles = &digest
+		m.KeyFiles = &KeyFileManifest{Digest: sha256.Sum256(keyMember), Size: len(keyMember)}
 	}
 	if m.Signature, err = sign(m.signingInput()); err != nil || len(m.Signature) != ed25519.SignatureSize {
 		return Manifest{}, ErrManifest
@@ -135,7 +143,7 @@ func (a *Archive) create(ctx context.Context, source DumpSource, installation wo
 		return Manifest{}, err
 	}
 	if m.KeyFiles != nil {
-		if err := a.objects.Put(ctx, keyFilesPath(m.Digest), keyMember); err != nil {
+		if err := a.putKeyFiles(ctx, m, keyMember); err != nil {
 			return Manifest{}, err
 		}
 	}

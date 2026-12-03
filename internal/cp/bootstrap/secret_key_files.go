@@ -106,17 +106,22 @@ func (f secretKeyFiles) workerKeys() (*secrets.StorageKeyring, wrappedKeyManifes
 	if json.Unmarshal(wrapped, &manifest) != nil || manifest.Master == "" || len(manifest.Active) == 0 {
 		return nil, manifest, errSecretKeyFiles
 	}
+	keys, err := unlockKeyManifest(master, manifest)
+	return keys, manifest, err
+}
+
+func unlockKeyManifest(master []byte, manifest wrappedKeyManifest) (*secrets.StorageKeyring, error) {
 	keys, err := secrets.NewPublicKeyring(manifest.Active)
 	if err != nil {
-		return nil, manifest, err
+		return nil, err
 	}
 	value := secretvalue.New(master)
 	defer value.Destroy()
 	keys, err = keys.Unlock(value, manifest.Identities)
 	if err != nil {
-		return nil, manifest, err
+		return nil, err
 	}
-	return keys, manifest, keys.CheckActive()
+	return keys, keys.CheckActive()
 }
 
 func readRecipients(path string, owner int) (map[ports.SecretPurpose]string, error) {
@@ -314,9 +319,6 @@ func writeKeyContents(file *os.File, uid int, raw []byte) error {
 
 // backupKeys collects only the two approved files after the backup dump.
 func (f secretKeyFiles) backupKeys(_ context.Context) (backup.KeyFiles, error) {
-	if _, err := f.check(); err != nil {
-		return backup.KeyFiles{}, err
-	}
 	wrapped, err := readKeyFile(f.wrapped, f.workerUID)
 	if err != nil {
 		return backup.KeyFiles{}, err
@@ -325,7 +327,42 @@ func (f secretKeyFiles) backupKeys(_ context.Context) (backup.KeyFiles, error) {
 	if err != nil {
 		return backup.KeyFiles{}, err
 	}
+	if _, err := parseKeyBackup(wrapped, recipients); err != nil {
+		return backup.KeyFiles{}, err
+	}
 	return backup.KeyFiles{Wrapped: wrapped, Recipients: recipients}, nil
+}
+
+func parseKeyBackup(wrapped, recipients []byte) (wrappedKeyManifest, error) {
+	var manifest wrappedKeyManifest
+	var active map[ports.SecretPurpose]string
+	if json.Unmarshal(wrapped, &manifest) != nil || json.Unmarshal(recipients, &active) != nil ||
+		len(active) == 0 || !maps.Equal(manifest.Active, active) {
+		return wrappedKeyManifest{}, errSecretKeyFiles
+	}
+	return manifest, nil
+}
+
+func (f secretKeyFiles) restoreKeys(_ context.Context, kit string, keys backup.KeyFiles) error {
+	manifest, err := parseKeyBackup(keys.Wrapped, keys.Recipients)
+	if err != nil {
+		return err
+	}
+	master, err := readKeyFile(kit, 0)
+	if err != nil {
+		return err
+	}
+	defer clear(master)
+	if _, err := unlockKeyManifest(master, manifest); err != nil {
+		return err
+	}
+	if err := writeKeyFile(f.master, f.workerUID, master, false); err != nil {
+		return err
+	}
+	if err := writeKeyFile(f.wrapped, f.workerUID, keys.Wrapped, false); err != nil {
+		return err
+	}
+	return writeKeyFile(f.recipients, f.apiUID, keys.Recipients, false)
 }
 
 func runSecretKeyCommand(action string, args []string, output io.Writer) int {

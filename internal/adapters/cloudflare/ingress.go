@@ -70,7 +70,7 @@ func tunnelIngress(routes []IngressRoute, skip ports.Hostname, omitChallenge boo
 		if route.Host == skip && !omitChallenge {
 			continue
 		}
-		if route.HTTP01Target.IsValid() && !(route.Host == skip && omitChallenge) {
+		if route.HTTP01Target.IsValid() && (route.Host != skip || !omitChallenge) {
 			result.Ingress = append(result.Ingress, ingressRule{
 				Host: route.Host, Service: "http://" + route.HTTP01Target.String(), Path: http01Path,
 			})
