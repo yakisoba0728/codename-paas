@@ -68,6 +68,11 @@ func (s gatewaySessions) Check(ctx context.Context, peer gateway.Peer) error {
 	return err
 }
 
+func (s gatewaySessions) CheckWork(ctx context.Context, peer gateway.Peer) (bool, error) {
+	result, err := s.client.Call(ctx, cpipc.AgentCheckWork, agentPeerRequest(peer, ""))
+	return len(result) == 1 && result[0] == 1, err
+}
+
 func (s gatewaySessions) AuthorizeHeartbeat(ctx context.Context, peer gateway.Peer, checkpoint *agentwire.HelloResult, heartbeat *agentwire.Heartbeat) (*agentwire.SessionLease, error) {
 	return sessionCall(ctx, s.client, cpipc.AgentLease, agentPeerRequest(peer, checkpoint.SessionId), heartbeat, new(agentwire.SessionLease))
 }
@@ -179,6 +184,9 @@ func sessionCall[T agentwire.Message](ctx context.Context, client *cpipc.Session
 	result, err := client.Call(ctx, verb, req)
 	if err != nil {
 		return zero, err
+	}
+	if verb == cpipc.AgentLease && len(result) == 0 {
+		return zero, nil
 	}
 	if agentwire.Decode(result, output) != nil {
 		return zero, cpipc.ErrUnavailable

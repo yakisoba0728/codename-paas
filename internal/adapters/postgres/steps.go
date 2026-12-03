@@ -102,8 +102,12 @@ func (tx *tenantTx) Complete(ctx context.Context, fence ports.LeaseFence, receip
 }
 
 func (store *Store) lockOperation(ctx context.Context, q *sqlgen.Queries, key ports.StepKey) (sqlgen.LockStepOperationRow, error) {
+	return store.lockOperationMode(ctx, q, key, false)
+}
+
+func (store *Store) lockOperationMode(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, report bool) (sqlgen.LockStepOperationRow, error) {
 	state, err := store.loadStepOperation(ctx, q, key)
-	if err == nil && state.WritesLocked {
+	if err == nil && state.WritesLocked && (!report || !state.ReportsOnly) {
 		return state, ErrWritesLocked
 	}
 	return state, err
@@ -151,32 +155,33 @@ func stepParams(key ports.StepKey) sqlgen.LockStepParams {
 }
 
 func (store *Store) lockStep(ctx context.Context, q *sqlgen.Queries, key ports.StepKey) (sqlgen.LockStepRow, error) {
-	step, _, err := store.lockStepMode(ctx, q, key, false)
+	step, _, _, err := store.lockStepMode(ctx, q, key, false, false)
 	return step, err
 }
 
-func (store *Store) lockStepMode(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, receipt bool) (sqlgen.LockStepRow, bool, error) {
-	state, err := store.lockOperation(ctx, q, key)
+func (store *Store) lockStepMode(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, receipt, report bool) (sqlgen.LockStepRow, bool, bool, error) {
+	state, err := store.lockOperationMode(ctx, q, key, report)
 	if err != nil {
-		return sqlgen.LockStepRow{}, false, err
+		return sqlgen.LockStepRow{}, false, false, err
 	}
-	return lockStepInOperation(ctx, q, key, state, receipt)
+	return lockStepWithOperation(ctx, q, key, state, receipt, report)
 }
 
-func lockStepInOperation(ctx context.Context, q *sqlgen.Queries, key ports.StepKey, state sqlgen.LockStepOperationRow, receipt bool) (sqlgen.LockStepRow, bool, error) {
+func lockStepWithOperation(ctx context.Context, q *sqlgen.Queries, key ports.StepKey,
+	state sqlgen.LockStepOperationRow, receipt, report bool) (sqlgen.LockStepRow, bool, bool, error) {
 	step, err := q.LockStep(ctx, stepParams(key))
 	cancelling := state.Phase == sqlgen.OperationPhaseCancelling && state.CancelRequestedAt.Valid && !state.FinishedAt.Valid
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return step, false, errcode.RES001
+		return step, false, false, errcode.RES001
 	case err != nil:
-		return step, false, databaseError("could not lock work step", err)
+		return step, false, false, databaseError("could not lock work step", err)
 	case step.CompletedAt.Valid:
-		return step, false, ErrAlreadyDone
-	case cancelling && receipt:
-		return step, true, nil
+		return step, false, false, ErrAlreadyDone
+	case (cancelling && receipt) || (report && state.ReportsOnly):
+		return step, cancelling, report && state.ReportsOnly, nil
 	default:
-		return step, false, runnableOperation(state)
+		return step, false, false, runnableOperation(state)
 	}
 }
 
@@ -216,7 +221,15 @@ func (store *Store) acquireStep(ctx context.Context, q *sqlgen.Queries, key port
 	if key.HolderID == (ports.ID{}) {
 		return ports.LeaseFence{}, errcode.REQ006
 	}
-	step, err := store.lockStep(ctx, q, key)
+	state, err := store.lockOperation(ctx, q, key)
+	if err != nil {
+		return ports.LeaseFence{}, err
+	}
+	params := stepParams(key)
+	if err := q.LockStepSigning(ctx, sqlgen.LockStepSigningParams(params)); err != nil {
+		return ports.LeaseFence{}, databaseError("could not serialize lease with signer", err)
+	}
+	step, _, _, err := lockStepWithOperation(ctx, q, key, state, false, false)
 	if err != nil {
 		return ports.LeaseFence{}, err
 	}
@@ -230,9 +243,8 @@ func (store *Store) acquireLockedStep(ctx context.Context, q *sqlgen.Queries, ke
 	if step.LeaseLive {
 		return ports.LeaseFence{}, ErrLeaseBusy
 	}
-	// A previously issued intent may already have caused an effect even if its
-	// receipt was lost. A new lease cannot authorize a reissue in that case.
-	if step.IntentExists {
+	// An envelope may already have caused an effect even if its receipt was lost.
+	if step.SignedExists {
 		if err := settleStep(ctx, q, key, sqlgen.OperationPhaseHeld, "result-unknown"); err != nil {
 			return ports.LeaseFence{}, err
 		}
@@ -288,7 +300,7 @@ func (store *Store) renewStep(ctx context.Context, q *sqlgen.Queries, fence port
 }
 
 func (store *Store) completeLocalStep(ctx context.Context, q *sqlgen.Queries, fence ports.LeaseFence, receipt ports.StepReceipt) error {
-	step, cancelling, err := store.lockStepMode(ctx, q, fence.Key, true)
+	step, cancelling, _, err := store.lockStepMode(ctx, q, fence.Key, true, false)
 	if err != nil {
 		return err
 	}

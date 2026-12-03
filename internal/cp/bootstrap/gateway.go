@@ -36,6 +36,7 @@ type GatewayDependencies struct {
 	Relay        gateway.Relay
 	Renewal      gateway.Renewal
 	Rotation     gateway.Rotation
+	Quarantine   ports.IdentityQuarantineIngress
 	Logs         gateway.LogAuthority
 	LogGrants    func(context.Context, gateway.Scope) <-chan *agentwire.DataStreamGrant
 	EdgeSessions EdgeReportSessions
@@ -110,7 +111,7 @@ func startGateway(ctx context.Context, config GatewayConfig, deps GatewayDepende
 		config.Compatibility.Capabilities = append(slices.Clone(config.Compatibility.Capabilities), agentwire.KubernetesInventoryCapability)
 	}
 	service := gateway.Gateway{
-		Authority: deps.Authority, Relay: deps.Relay, Renewal: deps.Renewal, Rotation: deps.Rotation, Logs: deps.Logs, LogGrants: deps.LogGrants,
+		Authority: deps.Authority, Relay: deps.Relay, Renewal: deps.Renewal, Rotation: deps.Rotation, Quarantine: deps.Quarantine, Logs: deps.Logs, LogGrants: deps.LogGrants,
 		Inbox: gatewayInbox{store, config.Installation}, Compatibility: config.Compatibility, Actions: config.Actions,
 	}
 	server, err := service.Operations(config.TLS, config.ClientCA)

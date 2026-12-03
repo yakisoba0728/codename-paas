@@ -13,7 +13,7 @@ import (
 func checkAttempts(next *workcodec.SignerEnvelope, a Attempts, node trust.Identity, public [32]byte, now time.Time) (bool, error) {
 	previousBytes := ports.WirePayload(a.Latest).Bytes()
 	if len(previousBytes) == 0 {
-		if next.Attempt == 1 {
+		if next.Attempt == 1 || a.UnsignedPredecessors {
 			return false, nil
 		}
 		return false, trust.ErrDenied

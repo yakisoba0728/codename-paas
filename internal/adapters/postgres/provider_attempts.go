@@ -128,7 +128,7 @@ func (store *Store) AcquireProviderStep(ctx context.Context, key ports.StepKey) 
 			}
 			state.Phase = sqlgen.OperationPhaseQueued
 		}
-		step, _, err := lockStepInOperation(ctx, q, key, state, false)
+		step, _, _, err := lockStepWithOperation(ctx, q, key, state, false, false)
 		if err != nil {
 			return err
 		}
@@ -210,7 +210,7 @@ func (store *Store) completeProviderStep(ctx context.Context, tx pgx.Tx, q *sqlg
 	if err != nil {
 		return err
 	}
-	step, cancelling, err := lockStepInOperation(ctx, q, fence.Key, state, true)
+	step, cancelling, _, err := lockStepWithOperation(ctx, q, fence.Key, state, true, false)
 	if err != nil {
 		return err
 	}

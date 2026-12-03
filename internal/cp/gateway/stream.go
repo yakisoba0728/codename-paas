@@ -274,6 +274,16 @@ func (g *Gateway) dispatch(ctx context.Context, s stream, l live, envelope *agen
 	if err := g.check(ctx, l.peer); err != nil {
 		return err
 	}
+	if authority, ok := g.Authority.(interface {
+		CheckWork(context.Context, Peer) (bool, error)
+	}); ok {
+		bounded, cancel := context.WithTimeout(ctx, checkTimeout)
+		defer cancel()
+		allowed, err := authority.CheckWork(bounded, l.peer)
+		if err != nil || !allowed {
+			return err
+		}
+	}
 	return s.Send(envelope)
 }
 
@@ -327,7 +337,13 @@ func (g *Gateway) lease(ctx context.Context, s stream, l live, h *agentwire.Hear
 	bounded, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	lease, err := g.authorizeHeartbeat(bounded, l, h)
-	if err != nil || lease == nil || lease.Sequence != h.Sequence || bounded.Err() != nil {
+	if err != nil || bounded.Err() != nil {
+		return agentwire.Denied()
+	}
+	if lease == nil {
+		return s.Send(&agentwire.ProtocolProblem{Code: "observe-only"})
+	}
+	if lease.Sequence != h.Sequence {
 		return agentwire.Denied()
 	}
 	*last = h.Sequence

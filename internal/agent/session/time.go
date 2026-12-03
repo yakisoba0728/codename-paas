@@ -101,6 +101,9 @@ func (l *live) lease(ctx context.Context) error {
 		return err
 	}
 	return l.await(ctx, func(m workcodec.Message) (bool, error) {
+		if problem, ok := m.(*workcodec.ProtocolProblem); ok && problem.Code == "observe-only" {
+			return true, l.problem(problem)
+		}
 		lease, ok := m.(*workcodec.SessionLease)
 		if !ok {
 			return false, nil

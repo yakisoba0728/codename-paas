@@ -76,7 +76,7 @@ func Load(ctx context.Context, root *os.Root, name string) (Config, error) {
 	if root == nil || validate.RelativePath(name) != nil {
 		return Config{}, ErrPath
 	}
-	data, err := readFile(root, name)
+	data, err := readFile(root, name, privateFile)
 	if err != nil {
 		return Config{}, err
 	}
@@ -88,6 +88,17 @@ func Load(ctx context.Context, root *os.Root, name string) (Config, error) {
 
 // ReadPrivate loads one bounded owner-only file selected by an absolute configuration path.
 func ReadPrivate(path string) ([]byte, error) {
+	return readRestrictedFile(path, privateFile)
+}
+
+// ReadTLSKey also permits group read so a root-owned key can be shared with its service group.
+func ReadTLSKey(path string) ([]byte, error) {
+	return readRestrictedFile(path, func(info os.FileInfo) bool {
+		return secretFile(info) && info.Mode()&(os.ModePerm|os.ModeSetuid|os.ModeSetgid|os.ModeSticky)&^os.FileMode(0o640) == 0
+	})
+}
+
+func readRestrictedFile(path string, allowed func(os.FileInfo) bool) ([]byte, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, ErrPath
 	}
@@ -96,7 +107,7 @@ func ReadPrivate(path string) ([]byte, error) {
 		return nil, ErrFile
 	}
 	defer func() { _ = root.Close() }()
-	return readFile(root, filepath.Base(path))
+	return readFile(root, filepath.Base(path), allowed)
 }
 
 // ReadPublic loads a bounded regular public configuration file.
@@ -125,9 +136,9 @@ func ReadPublic(path string) ([]byte, error) {
 	return data, nil
 }
 
-func readFile(root *os.Root, name string) ([]byte, error) {
+func readFile(root *os.Root, name string, allowed func(os.FileInfo) bool) ([]byte, error) {
 	info, err := root.Lstat(name)
-	if err != nil || !privateFile(info) {
+	if err != nil || !allowed(info) {
 		return nil, ErrFile
 	}
 	file, err := root.OpenFile(name, readFlags, 0)
@@ -136,7 +147,7 @@ func readFile(root *os.Root, name string) ([]byte, error) {
 	}
 	defer func() { _ = file.Close() }()
 	opened, err := file.Stat()
-	if err != nil || !privateFile(opened) || !os.SameFile(info, opened) {
+	if err != nil || !allowed(opened) || !os.SameFile(info, opened) {
 		return nil, ErrFile
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxFileBytes+1))
@@ -147,7 +158,11 @@ func readFile(root *os.Root, name string) ([]byte, error) {
 }
 
 func privateFile(info os.FileInfo) bool {
-	return info.Mode().IsRegular() && validate.OwnedByRootOrUser(info) && (info.Mode().Perm() == 0o600 || info.Mode().Perm() == 0o400) && info.Size() <= maxFileBytes
+	return secretFile(info) && (info.Mode().Perm() == 0o600 || info.Mode().Perm() == 0o400)
+}
+
+func secretFile(info os.FileInfo) bool {
+	return info.Mode().IsRegular() && validate.OwnedByRootOrUser(info) && info.Size() <= maxFileBytes
 }
 
 func decode(data []byte) (Config, error) {

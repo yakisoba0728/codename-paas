@@ -132,6 +132,8 @@ type Proposal struct {
 
 type Attempts struct {
 	Latest ports.SignedEnvelope
+	// UnsignedPredecessors is set by a signer-owned evidence read under the step lock.
+	UnsignedPredecessors bool
 	// Receipt is only a candidate; it gains authority when verified against
 	// the prior signed intent, signer-owned session, and current node key.
 	Receipt       ports.SignedReport

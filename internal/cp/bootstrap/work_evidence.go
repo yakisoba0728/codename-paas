@@ -66,7 +66,7 @@ func newWorkEvidence(tx *postgres.SigningStepTx, evidence postgres.ManagedStepEv
 	certs, err := x509.ParseCertificates(row.Certificate)
 	if err != nil || len(certs) == 0 || len(row.RoleNames) != 1 || row.RoleNames[0] != "workload" ||
 		row.Enrollment != evidence.Enrollment || row.Target != evidence.Target || row.Trust != uint64(evidence.Lease.Key.TrustGeneration) ||
-		evidence.Port <= 0 || evidence.Port > 65535 || evidence.Lease.Attempt != 1 || evidence.Nonce == ([32]byte{}) {
+		evidence.Port <= 0 || evidence.Port > 65535 || evidence.Lease.Attempt == 0 || evidence.Nonce == ([32]byte{}) {
 		return nil, trust.ErrDenied
 	}
 	scope := model.ScopeRef{InstallationID: installation, OrganizationID: evidence.Lease.Key.OrganizationID,
@@ -132,7 +132,7 @@ func (e *workEvidence) Proposal(context.Context) (signer.Proposal, error) {
 
 func (e *workEvidence) Attempts(context.Context) (signer.Attempts, error) {
 	if len(e.evidence.Signature) == 0 {
-		return signer.Attempts{}, nil
+		return signer.Attempts{UnsignedPredecessors: e.evidence.UnsignedPredecessors}, nil
 	}
 	raw, err := e.restore(time.Now())
 	return signer.Attempts{Latest: ports.SignedEnvelope(ports.NewWirePayload(raw))}, err

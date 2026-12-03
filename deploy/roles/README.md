@@ -32,7 +32,7 @@ Unix 소켓 설정에는 절대 `Path`와 상대 프로세스의 `PeerUID`를 �
 | 역할 | 추가 설정 |
 | --- | --- |
 | worker | `WorkerPrincipal`, `WorkerSocket`. 체크포인트 복제를 함께 실행하려면 `CheckpointReplication`을 켠다. |
-| gateway | `Listen`은 7443 운영 리스너, `EnrollmentListen`은 7444 등록과 복귀 리스너의 주소다. `TLSCertificate`, `TLSKey`, `NodeCA`, `GatewaySocket`을 지정한다. |
+| gateway | `Listen`은 7443 운영 리스너, `EnrollmentListen`은 7444 등록과 복귀 리스너의 주소다. `TLSCertificate`, `TLSKey`, `NodeCA`, `GatewaySocket`을 지정한다. `TLSKey`는 gateway 또는 root 소유이며 허용 권한은 최대 `0640`이다. |
 | signer | `SigningSeed`, `SigningKeyID`, `NodeCA`, `WorkerSocket`, `GatewaySocket`. 인증서 발급과 갱신용 `NodeCAKey`는 signer 소유 32바이트 Ed25519 seed 파일이다. 초기 등록 토큰을 검증하려면 발급자가 쓰는 용도별 MAC 키를 signer 읽기 전용 `EnrollmentTokenKey`에 두며 인증서와 작업 서명 seed는 분리한다. |
 
 체크포인트 복제 전용 실행은 `CODENAME_CHECKPOINT_WORKER_ONLY=1`로 선택한다. 일반 worker는 River에서 승인된 작업을 수신한다.
@@ -183,3 +183,15 @@ worker의 `CODENAME_LOG_SOURCES_FILE`에는 같은 소스의 `organization`, `ag
 `service`, `operation`, `kind`를 등록합니다. `CODENAME_LOG_INTAKE_SOCKET`과 `CODENAME_LOG_GATEWAY_UID`가
 게이트웨이에서 오는 연결을 제한합니다. 게이트웨이 조립의 `GatewayConfig.LogSocket`은 이 소켓과 worker UID를
 사용합니다. 스풀을 새로 만들 때는 양쪽 설정에 새로운 `epoch`를 배정합니다.
+
+### 중복 신원 격리 해제
+
+설치 관리자가 두 연결의 인증서 지문과 주소를 대조하고 해당 노드를 확인한 뒤, 관리용 DB 세션에서 `SET ROLE codename_migrator`로 전환해 해제한다. 이 역할은 런타임에 배치하지 않는다. 트랜잭션 로컬 `app.installation_id`와 `app.org_id`를 설정해 `codename.agent_identity_quarantines`에서 활성 사건의 `detected_at`을 확인한다. 다음 명령은 해당 사건의 시각과 운영자 확인 사유를 사용한다.
+
+```sql
+SELECT codename.release_agent_identity_quarantine(
+    :'installation', :'org', :'agent', :enrollment, :trust, :'detected_at', :'reason'
+);
+```
+
+`false`는 해당 시각의 활성 사건이 없음을 뜻한다. 해제 기록에는 관리자 DB 로그인과 확인 사유가 남는다.

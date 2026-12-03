@@ -3,7 +3,10 @@ package postgres
 import (
 	"context"
 	"errors"
+	"io"
 	"math"
+	"net"
+	"strings"
 	"time"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
@@ -205,10 +208,22 @@ func (store *Store) NextDispatchBatch(ctx context.Context, interval time.Duratio
 	return organization, batch, nil
 }
 
+// TemporaryConnectionError identifies transport failures and PostgreSQL shutdown states.
+func TemporaryConnectionError(err error) bool {
+	var network *net.OpError
+	var postgresErr *pgconn.PgError
+	if errors.As(err, &postgresErr) {
+		return strings.HasPrefix(postgresErr.Code, "08") || postgresErr.Code == "57P01" ||
+			postgresErr.Code == "57P02" || postgresErr.Code == "57P03" || postgresErr.Code == "53300"
+	}
+	return errors.As(err, &network) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, context.DeadlineExceeded) || pgconn.SafeToRetry(err)
+}
+
 // RetryableScanError identifies failures that can be retried after the organization cursor advances.
 func RetryableScanError(err error) bool {
 	var delay interface{ RetryAfter() time.Duration }
-	if errors.As(err, &delay) || pgconn.SafeToRetry(err) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.As(err, &delay) || TemporaryConnectionError(err) {
 		return true
 	}
 	var postgresErr *pgconn.PgError

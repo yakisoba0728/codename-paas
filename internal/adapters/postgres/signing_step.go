@@ -28,6 +28,7 @@ type ManagedStepEvidence struct {
 	Fence, Enrollment                                                                                uint64
 	Nonce                                                                                            [32]byte
 	Issued, Expires                                                                                  time.Time
+	UnsignedPredecessors                                                                             bool
 	Signature                                                                                        []byte
 	SigningKeyID                                                                                     string
 }
@@ -52,9 +53,7 @@ func (store *Store) InSigningStep(ctx context.Context, installation ports.ID, ke
 		if err := q.ShareTrustLock(ctx, postgresID(installation)); err != nil {
 			return databaseError("could not lock signing installation", err)
 		}
-		_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('codename.sign-step:' || $1::uuid::text || '/' || $2::uuid::text || '/' || $3::int::text, 0))`,
-			postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)), signedStepNumber(uint32(key.Step)))
-		if err != nil {
+		if err := q.LockStepSigning(ctx, sqlgen.LockStepSigningParams(stepParams(key))); err != nil {
 			return databaseError("could not lock signing step", err)
 		}
 		return run(&SigningStepTx{tx: tx, installation: installation, key: key})
@@ -68,7 +67,13 @@ SELECT o.project_id, o.environment_id, p.id, u.id, h.id, placement.group_id, app
        application.generation::bigint, h.expires_at, 1::integer,
        step.lease_holder, step.lease_fence::bigint, step.attempt, step.lease_expires_at, step.work_digest::bytea,
        intent.target_id, intent.agent_id, intent.canonical_input, intent.resource_fence::bigint,
-       intent.enrollment_generation::bigint, intent.nonce, intent.issued_at, intent.expires_at, signed.signature, signed.key_id, o.phase::text
+       intent.enrollment_generation::bigint, intent.nonce, intent.issued_at, intent.expires_at, signed.signature, signed.key_id, o.phase::text,
+       NOT EXISTS (
+           SELECT FROM signed_envelopes AS previous
+           JOIN step_signing_intents AS prior USING (org_id, operation_id, step_no, sequence_no)
+           WHERE (prior.org_id, prior.operation_id, prior.step_no) = (step.org_id, step.operation_id, step.step_no)
+             AND prior.attempt < step.attempt
+       ) AS unsigned_predecessors
 FROM operations AS o
 JOIN operation_steps AS step ON (step.org_id, step.operation_id, step.step_no) = (o.org_id, o.id, $3)
 JOIN operation_authorizations AS a ON (a.org_id, a.operation_id) = (o.org_id, o.id)
@@ -88,7 +93,7 @@ JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id,
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
 JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)
 JOIN placements AS placement ON (placement.org_id, placement.application_id) = (application.org_id, application.id)
-  AND placement.id::text = p.typed_input->'placementRefs'->>0
+  AND placement.id::text = p.typed_input->'placementRefs'->>$3::integer
 JOIN services AS service ON (service.org_id, service.id) = (placement.org_id, placement.service_id)
 JOIN placement_group_grants AS grant_row ON (grant_row.org_id, grant_row.project_id, grant_row.environment_id, grant_row.group_id)
   = (o.org_id, o.project_id, o.environment_id, placement.group_id)
@@ -119,7 +124,6 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
     p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
     AND p.typed_input->'oci'->>'registryRef' = registry.id::text
   ))
-  AND p.typed_input->'placementRefs' = jsonb_build_array(placement.id::text)
   AND intent.resource_id = application.id AND intent.resource_generation = application.generation
   AND intent.resource_fence = fence.fence_token AND fence.resource_generation = application.generation
   AND fence.work_digest = step.work_digest AND intent.lease_fence = step.lease_fence
@@ -167,7 +171,7 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 	err = rows.Scan(&project, &env, &plan, &principal, &credential, &group, &resource, &placement, &service, &revision,
 		&planDigest, &imageDigest, &e.Repository, &e.Port, &policy, &generation, &e.CredentialExpires, &slot,
 		&holder, &lease, &attempt, &expires, &digest, &target, &agent, &e.Input, &fence, &enrollment, &nonce,
-		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase)
+		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.UnsignedPredecessors)
 	if err != nil {
 		return e, err
 	}
