@@ -93,10 +93,15 @@ func bindPlan(app, service string) map[string]any {
 
 // application is an Application declaration in the attacker's environment; change edits its spec.
 func (h *advisoryHarness) application(name string, change func(spec map[string]any)) map[string]any {
+	return applicationDocument(name, h.own.App.Group, change)
+}
+
+// applicationDocument is an Application declaration placed on group; change edits its spec.
+func applicationDocument(name, group string, change func(spec map[string]any)) map[string]any {
 	spec := map[string]any{
 		"source":     map[string]any{"git": map[string]any{"url": "https://github.com/example/rc.git", "ref": "main"}},
 		"services":   map[string]any{"web": map[string]any{"type": "web", "availability": "replicated"}},
-		"placements": []map[string]any{{"name": "default", "service": "web", "groupRef": h.own.App.Group, "replicas": 1}},
+		"placements": []map[string]any{{"name": "default", "service": "web", "groupRef": group, "replicas": 1}},
 	}
 	if change != nil {
 		change(spec)
@@ -123,10 +128,9 @@ func catalogWords(text string) []string {
 	return words
 }
 
-// absent requires that no operation of the published catalog offers the named capability, by path segment or
-// operation ID word, and records the check; with probes it also sends the request shapes such a capability would use
-// and requires the unrouted answer.
-func (h *advisoryHarness) absent(t *testing.T, capability string, words []string, probes ...[2]string) {
+// catalogLacks requires that no operation of the published catalog offers the named capability, by path segment or
+// operation ID word, and returns the number of the catalog's paths.
+func catalogLacks(t *testing.T, capability string, words []string) int {
 	t.Helper()
 	spec, err := server.GetSpec()
 	require(t, err)
@@ -140,11 +144,20 @@ func (h *advisoryHarness) absent(t *testing.T, capability string, words []string
 			}
 		}
 	}
+	return len(spec.Paths.Map())
+}
+
+// absent requires that no operation of the published catalog offers the named capability, as catalogLacks does, and
+// records the check; with probes it also sends the request shapes such a capability would use and requires the
+// unrouted answer.
+func (h *advisoryHarness) absent(t *testing.T, capability string, words []string, probes ...[2]string) {
+	t.Helper()
+	paths := catalogLacks(t, capability, words)
 	if h.record != nil {
 		request := "no operation offers " + capability + " (" + strings.Join(words, ", ") + ")"
 		h.record.Observations = append(h.record.Observations, observation{Phase: "control", Principal: "catalog", Method: "OPENAPI",
 			Request: request})
-		t.Logf("catalog: %d paths of the published OpenAPI document, %s", len(spec.Paths.Map()), request)
+		t.Logf("catalog: %d paths of the published OpenAPI document, %s", paths, request)
 	}
 	owner := h.as("owner")
 	for _, probe := range probes {
@@ -178,9 +191,12 @@ func (h *advisoryHarness) sshAbsent(t *testing.T) {
 		[2]string{http.MethodGet, orgPath(h.own) + "/ssh-keys"}, [2]string{http.MethodPost, orgPath(h.own) + "/servers/" + h.own.App.Server + "/install"})
 }
 
+// restoreWords are the catalog words of a restore or a database import.
+var restoreWords = []string{"restore", "restores", "database", "databases", "dump"}
+
 func (h *advisoryHarness) restoreAbsent(t *testing.T) {
 	t.Helper()
-	h.absent(t, "a restore or database import", []string{"restore", "restores", "database", "databases", "dump"},
+	h.absent(t, "a restore or database import", restoreWords,
 		[2]string{http.MethodPost, "/api/v1/backups/" + h.own.Backup + "/restore"}, [2]string{http.MethodPost, envPath(h.own) + "/databases/import"})
 }
 

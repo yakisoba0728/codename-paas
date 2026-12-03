@@ -132,9 +132,9 @@ func (s *fullStack) stepUp(t *testing.T, operation string, target work.ID, diges
 // canary keeps a credential the fixture handled, which no role log, agent output, stored row or reply may carry, and
 // lists it with its kind for the harness's output.
 func (s *fullStack) canary(kind string, secret []byte) {
-	s.mu.Lock()
-	s.canaries = append(s.canaries, bytes.Clone(secret))
-	s.mu.Unlock()
+	s.record.mu.Lock()
+	s.record.canaries = append(s.record.canaries, bytes.Clone(secret))
+	s.record.mu.Unlock()
 	runSecrets.keep(kind, secret)
 }
 
@@ -364,9 +364,9 @@ func (s *fullStack) startAgent(t *testing.T, name string, start func(io.Writer) 
 		run.err = wait()
 		close(run.done)
 	}()
-	s.mu.Lock()
-	s.agents = append(s.agents, run)
-	s.mu.Unlock()
+	s.record.mu.Lock()
+	s.record.agents = append(s.record.agents, run)
+	s.record.mu.Unlock()
 	s.t.Cleanup(func() {
 		run.stop()
 		if s.t.Failed() {
@@ -514,9 +514,9 @@ func (s *fullStack) issuance(t *testing.T) map[string]int {
 // credentials are the credentials no role log, agent output, stored row or reply may carry: the canaries and the
 // owner's.
 func (s *fullStack) credentials() [][]byte {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append(slices.Clone(s.canaries), s.owner.secrets()...)
+	s.record.mu.Lock()
+	defer s.record.mu.Unlock()
+	return append(slices.Clone(s.record.canaries), s.owner.secrets()...)
 }
 
 // leaksIn names each credential that body, read from where, carries: by its label, never by its value.
@@ -535,9 +535,9 @@ func (s *fullStack) leaksIn(where string, body []byte) []string {
 func (s *fullStack) leakedCanaries(t *testing.T) []string {
 	t.Helper()
 	secrets := s.credentials()
-	s.mu.Lock()
-	agents := slices.Clone(s.agents)
-	s.mu.Unlock()
+	s.record.mu.Lock()
+	agents := slices.Clone(s.record.agents)
+	s.record.mu.Unlock()
 	var leaks []string
 	for _, role := range []string{"signer", "worker", "gateway", "api"} {
 		leaks = append(leaks, s.leaksIn(role+" log", s.logs(role))...)

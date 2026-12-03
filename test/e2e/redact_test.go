@@ -221,7 +221,7 @@ func TestHarnessCredentialChild(t *testing.T) {
 	var planted plantedCredentials
 	require(t, json.Unmarshal(data, &planted))
 	canary, token := []byte(planted.Canary), []byte(planted.Token)
-	s := &fullStack{t: t}
+	s := &fullStack{t: t, record: &stackRecord{}}
 	s.canary("planted credential", canary)
 	problem := func(status int, code string) apiReply {
 		return apiReply{method: http.MethodGet, path: "/api/v1/organizations/rc/enrollments", status: status, code: code,

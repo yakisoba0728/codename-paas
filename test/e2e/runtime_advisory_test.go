@@ -36,9 +36,12 @@ type runtimeCase struct {
 	control, attack func(*testing.T, *runtimeHarness)
 }
 
+// runtimeSuite is one suite's runtime cells. prepare, when set, readies what only the suite's cells use, once, in the
+// suite's subtest: what it starts ends with the suite.
 type runtimeSuite struct {
-	name  string
-	cases []runtimeCase
+	name    string
+	cases   []runtimeCase
+	prepare func(*runtimeHarness, *testing.T)
 }
 
 // commonBoundary marks D-066 (나): the control plane and the agent core enforce the advisory's boundary whatever the
@@ -48,11 +51,17 @@ const commonBoundary = "(나) 공통 경계 — "
 
 // TestRuntimeAdvisories binds the v0.1 runtime cells. The subtest path TestRuntimeAdvisories/<suite>/<advisory>/v0.1_런타임
 // is the test value in cases.json. cases.json registers these cells with the integration tag alone, so the RC evidence
-// runs them in a test binary of their own, apart from the control-plane cells of TestCriticalAdvisories.
+// runs them in a test binary of their own, apart from the control-plane cells of TestCriticalAdvisories. E2E-13 runs
+// last: its preparation, the owner's backup journey, takes the most time, and the cells before it need the victim's
+// enrollment while it waits.
 func TestRuntimeAdvisories(t *testing.T) {
 	h := newRuntimeHarness(t)
-	for _, suite := range []runtimeSuite{{"E2E-02", enrollmentRuntimeCases()}, {"E2E-25", tenantRuntimeCases()}} {
+	for _, suite := range []runtimeSuite{{"E2E-02", enrollmentRuntimeCases(), nil}, {"E2E-25", tenantRuntimeCases(), nil},
+		{"E2E-13", backupRuntimeCases(), (*runtimeHarness).prepareBackups}} {
 		t.Run(suite.name, func(t *testing.T) {
+			if suite.prepare != nil {
+				suite.prepare(h, t)
+			}
 			for _, advisory := range suite.cases {
 				t.Run(advisory.id, func(t *testing.T) {
 					t.Run("v0.1 런타임", func(t *testing.T) { h.run(t, advisory) })
@@ -74,6 +83,8 @@ type runtimeHarness struct {
 	// attempts names the attacking nodes' directories.
 	attempts int
 	memo     map[string]string
+	// backup is the E2E-13 cells' backup journey while their suite runs.
+	backup *backupRuntime
 }
 
 func newRuntimeHarness(t *testing.T) *runtimeHarness {
@@ -109,6 +120,10 @@ func (h *runtimeHarness) run(t *testing.T, advisory runtimeCase) {
 	h.sessionAlive(t)
 	t.Logf("거부 뒤 노드 엔진 %d개 그대로, 노드 발급 %v 그대로, 피해 조직 행·설치 신원 그대로, 역할 로그·에이전트 출력·저장 행 카나리 0",
 		len(after.engines), after.issued)
+	if after.storage != nil {
+		t.Logf("거부 뒤 랩 저장소: %s 객체 %d개 그대로(etag 동일·추가 없음), %s 기존 객체 %d개 etag 동일", backupBucket,
+			len(after.storage[backupBucket]), checkpointBucket, len(before.storage[checkpointBucket]))
+	}
 }
 
 func (h *runtimeHarness) sessionAlive(t *testing.T) {
@@ -118,12 +133,14 @@ func (h *runtimeHarness) sessionAlive(t *testing.T) {
 	}
 }
 
-// runtimeState is what a refused attack must leave as it was.
+// runtimeState is what a refused attack must leave as it was. storage, while the backup journey's lab storage runs, holds
+// the entity tags of its objects by bucket and key.
 type runtimeState struct {
 	tenants tenantSnapshot
 	issued  map[string]int
 	engines map[string][]string
 	victim  string
+	storage map[string]map[string]string
 }
 
 // liveSessionTables are the own organization's tables the own node's live session writes to by itself: the gateway's
@@ -141,7 +158,14 @@ func (h *runtimeHarness) observe(t *testing.T) runtimeState {
 	for name, daemon := range map[string]testkit.DinDNode{"own": h.own.daemon, "victim": h.victim.node.daemon, "spare": h.spare} {
 		engines[name] = h.s.daemonState(t, daemon)
 	}
-	return runtimeState{tenants: tenants, issued: h.s.issuance(t), engines: engines, victim: h.victim.state(t)}
+	state := runtimeState{tenants: tenants, issued: h.s.issuance(t), engines: engines, victim: h.victim.state(t)}
+	if h.backup != nil {
+		state.storage = map[string]map[string]string{}
+		for _, bucket := range []string{backupBucket, checkpointBucket} {
+			state.storage[bucket] = h.backup.storage.objects(t, bucket)
+		}
+	}
+	return state
 }
 
 func (r runtimeState) changes(after runtimeState) []string {
@@ -158,6 +182,21 @@ func (r runtimeState) changes(after runtimeState) []string {
 	}
 	if r.victim != after.victim {
 		changed = append(changed, fmt.Sprintf("victim enrollment or node identity: %s → %s", r.victim, after.victim))
+	}
+	// The worker may add a checkpoint while a cell runs, so the checkpoint bucket may gain objects; no object may change
+	// or go, and the backup bucket may not gain any.
+	for _, bucket := range slices.Sorted(maps.Keys(r.storage)) {
+		before, now := r.storage[bucket], after.storage[bucket]
+		for _, key := range slices.Sorted(maps.Keys(before)) {
+			if tag, kept := now[key]; !kept || tag != before[key] {
+				changed = append(changed, fmt.Sprintf("object %s/%s changed or went", bucket, key))
+			}
+		}
+		for _, key := range slices.Sorted(maps.Keys(now)) {
+			if _, held := before[key]; !held && bucket != checkpointBucket {
+				changed = append(changed, fmt.Sprintf("object %s/%s appeared", bucket, key))
+			}
+		}
 	}
 	return changed
 }

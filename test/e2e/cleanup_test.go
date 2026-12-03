@@ -29,7 +29,7 @@ func TestStackCleanupKeepsToItsRun(t *testing.T) {
 	t.Cleanup(func() { _ = engine.Close() })
 	stack := func() *fullStack {
 		prefix := "cn-e2e-" + strings.ToLower(rand.Text()[:10])
-		return &fullStack{t: t, ctx: t.Context(), prefix: prefix, labels: resourceLabels(prefix), engine: engine}
+		return &fullStack{t: t, ctx: t.Context(), prefix: prefix, labels: resourceLabels(prefix), engine: engine, record: &stackRecord{}}
 	}
 	own, other := stack(), stack()
 	start := func(s *fullStack, role string, labels map[string]string) {

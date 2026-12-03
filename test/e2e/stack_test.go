@@ -93,7 +93,10 @@ type fullStack struct {
 	// address carries every listener of this installation.
 	address net.IP
 	admin   *pgx.Conn
-	api     *managementClient
+	// server is the database server's address with its connection options, without a login: the role DSNs and the
+	// databases the local root prepares name it.
+	server url.URL
+	api    *managementClient
 	owner   ownerAccount
 	// org is the organization the owner's bootstrap created.
 	org string
@@ -116,11 +119,27 @@ type fullStack struct {
 
 	// dind holds the node daemons once a test asked for them.
 	dind []testkit.DinDNode
-	// mu guards what tests and agent runs add while subtests run.
-	mu sync.Mutex
-	// canaries are the credentials the fixture handled beyond the owner's; agents are the agent runs it started.
+	// record is what the stack and its views add while subtests run.
+	record *stackRecord
+}
+
+// stackRecord is what the tests and agent runs of one stack add while subtests run, under mu: canaries are the
+// credentials the fixture handled beyond the owner's, agents the agent runs it started. The stack and its views share it.
+type stackRecord struct {
+	mu       sync.Mutex
 	canaries [][]byte
 	agents   []*agentProcess
+}
+
+// in is the stack as a subtest uses it: the same installation, roles, lab, owner and record, with the subtest's T and
+// context. A fixture step that fails through the view ends the subtest that took it, never a test further up, and what
+// the view starts is removed when that subtest ends. A view must not start the node daemons: daemons keeps them in the
+// stack it was called on.
+func (s *fullStack) in(t *testing.T) *fullStack {
+	view, lab := *s, *s.lab
+	view.t, view.ctx, lab.t = t, t.Context(), t
+	view.lab = &lab
+	return &view
 }
 
 // startFullStack builds the shipped binaries, prepares PostgreSQL and the installation, starts the role network and in it
@@ -133,7 +152,7 @@ func startFullStack(t *testing.T) *fullStack {
 		t.Fatal("the stack needs a non-root user: control-plane roles refuse to run as root")
 	}
 	s := &fullStack{t: t, ctx: t.Context(), installation: newWorkID(t), prefix: "cn-e2e-" + strings.ToLower(rand.Text()[:10]),
-		commands: map[string][]string{}}
+		commands: map[string][]string{}, record: &stackRecord{}}
 	s.labels = resourceLabels(s.prefix)
 	engine, err := client.New(client.FromEnv)
 	require(t, err)
@@ -262,6 +281,10 @@ func (s *fullStack) database(adminDSN string) {
 	require(s.t, err)
 	s.t.Cleanup(func() { _ = admin.Close(context.Background()) })
 	s.admin = admin
+	server, err := url.Parse(adminDSN)
+	require(s.t, err)
+	server.User, server.Path = nil, ""
+	s.server = *server
 	goose := os.Getenv("CN_TEST_GOOSE")
 	if info, err := os.Stat(goose); goose == "" || err != nil || !info.Mode().IsRegular() {
 		s.t.Fatal("CN_TEST_GOOSE must name the pinned goose (scripts/ci/install-tool goose): the installation's " +

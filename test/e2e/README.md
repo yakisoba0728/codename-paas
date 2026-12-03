@@ -81,6 +81,21 @@ AI 쓰기 중지(`disableAI`·`enableAI`)는 사람 세션의 REST 요청이고,
   - 실행이 다룬 자격(`runSecrets`)은 `[종류 #번호]`로 바뀐다. 목록에 없는 출시 토큰, PEM 개인 키, age 식별자, DSN 암호는 꼴 이름으로 바뀐다.
   - root 명령의 출력은 크기만 남긴다(`withheld`).
   - 검출은 가리지 않은 원문으로 한다.
+- 하위 시험이 픽스처 단계를 쓸 때는 `s.in(t)` 보기를 쓴다. 보기에서 난 실패는 그 하위 시험만 끝내고, 보기가 띄운 것은 그 하위 시험이 끝날 때 지운다. 카나리와 에이전트 실행 기록(`stackRecord`)은 스택과 보기가 함께 쓴다.
+- 랩 객체 저장소(`labstorage_test.go`)는 고정 MinIO 이미지를 랩의 `s3` 주소에 TLS로 띄운다. 역할과 설치 호스트 root 명령은 역할 네트워크 네임스페이스에서 `https://s3.lab.example.test`로 닿고 랩 CA로 신뢰한다.
+  - 버킷(`rc-bucket`, `rc-checkpoints`)과 사용자 준비, 객체 관측은 저장소 컨테이너 안의 `mc`로 한다.
+  - 사용자 비밀 키는 파일에서 표준 입력으로만 넘긴다. 인자, 환경 변수, 엔진의 컨테이너 기록에 남지 않는다.
+  - 데이터는 tmpfs에 두어 볼륨을 남기지 않는다.
+- 백업 여정(`backupstack_test.go`의 `backupJourney`)은 백업 문서의 순서를 제품 경로로 따른다.
+  1. 소유자가 REST로 프로젝트·환경을 만든다. 백업 자격(쓰기용·예비)과 런타임 비밀은 `secret-refs/value/plan`으로 봉인한다.
+  2. 소유자가 목적지(접두사 `own`)를 만든다. 계획 적용은 CLI와 같다: 계획에 `ApplyStepUpRequired` 조건이 있으면 `applyChangePlan` step-up을 붙인다. `requestDigest`는 `ApplyDigest(계획 digest)`, `targetRef`는 계획 주체, 범위는 계획 메타데이터의 조직·프로젝트·환경이다.
+  3. 설치 호스트 root가 명령 입력을 `/etc/codename/backup`에 둔다(디렉터리 root 0700, 파일 0400, passfile 0600). `codename-server checkpoint destination set`이 체크포인트 자격을 표준 입력으로 받는다. `verify`가 `checkpoint database=N remote=N`(두 값 같음)을 출력해야 한다. 워커가 그사이 체크포인트를 복제하면 2초 간격으로 세 번까지 다시 확인한다.
+  4. 소유자가 목적지를 검증하고(`StorageAccess` True, `ReadWriteVerified`) 설치를 대상으로 하는 정책을 만든다.
+  5. root가 `codename-server backup run`을 한 번 띄우고(소켓 `executor.create`) 소유자가 백업 계획을 적용한다. 실행기는 종료 0, 백업은 Succeeded여야 한다. 버킷의 객체는 모두 `own/` 아래에 있고 카나리와 평문 덤프 표지(`PGDMP`, `CREATE TABLE`, `CREATE SCHEMA`)가 없어야 한다. 체크포인트 객체는 `codename/<설치>/` 아래에 있어야 한다.
+  6. root가 `codename-server backup verify`를 한 번 띄운다. 독립 읽기 자격, 오프라인 복구 식별자, 검증 공개 키, 리허설 DB, 빈 키 복원 디렉터리, 복구 키트를 준다. 소유자가 검증 계획을 적용하면 백업은 Verified이고 리허설 DB에 이 설치가 복원돼 있어야 한다.
+  7. AI 토큰(여정 프로젝트 범위)과 인벤토리 PAT를 step-up으로 발급한다.
+  - 리허설 DB는 같은 PostgreSQL 서버의 별도 DB(`cn_rehearsal_…`)다. PUBLIC 권한을 거두고 `codename_migrator`에 CREATE를 준다. 세션 로그인은 서버 관리자다. 설치의 `codename_migrator`에는 로그인이 이미 하나 있고, 제품의 사전 점검(`checkDatabaseMemberships`)은 기반 역할마다 로그인 하나만 허용한다. 리허설 전용 로그인을 만들면 그 점검에 걸린다. 시험이 끝나면 DB를 지운다.
+  - 실행기는 고정 PostgreSQL 이미지에서 root(기본 권한, `no-new-privileges`)로 돌고, 작업 디렉터리 `/scratch`는 0700 tmpfs다.
 
 `run.py`의 `full-stack` 점검은 두 시험을 실행한다.
 
@@ -143,6 +158,12 @@ CI(`scripts/ci/jobs.json`의 `product-runtime-e2e`)는 이 두 시험과 런타�
   - 거부 뒤 비교 대상: 세 노드의 엔진 상태, 노드 발급 수(에이전트·인증서·서명 의도·서명 봉투·영수증), 피해 조직 행, 설치 신원, 피해 노드의 등록 상태.
   - 역할 로그, 에이전트 출력, 저장 행에 카나리가 없어야 한다.
 - E2E-25가 E2E-02와 같이 거는 권고(v2pj, 3w2c, wg8x)는 E2E-02 사례를 E2E-25 묶음에서 다시 실행한다. CP 하네스가 두 묶음에 같은 공격을 쓰는 것과 같다.
+- E2E-13(`backup_runtime_test.go`)은 맨 마지막에 돈다. 묶음을 시작할 때 한 번 피해 조직의 백업 자산을 시드하고 백업 여정을 돌린다(`prepareBackups`). 저장소, 실행기, 리허설 DB는 묶음이 끝날 때 지운다.
+  - 피해 조직의 백업 자산: v0.1은 설치 소유 조직만 백업을 설정·실행하므로(`requireBackupOwner`) REST로 만들 수 없다. CP 하네스처럼 SQL로 쓴다. 프로젝트·환경·볼륨 청구, 백업 자격과 봉인 페이로드(카나리), 랩 저장소의 목적지(접두사 `victim`), 정책, 백업을 실행한 계획·작업, Succeeded 백업이다. 공격 대상으로만 쓴다.
+  - v0.1에는 자기 볼륨이나 앱이 없다. 그래서 CP 셀이 자기 볼륨·앱을 대상으로 거는 거부를 자기 노드의 서버(w223)와 여정의 환경(vm5p)으로 건다.
+  - AI의 작업 스트림 거부는 프로젝트 밖 환경을 만든 작업과 조직 수준의 백업 작업으로 본다.
+  - 거부 뒤 비교에 랩 저장소가 더해진다. `rc-bucket`은 객체가 etag까지 그대로이고 새 객체가 없어야 한다. `rc-checkpoints`는 기존 객체의 etag가 그대로여야 한다. 워커가 체크포인트를 더할 수 있으므로 추가는 허용한다.
+  - 시간: 여정의 step-up은 9번(비밀 3, 목적지, 정책, 백업, 검증, 토큰 2)이다. TOTP 창은 30초마다 하나씩 열리므로 여정에 몇 분이 든다. 전체 실행은 증거 수집의 10분 제한 안에 들어야 한다.
 
 ## 시나리오 원장
 
