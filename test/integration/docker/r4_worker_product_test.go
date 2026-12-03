@@ -82,14 +82,20 @@ func TestR4ProductRecordsVerifiedPrepareReceipt(t *testing.T) {
 	f.publish()
 
 	f.sendR4PrepareReceipts()
-	var results, phase int
-	check(t, f.admin.QueryRow(f.ctx, `SELECT jsonb_array_length(payload->'Run'->'Results'), (payload->'Run'->'Results'->0->'Token'->>'Phase')::int
-FROM domain_events WHERE event_type='example.codename.release.checkpoint'
-ORDER BY occurred_at DESC, id DESC LIMIT 1`).Scan(&results, &phase))
-	var targetPhase string
-	check(t, f.admin.QueryRow(f.ctx, "SELECT phase FROM release_target_states WHERE release_id=$1", r2Operation).Scan(&targetPhase))
-	if results != 1 || phase != 1 || targetPhase != "Prepare" {
-		t.Fatalf("검증된 준비 영수증의 결과 불일치: results=%d phase=%d target=%s", results, phase, targetPhase)
+	var checkpoints, prepared, phaseRows, completed int
+	f.query(`SELECT count(*) FROM domain_events WHERE event_type='example.codename.release.checkpoint'`, &checkpoints)
+	f.query(`SELECT count(*) FROM (
+    SELECT payload FROM domain_events WHERE event_type='example.codename.release.checkpoint'
+      AND source='application/' || $1 ORDER BY occurred_at DESC, id DESC LIMIT 1
+) AS latest WHERE payload #> '{Run,Results,0,Token,Phase}' = '1'::jsonb`, &prepared, r2App)
+	f.query("SELECT count(*) FROM release_target_states WHERE release_id=$1 AND phase='Prepare'", &phaseRows, r2Operation)
+	f.query("SELECT count(*) FROM operation_steps WHERE operation_id=$1 AND completed_at IS NOT NULL", &completed, r2Operation)
+	if prepared != 1 || phaseRows != 1 || completed != 1 {
+		var state string
+		f.query(`SELECT jsonb_agg(jsonb_build_object('current', payload #> '{Run,Current,Token}', 'results', payload #> '{Run,Results}')
+ORDER BY occurred_at)::text FROM domain_events WHERE event_type='example.codename.release.checkpoint'`, &state)
+		t.Fatalf("검증된 준비 영수증의 결과 불일치: checkpoints=%d prepared=%d targets=%d completed=%d state=%s",
+			checkpoints, prepared, phaseRows, completed, state)
 	}
 }
 
