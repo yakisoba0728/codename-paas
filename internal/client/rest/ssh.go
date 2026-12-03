@@ -106,8 +106,7 @@ func sshAuth(ctx context.Context, settings SSHOptions) (ssh.AuthMethod, func(), 
 	if settings.AgentSocket == "" {
 		return nil, nil, ErrSSHOptions
 	}
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	socket, err := dialer.DialContext(ctx, "unix", settings.AgentSocket)
+	socket, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", settings.AgentSocket)
 	if err != nil {
 		return nil, nil, ErrSSH
 	}
@@ -125,8 +124,7 @@ func connectSSH(ctx context.Context, settings SSHOptions) (*ssh.Client, error) {
 		return nil, err
 	}
 	defer closeAuth()
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", address)
+	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, ErrSSH
 	}
