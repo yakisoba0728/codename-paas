@@ -75,7 +75,9 @@ func (t *trial) collect(event, version string) error {
 	return nil
 }
 
-func (t *trial) Step(_ context.Context, event, version string) error { return t.collect(event, version) }
+func (t *trial) Step(_ context.Context, event, version string) error {
+	return t.collect(event, version)
+}
 func (t *trial) Expand(_ context.Context, version string, binary []byte) error {
 	t.expanded = binary
 	return t.collect("expand", version)
@@ -623,7 +625,9 @@ func TestUPF11RecoversInterruptedRevert(t *testing.T) {
 		if err := run.Apply(t.Context(), release, false); !errors.Is(err, errInjected) {
 			t.Fatal(err)
 		}
-		state.crash = func(p string, j Journal) bool { return p == "save" && j.Attempt.Revert && j.Attempt.Stage == stageBegin }
+		state.crash = func(p string, j Journal) bool {
+			return p == "save" && j.Attempt.Revert && j.Attempt.Stage == stageBegin
+		}
 		if _, crashed := killed(func() error { return run.Revert(t.Context(), release) }); !crashed {
 			t.Fatal("the crash point was not reached")
 		}

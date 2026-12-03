@@ -17,7 +17,7 @@ CORE = (
     "domain/observability", "adapters/secrets", "adapters/cloudflare",
     "adapters/tailscale", "adapters/backup", "transport/egress", "agent/spool",
     "client/rest", "client/mcp", "client/cli/approval", "client/cli/credentials",
-    "client/cli/install",
+    "client/cli/install", "platform/update", "cp/local/upgrade",
 )
 PREFIX = "github.com/codename-dev/codename/"
 GENERATED = re.compile(r"^// Code generated .* DO NOT EDIT\.\r?$", re.MULTILINE)
