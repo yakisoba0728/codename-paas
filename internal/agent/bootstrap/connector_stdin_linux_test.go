@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"errors"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -25,8 +24,12 @@ func TestConnectorTokenInputWritesOnlyPrivateTmpfs(t *testing.T) {
 	if err := connectorTokenInput(args, bytes.NewBufferString(token)); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(directory, tunnel.String()+"-"+version.String()+".token")
-	raw, err := os.ReadFile(path)
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	raw, err := root.ReadFile(tunnel.String() + "-" + version.String() + ".token")
 	if err != nil || string(raw) != token {
 		t.Fatalf("stdin에서 토큰 파일을 만들지 못함: %v", err)
 	}
