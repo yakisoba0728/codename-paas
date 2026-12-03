@@ -4,6 +4,7 @@ package backup_test
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -96,6 +97,9 @@ func TestCheckpointHandoverLiveMinIO(t *testing.T) {
 			entry, err := recovery.SignCheckpoint(base, installation, generation, recovery.DestinationMoved, subject, at, sign)
 			must(t, err)
 			must(t, store.CommitCheckpointMove(locked, installation, newLocation, 1, base, entry, key, "0000000000000002", false))
+			requireError(t, store.CommitCheckpointMove(locked, installation, newLocation, 1, base, entry, key, "0000000000000002", false),
+				postgres.ErrCheckpointMovedHead)
+			assertStaleCheckpointCredentialMove(t, locked, store, old, entry, key, sign)
 			testDestination(oldID, base)
 			body, err := json.Marshal(entry)
 			must(t, err)
@@ -115,6 +119,25 @@ func TestCheckpointHandoverLiveMinIO(t *testing.T) {
 	}
 	requireError(t, store.SaveCheckpointLocation(ctx, installation, newLocation, 1, "0000000000000003"), recovery.ErrCheckpoint)
 	checkBackupAfterCheckpointTransfer(t, ctx, admin, dsn, store, location)
+}
+
+func assertStaleCheckpointCredentialMove(t *testing.T, ctx context.Context, store *postgres.Store, old recovery.CheckpointLocation,
+	committed recovery.Checkpoint, key ed25519.PublicKey, sign func([]byte) ([]byte, error),
+) {
+	t.Helper()
+	old.CredentialGeneration++
+	target := recovery.DestinationID(old.Endpoint, old.Bucket)
+	subject, err := (recovery.SubjectKey{Kind: recovery.SubjectDestination, ID: installation, Destination: target}).Ref()
+	must(t, err)
+	stale, err := recovery.SignCheckpoint(committed.Head, installation, committed.Generation, recovery.DestinationMoved, subject, committed.At, sign)
+	must(t, err)
+	requireError(t, store.CommitCheckpointMove(ctx, installation, old, 1, committed.Head, stale, key, "0000000000000003", false),
+		recovery.ErrCheckpoint)
+	head, err := store.ReadCheckpointHead(ctx, installation)
+	must(t, err)
+	if head != committed.Head {
+		t.Fatalf("stale credential rotation appended a checkpoint: got %+v, want %+v", head, committed.Head)
+	}
 }
 
 func assertCheckpointDestinationSubject(t *testing.T, ctx context.Context, admin *pgx.Conn, destination work.Digest) {
@@ -185,7 +208,12 @@ func seedCheckpointHandover(t *testing.T, ctx context.Context, admin *pgx.Conn, 
 	_, err := admin.Exec(ctx, `INSERT INTO codename.trust_keys(installation_id,key_id,purpose,trust_generation,public_key,not_before,expires_at)
 		VALUES($1,'handover-recovery','recovery',2,$2,now()-interval '1 hour',now()+interval '1 day')`, installation, key)
 	must(t, err)
-	_, err = admin.Exec(ctx, `INSERT INTO codename.recovery_checkpoint_entries
+	appendFixtureCheckpoint(t, ctx, admin, entry)
+}
+
+func appendFixtureCheckpoint(t *testing.T, ctx context.Context, admin *pgx.Conn, entry recovery.Checkpoint) {
+	t.Helper()
+	_, err := admin.Exec(ctx, `INSERT INTO codename.recovery_checkpoint_entries
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,'handover-recovery',$9)`, installation, entry.Sequence, entry.Generation,
 		entry.Kind, entry.Subject, entry.At, entry.Previous[:], entry.Digest[:], entry.Signature)
 	must(t, err)

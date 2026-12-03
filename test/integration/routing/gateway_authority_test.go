@@ -12,6 +12,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/signing"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
@@ -92,6 +93,7 @@ func (f *gatewayAuthorityFixture) session(t *testing.T) {
 	f.confirm(t, hello, cp, session)
 	f.lease(t, cp, session)
 	f.ack(t, session)
+	t.Run("LogGrantRequiresCurrentSigningKeyAndSource", func(t *testing.T) { f.logGrant(t, session) })
 	active := cpipc.GatewaySessionRequest{Action: "check", Leaf: f.keys.node.Leaf.Raw, Session: session}
 	_, err = f.authority.Call(f.db.ctx, active)
 	check(t, err)
@@ -181,6 +183,48 @@ func (f *gatewayAuthorityFixture) ack(t *testing.T, session work.ID) {
 		edgeOrg, edgeAgent).Scan(&stored, &counter))
 	if stored != session.String() || counter != 0 {
 		t.Fatalf("uncommitted report changed the checkpoint: session=%s counter=%d", stored, counter)
+	}
+}
+
+func (f *gatewayAuthorityFixture) logGrant(t *testing.T, session work.ID) {
+	t.Helper()
+	store, err := postgres.OpenWorker(f.db.ctx, f.db.roles["worker"], routeID(edgeInstall), 2, time.Minute)
+	check(t, err)
+	t.Cleanup(store.Close)
+	scope := ports.LogSession{Installation: routeID(edgeInstall), Organization: routeID(edgeOrg),
+		Session: ports.AgentSessionRef{AgentID: routeID(edgeAgent), SessionID: session, EnrollmentGeneration: 1, TrustGeneration: 1}}
+	source := ports.LogSource{Organization: scope.Organization, Agent: scope.Session.AgentID,
+		Application: routeID(edgeApp), Service: routeID(edgeService), Epoch: routeID(edgeLogEpoch), Kind: "runtime"}
+	badSource := source
+	badSource.Service = randomRouteID(t)
+	_, err = store.LogCursor(f.db.ctx, scope, badSource)
+	requireRouteError(t, err, errcode.AGENT003)
+	badSource.Organization = randomRouteID(t)
+	_, err = store.LogCursor(f.db.ctx, scope, badSource)
+	requireRouteError(t, err, errcode.AGENT003)
+	at := time.Now().Add(-time.Second)
+	_, err = store.LogGrantKey(f.db.ctx, scope, "unregistered", at, at.Add(30*time.Second))
+	requireRouteError(t, err, errcode.AGENT003)
+	grant := ports.LogGrantSigning{Session: scope, Source: source, Stream: randomRouteID(t), IssuedAt: at, ExpiresAt: at.Add(30 * time.Second)}
+	raw, err := f.authority.Store.SignLogGrant(f.db.ctx, grant, [32]byte{}, func(string) ([]byte, error) {
+		t.Fatal("missing trust key reached the signing callback")
+		return nil, errcode.AGENT003
+	})
+	requireRouteError(t, err, errcode.AGENT003)
+	if len(raw) != 0 {
+		t.Fatal("signer returned a grant for an unregistered key")
+	}
+	authority := bootstrap.EdgeSigner{Store: f.authority.Store, Installation: scope.Installation, Key: f.authority.Key}
+	grant.ExpiresAt = at.Add(61 * time.Second)
+	_, err = authority.SignLogGrant(f.db.ctx, grant)
+	requireRouteError(t, err, cpipc.ErrDenied)
+	grant.ExpiresAt = at.Add(30 * time.Second)
+	raw, err = authority.SignLogGrant(f.db.ctx, grant)
+	check(t, err)
+	frame := new(agentwire.DataStreamGrant)
+	check(t, agentwire.Decode(raw, frame))
+	if frame.AgentId != edgeAgent || frame.SessionId != session.String() || frame.Cursor.GetSpoolEpoch() != edgeLogEpoch {
+		t.Fatalf("log grant lost the active session binding: %v", frame)
 	}
 }
 

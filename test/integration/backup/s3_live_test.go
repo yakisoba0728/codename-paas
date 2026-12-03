@@ -12,7 +12,9 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -130,54 +132,82 @@ func TestS3LiveCheckpointConflict(t *testing.T) {
 	}
 }
 
-type checkoutCheckpointBatch struct{ batch recovery.CheckpointBatch }
-
-func (s checkoutCheckpointBatch) ReadCheckpointLocation(context.Context, work.ID) (recovery.CheckpointLocation, error) {
-	return recovery.CheckpointLocation{Endpoint: "https://s3.example.test", Bucket: "checkpoint-bucket", VerifiedAt: now}, nil
-}
-
-func (s checkoutCheckpointBatch) ReadCheckpointBatch(_ context.Context, _ work.ID, after uint64) (recovery.CheckpointBatch, error) {
-	page := s.batch
-	page.Entries = page.Entries[after:]
-	return page, nil
-}
-
-func (checkoutCheckpointBatch) AuditCheckpointReplication(context.Context, work.ID, string, uint64) error {
-	return errors.New("an audit was unexpected on successful replication")
-}
-
 func TestCheckpointWorkerLiveMinIO(t *testing.T) {
 	const bucket = "checkpoint-bucket"
-	ctx, endpoint, access, secret := testkit.S3(t, bucket)
-	credential := secretvalue.New([]byte(secret))
-	t.Cleanup(credential.Destroy)
-	client := &http.Client{Transport: &http.Transport{}}
-	t.Cleanup(client.CloseIdleConnections)
-	out := s3LiveEgress{t: t, client: client, fixtureURL: endpoint, wantHost: "s3.example.test", wantDial: "s3.example.test:443"}
-	remote, err := backup.NewS3(out, backup.S3Config{
-		Endpoint: "https://s3.example.test", Region: "us-east-1", Bucket: bucket, Prefix: "worker", AccessKeyID: access,
-		SecretKey: credential,
-	})
+	ctx, dsn := testkit.Postgres(t)
+	admin, err := pgx.Connect(ctx, dsn)
 	must(t, err)
+	t.Cleanup(func() { _ = admin.Close(context.WithoutCancel(ctx)) })
+	installBackupSchema(t, ctx, admin)
+	for _, migration := range []string{"checkpoint_replication_permissions", "checkpoint_credential_generation"} {
+		applyRecoveryMigration(t, ctx, admin, migration)
+	}
+	local := openTargetRole(t, ctx, admin, dsn, postgres.Recovery)
+	source := openTargetRole(t, ctx, admin, dsn, postgres.Worker)
+	remote := handoverBucket(t, bucket)
+	at := time.Now().UTC().Truncate(time.Microsecond).Add(-2 * time.Minute)
 	key, sign := newSigningKey(t)
-	entry, err := recovery.SignCheckpoint(recovery.Head{}, installation, 1, recovery.TrustAdvanced,
-		recovery.SubjectRef("installation/"+installation.String()), now, sign)
+	subject := recovery.SubjectRef("installation/" + installation.String())
+	entry, err := recovery.SignCheckpoint(recovery.Head{}, installation, 2, recovery.TrustAdvanced, subject, at, sign)
 	must(t, err)
-	source := checkoutCheckpointBatch{batch: recovery.CheckpointBatch{Entries: []recovery.Checkpoint{entry}, Key: key}}
-	open := func(recovery.CheckpointLocation) (recovery.CheckpointEndpoint, func(), error) {
+	seedCheckpointHandover(t, ctx, admin, entry, key)
+	location := recovery.CheckpointLocation{Endpoint: "https://s3.example.test", Bucket: bucket, VerifiedAt: at,
+		Organization: targetRef(t, "provider/00000000-0000-4000-8000-000000000043").Organization, CredentialGeneration: 1}
+	must(t, local.SaveCheckpointLocation(ctx, installation, location, 0, "0000000000000001"))
+
+	unavailable := errors.New("checkpoint storage unavailable")
+	run := worker.CheckpointWorker{Installation: installation, Source: source, Lock: source.WithCheckpointReplication,
+		IsConflict: func(err error) bool { return errors.Is(err, backup.ErrObjectConflict) },
+		Open: func(recovery.CheckpointLocation) (recovery.CheckpointEndpoint, func(), error) {
+			return nil, nil, unavailable
+		}}
+	requireError(t, run.ReplicateOnce(ctx, at.Add(2*time.Minute)), unavailable)
+	run.Open = func(got recovery.CheckpointLocation) (recovery.CheckpointEndpoint, func(), error) {
+		if got != location {
+			t.Fatalf("worker used an unverified checkpoint location: %+v", got)
+		}
 		return remote, func() {}, nil
 	}
-	run := worker.CheckpointWorker{Installation: installation, Source: source, Open: open,
-		IsConflict: func(err error) bool { return errors.Is(err, backup.ErrObjectConflict) }}
-	must(t, run.ReplicateOnce(ctx, now))
-	restarted := worker.CheckpointWorker{Installation: installation, Source: source, Open: open, IsConflict: run.IsConflict}
-	must(t, restarted.ReplicateOnce(ctx, now))
+	must(t, run.ReplicateOnce(ctx, at.Add(2*time.Minute)))
+	restarted := worker.CheckpointWorker{Installation: installation, Source: source, Lock: run.Lock, Open: run.Open, IsConflict: run.IsConflict}
+	must(t, restarted.ReplicateOnce(ctx, at.Add(2*time.Minute)))
 	raw, err := remote.GetCheckpoint(ctx, entry.Sequence)
 	must(t, err)
 	var uploaded recovery.Checkpoint
 	must(t, json.Unmarshal(raw, &uploaded))
 	must(t, recovery.VerifyChain(installation, recovery.Head{}, entry.Head, []recovery.Checkpoint{uploaded}, key))
-	t.Log("worker published and verified the signed checkpoint on MinIO")
+
+	revoked := recovery.SubjectRef("org/" + location.Organization.String() + "/token/00000000-0000-4000-8000-000000000055")
+	next, err := recovery.SignCheckpoint(entry.Head, installation, 2, recovery.TokenRevoked, revoked, at.Add(time.Second), sign)
+	must(t, err)
+	appendFixtureCheckpoint(t, ctx, admin, next)
+	assertCheckpointReplicationFork(t, ctx, admin, remote, &restarted, next.Sequence)
+}
+
+func assertCheckpointReplicationFork(t *testing.T, ctx context.Context, admin *pgx.Conn, remote *backup.S3,
+	workerLoop *worker.CheckpointWorker, sequence uint64,
+) {
+	t.Helper()
+	conflicting := []byte("conflicting previously stored checkpoint")
+	must(t, remote.PutCheckpoint(ctx, sequence, conflicting))
+	for range 2 {
+		requireError(t, workerLoop.ReplicateOnce(ctx, time.Now()), worker.ErrCheckpointFork)
+	}
+	raw, err := remote.GetCheckpoint(ctx, sequence)
+	must(t, err)
+	if !bytes.Equal(raw, conflicting) {
+		t.Fatal("worker overwrote a checkpoint on the forked destination")
+	}
+	var delayed, recovered, forked int
+	must(t, admin.QueryRow(ctx, `SELECT
+		count(*) FILTER (WHERE action='checkpoint-replication-delayed' AND safe_fields->>'sequence'='1'),
+		count(*) FILTER (WHERE action='checkpoint-replication-recovered' AND safe_fields->>'sequence'='1'),
+		count(*) FILTER (WHERE action='checkpoint-replication-fork' AND safe_fields->>'sequence'=$2)
+		FROM codename.installation_audit WHERE installation_id=$1`, installation, strconv.FormatUint(sequence, 10)).
+		Scan(&delayed, &recovered, &forked))
+	if delayed != 1 || recovered != 1 || forked != 1 {
+		t.Fatalf("checkpoint audits: delayed=%d recovered=%d forked=%d", delayed, recovered, forked)
+	}
 }
 
 func TestBackupCreateVerifyLiveMinIO(t *testing.T) {
