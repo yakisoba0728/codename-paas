@@ -78,6 +78,7 @@ func TestEdgeRejectsNonLoopbackManagementAndProbe(t *testing.T) {
 		{Listener: "10.2.0.1:8000", TraefikAPI: "127.0.0.1:8080"},
 		{Listener: "127.0.0.1:8000", TraefikAPI: "10.2.0.1:8080"},
 	} {
+		edge.Directory = t.TempDir()
 		config.Edge = &edge
 		if _, err := config.openEdge(t.Context()); !errors.Is(err, errcode.RUN002) {
 			t.Fatalf("invalid loopback edge was allowed: %+v %v", edge, err)

@@ -135,7 +135,7 @@ func TestEndpointSlicesOnlyStableServiceOwnedReadyPods(t *testing.T) {
 			pod.Status.Conditions = nil
 			slice.Endpoints = nil
 		}},
-		{name: "candidate generation changed", mutateDeployment: func(current *apps.Deployment) { current.Generation++ }},
+		{name: "candidate generation changed", mutateDeployment: func(current *apps.Deployment) { current.Generation++; current.Status.ObservedGeneration++ }},
 		{name: "controller has not observed generation", mutateDeployment: func(current *apps.Deployment) { current.Status.ObservedGeneration-- }},
 		{name: "candidate was replaced", mutateDeployment: func(current *apps.Deployment) { current.UID = "replacement" }},
 		{name: "candidate scaled to zero", mutateDeployment: func(current *apps.Deployment) { current.Spec.Replicas = new(int32(0)) }},
