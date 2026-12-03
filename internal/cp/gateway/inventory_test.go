@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
@@ -102,7 +101,7 @@ func TestGatewayAcceptsOnlyBoundInventory(t *testing.T) {
 				if err != nil || received != 1 {
 					t.Fatalf("valid inventory: err = %v, inbox entries = %d", err, received)
 				}
-			} else if connect.CodeOf(err) != connect.CodePermissionDenied || received != 0 {
+			} else if err == nil || err.Error() != agentwire.Denied().Error() || received != 0 {
 				t.Fatalf("unbound inventory: err = %v, inbox entries = %d", err, received)
 			}
 		})
