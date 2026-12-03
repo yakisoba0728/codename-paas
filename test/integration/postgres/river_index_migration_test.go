@@ -49,10 +49,10 @@ type riverIndex struct {
 // the step. The build is then interrupted, which leaves one invalid index and
 // two missing ones. An open River write then holds the table: goose must give
 // up on replacing the invalid index after the 5s lock timeout, without
-// recording its version or touching the index, and a River write queued behind
-// it must go through while the first write is still open. Once that write
-// commits, goose alone must build all three indexes and record the version
-// without losing River jobs.
+// recording its version or touching the index, and print the index and how to
+// retry. A River write queued behind it must go through while the first write
+// is still open. Once that write commits, goose alone must build all three
+// indexes and record the version without losing River jobs.
 func TestRiverStateIndexMigration(t *testing.T) {
 	ctx, adminDSN := testkit.Postgres(t)
 	admin := connect(t, ctx, adminDSN)
@@ -160,6 +160,9 @@ func TestRiverStateIndexMigration(t *testing.T) {
 		t.Fatalf("goose recorded %d version rows or changed the state indexes %v → %v behind an open River write",
 			rows, interrupted, after)
 	}
+	h.requireRefusal(t, step, "CREATE INDEX codename_river_job_available", "55P03",
+		"could not build River state index codename_queue.codename_river_job_available", "lock_timeout 5s", retryAdvice,
+		"run queue.Migrate first")
 	require(t, open.Commit(ctx))
 	jobs = append(jobs, openJob, queuedJob)
 	t.Logf("goose gave up after %s behind an open River write; the write queued behind it went through", waited.Round(time.Millisecond))
