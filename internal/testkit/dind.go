@@ -98,7 +98,7 @@ func DinD(t testing.TB) (context.Context, []DinDNode) {
 }
 
 var (
-	dindPrefix = regexp.MustCompile(`^(cn-[a-z0-9][a-z0-9-]{0,15}|cdn-it-[a-z0-9][a-z0-9-]{0,24})-$`)
+	dindPrefix = regexp.MustCompile(`^(cn-[a-z0-9][a-z0-9-]{0,15}|cdn-it-[a-z0-9][a-z0-9-]{0,30})-$`)
 	dindRunID  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,15}$`)
 )
 

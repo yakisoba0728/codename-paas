@@ -28,9 +28,16 @@ type resourceFence struct {
 }
 
 func stateDirectory(socket string) (string, error) {
-	config, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
+	config := os.Getenv("STATE_DIRECTORY")
+	if config == "" {
+		userConfig, err := os.UserConfigDir()
+		if err != nil {
+			return "", err
+		}
+		config = filepath.Join(userConfig, "codename")
+	}
+	if !filepath.IsAbs(config) {
+		return "", policy()
 	}
 	path, err := filepath.EvalSymlinks(socket)
 	if errors.Is(err, os.ErrNotExist) {
@@ -39,7 +46,7 @@ func stateDirectory(socket string) (string, error) {
 		return "", err
 	}
 	sum := work.Digest(sha256.Sum256([]byte(path)))
-	return filepath.Join(config, "codename", "docker", sum.String()), nil
+	return filepath.Join(config, "docker", sum.String()), nil
 }
 
 // Serializing through the filesystem keeps a second local agent process out of

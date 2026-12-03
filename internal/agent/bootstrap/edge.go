@@ -63,7 +63,7 @@ func publicHTTPS(client *egress.Client) network.HTTPSProbe {
 			return runtime.PublicProbe{}, err
 		}
 		response, err := client.Do(ctx, approved, egress.BoundedRequest{
-			Method: "GET", URL: origin + expect.Path, DisableRedirects: true,
+			Method: "GET", URL: origin + expect.Path,
 		})
 		if err != nil {
 			return runtime.PublicProbe{}, err
