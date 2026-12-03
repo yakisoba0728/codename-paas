@@ -46,6 +46,13 @@ func writeProblem(w http.ResponseWriter, r *http.Request, err error) {
 		err = errcode.New(errcode.PLATFORM002, err)
 	}
 	problem, _ := errcode.ToProblem(err, requestID.String())
+	if writer, ok := w.(*auditResponseWriter); ok {
+		writer.audit.entry.Code = string(problem.Code)
+		if auditErr := writer.record(r.Context(), problem.Status); auditErr != nil && problem.Status == http.StatusUnauthorized {
+			err = errcode.New(errcode.PLATFORM002, auditErr)
+			problem, _ = errcode.ToProblem(err, requestID.String())
+		}
+	}
 	if problem.Status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}

@@ -37,8 +37,10 @@ type IdentityHandlers struct {
 func IdentityDependencies(service *identity.Service, backend IdentityBackend, operator model.InstallAction,
 	readAccess func(context.Context) (AccessState, error)) Dependencies {
 	h := &IdentityHandlers{service: service, backend: backend, operator: operator}
+	auditor, _ := backend.(ports.RequestAuditor)
 	return Dependencies{
-		ReadAccess: readAccess, Identity: h,
+		RequestAudit: auditor,
+		ReadAccess:   readAccess, Identity: h,
 		StartLogin: h.startLogin, FinishLogin: h.finishLogin, CreateToken: h.createToken,
 		BootstrapBegin: h.bootstrapBegin, BootstrapComplete: h.bootstrapComplete,
 	}
@@ -59,12 +61,14 @@ func authSession(ctx context.Context) authenticatedSession {
 func (h *IdentityHandlers) authorize(ctx context.Context, req Authorization) (context.Context, ports.Principal, error) {
 	session, err := h.service.AuthenticateSession(ctx, req.Bearer)
 	if err != nil {
+		observeAuthFailure(ctx, err, "invalid")
 		return ctx, ports.Principal{}, err
 	}
 	principal, err := model.NewSubject(session.Subject, model.SubjectHuman)
 	if err != nil {
 		return ctx, ports.Principal{}, errcode.AUTH001
 	}
+	observeCredential(ctx, principal, work.ID{})
 	if req.OrganizationID != "" {
 		org, err := work.ParseID(req.OrganizationID)
 		if err != nil {

@@ -3191,16 +3191,25 @@ type AssignmentStatus struct {
 
 // AuditEntry defines model for AuditEntry.
 type AuditEntry struct {
-	Action      string           `json:"action"`
-	ActorRef    *UID             `json:"actorRef,omitempty"`
-	At          Timestamp        `json:"at"`
-	InputDigest *Digest          `json:"inputDigest,omitempty"`
-	PlanRef     *UID             `json:"planRef,omitempty"`
-	RequestId   UID              `json:"requestId"`
-	Result      AuditEntryResult `json:"result"`
-	SubjectRef  *SubjectRef      `json:"subjectRef,omitempty"`
-	ToolName    *string          `json:"toolName,omitempty"`
-	Uid         UID              `json:"uid"`
+	Action   string    `json:"action"`
+	ActorRef *UID      `json:"actorRef,omitempty"`
+	At       Timestamp `json:"at"`
+
+	// Code Public response error code.
+	Code *string `json:"code,omitempty"`
+
+	// Count Number of authentication failures summarized by this entry.
+	Count       *int64  `json:"count,omitempty"`
+	InputDigest *Digest `json:"inputDigest,omitempty"`
+
+	// PathIds Valid identifiers supplied in the request path.
+	PathIds    *map[string]string `json:"pathIds,omitempty"`
+	PlanRef    *UID               `json:"planRef,omitempty"`
+	RequestId  UID                `json:"requestId"`
+	Result     AuditEntryResult   `json:"result"`
+	SubjectRef *SubjectRef        `json:"subjectRef,omitempty"`
+	ToolName   *string            `json:"toolName,omitempty"`
+	Uid        UID                `json:"uid"`
 }
 
 // AuditEntryResult defines model for AuditEntry.Result.

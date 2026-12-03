@@ -36,7 +36,7 @@ func TestIR1C01ExposureMatchesSourceAndRegisteredRoutes(t *testing.T) {
 	}
 	for _, listener := range []surface{management, unix} {
 		service := &strictServer{}
-		router, err := register(service, service.authorize(listener), listener, middleware.UnixOrigin(), operations)
+		router, err := register(service, listener, middleware.UnixOrigin(), operations)
 		if err != nil {
 			t.Fatal(err)
 		}

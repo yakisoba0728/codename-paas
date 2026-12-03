@@ -174,6 +174,27 @@ func TestTokenConfigurationsRejectEscalation(t *testing.T) {
 	}
 }
 
+func TestAuditReadRequiresOrganizationWideToken(t *testing.T) {
+	org := model.ScopeRef{InstallationID: work.ID{1}, OrganizationID: work.ID{2}}
+	project := org
+	project.ProjectID = work.ID{3}
+	env := project
+	env.EnvironmentID = work.ID{4}
+	for _, kind := range []identity.TokenKind{identity.TokenPAT, identity.TokenAI} {
+		spec := identity.TokenSpec{Kind: kind, Scope: org, Permissions: []string{"audit:read"}}
+		_, err := identity.TokenIntent(spec)
+		check(t, err, nil)
+		for _, scope := range []model.ScopeRef{project, env} {
+			spec.Scope = scope
+			_, err := identity.TokenIntent(spec)
+			check(t, err, errcode.REQ006)
+		}
+	}
+	spec := identity.TokenSpec{Kind: identity.TokenCI, Scope: env, Application: work.ID{5}, Permissions: []string{"audit:read"}}
+	_, err := identity.TokenIntent(spec)
+	check(t, err, errcode.REQ006)
+}
+
 func TestStoredTOTPIntegrityFailureDoesNotConsumeLogin(t *testing.T) {
 	f := newFixture(t)
 	f.finish(t, f.begin(t))

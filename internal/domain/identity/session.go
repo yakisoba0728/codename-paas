@@ -241,11 +241,18 @@ type userReader interface {
 }
 
 func checkSession(ctx context.Context, rows userReader, session Session, now time.Time) (User, error) {
-	if session.ID == (work.ID{}) || session.Subject == (model.SubjectID{}) || session.Revoked ||
-		!session.ExpiresAt.After(now) || !session.LastSeenAt.Add(idleTTL).After(now) {
-		return User{}, errcode.AUTH001
+	switch {
+	case session.ID == (work.ID{}) || session.Subject == (model.SubjectID{}):
+		return User{}, rejectedCredential("unknown")
+	case !session.ExpiresAt.After(now) || !session.LastSeenAt.Add(idleTTL).After(now):
+		return User{}, rejectedCredential("expired")
+	case session.Revoked:
+		return User{}, revokedCredential(session.ID, work.ID{})
 	}
 	if err := checkTrust(ctx, rows, session.TrustGeneration); err != nil {
+		if errcode.Of(err) == errcode.AUTH001 {
+			return User{}, revokedCredential(session.ID, work.ID{})
+		}
 		return User{}, err
 	}
 	user, err := rows.User(ctx, session.Subject)
@@ -253,7 +260,7 @@ func checkSession(ctx context.Context, rows userReader, session Session, now tim
 		return User{}, err
 	}
 	if user.ID != session.Subject || !active(user, session.CredentialGeneration) {
-		return User{}, errcode.AUTH001
+		return User{}, revokedCredential(session.ID, work.ID{})
 	}
 	return user, nil
 }
@@ -261,7 +268,7 @@ func checkSession(ctx context.Context, rows userReader, session Session, now tim
 func (s *Service) AuthenticateSession(ctx context.Context, token secretvalue.Value) (ports.HumanSession, error) {
 	mac, err := s.credentialMAC(sessionPrefix, token)
 	if err != nil {
-		return ports.HumanSession{}, err
+		return ports.HumanSession{}, rejectedCredential("malformed")
 	}
 	var session Session
 	err = s.store.InIdentityTx(ctx, s.installation, func(ctx context.Context, rows Rows) error {

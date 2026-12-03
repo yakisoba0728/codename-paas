@@ -40,11 +40,14 @@ func (s *strictServer) history(ctx context.Context, action model.Action, query p
 	if query.ScopeFilter == "installation" {
 		return nil, nil, errcode.RES001
 	}
+	credential := hierarchyCredential(ctx)
+	scopeErr := narrowHistoryScope(&query, credential.Scope, credential.Application)
+	ports.ObserveAuditOrganization(ctx, query.Scope.OrganizationID)
 	if !query.From.IsZero() && !query.Until.IsZero() && !query.From.Before(query.Until) {
 		return nil, nil, errcode.REQ001
 	}
-	if err := narrowHistoryScope(&query, hierarchyCredential(ctx).Scope, hierarchyCredential(ctx).Application); err != nil {
-		return nil, nil, err
+	if scopeErr != nil {
+		return nil, nil, scopeErr
 	}
 	page, err := s.page(ctx, string(action), query, size, token)
 	if err != nil {
@@ -140,8 +143,20 @@ func (s *strictServer) listAudit(ctx context.Context, req server.ListAuditReques
 	}
 	items := make([]server.AuditEntry, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, server.AuditEntry{Uid: server.UID(row.ID), At: row.At, Action: row.Action,
-			Result: server.AuditEntryResult(row.Result), ActorRef: optionalUID(row.Actor), RequestId: server.UID(row.Request), PlanRef: optionalUID(row.Plan)})
+		item := server.AuditEntry{Uid: server.UID(row.ID), At: row.At, Action: row.Action,
+			Result: server.AuditEntryResult(row.Result), ActorRef: optionalUID(row.Actor), RequestId: server.UID(row.Request), PlanRef: optionalUID(row.Plan)}
+		var fields struct {
+			Code    *string
+			PathIDs *map[string]string
+			Count   *int64
+		}
+		if len(row.Payload) != 0 {
+			if err := json.Unmarshal(row.Payload, &fields); err != nil {
+				return nil, err
+			}
+		}
+		item.Code, item.PathIds, item.Count = fields.Code, fields.PathIDs, fields.Count
+		items = append(items, item)
 	}
 	return server.ListAudit200JSONResponse{Items: items, NextPageToken: next}, nil
 }

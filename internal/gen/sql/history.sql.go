@@ -13,7 +13,7 @@ import (
 
 const readAuditHistory = `-- name: ReadAuditHistory :many
 SELECT a.public_id, a.subject_actor, coalesce(a.plan_id, o.plan_id)::uuid AS plan_id,
-       a.request_id, a.action, a.result, a.occurred_at
+       a.request_id, a.action, a.result, a.occurred_at, a.safe_fields
 FROM audit_events a
 LEFT JOIN operations o ON o.org_id = a.org_id AND o.id = a.operation_id
 WHERE a.org_id = $1
@@ -42,6 +42,7 @@ type ReadAuditHistoryRow struct {
 	Action       string
 	Result       string
 	OccurredAt   pgtype.Timestamptz
+	SafeFields   []byte
 }
 
 func (q *Queries) ReadAuditHistory(ctx context.Context, arg ReadAuditHistoryParams) ([]ReadAuditHistoryRow, error) {
@@ -69,6 +70,7 @@ func (q *Queries) ReadAuditHistory(ctx context.Context, arg ReadAuditHistoryPara
 			&i.Action,
 			&i.Result,
 			&i.OccurredAt,
+			&i.SafeFields,
 		); err != nil {
 			return nil, err
 		}

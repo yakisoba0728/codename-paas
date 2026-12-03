@@ -10,7 +10,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 )
 
-// The denied sink must use a trusted installation context, never the attempted tenant as a routing grant.
+// The denied sink records a decision after the tenant transaction rolls back.
 type Writer interface {
 	AppendInTx(context.Context, ports.TenantTx, ports.AuditRecord) error
 	AppendDenied(context.Context, ports.DeniedAudit) error

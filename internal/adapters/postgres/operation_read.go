@@ -37,6 +37,7 @@ func (s *IdentityStore) ReadOperation(ctx context.Context, principal ports.Princ
 			(application != (work.ID{}) && row.ApplicationID.Bytes != application)) {
 			return errcode.RES001
 		}
+		ports.ObserveAuditOrganization(ctx, org.Bytes)
 		result = ports.Operation{ID: model.OperationID(row.ID.Bytes), Scope: scope, PlanID: model.PlanID(row.PlanID.Bytes),
 			Action: model.Action(row.Action), Generation: 1, Status: model.PhaseChange{
 				Phase: model.OperationPhase(row.Phase), Reason: model.OperationReason(row.Reason), Detail: row.ReasonDetail,

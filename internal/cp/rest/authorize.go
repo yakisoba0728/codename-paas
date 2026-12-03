@@ -2,7 +2,6 @@ package rest
 
 import (
 	"context"
-	"net"
 	"net/http"
 	"strings"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
 
@@ -55,7 +55,7 @@ func (s *strictServer) authorize(listener surface) server.StrictMiddlewareFunc {
 			if !ok || op.surface != listener || op.route.Operation.OperationID != name {
 				return nil, errcode.RES001
 			}
-			peer, _, _ := net.SplitHostPort(r.RemoteAddr)
+			peer, _ := requestPeer(r)
 			ctx = context.WithValue(ctx, peerAddressKey{}, peer)
 			switch op.policy {
 			case "credentials", "login-proof", "local-operator":
@@ -64,6 +64,11 @@ func (s *strictServer) authorize(listener surface) server.StrictMiddlewareFunc {
 
 			token, err := bearer(r.Header)
 			if err != nil {
+				reason := "malformed"
+				if len(r.Header.Values("Authorization")) == 0 {
+					reason = "missing"
+				}
+				observeAuthFailure(ctx, err, reason)
 				return nil, err
 			}
 			defer token.Destroy()
@@ -120,8 +125,11 @@ func (s *strictServer) authorizePrincipal(ctx context.Context, auth Authorizatio
 			ctx, credential, err := s.deps.Identity.authenticateCredential(ctx, auth)
 			return ctx, credential.Principal, hideDenied(err)
 		}
-		ctx, principal, err := s.deps.Identity.authorize(ctx, auth)
-		return ctx, principal, hideDenied(err)
+		ctx, credential, err := s.deps.Identity.authenticateCredential(ctx, auth)
+		if err == nil && credential.Principal.Kind() != model.SubjectHuman {
+			err = errcode.AUTH001
+		}
+		return ctx, credential.Principal, hideDenied(err)
 	}
 	principal, err := s.deps.Authorize(ctx, auth)
 	if err != nil {
@@ -130,6 +138,7 @@ func (s *strictServer) authorizePrincipal(ctx context.Context, auth Authorizatio
 	if !principal.Valid() || principal.Kind() != model.SubjectHuman {
 		return ctx, ports.Principal{}, errcode.AUTH001
 	}
+	observeCredential(ctx, principal, work.ID{})
 	return ctx, principal, nil
 }
 

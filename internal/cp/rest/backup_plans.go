@@ -6,6 +6,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 )
@@ -28,10 +29,14 @@ func (s *strictServer) planBackupConfiguration(ctx context.Context, action model
 	if target == (work.ID{}) {
 		target = scope.Ref().OrganizationID
 	}
-	return s.deps.PlanOperations.PlanResponse(ctx, plans.CreateRequest{
+	plan, err := s.deps.PlanOperations.PlanResponse(ctx, plans.CreateRequest{
 		Scope: scope, RequestID: ports.RequestIDFromContext(ctx), Action: action,
 		Target: target, Input: input, IdempotencyKey: key,
 	})
+	if errcode.Of(hideDenied(err)) != errcode.RES001 {
+		ports.ObserveAuditOrganization(ctx, scope.Ref().OrganizationID)
+	}
+	return plan, err
 }
 
 func isBackupConfiguration(op string) bool {

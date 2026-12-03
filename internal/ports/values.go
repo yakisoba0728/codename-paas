@@ -90,7 +90,7 @@ type AuditRecord struct {
 
 type DeniedAudit struct {
 	AuditRecord
-	AttemptedScope model.ScopeRef
+	Scope model.TenantScope
 }
 
 type ApprovedStepRef struct {

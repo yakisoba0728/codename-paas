@@ -388,8 +388,8 @@ func (s *Service) transact(ctx context.Context, scope model.TenantScope, request
 
 func (s *Service) denied(ctx context.Context, scope model.TenantScope, request model.RequestID, action model.Action, denial error) error {
 	record := ports.DeniedAudit{
-		AuditRecord:    ports.AuditRecord{SubjectID: scope.Subject().ID(), RequestID: request, Action: action, Code: string(errcode.Of(denial))},
-		AttemptedScope: scope.Ref(),
+		AuditRecord: ports.AuditRecord{SubjectID: scope.Subject().ID(), RequestID: request, Action: action, Code: string(errcode.Of(denial))},
+		Scope:       scope,
 	}
 	if err := s.audit.AppendDenied(ctx, record); err != nil {
 		return errcode.New(errcode.PLATFORM001, err)

@@ -156,6 +156,9 @@ func (s *Store) ReleaseOperation(ctx context.Context, installation ports.ID, act
 			return databaseError("could not read release operation", err)
 		}
 		result, err = operationView(actor, id, installation, org.Bytes, row)
+		if err == nil {
+			ports.ObserveAuditOrganization(ctx, org.Bytes)
+		}
 		return err
 	})
 	return result, err
@@ -224,6 +227,9 @@ func (store *Store) PlanScope(ctx context.Context, installation work.ID, actor p
 		scope, err = model.NewTenantScope(actor, kind, model.ScopeRef{
 			InstallationID: installation, OrganizationID: org.Bytes, ProjectID: parent.ProjectID.Bytes, EnvironmentID: parent.EnvironmentID.Bytes,
 		})
+		if err == nil {
+			ports.ObserveAuditOrganization(ctx, org.Bytes)
+		}
 		return err
 	})
 	return scope, err

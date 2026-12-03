@@ -99,7 +99,8 @@ func normalizeToken(spec TokenSpec) (TokenSpec, error) {
 	}
 	spec.Permissions = sortedUnique(spec.Permissions)
 	for _, scope := range spec.Permissions {
-		if !policy.DelegablePermission(scope) {
+		if !policy.DelegablePermission(scope) ||
+			(scope == "audit:read" && !policy.OrganizationWide(spec.Scope, spec.Application)) {
 			return TokenSpec{}, errcode.REQ006
 		}
 	}
@@ -373,11 +374,11 @@ type AuthenticatedToken struct {
 
 func (s *Service) AuthenticateToken(ctx context.Context, kind TokenKind, value secretvalue.Value, peer netip.Addr) (AuthenticatedToken, error) {
 	if kind != TokenPAT && kind != TokenCI && kind != TokenAI {
-		return AuthenticatedToken{}, errcode.AUTH001
+		return AuthenticatedToken{}, rejectedCredential("malformed")
 	}
 	mac, err := s.credentialMAC(kind.prefix(), value)
 	if err != nil {
-		return AuthenticatedToken{}, err
+		return AuthenticatedToken{}, rejectedCredential("malformed")
 	}
 	var token TokenRecord
 	err = s.store.InIdentityTx(ctx, s.installation, func(ctx context.Context, rows Rows) error {
@@ -386,11 +387,19 @@ func (s *Service) AuthenticateToken(ctx context.Context, kind TokenKind, value s
 		if lookupErr != nil {
 			return lookupErr
 		}
-		if token.Kind != kind || !validTokenScope(token.TokenSpec) || token.Scope.InstallationID != s.installation ||
-			!allowedIP(token.IPs, peer) {
-			return errcode.AUTH001
+		if token.ID == (work.ID{}) {
+			return rejectedCredential("unknown")
 		}
-		return checkToken(ctx, rows, token, s.clock.Now())
+		if token.Kind != kind || !validTokenScope(token.TokenSpec) || token.Scope.InstallationID != s.installation {
+			return rejectedCredential("invalid")
+		}
+		if err := checkToken(ctx, rows, token, s.clock.Now()); err != nil {
+			return err
+		}
+		if !allowedIP(token.IPs, peer) {
+			return rejectedCredential("invalid")
+		}
+		return nil
 	})
 	if err != nil {
 		return AuthenticatedToken{}, err
@@ -399,9 +408,13 @@ func (s *Service) AuthenticateToken(ctx context.Context, kind TokenKind, value s
 	if err != nil {
 		return AuthenticatedToken{}, errcode.AUTH001
 	}
+	permissions := slices.Clone(token.Permissions)
+	if !policy.OrganizationWide(token.Scope, token.Application) {
+		permissions = slices.DeleteFunc(permissions, func(permission string) bool { return permission == "audit:read" })
+	}
 	return AuthenticatedToken{
 		Principal: subject, Kind: kind, Scope: token.Scope, Application: token.Application,
-		Permissions: slices.Clone(token.Permissions), Toolsets: slices.Clone(token.Toolsets), Risk: token.Risk,
+		Permissions: permissions, Toolsets: slices.Clone(token.Toolsets), Risk: token.Risk,
 	}, nil
 }
 
@@ -418,10 +431,18 @@ func allowedIP(allowlist []netip.Prefix, peer netip.Addr) bool {
 }
 
 func checkToken(ctx context.Context, rows userReader, token TokenRecord, now time.Time) error {
-	if token.ID == (work.ID{}) || token.Revoked || !token.ExpiresAt.After(now) {
-		return errcode.AUTH001
+	switch {
+	case token.ID == (work.ID{}):
+		return rejectedCredential("unknown")
+	case !token.ExpiresAt.After(now):
+		return rejectedCredential("expired")
+	case token.Revoked:
+		return revokedCredential(token.ID, token.Scope.OrganizationID)
 	}
 	if err := checkTrust(ctx, rows, token.TrustGeneration); err != nil {
+		if errcode.Of(err) == errcode.AUTH001 {
+			return revokedCredential(token.ID, token.Scope.OrganizationID)
+		}
 		return err
 	}
 	issuer, err := rows.User(ctx, token.Issuer)
@@ -429,7 +450,7 @@ func checkToken(ctx context.Context, rows userReader, token TokenRecord, now tim
 		return err
 	}
 	if issuer.ID != token.Issuer || !active(issuer, token.CredentialGeneration) {
-		return errcode.AUTH001
+		return revokedCredential(token.ID, token.Scope.OrganizationID)
 	}
 	return nil
 }

@@ -30,6 +30,7 @@ func (s *strictServer) verifyBackupDestination(ctx context.Context, req server.V
 	if len(rows) != 1 {
 		return nil, errcode.RES001
 	}
+	ports.ObserveAuditOrganization(ctx, scope.Ref().OrganizationID)
 	if s.deps.BackupDestinationVerifier == nil {
 		return nil, errcode.PLATFORM002
 	}
