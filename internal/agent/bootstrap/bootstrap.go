@@ -20,24 +20,29 @@ const usage = "usage: codename-agent --gateway https://HOST[:PORT]"
 
 var errUsage = errors.New(usage)
 
-// Run validates the outbound gateway origin before entering the agent lifecycle.
+// Run dispatches local commands or starts the gateway-connected agent.
 func Run(ctx context.Context, args []string, output io.Writer) int {
-	if len(args) > 0 && args[0] == "upgrade" {
-		return runAgentUpgrade(ctx, args[1:], output)
-	}
-	if len(args) > 0 && args[0] == "runtime-uplink" {
-		if err := uplink.Run(ctx, args[1:]); err != nil {
-			_, _ = fmt.Fprintln(output, "workload uplink failed")
-			return 2
+	if len(args) > 0 {
+		switch args[0] {
+		case "upgrade":
+			return runAgentUpgrade(ctx, args[1:], output)
+		case "runtime-uplink":
+			if err := uplink.Run(ctx, args[1:]); err != nil {
+				_, _ = fmt.Fprintln(output, "workload uplink failed")
+				return 2
+			}
+			return 0
+		case "runtime-probe":
+			if probe.RunRuntime(ctx, args[1:]) != nil {
+				return 2
+			}
+			return 0
 		}
-		return 0
 	}
-	if len(args) > 0 && args[0] == "runtime-probe" {
-		if probe.RunRuntime(ctx, args[1:]) != nil {
-			return 2
-		}
-		return 0
-	}
+	return runGatewayAgent(ctx, args, output)
+}
+
+func runGatewayAgent(ctx context.Context, args []string, output io.Writer) int {
 	gateway, err := gatewayConfiguration(args)
 	if errors.Is(err, flag.ErrHelp) {
 		_, _ = fmt.Fprintln(output, usage)
