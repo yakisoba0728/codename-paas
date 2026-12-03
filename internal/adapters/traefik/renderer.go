@@ -155,6 +155,9 @@ func (r *Renderer) boundConfig(envelope runtime.VerifiedEnvelope, prepared runti
 	}
 	action := envelope.Action()
 	intentAction, ok := action.(routeAction)
+	if removal, ok := action.(interface{ RouteRemoval() bool }); ok && removal.RouteRemoval() {
+		return routeConfig{}, ErrRoute
+	}
 	if !ok || action.Kind() != work.ActionApplyRoute || envelope.Target().Kind != work.RuntimeDocker ||
 		action.Resource() != prepared.Resource {
 		return routeConfig{}, fmt.Errorf("%w: invalid verified route action", ErrRoute)
@@ -204,9 +207,11 @@ func (r *Renderer) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope,
 			r.recoveryCandidate, r.recoveryPrior = config, known
 			return receipt, errors.Join(err, ErrRollback, restoreErr)
 		}
-		return receipt, err
+		return receipt, errors.Join(runtime.ErrRouteRestored, err)
 	}
-	delete(r.owners, known.Hostname)
+	if !known.Removed {
+		delete(r.owners, known.Hostname)
+	}
 	r.owners[config.Hostname] = config.Handle.Resource.ID
 	return receipt, r.syncDir(stageDir)
 }
@@ -258,12 +263,9 @@ func (r *Renderer) restore(ctx context.Context, candidate routeConfig, prior con
 	path := activePath(candidate.Handle.Resource)
 	host, revision := prior.Hostname, prior.Revision
 	var err error
-	if prior.Document == nil {
-		err = r.root.Remove(path)
+	if prior.Document == nil || prior.Removed {
+		err = r.removeActive(candidate.Handle.Resource)
 		host = candidate.Hostname
-		if errors.Is(err, os.ErrNotExist) {
-			err = nil
-		}
 	} else {
 		var projected []byte
 		projected, err = r.project(context.WithoutCancel(ctx), prior.routeConfig)
@@ -291,7 +293,7 @@ func (r *Renderer) Observe(ctx context.Context, ref runtime.ResourceRef) (runtim
 	if err != nil {
 		return observation, err
 	}
-	if known.Handle.Resource != ref {
+	if known.Handle.Resource != ref || known.Removed {
 		return observation, nil
 	}
 	active, err := r.readRegular(activePath(ref))
