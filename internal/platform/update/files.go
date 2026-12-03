@@ -31,7 +31,7 @@ func openParent(name string) (*os.Root, string, error) {
 	return root, filepath.Base(name), err
 }
 
-// ReadFile reads a bounded local installation file with safe ownership and mode.
+// ReadFile reads a bounded local installation file with safe ownership, mode and a single link.
 func ReadFile(name string, limit int64) ([]byte, error) {
 	root, base, err := openParent(name)
 	if err != nil {
@@ -62,7 +62,8 @@ func ReadFile(name string, limit int64) ([]byte, error) {
 }
 
 func safeFile(info os.FileInfo, limit int64) bool {
-	return info.Mode().IsRegular() && validate.OwnedByRootOrUser(info) &&
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && stat.Nlink == 1 && info.Mode().IsRegular() && validate.OwnedByRootOrUser(info) &&
 		info.Mode().Perm()&0o022 == 0 && info.Size() <= limit
 }
 

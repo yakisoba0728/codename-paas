@@ -61,6 +61,9 @@ func frozenRepository(t *testing.T, dir string, generation *string) update.Repos
 	if err := os.WriteFile(rootFile, anchor, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "trusted_root.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	sum := sha256.Sum256(anchor)
 	cfg := update.Config{
 		Repository: "https://releases.example.net/release", RootFile: rootFile,
