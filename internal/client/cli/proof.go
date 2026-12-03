@@ -3,6 +3,7 @@ package cli
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -27,11 +28,17 @@ func privateInput(cmd *cobra.Command, flag string, limit int64) (string, error) 
 		return "", issue(errcode.CLI001, "required", "--"+flag)
 	}
 	invalid := issue(errcode.CLI001, "invalid", "--"+flag)
-	info, err := os.Lstat(path)
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return "", invalid
+	}
+	defer func() { _ = root.Close() }()
+	name := filepath.Base(path)
+	info, err := root.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || !validate.OwnedByRootOrUser(info) {
 		return "", invalid
 	}
-	file, err := os.Open(path) // #nosec G304 -- Read the selected private file after checking its type, owner and permissions.
+	file, err := root.Open(name)
 	if err != nil {
 		return "", invalid
 	}
@@ -51,6 +58,8 @@ func privateInput(cmd *cobra.Command, flag string, limit int64) (string, error) 
 
 type secretOutput struct {
 	file    *os.File
+	root    *os.Root
+	name    string
 	written bool
 }
 
@@ -59,11 +68,17 @@ func newSecretOutput(cmd *cobra.Command, flag string) (*secretOutput, error) {
 	if path == "" {
 		return nil, issue(errcode.CLI001, "required", "--"+flag)
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- The user selects a new, owner-only destination.
+	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return nil, issue(errcode.CLI001, "invalid", "--"+flag)
 	}
-	return &secretOutput{file: file}, nil
+	name := filepath.Base(path)
+	file, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		_ = root.Close()
+		return nil, issue(errcode.CLI001, "invalid", "--"+flag)
+	}
+	return &secretOutput{file: file, root: root, name: name}, nil
 }
 
 func (output *secretOutput) write(value string) error {
@@ -81,12 +96,13 @@ func (output *secretOutput) write(value string) error {
 }
 
 func (output *secretOutput) close() {
+	defer func() { _ = output.root.Close() }()
 	if !output.written {
 		before, err := output.file.Stat()
 		_ = output.file.Close()
-		after, statErr := os.Lstat(output.file.Name())
+		after, statErr := output.root.Lstat(output.name)
 		if err == nil && statErr == nil && os.SameFile(before, after) {
-			_ = os.Remove(output.file.Name())
+			_ = output.root.Remove(output.name)
 		}
 	}
 }

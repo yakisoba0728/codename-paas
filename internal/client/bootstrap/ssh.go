@@ -18,9 +18,9 @@ func (options Options) managementClient(ctx context.Context, ssh cli.SSHConnecti
 	}
 	settings := rest.SSHOptions{
 		Endpoint: ssh.Endpoint, IdentityPath: ssh.IdentityPath, AgentSocket: options.Getenv("SSH_AUTH_SOCK"),
-		KnownHostDir: options.ConfigDir, Fingerprint: ssh.Fingerprint,
+		KnownHostDir: options.ConfigDir, Fingerprint: ssh.Fingerprint, RemotePort: ssh.RemotePort,
 	}
-	if !ssh.NonInteractive && terminal(options.Stdout) {
+	if canConfirmSSH(ssh, terminal(options.Stdout)) {
 		settings.ConfirmHost = options.confirmSSHHost
 	}
 	return rest.NewOverSSH(ctx, clientOptions, settings)
@@ -42,5 +42,13 @@ func (options Options) confirmSSHHost(ctx context.Context, address, fingerprint 
 		return false
 	}
 	input, err := bufio.NewReader(io.LimitReader(tty, 80)).ReadString('\n')
-	return err == nil && strings.TrimSpace(input) == fingerprint
+	return confirmedFingerprint(input, fingerprint, err)
+}
+
+func canConfirmSSH(ssh cli.SSHConnection, terminalOutput bool) bool {
+	return !ssh.NonInteractive && terminalOutput
+}
+
+func confirmedFingerprint(input, fingerprint string, err error) bool {
+	return err == nil && strings.TrimSuffix(strings.TrimSuffix(input, "\n"), "\r") == fingerprint
 }

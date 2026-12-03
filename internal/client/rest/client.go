@@ -82,10 +82,10 @@ func httpsOrigin(server *url.URL) (string, error) {
 
 // New borrows the credential until the client is closed and streams response bodies to the caller.
 func New(options Options) (*Client, func(), error) {
-	return newClient(options, "")
+	return newClient(options, nil)
 }
 
-func newClient(options Options, forwardingAddress string) (*Client, func(), error) {
+func newClient(options Options, forward func(context.Context, string, string) (net.Conn, error)) (*Client, func(), error) {
 	server, err := Origin(options.Server)
 	if err != nil {
 		return nil, nil, err
@@ -97,7 +97,7 @@ func newClient(options Options, forwardingAddress string) (*Client, func(), erro
 	if err != nil {
 		return nil, nil, ErrOrigin
 	}
-	transport, err := newTransport(dest, options.CAPEM, forwardingAddress)
+	transport, err := newTransport(dest, options.CAPEM, forward)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -113,7 +113,7 @@ func newClient(options Options, forwardingAddress string) (*Client, func(), erro
 	return api, transport.CloseIdleConnections, nil
 }
 
-func newTransport(dest *url.URL, ca []byte, forwardingAddress string) (*http.Transport, error) {
+func newTransport(dest *url.URL, ca []byte, forward func(context.Context, string, string) (net.Conn, error)) (*http.Transport, error) {
 	transport := &http.Transport{
 		TLSHandshakeTimeout:    5 * time.Second,
 		ResponseHeaderTimeout:  15 * time.Second,
@@ -139,10 +139,8 @@ func newTransport(dest *url.URL, ca []byte, forwardingAddress string) (*http.Tra
 		return nil, err
 	}
 	transport.DialContext = management.DialContext
-	if forwardingAddress != "" {
-		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return management.DialContext(ctx, "tcp", forwardingAddress)
-		}
+	if forward != nil {
+		transport.DialContext = forward
 	}
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: dest.Hostname()}
 	return transport, nil

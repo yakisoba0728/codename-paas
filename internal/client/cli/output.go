@@ -40,7 +40,11 @@ func issue(code errcode.Code, text, flag string) *failure {
 
 func (s *session) setOutput(saved string) error {
 	if s.language != "ko" && s.language != "en" {
-		return issue(errcode.CLI001, "invalid", "--lang")
+		flag := "CODENAME_LANG"
+		if s.explicitLanguage {
+			flag = "--lang"
+		}
+		return issue(errcode.CLI001, "invalid", flag)
 	}
 	s.output = first(s.output, s.Getenv("CODENAME_OUTPUT"), saved, "table")
 	switch s.output {
@@ -129,7 +133,7 @@ func (s *session) report(err error) int {
 	if !s.streamStarted && (format == "json" || format == "yaml") {
 		_ = s.writeValue(problemFields(problem, entry, link, label, detail), nil)
 	} else {
-		s.printProblem(problem, detail, link)
+		s.printProblem(problem, label, detail, link)
 	}
 	return entry.CLIExit
 }
@@ -157,8 +161,16 @@ func problemFields(problem *failure, entry errcode.Entry, link, label, detail st
 	return fields
 }
 
-func (s *session) printProblem(problem *failure, detail, link string) {
-	_, _ = fmt.Fprintf(s.Stderr, "%s  %s  %s\n", problem.code, detail, link)
+func (s *session) printProblem(problem *failure, label, detail, link string) {
+	if s.output == "" || s.output == "table" {
+		_, _ = fmt.Fprintln(s.Stderr, problem.code, label)
+		_, _ = fmt.Fprintln(s.Stderr, s.t("problem.cause"), detail)
+		_, _ = fmt.Fprintln(s.Stderr, s.t("problem.impact"), s.t("problem.impact-value"))
+		_, _ = fmt.Fprintln(s.Stderr, s.t("problem.remedy"), s.t("problem.remedy-value"))
+		_, _ = fmt.Fprintln(s.Stderr, s.t("problem.details"), link)
+	} else {
+		_, _ = fmt.Fprintln(s.Stderr, problem.code, detail, link)
+	}
 	if problem.requestID != "" {
 		_, _ = fmt.Fprintln(s.Stderr, s.t("ui.request"), problem.requestID)
 	}
@@ -321,6 +333,13 @@ func (s *session) writeValue(value any, guard protector) error {
 		return issue(errcode.PLATFORM001, "response", "")
 	}
 	return nil
+}
+
+func blockYAML(node *yaml.Node) {
+	node.Style &^= yaml.FlowStyle
+	for _, child := range node.Content {
+		blockYAML(child)
+	}
 }
 
 func (s *session) table(data []byte) error {

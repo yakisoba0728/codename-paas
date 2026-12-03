@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -33,13 +34,14 @@ type contextFile struct {
 }
 
 type contextEntry struct {
-	Server        string `json:"server"`
-	Organization  string `json:"organization,omitempty"`
-	Project       string `json:"project,omitempty"`
-	Environment   string `json:"environment,omitempty"`
-	Output        string `json:"output,omitempty"`
-	CredentialRef string `json:"credentialRef,omitempty"`
-	CAFile        string `json:"caFile,omitempty"`
+	SSH           *cli.SSHConnection `json:"ssh,omitempty"`
+	Server        string             `json:"server"`
+	Organization  string             `json:"organization,omitempty"`
+	Project       string             `json:"project,omitempty"`
+	Environment   string             `json:"environment,omitempty"`
+	Output        string             `json:"output,omitempty"`
+	CredentialRef string             `json:"credentialRef,omitempty"`
+	CAFile        string             `json:"caFile,omitempty"`
 }
 
 type contextStore struct {
@@ -48,7 +50,11 @@ type contextStore struct {
 }
 
 func (entry contextEntry) saved(name string) cli.SavedContext {
-	return cli.SavedContext{
+	var ssh cli.SSHConnection
+	if entry.SSH != nil {
+		ssh = *entry.SSH
+	}
+	return cli.SavedContext{SSH: ssh,
 		Name: name, Server: entry.Server, Organization: entry.Organization, Project: entry.Project,
 		Environment: entry.Environment, Output: entry.Output, CredentialRef: entry.CredentialRef,
 	}
@@ -95,6 +101,36 @@ func (store *contextStore) Use(ctx context.Context, name string) error {
 		return errContext
 	}
 	file.Active = name
+	data, err := json.MarshalIndent(file, "", "  ")
+	if err != nil || len(data)+1 > maxContextBytes {
+		return errContext
+	}
+	return writeContexts(ctx, root, append(data, '\n'))
+}
+
+func (store *contextStore) saveSSH(ctx context.Context, saved cli.SavedContext, ssh cli.SSHConnection) error {
+	if ssh.Endpoint == "" {
+		return nil
+	}
+	ssh, err := storedSSH(ssh)
+	if err != nil {
+		return err
+	}
+	if store.selected.SSH != nil && *store.selected.SSH == ssh {
+		return nil
+	}
+	root, err := store.open()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	file, err := readContexts(ctx, root)
+	entry, found := file.Contexts[saved.Name]
+	if err != nil || !found || !reflect.DeepEqual(entry, store.selected) {
+		return errContext
+	}
+	entry.SSH = &ssh
+	file.Contexts[saved.Name] = entry
 	data, err := json.MarshalIndent(file, "", "  ")
 	if err != nil || len(data)+1 > maxContextBytes {
 		return errContext
@@ -278,6 +314,13 @@ func (store *contextStore) saveSession(ctx context.Context, saved cli.SavedConte
 		return errContext
 	}
 	entry.Server, entry.Organization = link.Origin, link.Organization
+	if link.SSH.Endpoint != "" {
+		ssh, err := storedSSH(link.SSH)
+		if err != nil {
+			return err
+		}
+		entry.SSH = &ssh
+	}
 	entry.CredentialRef = "session"
 	file.Contexts[name], file.Active = entry, name
 	data, err := json.Marshal(file)
@@ -288,4 +331,17 @@ func (store *contextStore) saveSession(ctx context.Context, saved cli.SavedConte
 		return err
 	}
 	return writeContexts(ctx, root, append(data, '\n'))
+}
+
+func storedSSH(ssh cli.SSHConnection) (cli.SSHConnection, error) {
+	if ssh.IdentityPath != "" {
+		path, err := filepath.Abs(ssh.IdentityPath)
+		if err != nil {
+			return cli.SSHConnection{}, errContext
+		}
+		ssh.IdentityPath = path
+	}
+	ssh.Fingerprint = ""
+	ssh.NonInteractive = false
+	return ssh, nil
 }

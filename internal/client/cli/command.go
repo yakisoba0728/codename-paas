@@ -59,14 +59,17 @@ type Options struct {
 }
 
 type Connection struct {
-	Origin, Organization, Language, Accept string
-	Credential                             secretvalue.Value
-	SSH                                    SSHConnection
+	Origin, Organization, Project, Environment, Language, Accept string
+	Credential                                                   secretvalue.Value
+	SSH                                                          SSHConnection
 }
 
 type SSHConnection struct {
-	Endpoint, IdentityPath, Fingerprint string
-	NonInteractive                      bool
+	Endpoint       string `json:"endpoint"`
+	IdentityPath   string `json:"identityPath,omitempty"`
+	RemotePort     string `json:"remotePort,omitempty"`
+	Fingerprint    string `json:"-"`
+	NonInteractive bool   `json:"-"`
 }
 
 type session struct {
@@ -75,9 +78,11 @@ type session struct {
 	output, language                           string
 	nonInteractive                             bool
 	streamStarted                              bool
+	explicitLanguage                           bool
 }
 
 type operation struct {
+	exposed bool
 	Operation
 	paths   []string
 	headers []string
@@ -112,6 +117,15 @@ func Run(ctx context.Context, args []string, options Options) int {
 	root, state := newCommand(ctx, args, options)
 	// Cobra treats nil arguments as an instruction to read process arguments.
 	root.SetArgs(append([]string{}, args...))
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg == "--lang" || strings.HasPrefix(arg, "--lang=") {
+			state.explicitLanguage = true
+			break
+		}
+	}
 	err := root.ExecuteContext(ctx)
 	var exit exitStatus
 	if errors.As(err, &exit) {
@@ -222,7 +236,7 @@ func (s *session) bind(ctx context.Context, cmd *cobra.Command, group []operatio
 
 	for _, op := range group {
 		ids = append(ids, op.ID)
-		if !strings.Contains(op.Command, " --") && (op.call != nil || specialCommand(op.ID)) {
+		if op.exposed && !strings.Contains(op.Command, " --") && (op.call != nil || specialCommand(op.ID)) {
 			primary = op
 		}
 	}

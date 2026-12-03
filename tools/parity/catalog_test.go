@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 )
@@ -17,6 +18,7 @@ paths:
       x-codename-feature-ids: [F-TEST-001]
       x-codename-cli:
         command: example list
+        flow: read
       x-codename-mcp:
         exposure: tool
         name: example_list
@@ -74,5 +76,29 @@ func TestBlueprintTable(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "extra: blueprint operation absent") ||
 		!strings.Contains(err.Error(), "listExample: absent from blueprint") {
 		t.Fatalf("did not detect both missing rows: %v", err)
+	}
+}
+
+func TestCLIRejectsFlowAndFollowUpMutations(t *testing.T) {
+	data, err := os.ReadFile("../../api/openapi/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, old, replacement, want string }{
+		{"M03", "command: backup create\n        flow: plan-apply", "command: backup create\n        flow: read", "must be \"plan-apply\""},
+		{"M04", "- issueTailnetJoin\n", "- issueTailnetJoinMissing\n", "unknown operation"},
+		{"cycle", "- issueTailnetJoin\n", "- planServerAdd\n", "cyclic"},
+		{"flags", "body.spec.network.provider: --network", "body.spec.network.missing: --network", "invalid CLI flag"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mutated := strings.Replace(string(data), tc.old, tc.replacement, 1)
+			if mutated == string(data) {
+				t.Fatal("mutation anchor missing")
+			}
+			_, err := ReadOpenAPI(strings.NewReader(mutated))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("mutation was not diagnosed: %v", err)
+			}
+		})
 	}
 }

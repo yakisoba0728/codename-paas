@@ -9,8 +9,8 @@ import (
 )
 
 var operations = []operation{
-	{Operation: Operation{ID: "applyChangePlan", Command: "plan apply", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}},
-	{Operation: Operation{ID: "approveApproval", Command: "approval approve", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "approval-id"}, query: []queryFlag{}, body: true, headers: []string{"If-Match", "Idempotency-Key", "Codename-Step-Up"},
+	{Operation: Operation{ID: "applyChangePlan", Command: "plan apply", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true},
+	{Operation: Operation{ID: "approveApproval", Command: "approval approve", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "approval-id"}, query: []queryFlag{}, body: true, headers: []string{"If-Match", "Idempotency-Key", "Codename-Step-Up"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ApproveApprovalParams](input.params)
 			if err != nil {
@@ -22,7 +22,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "approveApprovalBatch", Command: "approval approve-batch", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string(nil), query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key", "Codename-Step-Up"},
+	{Operation: Operation{ID: "approveApprovalBatch", Command: "approval approve-batch", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string(nil), query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key", "Codename-Step-Up"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ApproveApprovalBatchParams](input.params)
 			if err != nil {
@@ -34,7 +34,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "approveEnrollment", Command: "enrollment approve", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "enrollment-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key", "Codename-Step-Up"},
+	{Operation: Operation{ID: "approveEnrollment", Command: "enrollment approve", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "enrollment-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key", "Codename-Step-Up"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ApproveEnrollmentParams](input.params)
 			if err != nil {
@@ -48,7 +48,7 @@ var operations = []operation{
 		}},
 	{Operation: Operation{ID: "bootstrapBegin", Command: "codename-server init", Aliases: []string(nil), Transport: "unix", ExcludedReason: "", Flow: "direct", Then: []string{"bootstrapComplete"}, Flags: map[string]string(nil)}},
 	{Operation: Operation{ID: "bootstrapComplete", Command: "codename-server init", Aliases: []string(nil), Transport: "unix", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}},
-	{Operation: Operation{ID: "createToken", Command: "token create", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key", "Codename-Step-Up"},
+	{Operation: Operation{ID: "createToken", Command: "token create", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key", "Codename-Step-Up"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.CreateTokenParams](input.params)
 			if err != nil {
@@ -60,7 +60,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "denyApproval", Command: "approval deny", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "approval-id"}, query: []queryFlag{}, body: true, headers: []string{"If-Match", "Idempotency-Key", "Codename-Step-Up"},
+	{Operation: Operation{ID: "denyApproval", Command: "approval deny", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "approval-id"}, query: []queryFlag{}, body: true, headers: []string{"If-Match", "Idempotency-Key", "Codename-Step-Up"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.DenyApprovalParams](input.params)
 			if err != nil {
@@ -72,7 +72,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "diffSpec", Command: "spec diff", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: true, headers: []string(nil),
+	{Operation: Operation{ID: "diffSpec", Command: "spec diff", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: true, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.DiffSpecParams](input.params)
 			if err != nil {
@@ -84,7 +84,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "disableAI", Command: "ai disable", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "disableAI", Command: "ai disable", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.DisableAIParams](input.params)
 			if err != nil {
@@ -96,7 +96,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "enableAI", Command: "ai enable", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key", "Codename-Step-Up"},
+	{Operation: Operation{ID: "enableAI", Command: "ai enable", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key", "Codename-Step-Up"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.EnableAIParams](input.params)
 			if err != nil {
@@ -108,7 +108,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "explainPlacement", Command: "placement explain", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: true, headers: []string(nil),
+	{Operation: Operation{ID: "explainPlacement", Command: "placement explain", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: true, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ExplainPlacementParams](input.params)
 			if err != nil {
@@ -120,7 +120,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "exportSpec", Command: "spec export", Aliases: []string{"export"}, Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "exportSpec", Command: "spec export", Aliases: []string{"export"}, Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ExportSpecParams](input.params)
 			if err != nil {
@@ -132,9 +132,9 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "finishLogin", Command: "auth login", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}},
-	{Operation: Operation{ID: "finishStepUp", Command: "auth reauth", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}},
-	{Operation: Operation{ID: "getAccess", Command: "status", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string(nil), query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "finishLogin", Command: "auth login", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true},
+	{Operation: Operation{ID: "finishStepUp", Command: "auth reauth", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true},
+	{Operation: Operation{ID: "getAccess", Command: "status", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string(nil), query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetAccessParams](input.params)
 			if err != nil {
@@ -146,7 +146,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getAgent", Command: "agent show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "agent-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getAgent", Command: "agent show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "agent-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetAgentParams](input.params)
 			if err != nil {
@@ -158,7 +158,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getApp", Command: "app status", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getApp", Command: "app status", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetAppParams](input.params)
 			if err != nil {
@@ -170,7 +170,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getAppLogs", Command: "app logs", Aliases: []string{"logs"}, Transport: "", ExcludedReason: "", Flow: "stream", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{{"service", "service", "string"}, {"release-ref", "releaseRef", "uid"}, {"from", "from", "timestamp"}, {"until", "until", "timestamp"}, {"limit", "limit", "int"}, {"cursor", "cursor", "string"}, {"follow", "follow", "bool"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getAppLogs", Command: "app logs", Aliases: []string{"logs"}, Transport: "", ExcludedReason: "", Flow: "stream", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{{"service", "service", "string"}, {"release-ref", "releaseRef", "uid"}, {"from", "from", "timestamp"}, {"until", "until", "timestamp"}, {"limit", "limit", "int"}, {"cursor", "cursor", "string"}, {"follow", "follow", "bool"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetAppLogsParams](input.params)
 			if err != nil {
@@ -182,7 +182,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getApproval", Command: "approval show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "approval-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getApproval", Command: "approval show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "approval-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetApprovalParams](input.params)
 			if err != nil {
@@ -194,7 +194,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getArtifact", Command: "artifact show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "artifact-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getArtifact", Command: "artifact show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "artifact-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetArtifactParams](input.params)
 			if err != nil {
@@ -206,7 +206,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getAssignment", Command: "assignment show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "assignment-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getAssignment", Command: "assignment show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "assignment-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetAssignmentParams](input.params)
 			if err != nil {
@@ -218,7 +218,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getBackup", Command: "backup show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"backup-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getBackup", Command: "backup show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"backup-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetBackupParams](input.params)
 			if err != nil {
@@ -230,7 +230,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getBackupDestination", Command: "backup-destination show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"target-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getBackupDestination", Command: "backup-destination show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"target-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetBackupDestinationParams](input.params)
 			if err != nil {
@@ -242,7 +242,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getBackupPolicy", Command: "backup-policy show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"backup-policy-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getBackupPolicy", Command: "backup-policy show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"backup-policy-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetBackupPolicyParams](input.params)
 			if err != nil {
@@ -254,7 +254,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getBuildPool", Command: "build-pool show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "build-pool-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getBuildPool", Command: "build-pool show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "build-pool-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetBuildPoolParams](input.params)
 			if err != nil {
@@ -266,7 +266,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getChangePlan", Command: "plan show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"plan-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getChangePlan", Command: "plan show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"plan-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetChangePlanParams](input.params)
 			if err != nil {
@@ -278,7 +278,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getCluster", Command: "cluster show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "cluster-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getCluster", Command: "cluster show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "cluster-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetClusterParams](input.params)
 			if err != nil {
@@ -290,7 +290,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getEnrollment", Command: "enrollment show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "enrollment-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getEnrollment", Command: "enrollment show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "enrollment-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetEnrollmentParams](input.params)
 			if err != nil {
@@ -302,7 +302,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getEnv", Command: "env show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getEnv", Command: "env show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetEnvParams](input.params)
 			if err != nil {
@@ -314,7 +314,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getNotification", Command: "notification show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "notification-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getNotification", Command: "notification show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "notification-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetNotificationParams](input.params)
 			if err != nil {
@@ -327,7 +327,7 @@ var operations = []operation{
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
 	{Operation: Operation{ID: "getOnboardingStatus", Command: "codename-server status", Aliases: []string(nil), Transport: "unix", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}},
-	{Operation: Operation{ID: "getOperation", Command: "operation show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"operation-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getOperation", Command: "operation show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"operation-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetOperationParams](input.params)
 			if err != nil {
@@ -339,7 +339,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getOrg", Command: "org show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getOrg", Command: "org show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetOrgParams](input.params)
 			if err != nil {
@@ -351,7 +351,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getPlacementGroup", Command: "placement-group show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "placement-group-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getPlacementGroup", Command: "placement-group show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "placement-group-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetPlacementGroupParams](input.params)
 			if err != nil {
@@ -363,7 +363,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getProject", Command: "project show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getProject", Command: "project show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetProjectParams](input.params)
 			if err != nil {
@@ -375,7 +375,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getProviderAccount", Command: "provider-account show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "provider-account-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getProviderAccount", Command: "provider-account show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "provider-account-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetProviderAccountParams](input.params)
 			if err != nil {
@@ -387,7 +387,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getRegistry", Command: "registry show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "registry-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getRegistry", Command: "registry show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "registry-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetRegistryParams](input.params)
 			if err != nil {
@@ -399,7 +399,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getRelease", Command: "release show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "app-id", "release-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getRelease", Command: "release show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "app-id", "release-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetReleaseParams](input.params)
 			if err != nil {
@@ -411,7 +411,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getRevision", Command: "revision show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "app-id", "revision-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getRevision", Command: "revision show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "app-id", "revision-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetRevisionParams](input.params)
 			if err != nil {
@@ -423,7 +423,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getRoute", Command: "route show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "route-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getRoute", Command: "route show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "route-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetRouteParams](input.params)
 			if err != nil {
@@ -435,7 +435,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getSecret", Command: "secret show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "secret-ref-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getSecret", Command: "secret show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "secret-ref-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetSecretParams](input.params)
 			if err != nil {
@@ -447,7 +447,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getServer", Command: "server show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "server-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getServer", Command: "server show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "server-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetServerParams](input.params)
 			if err != nil {
@@ -459,7 +459,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getSession", Command: "auth status", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string(nil), query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getSession", Command: "auth status", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string(nil), query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetSessionParams](input.params)
 			if err != nil {
@@ -471,7 +471,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getSource", Command: "source show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "source-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getSource", Command: "source show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "source-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetSourceParams](input.params)
 			if err != nil {
@@ -483,7 +483,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getTarget", Command: "target show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "target-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getTarget", Command: "target show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "target-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetTargetParams](input.params)
 			if err != nil {
@@ -495,7 +495,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getTunnel", Command: "tunnel show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "tunnel-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getTunnel", Command: "tunnel show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "tunnel-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetTunnelParams](input.params)
 			if err != nil {
@@ -507,7 +507,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "getVolumeClaim", Command: "volume-claim show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "volume-claim-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "getVolumeClaim", Command: "volume-claim show", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "volume-claim-id"}, query: []queryFlag{}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.GetVolumeClaimParams](input.params)
 			if err != nil {
@@ -519,8 +519,8 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "issueTailnetJoin", Command: "server add --network tailscale", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}},
-	{Operation: Operation{ID: "listAgent", Command: "agent list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"target-ref", "targetRef", "uid"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "issueTailnetJoin", Command: "server add --network tailscale", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true},
+	{Operation: Operation{ID: "listAgent", Command: "agent list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"target-ref", "targetRef", "uid"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListAgentParams](input.params)
 			if err != nil {
@@ -532,7 +532,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listApp", Command: "app list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listApp", Command: "app list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListAppParams](input.params)
 			if err != nil {
@@ -544,7 +544,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listApproval", Command: "approval list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listApproval", Command: "approval list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListApprovalParams](input.params)
 			if err != nil {
@@ -556,7 +556,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listArtifact", Command: "artifact list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"application-ref", "applicationRef", "uid"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listArtifact", Command: "artifact list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"application-ref", "applicationRef", "uid"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListArtifactParams](input.params)
 			if err != nil {
@@ -568,7 +568,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listAssignment", Command: "assignment list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"group-ref", "groupRef", "uid"}, {"target-ref", "targetRef", "uid"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listAssignment", Command: "assignment list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"group-ref", "groupRef", "uid"}, {"target-ref", "targetRef", "uid"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListAssignmentParams](input.params)
 			if err != nil {
@@ -580,7 +580,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listAudit", Command: "audit list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"from", "from", "timestamp"}, {"until", "until", "timestamp"}, {"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"action", "action", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listAudit", Command: "audit list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"from", "from", "timestamp"}, {"until", "until", "timestamp"}, {"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"action", "action", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListAuditParams](input.params)
 			if err != nil {
@@ -592,7 +592,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listBackup", Command: "backup list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string(nil), query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listBackup", Command: "backup list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string(nil), query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListBackupParams](input.params)
 			if err != nil {
@@ -604,7 +604,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listBackupDestination", Command: "backup-destination list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string(nil), query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listBackupDestination", Command: "backup-destination list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string(nil), query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListBackupDestinationParams](input.params)
 			if err != nil {
@@ -616,7 +616,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listBackupPolicy", Command: "backup-policy list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string(nil), query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listBackupPolicy", Command: "backup-policy list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string(nil), query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListBackupPolicyParams](input.params)
 			if err != nil {
@@ -628,7 +628,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listBuildPool", Command: "build-pool list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listBuildPool", Command: "build-pool list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListBuildPoolParams](input.params)
 			if err != nil {
@@ -640,7 +640,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listCluster", Command: "cluster list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listCluster", Command: "cluster list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListClusterParams](input.params)
 			if err != nil {
@@ -652,7 +652,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listEnrollment", Command: "enrollment list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listEnrollment", Command: "enrollment list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListEnrollmentParams](input.params)
 			if err != nil {
@@ -664,7 +664,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listEnv", Command: "env list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listEnv", Command: "env list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListEnvParams](input.params)
 			if err != nil {
@@ -676,7 +676,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listEvents", Command: "event list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string(nil), query: []queryFlag{{"from", "from", "timestamp"}, {"until", "until", "timestamp"}, {"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"scope", "scope", "string"}, {"organization-ref", "organizationRef", "uid"}, {"project-ref", "projectRef", "uid"}, {"environment-ref", "environmentRef", "uid"}, {"type", "type", "string"}, {"application-ref", "applicationRef", "uid"}, {"target-ref", "targetRef", "uid"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listEvents", Command: "event list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string(nil), query: []queryFlag{{"from", "from", "timestamp"}, {"until", "until", "timestamp"}, {"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"scope", "scope", "string"}, {"organization-ref", "organizationRef", "uid"}, {"project-ref", "projectRef", "uid"}, {"environment-ref", "environmentRef", "uid"}, {"type", "type", "string"}, {"application-ref", "applicationRef", "uid"}, {"target-ref", "targetRef", "uid"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListEventsParams](input.params)
 			if err != nil {
@@ -688,7 +688,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listNotification", Command: "notification list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listNotification", Command: "notification list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListNotificationParams](input.params)
 			if err != nil {
@@ -700,7 +700,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listOperations", Command: "operation list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string(nil), query: []queryFlag{{"from", "from", "timestamp"}, {"until", "until", "timestamp"}, {"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"scope", "scope", "string"}, {"organization-ref", "organizationRef", "uid"}, {"project-ref", "projectRef", "uid"}, {"environment-ref", "environmentRef", "uid"}, {"application-ref", "applicationRef", "uid"}, {"target-ref", "targetRef", "uid"}, {"phase", "phase", "strings"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listOperations", Command: "operation list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string(nil), query: []queryFlag{{"from", "from", "timestamp"}, {"until", "until", "timestamp"}, {"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"scope", "scope", "string"}, {"organization-ref", "organizationRef", "uid"}, {"project-ref", "projectRef", "uid"}, {"environment-ref", "environmentRef", "uid"}, {"application-ref", "applicationRef", "uid"}, {"target-ref", "targetRef", "uid"}, {"phase", "phase", "strings"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListOperationsParams](input.params)
 			if err != nil {
@@ -712,7 +712,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listOrg", Command: "org list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string(nil), query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listOrg", Command: "org list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string(nil), query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListOrgParams](input.params)
 			if err != nil {
@@ -724,7 +724,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listPlacementGroup", Command: "placement-group list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"runtime", "runtime", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listPlacementGroup", Command: "placement-group list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"runtime", "runtime", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListPlacementGroupParams](input.params)
 			if err != nil {
@@ -736,7 +736,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listProject", Command: "project list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listProject", Command: "project list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListProjectParams](input.params)
 			if err != nil {
@@ -748,7 +748,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listProviderAccount", Command: "provider-account list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listProviderAccount", Command: "provider-account list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListProviderAccountParams](input.params)
 			if err != nil {
@@ -760,7 +760,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listRegistry", Command: "registry list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listRegistry", Command: "registry list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListRegistryParams](input.params)
 			if err != nil {
@@ -772,7 +772,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listRelease", Command: "release list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listRelease", Command: "release list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListReleaseParams](input.params)
 			if err != nil {
@@ -784,7 +784,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listRevision", Command: "revision list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listRevision", Command: "revision list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListRevisionParams](input.params)
 			if err != nil {
@@ -796,7 +796,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listRoute", Command: "route list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"application-ref", "applicationRef", "uid"}, {"service", "service", "string"}, {"group-ref", "groupRef", "uid"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listRoute", Command: "route list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"application-ref", "applicationRef", "uid"}, {"service", "service", "string"}, {"group-ref", "groupRef", "uid"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListRouteParams](input.params)
 			if err != nil {
@@ -808,7 +808,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listSecrets", Command: "secret list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"project-ref", "projectRef", "uid"}, {"environment-ref", "environmentRef", "uid"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listSecrets", Command: "secret list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"project-ref", "projectRef", "uid"}, {"environment-ref", "environmentRef", "uid"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListSecretsParams](input.params)
 			if err != nil {
@@ -820,7 +820,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listServer", Command: "server list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"group-ref", "groupRef", "uid"}, {"runtime", "runtime", "string"}, {"role", "role", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listServer", Command: "server list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"group-ref", "groupRef", "uid"}, {"runtime", "runtime", "string"}, {"role", "role", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListServerParams](input.params)
 			if err != nil {
@@ -832,7 +832,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listSource", Command: "source list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listSource", Command: "source list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListSourceParams](input.params)
 			if err != nil {
@@ -844,7 +844,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listTarget", Command: "target list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"runtime", "runtime", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listTarget", Command: "target list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"runtime", "runtime", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListTargetParams](input.params)
 			if err != nil {
@@ -856,7 +856,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listTokens", Command: "token list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"kind", "kind", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listTokens", Command: "token list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"kind", "kind", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListTokensParams](input.params)
 			if err != nil {
@@ -868,7 +868,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listTunnel", Command: "tunnel list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"group-ref", "groupRef", "uid"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listTunnel", Command: "tunnel list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}, {"group-ref", "groupRef", "uid"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListTunnelParams](input.params)
 			if err != nil {
@@ -880,7 +880,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "listVolumeClaim", Command: "volume-claim list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "listVolumeClaim", Command: "volume-claim list", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{{"page-size", "pageSize", "int"}, {"page-token", "pageToken", "string"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ListVolumeClaimParams](input.params)
 			if err != nil {
@@ -892,7 +892,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "logout", Command: "auth logout", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string(nil), query: []queryFlag{}, body: true, headers: []string(nil),
+	{Operation: Operation{ID: "logout", Command: "auth logout", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string(nil), query: []queryFlag{}, body: true, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.LogoutParams](input.params)
 			if err != nil {
@@ -904,7 +904,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planAppDelete", Command: "app delete", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planAppDelete", Command: "app delete", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanAppDeleteParams](input.params)
 			if err != nil {
@@ -916,7 +916,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planAppDeploy", Command: "app deploy", Aliases: []string{"deploy"}, Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planAppDeploy", Command: "app deploy", Aliases: []string{"deploy"}, Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanAppDeployParams](input.params)
 			if err != nil {
@@ -928,7 +928,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planAppRestart", Command: "app restart", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planAppRestart", Command: "app restart", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanAppRestartParams](input.params)
 			if err != nil {
@@ -940,7 +940,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planAppScale", Command: "app scale", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planAppScale", Command: "app scale", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanAppScaleParams](input.params)
 			if err != nil {
@@ -952,7 +952,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planArtifactSubmit", Command: "artifact submit", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planArtifactSubmit", Command: "artifact submit", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanArtifactSubmitParams](input.params)
 			if err != nil {
@@ -964,7 +964,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planBackupCreate", Command: "backup create", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string(nil), query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planBackupCreate", Command: "backup create", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string(nil), query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanBackupCreateParams](input.params)
 			if err != nil {
@@ -976,7 +976,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planBackupDestination", Command: "backup-destination set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string(nil), query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planBackupDestination", Command: "backup-destination set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string(nil), query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanBackupDestinationParams](input.params)
 			if err != nil {
@@ -988,7 +988,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planBackupPolicySet", Command: "backup-policy set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string(nil), query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planBackupPolicySet", Command: "backup-policy set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string(nil), query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanBackupPolicySetParams](input.params)
 			if err != nil {
@@ -1000,7 +1000,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planBackupVerify", Command: "backup verify", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"backup-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planBackupVerify", Command: "backup verify", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"backup-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanBackupVerifyParams](input.params)
 			if err != nil {
@@ -1012,7 +1012,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planBuildPoolSet", Command: "build-pool set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planBuildPoolSet", Command: "build-pool set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanBuildPoolSetParams](input.params)
 			if err != nil {
@@ -1024,7 +1024,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planClusterConnect", Command: "cluster connect", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planClusterConnect", Command: "cluster connect", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanClusterConnectParams](input.params)
 			if err != nil {
@@ -1036,7 +1036,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planEnvironmentAIPolicy", Command: "env ai-policy", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planEnvironmentAIPolicy", Command: "env ai-policy", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanEnvironmentAIPolicyParams](input.params)
 			if err != nil {
@@ -1048,7 +1048,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planEnvironmentCreate", Command: "env create", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planEnvironmentCreate", Command: "env create", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanEnvironmentCreateParams](input.params)
 			if err != nil {
@@ -1060,7 +1060,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planImportBundle", Command: "import bundle", Aliases: []string{"import"}, Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planImportBundle", Command: "import bundle", Aliases: []string{"import"}, Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanImportBundleParams](input.params)
 			if err != nil {
@@ -1072,7 +1072,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planNotificationSet", Command: "notification set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planNotificationSet", Command: "notification set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanNotificationSetParams](input.params)
 			if err != nil {
@@ -1084,7 +1084,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planNotificationTest", Command: "notification test", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "notification-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planNotificationTest", Command: "notification test", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "notification-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanNotificationTestParams](input.params)
 			if err != nil {
@@ -1096,7 +1096,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planOperationCancel", Command: "operation cancel", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"operation-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planOperationCancel", Command: "operation cancel", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"operation-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanOperationCancelParams](input.params)
 			if err != nil {
@@ -1108,7 +1108,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planPlacementGroupSet", Command: "placement-group set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planPlacementGroupSet", Command: "placement-group set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanPlacementGroupSetParams](input.params)
 			if err != nil {
@@ -1120,7 +1120,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planProjectCreate", Command: "project create", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planProjectCreate", Command: "project create", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanProjectCreateParams](input.params)
 			if err != nil {
@@ -1132,7 +1132,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planProviderAccountConnect", Command: "provider-account connect", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planProviderAccountConnect", Command: "provider-account connect", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanProviderAccountConnectParams](input.params)
 			if err != nil {
@@ -1144,7 +1144,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planRegistrySet", Command: "registry set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planRegistrySet", Command: "registry set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanRegistrySetParams](input.params)
 			if err != nil {
@@ -1156,7 +1156,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planReleaseRollback", Command: "release rollback", Aliases: []string{"rollback"}, Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planReleaseRollback", Command: "release rollback", Aliases: []string{"rollback"}, Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "app-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanReleaseRollbackParams](input.params)
 			if err != nil {
@@ -1168,7 +1168,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planResolveHeldOperation", Command: "operation resolve-held", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"operation-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planResolveHeldOperation", Command: "operation resolve-held", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"operation-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanResolveHeldOperationParams](input.params)
 			if err != nil {
@@ -1180,7 +1180,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planRouteDelete", Command: "route delete", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "route-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planRouteDelete", Command: "route delete", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "route-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanRouteDeleteParams](input.params)
 			if err != nil {
@@ -1192,7 +1192,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planRouteSet", Command: "route set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planRouteSet", Command: "route set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanRouteSetParams](input.params)
 			if err != nil {
@@ -1204,7 +1204,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planSecretBind", Command: "secret bind", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "secret-ref-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planSecretBind", Command: "secret bind", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "secret-ref-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanSecretBindParams](input.params)
 			if err != nil {
@@ -1216,7 +1216,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planSecretRevoke", Command: "secret revoke", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "secret-ref-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planSecretRevoke", Command: "secret revoke", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "secret-ref-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanSecretRevokeParams](input.params)
 			if err != nil {
@@ -1228,8 +1228,8 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planSecretSet", Command: "secret set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string{"body.value": "--from-stdin"}}},
-	{Operation: Operation{ID: "planServerAdd", Command: "server add", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string{"issueTailnetJoin"}, Flags: map[string]string{"body.spec.network.provider": "--network"}}, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planSecretSet", Command: "secret set", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string{"body.value": "--from-stdin"}}, exposed: true},
+	{Operation: Operation{ID: "planServerAdd", Command: "server add", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string{"issueTailnetJoin"}, Flags: map[string]string{"body.spec.network.provider": "--network"}}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanServerAddParams](input.params)
 			if err != nil {
@@ -1241,7 +1241,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planServerEdit", Command: "server edit", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string{"body.spec.network.provider": "--network"}}, paths: []string{"org-id", "server-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planServerEdit", Command: "server edit", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string{"body.spec.network.provider": "--network"}}, exposed: true, paths: []string{"org-id", "server-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanServerEditParams](input.params)
 			if err != nil {
@@ -1253,7 +1253,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planServerRemove", Command: "server remove", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "server-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planServerRemove", Command: "server remove", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "server-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanServerRemoveParams](input.params)
 			if err != nil {
@@ -1265,7 +1265,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planSourceConnect", Command: "source connect", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planSourceConnect", Command: "source connect", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanSourceConnectParams](input.params)
 			if err != nil {
@@ -1277,7 +1277,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planSpecApply", Command: "spec apply", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planSpecApply", Command: "spec apply", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanSpecApplyParams](input.params)
 			if err != nil {
@@ -1289,7 +1289,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planTunnelConnect", Command: "tunnel connect", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planTunnelConnect", Command: "tunnel connect", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanTunnelConnectParams](input.params)
 			if err != nil {
@@ -1301,7 +1301,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planTunnelDelete", Command: "tunnel delete", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "tunnel-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planTunnelDelete", Command: "tunnel delete", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "tunnel-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanTunnelDeleteParams](input.params)
 			if err != nil {
@@ -1313,7 +1313,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "planTunnelRotate", Command: "tunnel rotate", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "tunnel-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
+	{Operation: Operation{ID: "planTunnelRotate", Command: "tunnel rotate", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "plan-apply", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "tunnel-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.PlanTunnelRotateParams](input.params)
 			if err != nil {
@@ -1325,9 +1325,9 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "reauthenticate", Command: "auth reauth", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}},
+	{Operation: Operation{ID: "reauthenticate", Command: "auth reauth", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true},
 	{Operation: Operation{ID: "receiveGitHubWebhook", Command: "", Aliases: []string(nil), Transport: "", ExcludedReason: "외부 공급자가 전송하는 서명 웹훅", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}},
-	{Operation: Operation{ID: "revokeToken", Command: "token revoke", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "token-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key", "Codename-Step-Up"},
+	{Operation: Operation{ID: "revokeToken", Command: "token revoke", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "token-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key", "Codename-Step-Up"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.RevokeTokenParams](input.params)
 			if err != nil {
@@ -1339,9 +1339,9 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "startLogin", Command: "auth login", Aliases: []string{"login"}, Transport: "", ExcludedReason: "", Flow: "direct", Then: []string{"finishLogin"}, Flags: map[string]string(nil)}},
-	{Operation: Operation{ID: "startStepUp", Command: "auth reauth", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string{"finishStepUp"}, Flags: map[string]string(nil)}},
-	{Operation: Operation{ID: "streamOperation", Command: "operation wait", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "stream", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"operation-id"}, query: []queryFlag{{"cursor", "cursor", "string"}, {"include-logs", "includeLogs", "bool"}, {"from", "from", "timestamp"}, {"until", "until", "timestamp"}, {"limit", "limit", "int"}}, body: false, headers: []string(nil),
+	{Operation: Operation{ID: "startLogin", Command: "auth login", Aliases: []string{"login"}, Transport: "", ExcludedReason: "", Flow: "direct", Then: []string{"finishLogin"}, Flags: map[string]string(nil)}, exposed: true},
+	{Operation: Operation{ID: "startStepUp", Command: "auth reauth", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string{"finishStepUp"}, Flags: map[string]string(nil)}, exposed: true},
+	{Operation: Operation{ID: "streamOperation", Command: "operation wait", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "stream", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"operation-id"}, query: []queryFlag{{"cursor", "cursor", "string"}, {"include-logs", "includeLogs", "bool"}, {"from", "from", "timestamp"}, {"until", "until", "timestamp"}, {"limit", "limit", "int"}}, body: false, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.StreamOperationParams](input.params)
 			if err != nil {
@@ -1353,7 +1353,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "validateSpec", Command: "spec validate", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: true, headers: []string(nil),
+	{Operation: Operation{ID: "validateSpec", Command: "spec validate", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id"}, query: []queryFlag{}, body: true, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ValidateSpecParams](input.params)
 			if err != nil {
@@ -1365,7 +1365,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "verifyBackupDestination", Command: "backup-destination verify", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"target-id"}, query: []queryFlag{}, body: true, headers: []string(nil),
+	{Operation: Operation{ID: "verifyBackupDestination", Command: "backup-destination verify", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"target-id"}, query: []queryFlag{}, body: true, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.VerifyBackupDestinationParams](input.params)
 			if err != nil {
@@ -1377,7 +1377,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "verifyCluster", Command: "cluster verify", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "cluster-id"}, query: []queryFlag{}, body: true, headers: []string(nil),
+	{Operation: Operation{ID: "verifyCluster", Command: "cluster verify", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "cluster-id"}, query: []queryFlag{}, body: true, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.VerifyClusterParams](input.params)
 			if err != nil {
@@ -1389,7 +1389,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "verifyProviderAccount", Command: "provider-account verify", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "provider-account-id"}, query: []queryFlag{}, body: true, headers: []string(nil),
+	{Operation: Operation{ID: "verifyProviderAccount", Command: "provider-account verify", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "provider-account-id"}, query: []queryFlag{}, body: true, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.VerifyProviderAccountParams](input.params)
 			if err != nil {
@@ -1401,7 +1401,7 @@ var operations = []operation{
 			}
 			return reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, nil
 		}},
-	{Operation: Operation{ID: "verifyRoute", Command: "route verify", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, paths: []string{"org-id", "project-id", "environment-id", "route-id"}, query: []queryFlag{}, body: true, headers: []string(nil),
+	{Operation: Operation{ID: "verifyRoute", Command: "route verify", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "read", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "project-id", "environment-id", "route-id"}, query: []queryFlag{}, body: true, headers: []string(nil),
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.VerifyRouteParams](input.params)
 			if err != nil {

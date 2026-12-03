@@ -71,7 +71,7 @@ func (s *session) resumeTailnet(ctx context.Context, cmd *cobra.Command, api cli
 		return err
 	}
 	if !complete {
-		return operationError(issue(errcode.PLAN003, "join.pending", ""), claim.operation)
+		return operationError(issue(errcode.CLI002, "join.pending", ""), claim.operation)
 	}
 	claim.output, err = s.tailnetOutput(cmd)
 	if err != nil {
@@ -138,4 +138,29 @@ func (s *session) receiveJoinKey(ctx context.Context, api client.ClientInterface
 		return issue(errcode.PLATFORM001, "response", "")
 	}
 	return claim.output.write(issued.AuthKey)
+}
+
+func (s *session) preflightTailnet(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, input request, guard protector) error {
+	dryRun, _ := cmd.Flags().GetBool("dry-run")
+	if input.join == nil && (!input.tailnet || dryRun || aiCredential(guard)) {
+		return nil
+	}
+	if input.join == nil && !waitsForApply(cmd) && (cmd.Flags().Changed("join-key-file") || cmd.Flags().Changed("join-totp-file")) {
+		return issue(errcode.CLI001, "join.no-wait", "--no-wait")
+	}
+	response, err := api.GetAccess(ctx, &client.GetAccessParams{AcceptLanguage: &s.language})
+	if err != nil {
+		return executionError(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode == 404 {
+		return issue(errcode.CLI001, "join.unavailable", "")
+	}
+	if response.StatusCode != 200 {
+		return readProblem(reply{response.StatusCode, response.Header.Get("Content-Type"), response.Body}, guard)
+	}
+	if response.Header.Get("Codename-Tailnet-Join") != "1" {
+		return issue(errcode.CLI001, "join.unavailable", "")
+	}
+	return nil
 }

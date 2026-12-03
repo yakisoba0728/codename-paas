@@ -14,13 +14,14 @@ import (
 )
 
 type SavedContext struct {
-	Name          string `json:"name"`
-	Server        string `json:"server"`
-	Organization  string `json:"organization,omitempty"`
-	Project       string `json:"project,omitempty"`
-	Environment   string `json:"environment,omitempty"`
-	Output        string `json:"output,omitempty"`
-	CredentialRef string `json:"-"`
+	SSH           SSHConnection `json:"-"`
+	Name          string        `json:"name"`
+	Server        string        `json:"server"`
+	Organization  string        `json:"organization,omitempty"`
+	Project       string        `json:"project,omitempty"`
+	Environment   string        `json:"environment,omitempty"`
+	Output        string        `json:"output,omitempty"`
+	CredentialRef string        `json:"-"`
 }
 
 type ContextStore interface {
@@ -67,7 +68,9 @@ func (s *session) target(saved SavedContext, scopes map[string]string, accept st
 			return Connection{}, issue(errcode.CLI001, "conflict", "")
 		}
 	}
-	link := Connection{Origin: server, Organization: scopes["org-id"], Language: s.language, Accept: accept}
+	ssh := saved.SSH
+	ssh.NonInteractive = s.nonInteractive || s.Getenv("CODENAME_NONINTERACTIVE") == "1"
+	link := Connection{SSH: ssh, Origin: server, Organization: scopes["org-id"], Project: scopes["project-id"], Environment: scopes["environment-id"], Language: s.language, Accept: accept}
 	return link, nil
 }
 

@@ -24,12 +24,15 @@ func TestCommandHelpAndExamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	exposed := restExposure(t)
 	count := 0
 	for _, path := range doc.Paths.Map() {
 		for _, op := range path.Operations() {
 			count++
 			t.Run(op.OperationID, func(t *testing.T) {
-				checkCommandHelp(t, mapping(t, op))
+				if slices.Contains(exposed.Management, op.OperationID) || slices.Contains(exposed.Unix, op.OperationID) || slices.Contains(exposed.Webhook, op.OperationID) {
+					checkCommandHelp(t, mapping(t, op), exposed.Management)
+				}
 			})
 		}
 	}
@@ -38,7 +41,7 @@ func TestCommandHelpAndExamples(t *testing.T) {
 	}
 }
 
-func checkCommandHelp(t *testing.T, op cli.Operation) {
+func checkCommandHelp(t *testing.T, op cli.Operation, exposed []string) {
 	t.Helper()
 	if !slices.Contains([]string{"read", "stream", "plan-apply", "direct"}, op.Flow) {
 		t.Fatalf("invalid CLI flow: %q", op.Flow)
@@ -58,12 +61,12 @@ func checkCommandHelp(t *testing.T, op cli.Operation) {
 	primary, variant, _ := strings.Cut(op.Command, " --")
 	for _, command := range append([]string{primary}, op.Aliases...) {
 		for _, language := range []string{"en", "ko"} {
-			checkLocalizedHelp(t, op, command, variant, language)
+			checkLocalizedHelp(t, op, command, variant, language, exposed)
 		}
 	}
 }
 
-func checkLocalizedHelp(t *testing.T, op cli.Operation, command, variant, language string) {
+func checkLocalizedHelp(t *testing.T, op cli.Operation, command, variant, language string, exposed []string) {
 	t.Helper()
 	result := invoke(t, cli.Options{}, append(strings.Fields(command), "--lang", language, "--help")...)
 	requireStatus(t, result, 0)
@@ -76,7 +79,7 @@ func checkLocalizedHelp(t *testing.T, op cli.Operation, command, variant, langua
 		t.Errorf("%s (%s) has incomplete help or examples: %+v", command, language, result)
 	}
 	for _, next := range op.Then {
-		if !strings.Contains(result.out, next) {
+		if strings.Contains(result.out, next) != slices.Contains(exposed, next) {
 			t.Errorf("missing follow-up %s in %s help", next, command)
 		}
 	}
@@ -95,6 +98,8 @@ func TestLanguageSelection(t *testing.T) {
 		{"flag", map[string]string{"CODENAME_LANG": "en", "LANG": "en_US"}, []string{"--lang=ko"}, "ko"},
 		{"flag with value", map[string]string{"CODENAME_LANG": "ko", "LANG": "ko_KR"}, []string{"--lang", "en"}, "en"},
 		{"default", nil, nil, "en"},
+		{"environment locale", map[string]string{"CODENAME_LANG": "ko_KR.UTF-8"}, nil, "ko"},
+		{"uppercase environment", map[string]string{"CODENAME_LANG": "KO"}, nil, "ko"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			options := cli.Options{Getenv: func(key string) string { return tc.env[key] }}
@@ -231,19 +236,27 @@ func checkMachineProblem(t *testing.T, got result, format, lang string, api erro
 	}
 }
 
-func TestIntegratedRESTCommandMappings(t *testing.T) {
+type cliExposure struct {
+	Management []string `yaml:"management"`
+	Unix       []string `yaml:"unix"`
+	Webhook    []string `yaml:"webhook"`
+}
+
+func restExposure(t *testing.T) cliExposure {
+	t.Helper()
 	source, err := os.ReadFile("../../../internal/cp/rest/exposure.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var exposed struct {
-		Management []string `yaml:"management"`
-		Unix       []string `yaml:"unix"`
-		Webhook    []string `yaml:"webhook"`
-	}
+	var exposed cliExposure
 	if err := yaml.Unmarshal(source, &exposed); err != nil {
 		t.Fatal(err)
 	}
+	return exposed
+}
+
+func TestIntegratedRESTCommandMappings(t *testing.T) {
+	exposed := restExposure(t)
 	catalog := make(map[string]cli.Operation)
 	for _, op := range cli.Catalog() {
 		catalog[op.ID] = op
@@ -270,7 +283,19 @@ func TestIntegratedRESTCommandMappings(t *testing.T) {
 			t.Errorf("provider webhook is not excluded: %+v", catalog[id])
 		}
 	}
-	if total := len(exposed.Management) + len(exposed.Unix) + len(exposed.Webhook); total != 128 {
-		t.Errorf("compared %d exposed REST operations, want 128", total)
+	assertHiddenManagementCommands(t, catalog, exposed.Management)
+}
+
+func assertHiddenManagementCommands(t *testing.T, catalog map[string]cli.Operation, exposed []string) {
+	t.Helper()
+	root := cli.New(t.Context(), cli.Options{})
+	for id, op := range catalog {
+		if slices.Contains(exposed, id) || op.Transport != "" || op.Command == "" || strings.Contains(op.Command, " --") {
+			continue
+		}
+		cmd, _, err := root.Find(strings.Fields(op.Command))
+		if err == nil && cmd != root && !cmd.Hidden {
+			t.Errorf("unexposed operation %s is visible", id)
+		}
 	}
 }

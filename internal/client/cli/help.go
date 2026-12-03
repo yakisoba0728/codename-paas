@@ -12,12 +12,21 @@ const exampleID = "00000000-0000-4000-8000-000000000001"
 func (s *session) commandHelp(cmd *cobra.Command, group []operation) {
 	var description, examples []string
 	for _, op := range group {
+		if !op.exposed {
+			continue
+		}
 		description = append(description, s.t("help.operation")+" "+op.ID)
 		if op.ID == "startLogin" {
 			examples = append(examples, "  "+cmd.CommandPath()+" --context team --ssh ops@server.example --from-stdin < login.json")
 		}
-		if len(op.Then) > 0 {
-			description = append(description, s.t("help.follows")+" "+strings.Join(op.Then, ", "))
+		var follow []string
+		for _, id := range op.Then {
+			if slices.ContainsFunc(operations, func(candidate operation) bool { return candidate.ID == id && candidate.exposed }) {
+				follow = append(follow, id)
+			}
+		}
+		if len(follow) > 0 {
+			description = append(description, s.t("help.follows")+" "+strings.Join(follow, ", "))
 		}
 		examples = append(examples, "  "+exampleCommand(cmd.CommandPath(), op)+"  # "+op.ID)
 	}

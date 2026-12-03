@@ -15,10 +15,13 @@ import (
 )
 
 type CLI struct {
-	Command        string   `yaml:"command" json:"command,omitempty"`
-	Aliases        []string `yaml:"aliases" json:"aliases,omitempty"`
-	Transport      string   `yaml:"transport" json:"transport,omitempty"`
-	ExcludedReason string   `yaml:"excludedReason" json:"excludedReason,omitempty"`
+	Flow           string            `yaml:"flow" json:"flow"`
+	Then           []string          `yaml:"then" json:"then,omitempty"`
+	Flags          map[string]string `yaml:"flags" json:"flags,omitempty"`
+	Command        string            `yaml:"command" json:"command,omitempty"`
+	Aliases        []string          `yaml:"aliases" json:"aliases,omitempty"`
+	Transport      string            `yaml:"transport" json:"transport,omitempty"`
+	ExcludedReason string            `yaml:"excludedReason" json:"excludedReason,omitempty"`
 }
 
 type MCP struct {
@@ -48,7 +51,8 @@ var toolName = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 
 func ReadOpenAPI(r io.Reader) (Catalog, error) {
 	var spec struct {
-		Paths map[string]map[string]yaml.Node `yaml:"paths"`
+		Paths      map[string]map[string]yaml.Node `yaml:"paths"`
+		Components yaml.Node                       `yaml:"components"`
 	}
 	if err := yaml.NewDecoder(r).Decode(&spec); err != nil {
 		return nil, err
@@ -65,6 +69,9 @@ func ReadOpenAPI(r io.Reader) (Catalog, error) {
 				return nil, fmt.Errorf("%s %s: %w", method, path, err)
 			}
 			operation.Path, operation.Method = path, strings.ToUpper(method)
+			if err := checkCLIFlags(operation, &node, &spec.Components); err != nil {
+				return nil, err
+			}
 			catalog = append(catalog, operation)
 		}
 	}
@@ -106,7 +113,7 @@ func (catalog Catalog) Validate() error {
 			tools[op.MCP.Name] = true
 		}
 	}
-	return errors.Join(problems...)
+	return errors.Join(append(problems, catalog.checkFollowUps())...)
 }
 
 func (op Operation) validate() error {
@@ -115,10 +122,11 @@ func (op Operation) validate() error {
 		!slices.Contains([]string{"read", "safe", "change", "sensitive", "destructive"}, op.Risk) {
 		return errors.New("incomplete REST operation metadata")
 	}
-	return errors.Join(op.CLI.validate(), op.MCP.validate(op.Risk == "read"))
+	return errors.Join(op.CLI.validate(), op.MCP.validate(op.Risk == "read"), op.checkFlow())
 }
 
 func (c CLI) validate() error {
+	c = normalizeCLI(c)
 	if strings.TrimSpace(c.Command) == "" {
 		if strings.TrimSpace(c.ExcludedReason) == "" || len(c.Aliases) != 0 || c.Transport != "" {
 			return errors.New("CLI command or exclusive exclusion reason required")
@@ -174,7 +182,7 @@ func Compare(spec, surface Catalog) error {
 			continue
 		}
 		delete(known, op.ID)
-		if !reflect.DeepEqual(op.CLI, other.CLI) {
+		if !reflect.DeepEqual(normalizeCLI(op.CLI), normalizeCLI(other.CLI)) {
 			problems = append(problems, fmt.Errorf("%s: CLI mapping differs", op.ID))
 		}
 		if !reflect.DeepEqual(op.MCP, other.MCP) {

@@ -298,3 +298,40 @@ func TestAIDisableKillSwitch(t *testing.T) {
 		t.Fatalf("킬 스위치 결과: %+v", got)
 	}
 }
+
+func TestAIPlanDoesNotApplyEvenWithYes(t *testing.T) {
+	var calls atomic.Int32
+	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) != 1 || !strings.HasSuffix(r.URL.Path, "/servers/plan") {
+			t.Errorf("unexpected AI request: %s", r.URL.Path)
+		}
+		digest := "sha256:" + strings.Repeat("a", 64)
+		respond(w, 201, `{"metadata":{"uid":"`+appID+`"},"status":{"risk":"change","digest":"`+digest+`"}}`)
+	}, map[string]string{"CODENAME_ORG": orgID, "CODENAME_TOKEN": "cdn_ai_synthetic-test"})
+	options.Stdin = strings.NewReader(`{"name":"test-server","spec":{"network":{"provider":"byo"}}}`)
+	got := invoke(t, options, "server", "add", "--yes", "--no-wait", "--from-stdin", "-o", "json")
+	requireStatus(t, got, 0)
+	if calls.Load() != 1 || !strings.Contains(got.out, "sha256:") {
+		t.Fatalf("missing plan-only result: %+v", got)
+	}
+}
+
+func TestReviewShowsScopeAndSanitizesTerminalOutput(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	options := optionsFor(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != planPath {
+			t.Errorf("unexpected write or route: %s", r.URL.Path)
+		}
+		respond(w, 200, `{"metadata":{"uid":"`+appID+`","org":"`+orgID+`","project":"`+projectID+`","environment":"`+envID+`"},"spec":{"subjectRef":{"kind":"Application","uid":"`+appID+`"}},"status":{"risk":"change","irreversible":true,"digest":"`+digest+`","diff":[{"change":"modify","path":"/spec/\u001b[2Ksafe"}]}}`)
+	}, map[string]string{"CODENAME_ORG": orgID})
+	got := invoke(t, options, "plan", "apply", appID, "--yes", "--no-wait", "--if-match", `"`+digest+`"`)
+	requireStatus(t, got, 2)
+	for _, part := range []string{orgID, projectID, envID, options.Getenv("CODENAME_SERVER"), "Application"} {
+		if !strings.Contains(got.errout, part) {
+			t.Errorf("review omitted %s", part)
+		}
+	}
+	if strings.ContainsRune(got.errout, '\x1b') {
+		t.Fatal("review emitted an escape character")
+	}
+}

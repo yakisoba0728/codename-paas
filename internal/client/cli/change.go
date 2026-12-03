@@ -128,23 +128,27 @@ func (s *session) apply(ctx context.Context, cmd *cobra.Command, api client.Clie
 	if match != planMatch(plan) {
 		return issue(errcode.PLAN001, "", "")
 	}
-	s.printReview(plan)
+	s.printReview(plan, link)
 	if err := s.confirmPlan(ctx, cmd, plan, guard); err != nil {
 		return err
 	}
 	return s.submitApply(ctx, cmd, api, link, id, match, key, body, guard, nil)
 }
 
+func aiCredential(guard protector) bool {
+	return len(guard) > 0 && strings.HasPrefix(guard[0], "cdn_ai_")
+}
+
 func (s *session) completePlan(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, link Connection, data []byte, input request, guard protector) error {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
-	if dryRun || len(guard) > 0 && strings.HasPrefix(guard[0], "cdn_ai_") {
+	if dryRun || aiCredential(guard) {
 		return s.show(data, guard)
 	}
 	plan, err := reviewedPlan(data, link.Organization)
 	if err != nil {
 		return err
 	}
-	s.printReview(plan)
+	s.printReview(plan, link)
 	if err := s.confirmPlan(ctx, cmd, plan, guard); err != nil {
 		return err
 	}
@@ -169,16 +173,31 @@ func (s *session) completePlan(ctx context.Context, cmd *cobra.Command, api clie
 	return s.submitApply(ctx, cmd, api, link, plan.Metadata.Uid, planMatch(plan), hex.EncodeToString(key[:]), body, guard, follow)
 }
 
-func (s *session) printReview(plan client.ChangePlan) {
+func (s *session) printReview(plan client.ChangePlan, link Connection) {
 	if s.output == "table" || s.canConfirm() {
 		_, _ = fmt.Fprintln(s.Stderr, s.t("ui.review-plan"), plan.Metadata.Uid, plan.Status.Digest)
+		_, _ = fmt.Fprintln(s.Stderr, s.t("review.origin"), link.Origin)
+		_, _ = fmt.Fprintln(s.Stderr, s.t("review.org"), reviewScope(plan.Metadata.Org, link.Organization))
+		_, _ = fmt.Fprintln(s.Stderr, s.t("review.project"), reviewScope(plan.Metadata.Project, link.Project))
+		_, _ = fmt.Fprintln(s.Stderr, s.t("review.environment"), reviewScope(plan.Metadata.Environment, link.Environment))
+		_, _ = fmt.Fprintln(s.Stderr, s.t("ui.plan-target"), cell(string(plan.Spec.SubjectRef.Kind)), plan.Spec.SubjectRef.Uid)
 		if plan.Status.SubjectName != nil {
-			_, _ = fmt.Fprintln(s.Stderr, s.t("ui.plan-target"), *plan.Status.SubjectName)
+			_, _ = fmt.Fprintln(s.Stderr, s.t("review.name"), cell(*plan.Status.SubjectName))
 		}
 		for _, change := range plan.Status.Diff {
-			_, _ = fmt.Fprintln(s.Stderr, change.Change, change.Path)
+			_, _ = fmt.Fprintln(s.Stderr, cell(string(change.Change)), cell(change.Path))
 		}
 	}
+}
+
+func reviewScope(id *client.UID, fallback string) string {
+	if id != nil {
+		return id.String()
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return "–"
 }
 
 func waitsForApply(cmd *cobra.Command) bool {
@@ -274,9 +293,11 @@ func (s *session) confirmPlan(ctx context.Context, cmd *cobra.Command, plan clie
 	return issue(errcode.CLI001, "required", "--yes")
 }
 
+var reviewedName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
 func (s *session) confirmName(cmd *cobra.Command, name *string, guard protector) error {
 	rejected := issue(errcode.CLI001, "confirmation", "")
-	if name == nil || *name == "" || !guard.safeText(*name) {
+	if name == nil || !reviewedName.MatchString(*name) || !guard.safeText(*name) {
 		return rejected
 	}
 	confirm, _ := cmd.Flags().GetString("confirm")
