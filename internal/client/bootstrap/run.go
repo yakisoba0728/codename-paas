@@ -79,7 +79,30 @@ func (options Options) cli(ctx context.Context, args []string, store *contextSto
 			closeIdle()
 		}
 	}()
-	wiring := cli.Options{
+	wiring := options.cliWiring(store, credentials, func(closeIdle func()) {
+		cleanups = append(cleanups, closeIdle)
+	})
+	options.attachTerminal(&wiring)
+	// IR-0 boot smoke checks the original lowercase usage prefix.
+	help := len(args) == 0 || slices.Equal(args, []string{"--help"}) || slices.Equal(args, []string{"-h"})
+	if help {
+		_, _ = fmt.Fprintln(options.Stdout, "usage: codename [flags] [command]")
+	}
+	exit := cli.Run(ctx, args, wiring)
+	if help && exit == 0 {
+		_, _ = fmt.Fprintln(options.Stdout, "  version\n  mcp serve\n  context credential set")
+	}
+	if exit == 2 && len(args) == 1 && !strings.HasPrefix(args[0], "-") {
+		root := cli.New(ctx, wiring)
+		if command, _, err := root.Find(args); err != nil || command == root {
+			_, _ = fmt.Fprintln(options.Stderr, "usage: codename --help")
+		}
+	}
+	return exit
+}
+
+func (options Options) cliWiring(store *contextStore, credentials credentialStore, addCleanup func(func())) cli.Options {
+	return cli.Options{
 		Stdin: options.Stdin, Stdout: options.Stdout, Stderr: options.Stderr,
 		Getenv: options.Getenv, Contexts: store,
 		SaveSession: func(ctx context.Context, saved cli.SavedContext, link cli.Connection, value secretvalue.Value) error {
@@ -120,27 +143,10 @@ func (options Options) cli(ctx context.Context, args []string, store *contextSto
 			if err != nil {
 				return nil, err
 			}
-			cleanups = append(cleanups, closeIdle)
+			addCleanup(closeIdle)
 			return api, nil
 		},
 	}
-	options.attachTerminal(&wiring)
-	// IR-0 boot smoke checks the original lowercase usage prefix.
-	help := len(args) == 0 || slices.Equal(args, []string{"--help"}) || slices.Equal(args, []string{"-h"})
-	if help {
-		_, _ = fmt.Fprintln(options.Stdout, "usage: codename [flags] [command]")
-	}
-	exit := cli.Run(ctx, args, wiring)
-	if help && exit == 0 {
-		_, _ = fmt.Fprintln(options.Stdout, "  version\n  mcp serve\n  context credential set")
-	}
-	if exit == 2 && len(args) == 1 && !strings.HasPrefix(args[0], "-") {
-		root := cli.New(ctx, wiring)
-		if command, _, err := root.Find(args); err != nil || command == root {
-			_, _ = fmt.Fprintln(options.Stderr, "usage: codename --help")
-		}
-	}
-	return exit
 }
 
 func (options Options) attachTerminal(wiring *cli.Options) {
