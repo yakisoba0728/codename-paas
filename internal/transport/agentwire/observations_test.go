@@ -30,7 +30,7 @@ func TestRuntimeObservationSignatureBindsUplinkAndRouteReadiness(t *testing.T) {
 	}
 	report := RuntimeObservation(ref, seen, applied)
 	report.Sequence = 1
-	report.ReportProof = &workcodec.ReportProof{SessionId: "fixture", ReportSequence: 1}
+	report.ReportProof = &workcodec.ReportProof{SessionId: (work.ID{5}).String(), ReportSequence: 1}
 	preimage, err := workcodec.SigningInput(report)
 	if err != nil {
 		t.Fatal(err)
