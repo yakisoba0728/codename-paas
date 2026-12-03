@@ -92,7 +92,7 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		processor.VerifyInTx = verifyNodeReceipt
 	}
 	loop := worker.Worker{
-		Dispatcher: dispatcher, Outbox: store, Handle: handle, Interval: config.ScanInterval,
+		Dispatcher: dispatcher, Outbox: store, Handle: handle, Interval: config.ScanInterval, Retryable: postgres.RetryableScanError,
 		ProcessReceipts: func(ctx context.Context, org ports.ID) error {
 			scope, err := model.NewTenantScope(principal, work.ScopeOrganization, model.ScopeRef{
 				InstallationID: config.Installation, OrganizationID: org,
