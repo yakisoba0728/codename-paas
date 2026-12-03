@@ -20,11 +20,11 @@ import (
 	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
-const upgradeUsage = "usage: codename-server upgrade [--auto | --revert | --check [--sha256 DIGEST]]"
+const upgradeUsage = "usage: codename-server upgrade [--auto | --revert | --check [--sha256 DIGEST] | --reset-floor]"
 
 type upgradeArgs struct {
-	auto, revert, check bool
-	digest              string
+	auto, revert, check, resetFloor bool
+	digest                          string
 }
 
 func runUpgrade(ctx context.Context, args []string, output io.Writer) int {
@@ -52,10 +52,11 @@ func parseUpgrade(args []string) (upgradeArgs, error) {
 	flags.BoolVar(&options.revert, "revert", false, "reinstall the prior compatible release")
 	flags.BoolVar(&options.check, "check", false, "verify and report the available release")
 	flags.StringVar(&options.digest, "sha256", "", "expected binary digest for release verification")
+	flags.BoolVar(&options.resetFloor, "reset-floor", false, "forget the last verified release floor")
 	if err := flags.Parse(args); err != nil {
 		return upgradeArgs{}, err
 	}
-	if flags.NArg() != 0 || (options.auto && (options.revert || options.check)) ||
+	if flags.NArg() != 0 || (options.auto && (options.revert || options.check)) || (options.resetFloor && flags.NFlag() != 1) ||
 		(options.revert && options.check) || (!options.check && options.digest != "") {
 		return upgradeArgs{}, update.ErrPolicy
 	}
@@ -72,6 +73,9 @@ func applyHostUpgrade(ctx context.Context, options upgradeArgs) (result error) {
 		return err
 	}
 	defer unlock()
+	if options.resetFloor {
+		return update.ResetFloor(local.StatePath)
+	}
 	if options.check && options.digest == "" {
 		defer func() {
 			if result != nil {
