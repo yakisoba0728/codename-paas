@@ -49,16 +49,7 @@ func (t *Tunnel) ApplyIngress(ctx context.Context, ref ports.ProviderTunnelRef, 
 		return ports.ConfigurationReceipt{}, err
 	}
 
-	var desired tunnelConfig
-	for _, route := range t.binding.Routes {
-		if route.HTTP01Target.IsValid() {
-			desired.Ingress = append(desired.Ingress, ingressRule{
-				Host: route.Host, Service: "http://" + route.HTTP01Target.String(), Path: http01Path,
-			})
-		}
-		desired.Ingress = append(desired.Ingress, ingressRule{Host: route.Host, Service: "http://" + route.Target.String()})
-	}
-	desired.Ingress = append(desired.Ingress, ingressRule{Service: "http_status:404"})
+	desired := tunnelIngress(t.binding.Routes, "", false)
 	path := t.path() + "/" + string(ref) + "/configurations"
 	current, err := t.readConfig(ctx, path, ref)
 	if err != nil {
@@ -71,6 +62,56 @@ func (t *Tunnel) ApplyIngress(ctx context.Context, ref ports.ProviderTunnelRef, 
 		return ports.ConfigurationReceipt{}, errcode.TUN001
 	}
 	return t.writeConfig(ctx, path, ref, intent.Version, desired)
+}
+
+func tunnelIngress(routes []IngressRoute, skip ports.Hostname, omitChallenge bool) tunnelConfig {
+	var result tunnelConfig
+	for _, route := range routes {
+		if route.Host == skip && !omitChallenge {
+			continue
+		}
+		if route.HTTP01Target.IsValid() && (route.Host != skip || !omitChallenge) {
+			result.Ingress = append(result.Ingress, ingressRule{
+				Host: route.Host, Service: "http://" + route.HTTP01Target.String(), Path: http01Path,
+			})
+		}
+		result.Ingress = append(result.Ingress, ingressRule{Host: route.Host, Service: "http://" + route.Target.String()})
+	}
+	result.Ingress = append(result.Ingress, ingressRule{Service: "http_status:404"})
+	return result
+}
+
+// RemoveIngress compares the entire scoped config before withdrawing one approved host.
+func (t *Tunnel) RemoveIngress(ctx context.Context, ref ports.ProviderTunnelRef, intent ports.IngressIntent) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	approved := IngressRoute{Host: intent.Host, Target: intent.Target, HTTP01Target: intent.HTTP01Target}
+	if !slices.Contains(t.binding.Routes, approved) {
+		return errcode.PROVIDER001
+	}
+	if err := t.requireLive(ctx, ref); err != nil {
+		return err
+	}
+	path := t.path() + "/" + string(ref) + "/configurations"
+	current, err := t.readConfig(ctx, path, ref)
+	if err != nil {
+		return err
+	}
+	want := tunnelIngress(t.binding.Routes, intent.Host, false)
+	if current.matches(ref, want) && *current.Version >= intent.Version && *current.Version-intent.Version <= 2 {
+		return nil
+	}
+	var initial uint64
+	if current.Version != nil {
+		initial = *current.Version
+	}
+	clean := initial == intent.Version && current.matches(ref, tunnelIngress(t.binding.Routes, intent.Host, true))
+	prepared := initial > intent.Version && initial-intent.Version == 1 && current.matches(ref, tunnelIngress(t.binding.Routes, "", false))
+	if !clean && !prepared {
+		return &Failure{unknown: true, code: errcode.TUN001}
+	}
+	_, err = t.writeConfig(ctx, path, ref, initial, want)
+	return err
 }
 
 func (t *Tunnel) readConfig(ctx context.Context, path string, ref ports.ProviderTunnelRef) (configResult, error) {

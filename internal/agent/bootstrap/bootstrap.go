@@ -51,6 +51,13 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 		}
 		return 0
 	}
+	if file := os.Getenv(edgeSessionConfigEnv); file != "" {
+		if err := runEdgeSession(ctx, args, file, runtime); err != nil {
+			_, _ = fmt.Fprintln(output, "edge session startup or serving failed")
+			return 1
+		}
+		return 0
+	}
 	if runtime.session != nil {
 		if err := runtime.session.run(ctx, gateway); err != nil && ctx.Err() == nil {
 			_, _ = fmt.Fprintln(output, "agent session failed")

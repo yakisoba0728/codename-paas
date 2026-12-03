@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -248,7 +249,7 @@ func existing(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, k
 	}
 	switch result.ReceiptPhase {
 	case workcodec.Accepted:
-		result.ReceiptPhase, result.Code = workcodec.ResultUnknown, "result-unknown"
+		result.ReceiptPhase, result.Code = workcodec.ResultUnknown, string(errcode.WORK002)
 		err = updateResult(ctx, tx, result, keyID)
 	case workcodec.Rejected:
 		if work.Attempt > e.attempt {
@@ -281,13 +282,17 @@ func updateResult(ctx context.Context, tx *sql.Tx, r *workcodec.Receipt, keyID s
 }
 
 func newReceipt(work *workcodec.SignedEnvelope) *workcodec.Receipt {
-	return &workcodec.Receipt{
+	receipt := &workcodec.Receipt{
 		OperationId: work.OperationId, Step: work.Step, Sequence: work.Sequence,
 		WorkDigest: work.WorkDigest, AgentId: work.AgentId, TargetId: work.TargetId,
 		TrustGeneration: work.TrustGeneration, EnrollmentGeneration: work.EnrollmentGeneration,
 		LeaseFence: work.LeaseFence, ResourceGeneration: work.ResourceGeneration,
 		ResourceFence: work.ResourceFence, Attempt: work.Attempt,
 	}
+	if work.Input.GetApplyRoute() != nil {
+		receipt.ResourceIds = []string{work.ResourceId}
+	}
+	return receipt
 }
 
 func storeEffect(ctx context.Context, tx *sql.Tx, work *workcodec.SignedEnvelope, keyID string, receipt *workcodec.Receipt) error {

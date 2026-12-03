@@ -376,6 +376,7 @@ deps:
     - registry
     - backup
     - egress
+    - data-probe
     - domain-audit
     - domain-policy
     - domain-identity
@@ -739,6 +740,7 @@ deps:
     - data-probe
     - cp-rest
     - cp-ipc
+    - cp-rest
     - cp-worker
     - cp-rest
     - runtime-conformance
@@ -806,6 +808,7 @@ deps:
     canUse:
     - crypto
     - testcontainers
+    - crypto
     - docker-sdk
     - kube-sdk
     - pgx
@@ -940,6 +943,7 @@ deps:
   workcodec:
     mayDependOn:
     - gen-agent-types
+    - runtime-ports
     canUse:
     - protobuf
   runtime-planners:

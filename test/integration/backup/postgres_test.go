@@ -33,6 +33,7 @@ func TestPostgresBackupRestore(t *testing.T) {
 	must(t, err)
 	t.Cleanup(func() { _ = conn.Close(t.Context()) })
 	installBackupSchema(t, ctx, conn)
+	installRecoveryTargetsSchema(t, ctx, conn)
 	dumpDSN := testkit.BackupLogin(t, ctx, conn, dsn)
 	assertBackupAccess(t, ctx, dumpDSN)
 	checkBackupACL(t, ctx, conn)
@@ -54,18 +55,14 @@ func TestPostgresBackupRestore(t *testing.T) {
 
 	_, err = conn.Exec(ctx, "UPDATE codename_queue.fixture_history SET generation = 4, accepted = 23")
 	must(t, err)
-	_, err = conn.Exec(ctx, "CREATE DATABASE restored TEMPLATE template0")
-	must(t, err)
 	targetURL, err := url.Parse(dsn)
 	must(t, err)
 	targetURL.Path = "/restored"
-	target := postgresTool(t, dir, targetURL.String())
-	recovered, err := pgx.Connect(ctx, targetURL.String())
-	must(t, err)
+	recovered, restoreURL := prepareExternalRestore(t, ctx, conn, targetURL)
 	t.Cleanup(func() { _ = recovered.Close(t.Context()) })
-	_, err = recovered.Exec(ctx, "REVOKE TEMPORARY ON DATABASE restored FROM PUBLIC; REVOKE ALL ON SCHEMA public FROM PUBLIC")
-	must(t, err)
+	target := postgresTool(t, dir, restoreURL.String())
 	must(t, archive.Restore(ctx, m, installation, key, identity, checkpointCredentialFreeRestore{target, credentialCanary}))
+	t.Log("restored with a non-superuser login and explicit migrator SET membership")
 	if got := tableCounts(t, ctx, recovered); !maps.Equal(counts, got) {
 		t.Fatalf("restored table counts differ: %v != %v", got, counts)
 	}
@@ -94,6 +91,38 @@ func TestPostgresBackupRestore(t *testing.T) {
 	object := objects["archives/"+m.Digest.String()+"/0"]
 	object[len(object)-1] ^= 1
 	requireError(t, archive.Restore(ctx, m, installation, key, identity, target), backup.ErrIntegrity)
+}
+
+func prepareExternalRestore(t *testing.T, ctx context.Context, admin *pgx.Conn, target *url.URL) (*pgx.Conn, url.URL) {
+	t.Helper()
+	password := rand.Text()
+	_, err := admin.Exec(ctx, "CREATE ROLE external_restore_login LOGIN NOINHERIT NOSUPERUSER PASSWORD '"+password+"'")
+	must(t, err)
+	_, err = admin.Exec(ctx, "CREATE DATABASE restored OWNER external_restore_login TEMPLATE template0")
+	must(t, err)
+	access := *target
+	access.User = url.UserPassword("external_restore_login", password)
+	login, err := pgx.Connect(ctx, access.String())
+	must(t, err)
+	defer func() { _ = login.Close(ctx) }()
+	_, err = login.Exec(ctx, testkit.PostgresRoleSQL(t, "../../../db", "restored", false))
+	must(t, err)
+	requireError(t, postgres.CheckExternalRestore(ctx, access.String()), postgres.ErrRestoreRole)
+	_, err = admin.Exec(ctx, "GRANT codename_migrator TO external_restore_login WITH INHERIT TRUE, SET FALSE")
+	must(t, err)
+	requireError(t, postgres.CheckExternalRestore(ctx, access.String()), postgres.ErrRestoreRole)
+	_, err = admin.Exec(ctx, "GRANT codename_migrator TO external_restore_login WITH INHERIT FALSE, SET TRUE")
+	must(t, err)
+	must(t, postgres.CheckExternalRestore(ctx, access.String()))
+	var empty, superuser bool
+	must(t, login.QueryRow(ctx, `SELECT to_regnamespace('codename') IS NULL AND to_regnamespace('codename_queue') IS NULL
+		AND to_regnamespace('codename_migrations') IS NULL, rolsuper FROM pg_roles WHERE rolname=current_user`).Scan(&empty, &superuser))
+	if !empty || superuser {
+		t.Fatal("external restore requires an empty database and an unprivileged login")
+	}
+	recovered, err := pgx.Connect(ctx, target.String())
+	must(t, err)
+	return recovered, access
 }
 
 type checkpointCredentialFreeRestore struct {
@@ -135,10 +164,7 @@ func installBackupSchema(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 	if version != 180007 {
 		t.Fatalf("PostgreSQL version = %d, want 180007", version)
 	}
-	database := pgx.Identifier{conn.Config().Database}.Sanitize()
-	roles, err := os.ReadFile("../../../db/roles.sql")
-	must(t, err)
-	_, err = conn.Exec(ctx, strings.ReplaceAll(string(roles), `:"DBNAME"`, database))
+	_, err := conn.Exec(ctx, testkit.PostgresRoleSQL(t, "../../../db", conn.Config().Database, true))
 	must(t, err)
 	migration, err := os.ReadFile("../../../db/migrations/0001_init.sql")
 	must(t, err)

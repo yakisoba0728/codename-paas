@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/user"
 	"strconv"
@@ -115,7 +116,7 @@ type checkpointLocalStore interface {
 	ReadCheckpointLocation(context.Context, work.ID) (recovery.CheckpointLocation, error)
 	ReadCheckpointHead(context.Context, work.ID) (recovery.Head, error)
 	ReadCheckpointBatch(context.Context, work.ID, uint64) (recovery.CheckpointBatch, error)
-	SaveCheckpointLocation(context.Context, work.ID, recovery.CheckpointLocation, string) error
+	SaveCheckpointLocation(context.Context, work.ID, recovery.CheckpointLocation, uint64, string) error
 }
 
 type checkpointLocal struct {
@@ -141,31 +142,68 @@ func (r checkpointLocal) set(ctx context.Context, command checkpointCommand, inp
 		return local.ErrCheckpointCredential
 	}
 	defer clear(raw)
-	previous, err := local.ReadCheckpointCredential(r.Path, r.WorkerUID)
+	previous, err := r.Store.ReadCheckpointLocation(ctx, r.Installation)
+	if err != nil || previous.CredentialGeneration >= math.MaxInt64 {
+		return errors.Join(local.ErrCheckpointCredential, err)
+	}
+	prior, err := readCheckpointGeneration(r.Path, r.WorkerUID, previous.CredentialGeneration)
+	clear(prior)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	defer clear(previous)
-	if err := local.ReplaceCheckpointCredential(r.Path, r.WorkerUID, raw, func() error {
-		store, closeKeys, err := openCheckpointRemote(r.Egress, credential)
-		if err != nil {
-			return err
-		}
-		defer closeKeys()
-		if err := r.ensureCheckpointSeparate(store, command.backupFile); err != nil {
-			return err
-		}
-		return store.VerifyCheckpointWrites(ctx)
-	}); err != nil {
+	if err := local.PrepareCheckpointDirectory(r.Path); err != nil {
 		return err
 	}
 	location := recovery.CheckpointLocation{
-		Organization: credential.Organization, Endpoint: credential.Endpoint, Bucket: credential.Bucket, VerifiedAt: time.Now().UTC(),
+		Organization: credential.Organization, Endpoint: credential.Endpoint, Bucket: credential.Bucket,
+		CredentialGeneration: previous.CredentialGeneration + 1,
 	}
-	if err := r.Store.SaveCheckpointLocation(ctx, r.Installation, location, checkpointFingerprint(credential.checkpointCredentials)); err != nil {
-		return errors.Join(err, r.restoreCredential(previous))
+	path := local.CheckpointCredentialPath(r.Path, location.CredentialGeneration)
+	if err := local.ReplaceCheckpointCredential(path, r.WorkerUID, raw, func() error {
+		return r.verifyCandidate(ctx, credential, previous, command.backupFile)
+	}); err != nil {
+		return err
 	}
-	return nil
+	location.VerifiedAt = time.Now().UTC()
+	// The old file remains readable through a failed or ambiguous database commit.
+	return r.Store.SaveCheckpointLocation(ctx, r.Installation, location, previous.CredentialGeneration,
+		checkpointFingerprint(credential.checkpointCredentials))
+}
+
+func (r checkpointLocal) verifyCandidate(ctx context.Context, credential checkpointCredentialFile, previous recovery.CheckpointLocation, backupFile string) error {
+	remote, release, err := openCheckpointRemote(r.Egress, credential)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := r.ensureCheckpointSeparate(remote, backupFile); err != nil {
+		return err
+	}
+	if err := remote.VerifyCheckpointWrites(ctx); err != nil {
+		return err
+	}
+	if credential.Endpoint == previous.Endpoint && credential.Bucket == previous.Bucket {
+		return nil
+	}
+	return r.copyCheckpointChain(ctx, remote)
+}
+
+func (r checkpointLocal) copyCheckpointChain(ctx context.Context, remote *backup.S3) error {
+	var base recovery.Head
+	for {
+		batch, err := r.Store.ReadCheckpointBatch(ctx, r.Installation, base.Sequence)
+		if err != nil {
+			return err
+		}
+		if len(batch.Entries) == 0 {
+			return r.verifyEnd(ctx, remote, io.Discard)
+		}
+		head := batch.Entries[len(batch.Entries)-1].Head
+		base, err = recovery.Replicate(ctx, recovery.CheckpointReplica(remote), r.Installation, base, head, batch.Entries, batch.Key)
+		if err != nil {
+			return err
+		}
+	}
 }
 
 func checkpointFingerprint(c checkpointCredentials) string {
@@ -175,13 +213,6 @@ func checkpointFingerprint(c checkpointCredentials) string {
 		_, _ = digest.Write([]byte{0})
 	}
 	return hex.EncodeToString(digest.Sum(nil)[:8])
-}
-
-func (r checkpointLocal) restoreCredential(previous []byte) error {
-	if len(previous) == 0 {
-		return os.Remove(r.Path)
-	}
-	return local.ReplaceCheckpointCredential(r.Path, r.WorkerUID, previous, func() error { return nil })
 }
 
 func (r checkpointLocal) readCandidate(command checkpointCommand, input io.Reader) (checkpointCredentialFile, error) {
@@ -223,6 +254,11 @@ func (r checkpointLocal) ensureCheckpointSeparate(checkpoint *backup.S3, backupF
 }
 
 func (r checkpointLocal) verify(ctx context.Context, command checkpointCommand, output io.Writer) error {
+	unlock, err := local.LockCheckpointCredential(r.Path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	location, err := r.Store.ReadCheckpointLocation(ctx, r.Installation)
 	if err != nil || location.VerifiedAt.IsZero() {
 		return errors.Join(local.ErrCheckpointCredential, err)
@@ -242,7 +278,18 @@ func (r checkpointLocal) verify(ctx context.Context, command checkpointCommand, 
 	if allowed {
 		_, _ = fmt.Fprintln(output, "warning: checkpoint credentials can delete objects")
 	}
-	return r.verifyEnd(ctx, remote, output)
+	if err := r.verifyEnd(ctx, remote, output); err != nil {
+		return err
+	}
+	raw, err := local.ReadCheckpointCredential(local.CheckpointCredentialPath(r.Path, location.CredentialGeneration), r.WorkerUID)
+	clear(raw)
+	if location.CredentialGeneration == 1 && errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return local.PruneCheckpointCredentials(r.Path, location.CredentialGeneration)
 }
 
 func (r checkpointLocal) verifyEnd(ctx context.Context, remote *backup.S3, output io.Writer) error {

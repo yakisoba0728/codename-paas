@@ -9,6 +9,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/codename-dev/codename/internal/domain/recovery"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -62,6 +63,15 @@ func (i ProviderIntake) AcceptIssued(ctx context.Context, step ports.ApprovedSte
 }
 
 func (store *Store) ReadProviderMaterialApproval(ctx context.Context, installation ports.ID, step ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
+	return store.readProviderMaterial(ctx, installation, step, false)
+}
+
+// BeginProviderMaterialAttempt commits evidence before returning permission for the provider call.
+func (store *Store) BeginProviderMaterialAttempt(ctx context.Context, installation ports.ID, step ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
+	return store.readProviderMaterial(ctx, installation, step, true)
+}
+
+func (store *Store) readProviderMaterial(ctx context.Context, installation ports.ID, step ports.ApprovedStepRef, begin bool) (ports.ApprovedProviderMaterial, error) {
 	if store.role != Worker {
 		return ports.ApprovedProviderMaterial{}, errcode.SECRET001
 	}
@@ -69,26 +79,35 @@ func (store *Store) ReadProviderMaterialApproval(ctx context.Context, installati
 	if err != nil {
 		return ports.ApprovedProviderMaterial{}, err
 	}
-	var binding ProviderMaterialBinding
-	var recorded bool
-	err = store.InTenantTx(ctx, scope, ports.ReadOnly, func(ctx context.Context, transaction ports.TenantTx) error {
+	var result ports.ApprovedProviderMaterial
+	mode := ports.ReadOnly
+	if begin {
+		mode = ports.ReadWrite
+	}
+	err = store.InTenantTx(ctx, scope, mode, func(ctx context.Context, transaction ports.TenantTx) error {
 		tx := transaction.(*tenantTx)
-		var err error
-		binding, err = tx.approvedMaterial(ctx, step)
+		binding, err := tx.approvedMaterial(ctx, step)
 		if err != nil {
 			return err
 		}
+		result = ports.ApprovedProviderMaterial{
+			Scope: scope.Ref(), Step: step, Version: binding.Version, Account: ports.ProviderAccountRef(binding.Account),
+			Target: binding.Target, Previous: binding.Previous, ExpiresAt: binding.ExpiresAt,
+		}
 		err = tx.raw.QueryRow(ctx, materialReplaySQL, tx.org(), postgresID(binding.Version.SecretID),
-			postgresID(binding.Version.VersionID), binding.Version.Purpose).Scan(&recorded)
-		return materialRowError(err)
+			postgresID(binding.Version.VersionID), binding.Version.Purpose).Scan(&result.Recorded)
+		if err != nil {
+			return materialRowError(err)
+		}
+		if !begin || result.Recorded {
+			return nil
+		}
+		return tx.beginMaterialAttempt(ctx, &result)
 	})
 	if err != nil {
 		return ports.ApprovedProviderMaterial{}, err
 	}
-	return ports.ApprovedProviderMaterial{
-		Scope: scope.Ref(), Step: step, Version: binding.Version, Account: ports.ProviderAccountRef(binding.Account),
-		Target: binding.Target, Previous: binding.Previous, ExpiresAt: binding.ExpiresAt, Recorded: recorded,
-	}, nil
+	return result, nil
 }
 
 func providerMaterialScope(installation ports.ID, step ports.ApprovedStepRef) (ports.TenantScope, error) {
@@ -138,6 +157,12 @@ func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedSte
 	if !live || json.Unmarshal(input, &binding) != nil || !binding.matches(key, action) {
 		return binding, errcode.SECRET001
 	}
+	if action == string(recovery.ReissueProvider) {
+		job := recoveryProviderJob(install.Bytes, key.TrustGeneration, key.OrganizationID, binding.Account)
+		if err := checkRecoveryJob(ctx, tx.raw, job); err != nil {
+			return binding, errors.Join(errcode.SECRET001, err)
+		}
+	}
 	return binding, nil
 }
 
@@ -154,7 +179,10 @@ WHERE o.org_id = $1 AND o.id = $2 AND i.id = $3
   AND p.actor_kind = 'human' AND p.actor_id = o.actor_id
   AND EXISTS (SELECT FROM memberships m WHERE m.org_id = o.org_id AND m.user_id = o.actor_id AND m.revoked_at IS NULL)
   AND o.finished_at IS NULL AND o.cancel_requested_at IS NULL AND o.phase NOT IN ('Held','Cancelling')
-  AND NOT (i.restore_locked OR i.upgrade_failed_locked OR i.issuance_locked)
+  AND NOT i.upgrade_failed_locked
+  AND ((o.action='recovery-provider-reissue' AND (i.restore_locked OR i.issuance_lock_reason='cp-history-regressed'))
+    OR (o.action<>'recovery-provider-reissue' AND NOT (i.restore_locked OR i.issuance_locked)
+      AND NOT EXISTS (SELECT FROM recovery_states recovery WHERE recovery.stage<>'unlocked')))
   AND p.typed_input ? 'providerMaterial'`
 
 const providerLeaseSQL = `
@@ -176,6 +204,8 @@ func (b ProviderMaterialBinding) matches(key ports.StepKey, action string) bool 
 		return b.Generation <= 1<<63-1 && b.Version.Purpose == "connector"
 	case "planServerAdd":
 		return b.Generation <= 1<<63-1 && b.Version.Purpose == "tailnet-join"
+	case string(recovery.ReissueProvider):
+		return b.Generation <= 1<<63-1 && (b.Version.Purpose == "connector" || b.Version.Purpose == "tailnet-join")
 	default:
 		return false
 	}

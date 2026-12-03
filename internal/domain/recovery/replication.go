@@ -20,9 +20,10 @@ type CheckpointEndpoint interface {
 }
 
 type CheckpointLocation struct {
-	Organization     work.ID
-	Endpoint, Bucket string
-	VerifiedAt       time.Time
+	Organization         work.ID
+	Endpoint, Bucket     string
+	VerifiedAt           time.Time
+	CredentialGeneration uint64
 }
 
 type CheckpointBatch struct {

@@ -56,5 +56,13 @@ func workerDispatch(config WorkerConfig, deps WorkerDependencies, store *postgre
 		}
 		dispatch = supplyDispatch(store, *deps.Supply, intake, dispatch)
 	}
+	if deps.EdgeRoutes != nil {
+		linked := deps.RouteNetwork.withDefaults()
+		if linked.Paths == nil && linked.Connector != nil {
+			linked.Paths = signedRoutePaths{store: store, signer: signer, publish: deps.EdgeRoutes, connector: linked.Connector}
+		}
+		network := routeNetworkDispatch{store: store, installation: config.Installation, runtime: linked, finalize: deps.FinalizeRoute}
+		dispatch = edgeDispatch(store, work.ID(config.Principal), signer, deps.EdgeRoutes, deps.FinalizeRoute, network, dispatch)
+	}
 	return dispatch, nil
 }

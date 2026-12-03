@@ -34,6 +34,8 @@ type WorkerConfig struct {
 	GitHubIntake     cpipc.Endpoint
 	WebhookVerifier  *cpipc.Endpoint
 	LogIntake        *cpipc.Endpoint
+	EdgeRelay        *cpipc.Endpoint
+	RouteCompletion  *cpipc.Endpoint
 }
 
 type WorkerDependencies struct {
@@ -50,9 +52,16 @@ type WorkerDependencies struct {
 	Deployments            DeploymentResolver
 	DeploymentIssuer       DeploymentIssuer
 	NotificationCredential NotificationCredential
+	Signer                 cpipc.StepSigner
+	EdgeRoutes             EdgeWorkPublisher
+	FinalizeRoute          RouteFinalizer
+	RouteNetwork           RouteNetworkRuntime
 }
 
 func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies) error {
+	if err := configureRouteWorker(config, &deps); err != nil {
+		return err
+	}
 	if deps.Dispatch == nil || config.ScanInterval <= 0 {
 		return errors.New("worker requires dispatch and a positive scan interval")
 	}
@@ -63,7 +72,7 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	if err != nil {
 		return err
 	}
-	signer, err := cpipc.NewSignerClient(config.Signer)
+	signer, err := configuredWorkerSigner(config.Signer, deps.Signer)
 	if err != nil {
 		return err
 	}
@@ -131,6 +140,64 @@ func drainReceiptInbox(ctx context.Context, processor operations.ReceiptProcesso
 	return ctx.Err()
 }
 
+func configuredWorkerSigner(endpoint cpipc.Endpoint, signer cpipc.StepSigner) (cpipc.StepSigner, error) {
+	if signer == nil {
+		return cpipc.NewSignerClient(endpoint)
+	}
+	if endpoint.Path != "" {
+		return nil, cpipc.ErrConfig
+	}
+	return signer, nil
+}
+
+func configureRouteWorker(config WorkerConfig, deps *WorkerDependencies) error {
+	if config.EdgeRelay != nil {
+		if err := configureEdgeRelay(*config.EdgeRelay, deps); err != nil {
+			return err
+		}
+	}
+	if config.RouteCompletion == nil {
+		return nil
+	}
+	if deps.FinalizeRoute != nil {
+		return cpipc.ErrConfig
+	}
+	finalize, err := cpipc.NewRouteCompletionClient(*config.RouteCompletion)
+	deps.FinalizeRoute = finalize
+	return err
+}
+
+func configureEdgeRelay(endpoint cpipc.Endpoint, deps *WorkerDependencies) error {
+	if deps.EdgeRoutes != nil {
+		return cpipc.ErrConfig
+	}
+	publish, err := cpipc.NewEdgeWorkClient(endpoint)
+	if err != nil {
+		return err
+	}
+	deps.EdgeRoutes = publish
+	if deps.Dispatch == nil {
+		deps.Dispatch = func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler {
+			return func(context.Context, ports.DispatchNotice) error { return errcode.RES001 }
+		}
+	}
+	if deps.Verifier != nil {
+		return nil
+	}
+	resolve, err := cpipc.NewRouteReportSessionClient(endpoint)
+	if err != nil {
+		return err
+	}
+	deps.Verifier = EdgeReceiptVerifier{Sessions: func(ctx context.Context, org work.ID, ref ports.AgentSessionRef) (EdgeReportSession, error) {
+		result, err := resolve(ctx, ports.RouteReportSessionRequest{Organization: org, Session: ref})
+		if errors.Is(err, cpipc.ErrDenied) {
+			return EdgeReportSession{}, errcode.AGENT003
+		}
+		return result, err
+	}}
+	return nil
+}
+
 func runWithLogIntake(ctx context.Context, config WorkerConfig, grants LogGrantResolver, store *postgres.Store, run func(context.Context) error) error {
 	if config.LogIntake == nil {
 		if grants != nil {
@@ -169,9 +236,9 @@ func providerDispatch(config WorkerConfig, deps WorkerDependencies, store *postg
 		return nil, err
 	}
 	approval := func(ctx context.Context, step ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
-		return store.ReadProviderMaterialApproval(ctx, config.Installation, step)
+		return store.BeginProviderMaterialAttempt(ctx, config.Installation, step)
 	}
-	dispatch := providers.Dispatch{Holder: ports.ID(config.Principal), Leases: store, Next: next,
+	dispatch := providers.Dispatch{Holder: ports.ID(config.Principal), Leases: store, Acquire: store.AcquireProviderStep, HoldRetry: store.HoldProviderRetry, Next: next,
 		Resolve: func(ctx context.Context, notice ports.DispatchNotice) (providers.Effect, error) {
 			return deps.ResolveProvider(ctx, notice, intake, approval)
 		},

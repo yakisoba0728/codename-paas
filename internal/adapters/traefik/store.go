@@ -30,6 +30,7 @@ type routeConfig struct {
 type confirmedRoute struct {
 	routeConfig
 	Receipt runtime.RouteReceipt
+	Removed bool `json:",omitempty"`
 }
 
 func routeName(ref runtime.ResourceRef) string {
@@ -114,7 +115,8 @@ func (r *Renderer) known(ref runtime.ResourceRef) (confirmedRoute, error) {
 	}
 	if !runtime.ValidResource(route.Handle.Resource) || route.Handle.Resource.ID != ref.ID ||
 		route.Receipt.Resource != route.Handle.Resource || route.Receipt.AppliedAt.IsZero() ||
-		route.Handle.Digest != sha256.Sum256(route.Document) || !validHost(route.Hostname) || route.Revision == "" {
+		route.Handle.Digest != sha256.Sum256(route.Document) || !validHost(route.Hostname) ||
+		(route.Removed && (route.Revision != "" || len(route.Backends) != 0)) || (!route.Removed && route.Revision == "") {
 		return confirmedRoute{}, fmt.Errorf("%w: invalid last known route", ErrRoute)
 	}
 	if len(route.Backends) != 0 {
@@ -160,9 +162,13 @@ func (r *Renderer) syncDir(path string) error {
 }
 
 func (r *Renderer) remember(config routeConfig, receipt runtime.RouteReceipt) error {
-	data, err := json.Marshal(confirmedRoute{routeConfig: config, Receipt: receipt})
+	return r.writeConfirmed(confirmedRoute{routeConfig: config, Receipt: receipt})
+}
+
+func (r *Renderer) writeConfirmed(route confirmedRoute) error {
+	data, err := json.Marshal(route)
 	if err != nil {
 		return err
 	}
-	return r.writeAtomic(knownPath(receipt.Resource), data, 0o600)
+	return r.writeAtomic(knownPath(route.Receipt.Resource), data, 0o600)
 }

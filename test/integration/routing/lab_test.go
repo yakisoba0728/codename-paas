@@ -35,12 +35,13 @@ const (
 )
 
 type lab struct {
-	t      *testing.T
-	run    string
-	certs  string
-	image  string
-	bridge *client.Client
-	ca     *x509.CertPool
+	t         *testing.T
+	run       string
+	certs     string
+	image     string
+	bridge    *client.Client
+	ca        *x509.CertPool
+	issuerPEM []byte
 }
 
 func openLab(t *testing.T) *lab {

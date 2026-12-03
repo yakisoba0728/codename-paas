@@ -139,6 +139,8 @@ func (v VerifiedEnvelope) Target() TargetRef        { return v.target }
 func (v VerifiedEnvelope) Action() work.TypedAction { return v.action }
 func (v VerifiedEnvelope) Digest() Digest           { return v.digest }
 
+var ErrRouteRestored = errors.New("last known route restored after a rejected effect")
+
 type Outcome uint8
 
 const (

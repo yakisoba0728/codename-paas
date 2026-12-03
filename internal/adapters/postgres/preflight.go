@@ -12,12 +12,34 @@ import (
 
 var (
 	ErrExternalPrimary = errors.New("installation requires a writable PostgreSQL 18 server")
+	ErrRestoreRole     = errors.New("restore login requires SET membership in codename_migrator and permission to create schemas in the target database")
 	ErrBackupRole      = errors.New("installation administrator cannot create the BYPASSRLS backup role")
 )
 
 // CheckExternalInstallation proves the installer can create a backup role on the
 // selected primary. The probe is rolled back before the connection is closed.
 func CheckExternalInstallation(ctx context.Context, dsn string) error {
+	return checkExternalDatabase(ctx, dsn, probeBackupRole)
+}
+
+func CheckExternalRestore(ctx context.Context, dsn string) error {
+	return checkExternalDatabase(ctx, dsn, checkRestoreMembership)
+}
+
+func checkRestoreMembership(ctx context.Context, conn *pgx.Conn) error {
+	var allowed bool
+	err := conn.QueryRow(ctx, `SELECT COALESCE(pg_has_role(current_user, to_regrole('codename_migrator'), 'SET'), false)
+		AND has_database_privilege(current_user,current_database(),'CREATE')`).Scan(&allowed)
+	if err != nil {
+		return databaseError("restore database role check failed", err)
+	}
+	if !allowed {
+		return ErrRestoreRole
+	}
+	return nil
+}
+
+func checkExternalDatabase(ctx context.Context, dsn string, check func(context.Context, *pgx.Conn) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	conn, err := pgx.Connect(ctx, dsn)
@@ -38,7 +60,7 @@ func CheckExternalInstallation(ctx context.Context, dsn string) error {
 	if !writable {
 		return ErrExternalPrimary
 	}
-	return probeBackupRole(ctx, conn)
+	return check(ctx, conn)
 }
 
 func probeBackupRole(ctx context.Context, conn *pgx.Conn) error {

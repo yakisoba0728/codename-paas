@@ -55,6 +55,12 @@ func TestPostgresRoleRegistry(t *testing.T) {
 	dsns := provision(t, ctx, admin, dsn)
 	checkRoundTrip(t, ctx, admin, root, dsns)
 	checkRegistry(t, ctx, admin)
+	if os.Getenv("CN_TEST_PG_ADAPTER_BINARY") != "" {
+		t.Run("ProviderAttempt", func(t *testing.T) {
+			runSQLFixture(t, ctx, admin, dsns, "seed.sql")
+			runAdapter(t, ctx, dsns, dsn, "-test.run=^TestProviderMaterialAcceptanceUsesApprovedStep$")
+		})
+	}
 }
 
 func TestPostgresR2ReceiptBoundary(t *testing.T) {
@@ -78,8 +84,7 @@ func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN stri
 	conn, err := url.Parse(adminDSN)
 	require(t, err)
 	database := pgx.Identifier{admin.Config().Database}.Sanitize()
-	sql := read(t, "../../../db/roles.sql")
-	execute(t, ctx, admin, strings.ReplaceAll(sql, `:"DBNAME"`, database))
+	execute(t, ctx, admin, testkit.PostgresRoleSQL(t, "../../../db", admin.Config().Database, true))
 	execute(t, ctx, admin, "REVOKE CONNECT, TEMP ON DATABASE "+database+" FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC;")
 
 	dsns := make(map[string]string, len(roles))
@@ -207,6 +212,15 @@ func checkRegistry(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 
 func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adminDSN, only string) {
 	t.Helper()
+	args := []string{"-test.coverprofile=" + os.Getenv("CN_TEST_PG_COVERPROFILE")}
+	if only != "" {
+		args = append(args, "-test.run="+only)
+	}
+	runAdapter(t, ctx, dsns, adminDSN, args...)
+}
+
+func runAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adminDSN string, options ...string) {
+	t.Helper()
 	roleDSNs := map[string]string{"test_admin": adminDSN}
 	for _, role := range roles[1:] {
 		if role != "backup" {
@@ -218,10 +232,7 @@ func checkAdapter(t *testing.T, ctx context.Context, dsns map[string]string, adm
 	work := t.TempDir()
 	config := filepath.Join(work, "roles.json")
 	require(t, os.WriteFile(config, data, 0600))
-	args := []string{"-test.v", "-test.coverprofile=" + os.Getenv("CN_TEST_PG_COVERPROFILE"), "-postgres-fixture=" + config}
-	if only != "" {
-		args = append(args, "-test.run="+only)
-	}
+	args := append([]string{"-test.v", "-postgres-fixture=" + config}, options...)
 	run(t, ctx, os.Getenv("CN_TEST_PG_ADAPTER_BINARY"), args...)
 }
 

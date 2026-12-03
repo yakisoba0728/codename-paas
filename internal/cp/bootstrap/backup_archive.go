@@ -13,6 +13,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -31,18 +32,26 @@ type archiveCreation struct {
 	dump      backup.DumpSource
 	recipient string
 	private   ed25519.PrivateKey
+	keys      backup.KeyFileSource
 }
 
 func (r archiveCreation) execute(ctx context.Context, input ports.BackupArchiveRequest) (ports.BackupArchiveResult, error) {
 	if input.Artifact != (work.Digest{}) || r.dump == nil || len(r.private) != ed25519.PrivateKeySize {
 		return ports.BackupArchiveResult{}, cpipc.ErrDenied
 	}
-	manifest, err := r.archive.CreateForOrganization(ctx, r.dump, input.Installation, input.Organization, time.Now(),
-		r.recipient, func(message []byte) ([]byte, error) { return ed25519.Sign(r.private, message), nil })
+	manifest, err := r.create(ctx, input)
 	if err != nil {
 		return ports.BackupArchiveResult{}, errcode.BACKUP001
 	}
 	return ports.BackupArchiveResult{Artifact: manifest.Digest, Manifest: manifest.EncryptedDigest}, nil
+}
+
+func (r archiveCreation) create(ctx context.Context, input ports.BackupArchiveRequest) (backup.Manifest, error) {
+	sign := func(message []byte) ([]byte, error) { return ed25519.Sign(r.private, message), nil }
+	if r.keys != nil {
+		return r.archive.CreateForOrganizationWithKeyFiles(ctx, r.dump, input.Installation, input.Organization, time.Now(), r.recipient, sign, r.keys)
+	}
+	return r.archive.CreateForOrganization(ctx, r.dump, input.Installation, input.Organization, time.Now(), r.recipient, sign)
 }
 
 // The local one-shot verifier receives the offline identity for one rehearsal.
@@ -53,6 +62,7 @@ type archiveVerification struct {
 	beforeRestore func(context.Context, func(context.Context) error) error
 	public        ed25519.PublicKey
 	recovery      secretvalue.Value
+	keys          backup.KeyFileTarget
 }
 
 func (r archiveVerification) execute(ctx context.Context, input ports.BackupArchiveRequest) (ports.BackupArchiveResult, error) {
@@ -64,6 +74,9 @@ func (r archiveVerification) execute(ctx context.Context, input ports.BackupArch
 		return ports.BackupArchiveResult{}, errcode.BACKUP001
 	}
 	err = r.beforeRestore(ctx, func(ctx context.Context) error {
+		if manifest.KeyFiles != nil {
+			return r.archive.RestoreWithKeyFiles(ctx, manifest, input.Installation, r.public, r.recovery, r.restore, r.keys)
+		}
 		return r.archive.Restore(ctx, manifest, input.Installation, r.public, r.recovery, r.restore)
 	})
 	if err != nil {
@@ -76,6 +89,8 @@ type archiveCommand struct {
 	mode, socket, credential, dir, dsn, passfile, program, key, recipient, reader string
 	uid                                                                           uint32
 	maxBytes                                                                      int64
+	keyAPI                                                                        int
+	keyTarget, masterKit                                                          string
 }
 
 func parseArchiveCommand(args []string) (archiveCommand, error) {
@@ -94,7 +109,10 @@ func parseArchiveCommand(args []string) (archiveCommand, error) {
 	flags.StringVar(&c.dsn, "dsn-file", "", "passwordless PostgreSQL DSN file for the dump or isolated rehearsal target")
 	flags.StringVar(&c.passfile, "passfile", "", "0600 libpq passfile")
 	flags.StringVar(&c.program, "postgres-tool", "", "absolute path to pg_dump or pg_restore")
+	flags.IntVar(&c.keyAPI, "key-api-uid", 0, "API UID owning the storage recipients file")
 	if c.mode == "verify" {
+		flags.StringVar(&c.keyTarget, "key-restore-dir", "", "empty directory for the rehearsed storage key files")
+		flags.StringVar(&c.masterKit, "master-key-file", "", "separately stored master key from the recovery kit")
 		flags.StringVar(&c.reader, "read-credential-file", "", "independent scoped read-only S3 credentials")
 		flags.StringVar(&c.key, "recovery-key-file", "", "offline age recovery identity for this rehearsal")
 		flags.StringVar(&c.recipient, "verification-key-file", "", "Ed25519 public key in hexadecimal")
@@ -212,6 +230,13 @@ func (c archiveCommand) createExecutor(archive *backup.Archive, tool *backup.Pos
 		return nil, nil, err
 	}
 	runner := archiveCreation{archive: archive, dump: tool, recipient: c.recipient, private: key}
+	if c.keyAPI > 0 {
+		files := keyFiles("/etc/codename", int(c.uid), c.keyAPI)
+		runner.keys = files.backupKeys
+	} else if os.Getenv(wrappedKeysEnv) != "" || os.Getenv(recipientKeysEnv) != "" {
+		clear(key)
+		return nil, nil, errSecretKeyFiles
+	}
 	return runner.execute, func() { clear(key) }, nil
 }
 
@@ -232,6 +257,15 @@ func (c archiveCommand) verifyExecutor(archive *backup.Archive, tool *backup.Pos
 			return postgres.OnEmptyBackupTarget(ctx, dsn, c.passfile, run)
 		},
 		recovery: recovery,
+	}
+	if c.keyTarget != "" && c.masterKit != "" && c.keyAPI > 0 {
+		files := secretKeyFiles{
+			master: filepath.Join(c.keyTarget, "secret-master-key"), wrapped: filepath.Join(c.keyTarget, "secret-wrapped-keys.json"),
+			recipients: filepath.Join(c.keyTarget, "secret-recipients.json"), workerUID: int(c.uid), apiUID: c.keyAPI,
+		}
+		runner.keys = func(ctx context.Context, keys backup.KeyFiles) error {
+			return files.restoreKeys(ctx, c.masterKit, keys)
+		}
 	}
 	return runner.execute, recovery.Destroy, nil
 }

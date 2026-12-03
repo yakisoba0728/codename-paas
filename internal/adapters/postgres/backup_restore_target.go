@@ -13,6 +13,22 @@ import (
 // OnEmptyBackupTarget locks a deliberately provisioned rehearsal database.
 // The lock prevents a second verifier from populating it concurrently.
 func OnEmptyBackupTarget(ctx context.Context, dsn, passfile string, restore func(context.Context) error) error {
+	return onEmptyBackupTarget(ctx, dsn, passfile, restore, nil)
+}
+
+// OnImportedBackupTarget verifies the restored schema before committing the local restore lock.
+func OnImportedBackupTarget(ctx context.Context, dsn, passfile string,
+	restore, lock func(context.Context) error,
+) error {
+	if lock == nil {
+		return errcode.BACKUP001
+	}
+	return onEmptyBackupTarget(ctx, dsn, passfile, restore, lock)
+}
+
+func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
+	restore, lock func(context.Context) error,
+) error {
 	target, err := url.Parse(dsn)
 	if err != nil || target.User == nil || restore == nil {
 		return errcode.BACKUP001
@@ -37,6 +53,9 @@ func OnEmptyBackupTarget(ctx context.Context, dsn, passfile string, restore func
 		defer cancel()
 		_ = conn.Close(cleanup)
 	}()
+	if err := checkRestoreMembership(ctx, conn); err != nil {
+		return err
+	}
 	var empty bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended('codename.backup-rehearsal', 0))
         AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public')
@@ -54,5 +73,27 @@ func OnEmptyBackupTarget(ctx context.Context, dsn, passfile string, restore func
 		AND EXISTS (SELECT FROM pg_roles WHERE rolname='codename_backup' AND rolbypassrls AND NOT rolsuper AND NOT rolcanlogin)`).Scan(&restored); err != nil || !restored {
 		return errcode.BACKUP001
 	}
+	if lock != nil {
+		return lock(ctx)
+	}
 	return nil
+}
+
+// SameRestoreDatabase requires the archive writer and recovery role to address the same isolated database.
+func SameRestoreDatabase(restore, recovery string) bool {
+	target, err := pgx.ParseConfig(restore)
+	if err != nil {
+		return false
+	}
+	lock, err := pgx.ParseConfig(recovery)
+	if err != nil || len(target.Fallbacks) != len(lock.Fallbacks) ||
+		target.Host != lock.Host || target.Port != lock.Port || target.Database == "" || target.Database != lock.Database {
+		return false
+	}
+	for index, fallback := range target.Fallbacks {
+		if fallback.Host != lock.Fallbacks[index].Host || fallback.Port != lock.Fallbacks[index].Port {
+			return false
+		}
+	}
+	return true
 }

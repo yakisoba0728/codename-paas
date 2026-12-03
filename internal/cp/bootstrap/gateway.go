@@ -5,12 +5,16 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"maps"
 	"net"
+	"slices"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/gateway"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/lifecycle"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
@@ -23,15 +27,17 @@ type GatewayConfig struct {
 	ClientCA      *x509.CertPool
 	Compatibility agentwire.Compatibility
 	Actions       map[work.ActionKind]agentwire.ActionRequirement
+	EdgeSocket    *cpipc.Endpoint
 }
 
 type GatewayDependencies struct {
-	Authority gateway.Authority
-	Relay     gateway.Relay
-	Renewal   gateway.Renewal
-	Rotation  gateway.Rotation
-	Logs      gateway.LogAuthority
-	LogGrants func(context.Context, gateway.Scope) <-chan *agentwire.DataStreamGrant
+	Authority    gateway.Authority
+	Relay        gateway.Relay
+	Renewal      gateway.Renewal
+	Rotation     gateway.Rotation
+	Logs         gateway.LogAuthority
+	LogGrants    func(context.Context, gateway.Scope) <-chan *agentwire.DataStreamGrant
+	EdgeSessions EdgeReportSessions
 }
 
 type Gateway struct {
@@ -40,6 +46,44 @@ type Gateway struct {
 }
 
 func StartGateway(ctx context.Context, config GatewayConfig, deps GatewayDependencies) (*Gateway, error) {
+	if config.EdgeSocket == nil {
+		return startGateway(ctx, config, deps)
+	}
+	if deps.Relay == nil || deps.EdgeSessions == nil {
+		return nil, cpipc.ErrConfig
+	}
+	run, cancel := context.WithCancel(ctx)
+	relay := &gateway.EdgeRelay{Relay: deps.Relay}
+	deps.Relay = relay
+	actions := make(map[work.ActionKind]agentwire.ActionRequirement, len(config.Actions)+1)
+	maps.Copy(actions, config.Actions)
+	actions[work.ActionApplyRoute] = agentwire.EdgeRouteRequirement()
+	config.Actions = actions
+	if !slices.Contains(config.Compatibility.Capabilities, agentwire.EdgeRouteCapability) {
+		config.Compatibility.Capabilities = append(slices.Clone(config.Compatibility.Capabilities), agentwire.EdgeRouteCapability)
+	}
+	ipc, err := cpipc.StartEdgeWorkRelay(run, *config.EdgeSocket, relay.Publish, func(ctx context.Context, request ports.RouteReportSessionRequest) (ports.RouteReportSession, error) {
+		session, err := deps.EdgeSessions(ctx, request.Organization, request.Session)
+		if errors.Is(err, errcode.AGENT003) {
+			return ports.RouteReportSession{}, cpipc.ErrDenied
+		}
+		return session, err
+	})
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	g, err := startGateway(run, config, deps)
+	if err != nil {
+		cancel()
+		return nil, errors.Join(err, ipc.Wait())
+	}
+	return &Gateway{Address: g.Address, Task: lifecycle.Start(func() error {
+		return waitProductPair(cancel, g.Wait, ipc.Wait)
+	})}, nil
+}
+
+func startGateway(ctx context.Context, config GatewayConfig, deps GatewayDependencies) (*Gateway, error) {
 	if config.Installation == (work.ID{}) || len(config.TLS.Certificate) == 0 || config.TLS.PrivateKey == nil {
 		return nil, errors.New("gateway requires an installation and TLS certificate")
 	}

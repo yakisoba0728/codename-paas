@@ -31,7 +31,7 @@ type Journal interface {
 
 type WorkRunner interface {
 	Run(context.Context, *workcodec.SignedEnvelope, *workcodec.Hello, *workcodec.HelloResult, string,
-		func(context.Context) error, func(*workcodec.Receipt) error) error
+		func(context.Context) (time.Time, error), func(*workcodec.Receipt) error) error
 }
 
 // Verify receives a domain-separated input and uses the current CP work-signing key for that key ID.
@@ -223,12 +223,21 @@ func (l *live) execute(ctx context.Context, w *workcodec.SignedEnvelope) error {
 	if err := l.time.validWork(w, received, received); err != nil {
 		return nil
 	}
-	err = l.Executor.Run(ctx, w, l.hello, l.cp, l.KeyID, func(context.Context) error {
-		now := time.Now()
-		if !l.writable || !now.Before(l.leaseUntil) {
-			return ErrAuthority
+	if err := l.verify(ctx, w, w.KeyId, w.Signature); err != nil {
+		return nil
+	}
+	err = l.Executor.Run(ctx, w, l.hello, l.cp, l.KeyID, func(ctx context.Context) (time.Time, error) {
+		if err := l.lease(ctx); err != nil {
+			return time.Time{}, err
 		}
-		return l.time.validWork(w, received, now)
+		now := time.Now()
+		if err := l.time.validWork(w, received, now); err != nil {
+			return time.Time{}, err
+		}
+		latest, _ := l.time.estimate(now)
+		workLeft := w.ExpiresAt.AsTime().Sub(latest)
+		workWindowLeft := received.Add(w.ExpiresAt.AsTime().Sub(w.IssuedAt.AsTime())).Sub(now)
+		return now.Add(min(workLeft, workWindowLeft, l.leaseUntil.Sub(now))), nil
 	}, func(r *workcodec.Receipt) error { return l.publish(ctx, r) })
 	if errors.Is(err, workcodec.ErrWorkFenced) || errors.Is(err, workcodec.ErrWorkDenied) {
 		return nil

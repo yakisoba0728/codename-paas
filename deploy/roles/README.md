@@ -19,6 +19,9 @@
 `db/roles.sql`의 NOLOGIN 역할을 사용한다. 각 프로세스에는 별도의 NOINHERIT 로그인과 고유 자격을 발급한다.
 각 로그인에는 대응 `codename_<role>` 멤버십만 `WITH INHERIT FALSE, SET TRUE`로 부여한다.
 마이그레이션과 초기 시드 자격은 런타임에 배치하지 않는다.
+새 설치는 `db/database-access.sql`과 `db/new-install-schemas.sql`을 순서대로 적용한다.
+복원 대상은 `db/database-access.sql`까지만 실행한다. 아카이브가 스키마를 만들며,
+복원 로그인에는 `codename_migrator`의 `SET` 멤버십이 필요하다.
 
 worker, gateway, signer 서비스는 `/etc/codename/<role>/server.json`을 읽는다. 별도 파일을 쓸 때는 `CODENAME_ROLE_CONFIG`로 절대 경로를 지정한다.
 각 JSON에는 `Installation`과 `DatabaseDSNFile`이 필요하다. 역할 설정과 DB 자격 파일은 해당 역할 또는 root 소유의 `0400` 또는 `0600` 파일로 둔다.
@@ -61,6 +64,17 @@ age 설치 개인키와 `CODENAME_REGISTRY_PULL_KEYS_FILE`의 감싼 `registry-p
 Basic 자격은 `사용자명:비밀번호` 형식의 쓰기 전용 비밀 값으로 등록한다.
 등록한 레지스트리의 HTTPS 출처와 저장소 안에서만 자격을 사용한다.
 
+### 설치 비밀 키
+
+첫 관리자 설정 전에 로컬 root에서 `codename-server init --api-uid <uid> --worker-uid <uid>
+--recovery-kit-file <절대경로>`를 실행한다. 기본 키 디렉터리는 `/etc/codename`이며
+`--keys-dir`로 기존 root 소유 디렉터리를 지정할 수 있다. 마스터 키와 감싼 키 목록은 worker 소유
+`0400`이고 수신 키 파일은 API 소유 `0400`이다. 환경 변수
+`CODENAME_SECRET_MASTER_KEY_FILE`, `CODENAME_SECRET_WRAPPED_KEYS_FILE`,
+`CODENAME_SECRET_RECIPIENTS_FILE`에 각 파일 경로를 지정한다.
+`keys check`는 같은 UID와 디렉터리 옵션을 받는다. `keys rotate --purpose <용도>`는 새 키를 활성화하고
+이전 키를 은퇴 키로 보존한다.
+
 ### 설치 백업 생성과 검증
 
 설치 UUID를 사용해 기존 River 스키마와 `db/river-access.sql`을 적용합니다. worker의
@@ -84,6 +98,9 @@ River의 `backup` 큐에서 대기합니다. 로컬 root는 다음 명령을 한
   `--verification-key-file`, `--read-credential-file`로 각각 오프라인 age 복구 키,
   16진수 공개 검증 키, 독립적인 S3 읽기 자격을 제공합니다. 검증이 끝난 리허설 DB는
   로컬 운영자가 정리합니다.
+- 설치 키 목록을 포함할 때에는 `backup run`에 `--key-api-uid`를 지정합니다. 덤프가 끝난 뒤
+  감싼 키 목록과 공개 수신 키 파일을 같은 암호화 백업에 추가합니다. 이 백업을 검증할 때에는
+  `--key-api-uid`, `--key-restore-dir`, 별도 복구 키트의 `--master-key-file`을 지정합니다.
 - 두 명령은 같은 `--socket` 기본 경로, `--worker-uid`, root만 읽는
   `--backup-credential-file`, 전용 `--scratch` 디렉터리를 받습니다. 필요한 경우
   `--passfile`로 모드 `0600`인 libpq 파일을 지정합니다. 덤프는 `codename_backup` 역할을
@@ -95,3 +112,23 @@ River의 `backup` 큐에서 대기합니다. 로컬 root는 다음 명령을 한
 `organization`, `destination`, `credential_version`, `prefix`를 담습니다. UUID와
 자격 정보는 승인된 대상과 봉인된 자격 버전에 일치해야 합니다. 백업 worker는 실행 전에
 현재 체크포인트 자격과 승인된 백업 자격의 분리도 확인합니다.
+
+worker는 체크포인트 위치 행의 세대에 해당하는 `/etc/codename/checkpoint-credential.d/<세대>`를
+주기마다 읽습니다. `checkpoint destination verify`로 끝 순번과 머리 digest를 확인하면 이전 세대
+파일을 지웁니다. 이전 저장소 자격의 폐기는 저장소 운영자가 처리합니다.
+
+### CP 복원 대상 확인
+
+로컬 root에서 `codename-server restore --from <아카이브 SHA-256> --recovery-kit <파일>
+--storage-file <백업 읽기 구성> --dsn-file <격리 DB DSN> --postgres-tool <pg_restore> --scratch <디렉터리>`를
+실행합니다. `CODENAME_INSTALLATION_ID`와 `CODENAME_RECOVERY_DATABASE_DSN_FILE`도 설정합니다.
+복원 DSN과 복구 역할 DSN은 같은 격리 DB를 지정합니다. 복구 키트 JSON에는 `backup_identity`,
+`backup_verify_key`(Ed25519 공개 키의 소문자 16진수), `master_key_file`, `trust_floor`를 둡니다.
+설치 키가 포함된 아카이브는 `--keys-dir`, `--key-api-uid`, `--worker-uid`를 요구합니다.
+복원 키트와 백업 읽기 구성 파일은 root 소유 `0400`입니다.
+
+`codename-server restore status`로 대상과 전진 가능 여부를 확인합니다. 체크포인트 재적용 때는
+`CODENAME_RESTORE_CHECKPOINT_EVIDENCE_FILE`에 독립적으로 보존한 `installation`, `head`,
+`verify_key` JSON 파일 경로를 넣고 `codename-server restore continue`를 실행합니다.
+노드·공급자 단계에서 `codename-server restore exclude <대상 참조> --reason <사유>`를 실행할 수
+있습니다. 각 단계에서 대기 대상이 사라지면 `codename-server restore continue`로 한 단계 전진합니다.

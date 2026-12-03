@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 )
 
@@ -15,6 +16,68 @@ const CheckpointPath = "/etc/codename/checkpoint-credential"
 const MaxCheckpointCredential = 8192
 
 var ErrCheckpointCredential = errors.New("checkpoint credential unavailable or invalid")
+
+// Generation zero is the credential path used by installations before generation tracking.
+func CheckpointCredentialPath(path string, generation uint64) string {
+	if generation == 0 {
+		return path
+	}
+	return filepath.Join(path+".d", strconv.FormatUint(generation, 10))
+}
+
+func PrepareCheckpointDirectory(path string) error {
+	parent, err := checkpointDirectory(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parent.Close() }()
+	name := filepath.Base(path) + ".d"
+	if err := parent.Mkdir(name, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return ErrCheckpointCredential
+	}
+	info, err := parent.Lstat(name)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 || !fileOwner(info, os.Geteuid()) {
+		return ErrCheckpointCredential
+	}
+	return nil
+}
+
+func PruneCheckpointCredentials(path string, current uint64) error {
+	if current == 0 {
+		return nil
+	}
+	root, err := checkpointDirectory(CheckpointCredentialPath(path, current))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	dir, err := root.Open(".")
+	if err != nil {
+		return ErrCheckpointCredential
+	}
+	defer func() { _ = dir.Close() }()
+	entries, err := dir.Readdirnames(-1)
+	if err != nil {
+		return ErrCheckpointCredential
+	}
+	for _, name := range entries {
+		generation, err := strconv.ParseUint(name, 10, 64)
+		if err == nil && generation > 0 && generation < current && name == strconv.FormatUint(generation, 10) {
+			if err := root.Remove(name); err != nil {
+				return ErrCheckpointCredential
+			}
+		}
+	}
+	parent, err := checkpointDirectory(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parent.Close() }()
+	if err := parent.Remove(filepath.Base(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return ErrCheckpointCredential
+	}
+	return nil
+}
 
 func LockCheckpointCredential(path string) (func(), error) {
 	root, err := checkpointDirectory(path)
@@ -96,6 +159,13 @@ func ReplaceCheckpointCredential(path string, owner int, raw []byte, verify func
 	if err := root.Rename(candidate, filepath.Base(path)); err != nil {
 		return ErrCheckpointCredential
 	}
+	dir, err := root.Open(".")
+	if err != nil {
+		return ErrCheckpointCredential
+	}
+	if errors.Join(dir.Sync(), dir.Close()) != nil {
+		return ErrCheckpointCredential
+	}
 	return nil
 }
 
@@ -119,7 +189,7 @@ func checkpointDirectory(path string) (*os.Root, error) {
 	}
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		return nil, ErrCheckpointCredential
+		return nil, errors.Join(ErrCheckpointCredential, err)
 	}
 	info, err := root.Stat(".")
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 ||
