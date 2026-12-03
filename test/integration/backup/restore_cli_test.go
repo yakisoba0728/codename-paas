@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"syscall"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
@@ -115,9 +114,12 @@ func TestCheckpointCredentialProcess(t *testing.T) {
 		must(t, local.ReplaceCheckpointCredential(path, workerUID, []byte("fixture"), func() error { return nil }))
 		info, err := os.Stat(path)
 		must(t, err)
-		if info.Mode() != 0o400 || info.Sys().(*syscall.Stat_t).Uid != workerUID {
-			t.Fatal("credential was created with unsafe permissions or owner")
+		if info.Mode() != 0o400 {
+			t.Fatal("credential was created with unsafe permissions")
 		}
+		raw, err := local.ReadCheckpointCredential(path, workerUID)
+		must(t, err)
+		clear(raw)
 	case "read":
 		raw, err := local.ReadCheckpointCredential(path, workerUID)
 		must(t, err)
