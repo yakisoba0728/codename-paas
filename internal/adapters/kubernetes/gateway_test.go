@@ -18,7 +18,7 @@ func TestGatewayNamespacePolicy(t *testing.T) {
 	for _, tt := range []struct {
 		name, namespace, policy, change, field string
 	}{
-		{name: "same default", namespace: "fixture"},
+		{name: "same TLS namespace", namespace: "fixture", field: "gateway_tls_namespace"},
 		{name: "cross defaults to same", namespace: "operator", field: "gateway_allowed_routes"},
 		{name: "cross explicit same", namespace: "operator", policy: `{"from":"Same"}`, field: "gateway_allowed_routes"},
 		{name: "cross all", namespace: "operator", policy: `{"from":"All"}`},

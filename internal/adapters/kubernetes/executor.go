@@ -30,15 +30,16 @@ const (
 )
 
 var (
-	ErrForeignResource = errors.New("resource is outside Kubernetes connector ownership")
-	ErrStaleResource   = errors.New("stale Kubernetes resource generation or fence")
-	ErrBackend         = errors.New("unavailable Kubernetes route backend")
+	ErrForeignResource = errcode.New(errcode.RES002, errors.New("resource is outside Kubernetes connector ownership"))
+	ErrStaleResource   = errcode.New(errcode.AGENT003, errors.New("stale Kubernetes resource generation or fence"))
+	ErrBackend         = errcode.New(errcode.RUN002, errors.New("unavailable Kubernetes route backend"))
 )
 
 type Config struct {
 	Target                    runtime.TargetRef
 	Installation              runtime.ID
 	Namespace                 string
+	WorkloadServiceAccount    string
 	Profile                   string
 	EnableExperimentalIngress bool
 	Class                     string
@@ -97,6 +98,9 @@ func OpenServiceAccount(ctx context.Context, account ServiceAccount, config Conf
 }
 
 func New(clientConfig *rest.Config, config Config) (*Executor, error) {
+	if config.WorkloadServiceAccount == "" {
+		config.WorkloadServiceAccount = "codename-workload"
+	}
 	if config.GatewayName == "" {
 		config.GatewayName = config.Gateway
 	}
@@ -120,7 +124,8 @@ func New(clientConfig *rest.Config, config Config) (*Executor, error) {
 func (c Config) valid() bool {
 	if c.Target.Kind != work.RuntimeKubernetes || c.Target.TargetID == (work.ID{}) ||
 		c.Target.AgentID == (work.ID{}) || c.Installation == (work.ID{}) ||
-		len(validation.IsDNS1123Label(c.Namespace)) > 0 || c.Controller == "" ||
+		len(validation.IsDNS1123Label(c.Namespace)) > 0 || len(validation.IsDNS1123Subdomain(c.WorkloadServiceAccount)) > 0 ||
+		c.Controller == "" ||
 		len(validation.IsDNS1123Subdomain(c.Class)) > 0 || len(validation.IsDNS1123Subdomain(c.TLSSecret)) > 0 {
 		return false
 	}
@@ -139,27 +144,32 @@ func (c Config) valid() bool {
 
 func (e *Executor) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope) (runtime.Receipt, error) {
 	if envelope.Target() != e.config.Target || envelope.Key().InstallationID != e.config.Installation {
-		return reject(runtime.ResourceRef{}, string(errcode.RUN002), errcode.RUN002)
+		return reject(runtime.ResourceRef{}, errcode.AGENT003)
 	}
 	switch action := envelope.Action().(type) {
 	case runtime.KubernetesRevision:
-		if action.Valid() {
-			return e.applyVerified(ctx, action.Ref, "", func(ctx context.Context) error {
-				return e.applyRevision(ctx, action)
-			})
+		if !action.Valid() {
+			return reject(action.Ref, errcode.RUN002)
 		}
+		return e.applyVerified(ctx, action.Ref, "", func(ctx context.Context) error {
+			return e.applyRevision(ctx, action)
+		})
 	case runtime.KubernetesRoute:
-		if action.Valid() && action.Profile == e.config.Profile {
-			return e.applyVerified(ctx, action.Ref, action.Hostname, func(ctx context.Context) error {
-				return e.applyRoute(ctx, action)
-			})
+		if action.Profile != e.config.Profile {
+			return reject(action.Ref, errcode.New(errcode.RUN001, runtime.ErrUnsupported))
 		}
+		if !action.Valid() {
+			return reject(action.Ref, errcode.RUN002)
+		}
+		return e.applyVerified(ctx, action.Ref, action.Hostname, func(ctx context.Context) error {
+			return e.applyRoute(ctx, action)
+		})
 	}
-	return reject(runtime.ResourceRef{}, string(errcode.RUN001), fmt.Errorf("%w: %w", errcode.RUN001, runtime.ErrUnsupported))
+	return reject(runtime.ResourceRef{}, errcode.New(errcode.RUN001, runtime.ErrUnsupported))
 }
 
-func reject(ref runtime.ResourceRef, code string, err error) (runtime.Receipt, error) {
-	return runtime.Receipt{Outcome: runtime.OutcomeRejected, Resource: ref, Code: code}, err
+func reject(ref runtime.ResourceRef, err error) (runtime.Receipt, error) {
+	return runtime.Receipt{Outcome: runtime.OutcomeRejected, Resource: ref, Code: string(errcode.Of(err))}, err
 }
 
 func (e *Executor) applyVerified(ctx context.Context, ref runtime.ResourceRef, host runtime.ApprovedHostname, apply func(context.Context) error) (runtime.Receipt, error) {
@@ -177,17 +187,12 @@ func (e *Executor) applyVerified(ctx context.Context, ref runtime.ResourceRef, h
 		return apply(ctx)
 	})
 	if err != nil {
-		switch {
-		case !retried && (errors.Is(err, ErrForeignResource) || errors.Is(err, ErrStaleResource)):
-			return reject(ref, "ownership", err)
-		case !retried && errors.Is(err, runtime.ErrObservationOnly):
-			return reject(ref, string(errcode.RUN002), err)
-		case !retried && errors.Is(err, ErrBackend):
-			return reject(ref, "backend_unavailable", err)
+		if !retried && errcode.Of(err) != errcode.PLATFORM001 {
+			return reject(ref, err)
 		}
-		return runtime.Receipt{Outcome: runtime.OutcomeUnknown, Resource: ref, Code: "apply_failed"}, err
+		return runtime.Receipt{Outcome: runtime.OutcomeUnknown, Resource: ref, Code: string(errcode.WORK002)}, errcode.New(errcode.WORK002, err)
 	}
-	return runtime.Receipt{Outcome: runtime.OutcomeObserved, Resource: ref, Code: "applied", ObservedAt: time.Now().UTC()}, nil
+	return runtime.Receipt{Outcome: runtime.OutcomeObserved, Resource: ref, ObservedAt: time.Now().UTC()}, nil
 }
 
 func retryConflict(ctx context.Context, apply func(context.Context) error) (bool, error) {

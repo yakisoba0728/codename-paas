@@ -5,7 +5,9 @@ cd -- "$(dirname -- "$0")/../../.."
 fixtures=deploy/helm/kubernetes
 profile=${1:?gateway or ingress}
 : "${KUBECONFIG:?explicit test kubeconfig required}"
-ns="cn-r3b-$(openssl rand -hex 6)"
+run_id=${CODENAME_INTEGRATION_RUN_ID:-$(openssl rand -hex 6)}
+[[ "$run_id" =~ ^[a-z0-9]{6,16}$ ]]
+ns="cdn-it-$run_id-$profile"
 edge_ns="$ns"
 if [[ "$profile" == gateway ]]; then edge_ns="$ns-edge"; fi
 tmp=$(mktemp -d)
@@ -189,5 +191,5 @@ for ((attempt=0; attempt<100; attempt++)); do
   sleep .05
 done
 [[ -n "$port" ]]
-R3B_PROFILE="$profile" R3B_NAMESPACE="$ns" R3B_GATEWAY_NAMESPACE="$edge_ns" R3B_CONNECTOR="$connector" R3B_PORT="$port" \
+R3B_CNI_VERIFIED=1 R3B_PROFILE="$profile" R3B_NAMESPACE="$ns" R3B_GATEWAY_NAMESPACE="$edge_ns" R3B_CONNECTOR="$connector" R3B_PORT="$port" \
   R3B_CA="$(cat "$tmp/ca.pem")" go test -tags=integration -p 4 -race -count=1 -v ./test/integration/kubernetes

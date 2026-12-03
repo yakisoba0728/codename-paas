@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 
 	apps "k8s.io/api/apps/v1"
@@ -18,6 +19,8 @@ import (
 	"k8s.io/client-go/util/csaupgrade"
 	gateway "sigs.k8s.io/gateway-api/apis/v1"
 
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
@@ -53,23 +56,31 @@ func (e *Executor) metadata(ref runtime.ResourceRef) meta.ObjectMeta {
 	}
 }
 
-func ownership(current, desired meta.Object) error {
+func ownedStamp(current, desired meta.Object) (runtime.ResourceRef, error) {
 	for key, value := range desired.GetLabels() {
 		if current.GetLabels()[key] != value {
-			return ErrForeignResource
+			return runtime.ResourceRef{}, ErrForeignResource
 		}
 	}
-	for _, key := range []string{generationKey, fenceKey} {
-		value, err := strconv.ParseUint(current.GetAnnotations()[key], 10, 64)
-		if err != nil || value == 0 {
-			return ErrForeignResource
-		}
-		requested, err := strconv.ParseUint(desired.GetAnnotations()[key], 10, 64)
-		if err != nil || value > requested {
-			return ErrStaleResource
-		}
+	annotations := current.GetAnnotations()
+	generation, genErr := strconv.ParseUint(annotations[generationKey], 10, 64)
+	fence, fenceErr := strconv.ParseUint(annotations[fenceKey], 10, 64)
+	ref, idErr := work.ParseID(current.GetLabels()[domain+"resource"])
+	if genErr != nil || fenceErr != nil || idErr != nil || generation == 0 || fence == 0 {
+		return runtime.ResourceRef{}, ErrForeignResource
 	}
-	if current.GetDeletionTimestamp() != nil {
+	return runtime.ResourceRef{ID: ref, Generation: work.Generation(generation), Fence: work.ResourceFence(fence)}, nil
+}
+
+func ownership(current, desired meta.Object) error {
+	actual, err := ownedStamp(current, desired)
+	if err != nil {
+		return err
+	}
+	generation, genErr := strconv.ParseUint(desired.GetAnnotations()[generationKey], 10, 64)
+	fence, fenceErr := strconv.ParseUint(desired.GetAnnotations()[fenceKey], 10, 64)
+	if genErr != nil || fenceErr != nil || uint64(actual.Generation) > generation ||
+		uint64(actual.Fence) > fence || current.GetDeletionTimestamp() != nil {
 		return ErrStaleResource
 	}
 	return nil
@@ -145,13 +156,26 @@ func (e *Executor) applyRevision(ctx context.Context, action runtime.KubernetesR
 	if err != nil {
 		return err
 	}
-	if err := applyObject(ctx, deployments, deployment(stamp, action), currentDeployment, hasDeployment); err != nil {
+	desired := e.deployment(stamp, action)
+	if !e.allowedPod(&desired.Spec.Template.Spec) || hasDeployment && !e.allowedPod(&currentDeployment.Spec.Template.Spec) {
+		return errcode.RUN002
+	}
+	if err := applyObject(ctx, deployments, desired, currentDeployment, hasDeployment); err != nil {
 		return err
 	}
 	return applyObject(ctx, services, service(stamp, action.Port), currentService, hasService)
 }
 
-func deployment(stamp meta.ObjectMeta, action runtime.KubernetesRevision) *apps.Deployment {
+func (e *Executor) allowedPod(spec *core.PodSpec) bool {
+	return spec.ServiceAccountName == e.config.WorkloadServiceAccount && spec.AutomountServiceAccountToken != nil &&
+		!*spec.AutomountServiceAccountToken && len(spec.Volumes) == 0 && len(spec.InitContainers) == 0 &&
+		len(spec.EphemeralContainers) == 0 && len(spec.Containers) == 1 &&
+		len(spec.Containers[0].EnvFrom) == 0 && !slices.ContainsFunc(spec.Containers[0].Env, func(env core.EnvVar) bool {
+		return env.ValueFrom != nil
+	})
+}
+
+func (e *Executor) deployment(stamp meta.ObjectMeta, action runtime.KubernetesRevision) *apps.Deployment {
 	stamp.Annotations[revisionKey] = action.RevisionID.String()
 	return &apps.Deployment{
 		TypeMeta: meta.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}, ObjectMeta: stamp,
@@ -159,28 +183,38 @@ func deployment(stamp meta.ObjectMeta, action runtime.KubernetesRevision) *apps.
 			Replicas: new(action.Replicas),
 			Selector: &meta.LabelSelector{MatchLabels: stamp.Labels},
 			Template: core.PodTemplateSpec{
-				ObjectMeta: meta.ObjectMeta{Labels: stamp.Labels},
+				ObjectMeta: meta.ObjectMeta{Labels: stamp.Labels, Annotations: map[string]string{revisionKey: action.RevisionID.String()}},
 				Spec: core.PodSpec{
+					ServiceAccountName:           e.config.WorkloadServiceAccount,
 					AutomountServiceAccountToken: new(false),
 					EnableServiceLinks:           new(false),
 					SecurityContext: &core.PodSecurityContext{
-						RunAsNonRoot: new(true), RunAsUser: new(int64(10000)), RunAsGroup: new(int64(10000)),
+						RunAsNonRoot: new(true), RunAsUser: new(int64(65532)), RunAsGroup: new(int64(65532)),
 						SeccompProfile: &core.SeccompProfile{Type: core.SeccompProfileTypeRuntimeDefault},
 					},
 					Containers: []core.Container{{
 						Name: "app", Image: action.Repository + "@sha256:" + action.Digest.String(),
 						Ports: []core.ContainerPort{{Name: "http", ContainerPort: int32(action.Port)}},
 						SecurityContext: &core.SecurityContext{
-							AllowPrivilegeEscalation: new(false), Capabilities: &core.Capabilities{Drop: []core.Capability{"ALL"}},
+							AllowPrivilegeEscalation: new(false), ReadOnlyRootFilesystem: new(true), Capabilities: &core.Capabilities{Drop: []core.Capability{"ALL"}},
 						},
-						ReadinessProbe: &core.Probe{ProbeHandler: core.ProbeHandler{
-							TCPSocket: &core.TCPSocketAction{Port: intstr.FromString("http")},
-						}},
+						ReadinessProbe: readinessProbe(action.Readiness),
 					}},
 				},
 			},
 		},
 	}
+}
+
+func readinessProbe(readiness runtime.KubernetesReadiness) *core.Probe {
+	const portName = "http"
+	probe := &core.Probe{PeriodSeconds: readiness.IntervalSeconds, TimeoutSeconds: readiness.TimeoutSeconds}
+	if readiness.Path == "" {
+		probe.TCPSocket = &core.TCPSocketAction{Port: intstr.FromString(portName)}
+	} else {
+		probe.HTTPGet = &core.HTTPGetAction{Path: readiness.Path, Port: intstr.FromString(portName)}
+	}
+	return probe
 }
 
 func service(stamp meta.ObjectMeta, port uint16) *core.Service {

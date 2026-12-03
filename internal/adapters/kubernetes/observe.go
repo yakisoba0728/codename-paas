@@ -6,6 +6,7 @@ import (
 	"time"
 
 	apps "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gateway "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -19,7 +20,7 @@ func (e *Executor) Observe(ctx context.Context, target runtime.TargetRef, ref ru
 		return runtime.Observation{}, errcode.RUN002
 	}
 	capabilities, gw, err := e.capabilities(ctx, target)
-	observation := runtime.Observation{Target: target, Resource: ref, Kubernetes: &runtime.KubernetesObservation{Capabilities: capabilities}, ObservedAt: time.Now().UTC()}
+	observation := runtime.Observation{Target: target, Resource: runtime.ResourceRef{ID: ref.ID}, Kubernetes: &runtime.KubernetesObservation{Capabilities: capabilities}, ObservedAt: time.Now().UTC()}
 	if len(capabilities.Diagnostics) > 0 {
 		observation.Conditions = []work.ResourceCondition{work.ResourceIsolationDegraded}
 	}
@@ -27,24 +28,31 @@ func (e *Executor) Observe(ctx context.Context, target runtime.TargetRef, ref ru
 		return observation, err
 	}
 	stamp := e.metadata(ref)
-	deployment, exists, err := readOwned(ctx, e.kube.AppsV1().Deployments(e.config.Namespace), stamp)
-	if err != nil {
-		return observation, err
-	}
-	if !exists {
+	deployment, err := e.kube.AppsV1().Deployments(e.config.Namespace).Get(ctx, stamp.Name, meta.GetOptions{})
+	if apierrors.IsNotFound(err) {
 		observation.Conditions = append(observation.Conditions, work.ResourceMissing)
 		return observation, nil
 	}
-	if !matchesStamp(deployment, stamp) {
-		return observation, nil
+	if err != nil {
+		return observation, errcode.New(errcode.RUN002, err)
+	}
+	observation.Resource, err = ownedStamp(deployment, &stamp)
+	if err != nil || deployment.DeletionTimestamp != nil {
+		return observation, err
 	}
 	observation.RevisionID, err = work.ParseID(deployment.Annotations[revisionKey])
-	if err != nil || !deploymentReady(deployment) {
+	if err != nil {
+		return observation, errcode.New(errcode.RUN002, err)
+	}
+	if containers := deployment.Spec.Template.Spec.Containers; len(containers) == 1 && containers[0].ReadinessProbe != nil {
+		observation.Kubernetes.WeakHealthCheck = containers[0].ReadinessProbe.TCPSocket != nil
+	}
+	if !deploymentReady(deployment) {
 		return observation, err
 	}
 	observation.Conditions = append(observation.Conditions, work.ResourceReady)
 	if len(capabilities.Diagnostics) == 0 {
-		err = e.observeRoute(ctx, stamp, gw, &observation)
+		err = e.observeRoute(ctx, e.metadata(observation.Resource), gw, &observation)
 	}
 	return observation, err
 }
@@ -73,9 +81,9 @@ func (e *Executor) observeRoute(ctx context.Context, stamp meta.ObjectMeta, gw *
 	if e.config.Probe == nil {
 		return nil
 	}
-	probe, err := e.config.Probe.ProbePublic(ctx, host, runtime.ExpectedService{Resource: observation.Resource, Path: "/"})
+	probe, err := e.config.Probe.ProbePublic(ctx, host, runtime.ExpectedService{Resource: observation.Resource, RevisionID: observation.RevisionID, Path: "/"})
 	observation.ObservedAt = time.Now().UTC()
-	if err == nil && probe.Reachable && probe.TLSValid && probe.StatusCode >= 200 && probe.StatusCode < 300 {
+	if err == nil && probe.Reachable && probe.TLSValid && probe.StatusCode >= 200 && probe.StatusCode < 500 {
 		observation.Ready = true
 		observation.Conditions = append(observation.Conditions, work.ResourceServing)
 	}

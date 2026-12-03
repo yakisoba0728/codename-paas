@@ -1,0 +1,52 @@
+{{- $name := printf "%s-%s-workload" .Release.Namespace .Release.Name -}}
+{{- $account := required "workloadServiceAccount is required" .Values.workloadServiceAccount -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $account | quote }}
+automountServiceAccountToken: false
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments"]
+  matchConditions:
+    - name: connector
+      expression: 'request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}"'
+  variables:
+    - name: pod
+      expression: object.spec.template.spec
+  validations:
+    - expression: 'has(variables.pod.serviceAccountName) && variables.pod.serviceAccountName == "{{ $account }}"'
+      message: 지정된 워크로드 ServiceAccount가 필요합니다.
+    - expression: 'has(variables.pod.automountServiceAccountToken) && !variables.pod.automountServiceAccountToken'
+      message: 워크로드는 ServiceAccount 토큰을 자동 마운트할 수 없습니다.
+    - expression: '!has(variables.pod.volumes) || size(variables.pod.volumes) == 0'
+      message: 알파 Kubernetes 워크로드는 볼륨을 사용할 수 없습니다.
+    - expression: '(!has(variables.pod.initContainers) || size(variables.pod.initContainers) == 0) && size(variables.pod.containers) == 1'
+      message: 서명 계획의 단일 앱 컨테이너가 필요합니다.
+    - expression: >-
+        variables.pod.containers.all(c,
+          (!has(c.envFrom) || size(c.envFrom) == 0) &&
+          (!has(c.env) || c.env.all(e, !has(e.valueFrom))))
+      message: 워크로드는 외부 환경 변수 참조를 사용할 수 없습니다.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+spec:
+  policyName: {{ $name }}
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}

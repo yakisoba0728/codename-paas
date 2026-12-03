@@ -2,6 +2,8 @@
 set -Eeuo pipefail
 umask 077
 cd -- "$(dirname -- "$0")"
+export CODENAME_INTEGRATION_RUN_ID=${CODENAME_INTEGRATION_RUN_ID:-$(openssl rand -hex 6)}
+[[ "$CODENAME_INTEGRATION_RUN_ID" =~ ^[a-z0-9]{6,16}$ ]]
 case "${1:-}" in
   host)
     export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
@@ -12,7 +14,7 @@ case "${1:-}" in
   *) printf '사용법: %s host|isolated\n' "$0" >&2; exit 2 ;;
 esac
 [[ -z "${DOCKER_HOST:-}" && "$(docker context show)" == default ]]
-name="cn-r3b-$(openssl rand -hex 6)"
+name="cdn-it-$CODENAME_INTEGRATION_RUN_ID-k3s"
 label="codename.example/test-run=$name"
 tmp=$(mktemp -d)
 net=

@@ -28,7 +28,7 @@ const (
 	routePath        = gatewayAPI + "/v1/namespaces/fixture/httproutes"
 	classPath        = gatewayAPI + "/v1/gatewayclasses/fixture"
 	ingressClassPath = "/apis/networking.k8s.io/v1/ingressclasses/fixture"
-	gwPath           = gatewayAPI + "/v1/namespaces/fixture/gateways/fixture"
+	gwPath           = gatewayAPI + "/v1/namespaces/operator/gateways/fixture"
 )
 
 func TestConnectorRollout(t *testing.T) {
@@ -52,16 +52,27 @@ func TestConnectorRollout(t *testing.T) {
 			if profile == runtime.ProfileGateway {
 				exerciseRouteStatus(t, executor, server, routePath+name, ref)
 			}
-			requireReadiness(t, executor, ref, true)
-			executor.config.Probe = probeResult{code: http.StatusOK}
-			requireReadiness(t, executor, ref, false)
+			exercisePublicHealth(t, executor, ref)
 		})
 	}
 }
 
+func exercisePublicHealth(t *testing.T, executor *Executor, ref runtime.ResourceRef) {
+	t.Helper()
+	for _, code := range []int{http.StatusOK, http.StatusFound, http.StatusUnauthorized, http.StatusNotFound, http.StatusInternalServerError} {
+		executor.config.Probe = probeResult{tls: true, code: code}
+		observation, err := executor.Observe(t.Context(), executor.config.Target, ref)
+		if err != nil || observation.Ready != (code < 500) || !observation.Kubernetes.WeakHealthCheck {
+			t.Fatalf("weak health for status %d: %+v %v", code, observation, err)
+		}
+	}
+	executor.config.Probe = probeResult{code: http.StatusOK}
+	requireReadiness(t, executor, ref, false)
+}
+
 func exerciseRouteStatus(t *testing.T, executor *Executor, server *apiFixture, path string, ref runtime.ResourceRef) {
 	t.Helper()
-	const status = `{"parents":[{"parentRef":{"name":"fixture","namespace":"fixture","sectionName":"https"},
+	const status = `{"parents":[{"parentRef":{"name":"fixture","namespace":"operator","sectionName":"https"},
 		"controllerName":"example.test/controller","conditions":[
 		{"type":"Accepted","status":"True","observedGeneration":1},
 		{"type":"ResolvedRefs","status":"True","observedGeneration":1}]}]}`
@@ -93,7 +104,7 @@ func TestGuardedApply(t *testing.T) {
 		{"unprogrammed Gateway", func(_ *Executor, s *apiFixture, _ *runtime.KubernetesRevision) {
 			s.put(gwPath, strings.Replace(gatewayJSON, `"Programmed","status":"True"`, `"Programmed","status":"False"`, 1))
 		}, runtime.ErrObservationOnly},
-		{"invalid revision", func(_ *Executor, _ *apiFixture, r *runtime.KubernetesRevision) { r.Digest = work.Digest{} }, runtime.ErrUnsupported},
+		{"invalid revision", func(_ *Executor, _ *apiFixture, r *runtime.KubernetesRevision) { r.Digest = work.Digest{} }, errcode.RUN002},
 		{"foreign service", func(e *Executor, s *apiFixture, r *runtime.KubernetesRevision) {
 			s.put(svcPath+"/"+e.metadata(r.Ref).Name, `{"kind":"Service","apiVersion":"v1","metadata":{"resourceVersion":"25"}}`)
 		}, ErrForeignResource},
@@ -141,7 +152,7 @@ func TestWrongTarget(t *testing.T) {
 	if _, err := executor.Capabilities(t.Context(), runtime.TargetRef{}); !errors.Is(err, errcode.RUN002) {
 		t.Fatalf("capabilities: %v", err)
 	}
-	if _, err := executor.Apply(t.Context(), runtime.VerifiedEnvelope{}); !errors.Is(err, errcode.RUN002) {
+	if _, err := executor.Apply(t.Context(), runtime.VerifiedEnvelope{}); !errors.Is(err, errcode.AGENT003) {
 		t.Fatalf("apply: %v", err)
 	}
 }
@@ -149,7 +160,7 @@ func TestWrongTarget(t *testing.T) {
 func checkApply(t *testing.T, executor *Executor, action work.TypedAction) {
 	t.Helper()
 	receipt, err := executor.Apply(t.Context(), bound(t, executor, action))
-	if err != nil || receipt.Outcome != runtime.OutcomeObserved || receipt.Code != "applied" {
+	if err != nil || receipt.Outcome != runtime.OutcomeObserved || receipt.Code != "" {
 		t.Fatalf("apply %v: %+v %v", action.Kind(), receipt, err)
 	}
 }
@@ -190,7 +201,7 @@ func (probeResult) ProbePrivate(context.Context, runtime.ApprovedEndpoint) (runt
 
 func (p probeResult) ProbePublic(_ context.Context, host runtime.ApprovedHostname, service runtime.ExpectedService) (runtime.PublicProbe, error) {
 	return runtime.PublicProbe{
-		Connectivity: runtime.Connectivity{Reachable: host == "app.test" && service.Path == "/" && service.Resource == fixtureRef()},
+		Connectivity: runtime.Connectivity{Reachable: host == "app.test" && service.Path == "/" && service.Resource == fixtureRef() && service.RevisionID == (work.ID{9})},
 		TLSValid:     p.tls, StatusCode: p.code,
 	}, nil
 }
@@ -239,6 +250,7 @@ func fixtureConfig(profile string) Config {
 		Installation: work.ID{3}, Namespace: "fixture", Profile: profile,
 		EnableExperimentalIngress: profile == runtime.ProfileIngress,
 		Class:                     "fixture", Controller: "example.test/controller", Gateway: "fixture", Listener: "https", TLSSecret: "fixture-tls",
+		GatewayNamespace: "operator",
 		Evidence: func(context.Context, runtime.TargetRef) Evidence {
 			return Evidence{
 				ExpiresAt: time.Now().Add(time.Hour), NetworkPolicyEnforced: true, SecretsEncrypted: true,

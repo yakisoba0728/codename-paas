@@ -145,6 +145,9 @@ func (e *Executor) checkGateway(ctx context.Context, c *runtime.CapabilitySet, n
 		unverified(c, "gateway_listener")
 		return nil
 	}
+	if e.config.Namespace == e.config.GatewayNamespace {
+		unverified(c, "gateway_tls_namespace")
+	}
 	if listener.Hostname != nil {
 		c.GatewayHostname = string(*listener.Hostname)
 	}

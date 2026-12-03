@@ -27,25 +27,6 @@ type ResolvedPlacement struct {
 	Kubernetes    *KubernetesPlacement
 }
 
-func ValidResource(ref ResourceRef) bool {
-	return ref.ID != (ID{}) && ref.Generation > 0 && ref.Fence > 0
-}
-
-func (p ResolvedPlacement) ValidRuntimePlacement() bool {
-	if !ValidResource(p.Resource) || p.Target.TargetID == (ID{}) || p.Target.AgentID == (ID{}) {
-		return false
-	}
-	switch p.Target.Kind {
-	case work.RuntimeDocker:
-		return p.Docker != nil && p.Kubernetes == nil
-	case work.RuntimeKubernetes:
-		return p.Kubernetes != nil && p.Docker == nil
-	case work.RuntimeSwarm:
-		return false
-	}
-	return false
-}
-
 type CapabilitySet struct {
 	Runtime         work.RuntimeKind
 	Version         string
@@ -72,9 +53,7 @@ type RuntimePlan struct {
 	Actions  []work.TypedAction
 }
 
-// Resource identifies observed runtime state. Ready requires evidence for RevisionID.
 type Observation struct {
-	Applied      AppliedResource
 	Docker       []DockerReplica
 	Resource     ResourceRef
 	Target       TargetRef
@@ -86,20 +65,11 @@ type Observation struct {
 	Kubernetes   *KubernetesObservation
 }
 
-// AppliedResource identifies the latest successful resource step and the current slot revision.
-type AppliedResource struct {
-	Generation  work.Generation
-	RevisionID  ID
-	OperationID ID
-	Step        work.StepNumber
-	WorkDigest  Digest
-}
-
-type RouteProfile = string
+type RouteProfile uint8
 
 const (
-	RouteProfileGateway = ProfileGateway
-	RouteProfileIngress = ProfileIngress
+	RouteProfileGateway RouteProfile = iota + 1
+	RouteProfileIngress
 )
 
 type RouteAddressEvidence struct {
@@ -172,48 +142,19 @@ type RouteReceipt struct {
 type RouteObservation struct {
 	Resource ResourceRef
 	ReadyAt  time.Time
-	Backends []BackendObservation
-}
-
-type BackendObservation struct {
-	Endpoint ApprovedEndpoint
-	Ready    bool
-	Weak     bool
 }
 
 type ApprovedEndpoint struct {
-	Host   string
-	Port   uint16
-	Health BackendHealth
+	Host string
+	Port uint16
 }
-
-type ProbeKind uint8
-
-const (
-	ProbeHTTP ProbeKind = iota + 1
-	ProbeTCP
-)
-
-// BackendHealth is bound to the approved endpoint. Its zero value selects weak HTTP readiness.
-type BackendHealth struct {
-	Kind       ProbeKind
-	Path       string
-	Port       uint16
-	SuccessMin uint16
-	SuccessMax uint16
-	Timeout    time.Duration
-	Interval   time.Duration
-	Weak       bool
-}
-
-func (h BackendHealth) IsWeak() bool { return h.Weak || h == (BackendHealth{}) }
 
 type ApprovedHostname string
 
 type ExpectedService struct {
-	Resource ResourceRef
-	Revision ID
-	Path     string
+	Resource   ResourceRef
+	RevisionID ID
+	Path       string
 }
 
 type Connectivity struct {
@@ -223,7 +164,6 @@ type Connectivity struct {
 
 type PublicProbe struct {
 	Connectivity
-	Revision   ID
 	TLSValid   bool
 	StatusCode int
 }

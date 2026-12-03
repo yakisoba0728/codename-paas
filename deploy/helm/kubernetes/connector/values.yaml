@@ -2,3 +2,4 @@ profile: gateway
 className: ""
 gatewayName: ""
 gatewayNamespace: ""
+workloadServiceAccount: codename-workload
