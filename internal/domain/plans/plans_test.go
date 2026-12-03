@@ -343,7 +343,7 @@ func TestIR1B01ApplyValidationApprovalAndReplay(t *testing.T) {
 	f.approveAndApply(t, plan, apply)
 }
 
-func (f fixture) approveAndApply(t *testing.T, plan model.ChangePlan, apply plans.ApplyRequest) {
+func (f fixture) approve(t *testing.T, plan model.ChangePlan) work.ID {
 	t.Helper()
 	approver := scopeFor(t, 3, model.SubjectHuman)
 	approval := f.repo.state.approvals[plan.ID]
@@ -354,7 +354,12 @@ func (f fixture) approveAndApply(t *testing.T, plan model.ChangePlan, apply plan
 	requireError(t, f.service.DecideApproval(t.Context(), request), errcode.AUTH003)
 	request.Session.Subject = approver.Subject().ID()
 	requireError(t, f.service.DecideApproval(t.Context(), request), nil)
-	apply.ApprovalID = approval.ID
+	return approval.ID
+}
+
+func (f fixture) approveAndApply(t *testing.T, plan model.ChangePlan, apply plans.ApplyRequest) {
+	t.Helper()
+	apply.ApprovalID = f.approve(t, plan)
 	f.repo.state.failAudit = true
 	_, err := f.service.Apply(t.Context(), apply)
 	requireError(t, err, errAudit)
@@ -373,6 +378,55 @@ func (f fixture) approveAndApply(t *testing.T, plan model.ChangePlan, apply plan
 	f.repo.state.killed = true
 	_, err = f.service.Apply(t.Context(), apply)
 	requireError(t, err, errcode.AI001)
+}
+
+// D-046: MCP applies without approvalRef, so the server binds the plan's own human approval exactly once.
+func TestApplyWithoutRefBindsPlanApproval(t *testing.T) {
+	f := newFixture(t)
+	owner := scopeFor(t, 1, model.SubjectAutomation)
+	plan := f.create(t, createRequest(owner, 1, "plan-key-123456789"))
+	apply := plans.ApplyRequest{
+		Scope: owner, RequestID: requestID, PlanID: plan.ID,
+		IdempotencyKey: "apply-key-12345678", IfMatch: plans.ETag(plan.Digest),
+	}
+	_, err := f.service.Apply(t.Context(), apply)
+	requireError(t, err, errcode.APPROVAL001)
+	pending := f.repo.state.approvals[plan.ID]
+	self := plans.ApprovalRequest{Scope: owner, RequestID: requestID, Session: ports.HumanSession{Subject: owner.Subject().ID()},
+		Items: []plans.ApprovalItem{{ID: pending.ID, PlanID: plan.ID, Digest: plan.Digest}}}
+	if err := f.service.DecideApproval(t.Context(), self); err == nil || f.repo.state.approvals[plan.ID] != pending {
+		t.Fatalf("the plan's own automation subject approved it: %v", err)
+	}
+	f.approve(t, plan)
+	approved := f.repo.state.approvals[plan.ID]
+	for name, change := range map[string]func(*plans.Approval){
+		"undecided":    func(a *plans.Approval) { a.Decider, a.Receipt = model.SubjectID{}, ports.StepUpReceipt{} },
+		"denied":       func(a *plans.Approval) { a.Denied = true },
+		"consumed":     func(a *plans.Approval) { a.Consumed = true },
+		"expired":      func(a *plans.Approval) { a.ExpiresAt = f.clock.Now() },
+		"other digest": func(a *plans.Approval) { a.Digest = work.Digest{7} },
+		"other plan":   func(a *plans.Approval) { a.PlanID = model.PlanID{7} },
+	} {
+		changed := approved
+		change(&changed)
+		f.repo.state.approvals[plan.ID] = changed
+		if _, err := f.service.Apply(t.Context(), apply); !errors.Is(err, errcode.APPROVAL001) {
+			t.Errorf("%s approval: error = %v", name, err)
+		}
+	}
+	f.repo.state.approvals[plan.ID] = approved
+	apply.ApprovalID = work.ID{7}
+	_, err = f.service.Apply(t.Context(), apply)
+	requireError(t, err, errcode.APPROVAL001)
+	apply.ApprovalID = work.ID{}
+	_, err = f.service.Apply(t.Context(), apply)
+	requireError(t, err, nil)
+	if !f.repo.state.approvals[plan.ID].Consumed || len(f.repo.state.operations) != 1 {
+		t.Fatal("binding did not consume the approval for exactly one operation")
+	}
+	apply.IdempotencyKey = "other-key-12345678"
+	_, err = f.service.Apply(t.Context(), apply)
+	requireError(t, err, errcode.PLAN005)
 }
 
 func TestIR1B01ApplyStaleExpiryAndWrongSubject(t *testing.T) {

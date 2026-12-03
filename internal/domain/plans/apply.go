@@ -302,10 +302,14 @@ func (s *Service) consumeEvidence(ctx context.Context, tx ports.TenantTx, rows R
 	}
 }
 
+// MCP omits approvalRef (D-046), so the plan's own approval is bound; a supplied ref must still name it.
 func consumeApproval(ctx context.Context, rows Rows, plan model.ChangePlan, id work.ID, now time.Time) error {
 	approval, err := rows.ApprovalForPlan(ctx, plan.ID)
 	if err != nil {
 		return err
+	}
+	if id == (work.ID{}) {
+		id = approval.ID
 	}
 	if approval.ID != id || id == (work.ID{}) || approval.PlanID != plan.ID || approval.Digest != plan.Digest ||
 		approval.Receipt.ChallengeID == (model.ChallengeID{}) || approval.Decider == (model.SubjectID{}) || approval.Denied ||

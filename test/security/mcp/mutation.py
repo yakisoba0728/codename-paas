@@ -1,4 +1,4 @@
-"""Remove each CLI/MCP safeguard in a scratch copy and require the guarding tests to fail."""
+"""Remove each CLI/MCP safeguard, and the approval binding MCP apply relies on, and require the guarding tests to fail."""
 
 import pathlib
 import shutil
@@ -34,6 +34,17 @@ MUTANTS = [
      'api.PlanAppDelete(ctx, input.ids[0], input.ids[1], input.ids[2], input.ids[3], &params, '
      "client.PlanAppDeleteJSONRequestBody{})",
      [("./test/contract/cli", "TestRequestBodyIsForwardedVerbatim")]),
+    *[(f"SEC-REQ-030 MCP 적용 승인 결속: {name}", "internal/domain/plans/apply.go", old, new,
+       [("./internal/domain/plans", "TestApplyWithoutRefBindsPlanApproval")]) for name, old, new in [
+        ("approvalRef 없으면 계획의 승인 사용", "\tif id == (work.ID{}) {\n\t\tid = approval.ID\n\t}\n", ""),
+        ("다른 approvalRef 거부", "approval.ID != id || ", ""),
+        ("다른 계획의 승인 거부", "approval.PlanID != plan.ID || ", ""),
+        ("digest 일치", "approval.Digest != plan.Digest ||", ""),
+        ("사람 MFA 결정", "approval.Receipt.ChallengeID == (model.ChallengeID{}) || approval.Decider == (model.SubjectID{}) || ", ""),
+        ("거절된 승인 거부", "approval.Denied ||", ""),
+        ("1회 소비", "approval.Consumed || ", ""),
+        ("만료", "!approval.ExpiresAt.After(now) || ", ""),
+    ]],
 ]
 
 
