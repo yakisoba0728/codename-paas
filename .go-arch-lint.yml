@@ -515,7 +515,6 @@ deps:
     mayDependOn:
     - clusterverify
     - workload-uplink
-    - release-transport
     - release-update
     - egress
     - exec
