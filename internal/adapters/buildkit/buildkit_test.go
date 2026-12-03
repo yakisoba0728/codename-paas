@@ -38,6 +38,9 @@ type argvFixture struct {
 	createArgs     []string
 	anchorFilter   string
 	hostFilter     string
+	// openedLayer names the network layer, "anchor" or "host", whose rules read back with the protected destination
+	// accepted, every rule in its place.
+	openedLayer string
 }
 
 func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...string) (execargv.Result, error) {
@@ -76,6 +79,9 @@ func (fixture *argvFixture) Run(ctx context.Context, stdin []byte, args ...strin
 		fixture.checkCreate(args)
 	case "filter install":
 		fixture.anchorFilter = restorePolicies(string(stdin))
+		if fixture.openedLayer == "anchor" {
+			fixture.anchorFilter = openProtectedRule(fixture.t, fixture.anchorFilter)
+		}
 	case "filter read":
 		return execargv.Result{Stdout: []byte(fixture.anchorFilter)}, nil
 	case "run":
@@ -113,8 +119,21 @@ func (fixture *argvFixture) checkPrune(args []string) {
 func (fixture *argvFixture) runFilterHelper(stdin []byte, args []string) execargv.Result {
 	if slices.Contains(args, "--noflush") {
 		fixture.hostFilter = string(stdin)
+		if fixture.openedLayer == "host" {
+			fixture.hostFilter = openProtectedRule(fixture.t, fixture.hostFilter)
+		}
 	}
 	return fixtureHostFilter(stdin, args, fixture.hostFilter)
+}
+
+// openProtectedRule accepts the protected destination of testBuild that rules reject, leaving every rule in its place.
+func openProtectedRule(t *testing.T, rules string) string {
+	t.Helper()
+	const rejected = "-d 203.0.113.1/32 -j REJECT"
+	if strings.Count(rules, rejected) != 1 {
+		t.Fatalf("no single rule rejects the protected destination: %q", rules)
+	}
+	return strings.Replace(rules, rejected, "-d 203.0.113.1/32 -j ACCEPT", 1)
 }
 
 func fixtureHostFilter(stdin []byte, args []string, installed string) execargv.Result {
