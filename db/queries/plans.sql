@@ -1,0 +1,119 @@
+-- name: LockPlanKey :exec
+SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(lock_key)::text, 0));
+
+-- name: LockChangePlan :one
+SELECT p.id, p.project_id, p.environment_id, p.actor_id, p.actor_kind, p.action, p.subject_id,
+       p.plan_digest::bytea, p.base_generation::bigint, p.base_policy_generation::bigint, p.trust_generation::bigint,
+       p.risk_level, p.irreversible, p.phase, p.expires_at, p.change_count, p.typed_input, p.diff_digest::bytea,
+       p.resource_fence::bigint
+FROM change_plans p WHERE p.org_id = $1 AND p.id = $2 FOR UPDATE;
+
+-- name: InsertChangePlan :exec
+INSERT INTO change_plans (org_id,id,project_id,environment_id,actor_id,actor_kind,action,subject_kind,subject_id,
+   input_digest,diff_digest,plan_digest,typed_input,sanitized_diff,base_generation,base_policy_generation,
+   trust_generation,risk_level,impact,irreversible,change_count,phase,expires_at,resource_fence)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'[]',$14,$15,$16,$17,'instant',$18,$19,$20,$21,$22);
+
+-- name: BindObjectIndex :exec
+SELECT set_config('app.lookup_id', sqlc.arg(id)::uuid::text, true);
+
+-- name: IndexPlan :exec
+INSERT INTO plan_index (id,org_id) VALUES ($1,$2);
+
+-- name: SetPlanPhase :execrows
+UPDATE change_plans SET phase = $3 WHERE org_id = $1 AND id = $2;
+
+-- name: ConsumeChangePlan :execrows
+UPDATE change_plans p SET phase = 'Applied'
+WHERE p.org_id = $1 AND p.id = $2 AND p.plan_digest = $3 AND p.actor_id = $4 AND p.phase IN ('Ready','AwaitingApproval')
+AND EXISTS (SELECT FROM operations o WHERE (o.org_id,o.plan_id,o.plan_digest) = (p.org_id,p.id,p.plan_digest) AND o.id = $5);
+
+-- name: ReadPlanIdempotency :one
+SELECT k.input_fingerprint::bytea, coalesce(k.plan_id,o.plan_id) AS plan_id, k.operation_id, k.expires_at
+FROM idempotency_keys k LEFT JOIN operations o ON (o.org_id,o.id) = (k.org_id,k.operation_id)
+WHERE k.org_id = $1 AND k.actor_id = $2 AND k.scope_digest = $3 AND k.action = $4 AND k.key_mac = $5;
+
+-- name: PutPlanIdempotency :exec
+INSERT INTO idempotency_keys (org_id,actor_id,scope_digest,action,key_mac,input_fingerprint,plan_id,operation_id,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+ON CONFLICT (org_id,actor_id,scope_digest,action,key_mac) DO UPDATE
+SET input_fingerprint = excluded.input_fingerprint, plan_id = excluded.plan_id,
+    operation_id = excluded.operation_id, expires_at = excluded.expires_at, created_at = excluded.created_at;
+
+-- name: ReadApprovalSlots :many
+SELECT slot,plan_id FROM pending_ai_approval_slots WHERE org_id = $1 AND token_id = $2 ORDER BY slot;
+
+-- name: InsertApprovalSlot :exec
+INSERT INTO pending_ai_approval_slots (org_id,token_id,plan_id,slot) VALUES ($1,$2,$3,$4);
+
+-- name: DeleteApprovalSlot :exec
+DELETE FROM pending_ai_approval_slots WHERE org_id = $1 AND plan_id = $2;
+
+-- name: FindPlanApproval :one
+SELECT id, plan_id, plan_digest::bytea, phase, decided_by, mfa_at, mfa_challenge_id, expires_at
+FROM approvals WHERE org_id = $1 AND plan_id = $2 FOR UPDATE;
+
+-- name: InsertPlanApproval :exec
+INSERT INTO approvals (org_id,id,plan_id,plan_digest,expires_at) VALUES ($1,$2,$3,$4,$5);
+
+-- name: DecidePlanApproval :execrows
+UPDATE approvals SET phase = $3, decided_at = $4, decided_by = $5, mfa_at = $4, mfa_challenge_id = $6
+WHERE org_id = $1 AND plan_id = $2 AND phase = 'Pending' AND expires_at > $4;
+
+-- name: ConsumePlanApproval :execrows
+UPDATE approvals SET phase = 'Consumed'
+WHERE org_id = $1 AND plan_id = $2 AND id = $3 AND phase = 'Approved';
+
+-- name: IncrementApplyBucket :one
+INSERT INTO rate_buckets (org_id,principal_id,purpose,bucket_start,request_count)
+VALUES ($1,$2,'ai-apply',$3,1)
+ON CONFLICT (org_id,principal_id,purpose,bucket_start) DO UPDATE
+SET request_count = rate_buckets.request_count + 1
+RETURNING request_count;
+
+-- name: RecordOperationAcceptance :execrows
+UPDATE organizations o SET operation_acceptance_sequence = operation_acceptance_sequence + 1
+WHERE o.id = $1 AND EXISTS (SELECT FROM operations op WHERE op.org_id = o.id AND op.id = $2);
+
+-- name: ReadAcceptedOperation :one
+SELECT o.id,o.plan_id,o.project_id,o.environment_id,o.action,o.phase,coalesce(o.reason,'')::text AS reason
+FROM operations o WHERE o.org_id = $1 AND o.id = $2;
+
+-- name: InsertAcceptedOperation :execrows
+INSERT INTO operations (org_id,id,project_id,environment_id,plan_id,plan_digest,actor_id,subject_kind,subject_id,action,
+                        scope_kind,authority,authority_ref,trust_generation,policy_generation,phase)
+SELECT p.org_id, sqlc.arg(id), p.project_id, p.environment_id, p.id, p.plan_digest, p.actor_id, p.subject_kind, p.subject_id,
+       p.action, sqlc.arg(scope_kind), 'managed', sqlc.arg(authority_ref), p.trust_generation, p.base_policy_generation, 'Queued'
+FROM change_plans p WHERE p.org_id = sqlc.arg(org_id) AND p.id = sqlc.arg(plan_id) AND p.plan_digest = sqlc.arg(plan_digest);
+
+-- name: InsertAcceptedAuthority :execrows
+INSERT INTO operation_authorizations (org_id,operation_id,policy_generation,subject_id,authorized_by,plan_digest,
+    authority,principal_user_id,principal_session_id,principal_token_id)
+SELECT o.org_id,o.id,o.policy_generation,o.subject_id,sqlc.arg(authorized_by),o.plan_digest,'managed',
+       sqlc.arg(principal_user_id),sqlc.narg(principal_session_id),sqlc.narg(principal_token_id)
+FROM operations o WHERE o.org_id = sqlc.arg(org_id) AND o.id = sqlc.arg(operation_id);
+
+-- name: IndexOperation :exec
+INSERT INTO operation_index (id,org_id) VALUES ($1,$2);
+
+-- name: LockPlanToken :one
+SELECT t.issued_by,t.project_id,t.environment_id,t.application_id,t.kind,t.scope_names,t.toolsets,coalesce(t.max_risk::text,'')::text AS max_risk,
+       t.credential_generation::bigint,t.trust_generation::bigint,t.expires_at,t.revoked_at
+FROM api_tokens t WHERE t.org_id = $1 AND t.id = $2 FOR SHARE;
+
+-- name: ResolveEnvironmentProject :one
+SELECT project_id FROM environments WHERE org_id = $1 AND id = $2;
+
+-- name: ResolvePlanByDigest :one
+SELECT id FROM change_plans WHERE org_id = $1 AND project_id = $2 AND environment_id = $3 AND plan_digest = $4;
+
+-- name: CountActiveOperations :one
+SELECT count(*) FROM operations WHERE org_id = $1 AND actor_id = $2 AND finished_at IS NULL;
+
+-- name: ResolveApprovalForStepUp :one
+SELECT a.plan_id, a.plan_digest::bytea
+FROM approvals a JOIN change_plans p ON (p.org_id,p.id) = (a.org_id,a.plan_id)
+WHERE a.org_id = $1 AND a.id = $2 AND p.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::uuid
+  AND p.environment_id IS NOT DISTINCT FROM sqlc.narg(environment_id)::uuid
+  AND p.risk_level = 'change' AND p.phase = 'AwaitingApproval' AND a.phase = 'Pending'
+  AND NOT p.irreversible AND a.expires_at > now() AND p.expires_at > now();

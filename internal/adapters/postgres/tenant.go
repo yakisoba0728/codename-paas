@@ -6,6 +6,7 @@ import (
 	"time"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -32,9 +33,10 @@ func (s session) PrincipalID() ports.SubjectID { return s.scope.Subject().ID() }
 func (s session) TraceID() ports.RequestID { return s.trace }
 
 type tenantTx struct {
-	session session
-	queries *sqlgen.Queries
-	store   *Store
+	session     session
+	queries     *sqlgen.Queries
+	store       *Store
+	pendingPlan model.ChangePlan
 }
 
 var _ ports.TenantTx = (*tenantTx)(nil)
@@ -61,7 +63,23 @@ func (store *Store) InTenantTx(ctx context.Context, scope ports.TenantScope, mod
 		if err := queries.SetTenantScope(ctx, binding); err != nil {
 			return databaseError("could not bind tenant scope", err)
 		}
-		return fn(ctx, &tenantTx{session: session{scope: scope, trace: ports.RequestIDFromContext(ctx)}, queries: queries, store: store})
+		if err := queries.BindIdentityInstallation(ctx, postgresID(scope.Ref().InstallationID)); err != nil {
+			return databaseError("could not bind installation scope", err)
+		}
+		if store.role == API && mode == ports.ReadWrite {
+			// Serialize organization mutations before taking identity or resource row locks.
+			if err := queries.LockPlanKey(ctx, "api-tenant/"+scope.Ref().OrganizationID.String()); err != nil {
+				return databaseError("could not lock tenant mutations", err)
+			}
+		}
+		bound := &tenantTx{session: session{scope: scope, trace: ports.RequestIDFromContext(ctx)}, queries: queries, store: store}
+		if err := fn(ctx, bound); err != nil {
+			return err
+		}
+		if bound.pendingPlan != (model.ChangePlan{}) {
+			return errors.New("plan metadata must be written in the same transaction")
+		}
+		return nil
 	})
 }
 

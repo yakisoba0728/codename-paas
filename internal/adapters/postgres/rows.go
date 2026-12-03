@@ -11,8 +11,8 @@ import (
 
 var ErrRowsUnavailable = errors.New("postgres row port is not wired")
 
-func (*tenantTx) Plans() ports.PlanRows               { return unavailableRows{} }
-func (*tenantTx) Operations() ports.OperationRows     { return unavailableRows{} }
+func (tx *tenantTx) Plans() ports.PlanRows            { return tx }
+func (tx *tenantTx) Operations() ports.OperationRows  { return tx }
 func (*tenantTx) Trust() ports.TrustRows              { return unavailableRows{} }
 func (*tenantTx) Inventory() ports.InventoryRows      { return unavailableRows{} }
 func (*tenantTx) Workloads() ports.WorkloadRows       { return unavailableRows{} }
@@ -24,22 +24,6 @@ func (tx *tenantTx) StepLeases() ports.StepLeases     { return tx }
 
 type unavailableRows struct{}
 
-func (unavailableRows) GetForApply(context.Context, ports.PlanID) (ports.ChangePlan, error) {
-	return ports.ChangePlan{}, ErrRowsUnavailable
-}
-func (unavailableRows) Insert(context.Context, ports.ChangePlan) error { return ErrRowsUnavailable }
-func (unavailableRows) Consume(context.Context, ports.ConsumeEvidence) error {
-	return ErrRowsUnavailable
-}
-func (unavailableRows) Get(context.Context, ports.OperationID) (ports.Operation, error) {
-	return ports.Operation{}, ErrRowsUnavailable
-}
-func (unavailableRows) InsertAuthorized(context.Context, ports.AuthorizedOperation) error {
-	return ErrRowsUnavailable
-}
-func (unavailableRows) SetPhase(context.Context, ports.OperationID, ports.LeaseFence, ports.PhaseChange) error {
-	return ErrRowsUnavailable
-}
 func (unavailableRows) TrustGeneration(context.Context) (work.Generation, error) {
 	return 0, ErrRowsUnavailable
 }
