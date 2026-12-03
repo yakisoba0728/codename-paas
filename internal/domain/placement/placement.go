@@ -19,6 +19,8 @@ type Candidate struct {
 	// Eligible includes liveness, workload role, policy and data-path prerequisites.
 	Eligible bool
 	Free     Capacity
+	// Unverified capacity is informational when the environment does not measure it.
+	CapacityUnverified bool
 }
 
 type Slot struct {
@@ -147,7 +149,7 @@ func (p *Plan) keep(request Request, slot Slot, members map[work.ID]Candidate, o
 		slot.Allocated.CPUMillis += demand.CPUMillis
 		slot.Allocated.MemoryBytes += demand.MemoryBytes
 	}
-	if !eligible(member) || !fits(member.Free, demand) {
+	if !eligible(member) || !member.canReserve(demand) {
 		return errcode.RUN002
 	}
 	occupied[slot.HostID] = true
@@ -165,7 +167,7 @@ func (p *Plan) fill(request Request, ordered []Candidate, occupied map[work.ID]b
 		}
 		for _, member := range ordered {
 			host := member.Target.NodeID
-			if occupied[host] || !matchesPin(request, host) || !eligible(member) || !fits(member.Free, request.Demand) {
+			if occupied[host] || !matchesPin(request, host) || !eligible(member) || !member.canReserve(request.Demand) {
 				continue
 			}
 			slot = Slot{Allocated: request.Demand, Number: uint32(index + 1), HostID: host, Target: member.Target.Ref}
@@ -188,6 +190,10 @@ func matchesPin(request Request, host work.ID) bool {
 
 func eligible(member Candidate) bool {
 	return member.Eligible && member.Target.SupportsDeployment()
+}
+
+func (member Candidate) canReserve(demand Capacity) bool {
+	return member.CapacityUnverified || fits(member.Free, demand)
 }
 
 func fits(free, demand Capacity) bool {

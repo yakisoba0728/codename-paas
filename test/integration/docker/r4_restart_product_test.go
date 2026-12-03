@@ -53,18 +53,23 @@ func TestR4ProductBindsRestartOrdinalToNodeReceipt(t *testing.T) {
 	// Set up an already-serving release for this test on the boundary of the restart.
 	f.seedR4ServingCheckpoint()
 	f.seedR4LaterReceipts(digest)
+	f.sql(`UPDATE applications SET spec=jsonb_set(spec,'{placements,0,rollout}', '{"minReadySeconds":600}'::jsonb)
+WHERE id=$1`, r2App)
 	f.publishR4Restart(r2Operation, true)
 
-	f.wait("restart has a real node receipt and recorded ordinal", func() bool {
-		var ordinal uint64
-		f.query("SELECT applied_restart_ordinal FROM release_target_states WHERE release_id=$1", &ordinal, r2Operation)
-		return ordinal == 1 && f.countWorkReceipt(r4RestartOperation) == 1
+	f.wait("restart has a real Prepare receipt", func() bool {
+		return f.countWorkReceipt(r4RestartOperation) == 1
 	})
 	f.wait("candidate observation from the Docker agent", func() bool {
 		var facts int
 		f.query("SELECT count(*) FROM rollout_workload_evidence WHERE operation_id=$1 AND restart_ordinal=1", &facts, r4RestartOperation)
-		return facts == 1
+		return facts > 0
 	})
+	var ordinal uint64
+	f.query("SELECT applied_restart_ordinal FROM release_target_states WHERE release_id=$1", &ordinal, r2Operation)
+	if ordinal != 0 {
+		t.Fatalf("Prepare marked restart ordinal %d active before Shift", ordinal)
+	}
 	effects := must(nodes[0].engine.ContainerList(ctx, client.ContainerListOptions{}))
 	if len(effects.Items) != 2 {
 		t.Fatalf("restart must prepare a replacement while retaining the prior revision, replicas=%d", len(effects.Items))

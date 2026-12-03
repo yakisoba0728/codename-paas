@@ -414,6 +414,9 @@ func (db *tenantTx) insertReleaseForSubject(ctx context.Context, plan model.Chan
 	if err := affected("could not link the release to its operation", count, err); err != nil {
 		return err
 	}
+	if err := db.approveDockerPlacementMembers(ctx, op.ID); err != nil {
+		return err
+	}
 	return db.approveDockerRouteShift(ctx, op.ID, intent.Placements)
 }
 

@@ -38,6 +38,12 @@ func productReleaseHandlers(store *postgres.Store, signer cpipc.StepSigner, prin
 		}
 		app := rollout.Application{Scope: scope, ID: appID}
 		op := model.OperationID(notice.OperationID)
+		if err := store.EnsureDockerRolloutReservations(ctx, scope, appID, op); err != nil {
+			if errors.Is(err, errcode.RUN002) {
+				return true, store.RejectUnplacedDockerRollout(ctx, scope, op)
+			}
+			return true, err
+		}
 		if err := worker.Start(ctx, app, op); err != nil {
 			return true, err
 		}
@@ -111,7 +117,6 @@ func (d productReleaseDispatch) Submit(ctx context.Context, app rollout.Applicat
 	default:
 		return errcode.WORK001
 	}
-	return errcode.WORK001
 }
 
 func approvedCandidate(app rollout.Application, cmd releases.Command, step postgres.DockerStep) bool {

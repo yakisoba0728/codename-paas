@@ -54,6 +54,16 @@ func TestR4ProductDockerLifecycle(t *testing.T) {
 	}
 	f := r2Setup(t, ctx, root, first)
 	f.seedR4ProductRelease()
+	f.removeSeedR4Slot()
+	f.sql(`UPDATE change_plans p SET sanitized_diff='[{"Intent":{"Placements":["00000000-0000-4000-8000-0000000000e4"]}}]'::jsonb
+FROM operations o WHERE (p.org_id,p.id)=(o.org_id,o.plan_id) AND o.id=$1`, r2Operation)
+	f.sql(`INSERT INTO approved_docker_placement_members (org_id,operation_id,placement_id,group_generation,target_id,target_generation,agent_id,enrollment_generation)
+SELECT rp.org_id,rp.release_id,rp.placement_id,g.generation,t.id,t.generation,a.id,a.enrollment_generation
+FROM release_placements rp JOIN placements p ON (p.org_id,p.id)=(rp.org_id,rp.placement_id)
+JOIN placement_groups g ON (g.org_id,g.id)=(p.org_id,p.group_id)
+JOIN targets t ON t.org_id=rp.org_id
+JOIN agents a ON (a.org_id,a.target_id)=(t.org_id,t.id)
+WHERE rp.release_id=$1 AND t.id=$2`, r2Operation, r2Target)
 	f.sql(`WITH configured AS (
     SELECT org_id, id, jsonb_set(spec, '{placements,0,rollout}', jsonb_build_object('minReadySeconds', 6, 'drainTimeout', $2::integer)) AS spec
     FROM applications WHERE id=$1
@@ -71,6 +81,12 @@ FROM applications AS a WHERE (r.org_id,r.application_id)=(a.org_id,a.id) AND a.i
 		"dockerUplink": r2Config{"address": edge.workload, "peers": []string{edge.peer}, "image": fixtureRepo + "@sha256:" + first.String()},
 	}, false)
 	engine := nodes[0].engine
+	f.wait("the rollout target has a Docker workload lease", func() bool {
+		var leased bool
+		f.query(`SELECT coalesce((SELECT docker_workload_lease_until>statement_timestamp()
+FROM agent_progress_checkpoints WHERE agent_id=$1),false)`, &leased, r2Agent)
+		return leased
+	})
 
 	started := time.Now()
 	f.publishStep(2)
