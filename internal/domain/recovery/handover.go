@@ -1,6 +1,8 @@
 package recovery
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -207,32 +209,80 @@ func nextHandover(ctx context.Context, lookup HandoverLookup, current HandoverRe
 	if err != nil {
 		return Trail{}, nil, 0, err
 	}
-	for _, intent := range intents {
-		if intent.Sequence < floor {
-			continue
+	for start := 0; start < len(intents) && intents[start].Sequence >= floor; {
+		end := start + 1
+		for end < len(intents) && intents[end].Sequence == intents[start].Sequence {
+			end++
 		}
+		next, endpoint, order, err := judgeHandovers(ctx, lookup, trail, installation, base, key, intents[start:end])
+		if err != nil || order != 0 {
+			return next, endpoint, order, err
+		}
+		start = end
+	}
+	return Trail{}, nil, 0, nil
+}
+
+// judgeHandovers decides the attempts that left one source at the same head. The chain holds one entry
+// after that head, so a destination that proves the move decides the sequence even when another
+// attempt's destination is gone, and two destinations that prove moves are a fork. Every attempt is
+// read before deciding, so the result does not depend on the order the source lists them in.
+func judgeHandovers(ctx context.Context, lookup HandoverLookup, trail Trail, installation work.ID,
+	base Head, key ed25519.PublicKey, attempts []Handover,
+) (Trail, HandoverReplica, uint64, error) {
+	for _, intent := range attempts {
 		if !trail.hasHandoverHead(base, intent) {
 			return Trail{}, nil, 0, ErrCheckpoint
 		}
-		next, endpoint, err := readDestinationTrail(ctx, lookup, intent.Destination, installation, base, key, nil)
-		if err != nil {
-			return Trail{}, nil, 0, errors.Join(ErrCheckpoint, err)
-		}
-		index := intent.Sequence - base.Sequence
-		if index >= uint64(len(next.Entries)) {
+	}
+	var (
+		moved    work.Digest
+		next     Trail
+		endpoint HandoverReplica
+		order    uint64
+		unknown  error
+	)
+	judged := make(map[work.Digest]bool, len(attempts))
+	for _, intent := range attempts {
+		if judged[intent.Destination] {
 			continue
 		}
-		event := next.Entries[index]
-		subject, _ := (SubjectKey{Kind: SubjectDestination, ID: installation, Destination: intent.Destination}).Ref()
-		if event.Kind == DestinationMoved && event.Subject == subject && event.Previous == intent.HeadDigest {
-			shared := min(len(trail.Entries), len(next.Entries))
-			if shared > 0 && trail.Entries[shared-1].Digest != next.Entries[shared-1].Digest {
-				return Trail{}, nil, 0, ErrCheckpoint
-			}
-			return next, endpoint, event.Sequence, nil
+		judged[intent.Destination] = true
+		candidate, replica, err := readDestinationTrail(ctx, lookup, intent.Destination, installation, base, key, nil)
+		if err != nil {
+			unknown = errors.Join(unknown, err)
+			continue
 		}
+		event, ok := candidate.provesHandover(base, installation, intent)
+		if !ok {
+			continue
+		}
+		shared := min(len(trail.Entries), len(candidate.Entries))
+		if moved != (work.Digest{}) || shared > 0 && trail.Entries[shared-1].Digest != candidate.Entries[shared-1].Digest {
+			return Trail{}, nil, 0, ErrCheckpoint
+		}
+		moved, next, endpoint, order = intent.Destination, candidate, replica, event.Sequence
 	}
-	return Trail{}, nil, 0, nil
+	switch {
+	case moved != (work.Digest{}):
+		return next, endpoint, order, nil
+	case unknown != nil:
+		return Trail{}, nil, 0, errors.Join(ErrCheckpoint, unknown)
+	default:
+		return Trail{}, nil, 0, nil
+	}
+}
+
+// provesHandover returns the move event that commits intent: the entry right after its head, naming
+// its destination and chained to its head digest.
+func (t Trail) provesHandover(base Head, installation work.ID, intent Handover) (Checkpoint, bool) {
+	index := intent.Sequence - base.Sequence
+	if index >= uint64(len(t.Entries)) {
+		return Checkpoint{}, false
+	}
+	event := t.Entries[index]
+	subject, _ := (SubjectKey{Kind: SubjectDestination, ID: installation, Destination: intent.Destination}).Ref()
+	return event, event.Kind == DestinationMoved && event.Subject == subject && event.Previous == intent.HeadDigest
 }
 
 func (t Trail) hasHandoverHead(base Head, intent Handover) bool {
@@ -256,15 +306,10 @@ func readHandovers(ctx context.Context, remote HandoverReplica, installation wor
 		}
 		intents = append(intents, intent)
 	}
+	// Newest head first; attempts at one head in a fixed order, since the listing is a map.
 	slices.SortFunc(intents, func(a, b Handover) int {
-		switch {
-		case a.Sequence > b.Sequence:
-			return -1
-		case a.Sequence < b.Sequence:
-			return 1
-		default:
-			return 0
-		}
+		return cmp.Or(cmp.Compare(b.Sequence, a.Sequence), bytes.Compare(a.Destination[:], b.Destination[:]),
+			bytes.Compare(a.Attempt[:], b.Attempt[:]))
 	})
 	return intents, nil
 }
