@@ -51,8 +51,26 @@ if [[ ! -x "$target/$name" ]]; then
         '
         chmod 0755 "$staging/$name"
     else
-        GOOS=$host_os GOARCH=$host_arch GOBIN="$staging" GOFLAGS=-trimpath \
-            GOSUMDB=sum.golang.org GONOSUMDB='' go install "$package@$version" >&2
+        log="$staging/go-install.log"
+        go_debug=${GODEBUG:-}
+        for delay in 1 2 0; do
+            if GOOS=$host_os GOARCH=$host_arch GOBIN="$staging" GOFLAGS=-trimpath \
+                GODEBUG="$go_debug" GOSUMDB=sum.golang.org GONOSUMDB='' \
+                go install "$package@$version" >"$log" 2>&1; then
+                cat -- "$log" >&2
+                break
+            else
+                status=$?
+            fi
+            cat -- "$log" >&2
+            if (( delay == 0 )) || ! grep -Eq 'stream error:.*INTERNAL_ERROR|connection reset by peer|i/o timeout|TLS handshake timeout' "$log"; then
+                exit "$status"
+            fi
+            if grep -Eq 'stream error:.*INTERNAL_ERROR' "$log"; then
+                go_debug="${GODEBUG:+$GODEBUG,}http2client=0"
+            fi
+            sleep "$delay"
+        done
     fi
     mv -- "$staging/$name" "$target/$name"
 fi
