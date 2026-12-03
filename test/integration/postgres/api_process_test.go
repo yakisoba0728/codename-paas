@@ -11,6 +11,7 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -112,7 +113,7 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 		"CODENAME_DATABASE_DSN_FILE=" + dsnFile,
 	})
 	stop := launch(t)
-	defer stop(false)
+	defer stop(exitDrained)
 
 	fixture.waitReady(t)
 	fixture.bootstrap(t)
@@ -123,7 +124,7 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 		return
 	}
 	token := fixture.verifySessions(t, admin, otherOrg, dsns, installation, key)
-	stop(false)
+	stop(exitDrained)
 	if !withBackups {
 		t.Run("AuthenticationSummaryLifecycle", func(t *testing.T) {
 			fixture.checkAuthenticationSummaryLifecycle(t, admin, installation, token, launch)
@@ -172,10 +173,19 @@ func provisionSetup(t *testing.T, ctx context.Context, dsn string, installation 
 func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, env []string) func() {
 	t.Helper()
 	stop := prepareAPIBinary(t, ctx, root, directory, env)(t)
-	return func() { stop(false) }
+	return func() { stop(exitDrained) }
 }
 
-func prepareAPIBinary(t *testing.T, ctx context.Context, root, directory string, env []string) func(*testing.T) func(bool) string {
+// apiExit is how a test ends the API process and what it expects of the exit.
+type apiExit int
+
+const (
+	exitDrained apiExit = iota // SIGTERM and a clean exit
+	exitKilled                 // SIGKILL
+	exitForced                 // SIGTERM while a request outlasts the shutdown deadline
+)
+
+func prepareAPIBinary(t *testing.T, ctx context.Context, root, directory string, env []string) func(*testing.T) func(apiExit) string {
 	t.Helper()
 	binary := filepath.Join(directory, "codename-server")
 	goBinary, err := exec.LookPath("go")
@@ -191,13 +201,13 @@ func prepareAPIBinary(t *testing.T, ctx context.Context, root, directory string,
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("API binary build failed: %s", output)
 	}
-	return func(t *testing.T) func(bool) string {
+	return func(t *testing.T) func(apiExit) string {
 		t.Helper()
 		return runAPIBinary(t, ctx, binary, env)
 	}
 }
 
-func runAPIBinary(t *testing.T, ctx context.Context, binary string, env []string) func(bool) string {
+func runAPIBinary(t *testing.T, ctx context.Context, binary string, env []string) func(apiExit) string {
 	t.Helper()
 	proc := exec.CommandContext(ctx, binary, "--role", "api")
 	for _, value := range os.Environ() {
@@ -210,10 +220,10 @@ func runAPIBinary(t *testing.T, ctx context.Context, binary string, env []string
 	proc.Stderr = &logs
 	require(t, proc.Start())
 	var once sync.Once
-	stop := func(kill bool) string {
+	stop := func(exit apiExit) string {
 		t.Helper()
 		once.Do(func() {
-			if kill {
+			if exit == exitKilled {
 				err := proc.Process.Kill()
 				exit := proc.Wait()
 				require(t, err)
@@ -226,6 +236,13 @@ func runAPIBinary(t *testing.T, ctx context.Context, binary string, env []string
 			err := proc.Wait()
 			stderr := logs.String()
 			tail := stderr[max(0, len(stderr)-4096):]
+			if exit == exitForced {
+				var status *exec.ExitError
+				if !errors.As(err, &status) || status.ExitCode() <= 0 {
+					t.Errorf("API process did not fail its forced close: %v\nstderr tail:\n%s", err, tail)
+				}
+				return
+			}
 			if err != nil {
 				t.Errorf("API process failed: %v\nstderr tail:\n%s", err, tail)
 			}
@@ -235,7 +252,7 @@ func runAPIBinary(t *testing.T, ctx context.Context, binary string, env []string
 		})
 		return logs.String()
 	}
-	t.Cleanup(func() { stop(false) })
+	t.Cleanup(func() { stop(exitDrained) })
 	return stop
 }
 
