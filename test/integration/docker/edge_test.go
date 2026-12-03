@@ -55,6 +55,7 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 		Resource: work.ResourceRef{ID: work.ID{0x40}, Generation: 1, Fence: 1},
 		Hostname: "e2e-docker.edge.test",
 	}
+	var replicas [2]runtime.ResolvedPlacement
 	for i, n := range nodes[:2] {
 		lab := labs[i]
 		must(host.NetworkConnect(ctx, uplink.ID, client.NetworkConnectOptions{Container: lab.Name}))
@@ -67,6 +68,7 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 		item := must(host.ContainerInspect(ctx, lab.Name, client.ContainerInspectOptions{}))
 		privateIP := item.Container.NetworkSettings.Networks[edgeName].IPAddress
 		input := placement(n, 0x41, fixtureRepo, digest)
+		replicas[i] = input
 		apply(t, n, input)
 		replica := onlyReplica(t, n, input, true)
 		intent.Backends = append(intent.Backends, startLabRelay(t, n, lab, input, replica, privateIP.String()))
@@ -142,6 +144,17 @@ func testEdgeBackends(t *testing.T, nodes [3]node, labs []testkit.DinDNode, dige
 	}
 	must(host.ContainerUnpause(ctx, labs[1].Name, client.ContainerUnpauseOptions{}))
 	paused = false
+	waitEdgeMembership(t, ctx, path, second, true, 30*time.Second)
+
+	failed := replicas[1]
+	must(nodes[1].engine.ContainerKill(ctx, name(failed), client.ContainerKillOptions{Signal: "SIGKILL"}))
+	waitEdgeMembership(t, ctx, path, second, false, 15*time.Second)
+	alive := replicas[0]
+	seen := observe(t, nodes[0], alive)
+	if len(seen.Docker) != 1 || !seen.Docker[0].Running {
+		t.Fatalf("미승인 자동 재배치 또는 생존 노드 손실: %+v", seen)
+	}
+	apply(t, nodes[1], failed)
 	waitEdgeMembership(t, ctx, path, second, true, 30*time.Second)
 }
 
