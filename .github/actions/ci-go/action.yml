@@ -41,6 +41,8 @@ runs:
     - id: go
       shell: bash
       run: |
+        export GOTOOLCHAIN=local GOWORK=off
+        printf 'GOTOOLCHAIN=local\nGOWORK=off\n' >> "$GITHUB_ENV"
         version=$(scripts/ci/go-toolchain)
         printf 'version=%s\n' "${version#go}" >> "$GITHUB_OUTPUT"
         if [[ $(go env GOVERSION 2>/dev/null || true) == "$version" ]]; then

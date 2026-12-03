@@ -16,6 +16,8 @@ inputs:
 runs:
   using: composite
   steps:
+    - shell: bash
+      run: scripts/ci/runner-prereqs
     - uses: ./.github/actions/ci-go
     - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
       with:
@@ -29,8 +31,6 @@ runs:
         printf 'ir=%s\n' "$CI_IR" >> "$GITHUB_OUTPUT"
       env:
         CI_IR: ${{ inputs.ir }}
-    - shell: bash
-      run: scripts/ci/runner-prereqs
     - shell: bash
       run: |
         targets=(ci-serial)
