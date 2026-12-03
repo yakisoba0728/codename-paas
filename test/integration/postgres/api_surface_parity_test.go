@@ -26,7 +26,9 @@ import (
 	"github.com/codename-dev/codename/internal/client/cli"
 	localmcp "github.com/codename-dev/codename/internal/client/mcp"
 	"github.com/codename-dev/codename/internal/domain/identity"
+	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/client"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/testkit"
@@ -55,7 +57,7 @@ func TestSurfaceParity(t *testing.T) {
 	dsns := provision(t, ctx, admin, dsn)
 	require(t, runCommand(t, ctx, os.Getenv("CN_TEST_GOOSE"), "-env", migrationEnv(t, dsns["migrator"], "codename_migrator"),
 		"-dir", filepath.Join(root, "db/migrations"), "-table", "codename_migrations.goose_db_version", "up"))
-	testAPIProcessWith(t, ctx, admin, root, dsns, func(f *apiFixture, installation, otherOrg work.ID, key []byte) {
+	testAPIProcessWith(t, ctx, admin, root, dsns, false, func(f *apiFixture, installation, otherOrg work.ID, key []byte) {
 		h := newHierarchyFixture(t, f, admin, installation, otherOrg, dsns["api"], key)
 		h.projects(t)
 		h.environments(t)
@@ -65,6 +67,7 @@ func TestSurfaceParity(t *testing.T) {
 		t.Run("MCPReadTools", s.readTools)
 		t.Run("ManagementAccess", s.managementAccess)
 		t.Run("PlanReplayAndEventIDs", s.planReplay)
+		t.Run("ApprovedPlanApply", s.approvedPlanApply)
 		t.Run("AIWriteGate", s.aiWriteGate)
 		t.Run("ReadOutputSafety", s.readOutputSafety)
 	})
@@ -254,14 +257,20 @@ func (s *surfaces) exposedOperations(t *testing.T) {
 			continue
 		}
 		key := "parity-" + strings.ToLower(rand.Text())
-		cliResult, _ := s.cli(t, op, s.token, "{}", key)
+		body, stdin, extra := "{}", "{}", []string(nil)
+		if id == "planSecretSet" {
+			// The CLI takes the key from argv and the raw value from stdin, so both surfaces get one valid request.
+			body = `{"key":"PARITY_SECRET","value":"synthetic-parity","purpose":"build","baseGeneration":0}`
+			stdin, extra = "synthetic-parity", []string{"PARITY_SECRET", "--purpose", "build", "--base-generation", "0"}
+		}
+		cliResult, _ := s.cli(t, op, s.token, stdin, key, extra...)
 		if slices.Contains(pendingHumanCLI, id) {
 			if cliResult.Code != "E-CLI-001" {
 				t.Errorf("%s: 사람 승인 채널 대기 목록과 CLI 결과 불일치 %s", id, cliResult)
 			}
 			continue
 		}
-		restResult := s.rest(t, op, s.token, "{}", key)
+		restResult := s.rest(t, op, s.token, body, key)
 		if !reflect.DeepEqual(restResult, cliResult) {
 			t.Errorf("%s: REST %s, CLI %s", id, restResult, cliResult)
 		}
@@ -390,6 +399,7 @@ func (s *surfaces) toolArguments(t *testing.T, op surfaceOp, body string) map[st
 func (s *surfaces) readTools(t *testing.T) {
 	session := s.mcp(t, s.reader, allToolsets)
 	registered := session.tools()
+	until := time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)
 	var compared int
 	for _, id := range slices.Sorted(func(yield func(string) bool) {
 		for id := range s.ops {
@@ -413,9 +423,15 @@ func (s *surfaces) readTools(t *testing.T) {
 			continue
 		}
 		body := s.readBody(t, id)
+		args, extra := s.toolArguments(t, op, body), []string(nil)
+		if id == "listAudit" {
+			// Reads are audited, so a fixed upper bound keeps each surface from seeing the previous surface's read.
+			op.Path += "?until=" + until
+			args["until"], extra = until, []string{"--until", until}
+		}
 		restResult := s.rest(t, op, s.reader, body, "")
-		cliResult, _ := s.cli(t, op, s.reader, body, "")
-		mcpResult := session.call(op.MCP.Name, s.toolArguments(t, op, body))
+		cliResult, _ := s.cli(t, op, s.reader, body, "", extra...)
+		mcpResult := session.call(op.MCP.Name, args)
 		if !reflect.DeepEqual(restResult, cliResult) || !reflect.DeepEqual(restResult, mcpResult) {
 			t.Errorf("%s: REST %s, CLI %s, MCP %s", id, restResult, cliResult, mcpResult)
 		}
@@ -505,6 +521,54 @@ func (s *surfaces) planReplay(t *testing.T) {
 	if !strings.Contains(fmt.Sprint(events), applied.Metadata.Uid.String()) {
 		t.Fatal("적용한 작업의 이벤트가 목록에 없음")
 	}
+}
+
+// D-046: plan_apply sends `{}` without approvalRef, so the server must bind the plan's human approval exactly once.
+func (s *surfaces) approvedPlanApply(t *testing.T) {
+	ai := s.issue(t, identity.TokenSpec{Kind: identity.TokenAI, Scope: s.refAtOrg(), Permissions: []string{"projects:write"},
+		Toolsets: []string{"config"}, Risk: model.RiskChange, IPs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
+	planned := s.plan(t, s.org+"/projects/plan", ai, server.NamedPlan{Name: "mcp-approved"}, 201)
+	plan := planned.Metadata.Uid.String()
+	apply := func(key string, status int, out any) {
+		s.callHeaders(t, false, "POST", "/api/v1/change-plans/"+plan+"/apply", ai, map[string]any{},
+			map[string]string{"If-Match": `"` + planned.Status.Digest + `"`, "Idempotency-Key": key}, status, out)
+	}
+	var problem struct{ Code string }
+	if apply(rand.Text(), 403, &problem); problem.Code != "E-APPROVAL-001" {
+		t.Fatalf("승인 전 적용: %s", problem.Code)
+	}
+	var approval string
+	require(t, s.admin.QueryRow(s.ctx, "SELECT id::text FROM codename.approvals WHERE org_id=$1 AND plan_id=$2", s.orgID(), plan).Scan(&approval))
+	id, err := work.ParseID(approval)
+	require(t, err)
+	digest, err := plans.ParseIfMatch(`"` + planned.Status.Digest + `"`)
+	require(t, err)
+	intent, err := plans.ApprovalIntent(s.refAtOrg(), []plans.ApprovalItem{{ID: id, PlanID: model.PlanID(planned.Metadata.Uid), Digest: digest}}, false)
+	require(t, err)
+	path := s.org + "/approvals/" + approval + "/approve"
+	headers := func() map[string]string {
+		return map[string]string{"If-Match": plans.ETag(digest), "Idempotency-Key": rand.Text(), "Codename-Step-Up": s.prove(t, intent)}
+	}
+	if result := s.send(s.ctx, false, "POST", path, ai, map[string]string{}, headers()); result.status < 400 || s.approvalPhase(t, plan) != "Pending" {
+		t.Fatalf("AI 자격의 승인: HTTP %d, 승인 %s", result.status, s.approvalPhase(t, plan))
+	}
+	s.callHeaders(t, false, "POST", path, s.token, map[string]string{}, headers(), 200, nil)
+	apply(rand.Text(), 202, nil)
+	if apply(rand.Text(), 409, &problem); problem.Code != "E-PLAN-005" {
+		t.Fatalf("승인 재사용: %s", problem.Code)
+	}
+	var operations int
+	require(t, s.admin.QueryRow(s.ctx, "SELECT count(*) FROM codename.operations WHERE org_id=$1 AND plan_id=$2", s.orgID(), plan).Scan(&operations))
+	if phase := s.approvalPhase(t, plan); phase != "Consumed" || operations != 1 {
+		t.Fatalf("결속 승인 소비: 승인 %s, 작업 %d개", phase, operations)
+	}
+}
+
+func (s *surfaces) approvalPhase(t *testing.T, plan string) string {
+	t.Helper()
+	var phase string
+	require(t, s.admin.QueryRow(s.ctx, "SELECT phase::text FROM codename.approvals WHERE org_id=$1 AND plan_id=$2", s.orgID(), plan).Scan(&phase))
+	return phase
 }
 
 // D-063 4: an AI credential delegated for writes still reaches no write tool, and the kill switch holds REST writes.
