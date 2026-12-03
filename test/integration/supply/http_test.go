@@ -136,6 +136,10 @@ func TestGitHubPollAndCommitVerification(t *testing.T) {
 	if err != nil || poll.Commit != tip || poll.ETag != expectedTag || poll.NotModified {
 		t.Fatalf("poll: %+v, %v", poll, err)
 	}
+	head, err := client.Head(ctx, source, jwt)
+	if err != nil || head != tip {
+		t.Fatalf("unconditional head: %s, %v", head, err)
+	}
 	unchanged, err := client.Poll(ctx, source, jwt, poll.ETag)
 	if err != nil || !unchanged.NotModified || unchanged.Commit != "" || unchanged.ETag != poll.ETag {
 		t.Fatalf("conditional poll: %+v, %v", unchanged, err)

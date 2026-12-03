@@ -1,0 +1,167 @@
+package buildkit
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	NetworkImage        = "docker.io/library/docker:29.10.1-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679"
+	filterCheckInterval = 5 * time.Minute
+)
+
+var blockedIPv4 = strings.Fields(`
+	0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16
+	168.63.129.16/32 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24
+	192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/3
+`)
+
+type EgressConfig struct {
+	// Protected must include all management, control plane and node receiver
+	// addresses, including public addresses and any public frontend aliases.
+	Protected []netip.Prefix
+	DNS       netip.Addr
+	// PrivateRegistries are operator-approved, fixed IPv4 TLS endpoints.
+	PrivateRegistries []netip.AddrPort
+}
+
+func (config EgressConfig) rules() (string, error) {
+	if len(config.Protected) == 0 || len(config.Protected) > 256 || len(config.PrivateRegistries) > 32 ||
+		!publicResolver(config.DNS) {
+		return "", ErrInput
+	}
+	var rules strings.Builder
+	rules.WriteString("*filter\n:INPUT DROP [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT DROP [0:0]\n")
+	rules.WriteString("-A INPUT -i lo -j ACCEPT\n-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n")
+	// Docker translates its embedded DNS port before the filter hook.
+	rules.WriteString("-A OUTPUT -o lo -d 127.0.0.11/32 -j ACCEPT\n")
+	rules.WriteString("-A OUTPUT -o lo -s 127.0.0.11/32 -m conntrack --ctstate ESTABLISHED -j ACCEPT\n")
+	for _, prefix := range config.Protected {
+		if !prefix.Addr().Is4() || prefix != prefix.Masked() || prefix.Contains(config.DNS) {
+			return "", ErrInput
+		}
+		rules.WriteString("-A OUTPUT -d " + prefix.String() + " -j REJECT\n")
+	}
+	for _, registry := range config.PrivateRegistries {
+		if !registry.Addr().Is4() || !registry.Addr().IsPrivate() || registry.Port() == 0 {
+			return "", ErrInput
+		}
+		rules.WriteString("-A OUTPUT -d " + registry.Addr().String() + "/32 -p tcp --dport " +
+			strconv.Itoa(int(registry.Port())) + " -j ACCEPT\n")
+	}
+	for _, prefix := range blockedIPv4 {
+		rules.WriteString("-A OUTPUT -d " + prefix + " -j REJECT\n")
+	}
+	rules.WriteString("-A OUTPUT -m addrtype --dst-type UNICAST -j ACCEPT\nCOMMIT\n")
+	return rules.String(), nil
+}
+
+func publicResolver(address netip.Addr) bool {
+	return address.Is4() && !slices.ContainsFunc(blockedIPv4, func(block string) bool {
+		return netip.MustParsePrefix(block).Contains(address)
+	})
+}
+
+func (session buildSession) startNetwork(ctx context.Context) (string, error) {
+	name := session.name + "-net"
+	if _, err := session.command(ctx, nil, "network", "create", "--driver=bridge", "--ipv6=false",
+		"--opt=com.docker.network.bridge.enable_icc=false", "--label", "codename.build="+session.name, name); err != nil {
+		return "", err
+	}
+	if _, err := session.docker(ctx, nil, "run", "--detach", "--name", name, "--label", "codename.build="+session.name,
+		"--pull=never", "--network="+name, "--dns="+session.builder.dns, "--dns-search=.",
+		"--sysctl=net.ipv6.conf.all.disable_ipv6=1", "--cap-drop=ALL", "--cap-add=NET_ADMIN",
+		"--read-only", "--log-driver=none", "--memory=64m", "--pids-limit=32",
+		"--entrypoint=/bin/sleep", NetworkImage, "infinity"); err != nil {
+		return "", err
+	}
+	if _, err := session.docker(ctx, []byte(session.builder.filter), "exec", "-i", name, "/usr/sbin/iptables-restore"); err != nil {
+		return "", err
+	}
+	return session.readFilter(ctx)
+}
+
+func (session buildSession) readFilter(ctx context.Context) (string, error) {
+	rules, err := session.docker(ctx, nil, "exec", session.name+"-net", "/usr/sbin/iptables", "-S")
+	if err == nil && !strings.Contains(rules, "-P OUTPUT DROP\n") {
+		err = ErrBuild
+	}
+	return rules, err
+}
+
+func (session buildSession) checkFilter(ctx context.Context, expected string) error {
+	rules, err := session.readFilter(ctx)
+	if err != nil || rules != expected {
+		return sessionError("network policy", errors.Join(ErrBuild, err))
+	}
+	return nil
+}
+
+func (session buildSession) removeNetwork(ctx context.Context) error {
+	name := session.name + "-net"
+	if err := session.removeNamed(ctx, name); err != nil {
+		return err
+	}
+	id, err := session.command(ctx, nil, "network", "ls", "--no-trunc", "--filter", "name=^"+name+"$",
+		"--filter", "label=codename.build="+session.name, "--format={{.ID}}")
+	switch {
+	case err != nil:
+		return errors.Join(ErrCleanup, err)
+	case id == "":
+		return nil
+	case !containerID.MatchString(id):
+		return ErrCleanup
+	}
+	_, err = session.command(ctx, nil, "network", "rm", id)
+	if err != nil {
+		return errors.Join(ErrCleanup, err)
+	}
+	return nil
+}
+
+func (session buildSession) export(ctx context.Context, expected string, args []string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var processes sync.WaitGroup
+	defer func() {
+		cancel()
+		processes.Wait()
+	}()
+	done := make(chan error, 1)
+	processes.Go(func() {
+		_, err := session.docker(ctx, nil, args...)
+		done <- err
+	})
+	// An anchor stop or daemon disconnect invalidates the namespace check.
+	stopped := make(chan error, 1)
+	processes.Go(func() {
+		_, err := session.docker(ctx, nil, "wait", session.name+"-net")
+		stopped <- err
+	})
+	ticker := time.NewTicker(filterCheckInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				return sessionError("export", err)
+			}
+			return session.checkFilter(ctx, expected)
+		case err := <-stopped:
+			return sessionError("network stopped", errors.Join(ErrBuild, err))
+		case <-ticker.C:
+			check, stop := context.WithTimeout(ctx, commandTimeout)
+			err := session.checkFilter(check, expected)
+			stop()
+			if err != nil {
+				cancel()
+				return errors.Join(err, <-done)
+			}
+		}
+	}
+}

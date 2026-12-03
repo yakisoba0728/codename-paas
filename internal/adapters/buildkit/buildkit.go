@@ -40,6 +40,7 @@ type Config struct {
 	DockerPath  string
 	SocketPath  string
 	ArtifactDir string
+	Egress      EgressConfig
 }
 
 type argvRunner interface {
@@ -50,6 +51,7 @@ type Builder struct {
 	docker      argvRunner
 	host        string
 	artifactDir string
+	dns, filter string
 	slot        chan struct{}
 }
 
@@ -76,17 +78,21 @@ func New(config Config) (*Builder, error) {
 	if err != nil || info.Mode().Perm()&0o077 != 0 {
 		return nil, ErrInput
 	}
+	filter, err := config.Egress.rules()
+	if err != nil {
+		return nil, err
+	}
 	host := "--host=unix://" + config.SocketPath
 	docker, err := execargv.Approve(execargv.Policy{
 		Path: config.DockerPath, Directory: dir, Timeout: buildTimeout, MaxOutput: 1 << 20,
 		AllowArgs: func(args []string) bool {
-			return len(args) >= 5 && args[0] == host && args[1] == "--config" && args[3] == "container"
+			return len(args) >= 5 && args[0] == host && args[1] == "--config" && (args[3] == "container" || args[3] == "network")
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &Builder{docker: docker, host: host, artifactDir: dir, slot: make(chan struct{}, 1)}, nil
+	return &Builder{docker: docker, host: host, artifactDir: dir, dns: config.Egress.DNS.String(), filter: filter, slot: make(chan struct{}, 1)}, nil
 }
 
 func (builder *Builder) Build(ctx context.Context, request Request) (artifact Artifact, resultErr error) {
@@ -173,19 +179,24 @@ func (session buildSession) run(ctx context.Context, contextDir string, secrets 
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), commandTimeout)
 		defer cancel()
-		resultErr = errors.Join(resultErr, session.remove(cleanup))
+		resultErr = errors.Join(resultErr, session.removeNamed(cleanup, session.name), session.removeNetwork(cleanup))
 	}()
 
 	create, stop := context.WithTimeout(context.WithoutCancel(ctx), commandTimeout)
-	_, err := session.docker(create, nil, "create",
+	filter, err := session.startNetwork(create)
+	if err != nil {
+		stop()
+		return sessionError("network setup", err)
+	}
+	_, err = session.docker(create, nil, "create",
 		"--name", session.name, "--label", "codename.build="+session.name,
-		"--pull=never", "--network=none", "--user=1000:1000", "--init", "--log-driver=none",
+		"--pull=never", "--network=container:"+session.name+"-net", "--cap-drop=NET_RAW", "--user=1000:1000", "--init", "--log-driver=none",
 		"--memory=2g", "--cpus=2", "--pids-limit=512", fmt.Sprintf("--ulimit=fsize=%d:%d", maxArchive, maxArchive),
 		"--security-opt=seccomp=unconfined", "--security-opt=apparmor=unconfined", "--security-opt=systempaths=unconfined",
 		"--mount", "type=bind,src="+contextDir+",dst=/context,readonly,bind-recursive=disabled",
 		"--mount", "type=bind,src="+export+",dst=/output,bind-recursive=disabled",
 		"--tmpfs", mountDir+":rw,noexec,nosuid,nodev,uid=1000,gid=1000,mode=0700,size=2m",
-		"--entrypoint=rootlesskit", Image, "buildkitd", "--oci-worker-snapshotter=native")
+		"--entrypoint=rootlesskit", Image, "buildkitd", "--oci-worker-snapshotter=native", "--oci-worker-net=host")
 	stop()
 	if err != nil {
 		return sessionError("create", err)
@@ -196,6 +207,9 @@ func (session buildSession) run(ctx context.Context, contextDir string, secrets 
 	if err := session.ready(ctx); err != nil {
 		return sessionError("readiness", err)
 	}
+	if err := session.checkFilter(ctx, filter); err != nil {
+		return err
+	}
 	if len(secrets) > 0 {
 		if _, err := session.docker(ctx, secrets, "exec", "-i", session.name, "/bin/tar", "-xf", "-", "-C", mountDir); err != nil {
 			return sessionError("secret mount", err)
@@ -204,19 +218,20 @@ func (session buildSession) run(ctx context.Context, contextDir string, secrets 
 	}
 	// The pinned frontend treats cmdline as already resolved and skips syntax forwarding.
 	args := []string{"exec", session.name, "buildctl", "build", "--progress=quiet", "--frontend=dockerfile.v0",
-		"--opt=force-network-mode=none", "--opt=cmdline=",
+		"--opt=cmdline=",
 		"--local=context=/context", "--local=dockerfile=/context", "--output=type=oci,dest=/output/" + outputName}
 	for _, id := range ids {
 		args = append(args, "--secret=id="+id+",src="+mountDir+"/"+id)
 	}
-	if _, err := session.docker(ctx, nil, args...); err != nil {
-		return sessionError("export", err)
-	}
-	return nil
+	return session.export(ctx, filter, args)
 }
 
 func (session buildSession) docker(ctx context.Context, stdin []byte, args ...string) (string, error) {
-	argv := []string{session.builder.host, "--config", filepath.Join(session.stage, "docker-config"), "container"}
+	return session.command(ctx, stdin, append([]string{"container"}, args...)...)
+}
+
+func (session buildSession) command(ctx context.Context, stdin []byte, args ...string) (string, error) {
+	argv := []string{session.builder.host, "--config", filepath.Join(session.stage, "docker-config")}
 	result, err := session.builder.docker.Run(ctx, stdin, append(argv, args...)...)
 	return strings.TrimSpace(string(result.Stdout)), err
 }
@@ -238,8 +253,8 @@ func (session buildSession) ready(ctx context.Context) error {
 	}
 }
 
-func (session buildSession) remove(ctx context.Context) error {
-	id, err := session.docker(ctx, nil, "ls", "--all", "--no-trunc", "--filter", "name=^/"+session.name+"$",
+func (session buildSession) removeNamed(ctx context.Context, name string) error {
+	id, err := session.docker(ctx, nil, "ls", "--all", "--no-trunc", "--filter", "name=^/"+name+"$",
 		"--filter", "label=codename.build="+session.name, "--format={{.ID}}")
 	if err != nil {
 		return errors.Join(ErrCleanup, err)
