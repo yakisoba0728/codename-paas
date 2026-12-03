@@ -68,7 +68,8 @@ func (d *Delivery) SealForTarget(ctx context.Context, step ports.ApprovedStepRef
 	return result, nil
 }
 
-// WithSealedTarget lets the signer publish under the same current-key fence.
+// WithSealedTarget lets the signer record a signature under the current-key fence.
+// The caller publishes the result only after the guarded transaction commits.
 func (d *Delivery) WithSealedTarget(ctx context.Context, step ports.ApprovedStepRef, ref ports.SecretVersionRef, agent ports.AgentRef, accept func(ports.SealedValue) error) error {
 	if !validStep(step) || !validVersion(ref) || agent == (ports.AgentRef{}) || accept == nil {
 		return ErrBinding

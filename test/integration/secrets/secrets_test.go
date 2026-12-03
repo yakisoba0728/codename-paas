@@ -104,7 +104,7 @@ func TestIR5A01StageBinding(t *testing.T) {
 	if stage.RequestMAC() != f.stage.RequestMAC() || bytes.Equal(stage.Payload.Data, f.stage.Payload.Data) {
 		t.Fatal("expected stable plan MAC and independently randomized envelopes")
 	}
-	f.stage.Payload = stage.Payload
+	f.stage.ID = ports.StagedValueRef(id(22))
 	_, err := f.store.PutVersionInTx(t.Context(), f.tx, f.approval)
 	requireError(t, err, cpsecrets.ErrOpen)
 	f.stage = stage

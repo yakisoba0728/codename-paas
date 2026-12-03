@@ -28,6 +28,11 @@ func (StageRecord) MarshalJSON() ([]byte, error)   { return nil, ErrStore }
 func (StageRecord) MarshalYAML() (any, error)      { return nil, ErrStore }
 func (StageRecord) MarshalText() ([]byte, error)   { return nil, ErrStore }
 
+type StageIntent struct {
+	Plan  ports.ChangePlan
+	Value ports.StagedValueRef
+}
+
 type Promotion struct {
 	Approval ports.ApprovedValueRef
 	Plan     ports.PlanRef
@@ -37,11 +42,13 @@ type Promotion struct {
 	Scope    model.ScopeRef
 }
 
-// Rows operates on the caller's transaction. LockApproved must lock an unconsumed stage
+// Rows operates on the caller's transaction. StagePlan resolves the stage ID
+// allocated when the immutable plan was built. InsertStage may accept a retry
+// only for the same plan and request MAC. LockApproved must lock an unconsumed stage
 // and resolve a current approval, owner, plan, purpose and destination from trusted rows.
 // Promote records the version and consumes the stage atomically under that lock.
 type Rows interface {
-	StagePlan(context.Context, ports.TenantTx, ports.PlanRef, ports.SecretPurpose) (ports.ChangePlan, error)
+	StagePlan(context.Context, ports.TenantTx, ports.PlanRef, ports.SecretPurpose) (StageIntent, error)
 	InsertStage(context.Context, ports.TenantTx, StageRecord) error
 	LockApproved(context.Context, ports.TenantTx, ports.ApprovedValueRef) (Promotion, error)
 	Promote(context.Context, ports.TenantTx, Promotion, Ciphertext) error
@@ -51,18 +58,17 @@ type Rows interface {
 type Store struct {
 	rows  Rows
 	keys  *StorageKeyring
-	ids   ports.IDSource
 	clock ports.Clock
 	mac   ports.WriteOnlyValue
 }
 
 var _ ports.SecretStore = (*Store)(nil)
 
-func NewStore(rows Rows, keys *StorageKeyring, ids ports.IDSource, clock ports.Clock, requestMACKey ports.WriteOnlyValue) (*Store, error) {
-	if rows == nil || keys == nil || ids == nil || clock == nil {
+func NewStore(rows Rows, keys *StorageKeyring, clock ports.Clock, requestMACKey ports.WriteOnlyValue) (*Store, error) {
+	if rows == nil || keys == nil || clock == nil {
 		return nil, ErrBinding
 	}
-	return &Store{rows: rows, keys: keys, ids: ids, clock: clock, mac: requestMACKey}, nil
+	return &Store{rows: rows, keys: keys, clock: clock, mac: requestMACKey}, nil
 }
 
 func (s *Store) StageInTx(ctx context.Context, tx ports.TenantTx, ref ports.PlanRef, purpose ports.SecretPurpose, value ports.WriteOnlyValue) (ports.StagedValueRef, error) {
@@ -70,16 +76,14 @@ func (s *Store) StageInTx(ctx context.Context, tx ports.TenantTx, ref ports.Plan
 	if !scope.Valid() || ref == (ports.PlanRef{}) || purpose == "" {
 		return ports.StagedValueRef{}, ErrBinding
 	}
-	plan, err := s.rows.StagePlan(ctx, tx, ref, purpose)
-	if err != nil || plan.ID != ref || plan.Scope != scope.Ref() || plan.Subject != scope.Subject().ID() ||
-		!plan.ExpiresAt.After(s.clock.Now()) || (plan.Phase != model.PlanPlanned && plan.Phase != model.PlanAwaitingApproval) {
+	intent, err := s.rows.StagePlan(ctx, tx, ref, purpose)
+	plan := intent.Plan
+	if err != nil || intent.Value == (ports.StagedValueRef{}) || plan.ID != ref ||
+		plan.Scope != scope.Ref() || plan.Subject != scope.Subject().ID() || !plan.ExpiresAt.After(s.clock.Now()) ||
+		(plan.Phase != model.PlanPlanned && plan.Phase != model.PlanAwaitingApproval) {
 		return ports.StagedValueRef{}, ErrBinding
 	}
-	id, err := s.ids.New()
-	if err != nil || id == (ports.ID{}) {
-		return ports.StagedValueRef{}, ErrStore
-	}
-	record := StageRecord{ID: ports.StagedValueRef(id), Plan: ref, ExpiresAt: plan.ExpiresAt}
+	record := StageRecord{ID: intent.Value, Plan: ref, ExpiresAt: plan.ExpiresAt}
 	binding := stageContext(plan.Scope, plan.Subject, record, purpose)
 	if err := s.stageValue(&record, purpose, value, binding); err != nil {
 		return ports.StagedValueRef{}, err
@@ -102,8 +106,7 @@ func (s *Store) stageValue(record *StageRecord, purpose ports.SecretPurpose, val
 				return ErrSeal
 			}
 			mac := hmac.New(sha256.New, key)
-			// Omit the freshly allocated stage ID so retries of the plan compare equally.
-			_, _ = mac.Write(binding[:len(binding)-len(record.ID)])
+			_, _ = mac.Write(binding)
 			_, _ = mac.Write(raw)
 			mac.Sum(record.mac[:0])
 			return nil

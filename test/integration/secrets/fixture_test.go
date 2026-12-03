@@ -30,13 +30,6 @@ type clock struct {
 
 func (c clock) Now() time.Time { return c.now }
 
-type ids struct{ value byte }
-
-func (i *ids) New() (ports.ID, error) {
-	i.value++
-	return id(i.value), nil
-}
-
 type transaction struct {
 	ports.TenantTx
 	ports.RLSSession
@@ -104,9 +97,8 @@ func setup(t *testing.T, purpose ports.SecretPurpose) *fixture {
 	mac := secretvalue.New(random[:])
 	clear(random[:])
 	t.Cleanup(mac.Destroy)
-	sequence := &ids{value: 20}
-	f.store = must(cpsecrets.NewStore(f, worker, sequence, clock{now: now}, mac))
-	f.writer = must(cpsecrets.NewStore(f, public, sequence, clock{now: now}, mac))
+	f.store = must(cpsecrets.NewStore(f, worker, clock{now: now}, mac))
+	f.writer = must(cpsecrets.NewStore(f, public, clock{now: now}, mac))
 	f.delivery = must(cpsecrets.NewDelivery(f, worker, encode))
 	return f
 }
@@ -186,11 +178,11 @@ func encode(key work.WorkKey, agent work.ID, generation work.Generation, keyID w
 	})
 }
 
-func (f *fixture) StagePlan(_ context.Context, _ ports.TenantTx, ref ports.PlanRef, purpose ports.SecretPurpose) (ports.ChangePlan, error) {
+func (f *fixture) StagePlan(_ context.Context, _ ports.TenantTx, ref ports.PlanRef, purpose ports.SecretPurpose) (cpsecrets.StageIntent, error) {
 	if ref != f.plan.ID || purpose != f.ref.Purpose {
-		return ports.ChangePlan{}, errFixture
+		return cpsecrets.StageIntent{}, errFixture
 	}
-	return f.plan, nil
+	return cpsecrets.StageIntent{Plan: f.plan, Value: ports.StagedValueRef(id(21))}, nil
 }
 
 func (f *fixture) InsertStage(_ context.Context, _ ports.TenantTx, record cpsecrets.StageRecord) error {
