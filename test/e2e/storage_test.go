@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/codename-dev/codename/internal/adapters/backup"
 	"github.com/codename-dev/codename/internal/adapters/secrets"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/id"
@@ -33,7 +32,8 @@ import (
 const storageBucket = "ch20-backups"
 
 type storageFiles struct {
-	Key         string `json:"key"`
+	Master      string `json:"master"`
+	Keys        string `json:"keys"`
 	DSN         string `json:"dsn"`
 	CA          string `json:"ca"`
 	Certificate string `json:"certificate"`
@@ -48,8 +48,8 @@ type storageReady struct {
 }
 
 // backupStorage gives CH-20 a backup destination the shipped worker can verify end to end: a live MinIO bucket, a
-// storage credential sealed to a fresh backup key the way an approved plan stages it, and a TLS identity for the
-// public address the harness relays storage traffic through. Egress refuses loopback and private targets, so the
+// storage credential sealed under a fresh backup storage key the way an approved plan stages it, the worker's key
+// files, and a TLS identity for the public address the harness relays storage traffic through. Egress refuses loopback and private targets, so the
 // destination names the relay on the harness's disposable network, never MinIO itself.
 func (p *controlPlane) backupStorage(command planeCommand) (any, error) {
 	if err := p.owner(); err != nil {
@@ -76,20 +76,16 @@ func (p *controlPlane) backupStorage(command planeCommand) (any, error) {
 		}
 	}
 	version.SecretID = secret
-	_, identity, err := backup.GenerateRecoveryKey()
-	if err != nil {
-		return nil, err
-	}
-	defer identity.Destroy()
 	intent := ports.SecretStageIntent{
 		Plan: model.ChangePlan{ID: model.PlanID(plan), Scope: model.ScopeRef{InstallationID: p.installation, OrganizationID: org},
 			Action: "planBackupDestination", ExpiresAt: time.Now().Add(time.Hour)},
 		Stage: ports.StagedValueRef(stage), Version: version,
 	}
-	sealed, err := sealStorageCredential(identity, intent, accessKey, secretKey)
+	sealed, keys, err := sealStorageCredential(intent, accessKey, secretKey)
 	if err != nil {
 		return nil, err
 	}
+	defer keys.master.Destroy()
 	public := "https://" + relay.String()
 	statements := []struct {
 		sql  string
@@ -119,41 +115,80 @@ func (p *controlPlane) backupStorage(command planeCommand) (any, error) {
 	if err := tx.Commit(p.ctx); err != nil {
 		return nil, err
 	}
-	files, err := writeStorageFiles(command.Directory, identity, p.workerDSN, relay.Addr())
+	files, err := writeStorageFiles(command.Directory, keys, p.workerDSN, relay.Addr())
 	if err != nil {
 		return nil, err
 	}
 	return storageReady{S3: plain.Host, Endpoint: public, Destination: destination.String(), Files: files}, nil
 }
 
+// workerKeyFiles is what the worker role unlocks its keyring from: the installation master key and the manifest of
+// storage keys wrapped to it, here one active key for the sealed version's purpose.
+type workerKeyFiles struct {
+	master   secretvalue.Value
+	manifest []byte
+}
+
 // sealStorageCredential seals the storage credential exactly as an approved plan stages a backup secret version:
-// bound to the organization scope and version, readable only with the worker's backup key.
-func sealStorageCredential(identity secretvalue.Value, intent ports.SecretStageIntent, accessKey, secretKey string) (
-	ports.SealedSecretStage, error) {
-	keys, err := secrets.NewBackupKeyring(identity)
+// bound to the organization scope and version under the active backup storage key, which only the worker unlocks
+// with the installation master key in the returned files.
+func sealStorageCredential(intent ports.SecretStageIntent, accessKey, secretKey string) (
+	ports.SealedSecretStage, workerKeyFiles, error) {
+	masterRecipient, master, err := secrets.GenerateMasterKey()
 	if err != nil {
-		return ports.SealedSecretStage{}, err
+		return ports.SealedSecretStage{}, workerKeyFiles{}, err
+	}
+	sealed, manifest, err := sealUnderStorageKey(masterRecipient, intent, accessKey, secretKey)
+	if err != nil {
+		master.Destroy()
+		return ports.SealedSecretStage{}, workerKeyFiles{}, err
+	}
+	return sealed, workerKeyFiles{master: master, manifest: manifest}, nil
+}
+
+func sealUnderStorageKey(masterRecipient string, intent ports.SecretStageIntent, accessKey, secretKey string) (
+	ports.SealedSecretStage, []byte, error) {
+	purpose := intent.Version.Purpose
+	recipient, wrapped, err := secrets.GenerateStorageKey(masterRecipient, purpose)
+	if err != nil {
+		return ports.SealedSecretStage{}, nil, err
+	}
+	keyID, err := secrets.StorageKeyID(recipient)
+	if err != nil {
+		return ports.SealedSecretStage{}, nil, err
+	}
+	keys, err := secrets.NewPublicKeyring(map[ports.SecretPurpose]string{purpose: recipient})
+	if err != nil {
+		return ports.SealedSecretStage{}, nil, err
+	}
+	manifest, err := json.Marshal(map[ports.SecretPurpose][]secrets.WrappedStorageKey{
+		purpose: {{KeyID: keyID, Wrapped: wrapped, Active: true}},
+	})
+	if err != nil {
+		return ports.SealedSecretStage{}, nil, err
 	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		return ports.SealedSecretStage{}, err
+		return ports.SealedSecretStage{}, nil, err
 	}
 	mac := secretvalue.New(raw)
 	clear(raw)
 	defer mac.Destroy()
 	credential, err := json.Marshal(map[string]string{"region": "us-east-1", "access_key_id": accessKey, "secret_key": secretKey})
 	if err != nil {
-		return ports.SealedSecretStage{}, err
+		return ports.SealedSecretStage{}, nil, err
 	}
 	value := secretvalue.New(credential)
 	clear(credential)
 	defer value.Destroy()
-	return secrets.SealApprovedVersionStage(keys, mac, intent, value)
+	sealed, err := secrets.SealApprovedVersionStage(keys, mac, intent, value)
+	return sealed, manifest, err
 }
 
-// writeStorageFiles writes the worker's backup key and DSN (mode 0600; the harness hands them to the worker UID) and
-// a self-signed TLS identity for the relay address that the worker trusts through SSL_CERT_FILE.
-func writeStorageFiles(dir string, identity secretvalue.Value, dsn string, relay netip.Addr) (storageFiles, error) {
+// writeStorageFiles writes the worker's master key and wrapped-key manifest (mode 0400, as the worker requires) and
+// its DSN (mode 0600); the harness hands the three to the worker UID. It also writes a self-signed TLS identity for
+// the relay address that the worker trusts through SSL_CERT_FILE.
+func writeStorageFiles(dir string, keys workerKeyFiles, dsn string, relay netip.Addr) (storageFiles, error) {
 	signer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return storageFiles{}, err
@@ -181,7 +216,8 @@ func writeStorageFiles(dir string, identity secretvalue.Value, dsn string, relay
 	defer clear(private)
 	certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	files := storageFiles{
-		Key: filepath.Join(dir, "backup.key"), DSN: filepath.Join(dir, "worker.dsn"), CA: filepath.Join(dir, "s3-ca.pem"),
+		Master: filepath.Join(dir, "secret-master-key"), Keys: filepath.Join(dir, "secret-keys.json"),
+		DSN: filepath.Join(dir, "worker.dsn"), CA: filepath.Join(dir, "s3-ca.pem"),
 		Certificate: filepath.Join(dir, "s3.crt"), PrivateKey: filepath.Join(dir, "s3.key"),
 	}
 	writes := []struct {
@@ -189,7 +225,8 @@ func writeStorageFiles(dir string, identity secretvalue.Value, dsn string, relay
 		data func() ([]byte, error)
 		mode os.FileMode
 	}{
-		{files.Key, func() ([]byte, error) { return revealed(identity) }, 0o600},
+		{files.Master, func() ([]byte, error) { return revealed(keys.master) }, 0o400},
+		{files.Keys, func() ([]byte, error) { return bytes.Clone(keys.manifest), nil }, 0o400},
 		{files.DSN, func() ([]byte, error) { return []byte(dsn), nil }, 0o600},
 		{files.CA, func() ([]byte, error) { return bytes.Clone(certificate), nil }, 0o644},
 		{files.Certificate, func() ([]byte, error) { return bytes.Clone(certificate), nil }, 0o600},

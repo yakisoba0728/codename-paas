@@ -7,7 +7,7 @@ and agent loops are not running, so what needs them is reported as blocked by th
 """
 
 import contextlib
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 import hashlib
 import hmac
 import http.client
@@ -352,7 +352,8 @@ class IntakePeer:
         self.image = pinned_image("busybox")
         self.runs = 0
 
-    def admit(self, observations, concurrent=False):
+    def run(self, steps, concurrent=False):
+        """Runs lookup steps (begin, or complete under a fence) in one peer process and returns one outcome each."""
         self.runs += 1
         name = "cn-r6c-intake-" + secrets.token_hex(6)
         argv = ["docker", "run", "--rm", "-i", "--name", name, "--label", f"{GATE_LABEL}={self.gate}",
@@ -362,10 +363,13 @@ class IntakePeer:
                 "--env", "CN_E2E_INTAKE_SOCKET=/fixture/socket/github-intake.sock",
                 "--env", f"CN_E2E_INTAKE_API_UID={os.geteuid()}", "--entrypoint", "/probe", self.image,
                 "-test.run=^TestGitHubIntakePeer$", "-test.timeout=60s"]
-        result = subprocess.run(argv, input=json.dumps({"observations": observations, "concurrent": concurrent}).encode(),
+        result = subprocess.run(argv, input=json.dumps({"steps": steps, "concurrent": concurrent}).encode(),
                                 capture_output=True, timeout=180, check=False)
         check(result.returncode == 0, f"intake 피어 실패: {result.stderr.decode(errors='replace')[-400:]}")
-        return json.loads(result.stdout.splitlines()[0])
+        outcomes = json.loads(result.stdout.splitlines()[0])
+        check(len(outcomes) == len(steps) and not any(outcome.get("error") for outcome in outcomes),
+              f"intake 단계 오류 {outcomes}")
+        return outcomes
 
 
 def free_port():
@@ -379,7 +383,6 @@ class GitHubBoundary:
     def __init__(self, run, fixture, api, webhooks, peer, source):
         self.run, self.fixture, self.api, self.webhooks, self.peer, self.source = run, fixture, api, webhooks, peer, source
         self.steps = {}
-        self.origin = datetime.now(timezone.utc)
 
     def github(self):
         return self.fixture.ask("github")
@@ -448,13 +451,25 @@ class GitHubBoundary:
         check(self.github()["deliveries"] == before, "크래시 뒤 수신 기록 변화")
         self.steps["crash"] = {"apiStarts": self.api.generation}
 
-    def observation(self, sha, offset, delivery=""):
-        return {"org": self.source["org"], "source": self.source["source"], "delivery": delivery, "ref": "refs/heads/main",
-                "sha": sha, "lookupStartedAt": (self.origin + timedelta(seconds=offset)).isoformat()}
+    def step(self, op, **fields):
+        return {"op": op, "org": self.source["org"], "source": self.source["source"], "ref": "refs/heads/main", **fields}
 
-    def admitted(self, label, observations, transitions, head, triggered, concurrent=False):
-        results = self.peer.admit(observations, concurrent)
-        check(results == ["ok"] * len(observations), f"{label}: intake 결과 {results}")
+    def begin(self, label):
+        (outcome,) = self.peer.run([self.step("begin")])
+        check(outcome["fence"] > 0, f"{label}: 조회 펜스를 받지 못함 {outcome}")
+        return outcome
+
+    def complete(self, label, fence, sha="", accepted=True, admitted=False, again=False, **fields):
+        """Completes a lookup under fence; again means the API asks the holder for one more lookup (the next fence)."""
+        if sha:
+            fields.setdefault("etag", etag(sha))
+        (outcome,) = self.peer.run([self.step("complete", fence=fence, sha=sha, **fields)])
+        check(outcome["accepted"] == accepted and outcome["admitted"] == admitted
+              and (outcome["fence"] == fence + 1 if again else outcome["fence"] == 0),
+              f"{label}: 펜스 {fence} 완료 결과 {outcome} (기대 accepted={accepted}, admitted={admitted}, again={again})")
+        return outcome
+
+    def settled(self, label, transitions, head, triggered):
         state = self.github()
         check(len(state["transitions"]) == transitions and state["headNumber"] == transitions and state["head"] == head
               and state["triggered"] == triggered,
@@ -462,23 +477,59 @@ class GitHubBoundary:
         self.steps[label] = {"transitions": transitions, "triggered": triggered}
         return state
 
+    def looked(self, label, sha, transitions, admitted, **fields):
+        """One whole lookup: begin, then complete under the fence it was given."""
+        self.complete(label, self.begin(label)["fence"], sha, admitted=admitted, **fields)
+        return self.settled(label, transitions, sha, transitions)
+
     def transitions(self):
         a, b, c, d = "1" * 40, "2" * 40, "3" * 40, "4" * 40
-        self.admitted("lost-webhook-poll", [self.observation(a, 0)], 1, a, 1)
-        self.admitted("same-head-again", [self.observation(a, 1)], 1, a, 1)
+        self.looked("lost-webhook-poll", a, 1, True)
+        self.looked("same-head-again", a, 1, False)
+        begun = self.begin("not-modified")
+        check(begun["etag"] == etag(a), f"not-modified: 조회 시작이 저장된 ETag를 주지 않음 {begun}")
+        self.complete("not-modified", begun["fence"], etag=begun["etag"], notModified=True)
+        self.settled("not-modified", 1, a, 1)
         hooked = str(uuid.uuid4())
-        state = self.admitted("move-to-b", [self.observation(b, 2, hooked)], 2, b, 2)
+        state = self.looked("move-to-b", b, 2, True, delivery=hooked)
         check(state["transitions"][-1]["delivery"] == hooked, "웹훅 관측의 전달 ID가 전이에 남지 않음")
-        self.admitted("back-to-a", [self.observation(a, 3)], 3, a, 3)
-        self.admitted("webhook-poll-race", [self.observation(c, 4, str(uuid.uuid4())), self.observation(c, 4.001)],
-                      4, c, 4, concurrent=True)
-        self.admitted("stale-lookup", [self.observation(b, 3.5)], 4, c, 4)
-        # QA16-005 order: the later-started lookup read the older head and arrives last. The lookup fence that must
-        # discard it (IR-4 A) is not implemented, so this records what the start-time comparison admits.
-        self.peer.admit([self.observation(d, 5)])
-        self.peer.admit([self.observation(c, 6)])
-        state = self.github()
+        self.looked("back-to-a", a, 3, True)
+        self.race(c)
+        self.stale(b, c)
+        return self.late_answer(c, d)
+
+    def race(self, c):
+        """A webhook lookup and a poll begin together: one holds the fence and the other only marks that the branch
+        must be looked up again, so the holder looks once more before the lookup ends."""
+        outcomes = self.peer.run([self.step("begin"), self.step("begin")], concurrent=True)
+        holders = [outcome["fence"] for outcome in outcomes if outcome["fence"]]
+        check(len(holders) == 1, f"webhook-poll-race: 동시 조회 시작 결과 {outcomes}")
+        again = self.complete("webhook-poll-race", holders[0], c, admitted=True, again=True, delivery=str(uuid.uuid4()))
+        self.complete("webhook-poll-race", again["fence"], c)
+        self.settled("webhook-poll-race", 4, c, 4)
+
+    def stale(self, b, c):
+        """An answer under a fence that is no longer current is dropped; the holder's own answer ends the lookup."""
+        fence = self.begin("stale-lookup")["fence"]
+        self.complete("stale-lookup", fence - 1, b, accepted=False)
+        self.complete("stale-lookup", fence, c)
+        self.settled("stale-lookup", 4, c, 4)
+
+    def late_answer(self, c, d):
+        """QA16-005 order: a lookup that starts while another is live gets no fence of its own. The holder's answer is
+        admitted and it looks again; an older head arriving late under the finished fence is discarded."""
+        first = self.begin("qa16-005-order")["fence"]
+        (joined,) = self.peer.run([self.step("begin")])
+        check(joined["fence"] == 0, f"qa16-005-order: 진행 중인 조회 옆에서 새 펜스 발급 {joined}")
+        again = self.complete("qa16-005-order", first, d, admitted=True, again=True)
+        self.complete("qa16-005-order", first, c, accepted=False)
+        self.complete("qa16-005-order", again["fence"], d)
+        state = self.settled("qa16-005-order", 5, d, 5)
         return {"transitions": len(state["transitions"]), "head": state["head"][:7], "spuriousTransition": state["head"] == c}
+
+
+def etag(sha):
+    return f'"{sha[:12]}"'
 
 
 def github_intake(bin_dir, box, env, evidence, gate):
@@ -512,7 +563,7 @@ def github_intake(bin_dir, box, env, evidence, gate):
         boundary.crash(first)
         fence = boundary.transitions()
         api.stop()
-    return {"steps": boundary.steps, "blocked": {"qa16-005-fence": fence}, "peerRuns": boundary.peer.runs,
+    return {"steps": boundary.steps, "fence": fence, "peerRuns": boundary.peer.runs,
             "elapsed_s": round(time.monotonic() - started, 1)}
 
 
@@ -539,12 +590,12 @@ def ownership(gate, files, probe, script, *capabilities):
 
 
 def hand_over(gate, files, probe, uid):
-    """The worker UID owns its key, DSN and probe socket directory; the API reaches the socket through the group.
+    """The worker UID owns its key files, DSN and probe socket directory; the API reaches the socket through the group.
 
     The harness sets the directory's mode (2750) while it still owns it: chown keeps a directory's setgid bit, but a
     chmod from a root outside the API's group would clear it.
     """
-    ownership(gate, files, probe, f"chown {uid}:{uid} /worker/backup.key /worker/worker.dsn && "
+    ownership(gate, files, probe, f"chown {uid}:{uid} /worker/secret-master-key /worker/secret-keys.json /worker/worker.dsn && "
                                   f"chown {uid}:{os.getegid()} /probe", "CHOWN")
     info = os.stat(probe)
     check(info.st_uid == uid and info.st_mode & 0o7777 == 0o2750, f"worker 소켓 디렉터리 인계 실패 ({oct(info.st_mode)})")
@@ -569,7 +620,8 @@ class BackupWorker:
                     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
                     "--volume", f"{binary}:/codename-server:ro", "--volume", f"{files}:/worker:ro",
                     "--volume", f"{probe}:/probe", "--env", f"CODENAME_INSTALLATION_ID={installation}",
-                    "--env", "CODENAME_BACKUP_KEY_FILE=/worker/backup.key",
+                    "--env", "CODENAME_SECRET_MASTER_KEY_FILE=/worker/secret-master-key",
+                    "--env", "CODENAME_SECRET_KEYS_FILE=/worker/secret-keys.json",
                     "--env", "CODENAME_DATABASE_DSN_FILE=/worker/worker.dsn",
                     "--env", "CODENAME_BACKUP_PROBE_SOCKET=/probe/backup.sock",
                     "--env", f"CODENAME_BACKUP_API_UID={os.geteuid()}", "--env", "SSL_CERT_FILE=/worker/s3-ca.pem",

@@ -18,8 +18,6 @@ ROLES = ("worker 작업 실행 루프와 gateway·signer 실행 루프 미배선
          "백업 프로브·실행기, 체크포인트 복제, 레지스트리 검사만 연결하고 RunWorker internal/cp/bootstrap/worker.go:50은 호출되지 않음)")
 WORKER_GITHUB = ("worker GitHub 공급 루프 미배선(configureGitHubSupply internal/cp/bootstrap/github_poll.go:22는 RunWorker에서만 호출): "
                  "서명 검증·실시간 head 조회·처리 표시·7일 보존 정리")
-FENCE = ("IR-4 A 조회 펜스 미구현: AdmitGitHubHead가 거둔 조회 시작 시각 비교를 쓰고 펜스 번호·30초 만료·재조회 표시·ETag 저장이 없음"
-         "(internal/adapters/postgres/webhooks.go:218-249, final/00-decisions.md:2475 QA16-005 정정)")
 PROCESS_CLOCK = ("프로세스 시계 주입 훅 없음(internal/platform/clock는 Real만): 계획 만료 시각은 검토 다이제스트에 결속되어"
                  "(internal/domain/plans/service.go:247) DB에서 옮기면 변조(E-PLATFORM-001)로 거부되므로, FakeClock은 토큰처럼"
                  " 결속되지 않은 저장 시각만 옮김")
@@ -186,7 +184,7 @@ CHAOS = {
     "CH-12": chaos("Git 웹훅 유실·중복·역순·폴링 경합", "PR·야간", ("supply", "api-process"),
                    ("internal/domain/supply/webhook_test.go:97 TestGitHubPushReplay",
                     "test/integration/postgres/api_webhooks_test.go:32 checkWebhookProcess"),
-                   rest=("receiveGitHubWebhook", "planSourceConnect"), units=(WORKER_GITHUB, FENCE), injection=("chaos-github",),
+                   rest=("receiveGitHubWebhook", "planSourceConnect"), units=(WORKER_GITHUB,), injection=("chaos-github",),
                    harness=(KILL, "IntakePeer(worker UID IPC)")),
     "CH-13": chaos("ACME 발급·갱신·DNS 검증 오류", "PR·야간", rest=("planRouteSet",), units=(AGENT, "ACME 스텁 또는 DNS 계정")),
     "CH-14": chaos("업그레이드 중단·헬스 실패", "야간·RC", units=("업그레이드 도구(test-upgrade-restore unavailable)", ROLES, VM)),
