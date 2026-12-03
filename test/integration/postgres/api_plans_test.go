@@ -193,7 +193,7 @@ decode(repeat('33',32),'hex'),'{}','[]',1,1,1,'change','instant',1,'Applied',now
 	require(t, err)
 	_, err = admin.Exec(f.ctx, `INSERT INTO codename.operations
 (org_id,id,plan_id,plan_digest,actor_id,subject_kind,subject_id,action,scope_kind,authority,authority_ref,trust_generation,policy_generation,phase)
-VALUES ($1,$2,$3,decode(repeat('33',32),'hex'),$4,'Organization',$1,'planProjectCreate','organization','controller',$4,1,1,'Queued')`,
+VALUES ($1,$2,$3,decode(repeat('33',32),'hex'),$4,'Organization',$1,'planProjectCreate','organization','managed',$4,1,1,'Queued')`,
 		otherOrg.String(), otherOperation.String(), otherPlan.String(), f.subject.String())
 	require(t, err)
 	_, err = admin.Exec(f.ctx, "INSERT INTO codename.operation_index (id,org_id) VALUES ($1,$2)", otherOperation.String(), otherOrg.String())
