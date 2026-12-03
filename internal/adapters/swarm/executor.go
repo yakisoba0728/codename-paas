@@ -15,7 +15,7 @@ var _ runtime.RuntimeExecutor = Executor{}
 
 func (Executor) Capabilities(_ context.Context, target runtime.TargetRef) (runtime.CapabilitySet, error) {
 	if target.Kind != work.RuntimeSwarm {
-		return runtime.CapabilitySet{}, errcode.RUN002
+		return runtime.CapabilitySet{}, errcode.RUN001
 	}
 	return runtime.CapabilitySet{
 		Runtime:     work.RuntimeSwarm,

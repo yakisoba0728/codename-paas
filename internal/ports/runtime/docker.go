@@ -1,29 +1,27 @@
 package runtime
 
 import (
-	"regexp"
+	"path"
 	"slices"
 	"strings"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
 type DockerOperation uint8
 
 const (
-	DockerEnsure DockerOperation = iota + 1
-	DockerStop
-	DockerRetire
-	DockerRemoveNetwork
-	DockerRemoveVolume
+	DockerEnsure DockerOperation = 1
+	DockerRetire DockerOperation = 3
 )
 
-// These local action kinds await a signed wire mapping.
+// WorkloadUID and WorkloadGID are shared by the restricted Docker and K profiles.
 const (
-	actionDockerStop work.ActionKind = 0x8001 + iota
-	actionDockerRemoveNetwork
-	actionDockerRemoveVolume
+	WorkloadUID        = 10000
+	WorkloadGID        = 10000
+	WorkloadEntrypoint = "/usr/local/bin/codename-entrypoint"
 )
 
 type DockerPlacement struct {
@@ -47,6 +45,7 @@ type DockerReplica struct {
 	Resource    ResourceRef
 	RevisionID  ID
 	ImageDigest Digest
+	SpecDigest  Digest
 	Running     bool
 	Address     string
 	Port        uint16
@@ -56,11 +55,6 @@ type DockerAction struct {
 	input ResolvedPlacement
 	kind  work.ActionKind
 }
-
-var (
-	repositoryPattern = regexp.MustCompile(`^[a-z0-9]+([.-][a-z0-9]+)*(:[0-9]{1,5})?(/[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*)+$`)
-	mountPattern      = regexp.MustCompile(`^/data(/[a-zA-Z0-9_-]+)*$`)
-)
 
 func NewDockerAction(input ResolvedPlacement) (DockerAction, error) {
 	if !validDockerScope(input) {
@@ -73,22 +67,12 @@ func NewDockerAction(input ResolvedPlacement) (DockerAction, error) {
 		if !validDockerWorkload(input) {
 			return DockerAction{}, errcode.RUN002
 		}
-	case DockerStop:
-		kind = actionDockerStop
 	case DockerRetire:
 		kind = work.ActionRetireRevision
-	case DockerRemoveNetwork:
-		kind = actionDockerRemoveNetwork
-	case DockerRemoveVolume:
-		kind = actionDockerRemoveVolume
-		if len(input.Docker.Volumes) != 1 || !validDockerVolumes(input) {
-			return DockerAction{}, errcode.RUN002
-		}
 	default:
 		return DockerAction{}, errcode.RUN001
 	}
-	if (input.Docker.Operation == DockerEnsure || input.Docker.Operation == DockerStop ||
-		input.Docker.Operation == DockerRetire) && input.RevisionID == (ID{}) {
+	if input.RevisionID == (ID{}) {
 		return DockerAction{}, errcode.RUN002
 	}
 	return DockerAction{input: cloneDockerPlacement(input), kind: kind}, nil
@@ -96,32 +80,26 @@ func NewDockerAction(input ResolvedPlacement) (DockerAction, error) {
 
 func validDockerScope(input ResolvedPlacement) bool {
 	spec := input.Docker
-	return spec != nil && spec.InstallationID != (ID{}) && spec.OrganizationID != (ID{}) &&
-		spec.EnvironmentID != (ID{}) && input.ApplicationID != (ID{}) &&
-		input.Target.Kind == work.RuntimeDocker && input.Target.TargetID != (ID{}) &&
-		input.Target.AgentID != (ID{}) && input.Resource.ID != (ID{}) &&
-		input.Resource.Generation != 0 && input.Resource.Fence != 0
+	return input.Target.Kind == work.RuntimeDocker && input.ValidRuntimePlacement() && spec.InstallationID != (ID{}) &&
+		spec.OrganizationID != (ID{}) && spec.EnvironmentID != (ID{}) && input.ApplicationID != (ID{})
 }
 
 func validDockerWorkload(input ResolvedPlacement) bool {
 	spec := input.Docker
-	registry, _, _ := strings.Cut(spec.Repository, "/")
-	explicit := strings.ContainsAny(registry, ".:") || registry == "localhost"
-	return input.ImageDigest != (Digest{}) && len(spec.Repository) <= 255 && explicit &&
-		repositoryPattern.MatchString(spec.Repository) && spec.Port != 0 && spec.Replicas > 0 &&
-		(len(spec.Volumes) == 0 || spec.Replicas == 1) && validDockerVolumes(input)
+	return input.ImageDigest != (Digest{}) && validate.OCIRepository(spec.Repository) &&
+		spec.Port != 0 && spec.Replicas == 1 && ValidDockerVolumes(input)
 }
 
-func validDockerVolumes(input ResolvedPlacement) bool {
+// ValidDockerVolumes is also used by the planner to classify invalid mount inputs.
+func ValidDockerVolumes(input ResolvedPlacement) bool {
 	spec := input.Docker
-	if len(spec.Volumes) > 16 {
+	if spec == nil || len(spec.Volumes) > 16 {
 		return false
 	}
 	claims := make(map[ID]bool, len(spec.Volumes))
 	for i, volume := range spec.Volumes {
 		if volume.ClaimID == (ID{}) || claims[volume.ClaimID] ||
-			volume.PinnedTargetID != input.Target.TargetID || len(volume.MountPath) > 128 ||
-			!mountPattern.MatchString(volume.MountPath) {
+			volume.PinnedTargetID != input.Target.TargetID || !validMountPath(volume.MountPath) {
 			return false
 		}
 		for _, prior := range spec.Volumes[:i] {
@@ -130,6 +108,19 @@ func validDockerVolumes(input ResolvedPlacement) bool {
 			}
 		}
 		claims[volume.ClaimID] = true
+	}
+	return true
+}
+
+func validMountPath(value string) bool {
+	if !strings.HasPrefix(value, "/") || value == "/" || path.Clean(value) != value ||
+		validate.Text(value, 128) != nil || strings.Contains(value, "\\") {
+		return false
+	}
+	for _, denied := range []string{"/proc", "/sys", "/dev", "/run/secrets", WorkloadEntrypoint} {
+		if pathContains(denied, value) || pathContains(value, denied) {
+			return false
+		}
 	}
 	return true
 }

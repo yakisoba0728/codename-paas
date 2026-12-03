@@ -3,6 +3,8 @@ package docker
 import (
 	"context"
 	"slices"
+	"strconv"
+	"time"
 
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/moby/moby/api/types/container"
@@ -73,11 +75,6 @@ func (e *Executor) inspectOwnedContainer(ctx context.Context, input runtime.Reso
 }
 
 func (e *Executor) cutover(ctx context.Context, input runtime.ResolvedPlacement, current container.InspectResponse, netID, imageID string, writers []string) error {
-	for _, id := range writers {
-		if err := e.stop(ctx, id); err != nil {
-			return err
-		}
-	}
 	if current.ID == "" {
 		var err error
 		current, err = e.create(ctx, input, netID, imageID)
@@ -85,6 +82,21 @@ func (e *Executor) cutover(ctx context.Context, input runtime.ResolvedPlacement,
 			return err
 		}
 	}
+	for _, id := range writers {
+		if err := e.stop(ctx, id); err != nil {
+			return err
+		}
+	}
+	if err := e.startRevision(ctx, input, current, netID, imageID); err != nil {
+		if len(writers) == 1 {
+			e.restoreWriter(ctx, current.ID, writers[0])
+		}
+		return err
+	}
+	return nil
+}
+
+func (e *Executor) startRevision(ctx context.Context, input runtime.ResolvedPlacement, current container.InspectResponse, netID, imageID string) error {
 	if current.State.Status != container.StateRunning {
 		if _, err := e.engine.ContainerStart(ctx, current.ID, client.ContainerStartOptions{}); err != nil {
 			return unknown(ctx)
@@ -94,10 +106,23 @@ func (e *Executor) cutover(ctx context.Context, input runtime.ResolvedPlacement,
 	if err != nil {
 		return err
 	}
-	if observed.ID == "" || observed.State.Status != container.StateRunning || !matchesContainer(observed, input, netID, imageID) {
+	if observed.State.Status != container.StateRunning || !matchesContainer(observed, input, netID, imageID) {
 		return unknown(ctx)
 	}
 	return nil
+}
+
+func (e *Executor) restoreWriter(ctx context.Context, candidate, prior string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+	defer cancel()
+	if err := e.stop(ctx, candidate); err != nil {
+		return
+	}
+	// Removing the candidate also fences a delayed Start by its old container ID.
+	if _, err := e.engine.ContainerRemove(ctx, candidate, client.ContainerRemoveOptions{}); err != nil {
+		return
+	}
+	_, _ = e.engine.ContainerStart(ctx, prior, client.ContainerStartOptions{})
 }
 
 func (e *Executor) create(ctx context.Context, input runtime.ResolvedPlacement, netID, imageID string) (container.InspectResponse, error) {
@@ -109,7 +134,7 @@ func (e *Executor) create(ctx context.Context, input runtime.ResolvedPlacement, 
 	result, err := e.engine.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: containerName(input), Image: imageID,
 		Config: &container.Config{
-			User: "65532:65532", Labels: containerLabels(input),
+			User: strconv.Itoa(runtime.WorkloadUID) + ":" + strconv.Itoa(runtime.WorkloadGID), Labels: containerLabels(input),
 			ExposedPorts: network.PortSet{port: {}},
 		},
 		HostConfig: &container.HostConfig{
@@ -183,7 +208,7 @@ func (e *Executor) volumeWriter(ctx context.Context, input runtime.ResolvedPlace
 		if !labelsMatch(attached.Config.Labels, resourceLabels(input)) {
 			return "", conflict()
 		}
-		if item.ID == currentID || (!attached.State.Running && !attached.State.Restarting) {
+		if !attached.State.Running && !attached.State.Restarting {
 			continue
 		}
 		if writer != "" {
@@ -191,19 +216,27 @@ func (e *Executor) volumeWriter(ctx context.Context, input runtime.ResolvedPlace
 		}
 		writer = item.ID
 	}
+	if writer == currentID {
+		return "", nil
+	}
 	return writer, nil
 }
 
 func (e *Executor) retire(ctx context.Context, input runtime.ResolvedPlacement) error {
 	item, err := e.targetContainer(ctx, input)
-	if err != nil || item.ID == "" {
+	if err != nil {
 		return err
 	}
-	if err := e.stop(ctx, item.ID); err != nil || input.Docker.Operation == runtime.DockerStop {
-		return err
+	if item.ID != "" {
+		if err := e.stop(ctx, item.ID); err != nil {
+			return err
+		}
+		_, err = e.engine.ContainerRemove(ctx, item.ID, client.ContainerRemoveOptions{})
+		if err := removal(ctx, err); err != nil {
+			return err
+		}
 	}
-	_, err = e.engine.ContainerRemove(ctx, item.ID, client.ContainerRemoveOptions{})
-	return removal(ctx, err)
+	return e.removeNetwork(ctx, input)
 }
 
 func (e *Executor) stop(ctx context.Context, id string) error {

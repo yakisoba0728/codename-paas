@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
@@ -177,5 +178,59 @@ func TestCheckpointAndAckFloors(t *testing.T) {
 		if err := j.Match(ctx, stale); !errors.Is(err, workcodec.ErrJournalDiverged) {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestLastAppliedExcludesFailedAndPendingReleases(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "journal.sqlite")
+	j, err := Open(ctx, path, agentID)
+	check(t, err)
+	t.Cleanup(func() { check(t, j.Close()) })
+	resource, err := work.ParseID(resourceID)
+	check(t, err)
+	first := envelope()
+	first.Input, err = workcodec.DecodeEnvelopeInput(append([]byte{0x0a, 0x26, 0x1a, 0x24}, secondID...))
+	check(t, err)
+	r, _, err := j.Accept(ctx, first, "key")
+	check(t, err)
+	applied, err := j.LastApplied(ctx, resource)
+	check(t, err)
+	if applied.Generation != 0 {
+		t.Fatalf("수락 기록이 적용으로 관측됨: %+v", applied)
+	}
+	r.ReceiptPhase = workcodec.Completed
+	check(t, j.Finish(ctx, first, r, "key"))
+	success, err := j.LastApplied(ctx, resource)
+	check(t, err)
+	if success.Generation != 1 || success.RevisionID.String() != secondID ||
+		success.OperationID.String() != operationID || success.Step != 1 || success.WorkDigest != work.Digest(first.WorkDigest) {
+		t.Fatalf("마지막 성공 단계: %+v", success)
+	}
+	next := workcodec.Clone(first)
+	next.Step, next.Sequence, next.ResourceGeneration, next.ResourceFence = 2, 2, 2, 2
+	next.WorkDigest[0]++
+	r, _, err = j.Accept(ctx, next, "key")
+	check(t, err)
+	r.ReceiptPhase = workcodec.Rejected
+	check(t, j.Finish(ctx, next, r, "key"))
+	applied, err = j.LastApplied(ctx, resource)
+	check(t, err)
+	if applied != success {
+		t.Fatalf("거부가 마지막 성공 단계를 바꿈: %+v", applied)
+	}
+	retire := workcodec.Clone(next)
+	retire.Step, retire.Sequence, retire.ResourceGeneration, retire.ResourceFence = 3, 3, 3, 3
+	retire.WorkDigest[0]++
+	retire.Input, err = workcodec.DecodeEnvelopeInput(append([]byte{0x1a, 0x26, 0x1a, 0x24}, secondID...))
+	check(t, err)
+	r, _, err = j.Accept(ctx, retire, "key")
+	check(t, err)
+	r.ReceiptPhase = workcodec.Completed
+	check(t, j.Finish(ctx, retire, r, "key"))
+	applied, err = j.LastApplied(ctx, resource)
+	check(t, err)
+	if applied.Generation != 3 || applied.Step != 3 || applied.RevisionID != (work.ID{}) {
+		t.Fatalf("은퇴 뒤 슬롯 상태: %+v", applied)
 	}
 }

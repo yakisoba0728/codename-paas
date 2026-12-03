@@ -30,7 +30,8 @@ type node struct {
 }
 
 func TestDinD(t *testing.T) {
-	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r3i-", UnixSocket: true})
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: testkit.DinDRunPrefix(t, "runtime"), UnixSocket: true})
 	var nodes [3]node
 	for i, lab := range labs {
 		nodes[i] = newNode(t, ctx, lab, byte(i))
@@ -41,11 +42,17 @@ func TestDinD(t *testing.T) {
 	t.Run("IR3-D-01", func(t *testing.T) {
 		checkConformance(t, nodes[0], placement(nodes[0], 50, repo, digest))
 	})
+	t.Run("CT-LC-02 same revision new release", func(t *testing.T) {
+		testSameRevisionNewRelease(t, nodes[0], digest)
+	})
 	t.Run("same OCI digest and isolated networks", func(t *testing.T) {
 		testPlacement(t, nodes, image, repo, digest)
 	})
 	t.Run("single writer and retained data", func(t *testing.T) {
 		testPinnedVolume(t, nodes, repo, digest)
+	})
+	t.Run("E2E-05 CH-07 edge to two Docker nodes", func(t *testing.T) {
+		testEdgeBackends(t, nodes, labs, digest)
 	})
 	t.Run("foreign collisions", func(t *testing.T) {
 		testForeign(t, nodes[2], image, repo, digest)
@@ -127,7 +134,7 @@ func observe(t *testing.T, n node, in runtime.ResolvedPlacement) runtime.Observa
 func onlyReplica(t *testing.T, n node, in runtime.ResolvedPlacement, running bool) runtime.DockerReplica {
 	t.Helper()
 	observation := observe(t, n, in)
-	if observation.Ready || len(observation.Docker) != 1 || observation.Docker[0].Running != running ||
+	if len(observation.Docker) != 1 || observation.Docker[0].Running != running ||
 		observation.Docker[0].ImageDigest != in.ImageDigest {
 		t.Fatalf("복제본 관측 불일치: %+v", observation)
 	}
@@ -147,7 +154,6 @@ func testPlacement(t *testing.T, nodes [3]node, image, repo string, digest work.
 	t.Helper()
 	for i, n := range nodes {
 		in := placement(n, 20, repo, digest)
-		in.Docker.Replicas = 3
 		apply(t, n, in)
 		item := onlyReplica(t, n, in, true)
 		assertHTTP(t, n, containerID(n.ctx, n, in), item, fixtureBody)
@@ -164,7 +170,7 @@ func testPlacement(t *testing.T, nodes [3]node, image, repo string, digest work.
 	must(n.engine.ContainerStart(n.ctx, foreign.ID, client.ContainerStartOptions{}))
 	other := onlyReplica(t, n, placement(n, 20, repo, digest), true)
 	assertUnreachable(t, n, containerID(n.ctx, n, in), other)
-	testStopRestart(t, n, in, foreign.ID)
+	testRetireIsolation(t, n, in, foreign.ID)
 }
 
 func testStatelessReplacement(t *testing.T, n node, prior runtime.ResolvedPlacement) {
@@ -192,26 +198,11 @@ func testStatelessReplacement(t *testing.T, n node, prior runtime.ResolvedPlacem
 	assertHTTP(t, n, containerID(n.ctx, n, next), item, fixtureBody)
 }
 
-func testStopRestart(t *testing.T, n node, in runtime.ResolvedPlacement, foreignID string) {
+func testRetireIsolation(t *testing.T, n node, in runtime.ResolvedPlacement, foreignID string) {
 	t.Helper()
 	ctx := n.ctx
 	before := must(n.engine.ContainerInspect(ctx, foreignID, client.ContainerInspectOptions{}))
-	original := containerID(ctx, n, in)
-	in.Docker.Operation = runtime.DockerStop
-	apply(t, n, in)
-	onlyReplica(t, n, in, false)
-	in.Docker.Operation = runtime.DockerEnsure
-	apply(t, n, in)
-	assertHTTP(t, n, containerID(ctx, n, in), onlyReplica(t, n, in, true), fixtureBody)
-	if containerID(ctx, n, in) != original {
-		t.Fatal("동일 리비전 재시작 시 컨테이너가 교체됨")
-	}
-
-	in.Docker.Operation = runtime.DockerRemoveNetwork
-	rejected(t, n, must(runtime.NewDockerAction(in)), "E-RES-002")
 	in.Docker.Operation = runtime.DockerRetire
-	apply(t, n, in)
-	in.Docker.Operation = runtime.DockerRemoveNetwork
 	apply(t, n, in)
 	if len(observe(t, n, in).Docker) != 0 {
 		t.Fatal("제거한 복제본이 남음")
@@ -240,16 +231,12 @@ func testPinnedVolume(t *testing.T, nodes [3]node, repo string, digest work.Dige
 		if _, err := (planner.Planner{}).Plan(wrong, runtime.Observation{}); err == nil {
 			t.Fatal("고정 대상 밖에 두 번째 writer를 계획함")
 		}
-		rejected(t, secondary, action, "E-RUN-002")
+		rejected(t, secondary, action, "E-AGENT-003")
 		volumes := must(secondary.engine.VolumeList(primary.ctx, client.VolumeListOptions{}))
 		if len(observe(t, secondary, wrong).Docker) != 0 || len(volumes.Items) != 0 {
 			t.Fatal("고정 대상 밖에 컨테이너 또는 볼륨이 생성됨")
 		}
 	}
-
-	in.Docker.Operation = runtime.DockerRemoveVolume
-	rejected(t, primary, must(runtime.NewDockerAction(in)), "E-RES-002")
-	in.Docker.Operation = runtime.DockerEnsure
 
 	old := in.RevisionID
 	in.RevisionID, in.Resource.Generation, in.Resource.Fence = work.ID{6}, 2, 2
@@ -265,11 +252,9 @@ func testPinnedVolume(t *testing.T, nodes [3]node, repo string, digest work.Dige
 	apply(t, primary, in)
 	in.RevisionID = newRevision
 	apply(t, primary, in)
-	in.Docker.Operation = runtime.DockerRemoveVolume
-	apply(t, primary, in)
 	volumes := must(primary.engine.VolumeList(primary.ctx, client.VolumeListOptions{}))
-	if len(volumes.Items) != 0 {
-		t.Fatal("명시적으로 제거한 볼륨이 남음")
+	if len(volumes.Items) != 1 {
+		t.Fatal("은퇴 뒤 관리 볼륨 보존 실패")
 	}
 }
 
@@ -297,7 +282,7 @@ func testForeign(t *testing.T, n node, image, repo string, digest work.Digest) {
 		Name: name(in), Image: image, HostConfig: &container.HostConfig{NetworkMode: "none"},
 	}))
 	must(n.engine.ContainerStart(ctx, foreign.ID, client.ContainerStartOptions{}))
-	for _, op := range []runtime.DockerOperation{runtime.DockerEnsure, runtime.DockerStop, runtime.DockerRetire} {
+	for _, op := range []runtime.DockerOperation{runtime.DockerEnsure, runtime.DockerRetire} {
 		in.Docker.Operation = op
 		rejected(t, n, must(runtime.NewDockerAction(in)), "E-RES-002")
 	}

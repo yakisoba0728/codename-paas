@@ -12,7 +12,8 @@ import (
 )
 
 func TestDinDDisruptions(t *testing.T) {
-	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r3-fault-", UnixSocket: true})
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: testkit.DinDRunPrefix(t, "fault"), UnixSocket: true})
 	var nodes [3]node
 	for i, lab := range labs {
 		nodes[i] = newNode(t, ctx, lab, byte(i))
@@ -47,7 +48,7 @@ func TestDinDDisruptions(t *testing.T) {
 			}
 			secondary := nodes[1]
 			action := must(runtime.NewDockerAction(target))
-			rejected(t, secondary, action, "E-RUN-002")
+			rejected(t, secondary, action, "E-AGENT-003")
 			volumes := must(secondary.engine.VolumeList(ctx, client.VolumeListOptions{}))
 			if len(volumes.Items) != 0 {
 				t.Fatal("단절 동안 다른 노드에 볼륨 생성")

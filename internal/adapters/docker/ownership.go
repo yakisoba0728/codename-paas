@@ -11,19 +11,19 @@ import (
 )
 
 const (
-	ownerLabel    = "com.codename.installation"
-	orgLabel      = "com.codename.organization"
-	targetLabel   = "com.codename.target"
-	appLabel      = "com.codename.application"
-	envLabel      = "com.codename.environment"
-	resourceLabel = "com.codename.resource"
-	revisionLabel = "com.codename.revision"
-	claimLabel    = "com.codename.claim"
-	genLabel      = "com.codename.generation"
-	fenceLabel    = "com.codename.fence"
-	digestLabel   = "com.codename.digest"
-	portLabel     = "com.codename.port"
-	specLabel     = "com.codename.spec"
+	ownerLabel    = "codename.example/installation"
+	orgLabel      = "codename.example/organization"
+	targetLabel   = "codename.example/target"
+	appLabel      = "codename.example/application"
+	envLabel      = "codename.example/environment"
+	resourceLabel = "codename.example/resource"
+	revisionLabel = "codename.example/revision"
+	claimLabel    = "codename.example/claim"
+	genLabel      = "codename.example/generation"
+	fenceLabel    = "codename.example/fence"
+	digestLabel   = "codename.example/digest"
+	portLabel     = "codename.example/port"
+	specLabel     = "codename.example/spec"
 )
 
 func scope(input runtime.ResolvedPlacement) map[string]string {

@@ -7,7 +7,12 @@ if [[ -n ${DOCKER_HOST:-} || $(docker context show) != default ]]; then
     exit 2
 fi
 
-tmp=$(mktemp -d /tmp/cn-r3c-XXXXXXXX)
+run_prefix=${CODENAME_IT_RUN_ID:-docker}
+if [[ ! $run_prefix =~ ^[a-z0-9][a-z0-9-]{0,15}$ ]]; then
+    printf '%s\n' 'CODENAME_IT_RUN_ID 형식이 잘못됐습니다.' >&2
+    exit 2
+fi
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/cdn-it-$run_prefix-edge-XXXXXXXX")
 run_id=${tmp##*/}
 label=codename.example/test-run="$run_id"
 traefik=docker.io/library/traefik:v3.8.0@sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17
@@ -45,27 +50,42 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 docker network create --label "$label" "$run_id" >/dev/null
-mkdir -p "$tmp/routes/dynamic" "$tmp/old" "$tmp/new" "$tmp/unready"
+mkdir -p "$tmp/routes/dynamic" "$tmp/old" "$tmp/new" "$tmp/unready" "$tmp/empty"
 chmod 0755 "$tmp/routes" "$tmp/routes/dynamic"
 printf '%s' old > "$tmp/old/index.html"
 printf '%s' new > "$tmp/new/index.html"
-for backend in old new; do
-    docker run -d --name "$run_id-$backend" --label "$label" --network "$run_id" \
-        --mount "type=bind,src=$tmp/$backend,dst=/www,readonly" \
-        "$busybox" httpd -f -p 8080 -h /www >/dev/null
-done
-cat > "$tmp/unready/respond" <<'EOF'
+docker run -d --name "$run_id-new" --label "$label" --network "$run_id" \
+    --mount "type=bind,src=$tmp/new,dst=/www,readonly" \
+    "$busybox" httpd -f -p 8080 -h /www >/dev/null
+docker run -d --name "$run_id-notfound" --label "$label" --network "$run_id" \
+    --mount "type=bind,src=$tmp/empty,dst=/www,readonly" \
+    "$busybox" httpd -f -p 8080 -h /www >/dev/null
+cat > "$tmp/respond" <<'EOF'
 #!/bin/sh
 cr=$(printf '\r')
 while IFS= read -r line && [ "$line" != "$cr" ]; do
     :
 done
-printf 'HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
+read -r status < /www/status
+body=$(cat /www/index.html)
+printf 'HTTP/1.1 %s Fixture\r\nContent-Length: %d\r\nLocation: /redirected\r\nConnection: close\r\n\r\n%s' "$status" "${#body}" "$body"
 EOF
-chmod 0755 "$tmp/unready/respond"
-docker run -d --name "$run_id-unready" --label "$label" --network "$run_id" \
-    --mount "type=bind,src=$tmp/unready,dst=/www,readonly" \
-    "$busybox" nc -lk -p 8080 -e /www/respond >/dev/null
+chmod 0755 "$tmp/respond"
+for backend in old unready unauthorized redirect health; do
+    mkdir -p "$tmp/$backend"
+    cp "$tmp/respond" "$tmp/$backend/respond"
+    case "$backend" in
+        old|health) status=200 ;;
+        unready) status=500 ;;
+        unauthorized) status=401 ;;
+        redirect) status=302 ;;
+    esac
+    printf '%s\n' "$status" > "$tmp/$backend/status"
+    printf '%s' "$backend" > "$tmp/$backend/index.html"
+    docker run -d --name "$run_id-$backend" --label "$label" --network "$run_id" \
+        --mount "type=bind,src=$tmp/$backend,dst=/www,readonly" \
+        "$busybox" nc -lk -p 8080 -e /www/respond >/dev/null
+done
 docker run -d --name "$run_id-edge" --label "$label" --network "$run_id" \
     --publish 127.0.0.1::8000 \
     --mount "type=bind,src=$tmp/routes/dynamic,dst=/dynamic,readonly" \
@@ -82,23 +102,15 @@ CN_R3C_EDGE_NEW=$(backend_ip new)
 CN_R3C_EDGE_UNREADY=$(backend_ip unready)
 export CN_R3C_EDGE_ADDRESS CN_R3C_EDGE_OLD CN_R3C_EDGE_NEW CN_R3C_EDGE_UNREADY
 export CN_R3C_EDGE_OLD_ROOT="$tmp/old"
+CN_R3C_EDGE_NOTFOUND=$(backend_ip notfound)
+CN_R3C_EDGE_UNAUTHORIZED=$(backend_ip unauthorized)
+CN_R3C_EDGE_REDIRECT=$(backend_ip redirect)
+export CN_R3C_EDGE_NOTFOUND CN_R3C_EDGE_UNAUTHORIZED CN_R3C_EDGE_REDIRECT
 
-mkdir "$tmp/health"
-printf '200\n' > "$tmp/health/status"
-cat > "$tmp/health/respond" <<'EOF'
-#!/bin/sh
-cr=$(printf '\r')
-while IFS= read -r line && [ "$line" != "$cr" ]; do
-    :
-done
-read -r status < /www/status
-printf 'HTTP/1.1 %s Fixture\r\nLocation: /redirected\r\nContent-Length: 6\r\nConnection: close\r\n\r\nhealth' "$status"
-EOF
-chmod 0755 "$tmp/health/respond"
-docker run -d --name "$run_id-health" --label "$label" --network "$run_id" \
-    --mount "type=bind,src=$tmp/health,dst=/www,readonly" \
-    "$busybox" nc -lk -p 8080 -e /www/respond >/dev/null
 CN_R3C_EDGE_HEALTH=$(backend_ip health)
 export CN_R3C_EDGE_HEALTH CN_R3C_EDGE_HEALTH_STATUS="$tmp/health/status"
-
-go test -tags=integration -race -count=1 -timeout=3m -v ./test/integration/edge
+args=()
+if [[ -n ${EDGE_RUN:-} ]]; then
+    args=(-run "$EDGE_RUN")
+fi
+go test -tags=integration -race -count=1 -timeout=3m -v "${args[@]}" ./test/integration/edge

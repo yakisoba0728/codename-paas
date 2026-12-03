@@ -3,11 +3,13 @@
 from contextlib import redirect_stderr
 import io
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from licenses import MODULE, REVIEWED_FILES, UNMODIFIED_MPL, check
+from licenses import MODULE, REVIEWED_FILES, UNMODIFIED_MPL, check, libc_test_license
 
 
 class LicenseTests(unittest.TestCase):
@@ -80,3 +82,22 @@ class LicenseTests(unittest.TestCase):
                 self.assertTrue(run(name, version, "h1:" + "A" * 43 + "="))
                 self.assertTrue(run(name, "v0.52.0", digest))
         self.assertTrue(run("example.com/other", "v1.0.0", "h1:x"))
+
+    def test_libc_test_fixture_requires_exact_module_file_and_hash(self):
+        base = "file://$GOPATH/pkg/mod/modernc.org/libc@v1.80.1/"
+        relative = "testdata/nsz.repo.hu/libc-test/src/math/crlibm/COPYING"
+        entry = {"urls": [base + relative], "value": "GPL-2.0", "spdxExpression": "GPL-2.0-only"}
+        item = {
+            "type": "go-module", "name": "modernc.org/libc", "version": "v1.80.1",
+            "metadata": {"h1Digest": "h1:ejn7HtTV3GknNKbklqWQ1nvUrfX8mTxs1D+xp/JQwy4="},
+            "licenses": [{"spdxExpression": "BSD-3-Clause", "urls": [base + "LICENSE"]}, entry],
+        }
+        with patch.dict(os.environ, {"SYFT_GOLANG_LOCAL_MOD_CACHE_DIR": "/fixture/cache"}), (
+            patch.object(Path, "read_bytes", return_value=b"fixture")
+        ), patch("licenses.hashlib.sha256") as hasher:
+            hasher.return_value.hexdigest.return_value = "dcc100d4161cc0b7177545ab6e47216f84857cda3843847c792a25289852dcaa"
+            self.assertTrue(libc_test_license(item, entry))
+            self.assertFalse(libc_test_license(item, {**entry, "urls": [base + "COPYING"]}))
+            self.assertFalse(libc_test_license({**item, "metadata": {"h1Digest": "h1:other"}}, entry))
+            hasher.return_value.hexdigest.return_value = "modified"
+            self.assertFalse(libc_test_license(item, entry))

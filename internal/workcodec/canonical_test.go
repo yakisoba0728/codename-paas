@@ -121,3 +121,25 @@ func TestSignedProtobufVarint(t *testing.T) {
 		t.Fatalf("failed to preserve signed seconds: %v", err)
 	}
 }
+
+func TestBackendHealthIsBoundByWorkInputDigest(t *testing.T) {
+	endpoint := &agentv1.BackendEndpoint{
+		Uid: "00000000-0000-4000-8000-000000000008", PrivateAddress: "10.2.0.4", Port: 8080,
+		Health: &agentv1.BackendHealth{
+			Kind: agentv1.ProbeKind_PROBE_KIND_HTTP, Path: "/ready", Port: 8080,
+			HttpSuccessMin: 200, HttpSuccessMax: 399, IntervalMillis: 3000, TimeoutMillis: 2000,
+		},
+	}
+	input := &agentv1.WorkInput{Action: &agentv1.WorkInput_ApplyRoute{
+		ApplyRoute: &agentv1.ApplyRoute{Backends: []*agentv1.BackendEndpoint{endpoint}},
+	}}
+	digest, err := InputDigest(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint.Health.Path = "/different"
+	changed, err := InputDigest(input)
+	if err != nil || changed == digest {
+		t.Fatalf("헬스 경로 변경이 서명 입력 digest에 반영되지 않음: %v", err)
+	}
+}
