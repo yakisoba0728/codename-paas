@@ -57,8 +57,10 @@ func TestServeEdge(t *testing.T) {
 	}
 	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12, ServerName: routeHost}
 	address := os.Getenv("CN_E2E_EDGE")
+	management, err := netip.ParseAddrPort(os.Getenv("CN_E2E_EDGE_ADMIN"))
+	require(t, err)
 	probe := func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
-		return probeRoute(ctx, client, address, host)
+		return probeRoute(ctx, client, address, management, host)
 	}
 	healthLog, err := os.Create(filepath.Join(fixtureDir(t), "health.jsonl"))
 	require(t, err)
@@ -104,7 +106,10 @@ func recordFailedHealth(log *os.File) traefik.BackendProbe {
 	}
 }
 
-func probeRoute(ctx context.Context, client *http.Client, address string, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
+// probeRoute requests the host through the edge and, like the agent, reads the served route revision from the
+// edge's loopback Traefik API, because the edge no longer names the revision in a response header.
+func probeRoute(ctx context.Context, client *http.Client, address string, management netip.AddrPort,
+	host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+address+"/", nil)
 	if err != nil {
 		return traefik.ProbeResponse{}, err
@@ -118,7 +123,8 @@ func probeRoute(ctx context.Context, client *http.Client, address string, host r
 	if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, 4096)); err != nil {
 		return traefik.ProbeResponse{}, err
 	}
-	return traefik.ProbeResponse{StatusCode: response.StatusCode, Revision: response.Header.Get(traefik.RevisionHeader)}, nil
+	revision, err := httpprobe.LocalTraefikRevision(ctx, management, string(host))
+	return traefik.ProbeResponse{StatusCode: response.StatusCode, Revision: revision}, err
 }
 
 func changeRoute(ctx context.Context, renderer *traefik.Renderer, last *runtime.LastKnownRoute, command routeCommand) (routeResult, error) {
