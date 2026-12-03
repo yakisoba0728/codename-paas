@@ -78,6 +78,8 @@ func excludedFromSignature(message protoreflect.Name, path string) bool {
 		return true
 	case "input":
 		return message == "SignedEnvelope"
+	case "proof":
+		return message == "EnrollmentPoll"
 	case "grant":
 		return message == "DataStreamGrant"
 	default:
