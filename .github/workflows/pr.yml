@@ -32,6 +32,10 @@ jobs:
           persist-credentials: false
       - env:
           CI_BASE: ${{ github.event.before }}
+          CI_FORCED_PUSH: ${{ github.event.forced }}
         run: |
           scripts/ci/runner-prereqs
+          if [[ "$CI_FORCED_PUSH" == true ]] && ! git cat-file -e "${CI_BASE}^{commit}" 2>/dev/null; then
+            CI_BASE=$(git merge-base origin/main "$GITHUB_SHA")
+          fi
           python3 -I tools/quality/test-changes.py "$CI_BASE"
