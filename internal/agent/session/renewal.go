@@ -20,8 +20,15 @@ func (l *live) renewCertificate(ctx context.Context, request Renewal) error {
 		request.Request.TrustGeneration != h.TrustGeneration {
 		return ErrAuthority
 	}
+	head, err := l.Journal.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	l.sequence++
+	frame := workcodec.Clone(request.Request)
+	frame.ReportProof = l.reportProof(head.Counter, l.sequence)
 	l.writable = false
-	if err := l.stream.Send(request.Request); err != nil {
+	if err := l.sendReport(ctx, frame, frame.ReportProof); err != nil {
 		return err
 	}
 	return l.await(ctx, func(frame workcodec.Message) (bool, error) {
