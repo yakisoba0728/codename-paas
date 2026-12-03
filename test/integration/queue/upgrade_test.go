@@ -17,6 +17,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/testkit"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
@@ -35,8 +36,8 @@ func TestUPINV06UpgradeRetainsAcceptedWork(t *testing.T) {
 
 	now := time.Now()
 	release := fixtureRelease{update.Release{Version: "v1.1.0", MinSafeVersion: installed, CompatibleUntil: now.Add(time.Hour)}}
-	host := &upgradeHost{active: installed, journal: upgrade.Journal{Current: installed}}
-	run := upgrade.Coordinator{Host: host, Fence: fixtureFence{store}, Now: func() time.Time { return now }}
+	host := &upgradeHost{active: installed, journal: upgrade.Journal{Current: installed}, migrator: rawPool(t, f.ctx, f.dsns["migrator"], "migrator")}
+	run := upgrade.Coordinator{Host: host, Fence: upgrade.DatabaseFence{Store: store, Installation: installation}, Now: func() time.Time { return now }}
 	expect(t, run.Apply(f.ctx, release, false), errInjectedDDL)
 	running()
 	expect(t, f.accept(t, blocked, nil), errcode.PLATFORM002)
@@ -49,6 +50,36 @@ func TestUPINV06UpgradeRetainsAcceptedWork(t *testing.T) {
 	must(t, f.admin.QueryRow(f.ctx, "SELECT count(*) FROM installation_audit WHERE installation_id=$1 AND action LIKE 'example.codename.upgrade.%'", installation.String()).Scan(&audits))
 	if audits != 4 {
 		t.Fatalf("upgrade and revert audit records = %d", audits)
+	}
+}
+
+// P01 and P03: the production fence holds writes once and never begins under
+// a restore or history-regression lock.
+func TestUPINV06UpgradeFenceHoldsOnce(t *testing.T) {
+	f := setup(t, "river")
+	store, err := postgres.Open(f.ctx, f.dsns["recovery"], postgres.Recovery, 2)
+	must(t, err)
+	defer store.Close()
+	fence := upgrade.DatabaseFence{Store: store, Installation: installation}
+	first := upgrade.Audit{ID: ports.ID{6: 0x40, 8: 0x80, 15: 2}, Action: upgrade.Started, Version: "v1.1.0", Stage: "backup"}
+	second := first
+	second.ID[15] = 3
+	must(t, fence.Begin(f.ctx, first, false))
+	expect(t, fence.Begin(f.ctx, second, false), postgres.ErrUpgradeFence)
+	must(t, fence.Finish(f.ctx, first, false))
+	expect(t, fence.Finish(f.ctx, first, false), postgres.ErrUpgradeFence)
+	for _, lock := range []string{"restore_locked = true", "issuance_lock_reason = 'cp-history-regressed'"} {
+		exec(t, f.ctx, f.admin, "UPDATE installations SET "+lock+" WHERE id=$1", installation.String())
+		expect(t, fence.Begin(f.ctx, second, false), postgres.ErrUpgradeFence)
+		exec(t, f.ctx, f.admin, "UPDATE installations SET restore_locked = false, issuance_lock_reason = NULL WHERE id=$1", installation.String())
+	}
+	if locked, err := fence.Locked(f.ctx); err != nil || locked {
+		t.Fatalf("refused fence changes left a hold: %v %v", locked, err)
+	}
+	var audits int
+	must(t, f.admin.QueryRow(f.ctx, "SELECT count(*) FROM installation_audit WHERE installation_id=$1 AND action LIKE 'example.codename.upgrade.%'", installation.String()).Scan(&audits))
+	if audits != 2 {
+		t.Fatalf("refused fence changes were audited: %d", audits)
 	}
 }
 
@@ -99,38 +130,29 @@ func workloadProbe(t *testing.T) func() {
 	}
 }
 
-type fixtureFence struct{ store *postgres.Store }
-
-func (f fixtureFence) Locked(ctx context.Context) (bool, error) {
-	return f.store.UpgradeLocked(ctx, installation)
-}
-func (f fixtureFence) Begin(ctx context.Context, a upgrade.Audit, locked bool) error {
-	return f.store.SetUpgradeFence(ctx, installation, a.ID, a.Action, a.Version, a.Stage, locked, true, true)
-}
-func (f fixtureFence) Finish(ctx context.Context, a upgrade.Audit, locked bool) error {
-	return f.store.SetUpgradeFence(ctx, installation, a.ID, a.Action, a.Version, a.Stage, true, locked, false)
-}
-
-func (f fixtureFence) Reject(ctx context.Context, a upgrade.Audit) error {
-	return f.store.RecordUpgradeRejection(ctx, installation, a.ID, a.Action, a.Version, a.Stage)
-}
-
 var errInjectedDDL = errors.New("expand interrupted")
 
+// upgradeHost applies part of an expand through the migrator role and then
+// fails, so that the prior binary must keep working on the expanded schema.
 type upgradeHost struct {
-	active  string
-	journal upgrade.Journal
+	active   string
+	journal  upgrade.Journal
+	migrator *pgxpool.Pool
 }
 
-func (h *upgradeHost) ActiveDigest() ([32]byte, error)  { return sha256.Sum256([]byte(h.active)), nil }
-func (h *upgradeHost) Activate(data []byte) error       { h.active = string(data); return nil }
-func (h *upgradeHost) Load() (upgrade.Journal, error)   { return h.journal, nil }
-func (h *upgradeHost) Save(value upgrade.Journal) error { h.journal = value; return nil }
-func (h *upgradeHost) Step(_ context.Context, step, _ string) error {
-	if step == "expand" {
-		return errInjectedDDL
+func (h *upgradeHost) ActiveDigest() ([32]byte, error)            { return sha256.Sum256([]byte(h.active)), nil }
+func (h *upgradeHost) Activate(data []byte) error                 { h.active = string(data); return nil }
+func (h *upgradeHost) Load() (upgrade.Journal, error)             { return h.journal, nil }
+func (h *upgradeHost) Save(value upgrade.Journal) error           { h.journal = value; return nil }
+func (h *upgradeHost) Step(context.Context, string, string) error { return nil }
+func (h *upgradeHost) Expand(ctx context.Context, version string, binary []byte) error {
+	if string(binary) != version {
+		return errors.New("expand outside the verified candidate")
 	}
-	return nil
+	if _, err := h.migrator.Exec(ctx, "ALTER TABLE operations ADD COLUMN IF NOT EXISTS upgrade_probe integer"); err != nil {
+		return err
+	}
+	return errInjectedDDL
 }
 
 type fixtureRelease struct{ release update.Release }

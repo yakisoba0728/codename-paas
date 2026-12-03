@@ -235,6 +235,15 @@ def postgres_fixture(evidence, name):
                "CN_TEST_PG_COVERPROFILE": str((evidence / f"{name}-coverage.out").resolve())}
 
 
+@contextmanager
+def runtime_agent():
+    with tempfile.TemporaryDirectory(prefix="cn-runtime-agent-") as directory:
+        binary = Path(directory) / "codename-agent"
+        subprocess.run(["go", "build", "-o", binary, "./cmd/codename-agent"],
+                       env=os.environ | {"CGO_ENABLED": "0"}, check=True, timeout=420)
+        yield str(binary)
+
+
 def run_suite(evidence, name, suite):
     path = suite["path"]
     labs = suite["labs"]
@@ -250,12 +259,9 @@ def run_suite(evidence, name, suite):
                            extra_env=env)
 
     if path == "test/integration/docker":
-        with tempfile.TemporaryDirectory(prefix="cn-uplink-agent-") as directory:
-            binary = Path(directory) / "codename-agent"
-            subprocess.run(["go", "build", "-o", binary, "./cmd/codename-agent"],
-                           env=os.environ | {"CGO_ENABLED": "0"}, check=True, timeout=420)
+        with runtime_agent() as binary:
             return execute(evidence, name, command, go_package(path), labs, required,
-                           extra_env={"CN_TEST_UPLINK_AGENT": str(binary)})
+                           extra_env={"CN_TEST_UPLINK_AGENT": binary})
     if runner in ("go", "roles"):
         result = execute(evidence, name, command, go_package(path), labs, required)
         if runner == "roles":
@@ -277,23 +283,25 @@ def run_suite(evidence, name, suite):
             raise ValueError(f"지원하지 않는 k3s 프로필 {selected}")
         if selected == "host" and os.environ.get("CI_PROFILE") != "protected":
             raise RuntimeError("호스트 k3s는 CI_PROFILE=protected에서 실행하세요.")
-        results = []
-        for profile in (selected,) if selected else ("gateway", "ingress"):
-            host = profile == "host"
-            args = ["host"] if host else ["isolated", profile]
-            required_by_profile = dict(suite.get("profile_required", {}))
-            if profile == "gateway":
-                extra = suite.get("isolated_profile_required", {}).get(profile, [])
-                required_by_profile[profile] = required_by_profile.get(profile, []) + extra
-            results.append(execute(
-                evidence, f"{name}-{profile}", [f"./{path}/run.sh", *args], go_package(path),
-                ("k3s",) if host else ("isolated-k3s",), required,
-                extra_env=env | {"R3B_COVERPROFILE": str((evidence / f"k3s-runtime-{profile}-coverage.out").resolve())}
-                | ({"R3B_NODE_LABEL_LAB": "1"} if profile == "gateway" else {}),
-                profile_required=required_by_profile,
-                profiles=("gateway" if host else profile,), profile_manages_lock=True,
-            ))
-        return all(results)
+        with runtime_agent() as binary:
+            results = []
+            for profile in (selected,) if selected else ("gateway", "ingress"):
+                host = profile == "host"
+                args = ["host"] if host else ["isolated", profile]
+                required_by_profile = dict(suite.get("profile_required", {}))
+                if profile == "gateway":
+                    extra = suite.get("isolated_profile_required", {}).get(profile, [])
+                    required_by_profile[profile] = required_by_profile.get(profile, []) + extra
+                results.append(execute(
+                    evidence, f"{name}-{profile}", [f"./{path}/run.sh", *args], go_package(path),
+                    ("k3s",) if host else ("isolated-k3s",), required,
+                    extra_env=env | {"R3B_CLUSTER_VERIFIER_BINARY": binary,
+                                     "R3B_COVERPROFILE": str((evidence / f"k3s-runtime-{profile}-coverage.out").resolve())}
+                    | ({"R3B_NODE_LABEL_LAB": "1"} if profile == "gateway" else {}),
+                    profile_required=required_by_profile,
+                    profiles=("gateway" if host else profile,), profile_manages_lock=True,
+                ))
+            return all(results)
     scripts = {"edge": "./deploy/lab/edge/run.sh", "routing": "./deploy/lab/access/run.sh"}
     return execute(evidence, name, [scripts[runner]], go_package(path), labs, required, extra_env=env)
 

@@ -44,6 +44,7 @@ type supplyFixture struct {
 	apiFixture
 	admin                                                             *pgx.Conn
 	backend                                                           *postgres.IdentityStore
+	stopAPI                                                           func() error
 	auth                                                              *identity.Service
 	clock                                                             *testClock
 	bearer                                                            string
@@ -143,11 +144,12 @@ VALUES ($1,'local','standard',$2)`, f.installation.String(), f.origin)
 		cancel()
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
+	f.stopAPI = func() error {
 		f.management.CloseIdleConnections()
 		cancel()
-		require(t, api.Wait())
-	})
+		return api.Wait()
+	}
+	t.Cleanup(func() { require(t, f.stopAPI()) })
 	f.useBootstrapSocket(t, socket, 5*time.Second)
 	f.waitReady(t)
 	f.bootstrap(t)

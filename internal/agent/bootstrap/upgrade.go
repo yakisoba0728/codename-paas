@@ -19,10 +19,10 @@ import (
 	"github.com/codename-dev/codename/internal/agent/executor"
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/update"
-	"github.com/codename-dev/codename/internal/transport/release"
+	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
-const agentUpgradeUsage = "usage: codename-agent upgrade [--version VERSION --binary-sha256 SHA256 --targets-sha256 SHA256]"
+const agentUpgradeUsage = "usage: codename-agent upgrade [--version VERSION --binary-sha256 SHA256 --targets-sha256 SHA256 | --reset-floor]"
 
 const (
 	agentPolicy  = "/etc/codename/agent-upgrade.json"
@@ -38,7 +38,7 @@ type agentUpgradeConfig struct {
 }
 
 func runAgentUpgrade(ctx context.Context, args []string, output io.Writer) int {
-	pin, err := readAgentPin(args)
+	options, err := readAgentArgs(args)
 	if errors.Is(err, flag.ErrHelp) {
 		_, _ = fmt.Fprintln(output, agentUpgradeUsage)
 		return 0
@@ -47,37 +47,43 @@ func runAgentUpgrade(ctx context.Context, args []string, output io.Writer) int {
 		_, _ = fmt.Fprintln(output, agentUpgradeUsage+" (root required)")
 		return 2
 	}
-	if err := applyAgentUpgrade(ctx, pin); err != nil {
+	if err := applyAgentUpgrade(ctx, options); err != nil {
 		_, _ = fmt.Fprintln(output, "agent upgrade:", err)
 		return 1
 	}
 	return 0
 }
 
-func readAgentPin(args []string) (*update.Pin, error) {
+type agentArgs struct {
+	pin        *update.Pin
+	resetFloor bool
+}
+
+func readAgentArgs(args []string) (agentArgs, error) {
 	flags := flag.NewFlagSet("agent upgrade", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	version := flags.String("version", "", "pinned release version")
 	binaryDigest := flags.String("binary-sha256", "", "pinned binary digest")
 	targetsDigest := flags.String("targets-sha256", "", "pinned TUF targets digest")
+	resetFloor := flags.Bool("reset-floor", false, "forget the last verified release floor")
 	if err := flags.Parse(args); err != nil {
-		return nil, err
+		return agentArgs{}, err
 	}
-	if flags.NArg() != 0 {
-		return nil, update.ErrPolicy
+	if flags.NArg() != 0 || (*resetFloor && flags.NFlag() != 1) {
+		return agentArgs{}, update.ErrPolicy
 	}
-	if flags.NFlag() == 0 {
-		return nil, nil
+	if flags.NFlag() == 0 || *resetFloor {
+		return agentArgs{resetFloor: *resetFloor}, nil
 	}
 	binary, binErr := hex.DecodeString(*binaryDigest)
 	targets, tufErr := hex.DecodeString(*targetsDigest)
 	if !update.ValidVersion(*version) || binErr != nil || tufErr != nil || len(binary) != sha256.Size || len(targets) != sha256.Size {
-		return nil, update.ErrPolicy
+		return agentArgs{}, update.ErrPolicy
 	}
-	return &update.Pin{Version: *version, BinarySHA256: binary, TargetsSHA256: targets}, nil
+	return agentArgs{pin: &update.Pin{Version: *version, BinarySHA256: binary, TargetsSHA256: targets}}, nil
 }
 
-func applyAgentUpgrade(ctx context.Context, pin *update.Pin) error {
+func applyAgentUpgrade(ctx context.Context, options agentArgs) error {
 	cfg, err := readAgentUpgradeConfig()
 	if err != nil {
 		return err
@@ -87,6 +93,9 @@ func applyAgentUpgrade(ctx context.Context, pin *update.Pin) error {
 		return err
 	}
 	defer unlock()
+	if options.resetFloor {
+		return update.ResetFloor(agentState)
+	}
 	current, err := readAgentVersion(cfg.InstalledVersion)
 	if err != nil {
 		return err
@@ -104,7 +113,7 @@ func applyAgentUpgrade(ctx context.Context, pin *update.Pin) error {
 		}
 		return view, err
 	}
-	if err := run.Apply(ctx, current, pin); err != nil {
+	if err := run.Apply(ctx, current, options.pin); err != nil {
 		return err
 	}
 	return update.WriteFile(agentCurrent, []byte(latest+"\n"), 0600)
@@ -132,11 +141,11 @@ func readAgentVersion(initial string) (string, error) {
 }
 
 func agentUpdater(cfg agentUpgradeConfig) (executor.AgentUpgrade, error) {
-	fetch, err := release.New(cfg.Repository.Repository)
+	fetch, err := egress.Downloads(egress.New(), cfg.Repository.Repository)
 	if err != nil {
 		return executor.AgentUpgrade{}, err
 	}
-	repo, err := update.NewRepository(cfg.Repository, fetch.GetRelease)
+	repo, err := update.NewRepository(cfg.Repository, fetch)
 	if err != nil {
 		return executor.AgentUpgrade{}, err
 	}

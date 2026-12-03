@@ -124,8 +124,11 @@ func (s *Service) mutate(ctx context.Context, action model.Action, subject model
 }
 
 func (s *Service) reject(ctx context.Context, action model.Action, subject model.SubjectID, denial error) error {
-	if errcode.Of(denial) == errcode.PLATFORM002 ||
-		(errcode.Of(denial) == errcode.AUTH001 && ports.HasRequestAudit(ctx)) {
+	if errcode.Of(denial) == errcode.PLATFORM002 {
+		return denial
+	}
+	if observer := ports.RequestAuditObserverFromContext(ctx); errcode.Of(denial) == errcode.AUTH001 && observer != nil {
+		observer.ObserveSubject(subject)
 		return denial
 	}
 	err := s.store.InIdentityTx(ctx, s.installation, func(txCtx context.Context, rows Rows) error {

@@ -13,7 +13,7 @@ import (
 const installUsage = "usage: codename-server install preflight [--external-dsn-file /absolute/path [--db-logins-file /absolute/path]] [--restore-dsn-file /absolute/path [--dba-prepared]]\n" + rotateKeyConfirmUsage
 
 func runInstall(ctx context.Context, args []string, output io.Writer) int {
-	if len(args) > 0 {
+	if len(args) != 0 {
 		switch args[0] {
 		case "confirm-secret-key":
 			return runConfirmSecretKey(ctx, args[1:], output)

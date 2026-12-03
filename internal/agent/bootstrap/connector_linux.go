@@ -45,12 +45,12 @@ func (runtimeConfig RuntimeConfig) openEdgeConnector() (*edgeConnector, error) {
 	engine := docker.CloudflaredConfig{Socket: runtimeConfig.DockerSocket, Network: connector.Network, TokenDirectory: connector.TokenDirectory}
 	return &edgeConnector{target: runtimeConfig.Target, installation: runtimeConfig.Installation, group: connector.Group, key: key,
 		apply: func(ctx context.Context, verified runtime.VerifiedEnvelope, action workcodec.TunnelConnectorAction, token secretvalue.Value) ([]runtime.TunnelConnectorObservation, error) {
-			return applyEdgeConnector(ctx, engine, connector.Server, verified, action, token, probe.CloudflaredConnectorID)
+			return applyEdgeConnector(ctx, engine, connector.Server, verified, action, token, probe.CloudflaredConnectorID, stageConnectorToken)
 		}}, nil
 }
 
 func applyEdgeConnector(ctx context.Context, config docker.CloudflaredConfig, server work.ID, verified runtime.VerifiedEnvelope,
-	action workcodec.TunnelConnectorAction, token secretvalue.Value, ready func(context.Context, netip.AddrPort) (string, error)) ([]runtime.TunnelConnectorObservation, error) {
+	action workcodec.TunnelConnectorAction, token secretvalue.Value, ready func(context.Context, netip.AddrPort) (string, error), stage connectorTokenStage) ([]runtime.TunnelConnectorObservation, error) {
 	engine, err := docker.OpenCloudflared(config, ready)
 	if err != nil {
 		return nil, err
@@ -67,7 +67,9 @@ func applyEdgeConnector(ctx context.Context, config docker.CloudflaredConfig, se
 	if action.Kind() == work.ActionRetireTunnelConnector {
 		return nil, engine.Stop(ctx, scope, action.Version)
 	}
-	if err := engine.Start(ctx, scope, action.Version, token); err != nil {
+	if err := engine.Start(ctx, scope, action.Version, func(ctx context.Context) error {
+		return stage(ctx, config.TokenDirectory, scope.Tunnel, action.Version, token)
+	}); err != nil {
 		return nil, err
 	}
 	return waitConnectorReadiness(ctx, engine, scope, action.Version)

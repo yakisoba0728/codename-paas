@@ -21,20 +21,23 @@ import (
 type requestAuditKey struct{}
 
 type requestAudit struct {
-	sink       ports.RequestAuditor
-	identity   *IdentityHandlers
-	entry      ports.RequestAudit
-	principal  ports.Principal
-	grant      work.ID
-	org        work.ID
-	explicit   bool
-	authFailed bool
+	sink                      ports.RequestAuditor
+	summaries                 *authenticationSummaries
+	identity                  *IdentityHandlers
+	entry                     ports.RequestAudit
+	principal                 ports.Principal
+	grant                     work.ID
+	org                       work.ID
+	explicit                  bool
+	installationWritten       bool
+	listener, reason          string
+	source                    netip.Addr
+	credential, credentialOrg work.ID
 }
 
 func (s *strictServer) newRequestAudit(op operation, r *http.Request) *requestAudit {
-	entry := ports.RequestAudit{Action: model.Action(op.id), Listener: op.surface.listenerName()}
+	entry := ports.RequestAudit{Action: model.Action(op.id)}
 	_, source := requestPeer(r)
-	entry.Source = source.Unmap()
 	params := chi.RouteContext(r.Context()).URLParams
 	entry.PathIDs = make(map[string]string, len(params.Keys))
 	for i, name := range params.Keys {
@@ -45,13 +48,22 @@ func (s *strictServer) newRequestAudit(op operation, r *http.Request) *requestAu
 	}
 	org, _ := work.ParseID(entry.PathIDs["orgId"])
 	return &requestAudit{sink: s.deps.RequestAudit, identity: s.deps.Identity, entry: entry,
+		summaries: s.authenticationSummaries, listener: op.surface.listenerName(), source: source.Unmap(),
 		org: org, explicit: chi.URLParam(r, "orgId") != ""}
 }
 
-func (a *requestAudit) observeOrganization(org work.ID) {
+func (a *requestAudit) ObserveOrganization(org work.ID) {
 	if !a.explicit {
 		a.org = org
 	}
+}
+
+func (a *requestAudit) ObserveSubject(subject ports.SubjectID) {
+	a.entry.Subject = subject
+}
+
+func (a *requestAudit) ObserveInstallationAudit() {
+	a.installationWritten = true
 }
 
 func requestPeer(r *http.Request) (string, netip.Addr) {
@@ -90,26 +102,36 @@ func observeAuthFailure(ctx context.Context, err error, reason string) {
 	if !ok || a.principal.Valid() || errcode.Of(err) != errcode.AUTH001 {
 		return
 	}
-	a.authFailed = true
-	a.entry.Reason = reason
+	a.reason = reason
 	var failure *identity.AuthFailure
 	if errors.As(err, &failure) {
-		a.entry.Reason = failure.Reason
-		a.entry.Credential = failure.Credential
-		a.entry.Organization = failure.Organization
+		a.reason = failure.Reason
+		a.credential = failure.Credential
+		a.credentialOrg = failure.Organization
 	}
 }
 
 func (a *requestAudit) write(ctx context.Context, status int) error {
 	entry := a.entry
-	if status == http.StatusUnauthorized && !a.principal.Valid() {
-		if !a.authFailed {
-			entry.Reason = "invalid"
+	if status == http.StatusUnauthorized && !a.principal.Valid() && entry.Subject == (ports.SubjectID{}) {
+		reason := a.reason
+		if reason == "" {
+			reason = "invalid"
 		}
-	} else if a.principal.Valid() {
+		a.summaries.add(time.Now(), ports.RequestIDFromContext(ctx),
+			authenticationSummaryKey{listener: a.listener, reason: reason, credential: a.credential, org: a.credentialOrg}, a.source)
+		return nil
+	}
+	if !a.principal.Valid() && entry.Subject == (ports.SubjectID{}) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if a.principal.Valid() {
 		entry.Subject = a.principal.ID()
 		entry.Organization = a.organization(ctx)
-	} else {
+	}
+	if entry.Organization == (work.ID{}) && a.installationWritten {
 		return nil
 	}
 	return a.sink.AppendRequestAudit(ctx, entry)
@@ -159,8 +181,6 @@ func (w *auditResponseWriter) record(ctx context.Context, status int) error {
 		return nil
 	}
 	w.recorded = true
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
 	err := w.audit.write(ctx, status)
 	if err != nil {
 		slog.ErrorContext(ctx, "request audit write failed", "requestId", work.ID(ports.RequestIDFromContext(ctx)).String(), "error", err)

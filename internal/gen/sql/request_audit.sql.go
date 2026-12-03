@@ -7,40 +7,41 @@ package sqlgen
 
 import (
 	"context"
-	"net/netip"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const recordInstallationRequestAudit = `-- name: RecordInstallationRequestAudit :exec
-SELECT record_installation_request_audit(
-    $1::uuid, $2::text, $3::text, $4::jsonb,
-    $5::text, $6::text, $7::inet, $8::uuid
-)
+const recordInstallationAuthenticationSummaries = `-- name: RecordInstallationAuthenticationSummaries :exec
+INSERT INTO installation_audit (installation_id, request_id, action, decision, safe_fields, occurred_at)
+SELECT $1, summary.request_id, 'authenticationFailure', 'denied', summary.safe_fields, summary.occurred_at
+FROM jsonb_to_recordset($2::jsonb)
+    AS summary(request_id uuid, safe_fields jsonb, occurred_at timestamptz)
 `
 
-type RecordInstallationRequestAuditParams struct {
-	RequestID    pgtype.UUID
-	Action       string
-	Result       string
-	SafeFields   []byte
-	Listener     string
-	Reason       string
-	SourceIp     *netip.Addr
-	CredentialID pgtype.UUID
+type RecordInstallationAuthenticationSummariesParams struct {
+	InstallationID pgtype.UUID
+	Summaries      []byte
 }
 
-func (q *Queries) RecordInstallationRequestAudit(ctx context.Context, arg RecordInstallationRequestAuditParams) error {
-	_, err := q.db.Exec(ctx, recordInstallationRequestAudit,
-		arg.RequestID,
-		arg.Action,
-		arg.Result,
-		arg.SafeFields,
-		arg.Listener,
-		arg.Reason,
-		arg.SourceIp,
-		arg.CredentialID,
-	)
+func (q *Queries) RecordInstallationAuthenticationSummaries(ctx context.Context, arg RecordInstallationAuthenticationSummariesParams) error {
+	_, err := q.db.Exec(ctx, recordInstallationAuthenticationSummaries, arg.InstallationID, arg.Summaries)
+	return err
+}
+
+const recordOrganizationAuthenticationSummaries = `-- name: RecordOrganizationAuthenticationSummaries :exec
+INSERT INTO audit_events (org_id, public_id, request_id, action, result, safe_fields, occurred_at)
+SELECT $1, gen_random_uuid(), summary.request_id, 'authenticationFailure', 'denied', summary.safe_fields, summary.occurred_at
+FROM jsonb_to_recordset($2::jsonb)
+    AS summary(request_id uuid, safe_fields jsonb, occurred_at timestamptz)
+`
+
+type RecordOrganizationAuthenticationSummariesParams struct {
+	OrgID     pgtype.UUID
+	Summaries []byte
+}
+
+func (q *Queries) RecordOrganizationAuthenticationSummaries(ctx context.Context, arg RecordOrganizationAuthenticationSummariesParams) error {
+	_, err := q.db.Exec(ctx, recordOrganizationAuthenticationSummaries, arg.OrgID, arg.Summaries)
 	return err
 }
 
@@ -71,20 +72,6 @@ func (q *Queries) RecordOrganizationRequestAudit(ctx context.Context, arg Record
 		arg.Result,
 		arg.SafeFields,
 	)
-	return err
-}
-
-const summarizeRevokedOrganizationCredential = `-- name: SummarizeRevokedOrganizationCredential :exec
-SELECT summarize_revoked_organization_credential($1::uuid, $2::uuid)
-`
-
-type SummarizeRevokedOrganizationCredentialParams struct {
-	RequestID    pgtype.UUID
-	CredentialID pgtype.UUID
-}
-
-func (q *Queries) SummarizeRevokedOrganizationCredential(ctx context.Context, arg SummarizeRevokedOrganizationCredentialParams) error {
-	_, err := q.db.Exec(ctx, summarizeRevokedOrganizationCredential, arg.RequestID, arg.CredentialID)
 	return err
 }
 

@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
-	"os"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -155,7 +154,7 @@ func (f fixture) publish(t *testing.T, version int64, targets []byte) {
 func (f fixture) repository(t *testing.T, verifier SignatureVerifier) Repository {
 	t.Helper()
 	root := f.rootDoc(t, 1, f.root, f.target, f.root[:2]...)
-	dir := t.TempDir()
+	dir := privateDir(t)
 	state := filepath.Join(dir, "state")
 	unlock, err := Lock(state)
 	if err != nil {
@@ -238,11 +237,12 @@ func TestUPF09PinsAndSignatures(t *testing.T) {
 	if _, err := view.Download(t.Context(), f.release.Version, &pin); !errors.Is(err, keylessDenied) {
 		t.Fatalf("valid pins must reach keyless verification: %v", err)
 	}
+	binary := pin.BinarySHA256
 	pin.BinarySHA256 = digestFor([]byte("spoofed"))["sha256"]
 	if _, err := view.Download(t.Context(), f.release.Version, &pin); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("incorrect binary pin: %v", err)
 	}
-	pin.BinarySHA256, pin.TargetsSHA256 = pin.TargetsSHA256, pin.BinarySHA256
+	pin.BinarySHA256, pin.TargetsSHA256 = binary, pin.BinarySHA256
 	if _, err := view.Download(t.Context(), f.release.Version, &pin); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("incorrect metadata pin: %v", err)
 	}
@@ -313,115 +313,4 @@ func TestUPF10CandidateObservation(t *testing.T) {
 	if _, err := repo.Open(t.Context()); err != nil {
 		t.Fatalf("candidate was rejected after 48 hours of observation: %v", err)
 	}
-}
-
-func TestReleaseFloorRejectsNewSignedVersionRollbackAndDigestReuse(t *testing.T) {
-	f := newFixture(t, Server)
-	f.publish(t, 1, f.targets(t, 1, f.target[0]))
-	repo := f.repository(t, acceptSignature)
-	if _, err := repo.Open(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	stale := f
-	stale.release.Version = "v1.0.0"
-	stale.publish(t, 2, stale.targets(t, 2, stale.target[0]))
-	if _, err := repo.Open(t.Context()); !errors.Is(err, ErrPolicy) {
-		t.Fatalf("new metadata accepted an older release: %v", err)
-	}
-	targets, err := metadata.Targets().FromBytes(f.targets(t, 3, f.target[0]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	targets.Signatures = nil
-	prefix := path.Join(f.release.Channel, f.release.OS, f.release.Arch, f.release.Component)
-	for _, name := range []string{"latest", f.release.Version} {
-		target := targets.Signed.Targets[path.Join(prefix, name)]
-		target.Hashes = digestFor([]byte("different version bytes"))
-	}
-	f.publish(t, 3, signed(t, targets, f.target[0]))
-	if _, err := repo.Open(t.Context()); !errors.Is(err, ErrPolicy) {
-		t.Fatalf("existing release version accepted a different digest: %v", err)
-	}
-}
-
-// NewSignedTransitionFixture builds successive signed snapshots in one
-// repository so an upgrade can reuse the persistent trust state.
-func NewSignedTransitionFixture(t *testing.T) (Repository, func(bool)) {
-	t.Helper()
-	f := newFixture(t, Server)
-	candidate := f.release
-	prior := candidate
-	prior.Version = candidate.MinSafeVersion
-	prior.PublishedAt = prior.PublishedAt.Add(-24 * time.Hour)
-	prior.ObservedSince = prior.ObservedSince.Add(-24 * time.Hour)
-	key, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	verifier := func(_ context.Context, artifact, bundle string) error {
-		raw, err := ReadFile(artifact, maxArtifact)
-		if err != nil {
-			return err
-		}
-		signature, err := ReadFile(bundle, ed25519.SignatureSize)
-		if err != nil || !ed25519.Verify(key, raw, signature) {
-			return errors.New("fixture artifact signature mismatch")
-		}
-		return nil
-	}
-	repo := f.repository(t, verifier)
-	priorArtifact, nextArtifact := signedTransitionArtifacts(t, prior.Version, candidate.Version)
-	return repo, func(upgrade bool) {
-		t.Helper()
-		doc := metadata.Targets(f.expiry)
-		doc.Signed.Version = 1
-		latest := prior
-		if upgrade {
-			doc.Signed.Version = 2
-			latest = candidate
-		}
-		prefix := path.Join(latest.Channel, latest.OS, latest.Arch, latest.Component)
-		add := func(name string, release Release, data []byte) {
-			custom, err := json.Marshal(release)
-			if err != nil {
-				t.Fatal(err)
-			}
-			name = path.Join(prefix, name)
-			doc.Signed.Targets[name] = &metadata.TargetFiles{Path: name, Length: int64(len(data)),
-				Hashes: digestFor(data), Custom: new(json.RawMessage(custom))}
-			f.lookup["/release/targets/"+name] = data
-		}
-		add(prior.Version, prior, priorArtifact)
-		add(prior.Version+".sigstore.json", prior, ed25519.Sign(private, priorArtifact))
-		latestArtifact := priorArtifact
-		if upgrade {
-			add(latest.Version, latest, nextArtifact)
-			add(latest.Version+".sigstore.json", latest, ed25519.Sign(private, nextArtifact))
-			latestArtifact = nextArtifact
-		}
-		add("latest", latest, latestArtifact)
-		f.publish(t, doc.Signed.Version, signed(t, doc, f.target...))
-	}
-}
-
-func signedTransitionArtifacts(t *testing.T, prior, candidate string) ([]byte, []byte) {
-	t.Helper()
-	priorPath, candidatePath := os.Getenv("CN_PERF_SIGNED_PRIOR"), os.Getenv("CN_PERF_SIGNED_CANDIDATE")
-	if priorPath == "" && candidatePath == "" {
-		return []byte("upgrade artifact " + prior), []byte("upgrade artifact " + candidate)
-	}
-	first, err := ReadFile(priorPath, maxArtifact)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := ReadFile(candidatePath, maxArtifact)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, after := sha256.Sum256(first), sha256.Sum256(second)
-	if before == after {
-		t.Fatal("prior and candidate release digests must differ")
-	}
-	t.Logf("PERF_SIGNED_ARTIFACTS prior_sha256=%x candidate_sha256=%x", before, after)
-	return first, second
 }

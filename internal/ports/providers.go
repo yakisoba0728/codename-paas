@@ -236,3 +236,9 @@ type OperatorAttestation struct {
 type ProviderTunnelFinalizer interface {
 	FinalizeTunnel(context.Context, ID, OperationID) error
 }
+
+const MaxConnectorAttempts = 5
+
+func ConnectorRetryDelay(attempt uint32) time.Duration {
+	return 30 * time.Second << min(max(attempt, 1)-1, MaxConnectorAttempts-1)
+}

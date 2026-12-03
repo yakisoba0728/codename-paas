@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/platform/update"
@@ -56,5 +57,35 @@ func TestAgentHealthFailureRestoresPreviouslyVerifiedBinary(t *testing.T) {
 	}
 	if err := run.Apply(t.Context(), active, nil); !errors.Is(err, failed) || active != "v1.0.0" {
 		t.Fatalf("failure = %v, active = %v", err, active)
+	}
+}
+
+func TestUPF09AgentGuards(t *testing.T) {
+	failed := errors.New("candidate failed health probe")
+	for _, scenario := range []struct {
+		name, current, active string
+		compatible            bool
+		installs              []string
+		want                  error
+	}{
+		{"downgrade", "v1.2.0", "v1.2.0", true, nil, update.ErrPolicy},
+		{"same-version-other-binary", "v1.1.0", "replaced", false, nil, update.ErrPolicy},
+		{"active-differs-from-signed-current", "v1.0.0", "replaced", true, nil, update.ErrPolicy},
+		{"no-rollback-below-safety-floor", "v0.9.0", "v0.9.0", true, []string{"v1.1.0"}, failed},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			var installs []string
+			run := AgentUpgrade{
+				Open: func(context.Context) (AgentRelease, error) {
+					return agentReleaseFixture{compatible: scenario.compatible}, nil
+				},
+				ReadActive: func() ([sha256.Size]byte, error) { return sha256.Sum256([]byte(scenario.active)), nil },
+				Install:    func(raw []byte) error { installs = append(installs, string(raw)); return nil },
+				Health:     func(context.Context) error { return failed },
+			}
+			if err := run.Apply(t.Context(), scenario.current, nil); !errors.Is(err, scenario.want) || !slices.Equal(installs, scenario.installs) {
+				t.Fatalf("apply = %v, installs = %v", err, installs)
+			}
+		})
 	}
 }

@@ -2,16 +2,19 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"os"
+	"path/filepath"
 	"time"
 
-	kubeexec "github.com/codename-dev/codename/internal/adapters/kubernetes"
 	"github.com/codename-dev/codename/internal/cp/rest"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	"github.com/codename-dev/codename/internal/transport/clusterverify"
 )
 
 type clusterRegistration struct {
@@ -19,9 +22,9 @@ type clusterRegistration struct {
 	Cluster      work.ID
 	Target       work.ID
 	Connector    work.ID
-	Account      kubeexec.ServiceAccount
-	Routing      kubeexec.Config
-	Evidence     kubeexec.Evidence
+	Account      jsontext.Value
+	Routing      jsontext.Value
+	Evidence     jsontext.Value
 }
 
 type clusterRegistrationKey struct {
@@ -56,11 +59,14 @@ func configuredClusterResolver(path string, installation work.ID, store clusterR
 			registrations[key] = entry
 		}
 	}
-	return clusterResolver(installation, store, registrations, func(ctx context.Context, entry clusterRegistration, target runtime.TargetRef) (runtime.ClusterVerifier, error) {
-		routing := entry.Routing
-		routing.Target, routing.Installation = target, installation
-		routing.Evidence = func(context.Context, runtime.TargetRef) kubeexec.Evidence { return entry.Evidence }
-		return kubeexec.OpenServiceAccount(ctx, entry.Account, routing)
+	return clusterResolver(installation, store, registrations, func(_ context.Context, entry clusterRegistration, target runtime.TargetRef) (runtime.ClusterVerifier, error) {
+		server, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		return clusterverify.New(filepath.Join(filepath.Dir(server), "codename-agent"), clusterverify.Request{
+			Installation: installation, Target: target, Account: entry.Account, Routing: entry.Routing, Evidence: entry.Evidence,
+		}), nil
 	}), nil
 }
 

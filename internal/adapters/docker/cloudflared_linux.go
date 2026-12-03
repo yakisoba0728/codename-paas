@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
-	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
@@ -123,21 +122,14 @@ func (c *Cloudflared) networkID(ctx context.Context) (string, error) {
 	return net.ID, nil
 }
 
-func (c *Cloudflared) Ensure(ctx context.Context, scope CloudflaredScope, version work.ID, token secretvalue.Value) ([]RunningConnector, error) {
-	if err := c.Start(ctx, scope, version, token); err != nil {
-		return nil, err
-	}
-	return c.ObserveConnectors(ctx, scope, version)
-}
-
-func (c *Cloudflared) Start(ctx context.Context, scope CloudflaredScope, version work.ID, token secretvalue.Value) error {
+func (c *Cloudflared) Start(ctx context.Context, scope CloudflaredScope, version work.ID, stage func(context.Context) error) error {
 	netID, err := c.networkID(ctx)
 	if err != nil {
 		return err
 	}
 	labels := cloudflaredLabels(scope)
 	labels[connectorVersionLabel] = version.String()
-	item, err := c.ensureContainer(ctx, labels, scope.Tunnel, version, netID, token)
+	item, err := c.ensureContainer(ctx, labels, scope.Tunnel, version, netID, stage)
 	if err != nil {
 		return err
 	}
@@ -155,14 +147,14 @@ func cloudflaredLabels(scope CloudflaredScope) map[string]string {
 }
 
 func (c *Cloudflared) ensureContainer(ctx context.Context, labels map[string]string, tunnel, version work.ID, netID string,
-	token secretvalue.Value) (container.InspectResponse, error) {
+	stage func(context.Context) error) (container.InspectResponse, error) {
 	name := "cn-cloudflared-" + version.String()
 	image, err := c.engine.ImageInspect(ctx, cloudflaredImage)
 	if err != nil || image.ID == "" || image.Config == nil || len(image.Config.Volumes) != 0 ||
 		!matchesImageDigest(image.RepoDigests, cloudflaredImage) {
 		return container.InspectResponse{}, errcode.TUN001
 	}
-	if err := c.writeToken(tunnel, version, token); err != nil {
+	if err := stage(ctx); err != nil {
 		return container.InspectResponse{}, err
 	}
 	inspect, err := c.engine.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
@@ -218,20 +210,23 @@ func matchesCloudflared(item container.InspectResponse, labels map[string]string
 }
 
 func (c *Cloudflared) tokenFile(tunnel, version work.ID) string {
-	return filepath.Join(c.directory, tunnel.String()+"-"+version.String()+".token")
+	return connectorFile(c.directory, tunnel, version)
 }
 
-func (c *Cloudflared) writeToken(tunnel, version work.ID, token secretvalue.Value) error {
-	return token.Reveal(func(raw []byte) error {
-		if len(raw) == 0 || len(raw) > 4096 {
-			return errcode.SECRET001
-		}
-		path := c.tokenFile(tunnel, version)
-		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-			return compareConnectorToken(path, raw)
-		}
-		return writeConnectorToken(path, raw)
-	})
+func connectorFile(directory string, tunnel, version work.ID) string {
+	return filepath.Join(directory, tunnel.String()+"-"+version.String()+".token")
+}
+
+func StageConnectorToken(directory string, tunnel, version work.ID, raw []byte) error {
+	if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory || tunnel == (work.ID{}) || version == (work.ID{}) ||
+		len(raw) == 0 || len(raw) > 4096 || checkConnectorDirectory(directory) != nil {
+		return errcode.SECRET001
+	}
+	path := connectorFile(directory, tunnel, version)
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		return compareConnectorToken(path, raw)
+	}
+	return writeConnectorToken(path, raw)
 }
 
 func writeConnectorToken(path string, raw []byte) error {

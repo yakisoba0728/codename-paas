@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,8 +37,13 @@ func TestPostgresRequestAudit(t *testing.T) {
 	t.Run("Placement", f.checkRequestPlacement)
 	t.Run("AIPolicy", f.checkAIPolicyAudit)
 	t.Run("StandaloneDenial", f.checkStandalonePlanDenial)
+	t.Run("LoginAttribution", f.checkLoginAttribution)
+	t.Run("LegacyToken", f.checkLegacyAuditToken)
 	t.Run("401", f.checkAuthenticationAudit)
-	t.Run("RLS", func(t *testing.T) { f.checkAuditRLS(t, dsns["api"]) })
+	t.Run("RLS", func(t *testing.T) {
+		f.checkAuditRLS(t, dsns["api"])
+		f.checkAuditMutationRights(t, dsns)
+	})
 }
 
 func (f *supplyFixture) auditRequest(t *testing.T, method, path, token string, body any, headers map[string]string, status int) string {
@@ -63,20 +69,37 @@ func (f *supplyFixture) checkRequestPlacement(t *testing.T) {
 	}
 	for _, org := range []work.ID{f.other, newFixtureID(t)} {
 		request := f.auditRequest(t, http.MethodGet, "/api/v1/organizations/"+org.String(), f.bearer, nil, nil, 404)
-		f.checkInstallationOnly(t, request, "getOrg")
+		f.checkInstallationOnly(t, request, "getOrg", f.subject)
+		request = f.auditRequest(t, http.MethodGet, "/api/v1/organizations/"+org.String(), bearer, nil, nil, 404)
+		f.checkInstallationOnly(t, request, "getOrg", tokenID(t, f, []string{"projects:read", "audit:read"}))
 	}
 	f.checkHistoryAuditScope(t)
 	missingPlan := "/api/v1/change-plans/" + newFixtureID(t).String()
-	f.checkInstallationOnly(t, f.auditRequest(t, http.MethodGet, missingPlan, f.bearer, nil, nil, 404), "getChangePlan")
+	f.checkInstallationOnly(t, f.auditRequest(t, http.MethodGet, missingPlan, f.bearer, nil, nil, 404), "getChangePlan", f.subject)
+
+	f.checkMalformedAuditPath(t)
 
 	input := server.BuildPoolPlan{Name: "audit-pool", Spec: server.BuildPoolSpec{
 		Architecture: "amd64", MaxConcurrent: 2, ServerRefs: []server.UID{server.UID(f.builder)},
 	}}
 	var plan server.ChangePlan
-	f.callHeaders(t, false, http.MethodPost, f.orgPath+"/build-pools/plan", f.bearer, input,
-		map[string]string{"Idempotency-Key": rand.Text()}, 201, &plan)
+	res := f.send(f.ctx, false, http.MethodPost, f.orgPath+"/build-pools/plan", f.bearer, input,
+		map[string]string{"Idempotency-Key": rand.Text()})
+	require(t, res.err)
+	if res.status != 201 {
+		t.Fatalf("plan creation returned %d: %s", res.status, res.body)
+	}
+	require(t, json.Unmarshal(res.body, &plan))
+	var count int
+	require(t, f.admin.QueryRow(f.ctx, "SELECT count(*) FROM codename.audit_events WHERE org_id=$1 AND request_id=$2",
+		f.org.String(), res.headers.Get("X-Request-Id")).Scan(&count))
+	if count != 1 {
+		t.Fatalf("plan creation recorded %d audit events", count)
+	}
 	planID := work.ID(plan.Metadata.Uid).String()
-	request := f.auditRequest(t, http.MethodPost, "/api/v1/change-plans/"+planID+"/apply", f.bearer, map[string]string{},
+	request := f.auditRequest(t, http.MethodGet, "/api/v1/change-plans/"+planID, bearer, nil, nil, 404)
+	f.checkAuditRow(t, request, "getChangePlan", errcode.RES001, map[string]string{"planId": planID})
+	request = f.auditRequest(t, http.MethodPost, "/api/v1/change-plans/"+planID+"/apply", f.bearer, map[string]string{},
 		map[string]string{"If-Match": `"sha256:` + strings.Repeat("1", 64) + `"`, "Idempotency-Key": rand.Text()}, 412)
 	f.checkAuditRow(t, request, "applyChangePlan", errcode.PLAN001, map[string]string{"planId": planID})
 	var page server.AuditEntryPage
@@ -85,9 +108,37 @@ func (f *supplyFixture) checkRequestPlacement(t *testing.T) {
 		t.Fatalf("organization audit did not expose the response decision: %+v", page.Items)
 	}
 
+	f.checkImplicitOperationAudit(t, plan)
+
 	f.auditRequest(t, http.MethodPost, f.orgPath+"/tokens", f.bearer,
 		map[string]any{"kind": "pat", "scopes": []string{"audit:read"}, "projectRef": f.project},
 		map[string]string{"Idempotency-Key": rand.Text(), "Codename-Step-Up": strings.Repeat("A", 43)}, 422)
+}
+
+func (f *supplyFixture) checkMalformedAuditPath(t *testing.T) {
+	t.Helper()
+	request := f.auditRequest(t, http.MethodGet, "/api/v1/organizations/invalid", f.bearer, nil, nil, 400)
+	var fields string
+	require(t, f.admin.QueryRow(f.ctx, `
+SELECT safe_fields::text FROM codename.installation_audit
+WHERE request_id=$1 AND action='getOrg' AND decision='denied'
+  AND safe_fields=jsonb_build_object('code',$2::text,'subjectRef',$3::text)`,
+		request, string(errcode.REQ001), f.subject.String()).Scan(&fields))
+}
+
+func (f *supplyFixture) checkImplicitOperationAudit(t *testing.T, plan server.ChangePlan) {
+	t.Helper()
+	operation := f.apply(t, plan, map[string]string{}, "")
+	scope := model.ScopeRef{InstallationID: f.installation, OrganizationID: f.org, ProjectID: f.project}
+	bearer := f.issueSupplyCredential(t, identity.TokenSpec{Kind: identity.TokenPAT, Scope: scope, Permissions: []string{"operations:read"}},
+		map[string]any{"kind": "pat", "scopes": []string{"operations:read"}, "projectRef": f.project})
+	path := "/api/v1/operations/"
+	id := operation.Metadata.Uid.String()
+	request := f.auditRequest(t, http.MethodGet, path+id, bearer, nil, nil, 404)
+	f.checkAuditRow(t, request, "getOperation", errcode.RES001, map[string]string{"operationId": id})
+	missing := path + newFixtureID(t).String()
+	request = f.auditRequest(t, http.MethodGet, missing, bearer, nil, nil, 404)
+	f.checkInstallationOnly(t, request, "getOperation", tokenID(t, f, []string{"operations:read"}))
 }
 
 func (f *supplyFixture) checkHistoryAuditScope(t *testing.T) {
@@ -103,7 +154,7 @@ FROM codename.audit_events WHERE request_id=$2`, f.org.String(), request).Scan(&
 		t.Fatal("organization-scoped history did not write one organization audit row")
 	}
 	request = f.auditRequest(t, http.MethodGet, path+f.other.String(), f.bearer, nil, nil, 404)
-	f.checkInstallationOnly(t, request, "listOperations")
+	f.checkInstallationOnly(t, request, "listOperations", f.subject)
 }
 
 func (f *supplyFixture) checkAIPolicyAudit(t *testing.T) {
@@ -164,75 +215,133 @@ FROM codename.audit_events WHERE request_id = $2`, f.org.String(), request, acti
 	}
 }
 
-func (f *supplyFixture) checkInstallationOnly(t *testing.T, request, action string) {
+func (f *supplyFixture) checkInstallationOnly(t *testing.T, request, action string, subject work.ID) {
 	t.Helper()
 	var one bool
 	require(t, f.admin.QueryRow(f.ctx, `
-SELECT count(*) = 1 AND bool_and(installation_id = $1 AND action = $3 AND decision = 'denied' AND safe_fields->>'code' = $4)
+SELECT count(*) = 1 AND bool_and(installation_id = $1 AND action = $3 AND decision = 'denied' AND safe_fields->>'code' = $4 AND safe_fields->>'subjectRef' = $5)
     AND NOT EXISTS (SELECT FROM codename.audit_events WHERE request_id = $2)
-FROM codename.installation_audit WHERE request_id = $2`, f.installation.String(), request, action, string(errcode.RES001)).Scan(&one))
+FROM codename.installation_audit WHERE request_id = $2`, f.installation.String(), request, action, string(errcode.RES001), subject.String()).Scan(&one))
 	if !one {
 		t.Fatalf("request %s did not have exactly one installation row", request)
 	}
 }
 
+func tokenID(t *testing.T, f *supplyFixture, scopes []string) work.ID {
+	t.Helper()
+	var token string
+	require(t, f.admin.QueryRow(f.ctx, "SELECT id::text FROM codename.api_tokens WHERE org_id=$1 AND scope_names @> $2 AND scope_names <@ $2",
+		f.org.String(), scopes).Scan(&token))
+	id, err := work.ParseID(token)
+	require(t, err)
+	return id
+}
+
+func (f *supplyFixture) checkLoginAttribution(t *testing.T) {
+	t.Helper()
+	failed := map[string]string{"account": apiAccount, "password": rand.Text()}
+	request := f.auditRequest(t, http.MethodPost, "/api/v1/auth/login", "", failed, nil, 401)
+	f.checkIdentityDenial(t, request, "startLogin")
+	request = f.auditRequest(t, http.MethodPost, "/api/v1/auth/reauth", f.bearer,
+		map[string]string{"password": rand.Text(), "totp": f.code(f.step + 1)}, nil, 401)
+	f.checkIdentityDenial(t, request, "reauthenticate")
+
+	f.exec(t, `ALTER TABLE codename.installation_audit ADD CONSTRAINT test_login_audit_failure
+CHECK (action <> 'startLogin') NOT VALID`)
+	defer f.exec(t, "ALTER TABLE codename.installation_audit DROP CONSTRAINT test_login_audit_failure")
+	f.auditRequest(t, http.MethodPost, "/api/v1/auth/login", "", failed, nil, http.StatusServiceUnavailable)
+}
+
+func (f *supplyFixture) checkIdentityDenial(t *testing.T, request, action string) {
+	t.Helper()
+	var one bool
+	require(t, f.admin.QueryRow(f.ctx, `
+SELECT count(*) = 1 AND coalesce(bool_and(action=$2 AND decision='denied' AND
+    safe_fields=jsonb_build_object('code',$3::text,'subjectRef',$4::text)), false)
+FROM codename.installation_audit WHERE request_id=$1`,
+		request, action, string(errcode.AUTH001), f.subject.String()).Scan(&one))
+	if !one {
+		t.Fatalf("%s did not record the subject on authentication failure", action)
+	}
+}
+
+func (f *supplyFixture) checkLegacyAuditToken(t *testing.T) {
+	scope := model.ScopeRef{InstallationID: f.installation, OrganizationID: f.org, ProjectID: f.project}
+	bearer := f.issueSupplyCredential(t, identity.TokenSpec{Kind: identity.TokenPAT, Scope: scope, Permissions: []string{"projects:read"}},
+		map[string]any{"kind": "pat", "scopes": []string{"projects:read"}, "projectRef": f.project})
+	f.exec(t, `UPDATE codename.api_tokens SET scope_names = ARRAY['projects:read', 'audit:read']
+WHERE org_id=$1 AND project_id=$2`, f.org.String(), f.project.String())
+	request := f.auditRequest(t, http.MethodGet, f.orgPath+"/audit", bearer, nil, nil, 404)
+	f.checkAuditRow(t, request, "listAudit", errcode.RES001, map[string]string{"orgId": f.org.String()})
+}
+
 func (f *supplyFixture) checkAuthenticationAudit(t *testing.T) {
 	const path = "/api/v1/auth/session"
-	for range 8 {
-		f.auditRequest(t, http.MethodGet, path, "", nil, nil, 401)
+	var requests sync.WaitGroup
+	results := make(chan apiResult, 8)
+	for range cap(results) {
+		requests.Go(func() { results <- f.send(f.ctx, false, http.MethodGet, path, "", nil, nil) })
 	}
-	var rows, attempts, sources int
-	require(t, f.admin.QueryRow(f.ctx, `
-SELECT count(*), sum((safe_fields->>'count')::int), min(jsonb_array_length(safe_fields->'sources'))
-FROM codename.installation_audit WHERE installation_id=$1 AND action='authenticationFailure'
-AND safe_fields->>'listener'='management' AND safe_fields->>'reason'='missing'`, f.installation.String()).Scan(&rows, &attempts, &sources))
-	if rows != 1 || attempts != 8 || sources != 5 {
-		t.Fatalf("missing credential summary rows=%d attempts=%d sources=%d", rows, attempts, sources)
-	}
-	f.exec(t, `UPDATE codename.installation_audit SET occurred_at = clock_timestamp() - interval '61 seconds'
-WHERE installation_id=$1 AND safe_fields->>'reason'='missing'`, f.installation.String())
-	newWindow := f.auditRequest(t, http.MethodGet, path, "", nil, nil, 401)
-	require(t, f.admin.QueryRow(f.ctx, `SELECT (safe_fields->>'count')::int FROM codename.installation_audit WHERE request_id=$1`, newWindow).Scan(&attempts))
-	if attempts != 1 {
-		t.Fatalf("new minute summary count = %d", attempts)
+	requests.Wait()
+	for range cap(results) {
+		res := <-results
+		require(t, res.err)
+		if res.status != 401 {
+			t.Fatalf("anonymous request returned %d: %s", res.status, res.body)
+		}
 	}
 
 	scope := model.ScopeRef{InstallationID: f.installation, OrganizationID: f.org}
 	bearer := f.issueSupplyCredential(t, identity.TokenSpec{Kind: identity.TokenPAT, Scope: scope, Permissions: []string{"audit:read"}},
 		map[string]any{"kind": "pat", "scopes": []string{"audit:read"}})
-	f.exec(t, `UPDATE codename.api_tokens SET revoked_at=now() WHERE org_id=$1 AND scope_names = ARRAY['audit:read']`, f.org.String())
+	revoked := tokenID(t, f, []string{"audit:read"})
+	issuerLost := f.issueSupplyCredential(t, identity.TokenSpec{Kind: identity.TokenPAT, Scope: scope, Permissions: []string{"inventory:read"}},
+		map[string]any{"kind": "pat", "scopes": []string{"inventory:read"}})
+	memberToken := tokenID(t, f, []string{"inventory:read"})
+	f.exec(t, "UPDATE codename.api_tokens SET revoked_at=now() WHERE org_id=$1 AND id=$2", f.org.String(), revoked.String())
 	for range 3 {
 		f.auditRequest(t, http.MethodGet, f.orgPath+"/audit", bearer, nil, nil, 401)
 	}
-	require(t, f.admin.QueryRow(f.ctx, `SELECT count(*), sum((safe_fields->>'count')::int) FROM codename.audit_events
-WHERE org_id=$1 AND action='authenticationFailure'`, f.org.String()).Scan(&rows, &attempts))
-	if rows != 1 || attempts != 3 {
-		t.Fatalf("revoked credential summary rows=%d attempts=%d", rows, attempts)
-	}
-	f.exec(t, `UPDATE codename.audit_events SET occurred_at=clock_timestamp()-interval '10 minutes 1 second'
-WHERE org_id=$1 AND action='authenticationFailure'`, f.org.String())
-	newWindow = f.auditRequest(t, http.MethodGet, f.orgPath+"/audit", bearer, nil, nil, 401)
-	require(t, f.admin.QueryRow(f.ctx, `SELECT (safe_fields->>'count')::int FROM codename.audit_events WHERE request_id=$1`, newWindow).Scan(&attempts))
-	if attempts != 1 {
-		t.Fatalf("new revoked credential window count = %d", attempts)
-	}
+	f.exec(t, "UPDATE codename.memberships SET revoked_at=now() WHERE org_id=$1 AND user_id=$2", f.org.String(), f.subject.String())
+	f.auditRequest(t, http.MethodGet, f.orgPath+"/audit", issuerLost, nil, nil, 401)
+	f.exec(t, "UPDATE codename.memberships SET revoked_at=NULL WHERE org_id=$1 AND user_id=$2", f.org.String(), f.subject.String())
+
 	f.auditRequest(t, http.MethodPost, "/api/v1/auth/logout", f.bearer, map[string]string{}, nil, 204)
 	for range 2 {
 		f.auditRequest(t, http.MethodGet, path, f.bearer, nil, nil, 401)
 	}
-	require(t, f.admin.QueryRow(f.ctx, `SELECT count(*), sum((safe_fields->>'count')::int) FROM codename.installation_audit
-WHERE installation_id=$1 AND action='authenticationFailure' AND safe_fields->>'reason'='revoked'`,
-		f.installation.String()).Scan(&rows, &attempts))
-	if rows != 1 || attempts != 2 {
-		t.Fatalf("revoked session summary rows=%d attempts=%d", rows, attempts)
-	}
-
 	f.clock.now = f.clock.now.Add(31 * 24 * time.Hour)
-	request := f.auditRequest(t, http.MethodGet, f.orgPath+"/audit", bearer, nil, nil, 401)
-	var reason string
-	require(t, f.admin.QueryRow(f.ctx, `SELECT safe_fields->>'reason' FROM codename.installation_audit WHERE request_id=$1`, request).Scan(&reason))
-	if reason != "expired" {
-		t.Fatalf("expired credential summary reason = %s", reason)
+	f.auditRequest(t, http.MethodGet, f.orgPath+"/audit", bearer, nil, nil, 401)
+	require(t, f.stopAPI())
+
+	f.checkInstallationSummary(t, "missing", 8, `["127.0.0.1"]`)
+	f.checkInstallationSummary(t, "revoked", 2, "")
+	f.checkInstallationSummary(t, "expired", 1, `["127.0.0.1"]`)
+	for _, want := range []struct {
+		id    work.ID
+		count int
+	}{{revoked, 3}, {memberToken, 1}} {
+		var one bool
+		require(t, f.admin.QueryRow(f.ctx, `
+SELECT count(*)=1 AND coalesce(bool_and((safe_fields->>'count')::int=$3), false)
+FROM codename.audit_events WHERE org_id=$1 AND action='authenticationFailure' AND safe_fields->>'credentialRef'=$2`,
+			f.org.String(), want.id.String(), want.count).Scan(&one))
+		if !one {
+			t.Fatalf("credential %s did not record one organization summary with count %d", want.id, want.count)
+		}
+	}
+}
+
+func (f *supplyFixture) checkInstallationSummary(t *testing.T, reason string, count int, sources string) {
+	t.Helper()
+	var one bool
+	require(t, f.admin.QueryRow(f.ctx, `
+SELECT count(*)=1 AND coalesce(bool_and((safe_fields->>'count')::int=$3 AND
+    ($4='' OR safe_fields->'sources'=nullif($4,'')::jsonb)), false)
+FROM codename.installation_audit WHERE installation_id=$1 AND action='authenticationFailure' AND safe_fields->>'reason'=$2`,
+		f.installation.String(), reason, count, sources).Scan(&one))
+	if !one {
+		t.Fatalf("expected one %s summary with count %d and sources %s", reason, count, sources)
 	}
 }
 
@@ -255,5 +364,32 @@ func (f *supplyFixture) checkAuditRLS(t *testing.T, dsn string) {
 	err = tx.QueryRow(f.ctx, "SELECT count(*) FROM codename.installation_audit").Scan(&count)
 	if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
 		t.Fatalf("installation audit select returned %v, want insufficient privilege", err)
+	}
+}
+
+func (f *supplyFixture) checkAuditMutationRights(t *testing.T, dsns map[string]string) {
+	t.Helper()
+	for _, role := range []string{"api", "migrator"} {
+		conn := connect(t, f.ctx, dsns[role])
+		for _, table := range []string{"audit_events", "installation_audit"} {
+			for _, statement := range []string{
+				"UPDATE codename." + table + " SET action = 'mutated'",
+				"DELETE FROM codename." + table,
+			} {
+				tx, err := conn.Begin(f.ctx)
+				require(t, err)
+				_, err = tx.Exec(f.ctx, "SET LOCAL ROLE codename_"+role)
+				require(t, err)
+				_, err = tx.Exec(f.ctx, "SELECT set_config('app.org_id', $1, true), set_config('app.installation_id', $2, true)",
+					f.org.String(), f.installation.String())
+				require(t, err)
+				tag, err := tx.Exec(f.ctx, statement)
+				require(t, tx.Rollback(f.ctx))
+				var pgErr *pgconn.PgError
+				if (err != nil && (!errors.As(err, &pgErr) || pgErr.Code != "42501")) || tag.RowsAffected() != 0 {
+					t.Errorf("%s ran %q: %s, %v", role, statement, tag, err)
+				}
+			}
+		}
 	}
 }

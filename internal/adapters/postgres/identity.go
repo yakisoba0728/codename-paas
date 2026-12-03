@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -70,6 +71,7 @@ type identityRows struct {
 	owner        *IdentityStore
 	bootstrapMAC []byte
 	tenant       *tenantTx
+	auditWritten bool
 }
 
 func (s *IdentityStore) inTx(ctx context.Context, options pgx.TxOptions, fn func(*identityRows) error) error {
@@ -86,12 +88,19 @@ func (s *IdentityStore) InIdentityTx(ctx context.Context, installation work.ID, 
 	if installation != s.installation || fn == nil {
 		return ErrTenantScope
 	}
-	return s.inTx(ctx, pgx.TxOptions{}, func(rows *identityRows) error {
+	var auditWritten bool
+	err := s.inTx(ctx, pgx.TxOptions{}, func(rows *identityRows) error {
 		if err := rows.q.ShareTrustLock(ctx, postgresID(installation)); err != nil {
 			return databaseError("could not lock identity trust", err)
 		}
-		return fn(ctx, rows)
+		err := fn(ctx, rows)
+		auditWritten = rows.auditWritten
+		return err
 	})
+	if observer := ports.RequestAuditObserverFromContext(ctx); err == nil && auditWritten && observer != nil {
+		observer.ObserveInstallationAudit()
+	}
+	return err
 }
 
 func (s *IdentityStore) InTenant(transaction ports.TenantTx) (identity.TenantRows, error) {
@@ -235,6 +244,9 @@ func userFromRow(row sqlgen.LockIdentityUserRow) identity.User {
 }
 
 func (r *identityRows) CreateOwner(ctx context.Context, user identity.User, codes []work.Digest) error {
+	if err := requireUpgradeWrites(ctx, r.q, r.owner.installation); err != nil {
+		return err
+	}
 	organization, err := (id.Random{}).New()
 	if err != nil {
 		return err
@@ -273,6 +285,15 @@ func (r *identityRows) insertOwner(ctx context.Context, org, subject, installati
 }
 
 func (r *identityRows) UpdateUser(ctx context.Context, user identity.User) error {
+	if err := requireUpgradeWrites(ctx, r.q, r.owner.installation); err != nil {
+		if !errors.Is(err, ErrUpgradeFence) {
+			return err
+		}
+		current, lookup := r.User(ctx, user.ID)
+		if lookup != nil || !narrows(current, user) {
+			return errors.Join(err, lookup)
+		}
+	}
 	return requireWrite(r.q.UpdateIdentityUser(ctx, sqlgen.UpdateIdentityUserParams{
 		ID: postgresID(work.ID(user.ID)), InstallationID: postgresID(r.owner.installation),
 		AccountName: user.Account, PasswordPhc: user.PasswordPHC, MfaCiphertext: user.TOTPCiphertext,
@@ -280,9 +301,20 @@ func (r *identityRows) UpdateUser(ctx context.Context, user identity.User) error
 	}))
 }
 
+// narrows reports whether next only records a used TOTP step, revokes earlier
+// credentials or disables the account, which the upgrade write hold allows.
+func narrows(current, next identity.User) bool {
+	return next.ID == current.ID && next.Account == current.Account && next.PasswordPHC == current.PasswordPHC &&
+		bytes.Equal(next.TOTPCiphertext, current.TOTPCiphertext) && (next.Disabled || !current.Disabled) &&
+		next.CredentialGeneration >= current.CredentialGeneration && next.LastTOTPStep >= current.LastTOTPStep
+}
+
 func (r *identityRows) ReplaceBootstrapToken(ctx context.Context, token identity.BootstrapToken) error {
 	if r.owner.store.role != Recovery {
 		return errcode.AUTH002
+	}
+	if err := requireUpgradeWrites(ctx, r.q, r.owner.installation); err != nil {
+		return err
 	}
 	installation := postgresID(r.owner.installation)
 	if err := r.q.RevokeBootstrapTokens(ctx, installation); err != nil {
@@ -294,6 +326,9 @@ func (r *identityRows) ReplaceBootstrapToken(ctx context.Context, token identity
 }
 
 func (r *identityRows) ConsumeBootstrapToken(ctx context.Context, mac work.Digest, now time.Time) (bool, error) {
+	if err := requireUpgradeWrites(ctx, r.q, r.owner.installation); err != nil {
+		return false, err
+	}
 	count, err := r.q.ConsumeBootstrapToken(ctx, sqlgen.ConsumeBootstrapTokenParams{
 		InstallationID: postgresID(r.owner.installation), TokenMac: mac[:], At: timestamp(now),
 	})
@@ -391,6 +426,9 @@ func (r *identityRows) DeleteLoginChallenge(ctx context.Context, id model.Challe
 }
 
 func (r *identityRows) ConsumeRecoveryCode(ctx context.Context, subject model.SubjectID, mac work.Digest, now time.Time) (bool, error) {
+	if err := requireUpgradeWrites(ctx, r.q, r.owner.installation); err != nil {
+		return false, err
+	}
 	count, err := r.q.ConsumeRecoveryCode(ctx, sqlgen.ConsumeRecoveryCodeParams{
 		UserID: postgresID(work.ID(subject)), CodeMac: mac[:], ConsumedAt: timestamp(now),
 	})
@@ -434,7 +472,11 @@ func (r *identityRows) AppendIdentityEvent(ctx context.Context, event audit.Iden
 	if event.InstallationID != r.owner.installation {
 		return ErrTenantScope
 	}
-	return writeInstallationAudit(ctx, r.q, event)
+	err := writeInstallationAudit(ctx, r.q, event)
+	if err == nil && event.RequestID == ports.RequestIDFromContext(ctx) {
+		r.auditWritten = true
+	}
+	return err
 }
 
 func unsignedCounter(value int64) uint64 {

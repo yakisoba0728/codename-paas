@@ -50,10 +50,7 @@ func (store *Store) WithReceipt(ctx context.Context, scope ports.TenantScope, pr
 			return databaseError("could not lock receipt frame", err)
 		}
 		processErr := tx.processInboxFrame(ctx, row.Frame, process)
-		if processErr != nil && !errors.Is(processErr, errcode.AGENT003) {
-			return processErr
-		}
-		err = finishInboxFrame(ctx, q, org, row.ID, processErr != nil)
+		err = finishInboxFrame(ctx, q, org, row.ID, processErr)
 		processed = err == nil
 		return err
 	})
@@ -93,10 +90,10 @@ func (tx *tenantTx) processInboxFrame(ctx context.Context, frame []byte, process
 	return processErr
 }
 
-func finishInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbox pgtype.UUID, rejected bool) error {
-	if rejected {
-		if err := q.AuditRejectedReceipt(ctx, sqlgen.AuditRejectedReceiptParams{OrgID: postgresID(org), InboxID: inbox}); err != nil {
-			return databaseError("could not audit rejected receipt", err)
+func finishInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbox pgtype.UUID, processErr error) error {
+	if processErr != nil {
+		if err := auditRejectedInboxFrame(ctx, q, org, inbox, processErr); err != nil {
+			return err
 		}
 	}
 	count, err := q.MarkReceiptProcessed(ctx, sqlgen.MarkReceiptProcessedParams{OrgID: postgresID(org), InboxID: inbox})
@@ -120,6 +117,21 @@ func invalidReceiptData(err error) bool {
 	default:
 		return false
 	}
+}
+
+func auditRejectedInboxFrame(ctx context.Context, q *sqlgen.Queries, org ports.ID, inbox pgtype.UUID, processErr error) error {
+	var inventory runtime.InventoryRejection
+	if errors.As(processErr, &inventory) {
+		return databaseError("could not audit rejected inventory", q.AuditRejectedInventory(ctx, sqlgen.AuditRejectedInventoryParams{
+			OrgID: postgresID(org), InboxID: inbox, AgentID: postgresID(inventory.Agent), Reason: inventory.Reason.String(),
+		}))
+	}
+	if !errors.Is(processErr, errcode.AGENT003) {
+		return processErr
+	}
+	return databaseError("could not audit rejected receipt", q.AuditRejectedReceipt(ctx, sqlgen.AuditRejectedReceiptParams{
+		OrgID: postgresID(org), InboxID: inbox,
+	}))
 }
 
 // RecordNodeReceipt consumes evidence returned by the worker verifier and checks it
@@ -177,7 +189,7 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 		TargetID: postgresID(targetID), EnvelopeSequence: int64(envelopeSequence),
 		ResourceID: postgresID(receipt.Result.Resource.ID), ResourceFence: int64(receipt.Result.Resource.Fence),
 		Phase: phase, ObservedGeneration: int64(receipt.Result.Resource.Generation),
-		ResultCode:    pgtype.Text{String: receipt.Result.Code, Valid: receipt.Result.Code != ""},
+		ResultCode:    nodeReceiptCode(receipt.Result.Code),
 		ReportCounter: int64(counter), ContentDigest: report.Digest[:], SigningBytes: signingBytes, KeyID: keyID, Signature: signature,
 	})
 	if invalidReceiptData(err) {
@@ -193,6 +205,16 @@ func (tx *tenantTx) RecordNodeReceipt(ctx context.Context, fence ports.LeaseFenc
 		return nil
 	}
 	return tx.finishNodeReceipt(ctx, key, fence, receipt, cancelling)
+}
+
+func nodeReceiptCode(code string) pgtype.Text {
+	switch code {
+	case "execution-not-authorized":
+		code = string(errcode.AGENT003)
+	case "result-unknown":
+		code = string(errcode.WORK002)
+	}
+	return pgtype.Text{String: code, Valid: code != ""}
 }
 
 func (tx *tenantTx) finishNodeReceipt(ctx context.Context, key ports.StepKey, fence ports.LeaseFence, receipt ports.StepReceipt, cancelling bool) error {
