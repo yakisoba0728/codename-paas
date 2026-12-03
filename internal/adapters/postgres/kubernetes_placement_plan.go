@@ -59,7 +59,7 @@ func (tx *tenantTx) reviewSpecificationPlacement(ctx context.Context, placement 
 	return nil
 }
 
-func (tx *tenantTx) reviewRolloutPlacements(ctx context.Context, app pgtype.UUID, spec []byte,
+func (tx *tenantTx) reviewRolloutPlacements(ctx context.Context, app pgtype.UUID, spec []byte, revision work.ID,
 	placements []sqlgen.ReadDeployPlacementsRow, wanted int, scale *int32) error {
 	if err := applyScaleReview(placements, wanted, scale); err != nil {
 		return err
@@ -68,10 +68,13 @@ func (tx *tenantTx) reviewRolloutPlacements(ctx context.Context, app pgtype.UUID
 		// The hierarchy plan already checked the selected placement's labels.
 		return nil
 	}
-	return tx.reviewKubernetesDeployPlacements(ctx, app, spec, placements)
+	return tx.reviewKubernetesDeployPlacements(ctx, app, spec, revision, placements)
 }
 
-func (tx *tenantTx) reviewKubernetesDeployPlacements(ctx context.Context, app pgtype.UUID, spec []byte,
+// reviewKubernetesDeployPlacements checks the scheduling the connector will
+// sign: that of the deployed revision, or for a source deployment the current
+// specification its new revision freezes.
+func (tx *tenantTx) reviewKubernetesDeployPlacements(ctx context.Context, app pgtype.UUID, spec []byte, revision work.ID,
 	placements []sqlgen.ReadDeployPlacementsRow) error {
 	var ids []pgtype.UUID
 	byID := make(map[pgtype.UUID]sqlgen.ReadDeployPlacementsRow)
@@ -83,6 +86,18 @@ func (tx *tenantTx) reviewKubernetesDeployPlacements(ctx context.Context, app pg
 	}
 	if len(ids) == 0 {
 		return nil
+	}
+	if revision != (work.ID{}) {
+		stored, err := tx.queries.ReadDeployRevisionSpec(ctx, sqlgen.ReadDeployRevisionSpecParams{
+			OrgID: tx.org(), ApplicationID: app, ID: postgresID(revision),
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errcode.RUN002
+		}
+		if err != nil {
+			return databaseError("could not read the deployed revision specification", err)
+		}
+		spec = stored
 	}
 	rows, err := tx.queries.ReadKubernetesPlanPlacements(ctx, sqlgen.ReadKubernetesPlanPlacementsParams{
 		OrgID: tx.org(), ApplicationID: app, Ids: ids,

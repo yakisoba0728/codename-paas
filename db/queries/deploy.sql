@@ -49,6 +49,9 @@ SELECT id, name::text AS name
 FROM placements
 WHERE org_id = $1 AND application_id = $2 AND id = ANY(sqlc.arg(ids)::uuid[]);
 
+-- name: ReadDeployRevisionSpec :one
+SELECT immutable_spec FROM revisions WHERE org_id = $1 AND application_id = $2 AND id = $3;
+
 -- name: ReadDeployTargetVersions :many
 SELECT m.group_id, t.id, t.generation::bigint, t.capabilities, a.id AS agent_id,
     a.enrollment_generation::bigint, a.trust_generation::bigint

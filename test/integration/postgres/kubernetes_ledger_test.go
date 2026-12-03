@@ -205,6 +205,11 @@ func TestConnectorLedger(t *testing.T) {
 		lab.exec(`UPDATE codename.revisions SET immutable_spec = jsonb_set(immutable_spec, '{placements,0,scheduling}', $1::jsonb)
 WHERE id = $2`, value, ledgerRevision)
 	}
+	// The application's current specification no longer decides the labels of
+	// a revision deployed before it changed.
+	lab.exec(`UPDATE codename.applications SET spec = jsonb_set(revision.immutable_spec, '{placements,0,scheduling}',
+	'{"require":{"kubernetes.io/os":"windows"}}') FROM codename.revisions AS revision
+WHERE revision.id = $1 AND applications.id = revision.application_id`, ledgerRevision)
 	scheduling(`{"require":{"kubernetes.io/os":"linux","example.test/zone":"edge"}}`)
 	labels := []runtime.KubernetesNodeLabel{{Key: "example.test/zone", Value: "edge"}, {Key: "kubernetes.io/os", Value: "linux"}}
 	labelled, err := lab.probe()

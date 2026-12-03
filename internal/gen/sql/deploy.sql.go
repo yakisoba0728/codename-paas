@@ -232,6 +232,23 @@ func (q *Queries) ReadDeployPlacements(ctx context.Context, arg ReadDeployPlacem
 	return items, nil
 }
 
+const readDeployRevisionSpec = `-- name: ReadDeployRevisionSpec :one
+SELECT immutable_spec FROM revisions WHERE org_id = $1 AND application_id = $2 AND id = $3
+`
+
+type ReadDeployRevisionSpecParams struct {
+	OrgID         pgtype.UUID
+	ApplicationID pgtype.UUID
+	ID            pgtype.UUID
+}
+
+func (q *Queries) ReadDeployRevisionSpec(ctx context.Context, arg ReadDeployRevisionSpecParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, readDeployRevisionSpec, arg.OrgID, arg.ApplicationID, arg.ID)
+	var immutable_spec []byte
+	err := row.Scan(&immutable_spec)
+	return immutable_spec, err
+}
+
 const readDeployRoutes = `-- name: ReadDeployRoutes :many
 SELECT id, route_generation::bigint, exposure_mode
 FROM routes WHERE org_id = $1 AND application_id = $2 ORDER BY id
