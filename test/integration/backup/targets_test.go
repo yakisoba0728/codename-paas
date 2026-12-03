@@ -66,7 +66,7 @@ func TestRecoveryTargetsExclusion(t *testing.T) {
 
 func installRecoveryTargetsSchema(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 	t.Helper()
-	for _, migration := range []string{"0090_recovery_revocation_permissions.sql", "0093_recovery_execution_read.sql", "0094_recovery_targets.sql"} {
+	for _, migration := range []string{"recovery_revocation_permissions", "recovery_execution_read", "recovery_targets"} {
 		applyRecoveryMigration(t, ctx, conn, migration)
 	}
 }
