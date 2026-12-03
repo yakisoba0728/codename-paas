@@ -23,6 +23,21 @@ REVIEWED_FILES = {
         "go.yaml.in/yaml/v4", "v4.0.0", "NOTICE",
         "sha256:257bb2d062ee0b9226e3b5f9c3c5d6aa3d38a450df27a9e060f061d4d4a4eb6f",
     ): "Apache-2.0",
+    # CC-BY-SA-4.0 covers only the repository documentation; the linked Go code is Apache-2.0.
+    (
+        "github.com/opencontainers/go-digest", "v1.0.0", "LICENSE.docs",
+        "sha256:a1d1adec3ba691ef6e377a78bbe9e9e2501f2f4a1723d08857da1ac6564e4fed",
+    ): "Apache-2.0",
+    # A test file named after the OpenAPI License object, not a license grant.
+    (
+        "k8s.io/kube-openapi", "v0.0.0-20260721132016-d427ff9ee9ad", "pkg/validation/spec/license_test.go",
+        "sha256:99b8cc6bf35926b4cdf033e003e52957baac91c9fd45358d816f6b8b977e1ccb",
+    ): "Apache-2.0",
+    # CNCF CLA section 7 contributor notice for the Apache-2.0 module.
+    (
+        "sigs.k8s.io/randfill", "v1.0.0", "NOTICE",
+        "sha256:69b2d8ca988fc62b41cd6217562c7804aed88826c393f40512e22e4aaa5ea38f",
+    ): "Apache-2.0",
 }
 
 
