@@ -8,8 +8,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -84,13 +82,8 @@ func TestCheckpointRecoveryRevocationPermissions(t *testing.T) {
 
 func applyRecoveryMigration(t *testing.T, ctx context.Context, conn *pgx.Conn, file string) {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("../../../db/migrations", file))
-	must(t, err)
-	up, _, found := strings.Cut(string(raw), "-- +goose Down")
-	if !found {
-		t.Fatal("missing migration delimiter")
-	}
-	_, err = conn.Exec(ctx, "BEGIN; SET LOCAL ROLE codename_migrator; "+up+"\nCOMMIT")
+	up := testkit.PostgresMigrationUp(t, "../../../db/migrations", file)
+	_, err := conn.Exec(ctx, "BEGIN; SET LOCAL ROLE codename_migrator; "+up+"\nCOMMIT")
 	must(t, err)
 }
 
@@ -117,7 +110,7 @@ func checkAdditiveCheckpointPrivileges(t *testing.T, ctx context.Context, conn *
 	if catalog() == fresh {
 		t.Fatal("the old grants fixture is indistinguishable from fresh installation")
 	}
-	applyRecoveryMigration(t, ctx, conn, "0091_checkpoint_replication_permissions.sql")
+	applyRecoveryMigration(t, ctx, conn, "checkpoint_replication_permissions")
 	if want := [6]bool{true, true, false, true, true, false}; fresh != want || catalog() != want {
 		t.Fatal("fresh and upgraded checkpoint ACL do not match")
 	}

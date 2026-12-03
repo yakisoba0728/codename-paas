@@ -51,3 +51,21 @@ func PostgresRoleSQL(t testing.TB, dbDir, database string, newInstall bool) stri
 	}
 	return strings.ReplaceAll(sql.String(), `:"DBNAME"`, pgx.Identifier{database}.Sanitize())
 }
+
+// PostgresMigrationUp locates one migration by its stable name across branch renumbering.
+func PostgresMigrationUp(t testing.TB, migrations, name string) string {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(migrations, "*_"+name+".sql"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("expected one migration named %s: %v", name, err)
+	}
+	raw, err := os.ReadFile(matches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, _, found := strings.Cut(string(raw), "-- +goose Down")
+	if !found {
+		t.Fatal("missing migration delimiter")
+	}
+	return up
+}
