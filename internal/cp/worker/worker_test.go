@@ -12,6 +12,7 @@ import (
 type workFixture struct {
 	events []string
 	ref    ports.DispatchRef
+	cancel context.CancelFunc
 }
 
 func (f *workFixture) NextDispatchBatch(context.Context, time.Duration) (ports.ID, []ports.DispatchRef, error) {
@@ -26,6 +27,7 @@ func (f *workFixture) HoldUnacknowledged(context.Context, ports.ID) error {
 
 func (f *workFixture) Dispatch(context.Context, ports.DispatchRef) error {
 	f.events = append(f.events, "publish")
+	f.cancel()
 	return nil
 }
 
@@ -37,7 +39,7 @@ func (*workFixture) Consume(ctx context.Context, _ ports.DispatchHandler) error 
 func TestWorkerVerifiesInboxBeforeDeadlineAndPublication(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	f := &workFixture{ref: ports.DispatchRef{OrganizationID: ports.ID{1}, OutboxID: ports.ID{2}}}
+	f := &workFixture{cancel: cancel, ref: ports.DispatchRef{OrganizationID: ports.ID{1}, OutboxID: ports.ID{2}}}
 	w := Worker{
 		Outbox: f, Dispatcher: f, Interval: time.Second,
 		Handle: func(context.Context, ports.DispatchNotice) error { return nil },
@@ -46,7 +48,6 @@ func TestWorkerVerifiesInboxBeforeDeadlineAndPublication(t *testing.T) {
 				t.Fatalf("unexpected receipt organization: %v", org)
 			}
 			f.events = append(f.events, "receipts")
-			cancel()
 			return nil
 		},
 	}

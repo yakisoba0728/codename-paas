@@ -53,7 +53,8 @@ func NewRiver(pool *pgxpool.Pool, bind BinderFactory, config RiverConfig) (*Rive
 	if config.Concurrency == 0 {
 		config.Concurrency = 1
 	}
-	if pool == nil || bind == nil || config.JobTimeout <= 0 || config.RescueStuckJobsAfter <= config.JobTimeout ||
+	// LISTEN holds one pool connection while transactions and jobs still need another.
+	if pool == nil || pool.Config().MaxConns < 2 || bind == nil || config.JobTimeout <= 0 || config.RescueStuckJobsAfter <= config.JobTimeout ||
 		config.PollInterval < 0 || config.Concurrency < 1 {
 		return nil, errcode.REQ006
 	}
