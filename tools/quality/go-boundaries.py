@@ -211,6 +211,10 @@ func Transport(socket string) *http.Transport {
     }}
 }
 """
+    arch_case(root / "관리_전송_패키지_직접_의존",
+              {"internal/adapters/cloudflare": ("internal/transport/egress/management",),
+               "internal/transport/egress/management": ()},
+              (r"cloudflare", r"internal/transport/egress/management"))
     lint_case(root / "허가_관리_전송", {"internal/client/rest/client.go": management_dialer})
     lint_case(root / "관리_전송_경계", {"internal/client/bootstrap/fixture.go": management_dialer},
               (r"net/http.*\(depguard\)", r"net\.Dialer.*\(forbidigo\)", r"DialContext.*\(forbidigo\)"))
