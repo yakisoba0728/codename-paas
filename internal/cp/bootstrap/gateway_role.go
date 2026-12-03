@@ -105,7 +105,7 @@ func loadGatewayTLS() (tls.Certificate, *x509.CertPool, error) {
 func gatewayCompatibility() agentwire.Compatibility {
 	version := os.Getenv("CODENAME_GATEWAY_AGENT_VERSION")
 	if version == "" {
-		version = "0.5.0"
+		version = agentwire.EdgeRouteRequirement().Version
 	}
 	return agentwire.Compatibility{Version: version, MinProtocol: 1, Protocol: 1, JournalSchema: 1,
 		Capabilities: []string{agentwire.EdgeRouteCapability}}
