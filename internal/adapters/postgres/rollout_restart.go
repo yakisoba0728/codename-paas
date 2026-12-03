@@ -117,10 +117,10 @@ func (db *tenantTx) recordRolloutRestart(ctx context.Context, app work.ID, rows 
 		return errcode.PLAN003
 	}
 	row := rows[i]
-	if row.ServingRevisionID.Bytes != approved.Revision || row.PIssuedRestartOrdinal != int64(approved.After) {
+	if row.ServingRevisionID.Bytes != approved.Revision || row.PIssuedRestartOrdinal != signedStepGeneration(uint64(approved.After)) {
 		return errcode.PLAN003
 	}
-	if row.StAppliedRestartOrdinal == int64(approved.After) {
+	if row.StAppliedRestartOrdinal == signedStepGeneration(uint64(approved.After)) {
 		return nil
 	}
 	return db.store.RecordRestartOrdinal(ctx, db, RestartObservation{Application: app, Placement: item.PlacementID,

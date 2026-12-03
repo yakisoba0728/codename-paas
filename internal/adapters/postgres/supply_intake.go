@@ -200,7 +200,7 @@ func (db *tenantTx) revalidateSupplyReview(ctx context.Context, approved approve
 	if err != nil {
 		return err
 	}
-	if snapshot.Generation != work.Generation(approved.row.PlanBaseGeneration) || !sameDeploymentIntent(db.deploymentIntent, intent) {
+	if snapshot.Generation != work.Generation(unsignedCounter(approved.row.PlanBaseGeneration)) || !sameDeploymentIntent(db.deploymentIntent, intent) {
 		return errcode.PLAN003
 	}
 	review, err := deploy.Analyze(snapshot.Base, snapshot.Desired, snapshot.Steps)

@@ -30,8 +30,12 @@ func KubernetesRevisionInput(action runtime.KubernetesRevision, namespace string
 		settings.Environment = append(settings.Environment, &agentv1.EnvironmentEntry{Key: entry.Key, Value: entry.Value})
 	}
 	if spec.Readiness != (runtime.KubernetesReadiness{}) {
+		interval, timeout := spec.Readiness.IntervalSeconds, spec.Readiness.TimeoutSeconds
+		if interval < 1 || timeout < 1 {
+			return nil, errcode.REQ006
+		}
 		settings.Readiness = &agentv1.ProbeSpec{HttpPath: spec.Readiness.Path,
-			IntervalSeconds: uint32(spec.Readiness.IntervalSeconds), TimeoutSeconds: uint32(spec.Readiness.TimeoutSeconds)}
+			IntervalSeconds: uint32(interval), TimeoutSeconds: uint32(timeout)}
 	}
 	revision := &agentv1.EnsureRevision{
 		ServiceId: spec.Ref.ID.String(), RevisionId: spec.RevisionID.String(), Settings: settings, KubernetesStage: stage, RestartOrdinal: spec.RestartOrdinal,

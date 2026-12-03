@@ -143,7 +143,7 @@ func (tx *tenantTx) triggerSourceReview(ctx context.Context, head ports.GitHubHe
 	db := *tx
 	db.session.scope = env
 	snapshot, err := db.planSourceDeployment(ctx, app.ID.Bytes, deploy.Request{
-		BaseGeneration: work.Generation(app.Generation), Git: &deploy.GitInput{SourceSHA: head.Revision.Commit},
+		BaseGeneration: work.Generation(unsignedCounter(app.Generation)), Git: &deploy.GitInput{SourceSHA: head.Revision.Commit},
 	})
 	if err != nil {
 		return nil, work.Digest{}, err

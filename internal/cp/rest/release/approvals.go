@@ -38,7 +38,7 @@ func (s *Service) ListApprovals(ctx context.Context, ops *PlanOperations, actor 
 	if err != nil {
 		return nil, err
 	}
-	query.Limit = int32(limit) + 1
+	query.Limit = limit + 1
 	if req.Params.PageToken != nil {
 		if err := s.decodeCursor(action, &query, *req.Params.PageToken); err != nil {
 			return nil, err

@@ -197,7 +197,7 @@ func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedSte
 		return binding, errcode.SECRET001
 	}
 	if started.Valid && startedAttempt.Valid {
-		binding.attempt = uint32(startedAttempt.Int32)
+		binding.attempt = unsignedStepNumber(startedAttempt.Int32)
 		binding.startedAt = started.Time
 	}
 	if action == string(recovery.ReissueProvider) {

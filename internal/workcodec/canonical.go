@@ -108,7 +108,7 @@ func fieldsByNumber(descriptor protoreflect.MessageDescriptor) []protoreflect.Fi
 
 // appendLength fills the byte reserved at start-1 with the varint length of dst[start:].
 func appendLength(dst []byte, start int) []byte {
-	size := uint64(len(dst) - start)
+	size := uint64(len(dst[start:]))
 	if extra := protowire.SizeVarint(size) - 1; extra > 0 {
 		dst = append(dst, make([]byte, extra)...)
 		copy(dst[start+extra:], dst[start:len(dst)-extra])

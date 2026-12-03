@@ -78,14 +78,14 @@ func (s EdgeConfiguration) manualRouteExecution(ctx context.Context, db *tenantT
 		}
 		binding.Backends = backends
 	}
-	if row.Generation >= math.MaxInt64/8 {
+	if row.Generation < 0 || row.Generation >= math.MaxInt64/8 {
 		return nil, errcode.ROUTE002
 	}
 	payload, err := s.RouteWork(binding)
 	if err != nil {
 		return nil, err
 	}
-	return &routeExecutionInput{Generation: work.Generation(row.Generation + 1), CanonicalInput: payload}, nil
+	return &routeExecutionInput{Generation: work.Generation(unsignedCounter(row.Generation + 1)), CanonicalInput: payload}, nil
 }
 
 func routeExecutionBackends(ctx context.Context, db *tenantTx, input routeChangeInput, state routePlanState) ([]runtime.RouteWorkBackend, error) {

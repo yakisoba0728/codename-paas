@@ -121,8 +121,8 @@ func (db *tenantTx) deploymentGitSource(ctx context.Context, row sqlgen.ReadDepl
 	}
 	git := ports.DeploymentGitSource{
 		Revision:   ports.SourceRevision{Source: ports.SourceConnectionRef(row.SourceID.Bytes), Ref: ports.ApprovedGitRef(ref), Commit: input.SourceSHA},
-		Generation: work.Generation(row.SourceGeneration), Installation: installation, Repository: repository, AppKey: row.PrivateKeyVersionID.Bytes,
-		Pool: pool.ID.Bytes, PoolGeneration: work.Generation(pool.Generation), Platform: "linux/" + pool.Architecture,
+		Generation: work.Generation(unsignedCounter(row.SourceGeneration)), Installation: installation, Repository: repository, AppKey: row.PrivateKeyVersionID.Bytes,
+		Pool: pool.ID.Bytes, PoolGeneration: work.Generation(unsignedCounter(pool.Generation)), Platform: "linux/" + pool.Architecture,
 		MaxConcurrent: int(pool.MaxConcurrent), Builders: builders,
 	}
 	return git, loadDockerfileInput(row.Spec, &git)

@@ -16,14 +16,19 @@ const ErrBuildPoolBusy leaseDelay = "all approved build pool slots are busy"
 // WithBuildPoolSlot shares the configured capacity across worker processes.
 func (s *Store) WithBuildPoolSlot(ctx context.Context, job ports.SupplyJob, run func() error) error {
 	source, org := job.Source.Git, job.Ref.Organization
-	if source == nil || source.MaxConcurrent < 1 || source.MaxConcurrent > 32 ||
+	if source == nil ||
 		source.Pool == (work.ID{}) || job.Scope.InstallationID != s.installation ||
 		job.Scope.OrganizationID != org || run == nil {
 		return errcode.REQ006
 	}
+	capacity := source.MaxConcurrent
+	if capacity < 1 || capacity > 32 {
+		return errcode.REQ006
+	}
+	slots := int32(capacity)
 	return s.inWorkerTx(ctx, org, func(_ pgx.Tx, q *sqlgen.Queries) error {
 		_, err := q.TakeBuildPoolSlot(ctx, sqlgen.TakeBuildPoolSlotParams{
-			Pool: org.String() + "/" + source.Pool.String(), Capacity: int32(source.MaxConcurrent),
+			Pool: org.String() + "/" + source.Pool.String(), Capacity: slots,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrBuildPoolBusy
