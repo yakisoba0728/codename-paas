@@ -3,6 +3,8 @@
 package docker_test
 
 import (
+	"context"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
@@ -12,8 +14,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
 const r4WebhookVersion = "00000000-0000-4000-8000-0000000000fd"
@@ -68,9 +72,69 @@ func TestR4ProductWorkerRegistersPeriodicJobs(t *testing.T) {
 	}
 }
 
+func TestR4ProductRecordsVerifiedPrepareReceipt(t *testing.T) {
+	if os.Getenv("CODENAME_TEST_R4_WORKER") != "1" || os.Getenv("CODENAME_TEST_POSTGRES") != "1" {
+		t.Skip("CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1")
+	}
+	f := r2Setup(t, t.Context(), buildR2Binaries(t, "../../../cmd/codename-server"), work.Digest{0x51})
+	f.seedR4ProductRelease()
+	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, nil)
+	f.publish()
+
+	f.sendR4PrepareReceipts()
+	var results, phase int
+	f.query(`SELECT jsonb_array_length(payload->'Run'->'Results'), (payload->'Run'->'Results'->0->'Token'->>'Phase')::int
+FROM domain_events WHERE event_type='example.codename.release.checkpoint'
+ORDER BY occurred_at DESC, id DESC LIMIT 1`, &results, &phase)
+	var targetPhase string
+	f.query("SELECT phase FROM release_target_states WHERE release_id=$1", &targetPhase, r2Operation)
+	if results != 1 || phase != 1 || targetPhase != "Prepare" {
+		t.Fatalf("검증된 준비 영수증의 결과 불일치: results=%d phase=%d target=%s", results, phase, targetPhase)
+	}
+}
+
+func (f *r2Fixture) sendR4PrepareReceipts() {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
+	defer cancel()
+	stream, checkpoint, head := f.authenticatedStream(ctx)
+	defer func() { _ = stream.CloseRequest(); _ = stream.CloseResponse() }()
+	key := sha256.Sum256(f.nodeKey.Public().(ed25519.PublicKey))
+	proof := func(sequence, counter uint64) *agentwire.ReportProof {
+		return &agentwire.ReportProof{AgentId: r2Agent, SessionId: checkpoint.SessionId, SessionChallenge: checkpoint.SessionChallenge,
+			KeyId: hex.EncodeToString(key[:]), ReportSequence: sequence, JournalCounter: counter}
+	}
+	heartbeat := &agentwire.Heartbeat{SessionId: checkpoint.SessionId, Sequence: 1, TrustGeneration: 1, EnrollmentGeneration: 2,
+		SentAt: agentwire.Timestamp(time.Now()), Writable: true, ReportProof: proof(1, head.Counter)}
+	heartbeat.ReportProof.Signature = ed25519.Sign(f.nodeKey, must(agentwire.SigningInput(heartbeat)))
+	check(f.t, stream.Send(heartbeat))
+	_, err := receiveAgent[*agentwire.SessionLease](stream)
+	check(f.t, err)
+	envelope, err := receiveAgent[*agentwire.SignedEnvelope](stream)
+	check(f.t, err)
+
+	receipt := &agentwire.Receipt{OperationId: envelope.OperationId, AgentId: r2Agent, TargetId: r2Target,
+		Step: envelope.Step, Sequence: envelope.Sequence, Attempt: envelope.Attempt, WorkDigest: envelope.WorkDigest,
+		TrustGeneration: envelope.TrustGeneration, EnrollmentGeneration: envelope.EnrollmentGeneration, LeaseFence: envelope.LeaseFence,
+		ResourceGeneration: envelope.ResourceGeneration, ResourceFence: envelope.ResourceFence,
+		ReceiptPhase: agentwire.Accepted}
+	send := func(counter uint64) {
+		receipt.ReportProof = proof(counter, counter)
+		receipt.ReportProof.Signature = ed25519.Sign(f.nodeKey, must(agentwire.SigningInput(receipt)))
+		check(f.t, stream.Send(receipt))
+		_, err := receiveAgent[*agentwire.ReceiptAck](stream)
+		check(f.t, err)
+	}
+	send(head.Counter + 1)
+	receipt.ReceiptPhase = agentwire.Completed
+	receipt.ObservedGeneration = envelope.ResourceGeneration
+	receipt.ResourceIds = []string{envelope.ResourceId}
+	send(head.Counter + 2)
+}
+
 func (f *r2Fixture) seedR4ProductRelease() {
 	f.t.Helper()
-	const release = "00000000-0000-4000-8000-0000000000fa"
+	const release = r2Operation
 	f.sql(`INSERT INTO releases(org_id, project_id, environment_id, application_id, id, revision_id, phase)
 SELECT org_id, project_id, environment_id, application_id, $1, id, 'Pending'
 FROM revisions WHERE origin_operation_id=$2`, release, r2Operation)
