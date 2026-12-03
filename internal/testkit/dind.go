@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,7 +19,6 @@ import (
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
-	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
@@ -42,12 +40,12 @@ type DinDOptions struct {
 
 // DinDNode exposes the CLI and, when requested, the SDK for its private daemon.
 type DinDNode struct {
-	node         testcontainers.Container
-	host         dockerRun
-	socket       string
-	Name         string
-	ImageID      string
-	RelayAddress string
+	node        testcontainers.Container
+	host        dockerRun
+	socket      string
+	Name        string
+	ImageID     string
+	RelaySocket string
 }
 
 func (node DinDNode) NewClient() (*client.Client, error) {
@@ -292,25 +290,18 @@ func (lab dockerRun) dindNode(index int, imageID, archive, socketDir, relay stri
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: socketDir, Target: target})
 		socket = filepath.Join(socketDir, socketName)
 	}
-	const relayPort = "18777/tcp"
-	port, err := network.ParsePort(relayPort)
-	if err != nil {
-		return DinDNode{}, err
-	}
-	var exposed []string
 	if relay != "" {
-		exposed = []string{relayPort}
+		if socketDir == "" {
+			return DinDNode{}, errors.New("DinD relay requires the fixture Unix socket mount")
+		}
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: relay, Target: "/run/codename-dind-relay", ReadOnly: true})
 	}
 	node, err := lab.start(testcontainers.ContainerRequest{
 		Name: name, Image: dindImage, Networks: []string{networkName},
-		Cmd: command, ExposedPorts: exposed, Env: map[string]string{"DOCKER_TLS_CERTDIR": ""},
+		Cmd: command, Env: map[string]string{"DOCKER_TLS_CERTDIR": ""},
 		HostConfigModifier: func(config *container.HostConfig) {
 			config.Privileged = true
 			config.Mounts = mounts
-			if relay != "" {
-				config.PortBindings = network.PortMap{port: {{HostIP: netip.AddrFrom4([4]byte{127, 0, 0, 1})}}}
-			}
 		},
 	})
 	if err != nil {
@@ -327,31 +318,23 @@ func (lab dockerRun) dindNode(index int, imageID, archive, socketDir, relay stri
 		return DinDNode{}, err
 	}
 	if relay != "" {
-		dind.RelayAddress, err = dind.startRelay(lab.ctx, port)
+		dind.RelaySocket = filepath.Join(socketDir, "relay.sock")
+		err = dind.startRelay(lab.ctx)
 	}
 	return dind, err
 }
 
-func (node DinDNode) startRelay(ctx context.Context, port network.Port) (string, error) {
-	ports, err := node.node.Ports(ctx)
-	if err != nil {
-		return "", err
-	}
-	bindings := ports[port]
-	if len(bindings) != 1 || bindings[0].HostIP.String() != "127.0.0.1" || bindings[0].HostPort == "" {
-		return "", errors.New("DinD relay requires a loopback port binding")
-	}
-	address := "127.0.0.1:" + bindings[0].HostPort
+func (node DinDNode) startRelay(ctx context.Context) error {
 	exec, err := node.host.client.ExecCreate(ctx, node.node.GetContainerID(), client.ExecCreateOptions{
 		Cmd:  []string{"/run/codename-dind-relay", "-test.run=^TestRelay$"},
 		Env:  []string{"CN_DIND_RELAY=1"},
 		User: strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
 	})
 	if err != nil {
-		return "", err
+		return err
 	}
 	_, err = node.host.client.ExecStart(ctx, exec.ID, client.ExecStartOptions{Detach: true})
-	return address, err
+	return err
 }
 
 // Diagnostics returns a bounded daemon log tail from this owned DinD node.

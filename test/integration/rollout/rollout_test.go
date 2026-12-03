@@ -111,12 +111,16 @@ func TestDinDRollout(t *testing.T) {
 		ref := work.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{10, byte(i)}, AgentID: work.ID{11, byte(i)}}
 		target := releases.Target{Ref: ref, HostID: work.ID{12, byte(i)}, ResourceID: work.ID{13, byte(i)}}
 		nodes[i] = node{lab: labs[i], engine: engine, executor: must(adapter.New(engine, installationID, ref)), target: target}
-		if address := labs[i].RelayAddress; address != "" {
-			awaitRelay(t, ctx, address)
-			proxy := &url.URL{Scheme: "http", Host: address}
-			transport := &http.Transport{Proxy: http.ProxyURL(proxy), MaxIdleConnsPerHost: 24}
+		if socket := labs[i].RelaySocket; socket != "" {
+			relay := must(client.New(client.WithHost("unix://" + socket)))
+			t.Cleanup(func() { check(t, relay.Close()) })
+			dial := relay.Dialer()
+			proxy := &url.URL{Scheme: "http", Host: "relay.invalid"}
+			transport := &http.Transport{Proxy: http.ProxyURL(proxy), MaxIdleConnsPerHost: 24,
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) }}
 			t.Cleanup(transport.CloseIdleConnections)
 			nodes[i].relay = &http.Client{Transport: transport}
+			awaitRelay(t, ctx, nodes[i].relay)
 		}
 	}
 	stable, update, failing := image(t, ctx, nodes, 1), image(t, ctx, nodes, 2), image(t, ctx, nodes, 3)
@@ -343,15 +347,14 @@ func awaitHTTP(t *testing.T, ctx context.Context, target endpoint, revision rele
 
 func revisionBody(id work.ID) string { return "cn-r4b-" + strconv.Itoa(int(id[0])) + "\n" }
 
-func awaitRelay(t *testing.T, ctx context.Context, address string) {
+func awaitRelay(t *testing.T, ctx context.Context, client *http.Client) {
 	t.Helper()
 	probe, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	client := &http.Client{Timeout: 300 * time.Millisecond}
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		req := must(http.NewRequestWithContext(probe, http.MethodGet, "http://"+address+"/healthz", nil))
+		req := must(http.NewRequestWithContext(probe, http.MethodGet, "http://relay.invalid/healthz", nil))
 		if res, err := client.Do(req); err == nil {
 			_ = res.Body.Close()
 			if res.StatusCode == http.StatusNoContent {

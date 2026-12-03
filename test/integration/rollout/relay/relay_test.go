@@ -23,7 +23,7 @@ func TestRelay(t *testing.T) {
 	}
 	upstream := &http.Transport{MaxIdleConnsPerHost: 24, ResponseHeaderTimeout: 1800 * time.Millisecond}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" && !r.URL.IsAbs() {
+		if r.URL.Path == "/healthz" && r.URL.Host == "relay.invalid" {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -35,7 +35,7 @@ func TestRelay(t *testing.T) {
 		}
 		roundTrip(w, r, upstream)
 	})
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", ":18777")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", "/run/codename-dind/relay.sock")
 	if err != nil {
 		t.Fatal(err)
 	}
