@@ -88,6 +88,8 @@ components:
     - internal/platform/secretvalue
     - internal/platform/validate
     - internal/platform/work
+  release-update:
+    in: internal/platform/update
   exec:
     in: internal/platform/execargv
   postgres:
@@ -320,6 +322,10 @@ vendors:
   metrics:
     in:
     - github.com/prometheus/client_golang/**
+  semver:
+    in: golang.org/x/mod/semver
+  sigstore-signature:
+    in: github.com/sigstore/sigstore/pkg/signature
   tuf:
     in:
     - github.com/theupdateframework/go-tuf/v2
@@ -349,6 +355,7 @@ deps:
     - cli-wiring
   cp-wiring:
     mayDependOn:
+    - release-update
     - cp-rest
     - cp-gateway
     - cp-worker
@@ -455,8 +462,17 @@ deps:
     - domain-trust
     - cp-signer
     - workcodec
+  release-update:
+    mayDependOn:
+    - ports
+    - exec
+    canUse:
+    - tuf
+    - semver
+    - sigstore-signature
   cp-local:
     mayDependOn:
+    - release-update
     - model
     - ports
     - cp-ipc
