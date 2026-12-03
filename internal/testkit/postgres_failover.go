@@ -234,7 +234,7 @@ func (f *PostgresFailover) InterruptPrimary(ctx context.Context, downtime time.D
 	if err := f.primary.node.Start(ctx); err != nil {
 		return err
 	}
-	address, err := f.primary.node.PortEndpoint(ctx, "5432/tcp", "")
+	address, err := postgresLoopbackAddress(ctx, f.primary.node)
 	if err != nil {
 		return err
 	}
