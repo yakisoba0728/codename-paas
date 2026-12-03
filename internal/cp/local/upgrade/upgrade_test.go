@@ -36,10 +36,13 @@ type trial struct {
 	events   []Audit
 	saved    []byte
 	active   string
+	staged   []byte
 	expanded []byte
-	failure  string
-	broken   string
-	locked   bool
+	// expandErr is what the staged candidate's executor reports.
+	expandErr error
+	failure   string
+	broken    string
+	locked    bool
 	// crash kills the run right after the named point. It sees the last saved journal.
 	crash func(point string, j Journal) bool
 }
@@ -80,9 +83,21 @@ func (t *trial) collect(event, version string) error {
 func (t *trial) Step(_ context.Context, event, version string) error {
 	return t.collect(event, version)
 }
-func (t *trial) Expand(_ context.Context, version string, binary []byte) error {
-	t.expanded = binary
-	return t.collect("expand", version)
+func (t *trial) Stage(binary []byte) error {
+	if t.failure == "stage" {
+		t.failure = ""
+		return errInjected
+	}
+	t.staged = binary
+	return nil
+}
+func (t *trial) Expand(_ context.Context, target Target) error {
+	t.expanded = t.staged
+	if t.expandErr != nil {
+		t.steps = append(t.steps, "expand")
+		return t.expandErr
+	}
+	return t.collect("expand", target.Version)
 }
 func (t *trial) ActiveDigest() ([sha256.Size]byte, error) {
 	return sha256.Sum256([]byte(t.active)), nil
@@ -367,6 +382,23 @@ func TestUPF11Transition(t *testing.T) {
 	}
 }
 
+// R6DV-008 and R6DRO-003: a candidate that no longer matches its digest and a
+// busy executor ran no DDL, so they close the attempt and release the hold.
+func TestUPF11ExpandWithoutDDL(t *testing.T) {
+	for _, scenario := range []struct {
+		err   error
+		stage string
+	}{{ErrCandidate, "verification"}, {ports.ErrMigrationBusy, "expand"}} {
+		run, release, state, _ := testCoordinator()
+		state.expandErr = scenario.err
+		err := run.Apply(t.Context(), release, false)
+		if !errors.Is(err, scenario.err) || state.locked || state.active != priorVersion || state.journal().Attempt != (Attempt{}) ||
+			!reflect.DeepEqual(state.trail(), []string{"#1:started@backup", "#1:failed@" + scenario.stage}) {
+			t.Fatalf("%v: %v %+v", scenario.err, err, state)
+		}
+	}
+}
+
 func TestUPF11CompatibilityRevert(t *testing.T) {
 	run, release, state, now := testCoordinator()
 	state.failure = "expand"
@@ -395,11 +427,13 @@ func TestUPF11CompatibilityRevert(t *testing.T) {
 }
 
 func TestUPF11PreflightRejectionIsAuditedWithoutLock(t *testing.T) {
-	run, release, state, _ := testCoordinator()
-	state.failure = "preflight"
-	if err := run.Apply(t.Context(), release, false); !errors.Is(err, errInjected) || state.locked ||
-		len(state.events) != 1 || state.events[0].Action != Failed || state.events[0].Stage != "preflight" {
-		t.Fatalf("preflight audit = %+v, error = %v", state.events, err)
+	for _, failure := range []string{"preflight", "stage"} {
+		run, release, state, _ := testCoordinator()
+		state.failure = failure
+		if err := run.Apply(t.Context(), release, false); !errors.Is(err, errInjected) || state.locked || state.journal().Attempt != (Attempt{}) ||
+			len(state.events) != 1 || state.events[0].Action != Failed || state.events[0].Stage != "preflight" {
+			t.Fatalf("%s audit = %+v, error = %v", failure, state.events, err)
+		}
 	}
 }
 

@@ -53,8 +53,10 @@ type ReleaseView interface {
 
 type Host interface {
 	Step(context.Context, string, string) error
-	// Expand runs the expand step against the verified candidate binary.
-	Expand(context.Context, string, []byte) error
+	// Stage keeps the verified candidate binary for Expand.
+	Stage([]byte) error
+	// Expand runs the staged candidate's migration executor for the target.
+	Expand(context.Context, Target) error
 	ActiveDigest() ([sha256.Size]byte, error)
 	Activate([]byte) error
 	Load() (Journal, error)
@@ -177,6 +179,9 @@ func (c Coordinator) Apply(ctx context.Context, view ReleaseView, automatic bool
 	if err := c.Host.Step(ctx, "preflight", latest.Version); err != nil {
 		return c.reject(ctx, j, latest.Version, "preflight", fmt.Errorf("preflight: %w", err))
 	}
+	if err := c.Host.Stage(candidate); err != nil {
+		return c.reject(ctx, j, latest.Version, "preflight", fmt.Errorf("stage the candidate: %w", err))
+	}
 	attempt := Attempt{Target: target, From: Target{Version: j.Current, Digest: active}, CompatibleUntil: latest.CompatibleUntil}
 	if err := c.begin(ctx, &j, attempt, stageBackup); err != nil {
 		return err
@@ -230,7 +235,13 @@ func (c Coordinator) transition(ctx context.Context, view ReleaseView, j Journal
 	if err := c.advance(&j, stageExpand); err != nil {
 		return err
 	}
-	if err := c.Host.Expand(ctx, version, candidate); err != nil {
+	if err := c.Host.Expand(ctx, j.Attempt.Target); err != nil {
+		switch {
+		case errors.Is(err, ErrCandidate):
+			return c.close(ctx, j, Failed, "verification", false, err)
+		case errors.Is(err, ports.ErrMigrationBusy):
+			return c.close(ctx, j, Failed, "expand", false, err)
+		}
 		return c.close(ctx, j, Failed, "expand", true, err)
 	}
 	if _, err := view.Digest(version); err != nil {

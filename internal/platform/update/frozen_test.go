@@ -4,6 +4,7 @@ package update
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -20,7 +21,9 @@ import (
 // that the VM-less E2E-18 journey installs (06 §7.1). It writes only when
 // CODENAME_FREEZE_RELEASES names the output directory, and keeps no keys.
 // Generation 1 publishes v1.0.0 as latest; generation 2 adds v1.1.0.
-// Bundles carry the binary SHA-256 for the test's keyless stand-in.
+// Bundles carry the binary SHA-256 for the test's keyless stand-in. Each
+// binary is a minimal executable that exits 0, so the candidate's
+// "upgrade expand" succeeds without a database.
 func TestFreezeReleaseFixture(t *testing.T) {
 	out := os.Getenv("CODENAME_FREEZE_RELEASES")
 	if out == "" {
@@ -67,7 +70,7 @@ func frozenTargets(t *testing.T, doc *metadata.Metadata[metadata.TargetsType], f
 			t.Fatal(err)
 		}
 		prefix := path.Join(release.Channel, release.OS, arch, release.Component)
-		binary := []byte("\x7fELF codename-server " + release.Version + " frozen\n")
+		binary := frozenExecutable(t, arch, release.Version)
 		sum := sha256.Sum256(binary)
 		for suffix, data := range map[string][]byte{release.Version: binary, release.Version + ".sigstore.json": []byte(hex.EncodeToString(sum[:]))} {
 			name := path.Join(prefix, suffix)
@@ -80,4 +83,37 @@ func frozenTargets(t *testing.T, doc *metadata.Metadata[metadata.TargetsType], f
 			doc.Signed.Targets[latest.Path] = &latest
 		}
 	}
+}
+
+// frozenExecutable is a static ELF64 program for arch that exits 0, followed
+// by a "codename-server <version> frozen" trailer that names the release.
+func frozenExecutable(t *testing.T, arch, version string) []byte {
+	t.Helper()
+	const base, headers = 0x400000, 64 + 56
+	machine, code := map[string]uint16{"amd64": 0x3e, "arm64": 0xb7}[arch], map[string][]byte{
+		"amd64": {0x31, 0xff, 0xb8, 0x3c, 0, 0, 0, 0x0f, 0x05},                // xor edi, edi; mov eax, 60; syscall
+		"arm64": {0, 0, 0x80, 0xd2, 0xa8, 0x0b, 0x80, 0xd2, 0x01, 0, 0, 0xd4}, // mov x0, #0; mov x8, #93; svc #0
+	}[arch]
+	if code == nil {
+		t.Fatalf("no frozen executable for %s", arch)
+	}
+	program := append(code, "\ncodename-server "+version+" frozen\n"...)
+	size := uint64(headers + len(program))
+	out := []byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	out = binary.LittleEndian.AppendUint16(out, 2) // ET_EXEC
+	out = binary.LittleEndian.AppendUint16(out, machine)
+	out = binary.LittleEndian.AppendUint32(out, 1)
+	out = binary.LittleEndian.AppendUint64(out, base+headers) // entry
+	out = binary.LittleEndian.AppendUint64(out, 64)           // program headers
+	out = binary.LittleEndian.AppendUint64(out, 0)            // no section headers
+	out = binary.LittleEndian.AppendUint32(out, 0)
+	for _, field := range []uint16{64, 56, 1, 0, 0, 0} {
+		out = binary.LittleEndian.AppendUint16(out, field)
+	}
+	out = binary.LittleEndian.AppendUint32(out, 1) // PT_LOAD
+	out = binary.LittleEndian.AppendUint32(out, 5) // R+X
+	for _, field := range []uint64{0, base, base, size, size, 0x10000} {
+		out = binary.LittleEndian.AppendUint64(out, field)
+	}
+	return append(out, program...)
 }

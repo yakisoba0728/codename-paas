@@ -136,6 +136,7 @@ var errInjectedDDL = errors.New("expand interrupted")
 // fails, so that the prior binary must keep working on the expanded schema.
 type upgradeHost struct {
 	active   string
+	staged   []byte
 	journal  upgrade.Journal
 	migrator *pgxpool.Pool
 }
@@ -145,8 +146,9 @@ func (h *upgradeHost) Activate(data []byte) error                 { h.active = s
 func (h *upgradeHost) Load() (upgrade.Journal, error)             { return h.journal, nil }
 func (h *upgradeHost) Save(value upgrade.Journal) error           { h.journal = value; return nil }
 func (h *upgradeHost) Step(context.Context, string, string) error { return nil }
-func (h *upgradeHost) Expand(ctx context.Context, version string, binary []byte) error {
-	if string(binary) != version {
+func (h *upgradeHost) Stage(binary []byte) error                  { h.staged = binary; return nil }
+func (h *upgradeHost) Expand(ctx context.Context, target upgrade.Target) error {
+	if sha256.Sum256(h.staged) != target.Digest {
 		return errors.New("expand outside the verified candidate")
 	}
 	if _, err := h.migrator.Exec(ctx, "ALTER TABLE operations ADD COLUMN IF NOT EXISTS upgrade_probe integer"); err != nil {

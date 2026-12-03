@@ -28,6 +28,9 @@ type upgradeArgs struct {
 }
 
 func runUpgrade(ctx context.Context, args []string, output io.Writer) int {
+	if len(args) > 0 && args[0] == "expand" {
+		return runExpand(ctx, args[1:], output)
+	}
 	options, err := parseUpgrade(args)
 	if errors.Is(err, flag.ErrHelp) {
 		_, _ = fmt.Fprintln(output, upgradeUsage)
@@ -106,7 +109,11 @@ func applyHostUpgrade(ctx context.Context, options upgradeArgs, output io.Writer
 		}
 		return checkRelease(ctx, view, options.digest, installed, output)
 	}
-	return runHostTransition(ctx, cfg, repo, options.auto, options.revert)
+	waiting := output
+	if options.auto {
+		waiting = nil
+	}
+	return runHostTransition(ctx, cfg, repo, options.auto, options.revert, waiting)
 }
 
 // checkRelease verifies the signed latest release. With a digest it is the
@@ -136,7 +143,9 @@ func checkRelease(ctx context.Context, view *update.View, expected, installed st
 	return local.PublishNotice(local.NoticePath, view.Latest(), view.ExpiresAt(), installed)
 }
 
-func runHostTransition(ctx context.Context, cfg local.Config, repo update.Repository, auto, revert bool) error {
+// runHostTransition runs one upgrade or revert. A manual run passes waiting,
+// where it announces that it waits for another migration run.
+func runHostTransition(ctx context.Context, cfg local.Config, repo update.Repository, auto, revert bool, waiting io.Writer) error {
 	installation, err := work.ParseID(os.Getenv("CODENAME_INSTALLATION_ID"))
 	if err != nil {
 		return errAPIConfiguration
@@ -146,7 +155,7 @@ func runHostTransition(ctx context.Context, cfg local.Config, repo update.Reposi
 		return err
 	}
 	defer store.Close()
-	host := local.NewSystemHost(cfg)
+	host := local.NewSystemHost(cfg, waiting)
 	defer host.KeepAlive(ctx)()
 	run := local.Coordinator{
 		Host: host, Fence: local.DatabaseFence{Store: store, Installation: installation},

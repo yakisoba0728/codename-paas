@@ -6,7 +6,7 @@
 
 ## 호스트 업그레이드
 
-설치 도구가 배포 저장소의 HTTPS URL과 최초 TUF root 파일의 SHA-256을 별도로 확인한 뒤, root 소유의 `/etc/codename/upgrade.json`을 준비한다. 설치에 맞는 네이티브 훅과 운영용 DB 자격이 준비되면 다음 구성을 사용할 수 있다.
+설치 도구가 배포 저장소의 HTTPS URL과 최초 TUF root 파일의 SHA-256을 별도로 확인한 뒤, root 소유의 `/etc/codename/upgrade.json`을 준비한다. 설치에 맞는 네이티브 훅, 고정한 goose, 운영용 DB 자격이 준비되면 다음 구성을 사용할 수 있다.
 
 ```json
 {
@@ -24,6 +24,10 @@
   },
   "installedVersion": "v0.1.0",
   "hook": "/usr/local/libexec/codename-upgrade",
+  "migration": {
+    "goose": "/usr/local/libexec/codename/goose",
+    "databaseDsnFile": "/etc/codename/migrator.dsn"
+  },
   "auto": false
 }
 ```
@@ -31,7 +35,10 @@
 - `codename-server upgrade`는 설치 호스트에서 실행한다. `/etc/codename/upgrade.env`의 `CODENAME_INSTALLATION_ID`와 `CODENAME_RECOVERY_DATABASE_DSN_FILE`은 로컬 복구 역할 자격을 지정한다. 수동 실행에서도 같은 환경을 사용한다.
 - `keyless.identity`는 서명 인증서의 신원과 정확히 같아야 한다. GitHub Actions라면 `https://github.com/<조직>/<저장소>/.github/workflows/<워크플로>.yml@refs/heads/<브랜치>` 형식이므로, 릴리스는 고정 브랜치에서 서명한다. 태그 ref로 서명하면 릴리스마다 신원이 바뀌어 검증에 실패한다.
 - 저장소 요청은 `Egress`를 거쳐 `repository`의 HTTPS 호스트·경로 범위 안에서만 공개 주소로 연결한다. 리디렉션과 프록시를 쓰지 않으므로 미러도 같은 조건을 지켜야 한다. 바이너리를 바꿀 폴더와 상태 폴더는 root나 실행 사용자만 바꿀 수 있어야 한다.
-- 훅은 root 소유 네이티브 실행 파일이다. `preflight`·`backup`·`health`는 단계 이름과 대상 릴리스 버전을, `expand`는 `expand <버전> <후보 경로> <SHA-256>`을 인수로 받는다. `preflight`는 시간·디스크·호환성을 점검한다. `backup`은 검증한 전체 설치 백업이 확보된 뒤 성공한다. 후보 경로는 상태 폴더 안의 `candidate`이고, TUF와 keyless 검증을 마친 후보 바이너리(0500)가 훅이 끝날 때까지 놓인다. `expand`는 그 파일의 digest가 인수와 같을 때만 해당 버전의 재시도 가능한 호환 DDL을 실행한다. 후보 바이너리가 DDL을 직접 제공하는 방식은 청사진 확정 뒤 따른다. `health`는 서비스 재시작 이후 API·DB·큐·노드와 앱 경로를 검증한다. 훅은 단계마다 다시 승인하므로, 훅이 없거나 실패하면 그 단계에서 절차를 멈춘다.
+- 훅은 root 소유 네이티브 실행 파일이고 단계 이름(`preflight`·`backup`·`health`)과 대상 릴리스 버전을 인수로 받는다. `preflight`는 시간·디스크·호환성을 점검한다. `backup`은 검증한 전체 설치 백업이 확보된 뒤 성공한다. `health`는 서비스 재시작 이후 API·DB·큐·노드와 앱 경로를 검증한다. 훅은 단계마다 다시 승인하므로, 훅이 없거나 실패하면 그 단계에서 절차를 멈춘다. 훅은 DDL을 실행하지 않는다.
+- expand는 검증한 후보 바이너리가 한다. 도구는 preflight 뒤 TUF와 keyless 검증을 마친 후보를 상태 폴더의 `candidate`(0500)로 두고, expand 직전에 다시 해시해 TUF digest와 같을 때만 후보의 `upgrade expand --version <버전>`을 고정 argv·빈 환경으로 실행한다. 다르면 DDL 없이 `verification` 실패로 닫고 쓰기 잠금을 남기지 않는다. 후보는 `migration.databaseDsnFile`(비공개 파일, 공백·따옴표·`#`·`$`·`\` 없는 `postgres://` URL)의 migrator 자격으로 실행기 잠금(`pg_try_advisory_lock`)을 잡고, 스키마가 자기 내장 이관 범위 안인지 확인한 뒤 `queue.Migrate`와 `migration.goose`로 내장 이관 SQL만 적용하고, 모든 이관이 한 번씩 기록됐는지 확인한다.
+  - 다른 실행이 실행기 잠금을 쥐고 있으면 후보는 종료 코드 75로 끝난다. 수동 실행은 한 번 안내한 뒤 2초마다 다시 시도하고 중단 신호로 멈춘다. 타이머 실행은 그 회차를 건너뛴다. 어느 쪽도 DDL 없이 `expand` 실패로 닫고 쓰기 잠금을 남기지 않는다.
+  - 도구가 강제 종료되거나 터미널이 닫히면 후보와 goose도 함께 끝나 DDL을 실행하는 프로세스가 남지 않는다. 도구는 후보와 goose의 출력을 전달하지 않는다.
 - `codename-upgrade-check.timer`를 활성화하면 서명이 확인된 최신 버전이 설치본보다 높고 회수되지 않았을 때만 그 버전과 최소 안전 버전을 API의 `GET /api/v1/access`에 표시하고, 아니면 알림을 지운다. `codename-upgrade.timer`는 설치 운영자가 별도로 활성화하고 `auto`를 `true`로 설정할 때 적용한다. 두 타이머를 함께 쓰면 설치 작업은 같은 호스트 잠금으로 직렬화된다.
 - `--auto`는 서명된 게시 시각과 이 설치가 같은 digest의 릴리스를 처음 검증한 시각 중 늦은 쪽부터 48시간이 지나야 적용한다. 시계가 상태 폴더에 기록된 마지막 관측보다 뒤로 가면 자동 적용을 멈춘다. 앞으로 간 시계는 TUF timestamp 만료가 막는다. 헬스 실패로 롤백되었거나 `--revert`로 되돌린 릴리스는 더 높은 버전이 나올 때까지 자동 적용하지 않는다. 운영자가 `codename-server upgrade`를 직접 실행하면 그 릴리스도 적용한다. 서명된 메타데이터가 회수(`recalled`)로 표시한 릴리스는 수동·자동 실행과 설치 검증(`--check --sha256`) 모두 적용 대상으로 고르지 않고 사유를 출력한다. 이미 설치된 회수 릴리스는 그대로 두며 `--revert`는 호환 창 안에서 계속 쓸 수 있다.
 - 저장소에 닿지 못한 실행은 감사하지 않는다. 같은 버전·단계의 거부가 이어지면 처음 한 번만 감사하고, 변경 없이 끝난 실행 뒤의 거부는 다시 감사한다.

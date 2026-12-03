@@ -92,6 +92,8 @@ components:
     - internal/platform/work
   release-update:
     in: internal/platform/update
+  migrations:
+    in: db/migrations
   exec:
     in: internal/platform/execargv
   postgres:
@@ -358,6 +360,7 @@ deps:
   cp-wiring:
     mayDependOn:
     - release-update
+    - migrations
     - cp-rest
     - cp-gateway
     - cp-worker

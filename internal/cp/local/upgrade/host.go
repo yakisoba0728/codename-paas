@@ -5,10 +5,12 @@ package upgrade
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -17,6 +19,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/update"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 const (
@@ -29,13 +32,34 @@ const (
 	// progressLifetime is how long the API shows the write hold as an upgrade
 	// in progress after the root tool last refreshed the progress file.
 	progressLifetime = 5 * time.Minute
+
+	// ExpandTimeout bounds one run of the candidate's migration executor.
+	ExpandTimeout = 2 * time.Hour
+	// ExitMigrationBusy is the exit status of "upgrade expand" when another
+	// run holds the executor lock. It is part of the contract between the
+	// installed tool and the candidate that it runs (D-036 3).
+	ExitMigrationBusy = 75
+
+	maxBinary = 256 << 20
 )
+
+// ErrCandidate reports a staged candidate that no longer matches the
+// verified release or cannot be approved, so it never ran.
+var ErrCandidate = errors.New("the staged candidate binary does not match the verified release")
 
 type Config struct {
 	Repository       update.Config `json:"release"`
 	InstalledVersion string        `json:"installedVersion"`
 	Hook             string        `json:"hook"`
+	Migration        Migration     `json:"migration"`
 	Auto             bool          `json:"auto"`
+}
+
+// Migration names the pinned goose tool and the migrator DSN file that the
+// candidate's migration executor uses.
+type Migration struct {
+	Goose   string `json:"goose"`
+	DSNFile string `json:"databaseDsnFile"`
 }
 
 func ReadConfig(path string) (Config, error) {
@@ -44,26 +68,36 @@ func ReadConfig(path string) (Config, error) {
 		return Config{}, err
 	}
 	var cfg Config
-	if err := json.Unmarshal(raw, &cfg); err != nil || !update.ValidVersion(cfg.InstalledVersion) {
+	if err := json.Unmarshal(raw, &cfg); err != nil || !update.ValidVersion(cfg.InstalledVersion) ||
+		!absolute(cfg.Migration.Goose) || !absolute(cfg.Migration.DSNFile) {
 		return Config{}, update.ErrPolicy
 	}
 	return cfg, nil
 }
 
+func absolute(path string) bool { return filepath.IsAbs(path) && filepath.Clean(path) == path }
+
 type SystemHost struct {
 	binary, journal, candidate, initial string
 	hook, restart                       execargv.Policy
 	progress                            *progressFile
+	// waiting receives the notice of a manual run that waits for another
+	// migration run; a timer run has none and skips the round.
+	waiting io.Writer
+	retry   time.Duration
 }
 
 var serverUnits = []string{"restart", "codename-server@api.service", "codename-server@gateway.service", "codename-server@worker.service", "codename-server@signer.service"}
 
 type hostPaths struct{ binary, state, systemctl, progress string }
 
-// NewSystemHost approves the hook and systemctl on every use, so that a
-// missing or replaced hook becomes an audited preflight refusal.
-func NewSystemHost(cfg Config) SystemHost {
-	return newSystemHost(cfg, systemPaths)
+// NewSystemHost approves the hook, systemctl and the candidate on every use,
+// so that a missing or replaced program becomes an audited refusal. A manual
+// run passes where to announce that it waits for another migration run.
+func NewSystemHost(cfg Config, waiting io.Writer) SystemHost {
+	host := newSystemHost(cfg, systemPaths)
+	host.waiting = waiting
+	return host
 }
 
 var systemPaths = hostPaths{binary: "/usr/local/bin/codename-server", state: StatePath, systemctl: "/usr/bin/systemctl", progress: ProgressPath}
@@ -75,12 +109,11 @@ func InstalledVersion(cfg Config) (string, error) {
 }
 
 func newSystemHost(cfg Config, paths hostPaths) SystemHost {
-	candidate := filepath.Join(paths.state, "candidate")
 	return SystemHost{
-		binary: paths.binary, journal: filepath.Join(paths.state, "transition.json"), candidate: candidate, initial: cfg.InstalledVersion,
+		binary: paths.binary, journal: filepath.Join(paths.state, "transition.json"), candidate: filepath.Join(paths.state, "candidate"),
+		initial: cfg.InstalledVersion, retry: 2 * time.Second,
 		hook: execargv.Policy{
-			Path: cfg.Hook, Directory: "/", Timeout: 30 * time.Minute, MaxOutput: 1 << 20,
-			AllowArgs: func(args []string) bool { return hookArgs(args, candidate) },
+			Path: cfg.Hook, Directory: "/", Timeout: 30 * time.Minute, MaxOutput: 1 << 20, AllowArgs: hookArgs,
 		},
 		restart: execargv.Policy{
 			Path: paths.systemctl, Directory: "/", Timeout: time.Minute, MaxOutput: 1 << 20,
@@ -90,16 +123,10 @@ func newSystemHost(cfg Config, paths hostPaths) SystemHost {
 	}
 }
 
-// hookArgs admits "<step> <version>" and "expand <version> <candidate> <sha256>".
-func hookArgs(args []string, candidate string) bool {
-	switch len(args) {
-	case 2:
-		return slices.Contains([]string{"preflight", "backup", "health"}, args[0]) && update.ValidVersion(args[1])
-	case 4:
-		digest, err := hex.DecodeString(args[3])
-		return args[0] == "expand" && update.ValidVersion(args[1]) && args[2] == candidate && err == nil && len(digest) == sha256.Size
-	}
-	return false
+// hookArgs admits "<step> <version>". The hook checks and backs up the
+// installation but takes no part in expand (D-058 R6DV-008).
+func hookArgs(args []string) bool {
+	return len(args) == 2 && slices.Contains([]string{"preflight", "backup", "health"}, args[0]) && update.ValidVersion(args[1])
 }
 
 func invoke(ctx context.Context, policy execargv.Policy, args ...string) error {
@@ -120,19 +147,58 @@ func (h SystemHost) Step(ctx context.Context, step, version string) error {
 	return invoke(ctx, h.hook, step, version)
 }
 
-// Expand stages the verified candidate in the private state directory and
-// gives the hook its path and digest, so that expand DDL comes from it.
-func (h SystemHost) Expand(ctx context.Context, version string, binary []byte) error {
-	if err := update.WriteFile(h.candidate, binary, 0o500); err != nil {
-		return err
-	}
+// Stage keeps the verified candidate in the private state directory for Expand.
+func (h SystemHost) Stage(binary []byte) error {
+	return update.WriteFile(h.candidate, binary, 0o500)
+}
+
+// Expand runs the staged candidate's migration executor with a fixed argv
+// and an empty environment once the file matches the TUF digest again
+// (D-058 R6DV-008). When another run holds the executor lock, a timer run
+// gives up and a manual run waits until the lock is free or it is cancelled.
+func (h SystemHost) Expand(ctx context.Context, target Target) error {
 	defer func() { _ = update.RemoveFile(h.candidate) }()
-	digest := sha256.Sum256(binary)
-	return invoke(ctx, h.hook, "expand", version, h.candidate, hex.EncodeToString(digest[:]))
+	args := []string{"upgrade", "expand", "--version", target.Version}
+	for notified := false; ; notified = true {
+		err := h.runCandidate(ctx, target.Digest, args)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != ExitMigrationBusy {
+			return err
+		}
+		if h.waiting == nil {
+			return ports.ErrMigrationBusy
+		}
+		if !notified {
+			_, _ = fmt.Fprintln(h.waiting, "upgrade: another migration run is in progress; waiting for it to end (interrupt to stop)")
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(ports.ErrMigrationBusy, ctx.Err())
+		case <-time.After(h.retry):
+		}
+	}
+}
+
+// runCandidate approves the staged file before it hashes it, so a file
+// replaced after the check fails the approval at run time instead of running.
+func (h SystemHost) runCandidate(ctx context.Context, digest [sha256.Size]byte, args []string) error {
+	program, err := execargv.Approve(execargv.Policy{
+		Path: h.candidate, Directory: "/", Timeout: ExpandTimeout, MaxOutput: 1 << 20,
+		AllowArgs: func(v []string) bool { return slices.Equal(v, args) },
+	})
+	if err != nil {
+		return errors.Join(ErrCandidate, err)
+	}
+	staged, err := update.ReadFile(h.candidate, maxBinary)
+	if err != nil || sha256.Sum256(staged) != digest {
+		return errors.Join(ErrCandidate, err)
+	}
+	_, err = program.Run(ctx, nil, args...)
+	return err
 }
 
 func (h SystemHost) ActiveDigest() ([sha256.Size]byte, error) {
-	current, err := update.ReadFile(h.binary, 256<<20)
+	current, err := update.ReadFile(h.binary, maxBinary)
 	return sha256.Sum256(current), err
 }
 
