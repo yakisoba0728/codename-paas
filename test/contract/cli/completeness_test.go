@@ -36,8 +36,8 @@ func TestCommandHelpAndExamples(t *testing.T) {
 			})
 		}
 	}
-	if count != 128 {
-		t.Fatalf("checked %d operations, want 128", count)
+	if count != 129 {
+		t.Fatalf("checked %d operations, want 129", count)
 	}
 }
 

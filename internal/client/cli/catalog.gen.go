@@ -1327,7 +1327,7 @@ var operations = []operation{
 		}},
 	{Operation: Operation{ID: "reauthenticate", Command: "auth reauth", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true},
 	{Operation: Operation{ID: "receiveGitHubWebhook", Command: "", Aliases: []string(nil), Transport: "", ExcludedReason: "외부 공급자가 전송하는 서명 웹훅", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}},
-	{Operation: Operation{ID: "releaseAgentQuarantine", Command: "agent quarantine release", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "agent-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key", "Codename-Step-Up"},
+	{Operation: Operation{ID: "releaseAgentQuarantine", Command: "agent quarantine release", Aliases: []string(nil), Transport: "", ExcludedReason: "", Flow: "direct", Then: []string(nil), Flags: map[string]string(nil)}, exposed: true, paths: []string{"org-id", "agent-id"}, query: []queryFlag{}, body: true, headers: []string{"Idempotency-Key", "Codename-Step-Up"},
 		call: func(ctx context.Context, api client.ClientInterface, input request) (reply, error) {
 			params, err := decode[client.ReleaseAgentQuarantineParams](input.params)
 			if err != nil {

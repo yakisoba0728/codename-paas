@@ -1674,6 +1674,7 @@ paths:
       summary: 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
       x-stability: alpha
       x-codename-cli:
+        flow: direct
         command: agent quarantine release
       x-codename-mcp:
         exposure: excluded

@@ -2757,6 +2757,26 @@
     }
   },
   {
+    "operationId": "releaseAgentQuarantine",
+    "method": "POST",
+    "path": "/api/v1/organizations/{orgId}/agents/{agentId}/quarantine/release",
+    "stability": "alpha",
+    "policy": "human-fresh-mfa",
+    "risk": "sensitive",
+    "features": [
+      "F-SRV-001",
+      "F-SEC-002"
+    ],
+    "cli": {
+      "flow": "direct",
+      "command": "agent quarantine release"
+    },
+    "mcp": {
+      "exposure": "excluded",
+      "reason": "사람의 키 지문 확인"
+    }
+  },
+  {
     "operationId": "revokeToken",
     "method": "POST",
     "path": "/api/v1/organizations/{orgId}/tokens/{tokenId}/revoke",
