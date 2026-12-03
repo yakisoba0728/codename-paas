@@ -42,8 +42,12 @@ type Config struct {
 	ArtifactDir string
 }
 
+type argvRunner interface {
+	Run(context.Context, []byte, ...string) (execargv.Result, error)
+}
+
 type Builder struct {
-	docker      execargv.ApprovedExecutable
+	docker      argvRunner
 	host        string
 	artifactDir string
 	slot        chan struct{}
