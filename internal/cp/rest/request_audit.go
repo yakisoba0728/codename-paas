@@ -21,18 +21,18 @@ import (
 type requestAuditKey struct{}
 
 type requestAudit struct {
-	sink                      ports.RequestAuditor
-	summaries                 *authenticationSummaries
-	identity                  *IdentityHandlers
-	entry                     ports.RequestAudit
-	principal                 ports.Principal
-	grant                     work.ID
-	org                       work.ID
-	explicit                  bool
-	installationWritten       bool
-	listener, reason          string
-	source                    netip.Addr
-	credential, credentialOrg work.ID
+	sink                ports.RequestAuditor
+	summaries           *authenticationSummaries
+	identity            *IdentityHandlers
+	entry               ports.RequestAudit
+	principal           ports.Principal
+	grant               work.ID
+	org                 work.ID
+	explicit            bool
+	installationWritten bool
+	listener, reason    string
+	source              netip.Addr
+	credentialFailure   *identity.AuthFailure
 }
 
 func (s *strictServer) newRequestAudit(op operation, r *http.Request) *requestAudit {
@@ -106,23 +106,31 @@ func observeAuthFailure(ctx context.Context, err error, reason string) {
 	var failure *identity.AuthFailure
 	if errors.As(err, &failure) {
 		a.reason = failure.Reason
-		a.credential = failure.Credential
-		a.credentialOrg = failure.Organization
+		a.credentialFailure = failure
 	}
 }
 
 func (a *requestAudit) write(ctx context.Context, status int) error {
 	entry := a.entry
-	if status == http.StatusUnauthorized && !a.principal.Valid() && entry.Subject == (ports.SubjectID{}) {
+	loginFailure := status == http.StatusUnauthorized && entry.Action == "startLogin"
+	if status == http.StatusUnauthorized && !loginFailure && !a.principal.Valid() && entry.Subject == (ports.SubjectID{}) {
+		now, request := time.Now(), ports.RequestIDFromContext(ctx)
+		if failure := a.credentialFailure; failure != nil && failure.Credential != (work.ID{}) {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			a.summaries.recordCredentialFailure(ctx, now, request, authenticationSummaryKey{
+				reason: failure.Reason, credential: failure.Credential, org: failure.Organization,
+			}, failure.Subject)
+			return nil
+		}
 		reason := a.reason
 		if reason == "" {
 			reason = "invalid"
 		}
-		a.summaries.add(time.Now(), ports.RequestIDFromContext(ctx),
-			authenticationSummaryKey{listener: a.listener, reason: reason, credential: a.credential, org: a.credentialOrg}, a.source)
+		a.summaries.add(now, request, authenticationSummaryKey{listener: a.listener, reason: reason}, a.source)
 		return nil
 	}
-	if !a.principal.Valid() && entry.Subject == (ports.SubjectID{}) {
+	if !loginFailure && !a.principal.Valid() && entry.Subject == (ports.SubjectID{}) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)

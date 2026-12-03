@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 )
@@ -9,6 +10,7 @@ import (
 type AuthFailure struct {
 	Reason                   string
 	Credential, Organization work.ID
+	Subject                  model.SubjectID
 }
 
 func (e *AuthFailure) Error() string { return errcode.AUTH001.Error() }
@@ -19,6 +21,10 @@ func rejectedCredential(reason string) error {
 	return &AuthFailure{Reason: reason}
 }
 
-func revokedCredential(id, org work.ID) error {
-	return &AuthFailure{Reason: "revoked", Credential: id, Organization: org}
+func inactiveCredential(id, org work.ID, subject model.SubjectID) error {
+	return &AuthFailure{Reason: "inactive", Credential: id, Organization: org, Subject: subject}
+}
+
+func revokedCredential(id, org work.ID, subject model.SubjectID) error {
+	return &AuthFailure{Reason: "revoked", Credential: id, Organization: org, Subject: subject}
 }

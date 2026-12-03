@@ -25,11 +25,14 @@ type AuthenticationSummary struct {
 	Sources      []netip.Addr
 	Count        uint64
 	Credential   work.ID
+	Subject      SubjectID
 }
 
 type RequestAuditor interface {
 	AppendRequestAudit(context.Context, RequestAudit) error
 	AppendAuthenticationSummaries(context.Context, []AuthenticationSummary) error
+	StartAuthenticationSummaryRun(context.Context, work.ID, time.Time) error
+	EndAuthenticationSummaryRun(context.Context, work.ID) error
 }
 
 type RequestAuditObserver interface {

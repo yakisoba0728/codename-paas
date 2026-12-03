@@ -11,6 +11,49 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const closeAuthenticationSummaryRun = `-- name: CloseAuthenticationSummaryRun :execrows
+DELETE FROM authentication_summary_runs
+WHERE installation_id = $1 AND run_id = $2
+`
+
+type CloseAuthenticationSummaryRunParams struct {
+	InstallationID pgtype.UUID
+	RunID          pgtype.UUID
+}
+
+func (q *Queries) CloseAuthenticationSummaryRun(ctx context.Context, arg CloseAuthenticationSummaryRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, closeAuthenticationSummaryRun, arg.InstallationID, arg.RunID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const lockAuthenticationSummaryRun = `-- name: LockAuthenticationSummaryRun :exec
+SELECT pg_advisory_xact_lock(hashtextextended('authentication-summary/' || $1::uuid::text, 0))
+`
+
+func (q *Queries) LockAuthenticationSummaryRun(ctx context.Context, installationID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, lockAuthenticationSummaryRun, installationID)
+	return err
+}
+
+const openAuthenticationSummaryRun = `-- name: OpenAuthenticationSummaryRun :exec
+INSERT INTO authentication_summary_runs (installation_id, run_id, started_at)
+VALUES ($1, $2, $3)
+`
+
+type OpenAuthenticationSummaryRunParams struct {
+	InstallationID pgtype.UUID
+	RunID          pgtype.UUID
+	StartedAt      pgtype.Timestamptz
+}
+
+func (q *Queries) OpenAuthenticationSummaryRun(ctx context.Context, arg OpenAuthenticationSummaryRunParams) error {
+	_, err := q.db.Exec(ctx, openAuthenticationSummaryRun, arg.InstallationID, arg.RunID, arg.StartedAt)
+	return err
+}
+
 const recordInstallationAuthenticationSummaries = `-- name: RecordInstallationAuthenticationSummaries :exec
 INSERT INTO installation_audit (installation_id, request_id, action, decision, safe_fields, occurred_at)
 SELECT $1, summary.request_id, 'authenticationFailure', 'denied', summary.safe_fields, summary.occurred_at
@@ -29,10 +72,11 @@ func (q *Queries) RecordInstallationAuthenticationSummaries(ctx context.Context,
 }
 
 const recordOrganizationAuthenticationSummaries = `-- name: RecordOrganizationAuthenticationSummaries :exec
-INSERT INTO audit_events (org_id, public_id, request_id, action, result, safe_fields, occurred_at)
-SELECT $1, gen_random_uuid(), summary.request_id, 'authenticationFailure', 'denied', summary.safe_fields, summary.occurred_at
+INSERT INTO audit_events (org_id, public_id, subject_actor, request_id, action, result, safe_fields, occurred_at)
+SELECT $1, gen_random_uuid(), summary.subject_actor, summary.request_id, 'authenticationFailure', 'denied',
+    summary.safe_fields, summary.occurred_at
 FROM jsonb_to_recordset($2::jsonb)
-    AS summary(request_id uuid, safe_fields jsonb, occurred_at timestamptz)
+    AS summary(request_id uuid, safe_fields jsonb, occurred_at timestamptz, subject_actor uuid)
 `
 
 type RecordOrganizationAuthenticationSummariesParams struct {
@@ -73,6 +117,18 @@ func (q *Queries) RecordOrganizationRequestAudit(ctx context.Context, arg Record
 		arg.SafeFields,
 	)
 	return err
+}
+
+const takeAuthenticationSummaryRun = `-- name: TakeAuthenticationSummaryRun :one
+DELETE FROM authentication_summary_runs WHERE installation_id = $1
+RETURNING started_at
+`
+
+func (q *Queries) TakeAuthenticationSummaryRun(ctx context.Context, installationID pgtype.UUID) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, takeAuthenticationSummaryRun, installationID)
+	var started_at pgtype.Timestamptz
+	err := row.Scan(&started_at)
+	return started_at, err
 }
 
 const tokenOrganizationInstallation = `-- name: TokenOrganizationInstallation :one

@@ -268,11 +268,11 @@ func checkSession(ctx context.Context, rows userReader, session Session, now tim
 	case !session.ExpiresAt.After(now) || !session.LastSeenAt.Add(idleTTL).After(now):
 		return User{}, rejectedCredential("expired")
 	case session.Revoked:
-		return User{}, revokedCredential(session.ID, work.ID{})
+		return User{}, revokedCredential(session.ID, work.ID{}, session.Subject)
 	}
 	if err := checkTrust(ctx, rows, session.TrustGeneration); err != nil {
 		if errcode.Of(err) == errcode.AUTH001 {
-			return User{}, revokedCredential(session.ID, work.ID{})
+			return User{}, revokedCredential(session.ID, work.ID{}, session.Subject)
 		}
 		return User{}, err
 	}
@@ -280,8 +280,11 @@ func checkSession(ctx context.Context, rows userReader, session Session, now tim
 	if err != nil {
 		return User{}, err
 	}
+	if user.Disabled {
+		return User{}, inactiveCredential(session.ID, work.ID{}, session.Subject)
+	}
 	if user.ID != session.Subject || !active(user, session.CredentialGeneration) {
-		return User{}, revokedCredential(session.ID, work.ID{})
+		return User{}, revokedCredential(session.ID, work.ID{}, session.Subject)
 	}
 	return user, nil
 }

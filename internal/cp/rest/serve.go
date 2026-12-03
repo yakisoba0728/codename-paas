@@ -16,18 +16,13 @@ func (r *Routers) Serve(ctx context.Context, management, local net.Listener, tls
 	return r.ServeWithWebhook(ctx, management, local, nil, tlsConfig, nil)
 }
 
-func (r *Routers) ServeWithWebhook(ctx context.Context, management, local, hooks net.Listener, tlsConfig, hookTLS *tls.Config) error {
+func (r *Routers) ServeWithWebhook(ctx context.Context, management, local, hooks net.Listener, tlsConfig, hookTLS *tls.Config) (serveErr error) {
 	if r.authenticationSummaries != nil {
-		run, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			r.authenticationSummaries.run(run)
-		}()
-		defer func() {
-			cancel()
-			<-done
-		}()
+		finish, err := r.authenticationSummaries.start(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { serveErr = errors.Join(serveErr, finish(serveErr == nil)) }()
 	}
 	admin := httpServer(ctx, r.management)
 	if tlsConfig != nil {
@@ -59,7 +54,6 @@ func (r *Routers) ServeWithWebhook(ctx context.Context, management, local, hooks
 	}()
 	go func() { done <- installation.Serve(local) }()
 
-	var serveErr error
 	remaining := len(servers)
 	select {
 	case <-ctx.Done():

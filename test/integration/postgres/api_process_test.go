@@ -115,15 +115,21 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	t.Cleanup(fixture.management.CloseIdleConnections)
 
 	fixture.binary = buildServer(t, ctx, root, workDir)
-	proc, stop := startRoleBinary(t, ctx, fixture.binary, "api", []string{
+	env := []string{
 		"CODENAME_INSTALLATION_ID=" + installation.String(),
 		"CODENAME_MANAGEMENT_ADDRESS=" + address,
 		"CODENAME_BOOTSTRAP_SOCKET=" + socket,
 		"CODENAME_IDENTITY_KEY_FILE=" + keyFile,
 		"CODENAME_DATABASE_DSN_FILE=" + dsnFile,
-	})
-	defer stop()
-	fixture.apiPID = proc.Pid
+	}
+	launch := func(t *testing.T) func(bool) string {
+		t.Helper()
+		proc, stop := launchRoleBinary(t, ctx, fixture.binary, "api", env)
+		fixture.apiPID = proc.Pid
+		return stop
+	}
+	stop := launch(t)
+	defer stop(false)
 
 	fixture.waitReady(t)
 	adminClosed := beforeBootstrap != nil && beforeBootstrap(&fixture, installation)
@@ -136,8 +142,13 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 		check(&fixture, installation, otherOrg, key)
 		return
 	}
-	fixture.verifySessions(t, admin, otherOrg, dsns, installation, key)
-	stop()
+	token := fixture.verifySessions(t, admin, otherOrg, dsns, installation, key)
+	stop(false)
+	if !withBackups {
+		t.Run("AuthenticationSummaryLifecycle", func(t *testing.T) {
+			fixture.checkAuthenticationSummaryLifecycle(t, admin, installation, token, launch)
+		})
+	}
 	t.Run("Webhook", func(t *testing.T) {
 		fixture.checkWebhookProcess(t, admin, installation, root, workDir, address, socket, keyFile, dsnFile)
 	})
@@ -199,6 +210,14 @@ func buildServer(t *testing.T, ctx context.Context, root, directory string) stri
 
 func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env []string) (*os.Process, func()) {
 	t.Helper()
+	proc, stop := launchRoleBinary(t, ctx, binary, role, env)
+	return proc, func() { stop(false) }
+}
+
+// launchRoleBinary returns a stop function that either terminates the role
+// and checks its lifecycle or kills it, and reports the role's stderr.
+func launchRoleBinary(t *testing.T, ctx context.Context, binary, role string, env []string) (*os.Process, func(bool) string) {
+	t.Helper()
 	if coverdir := os.Getenv("CN_TEST_API_COVERDIR"); coverdir != "" {
 		env = append(env, "GOCOVERDIR="+coverdir)
 	}
@@ -222,8 +241,16 @@ func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env
 	proc, wait, err := execargv.StartFixtureRole(ctx, binary, role, env, stderr, traceDir != "")
 	require(t, err)
 	var once sync.Once
-	stop := func() {
+	stop := func(kill bool) string {
+		t.Helper()
 		once.Do(func() {
+			if kill {
+				require(t, proc.Kill())
+				if wait() == nil {
+					t.Fatalf("CP %s exited without the kill signal", role)
+				}
+				return
+			}
 			_ = proc.Signal(testkit.TerminationSignal)
 			err := wait()
 			stderr := logs.String()
@@ -235,8 +262,9 @@ func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env
 				t.Errorf("CP %s process did not record its lifecycle\nstderr tail:\n%s", role, tail)
 			}
 		})
+		return logs.String()
 	}
-	t.Cleanup(stop)
+	t.Cleanup(func() { stop(false) })
 	return proc, stop
 }
 
@@ -296,7 +324,7 @@ func (f *apiFixture) bootstrap(t *testing.T) {
 		map[string]any{"account": apiAccount, "password": f.password}, 403, nil)
 }
 
-func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work.ID, dsns map[string]string, installation work.ID, key []byte) {
+func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work.ID, dsns map[string]string, installation work.ID, key []byte) server.TokenIssued {
 	t.Helper()
 	login := "/api/v1/auth/login"
 	verify := login + "/verify"
@@ -365,7 +393,7 @@ func (f *apiFixture) verifySessions(t *testing.T, admin *pgx.Conn, otherOrg work
 	f.call(t, false, "POST", logout, rotated.SessionToken, map[string]string{}, 204, nil)
 	f.call(t, false, "GET", status, rotated.SessionToken, nil, 401, nil)
 	f.checkRecovery(t)
-
+	return apiToken
 }
 
 func (f *apiFixture) checkRecovery(t *testing.T) {
