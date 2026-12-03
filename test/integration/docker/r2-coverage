@@ -6,9 +6,9 @@ coverage="$PWD/$evidence/r2-process"
 mkdir -p "$coverage"
 chmod 0770 "$coverage"
 
-CN_TEST_R2_COVERAGE_DIR="$coverage" CODENAME_TEST_R2_PRODUCT=1 CODENAME_TEST_POSTGRES=1 \
+CN_TEST_R2_COVERAGE_DIR="$coverage" CODENAME_TEST_R2_PRODUCT=1 CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1 \
     CODENAME_TEST_DIND=1 TESTCONTAINERS_RYUK_DISABLED=true \
-    go test -tags integration -count=1 -v -run '^TestR2(ProductProcesses|RegistrationProcesses|WorkerRecoversAfterPostgresOutage|ProductRetriesExpiredUnsignedStep|ProductIssuesStageOne|LockedSessionReportsWithoutLeaseRenewal|IdentityQuarantineSurvivesGatewayRestart|GatewayRejectsPublicTLSKey|SignerEnrollmentIndex)$' ./test/integration/docker \
+    go test -tags integration -count=1 -v -run '^Test(R2(ProductProcesses|RegistrationProcesses|WorkerRecoversAfterPostgresOutage|ProductRetriesExpiredUnsignedStep|ProductIssuesStageOne|LockedSessionReportsWithoutLeaseRenewal|IdentityQuarantineSurvivesGatewayRestart|GatewayRejectsPublicTLSKey|SignerEnrollmentIndex)|R4Product(RecordsVerifiedPrepareReceipt|BindsRestartOrdinalToNodeReceipt))$' ./test/integration/docker \
     | tee "$evidence/r2-process.log"
 
 go tool covdata textfmt -i="$coverage" -o="$evidence/r2-product-coverage.out"
