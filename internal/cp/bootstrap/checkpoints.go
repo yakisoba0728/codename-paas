@@ -124,7 +124,7 @@ func runCheckpointWorkerRole(ctx context.Context, output io.Writer, keys *worker
 	}
 	replication := checkpointReplication(run, store, installation, output)
 	serve := func(ctx context.Context) error {
-		return runConfiguredWorker(ctx, installation, file, replication.Run)
+		return runConfiguredWorker(ctx, installation, os.Getenv("CODENAME_DATABASE_DSN_FILE"), replication.Run)
 	}
 	if err := serveAPI(run, cancel, serve, inspection); err != nil {
 		return checkpointWorkerError(output)
