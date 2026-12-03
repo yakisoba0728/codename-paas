@@ -226,7 +226,7 @@ func (tx *tenantTx) planRegistry(ctx context.Context, id pgtype.UUID, input port
 }
 
 func (tx *tenantTx) planSource(ctx context.Context, id pgtype.UUID, input ports.SupplySourcePlan, review *PlanEvaluation) (supplyEffect, error) {
-	if !supply.ValidBranch(input.ApprovedBranch) {
+	if !supply.ValidApprovedBranch(input.ApprovedBranch) {
 		return nil, errcode.REQ006
 	}
 	key, err := tx.supplyCredential(ctx, &input.PrivateKeyRef, "source-key")

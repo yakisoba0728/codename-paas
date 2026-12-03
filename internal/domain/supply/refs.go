@@ -12,7 +12,7 @@ var (
 )
 
 func ValidBranch(branch string) bool {
-	if len(branch) > 255 || branch == "@" || strings.Contains(branch, "..") || strings.HasSuffix(branch, ".") {
+	if len(branch) > 255 || branch == "@" || strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") || strings.HasSuffix(branch, ".") {
 		return false
 	}
 	for _, segment := range strings.Split(branch, "/") {
@@ -21,6 +21,11 @@ func ValidBranch(branch string) bool {
 		}
 	}
 	return true
+}
+
+// ValidApprovedBranch accepts a branch as stored by the source connection API.
+func ValidApprovedBranch(branch string) bool {
+	return len(branch) <= 255 && ValidBranch(strings.TrimPrefix(branch, "refs/heads/"))
 }
 
 // RegistryRepository validates a registry binding and returns its pinned host/name prefix.
