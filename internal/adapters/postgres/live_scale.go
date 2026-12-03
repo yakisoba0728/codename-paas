@@ -63,7 +63,7 @@ func canRollLiveScale(binding sqlgen.ReadLiveScaleBoundaryRow, before, after int
 
 func acceptLiveScale(ctx context.Context, tx *tenantTx, app work.ID, plan model.ChangePlan, spec []byte, digest work.Digest) error {
 	if err := hierarchyWrite(tx.queries.SaveLiveScaleSpec(ctx, sqlgen.SaveLiveScaleSpecParams{
-		OrgID: tx.org(), AppID: postgresID(app), Generation: int64(plan.BaseGeneration), Spec: spec, SpecDigest: digest[:],
+		OrgID: tx.org(), AppID: postgresID(app), Generation: signedStepGeneration(uint64(plan.BaseGeneration)), Spec: spec, SpecDigest: digest[:],
 	})); err != nil {
 		return err
 	}

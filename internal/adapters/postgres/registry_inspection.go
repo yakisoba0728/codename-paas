@@ -36,10 +36,10 @@ func (s *Store) WithRegistryPullMaterial(ctx context.Context, installation work.
 			return databaseError("could not read registry inspection trust", err)
 		}
 		row, err := q.ReadRegistryInspection(ctx, sqlgen.ReadRegistryInspectionParams{
-			InstallationID: local, TrustGeneration: int64(in.TrustGeneration), OrgID: org, ProjectID: postgresID(in.Scope.ProjectID),
+			InstallationID: local, TrustGeneration: signedStepGeneration(uint64(in.TrustGeneration)), OrgID: org, ProjectID: postgresID(in.Scope.ProjectID),
 			EnvironmentID: postgresID(in.Scope.EnvironmentID), ApplicationID: postgresID(in.Application),
 			RegistryID: postgresID(in.Registry), PullVersionID: postgresID(in.PullVersion),
-			ApplicationGeneration: int64(in.ApplicationGeneration), RegistryGeneration: int64(in.RegistryGeneration),
+			ApplicationGeneration: signedStepGeneration(uint64(in.ApplicationGeneration)), RegistryGeneration: signedStepGeneration(uint64(in.RegistryGeneration)),
 		})
 		if err != nil {
 			return supplyLookup(err)

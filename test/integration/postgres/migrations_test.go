@@ -60,8 +60,7 @@ func provision(t *testing.T, ctx context.Context, admin *pgx.Conn, adminDSN stri
 	conn, err := url.Parse(adminDSN)
 	require(t, err)
 	database := pgx.Identifier{admin.Config().Database}.Sanitize()
-	sql := read(t, "../../../db/roles.sql")
-	execute(t, ctx, admin, strings.ReplaceAll(sql, `:"DBNAME"`, database))
+	execute(t, ctx, admin, testkit.PostgresInstallSQL(t, "../../../db", admin.Config().Database))
 	execute(t, ctx, admin, "REVOKE CONNECT, TEMP ON DATABASE "+database+" FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC;")
 
 	dsns := make(map[string]string, len(roles))

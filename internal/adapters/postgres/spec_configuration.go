@@ -89,7 +89,7 @@ func evaluateSpecification(ctx context.Context, tx *tenantTx, action model.Actio
 	if action == "planImportBundle" {
 		risk = model.RiskSensitive
 	}
-	review := &configurationReview{expected: work.Generation(env.Generation), subjectKind: "Environment"}
+	review := &configurationReview{expected: work.Generation(unsignedCounter(env.Generation)), subjectKind: "Environment"}
 	if len(live) != len(request.BaseGenerations) {
 		review.stale = true
 	}
@@ -120,7 +120,7 @@ func evaluateSpecification(ctx context.Context, tx *tenantTx, action model.Actio
 	if err != nil {
 		return PlanEvaluation{}, err
 	}
-	resource.Resource.Generation = work.Generation(env.Generation)
+	resource.Resource.Generation = work.Generation(unsignedCounter(env.Generation))
 	return PlanEvaluation{Resource: resource, Risk: risk, Changes: units, DiffDigest: sha256.Sum256(state)}, nil
 }
 
