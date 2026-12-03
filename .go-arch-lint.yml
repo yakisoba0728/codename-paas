@@ -664,6 +664,8 @@ deps:
     - chi
     - openapi
   gen-client:
+    mayDependOn:
+    - rest-client # WithHTTPClient의 런타임 주입
     canUse:
     - openapi
   gen-agent-types:
