@@ -162,8 +162,11 @@ if (( ir >= 3 )); then
             '$1=="runner-download" && $2=="host-gateway-api" {print $3 "|" $4}' tools/versions.lock)
         download "https://github.com/kubernetes-sigs/gateway-api/releases/download/$gateway_version/standard-install.yaml" \
             "$hash" "$tmp/gateway.yaml"
-        kubectl create -f "$tmp/gateway.yaml"
-        kubectl wait --for=condition=Established --timeout=90s -f "$tmp/gateway.yaml"
+        resources=$(kubectl create -f "$tmp/gateway.yaml" -o name)
+        printf '%s\n' "$resources"
+        mapfile -t crds < <(rg '^customresourcedefinition\.' <<< "$resources")
+        (( ${#crds[@]} > 0 ))
+        kubectl wait --for=condition=Established --timeout=90s "${crds[@]}"
     fi
 fi
 
