@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/platform/validate"
 )
 
 const maxValue = 120 * 1024
@@ -169,13 +170,12 @@ func (e Entry) WithCompatEnv(mount *os.Root, use func(string, secretvalue.Value)
 }
 
 func readCompat(mount *os.Root, key string) (secretvalue.Value, error) {
-	file, err := mount.OpenFile(key, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	file, info, err := validate.OpenRegular(mount, key, os.O_RDONLY|syscall.O_NONBLOCK)
 	if err != nil {
 		return secretvalue.Value{}, ErrCompat
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+	if info.Mode().Perm() != 0o600 {
 		return secretvalue.Value{}, ErrCompat
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, maxValue+1))

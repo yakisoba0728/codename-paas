@@ -30,8 +30,12 @@ func TestR2VSigningKeyFileChecks(t *testing.T) {
 			t.Fatalf("%s: %v", filepath.Base(ok), err)
 		}
 	}
-	link := filepath.Join(dir, "symlink")
-	if err := os.Symlink(filepath.Join(dir, "ok400"), link); err != nil {
+	absoluteLink := filepath.Join(dir, "absolute-link")
+	if err := os.Symlink(filepath.Join(dir, "ok400"), absoluteLink); err != nil {
+		t.Fatal(err)
+	}
+	relativeLink := filepath.Join(dir, "relative-link")
+	if err := os.Symlink("ok400", relativeLink); err != nil {
 		t.Fatal(err)
 	}
 	hard := write("hard", seed, 0o400)
@@ -48,7 +52,8 @@ func TestR2VSigningKeyFileChecks(t *testing.T) {
 		"executable 0700":     write("x700", seed, 0o700),
 		"short 31 bytes":      write("short", seed[:31], 0o400),
 		"long 33 bytes":       write("long", append(append([]byte{}, seed...), 1), 0o400),
-		"symlink":             link,
+		"absolute symlink":    absoluteLink,
+		"relative symlink":    relativeLink,
 		"hard link (nlink=2)": hard,
 		"directory":           sub,
 		"relative path":       "ok400",
