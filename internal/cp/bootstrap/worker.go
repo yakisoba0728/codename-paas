@@ -35,6 +35,7 @@ type WorkerDependencies struct {
 	Dispatch        func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
 	ResolveProvider func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake) (providers.Effect, error)
 	GitHub          *supply.Webhooks
+	GitHubPolling   *GitHubPolling
 	RegistryGC      *rollout.ImageGC
 	RegistryDeleter *registry.Deleter
 	Deployments     DeploymentResolver
@@ -58,17 +59,8 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	}
 	defer store.Close()
 	riverConfig := queue.RiverConfig{}
-	if deps.GitHub != nil {
-		hooks := *deps.GitHub
-		intake, err := cpipc.NewGitHubIntakeClient(config.GitHubIntake)
-		if err != nil {
-			return err
-		}
-		hooks.Admit = intake.Admit
-		riverConfig.RetainWebhooks = store.RetainGitHubDeliveries
-		riverConfig.ProcessWebhooks = func(ctx context.Context) error {
-			return store.ProcessGitHubBatches(ctx, postgres.VerifyGitHubDelivery(hooks.Verify))
-		}
+	if err := configureGitHubSupply(&riverConfig, store, config.GitHubIntake, deps.GitHub, deps.GitHubPolling); err != nil {
+		return err
 	}
 	riverConfig.CollectRegistryImages = registryCollection(deps.RegistryGC, deps.RegistryDeleter)
 	dispatcher, err := queue.NewRiver(store.QueuePool(), store.DispatchBinder, riverConfig)
