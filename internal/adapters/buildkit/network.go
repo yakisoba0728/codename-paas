@@ -142,8 +142,7 @@ func (session buildSession) export(ctx context.Context, expected string, args []
 			stop()
 			if err != nil {
 				cancel()
-				<-done
-				return err
+				return errors.Join(err, <-done)
 			}
 		}
 	}
