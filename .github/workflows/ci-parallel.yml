@@ -19,7 +19,7 @@ permissions:
 env:
   GOTOOLCHAIN: local
   GOWORK: 'off'
-  GOMAXPROCS: '3'
+  GOMAXPROCS: ${{ vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && '3' || '2' }}
   BLUEPRINT_SOURCE: pinned
 
 jobs:
@@ -72,7 +72,7 @@ jobs:
     name: ${{ matrix.id }}
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: ${{ vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 3 || 2 }}
       matrix: ${{ fromJSON(needs.plan.outputs.plain) }}
     runs-on: ${{ format('runquill-{0}-{1}-{2}{3}', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '', matrix.id) }}
     timeout-minutes: 15
@@ -176,8 +176,8 @@ jobs:
           key: codename-ci-times-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
   prepare-cache:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'schedule'
-    needs: ci-required
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && needs.plan.result == 'success' }}
+    needs: [plan, ci-required]
     runs-on: ${{ format('runquill-{0}-{1}-{2}prepare-cache', github.run_id, github.run_attempt, vars.CODENAME_CI_RUNQUILL_POOLS == 'true' && 'pool__plain__' || '') }}
     timeout-minutes: 25
     steps:

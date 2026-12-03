@@ -52,7 +52,7 @@ if [[ ! -x "$target/$name" ]]; then
         chmod 0755 "$staging/$name"
     else
         GOOS=$host_os GOARCH=$host_arch GOBIN="$staging" GOFLAGS=-trimpath \
-            GOSUMDB=sum.golang.org GONOSUMDB= go install "$package@$version" >&2
+            GOSUMDB=sum.golang.org GONOSUMDB='' go install "$package@$version" >&2
     fi
     mv -- "$staging/$name" "$target/$name"
 fi

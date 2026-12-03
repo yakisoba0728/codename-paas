@@ -58,7 +58,7 @@ ci-serial:
 ci-k3s-profile:
 	@case "$${CI_K3S_PROFILE:?}" in \
 		gateway|ingress) set -- isolated "$$CI_K3S_PROFILE" ;; \
-		host) set -- host ;; \
+		host) export CI_PROFILE=protected; set -- host ;; \
 		*) exit 2 ;; \
 	esac; R3B_COVERPROFILE="$${CI_K3S_COVERPROFILE:?}" ./test/integration/kubernetes/run.sh "$$@"
 

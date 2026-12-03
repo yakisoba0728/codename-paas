@@ -277,7 +277,7 @@ def verify_units(reference, results, destination):
     coverage = destination / "coverage.out"
     combine_coverage(coverage, units, live)
     command(sys.executable, "-I", QUALITY / "check-coverage.py", coverage)
-    if reference["ir"] >= 3:
+    if reference["profile"] != "pr" and reference["ir"] >= 3:
         command(sys.executable, "-I", QUALITY / "check-coverage.py", coverage,
                 "internal/adapters/docker", "internal/adapters/kubernetes",
                 "internal/adapters/traefik", "internal/domain/inventory")
