@@ -137,21 +137,50 @@ INSERT INTO codename.confirmation_tokens (org_id,id,project_id,environment_id,is
     max_changes,trust_generation,policy_generation,expires_at)
     VALUES (:'A',:'CT',:'P',:'E',:'U',sha256('acl-test'::bytea),'sensitive',1,1,1,now()+interval '1 hour');
 
+INSERT INTO codename.project_grants (org_id,project_id,user_id,access) VALUES (:'A',:'P',:'U','read');
+INSERT INTO codename.human_sessions (id,user_id,session_mac,credential_generation,trust_generation,
+    authenticated_at,recent_mfa_at,last_seen_at,expires_at)
+    VALUES ('00000000-0000-4000-8000-0000000000af',:'U',sha256('qa4-active-session'),
+        1,1,now(),now(),now(),now()+interval '3 minutes');
+
+CREATE FUNCTION qa4.expect_revoke_once(relation text, field text, predicate text)
+RETURNS void LANGUAGE plpgsql AS $revoke$
+DECLARE
+    update_prefix text := format('UPDATE %I SET %I = ', relation, field);
+    where_clause text := ' WHERE ' || predicate;
+BEGIN
+    PERFORM qa4.expect_denied('WR-8 미폐기 행에 NULL을 다시 기록할 수 없음 ' || relation,
+        update_prefix || 'NULL' || where_clause);
+    PERFORM qa4.expect_rows('WR-9 첫 폐기 허용 ' || relation,
+        update_prefix || 'clock_timestamp()' || where_clause, 1);
+    PERFORM qa4.expect_rows('WR-10 폐기 취소 차단 ' || relation,
+        update_prefix || 'NULL' || where_clause, 0);
+    PERFORM qa4.expect_rows('WR-11 폐기 시각 덮어쓰기 차단 ' || relation,
+        update_prefix || 'clock_timestamp()' || where_clause, 0);
+END
+$revoke$;
+
 \connect - recovery_login
 BEGIN;
 SET LOCAL ROLE codename_recovery;
-SELECT set_config('app.installation_id', :'I', true), set_config('app.org_id', :'A', true);
+SELECT set_config('app.installation_id', :'I', true), set_config('app.org_id', :'A', true),
+    set_config('app.subject_id', :'U', true);
+SELECT qa4.expect_revoke_once(relation, field, predicate)
+FROM (VALUES
+    ('users','disabled_at',format('id=%L', :'U')),
+    ('memberships','revoked_at',format('org_id=%L AND user_id=%L', :'A', :'U')),
+    ('project_grants','revoked_at',format('org_id=%L AND project_id=%L AND user_id=%L', :'A', :'P', :'U')),
+    ('agent_certificates','revoked_at',format('agent_id=%L AND serial=%L', :'N','\x00fa')),
+    ('agent_sealing_keys','revoked_at',format('agent_id=%L AND enrollment_generation=1', :'N')),
+    ('agents','revoked_at',format('id=%L', :'N')),
+    ('api_tokens','revoked_at',$$id='00000000-0000-4000-8000-0000000000f5'$$),
+    ('confirmation_tokens','revoked_at',format('id=%L', :'CT')),
+    ('enrollments','revoked_at',$$id='00000000-0000-4000-8000-0000000000a7'$$),
+    ('human_sessions','revoked_at',format($sql$user_id=%L AND id='00000000-0000-4000-8000-0000000000af'$sql$, :'U'))
+) AS fixtures(relation, field, predicate);
 SELECT qa4.expect_rows('조건부 갱신 ' || relation,
     format('UPDATE %I SET %I = %I WHERE %s RETURNING %I', relation, field, field, predicate, field), 1)
 FROM (VALUES
-    ('agent_certificates','revoked_at',format('agent_id=%L AND serial=%L AND revoked_at IS NULL', :'N','\x00fa')),
-    ('agent_sealing_keys','revoked_at',format('agent_id=%L AND enrollment_generation=1 AND revoked_at IS NULL', :'N')),
-    ('agents','revoked_at',format('id=%L AND revoked_at IS NULL', :'N')),
-    ('api_tokens','revoked_at',$$id='00000000-0000-4000-8000-0000000000f5' AND revoked_at IS NULL$$),
-    ('confirmation_tokens','revoked_at',format('id=%L AND revoked_at IS NULL', :'CT')),
-    ('enrollments','revoked_at',$$id='00000000-0000-4000-8000-0000000000a7' AND revoked_at IS NULL$$),
-    ('human_sessions','revoked_at',format($sql$user_id=%L AND id='00000000-0000-4000-8000-0000000000f1'
-        AND revoked_at IS NOT NULL$sql$, :'U')),
     ('provider_accounts','active',$$id='00000000-0000-4000-8000-0000000000d6' AND NOT active$$),
     ('secret_refs','needs_review',$$id='00000000-0000-4000-8000-0000000000d1' AND NOT needs_review$$),
     ('tunnels','phase',$$id='00000000-0000-4000-8000-0000000000d5' AND phase='Pending'$$)
