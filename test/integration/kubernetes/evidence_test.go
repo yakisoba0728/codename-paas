@@ -4,6 +4,7 @@ package kubernetes_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"slices"
 	"testing"
@@ -14,9 +15,11 @@ import (
 	rbac "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 
 	adapter "github.com/codename-dev/codename/internal/adapters/kubernetes"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
 )
 
@@ -26,9 +29,10 @@ const networkProbeImage = "docker.io/library/busybox@sha256:a7dbc319b1438115a207
 // with the chart's ServiceAccount. The chart's RBAC, its probe NetworkPolicy
 // and the shared cert-manager prove; a Secret read, a cluster read beyond the
 // chart or a Gateway read beyond the approved name does not, nor does the
-// probe without the chart's policy. The test is not parallel: its temporary
-// grants and policy change end before the parallel tests that check the
-// connector's boundaries resume.
+// probe without the chart's policy. An operator's encryption attestation
+// proves only where the k3s servers publish the hash it names. The test is
+// not parallel: its temporary grants and policy change end before the
+// parallel tests that check the connector's boundaries resume.
 func TestConnectorProvesEvidenceOnK3s(t *testing.T) {
 	fixture := openConnector(t)
 	config := runtimeConfig(t, fixture.admin, fixture.namespace)
@@ -64,6 +68,7 @@ func TestConnectorProvesEvidenceOnK3s(t *testing.T) {
 		}
 	})
 	assertProbesRemoved(t, fixture)
+	checkEncryptionAttestation(t, fixture, config.Target.TargetID, func() []string { return prove(config) })
 
 	namespace, admin := fixture.namespace, fixture.admin
 	name := namespace + "-evidence-grant"
@@ -133,6 +138,58 @@ func TestConnectorProvesEvidenceOnK3s(t *testing.T) {
 		}
 		revoke()
 		awaitAccess(t, fixture, grant.check, false)
+	}
+}
+
+// checkEncryptionAttestation annotates the environment namespace as the
+// operator does. The attestation proves Secret encryption on the encrypted
+// disposable k3s, whose server publishes its configuration hash, and never on
+// a host k3s without encryption. Another hash or an expired attestation proves
+// nothing anywhere.
+func checkEncryptionAttestation(t *testing.T, fixture connectorFixture, target work.ID, prove func() []string) {
+	t.Helper()
+	servers, err := fixture.admin.CoreV1().Nodes().List(t.Context(), meta.ListOptions{LabelSelector: "node-role.kubernetes.io/control-plane"})
+	check(t, err)
+	published := ""
+	for _, server := range servers.Items {
+		published = server.Annotations["k3s.io/encryption-config-hash"]
+	}
+	encrypted := os.Getenv("R3B_ENCRYPTION_VERIFIED") == "1"
+	if encrypted == (published == "") {
+		t.Fatalf("encryption verified: %t, but the k3s server publishes the hash %q", encrypted, published)
+	}
+	annotate := func(value any) {
+		patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]any{
+			"codename.example/secrets-encryption": value}}})
+		check(t, err)
+		_, err = fixture.admin.CoreV1().Namespaces().Patch(context.WithoutCancel(t.Context()), fixture.namespace, types.MergePatchType,
+			patch, meta.PatchOptions{})
+		check(t, err)
+	}
+	t.Cleanup(func() { annotate(nil) })
+	attestation := func(observed time.Time, hash string) string {
+		raw, err := json.Marshal(map[string]any{"target": target.String(), "observedAt": observed, "encryptionConfig": hash,
+			"result": "encrypted"})
+		check(t, err)
+		return string(raw)
+	}
+	attested := published
+	if attested == "" {
+		attested = "start-unpublished"
+	}
+	now := time.Now()
+	annotate(attestation(now, attested))
+	if unproved := prove(); slices.Contains(unproved, "secrets_encryption") == encrypted {
+		t.Errorf("an attestation of %q where the server publishes %q left %v unproved", attested, published, unproved)
+	}
+	for name, value := range map[string]string{
+		"another configuration":  attestation(now, "reencrypt_finished-other"),
+		"an expired attestation": attestation(now.Add(-30*24*time.Hour), attested),
+	} {
+		annotate(value)
+		if unproved := prove(); !slices.Contains(unproved, "secrets_encryption") {
+			t.Errorf("%s proved Secret encryption", name)
+		}
 	}
 }
 

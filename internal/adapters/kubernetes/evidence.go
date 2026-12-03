@@ -63,15 +63,17 @@ func (e *Executor) evidence(ctx context.Context) Evidence {
 }
 
 // proveEvidence runs one round of the checks the connector can prove itself.
-// Secrets encryption and Ingress controller readiness stay unproved here.
+// Ingress controller readiness stays unproved here.
 func (e *Executor) proveEvidence(ctx context.Context) Evidence {
-	expires := time.Now().Add(evidenceLifetime)
+	now := time.Now()
+	expires := now.Add(evidenceLifetime)
 	ctx, cancel := context.WithTimeout(ctx, evidenceRound)
 	defer cancel()
 	return Evidence{
 		ExpiresAt:             expires,
 		RestrictedRBAC:        e.restrictedRBAC(ctx),
 		CertificateReady:      e.hasAPIs(ctx, "/apis/cert-manager.io/v1", "certificates", "issuers", "clusterissuers"),
+		SecretsEncrypted:      e.secretsEncrypted(ctx, now, expires),
 		NetworkPolicyEnforced: e.networkPolicyEnforced(ctx),
 	}
 }
