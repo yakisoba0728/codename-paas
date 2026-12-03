@@ -78,13 +78,23 @@ func (h *IdentityHandlers) createToken(ctx context.Context, request server.Creat
 	if err != nil {
 		return server.TokenIssued{}, err
 	}
+	intent, err := identity.TokenIntent(spec)
+	if err != nil {
+		return server.TokenIssued{}, err
+	}
 	proof := secretString(&request.Params.CodenameStepUp)
 	defer proof.Destroy()
 	var issued identity.IssuedToken
 	err = h.backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		if err := h.backend.CheckTokenReplay(ctx, tx, request.Params.IdempotencyKey, intent.Digest); err != nil {
+			return err
+		}
 		var err error
 		issued, err = h.service.IssueTokenInTx(ctx, tx, authSession(ctx).session, spec, proof)
-		return err
+		if err != nil {
+			return err
+		}
+		return h.backend.RecordTokenReplay(ctx, tx, request.Params.IdempotencyKey, intent.Digest, issued.ID)
 	})
 	if err != nil {
 		issued.Value.Destroy()

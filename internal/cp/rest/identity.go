@@ -16,6 +16,9 @@ import (
 )
 
 type IdentityBackend interface {
+	WithSession(context.Context, ports.HumanSession) context.Context
+	CheckTokenReplay(context.Context, ports.TenantTx, string, work.Digest) error
+	RecordTokenReplay(context.Context, ports.TenantTx, string, work.Digest, work.ID) error
 	AuthorizeOrganization(context.Context, work.ID, model.SubjectID) error
 	ResolveEnvironment(context.Context, work.ID, work.ID, ports.Principal) (work.ID, error)
 	ResolvePlanDigest(context.Context, model.TenantScope, work.Digest) (model.PlanID, error)
@@ -69,7 +72,7 @@ func (h *IdentityHandlers) authorize(ctx context.Context, req Authorization) (co
 			return ctx, ports.Principal{}, err
 		}
 	}
-	return context.WithValue(ctx, authSessionKey{}, authenticatedSession{session: session, token: req.Bearer}), principal, nil
+	return context.WithValue(h.backend.WithSession(ctx, session), authSessionKey{}, authenticatedSession{session: session, token: req.Bearer}), principal, nil
 }
 
 func (h *IdentityHandlers) bootstrapBegin(ctx context.Context, token secretvalue.Value, body server.BootstrapBegin) (server.BootstrapChallenge, error) {

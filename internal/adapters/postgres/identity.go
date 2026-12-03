@@ -27,6 +27,7 @@ type IdentityStore struct {
 	store        *Store
 	installation work.ID
 	setup        cipher.AEAD
+	replayKey    work.Digest
 }
 
 var _ identity.Store = (*IdentityStore)(nil)
@@ -36,6 +37,7 @@ func NewIdentityStore(store *Store, installation work.ID, key secretvalue.Value)
 		return nil, ErrPoolConfiguration
 	}
 	var setup cipher.AEAD
+	var replayKey work.Digest
 	err := key.Reveal(func(data []byte) error {
 		if len(data) != 32 {
 			return ErrPoolConfiguration
@@ -49,19 +51,22 @@ func NewIdentityStore(store *Store, installation work.ID, key secretvalue.Value)
 		if err != nil {
 			return err
 		}
+		mac.Reset()
+		mac.Write([]byte("codename/postgres/decision/v1"))
+		mac.Write(installation[:])
+		mac.Sum(replayKey[:0])
 		setup, err = cipher.NewGCMWithRandomNonce(block)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &IdentityStore{store: store, installation: installation, setup: setup}, nil
+	return &IdentityStore{store: store, installation: installation, setup: setup, replayKey: replayKey}, nil
 }
 
 type identityRows struct {
 	q            *sqlgen.Queries
 	owner        *IdentityStore
-	session      pgtype.UUID
 	bootstrapMAC []byte
 	tenant       *tenantTx
 }
@@ -96,6 +101,7 @@ type InstallationAccess struct {
 	Isolation string
 	Origin    string
 	Ready     bool
+	AdminMFA  bool
 }
 
 func (s *IdentityStore) Access(ctx context.Context) (access InstallationAccess, err error) {
@@ -106,9 +112,37 @@ func (s *IdentityStore) Access(ctx context.Context) (access InstallationAccess, 
 		}
 		access = InstallationAccess{Profile: state.AccessProfile, Isolation: state.IsolationProfile,
 			Origin: state.ManagementOrigin, Ready: state.BootstrappedAt.Valid}
-		return nil
+		if access.Ready {
+			access.AdminMFA, err = rows.ownerAdminMFA(ctx)
+		}
+		return err
 	})
 	return access, err
+}
+
+func (r *identityRows) ownerAdminMFA(ctx context.Context) (bool, error) {
+	installation := postgresID(r.owner.installation)
+	org, err := r.q.OwnerOrganization(ctx, installation)
+	if err != nil {
+		return false, lookupError(err)
+	}
+	if err := r.q.BindIdentityOrganization(ctx, org); err != nil {
+		return false, lookupError(err)
+	}
+	admins, err := r.q.OwnerAdministrators(ctx, org)
+	if err != nil {
+		return false, lookupError(err)
+	}
+	for _, admin := range admins {
+		if err := r.q.BindIdentitySubject(ctx, admin); err != nil {
+			return false, lookupError(err)
+		}
+		hasMFA, err := r.q.AdminHasMFA(ctx, sqlgen.AdminHasMFAParams{InstallationID: installation, ID: admin})
+		if err != nil || hasMFA {
+			return hasMFA, lookupError(err)
+		}
+	}
+	return false, nil
 }
 
 func (s *IdentityStore) OwnerOrganization(ctx context.Context) (org work.ID, err error) {
@@ -147,7 +181,11 @@ func (r *identityRows) HasOwner(ctx context.Context) (bool, error) {
 		return false, databaseError("could not lock bootstrap", err)
 	}
 	state, err := r.q.IdentityInstallation(ctx, installation)
-	return state.BootstrappedAt.Valid, databaseError("could not read bootstrap state", err)
+	if err != nil || state.BootstrappedAt.Valid {
+		return state.BootstrappedAt.Valid, databaseError("could not read bootstrap state", err)
+	}
+	org, err := r.q.OwnerOrganization(ctx, installation)
+	return org.Valid, lookupError(err)
 }
 
 func (r *identityRows) UserByName(ctx context.Context, account string) (identity.User, error) {

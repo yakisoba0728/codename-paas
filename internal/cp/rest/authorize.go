@@ -24,6 +24,7 @@ type Authorization struct {
 
 type principalKey struct{}
 type setupKey struct{}
+type operationBearerKey struct{}
 type peerAddressKey struct{}
 
 func Principal(ctx context.Context) ports.Principal {
@@ -39,6 +40,11 @@ func PeerAddress(ctx context.Context) string {
 func setupBearer(ctx context.Context) secretvalue.Value {
 	token, _ := ctx.Value(setupKey{}).(secretvalue.Value)
 	return token
+}
+
+func operationBearer(ctx context.Context) secretvalue.Value {
+	value, _ := ctx.Value(operationBearerKey{}).(secretvalue.Value)
+	return value
 }
 
 func (s *strictServer) authorize(listener surface) server.StrictMiddlewareFunc {
@@ -60,8 +66,11 @@ func (s *strictServer) authorize(listener surface) server.StrictMiddlewareFunc {
 				return nil, err
 			}
 			defer token.Destroy()
-			if op.policy == "local-setup" {
+			switch op.policy {
+			case "local-setup":
 				return next(context.WithValue(ctx, setupKey{}, token), w, r, request)
+			case "operations:read":
+				return next(context.WithValue(ctx, operationBearerKey{}, token), w, r, request)
 			}
 			auth := Authorization{op.id, op.policy, chi.URLParam(r, "orgId"), token}
 			ctx, principal, err := s.authorizeHuman(ctx, auth)

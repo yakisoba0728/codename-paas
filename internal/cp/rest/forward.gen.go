@@ -15,6 +15,7 @@ var exposedOperations = map[string]exposure{
 	"Reauthenticate":      {management, "reauthenticate"},
 	"Logout":              {management, "logout"},
 	"GetSession":          {management, "getSession"},
+	"GetOperation":        {management, "getOperation"},
 	"StartStepUp":         {management, "startStepUp"},
 	"FinishStepUp":        {management, "finishStepUp"},
 	"CreateToken":         {management, "createToken"},
@@ -40,6 +41,9 @@ func (s *strictServer) Logout(ctx context.Context, request server.LogoutRequestO
 }
 func (s *strictServer) GetSession(ctx context.Context, request server.GetSessionRequestObject) (server.GetSessionResponseObject, error) {
 	return s.getSession(ctx, request)
+}
+func (s *strictServer) GetOperation(ctx context.Context, request server.GetOperationRequestObject) (server.GetOperationResponseObject, error) {
+	return s.getOperation(ctx, request)
 }
 func (s *strictServer) StartStepUp(ctx context.Context, request server.StartStepUpRequestObject) (server.StartStepUpResponseObject, error) {
 	return s.startStepUp(ctx, request)

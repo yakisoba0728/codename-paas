@@ -27,6 +27,8 @@ func planSession(ctx context.Context) ports.HumanSession {
 	return session
 }
 
+var humanPermissions = append([]string{"human", "human-mfa", "human-fresh-mfa"}, adminPermissions...)
+
 var _ policy.Source = (*PlanStore)(nil)
 
 func (s *PlanStore) Access(ctx context.Context, principal ports.Principal, resource ports.ScopedResource) (access policy.Access, err error) {
@@ -84,7 +86,7 @@ func (r *planRows) Boundary(ctx context.Context, principal ports.Principal, acti
 
 func (r *planRows) access(ctx context.Context, principal ports.Principal, resource ports.ScopedResource) (policy.Access, work.Generation, error) {
 	ref := resource.Scope
-	if r.session.scope.Subject() != principal || r.session.scope.Ref() != ref {
+	if !principal.Valid() || r.session.scope.Ref() != ref {
 		return policy.Access{}, 0, errcode.AUTH002
 	}
 	rows := &identityRows{owner: r.store.identity, q: r.queries, tenant: r.tenantTx}
@@ -110,10 +112,13 @@ func (r *planRows) access(ctx context.Context, principal ports.Principal, resour
 	}
 	switch principal.Kind() {
 	case model.SubjectHuman:
+		if r.session.scope.Subject() != principal {
+			return policy.Access{}, 0, errcode.AUTH002
+		}
 		err = r.humanAccess(ctx, rows, &access)
 	case model.SubjectAutomation:
 		err = r.tokenAccess(ctx, rows, &access, trust)
-	default:
+	case model.SubjectSystem:
 		err = errcode.AUTH002
 	}
 	return access, trust, err
@@ -148,7 +153,7 @@ func (r *planRows) humanAccess(ctx context.Context, rows *identityRows, access *
 	if err := r.lockMember(ctx, postgresID(work.ID(session.Subject))); err != nil {
 		return err
 	}
-	access.Credential, access.MFA, access.Permissions = policy.Human, !stored.RecentMFAAt.IsZero(), adminPermissions
+	access.Credential, access.MFA, access.Permissions = policy.Human, !stored.RecentMFAAt.IsZero(), humanPermissions
 	return nil
 }
 

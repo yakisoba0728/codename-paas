@@ -11,6 +11,23 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const adminHasMFA = `-- name: AdminHasMFA :one
+SELECT EXISTS (SELECT FROM users WHERE installation_id = $1 AND id = $2 AND disabled_at IS NULL
+               AND octet_length(mfa_ciphertext) > 0)
+`
+
+type AdminHasMFAParams struct {
+	InstallationID pgtype.UUID
+	ID             pgtype.UUID
+}
+
+func (q *Queries) AdminHasMFA(ctx context.Context, arg AdminHasMFAParams) (bool, error) {
+	row := q.db.QueryRow(ctx, adminHasMFA, arg.InstallationID, arg.ID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const authorizedOrganization = `-- name: AuthorizedOrganization :one
 SELECT o.policy_generation::bigint
 FROM organizations o JOIN memberships m ON m.org_id = o.id
@@ -202,17 +219,6 @@ func (q *Queries) FindHumanSession(ctx context.Context, sessionMac interface{}) 
 		&i.RevokedAt,
 	)
 	return i, err
-}
-
-const findHumanSessionByID = `-- name: FindHumanSessionByID :one
-SELECT user_id FROM human_sessions WHERE id = $1
-`
-
-func (q *Queries) FindHumanSessionByID(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error) {
-	row := q.db.QueryRow(ctx, findHumanSessionByID, id)
-	var user_id pgtype.UUID
-	err := row.Scan(&user_id)
-	return user_id, err
 }
 
 const findIdentityUser = `-- name: FindIdentityUser :one
@@ -739,6 +745,30 @@ func (q *Queries) MarkBootstrapped(ctx context.Context, id pgtype.UUID) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const ownerAdministrators = `-- name: OwnerAdministrators :many
+SELECT user_id FROM memberships WHERE org_id = $1 AND role = 'admin' AND revoked_at IS NULL
+`
+
+func (q *Queries) OwnerAdministrators(ctx context.Context, orgID pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, ownerAdministrators, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var user_id pgtype.UUID
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const ownerOrganization = `-- name: OwnerOrganization :one

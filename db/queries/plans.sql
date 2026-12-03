@@ -117,3 +117,11 @@ WHERE a.org_id = $1 AND a.id = $2 AND p.project_id IS NOT DISTINCT FROM sqlc.nar
   AND p.environment_id IS NOT DISTINCT FROM sqlc.narg(environment_id)::uuid
   AND p.risk_level = 'change' AND p.phase = 'AwaitingApproval' AND a.phase = 'Pending'
   AND NOT p.irreversible AND a.expires_at > now() AND p.expires_at > now();
+
+-- name: ResolveOperationOrganization :one
+SELECT org_id FROM operation_index WHERE id = $1;
+
+-- name: ReadOperationDetail :one
+SELECT o.id,o.plan_id,o.project_id,o.environment_id,o.action,o.phase,coalesce(o.reason,'')::text AS reason,
+       o.subject_id,o.subject_kind,o.created_at,o.finished_at,o.release_id
+FROM operations o WHERE o.org_id = $1 AND o.id = $2;

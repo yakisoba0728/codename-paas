@@ -23,22 +23,21 @@ func (r *identityRows) SessionByMAC(ctx context.Context, mac work.Digest) (ident
 	return r.lockSession(ctx, row.ID, row.UserID)
 }
 
+func (s *IdentityStore) WithSession(ctx context.Context, session ports.HumanSession) context.Context {
+	return context.WithValue(ctx, planSessionKey{}, session)
+}
+
 func (r *identityRows) Session(ctx context.Context, id work.ID) (identity.Session, error) {
-	session := postgresID(id)
-	if err := r.q.BindIdentitySession(ctx, session); err != nil {
-		return identity.Session{}, lookupError(err)
-	}
-	var user pgtype.UUID
+	subject := planSession(ctx).Subject
 	if r.tenant != nil {
-		user = postgresID(work.ID(r.tenant.session.PrincipalID()))
-	} else {
-		var err error
-		user, err = r.q.FindHumanSessionByID(ctx, session)
-		if err != nil {
-			return identity.Session{}, lookupError(err)
-		}
+		subject = r.tenant.session.PrincipalID()
+	} else if planSession(ctx).ID != id {
+		return identity.Session{}, nil
 	}
-	return r.lockSession(ctx, session, user)
+	if id == (work.ID{}) || subject == (model.SubjectID{}) {
+		return identity.Session{}, nil
+	}
+	return r.lockSession(ctx, postgresID(id), postgresID(work.ID(subject)))
 }
 
 func (r *identityRows) lockSession(ctx context.Context, session, user pgtype.UUID) (identity.Session, error) {
@@ -52,7 +51,6 @@ func (r *identityRows) lockSession(ctx context.Context, session, user pgtype.UUI
 	if err != nil || row.UserID != user {
 		return identity.Session{}, lookupError(err)
 	}
-	r.session = session
 	return identity.Session{
 		HumanSession: ports.HumanSession{ID: row.ID.Bytes, Subject: model.SubjectID(row.UserID.Bytes), ExpiresAt: row.ExpiresAt.Time},
 		MAC:          digestValue(row.SessionMac), CredentialGeneration: work.Generation(row.CredentialGeneration),

@@ -108,9 +108,6 @@ WHERE user_id = $1 AND code_mac = $2 AND consumed_at IS NULL;
 -- name: FindHumanSession :one
 SELECT id, user_id, session_mac::bytea, credential_generation::bigint, trust_generation::bigint, authenticated_at, recent_mfa_at, last_seen_at, expires_at, revoked_at FROM human_sessions s WHERE s.session_mac = $1;
 
--- name: FindHumanSessionByID :one
-SELECT user_id FROM human_sessions WHERE id = $1;
-
 -- name: LockHumanSession :one
 SELECT id, user_id, session_mac::bytea, credential_generation::bigint, trust_generation::bigint, authenticated_at, recent_mfa_at, last_seen_at, expires_at, revoked_at FROM human_sessions WHERE id = $1 FOR UPDATE;
 
@@ -157,3 +154,10 @@ SELECT org_id FROM installation_owners WHERE installation_id = $1;
 SELECT o.policy_generation::bigint
 FROM organizations o JOIN memberships m ON m.org_id = o.id
 WHERE o.installation_id = $1 AND o.id = $2 AND m.user_id = $3 AND m.revoked_at IS NULL AND m.role = 'admin';
+
+-- name: OwnerAdministrators :many
+SELECT user_id FROM memberships WHERE org_id = $1 AND role = 'admin' AND revoked_at IS NULL;
+
+-- name: AdminHasMFA :one
+SELECT EXISTS (SELECT FROM users WHERE installation_id = $1 AND id = $2 AND disabled_at IS NULL
+               AND octet_length(mfa_ciphertext) > 0);

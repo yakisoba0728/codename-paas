@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
@@ -23,6 +24,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/redact"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
 )
 
 type APIConfig struct {
@@ -243,8 +245,13 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 	}
 	deps := rest.IdentityDependencies(identityService, backend, operator, func(ctx context.Context) (AccessState, error) {
 		state, err := backend.Access(ctx)
-		return AccessState{Ready: state.Ready, AdminMFAConfigured: state.Ready, LoginRateLimitEnabled: true}, err
+		return AccessState{Ready: state.Ready, AdminMFAConfigured: state.AdminMFA, LoginRateLimitEnabled: true}, err
 	})
+	deps.ReadOperation = func(ctx context.Context, principal ports.Principal, scope model.ScopeRef, application, operation work.ID) (rest.OperationView, error) {
+		value, detail, err := backend.ReadOperation(ctx, principal, scope, application, operation)
+		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind,
+			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
+	}
 	server, err := StartAPI(ctx, config, deps)
 	if err != nil {
 		return err
@@ -259,11 +266,19 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 }
 
 func readAPISecret(path string, limit int64) ([]byte, error) {
-	file, err := os.Open(path)
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, errAPIConfiguration
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return nil, errAPIConfiguration
 	}
-	defer file.Close()
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(filepath.Base(path))
+	if err != nil {
+		return nil, errAPIConfiguration
+	}
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() < 1 || info.Size() > limit {
 		return nil, errAPIConfiguration

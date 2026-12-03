@@ -25,6 +25,7 @@ type AccessState struct {
 }
 
 type Dependencies struct {
+	ReadOperation     OperationReader
 	Identity          *IdentityHandlers
 	ReadAccess        func(context.Context) (AccessState, error)
 	Authorize         func(context.Context, Authorization) (ports.Principal, error)

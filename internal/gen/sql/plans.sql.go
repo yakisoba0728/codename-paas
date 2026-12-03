@@ -601,6 +601,52 @@ func (q *Queries) ReadApprovalSlots(ctx context.Context, arg ReadApprovalSlotsPa
 	return items, nil
 }
 
+const readOperationDetail = `-- name: ReadOperationDetail :one
+SELECT o.id,o.plan_id,o.project_id,o.environment_id,o.action,o.phase,coalesce(o.reason,'')::text AS reason,
+       o.subject_id,o.subject_kind,o.created_at,o.finished_at,o.release_id
+FROM operations o WHERE o.org_id = $1 AND o.id = $2
+`
+
+type ReadOperationDetailParams struct {
+	OrgID pgtype.UUID
+	ID    pgtype.UUID
+}
+
+type ReadOperationDetailRow struct {
+	ID            pgtype.UUID
+	PlanID        pgtype.UUID
+	ProjectID     pgtype.UUID
+	EnvironmentID pgtype.UUID
+	Action        string
+	Phase         OperationPhase
+	Reason        string
+	SubjectID     pgtype.UUID
+	SubjectKind   string
+	CreatedAt     pgtype.Timestamptz
+	FinishedAt    pgtype.Timestamptz
+	ReleaseID     pgtype.UUID
+}
+
+func (q *Queries) ReadOperationDetail(ctx context.Context, arg ReadOperationDetailParams) (ReadOperationDetailRow, error) {
+	row := q.db.QueryRow(ctx, readOperationDetail, arg.OrgID, arg.ID)
+	var i ReadOperationDetailRow
+	err := row.Scan(
+		&i.ID,
+		&i.PlanID,
+		&i.ProjectID,
+		&i.EnvironmentID,
+		&i.Action,
+		&i.Phase,
+		&i.Reason,
+		&i.SubjectID,
+		&i.SubjectKind,
+		&i.CreatedAt,
+		&i.FinishedAt,
+		&i.ReleaseID,
+	)
+	return i, err
+}
+
 const readPlanIdempotency = `-- name: ReadPlanIdempotency :one
 SELECT k.input_fingerprint::bytea, coalesce(k.plan_id,o.plan_id) AS plan_id, k.operation_id, k.expires_at
 FROM idempotency_keys k LEFT JOIN operations o ON (o.org_id,o.id) = (k.org_id,k.operation_id)
@@ -705,6 +751,17 @@ func (q *Queries) ResolveEnvironmentProject(ctx context.Context, arg ResolveEnvi
 	var project_id pgtype.UUID
 	err := row.Scan(&project_id)
 	return project_id, err
+}
+
+const resolveOperationOrganization = `-- name: ResolveOperationOrganization :one
+SELECT org_id FROM operation_index WHERE id = $1
+`
+
+func (q *Queries) ResolveOperationOrganization(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, resolveOperationOrganization, id)
+	var org_id pgtype.UUID
+	err := row.Scan(&org_id)
+	return org_id, err
 }
 
 const resolvePlanByDigest = `-- name: ResolvePlanByDigest :one

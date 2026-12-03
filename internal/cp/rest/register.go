@@ -118,7 +118,8 @@ func checkExposure(entry exposure, strict reflect.Type, contract *openapi3.Opera
 		}
 	case management:
 		if contract.Servers == nil && (policy == "human" || policy == "human-fresh-mfa" ||
-			policy == "credentials" || policy == "login-proof") {
+			policy == "credentials" || policy == "login-proof" ||
+			(policy == "operations:read" && entry.id == "getOperation")) {
 			return nil
 		}
 	case webhook:

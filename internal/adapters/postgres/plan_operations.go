@@ -84,7 +84,7 @@ func (tx *tenantTx) managedAuthority(ctx context.Context, subject model.Subject)
 		token = postgresID(work.ID(subject.ID()))
 		row, loadErr := tx.queries.LockPlanToken(ctx, sqlgen.LockPlanTokenParams{OrgID: tx.org(), ID: token})
 		user, err = row.IssuedBy, loadErr
-	default:
+	case model.SubjectSystem:
 		err = errcode.AUTH002
 	}
 	return

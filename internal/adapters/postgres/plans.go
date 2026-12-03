@@ -70,7 +70,7 @@ func (tx *tenantTx) planValue(row sqlgen.LockChangePlanRow) model.ChangePlan {
 	return model.ChangePlan{ID: model.PlanID(row.ID.Bytes), Scope: tx.scopeFor(row.ProjectID, row.EnvironmentID),
 		Subject: model.SubjectID(row.ActorID.Bytes), Action: model.Action(row.Action), Phase: model.PlanPhase(row.Phase),
 		Digest: digestValue(row.PPlanDigest), BaseGeneration: work.Generation(row.PBaseGeneration), Risk: model.Risk(row.RiskLevel),
-		Irreversible: row.Irreversible, ExpiresAt: row.ExpiresAt.Time}
+		Irreversible: row.Irreversible, ExpiresAt: row.ExpiresAt.Time.UTC()}
 }
 
 func (tx *tenantTx) GetForApply(ctx context.Context, id ports.PlanID) (ports.ChangePlan, error) {
@@ -220,7 +220,7 @@ func (r *planRows) LockIdempotency(ctx context.Context, ref plans.IdempotencyRef
 		return plans.IdempotencyRecord{}, lookupError(err)
 	}
 	return plans.IdempotencyRecord{PlanID: model.PlanID(row.PlanID.Bytes), OperationID: model.OperationID(row.OperationID.Bytes),
-		Digest: digestValue(row.KInputFingerprint), ExpiresAt: row.ExpiresAt.Time}, nil
+		Digest: digestValue(row.KInputFingerprint), ExpiresAt: row.ExpiresAt.Time.UTC()}, nil
 }
 
 func (r *planRows) PutIdempotency(ctx context.Context, ref plans.IdempotencyRef, record plans.IdempotencyRecord) error {
@@ -329,6 +329,15 @@ func (r *planRows) CheckApplyLimit(ctx context.Context, subject model.SubjectID,
 	if count > 10 {
 		return errcode.AI003
 	}
+	active, err := r.queries.CountActiveOperations(ctx, sqlgen.CountActiveOperationsParams{
+		OrgID: r.org(), ActorID: postgresID(work.ID(subject)),
+	})
+	if err != nil {
+		return lookupError(err)
+	}
+	if active >= 3 {
+		return errcode.AI003
+	}
 	return nil
 }
 
@@ -336,4 +345,14 @@ func (r *planRows) RecordAcceptance(ctx context.Context, id model.OperationID) e
 	return requireWrite(r.queries.RecordOperationAcceptance(ctx, sqlgen.RecordOperationAcceptanceParams{
 		ID: r.org(), ID_2: postgresID(work.ID(id)),
 	}))
+}
+
+var _ ports.Repository = (*PlanStore)(nil)
+
+func (s *PlanStore) InTenantTx(ctx context.Context, scope ports.TenantScope, mode ports.TxMode, fn func(context.Context, ports.TenantTx) error) error {
+	return s.identity.InTenantTx(ctx, scope, mode, fn)
+}
+
+func (*PlanStore) InInstallTx(context.Context, ports.InstallAction, ports.TxMode, func(context.Context, ports.InstallTx) error) error {
+	return ErrRowsUnavailable
 }

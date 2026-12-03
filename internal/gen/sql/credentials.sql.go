@@ -37,6 +37,30 @@ func (q *Queries) ConsumeConfirmationCredential(ctx context.Context, arg Consume
 	return result.RowsAffected(), nil
 }
 
+const findDecisionReplay = `-- name: FindDecisionReplay :one
+SELECT input_fingerprint::bytea FROM decision_replays
+WHERE org_id = $1 AND actor_id = $2 AND action = $3 AND key_mac = $4 AND expires_at > now()
+`
+
+type FindDecisionReplayParams struct {
+	OrgID   pgtype.UUID
+	ActorID pgtype.UUID
+	Action  string
+	KeyMac  interface{}
+}
+
+func (q *Queries) FindDecisionReplay(ctx context.Context, arg FindDecisionReplayParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, findDecisionReplay,
+		arg.OrgID,
+		arg.ActorID,
+		arg.Action,
+		arg.KeyMac,
+	)
+	var input_fingerprint []byte
+	err := row.Scan(&input_fingerprint)
+	return input_fingerprint, err
+}
+
 const findTokenApplication = `-- name: FindTokenApplication :one
 SELECT id FROM applications WHERE org_id = $1 AND project_id = $2 AND environment_id = $3 AND id = $4
 `
@@ -388,6 +412,35 @@ func (q *Queries) ReadPlanEnvironment(ctx context.Context, arg ReadPlanEnvironme
 	var i ReadPlanEnvironmentRow
 	err := row.Scan(&i.Generation, &i.PolicyGeneration, &i.Protected)
 	return i, err
+}
+
+const recordDecisionReplay = `-- name: RecordDecisionReplay :exec
+INSERT INTO decision_replays (org_id,actor_id,action,key_mac,input_fingerprint,result_ref,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,now() + interval '24 hours')
+ON CONFLICT (org_id,actor_id,action,key_mac) DO UPDATE SET
+    input_fingerprint = excluded.input_fingerprint, result_ref = excluded.result_ref,
+    expires_at = excluded.expires_at, created_at = excluded.created_at
+`
+
+type RecordDecisionReplayParams struct {
+	OrgID            pgtype.UUID
+	ActorID          pgtype.UUID
+	Action           string
+	KeyMac           interface{}
+	InputFingerprint interface{}
+	ResultRef        pgtype.UUID
+}
+
+func (q *Queries) RecordDecisionReplay(ctx context.Context, arg RecordDecisionReplayParams) error {
+	_, err := q.db.Exec(ctx, recordDecisionReplay,
+		arg.OrgID,
+		arg.ActorID,
+		arg.Action,
+		arg.KeyMac,
+		arg.InputFingerprint,
+		arg.ResultRef,
+	)
+	return err
 }
 
 const revokeAPICredential = `-- name: RevokeAPICredential :execrows

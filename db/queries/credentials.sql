@@ -58,3 +58,14 @@ ON CONFLICT (org_id,token_id) DO NOTHING;
 -- name: ReadPlanEnvironment :one
 SELECT generation::bigint, policy_generation::bigint, protected
 FROM environments WHERE org_id = $1 AND project_id = $2 AND id = $3;
+
+-- name: FindDecisionReplay :one
+SELECT input_fingerprint::bytea FROM decision_replays
+WHERE org_id = $1 AND actor_id = $2 AND action = $3 AND key_mac = $4 AND expires_at > now();
+
+-- name: RecordDecisionReplay :exec
+INSERT INTO decision_replays (org_id,actor_id,action,key_mac,input_fingerprint,result_ref,expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,now() + interval '24 hours')
+ON CONFLICT (org_id,actor_id,action,key_mac) DO UPDATE SET
+    input_fingerprint = excluded.input_fingerprint, result_ref = excluded.result_ref,
+    expires_at = excluded.expires_at, created_at = excluded.created_at;
