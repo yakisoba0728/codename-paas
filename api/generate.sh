@@ -23,6 +23,12 @@ upstream=$(go mod download -json "$oapi_module" | python3 -c 'import json, sys; 
 middleware="$upstream/pkg/codegen/templates/server-middleware.tmpl"
 grep -Fq 'fmt.Errorf("Header parameter' "$middleware"
 sed 's/fmt.Errorf("Header parameter/fmt.Errorf("header parameter/' "$middleware" > "$stage/templates/server-middleware.tmpl"
+# Decode the embedded specification on first use instead of at package init in every server role.
+inline="$upstream/pkg/codegen/templates/inline.tmpl"
+grep -Fxq 'var rawSpec = decodeSpecCached()' "$inline"
+sed -e 's/^var rawSpec = decodeSpecCached()$/var rawSpec = sync.OnceValues(decodeSpec)/' \
+    -e '/^\/\/ a naive cache of the decoded OpenAPI spec$/,/^}$/d' \
+    -e 's/cached at package init time/cached on first use/' "$inline" > "$stage/templates/inline.tmpl"
 (
     cd "$stage"
     "$oapi" -config "$root/api/openapi/codegen-client.yaml" "$root/api/openapi/openapi.yaml"
