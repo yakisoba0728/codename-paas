@@ -177,7 +177,12 @@ else
 fi
 
 edge="$ns-edge"
+edge_service=r3b-edge
 flags=(--set-string image.digest=sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17)
+if [[ ${CODENAME_TEST_MIXED:-} == 1 ]]; then
+  edge_service="$edge"
+  flags+=(--set-string "fullnameOverride=$edge_service")
+fi
 if [[ "$profile" == gateway ]]; then
   flags+=(--set-string "gatewayClass.name=$ns" --set "providers.kubernetesGateway.namespaces={$ns,$edge_ns}"
     --set-string "gateway.listeners.websecure.namespacePolicy.from=Selector"
@@ -194,7 +199,7 @@ if [[ "$profile" == gateway ]]; then
 fi
 connector="$ns-runtime"
 helm install "$connector" "$fixtures/connector" -n "$ns" --set-string "profile=$profile,className=$ns,gatewayName=r3b-gateway,gatewayNamespace=$edge_ns"
-kubectl -n "$edge_ns" port-forward --address 127.0.0.1 svc/r3b-edge :443 > "$tmp/forward" 2>&1 &
+kubectl -n "$edge_ns" port-forward --address 127.0.0.1 "svc/$edge_service" :443 > "$tmp/forward" 2>&1 &
 forward=$!
 port=
 for ((attempt=0; attempt<100; attempt++)); do

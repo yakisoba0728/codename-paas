@@ -8,6 +8,7 @@ case "${1:-}" in
   host)
     export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
     export R3B_GATEWAY_VERSION=v1.6.3
+    if [[ ${CODENAME_TEST_MIXED:-} == 1 ]]; then exec ./profile.sh gateway; fi
     exec flock --close -x "/tmp/codename-r3b-host-k3s-v2-$UID.lock" ./profile.sh gateway
     ;;
   isolated) ;;
