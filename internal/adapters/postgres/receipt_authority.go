@@ -17,7 +17,7 @@ import (
 
 const liveReceiptAuthority = `
 SELECT i.resource_id, i.resource_generation::bigint, i.resource_fence::bigint,
-       c.certificate_chain_der, a.public_key_fingerprint::bytea
+       c.certificate_chain_der, a.public_key_fingerprint::bytea, (i.role = 'edge' AND i.authorized_action = 'ApplyRoute')
 FROM step_signing_intents AS i
 JOIN signed_envelopes AS e USING (org_id, operation_id, step_no, sequence_no)
 JOIN agents AS a ON (a.org_id, a.id, a.target_id) = (i.org_id, i.agent_id, i.target_id)
@@ -77,12 +77,13 @@ func (tx *tenantTx) ReceiptAuthority(ctx context.Context, org ports.ID, attempt 
 	}
 	var resource pgtype.UUID
 	var generation, fence int64
+	var route bool
 	var der, fingerprint []byte
 	err := tx.raw.QueryRow(ctx, liveReceiptAuthority, postgresID(org), postgresID(ports.ID(attempt.OperationID)),
 		signedStepNumber(uint32(attempt.Step)), signedStepGeneration(attempt.EnvelopeSequence), postgresID(attempt.AgentID), postgresID(attempt.TargetID),
 		attempt.WorkDigest[:], signedStepGeneration(uint64(attempt.TrustGeneration)), signedStepGeneration(uint64(attempt.EnrollmentGeneration)), signedStepNumber(attempt.Attempt),
 		signedStepGeneration(uint64(attempt.LeaseFence)), signedStepGeneration(uint64(attempt.ResourceGeneration)), signedStepGeneration(uint64(attempt.ResourceFence)), postgresID(session),
-		postgresID(tx.store.installation), attempt.Phase, signedStepGeneration(attempt.ReportSequence)).Scan(&resource, &generation, &fence, &der, &fingerprint)
+		postgresID(tx.store.installation), attempt.Phase, signedStepGeneration(attempt.ReportSequence)).Scan(&resource, &generation, &fence, &der, &fingerprint, &route)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ports.ReceiptAuthority{}, errcode.AGENT003
 	}
@@ -97,7 +98,7 @@ func (tx *tenantTx) ReceiptAuthority(ctx context.Context, org ports.ID, attempt 
 		Session: ports.AgentSessionRef{SessionID: session, AgentID: attempt.AgentID,
 			TrustGeneration: attempt.TrustGeneration, EnrollmentGeneration: attempt.EnrollmentGeneration},
 		PublicKey: public, KeyID: hex.EncodeToString(digest[:]), Challenge: work.SessionChallenge(session),
-		TargetID: attempt.TargetID, Resource: work.ResourceRef{ID: resource.Bytes, Generation: work.Generation(unsignedCounter(generation)), Fence: work.ResourceFence(unsignedCounter(fence))},
+		TargetID: attempt.TargetID, Route: route, Resource: work.ResourceRef{ID: resource.Bytes, Generation: work.Generation(unsignedCounter(generation)), Fence: work.ResourceFence(unsignedCounter(fence))},
 	}, nil
 }
 

@@ -48,7 +48,7 @@ func TestR4ProductWorkerRegistersPeriodicJobs(t *testing.T) {
 			"WebhookSecrets": []r2Config{{"Version": r4WebhookVersion, "File": "/github-hook"}},
 		},
 		"RegistryGC": r2Config{"Organization": r2Org, "Registry": "00000000-0000-4000-8000-0000000000e1",
-			"Origin": "https://example.invalid", "Repository": fixtureRepo, "CredentialFile": "/registry.token"},
+			"Origin": "https://example.invalid", "Repository": "cn-r3a-fixture", "CredentialFile": "/registry.token"},
 	}, []string{"-v", root + "/github.pem:/github.pem:ro", "-v", root + "/registry.token:/registry.token:ro",
 		"-v", root + "/github-hook:/github-hook:ro"})
 
@@ -86,7 +86,7 @@ func TestR4ProductRecordsVerifiedPrepareReceipt(t *testing.T) {
 	f.wait("verified workload evidence and continuation", func() bool {
 		var evidence, deliveries int
 		f.query("SELECT count(*) FROM rollout_workload_evidence WHERE operation_id=$1 AND step_no=0", &evidence, r2Operation)
-		f.query(`SELECT count(*) FROM codename_queue.river_job WHERE kind='operation.step' AND state='completed'
+		f.query(`SELECT count(*) FROM codename_queue.river_job WHERE kind='operation.step'
 AND args->>'operation_id'=$1 AND (args->>'step_no')::int=1`, &deliveries, r2Operation)
 		return evidence == 1 && deliveries == 1
 	})

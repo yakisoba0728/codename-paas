@@ -15,30 +15,23 @@ func workloadEvidencePeer(l live) bool {
 		slices.Contains(l.peer.Identity.GetRoles(), agentwire.WorkloadRole)
 }
 
-func (g *Gateway) recordWorkloadEvidence(ctx context.Context, s stream, l live, report *agentwire.Observation, now time.Time) error {
+func boundReport(l live, report *agentwire.Observation) bool {
 	scope, proof := l.scope(), report.GetReportProof()
-	if proof.GetAgentId() != scope.Agent || proof.GetSessionId() != scope.Session ||
-		!bytes.Equal(proof.GetSessionChallenge(), l.checkpoint.GetSessionChallenge()) {
-		return agentwire.Denied()
-	}
-	if _, err := agentwire.ParseWorkloadEvidence(report, now); err != nil {
-		return nil
-	}
-	allowed, _, _ := g.inventoryLimits.admit(scope, &l.connection.workloadReports, now)
-	if !allowed {
-		return nil
-	}
+	return proof.GetAgentId() == scope.Agent && proof.GetSessionId() == scope.Session &&
+		bytes.Equal(proof.GetSessionChallenge(), l.checkpoint.GetSessionChallenge())
+}
+
+func signedByPeer(s stream, report *agentwire.Observation) bool {
 	key, ok := s.transport.cert.PublicKey.(ed25519.PublicKey)
 	if !ok {
-		return agentwire.Denied()
+		return false
 	}
-	if _, err := agentwire.VerifyWorkloadEvidence(report, key); err != nil {
-		return agentwire.Denied()
-	}
-	frame, err := agentwire.WorkloadEvidenceFrame(report)
-	if err != nil {
-		return agentwire.Denied()
-	}
+	_, err := agentwire.VerifiedReportInput(report, key)
+	return err == nil
+}
+
+func (g *Gateway) queueReport(ctx context.Context, l live, frame []byte) error {
+	scope := l.scope()
 	if err := g.check(ctx, l.peer, scope.Session); err != nil {
 		return err
 	}
@@ -46,4 +39,25 @@ func (g *Gateway) recordWorkloadEvidence(ctx context.Context, s stream, l live, 
 		return agentwire.Unavailable()
 	}
 	return nil
+}
+
+func (g *Gateway) recordWorkloadEvidence(ctx context.Context, s stream, l live, report *agentwire.Observation, now time.Time) error {
+	if !boundReport(l, report) {
+		return agentwire.Denied()
+	}
+	if _, err := agentwire.ParseWorkloadEvidence(report, now); err != nil {
+		return nil
+	}
+	allowed, _, _ := g.inventoryLimits.admit(l.scope(), &l.connection.workloadReports, now)
+	if !allowed {
+		return nil
+	}
+	if !signedByPeer(s, report) {
+		return agentwire.Denied()
+	}
+	frame, err := agentwire.WorkloadEvidenceFrame(report)
+	if err != nil {
+		return agentwire.Denied()
+	}
+	return g.queueReport(ctx, l, frame)
 }

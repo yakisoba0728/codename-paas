@@ -183,10 +183,30 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,statement_timestamp())
 ON CONFLICT (org_id, agent_id) DO UPDATE SET
   enrollment_generation = excluded.enrollment_generation, trust_generation = excluded.trust_generation,
   journal_instance = excluded.journal_instance, counter = excluded.counter, journal_digest = excluded.journal_digest,
-  active_session_id = excluded.active_session_id, observed_at = excluded.observed_at`,
+  active_session_id = excluded.active_session_id, observed_at = excluded.observed_at,
+  docker_workload_capable = agent_progress_checkpoints.docker_workload_capable
+      AND agent_progress_checkpoints.active_session_id IS NOT DISTINCT FROM excluded.active_session_id,
+  docker_workload_lease_until = CASE WHEN agent_progress_checkpoints.active_session_id=excluded.active_session_id
+      THEN agent_progress_checkpoints.docker_workload_lease_until END`,
 		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), signedStepGeneration(identity.Enrollment), signedStepGeneration(identity.Trust),
 		postgresID(checkpoint.Instance), signedStepGeneration(checkpoint.Counter), checkpoint.Digest[:], postgresID(checkpoint.Session))
 	return databaseError("could not save agent checkpoint", err)
+}
+
+func (tx *AgentTx) ConfirmDockerWorkload(ctx context.Context, session work.ID) error {
+	_, err := tx.tx.Exec(ctx, `
+UPDATE agent_progress_checkpoints SET docker_workload_capable=true
+WHERE org_id=$1 AND agent_id=$2 AND active_session_id=$3`,
+		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(session))
+	return databaseError("could not confirm Docker workload capability", err)
+}
+
+func (tx *AgentTx) RecordDockerWorkloadLease(ctx context.Context, session work.ID, expires time.Time) error {
+	_, err := tx.tx.Exec(ctx, `
+UPDATE agent_progress_checkpoints SET docker_workload_lease_until=$4
+WHERE org_id=$1 AND agent_id=$2 AND active_session_id=$3 AND docker_workload_capable`,
+		postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(session), timestamp(expires))
+	return databaseError("could not record Docker workload lease", err)
 }
 
 func (tx *AgentTx) HoldInstallation(ctx context.Context, digest work.Digest) error {
@@ -297,6 +317,11 @@ JOIN signed_envelopes AS signed USING (org_id, operation_id, step_no, sequence_n
 JOIN operation_steps AS s ON (s.org_id, s.operation_id, s.step_no) = (intent.org_id, intent.operation_id, intent.step_no)
 WHERE intent.org_id = $1 AND intent.agent_id = $2 AND intent.target_id = $3
   AND intent.trust_generation = $4 AND intent.enrollment_generation = $5
+  AND (intent.role='workload' OR EXISTS (
+      SELECT FROM approved_docker_route_shifts approved
+      WHERE (approved.org_id,approved.operation_id,approved.route_id,approved.route_generation)
+          =(intent.org_id,intent.operation_id,intent.resource_id,intent.resource_generation)
+  ))
   AND s.completed_at IS NULL AND s.attempt = intent.attempt AND s.lease_fence = intent.lease_fence
   AND s.lease_expires_at > statement_timestamp() AND intent.expires_at > statement_timestamp()
   AND NOT EXISTS (

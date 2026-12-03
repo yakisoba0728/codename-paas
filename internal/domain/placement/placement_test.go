@@ -111,3 +111,22 @@ func TestResolveRejectsInvalidSnapshots(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveDistinguishesUnmeasuredAndInsufficientCapacity(t *testing.T) {
+	member := candidate(1, 2)
+	member.Free = Capacity{}
+	req := Request{PlacementID: work.ID{3}, Runtime: work.RuntimeDocker, Replicas: 1, Demand: Capacity{CPUMillis: 100}}
+	snapshot := Snapshot{Generation: 1, Members: []Candidate{member}}
+	if _, err := Resolve(req, snapshot); !errors.Is(err, errcode.RUN002) {
+		t.Fatalf("measured capacity shortage = %v", err)
+	}
+	snapshot.Members[0].CapacityUnverified = true
+	result, err := Resolve(req, snapshot)
+	if err != nil || len(result.Reservations) != 1 || result.Reservations[0].Capacity != req.Demand {
+		t.Fatalf("unmeasured capacity did not reserve declared demand: %+v, %v", result, err)
+	}
+	snapshot.Members[0].Eligible = false
+	if _, err := Resolve(req, snapshot); !errors.Is(err, errcode.RUN002) {
+		t.Fatalf("unmeasured capacity authorized an ineligible node: %v", err)
+	}
+}

@@ -155,6 +155,7 @@ func (a agentAuthorityTx) checkpoint(ctx context.Context, req cpipc.AgentRequest
 	}
 	compatibility := agentwire.DockerCompatibility()
 	if a.isEdge() {
+		compatibility.Version = agentwire.EdgeRouteRequirement().Version
 		compatibility.Capabilities = edgeCapabilities(nil)
 	}
 	version, capabilities, compatible := compatibility.Negotiate(h)
@@ -218,17 +219,12 @@ func (a agentAuthorityTx) confirm(ctx context.Context, req cpipc.AgentRequest) (
 		(state.Instance != (work.ID{}) && state.Instance != instance) {
 		return []byte{byte(agentwire.Diverged)}, nil
 	}
-	if cp.ObservationMode == agentwire.Normal {
-		state.Instance, state.Session = instance, req.Session
-		if err := a.tx.SaveCheckpoint(ctx, a.row, state); err != nil {
-			return nil, err
-		}
-		if err := a.activateRenewal(ctx, req.Session); err != nil {
-			return nil, err
-		}
-	}
 	switch cp.ObservationMode {
 	case agentwire.Normal:
+		state.Instance, state.Session = instance, req.Session
+		if err := a.confirmWritable(ctx, state, cp.Capabilities); err != nil {
+			return nil, err
+		}
 		return []byte{byte(agentwire.Normal)}, nil
 	case agentwire.ObserveOnly:
 		return []byte{byte(agentwire.ObserveOnly)}, nil
@@ -237,6 +233,18 @@ func (a agentAuthorityTx) confirm(ctx context.Context, req cpipc.AgentRequest) (
 	default:
 		return nil, cpipc.ErrDenied
 	}
+}
+
+func (a agentAuthorityTx) confirmWritable(ctx context.Context, state postgres.AgentCheckpointRow, capabilities []string) error {
+	if err := a.tx.SaveCheckpoint(ctx, a.row, state); err != nil {
+		return err
+	}
+	if !a.isEdge() && slices.Contains(capabilities, work.DockerRevisionCapability) {
+		if err := a.tx.ConfirmDockerWorkload(ctx, state.Session); err != nil {
+			return err
+		}
+	}
+	return a.activateRenewal(ctx, state.Session)
 }
 
 func (a agentAuthorityTx) validCheckpoint(cp *agentwire.HelloResult, session work.ID) bool {
@@ -309,6 +317,11 @@ func (a agentAuthorityTx) lease(ctx context.Context, req cpipc.AgentRequest) ([]
 		AgentId: a.scope.Agent.String(), SessionId: req.Session.String(), Sequence: h.Sequence, PolicyGeneration: a.row.Policy,
 		TrustGeneration: a.row.Trust, EnrollmentGeneration: a.row.Enrollment, IssuedAt: agentwire.Timestamp(a.now),
 		ExpiresAt: agentwire.Timestamp(a.expiry(25 * time.Second)), KeyId: a.key.ID,
+	}
+	if !a.isEdge() {
+		if err := a.tx.RecordDockerWorkloadLease(ctx, req.Session, lease.ExpiresAt.AsTime()); err != nil {
+			return nil, err
+		}
 	}
 	return a.sign(lease, &lease.Signature)
 }
@@ -444,9 +457,6 @@ func (a agentAuthorityTx) regression(ctx context.Context, req cpipc.AgentRequest
 }
 
 func (a agentAuthorityTx) work(ctx context.Context, session work.ID) ([]byte, error) {
-	if a.isEdge() {
-		return nil, nil
-	}
 	state, err := a.tx.Checkpoint(ctx, a.row)
 	if err != nil {
 		return nil, err
@@ -465,7 +475,17 @@ func (a agentAuthorityTx) work(ctx context.Context, session work.ID) ([]byte, er
 	if evidence.Agent != a.scope.Agent {
 		return nil, cpipc.ErrDenied
 	}
-	view, err := newWorkEvidence(step, evidence, a.row, a.key, a.scope.Installation)
+	var retired retiredInstance
+	if evidence.Stage == postgres.StageDrain {
+		if retired, err = proposedRetirement(evidence.Input); err != nil {
+			return nil, cpipc.ErrDenied
+		}
+	}
+	var route []byte
+	if evidence.Stage == postgres.StageShift {
+		route = evidence.Input
+	}
+	view, err := newWorkEvidence(step, evidence, a.row, a.key, a.scope.Installation, retired, route)
 	if err != nil {
 		return nil, err
 	}

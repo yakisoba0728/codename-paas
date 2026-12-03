@@ -29,6 +29,7 @@ type ApprovedDeploymentStep struct {
 	Reference ports.ApprovedStepRef
 	Scope     model.ScopeRef
 	Stage     deploy.Stage
+	Retired   retiredInstance
 }
 
 // DeploymentIssuer hands an approved, leased step to the runtime issuance path.
@@ -118,7 +119,7 @@ func (i productDeploymentIssuer) IssueDeploymentStep(ctx context.Context, step A
 		return errcode.REQ006
 	}
 	if err := i.store.ProposeDockerStep(ctx, ref, step.Scope, func(source postgres.DockerStep) ([]byte, work.Digest, error) {
-		return prepareDockerInput(i.installation, ref.Key, source)
+		return prepareDockerInput(i.installation, ref.Key, source, step.Retired)
 	}); err != nil {
 		return err
 	}

@@ -79,6 +79,13 @@ func workerRuntimeDispatch(config WorkerConfig, deps WorkerDependencies, store *
 		}
 		dispatch = DeploymentDispatch(store, principal, deps.Deployments, issuer, dispatch)
 	}
+	if deps.Supply != nil {
+		intake, err := cpipc.NewSupplyClient(config.GitHubIntake)
+		if err != nil {
+			return nil, err
+		}
+		dispatch = supplyDispatch(store, *deps.Supply, intake, dispatch)
+	}
 	if deps.ReleaseWork != nil {
 		releaseWorker, err := RegisterReleaseWorker(store, deps.ReleaseDispatch)
 		if err != nil {
@@ -92,13 +99,6 @@ func workerRuntimeDispatch(config WorkerConfig, deps WorkerDependencies, store *
 			}
 			return next(ctx, notice)
 		}
-	}
-	if deps.Supply != nil {
-		intake, err := cpipc.NewSupplyClient(config.GitHubIntake)
-		if err != nil {
-			return nil, err
-		}
-		dispatch = supplyDispatch(store, *deps.Supply, intake, dispatch)
 	}
 	if deps.EdgeRoutes != nil {
 		linked := deps.RouteNetwork.withDefaults()

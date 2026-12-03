@@ -27,6 +27,7 @@ type ReceiptAuthority struct {
 	Challenge work.Digest
 	TargetID  ID
 	Resource  work.ResourceRef
+	Route     bool
 }
 
 type ReceiptLookup struct {

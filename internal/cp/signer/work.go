@@ -349,7 +349,7 @@ func approvedInput(a WorkApproval, effect DesiredEffect, p Proposal, node trust.
 		return workcodec.SignerInput{}, err
 	}
 	if input.Action != a.RuntimeAction || input.Digest != a.InputDigest || !a.allowsBuild(input) ||
-		!a.allowsRestart(input.RestartOrdinal()) {
+		!a.allowsRestart(input) {
 		return workcodec.SignerInput{}, trust.ErrDenied
 	}
 	if d, ok := input.DeliveryTarget(); ok {
@@ -361,11 +361,25 @@ func approvedInput(a WorkApproval, effect DesiredEffect, p Proposal, node trust.
 	return input, nil
 }
 
-func (a WorkApproval) allowsRestart(ordinal uint64) bool {
+// allowsRestart limits a restart to starting the approved ordinal and retiring an older one.
+func (a WorkApproval) allowsRestart(input workcodec.SignerInput) bool {
 	if a.Operation.Operation.Action != "planAppRestart" {
 		return true
 	}
-	return a.RuntimeAction == work.ActionEnsureRevision && a.RestartOrdinal != 0 && ordinal == a.RestartOrdinal
+	if a.RestartOrdinal == 0 {
+		return false
+	}
+	switch a.RuntimeAction {
+	case work.ActionEnsureRevision:
+		return input.RestartOrdinal() == a.RestartOrdinal
+	case work.ActionRetireRevision:
+		return input.RetiredOrdinal() < a.RestartOrdinal
+	case work.ActionApplyRoute:
+		return true
+	case work.ActionSetReplicas, work.ActionEnsureVolume, work.ActionRunBuild, work.ActionDeliverSecret,
+		work.ActionApplyAgentUpgrade, work.ActionEnsureTunnelConnector, work.ActionRetireTunnelConnector:
+	}
+	return false
 }
 
 func (a WorkApproval) allowsBuild(input workcodec.SignerInput) bool {

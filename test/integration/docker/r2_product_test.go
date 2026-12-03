@@ -427,6 +427,12 @@ func (f *r2Fixture) startAgent(socket string) func() {
 }
 
 func (f *r2Fixture) startAgentWithReturn(socket string, expiredReturn bool) func() {
+	rt := r2Config{"role": "workload", "runtime": "docker", "installationId": r2Installation,
+		"targetId": r2Target, "agentId": r2Agent, "dockerSocket": socket}
+	return f.startR2Agent(rt, expiredReturn)
+}
+
+func (f *r2Fixture) startR2Agent(rt r2Config, expiredReturn bool) func() {
 	f.t.Helper()
 	public := ed25519.NewKeyFromSeed(f.signSeed[:]).Public().(ed25519.PublicKey)
 	session := r2Config{"InstallationID": r2Installation, "OrganizationID": r2Org, "AgentID": r2Agent, "TargetID": r2Target,
@@ -438,16 +444,16 @@ func (f *r2Fixture) startAgentWithReturn(socket string, expiredReturn bool) func
 		session["ReturnDirectory"] = filepath.Join(f.root, "return")
 	}
 	f.write("session.json", must(json.Marshal(session)), 0o600)
-	return f.runAgent(filepath.Join(f.root, "session.json"), r2Agent, socket, filepath.Join(f.root, "agent.log"))
+	return f.runAgent(filepath.Join(f.root, "session.json"), rt, filepath.Join(f.root, "agent.log"))
 }
 
-// runAgent starts the shipped agent with one session configuration and returns its stop.
-func (f *r2Fixture) runAgent(session, agent, socket, log string) func() {
+// runAgent starts the shipped agent with the supplied runtime and session configurations.
+func (f *r2Fixture) runAgent(session string, runtime r2Config, log string) func() {
 	f.t.Helper()
-	runtime := r2Config{"role": "workload", "runtime": "docker", "installationId": r2Installation, "targetId": r2Target, "agentId": agent, "dockerSocket": socket}
 	logFile := must(os.OpenFile(log, os.O_CREATE|os.O_RDWR, 0o600))
 	env := []string{"CODENAME_AGENT_SESSION_CONFIG=" + session,
 		"CODENAME_AGENT_RUNTIME_CONFIG_JSON=" + string(must(json.Marshal(runtime)))}
+
 	process, wait, err := execargv.StartProductFixtureAgent(f.ctx, filepath.Join(f.root, "codename-agent"), "https://"+f.gateway, env, logFile)
 	check(f.t, err)
 	stop := sync.OnceFunc(func() {
@@ -696,7 +702,12 @@ func (f *r2Fixture) measureRSS() {
 
 func (f *r2Fixture) wait(label string, probe func() bool) {
 	f.t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	f.waitWithin(20*time.Second, label, probe)
+}
+
+func (f *r2Fixture) waitWithin(limit time.Duration, label string, probe func() bool) {
+	f.t.Helper()
+	deadline := time.Now().Add(limit)
 	for time.Now().Before(deadline) && f.ctx.Err() == nil {
 		if probe() {
 			return

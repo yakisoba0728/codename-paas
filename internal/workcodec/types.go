@@ -7,6 +7,8 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
+type WorkInput = agentv1.WorkInput
+
 func InputAction(input *agentv1.WorkInput) (work.ActionKind, error) {
 	if input == nil {
 		return 0, ErrNonCanonical
