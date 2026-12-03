@@ -719,6 +719,7 @@ deps:
     - runtime-ports
   integration:
     mayDependOn:
+    - data-probe
     - cp-rest
     - cp-ipc
     - cp-worker
