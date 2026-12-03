@@ -8,6 +8,29 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
+type EnrollmentPollProof struct {
+	EnrollmentID work.ID
+	Challenge    work.Digest
+	Evidence     SignatureEvidence
+}
+
+func DecodeEnrollmentPoll(raw []byte) (EnrollmentPollProof, error) {
+	message := new(agentv1.EnrollmentPoll)
+	if err := Decode(raw, message); err != nil {
+		return EnrollmentPollProof{}, err
+	}
+	id := signerID(message.EnrollmentId)
+	challenge, ok := signerDigest(message.Challenge)
+	if !ok || id == (work.ID{}) {
+		return EnrollmentPollProof{}, ErrNonCanonical
+	}
+	evidence, err := newSignatureEvidence(message, message.Proof)
+	if err != nil {
+		return EnrollmentPollProof{}, err
+	}
+	return EnrollmentPollProof{EnrollmentID: id, Challenge: challenge, Evidence: evidence}, nil
+}
+
 type SealMode uint8
 
 const (

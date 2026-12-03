@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ var startTime = time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
 
 type registryFixture struct {
 	registry *signer.Registry
+	ca       *countingAuthority
 	store    *registrationStore
 	clock    *testkit.Clock
 	root     []byte
@@ -39,6 +41,16 @@ type registryFixture struct {
 	seal     *ecdh.PrivateKey
 	ref      ports.EnrollmentRef
 	approval trust.Approval
+}
+
+type countingAuthority struct {
+	*pki.Authority
+	issues atomic.Uint64
+}
+
+func (a *countingAuthority) Issue(peer ports.PeerIdentity, enrollment, generation work.Generation, key [32]byte, now, expires time.Time) (ports.Certificate, work.Digest, error) {
+	a.issues.Add(1)
+	return a.Authority.Issue(peer, enrollment, generation, key, now, expires)
 }
 
 func newRegistryFixture(t *testing.T) *registryFixture {
@@ -56,7 +68,8 @@ func newRegistryFixture(t *testing.T) *registryFixture {
 	}}
 	tokens, err := signer.NewEnrollmentTokens(clock, [32]byte{1})
 	requireNoError(t, err)
-	registry, err := signer.NewRegistry(store, tokenLocator{store: store, tokens: tokens}, ca, clock, id.Random{}, [32]byte{2})
+	authority := &countingAuthority{Authority: ca}
+	registry, err := signer.NewRegistry(store, tokenLocator{store: store, tokens: tokens}, authority, clock, id.Random{}, [32]byte{2})
 	requireNoError(t, err)
 	scope := trust.EnrollmentScope{
 		Target: trust.Target{InstallationID: identifier(1), OrganizationID: identifier(2), TargetID: identifier(3), Kind: trust.Server},
@@ -79,7 +92,7 @@ func newRegistryFixture(t *testing.T) *registryFixture {
 		Approver: human, MFAChallengeID: ports.ChallengeID(identifier(8)), MFAConsumedAt: startTime,
 	}
 	return &registryFixture{
-		registry: registry, store: store, clock: clock, root: root, ref: ref, approval: approval,
+		registry: registry, ca: authority, store: store, clock: clock, root: root, ref: ref, approval: approval,
 		input: signer.Enrollment{Scope: scope, Token: token, CSR: csr}, identity: identity, seal: seal,
 	}
 }
@@ -201,7 +214,7 @@ func TestEnrollmentRequiresBothProofsAndExactApproval(t *testing.T) {
 	requireDenied(t, err)
 	found, err := f.registry.AcceptEnrollment(t.Context(), f.input, challenge, good)
 	requireNoError(t, err)
-	if found != f.approval.EnrollmentID {
+	if found.EnrollmentID != f.approval.EnrollmentID {
 		t.Fatal("wrong enrollment record")
 	}
 	_, err = f.registry.AcceptEnrollment(t.Context(), f.input, challenge, good)
@@ -238,6 +251,10 @@ func verifyLeaf(t *testing.T, f *registryFixture, cert ports.Certificate, peer p
 	requireNoError(t, err)
 	if len(chain) != 2 || chain[0].NotAfter.Sub(chain[0].NotBefore) != trust.CertificateLifetime {
 		t.Fatal("unexpected certificate chain or lifetime")
+	}
+	if chain[0].Subject.CommonName != "" || len(chain[0].DNSNames) != 0 ||
+		!f.identity.Public().(ed25519.PublicKey).Equal(chain[0].PublicKey) {
+		t.Fatal("leaf used identity attributes outside the registry")
 	}
 	requireNoError(t, pki.VerifyPeer(f.root, chain[0].Raw, peer.Peer, peer.EnrollmentGeneration, f.input.Scope.TrustGeneration, f.clock.Now()))
 	if err := pki.VerifyPeer(f.root, chain[0].Raw, peer.Peer, peer.EnrollmentGeneration+1, f.input.Scope.TrustGeneration, f.clock.Now()); err == nil {

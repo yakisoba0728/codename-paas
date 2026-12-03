@@ -39,6 +39,8 @@ func TestAgentVectors(t *testing.T) {
 		"hello-checkpoint-regressed":     &agentv1.HelloResult{},
 		"session-lease":                  &agentv1.SessionLease{},
 		"data-stream-grant":              &agentv1.DataStreamGrant{},
+		"certificate-renewal":            &agentv1.CertificateRenewal{},
+		"enrollment-poll":                &agentv1.EnrollmentPoll{},
 		"trust-transition":               &agentv1.TrustTransition{},
 		"work-receipt":                   &agentv1.WorkReceipt{},
 		"observation":                    &agentv1.Observation{},
@@ -52,6 +54,7 @@ func TestAgentVectors(t *testing.T) {
 		"schedule-lease":                 &agentv1.ScheduleLease{},
 		"receipt-ack":                    &agentv1.ReceiptAck{},
 		"sealing-key-enroll":             &agentv1.SealingKeyBinding{},
+		"sealing-key-return":             &agentv1.SealingKeyBinding{},
 		"sealing-key-rotate":             &agentv1.SealingKeyBinding{},
 		"secret-delivery-binding":        &agentv1.SecretDeliveryBinding{},
 	}
@@ -126,6 +129,10 @@ func encodeVector(t *testing.T, name string, vector agentVector, message proto.M
 		msg.CheckpointProof.Signature = unhex(t, vector.Ed25519)
 	case *agentv1.DataStreamGrant:
 		msg.Grant = unhex(t, vector.Ed25519)
+	case *agentv1.CertificateRenewal:
+		msg.ReportProof.Signature = unhex(t, vector.Ed25519)
+	case *agentv1.EnrollmentPoll:
+		msg.Proof = unhex(t, vector.Ed25519)
 	case *agentv1.JournalProof:
 		msg.ReportProof.Signature = unhex(t, vector.Ed25519)
 	}

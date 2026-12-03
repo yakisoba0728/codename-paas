@@ -190,10 +190,13 @@ enum ResourceCondition {
 }
 
 message CertificateRenewal {
+  reserved 2;
+  reserved "proof";
+
   bytes csr_der = 1;
-  bytes proof = 2;
   uint64 enrollment_generation = 3;
   uint64 trust_generation = 4;
+  ReportProof report_proof = 5;
 }
 
 message CertificateResult {

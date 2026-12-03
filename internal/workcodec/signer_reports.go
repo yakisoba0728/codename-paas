@@ -43,6 +43,27 @@ func signerReportProof(message proto.Message, proof *agentv1.ReportProof) (NodeR
 	}, nil
 }
 
+type RenewalProof struct {
+	CSR                                   []byte
+	EnrollmentGeneration, TrustGeneration work.Generation
+	Report                                NodeReportProof
+}
+
+func DecodeRenewalProof(raw []byte) (RenewalProof, error) {
+	message := new(agentv1.CertificateRenewal)
+	if err := Decode(raw, message); err != nil {
+		return RenewalProof{}, err
+	}
+	proof, err := signerReportProof(message, message.ReportProof)
+	if err != nil {
+		return RenewalProof{}, err
+	}
+	return RenewalProof{
+		CSR: message.CsrDer, EnrollmentGeneration: work.Generation(message.EnrollmentGeneration),
+		TrustGeneration: work.Generation(message.TrustGeneration), Report: proof,
+	}, nil
+}
+
 type WorkReceiptProof struct {
 	WorkAttempt
 	Rejected bool

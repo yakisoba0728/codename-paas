@@ -1217,7 +1217,6 @@ type ReturnProof struct {
 	Identity                  *ReturnIdentity        `protobuf:"bytes,1,opt,name=identity,proto3" json:"identity,omitempty"`
 	ChallengeId               string                 `protobuf:"bytes,2,opt,name=challenge_id,json=challengeId,proto3" json:"challenge_id,omitempty"`
 	CsrDer                    []byte                 `protobuf:"bytes,3,opt,name=csr_der,json=csrDer,proto3" json:"csr_der,omitempty"`
-	Proof                     []byte                 `protobuf:"bytes,4,opt,name=proof,proto3" json:"proof,omitempty"`
 	DeliveryPublicKey         []byte                 `protobuf:"bytes,5,opt,name=delivery_public_key,json=deliveryPublicKey,proto3" json:"delivery_public_key,omitempty"`
 	DeliveryKeyProof          []byte                 `protobuf:"bytes,6,opt,name=delivery_key_proof,json=deliveryKeyProof,proto3" json:"delivery_key_proof,omitempty"`
 	DeliveryKeyId             []byte                 `protobuf:"bytes,7,opt,name=delivery_key_id,json=deliveryKeyId,proto3" json:"delivery_key_id,omitempty"`
@@ -1273,13 +1272,6 @@ func (x *ReturnProof) GetChallengeId() string {
 func (x *ReturnProof) GetCsrDer() []byte {
 	if x != nil {
 		return x.CsrDer
-	}
-	return nil
-}
-
-func (x *ReturnProof) GetProof() []byte {
-	if x != nil {
-		return x.Proof
 	}
 	return nil
 }
@@ -1571,16 +1563,15 @@ const file_codename_agent_v1_enrollment_proto_rawDesc = "" +
 	"\x05nonce\x18\x02 \x01(\fR\x05nonce\x129\n" +
 	"\n" +
 	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12?\n" +
-	"\x1csealing_ephemeral_public_key\x18\x04 \x01(\fR\x19sealingEphemeralPublicKey\"\xe4\x02\n" +
+	"\x1csealing_ephemeral_public_key\x18\x04 \x01(\fR\x19sealingEphemeralPublicKey\"\xdb\x02\n" +
 	"\vReturnProof\x12=\n" +
 	"\bidentity\x18\x01 \x01(\v2!.codename.agent.v1.ReturnIdentityR\bidentity\x12!\n" +
 	"\fchallenge_id\x18\x02 \x01(\tR\vchallengeId\x12\x17\n" +
-	"\acsr_der\x18\x03 \x01(\fR\x06csrDer\x12\x14\n" +
-	"\x05proof\x18\x04 \x01(\fR\x05proof\x12.\n" +
+	"\acsr_der\x18\x03 \x01(\fR\x06csrDer\x12.\n" +
 	"\x13delivery_public_key\x18\x05 \x01(\fR\x11deliveryPublicKey\x12,\n" +
 	"\x12delivery_key_proof\x18\x06 \x01(\fR\x10deliveryKeyProof\x12&\n" +
 	"\x0fdelivery_key_id\x18\a \x01(\fR\rdeliveryKeyId\x12>\n" +
-	"\x1bdelivery_identity_signature\x18\b \x01(\fR\x19deliveryIdentitySignature\"\x1b\n" +
+	"\x1bdelivery_identity_signature\x18\b \x01(\fR\x19deliveryIdentitySignatureJ\x04\b\x04\x10\x05R\x05proof\"\x1b\n" +
 	"\x19SealingKeyRotationRequest\"\x8c\x02\n" +
 	"\x12SealingKeyRotation\x120\n" +
 	"\x14sealing_challenge_id\x18\x01 \x01(\tR\x12sealingChallengeId\x12.\n" +

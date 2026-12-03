@@ -1,30 +1,49 @@
 package pki_test
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"testing"
 
 	"github.com/codename-dev/codename/internal/cp/signer"
 	"github.com/codename-dev/codename/internal/domain/trust"
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
+	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 func TestCertificateRenewalOverlapAndRevocation(t *testing.T) {
 	f := fixedCSRFixture(t)
 	_, old := f.issue(t)
-	credential := secretvalue.New(f.input.CSR)
-	defer credential.Destroy()
-	_, err := f.registry.Renew(t.Context(), old, credential)
+	node := f.store.state.node
+	session := signer.ReportSession{
+		Writer: trust.Signer, TargetID: node.TargetID, KeyID: "node-key", Challenge: ports.SessionChallenge{1},
+		Ref: ports.AgentSessionRef{
+			SessionID: identifier(20), AgentID: node.AgentID,
+			EnrollmentGeneration: node.EnrollmentGeneration, TrustGeneration: node.TrustGeneration,
+		},
+	}
+	f.store.state.session = session
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: "untrusted subject"}, DNSNames: []string{"node.example.test"},
+	}, f.identity)
+	requireNoError(t, err)
+	renewal := &agentv1.CertificateRenewal{
+		CsrDer: csr, EnrollmentGeneration: uint64(node.EnrollmentGeneration), TrustGeneration: uint64(node.TrustGeneration),
+		ReportProof: &agentv1.ReportProof{
+			SessionId: session.Ref.SessionID.String(), AgentId: node.AgentID.String(), KeyId: session.KeyID,
+			SessionChallenge: session.Challenge[:], ReportSequence: 1,
+		},
+	}
+	credential := signedRenewal(t, renewal, f.identity)
+	_, err = f.registry.Renew(t.Context(), old, credential)
 	requireDenied(t, err)
 	f.clock.Advance(trust.CertificateLifetime / 2)
-	badCSR := append([]byte(nil), f.input.CSR...)
-	badCSR[len(badCSR)-1] ^= 1
-	badCredential := secretvalue.New(badCSR)
-	defer badCredential.Destroy()
-	_, err = f.registry.Renew(t.Context(), old, badCredential)
-	requireDenied(t, err)
+	checkRenewalDenials(t, f, old, renewal)
 	cert, err := f.registry.Renew(t.Context(), old, credential)
 	requireNoError(t, err)
 	current := f.peer()
@@ -45,6 +64,50 @@ func TestCertificateRenewalOverlapAndRevocation(t *testing.T) {
 	f.store.state.state.Generation--
 	f.store.state.node.Revoked = true
 	requireDenied(t, f.registry.AuthorizePeer(t.Context(), current))
+}
+
+func signedRenewal(t *testing.T, message *agentv1.CertificateRenewal, key ed25519.PrivateKey) ports.SignedReport {
+	t.Helper()
+	if message.ReportProof != nil {
+		message.ReportProof.Signature = signMessage(t, message, key)
+	}
+	return encodeReport(t, message)
+}
+
+func checkRenewalDenials(t *testing.T, f *registryFixture, peer ports.AuthenticatedAgent, valid *agentv1.CertificateRenewal) {
+	t.Helper()
+	_, otherKey, err := ed25519.GenerateKey(rand.Reader)
+	requireNoError(t, err)
+	otherCSR := newCSR(t, otherKey)
+	for _, tc := range []struct {
+		name   string
+		change func(*agentv1.CertificateRenewal)
+	}{
+		{"missing report proof", func(m *agentv1.CertificateRenewal) { m.ReportProof = nil }},
+		{"other session challenge", func(m *agentv1.CertificateRenewal) { m.ReportProof.SessionChallenge[0] ^= 1 }},
+		{"previous session", func(m *agentv1.CertificateRenewal) { m.ReportProof.SessionId = identifier(21).String() }},
+		{"other agent", func(m *agentv1.CertificateRenewal) { m.ReportProof.AgentId = identifier(22).String() }},
+		{"stale enrollment generation", func(m *agentv1.CertificateRenewal) { m.EnrollmentGeneration-- }},
+		{"stale trust generation", func(m *agentv1.CertificateRenewal) { m.TrustGeneration-- }},
+		{"different CSR key", func(m *agentv1.CertificateRenewal) { m.CsrDer = otherCSR }},
+		{"invalid PKCS#10 signature", func(m *agentv1.CertificateRenewal) { m.CsrDer[len(m.CsrDer)-1] ^= 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := workcodec.Clone(valid)
+			tc.change(message)
+			_, err := f.registry.Renew(t.Context(), peer, signedRenewal(t, message, f.identity))
+			requireDenied(t, err)
+		})
+	}
+	_, err = f.registry.Renew(t.Context(), peer, signedRenewal(t, workcodec.Clone(valid), otherKey))
+	requireDenied(t, err)
+	f.store.state.session.Ref.TrustGeneration--
+	_, err = f.registry.Renew(t.Context(), peer, signedRenewal(t, workcodec.Clone(valid), f.identity))
+	requireDenied(t, err)
+	f.store.state.session.Ref.TrustGeneration++
+	if f.ca.issues.Load() != 1 {
+		t.Fatal("denied renewal reached the certificate authority")
+	}
 }
 
 func TestExpiredReturnRequiresApprovedNewKey(t *testing.T) {
@@ -82,6 +145,20 @@ func TestExpiredReturnRequiresApprovedNewKey(t *testing.T) {
 	approval.CertificateFingerprint = expired.Peer.CertificateDigest
 	approval.SealingKeyID = request.Seal.KeyID
 	f.store.state.returnApproval = approval
+	_, foreignKey, err := ed25519.GenerateKey(rand.Reader)
+	requireNoError(t, err)
+	foreignCSR := newCSR(t, foreignKey)
+	foreignCredential := secretvalue.New(foreignCSR)
+	defer foreignCredential.Destroy()
+	foreignRequest := request
+	foreignRequest.CSR = foreignCredential
+	f.store.state.returnApproval.CSRDigest = sha256.Sum256(foreignCSR)
+	_, err = f.registry.Return(t.Context(), foreignRequest)
+	requireDenied(t, err)
+	f.store.state.returnApproval = approval
+	if f.ca.issues.Load() != 1 {
+		t.Fatal("denied return reached the certificate authority")
+	}
 	cert, err := f.registry.Return(t.Context(), request)
 	requireNoError(t, err)
 	current := f.peer()

@@ -34,7 +34,7 @@ type RegistrationLookup struct {
 }
 
 // RegistrationStore locks the token, challenge and identity rows selected by the
-// lookup, and serializes installation trust and revocation checks with changes.
+// lookup, and serializes installation trust, session and revocation checks with changes.
 type RegistrationStore interface {
 	InRegistration(context.Context, RegistrationLookup, func(context.Context, RegistrationTx) error) error
 }
@@ -47,6 +47,10 @@ type RegistrationTx interface {
 	ApprovedReturn(context.Context, ports.EnrollmentRef) (trust.Approval, error)
 	SealingKeyUsed(context.Context, work.Digest) (bool, error)
 	Identity(context.Context) (trust.Writer, trust.Identity, error)
+	// CurrentReportSession returns the active signer-owned session for the locked identity.
+	CurrentReportSession(context.Context) (ReportSession, error)
+	// EnrollmentStatus reads the accepted request and its public outcome in the same transaction.
+	EnrollmentStatus(context.Context) (trust.Request, EnrollmentStatus, error)
 	Challenge(context.Context, work.ID) (Challenge, error)
 	PutChallenge(context.Context, Challenge) error
 	// AcceptEnrollment consumes the token and challenge and records the verified request.
@@ -140,8 +144,8 @@ func (r *Registry) BeginEnrollment(ctx context.Context, input Enrollment) (workc
 	return result, nil
 }
 
-func (r *Registry) AcceptEnrollment(ctx context.Context, input Enrollment, challengeID work.ID, proof SealProof) (work.ID, error) {
-	var result work.ID
+func (r *Registry) AcceptEnrollment(ctx context.Context, input Enrollment, challengeID work.ID, proof SealProof) (EnrollmentReceipt, error) {
+	var result EnrollmentReceipt
 	err := r.withEnrollment(ctx, input, func(ctx context.Context, tx RegistrationTx, token trust.Token, expected Challenge, now time.Time) error {
 		seal, err := r.verifySeal(ctx, tx, expected, challengeID, proof, now)
 		if err != nil {
@@ -154,11 +158,11 @@ func (r *Registry) AcceptEnrollment(ctx context.Context, input Enrollment, chall
 		if err := tx.AcceptEnrollment(ctx, request, challengeID); err != nil {
 			return err
 		}
-		result = request.ID
+		result = r.enrollmentReceipt(request)
 		return nil
 	})
 	if err != nil {
-		return work.ID{}, err
+		return EnrollmentReceipt{}, err
 	}
 	return result, nil
 }

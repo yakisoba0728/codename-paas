@@ -12,3 +12,10 @@ lint:
 breaking:
   use:
     - FILE
+    - FIELD_NO_DELETE_UNLESS_NAME_RESERVED
+    - FIELD_NO_DELETE_UNLESS_NUMBER_RESERVED
+  ignore_only:
+    # D-028 replaces the legacy proof fields and reserves both names and numbers.
+    FIELD_NO_DELETE:
+      - codename/agent/v1/agent.proto
+      - codename/agent/v1/enrollment.proto

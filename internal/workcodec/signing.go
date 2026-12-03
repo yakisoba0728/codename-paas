@@ -21,20 +21,22 @@ type signingProjection struct {
 
 // Each signature excludes only itself. Other proofs remain bound to the message.
 var signingProjections = map[protoreflect.FullName]signingProjection{
-	"codename.agent.v1.SignedEnvelope":    {"work-envelope", []string{"signature", "input"}},
-	"codename.agent.v1.HelloResult":       {"hello-checkpoint", []string{"checkpoint_proof.signature"}},
-	"codename.agent.v1.SessionLease":      {"session-lease", []string{"signature"}},
-	"codename.agent.v1.DataStreamGrant":   {"data-stream-grant", []string{"grant"}},
-	"codename.agent.v1.ReceiptAck":        {"receipt-ack", []string{"signature"}},
-	"codename.agent.v1.SealingKeyBinding": {"sealing-key-binding", nil},
-	"codename.agent.v1.TrustTransition":   {"trust-transition", []string{"signature"}},
-	"codename.agent.v1.WorkReceipt":       {"work-receipt", []string{"report_proof.signature"}},
-	"codename.agent.v1.Observation":       {"observation", []string{"report_proof.signature"}},
-	"codename.agent.v1.JournalProof":      {"journal-proof", []string{"report_proof.signature"}},
-	"codename.agent.v1.Heartbeat":         {"heartbeat", []string{"report_proof.signature"}},
-	"codename.agent.v1.LogBatch":          {"log-batch", []string{"report_proof.signature"}},
-	"codename.agent.v1.LogGap":            {"log-gap", []string{"report_proof.signature"}},
-	"codename.agent.v1.ScheduleLease":     {"schedule-lease", []string{"signature"}},
+	"codename.agent.v1.SignedEnvelope":     {"work-envelope", []string{"signature", "input"}},
+	"codename.agent.v1.HelloResult":        {"hello-checkpoint", []string{"checkpoint_proof.signature"}},
+	"codename.agent.v1.SessionLease":       {"session-lease", []string{"signature"}},
+	"codename.agent.v1.DataStreamGrant":    {"data-stream-grant", []string{"grant"}},
+	"codename.agent.v1.ReceiptAck":         {"receipt-ack", []string{"signature"}},
+	"codename.agent.v1.SealingKeyBinding":  {"sealing-key-binding", nil},
+	"codename.agent.v1.TrustTransition":    {"trust-transition", []string{"signature"}},
+	"codename.agent.v1.CertificateRenewal": {"certificate-renewal", []string{"report_proof.signature"}},
+	"codename.agent.v1.EnrollmentPoll":     {"enrollment-poll", []string{"proof"}},
+	"codename.agent.v1.WorkReceipt":        {"work-receipt", []string{"report_proof.signature"}},
+	"codename.agent.v1.Observation":        {"observation", []string{"report_proof.signature"}},
+	"codename.agent.v1.JournalProof":       {"journal-proof", []string{"report_proof.signature"}},
+	"codename.agent.v1.Heartbeat":          {"heartbeat", []string{"report_proof.signature"}},
+	"codename.agent.v1.LogBatch":           {"log-batch", []string{"report_proof.signature"}},
+	"codename.agent.v1.LogGap":             {"log-gap", []string{"report_proof.signature"}},
+	"codename.agent.v1.ScheduleLease":      {"schedule-lease", []string{"signature"}},
 }
 
 func SigningInput(message proto.Message) ([]byte, error) {

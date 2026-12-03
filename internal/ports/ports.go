@@ -88,7 +88,7 @@ type WorkVerifier interface {
 }
 type NodeIssuer interface {
 	IssueApprovedIdentity(context.Context, EnrollmentRef, KeyProof) (Certificate, error)
-	Renew(context.Context, AuthenticatedAgent, KeyProof) (Certificate, error)
+	Renew(context.Context, AuthenticatedAgent, SignedReport) (Certificate, error)
 }
 type AgentSession interface {
 	Identity() AuthenticatedAgent

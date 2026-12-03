@@ -1926,9 +1926,9 @@ func (x *RouteAddressEvidence) GetPublicIps() []string {
 type CertificateRenewal struct {
 	state                protoimpl.MessageState `protogen:"open.v1"`
 	CsrDer               []byte                 `protobuf:"bytes,1,opt,name=csr_der,json=csrDer,proto3" json:"csr_der,omitempty"`
-	Proof                []byte                 `protobuf:"bytes,2,opt,name=proof,proto3" json:"proof,omitempty"`
 	EnrollmentGeneration uint64                 `protobuf:"varint,3,opt,name=enrollment_generation,json=enrollmentGeneration,proto3" json:"enrollment_generation,omitempty"`
 	TrustGeneration      uint64                 `protobuf:"varint,4,opt,name=trust_generation,json=trustGeneration,proto3" json:"trust_generation,omitempty"`
+	ReportProof          *ReportProof           `protobuf:"bytes,5,opt,name=report_proof,json=reportProof,proto3" json:"report_proof,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -1970,13 +1970,6 @@ func (x *CertificateRenewal) GetCsrDer() []byte {
 	return nil
 }
 
-func (x *CertificateRenewal) GetProof() []byte {
-	if x != nil {
-		return x.Proof
-	}
-	return nil
-}
-
 func (x *CertificateRenewal) GetEnrollmentGeneration() uint64 {
 	if x != nil {
 		return x.EnrollmentGeneration
@@ -1989,6 +1982,13 @@ func (x *CertificateRenewal) GetTrustGeneration() uint64 {
 		return x.TrustGeneration
 	}
 	return 0
+}
+
+func (x *CertificateRenewal) GetReportProof() *ReportProof {
+	if x != nil {
+		return x.ReportProof
+	}
+	return nil
 }
 
 type CertificateResult struct {
@@ -3745,12 +3745,12 @@ const file_codename_agent_v1_agent_proto_rawDesc = "" +
 	"\fresource_uid\x18\x04 \x01(\tR\vresourceUid\x12/\n" +
 	"\x13observed_generation\x18\x05 \x01(\x04R\x12observedGeneration\x12\x1d\n" +
 	"\n" +
-	"public_ips\x18\x06 \x03(\tR\tpublicIps\"\xa3\x01\n" +
+	"public_ips\x18\x06 \x03(\tR\tpublicIps\"\xdd\x01\n" +
 	"\x12CertificateRenewal\x12\x17\n" +
-	"\acsr_der\x18\x01 \x01(\fR\x06csrDer\x12\x14\n" +
-	"\x05proof\x18\x02 \x01(\fR\x05proof\x123\n" +
+	"\acsr_der\x18\x01 \x01(\fR\x06csrDer\x123\n" +
 	"\x15enrollment_generation\x18\x03 \x01(\x04R\x14enrollmentGeneration\x12)\n" +
-	"\x10trust_generation\x18\x04 \x01(\x04R\x0ftrustGeneration\"\xe2\x01\n" +
+	"\x10trust_generation\x18\x04 \x01(\x04R\x0ftrustGeneration\x12A\n" +
+	"\freport_proof\x18\x05 \x01(\v2\x1e.codename.agent.v1.ReportProofR\vreportProofJ\x04\b\x02\x10\x03R\x05proof\"\xe2\x01\n" +
 	"\x11CertificateResult\x122\n" +
 	"\x15certificate_chain_der\x18\x01 \x03(\fR\x13certificateChainDer\x129\n" +
 	"\n" +
@@ -4049,43 +4049,44 @@ var file_codename_agent_v1_agent_proto_depIdxs = []int32{
 	1,  // 38: codename.agent.v1.ResourceObservation.conditions:type_name -> codename.agent.v1.ResourceCondition
 	17, // 39: codename.agent.v1.ResourceObservation.route_address_evidence:type_name -> codename.agent.v1.RouteAddressEvidence
 	44, // 40: codename.agent.v1.RouteAddressEvidence.source_profile:type_name -> codename.agent.v1.RouteProfile
-	43, // 41: codename.agent.v1.CertificateResult.expires_at:type_name -> google.protobuf.Timestamp
-	43, // 42: codename.agent.v1.SessionLease.issued_at:type_name -> google.protobuf.Timestamp
-	43, // 43: codename.agent.v1.SessionLease.expires_at:type_name -> google.protobuf.Timestamp
-	2,  // 44: codename.agent.v1.WorkReceipt.receipt_phase:type_name -> codename.agent.v1.ReceiptPhase
-	25, // 45: codename.agent.v1.WorkReceipt.report_proof:type_name -> codename.agent.v1.ReportProof
-	22, // 46: codename.agent.v1.WorkReceipt.verified_git_build:type_name -> codename.agent.v1.VerifiedGitBuild
-	43, // 47: codename.agent.v1.VerifiedGitBuild.verified_at:type_name -> google.protobuf.Timestamp
-	25, // 48: codename.agent.v1.JournalProof.report_proof:type_name -> codename.agent.v1.ReportProof
-	24, // 49: codename.agent.v1.JournalProof.history_regression:type_name -> codename.agent.v1.HistoryRegression
-	11, // 50: codename.agent.v1.HistoryRegression.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
-	10, // 51: codename.agent.v1.HistoryRegression.previous_checkpoint:type_name -> codename.agent.v1.HelloResult
-	26, // 52: codename.agent.v1.HistoryRegression.previous_ack:type_name -> codename.agent.v1.ReceiptAck
-	2,  // 53: codename.agent.v1.ReceiptAck.receipt_phase:type_name -> codename.agent.v1.ReceiptPhase
-	11, // 54: codename.agent.v1.ReceiptAck.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
-	43, // 55: codename.agent.v1.DataStreamGrant.expires_at:type_name -> google.protobuf.Timestamp
-	31, // 56: codename.agent.v1.DataStreamGrant.cursor:type_name -> codename.agent.v1.SpoolCursor
-	43, // 57: codename.agent.v1.DataStreamGrant.issued_at:type_name -> google.protobuf.Timestamp
-	43, // 58: codename.agent.v1.ScheduleLease.issued_at:type_name -> google.protobuf.Timestamp
-	43, // 59: codename.agent.v1.ScheduleLease.expires_at:type_name -> google.protobuf.Timestamp
-	31, // 60: codename.agent.v1.DataStreamHello.cursor:type_name -> codename.agent.v1.SpoolCursor
-	31, // 61: codename.agent.v1.LogBatch.cursor:type_name -> codename.agent.v1.SpoolCursor
-	33, // 62: codename.agent.v1.LogBatch.entries:type_name -> codename.agent.v1.LogEntry
-	25, // 63: codename.agent.v1.LogBatch.report_proof:type_name -> codename.agent.v1.ReportProof
-	43, // 64: codename.agent.v1.LogEntry.observed_at:type_name -> google.protobuf.Timestamp
-	3,  // 65: codename.agent.v1.LogEntry.kind:type_name -> codename.agent.v1.LogStreamKind
-	31, // 66: codename.agent.v1.LogAck.cursor:type_name -> codename.agent.v1.SpoolCursor
-	4,  // 67: codename.agent.v1.LogGap.reason:type_name -> codename.agent.v1.LogGapReason
-	25, // 68: codename.agent.v1.LogGap.report_proof:type_name -> codename.agent.v1.ReportProof
-	5,  // 69: codename.agent.v1.AgentService.Connect:input_type -> codename.agent.v1.AgentMessage
-	7,  // 70: codename.agent.v1.AgentService.OpenDataStream:input_type -> codename.agent.v1.AgentDataMessage
-	6,  // 71: codename.agent.v1.AgentService.Connect:output_type -> codename.agent.v1.ControlMessage
-	8,  // 72: codename.agent.v1.AgentService.OpenDataStream:output_type -> codename.agent.v1.ControlDataMessage
-	71, // [71:73] is the sub-list for method output_type
-	69, // [69:71] is the sub-list for method input_type
-	69, // [69:69] is the sub-list for extension type_name
-	69, // [69:69] is the sub-list for extension extendee
-	0,  // [0:69] is the sub-list for field type_name
+	25, // 41: codename.agent.v1.CertificateRenewal.report_proof:type_name -> codename.agent.v1.ReportProof
+	43, // 42: codename.agent.v1.CertificateResult.expires_at:type_name -> google.protobuf.Timestamp
+	43, // 43: codename.agent.v1.SessionLease.issued_at:type_name -> google.protobuf.Timestamp
+	43, // 44: codename.agent.v1.SessionLease.expires_at:type_name -> google.protobuf.Timestamp
+	2,  // 45: codename.agent.v1.WorkReceipt.receipt_phase:type_name -> codename.agent.v1.ReceiptPhase
+	25, // 46: codename.agent.v1.WorkReceipt.report_proof:type_name -> codename.agent.v1.ReportProof
+	22, // 47: codename.agent.v1.WorkReceipt.verified_git_build:type_name -> codename.agent.v1.VerifiedGitBuild
+	43, // 48: codename.agent.v1.VerifiedGitBuild.verified_at:type_name -> google.protobuf.Timestamp
+	25, // 49: codename.agent.v1.JournalProof.report_proof:type_name -> codename.agent.v1.ReportProof
+	24, // 50: codename.agent.v1.JournalProof.history_regression:type_name -> codename.agent.v1.HistoryRegression
+	11, // 51: codename.agent.v1.HistoryRegression.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
+	10, // 52: codename.agent.v1.HistoryRegression.previous_checkpoint:type_name -> codename.agent.v1.HelloResult
+	26, // 53: codename.agent.v1.HistoryRegression.previous_ack:type_name -> codename.agent.v1.ReceiptAck
+	2,  // 54: codename.agent.v1.ReceiptAck.receipt_phase:type_name -> codename.agent.v1.ReceiptPhase
+	11, // 55: codename.agent.v1.ReceiptAck.resource_watermarks:type_name -> codename.agent.v1.ResourceWatermark
+	43, // 56: codename.agent.v1.DataStreamGrant.expires_at:type_name -> google.protobuf.Timestamp
+	31, // 57: codename.agent.v1.DataStreamGrant.cursor:type_name -> codename.agent.v1.SpoolCursor
+	43, // 58: codename.agent.v1.DataStreamGrant.issued_at:type_name -> google.protobuf.Timestamp
+	43, // 59: codename.agent.v1.ScheduleLease.issued_at:type_name -> google.protobuf.Timestamp
+	43, // 60: codename.agent.v1.ScheduleLease.expires_at:type_name -> google.protobuf.Timestamp
+	31, // 61: codename.agent.v1.DataStreamHello.cursor:type_name -> codename.agent.v1.SpoolCursor
+	31, // 62: codename.agent.v1.LogBatch.cursor:type_name -> codename.agent.v1.SpoolCursor
+	33, // 63: codename.agent.v1.LogBatch.entries:type_name -> codename.agent.v1.LogEntry
+	25, // 64: codename.agent.v1.LogBatch.report_proof:type_name -> codename.agent.v1.ReportProof
+	43, // 65: codename.agent.v1.LogEntry.observed_at:type_name -> google.protobuf.Timestamp
+	3,  // 66: codename.agent.v1.LogEntry.kind:type_name -> codename.agent.v1.LogStreamKind
+	31, // 67: codename.agent.v1.LogAck.cursor:type_name -> codename.agent.v1.SpoolCursor
+	4,  // 68: codename.agent.v1.LogGap.reason:type_name -> codename.agent.v1.LogGapReason
+	25, // 69: codename.agent.v1.LogGap.report_proof:type_name -> codename.agent.v1.ReportProof
+	5,  // 70: codename.agent.v1.AgentService.Connect:input_type -> codename.agent.v1.AgentMessage
+	7,  // 71: codename.agent.v1.AgentService.OpenDataStream:input_type -> codename.agent.v1.AgentDataMessage
+	6,  // 72: codename.agent.v1.AgentService.Connect:output_type -> codename.agent.v1.ControlMessage
+	8,  // 73: codename.agent.v1.AgentService.OpenDataStream:output_type -> codename.agent.v1.ControlDataMessage
+	72, // [72:74] is the sub-list for method output_type
+	70, // [70:72] is the sub-list for method input_type
+	70, // [70:70] is the sub-list for extension type_name
+	70, // [70:70] is the sub-list for extension extendee
+	0,  // [0:70] is the sub-list for field type_name
 }
 
 func init() { file_codename_agent_v1_agent_proto_init() }
