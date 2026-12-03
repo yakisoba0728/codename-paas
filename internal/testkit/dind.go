@@ -3,8 +3,10 @@
 package testkit
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -72,6 +74,10 @@ func (node DinDNode) LoadPinnedImage(ctx context.Context, reference string) erro
 	if len(data) > maxArchive {
 		return errors.New("OCI fixture exceeded archive budget")
 	}
+	data, err = nameArchiveImage(data, reference)
+	if err != nil {
+		return err
+	}
 	nested, err := node.NewClient()
 	if err != nil {
 		return err
@@ -87,6 +93,63 @@ func (node DinDNode) LoadPinnedImage(ctx context.Context, reference string) erro
 	}
 	_, err = nested.ImageInspect(ctx, reference)
 	return err
+}
+
+func nameArchiveImage(data []byte, reference string) ([]byte, error) {
+	repo, digest, _ := strings.Cut(reference, "@")
+	const tag = "cn-dind-fixture"
+	archive := tar.NewReader(bytes.NewReader(data))
+	var result bytes.Buffer
+	out := tar.NewWriter(&result)
+	for {
+		header, err := archive.Next()
+		if errors.Is(err, io.EOF) {
+			err := out.Close()
+			return result.Bytes(), err
+		}
+		if err != nil {
+			return nil, err
+		}
+		if header.Name != "index.json" {
+			if err := out.WriteHeader(header); err != nil {
+				return nil, err
+			}
+			if _, err := io.Copy(out, archive); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		var index struct {
+			SchemaVersion int    `json:"schemaVersion"`
+			MediaType     string `json:"mediaType"`
+			Manifests     []struct {
+				MediaType   string            `json:"mediaType"`
+				Digest      string            `json:"digest"`
+				Size        int64             `json:"size"`
+				Annotations map[string]string `json:"annotations"`
+			} `json:"manifests"`
+		}
+		if err := json.NewDecoder(archive).Decode(&index); err != nil || len(index.Manifests) != 1 || index.Manifests[0].Digest != digest {
+			return nil, errors.New("OCI archive index does not name the requested digest")
+		}
+		manifest := &index.Manifests[0]
+		if manifest.Annotations == nil {
+			manifest.Annotations = make(map[string]string)
+		}
+		manifest.Annotations["io.containerd.image.name"] = repo + ":" + tag
+		manifest.Annotations["org.opencontainers.image.ref.name"] = tag
+		imageIndex, err := json.Marshal(index)
+		if err != nil {
+			return nil, err
+		}
+		header.Size = int64(len(imageIndex))
+		if err := out.WriteHeader(header); err != nil {
+			return nil, err
+		}
+		if _, err := out.Write(imageIndex); err != nil {
+			return nil, err
+		}
+	}
 }
 
 var pinnedOCI = regexp.MustCompile(`^[a-z0-9./_-]+@sha256:[a-f0-9]{64}$`)
