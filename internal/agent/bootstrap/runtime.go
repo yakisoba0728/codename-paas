@@ -81,8 +81,12 @@ func (config RuntimeConfig) openKubernetes(ctx context.Context) (RuntimeComponen
 	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.AGENT002, err)
 	}
-	if _, err := executor.Capabilities(ctx, config.Target); err != nil {
+	caps, err := executor.Capabilities(ctx, config.Target)
+	if err != nil {
 		return RuntimeComponents{}, errcode.New(errcode.AGENT002, err)
+	}
+	if caps.Version == "" {
+		return RuntimeComponents{}, errcode.RUN001
 	}
 	return RuntimeComponents{Planner: kubeplan.Planner{}, Executor: executor}, nil
 }

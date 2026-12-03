@@ -65,7 +65,7 @@ func TestOpenRuntimeDockerSocketPermission(t *testing.T) {
 		t.Skip("the root user can connect to a socket with mode 000")
 	}
 	path := filepath.Join(t.TempDir(), "engine.sock")
-	listener, err := net.Listen("unix", path)
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", path)
 	if err != nil {
 		t.Fatal(err)
 	}

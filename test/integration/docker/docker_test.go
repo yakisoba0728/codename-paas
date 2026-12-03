@@ -25,6 +25,7 @@ type node struct {
 	ctx      context.Context
 	engine   *client.Client
 	executor runtime.RuntimeExecutor
+	planner  runtime.RuntimePlanner
 	target   work.TargetRef
 }
 
@@ -58,7 +59,7 @@ func newNode(t *testing.T, ctx context.Context, lab testkit.DinDNode, index byte
 	target := work.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{10, index}, AgentID: work.ID{11, index}}
 	components, err := bootstrap.OpenRuntime(ctx, bootstrap.RuntimeConfig{
 		Role: work.RoleWorkload, Target: target, Installation: work.ID{1},
-		DockerSocket: strings.TrimPrefix(engine.DaemonHost(), "unix://"),
+		DockerSocket: strings.TrimPrefix(engine.DaemonHost(), "unix://"), Kubernetes: &bootstrap.KubernetesRuntimeConfig{},
 	})
 	check(t, err)
 	t.Cleanup(func() { check(t, components.Close()) })
@@ -67,13 +68,13 @@ func newNode(t *testing.T, ctx context.Context, lab testkit.DinDNode, index byte
 		t.Fatalf("Docker 능력 협상 실패: %+v", caps)
 	}
 	t.Logf("node=%s engine=%s api=%s", lab.Name, caps.Version, caps.APIVersion)
-	return node{ctx: ctx, engine: engine, executor: components.Executor, target: target}
+	return node{ctx: ctx, engine: engine, executor: components.Executor, planner: components.Planner, target: target}
 }
 
 func checkConformance(t *testing.T, n node, in runtime.ResolvedPlacement) {
 	t.Helper()
 	runtimeconformance.Run(t, runtimeconformance.Fixture{
-		Planner: planner.Planner{}, Executor: n.executor, Placement: in,
+		Planner: n.planner, Executor: n.executor, Placement: in,
 		WorkKey: work.WorkKey{
 			InstallationID: in.Docker.InstallationID, OrganizationID: in.Docker.OrganizationID,
 			OperationID: work.ID{9}, TargetID: in.Target.TargetID,
