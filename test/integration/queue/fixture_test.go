@@ -116,6 +116,8 @@ func setup(t *testing.T, kind string) *fixture {
 			t.Fatalf("missing migration boundary: %s", migration)
 		}
 		exec(t, ctx, migrator, up)
+		recoveryUp, _, _ := strings.Cut(file(t, "../../../db/migrations/0093_recovery_execution_read.sql"), "-- +goose Down")
+		exec(t, ctx, migrator, "BEGIN; "+recoveryUp+"\nCOMMIT;")
 	}
 
 	if kind == "river" {

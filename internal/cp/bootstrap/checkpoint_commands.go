@@ -146,7 +146,7 @@ func (r checkpointLocal) set(ctx context.Context, command checkpointCommand, inp
 	if err != nil || previous.CredentialGeneration >= math.MaxInt64 {
 		return errors.Join(local.ErrCheckpointCredential, err)
 	}
-	prior, err := local.ReadCheckpointCredential(local.CheckpointCredentialPath(r.Path, previous.CredentialGeneration), r.WorkerUID)
+	prior, err := readCheckpointGeneration(r.Path, r.WorkerUID, previous.CredentialGeneration)
 	clear(prior)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -199,7 +199,7 @@ func (r checkpointLocal) copyCheckpointChain(ctx context.Context, remote *backup
 			return r.verifyEnd(ctx, remote, io.Discard)
 		}
 		head := batch.Entries[len(batch.Entries)-1].Head
-		base, err = recovery.Replicate(ctx, remote, r.Installation, base, head, batch.Entries, batch.Key)
+		base, err = recovery.Replicate(ctx, recovery.CheckpointReplica(remote), r.Installation, base, head, batch.Entries, batch.Key)
 		if err != nil {
 			return err
 		}
@@ -279,6 +279,14 @@ func (r checkpointLocal) verify(ctx context.Context, command checkpointCommand, 
 		_, _ = fmt.Fprintln(output, "warning: checkpoint credentials can delete objects")
 	}
 	if err := r.verifyEnd(ctx, remote, output); err != nil {
+		return err
+	}
+	raw, err := local.ReadCheckpointCredential(local.CheckpointCredentialPath(r.Path, location.CredentialGeneration), r.WorkerUID)
+	clear(raw)
+	if location.CredentialGeneration == 1 && errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	return local.PruneCheckpointCredentials(r.Path, location.CredentialGeneration)

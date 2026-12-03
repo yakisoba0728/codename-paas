@@ -189,7 +189,7 @@ func checkpointDirectory(path string) (*os.Root, error) {
 	}
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		return nil, ErrCheckpointCredential
+		return nil, errors.Join(ErrCheckpointCredential, err)
 	}
 	info, err := root.Stat(".")
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 ||

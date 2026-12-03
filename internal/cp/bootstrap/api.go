@@ -343,12 +343,6 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind, Application: detail.Application,
 			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
 	}
-	run, cancel := context.WithCancel(ctx)
-	defer cancel()
-	routeIPC, err := openAPIRouteCompletion(run, store, env.installation)
-	if err != nil {
-		return err
-	}
 	releaseDeps := ReleaseDependencies{
 		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret,
 		StepUp: identityService, Confirmation: identityService.ConsumeConfirmationInTx,
@@ -357,6 +351,16 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		GitHubPrincipal: model.SubjectID(env.installation),
 	}
 	if err := configureReleaseAPI(&deps, &releaseDeps); err != nil {
+		return err
+	}
+	return serveReleaseWithRouteCompletion(ctx, config, deps, releaseDeps, output)
+}
+
+func serveReleaseWithRouteCompletion(ctx context.Context, config APIConfig, deps APIDependencies, releaseDeps ReleaseDependencies, output io.Writer) error {
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	routeIPC, err := openAPIRouteCompletion(run, releaseDeps.Store, releaseDeps.Installation)
+	if err != nil {
 		return err
 	}
 	server, err := StartReleaseAPI(run, config, deps, releaseDeps)

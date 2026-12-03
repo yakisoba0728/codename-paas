@@ -37,6 +37,9 @@ func OnEmptyBackupTarget(ctx context.Context, dsn, passfile string, restore func
 		defer cancel()
 		_ = conn.Close(cleanup)
 	}()
+	if err := checkRestoreMembership(ctx, conn); err != nil {
+		return err
+	}
 	var empty bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended('codename.backup-rehearsal', 0))
         AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public')

@@ -67,14 +67,9 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 	if err != nil {
 		return err
 	}
-	signer := deps.Signer
-	if signer == nil {
-		signer, err = cpipc.NewSignerClient(config.Signer)
-		if err != nil {
-			return err
-		}
-	} else if config.Signer.Path != "" {
-		return cpipc.ErrConfig
+	signer, err := configuredWorkerSigner(config.Signer, deps.Signer)
+	if err != nil {
+		return err
 	}
 	store, err := postgres.OpenWorker(ctx, config.DatabaseDSN, config.Installation, 8, config.LeaseTTL)
 	if err != nil {
@@ -113,6 +108,16 @@ func RunWorker(ctx context.Context, config WorkerConfig, deps WorkerDependencies
 		},
 	}
 	return runWithLogIntake(ctx, config, deps.LogGrants, store, loop.Run)
+}
+
+func configuredWorkerSigner(endpoint cpipc.Endpoint, signer cpipc.StepSigner) (cpipc.StepSigner, error) {
+	if signer == nil {
+		return cpipc.NewSignerClient(endpoint)
+	}
+	if endpoint.Path != "" {
+		return nil, cpipc.ErrConfig
+	}
+	return signer, nil
 }
 
 func makeDispatch(config WorkerConfig, deps WorkerDependencies, store *postgres.Store, principal ports.Principal,
