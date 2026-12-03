@@ -117,6 +117,8 @@ if [[ ! -e $kubeconfig && ! -L $kubeconfig ]]; then
         --disable=traefik,servicelb,gateway-api-crd,metrics-server,local-storage --disable-helm-controller)
     docker cp -L "$k3s_id:/bin/k3s" "$tmp/bin/kubectl"
     docker start "$k3s_id" >/dev/null
+    CODENAME_CI_K3S_PID=$(docker inspect --format '{{.State.Pid}}' "$k3s_id")
+    export CODENAME_CI_K3S_PID
     listen=$(docker port "$k3s_id" 6443/tcp)
     config="$tmp/kubeconfig"
     for ((attempt=0; attempt<120; attempt++)); do
