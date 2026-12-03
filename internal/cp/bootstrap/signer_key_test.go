@@ -38,8 +38,6 @@ func TestR2VSigningKeyFileChecks(t *testing.T) {
 	if err := os.Link(hard, filepath.Join(dir, "hard2")); err != nil {
 		t.Fatal(err)
 	}
-	fifo := filepath.Join(dir, "fifo")
-	testkit.MakeFIFO(t, dir, "fifo")
 	sub := filepath.Join(dir, "sub")
 	if err := os.Mkdir(sub, 0o700); err != nil {
 		t.Fatal(err)
@@ -52,7 +50,6 @@ func TestR2VSigningKeyFileChecks(t *testing.T) {
 		"long 33 bytes":       write("long", append(append([]byte{}, seed...), 1), 0o400),
 		"symlink":             link,
 		"hard link (nlink=2)": hard,
-		"fifo":                fifo,
 		"directory":           sub,
 		"relative path":       "ok400",
 		"unclean path":        dir + "/sub/../ok400",
@@ -62,4 +59,9 @@ func TestR2VSigningKeyFileChecks(t *testing.T) {
 			t.Errorf("%s accepted", name)
 		}
 	}
+	t.Run("FIFO", func(t *testing.T) {
+		if _, err := readSigningKey(testkit.MakeFIFO(t)); err == nil {
+			t.Error("FIFO accepted")
+		}
+	})
 }
