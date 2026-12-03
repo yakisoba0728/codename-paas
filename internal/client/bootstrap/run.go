@@ -158,9 +158,7 @@ func (options Options) cliWiring(store *contextStore, credentials credentialStor
 			return api, nil
 		},
 	}
-	exit := cli.Run(ctx, args, wiring)
-	options.localCLIHelp(ctx, withoutLanguageFlag(args), wiring, exit)
-	return exit
+
 }
 
 func (options Options) localCLIHelp(ctx context.Context, localArgs []string, wiring cli.Options, exit int) {

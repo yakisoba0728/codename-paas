@@ -95,7 +95,6 @@ type request struct {
 	tailnet      bool
 	join         *tailnetClaim
 	params, body []byte
-	proof        string
 }
 
 type reply struct {

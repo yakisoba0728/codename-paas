@@ -83,7 +83,7 @@ func (s *session) human(ctx context.Context, cmd *cobra.Command, login bool) err
 	read := s.secretReader(cmd)
 	guard := guardFor(link)
 	if intent != "" {
-		return s.issueProof(ctx, api, intent, proofFile, read, guard)
+		return s.issueProofFromFile(ctx, api, intent, proofFile, read, guard)
 	}
 	password, err := read(s.message("Password", "비밀번호"))
 	if err != nil {
@@ -179,7 +179,7 @@ func (s *session) secretReader(cmd *cobra.Command) func(string) (string, error) 
 	}
 }
 
-func (s *session) issueProof(ctx context.Context, api client.ClientInterface, path, output string, read func(string) (string, error), guard protector) error {
+func (s *session) issueProofFromFile(ctx context.Context, api client.ClientInterface, path, output string, read func(string) (string, error), guard protector) error {
 	intent, err := readRequestFile(path, "--step-up")
 	if err != nil {
 		return err
@@ -298,19 +298,4 @@ func (s *session) clearSavedSession(ctx context.Context, saved SavedContext) err
 		return issue(errcode.AUTH001, "credential", "")
 	}
 	return nil
-}
-
-func (s *session) readMutationProof(cmd *cobra.Command) (string, error) {
-	if cmd.Flags().Lookup("step-up-stdin") == nil {
-		return "", nil
-	}
-	proof, err := stepUpFromStdin(cmd)
-	if err != nil || proof != "" {
-		return proof, err
-	}
-	proof, err = s.secretReader(cmd)(s.message("One-time MFA proof", "일회 MFA 증명"))
-	if err != nil || !stepUpPattern.MatchString(proof) {
-		return "", issue(errcode.AUTH003, "mfa", "")
-	}
-	return proof, nil
 }

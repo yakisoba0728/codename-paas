@@ -55,6 +55,9 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 	}
 	if slices.Contains(op.headers, "Codename-Step-Up") && op.Flow != "plan-apply" && op.ID != "applyChangePlan" {
 		flags.Bool("step-up-stdin", false, s.t("ui.read-a-one-time-step-up-proof-from-stdin"))
+		if op.body {
+			flags.String("request-file", "", s.message("Read request JSON from a file", "파일에서 요청 JSON 읽기"))
+		}
 		flags.String("step-up-file", "", s.t("ui.read-a-one-time-step-up-proof-from-a-private-file"))
 	}
 	if network := networkFlag(op); network != "" {
@@ -123,7 +126,7 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 		return err
 	}
 	defer link.Credential.Destroy()
-	guard := append(guardFor(link), input.proof)
+	guard := guardFor(link)
 	if s.NewClient == nil {
 		return issue(errcode.PLATFORM001, "connection", "")
 	}
@@ -248,7 +251,9 @@ func (s *session) input(cmd *cobra.Command, args []string, op operation, scopes 
 	if err := setRequestHeaders(cmd, op, &input, params); err != nil {
 		return request{}, err
 	}
-	if op.body || sessionCommand(op.ID) {
+	if op.ID == "logout" && !cmd.Flags().Changed("from-stdin") {
+		input.body = []byte("{}")
+	} else if op.body || sessionCommand(op.ID) {
 		if err := readOperationBody(cmd, op, &input); err != nil {
 			clear(input.body)
 			return request{}, err
@@ -275,7 +280,7 @@ func setRequestHeaders(cmd *cobra.Command, op operation, input *request, params 
 		params["If-Match"] = match
 	}
 	if slices.Contains(op.headers, "Codename-Step-Up") {
-		proof, err := stepUpFromFile(cmd)
+		proof, err := applyProof(cmd)
 		if err != nil {
 			return err
 		}
@@ -286,7 +291,7 @@ func setRequestHeaders(cmd *cobra.Command, op operation, input *request, params 
 }
 
 func readOperationBody(cmd *cobra.Command, op operation, input *request) error {
-	body, err := readStdin(cmd, 1<<20)
+	body, err := requestBody(cmd)
 	if err != nil {
 		return err
 	}

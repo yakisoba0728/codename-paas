@@ -249,7 +249,7 @@ func (r *planRows) Metadata(ctx context.Context, id model.PlanID) (plans.Metadat
 		return plans.Metadata{}, err
 	}
 	_, credential, kind := planActor(credentialKind(row.ActorKind))
-	return plans.Metadata{SubjectName: row.SubjectName, SubjectKind: kind, Credential: credential, Resource: ports.ScopedResource{
+	return plans.Metadata{SubjectKind: kind, Credential: credential, Resource: ports.ScopedResource{
 		Scope: ref, Resource: work.ResourceRef{ID: row.SubjectID.Bytes, Generation: work.Generation(unsignedCounter(row.PBaseGeneration)),
 			Fence: work.ResourceFence(unsignedCounter(row.PResourceFence))},
 	}, PolicyGeneration: work.Generation(unsignedCounter(row.PBasePolicyGeneration)), TrustGeneration: work.Generation(unsignedCounter(row.PTrustGeneration)),
