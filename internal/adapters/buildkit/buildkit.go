@@ -23,7 +23,7 @@ const (
 	resourcePrefix = "cn-r4a-"
 	buildTimeout   = 20 * time.Minute
 	commandTimeout = 30 * time.Second
-	secretDir      = "/run/codename-secrets"
+	mountDir       = "/run/codename-secrets"
 	outputName     = "image.tar"
 	maxArchive     = 1 << 30
 )
@@ -184,7 +184,7 @@ func (session buildSession) run(ctx context.Context, contextDir string, secrets 
 		"--security-opt=seccomp=unconfined", "--security-opt=apparmor=unconfined", "--security-opt=systempaths=unconfined",
 		"--mount", "type=bind,src="+contextDir+",dst=/context,readonly,bind-recursive=disabled",
 		"--mount", "type=bind,src="+export+",dst=/output,bind-recursive=disabled",
-		"--tmpfs", secretDir+":rw,noexec,nosuid,nodev,uid=1000,gid=1000,mode=0700,size=2m",
+		"--tmpfs", mountDir+":rw,noexec,nosuid,nodev,uid=1000,gid=1000,mode=0700,size=2m",
 		"--entrypoint=rootlesskit", Image, "buildkitd", "--oci-worker-snapshotter=native")
 	stop()
 	if err != nil {
@@ -197,7 +197,7 @@ func (session buildSession) run(ctx context.Context, contextDir string, secrets 
 		return sessionError("readiness", err)
 	}
 	if len(secrets) > 0 {
-		if _, err := session.docker(ctx, secrets, "exec", "-i", session.name, "/bin/tar", "-xf", "-", "-C", secretDir); err != nil {
+		if _, err := session.docker(ctx, secrets, "exec", "-i", session.name, "/bin/tar", "-xf", "-", "-C", mountDir); err != nil {
 			return sessionError("secret mount", err)
 		}
 		clear(secrets)
@@ -207,7 +207,7 @@ func (session buildSession) run(ctx context.Context, contextDir string, secrets 
 		"--opt=force-network-mode=none", "--opt=cmdline=",
 		"--local=context=/context", "--local=dockerfile=/context", "--output=type=oci,dest=/output/" + outputName}
 	for _, id := range ids {
-		args = append(args, "--secret=id="+id+",src="+secretDir+"/"+id)
+		args = append(args, "--secret=id="+id+",src="+mountDir+"/"+id)
 	}
 	if _, err := session.docker(ctx, nil, args...); err != nil {
 		return sessionError("export", err)
