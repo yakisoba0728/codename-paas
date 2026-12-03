@@ -51,6 +51,9 @@ func streamPosition(position int64) uint64 {
 }
 
 func (s *IdentityStore) NextStreamEntry(ctx context.Context, filter ports.StreamFilter, after, through uint64) (item ports.StreamEntry, err error) {
+	if after >= through {
+		return item, io.EOF
+	}
 	target := filter.Target
 	err = s.readOrganization(ctx, target.Scope, func(q *sqlgen.Queries) error {
 		row, err := q.ReadStreamEntry(ctx, sqlgen.ReadStreamEntryParams{
@@ -59,7 +62,7 @@ func (s *IdentityStore) NextStreamEntry(ctx context.Context, filter ports.Stream
 			OperationID: postgresID(target.Operation), ReleaseID: postgresID(target.Release),
 			ServiceFilter: target.Service, IncludeLogs: filter.IncludeLogs,
 			FromAt: timestamp(filter.From), UntilAt: timestamp(filter.Until),
-			MinPosition: int64(after/2 + after%2), MaxPosition: int64(through / 2),
+			MinPosition: signedStepGeneration(after/2 + after%2), MaxPosition: signedStepGeneration(through / 2),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return streamIdle(ctx, q, target)

@@ -65,6 +65,9 @@ func (s *strictServer) planBuildPoolSet(ctx context.Context, req server.PlanBuil
 	for _, ref := range b.Spec.ServerRefs {
 		refs = append(refs, work.ID(ref))
 	}
+	if b.Spec.MaxConcurrent < 1 || b.Spec.MaxConcurrent > 32 {
+		return nil, errcode.REQ006
+	}
 	input := ports.SupplyPoolPlan{Name: b.Name, BaseGeneration: int64(b.BaseGeneration), Spec: ports.SupplyPoolSpec{
 		Architecture: string(b.Spec.Architecture), MaxConcurrent: int32(b.Spec.MaxConcurrent), ServerRefs: refs,
 	}}

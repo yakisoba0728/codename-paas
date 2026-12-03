@@ -113,8 +113,7 @@ func supplyList[T, V any](ctx context.Context, key work.Digest, query ports.Supp
 		if !ok {
 			return nil, nil, errcode.REQ002
 		}
-		expires = int64(binary.BigEndian.Uint64(data[:8]))
-		if expires <= now.Unix() {
+		if _, err := binary.Decode(data[:8], binary.BigEndian, &expires); err != nil || expires <= now.Unix() {
 			return nil, nil, errcode.REQ002
 		}
 		query.After = work.ID(data[8:])
@@ -133,7 +132,7 @@ func supplyList[T, V any](ctx context.Context, key work.Digest, query ports.Supp
 	if len(rows) <= limit {
 		return items, nil, nil
 	}
-	data := binary.BigEndian.AppendUint64(nil, uint64(expires))
+	data, _ := binary.Append(nil, binary.BigEndian, expires)
 	data = append(data, last[:]...)
 	return items, binding.Encode(data), nil
 }

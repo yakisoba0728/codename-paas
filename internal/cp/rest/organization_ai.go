@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"math"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
@@ -26,6 +27,9 @@ func (s *strictServer) enableAI(ctx context.Context, req server.EnableAIRequestO
 func (s *strictServer) changeAI(ctx context.Context, organization server.UID, input server.BaseGeneration, key, proof string, disabled bool) (server.AIDisabled, error) {
 	if s.deps.OrganizationAI == nil || s.deps.Identity == nil {
 		return server.AIDisabled{}, errcode.PLATFORM001
+	}
+	if input.BaseGeneration < 1 {
+		return server.AIDisabled{}, errcode.REQ006
 	}
 	ref := s.hierarchyRef(organization, server.UID{}, server.UID{})
 	scope, err := tenantScope(Principal(ctx), ref)
@@ -55,5 +59,11 @@ func (s *strictServer) changeAI(ctx context.Context, organization server.UID, in
 		}
 	}
 	generation, err := s.deps.OrganizationAI.SetOrganizationAI(ctx, change, verify)
-	return server.AIDisabled{Disabled: disabled, PolicyGeneration: int64(generation)}, err
+	if err != nil {
+		return server.AIDisabled{}, err
+	}
+	if generation > math.MaxInt64 {
+		return server.AIDisabled{}, errcode.PLATFORM001
+	}
+	return server.AIDisabled{Disabled: disabled, PolicyGeneration: int64(generation)}, nil
 }
