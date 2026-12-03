@@ -14,7 +14,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -85,7 +84,7 @@ func fakeHook(root string, args []string) int {
 	}
 	step := strings.Join(args[:2], " ")
 	if kill, _ := readIn(root, "kill"); string(kill) == step {
-		_ = syscall.Kill(os.Getppid(), syscall.SIGKILL)
+		killFixtureProcess(os.Getppid())
 		time.Sleep(100 * time.Millisecond)
 	}
 	if fail, _ := readIn(root, "fail"); string(fail) == step {
@@ -104,9 +103,15 @@ func readIn(dir, name string) ([]byte, error) {
 	return root.ReadFile(name)
 }
 
+func killFixtureProcess(pid int) {
+	if process, err := os.FindProcess(pid); err == nil {
+		_ = process.Kill()
+	}
+}
+
 func die(kill, point string) {
 	if kill == point {
-		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		killFixtureProcess(os.Getpid())
 		select {}
 	}
 }
@@ -499,11 +504,9 @@ func runDriver(t *testing.T, exe, dir, mode, kill string, until time.Time) strin
 		t.Fatal(err)
 	}
 	result, err := driver.Run(t.Context(), nil, args...)
-	var exited interface{ Sys() any }
-	if errors.As(err, &exited) {
-		if status, ok := exited.Sys().(syscall.WaitStatus); ok && status.Signaled() && status.Signal() == syscall.SIGKILL {
-			return "killed"
-		}
+	var exited interface{ String() string }
+	if errors.As(err, &exited) && exited.String() == "signal: killed" {
+		return "killed"
 	}
 	if err != nil {
 		t.Fatalf("driver: %v", err)

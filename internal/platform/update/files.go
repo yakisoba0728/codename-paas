@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 
 	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/validate"
@@ -45,7 +44,7 @@ func ReadFile(name string, limit int64) ([]byte, error) {
 	if !safeFile(info, limit) {
 		return nil, ErrPolicy
 	}
-	file, err := root.OpenFile(base, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := root.OpenFile(base, readStateFileFlags, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +73,7 @@ func WriteFile(name string, data []byte, mode os.FileMode) error {
 	}
 	defer func() { _ = root.Close() }()
 	temp := ".update-" + rand.Text()
-	file, err := root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	file, err := root.OpenFile(temp, createStateFileFlags, 0o600)
 	if err != nil {
 		return err
 	}

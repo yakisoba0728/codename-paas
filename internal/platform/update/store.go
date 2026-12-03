@@ -19,6 +19,11 @@ import (
 )
 
 // Lock serializes all state changes in a private, persistent host directory.
+const (
+	readStateFileFlags   = os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	createStateFileFlags = os.O_WRONLY | os.O_CREATE | os.O_EXCL | syscall.O_NOFOLLOW
+)
+
 func Lock(directory string) (func(), error) {
 	if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory {
 		return nil, ErrPolicy
