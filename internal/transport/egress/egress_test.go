@@ -164,7 +164,7 @@ func TestSecurity_RedirectAndRebinding(t *testing.T) {
 		{"cross", http.MethodGet}, {"path", http.MethodGet}, {"downgrade", http.MethodGet},
 		{"replay", http.MethodPost}, {"loop", http.MethodGet},
 	} {
-		_, err := client.Do(t.Context(), destination, BoundedRequest{Method: tc.method, URL: "https://example.com/api/" + tc.path})
+		_, err := client.Do(t.Context(), destination, BoundedRequest{Method: tc.method, URL: "https://example.com/api/" + tc.path, FollowRedirects: true})
 		if !errors.Is(err, ErrDestination) {
 			t.Errorf("redirect %s: %v", tc.path, err)
 		}
@@ -172,7 +172,7 @@ func TestSecurity_RedirectAndRebinding(t *testing.T) {
 	if received.Load() != 0 {
 		t.Fatal("denied redirect reached a destination")
 	}
-	request := BoundedRequest{Method: http.MethodGet, URL: "https://example.com/api/link?key=fixture", Header: http.Header{"Authorization": {"Bearer fixture"}}}
+	request := BoundedRequest{Method: http.MethodGet, URL: "https://example.com/api/link?key=fixture", FollowRedirects: true, Header: http.Header{"Authorization": {"Bearer fixture"}}}
 	response, err := client.Do(t.Context(), destination, request)
 	if err != nil || response.Status != http.StatusOK || string(response.Body) != "ok" || received.Load() != 1 {
 		t.Fatalf("same-origin redirect: %+v, %v", response, err)
@@ -262,7 +262,7 @@ func TestSecurity_TLSIdentity(t *testing.T) {
 	}
 }
 
-func TestRequestDisablesEveryRedirect(t *testing.T) {
+func TestRequestRejectsRedirectsByDefault(t *testing.T) {
 	client := serverClient(t, map[string]http.HandlerFunc{
 		"/api/same":  redirectTo("/api/final", http.StatusFound),
 		"/api/cross": redirectTo("https://other.example/api/final", http.StatusTemporaryRedirect),
@@ -282,7 +282,7 @@ func TestRequestDisablesEveryRedirect(t *testing.T) {
 		{http.MethodGet, "/cross", http.StatusTemporaryRedirect},
 	} {
 		request := BoundedRequest{
-			Method: tc.method, URL: "https://example.com/api" + tc.path, DisableRedirects: true,
+			Method: tc.method, URL: "https://example.com/api" + tc.path,
 			Header: http.Header{"Authorization": {"Bearer fixture"}},
 		}
 		response, err := client.Do(t.Context(), destination, request)

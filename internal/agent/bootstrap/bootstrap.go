@@ -61,7 +61,6 @@ func validPort(raw string) bool {
 	if raw == "" {
 		return true
 	}
-	// The agent CLI has historically accepted zero-padded decimal ports.
-	_, err := validate.Port(strings.TrimLeft(raw, "0"))
+	_, err := validate.Port(raw)
 	return err == nil
 }

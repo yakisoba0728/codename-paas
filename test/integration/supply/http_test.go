@@ -31,7 +31,7 @@ func (mock handlerEgress) Do(ctx context.Context, _ egress.ApprovedDestination, 
 }
 
 func bindMock(handler http.Handler) func(context.Context, string, string, string, map[string][]string, []byte) (int, map[string][]string, []byte, error) {
-	return egress.Scoped(handlerEgress{handler: handler})
+	return egress.Scoped(handlerEgress{handler: handler}, false)
 }
 
 const (
@@ -282,7 +282,7 @@ func TestOCIRegistryPinsManifest(t *testing.T) {
 
 func TestBoundEgressRejectsScopeEscape(t *testing.T) {
 	t.Parallel()
-	call := egress.Scoped(egress.New())
+	call := egress.Scoped(egress.New(), false)
 	if _, _, _, err := call(t.Context(), "https://api.github.com/repos/acme/demo", http.MethodGet,
 		"https://api.github.com/repos/acme/other", nil, nil); !errors.Is(err, egress.ErrDestination) {
 		t.Fatalf("scope escape: %v", err)

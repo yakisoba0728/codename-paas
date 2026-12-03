@@ -102,11 +102,11 @@ func (destination ApprovedDestination) Port() string { return destination.port }
 
 // BoundedRequest is a single request inside an approved destination.
 type BoundedRequest struct {
-	Method           string
-	URL              string
-	Header           map[string][]string
-	Body             []byte
-	DisableRedirects bool
+	Method          string
+	URL             string
+	Header          map[string][]string
+	Body            []byte
+	FollowRedirects bool
 }
 
 // BoundedResponse holds a fully read response within the configured limits.

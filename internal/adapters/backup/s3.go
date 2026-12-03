@@ -128,7 +128,7 @@ func (s *S3) request(ctx context.Context, method, key string, body []byte) ([]by
 		return nil, ErrStorage
 	}
 	response, err := s.egress.Do(ctx, s.scope, ports.BoundedRequest{
-		Method: method, URL: signed.URL, Header: signed.SignedHeader, Body: body, DisableRedirects: true,
+		Method: method, URL: signed.URL, Header: signed.SignedHeader, Body: body,
 	})
 	if err != nil {
 		return nil, ErrStorage
