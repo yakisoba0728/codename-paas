@@ -220,7 +220,9 @@ func RevokeTokenIntent(scope model.ScopeRef, id work.ID) (ports.ActionIntent, er
 	if !policy.ValidScope(scope) || scope.OrganizationID == (work.ID{}) || id == (work.ID{}) {
 		return ports.ActionIntent{}, errcode.REQ006
 	}
-	return tokenIntent("revokeToken", scope, id, id)
+	return ports.ActionIntent{Action: "revokeToken", Resource: ports.ScopedResource{
+		Scope: scope, Resource: work.ResourceRef{ID: id},
+	}, Digest: sha256.Sum256([]byte("{}"))}, nil
 }
 
 func tokenIntent(action model.Action, scope model.ScopeRef, target work.ID, input any) (ports.ActionIntent, error) {
@@ -244,6 +246,19 @@ func (s *Service) IssueTokenInTx(ctx context.Context, tx ports.TenantTx, session
 	if err != nil {
 		return IssuedToken{}, err
 	}
+	return s.issueTokenWithIntent(ctx, tx, session, spec, intent, proof)
+}
+
+func (s *Service) IssueTokenRequestInTx(ctx context.Context, tx ports.TenantTx, session ports.HumanSession, spec TokenSpec, digest work.Digest, proof ports.StepUpToken) (IssuedToken, error) {
+	spec, err := normalizeToken(spec)
+	if err != nil {
+		return IssuedToken{}, err
+	}
+	intent := ports.ActionIntent{Action: "createToken", Resource: ports.ScopedResource{Scope: spec.Scope}, Digest: digest}
+	return s.issueTokenWithIntent(ctx, tx, session, spec, intent, proof)
+}
+
+func (s *Service) issueTokenWithIntent(ctx context.Context, tx ports.TenantTx, session ports.HumanSession, spec TokenSpec, intent ports.ActionIntent, proof ports.StepUpToken) (IssuedToken, error) {
 	rows, grant, user, trust, err := s.tokenIssuer(ctx, tx, session, spec.Scope)
 	if err != nil {
 		return IssuedToken{}, err

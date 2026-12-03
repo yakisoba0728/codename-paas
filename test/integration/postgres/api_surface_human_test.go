@@ -56,7 +56,11 @@ func (s *surfaces) approvedPlanApply(t *testing.T) {
 	if result := s.send(s.ctx, false, "POST", path, ai, map[string]string{}, headers()); result.status < 400 || s.approvalPhase(t, plan) != "Pending" {
 		t.Fatalf("AI 자격의 승인: HTTP %d, 승인 %s", result.status, s.approvalPhase(t, plan))
 	}
-	s.runHumanMutation(t, s.ops["approveApproval"], s.token, []string{approval, "--org-id", s.orgID().String(), "--if-match", plans.ETag(digest)}, "{}", s.prove(t, intent), "ok")
+	legacy, err := json.Marshal([]plans.ApprovalItem{{ID: id, PlanID: model.PlanID(planned.Metadata.Uid), Digest: digest}})
+	require(t, err)
+	intent.Digest = sha256.Sum256(append([]byte("codename/approval-intent/v1\x00"), legacy...))
+	s.runHumanMutation(t, s.ops["approveApproval"], s.token, []string{approval, "--org-id", s.orgID().String(), "--if-match", plans.ETag(digest)}, "{}", s.prove(t, intent), "E-AUTH-003")
+	s.runPublicMFAMutation(t, "approveApproval", "{}", approval, "--org-id", s.orgID().String(), "--if-match", plans.ETag(digest))
 	apply(rand.Text(), 202, nil)
 	if apply(rand.Text(), 409, &problem); problem.Code != "E-PLAN-005" {
 		t.Fatalf("승인 재사용: %s", problem.Code)
@@ -79,13 +83,16 @@ func (s *surfaces) approvalPhase(t *testing.T, plan string) string {
 func (s *apiFixture) runHumanMutation(t *testing.T, op surfaceOp, token string, args []string, body, proof, want string) outcome {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	options := s.cliOptions(token, strings.NewReader(proof+"\n"), &stdout, &stderr)
-	options.SaveToken = func(context.Context, cli.Connection, string, secretvalue.Value) error { return nil }
-	args = slices.Concat(strings.Fields(op.Command), []string{"-o", "json", "--step-up-stdin"}, args)
+	options := s.cliOptions(token, strings.NewReader(body), &stdout, &stderr)
+	dir := t.TempDir()
+	proofPath := filepath.Join(dir, "proof")
+	require(t, os.WriteFile(proofPath, []byte(proof), 0o600))
+	args = slices.Concat(strings.Fields(op.Command), []string{"-o", "json", "--step-up-file", proofPath}, args)
 	if op.Body {
-		path := filepath.Join(t.TempDir(), "request.json")
-		require(t, os.WriteFile(path, []byte(body), 0o600))
-		args = append(args, "--request-file", path)
+		args = append(args, "--from-stdin")
+	}
+	if op.ID == "createToken" {
+		args = append(args, "--credential-file", filepath.Join(dir, "credential"))
 	}
 	exit := cli.Run(s.ctx, args, options)
 	result := decodeOutcome(t, exit == 0, stdout.Bytes())
@@ -102,6 +109,17 @@ func (s *surfaces) humanCommands(t *testing.T) {
 	t.Run("Decisions", s.humanDecisions)
 }
 
+type surfaceSessionContext struct{ cli.SavedContext }
+
+func (c surfaceSessionContext) Active(context.Context) (string, error) { return c.Name, nil }
+func (c surfaceSessionContext) Load(context.Context, string) (cli.SavedContext, error) {
+	return c.SavedContext, nil
+}
+func (c surfaceSessionContext) List(context.Context) ([]cli.SavedContext, error) {
+	return []cli.SavedContext{c.SavedContext}, nil
+}
+func (surfaceSessionContext) Use(context.Context, string) error { return nil }
+
 func (s *surfaces) cliSession(t *testing.T) {
 	var token string
 	resetTOTP := func() string {
@@ -114,7 +132,8 @@ func (s *surfaces) cliSession(t *testing.T) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
 		options := s.cliOptions(token, strings.NewReader(input), &stdout, &stderr)
-		options.SaveSession = func(_ context.Context, _ cli.SavedContext, _ cli.Connection, value secretvalue.Value) error {
+		options.Contexts = surfaceSessionContext{cli.SavedContext{Name: "fixture", CredentialRef: "session", Server: strings.Replace(s.origin, "http:", "https:", 1)}}
+		options.SaveSession = func(_ context.Context, _ cli.SavedContext, value secretvalue.Value) error {
 			return value.Reveal(func(raw []byte) error { token = string(raw); return nil })
 		}
 		args = append(args, "-o", "json")
@@ -125,41 +144,50 @@ func (s *surfaces) cliSession(t *testing.T) {
 			t.Fatal("CLI 출력에 자격이 포함됨")
 		}
 	}
-	run([]string{"auth", "login", "--account", apiAccount, "--from-stdin"}, s.password+"\n"+resetTOTP()+"\n")
+	run([]string{"auth", "login", "--from-stdin"}, fmt.Sprintf(`{"account":%q,"password":%q,"totp":%q}`, apiAccount, s.password, resetTOTP()))
 	previous := token
-	run([]string{"auth", "reauth", "--from-stdin"}, s.password+"\n"+resetTOTP()+"\n")
+	run([]string{"auth", "reauth", "--from-stdin"}, fmt.Sprintf(`{"password":%q,"totp":%q}`, s.password, resetTOTP()))
 	s.call(t, false, http.MethodGet, "/api/v1/auth/session", previous, nil, 401, nil)
-	dir := t.TempDir()
-	intent, proof := filepath.Join(dir, "intent.json"), filepath.Join(dir, "proof")
-	require(t, os.WriteFile(intent, []byte(fmt.Sprintf(`{"operation":"enableAI","orgRef":%q,"targetRef":%q,"requestDigest":"sha256:%s"}`,
-		s.orgID(), s.orgID(), strings.Repeat("a", 64))), 0o600))
-	run([]string{"auth", "reauth", "--step-up", intent, "--proof-file", proof, "--from-stdin"}, resetTOTP()+"\n")
+	proof := filepath.Join(t.TempDir(), "proof")
+	run([]string{"auth", "reauth", "--proof-file", proof, "--from-stdin"}, fmt.Sprintf(
+		`{"intent":{"operation":"enableAI","orgRef":%q,"targetRef":%q,"requestDigest":"sha256:%s"},"totp":%q}`,
+		s.orgID(), s.orgID(), strings.Repeat("a", 64), resetTOTP()))
 	info, err := os.Stat(proof)
 	require(t, err)
 	if info.Mode().Perm() != 0o600 {
 		t.Fatal("MFA 증명 파일에 접근 권한이 과도함")
 	}
-	run([]string{"auth", "logout"}, "")
+	run([]string{"auth", "logout", "--from-stdin"}, "{}")
 	s.call(t, false, http.MethodGet, "/api/v1/auth/session", token, nil, 401, nil)
 }
 
 func (s *surfaces) cliToken(t *testing.T) {
-	ref := s.refAtOrg()
-	spec := identity.TokenSpec{Kind: identity.TokenPAT, Scope: ref, Permissions: []string{"organizations:read"}}
-	intent, err := identity.TokenIntent(spec)
-	require(t, err)
-	result := s.runHumanMutation(t, s.ops["createToken"], s.token, []string{
-		"--org-id", s.orgID().String(), "--kind", "pat", "--credential-ref", "fixture-token",
-	}, `{"kind":"pat","scopes":["organizations:read"]}`, s.prove(t, intent), "ok")
+	const body = `{"kind":"pat","scopes":["organizations:read"]}`
+	result := s.runPublicMFAMutation(t, "createToken", body, "--org-id", s.orgID().String(), "--kind", "pat",
+		"--credential-file", filepath.Join(t.TempDir(), "credential"))
 	uid := result.Body.(map[string]any)["metadata"].(map[string]any)["uid"].(string)
-	tokenID, err := work.ParseID(uid)
-	require(t, err)
-	intent, err = identity.RevokeTokenIntent(ref, tokenID)
-	require(t, err)
-	result = s.runHumanMutation(t, s.ops["revokeToken"], s.token, []string{"--org-id", s.orgID().String(), uid}, "{}", s.prove(t, intent), "ok")
+	result = s.runPublicMFAMutation(t, "revokeToken", "{}", "--org-id", s.orgID().String(), uid)
 	if result.Body.(map[string]any)["revokedAt"] == nil {
 		t.Fatal("회수 시각이 없음")
 	}
+}
+
+func (s *surfaces) runPublicMFAMutation(t *testing.T, operation, body string, extra ...string) outcome {
+	t.Helper()
+	_, err := s.admin.Exec(s.ctx, "UPDATE codename.users SET last_totp_step=NULL WHERE id=$1", s.subject)
+	require(t, err)
+	totp := s.code(time.Now().Unix() / 30)
+	path := filepath.Join(t.TempDir(), "request.json")
+	require(t, os.WriteFile(path, []byte(body), 0o600))
+	var stdout, stderr bytes.Buffer
+	options := s.cliOptions(s.token, strings.NewReader(totp+"\n"), &stdout, &stderr)
+	args := slices.Concat(strings.Fields(s.ops[operation].Command), []string{"-o", "json", "--request-file", path, "--totp-stdin"}, extra)
+	exit := cli.Run(s.ctx, args, options)
+	result := decodeOutcome(t, exit == 0, stdout.Bytes())
+	if !result.OK || strings.Contains(stdout.String()+stderr.String(), totp) {
+		t.Fatalf("%s 공개 MFA 결과 %s (종료 %d)", operation, result, exit)
+	}
+	return result
 }
 
 func (s *surfaces) humanProofParity(t *testing.T) {
@@ -213,16 +241,12 @@ func (s *surfaces) humanDecisions(t *testing.T) {
 		return plans.ApprovalItem{ID: id, PlanID: model.PlanID(plan.Metadata.Uid), Digest: digest}
 	}
 	denied := item("cli-deny")
-	intent, err := plans.ApprovalIntent(s.refAtOrg(), []plans.ApprovalItem{denied}, true)
-	require(t, err)
-	s.runHumanMutation(t, s.ops["denyApproval"], s.token,
-		[]string{"--org-id", s.orgID().String(), denied.ID.String(), "--if-match", plans.ETag(denied.Digest)},
-		"{}", s.prove(t, intent), "ok")
+	s.runPublicMFAMutation(t, "denyApproval", "{}", "--org-id", s.orgID().String(), denied.ID.String(), "--if-match", plans.ETag(denied.Digest))
 	if s.approvalPhase(t, work.ID(denied.PlanID).String()) != "Denied" {
 		t.Fatal("CLI 거절이 저장되지 않음")
 	}
 	batched := item("cli-batch")
-	intent, err = plans.ApprovalBatchIntent(s.refAtOrg(), []plans.ApprovalItem{batched})
+	intent, err := plans.ApprovalBatchIntent(s.refAtOrg(), []plans.ApprovalItem{batched})
 	require(t, err)
 	body, err := json.Marshal(server.ApproveApprovalBatchInput{Items: []server.ApprovalBatchItem{{
 		ApprovalId: server.UID(batched.ID), PlanDigest: "sha256:" + batched.Digest.String(),

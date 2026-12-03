@@ -25,6 +25,7 @@ var messages = map[string]translation{
 	"join.totp-file":  {"Read a fresh TOTP from a private file after registration succeeds", "등록 완료 후 보호 파일에서 새 TOTP 읽기"},
 	"join.operation":  {"Resume Tailnet key delivery for a completed registration operation", "완료된 등록 작업의 Tailnet 가입 키 수령 재개"},
 	"join.mfa-prompt": {"Enter a fresh TOTP for Tailnet key delivery", "Tailnet 가입 키 수령에 사용할 새 TOTP를 입력하세요"},
+	"auth.mfa-prompt": {"Enter the TOTP code for this action.", "이 동작의 TOTP 코드를 입력하세요."},
 	"join.server":     {"Server ID of the completed registration", "등록을 완료한 서버 ID"},
 	"join.pending":    {"Server registration has not finished", "서버 등록이 아직 완료되지 않았습니다"},
 
@@ -109,6 +110,8 @@ var messages = map[string]translation{
 	"ui.project-id":                                          {"Project ID", "프로젝트 ID"},
 	"ui.read-a-one-time-step-up-proof-from-stdin":            {"Read a one-time step-up proof from stdin", "표준 입력에서 일회 MFA 증거 읽기"},
 	"ui.read-request-input-from-stdin":                       {"Read request input from stdin", "표준 입력에서 요청 읽기"},
+	"ui.read-request-input-from-file":                        {"Read JSON request from a file", "JSON 요청을 파일에서 읽기"},
+	"ui.read-totp-code-from-stdin":                           {"Read TOTP code from stdin", "TOTP 코드를 표준 입력에서 읽기"},
 	"ui.registered-secret-purpose":                           {"Registered secret purpose", "등록된 시크릿 용도"},
 	"ui.request":                                             {"Request", "요청"},
 	"ui.required-plan-id":                                    {"Required plan ID", "필수 계획 ID"},

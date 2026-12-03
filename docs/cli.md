@@ -89,7 +89,13 @@ kind        ChangePlan
 metadata    {"createdAt":"2026-12-03T00:00:00Z","environment":"00000000-0000-4000-8000-000000000003","generation":1,"name":"deploy-web","org":"00000000-0000-4000-8000-000000000001","project":"00000000-0000-4000-8000-000000000002","resourceVersion":"rv-1","uid":"00000000-0000-4000-8000-000000000041","updatedAt":"2026-12-03T00:00:00Z"}
 spec        {"subjectRef":{"kind":"Application","uid":"00000000-0000-4000-8000-000000000042"}}
 status      {"baseGeneration":7,"conditions":[],"diff":[],"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expiresAt":"2026-12-03T00:15:00Z","impact":"rolling","irreversible":false,"observedGeneration":1,"phase":"Ready","requiredApprovals":[],"risk":"change"}
-$ codename plan apply 00000000-0000-4000-8000-000000000041 --if-match '"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' --yes --no-wait
+$ codename plan apply 00000000-0000-4000-8000-000000000041 --if-match '"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' --yes --no-wait 2>&1
+변경 계획 검토 00000000-0000-4000-8000-000000000041 sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+관리 출처 https://manage.codename.example
+조직 00000000-0000-4000-8000-000000000001
+프로젝트 00000000-0000-4000-8000-000000000002
+환경 00000000-0000-4000-8000-000000000003
+대상 Application 00000000-0000-4000-8000-000000000042
 필드          값
 apiVersion  codename.example/v1alpha1
 kind        Operation
@@ -104,8 +110,8 @@ status      {"conditions":[],"observedGeneration":0,"phase":"Queued"}
 
 ## 비대화식 사용
 
-- CLI는 `--from-stdin`이나 `--step-up-stdin`이 없으면 stdin을 읽지 않는다. 필수 입력이 빠지면 네트워크 호출 전에 `E-CLI-001`(종료 2)로 끝난다.
-- 현재 빌드에는 확인 프롬프트가 없으므로 `plan apply`는 TTY에서도 `--yes`가 필요하다. `destructive`이거나 되돌릴 수 없는 계획은 `--confirm <대상 이름>`이 필요하며, 지금은 대상이 `Operation`인 계획만 이름을 확인할 수 있다.
+- 비대화식 CLI는 `--from-stdin`, `--step-up-stdin`, `--totp-stdin` 또는 명령의 별도 입력 플래그로 지정한 경우에만 stdin을 읽는다.
+- 일반 계획은 TTY에서 확인하거나 `--yes`를 사용한다. 파괴적 계획은 서버가 계획에 결속한 대상 이름과 정확히 일치해야 한다. 비대화식에서는 `--confirm <대상 이름>`을 사용한다.
 - 동작별 MFA가 필요한 적용은 `E-AUTH-003`(종료 3)으로 끝난다. 일회 MFA 증거(43자)가 있으면 `--step-up-stdin`으로 stdin에서 넘긴다.
 - 스크립트에는 `--non-interactive` 또는 `CODENAME_NONINTERACTIVE=1`을 붙이고 `-o json`으로 결과를 읽는다.
 
@@ -154,7 +160,20 @@ MCP 도구의 같은 오류는 [MCP 오류 대응](mcp.md#오류-대응)을 본�
 
 ```console
 $ codename plan show 00000000-0000-4000-8000-000000000049 2>&1; echo $?
-E-RES-001  존재하지 않거나 숨겨진 자원  https://docs.codename.example/problems/E-RES-001
+E-RES-001 존재하지 않거나 숨겨진 자원
+원인 존재하지 않거나 숨겨진 자원
+영향 명령이 완료되지 않았습니다
+해결 다시 시도하기 전에 이 코드의 복구 절차를 확인하세요
+자세히 https://docs.codename.example/problems/E-RES-001
 요청 00000000-0000-4000-8000-000000000005
 4
 ```
+
+
+## 사람 세션과 동작별 MFA
+
+- `auth login --from-stdin`은 `account`, `password`, `totp`를 담은 JSON을 읽는다. 로그인 세션은 선택한 컨텍스트의 키링에 보관한다.
+- `approval approve`와 `approval deny`에는 검토한 `--if-match`를 넘긴다. CLI는 승인 ID와 계획 digest에 결속한 MFA를 요청한다.
+- `token create`와 `token revoke`는 보낼 JSON 본문의 digest에 MFA를 결속한다. 발급한 토큰은 `--credential-file`로 새 비공개 파일에 저장한다. 등록 토큰 발급은 서버 발급 경로가 필요하다.
+- 비대화식 MFA는 JSON 본문을 `--request-file`로 지정하고 `--totp-stdin`으로 코드 한 줄을 넘긴다. 대화식에서는 CLI가 TTY로 코드를 묻는다.
+- 별도 동작 증명은 `auth reauth --proof-file <경로> --from-stdin`에 `intent`와 `totp`를 담은 JSON을 넘긴다. `--step-up-file`로 읽은 증명 파일은 삭제한다.

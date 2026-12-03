@@ -222,7 +222,7 @@ func (s *Service) prepare(boundary Boundary, principal ports.Principal, action m
 		Risk: boundary.Policy.Risk, Irreversible: boundary.Irreversible, ExpiresAt: now.Add(planTTL).UTC().Truncate(time.Microsecond),
 	}
 	metadata := Metadata{
-		SubjectName: boundary.SubjectName, SubjectKind: principal.Kind(), Credential: boundary.Access.Credential, Resource: boundary.Resource,
+		SubjectKind: principal.Kind(), Credential: boundary.Access.Credential, Resource: boundary.Resource,
 		PolicyGeneration: boundary.Policy.Generation, TrustGeneration: boundary.TrustGeneration,
 		ChangeCount: count, Input: input, DiffDigest: boundary.DiffDigest,
 	}

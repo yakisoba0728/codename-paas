@@ -15,7 +15,6 @@ import (
 	"github.com/codename-dev/codename/internal/client/cli"
 	"github.com/codename-dev/codename/internal/client/rest"
 	"github.com/codename-dev/codename/internal/platform/id"
-	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/validate"
 )
 
@@ -292,41 +291,4 @@ func (store *contextStore) ca(server string, getenv func(string) string) ([]byte
 	}
 	defer func() { _ = root.Close() }()
 	return readFile(root, filepath.Base(path), maxCABytes, 0)
-}
-
-func (store *contextStore) saveSession(ctx context.Context, saved cli.SavedContext, link cli.Connection, credentials credentialStore, value secretvalue.Value) error {
-	name := saved.Name
-	if name == "" {
-		name = "default"
-	}
-	if err := os.MkdirAll(store.dir, 0o700); err != nil {
-		return err
-	}
-	root, err := store.open()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	file, err := readContexts(ctx, root)
-	if err != nil {
-		return err
-	}
-	if file.Contexts == nil {
-		file.Contexts = make(map[string]contextEntry)
-	}
-	entry := file.Contexts[name]
-	if entry.Server != "" && (entry.Server != link.Origin || entry.Organization != "" && !strings.EqualFold(entry.Organization, link.Organization)) {
-		return errContext
-	}
-	entry.Server, entry.Organization = link.Origin, link.Organization
-	entry.CredentialRef = "session"
-	file.Contexts[name], file.Active = entry, name
-	data, err := json.Marshal(file)
-	if err != nil || len(data)+1 > maxContextBytes {
-		return errContext
-	}
-	if err := credentials.put(entry, value); err != nil {
-		return err
-	}
-	return writeContexts(ctx, root, append(data, '\n'))
 }

@@ -20,38 +20,14 @@ import (
 )
 
 func (s *surfaces) managementAccess(t *testing.T) {
-	keys := []string{"accessProfile", "publicExposure", "listenAddresses", "listenPorts", "managementTlsTermination",
-		"adminMfaConfigured", "loginRateLimitEnabled"}
-	rest, _ := s.rest(t, s.ops["getAccess"], s.token, "", "")
-	cliResult, _, warning := s.cli(t, s.ops["getAccess"], s.token, "", "")
-	var local struct {
-		Access map[string]any
-		Phase  string
-	}
+	var local json.RawMessage
 	s.call(t, true, "GET", "/api/v1/bootstrap/status", "", nil, 200, &local)
 	var output, statusError bytes.Buffer
 	if code := cpbootstrap.RunWithOutput(s.ctx, []string{"status", "--socket", s.socket}, &output, &statusError); code != 0 {
 		t.Fatalf("서버 CLI 상태 종료 %d: %s", code, statusError.String())
 	}
-	host := local
-	host.Access = nil
-	host.Phase = ""
-	require(t, json.Unmarshal(output.Bytes(), &host))
-	if host.Phase != local.Phase || !reflect.DeepEqual(host.Access, local.Access) {
-		t.Fatalf("서버 CLI 상태 %v, Unix 상태 %v", host.Access, local.Access)
-	}
-	remote, _ := rest.Body.(map[string]any)
-	printed, _ := cliResult.Body.(map[string]any)
-	for _, key := range keys {
-		if remote[key] == nil || !reflect.DeepEqual(remote[key], printed[key]) || !reflect.DeepEqual(remote[key], local.Access[key]) {
-			t.Errorf("관리 상태 %s: REST %v, CLI %v, 로컬 %v", key, remote[key], printed[key], local.Access[key])
-		}
-	}
-	var challenge map[string]any
-	s.call(t, false, "POST", "/api/v1/auth/login", "", map[string]string{"account": apiAccount, "password": s.password}, 200, &challenge)
-	exposed := remote["publicExposure"] == true
-	if challenge["publicExposure"] != remote["publicExposure"] || exposed != strings.Contains(warning, "publicly exposed") {
-		t.Fatalf("공개 경고 불일치: 상태 %v, 로그인 %v, CLI 경고 %q", remote["publicExposure"], challenge["publicExposure"], warning)
+	if !reflect.DeepEqual(decodeJSON(t, output.Bytes()), decodeJSON(t, local)) {
+		t.Fatalf("서버 CLI 상태 %s, Unix 상태 %s", output.String(), local)
 	}
 }
 

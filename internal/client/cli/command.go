@@ -48,10 +48,13 @@ type Options struct {
 	Contexts       ContextStore
 	LoadCredential func(context.Context, string) (secretvalue.Value, error)
 	SaveSession    func(context.Context, SavedContext, secretvalue.Value) error
+	ClearSession   func(context.Context)
 	NewClient      func(context.Context, Connection) (client.ClientInterface, error)
 	CanPrompt      bool
 	ConfirmChange  func(context.Context) (bool, error)
+	ConfirmName    func(context.Context, string) (bool, error)
 	ReadJoinTOTP   func(context.Context) (string, error)
+	ReadTOTP       func(context.Context) (string, error)
 }
 
 type Connection struct {

@@ -32,6 +32,7 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/id"
+	"github.com/codename-dev/codename/internal/platform/requestproof"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -587,8 +588,11 @@ func (f *supplyFixture) checkAISecret(t *testing.T) {
 
 func (f *supplyFixture) issueSupplyCredential(t *testing.T, spec identity.TokenSpec, body map[string]any) string {
 	t.Helper()
-	intent, err := identity.TokenIntent(spec)
+	data, err := json.Marshal(body)
 	require(t, err)
+	digest, err := requestproof.Digest(data)
+	require(t, err)
+	intent := ports.ActionIntent{Action: "createToken", Resource: ports.ScopedResource{Scope: spec.Scope}, Digest: digest}
 	proof := f.supplyStepUp(t, intent)
 	var issued server.TokenIssued
 	f.callHeaders(t, false, "POST", f.orgPath+"/tokens", f.bearer, body,

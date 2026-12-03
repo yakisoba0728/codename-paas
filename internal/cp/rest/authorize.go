@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -67,6 +68,11 @@ func (s *strictServer) authorize(listener surface) server.StrictMiddlewareFunc {
 				return nil, err
 			}
 			defer token.Destroy()
+			if op.id == "disableAI" {
+				stop, cancel := context.WithTimeout(ports.WithAIStopRequest(ctx), 8*time.Second)
+				defer cancel()
+				return s.authorizeBearer(stop, op, token, next, w, r, request)
+			}
 			return s.authorizeBearer(ctx, op, token, next, w, r, request)
 		}
 	}

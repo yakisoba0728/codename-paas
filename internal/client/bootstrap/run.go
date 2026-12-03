@@ -107,7 +107,14 @@ func (options Options) cli(ctx context.Context, args []string, store *contextSto
 		Getenv: options.Getenv, Contexts: store,
 		CanPrompt:     terminal(options.Stdin) && terminal(options.Stdout),
 		ConfirmChange: options.confirmChange,
+		ConfirmName:   options.confirmName,
 		ReadJoinTOTP:  options.joinTOTPPrompt(),
+		ReadTOTP:      func(ctx context.Context) (string, error) { return options.actionTOTPPrompt(ctx) },
+		ClearSession: func(context.Context) {
+			if credentials.delete != nil && store.selected.CredentialRef != "" {
+				_ = credentials.delete(credentialService, store.selected.account())
+			}
+		},
 		LoadCredential: func(ctx context.Context, ref string) (secretvalue.Value, error) {
 			if ref != store.selected.CredentialRef {
 				return secretvalue.Value{}, errCredential
@@ -175,6 +182,15 @@ func (options Options) confirmChange(ctx context.Context) (bool, error) {
 	answer, err := bufio.NewReader(options.Stdin).ReadString('\n')
 	answer = strings.TrimSpace(answer)
 	return strings.EqualFold(answer, "y") || answer == "예", err
+}
+
+func (options Options) confirmName(ctx context.Context, name string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	_, _ = fmt.Fprintln(options.Stderr, options.text("review.name"), name)
+	answer, err := bufio.NewReader(options.Stdin).ReadString('\n')
+	return strings.TrimSuffix(strings.TrimSuffix(answer, "\n"), "\r") == name, err
 }
 
 func selectContext(ctx context.Context, store *contextStore, getenv func(string) string) (cli.SavedContext, error) {
@@ -261,14 +277,14 @@ func (options Options) mcp(ctx context.Context, args []string, store *contextSto
 		_, _ = fmt.Fprintln(options.Stdout, "usage: codename mcp serve [--toolsets read,deploy] [--response-budget 16384]")
 		return 0
 	case args[0] != "serve":
-		return options.fail(2, "mcp 인수가 올바르지 않습니다")
+		return options.fail(2, "bootstrap.mcp-args")
 	}
 	flags := flag.NewFlagSet("mcp serve", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	sets := flags.String("toolsets", strings.Join(options.MCPToolsets, ","), "MCP 도구 묶음")
 	budget := flags.Int("response-budget", 16<<10, "비신뢰 텍스트 응답 예산(바이트)")
 	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || *budget < 1 || *budget > mcp.MaxTextBudget {
-		return options.fail(2, "MCP 인수가 올바르지 않습니다")
+		return options.fail(2, "bootstrap.mcp-args")
 	}
 	var toolsets []string
 	if *sets != "" {
@@ -276,19 +292,19 @@ func (options Options) mcp(ctx context.Context, args []string, store *contextSto
 	}
 	saved, err := selectContext(ctx, store, options.Getenv)
 	if err != nil {
-		return options.fail(2, "저장 컨텍스트를 선택할 수 없습니다")
+		return options.fail(2, "bootstrap.context")
 	}
 	server, err := options.mcpOrigin(saved.Server)
 	if err != nil {
-		return options.fail(2, "MCP 관리 HTTPS 출처가 올바르지 않습니다")
+		return options.fail(2, "bootstrap.mcp-origin")
 	}
 	ca, err := store.ca(server, options.Getenv)
 	if err != nil {
-		return options.fail(9, "관리 서버 CA를 사용할 수 없습니다")
+		return options.fail(9, "bootstrap.ca")
 	}
 	credential, err := options.mcpCredential(ctx, store.selected, credentials)
 	if err != nil {
-		return options.fail(3, "MCP 자격을 사용할 수 없습니다")
+		return options.fail(3, "bootstrap.mcp-credential")
 	}
 	defer credential.Destroy()
 	serve, spec := options.MCP, options.MCPSpec
@@ -300,17 +316,17 @@ func (options Options) mcp(ctx context.Context, args []string, store *contextSto
 	if spec == nil {
 		spec, err = openapi.JSON()
 		if err != nil {
-			return options.fail(9, "임베드된 OpenAPI 명세를 읽을 수 없습니다")
+			return options.fail(9, "bootstrap.mcp-spec")
 		}
 	}
 	err = AssembleMCP(ctx, serve, spec, rest.Options{
 		Server: server, CAPEM: ca, Credential: credential,
 	}, toolsets)
 	if errors.Is(err, errCredential) || errors.Is(err, rest.ErrCredential) {
-		return options.fail(3, "MCP 자격을 사용할 수 없습니다")
+		return options.fail(3, "bootstrap.mcp-credential")
 	}
 	if err != nil {
-		return options.fail(9, "MCP를 시작할 수 없습니다")
+		return options.fail(9, "bootstrap.mcp-start")
 	}
 	return 0
 }
@@ -339,4 +355,9 @@ func (options Options) mcpCredential(ctx context.Context, selected contextEntry,
 	data := []byte(token)
 	defer clear(data)
 	return secretvalue.New(data), nil
+}
+
+func (options Options) actionTOTPPrompt(ctx context.Context) (string, error) {
+	// This fixed message is shared by all management step-up actions.
+	return options.readTOTP(ctx, "auth.mfa-prompt")
 }

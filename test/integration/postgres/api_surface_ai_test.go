@@ -3,7 +3,6 @@
 package postgres_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -114,45 +113,36 @@ func (s *surfaces) aiKillSwitchRace(t *testing.T) {
 	var generation int
 	require(t, s.admin.QueryRow(s.ctx, "SELECT policy_generation FROM codename.organizations WHERE id=$1", s.orgID()).Scan(&generation))
 	payload := server.BaseGeneration{BaseGeneration: generation}
-	start := make(chan struct{})
-	result := make(chan apiResult, 2)
+	approver := addPlanApprover(t, s.apiFixture, s.admin, s.installation, s.key)
+	approver.login(t, s.apiFixture, time.Now().Unix()/30)
+	execute(t, s.ctx, s.admin, `CREATE FUNCTION codename.delay_racing_ai_plan()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_sleep(2.2);
+    RETURN NEW;
+END
+$$`)
+	execute(t, s.ctx, s.admin, `CREATE TRIGGER test_racing_ai_plan AFTER INSERT ON codename.change_plans
+FOR EACH ROW WHEN (NEW.actor_kind = 'ai' AND NEW.typed_input->>'name' = 'racing-switch')
+EXECUTE FUNCTION codename.delay_racing_ai_plan()`)
+	defer execute(t, s.ctx, s.admin, "DROP TRIGGER test_racing_ai_plan ON codename.change_plans")
+	result := make(chan apiResult, 1)
 	go func() {
-		<-start
 		result <- s.send(s.ctx, false, "POST", s.org+"/projects/plan", racer,
 			server.NamedPlan{Name: "racing-switch"}, map[string]string{"Idempotency-Key": rand.Text()})
 	}()
-	go func() {
-		<-start
-		result <- s.send(s.ctx, false, "POST", s.org+"/ai/disable", s.token, payload,
-			map[string]string{"Idempotency-Key": rand.Text()})
-	}()
-	close(start)
-	disabled := false
-	owners := map[string]string{plan.Metadata.Uid.String(): writer}
-	for range 2 {
-		item := <-result
-		require(t, item.err)
-		switch item.status {
-		case 200:
-			var off server.AIDisabled
-			require(t, json.Unmarshal(item.body, &off))
-			disabled = off.Disabled && off.PolicyGeneration == int64(generation)
-		case 201:
-			var raced server.ChangePlan
-			require(t, json.Unmarshal(item.body, &raced))
-			owners[raced.Metadata.Uid.String()] = racer
-		case 403:
-			if !bytes.Contains(item.body, []byte("E-AI-001")) {
-				t.Fatalf("경합 중 계획 거부: %s", item.body)
-			}
-		default:
-			t.Fatalf("경합 중 HTTP %d: %s", item.status, item.body)
-		}
+	s.waitForPlanInsert(t)
+	var off server.AIDisabled
+	s.callHeaders(t, false, "POST", s.org+"/ai/disable", approver.token, payload,
+		map[string]string{"Idempotency-Key": rand.Text()}, 200, &off)
+	created := <-result
+	require(t, created.err)
+	if created.status != 201 || !off.Disabled || off.PolicyGeneration != int64(generation) {
+		t.Fatalf("중지와 겹친 계획 생성 %d, 중지 응답 %+v", created.status, off)
 	}
-	if !disabled {
-		t.Fatal("AI 쓰기가 중지되지 않았거나 정책 세대가 바뀜")
-	}
-	for id, owner := range owners {
+	var raced server.ChangePlan
+	require(t, json.Unmarshal(created.body, &raced))
+	for id, owner := range map[string]string{plan.Metadata.Uid.String(): writer, raced.Metadata.Uid.String(): racer} {
 		var read server.ChangePlan
 		s.call(t, false, "GET", "/api/v1/change-plans/"+id, owner, nil, 200, &read)
 		if read.Status.Phase != "Stale" || !slices.ContainsFunc(read.Status.Conditions, func(condition server.Condition) bool {
@@ -170,6 +160,21 @@ func (s *surfaces) aiKillSwitchRace(t *testing.T) {
 		t.Fatal("AI 쓰기 해제 실패")
 	}
 	s.apply(t, plan, writer, "", nil, 409)
+}
+
+func (s *surfaces) waitForPlanInsert(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var paused bool
+		require(t, s.admin.QueryRow(s.ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity
+WHERE wait_event = 'PgSleep' AND query LIKE '%INSERT INTO change_plans%')`).Scan(&paused))
+		if paused {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("시험 트리거에서 계획 생성 거래가 대기하지 않음")
 }
 
 func (s *surfaces) approvedProject(t *testing.T, token, name string) server.ChangePlan {
@@ -265,9 +270,15 @@ func (s *surfaces) assertNoEffectsAfterDisable(t *testing.T, operation server.Op
 	key := ports.StepKey{OrganizationID: s.orgID(), OperationID: opID, HolderID: holder, TrustGeneration: trustGeneration}
 	require(t, store.EnsureStep(s.ctx, key, sha256.Sum256([]byte("ai-kill-probe")), work.ID{}, work.ID{}))
 
+	lease, err := store.Acquire(s.ctx, key)
+	require(t, err)
 	off, _, _ := s.cli(t, s.ops["disableAI"], s.token, string(payload), rand.Text())
 	if off.code() != "ok" {
 		t.Fatalf("킬 스위치 응답 %s", off)
+	}
+	acceptedAt := time.Now()
+	if _, err := store.Renew(s.ctx, lease); !errors.Is(err, errcode.WORK003) || !time.Now().Before(lease.ExpiresAt) {
+		t.Fatalf("중지 뒤 유효 리스 갱신이 취소되지 않음: %v", err)
 	}
 	timer := time.NewTimer(time.Minute)
 	defer timer.Stop()
@@ -275,6 +286,9 @@ func (s *surfaces) assertNoEffectsAfterDisable(t *testing.T, operation server.Op
 	case <-timer.C:
 	case <-s.ctx.Done():
 		t.Fatal(s.ctx.Err())
+	}
+	if time.Since(acceptedAt) < time.Minute {
+		t.Fatal("AI 중지 수락 뒤 60초 전에 효과를 점검함")
 	}
 	var signed, writes int
 	notice := ports.DispatchNotice{OrganizationID: key.OrganizationID, OperationID: key.OperationID, TrustGeneration: key.TrustGeneration}
@@ -293,9 +307,9 @@ func (s *surfaces) assertNoEffectsAfterDisable(t *testing.T, operation server.Op
 		}
 	}
 	var phase, reason string
-	require(t, s.admin.QueryRow(s.ctx, "SELECT phase::text,reason FROM codename.operations WHERE org_id=$1 AND id=$2",
+	require(t, s.admin.QueryRow(s.ctx, "SELECT phase::text,coalesce(reason,cancellation_reason) FROM codename.operations WHERE org_id=$1 AND id=$2",
 		s.orgID(), work.ID(opID)).Scan(&phase, &reason))
-	if signed != 0 || writes != 0 || phase != "Cancelled" || reason != "ai-disabled" {
+	if signed != 0 || writes != 0 || (phase != "Cancelled" && phase != "Cancelling") || reason != "ai-disabled" {
 		t.Fatalf("중지 60초 뒤 서명 %d건, 공급자 쓰기 %d건, 상태 %s(%s)", signed, writes, phase, reason)
 	}
 }

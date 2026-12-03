@@ -51,11 +51,12 @@ func approvalIntent(scope model.ScopeRef, items []ApprovalItem, deny, batch bool
 		}
 	}
 	action := approvalAction(batch, deny)
-	digest, err := jsonDigest("approval-intent", ordered)
 	resource := ports.ScopedResource{Scope: scope}
 	if !batch {
 		resource.Resource.ID = items[0].ID
+		return ports.ActionIntent{Action: action, Resource: resource, Digest: items[0].Digest}, nil
 	}
+	digest, err := jsonDigest("approval-intent", ordered)
 	return ports.ActionIntent{Action: action, Resource: resource, Digest: digest}, err
 }
 

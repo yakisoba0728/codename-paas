@@ -72,12 +72,3 @@ func credentialBound(entry contextEntry, getenv func(string) string) bool {
 	server, err := rest.Origin(getenv("CODENAME_SERVER"))
 	return err == nil && server == entry.Server && strings.EqualFold(getenv("CODENAME_ORG"), entry.Organization)
 }
-
-func (credentials credentialStore) put(entry contextEntry, value secretvalue.Value) error {
-	if credentials.set == nil {
-		return errCredential
-	}
-	return value.Reveal(func(raw []byte) error {
-		return credentials.set(credentialService, entry.account(), string(raw))
-	})
-}

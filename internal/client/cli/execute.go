@@ -51,6 +51,12 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 	if slices.Contains(op.headers, "If-Match") {
 		flags.String("if-match", "", s.t("ui.strong-digest-of-the-reviewed-plan"))
 	}
+	if automaticMFA(op.ID) || op.Flow == "plan-apply" && op.body {
+		flags.String("request-file", "", s.t("ui.read-request-input-from-file"))
+	}
+	if automaticMFA(op.ID) {
+		flags.Bool("totp-stdin", false, s.t("ui.read-totp-code-from-stdin"))
+	}
 	if slices.Contains(op.headers, "Codename-Step-Up") {
 		flags.String("step-up-file", "", s.t("ui.read-a-one-time-step-up-proof-from-a-private-file"))
 	}
@@ -96,6 +102,9 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 	if err != nil {
 		return err
 	}
+	if op.ID == "logout" && s.ClearSession != nil {
+		defer s.ClearSession(ctx)
+	}
 	if err := s.setOutput(saved.Output); err != nil {
 		return err
 	}
@@ -136,7 +145,7 @@ func (s *session) execute(ctx context.Context, cmd *cobra.Command, args []string
 	if err := s.preflightTailnet(ctx, cmd, api, input, guard); err != nil {
 		return err
 	}
-	return s.invoke(ctx, cmd, op, api, link, input, guard)
+	return s.invokeWithProof(ctx, cmd, op, api, link, input, guard)
 }
 
 func (s *session) operationConnection(ctx context.Context, cmd *cobra.Command, op operation, saved SavedContext, scopes map[string]string, accept string) (Connection, error) {
@@ -261,7 +270,10 @@ func setRequestHeaders(cmd *cobra.Command, op operation, input *request, params 
 		}
 		params["If-Match"] = match
 	}
-	if slices.Contains(op.headers, "Codename-Step-Up") {
+	if slices.Contains(op.headers, "Codename-Step-Up") && (!automaticMFA(op.ID) || cmd.Flags().Changed("step-up-file")) {
+		if cmd.Flags().Changed("totp-stdin") {
+			return issue(errcode.CLI001, "arguments", "")
+		}
 		proof, err := stepUpFromFile(cmd)
 		if err != nil {
 			return err
@@ -273,7 +285,11 @@ func setRequestHeaders(cmd *cobra.Command, op operation, input *request, params 
 }
 
 func readOperationBody(cmd *cobra.Command, op operation, input *request) error {
-	body, err := readStdin(cmd, 1<<20)
+	if emptyHumanBody(op.ID) && !cmd.Flags().Changed("request-file") && !cmd.Flags().Changed("from-stdin") {
+		input.body = []byte("{}")
+		return nil
+	}
+	body, err := mutationBody(cmd)
 	if err != nil {
 		return err
 	}

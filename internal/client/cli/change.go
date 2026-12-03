@@ -53,6 +53,7 @@ func (s *session) addConfirmationFlags(cmd *cobra.Command) {
 	flags.Bool("no-wait", false, s.t("ui.return-after-acceptance"))
 	flags.Bool("step-up-stdin", false, s.t("ui.read-a-one-time-step-up-proof-from-stdin"))
 	flags.String("step-up-file", "", s.t("ui.read-a-one-time-step-up-proof-from-a-private-file"))
+	flags.Bool("totp-stdin", false, s.t("ui.read-totp-code-from-stdin"))
 	flags.Duration("timeout", waitLimit, s.t("ui.maximum-wait-duration"))
 }
 
@@ -132,7 +133,7 @@ func (s *session) apply(ctx context.Context, cmd *cobra.Command, api client.Clie
 	if err := s.confirmPlan(ctx, cmd, plan); err != nil {
 		return err
 	}
-	return s.submitApply(ctx, cmd, api, link, id, match, key, body, guard, nil)
+	return s.submitApply(ctx, cmd, api, link, plan, key, body, guard, nil)
 }
 
 func aiCredential(guard protector) bool {
@@ -170,7 +171,7 @@ func (s *session) completePlan(ctx context.Context, cmd *cobra.Command, api clie
 			return s.claimTailnet(ctx, cmd, api, claim, data, guard)
 		}
 	}
-	return s.submitApply(ctx, cmd, api, link, plan.Metadata.Uid, planMatch(plan), hex.EncodeToString(key[:]), body, guard, follow)
+	return s.submitApply(ctx, cmd, api, link, plan, hex.EncodeToString(key[:]), body, guard, follow)
 }
 
 func (s *session) printReview(plan client.ChangePlan, link Connection) {
@@ -206,9 +207,9 @@ func waitsForApply(cmd *cobra.Command) bool {
 	return wait && !noWait
 }
 
-func (s *session) submitApply(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, link Connection, id client.UID, match, key string, body client.ApplyInput, guard protector, follow operationFollowUp) error {
-	params := &client.ApplyChangePlanParams{IfMatch: match, IdempotencyKey: key, AcceptLanguage: &s.language}
-	proof, err := applyProof(cmd)
+func (s *session) submitApply(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, link Connection, plan client.ChangePlan, key string, body client.ApplyInput, guard protector, follow operationFollowUp) error {
+	params := &client.ApplyChangePlanParams{IfMatch: planMatch(plan), IdempotencyKey: key, AcceptLanguage: &s.language}
+	proof, err := s.applyActionProof(ctx, cmd, api, plan, body, guard)
 	if err != nil {
 		return err
 	}
@@ -216,7 +217,7 @@ func (s *session) submitApply(ctx context.Context, cmd *cobra.Command, api clien
 		params.CodenameStepUp = &proof
 		guard = append(guard, proof)
 	}
-	response, err := api.ApplyChangePlan(ctx, id, params, body)
+	response, err := api.ApplyChangePlan(ctx, plan.Metadata.Uid, params, body)
 	if err != nil {
 		return executionError(err)
 	}
@@ -281,10 +282,7 @@ var reviewedName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 func (s *session) confirmPlan(ctx context.Context, cmd *cobra.Command, plan client.ChangePlan) error {
 	confirm, _ := cmd.Flags().GetString("confirm")
 	if plan.Status.Irreversible || plan.Status.Risk == client.RiskDestructive || confirm != "" {
-		if !reviewedName.MatchString(confirm) || plan.Status.SubjectName == nil || *plan.Status.SubjectName != confirm {
-			return issue(errcode.CLI001, "confirmation", "--confirm")
-		}
-		return nil
+		return s.confirmTarget(ctx, cmd, plan.Status.SubjectName, confirm)
 	}
 	if yes, _ := cmd.Flags().GetBool("yes"); yes {
 		return nil
@@ -296,6 +294,23 @@ func (s *session) confirmPlan(ctx context.Context, cmd *cobra.Command, plan clie
 		}
 	}
 	return issue(errcode.CLI001, "required", "--yes")
+}
+
+func (s *session) confirmTarget(ctx context.Context, cmd *cobra.Command, name *string, answer string) error {
+	rejected := issue(errcode.CLI001, "confirmation", "--confirm")
+	if name == nil || !reviewedName.MatchString(*name) {
+		return rejected
+	}
+	if answer == "" && !cmd.Flags().Changed("confirm") && s.canConfirm() && s.ConfirmName != nil {
+		confirmed, err := s.ConfirmName(ctx, *name)
+		if err == nil && confirmed {
+			return nil
+		}
+	}
+	if answer != *name {
+		return rejected
+	}
+	return nil
 }
 
 func (s *session) addSecretFlags(cmd *cobra.Command) {

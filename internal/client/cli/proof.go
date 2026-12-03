@@ -53,6 +53,12 @@ func privateInput(cmd *cobra.Command, flag string, limit int64) (string, error) 
 	if err != nil || int64(len(data)) > limit {
 		return "", invalid
 	}
+	if flag == "step-up-file" && stepUpPattern.MatchString(value) {
+		current, statErr := root.Lstat(name)
+		if statErr != nil || !os.SameFile(opened, current) || root.Remove(name) != nil {
+			return "", invalid
+		}
+	}
 	return value, nil
 }
 

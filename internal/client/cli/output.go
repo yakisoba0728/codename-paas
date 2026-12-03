@@ -323,6 +323,7 @@ func (s *session) writeValue(value any, guard protector) error {
 		if err = yaml.Unmarshal(data, &document); err == nil {
 			blockYAML(&document)
 			encoder := yaml.NewEncoder(s.Stdout)
+			encoder.SetIndent(2)
 			err = errors.Join(encoder.Encode(&document), encoder.Close())
 		}
 	default:
@@ -335,7 +336,7 @@ func (s *session) writeValue(value any, guard protector) error {
 }
 
 func blockYAML(node *yaml.Node) {
-	node.Style &^= yaml.FlowStyle
+	node.Style &^= yaml.FlowStyle | yaml.DoubleQuotedStyle
 	for _, child := range node.Content {
 		blockYAML(child)
 	}

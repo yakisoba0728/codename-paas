@@ -4821,9 +4821,11 @@ type StepUpIntent struct {
 	Operation      StepUpIntentOperation `json:"operation"`
 	OrgRef         *UID                  `json:"orgRef,omitempty"`
 	ProjectRef     *UID                  `json:"projectRef,omitempty"`
-	RequestDigest  *Digest               `json:"requestDigest,omitempty"`
-	TargetRef      *UID                  `json:"targetRef,omitempty"`
-	union          json.RawMessage
+
+	// RequestDigest approveApproval과 denyApproval은 If-Match의 인용부호를 뺀 계획 digest를 사용한다. createToken과 revokeToken은 실제 요청 본문을 RFC 8785로 정규화한 뒤 SHA-256을 계산한다. createToken의 대상과 범위는 본문과 orgRef, projectRef, environmentRef에 결속한다. revokeToken의 targetRef는 토큰 ID다. applyChangePlan은 planDigest와 지정된 경우 approvalRef를 담은 JSON 객체를 같은 방식으로 정규화한다.
+	RequestDigest *Digest `json:"requestDigest,omitempty"`
+	TargetRef     *UID    `json:"targetRef,omitempty"`
+	union         json.RawMessage
 }
 
 // StepUpIntentOperation defines model for StepUpIntent.Operation.

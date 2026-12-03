@@ -100,11 +100,19 @@ func (s *session) createToken(ctx context.Context, cmd *cobra.Command, op operat
 
 func tokenInput(cmd *cobra.Command, data []byte) ([]byte, error) {
 	kind, _ := cmd.Flags().GetString("kind")
+	var body map[string]json.RawMessage
+	if json.Unmarshal(data, &body) != nil {
+		return nil, issue(errcode.CLI001, "body", "--from-stdin")
+	}
+	var suppliedKind string
+	_ = json.Unmarshal(body["kind"], &suppliedKind)
+	if suppliedKind == "enrollment" || kind == "enrollment" {
+		return nil, issue(errcode.CLI001, "unavailable", "--kind")
+	}
 	if kind == "" {
 		return data, nil
 	}
-	var body map[string]json.RawMessage
-	if json.Unmarshal(data, &body) != nil || !slices.Contains([]string{"pat", "ci", "ai", "confirmation", "enrollment"}, kind) {
+	if !slices.Contains([]string{"pat", "ci", "ai", "confirmation"}, kind) {
 		return nil, issue(errcode.CLI001, "invalid", "--kind")
 	}
 	encoded, _ := json.Marshal(kind)

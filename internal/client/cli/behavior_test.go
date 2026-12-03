@@ -65,3 +65,29 @@ func TestLogLimitRequiresTerminalRecord(t *testing.T) {
 		}
 	}
 }
+
+type unreadableInput struct{ t *testing.T }
+
+func (r unreadableInput) Read([]byte) (int, error) {
+	r.t.Fatal("stdin read without explicit opt-in")
+	return 0, io.EOF
+}
+
+func TestMFAInputRequiresExplicitStdinFlag(t *testing.T) {
+	options := Options{Stdin: unreadableInput{t: t}}
+	if exit := Run(t.Context(), []string{"auth", "login", "--server", "https://example.test"}, options); exit == 0 {
+		t.Fatal("login accepted missing MFA input")
+	}
+}
+
+func TestActionTOTPWithoutOptInDoesNotReadStdin(t *testing.T) {
+	root := New(t.Context(), Options{Stdin: unreadableInput{t: t}})
+	cmd, _, err := root.Find([]string{"approval", "approve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := session{}
+	if _, err := s.actionTOTP(t.Context(), cmd); !errors.Is(err, errcode.AUTH003) {
+		t.Fatalf("missing action TOTP returned %v", err)
+	}
+}

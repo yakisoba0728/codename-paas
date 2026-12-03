@@ -11,12 +11,14 @@ import (
 
 func (options Options) joinTOTPPrompt() func(context.Context) (string, error) {
 	if terminal(options.Stdout) {
-		return options.readJoinTOTP
+		return func(ctx context.Context) (string, error) {
+			return options.readTOTP(ctx, "join.mfa-prompt")
+		}
 	}
 	return nil
 }
 
-func (options Options) readJoinTOTP(ctx context.Context) (string, error) {
+func (options Options) readTOTP(ctx context.Context, prompt string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -25,7 +27,7 @@ func (options Options) readJoinTOTP(ctx context.Context) (string, error) {
 		return "", err
 	}
 	defer func() { _ = tty.Close() }()
-	if _, err := fmt.Fprintln(tty, options.text("join.mfa-prompt")); err != nil {
+	if _, err := fmt.Fprintln(tty, options.text(prompt)); err != nil {
 		return "", err
 	}
 	code, err := term.ReadPassword(int(tty.Fd()))
