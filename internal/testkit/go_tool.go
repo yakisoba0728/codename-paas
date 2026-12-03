@@ -4,6 +4,7 @@ package testkit
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,7 +47,7 @@ func RunGoTool(ctx context.Context, directory string, env []string, args ...stri
 }
 
 // StartCPRole starts a fixture binary using one fixed role invocation.
-func StartCPRole(ctx context.Context, binary, role string, env []string, trace *os.File) (
+func StartCPRole(ctx context.Context, binary, role string, env []string, trace io.Writer) (
 	*os.Process, func() (execargv.Result, error), error,
 ) {
 	args := []string{"--role", role}

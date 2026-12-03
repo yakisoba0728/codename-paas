@@ -21,7 +21,7 @@ VM 설치 드라이버는 격리 인프라 러너 관리자가 제공하는 실�
 |---|---|
 | `make test-perf-edge` | Traefik HTTPS에서 20 RPS·전환 10회·오류 0. 라우트 게시부터 이전 응답이 끝날 때까지와 드레인 종료 시각을 기록한다. 명시적 라우트 복귀 10회 p95 ≤ 60초, 실제 Traefik 백엔드 제외 ≤ 15초, 정상 응답 ≤ 30초 |
 | `make test-perf-dind` | 독립 DinD 두 노드에서 배치·전환·드레인 10회, 20 RPS 오류 0, 이전 정상 digest 복귀 ≤ 60초 |
-| `make test-perf-cp` | 비계측 바이너리의 관리 리스너·소켓과 DB 연결 준비를 확인한다. 냉기동 2초 유휴와 마지막 로그인 뒤 60·120·180·210초의 역할별 VmRSS·Pss 및 호스트 부하를 기록한다. 운영 역할 네 개가 모두 조립된 빌드에서만 RSS 합계 최고값 ≤ 200 MiB를 판정한다. 운영 경로 미조립 빌드는 API·worker 진단을 남긴다. 같은 절차의 부분 합이 200 MiB를 넘으면 하한 초과로 실패한다. GC는 로그인 완료의 트레이스 위치부터 확인한다. 냉기동과 로그인 후 RSS 최고값을 각각 보존하며 유휴 기준 확정은 IR-2 D에서 맡는다 |
+| `make test-perf-cp` | A는 역할 준비 뒤 2초, B·C는 초기 관리자 설정과 로그인 1회에 이은 `GET /api/v1/access`의 마지막 응답 뒤 10초·200초에 시작한다. 각 창에서 300ms 간격으로 5회 잰다. 창별 최고 CP VmRSS 합 ≤ 200 MiB, PostgreSQL VmRSS 합 ≤ 256 MiB, B−A API VmRSS 최고값 차이 ≤ 16 MiB를 확인한다. CP 일부 합만으로 한도를 넘겨도 하한 초과로 실패한다. Pss와 역할별 값, 마지막 응답부터 C 종료까지의 GC 횟수는 기록한다. 최종 운영 빌드 판정은 IR-2 D가 맡는다. |
 | `make test-perf-queue` | 디스패처 구성요소 적합성. QR-02의 접수 ID·실제 리소스 대조는 별도로 수행한다 |
 | `make test-perf-revocation` | 작업·스트림 폐기 회귀 및 열린 스트림 60초 이내 차단 (QR-14 일부) |
 | `make test-perf-k3s-gateway` / `make test-perf-k3s-ingress` | 기존 일회용 클러스터에 핀 이미지 적재. HTTPS 응답의 인스턴스를 Service 소유 EndpointSlice와 Deployment가 소유한 준비 Pod의 실제 digest로 검증 |

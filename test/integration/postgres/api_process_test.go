@@ -205,14 +205,15 @@ func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env
 	expectLifecycle := role != "worker" && !slices.ContainsFunc(env, func(variable string) bool {
 		return strings.HasPrefix(variable, "CODENAME_ROLE_CONFIG=")
 	})
-	var trace *os.File
+	var trace io.Writer
 	if traceDir := os.Getenv("CN_TEST_CP_TRACE_DIR"); traceDir != "" {
 		root, err := os.OpenRoot(traceDir)
 		require(t, err)
 		t.Cleanup(func() { require(t, root.Close()) })
-		trace, err = root.OpenFile(role+".log", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		file, err := root.OpenFile(role+".log", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		require(t, err)
-		t.Cleanup(func() { require(t, trace.Close()) })
+		t.Cleanup(func() { require(t, file.Close()) })
+		trace = &cpTraceWriter{file: file}
 	}
 	proc, wait, err := testkit.StartCPRole(ctx, binary, role, env, trace)
 	require(t, err)
@@ -386,12 +387,12 @@ func (f *apiFixture) code(step int64) string {
 	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[offset:])&0x7fffffff)%1000000)
 }
 
-func (f *apiFixture) call(t *testing.T, local bool, method, path, token string, body any, status int, out any) {
+func (f *apiFixture) call(t *testing.T, local bool, method, path, token string, body any, status int, out any) time.Time {
 	t.Helper()
-	f.callHeaders(t, local, method, path, token, body, nil, status, out)
+	return f.callHeaders(t, local, method, path, token, body, nil, status, out)
 }
 
-func (f *apiFixture) callHeaders(t *testing.T, local bool, method, path, token string, body any, headers map[string]string, status int, out any) {
+func (f *apiFixture) callHeaders(t *testing.T, local bool, method, path, token string, body any, headers map[string]string, status int, out any) time.Time {
 	t.Helper()
 	result := f.send(f.ctx, local, method, path, token, body, headers)
 	require(t, result.err)
@@ -405,13 +406,15 @@ func (f *apiFixture) callHeaders(t *testing.T, local bool, method, path, token s
 	if out != nil {
 		require(t, json.Unmarshal(result.body, out))
 	}
+	return result.receivedAt
 }
 
 type apiResult struct {
-	status  int
-	headers http.Header
-	body    []byte
-	err     error
+	status     int
+	headers    http.Header
+	body       []byte
+	err        error
+	receivedAt time.Time
 }
 
 func (f *apiFixture) send(ctx context.Context, local bool, method, path, token string, body any, headers map[string]string) apiResult {
@@ -446,5 +449,5 @@ func (f *apiFixture) send(ctx context.Context, local bool, method, path, token s
 	}
 	defer func() { _ = res.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 128<<10))
-	return apiResult{status: res.StatusCode, headers: res.Header, body: data, err: err}
+	return apiResult{status: res.StatusCode, headers: res.Header, body: data, err: err, receivedAt: time.Now()}
 }

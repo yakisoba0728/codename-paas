@@ -84,12 +84,14 @@ def measure(profile, suite, result):
         shutil.copyfile(goose, installed)
         installed.chmod(0o700)
         suite.env["CN_TEST_GOOSE"] = str(installed)
-        go_report(suite, "rss", ("TestPerformanceOnboarding",), "./test/integration/postgres", result,
-                  tags="integration,cpperformance")
-        operational = any(value.startswith("PERF_CP_RESULT operational=true ") for value in result["measurements"])
-        result["scope"] = "operational-role-idle" if operational else "api-worker-diagnostic"
-        if not operational:
-            return "운영 경로 미조립"
+        try:
+            go_report(suite, "rss", ("TestPerformanceOnboarding",), "./test/integration/postgres", result,
+                      tags="integration,cpperformance")
+        finally:
+            if any(value.startswith("PERF_CP_RESULT operational=true ") for value in result.get("measurements", ())):
+                result["scope"] = "operational-role-idle"
+            elif any(value.startswith("PERF_CP_SAMPLE ") for value in result.get("measurements", ())):
+                result["scope"] = "api-worker-diagnostic"
     elif profile == "queue":
         result["scope"] = "dispatcher-conformance"
         go_report(suite, "queue", ("TestDispatcherConformance",), "./test/integration/queue", result)

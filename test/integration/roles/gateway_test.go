@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -116,40 +115,14 @@ func idlePostgresRSS(t *testing.T, ctx context.Context, admin *pgx.Conn) {
 			t.Fatal(ctx.Err())
 		case <-ticker.C:
 		}
-		peak = max(peak, postgresRSS(t, ctx, admin))
+		rss, err := testkit.PostgresVmRSSKiB(ctx, admin)
+		must(t, err)
+		peak = max(peak, rss)
 	}
 	t.Logf("QR-11 PostgreSQL idle VmRSS peak: %.2f MiB (%d KiB)", float64(peak)/1024, peak)
 	if peak == 0 || peak > 256<<10 {
 		t.Fatal("PostgreSQL idle RSS outside the QR-11 budget")
 	}
-}
-
-func postgresRSS(t *testing.T, ctx context.Context, admin *pgx.Conn) int64 {
-	t.Helper()
-	rows, err := admin.Query(ctx, `SELECT pg_read_file('/proc/' || process.pid || '/status', 0, 8192, true)
-		FROM pg_ls_dir('/proc') AS process(pid)
-		WHERE process.pid ~ '^[0-9]+$'
-		  AND pg_read_file('/proc/' || process.pid || '/comm', 0, 64, true) = E'postgres\n'`)
-	must(t, err)
-	defer rows.Close()
-	var total int64
-	for rows.Next() {
-		var status *string
-		must(t, rows.Scan(&status))
-		if status == nil {
-			continue
-		}
-		for _, line := range strings.Split(*status, "\n") {
-			if value, found := strings.CutPrefix(line, "VmRSS:"); found {
-				kib, err := strconv.ParseInt(strings.TrimSpace(strings.TrimSuffix(value, "kB")), 10, 64)
-				must(t, err)
-				total += kib
-				break
-			}
-		}
-	}
-	must(t, rows.Err())
-	return total
 }
 
 func connect(t *testing.T, ctx context.Context, dsn string) *pgx.Conn {

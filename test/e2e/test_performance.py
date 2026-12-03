@@ -1,5 +1,7 @@
 """Exercise performance verdicts with synthetic request and Git observations."""
 
+import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -12,7 +14,7 @@ from k3s_revision import approved_response
 from performance import check_rollout, cleanup_docker, nearest_rank, unexpected_responses
 from revision_image import BUILD_ID
 from run import journeys
-from run_performance import PROFILES, failed_assertions, preserve_first_failure, qualify
+from run_performance import PROFILES, failed_assertions, main, preserve_first_failure, qualify
 
 
 class PerformanceTest(unittest.TestCase):
@@ -97,6 +99,33 @@ class PerformanceTest(unittest.TestCase):
             self.assertEqual(report["classification"], "assertion")
             self.assertEqual(report["qr"], {"QR-11": "failed"})
             self.assertTrue(report["observations"]["lower_bound_exceeded"])
+
+    def test_cp_rss_exit_code_and_scope(self):
+        for reason, expected in (
+            (None, 0),
+            ("rss_lower_bound_exceeded", 1),
+            ("postgres_rss_budget_exceeded", 1),
+            ("api_rss_regression", 1),
+        ):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as folder:
+                def observe(_profile, _suite, result):
+                    result["scope"] = "api-worker-diagnostic"
+                    if reason:
+                        result["failed_qr"] = {"QR-11": reason}
+                        raise RuntimeError("RSS fixture assertion")
+
+                suite = SimpleNamespace(run_id="test", docker_residue=lambda: {"containers": 0})
+                with (patch.dict(os.environ, CI_EVIDENCE_ROOT=folder),
+                      patch("run_performance.signal.signal"),
+                      patch("run_performance.checkout", return_value=("candidate", False)),
+                      patch("run_performance.load_sample", return_value={"load": [0, 0, 0]}),
+                      patch("run_performance.Suite", return_value=suite),
+                      patch("run_performance.measure", side_effect=observe)):
+                    self.assertEqual(main("cp"), expected)
+                report = json.loads(next(Path(folder).glob("perf-cp-*/performance.json")).read_text())
+                self.assertEqual(report["qr"], {"QR-11": "failed" if reason else "lab"})
+                self.assertEqual(report["observations"].get("lower_bound_exceeded", False),
+                                 reason == "rss_lower_bound_exceeded")
 
     def test_diagnostic_profiles_never_grant_release(self):
         for verdicts in PROFILES.values():
