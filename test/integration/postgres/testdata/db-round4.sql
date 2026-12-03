@@ -285,7 +285,9 @@ SELECT qa4.expect_rows('CP-18 signer가 이전 체크포인트를 읽고 다음 
       ) SELECT FROM appended WHERE sequence=5 AND previous_digest=(SELECT entry_digest FROM recovery_checkpoint_entries WHERE sequence=4)$$, 1);
 SELECT qa4.expect_rows('RS-8 signer의 배치 발급 순번 조회',
     format('SELECT FROM placements WHERE id=%L AND issued_restart_ordinal=2', :'RP'), 1);
-SELECT qa4.expect_denied('DR-11 signer의 복구 단계 조회 거부', 'SELECT stage FROM recovery_states');
+SELECT qa4.expect_rows('DR-11 signer의 설치별 복구 단계 조회',
+    $$SELECT installation_id,cause,stage,trust_generation FROM recovery_states WHERE stage='awaiting-fence'$$, 1);
+SELECT qa4.expect_denied('DR-11a signer의 복구 증거 열 조회 거부', 'SELECT checkpoint_digest FROM recovery_states');
 SELECT qa4.expect_rows('DR-12 같은 설치의 이력 역행 잠금 기록',
     $$UPDATE installations SET issuance_locked=true,issuance_lock_reason='cp-history-regressed'$$, 1);
 SELECT qa4.expect_denied('DR-13 signer의 잠금 사유만 삭제 거부', 'UPDATE installations SET issuance_lock_reason=NULL');
