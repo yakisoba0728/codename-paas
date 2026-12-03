@@ -8,6 +8,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -16,20 +17,21 @@ import (
 func TestTenantProjectScopeFiltersSiblingProject(t *testing.T) {
 	ctx, store := openFixture(t, API)
 	ref := scopeA.Ref()
-	const sibling = "00000000-0000-4000-8000-0000000000d7"
+	sibling, err := (id.Random{}).New()
+	requireOK(t, err)
 	ref.ProjectID = workID(projectA)
 	scope, err := model.NewTenantScope(scopeA.Subject(), work.ScopeProject, ref)
 	requireOK(t, err)
 	rollback := errors.New("discard fixture project")
 	err = store.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
-		if err := insertProject(ctx, tx, orgA, sibling, "sibling"); err != nil {
+		if err := insertProject(ctx, tx, orgA, sibling.String(), "sibling"); err != nil {
 			return err
 		}
 		name, err := tx.Projects().ProjectName(ctx, workID(projectA))
 		if err != nil || name != "proj-a" {
 			t.Fatalf("project in scope = %q, %v", name, err)
 		}
-		name, err = tx.Projects().ProjectName(ctx, workID(sibling))
+		name, err = tx.Projects().ProjectName(ctx, sibling)
 		if name != "" || !errors.Is(err, ErrNotFound) {
 			t.Fatalf("sibling project = %q, %v", name, err)
 		}
