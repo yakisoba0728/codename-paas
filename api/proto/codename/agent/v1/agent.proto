@@ -271,6 +271,12 @@ message WorkReceipt {
   uint64 resource_fence = 16;
   uint32 attempt = 17;
   VerifiedGitBuild verified_git_build = 18;
+  repeated TunnelConnectorObservation tunnel_connectors = 19;
+}
+
+message TunnelConnectorObservation {
+  string connector_id = 1;
+  bool current = 2;
 }
 
 message VerifiedGitBuild {

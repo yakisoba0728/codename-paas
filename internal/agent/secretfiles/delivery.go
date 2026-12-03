@@ -149,19 +149,24 @@ func (n *Node) DeliverVerified(ctx context.Context, verified runtime.VerifiedEnv
 }
 
 func (a Action) openInto(key *age.X25519Identity, header []byte, volume *Volume) error {
-	reader, err := age.Decrypt(bytes.NewReader(a.ciphertext), key)
+	return withDeliveryValue(key, a.ciphertext, header, maxValue, func(raw []byte) error {
+		if a.entry.compat && bytes.IndexByte(raw, 0) >= 0 {
+			return ErrCompat
+		}
+		return volume.write(a.entry.key, raw)
+	})
+}
+
+func withDeliveryValue(key *age.X25519Identity, sealed, header []byte, limit int, use func([]byte) error) error {
+	reader, err := age.Decrypt(bytes.NewReader(sealed), key)
 	if err != nil {
 		return ErrDelivery
 	}
 	expected := append(binary.AppendUvarint(nil, uint64(len(header))), header...)
-	body, err := io.ReadAll(io.LimitReader(reader, int64(len(expected)+maxValue+1)))
+	body, err := io.ReadAll(io.LimitReader(reader, int64(len(expected)+limit+1)))
 	defer clear(body)
-	if err != nil || len(body) <= len(expected) || len(body) > len(expected)+maxValue || !bytes.Equal(body[:len(expected)], expected) {
+	if err != nil || len(body) <= len(expected) || len(body) > len(expected)+limit || !bytes.Equal(body[:len(expected)], expected) {
 		return ErrDelivery
 	}
-	raw := body[len(expected):]
-	if a.entry.compat && bytes.IndexByte(raw, 0) >= 0 {
-		return ErrCompat
-	}
-	return volume.write(a.entry.key, raw)
+	return use(body[len(expected):])
 }

@@ -30,14 +30,14 @@ def canonical(repo):
 
 
 def allowed_images():
-    images, digests = {}, {}
+    images, digests = defaultdict(set), {}
     for line in Path("tools/versions.lock").read_text().splitlines():
         if line.startswith("image|"):
             _, key, reference, digest, *_ = line.split("|")
             repo, sep, tag = reference.rpartition(":")
             if not sep or "/" in tag:
                 repo, tag = reference, ""
-            images[canonical(repo)] = (f":{tag}" if tag else "", f"@{digest}")
+            images[canonical(repo)].add((f":{tag}" if tag else "", f"@{digest}"))
             digests[key] = digest
     return images, digests
 
@@ -65,7 +65,7 @@ def mismatches(path, source, allowed, digests):
                 continue
             if digest and not expected and (not digest.startswith("@sha256:") or len(digest) == 8):
                 continue
-            if expected and digest == expected[1] and tag in (None, expected[0]):
+            if expected and any(digest == pin and tag in (None, pinned_tag) for pinned_tag, pin in expected):
                 continue
             yield f"{path}:{lineno}: {match[0]} 이미지 핀이 tools/versions.lock과 다릅니다."
         for key, digest in HELM_DIGEST.findall(line):

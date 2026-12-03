@@ -26,7 +26,7 @@ import (
 )
 
 // The index and its Linux AMD64 manifest are pinned in tools/versions.lock.
-const cloudflaredImage = "docker.io/cloudflare/cloudflared@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6"
+const cloudflaredImage = work.TunnelConnectorImage
 
 const (
 	connectorVersionLabel = "codename.example/connector-version"
@@ -66,7 +66,7 @@ func OpenCloudflared(config CloudflaredConfig, readiness func(context.Context, n
 	if err != nil || socket.Mode()&os.ModeSocket == 0 {
 		return nil, errcode.REQ006
 	}
-	if err := checkConnectorDirectory(config.TokenDirectory); err != nil {
+	if err := ensureConnectorDirectory(config.TokenDirectory); err != nil {
 		return nil, err
 	}
 	engine, err := client.New(client.WithHost("unix://" + config.Socket))
@@ -74,6 +74,19 @@ func OpenCloudflared(config CloudflaredConfig, readiness func(context.Context, n
 		return nil, errcode.REQ006
 	}
 	return &Cloudflared{engine: engine, network: config.Network, directory: config.TokenDirectory, readiness: readiness}, nil
+}
+
+func ensureConnectorDirectory(path string) error {
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		var fs syscall.Statfs_t
+		if syscall.Statfs(filepath.Dir(path), &fs) != nil || fs.Type != linuxTmpfsMagic {
+			return errcode.REQ006
+		}
+		if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			return errcode.REQ006
+		}
+	}
+	return checkConnectorDirectory(path)
 }
 
 func checkConnectorDirectory(path string) error {
@@ -108,22 +121,29 @@ func (c *Cloudflared) networkID(ctx context.Context) (string, error) {
 }
 
 func (c *Cloudflared) Ensure(ctx context.Context, scope CloudflaredScope, version work.ID, token secretvalue.Value) ([]RunningConnector, error) {
+	if err := c.Start(ctx, scope, version, token); err != nil {
+		return nil, err
+	}
+	return c.ObserveConnectors(ctx, scope, version)
+}
+
+func (c *Cloudflared) Start(ctx context.Context, scope CloudflaredScope, version work.ID, token secretvalue.Value) error {
 	netID, err := c.networkID(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	labels := cloudflaredLabels(scope)
 	labels[connectorVersionLabel] = version.String()
 	item, err := c.ensureContainer(ctx, labels, scope.Tunnel, version, netID, token)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !item.State.Running {
 		if _, err := c.engine.ContainerStart(ctx, item.ID, client.ContainerStartOptions{}); err != nil {
-			return nil, errcode.TUN001
+			return errcode.TUN001
 		}
 	}
-	return c.connectors(ctx, scope, version)
+	return nil
 }
 
 func cloudflaredLabels(scope CloudflaredScope) map[string]string {
@@ -259,7 +279,7 @@ func cloudflaredPort() network.Port {
 	return port
 }
 
-func (c *Cloudflared) connectors(ctx context.Context, scope CloudflaredScope, version work.ID) ([]RunningConnector, error) {
+func (c *Cloudflared) ObserveConnectors(ctx context.Context, scope CloudflaredScope, version work.ID) ([]RunningConnector, error) {
 	all, err := c.scopedContainers(ctx, scope)
 	if err != nil {
 		return nil, err
@@ -269,11 +289,15 @@ func (c *Cloudflared) connectors(ctx context.Context, scope CloudflaredScope, ve
 		if item.State == nil || !item.State.Running {
 			continue
 		}
+		current := item.Config.Labels[connectorVersionLabel] == version.String()
 		id, err := c.connectorID(ctx, item)
+		if !current && errors.Is(err, connectorStarting{}) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		connectors = append(connectors, RunningConnector{ID: id, Current: item.Config.Labels[connectorVersionLabel] == version.String()})
+		connectors = append(connectors, RunningConnector{ID: id, Current: current})
 	}
 	if !slices.ContainsFunc(connectors, func(item RunningConnector) bool { return item.Current }) {
 		return nil, connectorStarting{}

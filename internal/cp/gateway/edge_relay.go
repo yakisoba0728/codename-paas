@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
@@ -72,7 +73,7 @@ func (r *EdgeRelay) Publish(ctx context.Context, signed ports.SignedEnvelope) er
 		envelope.ExpiresAt.CheckValid() != nil || len(envelope.Signature) != 64 {
 		return cpipc.ErrDenied
 	}
-	if _, err := agentwire.BindEdgeRoute(envelope); err != nil {
+	if err := validateEdgeWork(envelope); err != nil {
 		return cpipc.ErrDenied
 	}
 	if !envelope.ExpiresAt.AsTime().After(time.Now()) {
@@ -90,4 +91,18 @@ func (r *EdgeRelay) Publish(ctx context.Context, signed ports.SignedEnvelope) er
 	default:
 		return cpipc.ErrUnavailable
 	}
+}
+
+func validateEdgeWork(envelope *agentwire.SignedEnvelope) error {
+	action, err := agentwire.EnvelopeAction(envelope)
+	if err != nil {
+		return err
+	}
+	switch action {
+	case work.ActionEnsureTunnelConnector, work.ActionRetireTunnelConnector:
+		_, err = agentwire.BindTunnelConnector(envelope)
+	default:
+		_, err = agentwire.BindEdgeRoute(envelope)
+	}
+	return err
 }

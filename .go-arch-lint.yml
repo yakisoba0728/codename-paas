@@ -3,6 +3,8 @@ workdir: .
 # The external cross-layer test needs the TUF package's test-only signing fixture.
 excludeFiles:
   - '/internal/platform/update/signed_transition_test\.go$'
+  # The integration fixture provisions Docker and seals synthetic connector material.
+  - '/internal/agent/bootstrap/connector_dind_test\.go$'
 allow:
   depOnAnyVendor: false
   ignoreNotFoundComponents: true

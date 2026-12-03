@@ -2604,13 +2604,18 @@ func (x *ApplyAgentUpgrade) GetTufMetadataDigest() []byte {
 }
 
 type EnsureTunnelConnector struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	TunnelId       string                 `protobuf:"bytes,1,opt,name=tunnel_id,json=tunnelId,proto3" json:"tunnel_id,omitempty"`
-	GroupId        string                 `protobuf:"bytes,2,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`
-	Image          *ImageReference        `protobuf:"bytes,3,opt,name=image,proto3" json:"image,omitempty"`
-	ConnectorToken *SecretVersionRef      `protobuf:"bytes,4,opt,name=connector_token,json=connectorToken,proto3" json:"connector_token,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	TunnelId           string                 `protobuf:"bytes,1,opt,name=tunnel_id,json=tunnelId,proto3" json:"tunnel_id,omitempty"`
+	GroupId            string                 `protobuf:"bytes,2,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`
+	Image              *ImageReference        `protobuf:"bytes,3,opt,name=image,proto3" json:"image,omitempty"`
+	ConnectorToken     *SecretVersionRef      `protobuf:"bytes,4,opt,name=connector_token,json=connectorToken,proto3" json:"connector_token,omitempty"`
+	SealedValue        []byte                 `protobuf:"bytes,5,opt,name=sealed_value,json=sealedValue,proto3" json:"sealed_value,omitempty"`
+	DeliveryKeyId      []byte                 `protobuf:"bytes,6,opt,name=delivery_key_id,json=deliveryKeyId,proto3" json:"delivery_key_id,omitempty"`
+	SecretId           string                 `protobuf:"bytes,7,opt,name=secret_id,json=secretId,proto3" json:"secret_id,omitempty"`
+	RemoteTunnelId     string                 `protobuf:"bytes,8,opt,name=remote_tunnel_id,json=remoteTunnelId,proto3" json:"remote_tunnel_id,omitempty"`
+	ReconnectSessionId string                 `protobuf:"bytes,9,opt,name=reconnect_session_id,json=reconnectSessionId,proto3" json:"reconnect_session_id,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *EnsureTunnelConnector) Reset() {
@@ -2671,10 +2676,46 @@ func (x *EnsureTunnelConnector) GetConnectorToken() *SecretVersionRef {
 	return nil
 }
 
+func (x *EnsureTunnelConnector) GetSealedValue() []byte {
+	if x != nil {
+		return x.SealedValue
+	}
+	return nil
+}
+
+func (x *EnsureTunnelConnector) GetDeliveryKeyId() []byte {
+	if x != nil {
+		return x.DeliveryKeyId
+	}
+	return nil
+}
+
+func (x *EnsureTunnelConnector) GetSecretId() string {
+	if x != nil {
+		return x.SecretId
+	}
+	return ""
+}
+
+func (x *EnsureTunnelConnector) GetRemoteTunnelId() string {
+	if x != nil {
+		return x.RemoteTunnelId
+	}
+	return ""
+}
+
+func (x *EnsureTunnelConnector) GetReconnectSessionId() string {
+	if x != nil {
+		return x.ReconnectSessionId
+	}
+	return ""
+}
+
 type RetireTunnelConnector struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TunnelId      string                 `protobuf:"bytes,1,opt,name=tunnel_id,json=tunnelId,proto3" json:"tunnel_id,omitempty"`
 	GroupId       string                 `protobuf:"bytes,2,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`
+	KeepVersionId string                 `protobuf:"bytes,3,opt,name=keep_version_id,json=keepVersionId,proto3" json:"keep_version_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2719,6 +2760,13 @@ func (x *RetireTunnelConnector) GetTunnelId() string {
 func (x *RetireTunnelConnector) GetGroupId() string {
 	if x != nil {
 		return x.GroupId
+	}
+	return ""
+}
+
+func (x *RetireTunnelConnector) GetKeepVersionId() string {
+	if x != nil {
+		return x.KeepVersionId
 	}
 	return ""
 }
@@ -2939,15 +2987,21 @@ const file_codename_agent_v1_work_proto_rawDesc = "" +
 	"\x11ApplyAgentUpgrade\x12'\n" +
 	"\x0frelease_version\x18\x01 \x01(\tR\x0ereleaseVersion\x12#\n" +
 	"\rbinary_digest\x18\x02 \x01(\fR\fbinaryDigest\x12.\n" +
-	"\x13tuf_metadata_digest\x18\x03 \x01(\fR\x11tufMetadataDigest\"\xd6\x01\n" +
+	"\x13tuf_metadata_digest\x18\x03 \x01(\fR\x11tufMetadataDigest\"\x9a\x03\n" +
 	"\x15EnsureTunnelConnector\x12\x1b\n" +
 	"\ttunnel_id\x18\x01 \x01(\tR\btunnelId\x12\x19\n" +
 	"\bgroup_id\x18\x02 \x01(\tR\agroupId\x127\n" +
 	"\x05image\x18\x03 \x01(\v2!.codename.agent.v1.ImageReferenceR\x05image\x12L\n" +
-	"\x0fconnector_token\x18\x04 \x01(\v2#.codename.agent.v1.SecretVersionRefR\x0econnectorToken\"O\n" +
+	"\x0fconnector_token\x18\x04 \x01(\v2#.codename.agent.v1.SecretVersionRefR\x0econnectorToken\x12!\n" +
+	"\fsealed_value\x18\x05 \x01(\fR\vsealedValue\x12&\n" +
+	"\x0fdelivery_key_id\x18\x06 \x01(\fR\rdeliveryKeyId\x12\x1b\n" +
+	"\tsecret_id\x18\a \x01(\tR\bsecretId\x12(\n" +
+	"\x10remote_tunnel_id\x18\b \x01(\tR\x0eremoteTunnelId\x120\n" +
+	"\x14reconnect_session_id\x18\t \x01(\tR\x12reconnectSessionId\"w\n" +
 	"\x15RetireTunnelConnector\x12\x1b\n" +
 	"\ttunnel_id\x18\x01 \x01(\tR\btunnelId\x12\x19\n" +
-	"\bgroup_id\x18\x02 \x01(\tR\agroupId*Z\n" +
+	"\bgroup_id\x18\x02 \x01(\tR\agroupId\x12&\n" +
+	"\x0fkeep_version_id\x18\x03 \x01(\tR\rkeepVersionId*Z\n" +
 	"\n" +
 	"TargetKind\x12\x1b\n" +
 	"\x17TARGET_KIND_UNSPECIFIED\x10\x00\x12\x16\n" +

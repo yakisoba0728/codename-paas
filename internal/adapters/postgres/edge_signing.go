@@ -70,12 +70,12 @@ func insertEdgeIntent(ctx context.Context, tx pgx.Tx, fresh EdgeWork, fence port
 	_, err = tx.Exec(ctx, `INSERT INTO step_signing_intents (org_id,operation_id,step_no,sequence_no,attempt,target_id,agent_id,role,
 		resource_id,resource_generation,resource_fence,work_digest,nonce,authorized_action,canonical_input,issued_at,expires_at,
 		policy_generation,enrollment_generation,trust_generation,lease_fence)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,'edge',$8,$9,$10,$11,$12,'ApplyRoute',$13,$14,$15,$16,$17,$18,$19)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,'edge',$8,$9,$10,$11,$12,$20,$13,$14,$15,$16,$17,$18,$19)
 		ON CONFLICT (org_id,operation_id,step_no,sequence_no) DO NOTHING`,
 		org, postgresID(e.Operation), signedStepNumber(uint32(e.Step)), signedStepNumber(fence.Attempt), signedStepNumber(fence.Attempt),
 		target, postgresID(e.Agent), route, signedStepGeneration(uint64(e.Generation)), signedStepGeneration(uint64(e.Fence)), fence.WorkDigest[:], nonce[:],
 		fresh.CanonicalInput, now, expires, signedStepGeneration(uint64(e.Policy)), signedStepGeneration(uint64(e.Enrollment)),
-		signedStepGeneration(uint64(e.Trust)), signedStepGeneration(uint64(fence.Token)))
+		signedStepGeneration(uint64(e.Trust)), signedStepGeneration(uint64(fence.Token)), fresh.authorizedAction())
 	return databaseError("could not prepare signed edge intent", err)
 }
 
@@ -155,20 +155,21 @@ func loadEdgeSigningIntent(ctx context.Context, tx pgx.Tx, approved EdgeWork, f 
 		  AND l.lease_holder=$6 AND l.attempt=p.attempt AND l.lease_fence=p.lease_fence AND l.lease_expires_at=$7
 		  AND p.target_id=$8 AND p.agent_id=$9 AND p.resource_id=$10 AND p.resource_generation=$11 AND p.resource_fence=$12
 		  AND p.work_digest=$13 AND p.policy_generation=$14 AND p.enrollment_generation=$15 AND p.trust_generation=$16
-		  AND p.sequence_no=p.attempt AND l.completed_at IS NULL AND p.authorized_action='ApplyRoute' AND p.role='edge'
+		  AND p.sequence_no=p.attempt AND l.completed_at IS NULL AND p.authorized_action=$18 AND p.role='edge'
 		  AND p.issued_at<=clock_timestamp() AND p.expires_at<=l.lease_expires_at AND p.expires_at>clock_timestamp()
 		  AND p.expires_at<=$17 AND p.expires_at<=p.issued_at+interval '45 seconds'`,
 		postgresID(e.Organization), postgresID(e.Operation), signedStepNumber(uint32(e.Step)), signedStepNumber(f.Attempt),
 		signedStepGeneration(uint64(f.Token)), postgresID(f.Key.HolderID), f.ExpiresAt, postgresID(e.Target), postgresID(e.Agent),
 		postgresID(e.Route), signedStepGeneration(uint64(e.Generation)), signedStepGeneration(uint64(e.Fence)),
 		f.WorkDigest[:], signedStepGeneration(uint64(e.Policy)), signedStepGeneration(uint64(e.Enrollment)),
-		signedStepGeneration(uint64(e.Trust)), credentialExpiry).Scan(&issued, &expires, &raw, &nonce, &previousKey, &signature)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && (!bytes.Equal(raw, approved.CanonicalInput) || len(nonce) != 32) {
+		signedStepGeneration(uint64(e.Trust)), credentialExpiry, approved.authorizedAction()).Scan(&issued, &expires, &raw, &nonce, &previousKey, &signature)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (len(nonce) != 32 || (approved.CanonicalInput != nil && !bytes.Equal(raw, approved.CanonicalInput))) {
 		return EdgeSigningIntent{}, errcode.AGENT003
 	}
 	if err != nil {
 		return EdgeSigningIntent{}, databaseError("could not read route signing intent", err)
 	}
+	approved.CanonicalInput = raw
 	return EdgeSigningIntent{Work: approved, Fence: f, IssuedAt: issued, ExpiresAt: expires,
 		Nonce: [32]byte(nonce), KeyID: previousKey, Signature: signature}, nil
 }
@@ -176,16 +177,8 @@ func loadEdgeSigningIntent(ctx context.Context, tx pgx.Tx, approved EdgeWork, f 
 func signEdgeIntent(ctx context.Context, tx pgx.Tx, intent EdgeSigningIntent, public [ed25519.PublicKeySize]byte,
 	sign func(EdgeSigningIntent) (EdgeSignedIntent, error)) (ports.SignedEnvelope, error) {
 	e := intent.Work.Binding
-	err := tx.QueryRow(ctx, `SELECT key_id FROM trust_keys WHERE installation_id=$1 AND purpose='work-signing'
-		AND public_key=$2 AND trust_generation=$3 AND revoked_at IS NULL
-		AND not_before<=$4 AND expires_at>=$5 AND ($6='' OR key_id=$6) ORDER BY not_before DESC,key_id LIMIT 1`,
-		postgresID(e.Installation), public[:], signedStepGeneration(uint64(e.Trust)),
-		intent.IssuedAt, intent.ExpiresAt, intent.KeyID).Scan(&intent.KeyID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ports.SignedEnvelope{}, errcode.AGENT003
-	}
-	if err != nil {
-		return ports.SignedEnvelope{}, databaseError("could not read work signing key", err)
+	if err := selectEdgeSigningKey(ctx, tx, &intent, public); err != nil {
+		return ports.SignedEnvelope{}, err
 	}
 	result, err := sign(intent)
 	if err != nil {
@@ -200,6 +193,25 @@ func signEdgeIntent(ctx context.Context, tx pgx.Tx, intent EdgeSigningIntent, pu
 		}
 	}
 	return result.Envelope, nil
+}
+
+func selectEdgeSigningKey(ctx context.Context, tx pgx.Tx, intent *EdgeSigningIntent, public [ed25519.PublicKeySize]byte) error {
+	if !intent.ExpiresAt.After(intent.IssuedAt) {
+		return errcode.AGENT003
+	}
+	e := intent.Work.Binding
+	err := tx.QueryRow(ctx, `SELECT key_id FROM trust_keys WHERE installation_id=$1 AND purpose='work-signing'
+		AND public_key=$2 AND trust_generation=$3 AND revoked_at IS NULL
+		AND not_before<=$4 AND expires_at>=$5 AND ($6='' OR key_id=$6) ORDER BY not_before DESC,key_id LIMIT 1`,
+		postgresID(e.Installation), public[:], signedStepGeneration(uint64(e.Trust)),
+		intent.IssuedAt, intent.ExpiresAt, intent.KeyID).Scan(&intent.KeyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errcode.AGENT003
+	}
+	if err != nil {
+		return databaseError("could not read work signing key", err)
+	}
+	return nil
 }
 
 func (store *Store) ResumeEdgeLease(ctx context.Context, key ports.StepKey, digest work.Digest) (ports.LeaseFence, error) {

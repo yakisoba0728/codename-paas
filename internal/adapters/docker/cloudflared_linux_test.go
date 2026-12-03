@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -113,5 +114,31 @@ func TestCloudflaredRejectsRootfulDocker(t *testing.T) {
 	adapter := &Cloudflared{engine: fixture.engine}
 	if err := adapter.Check(t.Context()); !errors.Is(err, errcode.TUN001) {
 		t.Fatalf("일반 Docker 소켓이 거부되지 않음: %v", err)
+	}
+}
+
+func TestCloudflaredRecreatesPrivateTokenDirectory(t *testing.T) {
+	parent, err := os.MkdirTemp("/dev/shm", "cn-connector-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(parent) })
+	path := filepath.Join(parent, "connector-tokens")
+	for range 2 {
+		if err := ensureConnectorDirectory(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkConnectorDirectory(path); err != nil {
+			t.Fatalf("재생성된 토큰 디렉터리가 보안 제약을 충족하지 않음: %v", err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(parent, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureConnectorDirectory(path); !errors.Is(err, errcode.REQ006) {
+		t.Fatalf("토큰 디렉터리 심볼릭 링크가 거부되지 않음: %v", err)
 	}
 }

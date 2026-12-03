@@ -18,6 +18,14 @@ import (
 type EdgeWork struct {
 	Binding        ports.EdgeWorkBinding
 	CanonicalInput []byte
+	action         string
+}
+
+func (e EdgeWork) authorizedAction() string {
+	if e.action == "" {
+		return "ApplyRoute"
+	}
+	return e.action
 }
 
 type edgeWorkSource struct {

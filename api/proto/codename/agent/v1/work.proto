@@ -306,9 +306,15 @@ message EnsureTunnelConnector {
   string group_id = 2;
   ImageReference image = 3;
   SecretVersionRef connector_token = 4;
+  bytes sealed_value = 5;
+  bytes delivery_key_id = 6;
+  string secret_id = 7;
+  string remote_tunnel_id = 8;
+  string reconnect_session_id = 9;
 }
 
 message RetireTunnelConnector {
   string tunnel_id = 1;
   string group_id = 2;
+  string keep_version_id = 3;
 }
