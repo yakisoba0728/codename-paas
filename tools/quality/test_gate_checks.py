@@ -102,9 +102,10 @@ class TestTestCounts(unittest.TestCase):
 class TestRequiredTests(unittest.TestCase):
     def test_required_tests_bind_to_commit(self):
         with tempfile.TemporaryDirectory() as directory:
-            git = ["git", "-C", directory, "-c", "user.name=gate", "-c", "user.email=gate@example.test",
+            checkout = Path(directory, "repo")
+            git = ["git", "-C", str(checkout), "-c", "user.name=gate", "-c", "user.email=gate@example.test",
                    "-c", "commit.gpgsign=false"]
-            subprocess.run(["git", "init", "-q", directory], check=True)
+            subprocess.run(["git", "init", "-q", checkout], check=True)
             subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "probe"], check=True)
             commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
             events, report = Path(directory, "probe.test.jsonl"), Path(directory, "probe.json")
@@ -112,14 +113,21 @@ class TestRequiredTests(unittest.TestCase):
             parent, child = {**package, "Test": "TestProbe"}, {**package, "Test": "TestProbe/Case"}
 
             def check(*cases, result="pass"):
-                events.write_text("\n".join(map(json.dumps, (*cases, {**package, "Action": result}))) + "\n")
-                return run_gate("required-tests.py", directory, str(events), str(report), "example.test/probe",
+                begin = run_gate("required-tests.py", checkout, "--begin", str(events))
+                self.assertEqual(begin.returncode, 0, begin.stderr)
+                with events.open("a") as stream:
+                    stream.write("\n".join(map(json.dumps, (*cases, {**package, "Action": result}))) + "\n")
+                return judge(checkout)
+
+            def judge(repo):
+                return run_gate("required-tests.py", repo, str(events), str(report), "example.test/probe",
                                 "TestProbe", "TestProbe/Case")
 
             passed = check({**child, "Action": "pass"}, {**parent, "Action": "pass"})
             self.assertEqual(passed.returncode, 0, passed.stderr)
             evidence = json.loads(report.read_text())
             self.assertEqual((evidence["status"], evidence["commit"]), ("passed", commit))
+            passed_log = events.read_bytes()
             for name, cases, result in (
                 ("missing subtest", ({**parent, "Action": "pass"},), "pass"),
                 ("skipped subtest", ({**child, "Action": "skip"}, {**parent, "Action": "pass"}), "pass"),
@@ -131,6 +139,31 @@ class TestRequiredTests(unittest.TestCase):
                     failed = check(*cases, result=result)
                     self.assertEqual(failed.returncode, 1, failed.stderr)
                     self.assertEqual(json.loads(report.read_text())["status"], "failed")
+
+            events.write_bytes(passed_log)
+            dirty = checkout / "untracked"
+            dirty.touch()
+            failed = judge(checkout)
+            self.assertEqual(failed.returncode, 1, failed.stderr)
+            self.assertTrue(json.loads(report.read_text())["dirty"])
+            begin = run_gate("required-tests.py", checkout, "--begin", str(events))
+            self.assertEqual(begin.returncode, 1, begin.stderr)
+            dirty_binding = events.read_text()
+            dirty.unlink()
+            events.write_text(dirty_binding + passed_log.decode().partition("\n")[2])
+            self.assertEqual(judge(checkout).returncode, 1)
+            self.assertTrue(json.loads(report.read_text())["startDirty"])
+
+            foreign = Path(directory, "foreign")
+            subprocess.run(["git", "init", "-q", foreign], check=True)
+            git[2] = str(foreign)
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "other HEAD"], check=True)
+            events.write_bytes(passed_log)
+            failed = judge(foreign)
+            self.assertEqual(failed.returncode, 1, failed.stderr)
+            evidence = json.loads(report.read_text())
+            self.assertEqual(evidence["startCommit"], commit)
+            self.assertNotEqual(evidence["commit"], commit)
 
 
 class TestLicenseEvidence(unittest.TestCase):
