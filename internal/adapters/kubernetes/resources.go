@@ -267,7 +267,7 @@ func (e *Executor) deployment(stamp meta.ObjectMeta, action runtime.KubernetesRe
 					AutomountServiceAccountToken: new(false),
 					EnableServiceLinks:           new(false),
 					SecurityContext: &core.PodSecurityContext{
-						RunAsNonRoot: new(true), RunAsUser: new(int64(65532)), RunAsGroup: new(int64(65532)),
+						RunAsNonRoot: new(true), RunAsUser: new(int64(10000)), RunAsGroup: new(int64(10000)),
 						SeccompProfile: &core.SeccompProfile{Type: core.SeccompProfileTypeRuntimeDefault},
 					},
 					Containers: []core.Container{{

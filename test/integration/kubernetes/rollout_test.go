@@ -136,6 +136,10 @@ func assertRetirement(t *testing.T, kube client.Interface, config adapter.Config
 func assertSelectorRollback(t *testing.T, limited *rest.Config, admin, kube client.Interface, config adapter.Config, current runtime.ResolvedPlacement) {
 	t.Helper()
 	failure := nextPlacement(current, work.ID{10})
+	settings := *failure.Kubernetes
+	settings.Port = 0
+	settings.Ports = []runtime.KubernetesPort{{Name: "http", Port: 80}, {Name: "metrics", Port: 9090}}
+	failure.Kubernetes = &settings
 	before := readService(t, kube, config.Namespace, current.Resource)
 	config.Probe = rejectRevisionProbe{DataPlaneProbe: config.Probe, rejected: failure.RevisionID}
 	executor, err := adapter.New(limited, config)
@@ -208,7 +212,7 @@ type rejectRevisionProbe struct {
 }
 
 func (p rejectRevisionProbe) ProbePublic(ctx context.Context, host runtime.ApprovedHostname, expected runtime.ExpectedService) (runtime.PublicProbe, error) {
-	if expected.RevisionID == p.rejected {
+	if expected.Revision == p.rejected {
 		return runtime.PublicProbe{}, nil
 	}
 	return p.DataPlaneProbe.ProbePublic(ctx, host, expected)

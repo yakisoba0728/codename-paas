@@ -152,9 +152,9 @@ type ApprovedEndpoint struct {
 type ApprovedHostname string
 
 type ExpectedService struct {
-	Resource   ResourceRef
-	RevisionID ID
-	Path       string
+	Resource ResourceRef
+	Revision ID
+	Path     string
 }
 
 type Connectivity struct {
@@ -164,6 +164,7 @@ type Connectivity struct {
 
 type PublicProbe struct {
 	Connectivity
+	Revision   ID
 	TLSValid   bool
 	StatusCode int
 }

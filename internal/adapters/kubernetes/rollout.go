@@ -278,9 +278,9 @@ func (e *Executor) waitServing(ctx context.Context, service *core.Service, actio
 			return false, err
 		}
 		probe, err := e.config.Probe.ProbePublic(ctx, host, runtime.ExpectedService{
-			Resource: action.Ref, RevisionID: action.RevisionID, Path: "/",
+			Resource: action.Ref, Revision: action.RevisionID, Path: "/",
 		})
-		return err == nil && probe.Reachable && probe.TLSValid && probe.StatusCode >= 200 && probe.StatusCode < 500, nil
+		return err == nil && probe.Reachable && probe.Revision == action.RevisionID && probe.TLSValid && probe.StatusCode >= 200 && probe.StatusCode < 500, nil
 	})
 }
 

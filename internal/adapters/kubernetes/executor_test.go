@@ -201,8 +201,8 @@ func (probeResult) ProbePrivate(context.Context, runtime.ApprovedEndpoint) (runt
 
 func (p probeResult) ProbePublic(_ context.Context, host runtime.ApprovedHostname, service runtime.ExpectedService) (runtime.PublicProbe, error) {
 	return runtime.PublicProbe{
-		Connectivity: runtime.Connectivity{Reachable: host == "app.test" && service.Path == "/" && service.Resource == fixtureRef() && service.RevisionID == (work.ID{9})},
-		TLSValid:     p.tls, StatusCode: p.code,
+		Connectivity: runtime.Connectivity{Reachable: host == "app.test" && service.Path == "/" && service.Resource == fixtureRef() && service.Revision == (work.ID{9})},
+		TLSValid:     p.tls, StatusCode: p.code, Revision: work.ID{9},
 	}, nil
 }
 

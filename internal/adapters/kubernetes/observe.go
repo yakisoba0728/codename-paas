@@ -127,9 +127,9 @@ func (e *Executor) observeRoute(ctx context.Context, stamp meta.ObjectMeta, gw *
 	if e.config.Probe == nil {
 		return nil
 	}
-	probe, err := e.config.Probe.ProbePublic(ctx, host, runtime.ExpectedService{Resource: observation.Resource, RevisionID: observation.RevisionID, Path: "/"})
+	probe, err := e.config.Probe.ProbePublic(ctx, host, runtime.ExpectedService{Resource: observation.Resource, Revision: observation.RevisionID, Path: "/"})
 	observation.ObservedAt = time.Now().UTC()
-	if err == nil && probe.Reachable && probe.TLSValid && probe.StatusCode >= 200 && probe.StatusCode < 500 {
+	if err == nil && probe.Reachable && probe.Revision == observation.RevisionID && probe.TLSValid && probe.StatusCode >= 200 && probe.StatusCode < 500 {
 		observation.Ready = true
 		observation.Conditions = append(observation.Conditions, work.ResourceServing)
 	}

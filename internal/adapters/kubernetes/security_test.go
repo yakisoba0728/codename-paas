@@ -86,7 +86,7 @@ func TestKubernetesWorkloadHardening(t *testing.T) {
 	spec := template.Spec
 	pod := spec.SecurityContext
 	app := spec.Containers[0]
-	if !executor.allowedPod(&spec) || !*pod.RunAsNonRoot || *pod.RunAsUser != 65532 || *pod.RunAsGroup != 65532 ||
+	if !executor.allowedPod(&spec) || !*pod.RunAsNonRoot || *pod.RunAsUser != 10000 || *pod.RunAsGroup != 10000 ||
 		pod.SeccompProfile.Type != core.SeccompProfileTypeRuntimeDefault || !*app.SecurityContext.ReadOnlyRootFilesystem ||
 		*app.SecurityContext.AllowPrivilegeEscalation || app.SecurityContext.Capabilities.Drop[0] != "ALL" ||
 		app.ReadinessProbe.TCPSocket == nil || app.ReadinessProbe.HTTPGet != nil {

@@ -371,7 +371,12 @@ func (p httpsProbe) ProbePublic(ctx context.Context, host runtime.ApprovedHostna
 	body, err := io.ReadAll(io.LimitReader(response.Body, 8192))
 	err = errors.Join(err, response.Body.Close())
 	reachable, probeErr := p.matchesRevision(ctx, string(body), expected)
+	var revision work.ID
+	if reachable {
+		revision = expected.Revision
+	}
 	return runtime.PublicProbe{
+		Revision:     revision,
 		Connectivity: runtime.Connectivity{Reachable: reachable, CheckedAt: time.Now()},
 		TLSValid:     len(response.TLS.VerifiedChains) > 0,
 		StatusCode:   response.StatusCode,
@@ -389,7 +394,7 @@ func (p httpsProbe) matchesRevision(ctx context.Context, body string, expected r
 			return false, err
 		}
 		return pod.Labels["codename.example/app-service"] == expected.Resource.ID.String() &&
-			pod.Annotations["codename.example/revision"] == expected.RevisionID.String(), nil
+			pod.Annotations["codename.example/revision"] == expected.Revision.String(), nil
 	}
 	return false, nil
 }
