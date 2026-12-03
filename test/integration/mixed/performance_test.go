@@ -4,6 +4,7 @@ package mixed
 
 import (
 	"encoding/binary"
+	"fmt"
 	"os"
 	goruntime "runtime"
 	"slices"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/domain/releases"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 func TestSyntheticScale(t *testing.T) {
@@ -79,20 +81,14 @@ func logScaleSample(t *testing.T, mode string, nodes int, before, after string, 
 	uptime, err := os.ReadFile("/proc/uptime")
 	require(t, err)
 	slices.Sort(values)
-	t.Logf("PERF_SCALE mode=%s nodes=%d samples=%d p95=%s rss_before=%s rss_after=%s utc=%s uptime=%q load=%q",
+	t.Logf("PERF_SCALE qr12=unmeasured mode=%s nodes=%d samples=%d p95=%s rss_before=%s rss_after=%s utc=%s uptime=%q load=%q",
 		mode, nodes, len(values), values[(len(values)*95+99)/100-1], before, after,
 		time.Now().UTC().Format(time.RFC3339), strings.TrimSpace(string(uptime)), strings.TrimSpace(string(load)))
 }
 
 func processRSS(t *testing.T) string {
 	t.Helper()
-	stats, err := os.ReadFile("/proc/self/status")
+	kib, err := testkit.ProcMemoryKiB(os.Getpid(), "status", "VmRSS")
 	require(t, err)
-	for _, line := range strings.Split(string(stats), "\n") {
-		if rss, found := strings.CutPrefix(line, "VmRSS:"); found {
-			return strings.TrimSpace(rss)
-		}
-	}
-	t.Fatal("process RSS unavailable")
-	return ""
+	return fmt.Sprintf("%d kB", kib)
 }

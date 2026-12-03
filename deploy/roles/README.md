@@ -186,12 +186,6 @@ worker의 `CODENAME_LOG_SOURCES_FILE`에는 같은 소스의 `organization`, `ag
 
 ### 중복 신원 격리 해제
 
-설치 관리자가 두 연결의 인증서 지문과 주소를 대조하고 해당 노드를 확인한 뒤, 관리용 DB 세션에서 `SET ROLE codename_migrator`로 전환해 해제한다. 이 역할은 런타임에 배치하지 않는다. 트랜잭션 로컬 `app.installation_id`와 `app.org_id`를 설정해 `codename.agent_identity_quarantines`에서 활성 사건의 `detected_at`을 확인한다. 다음 명령은 해당 사건의 시각과 운영자 확인 사유를 사용한다.
-
-```sql
-SELECT codename.release_agent_identity_quarantine(
-    :'installation', :'org', :'agent', :enrollment, :trust, :'detected_at', :'reason'
-);
-```
-
-`false`는 해당 시각의 활성 사건이 없음을 뜻한다. 해제 기록에는 관리자 DB 로그인과 확인 사유가 남는다.
+조직 관리자는 에이전트 조회에 표시되는 두 연결의 주소와 인증서 지문을 확인한다.
+유효 인증서 노드는 `releaseAgentQuarantine`에 확인한 `incidentId`와 이 요청에 결속한 사람 MFA 증명을 보낸다.
+만료 복귀 요청은 `approveEnrollment`에 해당 등록 항목의 `incidentId`를 함께 보내면 승인 거래에서 격리도 해제한다.

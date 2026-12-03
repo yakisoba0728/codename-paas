@@ -86,7 +86,7 @@ func (s *Service) query(ctx context.Context, actor ports.Principal, app Applicat
 	if err != nil {
 		return ports.ReleaseQuery{}, err
 	}
-	query.Limit = int32(limit) + 1
+	query.Limit = limit + 1
 	if token != nil {
 		err = s.decodeCursor(action, &query, *token)
 	}

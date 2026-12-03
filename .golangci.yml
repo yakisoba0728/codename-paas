@@ -28,12 +28,14 @@ linters:
     depguard:
       rules:
         process:
-          files: ["$all", "!**/internal/platform/execargv/**"]
+          files:
+            - "$all"
+            - "!${config-path}/internal/platform/execargv/**"
           deny:
             - pkg: os/exec$
               desc: 고정 실행 경계만 사용한다.
         network:
-          files: ["$all", "!**/internal/transport/{egress,agentwire,release}/**", "!**/internal/cp/{rest,gateway}/**", "!**/internal/client/rest/**", "!**/test/e2e/revisionfixture/main.go", "!$test"]
+          files: ["$all", "!${config-path}/internal/transport/{egress,agentwire,release}/**", "!${config-path}/internal/cp/{rest,gateway}/**", "!${config-path}/internal/client/rest/**", "!${config-path}/test/e2e/revisionfixture/main.go", "!$test"]
           deny:
             - pkg: net/http$
               desc: 허가된 전송 경계를 사용한다.
@@ -49,28 +51,30 @@ linters:
         system:
           files:
             - "$all"
-            - "!**/cmd/{codename,codename-agent,codename-server}/main.go"
-            - "!**/internal/adapters/backup/{postgres,watermark}_linux.go"
-            - "!**/internal/adapters/docker/state.go"
-            - "!**/internal/adapters/docker/cloudflared_linux.go"
-            - "!**/internal/{agent/secretfiles/volume.go,agent/spool/snapshot.go}"
-            - "!**/internal/client/{bootstrap/ownership_unix.go,rest/request.go}"
-            - "!**/internal/cp/{bootstrap/signer.go,local/bootstrap/socket_linux.go,local/recovery/checkpoint_credential.go}"
-            - "!**/internal/cp/bootstrap/secret_key_files.go"
-            - "!**/internal/cp/bootstrap/secret_keys_unix.go"
-            - "!**/internal/cp/bootstrap/secret_keys_test.go"
-            - "!**/internal/cp/local/bootstrap/socket_test.go"
-            - "!**/internal/platform/{config/flags_unix.go,execargv/process_unix.go,validate/owner_unix.go}"
-            - "!**/internal/testkit/live.go"
-            - "!**/internal/transport/cpipc/socket_linux.go"
-            - "!**/test/e2e/revisionfixture/main.go"
+            - "!${config-path}/cmd/{codename,codename-agent,codename-server}/main.go"
+            - "!${config-path}/internal/adapters/backup/{postgres,watermark}_linux.go"
+            - "!${config-path}/internal/adapters/docker/state.go"
+            - "!${config-path}/internal/adapters/docker/cloudflared_linux.go"
+            - "!${config-path}/internal/{agent/secretfiles/volume.go,agent/spool/snapshot.go}"
+            - "!${config-path}/internal/client/{bootstrap/ownership_unix.go,rest/request.go}"
+            - "!${config-path}/internal/cp/{bootstrap/signer.go,local/bootstrap/socket_linux.go,local/recovery/checkpoint_credential.go}"
+            - "!${config-path}/internal/cp/bootstrap/secret_key_files.go"
+            - "!${config-path}/internal/cp/bootstrap/secret_keys_unix.go"
+            - "!${config-path}/internal/cp/bootstrap/secret_keys_test.go"
+            - "!${config-path}/internal/cp/local/bootstrap/socket_test.go"
+            - "!${config-path}/internal/cp/local/recovery/checkpoint_credential_test.go"
+            - "!${config-path}/internal/platform/{config/flags_unix.go,execargv/process_unix.go,validate/owner_unix.go}"
+            - "!${config-path}/internal/platform/update/store.go"
+            - "!${config-path}/internal/testkit/live.go"
+            - "!${config-path}/internal/transport/cpipc/socket_linux.go"
+            - "!${config-path}/test/e2e/revisionfixture/main.go"
           deny:
             - pkg: syscall$
               desc: 시스템 패키지는 등록된 경계만 가져온다.
             - pkg: golang.org/x/sys/unix$
               desc: 시스템 패키지는 등록된 경계만 가져온다.
         sql:
-          files: ["$all", "!**/internal/agent/journal/sqlite.go"]
+          files: ["$all", "!${config-path}/internal/agent/journal/sqlite.go"]
           deny:
             - pkg: database/sql$
               desc: PostgreSQL은 pgx 포트를 쓰며 database/sql은 SQLite 저널 어댑터에서만 사용한다.
@@ -97,11 +101,11 @@ linters:
           msg: 고정 argv 래퍼의 context 경계를 사용한다.
         - pattern: '^exec\.CommandContext$'
           msg: 승인된 argv 호출 위치만 사용한다.
-        - pattern: '^(net\.Dial(Timeout|TCP|Unix|UDP|IP)?|tls\.Dial(WithDialer)?|(net|tls)\.\(?\*?(net\.|tls\.)?Dialer\)?\.(Dial|DialContext))$'
+        - pattern: '^(net|tls)\.(Dial[A-Za-z]*|\(?\*?(net\.|tls\.)?Dialer\)?\.Dial[A-Za-z]*)$'
           msg: 원시 연결은 지정 전송 경계에서만 연다.
         - pattern: '^(os\.StartProcess|(syscall|unix)\.(Exec|ForkExec|StartProcess))$'
           msg: 프로세스 실행은 검증된 execargv 경계를 사용한다.
-        - pattern: '^net\.(ListenPacket|ListenIP|ListenUDP|ListenUnixgram|\(?\*?(net\.)?ListenConfig\)?\.ListenPacket)$'
+        - pattern: '^net\.(ListenPacket|ListenIP|ListenUDP|ListenMulticastUDP|ListenUnixgram|\(?\*?(net\.)?ListenConfig\)?\.ListenPacket)$'
           msg: 패킷 리스너는 지정 소켓 경계만 사용한다.
         - pattern: '^(syscall|(golang\.org/x/sys/)?unix)\.(Socket|Socketpair|Connect|Bind|Listen|Accept|Accept4|Sendto|Sendmsg|Recvfrom|Recvmsg|GetsockoptUcred)$'
           msg: 원시 소켓 호출은 지정 소켓 경계만 사용한다.
@@ -141,7 +145,7 @@ linters:
       - linters: [forbidigo]
         path: '^internal/client/rest/client\.go$'
         text: '원시 연결은 지정 전송 경계'
-        source: '^\s*return dialer\.DialContext\(ctx, "unix", socket\)\s*$'
+        source: '^\s*return \(&net\.Dialer\{Timeout: 5 \* time\.Second\}\)\.DialContext\(ctx, "unix", socket\)\s*$'
       - linters: [forbidigo]
         path: '^internal/cp/local/bootstrap/socket_linux\.go$'
         text: '원시 소켓 호출은 지정 소켓 경계'
@@ -170,7 +174,7 @@ linters:
       - linters: [forbidigo]
         path: '^internal/client/rest/ssh\.go$'
         text: '원시 연결은 지정 전송 경계'
-        source: 'dialer\.DialContext\(ctx, "(unix|tcp)", (settings\.AgentSocket|address)\)'
+        source: '^\s*(socket|conn), err := \(&net\.Dialer\{Timeout: 5 \* time\.Second\}\)\.DialContext\(ctx, "(unix|tcp)", (settings\.AgentSocket|address)\)\s*$'
       - linters: [forbidigo]
         path: '^internal/client/rest/ssh_test\.go$'
         text: '원시 연결은 지정 전송 경계'

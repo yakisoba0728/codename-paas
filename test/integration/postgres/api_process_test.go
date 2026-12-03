@@ -14,8 +14,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +27,7 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/clock"
+	"github.com/codename-dev/codename/internal/platform/execargv"
 	"github.com/codename-dev/codename/internal/platform/id"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -72,16 +73,14 @@ func loopbackAddress(t *testing.T, ctx context.Context) string {
 	return address
 }
 
-// unixTransport reaches an API process's bootstrap socket.
-func unixTransport(socket string) *http.Transport {
-	dialer := net.Dialer{}
-	return &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return dialer.DialContext(ctx, "unix", socket)
-	}}
-}
-
 func testAPIProcessWith(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool,
 	check func(*apiFixture, work.ID, work.ID, []byte)) {
+	t.Helper()
+	testAPIProcessWithHooks(t, ctx, admin, root, dsns, withBackups, nil, check)
+}
+
+func testAPIProcessWithHooks(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool,
+	beforeBootstrap func(*apiFixture, work.ID), check func(*apiFixture, work.ID, work.ID, []byte)) {
 	t.Helper()
 	address := loopbackAddress(t, ctx)
 	management := &http.Transport{DisableKeepAlives: true}
@@ -113,9 +112,7 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	require(t, os.WriteFile(keyFile, key, 0o600))
 	require(t, os.WriteFile(dsnFile, []byte(dsns["api"]), 0o600))
 
-	local := unixTransport(socket)
-	defer local.CloseIdleConnections()
-	fixture.local = &http.Client{Transport: local, Timeout: 3 * time.Second}
+	fixture.useBootstrapSocket(t, socket, 3*time.Second)
 	t.Cleanup(fixture.management.CloseIdleConnections)
 
 	fixture.binary = buildServer(t, ctx, root, workDir)
@@ -130,6 +127,9 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	fixture.apiPID = proc.Pid
 
 	fixture.waitReady(t)
+	if beforeBootstrap != nil {
+		beforeBootstrap(&fixture, installation)
+	}
 	fixture.bootstrap(t)
 	require(t, admin.QueryRow(ctx, "SELECT org_id::text FROM codename.installation_owners WHERE installation_id=$1", installation.String()).
 		Scan((*stringID)(&fixture.org)))
@@ -198,53 +198,48 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 func buildServer(t *testing.T, ctx context.Context, root, directory string) string {
 	t.Helper()
 	binary := filepath.Join(directory, "codename-server")
-	goBinary, err := exec.LookPath("go")
-	require(t, err)
-	arguments := []string{"build", "-o", binary}
-	if coverdir := os.Getenv("CN_TEST_API_COVERDIR"); coverdir != "" {
-		arguments = append(arguments, "-cover", "-covermode=atomic", "-coverpkg=./cmd/codename-server,./internal/adapters/postgres")
-	}
-	arguments = append(arguments, "./cmd/codename-server")
-	build := exec.CommandContext(ctx, goBinary, arguments...)
-	build.Dir = root
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("API binary build failed: %s", output)
+	coverdir := os.Getenv("CN_TEST_API_COVERDIR")
+	if output, err := execargv.BuildFixtureAPI(ctx, root, binary, coverdir != ""); err != nil {
+		t.Fatalf("API binary build failed: %v: %s", err, output)
 	}
 	return binary
 }
 
 func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env []string) (*os.Process, func()) {
 	t.Helper()
-	proc := exec.CommandContext(ctx, binary, "--role", role)
 	if coverdir := os.Getenv("CN_TEST_API_COVERDIR"); coverdir != "" {
 		env = append(env, "GOCOVERDIR="+coverdir)
 	}
-	for _, value := range os.Environ() {
-		if !strings.HasPrefix(value, "CODENAME_") {
-			proc.Env = append(proc.Env, value)
-		}
-	}
-	proc.Env = append(proc.Env, env...)
+	expectLifecycle := role != "worker" && !slices.ContainsFunc(env, func(variable string) bool {
+		return strings.HasPrefix(variable, "CODENAME_ROLE_CONFIG=")
+	})
 	var logs bytes.Buffer
-	proc.Stderr = &logs
-	require(t, proc.Start())
+	var stderr io.Writer = &logs
+	if traceDir := os.Getenv("CN_TEST_CP_TRACE_DIR"); traceDir != "" {
+		trace, err := os.Create(filepath.Join(traceDir, role+".log"))
+		require(t, err)
+		t.Cleanup(func() { require(t, trace.Close()) })
+		stderr = io.MultiWriter(&logs, trace)
+	}
+	proc, wait, err := execargv.StartFixtureRole(ctx, binary, role, env, stderr)
+	require(t, err)
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			_ = proc.Process.Signal(testkit.TerminationSignal)
-			err := proc.Wait()
+			_ = proc.Signal(testkit.TerminationSignal)
+			err := wait()
 			stderr := logs.String()
 			tail := stderr[max(0, len(stderr)-4096):]
 			if err != nil {
 				t.Errorf("API process failed: %v\nstderr tail:\n%s", err, tail)
 			}
-			if role != "worker" && (!strings.Contains(stderr, `"phase":"started"`) || !strings.Contains(stderr, `"phase":"stopped"`)) {
+			if expectLifecycle && (!strings.Contains(stderr, `"phase":"started"`) || !strings.Contains(stderr, `"phase":"stopped"`)) {
 				t.Errorf("API process did not record its lifecycle\nstderr tail:\n%s", tail)
 			}
 		})
 	}
 	t.Cleanup(stop)
-	return proc.Process, stop
+	return proc, stop
 }
 
 func (f *apiFixture) waitReady(t *testing.T) {

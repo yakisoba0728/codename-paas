@@ -34,6 +34,7 @@ var catalog = map[model.Action]Rule{
 	"verifyCluster":              {Permission: "inventory:read", Risk: model.RiskRead, Toolsets: []string{"servers", "read"}},
 	"listEnrollment":             {Permission: "human-mfa", Risk: model.RiskRead},
 	"getEnrollment":              {Permission: "human-mfa", Risk: model.RiskRead},
+	"releaseAgentQuarantine":     {Permission: "human-fresh-mfa", Risk: model.RiskSensitive},
 	"approveEnrollment":          {Permission: "human-fresh-mfa", Risk: model.RiskSensitive},
 	"issueTailnetJoin":           {Permission: "human-fresh-mfa", Risk: model.RiskSensitive},
 	"listBuildPool":              {Permission: "inventory:read", Risk: model.RiskRead, Toolsets: []string{"read"}},

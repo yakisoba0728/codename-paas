@@ -886,11 +886,9 @@ func (s *surfaces) publicProfile(t *testing.T) {
 	api := *s.apiFixture
 	management := &http.Transport{DisableKeepAlives: true}
 	defer management.CloseIdleConnections()
-	local := unixTransport(socket)
-	defer local.CloseIdleConnections()
 	api.origin, api.management = "http://"+address, &http.Client{Transport: management, Timeout: 5 * time.Second}
 	api.socket = socket
-	api.local = &http.Client{Timeout: 3 * time.Second, Transport: local}
+	api.useBootstrapSocket(t, socket, 3*time.Second)
 	api.waitReady(t)
 	h := *s.hierarchyFixture
 	h.apiFixture = &api

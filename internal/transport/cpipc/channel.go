@@ -187,7 +187,7 @@ func writeLimitedFrame(w io.Writer, frame any, limit uint32) error {
 	encoded, err := json.Marshal(frame)
 	defer clear(encoded)
 	size := len(encoded)
-	if err != nil || size == 0 || size > int(limit) {
+	if err != nil || size == 0 || int64(size) > math.MaxUint32 || int64(size) > int64(limit) {
 		return ErrDenied
 	}
 	buf := make([]byte, 4+size)

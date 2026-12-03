@@ -5,6 +5,7 @@ cd "$(dirname "$0")/../.."
 export GOWORK=off GOTOOLCHAIN=local
 export GOFLAGS="-mod=readonly${CI_GO_PARALLELISM:+ -p=$CI_GO_PARALLELISM}"
 go_parallelism=${CI_GO_PARALLELISM:-8}
+tagged_suites=integration,e2e
 export PYTHONUTF8=1
 
 binaries=(codename-server codename-agent codename)
@@ -51,6 +52,7 @@ lint() {
     # golangci-lint run은 v2의 gofmt 포맷터 차이도 검사한다.
     "$lint_tool" config verify --config .golangci.yml
     "$lint_tool" run --config .golangci.yml ./...
+    "$lint_tool" run --config .golangci.yml --build-tags="$tagged_suites" --enable-only=depguard,forbidigo ./...
     "$staticcheck" ./...
     python3 -I "$quality/check-suppressions.py" .
 
@@ -79,6 +81,7 @@ regression() {
     lint_tool=$("$install_tool" golangci-lint)
     python3 -I "$quality/test_test_changes.py"
     python3 -I "$quality/test_gate_checks.py"
+    python3 -E -B test/e2e/test_performance.py
     python3 -I scripts/ci/test_host_k3s_lock.py
     python3 -I test/security/rc/test_evidence.py
     python3 -I "$quality/go-boundaries.py" "$arch" "$lint_tool"

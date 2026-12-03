@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/moby/moby/api/types/container"
@@ -23,14 +24,25 @@ const postgresImage = "docker.io/library/postgres:18.7@sha256:64c8b0d31e4ab6ea66
 // Postgres starts the pinned bundle and returns a short-lived loopback DSN.
 func Postgres(t testing.TB) (context.Context, string) {
 	t.Helper()
-	ctx, dsn, _ := PostgresContainer(t)
+	return PostgresWithTimeout(t, 3*time.Minute)
+}
+
+// PostgresWithTimeout starts the same fixture with a configurable observation window.
+func PostgresWithTimeout(t testing.TB, timeout time.Duration) (context.Context, string) {
+	t.Helper()
+	ctx, dsn, _ := postgresWithContainer(t, timeout)
 	return ctx, dsn
 }
 
 // PostgresContainer also provides the isolated container for tests that run local root commands.
 func PostgresContainer(t testing.TB) (context.Context, string, testcontainers.Container) {
 	t.Helper()
-	run := newLiveRun(t, "CODENAME_TEST_POSTGRES")
+	return postgresWithContainer(t, 3*time.Minute)
+}
+
+func postgresWithContainer(t testing.TB, timeout time.Duration) (context.Context, string, testcontainers.Container) {
+	t.Helper()
+	run := newLiveRunWithTimeout(t, "CODENAME_TEST_POSTGRES", timeout)
 	lab, err := newDockerRun(run)
 	if err != nil {
 		t.Fatal(err)

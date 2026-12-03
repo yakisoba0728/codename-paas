@@ -320,6 +320,14 @@ func (unexposedResponse) VisitGetAgentResponse(w http.ResponseWriter) error {
 	return writeUnexposed(w)
 }
 
+func (UnexposedStrictServer) ReleaseAgentQuarantine(context.Context, ReleaseAgentQuarantineRequestObject) (ReleaseAgentQuarantineResponseObject, error) {
+	return unexposedResponse{}, nil
+}
+
+func (unexposedResponse) VisitReleaseAgentQuarantineResponse(w http.ResponseWriter) error {
+	return writeUnexposed(w)
+}
+
 func (UnexposedStrictServer) DisableAI(context.Context, DisableAIRequestObject) (DisableAIResponseObject, error) {
 	return unexposedResponse{}, nil
 }

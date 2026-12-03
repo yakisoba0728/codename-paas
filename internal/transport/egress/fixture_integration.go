@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"net"
 	"net/netip"
+	"time"
 )
 
 // TestFixture keeps URL validation, TLS and redirect handling in Client while
@@ -28,4 +29,12 @@ func TestFixture(host string, endpoint netip.AddrPort, roots *x509.CertPool) *Cl
 			return (&net.Dialer{}).DialContext(ctx, network, endpoint.String())
 		},
 	}
+}
+
+// DialFixtureLoopback opens the loopback connection used by integration probes.
+func DialFixtureLoopback(ctx context.Context, endpoint netip.AddrPort) (net.Conn, error) {
+	if !endpoint.Addr().IsLoopback() || endpoint.Port() == 0 {
+		return nil, &net.AddrError{Err: "expected a loopback fixture endpoint", Addr: endpoint.String()}
+	}
+	return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", endpoint.String())
 }

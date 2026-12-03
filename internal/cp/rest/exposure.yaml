@@ -65,6 +65,7 @@ management:
   - getPlacementGroup
   - listPlacementGroup
   - approveEnrollment
+  - releaseAgentQuarantine
   - planServerAdd
   - planServerEdit
   - planServerRemove

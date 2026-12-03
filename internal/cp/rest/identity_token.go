@@ -147,7 +147,7 @@ func (s *strictServer) revokeToken(ctx context.Context, request server.RevokeTok
 	if err != nil {
 		return nil, err
 	}
-	intent, err := identity.RevokeTokenIntent(ref, work.ID(request.TokenId))
+	fingerprint, err := identity.RevokeTokenReplayDigest(ref, work.ID(request.TokenId))
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +157,7 @@ func (s *strictServer) revokeToken(ctx context.Context, request server.RevokeTok
 	err = h.backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
 		var replayed bool
 		findReplay := func(ctx context.Context) (work.ID, error) {
-			result, err := h.backend.FindTokenReplay(ctx, tx, string(intent.Action), request.Params.IdempotencyKey, intent.Digest)
+			result, err := h.backend.FindTokenReplay(ctx, tx, "revokeToken", request.Params.IdempotencyKey, fingerprint)
 			replayed = result != (work.ID{})
 			return result, err
 		}
@@ -166,7 +166,7 @@ func (s *strictServer) revokeToken(ctx context.Context, request server.RevokeTok
 		if err != nil || replayed {
 			return err
 		}
-		return h.backend.RecordTokenReplay(ctx, tx, string(intent.Action), request.Params.IdempotencyKey, intent.Digest, revoked.ID)
+		return h.backend.RecordTokenReplay(ctx, tx, "revokeToken", request.Params.IdempotencyKey, fingerprint, revoked.ID)
 	})
 	if err != nil {
 		return nil, err

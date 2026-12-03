@@ -31,7 +31,7 @@ const cloudflaredImage = work.TunnelConnectorImage
 const (
 	connectorVersionLabel = "codename.example/connector-version"
 	connectorGroupLabel   = "codename.example/connector-group"
-	connectorTokenPath    = "/run/codename-tunnel-token"
+	connectorMountPath    = "/run/codename-tunnel-token"
 	connectorUser         = "65532:65532"
 	linuxTmpfsMagic       = 0x01021994
 )
@@ -94,7 +94,7 @@ func checkConnectorDirectory(path string) error {
 	var stat syscall.Stat_t
 	if syscall.Statfs(path, &fs) != nil || fs.Type != linuxTmpfsMagic ||
 		syscall.Lstat(path, &stat) != nil || stat.Mode&(syscall.S_IFMT|0o777) != syscall.S_IFDIR|0o700 ||
-		stat.Uid != uint32(os.Geteuid()) {
+		int64(stat.Uid) != int64(os.Geteuid()) {
 		return errcode.REQ006
 	}
 	return nil
@@ -176,7 +176,7 @@ func (c *Cloudflared) createConnector(ctx context.Context, name string, labels m
 	port := cloudflaredPort()
 	host := &container.HostConfig{ReadonlyRootfs: true, NetworkMode: container.NetworkMode(netID),
 		CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges=true"},
-		Mounts:        []mount.Mount{{Type: mount.TypeBind, Source: c.tokenFile(tunnel, version), Target: connectorTokenPath, ReadOnly: true}},
+		Mounts:        []mount.Mount{{Type: mount.TypeBind, Source: c.tokenFile(tunnel, version), Target: connectorMountPath, ReadOnly: true}},
 		PortBindings:  network.PortMap{port: {{HostIP: loopbackIP()}}},
 		LogConfig:     container.LogConfig{Type: "none"},
 		RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped}}
@@ -198,7 +198,7 @@ func (c *Cloudflared) createConnector(ctx context.Context, name string, labels m
 }
 
 func connectorCommand() []string {
-	return []string{"tunnel", "--no-autoupdate", "--metrics", "0.0.0.0:2000", "run", "--token-file", connectorTokenPath}
+	return []string{"tunnel", "--no-autoupdate", "--metrics", "0.0.0.0:2000", "run", "--token-file", connectorMountPath}
 }
 
 func matchesCloudflared(item container.InspectResponse, labels map[string]string, image, netID, file string) bool {
@@ -211,7 +211,7 @@ func matchesCloudflared(item container.InspectResponse, labels map[string]string
 		return false
 	}
 	attached := host.Mounts[0]
-	return attached.Type == mount.TypeBind && attached.Source == file && attached.Target == connectorTokenPath && attached.ReadOnly
+	return attached.Type == mount.TypeBind && attached.Source == file && attached.Target == connectorMountPath && attached.ReadOnly
 }
 
 func (c *Cloudflared) tokenFile(tunnel, version work.ID) string {

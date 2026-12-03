@@ -65,7 +65,7 @@ func edgePage[Row edgeRow, View any](ctx context.Context, service *EdgeServices,
 		return nil, nil, err
 	}
 	query.AsOf = service.Clock.Now().UTC().Truncate(time.Microsecond)
-	query.Limit = int32(limit + 1)
+	query.Limit = limit + 1
 	if token != nil {
 		if err := service.decodeCursor(action, &query, *token); err != nil {
 			return nil, nil, err
@@ -75,15 +75,15 @@ func edgePage[Row edgeRow, View any](ctx context.Context, service *EdgeServices,
 	if err != nil {
 		return nil, nil, err
 	}
-	items := make([]View, 0, min(len(rows), limit))
-	for _, row := range rows[:min(len(rows), limit)] {
+	items := make([]View, 0, min(len(rows), int(limit)))
+	for _, row := range rows[:min(len(rows), int(limit))] {
 		item, err := view(row)
 		if err != nil {
 			return nil, nil, err
 		}
 		items = append(items, item)
 	}
-	if len(rows) > limit {
+	if len(rows) > int(limit) {
 		id, at := rows[limit-1].CursorPosition()
 		return items, service.encodeCursor(action, query, id, at), nil
 	}

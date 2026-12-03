@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"math"
 	"net/netip"
 	"time"
 
@@ -263,7 +264,11 @@ func (w TunnelWorker) observeConnectors(ctx context.Context, step ports.Approved
 			return 0, err
 		}
 	}
-	return int32(len(state.Current)), nil
+	count := len(state.Current)
+	if count > math.MaxInt32 {
+		return 0, errcode.TUN001
+	}
+	return int32(count), nil
 }
 
 func verifyConnectors(ctx context.Context, tunnel *cloudflare.Tunnel, ref ports.ProviderTunnelRef,

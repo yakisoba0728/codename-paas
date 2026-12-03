@@ -127,6 +127,10 @@ func (f fleetFixture) run(t *testing.T) {
 	t.Run("CLI", func(t *testing.T) {
 		f.checkFleetCLI(t, ids.server)
 	})
+	t.Run("QuarantineApproval", func(t *testing.T) {
+		f.checkQuarantineApproval(t, ids, org)
+		t.Run("ExpiredReturn", func(t *testing.T) { f.checkQuarantinedEnrollment(t, ids, org) })
+	})
 }
 
 func (f fleetFixture) checkInventory(t *testing.T, ids fleetIDs, cluster work.ID, org, env string) {
@@ -481,5 +485,98 @@ func (f fleetFixture) runFleetCLI(t *testing.T, stdout, stderr *bytes.Buffer, in
 	}
 	if code := cli.Run(f.ctx, args, options); code != 0 {
 		t.Fatalf("fleet CLI exited %d: %s", code, stderr.String())
+	}
+}
+
+func (f fleetFixture) quarantineAgent(t *testing.T, agent work.ID) work.ID {
+	t.Helper()
+	incident := newFixtureID(t)
+	_, err := f.admin.Exec(f.ctx, `
+INSERT INTO codename.agent_identity_quarantines (installation_id,org_id,agent_id,enrollment_generation,
+    trust_generation,id,previous_fingerprint,previous_address,new_fingerprint,new_address)
+SELECT o.installation_id,a.org_id,a.id,a.enrollment_generation,a.trust_generation,$3,
+    sha256('before'::bytea),'192.0.2.1',sha256('after'::bytea),'2001:db8::1'
+FROM codename.agents a JOIN codename.organizations o ON o.id=a.org_id WHERE a.org_id=$1 AND a.id=$2`,
+		f.org.String(), agent.String(), incident.String())
+	require(t, err)
+	return incident
+}
+
+func (f fleetFixture) checkQuarantineApproval(t *testing.T, ids fleetIDs, org string) {
+	t.Helper()
+	incident := f.quarantineAgent(t, ids.agent)
+	path := org + "/agents/" + ids.agent.String()
+	var node server.Agent
+	f.call(t, false, "GET", path, f.human, nil, 200, &node)
+	if node.Status == nil || node.Status.Quarantine == nil || work.ID(node.Status.Quarantine.IncidentId) != incident ||
+		node.Status.Quarantine.NewAddress != "2001:db8::1" {
+		t.Fatalf("incident missing from agent status: %+v", node.Status)
+	}
+	body := server.QuarantineReleaseInput{IncidentId: server.UID(incident)}
+	headers := map[string]string{"Idempotency-Key": rand.Text(), "Codename-Step-Up": strings.Repeat("A", 43)}
+	f.callHeaders(t, false, "POST", path+"/quarantine/release", f.human, body, headers, 403, nil)
+	encoded, err := plans.CanonicalInput(body)
+	require(t, err)
+	intent := ports.ActionIntent{Action: "releaseAgentQuarantine", Digest: sha256.Sum256(encoded),
+		Resource: ports.ScopedResource{Scope: f.scope.Ref(), Resource: work.ResourceRef{ID: ids.agent}}}
+	headers["Codename-Step-Up"] = f.fleetProof(t, intent, f.step+34)
+	stale := server.QuarantineReleaseInput{IncidentId: server.UID(newFixtureID(t))}
+	f.callHeaders(t, false, "POST", path+"/quarantine/release", f.human, stale, headers, 409, nil)
+	f.callHeaders(t, false, "POST", path+"/quarantine/release", f.human, body, headers, 204, nil)
+	f.callHeaders(t, false, "POST", path+"/quarantine/release", f.human, body, headers, 204, nil)
+	f.assertQuarantineRelease(t, incident, "releaseAgentQuarantine")
+}
+
+func (f fleetFixture) checkQuarantinedEnrollment(t *testing.T, ids fleetIDs, org string) {
+	t.Helper()
+	incident := f.quarantineAgent(t, ids.agent)
+	enrollment := newFixtureID(t)
+	const csr = "fixture-return-csr"
+	digest := sha256.Sum256([]byte(csr))
+	_, err := f.admin.Exec(f.ctx, `
+INSERT INTO codename.enrollments (org_id,id,target_id,agent_id,requested_roles,token_mac,consumed_at,
+    csr_fingerprint,csr_der,delivery_public_key,trust_generation,expires_at,phase)
+SELECT org_id,$3,target_id,$4,requested_roles,sha256($3::uuid::text::bytea),now(),
+    sha256($5::text::bytea),$5::text::bytea,delivery_public_key,trust_generation,now()+interval '1 hour','Pending'
+FROM codename.enrollments WHERE org_id=$1 AND id=$2`,
+		f.org.String(), ids.enrollment.String(), enrollment.String(), ids.agent.String(), csr)
+	require(t, err)
+	_, err = f.admin.Exec(f.ctx, `
+UPDATE codename.agent_certificates SET issued_at=now()-interval '2 hours',expires_at=now()-interval '1 hour'
+WHERE org_id=$1 AND agent_id=$2`, f.org.String(), ids.agent.String())
+	require(t, err)
+	path := org + "/enrollments/" + enrollment.String()
+	var status server.EnrollmentStatus
+	f.call(t, false, "GET", path, f.human, nil, 200, &status)
+	if status.Quarantine == nil || work.ID(status.Quarantine.IncidentId) != incident {
+		t.Fatalf("incident missing from return status: %+v", status)
+	}
+	body := server.EnrollmentApprovalInput{BaseGeneration: 1, Fingerprint: "sha256:" + work.Digest(digest).String()}
+	headers := map[string]string{"Idempotency-Key": rand.Text(), "Codename-Step-Up": strings.Repeat("A", 43)}
+	f.callHeaders(t, false, "POST", path+"/approve", f.human, body, headers, 409, nil)
+	body.IncidentId = new(server.UID(incident))
+	f.callHeaders(t, false, "POST", path+"/approve", f.human, body, headers, 403, nil)
+	encoded, err := plans.CanonicalInput(body)
+	require(t, err)
+	intent := ports.ActionIntent{Action: "approveEnrollment", Digest: sha256.Sum256(encoded),
+		Resource: ports.ScopedResource{Scope: f.scope.Ref(), Resource: work.ResourceRef{ID: enrollment}}}
+	headers["Codename-Step-Up"] = f.fleetProof(t, intent, f.step+35)
+	f.callHeaders(t, false, "POST", path+"/approve", f.human, body, headers, 200, &status)
+	if status.Phase != "Approved" || status.Quarantine != nil {
+		t.Fatalf("approval did not release quarantine: %+v", status)
+	}
+	f.assertQuarantineRelease(t, incident, "approveEnrollment")
+}
+
+func (f fleetFixture) assertQuarantineRelease(t *testing.T, incident work.ID, action string) {
+	t.Helper()
+	var count int
+	require(t, f.admin.QueryRow(f.ctx, `
+SELECT count(*) FROM codename.agent_identity_quarantines q JOIN codename.mfa_consumptions m
+    ON q.release_mfa_challenge_id=m.challenge_id
+WHERE q.org_id=$1 AND q.id=$2 AND q.released_at IS NOT NULL AND m.action=$3`,
+		f.org.String(), incident.String(), action).Scan(&count))
+	if count != 1 {
+		t.Fatalf("expected one release bound to consumed MFA, got %d", count)
 	}
 }

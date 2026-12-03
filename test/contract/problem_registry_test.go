@@ -7,8 +7,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/codename-dev/codename/internal/gen/openapi/client"
+	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/getkin/kin-openapi/openapi3"
+)
+
+var (
+	_ string = client.StreamCursorGone{}.Code
+	_ int    = client.StreamCursorGone{}.Status
+	_ string = server.StreamCursorGone{}.Code
+	_ int    = server.StreamCursorGone{}.Status
 )
 
 func TestArchitectureErrorRegistry(t *testing.T) {

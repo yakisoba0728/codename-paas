@@ -2205,15 +2205,16 @@ func (e ServicePortProtocol) Valid() bool {
 
 // Defines values for StepUpIntentOperation.
 const (
-	ApplyChangePlan      StepUpIntentOperation = "applyChangePlan"
-	ApproveApproval      StepUpIntentOperation = "approveApproval"
-	ApproveApprovalBatch StepUpIntentOperation = "approveApprovalBatch"
-	ApproveEnrollment    StepUpIntentOperation = "approveEnrollment"
-	CreateToken          StepUpIntentOperation = "createToken"
-	DenyApproval         StepUpIntentOperation = "denyApproval"
-	EnableAI             StepUpIntentOperation = "enableAI"
-	IssueTailnetJoin     StepUpIntentOperation = "issueTailnetJoin"
-	RevokeToken          StepUpIntentOperation = "revokeToken"
+	ApplyChangePlan        StepUpIntentOperation = "applyChangePlan"
+	ApproveApproval        StepUpIntentOperation = "approveApproval"
+	ApproveApprovalBatch   StepUpIntentOperation = "approveApprovalBatch"
+	ApproveEnrollment      StepUpIntentOperation = "approveEnrollment"
+	CreateToken            StepUpIntentOperation = "createToken"
+	DenyApproval           StepUpIntentOperation = "denyApproval"
+	EnableAI               StepUpIntentOperation = "enableAI"
+	IssueTailnetJoin       StepUpIntentOperation = "issueTailnetJoin"
+	ReleaseAgentQuarantine StepUpIntentOperation = "releaseAgentQuarantine"
+	RevokeToken            StepUpIntentOperation = "revokeToken"
 )
 
 // Valid indicates whether the value is a known member of the StepUpIntentOperation enum.
@@ -2234,6 +2235,8 @@ func (e StepUpIntentOperation) Valid() bool {
 	case EnableAI:
 		return true
 	case IssueTailnetJoin:
+		return true
+	case ReleaseAgentQuarantine:
 		return true
 	case RevokeToken:
 		return true
@@ -2918,6 +2921,16 @@ type Agent struct {
 // AgentKind defines model for Agent.Kind.
 type AgentKind string
 
+// AgentIdentityQuarantine defines model for AgentIdentityQuarantine.
+type AgentIdentityQuarantine struct {
+	DetectedAt          Timestamp `json:"detectedAt"`
+	IncidentId          UID       `json:"incidentId"`
+	NewAddress          string    `json:"newAddress"`
+	NewFingerprint      Digest    `json:"newFingerprint"`
+	PreviousAddress     string    `json:"previousAddress"`
+	PreviousFingerprint Digest    `json:"previousFingerprint"`
+}
+
 // AgentPage defines model for AgentPage.
 type AgentPage struct {
 	Items         []Agent `json:"items"`
@@ -2934,12 +2947,13 @@ type AgentSpec struct {
 
 // AgentStatus defines model for AgentStatus.
 type AgentStatus struct {
-	CertificateExpiresAt *Timestamp  `json:"certificateExpiresAt,omitempty"`
-	Conditions           []Condition `json:"conditions"`
-	Fingerprint          *Digest     `json:"fingerprint,omitempty"`
-	LastSeenAt           *Timestamp  `json:"lastSeenAt,omitempty"`
-	ObservedGeneration   int         `json:"observedGeneration"`
-	Phase                CommonPhase `json:"phase"`
+	CertificateExpiresAt *Timestamp               `json:"certificateExpiresAt,omitempty"`
+	Conditions           []Condition              `json:"conditions"`
+	Fingerprint          *Digest                  `json:"fingerprint,omitempty"`
+	LastSeenAt           *Timestamp               `json:"lastSeenAt,omitempty"`
+	ObservedGeneration   int                      `json:"observedGeneration"`
+	Phase                CommonPhase              `json:"phase"`
+	Quarantine           *AgentIdentityQuarantine `json:"quarantine,omitempty"`
 }
 
 // AppSource defines model for AppSource.
@@ -3679,16 +3693,18 @@ type Empty = map[string]any
 type EnrollmentApprovalInput struct {
 	BaseGeneration Generation `json:"baseGeneration"`
 	Fingerprint    Digest     `json:"fingerprint"`
+	IncidentId     *UID       `json:"incidentId,omitempty"`
 }
 
 // EnrollmentStatus defines model for EnrollmentStatus.
 type EnrollmentStatus struct {
-	ExpiresAt   Timestamp             `json:"expiresAt"`
-	Fingerprint Digest                `json:"fingerprint"`
-	Generation  Generation            `json:"generation"`
-	Phase       EnrollmentStatusPhase `json:"phase"`
-	TargetRef   TargetRef             `json:"targetRef"`
-	Uid         UID                   `json:"uid"`
+	ExpiresAt   Timestamp                `json:"expiresAt"`
+	Fingerprint Digest                   `json:"fingerprint"`
+	Generation  Generation               `json:"generation"`
+	Phase       EnrollmentStatusPhase    `json:"phase"`
+	Quarantine  *AgentIdentityQuarantine `json:"quarantine,omitempty"`
+	TargetRef   TargetRef                `json:"targetRef"`
+	Uid         UID                      `json:"uid"`
 }
 
 // EnrollmentStatusPhase defines model for EnrollmentStatus.Phase.
@@ -4401,6 +4417,11 @@ type ProviderScope struct {
 	ExcessPermissions *[]string `json:"excessPermissions,omitempty"`
 	ScopeKnown        bool      `json:"scopeKnown"`
 	VerifiedAt        Timestamp `json:"verifiedAt"`
+}
+
+// QuarantineReleaseInput defines model for QuarantineReleaseInput.
+type QuarantineReleaseInput struct {
+	IncidentId UID `json:"incidentId"`
 }
 
 // ReauthInput defines model for ReauthInput.
@@ -5501,7 +5522,7 @@ type RateLimited = Problem
 
 // StreamCursorGone defines model for StreamCursorGone.
 type StreamCursorGone struct {
-	Code   any           `json:"code"`
+	Code   string        `json:"code"`
 	Detail string        `json:"detail"`
 	Errors *[]FieldIssue `json:"errors,omitempty"`
 
@@ -5512,7 +5533,7 @@ type StreamCursorGone struct {
 	Remedies             *[]Remedy `json:"remedies,omitempty"`
 	RequestId            UID       `json:"requestId"`
 	Retryable            bool      `json:"retryable"`
-	Status               any       `json:"status"`
+	Status               int       `json:"status"`
 	Title                string    `json:"title"`
 	Type                 string    `json:"type"`
 }
@@ -5918,6 +5939,18 @@ type ListAgentParams struct {
 
 // GetAgentParams defines parameters for GetAgent.
 type GetAgentParams struct {
+	// AcceptLanguage 표시용 메시지 언어 선택.
+	AcceptLanguage *AcceptLanguage `json:"Accept-Language,omitempty"`
+}
+
+// ReleaseAgentQuarantineParams defines parameters for ReleaseAgentQuarantine.
+type ReleaseAgentQuarantineParams struct {
+	// IdempotencyKey 주체·범위·작업·입력에 결속한 키.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+
+	// CodenameStepUp 이 동작에 결속한 일회 MFA 증거.
+	CodenameStepUp StepUpRequired `json:"Codename-Step-Up"`
+
 	// AcceptLanguage 표시용 메시지 언어 선택.
 	AcceptLanguage *AcceptLanguage `json:"Accept-Language,omitempty"`
 }
@@ -6890,6 +6923,9 @@ type PlanOperationCancelJSONRequestBody = BaseGeneration
 
 // PlanResolveHeldOperationJSONRequestBody defines body for PlanResolveHeldOperation for application/json ContentType.
 type PlanResolveHeldOperationJSONRequestBody = ResolveHeldOperationPlan
+
+// ReleaseAgentQuarantineJSONRequestBody defines body for ReleaseAgentQuarantine for application/json ContentType.
+type ReleaseAgentQuarantineJSONRequestBody = QuarantineReleaseInput
 
 // DisableAIJSONRequestBody defines body for DisableAI for application/json ContentType.
 type DisableAIJSONRequestBody = BaseGeneration
@@ -9024,6 +9060,20 @@ type ClientInterface interface {
 	// Corresponds with GET /api/v1/organizations/{orgId}/agents/{agentId} (the `GetAgent` operationId).
 	GetAgent(ctx context.Context, orgId OrgId, agentId AgentId, params *GetAgentParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ReleaseAgentQuarantineWithBody 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/quarantine/release (the `ReleaseAgentQuarantine` operationId).
+	ReleaseAgentQuarantineWithBody(ctx context.Context, orgId OrgId, agentId AgentId, params *ReleaseAgentQuarantineParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReleaseAgentQuarantine 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/quarantine/release (the `ReleaseAgentQuarantine` operationId).
+	ReleaseAgentQuarantine(ctx context.Context, orgId OrgId, agentId AgentId, params *ReleaseAgentQuarantineParams, body ReleaseAgentQuarantineJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// DisableAIWithBody 조직 단위 AI 쓰기 정책 세대를 변경한다.
 	//
 	// Takes any type of body and a specified content type.
@@ -10785,6 +10835,40 @@ func (c *Client) ListAgent(ctx context.Context, orgId OrgId, params *ListAgentPa
 // Corresponds with GET /api/v1/organizations/{orgId}/agents/{agentId} (the `GetAgent` operationId).
 func (c *Client) GetAgent(ctx context.Context, orgId OrgId, agentId AgentId, params *GetAgentParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetAgentRequest(c.Server, orgId, agentId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReleaseAgentQuarantineWithBody 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/quarantine/release (the `ReleaseAgentQuarantine` operationId).
+func (c *Client) ReleaseAgentQuarantineWithBody(ctx context.Context, orgId OrgId, agentId AgentId, params *ReleaseAgentQuarantineParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReleaseAgentQuarantineRequestWithBody(c.Server, orgId, agentId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReleaseAgentQuarantine 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/quarantine/release (the `ReleaseAgentQuarantine` operationId).
+func (c *Client) ReleaseAgentQuarantine(ctx context.Context, orgId OrgId, agentId AgentId, params *ReleaseAgentQuarantineParams, body ReleaseAgentQuarantineJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReleaseAgentQuarantineRequest(c.Server, orgId, agentId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -15593,6 +15677,93 @@ func NewGetAgentRequest(server string, orgId OrgId, agentId AgentId, params *Get
 			}
 
 			req.Header.Set("Accept-Language", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewReleaseAgentQuarantineRequest calls the generic ReleaseAgentQuarantine builder with application/json body
+func NewReleaseAgentQuarantineRequest(server string, orgId OrgId, agentId AgentId, params *ReleaseAgentQuarantineParams, body ReleaseAgentQuarantineJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewReleaseAgentQuarantineRequestWithBody(server, orgId, agentId, params, "application/json", bodyReader)
+}
+
+// NewReleaseAgentQuarantineRequestWithBody constructs an http.Request for the ReleaseAgentQuarantine method, with any body, and a specified content type
+func NewReleaseAgentQuarantineRequestWithBody(server string, orgId OrgId, agentId AgentId, params *ReleaseAgentQuarantineParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "orgId", orgId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "agentId", agentId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/organizations/" + pathParam0 + "/agents/" + pathParam1 + "/quarantine/release"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("Idempotency-Key", headerParam0)
+
+		var headerParam1 string
+
+		headerParam1, err = runtime.StyleParamWithOptions("simple", false, "Codename-Step-Up", params.CodenameStepUp, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("Codename-Step-Up", headerParam1)
+
+		if params.AcceptLanguage != nil {
+			var headerParam2 string
+
+			headerParam2, err = runtime.StyleParamWithOptions("simple", false, "Accept-Language", *params.AcceptLanguage, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Accept-Language", headerParam2)
 		}
 
 	}
@@ -23590,6 +23761,20 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /api/v1/organizations/{orgId}/agents/{agentId} (the `GetAgent` operationId).
 	GetAgentWithResponse(ctx context.Context, orgId OrgId, agentId AgentId, params *GetAgentParams, reqEditors ...RequestEditorFn) (*GetAgentResponse, error)
 
+	// ReleaseAgentQuarantineWithBodyWithResponse 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/quarantine/release (the `ReleaseAgentQuarantine` operationId).
+	ReleaseAgentQuarantineWithBodyWithResponse(ctx context.Context, orgId OrgId, agentId AgentId, params *ReleaseAgentQuarantineParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReleaseAgentQuarantineResponse, error)
+
+	// ReleaseAgentQuarantineWithResponse 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/quarantine/release (the `ReleaseAgentQuarantine` operationId).
+	ReleaseAgentQuarantineWithResponse(ctx context.Context, orgId OrgId, agentId AgentId, params *ReleaseAgentQuarantineParams, body ReleaseAgentQuarantineJSONRequestBody, reqEditors ...RequestEditorFn) (*ReleaseAgentQuarantineResponse, error)
+
 	// DisableAIWithBodyWithResponse 조직 단위 AI 쓰기 정책 세대를 변경한다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -28976,6 +29161,138 @@ func (r GetAgentResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r GetAgentResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ReleaseAgentQuarantineResponse401Headers the declared response headers of an HTTP 401 response for ReleaseAgentQuarantine
+type ReleaseAgentQuarantineResponse401Headers struct {
+	WWWAuthenticate *string
+}
+
+// ReleaseAgentQuarantineResponse429Headers the declared response headers of an HTTP 429 response for ReleaseAgentQuarantine
+type ReleaseAgentQuarantineResponse429Headers struct {
+	RetryAfter *int
+}
+
+type ReleaseAgentQuarantineResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON410 the response for an HTTP 410 `application/problem+json` response
+	ApplicationproblemJSON410 *Gone
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *TooLarge
+	// ApplicationproblemJSON415 the response for an HTTP 415 `application/problem+json` response
+	ApplicationproblemJSON415 *UnsupportedMediaType
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *Problem
+	// Headers401 the parsed response headers for an HTTP 401 response
+	Headers401 *ReleaseAgentQuarantineResponse401Headers
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *ReleaseAgentQuarantineResponse429Headers
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ReleaseAgentQuarantineResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ReleaseAgentQuarantineResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ReleaseAgentQuarantineResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ReleaseAgentQuarantineResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ReleaseAgentQuarantineResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON410 returns the response for an HTTP 410 `application/problem+json` response
+func (r ReleaseAgentQuarantineResponse) GetApplicationproblemJSON410() *Gone {
+	return r.ApplicationproblemJSON410
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r ReleaseAgentQuarantineResponse) GetApplicationproblemJSON413() *TooLarge {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON415 returns the response for an HTTP 415 `application/problem+json` response
+func (r ReleaseAgentQuarantineResponse) GetApplicationproblemJSON415() *UnsupportedMediaType {
+	return r.ApplicationproblemJSON415
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ReleaseAgentQuarantineResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ReleaseAgentQuarantineResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ReleaseAgentQuarantineResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r ReleaseAgentQuarantineResponse) GetApplicationproblemJSONDefault() *Problem {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r ReleaseAgentQuarantineResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ReleaseAgentQuarantineResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ReleaseAgentQuarantineResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ReleaseAgentQuarantineResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -41232,6 +41549,32 @@ func (c *ClientWithResponses) GetAgentWithResponse(ctx context.Context, orgId Or
 	return ParseGetAgentResponse(rsp)
 }
 
+// ReleaseAgentQuarantineWithBodyWithResponse 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/quarantine/release (the `ReleaseAgentQuarantine` operationId).
+func (c *ClientWithResponses) ReleaseAgentQuarantineWithBodyWithResponse(ctx context.Context, orgId OrgId, agentId AgentId, params *ReleaseAgentQuarantineParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReleaseAgentQuarantineResponse, error) {
+	rsp, err := c.ReleaseAgentQuarantineWithBody(ctx, orgId, agentId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReleaseAgentQuarantineResponse(rsp)
+}
+
+// ReleaseAgentQuarantineWithResponse 유효 인증서 에이전트의 중복 신원 격리를 MFA 승인 후 해제한다.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/organizations/{orgId}/agents/{agentId}/quarantine/release (the `ReleaseAgentQuarantine` operationId).
+func (c *ClientWithResponses) ReleaseAgentQuarantineWithResponse(ctx context.Context, orgId OrgId, agentId AgentId, params *ReleaseAgentQuarantineParams, body ReleaseAgentQuarantineJSONRequestBody, reqEditors ...RequestEditorFn) (*ReleaseAgentQuarantineResponse, error) {
+	rsp, err := c.ReleaseAgentQuarantine(ctx, orgId, agentId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReleaseAgentQuarantineResponse(rsp)
+}
+
 // DisableAIWithBodyWithResponse 조직 단위 AI 쓰기 정책 세대를 변경한다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -47378,6 +47721,135 @@ func ParseGetAgentResponse(rsp *http.Response) (*GetAgentResponse, error) {
 		response.Headers401 = &headers
 	case rsp.StatusCode == 429:
 		var headers GetAgentResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseReleaseAgentQuarantineResponse parses an HTTP response from a ReleaseAgentQuarantineWithResponse call
+func ParseReleaseAgentQuarantineResponse(rsp *http.Response) (*ReleaseAgentQuarantineResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ReleaseAgentQuarantineResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 410:
+		var dest Gone
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON410 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest TooLarge
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest UnsupportedMediaType
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Problem
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 401:
+		var headers ReleaseAgentQuarantineResponse401Headers
+		if values := rsp.Header.Values("WWW-Authenticate"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "WWW-Authenticate", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.WWWAuthenticate = &value
+		}
+		response.Headers401 = &headers
+	case rsp.StatusCode == 429:
+		var headers ReleaseAgentQuarantineResponse429Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {

@@ -77,7 +77,7 @@ func cloudflaredInspectFixture(name string, labels map[string]string, file, port
 			"Entrypoint": []string{"/usr/local/bin/cloudflared"}},
 		"HostConfig": map[string]any{"NetworkMode": "edge-network-id", "ReadonlyRootfs": true,
 			"LogConfig": map[string]string{"Type": "none"}, "CapDrop": []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges=true"},
-			"Mounts": []any{map[string]any{"Type": "bind", "Source": file, "Target": connectorTokenPath, "ReadOnly": true}}},
+			"Mounts": []any{map[string]any{"Type": "bind", "Source": file, "Target": connectorMountPath, "ReadOnly": true}}},
 		"State":           map[string]bool{"Running": running},
 		"NetworkSettings": map[string]any{"Ports": map[string]any{"2000/tcp": []map[string]string{{"HostIp": "127.0.0.1", "HostPort": port}}}},
 	}))

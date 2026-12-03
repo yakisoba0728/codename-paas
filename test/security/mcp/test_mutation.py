@@ -1,0 +1,76 @@
+"""Regression cases for the mutation harness's verdicts.
+
+Only a guarding test that ran and failed on its expected assertion detects a mutant; a pass is a survivor and
+another assertion is reported as such. A build failure, timeout, skipped or missing test, an exit code that
+disagrees with the test events and an edit that no longer matches exactly once are harness errors.
+"""
+
+import importlib.util
+import pathlib
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+# The harness records whether the checkout is clean, so importing it must not leave a bytecode cache behind.
+sys.dont_write_bytecode = True
+SPEC = importlib.util.spec_from_file_location("mutation", pathlib.Path(__file__).resolve().with_name("mutation.py"))
+mutation = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(mutation)
+GO_DIRECTIVE = next(line for line in (mutation.ROOT / "go.mod").read_text().splitlines() if line.startswith("go "))
+GUARD = (".", "TestGuard", "guard removed")
+
+
+class TestMutationVerdicts(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="cn-mutation-check-")
+        self.addCleanup(scratch.cleanup)
+        self.module = pathlib.Path(scratch.name)
+        (self.module / "go.mod").write_text(f"module example.test/probe\n\n{GO_DIRECTIVE}\n")
+
+    def judge(self, source):
+        (self.module / "probe_test.go").write_text("package probe\n\n" + source)
+        return mutation.judge([GUARD], mutation.run_suites(self.module, [GUARD]))[0]
+
+    def test_only_the_expected_assertion_detects(self):
+        for source, verdict in (
+            ('import "testing"\n\nfunc TestGuard(t *testing.T) { t.Fatal("guard removed") }\n', "검출"),
+            ('import "testing"\n\nfunc TestGuard(t *testing.T) { t.Fatal("unrelated") }\n', "다른 단언"),
+            ('import "testing"\n\nfunc TestGuard(t *testing.T) {}\n', "생존"),
+        ):
+            with self.subTest(verdict):
+                self.assertEqual(self.judge(source), verdict)
+
+    def test_unjudgeable_runs_are_harness_errors(self):
+        for name, source, message, timeout in (
+            ("build failure", 'import "testing"\n\nfunc TestGuard(t *testing.T) { undefined() }\n', "빌드 실패",
+             mutation.TEST_TIMEOUT),
+            ("timeout", 'import (\n\t"testing"\n\t"time"\n)\n\n'
+             "func TestGuard(t *testing.T) { time.Sleep(time.Minute) }\n", "시험 시간 초과", 2),
+            ("skipped test", 'import "testing"\n\nfunc TestGuard(t *testing.T) { t.Skip("no fixture") }\n', "건너뜀",
+             mutation.TEST_TIMEOUT),
+            ("missing test", 'import "testing"\n\nfunc TestOther(t *testing.T) {}\n', "실행되지 않음",
+             mutation.TEST_TIMEOUT),
+            ("exit code", 'import (\n\t"os"\n\t"testing"\n)\n\n'
+             "func TestMain(m *testing.M) {\n\tm.Run()\n\tos.Exit(3)\n}\n\nfunc TestGuard(t *testing.T) {}\n",
+             "종료 코드", mutation.TEST_TIMEOUT),
+        ):
+            with self.subTest(name), mock.patch.object(mutation, "TEST_TIMEOUT", timeout):
+                with self.assertRaisesRegex(mutation.HarnessError, message):
+                    self.judge(source)
+
+    def test_every_guard_must_detect(self):
+        other = (".", "TestOther", "guard removed")
+        results = {GUARD[:2]: ("fail", "    probe_test.go:5: guard removed\n"), other[:2]: ("pass", "")}
+        self.assertEqual(mutation.judge([GUARD, other], results)[0], "생존")
+        results[other[:2]] = ("fail", "    probe_test.go:9: unrelated\n")
+        self.assertEqual(mutation.judge([GUARD, other], results)[0], "다른 단언")
+
+    def test_edits_must_match_exactly_once(self):
+        for text in ("nothing to edit", "target target"):
+            with self.subTest(text), self.assertRaisesRegex(mutation.HarnessError, "변이 대상 불일치"):
+                mutation.apply_edits(text, [("target", "")], "drift")
+
+
+if __name__ == "__main__":
+    unittest.main()

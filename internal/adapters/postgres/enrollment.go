@@ -31,7 +31,7 @@ func (s *IdentityStore) ApproveEnrollment(ctx context.Context, scope ports.Tenan
 	}
 	intent := ports.ActionIntent{Action: enrollmentApproval, Digest: input.RequestDigest,
 		Resource: ports.ScopedResource{Scope: scope.Ref(), Resource: work.ResourceRef{ID: input.ID}}}
-	replayDigest := work.Digest(sha256.Sum256(append(input.ID[:], input.RequestDigest[:]...)))
+	replayDigest := scopedEnrollmentDigest(input.ID, input.RequestDigest)
 	err := s.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
 		rows, err := NewPlanStore(s, nil).InTenant(tx)
 		if err != nil {
@@ -93,6 +93,10 @@ func readApprovedFleetEnrollment(ctx context.Context, rows *planRows, enrollment
 	return fleetEnrollment(values[0]), nil
 }
 
+func scopedEnrollmentDigest(id work.ID, digest work.Digest) work.Digest {
+	return sha256.Sum256(append(id[:], digest[:]...))
+}
+
 func (s *IdentityStore) approveEnrollmentOnce(ctx context.Context, tx ports.TenantTx, rows *planRows, stepUp ports.StepUpAuthenticator,
 	intent ports.ActionIntent, input ports.EnrollmentDecision, trust work.Generation, digest work.Digest) error {
 	result, err := s.FindTokenReplay(ctx, tx, enrollmentApproval, input.IdempotencyKey, digest)
@@ -130,6 +134,13 @@ func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.T
 	if row.Phase != "Pending" || row.RevokedAt.Valid || subtle.ConstantTimeCompare(row.Fingerprint, input.Fingerprint[:]) != 1 {
 		return errcode.AGENT001
 	}
+	incident, expired, err := activeQuarantine(ctx, rows, row.AgentID, trust)
+	if err != nil {
+		return err
+	}
+	if incident != input.Incident || (incident != (work.ID{}) && !expired) {
+		return errcode.PLAN003
+	}
 	receipt, err := stepUp.ConsumeInTx(ctx, tx, input.Session, intent, input.Proof)
 	if err != nil {
 		return err
@@ -137,10 +148,25 @@ func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.T
 	if !row.ExpiresAt.Time.After(receipt.ConsumedAt) {
 		return errcode.PLAN002
 	}
-	approver := postgresID(work.ID(input.Session.Subject))
-	err = rows.queries.InsertFleetEnrollmentDecision(ctx, sqlgen.InsertFleetEnrollmentDecisionParams{
+	if incident != (work.ID{}) {
+		if err := s.releaseQuarantine(ctx, tx, rows, row.AgentID.Bytes, incident, input.ID, input.Session.Subject,
+			receipt, "agent.identity.quarantine.release"); err != nil {
+			return err
+		}
+	}
+	if err := persistFleetEnrollmentApproval(ctx, rows, target, input.Session.Subject, row.Fingerprint, receipt); err != nil {
+		return err
+	}
+	return s.AppendInTx(ctx, tx, ports.AuditRecord{Action: enrollmentApproval,
+		SubjectID: input.Session.Subject, RequestID: tx.Session().TraceID()})
+}
+
+func persistFleetEnrollmentApproval(ctx context.Context, rows *planRows, target pgtype.UUID, subject ports.SubjectID,
+	fingerprint []byte, receipt ports.StepUpReceipt) error {
+	approver := postgresID(work.ID(subject))
+	err := rows.queries.InsertFleetEnrollmentDecision(ctx, sqlgen.InsertFleetEnrollmentDecisionParams{
 		OrgID: rows.org(), EnrollmentID: target, ApproverID: approver, MfaAt: timestamp(receipt.ConsumedAt),
-		MfaChallengeID: postgresID(work.ID(receipt.ChallengeID)), CsrFingerprint: row.Fingerprint,
+		MfaChallengeID: postgresID(work.ID(receipt.ChallengeID)), CsrFingerprint: fingerprint,
 	})
 	if err != nil {
 		return databaseError("could not record enrollment evidence", err)
@@ -151,8 +177,7 @@ func (s *IdentityStore) recordEnrollmentApproval(ctx context.Context, tx ports.T
 	if err := affected("could not approve enrollment", count, err); err != nil {
 		return err
 	}
-	return s.AppendInTx(ctx, tx, ports.AuditRecord{Action: enrollmentApproval,
-		SubjectID: input.Session.Subject, RequestID: tx.Session().TraceID()})
+	return nil
 }
 
 func checkRecoveryEnrollmentApproval(ctx context.Context, tx *tenantTx, enrollment work.ID, generation work.Generation) error {

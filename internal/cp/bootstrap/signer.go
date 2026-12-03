@@ -13,6 +13,7 @@ import (
 	"github.com/codename-dev/codename/internal/cp/signer"
 	"github.com/codename-dev/codename/internal/domain/trust"
 	"github.com/codename-dev/codename/internal/platform/clock"
+	"github.com/codename-dev/codename/internal/platform/validate"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 )
@@ -76,13 +77,12 @@ func readOwnedSeed(path string) ([ed25519.SeedSize]byte, error) {
 		return [ed25519.SeedSize]byte{}, errSignerKey
 	}
 	defer func() { _ = dir.Close() }()
-	file, err := dir.OpenFile(filepath.Base(path), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, info, err := validate.OpenRegular(dir, filepath.Base(path), os.O_RDONLY|syscall.O_NONBLOCK)
 	if err != nil {
 		return [ed25519.SeedSize]byte{}, errSignerKey
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil || (info.Mode() != 0o400 && info.Mode() != 0o600) || info.Size() != ed25519.SeedSize {
+	if (info.Mode() != 0o400 && info.Mode() != 0o600) || info.Size() != ed25519.SeedSize {
 		return [ed25519.SeedSize]byte{}, errSignerKey
 	}
 	owner, ok := info.Sys().(*syscall.Stat_t)
