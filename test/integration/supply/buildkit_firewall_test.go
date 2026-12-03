@@ -110,6 +110,8 @@ func awaitFirewallProbe(t *testing.T, ctx context.Context, docker dockerLab, inp
 
 func testPullAnchorLoss(t *testing.T, ctx context.Context, docker dockerLab, builder *buildkit.Builder, request buildkit.Request) {
 	t.Helper()
+	// Exercise a real pull even when earlier cases warmed the fixture's cache.
+	request.CacheScope.Project[1]++
 	writeDockerfile(t, request.ContextDir, "FROM "+buildkit.NetworkImage+"\nLABEL cn-r4-fixture=pull-only\n")
 	request.Secrets = nil
 	buildCtx, cancel := context.WithCancel(ctx)
