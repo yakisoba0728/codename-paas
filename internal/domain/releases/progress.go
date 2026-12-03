@@ -171,10 +171,14 @@ func (s *State) recordCurrent(result Result) {
 		return
 	}
 	if result.Effect == Failed {
-		if result.Token.Phase == VerifyServing {
-			r.Restoring, r.Status = true, Pending
-		} else {
+		switch {
+		case result.Token.Phase != VerifyServing:
 			s.retainFailedCandidate(command, result.PreviousStopped)
+			r.fail()
+		case command.Previous.valid() && command.Previous != command.Desired:
+			r.Restoring, r.Status = true, Pending
+		default:
+			// No other revision served before the shift, so the selector stays.
 			r.fail()
 		}
 		return

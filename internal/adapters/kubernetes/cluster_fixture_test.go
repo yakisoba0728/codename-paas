@@ -184,6 +184,13 @@ func (c *shiftCluster) service(name string) *core.Service {
 	return live
 }
 
+// updated counts the Service updates the executor made.
+func (c *shiftCluster) updated() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.updates)
+}
+
 func (c *shiftCluster) exists(deployment *apps.Deployment) bool {
 	c.t.Helper()
 	_, err := c.client.AppsV1().Deployments(deployment.Namespace).Get(c.t.Context(), deployment.Name, meta.GetOptions{})

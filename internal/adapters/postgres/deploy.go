@@ -193,7 +193,7 @@ func (db *tenantTx) deploymentSnapshot(ctx context.Context, app, revision work.I
 	if err != nil {
 		return deploy.Snapshot{}, databaseError("could not read deployment placements", err)
 	}
-	if err := db.reviewRolloutPlacements(ctx, application, lock.Spec, placements, len(wanted), scale); err != nil {
+	if err := db.reviewRolloutPlacements(ctx, application, lock.Spec, revision, placements, len(wanted), scale); err != nil {
 		return deploy.Snapshot{}, err
 	}
 	groups := make([]pgtype.UUID, 0, len(placements))

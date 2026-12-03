@@ -11,6 +11,7 @@ import (
 
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -185,6 +186,83 @@ func TestResumedShiftKeepsStoredVerifyBy(t *testing.T) {
 			if live.Spec.Selector[revisionKey] != selected || live.Annotations[switchKey] != "" || c.exists(candidate) == (sample.want != nil) ||
 				(lists == 0) != (sample.want != nil) || time.Since(started) >= c.executor.rolloutTimeout() {
 				t.Fatalf("resumed SHIFT selected %q after %d candidate lists in %v", live.Spec.Selector[revisionKey], lists, time.Since(started))
+			}
+		})
+	}
+}
+
+// returnFixture switches the selector to candidate 10 and builds the shift a
+// failed check signs: back to revision 9, which still drains, at a later fence
+// and expecting the candidate.
+func returnFixture(t *testing.T, timeout time.Duration) (*shiftCluster, *core.Service, runtime.KubernetesRevisionSpec,
+	runtime.KubernetesRevisionSpec, *apps.Deployment) {
+	t.Helper()
+	c, active, shift, candidate := switchFixture(t, timeout)
+	if err := c.executor.applyRevision(t.Context(), shift); err != nil {
+		t.Fatal(err)
+	}
+	back := guardedRevision()
+	back.Stage, back.ExpectedActiveRevisionID = runtime.KubernetesShift, shift.RevisionID
+	back.Ref.Generation, back.Ref.Fence = shift.Ref.Generation, shift.Ref.Fence+2
+	return c, active, shift, back, candidate
+}
+
+func TestShiftReturnsSelectorToTheReplacedRevision(t *testing.T) {
+	c, active, shift, back, candidate := returnFixture(t, 5*time.Second)
+	if err := c.executor.applyRevision(t.Context(), back); err != nil {
+		t.Fatal(err)
+	}
+	live := c.service(active.Name)
+	draining := map[string]time.Time{}
+	if err := decodeAnnotation(live, drainKey, &draining); err != nil {
+		t.Fatal(err)
+	}
+	if live.Spec.Selector[revisionKey] != back.RevisionID.String() || live.Annotations[selectionFromKey] != shift.RevisionID.String() ||
+		draining[shift.RevisionID.String()].IsZero() || !draining[back.RevisionID.String()].IsZero() || !c.exists(candidate) {
+		t.Fatalf("after the return: selector %q from %q, draining %v", live.Spec.Selector[revisionKey],
+			live.Annotations[selectionFromKey], draining)
+	}
+	// The same work again finds the selector back and changes nothing.
+	updates := c.updated()
+	if err := c.executor.applyRevision(t.Context(), back); err != nil || c.updated() != updates {
+		t.Fatalf("repeated return = %v after %d updates", err, c.updated()-updates)
+	}
+}
+
+// The node moves the selector back only from the candidate and only to a
+// revision that still serves.
+func TestShiftRefusesReturnsItCannotMake(t *testing.T) {
+	for _, sample := range []struct {
+		name    string
+		timeout time.Duration
+		before  func(c *shiftCluster, active *core.Service, back runtime.KubernetesRevisionSpec)
+		want    error
+	}{
+		{name: "a selector moved outside the work", timeout: 5 * time.Second, want: errcode.AGENT003,
+			before: func(c *shiftCluster, active *core.Service, back runtime.KubernetesRevisionSpec) {
+				moved := c.service(active.Name)
+				moved.Spec.Selector[revisionKey] = back.RevisionID.String()
+				if err := c.client.Tracker().Update(serviceResource, moved, moved.Namespace); err != nil {
+					c.t.Fatal(err)
+				}
+			}},
+		{name: "the replaced revision is gone", timeout: time.Second, want: errcode.RUN002,
+			before: func(c *shiftCluster, _ *core.Service, back runtime.KubernetesRevisionSpec) {
+				name := revisionDeploymentName(back.Ref.ID, back.RevisionID)
+				if err := c.client.AppsV1().Deployments(c.executor.config.Namespace).Delete(c.t.Context(), name, meta.DeleteOptions{}); err != nil {
+					c.t.Fatal(err)
+				}
+			}},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			c, active, _, back, candidate := returnFixture(t, sample.timeout)
+			sample.before(c, active, back)
+			selected, updates := c.service(active.Name).Spec.Selector[revisionKey], c.updated()
+			if err := c.executor.applyRevision(t.Context(), back); !errors.Is(err, sample.want) {
+				t.Fatalf("return = %v, want %v", err, sample.want)
+			}
+			if live := c.service(active.Name); live.Spec.Selector[revisionKey] != selected || c.updated() != updates || !c.exists(candidate) {
+				t.Fatalf("a refused return selected %q after %d updates", live.Spec.Selector[revisionKey], c.updated()-updates)
 			}
 		})
 	}

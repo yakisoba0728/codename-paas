@@ -7,6 +7,9 @@
 {{- if not (regexMatch "@sha256:[a-f0-9]{64}$" $image) -}}
 {{- fail "agent.image must be pinned by digest" -}}
 {{- end -}}
+{{- if not (regexMatch "@sha256:[a-f0-9]{64}$" .Values.networkProbeImage) -}}
+{{- fail "networkProbeImage must be pinned by digest" -}}
+{{- end -}}
 {{- $gateway := required "agent.gateway is required" $agent.gateway -}}
 {{- $installation := required "agent.installation is required" $agent.installation -}}
 {{- $target := required "agent.target is required" $agent.target -}}
@@ -19,7 +22,7 @@ data:
     {{ dict "Role" "cluster-connector" "InstallationID" $installation "OrganizationID" (required "agent.organization is required" $agent.organization) "TargetID" $target "TrustGeneration" (required "agent.trustGeneration is required" $agent.trustGeneration | int) "SigningKeyID" (required "agent.signingKeyID is required" $agent.signingKeyID) "SigningPublicKey" (required "agent.signingPublicKey is required" $agent.signingPublicKey) "CA" "/trust/ca.pem" "CAFingerprint" (required "agent.caFingerprint is required" $agent.caFingerprint | trimPrefix "sha256:") "EnrollmentAddress" (required "agent.enrollmentAddress is required" $agent.enrollmentAddress) "Identity" "/state/agent/node.key" "Certificate" "/state/agent/node.pem" "Journal" "/state/agent/journal.db" "ReturnDirectory" "/state/agent" | toJson }}
   runtime.json: |-
     {{- $access := dict "server" "https://kubernetes.default.svc" "caFile" "/kubernetes/ca.crt" "tokenFile" "/kubernetes/token" }}
-    {{- $routing := dict "Namespace" .Release.Namespace "WorkloadServiceAccount" .Values.workloadServiceAccount "Profile" .Values.profile "Class" .Values.className "Controller" (required "agent.controller is required" $agent.controller) "gatewayName" .Values.gatewayName "gatewayNamespace" (default .Release.Namespace .Values.gatewayNamespace) "gatewayListener" (required "agent.gatewayListener is required" $agent.gatewayListener) "listener" $agent.gatewayListener "TLSSecret" (required "agent.tlsSecret is required" $agent.tlsSecret) }}
+    {{- $routing := dict "Namespace" .Release.Namespace "WorkloadServiceAccount" .Values.workloadServiceAccount "Profile" .Values.profile "Class" .Values.className "Controller" (required "agent.controller is required" $agent.controller) "gatewayName" .Values.gatewayName "gatewayNamespace" (default .Release.Namespace .Values.gatewayNamespace) "gatewayListener" (required "agent.gatewayListener is required" $agent.gatewayListener) "listener" $agent.gatewayListener "TLSSecret" (required "agent.tlsSecret is required" $agent.tlsSecret) "networkProbeImage" .Values.networkProbeImage }}
     {{ dict "role" "cluster-connector" "runtime" "kubernetes" "installationId" $installation "targetId" $target "enrollmentFile" "/state/agent/session.json" "kubernetes" (dict "serviceAccount" $access "routing" $routing) | toJson }}
 ---
 apiVersion: apps/v1

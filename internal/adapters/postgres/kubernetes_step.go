@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/releases"
@@ -12,6 +14,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -26,10 +29,13 @@ type KubernetesStep struct {
 	Policy, Generation, Enrollment                                                 uint64
 	RestartOrdinal, PreviousOrdinal                                                uint64
 	DrainTimeout                                                                   time.Duration
+	RequiredNodeLabels                                                             []runtime.KubernetesNodeLabel
 }
 
-const connectorLimitsJoin = `
-LEFT JOIN LATERAL (` + rolloutLimitColumns + `
+// connectorPlacementJoin reads what the API approved for the placement in the
+// revision spec: its rollout limits and the node labels it requires.
+const connectorPlacementJoin = `
+LEFT JOIN LATERAL (` + rolloutLimitColumns + `, entry->'scheduling'->'require' AS require
     FROM jsonb_array_elements(CASE WHEN jsonb_typeof(revision.immutable_spec->'placements')='array'
          THEN revision.immutable_spec->'placements' END) AS entry
     WHERE entry->>'name'=placement.name::text
@@ -45,6 +51,16 @@ func connectorDrainTimeout(seconds int32) (time.Duration, error) {
 	default:
 		return time.Duration(seconds) * time.Second, nil
 	}
+}
+
+// connectorNodeLabels are the node labels an approved placement requires, in key order.
+func connectorNodeLabels(require []byte) ([]runtime.KubernetesNodeLabel, error) {
+	labels, err := requiredLabels(require)
+	var required []runtime.KubernetesNodeLabel
+	for _, key := range slices.Sorted(maps.Keys(labels)) {
+		required = append(required, runtime.KubernetesNodeLabel{Key: key, Value: labels[key]})
+	}
+	return required, err
 }
 
 const connectorRestartJoin = `
@@ -82,7 +98,8 @@ const kubernetesStepInput = `
 SELECT o.project_id, o.environment_id, application.id, service.id, revision.id, placement.id, target.id, agent.id,
        binding.namespace::text, image.repository, artifact.digest::bytea, backend.number,
        o.policy_generation::bigint, application.generation::bigint, agent.enrollment_generation::bigint,
-       coalesce(restart.issued_ordinal,0)::bigint, coalesce(restart.previous_ordinal,0)::bigint, coalesce(rollout.drain,-1)
+       coalesce(restart.issued_ordinal,0)::bigint, coalesce(restart.previous_ordinal,0)::bigint, coalesce(rollout.drain,-1),
+       rollout.require
 FROM operations AS o
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
 JOIN applications AS application ON (application.org_id, application.id) = (o.org_id, o.subject_id)
@@ -98,15 +115,70 @@ JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (appl
          OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci'))))
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
-JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + revisionImageJoin + connectorLimitsJoin + `
+JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + revisionImageJoin + connectorPlacementJoin + `
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND placement.id = $4
   AND o.authority = 'managed' AND o.scope_kind = 'environment' AND p.phase = 'Applied'` + matchesRevisionImage + `
   AND placement.desired_replicas = 1 AND member.runtime = 'kubernetes' AND target.runtime = 'kubernetes'
   AND agent.approved_at IS NOT NULL AND agent.revoked_at IS NULL AND agent.trust_generation = o.trust_generation
   AND agent.approved_roles = ARRAY['cluster-connector']::agent_role[]` + connectorReleaseApproval + ` LIMIT 2`
 
-// PrepareKubernetesStep leases one connector step and records its signing intent.
-func (store *Store) PrepareKubernetesStep(ctx context.Context, key ports.StepKey, placement ports.ID, action work.ActionKind,
+// PlacedRevision is what one revision of a connector service declares for its
+// placement: the image, the port its routes use and the node labels it requires.
+type PlacedRevision struct {
+	ID                 ports.ID
+	Repository         string
+	ImageDigest        work.Digest
+	Port               uint32
+	RequiredNodeLabels []runtime.KubernetesNodeLabel
+}
+
+// placedRevision reads a revision of the placement's service under the guards
+// of an approved one. A selector restoration returns to it.
+const placedRevision = `
+SELECT image.repository, artifact.digest::bytea, backend.number, rollout.require
+FROM placements AS placement
+JOIN services AS service ON (service.org_id, service.id) = (placement.org_id, placement.service_id)
+JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (placement.org_id, placement.application_id)
+JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
+JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
+JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + revisionImageJoin + connectorPlacementJoin + `
+WHERE placement.org_id = $1 AND placement.id = $2 AND service.id = $3 AND revision.id = $4
+  AND registry.pull_version_id IS NULL` + matchesRevisionImage + `
+  AND NOT EXISTS (SELECT FROM revision_secrets s WHERE s.org_id = revision.org_id AND s.revision_id = revision.id)
+LIMIT 2`
+
+// loadPlacedRevision answers pgx.ErrNoRows unless exactly one shape qualifies.
+func loadPlacedRevision(ctx context.Context, tx pgx.Tx, org, placement, service, revision ports.ID) (PlacedRevision, error) {
+	placed := PlacedRevision{ID: revision}
+	var digest, require []byte
+	var port int32
+	rows, err := tx.Query(ctx, placedRevision, postgresID(org), postgresID(placement), postgresID(service), postgresID(revision))
+	if err != nil {
+		return placed, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return placed, err
+		}
+		return placed, pgx.ErrNoRows
+	}
+	if err := rows.Scan(&placed.Repository, &digest, &port, &require); err != nil {
+		return placed, err
+	}
+	if rows.Next() || len(digest) != len(placed.ImageDigest) || port <= 0 || port > 65535 {
+		return placed, pgx.ErrNoRows
+	}
+	placed.ImageDigest, placed.Port = work.Digest(digest), unsignedStepNumber(port)
+	if placed.RequiredNodeLabels, err = connectorNodeLabels(require); err != nil {
+		return placed, err
+	}
+	return placed, rows.Err()
+}
+
+// PrepareKubernetesStep leases one connector step and records its signing
+// intent. A selector restoration names the revision it returns to.
+func (store *Store) PrepareKubernetesStep(ctx context.Context, key ports.StepKey, placement, restored ports.ID, action work.ActionKind,
 	input func(KubernetesStep) ([]byte, work.Digest, error)) (ports.LeaseFence, error) {
 	authorized := kubernetesIntentAction(action)
 	if key.HolderID == (work.ID{}) || placement == (work.ID{}) || authorized == "" {
@@ -118,7 +190,7 @@ func (store *Store) PrepareKubernetesStep(ctx context.Context, key ports.StepKey
 		if _, err := store.lockOperation(ctx, q, key); err != nil {
 			return err
 		}
-		source, err := loadKubernetesStep(ctx, tx, key, placement)
+		source, err := loadSelectedStep(ctx, tx, key, placement, restored)
 		if err != nil {
 			return err
 		}
@@ -154,6 +226,25 @@ func (store *Store) PrepareKubernetesStep(ctx context.Context, key ports.StepKey
 	return fence, err
 }
 
+// loadSelectedStep reads the step with the revision its work describes: the
+// one the plan approved, or the restored one.
+func loadSelectedStep(ctx context.Context, tx pgx.Tx, key ports.StepKey, placement, restored ports.ID) (KubernetesStep, error) {
+	source, err := loadKubernetesStep(ctx, tx, key, placement)
+	if err != nil || restored == (ports.ID{}) {
+		return source, err
+	}
+	placed, err := loadPlacedRevision(ctx, tx, key.OrganizationID, source.Placement, source.Service, restored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return source, errcode.WORK001
+	}
+	if err != nil {
+		return source, databaseError("could not load the restored connector revision", err)
+	}
+	source.Revision, source.Repository, source.ImageDigest, source.Port, source.RequiredNodeLabels =
+		placed.ID, placed.Repository, placed.ImageDigest, placed.Port, placed.RequiredNodeLabels
+	return source, nil
+}
+
 func kubernetesIntentAction(action work.ActionKind) string {
 	if action == work.ActionEnsureRevision {
 		return "EnsureRevision"
@@ -167,7 +258,7 @@ func kubernetesIntentAction(action work.ActionKind) string {
 func loadKubernetesStep(ctx context.Context, tx pgx.Tx, key ports.StepKey, placementID ports.ID) (KubernetesStep, error) {
 	var step KubernetesStep
 	var project, env, app, service, revision, placement, target, agent pgtype.UUID
-	var digest []byte
+	var digest, require []byte
 	var port, drain int32
 	var policy, generation, enrollment, issued, previous int64
 	rows, err := tx.Query(ctx, kubernetesStepInput, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)),
@@ -183,7 +274,7 @@ func loadKubernetesStep(ctx context.Context, tx pgx.Tx, key ports.StepKey, place
 		return step, errcode.WORK001
 	}
 	if err := rows.Scan(&project, &env, &app, &service, &revision, &placement, &target, &agent, &step.Namespace, &step.Repository,
-		&digest, &port, &policy, &generation, &enrollment, &issued, &previous, &drain); err != nil {
+		&digest, &port, &policy, &generation, &enrollment, &issued, &previous, &drain, &require); err != nil {
 		return step, databaseError("could not read planned connector step", err)
 	}
 	if rows.Next() || len(digest) != len(step.ImageDigest) || port <= 0 || port > 65535 {
@@ -195,6 +286,9 @@ func loadKubernetesStep(ctx context.Context, tx pgx.Tx, key ports.StepKey, place
 	step.Policy, step.Generation, step.Enrollment = unsignedCounter(policy), unsignedCounter(generation), unsignedCounter(enrollment)
 	step.RestartOrdinal, step.PreviousOrdinal = unsignedCounter(issued), unsignedCounter(previous)
 	if step.DrainTimeout, err = connectorDrainTimeout(drain); err != nil {
+		return step, err
+	}
+	if step.RequiredNodeLabels, err = connectorNodeLabels(require); err != nil {
 		return step, err
 	}
 	return step, databaseError("could not finish planned connector step", rows.Err())
@@ -289,7 +383,7 @@ func (db *tenantTx) awaitConnectorDrain(ctx context.Context, cmd releases.Comman
 	err := db.raw.QueryRow(ctx, `
 SELECT coalesce(rollout.drain,-1)
 FROM revisions AS revision
-JOIN placements AS placement ON (placement.org_id,placement.application_id)=(revision.org_id,revision.application_id)`+connectorLimitsJoin+`
+JOIN placements AS placement ON (placement.org_id,placement.application_id)=(revision.org_id,revision.application_id)`+connectorPlacementJoin+`
 WHERE revision.org_id=$1 AND revision.id=$2 AND placement.id=$3`,
 		db.org(), postgresID(cmd.Desired.ID), postgresID(cmd.PlacementID)).Scan(&seconds)
 	if err != nil {
@@ -308,7 +402,8 @@ WHERE revision.org_id=$1 AND revision.id=$2 AND placement.id=$3`,
 // settlesWithoutNodeWork lists the connector commands whose effect an earlier
 // signed receipt already established. Verify follows the receipt that created
 // the candidate, and the node checks readiness itself before it moves the
-// selector. Drain and Retire are empty when no earlier revision was serving.
+// selector. Drain follows the selector the node last confirmed, and Retire is
+// empty when no earlier revision was serving.
 func settlesWithoutNodeWork(run *releases.Run) bool {
 	cmd := run.Current
 	if cmd.Token.Target.Kind != work.RuntimeKubernetes || cmd.Restart || len(run.Results) == 0 {
@@ -322,7 +417,7 @@ func settlesWithoutNodeWork(run *releases.Run) bool {
 	case releases.Verify:
 		return last.Token.Phase == releases.Prepare
 	case releases.Drain:
-		return last.Token.Phase == releases.VerifyServing
+		return last.Token.Phase == releases.VerifyServing || last.Token.Phase == releases.RestoreSelector
 	case releases.Retire:
 		return last.Token.Phase == releases.Drain && cmd.Retiring == (releases.Revision{})
 	case releases.Prepare, releases.Shift, releases.VerifyServing, releases.RestoreSelector, releases.Restore:

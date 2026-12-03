@@ -13,6 +13,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -84,7 +86,7 @@ func TestConnectorLedger(t *testing.T) {
 		Target: target, Agent: agent, Namespace: "ledger-workload", Repository: "docker.io/traefik/whoami", Port: 80,
 		ImageDigest: lab.image, Policy: 1, Generation: 1, Enrollment: 2, DrainTimeout: 4 * time.Second,
 	}
-	if step, err := lab.probe(); err != nil || step != want {
+	if step, err := lab.probe(); err != nil || !reflect.DeepEqual(step, want) {
 		t.Fatalf("worker reading = %+v, %v; want %+v", step, err, want)
 	}
 	if _, err := lab.propose(0, work.ActionApplyRoute, []byte("route")); !errors.Is(err, errcode.WORK001) {
@@ -195,6 +197,86 @@ func TestConnectorLedger(t *testing.T) {
 		t.Fatalf("a replaced connector: worker %+v, %v; signer %v", replacement, proposed, signed)
 	}
 	require(t, lab.signable(0))
+
+	// The labels a placement requires come from the revision the API approved,
+	// in key order, to the worker and the signer alike. A require that is not
+	// an object of label values stops both.
+	scheduling := func(value string) {
+		lab.exec(`UPDATE codename.revisions SET immutable_spec = jsonb_set(immutable_spec, '{placements,0,scheduling}', $1::jsonb)
+WHERE id = $2`, value, ledgerRevision)
+	}
+	// The application's current specification no longer decides the labels of
+	// a revision deployed before it changed.
+	lab.exec(`UPDATE codename.applications SET spec = jsonb_set(revision.immutable_spec, '{placements,0,scheduling}',
+	'{"require":{"kubernetes.io/os":"windows"}}') FROM codename.revisions AS revision
+WHERE revision.id = $1 AND applications.id = revision.application_id`, ledgerRevision)
+	scheduling(`{"require":{"kubernetes.io/os":"linux","example.test/zone":"edge"}}`)
+	labels := []runtime.KubernetesNodeLabel{{Key: "example.test/zone", Value: "edge"}, {Key: "kubernetes.io/os", Value: "linux"}}
+	labelled, err := lab.probe()
+	var approved postgres.KubernetesStepEvidence
+	lab.sign(0, func(tx *postgres.SigningStepTx) error {
+		var err error
+		approved, err = tx.KubernetesEvidence(lab.ctx)
+		return err
+	})
+	if err != nil || !slices.Equal(labelled.RequiredNodeLabels, labels) || !slices.Equal(approved.RequiredNodeLabels, labels) {
+		t.Fatalf("required node labels: worker %+v, %v; signer %+v", labelled.RequiredNodeLabels, err, approved.RequiredNodeLabels)
+	}
+	for _, malformed := range []string{`{"require":"kubernetes.io/os=linux"}`, `{"require":{"kubernetes.io/os":1}}`, `{"require":null}`} {
+		scheduling(malformed)
+		_, proposed := lab.probe()
+		signed := lab.signable(0)
+		if !errors.Is(proposed, errcode.RUN001) || !errors.Is(signed, errcode.RUN001) {
+			t.Fatalf("scheduling %s: worker %v, signer %v", malformed, proposed, signed)
+		}
+	}
+	lab.exec(`UPDATE codename.revisions SET immutable_spec = immutable_spec #- '{placements,0,scheduling}' WHERE id = $1`, ledgerRevision)
+
+	// A return of the selector describes the revision it returns to as an
+	// earlier release approved that revision, to the worker and the signer
+	// alike, under the guards of an approved revision.
+	previous, previousArtifact := newFixtureID(t), newFixtureID(t)
+	previousImage := sha256.Sum256([]byte("previous connector image"))
+	execute(t, lab.ctx, lab.admin, strings.NewReplacer("RELEASE_PLAN", newFixtureID(t).String(), "RELEASE_OPERATION", newFixtureID(t).String(),
+		"RELEASE_REVISION", previous.String(), "RELEASE_GENERATION", "1", "IMG_HEX", hex.EncodeToString(previousImage[:])).
+		Replace(read(t, "../docker/k3s_product_release.sql")))
+	lab.exec(`INSERT INTO codename.artifact_submissions (org_id,project_id,environment_id,application_id,id,registry_id,digest,platforms)
+SELECT org_id,project_id,environment_id,application_id,$1,registry_id,$2,platforms FROM codename.artifact_submissions
+WHERE id = '00000000-0000-4000-8000-0000000001c7'`, previousArtifact, previousImage[:])
+	lab.exec(`UPDATE codename.revision_artifacts SET artifact_id = $1 WHERE revision_id = $2`, previousArtifact, previous)
+	lab.exec(`UPDATE codename.revisions SET immutable_spec = jsonb_set(immutable_spec, '{placements,0,scheduling}',
+	'{"require":{"example.test/zone":"edge"}}') WHERE id = $1`, previous)
+	placedBySigner := func(revision ports.ID) (postgres.PlacedRevision, error) {
+		var placed postgres.PlacedRevision
+		err := lab.signer.InSigningStep(lab.ctx, lab.installation, lab.step(0), func(tx *postgres.SigningStepTx) error {
+			var err error
+			placed, err = tx.PlacedRevision(lab.ctx, evidence, revision)
+			return err
+		})
+		return placed, err
+	}
+	edge := []runtime.KubernetesNodeLabel{{Key: "example.test/zone", Value: "edge"}}
+	step, proposed := lab.returning(previous)
+	placed, signed := placedBySigner(previous)
+	if proposed != nil || signed != nil || step.Revision != previous || step.ImageDigest != previousImage || step.Port != 80 ||
+		step.Repository != want.Repository || !slices.Equal(step.RequiredNodeLabels, edge) || step.Generation != want.Generation ||
+		placed.ID != previous || placed.ImageDigest != previousImage || placed.Port != 80 || placed.Repository != want.Repository ||
+		!slices.Equal(placed.RequiredNodeLabels, edge) {
+		t.Fatalf("return of the selector: worker %+v, %v; signer %+v, %v", step, proposed, placed, signed)
+	}
+	pinned := `UPDATE codename.revisions SET immutable_spec = jsonb_set(immutable_spec, '{source,image}', to_jsonb($1::text)) WHERE id = $2`
+	lab.exec(pinned, "docker.io/traefik/whoami@sha256:"+strings.Repeat("0", 64), previous)
+	_, proposed = lab.returning(previous)
+	_, signed = placedBySigner(previous)
+	lab.exec(pinned, "docker.io/traefik/whoami:v1.11", previous)
+	if !errors.Is(proposed, errcode.WORK001) || !errors.Is(signed, postgres.ErrNotFound) {
+		t.Fatalf("a revision pinned to another image: worker %v, signer %v", proposed, signed)
+	}
+	unknown := newFixtureID(t)
+	_, proposed = lab.returning(unknown)
+	if _, signed = placedBySigner(unknown); !errors.Is(proposed, errcode.WORK001) || !errors.Is(signed, postgres.ErrNotFound) {
+		t.Fatalf("an unknown revision: worker %v, signer %v", proposed, signed)
+	}
 
 	history := func(before uint64, operation ports.ID) []postgres.ConnectorIntent {
 		var rows []postgres.ConnectorIntent
@@ -369,8 +451,14 @@ func (lab *connectorLedger) step(n work.StepNumber) ports.StepKey {
 
 // probe reads the connector step the worker would propose, without recording it.
 func (lab *connectorLedger) probe() (postgres.KubernetesStep, error) {
+	return lab.returning(ports.ID{})
+}
+
+// returning reads the step the worker would propose to return the selector to
+// revision, without recording it.
+func (lab *connectorLedger) returning(revision ports.ID) (postgres.KubernetesStep, error) {
 	var seen postgres.KubernetesStep
-	_, err := lab.worker.PrepareKubernetesStep(lab.ctx, lab.step(0), mustID(lab.t, connectorPlacement), work.ActionEnsureRevision,
+	_, err := lab.worker.PrepareKubernetesStep(lab.ctx, lab.step(0), mustID(lab.t, connectorPlacement), revision, work.ActionEnsureRevision,
 		func(step postgres.KubernetesStep) ([]byte, work.Digest, error) {
 			seen = step
 			return nil, work.Digest{}, errLedgerProbe
@@ -382,7 +470,7 @@ func (lab *connectorLedger) probe() (postgres.KubernetesStep, error) {
 }
 
 func (lab *connectorLedger) propose(step work.StepNumber, action work.ActionKind, input []byte) (ports.LeaseFence, error) {
-	return lab.worker.PrepareKubernetesStep(lab.ctx, lab.step(step), mustID(lab.t, connectorPlacement), action,
+	return lab.worker.PrepareKubernetesStep(lab.ctx, lab.step(step), mustID(lab.t, connectorPlacement), ports.ID{}, action,
 		func(postgres.KubernetesStep) ([]byte, work.Digest, error) { return input, sha256.Sum256(input), nil })
 }
 

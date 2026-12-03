@@ -252,6 +252,35 @@ func TestKubernetesRestoresSelectorBeforeRetiringFailedCandidate(t *testing.T) {
 	}
 }
 
+// A failed check of the selector restores it only to another revision that
+// served before. Without one the candidate keeps the selector and is not retired.
+func TestKubernetesKeepsSelectorWithoutAnEarlierRevision(t *testing.T) {
+	initial := revision(1)
+	for name, earlier := range map[string]bool{"first release": false, "same revision again": true} {
+		t.Run(name, func(t *testing.T) {
+			var state State
+			release := plan(1, initial)
+			release.Deployments = release.Deployments[1:]
+			if earlier {
+				start(t, &state, release)
+				complete(t, &state)
+				release = plan(2, initial)
+				release.Deployments = release.Deployments[1:]
+			}
+			start(t, &state, release)
+			step(t, &state, Prepare, Succeeded)
+			step(t, &state, Verify, Succeeded)
+			step(t, &state, Shift, Succeeded)
+			check := step(t, &state, VerifyServing, Failed)
+			next, ok, err := state.Next(release.OperationID)
+			target := state.Placements[check.PlacementID].Targets[check.Token.Target.TargetID]
+			if err != nil || ok || state.Run.Restoring || state.Run.Status != PartiallyApplied || target.Serving != initial {
+				t.Fatalf("after the failed check: next %+v (%t, %v), run %+v, serving %+v", next, ok, err, state.Run, target.Serving)
+			}
+		})
+	}
+}
+
 func TestDockerReapplyRequiresNewReceiptFenceWithoutChangingRevision(t *testing.T) {
 	var state State
 	image := revision(1)

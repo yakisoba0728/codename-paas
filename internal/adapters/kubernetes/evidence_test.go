@@ -8,6 +8,8 @@ import (
 
 	authentication "k8s.io/api/authentication/v1"
 	authorization "k8s.io/api/authorization/v1"
+	core "k8s.io/api/core/v1"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kuberuntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
@@ -184,15 +186,20 @@ func TestConnectorReviewsItsOwnRBAC(t *testing.T) {
 }
 
 // The connector retries an unproved round after a minute, doubling up to the
-// refresh interval, and refreshes complete evidence before it expires.
+// refresh interval, and refreshes complete evidence before it expires, however
+// long its round took.
 func TestConnectorEvidenceSchedule(t *testing.T) {
 	complete := Evidence{ExpiresAt: time.Now().Add(evidenceLifetime), NetworkPolicyEnforced: true, SecretsEncrypted: true,
 		RestrictedRBAC: true, CertificateReady: true}
-	if evidenceRefresh >= evidenceLifetime || evidenceRound >= evidenceLifetime-evidenceRefresh {
+	if evidenceRefresh >= evidenceLifetime || evidenceRound+networkProbeCleanup >= evidenceLifetime-evidenceRefresh {
 		t.Fatal("the evidence can expire before the next round proves it again")
 	}
-	if wait, failures := nextProof(complete, runtime.ProfileGateway, 3); wait != evidenceRefresh || failures != 0 {
-		t.Fatalf("complete evidence waits %v with %d failures", wait, failures)
+	for elapsed, want := range map[time.Duration]time.Duration{
+		0: evidenceRefresh, evidenceRound: evidenceRefresh - evidenceRound, evidenceRefresh + time.Second: 0,
+	} {
+		if wait, failures := nextProof(complete, runtime.ProfileGateway, 3, elapsed); wait != want || failures != 0 {
+			t.Fatalf("complete evidence from a round that began %v ago waits %v with %d failures", elapsed, wait, failures)
+		}
 	}
 	unproved := complete
 	unproved.RestrictedRBAC = false
@@ -200,7 +207,7 @@ func TestConnectorEvidenceSchedule(t *testing.T) {
 	var waits []time.Duration
 	for range 6 {
 		var wait time.Duration
-		wait, failures = nextProof(unproved, runtime.ProfileGateway, failures)
+		wait, failures = nextProof(unproved, runtime.ProfileGateway, failures, evidenceRound)
 		waits = append(waits, wait)
 	}
 	if !slices.Equal(waits, []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, evidenceRefresh, evidenceRefresh}) {
@@ -214,7 +221,7 @@ func TestConnectorEvidenceSchedule(t *testing.T) {
 		if strings.Contains(name, "Ingress") {
 			profile = runtime.ProfileIngress
 		}
-		if wait, _ := nextProof(evidence, profile, 0); wait != evidenceRetry {
+		if wait, _ := nextProof(evidence, profile, 0, 0); wait != evidenceRetry {
 			t.Errorf("%s evidence waits %v", name, wait)
 		}
 	}
@@ -251,6 +258,15 @@ func TestConnectorProvesItsOwnEvidence(t *testing.T) {
 		"resources":[{"name":"certificates"},{"name":"issuers"}]}`)
 	if executor.proveEvidence(t.Context()).CertificateReady {
 		t.Fatal("cert-manager without cluster issuers was proved ready")
+	}
+	api.putObject(t, nsPath, &core.Namespace{TypeMeta: meta.TypeMeta{APIVersion: "v1", Kind: "Namespace"}, ObjectMeta: meta.ObjectMeta{
+		Name: "fixture", Labels: map[string]string{"pod-security.kubernetes.io/enforce": "restricted", "test": "true"},
+		Annotations: map[string]string{encryptionAttestationKey: attest(t, time.Now(), nil)},
+	}})
+	api.putObject(t, "/api/v1/nodes", &core.NodeList{TypeMeta: meta.TypeMeta{APIVersion: "v1", Kind: "NodeList"},
+		Items: []core.Node{*encryptionNode("server", true, fixtureEncryptionHash)}})
+	if !executor.proveEvidence(t.Context()).SecretsEncrypted {
+		t.Fatal("an attested encryption configuration was not proved")
 	}
 
 	closed := make(chan struct{})
