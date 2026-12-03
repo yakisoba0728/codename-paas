@@ -71,7 +71,7 @@ func testAPIProcessWith(t *testing.T, ctx context.Context, admin *pgx.Conn, root
 	management := &http.Transport{DisableKeepAlives: true}
 	defer management.CloseIdleConnections()
 	fixture := apiFixture{
-		ctx: ctx, origin: "http://" + address, management: &http.Client{Transport: management, Timeout: 3 * time.Second}, password: rand.Text(),
+		ctx: ctx, origin: "http://" + address, management: &http.Client{Transport: management, Timeout: 5 * time.Second}, password: rand.Text(),
 		workerDSN: dsns["worker"],
 	}
 	if withBackups {

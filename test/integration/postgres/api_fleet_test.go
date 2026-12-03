@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -102,6 +104,7 @@ func (f fleetFixture) run(t *testing.T) {
 	})
 	t.Run("Explain", func(t *testing.T) {
 		f.checkExplanation(t, ids, env)
+		f.checkKubernetesExplanation(t, ids, cluster, env)
 	})
 	t.Run("ApproveEnrollment", func(t *testing.T) {
 		f.checkEnrollmentApproval(t, ids, org)
@@ -191,14 +194,54 @@ func (f fleetFixture) checkExplanation(t *testing.T, ids fleetIDs, env string) {
 	}
 	input.Resources = &server.ResourceQuantity{Cpu: new("1")}
 	f.call(t, false, "POST", path, f.human, input, 200, &explanation)
-	if explanation.Available != 0 || explanation.Candidates[0].Eligible {
-		t.Fatal("target with unknown capacity was counted for a resource request")
+	candidate := explanation.Candidates[0]
+	if explanation.Available != 1 || !candidate.Eligible || !slices.Contains(candidate.Reasons, "capacity-unverified") ||
+		candidate.Reservation == nil || candidate.Reservation.Cpu == nil || *candidate.Reservation.Cpu != "1" {
+		t.Fatal("unknown capacity affected eligibility or hid the requested reservation")
 	}
+	if explanation.Decision != "decided" || explanation.Runtime != "docker" || explanation.BasisGeneration != 1 ||
+		explanation.Slots == nil || len(*explanation.Slots) != 1 || (*explanation.Slots)[0].Action != "keep" ||
+		(*explanation.Slots)[0].TargetRef != server.UID(ids.target) || (*explanation.Slots)[0].Order != 1 {
+		t.Fatalf("unexpected slot decision: %+v", explanation)
+	}
+	f.checkExplanationCLI(t, ids, input, explanation)
 	f.call(t, false, "POST", path, f.pat, input, 404, nil)
 	input.Service = "unknown"
 	f.call(t, false, "POST", path, f.human, input, 404, nil)
 	input.Replicas = 101
 	f.call(t, false, "POST", path, f.human, input, 422, nil)
+}
+
+func (f fleetFixture) checkKubernetesExplanation(t *testing.T, ids fleetIDs, cluster work.ID, env string) {
+	t.Helper()
+	group := newFixtureID(t)
+	org := f.org.String()
+	_, err := f.admin.Exec(f.ctx, `INSERT INTO codename.placement_groups(org_id,id,name,runtime)
+		VALUES($1,$2,'fleet-kubernetes','kubernetes')`, org, group.String())
+	require(t, err)
+	_, err = f.admin.Exec(f.ctx, `INSERT INTO codename.placement_group_grants(org_id,project_id,environment_id,group_id)
+		VALUES($1,$2,$3,$4)`, org, ids.project.String(), ids.environment.String(), group.String())
+	require(t, err)
+	_, err = f.admin.Exec(f.ctx, `INSERT INTO codename.placement_group_targets(org_id,group_id,target_id,runtime)
+		SELECT org_id,$2,id,runtime FROM codename.targets WHERE org_id=$1 AND cluster_id=$3`, org, group.String(), cluster.String())
+	require(t, err)
+	input := server.PlacementExplain{ApplicationRef: server.UID(ids.application), GroupRef: server.UID(group),
+		Service: "web", Replicas: 2, Scheduling: &server.Scheduling{Require: &map[string]string{"zone": "east"}}}
+	var result server.PlacementExplanation
+	path := env + "/placement/explain"
+	f.call(t, false, "POST", path, f.human, input, 200, &result)
+	if result.Runtime != "kubernetes" || result.Decision != "delegated" || result.Slots != nil || result.Delegation == nil ||
+		result.Delegation.EligibleNodeCount != 0 || result.Delegation.Constraints.NodeSelector == nil ||
+		(*result.Delegation.Constraints.NodeSelector)["zone"] != "east" {
+		t.Fatalf("unexpected delegated placement result: %+v", result)
+	}
+	input.Scheduling.ServerRef = new(server.UID(ids.server))
+	result = server.PlacementExplanation{}
+	f.call(t, false, "POST", path, f.human, input, 200, &result)
+	if result.Decision != "unsupported" || result.Delegation != nil || result.UnsupportedReason == nil ||
+		*result.UnsupportedReason != "unsupported-cluster-constraints" {
+		t.Fatalf("unexpected unsupported placement result: %+v", result)
+	}
 }
 
 func (f fleetFixture) checkPlans(t *testing.T, ids fleetIDs, org string) (work.ID, work.ID) {
@@ -383,7 +426,33 @@ func (f fleetFixture) checkFleetPlanApproval(t *testing.T, org string) {
 func (f fleetFixture) checkFleetCLI(t *testing.T, id work.ID) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	options := cli.Options{Stdout: &stdout, Stderr: &stderr,
+	f.runFleetCLI(t, &stdout, &stderr, nil, []string{"server", "show", id.String(), "--org-id", f.org.String(), "-o", "json"})
+	var result server.Server
+	require(t, json.Unmarshal(stdout.Bytes(), &result))
+	if result.Metadata.Name != "fleet-seed" {
+		t.Fatal("CLI returned another server")
+	}
+}
+
+func (f fleetFixture) checkExplanationCLI(t *testing.T, ids fleetIDs, input server.PlacementExplain, want server.PlacementExplanation) {
+	t.Helper()
+	raw, err := json.Marshal(input)
+	require(t, err)
+	var stdout, stderr bytes.Buffer
+	f.runFleetCLI(t, &stdout, &stderr, bytes.NewReader(raw), []string{
+		"placement", "explain", "--org-id", f.org.String(), "--project-id", ids.project.String(), "--environment-id", ids.environment.String(),
+		"--from-stdin", "-o", "json",
+	})
+	var got server.PlacementExplanation
+	require(t, json.Unmarshal(stdout.Bytes(), &got))
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("CLI placement response = %+v, REST response = %+v", got, want)
+	}
+}
+
+func (f fleetFixture) runFleetCLI(t *testing.T, stdout, stderr *bytes.Buffer, input *bytes.Reader, args []string) {
+	t.Helper()
+	options := cli.Options{Stdout: stdout, Stderr: stderr,
 		Getenv: func(name string) string {
 			return map[string]string{"CODENAME_SERVER": "https://management.example.test", "CODENAME_TOKEN": f.human}[name]
 		},
@@ -396,13 +465,10 @@ func (f fleetFixture) checkFleetCLI(t *testing.T, id work.ID) {
 			}))
 		},
 	}
-	args := []string{"server", "show", id.String(), "--org-id", f.org.String(), "-o", "json"}
+	if input != nil {
+		options.Stdin = input
+	}
 	if code := cli.Run(f.ctx, args, options); code != 0 {
 		t.Fatalf("fleet CLI exited %d: %s", code, stderr.String())
-	}
-	var result server.Server
-	require(t, json.Unmarshal(stdout.Bytes(), &result))
-	if result.Metadata.Name != "fleet-seed" {
-		t.Fatal("CLI returned another server")
 	}
 }

@@ -10871,6 +10871,7 @@ components:
         eligible:
           type: boolean
         reasons:
+          description: capacity-unverified는 정보성 사유이며 배치 적격 여부에 영향을 주지 않는다.
           type: array
           items:
             type: string
@@ -10886,6 +10887,9 @@ components:
       - candidates
       - desired
       - available
+      - runtime
+      - basisGeneration
+      - decision
       properties:
         candidates:
           type: array
@@ -10897,6 +10901,62 @@ components:
           type: integer
           minimum: 0
         available:
+          description: 적격 슬롯 수.
+          type: integer
+          minimum: 0
+        runtime:
+          type: string
+          enum: [docker, kubernetes, swarm]
+        basisGeneration:
+          $ref: '#/components/schemas/Generation'
+        decision:
+          type: string
+          enum: [decided, delegated, unsupported]
+        slots:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/PlacementSlot'
+        delegation:
+          $ref: '#/components/schemas/PlacementDelegation'
+        unsupportedReason:
+          type: string
+          minLength: 1
+          maxLength: 128
+    PlacementSlot:
+      type: object
+      additionalProperties: false
+      required: [slot, targetRef, action, order]
+      properties:
+        slot:
+          type: integer
+          minimum: 1
+        targetRef:
+          $ref: '#/components/schemas/UID'
+        action:
+          type: string
+          enum: [create, keep, replace, move]
+        order:
+          type: integer
+          minimum: 1
+        fromTargetRef:
+          $ref: '#/components/schemas/UID'
+    PlacementDelegation:
+      type: object
+      additionalProperties: false
+      required: [constraints, eligibleNodeCount]
+      properties:
+        constraints:
+          type: object
+          additionalProperties: false
+          properties:
+            nodeSelector:
+              type: object
+              maxProperties: 32
+              additionalProperties:
+                type: string
+                maxLength: 63
+        eligibleNodeCount:
           type: integer
           minimum: 0
     Verification:

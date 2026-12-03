@@ -2,9 +2,6 @@ package rest
 
 import (
 	"context"
-	"math"
-	"strconv"
-	"strings"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -27,68 +24,47 @@ func (s *strictServer) explainPlacement(ctx context.Context, req server.ExplainP
 	if err := f.authorizeRead(ctx, "explainPlacement", scope, query.Application); err != nil {
 		return nil, err
 	}
-	if err := placementConstraints(body, &query); err != nil {
-		return nil, err
-	}
-	rows, err := f.Placement.ExplainFleetPlacement(ctx, query)
-	if err != nil {
-		return nil, err
-	}
-	result := server.ExplainPlacement200JSONResponse{Desired: query.Replicas, Candidates: make([]server.PlacementCandidate, 0, len(rows))}
-	for _, row := range rows {
-		candidate := server.PlacementCandidate{TargetRef: server.UID(row.Target), Eligible: len(row.Reasons) == 0, Reasons: row.Reasons}
-		if candidate.Eligible {
-			result.Available++
-		}
-		result.Candidates = append(result.Candidates, candidate)
-	}
-	return result, nil
-}
-
-func placementConstraints(body *server.PlacementExplain, query *ports.PlacementExplainQuery) error {
 	if scheduling := body.Scheduling; scheduling != nil {
 		query.Server = uidValue(scheduling.ServerRef)
 		if scheduling.Require != nil {
 			query.Labels = *scheduling.Require
 		}
 	}
-	if body.Resources == nil {
-		return nil
-	}
-	var err error
-	query.CPUMillis, err = fleetQuantity(body.Resources.Cpu, "m", 1000)
+	query.HasResourceRequest = body.Resources != nil && (body.Resources.Cpu != nil || body.Resources.Memory != nil)
+	explanation, err := f.Placement.ExplainFleetPlacement(ctx, query)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	memory := body.Resources.Memory
-	if memory != nil {
-		for i, unit := range []string{"Ki", "Mi", "Gi"} {
-			if strings.HasSuffix(*memory, unit) {
-				query.MemoryBytes, err = fleetQuantity(memory, unit, 1<<uint(10*(i+1)))
-				return err
-			}
-		}
-	}
-	query.MemoryBytes, err = fleetQuantity(memory, "", 1)
-	return err
+	return fleetPlacementResponse(body, explanation), nil
 }
 
-func fleetQuantity(raw *string, suffix string, factor uint64) (uint64, error) {
-	if raw == nil {
-		return 0, nil
+func fleetPlacementResponse(body *server.PlacementExplain, explanation ports.FleetPlacementExplanation) server.ExplainPlacement200JSONResponse {
+	result := server.ExplainPlacement200JSONResponse{
+		Desired: body.Replicas, Available: explanation.Available, BasisGeneration: explanation.BasisGeneration,
+		Runtime: server.PlacementExplanationRuntime(explanation.Runtime), Decision: server.PlacementExplanationDecision(explanation.Decision),
+		Candidates: make([]server.PlacementCandidate, 0, len(explanation.Candidates)),
 	}
-	value := *raw
-	if suffix != "" {
-		if trimmed, ok := strings.CutSuffix(value, suffix); ok {
-			value = trimmed
-			if suffix == "m" {
-				factor = 1
-			}
+	for _, row := range explanation.Candidates {
+		result.Candidates = append(result.Candidates, server.PlacementCandidate{
+			TargetRef: server.UID(row.Target), Eligible: row.Eligible, Reasons: row.Reasons, Reservation: body.Resources,
+		})
+	}
+	switch explanation.Decision {
+	case "decided":
+		slots := make([]server.PlacementSlot, 0, len(explanation.Slots))
+		for _, row := range explanation.Slots {
+			slots = append(slots, server.PlacementSlot{Slot: row.Slot, Order: row.Order, TargetRef: server.UID(row.Target),
+				Action: server.PlacementSlotAction(row.Action), FromTargetRef: optionalUID(row.From)})
 		}
+		result.Slots = &slots
+	case "delegated":
+		// The current cluster observation contract has no per-node inventory.
+		result.Delegation = &server.PlacementDelegation{}
+		if body.Scheduling != nil {
+			result.Delegation.Constraints.NodeSelector = body.Scheduling.Require
+		}
+	case "unsupported":
+		result.UnsupportedReason = new(explanation.UnsupportedReason)
 	}
-	number, err := strconv.ParseUint(value, 10, 64)
-	if err != nil || number > math.MaxInt64/factor {
-		return 0, errcode.REQ006
-	}
-	return number * factor, nil
+	return result
 }
