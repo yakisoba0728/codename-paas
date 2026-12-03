@@ -140,7 +140,7 @@ func Evaluate(a Access, subject ports.Principal, action model.Action, resource p
 func evaluateCredential(a Access, action model.Action, rule Rule, risk model.Risk, irreversible bool) (Requirement, error) {
 	switch a.Credential {
 	case Human:
-		if irreversible {
+		if irreversible || rule.RequiresApproval {
 			return FreshMFA, nil
 		}
 	case AI:

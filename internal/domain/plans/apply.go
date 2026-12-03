@@ -282,6 +282,9 @@ func (s *Service) consumeEvidence(ctx context.Context, tx ports.TenantTx, rows R
 	}
 	switch input.requirement {
 	case policy.FreshMFA:
+		if input.request.Confirmation != nil || input.request.ApprovalID != (work.ID{}) {
+			return errcode.APPROVAL002
+		}
 		intent, err := ApplyIntent(input.plan, input.meta, input.request.ApprovalID)
 		if err != nil {
 			return err

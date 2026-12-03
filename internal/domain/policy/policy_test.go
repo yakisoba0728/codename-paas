@@ -64,6 +64,28 @@ func TestAIGrantIntersectionAndApprovals(t *testing.T) {
 	}
 }
 
+func TestHumanPlansRequireApplyMFAInsteadOfApproval(t *testing.T) {
+	scope := model.ScopeRef{InstallationID: work.ID{1}, OrganizationID: work.ID{2}}
+	resource := ports.ScopedResource{Scope: scope}
+	for _, action := range []model.Action{ports.PlanSecretSet, "planBackupDestination", "planBackupPolicySet", "planBackupCreate", "planBackupVerify"} {
+		rule, _ := Lookup(action)
+		snapshot := ports.PolicySnapshot{Generation: 1, Risk: rule.Risk}
+		for _, subject := range []struct {
+			kind       model.SubjectKind
+			credential Credential
+			want       Requirement
+		}{{model.SubjectHuman, Human, FreshMFA}, {model.SubjectAutomation, AI, Approval}} {
+			principal := actor(t, subject.kind)
+			access := Access{Scope: scope, Subject: principal, Credential: subject.credential, MFA: true,
+				Permissions: []string{rule.Permission}, Tools: rule.Toolsets, MaxRisk: model.RiskDestructive, Generation: 1}
+			got, err := Evaluate(access, principal, action, resource, snapshot, false)
+			if err != nil || got != subject.want {
+				t.Errorf("%s credential %v: requirement %v, error %v, want %v", action, subject.credential, got, err, subject.want)
+			}
+		}
+	}
+}
+
 type source struct {
 	access Access
 	err    error

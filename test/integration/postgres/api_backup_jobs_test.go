@@ -18,7 +18,6 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/queue"
-	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/work"
@@ -38,8 +37,8 @@ func TestPostgresBackupAPI(t *testing.T) {
 	testAPIProcess(t, ctx, admin, root, dsns, true)
 }
 
-func (f *apiFixture) checkBackupJobs(t *testing.T, admin *pgx.Conn, ctx context.Context, auth *identity.Service,
-	scope model.ScopeRef, approver *planApprover, clock *testClock, token, limited string) {
+func (f *apiFixture) checkBackupJobs(t *testing.T, admin *pgx.Conn, ctx context.Context,
+	scope model.ScopeRef, token, limited string, prove func(*testing.T, ports.ActionIntent) string) {
 	t.Helper()
 	_, err := admin.Exec(ctx, "UPDATE codename.installations SET isolation_profile='evaluation' WHERE id=$1", scope.InstallationID)
 	require(t, err)
@@ -75,8 +74,8 @@ func (f *apiFixture) checkBackupJobs(t *testing.T, admin *pgx.Conn, ctx context.
 	wrong.PolicyRef = server.UID(newFixtureID(t))
 	f.callHeaders(t, false, "POST", createURL, token, wrong, newPlanKey(), 404, nil)
 	createPlan := f.reviewBackupConfig(t, createURL, token, create)
-	approval := f.approveBackupConfig(t, auth, clock, approver, scope, token, createPlan)
-	backupID := f.applyBackupJob(t, ctx, admin, dispatcher, completed, token, createPlan, approval)
+	operation := f.applyHumanPlan(t, admin, scope, token, createPlan, prove)
+	backupID := f.finishBackupJob(t, ctx, admin, dispatcher, completed, token, operation)
 	var record server.Backup
 	backupURL := "/api/v1/backups/" + backupID.String()
 	f.call(t, false, "GET", backupURL, token, nil, 200, &record)
@@ -89,8 +88,8 @@ func (f *apiFixture) checkBackupJobs(t *testing.T, admin *pgx.Conn, ctx context.
 	f.callHeaders(t, false, "POST", verifyURL, token, server.BaseGeneration{BaseGeneration: 0}, newPlanKey(), 422, nil)
 	f.callHeaders(t, false, "POST", "/api/v1/backups/"+newFixtureID(t).String()+"/verify/plan", token, server.BaseGeneration{BaseGeneration: 1}, newPlanKey(), 404, nil)
 	verifyPlan := f.reviewBackupConfig(t, verifyURL, token, server.BaseGeneration{BaseGeneration: 1})
-	approval = f.approveBackupConfig(t, auth, clock, approver, scope, token, verifyPlan)
-	f.applyBackupJob(t, ctx, admin, dispatcher, completed, token, verifyPlan, approval)
+	operation = f.applyHumanPlan(t, admin, scope, token, verifyPlan, prove)
+	f.finishBackupJob(t, ctx, admin, dispatcher, completed, token, operation)
 	f.call(t, false, "GET", backupURL, token, nil, 200, &record)
 	if record.Status == nil || record.Status.Phase != server.BackupStatusPhaseVerified || record.Status.VerifiedAt == nil {
 		t.Fatalf("worker did not record backup verification: %+v", record.Status)
@@ -179,16 +178,10 @@ func seedBackupJobPolicy(t *testing.T, ctx context.Context, admin *pgx.Conn, sco
 	return policy, destination
 }
 
-func (f *apiFixture) applyBackupJob(t *testing.T, ctx context.Context, admin *pgx.Conn, dispatcher *queue.River, completed <-chan work.ID,
-	token string, plan server.ChangePlan, approval server.UID) work.ID {
+func (f *apiFixture) finishBackupJob(t *testing.T, ctx context.Context, admin *pgx.Conn, dispatcher *queue.River, completed <-chan work.ID,
+	token string, operation server.Operation) work.ID {
 	t.Helper()
-	path := "/api/v1/change-plans/" + plan.Metadata.Uid.String() + "/apply"
-	body := map[string]string{"approvalRef": approval.String()}
-	headers := applyTag(plan)
-	var operation, replay server.Operation
-	f.callHeaders(t, false, "POST", path, token, body, headers, 202, &operation)
-	f.callHeaders(t, false, "POST", path, token, body, headers, 202, &replay)
-	if operation.Metadata.Uid != replay.Metadata.Uid || operation.Status == nil || operation.Status.Phase != server.OperationPhaseQueued {
+	if operation.Status == nil || operation.Status.Phase != server.OperationPhaseQueued {
 		t.Fatal("apply did not produce one queued operation")
 	}
 	op := work.ID(operation.Metadata.Uid)

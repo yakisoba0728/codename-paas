@@ -8749,7 +8749,7 @@ type ClientInterface interface {
 
 	// ApplyChangePlanWithBody 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 	//
-	// If-Match의 계획 digest, 선택 승인 ID 또는 확인 자격을 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+	// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -8758,7 +8758,7 @@ type ClientInterface interface {
 
 	// ApplyChangePlan 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 	//
-	// If-Match의 계획 digest, 선택 승인 ID 또는 확인 자격을 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+	// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -9485,7 +9485,7 @@ type ClientInterface interface {
 
 	// PlanSecretSetWithBody 쓰기 전용 입력을 암호화해 계획에 결속한다.
 	//
-	// CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 응답에서 값·파생값을 반환하지 않는다.
+	// CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -9494,7 +9494,7 @@ type ClientInterface interface {
 
 	// PlanSecretSet 쓰기 전용 입력을 암호화해 계획에 결속한다.
 	//
-	// CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 응답에서 값·파생값을 반환하지 않는다.
+	// CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -10356,7 +10356,7 @@ func (c *Client) GetChangePlan(ctx context.Context, planId PlanId, params *GetCh
 
 // ApplyChangePlanWithBody 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 //
-// If-Match의 계획 digest, 선택 승인 ID 또는 확인 자격을 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -10375,7 +10375,7 @@ func (c *Client) ApplyChangePlanWithBody(ctx context.Context, planId PlanId, par
 
 // ApplyChangePlan 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 //
-// If-Match의 계획 digest, 선택 승인 ID 또는 확인 자격을 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -12252,7 +12252,7 @@ func (c *Client) ListSecrets(ctx context.Context, orgId OrgId, params *ListSecre
 
 // PlanSecretSetWithBody 쓰기 전용 입력을 암호화해 계획에 결속한다.
 //
-// CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 응답에서 값·파생값을 반환하지 않는다.
+// CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
 //
 // Takes any type of body and a specified content type.
 //
@@ -12271,7 +12271,7 @@ func (c *Client) PlanSecretSetWithBody(ctx context.Context, orgId OrgId, params 
 
 // PlanSecretSet 쓰기 전용 입력을 암호화해 계획에 결속한다.
 //
-// CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 응답에서 값·파생값을 반환하지 않는다.
+// CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -23291,7 +23291,7 @@ type ClientWithResponsesInterface interface {
 
 	// ApplyChangePlanWithBodyWithResponse 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 	//
-	// If-Match의 계획 digest, 선택 승인 ID 또는 확인 자격을 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+	// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -23300,7 +23300,7 @@ type ClientWithResponsesInterface interface {
 
 	// ApplyChangePlanWithResponse 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 	//
-	// If-Match의 계획 digest, 선택 승인 ID 또는 확인 자격을 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+	// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -24119,7 +24119,7 @@ type ClientWithResponsesInterface interface {
 
 	// PlanSecretSetWithBodyWithResponse 쓰기 전용 입력을 암호화해 계획에 결속한다.
 	//
-	// CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 응답에서 값·파생값을 반환하지 않는다.
+	// CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -24128,7 +24128,7 @@ type ClientWithResponsesInterface interface {
 
 	// PlanSecretSetWithResponse 쓰기 전용 입력을 암호화해 계획에 결속한다.
 	//
-	// CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 응답에서 값·파생값을 반환하지 않는다.
+	// CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -40833,7 +40833,7 @@ func (c *ClientWithResponses) GetChangePlanWithResponse(ctx context.Context, pla
 
 // ApplyChangePlanWithBodyWithResponse 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 //
-// If-Match의 계획 digest, 선택 승인 ID 또는 확인 자격을 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -40848,7 +40848,7 @@ func (c *ClientWithResponses) ApplyChangePlanWithBodyWithResponse(ctx context.Co
 
 // ApplyChangePlanWithResponse 계획·최신 인가·세대·승인·멱등 수락을 원자적으로 검증한다.
 //
-// If-Match의 계획 digest, 선택 승인 ID 또는 확인 자격을 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
+// If-Match의 계획 digest와 정책에 맞는 선택 승인 ID, 확인 자격 또는 사람의 Codename-Step-Up 증거를 검사한다. 같은 요청의 재시도는 기존 Operation을 돌려준다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -42357,7 +42357,7 @@ func (c *ClientWithResponses) ListSecretsWithResponse(ctx context.Context, orgId
 
 // PlanSecretSetWithBodyWithResponse 쓰기 전용 입력을 암호화해 계획에 결속한다.
 //
-// CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 응답에서 값·파생값을 반환하지 않는다.
+// CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -42372,7 +42372,7 @@ func (c *ClientWithResponses) PlanSecretSetWithBodyWithResponse(ctx context.Cont
 
 // PlanSecretSetWithResponse 쓰기 전용 입력을 암호화해 계획에 결속한다.
 //
-// CLI는 값을 --from-stdin으로만 받는다. 사람 또는 값을 명시 위임한 AI만 호출한다. 응답에서 값·파생값을 반환하지 않는다.
+// CLI는 값을 --from-stdin으로만 받는다. 사람이 만든 계획은 승인 대상이 아니며 적용 때 Codename-Step-Up이 필요하다. 값을 명시 위임한 AI가 만든 계획은 사람의 승인이 필요하다. 응답에서 값·파생값을 반환하지 않는다.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //

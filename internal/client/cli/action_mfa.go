@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/codename-dev/codename/internal/gen/openapi/client"
@@ -126,7 +127,7 @@ func (s *session) actionTOTP(ctx context.Context, cmd *cobra.Command) (string, e
 		data, readErr := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 9))
 		defer clear(data)
 		code, err = strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r"), readErr
-	} else if s.CanPrompt && s.ReadTOTP != nil && !s.nonInteractive && s.Getenv("CODENAME_NONINTERACTIVE") != "1" {
+	} else if s.ReadTOTP != nil && !s.nonInteractive && s.Getenv("CODENAME_NONINTERACTIVE") != "1" {
 		code, err = s.ReadTOTP(ctx)
 	}
 	if err != nil || !totpPattern.MatchString(code) {
@@ -173,11 +174,15 @@ func (s *session) invokeWithProof(ctx context.Context, cmd *cobra.Command, op op
 }
 
 func (s *session) applyActionProof(ctx context.Context, cmd *cobra.Command, api client.ClientInterface, plan client.ChangePlan, body client.ApplyInput, guard protector) (string, error) {
-	if !cmd.Flags().Changed("totp-stdin") && (!plan.Status.Irreversible || !s.canConfirm() ||
-		cmd.Flags().Changed("step-up-file") || cmd.Flags().Changed("step-up-stdin")) {
+	needsStepUp := slices.ContainsFunc(plan.Status.Conditions, func(condition client.Condition) bool {
+		return condition.Type == "ApplyStepUpRequired" && condition.Status == "True"
+	})
+	explicitProof := cmd.Flags().Changed("step-up-file") || cmd.Flags().Changed("step-up-stdin")
+	fromStdin, _ := cmd.Flags().GetBool("totp-stdin")
+	if !fromStdin && (explicitProof || !needsStepUp && (!plan.Status.Irreversible || !s.canConfirm())) {
 		return applyProof(cmd)
 	}
-	if cmd.Flags().Changed("step-up-file") || cmd.Flags().Changed("step-up-stdin") {
+	if explicitProof {
 		return "", issue(errcode.CLI001, "arguments", "")
 	}
 	var approval string

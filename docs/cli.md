@@ -176,4 +176,5 @@ E-RES-001 존재하지 않거나 숨겨진 자원
 - `approval approve`와 `approval deny`에는 검토한 `--if-match`를 넘긴다. CLI는 승인 ID와 계획 digest에 결속한 MFA를 요청한다.
 - `token create`와 `token revoke`는 보낼 JSON 본문의 digest에 MFA를 결속한다. 발급한 토큰은 `--credential-file`로 새 비공개 파일에 저장한다. 등록 토큰 발급은 서버 발급 경로가 필요하다.
 - 비대화식 MFA는 JSON 본문을 `--request-file`로 지정하고 `--totp-stdin`으로 코드 한 줄을 넘긴다. 대화식에서는 CLI가 TTY로 코드를 묻는다.
+- 사람의 `secret set`과 백업 계획에는 적용할 계획 digest에 결속한 MFA가 필요하다. 입력을 stdin으로 읽는 동안에도 CLI는 제어 TTY로 TOTP를 묻는다. TTY가 없는 경우 계획만 만든 뒤 `plan apply --totp-stdin`으로 적용한다.
 - 별도 동작 증명은 `auth reauth --proof-file <경로> --from-stdin`에 `intent`와 `totp`를 담은 JSON을 넘긴다. `--step-up-file`로 읽은 증명 파일은 삭제한다.
