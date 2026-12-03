@@ -24,7 +24,7 @@ const (
 )
 
 // The product roles and a real Docker agent run a first deployment, a second deployment
-// and a rollback through Prepare, Verify, Shift and Drain.
+// rollback and restart through Prepare, Verify, Shift and Drain.
 func TestR4ProductDockerLifecycle(t *testing.T) {
 	if os.Getenv("CODENAME_TEST_R4_WORKER") != "1" || os.Getenv("CODENAME_TEST_POSTGRES") != "1" {
 		t.Skip("CODENAME_TEST_R4_WORKER=1 CODENAME_TEST_POSTGRES=1")
@@ -54,10 +54,14 @@ func TestR4ProductDockerLifecycle(t *testing.T) {
 	}
 	f := r2Setup(t, ctx, root, first)
 	f.seedR4ProductRelease()
-	f.sql("UPDATE services SET availability='replicated' WHERE application_id=$1", r2App)
-	f.sql(`UPDATE applications SET spec = spec || jsonb_build_object('placements', jsonb_build_array(
-    jsonb_build_object('name', 'primary', 'rollout', jsonb_build_object('minReadySeconds', 6, 'drainTimeout', $2::integer))))
-WHERE id=$1`, r2App, r4DrainSeconds)
+	f.sql(`WITH configured AS (
+    SELECT org_id, id, jsonb_set(spec, '{placements,0,rollout}', jsonb_build_object('minReadySeconds', 6, 'drainTimeout', $2::integer)) AS spec
+    FROM applications WHERE id=$1
+)
+UPDATE applications AS a SET spec = configured.spec, spec_digest = sha256(convert_to(configured.spec::text, 'UTF8'))
+FROM configured WHERE (a.org_id,a.id)=(configured.org_id,configured.id)`, r2App, r4DrainSeconds)
+	f.sql(`UPDATE revisions AS r SET immutable_spec = a.spec, spec_digest = a.spec_digest
+FROM applications AS a WHERE (r.org_id,r.application_id)=(a.org_id,a.id) AND a.id=$1`, r2App)
 	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, nil)
 	f.startAgent(strings.TrimPrefix(nodes[0].engine.DaemonHost(), "unix://"))
 	engine := nodes[0].engine
@@ -84,6 +88,21 @@ WHERE id=$1`, r2App, r4DrainSeconds)
 	f.waitR4Rollout(r4Rollback)
 	f.assertR4Serving(engine, r4Rollback, r4FirstRevision, first)
 	f.assertR4Retired(r4Rollback, r4SecondRevision)
+
+	f.publishR4Restart(r4Rollback)
+	f.waitR4Rollout(r4RestartOperation)
+	running := must(engine.ContainerList(ctx, client.ContainerListOptions{All: true}))
+	if len(running.Items) != 1 || running.Items[0].Labels["codename.example/instance"] != "1" ||
+		running.Items[0].Labels["codename.example/revision"] != r4FirstRevision ||
+		!strings.Contains(running.Items[0].Image, first.String()) || running.Items[0].State != container.StateRunning {
+		t.Fatalf("the node must run only the restarted instance of %s: %+v", r4FirstRevision, running.Items)
+	}
+	f.assertR4Retired(r4RestartOperation, r4FirstRevision)
+	var ordinal uint64
+	f.query("SELECT applied_restart_ordinal FROM release_target_states WHERE release_id=$1", &ordinal, r4Rollback)
+	if ordinal != 1 {
+		t.Fatalf("applied restart ordinal: %d", ordinal)
+	}
 }
 
 func (f *r2Fixture) waitR4Rollout(operation string) {
@@ -146,6 +165,7 @@ WHERE latest.payload #>> '{Run,Plan,OperationID}' = $2), '')`, &stages, r2App, o
 type r4Retirement struct {
 	Revision string
 	Drain    uint32
+	Ordinal  uint64
 }
 
 // r4Retirements reads what the node signed as completed retirements for the operation.
@@ -166,7 +186,7 @@ ORDER BY intent.step_no`, operation)
 		if receipt.ReceiptPhase != agentwire.Completed || receipt.Step%4 != 3 || retire == nil {
 			f.t.Fatalf("retirement receipt: phase=%v step=%d input=%v", receipt.ReceiptPhase, receipt.Step, retire)
 		}
-		retired = append(retired, r4Retirement{Revision: retire.RevisionId, Drain: retire.DrainTimeoutSeconds})
+		retired = append(retired, r4Retirement{Revision: retire.RevisionId, Drain: retire.DrainTimeoutSeconds, Ordinal: retire.RestartOrdinal})
 	}
 	check(f.t, rows.Err())
 	return retired
