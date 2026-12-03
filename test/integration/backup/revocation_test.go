@@ -64,7 +64,9 @@ func TestCheckpointRecoveryRevocationPermissions(t *testing.T) {
 	must(t, err)
 	entries := signedRevocations(t, private, "user/"+user, "org/"+org+"/member/"+user,
 		"org/"+org+"/project/"+project+"/grant/"+user, "user/00000000-0000-4000-8000-000000000032")
-	must(t, service.Replay(ctx, installation, entries[len(entries)-1].Head, entries, key))
+	expect := entries[len(entries)-1].Head
+	requireError(t, service.Replay(ctx, installation, expect, entries, make(ed25519.PublicKey, ed25519.PublicKeySize)), recovery.ErrCheckpoint)
+	must(t, service.Replay(ctx, installation, expect, entries, key))
 
 	var disabled, revoked, grantRevoked, otherKept, missingAudited bool
 	must(t, admin.QueryRow(ctx, `SELECT
