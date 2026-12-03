@@ -365,7 +365,7 @@ func (s *Service) RevokeTokenWithMetadataInTx(ctx context.Context, tx ports.Tena
 			return RevokedToken{}, err
 		}
 		if replayID != (work.ID{}) && replayID != id {
-			return RevokedToken{}, errcode.PLATFORM001
+			return RevokedToken{}, errcode.PLAN004
 		}
 	}
 	token, err := rows.TokenForRevoke(ctx, id)
