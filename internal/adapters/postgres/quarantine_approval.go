@@ -84,12 +84,9 @@ func (s *IdentityStore) ReleaseAgentQuarantine(ctx context.Context, scope ports.
 			return err
 		}
 		bound := rows.(*planRows)
-		access, trust, err := bound.access(ctx, scope.Subject(), intent.Resource)
+		trust, err := bound.enrollmentApprovalAccess(ctx, scope, intent.Resource)
 		if err != nil {
 			return err
-		}
-		if !access.MFA {
-			return errcode.AUTH003
 		}
 		return s.approveQuarantineRelease(ctx, tx, bound, stepUp, intent, input, trust)
 	})
@@ -98,11 +95,8 @@ func (s *IdentityStore) ReleaseAgentQuarantine(ctx context.Context, scope ports.
 func (s *IdentityStore) approveQuarantineRelease(ctx context.Context, tx ports.TenantTx, rows *planRows,
 	stepUp ports.StepUpAuthenticator, intent ports.ActionIntent, input ports.AgentQuarantineDecision, trust work.Generation) error {
 	digest := scopedEnrollmentDigest(input.Agent, input.RequestDigest)
-	err := s.CheckTokenReplay(ctx, tx, quarantineApproval, input.IdempotencyKey, digest)
-	if errors.Is(err, errcode.APPROVAL003) {
-		return nil
-	}
-	if err != nil {
+	replayed, err := s.FindTokenReplay(ctx, tx, quarantineApproval, input.IdempotencyKey, digest)
+	if err != nil || replayed != (work.ID{}) {
 		return err
 	}
 	incident, expired, err := activeQuarantine(ctx, rows, postgresID(input.Agent), trust)
