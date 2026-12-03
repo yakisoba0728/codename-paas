@@ -52,7 +52,7 @@ def reviewed_file(item, entry):
     relative = urls[0][len(base):]
     expected = REVIEWED_FILES.get((name, version, relative, entry["value"]))
     return expected is not None and any(
-        other.get("spdxExpression") == expected and other.get("urls") == [base + "LICENSE"]
+        other.get("spdxExpression") == expected and base + "LICENSE" in other.get("urls", [])
         for other in item["licenses"]
     )
 

@@ -11,11 +11,12 @@ from licenses import MODULE, REVIEWED_FILES, check
 
 
 class LicenseTests(unittest.TestCase):
-    def result(self, name, version, path, digest, license_id, include_license=True):
+    def result(self, name, version, path, digest, license_id, include_license=True, license_paths=("LICENSE",)):
         base = f"file://$GOPATH/pkg/mod/{name}@{version}/"
         entries = [{"urls": [base + path], "value": digest, "spdxExpression": ""}]
         if include_license:
-            entries.append({"urls": [base + "LICENSE"], "value": license_id, "spdxExpression": license_id})
+            urls = [base + license_path for license_path in license_paths]
+            entries.append({"urls": urls, "value": license_id, "spdxExpression": license_id})
         artifacts = [
             {"name": MODULE, "type": "go-module"},
             {"type": "go-module", "name": name, "version": version, "licenses": entries},
@@ -35,3 +36,5 @@ class LicenseTests(unittest.TestCase):
                 self.assertTrue(self.result(name, version, "another-file", digest, license_id))
                 self.assertTrue(self.result(name, version, path, digest, license_id, include_license=False))
                 self.assertTrue(self.result(name, version, path, digest, "GPL-3.0-only"))
+                self.assertFalse(self.result(name, version, path, digest, license_id, license_paths=("sub/LICENSE", "LICENSE")))
+                self.assertTrue(self.result(name, version, path, digest, license_id, license_paths=("sub/LICENSE",)))
