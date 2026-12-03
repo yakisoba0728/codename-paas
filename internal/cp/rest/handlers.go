@@ -29,28 +29,30 @@ type AccessState struct {
 }
 
 type Dependencies struct {
-	Fleet                 *Fleet
-	ReceiveWebhook        ReceiveWebhook
-	Releases              *release.Service
-	PlanOperations        *release.PlanOperations
-	ReadOperation         OperationReader
-	PlanAppRestart        RestartPlanner
-	Hierarchy             ports.HierarchyReader
-	OrganizationAI        ports.OrganizationAIWriter
-	StreamSource          StreamSource
-	History               ports.HistoryReader
-	HierarchyInstallation work.ID
-	HierarchyCursorKey    work.Digest
-	Identity              *IdentityHandlers
-	ReadAccess            func(context.Context) (AccessState, error)
-	Authorize             func(context.Context, Authorization) (ports.Principal, error)
-	StartLogin            func(context.Context, server.LoginInput) (server.MFAChallenge, error)
-	FinishLogin           func(context.Context, server.MFAInput) (server.SessionIssued, error)
-	CreateToken           func(context.Context, server.CreateTokenRequestObject) (server.TokenIssued, error)
-	BootstrapBegin        func(context.Context, secretvalue.Value, server.BootstrapBegin) (server.BootstrapChallenge, error)
-	BootstrapComplete     func(context.Context, secretvalue.Value, server.BootstrapComplete) (server.BootstrapResult, error)
-	VerifyRoute           func(context.Context, ports.Principal, server.VerifyRouteRequestObject) (server.Verification, error)
-	VerifyProviderAccount func(context.Context, ports.Principal, server.VerifyProviderAccountRequestObject) (server.Verification, error)
+	Fleet                     *Fleet
+	ReceiveWebhook            ReceiveWebhook
+	Releases                  *release.Service
+	PlanOperations            *release.PlanOperations
+	ReadOperation             OperationReader
+	PlanAppRestart            RestartPlanner
+	Hierarchy                 ports.HierarchyReader
+	OrganizationAI            ports.OrganizationAIWriter
+	StreamSource              StreamSource
+	History                   ports.HistoryReader
+	HierarchyInstallation     work.ID
+	HierarchyCursorKey        work.Digest
+	Identity                  *IdentityHandlers
+	ReadAccess                func(context.Context) (AccessState, error)
+	Authorize                 func(context.Context, Authorization) (ports.Principal, error)
+	StartLogin                func(context.Context, server.LoginInput) (server.MFAChallenge, error)
+	FinishLogin               func(context.Context, server.MFAInput) (server.SessionIssued, error)
+	CreateToken               func(context.Context, server.CreateTokenRequestObject) (server.TokenIssued, error)
+	BootstrapBegin            func(context.Context, secretvalue.Value, server.BootstrapBegin) (server.BootstrapChallenge, error)
+	BootstrapComplete         func(context.Context, secretvalue.Value, server.BootstrapComplete) (server.BootstrapResult, error)
+	VerifyRoute               func(context.Context, ports.Principal, server.VerifyRouteRequestObject) (server.Verification, error)
+	VerifyProviderAccount     func(context.Context, ports.Principal, server.VerifyProviderAccountRequestObject) (server.Verification, error)
+	BackupResources           *BackupResources
+	BackupDestinationVerifier ports.BackupDestinationVerifier
 }
 
 func (d Dependencies) validate() error {

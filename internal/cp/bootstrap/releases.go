@@ -44,8 +44,9 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	deployments := postgres.DeploymentStore{}
 	hierarchy := postgres.HierarchyActions{}
 	fleet := postgres.FleetPlans{}
-	registry := releasePlanRegistry{deployment: deployments, fleet: fleet, HierarchyActions: hierarchy}
+	registry := &releasePlanRegistry{deployment: deployments, fleet: fleet, HierarchyActions: hierarchy}
 	backing := postgres.NewPlanStore(releases.Identity, registry.evaluate)
+	registry.backup.Plans = backing
 	held := releases.Held
 	if held == nil {
 		held = postgres.DeploymentHolds{}
@@ -71,6 +72,9 @@ func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies
 	deps.History = releases.Identity
 	deps.HierarchyInstallation = releases.Installation
 	deps.HierarchyCursorKey = releases.CursorKey
+	deps.BackupResources = &rest.BackupResources{
+		Reader: postgres.BackupStore{Plans: backing}, Installation: releases.Installation, CursorKey: releases.CursorKey,
+	}
 	if config.WebhookAddress != "" {
 		deps.ReceiveWebhook = func(ctx context.Context, delivery ports.GitHubDelivery) (bool, error) {
 			return releases.Store.ReceiveGitHub(ctx, releases.Installation, delivery)
@@ -124,12 +128,15 @@ func startReleaseWithGitHubIntake(ctx context.Context, config APIConfig, deps AP
 type releasePlanRegistry struct {
 	deployment postgres.DeploymentStore
 	fleet      postgres.FleetPlans
+	backup     postgres.BackupConfiguration
 	postgres.HierarchyActions
 }
 
-func (r releasePlanRegistry) evaluate(ctx context.Context, tx ports.TenantTx, action model.Action,
+func (r *releasePlanRegistry) evaluate(ctx context.Context, tx ports.TenantTx, action model.Action,
 	resource ports.ScopedResource, input json.RawMessage) (postgres.PlanEvaluation, error) {
 	switch {
+	case postgres.IsBackupConfiguration(action):
+		return r.backup.Evaluate(ctx, tx, action, resource, input)
 	case model.FleetPlan(action):
 		return r.fleet.Evaluate(ctx, tx, action, resource, input)
 	case r.HierarchyActions.CompletesInTransaction(action):
@@ -139,11 +146,14 @@ func (r releasePlanRegistry) evaluate(ctx context.Context, tx ports.TenantTx, ac
 	}
 }
 
-func (r releasePlanRegistry) CompletesInTransaction(action model.Action) bool {
+func (r *releasePlanRegistry) CompletesInTransaction(action model.Action) bool {
 	return model.FleetPlan(action) || r.HierarchyActions.CompletesInTransaction(action)
 }
 
-func (r releasePlanRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
+func (r *releasePlanRegistry) Lookup(action model.Action) (ports.PlanHandler, bool) {
+	if postgres.IsBackupConfiguration(action) {
+		return r.backup.Apply, true
+	}
 	if model.FleetPlan(action) {
 		return r.fleet.Apply, true
 	}

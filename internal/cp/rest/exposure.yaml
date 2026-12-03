@@ -70,6 +70,17 @@ management:
   - planClusterConnect
   - planPlacementGroupSet
   - explainPlacement
+  - getBackup
+  - listBackup
+  - getBackupDestination
+  - listBackupDestination
+  - getBackupPolicy
+  - listBackupPolicy
+  - getVolumeClaim
+  - listVolumeClaim
+  - planBackupDestination
+  - planBackupPolicySet
+  - verifyBackupDestination
 unix:
   - getOnboardingStatus
   - bootstrapBegin

@@ -38,6 +38,9 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 		return runAPI(ctx, output)
 	}
 	if role == "worker" {
+		if os.Getenv(backupProbeSocket) != "" {
+			return runBackupProbeRole(ctx, output)
+		}
 		return runCheckpointWorkerRole(ctx, output)
 	}
 

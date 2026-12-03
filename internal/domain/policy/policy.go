@@ -60,9 +60,10 @@ const (
 )
 
 type Rule struct {
-	Permission string
-	Toolsets   []string
-	Risk       model.Risk
+	CompletesOnApply bool
+	Permission       string
+	Toolsets         []string
+	Risk             model.Risk
 }
 
 func Lookup(action model.Action) (Rule, bool) {
@@ -134,6 +135,9 @@ func Evaluate(a Access, subject ports.Principal, action model.Action, resource p
 	}
 	switch a.Credential {
 	case Human:
+		if rule.CompletesOnApply && snapshot.Risk == model.RiskSensitive {
+			return Approval, nil
+		}
 		if irreversible {
 			return FreshMFA, nil
 		}

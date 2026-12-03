@@ -114,7 +114,7 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 		return errcode.REQ006
 	}
 	inputDigest := sha256.Sum256(meta.Input)
-	diff, kindName, impact, err := r.planPresentation(plan)
+	diff, kindName, impact, err := r.planPresentation(ctx, plan)
 	if err != nil {
 		return err
 	}
@@ -142,7 +142,7 @@ func (r *planRows) InsertMetadata(ctx context.Context, id model.PlanID, meta pla
 	return nil
 }
 
-func (r *planRows) planPresentation(plan model.ChangePlan) ([]byte, string, string, error) {
+func (r *planRows) planPresentation(ctx context.Context, plan model.ChangePlan) ([]byte, string, string, error) {
 	if r.rollbackBase != 0 && r.rollbackBase != plan.BaseGeneration {
 		return nil, "", "", errcode.PLAN003
 	}
@@ -154,6 +154,15 @@ func (r *planRows) planPresentation(plan model.ChangePlan) ([]byte, string, stri
 		}
 		diff, err := json.Marshal([]deploy.RestartReview{r.restartReview})
 		return diff, "Application", impact, err
+	case r.backupConfigBase != nil && r.backupConfigDiff != nil:
+		if err := checkBackupWritable(ctx, r.queries, plan.Scope.InstallationID); err != nil {
+			return nil, "", "", err
+		}
+		if *r.backupConfigBase != plan.BaseGeneration {
+			return nil, "", "", errcode.PLAN003
+		}
+		data, err := json.Marshal([]ports.PlanDifferenceRecord{*r.backupConfigDiff})
+		return data, "Organization", "instant", err
 	case r.fleetReview != nil:
 		if err := r.fleetReview.check(); err != nil {
 			return nil, "", "", err

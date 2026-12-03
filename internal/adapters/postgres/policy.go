@@ -63,6 +63,11 @@ func (r *planRows) Boundary(ctx context.Context, principal ports.Principal, acti
 	if r.store.evaluate == nil {
 		return plans.Boundary{}, errcode.AUTH002
 	}
+	if IsBackupConfiguration(action) {
+		if _, err := policy.Evaluate(access, principal, action, resource, boundary.Policy, false); err != nil {
+			return plans.Boundary{}, err
+		}
+	}
 	value, err := r.store.evaluate(ctx, r.tenantTx, action, resource, input)
 	if err != nil {
 		return plans.Boundary{}, err

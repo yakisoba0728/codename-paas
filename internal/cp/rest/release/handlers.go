@@ -2,6 +2,7 @@ package release
 
 import (
 	"context"
+	"github.com/codename-dev/codename/internal/cp/rest/internal/representation"
 	"strconv"
 	"time"
 
@@ -132,7 +133,7 @@ func revisionView(query ports.ReleaseQuery, row ports.RevisionRecord) (server.Re
 		Status: &server.RevisionStatus{Conditions: []server.Condition{}, Phase: server.CommonPhaseReady, ObservedGeneration: 1},
 	}
 	var err error
-	body.Metadata.ResourceVersion, err = version(body)
+	body.Metadata.ResourceVersion, err = representation.Version(body)
 	return body, err
 }
 
@@ -162,7 +163,7 @@ func releaseView(query ports.ReleaseQuery, row ports.ReleaseRecord) (server.Rele
 			ObservedGeneration: int(row.ObservedGeneration), Placements: &placements, Targets: &targets},
 	}
 	var err error
-	body.Metadata.ResourceVersion, err = version(body)
+	body.Metadata.ResourceVersion, err = representation.Version(body)
 	return body, err
 }
 

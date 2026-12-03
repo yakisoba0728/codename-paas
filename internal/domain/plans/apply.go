@@ -320,11 +320,12 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 	if err != nil {
 		return ApplyResult{}, err
 	}
+	rule, _ := policy.Lookup(input.plan.Action)
 	op := model.Operation{
 		ID: model.OperationID(id), Scope: input.plan.Scope, PlanID: input.plan.ID, Action: input.plan.Action,
 		Status: model.PhaseChange{Phase: model.OperationQueued}, Generation: 1,
 	}
-	if registry, ok := s.registry.(TransactionRegistry); ok && registry.CompletesInTransaction(op.Action) {
+	if registry, ok := s.registry.(TransactionRegistry); rule.CompletesOnApply || (ok && registry.CompletesInTransaction(op.Action)) {
 		op.Status.Phase = model.OperationSucceeded
 	}
 	if err := s.writeOperation(ctx, tx, rows, input, op); err != nil {
@@ -346,6 +347,7 @@ func (s *Service) acceptOperation(ctx context.Context, tx ports.TenantTx, rows R
 			return ApplyResult{}, err
 		}
 	}
+
 	return ApplyResult{Plan: input.plan, Operation: op}, rows.PutIdempotency(ctx, input.ref, IdempotencyRecord{
 		Digest: input.hash, PlanID: op.PlanID, OperationID: op.ID, ExpiresAt: input.now.Add(idempotencyTTL),
 	})

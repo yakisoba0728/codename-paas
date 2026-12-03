@@ -1,6 +1,8 @@
 package release
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"testing"
 	"time"
@@ -28,7 +30,16 @@ func TestReleaseCursorPreservesSignedMicrosecondEncoding(t *testing.T) {
 	query := ports.ReleaseQuery{Scope: scope, Application: work.ID{8}, AsOf: time.UnixMicro(5).UTC()}
 
 	legacy := append([]byte{0, 0, 0, 0, 0, 0, 0, 5, 255, 255, 255, 255, 255, 255, 255, 255}, id[:]...)
-	legacy = append(legacy, service.cursorMAC(action, query, legacy)...)
+	mac := hmac.New(sha256.New, service.cursorKey[:])
+	_, _ = mac.Write([]byte("codename/release-history/v1/" + action))
+	ref := scope.Ref()
+	for _, value := range []work.ID{ref.InstallationID, ref.OrganizationID, ref.ProjectID, ref.EnvironmentID,
+		query.Application, work.ID(actor.ID())} {
+		_, _ = mac.Write(value[:])
+	}
+	_, _ = mac.Write([]byte{byte(actor.Kind())})
+	_, _ = mac.Write(legacy)
+	legacy = append(legacy, mac.Sum(nil)...)
 	token := base64.RawURLEncoding.EncodeToString(legacy)
 	if got := service.encodeCursor(action, query, id, before); *got != token {
 		t.Fatal("cursor bytes changed")

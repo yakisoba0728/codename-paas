@@ -80,6 +80,17 @@ var exposedOperations = map[string]exposure{
 	"PlanClusterConnect":       {management, "planClusterConnect"},
 	"PlanPlacementGroupSet":    {management, "planPlacementGroupSet"},
 	"ExplainPlacement":         {management, "explainPlacement"},
+	"GetBackup":                {management, "getBackup"},
+	"ListBackup":               {management, "listBackup"},
+	"GetBackupDestination":     {management, "getBackupDestination"},
+	"ListBackupDestination":    {management, "listBackupDestination"},
+	"GetBackupPolicy":          {management, "getBackupPolicy"},
+	"ListBackupPolicy":         {management, "listBackupPolicy"},
+	"GetVolumeClaim":           {management, "getVolumeClaim"},
+	"ListVolumeClaim":          {management, "listVolumeClaim"},
+	"PlanBackupDestination":    {management, "planBackupDestination"},
+	"PlanBackupPolicySet":      {management, "planBackupPolicySet"},
+	"VerifyBackupDestination":  {management, "verifyBackupDestination"},
 	"GetOnboardingStatus":      {unix, "getOnboardingStatus"},
 	"BootstrapBegin":           {unix, "bootstrapBegin"},
 	"BootstrapComplete":        {unix, "bootstrapComplete"},
@@ -298,6 +309,39 @@ func (s *strictServer) PlanPlacementGroupSet(ctx context.Context, request server
 }
 func (s *strictServer) ExplainPlacement(ctx context.Context, request server.ExplainPlacementRequestObject) (server.ExplainPlacementResponseObject, error) {
 	return s.explainPlacement(ctx, request)
+}
+func (s *strictServer) GetBackup(ctx context.Context, request server.GetBackupRequestObject) (server.GetBackupResponseObject, error) {
+	return s.getBackup(ctx, request)
+}
+func (s *strictServer) ListBackup(ctx context.Context, request server.ListBackupRequestObject) (server.ListBackupResponseObject, error) {
+	return s.listBackup(ctx, request)
+}
+func (s *strictServer) GetBackupDestination(ctx context.Context, request server.GetBackupDestinationRequestObject) (server.GetBackupDestinationResponseObject, error) {
+	return s.getBackupDestination(ctx, request)
+}
+func (s *strictServer) ListBackupDestination(ctx context.Context, request server.ListBackupDestinationRequestObject) (server.ListBackupDestinationResponseObject, error) {
+	return s.listBackupDestination(ctx, request)
+}
+func (s *strictServer) GetBackupPolicy(ctx context.Context, request server.GetBackupPolicyRequestObject) (server.GetBackupPolicyResponseObject, error) {
+	return s.getBackupPolicy(ctx, request)
+}
+func (s *strictServer) ListBackupPolicy(ctx context.Context, request server.ListBackupPolicyRequestObject) (server.ListBackupPolicyResponseObject, error) {
+	return s.listBackupPolicy(ctx, request)
+}
+func (s *strictServer) GetVolumeClaim(ctx context.Context, request server.GetVolumeClaimRequestObject) (server.GetVolumeClaimResponseObject, error) {
+	return s.getVolumeClaim(ctx, request)
+}
+func (s *strictServer) ListVolumeClaim(ctx context.Context, request server.ListVolumeClaimRequestObject) (server.ListVolumeClaimResponseObject, error) {
+	return s.listVolumeClaim(ctx, request)
+}
+func (s *strictServer) PlanBackupDestination(ctx context.Context, request server.PlanBackupDestinationRequestObject) (server.PlanBackupDestinationResponseObject, error) {
+	return s.planBackupDestination(ctx, request)
+}
+func (s *strictServer) PlanBackupPolicySet(ctx context.Context, request server.PlanBackupPolicySetRequestObject) (server.PlanBackupPolicySetResponseObject, error) {
+	return s.planBackupPolicySet(ctx, request)
+}
+func (s *strictServer) VerifyBackupDestination(ctx context.Context, request server.VerifyBackupDestinationRequestObject) (server.VerifyBackupDestinationResponseObject, error) {
+	return s.verifyBackupDestination(ctx, request)
 }
 func (s *strictServer) GetOnboardingStatus(ctx context.Context, request server.GetOnboardingStatusRequestObject) (server.GetOnboardingStatusResponseObject, error) {
 	return s.getOnboardingStatus(ctx, request)

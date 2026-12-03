@@ -86,6 +86,10 @@ func (d Dependencies) exposes(op operation) bool {
 		return d.Identity != nil && d.Hierarchy != nil
 	case op.id == "planAppRestart":
 		return d.PlanAppRestart != nil
+	case isBackupRead(op.id):
+		return d.BackupResources != nil
+	case isBackupConfiguration(op.id):
+		return d.PlanOperations != nil && d.BackupResources != nil
 	case fleetPolicy(op.id, op.policy):
 		return d.exposesFleet(op.id)
 	case isApprovalOperation(op.id):
@@ -164,7 +168,7 @@ func checkExposure(entry exposure, strict reflect.Type, contract *openapi3.Opera
 	case management:
 		if contract.Servers == nil && (policy == "human" || policy == "human-fresh-mfa" ||
 			policy == "credentials" || policy == "login-proof" ||
-			policy == "human-mfa" || isReleasePolicy(policy) || isPlanPolicy(policy) || fleetPolicy(entry.id, policy) ||
+			policy == "human-mfa" || backupExposurePolicy(entry.id, policy) || isReleasePolicy(policy) || isPlanPolicy(policy) || fleetPolicy(entry.id, policy) ||
 			(policy == "operations:read" && entry.id == "getOperation") || verificationPolicy(contract.OperationID, policy) || isHierarchyOperation(entry.id, policy)) {
 			return nil
 		}
@@ -175,6 +179,11 @@ func checkExposure(entry exposure, strict reflect.Type, contract *openapi3.Opera
 		}
 	}
 	return errors.New("operation policy or server does not match the listener")
+}
+
+func backupExposurePolicy(action, permission string) bool {
+	return (isBackupConfiguration(action) && permission == "backups:write") ||
+		(isBackupRead(action) && (permission == "backups:read" || permission == "applications:read"))
 }
 
 func verificationPolicy(operation, policy string) bool {
