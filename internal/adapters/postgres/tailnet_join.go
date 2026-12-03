@@ -241,19 +241,17 @@ func (store *Store) BeginTailnetWork(ctx context.Context, lease ports.LeaseFence
 				WorkDigest: lease.WorkDigest, Result: runtime.Receipt{Outcome: runtime.OutcomeUnknown},
 			})
 		}
-		if !row.Recorded {
-			if _, err := markProviderAttempt(ctx, q, key); err != nil {
-				return err
-			}
-			if err := send.bind(ctx, raw); err != nil {
-				return err
-			}
-		}
 		result = TailnetWork{Server: row.ServerID.Bytes, Account: row.AccountID.Bytes, Tailnet: row.ProviderAccountID,
 			Credential: ports.SecretVersionRef{SecretID: row.SecretID.Bytes, VersionID: row.CredentialVersionID.Bytes, Purpose: "provider-tailscale"},
 			Payload:    ports.StorageCiphertext{KeyID: row.KeyID.String, Data: row.Ciphertext}}
 		ready = true
-		return nil
+		if row.Recorded {
+			return nil
+		}
+		if _, err := markProviderAttempt(ctx, q, key); err != nil {
+			return err
+		}
+		return send.bind(ctx, raw)
 	})
 	if err == nil && retry > 0 {
 		err = TailnetRetry(retry)

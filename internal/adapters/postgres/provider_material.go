@@ -125,22 +125,27 @@ func (store *Store) readProviderMaterial(ctx context.Context, installation ports
 		return ports.ApprovedProviderMaterial{}, err
 	}
 	if begin && !result.Recorded {
-		check := send.committed(store)
-		result.CheckSend = func(ctx context.Context) (time.Time, error) {
-			deadline, err := check(ctx)
-			var blocked ports.ProviderSendBlocked
-			if !errors.As(err, &blocked) || blocked.PreviouslySent {
-				return deadline, err
-			}
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackBudget)
-			defer cancel()
-			if err := store.closeUnsentMaterialAttempt(cleanup, scope, result, recovering); err != nil {
-				return time.Time{}, ports.ProviderSendBlocked{PreviouslySent: true}
-			}
-			return time.Time{}, blocked
-		}
+		result.CheckSend = store.materialSendCheck(send.committed(store), scope, result, recovering)
 	}
 	return result, nil
+}
+
+func (store *Store) materialSendCheck(check ports.ProviderSendCheck, scope ports.TenantScope,
+	material ports.ApprovedProviderMaterial, recovering bool,
+) ports.ProviderSendCheck {
+	return func(ctx context.Context) (time.Time, error) {
+		deadline, err := check(ctx)
+		var blocked ports.ProviderSendBlocked
+		if !errors.As(err, &blocked) || blocked.PreviouslySent {
+			return deadline, err
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackBudget)
+		defer cancel()
+		if err := store.closeUnsentMaterialAttempt(cleanup, scope, material, recovering); err != nil {
+			return time.Time{}, ports.ProviderSendBlocked{PreviouslySent: true}
+		}
+		return time.Time{}, blocked
+	}
 }
 
 func providerMaterialScope(installation ports.ID, step ports.ApprovedStepRef) (ports.TenantScope, error) {
