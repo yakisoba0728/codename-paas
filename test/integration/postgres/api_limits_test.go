@@ -7,8 +7,8 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +16,7 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -60,10 +61,9 @@ func (f *apiFixture) timedLogin(ctx context.Context, transport http.RoundTripper
 	return result, time.Since(started)
 }
 
-// loopbackPeer dials the management listener from another loopback address, so the server sees another TCP peer.
-func loopbackPeer(address string) http.RoundTripper {
-	dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(address)}}
-	return &http.Transport{DialContext: dialer.DialContext, DisableKeepAlives: true}
+// loopbackPeer connects to the management listener from another loopback address, so the server sees another TCP peer.
+func loopbackPeer(source string) http.RoundTripper {
+	return &http.Transport{DialContext: testkit.LoopbackDialer(netip.MustParseAddr(source)), DisableKeepAlives: true}
 }
 
 func expectThrottled(t *testing.T, result apiResult, label string) {
@@ -121,7 +121,7 @@ WHERE installation_id=$1 AND action='startLogin' AND safe_fields->>'code'=$2`, i
 	}
 	ctx, cancel = context.WithTimeout(f.ctx, 30*time.Second)
 	defer cancel()
-	// A throttled source learns nothing from latency: known and unknown names share one release time.
+	// The wait the throttle adds is the same for known and unknown names: both answers are held for one second.
 	for _, account := range []string{"throttled-timing@example.test", apiAccount} {
 		result, elapsed := f.timedLogin(ctx, nil, map[string]string{"account": account, "password": rand.Text()})
 		expectThrottled(t, result, account)

@@ -106,6 +106,10 @@ linters:
         text: '원시 연결은 지정 전송 경계'
         source: '^\s*return \(&net\.Dialer\{\}\)\.DialContext\(ctx, "unix", socket\)\s*$'
       - linters: [forbidigo]
+        path: '^internal/testkit/loopback\.go$'
+        text: '원시 연결은 지정 전송 경계'
+        source: '^\s*return \(&net\.Dialer\{LocalAddr: local\}\)\.DialContext\(ctx, network, address\)\s*$'
+      - linters: [forbidigo]
         path: '^internal/client/rest/[^/]+\.go$'
         text: '원시 연결은 지정 전송 경계'
 formatters:
