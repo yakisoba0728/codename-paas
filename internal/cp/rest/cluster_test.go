@@ -90,7 +90,7 @@ func checkClusterContract(t *testing.T, operations map[routeKey]operation, subje
 			}, nil
 		},
 	}}
-	router, err := register(service, service.authorize(management), management, middleware.UnixOrigin(), operations)
+	router, err := register(service, management, middleware.UnixOrigin(), operations)
 	if err != nil {
 		t.Fatal(err)
 	}
