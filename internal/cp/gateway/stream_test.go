@@ -174,6 +174,15 @@ func TestLogsAcknowledgeOnlyCommittedFrames(t *testing.T) {
 	logs := &fakeLogs{}
 	g := &Gateway{Authority: &gatewayAuthority{peer: peer}, Logs: logs}
 	hello := &agentwire.DataStreamHello{SessionId: peer.Identity.AgentId, Cursor: &agentwire.SpoolCursor{}, Grant: []byte{1}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	conn, err := g.reserve(ctx, peer, cancel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.release(conn)
+	g.activate(conn)
+	g.bindLogSession(conn, hello.SessionId)
 	for _, tc := range []struct {
 		name  string
 		frame agentwire.Message
