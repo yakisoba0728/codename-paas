@@ -10,7 +10,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +22,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/jackc/pgx/v5"
+	"github.com/moby/moby/client"
 )
 
 func r2RecoveryFixture(t *testing.T) *r2Fixture {
@@ -38,7 +38,8 @@ func r2RecoveryFixture(t *testing.T) *r2Fixture {
 func TestR2WorkerRecoversAfterPostgresOutage(t *testing.T) {
 	f := r2RecoveryFixture(t)
 	worker := f.roles["worker"]
-	started := f.docker("inspect", "-f", "{{.State.StartedAt}}", worker)
+	engine := f.roleEngine()
+	started := must(engine.ContainerInspect(f.ctx, worker, client.ContainerInspectOptions{})).Container.State.StartedAt
 	check(t, f.admin.Close(f.ctx))
 	check(t, f.database.InterruptPrimary(f.ctx, 35*time.Second))
 	f.admin = must(pgx.Connect(f.ctx, f.adminDSN))
@@ -49,7 +50,7 @@ func TestR2WorkerRecoversAfterPostgresOutage(t *testing.T) {
 		f.query("SELECT count(*) FROM signed_envelopes", &signed)
 		return signed == 1
 	})
-	if f.docker("inspect", "-f", "{{.State.StartedAt}}", worker) != started {
+	if current := must(engine.ContainerInspect(f.ctx, worker, client.ContainerInspectOptions{})); current.Container.State.StartedAt != started {
 		t.Fatal("worker restarted during the outage")
 	}
 }
@@ -161,7 +162,7 @@ func TestR2IdentityQuarantineSurvivesGatewayRestart(t *testing.T) {
 	wire, _, _ := f.authenticatedStream(f.ctx)
 	defer func() { _ = wire.CloseRequest(); _ = wire.CloseResponse() }()
 	f.assertQuarantined()
-	f.docker("restart", f.roles["gateway"])
+	must(f.roleEngine().ContainerRestart(f.ctx, f.roles["gateway"], client.ContainerRestartOptions{}))
 	f.waitGateway()
 	f.assertQuarantined()
 	f.releaseQuarantine()
@@ -258,15 +259,25 @@ func (p quarantineProof) ConsumeInTx(ctx context.Context, tx ports.TenantTx, ses
 
 func TestR2GatewayRejectsPublicTLSKey(t *testing.T) {
 	f := r2RecoveryFixture(t)
+	engine := f.roleEngine()
+	gateway := f.roles["gateway"]
 	f.docker("stop", f.roles["gateway"])
 	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chmod", roleImage, "0644", "/lab/gateway.key")
-	f.docker("start", f.roles["gateway"])
+	must(engine.ContainerStart(f.ctx, gateway, client.ContainerStartOptions{}))
 	f.wait("gateway rejects public TLS key", func() bool {
-		return strings.TrimSpace(f.docker("inspect", "-f", "{{.State.Status}}/{{.State.ExitCode}}", f.roles["gateway"])) == "exited/2"
+		state := must(engine.ContainerInspect(f.ctx, gateway, client.ContainerInspectOptions{})).Container.State
+		return state != nil && state.Status == "exited" && state.ExitCode == 2
 	})
 	f.docker("run", "--rm", "--network", "none", "-v", f.root+":/lab", "--entrypoint", "/bin/chmod", roleImage, "0640", "/lab/gateway.key")
-	f.docker("start", f.roles["gateway"])
+	must(engine.ContainerStart(f.ctx, gateway, client.ContainerStartOptions{}))
 	f.waitGateway()
+}
+
+func (f *r2Fixture) roleEngine() *client.Client {
+	f.t.Helper()
+	engine := must(client.New(client.FromEnv))
+	f.t.Cleanup(func() { check(f.t, engine.Close()) })
+	return engine
 }
 
 func (f *r2Fixture) waitGateway() {

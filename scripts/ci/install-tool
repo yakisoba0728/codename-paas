@@ -27,7 +27,13 @@ release=$(awk -F '|' -v name="$name" -v version="$version" -v platform="$platfor
 IFS='|' read -r url digest archive_member <<< "$release"
 
 target="$PWD/bin/tools/$compiler/$platform/$name/$version"
-if [[ -n $release ]]; then target="$target/$digest"; fi
+if [[ $name == gosec ]]; then
+    loader_patch="$PWD/tools/quality/gosec-package-loading.patch"
+    read -r loader_hash _ < <(sha256sum "$loader_patch")
+    target="$target/$loader_hash"
+elif [[ -n $release ]]; then
+    target="$target/$digest"
+fi
 prepared="/opt/codename-ci/tools/${target#"$PWD/bin/tools/"}"
 if [[ -x "$prepared/$name" ]]; then
     printf '%s\n' "$prepared/$name"
@@ -40,7 +46,17 @@ flock 9
 if [[ ! -x "$target/$name" ]]; then
     staging=$(mktemp -d "$target/.install.XXXXXXXX")
     trap 'rm -rf -- "$staging"' EXIT
-    if [[ -n $release ]]; then
+    if [[ $name == gosec ]]; then
+        module="${package%/cmd/gosec}"
+        source=$(GOSUMDB=sum.golang.org GONOSUMDB= go mod download -json "$module@$version" |
+            python3 -I -c 'import json, sys; print(json.load(sys.stdin)["Dir"])')
+        mkdir -p "$staging/source"
+        cp -R -- "$source/." "$staging/source/"
+        chmod -R u+w "$staging/source"
+        patch --directory "$staging/source" --strip=1 --fuzz=0 --input "$loader_patch" >&2
+        GOOS=$host_os GOARCH=$host_arch \
+            go -C "$staging/source" build -mod=readonly -trimpath -o "$staging/$name" ./cmd/gosec >&2
+    elif [[ -n $release ]]; then
         curl --fail --silent --show-error --location --retry 3 "$url" -o "$staging/release"
         printf '%s  %s\n' "$digest" "$staging/release" | sha256sum --check >&2
         if [[ $archive_member == - ]]; then
