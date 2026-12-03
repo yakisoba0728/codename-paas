@@ -112,7 +112,12 @@ func (l *labNetwork) issue(host string) (certificate, key []byte) {
 }
 
 // host is a lab service's name.
-func (l *labNetwork) host(service string) string { return service + "." + labDomain }
+func (l *labNetwork) host(service string) string {
+	if strings.Contains(service, ".") {
+		return service
+	}
+	return service + "." + labDomain
+}
 
 // hostAddress is a lab service's address.
 func (l *labNetwork) hostAddress(service string) netip.Addr { return l.addresses[service] }

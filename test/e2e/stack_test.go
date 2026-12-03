@@ -109,7 +109,9 @@ type fullStack struct {
 	labels   map[string]string
 	engine   *client.Client
 	commands map[string][]string
-	apiEnv   map[string]string
+	// roleOptions are the container options a scenario's preparation adds to a role each time the role starts.
+	roleOptions map[string][]string
+	apiEnv      map[string]string
 	// tokenKey is the enrollment token key the signer and the API share.
 	tokenKey [32]byte
 
@@ -143,9 +145,10 @@ func (s *fullStack) in(t *testing.T) *fullStack {
 }
 
 // startFullStack builds the shipped binaries, prepares PostgreSQL and the installation, starts the role network and in it
-// signer, worker, gateway and API, checks that the roles reach the lab and nothing else, and approves the owner. It
-// skips where the PostgreSQL fixture is not enabled.
-func startFullStack(t *testing.T) *fullStack {
+// signer, worker, gateway and API, checks that the roles reach the lab and nothing else, and approves the owner. Each
+// prepare step runs once the key files are in place and before the role network starts: it may start lab services, list
+// their hosts with the lab and set what the roles take. It skips where the PostgreSQL fixture is not enabled.
+func startFullStack(t *testing.T, prepare ...func(*fullStack)) *fullStack {
 	t.Helper()
 	_, adminDSN := testkit.Postgres(t)
 	if os.Geteuid() == 0 {
@@ -169,6 +172,9 @@ func startFullStack(t *testing.T) *fullStack {
 	token := s.initialize()
 	s.canary("setup token", []byte(token))
 	s.secretKeys()
+	for _, setup := range prepare {
+		setup(s)
+	}
 	s.startRoleNetwork(databaseAddress(t, adminDSN))
 	s.startSigner()
 	s.startWorker()
@@ -665,6 +671,7 @@ func (s *fullStack) runRole(role string, uid int, options ...string) {
 		"--security-opt", "no-new-privileges", "--user", fmt.Sprintf("%d:%d", uid, uid), "--group-add", strconv.Itoa(os.Getegid()),
 		"-v", s.binary("codename-server")+":/codename-server:ro")
 	args = append(args, options...)
+	args = append(args, s.roleOptions[role]...)
 	s.commands[role] = append(args, "--entrypoint", "/codename-server", testkit.OCIImage, "--role", role)
 	s.removeOnCleanup(role)
 	s.docker(s.commands[role]...)
