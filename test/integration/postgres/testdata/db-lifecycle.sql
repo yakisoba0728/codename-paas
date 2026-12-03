@@ -219,12 +219,16 @@ SELECT qa4.expect_rows('L-3 signer 이력 역행 잠금 기록',
 SELECT qa4.expect_denied('L-4 signer 잠금 해제 거부',
     'UPDATE installations SET issuance_locked=false,issuance_lock_reason=NULL');
 SELECT qa4.expect_denied('I-15 signer 수신함 삭제 거부', 'DELETE FROM receipt_inbox');
-SELECT qa4.expect_denied('G-1 worker의 TLS/라우트 관측 읽기 거부', 'SELECT tls_termination,observed_generation FROM routes');
-SELECT qa4.expect_denied('G-2 worker의 터널 원격 ID 읽기 거부', 'SELECT remote_id FROM tunnels');
-SELECT qa4.expect_denied('G-3 worker의 터널 단계 읽기 거부', 'SELECT phase FROM tunnels');
-SELECT qa4.expect_denied('G-4 worker의 터널 관측 세대 읽기 거부', 'SELECT observed_generation FROM tunnels');
-SELECT qa4.expect_denied('G-5 worker의 할당 관측 읽기 거부', 'SELECT retired_at FROM assignments');
-SELECT qa4.expect_denied('G-6 worker의 격리 관측 읽기 거부', 'SELECT isolation_degraded FROM servers');
+SELECT qa4.expect_denied('G-1 signer의 TLS/라우트 관측 읽기 거부', 'SELECT tls_termination,observed_generation FROM routes');
+SELECT qa4.expect_rows('G-2 signer의 터널 원격 ID 읽기는 조직에 한정',
+    'SELECT remote_id FROM tunnels WHERE org_id <> codename.tenant_org()', 0);
+SELECT qa4.expect_rows('G-3 signer의 터널 단계 읽기는 조직에 한정',
+    'SELECT phase FROM tunnels WHERE org_id <> codename.tenant_org()', 0);
+SELECT qa4.expect_rows('G-4 signer의 터널 관측 세대 읽기는 조직에 한정',
+    'SELECT observed_generation FROM tunnels WHERE org_id <> codename.tenant_org()', 0);
+SELECT qa4.expect_denied('G-5 signer의 할당 관측 읽기 거부', 'SELECT retired_at FROM assignments');
+SELECT qa4.expect_rows('G-6 signer의 격리 관측 읽기는 조직에 한정',
+    'SELECT isolation_degraded FROM servers WHERE org_id <> codename.tenant_org()', 0);
 SELECT qa4.expect_denied('G-7 cluster 비등록 읽기 거부', 'SELECT id FROM clusters');
 SELECT qa4.expect_rows('G-8 release 선언 읽기', 'SELECT revision_id FROM releases', 1);
 SELECT qa4.expect_rows('G-9 환경 정책 읽기', 'SELECT protected,policy_generation FROM environments', 1);
@@ -278,7 +282,7 @@ SELECT qa4.expect_denied('W-5 다른 전달 ID와 같은 검증 본문 중복 �
 SELECT qa4.expect_rows('W-6 오래된 처리 웹훅만 정리', 'DELETE FROM webhook_deliveries', 1);
 SELECT qa4.expect_rows('W-7 검증 기록은 한 번만 기록',
     $$UPDATE webhook_deliveries SET processed_at=now(),verified=false WHERE processed_at IS NOT NULL$$, 0);
-SELECT qa4.expect_denied('TRG-1 worker의 head INSERT 거부',
+SELECT qa4.expect_denied('TRG-1 signer의 head INSERT 거부',
     $$INSERT INTO trigger_observation_heads (org_id) SELECT NULL WHERE false$$);
 SELECT qa4.expect_denied('TRG-2 worker의 head UPDATE 거부',
     $$UPDATE trigger_observation_heads SET lookup_fence=lookup_fence+1$$);
