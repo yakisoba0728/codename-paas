@@ -79,6 +79,21 @@ BEGIN
         RAISE EXCEPTION '조건부 쓰기 SELECT 권한 또는 RLS 정책 누락: %', missing_writer_reads;
     END IF;
     RAISE NOTICE '조건부 쓰기 역할·표 %건의 SELECT 권한과 정책 확인', writer_count;
+    FOR item IN SELECT * FROM (VALUES
+        ('secret_versions','revoked_at')
+    ) AS x(relation, field)
+    LOOP
+        IF NOT EXISTS (
+            SELECT FROM pg_policy p
+            WHERE p.polrelid = ('codename.' || item.relation)::regclass
+                AND NOT p.polpermissive AND p.polcmd = 'w'
+                AND p.polroles = ARRAY['codename_recovery'::regrole::oid]
+                AND pg_get_expr(p.polqual, p.polrelid) = format('(%I IS NULL)', item.field)
+                AND pg_get_expr(p.polwithcheck, p.polrelid) = format('(%I IS NOT NULL)', item.field)
+        ) THEN
+            RAISE EXCEPTION '복구 폐기 덮어쓰기 금지 정책 누락: %.%', item.relation, item.field;
+        END IF;
+    END LOOP;
 END
 $checks$;
 
