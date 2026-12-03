@@ -276,6 +276,24 @@ class LedgerTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(reason, result.stderr)
 
+    def test_cell_assignments_follow_the_documented_rules(self):
+        cells = (DIRECTORY / "cells.tsv").read_text(encoding="utf-8")
+        for advisory, cell, before, after in (
+                ("GHSA-vx6x-6559-x35r", "v0.1 CP", "CT-POL-01·CH-03", "CT-POL-01"),
+                ("GHSA-mw6q-2hmg-mhxv", "v0.1 런타임", "CT-POL-01·CH-03", "CT-POL-01·CH-03·UI-12"),
+                ("GHSA-h67g-mpq5-6ph5", "v0.1 런타임", "E2E-06", "E2E-06·E2E-07")):
+            row = f"{advisory}\t{cell}\t{before}\n"
+            self.assertIn(row, cells)
+            removed = set(before.split("·")) - set(after.split("·"))
+            cases = registry()
+            cases[advisory] = [case for case in cases[advisory] if case["cell"] != cell or case["suite"] not in removed]
+            with self.subTest(advisory=advisory, assigned=after):
+                self.candidate(cases, cells=cells.replace(row, f"{advisory}\t{cell}\t{after}\n"))
+                result, report = self.check()
+                self.assertEqual(result.returncode, 1, "배정 규칙과 다른 셀 배정을 받았습니다.")
+                self.assertIn(f"배정 규칙과 다른 셀 배정 {advisory} {cell}", result.stderr)
+                self.assertIsNone(report)
+
     def test_cells_inherit_versions_and_release_is_cumulative(self):
         self.assertEqual(evidence.cells("v0.1 CP·런타임 · v0.2 볼륨, v0.2 앱"), ["v0.1 CP", "v0.1 런타임", "v0.2 볼륨", "v0.2 앱"])
         self.assertEqual(evidence.cells("v0.1 런타임 · v0.3 Compose·v0.4 템플릿·v0.7 가져오기, v0.4 템플릿"),

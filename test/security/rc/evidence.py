@@ -88,8 +88,23 @@ def cells(scope):
     return parsed
 
 
+def applies(suite, surface):
+    """Whether a linked suite verifies its advisory at a cell surface, by the rules in test/security/README.md."""
+    if suite.startswith("UI-"):
+        return surface in ("CP", "웹")  # 06 §11.1: web rendering, and CLI·API·MCP entry points at CP
+    if suite == "E2E-07":
+        return surface == "프리뷰"  # 06 §6.1: preview isolation, first RC v0.4
+    if suite.startswith("UP-"):
+        return surface in ("CP", "런타임")  # 06 §7.2: product release artifacts
+    if suite == "E2E-01" and surface in ("초대", "OIDC"):
+        return False  # 06 §5.2 SEC-REQ-014: E2E-25 verifies invitations and OIDC
+    if suite.startswith("CT-") and surface == "웹":
+        return False  # 06 §2.2: CT suites are runtime and CP contracts
+    return (suite, surface) not in (("CT-VOL-01", "Ingress"), ("CT-EDGE-01", "볼륨"))  # 06 §2.2
+
+
 def read_assignment(inventory):
-    """Return each advisory's (suite, cell) bindings from cells.tsv after matching its linked suites and cells."""
+    """Return each advisory's (suite, cell) bindings from cells.tsv after matching its linked suites, cells and rules."""
     assigned = {}
     for row in read_tsv("cells.tsv"):
         key = (row["advisory_id"], row["cell"])
@@ -101,6 +116,9 @@ def read_assignment(inventory):
         pairs = {(suite, cell) for cell in scope for suite in assigned.pop((row["advisory_id"], cell), [])}
         require({cell for _, cell in pairs} == set(scope) and {suite for suite, _ in pairs} == set(row["suites"].split("·")),
                 f"원장의 연결 시험군·필수 셀과 다른 셀 배정 {row['advisory_id']}")
+        for cell in scope:
+            expected = {suite for suite in row["suites"].split("·") if applies(suite, cell.split(" ", 1)[1])}
+            require({suite for suite, at in pairs if at == cell} == expected, f"배정 규칙과 다른 셀 배정 {row['advisory_id']} {cell}")
         bindings[row["advisory_id"]] = pairs
     require(not assigned, f"원장에 없는 셀 배정 {sorted(assigned)}")
     return bindings
