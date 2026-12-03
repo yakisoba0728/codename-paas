@@ -487,6 +487,7 @@ deps:
   agent-wiring:
     mayDependOn:
     - release-update
+    - egress
     - exec
     - network
     - data-probe
