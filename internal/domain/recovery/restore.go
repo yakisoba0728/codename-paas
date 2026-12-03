@@ -84,6 +84,7 @@ type Store interface {
 
 type Tx interface {
 	Effects
+	AppendCheckpointSuffix(context.Context, []Checkpoint, ed25519.PublicKey) error
 	SaveRecoveryState(context.Context, State) error
 }
 
@@ -128,6 +129,9 @@ func (r *Recovery) Replay(ctx context.Context, installation work.ID, expected He
 			verification = err
 			state.Stage = CheckpointUnavailable
 			return nil
+		}
+		if err := tx.AppendCheckpointSuffix(ctx, entries, key); err != nil {
+			return err
 		}
 		for _, entry := range entries {
 			if entry.Kind == TrustAdvanced {

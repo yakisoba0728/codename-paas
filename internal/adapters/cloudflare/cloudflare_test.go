@@ -181,11 +181,16 @@ func TestCloudflareScopeAndRateLimit(t *testing.T) {
 
 func TestCloudflareTunnelLifecycle(t *testing.T) {
 	target := netip.MustParseAddrPort("10.10.0.2:8080")
+	challenge := netip.MustParseAddrPort("10.10.0.3:8080")
+	const challengePath = `^/\.well-known/acme-challenge/[A-Za-z0-9_-]+$`
 	owner := ports.OwnerProof{InstallationID: installation, Marker: "fixture-owner"}
 	name := "codename-" + installation.String() + "-" + ports.ID(group).String()
 	remote := jsonObject{"id": tunnelID, "name": name, "account_tag": accountID, "config_src": "cloudflare", "deleted_at": nil}
 	read := cf("GET", tunnelPath, remote)
-	desired := []jsonObject{{"hostname": appHost, "service": "http://10.10.0.2:8080"}, {"service": "http_status:404"}}
+	desired := []jsonObject{
+		{"hostname": appHost, "service": "http://10.10.0.3:8080", "path": challengePath},
+		{"hostname": appHost, "service": "http://10.10.0.2:8080"}, {"service": "http_status:404"},
+	}
 	config := func(version int, ingress []jsonObject) jsonObject {
 		return jsonObject{"tunnel_id": tunnelID, "source": "cloudflare", "version": version, "config": jsonObject{"ingress": ingress}}
 	}
@@ -193,13 +198,15 @@ func TestCloudflareTunnelLifecycle(t *testing.T) {
 	write.check = func(req *http.Request) {
 		var body struct {
 			Config struct {
-				Ingress []struct{ Hostname, Service string }
+				Ingress []struct{ Hostname, Service, Path string }
 			}
 		}
 		readJSON(t, req, &body)
 		rules := body.Config.Ingress
-		if len(rules) != 2 || rules[0].Hostname != appHost || rules[1].Service != "http_status:404" {
-			t.Error("expected approved origin and catch-all ingress")
+		if len(rules) != 3 || rules[0].Hostname != appHost || rules[0].Service != "http://"+challenge.String() ||
+			rules[0].Path != challengePath || rules[1].Hostname != appHost || rules[1].Service != "http://"+target.String() ||
+			rules[1].Path != "" || rules[2].Service != "http_status:404" {
+			t.Error("expected a constrained HTTP-01 path ahead of the existing route and catch-all ingress")
 		}
 	}
 	steps := append(tunnelPolicy(), cf("GET", tunnelsPath+"?is_deleted=false&name="+name, []jsonObject{}), cf("POST", tunnelsPath, remote))
@@ -242,7 +249,7 @@ func TestCloudflareTunnelLifecycle(t *testing.T) {
 				return nil
 			})
 		}}
-	tunnel, err := adapter.Tunnel(cloudflare.TunnelBinding{Group: group, Owner: owner, Routes: []cloudflare.IngressRoute{{Host: appHost, Target: target}}}, rotation)
+	tunnel, err := adapter.Tunnel(cloudflare.TunnelBinding{Group: group, Owner: owner, Routes: []cloudflare.IngressRoute{{Host: appHost, Target: target, HTTP01Target: challenge}}}, rotation)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +257,7 @@ func TestCloudflareTunnelLifecycle(t *testing.T) {
 	if err != nil || !ref.Created || ref.Ref != tunnelID {
 		t.Fatalf("tunnel create failed: %+v %v", ref, err)
 	}
-	receipt, err := tunnel.ApplyIngress(t.Context(), ref.Ref, ports.IngressIntent{Host: appHost, Target: target})
+	receipt, err := tunnel.ApplyIngress(t.Context(), ref.Ref, ports.IngressIntent{Host: appHost, Target: target, HTTP01Target: challenge})
 	if err != nil || receipt.Version != 1 {
 		t.Fatalf("ingress apply failed: %+v %v", receipt, err)
 	}

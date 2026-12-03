@@ -68,6 +68,7 @@ type Gateway struct {
 	Inbox         ReceiptInbox
 	Relay         Relay
 	Logs          LogAuthority
+	LogGrants     func(context.Context, Scope) <-chan *agentwire.DataStreamGrant
 	Renewal       Renewal
 	Compatibility agentwire.Compatibility
 	Actions       map[work.ActionKind]agentwire.ActionRequirement

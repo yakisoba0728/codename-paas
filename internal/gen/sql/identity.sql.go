@@ -110,6 +110,20 @@ func (q *Queries) BindIdentitySubject(ctx context.Context, subjectID pgtype.UUID
 	return err
 }
 
+const checkpointEvidenceConfigured = `-- name: CheckpointEvidenceConfigured :one
+SELECT EXISTS (
+    SELECT FROM recovery_checkpoint_destinations
+    WHERE installation_id = $1 AND verified_at IS NOT NULL
+)
+`
+
+func (q *Queries) CheckpointEvidenceConfigured(ctx context.Context, installationID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, checkpointEvidenceConfigured, installationID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const consumeBootstrapToken = `-- name: ConsumeBootstrapToken :execrows
 UPDATE bootstrap_tokens SET consumed_at = $3
 WHERE installation_id = $1 AND token_mac = $2 AND consumed_at IS NULL AND revoked_at IS NULL

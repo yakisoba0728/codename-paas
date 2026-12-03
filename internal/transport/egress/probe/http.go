@@ -44,6 +44,26 @@ func LocalRoute(ctx context.Context, endpoint netip.AddrPort, host, header strin
 	return response.StatusCode, response.Header.Get(header), response.Body.Close()
 }
 
+// LocalTLSRoute checks the approved Host and SNI on a loopback TLS listener.
+func LocalTLSRoute(ctx context.Context, endpoint netip.AddrPort, host, header string) (int, string, error) {
+	if endpoint.Port() == 0 || !endpoint.Addr().IsLoopback() || !validate.ApplicationHostname(host) {
+		return 0, "", ErrDestination
+	}
+	target := url.URL{Scheme: "https", Host: host, Path: "/"}
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address != net.JoinHostPort(host, "443") {
+			return nil, ErrDestination
+		}
+		return dialer.DialContext(ctx, network, endpoint.String())
+	}
+	response, err := get(ctx, target, host, dial)
+	if err != nil {
+		return 0, "", err
+	}
+	return response.StatusCode, response.Header.Get(header), response.Body.Close()
+}
+
 var ErrDestination = errors.New("probe destination was denied")
 
 type Dial func(context.Context, string, string) (net.Conn, error)
