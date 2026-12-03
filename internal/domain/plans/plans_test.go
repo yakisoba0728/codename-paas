@@ -48,6 +48,8 @@ type state struct {
 	killed       bool
 	failAudit    bool
 	proofUsed    bool
+	// approvalWait runs when the approval row is read, standing in for the time spent waiting on its lock.
+	approvalWait func()
 }
 
 func (p *planRepo) inTenant(ctx context.Context, scope model.TenantScope, _ ports.TxMode, run func(context.Context, ports.TenantTx) error) error {
@@ -194,6 +196,9 @@ func (r planRows) DeletePending(_ context.Context, id model.PlanID) error {
 }
 
 func (r planRows) ApprovalForPlan(_ context.Context, id model.PlanID) (plans.Approval, error) {
+	if r.approvalWait != nil {
+		r.approvalWait()
+	}
 	return r.approvals[id], nil
 }
 func (r planRows) InsertApproval(_ context.Context, approval plans.Approval) error {
@@ -469,6 +474,33 @@ func TestApprovalRejectsPlanCreator(t *testing.T) {
 		f.approve(t, plan)
 		if _, err := f.service.Apply(t.Context(), apply); err != nil || !f.repo.state.approvals[plan.ID].Consumed {
 			t.Fatalf("%s: another human's approval did not apply: %v", test.action, err)
+		}
+	}
+}
+
+// R6AB-002: an apply that waited on the approval lock judges expiry by the time after the wait, not the
+// time it started; the database repeats the comparison at the transition.
+func TestApprovalExpiryReadAfterLockWait(t *testing.T) {
+	for _, expiring := range []string{"approval", "plan"} {
+		f := newFixture(t)
+		owner := scopeFor(t, 1, model.SubjectAutomation)
+		plan := f.create(t, createRequest(owner, 1, "plan-key-123456789"))
+		f.approve(t, plan)
+		approval := f.repo.state.approvals[plan.ID]
+		deadline := plan.ExpiresAt
+		if expiring == "plan" {
+			approval.ExpiresAt = plan.ExpiresAt.Add(time.Hour)
+		} else {
+			deadline = plan.ExpiresAt.Add(-time.Minute)
+			approval.ExpiresAt = deadline
+		}
+		f.repo.state.approvals[plan.ID] = approval
+		f.repo.state.approvalWait = func() { f.clock.Advance(deadline.Sub(f.clock.Now())) }
+		apply := plans.ApplyRequest{Scope: owner, RequestID: requestID, PlanID: plan.ID,
+			IdempotencyKey: "apply-key-12345678", IfMatch: plans.ETag(plan.Digest)}
+		if _, err := f.service.Apply(t.Context(), apply); !errors.Is(err, errcode.APPROVAL001) ||
+			f.repo.state.approvals[plan.ID].Consumed || len(f.repo.state.operations) != 0 {
+			t.Fatalf("%s expired during the lock wait: error = %v", expiring, err)
 		}
 	}
 }

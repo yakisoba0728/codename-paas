@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/codename-dev/codename/internal/domain/plans"
@@ -386,10 +387,16 @@ func (r *planRows) DecideApproval(ctx context.Context, id model.PlanID, decider 
 	}))
 }
 
+// ConsumeApproval succeeds only while the approval and its plan are live at database time; the caller
+// already holds both rows, so a miss means one of them expired during the transaction.
 func (r *planRows) ConsumeApproval(ctx context.Context, id work.ID, plan model.PlanID) error {
-	return requireWrite(r.queries.ConsumePlanApproval(ctx, sqlgen.ConsumePlanApprovalParams{
+	err := requireWrite(r.queries.ConsumePlanApproval(ctx, sqlgen.ConsumePlanApprovalParams{
 		OrgID: r.org(), PlanID: postgresID(work.ID(plan)), ID: postgresID(id),
 	}))
+	if errors.Is(err, ErrNotFound) {
+		return errcode.APPROVAL001
+	}
+	return err
 }
 
 func (r *planRows) CheckApplyLimit(ctx context.Context, subject model.SubjectID, now time.Time) error {

@@ -49,8 +49,11 @@ func (q *Queries) ConsumeChangePlan(ctx context.Context, arg ConsumeChangePlanPa
 }
 
 const consumePlanApproval = `-- name: ConsumePlanApproval :execrows
-UPDATE approvals SET phase = 'Consumed'
-WHERE org_id = $1 AND plan_id = $2 AND id = $3 AND phase = 'Approved'
+UPDATE approvals AS a SET phase = 'Consumed'
+FROM change_plans AS p
+WHERE a.org_id = $1 AND a.plan_id = $2 AND a.id = $3 AND a.phase = 'Approved'
+    AND p.org_id = a.org_id AND p.id = a.plan_id AND p.plan_digest = a.plan_digest AND p.phase = 'Ready'
+    AND a.expires_at > clock_timestamp() AND p.expires_at > clock_timestamp()
 `
 
 type ConsumePlanApprovalParams struct {
@@ -59,6 +62,8 @@ type ConsumePlanApprovalParams struct {
 	ID     pgtype.UUID
 }
 
+// clock_timestamp() is the database time of the transition itself, so a lock wait inside the apply
+// transaction cannot carry the approval or its plan past expiry.
 func (q *Queries) ConsumePlanApproval(ctx context.Context, arg ConsumePlanApprovalParams) (int64, error) {
 	result, err := q.db.Exec(ctx, consumePlanApproval, arg.OrgID, arg.PlanID, arg.ID)
 	if err != nil {

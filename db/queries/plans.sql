@@ -61,8 +61,13 @@ UPDATE approvals SET phase = $3, decided_at = $4, decided_by = $5, mfa_at = $4, 
 WHERE org_id = $1 AND plan_id = $2 AND phase = 'Pending' AND expires_at > $4;
 
 -- name: ConsumePlanApproval :execrows
-UPDATE approvals SET phase = 'Consumed'
-WHERE org_id = $1 AND plan_id = $2 AND id = $3 AND phase = 'Approved';
+-- clock_timestamp() is the database time of the transition itself, so a lock wait inside the apply
+-- transaction cannot carry the approval or its plan past expiry.
+UPDATE approvals AS a SET phase = 'Consumed'
+FROM change_plans AS p
+WHERE a.org_id = $1 AND a.plan_id = $2 AND a.id = $3 AND a.phase = 'Approved'
+    AND p.org_id = a.org_id AND p.id = a.plan_id AND p.plan_digest = a.plan_digest AND p.phase = 'Ready'
+    AND a.expires_at > clock_timestamp() AND p.expires_at > clock_timestamp();
 
 -- name: IncrementApplyBucket :one
 INSERT INTO rate_buckets (org_id,principal_id,purpose,bucket_start,request_count)
