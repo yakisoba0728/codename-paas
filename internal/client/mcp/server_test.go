@@ -280,3 +280,24 @@ func TestLogTextBudgetDoesNotSplitUTF8(t *testing.T) {
 		t.Fatalf("UTF-8 잘림: %+v, 예산 %d", block, budget.remaining)
 	}
 }
+
+func TestCatalogRegistersReadToolsOnly(t *testing.T) {
+	spec := testSpec(t)
+	for mask := 1; mask < 1<<len(knownSets); mask++ {
+		var sets []string
+		for i, set := range knownSets {
+			if mask&(1<<i) != 0 {
+				sets = append(sets, set)
+			}
+		}
+		tools, _, err := loadCatalog(bytes.NewReader(spec), sets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range tools {
+			if tool.Risk != "read" {
+				t.Fatalf("%v 묶음에 쓰기 도구 등록: %s", sets, tool.MCP.Name)
+			}
+		}
+	}
+}

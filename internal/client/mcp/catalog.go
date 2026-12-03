@@ -155,9 +155,9 @@ func register(op operation, names, ids map[string]bool) error {
 	return nil
 }
 
+// D-063 4: until SEC-REQ-030 passes, the alpha registers read tools only, whatever the delegation.
 func (op operation) enabled(sets []string) bool {
-	// The stdio entry point receives toolsets but no independently verified value-write delegation.
-	return op.ID != "planSecretSet" && slices.ContainsFunc(op.MCP.Toolset, func(set string) bool {
+	return op.Risk == "read" && slices.ContainsFunc(op.MCP.Toolset, func(set string) bool {
 		return slices.Contains(sets, set)
 	})
 }
