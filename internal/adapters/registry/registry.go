@@ -138,8 +138,13 @@ func (client *Client) request(ctx context.Context, method, reference string, cre
 		"Accept": {strings.Join([]string{ociManifest, ociIndex, dockerManifest, dockerIndex}, ", ")},
 	}
 	address := client.scope + "/" + reference
+	return client.requestAt(ctx, method, address, header, nil, credential)
+}
+
+func (client *Client) requestAt(ctx context.Context, method, address string, header map[string][]string,
+	body []byte, credential secretvalue.Value) (response, error) {
 	if credential == (secretvalue.Value{}) {
-		status, headers, body, err := client.send(ctx, address, method, address, header, nil)
+		status, headers, body, err := client.send(ctx, address, method, address, header, body)
 		return response{status: status, header: headers, body: body}, err
 	}
 	var result response
@@ -150,7 +155,7 @@ func (client *Client) request(ctx context.Context, method, reference string, cre
 		header["Authorization"] = []string{"Bearer " + string(value)}
 		defer delete(header, "Authorization")
 		var err error
-		result.status, result.header, result.body, err = client.send(ctx, address, method, address, header, nil)
+		result.status, result.header, result.body, err = client.send(ctx, address, method, address, header, body)
 		return err
 	})
 	return result, err
@@ -224,10 +229,12 @@ func (d Deleter) Delete(ctx context.Context, digest ports.Digest) error {
 	}
 }
 
-// CollectionRepository identifies the exact HTTPS repository a deleter can reach.
-func (d Deleter) CollectionRepository() string {
-	if d.Client == nil || d.Client.send == nil {
+// Repository identifies the exact HTTPS repository bound to this client.
+func (client *Client) Repository() string {
+	if client == nil || client.send == nil {
 		return ""
 	}
-	return "https://" + d.Client.image
+	return "https://" + client.image
 }
+
+func (d Deleter) CollectionRepository() string { return d.Client.Repository() }

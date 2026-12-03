@@ -61,6 +61,10 @@ type Request struct {
 	// The caller must independently verify the approved commit and stage an
 	// immutable, credential-free context on a dedicated builder node.
 	ContextDir string
+	Dockerfile string
+	Platform   string
+	Target     string
+	Arguments  map[string]string
 	Trusted    bool
 	Secrets    map[string]secretvalue.Value
 }
@@ -109,9 +113,9 @@ func (builder *Builder) Build(ctx context.Context, request Request) (artifact Ar
 	if err != nil || pathsOverlap(contextDir, builder.artifactDir) {
 		return Artifact{}, ErrInput
 	}
-	dockerfile, err := os.Lstat(filepath.Join(contextDir, "Dockerfile"))
-	if err != nil || !dockerfile.Mode().IsRegular() {
-		return Artifact{}, ErrInput
+	options, err := request.frontendOptions(contextDir)
+	if err != nil {
+		return Artifact{}, err
 	}
 	select {
 	case builder.slot <- struct{}{}:
@@ -147,7 +151,7 @@ func (builder *Builder) Build(ctx context.Context, request Request) (artifact Ar
 	}
 	defer clear(secrets)
 
-	if err := session.run(ctx, contextDir, secrets, ids); err != nil {
+	if err := session.run(ctx, contextDir, secrets, ids, options); err != nil {
 		return Artifact{}, err
 	}
 	export := filepath.Join(stage, "export")
@@ -171,7 +175,7 @@ type buildSession struct {
 	hostFilterAttempted bool
 }
 
-func (session *buildSession) run(ctx context.Context, contextDir string, secrets []byte, ids []string) (resultErr error) {
+func (session *buildSession) run(ctx context.Context, contextDir string, secrets []byte, ids, options []string) (resultErr error) {
 	export := filepath.Join(session.stage, "export")
 	if err := os.Mkdir(export, 0o700); err != nil {
 		return err
@@ -230,6 +234,7 @@ func (session *buildSession) run(ctx context.Context, contextDir string, secrets
 	args := []string{"exec", session.name, "buildctl", "build", "--progress=quiet", "--frontend=dockerfile.v0",
 		"--opt=cmdline=",
 		"--local=context=/context", "--local=dockerfile=/context", "--output=type=oci,dest=/output/" + outputName}
+	args = append(args, options...)
 	for _, id := range ids {
 		args = append(args, "--secret=id="+id+",src="+mountDir+"/"+id)
 	}

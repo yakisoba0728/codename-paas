@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -133,4 +134,79 @@ func (reader contextReader) Read(buffer []byte) (int, error) {
 		return 0, err
 	}
 	return reader.reader.Read(buffer)
+}
+
+// WithOCI provides the validated export manifest and bounded blob readers while
+// the archive is open. Readers are valid only during consume.
+func (a Artifact) WithOCI(ctx context.Context, consume func([]byte, func(runtime.Digest, int64) (io.Reader, error)) error) error {
+	if consume == nil || a.Digest == (runtime.Digest{}) {
+		return ErrInput
+	}
+	root, err := os.OpenRoot(filepath.Dir(a.Path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(filepath.Base(a.Path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxArchive {
+		return ErrArchive
+	}
+	blobs, err := indexOCIBlobs(ctx, file, info.Size())
+	if err != nil {
+		return err
+	}
+	open := func(digest runtime.Digest, size int64) (io.Reader, error) {
+		blob, found := blobs[blobPath(digest)]
+		if !found || (size >= 0 && blob.size != size) {
+			return nil, ErrArchive
+		}
+		return contextReader{ctx: ctx, reader: io.NewSectionReader(file, blob.offset, blob.size)}, nil
+	}
+	entry, ok := blobs[blobPath(a.Digest)]
+	if !ok || entry.size <= 0 || entry.size > 1<<20 {
+		return ErrArchive
+	}
+	body, err := open(a.Digest, entry.size)
+	if err != nil {
+		return err
+	}
+	manifest, err := io.ReadAll(body)
+	if err != nil || sha256.Sum256(manifest) != a.Digest {
+		return ErrArchive
+	}
+	return consume(manifest, open)
+}
+
+type archiveBlob struct{ offset, size int64 }
+
+func indexOCIBlobs(ctx context.Context, file *os.File, length int64) (map[string]archiveBlob, error) {
+	blobs := make(map[string]archiveBlob)
+	reader := tar.NewReader(file)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			return blobs, nil
+		}
+		if err != nil {
+			return nil, errors.Join(ErrArchive, err)
+		}
+		if header.Name == "blobs/sha256/" || !strings.HasPrefix(header.Name, "blobs/sha256/") {
+			continue
+		}
+		offset, err := file.Seek(0, io.SeekCurrent)
+		_, duplicate := blobs[header.Name]
+		if err != nil || duplicate || header.Typeflag != tar.TypeReg || header.Size < 0 ||
+			header.Size > length-offset || len(blobs) >= 256 {
+			return nil, ErrArchive
+		}
+		blobs[header.Name] = archiveBlob{offset: offset, size: header.Size}
+	}
 }
