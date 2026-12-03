@@ -1,5 +1,4 @@
 # kind | name | install path or version/reference | version or index digest | platform digest
-toolchain|go|go1.27.4
 tool|golangci-lint|github.com/golangci/golangci-lint/v2/cmd/golangci-lint|v2.15.0
 tool|go-arch-lint|github.com/fe3dback/go-arch-lint|v1.19.3
 tool|staticcheck|honnef.co/go/tools/cmd/staticcheck|v0.8.2

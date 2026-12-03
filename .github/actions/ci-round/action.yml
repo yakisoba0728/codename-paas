@@ -16,11 +16,14 @@ inputs:
 runs:
   using: composite
   steps:
+    - id: go
+      shell: bash
+      run: |
+        version=$(scripts/ci/go-toolchain)
+        printf 'version=%s\n' "${version#go}" >> "$GITHUB_OUTPUT"
     - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
       with:
-        go-version-file: go.mod
-    - shell: bash
-      run: scripts/ci/runner-prereqs
+        go-version: ${{ steps.go.outputs.version }}
     - id: round
       shell: bash
       run: |
@@ -31,11 +34,14 @@ runs:
       env:
         CI_IR: ${{ inputs.ir }}
     - shell: bash
+      run: scripts/ci/runner-prereqs "$CI_IR"
+      env:
+        CI_IR: ${{ steps.round.outputs.ir }}
+    - shell: bash
       run: make ci-round IR="$CI_IR"
       env:
         CI_IR: ${{ steps.round.outputs.ir }}
         CI_BASE: ${{ inputs.base }}
-        BLUEPRINT_DIR: ${{ vars.BLUEPRINT_DIR }}
     - shell: bash
       if: inputs.e2e == 'true' && steps.round.outputs.ir != '6'
       run: make test-e2e
