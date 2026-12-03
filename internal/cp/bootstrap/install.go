@@ -10,9 +10,9 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 )
 
-const installUsage = "usage: codename-server install preflight [--external-dsn-file /absolute/path [--db-logins-file /absolute/path]] [--restore-dsn-file /absolute/path [--dba-prepared]]\n" + rotateKeyConfirmUsage + "\n" + rotateKeyUsage
+const installUsage = "usage: codename-server install preflight [--external-dsn-file /absolute/path [--db-logins-file /absolute/path]] [--restore-dsn-file /absolute/path [--dba-prepared]]\n" + installDatabaseUsage + "\n" + rotateKeyConfirmUsage + "\n" + rotateKeyUsage
 
-func runInstall(ctx context.Context, args []string, output io.Writer) int {
+func runInstall(ctx context.Context, args []string, stdout, output io.Writer) int {
 	if len(args) == 0 {
 		_, _ = fmt.Fprintln(output, installUsage)
 		return 2
@@ -20,6 +20,8 @@ func runInstall(ctx context.Context, args []string, output io.Writer) int {
 	switch args[0] {
 	case "preflight":
 		return runInstallPreflight(ctx, args[1:], output)
+	case "database":
+		return runInstallDatabase(ctx, args[1:], stdout, output)
 	case "confirm-secret-key":
 		return runConfirmSecretKey(ctx, args[1:], output)
 	case "rotate-secret-key":

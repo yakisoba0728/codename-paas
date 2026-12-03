@@ -2,7 +2,11 @@ package postgres
 
 import (
 	"context"
+	"errors"
+	"strings"
 
+	"github.com/codename-dev/codename/db"
+	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -42,6 +46,31 @@ func LockMigrations(ctx context.Context, dsn string) (*Migrations, error) {
 
 // Pool lets queue.Migrate run as the migrator role.
 func (m *Migrations) Pool() *pgxpool.Pool { return m.store.pool }
+
+func (m *Migrations) InstallQueueAccess(ctx context.Context, installation work.ID) error {
+	if installation == (work.ID{}) {
+		return errInstallDatabase
+	}
+	var policies, matching int
+	err := m.conn.QueryRow(ctx, `SELECT count(*)::integer, count(*) FILTER (WHERE
+	    pg_get_expr(p.polqual,p.polrelid)=format('(current_setting(%L::text, true) = %L::text)',
+		'app.queue_installation_id',$1::text))::integer
+		FROM pg_policy p JOIN pg_class c ON c.oid=p.polrelid
+		WHERE c.relnamespace='codename_queue'::regnamespace AND p.polname='queue_delivery'
+	`, installation.String()).Scan(&policies, &matching)
+	if err != nil {
+		return databaseError("could not verify the River installation binding", err)
+	}
+	if policies == 4 && matching == policies {
+		return nil
+	}
+	if policies != 0 {
+		return errors.New("the River queue policies do not match this installation")
+	}
+	script := strings.ReplaceAll(db.InstallRiverAccess, `:'INSTALLATION_ID'`, "'"+installation.String()+"'")
+	_, err = m.conn.Exec(ctx, script)
+	return databaseError("could not install the River access policy", err)
+}
 
 // Applied counts goose's records of each applied migration version. A
 // database that goose never migrated has none.

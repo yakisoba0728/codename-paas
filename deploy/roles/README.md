@@ -134,7 +134,42 @@ worker의 `RegistryGC`에는 `Organization`, `Registry`, `Origin`, `Repository`,
 
 ### 설치 DB 초기화와 설정 토큰
 
-DB 스키마와 역할 자격을 준비한 뒤 설치 호스트의 root에서 다음 명령을 실행한다. DSN 파일은
+새 전용 PostgreSQL 18 DB에는 설치 호스트의 root에서 먼저 다음 명령을 실행한다.
+설치 UUID는 이어서 실행할 `init`과 같은 값을 사용한다.
+
+```sh
+codename-server install database --installation "$installation_id" \
+  --db-logins-file /etc/codename/install-database.json
+```
+
+`install-database.json`은 root 소유 `0400` 파일이다. 다음 예의 UID를 실제 서비스 계정에 맞춘다.
+`dsn_file`은 DB 소유자 또는 DBA의 연결 정보를 담은 root 소유 `0400` 파일이다.
+`directory`는 root 소유 디렉터리로 만들고 각 서비스 UID가 상위 경로를 통과할 수 있게 한다.
+
+```json
+{
+  "dsn_file": "/etc/codename/database-admin.dsn",
+  "directory": "/etc/codename/db",
+  "roles": {
+    "api": {"uid": 21003},
+    "worker": {"uid": 21001},
+    "gateway": {"uid": 21002},
+    "signer": {"uid": 21004},
+    "recovery": {"uid": 0},
+    "backup": {"uid": 0},
+    "migrator": {"uid": 0}
+  }
+}
+```
+
+명령은 기반 역할, 역할별 로그인, River 스키마와 접근 정책, 내장 이관을 준비한다.
+성공하면 자격 디렉터리(`/etc/codename/db/initial`)의 경로만 표준 출력에 쓴다.
+각 서비스의 `DatabaseDSNFile` 또는 `CODENAME_DATABASE_DSN_FILE`을 해당 역할의 `<role>.dsn`에 연결한다.
+`backup.passfile`은 백업 도구에서 사용한다. 기본 goose 위치는 `/usr/local/libexec/codename/goose`이며
+고정 도구를 다른 경로에 설치했다면 `--goose`에 절대 경로를 넘긴다.
+중단되면 같은 설정과 UUID로 다시 실행한다. 기존 자격과 적용된 이관은 보존한다.
+
+DB 준비가 끝나면 설치 호스트의 root에서 다음 명령을 실행한다. DSN 파일은
 `codename_recovery` 역할 전용 로그인 자격을 담고, 신원 키 파일은 API와 동일한 32바이트 키를
 담는다. 입력 파일은 root 소유 `0600`으로 둔다. 작업 서명 공개키는 raw Ed25519 32바이트
 형식이며 키 ID는 signer 역할 구성과 같아야 한다.
@@ -142,7 +177,7 @@ DB 스키마와 역할 자격을 준비한 뒤 설치 호스트의 root에서 �
 ```sh
 codename-server init --access local --installation "$installation_id" \
   --management-origin http://127.0.0.1:8080 \
-  --recovery-dsn-file /etc/codename/recovery.dsn \
+  --recovery-dsn-file /etc/codename/db/initial/recovery.dsn \
   --identity-key-file /etc/codename/install-identity.key \
   --work-key-id "$work_key_id" --work-public-key-file /etc/codename/work-signing.pub \
   --work-key-expires-at "$work_key_expiry"
