@@ -163,7 +163,7 @@ func (tx *tenantTx) approvedMaterial(ctx context.Context, step ports.ApprovedSte
 		return binding, errcode.SECRET001
 	}
 	if binding.fenced && started.Valid && startedAttempt.Valid {
-		binding.attempt = uint32(startedAttempt.Int32)
+		binding.attempt = unsignedStepNumber(startedAttempt.Int32)
 		if binding.Version.Purpose == "tailnet-join" {
 			binding.ExpiresAt = started.Time.Add(10 * time.Minute)
 		}

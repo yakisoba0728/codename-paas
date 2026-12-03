@@ -74,7 +74,7 @@ func (store *Store) ReadSpecRouteWork(ctx context.Context, notice ports.Dispatch
 	err := store.inWorkerTx(ctx, notice.OrganizationID, func(_ pgx.Tx, q *sqlgen.Queries) error {
 		row, err := q.ReadSpecRouteDelivery(ctx, sqlgen.ReadSpecRouteDeliveryParams{
 			OrgID: postgresID(notice.OrganizationID), OperationID: postgresID(ports.ID(notice.OperationID)),
-			StepNo: int32(notice.Step), TrustGeneration: int64(notice.TrustGeneration),
+			StepNo: signedStepNumber(uint32(notice.Step)), TrustGeneration: signedStepGeneration(uint64(notice.TrustGeneration)),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -91,7 +91,7 @@ func (store *Store) ReadSpecRouteWork(ctx context.Context, notice ports.Dispatch
 		}
 		result = ports.SpecRouteWork{Notice: notice, PlanID: row.PlanID.Bytes, RouteID: row.RouteID.Bytes,
 			ProjectID: row.ProjectID.Bytes, EnvironmentID: row.EnvironmentID.Bytes,
-			Generation: work.Generation(row.WRouteGeneration), Desired: row.Desired}
+			Generation: work.Generation(unsignedCounter(row.WRouteGeneration)), Desired: row.Desired}
 		copy(result.PlanDigest[:], row.OPlanDigest)
 		return nil
 	})

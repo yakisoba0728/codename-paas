@@ -78,8 +78,7 @@ func OpenCloudflared(config CloudflaredConfig, readiness func(context.Context, n
 
 func ensureConnectorDirectory(path string) error {
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		var fs syscall.Statfs_t
-		if syscall.Statfs(filepath.Dir(path), &fs) != nil || fs.Type != linuxTmpfsMagic {
+		if !isConnectorTmpfs(filepath.Dir(path)) {
 			return errcode.REQ006
 		}
 		if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
@@ -89,10 +88,14 @@ func ensureConnectorDirectory(path string) error {
 	return checkConnectorDirectory(path)
 }
 
-func checkConnectorDirectory(path string) error {
+func isConnectorTmpfs(path string) bool {
 	var fs syscall.Statfs_t
+	return syscall.Statfs(path, &fs) == nil && fs.Type == linuxTmpfsMagic
+}
+
+func checkConnectorDirectory(path string) error {
 	var stat syscall.Stat_t
-	if syscall.Statfs(path, &fs) != nil || fs.Type != linuxTmpfsMagic ||
+	if !isConnectorTmpfs(path) ||
 		syscall.Lstat(path, &stat) != nil || stat.Mode&(syscall.S_IFMT|0o777) != syscall.S_IFDIR|0o700 ||
 		int64(stat.Uid) != int64(os.Geteuid()) {
 		return errcode.REQ006
