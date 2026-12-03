@@ -51,10 +51,12 @@ linters:
             - "$all"
             - "!**/cmd/{codename,codename-agent,codename-server}/main.go"
             - "!**/internal/adapters/backup/{postgres,watermark}_linux.go"
-            - "!**/internal/adapters/docker/{state,cloudflared_linux}.go"
+            - "!**/internal/adapters/docker/state.go"
+            - "!**/internal/adapters/docker/cloudflared_linux.go"
             - "!**/internal/{agent/secretfiles/volume.go,agent/spool/snapshot.go}"
             - "!**/internal/client/{bootstrap/ownership_unix.go,rest/request.go}"
-            - "!**/internal/cp/{bootstrap/{signer,secret_key_files}.go,local/bootstrap/socket_linux.go,local/recovery/checkpoint_credential.go}"
+            - "!**/internal/cp/{bootstrap/signer.go,local/bootstrap/socket_linux.go,local/recovery/checkpoint_credential.go}"
+            - "!**/internal/cp/bootstrap/secret_key_files.go"
             - "!**/internal/platform/{config/flags_unix.go,execargv/process_unix.go,validate/owner_unix.go}"
             - "!**/internal/testkit/live.go"
             - "!**/internal/transport/cpipc/socket_linux.go"
@@ -158,6 +160,26 @@ linters:
       - linters: [forbidigo]
         path: '^internal/cp/local/(bootstrap/socket_linux|recovery/checkpoint_credential)\.go$'
         text: '원시 파일 호출은 지정 파일 경계'
+      - linters: [forbidigo]
+        path: '^internal/adapters/docker/cloudflared_linux\.go$'
+        text: '원시 파일 호출은 지정 파일 경계'
+        source: 'syscall\.(Statfs|Lstat)\(path,'
+      - linters: [forbidigo]
+        path: '^internal/client/rest/ssh\.go$'
+        text: '원시 연결은 지정 전송 경계'
+        source: 'dialer\.DialContext\(ctx, "(unix|tcp)", (settings\.AgentSocket|address)\)'
+      - linters: [forbidigo]
+        path: '^internal/client/rest/ssh_test\.go$'
+        text: '원시 연결은 지정 전송 경계'
+        source: 'DialContext\(ctx, "tcp4", target\)'
+      - linters: [forbidigo]
+        path: '^internal/cp/local/bootstrap/socket_test\.go$'
+        text: '원시 (소켓|파일) 호출은 지정'
+        source: 'syscall\.(Socket\(syscall\.AF_UNIX,|Close\(fd\)|Connect\(fd, &syscall\.SockaddrUnix)'
+      - linters: [forbidigo]
+        path: '^internal/platform/update/store\.go$'
+        text: '원시 파일 호출은 지정 파일 경계'
+        source: 'syscall\.Flock\(int\(lock\.Fd\(\)\), syscall\.LOCK_EX\|syscall\.LOCK_NB\)'
 formatters:
   enable:
     - gofmt

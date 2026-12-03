@@ -84,7 +84,7 @@ func (r RecoveryProviderRuntime) reissue(ctx context.Context, install ports.ID, 
 
 func reissueRecoveryConnector(ctx context.Context, task postgres.RecoveryProviderWork, material IssuedMaterial,
 	step ports.ApprovedStepRef, tunnel *cloudflare.Tunnel, ref ports.ProviderTunnelRef) error {
-	approved, err := material.readApproval(ctx, step, task.Target, "connector")
+	approved, err := material.readApproval(ctx, step, task.Target, tunnel.AccountRef(), "connector")
 	if err != nil || approved.Recorded {
 		return err
 	}

@@ -13,7 +13,6 @@ import (
 	"github.com/codename-dev/codename/internal/ports"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
-	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 const logPollInterval = 5 * time.Second
@@ -120,10 +119,10 @@ func (s EdgeSigner) SignLogGrant(ctx context.Context, request ports.LogGrantSign
 		ref := request.Session.Session
 		grant := &agentwire.DataStreamGrant{SessionId: ref.SessionID.String(), AgentId: ref.AgentID.String(),
 			TrustGeneration: uint64(ref.TrustGeneration), StreamId: request.Stream.String(), ApplicationId: request.Source.Application.String(),
-			OperationId: optionalLogID(request.Source.Operation), KeyId: name, IssuedAt: workcodec.Timestamp(request.IssuedAt),
-			ExpiresAt: workcodec.Timestamp(request.ExpiresAt), Cursor: &agentwire.SpoolCursor{
+			OperationId: optionalLogID(request.Source.Operation), KeyId: name, IssuedAt: agentwire.Timestamp(request.IssuedAt),
+			ExpiresAt: agentwire.Timestamp(request.ExpiresAt), Cursor: &agentwire.SpoolCursor{
 				SpoolEpoch: request.Source.Epoch.String(), NextOffset: request.NextOffset}}
-		preimage, err := workcodec.SigningInput(grant)
+		preimage, err := agentwire.SigningInput(grant)
 		if err != nil {
 			return nil, err
 		}

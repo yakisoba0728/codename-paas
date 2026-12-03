@@ -14,9 +14,8 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/signing"
 	"github.com/codename-dev/codename/internal/domain/recovery"
-	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
-	"github.com/codename-dev/codename/internal/workcodec"
+	"github.com/codename-dev/codename/internal/transport/agentwire"
 )
 
 type restoreTrustOptions struct {
@@ -92,9 +91,9 @@ func (input restoreTrustOptions) apply(ctx context.Context, service *postgres.Re
 }
 
 func encodeRecoveryTransition(install work.ID, key *signing.Ed25519, keyID string, old, next work.Generation, manifest work.Digest) ([]byte, error) {
-	transition := &agentv1.TrustTransition{InstallationId: install.String(), PreviousGeneration: uint64(old),
+	transition := &agentwire.TrustTransition{InstallationId: install.String(), PreviousGeneration: uint64(old),
 		TrustGeneration: uint64(next), TrustManifestDigest: manifest[:], KeyId: keyID}
-	body, err := workcodec.SigningInput(transition)
+	body, err := agentwire.SigningInput(transition)
 	if err != nil {
 		return nil, err
 	}
@@ -102,5 +101,5 @@ func encodeRecoveryTransition(install work.ID, key *signing.Ed25519, keyID strin
 	if err != nil {
 		return nil, err
 	}
-	return workcodec.Canonical(transition)
+	return agentwire.Encode(transition)
 }

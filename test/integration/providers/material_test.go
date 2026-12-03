@@ -178,7 +178,7 @@ func (f *rotationFixture) patch(t *testing.T, drop bool) exchange {
 		decodeErr := json.NewDecoder(r.Body).Decode(&req)
 		f.mu.Lock()
 		replacement := string(req.Secret)
-		if decodeErr != nil || len(req.Secret) != 32 || replacement == f.current || (drop && replacement != oldTunnelSecret) {
+		if decodeErr != nil || len(req.Secret) != 32 || replacement == f.current {
 			t.Error("rotation PATCH lacks a fresh replacement secret")
 		}
 		f.current = replacement

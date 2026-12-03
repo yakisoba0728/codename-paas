@@ -259,7 +259,7 @@ func (f *apiFixture) checkPlanReplay(t *testing.T, admin *pgx.Conn, service *pla
 	expectCode(t, err, errcode.RES001)
 
 	apply := plans.ApplyRequest{Scope: scope, RequestID: request.RequestID, PlanID: plan.ID, IfMatch: plans.ETag(plan.Digest), IdempotencyKey: rand.Text()}
-	execute(t, f.ctx, admin, "ALTER TABLE codename.audit_events ADD CONSTRAINT test_apply_audit_failure CHECK (action <> 'applyChangePlan')")
+	execute(t, f.ctx, admin, "ALTER TABLE codename.audit_events ADD CONSTRAINT test_apply_audit_failure CHECK (action <> 'applyChangePlan') NOT VALID")
 	_, err = service.Apply(ctx, apply)
 	expectCode(t, err, errcode.PLATFORM001)
 	execute(t, f.ctx, admin, "ALTER TABLE codename.audit_events DROP CONSTRAINT test_apply_audit_failure")

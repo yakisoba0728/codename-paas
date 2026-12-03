@@ -1,11 +1,13 @@
 package agentwire
 
 import (
+	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/workcodec"
 )
 
 type (
+	TrustTransition    = agentv1.TrustTransition
 	ProtocolProblem    = workcodec.ProtocolProblem
 	Hello              = workcodec.Hello
 	HelloResult        = workcodec.HelloResult

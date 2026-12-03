@@ -110,13 +110,10 @@ func (m IssuedMaterial) RotateConnector(client *cloudflare.Client, target ports.
 		defer secret.Destroy()
 		previous := approved.Version
 		previous.VersionID = approved.Previous
-		var unconfirmedAcceptance bool
 		tunnel, err := client.Tunnel(binding, cloudflare.Rotation{
-			Step: step, Previous: previous, Secret: replacement,
+			Step: step, Previous: previous, Secret: secret,
 			Accept: func(ctx context.Context, _ ports.ApprovedStepRef, value secretvalue.Value) (ports.SecretVersionRef, error) {
-				version, err := m.Keys.SealIssued(ctx, approved, value, m.Intake)
-				unconfirmedAcceptance = errors.Is(err, cpipc.UnconfirmedAcceptance{})
-				return version, err
+				return m.Keys.SealIssued(ctx, approved, value, m.Intake)
 			},
 		})
 		if err != nil {
