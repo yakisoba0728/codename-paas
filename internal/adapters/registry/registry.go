@@ -1,8 +1,10 @@
 package registry
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -154,16 +156,33 @@ func (client *Client) sendRequest(ctx context.Context, method, address, accept s
 	}
 	var result response
 	err := credential.Reveal(func(value []byte) error {
-		if len(value) > 8192 || !bearer.Match(value) {
-			return ErrReference
+		authorization, err := registryAuthorization(value)
+		if err != nil {
+			return err
 		}
-		header["Authorization"] = []string{"Bearer " + string(value)}
+		defer clear(authorization)
+		header["Authorization"] = []string{string(authorization)}
 		defer delete(header, "Authorization")
-		var err error
 		result.status, result.header, result.body, err = client.send(ctx, address, method, address, header, nil)
 		return err
 	})
 	return result, err
+}
+
+func registryAuthorization(value []byte) ([]byte, error) {
+	if len(value) == 0 || len(value) > 8192 {
+		return nil, ErrReference
+	}
+	if user, password, basic := bytes.Cut(value, []byte(":")); basic {
+		if len(user) == 0 || len(password) == 0 || bytes.ContainsAny(value, "\r\n\x00") {
+			return nil, ErrReference
+		}
+		return base64.StdEncoding.AppendEncode([]byte("Basic "), value), nil
+	}
+	if !bearer.Match(value) {
+		return nil, ErrReference
+	}
+	return append([]byte("Bearer "), value...), nil
 }
 
 func validManifest(header string, data []byte) bool {

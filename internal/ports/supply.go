@@ -141,3 +141,19 @@ type SupplySecretBindPlan struct {
 type SupplySecretRevokePlan struct {
 	BaseGeneration int64
 }
+
+// RegistryInspection identifies the approved repository and pull credential by
+// generation. The worker independently resolves both before sending a request.
+type RegistryInspection struct {
+	Scope                                                      model.ScopeRef
+	Application, Registry, PullVersion                         work.ID
+	ApplicationGeneration, RegistryGeneration, TrustGeneration work.Generation
+	Digest                                                     work.Digest
+}
+
+func (r RegistryInspection) Valid() bool {
+	return r.Scope.InstallationID != (work.ID{}) && r.Scope.OrganizationID != (work.ID{}) &&
+		r.Scope.ProjectID != (work.ID{}) && r.Scope.EnvironmentID != (work.ID{}) &&
+		r.Application != (work.ID{}) && r.Registry != (work.ID{}) && r.PullVersion != (work.ID{}) &&
+		r.ApplicationGeneration > 0 && r.RegistryGeneration > 0 && r.TrustGeneration > 0 && r.Digest != (work.Digest{})
+}

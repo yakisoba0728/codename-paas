@@ -20,6 +20,8 @@ type ArtifactRegistry struct {
 	Origin, Repository string
 	PullCredential     work.ID
 	Generation         work.Generation
+	TrustGeneration    work.Generation
+	Scope              model.ScopeRef
 }
 
 func (s *PlanStore) ArtifactOrigin(ctx context.Context, transaction ports.TenantTx, app, registry work.ID, base int64) (ArtifactRegistry, error) {
@@ -30,7 +32,7 @@ func (s *PlanStore) ArtifactOrigin(ctx context.Context, transaction ports.Tenant
 	scope := tx.session.scope
 	resource := ports.ScopedResource{Scope: scope.Ref(), Resource: work.ResourceRef{ID: app}}
 	rows := &planRows{tenantTx: tx, store: s}
-	access, _, err := rows.access(ctx, scope.Subject(), resource)
+	access, trust, err := rows.access(ctx, scope.Subject(), resource)
 	if err != nil {
 		return ArtifactRegistry{}, err
 	}
@@ -46,7 +48,7 @@ func (s *PlanStore) ArtifactOrigin(ctx context.Context, transaction ports.Tenant
 		return ArtifactRegistry{}, errcode.PLAN003
 	}
 	return ArtifactRegistry{Origin: source.Origin, Repository: source.Repository, Generation: work.Generation(source.Generation),
-		PullCredential: source.PullVersionID.Bytes}, nil
+		PullCredential: source.PullVersionID.Bytes, Scope: scope.Ref(), TrustGeneration: trust}, nil
 }
 
 func (tx *tenantTx) lockSupplyApp(ctx context.Context, id pgtype.UUID) (sqlgen.LockSupplyAppRow, error) {

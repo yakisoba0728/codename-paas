@@ -23,18 +23,19 @@ import (
 )
 
 type ReleaseDependencies struct {
-	Store           *postgres.Store
-	Identity        *postgres.IdentityStore
-	Installation    work.ID
-	CursorKey       work.Digest
-	PlanKey         secretvalue.Value
-	StepUp          ports.StepUpAuthenticator
-	Confirmation    plans.Confirmation
-	Held            deploy.HeldRows
-	GitHubIntake    cpipc.Endpoint
-	GitHubPrincipal ports.SubjectID
-	SecretStage     func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error
-	InspectRegistry func(context.Context, postgres.ArtifactRegistry, work.Digest) ([]string, error)
+	Store                  *postgres.Store
+	Identity               *postgres.IdentityStore
+	Installation           work.ID
+	CursorKey              work.Digest
+	PlanKey                secretvalue.Value
+	StepUp                 ports.StepUpAuthenticator
+	Confirmation           plans.Confirmation
+	Held                   deploy.HeldRows
+	GitHubIntake           cpipc.Endpoint
+	GitHubPrincipal        ports.SubjectID
+	SecretStage            func(context.Context, ports.TenantTx, ports.PlanRef, ports.WriteOnlyValue) error
+	InspectRegistry        func(context.Context, postgres.ArtifactRegistry, work.Digest) ([]string, error)
+	InspectPrivateRegistry cpipc.RegistryInspector
 }
 
 func StartReleaseAPI(ctx context.Context, config APIConfig, deps APIDependencies, releases ReleaseDependencies) (*API, error) {

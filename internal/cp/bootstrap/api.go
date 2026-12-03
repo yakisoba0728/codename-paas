@@ -342,12 +342,17 @@ func (env apiEnvironment) serve(ctx context.Context, output io.Writer) error {
 		return rest.OperationView{Operation: value, Subject: detail.Subject, SubjectKind: detail.SubjectKind,
 			Release: detail.Release, CreatedAt: detail.CreatedAt, UpdatedAt: detail.UpdatedAt}, err
 	}
+	privateRegistry, err := configuredRegistryInspector()
+	if err != nil {
+		return err
+	}
 	server, err := StartReleaseAPI(ctx, config, deps, ReleaseDependencies{
 		Store: store, Identity: backend, Installation: env.installation, CursorKey: pagination, PlanKey: planSecret,
 		StepUp: identityService, Confirmation: identityService.ConsumeConfirmationInTx,
-		SecretStage:     stageSecret,
-		GitHubIntake:    cpipc.Endpoint{Path: env.webhookSocket, PeerUID: env.webhookUID},
-		GitHubPrincipal: model.SubjectID(env.installation),
+		SecretStage:            stageSecret,
+		InspectPrivateRegistry: privateRegistry,
+		GitHubIntake:           cpipc.Endpoint{Path: env.webhookSocket, PeerUID: env.webhookUID},
+		GitHubPrincipal:        model.SubjectID(env.installation),
 	})
 	if err != nil {
 		return err

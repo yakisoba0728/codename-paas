@@ -15,6 +15,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/transport/cpipc"
 	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
@@ -38,6 +39,16 @@ func supplyDependencies(backing *postgres.PlanStore, config ReleaseDependencies)
 			source, err := backing.ArtifactOrigin(ctx, tx, app, registryID, base)
 			if err != nil {
 				return nil, 0, err
+			}
+			if source.PullCredential != (work.ID{}) {
+				if config.InspectPrivateRegistry == nil {
+					return nil, 0, errcode.PLATFORM002
+				}
+				platforms, err := config.InspectPrivateRegistry(ctx, ports.RegistryInspection{
+					Scope: source.Scope, Application: app, Registry: registryID, PullVersion: source.PullCredential,
+					ApplicationGeneration: work.Generation(base), RegistryGeneration: source.Generation, TrustGeneration: source.TrustGeneration, Digest: digest,
+				})
+				return platforms, source.Generation, registryInspectionError(err)
 			}
 			platforms, err := inspect(ctx, source, digest)
 			return platforms, source.Generation, err
@@ -87,4 +98,15 @@ func configuredSupplySealer(store *postgres.Store, mac work.Digest) (func(contex
 		})
 		return err
 	}, nil
+}
+
+func registryInspectionError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, cpipc.ErrDenied):
+		return errcode.SECRET001
+	default:
+		return errcode.PLATFORM002
+	}
 }
