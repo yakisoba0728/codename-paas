@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-evidence=$1
-coverage="$PWD/$evidence/r2-process"
+evidence=$(realpath -e -- "$1")
+coverage="$evidence/r2-process"
 mkdir -p "$coverage"
 chmod 0770 "$coverage"
 
