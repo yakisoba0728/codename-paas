@@ -220,8 +220,9 @@ func (a *r2RESTApprover) requestConnector(cluster, target work.ID, name string) 
 func (a *r2RESTApprover) decideConnector(enrollment work.ID, run *r2EnrollmentRun, wantStatus int, wantCode string) {
 	a.f.t.Helper()
 	csr, generation := run.fingerprint(), a.generation(enrollment)
-	session, proof := a.stepUp(r2Org, enrollment, trust.EnrollmentApprovalDigest(enrollment, r2ID(r2Org), csr, work.ID{}))
-	status, code := a.approve(session, proof, enrollment, csr, generation)
+	incident := work.ID{}
+	session, proof := a.stepUp(r2Org, enrollment, trust.EnrollmentApprovalDigest(enrollment, r2ID(r2Org), csr, incident))
+	status, code := a.approve(session, proof, enrollment, csr, generation, incident)
 	if status != wantStatus || code != wantCode {
 		a.f.t.Fatalf("enrollment approval returned %d %s, want %d %s", status, code, wantStatus, wantCode)
 	}
