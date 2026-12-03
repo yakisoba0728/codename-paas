@@ -91,7 +91,7 @@ func (r ReservationStore) reserve(ctx context.Context, db *tenantTx, op model.Op
 
 func (r ReservationStore) reservationSnapshot(ctx context.Context, db *tenantTx, org pgtype.UUID, id work.ID,
 	row sqlgen.ReadReservationPlacementRow) (placement.Snapshot, []sqlgen.ReadAssignmentReservationsRow, error) {
-	result := placement.Snapshot{Generation: work.Generation(row.GroupGeneration)}
+	result := placement.Snapshot{Generation: work.Generation(unsignedCounter(row.GroupGeneration))}
 	available, err := r.Capacity(ctx, db, row.GroupID.Bytes)
 	if err != nil {
 		return result, nil, err

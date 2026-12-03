@@ -117,6 +117,9 @@ func (c *deploymentCheck) LockStep(ctx context.Context, transaction ports.Tenant
 	if row.Action != string(deploy.Action) {
 		return deploy.StepBoundary{}, errcode.RES001
 	}
+	if row.AcceptedPolicy <= 0 || row.CurrentPolicy <= 0 {
+		return deploy.StepBoundary{}, errcode.PLATFORM001
+	}
 	var reviews []storedDeployment
 	if json.Unmarshal(row.SanitizedDiff, &reviews) != nil || len(reviews) != 1 {
 		return deploy.StepBoundary{}, errcode.PLATFORM001
@@ -135,8 +138,9 @@ func (c *deploymentCheck) LockStep(ctx context.Context, transaction ports.Tenant
 			Action: model.Action(row.Action), Generation: 1,
 			Status: model.PhaseChange{Phase: model.OperationPhase(row.Phase), Reason: model.OperationReason(row.Reason.String)}},
 		Approved: approved, Current: current, Base: base, Desired: desired,
-		AcceptedPolicyGeneration: work.Generation(row.AcceptedPolicy), CurrentPolicyGeneration: work.Generation(row.CurrentPolicy),
-		AIDisabled: row.ActorKind == "ai" && row.AiWriteDisabled, PrincipalRevoked: row.PrincipalRevoked,
+		AcceptedPolicyGeneration: work.Generation(unsignedCounter(row.AcceptedPolicy)),
+		CurrentPolicyGeneration:  work.Generation(unsignedCounter(row.CurrentPolicy)),
+		AIDisabled:               row.ActorKind == "ai" && row.AiWriteDisabled, PrincipalRevoked: row.PrincipalRevoked,
 	}
 	return c.boundary, nil
 }

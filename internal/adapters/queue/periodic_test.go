@@ -51,7 +51,8 @@ func TestPeriodicWorkerPreservesContextAndRedactsErrors(t *testing.T) {
 			return failure
 		}}
 		err := worker.Work(ctx, &river.Job[registryCollection]{})
-		if !called || (failure == nil && err != nil) || (failure != nil && err != errcode.PLATFORM001) {
+		if !called || (failure == nil && err != nil) ||
+			(failure != nil && (!errors.Is(err, errcode.PLATFORM001) || errors.Is(err, failure))) {
 			t.Fatalf("periodic callback called=%v, error=%v", called, err)
 		}
 	}

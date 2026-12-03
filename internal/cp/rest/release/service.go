@@ -117,8 +117,8 @@ func (s *Service) cursorMAC(action model.Action, query ports.ReleaseQuery, data 
 
 func (s *Service) encodeCursor(action model.Action, query ports.ReleaseQuery, id work.ID, created time.Time) *string {
 	data := make([]byte, 0, cursorSize)
-	data = binary.BigEndian.AppendUint64(data, uint64(query.AsOf.UnixMicro()))
-	data = binary.BigEndian.AppendUint64(data, uint64(created.UnixMicro()))
+	// The fixed-width signed pair has the same wire representation as two uint64 values.
+	data, _ = binary.Append(data, binary.BigEndian, [2]int64{query.AsOf.UnixMicro(), created.UnixMicro()})
 	data = append(data, id[:]...)
 	data = append(data, s.cursorMAC(action, query, data)...)
 	return new(base64.RawURLEncoding.EncodeToString(data))
@@ -133,8 +133,12 @@ func (s *Service) decodeCursor(action model.Action, query *ports.ReleaseQuery, t
 	if !hmac.Equal(signature, s.cursorMAC(action, *query, payload)) {
 		return errcode.REQ001
 	}
-	asOf := time.UnixMicro(int64(binary.BigEndian.Uint64(data[:8]))).UTC()
-	before := time.UnixMicro(int64(binary.BigEndian.Uint64(data[8:16]))).UTC()
+	var micros [2]int64
+	if _, err := binary.Decode(payload, binary.BigEndian, &micros); err != nil {
+		return errcode.REQ001
+	}
+	asOf := time.UnixMicro(micros[0]).UTC()
+	before := time.UnixMicro(micros[1]).UTC()
 	id := work.ID(data[16 : 16+len(work.ID{})])
 	if asOf.After(query.AsOf) || query.AsOf.Sub(asOf) >= 15*time.Minute || before.After(asOf) || id == (work.ID{}) {
 		return errcode.REQ001
