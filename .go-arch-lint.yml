@@ -948,6 +948,7 @@ deps:
     - model
     - runtime-ports
     - testkit
+    - exec
     canUse:
     - testcontainers
     - docker-sdk

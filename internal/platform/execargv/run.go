@@ -47,6 +47,10 @@ type ApprovedExecutable struct {
 // Approve accepts paths from trusted product wiring. It rejects shell entry
 // points, including script files, before creating an execution handle.
 func Approve(policy Policy) (ApprovedExecutable, error) {
+	return approve(policy, validEnv)
+}
+
+func approve(policy Policy, validEnvironment func([]string) bool) (ApprovedExecutable, error) {
 	if policy.Timeout <= 0 || policy.MaxOutput <= 0 || policy.MaxOutput > 16<<20 ||
 		policy.AllowArgs == nil || !absolute(policy.Path) || !absolute(policy.Directory) {
 		return ApprovedExecutable{}, ErrPolicy
@@ -60,7 +64,7 @@ func Approve(policy Policy) (ApprovedExecutable, error) {
 		return ApprovedExecutable{}, ErrPolicy
 	}
 	directory, err := filepath.EvalSymlinks(policy.Directory)
-	if err != nil || !validEnv(policy.Env) || !trustedDirectory(directory) {
+	if err != nil || !validEnvironment(policy.Env) || !trustedDirectory(directory) {
 		return ApprovedExecutable{}, ErrPolicy
 	}
 	workingDir, err := os.Lstat(directory)
@@ -166,23 +170,41 @@ type Result struct {
 
 // Run executes one argv within the approved process and output budgets.
 func (executable ApprovedExecutable) Run(ctx context.Context, stdin []byte, args ...string) (Result, error) {
+	_, wait, err := executable.Start(ctx, stdin, nil, args...)
+	if err != nil {
+		return Result{}, err
+	}
+	result, err := wait()
+	if err != nil {
+		return Result{}, err
+	}
+	return result, nil
+}
+
+// Start runs an approved argv and permits the caller to signal readiness or
+// graceful shutdown. The caller must call wait once, even after cancellation.
+func (executable ApprovedExecutable) Start(ctx context.Context, stdin []byte, stderr io.Writer, args ...string) (
+	process *os.Process, wait func() (Result, error), err error,
+) {
 	if executable.program == nil {
-		return Result{}, ErrPolicy
+		return nil, nil, ErrPolicy
 	}
 	if len(stdin) > 1<<20 {
-		return Result{}, ErrInput
+		return nil, nil, ErrInput
 	}
 	args = slices.Clone(args)
 	if !validArgs(args) || !executable.policy.AllowArgs(slices.Clone(args)) {
-		return Result{}, ErrArgs
+		return nil, nil, ErrArgs
 	}
 	if !executable.unchanged() {
-		return Result{}, ErrPolicy
+		return nil, nil, ErrPolicy
 	}
 	ctx, stop := context.WithTimeout(ctx, executable.policy.Timeout)
-	defer stop()
 	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
+	release := func() {
+		cancel(nil)
+		stop()
+	}
 	command := exec.CommandContext(ctx, executable.path, args...) // #nosec G204 -- Fixed native executable and adapter-validated argv.
 	command.Dir = executable.policy.Directory
 	command.Env = append([]string{}, executable.policy.Env...)
@@ -192,14 +214,28 @@ func (executable ApprovedExecutable) Run(ctx context.Context, stdin []byte, args
 	output := capture{remaining: executable.policy.MaxOutput, cancel: cancel}
 	command.Stdout = output.writer(&output.stdout)
 	command.Stderr = output.writer(&output.stderr)
-	err := command.Run()
-	if cause := context.Cause(ctx); cause != nil {
-		return Result{}, cause
+	if stderr != nil {
+		command.Stderr = io.MultiWriter(command.Stderr, stderr)
 	}
-	if err != nil {
-		return Result{}, failure{err}
+	if err := command.Start(); err != nil {
+		defer release()
+		if cause := context.Cause(ctx); cause != nil {
+			return nil, nil, cause
+		}
+		return nil, nil, failure{err}
 	}
-	return Result{Stdout: output.stdout.Bytes(), Stderr: output.stderr.Bytes()}, nil
+	return command.Process, func() (Result, error) {
+		defer release()
+		err := command.Wait()
+		if cause := context.Cause(ctx); cause != nil {
+			return Result{}, cause
+		}
+		result := Result{Stdout: output.stdout.Bytes(), Stderr: output.stderr.Bytes()}
+		if err != nil {
+			return result, failure{err}
+		}
+		return result, nil
+	}, nil
 }
 
 func (executable ApprovedExecutable) unchanged() bool {

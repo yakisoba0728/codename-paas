@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
@@ -33,17 +35,19 @@ const (
 )
 
 type DinDOptions struct {
-	Prefix     string
-	UnixSocket bool
+	Prefix      string
+	UnixSocket  bool
+	RelayBinary string
 }
 
 // DinDNode exposes the CLI and, when requested, the SDK for its private daemon.
 type DinDNode struct {
-	node    testcontainers.Container
-	host    dockerRun
-	socket  string
-	Name    string
-	ImageID string
+	node         testcontainers.Container
+	host         dockerRun
+	socket       string
+	Name         string
+	ImageID      string
+	RelayAddress string
 }
 
 func (node DinDNode) NewClient() (*client.Client, error) {
@@ -253,7 +257,7 @@ func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinD
 				t.Fatal(err)
 			}
 		}
-		node, err := lab.dindNode(i, imageID, archive, socketDir)
+		node, err := lab.dindNode(i, imageID, archive, socketDir, options.RelayBinary)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -262,7 +266,7 @@ func DinDWithOptions(t testing.TB, options DinDOptions) (context.Context, []DinD
 	return run.ctx, nodes
 }
 
-func (lab dockerRun) dindNode(index int, imageID, archive, socketDir string) (DinDNode, error) {
+func (lab dockerRun) dindNode(index int, imageID, archive, socketDir, relay string) (DinDNode, error) {
 	name := fmt.Sprintf("%s-node-%d", lab.name, index)
 	networkName := name + "-net"
 	if _, err := lab.client.NetworkCreate(lab.ctx, networkName, client.NetworkCreateOptions{
@@ -288,12 +292,25 @@ func (lab dockerRun) dindNode(index int, imageID, archive, socketDir string) (Di
 		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: socketDir, Target: target})
 		socket = filepath.Join(socketDir, socketName)
 	}
+	const relayPort = "18777/tcp"
+	port, err := network.ParsePort(relayPort)
+	if err != nil {
+		return DinDNode{}, err
+	}
+	var exposed []string
+	if relay != "" {
+		exposed = []string{relayPort}
+		mounts = append(mounts, mount.Mount{Type: mount.TypeBind, Source: relay, Target: "/run/codename-dind-relay", ReadOnly: true})
+	}
 	node, err := lab.start(testcontainers.ContainerRequest{
 		Name: name, Image: dindImage, Networks: []string{networkName},
-		Cmd: command, Env: map[string]string{"DOCKER_TLS_CERTDIR": ""},
+		Cmd: command, ExposedPorts: exposed, Env: map[string]string{"DOCKER_TLS_CERTDIR": ""},
 		HostConfigModifier: func(config *container.HostConfig) {
 			config.Privileged = true
 			config.Mounts = mounts
+			if relay != "" {
+				config.PortBindings = network.PortMap{port: {{HostIP: netip.AddrFrom4([4]byte{127, 0, 0, 1})}}}
+			}
 		},
 	})
 	if err != nil {
@@ -306,8 +323,48 @@ func (lab dockerRun) dindNode(index int, imageID, archive, socketDir string) (Di
 	}); err != nil {
 		return DinDNode{}, err
 	}
-	_, err = dind.Docker(lab.ctx, "load", "--input", archivePath)
+	if _, err := dind.Docker(lab.ctx, "load", "--input", archivePath); err != nil {
+		return DinDNode{}, err
+	}
+	if relay != "" {
+		dind.RelayAddress, err = dind.startRelay(lab.ctx, port)
+	}
 	return dind, err
+}
+
+func (node DinDNode) startRelay(ctx context.Context, port network.Port) (string, error) {
+	ports, err := node.node.Ports(ctx)
+	if err != nil {
+		return "", err
+	}
+	bindings := ports[port]
+	if len(bindings) != 1 || bindings[0].HostIP.String() != "127.0.0.1" || bindings[0].HostPort == "" {
+		return "", errors.New("DinD relay requires a loopback port binding")
+	}
+	address := "127.0.0.1:" + bindings[0].HostPort
+	exec, err := node.host.client.ExecCreate(ctx, node.node.GetContainerID(), client.ExecCreateOptions{
+		Cmd:  []string{"/run/codename-dind-relay", "-test.run=^TestRelay$"},
+		Env:  []string{"CN_DIND_RELAY=1"},
+		User: strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
+	})
+	if err != nil {
+		return "", err
+	}
+	_, err = node.host.client.ExecStart(ctx, exec.ID, client.ExecStartOptions{Detach: true})
+	return address, err
+}
+
+// Diagnostics returns a bounded daemon log tail from this owned DinD node.
+func (node DinDNode) Diagnostics(ctx context.Context) (string, error) {
+	body, err := node.host.client.ContainerLogs(ctx, node.node.GetContainerID(), client.ContainerLogsOptions{
+		ShowStdout: true, ShowStderr: true, Tail: "25",
+	})
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(body, 8192))
+	return (redact.Redactor{}).Text(string(raw), 4096), err
 }
 
 func (lab dockerRun) saveBusybox(path string) (string, error) {

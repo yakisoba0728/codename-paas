@@ -12,6 +12,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +41,7 @@ type node struct {
 	lab      testkit.DinDNode
 	engine   *client.Client
 	executor runtime.RuntimeExecutor
+	relay    *http.Client
 	target   releases.Target
 }
 
@@ -46,6 +51,7 @@ type endpoint struct {
 }
 
 type edge struct {
+	t        *testing.T
 	mu       sync.RWMutex
 	backends [2]endpoint
 	sequence atomic.Uint64
@@ -58,10 +64,22 @@ func (e *edge) shift(index int, candidate endpoint) {
 }
 
 func (e *edge) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	started := time.Now()
 	e.mu.RLock()
 	backend := e.backends[e.sequence.Add(1)%uint64(len(e.backends))]
 	e.mu.RUnlock()
-	body, err := backend.get(request.Context(), "/")
+	trace := dindBackendTrace{ID: request.Header.Get("X-Fixture-Request"), Node: backend.labName(), Revision: backend.replica.RevisionID.String()}
+	defer func() {
+		trace.TotalUS = time.Since(started).Microseconds()
+		raw, err := json.Marshal(trace)
+		if err == nil {
+			e.t.Logf("DIND_EDGE_REQUEST %s", raw)
+		}
+	}()
+	body, err := backend.fetch(request.Context(), "/", &trace)
+	if err != nil {
+		trace.Failed = true
+	}
 	if err != nil {
 		http.Error(writer, "backend unavailable", http.StatusBadGateway)
 		return
@@ -74,7 +92,18 @@ func (e *edge) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 }
 
 func TestDinDRollout(t *testing.T) {
-	ctx, labs := testkit.DinDWithOptions(t, testkit.DinDOptions{Prefix: "cn-r4b-", UnixSocket: true})
+	options := testkit.DinDOptions{Prefix: "cn-r4b-", UnixSocket: true}
+	if os.Getenv("CODENAME_DIND_COMPARE_EXEC") != "1" {
+		options.RelayBinary = filepath.Join(t.TempDir(), "relay.test")
+		root, err := filepath.Abs("../../..")
+		check(t, err)
+		diagnostics, err := testkit.RunGoTool(t.Context(), root, []string{"CGO_ENABLED=0"}, "test",
+			"-tags=integration", "-c", "-o", options.RelayBinary, "./test/integration/rollout/relay")
+		if err != nil {
+			t.Fatalf("DinD relay build: %v: %s", err, diagnostics)
+		}
+	}
+	ctx, labs := testkit.DinDWithOptions(t, options)
 	nodes := make([]node, 2)
 	for i := range nodes {
 		engine := must(labs[i].NewClient())
@@ -82,19 +111,42 @@ func TestDinDRollout(t *testing.T) {
 		ref := work.TargetRef{Kind: work.RuntimeDocker, TargetID: work.ID{10, byte(i)}, AgentID: work.ID{11, byte(i)}}
 		target := releases.Target{Ref: ref, HostID: work.ID{12, byte(i)}, ResourceID: work.ID{13, byte(i)}}
 		nodes[i] = node{lab: labs[i], engine: engine, executor: must(adapter.New(engine, installationID, ref)), target: target}
+		if address := labs[i].RelayAddress; address != "" {
+			awaitRelay(t, ctx, address)
+			proxy := &url.URL{Scheme: "http", Host: address}
+			transport := &http.Transport{Proxy: http.ProxyURL(proxy), MaxIdleConnsPerHost: 24}
+			t.Cleanup(transport.CloseIdleConnections)
+			nodes[i].relay = &http.Client{Transport: transport}
+		}
 	}
 	stable, update, failing := image(t, ctx, nodes, 1), image(t, ctx, nodes, 2), image(t, ctx, nodes, 3)
 	if stable.Digest == update.Digest || update.Digest == failing.Digest || stable.Digest == failing.Digest {
 		t.Fatal("세 OCI 아티팩트의 digest가 서로 달라야 함")
 	}
 	var state releases.State
-	var proxy edge
+	proxy := edge{t: t}
 	drive(t, ctx, &state, &proxy, nodes, releasePlan(nodes, 1, stable))
 	assertServing(t, ctx, &proxy, stable)
 	server := httptest.NewServer(&proxy)
 	defer server.Close()
 	stopLoad, stats := beginLoad(ctx, server.Client(), server.URL)
-	defer stopLoad()
+	defer func() {
+		stopLoad()
+		for _, sample := range stats.samples {
+			raw, err := json.Marshal(sample)
+			check(t, err)
+			t.Logf("DIND_REQUEST %s", raw)
+		}
+		if t.Failed() {
+			probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			for _, n := range nodes {
+				logs, err := n.lab.Diagnostics(probe)
+				t.Logf("DIND_DAEMON node=%s error=%v tail=%q", n.lab.Name, err, logs)
+			}
+		}
+	}()
+	t.Log("PERF_QR_STARTED QR-04")
 	for i := range 10 {
 		desired := update
 		if i%2 == 1 {
@@ -114,6 +166,7 @@ func TestDinDRollout(t *testing.T) {
 	if !ok || prior != stable || !state.ProtectsDigest(stable.Digest) {
 		t.Fatalf("롤백 리비전 불일치: %+v", prior)
 	}
+	t.Log("PERF_QR_STARTED QR-05")
 	rollback := releasePlan(nodes, 13, prior)
 	rollback.Rollback = true
 	started := time.Now()
@@ -122,19 +175,17 @@ func TestDinDRollout(t *testing.T) {
 	elapsed := time.Since(started)
 	checkSameRevision(t, ctx, &state, &proxy, nodes, stable)
 	stopLoad()
-	for _, sample := range stats.samples {
-		raw, err := json.Marshal(sample)
-		check(t, err)
-		t.Logf("DIND_REQUEST %s", raw)
-	}
 	if elapsed > time.Minute {
+		t.Log("PERF_QR_FAILURE QR-05 rollback_deadline")
 		t.Fatalf("이전 digest 안정 응답까지의 시간이 60초를 초과함: %s", elapsed)
 	}
 	if state.Run.Status != releases.Successful || state.Mixed() || stats.requests.Load() < 20 || stats.failed.Load() != 0 {
+		t.Log("PERF_QR_FAILURE QR-04 rollout_response_assertion")
 		t.Fatalf("롤백/응답 실패: 상태=%v 요청=%d 오류=%d", state.Run.Status, stats.requests.Load(), stats.failed.Load())
 	}
 	observed := float64(len(stats.samples)-1) / stats.lastStart.Sub(stats.firstStart).Seconds()
 	if observed < 19.8 {
+		t.Log("PERF_QR_FAILURE QR-04 load_rate_assertion")
 		t.Fatalf("요청 부하 부족: %.2f RPS", observed)
 	}
 	t.Logf("PERF_DIND 정상 교체 10회, %.2f RPS 프로브 %d건 오류 0, 런타임 롤백 구성요소 %s",
@@ -192,6 +243,12 @@ func drive(t *testing.T, ctx context.Context, state *releases.State, proxy *edge
 
 func runPhase(t *testing.T, ctx context.Context, proxy *edge, n node, index int, cmd releases.Command) releases.Effect {
 	t.Helper()
+	start := time.Now()
+	defer func() {
+		t.Logf("DIND_PHASE phase=%v generation=%d target=%s start=%s elapsed_us=%d",
+			cmd.Token.Phase, cmd.Token.Resource.Generation, cmd.Token.Target.TargetID,
+			start.UTC().Format(time.RFC3339Nano), time.Since(start).Microseconds())
+	}()
 	switch cmd.Token.Phase {
 	case releases.Prepare:
 		apply(t, ctx, n, cmd, cmd.Desired, runtime.DockerEnsure)
@@ -286,18 +343,98 @@ func awaitHTTP(t *testing.T, ctx context.Context, target endpoint, revision rele
 
 func revisionBody(id work.ID) string { return "cn-r4b-" + strconv.Itoa(int(id[0])) + "\n" }
 
+func awaitRelay(t *testing.T, ctx context.Context, address string) {
+	t.Helper()
+	probe, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	client := &http.Client{Timeout: 300 * time.Millisecond}
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		req := must(http.NewRequestWithContext(probe, http.MethodGet, "http://"+address+"/healthz", nil))
+		if res, err := client.Do(req); err == nil {
+			_ = res.Body.Close()
+			if res.StatusCode == http.StatusNoContent {
+				return
+			}
+		}
+		select {
+		case <-probe.Done():
+			t.Fatalf("DinD relay readiness: %v", probe.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+type dindBackendTrace struct {
+	ID            string `json:"id,omitempty"`
+	Node          string `json:"node"`
+	Revision      string `json:"revision"`
+	Mode          string `json:"mode"`
+	ExecCreateUS  int64  `json:"exec_create_us,omitempty"`
+	ExecAttachUS  int64  `json:"exec_attach_us,omitempty"`
+	ExecReadUS    int64  `json:"exec_read_us,omitempty"`
+	ExecInspectUS int64  `json:"exec_inspect_us,omitempty"`
+	Backend       string `json:"backend_timing,omitempty"`
+	Stage         string `json:"stage"`
+	TotalUS       int64  `json:"total_us"`
+	Failed        bool   `json:"failed,omitempty"`
+}
+
+func (e endpoint) labName() string { return e.node.lab.Name }
+
 func (e endpoint) get(ctx context.Context, path string) (string, error) {
-	name := "cn-app-" + e.replica.Resource.ID.String() + "-" + e.replica.RevisionID.String()
+	var trace dindBackendTrace
+	return e.fetch(ctx, path, &trace)
+}
+
+func (e endpoint) fetch(ctx context.Context, path string, trace *dindBackendTrace) (string, error) {
 	address := net.JoinHostPort(e.replica.Address, strconv.Itoa(int(e.replica.Port)))
+	if e.node.relay == nil {
+		trace.Mode = "docker-exec"
+		return e.execProbe(ctx, address, path, trace)
+	}
+	trace.Mode = "resident-relay"
+	trace.Stage = "relay_request"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+path, nil)
+	if err != nil {
+		return "", err
+	}
+	res, err := e.node.relay.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = res.Body.Close() }()
+	trace.Backend = res.Header.Get("X-Fixture-Backend-Trace")
+	trace.Stage = "relay_body"
+	body, err := io.ReadAll(io.LimitReader(res.Body, 1024))
+	if err != nil {
+		return "", err
+	}
+	if res.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("relay upstream status %d", res.StatusCode)
+	}
+	trace.Stage = "complete"
+	return string(body), nil
+}
+
+func (e endpoint) execProbe(ctx context.Context, address, path string, trace *dindBackendTrace) (string, error) {
+	name := "cn-app-" + e.replica.Resource.ID.String() + "-" + e.replica.RevisionID.String()
 	engine := e.node.engine
+	trace.Stage = "exec_create"
+	stageStart := time.Now()
 	exec, err := engine.ExecCreate(ctx, name, client.ExecCreateOptions{
 		Cmd:          []string{"/bin/busybox", "wget", "-T", "2", "-qO-", "http://" + address + path},
 		AttachStdout: true, AttachStderr: true,
 	})
+	trace.ExecCreateUS = time.Since(stageStart).Microseconds()
 	if err != nil {
 		return "", err
 	}
+	trace.Stage = "exec_attach"
+	stageStart = time.Now()
 	stream, err := engine.ExecAttach(ctx, exec.ID, client.ExecAttachOptions{})
+	trace.ExecAttachUS = time.Since(stageStart).Microseconds()
 	if err != nil {
 		return "", err
 	}
@@ -308,16 +445,24 @@ func (e endpoint) get(ctx context.Context, path string) (string, error) {
 		}
 	}
 	var body, diagnostics bytes.Buffer
-	if _, err := stdcopy.StdCopy(&body, &diagnostics, io.LimitReader(stream.Reader, 1024)); err != nil {
+	trace.Stage = "exec_read"
+	stageStart = time.Now()
+	_, err = stdcopy.StdCopy(&body, &diagnostics, io.LimitReader(stream.Reader, 1024))
+	trace.ExecReadUS = time.Since(stageStart).Microseconds()
+	if err != nil {
 		return "", err
 	}
+	trace.Stage = "exec_inspect"
+	stageStart = time.Now()
 	status, err := engine.ExecInspect(ctx, exec.ID, client.ExecInspectOptions{})
+	trace.ExecInspectUS = time.Since(stageStart).Microseconds()
 	if err != nil {
 		return "", err
 	}
 	if status.ExitCode != 0 {
 		return "", fmt.Errorf("wget 종료 상태 %d: %s", status.ExitCode, diagnostics.String())
 	}
+	trace.Stage = "complete"
 	return body.String(), nil
 }
 
@@ -340,11 +485,16 @@ type loadStats struct {
 }
 
 type requestSample struct {
-	Started  time.Time `json:"started"`
-	Finished time.Time `json:"finished"`
-	Status   int       `json:"status"`
-	Revision string    `json:"revision,omitempty"`
-	Error    string    `json:"error,omitempty"`
+	ID           uint64    `json:"id"`
+	Due          time.Time `json:"due"`
+	ConnectionUS int64     `json:"edge_connection_us,omitempty"`
+	WroteUS      int64     `json:"edge_request_us,omitempty"`
+	FirstByteUS  int64     `json:"edge_first_byte_us,omitempty"`
+	Started      time.Time `json:"started"`
+	Finished     time.Time `json:"finished"`
+	Status       int       `json:"status"`
+	Revision     string    `json:"revision,omitempty"`
+	Error        string    `json:"error,omitempty"`
 }
 
 func (s *loadStats) record(sample requestSample) {
@@ -375,10 +525,10 @@ func beginLoad(ctx context.Context, client *http.Client, url string) (func(), *l
 				return
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case due := <-ticker.C:
 				group.Go(func() {
-					stats.requests.Add(1)
-					sample := request(ctx, client, url)
+					id := stats.requests.Add(1)
+					sample := request(ctx, client, url, id, due)
 					if sample.Error != "" {
 						stats.failed.Add(1)
 					}
@@ -390,8 +540,12 @@ func beginLoad(ctx context.Context, client *http.Client, url string) (func(), *l
 	return sync.OnceFunc(func() { close(stop); <-done }), &stats
 }
 
-func request(ctx context.Context, client *http.Client, url string) (sample requestSample) {
-	sample.Started = time.Now()
+func request(ctx context.Context, client *http.Client, url string, id uint64, due time.Time) (sample requestSample) {
+	sample.ID, sample.Due, sample.Started = id, due, time.Now()
+	var connected, wrote, firstByte atomic.Int64
+	defer func() {
+		sample.ConnectionUS, sample.WroteUS, sample.FirstByteUS = connected.Load(), wrote.Load(), firstByte.Load()
+	}()
 	defer func() { sample.Finished = time.Now() }()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -400,7 +554,13 @@ func request(ctx context.Context, client *http.Client, url string) (sample reque
 		sample.Error = err.Error()
 		return sample
 	}
-	response, err := client.Do(req)
+	req.Header.Set("X-Fixture-Request", strconv.FormatUint(id, 10))
+	trace := &httptrace.ClientTrace{
+		GotConn:              func(httptrace.GotConnInfo) { connected.Store(time.Since(sample.Started).Microseconds()) },
+		WroteRequest:         func(httptrace.WroteRequestInfo) { wrote.Store(time.Since(sample.Started).Microseconds()) },
+		GotFirstResponseByte: func() { firstByte.Store(time.Since(sample.Started).Microseconds()) },
+	}
+	response, err := client.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
 	if err != nil {
 		sample.Error = err.Error()
 		return sample
