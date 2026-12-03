@@ -1,0 +1,152 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
+	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/id"
+	"github.com/codename-dev/codename/internal/platform/work"
+	"github.com/codename-dev/codename/internal/ports"
+	"github.com/jackc/pgx/v5"
+)
+
+func verifyPostgresWebhook(t *testing.T, ctx context.Context, api, worker *Store, scope model.TenantScope, app work.ID) {
+	t.Helper()
+	source, hook := seedWebhookSource(t, ctx, api, scope, app)
+	ref := scope.Ref()
+	head := ports.GitHubHeadObservation{
+		Organization: ref.OrganizationID, Delivery: work.ID{51},
+		Revision: ports.SourceRevision{Source: ports.SourceConnectionRef(source), Ref: "refs/heads/main", Commit: strings.Repeat("1", 40)},
+	}
+	delivery := ports.GitHubDelivery{HookID: hook, DeliveryID: head.Delivery, Event: "push",
+		Body: []byte(`{"fixture":true}`), Signature: "sha256=" + strings.Repeat("1", 64)}
+	for _, want := range []bool{true, false} {
+		added, err := api.ReceiveGitHub(ctx, ref.InstallationID, delivery)
+		requirePlanSQL(t, err)
+		if added != want {
+			t.Fatalf("원문 접수 중복 결과: %v", added)
+		}
+	}
+	system, err := model.NewSubject(model.SubjectID{52}, model.SubjectSystem)
+	requireOK(t, err)
+	ids := id.Random{}
+	accept := api.GitHubBuildIntake(ids)
+	if found, err := worker.ProcessGitHubDelivery(ctx, ref.OrganizationID, func(ctx context.Context,
+		row ports.QueuedGitHubDelivery, duplicate func(context.Context) (bool, error)) (bool, error) {
+		if row.Delivery.DeliveryID != delivery.DeliveryID || string(row.Delivery.Body) != string(delivery.Body) || row.Source != source {
+			return false, errors.New("저장된 원문 또는 출처 불일치")
+		}
+		replay, err := duplicate(ctx)
+		if err != nil || replay {
+			return false, errors.Join(err, errors.New("첫 전달이 중복으로 표시됨"))
+		}
+		return api.AdmitGitHubHead(ctx, ref.InstallationID, system, head, ids, accept)
+	}); !found || err != nil {
+		requirePlanSQL(t, err)
+		t.Fatal("웹훅 영속 수신함이 비어 있음")
+	}
+	head.Delivery = work.ID{53}
+	replayed, err := api.AdmitGitHubHead(ctx, ref.InstallationID, system, head, ids, func(context.Context,
+		ports.TenantTx, ports.GitHubHeadObservation, ports.ID) error {
+		return errors.New("같은 출처·참조·SHA가 다시 수락됨")
+	})
+	requirePlanSQL(t, err)
+	if replayed {
+		t.Fatal("같은 head가 새 빌드 작업을 만듦")
+	}
+	delivery.DeliveryID = head.Delivery
+	_, err = api.ReceiveGitHub(ctx, ref.InstallationID, delivery)
+	requirePlanSQL(t, err)
+	_, err = worker.ProcessGitHubDelivery(ctx, ref.OrganizationID, func(ctx context.Context, _ ports.QueuedGitHubDelivery,
+		duplicate func(context.Context) (bool, error)) (bool, error) {
+		repeat, err := duplicate(ctx)
+		if err == nil && !repeat {
+			return false, errors.New("새 전달 ID의 같은 본문을 재접수함")
+		}
+		return false, err
+	})
+	requirePlanSQL(t, err)
+	requirePlanSQL(t, worker.RetainGitHubDeliveries(ctx))
+	checkWebhookAcceptedOnce(t, ctx, worker, ref.OrganizationID, work.ID(system.ID()))
+}
+
+func seedWebhookSource(t *testing.T, ctx context.Context, api *Store, scope model.TenantScope, app work.ID) (work.ID, work.ID) {
+	t.Helper()
+	source, hook := work.ID{54}, work.ID{55}
+	err := api.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		ref := scope.Ref()
+		org := postgresID(ref.OrganizationID)
+		q := sqlgen.New(tx)
+		if err := q.SetTenantScope(ctx, sqlgen.SetTenantScopeParams{
+			OrgID: org, SubjectID: postgresID(work.ID(scope.Subject().ID())),
+		}); err != nil {
+			return err
+		}
+		for index, purpose := range []string{"source-key", "webhook"} {
+			refID, versionID := postgresID(work.ID{56, byte(index)}), postgresID(work.ID{57, byte(index)})
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO secret_refs (org_id, id, project_id, environment_id, secret_key, delivery_mode)
+				VALUES ($1,$2,$3,$4,$5,'file')
+			`, org, refID, postgresID(ref.ProjectID), postgresID(ref.EnvironmentID), "R4D_"+strings.ReplaceAll(strings.ToUpper(purpose), "-", "_")); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "INSERT INTO secret_versions (org_id, secret_id, id, version_no, purpose) VALUES ($1,$2,$3,1,$4)",
+				org, refID, versionID, purpose); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO source_connections (org_id,id,name,github_app_id,github_installation_id,repository_id,
+				approved_branch, private_key_version_id, webhook_secret_version_id)
+			VALUES ($1,$2,'r4d-source','11','12','13','main',$3,$4)
+		`, org, postgresID(source), postgresID(work.ID{57, 0}), postgresID(work.ID{57, 1})); err != nil {
+			return err
+		}
+		if err := q.BindObjectIndex(ctx, postgresID(hook)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO source_hook_index (hook_id,org_id,source_id) VALUES ($1,$2,$3)",
+			postgresID(hook), org, postgresID(source)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "UPDATE applications SET source_id = $1 WHERE org_id = $2 AND id = $3",
+			postgresID(source), org, postgresID(app))
+		return err
+	})
+	requirePlanSQL(t, err)
+	return source, hook
+}
+
+func checkWebhookAcceptedOnce(t *testing.T, ctx context.Context, worker *Store, org, actor work.ID) {
+	t.Helper()
+	process := func(ctx context.Context) error {
+		return worker.inWorkerTx(ctx, org, func(tx pgx.Tx, _ *sqlgen.Queries) error {
+			var count int
+			err := tx.QueryRow(ctx, `
+				SELECT count(*) FROM operations o
+				WHERE o.org_id = $1 AND o.actor_id = $2 AND o.authority = 'github-trigger'
+			`, postgresID(org), postgresID(actor)).Scan(&count)
+			if err != nil {
+				return err
+			}
+			if count != 1 {
+				return errors.New("웹훅이 하나의 승인된 작업을 만들지 않음")
+			}
+			_, err = tx.Exec(ctx, `
+				DELETE FROM outbox USING operations o
+				WHERE outbox.org_id = o.org_id AND outbox.operation_id = o.id
+				 AND o.org_id = $1 AND o.actor_id = $2 AND o.authority = 'github-trigger' 
+			`, postgresID(org), postgresID(actor))
+			return err
+		})
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	requirePlanSQL(t, process(cleanup))
+	t.Log("PostgreSQL 웹훅: 원문 1회 저장, 같은 본문 및 같은 출처·참조·SHA 재접수 0건")
+}
