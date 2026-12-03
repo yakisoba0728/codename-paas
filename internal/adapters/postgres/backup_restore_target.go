@@ -13,21 +13,21 @@ import (
 // OnEmptyBackupTarget locks a deliberately provisioned rehearsal database.
 // The lock prevents a second verifier from populating it concurrently.
 func OnEmptyBackupTarget(ctx context.Context, dsn, passfile string, restore func(context.Context) error) error {
-	return onEmptyBackupTarget(ctx, dsn, passfile, restore, nil)
+	return onEmptyBackupTarget(ctx, dsn, passfile, restore, nil, false)
 }
 
 // OnImportedBackupTarget verifies the restored schema before committing the local restore lock.
 func OnImportedBackupTarget(ctx context.Context, dsn, passfile string,
-	restore, lock func(context.Context) error,
+	restore, lock func(context.Context) error, dbaPrepared bool,
 ) error {
 	if lock == nil {
 		return errcode.BACKUP001
 	}
-	return onEmptyBackupTarget(ctx, dsn, passfile, restore, lock)
+	return onEmptyBackupTarget(ctx, dsn, passfile, restore, lock, !dbaPrepared)
 }
 
 func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
-	restore, lock func(context.Context) error,
+	restore, lock func(context.Context) error, prepare bool,
 ) error {
 	target, err := url.Parse(dsn)
 	if err != nil || target.User == nil || restore == nil {
@@ -53,7 +53,12 @@ func onEmptyBackupTarget(ctx context.Context, dsn, passfile string,
 		defer cancel()
 		_ = conn.Close(cleanup)
 	}()
-	if err := checkRestoreMembership(ctx, conn); err != nil {
+	if prepare {
+		if err := checkRestorePreparation(ctx, conn); err != nil {
+			return err
+		}
+	}
+	if err := checkPreparedRestore(ctx, conn); err != nil {
 		return err
 	}
 	var empty bool

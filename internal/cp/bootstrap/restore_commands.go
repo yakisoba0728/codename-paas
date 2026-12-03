@@ -266,7 +266,7 @@ func verifyRemoteCheckpointHead(ctx context.Context, source recovery.CheckpointR
 type restoreStart struct {
 	from, kit, storage, dsn, passfile, tool, scratch, keyDir string
 	apiUID, workerUID                                        int
-	drill                                                    bool
+	drill, dbaPrepared                                       bool
 }
 
 func parseRestoreStart(args []string) (restoreStart, error) {
@@ -283,6 +283,7 @@ func parseRestoreStart(args []string) (restoreStart, error) {
 	flags.StringVar(&start.keyDir, "keys-dir", "", "empty root-owned directory for restored key files")
 	flags.IntVar(&start.apiUID, "key-api-uid", 0, "API UID")
 	flags.IntVar(&start.workerUID, "worker-uid", 0, "worker UID")
+	flags.BoolVar(&start.dbaPrepared, "dba-prepared", false, "verify privileges already prepared by the DBA")
 	flags.BoolVar(&start.drill, "drill", false, "restore into the isolated database for rehearsal")
 	if flags.Parse(args) != nil || flags.NArg() != 0 || start.from == "" || start.kit == "" || start.storage == "" ||
 		start.dsn == "" || start.tool == "" || start.scratch == "" {

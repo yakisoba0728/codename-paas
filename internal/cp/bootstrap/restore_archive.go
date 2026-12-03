@@ -118,7 +118,7 @@ func (s restoreStart) restore(ctx context.Context, service *postgres.RecoverySto
 		return s.restoreDatabase(ctx, installation, input, archive, manifest, recoveryKey, tool)
 	}, func(ctx context.Context) error {
 		return service.LockImportedArchive(ctx, installation, input.kit.TrustFloor)
-	})
+	}, s.dbaPrepared)
 }
 
 func (s restoreStart) restoreDatabase(ctx context.Context, installation work.ID, input restoreArchiveInputs,

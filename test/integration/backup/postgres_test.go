@@ -117,6 +117,19 @@ func (r checkpointCredentialFreeRestore) Restore(ctx context.Context, dump io.Re
 func postgresTool(t *testing.T, dir, dsn string) *backup.Postgres {
 	t.Helper()
 	const bin = "/usr/lib/postgresql/18/bin"
+	connection, passfile := postgresToolConnection(t, dir, dsn)
+	p, err := backup.NewPostgres(bin+"/pg_dump", bin+"/pg_restore", dir, connection, passfile, 30*time.Second)
+	must(t, err)
+	return p
+}
+
+func restoreToolConnection(t *testing.T, dsn string) (string, string) {
+	t.Helper()
+	return postgresToolConnection(t, privateDir(t), dsn)
+}
+
+func postgresToolConnection(t *testing.T, dir, dsn string) (string, string) {
+	t.Helper()
 	local, err := url.Parse(dsn)
 	must(t, err)
 	password, _ := local.User.Password()
@@ -124,9 +137,7 @@ func postgresTool(t *testing.T, dir, dsn string) *backup.Postgres {
 	local.User = url.User(user)
 	passfile := filepath.Join(dir, user+".passfile")
 	must(t, os.WriteFile(passfile, []byte(strings.Join([]string{local.Hostname(), local.Port(), local.Path[1:], user, password}, ":")+"\n"), 0o600))
-	p, err := backup.NewPostgres(bin+"/pg_dump", bin+"/pg_restore", dir, local.String(), passfile, 30*time.Second)
-	must(t, err)
-	return p
+	return local.String(), passfile
 }
 
 func installBackupSchema(t *testing.T, ctx context.Context, conn *pgx.Conn) {

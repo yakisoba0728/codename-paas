@@ -11,9 +11,11 @@ import (
 )
 
 var (
-	ErrExternalPrimary = errors.New("installation requires a writable PostgreSQL 18 server")
-	ErrRestoreRole     = errors.New("restore login requires SET membership in codename_migrator and permission to create schemas in the target database")
-	ErrBackupRole      = errors.New("installation administrator cannot create the BYPASSRLS backup role")
+	ErrExternalPrimary    = errors.New("installation requires a writable PostgreSQL 18 server")
+	ErrRestoreRole        = errors.New("DB owner or DBA must grant restore login SET membership in codename_migrator")
+	ErrRestorePreparation = errors.New("database permission preparation requires the target database owner or a superuser")
+	ErrRestoreACL         = errors.New("DB owner or DBA must grant CREATE to codename_migrator, revoke PUBLIC CONNECT and TEMP, and remove CREATE on schema public")
+	ErrBackupRole         = errors.New("installation administrator cannot create the BYPASSRLS backup role")
 )
 
 // CheckExternalInstallation proves the installer can create a backup role on the
@@ -23,13 +25,34 @@ func CheckExternalInstallation(ctx context.Context, dsn string) error {
 }
 
 func CheckExternalRestore(ctx context.Context, dsn string) error {
-	return checkExternalDatabase(ctx, dsn, checkRestoreMembership)
+	return checkExternalDatabase(ctx, dsn, func(ctx context.Context, conn *pgx.Conn) error {
+		if err := checkRestorePreparation(ctx, conn); err != nil {
+			return err
+		}
+		return checkRestoreMembership(ctx, conn)
+	})
+}
+
+func CheckPreparedExternalRestore(ctx context.Context, dsn string) error {
+	return checkExternalDatabase(ctx, dsn, checkPreparedRestore)
+}
+
+func checkRestorePreparation(ctx context.Context, conn *pgx.Conn) error {
+	var allowed bool
+	err := conn.QueryRow(ctx, `SELECT r.rolsuper OR d.datdba=r.oid FROM pg_database d
+		JOIN pg_roles r ON r.rolname=session_user WHERE d.datname=current_database()`).Scan(&allowed)
+	if err != nil {
+		return databaseError("could not verify restore preparation authority", err)
+	}
+	if !allowed {
+		return ErrRestorePreparation
+	}
+	return nil
 }
 
 func checkRestoreMembership(ctx context.Context, conn *pgx.Conn) error {
 	var allowed bool
-	err := conn.QueryRow(ctx, `SELECT COALESCE(pg_has_role(current_user, to_regrole('codename_migrator'), 'SET'), false)
-		AND has_database_privilege(current_user,current_database(),'CREATE')`).Scan(&allowed)
+	err := conn.QueryRow(ctx, `SELECT COALESCE(pg_has_role(session_user, to_regrole('codename_migrator'), 'SET'), false)`).Scan(&allowed)
 	if err != nil {
 		return databaseError("restore database role check failed", err)
 	}
@@ -37,6 +60,31 @@ func checkRestoreMembership(ctx context.Context, conn *pgx.Conn) error {
 		return ErrRestoreRole
 	}
 	return nil
+}
+
+func checkPreparedRestore(ctx context.Context, conn *pgx.Conn) error {
+	if err := checkRestoreMembership(ctx, conn); err != nil {
+		return err
+	}
+	var valid bool
+	err := conn.QueryRow(ctx, `SELECT has_database_privilege('codename_migrator', d.oid, 'CREATE')
+		AND NOT EXISTS (SELECT FROM aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba)))
+			WHERE grantee=0 AND privilege_type IN ('CONNECT','TEMPORARY'))
+		AND NOT has_schema_privilege('codename_migrator', 'public', 'CREATE')
+		AND NOT EXISTS (SELECT FROM pg_namespace n, aclexplode(n.nspacl) a
+			WHERE n.nspname='public' AND a.grantee=0 AND a.privilege_type='CREATE')
+		FROM pg_database d WHERE d.datname=current_database()`).Scan(&valid)
+	if err != nil {
+		return databaseError("could not verify effective restore database permissions", err)
+	}
+	if !valid {
+		return ErrRestoreACL
+	}
+	if _, err := conn.Exec(ctx, "SET ROLE codename_migrator"); err != nil {
+		return ErrRestoreRole
+	}
+	_, err = conn.Exec(ctx, "RESET ROLE")
+	return databaseError("could not reset restore role", err)
 }
 
 func checkExternalDatabase(ctx context.Context, dsn string, check func(context.Context, *pgx.Conn) error) error {

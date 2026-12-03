@@ -2,12 +2,16 @@
 # QA 러너가 만든 네트워크 없는 PostgreSQL 컨테이너에서만 실행한다.
 set -euo pipefail
 verification=$(cd -- "$(dirname -- "$0")" && pwd)
+access="$verification/../../../../db/database-access.sql"
 container=${1:?검증용 PostgreSQL 컨테이너}
 restore=codename_qa_restore
 artifact=$(docker exec "$container" mktemp /tmp/codename-qa-dump.XXXXXX)
 created=0
 cleanup() {
-    if (( created )); then docker exec "$container" dropdb -U postgres "$restore"; fi
+    if (( created )); then
+        docker exec "$container" dropdb -U postgres "$restore"
+        admin -d postgres -q -c 'DROP ROLE IF EXISTS qa_restore_owner, qa_restore_delegate'
+    fi
     docker exec "$container" rm -f -- "$artifact"
 }
 trap cleanup EXIT
@@ -17,6 +21,7 @@ backup() { docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U backup_logi
 admin -d codename -q <<'SQL'
 CREATE ROLE backup_login LOGIN NOINHERIT;
 GRANT codename_backup TO backup_login WITH INHERIT FALSE, SET TRUE;
+GRANT CONNECT ON DATABASE codename TO backup_login;
 -- migrate 이후 만든 객체에도 기본 권한이 실제 적용되는지 확인한다.
 BEGIN;
 SET LOCAL ROLE codename_migrator;
@@ -59,10 +64,21 @@ deny BAK-PUBLIC 'CREATE TABLE public.qa_forbidden (id integer)'
 [[ $(backup -Atq -c 'SET ROLE codename_backup; SELECT count(*) FROM codename.organizations') -ge 2 ]]
 docker exec "$container" pg_dump -U backup_login --role=codename_backup -d codename --format=custom \
     --schema=codename --schema=codename_queue --schema=codename_migrations --file="$artifact"
-docker exec "$container" createdb -U postgres "$restore"
+admin -d postgres -q <<'SQL'
+CREATE ROLE qa_restore_owner LOGIN NOINHERIT;
+CREATE ROLE qa_restore_delegate LOGIN NOINHERIT;
+GRANT codename_migrator TO qa_restore_owner, qa_restore_delegate WITH INHERIT FALSE, SET TRUE;
+SQL
+docker exec "$container" createdb -U postgres -O qa_restore_owner "$restore"
 created=1
-admin -d "$restore" -q -c "REVOKE TEMPORARY ON DATABASE $restore FROM PUBLIC; REVOKE ALL ON SCHEMA public FROM PUBLIC"
-docker exec "$container" pg_restore -U postgres -d "$restore" --exit-on-error "$artifact"
+admin -d "$restore" -q -c "GRANT CREATE ON DATABASE $restore TO qa_restore_delegate"
+if log=$(docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U qa_restore_delegate -d "$restore" < "$access" 2>&1); then
+    echo 'CREATE만 위임받은 자격이 권한 준비를 통과했습니다.' >&2
+    exit 1
+fi
+[[ $log == *'database permission preparation requires the target database owner or a superuser'* ]]
+docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U qa_restore_owner -d "$restore" < "$access"
+docker exec "$container" pg_restore -U qa_restore_owner -d "$restore" --role=codename_migrator --exit-on-error "$artifact"
 
 counts() {
     "$@" -Atq <<'SQL'

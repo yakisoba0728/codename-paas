@@ -10,7 +10,7 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 )
 
-const installUsage = "usage: codename-server install preflight [--external-dsn-file /absolute/path] [--restore-dsn-file /absolute/path]"
+const installUsage = "usage: codename-server install preflight [--external-dsn-file /absolute/path] [--restore-dsn-file /absolute/path [--dba-prepared]]"
 
 func runInstall(ctx context.Context, args []string, output io.Writer) int {
 	if len(args) == 0 || args[0] != "preflight" {
@@ -21,7 +21,8 @@ func runInstall(ctx context.Context, args []string, output io.Writer) int {
 	flags.SetOutput(io.Discard)
 	dsnPath := flags.String("external-dsn-file", "", "private external PostgreSQL DSN file")
 	restorePath := flags.String("restore-dsn-file", "", "private restore PostgreSQL DSN file")
-	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || (*dsnPath == "" && *restorePath == "") {
+	prepared := flags.Bool("dba-prepared", false, "verify privileges already prepared by the DBA")
+	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || (*dsnPath == "" && *restorePath == "") || (*prepared && *restorePath == "") {
 		_, _ = fmt.Fprintln(output, installUsage)
 		return 2
 	}
@@ -31,7 +32,11 @@ func runInstall(ctx context.Context, args []string, output io.Writer) int {
 		}
 	}
 	if *restorePath != "" {
-		if code := databasePreflight(ctx, *restorePath, postgres.CheckExternalRestore, output); code != 0 {
+		check := postgres.CheckExternalRestore
+		if *prepared {
+			check = postgres.CheckPreparedExternalRestore
+		}
+		if code := databasePreflight(ctx, *restorePath, check, output); code != 0 {
 			return code
 		}
 	}
