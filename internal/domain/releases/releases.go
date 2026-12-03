@@ -110,6 +110,7 @@ type Command struct {
 	Restart         bool
 	Ordinal         uint64
 	PreviousOrdinal uint64
+	RouteShiftIndex uint32
 	Receipt         *ReceiptBinding
 }
 

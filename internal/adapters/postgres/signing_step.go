@@ -35,6 +35,7 @@ type ManagedStepEvidence struct {
 	Signature                                                                                        []byte
 	SigningKeyID                                                                                     string
 	Stage                                                                                            RolloutStage
+	LogicalStep                                                                                      work.StepNumber
 	Limits                                                                                           releases.Limits
 	Routes                                                                                           uint32
 	Shift                                                                                            DockerRouteShift
@@ -69,7 +70,7 @@ func (store *Store) InSigningStep(ctx context.Context, installation ports.ID, ke
 	})
 }
 
-const managedStepEvidence = `
+var managedStepEvidence = `
 SELECT o.project_id, o.environment_id, p.id, u.id, h.id, placement.group_id, application.id, placement.id,
        service.id, revision.id, p.plan_digest::bytea, artifact.digest::bytea, intent.resource_id,
        image.repository, backend.number, o.policy_generation::bigint,
@@ -80,7 +81,8 @@ SELECT o.project_id, o.environment_id, p.id, u.id, h.id, placement.group_id, app
        COALESCE(restart.issued_ordinal, 0)::bigint, COALESCE(restart.previous_ordinal, 0)::bigint,
        stage.phase, coalesce(rollout.min_ready, -1), coalesce(rollout.drain, -1),
        routed.count, approved_shift.route_id IS NOT NULL, shift.id, shift.selected_group_id, shift.target,
-       shift.agent, shift.route_generation, shift.enrollment_generation, shift.host,
+       shift.agent, shift.route_generation, shift.enrollment_generation, shift.host, approved_shift.profile,
+       coalesce(approved_shift.extra_step_no,approved_shift.logical_step_no,(stage.logical_step / 4) * 4 + 2),stage.logical_step,
        NOT EXISTS (
            SELECT FROM signed_envelopes AS previous
            JOIN step_signing_intents AS prior USING (org_id, operation_id, step_no, sequence_no)
@@ -91,11 +93,7 @@ FROM operations AS o
 JOIN operation_steps AS step ON (step.org_id, step.operation_id, step.step_no) = (o.org_id, o.id, $3)
 JOIN operation_authorizations AS a ON (a.org_id, a.operation_id) = (o.org_id, o.id)
 JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
-CROSS JOIN LATERAL (
-    SELECT lifecycle, CASE WHEN lifecycle THEN $3::integer / 4 ELSE $3::integer END AS target_index,
-           CASE WHEN lifecycle THEN $3::integer % 4 ELSE 0 END AS phase
-    FROM (SELECT o.release_id IS NOT NULL OR o.action = 'planAppRestart' AS lifecycle) AS kind
-) AS stage
+` + dockerStageSQL("$3") + `
 LEFT JOIN approved_restart_steps AS restart
   ON (restart.org_id, restart.plan_id, restart.plan_digest, restart.step_no)
    = (o.org_id, o.plan_id, o.plan_digest, stage.target_index)
@@ -168,7 +166,7 @@ WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $5 AND i.trust_genera
     )))
   )
   AND intent.resource_id = CASE WHEN stage.phase = 2 THEN shift.id WHEN stage.lifecycle THEN service.id ELSE application.id END
-  AND (stage.phase <> 2 OR (routed.count = 1 AND intent.target_id = shift.target AND intent.agent_id = shift.agent))
+  AND (stage.phase <> 2 OR (intent.target_id = shift.target AND intent.agent_id = shift.agent))
   AND intent.resource_generation = CASE WHEN stage.phase = 2 THEN shift.route_generation ELSE application.generation::bigint END
   AND intent.resource_fence = fence.fence_token AND fence.resource_generation = intent.resource_generation
   AND fence.work_digest = step.work_digest AND intent.lease_fence = step.lease_fence
@@ -203,9 +201,8 @@ func (tx *SigningStepTx) evidence(ctx context.Context) (ManagedStepEvidence, err
 	var planDigest, imageDigest, nonce, digest []byte
 	var policy, generation, applicationGeneration, lease, fence, enrollment, restartOrdinal, previousOrdinal int64
 	var slot, attempt, stage, minReady, drain, routes int32
-	var route, shiftGroup, edgeTarget, edgeAgent pgtype.UUID
-	var routeGeneration, edgeEnrollment pgtype.Int8
-	var host pgtype.Text
+	var shift dockerRouteShiftFields
+	var logicalStep int32
 	var signedKey pgtype.Text
 	var expires time.Time
 	_, err := tx.tx.Exec(ctx, `
@@ -232,7 +229,8 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 		&holder, &lease, &attempt, &expires, &digest, &target, &agent, &e.Input, &fence, &enrollment, &nonce,
 		&e.Issued, &e.Expires, &e.Signature, &signedKey, &e.Phase, &e.Action, &restartOrdinal, &previousOrdinal,
 		&stage, &minReady, &drain, &routes,
-		&e.HasShift, &route, &shiftGroup, &edgeTarget, &edgeAgent, &routeGeneration, &edgeEnrollment, &host, &e.UnsignedPredecessors)
+		&e.HasShift, &shift.ID, &shift.Group, &shift.Target, &shift.Agent, &shift.Generation, &shift.Enrollment, &shift.Host, &shift.Profile,
+		&shift.Step, &logicalStep, &e.UnsignedPredecessors)
 	if err != nil {
 		return e, err
 	}
@@ -252,8 +250,8 @@ FROM operation_authorizations WHERE org_id = $1 AND operation_id = $2 AND author
 	}
 	e.ApplicationGeneration = unsignedCounter(applicationGeneration)
 	e.SigningKeyID = signedKey.String
-	e.Shift = DockerRouteShift{ID: route.Bytes, Group: shiftGroup.Bytes, Target: edgeTarget.Bytes, Agent: edgeAgent.Bytes,
-		Generation: unsignedCounter(routeGeneration.Int64), Enrollment: unsignedCounter(edgeEnrollment.Int64), Host: host.String}
+	e.Shift = shift.shift()
+	e.LogicalStep = work.StepNumber(unsignedStepNumber(logicalStep))
 	e.Stage, e.Routes = RolloutStage(unsignedStepNumber(stage)), unsignedStepNumber(routes)
 	if e.Limits, err = rolloutLimits(minReady, drain); err != nil {
 		return e, pgx.ErrNoRows

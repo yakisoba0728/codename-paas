@@ -53,7 +53,7 @@ func (d productReleaseDispatch) submitKubernetes(ctx context.Context, app rollou
 	if binding.Digest != fence.WorkDigest {
 		return errcode.WORK001
 	}
-	if err := d.store.BindRolloutReceipt(ctx, app.Scope, app.ID, token, binding); err != nil {
+	if err := d.store.BindRolloutReceipt(ctx, app.Scope, app.ID, cmd, binding); err != nil {
 		return err
 	}
 	_, err = d.signer.SignApprovedStep(ctx, ports.ApprovedStepRef{Key: key, Fence: fence})

@@ -32,34 +32,36 @@ type ProbeResponse struct {
 type Probe func(context.Context, runtime.ApprovedHostname) (ProbeResponse, error)
 
 type Options struct {
-	Target        runtime.TargetRef
-	Installation  runtime.ID
-	BackendProbe  BackendProbe
-	PublicProbe   Probe
-	EntryPoint    string
-	ACMEResolver  string
-	ReservedHosts []runtime.ApprovedHostname
-	ProbeTimeout  time.Duration
+	Target               runtime.TargetRef
+	Installation         runtime.ID
+	BackendProbe         BackendProbe
+	PublicProbe          Probe
+	ConfirmRolloutPublic bool
+	EntryPoint           string
+	ACMEResolver         string
+	ReservedHosts        []runtime.ApprovedHostname
+	ProbeTimeout         time.Duration
 }
 
 type Renderer struct {
-	target            runtime.TargetRef
-	installation      runtime.ID
-	root              *os.Root
-	entryPoint        string
-	acmeResolver      string
-	probe             Probe
-	publicProbe       Probe
-	probeTimeout      time.Duration
-	reserved          map[runtime.ApprovedHostname]struct{}
-	owners            map[runtime.ApprovedHostname]runtime.ID
-	recoveryRequired  bool
-	recoveryCandidate routeConfig
-	recoveryPrior     confirmedRoute
-	backendProbe      BackendProbe
-	stopHealth        context.CancelFunc
-	healthDone        chan struct{}
-	mu                sync.Mutex
+	target               runtime.TargetRef
+	installation         runtime.ID
+	root                 *os.Root
+	entryPoint           string
+	acmeResolver         string
+	probe                Probe
+	publicProbe          Probe
+	confirmRolloutPublic bool
+	probeTimeout         time.Duration
+	reserved             map[runtime.ApprovedHostname]struct{}
+	owners               map[runtime.ApprovedHostname]runtime.ID
+	recoveryRequired     bool
+	recoveryCandidate    routeConfig
+	recoveryPrior        confirmedRoute
+	backendProbe         BackendProbe
+	stopHealth           context.CancelFunc
+	healthDone           chan struct{}
+	mu                   sync.Mutex
 }
 
 var _ runtime.RouteRenderer = (*Renderer)(nil)
@@ -72,7 +74,7 @@ func New(ctx context.Context, directory string, probe Probe, options Options) (*
 	if options.ACMEResolver != "" && !entryPointName.MatchString(options.ACMEResolver) {
 		return nil, fmt.Errorf("%w: invalid ACME resolver name", ErrRoute)
 	}
-	if probe == nil || options.ProbeTimeout < 0 {
+	if probe == nil || options.ProbeTimeout < 0 || options.ConfirmRolloutPublic && options.PublicProbe == nil {
 		return nil, fmt.Errorf("%w: invalid probe configuration", ErrRoute)
 	}
 	if options.ProbeTimeout == 0 {
@@ -92,7 +94,7 @@ func New(ctx context.Context, directory string, probe Probe, options Options) (*
 	renderer := &Renderer{
 		root: root, target: options.Target, installation: options.Installation,
 		entryPoint: options.EntryPoint, acmeResolver: options.ACMEResolver,
-		probe: probe, publicProbe: options.PublicProbe, probeTimeout: options.ProbeTimeout, reserved: reserved,
+		probe: probe, publicProbe: options.PublicProbe, confirmRolloutPublic: options.ConfirmRolloutPublic, probeTimeout: options.ProbeTimeout, reserved: reserved,
 		owners: make(map[runtime.ApprovedHostname]runtime.ID),
 	}
 	renderer.backendProbe = options.BackendProbe
@@ -243,7 +245,7 @@ func (r *Renderer) Apply(ctx context.Context, envelope runtime.VerifiedEnvelope,
 	}
 
 	receipt := runtime.RouteReceipt{Resource: prepared.Resource, AppliedAt: time.Now().UTC()}
-	if err := r.confirmAndRemember(ctx, config, receipt); err != nil {
+	if err := r.confirmAndRemember(ctx, config, receipt, r.confirmRolloutPublic && envelope.Key().Step >= work.FirstRolloutRouteStep); err != nil {
 		if restoreErr := r.restore(ctx, config, known); restoreErr != nil {
 			r.recoveryRequired = true
 			r.recoveryCandidate, r.recoveryPrior = config, known
@@ -291,12 +293,20 @@ func (r *Renderer) publish(ctx context.Context, config routeConfig, prior runtim
 	return r.root.Rename(path, activePath(ref))
 }
 
-func (r *Renderer) confirmAndRemember(ctx context.Context, config routeConfig, receipt runtime.RouteReceipt) error {
+func (r *Renderer) confirmAndRemember(ctx context.Context, config routeConfig, receipt runtime.RouteReceipt, confirmPublic bool) error {
 	if err := r.syncDir(watchDir); err != nil {
 		return err
 	}
 	if _, err := r.waitForRoute(ctx, config.Hostname, config.Revision); err != nil {
 		return err
+	}
+	if confirmPublic {
+		publicCtx, cancel := context.WithTimeout(ctx, r.probeTimeout)
+		defer cancel()
+		response, err := r.publicProbe(publicCtx, config.Hostname)
+		if err != nil || response.StatusCode < 200 || response.StatusCode >= 400 {
+			return fmt.Errorf("%w: public tunnel route did not respond", ErrRoute)
+		}
 	}
 	return r.remember(config, receipt)
 }

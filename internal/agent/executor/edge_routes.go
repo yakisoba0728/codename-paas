@@ -26,7 +26,7 @@ type EdgeRoutes struct {
 var _ runtime.RuntimeExecutor = EdgeRoutes{}
 
 func (e EdgeRoutes) Capabilities(_ context.Context, target runtime.TargetRef) (runtime.CapabilitySet, error) {
-	if e.Renderer == nil || target != e.Target || target.Kind != work.RuntimeDocker {
+	if (e.Renderer == nil && e.Tunnel == nil) || target != e.Target || target.Kind != work.RuntimeDocker {
 		return runtime.CapabilitySet{}, runtime.ErrUnsupported
 	}
 	return runtime.CapabilitySet{Runtime: work.RuntimeDocker}, nil
@@ -36,7 +36,11 @@ func (e EdgeRoutes) Observe(ctx context.Context, target runtime.TargetRef, resou
 	if _, err := e.Capabilities(ctx, target); err != nil {
 		return runtime.Observation{}, err
 	}
-	seen, err := e.Renderer.Observe(ctx, resource)
+	renderer := e.Renderer
+	if renderer == nil {
+		renderer = e.Tunnel
+	}
+	seen, err := renderer.Observe(ctx, resource)
 	if err != nil {
 		return runtime.Observation{}, err
 	}
