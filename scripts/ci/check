@@ -5,6 +5,7 @@ cd "$(dirname "$0")/../.."
 export GOWORK=off GOTOOLCHAIN=local
 export GOFLAGS="-mod=readonly${CI_GO_PARALLELISM:+ -p=$CI_GO_PARALLELISM}"
 go_parallelism=${CI_GO_PARALLELISM:-8}
+tagged_suites=integration,e2e
 export PYTHONUTF8=1
 
 binaries=(codename-server codename-agent codename)
@@ -51,6 +52,7 @@ lint() {
     # golangci-lint run은 v2의 gofmt 포맷터 차이도 검사한다.
     "$lint_tool" config verify --config .golangci.yml
     "$lint_tool" run --config .golangci.yml ./...
+    "$lint_tool" run --config .golangci.yml --build-tags="$tagged_suites" --enable-only=depguard,forbidigo ./...
     "$staticcheck" ./...
     python3 -I "$quality/check-suppressions.py" .
 
@@ -196,7 +198,7 @@ sec() {
     scanner=$("$install_tool" gosec)
     python3 -I "$quality/check-suppressions.py" .
     "$scanner" -severity high -color=false -exclude-generated ./...
-    "$scanner" -include=G107,G204,G304,G402 -severity low -color=false -exclude-generated ./...
+    "$scanner" -tags="$tagged_suites" -include=G107,G204,G304,G402 -severity low -color=false -exclude-generated ./...
 }
 
 sbom() {

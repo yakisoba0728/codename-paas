@@ -30,16 +30,18 @@ func TestR2VSigningKeyFileChecks(t *testing.T) {
 			t.Fatalf("%s: %v", filepath.Base(ok), err)
 		}
 	}
-	link := filepath.Join(dir, "symlink")
-	if err := os.Symlink(filepath.Join(dir, "ok400"), link); err != nil {
+	absoluteLink := filepath.Join(dir, "absolute-link")
+	if err := os.Symlink(filepath.Join(dir, "ok400"), absoluteLink); err != nil {
+		t.Fatal(err)
+	}
+	relativeLink := filepath.Join(dir, "relative-link")
+	if err := os.Symlink("ok400", relativeLink); err != nil {
 		t.Fatal(err)
 	}
 	hard := write("hard", seed, 0o400)
 	if err := os.Link(hard, filepath.Join(dir, "hard2")); err != nil {
 		t.Fatal(err)
 	}
-	fifo := filepath.Join(dir, "fifo")
-	testkit.MakeFIFO(t, dir, "fifo")
 	sub := filepath.Join(dir, "sub")
 	if err := os.Mkdir(sub, 0o700); err != nil {
 		t.Fatal(err)
@@ -50,9 +52,9 @@ func TestR2VSigningKeyFileChecks(t *testing.T) {
 		"executable 0700":     write("x700", seed, 0o700),
 		"short 31 bytes":      write("short", seed[:31], 0o400),
 		"long 33 bytes":       write("long", append(append([]byte{}, seed...), 1), 0o400),
-		"symlink":             link,
+		"absolute symlink":    absoluteLink,
+		"relative symlink":    relativeLink,
 		"hard link (nlink=2)": hard,
-		"fifo":                fifo,
 		"directory":           sub,
 		"relative path":       "ok400",
 		"unclean path":        dir + "/sub/../ok400",
@@ -62,4 +64,9 @@ func TestR2VSigningKeyFileChecks(t *testing.T) {
 			t.Errorf("%s accepted", name)
 		}
 	}
+	t.Run("FIFO", func(t *testing.T) {
+		if _, err := readSigningKey(testkit.MakeFIFO(t)); err == nil {
+			t.Error("FIFO accepted")
+		}
+	})
 }

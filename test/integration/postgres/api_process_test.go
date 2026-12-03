@@ -74,9 +74,8 @@ func loopbackAddress(t *testing.T, ctx context.Context) string {
 
 // unixTransport reaches an API process's bootstrap socket.
 func unixTransport(socket string) *http.Transport {
-	dialer := net.Dialer{}
 	return &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return dialer.DialContext(ctx, "unix", socket)
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}
 }
 
