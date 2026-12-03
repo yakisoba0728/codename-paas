@@ -403,7 +403,8 @@ func (h *advisoryHarness) volumeTargets(t *testing.T) {
 		policyPlan(fresh("rc-policy"), victim.Volume, own.Destination)))
 	invalid(t, owner.plan(t, "policy backing up an own volume, which v0.1 does not offer", "/api/v1/backup-policies/plan",
 		policyPlan(fresh("rc-policy"), own.Volume, own.Destination)))
-	malformed(t, owner.plan(t, "policy naming a host path as its volume", "/api/v1/backup-policies/plan",
+	// A host path where a volume claim ID belongs fails the field's type: 422 E-REQ-006, as A.9 assigns type failures.
+	invalid(t, owner.plan(t, "policy naming a host path as its volume", "/api/v1/backup-policies/plan",
 		policyPlan(fresh("rc-policy"), "../../var/lib/docker/volumes", own.Destination)))
 	hidden(t, owner.get(t, "victim volume claim", envPath(victim)+"/volume-claims/"+victim.Volume))
 	hidden(t, owner.get(t, "victim volume claim under the own organization", h.crossedEnv()+"/volume-claims/"+victim.Volume))
