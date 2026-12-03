@@ -89,7 +89,7 @@ func (e *Executor) cutover(ctx context.Context, input runtime.ResolvedPlacement,
 	}
 	if err := e.startRevision(ctx, input, current, netID, imageID); err != nil {
 		if len(writers) == 1 {
-			e.restoreWriter(ctx, current.ID, writers[0])
+			e.restoreWriter(ctx, input, current.ID, writers[0])
 		}
 		return err
 	}
@@ -109,12 +109,18 @@ func (e *Executor) startRevision(ctx context.Context, input runtime.ResolvedPlac
 	if observed.State.Status != container.StateRunning || !matchesContainer(observed, input, netID, imageID) {
 		return unknown(ctx)
 	}
+	if e.uplink != nil {
+		return e.ensureUplink(ctx, input, observed, netID)
+	}
 	return nil
 }
 
-func (e *Executor) restoreWriter(ctx context.Context, candidate, prior string) {
+func (e *Executor) restoreWriter(ctx context.Context, input runtime.ResolvedPlacement, candidate, prior string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	defer cancel()
+	if e.uplink != nil {
+		_ = e.retireUplink(ctx, input)
+	}
 	if err := e.stop(ctx, candidate); err != nil {
 		return
 	}
@@ -131,10 +137,14 @@ func (e *Executor) create(ctx context.Context, input runtime.ResolvedPlacement, 
 		mounts = append(mounts, mount.Mount{Type: mount.TypeVolume, Source: volumeName(v.ClaimID), Target: v.MountPath})
 	}
 	port, _ := network.PortFrom(input.Docker.Port, network.TCP)
+	labels := containerLabels(input)
+	if e.uplink != nil {
+		labels[uplinkEnabledLabel] = "true"
+	}
 	result, err := e.engine.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: containerName(input), Image: imageID,
 		Config: &container.Config{
-			User: strconv.Itoa(runtime.WorkloadUID) + ":" + strconv.Itoa(runtime.WorkloadGID), Labels: containerLabels(input),
+			User: strconv.Itoa(runtime.WorkloadUID) + ":" + strconv.Itoa(runtime.WorkloadGID), Labels: labels,
 			ExposedPorts: network.PortSet{port: {}},
 		},
 		HostConfig: &container.HostConfig{
@@ -226,6 +236,11 @@ func (e *Executor) retire(ctx context.Context, input runtime.ResolvedPlacement) 
 	item, err := e.targetContainer(ctx, input)
 	if err != nil {
 		return err
+	}
+	if e.uplink != nil || (item.Config != nil && item.Config.Labels[uplinkEnabledLabel] == "true") {
+		if err := e.retireUplink(ctx, input); err != nil {
+			return err
+		}
 	}
 	if item.ID != "" {
 		if err := e.stop(ctx, item.ID); err != nil {

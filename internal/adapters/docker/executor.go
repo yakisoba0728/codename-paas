@@ -22,6 +22,7 @@ type Executor struct {
 	stateDir      string
 	appliedReader AppliedReader
 	readiness     ReadinessProbe
+	uplink        *UplinkOptions
 }
 
 // AppliedReader supplies the node journal's committed resource state.
@@ -34,6 +35,7 @@ type ReadinessProbe func(context.Context, runtime.DockerReplica) (runtime.Public
 type Options struct {
 	Journal   AppliedReader
 	Readiness ReadinessProbe
+	Uplink    *UplinkOptions
 }
 
 var _ runtime.RuntimeExecutor = (*Executor)(nil)
@@ -77,6 +79,13 @@ func New(engine *client.Client, installation work.ID, target work.TargetRef, opt
 	if len(options) != 0 {
 		executor.appliedReader = options[0].Journal
 		executor.readiness = options[0].Readiness
+		if options[0].Uplink != nil {
+			config, err := options[0].Uplink.validated()
+			if err != nil {
+				return nil, err
+			}
+			executor.uplink = &config
+		}
 	}
 	return executor, nil
 }

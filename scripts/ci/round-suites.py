@@ -238,6 +238,13 @@ def run_suite(evidence, name, suite):
     if child := suite.get("child"):
         # The parent launches this helper with its own arguments and observes the process crash.
         command.insert(-1, "-skip=^" + re.escape(child) + "$")
+    if path == "test/integration/docker":
+        with tempfile.TemporaryDirectory(prefix="cn-uplink-agent-") as directory:
+            binary = Path(directory) / "codename-agent"
+            subprocess.run(["go", "build", "-o", binary, "./cmd/codename-agent"],
+                           env=os.environ | {"CGO_ENABLED": "0"}, check=True, timeout=420)
+            return execute(evidence, name, command, go_package(path), labs, required,
+                           extra_env={"CN_TEST_UPLINK_AGENT": str(binary)})
     if runner in ("go", "roles"):
         result = execute(evidence, name, command, go_package(path), labs, required)
         if runner == "roles":

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"net/netip"
 	"path"
 	"slices"
 	"strings"
@@ -49,6 +50,7 @@ type DockerReplica struct {
 	Running     bool
 	Address     string
 	Port        uint16
+	Uplink      netip.AddrPort
 }
 
 type DockerAction struct {

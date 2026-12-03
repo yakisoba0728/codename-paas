@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"net/netip"
 	"os"
 	"time"
 
@@ -51,6 +52,7 @@ type RuntimeConfig struct {
 	DockerSocket    string
 	JournalPath     string
 	DockerReadiness dockerexec.ReadinessProbe
+	DockerUplink    *DockerUplinkConfig
 	Edge            *EdgeRuntimeConfig
 	Kubernetes      *KubernetesRuntimeConfig
 }
@@ -58,6 +60,12 @@ type RuntimeConfig struct {
 type KubernetesRuntimeConfig struct {
 	ServiceAccount kubeexec.ServiceAccount `json:"serviceAccount"`
 	Routing        kubeexec.Config         `json:"routing"`
+}
+
+type DockerUplinkConfig struct {
+	Address netip.Addr   `json:"address"`
+	Peers   []netip.Addr `json:"peers"`
+	Image   string       `json:"image"`
 }
 
 // OpenRuntime only probes the runtime bound to the enrollment, even on a node that has both.
@@ -81,6 +89,15 @@ func OpenRuntime(ctx context.Context, config RuntimeConfig) (RuntimeComponents, 
 func (config RuntimeConfig) openDocker(ctx context.Context) (RuntimeComponents, error) {
 	var components RuntimeComponents
 	options := dockerexec.Options{Readiness: config.DockerReadiness}
+	if uplink := config.DockerUplink; uplink != nil {
+		executable, err := os.Executable()
+		if err != nil {
+			return RuntimeComponents{}, errcode.New(errcode.RUN002, err)
+		}
+		options.Uplink = &dockerexec.UplinkOptions{
+			Address: uplink.Address, Peers: uplink.Peers, Image: uplink.Image, Executable: executable,
+		}
+	}
 	if config.JournalPath != "" {
 		local, err := journal.Open(ctx, config.JournalPath, config.Target.AgentID.String())
 		if err != nil {
@@ -139,6 +156,7 @@ type runtimeRegistration struct {
 	TargetID       work.ID                  `json:"targetId"`
 	AgentID        work.ID                  `json:"agentId"`
 	DockerSocket   string                   `json:"dockerSocket"`
+	DockerUplink   *DockerUplinkConfig      `json:"dockerUplink"`
 	JournalPath    string                   `json:"journalPath"`
 	Edge           *EdgeRuntimeConfig       `json:"edge"`
 	Kubernetes     *KubernetesRuntimeConfig `json:"kubernetes"`
@@ -160,7 +178,7 @@ func openConfiguredRuntime(ctx context.Context) (RuntimeComponents, error) {
 	config := RuntimeConfig{
 		Role: role[registration.Role], Installation: registration.InstallationID,
 		Target:       work.TargetRef{Kind: kind[registration.Runtime], TargetID: registration.TargetID, AgentID: registration.AgentID},
-		DockerSocket: registration.DockerSocket, Kubernetes: registration.Kubernetes,
+		DockerSocket: registration.DockerSocket, DockerUplink: registration.DockerUplink, Kubernetes: registration.Kubernetes,
 		JournalPath: registration.JournalPath, Edge: registration.Edge,
 	}
 	components, err := OpenRuntime(ctx, config)
