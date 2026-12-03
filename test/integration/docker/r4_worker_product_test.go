@@ -83,9 +83,9 @@ func TestR4ProductRecordsVerifiedPrepareReceipt(t *testing.T) {
 
 	f.sendR4PrepareReceipts()
 	var results, phase int
-	f.query(`SELECT jsonb_array_length(payload->'Run'->'Results'), (payload->'Run'->'Results'->0->'Token'->>'Phase')::int
+	check(t, f.admin.QueryRow(f.ctx, `SELECT jsonb_array_length(payload->'Run'->'Results'), (payload->'Run'->'Results'->0->'Token'->>'Phase')::int
 FROM domain_events WHERE event_type='example.codename.release.checkpoint'
-ORDER BY occurred_at DESC, id DESC LIMIT 1`, &results, &phase)
+ORDER BY occurred_at DESC, id DESC LIMIT 1`).Scan(&results, &phase))
 	var targetPhase string
 	check(t, f.admin.QueryRow(f.ctx, "SELECT phase FROM release_target_states WHERE release_id=$1", r2Operation).Scan(&targetPhase))
 	if results != 1 || phase != 1 || targetPhase != "Prepare" {
