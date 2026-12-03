@@ -13,8 +13,11 @@ import (
 
 func (s workEvidenceStore) shifting(ctx context.Context, tx *postgres.SigningStepTx, e postgres.ManagedStepEvidence,
 	edgeKey [32]byte) ([]byte, error) {
-	if !e.HasShift || e.Routes != 1 || e.Shift.ID != e.Resource || e.Shift.Generation != e.Generation {
+	if !e.HasShift || e.Shift.ID != e.Resource || e.Shift.Generation != e.Generation || e.Shift.Step != e.Lease.Key.Step {
 		return nil, trust.ErrDenied
+	}
+	if err := s.checkShiftOrder(ctx, tx, e); err != nil {
+		return nil, err
 	}
 	if _, err := s.checkedRouteShift(ctx, tx, e, edgeKey, false); err != nil {
 		return nil, err
@@ -35,7 +38,7 @@ func (s workEvidenceStore) shifting(ctx context.Context, tx *postgres.SigningSte
 	prepare.Resource, prepare.Target, prepare.Agent = e.Service, item.Target, item.Agent
 	prepare.Fence, prepare.Enrollment = item.Fence+1, item.Enrollment
 	prepared, ok := verifyPriorWork(s.installation, prepare, node.PublicKey, item.Receipt)
-	step := postgres.RolloutStep(e.Lease.Key.Step, postgres.StagePrepare)
+	step := postgres.RolloutStep(e.LogicalStep, postgres.StagePrepare)
 	if !ok || prepared.Operation != work.ID(e.Lease.Key.OperationID) || prepared.Step != step || prepared.Fence != item.Fence || prepared.Generation != item.Generation ||
 		!ensuresRevision(prepared, e, e.RestartOrdinal) ||
 		!bytes.Equal(prepared.Input.GetEnsureRevision().GetImage().GetDigest(), e.ImageDigest[:]) {
@@ -74,8 +77,47 @@ func (s workEvidenceStore) checkedRouteShift(ctx context.Context, tx *postgres.S
 	if !ok || done.Input.GetApplyRoute() == nil || done.Operation != stored.Operation || done.Step != stored.Step ||
 		done.WorkDigest != stored.Digest || done.Generation != stored.Generation || done.Fence != stored.Fence ||
 		done.Sequence != stored.Sequence || (current && (done.Operation != work.ID(e.Lease.Key.OperationID) ||
-		done.Step != postgres.RolloutStep(e.Lease.Key.Step, postgres.StageShift) || done.Generation != e.Shift.Generation)) {
+		done.Step != e.Shift.Step || done.Generation != e.Shift.Generation)) {
 		return priorWork{}, trust.ErrDenied
 	}
 	return done, nil
+}
+
+func approvedRouteSet(ctx context.Context, tx *postgres.SigningStepTx, e postgres.ManagedStepEvidence) ([]postgres.DockerRouteShift, error) {
+	shifts, err := tx.DockerRouteShifts(ctx, e)
+	if err != nil {
+		return nil, err
+	}
+	if uint64(len(shifts)) != uint64(e.Routes) || (len(shifts) != 0) != e.HasShift {
+		return nil, trust.ErrDenied
+	}
+	return shifts, nil
+}
+
+func (s workEvidenceStore) checkShiftOrder(ctx context.Context, tx *postgres.SigningStepTx, e postgres.ManagedStepEvidence) error {
+	shifts, err := approvedRouteSet(ctx, tx, e)
+	if err != nil {
+		return err
+	}
+	for _, shift := range shifts {
+		if shift == e.Shift {
+			return nil
+		}
+		prior := e
+		prior.Shift = shift
+		if _, err := s.checkedRouteOnItsEdge(ctx, tx, prior, true); err != nil {
+			return err
+		}
+	}
+	return trust.ErrDenied
+}
+
+func (s workEvidenceStore) checkedRouteOnItsEdge(ctx context.Context, tx *postgres.SigningStepTx,
+	e postgres.ManagedStepEvidence, current bool,
+) (priorWork, error) {
+	edge, err := tx.Agent(e.Shift.Agent).Identity(ctx)
+	if err != nil {
+		return priorWork{}, err
+	}
+	return s.checkedRouteShift(ctx, tx, e, edge.PublicKey, current)
 }

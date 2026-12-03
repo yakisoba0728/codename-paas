@@ -48,6 +48,34 @@ func (q *Queries) AttachAcceptedRelease(ctx context.Context, arg AttachAcceptedR
 	return result.RowsAffected(), nil
 }
 
+const deploymentRevisionMatchesRegistry = `-- name: DeploymentRevisionMatchesRegistry :one
+SELECT EXISTS (
+    SELECT FROM revisions r
+    JOIN revision_artifacts ra ON (ra.org_id, ra.revision_id) = (r.org_id, r.id)
+    JOIN artifact_submissions a ON (a.org_id, a.id) = (ra.org_id, ra.artifact_id)
+    WHERE r.org_id = $1 AND r.application_id = $2 AND r.id = $3 AND a.registry_id = $4
+)
+`
+
+type DeploymentRevisionMatchesRegistryParams struct {
+	OrgID         pgtype.UUID
+	ApplicationID pgtype.UUID
+	ID            pgtype.UUID
+	RegistryID    pgtype.UUID
+}
+
+func (q *Queries) DeploymentRevisionMatchesRegistry(ctx context.Context, arg DeploymentRevisionMatchesRegistryParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deploymentRevisionMatchesRegistry,
+		arg.OrgID,
+		arg.ApplicationID,
+		arg.ID,
+		arg.RegistryID,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertAcceptedRelease = `-- name: InsertAcceptedRelease :exec
 INSERT INTO releases (org_id, project_id, environment_id, application_id, id, revision_id, generation, phase)
 VALUES ($1, $2, $3, $4, $5, $6, $7::bigint, 'Pending')
@@ -103,7 +131,7 @@ func (q *Queries) InsertAcceptedReleasePlacements(ctx context.Context, arg Inser
 }
 
 const lockDeployApplication = `-- name: LockDeployApplication :one
-SELECT generation::bigint, spec_digest::bytea, spec
+SELECT generation::bigint, spec_digest::bytea, spec, registry_id, source_id
 FROM applications
 WHERE org_id = $1 AND project_id = $2 AND environment_id = $3 AND id = $4 AND archived_at IS NULL
 FOR UPDATE
@@ -120,6 +148,8 @@ type LockDeployApplicationRow struct {
 	Generation int64
 	SpecDigest []byte
 	Spec       []byte
+	RegistryID pgtype.UUID
+	SourceID   pgtype.UUID
 }
 
 func (q *Queries) LockDeployApplication(ctx context.Context, arg LockDeployApplicationParams) (LockDeployApplicationRow, error) {
@@ -130,7 +160,13 @@ func (q *Queries) LockDeployApplication(ctx context.Context, arg LockDeployAppli
 		arg.ID,
 	)
 	var i LockDeployApplicationRow
-	err := row.Scan(&i.Generation, &i.SpecDigest, &i.Spec)
+	err := row.Scan(
+		&i.Generation,
+		&i.SpecDigest,
+		&i.Spec,
+		&i.RegistryID,
+		&i.SourceID,
+	)
 	return i, err
 }
 

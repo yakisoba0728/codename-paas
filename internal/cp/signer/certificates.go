@@ -139,6 +139,50 @@ func (r *ReplacementAuthority) ReturnInTx(ctx context.Context, tx ReplacementTx,
 	return r.completeReturn(ctx, tx, node, challenge, input, now)
 }
 
+// ReturnRequestTx records the proven return of an expired agent for a person to approve.
+type ReturnRequestTx interface {
+	challengeReader
+	// RecordReturnRequest keeps one open request per agent. It returns the open request for the
+	// same CSR and sealing key, closes an expired one, and otherwise records a new request.
+	RecordReturnRequest(context.Context, ReturnRequestRecord) (work.ID, error)
+}
+
+// ReturnRequestRecord is the verified CSR and new sealing key that approveEnrollment approves.
+type ReturnRequestRecord struct {
+	CSR       []byte
+	CSRDigest work.Digest
+	Seal      trust.Seal
+}
+
+// RequestReturnInTx verifies the return proof of an expired agent that has no approval yet and
+// records the request. The caller commits the record and still refuses the return.
+func (r *ReplacementAuthority) RequestReturnInTx(ctx context.Context, tx ReturnRequestTx, node trust.Identity, input ReturnRequest, now time.Time) (work.ID, error) {
+	if node.TrustGeneration != input.TrustGeneration || !allowsReturn(node, input.Peer, now) ||
+		node.EnrollmentGeneration == ^work.Generation(0) {
+		return work.ID{}, trust.ErrDenied
+	}
+	seal, err := r.verifySeal(ctx, tx, existingChallenge(node, workcodec.SealReturn), input.ChallengeID, input.Seal, now)
+	if err != nil {
+		return work.ID{}, err
+	}
+	if err := requireUnusedSeal(ctx, tx, seal.ID); err != nil {
+		return work.ID{}, err
+	}
+	record := ReturnRequestRecord{Seal: seal}
+	err = input.CSR.Reveal(func(der []byte) error {
+		key, digest, err := readCSR(der)
+		if err != nil || key != node.PublicKey {
+			return trust.ErrDenied
+		}
+		record.CSR, record.CSRDigest = slices.Clone(der), digest
+		return nil
+	})
+	if err != nil {
+		return work.ID{}, err
+	}
+	return tx.RecordReturnRequest(ctx, record)
+}
+
 func (r *ReplacementAuthority) replayReturn(node trust.Identity, challenge Challenge, input ReturnRequest) (ports.Certificate, error) {
 	result := challenge.Replacement
 	if !challenge.isCurrentReplacement(node, workcodec.SealReturn, input.Seal.KeyID) ||

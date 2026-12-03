@@ -35,7 +35,7 @@ WHERE (i.org_id,i.operation_id,i.step_no,i.resource_id,i.trust_generation)=($1,$
   AND s.private_address IS NOT NULL AND s.decommissioned_at IS NULL
   AND (p.server_pin IS NULL OR p.server_pin=s.id)
 ORDER BY i.sequence_no DESC LIMIT 1`, postgresID(tx.key.OrganizationID), postgresID(work.ID(tx.key.OperationID)),
-		signedStepNumber(uint32(RolloutStep(tx.key.Step, StagePrepare))), postgresID(e.Service),
+		signedStepNumber(uint32(RolloutStep(e.LogicalStep, StagePrepare))), postgresID(e.Service),
 		signedStepGeneration(uint64(tx.key.TrustGeneration)), postgresID(e.Placement)).
 		Scan(&agent, &target, &server, &enrollment, &gen, &fence, &item.Address,
 			&item.Receipt.Input, &item.Receipt.SigningBytes, &item.Receipt.Signature)
@@ -79,7 +79,7 @@ FROM (SELECT 1) dummy LEFT JOIN issued ON true
 LEFT JOIN work_receipts r ON (r.org_id,r.operation_id,r.step_no,r.sequence_no)
     =(issued.org_id,issued.operation_id,issued.step_no,issued.sequence_no) AND r.phase='Completed'`,
 		postgresID(tx.key.OrganizationID), postgresID(e.Shift.ID), postgresID(work.ID(tx.key.OperationID)),
-		signedStepNumber(uint32(RolloutStep(tx.key.Step, StageShift))), signedStepGeneration(e.Shift.Generation), current).
+		signedStepNumber(uint32(e.Shift.Step)), signedStepGeneration(e.Shift.Generation), current).
 		Scan(&found, &operation, &step, &generation, &fence, &sequence, &digest,
 			&shift.Receipt.Input, &shift.Receipt.SigningBytes, &shift.Receipt.Signature)
 	shift.Operation, shift.Step = operation.Bytes, work.StepNumber(unsignedStepNumber(step.Int32))

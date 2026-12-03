@@ -47,19 +47,28 @@ func (e *Executor) checkAdmission(ctx context.Context, c *runtime.CapabilitySet)
 	}
 }
 
-func (e *Executor) checkPolicies(ctx context.Context) ([2]string, bool) {
+// connectorPolicies names the chart's admission policies after the
+// ServiceAccount the connector runs as, and returns that user.
+func (e *Executor) connectorPolicies(ctx context.Context) (string, [2]string, bool) {
 	prefix := "system:serviceaccount:" + e.config.Namespace + ":"
 	review, err := e.kube.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authentication.SelfSubjectReview{}, meta.CreateOptions{})
 	if err != nil {
-		return [2]string{}, false
+		return "", [2]string{}, false
 	}
 	username := review.Status.UserInfo.Username
 	account, ok := strings.CutPrefix(username, prefix)
 	if !ok || len(validation.IsDNS1123Subdomain(account)) != 0 || account == e.config.WorkloadServiceAccount {
-		return [2]string{}, false
+		return "", [2]string{}, false
 	}
 	stem := e.config.Namespace + "-" + account
-	names := [2]string{stem + "-workload", stem + "-service"}
+	return username, [2]string{stem + "-workload", stem + "-service"}, true
+}
+
+func (e *Executor) checkPolicies(ctx context.Context) ([2]string, bool) {
+	username, names, ok := e.connectorPolicies(ctx)
+	if !ok {
+		return names, false
+	}
 	policies := e.kube.AdmissionregistrationV1()
 	for i, rule := range []struct{ group, resource string }{{"apps", "deployments"}, {"", "services"}} {
 		policy, err := policies.ValidatingAdmissionPolicies().Get(ctx, names[i], meta.GetOptions{})

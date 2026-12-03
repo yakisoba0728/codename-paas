@@ -39,6 +39,7 @@ const (
 	EnvironmentWorkScope       = agentv1.WorkScope_WORK_SCOPE_ENVIRONMENT
 	EdgeRole                   = agentv1.AgentRole_AGENT_ROLE_EDGE
 	EdgeProfile                = agentv1.RouteProfile_ROUTE_PROFILE_EDGE
+	TunnelProfile              = agentv1.RouteProfile_ROUTE_PROFILE_TUNNEL
 	HTTPProbe                  = agentv1.ProbeKind_PROBE_KIND_HTTP
 	ClusterTarget              = agentv1.TargetKind_TARGET_KIND_CLUSTER
 	ClusterConnector           = agentv1.AgentRole_AGENT_ROLE_CLUSTER_CONNECTOR

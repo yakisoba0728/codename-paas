@@ -36,7 +36,12 @@ func (s *strictServer) specPlan(ctx context.Context, org, project, environment s
 	if err != nil {
 		return server.PlanCreatedJSONResponse{}, err
 	}
-	docs, issues := reviewDeclarations(documentsPointer(string(action)), input)
+	pointer := documentsPointer(string(action))
+	docs, issues := reviewDeclarations(pointer, input)
+	if len(issues) != 0 {
+		return server.PlanCreatedJSONResponse{}, rejectedFields(issues)
+	}
+	git, issues := declaredGitBindings(pointer, docs)
 	if len(issues) != 0 {
 		return server.PlanCreatedJSONResponse{}, rejectedFields(issues)
 	}
@@ -63,18 +68,18 @@ func (s *strictServer) specPlan(ctx context.Context, org, project, environment s
 	slices.SortFunc(request.Documents, func(a, b plans.SpecificationDocument) int { return strings.Compare(a.Key(), b.Key()) })
 	create := plans.CreateRequest{Scope: scope, RequestID: ports.RequestIDFromContext(ctx), Action: action,
 		Target: work.ID(environment), Input: request, IdempotencyKey: key}
-	if images := declaredImages(documentsPointer(string(action)), docs); len(images) != 0 {
+	images := declaredImages(pointer, docs)
+	if len(images) != 0 || len(git) != 0 {
 		create.PrepareInput = func(ctx context.Context, tx ports.TenantTx) (any, error) {
-			return s.bindImageRegistries(ctx, tx, action, request, images)
+			return s.bindSpecSources(ctx, tx, action, request, images, git)
 		}
 	}
 	return s.createPlan(ctx, create)
 }
 
-// bindImageRegistries names in the plan the registry account each image was matched to. An image without
-// exactly one such account in the organization is rejected at its field, whatever other organizations hold.
-func (s *strictServer) bindImageRegistries(ctx context.Context, tx ports.TenantTx, action model.Action,
-	request plans.Specification, images []declaredImage) (plans.Specification, error) {
+// bindSpecSources records the organization's approved source and registry references in the plan.
+func (s *strictServer) bindSpecSources(ctx context.Context, tx ports.TenantTx, action model.Action,
+	request plans.Specification, images []declaredImage, git []declaredGitBinding) (plans.Specification, error) {
 	request.Documents = slices.Clone(request.Documents)
 	position := make(map[string]int, len(request.Documents))
 	for i, doc := range request.Documents {
@@ -90,6 +95,14 @@ func (s *strictServer) bindImageRegistries(ctx context.Context, tx ports.TenantT
 			unmatched = append(unmatched, image.path)
 		}
 		request.Documents[position[image.key]].Registry = registry
+	}
+	for _, declaration := range git {
+		binding, invalid, err := s.bindGitSpec(ctx, tx, action, declaration)
+		if err != nil {
+			return plans.Specification{}, err
+		}
+		unmatched = append(unmatched, invalid...)
+		request.Documents[position[declaration.key]].Git = &binding
 	}
 	if len(unmatched) != 0 {
 		return plans.Specification{}, errcode.Invalid(unmatched...)

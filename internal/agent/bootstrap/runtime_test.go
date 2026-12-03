@@ -183,6 +183,9 @@ func serviceAccountFixture(t *testing.T, deny bool) *KubernetesRuntimeConfig {
 				return
 			}
 			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"workloads","labels":{"pod-security.kubernetes.io/enforce":"restricted"}}}`)
+		case "/apis/authentication.k8s.io/v1/selfsubjectreviews":
+			_, _ = io.WriteString(w, `{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview",`+
+				`"status":{"userInfo":{"username":"system:serviceaccount:workloads:connector"}}}`)
 		case "/apis/authorization.k8s.io/v1/selfsubjectrulesreviews":
 			_, _ = io.WriteString(w, `{"status":{"incomplete":false}}`)
 		case "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":

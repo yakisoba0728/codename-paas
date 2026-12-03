@@ -282,27 +282,29 @@ func TestConnectorLedger(t *testing.T) {
 	}
 
 	// The session is the one the signer admitted for the identity's current
-	// trust and enrollment generations.
-	session := func(enrollment uint64) (ports.ID, error) {
+	// trust and enrollment generations, with the journal counter it last
+	// acknowledged in them.
+	session := func(enrollment uint64) (ports.ID, uint64, error) {
 		var active ports.ID
+		var counter uint64
 		err := lab.signer.InSigningStep(lab.ctx, lab.installation, lab.step(1), func(tx *postgres.SigningStepTx) error {
 			var err error
-			active, err = tx.ActiveSession(lab.ctx, agent, 1, enrollment)
+			active, counter, err = tx.ActiveSession(lab.ctx, agent, 1, enrollment)
 			return err
 		})
-		return active, err
+		return active, counter, err
 	}
-	if _, err := session(2); !errors.Is(err, postgres.ErrNotFound) {
+	if _, _, err := session(2); !errors.Is(err, postgres.ErrNotFound) {
 		t.Fatalf("session before admission: %v", err)
 	}
 	admitted := newFixtureID(t)
 	lab.exec(`INSERT INTO codename.agent_progress_checkpoints (org_id,agent_id,enrollment_generation,trust_generation,
-journal_instance,counter,journal_digest,active_session_id,observed_at) VALUES ($1,$2,2,1,$3,0,sha256(''::bytea),$4,now())`,
+journal_instance,counter,journal_digest,active_session_id,observed_at) VALUES ($1,$2,2,1,$3,7,sha256(''::bytea),$4,now())`,
 		observationOrg, connectorAgent, newFixtureID(t).String(), admitted.String())
-	if active, err := session(2); err != nil || active != admitted {
-		t.Fatalf("admitted session = %s, %v; want %s", active, err, admitted)
+	if active, counter, err := session(2); err != nil || active != admitted || counter != 7 {
+		t.Fatalf("admitted session = %s at %d, %v; want %s at 7", active, counter, err, admitted)
 	}
-	if _, err := session(1); !errors.Is(err, postgres.ErrNotFound) {
+	if _, _, err := session(1); !errors.Is(err, postgres.ErrNotFound) {
 		t.Fatalf("session of an earlier enrollment: %v", err)
 	}
 

@@ -343,7 +343,7 @@ func (g *Gateway) handleFrame(ctx context.Context, s stream, l live, frame agent
 		if workloadEvidencePeer(l) {
 			return g.recordWorkloadEvidence(ctx, s, l, message, time.Now())
 		}
-		if agentwire.KubernetesInventoryPeer(l.peer.Identity) {
+		if agentwire.KubernetesInventoryPeer(l.peer.Identity) || edgeObservationPeer(l) {
 			return g.recordResourceObservation(ctx, s, l, message, time.Now())
 		}
 		return g.Relay.Observe(ctx, l.scope(), message)

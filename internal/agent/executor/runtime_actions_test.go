@@ -114,6 +114,25 @@ func TestSignedEdgeRouteBinding(t *testing.T) {
 		t.Fatalf("incorrect route projection: %+v", intent)
 	}
 	checkEdgeDenials(t, binder, wire)
+
+	wire.Scope = workcodec.EnvironmentWorkScope
+	wire.ProjectId = "00000000-0000-4000-8000-000000000014"
+	wire.EnvironmentId = "00000000-0000-4000-8000-000000000015"
+	wire.Input.GetApplyRoute().GroupId = (work.ID{15}).String()
+	wire.Input.GetApplyRoute().Profile = workcodec.TunnelProfile
+	digestFixture(t, wire)
+	envelope, err = binder.BindExposure(t.Context(), wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	action, ok := envelope.Action().(work.EdgeRouteAction)
+	if !ok || action.Profile != "tunnel" || action.Intent.Hostname != "app.example.test" {
+		t.Fatalf("signed tunnel profile was lost: %+v", envelope.Action())
+	}
+	binder.Peers = binder.Peers[:1]
+	if _, err := binder.BindExposure(t.Context(), wire); !errors.Is(err, workcodec.ErrWorkDenied) {
+		t.Fatalf("tunnel route used an unapproved health port: %v", err)
+	}
 }
 
 func checkEdgeDenials(t *testing.T, binder EdgeRouteBinder, source *workcodec.SignedEnvelope) {

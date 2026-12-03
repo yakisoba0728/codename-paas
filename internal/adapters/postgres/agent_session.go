@@ -99,30 +99,37 @@ LEFT JOIN servers AS s ON (s.org_id, s.id) = (t.org_id, t.server_id)
 WHERE a.org_id = $1 AND a.id = $2 AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL
   AND a.trust_generation = i.trust_generation
   AND (NOT $4::boolean OR NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked))
-  AND NOT EXISTS (
+  AND ($5::boolean OR NOT EXISTS (
     SELECT FROM agent_identity_quarantines AS q
     WHERE (q.org_id,q.agent_id,q.enrollment_generation,q.trust_generation) =
           (a.org_id,a.id,a.enrollment_generation,a.trust_generation)
       AND q.released_at IS NULL
-  )
+  ))
   AND ((t.runtime = 'docker' AND s.id IS NOT NULL AND s.decommissioned_at IS NULL)
     OR (t.runtime = 'kubernetes' AND a.approved_roles = ARRAY['cluster-connector']::agent_role[]))
   AND c.revoked_at IS NULL AND c.issued_at <= statement_timestamp()`
 
 func (tx *AgentTx) Identity(ctx context.Context) (AgentIdentityRow, error) {
-	return tx.identity(ctx, true)
+	return tx.identity(ctx, true, false)
 }
 
 func (tx *AgentTx) ReportingIdentity(ctx context.Context) (AgentIdentityRow, error) {
-	return tx.identity(ctx, false)
+	return tx.identity(ctx, false, false)
 }
 
-func (tx *AgentTx) identity(ctx context.Context, issue bool) (AgentIdentityRow, error) {
+// ReturningIdentity also reads a quarantined identity so that an expired node can record its return
+// request. Issuance still requires the approval that released the quarantine (agent_replacement.go).
+func (tx *AgentTx) ReturningIdentity(ctx context.Context) (AgentIdentityRow, error) {
+	return tx.identity(ctx, true, true)
+}
+
+func (tx *AgentTx) identity(ctx context.Context, issue, quarantined bool) (AgentIdentityRow, error) {
 	var result AgentIdentityRow
 	var target pgtype.UUID
 	var trust, enrollment, policy int64
 	var fingerprint, seal []byte
-	err := tx.tx.QueryRow(ctx, liveAgentIdentity, postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(tx.scope.Installation), issue).
+	err := tx.tx.QueryRow(ctx, liveAgentIdentity, postgresID(tx.scope.Org), postgresID(tx.scope.Agent), postgresID(tx.scope.Installation),
+		issue, quarantined).
 		Scan(&target, &result.RoleNames, &result.Certificate, &fingerprint, &trust, &enrollment, &policy, &result.Serial, &result.IssuedAt, &result.ExpiresAt, &seal)
 	if err != nil {
 		return result, rowError("could not read agent identity", err)

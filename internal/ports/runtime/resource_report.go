@@ -6,12 +6,13 @@ import (
 	"github.com/codename-dev/codename/internal/platform/work"
 )
 
-// ResourceReport identifies one resource a cluster connector observed and signed.
+// ResourceReport identifies one resource a node observed and signed.
 type ResourceReport struct {
 	Agent, Session, Resource, Revision ID
 	Generation                         work.Generation
 	Sequence, Counter                  uint64
 	ObservedAt                         time.Time
+	Route                              *AppliedResource
 }
 
 // SignedResourceReport preserves the signing input so the signer can verify the node signature again.

@@ -1,5 +1,5 @@
 -- name: LockDeployApplication :one
-SELECT generation::bigint, spec_digest::bytea, spec
+SELECT generation::bigint, spec_digest::bytea, spec, registry_id, source_id
 FROM applications
 WHERE org_id = $1 AND project_id = $2 AND environment_id = $3 AND id = $4 AND archived_at IS NULL
 FOR UPDATE;
@@ -19,6 +19,14 @@ WHERE r.org_id = $1 AND r.application_id = $2 AND r.id = $3
         WHERE rs.org_id = r.org_id AND rs.revision_id = r.id AND sv.revoked_at IS NOT NULL
     )
 ORDER BY a.id LIMIT 2;
+
+-- name: DeploymentRevisionMatchesRegistry :one
+SELECT EXISTS (
+    SELECT FROM revisions r
+    JOIN revision_artifacts ra ON (ra.org_id, ra.revision_id) = (r.org_id, r.id)
+    JOIN artifact_submissions a ON (a.org_id, a.id) = (ra.org_id, ra.artifact_id)
+    WHERE r.org_id = $1 AND r.application_id = $2 AND r.id = $3 AND a.registry_id = $4
+);
 
 -- name: ReadDeploySecrets :many
 SELECT DISTINCT sv.secret_id, sv.version_no::bigint AS version_no

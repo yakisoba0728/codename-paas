@@ -78,6 +78,10 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	runner.Journal = local
 	engine := executor.Executor{Journal: local, Bind: bind, Runtime: components.Executor}
 	runner.Actions = map[work.ActionKind]workcodec.ActionRequirement{action: {Version: "0.1.0"}}
+	if _, ok := components.Executor.(executor.EdgeRoutes); ok {
+		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, workcodec.EdgeRouteCapability)
+		runner.Actions[work.ActionApplyRoute] = workcodec.EdgeRouteRequirement()
+	}
 	if config.Role == work.RoleClusterConnector {
 		runner.Compatibility.Capabilities = append(runner.Compatibility.Capabilities, work.CapabilityRestart)
 		configureClusterVerification(&runner, config, components.Executor, s.Organization)
@@ -157,9 +161,13 @@ func sessionAction(config RuntimeConfig, hello *workcodec.Hello, verify session.
 		}).Bind, work.ActionEnsureRevision
 	case config.Role == work.RoleEdge && config.Edge != nil && (len(config.Edge.Peers) != 0 || len(config.Edge.PeerRanges) != 0):
 		hello.TargetKind, hello.Roles = workcodec.ServerTarget, []workcodec.AgentRole{workcodec.EdgeRole}
-		return (executor.EdgeRouteBinder{
+		binder := executor.EdgeRouteBinder{
 			Target: config.Target, Installation: config.Installation, Peers: config.Edge.Peers, PeerRanges: config.Edge.PeerRanges, Verify: verify,
-		}).Bind, work.ActionApplyRoute
+		}
+		if config.Edge.ACMEResolver != "" || config.Edge.Tunnel != nil {
+			return binder.BindExposure, work.ActionApplyRoute
+		}
+		return binder.Bind, work.ActionApplyRoute
 	case config.Role == work.RoleClusterConnector && config.Kubernetes != nil:
 		hello.TargetKind, hello.Roles = workcodec.ClusterTarget, []workcodec.AgentRole{workcodec.ClusterConnector}
 		return (executor.KubernetesRevisionBinder{

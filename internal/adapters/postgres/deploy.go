@@ -52,7 +52,7 @@ func (s DeploymentStore) ResolveDeployment(ctx context.Context, tx ports.TenantT
 		return deploy.Snapshot{}, err
 	}
 	app := resource.Resource.ID
-	pinned, err := db.pinnedImage(ctx, app)
+	pinned, err := db.reviewDeploymentBinding(ctx, app, input)
 	if err != nil {
 		return deploy.Snapshot{}, err
 	}
@@ -77,16 +77,15 @@ func (s DeploymentStore) resolveDeployment(ctx context.Context, db *tenantTx, ap
 	return db.planSourceDeployment(ctx, app, input)
 }
 
-// pinnedImage returns the digest the application's image reference pins, or zero when it pins none. A deployment
-// plan must deploy that digest, whether it names the image or a recorded revision. Rolling back to a recorded
-// revision does not pass through here.
-func (db *tenantTx) pinnedImage(ctx context.Context, app work.ID) (work.Digest, error) {
+// reviewDeploymentBinding checks the current source, registry and digest before a new deployment.
+// Rollback resolves its historical revision directly.
+func (db *tenantTx) reviewDeploymentBinding(ctx context.Context, app work.ID, input deploy.Request) (work.Digest, error) {
 	ref := db.session.scope.Ref()
 	row, err := db.queries.LockDeployApplication(ctx, sqlgen.LockDeployApplicationParams{
 		OrgID: db.org(), ProjectID: postgresID(ref.ProjectID), EnvironmentID: postgresID(ref.EnvironmentID), ID: postgresID(app),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return work.Digest{}, nil
+		return work.Digest{}, errcode.RES001
 	}
 	if err != nil {
 		return work.Digest{}, databaseError("could not read the application image", err)
@@ -94,6 +93,26 @@ func (db *tenantTx) pinnedImage(ctx context.Context, app work.ID) (work.Digest, 
 	var spec specApplication
 	if json.Unmarshal(row.Spec, &spec) != nil {
 		return work.Digest{}, errcode.PLATFORM001
+	}
+	if err := db.reviewDeploymentGitBranch(ctx, spec, row.SourceID); err != nil {
+		return work.Digest{}, err
+	}
+	if input.OCI != nil && (!row.RegistryID.Valid || input.OCI.RegistryRef != nil && *input.OCI.RegistryRef != row.RegistryID.Bytes) {
+		return work.Digest{}, errcode.REQ006
+	}
+	if input.RevisionRef != nil && spec.Source.Image != "" {
+		if !row.RegistryID.Valid {
+			return work.Digest{}, errcode.REQ006
+		}
+		matches, err := db.queries.DeploymentRevisionMatchesRegistry(ctx, sqlgen.DeploymentRevisionMatchesRegistryParams{
+			OrgID: db.org(), ApplicationID: postgresID(app), ID: postgresID(*input.RevisionRef), RegistryID: row.RegistryID,
+		})
+		if err != nil {
+			return work.Digest{}, databaseError("could not check the revision registry", err)
+		}
+		if !matches {
+			return work.Digest{}, errcode.REQ006
+		}
 	}
 	var pinned work.Digest
 	image, err := validate.RegistryImage(spec.Source.Image)

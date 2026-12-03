@@ -27,6 +27,10 @@ type ActionKind uint16
 type StepNumber uint32
 type ResourceCondition uint8
 
+// Standalone route changes use steps 1 through 4. Rollout tunnel shifts use
+// a separate step so the edge can identify when public HTTPS must be ready.
+const FirstRolloutRouteStep = 5
+
 const (
 	ScopeInstallation ScopeKind = iota + 1
 	ScopeOrganization
