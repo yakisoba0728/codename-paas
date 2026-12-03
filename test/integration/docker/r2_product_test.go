@@ -127,7 +127,11 @@ func r2Setup(t *testing.T, ctx context.Context, image work.Digest) *r2Fixture {
 	t.Cleanup(func() { check(t, admin.Close(context.WithoutCancel(ctx))) })
 	f := &r2Fixture{t: t, ctx: ctx, admin: admin, root: root, prefix: "cn-r2i-" + strings.ToLower(rand.Text()), dsns: make(map[string]string),
 		roles: make(map[string]string), gateway: r2Address(t), api: r2Address(t)}
-	build := exec.CommandContext(ctx, "go", "build", "-o", root, "../../../cmd/...")
+	buildArgs := []string{"build", "-o", root}
+	if os.Getenv("CN_TEST_R2_COVERAGE_DIR") != "" {
+		buildArgs = append(buildArgs, "-cover", "-covermode=atomic", "-coverpkg=github.com/codename-dev/codename/internal/adapters/postgres")
+	}
+	build := exec.CommandContext(ctx, "go", append(buildArgs, "../../../cmd/...")...)
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	f.command(build)
 	f.sql(strings.ReplaceAll(f.source("../../../db/roles.sql"), `:"DBNAME"`, "codename_test"))
@@ -181,7 +185,7 @@ func (f *r2Fixture) seedCertificates() {
 	f.nodeKey = key
 	ca := must(pki.New(rootDER, rootKey))
 	cert, _, err := ca.Issue(ports.PeerIdentity{InstallationID: r2ID(r2Installation), OrganizationID: r2ID(r2Org),
-		AgentID: r2ID(r2Agent), TargetID: r2ID(r2Target)}, 1, 1, [32]byte(agentPublic), now.Add(-13*time.Hour), now.Add(11*time.Hour))
+		AgentID: r2ID(r2Agent), TargetID: r2ID(r2Target)}, 2, 1, [32]byte(agentPublic), now.Add(-13*time.Hour), now.Add(11*time.Hour))
 	check(f.t, err)
 	leaf := must(x509.ParseCertificates(cert.ChainDER))[0]
 	f.write("node.pem", append(r2PEM("CERTIFICATE", leaf.Raw), r2PEM("CERTIFICATE", rootDER)...), 0o600)
@@ -198,10 +202,10 @@ func (f *r2Fixture) seedCertificates() {
 	f.write("private/work.seed", f.signSeed[:], 0o400)
 	f.write("private/node-ca.seed", rootKey.Seed(), 0o400)
 	fingerprint := sha256.Sum256(agentPublic)
-	f.sql("UPDATE agents SET public_key_fingerprint=$1 WHERE id=$2", fingerprint[:], r2Agent)
-	f.sql("INSERT INTO agent_certificates (org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at) VALUES ($1,$2,$3,1,1,$4,$5,$6)",
+	f.sql("UPDATE agents SET public_key_fingerprint=$1,enrollment_generation=2 WHERE id=$2", fingerprint[:], r2Agent)
+	f.sql("INSERT INTO agent_certificates (org_id,agent_id,serial,trust_generation,enrollment_generation,certificate_chain_der,issued_at,expires_at) VALUES ($1,$2,$3,1,2,$4,$5,$6)",
 		r2Org, r2Agent, leaf.SerialNumber.Bytes(), cert.ChainDER, leaf.NotBefore, leaf.NotAfter)
-	f.sql("INSERT INTO agent_sealing_keys (org_id,agent_id,enrollment_generation,key_id,public_key) VALUES ($1,$2,1,sha256($3),$3)",
+	f.sql("INSERT INTO agent_sealing_keys (org_id,agent_id,enrollment_generation,key_id,public_key) VALUES ($1,$2,2,sha256($3),$3)",
 		r2Org, r2Agent, agentPublic)
 	public := ed25519.NewKeyFromSeed(f.signSeed[:]).Public().(ed25519.PublicKey)
 	f.sql("INSERT INTO trust_keys VALUES ($1,'work-test','work-signing',1,$2,now()-interval '1 minute',now()+interval '24 hours',NULL)", r2Installation, []byte(public))
@@ -248,13 +252,13 @@ func (f *r2Fixture) startRoles() {
 	f.wait("management API", func() bool {
 		ctx, cancel := context.WithTimeout(f.ctx, time.Second)
 		defer cancel()
-		req := must(http.NewRequestWithContext(ctx, http.MethodGet, "http://"+f.api+"/v1/onboarding/status", nil))
+		req := must(http.NewRequestWithContext(ctx, http.MethodGet, "http://"+f.api+"/api/v1/access", nil))
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			return false
 		}
 		_ = res.Body.Close()
-		return res.StatusCode != http.StatusInternalServerError
+		return res.StatusCode == http.StatusUnauthorized
 	})
 	f.t.Logf("제품 CP 역할 시작 api=%d worker=%d gateway=%d signer=%d", apiUID, workerUID, gatewayUID, signerUID)
 }
@@ -274,6 +278,9 @@ func (f *r2Fixture) startRole(role string, uid, group int, cfg r2Config, options
 	args := []string{"run", "-d", "--name", name, "--network", "host", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--user", fmt.Sprintf("%d:%d", uid, uid), "--group-add", strconv.Itoa(group), "-e", "CODENAME_ROLE_CONFIG=/config",
 		"-v", f.root + "/codename-server:/codename-server:ro", "-v", f.root + "/" + role + ".config:/config:ro", "-v", f.root + "/" + role + ".dsn:/database:ro"}
+	if directory := os.Getenv("CN_TEST_R2_COVERAGE_DIR"); directory != "" {
+		args = append(args, "-v", directory+":/coverage", "-e", "GOCOVERDIR=/coverage")
+	}
 	args = append(args, options...)
 	args = append(args, "--entrypoint", "/codename-server", roleImage, "--role", role)
 	f.docker(args...)
@@ -284,6 +291,7 @@ func (f *r2Fixture) startRole(role string, uid, group int, cfg r2Config, options
 			output, _ := exec.CommandContext(ctx, "docker", "logs", name).CombinedOutput()
 			f.t.Logf("%s: %s", role, output)
 		}
+		_ = exec.CommandContext(ctx, "docker", "stop", "--timeout", "4", name).Run()
 		_ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run()
 	})
 	f.roles[role] = name
@@ -310,7 +318,7 @@ func (f *r2Fixture) startAgent(socket string) {
 	public := ed25519.NewKeyFromSeed(f.signSeed[:]).Public().(ed25519.PublicKey)
 	session := r2Config{"InstallationID": r2Installation, "OrganizationID": r2Org, "AgentID": r2Agent, "TargetID": r2Target,
 		"Certificate": filepath.Join(f.root, "node.pem"), "Identity": filepath.Join(f.root, "node.key"), "CA": filepath.Join(f.root, "ca.pem"),
-		"CAFingerprint": f.caDigest.String(), "Journal": filepath.Join(f.root, "journal.db"), "EnrollmentGeneration": 1,
+		"CAFingerprint": f.caDigest.String(), "Journal": filepath.Join(f.root, "journal.db"), "EnrollmentGeneration": 2,
 		"TrustGeneration": 1, "SigningKeyID": "work-test", "SigningPublicKey": hex.EncodeToString(public)}
 	f.write("session.json", must(json.Marshal(session)), 0o600)
 	runtime := r2Config{"role": "workload", "runtime": "docker", "installationId": r2Installation, "targetId": r2Target, "agentId": r2Agent, "dockerSocket": socket}
@@ -332,13 +340,13 @@ func (f *r2Fixture) startAgent(socket string) {
 
 func (f *r2Fixture) rejectInvalidReceipts() {
 	f.t.Helper()
-	f.sql("INSERT INTO agent_progress_checkpoints (org_id,agent_id,enrollment_generation,trust_generation,journal_instance,counter,journal_digest,active_session_id,observed_at) VALUES ($1,$2,1,1,$3,0,decode(repeat('00',32),'hex'),$3,now())", r2Org, r2Agent, r2Session)
+	f.sql("INSERT INTO agent_progress_checkpoints (org_id,agent_id,enrollment_generation,trust_generation,journal_instance,counter,journal_digest,active_session_id,observed_at) VALUES ($1,$2,2,1,$3,0,decode(repeat('00',32),'hex'),$3,now())", r2Org, r2Agent, r2Session)
 	var digest []byte
 	f.query("SELECT work_digest FROM operation_steps", &digest)
 	challenge := work.SessionChallenge(r2ID(r2Session))
 	keyDigest := sha256.Sum256(f.nodeKey.Public().(ed25519.PublicKey))
 	base := &workcodec.Receipt{OperationId: r2Operation, AgentId: r2Agent, TargetId: r2Target, Sequence: 1, Attempt: 1,
-		WorkDigest: digest, TrustGeneration: 1, EnrollmentGeneration: 1, LeaseFence: 1, ResourceGeneration: 1, ResourceFence: 1,
+		WorkDigest: digest, TrustGeneration: 1, EnrollmentGeneration: 2, LeaseFence: 1, ResourceGeneration: 1, ResourceFence: 1,
 		ReceiptPhase: workcodec.Accepted, ReportProof: &workcodec.ReportProof{SessionId: r2Session, AgentId: r2Agent,
 			KeyId: hex.EncodeToString(keyDigest[:]), SessionChallenge: challenge[:], JournalCounter: 1, ReportSequence: 1}}
 	store := must(postgres.Open(f.ctx, f.dsns["gateway"], postgres.Gateway, 1))
@@ -347,7 +355,7 @@ func (f *r2Fixture) rejectInvalidReceipts() {
 		message := workcodec.Clone(base)
 		switch mode {
 		case "old-generation":
-			message.EnrollmentGeneration = 2
+			message.EnrollmentGeneration = 1
 		case "other-node":
 			message.AgentId = "00000000-0000-4000-8000-0000000000b6"
 			message.ReportProof.AgentId = message.AgentId
@@ -430,8 +438,39 @@ func (f *r2Fixture) wait(label string, probe func() bool) {
 		f.query("SELECT coalesce(max(attempt),0) FROM operation_steps", &attempt)
 		f.query("SELECT coalesce(jsonb_agg(errors),'[]') FROM codename_queue.river_job", &errors)
 		f.t.Logf("worker attempt=%d River errors=%s", attempt, errors)
+		f.debugSigningEvidence()
 	}
 	f.t.Fatalf("timeout: %s", label)
+}
+
+func (f *r2Fixture) debugSigningEvidence() {
+	f.t.Helper()
+	store, err := postgres.Open(f.ctx, f.dsns["signer"], postgres.Signer, 1)
+	if err != nil {
+		f.t.Logf("signer PG: %v", err)
+		return
+	}
+	defer store.Close()
+	err = store.InSigningStep(f.ctx, r2ID(r2Installation), ports.StepKey{
+		OrganizationID: r2ID(r2Org), OperationID: ports.OperationID(r2ID(r2Operation)), TrustGeneration: 1,
+	}, func(tx *postgres.SigningStepTx) error {
+		row, err := tx.Evidence(f.ctx)
+		if err != nil {
+			return err
+		}
+		agent := tx.Agent(row.Agent)
+		if _, err := agent.Identity(f.ctx); err != nil {
+			return err
+		}
+		_, err = agent.SigningKey(f.ctx, "work-test", 1)
+		return err
+	})
+	var sqlErr *pgconn.PgError
+	if errors.As(err, &sqlErr) {
+		f.t.Logf("signing evidence: %v (%s %s)", err, sqlErr.Code, sqlErr.Message)
+	} else {
+		f.t.Logf("signing evidence: %v", err)
+	}
 }
 
 func (f *r2Fixture) docker(args ...string) string {

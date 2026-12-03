@@ -179,19 +179,24 @@ WHERE id = $1 AND NOT issuance_locked`, postgresID(tx.scope.Installation))
 }
 
 type CommittedNodeReceipt struct {
-	SigningBytes, Signature []byte
-	ContentDigest           work.Digest
-	Resource                ports.ID
-	Generation              uint64
+	SigningBytes, Signature                         []byte
+	ContentDigest, WorkDigest                       work.Digest
+	Resource, Operation                             ports.ID
+	Generation, Sequence, LeaseFence, ResourceFence uint64
+	Step, Attempt                                   uint32
+	Phase                                           string
 }
 
 func (tx *AgentTx) CommittedReceipt(ctx context.Context, identity AgentIdentityRow, sequence uint64) (CommittedNodeReceipt, error) {
 	var result CommittedNodeReceipt
-	var resource pgtype.UUID
-	var digest []byte
-	var generation int64
+	var resource, operation pgtype.UUID
+	var digest, workDigest []byte
+	var generation, sequenceNo, leaseFence, resourceFence int64
+	var step, attempt int32
 	rows, err := tx.tx.Query(ctx, `
-SELECT r.report_signing_bytes, r.report_signature, r.report_content_digest::bytea, i.resource_id, i.resource_generation::bigint
+SELECT r.report_signing_bytes, r.report_signature, r.report_content_digest::bytea, i.resource_id, i.resource_generation::bigint,
+       i.operation_id, i.step_no, i.sequence_no::bigint, i.attempt, i.lease_fence::bigint,
+       i.resource_fence::bigint, i.work_digest::bytea, r.phase
 FROM work_receipts AS r JOIN step_signing_intents AS i USING (org_id, operation_id, step_no, sequence_no)
 WHERE r.org_id = $1 AND i.agent_id = $2 AND i.trust_generation = $3 AND i.enrollment_generation = $4 AND r.report_counter = $5
 LIMIT 2`,
@@ -206,16 +211,20 @@ LIMIT 2`,
 		}
 		return result, ErrNotFound
 	}
-	if err := rows.Scan(&result.SigningBytes, &result.Signature, &digest, &resource, &generation); err != nil {
+	if err := rows.Scan(&result.SigningBytes, &result.Signature, &digest, &resource, &generation, &operation, &step,
+		&sequenceNo, &attempt, &leaseFence, &resourceFence, &workDigest, &result.Phase); err != nil {
 		return result, databaseError("could not read committed report", err)
 	}
-	if rows.Next() || len(digest) != len(result.ContentDigest) {
+	if rows.Next() || len(digest) != len(result.ContentDigest) || len(workDigest) != len(result.WorkDigest) {
 		return result, errcode.AGENT003
 	}
 	if err := rows.Err(); err != nil {
 		return result, databaseError("could not read committed report", err)
 	}
-	result.ContentDigest, result.Resource, result.Generation = work.Digest(digest), resource.Bytes, uint64(generation)
+	result.ContentDigest, result.WorkDigest = work.Digest(digest), work.Digest(workDigest)
+	result.Resource, result.Operation = resource.Bytes, operation.Bytes
+	result.Generation, result.Sequence, result.LeaseFence, result.ResourceFence = uint64(generation), uint64(sequenceNo), uint64(leaseFence), uint64(resourceFence)
+	result.Step, result.Attempt = uint32(step), uint32(attempt)
 	return result, nil
 }
 

@@ -46,10 +46,13 @@ type (
 )
 
 const (
-	ServerTarget = workcodec.ServerTarget
-	WorkloadRole = workcodec.WorkloadRole
-	Accepted     = workcodec.Accepted
-	Completed    = workcodec.Completed
+	ServerTarget       = workcodec.ServerTarget
+	WorkloadRole       = workcodec.WorkloadRole
+	Accepted           = workcodec.Accepted
+	Completed          = workcodec.Completed
+	Rejected           = workcodec.Rejected
+	ResultUnknown      = workcodec.ResultUnknown
+	UnspecifiedReceipt = workcodec.UnspecifiedReceipt
 )
 
 var DockerCompatibility = workcodec.DockerCompatibility

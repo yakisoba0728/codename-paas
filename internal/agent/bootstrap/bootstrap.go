@@ -43,8 +43,12 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 		}
 		return 0
 	}
-	log.WaitForShutdown(ctx, output, "agent")
-	return 0
+	if os.Getenv("CODENAME_BOOT_SMOKE") == "1" {
+		log.WaitForShutdown(ctx, output, "agent")
+		return 0
+	}
+	_, _ = fmt.Fprintln(output, "agent session configuration is required")
+	return 2
 }
 
 func validateConfiguration(args []string) error {

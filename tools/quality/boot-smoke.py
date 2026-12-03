@@ -22,7 +22,8 @@ def check(command, code, text):
 
 
 def wait_for_shutdown(command, component, shutdown):
-    with subprocess.Popen(command, stderr=subprocess.PIPE, text=True) as process, selectors.DefaultSelector() as ready:
+    with subprocess.Popen(command, env={"CODENAME_BOOT_SMOKE": "1"}, stderr=subprocess.PIPE,
+                          text=True) as process, selectors.DefaultSelector() as ready:
         try:
             ready.register(process.stderr, selectors.EVENT_READ)
             if not ready.select(timeout=5):

@@ -37,17 +37,21 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 	if role == "api" {
 		return runAPI(ctx, output)
 	}
-	if path := os.Getenv(roleConfigEnv); path != "" {
-		if err := runProductRole(ctx, role, path); err != nil && ctx.Err() == nil {
-			_, _ = fmt.Fprintln(output, err)
-			return 2
+	path := os.Getenv(roleConfigEnv)
+	if path == "" {
+		if role == "worker" && (os.Getenv("CODENAME_INSTALLATION_ID") != "" || os.Getenv("CODENAME_DATABASE_DSN_FILE") != "") {
+			return runCheckpointWorkerRole(ctx, output)
 		}
-		return 0
+		if os.Getenv("CODENAME_BOOT_SMOKE") == "1" {
+			log.WaitForShutdown(ctx, output, role)
+			return 0
+		}
+		path = "/etc/codename/" + role + "/server.json"
 	}
-	if role == "worker" {
-		return runCheckpointWorkerRole(ctx, output)
+	if err := runProductRole(ctx, role, path); err != nil && ctx.Err() == nil {
+		_, _ = fmt.Fprintln(output, err)
+		return 2
 	}
-	log.WaitForShutdown(ctx, output, role)
 	return 0
 }
 

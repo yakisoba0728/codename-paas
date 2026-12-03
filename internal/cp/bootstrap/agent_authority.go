@@ -353,7 +353,7 @@ func (a agentAuthorityTx) verifyCommittedReceipt(row postgres.CommittedNodeRecei
 	if err != nil || !a.verifyReport(receipt, proof, sessionID) ||
 		!a.sameBinding(receipt.AgentId, proof.SessionId, receipt.TrustGeneration, receipt.EnrollmentGeneration, sessionID) ||
 		receipt.TargetId != a.row.Target.String() || proof.ReportSequence != sequence || proof.JournalCounter != sequence ||
-		receipt.ResourceGeneration != row.Generation {
+		!matchesCommittedReceipt(receipt, row) {
 		return nil, cpipc.ErrDenied
 	}
 	digest, err := agentwire.ReceiptDigest(receipt)
@@ -361,6 +361,29 @@ func (a agentAuthorityTx) verifyCommittedReceipt(row postgres.CommittedNodeRecei
 		return nil, cpipc.ErrDenied
 	}
 	return receipt, nil
+}
+
+func matchesCommittedReceipt(receipt *agentwire.Receipt, row postgres.CommittedNodeReceipt) bool {
+	if receipt.OperationId != row.Operation.String() || receipt.Step != row.Step || receipt.Sequence != row.Sequence ||
+		receipt.Attempt != row.Attempt || receipt.ResourceGeneration != row.Generation ||
+		receipt.ResourceFence != row.ResourceFence || receipt.LeaseFence != row.LeaseFence || !bytes.Equal(receipt.WorkDigest, row.WorkDigest[:]) {
+		return false
+	}
+	switch receipt.ReceiptPhase {
+	case agentwire.Accepted:
+		return row.Phase == "Accepted"
+	case agentwire.Completed:
+		return row.Phase == "Completed" && receipt.ObservedGeneration == row.Generation &&
+			len(receipt.ResourceIds) == 1 && receipt.ResourceIds[0] == row.Resource.String()
+	case agentwire.Rejected:
+		return row.Phase == "Rejected"
+	case agentwire.ResultUnknown:
+		return row.Phase == "ResultUnknown"
+	case agentwire.UnspecifiedReceipt:
+		return false
+	default:
+		return false
+	}
 }
 
 func (a agentAuthorityTx) regression(ctx context.Context, req cpipc.AgentRequest) ([]byte, error) {
