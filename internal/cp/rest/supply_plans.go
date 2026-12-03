@@ -74,11 +74,15 @@ func (s *strictServer) planBuildPoolSet(ctx context.Context, req server.PlanBuil
 
 func (s *strictServer) planRegistrySet(ctx context.Context, req server.PlanRegistrySetRequestObject) (server.PlanRegistrySetResponseObject, error) {
 	const action = ports.PlanRegistrySet
+	b := req.Body
+	// The store checks the origin again; refusing it here keeps an internal destination out of every plan record.
+	if _, err := ports.ApproveDestination(b.Origin); err != nil {
+		return nil, errcode.REQ006
+	}
 	scope, err := s.supplyScope(ctx, req.OrgId, server.UID{}, server.UID{})
 	if err != nil {
 		return nil, err
 	}
-	b := req.Body
 	input := ports.SupplyRegistryPlan{Name: b.Name, Origin: b.Origin, Repository: b.Repository, BaseGeneration: int64(b.BaseGeneration),
 		PullCredentialRef: (*work.ID)(b.PullCredentialRef), PushCredentialRef: (*work.ID)(b.PushCredentialRef)}
 	response, err := s.planNamedSupply(ctx, scope, action, b.Name, req.Params.IdempotencyKey, input, input.BaseGeneration)
