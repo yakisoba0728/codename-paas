@@ -42,6 +42,7 @@ type WorkerDependencies struct {
 	LogGrants              LogGrantResolver
 	LogSessions            EdgeReportSessions
 	LogSigner              cpipc.LogGrantSigner
+	MaterialIntake         ports.ProviderMaterialIntake
 	Dispatch               func(ports.StepLeases, cpipc.StepSigner) ports.DispatchHandler
 	ResolveProvider        func(context.Context, ports.DispatchNotice, ports.ProviderMaterialIntake, ports.ProviderMaterialApproval) (providers.Effect, error)
 	GitHub                 *supply.Webhooks
@@ -244,15 +245,22 @@ func providerDispatch(config WorkerConfig, deps WorkerDependencies, store *postg
 	if config.RecoveryProviders != nil {
 		deps.ResolveProvider = config.RecoveryProviders.resolve(store, config, deps.ResolveProvider)
 	}
-	if deps.ResolveProvider == nil && config.ProviderMaterial == nil {
+	intake := deps.MaterialIntake
+	if config.ProviderMaterial != nil {
+		if intake != nil {
+			return nil, cpipc.ErrConfig
+		}
+		remote, err := cpipc.NewMaterialClient(*config.ProviderMaterial)
+		if err != nil {
+			return nil, err
+		}
+		intake = remote
+	}
+	if deps.ResolveProvider == nil && intake == nil {
 		return next, nil
 	}
-	if deps.ResolveProvider == nil || config.ProviderMaterial == nil {
+	if deps.ResolveProvider == nil || intake == nil {
 		return nil, cpipc.ErrConfig
-	}
-	intake, err := cpipc.NewMaterialClient(*config.ProviderMaterial)
-	if err != nil {
-		return nil, err
 	}
 	approval := func(ctx context.Context, step ports.ApprovedStepRef) (ports.ApprovedProviderMaterial, error) {
 		return store.BeginProviderMaterialAttempt(ctx, config.Installation, step)

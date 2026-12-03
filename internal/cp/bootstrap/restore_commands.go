@@ -21,6 +21,8 @@ import (
 	"github.com/codename-dev/codename/internal/transport/egress"
 )
 
+const restoreTrustUsage = "usage: codename-server restore continue --previous-cp-stopped --recovery-key <file> --node-ca <file> --work-key <file>"
+
 const restoreUsage = "usage: codename-server restore status|continue|exclude <target> --reason <reason>|unlock --recovery-key <file> | restore --from <archive digest> --recovery-kit <file>"
 
 type restoreCommand struct {

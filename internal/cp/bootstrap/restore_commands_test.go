@@ -35,3 +35,17 @@ func TestRestoreEntryRequiresLocalRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoreFenceRequiresAnExplicitPreviousStop(t *testing.T) {
+	args := []string{"continue", "--recovery-key", "/keys/recovery", "--node-ca", "/keys/node-ca", "--work-key", "/keys/work"}
+	if _, err := parseRestoreTrust(args); err == nil {
+		t.Fatal("trust fence accepted an unconfirmed previous control plane")
+	}
+	args = append(args, "--previous-cp-stopped")
+	if opts, err := parseRestoreTrust(args); err != nil || !opts.previousStopped {
+		t.Fatalf("confirmed trust fence returned %+v, %v", opts, err)
+	}
+	if _, err := parseRestoreTrust([]string{"unlock"}); err == nil {
+		t.Fatal("unlock did not require a recovery key")
+	}
+}

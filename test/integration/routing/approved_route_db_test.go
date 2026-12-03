@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -23,7 +22,6 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/adapters/queue"
-	"github.com/codename-dev/codename/internal/agent/spool"
 	"github.com/codename-dev/codename/internal/domain/routing"
 	"github.com/codename-dev/codename/internal/model"
 	"github.com/codename-dev/codename/internal/platform/errcode"
@@ -33,6 +31,7 @@ import (
 	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/agentwire"
+	"github.com/codename-dev/codename/internal/transport/egress"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -416,13 +415,12 @@ func (db *routeDatabase) waitForSpoolLog(directory string) {
 
 func (db *routeDatabase) appendSpoolLog(ctx context.Context, tick <-chan time.Time, directory string) {
 	db.t.Helper()
-	dialer := net.Dialer{}
 	for {
-		conn, err := dialer.DialContext(ctx, "unix", filepath.Join(directory, "input.sock"))
+		conn, err := egress.LabLocalConnection(ctx, filepath.Join(directory, "input.sock"))
 		if err == nil {
 			defer func() { check(db.t, conn.Close()) }()
 			check(db.t, conn.SetDeadline(time.Now().Add(2*time.Second)))
-			check(db.t, json.NewEncoder(conn).Encode([]spool.Input{{At: time.Now(), Text: "approved runtime stdout"}}))
+			check(db.t, json.NewEncoder(conn).Encode([]map[string]any{{"At": time.Now(), "Text": "approved runtime stdout"}}))
 			ack, err := io.ReadAll(io.LimitReader(conn, 4))
 			check(db.t, err)
 			if string(ack) != "ok\n" {

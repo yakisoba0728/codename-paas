@@ -80,25 +80,33 @@ func serveRouteSigner(ctx context.Context, sockets configuredSignerSockets) erro
 	defer store.Close()
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
+	servers, err := sockets.start(run, store, installation)
+	if err != nil {
+		cancel()
+	}
+	return waitSignerServers(cancel, servers, err)
+}
+
+func (s configuredSignerSockets) start(ctx context.Context, store *postgres.Store, installation work.ID) ([]*cpipc.Server, error) {
 	var servers []*cpipc.Server
-	if sockets.edge != nil {
-		server, err := startEdgeSignerRole(run, *sockets.edge, store, installation)
+	if s.edge != nil {
+		server, err := startEdgeSignerRole(ctx, *s.edge, store, installation)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		servers = append(servers, server)
 	}
-	if sockets.recovery != nil {
-		server, err := startRecoveryNodeRole(run, *sockets.recovery, store, installation)
+	if s.recovery != nil {
+		server, err := startRecoveryNodeRole(ctx, *s.recovery, store, installation)
 		if err != nil {
-			cancel()
-			for _, started := range servers {
-				err = errors.Join(err, started.Wait())
-			}
-			return err
+			return servers, err
 		}
 		servers = append(servers, server)
 	}
+	return servers, nil
+}
+
+func waitSignerServers(cancel context.CancelFunc, servers []*cpipc.Server, err error) error {
 	errs := make(chan error, len(servers))
 	for _, server := range servers {
 		go func() { errs <- server.Wait() }()

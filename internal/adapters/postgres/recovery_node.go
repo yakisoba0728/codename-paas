@@ -3,6 +3,7 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/x509"
@@ -102,7 +103,7 @@ func loadRecoveryNodeApproval(ctx context.Context, tx pgx.Tx, req ports.Recovery
 	}
 	parsed, err := x509.ParseCertificateRequest(csr)
 	actual := sha256.Sum256(csr)
-	if err != nil || parsed.CheckSignature() != nil || !bytes.Equal(actual[:], csrDigest) || len(approval.delivery) != 32 {
+	if err != nil || parsed.CheckSignature() != nil || !bytes.Equal(actual[:], csrDigest) || !validRecoveredSealingKey(approval.delivery) {
 		return approval, recovery.ErrRestore
 	}
 	public, ok := parsed.PublicKey.(ed25519.PublicKey)
@@ -115,6 +116,23 @@ func loadRecoveryNodeApproval(ctx context.Context, tx pgx.Tx, req ports.Recovery
 	}
 	copy(approval.identity.PublicKey[:], public)
 	return approval, nil
+}
+
+func validRecoveredSealingKey(raw []byte) bool {
+	curve := ecdh.X25519()
+	public, err := curve.NewPublicKey(raw)
+	if err != nil {
+		return false
+	}
+	// X25519 rejects low-order inputs when computing a shared secret.
+	probe := [32]byte{1}
+	private, err := curve.NewPrivateKey(probe[:])
+	if err != nil {
+		return false
+	}
+	secret, err := private.ECDH(public)
+	clear(secret)
+	return err == nil
 }
 
 const recoveryNodeApprovalSQL = `SELECT a.target_id,a.enrollment_generation,a.trust_generation,a.public_key_fingerprint,
@@ -183,7 +201,7 @@ func recordRecoveredNode(ctx context.Context, tx pgx.Tx, request ports.RecoveryN
 	seal := sha256.Sum256(delivery)
 	var used bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM agent_sealing_keys WHERE org_id=$1 AND key_id=$2)`, org, seal[:]).Scan(&used)
-	if err != nil || used || bytes.Equal(delivery, make([]byte, 32)) {
+	if err != nil || used {
 		return errors.Join(recovery.ErrRestore, err)
 	}
 	_, err = tx.Exec(ctx, `UPDATE agent_sealing_keys SET retired_at=clock_timestamp()

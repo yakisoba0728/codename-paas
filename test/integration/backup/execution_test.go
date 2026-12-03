@@ -17,13 +17,10 @@ import (
 	"github.com/codename-dev/codename/internal/adapters/pki"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
 	"github.com/codename-dev/codename/internal/cp/bootstrap"
-	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/domain/recovery"
 	agentv1 "github.com/codename-dev/codename/internal/gen/agent/v1"
-	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
-	"github.com/codename-dev/codename/internal/ports/runtime"
 	"github.com/codename-dev/codename/internal/testkit"
 	"github.com/codename-dev/codename/internal/transport/cpipc"
 	"github.com/codename-dev/codename/internal/workcodec"
@@ -32,25 +29,30 @@ import (
 
 func TestRecoveryStagedExecution(t *testing.T) {
 	ctx, dsn := testkit.Postgres(t)
+	ctx = ports.WithRequestID(ctx, ports.RequestID(work.ID{63}))
 	admin, err := pgx.Connect(ctx, dsn)
 	must(t, err)
 	t.Cleanup(func() { _ = admin.Close(ctx) })
 	installBackupSchema(t, ctx, admin)
+	applyRecoveryMigration(t, ctx, admin, "identity_generations")
+	applyRecoveryMigration(t, ctx, admin, "provider_ciphertext_digest")
+	applyRecoveryMigration(t, ctx, admin, "fleet_inventory")
 	installRecoveryTargetsSchema(t, ctx, admin)
 	applyRecoveryMigration(t, ctx, admin, "recovery_node_approval")
 	seedRecoveryTargets(t, ctx, admin)
 	local := openTargetRole(t, ctx, admin, dsn, postgres.Recovery)
 	service, err := postgres.NewLocalRecoveryStore(local)
 	must(t, err)
+	api := openTargetRole(t, ctx, admin, dsn, postgres.API)
+	administrator := bootstrapRecoveryAdministrator(t, ctx, admin, api, local)
 	must(t, service.LockImportedArchive(ctx, installation, 2))
 	keys := prepareRecoveryFence(t, ctx, admin, service)
-
-	api := openTargetRole(t, ctx, admin, dsn, postgres.API)
-	session := createRecoveryAdministrator(t, ctx, admin, api)
+	session := administrator.login(t, ctx)
 	advanceRecoveryStage(t, ctx, service, recovery.AwaitingNodes)
 	node := targetRef(t, "node/00000000-0000-4000-8000-000000000041")
 	other := targetRef(t, "node/00000000-0000-4000-8000-000000000042")
-	request := seedRecoveredNodeApproval(t, ctx, admin, session, node)
+	request := seedRecoveredNodeRequest(t, ctx, admin, node)
+	administrator.approveNode(t, ctx, session, request)
 	signer := openTargetRole(t, ctx, admin, dsn, postgres.Signer)
 	issueRecoveredNode(t, ctx, service, keys, signer, request)
 	must(t, service.Exclude(ctx, installation, other, "node not available for recovery"))
@@ -58,13 +60,13 @@ func TestRecoveryStagedExecution(t *testing.T) {
 
 	account := targetRef(t, "provider/00000000-0000-4000-8000-000000000043")
 	unreachable := targetRef(t, "provider/00000000-0000-4000-8000-000000000044")
-	worker := openTargetRole(t, ctx, admin, dsn, postgres.Worker)
+	workerDSN := targetRoleDSN(t, ctx, admin, dsn, postgres.Worker)
 	provider := seedRecoveryProviderStep(t, ctx, admin, session, account)
-	applyRecoveredProvider(t, ctx, worker, api, provider)
+	runRecoveredProvider(t, ctx, admin, dsn, workerDSN, api, provider)
 	must(t, service.Exclude(ctx, installation, unreachable, "account grant withdrawn"))
 	advanceRecoveryStage(t, ctx, service, recovery.AwaitingUnlock)
-	requireError(t, service.Unlock(ctx, installation, keys.workKey), recovery.ErrRestore)
-	must(t, service.Unlock(ctx, installation, keys.recoveryKey))
+	requireError(t, service.Unlock(ctx, installation, keys.workKey, keys.sign), recovery.ErrRestore)
+	must(t, service.Unlock(ctx, installation, keys.recoveryKey, keys.sign))
 	status, err := service.Status(ctx, installation)
 	must(t, err)
 	var restoreLocked, issuingLocked bool
@@ -79,13 +81,14 @@ type stagedRecoveryKeys struct {
 	recoveryKey, workKey ed25519.PublicKey
 	authority            *pki.Authority
 	ca                   *x509.Certificate
+	sign                 func([]byte) ([]byte, error)
 }
 
 func prepareRecoveryFence(t *testing.T, ctx context.Context, admin *pgx.Conn, service *postgres.RecoveryStore) stagedRecoveryKeys {
 	t.Helper()
 	key, private, err := ed25519.GenerateKey(rand.Reader)
 	must(t, err)
-	defer clear(private)
+	t.Cleanup(func() { clear(private) })
 	workKey, _, err := ed25519.GenerateKey(rand.Reader)
 	must(t, err)
 	at := time.Now().UTC().Truncate(time.Second).Add(-time.Second)
@@ -114,14 +117,17 @@ func prepareRecoveryFence(t *testing.T, ctx context.Context, admin *pgx.Conn, se
 		value.Signature = ed25519.Sign(private, preimage)
 		return workcodec.Canonical(value)
 	}
-	fence := postgres.RecoveryFence{NodeCA: parsed, WorkKey: workKey, Key: key, Sign: recoverySign, Proof: proof}
+	fence := postgres.RecoveryFence{PreviousCPStopped: true, NodeCA: parsed, WorkKey: workKey, Key: key, Sign: recoverySign, Proof: proof}
 	wrong := fence
+	wrong.PreviousCPStopped = false
+	requireError(t, service.Fence(ctx, installation, wrong), recovery.ErrRestore)
+	wrong = fence
 	wrong.Key = workKey
 	requireError(t, service.Fence(ctx, installation, wrong), recovery.ErrRestore)
 	must(t, service.Fence(ctx, installation, fence))
 	requireError(t, service.Fence(ctx, installation, fence), recovery.ErrRestore)
 	verifyCommittedFence(t, ctx, admin, key)
-	return stagedRecoveryKeys{recoveryKey: key, workKey: workKey, authority: authority, ca: parsed}
+	return stagedRecoveryKeys{recoveryKey: key, workKey: workKey, authority: authority, ca: parsed, sign: recoverySign}
 }
 
 func verifyCommittedFence(t *testing.T, ctx context.Context, admin *pgx.Conn, key ed25519.PublicKey) {
@@ -142,29 +148,6 @@ func verifyCommittedFence(t *testing.T, ctx context.Context, admin *pgx.Conn, ke
 	}
 }
 
-func createRecoveryAdministrator(t *testing.T, ctx context.Context, admin *pgx.Conn, api *postgres.Store) ports.HumanSession {
-	t.Helper()
-	account := work.ID{12}
-	_, err := admin.Exec(ctx, `INSERT INTO codename.users (id,installation_id,account_name,password_phc,mfa_ciphertext)
-		VALUES ($1,$2,'restore-admin','$argon2id$fixture','')`, account, installation)
-	must(t, err)
-	_, err = admin.Exec(ctx, `INSERT INTO codename.installation_owners VALUES ($1,$2)`, installation, restoreOrg)
-	must(t, err)
-	_, err = admin.Exec(ctx, `INSERT INTO codename.memberships (org_id,user_id,role) VALUES ($1,$2,'admin')`, restoreOrg, account)
-	must(t, err)
-	identityKey := secretvalue.New(make([]byte, 32))
-	defer identityKey.Destroy()
-	backend, err := postgres.NewIdentityStore(api, installation, identityKey)
-	must(t, err)
-	started := time.Now().UTC().Truncate(time.Microsecond)
-	session := ports.HumanSession{ID: work.ID{13}, Subject: ports.SubjectID(account), ExpiresAt: started.Add(time.Hour)}
-	must(t, backend.InIdentityTx(ctx, installation, func(ctx context.Context, rows identity.Rows) error {
-		return rows.InsertSession(ctx, identity.Session{HumanSession: session, MAC: work.Digest{1}, CredentialGeneration: 1,
-			TrustGeneration: 3, AuthenticatedAt: started, RecentMFAAt: started, LastSeenAt: started})
-	}))
-	return session
-}
-
 func advanceRecoveryStage(t *testing.T, ctx context.Context, service *postgres.RecoveryStore, want recovery.Stage) {
 	t.Helper()
 	status, err := service.Continue(ctx, installation)
@@ -174,8 +157,7 @@ func advanceRecoveryStage(t *testing.T, ctx context.Context, service *postgres.R
 	}
 }
 
-func seedRecoveredNodeApproval(t *testing.T, ctx context.Context, admin *pgx.Conn, session ports.HumanSession,
-	node recovery.TargetRef) ports.RecoveryNodeRequest {
+func seedRecoveredNodeRequest(t *testing.T, ctx context.Context, admin *pgx.Conn, node recovery.TargetRef) ports.RecoveryNodeRequest {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	must(t, err)
@@ -189,32 +171,14 @@ func seedRecoveredNodeApproval(t *testing.T, ctx context.Context, admin *pgx.Con
 		node.Organization, node.ID, fingerprint[:])
 	must(t, err)
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	challenge, enrollment := work.ID{19}, work.ID{20}
+	enrollment := work.ID{20}
 	_, err = admin.Exec(ctx, `INSERT INTO codename.enrollments(org_id,id,target_id,agent_id,requested_roles,token_mac,consumed_at,
 		csr_fingerprint,csr_der,delivery_public_key,trust_generation,expires_at,phase)
 		VALUES ($1,$2,$3,$3,'{workload}',sha256('r5-recovery-token'),$4,sha256($5),$5,$6,3,$4::timestamptz+interval '5 minutes','Pending')`,
 		node.Organization, enrollment, node.ID, at, csr, seal.PublicKey().Bytes())
 	must(t, err)
-	seedRecoveryNodeMFA(t, ctx, admin, session, node.Organization, enrollment, challenge, at)
 	return ports.RecoveryNodeRequest{Installation: installation, Organization: node.Organization, Agent: node.ID,
 		Enrollment: enrollment, TrustGeneration: 3}
-}
-
-func seedRecoveryNodeMFA(t *testing.T, ctx context.Context, admin *pgx.Conn, session ports.HumanSession,
-	org, enrollment, challenge work.ID, at time.Time) {
-	t.Helper()
-	_, err := admin.Exec(ctx, `INSERT INTO codename.step_up_challenges(id,session_id,operation_id,request_digest,challenge_expires_at)
-		VALUES ($1,$2,'approveEnrollment',sha256('r5-restore-node'),$3::timestamptz+interval '5 minutes')`, challenge, session.ID, at)
-	must(t, err)
-	_, err = admin.Exec(ctx, `INSERT INTO codename.mfa_consumptions(challenge_id,session_id,consumed_at) VALUES($1,$2,$3)`, challenge, session.ID, at)
-	must(t, err)
-	_, err = admin.Exec(ctx, `INSERT INTO codename.enrollment_decisions(org_id,enrollment_id,approver_id,mfa_at,mfa_challenge_id,csr_fingerprint)
-		SELECT org_id,id,$3,$4,$5,csr_fingerprint FROM codename.enrollments WHERE org_id=$1 AND id=$2`,
-		org, enrollment, work.ID(session.Subject), at, challenge)
-	must(t, err)
-	_, err = admin.Exec(ctx, `UPDATE codename.enrollments SET phase='Approved',request_approved_by=$3,request_approved_at=$4
-		WHERE org_id=$1 AND id=$2`, org, enrollment, work.ID(session.Subject), at)
-	must(t, err)
 }
 
 func issueRecoveredNode(t *testing.T, ctx context.Context, service *postgres.RecoveryStore, keys stagedRecoveryKeys,
@@ -240,8 +204,9 @@ func issueRecoveredNode(t *testing.T, ctx context.Context, service *postgres.Rec
 }
 
 type recoveryProviderFixture struct {
-	step    ports.StepKey
-	version ports.SecretVersionRef
+	step                   ports.StepKey
+	version                ports.SecretVersionRef
+	account, group, tunnel work.ID
 }
 
 func seedRecoveryProviderStep(t *testing.T, ctx context.Context, admin *pgx.Conn, actor ports.HumanSession,
@@ -262,7 +227,7 @@ func seedRecoveryProviderStep(t *testing.T, ctx context.Context, admin *pgx.Conn
 	}{
 		{`INSERT INTO codename.placement_groups (org_id,id,name,runtime,edge_server_id) VALUES ($1,$2,'restore-group','docker',$3)`,
 			[]any{org, group, "00000000-0000-4000-8000-000000000041"}},
-		{`INSERT INTO codename.tunnels (org_id,id,group_id,account_id,phase) VALUES ($1,$2,$3,$4,'Connected')`, []any{org, tunnel, group, account.ID}},
+		{`INSERT INTO codename.tunnels (org_id,id,group_id,account_id,remote_id,phase) VALUES ($1,$2,$3,$4,$5,'Connected')`, []any{org, tunnel, group, account.ID, tunnel}},
 		{`INSERT INTO codename.secret_refs (org_id,id,secret_key,delivery_mode,platform_generated)
 			VALUES ($1,$2,'RECOVERY_CONNECTOR','file',true)`, []any{org, version.SecretID}},
 		{`INSERT INTO codename.change_plans (org_id,id,actor_id,actor_kind,action,subject_kind,subject_id,input_digest,diff_digest,plan_digest,
@@ -279,28 +244,5 @@ func seedRecoveryProviderStep(t *testing.T, ctx context.Context, admin *pgx.Conn
 		_, err := admin.Exec(ctx, query.sql, query.args...)
 		must(t, err)
 	}
-	return recoveryProviderFixture{step: step, version: version}
-}
-
-func applyRecoveredProvider(t *testing.T, ctx context.Context, worker, api *postgres.Store, fixture recoveryProviderFixture) {
-	t.Helper()
-	_, err := worker.Acquire(ctx, fixture.step)
-	requireError(t, err, postgres.ErrWritesLocked)
-	fence, err := worker.AcquireProviderStep(ctx, fixture.step)
-	must(t, err)
-	ref := ports.ApprovedStepRef{Key: fixture.step, Fence: fence}
-	approved, err := worker.BeginProviderMaterialAttempt(ctx, installation, ref)
-	must(t, err)
-	if approved.AttemptStartedAt.IsZero() || approved.Version != fixture.version {
-		t.Fatal("provider attempt did not bind its approved version before issue")
-	}
-	intake := postgres.ProviderIntake{Store: api, Installation: installation, ActiveKey: func(m ports.SealedProviderMaterial) bool {
-		return m.Version == fixture.version && m.Sealed.KeyID == (work.Digest{1})
-	}}
-	material := ports.SealedProviderMaterial{Version: fixture.version,
-		Sealed: ports.SealedValue{KeyID: work.Digest{1}, Ciphertext: make([]byte, 48)}}
-	_, err = intake.AcceptIssued(ctx, ref, material)
-	must(t, err)
-	must(t, worker.CompleteProviderStep(ctx, fence, ports.StepReceipt{WorkDigest: fence.WorkDigest,
-		Result: runtime.Receipt{Outcome: runtime.OutcomeObserved}}))
+	return recoveryProviderFixture{step: step, version: version, account: account.ID, group: group, tunnel: tunnel}
 }

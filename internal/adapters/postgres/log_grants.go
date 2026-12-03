@@ -23,7 +23,9 @@ const logSourceAuthorizedSQL = `SELECT EXISTS (
 		SELECT FROM services s WHERE s.org_id=app.org_id AND s.application_id=app.id AND s.id=$7))
 	AND ($8::uuid IS NULL OR EXISTS (
 		SELECT FROM operations op WHERE op.org_id=app.org_id AND op.project_id=app.project_id
-		AND op.environment_id=app.environment_id AND op.id=$8 AND op.trust_generation=$4))
+		AND op.environment_id=app.environment_id AND op.id=$8 AND op.trust_generation=$4
+		AND ((op.subject_kind='application' AND op.subject_id=app.id) OR EXISTS (
+			SELECT FROM releases r WHERE r.org_id=app.org_id AND r.id=op.release_id AND r.application_id=app.id))))
 )`
 
 func (store *Store) logGrantTx(ctx context.Context, session ports.LogSession, source ports.LogSource,

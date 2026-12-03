@@ -38,7 +38,7 @@ func Run(ctx context.Context, args []string, output io.Writer) int {
 	}
 	role, err := configuration(args, os.Getuid(), os.Geteuid())
 	if errors.Is(err, flag.ErrHelp) {
-		_, _ = fmt.Fprintln(output, usage+"\n"+installUsage+"\n"+restoreUsage)
+		_, _ = fmt.Fprintln(output, usage+"\n"+installUsage+"\n"+restoreUsage+"\n"+restoreTrustUsage)
 		return 0
 	}
 	if err != nil {
