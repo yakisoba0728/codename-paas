@@ -5,11 +5,18 @@
 -- 이 이관은 goose만으로 올라오는 기존 River 설치에서 같은 인덱스를 보장한다. River 표가 없으면(새 설치) 아무것도 하지 않는다.
 -- DO 블록 안에서는 CONCURRENTLY를 쓸 수 없으므로 인덱스마다 별도 트랜잭션으로 만들고 잠금 대기는 lock_timeout으로 제한한다.
 -- queue.Migrate를 goose보다 먼저 실행하면 이 단계는 이미 유효한 인덱스를 확인만 한다.
+-- queue.Migrate는 실행 내내 advisory 잠금 codename/queue/migrate를 쥐고 동시 생성 중인 INVALID 인덱스를 만든다.
+-- 그 잠금이 잡혀 있으면 그 인덱스를 지우거나 그 생성 뒤에서 기다리지 않고 바로 실패한다. 기다리는 문장의 스냅숏은
+-- 동시 생성이 끝나기 전에 기다리는 대상이 되어 서로 기다리게 된다. queue.Migrate가 끝난 뒤 goose를 다시 실행한다.
 -- +goose StatementBegin
 DO $$
 BEGIN
     IF pg_catalog.to_regclass('codename_queue.river_job') IS NULL THEN
         RETURN;
+    END IF;
+    IF NOT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended('codename/queue/migrate', 0)) THEN
+        RAISE EXCEPTION 'queue.Migrate is building the River state indexes; run goose again after it finishes'
+            USING ERRCODE = 'lock_not_available';
     END IF;
     PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
     IF EXISTS (SELECT FROM pg_catalog.pg_index
@@ -27,6 +34,10 @@ BEGIN
     IF pg_catalog.to_regclass('codename_queue.river_job') IS NULL THEN
         RETURN;
     END IF;
+    IF NOT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended('codename/queue/migrate', 0)) THEN
+        RAISE EXCEPTION 'queue.Migrate is building the River state indexes; run goose again after it finishes'
+            USING ERRCODE = 'lock_not_available';
+    END IF;
     PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
     IF EXISTS (SELECT FROM pg_catalog.pg_index
                WHERE indexrelid = pg_catalog.to_regclass('codename_queue.codename_river_job_scheduled') AND NOT indisvalid) THEN
@@ -42,6 +53,10 @@ DO $$
 BEGIN
     IF pg_catalog.to_regclass('codename_queue.river_job') IS NULL THEN
         RETURN;
+    END IF;
+    IF NOT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended('codename/queue/migrate', 0)) THEN
+        RAISE EXCEPTION 'queue.Migrate is building the River state indexes; run goose again after it finishes'
+            USING ERRCODE = 'lock_not_available';
     END IF;
     PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
     IF EXISTS (SELECT FROM pg_catalog.pg_index

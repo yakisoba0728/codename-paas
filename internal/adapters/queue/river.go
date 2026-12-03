@@ -230,11 +230,18 @@ func periodicInterval(period time.Duration, args river.JobArgs) *river.PeriodicJ
 
 // Migrate installs River through the dedicated migrator pool and then ensures
 // the state indexes. The installer applies db/river-access.sql with its fixed
-// installation ID before workers start.
+// installation ID before workers start. Runs are serialized by an advisory
+// lock: River's migrator takes no lock, and an overlapping run would drop the
+// index that the first run is still building.
 func Migrate(ctx context.Context, migratorPool *pgxpool.Pool) error {
 	if migratorPool == nil {
 		return errcode.REQ006
 	}
+	lock, err := lockMigrate(ctx, migratorPool)
+	if err != nil {
+		return err
+	}
+	defer endMigrateSession(ctx, lock)
 	migrator, err := rivermigrate.New(riverpgxv5.New(migratorPool), &rivermigrate.Config{Schema: schema})
 	if err != nil {
 		return err
@@ -243,6 +250,55 @@ func Migrate(ctx context.Context, migratorPool *pgxpool.Pool) error {
 		return err
 	}
 	return ensureStateIndexes(ctx, migratorPool)
+}
+
+// migrateLock names the advisory lock that Migrate holds for a whole run. The
+// goose migration river_job_state_indexes refuses to run while it is held.
+const migrateLock = "codename/queue/migrate"
+
+// migrateLockPoll is how often a waiting Migrate asks for the lock again.
+const migrateLockPoll = 100 * time.Millisecond
+
+// lockMigrate takes the migrate lock on a session of its own, outside the pool
+// that runs the DDL, and returns that session. The lock is polled instead of
+// awaited: a statement waiting for it would hold a snapshot, and the holder's
+// concurrent index build waits for every older snapshot before it marks the
+// index valid, so the two runs would wait for each other.
+func lockMigrate(ctx context.Context, pool *pgxpool.Pool) (*pgx.Conn, error) {
+	conn, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig)
+	if err != nil {
+		return nil, err
+	}
+	poll := time.NewTicker(migrateLockPoll)
+	defer poll.Stop()
+	for {
+		var locked bool
+		if err := conn.QueryRow(ctx, "SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended($1, 0))",
+			migrateLock).Scan(&locked); err != nil {
+			endMigrateSession(ctx, conn)
+			return nil, err
+		}
+		if locked {
+			return conn, nil
+		}
+		select {
+		case <-ctx.Done():
+			endMigrateSession(ctx, conn)
+			return nil, ctx.Err()
+		case <-poll.C:
+		}
+	}
+}
+
+// endMigrateSession releases the migrate lock and closes its session, even
+// after ctx is cancelled, so the next run can take the lock once Migrate
+// returns. Closing the session would release it as well, but only after the
+// server notices.
+func endMigrateSession(ctx context.Context, conn *pgx.Conn) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, _ = conn.Exec(cleanup, "SELECT pg_catalog.pg_advisory_unlock_all()")
+	_ = conn.Close(cleanup)
 }
 
 // stateIndexes keep River's state predicates indexable under the queue RLS
@@ -260,7 +316,8 @@ var stateIndexes = [...]struct{ name, definition string }{
 // ensureStateIndexes builds each state index concurrently, outside any
 // transaction, so River writers keep running. A failed concurrent build
 // leaves an invalid index under the same name: that index is dropped
-// concurrently and built again, while a valid index is kept.
+// concurrently and built again, while a valid index is kept. The caller holds
+// the migrate lock, so no other run is still building an invalid index here.
 func ensureStateIndexes(ctx context.Context, pool *pgxpool.Pool) error {
 	for _, index := range stateIndexes {
 		qualified := schema + "." + index.name

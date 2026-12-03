@@ -4,6 +4,9 @@ package queue_test
 
 import (
 	"context"
+	"errors"
+	"maps"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/queue"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -92,6 +96,70 @@ func TestRiverStateIndexes(t *testing.T) {
 	requireRiverIndexes(t, f)
 	t.Logf("goose migration built the three indexes over 55,000 jobs in short transactions: longest River lock wait %s",
 		rebuilt.waited)
+}
+
+// TestRiverMigrateOverlap starts a second queue.Migrate, as a second installer
+// would, while a reader holds the first run's concurrent build. The second run
+// must wait for the first instead of dropping the index it is building, and the
+// goose migration must refuse at once instead of dropping that index or queueing
+// behind the build. Both runs succeed and each state index ends valid once.
+func TestRiverMigrateOverlap(t *testing.T) {
+	f := setup(t, "river")
+	const second = "cn-river-migrate-second"
+	runs := []*pgxpool.Pool{
+		rawPool(t, f.ctx, f.dsns["migrator"], "migrator"),
+		rawPool(t, f.ctx, applicationDSN(t, f.dsns["migrator"], second), "migrator"),
+	}
+	up, _ := gooseSections(t, "_river_job_state_indexes.sql")
+	for name := range riverStateIndexes {
+		exec(t, f.ctx, f.admin, "DROP INDEX codename_queue."+name)
+	}
+	reader, blocker := holdRiverReader(t, f)
+	migrated := make(chan error, len(runs))
+	go func() { migrated <- queue.Migrate(f.ctx, runs[0]) }()
+	awaitRiverBlocked(t, f, blocker)
+	building := riverIndexOIDs(t, f)
+	go func() { migrated <- queue.Migrate(f.ctx, runs[1]) }()
+	pollRiver(t, f, "the second queue.Migrate never waited for the first", `SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity
+		WHERE application_name = $1 AND (pg_catalog.cardinality(pg_catalog.pg_blocking_pids(pid)) > 0
+			OR pg_catalog.strpos(query, 'pg_try_advisory_lock') > 0))`, second)
+
+	var refused *pgconn.PgError
+	if _, err := runs[0].Exec(f.ctx, up[0]); !errors.As(err, &refused) || refused.Code != "55P03" ||
+		!strings.Contains(refused.Message, "queue.Migrate") {
+		t.Errorf("the goose migration did not refuse while queue.Migrate was building: %v", err)
+	}
+	if during := riverIndexOIDs(t, f); !maps.Equal(during, building) {
+		t.Errorf("the index under construction changed while the first run waited: %v → %v", building, during)
+	}
+	must(t, reader.Commit(f.ctx))
+	for range runs {
+		if err := <-migrated; err != nil {
+			t.Errorf("overlapping queue.Migrate: %v", err)
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+	requireRiverIndexes(t, f)
+	final := riverIndexOIDs(t, f)
+	for name, oid := range building {
+		if final[name] != oid {
+			t.Fatalf("index %s was rebuilt by the second run: %d → %d", name, oid, final[name])
+		}
+	}
+	t.Logf("the second queue.Migrate waited for the first; %d index under construction kept", len(building))
+}
+
+// applicationDSN sets application_name, so the sessions of one pool can be told apart.
+func applicationDSN(t *testing.T, dsn, name string) string {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	must(t, err)
+	query := u.Query()
+	query.Set("application_name", name)
+	u.RawQuery = query.Encode()
+	return u.String()
 }
 
 // gooseSections returns the Up and Down statements of the migration whose file
