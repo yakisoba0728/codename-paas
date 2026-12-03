@@ -26,14 +26,14 @@ func TestGitHubPollSubmitsCachedHeadOn304(t *testing.T) {
 			t.Fatalf("조건부 조회의 등록 출처가 바뀜: %+v", got)
 		}
 		if len(observations) == 0 && condition == "" {
-			return PolledHead{Commit: sha, ETag: etag}, nil
+			return PolledHead{Commit: sha, ETag: etag, LookupStartedAt: beforeRequest}, nil
 		}
 		if condition != etag {
 			t.Fatalf("조건부 조회의 ETag = %q, 기대 %q", condition, etag)
 		}
-		return PolledHead{NotModified: true, ETag: etag}, nil
+		return PolledHead{NotModified: true, ETag: etag, LookupStartedAt: beforeRequest}, nil
 	}, func(_ context.Context, value ports.GitHubHeadObservation) error {
-		if value.LookupStartedAt.IsZero() || value.LookupStartedAt.After(beforeRequest) {
+		if !value.LookupStartedAt.Equal(beforeRequest) {
 			t.Fatalf("요청 시작 전 시각으로 관측을 기록해야 함: %v", value.LookupStartedAt)
 		}
 		observations = append(observations, value)

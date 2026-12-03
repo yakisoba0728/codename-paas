@@ -31,6 +31,14 @@ func configureGitHubSupply(config *queue.RiverConfig, store *postgres.Store, end
 	if webhooks != nil {
 		hooks := *webhooks
 		hooks.Admit = intake.Admit
+		if hooks.Head == nil && polling != nil {
+			hooks.Head = func(ctx context.Context, branch supply.GitHubBranch) (supply.PolledHead, error) {
+				return polling.poll(ctx, branch, "")
+			}
+		}
+		if hooks.Head == nil {
+			return errcode.REQ006
+		}
 		config.RetainWebhooks = store.RetainGitHubDeliveries
 		config.ProcessWebhooks = func(ctx context.Context) error {
 			return store.ProcessGitHubBatches(ctx, postgres.VerifyGitHubDelivery(hooks.Verify))
@@ -59,5 +67,7 @@ func (config GitHubPolling) poll(ctx context.Context, branch supply.GitHubBranch
 	head, err := config.Client.Poll(ctx, github.Source{
 		InstallationID: branch.Hook.InstallationID, RepositoryID: branch.Hook.RepositoryID, Branch: name,
 	}, jwt, etag)
-	return supply.PolledHead{Commit: head.Commit, ETag: head.ETag, NotModified: head.NotModified}, err
+	return supply.PolledHead{
+		Commit: head.Commit, ETag: head.ETag, NotModified: head.NotModified, LookupStartedAt: head.LookupStartedAt,
+	}, err
 }

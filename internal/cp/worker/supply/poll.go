@@ -17,8 +17,9 @@ type GitHubBranch struct {
 }
 
 type PolledHead struct {
-	Commit, ETag string
-	NotModified  bool
+	Commit, ETag    string
+	NotModified     bool
+	LookupStartedAt time.Time
 }
 
 type BranchList func(context.Context) ([]GitHubBranch, error)
@@ -52,10 +53,13 @@ func NewGitHubPolls(list BranchList, poll PollHead, admit func(context.Context, 
 
 func pollAndAdmit(ctx context.Context, branch GitHubBranch, previous PolledHead, poll PollHead,
 	admit func(context.Context, ports.GitHubHeadObservation) error) (PolledHead, error) {
-	started := time.Now().UTC()
 	head, err := poll(ctx, branch, previous.ETag)
 	if err != nil {
 		return previous, err
+	}
+	started := head.LookupStartedAt
+	if started.IsZero() {
+		return previous, errcode.RUN002
 	}
 	if head.NotModified {
 		head = previous

@@ -71,12 +71,14 @@ func (f *apiFixture) checkWebhookProcess(t *testing.T, admin *pgx.Conn, installa
 			}
 			return secretvalue.New([]byte(key)), nil
 		},
-		Head: func(_ context.Context, hook domain.GitHubHook) (string, error) {
-			if hook.Source != ports.SourceConnectionRef(source) || hook.Ref != "refs/heads/main" || hook.RepositoryID != 13 || hook.InstallationID != 12 {
+		Head: func(_ context.Context, branch supply.GitHubBranch) (supply.PolledHead, error) {
+			hook := branch.Hook
+			if branch.Organization != f.org || hook.Source != ports.SourceConnectionRef(source) ||
+				hook.Ref != "refs/heads/main" || hook.RepositoryID != 13 || hook.InstallationID != 12 {
 				t.Fatal("verified head requested outside the approved source")
 			}
 			headReads++
-			return fakeHead, nil
+			return supply.PolledHead{Commit: fakeHead, LookupStartedAt: time.Now().UTC()}, nil
 		},
 		Admit: func(ctx context.Context, observation ports.GitHubHeadObservation) error {
 			return sendWebhookPeer(ctx, shared, workerUID, observation)
@@ -112,13 +114,14 @@ func (f *apiFixture) checkConditionalPollIntake(t *testing.T, admin *pgx.Conn, s
 	poll, err := supply.NewGitHubPolls(func(context.Context) ([]supply.GitHubBranch, error) {
 		return []supply.GitHubBranch{branch}, nil
 	}, func(_ context.Context, _ supply.GitHubBranch, condition string) (supply.PolledHead, error) {
+		started := time.Now().UTC()
 		if condition == "" {
-			return supply.PolledHead{Commit: sha, ETag: tag}, nil
+			return supply.PolledHead{Commit: sha, ETag: tag, LookupStartedAt: started}, nil
 		}
 		if condition != tag {
 			t.Fatalf("폴링 ETag = %q, 기대 %q", condition, tag)
 		}
-		return supply.PolledHead{ETag: tag, NotModified: true}, nil
+		return supply.PolledHead{ETag: tag, NotModified: true, LookupStartedAt: started}, nil
 	}, admit)
 	require(t, err)
 	readHead := func() time.Time {
