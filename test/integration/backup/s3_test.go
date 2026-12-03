@@ -106,7 +106,7 @@ func TestS3ScopedImmutableObjects(t *testing.T) {
 	ctx := t.Context()
 	must(t, client.Verify(ctx))
 	key, sign := newSigningKey(t)
-	genesis, err := recovery.SignCheckpoint(recovery.Head{}, installation, 2, recovery.TrustAdvanced, installation, now, sign)
+	genesis, err := recovery.SignCheckpoint(recovery.Head{}, installation, 2, recovery.TrustAdvanced, recovery.SubjectRef("installation/"+installation.String()), now, sign)
 	must(t, err)
 	for range 2 {
 		_, err = recovery.Replicate(ctx, client, installation, recovery.Head{}, genesis.Head, []recovery.Checkpoint{genesis}, key)

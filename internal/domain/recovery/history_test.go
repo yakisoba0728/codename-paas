@@ -22,7 +22,7 @@ func history(generation work.Generation, accepted uint64, head recovery.Head) re
 func TestHistoryUsesOnlyCommittedFloors(t *testing.T) {
 	files := &watermarkFile{}
 	_, sign := newSigningKey(t)
-	witness, err := recovery.SignCheckpoint(recovery.Head{}, installation, 2, recovery.TrustAdvanced, installation, now, sign)
+	witness, err := recovery.SignCheckpoint(recovery.Head{}, installation, 2, recovery.TrustAdvanced, recovery.SubjectRef("installation/"+installation.String()), now, sign)
 	must(t, err)
 	ctx := t.Context()
 	cases := []struct {

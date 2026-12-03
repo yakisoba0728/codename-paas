@@ -26,9 +26,9 @@ func TestCheckpointReplicaRejectsTamperAndMissingSuffix(t *testing.T) {
 	ctx := t.Context()
 	key, sign := newSigningKey(t)
 	base := recovery.Head{}
-	first, err := recovery.SignCheckpoint(base, installation, 1, recovery.TrustAdvanced, installation, now, sign)
+	first, err := recovery.SignCheckpoint(base, installation, 1, recovery.TrustAdvanced, recovery.SubjectRef("installation/"+installation.String()), now, sign)
 	must(t, err)
-	second, err := recovery.SignCheckpoint(first.Head, installation, 1, recovery.SessionRevoked, operator, now, sign)
+	second, err := recovery.SignCheckpoint(first.Head, installation, 1, recovery.SessionRevoked, recovery.SubjectRef("user/"+operator.String()+"/session/"+installation.String()), now, sign)
 	must(t, err)
 
 	log := replica{}
