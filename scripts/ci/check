@@ -77,6 +77,7 @@ regression() {
     lint_tool=$("$install_tool" golangci-lint)
     python3 -I "$quality/test_test_changes.py"
     python3 -I "$quality/test_gate_checks.py"
+    python3 -I scripts/ci/test_host_k3s_lock.py
     python3 -I "$quality/go-boundaries.py" "$arch" "$lint_tool"
 }
 

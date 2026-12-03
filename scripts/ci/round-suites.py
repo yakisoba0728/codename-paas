@@ -1,6 +1,6 @@
 """Run cumulative integration suites and archive scoped Linux resource measurements."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -18,6 +18,7 @@ import uuid
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from host_k3s_lock import host_lock
 from lab_resources import KUBECONFIG, pins, preflight, residue, sample_docker, temporary_bytes
 
 TOGGLES = {
@@ -123,7 +124,9 @@ def execute(evidence, name, command, package, labs=(), required=(), container_co
             if runtime not in runtime_versions:
                 runtime_versions[runtime] = preflight(runtime, lock)
         # Go appends test names to TMPDIR, including for Unix sockets with a 108-byte path limit.
-        with log.open("w") as output_log, tempfile.TemporaryDirectory(prefix="cn-ci-", dir="/tmp") as scratch:
+        # The dedicated profile launcher takes its own lock and may provision prerequisites.
+        shared = host_lock(gate) if "k3s" in labs and not profiles and verify_evidence is None else nullcontext()
+        with shared, log.open("w") as output_log, tempfile.TemporaryDirectory(prefix="cn-ci-", dir="/tmp") as scratch:
             env["TMPDIR"] = scratch
             timed = [
                 "/usr/bin/time", "-o", str(usage), "-f",

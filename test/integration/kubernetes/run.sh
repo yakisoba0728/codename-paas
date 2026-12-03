@@ -6,9 +6,9 @@ export CODENAME_INTEGRATION_RUN_ID=${CODENAME_INTEGRATION_RUN_ID:-$(openssl rand
 [[ "$CODENAME_INTEGRATION_RUN_ID" =~ ^[a-z0-9]{6,16}$ ]]
 case "${1:-}" in
   host)
-    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-    export R3B_GATEWAY_VERSION=v1.6.3
-    exec flock --close -x "/tmp/codename-r3b-host-k3s-v2-$UID.lock" ./profile.sh gateway
+    cd ../../..
+    exec python3 -I scripts/ci/k3s-prerequisites.py host "$CODENAME_INTEGRATION_RUN_ID" \
+      ./test/integration/kubernetes/profile.sh gateway
     ;;
   isolated) ;;
   *) printf '사용법: %s host|isolated\n' "$0" >&2; exit 2 ;;
@@ -51,6 +51,7 @@ volumes=$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{println 
 docker start "$id" >/dev/null
 listen=$(docker port "$id" 6443/tcp)
 export KUBECONFIG="$tmp/kubeconfig"
+unset R3B_SHARED_CERT_MANAGER
 for ((attempt=0; attempt<120; attempt++)); do
   if docker exec "$id" cat /etc/rancher/k3s/k3s.yaml > "$tmp/server-config" 2>/dev/null; then
     sed "s|https://127.0.0.1:6443|https://$listen|" "$tmp/server-config" > "$KUBECONFIG"
@@ -73,14 +74,12 @@ fi
 export R3B_ENCRYPTION_VERIFIED=1
 ./profile.sh ingress
 
-export R3B_GATEWAY_VERSION=v1.7.0
-curl -fsSL "https://github.com/kubernetes-sigs/gateway-api/releases/download/$R3B_GATEWAY_VERSION/standard-install.yaml" -o "$tmp/gateway.yaml"
-(
-  cd "$tmp"
-  sha256sum --check <<'PIN'
-4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1  gateway.yaml
-PIN
+IFS='|' read -r _ _ R3B_GATEWAY_VERSION _ gateway_digest < <(
+  awk -F '|' '$1 == "artifact" && $2 == "gateway-api" { print }' ../../../tools/versions.lock
 )
+export R3B_GATEWAY_VERSION
+curl -fsSL "https://github.com/kubernetes-sigs/gateway-api/releases/download/$R3B_GATEWAY_VERSION/standard-install.yaml" -o "$tmp/gateway.yaml"
+printf '%s  %s\n' "${gateway_digest#sha256:}" "$tmp/gateway.yaml" | sha256sum --check
 kubectl create -f "$tmp/gateway.yaml"
 resources=$(kubectl get -f "$tmp/gateway.yaml" -o name)
 mapfile -t crds < <(rg '^customresourcedefinition\.' <<< "$resources")

@@ -1,5 +1,6 @@
 """Run tagged E2E fixtures and retain versioned, sanitized evidence."""
 
+from contextlib import nullcontext
 from hashlib import file_digest
 import json
 import os
@@ -16,6 +17,9 @@ from process import Wire, check, lifecycle, output, process
 from scenarios import SCENARIOS
 from surfaces import compare
 from vm import install_samples
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "ci"))
+from host_k3s_lock import host_lock
 
 
 def write(path, value):
@@ -65,7 +69,9 @@ class Suite:
         log = self.evidence / f"{name}.test.jsonl"
         pattern = "^(" + "|".join(tests) + ")$"
         argv = ["go", "test", "-tags=integration,e2e", "-json", "-count=1", "-timeout=5m", "-run", pattern, *packages]
-        code = command(argv, self.env, log)
+        shared = host_lock(self.run_id) if name == "k3s-namespace" else nullcontext()
+        with shared:
+            code = command(argv, self.env, log)
         passed, skipped = set(), set()
         for line in log.read_text().splitlines():
             if not line.startswith("{"):

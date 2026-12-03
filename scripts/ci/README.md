@@ -29,3 +29,7 @@ PostgreSQL 원천 비교는 기본으로 체크아웃 옆의 `../final/blueprint
 큐의 `TestCrashedConsumerChild`는 `TestDispatcherConformance`가 직접 띄우고 종료를 관측하는 자식 프로세스 진입점이다. 독립 실행 목록에서 이 진입점 하나를 제외하며, 상위 시험과 하위 단언의 skip은 모두 실패로 처리한다.
 
 IR-3은 DinD의 실제 IR3-D-01·CT-VOL-01과 단절·패킷 손실·응답 지연·프로세스 종료, 에지의 CT-HC-01, 호스트 Gateway·일회용 Ingress·일회용 Gateway, Swarm 미지원 계약을 검사한다. `make test-docker`와 `make test-k3s`는 같은 배정 파일에서 해당 실험을 선택한다. `ci-round IR=3`부터는 race 증거에 Docker·Kubernetes·Traefik 어댑터와 inventory의 개별 80% 커버리지가 있는지 별도로 판정한다.
+
+호스트 k3s 랩은 `${CODENAME_LAB_LOCK_DIR:-/tmp}/codename-k3s-host.lock`에서 Linux `flock`을 사용한다. 호스트의 모든 사용자와 체크아웃이 같은 경로를 사용해야 한다. 파일을 권한 `0666`으로 원자적으로 생성하고, 실행이 끝나도 같은 inode를 사용하도록 유지한다. 경로를 바꿀 경우 모든 랩 사용자가 접근할 수 있는 로컬 디렉터리를 지정한다. `CODENAME_LAB_LOCK_TIMEOUT`의 기본값은 600초이며, 시간 초과 시 옆 파일에서 활성 보유자의 PID와 실행 ID를 확인한다. 외부 `flock`이 잡은 잠금은 커널에서 확인할 수 있는 PID를 보고한다. 이 경로에 대한 잠금은 각 게이트가 직접 관리한다.
+
+호스트 프로필은 공유 잠금 아래에서 준비 상태를 확인하고 시험과 정리까지 잠금을 유지한다. 공유 사전 요건이 빠졌을 때에는 공유 잠금을 먼저 놓고 단독 잠금 아래에서 다시 확인한 뒤 설치한다. 공유 cert-manager와 Gateway API 번들은 개별 실행이 제거하지 않는다. 기존 k3s Helm이 관리하는 Gateway API 번들의 버전은 호스트 관리자가 맞춘다. 이 잠금 도입 전 체크아웃은 고정 이름의 cert-manager CRD를 자체 설치하므로, 해당 호스트의 랩 체크아웃을 먼저 갱신한 뒤 최초 공유 설치를 실행한다.

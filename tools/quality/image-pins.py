@@ -13,12 +13,8 @@ IMAGE = re.compile(
 )
 HELM_DIGEST = re.compile(r"(?<![\w.])([\w.]*\bimage\.digest)=[\"']?([^\s\"')\\]*)")
 PROFILE = Path("test/integration/kubernetes/profile.sh")
-PROFILE_PINS = {
-    "image.digest": ("cert-manager-controller", "traefik"),
-    "webhook.image.digest": ("cert-manager-webhook",),
-    "cainjector.image.digest": ("cert-manager-cainjector",),
-    "startupapicheck.image.digest": ("cert-manager-startupapicheck",),
-}
+# The prerequisite installer reads cert-manager image digests directly from the lock.
+PROFILE_PINS = {"image.digest": ("traefik",)}
 GENERATED = re.compile(r"(?m)^// Code generated .* DO NOT EDIT\.$")
 
 
