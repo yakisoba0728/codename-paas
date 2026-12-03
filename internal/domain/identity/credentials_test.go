@@ -94,23 +94,72 @@ func TestTokenRevocationRequiresBoundMFAAndAudits(t *testing.T) {
 	issued := f.issue(t, human, scope, spec)
 	intent := must(identity.RevokeTokenIntent(scope.Ref(), issued.ID))(t)
 	proof := f.proof(t, human, intent)
-	revoke := func(id work.ID) error {
+	revoke := func(id work.ID, proof ports.StepUpToken) error {
 		return f.store.commit(func(rows *rows) error {
 			return f.svc.RevokeTokenInTx(f.ctx, tenant{scope: scope, rows: rows}, human, id, proof)
 		})
 	}
-	check(t, revoke(work.ID{9}), errcode.RES001)
+	check(t, revoke(work.ID{9}, proof), errcode.RES001)
+	record := f.store.rows.tokens[issued.ID]
+	outside := record
+	outside.Scope.OrganizationID = work.ID{9}
+	f.store.rows.tokens[issued.ID] = outside
+	check(t, revoke(issued.ID, proof), errcode.RES001)
+	f.store.rows.tokens[issued.ID] = record
+
+	otherIntent := must(identity.TokenIntent(spec))(t)
+	check(t, revoke(issued.ID, f.proof(t, human, otherIntent)), errcode.AUTH003)
 	f.store.rows.failAudit = true
-	check(t, revoke(issued.ID), errAudit)
+	check(t, revoke(issued.ID, proof), errAudit)
 	f.store.rows.failAudit = false
 	_, err := f.svc.AuthenticateToken(f.ctx, identity.TokenPAT, issued.Value, netip.Addr{})
 	check(t, err, nil)
-	check(t, revoke(issued.ID), nil)
+	check(t, revoke(issued.ID, proof), nil)
 	_, err = f.svc.AuthenticateToken(f.ctx, identity.TokenPAT, issued.Value, netip.Addr{})
 	check(t, err, errcode.AUTH001)
 	if len(f.store.rows.tokenAudit) != 2 {
 		t.Fatal("issuance and revocation did not both audit")
 	}
+}
+
+func TestTokenRevocationReplaysRecordedResult(t *testing.T) {
+	f := newFixture(t)
+	f.finish(t, f.begin(t))
+	human := f.login(t).Session
+	scope := f.tenantScope(t, model.SubjectHuman, f.subject)
+	spec := identity.TokenSpec{Scope: scope.Ref(), Kind: identity.TokenPAT, Permissions: []string{"applications:read"}}
+	issued, live := f.issue(t, human, scope, spec), f.issue(t, human, scope, spec)
+	proof := f.proof(t, human, must(identity.RevokeTokenIntent(scope.Ref(), issued.ID))(t))
+	var recorded work.ID
+	revoke := func(id work.ID) (identity.RevokedToken, error) {
+		var result identity.RevokedToken
+		err := f.store.commit(func(rows *rows) error {
+			var err error
+			result, err = f.svc.RevokeTokenWithMetadataInTx(f.ctx, tenant{scope: scope, rows: rows}, human, id, proof,
+				func(context.Context) (work.ID, error) { return recorded, nil })
+			return err
+		})
+		return result, err
+	}
+	first := must(revoke(issued.ID))(t)
+	recorded = first.ID
+	audits, consumed := len(f.store.rows.tokenAudit), len(f.store.rows.used)
+	// A retry after the proof expired returns the recorded result without consuming MFA or auditing again.
+	f.clock.Advance(2 * time.Minute)
+	if replayed := must(revoke(issued.ID))(t); replayed != first || first.RevokedAt.IsZero() {
+		t.Fatalf("replayed %+v, recorded %+v", replayed, first)
+	}
+	if len(f.store.rows.tokenAudit) != audits || len(f.store.rows.used) != consumed {
+		t.Fatal("replay consumed MFA or wrote another audit record")
+	}
+	// A replay record must name the requested token, and that token must be revoked.
+	recorded = live.ID
+	_, err := revoke(issued.ID)
+	check(t, err, errcode.PLATFORM001)
+	_, err = revoke(live.ID)
+	check(t, err, errcode.PLATFORM001)
+	_, err = f.svc.AuthenticateToken(f.ctx, identity.TokenPAT, live.Value, netip.Addr{})
+	check(t, err, nil)
 }
 
 func TestBootstrapExpiryAndLoginBudget(t *testing.T) {

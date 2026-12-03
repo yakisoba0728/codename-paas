@@ -12,6 +12,7 @@ import (
 	"github.com/codename-dev/codename/internal/domain/identity"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
+	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/jackc/pgx/v5"
 )
@@ -78,7 +79,15 @@ func (f *apiFixture) issuePAT(t *testing.T, admin *pgx.Conn, installation work.I
 		t.Fatal("concurrent proof submissions did not issue exactly one PAT")
 	}
 	headers := map[string]string{"Idempotency-Key": winningKey, "Codename-Step-Up": proof.Proof}
-	f.callHeaders(t, false, "POST", path, session, input, headers, 409, nil)
-	f.callHeaders(t, false, "POST", path, session, map[string]any{"kind": "pat", "scopes": []string{"operations:read"}}, headers, 409, nil)
+	for _, retry := range []struct {
+		input any
+		code  errcode.Code
+	}{{input, errcode.AUTH005}, {map[string]any{"kind": "pat", "scopes": []string{"operations:read"}}, errcode.PLAN004}} {
+		var problem server.Problem
+		f.callHeaders(t, false, "POST", path, session, retry.input, headers, 409, &problem)
+		if problem.Code != string(retry.code) {
+			t.Fatalf("token issuance retry returned %s, want %s", problem.Code, retry.code)
+		}
+	}
 	return token
 }

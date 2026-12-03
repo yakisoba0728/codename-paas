@@ -95,10 +95,14 @@ func (h *IdentityHandlers) createToken(ctx context.Context, request server.Creat
 	defer proof.Destroy()
 	var issued identity.IssuedToken
 	err = h.backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
-		if err := h.backend.CheckTokenReplay(ctx, tx, string(intent.Action), request.Params.IdempotencyKey, intent.Digest); err != nil {
+		result, err := h.backend.FindTokenReplay(ctx, tx, string(intent.Action), request.Params.IdempotencyKey, intent.Digest)
+		if err != nil {
 			return err
 		}
-		var err error
+		if result != (work.ID{}) {
+			// The credential was revealed once, so a retry only learns that issuance was accepted.
+			return errcode.AUTH005
+		}
 		issued, err = h.service.IssueTokenInTx(ctx, tx, authSession(ctx).session, spec, proof)
 		if err != nil {
 			return err
@@ -146,12 +150,15 @@ func (s *strictServer) revokeToken(ctx context.Context, request server.RevokeTok
 	defer proof.Destroy()
 	var revoked identity.RevokedToken
 	err = h.backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
-		if err := h.backend.CheckTokenReplay(ctx, tx, string(intent.Action), request.Params.IdempotencyKey, intent.Digest); err != nil {
-			return err
+		var replayed bool
+		findReplay := func(ctx context.Context) (work.ID, error) {
+			result, err := h.backend.FindTokenReplay(ctx, tx, string(intent.Action), request.Params.IdempotencyKey, intent.Digest)
+			replayed = result != (work.ID{})
+			return result, err
 		}
 		var err error
-		revoked, err = h.service.RevokeTokenWithMetadataInTx(ctx, tx, authSession(ctx).session, work.ID(request.TokenId), proof)
-		if err != nil {
+		revoked, err = h.service.RevokeTokenWithMetadataInTx(ctx, tx, authSession(ctx).session, work.ID(request.TokenId), proof, findReplay)
+		if err != nil || replayed {
 			return err
 		}
 		return h.backend.RecordTokenReplay(ctx, tx, string(intent.Action), request.Params.IdempotencyKey, intent.Digest, revoked.ID)

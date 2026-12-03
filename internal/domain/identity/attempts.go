@@ -30,66 +30,119 @@ type attemptRule struct {
 	limit int
 }
 
+// admission is the outcome of checking one attempt against a limiter table.
+type admission uint8
+
+const (
+	admitted admission = iota // every rule had room and the attempt was recorded under every key
+	limited                   // a key already holds its limit; nothing was recorded
+	full                      // every rule had room, but the table cannot take a new key
+)
+
+// allow records the attempt when every rule has room. A full table refuses any attempt that needs a new key.
 func (a *attempts) allow(now time.Time, rules ...attemptRule) bool {
+	return a.admit(now, false, rules...) == admitted
+}
+
+// admit checks the rules and records the attempt. When the table cannot take a new key it reports full and, if
+// partial is set, records the attempt under the keys the table already holds.
+func (a *attempts) admit(now time.Time, partial bool, rules ...attemptRule) admission {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
 	cutoff := now.Add(-attemptWindow)
-	if !now.Before(a.sweepAt) {
-		for key, hits := range a.hits {
-			if len(hits) == 0 || !hits[len(hits)-1].After(cutoff) {
-				delete(a.hits, key)
-			}
-		}
-		a.sweepAt = now.Add(attemptWindow)
-	}
-	if a.hits == nil {
-		a.hits = make(map[work.Digest][]time.Time)
-	}
+	a.sweep(now, cutoff)
 	newKeys := 0
 	for _, rule := range rules {
-		hits, exists := a.hits[rule.key]
+		hits, exists := a.recent(rule.key, cutoff)
 		if !exists {
 			newKeys++
 		}
-		expired := 0
-		for expired < len(hits) && !hits[expired].After(cutoff) {
-			expired++
-		}
-		if expired > 0 {
-			hits = hits[:copy(hits, hits[expired:])]
-			a.hits[rule.key] = hits
-		}
 		if len(hits) >= rule.limit {
-			return false
+			return limited
 		}
 	}
 	if len(a.hits)+newKeys > maxAttemptKeys {
-		return false
+		if partial {
+			a.record(now, rules, false)
+		}
+		return full
+	}
+	a.record(now, rules, true)
+	return admitted
+}
+
+// sweep drops the keys whose latest attempt has left the window, at most once per window.
+func (a *attempts) sweep(now, cutoff time.Time) {
+	if now.Before(a.sweepAt) {
+		return
+	}
+	for key, hits := range a.hits {
+		if len(hits) == 0 || !hits[len(hits)-1].After(cutoff) {
+			delete(a.hits, key)
+		}
+	}
+	a.sweepAt = now.Add(attemptWindow)
+}
+
+// recent drops the attempts under key that have left the window and returns the rest, reporting whether the table
+// holds key at all.
+func (a *attempts) recent(key work.Digest, cutoff time.Time) ([]time.Time, bool) {
+	hits, exists := a.hits[key]
+	expired := 0
+	for expired < len(hits) && !hits[expired].After(cutoff) {
+		expired++
+	}
+	if expired > 0 {
+		hits = hits[:copy(hits, hits[expired:])]
+		a.hits[key] = hits
+	}
+	return hits, exists
+}
+
+// record adds the attempt under the rules' keys. Without create it adds only to keys the table already holds.
+func (a *attempts) record(now time.Time, rules []attemptRule, create bool) {
+	if a.hits == nil {
+		a.hits = make(map[work.Digest][]time.Time)
 	}
 	for _, rule := range rules {
-		a.hits[rule.key] = append(a.hits[rule.key], now)
+		if hits, ok := a.hits[rule.key]; ok || create {
+			a.hits[rule.key] = append(hits, now)
+		}
 	}
-	return true
 }
 
 func (s *Service) LoginRateLimitEnabled() bool {
 	return s.loginWork != nil && s.accountWork != nil && s.passwordWork != nil
 }
 
+// sourceKey names the network a login comes from: the IPv4 address, or the /64 prefix of an IPv6 address, since one
+// IPv6 host usually controls a whole /64. An IPv4-mapped IPv6 address counts as its IPv4 address.
+func sourceKey(source netip.Addr) []byte {
+	source = source.Unmap()
+	if source.Is6() {
+		return []byte(netip.PrefixFrom(source, 64).Masked().String())
+	}
+	return []byte(source.String())
+}
+
 func (s *Service) loginAllowed(account string, source netip.Addr) bool {
 	return s.loginAttempts.allow(s.clock.Now(),
 		attemptRule{s.mac("attempt-login-account", []byte(account)), accountAttempts},
-		attemptRule{s.mac("attempt-login-source", []byte(source.Unmap().WithZone("").String())), sourceAttempts},
+		attemptRule{s.mac("attempt-login-source", sourceKey(source)), sourceAttempts},
 		attemptRule{s.mac("attempt-login-global", nil), globalAttempts},
 	)
 }
 
+// accountLoginAllowed reports whether a known account may check a password from source. When the table has no room
+// for a new key, the check still goes ahead and counts only under the keys the table already holds: refusing it
+// would let a flood of new sources lock the owner out, and the reserved password slot still bounds guessing.
 func (s *Service) accountLoginAllowed(account string, source netip.Addr) bool {
-	return s.accountAttempts.allow(s.clock.Now(),
-		attemptRule{s.mac("attempt-account", []byte(account)), accountAttempts},
-		attemptRule{s.mac("attempt-account-source", []byte(source.Unmap().WithZone("").String())), sourceAttempts},
-	)
+	peer := sourceKey(source)
+	return s.accountAttempts.admit(s.clock.Now(), true,
+		attemptRule{s.mac("attempt-account-peer", []byte(account), peer), accountAttempts},
+		attemptRule{s.mac("attempt-account-source", peer), sourceAttempts},
+	) != limited
 }
 
 func (s *Service) allowSubject(budget *attempts, key []byte) bool {

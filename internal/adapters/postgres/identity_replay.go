@@ -26,19 +26,19 @@ func (s *IdentityStore) tokenReplay(transaction ports.TenantTx, action string, k
 		Action: action, KeyMac: mac.Sum(nil)}, nil
 }
 
-func (s *IdentityStore) CheckTokenReplay(ctx context.Context, tx ports.TenantTx, action string, key string, fingerprint work.Digest) error {
+func (s *IdentityStore) FindTokenReplay(ctx context.Context, tx ports.TenantTx, action string, key string, fingerprint work.Digest) (work.ID, error) {
 	bound, params, err := s.tokenReplay(tx, action, key)
 	if err != nil {
-		return err
+		return work.ID{}, err
 	}
 	data, err := bound.queries.FindDecisionReplay(ctx, params)
 	if err != nil {
-		return lookupError(err)
+		return work.ID{}, lookupError(err)
 	}
-	if digestValue(data) != fingerprint {
-		return errcode.PLAN004
+	if digestValue(data.InputFingerprint) != fingerprint {
+		return work.ID{}, errcode.PLAN004
 	}
-	return errcode.APPROVAL003
+	return data.ResultRef.Bytes, nil
 }
 
 func (s *IdentityStore) RecordTokenReplay(ctx context.Context, tx ports.TenantTx, action string, key string, fingerprint work.Digest, result work.ID) error {

@@ -38,7 +38,7 @@ func (q *Queries) ConsumeConfirmationCredential(ctx context.Context, arg Consume
 }
 
 const findDecisionReplay = `-- name: FindDecisionReplay :one
-SELECT input_fingerprint::bytea FROM decision_replays
+SELECT input_fingerprint::bytea, result_ref FROM decision_replays
 WHERE org_id = $1 AND actor_id = $2 AND action = $3 AND key_mac = $4 AND expires_at > now()
 `
 
@@ -49,16 +49,21 @@ type FindDecisionReplayParams struct {
 	KeyMac  interface{}
 }
 
-func (q *Queries) FindDecisionReplay(ctx context.Context, arg FindDecisionReplayParams) ([]byte, error) {
+type FindDecisionReplayRow struct {
+	InputFingerprint []byte
+	ResultRef        pgtype.UUID
+}
+
+func (q *Queries) FindDecisionReplay(ctx context.Context, arg FindDecisionReplayParams) (FindDecisionReplayRow, error) {
 	row := q.db.QueryRow(ctx, findDecisionReplay,
 		arg.OrgID,
 		arg.ActorID,
 		arg.Action,
 		arg.KeyMac,
 	)
-	var input_fingerprint []byte
-	err := row.Scan(&input_fingerprint)
-	return input_fingerprint, err
+	var i FindDecisionReplayRow
+	err := row.Scan(&i.InputFingerprint, &i.ResultRef)
+	return i, err
 }
 
 const findTokenApplication = `-- name: FindTokenApplication :one

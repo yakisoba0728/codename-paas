@@ -174,14 +174,18 @@ func migrationEnv(t *testing.T, rawDSN, role string) string {
 
 func checkInvalidLoginRole(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn string) {
 	t.Helper()
-	execute(t, ctx, admin, "ALTER ROLE api_login INHERIT")
-	defer execute(t, ctx, admin, "ALTER ROLE api_login NOINHERIT")
-	store, err := postgres.Open(ctx, dsn, postgres.API, 1)
-	if store != nil {
-		store.Close()
-	}
-	if !errors.Is(err, postgres.ErrRoleConnection) {
-		t.Fatalf("unexpected result for inherited login role: %v", err)
+	for _, attribute := range []string{"INHERIT", "BYPASSRLS"} {
+		t.Run(attribute, func(t *testing.T) {
+			execute(t, ctx, admin, "ALTER ROLE api_login "+attribute)
+			defer execute(t, ctx, admin, "ALTER ROLE api_login NO"+attribute)
+			store, err := postgres.Open(ctx, dsn, postgres.API, 1)
+			if store != nil {
+				store.Close()
+			}
+			if !errors.Is(err, postgres.ErrRoleConnection) {
+				t.Fatalf("unexpected result for %s login role: %v", attribute, err)
+			}
+		})
 	}
 }
 

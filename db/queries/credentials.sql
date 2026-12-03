@@ -60,7 +60,7 @@ SELECT generation::bigint, policy_generation::bigint, protected, confirmation_ri
 FROM environments WHERE org_id = $1 AND project_id = $2 AND id = $3;
 
 -- name: FindDecisionReplay :one
-SELECT input_fingerprint::bytea FROM decision_replays
+SELECT input_fingerprint::bytea, result_ref FROM decision_replays
 WHERE org_id = $1 AND actor_id = $2 AND action = $3 AND key_mac = $4 AND expires_at > now();
 
 -- name: RecordDecisionReplay :exec

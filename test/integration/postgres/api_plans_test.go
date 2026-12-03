@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -435,15 +436,37 @@ func (f *apiFixture) checkCredentialRevocation(t *testing.T, ctx context.Context
 		header = strings.TrimPrefix(string(raw), "cdn_step_")
 		return nil
 	}))
-	var revoked server.TokenMetadata
-	path := "/api/v1/organizations/" + human.Ref().OrganizationID.String() + "/tokens/" + token.ID.String() + "/revoke"
-	f.callHeaders(t, false, "POST", path, sessionToken, map[string]string{}, map[string]string{
-		"Idempotency-Key": rand.Text(), "Codename-Step-Up": header,
-	}, 200, &revoked)
+	path := "/api/v1/organizations/" + human.Ref().OrganizationID.String() + "/tokens/"
+	revokePath := path + token.ID.String() + "/revoke"
+	body := map[string]string{}
+	peer := netip.MustParseAddr("127.0.0.1")
+	t.Run("RevokeForgedProof", func(t *testing.T) {
+		var problem server.Problem
+		f.callHeaders(t, false, "POST", revokePath, sessionToken, body, map[string]string{
+			"Idempotency-Key": rand.Text(), "Codename-Step-Up": strings.Repeat("A", 43),
+		}, 403, &problem)
+		if problem.Code != string(errcode.AUTH003) {
+			t.Fatalf("unexpected step-up denial: %s", problem.Code)
+		}
+		_, err := auth.AuthenticateToken(ctx, identity.TokenAI, token.Value, peer)
+		require(t, err)
+	})
+	var revoked, replayed server.TokenMetadata
+	headers := map[string]string{"Idempotency-Key": rand.Text(), "Codename-Step-Up": header}
+	f.callHeaders(t, false, "POST", revokePath, sessionToken, body, headers, 200, &revoked)
 	if work.ID(revoked.Uid) != token.ID || revoked.RevokedAt == nil {
 		t.Fatal("revocation did not return updated token metadata")
 	}
-	_, err = auth.AuthenticateToken(ctx, identity.TokenAI, token.Value, netip.MustParseAddr("127.0.0.1"))
+	f.callHeaders(t, false, "POST", revokePath, sessionToken, body, headers, 200, &replayed)
+	if !reflect.DeepEqual(revoked, replayed) {
+		t.Fatalf("replayed metadata = %+v, original = %+v", replayed, revoked)
+	}
+	var problem server.Problem
+	f.callHeaders(t, false, "POST", path+newFixtureID(t).String()+"/revoke", sessionToken, body, headers, 409, &problem)
+	if problem.Code != string(errcode.PLAN004) {
+		t.Fatalf("unexpected idempotency conflict: %s", problem.Code)
+	}
+	_, err = auth.AuthenticateToken(ctx, identity.TokenAI, token.Value, peer)
 	expectCode(t, err, errcode.AUTH001)
 }
 

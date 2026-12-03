@@ -77,6 +77,7 @@ func (r *identityRows) TokenByMAC(ctx context.Context, mac work.Digest) (identit
 		return identity.TokenRecord{}, lookupError(err)
 	}
 	scope := r.credentialScope(row.OrgID, row.ProjectID, row.EnvironmentID)
+	issuerRevoked := false
 	if err := r.owner.authorizedTokenIssuer(ctx, r.q, scope, row.IssuedBy); err != nil {
 		if !errors.Is(err, errcode.AUTH001) {
 			return identity.TokenRecord{}, err
@@ -85,13 +86,13 @@ func (r *identityRows) TokenByMAC(ctx context.Context, mac work.Digest) (identit
 		if err != nil || installation.Bytes != r.owner.installation {
 			return identity.TokenRecord{}, lookupError(err)
 		}
-		row.RevokedAt.Valid = true
+		issuerRevoked = true
 	}
 	return identity.TokenRecord{ID: row.ID.Bytes, Issuer: model.SubjectID(row.IssuedBy.Bytes), MAC: mac,
 		TokenSpec: identity.TokenSpec{Kind: identity.TokenKind(row.Kind), Scope: scope, Application: row.ApplicationID.Bytes,
 			Permissions: row.ScopeNames, Risk: model.Risk(row.MaxRisk), Toolsets: row.Toolsets, IPs: row.IpAllowlist},
 		CredentialGeneration: work.Generation(unsignedCounter(row.TCredentialGeneration)), TrustGeneration: work.Generation(unsignedCounter(row.TTrustGeneration)),
-		ExpiresAt: row.ExpiresAt.Time, Revoked: row.RevokedAt.Valid}, nil
+		ExpiresAt: row.ExpiresAt.Time, RevokedAt: row.RevokedAt.Time, IssuerRevoked: issuerRevoked}, nil
 }
 
 func (s *IdentityStore) authorizedTokenIssuer(ctx context.Context, q *sqlgen.Queries, scope model.ScopeRef, issuer pgtype.UUID) error {
@@ -167,11 +168,11 @@ func (r *identityRows) TokenForRevoke(ctx context.Context, id work.ID) (identity
 		confirmation, err := r.q.LockConfirmationCredential(ctx, sqlgen.LockConfirmationCredentialParams{OrgID: org, ID: token})
 		return identity.TokenRecord{ID: confirmation.ID.Bytes, Issuer: model.SubjectID(confirmation.IssuedBy.Bytes),
 			TokenSpec: identity.TokenSpec{Kind: identity.TokenConfirmation, Scope: r.credentialScope(org, confirmation.ProjectID, confirmation.EnvironmentID)},
-			ExpiresAt: confirmation.ExpiresAt.Time, Revoked: confirmation.RevokedAt.Valid}, lookupError(err)
+			ExpiresAt: confirmation.ExpiresAt.Time, RevokedAt: confirmation.RevokedAt.Time}, lookupError(err)
 	}
 	return identity.TokenRecord{ID: row.ID.Bytes, Issuer: model.SubjectID(row.IssuedBy.Bytes),
 		TokenSpec: identity.TokenSpec{Kind: identity.TokenKind(row.Kind), Scope: r.credentialScope(org, row.ProjectID, row.EnvironmentID)},
-		ExpiresAt: row.ExpiresAt.Time, Revoked: row.RevokedAt.Valid}, lookupError(err)
+		ExpiresAt: row.ExpiresAt.Time, RevokedAt: row.RevokedAt.Time}, lookupError(err)
 }
 
 func (r *identityRows) RevokeToken(ctx context.Context, id work.ID, now time.Time) error {
@@ -198,7 +199,7 @@ func (r *identityRows) ConfirmationByMAC(ctx context.Context, mac work.Digest) (
 	return identity.TokenRecord{ID: row.ID.Bytes, Issuer: model.SubjectID(row.IssuedBy.Bytes), MAC: mac,
 		TokenSpec: identity.TokenSpec{Kind: identity.TokenConfirmation, Scope: scope, Risk: model.Risk(row.RiskLevel),
 			MaxChanges: int(row.MaxChanges.Int32), PlanID: model.PlanID(row.PlanID.Bytes), PlanDigest: digestValue(row.PlanDigest)},
-		ExpiresAt: row.ExpiresAt.Time, Revoked: row.RevokedAt.Valid, CredentialGeneration: work.Generation(unsignedCounter(row.CredentialGeneration)),
+		ExpiresAt: row.ExpiresAt.Time, RevokedAt: row.RevokedAt.Time, CredentialGeneration: work.Generation(unsignedCounter(row.CredentialGeneration)),
 		TrustGeneration: work.Generation(unsignedCounter(row.TrustGeneration)), PolicyGeneration: work.Generation(unsignedCounter(row.PolicyGeneration))}, nil
 }
 
