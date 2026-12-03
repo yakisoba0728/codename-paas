@@ -13,6 +13,7 @@ import (
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/secretvalue"
 	"github.com/codename-dev/codename/internal/ports"
+	"github.com/codename-dev/codename/internal/testkit"
 )
 
 const (
@@ -65,7 +66,7 @@ func tunnelPolicy() []exchange {
 
 func newCloudflare(t *testing.T, steps []exchange) *cloudflare.Client {
 	t.Helper()
-	client, err := cloudflare.New(replay(t, steps), cloudflare.Scope{InstallationID: installation, Account: account, Zone: zone, AccountID: accountID, ZoneID: zoneID}, syntheticSecret(t, canary))
+	client, err := cloudflare.New(replay(t, steps), cloudflare.Scope{InstallationID: installation, Account: account, Zone: zone, AccountID: accountID, ZoneID: zoneID}, testkit.SyntheticSecret(t, canary))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,8 +158,8 @@ func TestCloudflareLostDNSResponse(t *testing.T) {
 		t.Fatalf("expected reobserved DNS, without creation proof: %+v %v", ref, err)
 	}
 	err = dns.DeleteOwned(t.Context(), zone, recordID, intent.Record)
-	checkStatus(t, err, 502, true, true)
-	checkCanary(t, err)
+	testkit.CheckProviderFailure(t, err, 502, true, true)
+	testkit.CheckSecretCanary(t, canary, err)
 }
 
 func TestCloudflareScopeAndRateLimit(t *testing.T) {
@@ -170,13 +171,13 @@ func TestCloudflareScopeAndRateLimit(t *testing.T) {
 		t.Fatalf("unconfirmed scope accepted: %+v %v", report, err)
 	}
 	_, err = dns.CheckAccess(t.Context(), account, zone)
-	checkStatus(t, err, 403, false, false)
+	testkit.CheckProviderFailure(t, err, 403, false, false)
 	if !errors.Is(err, errcode.PROVIDER001) {
 		t.Fatalf("expected permission error: %v", err)
 	}
 	_, err = dns.CheckAccess(t.Context(), account, zone)
-	checkStatus(t, err, 429, true, false)
-	checkCanary(t, err)
+	testkit.CheckProviderFailure(t, err, 429, true, false)
+	testkit.CheckSecretCanary(t, canary, err)
 }
 
 func TestCloudflareTunnelLifecycle(t *testing.T) {
@@ -236,9 +237,9 @@ func TestCloudflareTunnelLifecycle(t *testing.T) {
 	previous := ports.SecretVersionRef{SecretID: ports.ID{6}, VersionID: ports.ID{7}, Purpose: "connector"}
 	current := previous
 	current.VersionID = ports.ID{8}
-	rotation := cloudflare.Rotation{Step: step, Previous: previous, Secret: syntheticSecret(t, rawSecret),
+	rotation := cloudflare.Rotation{Step: step, Previous: previous, Secret: testkit.SyntheticSecret(t, rawSecret),
 		Accept: func(_ context.Context, got ports.ApprovedStepRef, token secretvalue.Value) (ports.SecretVersionRef, error) {
-			checkCanary(t, token)
+			testkit.CheckSecretCanary(t, canary, token)
 			if got != step {
 				return ports.SecretVersionRef{}, errcode.SECRET001
 			}
@@ -269,7 +270,7 @@ func TestCloudflareTunnelLifecycle(t *testing.T) {
 	if err != nil || evidence.Current != current || evidence.Previous != previous {
 		t.Fatalf("rotation failed: %+v %v", evidence, err)
 	}
-	checkCanary(t, evidence, err)
+	testkit.CheckSecretCanary(t, canary, evidence, err)
 	if err := tunnel.DeleteOwned(t.Context(), ref.Ref, owner); err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +363,7 @@ func TestCloudflareDNSFailureAllowsCreatedTunnelCleanup(t *testing.T) {
 	if err := tunnel.DeleteOwned(t.Context(), receipt.Ref, owner); err != nil {
 		t.Fatalf("created tunnel cleanup failed: %v", err)
 	}
-	checkCanary(t, err)
+	testkit.CheckSecretCanary(t, canary, err)
 }
 
 func TestCloudflareReobservesLostIngressWrite(t *testing.T) {
@@ -400,7 +401,7 @@ func TestCloudflareRotationRejectsStaleToken(t *testing.T) {
 	name := "codename-" + installation.String() + "-" + ports.ID(group).String()
 	remote := jsonObject{"id": tunnelID, "name": name, "account_tag": accountID, "config_src": "cloudflare"}
 	oldToken := connectorToken(t, tunnelID, "fixture-secret-CANARY-0987654321")
-	newSecret := syntheticSecret(t, "fixture-secret-CANARY-1234567890")
+	newSecret := testkit.SyntheticSecret(t, "fixture-secret-CANARY-1234567890")
 	steps := append(tunnelPolicy(), cf("GET", tunnelPath, remote), cf("PATCH", tunnelPath, remote), cf("GET", tunnelPath+"/token", oldToken))
 	step := ports.ApprovedStepRef{Key: ports.StepKey{HolderID: ports.ID{8}}}
 	rotation := cloudflare.Rotation{
@@ -418,7 +419,7 @@ func TestCloudflareRotationRejectsStaleToken(t *testing.T) {
 	if !errors.Is(err, errcode.TUN001) {
 		t.Fatalf("stale connector token accepted: %v", err)
 	}
-	checkCanary(t, err)
+	testkit.CheckSecretCanary(t, canary, err)
 }
 
 func TestCloudflareInitialConnectorTokenRedactsIntakeError(t *testing.T) {
@@ -432,7 +433,7 @@ func TestCloudflareInitialConnectorTokenRedactsIntakeError(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = tunnel.WithConnectorToken(t.Context(), tunnelID, func(value secretvalue.Value) error {
-		checkCanary(t, value)
+		testkit.CheckSecretCanary(t, canary, value)
 		return value.Reveal(func(raw []byte) error {
 			if string(raw) != encoded {
 				t.Error("sealing sink received another token")
@@ -443,15 +444,15 @@ func TestCloudflareInitialConnectorTokenRedactsIntakeError(t *testing.T) {
 	if !errors.Is(err, errcode.SECRET001) {
 		t.Fatalf("expected sanitized intake failure: %v", err)
 	}
-	checkCanary(t, err)
+	testkit.CheckSecretCanary(t, canary, err)
 }
 
 func TestCloudflareRejectsMalformedDNSResponse(t *testing.T) {
 	malformed := exchange{method: "GET", path: dnsList, status: 200, response: canary}
 	dns := newCloudflare(t, dnsCalls(malformed)).DNS()
 	state, err := dns.Lookup(t.Context(), zone, appHost)
-	checkStatus(t, err, 200, false, false)
-	checkCanary(t, state, err)
+	testkit.CheckProviderFailure(t, err, 200, false, false)
+	testkit.CheckSecretCanary(t, canary, state, err)
 }
 
 func TestCloudflareUpdateRequiresPreviousValue(t *testing.T) {

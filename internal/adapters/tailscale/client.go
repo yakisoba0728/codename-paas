@@ -5,9 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/textproto"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -123,7 +121,7 @@ func (c *Client) call(ctx context.Context, method, path, contentType, authorizat
 		if response.Status == 401 || response.Status == 403 || (path == "/oauth/token" && response.Status == 400) {
 			code = errcode.PROVIDER001
 		}
-		return &Failure{status: response.Status, retryAfter: retryAfter(textproto.MIMEHeader(response.Header).Get("Retry-After")),
+		return &Failure{status: response.Status, retryAfter: egress.RetryAfter(response),
 			unknown: write && (response.Status >= 500 || response.Status == 408), code: code}
 	}
 	if result != nil && (bytes.Equal(bytes.TrimSpace(response.Body), []byte("null")) ||
@@ -131,16 +129,6 @@ func (c *Client) call(ctx context.Context, method, path, contentType, authorizat
 		return &Failure{status: response.Status, unknown: write, code: errcode.PROVIDER002}
 	}
 	return nil
-}
-
-func retryAfter(value string) time.Duration {
-	if seconds, err := strconv.ParseUint(value, 10, 33); err == nil {
-		return time.Duration(seconds) * time.Second
-	}
-	if at, err := time.Parse(time.RFC1123, value); err == nil {
-		return max(time.Until(at), 0)
-	}
-	return 0
 }
 
 func (c *Client) authorized(ctx context.Context, token secretvalue.Value, method, path string, input []byte, result any) error {

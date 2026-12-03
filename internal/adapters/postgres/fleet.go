@@ -2,14 +2,11 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	sqlgen "github.com/codename-dev/codename/internal/gen/sql"
-	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -156,17 +153,10 @@ func (store *Store) FleetPolicyGeneration(ctx context.Context, scope ports.Tenan
 			ID: postgresID(scope.Ref().OrganizationID), InstallationID: postgresID(scope.Ref().InstallationID),
 		})
 		if err != nil {
-			return fleetLookupError(err)
+			return requiredLookupError(err)
 		}
 		generation = work.Generation(unsignedCounter(value))
 		return nil
 	})
 	return generation, err
-}
-
-func fleetLookupError(err error) error {
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errcode.RES001
-	}
-	return lookupError(err)
 }

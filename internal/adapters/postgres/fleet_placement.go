@@ -37,7 +37,7 @@ func (tx *tenantTx) explainFleetPlacement(ctx context.Context, query ports.Place
 		GroupID: postgresID(query.Group), ApplicationID: postgresID(query.Application), ServiceName: query.Service,
 	})
 	if err != nil {
-		return result, fleetLookupError(err)
+		return result, requiredLookupError(err)
 	}
 	result.Runtime, result.BasisGeneration = string(placement.Runtime), placement.BasisGeneration
 	rows, err := tx.queries.ReadFleetPlacementCandidates(ctx, sqlgen.ReadFleetPlacementCandidatesParams{

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/codename-dev/codename/internal/cp/rest/internal/paging"
 	"github.com/codename-dev/codename/internal/domain/plans"
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 	"github.com/codename-dev/codename/internal/model"
@@ -33,12 +34,9 @@ func (s *Service) ListApprovals(ctx context.Context, ops *PlanOperations, actor 
 	if err != nil {
 		return nil, err
 	}
-	limit := 50
-	if req.Params.PageSize != nil {
-		limit = *req.Params.PageSize
-	}
-	if limit < 1 || limit > 100 {
-		return nil, errcode.REQ001
+	limit, err := paging.Limit(req.Params.PageSize)
+	if err != nil {
+		return nil, err
 	}
 	query.Limit = int32(limit) + 1
 	if req.Params.PageToken != nil {

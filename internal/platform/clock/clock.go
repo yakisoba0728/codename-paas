@@ -24,3 +24,11 @@ func (Real) NewTimer(delay time.Duration) Timer { return timer{time.NewTimer(del
 type timer struct{ *time.Timer }
 
 func (t timer) C() <-chan time.Time { return t.Timer.C }
+
+// Latest returns the later timestamp, keeping first if both represent the same instant.
+func Latest(first, second time.Time) time.Time {
+	if second.After(first) {
+		return second
+	}
+	return first
+}

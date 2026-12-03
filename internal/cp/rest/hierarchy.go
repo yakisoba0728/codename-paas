@@ -41,7 +41,11 @@ func isHierarchyOperation(action string, permission string) bool {
 }
 
 func (s *strictServer) hierarchyRef(org, project, env server.UID) model.ScopeRef {
-	return model.ScopeRef{InstallationID: s.deps.HierarchyInstallation, OrganizationID: work.ID(org),
+	return resourceScopeRef(s.deps.HierarchyInstallation, org, project, env)
+}
+
+func resourceScopeRef(installation work.ID, org, project, env server.UID) model.ScopeRef {
+	return model.ScopeRef{InstallationID: installation, OrganizationID: work.ID(org),
 		ProjectID: work.ID(project), EnvironmentID: work.ID(env)}
 }
 

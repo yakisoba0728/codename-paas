@@ -26,3 +26,24 @@ func TestReal_Timer(t *testing.T) {
 		t.Fatal("could not stop pending timer")
 	}
 }
+
+func TestLatest(t *testing.T) {
+	first := time.Unix(100, 0).UTC()
+	later := first.Add(time.Second)
+	for _, tt := range []struct {
+		name   string
+		second time.Time
+		want   time.Time
+	}{
+		{"missing timestamp", time.Time{}, first},
+		{"older timestamp", first.Add(-time.Second), first},
+		{"same instant", first.In(time.FixedZone("fixture", 3600)), first},
+		{"newer timestamp", later, later},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Latest(first, tt.second); got != tt.want {
+				t.Fatalf("later timestamp = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

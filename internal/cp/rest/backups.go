@@ -75,8 +75,7 @@ func (s *strictServer) listVolumeClaim(ctx context.Context, req server.ListVolum
 }
 
 func (s *BackupResources) volumeScope(org, project, environment server.UID) model.ScopeRef {
-	return model.ScopeRef{InstallationID: s.Installation, OrganizationID: work.ID(org), ProjectID: work.ID(project),
-		EnvironmentID: work.ID(environment)}
+	return resourceScopeRef(s.Installation, org, project, environment)
 }
 
 func (s *BackupResources) scope(ctx context.Context, ref model.ScopeRef) (ports.TenantScope, error) {
@@ -124,12 +123,9 @@ func listBackupResources[Row backupPageRow, View any](ctx context.Context, servi
 	if err != nil {
 		return nil, nil, hideDenied(err)
 	}
-	limit := 50
-	if size != nil {
-		limit = *size
-	}
-	if limit < 1 || limit > 100 {
-		return nil, nil, errcode.REQ001
+	limit, err := paging.Limit(size)
+	if err != nil {
+		return nil, nil, err
 	}
 	cursor := paging.Binding{Key: service.CursorKey, Scope: scope, Domain: "codename/backup-resources/v1/", Action: action}
 	query := ports.BackupResourceQuery{Scope: scope, Limit: int32(limit + 1), AsOf: time.Now().UTC().Truncate(time.Microsecond)}

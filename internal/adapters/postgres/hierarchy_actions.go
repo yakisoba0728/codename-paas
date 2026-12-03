@@ -256,10 +256,7 @@ func readHierarchyPlanApplication(ctx context.Context, tx *tenantTx, id work.ID)
 	row, err := tx.queries.ReadHierarchyPlanApplication(ctx, sqlgen.ReadHierarchyPlanApplicationParams{
 		OrgID: tx.org(), ProjectID: postgresID(ref.ProjectID), EnvironmentID: postgresID(ref.EnvironmentID), AppID: postgresID(id),
 	})
-	if err != nil {
-		return row, unknownOperation(err)
-	}
-	return row, nil
+	return row, requiredLookupError(err)
 }
 
 func lockHierarchyCancelTarget(ctx context.Context, tx *tenantTx, id work.ID) (sqlgen.LockHierarchyCancelTargetRow, error) {
@@ -267,10 +264,7 @@ func lockHierarchyCancelTarget(ctx context.Context, tx *tenantTx, id work.ID) (s
 	row, err := tx.queries.LockHierarchyCancelTarget(ctx, sqlgen.LockHierarchyCancelTargetParams{
 		OrgID: tx.org(), ProjectID: postgresID(ref.ProjectID), EnvironmentID: postgresID(ref.EnvironmentID), ID: postgresID(id),
 	})
-	if err != nil {
-		return row, unknownOperation(err)
-	}
-	return row, nil
+	return row, requiredLookupError(err)
 }
 
 func applyHierarchy(ctx context.Context, transaction ports.TenantTx, plan model.ChangePlan) error {

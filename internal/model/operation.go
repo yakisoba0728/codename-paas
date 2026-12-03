@@ -122,15 +122,6 @@ const (
 	ReleaseMixed       ReleasePhase = "Mixed"
 )
 
-func (p ReleasePhase) Valid() bool {
-	switch p {
-	case ReleasePending, ReleaseReady, ReleaseUnknown, ReleaseDegraded, ReleaseDiverged, ReleaseProgressing, ReleaseReconciled, ReleaseMixed:
-		return true
-	default:
-		return false
-	}
-}
-
 type Action string
 
 type Risk string

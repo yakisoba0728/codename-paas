@@ -183,7 +183,7 @@ func fleetWriteError(err error) error {
 func (tx *tenantTx) reviewFleetServer(ctx context.Context, action model.Action, id pgtype.UUID, body fleetPlanInput, review *fleetReview) error {
 	row, err := tx.queries.FleetServerReview(ctx, sqlgen.FleetServerReviewParams{OrgID: tx.org(), ID: id})
 	if err != nil && (!errors.Is(err, pgx.ErrNoRows) || action != model.PlanServerAdd) {
-		return fleetLookupError(err)
+		return requiredLookupError(err)
 	}
 	review.current = row.Generation
 	if action == model.PlanServerRemove {
@@ -284,7 +284,7 @@ func (tx *tenantTx) validateFleetServer(ctx context.Context, body fleetPlanInput
 	if body.ProviderAccountRef != (work.ID{}) {
 		gen, err := tx.queries.FleetTailnetProvider(ctx, sqlgen.FleetTailnetProviderParams{OrgID: tx.org(), ID: postgresID(body.ProviderAccountRef)})
 		if err != nil {
-			return fleetLookupError(err)
+			return requiredLookupError(err)
 		}
 		review.basis = append(review.basis, gen)
 	}
@@ -352,7 +352,7 @@ func (tx *tenantTx) reviewFleetCluster(ctx context.Context, id pgtype.UUID, body
 		OrgID: tx.org(), ProjectID: postgresID(body.ProjectRef), ID: postgresID(body.EnvironmentRef),
 	})
 	if err != nil {
-		return fleetLookupError(err)
+		return requiredLookupError(err)
 	}
 	review.basis = append(review.basis, environment.Generation, environment.PolicyGeneration)
 	row, err := tx.queries.FleetClusterReview(ctx, sqlgen.FleetClusterReviewParams{OrgID: tx.org(), ID: id})
@@ -466,7 +466,7 @@ func (tx *tenantTx) reviewFleetEdge(ctx context.Context, edge work.ID, review *f
 	}
 	row, err := tx.queries.FleetServerReview(ctx, sqlgen.FleetServerReviewParams{OrgID: tx.org(), ID: postgresID(edge)})
 	if err != nil {
-		return fleetLookupError(err)
+		return requiredLookupError(err)
 	}
 	if row.DecommissionedAt.Valid || !slices.Contains(row.Roles, "edge") {
 		review.blocked = errcode.RUN002
@@ -497,7 +497,7 @@ func (tx *tenantTx) reviewFleetMembers(ctx context.Context, id pgtype.UUID, body
 			OrgID: tx.org(), Runtime: runtime, SubjectID: postgresID(member.UID),
 		})
 		if err != nil {
-			return nil, fleetLookupError(err)
+			return nil, requiredLookupError(err)
 		}
 		ids = append(ids, target.ID)
 		review.basis = append(review.basis, target)
