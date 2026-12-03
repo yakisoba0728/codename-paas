@@ -95,16 +95,19 @@ func assertReissueClosed(t *testing.T, ctx context.Context, admin *pgx.Conn, acc
 
 func assertHandoverAudit(t *testing.T, ctx context.Context, admin *pgx.Conn, operation work.ID, reason string) {
 	t.Helper()
-	var installs, orgs, observed int
+	var installs, orgs, observed, matched int
 	must(t, admin.QueryRow(ctx, `SELECT
 		(SELECT count(*) FROM codename.installation_audit WHERE action='restore.handover' AND decision='allowed'
 			AND safe_fields->>'reason'=$2 AND safe_fields->'operations' ? $1 AND safe_fields->>'stage'='awaiting-providers'),
 		(SELECT count(*) FROM codename.audit_events WHERE action='restore.handover' AND safe_fields->>'reason'=$2
 			AND safe_fields->'operations' ? $1 AND safe_fields->>'target' IS NOT NULL),
-		(SELECT count(*) FROM codename.observation_stream_entries WHERE operation_id=$1::uuid AND phase='Failed')`,
-		operation.String(), reason).Scan(&installs, &orgs, &observed))
-	if installs != 1 || orgs != 1 || observed != 1 {
-		t.Fatalf("handover evidence: installation audit=%d organization audit=%d observation=%d", installs, orgs, observed)
+		(SELECT count(*) FROM codename.observation_stream_entries WHERE operation_id=$1::uuid AND phase='Failed'),
+		(SELECT count(*) FROM codename.observation_stream_entries e JOIN codename.operations o
+		    ON (o.org_id,o.id)=(e.org_id,e.operation_id) WHERE o.id=$1::uuid AND e.phase='Failed' AND e.observed_at=o.finished_at)`,
+		operation.String(), reason).Scan(&installs, &orgs, &observed, &matched))
+	if installs != 1 || orgs != 1 || observed != 1 || matched != 1 {
+		t.Fatalf("handover evidence: installation audit=%d organization audit=%d observation=%d matching finish=%d",
+			installs, orgs, observed, matched)
 	}
 }
 
@@ -150,5 +153,24 @@ func assertHandoverPolicy(t *testing.T, ctx context.Context, login string, accou
 	result, err := tx.Exec(ctx, closeHeld, account.Organization, held)
 	if err != nil || result.RowsAffected() != 1 {
 		t.Fatalf("the recovery login could not close the result-unknown reissue: %v rows=%d", err, result.RowsAffected())
+	}
+	assertClosedHandoverObservationPolicy(t, ctx, tx, account, held)
+}
+
+func assertClosedHandoverObservationPolicy(t *testing.T, ctx context.Context, tx pgx.Tx, account recovery.TargetRef, closed work.ID) {
+	t.Helper()
+	var finished time.Time
+	must(t, tx.QueryRow(ctx, `SELECT finished_at FROM codename.operations WHERE org_id=$1 AND id=$2`,
+		account.Organization, closed).Scan(&finished))
+	for _, at := range []time.Time{finished, finished.Add(time.Second)} {
+		savepoint, err := tx.Begin(ctx)
+		must(t, err)
+		_, err = savepoint.Exec(ctx, `INSERT INTO codename.observation_stream_entries (org_id,operation_id,phase,observed_at)
+			VALUES ($1,$2,'Failed',$3)`, account.Organization, closed, at)
+		var failure *pgconn.PgError
+		if !errors.As(err, &failure) || failure.Code != "42501" {
+			t.Errorf("direct observation (matches finish: %t): got %v, want SQLSTATE 42501", at.Equal(finished), err)
+		}
+		must(t, savepoint.Rollback(ctx))
 	}
 }
