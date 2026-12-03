@@ -1,0 +1,185 @@
+package releases
+
+import (
+	"slices"
+	"time"
+
+	"github.com/codename-dev/codename/internal/platform/errcode"
+	"github.com/codename-dev/codename/internal/platform/work"
+)
+
+// Next persists the command before it can be submitted. Redelivery uses the same token.
+func (s *State) Next(operation work.ID) (Command, bool, error) {
+	r := s.Run
+	if r == nil || r.Plan.OperationID != operation {
+		return Command{}, false, errcode.AGENT003
+	}
+	if r.Status != Pending {
+		return Command{}, false, nil
+	}
+	if r.Current != nil {
+		return *r.Current, true, nil
+	}
+	deployment := r.Plan.Deployments[r.PlacementIndex]
+	target := deployment.Targets[r.TargetIndex]
+	prior := s.Placements[deployment.PlacementID].Targets[target.Ref.TargetID]
+	phase := Prepare
+	if len(r.Results) != 0 && r.Results[len(r.Results)-1].Token.Phase != Drain {
+		phase = r.Results[len(r.Results)-1].Token.Phase + 1
+	}
+	previous := prior.Serving
+	if phase != Prepare {
+		previous = r.Previous
+	}
+	ref := work.ResourceRef{ID: target.ResourceID, Generation: r.Plan.Generation, Fence: r.Plan.Fence}
+	command := Command{
+		Token: Token{OperationID: operation, Sequence: work.StepNumber(len(r.Results) + 1),
+			Target: target.Ref, Resource: ref, Phase: phase},
+		PlacementID: deployment.PlacementID, Desired: deployment.Revision, Previous: previous, Exclusive: target.Exclusive,
+	}
+	r.Current = &command
+	if phase == Prepare {
+		r.Previous = previous
+	}
+	return command, true, nil
+}
+
+func (s *State) Record(result Result) error {
+	r := s.Run
+	if r == nil || result.Token.OperationID != r.Plan.OperationID {
+		return errcode.AGENT003
+	}
+	if result.Effect < Succeeded || result.Effect > Unknown || result.ObservedAt.IsZero() {
+		return errcode.RUN002
+	}
+	if r.Current == nil || result.Token != r.Current.Token {
+		if slices.ContainsFunc(r.Results, func(prior Result) bool {
+			return prior.Token == result.Token && prior.Effect == result.Effect && prior.PreviousStopped == result.PreviousStopped
+		}) {
+			return nil
+		}
+		return errcode.WORK001
+	}
+	if result.PreviousStopped && (!r.Current.Exclusive || result.Token.Phase != Prepare || result.Effect != Failed) {
+		return errcode.WORK001
+	}
+	if r.UncertainAt.After(result.ObservedAt) ||
+		(!r.UncertainAt.IsZero() && r.UncertainAt.Equal(result.ObservedAt) && result.Effect != Unknown) {
+		return errcode.WORK001
+	}
+	s.recordCurrent(result)
+	return nil
+}
+
+func (s *State) recordCurrent(result Result) {
+	r := s.Run
+	command := *r.Current
+	index := r.progressIndex()
+	r.Progress[index].Phase = result.Token.Phase
+	r.Progress[index].Effect = result.Effect
+	r.Progress[index].ObservedAt = result.ObservedAt
+	if result.Effect == Unknown {
+		r.Status, r.UncertainAt = EffectUnknown, result.ObservedAt
+		return
+	}
+
+	r.Results = append(r.Results, result)
+	r.Current, r.UncertainAt = nil, time.Time{}
+	if result.Effect == Failed {
+		s.retainFailedCandidate(command, result.PreviousStopped)
+		r.Status = Unsuccessful
+		if r.Shifted > 0 {
+			r.Status = PartiallyApplied
+		}
+		return
+	}
+	r.Status = Pending
+	s.advance(command)
+}
+
+func (r *Run) progressIndex() int {
+	index := r.TargetIndex
+	for _, deployment := range r.Plan.Deployments[:r.PlacementIndex] {
+		index += len(deployment.Targets)
+	}
+	return index
+}
+
+func (s *State) advance(command Command) {
+	switch command.Token.Phase {
+	case Prepare:
+		s.updateTarget(command, func(target *TargetState) {
+			retain(target, command.Desired)
+			if command.Exclusive && command.Previous != command.Desired {
+				retain(target, command.Previous)
+				target.Serving = Revision{}
+			}
+		})
+	case Verify:
+	case Shift:
+		s.updateTarget(command, func(target *TargetState) {
+			retain(target, target.Serving)
+			target.Serving = command.Desired
+		})
+		s.Run.Shifted++
+	case Drain:
+		s.updateTarget(command, func(target *TargetState) { target.Retained = nil })
+		s.completeTarget(command)
+	}
+}
+
+func (s *State) retainFailedCandidate(command Command, previousStopped bool) {
+	s.updateTarget(command, func(target *TargetState) {
+		retain(target, command.Desired)
+		if previousStopped {
+			retain(target, target.Serving)
+			target.Serving = Revision{}
+		}
+	})
+}
+
+func (s *State) updateTarget(command Command, update func(*TargetState)) {
+	if s.Placements == nil {
+		s.Placements = make(map[work.ID]PlacementState)
+	}
+	placement := s.Placements[command.PlacementID]
+	if placement.Targets == nil {
+		placement.Targets = make(map[work.ID]TargetState)
+	}
+	// Keep the approved topology even if the first candidate fails.
+	for _, target := range s.Run.Plan.Deployments[s.Run.PlacementIndex].Targets {
+		if _, exists := placement.Targets[target.Ref.TargetID]; !exists {
+			placement.Targets[target.Ref.TargetID] = TargetState{Target: target}
+		}
+	}
+	id := command.Token.Target.TargetID
+	state := placement.Targets[id]
+	update(&state)
+	placement.Targets[id] = state
+	s.Placements[command.PlacementID] = placement
+}
+
+func retain(target *TargetState, revision Revision) {
+	if revision.valid() && !slices.Contains(target.Retained, revision) {
+		target.Retained = append(target.Retained, revision)
+	}
+}
+
+func (s *State) completeTarget(command Command) {
+	r := s.Run
+	deployment := r.Plan.Deployments[r.PlacementIndex]
+	r.TargetIndex++
+	if r.TargetIndex < len(deployment.Targets) {
+		return
+	}
+	placement := s.Placements[command.PlacementID]
+	if placement.LastHealthy != command.Desired {
+		placement.LastHealthy, placement.PreviousHealthy = command.Desired, placement.LastHealthy
+		s.Placements[command.PlacementID] = placement
+	}
+	r.TargetIndex = 0
+	r.PlacementIndex++
+	if r.PlacementIndex == len(r.Plan.Deployments) {
+		r.Status = Successful
+	}
+}
