@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -47,5 +49,7 @@ func TestConnectorReportsSignedInventory(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancel()
-	receiveTest(t, result)
+	if err := receiveTest(t, result); !errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) {
+		t.Fatalf("expected the session to stop after cancellation: %v", err)
+	}
 }
