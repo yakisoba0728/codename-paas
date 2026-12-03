@@ -66,23 +66,29 @@ func (step DockerStep) action() (string, error) {
 // rolloutLimitsJoin reads the limits the API stored with the placement in the application spec.
 // A missing limit is -1 and a limit outside the schema is -2.
 const rolloutLimitsJoin = `
-LEFT JOIN LATERAL (` + rolloutLimitColumns + `
-    FROM applications AS owner
-    CROSS JOIN LATERAL jsonb_array_elements(
-        CASE WHEN jsonb_typeof(owner.spec->'placements') = 'array' THEN owner.spec->'placements' END) AS entry
-    WHERE (owner.org_id, owner.id) = (placement.org_id, placement.application_id) AND entry->>'name' = placement.name::text
-    LIMIT 1
-) AS rollout ON true`
-
-const rolloutLimitColumns = `
+LEFT JOIN LATERAL (
     SELECT CASE WHEN NOT coalesce(entry->'rollout' ? 'minReadySeconds', false) THEN -1
                 WHEN entry->'rollout'->>'minReadySeconds' ~ '^[0-9]{1,3}$' THEN (entry->'rollout'->>'minReadySeconds')::integer
                 ELSE -2 END AS min_ready,
            CASE WHEN NOT coalesce(entry->'rollout' ? 'drainTimeout', false) THEN -1
                 WHEN entry->'rollout'->>'drainTimeout' ~ '^[0-9]{1,3}$' THEN (entry->'rollout'->>'drainTimeout')::integer
-                ELSE -2 END AS drain`
+                ELSE -2 END AS drain
+    FROM jsonb_array_elements(
+        CASE WHEN jsonb_typeof(application.spec->'placements') = 'array' THEN application.spec->'placements' END) AS entry
+    WHERE entry->>'name' = placement.name::text
+    LIMIT 1
+) AS rollout ON true`
 
-func rolloutLimits(minReady, drain int32) (releases.Limits, error) {
+const approvedRolloutReleaseJoin = `
+LEFT JOIN releases AS release ON (release.org_id,release.application_id,release.id)=(o.org_id,o.subject_id,o.release_id)`
+
+// Release acceptance advances the application and release to the same generation.
+// A restart keeps the application generation that its plan reviewed.
+const approvedRolloutGeneration = `
+  AND (o.release_id IS NULL AND o.action <> 'planAppRestart' OR
+       application.generation = CASE WHEN o.release_id IS NULL THEN p.base_generation ELSE release.generation END)`
+
+func rolloutLimits(minReady, drain int32, maxDrain time.Duration) (releases.Limits, error) {
 	limits := releases.Limits{MinReady: releases.DefaultMinReady, DrainTimeout: releases.DefaultDrainTimeout}
 	if minReady != -1 {
 		limits.MinReady = time.Duration(minReady) * time.Second
@@ -90,7 +96,7 @@ func rolloutLimits(minReady, drain int32) (releases.Limits, error) {
 	if drain != -1 {
 		limits.DrainTimeout = time.Duration(drain) * time.Second
 	}
-	if minReady < -1 || drain < -1 || !limits.Valid() {
+	if minReady < -1 || drain < -1 || !limits.Valid(maxDrain) {
 		return releases.Limits{}, errcode.REQ006
 	}
 	return limits, nil
@@ -131,10 +137,10 @@ const matchesRevisionImage = `
   )`
 
 var dockerStepInput = `
-SELECT o.project_id, o.environment_id, app.id, service.id, revision.id, placement.id, assignment.id, target.id, agent.id,
+SELECT o.project_id, o.environment_id, application.id, service.id, revision.id, placement.id, assignment.id, target.id, agent.id,
        target.server_id, assignment.slot, backend.number, image.repository, artifact.digest::bytea,
-       o.policy_generation::bigint, app.generation::bigint, agent.enrollment_generation::bigint,
-       CASE WHEN stage.lifecycle THEN service.id ELSE app.id END,
+       o.policy_generation::bigint, application.generation::bigint, agent.enrollment_generation::bigint,
+       CASE WHEN stage.lifecycle THEN service.id ELSE application.id END,
        CASE WHEN o.action = 'planAppRestart' THEN placement.issued_restart_ordinal ELSE 0 END::bigint,
        stage.lifecycle, stage.phase, coalesce(rollout.min_ready, -1), coalesce(rollout.drain, -1),
        routed.count, approved_shift.route_id IS NOT NULL, shift.id, shift.selected_group_id, shift.target, shift.agent,
@@ -149,15 +155,15 @@ LEFT JOIN LATERAL (
          WITH ORDINALITY AS review(change, position)
     WHERE position = 1 AND stage.target_index = 0
 ) AS restart ON true
-LEFT JOIN releases AS release ON (release.org_id, release.id) = (o.org_id, o.release_id)
+` + approvedRolloutReleaseJoin + `
 LEFT JOIN LATERAL (
     SELECT chosen.placement_id
     FROM release_placements AS chosen
     WHERE (chosen.org_id, chosen.release_id) = (o.org_id, o.release_id)
     ORDER BY chosen.placement_id OFFSET stage.target_index LIMIT 1
 ) AS released ON true
-JOIN applications AS app ON (app.org_id, app.id) = (o.org_id, o.subject_id)
-JOIN placements AS placement ON (placement.org_id, placement.application_id) = (app.org_id, app.id)
+JOIN applications AS application ON (application.org_id, application.id) = (o.org_id, o.subject_id)
+JOIN placements AS placement ON (placement.org_id, placement.application_id) = (application.org_id, application.id)
     AND placement.id::text = CASE WHEN o.action = 'planAppRestart' THEN restart.change->>'Placement'
                                   WHEN o.release_id IS NOT NULL THEN released.placement_id::text
                                   ELSE p.typed_input->'placementRefs'->>stage.target_index END
@@ -165,7 +171,7 @@ JOIN services AS service ON (service.org_id, service.id) = (placement.org_id, pl
 JOIN assignments AS assignment ON (assignment.org_id, assignment.placement_id) = (placement.org_id, placement.id)
 JOIN targets AS target ON (target.org_id, target.id) = (assignment.org_id, assignment.target_id)
 JOIN agents AS agent ON (agent.org_id, agent.target_id) = (target.org_id, target.id)
-JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (app.org_id, app.id)
+JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (application.org_id, application.id)
     AND (revision.id::text = restart.change->>'Revision'
        OR (o.action = 'planAppDeploy' AND (revision.id::text = p.typed_input->>'revisionRef'
            OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci')))
@@ -176,12 +182,12 @@ JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.or
 JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + rolloutLimitsJoin + revisionImageJoin + dockerRouteShiftJoin + `
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND o.authority = 'managed'
   AND o.action IN ('planAppDeploy', 'planAppRestart', 'planReleaseRollback') AND o.scope_kind = 'environment' AND p.phase = 'Applied'
-` + matchesRevisionImage + `
+` + matchesRevisionImage + approvedRolloutGeneration + `
   AND (o.release_id IS NULL OR revision.id = release.revision_id)
   AND (
     (o.action = 'planAppDeploy' AND (p.typed_input ? 'revisionRef' OR (
       p.typed_input->'oci'->>'digest' = 'sha256:' || encode(artifact.digest::bytea, 'hex')
-      AND coalesce(p.typed_input->'oci'->>'registryRef', app.registry_id::text) = registry.id::text
+      AND coalesce(p.typed_input->'oci'->>'registryRef', application.registry_id::text) = registry.id::text
     )))
     OR (o.action = 'planAppRestart' AND o.release_id IS NULL
       AND placement.issued_restart_ordinal > 0 AND restart.change->>'After' = placement.issued_restart_ordinal::text
@@ -305,7 +311,7 @@ func loadDockerStep(ctx context.Context, tx pgx.Tx, key ports.StepKey) (DockerSt
 	input.Shift = shift.shift()
 	input.LogicalStep = work.StepNumber(unsignedStepNumber(logicalStep))
 	input.Stage, input.Routes = RolloutStage(unsignedStepNumber(stage)), unsignedStepNumber(routes)
-	if input.Limits, err = rolloutLimits(minReady, drain); err != nil {
+	if input.Limits, err = rolloutLimits(minReady, drain, releases.MaxDrainTimeout); err != nil {
 		return input, err
 	}
 	return input, databaseError("could not finish planned worker step", rows.Err())

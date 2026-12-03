@@ -20,6 +20,7 @@ import (
 
 	"github.com/codename-dev/codename/internal/adapters/pki"
 	"github.com/codename-dev/codename/internal/adapters/postgres"
+	"github.com/codename-dev/codename/internal/domain/releases"
 	"github.com/codename-dev/codename/internal/platform/errcode"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports"
@@ -76,13 +77,16 @@ type connectorLedger struct {
 // step's connector.
 func TestConnectorLedger(t *testing.T) {
 	lab := newConnectorLedger(t)
+	lab.exec(`UPDATE codename.applications SET spec=jsonb_set(spec, '{placements,0,rollout}',
+    '{"minReadySeconds":12,"drainTimeout":21}'::jsonb) WHERE id='` + connectorApp + `'`)
 	service, revision := mustID(t, connectorService), mustID(t, ledgerRevision)
 	target, agent := mustID(t, connectorTarget), mustID(t, connectorAgent)
 	want := postgres.KubernetesStep{
 		Project: mustID(t, "00000000-0000-4000-8000-0000000000a2"), Environment: mustID(t, "00000000-0000-4000-8000-0000000000a3"),
 		Application: mustID(t, connectorApp), Service: service, Revision: revision, Placement: mustID(t, connectorPlacement),
 		Target: target, Agent: agent, Namespace: "ledger-workload", Repository: "docker.io/traefik/whoami", Port: 80,
-		ImageDigest: lab.image, Policy: 1, Generation: 1, Enrollment: 2, DrainTimeout: 4 * time.Second,
+		ImageDigest: lab.image, Policy: 1, Generation: 1, Enrollment: 2,
+		Limits: releases.Limits{MinReady: 12 * time.Second, DrainTimeout: 21 * time.Second},
 	}
 	if step, err := lab.probe(); err != nil || step != want {
 		t.Fatalf("worker reading = %+v, %v; want %+v", step, err, want)
@@ -104,7 +108,7 @@ func TestConnectorLedger(t *testing.T) {
 	})
 	if evidence.Namespace != want.Namespace || evidence.Retire || evidence.Service != service || evidence.Resource != service ||
 		evidence.Revision != revision || evidence.Target != target || evidence.Agent != agent ||
-		evidence.Repository != want.Repository || evidence.Port != 80 || evidence.ImageDigest != lab.image ||
+		evidence.Repository != want.Repository || evidence.Port != 80 || evidence.ImageDigest != lab.image || evidence.Limits != want.Limits ||
 		evidence.Fence != 1 || evidence.Enrollment != 2 || !bytes.Equal(evidence.Input, prepare) || len(evidence.Signature) != 0 ||
 		evidence.Lease.Token != fence.Token || evidence.Lease.Key.HolderID != lab.holder || evidence.Lease.WorkDigest != sha256.Sum256(prepare) {
 		t.Fatalf("signer evidence = %+v", evidence)
@@ -167,7 +171,7 @@ func TestConnectorLedger(t *testing.T) {
 		{"an application generation after the proposal",
 			"UPDATE codename.applications SET generation = generation + 1 WHERE id = '" + connectorApp + "'",
 			"UPDATE codename.applications SET generation = generation - 1 WHERE id = '" + connectorApp + "'",
-			nil, postgres.ErrNotFound},
+			errcode.WORK001, postgres.ErrNotFound},
 	} {
 		lab.exec(change.apply)
 		_, proposed := lab.probe()

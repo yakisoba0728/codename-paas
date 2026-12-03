@@ -109,6 +109,11 @@ func TestK3sProductRollout(t *testing.T) {
 	t.Log("최초 결속: PREPARE -> SHIFT(기대 리비전 없음) -> SHIFT 재검증, 안정 Service가 첫 리비전을 서빙")
 
 	lab.seedRelease(second)
+	// The accepted application policy can differ from the retained revision snapshot.
+	lab.sql(`UPDATE applications SET (spec,spec_digest)=
+    (SELECT spec,sha256(convert_to(spec::text,'UTF8'))
+     FROM (SELECT jsonb_set(applications.spec,'{placements,0,rollout,drainTimeout}','6') AS spec) AS updated)
+WHERE id=$1`, k3sApp)
 	// The signer derives the serving revision from node receipts. Rows the worker can write must not move it.
 	f.sql(`INSERT INTO release_placement_states (org_id,project_id,environment_id,application_id,placement_id,active_revision_id,last_healthy_revision_id)
 SELECT org_id,project_id,environment_id,application_id,id,$2,$2 FROM placements WHERE id=$1
@@ -152,10 +157,10 @@ func (lab *k3sLab) assertK3sDrain(operation string) {
 	lab.query("SELECT canonical_input FROM step_signing_intents WHERE operation_id=$1 AND authorized_action='RetireRevision'", &input, operation)
 	retirement := must(agentwire.DecodeEnvelopeInput(input)).GetRetireRevision()
 	var waited bool
-	lab.query(`SELECT i.issued_at >= r.committed_at+interval '4 seconds'
+	lab.query(`SELECT i.issued_at >= r.committed_at+interval '6 seconds'
 FROM step_signing_intents i JOIN work_receipts r USING (org_id,operation_id)
 WHERE i.operation_id=$1 AND i.authorized_action='RetireRevision' AND r.step_no=3 AND r.phase='Completed'`, &waited, operation)
-	if retirement.GetDrainTimeoutSeconds() != 4 || !waited {
+	if retirement.GetDrainTimeoutSeconds() != 6 || !waited {
 		lab.t.Fatalf("retirement did not honor the approved drain: seconds=%d waited=%t", retirement.GetDrainTimeoutSeconds(), waited)
 	}
 }

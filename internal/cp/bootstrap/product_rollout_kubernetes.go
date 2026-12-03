@@ -100,7 +100,7 @@ func prepareKubernetesInput(installation work.ID, key ports.StepKey, s postgres.
 	var raw []byte
 	var err error
 	if action == work.ActionRetireRevision {
-		input, raw, err = agentwire.PrepareKubernetesRetirement(s.Service, revision, s.Namespace, s.DrainTimeout)
+		input, raw, err = agentwire.PrepareKubernetesRetirement(s.Service, revision, s.Namespace, s.Limits.DrainTimeout)
 	} else {
 		var spec runtime.KubernetesRevisionSpec
 		if spec, err = connectorRevisionSpec(s.Service, s.Revision, s.Repository, s.ImageDigest, s.Port, stage, revision); err == nil {

@@ -25,26 +25,7 @@ type KubernetesStep struct {
 	ImageDigest                                                                    work.Digest
 	Policy, Generation, Enrollment                                                 uint64
 	RestartOrdinal, PreviousOrdinal                                                uint64
-	DrainTimeout                                                                   time.Duration
-}
-
-const connectorLimitsJoin = `
-LEFT JOIN LATERAL (` + rolloutLimitColumns + `
-    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(revision.immutable_spec->'placements')='array'
-         THEN revision.immutable_spec->'placements' END) AS entry
-    WHERE entry->>'name'=placement.name::text
-    LIMIT 1
-) AS rollout ON true`
-
-func connectorDrainTimeout(seconds int32) (time.Duration, error) {
-	switch {
-	case seconds == -1:
-		return releases.DefaultDrainTimeout, nil
-	case seconds < 1 || seconds > 300:
-		return 0, errcode.REQ006
-	default:
-		return time.Duration(seconds) * time.Second, nil
-	}
+	Limits                                                                         releases.Limits
 }
 
 const connectorRestartJoin = `
@@ -82,9 +63,9 @@ const kubernetesStepInput = `
 SELECT o.project_id, o.environment_id, application.id, service.id, revision.id, placement.id, target.id, agent.id,
        binding.namespace::text, image.repository, artifact.digest::bytea, backend.number,
        o.policy_generation::bigint, application.generation::bigint, agent.enrollment_generation::bigint,
-       coalesce(restart.issued_ordinal,0)::bigint, coalesce(restart.previous_ordinal,0)::bigint, coalesce(rollout.drain,-1)
+       coalesce(restart.issued_ordinal,0)::bigint, coalesce(restart.previous_ordinal,0)::bigint, coalesce(rollout.min_ready,-1), coalesce(rollout.drain,-1)
 FROM operations AS o
-JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)
+JOIN change_plans AS p ON (p.org_id, p.id, p.plan_digest) = (o.org_id, o.plan_id, o.plan_digest)` + approvedRolloutReleaseJoin + `
 JOIN applications AS application ON (application.org_id, application.id) = (o.org_id, o.subject_id)
 JOIN placements AS placement ON (placement.org_id, placement.application_id) = (application.org_id, application.id)
 JOIN services AS service ON (service.org_id, service.id) = (placement.org_id, placement.service_id)
@@ -98,9 +79,9 @@ JOIN revisions AS revision ON (revision.org_id, revision.application_id) = (appl
          OR (revision.origin_operation_id = o.id AND revision.origin_plan_id = p.id AND p.typed_input ? 'oci'))))
 JOIN revision_artifacts AS ra ON (ra.org_id, ra.revision_id) = (revision.org_id, revision.id)
 JOIN artifact_submissions AS artifact ON (artifact.org_id, artifact.id) = (ra.org_id, ra.artifact_id)
-JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + revisionImageJoin + connectorLimitsJoin + `
+JOIN registry_accounts AS registry ON (registry.org_id, registry.id) = (artifact.org_id, artifact.registry_id)` + revisionImageJoin + rolloutLimitsJoin + `
 WHERE o.org_id = $1 AND o.id = $2 AND o.trust_generation = $3 AND placement.id = $4
-  AND o.authority = 'managed' AND o.scope_kind = 'environment' AND p.phase = 'Applied'` + matchesRevisionImage + `
+  AND o.authority = 'managed' AND o.scope_kind = 'environment' AND p.phase = 'Applied'` + matchesRevisionImage + approvedRolloutGeneration + `
   AND placement.desired_replicas = 1 AND member.runtime = 'kubernetes' AND target.runtime = 'kubernetes'
   AND agent.approved_at IS NOT NULL AND agent.revoked_at IS NULL AND agent.trust_generation = o.trust_generation
   AND agent.approved_roles = ARRAY['cluster-connector']::agent_role[]` + connectorReleaseApproval + ` LIMIT 2`
@@ -168,7 +149,7 @@ func loadKubernetesStep(ctx context.Context, tx pgx.Tx, key ports.StepKey, place
 	var step KubernetesStep
 	var project, env, app, service, revision, placement, target, agent pgtype.UUID
 	var digest []byte
-	var port, drain int32
+	var port, minReady, drain int32
 	var policy, generation, enrollment, issued, previous int64
 	rows, err := tx.Query(ctx, kubernetesStepInput, postgresID(key.OrganizationID), postgresID(ports.ID(key.OperationID)),
 		signedStepGeneration(uint64(key.TrustGeneration)), postgresID(placementID))
@@ -183,7 +164,7 @@ func loadKubernetesStep(ctx context.Context, tx pgx.Tx, key ports.StepKey, place
 		return step, errcode.WORK001
 	}
 	if err := rows.Scan(&project, &env, &app, &service, &revision, &placement, &target, &agent, &step.Namespace, &step.Repository,
-		&digest, &port, &policy, &generation, &enrollment, &issued, &previous, &drain); err != nil {
+		&digest, &port, &policy, &generation, &enrollment, &issued, &previous, &minReady, &drain); err != nil {
 		return step, databaseError("could not read planned connector step", err)
 	}
 	if rows.Next() || len(digest) != len(step.ImageDigest) || port <= 0 || port > 65535 {
@@ -194,7 +175,7 @@ func loadKubernetesStep(ctx context.Context, tx pgx.Tx, key ports.StepKey, place
 	step.Port, step.ImageDigest = unsignedStepNumber(port), work.Digest(digest)
 	step.Policy, step.Generation, step.Enrollment = unsignedCounter(policy), unsignedCounter(generation), unsignedCounter(enrollment)
 	step.RestartOrdinal, step.PreviousOrdinal = unsignedCounter(issued), unsignedCounter(previous)
-	if step.DrainTimeout, err = connectorDrainTimeout(drain); err != nil {
+	if step.Limits, err = rolloutLimits(minReady, drain, releases.MaxConnectorDrainTimeout); err != nil {
 		return step, err
 	}
 	return step, databaseError("could not finish planned connector step", rows.Err())
@@ -267,7 +248,7 @@ func (store *Store) SettleKubernetesCommand(ctx context.Context, scope model.Ten
 			return errcode.WORK001
 		}
 		if token.Phase == releases.Drain && run.Current.Retiring.ID != (work.ID{}) {
-			if err := db.awaitConnectorDrain(ctx, *run.Current, run.Results[len(run.Results)-1].ObservedAt); err != nil {
+			if err := db.awaitConnectorDrain(ctx, key, run.Current.PlacementID, run.Results[len(run.Results)-1].ObservedAt); err != nil {
 				return err
 			}
 		}
@@ -284,22 +265,29 @@ func (connectorDrainPending) Error() string { return "the previous connector rev
 
 func (d connectorDrainPending) RetryAfter() time.Duration { return time.Duration(d) }
 
-func (db *tenantTx) awaitConnectorDrain(ctx context.Context, cmd releases.Command, verified time.Time) error {
-	var seconds int32
+func (db *tenantTx) awaitConnectorDrain(ctx context.Context, key ports.StepKey, placement work.ID, verified time.Time) error {
+	var minReady, drain int32
 	err := db.raw.QueryRow(ctx, `
-SELECT coalesce(rollout.drain,-1)
-FROM revisions AS revision
-JOIN placements AS placement ON (placement.org_id,placement.application_id)=(revision.org_id,revision.application_id)`+connectorLimitsJoin+`
-WHERE revision.org_id=$1 AND revision.id=$2 AND placement.id=$3`,
-		db.org(), postgresID(cmd.Desired.ID), postgresID(cmd.PlacementID)).Scan(&seconds)
+SELECT coalesce(rollout.min_ready,-1), coalesce(rollout.drain,-1)
+FROM operations AS o
+JOIN change_plans AS p ON (p.org_id,p.id,p.plan_digest)=(o.org_id,o.plan_id,o.plan_digest)`+approvedRolloutReleaseJoin+`
+JOIN applications AS application ON (application.org_id,application.id)=(o.org_id,o.subject_id)
+JOIN release_placements AS chosen ON (chosen.org_id,chosen.release_id,chosen.placement_id)=(o.org_id,release.id,$4)
+JOIN placements AS placement ON (placement.org_id,placement.application_id,placement.id)=(application.org_id,application.id,chosen.placement_id)`+rolloutLimitsJoin+`
+WHERE (o.org_id,o.id,o.trust_generation)=($1,$2,$3) AND p.phase='Applied'`+approvedRolloutGeneration,
+		db.org(), postgresID(work.ID(key.OperationID)), signedStepGeneration(uint64(key.TrustGeneration)), postgresID(placement)).
+		Scan(&minReady, &drain)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errcode.WORK001
+	}
 	if err != nil {
 		return databaseError("could not read connector drain approval", err)
 	}
-	timeout, err := connectorDrainTimeout(seconds)
+	limits, err := rolloutLimits(minReady, drain, releases.MaxConnectorDrainTimeout)
 	if err != nil {
 		return err
 	}
-	if remaining := time.Until(verified.Add(timeout)); remaining > 0 {
+	if remaining := time.Until(verified.Add(limits.DrainTimeout)); remaining > 0 {
 		return connectorDrainPending(remaining)
 	}
 	return nil
