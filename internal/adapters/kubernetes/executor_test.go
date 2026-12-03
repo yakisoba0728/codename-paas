@@ -301,8 +301,9 @@ func (a *apiFixture) seedReadyEndpoint(t *testing.T, executor *Executor, revisio
 	a.putObject(t, "/apis/discovery.k8s.io/v1/namespaces/"+stamp.Namespace+"/endpointslices", &discovery.EndpointSliceList{
 		TypeMeta: meta.TypeMeta{APIVersion: discovery.SchemeGroupVersion.String(), Kind: "EndpointSliceList"},
 		Items: []discovery.EndpointSlice{{
-			ObjectMeta: meta.ObjectMeta{Labels: map[string]string{discovery.LabelManagedBy: endpointsController},
+			ObjectMeta: meta.ObjectMeta{Labels: map[string]string{discovery.LabelManagedBy: endpointsController, discovery.LabelServiceName: stamp.Name},
 				OwnerReferences: []meta.OwnerReference{fixtureOwner("v1", "Service", stamp.Name, stamp.Name)}},
+			Ports: []discovery.EndpointPort{{Name: new("http"), Port: new(int32(revision.Port))}},
 			Endpoints: []discovery.Endpoint{{Conditions: discovery.EndpointConditions{Ready: new(true)},
 				Addresses: []string{pod.Status.PodIPs[0].IP},
 				TargetRef: &core.ObjectReference{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name, UID: pod.UID}}},

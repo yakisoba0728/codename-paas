@@ -33,7 +33,7 @@ func TestStablePortsAndDrainJournal(t *testing.T) {
 	active.UID = "fixture-service"
 	executor.kube = fake.NewSimpleClientset(active, previous, candidate)
 	action := runtime.KubernetesRouteSpec{Ref: revision.Ref, RevisionID: revision.RevisionID, PortName: "http"}
-	selected, err := executor.selectCandidate(t.Context(), active, candidate, action)
+	selected, err := executor.selectCandidate(t.Context(), active, candidate, action, revision.Replicas)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestSelectCandidatePreservesLegacyAndRejectsRemovedRoutePort(t *testing.T) 
 	}
 	_, err := executor.selectCandidate(t.Context(), active, candidate, runtime.KubernetesRouteSpec{
 		Ref: next.Ref, PortName: "http", RevisionID: next.RevisionID,
-	})
+	}, next.Replicas)
 	if !errors.Is(err, errcode.REQ006) || !reflect.DeepEqual(active.Spec.Selector, stamp.Labels) {
 		t.Fatalf("old route port removal: %v", err)
 	}
@@ -95,6 +95,8 @@ func TestEndpointSlicesOnlyStableServiceOwnedReadyPods(t *testing.T) {
 	revision := guardedRevision()
 	deployment := executor.deployment(executor.metadata(revision.Ref), revision)
 	deployment.UID = "candidate"
+	deployment.Generation = 2
+	deployment.Status = apps.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}
 	service := service(executor.metadata(revision.Ref), deployment, portsForDeployment(deployment))
 	service.UID = "fixture-service"
 	set := &apps.ReplicaSet{ObjectMeta: meta.ObjectMeta{Name: deployment.Name + "-set", Namespace: service.Namespace, UID: "fixture-set",
@@ -112,6 +114,7 @@ func TestEndpointSlicesOnlyStableServiceOwnedReadyPods(t *testing.T) {
 			Labels:          map[string]string{discovery.LabelServiceName: service.Name, discovery.LabelManagedBy: endpointsController},
 			OwnerReferences: []meta.OwnerReference{fixtureOwner("v1", "Service", service.Name, string(service.UID))},
 		},
+		Ports: []discovery.EndpointPort{{Name: new("http"), Port: new(int32(revision.Port))}},
 		Endpoints: []discovery.Endpoint{{
 			TargetRef:  &core.ObjectReference{Kind: "Pod", Namespace: service.Namespace, Name: pod.Name, UID: pod.UID},
 			Addresses:  []string{pod.Status.PodIPs[0].IP},
@@ -119,12 +122,29 @@ func TestEndpointSlicesOnlyStableServiceOwnedReadyPods(t *testing.T) {
 		}},
 	}
 	for _, sample := range []struct {
-		name    string
-		mutate  func(*core.Service, *apps.ReplicaSet, *core.Pod, *discovery.EndpointSlice)
-		want    bool
-		wantErr error
+		name             string
+		mutate           func(*core.Service, *apps.ReplicaSet, *core.Pod, *discovery.EndpointSlice)
+		mutateDeployment func(*apps.Deployment)
+		minimum          int32
+		want             bool
+		wantErr          error
 	}{
 		{name: "all ready", want: true},
+		{name: "signed replica minimum", minimum: 2},
+		{name: "owned empty slice", mutate: func(_ *core.Service, _ *apps.ReplicaSet, pod *core.Pod, slice *discovery.EndpointSlice) {
+			pod.Status.Conditions = nil
+			slice.Endpoints = nil
+		}},
+		{name: "candidate generation changed", mutateDeployment: func(current *apps.Deployment) { current.Generation++ }},
+		{name: "controller has not observed generation", mutateDeployment: func(current *apps.Deployment) { current.Status.ObservedGeneration-- }},
+		{name: "candidate was replaced", mutateDeployment: func(current *apps.Deployment) { current.UID = "replacement" }},
+		{name: "candidate scaled to zero", mutateDeployment: func(current *apps.Deployment) { current.Spec.Replicas = new(int32(0)) }},
+		{name: "wrong endpoint port name", mutate: func(_ *core.Service, _ *apps.ReplicaSet, _ *core.Pod, slice *discovery.EndpointSlice) {
+			slice.Ports[0].Name = new("another")
+		}},
+		{name: "wrong endpoint port number", mutate: func(_ *core.Service, _ *apps.ReplicaSet, _ *core.Pod, slice *discovery.EndpointSlice) {
+			slice.Ports[0].Port = new(int32(9090))
+		}},
 		{name: "selector changed", mutate: func(service *core.Service, _ *apps.ReplicaSet, _ *core.Pod, _ *discovery.EndpointSlice) {
 			service.Spec.Selector[revisionKey] = "earlier"
 		}},
@@ -161,8 +181,13 @@ func TestEndpointSlicesOnlyStableServiceOwnedReadyPods(t *testing.T) {
 			if sample.mutate != nil {
 				sample.mutate(current, controller, actual, endpoints)
 			}
-			executor := &Executor{config: executor.config, kube: fake.NewSimpleClientset(current, controller, actual, endpoints)}
-			ready, err := executor.endpointsReady(t.Context(), service, deployment)
+			live := deployment.DeepCopy()
+			if sample.mutateDeployment != nil {
+				sample.mutateDeployment(live)
+			}
+			executor := &Executor{config: executor.config, kube: fake.NewSimpleClientset(current, live, controller, actual, endpoints)}
+			ready, err := executor.serving(t.Context(), service, deploymentTarget(deployment, max(revision.Replicas, sample.minimum)), "",
+				runtime.ExpectedService{Revision: revision.RevisionID})
 			if ready != sample.want || !errors.Is(err, sample.wantErr) {
 				t.Fatalf("endpoint readiness = %t, %v", ready, err)
 			}
