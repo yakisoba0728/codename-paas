@@ -85,6 +85,8 @@ regression() {
     python3 -I scripts/ci/test_host_k3s_lock.py
     python3 -I test/security/rc/test_evidence.py
     python3 -I "$quality/go-boundaries.py" "$arch" "$lint_tool"
+    # test-race cannot run redact's alloc_test.go: the race detector drops sync.Pool entries and swamps the counts.
+    go test -count=1 ./internal/platform/redact
 }
 
 test_migrations() (
