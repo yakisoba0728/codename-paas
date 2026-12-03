@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from licenses import MODULE, REVIEWED_FILES, UNMODIFIED_MPL, check, libc_test_license
+from licenses import LICENSE_FILES, MODULE, REVIEWED_FILES, UNMODIFIED_MPL, check, libc_test_license
 
 
 class LicenseTests(unittest.TestCase):
@@ -32,14 +32,18 @@ class LicenseTests(unittest.TestCase):
     def test_reviewed_files_require_exact_evidence(self):
         for (name, version, path, digest), license_id in REVIEWED_FILES.items():
             with self.subTest(module=name):
-                self.assertFalse(self.result(name, version, path, digest, license_id))
-                self.assertTrue(self.result(name, version, path, "sha256:" + "0" * 64, license_id))
-                self.assertTrue(self.result(name, "v999.0.0", path, digest, license_id))
-                self.assertTrue(self.result(name, version, "another-file", digest, license_id))
-                self.assertTrue(self.result(name, version, path, digest, license_id, include_license=False))
-                self.assertTrue(self.result(name, version, path, digest, "GPL-3.0-only"))
-                self.assertFalse(self.result(name, version, path, digest, license_id, license_paths=("sub/LICENSE", "LICENSE")))
-                self.assertTrue(self.result(name, version, path, digest, license_id, license_paths=("sub/LICENSE",)))
+                canonical = LICENSE_FILES.get((name, version), "LICENSE")
+                args = name, version, path, digest, license_id
+                self.assertFalse(self.result(*args, license_paths=(canonical,)))
+                self.assertFalse(self.result(*args, license_paths=("sub/LICENSE", canonical)))
+                self.assertTrue(self.result(*args, include_license=False))
+                self.assertTrue(self.result(*args, license_paths=("sub/LICENSE",)))
+                self.assertTrue(self.result(name, version, path, "sha256:" + "0" * 64, license_id,
+                                            license_paths=(canonical,)))
+                self.assertTrue(self.result(name, "v999.0.0", path, digest, license_id, license_paths=(canonical,)))
+                self.assertTrue(self.result(name, version, "another-file", digest, license_id,
+                                            license_paths=(canonical,)))
+                self.assertTrue(self.result(name, version, path, digest, "GPL-3.0-only", license_paths=(canonical,)))
 
     def test_classified_documentation_license_is_file_scoped(self):
         name, version = "github.com/opencontainers/go-digest", "v1.0.0"

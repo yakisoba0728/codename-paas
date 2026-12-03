@@ -21,6 +21,9 @@ var errUsage = errors.New(usage)
 
 // Run validates the outbound gateway origin before entering the agent lifecycle.
 func Run(ctx context.Context, args []string, output io.Writer) int {
+	if len(args) > 0 && args[0] == "upgrade" {
+		return runAgentUpgrade(ctx, args[1:], output)
+	}
 	if len(args) > 0 && args[0] == "runtime-uplink" {
 		if err := uplink.Run(ctx, args[1:]); err != nil {
 			_, _ = fmt.Fprintln(output, "workload uplink failed")

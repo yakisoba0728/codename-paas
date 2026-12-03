@@ -12487,6 +12487,12 @@ components:
           $ref: '#/components/schemas/RecoveryStatus'
           readOnly: true
           description: 기록된 설치 복구의 원인·단계·비상 여부.
+        availableVersion:
+          type: string
+          maxLength: 100
+        minSafeVersion:
+          type: string
+          maxLength: 100
     OnboardingStatus:
       type: object
       additionalProperties: false

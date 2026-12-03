@@ -4,18 +4,23 @@ package e2e
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/codename-dev/codename/internal/adapters/traefik"
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
+	httpprobe "github.com/codename-dev/codename/internal/transport/egress/probe"
 )
 
 const routeHost = "edge.e2e.example.test"
@@ -36,6 +41,7 @@ type routeResult struct {
 	Applied    time.Time       `json:"applied"`
 	Observed   time.Time       `json:"observed"`
 	Revision   string          `json:"revision"`
+	PublishAge float64         `json:"publish_age_s"`
 	Rejected   bool            `json:"rejected,omitempty"`
 	Error      string          `json:"error,omitempty"`
 }
@@ -43,11 +49,23 @@ type routeResult struct {
 func TestServeEdge(t *testing.T) {
 	ctx := fixtureContext(t)
 	client := probeClient(t)
+	pem, err := os.ReadFile(filepath.Join(fixtureDir(t), "cert.pem"))
+	require(t, err)
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pem) {
+		t.Fatal("invalid fixture certificate")
+	}
+	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12, ServerName: routeHost}
 	address := os.Getenv("CN_E2E_EDGE")
 	probe := func(ctx context.Context, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
 		return probeRoute(ctx, client, address, host)
 	}
-	renderer, err := traefik.New(ctx, fixtureDir(t), probe, traefik.Options{EntryPoint: "web", ProbeTimeout: 4 * time.Second})
+	healthLog, err := os.Create(filepath.Join(fixtureDir(t), "health.jsonl"))
+	require(t, err)
+	t.Cleanup(func() { require(t, healthLog.Close()) })
+	renderer, err := traefik.New(ctx, fixtureDir(t), probe, traefik.Options{
+		EntryPoint: "web", ProbeTimeout: 4 * time.Second, BackendProbe: recordFailedHealth(healthLog),
+	})
 	require(t, err)
 	t.Cleanup(func() { require(t, renderer.Close()) })
 
@@ -65,12 +83,29 @@ func TestServeEdge(t *testing.T) {
 		response, err := probe(ctx, routeHost)
 		require(t, err)
 		result.Revision = response.Revision
+		result.PublishAge = time.Since(result.Applied).Seconds()
 		return result
 	})
 }
 
+func recordFailedHealth(log *os.File) traefik.BackendProbe {
+	return func(ctx context.Context, endpoint runtime.ApprovedEndpoint, path string) (int, error) {
+		host, err := netip.ParseAddr(endpoint.Host)
+		if err != nil {
+			return 0, err
+		}
+		status, err := httpprobe.PrivateHTTP(ctx, netip.AddrPortFrom(host, endpoint.Port), path)
+		if err != nil || status < 200 || status >= 400 {
+			_, writeErr := fmt.Fprintf(log, "{\"host\":%q,\"wall_ns\":%d,\"status\":%d}\n",
+				endpoint.Host, time.Now().UnixNano(), status)
+			err = errors.Join(err, writeErr)
+		}
+		return status, err
+	}
+}
+
 func probeRoute(ctx context.Context, client *http.Client, address string, host runtime.ApprovedHostname) (traefik.ProbeResponse, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/", nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+address+"/", nil)
 	if err != nil {
 		return traefik.ProbeResponse{}, err
 	}
@@ -90,7 +125,7 @@ func changeRoute(ctx context.Context, renderer *traefik.Renderer, last *runtime.
 	ref := work.ResourceRef{ID: work.ID{6}, Generation: command.Generation, Fence: work.ResourceFence(command.Generation)}
 	intent := runtime.RouteIntent{Resource: ref, Hostname: routeHost}
 	for _, address := range command.Backends {
-		intent.Backends = append(intent.Backends, runtime.ApprovedEndpoint{Host: address, Port: 8080})
+		intent.Backends = append(intent.Backends, runtime.ApprovedEndpoint{Host: address, Port: 8080, Health: runtime.BackendHealth{Kind: runtime.ProbeHTTP, Path: "/ready"}})
 	}
 	key := work.WorkKey{InstallationID: work.ID{1}, OrganizationID: work.ID{2}, OperationID: work.ID{3}, TargetID: work.ID{4}}
 	target := work.TargetRef{Kind: work.RuntimeDocker, TargetID: key.TargetID, AgentID: work.ID{5}}

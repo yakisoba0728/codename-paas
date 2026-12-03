@@ -17,6 +17,8 @@
 관리자 초기화 소켓은 API 전용 디렉터리에 별도로 둔다.
 
 `db/roles.sql`의 NOLOGIN 역할을 사용한다. 각 프로세스에는 별도의 NOINHERIT 로그인과 고유 자격을 발급한다.
+DB를 준비할 때는 `db/roles.sql`, `db/database-access.sql` 순서로 실행한다.
+새 설치에서는 `db/new-install-schemas.sql`을 이어서 실행한다. 복원에서는 아카이브가 스키마를 생성한다.
 각 로그인에는 대응 `codename_<role>` 멤버십만 `WITH INHERIT FALSE, SET TRUE`로 부여한다.
 마이그레이션과 초기 시드 자격은 런타임에 배치하지 않는다.
 새 설치는 `db/database-access.sql`과 `db/new-install-schemas.sql`을 순서대로 적용한다.

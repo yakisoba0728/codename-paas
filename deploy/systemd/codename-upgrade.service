@@ -1,0 +1,12 @@
+[Unit]
+Description=Codename host automatic upgrade
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/codename/upgrade.json
+
+[Service]
+Type=oneshot
+User=root
+UMask=0022
+EnvironmentFile=/etc/codename/upgrade.env
+ExecStart=/usr/local/bin/codename-server upgrade --auto

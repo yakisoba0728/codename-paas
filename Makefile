@@ -39,7 +39,7 @@ test-k3s-host: ## 보호 후보의 실제 호스트 제한 자격·Gateway 적�
 test-providers: ## PROVIDER_MODE=mock이 기본. live는 보호된 야간/RC 시험 전용
 test-regression: ## SEC-REQ·주입 코퍼스·합성 카나리·경쟁 회귀
 test-e2e: ## API·CLI·MCP 실제 프로세스, 지원 경계 및 부하 증거
-test-upgrade-restore: ## 이전 아티팩트 업그레이드와 새 CP 복원·재신뢰
+test-upgrade-restore: ## 업그레이드 서명·실패 잠금·호환 복귀와 UP-INV-06 DinD 리허설
 ci-pr: ## PR 공통 게이트, 참조 환경 스모크와 후보 증거
 ci-round: ## IR=0 공통 게이트와 IR=1..6 회차별 누적 통합 시험
 ci-nightly: ## 보호된 VM·실계정 공급자·장애 순환과 증거
@@ -48,3 +48,11 @@ ci-clean: ## RUN_ID에 결속한 시험 자원 정리와 잔여 자원 보고
 
 $(CI_TARGETS):
 	@$(CI_CHECK) "$@"
+
+PERF_TARGETS := test-perf-edge test-perf-dind test-perf-cp test-perf-queue test-perf-revocation test-perf-k3s-gateway test-perf-k3s-ingress nightly-perf-onboarding nightly-perf-outage
+.PHONY: $(PERF_TARGETS) test-rc-ledger
+$(PERF_TARGETS):
+	@umask 022 && python3 -E -B test/e2e/run_performance.py $(patsubst test-perf-%,%,$(patsubst nightly-perf-%,%,$@))
+
+test-rc-ledger:
+	@umask 022 && python3 -I test/security/rc/evidence.py "$(if $(RC_EVIDENCE_DIR),$(RC_EVIDENCE_DIR),dist/ci/rc-ledger)" $(if $(RC_STRICT),--strict)

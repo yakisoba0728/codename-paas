@@ -45,6 +45,9 @@ func RunWithOutput(ctx context.Context, args []string, stdout, output io.Writer)
 	if len(args) > 0 && args[0] == "backup" {
 		return runArchiveCommand(ctx, args[1:], output)
 	}
+	if len(args) > 0 && args[0] == "upgrade" {
+		return runUpgrade(ctx, args[1:], output)
+	}
 	if len(args) > 0 && args[0] == "restore" {
 		return runRestoreCommand(ctx, args[1:], output)
 	}
@@ -53,7 +56,7 @@ func RunWithOutput(ctx context.Context, args []string, stdout, output io.Writer)
 	}
 	role, err := configuration(args, os.Getuid(), os.Geteuid())
 	if errors.Is(err, flag.ErrHelp) {
-		_, _ = fmt.Fprintln(output, usage+"\n"+installUsage+"\n"+restoreUsage+"\nusage: codename-server status [--socket PATH]")
+		_, _ = fmt.Fprintln(output, usage+"\n"+installUsage+"\n"+restoreUsage+"\n"+upgradeUsage+"\nusage: codename-server status [--socket PATH]")
 		return 0
 	}
 	if err != nil {

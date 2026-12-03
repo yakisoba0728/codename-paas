@@ -38,6 +38,8 @@ import (
 const apiAccount = "administrator@example.test"
 
 type apiFixture struct {
+	binary                       string
+	apiPID                       int
 	ctx                          context.Context
 	local, management            *http.Client
 	origin, setupToken, password string
@@ -104,7 +106,8 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	fixture.local = &http.Client{Transport: local, Timeout: 3 * time.Second}
 	t.Cleanup(fixture.management.CloseIdleConnections)
 
-	stop := startAPIBinary(t, ctx, root, workDir, []string{
+	fixture.binary = buildServer(t, ctx, root, workDir)
+	proc, stop := startRoleBinary(t, ctx, fixture.binary, "api", []string{
 		"CODENAME_INSTALLATION_ID=" + installation.String(),
 		"CODENAME_MANAGEMENT_ADDRESS=" + address,
 		"CODENAME_BOOTSTRAP_SOCKET=" + socket,
@@ -112,6 +115,7 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 		"CODENAME_DATABASE_DSN_FILE=" + dsnFile,
 	})
 	defer stop()
+	fixture.apiPID = proc.Pid
 
 	fixture.waitReady(t)
 	fixture.bootstrap(t)
@@ -175,13 +179,18 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 	require(t, err)
 	require(t, os.WriteFile(keyFile, data, 0o400))
 	env = append(env, "CODENAME_SECRET_RECIPIENTS_FILE="+keyFile)
+	_, stop := startRoleBinary(t, ctx, buildServer(t, ctx, root, directory), "api", env)
+	return stop
+}
+
+func buildServer(t *testing.T, ctx context.Context, root, directory string) string {
+	t.Helper()
 	binary := filepath.Join(directory, "codename-server")
 	goBinary, err := exec.LookPath("go")
 	require(t, err)
 	arguments := []string{"build", "-o", binary}
 	if coverdir := os.Getenv("CN_TEST_API_COVERDIR"); coverdir != "" {
 		arguments = append(arguments, "-cover", "-covermode=atomic", "-coverpkg=./cmd/codename-server,./internal/adapters/postgres")
-		env = append(env, "GOCOVERDIR="+coverdir)
 	}
 	arguments = append(arguments, "./cmd/codename-server")
 	build := exec.CommandContext(ctx, goBinary, arguments...)
@@ -189,7 +198,15 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("API binary build failed: %s", output)
 	}
-	proc := exec.CommandContext(ctx, binary, "--role", "api")
+	return binary
+}
+
+func startRoleBinary(t *testing.T, ctx context.Context, binary, role string, env []string) (*os.Process, func()) {
+	t.Helper()
+	proc := exec.CommandContext(ctx, binary, "--role", role)
+	if coverdir := os.Getenv("CN_TEST_API_COVERDIR"); coverdir != "" {
+		env = append(env, "GOCOVERDIR="+coverdir)
+	}
 	for _, value := range os.Environ() {
 		if !strings.HasPrefix(value, "CODENAME_") {
 			proc.Env = append(proc.Env, value)
@@ -209,13 +226,13 @@ func startAPIBinary(t *testing.T, ctx context.Context, root, directory string, e
 			if err != nil {
 				t.Errorf("API process failed: %v\nstderr tail:\n%s", err, tail)
 			}
-			if !strings.Contains(stderr, `"phase":"started"`) || !strings.Contains(stderr, `"phase":"stopped"`) {
+			if role != "worker" && (!strings.Contains(stderr, `"phase":"started"`) || !strings.Contains(stderr, `"phase":"stopped"`)) {
 				t.Errorf("API process did not record its lifecycle\nstderr tail:\n%s", tail)
 			}
 		})
 	}
 	t.Cleanup(stop)
-	return stop
+	return proc.Process, stop
 }
 
 func (f *apiFixture) waitReady(t *testing.T) {

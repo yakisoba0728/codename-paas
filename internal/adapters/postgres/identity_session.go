@@ -70,6 +70,9 @@ func (r *identityRows) lockSession(ctx context.Context, session, user pgtype.UUI
 }
 
 func (r *identityRows) InsertSession(ctx context.Context, session identity.Session) error {
+	if err := requireUpgradeWrites(ctx, r.q, r.owner.installation); err != nil {
+		return err
+	}
 	if err := r.checkRecoveryLogin(ctx, session.Subject, session.TrustGeneration); err != nil {
 		return err
 	}
@@ -88,6 +91,9 @@ func (r *identityRows) UpdateSession(ctx context.Context, session identity.Sessi
 }
 
 func (r *identityRows) InsertStepUp(ctx context.Context, challenge identity.StepUp) error {
+	if err := requireUpgradeWrites(ctx, r.q, r.owner.installation); err != nil {
+		return err
+	}
 	return databaseError("could not insert step-up challenge", r.q.InsertStepUpChallenge(ctx, sqlgen.InsertStepUpChallengeParams{
 		ID: postgresID(work.ID(challenge.ID)), SessionID: postgresID(challenge.SessionID),
 		RequestDigest: challenge.Binding[:], ChallengeExpiresAt: timestamp(challenge.ExpiresAt),

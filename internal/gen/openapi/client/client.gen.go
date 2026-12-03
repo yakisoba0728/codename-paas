@@ -2875,6 +2875,7 @@ type APIVersion string
 type AccessStatus struct {
 	AccessProfile            AccessStatusAccessProfile            `json:"accessProfile"`
 	AdminMfaConfigured       bool                                 `json:"adminMfaConfigured"`
+	AvailableVersion         *string                              `json:"availableVersion,omitempty"`
 	DrEvidenceConfigured     *bool                                `json:"drEvidenceConfigured,omitempty"`
 	IsolationProfile         AccessStatusIsolationProfile         `json:"isolationProfile"`
 	ListenAddresses          []string                             `json:"listenAddresses"`
@@ -2882,6 +2883,7 @@ type AccessStatus struct {
 	LoginRateLimitEnabled    bool                                 `json:"loginRateLimitEnabled"`
 	ManagementOrigin         string                               `json:"managementOrigin"`
 	ManagementTlsTermination AccessStatusManagementTlsTermination `json:"managementTlsTermination"`
+	MinSafeVersion           *string                              `json:"minSafeVersion,omitempty"`
 	OpenTailnetAccepted      *bool                                `json:"openTailnetAccepted,omitempty"`
 	PublicExposure           bool                                 `json:"publicExposure"`
 
