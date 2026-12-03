@@ -97,3 +97,60 @@ func awaitFirewallProbe(t *testing.T, ctx context.Context, docker dockerLab, inp
 		}
 	}
 }
+
+func testPullAnchorLoss(t *testing.T, ctx context.Context, docker dockerLab, builder *buildkit.Builder, request buildkit.Request) {
+	t.Helper()
+	writeDockerfile(t, request.ContextDir, "FROM "+buildkit.NetworkImage+"\nLABEL cn-r4-fixture=pull-only\n")
+	request.Secrets = nil
+	buildCtx, cancel := context.WithCancel(ctx)
+	finished := make(chan error, 1)
+	defer func() {
+		cancel()
+		<-finished
+	}()
+	go func() {
+		defer close(finished)
+		_, err := builder.Build(buildCtx, request)
+		finished <- err
+	}()
+	const build = "buildctl build --progress=quiet --frontend=dockerfile.v0 --opt=cmdline= --local=context=/context --local=dockerfile=/context --output=type=oci,dest=/output/image.tar"
+	id := awaitFirewallProbe(t, ctx, docker, request.ContextDir, build, finished)
+	name := strings.TrimPrefix(docker.must(t, ctx, "container", "inspect", "--format={{.Name}}", id), "/")
+	anchor := name + "-net"
+	awaitRegistryPackets(t, ctx, docker, anchor, finished)
+	// Leave the default DROP policy intact to interrupt sockets already pulling.
+	docker.must(t, ctx, "container", "exec", anchor, "/usr/sbin/iptables", "-F", "OUTPUT")
+	select {
+	case err := <-finished:
+		if !errors.Is(err, buildkit.ErrBuild) || errors.Is(err, buildkit.ErrCleanup) ||
+			!strings.Contains(err.Error(), "anchor network policy") {
+			t.Fatalf("registry pull did not cancel on its changed anchor filter: %v", err)
+		}
+	case <-time.After(50 * time.Second):
+		t.Fatal("registry pull survived removal of its anchor filter")
+	}
+	t.Log("observed public registry traffic from a pull-only build before flushing OUTPUT, then verified cancellation and cleanup")
+}
+
+func awaitRegistryPackets(t *testing.T, ctx context.Context, docker dockerLab, anchor string, finished <-chan error) {
+	t.Helper()
+	deadline := time.NewTimer(15 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-deadline.C:
+			t.Fatal("pull-only build did not emit public traffic")
+		case err := <-finished:
+			t.Fatalf("pull-only build ended before filter mutation: %v", err)
+		case <-tick.C:
+			save := docker.must(t, ctx, "container", "exec", anchor, "/usr/sbin/iptables-save", "-c", "-t", "filter")
+			for line := range strings.SplitSeq(save, "\n") {
+				if strings.Contains(line, "-A OUTPUT -m addrtype --dst-type UNICAST -j ACCEPT") && !strings.HasPrefix(line, "[0:") {
+					return
+				}
+			}
+		}
+	}
+}

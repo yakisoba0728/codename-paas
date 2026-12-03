@@ -170,10 +170,16 @@ func (session buildSession) export(ctx context.Context, expected networkFilters,
 	for {
 		select {
 		case err := <-done:
+			// A lost filter can break the network before the periodic check runs.
+			if ctx.Err() == nil {
+				if filterErr := session.checkFilter(ctx, expected); filterErr != nil {
+					return filterErr
+				}
+			}
 			if err != nil {
 				return sessionError("export", err)
 			}
-			return session.checkFilter(ctx, expected)
+			return ctx.Err()
 		case err := <-stopped:
 			return sessionError("network stopped", errors.Join(ErrBuild, err))
 		case <-ticker.C:

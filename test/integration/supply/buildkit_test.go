@@ -115,6 +115,10 @@ RUN set -eu; if output=$(iptables -N CN_RUN_TEST 2>&1); then iptables -X CN_RUN_
 		testAnchorRuleLoss(t, ctx, docker, builder, request)
 		assertEmpty(t, artifactDir)
 	})
+	t.Run("cancels an in-progress registry pull when anchor rules disappear", func(t *testing.T) {
+		testPullAnchorLoss(t, ctx, docker, builder, request)
+		assertEmpty(t, artifactDir)
+	})
 	t.Run("cancels the export when the network namespace anchor stops", func(t *testing.T) {
 		testCancelBuild(t, ctx, docker, builder, request, true)
 		assertEmpty(t, artifactDir)
