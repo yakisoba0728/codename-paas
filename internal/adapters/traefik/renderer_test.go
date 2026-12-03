@@ -437,6 +437,9 @@ func TestRenderHTTP01Resolver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(string(config.Document), "customResponseHeaders") {
+		t.Fatal("the public route must preserve the workload's response headers")
+	}
 	var body document
 	if err := json.Unmarshal(config.Document, &body); err != nil {
 		t.Fatal(err)
