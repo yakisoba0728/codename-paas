@@ -12,7 +12,7 @@ import (
 	"github.com/codename-dev/codename/internal/gen/openapi/server"
 )
 
-func TestCTGEN01ExposureMatchesSourceAndRegisteredRoutes(t *testing.T) {
+func TestIR1C01ExposureMatchesSourceAndRegisteredRoutes(t *testing.T) {
 	source, err := openapi3.NewLoader().LoadFromFile("../../../api/openapi/openapi.yaml")
 	if err != nil {
 		t.Fatal(err)
