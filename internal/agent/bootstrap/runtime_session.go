@@ -52,7 +52,9 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 			AgentId: config.Target.AgentID.String(), TargetId: config.Target.TargetID.String(),
 			EnrollmentGeneration: s.EnrollmentGeneration, TrustGeneration: s.TrustGeneration,
 		},
-		Compatibility: workcodec.Compatibility{Version: s.Version, Protocol: 1, MinProtocol: 1, JournalSchema: journal.SchemaVersion},
+		// The hello names the journal format the CP negotiates. Local journal
+		// migrations only expand it, so they do not change what is advertised.
+		Compatibility: workcodec.Compatibility{Version: s.Version, Protocol: 1, MinProtocol: 1, JournalSchema: 1},
 		KeyID:         s.KeyID, Sign: pins.sign, Verify: pins.verify,
 	}
 	bind, action := sessionAction(config, runner.Identity, pins.verify)
@@ -78,7 +80,7 @@ func (s runtimeSessionConfig) bind(ctx context.Context, config RuntimeConfig, co
 	if config.Role == work.RoleBuilder {
 		runner.Actions[work.ActionDeliverSecret] = workcodec.ActionRequirement{Version: "0.1.0"}
 	}
-	if config.Role == work.RoleWorkload {
+	if config.Role == work.RoleWorkload || config.Role == work.RoleClusterConnector {
 		runner.Actions[work.ActionRetireRevision] = workcodec.ActionRequirement{Version: "0.1.0"}
 	}
 	if components.connector != nil {

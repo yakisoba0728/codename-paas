@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"time"
 
 	"github.com/codename-dev/codename/internal/platform/work"
 	"github.com/codename-dev/codename/internal/ports/runtime"
@@ -25,11 +26,31 @@ func (b KubernetesRevisionBinder) Bind(ctx context.Context, wire *workcodec.Sign
 	if err != nil {
 		return runtime.VerifiedEnvelope{}, err
 	}
-	action, err := b.revision(wire)
+	var action work.TypedAction
+	if wire.GetInput().GetRetireRevision() != nil {
+		action, err = b.retirement(wire)
+	} else {
+		action, err = b.revision(wire)
+	}
 	if err != nil {
 		return runtime.VerifiedEnvelope{}, workcodec.ErrWorkDenied
 	}
 	return runtime.BindVerifiedEnvelope(key, b.Target, action, work.Digest(wire.WorkDigest))
+}
+
+func (b KubernetesRevisionBinder) retirement(wire *workcodec.SignedEnvelope) (runtime.KubernetesRetirement, error) {
+	input := wire.GetInput().GetRetireRevision()
+	resource, resourceErr := work.ParseID(wire.GetResourceId())
+	revision, revisionErr := work.ParseID(input.GetRevisionId())
+	if input.GetNamespace() != b.Namespace || input.GetServiceId() != wire.GetResourceId() || input.GetApplicationId() != "" ||
+		input.GetPlacementId() != "" || input.GetSlot() != 0 || input.GetRestartOrdinal() != 0 ||
+		resourceErr != nil || revisionErr != nil {
+		return runtime.KubernetesRetirement{}, workcodec.ErrWorkDenied
+	}
+	return runtime.NewKubernetesRetirement(runtime.KubernetesRetirementSpec{
+		Ref:        work.ResourceRef{ID: resource, Generation: work.Generation(wire.ResourceGeneration), Fence: work.ResourceFence(wire.ResourceFence)},
+		RevisionID: revision, DrainTimeout: time.Duration(input.GetDrainTimeoutSeconds()) * time.Second,
+	})
 }
 
 func (b KubernetesRevisionBinder) revision(wire *workcodec.SignedEnvelope) (runtime.KubernetesRevision, error) {

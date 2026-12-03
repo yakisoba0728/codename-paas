@@ -94,7 +94,7 @@ JOIN LATERAL (
 JOIN agent_sealing_keys AS seal ON (seal.org_id, seal.agent_id, seal.enrollment_generation) = (a.org_id, a.id, a.enrollment_generation)
   AND seal.revoked_at IS NULL AND seal.retired_at IS NULL
 JOIN targets AS t ON (t.org_id, t.id) = (a.org_id, a.target_id)
-JOIN servers AS s ON (s.org_id, s.id) = (t.org_id, t.server_id)
+LEFT JOIN servers AS s ON (s.org_id, s.id) = (t.org_id, t.server_id)
 WHERE a.org_id = $1 AND a.id = $2 AND a.approved_at IS NOT NULL AND a.revoked_at IS NULL
   AND a.trust_generation = i.trust_generation
   AND (NOT $4::boolean OR NOT (i.issuance_locked OR i.restore_locked OR i.upgrade_failed_locked))
@@ -104,7 +104,8 @@ WHERE a.org_id = $1 AND a.id = $2 AND a.approved_at IS NOT NULL AND a.revoked_at
           (a.org_id,a.id,a.enrollment_generation,a.trust_generation)
       AND q.released_at IS NULL
   )
-  AND t.runtime = 'docker' AND s.decommissioned_at IS NULL
+  AND ((t.runtime = 'docker' AND s.id IS NOT NULL AND s.decommissioned_at IS NULL)
+    OR (t.runtime = 'kubernetes' AND a.approved_roles = ARRAY['cluster-connector']::agent_role[]))
   AND c.revoked_at IS NULL AND c.issued_at <= statement_timestamp()`
 
 func (tx *AgentTx) Identity(ctx context.Context) (AgentIdentityRow, error) {
