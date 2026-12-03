@@ -127,7 +127,7 @@ func tunnelStartingPhase(action string) string {
 func tunnelWorkValue(key ports.StepKey, row sqlgen.LoadTunnelWorkRow) (TunnelWork, error) {
 	result := TunnelWork{Action: model.Action(row.Action), Organization: key.OrganizationID, Tunnel: row.TunnelID.Bytes,
 		Group: row.GroupID.Bytes, Account: row.AccountID.Bytes, Remote: row.RemoteID.Bytes, Connector: row.ConnectorVersionID.Bytes,
-		Generation: work.Generation(row.WTunnelGeneration), AccountName: row.ProviderAccountID, Compromised: row.Compromised, ConnectionsRetired: row.ConnectionsRetired,
+		Generation: work.Generation(unsignedCounter(row.WTunnelGeneration)), AccountName: row.ProviderAccountID, Compromised: row.Compromised, ConnectionsRetired: row.ConnectionsRetired,
 		Credential: ports.SecretVersionRef{SecretID: row.SecretID.Bytes, VersionID: row.CredentialVersionID.Bytes, Purpose: "provider-cloudflare"},
 		Payload:    ports.StorageCiphertext{KeyID: row.KeyID.String, Data: row.Ciphertext},
 	}
@@ -234,7 +234,7 @@ func (store *Store) TunnelConnectorTarget(ctx context.Context, lease ports.Lease
 			return err
 		}
 		if !row.PolicyCurrent || !row.AccountCurrent || row.TunnelID.Bytes != work.Tunnel ||
-			row.WTunnelGeneration != int64(work.Generation) || row.CurrentGeneration != row.WTunnelGeneration {
+			row.WTunnelGeneration != signedStepGeneration(uint64(work.Generation)) || row.CurrentGeneration != row.WTunnelGeneration {
 			return errcode.TUN001
 		}
 		server, err := q.ReadTunnelConnectorTarget(ctx, sqlgen.ReadTunnelConnectorTargetParams{
@@ -258,7 +258,7 @@ func (store *Store) TunnelConnectorCredential(ctx context.Context, lease ports.L
 			return err
 		}
 		if !row.PolicyCurrent || !row.AccountCurrent || row.Material == nil || row.TunnelID.Bytes != work.Tunnel ||
-			row.WTunnelGeneration != int64(work.Generation) || row.CurrentGeneration != row.WTunnelGeneration {
+			row.WTunnelGeneration != signedStepGeneration(uint64(work.Generation)) || row.CurrentGeneration != row.WTunnelGeneration {
 			return errcode.TUN001
 		}
 		approved, err := tunnelWorkValue(lease.Key, row)

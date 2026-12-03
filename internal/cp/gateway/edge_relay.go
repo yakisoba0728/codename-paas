@@ -99,7 +99,7 @@ func validateEdgeWork(envelope *agentwire.SignedEnvelope) error {
 		return err
 	}
 	if action == work.ActionEnsureTunnelConnector || action == work.ActionRetireTunnelConnector {
-		_, err := agentwire.BindTunnelConnector(envelope)
+		_, err = agentwire.BindTunnelConnector(envelope)
 		return err
 	}
 	_, err = agentwire.BindEdgeRoute(envelope)
