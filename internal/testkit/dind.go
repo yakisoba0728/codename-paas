@@ -3,6 +3,7 @@
 package testkit
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -37,6 +38,7 @@ type DinDOptions struct {
 // DinDNode exposes the CLI and, when requested, the SDK for its private daemon.
 type DinDNode struct {
 	node    testcontainers.Container
+	host    dockerRun
 	socket  string
 	Name    string
 	ImageID string
@@ -48,6 +50,46 @@ func (node DinDNode) NewClient() (*client.Client, error) {
 	}
 	return client.New(client.WithHost("unix://" + node.socket))
 }
+
+// LoadPinnedImage transfers the OCI archive without granting the nested daemon egress.
+func (node DinDNode) LoadPinnedImage(ctx context.Context, reference string) error {
+	if !pinnedOCI.MatchString(reference) {
+		return errors.New("DinD fixture image must be pinned by digest")
+	}
+	if _, err := node.host.client.ImageInspect(ctx, reference); err != nil {
+		if err := node.host.provider.PullImage(ctx, reference); err != nil {
+			return err
+		}
+	}
+	archive, err := node.host.client.ImageSave(ctx, []string{reference})
+	if err != nil {
+		return err
+	}
+	data, err := io.ReadAll(io.LimitReader(archive, maxArchive+1))
+	if err = errors.Join(err, archive.Close()); err != nil {
+		return err
+	}
+	if len(data) > maxArchive {
+		return errors.New("OCI fixture exceeded archive budget")
+	}
+	nested, err := node.NewClient()
+	if err != nil {
+		return err
+	}
+	defer nested.Close()
+	loaded, err := nested.ImageLoad(ctx, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(io.Discard, io.LimitReader(loaded, 1<<20))
+	if err = errors.Join(err, loaded.Close()); err != nil {
+		return err
+	}
+	_, err = nested.ImageInspect(ctx, reference)
+	return err
+}
+
+var pinnedOCI = regexp.MustCompile(`^[a-z0-9./_-]+@sha256:[a-f0-9]{64}$`)
 
 // Docker runs Docker argv inside this node, using its Unix socket.
 func (node DinDNode) Docker(ctx context.Context, args ...string) (string, error) {
@@ -190,7 +232,7 @@ func (lab dockerRun) dindNode(index int, imageID, archive, socketDir string) (Di
 	if err != nil {
 		return DinDNode{}, err
 	}
-	dind := DinDNode{node: node, socket: socket, Name: name, ImageID: imageID}
+	dind := DinDNode{node: node, host: lab, socket: socket, Name: name, ImageID: imageID}
 	if err := waitReady(lab.ctx, func(ctx context.Context) error {
 		_, err := dind.Docker(ctx, "info", "--format", "{{.ID}}")
 		return err
