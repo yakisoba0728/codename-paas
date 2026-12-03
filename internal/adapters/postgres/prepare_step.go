@@ -63,11 +63,7 @@ func (store *Store) PrepareDockerStep(ctx context.Context, key ports.StepKey,
 	var fence ports.LeaseFence
 	var held bool
 	err := store.inWorkerTx(ctx, key.OrganizationID, func(tx pgx.Tx, q *sqlgen.Queries) error {
-		state, err := store.lockOperation(ctx, q, key)
-		if err != nil {
-			return err
-		}
-		if err := runnableOperation(state); err != nil {
+		if _, err := store.lockOperation(ctx, q, key); err != nil {
 			return err
 		}
 		source, err := loadDockerStep(ctx, tx, key)
