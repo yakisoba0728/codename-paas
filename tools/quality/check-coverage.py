@@ -10,7 +10,7 @@ CORE = (
     "domain/identity", "domain/policy", "domain/audit", "cp/rest/middleware",
     "adapters/postgres", "domain/trust", "domain/operations", "adapters/queue",
     "adapters/pki", "adapters/signing", "agent/session", "agent/executor",
-    "agent/journal", "transport/agentwire", "domain/inventory",
+    "agent/journal", "transport/agentwire", "cp/gateway", "cp/signer", "domain/inventory",
     "domain/placement", "domain/releases", "domain/plans", "domain/supply",
     "domain/routing", "adapters/docker", "adapters/kubernetes", "adapters/traefik",
     "adapters/buildkit", "domain/secrets", "domain/providers", "domain/recovery",

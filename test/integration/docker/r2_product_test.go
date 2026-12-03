@@ -133,7 +133,10 @@ func r2Setup(t *testing.T, ctx context.Context, image work.Digest) *r2Fixture {
 		roles: make(map[string]string), gateway: r2Address(t), api: r2Address(t)}
 	buildArgs := []string{"build", "-o", root}
 	if os.Getenv("CN_TEST_R2_COVERAGE_DIR") != "" {
-		buildArgs = append(buildArgs, "-cover", "-covermode=atomic", "-coverpkg=github.com/codename-dev/codename/cmd/codename-server,github.com/codename-dev/codename/internal/adapters/postgres")
+		const module = "github.com/codename-dev/codename/"
+		covered := []string{module + "cmd/codename-server", module + "internal/adapters/postgres",
+			module + "internal/cp/gateway", module + "internal/cp/signer", module + "internal/cp/worker", module + "internal/transport/cpipc"}
+		buildArgs = append(buildArgs, "-cover", "-covermode=atomic", "-coverpkg="+strings.Join(covered, ","))
 	}
 	build := exec.CommandContext(ctx, "go", append(buildArgs, "../../../cmd/...")...)
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
