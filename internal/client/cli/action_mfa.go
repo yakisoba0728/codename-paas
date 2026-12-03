@@ -58,18 +58,14 @@ func (s *session) mutationIntent(ctx context.Context, cmd *cobra.Command, api cl
 	case "approveApproval", "denyApproval":
 		return s.approvalIntent(ctx, cmd, api, intent, input.ids[1], guard)
 	case "createToken":
-		body, err := tokenInput(cmd, input.body)
-		if err != nil {
-			return intent, err
-		}
 		var refs struct {
 			ProjectRef, EnvironmentRef *client.UID
 		}
-		if json.Unmarshal(body, &refs) != nil {
+		if json.Unmarshal(input.body, &refs) != nil {
 			return intent, issue(errcode.CLI001, "body", "--request-file")
 		}
 		intent.ProjectRef, intent.EnvironmentRef = refs.ProjectRef, refs.EnvironmentRef
-		return bodyIntent(intent, body)
+		return bodyIntent(intent, input.body)
 	default:
 		intent.TargetRef = &input.ids[1]
 		return bodyIntent(intent, input.body)

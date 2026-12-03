@@ -373,7 +373,11 @@ func IdentityAPIDependencies(identityService *identity.Service, backend *postgre
 }
 
 func configureReleaseAPI(deps *APIDependencies, releases *ReleaseDependencies) error {
-	var err error
+	issuer, err := configuredEnrollmentIssuer()
+	if err != nil {
+		return err
+	}
+	deps.Identity.ConfigureEnrollmentTokens(issuer)
 	deps.BackupDestinationVerifier, err = configuredBackupProbe()
 	if err != nil {
 		return err

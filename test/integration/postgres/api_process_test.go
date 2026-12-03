@@ -80,6 +80,12 @@ func unixTransport(socket string) *http.Transport {
 func testAPIProcessWith(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool,
 	check func(*apiFixture, work.ID, work.ID, []byte)) {
 	t.Helper()
+	testAPIProcessWithEnv(t, ctx, admin, root, dsns, withBackups, nil, check)
+}
+
+func testAPIProcessWithEnv(t *testing.T, ctx context.Context, admin *pgx.Conn, root string, dsns map[string]string, withBackups bool,
+	extra []string, check func(*apiFixture, work.ID, work.ID, []byte)) {
+	t.Helper()
 	address := loopbackAddress(t, ctx)
 	management := &http.Transport{DisableKeepAlives: true}
 	defer management.CloseIdleConnections()
@@ -115,13 +121,13 @@ VALUES ($1,'local','standard',$2)`, installation.String(), fixture.origin)
 	fixture.local = &http.Client{Transport: local, Timeout: 3 * time.Second}
 	t.Cleanup(fixture.management.CloseIdleConnections)
 
-	stop := startAPIBinary(t, ctx, root, workDir, []string{
+	stop := startAPIBinary(t, ctx, root, workDir, append([]string{
 		"CODENAME_INSTALLATION_ID=" + installation.String(),
 		"CODENAME_MANAGEMENT_ADDRESS=" + address,
 		"CODENAME_BOOTSTRAP_SOCKET=" + socket,
 		"CODENAME_IDENTITY_KEY_FILE=" + keyFile,
 		"CODENAME_DATABASE_DSN_FILE=" + dsnFile,
-	})
+	}, extra...))
 	defer stop()
 
 	fixture.waitReady(t)

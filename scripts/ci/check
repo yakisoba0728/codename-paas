@@ -117,7 +117,8 @@ test_migrations() (
 # IR6-B-01·SEC-REQ-028·030 on the real API process: every listed subtest must pass, and parity.json binds
 # the verdict to the commit.
 parity_tests=(TestSurfaceParity TestSurfaceParity/ExposedOperations TestSurfaceParity/MCPReadTools
-    TestSurfaceParity/VerificationCases TestSurfaceParity/HumanCommands TestSurfaceParity/AIKillSwitchRace
+    TestSurfaceParity/VerificationCases TestSurfaceParity/EnrollmentToken TestSurfaceParity/ProductionVerification
+    TestSurfaceParity/HumanCommands TestSurfaceParity/AIKillSwitchRace
     TestSurfaceParity/ManagementAccess TestSurfaceParity/PlanReplayAndEventIDs TestSurfaceParity/OperationStream
     TestSurfaceParity/ApprovedPlanApply TestSurfaceParity/AIWriteGate TestSurfaceParity/ReadOutputSafety
     TestSurfaceParity/PublicProfile)

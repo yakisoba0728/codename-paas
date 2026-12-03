@@ -30,9 +30,10 @@ type IdentityBackend interface {
 }
 
 type IdentityHandlers struct {
-	service  *identity.Service
-	backend  IdentityBackend
-	operator model.InstallAction
+	service    *identity.Service
+	backend    IdentityBackend
+	operator   model.InstallAction
+	enrollment EnrollmentTokenIssuer
 }
 
 func IdentityDependencies(service *identity.Service, backend IdentityBackend, operator model.InstallAction,

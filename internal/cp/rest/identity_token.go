@@ -34,26 +34,19 @@ type tokenInput struct {
 	AcceptSecretInput bool               `json:"acceptSecretInput"`
 }
 
-func (h *IdentityHandlers) tokenSpec(ctx context.Context, request server.CreateTokenRequestObject) (identity.TokenSpec, model.TenantScope, error) {
-	data, err := request.Body.MarshalJSON()
-	if err != nil {
-		return identity.TokenSpec{}, model.TenantScope{}, errcode.REQ006
-	}
-	var body tokenInput
-	if err := json.Unmarshal(data, &body); err != nil {
-		return identity.TokenSpec{}, model.TenantScope{}, errcode.REQ006
-	}
-	if body.Kind == "enrollment" || !allowsSecretInput(body) {
+func (h *IdentityHandlers) tokenSpec(ctx context.Context, org work.ID, body tokenInput) (identity.TokenSpec, model.TenantScope, error) {
+	if !allowsSecretInput(body) {
 		return identity.TokenSpec{}, model.TenantScope{}, errcode.AUTH002
 	}
-	ref := model.ScopeRef{InstallationID: h.operator.InstallationID(), OrganizationID: work.ID(request.OrgId),
+	ref := model.ScopeRef{InstallationID: h.operator.InstallationID(), OrganizationID: org,
 		ProjectID: uidValue(body.Project), EnvironmentID: uidValue(body.Environment)}
 	principal := Principal(ctx)
 	if body.Kind == identity.TokenConfirmation {
-		ref.ProjectID, err = h.backend.ResolveEnvironment(ctx, ref.OrganizationID, ref.EnvironmentID, principal)
+		project, err := h.backend.ResolveEnvironment(ctx, ref.OrganizationID, ref.EnvironmentID, principal)
 		if err != nil {
 			return identity.TokenSpec{}, model.TenantScope{}, err
 		}
+		ref.ProjectID = project
 	}
 	scope, err := tenantScope(principal, ref)
 	if err != nil {
@@ -84,34 +77,30 @@ func allowsSecretInput(body tokenInput) bool {
 }
 
 func (h *IdentityHandlers) createToken(ctx context.Context, request server.CreateTokenRequestObject) (server.TokenIssued, error) {
-	spec, scope, err := h.tokenSpec(ctx, request)
-	if err != nil {
-		return server.TokenIssued{}, err
-	}
 	body, err := request.Body.MarshalJSON()
 	if err != nil {
 		return server.TokenIssued{}, errcode.REQ006
+	}
+	var input tokenInput
+	if json.Unmarshal(body, &input) != nil {
+		return server.TokenIssued{}, errcode.REQ006
+	}
+	if input.Kind == identity.TokenEnrollment {
+		return h.createEnrollmentToken(ctx, request, body)
+	}
+	spec, scope, err := h.tokenSpec(ctx, work.ID(request.OrgId), input)
+	if err != nil {
+		return server.TokenIssued{}, err
 	}
 	digest, err := requestproof.Digest(body)
 	if err != nil {
 		return server.TokenIssued{}, err
 	}
-	proof := secretvalue.New([]byte(stepUpPrefix + request.Params.CodenameStepUp))
-	defer proof.Destroy()
-	var issued identity.IssuedToken
-	err = h.backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
-		if err := h.backend.CheckTokenReplay(ctx, tx, "createToken", request.Params.IdempotencyKey, digest); err != nil {
-			return err
-		}
-		var err error
-		issued, err = h.service.IssueTokenRequestInTx(ctx, tx, authSession(ctx).session, spec, digest, proof)
-		if err != nil {
-			return err
-		}
-		return h.backend.RecordTokenReplay(ctx, tx, "createToken", request.Params.IdempotencyKey, digest, issued.ID)
-	})
+	issued, err := h.issueTokenOnce(ctx, request, scope, digest,
+		func(ctx context.Context, tx ports.TenantTx, proof ports.StepUpToken) (identity.IssuedToken, error) {
+			return h.service.IssueTokenRequestInTx(ctx, tx, authSession(ctx).session, spec, digest, proof)
+		})
 	if err != nil {
-		issued.Value.Destroy()
 		return server.TokenIssued{}, err
 	}
 	token, err := revealOnce(issued.Value)
@@ -123,6 +112,28 @@ func (h *IdentityHandlers) createToken(ctx context.Context, request server.Creat
 		Uid: server.UID(issued.ID), Kind: server.TokenMetadataKind(spec.Kind), ExpiresAt: issued.ExpiresAt,
 		ProjectRef: optionalUID(spec.Scope.ProjectID), EnvironmentRef: optionalUID(spec.Scope.EnvironmentID), Scopes: &scopes,
 	}}, err
+}
+
+func (h *IdentityHandlers) issueTokenOnce(ctx context.Context, req server.CreateTokenRequestObject, scope model.TenantScope,
+	digest work.Digest, issue func(context.Context, ports.TenantTx, ports.StepUpToken) (identity.IssuedToken, error)) (identity.IssuedToken, error) {
+	proof := secretvalue.New([]byte(stepUpPrefix + req.Params.CodenameStepUp))
+	defer proof.Destroy()
+	var issued identity.IssuedToken
+	err := h.backend.InTenantTx(ctx, scope, ports.ReadWrite, func(ctx context.Context, tx ports.TenantTx) error {
+		if err := h.backend.CheckTokenReplay(ctx, tx, "createToken", req.Params.IdempotencyKey, digest); err != nil {
+			return err
+		}
+		var err error
+		issued, err = issue(ctx, tx, proof)
+		if err != nil {
+			return err
+		}
+		return h.backend.RecordTokenReplay(ctx, tx, "createToken", req.Params.IdempotencyKey, digest, issued.ID)
+	})
+	if err != nil {
+		issued.Value.Destroy()
+	}
+	return issued, err
 }
 
 func optionalUID(value work.ID) *server.UID {

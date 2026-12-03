@@ -106,17 +106,25 @@ func (r *EnrollmentTokens) Mint(id work.ID, scope trust.EnrollmentScope) (secret
 	if id == (work.ID{}) || !scope.Matches(scope) {
 		return secretvalue.Value{}, work.Digest{}, trust.Token{}, trust.ErrDenied
 	}
+	value, mac, err := r.MintCredential()
+	if err != nil {
+		return secretvalue.Value{}, work.Digest{}, trust.Token{}, err
+	}
+	now := r.clock.Now()
+	scope.Roles = slices.Clone(scope.Roles)
+	row := trust.Token{Writer: trust.API, EnrollmentID: id, Scope: scope, IssuedAt: now, ExpiresAt: now.Add(trust.TokenLifetime)}
+	return value, mac, row, nil
+}
+
+func (r *EnrollmentTokens) MintCredential() (secretvalue.Value, work.Digest, error) {
 	var random [32]byte
 	if _, err := rand.Read(random[:]); err != nil {
-		return secretvalue.Value{}, work.Digest{}, trust.Token{}, err
+		return secretvalue.Value{}, work.Digest{}, err
 	}
 	defer clear(random[:])
 	data := base64.RawURLEncoding.AppendEncode([]byte(tokenPrefix), random[:])
 	defer clear(data)
-	now := r.clock.Now()
-	scope.Roles = slices.Clone(scope.Roles)
-	row := trust.Token{Writer: trust.API, EnrollmentID: id, Scope: scope, IssuedAt: now, ExpiresAt: now.Add(trust.TokenLifetime)}
-	return secretvalue.New(data), mac256(r.key[:], data), row, nil
+	return secretvalue.New(data), mac256(r.key[:], data), nil
 }
 
 func (r *EnrollmentTokens) LookupMAC(token secretvalue.Value) (work.Digest, error) {

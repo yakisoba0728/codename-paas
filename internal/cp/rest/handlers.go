@@ -122,7 +122,8 @@ func (s *strictServer) finishLogin(ctx context.Context, request server.FinishLog
 func (s *strictServer) createToken(ctx context.Context, request server.CreateTokenRequestObject) (server.CreateTokenResponseObject, error) {
 	body, err := s.deps.CreateToken(ctx, request)
 	body.PublicExposure = s.config.AccessProfile == "public"
-	return server.CreateToken201JSONResponse{Body: body}, err
+	return server.CreateToken201JSONResponse{Body: body,
+		Headers: server.CreateToken201ResponseHeaders{CacheControl: new("no-store")}}, err
 }
 
 func (s *strictServer) bootstrapBegin(ctx context.Context, request server.BootstrapBeginRequestObject) (server.BootstrapBeginResponseObject, error) {

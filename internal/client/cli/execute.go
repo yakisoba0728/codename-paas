@@ -78,6 +78,10 @@ func (s *session) addOperationFlags(cmd *cobra.Command, op operation) {
 		s.addSecretFlags(cmd)
 	case "createToken":
 		flags.String("kind", "", s.t("ui.token-kind"))
+		flags.String("target-kind", "", s.t("ui.enrollment-target-kind"))
+		flags.String("target-id", "", s.t("ui.enrollment-target-id"))
+		flags.StringSlice("roles", nil, s.t("ui.enrollment-roles"))
+		flags.Duration("ttl", 0, s.t("ui.enrollment-ttl"))
 		flags.String("credential-file", "", s.t("ui.write-credential-file"))
 	case "startLogin":
 		s.addSSHFlags(cmd)
@@ -285,6 +289,11 @@ func setRequestHeaders(cmd *cobra.Command, op operation, input *request, params 
 }
 
 func readOperationBody(cmd *cobra.Command, op operation, input *request) error {
+	if op.ID == "createToken" {
+		body, err := tokenInput(cmd)
+		input.body = body
+		return err
+	}
 	if emptyHumanBody(op.ID) && !cmd.Flags().Changed("request-file") && !cmd.Flags().Changed("from-stdin") {
 		input.body = []byte("{}")
 		return nil
