@@ -174,6 +174,9 @@ func (db *tenantTx) deploymentSnapshot(ctx context.Context, app, revision work.I
 		statefulReplacement := placement.Availability == "stateful" && placement.ActiveRevisionID.Valid && placement.ActiveRevisionID.Bytes != revision
 		mayLoseData = mayLoseData || statefulReplacement
 	}
+	if _, err := db.dockerRouteShifts(ctx, application, selected, false); err != nil {
+		return deploy.Snapshot{}, err
+	}
 	targets, err := db.queries.ReadDeployTargetVersions(ctx, sqlgen.ReadDeployTargetVersionsParams{OrgID: org, Groups: groups})
 	if err != nil {
 		return deploy.Snapshot{}, databaseError("could not read deployment target generations", err)
@@ -417,7 +420,7 @@ func (db *tenantTx) insertReleaseForSubject(ctx context.Context, plan model.Chan
 	if err := db.approveDockerPlacementMembers(ctx, op.ID); err != nil {
 		return err
 	}
-	return db.approveDockerRouteShift(ctx, op.ID, intent.Placements)
+	return db.approveDockerRouteShift(ctx, application, op.ID, intent.Placements)
 }
 
 func (s *Store) ReleasePolicyGeneration(ctx context.Context, scope ports.TenantScope) (work.Generation, error) {

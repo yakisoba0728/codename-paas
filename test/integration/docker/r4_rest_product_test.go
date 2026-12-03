@@ -86,8 +86,61 @@ WHERE r.id=$1`, &specMatch, revision.String())
 		!strings.Contains(workloads[0].Image, image.String()) || workloads[0].State != container.StateRunning {
 		t.Fatalf("first REST deployment: assignments=%d specMatch=%t workloads=%v", assigned, specMatch, workloads)
 	}
+	api.assertUnsupportedShifts(image)
 	stop()
 	api.assertNoReachableSlot(intake, key, image)
+}
+
+func (a r4REST) assertUnsupportedShifts(image work.Digest) {
+	f := a.f
+	f.t.Helper()
+	app := a.declareApplication("r4-rest-routes")
+	appID := work.ID(app.Metadata.Uid).String()
+	path := r4RESTEnv + "/applications/" + appID
+	digest := "sha256:" + image.String()
+	a.apply(a.plan(path+"/artifacts/plan", r2Config{
+		"baseGeneration": app.Metadata.Generation, "digest": digest, "registryRef": "00000000-0000-4000-8000-0000000000e1",
+	}))
+	request := r2Config{"baseGeneration": app.Metadata.Generation, "oci": r2Config{"digest": digest}}
+	f.sql("INSERT INTO servers (org_id,id,name,roles,network_provider) VALUES ($1,$2,'r4-edge','{edge}','byo')", r2Org, r4EdgeServer)
+	f.sql("UPDATE placement_groups SET edge_server_id=$1 WHERE name='group-a'", r4EdgeServer)
+	f.seedR4EdgeRoute(appID, r4EdgeRoute, r4EdgeHost)
+	a.plan(path+"/releases/plan", request)
+	reject := func(reason string) {
+		f.t.Helper()
+		var problem server.Problem
+		a.call(http.MethodPost, path+"/releases/plan", request, "", http.StatusUnprocessableEntity, &problem)
+		if problem.Code != "E-RUN-002" {
+			f.t.Fatalf("%s planning produced problem %s", reason, problem.Code)
+		}
+	}
+	const second = "00000000-0000-4000-8000-000000000085"
+	f.seedR4EdgeRoute(appID, second, "r4-second.example.test")
+	reject("multiple routes on one placement")
+	f.sql(`WITH reservation AS (DELETE FROM host_reservations WHERE route_id=$1)
+DELETE FROM routes WHERE id=$1`, second)
+	f.sql(`WITH credential AS (
+    INSERT INTO secret_refs(org_id,id,secret_key,delivery_mode) VALUES ($1,gen_random_uuid(),'R4_PROVIDER','file')
+    RETURNING org_id,id
+), version AS (
+    INSERT INTO secret_versions(org_id,secret_id,id,version_no,purpose)
+    SELECT org_id,id,gen_random_uuid(),1,'provider-cloudflare' FROM credential RETURNING org_id,id
+), account AS (
+    INSERT INTO provider_accounts(org_id,id,name,provider_type,provider_account_id,credential_version_id)
+    SELECT org_id,gen_random_uuid(),'r4-fixture','cloudflare','fixture',id FROM version RETURNING org_id,id
+), tunnel AS (
+    INSERT INTO tunnels(org_id,id,group_id,account_id,phase)
+    SELECT r.org_id,gen_random_uuid(),r.selected_group_id,a.id,'Pending'
+    FROM routes r JOIN account a USING (org_id) WHERE r.id=$2 RETURNING org_id,id,account_id
+)
+UPDATE routes r SET exposure_mode='tunnel', tunnel_id=t.id, account_id=t.account_id
+FROM tunnel t WHERE r.org_id=t.org_id AND r.id=$2`, r2Org, r4EdgeRoute)
+	reject("tunnel exposure")
+	var unchanged bool
+	f.query("SELECT route_generation=1 AND observed_generation=0 FROM routes WHERE id=$1", &unchanged, r4EdgeRoute)
+	if !unchanged {
+		f.t.Fatal("rejected plans changed the route")
+	}
 }
 
 func (f *r2Fixture) removeSeedR4Slot() {

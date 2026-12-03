@@ -173,5 +173,5 @@ INSERT INTO approved_restart_steps (org_id, plan_id, plan_digest, step_no, place
 	for placement := range issued {
 		placements = append(placements, postgresID(placement))
 	}
-	return tx.approveDockerRouteShift(ctx, op.ID, placements)
+	return tx.approveDockerRouteShift(ctx, postgresID(resource.Resource.ID), op.ID, placements)
 }

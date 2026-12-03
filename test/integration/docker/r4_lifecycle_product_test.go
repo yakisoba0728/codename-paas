@@ -73,6 +73,7 @@ FROM configured WHERE (a.org_id,a.id)=(configured.org_id,configured.id)`, r2App,
 	f.sql(`UPDATE revisions AS r SET immutable_spec = a.spec, spec_digest = a.spec_digest
 FROM applications AS a WHERE (r.org_id,r.application_id)=(a.org_id,a.id) AND a.id=$1`, r2App)
 	edge := f.startR4Edge(labs[0])
+	f.seedR4EdgeRoute(r2App, r4EdgeRoute, r4EdgeHost)
 	f.approveR4Shift(r2Operation)
 	f.startRolesWithWorker(r2Config{"ReleaseRollouts": true}, nil)
 	f.startR2Agent(r2Config{
